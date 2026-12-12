@@ -29,11 +29,11 @@ export interface WiseField {
 }
 export interface WiseAccountType { type: string; title: string; fields: WiseField[] }
 /** One result of Wise's recipient verification (confirmations.outcomes[]). */
-export interface WiseVerification { type: string; outcome: string; resolvedName?: string | null }
+export interface WiseVerification { type: string; outcome: string; resolvedName?: string | null; /** Wise will not pay the recipient until this result is accepted (PATCH confirmations, F10) */ requiresAcceptance?: boolean }
 /** A recipient as HearthCade keeps it: Wise's id and what Wise checked, never the account details themselves. */
 /** accountHash: Wise's details.hashedByLooseHashAlgorithm (GET /v2/accounts/{id}); the same for the same bank account whatever
  *  the holder name (verified in the Wise sandbox, risk model D6), so it links creators paid to one account. */
-export interface WiseRecipient { id: string; currency: string; type: string; country: string | null; verifications: WiseVerification[]; accountHash?: string | null }
+export interface WiseRecipient { id: string; currency: string; type: string; country: string | null; verifications: WiseVerification[]; accountHash?: string | null; /** the quote the confirmation was made against; an acceptance must name it */ confirmationQuoteId?: string | null }
 /** One field of Wise's transfer requirements. */
 export interface WiseTransferField { key: string; required: boolean; maxLength?: number; refresh?: boolean; values?: { key: string; name: string }[] }
 /** The reference on every payout transfer: short enough for the strictest route (ACH allows 10 characters). */
@@ -53,6 +53,9 @@ export interface WiseApi {
   createRecipient(a: { currency: string; type: string; holder: string; details: Record<string, unknown> }): Promise<WiseRecipient>;
   /** deactivates a recipient that was replaced (it stays in Wise's history) */
   deactivateRecipient(id: string): Promise<void>;
+  /** Accepts a recipient's confirmation outcome (PATCH /v1/accounts/{id}/confirmations, with the confirmation's quoteId
+   *  when it carried one): needed before Wise pays a recipient whose outcome has requiresCustomerAcceptance (F10). */
+  acceptConfirmation(id: string, quoteId?: string | null): Promise<void>;
   /** idempotent on customerTransactionId: a retry with the same id returns the transfer already made */
   createTransfer(a: { recipientId: string; quoteId: string; customerTransactionId: string; reference: string; details?: Record<string, string> }): Promise<WiseTransfer>;
   fund(transferId: string): Promise<FundResult>;
@@ -268,7 +271,7 @@ export function wise(env: Env): WiseApi {
     if (!r.ok) {
       const errs = Array.isArray(j?.errors) ? j.errors : [];
       if (/accounts|account-requirements/.test(path) && errs.some((e: any) => e?.path)) throw new WiseFieldError(errs.map((e: any) => ({ path: String(e.path || ''), message: redact(e.message || e.code || 'Not valid') })));
-      throw Object.assign(new AppError(502, `Payout service: ${redact(errs[0]?.message || j?.message || j?.error || `HTTP ${r.status}`)}`, 'wise_error', String(errs[0]?.code || j?.errorCode || '')), { httpStatus: r.status });
+      throw Object.assign(new AppError(502, `Payout service: ${redact(errs[0]?.message || j?.message || j?.error || `HTTP ${r.status}`)}`, 'wise_error', String(errs[0]?.code || j?.errorCode || '')), { httpStatus: r.status, field: errs[0]?.field ? String(errs[0].field).slice(0, 60) : undefined });
     }
     return j as T;
   };
@@ -293,12 +296,16 @@ export function wise(env: Env): WiseApi {
       const outcomes = Array.isArray(r?.confirmations?.outcomes) ? r.confirmations.outcomes : [];
       return {
         id: String(r.id), currency: String(r.currency), type: String(r.type), country: r.country ? String(r.country) : null,
-        verifications: outcomes.map((o: any) => ({ type: String(o.type), outcome: String(o.outcome), resolvedName: o.resolvedName ?? null })),
+        verifications: outcomes.map((o: any) => ({ type: String(o.type), outcome: String(o.outcome), resolvedName: o.resolvedName ?? null, ...(o.requiresCustomerAcceptance === true ? { requiresAcceptance: true } : {}) })),
+        confirmationQuoteId: r?.confirmations?.quoteId ? String(r.confirmations.quoteId) : null,
         accountHash: await call<any>('GET', `/v2/accounts/${encodeURIComponent(String(r.id))}`).then((a) => (a?.details?.hashedByLooseHashAlgorithm ? String(a.details.hashedByLooseHashAlgorithm).slice(0, 128) : null)).catch(() => null),
       };
     },
     async deactivateRecipient(id) {
       await call('DELETE', `/v2/accounts/${encodeURIComponent(id)}`);
+    },
+    async acceptConfirmation(id, quoteId) {
+      await call('PATCH', `/v1/accounts/${encodeURIComponent(id)}/confirmations${quoteId ? `?quoteId=${encodeURIComponent(quoteId)}` : ''}`, { acceptedOutcomes: true });
     },
     async createTransfer(a) {
       const r = await call<any>('POST', '/v1/transfers', { targetAccount: Number(a.recipientId), quoteUuid: a.quoteId, customerTransactionId: a.customerTransactionId, details: { ...(a.details || {}), reference: a.reference } });
@@ -379,7 +386,9 @@ export interface MockWise extends WiseApi {
   /** quotes expire at this time from now (ms) */
   quoteLife: number;
   /** the name check outcome the next recipients get (SUCCESS by default), and the name Wise resolves */
-  verify: { outcome: string; resolvedName?: string | null };
+  verify: { outcome: string; resolvedName?: string | null; requiresAcceptance?: boolean; quoteId?: string };
+  /** recipients whose confirmation was accepted, with the quote named */
+  accepted: { id: string; quoteId: string | null }[];
   /** recipients created (masked: id, type, currency) and deactivated */
   recipients: Map<string, { type: string; currency: string; active: boolean }>;
   rate: Record<string, number>;
@@ -394,7 +403,7 @@ export function mockWise(fresh = false): MockWise {
   let seq = 1000;
   const m: MockWise = {
     mode: 'mock', cash: 1_000_000_00, transfers: new Map(), quotes: new Map(), failNext: {}, quoteLife: 30 * 60000, rate: { ...RATES },
-    verify: { outcome: 'SUCCESS' }, recipients: new Map(), transferFields: {},
+    verify: { outcome: 'SUCCESS' }, recipients: new Map(), transferFields: {}, accepted: [],
     async quote(a) {
       fail('quote');
       const tc = a.target.toUpperCase(), rate = m.rate[tc] ?? 1, same = tc === 'GBP';
@@ -429,14 +438,19 @@ export function mockWise(fresh = false): MockWise {
         : named ? [{ type: 'NAME_MATCHING', outcome: m.verify.outcome, resolvedName: m.verify.resolvedName ?? (m.verify.outcome === 'SUCCESS' ? name : null) }]
         : resolving ? [{ type: 'NAME_RESOLUTION', outcome: m.verify.outcome, resolvedName: m.verify.resolvedName ?? name }]
         : [];
+      if (m.verify.requiresAcceptance) for (const v of verifications) v.requiresAcceptance = true;
       // like Wise's loose hash: the account details only, never the holder name
       const loose = Object.entries(a.details).filter(([k]) => !k.startsWith('address.')).sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => `${k}=${String(v).replace(/[\s-]/g, '').toUpperCase()}`).join('&');
       const accountHash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${cur}|${a.type}|${loose}`)))].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
-      return { id, currency: cur, type: a.type, country: String(a.details['address.country'] || '') || null, verifications, accountHash };
+      return { id, currency: cur, type: a.type, country: String(a.details['address.country'] || '') || null, verifications, accountHash, confirmationQuoteId: m.verify.quoteId ?? null };
     },
     async deactivateRecipient(id) {
       const r = m.recipients.get(id);
       if (r) r.active = false;
+    },
+    async acceptConfirmation(id, quoteId) {
+      if (!m.recipients.has(id)) throw new AppError(404, 'Payout service: recipient not found', 'wise_error');
+      m.accepted.push({ id, quoteId: quoteId ?? null });
     },
     async createTransfer(a) {
       for (const t of m.transfers.values()) if (t.customerTransactionId === a.customerTransactionId) return t;   // Wise's idempotency

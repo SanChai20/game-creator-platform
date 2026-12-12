@@ -6611,5 +6611,6 @@
   "Your clip is saved. Its link is ready to share.": "片段已儲存，連結可以分享了。",
   "Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.": "你帳單地址所在的國家或地區不提供付費購買，你的付款正在全額退回。",
   "Choose a currency": "選擇幣別",
-  "We no longer pay in {cur}. Choose another currency to receive.": "我們已不再以 {cur} 付款，請選擇其他收款幣別。"
+  "We no longer pay in {cur}. Choose another currency to receive.": "我們已不再以 {cur} 付款，請選擇其他收款幣別。",
+  "This withdrawal could not be sent right now. We are looking into it and try again automatically.": "這筆提款暫時無法發出。我們正在處理，並會自動重試。"
 }

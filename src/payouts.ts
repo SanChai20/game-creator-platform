@@ -166,8 +166,9 @@ export const sameName = (a: string | null | undefined, b: string | null | undefi
 };
 
 /**
- * HearthCade's action for Wise's recipient verification (v7.5 §7.1). Horylo is a non-EEA Wise customer, so Wise never
- * requires acceptance and HearthCade applies its own rule. The name submitted is always the legal payee name.
+ * HearthCade's action for Wise's recipient verification (v7.5 §7.1). The name submitted is always the legal payee name.
+ * A result Wise marks requiresCustomerAcceptance (for example a partial or failed name check on some routes) is never
+ * passed automatically: an operator compares it, and approving it accepts it at Wise (recordChecks, F10).
  */
 export function verificationAction(v: WiseVerification[], type: string, legalName: string): { status: VerificationStatus; type: string | null; outcome: string | null; resolved: string | null } {
   const name = v.find((x) => x.type === 'NAME_MATCHING' || x.type === 'NAME_RESOLUTION');
@@ -178,6 +179,7 @@ export function verificationAction(v: WiseVerification[], type: string, legalNam
     let status = by(pick.outcome);
     // a resolved name that is not the legal payee is compared by an operator, never passed automatically
     if (status === 'passed' && pick.resolvedName && !sameName(pick.resolvedName, legalName)) status = 'review';
+    if (status === 'passed' && pick.requiresAcceptance) status = 'review';
     return { status, type: pick.type, outcome: pick.outcome, resolved: pick.resolvedName ?? null };
   }
   // an account Wise says does not exist is blocked; an existence check alone (KRW) or no check (USD, SWIFT) uses the fallback
@@ -289,8 +291,9 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
   await env.DB.batch([
     env.DB.prepare(`UPDATE payout_profiles SET wise_recipient_id = ?, recipient_currency = ?, recipient_type = ?, recipient_summary = ?, recipient_verified_at = ?, recipient_usable_at = ?,
         recipient_country = ?, recipient_holder = ?, recipient_last4 = ?, verification_type = ?, verification_outcome = ?, verification_resolved_name = ?, verification_status = ?, verification_attempts = ?,
-        fallback_doc_reviewed_at = NULL, fallback_doc_reviewed_by = NULL, recipient_hash = ?, updated_at = ? WHERE user_id = ?`)
-      .bind(r.id, r.currency, r.type, summary.slice(0, 80), t, usable, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, attempts, r.accountHash ?? null, t, userId),
+        fallback_doc_reviewed_at = NULL, fallback_doc_reviewed_by = NULL, recipient_hash = ?, recipient_accept_required = ?, recipient_accept_quote = ?, updated_at = ? WHERE user_id = ?`)
+      .bind(r.id, r.currency, r.type, summary.slice(0, 80), t, usable, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, attempts, r.accountHash ?? null,
+        r.verifications.some((x) => x.requiresAcceptance) ? 1 : 0, r.confirmationQuoteId ?? null, t, userId),
     // keyed per creator: Wise returns the same recipient id for the same holder and account on another creator (F8)
     env.DB.prepare(`INSERT OR REPLACE INTO payout_recipients (id, user_id, currency, type, country, holder, last4, verification_type, verification_outcome, resolved_name, verification_status, recipient_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .bind(r.id, userId, r.currency, r.type, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, r.accountHash ?? null, t),
@@ -512,6 +515,10 @@ async function restore(env: Env, p: PayoutRow, status: 'canceled' | 'returned' |
   const t = now(), funded = !!p.funded_at;
   // what Wise gave back for a funded transfer (GBP pence); unknown means the whole net amount (and an admin is told)
   const back = funded ? Math.max(0, Math.min(p.net_pence, o.returned ?? p.net_pence)) : 0, short = funded ? p.net_pence - back : 0;
+  // Wise refunds a returned transfer with its own fee (F11): the part above net is back in Wise cash and takes back the
+  // fee booked as an expense at funding (never more than that fee). The creator still gets at most their net.
+  const feeBooked = funded ? Math.max(0, (p.source_debit_pence || p.net_pence) - p.net_pence) : 0;
+  const feeBack = funded && o.returned != null ? Math.max(0, Math.min(feeBooked, o.returned - p.net_pence)) : 0;
   // A cancellation on our side (the creator, an expired step, a refund before funding) only closes a withdrawal that has
   // nothing at Wise: still in a cancellable status, no transfer and never funded, checked in the closing statement itself.
   // A return or failure is only ever recorded from Wise's own record of the transfer.
@@ -523,7 +530,7 @@ async function restore(env: Env, p: PayoutRow, status: 'canceled' | 'returned' |
     env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout_returned', -amount_cents - ?5, ?2, ?3, ?4, ?4, currency, 'payout_returned:' || ?2 FROM creator_ledger WHERE event_key = 'payout:' || ?2 AND EXISTS (SELECT 1 FROM payouts WHERE id = ?2 AND closed_at = ?4)`)
       .bind(p.user_id, p.id, short > 0 ? `${note}: amount returned, less ${gbp(short)} the banks kept` : `${note}: amount returned`, t, short),
     ...(reserved ? journal(env, p.id, 'payout_returned', funded
-      ? [['wise_cash', back], ['withholding', p.withholding_pence], ['creator_payable', -(p.amount_pence - short)]]
+      ? [['wise_cash', back + feeBack], ...(feeBack ? [['provider_expense', -feeBack] as [string, number]] : []), ['withholding', p.withholding_pence], ['creator_payable', -(p.amount_pence - short)]]
       : [['payout_payable', p.net_pence], ['withholding', p.withholding_pence], ['creator_payable', -p.amount_pence]], { guard, at: t }) : []),
   ]);
   // The owner's decision (2026-12-12): a shortfall on a returned transfer (fees the banks kept on a bounce-back) is the
@@ -721,7 +728,9 @@ async function needsFirstReview(env: Env, s: Pick<Settings, 'payout_first_review
 const ACTION_REASONS = new Set(['safety_hold', 'payout_review_pending', 'agreement_required', 'payout_profile_required', 'payout_ineligible', 'recipient_changed', 'recipient_invalid', 'security_action', 'tax_form_expired', 'identity_check']);
 /** Reasons the creator cannot act on that still end: the unfunded attempt is cancelled after payout_action_days and its
  *  amount returned (a route that needs details the platform cannot give, or has no usable balance option). */
-const ENDING_REASONS = new Set(['transfer_details_required', 'route_unavailable']);
+const ENDING_REASONS = new Set(['transfer_details_required', 'route_unavailable', 'transfer_refused']);
+/** Holds from a transfer Wise refused to create: asked again hourly, not every run (F12). */
+const REFUSED_REASONS = new Set(['transfer_refused', 'recipient_invalid']);
 
 /** Tells the admins about a payout once per reason: a payout held or waiting on every run is not reported every run. */
 async function alertOnce(env: Env, p: PayoutRow, reason: string, subject: string, lines: string[]): Promise<void> {
@@ -762,6 +771,10 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   // may not be below zero. Earnings still in their review period never pay for it.
   const bal = await balanceOf(env, p.user_id);
   if (bal.total < 0 || bal.cleared < 0) return (await restore(env, p, 'canceled', 'Stopped before sending: your cleared earnings went down (a refund, a dispute, or sales placed under review)', { unfunded: true })) ? 'canceled_refund' : 'raced';
+  // A transfer Wise refused to create is asked again only hourly, not every run (F12); a new payout account from the
+  // creator moves it on at once (the recipient check above).
+  const held = String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || '');
+  if (p.status === 'held' && REFUSED_REASONS.has(held) && (p as PayoutRow & { updated_at?: number }).updated_at! > now() - 3600000) return 'refused_backoff';
   // An expired quote is refreshed; when the new one gives less than the creator authorised, it waits for them again.
   let quoteId = p.quote_id!, debit = p.source_debit_pence || 0;
   if ((p.quote_expires_at || 0) <= now() + 60000) {
@@ -810,9 +823,15 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     // Only Wise's own refusal (an answer with an error, code wise_error) proves no transfer was made; anything else may
     // have made one, so it is looked up by its customerTransactionId on the next run.
     if (err instanceof WiseUnknown || (err as AppError).code !== 'wise_error') { await setStatus(env, p.id, ['funding'], { status: 'unknown', hold_reason: 'create_unknown' }); return 'unknown'; }
-    // refused before any transfer existed (for example the recipient details): the creator corrects them
+    // refused before any transfer existed. About the payout account (Wise's code, message or field, for example
+    // validation.failure.bankDetails.missing on field "account"): the creator corrects it within the action period.
+    // Anything else: admins are told once, and it ends after the action period like an unusable route (F12).
     if (!(await setStatus(env, p.id, ['funding'], { status: 'authorized' }, true))) return 'raced';
-    return hold(env, { ...p, status: 'authorized' }, /recipient|account/i.test(String((err as AppError).hint || (err as Error).message)) ? 'recipient_invalid' : 'transfer_refused', s);
+    const e = err as AppError & { field?: string }, said = `${e.hint || ''} ${e.message || ''}`;
+    const account = /recipient|account|bank/i.test(said) || /account/i.test(String(e.field || ''));
+    if (!account) await alertOnce(env, p, 'transfer_refused', 'Wise refused to create a withdrawal\'s transfer', [`Withdrawal ${p.id} (${p.target_currency}): Wise answered ${String(e.hint || 'no code')}: ${String(e.message || '').slice(0, 200)}.`,
+      `It is asked again hourly; if nothing changes it is cancelled after ${Math.max(1, s.payout_action_days)} days and the amount returns to the creator's available earnings.`]);
+    return hold(env, { ...p, status: 'authorized' }, account ? 'recipient_invalid' : 'transfer_refused', s);
   }
   // The transfer id is saved first; if that write does not go through, nothing is funded now: the next run finds the
   // transfer from its customerTransactionId and carries on from Wise's own record.
@@ -998,13 +1017,20 @@ export async function adjustEarnings(env: Env, adminId: string, userId: string, 
  *   claim summary and TIN-match result
  * - first_payout: the sales behind the creator's first withdrawal (or the first to a fallback recipient) were reviewed
  */
-export async function recordChecks(env: Env, adminId: string, userId: string, b: Record<string, any>): Promise<PayoutProfile> {
+export async function recordChecks(env: Env, adminId: string, userId: string, b: Record<string, any>, api?: WiseApi): Promise<PayoutProfile> {
   const p = await profileOf(env, userId);
   if (!p) throw new AppError(404, 'This creator has no payout details.', 'not_found');
   const t = now(), set: string[] = [], args: unknown[] = [];
   const put = (col: string, v: unknown) => { set.push(`${col} = ?`); args.push(v); };
   if (b.recipient === 'approve' || b.recipient === 'reject') {
     if (p.verification_status !== 'review') throw new AppError(409, 'This payout account is not waiting for review.', 'payout_state');
+    // Wise pays a recipient whose check result needs acceptance only once it is accepted (F10): accepted at Wise first;
+    // if Wise refuses, its answer goes back to the admin and nothing is approved
+    const q = p as PayoutProfile & { recipient_accept_required?: number; recipient_accept_quote?: string | null };
+    if (b.recipient === 'approve' && q.recipient_accept_required && p.wise_recipient_id) {
+      await (api || wise(env)).acceptConfirmation(p.wise_recipient_id, q.recipient_accept_quote);
+      put('recipient_accept_required', 0);
+    }
     put('verification_status', b.recipient === 'approve' ? 'passed' : 'blocked');
   }
   let tier2 = p.tier2_status;
@@ -1036,10 +1062,14 @@ export async function recordChecks(env: Env, adminId: string, userId: string, b:
   }
   if (b.first_payout === true) { put('first_payout_reviewed_at', t); put('first_payout_reviewed_by', adminId); }
   if (!set.length) throw bad('Nothing to record.');
-  await env.DB.batch([
-    env.DB.prepare(`UPDATE payout_profiles SET ${set.join(', ')}, updated_at = ? WHERE user_id = ?`).bind(...args, t, userId),
-    ...(set.some((x) => x.startsWith('verification_status')) && p.wise_recipient_id ? [env.DB.prepare('UPDATE payout_recipients SET verification_status = (SELECT verification_status FROM payout_profiles WHERE user_id = ?) WHERE id = ? AND user_id = ?').bind(userId, p.wise_recipient_id, userId)] : []),
+  // a recipient decision applies only to the recipient that was reviewed (and accepted at Wise): if the creator linked
+  // another account meanwhile, nothing is recorded and the admin looks again
+  const decided = b.recipient === 'approve' || b.recipient === 'reject';
+  const [upd] = await env.DB.batch([
+    env.DB.prepare(`UPDATE payout_profiles SET ${set.join(', ')}, updated_at = ? WHERE user_id = ?${decided ? " AND wise_recipient_id IS ? AND verification_status = 'review'" : ''}`).bind(...args, t, userId, ...(decided ? [p.wise_recipient_id] : [])),
+    ...(set.some((x) => x.startsWith('verification_status')) && p.wise_recipient_id ? [env.DB.prepare('UPDATE payout_recipients SET verification_status = (SELECT verification_status FROM payout_profiles WHERE user_id = ?1) WHERE id = ?2 AND user_id = ?1 AND EXISTS (SELECT 1 FROM payout_profiles WHERE user_id = ?1 AND wise_recipient_id = ?2 AND updated_at = ?3)').bind(userId, p.wise_recipient_id, t)] : []),
   ]);
+  if (decided && !upd.meta.changes) throw new AppError(409, 'This payout account is not waiting for review.', 'payout_state');
   console.log(JSON.stringify({ event: 'payout_checks', user: userId, by: adminId, keys: set.map((x) => x.split(' ')[0]) }));
   return (await profileOf(env, userId))!;
 }

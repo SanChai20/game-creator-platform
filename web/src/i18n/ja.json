@@ -6590,5 +6590,6 @@
   "Your clip is saved. Its link is ready to share.": "クリップを保存しました。リンクを共有できます。",
   "Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.": "請求先住所の国または地域では有料の購入をご利用いただけないため、お支払いは全額返金の手続き中です。",
   "Choose a currency": "通貨を選択",
-  "We no longer pay in {cur}. Choose another currency to receive.": "{cur} での支払いは終了しました。受け取る通貨を別に選んでください。"
+  "We no longer pay in {cur}. Choose another currency to receive.": "{cur} での支払いは終了しました。受け取る通貨を別に選んでください。",
+  "This withdrawal could not be sent right now. We are looking into it and try again automatically.": "この出金は現在送金できません。確認中で、自動的に再試行します。"
 }
