@@ -477,3 +477,18 @@ test('W10: a failure handled before its paid event books nothing; a returned cre
   assert.equal(await C.wiseBalanceUpdate(env, 'd_set', { amount: 30, currency: 'GBP', transaction_type: 'credit', transfer_reference: 'BNK-1' }), 'matched');
   balanced(env);
 });
+
+test('W10: a credit stored before its match failed is matched on redelivery, and by the cron', async () => {
+  const env = await sale();
+  await C.stripePayoutPaid(env, { id: 'po_r', amount: 4000, currency: 'gbp' });
+  // a stored credit whose match never ran (the Worker stopped after storing it)
+  env.DB.sql.exec("INSERT INTO wise_credits (id, amount, currency, settlement, received_at) VALUES ('d_r', 4000, 'GBP', 1, 0)");
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_r', { amount: 40, currency: 'GBP', transaction_type: 'credit' }), 'matched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_r', { amount: 40, currency: 'GBP', transaction_type: 'credit' }), 'duplicate');
+  await C.stripePayoutPaid(env, { id: 'po_s', amount: 6000, currency: 'gbp' });
+  env.DB.sql.exec("INSERT INTO wise_credits (id, amount, currency, settlement, received_at) VALUES ('d_s', 6000, 'GBP', 1, 0)");
+  await C.reconcileCash(env);
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  assert.equal(acct(env, 'wise_cash'), 10000);
+  balanced(env);
+});

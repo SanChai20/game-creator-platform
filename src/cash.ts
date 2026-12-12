@@ -29,11 +29,9 @@ export async function stripePayoutPaid(env: Env, po: StripePayout): Promise<bool
     ...journal(env, po.id, 'stripe_payout', [['cash_in_transit', po.amount], ['stripe_clearing', -po.amount]],
       { evidence: `stripe payout ${po.id}`, at: t, guard: { sql: "EXISTS (SELECT 1 FROM stripe_payouts WHERE id = ? AND status = 'paid')", args: [po.id] } }),
   ]);
-  if (!(ins as any)?.meta?.changes) return false;
-  // a credit that arrived before Stripe's event (webhooks are not ordered) is matched now
-  const early = (await env.DB.prepare("SELECT id FROM wise_credits WHERE payout_id IS NULL AND settlement = 1 AND amount = ? ORDER BY received_at LIMIT 5").bind(po.amount).all<{ id: string }>()).results;
-  for (const c of early) if (await match(env, c.id, po.id, po.amount)) break;
-  return true;
+  // a credit that arrived before Stripe's event (webhooks are not ordered) is matched now; a replay tries again
+  await matchPayout(env, po.id);
+  return !!(ins as any)?.meta?.changes;
 }
 
 /** payout.failed: a payout that was paid and then failed is back on the Stripe balance. */
@@ -73,6 +71,24 @@ async function match(env: Env, creditId: string, payoutId: string, amount: numbe
   return moved;
 }
 
+/** A stored, unmatched settlement credit: the oldest open payout of its amount; if another credit takes it first, the next. */
+async function matchCredit(env: Env, creditId: string): Promise<boolean> {
+  const c = await env.DB.prepare('SELECT amount FROM wise_credits WHERE id = ? AND payout_id IS NULL AND settlement = 1').bind(creditId).first<{ amount: number }>();
+  if (!c) return false;
+  const open = (await env.DB.prepare("SELECT id FROM stripe_payouts WHERE status = 'paid' AND amount = ? ORDER BY paid_at LIMIT 5").bind(c.amount).all<{ id: string }>()).results;
+  for (const po of open) if (await match(env, creditId, po.id, c.amount)) return true;
+  return false;
+}
+
+/** An open payout: the oldest unmatched settlement credit of its amount; if another payout takes it first, the next. */
+async function matchPayout(env: Env, payoutId: string): Promise<boolean> {
+  const po = await env.DB.prepare("SELECT amount FROM stripe_payouts WHERE id = ? AND status = 'paid'").bind(payoutId).first<{ amount: number }>();
+  if (!po) return false;
+  const early = (await env.DB.prepare('SELECT id FROM wise_credits WHERE payout_id IS NULL AND settlement = 1 AND amount = ? ORDER BY received_at LIMIT 5').bind(po.amount).all<{ id: string }>()).results;
+  for (const c of early) if (await match(env, c.id, payoutId, po.amount)) return true;
+  return false;
+}
+
 export interface WiseBalanceUpdate { amount?: number; currency?: string; transaction_type?: string; channel_name?: string; transfer_reference?: string; occurred_at?: string; resource?: { profile_id?: number | string } }
 
 /** Wise balances#update: a GBP credit on the platform's profile is matched to the oldest open Stripe payout of the same
@@ -90,17 +106,19 @@ export async function wiseBalanceUpdate(env: Env, deliveryId: string, d: WiseBal
   const own = ref ? !!(await env.DB.prepare('SELECT 1 FROM payouts WHERE wise_transfer_id = ?').bind(ref).first()) : false;
   const ins = await env.DB.prepare("INSERT OR IGNORE INTO wise_credits (id, amount, currency, occurred_at, channel, reference, settlement, received_at) VALUES (?, ?, 'GBP', ?, ?, ?, ?, ?)")
     .bind(deliveryId, pence, d.occurred_at ? String(d.occurred_at).slice(0, 40) : null, d.channel_name ? String(d.channel_name).slice(0, 40) : null, ref, own ? 0 : 1, now()).run();
-  if (!ins.meta.changes) return 'duplicate';
   if (own) return 'returned_transfer';
-  // the oldest open payout of that amount; if another credit takes it first, the next one
-  const open = (await env.DB.prepare("SELECT id FROM stripe_payouts WHERE status = 'paid' AND amount = ? ORDER BY paid_at LIMIT 5").bind(pence).all<{ id: string }>()).results;
-  for (const po of open) if (await match(env, deliveryId, po.id, pence)) return 'matched';
-  return 'unmatched';
+  // a redelivery of a credit stored before a failed match tries the match again
+  const done = !ins.meta.changes && !!(await env.DB.prepare('SELECT 1 FROM wise_credits WHERE id = ? AND payout_id IS NOT NULL').bind(deliveryId).first());
+  if (done) return 'duplicate';
+  return (await matchCredit(env, deliveryId)) ? 'matched' : 'unmatched';
 }
 
-/** Daily: Stripe payouts still in transit some days after their expected arrival are sent to an admin, once each. */
+/** Every run: Stripe payouts still in transit some days after their expected arrival are sent to an admin, once each. */
 export async function reconcileCash(env: Env): Promise<number> {
   const t = now();
+  // matches a failed webhook left undone (a credit and a payout of the same amount, both open) are made first
+  const pending = (await env.DB.prepare("SELECT DISTINCT p.id FROM stripe_payouts p JOIN wise_credits c ON c.amount = p.amount AND c.payout_id IS NULL AND c.settlement = 1 WHERE p.status = 'paid' ORDER BY p.paid_at LIMIT 20").all<{ id: string }>()).results;
+  for (const p of pending) await matchPayout(env, p.id);
   const late = (await env.DB.prepare("SELECT id, amount, arrival_date, paid_at FROM stripe_payouts WHERE status = 'paid' AND alerted_at IS NULL AND COALESCE(arrival_date, paid_at) < ? LIMIT 20")
     .bind(t - ARRIVAL_GRACE_DAYS * DAY).all<{ id: string; amount: number; arrival_date: number | null; paid_at: number }>()).results;
   for (const p of late) {
