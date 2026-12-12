@@ -62,8 +62,11 @@ const OPEN = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held')";
 const OPEN_OR_SENT = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held', 'sent')";
 
 /** SQL: whether a ledger row (alias l) counts towards the available balance at time ?1: it has cleared its review period,
- *  and, for a credit, no refund request for its sale is still open (asked for, or sent to Stripe and not yet succeeded). */
-const CLEARED = `(l.available_at <= ?1 AND l.evidence_hold = 0 AND NOT (l.amount_cents > 0 AND EXISTS (SELECT 1 FROM refund_requests rr WHERE rr.purchase_id = l.ref AND rr.status IN ('pending', 'refunding'))))`;
+ *  and, for a credit, no refund request for its sale is still open (asked for, or sent to Stripe and not yet succeeded).
+ *  A debit (refund, dispute) of a sale whose credit is held waits with it, also one booked after the hold, so it never
+ *  comes out of the creator's other sales while that sale's own earnings are held. */
+const CLEARED = `(l.available_at <= ?1 AND l.evidence_hold = 0 AND NOT (l.amount_cents > 0 AND EXISTS (SELECT 1 FROM refund_requests rr WHERE rr.purchase_id = l.ref AND rr.status IN ('pending', 'refunding')))
+  AND NOT (l.amount_cents < 0 AND l.ref IS NOT NULL AND EXISTS (SELECT 1 FROM creator_ledger h WHERE h.ref = l.ref AND h.user_id = l.user_id AND h.amount_cents > 0 AND h.evidence_hold = 1)))`;
 
 /** What the platform owes a creator in GBP. Never a negative available amount: a debit larger than what is there (a
  *  refund of a sale already paid out) is an offset that comes off future earnings. */

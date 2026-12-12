@@ -728,6 +728,17 @@ test('sandbox F5: a refunded sale held for its fee does not take the refund out 
   assert.equal(after.available, 1000, 'the other sale is still withdrawable in full');
 });
 
+test('a refund booked after a sale\'s earnings were held waits with them', async () => {
+  const env = await sale();
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'sale', 1000, 'gbp', 'other_sale', 'other', 0, 0, 'test:other')").run();
+  env.DB.sql.prepare('UPDATE creator_ledger SET available_at = 0').run();
+  await P.holdForSettlement(env, 'game', row(env).id, 'test hold');
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'refund', -(SELECT SUM(amount_cents) FROM creator_ledger WHERE ref = ?1), 'gbp', ?1, 'refund', 0, 0, 'test:refund')").run(row(env).id);
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 1000);
+  await P.releaseSettlementHold(env, 'game', row(env).id, 'checked');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 1000, 'released: the sale and its refund cancel out');
+});
+
 test('sandbox F7: a returned payout keeps no hold reason or next check', async () => {
   const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
   await P.runPayouts(env, S, wise);
