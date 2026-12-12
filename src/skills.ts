@@ -16,6 +16,7 @@ import { getSettings, type Settings } from './settings';
 import { ownsSkill, requireSeller, splitSkillSale } from './earnings';
 import { buildImplementation } from './implementations';
 import { now, parseJson } from './util';
+import { resolveSiteOrigins } from './sites';
 // @ts-ignore plain JS module
 import {
   SKILL_LANGS, SKILL_LANG_NAMES, SKILL_LIMITS, SKILL_OUTLINE, SKILL_TRANSLATION_LANGS,
@@ -327,7 +328,12 @@ async function access(env: Env, user: User | null, p: Project): Promise<{ can: b
 
 const STORE_SELECT = "SELECT p.*, u.name AS author, s.version AS s_version, s.description AS s_description, s.content AS s_content, s.i18n AS s_i18n, s.written_by AS s_by, s.updated_at AS s_updated FROM projects p JOIN users u ON u.id = p.owner_id LEFT JOIN game_skills s ON s.project_id = p.id AND s.version = (SELECT MAX(version) FROM game_skills x WHERE x.project_id = p.id AND x.version <= p.live_version) WHERE p.status = 'live' AND p.open_implementation = 1";
 
-function entry(origin: string, r: any, owned: boolean, trMap?: Record<string, { description: string; content: string }>) {
+/** Games are played on the play site: a link to /g/<slug> built from a creator-site request would 404 there. */
+function playOriginFor(env: Env, origin: string): string {
+  try { return resolveSiteOrigins(env, new URL(origin)).play; } catch { return origin; }
+}
+
+function entry(origin: string, r: any, owned: boolean, trMap?: Record<string, { description: string; content: string }>, play = origin) {
   const generated = !r.s_version, version = r.s_version || r.live_version;
   const resolved = generated ? {} : (trMap ?? skillI18nOf(r.s_i18n));
   const skillI18n: Record<string, { description: string; sections: string[]; characters: number }> = {};
@@ -337,7 +343,7 @@ function entry(origin: string, r: any, owned: boolean, trMap?: Record<string, { 
   }
   const languages = generated ? ['en'] : ['en', ...SKILL_TRANSLATION_LANGS.filter((l: string) => !!resolved[l]?.content)];
   return {
-    game: { id: r.id, slug: r.slug, title: r.title, tagline: r.tagline, by: r.author, tags: parseJson<string[]>(r.tags, []), cover: r.cover_key ? `${origin}/api/media/${r.cover_key}` : null, ...listingLangs(r, ['title', 'tagline'], (k) => `${origin}/api/media/${k}`), game_page: `${origin}/g/${r.slug}`, plays: r.plays, live_version: r.live_version, price_cents: r.price_cents },
+    game: { id: r.id, slug: r.slug, title: r.title, tagline: r.tagline, by: r.author, tags: parseJson<string[]>(r.tags, []), cover: r.cover_key ? `${origin}/api/media/${r.cover_key}` : null, ...listingLangs(r, ['title', 'tagline'], (k) => `${origin}/api/media/${k}`), game_page: `${play}/g/${r.slug}`, plays: r.plays, live_version: r.live_version, price_cents: r.price_cents },
     skill: {
       name: skillName(r.slug), price_cents: Number(r.skill_price_cents) || 0, free: !(Number(r.skill_price_cents) > 0), version, in_sync: version === r.live_version, written_by_platform: generated,
       lang: 'en', languages,
@@ -395,7 +401,7 @@ export async function storeList(env: Env, origin: string, user: User | null, q: 
   if (!trBatch) trBatch = await loadTranslationsBatch(env, slice);
   return {
     total: rows.length, page, per_page: limit, pages: Math.max(1, Math.ceil(rows.length / limit)),
-    skills: slice.map((r) => entry(origin, r, bought.has(r.id) || r.owner_id === user?.id, r.s_version != null ? trBatch!.get(`${r.id}:${r.s_version}`) : undefined)),
+    skills: slice.map((r) => entry(origin, r, bought.has(r.id) || r.owner_id === user?.id, r.s_version != null ? trBatch!.get(`${r.id}:${r.s_version}`) : undefined, playOriginFor(env, origin))),
   };
 }
 
@@ -425,8 +431,8 @@ export async function storeItem(env: Env, origin: string, user: User | null, slu
   const localTitle = (activeLang !== 'en' && listingTr[activeLang]?.title) || (activeLang === 'en' && listingTr.en?.title) || p.title;
   const localTagline = (activeLang !== 'en' && listingTr[activeLang]?.tagline) || (activeLang === 'en' && listingTr.en?.tagline) || p.tagline;
 
-  const base = entry(origin, { ...p, author, s_version: live.generated ? null : live.row.version, s_description: live.row.description, s_content: live.row.content, s_i18n: live.row.i18n, s_updated: live.row.updated_at }, a.why === 'bought' || a.why === 'yours', trMap);
-  const md = a.can ? skillMarkdown({ title: localTitle, slug: p.slug, by: author, version: live.row.version, description: activeDesc || localTagline, body: activeBody, origin, facts: await factsOf(env, p), lang: activeLang }) : null;
+  const base = entry(origin, { ...p, author, s_version: live.generated ? null : live.row.version, s_description: live.row.description, s_content: live.row.content, s_i18n: live.row.i18n, s_updated: live.row.updated_at }, a.why === 'bought' || a.why === 'yours', trMap, playOriginFor(env, origin));
+  const md = a.can ? skillMarkdown({ title: localTitle, slug: p.slug, by: author, version: live.row.version, description: activeDesc || localTagline, body: activeBody, origin: playOriginFor(env, origin), facts: await factsOf(env, p), lang: activeLang }) : null;
   return {
     ...base,
     shared: !!p.open_implementation,

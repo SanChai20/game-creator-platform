@@ -191,6 +191,11 @@ const navSubs = new Set<() => void>();
 let prevPage: string | null = null, curPage = typeof location === 'undefined' ? '' : location.pathname + location.search;
 navSubs.add(() => { const now = location.pathname + location.search; if (now !== curPage) { prevPage = curPage; curPage = now; } });
 export const previousPage = () => prevPage;
+// A page can name what it shows (a skill's game) for the last breadcrumb, which the shell cannot know from the path.
+let pageCrumb: string | null = null;
+const crumbSubs = new Set<() => void>();
+export function setPageCrumb(label: string | null) { if (label !== pageCrumb) { pageCrumb = label; crumbSubs.forEach((f) => f()); } }
+export const usePageCrumb = () => useSyncExternalStore((f) => { crumbSubs.add(f); return () => crumbSubs.delete(f); }, () => pageCrumb);
 // A page that plays a game needing threads is cross-origin isolated (src/index.ts withIsolation), and an isolated page
 // can frame only isolated games and load only its own files. So the app never stays isolated past that page: leaving it
 // loads the next page afresh, with the headers it has.

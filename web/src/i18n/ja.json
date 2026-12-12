@@ -2931,6 +2931,8 @@
   "Sign out everywhere else": "ほかのすべての場所からログアウト",
   "Sign-in and security": "ログインとセキュリティ",
   "Sign-in codes go to the new address once it is confirmed. We tell the old address about the change.": "確認が済むと、ログインコードは新しいアドレスに届きます。古いアドレスには変更をお知らせします。",
+  "{title} build skill": "{title} のビルドスキル",
+  "Sections": "セクション",
   "Sign-ups are closed": "新規登録は受け付けていません",
   "New accounts cannot be created right now. If you already have an account, sign in with it.": "現在、新しいアカウントは作成できません。すでにアカウントをお持ちの場合は、そのアカウントでログインしてください。",
   "Go to sign in": "ログインへ",

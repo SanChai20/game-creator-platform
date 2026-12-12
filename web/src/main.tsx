@@ -4,7 +4,7 @@ import { TOKENS_CSS } from './ui/tokens';
 import './ui/ui.css';
 import './app.css';
 import './store.css';
-import { api, AppCtx, count, langReady, Link, loginUrl, navigate, setSignInGate, setTrialRules, t, useApp, useLang, useLocation, type Config, type Me } from './lib';
+import { api, AppCtx, count, langReady, Link, loginUrl, navigate, setSignInGate, setTrialRules, usePageCrumb, t, useApp, useLang, useLocation, type Config, type Me } from './lib';
 
 interface ProjectItem { id: string; title: string; slug: string | null; status: string; cover?: string | null }
 import { BrandMark, Button, CommandPalette, EmptyState, Icon, keyStyle, useTextHeight, type IconKind, type PaletteItem } from './ui';
@@ -401,6 +401,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   const cmdHint = isMac ? '⌘K' : 'Ctrl+K';
 
   // Breadcrumbs
+  const skillCrumb = usePageCrumb();
   const crumbs = useMemo(() => {
     if (site === 'admin') {
       const tab = path === '/' || path === '/admin' ? 'overview' : (path.match(/^\/(?:admin\/)?([a-z]+)/)?.[1] || 'overview');
@@ -425,6 +426,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       else if (path.endsWith('/analytics')) list.push(t('Analytics', '数据分析'));
       else if (path.endsWith('/team')) list.push(t('Team', '团队'));
     } else if (path === '/team' || path.startsWith('/team/')) list.push(t('Team projects', '团队项目'));
+    else if (path.startsWith('/creator-store/')) list.push({ to: '/creator-store', label: t('Creator Store', '技能商店') }, skillCrumb || '');
     else if (path.startsWith('/creator-store')) list.push(t('Creator Store', '技能商店'));
     else if (path.startsWith('/docs')) list.push(t('Docs', '文档'));
     else if (path === '/license') list.push(t('Creator license', '创作者许可证'));
@@ -432,7 +434,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     else if (path.startsWith('/legal')) list.push(t('Legal', '法律信息'));
     else if (path === '/support') list.push(t('Help and support', '帮助与客服'));
     return list;
-  }, [site, path, licensed, activeProjectId, activeProject?.title, lang]);
+  }, [site, path, licensed, activeProjectId, activeProject?.title, lang, skillCrumb]);
 
   const adminActiveTab = path === '/' || path === '/admin' ? 'overview' : (path.match(/^\/(?:admin\/)?([a-z]+)/)?.[1] || 'overview');
   const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', money: 'coin', risk: 'shield', reports: 'flag' };
