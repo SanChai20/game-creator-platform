@@ -129,7 +129,7 @@ export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<bo
   const cols = 'id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, processing_cents, provider, provider_ref, payment_intent, status, created_at, currency, order_id, commission_bps, fee_policy, tax_cents, presentment_currency, presentment_amount';
   const vals = [id, a.userId, a.projectId, a.ownerId, price, platform, creator, null, a.provider, a.providerRef, a.paymentIntent || null, 'paid', t, currency, a.orderId || null, bps, gbp ? (a.feePolicy || FEE_POLICY) : 'legacy', tax, a.presentment?.currency?.toLowerCase() || null, a.presentment?.amount ?? null];
   const ev = [a.paymentIntent, a.presentment ? `presentment ${a.presentment.amount} ${a.presentment.currency}` : null].filter(Boolean).join(' ') || null;
-  await env.DB.batch([
+  try { await env.DB.batch([
     // a gift (a game only) is the recipient's purchase, with the friend who paid in gifted_by
     a.giftedBy && a.item !== 'skill'
       ? env.DB.prepare(`INSERT INTO purchases (${cols}, gifted_by) VALUES (${vals.map(() => '?').join(', ')}, ?)`).bind(...vals, a.giftedBy)
@@ -138,7 +138,12 @@ export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<bo
     ...(gbp && price > 0 ? journal(env, id, 'sale', [['stripe_clearing', price], ['platform_subsidy', subsidy], ['creator_payable', -creator], ['platform_commission', -platform], ['tax_payable', -tax]], { evidence: ev, at: t }) : []),
     env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ?`).bind(a.projectId),
     ...(a.orderId ? [env.DB.prepare("UPDATE orders SET status = 'paid', paid_at = ? WHERE id = ? AND status = 'open'").bind(t, a.orderId)] : []),
-  ]);
+  ]); } catch (e) {
+    // The same payment recorded at the same moment by the webhook and the return page (audit R03/E02): the batch is one
+    // transaction, so the loser wrote nothing. It is the same sale, not an error.
+    if (/UNIQUE/i.test(String((e as Error).message)) && await env.DB.prepare(`SELECT 1 FROM ${it.table} WHERE provider_ref = ?`).bind(a.providerRef).first()) return false;
+    throw e;
+  }
   if (a.amountMismatch) {
     await holdSale(env, a.item || 'game', id, a.amountMismatch);
     await moneyAlertMail(env, 'a checkout was paid at another amount than its order', [`Sale ${id} (${a.paymentIntent || a.providerRef}): ${a.amountMismatch}.`, 'The buyer has the item; the sale\'s earnings are held until an admin releases them.']).catch(() => 0);
@@ -280,6 +285,14 @@ export async function restoreRefund(env: Env, purchaseId: string): Promise<boole
     const p = await env.DB.prepare(`SELECT * FROM ${it.table} WHERE id = ? AND status = 'refunded'`).bind(purchaseId).first<SaleRow & { refund_token: string | null; dispute_ref: string | null; dispute_refunded_cents: number | null }>();
     if (!p) continue;
     if (!p.refund_token) return false;
+    // The buyer bought the item again after this refund (audit R03/E03): putting this sale back to paid would give them
+    // two copies and break the one-paid-copy rule. Both payments now stay with the platform, so the second is a case
+    // for an admin to settle (refund one, keep one copy), not something to decide here.
+    const again = await env.DB.prepare(`SELECT id FROM ${it.table} WHERE user_id = ? AND project_id = ? AND status = 'paid' AND id != ?`).bind(p.user_id, p.project_id, p.id).first<{ id: string }>();
+    if (again) {
+      await moneyAlertMail(env, 'a failed refund met a later purchase of the same item', [`Sale ${p.id} was refunded, the buyer bought the item again (sale ${again.id}), and then the refund failed.`, 'Both payments stay with the platform and the buyer has one copy. Refund one of them and keep the other sale.']).catch(() => 0);
+      return false;
+    }
     const old = p.refund_token, tok = crypto.randomUUID(), t = now();
     const lines = (await env.DB.prepare('SELECT account, amount FROM finance_journal WHERE entry = ?').bind(`${p.id}:refund:${old}`).all<{ account: string; amount: number }>()).results;
     let prior = (await env.DB.prepare("SELECT MAX(CAST(substr(kind, 16) AS INTEGER)) AS n FROM finance_journal WHERE ref = ? AND kind LIKE 'partial_refund:%'").bind(p.id).first<{ n: number | null }>())?.n || 0;

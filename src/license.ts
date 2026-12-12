@@ -73,8 +73,13 @@ export type GrantResult = 'granted' | 'exists' | 'already_licensed';
  * holds a valid license (two checkouts open at once) is not applied: the caller refunds it. Admin grants always apply.
  */
 export async function grantLicense(env: Env, s: Settings, userId: string, plan: Plan, provider: string, ref: string, amount: number, force = false, money: { currency?: string; orderId?: string | null; presentment?: { currency: string; amount: number } | null } = {}): Promise<GrantResult> {
-  if (await env.DB.prepare('SELECT 1 FROM payments WHERE provider_ref = ?').bind(ref).first()) return 'exists';
-  if (!force && (await currentLicense(env, userId)).active) return 'already_licensed';
+  const recorded = async () => !!(await env.DB.prepare('SELECT 1 FROM payments WHERE provider_ref = ?').bind(ref).first());
+  // 'already_licensed' makes the caller refund this payment, so it is only ever answered after reading the payment's own
+  // ref again: the license that is already valid may be this very payment, recorded a moment ago by the webhook or the
+  // return page (audit R03/E01). Only a different paid payment makes this one a duplicate.
+  const duplicate = async (): Promise<GrantResult> => (await recorded()) ? 'exists' : 'already_licensed';
+  if (await recorded()) return 'exists';
+  if (!force && (await currentLicense(env, userId)).active) return duplicate();
   const at = now(), expires = plan === 'term' ? at + offerOf(s, 'term').days! * DAY : null;
   // The check above and this insert are one decision: two checkouts completing at the same moment (or the webhook and
   // the return page for two tabs) both pass the read, so the insert itself also refuses when a valid grant is already on
@@ -91,7 +96,7 @@ export async function grantLicense(env: Env, s: Settings, userId: string, plan: 
     if (/UNIQUE/i.test(String((e as Error).message))) return 'exists';
     throw e;
   }
-  if (!r.meta.changes) return 'already_licensed';
+  if (!r.meta.changes) return duplicate();
   await syncLicense(env, userId);
   return 'granted';
 }
