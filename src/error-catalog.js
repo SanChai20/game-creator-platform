@@ -281,6 +281,7 @@ export const ERRORS = {
   "refunds.build_skills_non_refundable": "Build skills are non-refundable.",
   "refunds.such_purchase": "No such purchase.",
   "refunds.gifted_games_non_refundable": "Gifted games are non-refundable.",
+  "refunds.payment_disputed": "This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.",
   "refunds.refund_was_already_made": "A refund was already made or requested for this purchase.",
   "refunds.open_refund_request_id": "No open refund request with that id. It may have been decided meanwhile.",
   "refunds.request_was_decided_meanwhile": "That request was decided meanwhile.",

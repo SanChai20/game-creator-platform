@@ -6598,5 +6598,6 @@
   "Creators with a second finding": "有第二次認定的創作者",
   "In shadow: {code} ({n} creators)": "影子模式：{code}（{n} 位創作者）",
   "Show game details": "顯示遊戲詳情",
-  "Hide details and widen the game": "收起詳情，加寬遊戲"
+  "Hide details and widen the game": "收起詳情，加寬遊戲",
+  "This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.": "這筆付款正在與你的發卡機構爭議中，是否退款由爭議結果決定。"
 }

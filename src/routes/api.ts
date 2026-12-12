@@ -26,7 +26,7 @@ import { devMailOn, devOutbox, payoutActionMail, testMailbox } from '../mail';
 import { retryInbox } from '../stripe-inbox';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
 import { applyDispute, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
-import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
+import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, payoutFailure, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
 import { autoRefundSmall, gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund, syncStripeRefunds } from '../refunds';
@@ -3037,7 +3037,11 @@ api.post('/console/payouts/:id/received', async (c) => {
 api.post('/wise/webhook', async (c) => {
   const body = await c.req.text();
   if (!(await verifyWiseSignature(c.env.WISE_WEBHOOK_PUBLIC_KEY || '', body, c.req.header('x-signature-sha256') || null))) return c.json({ error: 'bad signature' }, 400);
-  const e = JSON.parse(body || '{}'), transfer = String(e?.data?.resource?.id ?? ''), state = String(e?.data?.current_state || '');
+  // a signed body that is not JSON is refused with 400, so Wise does not retry it (F2)
+  let e: any;
+  try { e = JSON.parse(body || '{}'); } catch { return c.json({ error: 'bad body' }, 400); }
+  // transfers#payout-failure names its transfer as data.transfer_id, with no data.resource (F1)
+  const transfer = String(e?.data?.resource?.id ?? e?.data?.transfer_id ?? ''), state = String(e?.data?.current_state || '');
   if (e?.event_type === 'balances#update') {
     // a credit on the GBP balance: matched to the Stripe payout it came from (src/cash.ts, W10)
     const out = await wiseBalanceUpdate(c.env, c.req.header('x-delivery-id') || (await sha256(body)), e.data || {});
@@ -3049,8 +3053,10 @@ api.post('/wise/webhook', async (c) => {
   // once, then followed after the answer (or by the payout run). transfers#state-change, transfers#refund (with the
   // amount refunded) and transfers#payout-failure all name a transfer and are followed from Wise's own record.
   const r = e?.data?.resource || {};
-  const stored = await storeWiseEvent(c.env, delivery, transfer, state, { type: e?.event_type, refundAmount: r.refund_amount ?? null, refundCurrency: r.refund_currency ?? null });
+  const failure = e?.event_type === 'transfers#payout-failure' ? { code: e.data?.failure_reason_code ? String(e.data.failure_reason_code).slice(0, 80) : null, description: e.data?.failure_description ? String(e.data.failure_description).slice(0, 300) : null } : null;
+  const stored = await storeWiseEvent(c.env, delivery, transfer, state, { type: e?.event_type, refundAmount: r.refund_amount ?? null, refundCurrency: r.refund_currency ?? null, failureCode: failure?.code, failureDescription: failure?.description });
   if (!stored) return c.json({ received: true, duplicate: true });
+  if (failure) await payoutFailure(c.env, transfer, failure.code, failure.description).catch((err) => console.error('payout failure record failed', delivery, (err as Error).message));
   const work = getSettings(c.env).then((s) => processWiseEvent(c.env, s, delivery, transfer)).catch((err) => console.error('wise event failed, left for the run', delivery, (err as Error).message));
   try { c.executionCtx.waitUntil(work); } catch { await work; }
   return c.json({ received: true });

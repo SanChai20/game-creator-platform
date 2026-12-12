@@ -6577,5 +6577,6 @@
   "Creators with a second finding": "두 번째 판정을 받은 크리에이터",
   "In shadow: {code} ({n} creators)": "섀도: {code}(크리에이터 {n}명)",
   "Show game details": "게임 정보 보기",
-  "Hide details and widen the game": "정보를 접고 게임 넓히기"
+  "Hide details and widen the game": "정보를 접고 게임 넓히기",
+  "This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.": "이 결제는 카드 발급사와 분쟁 중이므로, 환불 여부는 분쟁 결과에 따라 결정됩니다."
 }

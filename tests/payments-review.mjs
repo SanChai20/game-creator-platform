@@ -646,3 +646,67 @@ test('F5: an event whose processing keeps meeting a Stripe error does not hold u
   } finally { globalThis.fetch = real; }
   assert.deepEqual(done, ['evt_next']);
 });
+
+// ---- Wise sandbox findings (2026-12-12) --------------------------------------------------------------------------------
+
+test('sandbox F8: two creators Wise gives the same recipient keep their own rows, and it is not deactivated while one uses it', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  let shared = true;
+  const api = Object.assign(Object.create(wise), { async createRecipient(a) { const r = await wise.createRecipient(a); if (!shared) return r; wise.recipients.set('r_same', { ...wise.recipients.get(r.id) }); return { ...r, id: 'r_same' }; } });
+  for (const u of ['u_maker', 'u_buyer']) {
+    await P.seedFixtureCreator(env, 'admin', u);
+    await P.bindRecipient(env, S, u, { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, api);
+  }
+  assert.deepEqual(env.DB.sql.prepare("SELECT user_id FROM payout_recipients WHERE id = 'r_same' ORDER BY user_id").all().map((r) => r.user_id), ['u_buyer', 'u_maker']);
+  shared = false;
+  await P.bindRecipient(env, S, 'u_buyer', { type: 'sort_code', details: { sortCode: '200000', accountNumber: '55779911' } }, api);
+  assert.equal(wise.recipients.get('r_same').active, true, 'still used by u_maker');
+  assert.equal(env.DB.sql.prepare("SELECT deactivated_at FROM payout_recipients WHERE id = 'r_same' AND user_id = 'u_maker'").get().deactivated_at, null);
+});
+
+test('sandbox F9: Wise\'s email recipient type is never offered and cannot be bound', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  await assert.rejects(P.bindRecipient(env, S, 'u_maker', { type: 'email', details: { email: 'x@y.test' } }, wise), (e) => e.code === 'payout_route_unsupported');
+  const real = wise.requirements.bind(wise);
+  const api = Object.assign(Object.create(wise), { async requirements(...a) { const t = await real(...a); return [...t, { type: 'email', title: 'Email', fields: [] }]; } });
+  const r = await P.payoutRequirements(env, S, 'u_maker', api);
+  assert.ok(r.types.length > 0);
+  assert.ok(!r.types.some((x) => x.type === 'email'));
+});
+
+test('sandbox F3: a funding Wise refuses outright alerts once, waits an hour, and has an end', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  let calls = 0;
+  const api = Object.assign(Object.create(wise), { async fund() { calls++; throw Object.assign(new (await import('../src/env.ts')).AppError(502, 'Payout service: forbidden', 'wise_error', 'forbidden')); } });
+  await P.runPayouts(env, S, api);
+  let p = payout(env, id);
+  assert.match(p.hold_reason, /^fund_refused:/);
+  assert.equal(p.alerted_reason, 'fund_refused');
+  assert.ok(p.action_due_at > Date.now());
+  await P.runPayouts(env, S, api);
+  assert.equal(calls, 1, 'not called again within the hour');
+});
+
+test('sandbox F7: a returned payout keeps no hold reason or next check', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const t = payout(env, id).wise_transfer_id;
+  wise.simulate(t, 'funds_refunded');
+  await P.wiseEvent(env, S, 'd_r', t, 'funds_refunded', wise, { type: 'transfers#refund', refundAmount: 102.00, refundCurrency: 'GBP' });
+  const p = payout(env, id);
+  assert.equal(p.status, 'returned');
+  assert.equal(p.hold_reason, null);
+  assert.equal(p.next_check_at, null);
+  assert.equal(p.note, 'Cancelled before it was sent, and refunded');
+});
+
+test('sandbox F1: a payout failure event is kept with its reason on the payout', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const t = payout(env, id).wise_transfer_id;
+  await P.storeWiseEvent(env, 'd_f', t, '', { type: 'transfers#payout-failure', failureCode: 'ACCOUNT_CLOSED', failureDescription: 'The account is closed' });
+  await P.payoutFailure(env, t, 'ACCOUNT_CLOSED', 'The account is closed');
+  assert.equal(payout(env, id).wise_failure, 'ACCOUNT_CLOSED: The account is closed');
+  assert.equal(env.DB.sql.prepare("SELECT failure_code FROM wise_events WHERE id = 'd_f'").get().failure_code, 'ACCOUNT_CLOSED');
+});
