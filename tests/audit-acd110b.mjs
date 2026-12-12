@@ -11,6 +11,7 @@ import { register } from 'node:module';
 register('./ts-hook.mjs', import.meta.url);
 const E = await import('../src/earnings.ts');
 const { grantLicense } = await import('../src/license.ts');
+const R = await import('../src/refunds.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
 
 function d1({ racy = false } = {}) {
@@ -89,4 +90,106 @@ test('E03 (R03): a refund that fails after the buyer bought again keeps one copy
   const id = w.DB.sql.prepare('SELECT id FROM purchases').get().id;
   await E.refundPurchase(w.env, { id });
   assert.equal(await E.restoreRefund(w.env, id), true);
+});
+
+// ---- R14: refunds move both ways -----------------------------------------------------------------------------------------
+const creatorSum = (DB) => DB.sql.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = 'u_maker'").get().n;
+const journalBalanced = (DB) => assert.equal(DB.sql.prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal').get().n, 0);
+
+test('E04 (R14): a £4 partial refund that succeeded and then failed gives the creator their £3.40 back', async () => {
+  const { DB, env } = world();
+  await E.recordPurchase(env, S, sale('cs_1', 'pi_1'));
+  assert.equal(creatorSum(DB), 850);
+  await R.recordStripeRefund(env, { id: 're_1', status: 'succeeded', amount: 400, currency: 'gbp', payment_intent: 'pi_1' });
+  assert.equal(await R.settleStripeRefunds(env, 'pi_1'), 'partial');
+  assert.equal(creatorSum(DB), 510);
+  await R.recordStripeRefund(env, { id: 're_1', status: 'failed', amount: 400, currency: 'gbp', payment_intent: 'pi_1' });
+  assert.equal(await R.settleStripeRefunds(env, 'pi_1'), 'partial');
+  assert.equal(creatorSum(DB), 850);
+  assert.equal(DB.sql.prepare('SELECT refunded_cents FROM purchases').get().refunded_cents, 0);
+  // replayed: nothing more moves
+  assert.equal(await R.settleStripeRefunds(env, 'pi_1'), 'none');
+  assert.equal(creatorSum(DB), 850);
+  journalBalanced(DB);
+});
+
+test('E04 (R14): two partial refunds, one fails: only the one that stood is taken; a new refund afterwards counts again', async () => {
+  const { DB, env } = world();
+  await E.recordPurchase(env, S, sale('cs_1', 'pi_1'));
+  await R.recordStripeRefund(env, { id: 're_a', status: 'succeeded', amount: 200, currency: 'gbp', payment_intent: 'pi_1' });
+  await R.recordStripeRefund(env, { id: 're_b', status: 'succeeded', amount: 200, currency: 'gbp', payment_intent: 'pi_1' });
+  await R.settleStripeRefunds(env, 'pi_1');
+  assert.equal(creatorSum(DB), 510);
+  await R.recordStripeRefund(env, { id: 're_b', status: 'canceled', amount: 200, currency: 'gbp', payment_intent: 'pi_1' });
+  await R.settleStripeRefunds(env, 'pi_1');
+  assert.equal(creatorSum(DB), 680);
+  await R.recordStripeRefund(env, { id: 're_c', status: 'succeeded', amount: 200, currency: 'gbp', payment_intent: 'pi_1' });
+  await R.settleStripeRefunds(env, 'pi_1');
+  assert.equal(creatorSum(DB), 510, 'the same total reached again is booked again');
+  // the rest refunded in full, then that refund fails: the sale is restored to the partial refund that stood
+  await R.recordStripeRefund(env, { id: 're_d', status: 'succeeded', amount: 600, currency: 'gbp', payment_intent: 'pi_1' });
+  assert.equal(await R.settleStripeRefunds(env, 'pi_1'), 'refunded');
+  assert.equal(creatorSum(DB), 0);
+  await R.recordStripeRefund(env, { id: 're_d', status: 'failed', amount: 600, currency: 'gbp', payment_intent: 'pi_1' });
+  assert.equal(await R.settleStripeRefunds(env, 'pi_1'), 'restored');
+  assert.equal(creatorSum(DB), 510);
+  journalBalanced(DB);
+});
+
+test('E04 (R14): concurrent settles of the same failure move the share back once', async () => {
+  const { DB, env } = world({ racy: true });
+  await E.recordPurchase(env, S, sale('cs_1', 'pi_1'));
+  await R.recordStripeRefund(env, { id: 're_1', status: 'succeeded', amount: 400, currency: 'gbp', payment_intent: 'pi_1' });
+  await R.settleStripeRefunds(env, 'pi_1');
+  await R.recordStripeRefund(env, { id: 're_1', status: 'failed', amount: 400, currency: 'gbp', payment_intent: 'pi_1' });
+  await Promise.all(Array.from({ length: 8 }, () => R.settleStripeRefunds(env, 'pi_1')));
+  assert.equal(creatorSum(DB), 850);
+  journalBalanced(DB);
+});
+
+// ---- R14 / 03 P0-06: a sale's holds are written with the sale ------------------------------------------------------------
+/** Makes every statement matching `re` throw while `on.fail` is true. */
+function faulty(DB, re) {
+  const on = { fail: true }, prepare = DB.prepare;
+  DB.prepare = (q) => {
+    const st = prepare(q);
+    if (!re.test(q)) return st;
+    const wrap = (s) => ({ ...s, bind: (...a) => wrap(s.bind(...a)), run: async () => { if (on.fail) throw new Error('injected D1 error'); return s.run(); }, first: async () => { if (on.fail) throw new Error('injected D1 error'); return s.first(); } });
+    return wrap(st);
+  };
+  return on;
+}
+const saleRow = (DB) => DB.sql.prepare('SELECT risk_hold FROM purchases').get();
+const ledgerHold = (DB) => DB.sql.prepare("SELECT evidence_hold FROM creator_ledger WHERE kind = 'sale'").get().evidence_hold;
+
+test('E06 (R14): a risk check that fails leaves the sale held, and the next delivery of the payment finishes it', async () => {
+  const { DB, env } = world();
+  const on = faulty(DB, /buyer_account_age_h/);
+  assert.equal(await E.recordPurchase(env, S, sale('cs_1', 'pi_1')), true);
+  assert.equal(saleRow(DB).risk_hold, E.RISK_PENDING);
+  assert.equal(ledgerHold(DB), 1, 'not payable while unchecked');
+  on.fail = false;
+  assert.equal(await E.recordPurchase(env, S, sale('cs_1', 'pi_1')), false, 'the same payment, not a new sale');
+  assert.equal(saleRow(DB).risk_hold, null);
+  assert.equal(ledgerHold(DB), 0);
+  assert.equal(DB.sql.prepare('SELECT COUNT(*) AS n FROM purchases').get().n, 1);
+});
+
+test('E06 (R14): an amount that differs from the order is held in the sale\'s own transaction and stays held after replays', async () => {
+  const { DB, env } = world();
+  const on = faulty(DB, /buyer_account_age_h/);
+  await E.recordPurchase(env, S, sale('cs_1', 'pi_1', { amountMismatch: 'checkout amount 900 differs from order o1 (1000)' }));
+  assert.match(saleRow(DB).risk_hold, /differs from order/);
+  assert.equal(ledgerHold(DB), 1);
+  on.fail = false;
+  await E.recordPurchase(env, S, sale('cs_1', 'pi_1', { amountMismatch: 'checkout amount 900 differs from order o1 (1000)' }));
+  assert.match(saleRow(DB).risk_hold, /differs from order/, 'only an admin releases it');
+  assert.equal(ledgerHold(DB), 1);
+});
+
+test('E06 (R14): a clean sale is payable at once after its check, as before', async () => {
+  const { DB, env } = world();
+  await E.recordPurchase(env, S, sale('cs_1', 'pi_1'));
+  assert.equal(saleRow(DB).risk_hold, null);
+  assert.equal(ledgerHold(DB), 0);
 });

@@ -116,7 +116,12 @@ export interface Sale {
  *  pays it out). Idempotent on providerRef: returns false if it already existed. */
 export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<boolean> {
   const it = ITEM[a.item || 'game'];
-  if (await env.DB.prepare(`SELECT 1 FROM ${it.table} WHERE provider_ref = ?`).bind(a.providerRef).first()) return false;
+  const known = await env.DB.prepare(`SELECT id, risk_hold FROM ${it.table} WHERE provider_ref = ?`).bind(a.providerRef).first<{ id: string; risk_hold: string | null }>();
+  if (known) {
+    // recorded before, but its risk check never finished (audit R14/E06): a retry of the payment finishes it
+    if (known.risk_hold === RISK_PENDING) await saleRisk(env, s, a.item || 'game', known.id);
+    return false;
+  }
   const currency = String(a.currency || CURRENCY).toLowerCase(), gbp = currency === CURRENCY;
   const price = Math.max(0, Math.round(a.priceCents)), tax = Math.max(0, Math.min(price, Math.round(a.taxCents || 0)));
   const subsidy = gbp ? Math.max(0, Math.round(a.subsidyPence || 0)) : 0, base = price - tax + subsidy;
@@ -129,6 +134,7 @@ export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<bo
   const cols = 'id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, processing_cents, provider, provider_ref, payment_intent, status, created_at, currency, order_id, commission_bps, fee_policy, tax_cents, presentment_currency, presentment_amount';
   const vals = [id, a.userId, a.projectId, a.ownerId, price, platform, creator, null, a.provider, a.providerRef, a.paymentIntent || null, 'paid', t, currency, a.orderId || null, bps, gbp ? (a.feePolicy || FEE_POLICY) : 'legacy', tax, a.presentment?.currency?.toLowerCase() || null, a.presentment?.amount ?? null];
   const ev = [a.paymentIntent, a.presentment ? `presentment ${a.presentment.amount} ${a.presentment.currency}` : null].filter(Boolean).join(' ') || null;
+  const hold = a.amountMismatch || (gbp && creator > 0 ? RISK_PENDING : null);
   try { await env.DB.batch([
     // a gift (a game only) is the recipient's purchase, with the friend who paid in gifted_by
     a.giftedBy && a.item !== 'skill'
@@ -138,6 +144,11 @@ export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<bo
     ...(gbp && price > 0 ? journal(env, id, 'sale', [['stripe_clearing', price], ['platform_subsidy', subsidy], ['creator_payable', -creator], ['platform_commission', -platform], ['tax_payable', -tax]], { evidence: ev, at: t }) : []),
     env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ?`).bind(a.projectId),
     ...(a.orderId ? [env.DB.prepare("UPDATE orders SET status = 'paid', paid_at = ? WHERE id = ? AND status = 'open'").bind(t, a.orderId)] : []),
+    // Held in the same transaction as the sale (audit R14/E06): an amount that differs from the order is held for an
+    // admin, and every other sale with a creator share waits until its risk check has run, so a check that fails half
+    // way never leaves the earnings payable unchecked.
+    ...(hold ? [env.DB.prepare(`UPDATE ${it.table} SET risk_hold = ? WHERE id = ?`).bind(hold.slice(0, 300), id),
+      env.DB.prepare('UPDATE creator_ledger SET evidence_hold = 1 WHERE ref = ? AND kind = ? AND amount_cents > 0').bind(id, it.kind)] : []),
   ]); } catch (e) {
     // The same payment recorded at the same moment by the webhook and the return page (audit R03/E02): the batch is one
     // transaction, so the loser wrote nothing. It is the same sale, not an error.
@@ -145,11 +156,26 @@ export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<bo
     throw e;
   }
   if (a.amountMismatch) {
-    await holdSale(env, a.item || 'game', id, a.amountMismatch);
+    console.warn('sale earnings held', a.item || 'game', id, a.amountMismatch);
     await moneyAlertMail(env, 'a checkout was paid at another amount than its order', [`Sale ${id} (${a.paymentIntent || a.providerRef}): ${a.amountMismatch}.`, 'The buyer has the item; the sale\'s earnings are held until an admin releases them.']).catch(() => 0);
   }
-  if (gbp && creator > 0) await riskCheck(env, s, a.item || 'game', id).catch((e) => console.error('sale risk check failed', id, (e as Error).message));
+  if (gbp && creator > 0) await saleRisk(env, s, a.item || 'game', id);
   return true;
+}
+
+/** What a sale's risk_hold says while its risk check has not finished. */
+export const RISK_PENDING = 'risk check pending';
+
+/** Runs a new sale's risk check, then lets the sale's earnings count unless the check held it. A check that fails leaves
+ *  the sale held as pending (shown to admins with the other held sales); the next delivery of the payment runs it again. */
+async function saleRisk(env: Env, s: Settings, item: Item, id: string): Promise<void> {
+  const it = ITEM[item];
+  try { await riskCheck(env, s, item, id); }
+  catch (e) { console.error('sale risk check failed, the sale stays held', id, (e as Error).message); return; }
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE ${it.table} SET risk_hold = NULL WHERE id = ? AND risk_hold = ?`).bind(id, RISK_PENDING),
+    env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 0 WHERE ref = ? AND kind = ? AND evidence_hold = 1 AND NOT EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%')`).bind(id, it.kind, id),
+  ]);
 }
 
 /**
@@ -295,7 +321,8 @@ export async function restoreRefund(env: Env, purchaseId: string): Promise<boole
     }
     const old = p.refund_token, tok = crypto.randomUUID(), t = now();
     const lines = (await env.DB.prepare('SELECT account, amount FROM finance_journal WHERE entry = ?').bind(`${p.id}:refund:${old}`).all<{ account: string; amount: number }>()).results;
-    let prior = (await env.DB.prepare("SELECT MAX(CAST(substr(kind, 16) AS INTEGER)) AS n FROM finance_journal WHERE ref = ? AND kind LIKE 'partial_refund:%'").bind(p.id).first<{ n: number | null }>())?.n || 0;
+    // the refunded total before the full refund: the latest partial change (a total can go down again, audit R14)
+    let prior = (await env.DB.prepare("SELECT CAST(substr(kind, 16) AS INTEGER) AS n FROM finance_journal WHERE ref = ? AND kind LIKE 'partial_refund:%' ORDER BY created_at DESC, rowid DESC LIMIT 1").bind(p.id).first<{ n: number | null }>())?.n || 0;
     // A refund that had ended a disputed sale (refundDisputed) booked nothing of its own: the dispute's hold stood for it.
     // When it fails, the sale is paid again with that dispute open again, so the dispute's outcome decides it.
     const disputeHeld = !lines.length && !!p.dispute_ref && !!(await env.DB.prepare('SELECT 1 FROM finance_journal WHERE entry = ?').bind(`${p.id}:dispute:${p.dispute_ref}`).first())
@@ -462,7 +489,7 @@ export async function holdSale(env: Env, item: Item, id: string, reason: string)
   const it = ITEM[item];
   console.warn('sale earnings held', item, id, reason);
   await env.DB.batch([
-    env.DB.prepare(`UPDATE ${it.table} SET risk_hold = ? WHERE id = ? AND (risk_hold IS NULL OR risk_hold LIKE 'resolved:%')`).bind(reason.slice(0, 300), id),
+    env.DB.prepare(`UPDATE ${it.table} SET risk_hold = ? WHERE id = ? AND (risk_hold IS NULL OR risk_hold LIKE 'resolved:%' OR risk_hold = '${RISK_PENDING}')`).bind(reason.slice(0, 300), id),
     env.DB.prepare('UPDATE creator_ledger SET evidence_hold = 1 WHERE ref = ? AND kind = ? AND amount_cents > 0').bind(id, it.kind),
   ]);
 }
@@ -491,7 +518,7 @@ const salesByPayer = (where: string) => `SELECT 'game' AS item, x.id, x.owner_id
 
 /** Holds each of these sales that is not held already (one reason per sale; the first one is kept). */
 async function holdAll(env: Env, rows: { item: Item; id: string; risk_hold?: string | null }[], reason: string): Promise<void> {
-  for (const r of rows) if (!r.risk_hold || r.risk_hold.startsWith('resolved:')) await holdSale(env, r.item, r.id, reason);
+  for (const r of rows) if (!r.risk_hold || r.risk_hold.startsWith('resolved:') || r.risk_hold === RISK_PENDING) await holdSale(env, r.item, r.id, reason);
 }
 
 /**
@@ -650,8 +677,10 @@ export async function partialRefund(env: Env, paymentIntent: string, refundedCen
     // part is applied in proportion
     const scaled = chargeAmount && chargeAmount > 0 && chargeAmount !== p.price_cents ? refundedCents * p.price_cents / chargeAmount : refundedCents;
     const want = Math.min(p.price_cents, Math.max(0, Math.round(scaled)));
-    if (!(p.price_cents > 0) || want <= (p.refunded_cents || 0)) return false;
-    await enqueueRisk(env, p.owner_id, 'partial refund');
+    // Both ways (audit R14/E04): a partial refund that succeeded and then failed or was cancelled lowers the refunded
+    // total again, and the creator's share comes back by the same proportional rule that took it.
+    if (!(p.price_cents > 0) || want === (p.refunded_cents || 0)) return false;
+    if (want > (p.refunded_cents || 0)) await enqueueRisk(env, p.owner_id, 'partial refund');
     if (want >= p.price_cents) return refundPurchase(env, { id: p.id });
     // While a dispute or inquiry is open its hold already took back all of the creator's remaining share (2026-12-12
     // review, S1): the refund is only recorded on the sale. When the dispute closes in the seller's favour, disputeWon
@@ -666,12 +695,15 @@ export async function partialRefund(env: Env, paymentIntent: string, refundedCen
     const a = refundParts(p, p.refunded_cents || 0), b = refundParts(p, want), t = now(), tok = crypto.randomUUID();
     const dc = b.creator - a.creator, dp = b.platform - a.platform, dt = b.tax - a.tax, ds = b.subsidy - a.subsidy;
     const guard = { sql: `EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`, args: [p.id, tok] };
+    // Each change of the refunded total is its own event (keyed on the change's token), so a total that goes 0 → 400 → 0
+    // → 400 books three changes; the guarded update on the total read lets only one caller make each change.
+    const key = `${want}:${tok.slice(0, 8)}`, back = dc < 0;
     const [upd] = await env.DB.batch([
       env.DB.prepare(`UPDATE ${it.table} SET refunded_cents = ?, refund_token = ? WHERE id = ? AND refunded_cents = ? AND status = 'paid'`).bind(want, tok, p.id, p.refunded_cents || 0),
-      ...(p.currency === CURRENCY && dc > 0 ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
-          SELECT ?, 'partial_refund', ?, ?, 'Partly refunded sale', MAX(COALESCE((SELECT MAX(available_at) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), 0), ?), ?, ?, ? WHERE ${guard.sql}`)
-        .bind(p.owner_id, -dc, p.id, p.id, t, t, CURRENCY, `partial_refund:${want}:${p.id}`, ...guard.args)] : []),
-      ...(p.currency === CURRENCY ? journal(env, p.id, `partial_refund:${want}`, [['creator_payable', dc], ['platform_commission', dp], ['tax_payable', dt], ['platform_subsidy', -ds], ['stripe_clearing', -(dc + dp + dt - ds)]], { guard, at: t }) : []),
+      ...(p.currency === CURRENCY && dc !== 0 ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
+          SELECT ?, ?, ?, ?, ?, MAX(COALESCE((SELECT MAX(available_at) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), 0), ?), ?, ?, ? WHERE ${guard.sql}`)
+        .bind(p.owner_id, back ? 'refund_failed' : 'partial_refund', -dc, p.id, back ? 'Refund failed, share restored' : 'Partly refunded sale', p.id, t, t, CURRENCY, `partial_refund:${key}:${p.id}`, ...guard.args)] : []),
+      ...(p.currency === CURRENCY ? journal(env, p.id, `partial_refund:${key}`, [['creator_payable', dc], ['platform_commission', dp], ['tax_payable', dt], ['platform_subsidy', -ds], ['stripe_clearing', -(dc + dp + dt - ds)]], { guard, at: t }) : []),
       env.DB.prepare(`UPDATE orders SET status = 'partially_refunded' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok),
     ]);
     return !!upd.meta.changes;

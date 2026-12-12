@@ -262,7 +262,8 @@ export async function settleStripeRefunds(env: Env, pi: string, chargeAmount?: n
     return 'restored';
   }
   if (done >= total) return (await refundPurchase(env, { id: p.id })) ? 'refunded' : 'none';
-  if (done > 0 && (await partialRefund(env, pi, done))) return 'partial';
+  // a partial refund that failed after it had succeeded lowers the total again (audit R14/E04): the share comes back
+  if (done !== (p.refunded_cents || 0) && (await partialRefund(env, pi, done))) return 'partial';
   return 'none';
 }
 
