@@ -141,6 +141,8 @@ function Panel({ onClose, role }: { onClose: () => void; role: Role }) {
   const [busy, setBusy] = useState(false);
   const [activity, setActivity] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // the assistant is paused or its daily limit is used up: the support team is offered instead
+  const [human, setHuman] = useState(false);
   const scroller = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null), stop = useRef<AbortController | null>(null);
   const stick = useRef(true);
 
@@ -182,7 +184,7 @@ function Panel({ onClose, role }: { onClose: () => void; role: Role }) {
   const send = async (raw: string) => {
     const q = raw.trim();
     if (!q || busy) return;
-    setError(null); setBusy(true); setText(''); stick.current = true;
+    setError(null); setHuman(false); setBusy(true); setText(''); stick.current = true;
     let s = current;
     try {
       if (!s) { s = (await api<{ session: Session }>('/assistant/sessions', { method: 'POST' })).session; setCurrent(s); try { sessionStorage.setItem(KEY, s.id); } catch { /* */ } }
@@ -194,6 +196,7 @@ function Panel({ onClose, role }: { onClose: () => void; role: Role }) {
       const res = await fetch(`/api/assistant/sessions/${s.id}/messages?lang=${encodeURIComponent(getLang())}`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: q }), signal: ctl.signal });
       if (!res.ok || !res.body) {
         const j = await res.json().catch(() => ({}));
+        setHuman(res.status === 429 && (j.code === 'daily_limit' || j.code === 'assistant_paused'));
         throw new Error(res.status === 429 && j.code === 'daily_limit' ? t('You reached today\'s limit of assistant messages. It resets at midnight UTC.', '今天的助手提问次数已用完，UTC 零点重置。')
           : res.status === 429 && j.code === 'assistant_paused' ? t('The assistant is not taking messages right now. Try again later.', '助手暂时不接收消息，请稍后再试。')
           : res.status === 429 ? t('Too many messages at once. Wait a minute and try again.', '提问太频繁了，请稍等一分钟再试。')
@@ -313,6 +316,8 @@ function Panel({ onClose, role }: { onClose: () => void; role: Role }) {
             </div>
           )}
           {error && <p className="as-error" role="alert">{error}</p>}
+          {/* the person can always reach a human, also when the assistant is paused or its daily limit is used up (audit P1-C4) */}
+          {error && human && <p className="as-error"><Link to="/support">{t('Contact the support team instead', '改为联系客服团队')}</Link></p>}
         </div>
       )}
 

@@ -6615,5 +6615,6 @@
   "skill_price_cents must be 0 (free) or a price in pence (GBP).": "skill_price_cents debe ser 0 (gratis) o un precio en peniques (GBP).",
   "A paid game must cost between {game_price_min_cents} and {game_price_max_cents} pence (GBP). Use 0 for a free game.": "Un juego de pago debe costar entre {game_price_min_cents} y {game_price_max_cents} peniques (GBP). Usa 0 para un juego gratis.",
   "A sale price must be at least {sale_price_min_cents} pence (GBP).": "Un precio de oferta debe ser de al menos {sale_price_min_cents} peniques (GBP).",
-  "A sale must take at least {sale_min_percent_off}% off the regular price of {regular} pence: {most} pence or less.": "Una oferta debe rebajar al menos un {sale_min_percent_off}% el precio normal de {regular} peniques: {most} peniques o menos."
+  "A sale must take at least {sale_min_percent_off}% off the regular price of {regular} pence: {most} pence or less.": "Una oferta debe rebajar al menos un {sale_min_percent_off}% el precio normal de {regular} peniques: {most} peniques o menos.",
+  "Contact the support team instead": "Contactar con el equipo de soporte"
 }

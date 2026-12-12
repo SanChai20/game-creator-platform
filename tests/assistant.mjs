@@ -251,3 +251,9 @@ test('audit R19: every page the assistants read is a route the platform serves (
   }
   assert.deepEqual(missing, []);
 });
+
+test('audit P1-C4: when the assistant is paused or its daily limit is used up, the panel offers the support team', () => {
+  const ui = readFileSync(new URL('../web/src/assistant-ui.tsx', import.meta.url), 'utf8');
+  assert.match(ui, /setHuman\(res\.status === 429 && \(j\.code === 'daily_limit' \|\| j\.code === 'assistant_paused'\)\)/);
+  assert.match(ui, /\{error && human && <p className="as-error"><Link to="\/support">/);
+});

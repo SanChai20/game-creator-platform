@@ -6616,5 +6616,6 @@
   "skill_price_cents must be 0 (free) or a price in pence (GBP).": "skill_price_cents는 0(무료) 또는 펜스 단위 가격(영국 파운드)이어야 합니다.",
   "A paid game must cost between {game_price_min_cents} and {game_price_max_cents} pence (GBP). Use 0 for a free game.": "유료 게임의 가격은 {game_price_min_cents}~{game_price_max_cents} 펜스(영국 파운드)여야 합니다. 무료 게임은 0으로 설정하세요.",
   "A sale price must be at least {sale_price_min_cents} pence (GBP).": "할인 가격은 최소 {sale_price_min_cents} 펜스(영국 파운드)여야 합니다.",
-  "A sale must take at least {sale_min_percent_off}% off the regular price of {regular} pence: {most} pence or less.": "할인은 정가 {regular} 펜스에서 최소 {sale_min_percent_off}% 할인되어야 합니다: {most} 펜스 이하."
+  "A sale must take at least {sale_min_percent_off}% off the regular price of {regular} pence: {most} pence or less.": "할인은 정가 {regular} 펜스에서 최소 {sale_min_percent_off}% 할인되어야 합니다: {most} 펜스 이하.",
+  "Contact the support team instead": "대신 지원팀에 문의하기"
 }
