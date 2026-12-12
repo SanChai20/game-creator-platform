@@ -65,6 +65,7 @@ const Gifts = lazyNamed(() => import('./pages/Gifts'), 'Gifts');
 const Download = lazyNamed(() => import('./pages/Download'), 'Download');
 const Creator = lazyNamed(() => import('./pages/Creator'), 'Creator');
 const CreatorAssistant = lazy(() => import('./assistant-ui'));
+const PlayerAssistant = lazyNamed(() => import('./assistant-ui'), 'PlayerAssistant');
 const InboxDock = lazyNamed(() => import('./buyer-inbox'), 'InboxDock');
 const InboxNavCount = lazyNamed(() => import('./buyer-inbox'), 'InboxNavCount');
 const BuyerMessagesPage = lazyNamed(() => import('./buyer-inbox'), 'BuyerMessagesPage');
@@ -193,6 +194,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
   const onDiscover = path === '/categories' || path.startsWith('/c/') || path === '/queue' || path.startsWith('/collections') || path.startsWith('/bundles');
   const onEvents = path.startsWith('/jams');
   const onLibrary = path === '/library' || path === '/purchases' || path === '/gifts' || path === '/clips';
+  const playerAssistantOn = useApp()?.config?.settings?.player_assistant_enabled !== false;
 
   const paletteItems = useMemo<PaletteItem[]>(() => [
     { id: 'p-browse', label: t('Browse all games', '浏览全部游戏'), meta: t('Page', '页面'), to: '/browse', icon: 'search', group: t('Go to', '前往') },
@@ -296,6 +298,11 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
           <Icon kind="search" />
         </button>
       </nav>
+
+      {/* the player assistant: signed-in players, not on the big-screen mode (hidden while a game is playing, support.css) */}
+      {user && !pending && playerAssistantOn && path !== '/tv' && (
+        <Suspense fallback={null}><PlayerAssistant /></Suspense>
+      )}
 
       <CommandPalette
         open={palOpen}
@@ -858,7 +865,7 @@ function AdminRoutes({ user, onLogout }: { user: Me | null; onLogout: () => void
   if (path === '/account') return <Account />;
   let m: RegExpMatchArray | null;
   if (path === '/' || path === '/overview' || path === '/admin' || path === '/admin/overview') return <Admin tab="overview" />;
-  if ((m = path.match(/^\/(?:admin\/)?(settings|users|games|money|reports)$/))) return <Admin tab={m[1]} />;
+  if ((m = path.match(/^\/(?:admin\/)?(settings|users|games|money|reports|helpdesk)$/))) return <Admin tab={m[1]} />;
   return <NotFound />;
 }
 

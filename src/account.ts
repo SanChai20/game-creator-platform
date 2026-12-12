@@ -98,7 +98,10 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare('DELETE FROM login_challenges WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM assistant_sessions WHERE user_id = ?').bind(userId),
-    db.prepare('DELETE FROM assistant_usage WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM assistant_usage WHERE user_id IN (?, ?)').bind(userId, 'p:' + userId),
+    // support requests and their messages (src/support.ts)
+    db.prepare('DELETE FROM support_messages WHERE ticket_id IN (SELECT id FROM support_tickets WHERE user_id = ?)').bind(userId),
+    db.prepare('DELETE FROM support_tickets WHERE user_id = ?').bind(userId),
     // friends lose the account; its chats, requests, invites and blocks go with it (reports about it stay for admins)
     ...(socialDeleteStmts(db, userId) as D1PreparedStatement[]),
     ...(followDeleteStmts(db, userId) as D1PreparedStatement[]),

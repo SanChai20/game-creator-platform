@@ -245,5 +245,10 @@
   "Let creators ask an admin to move a game from the New shelf to the main store": "允许创作者申请管理员将游戏从新品架移入主商店",
   "Days after a declined request before the creator can ask again for the same game": "申请被拒绝后，创作者需等待多少天才能为同一款游戏再次申请",
   "We are checking what this payout route needs before we send it. You do not need to do anything; we will contact you if we need something from you.": "我们正在确认这种收款方式发出前需要的信息。你无需操作；如需你提供什么，我们会联系你。",
-  "This payout route is not available right now. It is tried again automatically.": "这种收款方式暂时不可用，系统会自动重试。"
+  "This payout route is not available right now. It is tried again automatically.": "这种收款方式暂时不可用，系统会自动重试。",
+  "AI": "AI",
+  "Show the player assistant on the Play site to signed-in players": "在游玩站向已登录玩家显示玩家助手",
+  "Messages each account can send the player assistant per day (0: no limit)": "每个账户每天可向玩家助手发送的消息数（0：不限）",
+  "Models per AI task, as \"task=model,model; task=model\" (empty: the defaults; tasks and their defaults are listed under Helpdesk, AI usage)": "每个 AI 任务使用的模型，格式为 \"task=model,model; task=model\"（留空：使用默认；任务及其默认模型见“客服 → AI 用量”）",
+  "Sort new support requests and reports with AI (topic, urgency, likely rule-breaking): hints for the queue, never a decision": "用 AI 为新的客服请求和举报分类（主题、紧急度、是否可能违规）：仅作为队列排序提示，从不做决定"
 }

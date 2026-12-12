@@ -49,6 +49,7 @@ import { grantLicense, isPlan, licenseOf, licenseView, offerOf, planName, syncLi
 import { freeTrendingArgs, freeTrendingOrder, freeTrendingQuery } from '../catalog';
 import { gameAnalytics, ONLINE_WINDOW_MS, onlineNow } from '../analytics';
 import { currentPicks } from '../rankings';
+import { triageGameReport } from '../ai-tasks';
 import { REPORT_REASONS, fileReport, shelfWhere, storeStatus, type ReportReason } from '../store-quality';
 import { askShelf } from '../shelf-requests';
 import { checkIn, sessionStartStmt } from '../play-clock';
@@ -1745,6 +1746,8 @@ api.post('/games/:slug/report', async (c) => {
   const detail = String(b.detail || '').replace(/\s+/g, ' ').trim().slice(0, 1000);
   await logEvent(c.env, p.id, 'player_report', detail ? `${reason}: ${detail}` : reason, p.live_version, 'user:' + u.id);
   await fileReport(c.env, await getSettings(c.env), p, u.id, reason as ReportReason, detail);
+  const work = triageGameReport(c.env, p.id, u.id).catch(() => {});   // a hint for the admin queue, after the answer
+  try { c.executionCtx.waitUntil(work); } catch { await work; }
   return c.json({ ok: true });
 });
 

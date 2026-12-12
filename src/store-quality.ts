@@ -312,14 +312,15 @@ export async function reportQueuePage(env: Env, s: R, opts?: { limit?: number; o
   const [games, tot] = await Promise.all([
     env.DB.prepare(`SELECT p.id, p.slug, p.title, p.status, p.shelf, p.hidden_at, p.hidden_reason, p.live_version, u.email, u.name AS author,
         (SELECT COUNT(*) FROM game_reports r WHERE r.project_id = p.id AND r.status = 'open') AS open,
+        (SELECT MAX(r.ai_risk) FROM game_reports r WHERE r.project_id = p.id AND r.status = 'open') AS ai_risk,
         (SELECT COUNT(*) FROM player_games pg WHERE pg.project_id = p.id AND pg.user_id != p.owner_id) AS players
       FROM projects p JOIN users u ON u.id = p.owner_id
       WHERE ${where}
-      ORDER BY p.hidden_at IS NULL, open DESC LIMIT ?1 OFFSET ?2`).bind(lim, off).all<Record<string, any>>(),
+      ORDER BY p.hidden_at IS NULL, open DESC, ai_risk DESC LIMIT ?1 OFFSET ?2`).bind(lim, off).all<Record<string, any>>(),
     env.DB.prepare(`SELECT COUNT(*) AS n FROM projects p WHERE ${where}`).first<{ n: number }>(),
   ]);
   const ids = games.results.map((g) => g.id);
-  const reports = ids.length ? (await env.DB.prepare(`SELECT r.project_id, r.reason, r.detail, r.version, r.created_at, COALESCE(u.name, 'a player') AS name FROM game_reports r LEFT JOIN users u ON u.id = r.user_id
+  const reports = ids.length ? (await env.DB.prepare(`SELECT r.project_id, r.reason, r.detail, r.version, r.created_at, r.ai_risk, r.ai_severity, COALESCE(u.name, 'a player') AS name FROM game_reports r LEFT JOIN users u ON u.id = r.user_id
       WHERE r.status = 'open' AND r.project_id IN (SELECT value FROM json_each(?)) ORDER BY r.created_at DESC LIMIT 1000`).bind(JSON.stringify(ids)).all<Record<string, any>>()).results : [];
   return {
     total: tot?.n || 0,

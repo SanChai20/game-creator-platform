@@ -586,6 +586,18 @@ export const ERRORS = {
   "copyright.notice_no_longer_disables": "The notice it answers no longer disables the game.",
   "copyright.not_about_your_games": "No copyright notice with that reference is about one of your games.",
   "copyright.action_must_one": "action must be one of: {actions}.",
+  "support.player_assistant_cannot_read": "The player assistant cannot read that.",
+  "support.no_such_request": "No such request.",
+  "support.status_open_or_closed": "status must be open or closed.",
+  "support.no_draft_now": "No draft could be written just now. Try again, or write the answer yourself.",
+  "support.short_subject": "Give your request a short subject.",
+  "support.say_more": "Say a little more about what you need (at least 10 characters).",
+  "support.send_from_creator": "Send this from the Creator site.",
+  "support.send_from_play": "Send this from the Play site.",
+  "support.too_many_open": "You have {max} open requests. Add to one of them, or close one you no longer need.",
+  "support.many_today": "You opened several requests today. Add to an open one instead.",
+  "support.request_full": "This request is full. Open a new one.",
+  "support.write_answer_first": "Write the answer first.",
 };
 
 const esc = (s) => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');

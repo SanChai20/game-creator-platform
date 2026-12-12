@@ -8,6 +8,7 @@ import { readLobby } from '../lobby';
 import { presenceOfUser, pushTo, socialHub, type Presence } from '../social';
 // @ts-ignore plain JS module
 import * as R from '../social-rules.js';
+import { triageSocialReport } from '../ai-tasks';
 import * as P from '../parties.js';
 
 type App = { Bindings: Env; Variables: AppVariables };
@@ -362,5 +363,7 @@ social.post('/reports', async (c) => {
   const r = await rules(() => R.report(c.env.DB, u.id, target, String(b.reason || ''), String(b.detail || ''), b.messages));
   // reporting someone also offers to block them; the page asks separately (b.block)
   if (b.block === true) { await rules(() => R.block(c.env.DB, u.id, target)); await parted(c.env, u.id, target); }
+  // the AI layer rates it for the admin queue once the answer has gone back (a hint for ordering, never a decision)
+  if ((r as { id?: string }).id) { const work = triageSocialReport(c.env, (r as { id: string }).id).catch(() => {}); try { c.executionCtx.waitUntil(work); } catch { await work; } }
   return c.json(r);
 });
