@@ -6586,5 +6586,6 @@
   "Clip not saved": "클립이 저장되지 않았어요",
   "Saving clip · {pct}%": "클립 저장 중 · {pct}%",
   "Clip saved. Open it": "클립 저장됨. 열기",
-  "Your clip is saved. Its link is ready to share.": "클립이 저장됐어요. 링크를 공유할 수 있어요."
+  "Your clip is saved. Its link is ready to share.": "클립이 저장됐어요. 링크를 공유할 수 있어요.",
+  "Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.": "청구지 주소의 국가 또는 지역에서는 유료 구매를 이용할 수 없어 결제 금액을 전액 환불하는 중입니다."
 }

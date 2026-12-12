@@ -53,7 +53,7 @@ export function License() {
     setBusy('confirm');
     api<{ result: string }>('/billing/confirm', { body: { session_id: paid } }).then(async (r) => {
       await refresh();
-      if (r.result === 'blocked_refunded') { toast(t('Paid purchases are not available in the country of your billing address, so your payment was refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款已全额退回。'), true); navigate('/license', true); return; }
+      if (r.result === 'blocked_refunded' || r.result === 'blocked_refund_pending') { toast(r.result === 'blocked_refunded' ? t('Paid purchases are not available in the country of your billing address, so your payment was refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款已全额退回。') : t('Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款正在全额退回。'), true); navigate('/license', true); return; }
       if (r.result === 'duplicate_refunded') { toast(t('You already had a creator license, so this payment was refunded.', '你已拥有创作者许可，本次付款已退回。')); navigate('/console', true); return; }
       toast(t('Creator license active. Welcome to the console.', '创作者许可已生效，欢迎来到控制台。'));
       navigate('/console', true);

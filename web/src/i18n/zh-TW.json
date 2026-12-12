@@ -6607,5 +6607,6 @@
   "Clip not saved": "片段沒有儲存",
   "Saving clip · {pct}%": "正在儲存片段 · {pct}%",
   "Clip saved. Open it": "片段已儲存，點擊開啟",
-  "Your clip is saved. Its link is ready to share.": "片段已儲存，連結可以分享了。"
+  "Your clip is saved. Its link is ready to share.": "片段已儲存，連結可以分享了。",
+  "Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.": "你帳單地址所在的國家或地區不提供付費購買，你的付款正在全額退回。"
 }
