@@ -961,3 +961,19 @@ test('audit R09/E11: the fallback review also accepts a check result at Wise fir
   env.DB.sql.exec("UPDATE payout_profiles SET verification_status = 'passed', recipient_accept_required = 1 WHERE user_id = 'u_maker'");
   assert.equal((await P.payoutGate(env, S, pr()))?.reason, 'recipient_review');
 });
+
+for (const ahead of [20, 1000]) {
+  test(`audit R08 (F13 regression): ${ahead} older held withdrawals ahead do not stop a fundable one in the first run`, async () => {
+    const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+    env.DB.sql.exec('BEGIN');
+    for (let i = 0; i < ahead; i++) {
+      env.DB.sql.exec(`INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_h${i}', 'h${i}@x.test', 'H', '', 'user', 'active', 0)`);
+      env.DB.sql.exec(`INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, hold_reason, requested_at, updated_at)
+        VALUES ('po_h${i}', 'u_h${i}', 500, 0, 500, 'held', 'r_none', 'GBP', 'first_payout_review', ${i + 1}, ${i + 1})`);
+    }
+    env.DB.sql.exec('COMMIT');
+    await P.runPayouts(env, S, wise);
+    assert.ok(payout(env, id).funded_at, 'funded in the first run');
+    assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM payouts WHERE status = 'held'").get().n, ahead, 'the holds stay held');
+  });
+}

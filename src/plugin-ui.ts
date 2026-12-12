@@ -143,7 +143,9 @@ export function isSafeConnectOrigin(raw: unknown): string | null {
   return u.origin.toLowerCase();
 }
 export function connectOrigins(raw: string | null): string[] {
-  return [...new Set(String(raw || '').split(/\s+/).map(isSafeConnectOrigin).filter((o): o is string => !!o))].slice(0, 8);
+  // only bare origins: the frame's address carries origins, so an entry with a path (or anything else) is dropped rather
+  // than widened to its origin (the manifest check, isSafeConnectOrigin on its own, does the normalising)
+  return [...new Set(String(raw || '').split(/\s+/).map((x) => { const o = isSafeConnectOrigin(x); return o && o === x.toLowerCase() ? o : null; }).filter((o): o is string => !!o))].slice(0, 8);
 }
 export function pluginUiFrame(ancestors: string[], connect: string[] = []): Response {
   const anc = [...new Set(ancestors.filter((o) => /^https?:\/\/[a-z0-9.:-]+$/i.test(o)))];
