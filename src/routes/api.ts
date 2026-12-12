@@ -2410,8 +2410,10 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
     await syncStripeRefunds(env, pi);
     const d = await stripe<StripeDispute>(env, 'GET', `/disputes/${encodeURIComponent(o.id)}`).catch(() => o as StripeDispute);
     const r = await applyDispute(env, { ...d, payment_intent: pi });
-    // a new inquiry on a small sale is resolved by refunding it in full; a larger one is sent to an admin
-    if (r === 'held' && d.status === 'warning_needs_response') await autoRefundSmall(env, pi, 'inquiry', d.id, (await getSettings(env)).dispute_fee_cents);
+    // an inquiry on a small sale is resolved by refunding it in full; a larger one is sent to an admin once, when it is new.
+    // The refund is tried again on every event while the inquiry is open (keyed by the dispute, so it is made once), so a
+    // refund that failed after the hold was recorded is not lost when the event is retried.
+    if ((r === 'held' || r === 'open') && d.status === 'warning_needs_response') await autoRefundSmall(env, pi, 'inquiry', d.id, (await getSettings(env)).dispute_fee_cents, r === 'held');
     if (r === 'none') {
       // not a sale: a creator license payment
       if (d.status === 'won' || d.status === 'warning_closed') await restoreCreatorFee(env, pi);
