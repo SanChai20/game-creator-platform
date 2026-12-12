@@ -460,12 +460,13 @@ admin.post('/payouts/final/:user', async (c) => {
   return c.json({ ok: true, quote: await requestPayout(c.env, await getSettings(c.env), user, bal.available, undefined, { final: true }) });
 });
 // A correction to a creator's earnings (for example a payment returned outside Wise's reports): signed pounds and a note,
-// kept with the admin's id. The same key twice counts once.
+// kept with the admin's id. The form makes a key when it opens; a request without one is refused, and the same key
+// twice counts once (audit R11).
 admin.post('/payouts/adjust/:user', async (c) => {
   const me = requireAdmin(c as any), b = await c.req.json<{ amount?: string; note?: string; key?: string }>().catch(() => ({} as { amount?: string; note?: string; key?: string }));
   const raw = String(b.amount ?? '').trim(), neg = raw.startsWith('-'), pence = parsePounds(neg ? raw.slice(1) : raw);
   if (pence == null) throw new AppError(400, 'Enter a non-zero amount in pounds.', 'amount_nonzero');
-  return c.json({ ok: await adjustEarnings(c.env, me.id, c.req.param('user'), neg ? -pence : pence, String(b.note || ''), b.key || undefined) });
+  return c.json({ ok: await adjustEarnings(c.env, me.id, c.req.param('user'), neg ? -pence : pence, String(b.note || ''), String(b.key || '')) });
 });
 // A Stripe refund that failed: the sale was given back automatically; an admin follows up with the buyer and marks it
 // resolved with a note.

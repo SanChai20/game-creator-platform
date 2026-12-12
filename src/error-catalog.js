@@ -521,6 +521,8 @@ export const ERRORS = {
   "payouts.payout_open_short": "A withdrawal is already in progress.",
   "payouts.no_quote": "No withdrawal waits for your authorisation.",
   "payouts.available_changed": "Your available earnings changed. Ask for a new withdrawal.",
+  "payouts.withdrawal_changed_meanwhile": "This withdrawal changed meanwhile. Reload and try again.",
+  "payouts.adjustment_no_request_key": "This adjustment has no request key. Reload the page and try again.",
   "payouts.already_authorised": "This withdrawal was already authorised.",
   "payouts.locked": "This withdrawal can no longer be cancelled.",
   "payouts.not_sent": "Only a sent withdrawal can be marked as received.",

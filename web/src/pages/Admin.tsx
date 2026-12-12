@@ -760,8 +760,8 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
   const checks = (body: Record<string, unknown>, msg: string) => chk && act('c' + chk.f.user_id, async () => { const r = await api<{ profile: any }>(`/admin/payouts/profiles/${chk.f.user_id}/checks`, { body }); setChk({ ...chk, f: { ...chk.f, ...r.profile } }); await reload(); }, msg);
   const openChecks = (f: any) => setChk({ f, form_ref: f.tax_form_ref || '', signed_on: f.tax_signed_at ? new Date(f.tax_signed_at).toISOString().slice(0, 10) : '', treaty: f.tax_treaty || '', tin_match: f.tin_match || 'unchecked', tier2: f.tier2_status || 'none', tier2_ref: f.tier2_ref || '' });
   // a correction to a creator's earnings (signed pounds, with the reason), and a failed refund followed up
-  const [adj, setAdj] = useState<{ user: string; name: string; amount: string; note: string } | null>(null);
-  const adjust = () => adj && act('adj', async () => { await api(`/admin/payouts/adjust/${adj.user}`, { body: { amount: adj.amount, note: adj.note } }); setAdj(null); await reload(); }, t('Earnings adjusted.', '已调整收益。'));
+  const [adj, setAdj] = useState<{ user: string; name: string; amount: string; note: string; key: string } | null>(null);
+  const adjust = () => adj && act('adj', async () => { await api(`/admin/payouts/adjust/${adj.user}`, { body: { amount: adj.amount, note: adj.note, key: adj.key } }); setAdj(null); await reload(); }, t('Earnings adjusted.', '已调整收益。'));
   const [rnote, setRnote] = useState('');
   const resolve = (r: any) => act('r' + r.id, async () => { await api(`/admin/payouts/failed-refunds/${r.id}/resolve`, { body: { note: rnote } }); setRnote(''); await reload(); }, t('Marked as resolved.', '已标记为已处理。'));
   // Wise webhook subscriptions of the payout profile (src/wise.ts wiseWebhookSetup): checked, and the missing ones added
@@ -819,7 +819,7 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
                     {f.eligibility !== 'rejected' && <Button size="sm" disabled={busy === 'v' + f.user_id} onClick={() => review(f, false)}>{t('Not eligible', '不符合条件')}</Button>}
                     {f.eligibility === 'approved' && f.recipient_verified_at && <Button size="sm" variant="ghost" disabled={busy === 'f' + f.user_id} onClick={() => settle(f)}>{t('Final settlement', '最终结算')}</Button>}
                     <Button size="sm" variant="ghost" onClick={() => openChecks(f)}>{t('Checks', '审核')}</Button>
-                    <Button size="sm" variant="ghost" onClick={() => setAdj({ user: f.user_id, name: f.name || f.email, amount: '', note: '' })}>{t('Adjust earnings', '调整收益')}</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setAdj({ user: f.user_id, name: f.name || f.email, amount: '', note: '', key: crypto.randomUUID() })}>{t('Adjust earnings', '调整收益')}</Button>
                   </div></td>
                 </tr>)}</tbody>
               </Table>

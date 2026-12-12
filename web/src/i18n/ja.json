@@ -6613,5 +6613,7 @@
   "Messages each account can send the creator assistant per day (0: paused)": "各アカウントが1日にクリエイターアシスタントへ送信できるメッセージ数（0：停止）",
   "Messages each account can send the player assistant per day (0: paused)": "各アカウントが1日にプレイヤーアシスタントへ送信できるメッセージ数（0：停止）",
   "The assistant is not taking messages right now. Try again later.": "アシスタントは現在メッセージを受け付けていません。しばらくしてからもう一度お試しください。",
-  "Paused by a confirmed finding": "確認済みの違反により出金停止中"
+  "Paused by a confirmed finding": "確認済みの違反により出金停止中",
+  "This withdrawal changed meanwhile. Reload and try again.": "この出金は処理中に変更されました。再読み込みしてもう一度お試しください。",
+  "This adjustment has no request key. Reload the page and try again.": "この調整にはリクエストキーがありません。ページを再読み込みしてもう一度お試しください。"
 }
