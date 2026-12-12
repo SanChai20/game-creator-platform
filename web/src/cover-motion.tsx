@@ -35,10 +35,13 @@ export function CoverMotion({ src, mode = 'auto', mature, className }: { src?: s
     if (mode === 'hover') {
       const host = (el.closest('a, .pl-card, [data-motion-host]') as HTMLElement | null) || el.parentElement;
       if (!host) return;
-      const enter = () => setWant(true), leave = () => setWant(false);
+      const enter = () => { if (!document.hidden) setWant(true); }, leave = () => setWant(false);
+      // a hidden tab plays nothing, even with the pointer or focus still on the card
+      const vis = () => { if (document.hidden) setWant(false); };
       host.addEventListener('pointerenter', enter); host.addEventListener('pointerleave', leave);
       host.addEventListener('focusin', enter); host.addEventListener('focusout', leave);
-      return () => { host.removeEventListener('pointerenter', enter); host.removeEventListener('pointerleave', leave); host.removeEventListener('focusin', enter); host.removeEventListener('focusout', leave); };
+      document.addEventListener('visibilitychange', vis);
+      return () => { host.removeEventListener('pointerenter', enter); host.removeEventListener('pointerleave', leave); host.removeEventListener('focusin', enter); host.removeEventListener('focusout', leave); document.removeEventListener('visibilitychange', vis); };
     }
     if (typeof IntersectionObserver === 'undefined') { setWant(true); return; }
     const io = new IntersectionObserver(([e]) => setWant(e.isIntersecting && e.intersectionRatio >= 0.5), { threshold: [0, 0.5, 1] });
