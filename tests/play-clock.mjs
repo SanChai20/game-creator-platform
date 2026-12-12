@@ -238,3 +238,62 @@ test('item 4: trial launch retries charge floor once on dropped response or fail
   await assert.rejects(() => beginTrial(env, proj, settings, 'u_p', { launchKey: 'lk_tab_five_over', now: T0 + 800 }), /free trial is used up/);
   assert.equal(row(env, "SELECT COUNT(*) AS n FROM trial_launches WHERE launch_key = 'lk_tab_five_over'").n, 0);
 });
+
+// Audit R17: the refund play time counts only what the platform saw open, by server timestamps.
+const { verifiedSeconds, gapAfter } = await import('../src/play-clock.ts');
+const core = await import('../src/clock-core.ts');
+
+test('R17: two tabs open at the same time count their shared time once for the refund play time', async () => {
+  const env = setup();
+  env.DB.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES ('ps2', 'g1', 1, 'live', 'u_p', 'player', ?, ?)").run(T0, T0);
+  for (let k = 1; k <= 10; k++) for (const sid of ['ps1', 'ps2']) await checkIn(env, S, sid, 'u_p', 30_000, T0 + k * 30_000 + (sid === 'ps2' ? 100 : 0));
+  // 5 minutes in two tabs is 5 minutes of play, not 10
+  assert.equal(await playedSeconds(env, 'u_p', 'g1'), 300);
+});
+
+test('R17: a computer that slept for hours does not add the sleep to the refund play time', async () => {
+  const env = setup();
+  for (let k = 1; k <= 4; k++) await checkIn(env, S, 'ps1', 'u_p', 30_000, T0 + k * 30_000);   // 2 minutes
+  const back = T0 + 120_000 + 8 * 3600_000;                                                         // slept 8 hours
+  await checkIn(env, S, 'ps1', 'u_p', 30_000, back);
+  await checkIn(env, S, 'ps1', 'u_p', 30_000, back + 30_000);
+  // 2 minutes, the 60 s grace for the check-in after the sleep, and 30 s after it
+  assert.equal(await playedSeconds(env, 'u_p', 'g1'), 120 + 60 + 30);
+  assert.equal(play(env).gap_ms, 8 * 3600_000 - MAX_CREDIT_MS);
+});
+
+test('R17: a short network drop stays inside the grace and is counted', async () => {
+  const env = setup();
+  await checkIn(env, S, 'ps1', 'u_p', 30_000, T0 + 30_000);
+  await checkIn(env, S, 'ps1', 'u_p', 30_000, T0 + 85_000);   // one check-in lost: 55 s apart
+  await checkIn(env, S, 'ps1', 'u_p', 30_000, T0 + 115_000);
+  assert.equal(play(env).gap_ms, 0);
+  assert.equal(await playedSeconds(env, 'u_p', 'g1'), 115);
+});
+
+test('R17: verifiedSeconds takes the smaller of the sessions summed and the union of their spans', () => {
+  assert.equal(verifiedSeconds([]), 0);
+  assert.equal(verifiedSeconds([{ started_at: 0, seen_at: null }]), 0);
+  assert.equal(verifiedSeconds([{ started_at: 0, seen_at: 60_000 }, { started_at: 120_000, seen_at: 180_000 }]), 120);
+  assert.equal(verifiedSeconds([{ started_at: 0, seen_at: 60_000 }, { started_at: 30_000, seen_at: 90_000 }]), 90);
+  assert.equal(verifiedSeconds([{ started_at: 0, seen_at: 3600_000, gap_ms: 3500_000 }]), 100);
+  assert.equal(gapAfter(0, MAX_CREDIT_MS), 0);
+  assert.equal(gapAfter(0, MAX_CREDIT_MS + 5000), 5000);
+});
+
+test('R17: the play clock at scale records the same gaps as the database clock', async () => {
+  const env = setup();
+  const r = play(env), book = core.emptyBook();
+  book.scopes.g1 = { clock_at: 0, last_counted_at: 0, clock_saved: 0 };
+  const s = core.openInBook(book, r, T0);
+  const times = [T0 + 30_000, T0 + 60_000, T0 + 3600_000, T0 + 3630_000];
+  for (const t of times) { core.checkInBook(book, 'ps1', 'u_p', 30_000, t, 30); await checkIn(env, S, 'ps1', 'u_p', 30_000, t); }
+  assert.equal(s.gap_ms, play(env).gap_ms);
+  assert.ok(core.dirtySessions(book).includes(s));
+  core.markFlushed(book, [s], T0 + 3630_000);
+  assert.equal(s.saved.gap_ms, s.gap_ms);
+  // a book saved before gap_ms existed carries on from zero
+  delete s.gap_ms;
+  core.checkInBook(book, 'ps1', 'u_p', 30_000, T0 + 3660_000, 30);
+  assert.equal(s.gap_ms, 0);
+});

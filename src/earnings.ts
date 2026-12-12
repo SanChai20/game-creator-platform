@@ -11,6 +11,7 @@ import { CURRENCY, FEE_POLICY, commissionBps, refundShare, split, type Commissio
 import { now } from './util';
 import { moneyAlertMail } from './mail';
 import { enqueueRisk, flagSale, recordAccountCard } from './risk';
+import { verifiedSeconds } from './play-clock';
 
 type FeeSettings = Pick<Settings, 'platform_fee_percent' | 'platform_fee_open_percent'>;
 
@@ -44,12 +45,13 @@ const ITEM = {
 /** Seconds this player has spent in a game's live sessions, free trial included, measured by the platform alone: each
  *  session counts from the moment the platform started it (server clock) to the last check-in of the page that showed
  *  the game (src/play-clock.ts), on the platform's own origin. Nothing the game sends (its heartbeats, its own service
- *  calls, what it says about its play time) is used, so a game can neither make itself refundable by under-reporting nor
+ *  calls, what it says about its play time) is used, and stretches with no check-in and overlapping sessions are left
+ *  out (verifiedSeconds, audit R17), so a game can neither make itself refundable by under-reporting nor
  *  block a refund by keeping a session alive after the player left. */
 export async function playedSeconds(env: Env, userId: string, projectId: string): Promise<number> {
-  const r = await env.DB.prepare("SELECT COALESCE(SUM((COALESCE(seen_at, started_at) - started_at) / 1000), 0) AS s FROM plays WHERE user_id = ? AND project_id = ? AND env = 'live'")
-    .bind(userId, projectId).first<{ s: number }>();
-  return Math.round(r?.s || 0);
+  const r = await env.DB.prepare("SELECT started_at, seen_at, gap_ms FROM plays WHERE user_id = ? AND project_id = ? AND env = 'live'")
+    .bind(userId, projectId).all<{ started_at: number; seen_at: number | null; gap_ms: number }>();
+  return verifiedSeconds(r.results);
 }
 
 /** Seconds the game's heartbeats say its sessions ran past the page's last check-in. More than UNCONFIRMED_PLAY_S means

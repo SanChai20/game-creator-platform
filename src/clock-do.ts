@@ -49,8 +49,8 @@ export class PlayClock extends DurableObject<Env> {
   private async session(book: Book, sid: string, player: string, t: number): Promise<ClockSession | null> {
     if (book.sessions[sid]) return book.sessions[sid];
     const db = this.env.DB;
-    const row = await db.prepare('SELECT id, project_id, version, env, user_id, kind, started_at, seen_at, seconds, counted, counted_at, trial, trial_seconds, trial_until, last_beat_at, frames, ready, errors FROM plays WHERE id = ? AND user_id = ?')
-      .bind(sid, player).first<PlayRow & { counted_at: number | null; last_beat_at: number; frames: number; ready: number; errors: number }>();
+    const row = await db.prepare('SELECT id, project_id, version, env, user_id, kind, started_at, seen_at, seconds, counted, counted_at, trial, trial_seconds, trial_until, last_beat_at, frames, ready, errors, gap_ms FROM plays WHERE id = ? AND user_id = ?')
+      .bind(sid, player).first<PlayRow & { counted_at: number | null; gap_ms: number; last_beat_at: number; frames: number; ready: number; errors: number }>();
     if (!row || row.kind === 'verify' || row.trial) return null;
     await this.scope(book, row.project_id, row.env, player);
     if (!book.sessions[sid]) book.sessions[sid] = { ...fromRow(row, t), bound_at: 0 };
@@ -170,8 +170,8 @@ export class PlayClock extends DurableObject<Env> {
     if (!dirty.length) { book.flushed_at = t; return false; }
     const db = this.env.DB, stmts: D1PreparedStatement[] = [];
     for (const s of dirty) {
-      stmts.push(db.prepare('UPDATE plays SET seen_at = ?, seconds = ?, counted = ?, counted_at = ?, last_beat_at = ?, frames = ?, ready = MAX(ready, ?), errors = ? WHERE id = ?')
-        .bind(s.seen_at, s.seconds, s.counted, s.counted_at, s.last_beat_at, s.frames, s.ready, s.errors, s.id));
+      stmts.push(db.prepare('UPDATE plays SET seen_at = ?, seconds = ?, counted = ?, counted_at = ?, last_beat_at = ?, frames = ?, ready = MAX(ready, ?), errors = ?, gap_ms = ? WHERE id = ?')
+        .bind(s.seen_at, s.seconds, s.counted, s.counted_at, s.last_beat_at, s.frames, s.ready, s.errors, s.gap_ms, s.id));
       if (s.kind !== 'verify' && (s.record_add || (s.record_first && s.seen_at !== null))) {
         const scope = scopeOf(s.project_id, s.env), sc = book.scopes[scope], at = s.seen_at ?? t;
         stmts.push(db.prepare(`INSERT INTO player_games (project_id, user_id, first_at, last_at, sessions, seconds, last_version, clock_at) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7)

@@ -53,8 +53,10 @@ async function buy(env, project, pi) {
   await recordPurchase(env, SALE, { userId: 'u_buyer', projectId: project, ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_' + pi, paymentIntent: pi });
   return env.DB.sql.prepare('SELECT * FROM purchases WHERE payment_intent = ?').get(pi);
 }
+// each session ends a little before the one recorded before it, so sessions never overlap (overlapping time counts once, R17)
+let earlier = 0;
 const play = (env, project, seconds, extra = 0) => {
-  const t = Date.now();
+  const t = Date.now() - (earlier++) * 1000 * 1000;
   env.DB.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, started_at, last_beat_at, seen_at, seconds) VALUES (?, ?, 1, 'live', 'u_buyer', ?, ?, ?, 0)")
     .run('pl_' + Math.random().toString(36).slice(2), project, t - seconds * 1000, t + extra * 1000, t);
 };
