@@ -282,10 +282,10 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
   await env.DB.batch([
     env.DB.prepare(`UPDATE payout_profiles SET wise_recipient_id = ?, recipient_currency = ?, recipient_type = ?, recipient_summary = ?, recipient_verified_at = ?, recipient_usable_at = ?,
         recipient_country = ?, recipient_holder = ?, recipient_last4 = ?, verification_type = ?, verification_outcome = ?, verification_resolved_name = ?, verification_status = ?, verification_attempts = ?,
-        fallback_doc_reviewed_at = NULL, fallback_doc_reviewed_by = NULL, updated_at = ? WHERE user_id = ?`)
-      .bind(r.id, r.currency, r.type, summary.slice(0, 80), t, usable, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, attempts, t, userId),
-    env.DB.prepare(`INSERT OR REPLACE INTO payout_recipients (id, user_id, currency, type, country, holder, last4, verification_type, verification_outcome, resolved_name, verification_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(r.id, userId, r.currency, r.type, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, t),
+        fallback_doc_reviewed_at = NULL, fallback_doc_reviewed_by = NULL, recipient_hash = ?, updated_at = ? WHERE user_id = ?`)
+      .bind(r.id, r.currency, r.type, summary.slice(0, 80), t, usable, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, attempts, r.accountHash ?? null, t, userId),
+    env.DB.prepare(`INSERT OR REPLACE INTO payout_recipients (id, user_id, currency, type, country, holder, last4, verification_type, verification_outcome, resolved_name, verification_status, recipient_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(r.id, userId, r.currency, r.type, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, r.accountHash ?? null, t),
     ...(old && old !== r.id ? [env.DB.prepare('UPDATE payout_recipients SET replaced_at = ? WHERE id = ? AND replaced_at IS NULL').bind(t, old)] : []),
   ]);
   if (old && old !== r.id) await retireRecipients(env, api).catch((err) => console.error('recipient deactivation failed', (err as Error).message));

@@ -7,7 +7,8 @@
 // a new one, the list of earlier ones, and deleting one or all of them.
 import './assistant.css';
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ago, api, getLang, navigate, t } from './lib';
+import { createPortal } from 'react-dom';
+import { Link, ago, api, getLang, navigate, t } from './lib';
 import { ask } from './ask';
 import { Button } from './ui';
 import { Icon } from './ui/icons';
@@ -52,6 +53,13 @@ const STARTERS = () => [
   t('What does a version need before I can publish it?', '一个版本要满足什么条件才能发布？'),
 ];
 
+// A HearthCade link in an answer opens in the app (the other HearthCade site in this tab), like any other link on the
+// page; on a phone the panel covers the page, so it steps aside first.
+function AnswerLink({ href, children }: { href: string; children: ReactNode }) {
+  const close = () => { if (window.matchMedia('(max-width: 720px)').matches) dispatchEvent(new CustomEvent('hc:dock-open', { detail: 'page' })); };
+  return <Link to={href} onClick={close}>{children}</Link>;
+}
+
 // ----- answers: a small Markdown reader that builds elements (never HTML), keeps only HearthCade links, no pictures -----
 function inline(text: string, key: string): ReactNode[] {
   const out: ReactNode[] = [];
@@ -64,8 +72,8 @@ function inline(text: string, key: string): ReactNode[] {
     else if (m[2]) out.push(<b key={k}>{inline(m[2], k)}</b>);
     else if (m[3]) out.push(<i key={k}>{m[3]}</i>);
     else if (m[4] !== undefined) out.push(m[4]);   // a picture: only its words
-    else if (m[5]) { const href = safeHref(m[6], location.href); out.push(href ? <a key={k} href={href} target={href.startsWith('/') ? undefined : '_blank'} rel="noreferrer">{m[5]}</a> : `${m[5]} (${m[6]})`); }
-    else if (m[7]) { const href = safeHref(m[7], location.href); out.push(href ? <a key={k} href={href} target="_blank" rel="noreferrer">{m[7]}</a> : m[7]); }
+    else if (m[5]) { const href = safeHref(m[6], location.href); out.push(href ? <AnswerLink key={k} href={href}>{m[5]}</AnswerLink> : `${m[5]} (${m[6]})`); }
+    else if (m[7]) { const href = safeHref(m[7], location.href); out.push(href ? <AnswerLink key={k} href={href}>{m[7]}</AnswerLink> : m[7]); }
     last = m.index + m[0].length;
   }
   if (last < text.length) out.push(text.slice(last));
@@ -233,7 +241,7 @@ function Panel({ onClose, role }: { onClose: () => void; role: Role }) {
   const left = usage && usage.limit > 0 ? Math.max(0, usage.limit - usage.used) : null;
 
   return (
-    <section className="as-panel surface-float" role="dialog" aria-label={name}>
+    <section className={'as-panel surface-float' + (role === 'player' ? ' as-panel--play' : '')} role="dialog" aria-label={name}>
       <header className="as-head">
         <span className="as-mark" aria-hidden="true"><Icon kind="ask" /></span>
         <div className="as-title">
@@ -326,7 +334,9 @@ function Panel({ onClose, role }: { onClose: () => void; role: Role }) {
   );
 }
 
-/** The corner button and its panel. Mounted by the Creator shell for licensed creators, by the Play shell for players. */
+/** The button and its panel. The Creator shell mounts it in the corner for licensed creators; the Play shell puts the
+ *  player's button at the end of its bottom dock (the round key-coloured button), so it never covers the dock. The panel
+ *  goes to the page's body: the dock is transformed, which would otherwise pin a fixed panel to the dock. */
 function Assistant({ role }: { role: Role }) {
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -345,8 +355,8 @@ function Assistant({ role }: { role: Role }) {
   const label = role === 'creator' ? t('Questions? Ask the creator assistant', '有疑问？问问创作助手') : t('Questions? Ask the player assistant', '有疑问？问问玩家助手');
   return (
     <>
-      {open && <Panel role={role} onClose={() => setOpen(false)} />}
-      <button type="button" className={'as-fab surface-float' + (role === 'player' ? ' as-fab--play' : '') + (open ? ' is-open' : '')} aria-expanded={open} aria-label={open ? t('Close the assistant', '关闭助手') : label} title={label} onClick={() => setOpen(!open)}>
+      {open && createPortal(<Panel role={role} onClose={() => setOpen(false)} />, document.body)}
+      <button type="button" className={(role === 'player' ? 'pl-orb as-orb' : 'as-fab surface-float') + (open ? ' is-open' : '')} aria-expanded={open} aria-label={open ? t('Close the assistant', '关闭助手') : label} title={label} onClick={() => setOpen(!open)}>
         <Icon kind={open ? 'x' : 'ask'} />
       </button>
     </>

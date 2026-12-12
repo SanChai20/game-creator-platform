@@ -25,8 +25,12 @@
 .as-handoff-done { display: grid; gap: 6px; padding: 10px 12px; border-radius: 14px; background: rgb(var(--good-rgb, var(--accent-rgb)) / .1); }
 .as-handoff-done p { margin: 0; font-size: var(--fs-sm); }
 
-/* the player assistant's button sits above the Play site's bottom bar on phones */
-@media (max-width: 640px) {
-  .as-fab.as-fab--play { bottom: calc(max(16px, env(safe-area-inset-bottom, 0px) + 12px) + 72px); }
+/* The player assistant's button is the round one at the end of the Play dock (store.css .pl-orb); its panel opens above
+   the dock (68px tall, max(20px, safe area) from the bottom). On phones the panel covers the screen (assistant.css). */
+.pl-dock .as-orb svg { width: 26px; height: 26px; }
+@media (min-width: 641px) {
+  .as-panel.as-panel--play {
+    bottom: calc(max(20px, env(safe-area-inset-bottom, 0px)) + 68px + 12px);
+    height: min(680px, calc(100dvh - 200px));
+  }
 }
-html.gcp-play .as-fab--play { display: none; }

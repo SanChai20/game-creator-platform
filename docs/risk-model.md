@@ -157,5 +157,5 @@ Counsel should review this paragraph before it is added to the Creator Distribut
 
 - Confirm in a Stripe sandbox that `outcome.risk_level` is present on Radar Standard charges (D4). The sandbox key in
   this environment had expired.
-- Store the Wise recipient hash only after a sandbox check shows what it covers (D6).
+- D6 done: `recipient_hash` is Wise's `details.hashedByLooseHashAlgorithm` (GET /v2/accounts/{id}), which the sandbox showed depends only on the account details, not the holder name. The top-level `hash` changes with the name and the recipient id and is not used.
 - Counsel: the evidence retention period and reporting duties (D8).

@@ -264,7 +264,7 @@ export interface StageViewport {
 /** A recording of the game the player made (Record clip): the video and how long it is. */
 export interface ClipTake { blob: Blob; type: string; ms: number }
 
-export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, onSessionEnded, onQuit, orientation = 'any', badge, ctl, blur, tools, controls, starting = false, onCaptureHook, social = false, viewport = null, onClip, bar = true, onActive, splashMark }: {
+export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, onSessionEnded, onQuit, orientation = 'any', badge, ctl, blur, tools, controls, starting = false, onCaptureHook, social = false, viewport = null, onClip, bar = true, onActive, splashMark, wide = false }: {
   /** Players can record a clip of the game (at most 30 seconds); the recording is handed over here. */
   onClip?: (c: ClipTake) => void;
   /** Friends on the platform: the game's GCP.friends / GCP.presence messages reach the friends panel (the game page sets it). */
@@ -276,6 +276,9 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
   /** The bar under the game (its note, Quit and Fullscreen). The Workbench's preview has its own toolbar and drives the
       stage through ctl instead. */
   bar?: boolean;
+  /** Wide play on the game page: the stage takes the whole column, as tall as the screen allows, and the game's frame
+   *  takes the stage's size (as in fullscreen) instead of the play window scaled to fit. Not fullscreen: the page stays. */
+  wide?: boolean;
   /** The stage started or stopped filling the screen (real fullscreen or the immersive viewport). */
   onActive?: (on: boolean) => void;
   /** Extra buttons in the bar under the game (the console's preview puts its feedback capture there). */
@@ -474,10 +477,11 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
   const simTouch = viewport ? (viewport.touch ?? true) : handheld;
   const frameW = viewport ? viewport.w : playWin.w;
   const frameH = viewport ? viewport.h : playWin.h;
+  const fillsBox = active || (wide && !viewport);   // the frame takes the stage's own size
   const frameScale = viewport ? viewport.scale : playWin.scale;
   const post = useCallback(() => {
-    frame.current?.contentWindow?.postMessage({ gcp: 'display', fullscreen: active, mode: fs ? 'fullscreen' : immersive ? 'immersive' : 'inline', orientation: want, touch: simTouch, edgeToEdge: edge, safe: edge ? insets : NO_INSETS, paused: menu || hung || held || asking || sideways, menu: menu || held, controls: padCfg, controlsOn: padPref, uiSize, scale: active ? 1 : frameScale }, '*');
-  }, [active, fs, immersive, want, simTouch, edge, insets, menu, hung, held, asking, sideways, JSON.stringify(padCfg), padPref, uiSize, frameW, frameH, frameScale]); // eslint-disable-line react-hooks/exhaustive-deps
+    frame.current?.contentWindow?.postMessage({ gcp: 'display', fullscreen: active, mode: fs ? 'fullscreen' : immersive ? 'immersive' : 'inline', orientation: want, touch: simTouch, edgeToEdge: edge, safe: edge ? insets : NO_INSETS, paused: menu || hung || held || asking || sideways, menu: menu || held, controls: padCfg, controlsOn: padPref, uiSize, scale: fillsBox ? 1 : frameScale }, '*');
+  }, [active, fillsBox, fs, immersive, want, simTouch, edge, insets, menu, hung, held, asking, sideways, JSON.stringify(padCfg), padPref, uiSize, frameW, frameH, frameScale]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setPadPref(readControlsPref(seed)); }, [seed]);
   useEffect(() => { if (!url) { setPadState({ available: false, shown: false }); setHeld(false); } }, [url]);
   const uiSizeRef = useRef(uiSize), seedRef = useRef(seed); uiSizeRef.current = uiSize; seedRef.current = seed;
@@ -657,15 +661,18 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
       ? { width: viewport.displayW, height: viewport.displayH, maxWidth: '100%', aspectRatio: 'auto', marginInline: 'auto' }
       // a game in its play window: the stage has the window's shape (16:9), so no black band shows under the frame (the
       // CSS default, 16:10, is for the poster before it starts)
-      : { maxWidth: playWin.w, marginInline: 'auto', ...(url ? { aspectRatio: `${playWin.w} / ${playWin.h}` } : {}) };
+      : wide && url
+        // wide play: the whole column, 16:9 until the screen runs out of height, then wider than 16:9 (store.css caps it)
+        ? { aspectRatio: '16 / 9' }
+        : { maxWidth: playWin.w, marginInline: 'auto', ...(url ? { aspectRatio: `${playWin.w} / ${playWin.h}` } : {}) };
   return (
     <div>
       <div className={simulated ? 'pv-mat' : undefined}>
         <div className={simulated ? 'pv-device-shell' : undefined}>
           <div className={simulated ? `pv-bezel pv-${viewport.device}${viewport.w > viewport.h ? ' is-landscape' : ''}` : undefined}>
-            <div className={'stage ink' + (immersive ? ' immersive' : '') + (active ? ' filled' : '') + (edge ? ' edge' : '') + (asking ? ' tuck' : '')} ref={box}
+            <div className={'stage ink' + (wide && url && !viewport ? ' wide' : '') + (immersive ? ' immersive' : '') + (active ? ' filled' : '') + (edge ? ' edge' : '') + (asking ? ' tuck' : '')} ref={box}
               style={stageStyle}>
-            {url ? <iframe ref={frame} src={url} title="Game" style={active ? undefined : { inset: 'auto', top: 0, left: 0, width: frameW, height: frameH, maxWidth: 'none', maxHeight: 'none', transform: frameScale < 1 ? `scale(${frameScale})` : undefined, transformOrigin: '0 0' }} onLoad={() => { post(); postLang(); }} inert={menu || hung || held || asking} sandbox={GAME_SANDBOX} allow="gamepad; autoplay; clipboard-write; accelerometer; gyroscope; screen-wake-lock; xr-spatial-tracking; cross-origin-isolated" /> : (
+            {url ? <iframe ref={frame} src={url} title="Game" style={fillsBox ? undefined : { inset: 'auto', top: 0, left: 0, width: frameW, height: frameH, maxWidth: 'none', maxHeight: 'none', transform: frameScale < 1 ? `scale(${frameScale})` : undefined, transformOrigin: '0 0' }} onLoad={() => { post(); postLang(); }} inert={menu || hung || held || asking} sandbox={GAME_SANDBOX} allow="gamepad; autoplay; clipboard-write; accelerometer; gyroscope; screen-wake-lock; xr-spatial-tracking; cross-origin-isolated" /> : (
               <><div className={'poster' + (blur && poster ? ' mature-blur' : '')} style={poster ? { backgroundImage: `url(${poster})` } : artStyle(seed)}>{poster && !blur && <CoverMotion src={posterMotion} />}</div><div className="over">{children}</div></>
             )}
         {splash.phase !== 'off' && <Splash out={splash.phase === 'out'} mark={splashMark} />}

@@ -294,15 +294,11 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
         <Link to="/categories" aria-current={onDiscover ? 'page' : undefined}><Icon kind="grid" /><span>{t('Discover', '发现')}</span></Link>
         <Link to="/jams" aria-current={onEvents ? 'page' : undefined}><Icon kind="spark" /><span>{t('Events', '活动')}</span></Link>
         <Link to={user ? '/library' : loginUrl()} aria-current={onLibrary ? 'page' : undefined}><Icon kind="shelf" /><span>{t('Library', '游戏库')}</span></Link>
-        <button className="pl-orb" type="button" onClick={openPal} aria-label={t('Search', '搜索')}>
-          <Icon kind="search" />
-        </button>
+        {/* the round button ends the dock with the player assistant (signed-in players; search is in the top bar) */}
+        {user && !pending && playerAssistantOn && path !== '/tv' && (
+          <Suspense fallback={<span className="pl-orb as-orb" aria-hidden="true"><Icon kind="ask" /></span>}><PlayerAssistant /></Suspense>
+        )}
       </nav>
-
-      {/* the player assistant: signed-in players, not on the big-screen mode (hidden while a game is playing, support.css) */}
-      {user && !pending && playerAssistantOn && path !== '/tv' && (
-        <Suspense fallback={null}><PlayerAssistant /></Suspense>
-      )}
 
       <CommandPalette
         open={palOpen}
