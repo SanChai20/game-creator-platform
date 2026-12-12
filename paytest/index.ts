@@ -19,7 +19,7 @@ import { keyMode } from '../src/stripe-sandbox';
 import { wise, wiseMode, WiseNoBalanceOption, WiseRateLimited, WiseUnknown, type WiseApi } from '../src/wise';
 import { getSettings } from '../src/settings';
 import { runJob } from '../src/rankings';
-import { authorizePayout, balanceOf, bindRecipient, disputeExposure, fillProcessingFees, PAYOUT_LEASE, requestPayout, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
+import { authorizePayout, balanceOf, bindRecipient, disputeExposure, fillProcessingFees, PAYOUT_LEASE, recordChecks, requestPayout, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
 import { acquire, release } from '../src/locks';
 import { retryStripeEvents } from '../src/routes/api';
 import { reconcileCash } from '../src/cash';
@@ -212,9 +212,15 @@ async function findPayment(env: Env, orderId: string): Promise<any | null> {
  *   fund:                unknown_before | unknown_after (funded at Wise, answer lost) | created | rejected:<code> | throw:<code>
  *   getTransfer, findTransfer, cancelTransfer, transferRequirements, gbpBalance, deactivateRecipient: unknown
  *   transferRequirements: purpose   (one more required choice, none of whose values is acceptable)
- *   createRecipient:     verify:<TYPE>:<OUTCOME>[:<resolved name>]   (the recipient is made at Wise; this is its name-check result)
+ *   createRecipient:     verify:<TYPE>:<OUTCOME>[:<resolved name>][|accept[=<quoteId>]]   (the recipient is made at Wise;
+ *                        this is its name-check result; |accept marks it requiresCustomerAcceptance, with the quote the
+ *                        confirmation was made against when one is given, F10)
+ *   acceptConfirmation:  ok (answered as accepted, not sent to the sandbox) | refuse:<code> (Wise refuses, HTTP 422) | unknown
+ *                        Without a plan the call goes to the sandbox. Every call is logged as
+ *                        acceptConfirmation:<recipient>:<quote or none>:<answer>; hooks.duringAccept runs inside the call
+ *                        (before the answer), to change the recipient while the acceptance is under way.
  */
-function faultyWise(env: Env, plan: Record<string, string>, log: string[]): WiseApi {
+function faultyWise(env: Env, plan: Record<string, string>, log: string[], hooks: { duringAccept?: () => Promise<unknown> } = {}): WiseApi {
   const real = wise(env), used = new Set<string>();
   const take = (k: string): string => {
     const v = String(plan?.[k] || '');
@@ -239,11 +245,22 @@ function faultyWise(env: Env, plan: Record<string, string>, log: string[]): Wise
     async createRecipient(a) {
       const f = take('createRecipient'), r = await real.createRecipient(a);
       if (!f.startsWith('verify:')) return r;
-      const [, type, outcome, ...name] = f.split(':');
-      return { ...r, verifications: [{ type, outcome, resolvedName: name.length ? name.join(':') : null }] };
+      const bar = f.indexOf('|accept'), acc = bar >= 0 ? f.slice(bar + 7) : null;
+      const [, type, outcome, ...name] = (bar >= 0 ? f.slice(0, bar) : f).split(':');
+      const quote = acc && acc.startsWith('=') ? acc.slice(1) : null;
+      return { ...r, verifications: [{ type, outcome, resolvedName: name.length ? name.join(':') : null, ...(acc !== null ? { requiresAcceptance: true } : {}) }], ...(acc !== null ? { confirmationQuoteId: quote } : {}) };
     },
     async deactivateRecipient(id) { if (take('deactivateRecipient') === 'unknown') throw lost('deactivateRecipient'); return real.deactivateRecipient(id); },
-    async acceptConfirmation(id, quoteId) { return real.acceptConfirmation(id, quoteId); },
+    async acceptConfirmation(id, quoteId) {
+      const f = take('acceptConfirmation');
+      if (hooks.duringAccept) await hooks.duringAccept();
+      const entry = `acceptConfirmation:${id}:${quoteId || 'none'}`;
+      if (f === 'unknown') { log.push(entry + ':unknown'); throw lost('acceptConfirmation'); }
+      if (f.startsWith('refuse:')) { log.push(entry + ':refused'); throw Object.assign(new AppError(502, `Payout service: ${f.slice(7)}`, 'wise_error', f.slice(7)), { httpStatus: 422 }); }
+      if (f === 'ok') { log.push(entry + ':ok'); return; }
+      try { await real.acceptConfirmation(id, quoteId); log.push(entry + ':sandbox_ok'); }
+      catch (e) { log.push(entry + ':sandbox_refused:' + String((e as AppError).hint || (e as Error).message).slice(0, 120)); throw e; }
+    },
     async createTransfer(a) {
       const f = take('createTransfer');
       if (f === 'unknown_before') throw lost('createTransfer');
@@ -443,6 +460,28 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
       const a = e as AppError & { fields?: unknown };
       if (!(e instanceof AppError)) throw e;
       return J({ ok: false, status: a.status, code: a.code, error: a.message, hint: a.hint ?? null, fields: a.fields ?? null, faults }, 200);
+    }
+  }
+  if (p === 'checks' && m === 'POST') {
+    // An admin's review results (src/payouts.ts recordChecks, the function behind POST /api/admin/payouts/profiles/:user/checks)
+    // with chosen Wise answers (faultyWise), because the admin route always uses the real client. It bypasses only what the
+    // route does before calling recordChecks: the admin sign-in and role check (requireAdmin) and its JSON parsing.
+    //   { admin, user, body: { recipient: 'approve' }, wise: { acceptConfirmation: 'refuse:...' }, during: { type, details, wise } }
+    // during: inside the acceptance call, the creator links another account through bindRecipient (the real function the
+    // payout-recipient route calls, with its own plan), as if they changed account while the admin approved.
+    const b = await body(), faults: string[] = [], user = String(b.user || ''), s = await getSettings(env);
+    const during = b.during && typeof b.during === 'object' ? b.during : null;
+    let rebound: unknown = null;
+    const hooks = during ? { duringAccept: async () => {
+      try { const pr = await bindRecipient(env, s, user, { type: during.type, details: during.details }, faultyWise(env, during.wise || {}, faults)); rebound = { ok: true, recipient: pr.wise_recipient_id, verification_status: pr.verification_status }; }
+      catch (e) { rebound = { ok: false, error: String((e as Error).message).slice(0, 200), code: (e as AppError).code ?? null }; }
+    } } : {};
+    try {
+      const profile = await recordChecks(env, String(b.admin || 'paytest'), user, b.body || {}, faultyWise(env, b.wise || {}, faults, hooks));
+      return J({ ok: true, profile, faults, rebound });
+    } catch (e) {
+      if (!(e instanceof AppError)) throw e;
+      return J({ ok: false, status: e.status, code: e.code, error: e.message, hint: e.hint ?? null, faults, rebound }, 200);
     }
   }
   if (p === 'lease' && m === 'POST') {
