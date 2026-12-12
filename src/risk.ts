@@ -516,7 +516,10 @@ export async function updateCase(env: Env, creatorId: string, facts: Facts | nul
   const level = Math.max(levelFor(counted, tier), prev?.manual_level ?? 0, prev?.finding_level ?? 0), shadowLevel = Math.max(levelFor(live, tier), level);
   const index = riskIndex(counted), redline = counted.some((s) => s.redline && s.strength !== 'weak');
   const sla = level >= 3 ? st.risk_review_sla_hours_l3 : redline ? st.risk_review_sla_hours_redline : st.risk_review_sla_hours_l2;
-  const due = level >= 2 ? (prev && prev.level >= 2 && prev.review_due_at ? prev.review_due_at : at + businessHours(at, sla)) : null;
+  // A case keeps its deadline while it stays open; one that escalates (L2 to L3) is due by the earlier of the old date and
+  // the higher level's own review time (re-verification F17).
+  const fresh = at + businessHours(at, sla);
+  const due = level >= 2 ? (prev && prev.level >= 2 && prev.review_due_at ? (level > prev.level ? Math.min(prev.review_due_at, fresh) : prev.review_due_at) : fresh) : null;
   if (!prev && !live.length) return { level: 0, shadowLevel: 0 };
   await env.DB.prepare(`INSERT INTO risk_cases (creator_id, level, level_since, shadow_level, risk_index, trust_tier, review_due_at, restricted_at, ever_restricted, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?3)
       ON CONFLICT(creator_id) DO UPDATE SET level_since = CASE WHEN level = excluded.level THEN level_since ELSE excluded.level_since END, level = excluded.level, shadow_level = excluded.shadow_level,

@@ -625,3 +625,20 @@ test('signal ids follow from creator, code and episode, so racing evaluations wr
   const orphan = env.DB.sql.prepare('SELECT COUNT(*) AS n FROM risk_signal_sales l LEFT JOIN risk_signals s ON s.id = l.signal_id WHERE s.id IS NULL').get().n;
   assert.equal(orphan, 0);
 });
+
+test('re-verification F17: a case escalated from L2 to L3 is due by the L3 review time, never later than before', async () => {
+  const env = await world(2);
+  const at = Date.now(), far = at + 400 * DAY;
+  env.DB.sql.exec(`INSERT INTO risk_cases (creator_id, level, manual_level, level_since, review_due_at, updated_at) VALUES ('maker', 2, 2, 0, ${far}, 0)`);
+  await R.updateCase(env, 'maker', null, { ...PAY, ...ON }, at);   // still L2: the deadline stays
+  assert.equal(env.DB.sql.prepare('SELECT review_due_at FROM risk_cases').get().review_due_at, far);
+  env.DB.sql.exec('UPDATE risk_cases SET manual_level = 3');
+  await R.updateCase(env, 'maker', null, { ...PAY, ...ON }, at);
+  const due = env.DB.sql.prepare('SELECT level, review_due_at FROM risk_cases').get();
+  assert.equal(due.level, 3);
+  assert.ok(due.review_due_at < far && due.review_due_at > at, 'moved to the L3 review time');
+  // an old date that is already earlier stays
+  env.DB.sql.exec(`UPDATE risk_cases SET level = 2, manual_level = 3, review_due_at = ${at + 1000}`);
+  await R.updateCase(env, 'maker', null, { ...PAY, ...ON }, at);
+  assert.equal(env.DB.sql.prepare('SELECT review_due_at FROM risk_cases').get().review_due_at, at + 1000);
+});

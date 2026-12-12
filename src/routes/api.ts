@@ -25,7 +25,7 @@ import { deleteAccount, deleteBlocker } from '../account';
 import { devMailOn, devOutbox, payoutActionMail, testMailbox } from '../mail';
 import { retryInbox } from '../stripe-inbox';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
-import { applyDispute, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
+import { applyDispute, journal, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
 import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
@@ -46,7 +46,7 @@ import { MOTION, removeCoverVideo, reviewPassOk, storeCoverVideo } from '../cove
 import { ensureCompat, ensureVersionMeta, getProject, getVersion, listFiles, logEvent, ownedProject, publicVersion, updateProjectMeta, versionEligible } from '../projects';
 import { budgetOf, latestRequest } from '../storage';
 import { getSettings, SETTING_DEFS } from '../settings';
-import { grantLicense, isPlan, licenseOf, licenseView, offerOf, planName, syncLicense } from '../license';
+import { bookLicenseChange, grantLicense, isPlan, licenseOf, licenseSaleLines, licenseView, offerOf, planName, syncLicense } from '../license';
 import { freeTrendingArgs, freeTrendingOrder, freeTrendingQuery } from '../catalog';
 import { gameAnalytics, ONLINE_WINDOW_MS, onlineNow } from '../analytics';
 import { currentPicks } from '../rankings';
@@ -2259,7 +2259,8 @@ async function revokeCreatorFee(env: Env, paymentIntent: string, status: 'refund
   if (!sid) return;
   const pay = await env.DB.prepare("SELECT id, user_id FROM payments WHERE provider_ref = ? AND kind = 'creator_fee' AND status = 'paid'").bind(sid).first<{ id: string; user_id: string }>();
   if (!pay) return;
-  await env.DB.prepare("UPDATE payments SET status = ? WHERE id = ? AND status = 'paid'").bind(status, pay.id).run();
+  const r = await env.DB.prepare("UPDATE payments SET status = ? WHERE id = ? AND status = 'paid'").bind(status, pay.id).run();
+  if (r.meta.changes) await bookLicenseChange(env, pay.id, status === 'refunded' ? 'license_refund' : 'license_dispute');   // F16
   await syncLicense(env, pay.user_id);   // any other paid grant (an admin grant, a later payment) still counts
   const u = await userById(env, pay.user_id);
   if (u && !u.creator) await revokeAccountAccess(env, pay.user_id).catch(() => {});
@@ -2271,7 +2272,8 @@ async function restoreCreatorFee(env: Env, paymentIntent: string): Promise<void>
   if (!sid) return;
   const pay = await env.DB.prepare("SELECT id, user_id FROM payments WHERE provider_ref = ? AND kind = 'creator_fee' AND status = 'disputed'").bind(sid).first<{ id: string; user_id: string }>();
   if (!pay) return;
-  await env.DB.prepare("UPDATE payments SET status = 'paid' WHERE id = ? AND status = 'disputed'").bind(pay.id).run();
+  const r = await env.DB.prepare("UPDATE payments SET status = 'paid' WHERE id = ? AND status = 'disputed'").bind(pay.id).run();
+  if (r.meta.changes) await bookLicenseChange(env, pay.id, 'license_dispute_won');   // F16
   await syncLicense(env, pay.user_id);
 }
 
@@ -2365,8 +2367,17 @@ async function applySession(env: Env, session: any): Promise<string> {
       // The account got a valid license while this checkout was open (another tab, the other kind): the payment is given
       // back at once and kept on record as refunded, so nobody pays for a license they cannot use.
       if (pi) await refundDuplicate(env, pi, session.id);
-      await env.DB.prepare("INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, created_at, currency) VALUES (?, ?, 'creator_fee', ?, 'stripe', ?, 'refunded', ?, ?, ?)")
-        .bind('pay_' + rid(16), m.user_id, session.amount_total || 0, session.id, plan, now(), String(session.currency || 'gbp').toLowerCase()).run();
+      // The payment came in and went straight back: both are booked, once, with the record (re-verification F16). A
+      // second delivery of the same session finds the record and adds nothing.
+      const id = 'pay_' + rid(16), amount = session.amount_total || 0, currency = String(session.currency || 'gbp').toLowerCase();
+      const lines = amount > 0 && currency === CURRENCY ? licenseSaleLines(amount, Number(session?.total_details?.amount_tax || 0)) : null;
+      const guard = { sql: 'EXISTS (SELECT 1 FROM payments WHERE id = ?)', args: [id] };
+      await env.DB.batch([
+        env.DB.prepare("INSERT OR IGNORE INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, created_at, currency) VALUES (?, ?, 'creator_fee', ?, 'stripe', ?, 'refunded', ?, ?, ?)")
+          .bind(id, m.user_id, amount, session.id, plan, now(), currency),
+        ...(lines ? [...journal(env, id, 'license_sale', lines, { evidence: `stripe checkout ${session.id} (duplicate)`, guard }),
+          ...journal(env, id, 'license_refund', lines.map(([a, v]) => [a, -v] as [string, number]), { evidence: `duplicate refunded for ${session.id}`, guard })] : []),
+      ]);
       return 'duplicate_refunded';
     }
     return 'creator_fee';

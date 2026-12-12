@@ -12,6 +12,8 @@
 import type { Env, User } from './env';
 import type { Settings } from './settings';
 import { now, rid } from './util';
+import { journal } from './earnings';
+import { CURRENCY } from './money';
 
 export const PLANS = ['term', 'lifetime'] as const;
 export type Plan = (typeof PLANS)[number];
@@ -72,7 +74,7 @@ export type GrantResult = 'granted' | 'exists' | 'already_licensed';
  * Grants a license for a payment (or a free or admin grant). Idempotent on `ref`. A paid grant for an account that already
  * holds a valid license (two checkouts open at once) is not applied: the caller refunds it. Admin grants always apply.
  */
-export async function grantLicense(env: Env, s: Settings, userId: string, plan: Plan, provider: string, ref: string, amount: number, force = false, money: { currency?: string; orderId?: string | null; presentment?: { currency: string; amount: number } | null } = {}): Promise<GrantResult> {
+export async function grantLicense(env: Env, s: Settings, userId: string, plan: Plan, provider: string, ref: string, amount: number, force = false, money: { currency?: string; taxCents?: number; orderId?: string | null; presentment?: { currency: string; amount: number } | null } = {}): Promise<GrantResult> {
   const recorded = async () => !!(await env.DB.prepare('SELECT 1 FROM payments WHERE provider_ref = ?').bind(ref).first());
   // 'already_licensed' makes the caller refund this payment, so it is only ever answered after reading the payment's own
   // ref again: the license that is already valid may be this very payment, recorded a moment ago by the webhook or the
@@ -85,12 +87,16 @@ export async function grantLicense(env: Env, s: Settings, userId: string, plan: 
   // the return page for two tabs) both pass the read, so the insert itself also refuses when a valid grant is already on
   // record. The loser is reported as already licensed, and its payment is given back by the caller.
   let r: { meta: { changes?: number } };
+  const id = 'pay_' + rid(16), currency = (money.currency || 'gbp').toLowerCase();
   try {
-    // a license is Horylo's own sale, in GBP (payments v7.3): no creator share
-    r = await env.DB.prepare(`INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, expires_at, created_at, currency, order_id, presentment_currency, presentment_amount)
+    // a license is Horylo's own sale, in GBP (payments v7.3): no creator share. A paid GBP license is booked in the same
+    // batch: the money in Stripe's balance against licence revenue and any tax in it (re-verification F16).
+    const ins = env.DB.prepare(`INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, expires_at, created_at, currency, order_id, presentment_currency, presentment_amount)
         SELECT ?1, ?2, 'creator_fee', ?3, ?4, ?5, 'paid', ?6, ?7, ?8, ?10, ?11, ?12, ?13
         WHERE ?9 = 1 OR NOT EXISTS (SELECT 1 FROM payments WHERE user_id = ?2 AND kind = 'creator_fee' AND status = 'paid' AND (plan IS NOT 'term' OR expires_at > ?8))`)
-      .bind('pay_' + rid(16), userId, amount, provider, ref, plan, expires, at, force ? 1 : 0, (money.currency || 'gbp').toLowerCase(), money.orderId || null, money.presentment?.currency?.toLowerCase() || null, money.presentment?.amount ?? null).run();
+      .bind(id, userId, amount, provider, ref, plan, expires, at, force ? 1 : 0, currency, money.orderId || null, money.presentment?.currency?.toLowerCase() || null, money.presentment?.amount ?? null);
+    const book = provider === 'stripe' && amount > 0 && currency === CURRENCY ? licenseSaleLines(amount, money.taxCents || 0) : null;
+    [r] = await env.DB.batch([ins, ...(book ? journal(env, id, 'license_sale', book, { evidence: `stripe checkout ${ref}`, at, guard: { sql: 'EXISTS (SELECT 1 FROM payments WHERE id = ?)', args: [id] } }) : [])]);
   } catch (e) {
     // the same payment applied twice at once (webhook and return page): the other call recorded it
     if (/UNIQUE/i.test(String((e as Error).message))) return 'exists';
@@ -99,6 +105,21 @@ export async function grantLicense(env: Env, s: Settings, userId: string, plan: 
   if (!r.meta.changes) return duplicate();
   await syncLicense(env, userId);
   return 'granted';
+}
+
+/** The journal lines of a paid GBP license: Stripe's balance against licence revenue, tax apart. */
+export function licenseSaleLines(amount: number, tax: number): [string, number][] {
+  const t = Math.max(0, Math.min(amount, tax));
+  return [['stripe_clearing', amount], ['tax_payable', -t], ['platform_license', -(amount - t)]];
+}
+
+/** Books a change to a paid license sale (a refund, a lost or won dispute) once: the sale's own lines, reversed or put
+ *  back. Nothing for a grant that was never booked (admin, free, other currencies). */
+export async function bookLicenseChange(env: Env, paymentId: string, kind: 'license_refund' | 'license_dispute' | 'license_dispute_won'): Promise<void> {
+  const rows = (await env.DB.prepare("SELECT account, amount FROM finance_journal WHERE entry = ? ").bind(`${paymentId}:license_sale`).all<{ account: string; amount: number }>()).results;
+  if (!rows.length) return;
+  const sign = kind === 'license_dispute_won' ? 1 : -1;
+  await env.DB.batch(journal(env, paymentId, kind, rows.map((x) => [x.account, sign * x.amount] as [string, number])));
 }
 
 /** Takes an account's license away (admin): every grant is marked revoked, the payments stay on record. */

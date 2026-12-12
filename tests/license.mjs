@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
-const { licenseOf, withLicense, licenseFromGrants, grantLicense, revokeLicense, syncLicense, currentLicense, offers, offersText } = await import('../src/license.ts');
+const { licenseOf, withLicense, licenseFromGrants, grantLicense, bookLicenseChange, revokeLicense, syncLicense, currentLicense, offers, offersText } = await import('../src/license.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
 
 function d1(upTo) {
@@ -23,7 +23,10 @@ function d1(upTo) {
     all: async () => ({ results: sql.prepare(q).all(...args) }),
     run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
   });
-  return { prepare: (q) => stmt(q), sql, run: (f) => sql.exec(readFileSync(new URL(f, dir), 'utf8')) };
+  let chain = Promise.resolve();
+  const one = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const x of list) out.push(await x.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
+  const batch = (list) => { const r = chain.then(() => one(list)); chain = r.catch(() => 0); return r; };
+  return { prepare: (q) => stmt(q), batch, sql, run: (f) => sql.exec(readFileSync(new URL(f, dir), 'utf8')) };
 }
 const S = { license_term_cents: 1000, license_term_days: 365, license_lifetime_cents: 5000 };
 const DAY = 86400000;
@@ -117,4 +120,21 @@ test('a refunded grant is taken back; an admin removal takes back every grant', 
   await revokeLicense(e, 'u1');
   assert.equal(row(e).creator, 0);
   assert.equal(e.DB.sql.prepare("SELECT COUNT(*) AS n FROM payments WHERE status = 'revoked'").get().n, 2);
+});
+
+test('re-verification F16: a paid license is booked once, balanced; a refund reverses it once; admin grants book nothing', async () => {
+  const e = env();
+  const lines = () => e.DB.sql.prepare('SELECT kind, account, amount FROM finance_journal ORDER BY id').all().map((r) => `${r.kind}/${r.account}:${r.amount}`);
+  const [a, b] = await Promise.all([grantLicense(e, S, 'u1', 'lifetime', 'stripe', 'cs_l1', 5000, false, { currency: 'gbp', taxCents: 833 }),
+    grantLicense(e, S, 'u1', 'lifetime', 'stripe', 'cs_l1', 5000, false, { currency: 'gbp', taxCents: 833 })]);
+  assert.deepEqual([a, b].sort(), ['exists', 'granted']);
+  assert.deepEqual(lines(), ['license_sale/stripe_clearing:5000', 'license_sale/tax_payable:-833', 'license_sale/platform_license:-4167']);
+  const id = e.DB.sql.prepare("SELECT id FROM payments WHERE provider_ref = 'cs_l1'").get().id;
+  await bookLicenseChange(e, id, 'license_refund');
+  await bookLicenseChange(e, id, 'license_refund');
+  assert.equal(e.DB.sql.prepare('SELECT SUM(amount) AS s FROM finance_journal').get().s, 0);
+  assert.equal(e.DB.sql.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM finance_journal WHERE account = 'stripe_clearing'").get().s, 0, 'reversed once');
+  e.DB.sql.exec('DELETE FROM finance_journal');
+  await grantLicense(e, S, 'u1', 'lifetime', 'admin', 'grant:u1', 0, true);
+  assert.equal(lines().length, 0);
 });
