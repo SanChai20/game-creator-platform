@@ -20,15 +20,19 @@ the model, where it lives in the code, the cutover, and what a person has to do 
 - **Holds.** Earnings become available 14 days after payment. An open refund request, refund or dispute keeps them on
   hold, and so does a sale whose Stripe settlement was not in GBP until an admin reconciles it.
 - **Sale risk checks** (`src/earnings.ts`, admin group "Sale risk checks"). They look for patterns healthy sales do not
-  show and hold only the sales that show them, until an admin releases each one; a game is never held for how much or
-  how fast it sells, and there is no per-period withdrawal cap. The checks: the buyer is linked to the creator (own
-  account, private email domain, a network the creator signed in from in the last 90 days, the creator's own card);
-  Stripe Radar rated the payment at `risk_radar_hold` or above, or put it in manual review; card testing, many cards
-  (`risk_buyer_cards_per_day`) or failed payments (`risk_buyer_failed_payments_per_day`, from
-  `payment_intent.payment_failed`) from one buyer in 24 hours, holding that buyer's sales of those 24 hours; one buyer
-  paying for at least `risk_one_buyer_percent` of a creator's sales in 7 days once there are `risk_one_buyer_min_sales`,
-  holding that buyer's sales; a creator whose disputes and early fraud warnings reach `risk_dispute_rate_percent` of
-  their sales in 90 days (at least `risk_dispute_min_count`), holding their new sales; an early fraud warning.
+  show and act on single sales only; a game is never held for how much or how fast it sells, and there is no per-period
+  withdrawal cap. Held: card testing, many cards (`risk_buyer_cards_per_day`) or failed payments
+  (`risk_buyer_failed_payments_per_day`, from `payment_intent.payment_failed`) from one buyer in 24 hours, holding that
+  buyer's sales of those 24 hours; Stripe Radar `risk_level` at `risk_radar_hold` (default `highest`) or a manual
+  review outcome; an early fraud warning; the buyer's account is the creator's own (and the checkout now refuses that
+  payment); a sale with two weak facts of different kinds (`risk_mode_sale_double_weak`). Flagged only, by default
+  (each has a mode setting, `risk_mode_sale_*`): the buyer on a network the creator signed in from in the last 90 days,
+  a private email domain shared with the creator, the creator's own card, one buyer behind most of a week's sales.
+  Flags feed the creator risk model.
+- **Creator risk model** (`src/risk.ts`, `src/risk-admin.ts`, admin Risk tab, [risk-model.md](risk-model.md)). It
+  combines signals across sales into a creator level. Only strong signals hold money, and only the sales they name; at
+  L3 withdrawals wait as `risk_review`. A likely account takeover makes withdrawals wait as `safety_hold` until the
+  creator answers "Was this you?" (`src/safety.ts`).
 - **Refunds** reverse both shares in proportion, cumulatively and deterministically (the creator's part and tax round
   down, the commission takes the rounding, so a completed refund reverses exactly). Only what Stripe reports as
   **succeeded** counts: a pending refund changes nothing, a partial one keeps access, a completed one ends it, and a
@@ -85,9 +89,10 @@ the model, where it lives in the code, the cutover, and what a person has to do 
 - **Payout currencies at launch (owner's decision, 2026-12-12).** Every payout currency except BRL (needs
   `transferNature` on the quote, not built) and CNY (Alipay, behind its own switch) is open by default
   (`payout_recipient_currencies`). Routes that need a transfer purpose (AED, INR, PHP, THB, IDR, KRW) get the
-  platform's own answer from `src/wise.ts` `transferDetails` (royalties, software or IT services, other, best first);
-  a route asking for anything it cannot fill (an invoice number) waits as `transfer_details_required` and an admin is
-  emailed. Wise's requirements change over time, so the live requirements call is the real gate.
+  platform's own answer from `src/wise.ts` `PURPOSE_ACCEPTED`, by the owner's rule: royalties, then services, nothing
+  else (whole key or name only, never "Other"). A route that offers neither, or asks for anything else it cannot fill (an
+  invoice number, a source of funds), waits as `transfer_details_required`, an admin is emailed once, and the attempt is
+  cancelled after `payout_action_days`. Wise's requirements change over time, so the live requirements call is the real gate.
 - **Withdrawal safety (2026-12-12 review).** A quote is read only from Wise's BALANCE pay-in option (a missing or
   disabled one means no quote, and a payout being refreshed waits as `route_unavailable`). Transfer requirements are
   called before every transfer; the reference is `HearthCade` (fits ACH's 10 characters). A funding answered `CREATED` stays in funding and is not
@@ -150,7 +155,7 @@ owner's own approval.
 1. **Stripe, live GBP Checkout**: one real purchase with Adaptive Pricing on and Alipay excluded; confirm the charge
    settles in GBP and the processing fee is booked.
 2. **Stripe webhook**: on the live endpoint add `refund.created`, `payment_intent.payment_failed`, `charge.dispute.updated`,
-   `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`, `payout.paid` and `payout.failed` (and keep `refund.updated`, `refund.failed`,
+   `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`, `radar.early_fraud_warning.created` (the automatic refund of small sales depends on it), `payout.paid` and `payout.failed` (and keep `refund.updated`, `refund.failed`,
    `charge.refunded`, the other dispute events and the Checkout events); delete the old connected-accounts and Accounts v2 endpoints, and
    remove the `STRIPE_CONNECT_WEBHOOK_SECRET` and `STRIPE_ACCOUNTS_WEBHOOK_SECRET` Worker secrets.
 3. **Stripe → Wise**: GBP settlement → Stripe payout → credit to the Wise GBP balance (balance 183450371 is £0 today),
@@ -161,6 +166,8 @@ owner's own approval.
    approval). Keep the undated base `https://api.wise.com`: the client calls the versioned `/v1`, `/v3` and `/v4` paths
    itself, so a dated base would break it. SCA applies only to profiles outside US, AU, NZ, SG, CA and MY (Horylo's is a
    US profile). The sandbox is `https://api.wise-sandbox.com`.
+   What the sandbox showed (every enabled currency, funding, returns, webhooks), the issues found and how to rerun
+   the tests are in [wise-sandbox-test-results.md](wise-sandbox-test-results.md).
    Books (W10): a Stripe payout is booked from `stripe_clearing` to `cash_in_transit` at `payout.paid` (reversed at
    `payout.failed`), and to `wise_cash` when a Wise GBP credit of exactly the same amount arrives (`balances#update`,
    `src/cash.ts`). A payout not matched three days after its arrival date is emailed to admins once, to reconcile by

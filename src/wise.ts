@@ -31,7 +31,9 @@ export interface WiseAccountType { type: string; title: string; fields: WiseFiel
 /** One result of Wise's recipient verification (confirmations.outcomes[]). */
 export interface WiseVerification { type: string; outcome: string; resolvedName?: string | null }
 /** A recipient as HearthCade keeps it: Wise's id and what Wise checked, never the account details themselves. */
-export interface WiseRecipient { id: string; currency: string; type: string; country: string | null; verifications: WiseVerification[] }
+/** accountHash: Wise's details.hashedByLooseHashAlgorithm (GET /v2/accounts/{id}); the same for the same bank account whatever
+ *  the holder name (verified in the Wise sandbox, risk model D6), so it links creators paid to one account. */
+export interface WiseRecipient { id: string; currency: string; type: string; country: string | null; verifications: WiseVerification[]; accountHash?: string | null }
 /** One field of Wise's transfer requirements. */
 export interface WiseTransferField { key: string; required: boolean; maxLength?: number; refresh?: boolean; values?: { key: string; name: string }[] }
 /** The reference on every payout transfer: short enough for the strictest route (ACH allows 10 characters). */
@@ -174,14 +176,38 @@ export function quoteFromWise(q: any): WiseQuote {
   return { id: String(q.id), sourceCurrency: q.sourceCurrency, targetCurrency: tc, sourceAmount: toMinor(opt.sourceAmount ?? q.sourceAmount, 'GBP'), targetAmount: toMinor(opt.targetAmount ?? q.targetAmount, tc), fee: toMinor(opt.fee?.total ?? 0, 'GBP'), rate: Number(q.rate), expiresAt: Date.parse(q.expirationTime) || Date.now() + 30 * 60000 };
 }
 
-/** What a creator payout is, for Wise's transfer details: the first allowed value that fits, best first. A route that
- *  asks for a transfer purpose (THB, INR, AED, PHP, KRW, CNY's sub-purpose) or a source of funds gets HearthCade's own
- *  answer, never a guess at the creator's: these are earnings from selling games and build skills (services, royalties). */
-const PURPOSE_PREFERENCE = [/royalt/i, /software|it.?serv|computer|digital/i, /freelanc|self.?employ|consult|professional/i, /servic/i, /business|revenue|sales|income|earning/i, /other/i];
+/** What a creator payout is, for Wise's transfer details, as the owner decided (2026-12-12): royalties first, then
+ *  services; nothing else. These are earnings from selling games and build skills. A value is taken only when its whole
+ *  key (or the key's last part, or its whole name) is one of these, so "Rent or other property expenses" or "Financial
+ *  services" never match. When neither is offered on a route, the payout is held and the admins are told
+ *  (transfer_details_required): a purpose is a statement to Wise and must be true. The same list answers any other
+ *  required choice (a source of funds), so a route that asks for one is held too. */
+export const PURPOSE_ACCEPTED = [
+  // royalties
+  'royalties', 'royalty', 'royalty_payments', 'royalty_fees',
+  // services
+  'services', 'service', 'software_development_service', 'software_development_services', 'it_services', 'it_service', 'computer_services', 'professional_services',
+];
+const norm = (x: string) => String(x || '').trim().toLowerCase().replace(/[\s.\-/]+/g, '_');
+/** Wise's documented key prefixes for a transfer purpose and a source of funds; what follows is the value itself. */
+const PURPOSE_PREFIXES = ['verification.transfers.purpose.', 'verification.source.of.funds.'];
+/** the accepted answer for one select field, or null: the whole key, the whole key after a known prefix, or the whole
+ *  name must be one of PURPOSE_ACCEPTED ("...purpose.financial.services" or "Paying for goods or services" never match) */
+export function pickPurpose(values: { key: string; name: string }[]): { key: string; name: string } | null {
+  const forms = (v: { key: string; name: string }) => {
+    const k = String(v.key || ''), pre = PURPOSE_PREFIXES.find((x) => k.toLowerCase().startsWith(x));
+    return [norm(k), pre ? norm(k.slice(pre.length)) : null, norm(v.name)];
+  };
+  for (const want of PURPOSE_ACCEPTED) {
+    const hit = values.find((v) => forms(v).includes(want));
+    if (hit) return hit;
+  }
+  return null;
+}
 
 /**
  * Wise: always call the transfer requirements before creating a transfer (2026-12-12 review, W3). Fills each required
- * select field from PURPOSE_PREFERENCE and asks again when a field refreshes the requirements (at most 3 rounds). Returns
+ * select field from PURPOSE_ACCEPTED and asks again when a field refreshes the requirements (at most 3 rounds). Returns
  * the details to send, the reference's maximum length on this route, and any required field it could not fill.
  */
 export async function transferDetails(api: WiseApi, a: { recipientId: string; quoteId: string; reference: string }): Promise<{ details: Record<string, string>; missing: string[]; referenceMax: number | null }> {
@@ -192,7 +218,7 @@ export async function transferDetails(api: WiseApi, a: { recipientId: string; qu
     let refresh = false;
     for (const f of fields) {
       if (!f.required || f.key === 'reference' || details[f.key] || !f.values?.length) continue;
-      const pick = PURPOSE_PREFERENCE.map((re) => f.values!.find((v) => re.test(`${v.key} ${v.name}`))).find(Boolean);
+      const pick = pickPurpose(f.values!);
       if (!pick) continue;
       details[f.key] = pick.key;
       if (f.refresh) refresh = true;
@@ -266,6 +292,7 @@ export function wise(env: Env): WiseApi {
       return {
         id: String(r.id), currency: String(r.currency), type: String(r.type), country: r.country ? String(r.country) : null,
         verifications: outcomes.map((o: any) => ({ type: String(o.type), outcome: String(o.outcome), resolvedName: o.resolvedName ?? null })),
+        accountHash: await call<any>('GET', `/v2/accounts/${encodeURIComponent(String(r.id))}`).then((a) => (a?.details?.hashedByLooseHashAlgorithm ? String(a.details.hashedByLooseHashAlgorithm).slice(0, 128) : null)).catch(() => null),
       };
     },
     async deactivateRecipient(id) {
@@ -400,7 +427,10 @@ export function mockWise(fresh = false): MockWise {
         : named ? [{ type: 'NAME_MATCHING', outcome: m.verify.outcome, resolvedName: m.verify.resolvedName ?? (m.verify.outcome === 'SUCCESS' ? name : null) }]
         : resolving ? [{ type: 'NAME_RESOLUTION', outcome: m.verify.outcome, resolvedName: m.verify.resolvedName ?? name }]
         : [];
-      return { id, currency: cur, type: a.type, country: String(a.details['address.country'] || '') || null, verifications };
+      // like Wise's loose hash: the account details only, never the holder name
+      const loose = Object.entries(a.details).filter(([k]) => !k.startsWith('address.')).sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => `${k}=${String(v).replace(/[\s-]/g, '').toUpperCase()}`).join('&');
+      const accountHash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${cur}|${a.type}|${loose}`)))].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
+      return { id, currency: cur, type: a.type, country: String(a.details['address.country'] || '') || null, verifications, accountHash };
     },
     async deactivateRecipient(id) {
       const r = m.recipients.get(id);

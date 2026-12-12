@@ -23,9 +23,10 @@ import { gameUrl, playKey, undeployGame } from '../deploy';
 import { ensurePreview } from '../cleanup';
 import { deleteAccount, deleteBlocker } from '../account';
 import { devMailOn, devOutbox, payoutActionMail, testMailbox } from '../mail';
+import { retryInbox } from '../stripe-inbox';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
 import { applyDispute, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
-import { authorizePayout, bindRecipient, cancelPayout, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
+import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
 import { autoRefundSmall, gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund, syncStripeRefunds } from '../refunds';
@@ -41,6 +42,7 @@ import { currentChecks, gateError, gateView, recordGate, releaseGate, storedGate
 import { PRICE_NOW_SQL, applySale, checkoutExpiry, saleOf, saleView } from '../sales';
 import { exportZip, planExport } from '../youtube-export';
 import { checkCover, COVER, imageSize } from '../cover-spec.js';
+import { MOTION, removeCoverVideo, reviewPassOk, storeCoverVideo } from '../cover-motion';
 import { ensureCompat, ensureVersionMeta, getProject, getVersion, listFiles, logEvent, ownedProject, publicVersion, updateProjectMeta, versionEligible } from '../projects';
 import { budgetOf, latestRequest } from '../storage';
 import { getSettings, SETTING_DEFS } from '../settings';
@@ -48,7 +50,9 @@ import { grantLicense, isPlan, licenseOf, licenseView, offerOf, planName, syncLi
 import { freeTrendingArgs, freeTrendingOrder, freeTrendingQuery } from '../catalog';
 import { gameAnalytics, ONLINE_WINDOW_MS, onlineNow } from '../analytics';
 import { currentPicks } from '../rankings';
+import { triageGameReport } from '../ai-tasks';
 import { REPORT_REASONS, fileReport, shelfWhere, storeStatus, type ReportReason } from '../store-quality';
+import { askShelf } from '../shelf-requests';
 import { checkIn, sessionStartStmt } from '../play-clock';
 import { CLOCK_ONLINE_FRESH_MS, playClock } from '../clock-do';
 import { CLOCK_HEADER, clockTicket, readClockTicket } from '../clock-ticket';
@@ -97,6 +101,8 @@ import { pageMeta, parsePage } from '../paging';
 import { normalizeProjectIds } from '../mcp/scope';
 import { addSeen, clearSeen, seenList, setPrefs } from '../account-prefs';
 import { counterInfo, receiveCounter, receiveNotice, type NoticeInput } from '../copyright';
+import { creatorRiskStatus, fileAppeal } from '../risk';
+import { answerSafety, openSafetyCheck, recordSecurity } from '../safety';
 
 type App = { Bindings: Env; Variables: AppVariables };
 export const api = new Hono<App>();
@@ -111,7 +117,9 @@ function card(origin: string, r: Record<string, any>, at = now()) {
   // carries the regular price (struck through in the store), the percent off and when the sale ends
   const sale = saleOf(r as Project, at);
   return {
-    id: r.id, slug: r.slug, title: r.title, tagline: r.tagline, tags: normalizeStoredTags(parseJson<string[]>(r.tags, [])), /* only genres and tags on the platform list */ cover: media(origin, r.cover_key), portrait: media(origin, r.portrait_key ?? null), price_cents: sale ? sale.price_cents : r.price_cents,
+    id: r.id, slug: r.slug, title: r.title, tagline: r.tagline, tags: normalizeStoredTags(parseJson<string[]>(r.tags, [])), /* only genres and tags on the platform list */ cover: media(origin, r.cover_key), portrait: media(origin, r.portrait_key ?? null),
+    // the moving cover (src/cover-motion.ts), never for an adults-only game, whose cover the store blurs
+    cover_video: matureList(r).length ? null : media(origin, r.cover_video_key ?? null), price_cents: sale ? sale.price_cents : r.price_cents,
     sale: sale && { regular_cents: sale.regular_cents, percent_off: sale.percent_off, ends_at: sale.ends_at },
     trial_minutes: r.price_cents > 0 ? Number(r.trial_minutes) || 0 : 0,   // the web app also applies the platform's trial settings
     plays: r.plays, minutes: Math.round(r.seconds / 60), rating: r.rating_count ? Math.round((r.rating_sum / r.rating_count) * 10) / 10 : null, rating_count: r.rating_count,
@@ -561,6 +569,7 @@ api.post('/account/email', async (c) => {
   const t = now();
   const upd = await c.env.DB.prepare("UPDATE users SET email = ?, email_verified_at = ?, email_changed_at = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM users WHERE email = ? AND id != ?)").bind(r.email, t, t, u.id, r.email, u.id).run().catch(() => null);
   if (!upd?.meta.changes) throw new AppError(409, 'Another account uses this email.', 'email_taken');
+  await recordSecurity(c.env, u.id, 'email_changed', u.email).catch(() => 0);
   // codes and links still on their way to the old address stop working
   await c.env.DB.batch([
     c.env.DB.prepare('DELETE FROM email_codes WHERE email = ?').bind(u.email),
@@ -602,6 +611,7 @@ api.post('/account/passkeys', async (c) => {
   const name = cleanName(b.name) || passkeyName(c.req.header('user-agent') || '');
   await c.env.DB.prepare('INSERT INTO passkeys (id, user_id, public_key, alg, sign_count, transports, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .bind(pk.id, u.id, JSON.stringify(pk.jwk), pk.alg, pk.counter, JSON.stringify(pk.transports), name, now()).run();
+  await recordSecurity(c.env, u.id, 'passkey_added').catch(() => 0);
   return c.json({ ok: true, id: pk.id, name });
 });
 api.post('/account/passkeys/:id/rename', async (c) => {
@@ -613,7 +623,8 @@ api.post('/account/passkeys/:id/rename', async (c) => {
 api.post('/account/passkeys/:id/delete', async (c) => {
   const u = requireUser(c);
   await requireConfirmed(c);
-  await c.env.DB.prepare('DELETE FROM passkeys WHERE id = ? AND user_id = ?').bind(c.req.param('id'), u.id).run();
+  const del = await c.env.DB.prepare('DELETE FROM passkeys WHERE id = ? AND user_id = ?').bind(c.req.param('id'), u.id).run();
+  if (del.meta.changes) await recordSecurity(c.env, u.id, 'passkey_removed').catch(() => 0);
   return c.json({ ok: true });
 });
 
@@ -646,6 +657,7 @@ api.post('/account/2fa/disable', async (c) => {
   await requireConfirmed(c);
   await requireCode(c, u, b.code);
   await disableTwoFactor(c.env, u.id);
+  await recordSecurity(c.env, u.id, 'two_factor_off').catch(() => 0);
   return c.json({ ok: true });
 });
 api.post('/account/2fa/recovery-codes', async (c) => {
@@ -1132,6 +1144,14 @@ const comingSoonView = async (c: Ctx, p: Project) => {
   return { coming_soon: isComingSoon(fresh), release_note: fresh.release_note || null, coming_soon_at: fresh.coming_soon_at || null, released: !!fresh.published_at,
     issues: fresh.published_at ? [] : announceIssues(fresh), ...(await wishCount(c.env.DB, p.id, now() - 7 * 86400_000)), page: `${c.get('origin')}/g/${encodeURIComponent(fresh.slug)}` };
 };
+// Ask the platform to move a game from the New shelf to the main store (src/shelf-requests.ts).
+api.post('/console/projects/:id/shelf-request', async (c) => {
+  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  await rateLimit(c.env, 'shelfreq:' + u.id, 10, 86400);
+  const b = await c.req.json<{ note?: string }>().catch(() => ({} as { note?: string }));
+  return c.json(await askShelf(c.env, u, p, b.note, c.get('origin')));
+});
+
 api.get('/console/projects/:id/coming-soon', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
   return c.json(await comingSoonView(c, p));
@@ -1164,7 +1184,23 @@ async function dropOldCover(env: Env, oldKey: string | null | undefined, newKey:
 api.get('/console/projects/:id/cover', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
   c.header('cache-control', 'private, no-store');
-  return c.json({ cover: p.cover_key ? `${c.get('reqOrigin') || c.get('origin')}/api/media/${p.cover_key}` : null, spec: { width: COVER.width, height: COVER.height, max_bytes: COVER.max_bytes } });
+  const o = c.get('reqOrigin') || c.get('origin');
+  return c.json({ cover: p.cover_key ? `${o}/api/media/${p.cover_key}` : null, designed: hasDesignedCover(p), video: p.cover_video_key ? `${o}/api/media/${p.cover_video_key}` : null,
+    spec: { width: COVER.width, height: COVER.height, max_bytes: COVER.max_bytes }, video_spec: { max_bytes: MOTION.max_bytes, max_seconds: MOTION.max_seconds, min_width: MOTION.min_width, min_height: MOTION.min_height } });
+});
+// The moving cover (src/cover-motion.ts): an MP4, WebM or animated GIF that plays over the still cover. Played in the
+// platform's browser and reviewed before it is kept; the agent sets it with update_project {cover_video}.
+api.put('/console/projects/:id/cover-video', async (c) => {
+  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  await rateLimit(c.env, 'cover-video:' + u.id, 12, 3600);
+  const bytes = await bodyCapped(c.req.raw, MOTION.max_bytes, `A cover video must be under ${MOTION.max_bytes / 1024 / 1024} MB.`);
+  const r = await storeCoverVideo(c.env, p, bytes, c.get('origin'), u.name || u.id);
+  return c.json({ video: `${c.get('reqOrigin') || c.get('origin')}/api/media/${r.key}`, kind: r.kind, width: r.width, height: r.height, seconds: r.seconds });
+});
+api.delete('/console/projects/:id/cover-video', async (c) => {
+  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  await removeCoverVideo(c.env, p, u.name || u.id);
+  return c.json({ video: null });
 });
 api.put('/console/projects/:id/cover', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
@@ -1735,6 +1771,8 @@ api.post('/games/:slug/report', async (c) => {
   const detail = String(b.detail || '').replace(/\s+/g, ' ').trim().slice(0, 1000);
   await logEvent(c.env, p.id, 'player_report', detail ? `${reason}: ${detail}` : reason, p.live_version, 'user:' + u.id);
   await fileReport(c.env, await getSettings(c.env), p, u.id, reason as ReportReason, detail);
+  const work = triageGameReport(c.env, p.id, u.id).catch(() => {});   // a hint for the admin queue, after the answer
+  try { c.executionCtx.waitUntil(work); } catch { await work; }
   return c.json({ ok: true });
 });
 
@@ -1779,7 +1817,7 @@ api.post('/games/:slug/reviews', async (c) => {
   return c.json({ ok: true });
 });
 
-const MEDIA_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+const MEDIA_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', ...MOTION.types };
 api.get('/media/*', async (c) => {
   const key = decodeURIComponent(new URL(c.req.url).pathname.replace(/^\/api\/media\//, ''));
   // shots/<project>/<version>[-play-i].ext, covers/<project>-<time>.ext and a language's cover covers/<project>-<lang>-<time>.ext
@@ -1788,22 +1826,31 @@ api.get('/media/*', async (c) => {
   if (!m || key.includes('..')) throw notFound();
   // Public only for a live game's cover and the pictures of versions that went live. A draft's, a removed game's or the
   // verifier's frames of an unpublished version are for the creator and admins.
-  const p = await c.env.DB.prepare('SELECT owner_id, status, cover_key, portrait_key, listing_i18n, coming_soon_at, published_at, hidden_at FROM projects WHERE id = ?').bind(m[2]).first<Project>();
+  const p = await c.env.DB.prepare('SELECT owner_id, status, cover_key, portrait_key, cover_video_key, listing_i18n, coming_soon_at, published_at, hidden_at FROM projects WHERE id = ?').bind(m[2]).first<Project>();
   if (!p) throw notFound();
+  const motion = m[1] === 'covers' && /\.(mp4|webm|gif)$/.test(key);
+  // the moving cover is public with the cover; the review browser reads a new one with a short-lived pass first
+  const reviewing = motion && await reviewPassOk(c.env, key, c.req.query('review'));
   const n = m[1] === 'shots' ? Number((m[3].match(/^(\d+)/) || [])[1]) : NaN;
   // a live game's covers: the main one and each listing language's (update_project covers)
-  const langCover = m[1] === 'covers' && (key === p.portrait_key || Object.values(parseJson<Record<string, { cover_key?: string; portrait_key?: string }>>(p.listing_i18n || '{}', {})).some((x) => x?.cover_key === key || x?.portrait_key === key));
+  const langCover = m[1] === 'covers' && (key === p.portrait_key || (!!p.cover_video_key && key === p.cover_video_key) || Object.values(parseJson<Record<string, { cover_key?: string; portrait_key?: string }>>(p.listing_i18n || '{}', {})).some((x) => x?.cover_key === key || x?.portrait_key === key));
   // ...and the covers of a game announced on a coming soon page (src/wishlist.js); its frames stay private until release
   const published = (p.status === 'live' && (key === p.cover_key || langCover || (Number.isInteger(n) && !!(await c.env.DB.prepare('SELECT 1 FROM versions WHERE project_id = ? AND n = ? AND published_at IS NOT NULL').bind(m[2], n).first())))) || ((isComingSoon(p) || (key === p.cover_key && !!(await c.env.DB.prepare("SELECT 1 FROM playtests WHERE project_id = ? AND status = 'open' AND closes_at > ?").bind(m[2], now()).first()))) && (key === p.cover_key || langCover));
   const u = c.get('user');
-  if (!published && !(u && (u.id === p.owner_id || u.role === 'admin'))) throw notFound();
+  if (!published && !reviewing && !(u && (u.id === p.owner_id || u.role === 'admin'))) throw notFound();
+  if (motion && !reviewing && key !== p.cover_video_key) throw notFound();   // a refused or replaced one is never served
   // Only pictures, typed by their name, never by what was stored with them: this is the platform's own origin, so an
   // object stored as HTML or SVG must never render here as a page.
   const type = MEDIA_TYPES[(key.match(/\.([a-z0-9]+)$/) || [])[1] || ''];
   if (!type) throw notFound();
-  const obj = await c.env.FILES.get(key);
+  // videos are read in ranges (Safari plays nothing without them, and every browser seeks with them)
+  const ranged = motion && !!c.req.header('range');
+  const obj = await c.env.FILES.get(key, ranged ? { range: c.req.raw.headers } : undefined);
   if (!obj) throw notFound();
-  return new Response(obj.body, { headers: {
+  const part = ranged && obj.range && 'offset' in obj.range ? { offset: obj.range.offset ?? 0, length: obj.range.length ?? obj.size - (obj.range.offset ?? 0) } : null;
+  return new Response(obj.body, { status: part ? 206 : 200, headers: {
+    ...(motion ? { 'accept-ranges': 'bytes' } : {}),
+    ...(part ? { 'content-range': `bytes ${part.offset}-${part.offset + part.length - 1}/${obj.size}`, 'content-length': String(part.length) } : {}),
     'content-type': type, 'cache-control': published ? 'public, max-age=3600' : 'private, no-store', etag: obj.httpEtag,
     'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox",
     // loadable by a cross-origin isolated page (a game that needs threads, src/index.ts withIsolation) and its frame
@@ -1847,6 +1894,9 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   // currency can never be charged as pence.
   if (!settings.gbp_prices_confirmed) throw new AppError(409, 'Purchases open again shortly: prices are being set in pounds.', 'prices_unconfirmed');
   if (!Number.isInteger(amount) || amount < MIN_CHARGE_PENCE) throw new AppError(409, 'This price is below the smallest card payment.', 'price_too_low');
+  // risk model D2: the creator never pays for their own game or skill, for themselves or as a gift (they already have
+  // full access; such a payment is otherwise held as buyer_is_creator)
+  if (o.owner && o.owner === u.id) throw new AppError(409, 'You made this game. Paying for a copy of your own game is not possible.', 'own_game');
   // Stripe prohibits any dealings with people in these places (src/regions.ts, terms §8). A local run is not checked.
   const place = requestPlace(c.req.raw);
   if (place && prohibitedPlace(place.country, place.region)) throw new AppError(451, 'Paid purchases are not available in your country or region.', 'sale_prohibited');
@@ -2427,24 +2477,16 @@ export async function processStripeEvent(env: Env, event: any): Promise<void> {
   const id = String(event?.id || '');
   try { await handleStripeEvent(env, event); }
   catch (e) {
-    if (id) await env.DB.prepare('UPDATE stripe_events SET attempts = attempts + 1, error = ? WHERE id = ?').bind(String((e as Error).message).slice(0, 300), id).run().catch(() => {});
+    // an outage or rate limit (stripe_unknown) is not the event's fault: recorded, never counted towards giving it up (F4)
+    const count = (e as AppError)?.code === 'stripe_unknown' ? 0 : 1;
+    if (id) await env.DB.prepare('UPDATE stripe_events SET attempts = attempts + ?, error = ? WHERE id = ?').bind(count, String((e as Error).message).slice(0, 300), id).run().catch(() => {});
     throw e;
   }
   if (id) await env.DB.prepare('UPDATE stripe_events SET processed_at = ?, attempts = attempts + 1, error = NULL WHERE id = ?').bind(now(), id).run();
 }
 
-/** The scheduled retry: Stripe events stored but not processed (a failure, or a Worker stopped after the answer), read back
- *  from Stripe by id (events are kept 30 days) and worked on one at a time. Stops on the first error. */
-export async function retryStripeEvents(env: Env, max = 10): Promise<number> {
-  const rows = (await env.DB.prepare('SELECT id FROM stripe_events WHERE processed_at IS NULL AND received_at < ? ORDER BY received_at LIMIT ?').bind(now() - 5 * 60000, max).all<{ id: string }>()).results;
-  let n = 0;
-  for (const r of rows) {
-    const event = await stripe<any>(env, 'GET', `/events/${encodeURIComponent(r.id)}`);
-    await processStripeEvent(env, event);
-    n++;
-  }
-  return n;
-}
+/** The scheduled retry of stored Stripe events (src/stripe-inbox.ts). */
+export const retryStripeEvents = (env: Env, max = 10): Promise<number> => retryInbox(env, processStripeEvent, max);
 
 async function handleStripeEvent(env: Env, event: any): Promise<void> {
   const o = event.data?.object;
@@ -2884,10 +2926,12 @@ api.get('/console/projects/:id/implementation', async (c) => {
 // Every payment for the creator's games and skills is listed, a duplicate payment that was refunded at once included.
 const ORDERS_SQL = `SELECT * FROM (
     SELECT x.id, 'game' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
+      (x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%') AS checking,
       (SELECT q.stripe_refund_status FROM refund_requests q WHERE q.purchase_id = x.id) AS refund_status
     FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND (?4 IS NULL OR x.project_id = ?4)
     UNION ALL
-    SELECT x.id, 'skill' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, 0 AS gift, 0 AS duplicate, NULL AS refund_status
+    SELECT x.id, 'skill' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, 0 AS gift, 0 AS duplicate,
+      (x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%') AS checking, NULL AS refund_status
     FROM skill_purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.fee_cents + x.net_cents > 0 AND (?4 IS NULL OR x.project_id = ?4)
   ) ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3`;
 const ORDERS_COUNT = `SELECT (SELECT COUNT(*) FROM purchases WHERE owner_id = ?1 AND provider = 'stripe' AND (?2 IS NULL OR project_id = ?2))
@@ -2916,7 +2960,25 @@ api.get('/console/earnings', async (c) => {
     fee_percent: s.platform_fee_percent, fee_open_percent: s.platform_fee_open_percent, skill_fee_percent: s.skill_fee_percent,
     game_sales: gameTotal, skill_sales: skills.total, by_skill: skills.by_game, by_game: byGame.results, orders: orders.results,
     payments: stripeReady(c.env), paid_games: !!s.paid_games_enabled, alipay: !!s.payout_alipay_enabled, user: pubUser(u),
+    risk: await creatorRiskStatus(c.env, u.id), safety: await openSafetyCheck(c.env, u.id),
   });
+});
+
+// "Was this you?" (account safety track, risk model §8.4). Yes needs two-step verification; no locks payout details,
+// cancels withdrawals not yet sent and signs out every other session.
+api.post('/console/safety/:id', async (c) => {
+  const u = requireUser(c), b = await c.req.json<{ answer?: string }>().catch(() => ({} as { answer?: string }));
+  const yes = b.answer === 'yes';
+  if (yes) { await requireConfirmed(c); await requireMfa(c); }
+  if (!(await answerSafety(c.env, u.id, c.req.param('id'), yes))) throw new AppError(409, 'This check was already answered.', 'answered');
+  if (!yes) { await cancelUnfunded(c.env, u.id, 'Cancelled: you told us recent changes to your account were not you'); await endOtherSessions(c, u.id); }
+  return c.json({ ok: true });
+});
+
+// A creator's request for a review of a risk decision on their account (risk model design §9).
+api.post('/console/earnings/risk/appeal', async (c) => {
+  const u = requireUser(c), b = await c.req.json<{ statement?: string }>().catch(() => ({} as { statement?: string }));
+  return c.json(await fileAppeal(c.env, await getSettings(c.env), u.id, String(b.statement || '')));
 });
 
 // Withdrawals (payments v7.3, /legal/payouts, src/payouts.ts): the creator's payee details and agreement, their Wise

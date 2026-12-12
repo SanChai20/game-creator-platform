@@ -70,6 +70,8 @@ export async function checkGift(env: Env, s: GiftSettings, giver: string, recipi
   const why = await giftBlocker(env, giver, recipient);
   if (why) throw new AppError(why === 'inactive' ? 404 : 403, BLOCKER_TEXT[why], why === 'self' ? 'bad_request' : 'not_friends');
   if (recipient === p.owner_id) throw new AppError(409, 'Your friend made this game, so they already have it.', 'own_game');
+  // risk model D2: a creator never pays for a copy of their own game, for anyone (the checkout refuses it too)
+  if (giver === p.owner_id) throw new AppError(409, 'You made this game. Paying for a copy of your own game is not possible.', 'own_game');
   if (await hasGame(env, recipient, p)) throw new AppError(409, 'Your friend already owns this game.', 'already_owned');
 }
 

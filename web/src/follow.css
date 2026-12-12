@@ -24,7 +24,7 @@
 .nb-btn.on { background: var(--fill-2); color: var(--text); }
 .nb-btn > .fr-badge { position: absolute; top: -2px; right: -2px; box-shadow: 0 0 0 2px var(--paper); }
 .pop.nb-pop { position: absolute; top: calc(100% + 10px); right: 0; width: min(390px, calc(100vw - 24px)); padding: 0; z-index: var(--z-modal); overflow: hidden; border-radius: 22px; background: var(--high); box-shadow: var(--shadow-3); }
-.nb-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 18px 12px; border-bottom: 1px solid var(--line); }
+.nb-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 16px 20px 12px; border-bottom: 1px solid var(--line); }
 .nb-list { list-style: none; margin: 0; padding: 8px; max-height: min(420px, 60vh); overflow-y: auto; display: grid; gap: 2px; }
 a.nb-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 14px; transition: background-color var(--dur-fast); }
 a.nb-row:hover { background: var(--fill); }
@@ -37,7 +37,8 @@ a.nb-row:hover { background: var(--fill); }
 .nb-empty { display: grid; gap: 6px; padding: 28px 18px; text-align: center; }
 .nb-more { text-align: center; color: var(--text-2); padding: 10px; width: 100%; border-radius: 12px; }
 .nb-more:hover { background: var(--fill); }
-.nb-foot { border-top: 1px solid var(--line); padding: 8px; }
+/* the footer link and the heading start where the notification rows do: 8px list padding + 12px row padding */
+.nb-foot { border-top: 1px solid var(--line); padding: 12px 20px 14px; }
 @media (max-width: 560px) { .pop.nb-pop { position: fixed; left: 12px; right: 12px; top: 82px; width: auto; } }
 
 /* Following grid */
@@ -128,5 +129,5 @@ a.nb-row:hover { background: var(--fill); }
 .cover-up { display: grid; grid-template-columns: minmax(0, 200px) minmax(0, 1fr); gap: 16px; align-items: start; }
 .cover-up.compact { grid-template-columns: minmax(0, 140px) minmax(0, 1fr); }
 .cover-up-art { aspect-ratio: 16 / 10; border-radius: 14px; overflow: hidden; background: var(--fill); display: grid; place-items: center; color: var(--text-3); font-size: 13px; text-align: center; }
-.cover-up-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cover-up-art :is(img, video) { width: 100%; height: 100%; object-fit: cover; display: block; }
 @media (max-width: 520px) { .cover-up, .cover-up.compact { grid-template-columns: 1fr; } }

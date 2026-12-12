@@ -27,13 +27,19 @@ export function testMailbox(env: Env, req: Request, email: string): boolean {
   return d === 0;
 }
 
-export async function sendMail(env: Env, m: Mail): Promise<boolean> {
+/** Every email opens with HearthCade's mark (the Play logo, web/public/icons/mark-play.png) above the message. */
+export function withMark(env: Env, html: string, brand: string): string {
+  return `<div style="margin:0 0 18px"><img src="${esc(originOf(env))}/icons/mark-play.png" width="40" height="40" alt="${esc(brand)}" style="display:block;width:40px;height:40px;border:0"></div>${html}`;
+}
+
+export async function sendMail(env: Env, input: Mail): Promise<boolean> {
+  const brand = (await getSettings(env).catch(() => null))?.brand_name || 'HearthCade';
+  const m = { ...input, html: withMark(env, input.html, brand) };
   if (devMailOn(env)) { devOutbox.push({ ...m, at: Date.now() }); if (devOutbox.length > 200) devOutbox.shift(); console.log(`[dev mail] to ${m.to}: ${m.subject}`); return true; }
   if (!env.EMAIL) return false;
   try {
     const host = new URL(originOf(env)).hostname.replace(/^www\./, '');
-    const name = (await getSettings(env)).brand_name || 'HearthCade';
-    await env.EMAIL.send({ from: { email: `notifications@${host}`, name }, to: m.to, subject: m.subject, text: m.text, html: m.html });
+    await env.EMAIL.send({ from: { email: `notifications@${host}`, name: brand }, to: m.to, subject: m.subject, text: m.text, html: m.html });
     return true;
   } catch (e) {
     console.error('email not sent:', m.subject, (e as Error).message);
@@ -167,4 +173,56 @@ export async function moneyAlertMail(env: Env, subject: string, lines: string[],
   let n = 0;
   for (const a of admins) if (await simpleMail(env, a.email, a.name || '', subject, lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/money`, label: 'Open Admin, Money' }).catch(() => false)) n++;
   return n;
+}
+
+// ---- creator risk model (src/risk.ts): what a creator is told. Never the detection details, never a vendor name ------
+const RISK_REASONS: Record<string, string> = {
+  unauthorised: 'Several recent payments were reported as unauthorised.',
+  connected: 'Some recent sales appear to come from accounts connected to yours.',
+  closed: 'Your payout details match an account we closed.',
+  review: 'Some recent activity on your account needs a check.',
+};
+/** Tells a creator their withdrawals are paused while sales are checked (L3), that the check ended, or that their request
+ *  for a review arrived. */
+export async function riskCreatorMail(env: Env, userId: string, kind: 'paused' | 'cleared' | 'appeal', v: { reason?: string; until?: number | null } = {}, origin?: string): Promise<boolean> {
+  const u = await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(userId).first<{ email: string | null; name: string | null }>();
+  if (!u?.email) return false;
+  const by = v.until ? new Date(v.until).toISOString().slice(0, 10) : null;
+  const [subject, lines] = kind === 'paused'
+    ? ['withdrawals are paused while we check some sales', ["We've paused withdrawals while we check some recent sales on your account. Your games stay on sale and your earnings keep adding up.",
+        RISK_REASONS[v.reason || 'review'] || RISK_REASONS.review, by ? `We'll finish by ${by}.` : "We'll finish as soon as we can.", 'If you can tell us more about these sales, open your earnings and send us a note.']]
+    : kind === 'cleared' ? ['withdrawals are open again', ['Thanks for your patience. Everything is in order and withdrawals are open again.']]
+    : ['we received your request for a review', ['Thanks. We received your request for a review and will answer within 5 business days.', 'Your games stay on sale while we look.']];
+  return simpleMail(env, u.email, u.name || '', subject, lines, { href: `${origin || originOf(env)}/console/earnings`, label: 'Open your earnings' }).catch(() => false);
+}
+
+/** "Was this you?" (account safety track, risk model §8.4): to the address on file and to any earlier one. */
+export async function safetyCheckMail(env: Env, userId: string, earlier: string[] = [], origin?: string): Promise<number> {
+  const u = await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(userId).first<{ email: string | null; name: string | null }>();
+  const to = [...new Set([u?.email, ...earlier].filter(Boolean) as string[])];
+  let n = 0;
+  for (const a of to) if (await simpleMail(env, a, u?.name || '', 'was this you?', ['Your account\'s sign-in details and payout account were changed from a new device. Was this you?',
+    'Open your earnings and answer. Until you do, withdrawals not yet sent wait. If it was not you, choose "No, it wasn\'t me": we lock your payout details and sign out every other device.'],
+    { href: `${origin || originOf(env)}/console/earnings`, label: 'Open your earnings' }).catch(() => false)) n++;
+  return n;
+}
+
+// ---- requests to move a game to the main store (src/shelf-requests.ts) ---------------------------------------------
+/** Tells the admins a creator asked for their game to move from the New shelf to the main store. */
+export async function shelfRequestAdminMail(env: Env, r: { title: string; slug: string; author: string; note: string }, origin?: string): Promise<number> {
+  const admins = (await env.DB.prepare("SELECT email, name FROM users WHERE role = 'admin' AND status = 'active' LIMIT 20").all<{ email: string; name: string | null }>()).results;
+  const lines = [`${r.author} asks for ${r.title} (/g/${r.slug}) to move from the New shelf to the main store.`, `Their note: ${r.note}`, 'Approve it to move the game now, or decline it with a reason the creator will see.'];
+  let n = 0;
+  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', `${r.title} asks to join the main store`, lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/games`, label: 'Open Admin, Games' }).catch(() => false)) n++;
+  return n;
+}
+
+/** Tells the creator what the admins decided about their request. */
+export async function shelfRequestDecidedMail(env: Env, pid: string, approved: boolean, answer: string | null): Promise<boolean> {
+  const r = await env.DB.prepare('SELECT p.id, p.title, u.email, u.name FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?').bind(pid).first<{ id: string; title: string; email: string | null; name: string | null }>();
+  if (!r?.email) return false;
+  const lines = approved
+    ? [`${r.title} is now on the main store: its lists, shelves and picks show it.`, ...(answer ? [`The platform's note: ${answer}`] : [])]
+    : [`Your request to move ${r.title} to the main store was declined.`, ...(answer ? [`Why: ${answer}`] : []), 'It stays on the New shelf and still moves by itself once players stick with it.'];
+  return simpleMail(env, r.email, r.name || '', approved ? `${r.title} is on the main store` : `your request for ${r.title} was declined`, lines, { href: `${creatorOriginOf(env)}/console/p/${r.id}`, label: 'Open the game in your console' });
 }

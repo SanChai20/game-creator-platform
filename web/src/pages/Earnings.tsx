@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, date, dateTime, Fail, Link, locale, money, navigate, num, query, t, gbp, useAct, useApp, useData } from '../lib';
 import { ask } from '../ask';
-import { Badge, Button, Field, Fold, Help, Input, KeyValue, ListPager, Modal, Notice, Segmented, Select, Stat, StatusBadge, Table } from '../ui';
+import { Badge, Button, Field, Fold, Help, Input, KeyValue, ListPager, Modal, Notice, Segmented, Select, Stat, StatusBadge, Table, Textarea } from '../ui';
 import { Skeleton, SkBtn, SkRows, SkT, SkTable } from '../ui/skeleton';
 
 function orderStatus(o: any) {
@@ -42,7 +42,7 @@ export function OrdersCard({ stamp, pending, project, actions }: { stamp: number
                     {project ? <span>{o.title}</span> : <Link className="hc-link" to={`/console/p/${o.project_id}/revenue`}>{o.title}</Link>}
                     <span className="hc-mute"> · {o.item === 'skill' ? t('Build skill', '构建技能') : o.gift ? t('Gift', '礼物') : t('Game', '游戏')}</span>
                   </span></td>
-                  <td className="what">{orderStatus(o)}</td>
+                  <td className="what">{orderStatus(o)}{o.checking && o.created_at <= Date.now() - 14 * 86400000 ? <> <Badge tone="info">{t('Being checked', '核查中')}</Badge></> : null}</td>
                   <td className="n">{gbp(o.price_cents)}</td>
                   <td className="n hc-mute">{gbp(o.fee_cents)}</td>
                   <td className="n amt" style={o.status === 'paid' || o.status === 'dispute_won' ? { color: 'var(--good)', fontWeight: 700 } : { fontWeight: 700, textDecoration: 'line-through' }}>{gbp(o.net_cents)}</td>
@@ -319,7 +319,60 @@ const holdText = (r?: string) => ({
   new_creator_reserve_unset: t('Withdrawals for new creators open soon.', '新创作者的提现即将开放。'),
   first_payout_review: t('Your first withdrawal is reviewed before it is sent. This usually takes a business day or two.', '你的首笔提现在发出前需要审核，通常需要一到两个工作日。'),
   insufficient_cash: t('It is sent as soon as it can be, in the order withdrawals were asked for.', '会按申请先后顺序尽快发出。'),
+  transfer_details_required: t('We are checking what this payout route needs before we send it. You do not need to do anything; we will contact you if we need something from you.', '我们正在确认这种收款方式发出前需要的信息。你无需操作；如需你提供什么，我们会联系你。'),
+  route_unavailable: t('This payout route is not available right now. It is tried again automatically.', '这种收款方式暂时不可用，系统会自动重试。'),
+  safety_hold: t('Your sign-in details and payout account changed recently from a new device. Answer "Was this you?" above to continue.', '你的登录信息和收款账户最近在新设备上被更改。请在上方回答“是你本人操作的吗？”以继续。'),
+  risk_review: t('We are checking some recent sales on your account. Withdrawals wait until we finish; your earnings keep adding up.', '我们正在核查你账户近期的一些销售。核查结束前提现会等待；你的收益照常累计。'),
 } as Record<string, string>)[r || ''] || t('It is sent as soon as it can be.', '会尽快发出。');
+const RISK_REASON = (r?: string | null) => ({
+  unauthorised: t('Several recent payments were reported as unauthorised.', '近期有几笔付款被报告为未经授权。'),
+  connected: t('Some recent sales appear to come from accounts connected to yours.', '近期有些销售似乎来自与你有关联的账户。'),
+  closed: t('Your payout details match an account we closed.', '你的收款资料与一个已被关闭的账户相同。'),
+} as Record<string, string>)[r || ''] || t('Some recent activity on your account needs a check.', '你账户近期的一些活动需要核查。');
+
+/** "Was this you?" after sign-in and payout changes from a new device (account safety track). */
+function SafetyCheck({ check, onChanged }: { check: any; onChanged: () => void }) {
+  const { busy, act } = useAct();
+  const answer = (yes: boolean) => act('safety', async () => { await api(`/console/safety/${check.id}`, { body: { answer: yes ? 'yes' : 'no' } }); onChanged(); },
+    yes ? t('Thanks. Your withdrawals continue.', '谢谢，你的提现会继续进行。') : t('Your payout details are locked and other devices are signed out. We will contact you.', '你的收款资料已锁定，其他设备已退出登录。我们会联系你。'));
+  return (
+    <Notice tone="warn" title={t('Was this you?', '是你本人操作的吗？')} actions={<>
+      <Button size="sm" variant="primary" disabled={busy === 'safety'} onClick={() => answer(true)}>{t('Yes, it was me', '是我本人')}</Button>
+      <Button size="sm" variant="danger" disabled={busy === 'safety'} onClick={() => answer(false)}>{t("No, it wasn't me", '不是我')}</Button>
+    </>}>
+      {t('Your sign-in details and payout account were changed from a new device on {date}. Withdrawals not yet sent wait for your answer.', '{date} 你的登录信息和收款账户在一台新设备上被更改。尚未发出的提现会等待你的回答。', { date: dateTime(check.created_at) })}
+    </Notice>
+  );
+}
+
+/** A pause of withdrawals while sales are checked, or sales being checked, and a way to ask for a review (risk model §9). */
+function RiskNotice({ risk, onChanged }: { risk: any; onChanged: () => void }) {
+  const { busy, act } = useAct();
+  const [open, setOpen] = useState(false), [text, setText] = useState('');
+  if (!risk.paused && !risk.checking?.length) return null;
+  const send = () => act('appeal', async () => { await api('/console/earnings/risk/appeal', { body: { statement: text } }); setOpen(false); setText(''); onChanged(); }, t('Thanks. We received your request and will answer within 5 business days.', '谢谢。我们已收到你的申请，会在 5 个工作日内答复。'));
+  const action = risk.appeal ? <Badge tone="info">{t('Review requested on {date}', '已于 {date} 申请复核', { date: date(risk.appeal.at) })}</Badge>
+    : <Button size="sm" onClick={() => setOpen(true)}>{t('Tell us about these sales', '向我们说明这些销售')}</Button>;
+  return (
+    <>
+      {risk.paused
+        ? <Notice tone="warn" title={t('Withdrawals are paused while we check some sales', '核查部分销售期间，提现已暂停')} actions={action}>
+            {t('Your games stay on sale and your earnings keep adding up.', '你的游戏照常在售，收益也会照常累计。')} {RISK_REASON(risk.reason)} {risk.until ? t('We will finish by {date}.', '我们会在 {date} 前完成。', { date: date(risk.until) }) : ''}
+          </Notice>
+        : <Notice tone="info" title={t('We are checking {n} of your sales', '我们正在核查你的 {n} 笔销售', { n: risk.checking.length })} actions={action}>
+            {t('This usually takes up to 5 business days. Your other earnings are not affected.', '通常最多需要 5 个工作日。你的其他收益不受影响。')}
+          </Notice>}
+      {open && (
+        <Modal title={t('Ask for a review', '申请复核')} onClose={() => setOpen(false)} footer={<><Button onClick={() => setOpen(false)}>{t('Cancel', '取消')}</Button><Button variant="primary" disabled={busy === 'appeal' || text.trim().length < 10} onClick={send}>{t('Send', '发送')}</Button></>}>
+          <Field label={t('What should we know about these sales?', '关于这些销售，我们需要了解什么？')}>
+            <Textarea rows={5} maxLength={4000} value={text} onChange={(e) => setText(e.target.value)} />
+          </Field>
+        </Modal>
+      )}
+    </>
+  );
+}
+
 /** The payout name check on the creator's account (payments v7.5 §7.1), as they read it. */
 const verifyText = (v?: string | null) => ({
   passed: [t('Account name confirmed', '户名已确认'), 'good'],
@@ -348,6 +401,8 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
         <span className="hc-spacer" />
         {!prof ? <Badge>{t('No payout details', '未填写打款资料')}</Badge> : ok ? <Badge tone="good">{t('Checks passed', '审核已通过')}</Badge> : <Badge tone="warn">{checkText(data.eligibility?.reason)}</Badge>}
       </header>
+      {data.safety && <SafetyCheck check={data.safety} onChanged={onChanged} />}
+      {data.risk && <RiskNotice risk={data.risk} onChanged={onChanged} />}
       <div className="ap-panel">
         {!data.payments ? <Notice>{t('Selling is not open yet on this platform. You can still publish free games.', '本平台暂未开放销售。你仍然可以发布免费游戏。')}</Notice> : (
           <div className="hc-col" style={{ gap: 16 }}>

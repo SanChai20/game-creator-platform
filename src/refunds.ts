@@ -16,7 +16,7 @@
 // (see "the refund lifecycle" below).
 import { AppError, notFound, type Env } from './env';
 import { getSettings, type Settings } from './settings';
-import { journal, partialRefund, refundPurchase, restoreRefund, UNCONFIRMED_PLAY_S } from './earnings';
+import { applyDispute, journal, partialRefund, refundPurchase, restoreRefund, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
 import { withLease } from './locks';
 import { moneyAlertMail, refundDecidedMail, refundFailedMail, refundReceivedMail, saleRefundedMail } from './mail';
 import { stripe } from './stripe';
@@ -252,6 +252,13 @@ export async function settleStripeRefunds(env: Env, pi: string, chargeAmount?: n
     if (!(await restoreRefund(env, p.id))) return 'none';
     await env.DB.prepare("UPDATE refund_requests SET status = 'pending', review_reason = 'refund_failed', decided_by = NULL WHERE purchase_id = ? AND status IN ('refunded', 'refunding')").bind(p.id).run();
     if (done > 0) await partialRefund(env, pi, done);
+    // a dispute hold reopened by the restore is brought in line with the dispute as Stripe has it now: if the inquiry
+    // closed meanwhile, no further event would ever release it (2026-12-12 re-verification, N8)
+    const back = await env.DB.prepare('SELECT dispute_ref FROM purchases WHERE id = ?1 AND dispute_open_at IS NOT NULL UNION ALL SELECT dispute_ref FROM skill_purchases WHERE id = ?1 AND dispute_open_at IS NOT NULL').bind(p.id).first<{ dispute_ref: string | null }>();
+    if (back?.dispute_ref) {
+      try { await applyDispute(env, { ...(await stripe<StripeDispute>(env, 'GET', `/disputes/${encodeURIComponent(back.dispute_ref)}`)), payment_intent: pi }); }
+      catch (e) { console.warn('dispute re-read after a failed refund did not work; the next dispute event decides', p.id, (e as Error).message); }
+    }
     return 'restored';
   }
   if (done >= total) return (await refundPurchase(env, { id: p.id })) ? 'refunded' : 'none';
@@ -640,10 +647,17 @@ export async function autoRefundSmall(env: Env, pi: string, why: 'early_fraud_wa
     if (!alert) return 'none';
     await moneyAlertMail(env, why === 'inquiry' ? 'a dispute inquiry needs a response' : 'an early fraud warning on a sale', [
       `Sale ${p.id} (${pi}, ${left} pence left) has ${why === 'inquiry' ? `inquiry ${ref}` : `early fraud warning ${ref}`}. Its earnings are held.`,
-      why === 'inquiry' ? 'Respond to the inquiry in Stripe with evidence, or refund it in full to resolve it.' : 'Decide in Stripe whether to refund it; about 40% of warnings become fraud disputes.']).catch(() => 0);
+      why === 'inquiry' ? 'Respond to the inquiry in Stripe with evidence, or refund it in full to resolve it.' : 'Decide in Stripe whether to refund it: Stripe says a significant number of Visa and Mastercard early fraud warnings become fraud disputes if the payment is not refunded.']).catch(() => 0);
     return 'alerted';
   }
-  const r = await stripe<StripeRefund>(env, 'POST', '/refunds', { payment_intent: pi, reason: why === 'early_fraud_warning' ? 'fraudulent' : 'requested_by_customer', metadata: { purchase: p.id, auto: why, ref } }, { idempotencyKey: `auto:${why}:${ref}` });
+  let r: StripeRefund;
+  try { r = await stripe<StripeRefund>(env, 'POST', '/refunds', { payment_intent: pi, reason: why === 'early_fraud_warning' ? 'fraudulent' : 'requested_by_customer', metadata: { purchase: p.id, auto: why, ref } }, { idempotencyKey: `auto:${why}:${ref}` }); }
+  catch (e) {
+    // Stripe's final refusal (the charge cannot be refunded, or already is): told once, not retried; anything else retries
+    if ((e as AppError).code !== 'stripe_error') throw e;
+    await moneyAlertMail(env, 'an automatic refund was refused', [`Sale ${p.id} (${pi}) has ${why === 'inquiry' ? `inquiry ${ref}` : `early fraud warning ${ref}`}, and Stripe refused its automatic refund: ${(e as Error).message}. Its earnings are held.`]).catch(() => 0);
+    return 'alerted';
+  }
   await recordStripeRefund(env, { ...r, payment_intent: pi }, 'admin');
   await settleStripeRefunds(env, pi);
   return 'refunded';

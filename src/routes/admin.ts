@@ -28,17 +28,22 @@ import { grantLicense, isPlan, revokeLicense } from '../license';
 import { acpControl, revokeAccountAccess } from '../acp-control';
 import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
 import { reportQueuePage, reviewReports, suspendedRatingsStmts, type ReviewAction } from '../store-quality';
+import { closeShelfRequestsStmt, decideShelf } from '../shelf-requests';
 import { pageMeta, parsePage } from '../paging';
+import { adminDraft as supportDraft, adminList as supportAdminList, adminReply as supportReply, adminSetStatus as supportSetStatus, adminTranslate as supportTranslate, adminView as supportAdminView, ticketOf as supportTicket } from '../support';
+import { usageSummary as aiUsageSummary } from '../ai';
 import { parsePounds } from '../money';
 import { adjustEarnings, adminPayouts, balanceOf, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
+import { riskAction, riskCase, riskMetrics, riskQueue } from '../risk-admin';
+import { recordSecurity, unlockPayouts } from '../safety';
 
 export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
 // Changes need an admin account with two-factor sign-in or a passkey (setting admin_strong_auth), and the ones that move
 // money, grant access or change who can do what need a fresh proof it is the admin, as a sign-in from a new place does.
-const CONFIRM = [/^\/purchases\/[^/]+\/refund$/, /^\/cases\//, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/, /^\/stripe-sandbox\/clear$/, /^\/payouts\//];
+const CONFIRM = [/^\/purchases\/[^/]+\/refund$/, /^\/cases\//, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/, /^\/stripe-sandbox\/clear$/, /^\/payouts\//, /^\/risk\/cases\/[^/]+\/action$/];
 admin.use('*', async (c, next) => {
   const me = requireAdmin(c as any);
   if (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS') return next();
@@ -210,6 +215,7 @@ admin.patch('/users/:id', async (c) => {
   // turns two-factor off and they sign in with an email code alone (and can turn it on again from their account).
   if (b.two_factor === false) {
     await disableTwoFactor(c.env, id);
+    await recordSecurity(c.env, id, 'two_factor_off').catch(() => 0);
     console.log(JSON.stringify({ event: 'two_factor_reset', user: id, by: me.id }));
   }
   if (b.role === 'admin' || b.role === 'user') {
@@ -248,6 +254,7 @@ admin.patch('/games/:id', async (c) => {
   if (b.shelf === 'main' || b.shelf === 'new') {
     await c.env.DB.prepare('UPDATE projects SET shelf = ?, shelf_at = ? WHERE id = ?').bind(b.shelf, b.shelf === 'main' ? now() : null, p.id).run();
     await logEvent(c.env, p.id, 'shelf', b.shelf === 'main' ? 'Moved to the main store by a platform admin.' : 'Moved back to the New shelf by a platform admin.', null, 'admin');
+    if (b.shelf === 'main') await closeShelfRequestsStmt(c.env, p.id).run();
   }
   if (b.action === 'offline' && p.status === 'live') await takeOffline(c.env, p, 'admin');
   if (b.action === 'remove') {
@@ -332,6 +339,28 @@ admin.post('/storage-requests/:id', async (c) => {
   const me = requireAdmin(c as any), b = await c.req.json<{ action?: string; megabytes?: number | string; note?: string }>().catch(() => ({} as any));
   if (b.action !== 'approve' && b.action !== 'deny') throw bad('action must be "approve" or "deny".');
   await decideRequest(c.env, me, c.req.param('id'), b.action === 'approve', b.megabytes, b.note);
+  return c.json({ ok: true });
+});
+
+// Creators' requests to move a game from the New shelf to the main store (src/shelf-requests.ts): waiting first, then
+// the last 30 days' decisions, each with what the platform measured for the game.
+admin.get('/shelf-requests', async (c) => {
+  const pg = parsePage((k) => c.req.query(k), 20, 100), since = now() - 30 * 86400000;
+  const where = "r.status = 'pending' OR r.decided_at > ?1";
+  const [rows, tot] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT r.id, r.project_id, r.note, r.status, r.answer, r.decided_at, r.created_at, p.title, p.slug, p.status AS game_status, p.shelf,
+         p.eng_players, p.eng_avg_s, p.eng_quit, p.rating_count, p.rating_sum, u.name AS author, u.email AS author_email
+       FROM shelf_requests r JOIN projects p ON p.id = r.project_id JOIN users u ON u.id = r.user_id
+       WHERE ${where} ORDER BY (r.status = 'pending') DESC, r.created_at DESC LIMIT ?2 OFFSET ?3`).bind(since, pg.limit, pg.offset).all(),
+    c.env.DB.prepare(`SELECT COUNT(*) AS n, SUM(CASE WHEN r.status = 'pending' THEN 1 ELSE 0 END) AS waiting FROM shelf_requests r WHERE ${where}`).bind(since).first<{ n: number; waiting: number | null }>(),
+  ]);
+  return c.json({ requests: rows.results, waiting: tot?.waiting || 0, ...pageMeta(tot?.n || 0, pg.page, pg.per_page) });
+});
+admin.post('/shelf-requests/:id', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ action?: string; answer?: string }>().catch(() => ({} as { action?: string; answer?: string }));
+  if (b.action !== 'approve' && b.action !== 'decline') throw bad('action must be "approve" or "decline".');
+  await decideShelf(c.env, me, c.req.param('id'), b.action === 'approve', b.answer);
   return c.json({ ok: true });
 });
 
@@ -439,6 +468,20 @@ admin.post('/payouts/risk-holds/:item/:id/release', async (c) => {
   if (!String(b.note || '').trim()) throw new AppError(400, 'Say why the hold can be released.', 'note_required');
   if (!(await releaseRiskHold(c.env, item, c.req.param('id'), String(b.note)))) throw new AppError(409, 'This sale has no risk hold.', 'not_found');
   return c.json({ ok: true });
+});
+// The creator risk model (src/risk.ts, src/risk-admin.ts): the queue of cases, one case, and a reviewer's actions.
+// Account safety track (risk model §8.4): payout details locked after a creator said recent changes were not them.
+admin.post('/payouts/profiles/:id/unlock', async (c) => {
+  requireAdmin(c as any);
+  await unlockPayouts(c.env, c.req.param('id'));
+  return c.json({ ok: true });
+});
+admin.get('/risk/metrics', async (c) => c.json(await riskMetrics(c.env, await getSettings(c.env))));
+admin.get('/risk/cases', async (c) => c.json(await riskQueue(c.env, { shadow: c.req.query('shadow') === '1' })));
+admin.get('/risk/cases/:id', async (c) => c.json(await riskCase(c.env, c.req.param('id'))));
+admin.post('/risk/cases/:id/action', async (c) => {
+  const me = requireAdmin(c as any);
+  return c.json(await riskAction(c.env, await getSettings(c.env), me.id, c.req.param('id'), await c.req.json<Record<string, unknown>>().catch(() => ({}))));
 });
 admin.get('/money/refunds', async (c) => {
   const pg = parsePage((k) => c.req.query(k), 20, 100);
@@ -571,12 +614,12 @@ admin.get('/social-reports', async (c) => {
   const [rows, tot] = await Promise.all([
     c.env.DB.prepare(`SELECT r.*, a.name AS reporter_name, a.email AS reporter_email, b.name AS target_name, b.email AS target_email, b.status AS target_status,
         (SELECT COUNT(*) FROM social_reports x WHERE x.target_id = r.target_id) AS target_reports
-        FROM social_reports r JOIN users a ON a.id = r.reporter_id JOIN users b ON b.id = r.target_id WHERE ${status} ORDER BY r.created_at DESC LIMIT ?1 OFFSET ?2`).bind(pg.limit, pg.offset).all<Record<string, any>>(),
+        FROM social_reports r JOIN users a ON a.id = r.reporter_id JOIN users b ON b.id = r.target_id WHERE ${status} ORDER BY CASE WHEN r.status = 'open' THEN COALESCE(r.ai_risk, 0.5) ELSE 0 END DESC, r.created_at DESC LIMIT ?1 OFFSET ?2`).bind(pg.limit, pg.offset).all<Record<string, any>>(),
     c.env.DB.prepare(`SELECT COUNT(*) AS n FROM social_reports r WHERE ${status}`).first<{ n: number }>(),
   ]);
   return c.json({
     reports: rows.results.map((r) => { let ctx: { messages?: unknown[] } = {}; try { ctx = JSON.parse(r.context || '{}'); } catch { /* bad row */ }
-      return { id: r.id, reason: r.reason, detail: r.detail, status: r.status, created_at: r.created_at, handled_at: r.handled_at, messages: ctx.messages || [],
+      return { id: r.id, reason: r.reason, detail: r.detail, status: r.status, created_at: r.created_at, handled_at: r.handled_at, messages: ctx.messages || [], ai: r.ai_risk == null ? null : { risk: r.ai_risk, severity: r.ai_severity },
         reporter: { id: r.reporter_id, name: r.reporter_name, email: r.reporter_email }, target: { id: r.target_id, name: r.target_name, email: r.target_email, status: r.target_status, reports: r.target_reports } }; }),
     ...pageMeta(tot?.n || 0, pg.page, pg.per_page),
   });
@@ -588,4 +631,45 @@ admin.post('/social-reports/:id', async (c) => {
   const r = await c.env.DB.prepare('UPDATE social_reports SET status = ?, handled_by = ?, handled_at = ? WHERE id = ?').bind(b.status, me.id, now(), c.req.param('id')).run();
   if (!r.meta.changes) throw notFound('No such report.');
   return c.json({ ok: true });
+});
+
+// ----- support requests (src/support.ts) and the AI layer (src/ai.ts) -----------------------------------------------
+// The queue: waiting requests first, ordered by the AI's urgency hint (unsorted ones in the middle), then the oldest.
+// A draft or a translation is only shown to the admin, who edits and sends the answer themselves.
+admin.get('/support', async (c) => {
+  const pg = parsePage((k) => c.req.query(k), 20, 100);
+  const st = String(c.req.query('status') || 'waiting');
+  const status = (['waiting', 'answered', 'closed', 'all'].includes(st) ? st : 'waiting') as 'waiting' | 'answered' | 'closed' | 'all';
+  const r = await supportAdminList(c.env, { status, limit: pg.limit, offset: pg.offset });
+  return c.json({ tickets: r.tickets, waiting: r.waiting, ...pageMeta(r.total, pg.page, pg.per_page) });
+});
+admin.get('/support/:id', async (c) => {
+  const t = await supportTicket(c.env, c.req.param('id'));
+  if (!t) throw notFound('No such request.');
+  return c.json({ ticket: await supportAdminView(c.env, t) });
+});
+admin.post('/support/:id/reply', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ body?: string; close?: boolean }>().catch(() => ({} as { body?: string; close?: boolean }));
+  const sites = c.get('sites');
+  const t = await supportReply(c.env, me.id, c.req.param('id'), b.body, b.close === true, sites.play, sites.creator);
+  return c.json({ ticket: await supportAdminView(c.env, t) });
+});
+admin.post('/support/:id/status', async (c) => {
+  const b = await c.req.json<{ status?: string }>().catch(() => ({} as { status?: string }));
+  if (b.status !== 'open' && b.status !== 'closed') throw bad('status must be open or closed.');
+  return c.json({ ticket: await supportAdminView(c.env, await supportSetStatus(c.env, c.req.param('id'), b.status)) });
+});
+admin.post('/support/:id/draft', async (c) => {
+  const text = await supportDraft(c.env, c.req.param('id'));
+  if (!text) throw new AppError(503, 'No draft could be written just now. Try again, or write the answer yourself.', 'ai_unavailable');
+  return c.json({ draft: text });
+});
+admin.post('/support/:id/translate', async (c) => {
+  const b = await c.req.json<{ target?: string }>().catch(() => ({} as { target?: string }));
+  const target = ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es'].includes(String(b.target)) ? String(b.target) : 'en';
+  return c.json({ translations: await supportTranslate(c.env, c.req.param('id'), target) });
+});
+admin.get('/ai-usage', async (c) => {
+  const days = Math.max(1, Math.min(30, Number(c.req.query('days')) || 7));
+  return c.json(await aiUsageSummary(c.env, days));
 });

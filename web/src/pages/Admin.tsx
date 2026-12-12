@@ -5,11 +5,12 @@ import { Badge, Bars, Button, ChartBlock, CheckRow, Help, Modal, Notice, Input, 
 import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
 import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { siteUrl } from '../site';
+import { AdminRisk } from './AdminRisk';
 
 const MB = 1024 * 1024;
 const ADMIN_PAGE_SIZE = 15;
 
-export const adminTabs = (): [string, string][] => [['overview', t('Overview', '概览')], ['settings', t('Settings', '参数设置')], ['users', t('Users', '用户')], ['games', t('Games', '游戏')], ['money', t('Money', '资金')], ['reports', t('Reports', '举报')]];
+export const adminTabs = (): [string, string][] => [['overview', t('Overview', '概览')], ['settings', t('Settings', '参数设置')], ['users', t('Users', '用户')], ['games', t('Games', '游戏')], ['money', t('Money', '资金')], ['risk', t('Risk', '风控')], ['reports', t('Reports', '举报')], ['helpdesk', t('Helpdesk', '客服')]];
 const tabs = adminTabs;
 
 export function Admin({ tab }: { tab: string }) {
@@ -21,7 +22,7 @@ export function Admin({ tab }: { tab: string }) {
           <p>{t('Platform administration, moderation, payments, and system settings.', '平台运营管理、内容审核、支付与全局参数配置。')}</p>
         </div>
       </div>
-      {tab === 'overview' ? <Overview /> : tab === 'settings' ? <Settings /> : tab === 'users' ? <Users /> : tab === 'games' ? <Games /> : tab === 'money' ? <Money /> : tab === 'reports' ? <Reports /> : null}
+      {tab === 'overview' ? <Overview /> : tab === 'settings' ? <Settings /> : tab === 'users' ? <Users /> : tab === 'games' ? <Games /> : tab === 'money' ? <Money /> : tab === 'risk' ? <AdminRisk /> : tab === 'reports' ? <Reports /> : tab === 'helpdesk' ? <Helpdesk /> : null}
     </div>
   );
 }
@@ -81,6 +82,7 @@ export function AdminSkeleton({ tab }: { tab: string }) {
         : tab === 'users' ? <div className="ap-flow"><SearchSk placeholder={USERS_SEARCH()} /><UsersTableSkeleton /></div>
         : tab === 'games' ? <div className="ap-flow"><DailyChallengesSkeleton /><SearchSk placeholder={GAMES_SEARCH()} /><GamesTableSkeleton /></div>
         : tab === 'money' ? <div className="ap-flow"><TableSk h={HEADS.refunds} /><TableSk h={HEADS.sales} /></div>
+        : tab === 'risk' ? <TableSk h={HEADS.flags} rows={4} />
         : tab === 'reports' ? <div className="ap-flow"><ReportListSkeleton /><PlayerReportsSkeleton /></div>
         : null}
     </div>
@@ -366,6 +368,42 @@ function StorageRequests({ onChange }: { onChange: () => void }) {
   );
 }
 
+const SHELF_STATUS = (): Record<string, string> => ({ pending: t('awaiting a decision', '待处理'), approved: t('approved', '已批准'), declined: t('declined', '已拒绝'), closed: t('reached the main store', '已进入主商店') });
+/** Creators' requests to move a game from the New shelf to the main store (src/shelf-requests.ts). */
+function ShelfRequests({ onChange }: { onChange: () => void }) {
+  const [page, setPage] = useState(1);
+  const { busy, act } = useAct(), { data, reload } = useData<any>(`/admin/shelf-requests?page=${page}&per_page=10`);
+  useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
+  if (!data || !(data.total > 0 || data.requests?.length)) return null;
+  const decide = (r: any, approve: boolean) => {
+    const answer = prompt(approve ? t('Note for the creator (optional)', '给创作者的备注（可选）') : t('Reason shown to the creator (at least 10 characters)', '向创作者显示的原因（至少 10 个字符）'));
+    if (answer === null) return;
+    void act(r.id, async () => { await api(`/admin/shelf-requests/${r.id}`, { body: { action: approve ? 'approve' : 'decline', answer } }); await reload(); onChange(); }, approve ? t('Moved to the main store.', '已移到主商店。') : t('Request declined.', '已拒绝申请。'));
+  };
+  const rating = (r: any) => r.rating_count ? (r.rating_sum / r.rating_count).toFixed(1) : '—';
+  return (
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Main store requests', '主商店申请')}</h2>
+        <span className="hc-spacer" />
+        {data.waiting > 0 && <Badge tone="accent">{data.waiting} {t('waiting', '笔待处理')}</Badge>}
+      </header>
+      <Table stickyEnd>
+        <thead><tr><th>{t('Game', '游戏')}</th><th className="n">{t('Players', '玩家')}</th><th className="n">{t('Avg time', '平均时长')}</th><th className="n">{t('Quick exits', '秒退')}</th><th className="n">{t('Rating', '评分')}</th><th>{t('Why', '原因')}</th><th>{t('Status', '状态')}</th><th /></tr></thead>
+        <tbody>{data.requests.map((r: any) => <tr key={r.id}>
+          <td style={{ minWidth: 200, maxWidth: 300, whiteSpace: 'normal' }}>{r.game_status === 'live' ? <Link className="hc-link" to={`/g/${r.slug}`}><b>{r.title}</b></Link> : <b>{r.title}</b>}<div className="hc-small">{r.author} · {r.author_email} · {ago(r.created_at)}</div></td>
+          <td className="n">{num(r.eng_players || 0)}</td><td className="n">{playTime(r.eng_avg_s || 0)}</td><td className="n">{r.eng_players ? `${r.eng_quit}%` : '—'}</td>
+          <td className="n">{rating(r)} <span className="hc-mute">({r.rating_count})</span></td>
+          <td className="hc-small" style={{ minWidth: 240, maxWidth: 360, whiteSpace: 'pre-wrap', overflowWrap: 'break-word' }}>{r.note}{r.answer && <div className="hc-mute">{t('Answer', '答复')}: {r.answer}</div>}</td>
+          <td style={{ whiteSpace: 'nowrap' }}>{r.status === 'pending' ? <span className="hc-small">{SHELF_STATUS().pending}</span> : <Badge dot={false} tone={r.status === 'declined' ? 'bad' : 'good'}>{SHELF_STATUS()[r.status] || r.status}</Badge>}</td>
+          <td className="n">{r.status === 'pending' && <div className="hc-row" style={{ justifyContent: 'flex-end' }}><Button size="sm" variant="primary" disabled={busy === r.id} onClick={() => decide(r, true)}>{t('Move to the main store', '移到主商店')}</Button><Button size="sm" variant="danger" disabled={busy === r.id} onClick={() => decide(r, false)}>{t('Decline', '拒绝')}</Button></div>}</td>
+        </tr>)}</tbody>
+      </Table>
+      <ListPager flush page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
+    </section>
+  );
+}
+
 function Reviews({ onChange }: { onChange: () => void }) {
   const [page, setPage] = useState(1);
   const { busy, act } = useAct(), { data, reload } = useData<any>(`/admin/reviews?page=${page}&per_page=10`);
@@ -516,6 +554,7 @@ function Games() {
   return (
     <div className="ap-flow">
       <Reviews onChange={reload} />
+      <ShelfRequests onChange={reload} />
       <StorageRequests onChange={reload} />
       <DailyChallenges />
       {release && <ReleasePanel key={release.id} game={release} onClose={() => { setRelease(null); void reload(); }} />}
@@ -760,6 +799,7 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
                   <td>{f.tax_form}</td>
                   <td>{f.eligibility === 'approved' ? <Badge tone="good">{f.eligibility_source === 'fixture' ? t('Sandbox test creator', '沙盒测试创作者') : t('Checked', '已核对')}</Badge> : f.eligibility === 'rejected' ? <Badge tone="bad">{t('Not eligible', '不符合条件')}</Badge> : <Badge tone="warn">{t('To check', '待核对')}</Badge>}<div className="hc-small hc-mute">{dateTime(f.updated_at)}</div></td>
                   <td className="n"><div className="hc-row" style={{ justifyContent: 'flex-end' }}>
+                    {f.payout_locked_at && <Button size="sm" disabled={busy === 'u' + f.user_id} onClick={() => act('u' + f.user_id, async () => { await api(`/admin/payouts/profiles/${f.user_id}/unlock`, { body: {} }); await reload(); }, t('Payout details unlocked.', '收款资料已解锁。'))}>{t('Unlock payout details', '解锁收款资料')}</Button>}
                     {f.eligibility !== 'approved' && <Button size="sm" variant="primary" disabled={busy === 'v' + f.user_id} onClick={() => review(f, true)}>{t('Mark checked', '标记已核对')}</Button>}
                     {f.eligibility !== 'rejected' && <Button size="sm" disabled={busy === 'v' + f.user_id} onClick={() => review(f, false)}>{t('Not eligible', '不符合条件')}</Button>}
                     {f.eligibility === 'approved' && f.recipient_verified_at && <Button size="sm" variant="ghost" disabled={busy === 'f' + f.user_id} onClick={() => settle(f)}>{t('Final settlement', '最终结算')}</Button>}
@@ -819,7 +859,7 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
             )}
             {holds.length > 0 && (
               <div className="hc-col" style={{ gap: 8 }}>
-                <Notice tone="warn">{t('These sales are on hold: they did not settle in GBP, or a risk check found an abnormal pattern (buyer and creator linked, card testing, one buyer behind most sales, a high dispute rate, a risky Stripe Radar rating, an early fraud warning). The reason is shown on each sale. Their earnings stay on hold until you release them.', '这些销售处于暂扣中：未以英镑结算，或风险检查发现异常（买家与创作者关联、盗卡测试、大部分销售来自同一买家、争议率过高、Stripe Radar 评为高风险、早期欺诈预警）。每笔销售都标明了原因。在你解除前，相关收益保持暂扣。')}</Notice>
+                <Notice tone="warn">{t('These sales are on hold: they did not settle in GBP, or a risk check found an abnormal pattern on that sale (card testing, a highest Stripe Radar rating, an early fraud warning, a strong risk model signal, or two weak facts together). The reason is shown on each sale. Their earnings stay on hold until you release them; the Risk tab shows the full case.', '这些销售处于暂扣中：未以英镑结算，或风险检查在这笔销售上发现异常（盗卡测试、Stripe Radar 评为最高风险、早期欺诈预警、风控模型的强信号，或同时出现两个弱迹象）。每笔销售都标明了原因。在你解除前，相关收益保持暂扣；完整案件见“风控”标签页。')}</Notice>
                 <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('What you checked', '核对情况')} />
                 <Table>
                   <thead><tr><th>{t('Sale', '销售')}</th><th>{t('Issue', '问题')}</th><th>{t('When', '时间')}</th><th /></tr></thead>
@@ -893,7 +933,7 @@ function GameReports() {
             <span className="hc-small">{t('{n} open of {th} that hide it · {players} players', '{n} 条待处理（达到 {th} 条隐藏）· {players} 位玩家', { n: g.open, th: g.threshold ?? '—', players: g.players })}</span>
           </div>
           <div className="hc-row wrap" style={{ gap: 6 }}>{Object.entries(g.reasons).map(([k, n]) => <Badge key={k}>{(GAME_REASONS()[k] || k) + ' ' + n}</Badge>)}</div>
-          {g.reports.length > 0 && <div className="reply">{g.reports.map((r: any, i: number) => <div key={i} className="hc-small"><b>{GAME_REASONS()[r.reason] || r.reason}</b> · {r.name}{r.version ? ` · v${r.version}` : ''}{r.detail ? `: ${r.detail}` : ''} <span className="hc-mute">{ago(r.created_at)}</span></div>)}</div>}
+          {g.reports.length > 0 && <div className="reply">{g.reports.map((r: any, i: number) => <div key={i} className="hc-small"><b>{GAME_REASONS()[r.reason] || r.reason}</b> · {r.name}{r.version ? ` · v${r.version}` : ''}{r.detail ? `: ${r.detail}` : ''} <span className="hc-mute">{ago(r.created_at)}</span> {r.ai_risk != null && <AiHint ai={{ risk: r.ai_risk, severity: r.ai_severity }} />}</div>)}</div>}
           <footer>
             <Button size="sm" variant="secondary" disabled={busy === g.id} onClick={() => void decide(g, 'dismiss', t('Reports dismissed; the game is back in the store.', '已驳回举报，游戏已回到商店。'))}>{t('Dismiss reports and show it', '驳回举报并恢复显示')}</Button>
             {!g.hidden_at || g.open > 0 ? <Button size="sm" variant="danger" disabled={busy === g.id} onClick={() => void decide(g, 'hide', t('The game stays hidden from the store.', '游戏将继续在商店中隐藏。'))}>{t('Uphold and keep it hidden', '维持举报并保持隐藏')}</Button> : null}
@@ -1063,6 +1103,7 @@ function Reports() {
                     <span className="hc-small">{r.target.email}</span>
                     {r.target.status !== 'active' && <Badge tone="bad">{r.target.status}</Badge>}
                     {r.target.reports > 1 && <Badge tone="accent">{t('{n} reports', '{n} 次举报', { n: r.target.reports })}</Badge>}
+                    {r.status === 'open' && <AiHint ai={r.ai} />}
                   </span>
                   <span className="hc-small">{dateTime(r.created_at)}</span>
                 </div>
@@ -1092,6 +1133,155 @@ function Reports() {
           </div>
         )}
       </section>
+    </div>
+  );
+}
+
+// ---- helpdesk: support requests (src/support.ts) and the AI layer (src/ai.ts) --------------------------------------
+// The AI orders the queue and offers a draft or a translation; the admin reads, edits and sends every answer.
+const pct = (p: number | null | undefined) => p == null ? '—' : `${Math.round(p * 100)}%`;
+const SUPPORT_CAT = (): Record<string, string> => ({
+  purchase: t('Purchase or refund', '购买或退款'), account: t('Account or sign-in', '账户或登录'), security: t('Security or fraud', '安全或欺诈'),
+  game_problem: t('Game does not work', '游戏故障'), creator_money: t('Creator earnings', '创作者收益'), creator_publishing: t('Creator publishing', '创作者发布'),
+  report_abuse: t('Report', '举报'), other: t('Other', '其他'),
+});
+const SEVERITY = (): Record<string, string> => ({ none: t('nothing wrong', '无问题'), low: t('minor', '轻微'), high: t('serious', '严重'), critical: t('critical', '紧急') });
+/** The AI's hint on a report: how likely it breaks the rules, and how serious. A hint only. */
+function AiHint({ ai }: { ai?: { risk: number; severity: string } | null }) {
+  if (!ai) return null;
+  const tone = ai.severity === 'critical' ? 'bad' : ai.severity === 'high' ? 'warn' : 'neutral';
+  return <Badge dot={false} tone={tone as any}>{t('AI hint: {p} likely, {s}', 'AI 提示：违规可能 {p}，{s}', { p: pct(ai.risk), s: SEVERITY()[ai.severity] || ai.severity })}</Badge>;
+}
+const SUPPORT_STATUS = (): [string, string][] => [['waiting', t('Waiting', '待回复')], ['answered', t('Answered', '已回复')], ['closed', t('Closed', '已关闭')], ['all', t('All', '全部')]];
+
+function HelpdeskTicket({ id, onChanged }: { id: string; onChanged: () => void }) {
+  // keyed by id by its caller, and the stale check below too: an answer typed for one request never goes to another
+  const { data, error, stale, reload } = useData<{ ticket: any }>(`/admin/support/${id}`);
+  const { user } = useApp();
+  const [text, setText] = useState(''), [busy, setBusy] = useState<string | null>(null), [err, setErr] = useState<string | null>(null);
+  const [tr8, setTr8] = useState<Record<string, string>>({});
+  useEffect(() => { setText(''); setTr8({}); setErr(null); }, [id]);
+  const tk = stale || data?.ticket?.id !== id ? null : data?.ticket;
+  const run = async (k: string, f: () => Promise<void>) => { setBusy(k); setErr(null); try { await f(); } catch (e) { setErr((e as Error).message); } finally { setBusy(null); } };
+  const draft = () => run('draft', async () => { const r = await api<{ draft: string }>(`/admin/support/${id}/draft`, { method: 'POST' }); setText(r.draft); });
+  const translate = () => run('tr', async () => {
+    const r = await api<{ translations: { id: string; text: string | null }[] }>(`/admin/support/${id}/translate`, { body: { target: (user as any)?.lang === 'zh' ? 'zh' : 'en' } });
+    setTr8(Object.fromEntries(r.translations.filter((x) => x.text).map((x) => [x.id, x.text!])));
+  });
+  const reply = (close: boolean) => run(close ? 'close-reply' : 'reply', async () => { await api(`/admin/support/${id}/reply`, { body: { body: text, close } }); setText(''); await reload(); onChanged(); });
+  const status = (s: 'open' | 'closed') => run(s, async () => { await api(`/admin/support/${id}/status`, { body: { status: s } }); await reload(); onChanged(); });
+  if (error && !data) return <Fail error={error} retry={reload} />;
+  if (!tk) return <div className="ap-panel"><SkLines lines={6} /></div>;
+  return (
+    <div className="ap-panel hc-col" style={{ gap: 12 }}>
+      <div className="hc-row wrap" style={{ gap: 8 }}>
+        <b style={{ fontSize: 'var(--fs-lg)' }}>{tk.subject}</b>
+        <Badge dot={false}>{tk.site === 'creator' ? t('Creator', '创作者') : t('Player', '玩家')}</Badge>
+        {tk.source !== 'form' && <Badge dot={false} tone="info">{t('From the assistant', '由助手转来')}</Badge>}
+        <Badge dot={false}>{tk.lang}</Badge>
+      </div>
+      <div className="hc-small">{tk.user?.name} · {tk.user?.email} · {dateTime(tk.created_at)}</div>
+      {tk.ai && (
+        <div className="surface-sub" style={{ padding: '8px 12px', borderRadius: 12 }}>
+          <span className="hc-small"><b>{t('AI hint', 'AI 提示')}</b>: {SUPPORT_CAT()[tk.ai.category] || tk.ai.category} · {t('urgency {p}', '紧急度 {p}', { p: pct(tk.ai.urgency) })} · {t('needs a staff decision {p}', '需人工决定 {p}', { p: pct(tk.ai.human) })} <span className="hc-mute">({tk.ai.model})</span></span>
+        </div>
+      )}
+      {tk.context?.messages?.length > 0 && (
+        <details className="surface-sub" style={{ padding: '8px 12px', borderRadius: 12 }}>
+          <summary className="hc-small" style={{ cursor: 'pointer' }}>{t('The assistant conversation it came from ({n} messages)', '转来前与助手的对话（{n} 条）', { n: tk.context.messages.length })}</summary>
+          <div className="hc-col" style={{ gap: 6, marginTop: 8 }}>{tk.context.messages.map((m: any, i: number) => <div key={i} className="hc-small" style={{ whiteSpace: 'pre-wrap' }}><b>{m.role === 'user' ? t('Person', '用户') : t('Assistant', '助手')}:</b> {m.text}</div>)}</div>
+        </details>
+      )}
+      <div className="hc-col" style={{ gap: 8 }}>
+        {tk.messages.map((m: any) => (
+          <div key={m.id} className="surface-sub" style={{ padding: '10px 12px', borderRadius: 12, background: m.author === 'support' ? 'rgb(var(--accent-rgb) / .08)' : undefined }}>
+            <div className="hc-small hc-mute">{m.author === 'support' ? t('Support', '客服') : tk.user?.name} · {ago(m.created_at)}</div>
+            <div style={{ whiteSpace: 'pre-wrap' }}>{m.body}</div>
+            {tr8[m.id] && <div className="hc-small" style={{ whiteSpace: 'pre-wrap', marginTop: 6 }}><b>{t('Translation', '译文')}:</b> {tr8[m.id]}</div>}
+          </div>
+        ))}
+      </div>
+      <textarea className="input hc-textarea" rows={6} value={text} maxLength={4000} onChange={(e) => setText(e.target.value)} placeholder={t('Your answer. It is emailed to the person and shown on their Help and support page.', '你的回复。会通过邮件发给用户，并显示在其“帮助与客服”页面。')} />
+      {err && <Notice tone="bad">{err}</Notice>}
+      <div className="hc-row wrap" style={{ gap: 8 }}>
+        <Button size="sm" variant="primary" disabled={!!busy || text.trim().length < 2} loading={busy === 'reply'} onClick={() => void reply(false)}>{t('Send answer', '发送回复')}</Button>
+        <Button size="sm" variant="secondary" disabled={!!busy || text.trim().length < 2} loading={busy === 'close-reply'} onClick={() => void reply(true)}>{t('Send and close', '发送并关闭')}</Button>
+        <Button size="sm" variant="ghost" disabled={!!busy} loading={busy === 'draft'} onClick={() => void draft()}>{t('Draft with AI', 'AI 起草')}</Button>
+        <Button size="sm" variant="ghost" disabled={!!busy} loading={busy === 'tr'} onClick={() => void translate()}>{t('Translate', '翻译')}</Button>
+        <span className="hc-spacer" />
+        {tk.status === 'closed'
+          ? <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void status('open')}>{t('Reopen', '重新打开')}</Button>
+          : <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void status('closed')}>{t('Close without answer', '直接关闭')}</Button>}
+      </div>
+      <p className="hc-small hc-mute">{t('AI drafts are suggestions: check every fact, and never promise a refund or an account change you have not made.', 'AI 草稿仅供参考：请核对每个事实，不要承诺尚未执行的退款或账户变更。')}</p>
+    </div>
+  );
+}
+
+function AiUsage() {
+  const { data, error, reload } = useData<any>('/admin/ai-usage?days=7');
+  if (error && !data) return <Fail error={error} retry={reload} />;
+  if (!data) return <SkTable />;
+  const cost = (m: number) => `$${(Number(m || 0) / 1e6).toFixed(4)}`;
+  const total = data.rows.reduce((a: number, r: any) => a + Number(r.cost_micro || 0), 0);
+  return (
+    <section className="ap-sec">
+      <header><h2>{t('AI usage, last 7 days', 'AI 用量（近 7 天）')}</h2><span className="hc-spacer" /><span className="hc-small">{t('Total {c}', '合计 {c}', { c: cost(total) })}</span></header>
+      <Table dense>
+        <thead><tr><th>{t('Task', '任务')}</th><th>{t('Models, in order', '模型（按顺序）')}</th><th>{t('Calls', '调用')}</th><th>{t('Failed', '失败')}</th><th>{t('Fallbacks', '回退')}</th><th>{t('Avg time', '平均耗时')}</th><th>{t('Cost', '成本')}</th></tr></thead>
+        <tbody>{data.tasks.map((task: any) => {
+          const rows = data.rows.filter((r: any) => r.task === task.id), calls = rows.reduce((a: number, r: any) => a + Number(r.calls), 0);
+          const ok = rows.reduce((a: number, r: any) => a + Number(r.ok), 0), fb = rows.reduce((a: number, r: any) => a + Number(r.fallbacks), 0);
+          const ms = calls ? Math.round(rows.reduce((a: number, r: any) => a + Number(r.avg_ms) * Number(r.calls), 0) / calls) : 0;
+          return (
+            <tr key={task.id}>
+              <td><b>{task.id}</b><div className="hc-small hc-mute">{task.about}</div></td>
+              <td className="hc-small">{task.models.join(' → ')}{task.overridden && <> <Badge dot={false} tone="info">{t('set in Settings', '已在设置中修改')}</Badge></>}</td>
+              <td>{num(calls)}</td><td>{num(calls - ok)}</td><td>{num(fb)}</td><td>{calls ? `${ms} ms` : '—'}</td><td>{cost(rows.reduce((a: number, r: any) => a + Number(r.cost_micro || 0), 0))}</td>
+            </tr>
+          );
+        })}</tbody>
+      </Table>
+      <p className="hc-small hc-mute">{t('Change a task\'s models under Settings, AI ("task=model,model; …"). Costs are estimated from the tokens each call reported and the published price per model.', '可在“参数设置 → AI”中修改任务使用的模型（格式："任务=模型,模型; …"）。成本根据每次调用返回的 token 数和各模型公布的单价估算。')}</p>
+    </section>
+  );
+}
+
+function Helpdesk() {
+  const [status, setStatus] = useState('waiting'), [page, setPage] = useState(1);
+  const [open, setOpen] = useState<string | null>(() => new URLSearchParams(location.search).get('ticket'));
+  useEffect(() => { setPage(1); }, [status]);
+  const { data, error, loading, reload } = useData<any>(`/admin/support?status=${status}&page=${page}&per_page=${ADMIN_PAGE_SIZE}`);
+  return (
+    <div className="ap-flow">
+      <section className="ap-sec">
+        <header>
+          <h2>{t('Support requests', '客服请求')}</h2>
+          {data && <Badge dot={false} tone={data.waiting ? 'accent' : 'neutral'}>{t('{n} waiting', '{n} 条待回复', { n: data.waiting })}</Badge>}
+          <span className="hc-spacer" />
+          <Segmented options={SUPPORT_STATUS() as [string, string][]} value={status} onChange={setStatus} />
+        </header>
+        {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <SkTable /> : (
+          <div className="ap-split" style={{ alignItems: 'start' }}>
+            <div className="hc-col" style={{ gap: 6 }}>
+              {!data.tickets.length ? <div className="ap-panel"><p className="hc-mute">{t('No requests here.', '这里没有请求。')}</p></div> : data.tickets.map((x: any) => (
+                <button key={x.id} type="button" className="ap-panel" onClick={() => setOpen(x.id)} style={{ textAlign: 'left', cursor: 'pointer', background: open === x.id ? 'rgb(var(--accent-rgb) / .1)' : undefined, border: 0, font: 'inherit', color: 'inherit', display: 'grid', gap: 4 }}>
+                  <span className="hc-row wrap" style={{ gap: 6 }}>
+                    <b>{x.subject}</b>
+                    {x.ai_urgency != null && x.ai_urgency >= 0.7 && <Badge dot={false} tone="bad">{t('urgent', '紧急')}</Badge>}
+                    {x.ai_human != null && x.ai_human >= 0.7 && <Badge dot={false} tone="warn">{t('needs a decision', '需人工决定')}</Badge>}
+                    {x.source !== 'form' && <Badge dot={false} tone="info">{t('assistant', '助手')}</Badge>}
+                  </span>
+                  <span className="hc-small hc-mute">{x.name} · {x.ai_category ? SUPPORT_CAT()[x.ai_category] || x.ai_category : t('not sorted yet', '尚未分类')} · {ago(x.updated_at)}</span>
+                </button>
+              ))}
+              <ListPager page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
+            </div>
+            {open ? <HelpdeskTicket key={open} id={open} onChanged={reload} /> : <div className="ap-panel"><p className="hc-mute">{t('Pick a request to read and answer it.', '选择一条请求查看并回复。')}</p></div>}
+          </div>
+        )}
+      </section>
+      <AiUsage />
     </div>
   );
 }

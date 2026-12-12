@@ -23,6 +23,7 @@ import { announceAuth, GuestProgressPrompt, useAuthSync } from './account-sync';
 import { FriendsButton, SocialRoot } from './social';
 import { NotificationsButton } from './follow';
 import { InstallAppLink, InstallPrompt } from './install-tip';
+import { ClipUploads } from './clip-uploads';
 import { pushLanguage, startPwa } from './pwa';
 import { syncAccount } from './account-prefs';
 import { PadPrompt } from './bigscreen';
@@ -65,6 +66,7 @@ const Gifts = lazyNamed(() => import('./pages/Gifts'), 'Gifts');
 const Download = lazyNamed(() => import('./pages/Download'), 'Download');
 const Creator = lazyNamed(() => import('./pages/Creator'), 'Creator');
 const CreatorAssistant = lazy(() => import('./assistant-ui'));
+const PlayerAssistant = lazyNamed(() => import('./assistant-ui'), 'PlayerAssistant');
 const InboxDock = lazyNamed(() => import('./buyer-inbox'), 'InboxDock');
 const InboxNavCount = lazyNamed(() => import('./buyer-inbox'), 'InboxNavCount');
 const BuyerMessagesPage = lazyNamed(() => import('./buyer-inbox'), 'BuyerMessagesPage');
@@ -193,6 +195,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
   const onDiscover = path === '/categories' || path.startsWith('/c/') || path === '/queue' || path.startsWith('/collections') || path.startsWith('/bundles');
   const onEvents = path.startsWith('/jams');
   const onLibrary = path === '/library' || path === '/purchases' || path === '/gifts' || path === '/clips';
+  const playerAssistantOn = useApp()?.config?.settings?.player_assistant_enabled !== false;
 
   const paletteItems = useMemo<PaletteItem[]>(() => [
     { id: 'p-browse', label: t('Browse all games', '浏览全部游戏'), meta: t('Page', '页面'), to: '/browse', icon: 'search', group: t('Go to', '前往') },
@@ -292,9 +295,10 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
         <Link to="/categories" aria-current={onDiscover ? 'page' : undefined}><Icon kind="grid" /><span>{t('Discover', '发现')}</span></Link>
         <Link to="/jams" aria-current={onEvents ? 'page' : undefined}><Icon kind="spark" /><span>{t('Events', '活动')}</span></Link>
         <Link to={user ? '/library' : loginUrl()} aria-current={onLibrary ? 'page' : undefined}><Icon kind="shelf" /><span>{t('Library', '游戏库')}</span></Link>
-        <button className="pl-orb" type="button" onClick={openPal} aria-label={t('Search', '搜索')}>
-          <Icon kind="search" />
-        </button>
+        {/* the round button ends the dock with the player assistant (signed-in players; search is in the top bar) */}
+        {user && !pending && playerAssistantOn && path !== '/tv' && (
+          <Suspense fallback={<span className="pl-orb as-orb" aria-hidden="true"><Icon kind="ask" /></span>}><PlayerAssistant /></Suspense>
+        )}
       </nav>
 
       <CommandPalette
@@ -431,7 +435,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   }, [site, path, licensed, activeProjectId, activeProject?.title, lang]);
 
   const adminActiveTab = path === '/' || path === '/admin' ? 'overview' : (path.match(/^\/(?:admin\/)?([a-z]+)/)?.[1] || 'overview');
-  const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', money: 'coin', reports: 'flag' };
+  const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', money: 'coin', risk: 'shield', reports: 'flag' };
 
   const paletteItems = useMemo<PaletteItem[]>(() => {
     if (site === 'admin') {
@@ -858,7 +862,7 @@ function AdminRoutes({ user, onLogout }: { user: Me | null; onLogout: () => void
   if (path === '/account') return <Account />;
   let m: RegExpMatchArray | null;
   if (path === '/' || path === '/overview' || path === '/admin' || path === '/admin/overview') return <Admin tab="overview" />;
-  if ((m = path.match(/^\/(?:admin\/)?(settings|users|games|money|reports)$/))) return <Admin tab={m[1]} />;
+  if ((m = path.match(/^\/(?:admin\/)?(settings|users|games|money|risk|reports|helpdesk)$/))) return <Admin tab={m[1]} />;
   return <NotFound />;
 }
 
@@ -956,6 +960,7 @@ function App() {
       {!bare && site === 'play' && <SocialRoot />}
       {!bare && site === 'play' && <InstallPrompt />}
       {!bare && site === 'play' && <PadPrompt />}
+      {site === 'play' && <ClipUploads />}
       {toastMsg && (
         <div className={'hc-toast' + (toastMsg.bad ? ' bad' : '')} role="status">
           <span className="ic" aria-hidden="true">{toastMsg.bad ? '!' : '✓'}</span>

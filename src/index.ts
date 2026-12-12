@@ -4,10 +4,12 @@
 import { reconcileCash } from './cash';
 import { fillRefundFx, removalRefunds } from './refunds';
 import { fillProcessingFees, runPayouts } from './payouts';
+import { dailyRisk, runRiskQueue } from './risk';
 import { restoreDue } from './copyright';
 import { phaseNotices as jamNotices } from './jams.js';
 import { AuthorizationError, CimdFetchError, OAuthProvider, type ConsentDescription } from '@cloudflare/workers-oauth-provider';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { AppError, type Env, type User } from './env';
 // @ts-ignore plain JS module
 import { describeError } from './error-catalog.js';
@@ -49,6 +51,7 @@ import { getSettings, applyCommissionChange } from './settings';
 import { dayOf, esc, now, parseJson } from './util';
 import { GUIDES, adminRobotsTxt, creatorPage, creatorRobotsTxt, gamePage, homePage, injectMeta, isPrivatePath, llmsTxt, robotsTxt, siteJsonLd, sitemapXml, staticPage, type PageMeta, type SitemapEntry } from './seo';
 import { assistantApi } from './assistant';
+import { supportApi } from './support';
 import { resolveSiteOrigins, siteOfUrl, siteRedirectUrl, type Site, type SiteOrigins } from './sites';
 import { GENRES } from '../web/src/gamemeta';
 import { embedHtml, embedLang, embedSize, oembed, shareDescription, slugFromUrl, type ShareGame } from './share';
@@ -57,7 +60,7 @@ import { TAGS, normalizeStoredTags } from '../web/src/tags';
 import { OPERATOR } from '../web/src/operator';
 import { backfill, backfillIdentity } from './originality-check';
 import { backfillMature } from './mature';
-import { brandOrbColors, brandOrbGradient, TOKENS_CSS } from '../web/src/ui/tokens';
+import { brandOrbGradient, TOKENS_CSS } from '../web/src/ui/tokens';
 import { langTag, pageLang, TEXT } from './consent-text';
 import type { Lang } from '../web/src/i18n/langs';
 // @ts-ignore plain JS module
@@ -95,7 +98,7 @@ const originOf = (env: Env, req: Request) => resolveSiteOrigins(env, new URL(req
 // domain move call back to the address they were deployed with, and agents keep their configured MCP URL. None of them
 // sets a cookie. Everything else (pages, cookie-session API) moves to its canonical site origin.
 const MACHINE_PATHS = /^\/(acp\/|api\/rt\/|api\/upload\/|api\/download\/|api\/stripe\/webhook$|mcp(\/|$)|oauth\/(token|register|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
-const NON_PAGE_PATHS = /^\/(?:api\/|assets\/|fonts\/|icons\/|acp-icons\/|download\/|embed\/|oembed$|authorize$|favicon\.svg$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
+const NON_PAGE_PATHS = /^\/(?:api\/|assets\/|fonts\/|icons\/|acp-icons\/|download\/|embed\/|oembed$|authorize$|favicon\.(?:svg|ico)$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
 export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN' | 'ADMIN_ORIGIN' | 'DEPLOY_DRIVER'>, url: URL, method = 'GET'): Response | null {
   if (MACHINE_PATHS.test(url.pathname)) return null;
   const origins = resolveSiteOrigins(env, url);
@@ -184,6 +187,11 @@ app.use('/api/*', async (c, next) => {
   if (c.req.header('x-hearthcade-assistant') && m !== 'GET' && m !== 'HEAD' && !(m === 'PUT' && /^\/api\/console\/purchase-help\/[A-Za-z0-9_-]+\/draft$/.test(path))) {
     throw new AppError(403, 'The assistant can only read, and draft replies for you to send.', 'assistant_read_only');
   }
+  // The player assistant reads only the player's side: never the Creator Console, never a draft. Any value but
+  // "creator" counts as the player assistant, so a missing role narrows, never widens.
+  if (c.req.header('x-hearthcade-assistant') && c.req.header('x-hearthcade-assistant') !== 'creator' && /^\/api\/(?:console|admin|acp|collab)(?:\/|$)/.test(path)) {
+    throw new AppError(403, 'The player assistant cannot read that.', 'assistant_scope');
+  }
   // A ticketed play-clock check-in (every 30 s per open game) needs no sign-in lookup: the route reads its ticket instead.
   const ticketed = m === 'POST' && c.req.header(CLOCK_HEADER) && /^\/api\/plays\/[^/]+\/seen$/.test(path);
   c.set('user', path === '/api/stripe/webhook' || ticketed ? null : await userFromRequest(c.env, c.req.raw, site));
@@ -195,7 +203,8 @@ app.route('/api/social', social);
 app.route('/api/push', push);
 app.route('/api/acp', acpApi);   // the ACP workbench in the console (src/acp.ts)
 app.route('/api/collab', collab);   // working together on a game: people, branches, change requests (src/routes/collab.ts)
-app.route('/api/assistant', assistantApi);   // the creator assistant on the Creator site (src/assistant.ts, assistant/)
+app.route('/api/assistant', assistantApi);
+app.route('/api/support', supportApi);   // support requests: written on the site, answered from Admin, Support (src/support.ts)   // the creator assistant on the Creator site (src/assistant.ts, assistant/)
 app.route('/api', follows);   // creator profiles, following, the notification bell (src/routes/follows.ts)
 app.route('/api', api);
 app.route('/download/desktop', desktop);   // the desktop app's installers and updater manifest (src/desktop.ts)
@@ -515,18 +524,21 @@ const liveGames = (env: Env, limit: number) => env.DB.prepare(`SELECT p.slug, p.
 const genreOf = (tags: string | null) => normalizeStoredTags(parseJson<string[]>(tags, []))[0] || null;
 
 const creatorPaths = (env: Env) => env.DB.prepare("SELECT DISTINCT owner_id AS id FROM projects WHERE status = 'live' AND hidden_at IS NULL LIMIT 20000").all<{ id: string }>().then((r) => r.results.map((x) => x.id)).catch(() => [] as string[]);
-const FAVICON_SVG = (main: string, shade: string, glint: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#17151c"/><circle cx="32" cy="32" r="19" fill="${main}"/><path d="M32 13a19 19 0 0 1 0 38 26 26 0 0 0 0-38Z" fill="${shade}"/><circle cx="25" cy="25" r="5" fill="${glint}"/></svg>`;
-app.get('/favicon.svg', async (c) => {
-  const site = c.get('site');
-  if (site === 'creator') return c.body(FAVICON_SVG(...brandOrbColors.creator), 200, { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=86400' });
-  if (site === 'admin') return c.body(FAVICON_SVG('#d97706', '#78350f', '#fef3c7'), 200, { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=86400' });
-  return c.env.ASSETS.fetch(c.req.raw);
-});
+// A response from the asset store has fixed headers; the admin site adds its own after the route (above), so copy it.
+const copyable = async (r: Promise<Response>) => { const res = await r; return new Response(res.body, res); };
+// Each site's own favicon (scripts/brand-icons.py): red for Play, blue for Creator, yellow for Admin.
+const siteAsset = (c: Context<App>, file: string) => {
+  const site = c.get('site'), suffix = site === 'creator' || site === 'admin' ? `-${site}` : '';
+  return copyable(c.env.ASSETS.fetch(new Request(new URL(file.replace(/\.(\w+)$/, `${suffix}.$1`), c.req.url), c.req.raw)));
+};
+app.get('/favicon.svg', (c) => siteAsset(c, '/favicon.svg'));
+app.get('/favicon.ico', (c) => siteAsset(c, '/favicon.ico'));
 app.get('/manifest.webmanifest', (c) => {
-  const request = c.get('site') === 'creator'
-    ? new Request(new URL('/creator.webmanifest', c.req.url), c.req.raw)
+  const site = c.get('site');
+  const request = site === 'creator' || site === 'admin'
+    ? new Request(new URL(`/${site}.webmanifest`, c.req.url), c.req.raw)
     : c.req.raw;
-  return c.env.ASSETS.fetch(request);
+  return copyable(c.env.ASSETS.fetch(request));
 });
 app.get('/robots.txt', (c) => {
   const site = c.get('site'), sites = c.get('sites');
@@ -656,7 +668,7 @@ async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: stri
 /** The addresses the web app has a page for (web/src/main.tsx Routes); anything else is a not-found page. */
 const PLAY_PATHS = /^\/(?:|browse|categories|queue|redeem|collections|clips|tv|jams|login|signup|verify|forgot|reset|account|library|purchases|gifts|create|creator-store|docs|download|license|team|console|device|legal|support|offline|authorize|playtest|clip|bundles|u|c|g|creator)(?:\/.*)?$/;
 const CREATOR_PATHS = /^\/(?:|console|create|creator-store|docs|team|license|workbench|login|signup|verify|forgot|reset|account|device|offline)(?:\/.*)?$/;
-const ADMIN_PATHS = /^\/(?:|overview|settings|users|games|money|reports|admin|claim-admin|login|forgot|reset|account|offline)(?:\/.*)?$/;
+const ADMIN_PATHS = /^\/(?:|overview|settings|users|games|money|risk|reports|admin|claim-admin|login|forgot|reset|account|offline)(?:\/.*)?$/;
 const knownAppPath = (path: string, site: Site = 'play') =>
   site === 'creator' ? CREATOR_PATHS.test(path) : site === 'admin' ? ADMIN_PATHS.test(path) : PLAY_PATHS.test(path);
 
@@ -675,8 +687,8 @@ app.all('*', async (c) => {
   const res = isolated ? withIsolation(served) : served;
   const withSiteAssets = (html: string) => {
     const marked = html.replace('<html ', `<html data-site="${siteKind}" `);
-    return siteKind === 'creator'
-      ? marked.replace('href="/icons/apple-touch-icon.png"', 'href="/icons/creator-apple-touch.png"')
+    return siteKind === 'creator' || siteKind === 'admin'
+      ? marked.replace('href="/icons/apple-touch-icon.png"', `href="/icons/${siteKind}-apple-touch.png"`)
       : marked;
   };
   // An address the app has no page for, or a game or creator that does not exist, answers 404 with a do-not-index hint,
@@ -692,7 +704,9 @@ app.all('*', async (c) => {
   }
   const h = new Headers(res.headers); h.delete('content-length'); h.delete('etag');
   if (meta.noindex) h.set('x-robots-tag', 'noindex, nofollow');
-  return new Response(injectMeta(withSiteAssets(await res.text()), metaOrigin, meta), { status: 200, headers: h });
+  // A page without a picture of its own shares the site's logo card (scripts/splash.mjs).
+  const shared = meta.image ? meta : { ...meta, image: `${metaOrigin}/icons/og-${siteKind === 'creator' ? 'creator' : 'play'}.png` };
+  return new Response(injectMeta(withSiteAssets(await res.text()), metaOrigin, shared), { status: 200, headers: h });
 });
 
 // ----- wiring ----------------------------------------------------------------------------------
@@ -895,6 +909,8 @@ const handler = {
     job('cash in transit', () => reconcileCash(env));
     // Stripe's processing fee on GBP sales, recorded as a platform expense (src/payouts.ts)
     job('processing fees', () => fillProcessingFees(env));
+    // the creator risk model: creators queued by sales, payments, disputes and payout changes are evaluated one at a time (src/risk.ts)
+    job('risk model', async () => runRiskQueue(env, await getSettings(env)));
     // the exchange difference on refunds paid in the buyer's own currency, booked as a platform expense (src/refunds.ts)
     job('refund exchange', () => fillRefundFx(env));
     // authorised creator withdrawals: funded from the Wise GBP balance and followed until sent or returned
@@ -935,6 +951,8 @@ const handler = {
       env.DB.prepare('DELETE FROM bot_fleets WHERE started_at < ?').bind(t - 90 * 86400000),
       env.DB.prepare('DELETE FROM ai_usage WHERE day < ?').bind(dayOf(t - 60 * 86400000)),
       env.DB.prepare('DELETE FROM dup_judgments WHERE created_at < ?').bind(t - 30 * 86400000),
+      // the AI layer's call log (src/ai.ts): a month is enough to compare models and costs
+      env.DB.prepare('DELETE FROM ai_calls WHERE at < ?').bind(t - 30 * 86400000),
       env.DB.prepare('DELETE FROM matches WHERE created_at < ?').bind(t - 30 * 86400000),   // ratings stay; the match log is a month
       oldSeatsStmt(env.DB, t - 86400000),   // a match lasts an hour: older seats lead nowhere
       oldPicksStmt(env.DB, t),
@@ -951,6 +969,8 @@ const handler = {
     job('old feedback', () => purgeOldFeedback(env));
     // chat older than the setting, answered invites after a week, seen notifications after 90 days (src/social-rules.js)
     job('old chat', async () => eachStmt(socialCleanupStmts(env.DB, t, Math.max(7, Number((await getSettings(env)).dm_keep_days) || 365))));
+    // the risk model's daily pass: the platform ghost-buyer share, creators whose sales reach the ghost decision, expiry (src/risk.ts)
+    job('risk daily', async () => dailyRisk(env, await getSettings(env)));
     // gift requests that lapsed are closed; answered ones go after a year (src/gifts.ts)
     job('gift requests', () => eachStmt(giftCleanupStmts(env, t)));
   },

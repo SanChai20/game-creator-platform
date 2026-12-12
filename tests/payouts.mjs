@@ -429,8 +429,11 @@ test('returned funds come back to the creator once; a duplicate webhook is ignor
   await P.runPayouts(env, S, wise);
   const t = payout(env, q.id).wise_transfer_id;
   wise.simulate(t, 'funds_refunded');
-  assert.equal(await P.wiseEvent(env, S, 'dlv_1', t, 'funds_refunded', wise), 'returned');
-  assert.equal(await P.wiseEvent(env, S, 'dlv_1', t, 'funds_refunded', wise), 'duplicate');
+  // Wise's state change came first: the refund amount is waited for (N3), then booked when transfers#refund names it
+  assert.equal(await P.wiseEvent(env, S, 'dlv_0', t, 'funds_refunded', wise), 'refund_pending');
+  const refund = { type: 'transfers#refund', refundAmount: 102.00, refundCurrency: 'GBP' };
+  assert.equal(await P.wiseEvent(env, S, 'dlv_1', t, 'funds_refunded', wise, refund), 'returned');
+  assert.equal(await P.wiseEvent(env, S, 'dlv_1', t, 'funds_refunded', wise, refund), 'duplicate');
   assert.equal(await P.wiseEvent(env, S, 'dlv_2', t, 'funds_refunded', wise), 'returned');   // a second delivery: still once
   assert.equal(payout(env, q.id).status, 'returned');
   assert.deepEqual(ledger(env).filter(([k]) => k.startsWith('payout')), [['payout', -10200], ['payout_returned', 10200]]);
@@ -496,6 +499,9 @@ test('a transfer Wise returns after it was sent and confirmed delivered still gi
   assert.equal(payout(env, q.id).status, 'delivered');
   assert.equal((await P.balanceOf(env, 'u_maker')).total, 0);
   wise.simulate(t, 'funds_refunded');   // the receiving bank sent it back days later
+  assert.equal(await P.wiseEvent(env, S, 'dlv_late0', t, 'funds_refunded', wise), 'refund_pending');
+  // no refund event within the hour: the whole net amount is given back, with an admin alert
+  env.DB.sql.exec(`UPDATE payouts SET hold_reason = 'refund_wait:1' WHERE wise_transfer_id = '${t}'`);
   assert.equal(await P.wiseEvent(env, S, 'dlv_late', t, 'funds_refunded', wise), 'returned');
   assert.equal(await P.wiseEvent(env, S, 'dlv_late2', t, 'funds_refunded', wise), 'returned');
   assert.equal(payout(env, q.id).status, 'returned');

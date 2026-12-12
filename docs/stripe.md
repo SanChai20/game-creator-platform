@@ -74,7 +74,7 @@ Everything else, Connect included, is None.
 
 | Listens to | Events | Secret |
 | --- | --- | --- |
-| Your account (snapshot) | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`, `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`, `refund.created`, `refund.updated`, `refund.failed`, `payout.paid`, `payout.failed` | `STRIPE_WEBHOOK_SECRET` |
+| Your account (snapshot) | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`, `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`, `refund.created`, `refund.updated`, `refund.failed`, `payment_intent.payment_failed`, `radar.early_fraud_warning.created`, `payout.paid`, `payout.failed` | `STRIPE_WEBHOOK_SECRET` |
 
 Events that name a connected account are ignored, and so is an event from the other mode than the key. The old
 connected-accounts and Accounts v2 endpoints are no longer used and can be deleted in the Stripe Dashboard.

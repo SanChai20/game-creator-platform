@@ -14,6 +14,8 @@ import { AppError, bad, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { stripe } from './stripe';
 import { chargeRiskCheck, journal, setProcessingFee, type Item } from './earnings';
+import { enqueueRisk, firstPayoutAutoPass, withdrawalsPaused, type RiskSettings } from './risk';
+import { safetyGate } from './safety';
 import { CURRENCY, gbp } from './money';
 import { TRANSFER_REFERENCE, transferDetails, WiseNoBalanceOption, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseVerification } from './wise';
 import { now, rid } from './util';
@@ -210,6 +212,7 @@ async function requirementsQuote(env: Env, s: Pick<Settings, 'payout_min_cents'>
 export async function payoutRequirements(env: Env, s: RecipientSettings, userId: string, current: { type?: unknown; details?: unknown } | null = null, api: WiseApi = wise(env)): Promise<{ currency: string; holder: string; types: WiseAccountType[] }> {
   const p = await profileOf(env, userId), e = eligible(env, p);
   if (!e.ok) throw new AppError(409, 'Your payout account can be linked once your identity, tax and agreement checks have passed.', e.reason);
+  if ((p as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
   const currency = p!.currency.toUpperCase();
   if (!currencyAllowed(s, currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
   const t = now(), keep = Math.max(0, s.payout_requirements_cache_hours) * 3600000;
@@ -245,6 +248,7 @@ function cleanDetails(d: unknown): Record<string, string> {
 export async function bindRecipient(env: Env, s: RecipientSettings, userId: string, b: Record<string, unknown>, api: WiseApi = wise(env)): Promise<PayoutProfile> {
   const p = await profileOf(env, userId), e = eligible(env, p);
   if (!e.ok) throw new AppError(409, 'Your payout account can be linked once your identity, tax and agreement checks have passed.', e.reason);
+  if ((p as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
   const type = String(b.type || ''), currency = p!.currency.toUpperCase();
   if (!currencyAllowed(s, currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
   if (!type) throw bad('Choose how you are paid.');
@@ -278,14 +282,15 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
   await env.DB.batch([
     env.DB.prepare(`UPDATE payout_profiles SET wise_recipient_id = ?, recipient_currency = ?, recipient_type = ?, recipient_summary = ?, recipient_verified_at = ?, recipient_usable_at = ?,
         recipient_country = ?, recipient_holder = ?, recipient_last4 = ?, verification_type = ?, verification_outcome = ?, verification_resolved_name = ?, verification_status = ?, verification_attempts = ?,
-        fallback_doc_reviewed_at = NULL, fallback_doc_reviewed_by = NULL, updated_at = ? WHERE user_id = ?`)
-      .bind(r.id, r.currency, r.type, summary.slice(0, 80), t, usable, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, attempts, t, userId),
-    env.DB.prepare(`INSERT OR REPLACE INTO payout_recipients (id, user_id, currency, type, country, holder, last4, verification_type, verification_outcome, resolved_name, verification_status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(r.id, userId, r.currency, r.type, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, t),
+        fallback_doc_reviewed_at = NULL, fallback_doc_reviewed_by = NULL, recipient_hash = ?, updated_at = ? WHERE user_id = ?`)
+      .bind(r.id, r.currency, r.type, summary.slice(0, 80), t, usable, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, attempts, r.accountHash ?? null, t, userId),
+    env.DB.prepare(`INSERT OR REPLACE INTO payout_recipients (id, user_id, currency, type, country, holder, last4, verification_type, verification_outcome, resolved_name, verification_status, recipient_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(r.id, userId, r.currency, r.type, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, r.accountHash ?? null, t),
     ...(old && old !== r.id ? [env.DB.prepare('UPDATE payout_recipients SET replaced_at = ? WHERE id = ? AND replaced_at IS NULL').bind(t, old)] : []),
   ]);
   if (old && old !== r.id) await retireRecipients(env, api).catch((err) => console.error('recipient deactivation failed', (err as Error).message));
   if (changed) await payoutActionMail(env, userId, 'account_changed', { until: usable }).catch((err) => console.error('payout account mail failed', err));
+  await enqueueRisk(env, userId, 'payout account');
   return (await profileOf(env, userId))!;
 }
 
@@ -410,6 +415,7 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
   if (!s.payouts_enabled) throw new AppError(409, 'Withdrawals are not open yet.', 'payouts_off');
   const prof = await profileOf(env, userId), e = eligible(env, prof);
   if (!e.ok) throw new AppError(409, 'Your payout checks are not complete yet.', e.reason);
+  if ((prof as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
   if (!prof!.wise_recipient_id || !prof!.recipient_verified_at) throw new AppError(409, 'Link your payout account first.', 'recipient_required');
   if (!currencyAllowed(s, prof!.recipient_currency || prof!.currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
   const t = now();
@@ -434,6 +440,7 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
       VALUES (?, ?, ?, ?, ?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(id, userId, amount, withholding, net, prof!.wise_recipient_id, q.targetCurrency, q.id, q.expiresAt, q.rate, q.fee, q.sourceAmount, q.targetAmount, opts.final ? 1 : 0, t, t).run()
     .catch((err) => { if (/UNIQUE/i.test(String(err))) throw new AppError(409, 'A withdrawal is already in progress.', 'payout_open'); throw err; });
+  await enqueueRisk(env, userId, 'withdrawal requested');
   return disclosure((await env.DB.prepare('SELECT * FROM payouts WHERE id = ?').bind(id).first<PayoutRow & { rate: number }>())!);
 }
 
@@ -469,6 +476,14 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
 }
 
 /** The creator cancels a withdrawal that has not been funded yet: the reserved amount comes back. */
+/** Cancels every withdrawal of the creator that has nothing at Wise yet (the safety track's "not me"). */
+export async function cancelUnfunded(env: Env, userId: string, note: string): Promise<number> {
+  const rows = (await env.DB.prepare(`SELECT * FROM payouts WHERE user_id = ? AND status IN ${CANCELLABLE} AND wise_transfer_id IS NULL AND funded_at IS NULL`).bind(userId).all<PayoutRow>()).results;
+  let n = 0;
+  for (const p of rows) if (await restore(env, p, 'canceled', note, { unfunded: true })) n++;
+  return n;
+}
+
 export async function cancelPayout(env: Env, userId: string, payoutId: string): Promise<void> {
   const p = await env.DB.prepare(`SELECT * FROM payouts WHERE id = ? AND user_id = ? AND status IN ${CANCELLABLE} AND wise_transfer_id IS NULL AND funded_at IS NULL`).bind(payoutId, userId).first<PayoutRow>();
   if (!p) throw new AppError(409, 'This withdrawal can no longer be cancelled.', 'payout_locked');
@@ -537,7 +552,7 @@ async function saveTransfer(env: Env, id: string, tr: { id: string; status: stri
  * The scheduled job: funds authorised withdrawals and follows the ones on their way. Each payout is handled on its own,
  * so one held or failing route never stops the others. Ordinary withdrawals need no operator.
  */
-export type RunSettings = Pick<Settings, 'payouts_enabled' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & GateSettings;
+export type RunSettings = Pick<Settings, 'payouts_enabled' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & GateSettings & RiskSettings;
 
 /** The lease every payout run and Wise webhook takes (src/locks.ts): one consumer works the payout queue at a time. */
 export const PAYOUT_LEASE = 'payouts';
@@ -612,7 +627,9 @@ const POLL_DAYS = 30;
 /** Sets when a sent or delivered withdrawal is looked at next: hourly for its first 3 days, daily to 30 days, then never. */
 async function schedulePoll(env: Env, id: string): Promise<void> {
   const t = now();
-  await env.DB.prepare(`UPDATE payouts SET next_check_at = CASE WHEN COALESCE(sent_at, updated_at) > ?1 - 3 * 86400000 THEN ?1 + 3600000
+  // a transfer on its way back (or waiting for its refund amount) is looked at again soon, however old it is
+  await env.DB.prepare(`UPDATE payouts SET next_check_at = CASE WHEN hold_reason LIKE 'refund_wait:%' THEN ?1 + 600000 WHEN hold_reason = 'returning' THEN ?1 + 3600000
+      WHEN COALESCE(sent_at, updated_at) > ?1 - 3 * 86400000 THEN ?1 + 3600000
       WHEN COALESCE(sent_at, updated_at) > ?1 - ?2 THEN ?1 + 86400000 ELSE 9e15 END WHERE id = ?3 AND status IN ('sent', 'delivered')`).bind(t, POLL_DAYS * 86400000, id).run();
 }
 
@@ -677,9 +694,10 @@ export async function disputeExposure(env: Env, s: Pick<Settings, 'dispute_fee_c
 
 /** Whether this withdrawal waits for an owner's review first (v7.5 §3.1, §7.1): a creator's first withdrawal, and the
  *  first one to a recipient that passed only the fallback check. */
-async function needsFirstReview(env: Env, s: Pick<Settings, 'payout_first_review'>, prof: PayoutProfile, p: PayoutRow): Promise<boolean> {
+async function needsFirstReview(env: Env, s: Pick<Settings, 'payout_first_review'> & RiskSettings, prof: PayoutProfile, p: PayoutRow): Promise<boolean> {
   const reviewed = prof.first_payout_reviewed_at || 0;
-  if (s.payout_first_review && !reviewed && !(await env.DB.prepare("SELECT 1 FROM payouts WHERE user_id = ? AND status IN ('sent', 'delivered') LIMIT 1").bind(p.user_id).first())) return true;
+  if (s.payout_first_review && !reviewed && !(await env.DB.prepare("SELECT 1 FROM payouts WHERE user_id = ? AND status IN ('sent', 'delivered') LIMIT 1").bind(p.user_id).first())
+    && !(await firstPayoutAutoPass(env, s, p.user_id, prof.verification_status))) return true;
   if (prof.verification_status === 'fallback_passed') {
     const rec = await env.DB.prepare('SELECT created_at FROM payout_recipients WHERE id = ?').bind(p.recipient_id).first<{ created_at: number }>();
     if (reviewed < (rec?.created_at || 0) && !(await env.DB.prepare("SELECT 1 FROM payouts WHERE recipient_id = ? AND status IN ('sent', 'delivered') LIMIT 1").bind(p.recipient_id).first())) return true;
@@ -688,7 +706,16 @@ async function needsFirstReview(env: Env, s: Pick<Settings, 'payout_first_review
 }
 
 /** Reasons that need the creator to act (or Horylo, for its own Wise profile): the attempt waits payout_action_days. */
-const ACTION_REASONS = new Set(['payout_review_pending', 'agreement_required', 'payout_profile_required', 'payout_ineligible', 'recipient_changed', 'recipient_invalid', 'security_action', 'tax_form_expired', 'identity_check']);
+const ACTION_REASONS = new Set(['safety_hold', 'payout_review_pending', 'agreement_required', 'payout_profile_required', 'payout_ineligible', 'recipient_changed', 'recipient_invalid', 'security_action', 'tax_form_expired', 'identity_check']);
+/** Reasons the creator cannot act on that still end: the unfunded attempt is cancelled after payout_action_days and its
+ *  amount returned (a route that needs details the platform cannot give, or has no usable balance option). */
+const ENDING_REASONS = new Set(['transfer_details_required', 'route_unavailable']);
+
+/** Tells the admins about a payout once per reason: a payout held or waiting on every run is not reported every run. */
+async function alertOnce(env: Env, p: PayoutRow, reason: string, subject: string, lines: string[]): Promise<void> {
+  const r = await env.DB.prepare('UPDATE payouts SET alerted_reason = ? WHERE id = ? AND COALESCE(alerted_reason, \'\') != ?').bind(reason, p.id, reason).run();
+  if (r.meta.changes) await moneyAlertMail(env, subject, lines).catch(() => 0);
+}
 
 async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo: boolean): Promise<string> {
   // Something already happened (or may have happened) at Wise: look it up before anything else is decided. A payout in
@@ -698,7 +725,8 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   if (!s.payouts_enabled) return 'paused';
   // A step the creator had to take and did not: the unfunded attempt is cancelled and its amount returned once.
   if (p.status === 'held' && p.action_due_at && p.action_due_at < now()) {
-    return (await restore(env, p, 'canceled', 'Cancelled: the required step was not completed in time', { unfunded: true })) ? 'action_expired' : 'raced';
+    const why = ENDING_REASONS.has(String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || '')) ? 'Cancelled: this payout route could not be used in time' : 'Cancelled: the required step was not completed in time';
+    return (await restore(env, p, 'canceled', why, { unfunded: true })) ? 'action_expired' : 'raced';
   }
   // Before funding: the creator is still eligible, the recipient is still the one authorised, and later refunds or
   // disputes have not taken back what the reservation stands on.
@@ -707,6 +735,15 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   if ((prof!.recipient_usable_at || 0) > now()) return hold(env, p, 'recipient_change_hold', s);
   const gate = await payoutGate(env, s, prof!);
   if (gate) return hold(env, p, gate.reason, s);
+  // account safety track (risk model §8.4): a likely takeover waits for the creator's answer; "not me" cancels
+  const safe = await safetyGate(env, p.user_id);
+  if (safe === 'safety_no') return (await restore(env, p, 'canceled', 'Cancelled: you told us recent changes to your account were not you', { unfunded: true })) ? 'safety_canceled' : 'raced';
+  if (safe) return hold(env, p, 'safety_hold', s);
+  // the creator risk model (design §8.1): at L3, or paused by a reviewer, withdrawals wait; evaluated now, not from the queue
+  if (await withdrawalsPaused(env, s, p.user_id)) {
+    await alertOnce(env, p, 'risk_review', 'a withdrawal waits for a risk review', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}) by creator ${p.user_id} is paused: their risk case is at L3. Review the case in Admin, Risk.`]);
+    return hold(env, p, 'risk_review', s);
+  }
   if (await needsFirstReview(env, s, prof!, p)) return hold(env, p, 'first_payout_review', s);
   // v7.5 §6: refunds and disputes since the authorisation are rechecked before funding. The withdrawal must still stand on
   // cleared earnings (2026-12-12 review, W7): what has cleared, with this withdrawal's own reservation already taken off,
@@ -720,7 +757,11 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     try { q = await quoteFor(api, p.net_pence, p.target_currency, p.recipient_id); }
     catch (err) {
       // no usable balance option on this route now (W1): nothing is funded on other numbers; it waits and is tried again
-      if (err instanceof WiseNoBalanceOption) return hold(env, p, 'route_unavailable', s);
+      if (err instanceof WiseNoBalanceOption) {
+        await alertOnce(env, p, 'route_unavailable', 'a withdrawal route is unavailable', [`Withdrawal ${p.id} (${p.target_currency}): Wise offers no usable balance payment on this route now (${(err as Error).message}).`,
+          `It is tried again each run; if it is still unavailable after ${Math.max(1, s.payout_action_days)} days it is cancelled and the amount returns to the creator's available earnings.`]);
+        return hold(env, p, 'route_unavailable', s);
+      }
       throw err;
     }
     if (!(await setStatus(env, p.id, [p.status], { quote_id: q.id, quote_expires_at: q.expiresAt, rate: q.rate, wise_fee_pence: q.fee, source_debit_pence: q.sourceAmount, target_estimate: q.targetAmount }, true))) return 'raced';
@@ -741,14 +782,16 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   catch (err) { if (err instanceof WiseUnknown) return 'requirements_unknown'; throw err; }
   if (need.missing.length || (need.referenceMax != null && need.referenceMax < TRANSFER_REFERENCE.length)) {
     console.warn('payout route needs transfer details', p.id, need.missing.join(','), need.referenceMax);
-    await moneyAlertMail(env, 'a withdrawal needs transfer details', [`Withdrawal ${p.id} (${p.target_currency}) waits: Wise asks for ${need.missing.join(', ') || 'a shorter reference'}, which the platform cannot fill on its own.`]).catch(() => 0);
+    await alertOnce(env, p, 'transfer_details_required', 'a withdrawal needs transfer details', [`Withdrawal ${p.id} (${p.target_currency}) waits: Wise asks for ${need.missing.join(', ') || 'a shorter reference'}, and none of the values it offers is on the platform's accepted list.`,
+      `If nothing changes it is cancelled after ${Math.max(1, s.payout_action_days)} days and the amount returns to the creator's available earnings.`]);
     return hold(env, p, 'transfer_details_required', s);
   }
   const details = need.details;
   // Claimed with a guarded status change (still the status we read, nothing at Wise yet): if it changed meanwhile (the
   // creator cancelled, another run took it) nothing is sent. The transfer is created with the customerTransactionId fixed
   // at authorisation, and its id is saved before it is funded (v7.5 §7 steps 3 and 4).
-  if (!(await setStatus(env, p.id, [p.status], { status: 'funding', hold_reason: null, action_due_at: null, attempts: p.attempts + 1 }, true))) return 'raced';
+  // the details declared to Wise (a transfer purpose, a source of funds) are kept on the payout for audit (N2)
+  if (!(await setStatus(env, p.id, [p.status], { status: 'funding', hold_reason: null, action_due_at: null, attempts: p.attempts + 1, transfer_details: Object.keys(details).length ? JSON.stringify(details) : null }, true))) return 'raced';
   let tr;
   try { tr = await api.createTransfer({ recipientId: p.recipient_id, quoteId, customerTransactionId: p.customer_transaction_id!, reference: TRANSFER_REFERENCE, details }); }
   catch (err) {
@@ -767,7 +810,11 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
 
 /** Pauses a withdrawal. A reason that needs someone to act starts the action period once and tells the creator. */
 async function hold(env: Env, p: PayoutRow, reason: string, s: Pick<Settings, 'payout_action_days'>): Promise<string> {
-  const due = ACTION_REASONS.has(reason) ? (p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000) : (p.action_due_at ?? null);
+  // A deadline belongs to the reasons that end (someone has to act, or the route cannot be used); a payout that moves on
+  // to a reason that only waits (cash, a first-payout review) loses it, so it is never cancelled for a step nobody was
+  // asked to take (re-verification F1).
+  const ends = ACTION_REASONS.has(reason) || ENDING_REASONS.has(reason);
+  const due = ends ? (p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000) : null;
   // only a payout that has nothing at Wise is held; one being funded is never moved back
   if (p.status !== 'authorized' && p.status !== 'held') return 'raced';
   if (!(await setStatus(env, p.id, [p.status], { status: 'held', hold_reason: reason, action_due_at: due }, true))) return 'raced';
@@ -858,6 +905,9 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'p
     // the call is repeated, which Wise answers with payment.exists if that payment still stands (never a second debit).
     const created = /^fund_created:(\d+)$/.exec(String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || ''));
     if (created && Number(created[1]) > now() - 86400000) return 'fund_pending';
+    if (created) await alertOnce(env, p, 'fund_created_stale', 'a withdrawal has not been funded a day after Wise accepted the payment', [
+      `Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): Wise answered the funding with CREATED on ${new Date(Number(created[1])).toISOString().slice(0, 16)} UTC and the transfer still waits for its payment.`,
+      'The funding call is repeated each run (Wise answers payment.exists while that payment stands, never a second debit). Check the transfer in Wise.']);
     // not funded: safe to fund now (Wise refuses a second funding of the same transfer)
     return fund(env, api, { ...p, status: p.status === 'unknown' ? 'unknown' : 'funding' }, s);
   }
@@ -867,6 +917,17 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'p
     // The money is back in the balance only now (W5). What came back is Wise's own figure from its transfers#refund event
     // (a SWIFT bounce-back can lose intermediary fees); the creator is given back what came back (the owner's decision).
     const back = await refundedPence(env, p.wise_transfer_id!);
+    // Wise sends transfers#state-change and transfers#refund together; when the state change is handled first the refund
+    // amount is not stored yet. It is waited for up to an hour (the refund event follows the payout at once) before the
+    // whole net amount is given back with an admin alert (2026-12-12 re-verification, N3).
+    if (back == null) {
+      const hr = String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || ''), w = /^refund_wait:(\d+)$/.exec(hr);
+      if (!w) {
+        await env.DB.prepare("UPDATE payouts SET hold_reason = ?, next_check_at = ?, updated_at = ? WHERE id = ? AND status NOT IN ('returned', 'failed', 'canceled')").bind(`refund_wait:${now()}`, now() + 600000, now(), p.id).run();
+        return 'refund_pending';
+      }
+      if (Number(w[1]) > now() - 3600000) return 'refund_pending';
+    }
     await restore(env, { ...p, funded_at: p.funded_at || now() }, 'returned', 'Returned by the receiving bank', { returned: back });
     return 'returned';
   }
@@ -1031,11 +1092,11 @@ export async function adminPayouts(env: Env) {
  * currency). A sale settled in anything else is reported for investigation instead of being converted here. null while
  * Stripe has not made the balance transaction yet.
  */
-export async function stripeProcessingCents(env: Env, paymentIntent: string): Promise<{ fee: number; evidence: string; currency: string; card?: string | null; riskLevel?: string | null; outcome?: string | null } | null> {
+export async function stripeProcessingCents(env: Env, paymentIntent: string): Promise<{ fee: number; evidence: string; currency: string; card?: string | null; riskLevel?: string | null; outcome?: string | null; threeDs?: string | null } | null> {
   const pi = await stripe<any>(env, 'GET', `/payment_intents/${encodeURIComponent(paymentIntent)}`, { 'expand[]': 'latest_charge.balance_transaction' });
   const bt = pi?.latest_charge?.balance_transaction;
   if (!bt || typeof bt !== 'object' || !(bt.amount > 0)) return null;
-  return { fee: Math.max(0, Math.round(bt.fee || 0)), evidence: `${bt.id} ${bt.currency} gross ${bt.amount} fee ${bt.fee} net ${bt.net} available ${bt.available_on}`, currency: String(bt.currency).toLowerCase(), card: pi?.latest_charge?.payment_method_details?.card?.fingerprint || null, riskLevel: pi?.latest_charge?.outcome?.risk_level || null, outcome: pi?.latest_charge?.outcome?.type || null };
+  return { fee: Math.max(0, Math.round(bt.fee || 0)), evidence: `${bt.id} ${bt.currency} gross ${bt.amount} fee ${bt.fee} net ${bt.net} available ${bt.available_on}`, currency: String(bt.currency).toLowerCase(), card: pi?.latest_charge?.payment_method_details?.card?.fingerprint || null, riskLevel: pi?.latest_charge?.outcome?.risk_level || null, outcome: pi?.latest_charge?.outcome?.type || null, threeDs: pi?.latest_charge?.payment_method_details?.card?.three_d_secure?.result || null };
 }
 
 /** Records Stripe's fee on recent GBP sales as a platform expense (a few each run, from the scheduled job). */
