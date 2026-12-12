@@ -1062,10 +1062,14 @@ export async function recordChecks(env: Env, adminId: string, userId: string, b:
   }
   if (b.first_payout === true) { put('first_payout_reviewed_at', t); put('first_payout_reviewed_by', adminId); }
   if (!set.length) throw bad('Nothing to record.');
-  await env.DB.batch([
-    env.DB.prepare(`UPDATE payout_profiles SET ${set.join(', ')}, updated_at = ? WHERE user_id = ?`).bind(...args, t, userId),
+  // a recipient decision applies only to the recipient that was reviewed (and accepted at Wise): if the creator linked
+  // another account meanwhile, nothing is recorded and the admin looks again
+  const decided = b.recipient === 'approve' || b.recipient === 'reject';
+  const [upd] = await env.DB.batch([
+    env.DB.prepare(`UPDATE payout_profiles SET ${set.join(', ')}, updated_at = ? WHERE user_id = ?${decided ? " AND wise_recipient_id IS ? AND verification_status = 'review'" : ''}`).bind(...args, t, userId, ...(decided ? [p.wise_recipient_id] : [])),
     ...(set.some((x) => x.startsWith('verification_status')) && p.wise_recipient_id ? [env.DB.prepare('UPDATE payout_recipients SET verification_status = (SELECT verification_status FROM payout_profiles WHERE user_id = ?) WHERE id = ? AND user_id = ?').bind(userId, p.wise_recipient_id, userId)] : []),
   ]);
+  if (decided && !upd.meta.changes) throw new AppError(409, 'This payout account is not waiting for review.', 'payout_state');
   console.log(JSON.stringify({ event: 'payout_checks', user: userId, by: adminId, keys: set.map((x) => x.split(' ')[0]) }));
   return (await profileOf(env, userId))!;
 }
