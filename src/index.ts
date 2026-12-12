@@ -4,6 +4,7 @@
 import { reconcileCash } from './cash';
 import { fillRefundFx, removalRefunds } from './refunds';
 import { fillProcessingFees, runPayouts } from './payouts';
+import { dailyRisk, runRiskQueue } from './risk';
 import { restoreDue } from './copyright';
 import { phaseNotices as jamNotices } from './jams.js';
 import { AuthorizationError, CimdFetchError, OAuthProvider, type ConsentDescription } from '@cloudflare/workers-oauth-provider';
@@ -895,6 +896,8 @@ const handler = {
     job('cash in transit', () => reconcileCash(env));
     // Stripe's processing fee on GBP sales, recorded as a platform expense (src/payouts.ts)
     job('processing fees', () => fillProcessingFees(env));
+    // the creator risk model: creators queued by sales, payments, disputes and payout changes are evaluated one at a time (src/risk.ts)
+    job('risk model', async () => runRiskQueue(env, await getSettings(env)));
     // the exchange difference on refunds paid in the buyer's own currency, booked as a platform expense (src/refunds.ts)
     job('refund exchange', () => fillRefundFx(env));
     // authorised creator withdrawals: funded from the Wise GBP balance and followed until sent or returned
@@ -951,6 +954,8 @@ const handler = {
     job('old feedback', () => purgeOldFeedback(env));
     // chat older than the setting, answered invites after a week, seen notifications after 90 days (src/social-rules.js)
     job('old chat', async () => eachStmt(socialCleanupStmts(env.DB, t, Math.max(7, Number((await getSettings(env)).dm_keep_days) || 365))));
+    // the risk model's daily pass: the platform ghost-buyer share, creators whose sales reach the ghost decision, expiry (src/risk.ts)
+    job('risk daily', async () => dailyRisk(env, await getSettings(env)));
     // gift requests that lapsed are closed; answered ones go after a year (src/gifts.ts)
     job('gift requests', () => eachStmt(giftCleanupStmts(env, t)));
   },

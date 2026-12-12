@@ -14,6 +14,7 @@ import { AppError, bad, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { stripe } from './stripe';
 import { chargeRiskCheck, journal, setProcessingFee, type Item } from './earnings';
+import { enqueueRisk } from './risk';
 import { CURRENCY, gbp } from './money';
 import { TRANSFER_REFERENCE, transferDetails, WiseNoBalanceOption, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseVerification } from './wise';
 import { now, rid } from './util';
@@ -286,6 +287,7 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
   ]);
   if (old && old !== r.id) await retireRecipients(env, api).catch((err) => console.error('recipient deactivation failed', (err as Error).message));
   if (changed) await payoutActionMail(env, userId, 'account_changed', { until: usable }).catch((err) => console.error('payout account mail failed', err));
+  await enqueueRisk(env, userId, 'payout account');
   return (await profileOf(env, userId))!;
 }
 
@@ -434,6 +436,7 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
       VALUES (?, ?, ?, ?, ?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(id, userId, amount, withholding, net, prof!.wise_recipient_id, q.targetCurrency, q.id, q.expiresAt, q.rate, q.fee, q.sourceAmount, q.targetAmount, opts.final ? 1 : 0, t, t).run()
     .catch((err) => { if (/UNIQUE/i.test(String(err))) throw new AppError(409, 'A withdrawal is already in progress.', 'payout_open'); throw err; });
+  await enqueueRisk(env, userId, 'withdrawal requested');
   return disclosure((await env.DB.prepare('SELECT * FROM payouts WHERE id = ?').bind(id).first<PayoutRow & { rate: number }>())!);
 }
 
@@ -1067,11 +1070,11 @@ export async function adminPayouts(env: Env) {
  * currency). A sale settled in anything else is reported for investigation instead of being converted here. null while
  * Stripe has not made the balance transaction yet.
  */
-export async function stripeProcessingCents(env: Env, paymentIntent: string): Promise<{ fee: number; evidence: string; currency: string; card?: string | null; riskLevel?: string | null; outcome?: string | null } | null> {
+export async function stripeProcessingCents(env: Env, paymentIntent: string): Promise<{ fee: number; evidence: string; currency: string; card?: string | null; riskLevel?: string | null; outcome?: string | null; threeDs?: string | null } | null> {
   const pi = await stripe<any>(env, 'GET', `/payment_intents/${encodeURIComponent(paymentIntent)}`, { 'expand[]': 'latest_charge.balance_transaction' });
   const bt = pi?.latest_charge?.balance_transaction;
   if (!bt || typeof bt !== 'object' || !(bt.amount > 0)) return null;
-  return { fee: Math.max(0, Math.round(bt.fee || 0)), evidence: `${bt.id} ${bt.currency} gross ${bt.amount} fee ${bt.fee} net ${bt.net} available ${bt.available_on}`, currency: String(bt.currency).toLowerCase(), card: pi?.latest_charge?.payment_method_details?.card?.fingerprint || null, riskLevel: pi?.latest_charge?.outcome?.risk_level || null, outcome: pi?.latest_charge?.outcome?.type || null };
+  return { fee: Math.max(0, Math.round(bt.fee || 0)), evidence: `${bt.id} ${bt.currency} gross ${bt.amount} fee ${bt.fee} net ${bt.net} available ${bt.available_on}`, currency: String(bt.currency).toLowerCase(), card: pi?.latest_charge?.payment_method_details?.card?.fingerprint || null, riskLevel: pi?.latest_charge?.outcome?.risk_level || null, outcome: pi?.latest_charge?.outcome?.type || null, threeDs: pi?.latest_charge?.payment_method_details?.card?.three_d_secure?.result || null };
 }
 
 /** Records Stripe's fee on recent GBP sales as a platform expense (a few each run, from the scheduled job). */

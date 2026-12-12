@@ -1,0 +1,590 @@
+// Creator risk model v1.0 (docs/risk-model.md; design: HearthCade_Creator_Risk_Model_v1.0.md). Evidence tiers and
+// corroboration, not a score. Each signal has a strength (weak, strong, conclusive) and a family: behaviour families say
+// something bad happened on the creator's listing (FRAUD, SHAPE, ABUSE, MOVE), attribution families say the creator is
+// behind it (LINK, ACCOUNT), and CONTENT stands apart. A level follows from which kinds of evidence agree (levelFor):
+// automatic restriction needs both kinds, because behaviour alone is exactly what a victim of someone else's fraud shows.
+//
+// The decision is made by pure functions (signalsFor, levelFor, riskIndex, trustTier) over facts loaded by loadFacts.
+// evaluateCreator stores signal episodes, holds the sales a strong signal in `hold` mode names (nothing else), and keeps
+// the creator's case. Evaluations run one creator at a time from a queue (risk_jobs), drained by the scheduled job under a
+// lease: the engine calls no provider, it reads what the webhooks and the fee reader stored.
+import type { Env } from './env';
+import type { Settings } from './settings';
+import { now } from './util';
+import { holdSale, type Item } from './earnings';
+import { SANCTIONED, prohibitedPlace } from './regions';
+import { withLease } from './locks';
+import { moneyAlertMail } from './mail';
+
+export type Family = 'FRAUD' | 'SHAPE' | 'ABUSE' | 'MOVE' | 'LINK' | 'ACCOUNT' | 'CONTENT';
+export type Strength = 'weak' | 'strong' | 'conclusive';
+export type Mode = 'off' | 'shadow' | 'flag' | 'hold';
+export interface SaleRef { item: Item; id: string }
+export interface Signal { code: SignalCode; family: Family; strength: Strength; redline: boolean; sales: SaleRef[]; keys: string[]; evidence: Record<string, unknown> }
+
+export const BEHAVIOUR: Family[] = ['FRAUD', 'SHAPE', 'ABUSE', 'MOVE'];
+export const ATTRIBUTION: Family[] = ['LINK', 'ACCOUNT'];
+
+/** Every signal the engine computes, with its family and strength (content_concealment is a reviewer's finding only). */
+export const SIGNALS = {
+  fraud_cluster: { family: 'FRAUD', strength: 'strong' },
+  fraud_watch: { family: 'FRAUD', strength: 'weak' },
+  repeat_cluster: { family: 'FRAUD', strength: 'strong' },
+  radar_share: { family: 'FRAUD', strength: 'weak' },
+  decline_storm: { family: 'SHAPE', strength: 'weak' },
+  ghost_share: { family: 'SHAPE', strength: 'strong' },
+  payer_concentration: { family: 'SHAPE', strength: 'weak' },
+  subsidy_extraction: { family: 'ABUSE', strength: 'strong' },
+  refund_cycling: { family: 'ABUSE', strength: 'weak' },
+  linked_strong: { family: 'LINK', strength: 'strong' },
+  linked_weak_cluster: { family: 'LINK', strength: 'weak' },
+  own_payment_fraud: { family: 'ACCOUNT', strength: 'strong' },
+  shared_recipient: { family: 'ACCOUNT', strength: 'strong' },
+  closed_relink_soft: { family: 'ACCOUNT', strength: 'strong' },
+  closed_relink: { family: 'ACCOUNT', strength: 'conclusive' },
+  linked_fraud: { family: 'LINK', strength: 'conclusive' },
+  value_transfer: { family: 'MOVE', strength: 'strong', redline: true },
+  mutual_purchases: { family: 'MOVE', strength: 'weak', redline: true },
+  linked_creators_threshold: { family: 'MOVE', strength: 'strong', redline: true },
+  third_party_payout: { family: 'ACCOUNT', strength: 'strong', redline: true },
+  payee_conflict: { family: 'ACCOUNT', strength: 'weak', redline: true },
+  sanctioned_access: { family: 'ACCOUNT', strength: 'strong', redline: true },
+  content_redline_live: { family: 'CONTENT', strength: 'strong', redline: true },
+  content_redline_attempts: { family: 'CONTENT', strength: 'strong', redline: true },
+  offplatform_payment: { family: 'CONTENT', strength: 'strong', redline: true },
+} as const satisfies Record<string, { family: Family; strength: Strength; redline?: boolean }>;
+export type SignalCode = keyof typeof SIGNALS;
+
+/** Content check categories that are red lines (explicit sexual content, minors and other never-allowed content, real
+ *  money: gambling, prizes, payments outside the checkout). A wrongly declared mature game is not one. */
+export const REDLINE_CATEGORIES = ['explicit', 'dangerous', 'money'];
+
+const DAY = 86400000;
+const RANK: Record<Strength, number> = { weak: 1, strong: 2, conclusive: 3 };
+
+// ----- facts -------------------------------------------------------------------------------------------------------
+
+export interface SaleFact {
+  item: Item; id: string; project: string; recipient: string; payer: string; price: number; at: number;
+  card: string | null; net: string | null; fraud: boolean; radar: string | null; refunded: boolean;
+  flags: string[]; subsidy: number; payerAgeH: number | null; playS: number; payerOther: boolean; payerCreator: boolean;
+}
+export interface Facts {
+  creator: string; at: number;
+  /** the creator's paid sales of the last 180 days (refunded and disputed ones included) */
+  sales: SaleFact[];
+  /** card fingerprints the creator's own account has paid with */
+  ownCards: string[];
+  /** failed card payments on the creator's listings in the last 24 hours */
+  failures: { payer: string; at: number }[];
+  /** own purchases of the creator that drew a fraud report (180 days) */
+  ownPaymentFraud: string[];
+  /** other creators whose active payout account matches the creator's */
+  sharedRecipient: string[];
+  /** other creators whose own account paid with one of the creator's cards */
+  sharedCard: string[];
+  closedRelink: string[]; closedRelinkSoft: string[];
+  /** what the creator paid each other creator for their items in 30 days, in pence */
+  paidTo: Record<string, number>;
+  /** lifetime earnings (pence) of the creator and of each linked creator */
+  earned: Record<string, number>;
+  tier2Approved: boolean;
+  /** payout accounts added in 30 days that failed the name check */
+  nameMismatches: number;
+  countries: { recipient: string | null; declared: string | null; signin: string | null };
+  sanctionedSignins: number;
+  content: { id: number; project: string; kind: string; category: string; at: number }[];
+  /** platform-wide share of ghost buyers among game sales decided this week (percent); null when unknown */
+  platformGhostPercent: number | null;
+  lifetime: { firstSale: number | null; sales: number; payers: number; fraud: number; delivered: number; everRestricted: boolean };
+  /** earlier episodes: their code, status, when decided, and the keys they covered */
+  prior: { code: string; status: string; decidedAt: number | null; lastSeen: number; keys: string[] }[];
+}
+export interface Allow { payer: Set<string>; card: Set<string>; network: Set<string>; creator: Set<string>; game: Set<string>; signal: Set<string> }
+export const emptyAllow = (): Allow => ({ payer: new Set(), card: new Set(), network: new Set(), creator: new Set(), game: new Set(), signal: new Set() });
+
+export type RiskSettings = Pick<Settings, Extract<keyof Settings, `risk_${string}`> | 'tier2_threshold_cents'>;
+
+// ----- pure decision -----------------------------------------------------------------------------------------------
+
+const pct = (n: number, d: number) => (d > 0 ? (n * 100) / d : 0);
+const refs = (list: SaleFact[]): SaleRef[] => [...new Map(list.map((s) => [s.id, { item: s.item, id: s.id }])).values()];
+const ids = (list: SaleFact[]) => [...new Set(list.map((s) => s.id))].sort();
+const distinct = <T>(list: (T | null | undefined)[]) => new Set(list.filter((x) => x != null && x !== '')).size;
+function sig(code: SignalCode, sales: SaleFact[], evidence: Record<string, unknown>, keys?: string[]): Signal {
+  const d = SIGNALS[code] as { family: Family; strength: Strength; redline?: boolean };
+  return { code, family: d.family, strength: d.strength, redline: !!d.redline, sales: refs(sales), keys: keys ?? ids(sales), evidence };
+}
+
+/** Whether a sale's payer is strongly linked to the creator: they paid with a card the creator's account has paid with,
+ *  or they are another creator paid into the same payout account. Allow-listed payers and cards never link. */
+export function strongLink(f: Facts, s: SaleFact, a: Allow): boolean {
+  if (s.payer === f.creator || a.payer.has(s.payer)) return false;
+  return (!!s.card && f.ownCards.includes(s.card) && !a.card.has(s.card)) || f.sharedRecipient.includes(s.payer);
+}
+
+/** Weak links: a network the creator signed in from (90 days), a shared private email domain, or a network shared by
+ *  three or more of the creator's payers. */
+export function weakLink(f: Facts, s: SaleFact, a: Allow, crowded: Set<string>): boolean {
+  if (s.payer === f.creator || a.payer.has(s.payer)) return false;
+  if (s.net && a.network.has(s.net)) return false;
+  return s.flags.includes('same_network') || s.flags.includes('same_domain') || (!!s.net && crowded.has(s.net));
+}
+
+/** A ghost buyer (game sales only, decided once the sale is `risk_ghost_play_days` old): a brand-new account that bought,
+ *  never played the game (nor did the gift's recipient), and has no play or purchase anywhere else. */
+export function isGhost(f: Facts, s: SaleFact, st: RiskSettings): boolean {
+  return s.item === 'game' && s.at <= f.at - st.risk_ghost_play_days * DAY && s.payerAgeH != null && s.payerAgeH < st.risk_ghost_account_age_hours && s.playS <= 0 && !s.payerOther;
+}
+
+/** The signals the facts show. Pure: same facts, settings and allow-list, same signals. */
+export function signalsFor(f: Facts, st: RiskSettings, a: Allow = emptyAllow()): Signal[] {
+  const out: Signal[] = [], t = f.at;
+  const within = (days: number) => f.sales.filter((s) => s.at > t - days * DAY);
+  const byPayer = new Map<string, Set<string>>();
+  for (const s of within(90)) if (s.net) byPayer.set(s.net, (byPayer.get(s.net) || new Set()).add(s.payer));
+  const crowded = new Set([...byPayer].filter(([, p]) => p.size >= 3).map(([n]) => n));
+  const strong = (s: SaleFact) => strongLink(f, s, a), weak = (s: SaleFact) => weakLink(f, s, a, crowded);
+
+  // FRAUD: fraud-confirmed sales (early fraud warning, fraudulent dispute, admin refund marked fraudulent), counted by
+  // different cards and payers so one hostile buyer or one stolen card is never a cluster
+  const win = within(st.risk_fraud_cluster_days), frauds = win.filter((s) => s.fraud);
+  const fCards = distinct(frauds.map((s) => s.card)), fPayers = distinct(frauds.map((s) => s.payer)), share = pct(frauds.length, win.length);
+  if (fCards >= st.risk_fraud_cluster_cards && fPayers >= st.risk_fraud_cluster_payers && share >= st.risk_fraud_cluster_percent) {
+    const payers = new Set(frauds.map((s) => s.payer)), cards = new Set(frauds.map((s) => s.card).filter(Boolean));
+    const implicated = f.sales.filter((s) => s.fraud && win.includes(s) || payers.has(s.payer) || (s.card && cards.has(s.card)));
+    const ev = { fraud_sales: frauds.length, cards: fCards, payers: fPayers, sales: win.length, percent: Math.round(share * 10) / 10 };
+    out.push(sig('fraud_cluster', implicated, ev, ids(frauds)));
+    const earlier = f.prior.find((p) => p.code === 'fraud_cluster' && (p.status === 'cleared' || p.status === 'expired' || p.status === 'confirmed') && (p.decidedAt ?? p.lastSeen) > t - 180 * DAY && !ids(frauds).every((k) => p.keys.includes(k)));
+    if (earlier) out.push(sig('repeat_cluster', implicated, { ...ev, earlier_decided: earlier.decidedAt ?? earlier.lastSeen }, ids(frauds)));
+  } else if (fCards >= st.risk_fraud_watch_cards && share >= st.risk_fraud_watch_percent) {
+    out.push(sig('fraud_watch', frauds, { fraud_sales: frauds.length, cards: fCards, sales: win.length, percent: Math.round(share * 10) / 10 }));
+  }
+
+  // FRAUD: a high share of sales the payment provider rated risky (skipped when no rating is returned at all)
+  const m30 = within(30), rated = m30.filter((s) => s.radar && s.radar !== 'not_assessed' && s.radar !== 'unknown');
+  const risky = m30.filter((s) => s.radar === 'elevated' || s.radar === 'highest' || s.radar === 'review');
+  if (rated.length && m30.length >= st.risk_radar_share_min_sales && pct(risky.length, m30.length) >= st.risk_radar_share_percent)
+    out.push(sig('radar_share', risky, { risky: risky.length, sales: m30.length }));
+
+  // SHAPE: a burst of failed card payments on the creator's listings (card testing; the creator is normally the victim)
+  const day = within(1);
+  if (f.failures.length >= st.risk_decline_storm_failures && f.failures.length >= st.risk_decline_storm_ratio * day.length) {
+    const payers = new Set(f.failures.map((x) => x.payer));
+    out.push(sig('decline_storm', day.filter((s) => payers.has(s.payer)), { failures: f.failures.length, successes: day.length }, [String(Math.floor(t / DAY))]));
+  }
+
+  // SHAPE: most game sales from ghost buyers, while play tracking is healthy platform-wide
+  const decided = m30.filter((s) => s.item === 'game' && s.at <= t - st.risk_ghost_play_days * DAY), ghosts = decided.filter((s) => isGhost(f, s, st));
+  if (decided.length >= st.risk_ghost_min_sales && pct(ghosts.length, decided.length) >= st.risk_ghost_percent && f.platformGhostPercent != null && f.platformGhostPercent < st.risk_ghost_platform_guard_percent)
+    out.push(sig('ghost_share', ghosts, { ghosts: ghosts.length, sales: decided.length, platform_percent: f.platformGhostPercent }));
+
+  // SHAPE: one payer behind most of a week (by count or by value)
+  const week = within(7);
+  if (st.risk_one_buyer_percent > 0 && week.length >= Math.max(2, st.risk_one_buyer_min_sales)) {
+    const total = week.reduce((n, s) => n + s.price, 0), groups = new Map<string, SaleFact[]>();
+    for (const s of week) groups.set(s.payer, [...(groups.get(s.payer) || []), s]);
+    const top = [...groups].filter(([p]) => !a.payer.has(p)).find(([, l]) => pct(l.length, week.length) >= st.risk_one_buyer_percent || pct(l.reduce((n, s) => n + s.price, 0), total) >= st.risk_one_buyer_percent);
+    if (top) out.push(sig('payer_concentration', top[1], { sales: week.length, payer_sales: top[1].length }));
+  }
+
+  // ABUSE: platform-funded discounts used by linked or ghost buyers
+  const subsidised = m30.filter((s) => s.subsidy > 0 && (strong(s) || weak(s) || isGhost(f, s, st))), subsidy = subsidised.reduce((n, s) => n + s.subsidy, 0);
+  if (subsidised.length && (subsidised.length >= st.risk_subsidy_min_sales || subsidy >= st.risk_subsidy_min_pence))
+    out.push(sig('subsidy_extraction', subsidised, { sales: subsidised.length, subsidy_pence: subsidy }));
+
+  // ABUSE: refunds by linked payers, or one payer buying and refunding again and again
+  const refunds = m30.filter((s) => s.refunded), linkedRefunds = refunds.filter((s) => strong(s) || weak(s));
+  const cyc = new Map<string, SaleFact[]>();
+  for (const s of refunds) if (!a.payer.has(s.payer)) cyc.set(s.payer, [...(cyc.get(s.payer) || []), s]);
+  const cycler = [...cyc.values()].find((l) => l.length >= st.risk_refund_cycle_count);
+  if (linkedRefunds.length >= st.risk_refund_cycle_count || cycler)
+    out.push(sig('refund_cycling', linkedRefunds.length >= st.risk_refund_cycle_count ? linkedRefunds : cycler!, { linked_refunds: linkedRefunds.length, one_payer: cycler?.length || 0 }));
+
+  // LINK
+  const strongSales = m30.filter(strong), strongValue = strongSales.reduce((n, s) => n + s.price, 0);
+  if (strongSales.length && (strongSales.length >= st.risk_linked_strong_sales || strongValue >= st.risk_linked_strong_pence))
+    out.push(sig('linked_strong', strongSales, { sales: strongSales.length, pence: strongValue }));
+  const weakSales = m30.filter((s) => !strong(s) && weak(s));
+  if (weakSales.length >= st.risk_linked_weak_sales && pct(weakSales.length, m30.length) >= st.risk_linked_weak_percent)
+    out.push(sig('linked_weak_cluster', weakSales, { sales: weakSales.length, of: m30.length }));
+  const linkedFrauds = frauds.filter(strong);
+  if (linkedFrauds.length >= 2 && distinct(linkedFrauds.map((s) => s.card)) >= 2) {
+    const payers = new Set(linkedFrauds.map((s) => s.payer));
+    out.push(sig('linked_fraud', f.sales.filter((s) => payers.has(s.payer)), { fraud_sales: linkedFrauds.length }, ids(linkedFrauds)));
+  }
+
+  // ACCOUNT
+  if (f.ownPaymentFraud.length) out.push(sig('own_payment_fraud', [], { payments: f.ownPaymentFraud.length }, [...f.ownPaymentFraud].sort()));
+  const shared = f.sharedRecipient.filter((c) => !a.creator.has(c));
+  if (shared.length) out.push(sig('shared_recipient', [], { creators: shared }, [...shared].sort()));
+  if (f.closedRelinkSoft.length) out.push(sig('closed_relink_soft', [], { closed: f.closedRelinkSoft }, [...f.closedRelinkSoft].sort()));
+  if (f.closedRelink.length) out.push(sig('closed_relink', [], { closed: f.closedRelink }, [...f.closedRelink].sort()));
+
+  // MOVE (red line): value moved through high-value sales to a few payers who never play
+  const games = m30.filter((s) => s.item === 'game'), value = games.reduce((n, s) => n + s.price, 0);
+  if (value >= st.risk_value_transfer_pence) {
+    const per = new Map<string, SaleFact[]>();
+    for (const s of games) if (!a.payer.has(s.payer)) per.set(s.payer, [...(per.get(s.payer) || []), s]);
+    // the fewest top payers (at most risk_value_transfer_payers) who together reach the share
+    const sum = (l: SaleFact[]) => l.reduce((n, s) => n + s.price, 0), top: SaleFact[][] = [];
+    for (const l of [...per.values()].sort((x, y) => sum(y) - sum(x)).slice(0, Math.max(1, st.risk_value_transfer_payers))) {
+      top.push(l);
+      if (pct(sum(top.flat()), value) >= st.risk_value_transfer_percent) break;
+    }
+    const topSales = top.flat(), topValue = sum(topSales), play = topSales.reduce((n, s) => n + s.playS, 0);
+    if (pct(topValue, value) >= st.risk_value_transfer_percent && play < st.risk_value_transfer_play_minutes * 60)
+      out.push(sig('value_transfer', topSales, { pence: topValue, of: value, payers: top.length, play_seconds: play }));
+  }
+  // MOVE: two creators buying each other's items
+  const received = new Map<string, SaleFact[]>();
+  for (const s of m30) if (s.payerCreator && !a.creator.has(s.payer)) received.set(s.payer, [...(received.get(s.payer) || []), s]);
+  const mutual = [...received].filter(([c, l]) => l.reduce((n, s) => n + s.price, 0) >= st.risk_mutual_purchase_pence && (f.paidTo[c] || 0) >= st.risk_mutual_purchase_pence);
+  if (mutual.length) out.push(sig('mutual_purchases', mutual.flatMap(([, l]) => l), { creators: mutual.map(([c]) => c) }));
+  // MOVE: linked creators who together pass the identity-check threshold while each stays below it
+  const linked = [...new Set([...f.sharedRecipient, ...f.sharedCard])].filter((c) => !a.creator.has(c));
+  if (st.tier2_threshold_cents > 0 && linked.length && !f.tier2Approved) {
+    const each = [f.creator, ...linked].map((c) => f.earned[c] || 0), sum = each.reduce((n, x) => n + x, 0);
+    if (sum > st.tier2_threshold_cents && each.every((x) => x <= st.tier2_threshold_cents))
+      out.push(sig('linked_creators_threshold', [], { creators: linked, combined_pence: sum }, [...linked].sort()));
+  }
+  // ACCOUNT (red line): payout accounts in someone else's name; countries that never agree; sanctioned places
+  if (f.nameMismatches >= 2) out.push(sig('third_party_payout', [], { mismatches: f.nameMismatches }, [String(f.nameMismatches)]));
+  const c = f.countries;
+  if (c.recipient && c.declared && c.signin && new Set([c.recipient, c.declared, c.signin]).size === 3 && !a.signal.has('payee_conflict'))
+    out.push(sig('payee_conflict', [], { ...c }, [c.recipient, c.declared, c.signin]));
+  if (f.sanctionedSignins >= st.risk_sanctioned_signins && !(c.declared && SANCTIONED.includes(c.declared)))
+    out.push(sig('sanctioned_access', [], { signins: f.sanctionedSignins, declared: c.declared }, [String(Math.floor(t / (30 * DAY)))]));
+
+  // CONTENT (red line): only what the content check, re-verification and player reports found
+  const content = f.content.filter((e) => REDLINE_CATEGORIES.includes(e.category) && !a.game.has(e.project));
+  const live = content.filter((e) => e.kind === 'live_refused' || e.kind === 'reports_hidden');
+  if (live.length) {
+    const games = new Set(live.map((e) => e.project));
+    out.push(sig('content_redline_live', f.sales.filter((s) => games.has(s.project) && !s.refunded), { games: [...games], categories: [...new Set(live.map((e) => e.category))] }, live.map((e) => `c${e.id}`)));
+  }
+  const attempts = content.filter((e) => e.kind === 'refused' && e.at > t - 30 * DAY);
+  if (attempts.length >= st.risk_content_attempts) out.push(sig('content_redline_attempts', [], { refusals: attempts.length, games: [...new Set(attempts.map((e) => e.project))] }, attempts.map((e) => `c${e.id}`)));
+  const off = f.content.filter((e) => e.kind === 'offplatform' && !a.game.has(e.project));
+  if (off.length) {
+    const games = new Set(off.map((e) => e.project));
+    out.push(sig('offplatform_payment', f.sales.filter((s) => games.has(s.project) && !s.refunded), { games: [...games] }, off.map((e) => `c${e.id}`)));
+  }
+  return out.filter((s) => !a.signal.has(s.code));
+}
+
+export type Tier = 'new' | 'established';
+export function trustTier(f: Facts, st: RiskSettings): Tier {
+  const l = f.lifetime;
+  return l.firstSale != null && l.firstSale <= f.at - st.risk_established_days * DAY && l.sales >= st.risk_established_sales && l.payers >= st.risk_established_payers
+    && l.delivered >= 1 && pct(l.fraud, l.sales) < st.risk_established_fraud_percent && !l.everRestricted ? 'established' : 'new';
+}
+
+/** The level the signals put the creator at (0 clear, 1 watch, 2 review, 3 restricted). L4 is only ever the owner's. */
+export function levelFor(signals: Pick<Signal, 'family' | 'strength'>[], tier: Tier = 'new'): 0 | 1 | 2 | 3 {
+  if (!signals.length) return 0;
+  if (signals.some((s) => s.strength === 'conclusive')) return 3;
+  const strongOf = (fams: Family[]) => signals.some((s) => s.strength !== 'weak' && fams.includes(s.family));
+  if (strongOf(BEHAVIOUR) && strongOf(ATTRIBUTION)) return 3;
+  if (signals.some((s) => s.strength === 'strong')) return 2;
+  // only weak signals: two different families make a review, never for an established creator (rule 7.2.4)
+  return new Set(signals.map((s) => s.family)).size >= 2 && tier !== 'established' ? 2 : 1;
+}
+
+/** 0 to 100, for ordering the admin queue and trends only: no rule reads it. */
+export function riskIndex(signals: Pick<Signal, 'family' | 'strength'>[]): number {
+  const best = new Map<Family, number>();
+  for (const s of signals) best.set(s.family, Math.max(best.get(s.family) || 0, s.strength === 'conclusive' ? 100 : s.strength === 'strong' ? 35 : 10));
+  return Math.min(100, [...best.values()].reduce((n, x) => n + x, 0));
+}
+
+/** A signal whose strong evidence never expires by time: conclusive ones and strong red lines. */
+export const neverExpires = (s: Pick<Signal, 'strength' | 'redline'>) => s.strength === 'conclusive' || (s.redline && s.strength !== 'weak');
+
+export function modeOf(st: RiskSettings, code: string): Mode {
+  if (!st.risk_model_enabled) return 'off';
+  return ((st as Record<string, unknown>)[`risk_mode_${code}`] as Mode) || 'shadow';
+}
+
+// ----- facts from the database -------------------------------------------------------------------------------------
+
+const PAYER = 'COALESCE(o.user_id, GIFT, x.user_id)';
+const sel = (table: string, gift: string, where: string) => `SELECT '${table === 'purchases' ? 'game' : 'skill'}' AS item, x.id, x.project_id, x.user_id AS recipient, ${PAYER.replace('GIFT', gift)} AS payer,
+    x.price_cents, x.status, x.created_at, x.card_fp, x.efw_ref, x.dispute_reason, x.fraud_refund, x.radar_level, x.risk_flags, x.refunded_cents,
+    o.buyer_ip_hash, COALESCE(o.platform_subsidy_pence, 0) AS subsidy, x.buyer_account_age_h, x.owner_id
+  FROM ${table} x LEFT JOIN orders o ON o.id = x.order_id WHERE ${where}`;
+const salesSql = (where: string) => `${sel('purchases', 'x.gifted_by', `${where} AND x.duplicate = 0`)} UNION ALL ${sel('skill_purchases', 'NULL', where)}`;
+type Row = { item: Item; id: string; project_id: string; recipient: string; payer: string; price_cents: number; status: string; created_at: number; card_fp: string | null; efw_ref: string | null; dispute_reason: string | null; fraud_refund: number; radar_level: string | null; risk_flags: string | null; refunded_cents: number | null; buyer_ip_hash: string | null; subsidy: number; buyer_account_age_h: number | null; owner_id: string };
+export const isFraud = (r: Pick<Row, 'efw_ref' | 'dispute_reason' | 'fraud_refund'>) => !!r.efw_ref || r.dispute_reason === 'fraudulent' || !!r.fraud_refund;
+const flagsOf = (v: string | null): string[] => { try { const a = JSON.parse(v || '[]'); return Array.isArray(a) ? a.map(String) : []; } catch { return []; } };
+
+/** The key a payout account is compared on: the provider's hash once stored, else holder, country, currency, last 4. */
+export const recipientKey = (r: { recipient_hash?: string | null; holder?: string | null; country?: string | null; currency?: string | null; last4?: string | null }) =>
+  r.recipient_hash ? `h:${r.recipient_hash}` : `n:${String(r.holder || '').trim().toLowerCase()}|${r.country || ''}|${r.currency || ''}|${r.last4 || ''}`;
+
+export async function loadFacts(env: Env, creatorId: string, at = now()): Promise<Facts> {
+  const DB = env.DB, since = at - 180 * DAY;
+  const [salesR, cardsR, failR, ownR, recR, profile, signR, contentR, lifeR, priorR, deliveredR, caseR, paidR] = await Promise.all([
+    DB.prepare(`${salesSql('x.owner_id = ?1 AND x.created_at > ?2 AND x.price_cents > 0')}`).bind(creatorId, since).all<Row>(),
+    DB.prepare('SELECT card_fp FROM account_cards WHERE user_id = ?').bind(creatorId).all<{ card_fp: string }>(),
+    DB.prepare('SELECT f.buyer_id, f.created_at FROM payment_failures f JOIN orders o ON o.id = f.order_id WHERE o.owner_id = ? AND f.created_at > ? AND f.created_at <= ?').bind(creatorId, at - DAY, at).all<{ buyer_id: string; created_at: number }>(),
+    DB.prepare(`SELECT id, efw_ref, dispute_reason, fraud_refund FROM (${salesSql('x.created_at > ?2')}) WHERE payer = ?1`).bind(creatorId, since).all<Row>(),
+    DB.prepare('SELECT * FROM payout_recipients WHERE user_id = ?').bind(creatorId).all<{ id: string; holder: string; country: string; currency: string; last4: string; recipient_hash: string | null; verification_outcome: string | null; verification_status: string | null; created_at: number; deactivated_at: number | null }>(),
+    DB.prepare('SELECT country, recipient_country, tier2_status, tier2_ref FROM payout_profiles WHERE user_id = ?').bind(creatorId).first<{ country: string | null; recipient_country: string | null; tier2_status: string | null; tier2_ref: string | null }>(),
+    DB.prepare('SELECT country, region, at FROM account_signins WHERE user_id = ? AND at > ?').bind(creatorId, at - 90 * DAY).all<{ country: string | null; region: string | null; at: number }>(),
+    DB.prepare('SELECT id, project_id, kind, category, at FROM risk_content_events WHERE creator_id = ? AND at > ?').bind(creatorId, since).all<{ id: number; project_id: string; kind: string; category: string; at: number }>(),
+    DB.prepare(`SELECT MIN(created_at) AS first, COUNT(*) AS n, COUNT(DISTINCT payer) AS payers, SUM(CASE WHEN efw_ref IS NOT NULL OR dispute_reason = 'fraudulent' OR fraud_refund = 1 THEN 1 ELSE 0 END) AS fraud FROM (${salesSql('x.owner_id = ?1 AND x.price_cents > 0')})`).bind(creatorId).first<{ first: number | null; n: number; payers: number; fraud: number | null }>(),
+    DB.prepare('SELECT code, status, decided_at, last_seen, evidence FROM risk_signals WHERE creator_id = ?').bind(creatorId).all<{ code: string; status: string; decided_at: number | null; last_seen: number; evidence: string | null }>(),
+    DB.prepare("SELECT COUNT(*) AS n FROM payouts WHERE user_id = ? AND status = 'delivered'").bind(creatorId).first<{ n: number }>(),
+    DB.prepare('SELECT ever_restricted FROM risk_cases WHERE creator_id = ?').bind(creatorId).first<{ ever_restricted: number }>(),
+    DB.prepare(`SELECT owner_id, SUM(price_cents) AS n FROM (${salesSql('x.created_at > ?2')}) WHERE payer = ?1 AND owner_id != ?1 GROUP BY owner_id`).bind(creatorId, at - 30 * DAY).all<{ owner_id: string; n: number }>(),
+  ]);
+  const rows = salesR.results, ownCards = cardsR.results.map((r) => r.card_fp);
+  const active = recR.results.filter((r) => !r.deactivated_at), keys = active.map(recipientKey);
+
+  // play by the payer and the recipient on each game sold in the last 30 days (value transfer and ghost buyers)
+  const recent = rows.filter((r) => r.item === 'game' && r.created_at > at - 30 * DAY);
+  const users = [...new Set(recent.flatMap((r) => [r.payer, r.recipient]))], projects = [...new Set(recent.map((r) => r.project_id))];
+  const play = new Map<string, number>();
+  for (let i = 0; i < users.length; i += 50) {
+    const u = users.slice(i, i + 50);
+    if (!u.length || !projects.length) break;
+    const r = await DB.prepare(`SELECT user_id, project_id, SUM(MAX(0, COALESCE(seen_at, started_at) - started_at)) / 1000 AS s FROM plays WHERE env = 'live' AND user_id IN (${u.map(() => '?').join(',')}) AND project_id IN (${projects.map(() => '?').join(',')}) GROUP BY user_id, project_id`)
+      .bind(...u, ...projects).all<{ user_id: string; project_id: string; s: number }>();
+    for (const x of r.results) play.set(`${x.user_id}|${x.project_id}`, Math.round(x.s || 0));
+  }
+  // payers new enough to be ghost buyers: do they play or buy anywhere else?
+  const fresh = [...new Set(recent.filter((r) => r.buyer_account_age_h != null && r.buyer_account_age_h < 48).map((r) => r.payer))].slice(0, 200), other = new Set<string>();
+  for (const p of fresh) {
+    const x = await DB.prepare(`SELECT 1 FROM plays WHERE user_id = ?1 AND env = 'live' AND project_id NOT IN (SELECT id FROM projects WHERE owner_id = ?2) AND seen_at > started_at
+        UNION ALL SELECT 1 FROM purchases WHERE user_id = ?1 AND owner_id != ?2 AND status = 'paid' LIMIT 1`).bind(p, creatorId).first();
+    if (x) other.add(p);
+  }
+  // which payers are creators (for purchases between creators)
+  const payers = [...new Set(rows.map((r) => r.payer))], creators = new Set<string>();
+  for (let i = 0; i < payers.length; i += 50) {
+    const p = payers.slice(i, i + 50);
+    const r = await DB.prepare(`SELECT id FROM users WHERE creator = 1 AND id IN (${p.map(() => '?').join(',')})`).bind(...p).all<{ id: string }>();
+    for (const x of r.results) creators.add(x.id);
+  }
+
+  // other creators sharing the payout account or an own card; closed creators sharing either
+  const sharedRecipient = new Set<string>(), closedRelink = new Set<string>(), closedSoft = new Set<string>(), sharedCard = new Set<string>();
+  for (const k of keys) {
+    const r = await DB.prepare(`SELECT DISTINCT user_id FROM payout_recipients WHERE deactivated_at IS NULL AND user_id != ?1 AND (('h:' || recipient_hash) = ?2 OR ('n:' || lower(trim(holder)) || '|' || COALESCE(country, '') || '|' || COALESCE(currency, '') || '|' || COALESCE(last4, '')) = ?2)`).bind(creatorId, k).all<{ user_id: string }>();
+    for (const x of r.results) sharedRecipient.add(x.user_id);
+  }
+  const banned = [...keys.map((k) => ['recipient', k]), ...(profile?.tier2_ref ? [['identity', profile.tier2_ref]] : []), ...ownCards.map((c) => ['card', c])];
+  for (const [kind, value] of banned) {
+    const b = await DB.prepare('SELECT creator_id FROM risk_bans WHERE kind = ? AND value = ? AND creator_id != ?').bind(kind, value, creatorId).first<{ creator_id: string }>();
+    if (b) (kind === 'card' ? closedSoft : closedRelink).add(b.creator_id);
+  }
+  for (const c of ownCards) {
+    const r = await DB.prepare("SELECT DISTINCT a.user_id FROM account_cards a JOIN users u ON u.id = a.user_id WHERE a.card_fp = ? AND a.user_id != ? AND u.creator = 1").bind(c, creatorId).all<{ user_id: string }>();
+    for (const x of r.results) sharedCard.add(x.user_id);
+  }
+  const earned: Record<string, number> = {};
+  for (const c of [creatorId, ...sharedRecipient, ...sharedCard])
+    earned[c] = (await DB.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = ? AND kind IN ('sale', 'skill_sale', 'adjustment') AND amount_cents > 0").bind(c).first<{ n: number }>())?.n || 0;
+
+  const counts = new Map<string, number>();
+  for (const s of signR.results) if (s.country) counts.set(s.country, (counts.get(s.country) || 0) + 1);
+  const signin = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+  const sanctioned = signR.results.filter((s) => s.at > at - 30 * DAY && s.country && (SANCTIONED.includes(s.country) || prohibitedPlace(s.country, s.region || ''))).length;
+
+  return {
+    creator: creatorId, at,
+    sales: rows.map((r) => ({
+      item: r.item, id: r.id, project: r.project_id, recipient: r.recipient, payer: r.payer, price: r.price_cents, at: r.created_at,
+      card: r.card_fp, net: r.buyer_ip_hash, fraud: isFraud(r), radar: r.radar_level, refunded: r.status === 'refunded' || (r.refunded_cents || 0) > 0,
+      flags: flagsOf(r.risk_flags), subsidy: r.subsidy || 0, payerAgeH: r.buyer_account_age_h,
+      playS: (play.get(`${r.payer}|${r.project_id}`) || 0) + (r.recipient !== r.payer ? play.get(`${r.recipient}|${r.project_id}`) || 0 : 0),
+      payerOther: other.has(r.payer), payerCreator: creators.has(r.payer),
+    })),
+    ownCards,
+    failures: failR.results.map((r) => ({ payer: r.buyer_id, at: r.created_at })),
+    ownPaymentFraud: ownR.results.filter(isFraud).map((r) => r.id),
+    sharedRecipient: [...sharedRecipient], sharedCard: [...sharedCard], closedRelink: [...closedRelink], closedRelinkSoft: [...closedSoft],
+    paidTo: Object.fromEntries(paidR.results.map((r) => [r.owner_id, r.n])),
+    earned, tier2Approved: profile?.tier2_status === 'approved',
+    nameMismatches: recR.results.filter((r) => r.created_at > at - 30 * DAY && (r.verification_status === 'blocked' || /NO_MATCH|NOT_MATCH/i.test(r.verification_outcome || ''))).length,
+    countries: { recipient: profile?.recipient_country || active[0]?.country || null, declared: profile?.country || null, signin },
+    sanctionedSignins: sanctioned,
+    content: contentR.results.map((r) => ({ id: r.id, project: r.project_id, kind: r.kind, category: r.category, at: r.at })),
+    platformGhostPercent: await platformGhost(env),
+    lifetime: { firstSale: lifeR?.first ?? null, sales: lifeR?.n || 0, payers: lifeR?.payers || 0, fraud: lifeR?.fraud || 0, delivered: deliveredR?.n || 0, everRestricted: !!caseR?.ever_restricted },
+    prior: priorR.results.map((p) => { let k: string[] = []; try { k = JSON.parse(p.evidence || '{}').keys || []; } catch { /* none */ } return { code: p.code, status: p.status, decidedAt: p.decided_at, lastSeen: p.last_seen, keys: k }; }),
+  };
+}
+
+export async function loadAllow(env: Env, creatorId: string): Promise<Allow> {
+  const a = emptyAllow();
+  for (const r of (await env.DB.prepare('SELECT kind, value FROM risk_allow WHERE creator_id = ?').bind(creatorId).all<{ kind: keyof Allow; value: string }>()).results) a[r.kind]?.add(r.value);
+  return a;
+}
+
+/** The platform-wide share of ghost buyers among game sales 7 to 14 days old (percent), kept by the daily pass. */
+async function platformGhost(env: Env): Promise<number | null> {
+  const r = await env.DB.prepare("SELECT value FROM settings WHERE key = '_risk_platform_ghost'").first<{ value: string }>();
+  if (!r) return null;
+  try { const v = JSON.parse(r.value); return typeof v === 'number' ? v : null; } catch { return null; }
+}
+
+// ----- evaluation --------------------------------------------------------------------------------------------------
+
+interface Stored { id: string; code: string; status: string; shadow: number; episode: number; strength: Strength; family: Family; redline: number; expires_at: number | null; evidence: string | null }
+const keysOf = (r: Pick<Stored, 'evidence'>): string[] => { try { return JSON.parse(r.evidence || '{}').keys || []; } catch { return []; } };
+
+/** Evaluates one creator: stores signal episodes, holds what a strong `hold` signal names, updates the case. Running it
+ *  twice on the same facts changes nothing. Returns the case's level. */
+export async function evaluateCreator(env: Env, st: RiskSettings, creatorId: string, cause = 'event', at = now()): Promise<{ level: number; shadowLevel: number; signals: Signal[] }> {
+  if (!st.risk_model_enabled) return { level: 0, shadowLevel: 0, signals: [] };
+  const [facts, allow] = await Promise.all([loadFacts(env, creatorId, at), loadAllow(env, creatorId)]);
+  const found = signalsFor(facts, st, allow).filter((s) => modeOf(st, s.code) !== 'off');
+  const stored = (await env.DB.prepare('SELECT id, code, status, shadow, episode, strength, family, redline, expires_at, evidence FROM risk_signals WHERE creator_id = ? ORDER BY episode').bind(creatorId).all<Stored>()).results;
+  const events: [string, Record<string, unknown>][] = [];
+  const weakDays = Math.max(1, st.risk_weak_expiry_days), strongDays = Math.max(1, st.risk_strong_expiry_days);
+
+  for (const s of found) {
+    const mode = modeOf(st, s.code), shadow = mode === 'shadow' ? 1 : 0;
+    const mine = stored.filter((r) => r.code === s.code), open = mine.find((r) => r.status === 'active' || r.status === 'confirmed');
+    // a decided episode covering the same evidence keeps it decided: the same innocent fact never fires again
+    if (!open && mine.some((r) => (r.status === 'cleared') && s.keys.every((k) => keysOf(r).includes(k)))) continue;
+    const expires = neverExpires(s) ? null : at + (s.strength === 'weak' ? weakDays : strongDays) * DAY;
+    let id = open?.id;
+    if (open) {
+      const keys = [...new Set([...keysOf(open), ...s.keys])];
+      await env.DB.prepare('UPDATE risk_signals SET last_seen = ?, expires_at = CASE WHEN status = \'confirmed\' THEN NULL ELSE ? END, evidence = ?, shadow = ? WHERE id = ?')
+        .bind(at, expires, JSON.stringify({ ...s.evidence, keys }), shadow, open.id).run();
+    } else {
+      id = 'rs_' + crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+      const episode = (mine.at(-1)?.episode || 0) + 1;
+      await env.DB.prepare('INSERT OR IGNORE INTO risk_signals (id, creator_id, code, family, strength, status, shadow, redline, episode, first_seen, last_seen, expires_at, evidence) VALUES (?, ?, ?, ?, ?, \'active\', ?, ?, ?, ?, ?, ?, ?)')
+        .bind(id, creatorId, s.code, s.family, s.strength, shadow, s.redline ? 1 : 0, episode, at, at, expires, JSON.stringify({ ...s.evidence, keys: s.keys })).run();
+      events.push(['signal', { code: s.code, strength: s.strength, shadow: !!shadow, cause }]);
+    }
+    for (const r of s.sales) await env.DB.prepare('INSERT OR IGNORE INTO risk_signal_sales (signal_id, item, sale_id) VALUES (?, ?, ?)').bind(id, r.item, r.id).run();
+    // only strong or conclusive evidence in hold mode holds money, and only on the sales it names (I3, I5)
+    if (mode === 'hold' && s.strength !== 'weak') for (const r of s.sales) await holdSale(env, r.item, r.id, `risk model: ${s.code}`);
+  }
+
+  // expiry: a signal whose conditions stopped holding expires after its period; red lines and conclusive ones never do
+  await env.DB.prepare("UPDATE risk_signals SET status = 'expired' WHERE creator_id = ? AND status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?").bind(creatorId, at).run();
+  return { ...(await updateCase(env, creatorId, facts, st, at, events)), signals: found };
+}
+
+/** Recomputes the creator's case from the stored active signals. */
+export async function updateCase(env: Env, creatorId: string, facts: Facts | null, st: RiskSettings, at = now(), events: [string, Record<string, unknown>][] = []): Promise<{ level: number; shadowLevel: number }> {
+  const live = (await env.DB.prepare("SELECT code, family, strength, shadow, redline FROM risk_signals WHERE creator_id = ? AND status IN ('active', 'confirmed')").bind(creatorId).all<{ code: string; family: Family; strength: Strength; shadow: number; redline: number }>()).results;
+  const prev = await env.DB.prepare('SELECT level, manual_level, review_due_at FROM risk_cases WHERE creator_id = ?').bind(creatorId).first<{ level: number; manual_level: number | null; review_due_at: number | null }>();
+  const tier = facts ? trustTier(facts, st) : 'new';
+  const counted = live.filter((s) => !s.shadow);
+  const level = Math.max(levelFor(counted, tier), prev?.manual_level ?? 0), shadowLevel = Math.max(levelFor(live, tier), level);
+  const index = riskIndex(counted), redline = counted.some((s) => s.redline && s.strength !== 'weak');
+  const sla = level >= 3 ? st.risk_review_sla_hours_l3 : redline ? st.risk_review_sla_hours_redline : st.risk_review_sla_hours_l2;
+  const due = level >= 2 ? (prev && prev.level >= 2 && prev.review_due_at ? prev.review_due_at : at + businessHours(at, sla)) : null;
+  if (!prev && !live.length) return { level: 0, shadowLevel: 0 };
+  await env.DB.prepare(`INSERT INTO risk_cases (creator_id, level, level_since, shadow_level, risk_index, trust_tier, review_due_at, restricted_at, ever_restricted, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?3)
+      ON CONFLICT(creator_id) DO UPDATE SET level_since = CASE WHEN level = excluded.level THEN level_since ELSE excluded.level_since END, level = excluded.level, shadow_level = excluded.shadow_level,
+        risk_index = excluded.risk_index, trust_tier = excluded.trust_tier, review_due_at = excluded.review_due_at,
+        restricted_at = CASE WHEN excluded.level >= 3 THEN COALESCE(restricted_at, excluded.restricted_at) ELSE NULL END,
+        ever_restricted = MAX(ever_restricted, excluded.ever_restricted), updated_at = excluded.updated_at`)
+    .bind(creatorId, level, at, shadowLevel, index, tier, due, level >= 3 ? at : null, level >= 3 ? 1 : 0).run();
+  if ((prev?.level ?? 0) !== level) events.push(['level', { from: prev?.level ?? 0, to: level }]);
+  // the admins are emailed whenever a case newly needs a person (L2 or L3, or a step up to L3)
+  if (level >= 2 && level > (prev?.level ?? 0)) {
+    const codes = live.filter((s) => !s.shadow).map((s) => s.code);
+    await moneyAlertMail(env, `risk case at L${level}${redline ? ' (red line)' : ''}`, [`Creator ${creatorId} is now at L${level} (${level >= 3 ? 'restricted' : 'review'}).`, `Active signals: ${codes.join(', ') || 'none'}.`, `Review by ${due ? new Date(due).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'soon'}. Held sales stay held until someone decides.`]).catch((e) => console.error('risk case mail failed', (e as Error).message));
+  }
+  for (const [type, detail] of events) await logRisk(env, creatorId, 'system', type, detail, at);
+  return { level, shadowLevel };
+}
+
+export async function logRisk(env: Env, creatorId: string, actor: string, type: string, detail: Record<string, unknown>, at = now()): Promise<void> {
+  await env.DB.prepare('INSERT INTO risk_events (creator_id, at, actor, type, detail) VALUES (?, ?, ?, ?, ?)').bind(creatorId, at, actor, type, JSON.stringify(detail).slice(0, 4000)).run();
+}
+
+/** Milliseconds from `from` until `hours` business hours (Monday to Friday, UTC) have passed. */
+export function businessHours(from: number, hours: number): number {
+  let t = from, left = Math.max(0, hours) * 3600000;
+  while (left > 0) {
+    const d = new Date(t).getUTCDay(), endOfDay = Date.UTC(new Date(t).getUTCFullYear(), new Date(t).getUTCMonth(), new Date(t).getUTCDate() + 1);
+    if (d === 0 || d === 6) { t = endOfDay; continue; }
+    const step = Math.min(left, endOfDay - t);
+    t += step; left -= step;
+  }
+  return t - from;
+}
+
+// ----- the queue ---------------------------------------------------------------------------------------------------
+
+/** Puts a creator in line for an evaluation (one row per creator; a creator already waiting keeps their place). */
+export async function enqueueRisk(env: Env, creatorId: string | null | undefined, cause: string): Promise<void> {
+  if (!creatorId) return;
+  await env.DB.prepare('INSERT INTO risk_jobs (creator_id, cause, queued_at) VALUES (?, ?, ?) ON CONFLICT(creator_id) DO NOTHING').bind(creatorId, cause.slice(0, 80), now()).run().catch((e) => console.error('risk enqueue failed', creatorId, (e as Error).message));
+}
+
+/** Drains the queue one creator at a time under a lease (the scheduled job). A creator is taken off the queue before the
+ *  evaluation reads anything, so an event during it queues them again. */
+export async function runRiskQueue(env: Env, st: RiskSettings, max = 40): Promise<number> {
+  if (!st.risk_model_enabled) return 0;
+  return (await withLease(env, 'risk-evaluate', 5 * 60000, async () => {
+    let n = 0;
+    for (; n < max; n++) {
+      const j = await env.DB.prepare('SELECT creator_id, cause FROM risk_jobs ORDER BY queued_at LIMIT 1').first<{ creator_id: string; cause: string }>();
+      if (!j) break;
+      await env.DB.prepare('DELETE FROM risk_jobs WHERE creator_id = ?').bind(j.creator_id).run();
+      await evaluateCreator(env, st, j.creator_id, j.cause).catch((e) => console.error('risk evaluation failed', j.creator_id, (e as Error).message));
+    }
+    return n;
+  })) ?? 0;
+}
+
+/** Daily: the platform ghost share, then every creator with sales reaching the ghost-buyer decision or with signals that
+ *  may expire is queued. Sign-ins older than 180 days are removed. */
+export async function dailyRisk(env: Env, st: RiskSettings, at = now()): Promise<void> {
+  if (!st.risk_model_enabled) return;
+  const d = Math.max(1, st.risk_ghost_play_days);
+  const g = await env.DB.prepare(`SELECT COUNT(*) AS n, SUM(CASE WHEN x.buyer_account_age_h < ?3 AND NOT EXISTS (SELECT 1 FROM plays p WHERE p.project_id = x.project_id AND p.user_id = x.user_id AND p.env = 'live' AND p.seen_at > p.started_at) THEN 1 ELSE 0 END) AS ghosts
+      FROM purchases x WHERE x.status = 'paid' AND x.price_cents > 0 AND x.created_at > ?1 AND x.created_at <= ?2`).bind(at - 2 * d * DAY, at - d * DAY, st.risk_ghost_account_age_hours).first<{ n: number; ghosts: number | null }>();
+  await env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('_risk_platform_ghost', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
+    .bind(JSON.stringify(g && g.n >= 20 ? Math.round(pct(g.ghosts || 0, g.n) * 10) / 10 : null), at).run();
+  const due = (await env.DB.prepare(`SELECT DISTINCT owner_id AS c FROM purchases WHERE created_at > ?1 AND created_at <= ?2
+      UNION SELECT DISTINCT creator_id FROM risk_signals WHERE status = 'active'`).bind(at - (d + 1) * DAY, at - (d - 1) * DAY).all<{ c: string }>()).results;
+  for (const r of due) await enqueueRisk(env, r.c, 'daily');
+  // cases past their review deadline: the admins are emailed every day until someone decides
+  const overdue = (await env.DB.prepare('SELECT creator_id, level, review_due_at FROM risk_cases WHERE level >= 2 AND review_due_at IS NOT NULL AND review_due_at < ? ORDER BY review_due_at LIMIT 50').bind(at).all<{ creator_id: string; level: number; review_due_at: number }>()).results;
+  if (overdue.length) await moneyAlertMail(env, `${overdue.length} risk case${overdue.length > 1 ? 's are' : ' is'} past the review deadline`, [...overdue.map((c) => `Creator ${c.creator_id}: L${c.level}, due ${new Date(c.review_due_at).toISOString().slice(0, 16).replace('T', ' ')} UTC.`), 'Held sales and paused withdrawals stay as they are until a decision.']).catch((e) => console.error('risk overdue mail failed', (e as Error).message));
+  await env.DB.prepare('DELETE FROM account_signins WHERE at < ?').bind(at - 180 * DAY).run();
+}
+
+// ----- facts captured as events happen -----------------------------------------------------------------------------
+
+/** Adds a fact to a sale's flags (kept as a JSON list). */
+export async function flagSale(env: Env, item: Item, id: string, flag: string): Promise<void> {
+  const table = item === 'skill' ? 'skill_purchases' : 'purchases';
+  const r = await env.DB.prepare(`SELECT risk_flags FROM ${table} WHERE id = ?`).bind(id).first<{ risk_flags: string | null }>();
+  const f = flagsOf(r?.risk_flags ?? null);
+  if (!f.includes(flag)) await env.DB.prepare(`UPDATE ${table} SET risk_flags = ? WHERE id = ?`).bind(JSON.stringify([...f, flag]), id).run();
+}
+
+/** A card an account paid with (fingerprint only). */
+export async function recordAccountCard(env: Env, userId: string | null | undefined, card: string | null | undefined, source: 'purchase' | 'license'): Promise<void> {
+  if (!userId || !card) return;
+  await env.DB.prepare('INSERT OR IGNORE INTO account_cards (user_id, card_fp, source, first_seen) VALUES (?, ?, ?, ?)').bind(userId, card.slice(0, 64), source, now()).run();
+}
+
+/** A sign-in: where it came from (country and region from the edge, keyed hashes of the network and browser). */
+export async function recordSignin(env: Env, userId: string, place: { country: string; region: string } | null, ipHash: string | null, ua: string): Promise<void> {
+  const uaHash = ua ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ua)))).slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('') : null;
+  await env.DB.prepare('INSERT INTO account_signins (user_id, at, country, region, ip_hash, ua_hash) VALUES (?, ?, ?, ?, ?, ?)').bind(userId, now(), place?.country || null, place?.region || null, ipHash, uaHash).run();
+}
+
+/** What the content check, re-verification or player reports found about a game, for the CONTENT signals. */
+export async function recordContentEvent(env: Env, projectId: string, version: number | null, kind: 'refused' | 'live_refused' | 'reports_hidden' | 'offplatform', category: string | null | undefined): Promise<void> {
+  if (!category) return;
+  const p = await env.DB.prepare('SELECT owner_id FROM projects WHERE id = ?').bind(projectId).first<{ owner_id: string }>();
+  if (!p) return;
+  await env.DB.prepare('INSERT INTO risk_content_events (creator_id, project_id, version, kind, category, at) VALUES (?, ?, ?, ?, ?, ?)').bind(p.owner_id, projectId, version, kind, category, now()).run();
+  if (REDLINE_CATEGORIES.includes(category) || kind === 'offplatform') await enqueueRisk(env, p.owner_id, `content ${kind}`);
+}
