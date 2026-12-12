@@ -267,3 +267,23 @@ test('a refund from the Stripe Dashboard settles an open request too', async () 
   const row = env.DB.sql.prepare('SELECT status, decided_by FROM refund_requests WHERE id = ?').get(r.id);
   assert.deepEqual([row.status, row.decided_by], ['refunded', 'payment']);
 });
+
+// ---- external audit acd110b, E05: a refund the platform made on its own is not the buyer's ----------------------------
+test('E05: an admin or removal refund neither counts towards the refund limit nor makes buying the game again final', async () => {
+  const { env } = await world(), pay = stubPay(), lim = { ...S, refund_limit_count: 1, refund_limit_days: 30 };
+  const a = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_1'").get();
+  const b = await buy(env, 'g2', 'pi_2');
+  await adminRefund(env, lim, 'u_admin', a.id, pay);   // an admin's correction
+  await adminRefund(env, lim, 'removal', b.id, pay);   // a game taken down
+  const again = await buy(env, 'g1', 'pi_1b');
+  const st = await state(env, 'g1', lim);
+  assert.equal(st.purchase_id, again.id);
+  assert.deepEqual(st.reasons, [], 'buying it again after the platform refunded it is not final');
+  assert.equal(st.review, false, 'the platform\'s refunds do not reach the limit');
+  assert.equal((await requestRefund(env, lim, 'u_buyer', again.id, '', pay)).status, 'refunded');
+  assert.deepEqual(env.DB.sql.prepare('SELECT origin FROM refund_requests ORDER BY created_at, rowid').all().map((r) => r.origin), ['admin', 'removal', 'buyer']);
+  // the buyer's own refund does count
+  const c = await buy(env, 'g3', 'pi_3');
+  assert.equal((await state(env, 'g3', lim)).review, true);
+  assert.deepEqual((await requestRefund(env, lim, 'u_buyer', c.id, '', pay)).review_reason, 'frequent');
+});
