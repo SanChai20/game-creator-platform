@@ -668,9 +668,10 @@ test('sandbox F9: Wise\'s email recipient type is never offered and cannot be bo
   const env = await wiseWorld(), wise = W.mockWise(true);
   await P.seedFixtureCreator(env, 'admin', 'u_maker');
   await assert.rejects(P.bindRecipient(env, S, 'u_maker', { type: 'email', details: { email: 'x@y.test' } }, wise), (e) => e.code === 'payout_route_unsupported');
-  const real = wise.requirements.bind(wise);
-  const api = Object.assign(Object.create(wise), { async requirements(...a) { const t = await real(...a); return [...t, { type: 'email', title: 'Email', fields: [] }]; } });
-  const r = await P.payoutRequirements(env, S, 'u_maker', api);
+  assert.equal(wise.recipients.size, 0, 'nothing was created at Wise');
+  const parsed = W.parseRequirements([{ type: 'sort_code', title: 'UK', fields: [] }, { type: 'email', title: 'Email', fields: [{ name: 'Email', group: [{ key: 'email' }] }] }, { type: 'EMAIL', fields: [] }]);
+  assert.deepEqual(parsed.map((x) => x.type), ['sort_code']);
+  const r = await P.payoutRequirements(env, S, 'u_maker', wise);
   assert.ok(r.types.length > 0);
   assert.ok(!r.types.some((x) => x.type === 'email'));
 });
@@ -705,8 +706,13 @@ test('sandbox F1: a payout failure event is kept with its reason on the payout',
   const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
   await P.runPayouts(env, S, wise);
   const t = payout(env, id).wise_transfer_id;
-  await P.storeWiseEvent(env, 'd_f', t, '', { type: 'transfers#payout-failure', failureCode: 'ACCOUNT_CLOSED', failureDescription: 'The account is closed' });
-  await P.payoutFailure(env, t, 'ACCOUNT_CLOSED', 'The account is closed');
+  assert.equal(await P.storeWiseEvent(env, 'd_f', t, '', { type: 'transfers#payout-failure', failureCode: 'ACCOUNT_CLOSED', failureDescription: 'The account is closed' }), true);
+  // the first attempt fails (Wise down): the event stays unprocessed and the reason is recorded when it is retried
+  const down = Object.assign(Object.create(wise), { async transfer() { throw new W.WiseUnknown('down'); }, async getTransfer() { throw new W.WiseUnknown('down'); } });
+  await P.processWiseEvent(env, S, 'd_f', t, down).catch(() => {});
+  if (env.DB.sql.prepare("SELECT processed_at FROM wise_events WHERE id = 'd_f'").get().processed_at == null) await P.processWiseEvent(env, S, 'd_f', t, wise);
   assert.equal(payout(env, id).wise_failure, 'ACCOUNT_CLOSED: The account is closed');
   assert.equal(env.DB.sql.prepare("SELECT failure_code FROM wise_events WHERE id = 'd_f'").get().failure_code, 'ACCOUNT_CLOSED');
+  assert.ok(env.DB.sql.prepare("SELECT processed_at FROM wise_events WHERE id = 'd_f'").get().processed_at != null);
+  assert.equal(await P.storeWiseEvent(env, 'd_f', t, '', { type: 'transfers#payout-failure', failureCode: 'ACCOUNT_CLOSED' }), false, 'a redelivery is a duplicate');
 });

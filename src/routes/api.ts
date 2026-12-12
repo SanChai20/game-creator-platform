@@ -26,7 +26,7 @@ import { devMailOn, devOutbox, payoutActionMail, testMailbox } from '../mail';
 import { retryInbox } from '../stripe-inbox';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
 import { applyDispute, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
-import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, payoutFailure, processWiseEvent, storeWiseEvent } from '../payouts';
+import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
 import { autoRefundSmall, gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund, syncStripeRefunds } from '../refunds';
@@ -3056,7 +3056,6 @@ api.post('/wise/webhook', async (c) => {
   const failure = e?.event_type === 'transfers#payout-failure' ? { code: e.data?.failure_reason_code ? String(e.data.failure_reason_code).slice(0, 80) : null, description: e.data?.failure_description ? String(e.data.failure_description).slice(0, 300) : null } : null;
   const stored = await storeWiseEvent(c.env, delivery, transfer, state, { type: e?.event_type, refundAmount: r.refund_amount ?? null, refundCurrency: r.refund_currency ?? null, failureCode: failure?.code, failureDescription: failure?.description });
   if (!stored) return c.json({ received: true, duplicate: true });
-  if (failure) await payoutFailure(c.env, transfer, failure.code, failure.description).catch((err) => console.error('payout failure record failed', delivery, (err as Error).message));
   const work = getSettings(c.env).then((s) => processWiseEvent(c.env, s, delivery, transfer)).catch((err) => console.error('wise event failed, left for the run', delivery, (err as Error).message));
   try { c.executionCtx.waitUntil(work); } catch { await work; }
   return c.json({ received: true });

@@ -32,3 +32,5 @@ ALTER TABLE payouts ADD COLUMN wise_failure TEXT;
 -- F5: a sale whose processing fee cannot be read stops taking a slot after a few tries.
 ALTER TABLE purchases ADD COLUMN fee_attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE skill_purchases ADD COLUMN fee_attempts INTEGER NOT NULL DEFAULT 0;
+-- F9: Wise's email recipient type is no longer supported; cached requirements that may list it are dropped and asked again.
+DELETE FROM wise_requirements;

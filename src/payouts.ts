@@ -195,9 +195,9 @@ export function currencyAllowed(s: Partial<Pick<Settings, 'payout_recipient_curr
 
 type RecipientSettings = Pick<Settings, 'payout_alipay_enabled' | 'payout_account_hold_hours' | 'payout_recipient_currencies' | 'payout_requirements_cache_hours' | 'payout_verification_retries' | 'payout_min_cents'>;
 
-/** Account types a creator may use: Alipay only once its separate release checks passed; never Wise's email recipient
- *  (a payout to an email address the receiver claims later), by the owner's decision of 2026-12-12 (F9). */
-const typeAllowed = (s: Pick<Settings, 'payout_alipay_enabled'>, type: string) => String(type).toLowerCase() !== 'email' && (!/alipay/i.test(type) || !!s.payout_alipay_enabled);
+/** Account types a creator may use: Alipay only once its separate release checks passed. (Wise's email type never gets
+ *  this far: parseRequirements drops it, and bindRecipient refuses it.) */
+const typeAllowed = (s: Pick<Settings, 'payout_alipay_enabled'>, type: string) => !/alipay/i.test(type) || !!s.payout_alipay_enabled;
 
 /** A quote to ask Wise's account requirements against (the requirements depend on it); nothing is reserved. */
 async function requirementsQuote(env: Env, s: Pick<Settings, 'payout_min_cents'>, userId: string, currency: string, api: WiseApi) {
@@ -253,6 +253,7 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
   const type = String(b.type || ''), currency = p!.currency.toUpperCase();
   if (!currencyAllowed(s, currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
   if (!type) throw bad('Choose how you are paid.');
+  // Wise's email type is not supported at all (owner's decision, 2026-12-12): refused before anything goes to Wise
   if (type.toLowerCase() === 'email') throw new AppError(409, 'This payout account cannot be paid automatically yet. Choose another payout account or currency.', 'payout_route_unsupported');
   if (!typeAllowed(s, type)) throw new AppError(409, 'Alipay payouts are not available yet.', 'alipay_off');
   const typed = cleanDetails(b.details);
@@ -1084,8 +1085,11 @@ export async function wiseEvent(env: Env, s: Pick<Settings, 'payout_action_days'
   return processWiseEvent(env, s, deliveryId, transferId, api);
 }
 
-/** Follows the payout a Wise event named, from Wise's own record, and marks the event done. */
+/** Follows the payout a Wise event named, from Wise's own record, and marks the event done. A payout-failure event's
+ *  reason is recorded here, by the one durable consumer, so a failed attempt is retried with the event (F1). */
 async function followEvent(env: Env, s: Pick<Settings, 'payout_action_days'>, api: WiseApi, deliveryId: string, transferId: string): Promise<string> {
+  const ev = await env.DB.prepare('SELECT event_type, failure_code, failure_description FROM wise_events WHERE id = ?').bind(deliveryId).first<{ event_type: string | null; failure_code: string | null; failure_description: string | null }>();
+  if (ev?.event_type === 'transfers#payout-failure') await payoutFailure(env, transferId, ev.failure_code, ev.failure_description);
   const p = await env.DB.prepare('SELECT * FROM payouts WHERE wise_transfer_id = ?').bind(transferId).first<PayoutRow>();
   const out = p ? await follow(env, api, p, s) : 'unknown_transfer';
   await env.DB.prepare('UPDATE wise_events SET processed_at = ? WHERE id = ?').bind(now(), deliveryId).run();
