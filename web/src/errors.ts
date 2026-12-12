@@ -355,6 +355,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "api.play_game_before_reporting": (p) => t("Play the game before reporting it. If it does not start at all, open it once and then report it as broken.", "请先玩过这款游戏再举报。如果它根本无法启动，请打开一次后再举报为“无法运行”。", p),
   "api.rating_must_1_5": (p) => t("Rating must be 1 to 5.", "评分必须在 1 到 5 之间。", p),
   "api.cannot_review_own_game": (p) => t("You cannot review your own game.", "你不能评价自己的游戏。", p),
+  "api.cannot_review_team_game": (p) => t("You cannot review a game you work on.", "你不能评价自己参与制作的游戏。", p),
   "api.play_game_least_seconds": (p) => t("Play the game for at least {play_min_seconds} seconds before reviewing it.", "请至少玩 {play_min_seconds} 秒后再评价。", p),
   "api.choose_license_term_lifetime": (p) => t("Choose a license: \"term\" or \"lifetime\".", "请选择许可证：“term”或“lifetime”。", p),
   "api.already_have_valid_creator": (p) => t("You already have a valid creator license.", "你已经拥有有效的创作者许可证。", p),
