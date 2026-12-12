@@ -47,6 +47,7 @@ import { freeTrendingArgs, freeTrendingOrder, freeTrendingQuery } from '../catal
 import { gameAnalytics, ONLINE_WINDOW_MS, onlineNow } from '../analytics';
 import { currentPicks } from '../rankings';
 import { REPORT_REASONS, fileReport, shelfWhere, storeStatus, type ReportReason } from '../store-quality';
+import { askShelf } from '../shelf-requests';
 import { checkIn, sessionStartStmt } from '../play-clock';
 import { CLOCK_ONLINE_FRESH_MS, playClock } from '../clock-do';
 import { CLOCK_HEADER, clockTicket, readClockTicket } from '../clock-ticket';
@@ -1130,6 +1131,14 @@ const comingSoonView = async (c: Ctx, p: Project) => {
   return { coming_soon: isComingSoon(fresh), release_note: fresh.release_note || null, coming_soon_at: fresh.coming_soon_at || null, released: !!fresh.published_at,
     issues: fresh.published_at ? [] : announceIssues(fresh), ...(await wishCount(c.env.DB, p.id, now() - 7 * 86400_000)), page: `${c.get('origin')}/g/${encodeURIComponent(fresh.slug)}` };
 };
+// Ask the platform to move a game from the New shelf to the main store (src/shelf-requests.ts).
+api.post('/console/projects/:id/shelf-request', async (c) => {
+  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  await rateLimit(c.env, 'shelfreq:' + u.id, 10, 86400);
+  const b = await c.req.json<{ note?: string }>().catch(() => ({} as { note?: string }));
+  return c.json(await askShelf(c.env, u, p, b.note, c.get('origin')));
+});
+
 api.get('/console/projects/:id/coming-soon', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
   return c.json(await comingSoonView(c, p));

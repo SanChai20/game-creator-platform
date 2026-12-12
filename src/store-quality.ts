@@ -26,6 +26,7 @@ import type { Settings } from './settings';
 import { logEvent } from './projects';
 import { now } from './util';
 import { PRIOR_MEAN, PRIOR_N } from './rankings';
+import { closeShelfRequestsStmt, shelfRequestView } from './shelf-requests';
 
 const DAY = 86400000, WEEK = 7 * DAY;
 const bayes = (p = '') => `((${p}rating_sum + ${PRIOR_MEAN * PRIOR_N}) * 1.0 / (${p}rating_count + ${PRIOR_N}))`;
@@ -226,6 +227,7 @@ export async function graduate(env: Env, s: G & Pick<Settings, 'new_shelf'>, t =
       AND eng_players >= ?2 AND eng_avg_s >= ?3 AND eng_players > 0 AND eng_quit <= ?4 AND rating_count >= ?5 AND ${bayes()} >= ?6 RETURNING id`)
     .bind(t, s.graduate_min_players, Math.round(Number(s.graduate_min_minutes) * 60), s.graduate_max_quit_percent, s.graduate_min_ratings, Number(s.graduate_min_rating)).all<{ id: string }>();
   for (const g of r.results) await logEvent(env, g.id, 'graduated', 'Players stuck with it: it moved from the New shelf to the main store.', null, 'system');
+  if (r.results.length) await env.DB.batch(r.results.map((g) => closeShelfRequestsStmt(env, g.id, t)));
   return r.results.map((g) => g.id);
 }
 
@@ -336,13 +338,15 @@ export async function reportQueue(env: Env, s: R) {
 }
 
 // ---- what the creator sees -----------------------------------------------------------------------------------------
-type All = S & G & R & Pick<Settings, 'new_shelf'>;
+type All = S & G & R & Pick<Settings, 'new_shelf' | 'shelf_requests_open' | 'shelf_request_cooldown_days'>;
 export interface StoreStatus {
   shelf: 'new' | 'main'; new_shelf_on: boolean;
   graduation: Graduation | null;
   hidden: { at: number; reason: string } | null;
   reports_open: number;
   new_game_cap: Cap | null;
+  /** the creator's latest request to move it to the main store, and whether they can ask now (src/shelf-requests.ts) */
+  request: Awaited<ReturnType<typeof shelfRequestView>> | null;
 }
 /** Where the game stands in the store, for the console and the agent tools. */
 export async function storeStatus(env: Env, s: All, p: Project): Promise<StoreStatus> {
@@ -355,6 +359,7 @@ export async function storeStatus(env: Env, s: All, p: Project): Promise<StoreSt
     hidden: q.hidden_at ? { at: q.hidden_at, reason: q.hidden_reason || 'admin' } : null,
     reports_open: open?.n || 0,
     new_game_cap: p.published_at ? null : await publishCap(env, s, p.owner_id, p.id),
+    request: on ? await shelfRequestView(env, s, q) : null,
   };
 }
 /** The same as one paragraph for an agent. */
@@ -367,6 +372,9 @@ export function storeText(st: StoreStatus, live: boolean): string {
     const left = st.graduation ? st.graduation.needs.filter((n) => !n.ok) : [];
     parts.push(`${live ? 'It is on the New shelf' : 'Once live it starts on the New shelf'}: the main store's lists, shelves and picks show it once players stick with it.${left.length ? ` Still needed: ${left.map(needText).join('; ')}.` : live ? ' It meets every condition and moves within 10 minutes.' : ''}`);
   }
+  if (st.request?.last?.status === 'pending') parts.push('The creator asked the platform to move it to the main store; an admin will decide.');
+  else if (st.request?.last?.status === 'declined' && st.shelf === 'new') parts.push(`The last request to move it to the main store was declined${st.request.last.answer ? `: ${st.request.last.answer}` : ''}.`);
+  if (st.request?.can_ask) parts.push('The creator can ask the platform to move it to the main store from the game\'s page in the console.');
   if (st.reports_open) parts.push(`${st.reports_open} open player report${st.reports_open === 1 ? '' : 's'}.`);
   if (st.new_game_cap && st.new_game_cap.limited) parts.push(`New games this account put live in the last 7 days: ${st.new_game_cap.used} of ${st.new_game_cap.cap}${st.new_game_cap.next_at ? `; the next slot opens ${new Date(st.new_game_cap.next_at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}.`);
   return parts.join(' ');

@@ -366,6 +366,42 @@ function StorageRequests({ onChange }: { onChange: () => void }) {
   );
 }
 
+const SHELF_STATUS = (): Record<string, string> => ({ pending: t('awaiting a decision', '待处理'), approved: t('approved', '已批准'), declined: t('declined', '已拒绝'), closed: t('reached the main store', '已进入主商店') });
+/** Creators' requests to move a game from the New shelf to the main store (src/shelf-requests.ts). */
+function ShelfRequests({ onChange }: { onChange: () => void }) {
+  const [page, setPage] = useState(1);
+  const { busy, act } = useAct(), { data, reload } = useData<any>(`/admin/shelf-requests?page=${page}&per_page=10`);
+  useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
+  if (!data || !(data.total > 0 || data.requests?.length)) return null;
+  const decide = (r: any, approve: boolean) => {
+    const answer = prompt(approve ? t('Note for the creator (optional)', '给创作者的备注（可选）') : t('Reason shown to the creator (at least 10 characters)', '向创作者显示的原因（至少 10 个字符）'));
+    if (answer === null) return;
+    void act(r.id, async () => { await api(`/admin/shelf-requests/${r.id}`, { body: { action: approve ? 'approve' : 'decline', answer } }); await reload(); onChange(); }, approve ? t('Moved to the main store.', '已移到主商店。') : t('Request declined.', '已拒绝申请。'));
+  };
+  const rating = (r: any) => r.rating_count ? (r.rating_sum / r.rating_count).toFixed(1) : '—';
+  return (
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Main store requests', '主商店申请')}</h2>
+        <span className="hc-spacer" />
+        {data.waiting > 0 && <Badge tone="accent">{data.waiting} {t('waiting', '笔待处理')}</Badge>}
+      </header>
+      <Table stickyEnd>
+        <thead><tr><th>{t('Game', '游戏')}</th><th className="n">{t('Players', '玩家')}</th><th className="n">{t('Avg time', '平均时长')}</th><th className="n">{t('Quick exits', '秒退')}</th><th className="n">{t('Rating', '评分')}</th><th>{t('Why', '原因')}</th><th>{t('Status', '状态')}</th><th /></tr></thead>
+        <tbody>{data.requests.map((r: any) => <tr key={r.id}>
+          <td style={{ minWidth: 200, maxWidth: 300, whiteSpace: 'normal' }}>{r.game_status === 'live' ? <Link className="hc-link" to={`/g/${r.slug}`}><b>{r.title}</b></Link> : <b>{r.title}</b>}<div className="hc-small">{r.author} · {r.author_email} · {ago(r.created_at)}</div></td>
+          <td className="n">{num(r.eng_players || 0)}</td><td className="n">{playTime(r.eng_avg_s || 0)}</td><td className="n">{r.eng_players ? `${r.eng_quit}%` : '—'}</td>
+          <td className="n">{rating(r)} <span className="hc-mute">({r.rating_count})</span></td>
+          <td className="hc-small" style={{ minWidth: 240, maxWidth: 360, whiteSpace: 'pre-wrap', overflowWrap: 'break-word' }}>{r.note}{r.answer && <div className="hc-mute">{t('Answer', '答复')}: {r.answer}</div>}</td>
+          <td style={{ whiteSpace: 'nowrap' }}>{r.status === 'pending' ? <span className="hc-small">{SHELF_STATUS().pending}</span> : <Badge dot={false} tone={r.status === 'declined' ? 'bad' : 'good'}>{SHELF_STATUS()[r.status] || r.status}</Badge>}</td>
+          <td className="n">{r.status === 'pending' && <div className="hc-row" style={{ justifyContent: 'flex-end' }}><Button size="sm" variant="primary" disabled={busy === r.id} onClick={() => decide(r, true)}>{t('Move to the main store', '移到主商店')}</Button><Button size="sm" variant="danger" disabled={busy === r.id} onClick={() => decide(r, false)}>{t('Decline', '拒绝')}</Button></div>}</td>
+        </tr>)}</tbody>
+      </Table>
+      <ListPager flush page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
+    </section>
+  );
+}
+
 function Reviews({ onChange }: { onChange: () => void }) {
   const [page, setPage] = useState(1);
   const { busy, act } = useAct(), { data, reload } = useData<any>(`/admin/reviews?page=${page}&per_page=10`);
@@ -516,6 +552,7 @@ function Games() {
   return (
     <div className="ap-flow">
       <Reviews onChange={reload} />
+      <ShelfRequests onChange={reload} />
       <StorageRequests onChange={reload} />
       <DailyChallenges />
       {release && <ReleasePanel key={release.id} game={release} onClose={() => { setRelease(null); void reload(); }} />}
