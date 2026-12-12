@@ -89,6 +89,9 @@ read.
 Add payout details, price a game, buy it with `4242 4242 4242 4242`, refund it, and buy again with
 `4000 0000 0000 0259` for a dispute. Each sale shows in Sales with its split and in the creator's earnings history.
 
+The scripted sandbox suites, their last results, what the sandbox showed and the open items are in
+[stripe-sandbox-test-results.md](stripe-sandbox-test-results.md) (`bash paytest/run.sh stripe`).
+
 ## Before going live
 
 See the go-live list in `docs/payments-gbp.md`. Stripe's own checklist: https://docs.stripe.com/get-started/checklist/go-live

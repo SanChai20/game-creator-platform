@@ -11,8 +11,9 @@ These are the owner's standing requirements. They apply to every agent working i
   `Retry-After`.
 - **GBP only.** GBP is the only business currency. Store and compute money as integer pence. No Stripe Connect.
 - **Sandbox tests.** Before and after changing payments or payouts, read
-  [docs/wise-sandbox-test-results.md](docs/wise-sandbox-test-results.md) and rerun the suites (`bash paytest/run.sh`,
-  see [paytest/README.md](paytest/README.md)). Record what a run finds in that document.
+  [docs/wise-sandbox-test-results.md](docs/wise-sandbox-test-results.md) and
+  [docs/stripe-sandbox-test-results.md](docs/stripe-sandbox-test-results.md) and rerun the suites (`bash paytest/run.sh`,
+  see [paytest/README.md](paytest/README.md)). Record what a run finds in the matching document.
 
 ## Risk controls
 
