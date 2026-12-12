@@ -6603,5 +6603,10 @@
   "added": "追加済み",
   "subscribed": "登録済み",
   "Other subscriptions on this profile: {list}": "このプロフィールのその他の登録：{list}",
-  "Add the missing ones": "不足分を追加"
+  "Add the missing ones": "不足分を追加",
+  "Your account is restricted, so this withdrawal waits for our team. Contact support.": "アカウントが制限されているため、この出金は当社チームの対応を待っています。サポートにお問い合わせください。",
+  "We cannot pay out to your country at the moment. If that does not change, the withdrawal is cancelled and its amount returns to your available earnings.": "現在、お住まいの国への支払いはできません。状況が変わらない場合、この出金はキャンセルされ、金額は出金可能な収益に戻ります。",
+  "Withdrawals are paused for a moment. It is sent when they resume.": "出金は一時的に停止しています。再開され次第送金されます。",
+  "Payouts in this currency are no longer available. Choose another payout currency.": "この通貨での支払いは利用できなくなりました。別の受取通貨を選択してください。",
+  "Your cleared earnings went down after you authorised this withdrawal.": "この出金を承認した後、確定済みの収益が減少しました。"
 }
