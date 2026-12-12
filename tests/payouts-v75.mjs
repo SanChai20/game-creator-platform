@@ -788,3 +788,75 @@ test('E12 (R10): a Wise event whose transfer lookup fails stays unprocessed, is 
   assert.ok(ev().processed_at);
   assert.equal(env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q.id).status, 'sent');
 });
+
+// ---- external audit acd110b, R11: stable keys, quote versions, one write for the funded mark and its entry ----------
+test('R11: an earnings adjustment without its request key is refused; the same key twice counts once', async () => {
+  const env = world();
+  await assert.rejects(P.adjustEarnings(env, 'u_admin', 'u_maker', 1250, 'Returned outside Wise', undefined), (e) => e.code === 'key_required');
+  await assert.rejects(P.adjustEarnings(env, 'u_admin', 'u_maker', 1250, 'Returned outside Wise', ''), (e) => e.code === 'key_required');
+  assert.equal(await P.adjustEarnings(env, 'u_admin', 'u_maker', 1250, 'Returned outside Wise', 'form-1'), true);
+  assert.equal(await P.adjustEarnings(env, 'u_admin', 'u_maker', 1250, 'Returned outside Wise', 'form-1'), false);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE kind = 'adjustment'").get().n, 1);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(DISTINCT entry) AS n FROM finance_journal WHERE kind = 'adjustment'").get().n, 1);
+});
+
+async function quotedPayout() {
+  const env = world(), wise = mockWise(true);
+  await fixture(env);
+  await P.bindRecipient(env, S, 'u_maker', GB, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  for (let i = 0; i < 30; i++) await sell(env);
+  clear(env);
+  return { env, wise, q: await P.requestPayout(env, S, 'u_maker', 10000, wise) };
+}
+
+test('R11: a withdrawal cancelled while its expired quote is being refreshed stays cancelled; nothing is reserved', async () => {
+  const { env, wise, q } = await quotedPayout();
+  env.DB.sql.prepare('UPDATE payouts SET quote_expires_at = 1 WHERE id = ?').run(q.id);
+  const quote = wise.quote.bind(wise);
+  wise.quote = async (a) => { const r = await quote(a); await P.cancelPayout(env, 'u_maker', q.id); return r; };
+  await assert.rejects(P.authorizePayout(env, 'u_maker', q.id, wise, S), (e) => e.code === 'payout_changed' || e.code === 'not_found');
+  const r = env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q.id);
+  assert.notEqual(r.status, 'reauth');
+  assert.notEqual(r.status, 'authorized');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE kind = 'payout'").get().n, 0);
+});
+
+test('R11: an authorisation for a quote that was replaced meanwhile does not go through', async () => {
+  const { env, wise, q } = await quotedPayout();
+  // the creator read quote A; a refresh (another tab) replaced it with quote B before their authorisation landed
+  const prepare = env.DB.prepare;
+  let swapped = false;
+  env.DB.prepare = (sql) => {
+    if (!swapped && sql.startsWith("UPDATE payouts SET status = 'authorized'")) { swapped = true; env.DB.sql.prepare("UPDATE payouts SET quote_id = 'q_other' WHERE id = ?").run(q.id); }
+    return prepare(sql);
+  };
+  await assert.rejects(P.authorizePayout(env, 'u_maker', q.id, wise, S), (e) => e.code === 'payout_open');
+  env.DB.prepare = prepare;
+  assert.equal(env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q.id).status, 'quoted');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM finance_journal WHERE kind = 'payout_reserve'").get().n, 0);
+});
+
+test('R11: the funded mark and its journal entry are one write; an older mark without its entry gets only the entry', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  // the journal write fails: the funded mark is not left behind on its own (the batch is one transaction)
+  const prepare = env.DB.prepare;
+  env.DB.prepare = (sql) => {
+    const w = (st, args = []) => ({ ...st, bind: (...a) => w(st.bind(...a), a), run: async () => { if (args.includes(q.id + ':payout_funded')) throw new Error('injected D1 error'); return st.run(); } });
+    return /INTO finance_journal/.test(sql) ? w(prepare(sql)) : prepare(sql);
+  };
+  await P.runPayouts(env, S, wise).catch(() => 0);
+  env.DB.prepare = prepare;
+  assert.equal(env.DB.sql.prepare('SELECT funded_at FROM payouts WHERE id = ?').get(q.id).funded_at, null, 'no funded mark without its entry');
+  await P.runPayouts(env, S, wise);
+  const row = env.DB.sql.prepare('SELECT funded_at FROM payouts WHERE id = ?').get(q.id);
+  assert.ok(row.funded_at);
+  const entries = () => env.DB.sql.prepare("SELECT COUNT(*) AS n FROM finance_journal WHERE entry = ?").get(q.id + ':payout_funded').n;
+  assert.equal(entries(), 3, 'payable, fee and cash lines');
+  // a payout funded under the old two-step write, whose entry never landed: the next follow adds just the entry
+  env.DB.sql.prepare('DELETE FROM finance_journal WHERE entry = ?').run(q.id + ':payout_funded');
+  await P.runPayouts(env, S, wise);
+  assert.equal(entries(), 3);
+  await P.runPayouts(env, S, wise);
+  assert.equal(entries(), 3, 'never twice');
+});

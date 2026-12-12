@@ -476,8 +476,12 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
   const t = now();
   if ((p.quote_expires_at || 0) <= t) {
     const q = await quoteFor(api, p.net_pence, p.target_currency, p.recipient_id);
-    await env.DB.prepare("UPDATE payouts SET quote_id = ?, quote_expires_at = ?, rate = ?, wise_fee_pence = ?, source_debit_pence = ?, target_estimate = ?, status = 'reauth', updated_at = ? WHERE id = ?")
-      .bind(q.id, q.expiresAt, q.rate, q.fee, q.sourceAmount, q.targetAmount, t, p.id).run();
+    // only onto the quote that was read, on a withdrawal still waiting for the creator (audit R11): a cancel or another
+    // refresh in between wins, and a cancelled withdrawal is never brought back by a late quote
+    const r = await env.DB.prepare("UPDATE payouts SET quote_id = ?, quote_expires_at = ?, rate = ?, wise_fee_pence = ?, source_debit_pence = ?, target_estimate = ?, status = 'reauth', updated_at = ? WHERE id = ? AND status IN ('quoted', 'reauth') AND quote_id IS ?")
+      .bind(q.id, q.expiresAt, q.rate, q.fee, q.sourceAmount, q.targetAmount, t, p.id, p.quote_id).run();
+    if (!r.meta.changes) throw new AppError(409, 'This withdrawal changed meanwhile. Reload and try again.', 'payout_changed');
+    p.quote_id = q.id;
     if (q.targetAmount < (p.target_estimate || 0)) return { authorized: false, quote: disclosure((await env.DB.prepare('SELECT * FROM payouts WHERE id = ?').bind(p.id).first<PayoutRow>())!), reason: 'quote_changed' };
     p.target_estimate = q.targetAmount;
   }
@@ -492,7 +496,8 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
   }
   const ctid = p.customer_transaction_id || crypto.randomUUID();
   const [upd] = await env.DB.batch([
-    env.DB.prepare("UPDATE payouts SET status = 'authorized', authorized_at = ?1, min_receipt = ?2, customer_transaction_id = ?3, updated_at = ?1 WHERE id = ?4 AND status IN ('quoted', 'reauth')").bind(t, p.target_estimate, ctid, p.id),
+    // the quote the creator saw is the one authorised: a refresh in between makes this write miss (audit R11)
+    env.DB.prepare("UPDATE payouts SET status = 'authorized', authorized_at = ?1, min_receipt = ?2, customer_transaction_id = ?3, updated_at = ?1 WHERE id = ?4 AND status IN ('quoted', 'reauth') AND quote_id IS ?5").bind(t, p.target_estimate, ctid, p.id, p.quote_id),
     env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout', ?2, ?3, 'Withdrawal', ?4, ?4, ?5, 'payout:' || ?3 WHERE EXISTS (SELECT 1 FROM payouts WHERE id = ?3 AND status = 'authorized' AND authorized_at = ?4)")
       .bind(userId, -p.amount_pence, p.id, t, CURRENCY),
     ...journal(env, p.id, 'payout_reserve', [['creator_payable', p.amount_pence], ['payout_payable', -p.net_pence], ['withholding', -p.withholding_pence]], { guard: { sql: 'EXISTS (SELECT 1 FROM payouts WHERE id = ? AND authorized_at = ?)', args: [p.id, t] }, at: t }),
@@ -969,10 +974,24 @@ async function fund(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): Promi
 
 async function funded(env: Env, p: PayoutRow): Promise<string> {
   const t = now();
-  if (!(await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', funded_at: t, hold_reason: null, action_due_at: null }))) return 'raced';
+  // the funded mark and its journal entry are one write (audit R11): a run that stops between them can no longer leave a
+  // funded payout without its books. The entry is guarded on this very mark, and keyed, so a replay adds nothing.
+  const [upd] = await env.DB.batch([
+    env.DB.prepare("UPDATE payouts SET status = 'funding', funded_at = ?1, hold_reason = NULL, action_due_at = NULL, updated_at = ?1 WHERE id = ?2 AND status IN ('funding', 'unknown')").bind(t, p.id),
+    ...fundedJournal(env, p, t, { sql: 'EXISTS (SELECT 1 FROM payouts WHERE id = ? AND funded_at = ?)', args: [p.id, t] }),
+  ]);
+  return upd.meta.changes ? 'funded' : 'raced';
+}
+
+function fundedJournal(env: Env, p: PayoutRow, at: number, guard?: { sql: string; args: unknown[] }) {
   const fee = Math.max(0, (p.source_debit_pence || p.net_pence) - p.net_pence);
-  await env.DB.batch(journal(env, p.id, 'payout_funded', [['payout_payable', p.net_pence], ['provider_expense', fee], ['wise_cash', -(p.net_pence + fee)]], { evidence: `wise transfer ${p.wise_transfer_id}`, at: t }));
-  return 'funded';
+  return journal(env, p.id, 'payout_funded', [['payout_payable', p.net_pence], ['provider_expense', fee], ['wise_cash', -(p.net_pence + fee)]], { evidence: `wise transfer ${p.wise_transfer_id}`, at, guard });
+}
+
+/** A payout marked funded before the mark and its entry were one write may lack the entry: only the entry is added. */
+async function repairFunded(env: Env, p: PayoutRow): Promise<void> {
+  if (!p.funded_at || await env.DB.prepare("SELECT 1 FROM finance_journal WHERE entry = ? LIMIT 1").bind(`${p.id}:payout_funded`).first()) return;
+  await env.DB.batch(fundedJournal(env, p, p.funded_at));
 }
 
 /** Follows a payout that has (or may have) a Wise transfer, from Wise's own record. */
@@ -999,6 +1018,7 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     if (!(await saveTransfer(env, p.id, tr))) return 'raced';
     p = { ...p, wise_transfer_id: tr.id, status: 'funding' };
   }
+  await repairFunded(env, p);
   let tr;
   try { tr = await api.getTransfer(p.wise_transfer_id!); } catch (err) { if (err instanceof WiseUnknown) return 'unknown'; throw err; }
   await setStatus(env, p.id, [p.status], { wise_status: tr.status });
@@ -1073,10 +1093,12 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
  * correction): one ledger row and one balanced journal entry, both keyed on the correction, with the admin and the
  * reason kept on it. A credit is available at once; a debit can take the balance below zero, as an offset.
  */
-export async function adjustEarnings(env: Env, adminId: string, userId: string, amountPence: number, note: string, key: string = crypto.randomUUID()): Promise<boolean> {
+export async function adjustEarnings(env: Env, adminId: string, userId: string, amountPence: number, note: string, key: string): Promise<boolean> {
   const amount = Math.round(amountPence), why = String(note || '').trim().slice(0, 300);
   if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 10_000_000) throw new AppError(400, 'Enter a non-zero amount in pounds.', 'amount_nonzero');
   if (!why) throw new AppError(400, 'Add a note saying why.', 'note_required');
+  // every adjustment carries the business key its form made (audit R11), so a resent or doubled request adds it once
+  if (!/^[\w-]{1,40}$/.test(String(key || ''))) throw new AppError(400, 'This adjustment has no request key. Reload the page and try again.', 'key_required');
   if (!(await env.DB.prepare('SELECT 1 FROM users WHERE id = ?').bind(userId).first())) throw new AppError(404, 'No such creator.', 'not_found');
   const t = now(), ref = 'adj_' + String(key).replace(/[^\w-]/g, '').slice(0, 40);
   const [ins] = await env.DB.batch([

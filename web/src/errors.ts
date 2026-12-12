@@ -516,6 +516,8 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "payouts.payout_open_short": (p) => t("A withdrawal is already in progress.", "已有一笔提现正在处理中。", p),
   "payouts.no_quote": (p) => t("No withdrawal waits for your authorisation.", "没有等待你授权的提现。", p),
   "payouts.available_changed": (p) => t("Your available earnings changed. Ask for a new withdrawal.", "你的可用收益已变化，请重新申请提现。", p),
+  "payouts.withdrawal_changed_meanwhile": (p) => t("This withdrawal changed meanwhile. Reload and try again.", "这笔提现在此期间已变化，请刷新后重试。", p),
+  "payouts.adjustment_no_request_key": (p) => t("This adjustment has no request key. Reload the page and try again.", "这次调整缺少请求键，请刷新页面后重试。", p),
   "payouts.already_authorised": (p) => t("This withdrawal was already authorised.", "这笔提现已经授权。", p),
   "payouts.locked": (p) => t("This withdrawal can no longer be cancelled.", "这笔提现已无法取消。", p),
   "payouts.not_sent": (p) => t("Only a sent withdrawal can be marked as received.", "只有已汇出的提现才能标记为已到账。", p),

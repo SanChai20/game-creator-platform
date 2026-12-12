@@ -6612,5 +6612,7 @@
   "Messages each account can send the creator assistant per day (0: paused)": "Mensajes que cada cuenta puede enviar al asistente de creadores por día (0: en pausa)",
   "Messages each account can send the player assistant per day (0: paused)": "Mensajes que cada cuenta puede enviar al asistente de jugadores por día (0: en pausa)",
   "The assistant is not taking messages right now. Try again later.": "El asistente no acepta mensajes en este momento. Inténtalo más tarde.",
-  "Paused by a confirmed finding": "Pausado por una infracción confirmada"
+  "Paused by a confirmed finding": "Pausado por una infracción confirmada",
+  "This withdrawal changed meanwhile. Reload and try again.": "Este retiro cambió mientras tanto. Recarga e inténtalo de nuevo.",
+  "This adjustment has no request key. Reload the page and try again.": "Este ajuste no tiene clave de solicitud. Recarga la página e inténtalo de nuevo."
 }
