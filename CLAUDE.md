@@ -1,5 +1,8 @@
 # Notes for agents working in this repo
 
+Also follow [AGENTS.md](AGENTS.md): the owner's standing rules for payments, risk controls, money-moving flows,
+user-facing copy, migrations and shipping.
+
 ## Web is the only codebase (standing rule)
 
 HearthCade is maintained for the web only. Every feature is specified, built and changed in `web/` and `src/`, and
