@@ -46,7 +46,7 @@ export function DocsSkeleton() {
       <article className="ap-doc">
         <h1>{t('Make a game here', '在这里发布游戏')}</h1>
         <p>{t('Everything you need to go from a connected agent to a live web game.', '从连接智能体到网页游戏上线，你需要知道的一切。')}</p>
-        <section id="connect" className="hc-col" style={{ gap: 14 }}>
+        <section id="connect" className="hc-col gap-4">
           <h2>{t('Connect your agent', '连接你的智能体')}</h2>
           <SkText lines={4} />
           <div className="ap-panel"><ConnectChoice pending /></div>

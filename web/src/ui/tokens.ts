@@ -61,7 +61,8 @@ export const creatorNightTheme: Theme = {
   paper: '#121316', surface: '#1b1c20', rise: '#222328', sunk: '#0c0d0f', high: '#2a2b31',
   text: '#edeef1', text2: '#a5a9b3', text3: '#9599a1', edge: '#edeef1',
   ink: '#edeef1', ink2: '#dcdde2', ink3: '#cbccd2', onInk: '#121316', onInk2: '#4b4f58', onInk3: '#53575f',
-  accent: '#5b69d6', accentHi: '#6e7be0', accentLo: '#4c5ac4', accentText: '#a2abee', onAccent: '#ffffff',
+  // accent text leans blue (hue ~227), so it never reads as lilac on the dark panels; 8:1 on the surface
+  accent: '#5b69d6', accentHi: '#6e7be0', accentLo: '#4c5ac4', accentText: '#9db0f5', onAccent: '#ffffff',
   good: '#62c193', bad: '#ec7d6e', warn: '#dcb05a', info: '#99a3ea',
   onText: '#121316', focusRing: '#7d89e4',
 };

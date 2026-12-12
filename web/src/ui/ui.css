@@ -132,6 +132,8 @@ mark, .hl { background: none; color: var(--accent-text); font-weight: 650; }
 .hc-surface-sub, .surface-sub { background: var(--fill); border-radius: calc(var(--r-card) - 6px); border: 0; }
 .hc-surface-float, .surface-float, .pop { background: var(--high); border-radius: 18px; border: 0; box-shadow: var(--shadow-3); transform-origin: top right; animation: hc-pop var(--dur) var(--ease-enter) backwards; }
 .surface-side { background: var(--high); box-shadow: var(--shadow-3); }
+/* Layout-only gap helpers on the spacing scale (--sp-*): use these instead of an inline gap. */
+.gap-2 { gap: var(--sp-2); } .gap-3 { gap: var(--sp-3); } .gap-4 { gap: var(--sp-4); } .gap-5 { gap: var(--sp-5); } .gap-6 { gap: var(--sp-6); }
 /* creator and admin: a menu or popover takes the card radius, like every other outer box there */
 :root[data-site="creator"]:not([data-workbench="1"]) :is(.hc-surface-float, .surface-float, .pop), :root[data-site="admin"] :is(.hc-surface-float, .surface-float, .pop) { border-radius: var(--r-card); }
 .hc-pad, .pad { padding: var(--card-pad); }

@@ -13,16 +13,16 @@ Everything the platform's pages look like comes from this folder. Pages compose 
 | `../app.css` | The shell (top bar, phone tab bar, footer) and the pages outside the store. |
 | `../store.css` | The store: search, shelves, categories, the catalogue, the queue and the game page. |
 
-Fonts (Bricolage Grotesque for page headings and the brand; Geist for text; Geist Mono for code; all OFL) are self-hosted from `web/public/fonts/`. Chinese, Japanese and Korean text falls back to the system CJK fonts.
+Fonts (Hubot Sans for play-site headings; Mona Sans for text and creator headings; JetBrains Mono for code; the workbench keeps Bricolage Grotesque, Geist and Geist Mono; all OFL) are self-hosted from `web/public/fonts/`. The values themselves live in `tokens.ts`: when this file and the tokens disagree, the tokens win. Chinese, Japanese and Korean text falls back to the system CJK fonts.
 
 ## The look
 
-Quiet and neutral, like a modern dashboard. Pages sit on **paper**; everything boxed sits on a fill one step lighter, with soft corners and no edge line. The night theme is neutral dark grey (paper `#1c1c1c`, surface `#262626`, raised `#303030`); the day theme is warm paper with white cards. **Ink** (`.ink`) blocks are the dark art blocks (the hero, the lead) and look the same in both themes. **Flare** (`--accent`) is kept for links that matter, live things and the brand; status colours (good, bad, warn, info) mean state, never decoration. Page headings and the hero art keep the display face and their cut shapes; nothing else slants (`--skew` is `0deg`).
+Quiet and neutral, like a modern dashboard. Pages sit on **paper**; everything boxed sits on a fill one step lighter, with soft corners and no edge line. Each site's paper, surface and accent come from its theme in `tokens.ts` (the creator site: paper `#f3f4f6` / night `#121316`, surface `#ffffff` / `#1b1c20`, indigo accent). **Ink** (`.ink`) blocks are the dark art blocks (the hero, the lead) and look the same in both themes. **Flare** (`--accent`) is kept for links that matter, live things and the brand; status colours (good, bad, warn, info) mean state, never decoration. Page headings and the hero art keep the display face and their cut shapes; nothing else slants (`--skew` is `0deg`).
 
 Reuse these shared pieces instead of drawing a box, a button or a label in a page stylesheet. A page rule adds layout and spacing only.
 
 - **Surfaces** (`ui.css`, "surfaces"). Every boxed thing is one of four, added as a class next to the page's own class:
-  - `.surface`: a card or panel on the page (`Card`, `Stat` and `Notice` use the same values). Radius `--r-card` (12px), `var(--surface)` fill, no border, no shadow. A link or button surface lightens to `--rise` on hover.
+  - `.surface`: a card or panel on the page (`Card`, `Stat` and `Notice` use the same values). Radius `--r-card` (16px on the creator site), `var(--surface)` fill, no border, no shadow. A link or button surface lightens to `--rise` on hover.
   - `.surface-sub`: a box inside a surface (an option, a sign-in method, a nested list): a faint neutral step (`rgb(var(--text-rgb) / .045)`).
   - `.surface-float`: a menu, popover or search result list above the page (`.pop` is one): the raised fill and `--shadow-3`.
   - `.surface-side`: a panel or sheet that slides in from an edge: the surface fill and `--shadow-3`, no edge line.

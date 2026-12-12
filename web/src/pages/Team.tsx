@@ -184,16 +184,16 @@ function Changes({ id, role, data, reload }: { id: string; role: Role; data: any
         )}
       </header>
       {list.data?.changes?.length ? (
-        <Table dense className="ap-team-data">
+        <Table dense className="ap-team-data hc-table-cards">
           <thead><tr><th>#</th><th>{t('Title', '标题')}</th><th>{t('Branch', '分支')}</th><th>{t('By', '发起人')}</th><th className="n">{t('Approvals', '批准')}</th><th>{t('Status', '状态')}</th></tr></thead>
           <tbody>{list.data.changes.map((c: any) => (
             <tr key={c.number} style={{ cursor: 'pointer' }} onClick={() => setOpen(c.number)}>
-              <td className="hc-code">#{c.number}</td>
-              <td className="ap-change-title"><b>{c.title}</b><div className="hc-small">{ago(c.updated_at)}</div></td>
-              <td className="hc-code">{c.branch || '—'}</td>
-              <td>{c.author}</td>
-              <td className="n">{c.approvals}</td>
-              <td><Badge tone={changeTone(c.status)}>{changeLabel(c.status)}</Badge></td>
+              <td className="hc-code card-aside">#{c.number}</td>
+              <td className="ap-change-title card-lead"><b>{c.title}</b><div className="hc-small">{ago(c.updated_at)}</div></td>
+              <td className="hc-code" data-label={t('Branch', '分支')}>{c.branch || '—'}</td>
+              <td data-label={t('By', '发起人')}>{c.author}</td>
+              <td className="n" data-label={t('Approvals', '批准')}>{c.approvals}</td>
+              <td data-label={t('Status', '状态')}><Badge tone={changeTone(c.status)}>{changeLabel(c.status)}</Badge></td>
             </tr>
           ))}</tbody>
         </Table>
