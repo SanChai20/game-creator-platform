@@ -10,9 +10,9 @@
 // reserve floor; a changed payout account is used only 48 hours after the change; a step the creator must take has 7
 // days before an unfunded attempt is cancelled; and a final settlement below the minimum when an account ends.
 import { AppError, bad, type Env } from './env';
-import type { Settings } from './settings';
+import { getSettings, type Settings } from './settings';
 import { stripe } from './stripe';
-import { cardLinkCheck, journal, setProcessingFee, type Item } from './earnings';
+import { chargeRiskCheck, journal, setProcessingFee, type Item } from './earnings';
 import { CURRENCY, gbp } from './money';
 import { WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseVerification } from './wise';
 import { now, rid } from './util';
@@ -369,7 +369,7 @@ export function disclosure(p: PayoutRow & { rate?: number | null }) {
 
 /** Step 1: the creator asks for a GBP amount. Checks eligibility, the minimum and what is available, and gets a quote.
  *  Nothing is reserved yet. */
-export type RequestSettings = Pick<Settings, 'payout_min_cents' | 'payouts_enabled' | 'payout_fee_cap_percent' | 'velocity_payout_cents' | 'velocity_payout_days' | 'backup_withholding_percent' | 'payout_recipient_currencies'> & GateSettings;
+export type RequestSettings = Pick<Settings, 'payout_min_cents' | 'payouts_enabled' | 'payout_fee_cap_percent' | 'backup_withholding_percent' | 'payout_recipient_currencies'> & GateSettings;
 
 /** Why a withdrawal cannot be requested now, as the creator reads it. */
 const GATE_TEXT: Record<string, string> = {
@@ -402,12 +402,6 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
   const bal = await withdrawable(env, s, userId, t);
   if (bal.available < min) throw new AppError(409, `You can withdraw once at least ${gbp(min)} is available.`, 'payout_below_minimum', gbp(min));
   if (amount < min || amount > bal.available) throw new AppError(400, `Withdraw from ${gbp(min)} to ${gbp(bal.available)}.`, 'payout_amount', `${gbp(min)}..${gbp(bal.available)}`);
-  // a new creator's withdrawals per period are capped (v7.5 §3.1), when the owner has set a cap
-  if (!opts.final && s.velocity_payout_cents > 0 && (await newCreatorReserve(env, s, userId, t)).isNew) {
-    const since = t - Math.max(1, s.velocity_payout_days) * 86400000;
-    const used = (await env.DB.prepare("SELECT COALESCE(SUM(amount_pence), 0) AS n FROM payouts WHERE user_id = ? AND requested_at > ? AND status NOT IN ('canceled', 'failed', 'returned', 'quoted')").bind(userId, since).first<{ n: number }>())?.n || 0;
-    if (used + amount > s.velocity_payout_cents) throw new AppError(409, `New creators can withdraw up to ${gbp(s.velocity_payout_cents)} every ${s.velocity_payout_days} days. You can withdraw ${gbp(Math.max(0, s.velocity_payout_cents - used))} now.`, 'payout_velocity', gbp(Math.max(0, s.velocity_payout_cents - used)));
-  }
   const withholding = withholdingFor(prof!, amount, s), net = amount - withholding;
   const q = await quoteFor(api, net, prof!.recipient_currency || prof!.currency, prof!.wise_recipient_id);
   if (!opts.final && q.fee > Math.ceil(net * Math.max(0, s.payout_fee_cap_percent) / 100) + 100) throw new AppError(409, 'This payout route costs more than HearthCade can cover for this amount. Try a larger amount or another payout account.', 'payout_route_cost');
@@ -811,11 +805,11 @@ export async function adminPayouts(env: Env) {
  * currency). A sale settled in anything else is reported for investigation instead of being converted here. null while
  * Stripe has not made the balance transaction yet.
  */
-export async function stripeProcessingCents(env: Env, paymentIntent: string): Promise<{ fee: number; evidence: string; currency: string; card?: string | null } | null> {
+export async function stripeProcessingCents(env: Env, paymentIntent: string): Promise<{ fee: number; evidence: string; currency: string; card?: string | null; riskLevel?: string | null; outcome?: string | null } | null> {
   const pi = await stripe<any>(env, 'GET', `/payment_intents/${encodeURIComponent(paymentIntent)}`, { 'expand[]': 'latest_charge.balance_transaction' });
   const bt = pi?.latest_charge?.balance_transaction;
   if (!bt || typeof bt !== 'object' || !(bt.amount > 0)) return null;
-  return { fee: Math.max(0, Math.round(bt.fee || 0)), evidence: `${bt.id} ${bt.currency} gross ${bt.amount} fee ${bt.fee} net ${bt.net} available ${bt.available_on}`, currency: String(bt.currency).toLowerCase(), card: pi?.latest_charge?.payment_method_details?.card?.fingerprint || null };
+  return { fee: Math.max(0, Math.round(bt.fee || 0)), evidence: `${bt.id} ${bt.currency} gross ${bt.amount} fee ${bt.fee} net ${bt.net} available ${bt.available_on}`, currency: String(bt.currency).toLowerCase(), card: pi?.latest_charge?.payment_method_details?.card?.fingerprint || null, riskLevel: pi?.latest_charge?.outcome?.risk_level || null, outcome: pi?.latest_charge?.outcome?.type || null };
 }
 
 /** Records Stripe's fee on recent GBP sales as a platform expense (a few each run, from the scheduled job). */
@@ -823,11 +817,12 @@ export async function fillProcessingFees(env: Env, max = 10): Promise<number> {
   const rows = (await env.DB.prepare(`SELECT 'game' AS item, id, payment_intent FROM purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND duplicate = 0 AND created_at > ?2
       UNION ALL SELECT 'skill', id, payment_intent FROM skill_purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND created_at > ?2 LIMIT ?3`)
     .bind(CURRENCY, now() - 30 * 86400000, max).all<{ item: Item; id: string; payment_intent: string }>()).results;
-  let n = 0;
+  let n = 0, s: Settings | undefined;
   for (const r of rows) {
     const fee = await stripeProcessingCents(env, r.payment_intent).catch((e) => { console.warn('processing fee lookup failed', r.id, e); return null; });
     if (!fee) continue;
-    if (fee.card) await cardLinkCheck(env, r.item, r.id, fee.card).catch((e) => console.error('card link check failed', r.id, (e as Error).message));
+    // the charge's card and Stripe Radar's rating of it (src/earnings.ts chargeRiskCheck)
+    await chargeRiskCheck(env, s ??= await getSettings(env), r.item, r.id, fee).catch((e) => console.error('charge risk check failed', r.id, (e as Error).message));
     if (fee.currency !== CURRENCY) { await holdForSettlement(env, r.item, r.id, `settled in ${fee.currency.toUpperCase()}: ${fee.evidence}`); continue; }
     if (await setProcessingFee(env, r.item, r.id, fee.fee, fee.evidence)) n++;
   }

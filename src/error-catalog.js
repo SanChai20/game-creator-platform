@@ -513,7 +513,6 @@ export const ERRORS = {
   "payouts.unavailable": "Payouts are not configured yet.",
   "payouts.wise_error": "Wise: {reason}",
   "payouts.currency_closed": "Payouts in this currency are not available yet. Choose another payout currency.",
-  "payouts.velocity": "New creators can withdraw up to {max} every {days} days. You can withdraw {left} now.",
   "payouts.not_in_review": "This payout account is not waiting for review.",
   "payouts.tier2_values": "tier2.status is required, approved, rejected or none.",
   "payouts.not_fallback": "This payout account does not use the fallback check.",

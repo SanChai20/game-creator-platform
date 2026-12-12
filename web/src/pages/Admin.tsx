@@ -819,7 +819,7 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
             )}
             {holds.length > 0 && (
               <div className="hc-col" style={{ gap: 8 }}>
-                <Notice tone="warn">{t('These sales are on hold: they did not settle in GBP, or a risk check (buyer and creator linked, a velocity cap, an early fraud warning) flagged them. Their earnings stay on hold until you release them.', '这些销售处于暂扣中：未以英镑结算，或被风险检查标记（买家与创作者关联、超出速率上限、早期欺诈预警）。在你解除前，相关收益保持暂扣。')}</Notice>
+                <Notice tone="warn">{t('These sales are on hold: they did not settle in GBP, or a risk check found an abnormal pattern (buyer and creator linked, card testing, one buyer behind most sales, a high dispute rate, a risky Stripe Radar rating, an early fraud warning). The reason is shown on each sale. Their earnings stay on hold until you release them.', '这些销售处于暂扣中：未以英镑结算，或风险检查发现异常（买家与创作者关联、盗卡测试、大部分销售来自同一买家、争议率过高、Stripe Radar 评为高风险、早期欺诈预警）。每笔销售都标明了原因。在你解除前，相关收益保持暂扣。')}</Notice>
                 <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('What you checked', '核对情况')} />
                 <Table>
                   <thead><tr><th>{t('Sale', '销售')}</th><th>{t('Issue', '问题')}</th><th>{t('When', '时间')}</th><th /></tr></thead>
