@@ -157,3 +157,14 @@ export async function payoutWaitMail(env: Env, p: { id: string; amount_pence: nu
   for (const a of admins) if (await simpleMail(env, a.email, a.name || '', 'a withdrawal is waiting for cash', lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/money`, label: 'Open Admin, Money' })) n++;
   return n;
 }
+
+/** Tells the admins about a money event that needs a person (2026-12-12 payments review): a second or partial dispute, a
+ *  prevented dispute, a checkout paid at another amount than its order, a returned withdrawal that came back short. The
+ *  admin backend may name vendors. Best effort: the event itself is already recorded. */
+export async function moneyAlertMail(env: Env, subject: string, lines: string[], origin?: string): Promise<number> {
+  console.warn('money alert', subject, lines.join(' | '));
+  const admins = (await env.DB.prepare("SELECT email, name FROM users WHERE role = 'admin' AND status = 'active' LIMIT 20").all<{ email: string; name: string | null }>()).results;
+  let n = 0;
+  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', subject, lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/money`, label: 'Open Admin, Money' }).catch(() => false)) n++;
+  return n;
+}

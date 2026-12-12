@@ -34,7 +34,7 @@ import { listSelectableProjects, resolveAllowedProjects, type McpAuthProps, type
 import { THREE_VERSION } from './generated/runtime-source';
 import { getProject, getVersion } from './projects';
 import { admin } from './routes/admin';
-import { api } from './routes/api';
+import { api, retryStripeEvents } from './routes/api';
 import { DEVICE_GRANT, deviceApi, deviceOAuth, type TokenExchange } from './routes/device';
 import { rt } from './routes/rt';
 import { social } from './routes/social';
@@ -883,6 +883,8 @@ const handler = {
     job('copyright restores', () => restoreDue(env));
     // buyers of games the platform removed get their money back, a few at a time (src/refunds.ts, audit H6)
     job('removal refunds', () => removalRefunds(env));
+    // Stripe events stored but not processed (a failure, or a Worker stopped after answering): retried, one at a time
+    job('stripe events', () => retryStripeEvents(env));
     // Stripe's processing fee on GBP sales, recorded as a platform expense (src/payouts.ts)
     job('processing fees', () => fillProcessingFees(env));
     // the exchange difference on refunds paid in the buyer's own currency, booked as a platform expense (src/refunds.ts)

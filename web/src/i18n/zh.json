@@ -240,5 +240,8 @@
   "Disputes and early fraud warnings a creator needs in those 90 days before that share is looked at": "创作者近 90 天至少有此数量的争议和早期欺诈预警后才计算该占比",
   "elevated": "较高",
   "highest": "最高",
-  "off": "关闭"
+  "off": "关闭",
+  "This payout account cannot be paid automatically yet. Choose another payout account or currency.": "此收款账户暂时无法自动付款，请选择其他收款账户或币种。",
+  "This payout route is not available right now. Try again later or use another payout account.": "此收款渠道暂时不可用，请稍后再试或使用其他收款账户。",
+  "Too many requests right now. Try again in a moment.": "当前请求过多，请稍后再试。"
 }

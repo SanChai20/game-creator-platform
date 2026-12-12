@@ -40,13 +40,19 @@ export async function stripe<T = any>(env: Env, method: 'GET' | 'POST', path: st
         method,
         headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, 'stripe-version': STRIPE_API_VERSION, 'content-type': 'application/x-www-form-urlencoded', ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}) },
         body: method === 'POST' ? qs : undefined,
+        // no answer within 30 s is treated as unknown: the caller retries with the same idempotency key (S5)
+        signal: AbortSignal.timeout(30000),
       });
     } catch (e) { throw new AppError(502, `Stripe could not be reached: ${(e as Error).message}`, 'stripe_unknown'); }
-    if (r.status !== 429 || attempt >= 2) break;
+    // Stripe-Should-Retry (docs.stripe.com/error-low-level): false means do not send it again, whatever the status
+    if (r.status !== 429 || attempt >= 2 || r.headers.get('stripe-should-retry') === 'false') break;
     await new Promise((ok) => setTimeout(ok, 500 * 2 ** attempt + Math.random() * 250));
   }
   const j = await r.json<any>().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new AppError(502, `Stripe: ${j?.error?.message || `HTTP ${r.status}`}`, r.status >= 500 || r.status === 409 || r.status === 429 ? 'stripe_unknown' : 'stripe_error'), { stripeCode: j?.error?.code as string | undefined });
+  // Stripe-Should-Retry: false on a 409 or 429 is a final refusal (sending it again changes nothing); a 5xx stays unknown,
+  // because the request may have run
+  const final = r.headers.get('stripe-should-retry') === 'false' && r.status < 500;
+  if (!r.ok) throw Object.assign(new AppError(502, `Stripe: ${j?.error?.message || `HTTP ${r.status}`}`, r.status >= 500 || (!final && (r.status === 409 || r.status === 429)) ? 'stripe_unknown' : 'stripe_error'), { stripeCode: j?.error?.code as string | undefined });
   return j as T;
 }
 

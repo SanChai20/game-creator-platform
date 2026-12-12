@@ -22,11 +22,11 @@ import { ensurePreview } from '../cleanup';
 import { deleteAccount, deleteBlocker } from '../account';
 import { devMailOn, devOutbox, payoutActionMail, testMailbox } from '../mail';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
-import { disputeLost, disputePurchase, disputeWon, earlyFraudWarning, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
-import { authorizePayout, bindRecipient, cancelPayout, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, wiseEvent } from '../payouts';
+import { applyDispute, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
+import { authorizePayout, bindRecipient, cancelPayout, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
-import { gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund, syncStripeRefunds } from '../refunds';
+import { autoRefundSmall, gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund, syncStripeRefunds } from '../refunds';
 import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, creatorCases, creatorRefund, creatorWrite, escalate } from '../purchase-help';
 import { liveSkill, setSkillPrice, skillCopied, skillCoverage, skillLangCodes, skillSalesOf, storeItem, storeList } from '../skills';
 import { enqueue } from '../pipeline';
@@ -2218,8 +2218,11 @@ async function orderTerms(env: Env, session: any) {
   const order = orderId ? await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(orderId).first<{ commission_bps: number; fee_policy: string; amount_pence: number; open_implementation: number; platform_subsidy_pence: number }>() : null;
   const pd = session?.presentment_details;
   const currency = String(session?.currency || '').toLowerCase();
-  if (order && currency === CURRENCY && (session.amount_subtotal ?? order.amount_pence) !== order.amount_pence) console.error('checkout amount differs from its order', orderId, session.amount_subtotal, order.amount_pence);
+  // v7.5 §4: the paid amount is checked against the stored order before the sale is credited. The buyer paid, so the sale
+  // is granted, but a different amount holds the sale's earnings for an admin (src/earnings.ts recordPurchase).
+  const mismatch = order && currency === CURRENCY && (session.amount_subtotal ?? order.amount_pence) !== order.amount_pence ? `checkout amount ${session.amount_subtotal} differs from order ${orderId} (${order.amount_pence})` : null;
   return {
+    ...(mismatch ? { amountMismatch: mismatch } : {}),
     currency, taxCents: Number(session?.total_details?.amount_tax || 0), orderId: order ? orderId : null,
     ...(order ? { commissionBps: order.commission_bps, feePolicy: order.fee_policy, openImplementation: !!order.open_implementation, subsidyPence: order.platform_subsidy_pence || 0 } : {}),
     presentment: pd?.presentment_currency && String(pd.presentment_currency).toLowerCase() !== currency ? { currency: String(pd.presentment_currency), amount: Number(pd.presentment_amount) } : null,
@@ -2331,49 +2334,101 @@ api.post('/billing/confirm', async (c) => {
 });
 
 api.post('/stripe/webhook', async (c) => {
-  const { event } = await verifyWebhook(c.env, await c.req.text(), c.req.header('stripe-signature') || null), o = event.data?.object;
+  const { event } = await verifyWebhook(c.env, await c.req.text(), c.req.header('stripe-signature') || null);
   // An event from the other mode than the key (a sandbox endpoint still pointing here after going live) changes nothing.
   if (!eventMatchesKey(c.env, event)) return c.json({ received: true, ignored: 'mode' });
   // Every payment is on the platform's own Stripe account: an event about any other account is not ours to act on.
   if (event.account) return c.json({ received: true, ignored: 'account' });
+  // Durable inbox (v7.5 §9, docs.stripe.com/webhooks best practices): the event is stored first and answered at once; it
+  // is worked on after the answer, and one that fails is retried by the scheduled job (read back from Stripe by its id).
+  // A duplicate delivery of an event already processed does nothing.
+  if (!(await inboxStripeEvent(c.env, event))) return c.json({ received: true, duplicate: true });
+  const work = processStripeEvent(c.env, event).catch((e) => console.error('stripe event failed, retried by the job', event.id, (e as Error).message));
+  try { c.executionCtx.waitUntil(work); } catch { await work; }
+  return c.json({ received: true });
+});
+
+/** Stores a Stripe event in the inbox. False when it was already processed (a duplicate delivery). */
+async function inboxStripeEvent(env: Env, event: any): Promise<boolean> {
+  const id = String(event?.id || '');
+  if (!id) return true;   // an event without an id (never sent by Stripe) is still handled, just not deduplicated
+  await env.DB.prepare('INSERT OR IGNORE INTO stripe_events (id, type, received_at) VALUES (?, ?, ?)').bind(id, String(event.type || '').slice(0, 80), now()).run();
+  return !(await env.DB.prepare('SELECT 1 FROM stripe_events WHERE id = ? AND processed_at IS NOT NULL').bind(id).first());
+}
+
+/** Works on one stored Stripe event and marks it processed; a failure is kept with the event for the retry. Every
+ *  handler below is idempotent on its own (event keys, refund tokens), so a retry never counts twice. */
+export async function processStripeEvent(env: Env, event: any): Promise<void> {
+  const id = String(event?.id || '');
+  try { await handleStripeEvent(env, event); }
+  catch (e) {
+    if (id) await env.DB.prepare('UPDATE stripe_events SET attempts = attempts + 1, error = ? WHERE id = ?').bind(String((e as Error).message).slice(0, 300), id).run().catch(() => {});
+    throw e;
+  }
+  if (id) await env.DB.prepare('UPDATE stripe_events SET processed_at = ?, attempts = attempts + 1, error = NULL WHERE id = ?').bind(now(), id).run();
+}
+
+/** The scheduled retry: Stripe events stored but not processed (a failure, or a Worker stopped after the answer), read back
+ *  from Stripe by id (events are kept 30 days) and worked on one at a time. Stops on the first error. */
+export async function retryStripeEvents(env: Env, max = 10): Promise<number> {
+  const rows = (await env.DB.prepare('SELECT id FROM stripe_events WHERE processed_at IS NULL AND received_at < ? ORDER BY received_at LIMIT ?').bind(now() - 5 * 60000, max).all<{ id: string }>()).results;
+  let n = 0;
+  for (const r of rows) {
+    const event = await stripe<any>(env, 'GET', `/events/${encodeURIComponent(r.id)}`);
+    await processStripeEvent(env, event);
+    n++;
+  }
+  return n;
+}
+
+async function handleStripeEvent(env: Env, event: any): Promise<void> {
+  const o = event.data?.object;
   const piOf = (x: any): string | null => (typeof x === 'string' ? x : x?.id) || null;
-  if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') await applySession(c.env, o);
+  if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') await applySession(env, o);
   else if (event.type === 'charge.refunded' && o?.payment_intent) {
     const pi = piOf(o.payment_intent)!;
-    await syncPayment(c.env, pi);
+    await syncPayment(env, pi);
     // charge.refunded counts refunds that have not succeeded yet, so what has actually been refunded is read from Stripe's
     // own refunds: a partial amount takes back its share and the buyer keeps the game; the whole amount ends access and
     // reverses the sale. A refunded creator license takes back the license.
-    const out = await syncStripeRefunds(c.env, pi, o.amount > 0 ? o.amount : undefined, typeof o.currency === 'string' ? o.currency : null);
+    const out = await syncStripeRefunds(env, pi, o.amount > 0 ? o.amount : undefined, typeof o.currency === 'string' ? o.currency : null);
     if (out === 'none' && o.refunded) {
       // compared in the charge's own currency (a refund recorded before its currency was kept counts as the charge's)
-      const ok = (await c.env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM stripe_refunds WHERE payment_intent = ?1 AND status = 'succeeded' AND COALESCE(lower(currency), ?2) = ?2").bind(pi, String(o.currency || 'gbp').toLowerCase()).first<{ n: number }>())?.n || 0;
-      if (ok >= (o.amount || 0) && o.amount > 0) await revokeCreatorFee(c.env, pi);
+      const ok = (await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM stripe_refunds WHERE payment_intent = ?1 AND status = 'succeeded' AND COALESCE(lower(currency), ?2) = ?2").bind(pi, String(o.currency || 'gbp').toLowerCase()).first<{ n: number }>())?.n || 0;
+      if (ok >= (o.amount || 0) && o.amount > 0) await revokeCreatorFee(env, pi);
     }
   } else if ((event.type === 'refund.created' || event.type === 'refund.updated' || event.type === 'refund.failed') && o?.object === 'refund') {
     // each refund's state is recorded; the sale follows only what has succeeded, and a failure is sent to an admin
-    await syncRefund(c.env, o);
-  } else if ((event.type === 'charge.dispute.created' || event.type === 'charge.dispute.closed') && o?.payment_intent) {
-    // A chargeback holds both shares of the sale while it is open and the buyer keeps access (v7.5 §6); losing it ends
-    // access from that purchase, winning (or an inquiry closing) gives the shares back once. Each dispute is its own
-    // event: a sale won and disputed again is held again.
+    await syncRefund(env, o);
+  } else if (/^charge\.dispute\.(created|updated|closed|funds_withdrawn|funds_reinstated)$/.test(String(event.type)) && o?.payment_intent && o?.id) {
+    // Every dispute event is handled from the dispute as Stripe has it now (events are not ordered): refunds on the payment
+    // are synced first (an inquiry stays refundable, and a refund made while it is open ends the sale once), then the
+    // dispute's own status and money decide (src/earnings.ts applyDispute): open holds the earnings, won or closed gives
+    // them back less refunds made meanwhile, lost ends the sale, a late win restores it, prevented follows the money.
     const pi = piOf(o.payment_intent)!;
-    await syncPayment(c.env, pi);
-    if (event.type === 'charge.dispute.created') await disputePurchase(c.env, pi, o.id);
-    else if (o.status === 'won' || o.status === 'warning_closed') { if (!(await disputeWon(c.env, pi, o.id))) await restoreCreatorFee(c.env, pi); }
-    else if (o.status === 'lost') { if (!(await disputeLost(c.env, pi, o.id))) await revokeCreatorFee(c.env, pi, 'disputed'); }
+    await syncPayment(env, pi);
+    await syncStripeRefunds(env, pi);
+    const d = await stripe<StripeDispute>(env, 'GET', `/disputes/${encodeURIComponent(o.id)}`).catch(() => o as StripeDispute);
+    const r = await applyDispute(env, { ...d, payment_intent: pi });
+    // a new inquiry on a small sale is resolved by refunding it in full; a larger one is sent to an admin
+    if (r === 'held' && d.status === 'warning_needs_response') await autoRefundSmall(env, pi, 'inquiry', d.id, (await getSettings(env)).dispute_fee_cents);
+    if (r === 'none') {
+      // not a sale: a creator license payment
+      if (d.status === 'won' || d.status === 'warning_closed') await restoreCreatorFee(env, pi);
+      else if (d.status === 'lost') await revokeCreatorFee(env, pi, 'disputed');
+    }
   } else if (event.type === 'radar.early_fraud_warning.created' && o?.payment_intent) {
     // an early fraud warning is treated as an open dispute for holds (v7.5 §3.1)
     const pi = piOf(o.payment_intent)!;
-    await syncPayment(c.env, pi);
-    await earlyFraudWarning(c.env, pi, String(o.id || 'efw'));
+    await syncPayment(env, pi);
+    if (await earlyFraudWarning(env, pi, String(o.id || 'efw')))
+      await autoRefundSmall(env, pi, 'early_fraud_warning', String(o.id || 'efw'), (await getSettings(env)).dispute_fee_cents);
   } else if (event.type === 'payment_intent.payment_failed' && o?.object === 'payment_intent') {
     // a failed card attempt counts against its buyer for card testing (many cards or failures from one buyer)
     const err = o.last_payment_error || {};
-    await recordPaymentFailure(c.env, await getSettings(c.env), { eventId: String(event.id || `${o.id}:${o.created}`), paymentIntent: String(o.id), orderId: o.metadata?.order_id || null, card: err.payment_method?.card?.fingerprint || null, code: err.decline_code || err.code || null, at: (Number(event.created) || 0) * 1000 || undefined });
+    await recordPaymentFailure(env, await getSettings(env), { eventId: String(event.id || `${o.id}:${o.created}`), paymentIntent: String(o.id), orderId: o.metadata?.order_id || null, card: err.payment_method?.card?.fingerprint || null, code: err.decline_code || err.code || null, at: (Number(event.created) || 0) * 1000 || undefined });
   }
-  return c.json({ received: true });
-});
+}
 
 // ----- creator console -------------------------------------------------------------------------
 const PREVIEW_JOIN = `LEFT JOIN versions pv ON pv.project_id = p.id AND pv.n = p.preview_version`;
@@ -2800,17 +2855,23 @@ api.put('/console/payout-profile', async (c) => {
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
   return c.json({ profile: await setProfile(c.env, u.id, b, await getSettings(c.env)) });
 });
+/** All creators together: Wise quote calls a minute from user actions (R2). Wise publishes no fixed limit for a business
+ *  profile's personal token, and quotes are the likeliest service limit, so user-triggered quotes are kept well below the
+ *  partner figure of 100 a second; the payout run is serial and bounded on its own. */
+const WISE_QUOTE_PER_MIN = 120;
 // The payout account form (v7.5 §7.1), built from Wise's account requirements for the creator's currency. POST asks again
 // with the values so far, after a field marked refresh changed. The values are passed to Wise and never stored or logged.
 api.get('/console/payout-requirements', async (c) => {
   const u = requireUser(c);
   await rateLimit(c.env, 'payoutreqs:' + u.id, 30, 3600);
+  await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);   // every route below asks Wise for a quote (R2)
   c.header('cache-control', 'private, no-store');
   return c.json(await payoutRequirements(c.env, await getSettings(c.env), u.id));
 });
 api.post('/console/payout-requirements', async (c) => {
   const u = requireUser(c);
   await rateLimit(c.env, 'payoutreqs:' + u.id, 60, 3600);
+  await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);   // every route below asks Wise for a quote (R2)
   const b = await c.req.json<{ type?: unknown; details?: unknown }>().catch(() => ({} as { type?: unknown; details?: unknown }));
   c.header('cache-control', 'private, no-store');
   return c.json(await payoutRequirements(c.env, await getSettings(c.env), u.id, b));
@@ -2819,6 +2880,7 @@ api.put('/console/payout-recipient', async (c) => {
   const u = requireUser(c);
   await requireMfa(c);
   await rateLimit(c.env, 'payoutrcpt:' + u.id, 10, 3600);
+  await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);   // every route below asks Wise for a quote (R2)
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
   return c.json({ profile: await bindRecipient(c.env, await getSettings(c.env), u.id, b) });
 });
@@ -2826,6 +2888,7 @@ api.post('/console/payouts', async (c) => {
   const u = requireUser(c);
   await requireConfirmed(c);
   await rateLimit(c.env, 'payoutreq:' + u.id, 10, 3600);
+  await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);   // every route below asks Wise for a quote (R2)
   const b = await c.req.json<{ amount_pence?: unknown; amount?: unknown }>().catch(() => ({} as { amount_pence?: unknown; amount?: unknown }));
   const amount = b.amount_pence != null ? Number(b.amount_pence) : parsePounds(b.amount);
   if (amount == null || !Number.isFinite(amount)) throw bad('Enter the amount to withdraw, in pounds.');
@@ -2835,6 +2898,8 @@ api.post('/console/payouts', async (c) => {
 api.post('/console/payouts/:id/authorize', async (c) => {
   const u = requireUser(c);
   await requireMfa(c);
+  await rateLimit(c.env, 'payoutauth:' + u.id, 20, 3600);
+  await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);   // an expired quote is refreshed (R2)
   const r = await authorizePayout(c.env, u.id, c.req.param('id'));
   return c.json({ ok: true, ...r, ...(await payoutView(c.env, u.id)) });
 });
@@ -2856,7 +2921,15 @@ api.post('/wise/webhook', async (c) => {
   const e = JSON.parse(body || '{}'), transfer = String(e?.data?.resource?.id ?? ''), state = String(e?.data?.current_state || '');
   if (!/^\d+$/.test(transfer)) return c.json({ received: true, ignored: 'resource' });
   const delivery = c.req.header('x-delivery-id') || (await sha256(body));
-  return c.json({ received: true, result: await wiseEvent(c.env, await getSettings(c.env), delivery, transfer, state) });
+  // Wise wants an answer within 5 seconds and retries with the same X-Delivery-Id: the event is stored and answered at
+  // once, then followed after the answer (or by the payout run). transfers#state-change, transfers#refund (with the
+  // amount refunded) and transfers#payout-failure all name a transfer and are followed from Wise's own record.
+  const r = e?.data?.resource || {};
+  const stored = await storeWiseEvent(c.env, delivery, transfer, state, { type: e?.event_type, refundAmount: r.refund_amount ?? null, refundCurrency: r.refund_currency ?? null });
+  if (!stored) return c.json({ received: true, duplicate: true });
+  const work = getSettings(c.env).then((s) => processWiseEvent(c.env, s, delivery, transfer)).catch((err) => console.error('wise event failed, left for the run', delivery, (err as Error).message));
+  try { c.executionCtx.waitUntil(work); } catch { await work; }
+  return c.json({ received: true });
 });
 
 // Every sale, refund and chargeback of this creator's games and build skills, newest first.

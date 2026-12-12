@@ -6140,5 +6140,8 @@
   "Disputes and early fraud warnings, as a share of a creator's sales in the last 90 days, from which their new sales are held (0: off)": "創作者近 90 天銷售中爭議和早期詐欺預警的占比達到此值時，暫扣其新銷售（0：關閉）",
   "Disputes and early fraud warnings a creator needs in those 90 days before that share is looked at": "創作者近 90 天至少有此數量的爭議和早期詐欺預警後才計算該占比",
   "elevated": "較高",
-  "highest": "最高"
+  "highest": "最高",
+  "This payout account cannot be paid automatically yet. Choose another payout account or currency.": "此收款帳戶暫時無法自動付款，請選擇其他收款帳戶或幣種。",
+  "This payout route is not available right now. Try again later or use another payout account.": "此收款管道暫時無法使用，請稍後再試或使用其他收款帳戶。",
+  "Too many requests right now. Try again in a moment.": "目前請求過多，請稍後再試。"
 }

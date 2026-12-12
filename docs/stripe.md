@@ -40,10 +40,19 @@ then `succeeded`, or `failed` / `canceled`. Only what has **succeeded** changes 
 `charge.refunded` is not trusted for the amount (it counts refunds that have not succeeded): the webhook reads the
 payment's refunds from Stripe (`GET /v1/refunds?payment_intent=…`) and settles from them.
 
-A chargeback is answered by the platform from its own Stripe Dashboard. Each dispute is keyed by its Stripe id: opening
-it takes access and both shares back; winning it (or an inquiry closing) restores them once; a sale won and disputed
-again is taken back again. The dispute fee is the platform's. A duplicate payment is refunded at once and credits
-nothing.
+A chargeback is answered by the platform from its own Stripe Dashboard. Each dispute is keyed by its Stripe id, and
+every dispute event is handled from the dispute as Stripe has it now (`GET /v1/disputes/{id}`; events are not ordered),
+after the payment's refunds are synced (`src/earnings.ts` `applyDispute`). Open (an inquiry, a chargeback or an appeal):
+both shares are held and the buyer keeps access. `won` or `warning_closed`: the shares come back once, less anything
+refunded while it was open. `lost`: the sale ends and access ends. A late win after a loss makes the sale count again.
+`prevented` follows the money: funds still withdrawn for it end the sale, otherwise it is released; an admin is told. A
+full refund that succeeds while an inquiry is open (an inquiry stays refundable) ends the sale once, and a later close
+gives nothing back. A second dispute while one is open, and a partial dispute, are sent to an admin. A sale won and
+disputed again is taken back again. The dispute fee is the platform's. A duplicate payment is refunded at once and
+credits nothing.
+
+Every event is stored in `stripe_events` before it is worked on and answered at once; one that fails is retried by the
+10-minute job, read back with `GET /v1/events/{id}`, and a duplicate delivery of a processed event does nothing.
 
 ## Set up
 
@@ -56,8 +65,8 @@ nothing.
 | Charges | Read | Reading a sale back for refunds and disputes |
 | PaymentIntents | Read | Stripe's processing fee on each sale |
 | Balance Transactions | Read | The same (the expanded `balance_transaction`) |
-| Disputes | Read | Dispute events carry the dispute |
-| Events, Webhook Endpoints | Read | The admin health check only |
+| Disputes | Read | Reading a dispute back when one of its events arrives |
+| Events, Webhook Endpoints | Read | Retrying a stored event that failed (`GET /v1/events/{id}`); the admin health check |
 
 Everything else, Connect included, is None.
 
@@ -65,7 +74,7 @@ Everything else, Connect included, is None.
 
 | Listens to | Events | Secret |
 | --- | --- | --- |
-| Your account (snapshot) | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed`, `refund.created`, `refund.updated`, `refund.failed` | `STRIPE_WEBHOOK_SECRET` |
+| Your account (snapshot) | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`, `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`, `refund.created`, `refund.updated`, `refund.failed` | `STRIPE_WEBHOOK_SECRET` |
 
 Events that name a connected account are ignored, and so is an event from the other mode than the key. The old
 connected-accounts and Accounts v2 endpoints are no longer used and can be deleted in the Stripe Dashboard.

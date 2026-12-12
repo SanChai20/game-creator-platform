@@ -6118,5 +6118,8 @@
   "Disputes and early fraud warnings, as a share of a creator's sales in the last 90 days, from which their new sales are held (0: off)": "Disputas y alertas tempranas de fraude, como parte de las ventas de un creador en los últimos 90 días, a partir de la cual se retienen sus ventas nuevas (0: desactivado)",
   "Disputes and early fraud warnings a creator needs in those 90 days before that share is looked at": "Disputas y alertas tempranas de fraude que necesita un creador en esos 90 días antes de mirar esa parte",
   "elevated": "elevado",
-  "highest": "máximo"
+  "highest": "máximo",
+  "This payout account cannot be paid automatically yet. Choose another payout account or currency.": "Esta cuenta de cobro todavía no puede recibir pagos automáticos. Elige otra cuenta o moneda de cobro.",
+  "This payout route is not available right now. Try again later or use another payout account.": "Esta vía de cobro no está disponible ahora. Inténtalo más tarde o usa otra cuenta de cobro.",
+  "Too many requests right now. Try again in a moment.": "Hay demasiadas solicitudes ahora. Inténtalo de nuevo en un momento."
 }

@@ -6119,5 +6119,8 @@
   "Disputes and early fraud warnings, as a share of a creator's sales in the last 90 days, from which their new sales are held (0: off)": "過去 90 日間のクリエイターの売上に対する異議申し立てと早期不正警告の割合。これに達すると新しい売上を保留（0：オフ）",
   "Disputes and early fraud warnings a creator needs in those 90 days before that share is looked at": "その割合を見る前に、90 日間に必要な異議申し立てと早期不正警告の件数",
   "elevated": "高め",
-  "highest": "最高"
+  "highest": "最高",
+  "This payout account cannot be paid automatically yet. Choose another payout account or currency.": "この受取口座にはまだ自動で支払えません。別の受取口座または通貨を選んでください。",
+  "This payout route is not available right now. Try again later or use another payout account.": "この受取方法は現在利用できません。後でもう一度試すか、別の受取口座を使ってください。",
+  "Too many requests right now. Try again in a moment.": "現在リクエストが多すぎます。少し待ってからもう一度お試しください。"
 }
