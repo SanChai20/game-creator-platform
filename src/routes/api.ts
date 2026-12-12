@@ -3036,7 +3036,7 @@ api.post('/console/payouts/:id/authorize', async (c) => {
   await requireMfa(c);
   await rateLimit(c.env, 'payoutauth:' + u.id, 20, 3600);
   await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);   // an expired quote is refreshed (R2)
-  const r = await authorizePayout(c.env, u.id, c.req.param('id'));
+  const r = await authorizePayout(c.env, u.id, c.req.param('id'), undefined, await getSettings(c.env));
   return c.json({ ok: true, ...r, ...(await payoutView(c.env, u.id)) });
 });
 api.post('/console/payouts/:id/cancel', async (c) => {

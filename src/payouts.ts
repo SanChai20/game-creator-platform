@@ -468,7 +468,7 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
 
 /** Step 2: the creator authorises the quote they saw. The amount is reserved at once (a 'payout' debit), guarded on it
  *  still being available. An expired quote is refreshed; one that now gives less than they saw waits for them again. */
-export async function authorizePayout(env: Env, userId: string, payoutId: string, api: WiseApi = wise(env)) {
+export async function authorizePayout(env: Env, userId: string, payoutId: string, api: WiseApi = wise(env), s?: GateSettings) {
   const p = await env.DB.prepare("SELECT * FROM payouts WHERE id = ? AND user_id = ? AND status IN ('quoted', 'reauth')").bind(payoutId, userId).first<PayoutRow & { rate: number }>();
   if (!p) throw new AppError(404, 'No withdrawal waits for your authorisation.', 'not_found');
   const t = now();
@@ -483,7 +483,9 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
   // 'reauth' whose refreshed quote came back before anything was reserved. A reauth that already holds its reservation
   // (the run refreshed an authorised quote) is not checked against itself.
   if (!(await env.DB.prepare("SELECT 1 FROM creator_ledger WHERE event_key = 'payout:' || ?").bind(p.id).first())) {
-    const bal = await balanceOf(env, userId, t);
+    // what can be withdrawn now, the new-creator reserve kept back as at the request (audit R07/E10): a refund since the
+    // quote that lowered it is never paid out of the reserve
+    const bal = s ? await withdrawable(env, s, userId, t) : { available: (await balanceOf(env, userId, t)).available };
     if (p.amount_pence > bal.available) throw new AppError(409, 'Your available earnings changed. Ask for a new withdrawal.', 'payout_amount');
   }
   const ctid = p.customer_transaction_id || crypto.randomUUID();
@@ -781,7 +783,7 @@ async function fundBlock(env: Env, s: RunSettings, p: PayoutRow): Promise<string
   if (await safetyGate(env, p.user_id)) return 'safety_hold';
   if (await withdrawalsPaused(env, s, p.user_id)) return 'risk_review';
   const bal = await balanceOf(env, p.user_id);
-  if (bal.total < 0 || bal.cleared < 0) return 'earnings_reduced';
+  if (bal.total < 0 || bal.cleared < (await newCreatorReserve(env, s, p.user_id)).reserve) return 'earnings_reduced';
   return null;
 }
 
@@ -831,8 +833,10 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   // v7.5 §6: refunds and disputes since the authorisation are rechecked before funding. The withdrawal must still stand on
   // cleared earnings (2026-12-12 review, W7): what has cleared, with this withdrawal's own reservation already taken off,
   // may not be below zero. Earnings still in their review period never pay for it.
-  const bal = await balanceOf(env, p.user_id);
-  if (bal.total < 0 || bal.cleared < 0) return (await restore(env, p, 'canceled', 'Stopped before sending: your cleared earnings went down (a refund, a dispute, or sales placed under review)', { unfunded: true })) ? 'canceled_refund' : 'raced';
+  // The new-creator reserve is kept as well (audit R07/E10): with this withdrawal's reservation taken off, what has cleared
+  // must still cover the reserve, as it had to when the withdrawal was asked for.
+  const bal = await balanceOf(env, p.user_id), reserve = (await newCreatorReserve(env, s, p.user_id)).reserve;
+  if (bal.total < 0 || bal.cleared < reserve) return (await restore(env, p, 'canceled', 'Stopped before sending: your cleared earnings went down (a refund, a dispute, or sales placed under review)', { unfunded: true })) ? 'canceled_refund' : 'raced';
   // A transfer Wise refused to create is asked again only hourly, not every run (F12); a new payout account from the
   // creator moves it on at once (the recipient check above).
   const held = String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || '');
