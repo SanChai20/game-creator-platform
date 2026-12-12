@@ -1,4 +1,6 @@
 // The web app's API: accounts, marketplace, play sessions, purchases, the creator console and billing.
+import { prohibitedAddress, prohibitedPlace, requestPlace } from '../regions';
+import { disputeFees, stripePayoutFailed, stripePayoutPaid, wiseBalanceUpdate } from '../cash';
 import { dropGrantLinks } from '../grant-links';
 import { deviceFilter } from '../go-live';
 import { consoleDeploy, consoleUploadUrl } from '../console-deploy';
@@ -1854,6 +1856,9 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   // currency can never be charged as pence.
   if (!settings.gbp_prices_confirmed) throw new AppError(409, 'Purchases open again shortly: prices are being set in pounds.', 'prices_unconfirmed');
   if (!Number.isInteger(amount) || amount < MIN_CHARGE_PENCE) throw new AppError(409, 'This price is below the smallest card payment.', 'price_too_low');
+  // Stripe prohibits any dealings with people in these places (src/regions.ts, terms §8). A local run is not checked.
+  const place = requestPlace(c.req.raw);
+  if (place && prohibitedPlace(place.country, place.region)) throw new AppError(451, 'Paid purchases are not available in your country or region.', 'sale_prohibited');
   if (!platformSale) {
     const seller = await sellerOf(c.env, metadata.project_id);
     if (!seller.ready) throw new AppError(409, 'This game is not for sale right now.', 'not_for_sale');
@@ -1906,8 +1911,10 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
     mode: 'payment', integration_identifier: 'hearthcade_checkout_kqzvmrtd', client_reference_id: u.id, customer_email: u.email, metadata: meta,
     payment_intent_data: { metadata: meta },
     line_items: { 0: { quantity: 1, price_data: { currency: CURRENCY, unit_amount: amount, ...(taxOn ? { tax_behavior: 'inclusive' } : {}), product_data: { name, description: `Sold by ${OPERATOR.name} on ${brand}`, ...(taxOn && taxCode ? { tax_code: taxCode } : {}) } } } },
-    // Stripe Tax (setting stripe_tax_enabled): the listed price includes any tax; Checkout asks for the billing address it needs
-    ...(taxOn ? { automatic_tax: { enabled: true }, billing_address_collection: 'required' } : {}),
+    // The billing address is always asked for: Stripe Tax uses it, and a payment billed to a place Stripe prohibits is
+    // refunded (blockedRefund). Stripe Tax (setting stripe_tax_enabled): the listed price includes any tax.
+    billing_address_collection: 'required',
+    ...(taxOn ? { automatic_tax: { enabled: true } } : {}),
     // GBP is the integration currency; Adaptive Pricing may show an eligible buyer their own currency (kept as evidence
     // on the sale), and buyer Alipay is outside the launch payment methods.
     adaptive_pricing: { enabled: true },
@@ -2257,12 +2264,34 @@ async function orderTerms(env: Env, session: any) {
   };
 }
 
+/**
+ * A payment whose billing address is in a place where Stripe prohibits dealings (the four countries, or Crimea,
+ * Sevastopol, Donetsk or Luhansk by the address's region or city name) (src/regions.ts, terms §8) is refunded
+ * in full before anything is granted or credited, and its order is kept as 'blocked_refunded' so later calls (webhook
+ * retries, the return page) do nothing again. The refund is made first, under a key tied to the session, so two callers
+ * at once refund once; the order is marked after it.
+ */
+async function blockedRefund(env: Env, session: any, pi: string | null): Promise<boolean> {
+  const orderId = String(session?.metadata?.order_id || '');
+  if (!orderId || !pi) return false;
+  const order = await env.DB.prepare('SELECT status FROM orders WHERE id = ?').bind(orderId).first<{ status: string }>();
+  if (!order) return false;
+  if (order.status === 'blocked_refunded') return true;
+  if (order.status !== 'open') return false;
+  const address = session?.customer_details?.address || null, country = String(address?.country || '').toUpperCase();
+  if (!prohibitedAddress(address)) return false;
+  await stripe(env, 'POST', '/refunds', { payment_intent: pi, reason: 'requested_by_customer', metadata: { session: session.id, order_id: orderId, why: `billing country ${country} is prohibited` } }, { idempotencyKey: 'blocked:' + session.id });
+  await env.DB.prepare("UPDATE orders SET status = 'blocked_refunded' WHERE id = ? AND status = 'open'").bind(orderId).run();
+  return true;
+}
+
 /** Applies a paid Checkout Session (always on the platform's own Stripe account). Safe to call more than once for the
  *  same session. */
 async function applySession(env: Env, session: any): Promise<string> {
   if (!session || session.payment_status !== 'paid') return 'unpaid';
   const m = session.metadata || {};
   const pi = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id || null;
+  if (await blockedRefund(env, session, pi)) return 'blocked_refunded';
   if (m.kind === 'creator_fee' && m.user_id) {
     // Checkouts made before there were two licenses carry no plan: they bought the one-time unlimited license, now lifetime.
     const plan = isPlan(m.plan) ? m.plan : 'lifetime';
@@ -2438,6 +2467,8 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
     await syncStripeRefunds(env, pi);
     const d = await stripe<StripeDispute>(env, 'GET', `/disputes/${encodeURIComponent(o.id)}`).catch(() => o as StripeDispute);
     const r = await applyDispute(env, { ...d, payment_intent: pi });
+    // the dispute fee (and its return, if reinstated) is a provider expense in the books (W10)
+    await disputeFees(env, d);
     // an inquiry on a small sale is resolved by refunding it in full; a larger one is sent to an admin once, when it is new.
     // The refund is tried again on every event while the inquiry is open (keyed by the dispute, so it is made once), so a
     // refund that failed after the hold was recorded is not lost when the event is retried.
@@ -2447,6 +2478,11 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
       if (d.status === 'won' || d.status === 'warning_closed') await restoreCreatorFee(env, pi);
       else if (d.status === 'lost') await revokeCreatorFee(env, pi, 'disputed');
     }
+  } else if (event.type === 'payout.paid' && o?.object === 'payout') {
+    // cash left the Stripe balance for the Wise GBP account: in transit until Wise reports the credit (src/cash.ts)
+    await stripePayoutPaid(env, o);
+  } else if (event.type === 'payout.failed' && o?.object === 'payout') {
+    await stripePayoutFailed(env, o);
   } else if (event.type === 'radar.early_fraud_warning.created' && o?.payment_intent) {
     // an early fraud warning is treated as an open dispute for holds (v7.5 §3.1)
     const pi = piOf(o.payment_intent)!;
@@ -2949,6 +2985,11 @@ api.post('/wise/webhook', async (c) => {
   const body = await c.req.text();
   if (!(await verifyWiseSignature(c.env.WISE_WEBHOOK_PUBLIC_KEY || '', body, c.req.header('x-signature-sha256') || null))) return c.json({ error: 'bad signature' }, 400);
   const e = JSON.parse(body || '{}'), transfer = String(e?.data?.resource?.id ?? ''), state = String(e?.data?.current_state || '');
+  if (e?.event_type === 'balances#update') {
+    // a credit on the GBP balance: matched to the Stripe payout it came from (src/cash.ts, W10)
+    const out = await wiseBalanceUpdate(c.env, c.req.header('x-delivery-id') || (await sha256(body)), e.data || {});
+    return c.json({ received: true, balance: out });
+  }
   if (!/^\d+$/.test(transfer)) return c.json({ received: true, ignored: 'resource' });
   const delivery = c.req.header('x-delivery-id') || (await sha256(body));
   // Wise wants an answer within 5 seconds and retries with the same X-Delivery-Id: the event is stored and answered at

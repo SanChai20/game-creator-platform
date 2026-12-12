@@ -359,7 +359,7 @@ export interface StripeDispute {
   id: string; status: string; amount?: number; currency?: string;
   payment_intent?: string | { id: string } | null;
   /** funds withdrawn from and reinstated to the balance because of this dispute (negative: withdrawn) */
-  balance_transactions?: { amount?: number }[];
+  balance_transactions?: { id?: string; amount?: number; fee?: number; currency?: string }[];
 }
 /** Dispute statuses while it is undecided (inquiries are the warning_ ones; appeals follow a loss). */
 const DISPUTE_OPEN = new Set(['warning_needs_response', 'warning_under_review', 'needs_response', 'under_review', 'appeal_needs_response', 'appeal_under_review']);

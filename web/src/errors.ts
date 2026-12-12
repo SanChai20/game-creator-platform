@@ -555,6 +555,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "payouts.gate_new_creator": (p) => t("Withdrawals for new creators open soon.", "\u65b0\u521b\u4f5c\u8005\u7684\u63d0\u73b0\u5373\u5c06\u5f00\u653e\u3002", p),
   "api.prices_unconfirmed": (p) => t("Purchases open again shortly: prices are being set in pounds.", "购买即将重新开放：价格正在改为英镑。", p),
   "api.price_too_low": (p) => t("This price is below the smallest card payment.", "该价格低于银行卡支付的最低金额。", p),
+  "api.sale_prohibited": (p) => t("Paid purchases are not available in your country or region.", "你所在的国家或地区不提供付费购买。", p),
   "payouts.country_closed": (p) => t("Payouts are not available in this country yet. The Creator Earnings and Payout Policy lists where we can pay.", "该国家/地区暂不支持收款。《创作者收益与付款政策》列出了我们可以付款的地区。", p),
   "settings.commission_notice": (p) => t("Commission rates change with notice: set the new rates and the date they apply from (at least 30 days ahead) under Commission change.", "佣金费率的变更须提前通知：请在“佣金变更”中设置新费率及生效日期（至少提前 30 天）。", p),
   "settings.commission_date": (p) => t("Enter the date the new commission applies from as YYYY-MM-DD.", "请以 YYYY-MM-DD 格式填写新佣金的生效日期。", p),

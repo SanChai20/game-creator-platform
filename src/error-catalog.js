@@ -559,6 +559,7 @@ export const ERRORS = {
   "payouts.gate_new_creator": "Withdrawals for new creators open soon.",
   "api.prices_unconfirmed": "Purchases open again shortly: prices are being set in pounds.",
   "api.price_too_low": "This price is below the smallest card payment.",
+  "api.sale_prohibited": "Paid purchases are not available in your country or region.",
   "payouts.country_closed": "Payouts are not available in this country yet. The Creator Earnings and Payout Policy lists where we can pay.",
   "settings.commission_notice": "Commission rates change with notice: set the new rates and the date they apply from (at least 30 days ahead) under Commission change.",
   "settings.commission_date": "Enter the date the new commission applies from as YYYY-MM-DD.",
