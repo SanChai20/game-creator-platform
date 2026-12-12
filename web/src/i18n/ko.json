@@ -6603,5 +6603,10 @@
   "added": "추가됨",
   "subscribed": "구독됨",
   "Other subscriptions on this profile: {list}": "이 프로필의 다른 구독: {list}",
-  "Add the missing ones": "빠진 구독 추가"
+  "Add the missing ones": "빠진 구독 추가",
+  "Your account is restricted, so this withdrawal waits for our team. Contact support.": "계정이 제한되어 이 출금은 저희 팀의 처리를 기다리고 있습니다. 고객 지원에 문의하세요.",
+  "We cannot pay out to your country at the moment. If that does not change, the withdrawal is cancelled and its amount returns to your available earnings.": "현재 귀하의 국가로는 지급할 수 없습니다. 상황이 바뀌지 않으면 이 출금은 취소되고 금액은 출금 가능한 수익으로 돌아갑니다.",
+  "Withdrawals are paused for a moment. It is sent when they resume.": "출금이 잠시 중단되었습니다. 재개되면 송금됩니다.",
+  "Payouts in this currency are no longer available. Choose another payout currency.": "이 통화로는 더 이상 지급할 수 없습니다. 다른 수령 통화를 선택하세요.",
+  "Your cleared earnings went down after you authorised this withdrawal.": "이 출금을 승인한 후 확정된 수익이 줄었습니다."
 }

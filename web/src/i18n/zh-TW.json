@@ -6624,5 +6624,10 @@
   "added": "已新增",
   "subscribed": "已訂閱",
   "Other subscriptions on this profile: {list}": "此 profile 上的其他訂閱：{list}",
-  "Add the missing ones": "補上缺少的訂閱"
+  "Add the missing ones": "補上缺少的訂閱",
+  "Your account is restricted, so this withdrawal waits for our team. Contact support.": "你的帳戶受到限制，這筆提領需等待我們的團隊處理。請聯絡客服。",
+  "We cannot pay out to your country at the moment. If that does not change, the withdrawal is cancelled and its amount returns to your available earnings.": "我們目前無法向你所在的國家付款。如果情況不變，這筆提領將被取消，金額退回你的可提領收益。",
+  "Withdrawals are paused for a moment. It is sent when they resume.": "提領暫時暫停，恢復後會發出。",
+  "Payouts in this currency are no longer available. Choose another payout currency.": "這種幣別已不再支援提領，請選擇其他收款幣別。",
+  "Your cleared earnings went down after you authorised this withdrawal.": "授權後你的已結算收益減少了。"
 }

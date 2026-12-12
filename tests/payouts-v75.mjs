@@ -656,3 +656,72 @@ test('D6: the payout account hash (Wise loose hash) is stored and links two crea
   const f = await R2.loadFacts(env, 'u_two');
   assert.deepEqual(f.sharedRecipient, ['u_maker']);
 });
+
+// ---- external audit acd110b, R06 (E08, E09): the checks are made again before money is committed ----------------------
+const payout = (env, id) => env.DB.sql.prepare('SELECT status, hold_reason, funded_at, action_due_at FROM payouts WHERE id = ?').get(id);
+
+test('E08 (R06): an account suspended after the authorisation waits for an admin; nothing is funded or taken', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  env.DB.sql.exec("UPDATE users SET status = 'suspended' WHERE id = 'u_maker'");
+  await P.runPayouts(env, S, wise);
+  const r = payout(env, q.id);
+  assert.deepEqual([r.status, r.hold_reason, r.funded_at, r.action_due_at], ['held', 'account_restricted', null, null]);
+  env.DB.sql.exec("UPDATE users SET status = 'active' WHERE id = 'u_maker'");
+  await P.runPayouts(env, S, wise);
+  assert.ok(payout(env, q.id).funded_at, 'funded once the account is active again');
+});
+
+test('E08 (R06): a payout country closed after the authorisation waits, with the action period that returns the amount', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  const closed = { ...S, payout_countries: 'FR' };
+  await P.runPayouts(env, closed, wise);
+  const r = payout(env, q.id);
+  assert.deepEqual([r.status, r.hold_reason, r.funded_at], ['held', 'payout_country_closed', null]);
+  assert.ok(r.action_due_at > Date.now());
+  // the control: the same withdrawal with the country open is funded
+  await P.runPayouts(env, S, wise);
+  assert.ok(payout(env, q.id).funded_at);
+});
+
+for (const [name, change, settings] of [
+  ['a tax form that expired', (env) => env.DB.sql.exec("UPDATE payout_profiles SET tax_form = 'W-8BEN', tax_expires_at = 1 WHERE user_id = 'u_maker'"), S],
+  ['withdrawals switched off', () => {}, { ...S, payouts_enabled: false }],
+  ['an account suspended', (env) => env.DB.sql.exec("UPDATE users SET status = 'suspended' WHERE id = 'u_maker'"), S],
+  ['a currency closed', () => {}, { ...S, payout_recipient_currencies: 'EUR' }],
+  ['a risk review', (env) => env.DB.sql.exec("INSERT INTO risk_cases (creator_id, level, level_since, manual_level, updated_at) VALUES ('u_maker', 3, 0, 3, 0)"), S],
+]) {
+  test(`E09 (R06): a funding retry after a refused funding stops for ${name}`, async () => {
+    const { env, wise, q } = await readyToWithdraw(S);
+    wise.fundAnswer = { status: 'REJECTED', errorCode: 'security.step_required' };
+    await P.runPayouts(env, S, wise);
+    const first = payout(env, q.id);
+    assert.deepEqual([first.status, first.funded_at], ['funding', null], 'the transfer exists at Wise, unfunded');
+    change(env);
+    await P.runPayouts(env, settings, wise);
+    const r = payout(env, q.id);
+    assert.equal(r.funded_at, null, 'not funded on the retry');
+    assert.match(r.hold_reason, /^prefund:/);
+    const t = [...wise.transfers.values()][0];
+    assert.equal(t.funded, false);
+    // the control: nothing changed, the retry funds it
+    const c = await readyToWithdraw(S);
+    c.wise.fundAnswer = { status: 'REJECTED', errorCode: 'security.step_required' };
+    await P.runPayouts(c.env, S, c.wise);
+    await P.runPayouts(c.env, S, c.wise);
+    assert.ok(payout(c.env, c.q.id).funded_at);
+  });
+}
+
+test('E09 (R06): a retry stopped before funding funds once the reason is gone; a lasting one cancels at Wise after the action period', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  wise.fundAnswer = { status: 'REJECTED', errorCode: 'security.step_required' };
+  await P.runPayouts(env, S, wise);
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_form = 'W-8BEN', tax_expires_at = 1 WHERE user_id = 'u_maker'");
+  await P.runPayouts(env, S, wise);
+  assert.equal(payout(env, q.id).hold_reason, 'prefund:tax_form_expired');
+  // the action period ran out: cancelled at Wise, the amount returned once
+  env.DB.sql.exec(`UPDATE payouts SET action_due_at = ${Date.now() - 1} WHERE id = '${q.id}'`);
+  await P.runPayouts(env, S, wise);
+  assert.equal(payout(env, q.id).status, 'canceled');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE ref = ? AND amount_cents > 0", ).get(q.id).n, 1);
+});
