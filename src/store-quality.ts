@@ -150,12 +150,24 @@ export function reviveStmts(db: D1Database, pid: string, n: number, t = now(), a
 /** Report reasons about conduct rather than quality: a new version does not close them (reviveStmts). */
 export const SERIOUS_REPORTS = ['phishing', 'malicious', 'stolen', 'offensive'] as const;
 
+/**
+ * Which player_games rows count as a player of the game (over pg and p): not the creator, nor a collaborator on the
+ * game, nor a suspended account; someone who played the live game as a player at least once (an admin's sessions, and
+ * the sessions of guests past a network's daily allowance, are not counted plays, audit D6); and whose play the page
+ * checked in at least once (a row a game made through GCP.resume before any check-in is not a play).
+ */
+export const COUNTED_PLAYER = `pg.user_id != p.owner_id AND pg.sessions > 0
+        AND NOT EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = pg.user_id)
+        AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = pg.user_id AND u.status != 'active')
+        AND EXISTS (SELECT 1 FROM plays pl WHERE pl.user_id = pg.user_id AND pl.project_id = p.id AND pl.env = 'live' AND pl.kind = 'player')`;
+
 /** A player "came back" when their last session is at least this long after their first. */
 const RETURN_GAP_MS = 20 * 3600 * 1000;
 
 /**
  * Refreshes the engagement numbers of live games played since yesterday, and of every game still on the New shelf
- * (runs every 10 minutes, before the trending score). Players are counted from player_games, the creator excluded.
+ * (runs every 10 minutes, before the trending score). Players are counted from player_games (COUNTED_PLAYER), so the
+ * New shelf's conditions measure only real players other than the game's own team.
  */
 export function engagementStmt(db: D1Database, t = now()): D1PreparedStatement {
   const since = new Date(t - DAY).toISOString().slice(0, 10);
@@ -164,10 +176,19 @@ export function engagementStmt(db: D1Database, t = now()): D1PreparedStatement {
         CAST(ROUND(100.0 * SUM(CASE WHEN pg.seconds < 60 AND pg.sessions <= 1 THEN 1 ELSE 0 END) / COUNT(*)) AS INTEGER) AS quit,
         CAST(ROUND(100.0 * SUM(CASE WHEN pg.sessions >= 2 AND pg.last_at - pg.first_at >= ${RETURN_GAP_MS} THEN 1 ELSE 0 END) / COUNT(*)) AS INTEGER) AS ret
       FROM player_games pg JOIN projects p ON p.id = pg.project_id
-      WHERE p.status = 'live' AND pg.user_id != p.owner_id
+      WHERE p.status = 'live' AND ${COUNTED_PLAYER}
         AND (p.shelf = 'new' OR pg.project_id IN (SELECT DISTINCT project_id FROM game_daily WHERE day >= ?2))
       GROUP BY pg.project_id
     ) AS a WHERE projects.id = a.id`).bind(t, since);
+}
+
+/**
+ * A game on the New shelf none of whose players count any more (say its only players were suspended) has no row above,
+ * so its numbers are cleared here instead of staying as they were (runs right after engagementStmt, same t).
+ */
+export function engagementClearStmt(db: D1Database, t = now()): D1PreparedStatement {
+  return db.prepare(`UPDATE projects SET eng_players = 0, eng_avg_s = 0, eng_quit = 0, eng_return = 0, eng_at = ?1
+    WHERE status = 'live' AND shelf = 'new' AND COALESCE(eng_at, 0) < ?1 AND (eng_players > 0 OR eng_avg_s > 0 OR eng_quit > 0 OR eng_return > 0)`).bind(t);
 }
 
 // ---- the New shelf -------------------------------------------------------------------------------------------------
@@ -349,4 +370,17 @@ export function storeText(st: StoreStatus, live: boolean): string {
   if (st.reports_open) parts.push(`${st.reports_open} open player report${st.reports_open === 1 ? '' : 's'}.`);
   if (st.new_game_cap && st.new_game_cap.limited) parts.push(`New games this account put live in the last 7 days: ${st.new_game_cap.used} of ${st.new_game_cap.cap}${st.new_game_cap.next_at ? `; the next slot opens ${new Date(st.new_game_cap.next_at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}.`);
   return parts.join(' ');
+}
+
+/**
+ * A suspended account's ratings leave every game's totals, so an alt ring rating games up stops counting the moment an
+ * admin suspends it. They are marked hidden = 2 so lifting the suspension (suspended false) brings back exactly those.
+ */
+export function suspendedRatingsStmts(db: D1Database, userId: string, suspended: boolean): D1PreparedStatement[] {
+  const [from, to, sign] = suspended ? [0, 2, '-'] : [2, 0, '+'];
+  return [
+    db.prepare(`UPDATE projects SET rating_sum = rating_sum ${sign} (SELECT r.rating FROM reviews r WHERE r.project_id = projects.id AND r.user_id = ?1),
+      rating_count = rating_count ${sign} 1 WHERE id IN (SELECT project_id FROM reviews WHERE user_id = ?1 AND hidden = ?2)`).bind(userId, from),
+    db.prepare('UPDATE reviews SET hidden = ?2 WHERE user_id = ?1 AND hidden = ?3').bind(userId, to, from),
+  ];
 }

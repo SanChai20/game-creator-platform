@@ -359,6 +359,7 @@ export const ERRORS = {
   "api.play_game_before_reporting": "Play the game before reporting it. If it does not start at all, open it once and then report it as broken.",
   "api.rating_must_1_5": "Rating must be 1 to 5.",
   "api.cannot_review_own_game": "You cannot review your own game.",
+  "api.cannot_review_team_game": "You cannot review a game you work on.",
   "api.play_game_least_seconds": "Play the game for at least {play_min_seconds} seconds before reviewing it.",
   "api.choose_license_term_lifetime": "Choose a license: \"term\" or \"lifetime\".",
   "api.already_have_valid_creator": "You already have a valid creator license.",

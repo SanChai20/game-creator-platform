@@ -1759,6 +1759,7 @@ api.post('/games/:slug/reviews', async (c) => {
   const rating = Math.round(Number(b.rating)), text = String(b.body || '').trim().slice(0, 2000);
   if (!(rating >= 1 && rating <= 5)) throw bad('Rating must be 1 to 5.');
   if (u.id === p.owner_id) throw forbidden('You cannot review your own game.');
+  if (await c.env.DB.prepare('SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?').bind(p.id, u.id).first()) throw forbidden('You cannot review a game you work on.');
   if (s.review_requires_play && !(await c.env.DB.prepare("SELECT 1 FROM plays WHERE project_id = ? AND user_id = ? AND env = 'live' AND counted = 1 LIMIT 1").bind(p.id, u.id).first())) throw forbidden(`Play the game for at least ${s.play_min_seconds} seconds before reviewing it.`);
   if (!(await trustedVoter(c.env.DB, u.id))) throw forbidden(VOTER_WAIT);   // audit D8
   await rateLimit(c.env, 'review:' + u.id, 30, 3600);

@@ -73,7 +73,7 @@ import { cleanupStmts as socialCleanupStmts } from './social-rules.js';
 import { recentStmt, refreshCatalog } from './catalog';
 import { giftCleanupStmts } from './gifts';
 import { ensurePicks, oldPicksStmt, runJob } from './rankings';
-import { engagementStmt, graduate, tuneStmts } from './store-quality';
+import { engagementClearStmt, engagementStmt, graduate, tuneStmts } from './store-quality';
 import { desktop } from './desktop';
 import { acpApi, acpCleanupStmts, acpMachine, acpRegistry, BRIDGE_FILE, retryAcpRevokes } from './acp';
 import { serveInstaller } from '../acp-bridge/install/fill.mjs';
@@ -874,7 +874,7 @@ const handler = {
     // every 10 minutes: how players stick with each game and New shelf graduation (src/store-quality.ts), then trending
     // scores (which weigh that engagement), then today's picks (chosen at the first run of each UTC day, from those scores)
     job('trending', async () => {
-      await runJob(env, 'engagement', async () => { await env.DB.batch([engagementStmt(env.DB)]); await env.DB.batch(tuneStmts(env.DB)); await graduate(env, await getSettings(env)); });
+      await runJob(env, 'engagement', async () => { const t = now(); await env.DB.batch([engagementStmt(env.DB, t), engagementClearStmt(env.DB, t)]); await env.DB.batch(tuneStmts(env.DB)); await graduate(env, await getSettings(env)); });
       await env.DB.batch([recentStmt(env.DB)]); await runJob(env, 'picks', () => ensurePicks(env));
     });
     // jam entrants hear when voting opens and when the results are out (src/jams.js)

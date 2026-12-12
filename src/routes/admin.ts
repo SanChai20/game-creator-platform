@@ -27,7 +27,7 @@ import { requireConfirmed, takeOffline } from './api';
 import { grantLicense, isPlan, revokeLicense } from '../license';
 import { acpControl, revokeAccountAccess } from '../acp-control';
 import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
-import { reportQueuePage, reviewReports, type ReviewAction } from '../store-quality';
+import { reportQueuePage, reviewReports, suspendedRatingsStmts, type ReviewAction } from '../store-quality';
 import { pageMeta, parsePage } from '../paging';
 import { parsePounds } from '../money';
 import { adjustEarnings, adminPayouts, balanceOf, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
@@ -195,10 +195,14 @@ admin.patch('/users/:id', async (c) => {
     // A suspension also takes the creator's games off the store (audit H6): unlisted and not for sale, still playable by
     // the players who own them. Lifting it brings back only the games the suspension hid.
     if (b.status === 'suspended') await c.env.DB.batch([
+      ...suspendedRatingsStmts(c.env.DB, id, true),
       c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
       c.env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'owner_suspended' WHERE owner_id = ? AND hidden_at IS NULL AND status != 'removed'").bind(now(), id),
     ]);
-    else await c.env.DB.prepare("UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE owner_id = ? AND hidden_reason = 'owner_suspended'").bind(id).run();
+    else await c.env.DB.batch([
+      ...suspendedRatingsStmts(c.env.DB, id, false),
+      c.env.DB.prepare("UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE owner_id = ? AND hidden_reason = 'owner_suspended'").bind(id),
+    ]);
     // a suspended account's workbench pages, agents, and OAuth grants stop now (src/acp-control.ts)
     if (b.status === 'suspended') await revokeAccountAccess(c.env, id).catch(() => {});
   }

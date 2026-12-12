@@ -3895,6 +3895,7 @@
   "You cannot report your own game.": "自分のゲームは報告できません。",
   "You cannot report your own level.": "自分のレベルは報告できません。",
   "You cannot review your own game.": "自分のゲームはレビューできません。",
+  "You cannot review a game you work on.": "自分が制作に参加しているゲームはレビューできません。",
   "You cannot suspend yourself.": "自分自身を停止することはできません。",
   "You cannot vote on your own entry.": "自分の応募作品には投票できません。",
   "You copy the skill into your own agent. It captures the game's best practices; how close you get depends on your agent.": "スキルを自分のエージェントにコピーします。ゲームのベストプラクティスが詰まっていますが、どこまで近づけるかはエージェント次第です。",
