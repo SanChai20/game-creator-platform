@@ -35,14 +35,14 @@ export interface LegalVars {
   chatDays: number;
   /** creator payouts: lowest withdrawal in GBP (pounds), and days before a sale's earnings become available */
   payoutMin: number; holdDays: number;
-  /** where paid purchases and creator payouts are open: country names in the page language, already joined into a list */
-  saleCountries: string; payoutCountries: string;
+  /** where creator payouts are open: country names in the page language, already joined into a list */
+  payoutCountries: string;
   /** the designated copyright agent as registered with the US Copyright Office: name, phone and registration number */
   agent: string; agentPhone: string; dmcaReg: string;
 }
 
 export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
-  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, saleCountries, payoutCountries, agent, agentPhone, dmcaReg } = v;
+  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, agent, agentPhone, dmcaReg } = v;
   const minGbp = `£${Number.isInteger(payoutMin) ? payoutMin : payoutMin.toFixed(2)}`, hold = `${holdDays} day${holdDays === 1 ? '' : 's'}`;
   const window = hours % 24 === 0 ? `${hours / 24} day${hours === 24 ? '' : 's'} (${hours} hours)` : `${hours} hours`;
   const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
@@ -79,7 +79,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
       ] },
       { h: '8. Where the Service is available', body: [
         `${brand} is operated from the United States. You may not use the Service if you are located or ordinarily resident in a country or region under comprehensive United States sanctions, or if you are named on, or owned or controlled by someone named on, a United States, United Kingdom, European Union or United Nations sanctions list, and you may not use it to deal with such a person. We may limit purchases, paid features or creator payouts by country where the law, sanctions or our payment and payout providers require it; where a limit applies, we tell you before you pay or set up payouts. Do not use false details, another person's account or a network tool to get around these limits.`,
-        `Paid purchases are open to buyers located in: ${saleCountries}. Elsewhere you can still play free games. Creators can be paid if they are resident in: ${payoutCountries}. We open or close countries as our tax registrations and our payment and payout providers allow; these lists always show where we sell and pay today.`,
+        `Paid purchases are open everywhere the first paragraph of this section and the law allow. Creators can be paid if they are resident in: ${payoutCountries}. We open or close payout countries as our payout provider and the law allow; this list always shows where we pay today.`,
       ] },
       { h: '9. Warranties and liability', body: [
         'To the extent the law allows, free and experimental features are provided as available, without implied warranties beyond those that cannot be excluded. We do not promise that the Service will be uninterrupted or that every game will be free of errors. Nothing here excludes statutory guarantees about the quality or conformity of digital content you buy, or remedies that cannot be waived.',
@@ -99,7 +99,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
       ] },
       { h: '2. Prices, currencies and payment fees', body: [
         `Prices on ${brand} are set in pounds sterling (GBP). Where available, checkout lets you pay in your local currency. The exchange rate for that is set by our payment provider and includes its conversion charge, so the local amount can differ from a conversion at the market rate; that charge belongs to the provider and is not part of our price.`,
-        'Before you pay, checkout shows the total and currency you will be charged, including any tax and charges we must disclose. Where checkout offers the choice, you can pay in pounds. Your bank or card issuer may charge its own fees under its own terms; they are not part of our price. Available currencies and payment methods depend on the purchase and on where you are. Paid purchases are open only in the countries listed in section 8 of the Terms of Service.',
+        'Before you pay, checkout shows the total and currency you will be charged, including any tax and charges we must disclose. Where checkout offers the choice, you can pay in pounds. Your bank or card issuer may charge its own fees under its own terms; they are not part of our price. Available currencies and payment methods depend on the purchase and on where you are.',
         'Your order, its price and any refund are recorded in GBP at the amounts confirmed at checkout. Changing our payment provider never changes what you already bought.',
       ] },
       { h: '3. Taxes, discounts and errors', body: [

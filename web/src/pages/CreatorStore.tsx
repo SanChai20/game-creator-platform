@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, date, shown, type ListingI18n, Fail, Link, loginUrl, navigate, num, query, t, gbp, useAct, useApp, useData, useLang } from '../lib';
 import { LANGS } from '../i18n/langs';
-import { Badge, Button, EmptyState, Icon, KeyValue, ListPager, Notice, Segmented, Select, Stat, Steps, Ticks, keyStyle } from '../ui';
+import { Badge, Button, EmptyState, Icon, KeyValue, ListPager, Notice, Segmented, Select, Stat, Steps, Ticks, keyStyle, useTextHeight } from '../ui';
 import { Skeleton, Sk, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
 import { SkillMarkdown } from '../skill-md';
 import { useBuyConsent } from '../buy-consent';
@@ -105,14 +105,15 @@ export function SkillCard({ e: raw }: { e: SkillEntry }) {
   const tr = lang !== 'en' ? e.skill.i18n?.[lang] : undefined;
   const desc = tr?.description || e.skill.description || e.game.tagline;
   const ks = keyStyle(e.game.slug);
+  const text = useTextHeight<HTMLSpanElement>();
 
   return (
     <Link to={`/creator-store/${e.game.slug}`} className="ap-skill">
-      <header>
+      <header className="match-h">
         <span className="hc-thumb" style={ks}>
           {e.game.cover ? <img src={e.game.cover} alt="" loading="lazy" /> : <b style={{ display: 'grid', placeItems: 'center', width: '100%', height: '100%', color: 'var(--on-key)' }}>{e.game.title.slice(0, 1)}</b>}
         </span>
-        <span style={{ minWidth: 0 }}>
+        <span style={{ minWidth: 0 }} ref={text}>
           <b className="clip">{e.game.title}</b>
           <small className="clip">{e.skill.name} · {e.game.by}</small>
         </span>
@@ -168,6 +169,7 @@ export function SkillPage({ slug }: { slug: string }) {
   const { data, error, loading, reload } = useData<SkillItem>(`/creator-store/${encodeURIComponent(slug)}?lang=${encodeURIComponent(lang)}${countParam}`);
   useEffect(() => { if (data && countedView.current !== slug) countedView.current = slug; }, [data, slug]);
   const [copied, setCopied] = useState(false);
+  const headText = useTextHeight<HTMLSpanElement>();
 
   useEffect(() => {
     const paid = query().get('paid'); if (!paid) return;
@@ -203,11 +205,11 @@ export function SkillPage({ slug }: { slug: string }) {
   return (
     <div className="ap-flow ap-skill-detail">
       <div className="ap-head">
-        <span className="id">
+        <span className="id match-h">
           <span className="hc-thumb" style={ks}>
             {g.cover ? <img src={g.cover} alt="" loading="lazy" /> : <b style={{ display: 'grid', placeItems: 'center', width: '100%', height: '100%', color: 'var(--on-key)' }}>{g.title.slice(0, 1)}</b>}
           </span>
-          <span>
+          <span ref={headText}>
             <span className="hc-row wrap" style={{ gap: 10 }}>
               <h1>{t('Build a game like {title}', '做一款像 {title} 一样的游戏', { title: g.title })}</h1>
               {priceTag(s)}

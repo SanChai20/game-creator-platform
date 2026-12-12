@@ -1,5 +1,4 @@
 // The web app's API: accounts, marketplace, play sessions, purchases, the creator console and billing.
-import { countryOpen, requestCountry } from '../regions';
 import { dropGrantLinks } from '../grant-links';
 import { deviceFilter } from '../go-live';
 import { consoleDeploy, consoleUploadUrl } from '../console-deploy';
@@ -1760,6 +1759,7 @@ api.post('/games/:slug/reviews', async (c) => {
   const rating = Math.round(Number(b.rating)), text = String(b.body || '').trim().slice(0, 2000);
   if (!(rating >= 1 && rating <= 5)) throw bad('Rating must be 1 to 5.');
   if (u.id === p.owner_id) throw forbidden('You cannot review your own game.');
+  if (await c.env.DB.prepare('SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?').bind(p.id, u.id).first()) throw forbidden('You cannot review a game you work on.');
   if (s.review_requires_play && !(await c.env.DB.prepare("SELECT 1 FROM plays WHERE project_id = ? AND user_id = ? AND env = 'live' AND counted = 1 LIMIT 1").bind(p.id, u.id).first())) throw forbidden(`Play the game for at least ${s.play_min_seconds} seconds before reviewing it.`);
   if (!(await trustedVoter(c.env.DB, u.id))) throw forbidden(VOTER_WAIT);   // audit D8
   await rateLimit(c.env, 'review:' + u.id, 30, 3600);
@@ -1845,10 +1845,6 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   // currency can never be charged as pence.
   if (!settings.gbp_prices_confirmed) throw new AppError(409, 'Purchases open again shortly: prices are being set in pounds.', 'prices_unconfirmed');
   if (!Number.isInteger(amount) || amount < MIN_CHARGE_PENCE) throw new AppError(409, 'This price is below the smallest card payment.', 'price_too_low');
-  // Paid purchases are open only where HearthCade may sell without an unmet tax registration (src/regions.ts, terms §8).
-  // The buyer's country is where Cloudflare places the request; a local run without Cloudflare is not checked.
-  const where = requestCountry(c.req.raw);
-  if (where !== null && !countryOpen(settings.paid_sale_countries, where)) throw new AppError(409, 'Paid purchases are not available in your country or region yet. Free games are. The Purchase Terms list where we sell.', 'sale_region');
   if (!platformSale) {
     const seller = await sellerOf(c.env, metadata.project_id);
     if (!seller.ready) throw new AppError(409, 'This game is not for sale right now.', 'not_for_sale');

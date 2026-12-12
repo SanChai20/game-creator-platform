@@ -1,7 +1,7 @@
 // HearthCade 2027 · Key Colour shared component kit.
 // Preserves every legacy export and class hook while delivering Key Colour borderless tone-step surfaces,
 // big pill/12px actions, fixed segmented icon alignment, responsive non-overflowing code inputs, and ⌘K / `/` palette.
-import { useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type ButtonHTMLAttributes, type CSSProperties, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type ButtonHTMLAttributes, type CSSProperties, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, api, navigate, num, t, type GameCard } from '../lib';
 import { CountUp } from './count';
@@ -86,6 +86,20 @@ export const Badge = ({ tone, solid, dot: wantDot = !solid, children, className,
     {children}
   </span>;
 };
+
+/** Measures a text block and writes its height to `--text-h` on the text's parent row, so a picture beside it
+ *  (`.match-h > .hc-thumb`, see app.css) is exactly as tall as the title and description, whatever their length. */
+export function useTextHeight<T extends HTMLElement>() {
+  const ro = useRef<ResizeObserver | null>(null);
+  return useCallback((el: T | null) => {
+    ro.current?.disconnect(); ro.current = null;
+    const row = el?.parentElement;
+    if (!el || !row) return;
+    const set = () => row.style.setProperty('--text-h', `${Math.round(el.getBoundingClientRect().height)}px`);
+    set();
+    if (typeof ResizeObserver === 'function') { ro.current = new ResizeObserver(set); ro.current.observe(el); }
+  }, []);
+}
 
 export function StatusBadge({ status }: { status: string }) {
   const map: Record<string, [Tone, string]> = {

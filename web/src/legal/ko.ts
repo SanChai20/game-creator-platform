@@ -4,7 +4,7 @@
 import type { LegalDoc, LegalVars, Section } from '../legal-text.ts';
 
 export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
-  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, saleCountries, payoutCountries, agent, agentPhone, dmcaReg } = v;
+  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, agent, agentPhone, dmcaReg } = v;
   const minGbp = `£${Number.isInteger(payoutMin) ? payoutMin : payoutMin.toFixed(2)}`, hold = `${holdDays}일`;
   const window = hours % 24 === 0 ? `${hours / 24}일(${hours}시간)` : `${hours}시간`;
   const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
@@ -41,7 +41,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
       ] },
       { h: '8. 서비스 제공 지역', body: [
         `${brand}는 미국에서 운영됩니다. 귀하가 미국의 포괄적 제재 대상 국가나 지역에 있거나 그곳에 통상 거주하는 경우, 또는 미국, 영국, 유럽연합 또는 유엔의 제재 명단에 올라 있거나 명단에 오른 자가 소유 또는 지배하는 경우에는 서비스를 이용할 수 없으며, 서비스를 이용하여 그러한 자와 거래할 수도 없습니다. 법률, 제재 또는 당사의 결제 및 지급 제공업체가 요구하는 경우 당사는 국가별로 구매, 유료 기능 또는 크리에이터 지급을 제한할 수 있으며, 제한이 적용되는 경우 결제하거나 지급을 설정하기 전에 알려 드립니다. 허위 정보, 다른 사람의 계정 또는 네트워크 도구를 사용하여 이러한 제한을 우회하지 마십시오.`,
-        `유료 구매는 다음 국가 및 지역에 있는 구매자에게 제공됩니다: ${saleCountries}. 그 밖의 지역에서도 무료 게임은 계속 이용할 수 있습니다. 다음 국가 및 지역에 거주하는 크리에이터는 지급을 받을 수 있습니다: ${payoutCountries}. 당사는 세무 등록 현황과 결제 및 지급 제공업체가 허용하는 범위에 따라 국가와 지역을 추가하거나 중단하며, 이 목록은 당사가 현재 판매하고 지급하는 지역을 항상 보여 줍니다.`,
+        `유료 구매는 이 조 첫 번째 단락과 법률이 허용하는 범위에서 모든 지역에 제공됩니다. 다음 국가 및 지역에 거주하는 크리에이터는 지급을 받을 수 있습니다: ${payoutCountries}. 당사는 지급 제공업체와 법률이 허용하는 범위에 따라 지급 국가와 지역을 추가하거나 중단하며, 이 목록은 당사가 현재 지급하는 지역을 항상 보여 줍니다.`,
       ] },
       { h: '9. 보증 및 책임', body: [
         '법률이 허용하는 범위에서, 무료 및 실험적 기능은 제공 가능한 상태로 제공되며, 배제할 수 없는 보증 외의 묵시적 보증은 없습니다. 당사는 서비스가 중단되지 않거나 모든 게임에 오류가 없을 것을 약속하지 않습니다. 본 약관의 어떠한 내용도 귀하가 구매한 디지털 콘텐츠의 품질 또는 적합성에 관한 법정 보증이나 포기할 수 없는 구제 수단을 배제하지 않습니다.',
@@ -61,7 +61,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
       ] },
       { h: '2. 가격, 통화 및 결제 수수료', body: [
         `${brand}의 상품 가격은 영국 파운드(GBP)로 정해집니다. 이용 가능한 경우 결제 시 현지 통화로 결제할 수 있습니다. 그 환율은 당사의 결제 제공업체가 정하며 환전 수수료가 포함되므로 현지 통화 금액은 시장 환율로 환산한 금액과 다를 수 있습니다. 이 수수료는 제공업체의 것이며 당사 가격에 포함되지 않습니다.`,
-        `결제 전에 청구되는 총액과 통화가 표시되며, 당사가 공개해야 하는 세금과 수수료도 표시됩니다. 결제 화면에서 선택지를 제공하는 경우 영국 파운드로 결제할 수 있습니다. 귀하의 은행이나 카드 발급사는 자체 약관에 따라 별도의 수수료를 부과할 수 있으며, 이는 당사 가격에 포함되지 않습니다. 이용 가능한 통화와 결제 수단은 구매 내용과 귀하의 위치에 따라 다릅니다. 유료 구매는 서비스 약관 제8조에 나열된 국가 및 지역에서만 제공됩니다.`,
+        `결제 전에 청구되는 총액과 통화가 표시되며, 당사가 공개해야 하는 세금과 수수료도 표시됩니다. 결제 화면에서 선택지를 제공하는 경우 영국 파운드로 결제할 수 있습니다. 귀하의 은행이나 카드 발급사는 자체 약관에 따라 별도의 수수료를 부과할 수 있으며, 이는 당사 가격에 포함되지 않습니다. 이용 가능한 통화와 결제 수단은 구매 내용과 귀하의 위치에 따라 다릅니다.`,
         '주문, 가격 및 모든 환불은 결제 시 확정된 금액으로 영국 파운드로 기록됩니다. 당사가 결제 제공업체를 변경하더라도 귀하가 이미 구매한 것은 바뀌지 않습니다.',
       ] },
       { h: '3. 세금, 할인 및 오류', body: [

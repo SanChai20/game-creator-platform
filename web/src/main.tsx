@@ -7,7 +7,7 @@ import './store.css';
 import { api, AppCtx, count, langReady, Link, loginUrl, navigate, setSignInGate, setTrialRules, t, useApp, useLang, useLocation, type Config, type Me } from './lib';
 
 interface ProjectItem { id: string; title: string; slug: string | null; status: string; cover?: string | null }
-import { BrandMark, Button, CommandPalette, EmptyState, Icon, keyStyle, type IconKind, type PaletteItem } from './ui';
+import { BrandMark, Button, CommandPalette, EmptyState, Icon, keyStyle, useTextHeight, type IconKind, type PaletteItem } from './ui';
 import { applyTheme } from './ui/theme';
 import { RouteSkeleton } from './route-skeleton';
 import { Sk, SkT } from './ui/skeleton';
@@ -325,6 +325,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   const [projState, setProjState] = useState<'loading' | 'failed' | 'ok'>('loading'), [projTry, setProjTry] = useState(0);
   const [resolvedActive, setResolvedActive] = useState<ProjectItem | null>(null);
   const projMenu = useDropdown(loc);
+  const projText = useTextHeight<HTMLSpanElement>();
   const userMenu = useDropdown(loc);
   const app = useApp();
   const assistantOn = app?.config?.settings?.assistant_enabled !== false;   // the shell is also drawn before the app has its state
@@ -483,14 +484,14 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         {/* Project switcher (Creator with projects) */}
         {showProjects ? (
           <div className="ap-proj-wrap" ref={projMenu.ref}>
-            <button type="button" className="ap-proj" onClick={() => (projState === 'failed' ? setProjTry((n) => n + 1) : projMenu.setOpen(!projMenu.open))} aria-haspopup="menu" aria-expanded={projMenu.open} aria-busy={projState === 'loading' && !switcherProject ? true : undefined}>
+            <button type="button" className="ap-proj match-h" onClick={() => (projState === 'failed' ? setProjTry((n) => n + 1) : projMenu.setOpen(!projMenu.open))} aria-haspopup="menu" aria-expanded={projMenu.open} aria-busy={projState === 'loading' && !switcherProject ? true : undefined}>
               <span className={projState === 'loading' && !switcherProject ? 'hc-thumb sk' : 'hc-thumb'} style={projState === 'loading' && !switcherProject ? undefined : keyStyle(switcherProject?.slug || switcherProject?.id || 'console')}>
                 {switcherProject?.cover && <img src={switcherProject.cover} alt="" loading="lazy" />}
               </span>
               {projState === 'loading' && !switcherProject ? (
                 <span><b><SkT w={110} /></b><small><SkT w={76} /></small></span>
               ) : (
-                <span title={switcherProject?.title}>
+                <span title={switcherProject?.title} ref={projText}>
                   <b>{switcherProject ? switcherProject.title : (activeProjectId ? t('Project', '项目') : t('All projects', '全部项目'))}</b>
                   <small>{projState === 'failed'
                     ? t('Could not load. Press to retry', '加载失败，点按重试')
@@ -509,7 +510,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                     <span className="hc-thumb" style={{ ...keyStyle(p.slug || p.id), width: 32, borderRadius: 6 }}>
                       {p.cover && <img src={p.cover} alt="" loading="lazy" />}
                     </span>
-                    <span className="clip2" title={p.title}>{p.title}</span>
+                    <span className="clip" title={p.title}>{p.title}</span>
                   </Link>
                 ))}
                 <hr />
