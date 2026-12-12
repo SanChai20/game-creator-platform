@@ -339,12 +339,37 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-skill-detail .ap-head .id > :last-child { min-width: 0; }
 .skel .ap-head .id .hc-row > h1 { min-width: 0; max-width: 100%; }
 .skel .ap-head .id h1 .sk-t { max-width: 100%; }
-.ap-skill-detail .ap-head .id, .ap-skill-detail aside { overflow-wrap: anywhere; }
+.ap-skill-detail .ap-head .id { overflow-wrap: anywhere; }
+.ap-skill-detail aside { overflow-wrap: break-word; }
+.ap-skill-by { color: var(--text-3); font-size: var(--fs-sm); margin-top: 2px; }
+.ap-skill-toc { gap: 2px; }
+.ap-skill-toc header { margin-bottom: 8px; }
+.ap-skill-toc a { padding: 6px 10px; margin-inline: -10px; border-radius: var(--r-ctrl); color: var(--text-2); font-size: var(--fs-sm); }
+.ap-skill-toc a:hover { background: var(--fill); color: var(--text); }
+/* The skill's actions: under the title on narrow screens, at the top of the side column on wide ones, where the side
+   column follows the reader down the long skill text. */
+.ap-skill-acts-side { display: none; }
+@media (min-width: 1101px) {
+  .ap-skill-detail .ap-skill-acts-head { display: none; }
+  .ap-skill-acts-side { display: flex; flex-wrap: wrap; gap: 8px; }
+  .ap-skill-acts-side > * { flex: 1 1 100%; }
+  .ap-skill-detail .ap-split.side > aside { position: sticky; top: 16px; align-self: start; max-height: calc(100svh - 32px); overflow-y: auto; scrollbar-width: thin; }
+}
 .ap-skill-detail .ap-doc { max-width: none; }
 .ap-skill-facts { margin: 0; }
 .ap-skill-facts > div { display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); }
 .ap-skill-facts dt { font-weight: 620; }
 .ap-skill-facts dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: 650; }
+.ap-skill-facts dd { word-break: keep-all; overflow-wrap: break-word; }
+/* a long value (the languages) gets its own line of small tags, left-aligned, instead of a right-aligned run that
+   splits words */
+.ap-skill-facts > div.stack { grid-template-columns: minmax(0, 1fr); gap: 8px; align-items: start; }
+.ap-skill-facts dd.langs { display: flex; flex-wrap: wrap; gap: 6px; text-align: start; font-weight: 500; }
+/* Four skills fill one row (or two by two), with no card left alone on a second row. */
+@media (min-width: 1300px) { .ap-skill-cards:has(> :nth-child(4):last-child) { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (min-width: 700px) and (max-width: 1299px) { .ap-skill-cards:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* How build skills work: three short steps in a row above the list, read before browsing. */
+@media (min-width: 900px) { .ap-skill-how .steps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; } }
 
 /* Two columns: the section list (it marks the section in view) and the article. One list, never a second "on this page". */
 .ap-docs { display: grid; grid-template-columns: 240px minmax(0, 760px); gap: 48px; align-items: start; }
@@ -417,6 +442,9 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-skill:hover { transform: translateY(-2px); box-shadow: var(--shadow-2); }
 .ap-skill header { display: flex; align-items: center; gap: 12px; }
 .ap-skill header .hc-thumb { width: 64px; border-radius: var(--r-ctrl); }
+/* a long title in a narrow card wraps, which would make the matched-height cover taller and wider and squeeze the title
+   again: the cover stops at 64px high */
+.ap-skill > header.match-h > .hc-thumb.hc-thumb { height: min(var(--text-h, 40px), 64px); }
 .ap-skill header > span:not(.hc-thumb) { flex: 1; min-width: 0; }
 .ap-skill header b { display: block; font-weight: 680; white-space: normal; overflow-wrap: anywhere; }
 .ap-skill header small { display: block; color: var(--text-3); font-size: 13px; }
