@@ -761,12 +761,14 @@ test('sandbox F10: an approval does not carry over to an account linked while Wi
   await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '200000', accountNumber: '55779911' } }, wise);
   const racing = Object.assign(Object.create(wise), { async acceptConfirmation(id, q) {
     await wise.acceptConfirmation(id, q);
+    wise.verify = { outcome: 'FAILURE' };
     await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '200000', accountNumber: '11223344' } }, wise);
   } });
   await assert.rejects(P.recordChecks(env, 'u_admin', 'u_maker', { recipient: 'approve' }, racing), (e) => e.code === 'payout_state');
   const prof = env.DB.sql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_maker'").get();
-  assert.equal(prof.verification_status, 'review');
-  assert.equal(prof.recipient_accept_required, 1, 'the new account still needs its own acceptance');
+  assert.equal(prof.verification_status, 'blocked', 'the new account keeps its own result');
+  const first = env.DB.sql.prepare("SELECT id FROM payout_recipients WHERE user_id = 'u_maker' AND id != ?").get(prof.wise_recipient_id).id;
+  assert.equal(env.DB.sql.prepare('SELECT verification_status FROM payout_recipients WHERE id = ? AND user_id = ?').get(first, 'u_maker').verification_status, 'review', 'the old account\'s history is left as it was');
 });
 
 test('sandbox F5: a sale whose fee cannot be read goes to the settlement holds, and releasing it looks the fee up again', async () => {

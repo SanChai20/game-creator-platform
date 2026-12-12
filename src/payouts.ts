@@ -1067,7 +1067,7 @@ export async function recordChecks(env: Env, adminId: string, userId: string, b:
   const decided = b.recipient === 'approve' || b.recipient === 'reject';
   const [upd] = await env.DB.batch([
     env.DB.prepare(`UPDATE payout_profiles SET ${set.join(', ')}, updated_at = ? WHERE user_id = ?${decided ? " AND wise_recipient_id IS ? AND verification_status = 'review'" : ''}`).bind(...args, t, userId, ...(decided ? [p.wise_recipient_id] : [])),
-    ...(set.some((x) => x.startsWith('verification_status')) && p.wise_recipient_id ? [env.DB.prepare('UPDATE payout_recipients SET verification_status = (SELECT verification_status FROM payout_profiles WHERE user_id = ?) WHERE id = ? AND user_id = ?').bind(userId, p.wise_recipient_id, userId)] : []),
+    ...(set.some((x) => x.startsWith('verification_status')) && p.wise_recipient_id ? [env.DB.prepare('UPDATE payout_recipients SET verification_status = (SELECT verification_status FROM payout_profiles WHERE user_id = ?1) WHERE id = ?2 AND user_id = ?1 AND EXISTS (SELECT 1 FROM payout_profiles WHERE user_id = ?1 AND wise_recipient_id = ?2 AND updated_at = ?3)').bind(userId, p.wise_recipient_id, t)] : []),
   ]);
   if (decided && !upd.meta.changes) throw new AppError(409, 'This payout account is not waiting for review.', 'payout_state');
   console.log(JSON.stringify({ event: 'payout_checks', user: userId, by: adminId, keys: set.map((x) => x.split(' ')[0]) }));
