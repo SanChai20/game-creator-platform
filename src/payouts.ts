@@ -709,7 +709,8 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   if (!s.payouts_enabled) return 'paused';
   // A step the creator had to take and did not: the unfunded attempt is cancelled and its amount returned once.
   if (p.status === 'held' && p.action_due_at && p.action_due_at < now()) {
-    return (await restore(env, p, 'canceled', 'Cancelled: the required step was not completed in time', { unfunded: true })) ? 'action_expired' : 'raced';
+    const why = ENDING_REASONS.has(String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || '')) ? 'Cancelled: this payout route could not be used in time' : 'Cancelled: the required step was not completed in time';
+    return (await restore(env, p, 'canceled', why, { unfunded: true })) ? 'action_expired' : 'raced';
   }
   // Before funding: the creator is still eligible, the recipient is still the one authorised, and later refunds or
   // disputes have not taken back what the reservation stands on.
@@ -731,7 +732,11 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     try { q = await quoteFor(api, p.net_pence, p.target_currency, p.recipient_id); }
     catch (err) {
       // no usable balance option on this route now (W1): nothing is funded on other numbers; it waits and is tried again
-      if (err instanceof WiseNoBalanceOption) return hold(env, p, 'route_unavailable', s);
+      if (err instanceof WiseNoBalanceOption) {
+        await alertOnce(env, p, 'route_unavailable', 'a withdrawal route is unavailable', [`Withdrawal ${p.id} (${p.target_currency}): Wise offers no usable balance payment on this route now (${(err as Error).message}).`,
+          `It is tried again each run; if it is still unavailable after ${Math.max(1, s.payout_action_days)} days it is cancelled and the amount returns to the creator's available earnings.`]);
+        return hold(env, p, 'route_unavailable', s);
+      }
       throw err;
     }
     if (!(await setStatus(env, p.id, [p.status], { quote_id: q.id, quote_expires_at: q.expiresAt, rate: q.rate, wise_fee_pence: q.fee, source_debit_pence: q.sourceAmount, target_estimate: q.targetAmount }, true))) return 'raced';
@@ -780,7 +785,11 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
 
 /** Pauses a withdrawal. A reason that needs someone to act starts the action period once and tells the creator. */
 async function hold(env: Env, p: PayoutRow, reason: string, s: Pick<Settings, 'payout_action_days'>): Promise<string> {
-  const due = ACTION_REASONS.has(reason) || ENDING_REASONS.has(reason) ? (p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000) : (p.action_due_at ?? null);
+  // A deadline belongs to the reasons that end (someone has to act, or the route cannot be used); a payout that moves on
+  // to a reason that only waits (cash, a first-payout review) loses it, so it is never cancelled for a step nobody was
+  // asked to take (re-verification F1).
+  const ends = ACTION_REASONS.has(reason) || ENDING_REASONS.has(reason);
+  const due = ends ? (p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000) : null;
   // only a payout that has nothing at Wise is held; one being funded is never moved back
   if (p.status !== 'authorized' && p.status !== 'held') return 'raced';
   if (!(await setStatus(env, p.id, [p.status], { status: 'held', hold_reason: reason, action_due_at: due }, true))) return 'raced';

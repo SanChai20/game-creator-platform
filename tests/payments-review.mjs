@@ -598,3 +598,30 @@ test('N3: a returned transfer older than the polling window is still looked at w
   assert.match(p.hold_reason, /^refund_wait:/);
   assert.ok(p.next_check_at < Date.now() + 3600000, 'polled again soon, not parked');
 });
+
+test('F1: a payout that leaves a route hold for a waiting reason loses the deadline and is not cancelled', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  wise.transferFields.GBP = [{ key: 'transferPurpose', name: 'Purpose', type: 'select', required: true, refresh: false, values: [{ key: 'rent', name: 'Rent or other property expenses' }] }];
+  await P.runPayouts(env, S, wise);
+  assert.ok(payout(env, id).action_due_at);
+  // the route is usable again, but the balance is short: it waits for cash with no deadline
+  wise.transferFields.GBP = [];
+  wise.cash = 0;
+  await P.runPayouts(env, S, wise);
+  const p = payout(env, id);
+  assert.equal(p.hold_reason, 'insufficient_cash');
+  assert.equal(p.action_due_at, null);
+});
+
+test('F4: an outage during processing is not counted towards giving an event up', async () => {
+  const { retryInbox } = await import('../src/stripe-inbox.ts');
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  env.DB.sql.exec("INSERT INTO stripe_events (id, type, received_at, attempts) VALUES ('evt_y', 'charge.refunded', 0, 7)");
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ id: 'evt_y', type: 'charge.refunded', data: { object: {} } }), { status: 200 });
+  const outage = Object.assign(new Error('The payment service could not be reached'), { code: 'stripe_unknown' });
+  try { await retryInbox(env, async () => { throw outage; }); }
+  finally { globalThis.fetch = real; }
+  assert.equal(env.DB.sql.prepare("SELECT failed_at FROM stripe_events WHERE id = 'evt_y'").get().failed_at, null);
+});
