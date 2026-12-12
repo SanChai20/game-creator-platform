@@ -224,6 +224,7 @@ export function Game({ slug }: { slug: string }) {
       }
       toast(r.result === 'gift' ? t('Gift sent. Your friend can play it now, and you both got a notification.', '礼物已送出。好友现在就能游玩，你们双方都收到了通知。')
         : r.result === 'blocked_refunded' ? t('Paid purchases are not available in the country of your billing address, so your payment was refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款已全额退回。')
+        : r.result === 'blocked_refund_pending' ? t('Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款正在全额退回。')
         : r.result === 'duplicate_refunded' ? (gift ? t('Your friend already had this game, so your payment was refunded in full.', '好友已拥有这款游戏，你的付款已全额退回。')
           : t('You already own this game, so this second payment was refunded in full.', '你已拥有这款游戏，本次重复付款已全额退回。'))
         : t('Purchase complete. Enjoy the game.', '购买成功，祝你玩得开心。'));
