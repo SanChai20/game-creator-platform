@@ -9,6 +9,7 @@ import { restoreDue } from './copyright';
 import { phaseNotices as jamNotices } from './jams.js';
 import { AuthorizationError, CimdFetchError, OAuthProvider, type ConsentDescription } from '@cloudflare/workers-oauth-provider';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { AppError, type Env, type User } from './env';
 // @ts-ignore plain JS module
 import { describeError } from './error-catalog.js';
@@ -59,7 +60,7 @@ import { TAGS, normalizeStoredTags } from '../web/src/tags';
 import { OPERATOR } from '../web/src/operator';
 import { backfill, backfillIdentity } from './originality-check';
 import { backfillMature } from './mature';
-import { brandOrbColors, brandOrbGradient, TOKENS_CSS } from '../web/src/ui/tokens';
+import { brandOrbGradient, TOKENS_CSS } from '../web/src/ui/tokens';
 import { langTag, pageLang, TEXT } from './consent-text';
 import type { Lang } from '../web/src/i18n/langs';
 // @ts-ignore plain JS module
@@ -97,7 +98,7 @@ const originOf = (env: Env, req: Request) => resolveSiteOrigins(env, new URL(req
 // domain move call back to the address they were deployed with, and agents keep their configured MCP URL. None of them
 // sets a cookie. Everything else (pages, cookie-session API) moves to its canonical site origin.
 const MACHINE_PATHS = /^\/(acp\/|api\/rt\/|api\/upload\/|api\/download\/|api\/stripe\/webhook$|mcp(\/|$)|oauth\/(token|register|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
-const NON_PAGE_PATHS = /^\/(?:api\/|assets\/|fonts\/|icons\/|acp-icons\/|download\/|embed\/|oembed$|authorize$|favicon\.svg$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
+const NON_PAGE_PATHS = /^\/(?:api\/|assets\/|fonts\/|icons\/|acp-icons\/|download\/|embed\/|oembed$|authorize$|favicon\.(?:svg|ico)$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
 export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN' | 'ADMIN_ORIGIN' | 'DEPLOY_DRIVER'>, url: URL, method = 'GET'): Response | null {
   if (MACHINE_PATHS.test(url.pathname)) return null;
   const origins = resolveSiteOrigins(env, url);
@@ -523,16 +524,17 @@ const liveGames = (env: Env, limit: number) => env.DB.prepare(`SELECT p.slug, p.
 const genreOf = (tags: string | null) => normalizeStoredTags(parseJson<string[]>(tags, []))[0] || null;
 
 const creatorPaths = (env: Env) => env.DB.prepare("SELECT DISTINCT owner_id AS id FROM projects WHERE status = 'live' AND hidden_at IS NULL LIMIT 20000").all<{ id: string }>().then((r) => r.results.map((x) => x.id)).catch(() => [] as string[]);
-const FAVICON_SVG = (main: string, shade: string, glint: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#17151c"/><circle cx="32" cy="32" r="19" fill="${main}"/><path d="M32 13a19 19 0 0 1 0 38 26 26 0 0 0 0-38Z" fill="${shade}"/><circle cx="25" cy="25" r="5" fill="${glint}"/></svg>`;
-app.get('/favicon.svg', async (c) => {
-  const site = c.get('site');
-  if (site === 'creator') return c.body(FAVICON_SVG(...brandOrbColors.creator), 200, { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=86400' });
-  if (site === 'admin') return c.body(FAVICON_SVG('#d97706', '#78350f', '#fef3c7'), 200, { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'public, max-age=86400' });
-  return c.env.ASSETS.fetch(c.req.raw);
-});
+// Each site's own favicon (scripts/brand-icons.py): red for Play, blue for Creator, yellow for Admin.
+const siteAsset = (c: Context<App>, file: string) => {
+  const site = c.get('site'), suffix = site === 'creator' || site === 'admin' ? `-${site}` : '';
+  return c.env.ASSETS.fetch(new Request(new URL(file.replace(/\.(\w+)$/, `${suffix}.$1`), c.req.url), c.req.raw));
+};
+app.get('/favicon.svg', (c) => siteAsset(c, '/favicon.svg'));
+app.get('/favicon.ico', (c) => siteAsset(c, '/favicon.ico'));
 app.get('/manifest.webmanifest', (c) => {
-  const request = c.get('site') === 'creator'
-    ? new Request(new URL('/creator.webmanifest', c.req.url), c.req.raw)
+  const site = c.get('site');
+  const request = site === 'creator' || site === 'admin'
+    ? new Request(new URL(`/${site}.webmanifest`, c.req.url), c.req.raw)
     : c.req.raw;
   return c.env.ASSETS.fetch(request);
 });
@@ -683,8 +685,8 @@ app.all('*', async (c) => {
   const res = isolated ? withIsolation(served) : served;
   const withSiteAssets = (html: string) => {
     const marked = html.replace('<html ', `<html data-site="${siteKind}" `);
-    return siteKind === 'creator'
-      ? marked.replace('href="/icons/apple-touch-icon.png"', 'href="/icons/creator-apple-touch.png"')
+    return siteKind === 'creator' || siteKind === 'admin'
+      ? marked.replace('href="/icons/apple-touch-icon.png"', `href="/icons/${siteKind}-apple-touch.png"`)
       : marked;
   };
   // An address the app has no page for, or a game or creator that does not exist, answers 404 with a do-not-index hint,
@@ -700,7 +702,9 @@ app.all('*', async (c) => {
   }
   const h = new Headers(res.headers); h.delete('content-length'); h.delete('etag');
   if (meta.noindex) h.set('x-robots-tag', 'noindex, nofollow');
-  return new Response(injectMeta(withSiteAssets(await res.text()), metaOrigin, meta), { status: 200, headers: h });
+  // A page without a picture of its own shares the site's logo card (scripts/splash.mjs).
+  const shared = meta.image ? meta : { ...meta, image: `${metaOrigin}/icons/og-${siteKind === 'creator' ? 'creator' : 'play'}.png` };
+  return new Response(injectMeta(withSiteAssets(await res.text()), metaOrigin, shared), { status: 200, headers: h });
 });
 
 // ----- wiring ----------------------------------------------------------------------------------
