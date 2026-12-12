@@ -1,9 +1,9 @@
 // Purchase help: the buyer and the creator talk about a purchase, and the platform steps in when they cannot agree.
 //
-// The creator is the seller of record (a direct charge on their own Stripe account, docs/stripe.md), so a question about
-// a game or build skill someone bought goes to them first. The buyer writes from Purchases; the creator is emailed and
+// The creator made the game (the platform sells it on its own Stripe account, docs/stripe.md), so a question about a
+// game or build skill someone bought goes to them first. The buyer writes from Purchases; the creator is emailed and
 // answers from Sales. Neither sees the other's email address: everything goes through the site. The creator can refund
-// a game sale in one step (from their Stripe account, the platform's fee given back, as any refund: src/refunds.ts).
+// a game sale in one step (on the platform's account, taking back their share of it, as any refund: src/refunds.ts).
 //
 // When they cannot agree, the buyer asks the platform to step in ("escalate"): at once once the creator has answered, or
 // when the creator has not answered within purchase_help_escalate_hours. The case then waits under Admin, Money, where an
@@ -30,6 +30,7 @@ export interface CaseRow {
   topic: CaseTopic; status: CaseStatus; escalated_at: number | null; escalation_note: string | null;
   resolution: string | null; resolved_by: string | null; resolved_at: number | null; last_from: CaseAuthor;
   creator_replied_at: number | null; created_at: number; updated_at: number;
+  draft_body?: string | null; draft_source?: string | null; draft_at?: number | null;
 }
 export interface CaseMessage { id: string; author: CaseAuthor; kind: string; body: string; created_at: number; name?: string | null }
 
@@ -90,6 +91,8 @@ export async function caseView(env: Env, c: CaseRow, viewer: 'buyer' | 'creator'
     buyer: { name: nameOf(c.buyer_id), ...(viewer === 'admin' ? { id: c.buyer_id, email: who.get(c.buyer_id)?.email || null } : {}) },
     creator: { name: nameOf(c.owner_id), ...(viewer === 'admin' ? { id: c.owner_id, email: who.get(c.owner_id)?.email || null } : {}) },
     messages: msgs.map((m) => ({ id: m.id, author: m.author, kind: m.kind, body: m.body, created_at: m.created_at })),
+    // a reply drafted for the creator to review: only the creator sees it, and only they can send it
+    draft: viewer === 'creator' && c.draft_body && c.status !== 'resolved' ? { body: c.draft_body, source: c.draft_source || 'assistant', at: c.draft_at } : null,
   };
 }
 
@@ -149,10 +152,24 @@ export async function creatorWrite(env: Env, creatorId: string, caseId: string, 
   await roomLeft(env, c.id);
   const t = now();
   await addMessage(env, c.id, 'creator', creatorId, body, 'message', t);
-  await env.DB.prepare("UPDATE purchase_cases SET last_from = 'creator', creator_replied_at = COALESCE(creator_replied_at, ?1), updated_at = ?1 WHERE id = ?2").bind(t, c.id).run();
+  await env.DB.prepare("UPDATE purchase_cases SET last_from = 'creator', creator_replied_at = COALESCE(creator_replied_at, ?1), updated_at = ?1, draft_body = NULL, draft_source = NULL, draft_at = NULL WHERE id = ?2").bind(t, c.id).run();
   const out = (await caseById(env, c.id))!;
   await notify(env, out, 'creator', 'message', body, origin);
   return out;
+}
+
+export type DraftSource = 'assistant' | 'agent';
+/** Keeps a reply drafted for the creator (by the creator assistant or their own agent), or clears it (body empty).
+ *  Nothing is sent: the creator reviews the draft in the conversation and sends it themselves (creatorWrite). */
+export async function saveDraft(env: Env, creatorId: string, caseId: string, input: { body?: unknown }, source: DraftSource): Promise<CaseRow> {
+  const c = await caseById(env, caseId);
+  if (!c || c.owner_id !== creatorId) throw notFound('No such conversation.');
+  const body = cleanBody(input.body);
+  if (body && c.status === 'resolved') throw new AppError(409, 'This conversation is closed, so there is nothing to reply to.', 'case_closed');
+  if (body && body.length < 2) throw new AppError(400, 'Write a reply first.', 'bad_request');
+  await env.DB.prepare('UPDATE purchase_cases SET draft_body = ?1, draft_source = ?2, draft_at = ?3 WHERE id = ?4')
+    .bind(body || null, body ? source : null, body ? now() : null, c.id).run();
+  return (await caseById(env, c.id))!;
 }
 
 /** The buyer asks the platform to step in. */
@@ -186,8 +203,8 @@ async function close(env: Env, c: CaseRow, resolution: 'resolved' | 'refunded' |
 }
 
 /**
- * The creator refunds the sale a case is about, from their own Stripe account (the platform's fee goes back to them with
- * it). Games only: build skills are non-refundable on the site, and gifts are refunded only by the platform.
+ * The creator refunds the sale a case is about (on the platform's Stripe account; their share of the sale comes off
+ * their earnings once the refund succeeds). Games only: build skills are non-refundable on the site, and gifts are refunded only by the platform.
  */
 export async function creatorRefund(env: Env, s: RefundSettings, creatorId: string, caseId: string, note: unknown, pay: RefundPay, origin?: string): Promise<CaseRow> {
   const c = await caseById(env, caseId);
@@ -232,17 +249,34 @@ export async function adminAct(env: Env, s: RefundSettings, adminId: string, cas
 
 // ---- lists ----------------------------------------------------------------------------------------------------------
 
-const LIST_COLS = `c.id, c.purchase_id, c.item, c.topic, c.status, c.resolution, c.last_from, c.escalated_at, c.created_at, c.updated_at, p.title, p.slug,
+const LIST_COLS = `c.id, c.purchase_id, c.item, c.topic, c.status, c.resolution, c.last_from, c.escalated_at, c.created_at, c.updated_at, c.draft_at, c.project_id, p.title, p.slug,
   (SELECT body FROM purchase_case_messages m WHERE m.case_id = c.id AND m.kind = 'message' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_body`;
 
-/** A creator's cases: open ones first (the ones waiting for their answer at the top). */
-export async function creatorCases(env: Env, creatorId: string, opts: { limit: number; offset: number }) {
+/** The creator's inbox views: waiting for their answer, answered (still open or with the platform), and closed. */
+export type CaseFilter = 'pending' | 'handled' | 'closed';
+export const CASE_FILTERS: CaseFilter[] = ['pending', 'handled', 'closed'];
+const FILTER_SQL: Record<CaseFilter, string> = {
+  pending: "c.status != 'resolved' AND c.last_from = 'buyer'",
+  handled: "c.status != 'resolved' AND c.last_from != 'buyer'",
+  closed: "c.status = 'resolved'",
+};
+
+/** A creator's cases: open ones first (the ones waiting for their answer at the top), or one inbox view of them. The
+ *  counts of each view come back with every page, for the inbox's tabs and badge. */
+export async function creatorCases(env: Env, creatorId: string, opts: { limit: number; offset: number; filter?: CaseFilter | null }) {
+  const where = opts.filter && FILTER_SQL[opts.filter] ? ` AND ${FILTER_SQL[opts.filter]}` : '';
   const [rows, tot] = await Promise.all([
     env.DB.prepare(`SELECT ${LIST_COLS}, b.name AS buyer_name FROM purchase_cases c JOIN projects p ON p.id = c.project_id LEFT JOIN users b ON b.id = c.buyer_id
-      WHERE c.owner_id = ?1 ORDER BY (c.status != 'resolved') DESC, (c.status != 'resolved' AND c.last_from = 'buyer') DESC, c.updated_at DESC LIMIT ?2 OFFSET ?3`).bind(creatorId, opts.limit, opts.offset).all<Record<string, unknown>>(),
-    env.DB.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN status != 'resolved' AND last_from = 'buyer' THEN 1 ELSE 0 END) AS waiting FROM purchase_cases WHERE owner_id = ?").bind(creatorId).first<{ n: number; waiting: number | null }>(),
+      WHERE c.owner_id = ?1${where} ORDER BY (c.status != 'resolved') DESC, (c.status != 'resolved' AND c.last_from = 'buyer') DESC, c.updated_at DESC LIMIT ?2 OFFSET ?3`).bind(creatorId, opts.limit, opts.offset).all<Record<string, unknown>>(),
+    env.DB.prepare(`SELECT COUNT(*) AS n,
+        SUM(CASE WHEN ${FILTER_SQL.pending} THEN 1 ELSE 0 END) AS pending,
+        SUM(CASE WHEN ${FILTER_SQL.handled} THEN 1 ELSE 0 END) AS handled,
+        SUM(CASE WHEN ${FILTER_SQL.closed} THEN 1 ELSE 0 END) AS closed
+      FROM purchase_cases c WHERE c.owner_id = ?`).bind(creatorId).first<{ n: number; pending: number | null; handled: number | null; closed: number | null }>(),
   ]);
-  return { cases: rows.results, total: tot?.n || 0, waiting: tot?.waiting || 0 };
+  const counts = { pending: tot?.pending || 0, handled: tot?.handled || 0, closed: tot?.closed || 0 };
+  const total = opts.filter && FILTER_SQL[opts.filter] ? counts[opts.filter] : tot?.n || 0;
+  return { cases: rows.results, total, all: tot?.n || 0, waiting: counts.pending, counts };
 }
 
 /** Every case for the admin console: the ones the platform was asked to step in first. */
@@ -289,7 +323,7 @@ async function notify(env: Env, c: CaseRow, from: CaseAuthor, what: 'opened' | '
         LEFT JOIN users b ON b.id = c.buyer_id LEFT JOIN users o ON o.id = c.owner_id WHERE c.id = ?`).bind(c.id).first<{ title: string; be: string; bn: string; bs: string; oe: string; on_: string; os: string }>();
     if (!r) return;
     const toBuyer = { href: `${play}/purchases?case=${encodeURIComponent(c.purchase_id)}`, label: 'Open the conversation' };
-    const toCreator = { href: `${creatorSite}/console/earnings?case=${encodeURIComponent(c.id)}`, label: 'Answer on your Sales page' };
+    const toCreator = { href: `${creatorSite}/console/messages?case=${encodeURIComponent(c.id)}`, label: 'Open your buyer messages' };
     const buyer = r.bs === 'active' && r.be ? (lines: string[], q = '') => mailTo(env, r.be, r.bn || '', `about your purchase of ${r.title}`, lines, q, toBuyer) : null;
     const creator = r.os === 'active' && r.oe ? (subject: string, lines: string[], q = '') => mailTo(env, r.oe, r.on_ || '', subject, lines, q, toCreator) : null;
     const jobs: Promise<unknown>[] = [];
@@ -307,7 +341,7 @@ async function notify(env: Env, c: CaseRow, from: CaseAuthor, what: 'opened' | '
       if (support) jobs.push(mailTo(env, support, 'support', `purchase case needs a decision: ${r.title}`, [`A buyer asked the platform to step in about a purchase of ${r.title}. Admin, Money, Purchase help has the conversation, a refund button and a close button.`], quote(body), { href: `${adminSite}/money?case=${encodeURIComponent(c.id)}`, label: 'Open the case' }));
     } else if (what === 'refunded') {
       buyer && jobs.push(buyer([`The platform decided to refund your purchase of ${r.title}. You get a separate email about the refund itself.`], quote(body)));
-      creator && jobs.push(creator(`the platform refunded a sale of ${r.title}`, [`After reading the conversation, the platform refunded a sale of ${r.title} from your Stripe account. The platform fee for it went back to you too.`], quote(body)));
+      creator && jobs.push(creator(`the platform refunded a sale of ${r.title}`, [`After reading the conversation, the platform refunded a sale of ${r.title} Your share of that sale comes off your earnings; no fee is charged to you for the refund.`], quote(body)));
     } else if (what === 'closed') {
       buyer && jobs.push(buyer([`The platform closed the conversation about ${r.title} without a refund.`, 'If you think this is wrong, write in the conversation again and it opens again.'], quote(body)));
       creator && jobs.push(creator(`the platform closed a buyer's case about ${r.title}`, [`The platform closed a buyer's case about ${r.title} without a refund.`], quote(body)));

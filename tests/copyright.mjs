@@ -141,7 +141,7 @@ test('a withdrawn notice lifts the hold and is no strike; a rejected one changes
 });
 
 test('the policy names the registered agent with every detail §512(c)(2) asks the site to show', () => {
-  const secs = legalText('copyright', { brand: 'HearthCade', op: OPERATOR.name, state: 'Wyoming', address: OPERATOR.address, support: 's', legal: OPERATOR.legalEmail, cut: 10, openCut: 10, skillPct: 5, hours: 24, minutes: 15, limitN: 3, limitDays: 30, chatDays: 365, payoutMin: 100, holdDays: 14, agent: OPERATOR.copyrightAgent, agentPhone: OPERATOR.copyrightPhone, dmcaReg: OPERATOR.dmcaRegistration });
+  const secs = legalText('copyright', { brand: 'HearthCade', op: OPERATOR.name, state: 'Wyoming', address: OPERATOR.address, support: 's', legal: OPERATOR.legalEmail, cut: 10, openCut: 10, skillPct: 5, hours: 24, minutes: 15, limitN: 3, limitDays: 30, chatDays: 365, payoutMin: 100, holdDays: 14, payoutCountries: 'B', agent: OPERATOR.copyrightAgent, agentPhone: OPERATOR.copyrightPhone, dmcaReg: OPERATOR.dmcaRegistration });
   const text = JSON.stringify(secs);
   for (const s of [OPERATOR.dmcaRegistration, OPERATOR.copyrightPhone, OPERATOR.address, OPERATOR.legalEmail, 'Repeat infringers', 'Standard technical measures', 'Counter-notices']) assert.ok(text.includes(s), s);
 });

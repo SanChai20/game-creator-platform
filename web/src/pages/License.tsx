@@ -1,6 +1,6 @@
 // Creator license purchase, status and console entry.
 import { useEffect, useState, type ReactNode } from 'react';
-import { api, date, Link, navigate, query, t, usd, useApp, type License as Lic } from '../lib';
+import { api, date, Link, navigate, query, t, gbp, useApp, type License as Lic } from '../lib';
 import { Badge, Button, Icon, Notice, Ticks, type IconKind } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT, SkText } from '../ui/skeleton';
 import { gameCommission, releaseTerms } from '../license-terms';
@@ -53,6 +53,7 @@ export function License() {
     setBusy('confirm');
     api<{ result: string }>('/billing/confirm', { body: { session_id: paid } }).then(async (r) => {
       await refresh();
+      if (r.result === 'blocked_refunded' || r.result === 'blocked_refund_pending') { toast(r.result === 'blocked_refunded' ? t('Paid purchases are not available in the country of your billing address, so your payment was refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款已全额退回。') : t('Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款正在全额退回。'), true); navigate('/license', true); return; }
       if (r.result === 'duplicate_refunded') { toast(t('You already had a creator license, so this payment was refunded.', '你已拥有创作者许可，本次付款已退回。')); navigate('/console', true); return; }
       toast(t('Creator license active. Welcome to the console.', '创作者许可已生效，欢迎来到控制台。'));
       navigate('/console', true);
@@ -107,7 +108,7 @@ export function License() {
           const { cents } = offers[plan];
           return (
             <PlanCard key={plan} title={title} duration={duration} features={features}
-              price={cents > 0 ? usd(cents) : t('Free', '免费')}
+              price={cents > 0 ? gbp(cents) : t('Free', '免费')}
               action={<Button variant="primary" size="lg" block loading={busy === plan}
                 onClick={() => void pick(plan)} disabled={!!busy || noPay(cents)}>
                 {cents > 0 ? choose : t('Get it free', '免费获取')}
@@ -117,7 +118,7 @@ export function License() {
         })}
       </div>
       <p className="hc-small lic-terms">
-        {t('The two licenses cannot be converted into each other, and while one is valid you cannot buy the other. Payment by Stripe.', '两种许可不能互相转换；在一种许可有效期内，不能购买另一种。通过 Stripe 支付。')}{' '}
+        {t('The two licenses cannot be converted into each other, and while one is valid you cannot buy the other.', '两种许可不能互相转换；在一种许可有效期内，不能购买另一种。')}{' '}
         <Link to="/legal/refunds">{t('Refund policy', '退款政策')}</Link>
       </p>
     </div>
@@ -138,7 +139,7 @@ function MyLicense() {
   const opens: [IconKind, string, string, string][] = [
     ['desk', '/console', t('Creator console', '创作者控制台'), t('Follow your games, previews and players.', '管理你的游戏、预览与玩家。')],
     ['wand', '/console/workbench', t('Workbench', '工作台'), releaseTerms(config.settings)],
-    ['coin', '/console/earnings', t('Sell directly', '直接销售'), t('Sell games and get paid by players through your own Stripe account.', '出售游戏，玩家通过你自己的 Stripe 账户直接向你付款。')],
+    ['coin', '/console/earnings', t('Sell your games', '出售游戏'), t('Sell games and earn a share of each sale, withdrawn to your own payout account.', '出售游戏并从每笔销售中获得分成，可提现到你本人的收款账户。')],
     ['tag', '/creator-store', t('Creator Store', '创作者商店'), t('Share and sell the skills your agent builds.', '分享和出售你的智能体构建的技能。')],
   ];
 

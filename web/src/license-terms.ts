@@ -1,4 +1,4 @@
-import { t, usd, type Config } from './lib';
+import { t, gbp, type Config } from './lib';
 
 export function releaseTerms(s: Config['settings']) {
   const base = Number(s.publish_cap_base);
@@ -22,8 +22,7 @@ export function gameCommission(s: Config['settings']) {
   return note ? [commission, note].join(' · ') : commission;
 }
 
-/** Who charges the payment processing fee: Stripe, on the creator's own Stripe account (sales are direct charges, so
- *  the platform takes only its own fee). Starts with a space. */
+/** Who bears the payment processing fee: the platform, out of its one commission (payments v7.3). Starts with a space. */
 export function processingNote(_s?: unknown): string {
-  return ' ' + t('Stripe charges its own processing fee on your Stripe account.', 'Stripe 会在你的 Stripe 账户中收取其支付手续费。');
+  return ' ' + t('Prices are in pounds (GBP). Payment and payout fees are already included in the commission; nothing else is deducted.', '价格以英镑（GBP）计。支付和提现手续费已包含在平台抽成里，不再另行扣除。');
 }

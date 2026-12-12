@@ -1,7 +1,7 @@
 // A game's sales over time (/console/p/:id/revenue): sales and money per day, month or year in the creator's own time zone,
 // the same periods as a table, the game's orders, and CSV exports of both. Linked from the Sales page's game rows.
 import { useState } from 'react';
-import { api, Fail, num, t, usd, useAct, useData } from '../lib';
+import { api, Fail, num, t, gbp, useAct, useData } from '../lib';
 import { Bars, Button, ChartBlock, EmptyState, Icon, ListPager, Segmented, Stat, StatusBadge, Table, useClientPage } from '../ui';
 import { Skeleton, SkBars, SkT, SkTable } from '../ui/skeleton';
 import { projectTabs } from './Analytics';
@@ -13,7 +13,7 @@ type Days = '7' | '30' | '90' | '365';
 const BY = () => [['day', t('Daily', '按日')], ['month', t('Monthly', '按月')], ['year', t('Yearly', '按年')]] as [By, string][];
 const DAYS = () => [['7', t('7 days', '7 天')], ['30', t('30 days', '30 天')], ['90', t('90 days', '90 天')], ['365', t('365 days', '365 天')]] as [Days, string][];
 const HEAD = () => [t('Period', '时间'), t('Game sales', '游戏销量'), t('Skill sales', '技能销量'), t('Buyers paid', '买家支付'), t('Platform fees', '平台抽成'), t('To you', '归你所得')];
-const NOTE = () => t('Days, months and years follow your own time zone. Sales refunded or disputed since are not counted. “To you” is before Stripe’s processing fee, which Stripe takes in your own account.', '日、月、年按你所在的时区划分。已退款或有争议的销售不计入。“归你所得”未扣 Stripe 手续费，该手续费由 Stripe 在你自己的账户中收取。');
+const NOTE = () => t('Amounts are in pounds (GBP). Days, months and years follow your own time zone. Sales refunded or disputed since are not counted. “To you” is your share after the platform commission; no payment fee is deducted from it.', '金额以英镑（GBP）计。日、月、年按你所在的时区划分。已退款或有争议的销售不计入。“归你所得”是扣除平台抽成后的分成，不再扣除任何支付手续费。');
 
 const dollars = (cents: number) => ((cents || 0) / 100).toFixed(2);
 const cell = (v: unknown) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
@@ -101,9 +101,9 @@ export function Revenue({ id }: { id: string }) {
 
       <div className="ap-stats">
         <Stat label={t('Sales', '销量')} value={num(inWindow.n)} sub={t('{n} all time', '累计 {n}', { n: num(ever) })} />
-        <Stat label={t('Buyers paid', '买家支付')} value={usd(inWindow.gross)} sub={t('{amount} all time', '累计 {amount}', { amount: usd(g.gross + s.gross) })} />
-        <Stat label={t('Platform fees', '平台抽成')} value={usd(inWindow.fees)} sub={windowName} />
-        <Stat tone="accent" label={t('To you', '归你所得')} value={usd(inWindow.net)} sub={t('{amount} all time · {refunded} refunded', '累计 {amount} · {refunded} 笔已退款', { amount: usd(g.net + s.net), refunded: num(g.refunded + s.refunded) })} />
+        <Stat label={t('Buyers paid', '买家支付')} value={gbp(inWindow.gross)} sub={t('{amount} all time', '累计 {amount}', { amount: gbp(g.gross + s.gross) })} />
+        <Stat label={t('Platform fees', '平台抽成')} value={gbp(inWindow.fees)} sub={windowName} />
+        <Stat tone="accent" label={t('To you', '归你所得')} value={gbp(inWindow.net)} sub={t('{amount} all time · {refunded} refunded', '累计 {amount} · {refunded} 笔已退款', { amount: gbp(g.net + s.net), refunded: num(g.refunded + s.refunded) })} />
       </div>
 
       {!ever && !g.refunded && !s.refunded ? (
@@ -122,8 +122,8 @@ export function Revenue({ id }: { id: string }) {
             </header>
             <div className="ap-panel">
               <div className="hc-col" style={{ gap: 20 }}>
-                <ChartBlock label={t('To you', '归你所得')} value={usd(inWindow.net)}>
-                  <Bars data={all.map((r) => ({ label: label(r.period), value: r.net }))} tip={(d) => `${d.label} · ${usd(d.value)}`} />
+                <ChartBlock label={t('To you', '归你所得')} value={gbp(inWindow.net)}>
+                  <Bars data={all.map((r) => ({ label: label(r.period), value: r.net }))} tip={(d) => `${d.label} · ${gbp(d.value)}`} />
                 </ChartBlock>
                 <ChartBlock label={t('Sales', '销量')} value={num(inWindow.n)}>
                   <Bars data={all.map((r) => ({ label: label(r.period), value: r.games + r.skills }))} tip={(d) => `${d.label} · ${d.value}`} height={140} />
@@ -146,9 +146,9 @@ export function Revenue({ id }: { id: string }) {
                   <td className="num">{r.period}</td>
                   <td className="n">{r.games}</td>
                   <td className="n">{r.skills}</td>
-                  <td className="n">{usd(r.gross)}</td>
-                  <td className="n">{usd(r.fees)}</td>
-                  <td className="n" style={r.net ? { fontWeight: 700 } : undefined}>{usd(r.net)}</td>
+                  <td className="n">{gbp(r.gross)}</td>
+                  <td className="n">{gbp(r.fees)}</td>
+                  <td className="n" style={r.net ? { fontWeight: 700 } : undefined}>{gbp(r.net)}</td>
                 </tr>
               ))}</tbody>
             </Table>

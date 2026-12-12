@@ -4,17 +4,12 @@
 // (`livemode`), so an event from the other mode (a sandbox endpoint still pointing at the site, or a key swapped without
 // the webhook secrets) is ignored instead of granting games or licenses for test-card payments.
 //
-// Once the Worker runs on a live key, what the sandbox wrote is worthless and partly dangerous:
-// - orders paid with test cards (Checkout Session ids start with cs_test_): the buyer got a game, build skill or license
-//   for nothing, and the sale counts in the creator's figures;
-// - creator selling accounts created in the sandbox (acct_… ids do not say their mode, so each one is looked up with the
-//   live key: Stripe answers 404 for a sandbox account).
-// An admin previews and clears these once (Admin, Overview). Each row is copied to stripe_sandbox_archive before it goes,
-// and a creator whose selling account was a sandbox one sets up a live one from Sales. Rows written in live mode are never touched: live
-// Checkout Sessions are cs_live_, and live accounts are found by the lookup.
+// Once the Worker runs on a live key, orders paid with test cards (Checkout Session ids start with cs_test_) are worthless
+// and partly dangerous: the buyer got a game, build skill or license for nothing, and the sale counts in the creator's
+// figures. An admin previews and clears these once (Admin, Overview). Each row is copied to stripe_sandbox_archive before
+// it goes; nothing is deleted at Stripe. Rows written in live mode are never touched: live Checkout Sessions are cs_live_.
 import { AppError, type Env } from './env';
 import { syncLicense } from './license';
-import { STRIPE_API_VERSION } from './stripe';
 import { now } from './util';
 
 export type StripeMode = 'live' | 'test' | null;
@@ -32,33 +27,6 @@ export function eventMatchesKey(env: Pick<Env, 'STRIPE_SECRET_KEY'>, event: { li
   return event.livemode === (m === 'live');
 }
 
-/**
- * True when the account is not one of this key's (a sandbox account looked up with the live key), false when it is;
- * anything else throws. Stripe answers an account from the other mode (or none at all) with "Permission denied" (403), the same answer a
- * key without Connect access would get, so that answer counts as "not this mode's" only after the key has read its own
- * connected accounts (once per lookup function): a broken key throws instead of making every account look missing.
- */
-export type AccountLookup = (id: string) => Promise<boolean>;
-export const stripeAccountMissing = (env: Env): AccountLookup => {
-  const get = async (path: string) => {
-    try {
-      return await fetch(`${env.STRIPE_API_BASE}${path}`, { headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, 'stripe-version': STRIPE_API_VERSION } });
-    } catch (e) { throw new AppError(502, `Stripe could not be reached: ${(e as Error).message}`, 'stripe_unknown'); }
-  };
-  let keyWorks: Promise<boolean> | null = null;
-  return async (id) => {
-    const r = await get(`/v2/core/accounts/${encodeURIComponent(id)}`);
-    if (r.status === 404) return true;
-    if (r.ok) return false;
-    const j = await r.json<any>().catch(() => ({}));
-    if (r.status === 401 || r.status === 403) {
-      keyWorks ||= get('/v2/core/accounts?limit=1').then((x) => x.ok);
-      if (await keyWorks) return true;
-    }
-    throw new AppError(502, `Stripe: ${j?.error?.message || `HTTP ${r.status}`} (looking up selling account ${id})`, 'stripe_unknown');
-  };
-};
-
 const TEST_REF = "provider = 'stripe' AND provider_ref LIKE 'cs\\_test\\_%' ESCAPE '\\'";
 const ORDERS = [
   { table: 'purchases', counter: 'sales', item: 'game' },
@@ -69,20 +37,16 @@ interface Order { id: string; user_id: string; owner_id: string; project_id: str
 interface Found {
   orders: (Order & { table: 'purchases' | 'skill_purchases'; counter: string })[];
   licenses: { id: string; user_id: string; amount_cents: number }[];
-  accounts: { id: string; stripe_account: string }[];
 }
 
-async function find(env: Env, lookup: AccountLookup): Promise<Found> {
+async function find(env: Env): Promise<Found> {
   const orders: Found['orders'] = [];
   for (const o of ORDERS) {
     const rows = await env.DB.prepare(`SELECT * FROM ${o.table} WHERE ${TEST_REF}`).all<Order>();
     for (const r of rows.results) orders.push({ ...r, table: o.table, counter: o.counter });
   }
   const licenses = (await env.DB.prepare(`SELECT id, user_id, amount_cents FROM payments WHERE kind = 'creator_fee' AND ${TEST_REF}`).all<Found['licenses'][number]>()).results;
-  const linked = (await env.DB.prepare('SELECT id, stripe_account FROM users WHERE stripe_account IS NOT NULL ORDER BY id').all<{ id: string; stripe_account: string }>()).results;
-  const accounts: Found['accounts'] = [];
-  for (const u of linked) if (await lookup(u.stripe_account)) accounts.push(u);
-  return { orders, licenses, accounts };
+  return { orders, licenses };
 }
 
 export interface SandboxSummary {
@@ -90,7 +54,6 @@ export interface SandboxSummary {
   /** false while the key is not a live one: nothing can be told apart or cleared yet */
   ready: boolean;
   games: number; skills: number; licenses: number; license_users: number;
-  accounts: number;
 }
 
 function guard(env: Env) {
@@ -99,16 +62,15 @@ function guard(env: Env) {
 }
 
 /** What clearing would take out. Read-only. */
-export async function sandboxSummary(env: Env, lookup: AccountLookup = stripeAccountMissing(env)): Promise<SandboxSummary> {
+export async function sandboxSummary(env: Env): Promise<SandboxSummary> {
   const mode = keyMode(env);
-  const empty = { games: 0, skills: 0, licenses: 0, license_users: 0, accounts: 0 };
+  const empty = { games: 0, skills: 0, licenses: 0, license_users: 0 };
   if (mode !== 'live') return { mode, ready: false, ...empty };
-  const f = await find(env, lookup);
+  const f = await find(env);
   return {
     mode, ready: true,
     games: f.orders.filter((o) => o.table === 'purchases').length, skills: f.orders.filter((o) => o.table === 'skill_purchases').length,
     licenses: f.licenses.length, license_users: new Set(f.licenses.map((x) => x.user_id)).size,
-    accounts: f.accounts.length,
   };
 }
 
@@ -116,10 +78,10 @@ export async function sandboxSummary(env: Env, lookup: AccountLookup = stripeAcc
  * Clears the sandbox's rows (see the top of this file). Idempotent: a second run finds nothing. `licenses: false` keeps
  * licenses bought with test cards (the creators keep their console).
  */
-export async function clearSandbox(env: Env, opts: { licenses: boolean }, lookup: AccountLookup = stripeAccountMissing(env)): Promise<SandboxSummary> {
+export async function clearSandbox(env: Env, opts: { licenses: boolean }): Promise<SandboxSummary> {
   guard(env);
-  const before = await sandboxSummary(env, lookup);
-  const f = await find(env, lookup), t = now(), db = env.DB;
+  const before = await sandboxSummary(env);
+  const f = await find(env), t = now(), db = env.DB;
   const keep = (source: string, rows: Record<string, unknown>[]) => rows.map((r) =>
     db.prepare('INSERT INTO stripe_sandbox_archive (source, row_id, row, cleared_at) VALUES (?, ?, ?, ?)').bind(source, String(r.id ?? ''), JSON.stringify(r), t));
 
@@ -143,13 +105,5 @@ export async function clearSandbox(env: Env, opts: { licenses: boolean }, lookup
     for (const u of new Set(f.licenses.map((x) => x.user_id))) await syncLicense(env, u);
   }
 
-  // Sandbox selling accounts are unlinked, and the creator sets up a live one.
-  for (const u of f.accounts) {
-    const acct = await db.prepare('SELECT id, stripe_account, stripe_country, stripe_charges_enabled FROM users WHERE id = ?').bind(u.id).first<Record<string, unknown>>();
-    await db.batch([
-      ...keep('users.stripe_account', acct ? [acct] : []),
-      db.prepare('UPDATE users SET stripe_account = NULL, stripe_country = NULL, stripe_charges_enabled = 0 WHERE id = ? AND stripe_account = ?').bind(u.id, u.stripe_account),
-    ]);
-  }
   return before;
 }

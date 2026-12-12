@@ -6,10 +6,11 @@ import { AppError, bad, notFound, type Env, type User } from '../env';
 import { ChallengeError, clearDaily, schedule as dailySchedule, setDaily } from '../challenges.js';
 import { requireAdmin, type AppVariables } from '../auth';
 import { freeSkillShared, recordPurchase } from '../earnings';
-import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, setRefundReview, stripePay } from '../refunds';
+import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, resolveFailedRefund, setRefundReview, stripePay } from '../refunds';
 import { adminAct, adminCases, caseById, caseView } from '../purchase-help';
 import { getProject, getVersion, logEvent } from '../projects';
 import { getSettings, putSettings, SETTING_DEFS } from '../settings';
+import { commissionChangeMail } from '../mail';
 import { stripe, stripeReady } from '../stripe';
 import { clearSandbox, keyMode, sandboxSummary } from '../stripe-sandbox';
 import { stripeHealth } from '../stripe-health';
@@ -26,16 +27,24 @@ import { requireConfirmed, takeOffline } from './api';
 import { grantLicense, isPlan, revokeLicense } from '../license';
 import { acpControl, revokeAccountAccess } from '../acp-control';
 import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
-import { reportQueuePage, reviewReports, type ReviewAction } from '../store-quality';
+import { reportQueuePage, reviewReports, suspendedRatingsStmts, type ReviewAction } from '../store-quality';
+import { closeShelfRequestsStmt, decideShelf } from '../shelf-requests';
 import { pageMeta, parsePage } from '../paging';
+import { adminDraft as supportDraft, adminList as supportAdminList, adminReply as supportReply, adminSetStatus as supportSetStatus, adminTranslate as supportTranslate, adminView as supportAdminView, ticketOf as supportTicket } from '../support';
+import { usageSummary as aiUsageSummary } from '../ai';
+import { parsePounds } from '../money';
+import { adjustEarnings, adminPayouts, balanceOf, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
+import { wiseWebhookSetup } from '../wise';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
+import { riskAction, riskCase, riskMetrics, riskQueue } from '../risk-admin';
+import { recordSecurity, unlockPayouts } from '../safety';
 
 export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
 // Changes need an admin account with two-factor sign-in or a passkey (setting admin_strong_auth), and the ones that move
 // money, grant access or change who can do what need a fresh proof it is the admin, as a sign-in from a new place does.
-const CONFIRM = [/^\/purchases\/[^/]+\/refund$/, /^\/cases\//, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/, /^\/stripe-sandbox\/clear$/];
+const CONFIRM = [/^\/purchases\/[^/]+\/refund$/, /^\/cases\//, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/, /^\/stripe-sandbox\/clear$/, /^\/payouts\//, /^\/risk\/cases\/[^/]+\/action$/];
 admin.use('*', async (c, next) => {
   const me = requireAdmin(c as any);
   if (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS') return next();
@@ -113,7 +122,7 @@ admin.get('/overview', async (c) => {
   return c.json({
     users, games, plays, sales, skill_sales: skillSales, creator_fees: fees, daily: daily.results, signups: signups.results, sales_daily: salesDaily.results, flags: flags.results, ai_calls_30d: ai.results,
     jobs, picks: picks.map((p) => ({ id: p.id, slug: p.slug, title: p.title, reason: p.pick })),
-    health: { payments: stripeReady(c.env), stripe_mode: keyMode(c.env), webhook: !!c.env.STRIPE_WEBHOOK_SECRET, connect_webhook: !!c.env.STRIPE_CONNECT_WEBHOOK_SECRET, accounts_webhook: !!c.env.STRIPE_ACCOUNTS_WEBHOOK_SECRET, deploy: (!!(c.env.CF_API_TOKEN && c.env.CF_ACCOUNT_ID) && !hostingProblems(c.env).length) || c.env.DEPLOY_DRIVER === 'local', hosting: hostId(c.env), hosting_problems: hostingProblems(c.env), browser: !!c.env.BROWSER || !!(c.env as any).VERIFIER_URL, driver: c.env.DEPLOY_DRIVER, db_bytes: await dbSize(c.env) },
+    health: { payments: stripeReady(c.env), stripe_mode: keyMode(c.env), webhook: !!c.env.STRIPE_WEBHOOK_SECRET, deploy: (!!(c.env.CF_API_TOKEN && c.env.CF_ACCOUNT_ID) && !hostingProblems(c.env).length) || c.env.DEPLOY_DRIVER === 'local', hosting: hostId(c.env), hosting_problems: hostingProblems(c.env), browser: !!c.env.BROWSER || !!(c.env as any).VERIFIER_URL, driver: c.env.DEPLOY_DRIVER, db_bytes: await dbSize(c.env) },
   });
 });
 
@@ -145,7 +154,16 @@ admin.get('/flags', async (c) => {
 });
 
 admin.get('/settings', async (c) => c.json({ defs: SETTING_DEFS, values: await getSettings(c.env, true) }));
-admin.put('/settings', async (c) => c.json({ values: await putSettings(c.env, await c.req.json<Record<string, unknown>>()) }));
+admin.put('/settings', async (c) => {
+  const patch = await c.req.json<Record<string, unknown>>(), before = await getSettings(c.env, true);
+  const values = await putSettings(c.env, patch);
+  // a newly scheduled commission change is announced to creators by email (and shown in their console)
+  if (values.commission_change_on && values.commission_change_on !== before.commission_change_on) {
+    const sent = commissionChangeMail(c.env, c.get('origin')).catch((e) => { console.error('commission notice failed', e); return 0; });
+    try { c.executionCtx.waitUntil(sent); } catch { await sent; }
+  }
+  return c.json({ values });
+});
 
 // The Admin UI requests a shorter page. Keep the existing default for API callers.
 const ADMIN_PAGE = 50;
@@ -154,7 +172,7 @@ admin.get('/users', async (c) => {
   const q = (c.req.query('q') || '').trim(), like = '%' + q.replace(/[\\%_]/g, '\\$&') + '%';
   const pg = parsePage((k) => c.req.query(k), ADMIN_PAGE, ADMIN_PAGE);
   const rows = await c.env.DB.prepare(
-    `SELECT u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_plan, u.creator_until, u.created_at, u.last_seen_at, u.stripe_account, u.stripe_charges_enabled, u.stripe_country, (u.totp_enabled_at IS NOT NULL) AS two_factor,
+    `SELECT u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_plan, u.creator_until, u.created_at, u.last_seen_at, (u.totp_enabled_at IS NOT NULL) AS two_factor,
        (SELECT COUNT(*) FROM projects p WHERE p.owner_id = u.id AND p.status != 'removed') AS projects,
        (SELECT COUNT(*) FROM projects p WHERE p.owner_id = u.id AND p.status = 'live') AS live,
        (SELECT COUNT(*) FROM purchases x WHERE x.user_id = u.id AND x.status = 'paid') AS bought,
@@ -183,10 +201,14 @@ admin.patch('/users/:id', async (c) => {
     // A suspension also takes the creator's games off the store (audit H6): unlisted and not for sale, still playable by
     // the players who own them. Lifting it brings back only the games the suspension hid.
     if (b.status === 'suspended') await c.env.DB.batch([
+      ...suspendedRatingsStmts(c.env.DB, id, true),
       c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
       c.env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'owner_suspended' WHERE owner_id = ? AND hidden_at IS NULL AND status != 'removed'").bind(now(), id),
     ]);
-    else await c.env.DB.prepare("UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE owner_id = ? AND hidden_reason = 'owner_suspended'").bind(id).run();
+    else await c.env.DB.batch([
+      ...suspendedRatingsStmts(c.env.DB, id, false),
+      c.env.DB.prepare("UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE owner_id = ? AND hidden_reason = 'owner_suspended'").bind(id),
+    ]);
     // a suspended account's workbench pages, agents, and OAuth grants stop now (src/acp-control.ts)
     if (b.status === 'suspended') await revokeAccountAccess(c.env, id).catch(() => {});
   }
@@ -194,6 +216,7 @@ admin.patch('/users/:id', async (c) => {
   // turns two-factor off and they sign in with an email code alone (and can turn it on again from their account).
   if (b.two_factor === false) {
     await disableTwoFactor(c.env, id);
+    await recordSecurity(c.env, id, 'two_factor_off').catch(() => 0);
     console.log(JSON.stringify({ event: 'two_factor_reset', user: id, by: me.id }));
   }
   if (b.role === 'admin' || b.role === 'user') {
@@ -232,6 +255,7 @@ admin.patch('/games/:id', async (c) => {
   if (b.shelf === 'main' || b.shelf === 'new') {
     await c.env.DB.prepare('UPDATE projects SET shelf = ?, shelf_at = ? WHERE id = ?').bind(b.shelf, b.shelf === 'main' ? now() : null, p.id).run();
     await logEvent(c.env, p.id, 'shelf', b.shelf === 'main' ? 'Moved to the main store by a platform admin.' : 'Moved back to the New shelf by a platform admin.', null, 'admin');
+    if (b.shelf === 'main') await closeShelfRequestsStmt(c.env, p.id).run();
   }
   if (b.action === 'offline' && p.status === 'live') await takeOffline(c.env, p, 'admin');
   if (b.action === 'remove') {
@@ -319,6 +343,28 @@ admin.post('/storage-requests/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+// Creators' requests to move a game from the New shelf to the main store (src/shelf-requests.ts): waiting first, then
+// the last 30 days' decisions, each with what the platform measured for the game.
+admin.get('/shelf-requests', async (c) => {
+  const pg = parsePage((k) => c.req.query(k), 20, 100), since = now() - 30 * 86400000;
+  const where = "r.status = 'pending' OR r.decided_at > ?1";
+  const [rows, tot] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT r.id, r.project_id, r.note, r.status, r.answer, r.decided_at, r.created_at, p.title, p.slug, p.status AS game_status, p.shelf,
+         p.eng_players, p.eng_avg_s, p.eng_quit, p.rating_count, p.rating_sum, u.name AS author, u.email AS author_email
+       FROM shelf_requests r JOIN projects p ON p.id = r.project_id JOIN users u ON u.id = r.user_id
+       WHERE ${where} ORDER BY (r.status = 'pending') DESC, r.created_at DESC LIMIT ?2 OFFSET ?3`).bind(since, pg.limit, pg.offset).all(),
+    c.env.DB.prepare(`SELECT COUNT(*) AS n, SUM(CASE WHEN r.status = 'pending' THEN 1 ELSE 0 END) AS waiting FROM shelf_requests r WHERE ${where}`).bind(since).first<{ n: number; waiting: number | null }>(),
+  ]);
+  return c.json({ requests: rows.results, waiting: tot?.waiting || 0, ...pageMeta(tot?.n || 0, pg.page, pg.per_page) });
+});
+admin.post('/shelf-requests/:id', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ action?: string; answer?: string }>().catch(() => ({} as { action?: string; answer?: string }));
+  if (b.action !== 'approve' && b.action !== 'decline') throw bad('action must be "approve" or "decline".');
+  await decideShelf(c.env, me, c.req.param('id'), b.action === 'approve', b.answer);
+  return c.json({ ok: true });
+});
+
 // Versions the verification browser could not run (WebGPU, or no browser): a person checks them before they go live.
 admin.get('/reviews', async (c) => {
   const pg = parsePage((k) => c.req.query(k), 20, 100), since = now() - 30 * 86400000;
@@ -359,12 +405,90 @@ admin.get('/money', async (c) => {
   const db = c.env.DB;
   const [purchases, payments, skillPurchases] = await Promise.all([
     db.prepare("SELECT x.id, 'game' AS item, x.gifted_by, x.price_cents, x.fee_cents, x.net_cents, x.status, x.provider, x.created_at, p.title, p.slug, b.email AS buyer, o.email AS creator FROM purchases x JOIN projects p ON p.id = x.project_id JOIN users b ON b.id = x.user_id JOIN users o ON o.id = x.owner_id ORDER BY x.created_at DESC LIMIT 200").all(),
-    db.prepare('SELECT y.id, y.amount_cents, y.provider, y.status, y.created_at, u.email FROM payments y CROSS JOIN users u ON u.id = y.user_id ORDER BY y.created_at DESC LIMIT 200').all(),
+    db.prepare('SELECT y.id, y.amount_cents, y.currency, y.provider, y.status, y.created_at, u.email FROM payments y CROSS JOIN users u ON u.id = y.user_id ORDER BY y.created_at DESC LIMIT 200').all(),
     db.prepare("SELECT x.id, 'skill' AS item, x.price_cents, x.fee_cents, x.net_cents, x.status, x.provider, x.created_at, p.title, p.slug, b.email AS buyer, o.email AS creator FROM skill_purchases x JOIN projects p ON p.id = x.project_id JOIN users b ON b.id = x.user_id JOIN users o ON o.id = x.owner_id ORDER BY x.created_at DESC LIMIT 200").all(),
   ]);
   return c.json({ purchases: [...purchases.results, ...skillPurchases.results].sort((a: any, b: any) => b.created_at - a.created_at).slice(0, 200), payments: payments.results, refunds: await adminRefundRequests(c.env) });
 });
 
+// Creator payouts (payments v7.3, src/payouts.ts): requested payouts to send through Wise, and payout details to check.
+admin.get('/payouts', async (c) => c.json(await adminPayouts(c.env)));
+// Withdrawals run automatically (src/payouts.ts runPayouts). Admins see the ones that need a look, record phase 2 review
+// outcomes, set up sandbox test creators (refused on a live deployment), and can run the job or confirm a receipt.
+// Wise webhook subscriptions for this profile (src/wise.ts wiseWebhookSetup): GET shows them, POST adds the missing ones,
+// all to this deployment's public /api/wise/webhook (PUBLIC_ORIGIN, never the admin subdomain the request came from).
+const wiseHookUrl = (c: { env: Env; req: { url: string } }) => `${String(c.env.PUBLIC_ORIGIN || new URL(c.req.url).origin).replace(/\/$/, '')}/api/wise/webhook`;
+admin.get('/payouts/wise-webhooks', async (c) => c.json(await wiseWebhookSetup(c.env, wiseHookUrl(c), false)));
+admin.post('/payouts/wise-webhooks', async (c) => c.json(await wiseWebhookSetup(c.env, wiseHookUrl(c), true)));
+admin.post('/payouts/run', async (c) => c.json({ ok: true, result: await runPayouts(c.env, await getSettings(c.env)) }));
+admin.post('/payouts/:id/received', async (c) => { await confirmReceipt(c.env, null, c.req.param('id')); return c.json({ ok: true }); });
+admin.post('/payouts/profiles/:user/review', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ identity?: string; tax?: string }>().catch(() => ({} as Record<string, string>));
+  await reviewProfile(c.env, me.id, c.req.param('user'), { identity: b.identity as 'approved', tax: b.tax as 'approved' });
+  return c.json({ ok: true });
+});
+// v7.5 review results (src/payouts.ts recordChecks): the payout name check sent to review, the fallback check's bank
+// document, the Tier 2 identity check, the tax-form status and TIN match, and the first-payout review. References only.
+admin.post('/payouts/profiles/:user/checks', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+  return c.json({ ok: true, profile: await recordChecks(c.env, me.id, c.req.param('user'), b) });
+});
+admin.post('/payouts/profiles/:user/fixture', async (c) => {
+  const me = requireAdmin(c as any);
+  return c.json({ ok: true, profile: await seedFixtureCreator(c.env, me.id, c.req.param('user')) });
+});
+// A final settlement when a creator's account or agreement ends (v7.3 §5): what is available, even below the minimum,
+// quoted for the creator to authorise. Holds and open refunds or disputes are still respected.
+admin.post('/payouts/final/:user', async (c) => {
+  const user = c.req.param('user'), bal = await balanceOf(c.env, user);
+  if (bal.available <= 0) throw new AppError(409, 'Nothing is available to settle yet.', 'payout_amount');
+  return c.json({ ok: true, quote: await requestPayout(c.env, await getSettings(c.env), user, bal.available, undefined, { final: true }) });
+});
+// A correction to a creator's earnings (for example a payment returned outside Wise's reports): signed pounds and a note,
+// kept with the admin's id. The same key twice counts once.
+admin.post('/payouts/adjust/:user', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ amount?: string; note?: string; key?: string }>().catch(() => ({} as { amount?: string; note?: string; key?: string }));
+  const raw = String(b.amount ?? '').trim(), neg = raw.startsWith('-'), pence = parsePounds(neg ? raw.slice(1) : raw);
+  if (pence == null) throw new AppError(400, 'Enter a non-zero amount in pounds.', 'amount_nonzero');
+  return c.json({ ok: await adjustEarnings(c.env, me.id, c.req.param('user'), neg ? -pence : pence, String(b.note || ''), b.key || undefined) });
+});
+// A Stripe refund that failed: the sale was given back automatically; an admin follows up with the buyer and marks it
+// resolved with a note.
+admin.post('/payouts/failed-refunds/:id/resolve', async (c) => {
+  const b = await c.req.json<{ note?: string }>().catch(() => ({} as { note?: string }));
+  if (!(await resolveFailedRefund(c.env, c.req.param('id'), String(b.note || '')))) throw new AppError(409, 'This refund has no open failure.', 'not_found');
+  return c.json({ ok: true });
+});
+// Sales whose Stripe settlement was not in GBP: listed for investigation, released once reconciled.
+admin.get('/payouts/settlement-holds', async (c) => c.json({ holds: (await c.env.DB.prepare(`SELECT 'game' AS item, id, owner_id, price_cents, currency, settlement_issue, created_at FROM purchases WHERE settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%'
+  UNION ALL SELECT 'skill', id, owner_id, price_cents, currency, settlement_issue, created_at FROM skill_purchases WHERE settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%' ORDER BY created_at LIMIT 200`).all()).results }));
+admin.post('/payouts/settlement-holds/:item/:id/release', async (c) => {
+  const item = c.req.param('item') === 'skill' ? 'skill' as const : 'game' as const, b = await c.req.json<{ note?: string }>().catch(() => ({} as { note?: string }));
+  if (!String(b.note || '').trim()) throw bad('Say how the settlement was reconciled.');
+  if (!(await releaseSettlementHold(c.env, item, c.req.param('id'), String(b.note)))) throw new AppError(409, 'This sale has no settlement hold.', 'not_found');
+  return c.json({ ok: true });
+});
+// Sales held for a risk reason (v7.5 §3.1: buyer–creator link, velocity, early fraud warning): released after review.
+admin.post('/payouts/risk-holds/:item/:id/release', async (c) => {
+  const item = c.req.param('item') === 'skill' ? 'skill' as const : 'game' as const, b = await c.req.json<{ note?: string }>().catch(() => ({} as { note?: string }));
+  if (!String(b.note || '').trim()) throw new AppError(400, 'Say why the hold can be released.', 'note_required');
+  if (!(await releaseRiskHold(c.env, item, c.req.param('id'), String(b.note)))) throw new AppError(409, 'This sale has no risk hold.', 'not_found');
+  return c.json({ ok: true });
+});
+// The creator risk model (src/risk.ts, src/risk-admin.ts): the queue of cases, one case, and a reviewer's actions.
+// Account safety track (risk model §8.4): payout details locked after a creator said recent changes were not them.
+admin.post('/payouts/profiles/:id/unlock', async (c) => {
+  requireAdmin(c as any);
+  await unlockPayouts(c.env, c.req.param('id'));
+  return c.json({ ok: true });
+});
+admin.get('/risk/metrics', async (c) => c.json(await riskMetrics(c.env, await getSettings(c.env))));
+admin.get('/risk/cases', async (c) => c.json(await riskQueue(c.env, { shadow: c.req.query('shadow') === '1' })));
+admin.get('/risk/cases/:id', async (c) => c.json(await riskCase(c.env, c.req.param('id'))));
+admin.post('/risk/cases/:id/action', async (c) => {
+  const me = requireAdmin(c as any);
+  return c.json(await riskAction(c.env, await getSettings(c.env), me.id, c.req.param('id'), await c.req.json<Record<string, unknown>>().catch(() => ({}))));
+});
 admin.get('/money/refunds', async (c) => {
   const pg = parsePage((k) => c.req.query(k), 20, 100);
   const { refunds, total, waiting } = await adminRefundRequestsPage(c.env, { limit: pg.limit, offset: pg.offset });
@@ -375,10 +499,10 @@ admin.get('/money/sales', async (c) => {
   const pg = parsePage((k) => c.req.query(k), 20, 100);
   const [rows, tot] = await Promise.all([
     c.env.DB.prepare(`SELECT * FROM (
-        SELECT x.id, 'game' AS item, x.gifted_by, x.price_cents, x.fee_cents, x.net_cents, x.status, x.provider, x.created_at, p.title, p.slug, b.email AS buyer, o.email AS creator
+        SELECT x.id, 'game' AS item, x.gifted_by, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.presentment_currency, x.presentment_amount, x.status, x.provider, x.created_at, p.title, p.slug, b.email AS buyer, o.email AS creator
         FROM purchases x JOIN projects p ON p.id = x.project_id JOIN users b ON b.id = x.user_id JOIN users o ON o.id = x.owner_id
         UNION ALL
-        SELECT x.id, 'skill' AS item, NULL AS gifted_by, x.price_cents, x.fee_cents, x.net_cents, x.status, x.provider, x.created_at, p.title, p.slug, b.email AS buyer, o.email AS creator
+        SELECT x.id, 'skill' AS item, NULL AS gifted_by, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.presentment_currency, x.presentment_amount, x.status, x.provider, x.created_at, p.title, p.slug, b.email AS buyer, o.email AS creator
         FROM skill_purchases x JOIN projects p ON p.id = x.project_id JOIN users b ON b.id = x.user_id JOIN users o ON o.id = x.owner_id
       ) ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2`).bind(pg.limit, pg.offset).all(),
     c.env.DB.prepare('SELECT (SELECT COUNT(*) FROM purchases) + (SELECT COUNT(*) FROM skill_purchases) AS n').first<{ n: number }>(),
@@ -389,7 +513,7 @@ admin.get('/money/sales', async (c) => {
 admin.get('/money/payments', async (c) => {
   const pg = parsePage((k) => c.req.query(k), 20, 100);
   const [rows, tot] = await Promise.all([
-    c.env.DB.prepare('SELECT y.id, y.amount_cents, y.provider, y.status, y.created_at, u.email FROM payments y CROSS JOIN users u ON u.id = y.user_id ORDER BY y.created_at DESC LIMIT ?1 OFFSET ?2').bind(pg.limit, pg.offset).all(),
+    c.env.DB.prepare('SELECT y.id, y.amount_cents, y.currency, y.provider, y.status, y.created_at, u.email FROM payments y CROSS JOIN users u ON u.id = y.user_id ORDER BY y.created_at DESC LIMIT ?1 OFFSET ?2').bind(pg.limit, pg.offset).all(),
     c.env.DB.prepare('SELECT COUNT(*) AS n FROM payments').first<{ n: number }>(),
   ]);
   return c.json({ payments: rows.results, ...pageMeta(tot?.n || 0, pg.page, pg.per_page) });
@@ -446,7 +570,7 @@ admin.post('/grant-game', async (c) => {
   // A grant never credits the creator (audit M7): no money moves, so the sale counts nothing for them.
   if (b.credit) throw bad('A grant credits the creator nothing: no money moves. A creator owed money is paid outside the platform.');
   const s = await getSettings(c.env);
-  await recordPurchase(c.env, { ...s, platform_fee_percent: 100 }, { userId: u.id, projectId: p.id, ownerId: p.owner_id, title: p.title, priceCents: 0, provider: 'admin', providerRef: 'grant:' + rid(12), openImplementation: freeSkillShared(p) });
+  await recordPurchase(c.env, s, { userId: u.id, projectId: p.id, ownerId: p.owner_id, title: p.title, priceCents: 0, commissionBps: 10000, provider: 'admin', providerRef: 'grant:' + rid(12), openImplementation: freeSkillShared(p) });
   return c.json({ ok: true });
 });
 
@@ -496,12 +620,12 @@ admin.get('/social-reports', async (c) => {
   const [rows, tot] = await Promise.all([
     c.env.DB.prepare(`SELECT r.*, a.name AS reporter_name, a.email AS reporter_email, b.name AS target_name, b.email AS target_email, b.status AS target_status,
         (SELECT COUNT(*) FROM social_reports x WHERE x.target_id = r.target_id) AS target_reports
-        FROM social_reports r JOIN users a ON a.id = r.reporter_id JOIN users b ON b.id = r.target_id WHERE ${status} ORDER BY r.created_at DESC LIMIT ?1 OFFSET ?2`).bind(pg.limit, pg.offset).all<Record<string, any>>(),
+        FROM social_reports r JOIN users a ON a.id = r.reporter_id JOIN users b ON b.id = r.target_id WHERE ${status} ORDER BY CASE WHEN r.status = 'open' THEN COALESCE(r.ai_risk, 0.5) ELSE 0 END DESC, r.created_at DESC LIMIT ?1 OFFSET ?2`).bind(pg.limit, pg.offset).all<Record<string, any>>(),
     c.env.DB.prepare(`SELECT COUNT(*) AS n FROM social_reports r WHERE ${status}`).first<{ n: number }>(),
   ]);
   return c.json({
     reports: rows.results.map((r) => { let ctx: { messages?: unknown[] } = {}; try { ctx = JSON.parse(r.context || '{}'); } catch { /* bad row */ }
-      return { id: r.id, reason: r.reason, detail: r.detail, status: r.status, created_at: r.created_at, handled_at: r.handled_at, messages: ctx.messages || [],
+      return { id: r.id, reason: r.reason, detail: r.detail, status: r.status, created_at: r.created_at, handled_at: r.handled_at, messages: ctx.messages || [], ai: r.ai_risk == null ? null : { risk: r.ai_risk, severity: r.ai_severity },
         reporter: { id: r.reporter_id, name: r.reporter_name, email: r.reporter_email }, target: { id: r.target_id, name: r.target_name, email: r.target_email, status: r.target_status, reports: r.target_reports } }; }),
     ...pageMeta(tot?.n || 0, pg.page, pg.per_page),
   });
@@ -513,4 +637,45 @@ admin.post('/social-reports/:id', async (c) => {
   const r = await c.env.DB.prepare('UPDATE social_reports SET status = ?, handled_by = ?, handled_at = ? WHERE id = ?').bind(b.status, me.id, now(), c.req.param('id')).run();
   if (!r.meta.changes) throw notFound('No such report.');
   return c.json({ ok: true });
+});
+
+// ----- support requests (src/support.ts) and the AI layer (src/ai.ts) -----------------------------------------------
+// The queue: waiting requests first, ordered by the AI's urgency hint (unsorted ones in the middle), then the oldest.
+// A draft or a translation is only shown to the admin, who edits and sends the answer themselves.
+admin.get('/support', async (c) => {
+  const pg = parsePage((k) => c.req.query(k), 20, 100);
+  const st = String(c.req.query('status') || 'waiting');
+  const status = (['waiting', 'answered', 'closed', 'all'].includes(st) ? st : 'waiting') as 'waiting' | 'answered' | 'closed' | 'all';
+  const r = await supportAdminList(c.env, { status, limit: pg.limit, offset: pg.offset });
+  return c.json({ tickets: r.tickets, waiting: r.waiting, ...pageMeta(r.total, pg.page, pg.per_page) });
+});
+admin.get('/support/:id', async (c) => {
+  const t = await supportTicket(c.env, c.req.param('id'));
+  if (!t) throw notFound('No such request.');
+  return c.json({ ticket: await supportAdminView(c.env, t) });
+});
+admin.post('/support/:id/reply', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ body?: string; close?: boolean }>().catch(() => ({} as { body?: string; close?: boolean }));
+  const sites = c.get('sites');
+  const t = await supportReply(c.env, me.id, c.req.param('id'), b.body, b.close === true, sites.play, sites.creator);
+  return c.json({ ticket: await supportAdminView(c.env, t) });
+});
+admin.post('/support/:id/status', async (c) => {
+  const b = await c.req.json<{ status?: string }>().catch(() => ({} as { status?: string }));
+  if (b.status !== 'open' && b.status !== 'closed') throw bad('status must be open or closed.');
+  return c.json({ ticket: await supportAdminView(c.env, await supportSetStatus(c.env, c.req.param('id'), b.status)) });
+});
+admin.post('/support/:id/draft', async (c) => {
+  const text = await supportDraft(c.env, c.req.param('id'));
+  if (!text) throw new AppError(503, 'No draft could be written just now. Try again, or write the answer yourself.', 'ai_unavailable');
+  return c.json({ draft: text });
+});
+admin.post('/support/:id/translate', async (c) => {
+  const b = await c.req.json<{ target?: string }>().catch(() => ({} as { target?: string }));
+  const target = ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es'].includes(String(b.target)) ? String(b.target) : 'en';
+  return c.json({ translations: await supportTranslate(c.env, c.req.param('id'), target) });
+});
+admin.get('/ai-usage', async (c) => {
+  const days = Math.max(1, Math.min(30, Number(c.req.query('days')) || 7));
+  return c.json(await aiUsageSummary(c.env, days));
 });

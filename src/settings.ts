@@ -1,5 +1,7 @@
+import { PAYOUT_COUNTRIES_DEFAULT } from './regions';
 import { bad, type Env } from './env';
 import { now } from './util';
+import { COMMISSION_NOTICE_DAYS, commissionChangeAt } from './money';
 
 // Every product parameter the admin can change. `public` ones are sent to the web app.
 export const SETTING_DEFS = {
@@ -9,6 +11,10 @@ export const SETTING_DEFS = {
   signups_open: { v: true, type: 'bool', group: 'Access', label: 'Allow new sign-ups', public: true },
   require_login_to_play: { v: true, type: 'bool', group: 'Access', label: 'Require login to play', public: true },
   admin_strong_auth: { v: true, type: 'bool', group: 'Access', label: 'Admins need two-factor sign-in or a passkey to make changes', public: false },
+
+  // Money (payments v7.3, src/money.ts): every amount below is GBP pence, entered in pounds. GBP is the only business
+  // currency; checkout stays closed until an admin has confirmed the GBP prices (a USD number never becomes pence).
+  gbp_prices_confirmed: { v: false, type: 'bool', group: 'Money', label: 'GBP prices are confirmed: licenses, games, gifts and build skills can be bought (prices, sale and price limits below are in pounds)', public: true },
 
   // Creator licenses (src/license.ts): both one-time payments. 0 makes that license free: it is granted at once.
   license_term_cents: { v: 1000, type: 'cents', group: 'Creator license', label: 'Price of the time-limited creator license (one-time payment, not a subscription)', public: true },
@@ -20,11 +26,17 @@ export const SETTING_DEFS = {
   // The creator assistant on the Creator site (src/assistant.ts, assistant/): only for accounts with a valid license.
   assistant_enabled: { v: true, type: 'bool', group: 'Creator license', label: 'Show the creator assistant on the Creator site to accounts with a valid creator license', public: true },
   assistant_daily_messages: { v: 80, type: 'int', group: 'Creator license', label: 'Messages each account can send the creator assistant per day (0: no limit)', public: false },
+  // The player assistant on the Play site (src/assistant.ts, assistant/): any signed-in account.
+  player_assistant_enabled: { v: true, type: 'bool', group: 'AI', label: 'Show the player assistant on the Play site to signed-in players', public: true },
+  player_assistant_daily_messages: { v: 30, type: 'int', group: 'AI', label: 'Messages each account can send the player assistant per day (0: no limit)', public: false },
+  // The AI layer (src/ai.ts): which models each task tries, in order. Empty: the defaults shown under Admin, Support.
+  ai_models: { v: '', type: 'text', group: 'AI', label: 'Models per AI task, as "task=model,model; task=model" (empty: the defaults; tasks and their defaults are listed under Helpdesk, AI usage)', public: false },
+  support_ai_triage: { v: true, type: 'bool', group: 'AI', label: 'Sort new support requests and reports with AI (topic, urgency, likely rule-breaking): hints for the queue, never a decision', public: false },
 
-  // Paid games are sold by their creators, on their own Stripe account (docs/stripe.md): the platform takes its cut as an
-  // application fee, and Stripe takes its processing fee from the creator. Nothing here holds or pays out creator money.
-  platform_fee_percent: { v: 10, type: 'number', group: 'Paid games', label: 'Platform cut of each game sale (percent)', public: true },
-  platform_fee_open_percent: { v: 5, type: 'number', group: 'Paid games', label: 'Platform cut of each sale of a game that shares its build skill for free (percent; a game whose skill is sold pays the standard cut)', public: true },
+  // Horylo LLC sells every game (payments v7.3, docs/payments-gbp.md). One commission comes off the discounted, pre-tax GBP
+  // sale and covers the Stripe and Wise fees Horylo pays; the rate is locked on each order when it is placed.
+  platform_fee_percent: { v: 15, type: 'number', group: 'Paid games', label: 'Platform commission on each game and gift sale (percent of the discounted price before tax; it covers Stripe and Wise fees, nothing else is deducted from the creator)', public: true },
+  platform_fee_open_percent: { v: 8, type: 'number', group: 'Paid games', label: 'Platform commission on each game and gift sale while the game shares its build skill for free (Open Implementation, percent)', public: true },
   game_price_min_cents: { v: 199, type: 'cents', group: 'Paid games', label: 'Lowest price a paid game can have', public: true },
   game_price_max_cents: { v: 9999, type: 'cents', group: 'Paid games', label: 'Highest price a paid game can have', public: true },
   paid_games_enabled: { v: true, type: 'bool', group: 'Paid games', label: 'Allow creators to sell games', public: true },
@@ -42,11 +54,134 @@ export const SETTING_DEFS = {
   sale_max_days: { v: 30, type: 'int', group: 'Paid games', label: 'Longest sale a creator can run (days)', public: true },
   sale_min_percent_off: { v: 10, type: 'int', group: 'Paid games', label: 'Smallest discount a sale can offer (percent off the regular price)', public: true },
   sale_price_min_cents: { v: 99, type: 'cents', group: 'Paid games', label: 'Lowest price a game can have on sale', public: true },
+  min_paid_price_cents: { v: 0, type: 'cents', group: 'Paid games', label: 'Lowest price, after every discount, a game, gift or build skill can be sold for, so the commission covers the fixed card fee (0: not set yet, and paid checkout stays closed)', public: true },
   sale_gap_days: { v: 30, type: 'int', group: 'Paid games', label: 'Days a game waits after a sale ends, or after its price goes up, before a new sale can start (0: no wait)', public: true },
   refund_limit_days: { v: 30, type: 'int', group: 'Paid games', label: 'Period for the refund limit (days)', public: true },
   // Creator payouts (/legal/creators, /legal/payouts): the legal pages read these, so changing them changes the terms
   payout_min_cents: { v: 10000, type: 'cents', group: 'Paid games', label: 'Lowest amount of available earnings a creator can ask to be paid out (shown in the creator agreement and payout policy)', public: true },
   earnings_hold_days: { v: 14, type: 'int', group: 'Paid games', label: "Days after a sale before a creator's earnings from it become available for payout (shown in the creator agreement and payout policy)", public: true },
+  // Automatic withdrawals through Wise (src/payouts.ts). Off until the live route has been verified end to end.
+  payouts_enabled: { v: false, type: 'bool', group: 'Payouts', label: 'Creators can withdraw available earnings; authorised withdrawals are sent through Wise automatically', public: true },
+  payout_fee_cap_percent: { v: 5, type: 'number', group: 'Payouts', label: 'Highest Wise fee, as a percent of the withdrawal, a route may cost before the withdrawal waits (the fee is always paid by HearthCade)' },
+  // Cash Horylo always keeps in its Wise GBP balance (payments v7.3 §7). A fresh deployment funds nothing until the owner
+  // has approved a floor and payout_reserve_floor_set says so.
+  payout_reserve_floor_cents: { v: 0, type: 'cents', group: 'Payouts', label: 'GBP operating reserve kept in the Wise balance: withdrawals are funded only from cash above it' },
+  payout_reserve_floor_set: { v: false, type: 'bool', group: 'Payouts', label: 'The owner has approved the GBP reserve floor above (until then no withdrawal is funded)' },
+  payout_account_hold_hours: { v: 48, type: 'int', group: 'Payouts', label: 'Hours a changed payout account waits before a withdrawal can use it' },
+  payout_action_days: { v: 7, type: 'int', group: 'Payouts', label: 'Days a creator has to complete a security or account step before an unfunded withdrawal is cancelled and its amount returned' },
+  // Where creator payouts are open (src/regions.ts explains the default). Shown on the legal pages.
+  // Stripe Tax (Basic): off until the owner has added the UK VAT and EU non-Union OSS registrations in the Stripe
+  // Dashboard. On, Checkout calculates tax with prices treated as tax-inclusive, so a buyer pays the listed price and
+  // the tax comes out of it before the creator split (src/earnings.ts recordPurchase). Codes: docs.stripe.com/tax/tax-codes.
+  stripe_tax_enabled: { v: false, type: 'bool', group: 'Paid games', label: 'Calculate tax at checkout with Stripe Tax (turn on only after the tax registrations are added in the Stripe Dashboard); prices include tax' },
+  tax_code_game: { v: 'txcd_10201000', type: 'text', group: 'Paid games', label: 'Stripe tax code for games and gifts (default: Video Games - downloaded - non subscription - with permanent rights)' },
+  tax_code_skill: { v: 'txcd_10000000', type: 'text', group: 'Paid games', label: 'Stripe tax code for build skills (default: General - Electronically Supplied Services)' },
+  tax_code_license: { v: 'txcd_10103001', type: 'text', group: 'Paid games', label: 'Stripe tax code for creator licenses (default: Software as a service - business use)' },
+  payout_countries: { v: PAYOUT_COUNTRIES_DEFAULT, type: 'text', group: 'Payouts', label: 'Countries where creators can be paid, comma-separated ISO codes (local-currency routes Wise sends to); empty opens every country except sanctioned ones', public: true },
+  payout_alipay_enabled: { v: false, type: 'bool', group: 'Payouts', label: 'Offer Alipay (mainland China, GBP to CNY) as a payout method; only after Wise has confirmed the purpose and recipient type', public: true },
+  // Payments v7.5 §7.1, §3.1, §3.2 and §3. A value of 0 below means the owner has not set it yet ("Pending"): the feature it
+  // guards stays off, or (where the spec says so) the payouts it protects stay closed.
+  // Launch default (2026-12-12, from the live Wise docs): every payout currency except BRL (needs transferNature on the
+  // quote, not built) and CNY (Alipay, behind its own switch). Routes that need a transfer purpose (AED, INR, PHP, THB,
+  // IDR, KRW) are filled by src/wise.ts transferDetails; a route asking for anything it cannot fill waits for an admin.
+  payout_recipient_currencies: { v: 'GBP,EUR,USD,CAD,AUD,NZD,HKD,SGD,KRW,CHF,SEK,NOK,DKK,PLN,CZK,RON,TRY,ZAR,MYR,PHP,THB,VND,ILS', type: 'text', group: 'Payouts', label: 'Currencies creators can be paid in, comma-separated ISO codes (empty: every route that passes the payout name check)', public: true },
+  payout_requirements_cache_hours: { v: 24, type: 'int', group: 'Payouts', label: "Hours Wise's account requirements for a currency are reused when building the payout account form (always asked again before an account is created)" },
+  payout_verification_retries: { v: 0, type: 'int', group: 'Payouts', label: 'Times a creator re-enters an account Wise could not check before the fallback check is used instead (0: not set, the creator keeps retrying)' },
+  payout_first_review: { v: true, type: 'bool', group: 'Payouts', label: "Each creator's first withdrawal waits for an owner to review the sales behind it" },
+  email_change_hold_hours: { v: 48, type: 'int', group: 'Payouts', label: 'Hours withdrawals wait after the sign-in email of the account changes' },
+  payout_wait_alert_days: { v: 3, type: 'int', group: 'Payouts', label: 'Business days the oldest withdrawal may wait for cash before the owner is alerted to top up the Wise balance' },
+  dispute_fee_cents: { v: 2000, type: 'cents', group: 'Payouts', label: "Stripe's dispute fee, counted with each open dispute or early fraud warning in the reserve floor" },
+  new_creator_days: { v: 90, type: 'int', group: 'Payouts', label: "Days from a creator's first sale during which they count as new (new-creator reserve)" },
+  new_creator_reserve_set: { v: false, type: 'bool', group: 'Payouts', label: 'The owner has set the new-creator reserve below (until then new creators cannot withdraw)' },
+  new_creator_reserve_percent: { v: 0, type: 'number', group: 'Payouts', label: "Share of each new creator's sale kept in reserve after the sale (percent)" },
+  new_creator_reserve_days: { v: 30, type: 'int', group: 'Payouts', label: 'Days each sale of a new creator keeps that share in reserve; released automatically when no dispute arrives' },
+  // Sale risk checks (src/earnings.ts riskCheck, chargeRiskCheck, buyerCardCheck). Each one looks for an abnormal pattern and holds only the sales that show it, until an
+  // admin releases them; a game that simply sells well is never held for how much or how fast it sells.
+  risk_radar_hold: { v: 'highest', type: 'select', options: ['elevated', 'highest', 'off'], group: 'Sale risk checks', label: "Hold a sale when Stripe Radar rates its payment at this risk level or above, or puts it in manual review (off: Radar's rating is not used)" },
+  risk_mode_sale_same_network: { v: 'flag', type: 'select', options: ['shadow', 'flag', 'hold'], group: 'Sale risk checks', label: "A sale whose buyer used a network the creator signed in from in 90 days: hold it, or only flag it for the risk model" },
+  risk_mode_sale_same_domain: { v: 'flag', type: 'select', options: ['shadow', 'flag', 'hold'], group: 'Sale risk checks', label: "A sale whose buyer shares the creator's private email domain: hold it, or only flag it for the risk model" },
+  risk_mode_sale_same_card: { v: 'flag', type: 'select', options: ['shadow', 'flag', 'hold'], group: 'Sale risk checks', label: "A sale paid with a card the creator has paid with: hold it, or only flag it (the risk model holds once linked_strong fires)" },
+  risk_mode_sale_double_weak: { v: 'hold', type: 'select', options: ['shadow', 'flag', 'hold'], group: 'Sale risk checks', label: "A sale showing two weak facts of different kinds (a link to the creator and a risky payment rating or a ghost buyer): hold it for review" },
+  risk_mode_sale_one_buyer: { v: 'flag', type: 'select', options: ['shadow', 'flag', 'hold'], group: 'Sale risk checks', label: "One buyer behind most of a creator's week: hold that buyer's sales, or only flag them for the risk model" },
+  risk_buyer_cards_per_day: { v: 4, type: 'int', group: 'Sale risk checks', label: "Different cards one buyer pays or tries to pay with in 24 hours from which that buyer's sales in those 24 hours are held (card testing; 0: off)" },
+  risk_buyer_failed_payments_per_day: { v: 5, type: 'int', group: 'Sale risk checks', label: "Failed card payments by one buyer in 24 hours from which that buyer's sales in those 24 hours are held (card testing; 0: off)" },
+  risk_one_buyer_percent: { v: 50, type: 'number', group: 'Sale risk checks', label: "Share of a creator's sales in the last 7 days paid for by one buyer (their own copies and gifts) from which that buyer's sales are held (0: off)" },
+  risk_one_buyer_min_sales: { v: 10, type: 'int', group: 'Sale risk checks', label: "Sales a creator needs in those 7 days before the one-buyer share is looked at (below it, a few sales from one fan are normal)" },
+  // Creator risk model v1.0 (src/risk.ts, docs/risk-model.md). Signals combine into a level per creator; only strong or
+  // conclusive evidence holds money, and only on the sales it names. Each signal has a mode: off; shadow (computed and
+  // shown to admins, no effect); flag (counts towards the level, its sales are listed for review); hold (also holds the
+  // sales a strong signal names).
+  risk_model_enabled: { v: true, type: 'bool', group: 'Creator risk model', label: 'Evaluate creators with the risk model (signals, levels and cases)' },
+  risk_mode_fraud_cluster: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal fraud_cluster: fraud-confirmed sales from several cards and payers" },
+  risk_mode_fraud_watch: { v: 'flag', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal fraud_watch: a few fraud-confirmed sales" },
+  risk_mode_radar_share: { v: 'flag', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal radar_share: a high share of sales rated risky by Stripe Radar" },
+  risk_mode_decline_storm: { v: 'flag', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal decline_storm: a burst of failed card payments on the creator's listings" },
+  risk_mode_ghost_share: { v: 'shadow', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal ghost_share: most game sales from brand-new accounts that never play" },
+  risk_mode_payer_concentration: { v: 'flag', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal payer_concentration: one payer behind most of a week of sales" },
+  risk_mode_subsidy_extraction: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal subsidy_extraction: platform-funded discounts used by linked or ghost buyers" },
+  risk_mode_refund_cycling: { v: 'flag', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal refund_cycling: repeated refunds by linked payers" },
+  risk_mode_linked_strong: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal linked_strong: sales paid with a card the creator has used" },
+  risk_mode_linked_weak_cluster: { v: 'flag', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal linked_weak_cluster: many sales from the creator's own networks or email domain" },
+  risk_mode_own_payment_fraud: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal own_payment_fraud: a fraud report on a payment made by the creator's own account" },
+  risk_mode_shared_recipient: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal shared_recipient: the payout account matches another creator's" },
+  risk_mode_closed_relink_soft: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal closed_relink_soft: a card shared with a creator closed for fraud" },
+  risk_mode_closed_relink: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal closed_relink: payout account or identity of a creator closed for fraud" },
+  risk_mode_linked_fraud: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal linked_fraud: fraud-confirmed sales paid by accounts linked to the creator by card" },
+  risk_mode_repeat_cluster: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal repeat_cluster: a second fraud cluster within 180 days" },
+  risk_mode_value_transfer: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal value_transfer: red line: high-value sales from a few payers who never play" },
+  risk_mode_mutual_purchases: { v: 'flag', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal mutual_purchases: red line: two creators buying each other's items" },
+  risk_mode_linked_creators_threshold: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal linked_creators_threshold: red line: linked creators staying under the identity-check threshold" },
+  risk_mode_third_party_payout: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal third_party_payout: red line: payout accounts in someone else's name" },
+  risk_mode_payee_conflict: { v: 'flag', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal payee_conflict: red line: payout, tax and sign-in countries all differ" },
+  risk_mode_sanctioned_access: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal sanctioned_access: red line: sign-ins from sanctioned places" },
+  risk_mode_content_redline_live: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal content_redline_live: red line: a live game refused or hidden in a red-line category" },
+  risk_mode_content_redline_attempts: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal content_redline_attempts: red line: several versions refused in red-line categories" },
+  risk_mode_offplatform_payment: { v: 'hold', type: 'select', options: ['off', 'shadow', 'flag', 'hold'], group: 'Creator risk model', label: "Signal offplatform_payment: red line: payments taken outside the platform's checkout" },
+  risk_fraud_cluster_cards: { v: 3, type: 'int', group: 'Creator risk model', label: "fraud_cluster: different cards among fraud-confirmed sales" },
+  risk_fraud_cluster_payers: { v: 3, type: 'int', group: 'Creator risk model', label: "fraud_cluster: different payers among fraud-confirmed sales" },
+  risk_fraud_cluster_percent: { v: 5, type: 'number', group: 'Creator risk model', label: "fraud_cluster: fraud-confirmed share of paid sales (percent)" },
+  risk_fraud_cluster_days: { v: 60, type: 'int', group: 'Creator risk model', label: "fraud_cluster and fraud_watch: window in days" },
+  risk_fraud_watch_cards: { v: 2, type: 'int', group: 'Creator risk model', label: "fraud_watch: different cards among fraud-confirmed sales" },
+  risk_fraud_watch_percent: { v: 1, type: 'number', group: 'Creator risk model', label: "fraud_watch: fraud-confirmed share of paid sales (percent)" },
+  risk_radar_share_min_sales: { v: 5, type: 'int', group: 'Creator risk model', label: "radar_share: sales in 30 days before the share is looked at" },
+  risk_radar_share_percent: { v: 30, type: 'number', group: 'Creator risk model', label: "radar_share: share of sales rated elevated or highest (percent)" },
+  risk_decline_storm_failures: { v: 20, type: 'int', group: 'Creator risk model', label: "decline_storm: failed card payments on the listings in 24 hours" },
+  risk_decline_storm_ratio: { v: 3, type: 'number', group: 'Creator risk model', label: "decline_storm: failures as a multiple of successful payments" },
+  risk_ghost_min_sales: { v: 10, type: 'int', group: 'Creator risk model', label: "ghost_share: game sales at least 7 days old in 30 days" },
+  risk_ghost_percent: { v: 60, type: 'number', group: 'Creator risk model', label: "ghost_share: share of them from ghost buyers (percent)" },
+  risk_ghost_account_age_hours: { v: 24, type: 'int', group: 'Creator risk model', label: "ghost buyer: account younger than this at the purchase (hours)" },
+  risk_ghost_play_days: { v: 7, type: 'int', group: 'Creator risk model', label: "ghost buyer: days after the purchase with no play" },
+  risk_ghost_platform_guard_percent: { v: 30, type: 'number', group: 'Creator risk model', label: "ghost_share is off while the platform-wide ghost share this week is at or above this (play tracking may be down; percent)" },
+  risk_subsidy_min_sales: { v: 3, type: 'int', group: 'Creator risk model', label: "subsidy_extraction: discounted sales by linked or ghost buyers in 30 days" },
+  risk_subsidy_min_pence: { v: 2000, type: 'cents', group: 'Creator risk model', label: "subsidy_extraction: or this much platform-funded discount" },
+  risk_refund_cycle_count: { v: 3, type: 'int', group: 'Creator risk model', label: "refund_cycling: refunds by linked payers, or buy-and-refund cycles by one payer, in 30 days" },
+  risk_linked_strong_sales: { v: 3, type: 'int', group: 'Creator risk model', label: "linked_strong: sales from payers who used a card the creator has used, in 30 days" },
+  risk_linked_strong_pence: { v: 5000, type: 'cents', group: 'Creator risk model', label: "linked_strong: or this much of such sales" },
+  risk_linked_weak_sales: { v: 5, type: 'int', group: 'Creator risk model', label: "linked_weak_cluster: sales from payers on the creator's networks or private email domain, in 30 days" },
+  risk_linked_weak_percent: { v: 50, type: 'number', group: 'Creator risk model', label: "linked_weak_cluster: and at least this share of the creator's sales (percent)" },
+  risk_weak_expiry_days: { v: 30, type: 'int', group: 'Creator risk model', label: "Days after its conditions last held that a weak signal expires" },
+  risk_strong_expiry_days: { v: 90, type: 'int', group: 'Creator risk model', label: "Days after its conditions last held that a strong signal expires (red lines never expire unreviewed)" },
+  risk_review_sla_hours_l2: { v: 120, type: 'int', group: 'Creator risk model', label: "Business hours to review a case at L2" },
+  risk_review_sla_hours_l3: { v: 72, type: 'int', group: 'Creator risk model', label: "Business hours to review a case at L3" },
+  risk_review_sla_hours_redline: { v: 24, type: 'int', group: 'Creator risk model', label: "Business hours to review a red-line case" },
+  risk_review_sla_hours_appeal: { v: 120, type: 'int', group: 'Creator risk model', label: "Business hours to answer a creator's appeal" },
+  risk_established_days: { v: 90, type: 'int', group: 'Creator risk model', label: "Established creator: days since the first sale" },
+  risk_established_sales: { v: 50, type: 'int', group: 'Creator risk model', label: "Established creator: paid sales" },
+  risk_established_payers: { v: 30, type: 'int', group: 'Creator risk model', label: "Established creator: different payers" },
+  risk_established_fraud_percent: { v: 0.5, type: 'number', group: 'Creator risk model', label: "Established creator: lifetime fraud-confirmed share below (percent)" },
+  risk_platform_ratio_warn_percent: { v: 0.3, type: 'number', group: 'Creator risk model', label: "Platform guard: fraud reports plus disputes as a share of payments, warning (percent)" },
+  risk_platform_ratio_alert_percent: { v: 0.5, type: 'number', group: 'Creator risk model', label: "Platform guard: the same, alert (percent)" },
+  risk_value_transfer_pence: { v: 30000, type: 'cents', group: 'Creator risk model', label: "value_transfer: game sales in 30 days" },
+  risk_value_transfer_payers: { v: 3, type: 'int', group: 'Creator risk model', label: "value_transfer: at most this many payers" },
+  risk_value_transfer_percent: { v: 70, type: 'number', group: 'Creator risk model', label: "value_transfer: share of the value from those payers (percent)" },
+  risk_value_transfer_play_minutes: { v: 10, type: 'int', group: 'Creator risk model', label: "value_transfer: total minutes of play by those payers and their gift recipients below" },
+  risk_mutual_purchase_pence: { v: 10000, type: 'cents', group: 'Creator risk model', label: "mutual_purchases: each creator paid at least this for the other's items in 30 days" },
+  risk_sanctioned_signins: { v: 3, type: 'int', group: 'Creator risk model', label: "sanctioned_access: sign-ins from sanctioned places in 30 days" },
+  risk_content_attempts: { v: 3, type: 'int', group: 'Creator risk model', label: "content_redline_attempts: versions refused in red-line categories in 30 days" },
+  risk_first_payout_auto: { v: false, type: 'bool', group: 'Creator risk model', label: 'A first withdrawal passes without review when the creator never raised a signal, has 5 or more payers and passed the payout name check (turn on after the model has run 30 days)' },
+  tier2_threshold_cents: { v: 0, type: 'cents', group: 'Payouts', label: "Total earnings above which a creator must pass the document and selfie check before the next withdrawal (0: not set)" },
+  backup_withholding_percent: { v: 24, type: 'number', group: 'Payouts', label: 'US backup withholding on a W-9 payee without a matched TIN (percent, kept as tax)' },
+  tax_renewal_notice_days: { v: 90, type: 'int', group: 'Payouts', label: 'Days before a W-8 form expires that the creator is asked to renew it' },
 
   play_min_seconds: { v: 30, type: 'int', group: 'Play counting', label: 'Seconds before a session counts as a play', public: true },
   play_clock_do: { v: false, type: 'bool', group: 'Play counting', label: 'Run the play clock in Durable Objects (needed for tens of thousands of players online; numbers can lag up to a minute)' },
@@ -111,12 +246,20 @@ export const SETTING_DEFS = {
   graduate_max_quit_percent: { v: 50, type: 'int', group: 'Store quality', label: 'Most of its players (percent) who left within their first minute and never came back', public: true },
   graduate_min_ratings: { v: 3, type: 'int', group: 'Store quality', label: 'Ratings it needs', public: true },
   graduate_min_rating: { v: 3, type: 'number', group: 'Store quality', label: 'Average rating it needs (with the store\'s prior)', public: true },
+  shelf_requests_open: { v: true, type: 'bool', group: 'Store quality', label: 'Let creators ask an admin to move a game from the New shelf to the main store', public: true },
+  shelf_request_cooldown_days: { v: 14, type: 'int', group: 'Store quality', label: 'Days after a declined request before the creator can ask again for the same game', public: true },
   report_hide_min: { v: 5, type: 'int', group: 'Store quality', label: 'Reports from different players that hide a game from the store until a new version goes live or an admin reviews it (0: reports never hide a game)', public: true },
   report_hide_percent: { v: 10, type: 'int', group: 'Store quality', label: 'For games with many players: reports must also come from this share of its players (percent)', public: true },
   report_hide_max: { v: 25, type: 'int', group: 'Store quality', label: 'Reports that always hide a game, however many players it has', public: true },
 
   // The Creator Store (src/skills.ts): each game's build skill, free or sold. Skill sales are counted apart from game sales.
-  skill_fee_percent: { v: 5, type: 'number', group: 'Creator Store', label: 'Platform commission on each build skill sale (percent; separate from the game\'s own cut)', public: true },
+  skill_fee_percent: { v: 15, type: 'number', group: 'Creator Store', label: 'Platform commission on each paid build skill sale (percent of the price before tax)', public: true },
+  // A commission change is scheduled, never sudden (payments v7.3 §5): the new rates apply to orders placed from a date at
+  // least 30 days after it is set, creators are told by email and in the console, and orders keep the rate they were placed at.
+  commission_change_on: { v: '', type: 'text', group: 'Commission change', label: 'Date (YYYY-MM-DD, UTC) from which new orders use the new commission rates below; at least 30 days ahead; empty: no change scheduled', public: true },
+  platform_fee_percent_next: { v: 15, type: 'number', group: 'Commission change', label: 'New platform commission on game and gift sales from that date (percent)', public: true },
+  platform_fee_open_percent_next: { v: 8, type: 'number', group: 'Commission change', label: 'New Open Implementation commission from that date (percent)', public: true },
+  skill_fee_percent_next: { v: 15, type: 'number', group: 'Commission change', label: 'New commission on paid build skill sales from that date (percent)', public: true },
   paid_skills_enabled: { v: true, type: 'bool', group: 'Creator Store', label: 'Allow creators to sell their game\'s build skill', public: true },
   skill_price_min_cents: { v: 199, type: 'cents', group: 'Creator Store', label: 'Lowest price a paid build skill can have', public: true },
   skill_price_max_cents: { v: 9999, type: 'cents', group: 'Creator Store', label: 'Highest price a paid build skill can have', public: true },
@@ -183,9 +326,45 @@ export async function putSettings(env: Env, patch: Record<string, unknown>): Pro
     else val = String(v ?? '').slice(0, 300);
     stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').bind(k, JSON.stringify(val), now()));
   }
+  await checkCommissionChange(env, patch);
   if (stmts.length) await env.DB.batch(stmts);
   cache = null;
   return getSettings(env, true);
+}
+
+const RATE_KEYS = ['platform_fee_percent', 'platform_fee_open_percent', 'skill_fee_percent'];
+const NEXT_KEYS = ['commission_change_on', 'platform_fee_percent_next', 'platform_fee_open_percent_next', 'skill_fee_percent_next'];
+
+/** Commission changes follow notice (payments v7.3 §5): once anything has been sold in GBP the current rates are not
+ *  edited directly; a change is scheduled at least COMMISSION_NOTICE_DAYS ahead, and a scheduled change inside its notice
+ *  period cannot be altered once announced (only cancelled, by clearing the date, which keeps the current rates). */
+async function checkCommissionChange(env: Env, patch: Record<string, unknown>): Promise<void> {
+  const touched = Object.keys(patch);
+  if (!touched.some((k) => RATE_KEYS.includes(k) || NEXT_KEYS.includes(k))) return;
+  const cur = await getSettings(env, true);
+  const sold = !!(await env.DB.prepare("SELECT 1 FROM orders WHERE status != 'open' AND status != 'expired' AND commission_bps < 10000 LIMIT 1").first().catch(() => null));
+  if (sold && touched.some((k) => RATE_KEYS.includes(k) && Number(patch[k]) !== Number(cur[k as SettingKey])))
+    throw bad('Commission rates change with notice: set the new rates and the date they apply from (at least 30 days ahead) under Commission change.');
+  const date = String((patch.commission_change_on ?? cur.commission_change_on) || '').trim();
+  if (!date) return;
+  const at = commissionChangeAt({ commission_change_on: date });
+  if (at == null) throw bad('Enter the date the new commission applies from as YYYY-MM-DD.');
+  const existing = commissionChangeAt(cur), notice = COMMISSION_NOTICE_DAYS * 86400000;
+  // an announced change (creators were mailed when its date was set) keeps its terms; cancel it to schedule another
+  if (existing != null && touched.some((k) => NEXT_KEYS.includes(k) && k !== 'commission_change_on' && Number(patch[k]) !== Number(cur[k as SettingKey])))
+    throw bad('This commission change has already been announced. Clear the date to cancel it, then schedule a new one.');
+  if (patch.commission_change_on !== undefined && date !== cur.commission_change_on && at - now() < notice)
+    throw bad(`A commission change needs at least ${COMMISSION_NOTICE_DAYS} days' notice: choose a date from ${new Date(now() + notice + 86400000).toISOString().slice(0, 10)}.`);
+}
+
+/** Once a scheduled change has taken effect, its rates become the current ones (the scheduled job). */
+export async function applyCommissionChange(env: Env): Promise<boolean> {
+  const s = await getSettings(env, true), at = commissionChangeAt(s);
+  if (at == null || at > now()) return false;
+  const t = now(), put = (k: string, v: unknown) => env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').bind(k, JSON.stringify(v), t);
+  await env.DB.batch([put('platform_fee_percent', s.platform_fee_percent_next), put('platform_fee_open_percent', s.platform_fee_open_percent_next), put('skill_fee_percent', s.skill_fee_percent_next), put('commission_change_on', '')]);
+  cache = null;
+  return true;
 }
 
 /** Internal key/value state that is not a product setting (cached workers.dev subdomain, …). */

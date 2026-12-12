@@ -41,8 +41,12 @@ export interface Env {
   ADMIN_CLAIM_TOKEN?: string;
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
-  STRIPE_CONNECT_WEBHOOK_SECRET?: string;   // signing secret of the endpoint for creators' connected accounts (their direct sales, snapshot)
-  STRIPE_ACCOUNTS_WEBHOOK_SECRET?: string;  // signing secret of the event destination for creators' Accounts v2 events (thin)
+  // Creator withdrawals through Wise (src/wise.ts): the API base (live, sandbox, or "mock"), a token for Horylo's business
+  // profile, its profile id, and Wise's public key (PEM) for webhook signatures. Unset: withdrawals are unavailable.
+  WISE_API_BASE?: string;
+  WISE_API_TOKEN?: string;
+  WISE_PROFILE_ID?: string;
+  WISE_WEBHOOK_PUBLIC_KEY?: string;  // signing secret of the event destination for creators' Accounts v2 events (thin)
   TEST_MAIL_TOKEN?: string;         // secret, optional: lets the live test scripts read their own sign-up links and codes for @example.com addresses (src/mail.ts testMailbox)
   DEV_MAIL?: string;                // "1" only in wrangler dev: emails are kept in memory for the tests (GET /api/dev/mail) instead of sent
   PUBLIC_ORIGIN?: string;           // set to pin the public origin (custom domain); otherwise taken from the request
@@ -56,8 +60,8 @@ export interface User {
   creator: number; creator_since: number | null;
   // creator is 1 only while the license is valid (src/license.ts); creator_licensed is the stored flag, set once granted
   creator_plan: string | null; creator_until: number | null; creator_licensed?: number;
-  stripe_account: string | null; stripe_charges_enabled: number;   // the creator's selling account (Stripe Connect), and whether it can take payments
-  stripe_country: string | null; created_at: number;
+  payout_ready?: number;   // the creator has given their payout details (payout_profiles), so they can set prices
+  created_at: number;
   lang?: string | null; theme?: string | null;   // preferences that follow the account (migrations/0079_account_prefs.sql)
   totp_enabled_at: number | null;               // two-factor sign-in on since then (src/two-factor.ts); null while off
 }
@@ -72,7 +76,7 @@ export interface Project {
   ws_base?: number | null;                      // the version the workspace last matched (migrations/0048_version_sync.sql)
   coming_soon_at?: number | null; release_note?: string | null;   // the coming soon page (migrations/0057_coming_soon.sql)
   protection?: string | null;                   // main's protection, JSON (src/collab-core.ts)
-  cover_key: string | null; portrait_key?: string | null; price_cents: number; trial_minutes: number; sales: number; featured: number; plays: number; seconds: number; rating_sum: number; rating_count: number;
+  cover_key: string | null; portrait_key?: string | null; cover_video_key?: string | null; price_cents: number; trial_minutes: number; sales: number; featured: number; plays: number; seconds: number; rating_sum: number; rating_count: number;
   removed_reason: string | null; deleted_at?: number | null; created_at: number; updated_at: number; published_at: number | null;
   open_implementation: number; open_implementation_at: number | null;
   skill_price_cents: number; skill_sales: number; skill_copies: number; skill_views: number;   // the build skill (src/skills.ts)

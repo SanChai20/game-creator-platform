@@ -2,6 +2,7 @@
 // code, its files and its look, and compares them with the live games of other creators (only versions that existed
 // before this one). Code everyone starts from (templates, kits, libraries) is ignored. Clear copies and uploads
 // that are not games fail the check; Workers AI's decision models (Clef) are asked only about borderline cases, under a daily cap.
+import { recordContentEvent } from './risk';
 import { AppError, type Env, type Project, type Version } from './env';
 import { ensureVersionMeta, logEvent, verKey } from './projects';
 import { getSettings } from './settings';
@@ -244,7 +245,7 @@ async function judgeCopy(env: Env, state: Record<string, unknown>, clefOnly = fa
   if (hit && now() - hit.created_at < JUDGE_CACHE_MS) { const a = parseJson<any>(hit.answer, null); if (a?.final) return a; }
   const ask = async (model: 'clef' | 'clef-flash') => {
     if (!(await aiBudget(env, model === 'clef' ? 'dup_judge' : 'dup_judge_flash'))) return null;
-    const a = (await aiDecide(env, model, judgeState(state), JUDGE_QUESTIONS as Record<string, Question>))?.verdict;
+    const a = (await aiDecide(env, model, judgeState(state), JUDGE_QUESTIONS as Record<string, Question>, 15000, {}, model === 'clef' ? 'copy_judge' : 'copy_judge_flash'))?.verdict;
     return a?.type === 'choice' ? { verdict: a.choice, p: a.probabilities[a.choice] ?? a.confidence, probabilities: a.probabilities, model } : null;
   };
   // clefOnly (the same tagline, or 3+ shared names): the cheap model could only wave it through, so clef decides alone
@@ -305,7 +306,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
   //    The review looks at frames taken while the game was played and compares what it saw with the declared content.
   let content: any = null;
   if (s.content_check) {
-    const ai = (await aiBudget(env, 'content_review')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra) : null;
+    const ai = (await aiBudget(env, 'content_review')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review') : null;
     const declared = await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null);
     content = await contentCheck({ listing, html: me.html, pageText: report.page?.text || '', texts: me.texts, report, shot: me.shot, frames: me.frames, content: declared, ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed });
     if (content.notes?.length) report.notes = [...(report.notes || []), ...content.notes];
@@ -316,6 +317,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
       if (!s.content_block) { c.ok = true; c.detail = `Warning: ${c.detail}`; report.warnings = [...(report.warnings || []), `${c.label}: ${content.reason}`]; }
       checks.push(c);
       await logEvent(env, p.id, 'content_flagged', `${content.category}: ${content.reason}`.slice(0, 300), v.n, 'content');
+      await recordContentEvent(env, p.id, v.n, 'refused', content.category).catch((e) => console.error('risk content event failed', (e as Error).message));
     } else checks.push({ id: 'content', ok: true, label: 'Safe for players', detail: content.by === 'ai' ? `Reviewed from ${content.ai?.frames || 0} frame(s) of the game in play: nothing disallowed, and nothing beyond the declared content.` : 'Rule check: nothing disallowed found (the AI review was not available).', hint: '' });
   }
 
@@ -359,7 +361,7 @@ export async function publishGate(env: Env, p: Project, v: Version): Promise<str
 // a cover) is checked here before it is stored: the content rules on the text, the title against other creators' live
 // games, and the cover by the content review when AI is available (otherwise it is logged for the admins to look at).
 const playedOnce = (p: Pick<Project, 'live_version' | 'published_at'>) => !!(p.live_version || (p as any).published_at);
-async function liveDeclared(env: Env, p: Project) {
+export async function liveDeclared(env: Env, p: Project) {
   const v = p.live_version ? await env.DB.prepare('SELECT * FROM versions WHERE project_id = ? AND n = ?').bind(p.id, p.live_version).first<Version>() : null;
   return v ? await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null) : null;
 }
@@ -376,6 +378,7 @@ export async function guardListing(env: Env, p: Project, next: ListingText): Pro
     const r = contentRules(text, (await liveDeclared(env, p)) as any) as { reason?: string; category?: string } | null;
     if (r?.reason) {
       await logEvent(env, p.id, 'content_flagged', `listing: ${r.category}: ${r.reason}`.slice(0, 300), p.live_version ?? null, 'content');
+      await recordContentEvent(env, p.id, p.live_version ?? null, 'refused', r.category).catch((e) => console.error('risk content event failed', (e as Error).message));
       throw new AppError(409, `This listing change was not saved: ${r.reason} A live game's listing follows the same content rules as a release.`, 'listing_refused');
     }
   }
@@ -404,11 +407,12 @@ export async function guardCover(env: Env, p: Project, bytes: Uint8Array, lang =
   if (!playedOnce(p)) return;
   const s = await getSettings(env);
   if (!s.content_check) return;
-  const ai = (await aiBudget(env, 'content_cover')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra) : null;
+  const ai = (await aiBudget(env, 'content_cover')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_cover') : null;
   if (!ai) { await logEvent(env, p.id, 'cover_unreviewed', `Cover (${lang}) changed after release with no content review available`, p.live_version ?? null, 'content').catch(() => {}); return; }
   const r = await contentCheck({ listing: { title: p.title, tagline: p.tagline, description: p.description }, shot: bytes, content: await liveDeclared(env, p), ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed });
   if (!r.ok && s.content_block) {
     await logEvent(env, p.id, 'content_flagged', `cover (${lang}): ${r.category}: ${r.reason}`.slice(0, 300), p.live_version ?? null, 'content');
+    await recordContentEvent(env, p.id, p.live_version ?? null, 'refused', r.category).catch((e) => console.error('risk content event failed', (e as Error).message));
     throw new AppError(409, `This cover was not saved: ${r.reason}`, 'cover_refused');
   }
 }

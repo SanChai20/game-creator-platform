@@ -1,0 +1,52 @@
+// Rewrites the generated part of docs/wise-sandbox-test-results.md (between the two results markers) from the suites'
+// latest outputs in paytest/out/. The hand-written parts of the document (environment, open issues, what the sandbox
+// taught us) are left as they are. Run by paytest/run.sh; `node paytest/report.mjs` alone also works.
+import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { execSync } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root = join(dirname(fileURLToPath(import.meta.url)), '..'), out = join(root, 'paytest/out'), doc = join(root, 'docs/wise-sandbox-test-results.md');
+const ABOUT = {
+  '04-payouts': 'Linking a GBP account, the fallback account check, quotes, authorisation, the reservation, the scheduled run up to "sent", and every hold reason.',
+  '05-wise-webhooks': 'The webhook route: signature, duplicates, events that claim more than Wise\'s record, refund amounts, balance credits. Exact events are signed by a key pair made in the test Worker; Wise\'s own deliveries are checked against Wise\'s key in 04 (U3) and 06 (T6).',
+  '06-payout-transfer': 'A funded transfer through every state Wise\'s simulation offers: processing, funds converted, sent, bounced back, refunded, cancelled; delivery confirmation; the books at each step.',
+  '07-payout-currencies': 'For each enabled currency besides GBP: Wise\'s requirements, a recipient of the local type, the quote (Wise\'s fee on top of the creator\'s amount), funding from the GBP balance, and "sent" (or the return path where the sandbox bounces the currency).',
+  '08-wise-quotes-funding': 'Wise in depth: expired quotes and rate changes, the fee cap, Wise not answering or refusing at each step of creating and funding a transfer, webhooks out of order and while a run holds the lease, the queue (oldest first, cash, run size, one run at a time, cancel against the run) and the rate limits. Answers the sandbox cannot give are put at the edge of the real client (faultyWise); the suite holds the payouts lease between its own runs so the scheduled run never works on a staged payout.',
+};
+const esc = (s) => String(s).replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ');
+const env = existsSync(join(out, 'env.json')) ? JSON.parse(readFileSync(join(out, 'env.json'), 'utf8')) : null;
+let commit = ''; try { commit = execSync('git log -1 --format=%h%x20%s', { cwd: root }).toString().trim(); } catch { /* not a checkout */ }
+const files = existsSync(out) ? readdirSync(out).filter((f) => /^\d\d-.*\.out$/.test(f) && !/^0[123]-/.test(f)).sort() : [];
+let cases = '', totals = [];
+for (const f of files) {
+  const name = f.replace(/\.out$/, ''), lines = readFileSync(join(out, f), 'utf8').split('\n');
+  let p = 0, fl = 0, fi = 0, nt = 0, rows = '';
+  for (const l of lines) {
+    const m = l.match(/^(PASS|FAIL|FINDING|NOT TESTABLE) \[([^\]]+)\] (.*)$/);
+    if (!m) continue;
+    const [what, ...ev] = m[3].split(' :: ');
+    if (m[1] === 'PASS') p++; else if (m[1] === 'FAIL') fl++; else if (m[1] === 'FINDING') fi++; else nt++;
+    rows += `| ${m[1].toLowerCase()} | ${esc(m[2])} | ${esc(what)} | ${ev.length ? '`' + esc(ev.join(' :: ')).replace(/`/g, "'").slice(0, 300) + '`' : ''} |\n`;
+  }
+  const finished = lines.some((l) => l.startsWith('SUMMARY '));
+  totals.push([name, p, fl, fi, nt, finished]);
+  cases += `\n### ${name}\n\n${ABOUT[name] || ''}\n\n| Result | Area | Case | Evidence read back from the platform or from Wise |\n| --- | --- | --- | --- |\n${rows}`;
+}
+const sum = totals.reduce((a, t) => [a[0] + t[1], a[1] + t[2], a[2] + t[3], a[3] + t[4]], [0, 0, 0, 0]);
+const gen = [
+  `Last run: ${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC, code \`${commit}\`${env ? `, Wise ${env.wise?.mode} profile ${env.wise?.profile}, Stripe ${env.stripe?.key_mode} key` : ''}.`,
+  '',
+  '| Suite | Passed | Failed | Findings | Not testable |',
+  '| --- | --- | --- | --- | --- |',
+  ...totals.map((t) => `| \`${t[0]}\`${t[5] ? '' : ' (did not finish)'} | ${t[1]} | ${t[2]} | ${t[3]} | ${t[4]} |`),
+  `| **Total** | **${sum[0]}** | **${sum[1]}** | **${sum[2]}** | **${sum[3]}** |`,
+  '',
+  '## Cases',
+  cases,
+].join('\n');
+const A = '<!-- results:start -->', B = '<!-- results:end -->';
+if (!existsSync(doc)) { console.error('docs/wise-sandbox-test-results.md is missing'); process.exit(1); }
+const text = readFileSync(doc, 'utf8'), i = text.indexOf(A), j = text.indexOf(B);
+if (i < 0 || j < i) { console.error('the results markers are missing from docs/wise-sandbox-test-results.md'); process.exit(1); }
+writeFileSync(doc, text.slice(0, i + A.length) + '\n' + gen + '\n' + text.slice(j));
+console.log(`docs/wise-sandbox-test-results.md: ${sum[0]} passed, ${sum[1]} failed, ${sum[2]} findings, ${sum[3]} not testable (${totals.length} suites)`);

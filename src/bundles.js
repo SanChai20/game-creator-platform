@@ -7,7 +7,7 @@
 //   - The discount applies to a game of the bundle for a player who owns (a paid, unrefunded purchase, a gift or a key)
 //     at least one other game of the same bundle. When several bundles qualify, the largest discount wins.
 //   - It comes off the regular price. The buyer pays the lowest of the regular price, a sale, a discount code and the
-//     bundle price, never below 50 cents; discounts do not stack.
+//     bundle price, never below 30p; discounts do not stack.
 //   - A bundle shows only its live games; with fewer than 2 live games it is not shown to players.
 
 export const LIMITS = { games_min: 2, games_max: 10, percent_min: 5, percent_max: 60, per_creator: 10, title: 80, description: 600 };

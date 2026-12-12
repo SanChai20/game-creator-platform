@@ -1,0 +1,84 @@
+// Account safety track (creator risk model design §8.4). A takeover looks like this, within 72 hours: a sign-in from a
+// network and a device the account has not used before, a change to how the account signs in (its email, two-step
+// verification, a passkey), and a change of payout account or a new withdrawal. Then withdrawals not yet funded wait as
+// `safety_hold` and the creator is asked "Was this you?" at the address on file and at the earlier one. Yes (with two-step
+// verification) ends the wait; no locks the payout details, ends other sessions and cancels the unfunded withdrawals; no
+// answer lets the usual step deadline cancel them. This never touches the risk level and is never called a risk matter.
+import type { Env } from './env';
+import { now } from './util';
+import { moneyAlertMail, safetyCheckMail } from './mail';
+
+const H72 = 72 * 3600000;
+
+/** Records a change to how an account signs in. */
+export async function recordSecurity(env: Env, userId: string, kind: 'email_changed' | 'two_factor_off' | 'passkey_added' | 'passkey_removed', oldEmail: string | null = null, at = now()): Promise<void> {
+  await env.DB.prepare('INSERT INTO account_security (user_id, at, kind, old_email) VALUES (?, ?, ?, ?)').bind(userId, at, kind, oldEmail).run();
+}
+
+/** When the takeover pattern holds for this account now, the time its window began; otherwise null. */
+export async function takeoverPattern(env: Env, userId: string, at = now()): Promise<number | null> {
+  const since = at - H72;
+  // a sign-in whose network and device were both new, on an account that had signed in before
+  const fresh = await env.DB.prepare(`SELECT MIN(s.at) AS t FROM account_signins s WHERE s.user_id = ?1 AND s.at > ?2
+      AND EXISTS (SELECT 1 FROM account_signins e WHERE e.user_id = ?1 AND e.at < s.at)
+      AND NOT EXISTS (SELECT 1 FROM account_signins e WHERE e.user_id = ?1 AND e.at < s.at AND e.ip_hash = s.ip_hash)
+      AND NOT EXISTS (SELECT 1 FROM account_signins e WHERE e.user_id = ?1 AND e.at < s.at AND e.ua_hash = s.ua_hash)`).bind(userId, since).first<{ t: number | null }>();
+  if (!fresh?.t) return null;
+  const sec = await env.DB.prepare('SELECT MIN(at) AS t FROM account_security WHERE user_id = ? AND at > ?').bind(userId, since).first<{ t: number | null }>();
+  if (!sec?.t) return null;
+  const money = await env.DB.prepare(`SELECT MIN(t) AS t FROM (SELECT created_at AS t FROM payout_recipients WHERE user_id = ?1 AND created_at > ?2
+      UNION ALL SELECT requested_at FROM payouts WHERE user_id = ?1 AND requested_at > ?2)`).bind(userId, since).first<{ t: number | null }>();
+  if (!money?.t) return null;
+  return Math.min(fresh.t, sec.t, money.t);
+}
+
+/**
+ * Whether a withdrawal of this creator must wait for their answer: 'safety_hold' while a check is open (one is opened,
+ * and the creator emailed, the first time the pattern is seen), 'safety_no' after they said it was not them, else null.
+ */
+export async function safetyGate(env: Env, userId: string, at = now()): Promise<'safety_hold' | 'safety_no' | null> {
+  if (await env.DB.prepare('SELECT 1 FROM payout_profiles WHERE user_id = ? AND payout_locked_at IS NOT NULL').bind(userId).first()) return 'safety_no';
+  // an open check keeps withdrawals waiting until it is answered or the step deadline cancels them, even once the events
+  // that raised it have left the 72-hour window
+  if (await openSafetyCheck(env, userId)) return 'safety_hold';
+  const start = await takeoverPattern(env, userId, at);
+  if (start == null) return null;
+  const c = await env.DB.prepare('SELECT id, status FROM safety_checks WHERE user_id = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 1').bind(userId, start).first<{ id: string; status: string }>();
+  if (c?.status === 'yes' || c?.status === 'unlocked') return null;
+  if (c?.status === 'no') return 'safety_no';
+  if (!c) {
+    const id = `sc_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+    await env.DB.prepare("INSERT INTO safety_checks (id, user_id, created_at, status) VALUES (?, ?, ?, 'pending')").bind(id, userId, at).run();
+    const old = (await env.DB.prepare("SELECT old_email FROM account_security WHERE user_id = ? AND at >= ? AND old_email IS NOT NULL ORDER BY at").bind(userId, start).all<{ old_email: string }>()).results.map((r) => r.old_email);
+    await safetyCheckMail(env, userId, old).catch(() => 0);
+  }
+  return 'safety_hold';
+}
+
+/** The open check the creator is asked to answer, if any. */
+export async function openSafetyCheck(env: Env, userId: string): Promise<{ id: string; created_at: number } | null> {
+  return env.DB.prepare("SELECT id, created_at FROM safety_checks WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1").bind(userId).first<{ id: string; created_at: number }>();
+}
+
+/**
+ * The creator's answer. Yes: the wait ends (the usual 48 hours for a new payout account still apply). No: payout details
+ * are locked until an admin unlocks them, withdrawals not yet sent are cancelled and returned (by the caller, which also
+ * ends the other sessions), and the admins are told.
+ */
+export async function answerSafety(env: Env, userId: string, id: string, yes: boolean, at = now()): Promise<boolean> {
+  const r = await env.DB.prepare("UPDATE safety_checks SET status = ?, answered_at = ? WHERE id = ? AND user_id = ? AND status = 'pending'").bind(yes ? 'yes' : 'no', at, id, userId).run();
+  if (!r.meta.changes) return false;
+  if (!yes) {
+    await env.DB.prepare('UPDATE payout_profiles SET payout_locked_at = ? WHERE user_id = ?').bind(at, userId).run();
+    await moneyAlertMail(env, 'a creator reported changes they did not make', [`Creator ${userId} answered "No" to "Was this you?" (${id}).`, 'Their payout details are locked, other sessions were ended and withdrawals not yet sent were cancelled. Check the account and unlock payout details in Admin, Money when it is safe.']).catch(() => 0);
+  }
+  return true;
+}
+
+/** An admin unlocked payout details: the creator's "no" is superseded (kept for the record as 'unlocked'). */
+export async function unlockPayouts(env: Env, userId: string, at = now()): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare('UPDATE payout_profiles SET payout_locked_at = NULL WHERE user_id = ?').bind(userId),
+    env.DB.prepare("UPDATE safety_checks SET status = 'unlocked', answered_at = COALESCE(answered_at, ?) WHERE user_id = ? AND status = 'no'").bind(at, userId),
+  ]);
+}

@@ -48,7 +48,7 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
   let m: RegExpMatchArray | null;
   if (site === 'admin') {
     if (path === '/' || path === '/overview' || path === '/admin' || path === '/admin/overview') return <AdminSkeleton tab="overview" />;
-    if ((m = path.match(/^\/(?:admin\/)?(overview|settings|users|games|money|reports)$/))) return <AdminSkeleton tab={m[1]} />;
+    if ((m = path.match(/^\/(?:admin\/)?(overview|settings|users|games|money|risk|reports)$/))) return <AdminSkeleton tab={m[1]} />;
   }
   if (site === 'creator') {
     if (path === '/device') return null;

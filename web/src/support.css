@@ -1,0 +1,36 @@
+/* Support requests (support-ui.tsx) and the assistant's handover card. Shared looks only: boxes are .surface-sub,
+   buttons and labels the shared pills. No edge lines, no bars. */
+.sp-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.sp-item { width: 100%; display: flex; align-items: center; gap: 12px; text-align: left; padding: 10px 12px; border: 0; border-radius: 12px; background: var(--sunk); color: inherit; font: inherit; cursor: pointer; }
+.sp-item:hover { background: var(--fill); }
+.sp-item:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+.sp-item-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.sp-item-main b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-item-main small { font-size: var(--fs-xs); }
+.sp-thread, .sp-new { display: grid; gap: 12px; }
+.sp-subject { font-size: var(--fs-lg, 1.1rem); }
+.sp-msgs { display: grid; gap: 10px; }
+.sp-msg { display: flex; }
+.sp-msg .surface-sub { max-width: 88%; padding: 10px 14px; border-radius: 14px; display: grid; gap: 4px; }
+.sp-msg p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sp-msg.is-me { justify-content: flex-end; }
+.sp-msg.is-me .surface-sub { background: rgb(var(--accent-rgb) / .1); }
+.sp-msg small { font-size: var(--fs-xs); }
+
+.as-handoff { display: grid; gap: 10px; padding: 12px 14px; border-radius: 14px; background: rgb(var(--accent-rgb) / .08); }
+.as-handoff p { margin: 0; font-size: var(--fs-sm); }
+.as-handoff-h { display: flex; align-items: center; gap: 8px; }
+.as-handoff-h svg { width: 18px; height: 18px; color: var(--accent-text, var(--accent)); }
+.as-handoff textarea { min-height: 96px; }
+.as-handoff-done { display: grid; gap: 6px; padding: 10px 12px; border-radius: 14px; background: rgb(var(--good-rgb, var(--accent-rgb)) / .1); }
+.as-handoff-done p { margin: 0; font-size: var(--fs-sm); }
+
+/* The player assistant's button is the round one at the end of the Play dock (store.css .pl-orb); its panel opens above
+   the dock (68px tall, max(20px, safe area) from the bottom). On phones the panel covers the screen (assistant.css). */
+.pl-dock .as-orb svg { width: 26px; height: 26px; }
+@media (min-width: 641px) {
+  .as-panel.as-panel--play {
+    bottom: calc(max(20px, env(safe-area-inset-bottom, 0px)) + 68px + 12px);
+    height: min(680px, calc(100dvh - 200px));
+  }
+}

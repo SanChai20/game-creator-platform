@@ -16,8 +16,12 @@ const write = (s: () => Storage, k: string, v: string | null) => { try { if (v =
 
 /** Effects are on unless the person switched them off in this browser. */
 export const fxPref = (): 'on' | 'off' => (read(() => localStorage, PREF_KEY) === 'off' ? 'off' : 'on');
+/** Mirrors the Effects switch onto <html data-fx-pref> so CSS-only motion (the store's scroll effects) can follow it. */
+const markFxPref = () => { if (typeof document !== 'undefined') document.documentElement.dataset.fxPref = fxPref(); };
+markFxPref();
 export function setFxPref(v: 'on' | 'off') {
   write(() => localStorage, PREF_KEY, v === 'off' ? 'off' : null);
+  markFxPref();
   if (v === 'on') write(() => sessionStorage, FAIL_KEY, null); // switching back on gives the GPU another chance
   replan();
 }

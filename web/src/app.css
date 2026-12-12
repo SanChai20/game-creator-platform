@@ -401,7 +401,7 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 
 .ap-skill { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto; min-width: 0; gap: 16px; padding: 24px; border-radius: var(--r-xl); background: var(--surface); transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease); }
 .ap-skill:hover { transform: translateY(-2px); box-shadow: var(--shadow-2); }
-.ap-skill header { display: flex; align-items: start; gap: 12px; }
+.ap-skill header { display: flex; align-items: center; gap: 12px; }
 .ap-skill header .hc-thumb { width: 64px; border-radius: 12px; }
 .ap-skill header > span:not(.hc-thumb) { flex: 1; min-width: 0; }
 .ap-skill header b { display: block; font-weight: 680; white-space: normal; overflow-wrap: anywhere; }
@@ -521,7 +521,9 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .set-row .switch { justify-self: end; }
 @media (max-width: 620px) { .set-row { grid-template-columns: minmax(0, 1fr); gap: 10px; } .set-row .switch { justify-self: start; } }
 
-.way-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; }
+.way-pick { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; container-type: inline-size; }
+/* stacked in one column (a phone), the untagged card has no neighbour to line up with, so it drops the empty tag row */
+@container (max-width: 411px) { .way-pick .way-tag.none { display: none; } }
 .way-pick button { display: grid; align-content: start; gap: 4px; padding: 16px; border-radius: 16px; background: var(--fill); color: var(--text); text-align: left; cursor: pointer; transition: background-color var(--dur-fast); }
 .way-pick button:hover { background: var(--fill-2); }
 .way-pick button.on { background: var(--accent-wash); }
@@ -699,3 +701,18 @@ html.app body::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
 .ver .body .hc-empty.compact { display: flex; align-items: center; justify-content: center; min-height: 0; padding: 18px; gap: 8px; border-radius: var(--r-lg, 16px); background: var(--fill); }
 .ver .body .hc-empty.compact > :not(h3) { display: none; }
 .ver .body .hc-empty.compact h3 { font: 600 14px/1.3 var(--font-sans); color: var(--text-3); }
+
+/* ---- A picture beside a title and description is exactly as tall as the words (owner's rule, 2026-12-12) ----------
+   useTextHeight() measures the text block and sets --text-h on the row; the cover takes that height and its width from
+   its 16:10 shape, so its top and bottom edges line up with the first and last line of text on every screen. */
+:is(.ap-proj, .ap-head .id, .ap-skill header).match-h > .hc-thumb { align-self: center; height: var(--text-h, 40px); width: auto; aspect-ratio: 16 / 10; }
+.match-h > .hc-thumb > :is(img, b) { position: absolute; inset: 0; width: 100%; height: 100%; }
+/* never wider than 200px, and on phones a fixed 112px: a wide cover would squeeze the words into more lines, which would
+   make the cover taller and wider again. The picture fills whatever box that leaves (object-fit: cover). */
+.ap-head .id.match-h > .hc-thumb { max-width: 200px; }
+@media (max-width: 600px) { .ap-head .id.match-h:not(.compact) > .hc-thumb { width: 112px; aspect-ratio: auto; } }
+/* a skill's page title runs long on phones: there the cover sits above the words instead of beside them */
+@media (max-width: 600px) {
+  .ap-skill-detail .ap-head .id.match-h { flex-direction: column; align-items: flex-start; gap: 14px; }
+  .ap-skill-detail .ap-head .id.match-h > .hc-thumb { align-self: flex-start; height: auto; width: 112px; aspect-ratio: 16 / 10; }
+}

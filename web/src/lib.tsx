@@ -8,6 +8,7 @@ import { coverFit, keyStyle, rememberKeyColors } from './ui/keycolor';
 import { Icon } from './ui/icons';
 import { deviceKind } from './device-kind';
 import { resolveAppTarget, sharedCookieAttr, type RuntimeSites, type Site } from './site';
+import { CoverMotion } from './cover-motion';
 // Components that used to live here; kept as re-exports so existing imports keep working. New code imports from './ui'.
 export { Bars, Code, Modal, Spinner, StatusBadge } from './ui/components';
 
@@ -59,8 +60,19 @@ export const onLang = (f: () => void) => { langSubs.add(f); return () => { langS
 export const chosenLang = (): Lang | null => urlLang || cookieLang || stored;
 export const useLang = () => useSyncExternalStore((f) => { langSubs.add(f); return () => langSubs.delete(f); }, getLang);
 
-export const usd = (cents: number) => `${cents < 0 ? '−' : ''}$${(Math.abs(cents || 0) / 100).toFixed(2)}`;
-export const price = (cents: number) => (cents > 0 ? usd(cents) : t('Free', '免费'));
+/** An amount of money in the reader's language. GBP is HearthCade's only business currency (payments v7.3): every price,
+ *  share, balance and withdrawal is whole pence, so `gbp(1000)` is £10.00. `money` formats provider evidence and old
+ *  records in their own currency (a buyer's local charge, a Wise receipt, a USD sale from before the switch). */
+const fmts = new Map<string, Intl.NumberFormat>();
+export function money(minor: number, currency = 'gbp'): string {
+  const c = String(currency || 'gbp').toUpperCase(), key = `${locale()}|${c}`;
+  let f = fmts.get(key);
+  if (!f) { try { f = new Intl.NumberFormat(locale(), { style: 'currency', currency: c }); } catch { f = new Intl.NumberFormat(locale(), { style: 'currency', currency: 'GBP' }); } fmts.set(key, f); }
+  const exp = f.resolvedOptions().maximumFractionDigits ?? 2, v = Math.round(Number(minor) || 0);
+  return `${v < 0 ? '−' : ''}${f.format(Math.abs(v) / 10 ** exp)}`;
+}
+export const gbp = (pence: number) => money(pence, 'gbp');
+export const price = (pence: number) => (pence > 0 ? gbp(pence) : t('Free', '免费'));
 /** A limited-time sale on a game card: the regular price (struck through), the percent off and when it ends. */
 export interface SaleInfo { regular_cents: number; percent_off: number; ends_at: number }
 /** A sale still running in this browser's clock (a cached card can outlive its sale by a few seconds). */
@@ -71,9 +83,9 @@ export function PriceTag({ g, className }: { g: { price_cents: number; sale?: Sa
   if (!sale) return <span className={className}>{price(g.price_cents)}</span>;
   return (
     <span className={(className ? className + ' ' : '') + 'on-sale'}>
-      <s className="was" aria-hidden="true">{usd(sale.regular_cents)}</s>
-      <span className="sr-only">{t('On sale: {price}, was {was}', '特价：{price}，原价 {was}', { price: usd(g.price_cents), was: usd(sale.regular_cents) })}</span>
-      <span aria-hidden="true">{usd(g.price_cents)}</span>
+      <s className="was" aria-hidden="true">{gbp(sale.regular_cents)}</s>
+      <span className="sr-only">{t('On sale: {price}, was {was}', '特价：{price}，原价 {was}', { price: gbp(g.price_cents), was: gbp(sale.regular_cents) })}</span>
+      <span aria-hidden="true">{gbp(g.price_cents)}</span>
     </span>
   );
 }
@@ -112,7 +124,11 @@ export const bytes = (n: number) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' 
 export const playTime = (seconds: number) => { const m = Math.round((seconds || 0) / 60); return m >= 120 ? `${num(m / 60)} ${t('h', '小时')}` : `${num(m)} ${t('min', '分钟')}`; };
 
 // ---- API --------------------------------------------------------------------------------------
-export class ApiError extends Error { constructor(msg: string, public status: number, public code?: string, public hint?: string, public key?: string, public params?: Record<string, string>) { super(msg); } }
+export class ApiError extends Error {
+  /** field errors from a provider form (Wise payout account details), by field key */
+  fields?: { path: string; message: string }[];
+  constructor(msg: string, public status: number, public code?: string, public hint?: string, public key?: string, public params?: Record<string, string>) { super(msg); }
+}
 /** An error response's message in the reader's language: the Worker sends a key and params (src/error-catalog.js) that
  * web/src/errors.ts translates, loaded only when something fails. Its English text when the key is unknown. */
 export async function errorMessage(j: { error?: string; key?: string; params?: Record<string, string> }, status: number): Promise<string> {
@@ -120,8 +136,8 @@ export async function errorMessage(j: { error?: string; key?: string; params?: R
   return j.error || `${t('Request failed', '请求失败')} (${status})`;
 }
 /** Opens the "Confirm it is you" dialog (src/confirm.tsx ConfirmHost) and says whether it was given. */
-let confirmHandler: null | (() => Promise<boolean>) = null;
-export const setConfirmHandler = (fn: () => Promise<boolean>) => { confirmHandler = fn; };
+let confirmHandler: null | ((mode?: 'mfa', hint?: string) => Promise<boolean>) = null;
+export const setConfirmHandler = (fn: (mode?: 'mfa', hint?: string) => Promise<boolean>) => { confirmHandler = fn; };
 /** The store's lists are of the games made for this kind of device (a computer-only game is not offered on a phone). */
 const storeDevice = (() => { try { return deviceKind(); } catch { return 'desktop'; } })();
 export function forDevice(path: string, device: string = storeDevice): string {
@@ -144,11 +160,13 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     await new Promise((ok) => setTimeout(ok, (500 << attempt) * (0.5 + Math.random())));
   }
   // a sensitive change asks for a fresh proof it is the owner: once given, the same request is sent again
-  if (r.status === 403 && j.code === 'confirm_required' && confirmHandler && !opts.confirmed) {
-    if (await confirmHandler()) return api<T>(path, { ...opts, confirmed: true });
+  if (r.status === 403 && (j.code === 'confirm_required' || j.code === 'mfa_required') && confirmHandler && !opts.confirmed) {
+    // payout and email changes need a second factor (payments v7.5 §3.2): the dialog then offers only a passkey or the
+    // authenticator app
+    if (await confirmHandler(j.code === 'mfa_required' ? 'mfa' : undefined, j.hint)) return api<T>(path, { ...opts, confirmed: true });
     throw new ApiError(t('Not confirmed. Nothing was changed.', '未确认，未做任何更改。'), 403, 'not_confirmed');
   }
-  if (!r.ok) throw new ApiError(await errorMessage(j, r.status), r.status, j.code, j.hint, j.key, j.params);
+  if (!r.ok) { const e = new ApiError(await errorMessage(j, r.status), r.status, j.code, j.hint, j.key, j.params); if (Array.isArray(j.fields)) e.fields = j.fields; throw e; }
   return j as T;
 }
 export function useData<T = any>(path: string | null) {
@@ -222,7 +240,7 @@ export function Link({ to, className, children, onClick, title, scroll, ...rest 
 /** A creator license (src/license.ts). `creator` on Me is true only while it is valid. */
 export interface License { active: boolean; plan: 'term' | 'lifetime' | null; until: number | null; since: number | null; expired: boolean }
 /** makes_games: also a creator (a creator license or games of their own). Every account is a player; only creators see the console in the main navigation. */
-export interface Me { id: string; email: string; name: string; role: string; creator: boolean; license: License; makes_games?: boolean; seller_ready: boolean; has_seller_account: boolean; seller_country: string | null; two_factor?: boolean; prefs?: { lang: string | null; theme: string | null } }
+export interface Me { id: string; email: string; name: string; role: string; creator: boolean; license: License; makes_games?: boolean; seller_ready: boolean; two_factor?: boolean; prefs?: { lang: string | null; theme: string | null } }
 export interface Config { settings: Record<string, any>; payments: boolean; mcp_url: string; origin: string; site?: Site; sites?: RuntimeSites }
 export interface AppState { user: Me | null; config: Config; refresh: () => Promise<void>; toast: (msg: string, bad?: boolean) => void }
 export const AppCtx = createContext<AppState>(null as unknown as AppState);
@@ -250,7 +268,7 @@ export function artStyle(seed: string): CSSProperties {
   const a = h % 360, b = (a + 28 + ((h >> 9) % 40)) % 360, x = 18 + ((h >> 4) % 64), y = 22 + ((h >> 13) % 40), cut = 38 + ((h >> 17) % 30), tilt = 100 + ((h >> 21) % 50);
   return { background: `radial-gradient(circle at ${x}% ${y}%, hsl(${a} 95% 88%) 0 11%, transparent 11.4%), linear-gradient(${tilt}deg, hsl(${a} 78% 62%) 0 ${cut}%, hsl(${b} 62% 44%) ${cut}.3% ${cut + 22}%, hsl(${b} 52% 26%) ${cut + 22}.3%)` };
 }
-export interface GameCard { id: string; slug: string; title: string; tagline: string; tags: string[]; cover: string | null; portrait?: string | null; lang?: string; i18n?: ListingI18n; price_cents: number; sale?: SaleInfo | null; trial_minutes?: number; plays: number; minutes: number; rating: number | null; rating_count: number; author: string; author_id?: string; featured: boolean; published_at: number | null; status: string; playing?: number; age?: number | null; mature?: string[]; pick?: 'featured' | 'trending' | 'rising' | 'new' | 'gem' | 'free' | 'more'; coming_soon?: { release_note: string | null; wishlists?: number } | null }
+export interface GameCard { id: string; slug: string; title: string; tagline: string; tags: string[]; cover: string | null; portrait?: string | null; cover_video?: string | null; lang?: string; i18n?: ListingI18n; price_cents: number; sale?: SaleInfo | null; trial_minutes?: number; plays: number; minutes: number; rating: number | null; rating_count: number; author: string; author_id?: string; featured: boolean; published_at: number | null; status: string; playing?: number; age?: number | null; mature?: string[]; pick?: 'featured' | 'trending' | 'rising' | 'new' | 'gem' | 'free' | 'more'; coming_soon?: { release_note: string | null; wishlists?: number } | null }
 /** How rare a game is as a collectible: earned from ratings and plays (featured games are Legendary). */
 export type Rarity = 'common' | 'rare' | 'epic' | 'legendary';
 export function rarity(g: Pick<GameCard, 'rating' | 'rating_count' | 'plays' | 'featured'>): Rarity {
@@ -382,6 +400,7 @@ export function GameTile({ g: raw, to, fresh }: { g: GameCard; to?: string; fres
     <Link to={to || `/g/${g.slug}`} className="pl-card" style={keyStyle(g.slug)}>
       <span className="hc-cover">
         {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="hc-cover-fallback" title={g.title} style={coverFit(g.title)}><span>{g.title}</span></span>}
+        {g.cover && <CoverMotion src={g.cover_video} mode="hover" mature={g.mature} />}
         <MatureTag g={g} />
         {g.coming_soon
           ? <span className="hc-tag">{t('Coming soon', '即将推出')}</span>

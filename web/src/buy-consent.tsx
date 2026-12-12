@@ -1,7 +1,7 @@
 // The buyer's request for immediate access, asked on the site before Stripe Checkout opens for a game, a gift or a build
 // skill. A game is digital content delivered at once: EU and UK law gives buyers 14 days to cancel unless they ask for it
-// right away and accept losing that right. Sales are charged on the creator's own Stripe account (docs/stripe.md), and
-// Stripe's own Checkout checkbox needs a terms URL on that account, so the site asks instead: the checkout call sends
+// right away and accept losing that right. Sales are charged on the platform's own Stripe account (docs/stripe.md), and
+// the site asks for this itself rather than through Stripe's Checkout checkbox: the checkout call sends
 // consent: true, and the server refuses it without (src/routes/api.ts checkout, consent_required).
 import { useRef, useState, type ReactNode } from 'react';
 import { t } from './lib';
@@ -46,7 +46,7 @@ export function useBuyConsent() {
         <Button variant="primary" disabled={!ok} onClick={() => finish(true)}>{t('Continue to payment', '前往付款')} · {open.price}</Button>
       </>}>
       <div className="hc-col" style={{ gap: 14 }}>
-        <p className="hc-mute hc-small">{t('You pay on the next page, with Stripe.', '你将在下一页通过 Stripe 付款。')}</p>
+        <p className="hc-mute hc-small">{t('You pay on the next page, on our secure checkout.', '你将在下一页的安全结账页面付款。')}</p>
         <ConsentCheck kind={open.kind} giftFor={open.giftFor} checked={ok} onChange={setOk} />
       </div>
     </Modal>

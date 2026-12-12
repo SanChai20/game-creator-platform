@@ -1,0 +1,883 @@
+// Fixes from the 2026-12-12 payments review (/mnt/project-files/payments-review-2026-12-12/fix-list.md). Stripe side:
+// a refund while an inquiry is open ends the sale once and a later close never gives the earnings back (S1); every
+// dispute status is handled, including prevented, a late win and a second dispute (S2); a checkout paid at another amount
+// than its order is held (S4). Wise side: a quote without a usable balance option is refused (W1); a funding answered
+// CREATED or payment.exists is never read as a rejection (W2); funding needs cleared earnings (W7); sent transfers are
+// polled on a decaying schedule (W4); a return is booked only when the money is back, at what came back (W5).
+// Real migrations, in-memory SQLite, the in-memory Wise.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { register } from 'node:module';
+
+register('./ts-hook.mjs', import.meta.url);
+const E = await import('../src/earnings.ts');
+const { settleStripeRefunds } = await import('../src/refunds.ts');
+const P = await import('../src/payouts.ts');
+const W = await import('../src/wise.ts');
+const { SETTING_DEFS } = await import('../src/settings.ts');
+
+function d1() {
+  const sql = new DatabaseSync(':memory:');
+  const dir = new URL('../migrations/', import.meta.url);
+  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  const stmt = (q, args = []) => ({
+    bind: (...a) => stmt(q, a),
+    first: async () => sql.prepare(q).get(...args) ?? null,
+    all: async () => ({ results: sql.prepare(q).all(...args) }),
+    run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
+  });
+  // D1 runs one batch at a time, as one transaction: concurrent batches queue here the same way
+  let chain = Promise.resolve();
+  const one = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const s of list) out.push(await s.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
+  const batch = (list) => { const r = chain.then(() => one(list)); chain = r.catch(() => 0); return r; };
+  return { prepare: (q) => stmt(q), batch, sql };
+}
+const DEFAULTS = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
+const S = { ...DEFAULTS, platform_fee_percent: 15, refund_window_hours: 0, earnings_hold_days: 14, payouts_enabled: true, payout_reserve_floor_set: true, payout_reserve_floor_cents: 100000, payout_first_review: false, new_creator_reserve_set: true };
+
+async function sale() {
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@buyer.test', 'Buyer', '', 'user', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 0, 0)");
+  const env = { DB, WISE_API_BASE: 'mock' };
+  await E.recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
+  return env;
+}
+const row = (env) => env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_1'").get();
+const kinds = (env) => env.DB.sql.prepare('SELECT kind, amount_cents FROM creator_ledger WHERE ref = ? ORDER BY id').all(row(env).id).map((r) => [r.kind, r.amount_cents]);
+const share = (env) => env.DB.sql.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE ref = ?').get(row(env).id).n;
+const sales = (env) => env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales;
+function balanced(env) { for (const r of env.DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(r.s, 0, `journal ${r.entry} balances`); }
+const dispute = (status, o = {}) => ({ id: 'dp_1', status, amount: 1000, currency: 'gbp', payment_intent: 'pi_1', balance_transactions: [], ...o });
+const withdrawn = [{ amount: -1000 }];
+
+// ---- S1: refunds while a dispute or inquiry is open ---------------------------------------------------------------
+
+test('S1: an inquiry, then a full refund, then the inquiry closes: the sale stays refunded and nothing comes back', async () => {
+  const env = await sale();
+  assert.equal(await E.applyDispute(env, dispute('warning_needs_response')), 'held');
+  assert.equal(share(env), 0, 'the inquiry holds the share');
+  assert.equal(await E.refundPurchase(env, { paymentIntent: 'pi_1' }), true, 'an inquiry stays refundable; the refund ends the sale');
+  assert.equal(row(env).status, 'refunded');
+  assert.equal(row(env).dispute_open_at, null);
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), false, 'access ends');
+  assert.equal(sales(env), 0);
+  assert.equal(await E.applyDispute(env, dispute('warning_closed')), 'none', 'closing the inquiry gives nothing back');
+  assert.equal(share(env), 0);
+  assert.deepEqual(kinds(env), [['sale', 850], ['dispute', -850]], 'the share was taken back once');
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), false);
+  balanced(env);
+});
+
+test('S1: an inquiry, a partial refund, then the inquiry closes: the share comes back less the refunded part', async () => {
+  const env = await sale();
+  await E.applyDispute(env, dispute('warning_needs_response'));
+  assert.equal(await E.partialRefund(env, 'pi_1', 300), true);
+  assert.equal(row(env).refunded_cents, 300);
+  assert.equal(share(env), 0, 'not taken a second time while the dispute holds it');
+  assert.equal(await E.applyDispute(env, dispute('warning_closed')), 'won');
+  assert.equal(share(env), 850 - 255, 'the share less 85% of the £3 refund');
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), true);
+  assert.equal(await E.partialRefund(env, 'pi_1', 300), false, 'a replay of the same refund changes nothing');
+  assert.equal(share(env), 595);
+  balanced(env);
+});
+
+test('S1: an inquiry, a partial refund, then a lost dispute: the creator is debited once, not twice', async () => {
+  const env = await sale();
+  await E.applyDispute(env, dispute('warning_needs_response'));
+  await E.partialRefund(env, 'pi_1', 300);
+  assert.equal(await E.applyDispute(env, dispute('lost', { balance_transactions: withdrawn })), 'lost');
+  assert.equal(row(env).status, 'dispute_lost');
+  assert.equal(share(env), 0);
+  balanced(env);
+});
+
+test('S1: a partial refund, then a dispute lost: the creator ends at zero, never below', async () => {
+  const env = await sale();
+  await E.partialRefund(env, 'pi_1', 300);
+  assert.equal(share(env), 595);
+  await E.applyDispute(env, dispute('needs_response', { amount: 700, balance_transactions: [{ amount: -700 }] }));
+  assert.equal(await E.applyDispute(env, dispute('lost', { amount: 700, balance_transactions: [{ amount: -700 }] })), 'lost');
+  assert.equal(share(env), 0);
+  balanced(env);
+});
+
+test('S1: a refund that ended a disputed sale and then failed reopens the dispute hold', async () => {
+  const env = await sale();
+  await E.applyDispute(env, dispute('warning_needs_response'));
+  await E.refundPurchase(env, { paymentIntent: 'pi_1' });
+  assert.equal(await E.restoreRefund(env, row(env).id), true);
+  assert.equal(row(env).status, 'paid');
+  assert.ok(row(env).dispute_open_at, 'held again by the dispute');
+  assert.equal(share(env), 0);
+  assert.equal(await E.applyDispute(env, dispute('warning_closed')), 'won');
+  assert.equal(share(env), 850);
+  balanced(env);
+});
+
+test('S1: settling Stripe refunds on a disputed sale goes through the same rules', async () => {
+  const env = await sale();
+  await E.applyDispute(env, dispute('warning_needs_response'));
+  env.DB.sql.exec("INSERT INTO stripe_refunds (id, payment_intent, purchase_id, amount, currency, status, requested_by, created_at, updated_at) VALUES ('re_1', 'pi_1', NULL, 1000, 'gbp', 'succeeded', 'stripe', 0, 0)");
+  assert.equal(await settleStripeRefunds(env, 'pi_1'), 'refunded');
+  assert.equal(row(env).status, 'refunded');
+  assert.equal(share(env), 0);
+  balanced(env);
+});
+
+// ---- S2: every dispute status --------------------------------------------------------------------------------------
+
+test('S2: prevented with no money taken releases the hold; prevented with money taken ends the sale', async () => {
+  let env = await sale();
+  await E.applyDispute(env, dispute('needs_response'));
+  assert.equal(await E.applyDispute(env, dispute('prevented')), 'won');
+  assert.equal(row(env).dispute_open_at, null);
+  assert.equal(share(env), 850);
+  env = await sale();
+  await E.applyDispute(env, dispute('needs_response', { balance_transactions: withdrawn }));
+  assert.equal(await E.applyDispute(env, dispute('prevented', { balance_transactions: withdrawn })), 'lost');
+  assert.equal(row(env).status, 'dispute_lost');
+  assert.equal(share(env), 0);
+  balanced(env);
+});
+
+test('S2: a late win after a loss makes the sale count again, once', async () => {
+  const env = await sale();
+  await E.applyDispute(env, dispute('needs_response', { balance_transactions: withdrawn }));
+  await E.applyDispute(env, dispute('lost', { balance_transactions: withdrawn }));
+  assert.equal(await E.applyDispute(env, dispute('appeal_under_review', { balance_transactions: withdrawn })), 'dispute_lost', 'an appeal changes nothing until decided');
+  assert.equal(await E.applyDispute(env, dispute('won', { balance_transactions: [...withdrawn, { amount: 1000 }] })), 'won');
+  assert.equal(await E.applyDispute(env, dispute('won', { balance_transactions: [...withdrawn, { amount: 1000 }] })), 'none');
+  assert.equal(row(env).status, 'paid');
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), true);
+  assert.equal(sales(env), 1);
+  assert.equal(share(env), 850);
+  balanced(env);
+});
+
+test('S2: a dispute first seen closed as lost is held then lost (a missed created event)', async () => {
+  const env = await sale();
+  assert.equal(await E.applyDispute(env, dispute('lost', { balance_transactions: withdrawn })), 'lost');
+  assert.equal(share(env), 0);
+  assert.deepEqual(kinds(env), [['sale', 850], ['dispute', -850]]);
+  balanced(env);
+});
+
+test('S2: a second dispute while one is open changes nothing and is reported', async () => {
+  const env = await sale();
+  await E.applyDispute(env, dispute('needs_response'));
+  assert.equal(await E.applyDispute(env, dispute('needs_response', { id: 'dp_2' })), 'second_dispute');
+  assert.equal(await E.applyDispute(env, dispute('won', { id: 'dp_2' })), 'second_dispute');
+  assert.equal(row(env).dispute_ref, 'dp_1');
+  assert.equal(share(env), 0);
+});
+
+test('S2: a partial dispute records its amount', async () => {
+  const env = await sale();
+  assert.equal(await E.applyDispute(env, dispute('needs_response', { amount: 400 })), 'held');
+  assert.equal(row(env).dispute_amount, 400);
+});
+
+// ---- S4: the paid amount is checked against the order -------------------------------------------------------------
+
+test('S4: a checkout paid at another amount than its order is recorded with its earnings held', async () => {
+  const env = await sale();
+  await E.recordPurchase(env, S, { userId: 'u_other', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 700, currency: 'gbp', provider: 'stripe', providerRef: 'cs_2', paymentIntent: 'pi_2', amountMismatch: 'checkout amount 700 differs from order o_1 (1000)' });
+  const r = env.DB.sql.prepare("SELECT id, risk_hold FROM purchases WHERE payment_intent = 'pi_2'").get();
+  assert.match(r.risk_hold, /differs from order/);
+  assert.equal(env.DB.sql.prepare('SELECT evidence_hold FROM creator_ledger WHERE ref = ?').get(r.id).evidence_hold, 1);
+});
+
+// ---- Wise ------------------------------------------------------------------------------------------------------------
+
+let n = 0;
+const sell = (env, at) => { ++n; env.DB.sql.prepare("INSERT OR IGNORE INTO users (id, email, name, pw_hash, role, status, created_at) VALUES (?, ?, 'Buyer', '', 'user', 'active', 0)").run('u_b' + n, 'b' + n + '@buyer.test'); return E.recordPurchase(env, S, { userId: 'u_b' + n, projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_w' + n, paymentIntent: 'pi_w' + n }); };
+const payout = (env, id) => env.DB.sql.prepare('SELECT * FROM payouts WHERE id = ?').get(id);
+/** A creator with an authorised £102 withdrawal from 12 cleared sales. */
+async function authorised(env, wise) {
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
+  for (let i = 0; i < 12; i++) await sell(env);
+  env.DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
+  const q = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  return q.id;
+}
+async function wiseWorld() { const env = await sale(); env.DB.sql.exec("DELETE FROM purchases; DELETE FROM creator_ledger; DELETE FROM finance_journal"); return env; }
+
+test('W1: a quote is read only from the BALANCE pay-in; none usable means no quote', () => {
+  const base = { id: 'q1', sourceCurrency: 'GBP', targetCurrency: 'EUR', payOut: 'BANK_TRANSFER', rate: 1.17, sourceAmount: 100, targetAmount: 116 };
+  const bank = { payIn: 'BANK_TRANSFER', payOut: 'BANK_TRANSFER', disabled: false, sourceAmount: 100, targetAmount: 110, fee: { total: 5 } };
+  assert.throws(() => W.quoteFromWise({ ...base, paymentOptions: [bank] }), (e) => e.code === 'payout_route_unavailable');
+  assert.throws(() => W.quoteFromWise({ ...base, paymentOptions: [bank, { payIn: 'BALANCE', payOut: 'BANK_TRANSFER', disabled: true, disabledReason: { code: 'error.payInmethod.disabled', message: 'Not available' }, sourceAmount: 100, targetAmount: 116, fee: { total: 0.5 } }] }),
+    (e) => e.code === 'payout_route_unavailable' && /disabled/.test(e.hint));
+  const q = W.quoteFromWise({ ...base, paymentOptions: [bank, { payIn: 'BALANCE', payOut: 'BANK_TRANSFER', disabled: false, sourceAmount: 100, targetAmount: 116, fee: { total: 0.5 } }] });
+  assert.equal(q.fee, 50);
+  assert.equal(q.targetAmount, 11600);
+  // a balance short today still prices the balance route (funding then waits for cash)
+  const short = W.quoteFromWise({ ...base, paymentOptions: [bank, { payIn: 'BALANCE', payOut: 'BANK_TRANSFER', disabled: true, disabledReason: { code: 'error.payInmethod.disabled', message: "You don't have any GBP in your account." }, sourceAmount: 100, targetAmount: 116, fee: { total: 0.5 } }] });
+  assert.equal(short.fee, 50);
+});
+
+test('W2: a funding answered CREATED stays in funding, is not funded again, and is booked once when Wise moves on', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise), cash = wise.cash;
+  wise.fundAnswer = { status: 'CREATED' };
+  assert.equal((await P.runPayouts(env, S, wise)).fund_created, 1);
+  let p = payout(env, id);
+  assert.equal(p.status, 'funding');
+  assert.equal(p.funded_at, null);
+  assert.match(p.hold_reason, /^fund_created:/);
+  assert.equal((await P.runPayouts(env, S, wise)).fund_pending, 1, 'never funded a second time while Wise processes it');
+  wise.simulate(p.wise_transfer_id, 'processing');
+  await P.runPayouts(env, S, wise);
+  p = payout(env, id);
+  assert.ok(p.funded_at);
+  assert.equal(cash - wise.cash, 10220, 'debited once');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(DISTINCT entry) AS n FROM finance_journal WHERE ref = ? AND kind = 'payout_funded'").get(id).n, 1);
+  balanced(env);
+});
+
+test('W2: payment.exists is looked up like transfer.invalid-state, never given back', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  wise.fundAnswer = { status: 'REJECTED', errorCode: 'payment.exists' };
+  await P.runPayouts(env, S, wise);
+  const p = payout(env, id);
+  assert.notEqual(p.status, 'canceled');
+  assert.notEqual(p.status, 'failed');
+  assert.equal((await P.balanceOf(env, 'u_maker')).reserved, 10200, 'still reserved');
+});
+
+test('W7: a withdrawal is not funded from earnings still in their review period', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  // £60 of the cleared sales behind it are refunded; newer sales are still in their 14-day hold
+  const ids = env.DB.sql.prepare("SELECT id FROM purchases WHERE status = 'paid' ORDER BY created_at LIMIT 7").all().map((r) => r.id);
+  for (const pid of ids) await E.refundPurchase(env, { id: pid });
+  for (let i = 0; i < 10; i++) await sell(env);
+  assert.ok((await P.balanceOf(env, 'u_maker')).total >= 0, 'the total alone would have let it through');
+  assert.equal((await P.runPayouts(env, S, wise)).canceled_refund, 1);
+  assert.equal(payout(env, id).status, 'canceled');
+  assert.equal(wise.transfers.size, 0);
+});
+
+test('W3: a route that needs details HearthCade cannot fill waits before any transfer is made', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  wise.transferFields.GBP = [{ key: 'transferPurpose', required: true }];
+  await P.runPayouts(env, S, wise);
+  assert.equal(payout(env, id).hold_reason, 'transfer_details_required');
+  assert.equal(wise.transfers.size, 0);
+  wise.transferFields.GBP = [];
+  assert.equal((await P.runPayouts(env, S, wise)).funded, 1);
+  assert.equal([...wise.transfers.values()][0].status, 'processing');
+});
+
+test('W3: a required transfer purpose (THB, INR, CNY sub-purpose) is filled with the platform\'s own answer', async () => {
+  const fields = { THB: [
+    { key: 'transferPurpose', required: true, refresh: true, values: [{ key: 'verification.transfers.purpose.pay.bills', name: 'Rent' }, { key: 'verification.transfers.purpose.services', name: 'Services' }, { key: 'verification.transfers.purpose.other', name: 'Other' }] },
+    { key: 'transferPurposeSubTransferPurpose', required: true, when: 'transferPurpose', values: [{ key: 'TRANSLATION_SERVICE', name: 'Translation service' }, { key: 'SOFTWARE_DEVELOPMENT_SERVICE', name: 'Software development service' }] },
+  ] };
+  const wise = W.mockWise(true); wise.transferFields = fields;
+  const q = await wise.quote({ target: 'THB', sourcePence: 10000 });
+  const r = await W.transferDetails(wise, { recipientId: '1', quoteId: q.id, reference: W.TRANSFER_REFERENCE });
+  assert.deepEqual(r.details, { transferPurpose: 'verification.transfers.purpose.services', transferPurposeSubTransferPurpose: 'SOFTWARE_DEVELOPMENT_SERVICE' });
+  assert.deepEqual(r.missing, []);
+  // a free-text field (an invoice number) cannot be filled: the payout waits for an admin
+  wise.transferFields = { THB: [{ key: 'transferPurposeInvoiceNumber', required: true }] };
+  assert.deepEqual((await W.transferDetails(wise, { recipientId: '1', quoteId: q.id, reference: W.TRANSFER_REFERENCE })).missing, ['transferPurposeInvoiceNumber']);
+});
+
+test('W4: a sent transfer is looked at again on a schedule, not on every run', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  wise.simulate(payout(env, id).wise_transfer_id, 'outgoing_payment_sent');
+  await P.runPayouts(env, S, wise);
+  assert.equal(payout(env, id).status, 'sent');
+  assert.ok(payout(env, id).next_check_at > Date.now() + 50 * 60000, 'next look in about an hour');
+  let calls = 0; const api = Object.assign(Object.create(wise), { async getTransfer(t) { calls++; return wise.getTransfer(t); } });
+  await P.runPayouts(env, S, api);
+  assert.equal(calls, 0, 'not due yet');
+  env.DB.sql.prepare('UPDATE payouts SET next_check_at = 0 WHERE id = ?').run(id);
+  await P.runPayouts(env, S, api);
+  assert.equal(calls, 1);
+});
+
+test('W5: a funded transfer cancelled by Wise is booked back only when refunded, at what came back', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const t = payout(env, id).wise_transfer_id;
+  wise.simulate(t, 'outgoing_payment_sent');
+  await P.runPayouts(env, S, wise);
+  wise.simulate(t, 'cancelled');
+  assert.equal(await P.wiseEvent(env, S, 'd_c', t, 'cancelled', wise), 'returning');
+  assert.notEqual(payout(env, id).status, 'returned', 'not booked back before the money is');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 0);
+  wise.simulate(t, 'funds_refunded');
+  assert.equal(await P.wiseEvent(env, S, 'd_r', t, 'funds_refunded', wise, { type: 'transfers#refund', refundAmount: 100.00, refundCurrency: 'GBP' }), 'returned');
+  const p = payout(env, id);
+  assert.equal(p.status, 'returned');
+  assert.equal(p.returned_pence, 10000);
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 10000, 'the creator gets back what came back (the owner\'s decision)');
+  const j = Object.fromEntries(env.DB.sql.prepare("SELECT account, amount FROM finance_journal WHERE ref = ? AND kind = 'payout_returned'").all(id).map((r) => [r.account, r.amount]));
+  assert.equal(j.wise_cash, 10000);
+  assert.equal(j.creator_payable, -10000);
+  balanced(env);
+});
+
+test('W8: the reserve floor counts a disputed share as covered only while the creator still has it', async () => {
+  const env = await sale();
+  await E.applyDispute(env, dispute('needs_response'));
+  assert.equal(await P.disputeExposure(env, { dispute_fee_cents: 2000 }), 1000 + 2000 - 850, 'held: the share covers part of it');
+  // the share had already been paid out: the dispute's debit took the balance below zero
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'payout', -850, 'po_x', 'x', 0, 0, 'gbp', 'payout:po_x')").run();
+  assert.equal(await P.disputeExposure(env, { dispute_fee_cents: 2000 }), 1000 + 2000, 'nothing held: the whole amount and fee');
+});
+
+// ---- the owner's decisions (2026-12-12) -------------------------------------------------------------------------------
+
+test('decision 1: an early fraud warning or inquiry on a sale at or below the dispute fee is refunded in full; a larger one alerts', async () => {
+  const { autoRefundSmall } = await import('../src/refunds.ts');
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  const calls = [], real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => { calls.push({ url: String(url), key: init.headers['idempotency-key'], body: init.body }); return new Response(JSON.stringify({ id: 're_auto', status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_1' }), { status: 200 }); };
+  try {
+    await E.applyDispute(env, dispute('warning_needs_response'));
+    assert.equal(await autoRefundSmall(env, 'pi_1', 'inquiry', 'dp_1', 1000), 'refunded');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].key, 'auto:inquiry:dp_1');
+    assert.equal(row(env).status, 'refunded');
+    assert.equal(share(env), 0);
+    assert.equal(await E.applyDispute(env, dispute('warning_closed')), 'none', 'the inquiry closing gives nothing back');
+    const big = await sale();
+    Object.assign(big, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+    assert.equal(await autoRefundSmall(big, 'pi_1', 'early_fraud_warning', 'issfr_1', 999), 'alerted');
+    assert.equal(calls.length, 1, 'no refund above the dispute fee');
+  } finally { globalThis.fetch = real; }
+  balanced(env);
+});
+
+test('decision 4: binding a payout account checks the live transfer requirements and refuses a route that cannot be filled', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  wise.transferFields.GBP = [{ key: 'transferPurposeInvoiceNumber', required: true }];
+  await assert.rejects(P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise), (e) => e.code === 'payout_route_unsupported');
+  assert.equal([...wise.recipients.values()].filter((r) => r.active).length, 0, 'the recipient made at Wise is deactivated');
+  wise.transferFields.GBP = [{ key: 'transferPurpose', required: true, values: [{ key: 'other', name: 'Other' }, { key: 'royalties', name: 'Royalties' }] }];
+  const prof = await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
+  assert.ok(prof.wise_recipient_id);
+});
+
+test('R1: the live Wise client funds a transfer from the GBP balance, reading the balance id once', async () => {
+  const env = { WISE_API_BASE: 'https://api.wise-sandbox.com', WISE_API_TOKEN: 't', WISE_PROFILE_ID: '42' };
+  const calls = [], real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), body: init.body });
+    if (String(url).includes('/balances')) return new Response(JSON.stringify([{ id: 7, currency: 'GBP', amount: { value: 10, currency: 'GBP' } }]), { status: 200 });
+    return new Response(JSON.stringify({ type: 'BALANCE', status: 'COMPLETED', errorCode: null }), { status: 201 });
+  };
+  try {
+    const api = W.wise(env);
+    assert.deepEqual(await api.fund('1'), { status: 'COMPLETED' });
+    assert.deepEqual(await api.fund('2'), { status: 'COMPLETED' });
+    assert.equal(calls.filter((c) => c.url.includes('/balances')).length, 1, 'the balance id is cached per client');
+    assert.equal(JSON.parse(calls.at(-1).body).balanceId, 7);
+  } finally { globalThis.fetch = real; }
+});
+
+test('decision 1: a small inquiry whose refund failed is refunded when the event is retried, and a large one alerts only once', async () => {
+  const { autoRefundSmall } = await import('../src/refunds.ts');
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  assert.equal(await E.applyDispute(env, dispute('warning_needs_response')), 'held');
+  // the event is retried: the hold already exists, so applyDispute answers open, and the refund is tried again
+  assert.equal(await E.applyDispute(env, dispute('warning_needs_response')), 'open');
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ id: 're_auto', status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_1' }), { status: 200 });
+  try { assert.equal(await autoRefundSmall(env, 'pi_1', 'inquiry', 'dp_1', 1000, false), 'refunded'); }
+  finally { globalThis.fetch = real; }
+  assert.equal(row(env).status, 'refunded');
+  const big = await sale();
+  assert.equal(await autoRefundSmall(big, 'pi_1', 'inquiry', 'dp_2', 999, false), 'none', 'a later event on a large inquiry sends no second alert');
+});
+
+// ---- W10: cash between Stripe and Wise, and dispute fees, in the books ------------------------------------------------
+const C = await import('../src/cash.ts');
+const acct = (env, a) => env.DB.sql.prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE account = ?').get(a).n;
+
+test('W10: a Stripe payout is in transit until the matching Wise credit, once; a credit that came first is matched later', async () => {
+  const env = await sale();
+  const clearing = acct(env, 'stripe_clearing');
+  assert.equal(await C.stripePayoutPaid(env, { id: 'po_1', amount: 5000, currency: 'gbp', arrival_date: 1 }), true);
+  assert.equal(await C.stripePayoutPaid(env, { id: 'po_1', amount: 5000, currency: 'gbp' }), false, 'a replay books nothing');
+  assert.equal(acct(env, 'cash_in_transit'), 5000);
+  assert.equal(acct(env, 'stripe_clearing'), clearing - 5000);
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_debit', { amount: 50, currency: 'GBP', transaction_type: 'debit' }), 'ignored');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_other', { amount: 12.34, currency: 'GBP', transaction_type: 'credit' }), 'unmatched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_1', { amount: 50, currency: 'GBP', transaction_type: 'credit' }), 'matched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_1', { amount: 50, currency: 'GBP', transaction_type: 'credit' }), 'duplicate');
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  assert.equal(acct(env, 'wise_cash'), 5000);
+  // Wise's credit arrives before Stripe's event
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_2', { amount: 70, currency: 'GBP', transaction_type: 'credit' }), 'unmatched');
+  await C.stripePayoutPaid(env, { id: 'po_2', amount: 7000, currency: 'gbp' });
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  assert.equal(acct(env, 'wise_cash'), 12000);
+  balanced(env);
+});
+
+test('W10: a payout that fails after it was paid goes back to clearing; one that never arrives alerts once', async () => {
+  const env = await sale();
+  const clearing = acct(env, 'stripe_clearing');
+  await C.stripePayoutPaid(env, { id: 'po_1', amount: 5000, currency: 'gbp' });
+  assert.equal(await C.stripePayoutFailed(env, { id: 'po_1', amount: 5000, currency: 'gbp' }), true);
+  assert.equal(await C.stripePayoutFailed(env, { id: 'po_1', amount: 5000, currency: 'gbp' }), false);
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  assert.equal(acct(env, 'stripe_clearing'), clearing);
+  await C.stripePayoutPaid(env, { id: 'po_late', amount: 900, currency: 'gbp', arrival_date: 1 });
+  assert.equal(await C.reconcileCash(env), 1);
+  assert.equal(await C.reconcileCash(env), 0, 'told once');
+  balanced(env);
+});
+
+test('W10: dispute fees from the dispute balance transactions are a provider expense, booked once', async () => {
+  const env = await sale();
+  const before = acct(env, 'provider_expense');
+  const d = dispute('needs_response', { balance_transactions: [{ id: 'txn_d1', amount: -1000, fee: 2000, currency: 'gbp' }] });
+  assert.equal(await C.disputeFees(env, d), 2);
+  await C.disputeFees(env, d);
+  assert.equal(acct(env, 'provider_expense') - before, 2000);
+  await C.disputeFees(env, dispute('won', { balance_transactions: [{ id: 'txn_d1', amount: -1000, fee: 2000, currency: 'gbp' }, { id: 'txn_d2', amount: 1000, fee: -2000, currency: 'gbp' }] }));
+  assert.equal(acct(env, 'provider_expense') - before, 0, 'a returned fee reverses it');
+  balanced(env);
+});
+
+test('W10: one Wise credit is matched to one Stripe payout, even when two payouts of that amount are paid at once', async () => {
+  const env = await sale();
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_x', { amount: 50, currency: 'GBP', transaction_type: 'credit' }), 'unmatched');
+  await Promise.all([C.stripePayoutPaid(env, { id: 'po_a', amount: 5000, currency: 'gbp' }), C.stripePayoutPaid(env, { id: 'po_b', amount: 5000, currency: 'gbp' })]);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM stripe_payouts WHERE status = 'arrived'").get().n, 1);
+  assert.equal(acct(env, 'wise_cash'), 5000);
+  assert.equal(acct(env, 'cash_in_transit'), 5000, 'the other payout is still in transit');
+  balanced(env);
+});
+
+test('W10: a failure handled before its paid event books nothing; a returned creator transfer is never a settlement', async () => {
+  const env = await sale();
+  const clearing = acct(env, 'stripe_clearing');
+  assert.equal(await C.stripePayoutFailed(env, { id: 'po_f', amount: 5000, currency: 'gbp' }), false);
+  assert.equal(await C.stripePayoutPaid(env, { id: 'po_f', amount: 5000, currency: 'gbp' }), false);
+  assert.equal(acct(env, 'stripe_clearing'), clearing);
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  env.DB.sql.exec("INSERT INTO payouts (id, user_id, amount_pence, net_pence, status, recipient_id, target_currency, requested_at, updated_at, wise_transfer_id) VALUES ('pay_1', 'u_maker', 3000, 3000, 'sent', 'r1', 'GBP', 0, 0, '777')");
+  await C.stripePayoutPaid(env, { id: 'po_2', amount: 3000, currency: 'gbp' });
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_ret', { amount: 30, currency: 'GBP', transaction_type: 'credit', transfer_reference: '777' }), 'returned_transfer');
+  assert.equal(acct(env, 'cash_in_transit'), 3000, 'the Stripe payout is still in transit');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_set', { amount: 30, currency: 'GBP', transaction_type: 'credit', transfer_reference: 'BNK-1' }), 'matched');
+  balanced(env);
+});
+
+test('W10: a credit stored before its match failed is matched on redelivery, and by the cron', async () => {
+  const env = await sale();
+  await C.stripePayoutPaid(env, { id: 'po_r', amount: 4000, currency: 'gbp' });
+  // a stored credit whose match never ran (the Worker stopped after storing it)
+  env.DB.sql.exec("INSERT INTO wise_credits (id, amount, currency, settlement, received_at) VALUES ('d_r', 4000, 'GBP', 1, 0)");
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_r', { amount: 40, currency: 'GBP', transaction_type: 'credit' }), 'matched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_r', { amount: 40, currency: 'GBP', transaction_type: 'credit' }), 'duplicate');
+  await C.stripePayoutPaid(env, { id: 'po_s', amount: 6000, currency: 'gbp' });
+  env.DB.sql.exec("INSERT INTO wise_credits (id, amount, currency, settlement, received_at) VALUES ('d_s', 6000, 'GBP', 1, 0)");
+  await C.reconcileCash(env);
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  assert.equal(acct(env, 'wise_cash'), 10000);
+  balanced(env);
+});
+
+// ---- 2026-12-12 re-verification follow-ups (N1 to N9) -----------------------------------------------------------------
+
+test('N1: a Stripe event that keeps failing does not block the others, and is given up after a few attempts', async () => {
+  const { retryInbox } = await import('../src/stripe-inbox.ts');
+  const processed = [];
+  const retryStripeEvents = (env) => retryInbox(env, async (env, ev) => { processed.push(ev.id); await env.DB.prepare('UPDATE stripe_events SET processed_at = 1, attempts = attempts + 1 WHERE id = ?').bind(ev.id).run(); });
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  env.DB.sql.exec("INSERT INTO stripe_events (id, type, received_at) VALUES ('evt_bad', 'charge.dispute.created', 0), ('evt_ok', 'customer.created', 1)");
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => String(url).includes('evt_bad')
+    ? new Response(JSON.stringify({ error: { message: 'No such event' } }), { status: 404 })
+    : new Response(JSON.stringify({ id: 'evt_ok', type: 'customer.created', data: { object: {} } }), { status: 200 });
+  try {
+    assert.equal(await retryStripeEvents(env), 1, 'the good event is processed behind the bad one');
+    assert.ok(env.DB.sql.prepare("SELECT processed_at FROM stripe_events WHERE id = 'evt_ok'").get().processed_at);
+    for (let i = 0; i < 10; i++) await retryStripeEvents(env);
+    const bad = env.DB.sql.prepare("SELECT attempts, failed_at FROM stripe_events WHERE id = 'evt_bad'").get();
+    assert.equal(bad.attempts, 8);
+    assert.ok(bad.failed_at, 'given up');
+  } finally { globalThis.fetch = real; }
+});
+
+test('N2: a transfer purpose is taken only on a whole match, never "Rent or other property expenses" for "Other"', () => {
+  const guide = [['buy.property', 'Buying property abroad'], ['rent.property', 'Rent or other property expenses'], ['mortgage', 'Mortgage payment'],
+    ['tuition', 'Tuition fees or studying expenses'], ['family', 'Sending money home to family'], ['living', 'General monthly living expenses'], ['other', 'Other']]
+    .map(([k, n]) => ({ key: `verification.transfers.purpose.${k}`, name: n }));
+  assert.equal(W.pickPurpose(guide), null, 'neither royalties nor services: held (the owner\'s rule), never "Other"');
+  assert.equal(W.pickPurpose([...guide, { key: 'x.services', name: 'Services' }, { key: 'x.royalties', name: 'Royalties' }]).key, 'x.royalties', 'royalties first');
+  assert.equal(W.pickPurpose([{ key: 'GOODS', name: 'Goods' }, { key: 'SERVICES', name: 'Services' }]).key, 'SERVICES');
+  assert.equal(W.pickPurpose([{ key: 'x', name: 'Interpretation service' }, { key: 'y', name: 'Financial services' }]), null);
+  assert.equal(W.pickPurpose([{ key: 'verification.transfers.purpose.financial.services', name: 'Financial services' },
+    { key: 'verification.transfers.purpose.pay.for.goods.or.services', name: 'Paying for goods or services' }]), null, 'dotted keys match only as a whole');
+  assert.equal(W.pickPurpose([{ key: 'verification.transfers.purpose.services', name: 'Business services' }]).key, 'verification.transfers.purpose.services');
+  assert.equal(W.pickPurpose(guide.slice(0, 6)), null, 'nothing accepted: the payout is held');
+});
+
+test('N3: a refund state handled before the refund event waits for the amount, then books what came back', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const t = payout(env, id).wise_transfer_id;
+  wise.simulate(t, 'outgoing_payment_sent');
+  await P.runPayouts(env, S, wise);
+  wise.simulate(t, 'funds_refunded');
+  assert.equal(await P.wiseEvent(env, S, 'd_s', t, 'funds_refunded', wise, { type: 'transfers#state-change' }), 'refund_pending');
+  assert.notEqual(payout(env, id).status, 'returned');
+  assert.equal(await P.wiseEvent(env, S, 'd_r', t, 'funds_refunded', wise, { type: 'transfers#refund', refundAmount: 95.00, refundCurrency: 'GBP' }), 'returned');
+  assert.equal(payout(env, id).returned_pence, 9500);
+  balanced(env);
+});
+
+test('N4: a payout whose route needs details the platform cannot give is held with an end, and admins are told once', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  wise.transferFields.GBP = [{ key: 'transferPurpose', name: 'Purpose', type: 'select', required: true, refresh: false, values: [{ key: 'rent', name: 'Rent or other property expenses' }] }];
+  await P.runPayouts(env, S, wise);
+  let p = payout(env, id);
+  assert.equal(p.hold_reason, 'transfer_details_required');
+  assert.ok(p.action_due_at > Date.now(), 'the hold has an end');
+  assert.equal(p.alerted_reason, 'transfer_details_required');
+  await P.runPayouts(env, S, wise);
+  env.DB.sql.exec(`UPDATE payouts SET action_due_at = 1 WHERE id = '${id}'`);
+  await P.runPayouts(env, S, wise);
+  p = payout(env, id);
+  assert.equal(p.status, 'canceled', 'cancelled at the end, its amount returned');
+  balanced(env);
+});
+
+test('N2: the purpose declared to Wise is kept on the payout', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  wise.transferFields.GBP = [{ key: 'transferPurpose', name: 'Purpose', type: 'select', required: true, refresh: false, values: [{ key: 'rent', name: 'Rent or other property expenses' }, { key: 'SERVICES', name: 'Services' }] }];
+  await P.runPayouts(env, S, wise);
+  assert.deepEqual(JSON.parse(payout(env, id).transfer_details), { transferPurpose: 'SERVICES' });
+});
+
+test('N7: a prevented dispute follows its case type: block releases, resolution ends the sale', async () => {
+  const a = await sale();
+  await E.applyDispute(a, dispute('needs_response', { balance_transactions: withdrawn }));
+  assert.equal(await E.applyDispute(a, dispute('prevented', { balance_transactions: withdrawn, payment_method_details: { card: { case_type: 'block' } } })), 'won');
+  const b = await sale();
+  await E.applyDispute(b, dispute('needs_response'));
+  assert.equal(await E.applyDispute(b, dispute('prevented', { payment_method_details: { card: { case_type: 'resolution' } } })), 'lost');
+});
+
+test('N1: an outage never makes an event give up', async () => {
+  const { retryInbox } = await import('../src/stripe-inbox.ts');
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  env.DB.sql.exec("INSERT INTO stripe_events (id, type, received_at) VALUES ('evt_x', 'charge.refunded', 0)");
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response('{}', { status: 503 });
+  try { for (let i = 0; i < 10; i++) await retryInbox(env, async () => {}); }
+  finally { globalThis.fetch = real; }
+  const r = env.DB.sql.prepare("SELECT attempts, failed_at FROM stripe_events WHERE id = 'evt_x'").get();
+  assert.equal(r.failed_at, null);
+});
+
+test('N3: a returned transfer older than the polling window is still looked at while it waits for its refund amount', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const t = payout(env, id).wise_transfer_id;
+  wise.simulate(t, 'outgoing_payment_sent');
+  await P.runPayouts(env, S, wise);
+  env.DB.sql.exec(`UPDATE payouts SET sent_at = 1, next_check_at = 0 WHERE id = '${id}'`);
+  wise.simulate(t, 'funds_refunded');
+  await P.runPayouts(env, S, wise);
+  const p = payout(env, id);
+  assert.match(p.hold_reason, /^refund_wait:/);
+  assert.ok(p.next_check_at < Date.now() + 3600000, 'polled again soon, not parked');
+});
+
+test('F1: a payout that leaves a route hold for a waiting reason loses the deadline and is not cancelled', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  wise.transferFields.GBP = [{ key: 'transferPurpose', name: 'Purpose', type: 'select', required: true, refresh: false, values: [{ key: 'rent', name: 'Rent or other property expenses' }] }];
+  await P.runPayouts(env, S, wise);
+  assert.ok(payout(env, id).action_due_at);
+  // the route is usable again, but the balance is short: it waits for cash with no deadline
+  wise.transferFields.GBP = [];
+  wise.cash = 0;
+  await P.runPayouts(env, S, wise);
+  const p = payout(env, id);
+  assert.equal(p.hold_reason, 'insufficient_cash');
+  assert.equal(p.action_due_at, null);
+});
+
+test('F4: an outage during processing is not counted towards giving an event up', async () => {
+  const { retryInbox } = await import('../src/stripe-inbox.ts');
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  env.DB.sql.exec("INSERT INTO stripe_events (id, type, received_at, attempts) VALUES ('evt_y', 'charge.refunded', 0, 7)");
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ id: 'evt_y', type: 'charge.refunded', data: { object: {} } }), { status: 200 });
+  const outage = Object.assign(new Error('The payment service could not be reached'), { code: 'stripe_unknown' });
+  try { await retryInbox(env, async () => { throw outage; }); }
+  finally { globalThis.fetch = real; }
+  assert.equal(env.DB.sql.prepare("SELECT failed_at FROM stripe_events WHERE id = 'evt_y'").get().failed_at, null);
+});
+
+test('F5: an event whose processing keeps meeting a Stripe error does not hold up the events behind it', async () => {
+  const { retryInbox } = await import('../src/stripe-inbox.ts');
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  env.DB.sql.exec("INSERT INTO stripe_events (id, type, received_at) VALUES ('evt_stuck', 'charge.refunded', 0), ('evt_next', 'charge.refunded', 1)");
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => new Response(JSON.stringify({ id: String(url).split('/').pop(), type: 'charge.refunded', data: { object: {} } }), { status: 200 });
+  const done = [];
+  try {
+    await retryInbox(env, async (env, ev) => {
+      if (ev.id === 'evt_stuck') throw Object.assign(new Error('Payment service: HTTP 500'), { code: 'stripe_unknown' });
+      done.push(ev.id); await env.DB.prepare('UPDATE stripe_events SET processed_at = 1 WHERE id = ?').bind(ev.id).run();
+    });
+  } finally { globalThis.fetch = real; }
+  assert.deepEqual(done, ['evt_next']);
+});
+
+// ---- Wise sandbox findings (2026-12-12) --------------------------------------------------------------------------------
+
+test('sandbox F8: two creators Wise gives the same recipient keep their own rows, and it is not deactivated while one uses it', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  let shared = true;
+  const api = Object.assign(Object.create(wise), { async createRecipient(a) { const r = await wise.createRecipient(a); if (!shared) return r; wise.recipients.set('r_same', { ...wise.recipients.get(r.id) }); return { ...r, id: 'r_same' }; } });
+  for (const u of ['u_maker', 'u_buyer']) {
+    await P.seedFixtureCreator(env, 'admin', u);
+    await P.bindRecipient(env, S, u, { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, api);
+  }
+  assert.deepEqual(env.DB.sql.prepare("SELECT user_id FROM payout_recipients WHERE id = 'r_same' ORDER BY user_id").all().map((r) => r.user_id), ['u_buyer', 'u_maker']);
+  shared = false;
+  await P.bindRecipient(env, S, 'u_buyer', { type: 'sort_code', details: { sortCode: '200000', accountNumber: '55779911' } }, api);
+  assert.equal(wise.recipients.get('r_same').active, true, 'still used by u_maker');
+  assert.equal(env.DB.sql.prepare("SELECT deactivated_at FROM payout_recipients WHERE id = 'r_same' AND user_id = 'u_maker'").get().deactivated_at, null);
+});
+
+test('sandbox F9: Wise\'s email recipient type is never offered and cannot be bound', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  await assert.rejects(P.bindRecipient(env, S, 'u_maker', { type: 'email', details: { email: 'x@y.test' } }, wise), (e) => e.code === 'payout_route_unsupported');
+  assert.equal(wise.recipients.size, 0, 'nothing was created at Wise');
+  const parsed = W.parseRequirements([{ type: 'sort_code', title: 'UK', fields: [] }, { type: 'email', title: 'Email', fields: [{ name: 'Email', group: [{ key: 'email' }] }] }, { type: 'EMAIL', fields: [] }]);
+  assert.deepEqual(parsed.map((x) => x.type), ['sort_code']);
+  const r = await P.payoutRequirements(env, S, 'u_maker', wise);
+  assert.ok(r.types.length > 0);
+  assert.ok(!r.types.some((x) => x.type === 'email'));
+});
+
+test('sandbox F3: a funding Wise refuses outright alerts once, waits an hour, and has an end', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  let calls = 0;
+  const api = Object.assign(Object.create(wise), { async fund() { calls++; throw Object.assign(new (await import('../src/env.ts')).AppError(502, 'Payout service: forbidden', 'wise_error', 'forbidden')); } });
+  await P.runPayouts(env, S, api);
+  let p = payout(env, id);
+  assert.match(p.hold_reason, /^fund_refused:/);
+  assert.equal(p.alerted_reason, 'fund_refused');
+  assert.ok(p.action_due_at > Date.now());
+  await P.runPayouts(env, S, api);
+  assert.equal(calls, 1, 'not called again within the hour');
+});
+
+test('sandbox F12: a transfer Wise refuses to create alerts once, is asked again hourly, and has an end', async () => {
+  const { AppError } = await import('../src/env.ts');
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  let calls = 0;
+  const api = Object.assign(Object.create(wise), { async createTransfer() { calls++; throw Object.assign(new AppError(502, 'Payout service: this route is closed', 'wise_error', 'transfer.not.allowed'), { httpStatus: 422 }); } });
+  await P.runPayouts(env, S, api);
+  let p = payout(env, id);
+  assert.equal(p.hold_reason, 'transfer_refused');
+  assert.equal(p.alerted_reason, 'transfer_refused');
+  assert.ok(p.action_due_at > Date.now(), 'it ends');
+  await P.runPayouts(env, S, api);
+  assert.equal(calls, 1, 'not created again within the hour');
+});
+
+test('sandbox F12: a bank-details refusal asks the creator to correct the payout account', async () => {
+  const { AppError } = await import('../src/env.ts');
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  const api = Object.assign(Object.create(wise), { async createTransfer() { throw Object.assign(new AppError(502, 'Payout service: We could not send to this payee as we are unable to recognise the bank', 'wise_error', 'validation.failure.bankDetails.missing'), { httpStatus: 422, field: 'account' }); } });
+  await P.runPayouts(env, S, api);
+  const p = payout(env, id);
+  assert.equal(p.hold_reason, 'recipient_invalid');
+  assert.ok(p.action_due_at > Date.now());
+});
+
+test('sandbox F11: a return refunded with Wise\'s fee books the fee back, and the creator gets their net', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const p0 = payout(env, id), t = p0.wise_transfer_id;
+  env.DB.sql.prepare('UPDATE payouts SET source_debit_pence = net_pence + 145 WHERE id = ?').run(id);
+  env.DB.sql.prepare("UPDATE finance_journal SET amount = amount + (CASE account WHEN 'provider_expense' THEN 145 WHEN 'wise_cash' THEN -145 ELSE 0 END) WHERE ref = ? AND kind = 'payout_funded'").run(id);
+  balanced(env);
+  const expense0 = env.DB.sql.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE ref = ? AND account = 'provider_expense'").get(id).n;
+  assert.ok(expense0 >= 145);
+  wise.simulate(t, 'outgoing_payment_sent');
+  await P.runPayouts(env, S, wise);
+  wise.simulate(t, 'cancelled');
+  await P.wiseEvent(env, S, 'd_c', t, 'cancelled', wise);
+  wise.simulate(t, 'funds_refunded');
+  assert.equal(await P.wiseEvent(env, S, 'd_r', t, 'funds_refunded', wise, { type: 'transfers#refund', refundAmount: (p0.net_pence + 145) / 100, refundCurrency: 'GBP' }), 'returned');
+  const j = Object.fromEntries(env.DB.sql.prepare("SELECT account, amount FROM finance_journal WHERE ref = ? AND kind = 'payout_returned'").all(id).map((r) => [r.account, r.amount]));
+  assert.equal(j.wise_cash, p0.net_pence + 145, 'everything Wise refunded is in Wise cash');
+  assert.equal(j.provider_expense, -145, 'the refunded fee is no longer an expense');
+  assert.equal(payout(env, id).returned_pence, p0.net_pence);
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, p0.amount_pence, 'the creator gets back their own amount, not the fee');
+  balanced(env);
+});
+
+test('sandbox F10: a check result Wise wants accepted waits for an operator, and approving accepts it at Wise', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  wise.verify = { outcome: 'SUCCESS', requiresAcceptance: true, quoteId: 'q_conf' };
+  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '200000', accountNumber: '55779911' } }, wise);
+  let prof = env.DB.sql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_maker'").get();
+  assert.equal(prof.verification_status, 'review', 'never passed automatically');
+  assert.equal(prof.recipient_accept_required, 1);
+  const refusing = Object.assign(Object.create(wise), { async acceptConfirmation() { throw new (await import('../src/env.ts')).AppError(502, 'Payout service: forbidden', 'wise_error'); } });
+  await assert.rejects(P.recordChecks(env, 'u_admin', 'u_maker', { recipient: 'approve' }, refusing), /forbidden/);
+  assert.equal(env.DB.sql.prepare("SELECT verification_status FROM payout_profiles WHERE user_id = 'u_maker'").get().verification_status, 'review', 'nothing approved when Wise refuses');
+  await P.recordChecks(env, 'u_admin', 'u_maker', { recipient: 'approve' }, wise);
+  prof = env.DB.sql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_maker'").get();
+  assert.equal(prof.verification_status, 'passed');
+  assert.equal(prof.recipient_accept_required, 0);
+  assert.deepEqual(wise.accepted, [{ id: prof.wise_recipient_id, quoteId: 'q_conf' }]);
+});
+
+test('sandbox F10: an approval does not carry over to an account linked while Wise was being asked', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  wise.verify = { outcome: 'SUCCESS', requiresAcceptance: true };
+  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '200000', accountNumber: '55779911' } }, wise);
+  const racing = Object.assign(Object.create(wise), { async acceptConfirmation(id, q) {
+    await wise.acceptConfirmation(id, q);
+    wise.verify = { outcome: 'FAILURE' };
+    await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '200000', accountNumber: '11223344' } }, wise);
+  } });
+  await assert.rejects(P.recordChecks(env, 'u_admin', 'u_maker', { recipient: 'approve' }, racing), (e) => e.code === 'payout_state');
+  const prof = env.DB.sql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_maker'").get();
+  assert.equal(prof.verification_status, 'blocked', 'the new account keeps its own result');
+  const first = env.DB.sql.prepare("SELECT id FROM payout_recipients WHERE user_id = 'u_maker' AND id != ?").get(prof.wise_recipient_id).id;
+  assert.equal(env.DB.sql.prepare('SELECT verification_status FROM payout_recipients WHERE id = ? AND user_id = ?').get(first, 'u_maker').verification_status, 'review', 'the old account\'s history is left as it was');
+});
+
+test('sandbox F5: a sale whose fee cannot be read goes to the settlement holds, and releasing it looks the fee up again', async () => {
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  const real = globalThis.fetch;
+  let good = false;
+  globalThis.fetch = async () => new Response(JSON.stringify({ id: 'pi_1', latest_charge: good ? { balance_transaction: { id: 'txn_1', amount: 1000, fee: 35, net: 965, currency: 'gbp', available_on: 0 } } : { balance_transaction: null } }), { status: 200 });
+  try {
+    for (let i = 0; i < 25; i++) await P.fillProcessingFees(env);
+    assert.equal(row(env).fee_attempts, 20, 'no more tries once out of them');
+    assert.match(row(env).settlement_issue, /^fee unreadable: /);
+    assert.ok((await P.adminPayouts(env)).settlement_holds.some((h) => h.id === row(env).id), 'shown to admins');
+    assert.equal(env.DB.sql.prepare("SELECT evidence_hold FROM creator_ledger WHERE ref = ? AND kind = 'sale'").get(row(env).id).evidence_hold, 1, 'its earnings wait');
+    assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM creator_ledger WHERE ref = ? AND evidence_hold = 0 AND amount_cents != 0').get(row(env).id).n, 0, 'every line of the sale waits');
+    assert.equal(await P.releaseSettlementHold(env, 'game', row(env).id, 'checked in Stripe'), true);
+    assert.equal(row(env).settlement_issue, null);
+    assert.equal(row(env).fee_attempts, 0);
+    env.DB.sql.prepare('UPDATE purchases SET created_at = 0 WHERE id = ?').run(row(env).id); // older than the 30-day window
+    good = true;
+    assert.equal(await P.fillProcessingFees(env), 1, 'a released sale is looked up whatever its age');
+    assert.equal(row(env).processing_cents, 35);
+  } finally { globalThis.fetch = real; }
+});
+
+test('sandbox F5: a refunded sale held for its fee does not take the refund out of the creator\'s other sales', async () => {
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'sale_refund', -(SELECT SUM(amount_cents) FROM creator_ledger WHERE ref = ?1), 'gbp', ?1, 'refund', 0, 0, 'test:refund')").run(row(env).id);
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'sale', 1000, 'gbp', 'other_sale', 'other', 0, 0, 'test:other')").run();
+  env.DB.sql.prepare('UPDATE creator_ledger SET available_at = 0').run();
+  const before = (await P.balanceOf(env, 'u_maker'));
+  assert.equal(before.available, 1000);
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ id: 'pi_1', latest_charge: { balance_transaction: null } }), { status: 200 });
+  try { for (let i = 0; i < 20; i++) await P.fillProcessingFees(env); } finally { globalThis.fetch = real; }
+  assert.match(row(env).settlement_issue, /^fee unreadable: /);
+  const after = await P.balanceOf(env, 'u_maker');
+  assert.equal(after.available, 1000, 'the other sale is still withdrawable in full');
+});
+
+test('a refund booked after a sale\'s earnings were held waits with them', async () => {
+  const env = await sale();
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'sale', 1000, 'gbp', 'other_sale', 'other', 0, 0, 'test:other')").run();
+  env.DB.sql.prepare('UPDATE creator_ledger SET available_at = 0').run();
+  await P.holdForSettlement(env, 'game', row(env).id, 'test hold');
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'refund', -(SELECT SUM(amount_cents) FROM creator_ledger WHERE ref = ?1), 'gbp', ?1, 'refund', 0, 0, 'test:refund')").run(row(env).id);
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 1000);
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'dispute_won', -(SELECT amount_cents FROM creator_ledger WHERE event_key = 'test:refund'), 'gbp', ?1, 'won', 0, 0, 'test:won')").run(row(env).id);
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 1000, 'a restoration waits with the held sale too');
+  env.DB.sql.prepare("DELETE FROM creator_ledger WHERE event_key = 'test:won'").run();
+  await P.releaseSettlementHold(env, 'game', row(env).id, 'checked');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 1000, 'released: the sale and its refund cancel out');
+});
+
+test('sandbox F7: a returned payout keeps no hold reason or next check', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const t = payout(env, id).wise_transfer_id;
+  wise.simulate(t, 'funds_refunded');
+  await P.wiseEvent(env, S, 'd_r', t, 'funds_refunded', wise, { type: 'transfers#refund', refundAmount: 102.00, refundCurrency: 'GBP' });
+  const p = payout(env, id);
+  assert.equal(p.status, 'returned');
+  assert.equal(p.hold_reason, null);
+  assert.equal(p.next_check_at, null);
+  assert.equal(p.note, 'Cancelled before it was sent, and refunded');
+});
+
+test('sandbox F1: a payout failure event is kept with its reason on the payout', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const t = payout(env, id).wise_transfer_id;
+  assert.equal(await P.storeWiseEvent(env, 'd_f', t, '', { type: 'transfers#payout-failure', failureCode: 'ACCOUNT_CLOSED', failureDescription: 'The account is closed' }), true);
+  // the first attempt fails (Wise down): the event stays unprocessed and the reason is recorded when it is retried
+  const down = Object.assign(Object.create(wise), { async transfer() { throw new W.WiseUnknown('down'); }, async getTransfer() { throw new W.WiseUnknown('down'); } });
+  await P.processWiseEvent(env, S, 'd_f', t, down).catch(() => {});
+  if (env.DB.sql.prepare("SELECT processed_at FROM wise_events WHERE id = 'd_f'").get().processed_at == null) await P.processWiseEvent(env, S, 'd_f', t, wise);
+  assert.equal(payout(env, id).wise_failure, 'ACCOUNT_CLOSED: The account is closed');
+  assert.equal(env.DB.sql.prepare("SELECT failure_code FROM wise_events WHERE id = 'd_f'").get().failure_code, 'ACCOUNT_CLOSED');
+  assert.ok(env.DB.sql.prepare("SELECT processed_at FROM wise_events WHERE id = 'd_f'").get().processed_at != null);
+  assert.equal(await P.storeWiseEvent(env, 'd_f', t, '', { type: 'transfers#payout-failure', failureCode: 'ACCOUNT_CLOSED' }), false, 'a redelivery is a duplicate');
+});
+
+test('Wise webhooks: the missing profile subscriptions are listed, then added to the public webhook URL', async () => {
+  const env = { WISE_API_BASE: 'https://api.wise-sandbox.com', WISE_API_TOKEN: 't', WISE_PROFILE_ID: '42' };
+  const url = 'https://hearthcade.com/api/wise/webhook', real = globalThis.fetch, posts = [];
+  globalThis.fetch = async (u, init) => {
+    assert.equal(String(u), 'https://api.wise-sandbox.com/v3/profiles/42/subscriptions');
+    if (init.method === 'POST') { const b = JSON.parse(init.body); posts.push(b); return new Response(JSON.stringify({ id: 's_' + posts.length, ...b }), { status: 200 }); }
+    return new Response(JSON.stringify([{ id: 's0', trigger_on: 'transfers#state-change', delivery: { version: '4.0.0', url } }, { id: 'sx', trigger_on: 'balances#credit', delivery: { url: 'https://elsewhere.test/h' } }]), { status: 200 });
+  };
+  try {
+    const seen = await W.wiseWebhookSetup(env, url, false);
+    assert.deepEqual(seen.events.map((e) => e.status), ['subscribed', 'missing', 'missing', 'missing']);
+    assert.equal(posts.length, 0, 'a check changes nothing');
+    assert.deepEqual(seen.others, [{ event: 'balances#credit', url: 'https://elsewhere.test/h' }]);
+    const done = await W.wiseWebhookSetup(env, url, true);
+    assert.deepEqual(done.events.map((e) => e.status), ['subscribed', 'created', 'created', 'created']);
+    assert.deepEqual(posts.map((p) => p.trigger_on), ['transfers#refund', 'transfers#payout-failure', 'balances#update']);
+    assert.ok(posts.every((p) => p.delivery.url === url && p.delivery.version === '4.0.0'));
+  } finally { globalThis.fetch = real; }
+});
+
+test('Wise webhooks: a 429 is waited out once, then reported as too many requests', async () => {
+  const env = { WISE_API_BASE: 'https://api.wise-sandbox.com', WISE_API_TOKEN: 't', WISE_PROFILE_ID: '42' };
+  const real = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response('{}', { status: 429, headers: { 'retry-after': '0' } }); };
+  try { await assert.rejects(W.wiseWebhookSetup(env, 'https://hearthcade.com/api/wise/webhook', true), (e) => e.status === 429); }
+  finally { globalThis.fetch = real; }
+  assert.equal(calls, 2);
+});

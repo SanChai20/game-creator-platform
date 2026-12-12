@@ -1,6 +1,6 @@
 // Day or night. Follows the device preference until someone picks one; the choice carries across sites.
 import { sharedCookieAttr } from '../site';
-import { creatorDayTheme, creatorNightTheme, day, night, workbenchDayTheme, workbenchNightTheme } from './tokens';
+import { creatorDayTheme, creatorNightTheme, workbenchDayTheme, workbenchNightTheme } from './tokens';
 
 export type ThemeName = 'day' | 'night';
 const KEY = 'gcp.theme';
@@ -30,7 +30,8 @@ function metaColor(t: ThemeName): string {
     if (r.dataset.workbench === '1') return (t === 'night' ? workbenchNightTheme : workbenchDayTheme).paper;
     if (r.dataset.site === 'creator' || r.dataset.site === 'admin') return (t === 'night' ? creatorNightTheme : creatorDayTheme).paper;
   }
-  return (t === 'night' ? night : day).paper;
+  // Play's page background is the ember dot background, whose base tones differ from the paper token.
+  return t === 'night' ? '#151210' : '#eeebe7';
 }
 
 export function applyTheme() {

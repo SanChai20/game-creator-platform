@@ -15,6 +15,24 @@ body {
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
   overflow-x: clip;
 }
+/* Play (hearthcade.com): the ember dot background, a warm dot grid over a soft fire glow at the bottom. The owner
+   approved this one decorative gradient for the play site's page background only; surfaces stay flat. */
+:root[data-site="play"]:not([data-workbench="1"]) { background: #eeebe7; }
+:root[data-site="play"]:not([data-workbench="1"])[data-theme="night"] { background: #151210; }
+:root[data-site="play"]:not([data-workbench="1"]) body {
+  background:
+    radial-gradient(90% 50% at 50% 110%, rgba(255,140,60,.38), rgba(255,190,120,.12) 45%, transparent 72%),
+    radial-gradient(circle, rgba(120,70,40,.14) 1.1px, transparent 1.5px) 0 0 / 16px 16px,
+    linear-gradient(180deg, #eeebe7, #f2e9df);
+  background-attachment: fixed;
+}
+:root[data-site="play"]:not([data-workbench="1"])[data-theme="night"] body {
+  background:
+    radial-gradient(90% 50% at 50% 110%, rgba(255,110,40,.42), transparent 72%),
+    radial-gradient(circle, rgba(255,190,130,.12) 1.1px, transparent 1.5px) 0 0 / 16px 16px,
+    #151210;
+  background-attachment: fixed;
+}
 #root { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
 main { flex: 1; min-width: 0; }
 
@@ -311,6 +329,8 @@ select.input option { background: var(--surface); color: var(--text); }
   background: rgb(var(--t) / .1); color: var(--tf); font: 650 12.5px/1 var(--font-sans); white-space: nowrap; flex: none;
 }
 .hc-badge i, .badge i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+/* the creator site's badges carry no leading dot, whoever draws them */
+:root[data-site="creator"] :is(.hc-badge, .badge) > i:first-child:empty { display: none; }
 .hc-badge--good, .badge.good { --t: var(--good-rgb); --tf: var(--good); }
 .hc-badge--bad, .badge.bad { --t: var(--bad-rgb); --tf: var(--bad); }
 .hc-badge--warn, .badge.warn { --t: var(--warn-rgb); --tf: var(--warn); }
@@ -340,6 +360,10 @@ a.gtag:hover { background: var(--fill-2); color: var(--text); }
 /* ---- Covers & Thumbs -------------------------------------------------------------------------- */
 .hc-cover { position: relative; display: block; aspect-ratio: 16 / 10; border-radius: var(--r-card); overflow: hidden; background: var(--key); isolation: isolate; }
 .hc-cover > img { width: 100%; height: 100%; object-fit: cover; transition: transform var(--dur-slow) var(--ease); }
+.hc-cover > img.cover-motion { position: absolute; inset: 0; }
+/* A moving cover (web/src/cover-motion.tsx) over the still one: invisible until it is really playing, then a fade. */
+.cover-motion { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; pointer-events: none; transition: opacity var(--dur-slow) var(--ease); }
+.cover-motion.on { opacity: 1; }
 .hc-cover.is-tall { aspect-ratio: 3 / 4; }
 .hc-cover.is-square { aspect-ratio: 1; }
 .hc-cover.is-wide { aspect-ratio: 21 / 9; }

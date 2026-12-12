@@ -1,9 +1,9 @@
 // Project workspace (/console/p/:id, /selling, /community): Creator .ap-head + .ap-subnav + .ap-split + Key Colour picker.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePlayClock } from '../play-clock';
-import { ago, api, bytes, needsIsolation, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, usd, useAct, useApp, useData, count } from '../lib';
+import { ago, api, bytes, needsIsolation, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, gbp, useAct, useApp, useData, count } from '../lib';
 import { withPlayLang, type Orientation, type StageCtl } from '../player';
-import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Fold, Help, Icon, Input, KEY_COLORS, KeyValue, Label, ListPager, Modal, Notice, Stat, StatusBadge, Switch, Table, keyColorFor, setChosenKeyColor, setStoredProjectKeyColor } from '../ui';
+import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Fold, Help, Icon, Input, KEY_COLORS, KeyValue, Label, ListPager, Modal, Notice, Stat, StatusBadge, Switch, Table, Textarea, keyColorFor, setChosenKeyColor, setStoredProjectKeyColor } from '../ui';
 import { Sk, Skeleton, SkBars, SkBtn, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { eventDetail, eventKind, stageText } from '../event-text';
 import { ask } from '../ask';
@@ -131,7 +131,36 @@ const NEED_LABEL = {
   rating: (have: number, need: number) => t('Average rating: {have} (at least {need})', '平均评分：{have}（至少 {need}）', { have, need }),
 };
 
-function StoreStanding({ st, live }: { st: any; live: boolean }) {
+/** The creator's request to move the game from the New shelf to the main store (src/shelf-requests.ts). */
+function ShelfRequest({ id, st, live, onChange }: { id: string; st: any; live: boolean; onChange: () => void }) {
+  const r = st.request, last = r?.last, [open, setOpen] = useState(false), [note, setNote] = useState('');
+  const { busy, act } = useAct();
+  if (!r) return null;
+  const send = () => act('shelf', async () => { await api(`/console/projects/${id}/shelf-request`, { body: { note } }); setOpen(false); setNote(''); onChange(); }, t('Request sent. The platform will email you its decision.', '申请已提交，平台会通过邮件告知结果。'));
+  const onNew = st.shelf === 'new';
+  return (
+    <>
+      {last?.status === 'pending' && <Notice tone="info" title={t('Waiting for the platform', '等待平台处理')}>{t('You asked {when} for it to move to the main store. An admin will decide and you will get an email.', '你在{when}申请将它移入主商店。管理员处理后会通过邮件通知你。', { when: ago(last.created_at) })}</Notice>}
+      {last?.status === 'declined' && onNew && <Notice tone="warn" title={t('Your request was declined', '你的申请未通过')}>{last.answer ? <span>{last.answer}</span> : null}{r.why === 'cooldown' && r.from ? <div>{t('You can ask again from {date}.', '{date} 起可以再次申请。', { date: dateTime(r.from) })}</div> : null}</Notice>}
+      {last?.status === 'approved' && !onNew && <p className="hc-small">{t('Moved to the main store after your request.', '已根据你的申请移入主商店。')}{last.answer ? ` ${last.answer}` : ''}</p>}
+      {live && onNew && r.can_ask && <div><Button size="sm" variant="secondary" onClick={() => setOpen(true)}>{t('Ask to move it to the main store', '申请移入主商店')}</Button></div>}
+      {open && (
+        <Modal title={t('Ask to move it to the main store', '申请移入主商店')} onClose={() => setOpen(false)} footer={<>
+          <Button variant="ghost" onClick={() => setOpen(false)}>{t('Cancel', '取消')}</Button>
+          <Button variant="primary" disabled={note.trim().length < 20 || busy === 'shelf'} onClick={() => void send()}>{t('Send request', '提交申请')}</Button>
+        </>}>
+          <div className="hc-col" style={{ gap: 12 }}>
+            <p>{t('An admin reads your note and decides. If they agree, the game moves to the main store at once; if not, they tell you why and it stays on the New shelf, where it still moves by itself once players stick with it.', '管理员会阅读你的说明并做出决定。同意的话，游戏会立即进入主商店；不同意的话，会告诉你原因，游戏留在新品架上，玩家愿意持续游玩后仍会自动进入主商店。')}</p>
+            <Textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} rows={5} autoFocus placeholder={t('Why does it belong on the main store? (at least 20 characters)', '为什么它应该进入主商店？（至少 20 个字符）')} />
+            <p className="hc-small hc-mute">{t('{n} of at least 20 characters', '已输入 {n} 个字符（至少 20 个）', { n: note.trim().length })}</p>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+function StoreStanding({ id, st, live, onChange }: { id: string; st: any; live: boolean; onChange: () => void }) {
   const left = st.graduation ? st.graduation.needs.filter((n: any) => !n.ok) : [];
   const cap = st.new_game_cap;
   return (
@@ -154,6 +183,7 @@ function StoreStanding({ st, live }: { st: any; live: boolean }) {
           {live && !left.length && <p className="hc-small">{t('It meets every condition and moves within 10 minutes.', '已满足所有条件，10 分钟内会移入主商店。')}</p>}
         </>
       )}
+      <ShelfRequest id={id} st={st} live={live} onChange={onChange} />
       {st.reports_open > 0 && <p className="hc-small">{t('{n} open player reports.', '{n} 条待处理的玩家举报。', { n: st.reports_open })}</p>}
       {cap && cap.limited && <p className="hc-small">{t('New games you put live in the last 7 days: {used} of {cap}.', '过去 7 天你上线的新游戏：{used} / {cap}。', { used: cap.used, cap: cap.cap })}{cap.next_at ? ' ' + t('The next slot opens {when}.', '下一个名额将于 {when} 开放。', { when: dateTime(cap.next_at) }) : ''}</p>}
     </section>
@@ -194,7 +224,7 @@ function BuildSkill({ id, p, skill, reload }: { id: string; p: any; skill: any; 
   const toggle = (next: boolean) => act('impl', async () => { await api(`/console/projects/${id}`, { method: 'PATCH', body: { open_implementation: next } }); await reload(); },
     next ? t('Shared. The build skill is now in the Creator Store.', '已开放。构建技能现已上架创作者商店。') : t('No longer shared.', '已停止分享。'));
   const savePrice = (cents: number) => act('sprice', async () => { await api(`/console/projects/${id}`, { method: 'PATCH', body: { skill_price_cents: cents } }); setPriceText(null); await reload(); },
-    cents ? t('Skill price set to {price}.', '技能价格已设为 {price}。', { price: usd(cents) }) : t('The skill is now free.', '技能现在免费。'));
+    cents ? t('Skill price set to {price}.', '技能价格已设为 {price}。', { price: gbp(cents) }) : t('The skill is now free.', '技能现在免费。'));
   const submitPrice = () => { const c = Math.round(Number(String(priceText).replace(',', '.')) * 100); if (!Number.isFinite(c) || c < 0) return; void savePrice(c); };
   const live = skill.live;
 
@@ -203,7 +233,7 @@ function BuildSkill({ id, p, skill, reload }: { id: string; p: any; skill: any; 
       <header>
         <h3>{t('Build skill', '构建技能')}</h3>
         <span className="hc-spacer" />
-        {on ? <Badge tone="accent">{paidSkill ? usd(skill.price_cents) : t('Free', '免费')}</Badge> : <Badge>{t('Not shared', '未分享')}</Badge>}
+        {on ? <Badge tone="accent">{paidSkill ? gbp(skill.price_cents) : t('Free', '免费')}</Badge> : <Badge>{t('Not shared', '未分享')}</Badge>}
       </header>
       <label className="hc-row" style={{ gap: 12, cursor: 'pointer' }}>
         <Switch checked={on} disabled={busy === 'impl'} onChange={(e) => void toggle(e.target.checked)} aria-label={t('Share this game\'s build skill', '分享这款游戏的构建技能')} />
@@ -217,7 +247,7 @@ function BuildSkill({ id, p, skill, reload }: { id: string; p: any; skill: any; 
         [t('Live skill', '线上技能'), !live ? <span className="hc-mute">{t('Not written yet', '尚未编写')}</span> : live.written_by_platform ? <span style={{ color: 'var(--warn)' }}>{t('Not written by your agent yet', '你的智能体尚未编写')}</span> : <span>v{live.version} · {live.in_sync ? t('matches the live game', '与线上游戏一致') : t('behind the live game', '落后于线上游戏')}{live.languages?.length ? ` (${live.languages.join(', ')})` : ''}</span>],
         skill.newest_version && [t('Newest version', '最新版本'), <span>v{skill.newest_version} · {!newestHas ? t('no skill yet', '尚无技能') : newestMissing.length ? t('missing languages: {langs}', '缺少语言：{langs}', { langs: newestMissing.join(', ') }) : t('skill written', '技能已编写')}</span>],
         on && [t('Copies', '复制次数'), num(skill.copies)],
-        on && paidSkill && [t('Skill sales', '技能销量'), `${num(skill.sales?.n || 0)} · ${usd(skill.sales?.net || 0)}`],
+        on && paidSkill && [t('Skill sales', '技能销量'), `${num(skill.sales?.n || 0)} · ${gbp(skill.sales?.net || 0)}`],
       ]} />
       {on && skill.required_to_publish && skill.newest_version && (!newestHas || newestMissing.length > 0) && skill.newest_version !== p.live_version && (
         <Notice tone="info">
@@ -230,21 +260,21 @@ function BuildSkill({ id, p, skill, reload }: { id: string; p: any; skill: any; 
         <Label help={t('What another developer pays to copy the build skill. Leave it free and anyone can read it in full; set a price and they buy it first.', '其他开发者复制构建技能需支付的价格。设为免费则任何人都能完整阅读；设定价格后需先购买。')}><b className="hc-small">{t('Skill price', '技能价格')}</b></Label>
         {priceText === null ? (
           <div className="hc-row wrap">
-            <b>{paidSkill ? usd(skill.price_cents) : t('Free', '免费')}</b>
+            <b>{paidSkill ? gbp(skill.price_cents) : t('Free', '免费')}</b>
             <span className="hc-spacer" />
             {s.paid_skills_enabled !== false && <Button size="sm" onClick={() => setPriceText(paidSkill ? (skill.price_cents / 100).toFixed(2) : '')}>{t('Change', '修改')}</Button>}
             {paidSkill && <Button size="sm" variant="ghost" onClick={() => void savePrice(0)} disabled={busy === 'sprice'}>{t('Make free', '改为免费')}</Button>}
           </div>
         ) : (
           <div className="hc-row wrap">
-            <span className="hc-mute">$</span>
-            <Input style={{ width: 120 }} mono inputMode="decimal" value={priceText} placeholder="0.00" onChange={(e) => setPriceText(e.target.value)} autoFocus aria-label={t('Skill price in US dollars', '技能美元价格')} />
+            <span className="hc-mute">£</span>
+            <Input style={{ width: 120 }} mono inputMode="decimal" value={priceText} placeholder="0.00" onChange={(e) => setPriceText(e.target.value)} autoFocus aria-label={t('Skill price in pounds', '技能价格（英镑）')} />
             <Button size="sm" variant="primary" onClick={submitPrice} disabled={busy === 'sprice'}>{t('Save', '保存')}</Button>
             <Button size="sm" variant="ghost" onClick={() => setPriceText(null)}>{t('Cancel', '取消')}</Button>
           </div>
         )}
-        {skill.split ? <KeyValue items={[[t('Platform fee', '平台抽成'), usd(skill.split.cut ?? skill.split.fee)], ...(skill.split.processing > 0 ? [[t('Payment processing fee', '支付手续费'), usd(skill.split.processing)] as [string, string]] : []), [t('You receive per skill sale', '每笔技能销售你获得'), usd(skill.split.net), 'good']]} />
-          : <p className="hc-small">{s.paid_skills_enabled !== false ? t('Free skills show in full to everyone. To sell it, set a price from {min} to {max}; the platform keeps {skill}% of each skill sale, apart from game sales.', '免费技能对所有人完整展示。如需出售，可定价 {min} 至 {max}；平台从每笔技能销售中收取 {skill}%，与游戏销售分开计算。', { min: usd(s.skill_price_min_cents), max: usd(s.skill_price_max_cents), skill: skillCut }) : t('Selling skills is turned off on this platform.', '平台暂未开放技能销售。')}</p>}
+        {skill.split ? <KeyValue items={[[t('Platform fee', '平台抽成'), gbp(skill.split.cut ?? skill.split.fee)], ...(skill.split.processing > 0 ? [[t('Payment processing fee', '支付手续费'), gbp(skill.split.processing)] as [string, string]] : []), [t('You receive per skill sale', '每笔技能销售你获得'), gbp(skill.split.net), 'good']]} />
+          : <p className="hc-small">{s.paid_skills_enabled !== false ? t('Free skills show in full to everyone. To sell it, set a price from {min} to {max}; the platform keeps {skill}% of each skill sale, apart from game sales.', '免费技能对所有人完整展示。如需出售，可定价 {min} 至 {max}；平台从每笔技能销售中收取 {skill}%，与游戏销售分开计算。', { min: gbp(s.skill_price_min_cents), max: gbp(s.skill_price_max_cents), skill: skillCut }) : t('Selling skills is turned off on this platform.', '平台暂未开放技能销售。')}</p>}
       </div>
       <div className="hc-row wrap">
         {on && p.status === 'live' && <Button size="sm" variant="primary" to={`/creator-store/${p.slug}`}>{t('Open in the Creator Store', '在创作者商店中查看')}</Button>}
@@ -306,7 +336,7 @@ function SaleCard({ id, regular, sale, reload }: { id: string; regular: number; 
     if (!Number.isInteger(days) || days < 1 || days > r.max_days) throw new Error(t('Enter a whole number of days from 1 to {max}.', '请输入 1 到 {max} 之间的整数天数。', { max: r.max_days }));
     await api(`/console/projects/${id}`, { method: 'PATCH', body: { sale: { price_cents: cents, days } } }); setForm(null); await reload();
   }, run ? t('Sale updated.', '特价已更新。') : t('Sale started. The store shows it now.', '特价已开始，商店已同步显示。'));
-  const end = async () => { if (await ask({ title: t('End the sale now?', '现在结束特价吗？'), body: t('The game goes back to {price} at once.', '游戏将立即恢复为 {price}。', { price: usd(regular) }), confirm: t('End sale', '结束特价'), danger: true })) void act('sale', async () => { await api(`/console/projects/${id}`, { method: 'PATCH', body: { sale: null } }); await reload(); }, t('Sale ended.', '特价已结束。')); };
+  const end = async () => { if (await ask({ title: t('End the sale now?', '现在结束特价吗？'), body: t('The game goes back to {price} at once.', '游戏将立即恢复为 {price}。', { price: gbp(regular) }), confirm: t('End sale', '结束特价'), danger: true })) void act('sale', async () => { await api(`/console/projects/${id}`, { method: 'PATCH', body: { sale: null } }); await reload(); }, t('Sale ended.', '特价已结束。')); };
   const waiting = !run && sale.next_sale_at && sale.next_sale_at > Date.now() ? sale.next_sale_at : null;
 
   return (
@@ -323,11 +353,11 @@ function SaleCard({ id, regular, sale, reload }: { id: string; regular: number; 
             {run && form === null && (
               <>
                 <div className="hc-row">
-                  <b style={{ fontSize: 28, fontVariantNumeric: 'tabular-nums' }}>{usd(run.price_cents)}</b>
+                  <b style={{ fontSize: 28, fontVariantNumeric: 'tabular-nums' }}>{gbp(run.price_cents)}</b>
                   <Badge tone="accent">−{run.percent_off}%</Badge>
-                  <s className="hc-mute">{usd(run.regular_cents)}</s>
+                  <s className="hc-mute">{gbp(run.regular_cents)}</s>
                 </div>
-                <KeyValue items={[[t('Ends', '结束时间'), dateTime(run.ends_at)], ...(sale.split ? [[t('You receive per sale', '每笔销售你获得'), usd(sale.split.net), 'good'] as [string, string, string]] : [])]} />
+                <KeyValue items={[[t('Ends', '结束时间'), dateTime(run.ends_at)], ...(sale.split ? [[t('You receive per sale', '每笔销售你获得'), gbp(sale.split.net), 'good'] as [string, string, string]] : [])]} />
                 <div className="hc-row"><Button size="sm" onClick={open}>{t('Change', '修改')}</Button><Button size="sm" variant="danger" onClick={end} disabled={busy === 'sale'}>{t('End sale', '结束特价')}</Button></div>
               </>
             )}
@@ -340,9 +370,9 @@ function SaleCard({ id, regular, sale, reload }: { id: string; regular: number; 
             {form !== null && (
               <div className="hc-col" style={{ gap: 12 }}>
                 <div className="hc-row wrap">
-                  <span className="hc-mute">$</span>
-                  <Input style={{ width: 110 }} mono inputMode="decimal" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} autoFocus aria-label={t('Sale price in US dollars', '特价（美元）')} />
-                  <Help label={t('About the sale price', '关于特价')} text={t('What buyers pay during the sale, in US dollars. It has to be clearly below the regular price.', '特价期间买家支付的价格（美元），必须明显低于原价。')} />
+                  <span className="hc-mute">£</span>
+                  <Input style={{ width: 110 }} mono inputMode="decimal" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} autoFocus aria-label={t('Sale price in pounds', '特价（英镑）')} />
+                  <Help label={t('About the sale price', '关于特价')} text={t('What buyers pay during the sale, in pounds (GBP). It has to be clearly below the regular price.', '特价期间买家支付的价格（英镑），必须明显低于原价。')} />
                   <Input style={{ width: 78 }} mono inputMode="numeric" value={form.days} onChange={(e) => setForm({ ...form, days: e.target.value.replace(/[^0-9]/g, '') })} aria-label={t('Sale length in days', '特价天数')} />
                   <span className="hc-mute">{run ? t('days in total', '天（总计）') : t('days', '天')}</span>
                 </div>
@@ -350,7 +380,7 @@ function SaleCard({ id, regular, sale, reload }: { id: string; regular: number; 
                 {run && <p className="hc-small">{t('Counted from when the sale started, {days} days ago.', '从特价开始时计算，已进行 {days} 天。', { days: daysSoFar })}</p>}
               </div>
             )}
-            <p className="hc-small">{t('Buyers pay the sale price until it ends; the store shows it with your regular price struck through and when it ends. A sale takes at least {pct}% off ({most} or less), lasts up to {max} days, and your regular price stays fixed while it runs.', '特价结束前，买家按特价付款；商店会显示特价、划掉的原价以及结束时间。特价至少优惠 {pct}%（{most} 或更低），最长 {max} 天，期间原价不可修改。', { pct: r.min_percent_off, most: usd(most), max: r.max_days })}{r.gap_days > 0 ? ' ' + t('The next sale can start {gap} days after one ends or after the regular price goes up.', '特价结束或原价上调后，需等待 {gap} 天才能开始下一次特价。', { gap: r.gap_days }) : ''}</p>
+            <p className="hc-small">{t('Buyers pay the sale price until it ends; the store shows it with your regular price struck through and when it ends. A sale takes at least {pct}% off ({most} or less), lasts up to {max} days, and your regular price stays fixed while it runs.', '特价结束前，买家按特价付款；商店会显示特价、划掉的原价以及结束时间。特价至少优惠 {pct}%（{most} 或更低），最长 {max} 天，期间原价不可修改。', { pct: r.min_percent_off, most: gbp(most), max: r.max_days })}{r.gap_days > 0 ? ' ' + t('The next sale can start {gap} days after one ends or after the regular price goes up.', '特价结束或原价上调后，需等待 {gap} 天才能开始下一次特价。', { gap: r.gap_days }) : ''}</p>
           </>
         )}
     </section>
@@ -544,17 +574,17 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
         <div className="hc-col" style={{ gap: 24 }}>
           <p className="hc-mute">{SELLING_NOTE()}</p>
           {s.paid_games_enabled && !user?.seller_ready && (
-            <Notice tone={p.price_cents > 0 || p.skill_price_cents > 0 ? 'warn' : 'info'} actions={<Button size="sm" variant="primary" to="/console/earnings">{user?.has_seller_account ? t('Finish setup', '完成设置') : t('Set up selling', '开通销售')}</Button>}>
+            <Notice tone={p.price_cents > 0 || p.skill_price_cents > 0 ? 'warn' : 'info'} actions={<Button size="sm" variant="primary" to="/console/earnings">{t('Add payout details', '填写打款资料')}</Button>}>
               {p.price_cents > 0 || p.skill_price_cents > 0
-                ? t('Players cannot buy this game or its skill until your selling account is ready. Players pay you directly through your own Stripe account.', '在你的收款商户账户就绪之前，玩家无法购买这款游戏或其技能。玩家会通过你自己的 Stripe 账户直接向你付款。')
-                : t('To set a price, first set up your selling account under Sales. Players pay you directly through your own Stripe account.', '要设置价格，请先在“销售”页开通收款商户账户。玩家会通过你自己的 Stripe 账户直接向你付款。')}
+                ? t('Players cannot buy this game or its skill until you add your payout details under Sales. You withdraw your share of each sale to your own payout account.', '在你于“销售”页填写打款资料之前，玩家无法购买这款游戏或其技能。你在每笔销售中的分成可提现到你本人的收款账户。')
+                : t('To set a price, first add your payout details under Sales. Players buy from the platform, and you withdraw your share of each sale to your own payout account.', '要设置价格，请先在“销售”页填写打款资料。玩家向平台购买，你在每笔销售中的分成可提现到你本人的收款账户。')}
             </Notice>
           )}
           <div className="ap-split even">
             <div className="hc-col" style={{ gap: 20 }}>
               <section className="ap-panel">
                 <header>
-                  <h3><Label help={t('The regular price players pay to own the game, in US dollars. Free games can be played by anyone. The platform fee is taken from each sale.', '玩家购买这款游戏的原价（美元）。免费游戏任何人都能玩。平台抽成从每笔销售中扣除。')}>{t('Price', '价格')}</Label></h3>
+                  <h3><Label help={t('The regular price players pay to own the game, in pounds (GBP). Free games can be played by anyone. One platform commission is taken from each sale and covers payment fees.', '玩家购买这款游戏的原价（英镑）。免费游戏任何人都能玩。每笔销售只收取一次平台抽成，已涵盖支付手续费。')}>{t('Price', '价格')}</Label></h3>
                   <span className="hc-spacer" />
                   {priceText === null && s.paid_games_enabled && (
                     <Button size="sm" onClick={() => setPriceText((reg / 100).toFixed(2))} disabled={!!data.sale?.running} title={data.sale?.running ? t('End the sale to change the regular price.', '结束特价后才能修改原价。') : undefined}>
@@ -563,17 +593,17 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                   )}
                 </header>
                 {priceText === null ? (
-                  <b style={{ fontSize: 32, fontVariantNumeric: 'tabular-nums' }}>{reg > 0 ? usd(reg) : t('Free', '免费')}</b>
+                  <b style={{ fontSize: 32, fontVariantNumeric: 'tabular-nums' }}>{reg > 0 ? gbp(reg) : t('Free', '免费')}</b>
                 ) : (
                   <div className="hc-row wrap">
-                    <span className="hc-mute">$</span>
-                    <Input style={{ width: 120 }} mono inputMode="decimal" value={priceText} onChange={(e) => setPriceText(e.target.value)} autoFocus aria-label={t('Price in US dollars', '美元价格')} />
+                    <span className="hc-mute">£</span>
+                    <Input style={{ width: 120 }} mono inputMode="decimal" value={priceText} onChange={(e) => setPriceText(e.target.value)} autoFocus aria-label={t('Price in pounds', '价格（英镑）')} />
                     <Button size="sm" variant="primary" onClick={savePrice} disabled={busy === 'price'}>{t('Save', '保存')}</Button>
                     <Button size="sm" variant="ghost" onClick={() => setPriceText(null)}>{t('Cancel', '取消')}</Button>
                   </div>
                 )}
-                {data.split ? <KeyValue items={[[t('Platform fee', '平台抽成'), usd(data.split.cut ?? data.split.fee)], [t('You receive per sale, before Stripe’s fee', '每笔销售你获得（未扣 Stripe 手续费）'), usd(data.split.net), 'good']]} />
-                  : <p className="hc-small">{s.paid_games_enabled ? t('Free to play. Set a price between {min} and {max} to sell it; the platform keeps {cut}% of each sale.', '目前免费。可在 {min} 至 {max} 之间定价销售，平台从每笔销售中收取 {cut}%。', { min: usd(s.game_price_min_cents), max: usd(s.game_price_max_cents), cut: s.platform_fee_percent }) + processingNote(s) : t('Paid games are turned off on this platform.', '平台暂未开放付费游戏。')}</p>}
+                {data.split ? <KeyValue items={[[t('Platform fee', '平台抽成'), gbp(data.split.cut ?? data.split.fee)], [t('You receive per sale', '每笔销售你获得'), gbp(data.split.net), 'good']]} />
+                  : <p className="hc-small">{s.paid_games_enabled ? t('Free to play. Set a price between {min} and {max} to sell it; the platform keeps {cut}% of each sale.', '目前免费。可在 {min} 至 {max} 之间定价销售，平台从每笔销售中收取 {cut}%。', { min: gbp(s.game_price_min_cents), max: gbp(s.game_price_max_cents), cut: s.platform_fee_percent }) + processingNote(s) : t('Paid games are turned off on this platform.', '平台暂未开放付费游戏。')}</p>}
               </section>
               {s.paid_games_enabled && data.sale && <SaleCard id={id} regular={reg} sale={data.sale as SaleView} reload={reload} />}
               {s.paid_games_enabled && s.trials_enabled !== false && <FreeTrial id={id} paid={p.price_cents > 0} trial={data.trial} max={Number(s.trial_max_minutes) || 120} reload={reload} />}
@@ -608,8 +638,8 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
             <Stat label={t('Plays', '游玩次数')} value={num(p.plays)} sub={`${num(sum30('plays'))} ${t('in 30 days', '近 30 天')}`} />
             <Stat label={t('Time played', '游玩时长')} value={playTime(p.minutes * 60)} sub={`${playTime(sum30('seconds'))} ${t('in 30 days', '近 30 天')}`} />
             <Stat label={t('Rating', '评分')} value={p.rating != null ? p.rating.toFixed(1) : '—'} sub={count(p.rating_count, 'rating', 'ratings', '个评分')} />
-            <Stat label={t('Game sales', '游戏销量')} value={num(data.sales.n)} sub={`${usd(data.sales.net)} ${t('to you', '归你所得')}`} />
-            <Stat label={t('Skill sales', '技能销量')} value={num(data.skill?.sales?.n || 0)} sub={`${usd(data.skill?.sales?.net || 0)} ${t('to you', '归你所得')}`} />
+            <Stat label={t('Game sales', '游戏销量')} value={num(data.sales.n)} sub={`${gbp(data.sales.net)} ${t('to you', '归你所得')}`} />
+            <Stat label={t('Skill sales', '技能销量')} value={num(data.skill?.sales?.n || 0)} sub={`${gbp(data.skill?.sales?.net || 0)} ${t('to you', '归你所得')}`} />
           </div>
 
           <div className="ap-split side">
@@ -642,7 +672,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
             </div>
 
             <aside className="hc-col" style={{ gap: 16 }}>
-              {data.store && <StoreStanding st={data.store} live={data.project.status === 'live'} />}
+              {data.store && <StoreStanding id={id} st={data.store} live={data.project.status === 'live'} onChange={() => void reload()} />}
               {data.metadata && <StoreMetadata m={data.metadata} />}
               {p.status !== 'removed' && (
                 <section className="ap-panel">

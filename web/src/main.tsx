@@ -7,7 +7,7 @@ import './store.css';
 import { api, AppCtx, count, langReady, Link, loginUrl, navigate, setSignInGate, setTrialRules, t, useApp, useLang, useLocation, type Config, type Me } from './lib';
 
 interface ProjectItem { id: string; title: string; slug: string | null; status: string; cover?: string | null }
-import { BrandMark, Button, CommandPalette, EmptyState, Icon, keyStyle, type IconKind, type PaletteItem } from './ui';
+import { BrandMark, Button, CommandPalette, EmptyState, Icon, keyStyle, useTextHeight, type IconKind, type PaletteItem } from './ui';
 import { applyTheme } from './ui/theme';
 import { RouteSkeleton } from './route-skeleton';
 import { Sk, SkT } from './ui/skeleton';
@@ -23,6 +23,7 @@ import { announceAuth, GuestProgressPrompt, useAuthSync } from './account-sync';
 import { FriendsButton, SocialRoot } from './social';
 import { NotificationsButton } from './follow';
 import { InstallAppLink, InstallPrompt } from './install-tip';
+import { ClipUploads } from './clip-uploads';
 import { pushLanguage, startPwa } from './pwa';
 import { syncAccount } from './account-prefs';
 import { PadPrompt } from './bigscreen';
@@ -65,6 +66,10 @@ const Gifts = lazyNamed(() => import('./pages/Gifts'), 'Gifts');
 const Download = lazyNamed(() => import('./pages/Download'), 'Download');
 const Creator = lazyNamed(() => import('./pages/Creator'), 'Creator');
 const CreatorAssistant = lazy(() => import('./assistant-ui'));
+const PlayerAssistant = lazyNamed(() => import('./assistant-ui'), 'PlayerAssistant');
+const InboxDock = lazyNamed(() => import('./buyer-inbox'), 'InboxDock');
+const InboxNavCount = lazyNamed(() => import('./buyer-inbox'), 'InboxNavCount');
+const BuyerMessagesPage = lazyNamed(() => import('./buyer-inbox'), 'BuyerMessagesPage');
 const Profile = lazyNamed(() => import('./pages/Profile'), 'Profile');
 const PlaytestPage = lazyNamed(() => import('./playtest-ui'), 'PlaytestPage');
 const RedeemPage = lazyNamed(() => import('./coupon-ui'), 'RedeemPage');
@@ -147,6 +152,32 @@ function linkOperator(text: string) {
   return rest.length ? <>{before}<a href={OPERATOR.url} target="_blank" rel="noreferrer">{OPERATOR.name}</a>{rest.join(OPERATOR.name)}</> : text;
 }
 
+// The top bar stays at the top of the window and eases into a floating island as soon as the page scrolls, so search,
+// notifications and the account stay in reach. The change is a CSS transition on the same element (no swap, no jump).
+// On phones the island steps aside while you scroll down and comes back when you scroll up, so it and the bottom dock
+// never cover the page together.
+function useTopIsland() {
+  const [island, setIsland] = useState(false), [away, setAway] = useState(false);
+  useEffect(() => {
+    let last = scrollY, raf = 0;
+    const tick = () => {
+      raf = 0;
+      const y = scrollY;
+      setIsland(y > 4);
+      if (y < 160) { setAway(false); last = y; return; }
+      const d = y - last;
+      if (Math.abs(d) < 8) return; // ignore jitter and momentum tails
+      setAway(d > 0);
+      last = y;
+    };
+    const on = () => { if (!raf) raf = requestAnimationFrame(tick); };
+    tick();
+    addEventListener('scroll', on, { passive: true });
+    return () => { removeEventListener('scroll', on); if (raf) cancelAnimationFrame(raf); };
+  }, []);
+  return { island, away };
+}
+
 // =================================================================================================
 // PLAY SHELL (`hearthcade.com`): Key Colour top bar + floating bottom `.pl-dock.ink` + quiet footer
 // =================================================================================================
@@ -158,11 +189,13 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
   const [palOpen, setPalOpen] = useState(false);
   const openPal = useCallback(() => setPalOpen(true), []);
   useGlobalPaletteHotkey(openPal, 'play');
+  const top = useTopIsland();
 
   const onStore = path === '/' || path.startsWith('/g/') || path === '/browse' || path.startsWith('/creator/');
   const onDiscover = path === '/categories' || path.startsWith('/c/') || path === '/queue' || path.startsWith('/collections') || path.startsWith('/bundles');
   const onEvents = path.startsWith('/jams');
   const onLibrary = path === '/library' || path === '/purchases' || path === '/gifts' || path === '/clips';
+  const playerAssistantOn = useApp()?.config?.settings?.player_assistant_enabled !== false;
 
   const paletteItems = useMemo<PaletteItem[]>(() => [
     { id: 'p-browse', label: t('Browse all games', '浏览全部游戏'), meta: t('Page', '页面'), to: '/browse', icon: 'search', group: t('Go to', '前往') },
@@ -184,7 +217,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
     <div className="pl-shell">
       <a className="hc-skip" href="#main">{t('Skip to content', '跳到正文')}</a>
       <div className="hc-wrap">
-        <header className="pl-top">
+        <header className={'pl-top' + (top.island ? ' is-island surface-float' : '') + (top.island && top.away ? ' is-away' : '')}>
           <Link to="/" className="hc-mark" aria-label={brand}>
             <BrandMark /><span>{brand}</span>
           </Link>
@@ -262,9 +295,10 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
         <Link to="/categories" aria-current={onDiscover ? 'page' : undefined}><Icon kind="grid" /><span>{t('Discover', '发现')}</span></Link>
         <Link to="/jams" aria-current={onEvents ? 'page' : undefined}><Icon kind="spark" /><span>{t('Events', '活动')}</span></Link>
         <Link to={user ? '/library' : loginUrl()} aria-current={onLibrary ? 'page' : undefined}><Icon kind="shelf" /><span>{t('Library', '游戏库')}</span></Link>
-        <button className="pl-orb" type="button" onClick={openPal} aria-label={t('Search', '搜索')}>
-          <Icon kind="search" />
-        </button>
+        {/* the round button ends the dock with the player assistant (signed-in players; search is in the top bar) */}
+        {user && !pending && playerAssistantOn && path !== '/tv' && (
+          <Suspense fallback={<span className="pl-orb as-orb" aria-hidden="true"><Icon kind="ask" /></span>}><PlayerAssistant /></Suspense>
+        )}
       </nav>
 
       <CommandPalette
@@ -295,6 +329,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   const [projState, setProjState] = useState<'loading' | 'failed' | 'ok'>('loading'), [projTry, setProjTry] = useState(0);
   const [resolvedActive, setResolvedActive] = useState<ProjectItem | null>(null);
   const projMenu = useDropdown(loc);
+  const projText = useTextHeight<HTMLSpanElement>();
   const userMenu = useDropdown(loc);
   const app = useApp();
   const assistantOn = app?.config?.settings?.assistant_enabled !== false;   // the shell is also drawn before the app has its state
@@ -381,6 +416,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     const list: ({ to: string; label: ReactNode } | ReactNode)[] = licensed ? [{ to: '/console', label: t('Console', '控制台') }] : [];
     if (path === '/console') list.push(t('Overview', '概览'));
     else if (path === '/console/earnings') list.push(t('Sales', '销售'));
+    else if (path === '/console/messages') list.push(t('Buyer messages', '买家留言'));
     else if (activeProjectId) {
       list.push(activeProject?.title || t('Project', '项目'));
       if (path.endsWith('/selling')) list.push(t('Sales and pricing', '销售与定价'));
@@ -399,7 +435,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   }, [site, path, licensed, activeProjectId, activeProject?.title, lang]);
 
   const adminActiveTab = path === '/' || path === '/admin' ? 'overview' : (path.match(/^\/(?:admin\/)?([a-z]+)/)?.[1] || 'overview');
-  const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', money: 'coin', reports: 'flag' };
+  const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', money: 'coin', risk: 'shield', reports: 'flag' };
 
   const paletteItems = useMemo<PaletteItem[]>(() => {
     if (site === 'admin') {
@@ -417,6 +453,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       { id: 'c-con', label: t('Console', '控制台'), meta: t('Page', '页面'), to: '/console', icon: 'home', group: t('Work', '工作') },
       { id: 'c-wb', label: t('Workbench', '工作台'), meta: t('Tool', '工具'), to: '/console/workbench', icon: 'wand', group: t('Work', '工作') },
       { id: 'c-earn', label: t('Sales', '销售'), meta: t('Page', '页面'), to: '/console/earnings', icon: 'coin', group: t('Work', '工作') },
+      { id: 'c-msgs', label: t('Buyer messages', '买家留言'), meta: t('Page', '页面'), to: '/console/messages', icon: 'inbox', group: t('Work', '工作') },
       { id: 'c-team', label: t('Team projects', '团队项目'), meta: t('Page', '页面'), to: '/team', icon: 'users', group: t('Work', '工作') },
       { id: 'c-store', label: t('Creator Store', '技能商店'), meta: t('Page', '页面'), to: '/creator-store', icon: 'spark', group: t('Resources', '资源') },
     ] : [];
@@ -451,14 +488,14 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         {/* Project switcher (Creator with projects) */}
         {showProjects ? (
           <div className="ap-proj-wrap" ref={projMenu.ref}>
-            <button type="button" className="ap-proj" onClick={() => (projState === 'failed' ? setProjTry((n) => n + 1) : projMenu.setOpen(!projMenu.open))} aria-haspopup="menu" aria-expanded={projMenu.open} aria-busy={projState === 'loading' && !switcherProject ? true : undefined}>
+            <button type="button" className="ap-proj match-h" onClick={() => (projState === 'failed' ? setProjTry((n) => n + 1) : projMenu.setOpen(!projMenu.open))} aria-haspopup="menu" aria-expanded={projMenu.open} aria-busy={projState === 'loading' && !switcherProject ? true : undefined}>
               <span className={projState === 'loading' && !switcherProject ? 'hc-thumb sk' : 'hc-thumb'} style={projState === 'loading' && !switcherProject ? undefined : keyStyle(switcherProject?.slug || switcherProject?.id || 'console')}>
                 {switcherProject?.cover && <img src={switcherProject.cover} alt="" loading="lazy" />}
               </span>
               {projState === 'loading' && !switcherProject ? (
                 <span><b><SkT w={110} /></b><small><SkT w={76} /></small></span>
               ) : (
-                <span title={switcherProject?.title}>
+                <span title={switcherProject?.title} ref={projText}>
                   <b>{switcherProject ? switcherProject.title : (activeProjectId ? t('Project', '项目') : t('All projects', '全部项目'))}</b>
                   <small>{projState === 'failed'
                     ? t('Could not load. Press to retry', '加载失败，点按重试')
@@ -477,7 +514,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                     <span className="hc-thumb" style={{ ...keyStyle(p.slug || p.id), width: 32, borderRadius: 6 }}>
                       {p.cover && <img src={p.cover} alt="" loading="lazy" />}
                     </span>
-                    <span className="clip2" title={p.title}>{p.title}</span>
+                    <span className="clip" title={p.title}>{p.title}</span>
                   </Link>
                 ))}
                 <hr />
@@ -499,6 +536,9 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                 </Link>
                 <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined}>
                   <Icon kind="coin" /><span>{t('Sales', '销售')}</span>
+                </Link>
+                <Link to="/console/messages" aria-current={path === '/console/messages' ? 'page' : undefined}>
+                  <Icon kind="inbox" /><span>{t('Buyer messages', '买家留言')}</span><Suspense fallback={null}><InboxNavCount /></Suspense>
                 </Link>
                 <Link to="/team" aria-current={path === '/team' || path.startsWith('/team/') ? 'page' : undefined}>
                   <Icon kind="users" /><span>{t('Team projects', '团队项目')}</span>
@@ -625,6 +665,10 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       {/* the creator assistant: only with a valid license, and not over the workbench's own chat */}
       {site === 'creator' && licensed && assistantOn && !path.startsWith('/workbench') && (
         <Suspense fallback={null}><CreatorAssistant /></Suspense>
+      )}
+      {/* buyer messages: beside the assistant's button, on every creator page but the inbox page itself */}
+      {site === 'creator' && licensed && !path.startsWith('/workbench') && path !== '/console/messages' && (
+        <Suspense fallback={null}><InboxDock beside={assistantOn} /></Suspense>
       )}
 
       <CommandPalette
@@ -785,6 +829,7 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   if ((m = path.match(/^\/team\/([^/]+)$/))) return <TeamProject key={m[1]} id={dec(m[1])} />;
   if (path === '/console') return <Console />;
   if (path === '/console/earnings') return <Earnings />;
+  if (path === '/console/messages') return <BuyerMessagesPage />;
   if (path === '/console/workbench' || path === '/workbench') return <Workbench />;
   if ((m = path.match(/^\/console\/(?:p|projects)\/([^/]+)$/))) return <Project key={m[1]} id={m[1]} />;
   // one key for a project's tabs: switching tabs keeps its header and data instead of loading the page again
@@ -817,7 +862,7 @@ function AdminRoutes({ user, onLogout }: { user: Me | null; onLogout: () => void
   if (path === '/account') return <Account />;
   let m: RegExpMatchArray | null;
   if (path === '/' || path === '/overview' || path === '/admin' || path === '/admin/overview') return <Admin tab="overview" />;
-  if ((m = path.match(/^\/(?:admin\/)?(settings|users|games|money|reports)$/))) return <Admin tab={m[1]} />;
+  if ((m = path.match(/^\/(?:admin\/)?(settings|users|games|money|risk|reports|helpdesk)$/))) return <Admin tab={m[1]} />;
   return <NotFound />;
 }
 
@@ -915,6 +960,7 @@ function App() {
       {!bare && site === 'play' && <SocialRoot />}
       {!bare && site === 'play' && <InstallPrompt />}
       {!bare && site === 'play' && <PadPrompt />}
+      {site === 'play' && <ClipUploads />}
       {toastMsg && (
         <div className={'hc-toast' + (toastMsg.bad ? ' bad' : '')} role="status">
           <span className="ic" aria-hidden="true">{toastMsg.bad ? '!' : '✓'}</span>

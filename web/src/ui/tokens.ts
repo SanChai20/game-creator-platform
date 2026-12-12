@@ -9,14 +9,11 @@
 /** "r g b" of a #rrggbb colour, so CSS can use a token at any opacity: rgb(var(--accent-rgb) / .3). */
 const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(' ');
 
-export const brandOrbColors = {
-  play: ['#d83814', '#6e1d0e', '#fff0df'],
-  creator: ['#2563eb', '#1e3a8a', '#e0f2fe'],
-} as const;
-
-export function brandOrbGradient(site: keyof typeof brandOrbColors): string {
-  const [main, shade, glint] = brandOrbColors[site];
-  return `radial-gradient(circle at 34% 32%, ${glint} 0 15%, transparent 16%), radial-gradient(circle at 26% 30%, ${main} 0 60%, ${shade} 61%)`;
+/** HearthCade's mark, a glossy sphere per site (web/public/icons/mark-*.png, drawn by scripts/brand-icons.py): red for
+ *  Play, blue for Creator, yellow for Admin. Used as a CSS background: `background: var(--brand-orb)`. */
+export const brandSites = ['play', 'creator', 'admin'] as const;
+export function brandOrbGradient(site: (typeof brandSites)[number]): string {
+  return `url(/icons/mark-${site}.png) center / contain no-repeat`;
 }
 
 export interface Theme {
@@ -336,6 +333,7 @@ export const TOKENS_CSS =
   `${creatorAdminSel}{color-scheme:light;${decl(creatorDensity)};${decl(creatorThemeVars(creatorDayTheme, false))}}` +
   `${creatorAdminNightSel}{color-scheme:dark;${decl(creatorDensity)};${decl(creatorThemeVars(creatorNightTheme, true))}}` +
   `:root[data-site="creator"]:not([data-workbench="1"]){--brand-orb:${brandOrbGradient('creator')}}` +
+  `:root[data-site="admin"]{--brand-orb:${brandOrbGradient('admin')}}` +
   // Inverse ink block
   KEY_INK_CSS +
   // Workbench keeps its own layout and status colors.

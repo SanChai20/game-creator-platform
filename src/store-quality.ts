@@ -26,6 +26,7 @@ import type { Settings } from './settings';
 import { logEvent } from './projects';
 import { now } from './util';
 import { PRIOR_MEAN, PRIOR_N } from './rankings';
+import { closeShelfRequestsStmt, shelfRequestView } from './shelf-requests';
 
 const DAY = 86400000, WEEK = 7 * DAY;
 const bayes = (p = '') => `((${p}rating_sum + ${PRIOR_MEAN * PRIOR_N}) * 1.0 / (${p}rating_count + ${PRIOR_N}))`;
@@ -150,12 +151,24 @@ export function reviveStmts(db: D1Database, pid: string, n: number, t = now(), a
 /** Report reasons about conduct rather than quality: a new version does not close them (reviveStmts). */
 export const SERIOUS_REPORTS = ['phishing', 'malicious', 'stolen', 'offensive'] as const;
 
+/**
+ * Which player_games rows count as a player of the game (over pg and p): not the creator, nor a collaborator on the
+ * game, nor a suspended account; someone who played the live game as a player at least once (an admin's sessions, and
+ * the sessions of guests past a network's daily allowance, are not counted plays, audit D6); and whose play the page
+ * checked in at least once (a row a game made through GCP.resume before any check-in is not a play).
+ */
+export const COUNTED_PLAYER = `pg.user_id != p.owner_id AND pg.sessions > 0
+        AND NOT EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = p.id AND m.user_id = pg.user_id)
+        AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = pg.user_id AND u.status != 'active')
+        AND EXISTS (SELECT 1 FROM plays pl WHERE pl.user_id = pg.user_id AND pl.project_id = p.id AND pl.env = 'live' AND pl.kind = 'player')`;
+
 /** A player "came back" when their last session is at least this long after their first. */
 const RETURN_GAP_MS = 20 * 3600 * 1000;
 
 /**
  * Refreshes the engagement numbers of live games played since yesterday, and of every game still on the New shelf
- * (runs every 10 minutes, before the trending score). Players are counted from player_games, the creator excluded.
+ * (runs every 10 minutes, before the trending score). Players are counted from player_games (COUNTED_PLAYER), so the
+ * New shelf's conditions measure only real players other than the game's own team.
  */
 export function engagementStmt(db: D1Database, t = now()): D1PreparedStatement {
   const since = new Date(t - DAY).toISOString().slice(0, 10);
@@ -164,10 +177,19 @@ export function engagementStmt(db: D1Database, t = now()): D1PreparedStatement {
         CAST(ROUND(100.0 * SUM(CASE WHEN pg.seconds < 60 AND pg.sessions <= 1 THEN 1 ELSE 0 END) / COUNT(*)) AS INTEGER) AS quit,
         CAST(ROUND(100.0 * SUM(CASE WHEN pg.sessions >= 2 AND pg.last_at - pg.first_at >= ${RETURN_GAP_MS} THEN 1 ELSE 0 END) / COUNT(*)) AS INTEGER) AS ret
       FROM player_games pg JOIN projects p ON p.id = pg.project_id
-      WHERE p.status = 'live' AND pg.user_id != p.owner_id
+      WHERE p.status = 'live' AND ${COUNTED_PLAYER}
         AND (p.shelf = 'new' OR pg.project_id IN (SELECT DISTINCT project_id FROM game_daily WHERE day >= ?2))
       GROUP BY pg.project_id
     ) AS a WHERE projects.id = a.id`).bind(t, since);
+}
+
+/**
+ * A game on the New shelf none of whose players count any more (say its only players were suspended) has no row above,
+ * so its numbers are cleared here instead of staying as they were (runs right after engagementStmt, same t).
+ */
+export function engagementClearStmt(db: D1Database, t = now()): D1PreparedStatement {
+  return db.prepare(`UPDATE projects SET eng_players = 0, eng_avg_s = 0, eng_quit = 0, eng_return = 0, eng_at = ?1
+    WHERE status = 'live' AND shelf = 'new' AND COALESCE(eng_at, 0) < ?1 AND (eng_players > 0 OR eng_avg_s > 0 OR eng_quit > 0 OR eng_return > 0)`).bind(t);
 }
 
 // ---- the New shelf -------------------------------------------------------------------------------------------------
@@ -205,6 +227,7 @@ export async function graduate(env: Env, s: G & Pick<Settings, 'new_shelf'>, t =
       AND eng_players >= ?2 AND eng_avg_s >= ?3 AND eng_players > 0 AND eng_quit <= ?4 AND rating_count >= ?5 AND ${bayes()} >= ?6 RETURNING id`)
     .bind(t, s.graduate_min_players, Math.round(Number(s.graduate_min_minutes) * 60), s.graduate_max_quit_percent, s.graduate_min_ratings, Number(s.graduate_min_rating)).all<{ id: string }>();
   for (const g of r.results) await logEvent(env, g.id, 'graduated', 'Players stuck with it: it moved from the New shelf to the main store.', null, 'system');
+  if (r.results.length) await env.DB.batch(r.results.map((g) => closeShelfRequestsStmt(env, g.id, t)));
   return r.results.map((g) => g.id);
 }
 
@@ -289,14 +312,15 @@ export async function reportQueuePage(env: Env, s: R, opts?: { limit?: number; o
   const [games, tot] = await Promise.all([
     env.DB.prepare(`SELECT p.id, p.slug, p.title, p.status, p.shelf, p.hidden_at, p.hidden_reason, p.live_version, u.email, u.name AS author,
         (SELECT COUNT(*) FROM game_reports r WHERE r.project_id = p.id AND r.status = 'open') AS open,
+        (SELECT MAX(r.ai_risk) FROM game_reports r WHERE r.project_id = p.id AND r.status = 'open') AS ai_risk,
         (SELECT COUNT(*) FROM player_games pg WHERE pg.project_id = p.id AND pg.user_id != p.owner_id) AS players
       FROM projects p JOIN users u ON u.id = p.owner_id
       WHERE ${where}
-      ORDER BY p.hidden_at IS NULL, open DESC LIMIT ?1 OFFSET ?2`).bind(lim, off).all<Record<string, any>>(),
+      ORDER BY p.hidden_at IS NULL, open DESC, ai_risk DESC LIMIT ?1 OFFSET ?2`).bind(lim, off).all<Record<string, any>>(),
     env.DB.prepare(`SELECT COUNT(*) AS n FROM projects p WHERE ${where}`).first<{ n: number }>(),
   ]);
   const ids = games.results.map((g) => g.id);
-  const reports = ids.length ? (await env.DB.prepare(`SELECT r.project_id, r.reason, r.detail, r.version, r.created_at, COALESCE(u.name, 'a player') AS name FROM game_reports r LEFT JOIN users u ON u.id = r.user_id
+  const reports = ids.length ? (await env.DB.prepare(`SELECT r.project_id, r.reason, r.detail, r.version, r.created_at, r.ai_risk, r.ai_severity, COALESCE(u.name, 'a player') AS name FROM game_reports r LEFT JOIN users u ON u.id = r.user_id
       WHERE r.status = 'open' AND r.project_id IN (SELECT value FROM json_each(?)) ORDER BY r.created_at DESC LIMIT 1000`).bind(JSON.stringify(ids)).all<Record<string, any>>()).results : [];
   return {
     total: tot?.n || 0,
@@ -315,13 +339,15 @@ export async function reportQueue(env: Env, s: R) {
 }
 
 // ---- what the creator sees -----------------------------------------------------------------------------------------
-type All = S & G & R & Pick<Settings, 'new_shelf'>;
+type All = S & G & R & Pick<Settings, 'new_shelf' | 'shelf_requests_open' | 'shelf_request_cooldown_days'>;
 export interface StoreStatus {
   shelf: 'new' | 'main'; new_shelf_on: boolean;
   graduation: Graduation | null;
   hidden: { at: number; reason: string } | null;
   reports_open: number;
   new_game_cap: Cap | null;
+  /** the creator's latest request to move it to the main store, and whether they can ask now (src/shelf-requests.ts) */
+  request: Awaited<ReturnType<typeof shelfRequestView>> | null;
 }
 /** Where the game stands in the store, for the console and the agent tools. */
 export async function storeStatus(env: Env, s: All, p: Project): Promise<StoreStatus> {
@@ -334,6 +360,7 @@ export async function storeStatus(env: Env, s: All, p: Project): Promise<StoreSt
     hidden: q.hidden_at ? { at: q.hidden_at, reason: q.hidden_reason || 'admin' } : null,
     reports_open: open?.n || 0,
     new_game_cap: p.published_at ? null : await publishCap(env, s, p.owner_id, p.id),
+    request: on ? await shelfRequestView(env, s, q) : null,
   };
 }
 /** The same as one paragraph for an agent. */
@@ -346,7 +373,23 @@ export function storeText(st: StoreStatus, live: boolean): string {
     const left = st.graduation ? st.graduation.needs.filter((n) => !n.ok) : [];
     parts.push(`${live ? 'It is on the New shelf' : 'Once live it starts on the New shelf'}: the main store's lists, shelves and picks show it once players stick with it.${left.length ? ` Still needed: ${left.map(needText).join('; ')}.` : live ? ' It meets every condition and moves within 10 minutes.' : ''}`);
   }
+  if (st.request?.last?.status === 'pending') parts.push('The creator asked the platform to move it to the main store; an admin will decide.');
+  else if (st.request?.last?.status === 'declined' && st.shelf === 'new') parts.push(`The last request to move it to the main store was declined${st.request.last.answer ? `: ${st.request.last.answer}` : ''}.`);
+  if (st.request?.can_ask) parts.push('The creator can ask the platform to move it to the main store from the game\'s page in the console.');
   if (st.reports_open) parts.push(`${st.reports_open} open player report${st.reports_open === 1 ? '' : 's'}.`);
   if (st.new_game_cap && st.new_game_cap.limited) parts.push(`New games this account put live in the last 7 days: ${st.new_game_cap.used} of ${st.new_game_cap.cap}${st.new_game_cap.next_at ? `; the next slot opens ${new Date(st.new_game_cap.next_at).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}.`);
   return parts.join(' ');
+}
+
+/**
+ * A suspended account's ratings leave every game's totals, so an alt ring rating games up stops counting the moment an
+ * admin suspends it. They are marked hidden = 2 so lifting the suspension (suspended false) brings back exactly those.
+ */
+export function suspendedRatingsStmts(db: D1Database, userId: string, suspended: boolean): D1PreparedStatement[] {
+  const [from, to, sign] = suspended ? [0, 2, '-'] : [2, 0, '+'];
+  return [
+    db.prepare(`UPDATE projects SET rating_sum = rating_sum ${sign} (SELECT r.rating FROM reviews r WHERE r.project_id = projects.id AND r.user_id = ?1),
+      rating_count = rating_count ${sign} 1 WHERE id IN (SELECT project_id FROM reviews WHERE user_id = ?1 AND hidden = ?2)`).bind(userId, from),
+    db.prepare('UPDATE reviews SET hidden = ?2 WHERE user_id = ?1 AND hidden = ?3').bind(userId, to, from),
+  ];
 }

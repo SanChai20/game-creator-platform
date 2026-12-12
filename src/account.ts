@@ -22,6 +22,11 @@ export async function deleteBlocker(env: Env, u: { id: string; role: string }): 
   const games = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND status != 'removed'").bind(u.id).first<{ n: number }>();
   // a creator's games have buyers and players to look after, so deleting a creator account goes through the platform
   if (games?.n) return `You have ${games.n === 1 ? 'a game' : `${games.n} games`} on the platform. To delete a creator account, write to us, so the players of your games can be looked after.`;
+  // earnings the platform still owes (or a withdrawal on its way) are settled first: a final settlement, even below the
+  // minimum, once the checks are complete (payments v7.3 §5, /legal/creators §10)
+  const owed = await env.DB.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = ? AND currency = 'gbp'").bind(u.id).first<{ n: number }>().catch(() => null);
+  const moving = await env.DB.prepare("SELECT 1 FROM payouts WHERE user_id = ? AND status NOT IN ('delivered', 'canceled', 'returned', 'failed') LIMIT 1").bind(u.id).first().catch(() => null);
+  if ((owed?.n || 0) !== 0 || moving) return 'You have earnings with us, or a withdrawal on its way. Write to us to close your account: we pay a final settlement once the checks are complete.';
   return null;
 }
 
@@ -93,7 +98,10 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare('DELETE FROM login_challenges WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM assistant_sessions WHERE user_id = ?').bind(userId),
-    db.prepare('DELETE FROM assistant_usage WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM assistant_usage WHERE user_id IN (?, ?)').bind(userId, 'p:' + userId),
+    // support requests and their messages (src/support.ts)
+    db.prepare('DELETE FROM support_messages WHERE ticket_id IN (SELECT id FROM support_tickets WHERE user_id = ?)').bind(userId),
+    db.prepare('DELETE FROM support_tickets WHERE user_id = ?').bind(userId),
     // friends lose the account; its chats, requests, invites and blocks go with it (reports about it stay for admins)
     ...(socialDeleteStmts(db, userId) as D1PreparedStatement[]),
     ...(followDeleteStmts(db, userId) as D1PreparedStatement[]),

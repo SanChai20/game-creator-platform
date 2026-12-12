@@ -1,8 +1,8 @@
 // Creator Store (/creator-store, /creator-store/:slug): quiet software .ap-skill cards and skill detail page.
 import { useEffect, useRef, useState } from 'react';
-import { api, date, shown, type ListingI18n, Fail, Link, loginUrl, navigate, num, query, t, usd, useAct, useApp, useData, useLang } from '../lib';
+import { api, date, shown, type ListingI18n, Fail, Link, loginUrl, navigate, num, query, t, gbp, useAct, useApp, useData, useLang } from '../lib';
 import { LANGS } from '../i18n/langs';
-import { Badge, Button, EmptyState, Icon, KeyValue, ListPager, Notice, Segmented, Select, Stat, Steps, Ticks, keyStyle } from '../ui';
+import { Badge, Button, EmptyState, Icon, KeyValue, ListPager, Notice, Segmented, Select, Stat, Steps, Ticks, keyStyle, useTextHeight } from '../ui';
 import { Skeleton, Sk, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
 import { SkillMarkdown } from '../skill-md';
 import { useBuyConsent } from '../buy-consent';
@@ -21,7 +21,7 @@ interface SkillItem extends SkillEntry {
 }
 
 const langLabel = (code: string) => LANGS.find((l) => l.code === code)?.name || code;
-const priceTag = (s: SkillEntry['skill']) => (s.free ? <Badge tone="good" dot={false}>{t('Free', '免费')}</Badge> : <Badge tone="accent" dot={false}>{usd(s.price_cents)}</Badge>);
+const priceTag = (s: SkillEntry['skill']) => (s.free ? <Badge tone="good" dot={false}>{t('Free', '免费')}</Badge> : <Badge tone="accent" dot={false}>{gbp(s.price_cents)}</Badge>);
 const skillCopies = (copies: number) => {
   const n = num(copies);
   return copies === 1 ? t('{n} copy', '{n} 次复制', { n }) : t('{n} copies', '{n} 次复制', { n });
@@ -105,14 +105,15 @@ export function SkillCard({ e: raw }: { e: SkillEntry }) {
   const tr = lang !== 'en' ? e.skill.i18n?.[lang] : undefined;
   const desc = tr?.description || e.skill.description || e.game.tagline;
   const ks = keyStyle(e.game.slug);
+  const text = useTextHeight<HTMLSpanElement>();
 
   return (
     <Link to={`/creator-store/${e.game.slug}`} className="ap-skill">
-      <header>
+      <header className="match-h">
         <span className="hc-thumb" style={ks}>
           {e.game.cover ? <img src={e.game.cover} alt="" loading="lazy" /> : <b style={{ display: 'grid', placeItems: 'center', width: '100%', height: '100%', color: 'var(--on-key)' }}>{e.game.title.slice(0, 1)}</b>}
         </span>
-        <span style={{ minWidth: 0 }}>
+        <span style={{ minWidth: 0 }} ref={text}>
           <b className="clip">{e.game.title}</b>
           <small className="clip">{e.skill.name} · {e.game.by}</small>
         </span>
@@ -122,7 +123,7 @@ export function SkillCard({ e: raw }: { e: SkillEntry }) {
         <Badge dot={false}>{e.skill.in_sync ? `v${e.game.live_version}` : `v${e.skill.version}`}</Badge>
         <Badge dot={false}>{skillCopies(e.skill.copies)}</Badge>
         {e.skill.owned && <Badge tone="good" dot={false}>{t('Yours', '已拥有')}</Badge>}
-        <span className="p">{e.skill.free ? t('Free', '免费') : usd(e.skill.price_cents)}</span>
+        <span className="p">{e.skill.free ? t('Free', '免费') : gbp(e.skill.price_cents)}</span>
       </footer>
     </Link>
   );
@@ -168,12 +169,13 @@ export function SkillPage({ slug }: { slug: string }) {
   const { data, error, loading, reload } = useData<SkillItem>(`/creator-store/${encodeURIComponent(slug)}?lang=${encodeURIComponent(lang)}${countParam}`);
   useEffect(() => { if (data && countedView.current !== slug) countedView.current = slug; }, [data, slug]);
   const [copied, setCopied] = useState(false);
+  const headText = useTextHeight<HTMLSpanElement>();
 
   useEffect(() => {
     const paid = query().get('paid'); if (!paid) return;
     navigate(`/creator-store/${slug}`, true);
     if (!user) return;
-    api('/billing/confirm', { body: { session_id: paid } }).then(() => { toast(t('Purchase complete. The skill is yours.', '购买成功，技能已归你所有。')); void reload(); }, (e) => toast((e as Error).message, true));
+    api<{ result: string }>('/billing/confirm', { body: { session_id: paid } }).then((r) => { toast(r.result === 'blocked_refunded' ? t('Paid purchases are not available in the country of your billing address, so your payment was refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款已全额退回。') : r.result === 'blocked_refund_pending' ? t('Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款正在全额退回。') : t('Purchase complete. The skill is yours.', '购买成功，技能已归你所有。'), r.result.startsWith('blocked_')); void reload(); }, (e) => toast((e as Error).message, true));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
@@ -197,17 +199,17 @@ export function SkillPage({ slug }: { slug: string }) {
     const a = document.createElement('a'); a.href = url; a.download = 'SKILL.md'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); counted();
   };
   // the buyer asks to see the skill right away before Checkout opens (web/src/buy-consent.tsx)
-  const buy = async () => { if (await consent.ask('skill', g.title, usd(s.price_cents))) void act('buy', async () => { const r = await api<{ url: string }>(`/creator-store/${encodeURIComponent(slug)}/buy`, { body: { consent: true } }); location.href = r.url; }); };
+  const buy = async () => { if (await consent.ask('skill', g.title, gbp(s.price_cents))) void act('buy', async () => { const r = await api<{ url: string }>(`/creator-store/${encodeURIComponent(slug)}/buy`, { body: { consent: true } }); location.href = r.url; }); };
   const forSale = (d.buy as { for_sale?: boolean } | null)?.for_sale !== false;
 
   return (
     <div className="ap-flow ap-skill-detail">
       <div className="ap-head">
-        <span className="id">
+        <span className="id match-h">
           <span className="hc-thumb" style={ks}>
             {g.cover ? <img src={g.cover} alt="" loading="lazy" /> : <b style={{ display: 'grid', placeItems: 'center', width: '100%', height: '100%', color: 'var(--on-key)' }}>{g.title.slice(0, 1)}</b>}
           </span>
-          <span>
+          <span ref={headText}>
             <span className="hc-row wrap" style={{ gap: 10 }}>
               <h1>{t('Build a game like {title}', '做一款像 {title} 一样的游戏', { title: g.title })}</h1>
               {priceTag(s)}
@@ -224,7 +226,7 @@ export function SkillPage({ slug }: { slug: string }) {
           ) : d.buy?.sign_in ? (
             <Button variant="primary" to={loginUrl()}>{t('Sign in to buy', '登录后购买')}</Button>
           ) : (
-            <Button variant="primary" onClick={() => void buy()} disabled={busy === 'buy' || !forSale}>{forSale ? <>{t('Buy skill', '购买技能')} · {usd(s.price_cents)}</> : t('Not for sale right now', '暂不出售')}</Button>
+            <Button variant="primary" onClick={() => void buy()} disabled={busy === 'buy' || !forSale}>{forSale ? <>{t('Buy skill', '购买技能')} · {gbp(s.price_cents)}</> : t('Not for sale right now', '暂不出售')}</Button>
           )}
         </div>
       </div>
@@ -257,7 +259,7 @@ export function SkillPage({ slug }: { slug: string }) {
           <section className="ap-panel">
             <dl className="ap-list ap-skill-facts">
               <div><dt>{t('Skill', '技能')}</dt><dd className="hc-code">{s.name}</dd></div>
-              <div><dt>{t('Price', '价格')}</dt><dd>{s.free ? t('Free', '免费') : usd(s.price_cents)}</dd></div>
+              <div><dt>{t('Price', '价格')}</dt><dd>{s.free ? t('Free', '免费') : gbp(s.price_cents)}</dd></div>
               <div><dt>{t('Matches', '对应版本')}</dt><dd>v{s.version}{s.in_sync ? ` · ${t('live', '线上')}` : ''}</dd></div>
               <div><dt>{t('Languages', '语言')}</dt><dd>{langs.map(langLabel).join(' · ')}</dd></div>
               <div><dt>{t('Updated', '更新于')}</dt><dd>{date(s.updated_at)}</dd></div>
@@ -273,7 +275,7 @@ export function SkillPage({ slug }: { slug: string }) {
                 <Stat label={t('Skill sales', '技能销量')} value={num(d.yours.sales)} />
                 <Stat label={t('Copies', '复制次数')} value={num(d.yours.copies)} />
               </div>
-              <KeyValue items={[[t('Page views', '页面浏览'), num(d.yours.views)], d.yours.creator_receives_per_sale != null && [t('You receive per sale', '每笔销售你获得'), usd(d.yours.creator_receives_per_sale), 'good']]} />
+              <KeyValue items={[[t('Page views', '页面浏览'), num(d.yours.views)], d.yours.creator_receives_per_sale != null && [t('You receive per sale', '每笔销售你获得'), gbp(d.yours.creator_receives_per_sale), 'good']]} />
               <Button size="sm" to={`/console/p/${g.id}`}>{t('Manage in the console', '在控制台管理')}</Button>
             </section>
           )}

@@ -37,6 +37,25 @@
 .pl-top .pl-coins i { width: 14px; height: 14px; border-radius: 50%; background: var(--c-gold); }
 .pl-top .pl-top-auth { flex: none; gap: 8px; }
 
+/* The bar sticks to the top of the window. Once the page scrolls it eases into a floating island (the shared
+   .surface-float look), like the dock at the bottom: it grows 16px past the content column on each side, so its
+   contents stay exactly where they were, and loses 24px of height that it gives back as margin, so the page below
+   never moves. Everything is one transition on the same element. */
+.pl-top {
+  position: sticky; z-index: var(--z-nav); top: 0; margin-inline: 0; padding-inline: 0; border-radius: 999px;
+  transition: top var(--dur-slow) var(--ease), height var(--dur-slow) var(--ease), margin var(--dur-slow) var(--ease),
+    padding var(--dur-slow) var(--ease), background-color var(--dur-slow) var(--ease), box-shadow var(--dur-slow) var(--ease),
+    translate var(--dur-slow) var(--ease), opacity var(--dur-slow) var(--ease);
+}
+.pl-top:not(.is-island) { background-color: transparent; box-shadow: none; }
+.pl-top.is-island { top: 12px; height: 68px; margin: 0 -16px 24px; padding-inline: 16px; animation: none; transform-origin: 50% 0; }
+/* only the container changes: the logo, search, buttons and avatar keep their size, spacing and place */
+@media (max-width: 720px) {
+  .pl-top.is-island { top: max(10px, env(safe-area-inset-top)); margin-inline: -8px; padding-inline: 8px; }
+  .pl-top.is-island.is-away { translate: 0 calc(-100% - 24px); opacity: 0; pointer-events: none; }
+}
+@media (max-width: 560px) { .pl-top.is-island { height: 60px; margin-bottom: 16px; } }
+
 /* ---- Floating bottom dock (inverse tone; key-coloured search orb) ----------------------------- */
 .pl-dock {
   position: fixed; z-index: var(--z-nav); left: 50%; bottom: max(20px, env(safe-area-inset-bottom));
@@ -363,6 +382,8 @@
 .pl-gh > * { min-width: 0; }
 .pl-gh .shot { position: relative; border-radius: var(--r-2xl); overflow: hidden; background: var(--key); }
 .pl-gh .shot.is-playing { align-self: start; background: transparent; overflow: visible; }
+/* A running game keeps small corners: the large card radius would cut off what a game draws in its corners. */
+.pl-gh .shot.is-playing .stage:not(.filled):not(:fullscreen) { border-radius: 10px; }
 .pl-gh .shot:not(.is-playing)::before { content: ""; display: block; aspect-ratio: 16 / 10; }
 .pl-gh .shot img { width: 100%; height: 100%; object-fit: cover; }
 /* The poster starts at its natural height and fills the row if the information needs more room. */
@@ -404,6 +425,20 @@
 .pl-gh > .buy .buy-pair .hc-btn:not(.hc-btn--icon) { flex: 1 1 auto; min-width: 0; }
 .pl-gh > .buy .buy-more .hc-btn--icon { width: var(--btn-h); height: var(--btn-h); flex: none; align-self: center; }
 @media (max-width: 960px) { .pl-gh { grid-template-columns: minmax(0, 1fr); } }
+/* Wide play (Game.tsx useWidePlay): the card folds away to one neutral round button beside the game's top corner and the game takes the column, 16:9 until
+   the screen's height runs out (under the header, above the dock), then wider. The fold button sits beside "Playing" (the
+   only time it shows); the rail holds the one button that brings the card back. Wide screens only. */
+.pl-gh > .buy .buy-play { display: flex; gap: 8px; min-width: 0; }
+.pl-gh > .buy .buy-play > :first-child { flex: 1 1 auto; min-width: 0; }
+.pl-gh > .buy .buy-fold .ico { width: 22px; height: 22px; }
+.pl-gh > .buy .buy-fold { flex: none; width: auto; aspect-ratio: 1; padding: 0; }
+.pl-gh.is-wide { grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; }
+.pl-gh.is-wide > .buy { display: none; }
+.pl-gh > .buy-rail { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.pl-gh.is-wide .shot { align-self: stretch; }
+.pl-gh .stage.wide:not(.filled):not(.immersive):not(:fullscreen) { width: 100%; max-width: none; min-height: 320px; max-height: calc(100dvh - 92px - var(--dock-h, 68px) - 40px); }
+.pl-gh.is-wide { scroll-margin-top: 92px; }
+@media (max-width: 960px) { .pl-gh > .buy .buy-fold, .pl-gh > .buy-rail { display: none; } .pl-gh.is-wide > .buy { display: grid; } }
 
 .pl-gtabs { position: sticky; top: 12px; z-index: var(--z-sticky); display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; width: max-content; max-width: 100%; border-radius: 999px; background: var(--surface); box-shadow: var(--shadow-2); }
 .pl-gtabs a, .pl-gtabs button { flex: none; display: inline-flex; align-items: center; gap: 8px; height: 48px; padding: 0 22px; border-radius: 999px; color: var(--text-2); font-weight: 650; white-space: nowrap; }
@@ -609,6 +644,20 @@
 .skel :is(.pl-poster, .pl-clip):not(.sk)::after { content: none; }
 .skel .pl-clip .len, .skel .pl-poster :is(.pill, .round), .skel .pl-stack .fan > .fan-fill { background: var(--fill-2); }
 .skel.pl-watch .vid { background: var(--fill-2); }
+/* /clip/<id> (clip-ui.tsx ClipPage): the video large and centred, then a compact title row with the share buttons, the
+   game with its cover, and the quiet actions. */
+.pl-clipv { display: grid; gap: 20px; width: min(1100px, 100%); margin-inline: auto; }
+.pl-clipv > * { min-width: 0; overflow-wrap: anywhere; }
+.pl-clipv .vid { justify-self: center; width: fit-content; max-width: 100%; border-radius: var(--r-2xl); overflow: hidden; background: #000; }
+.pl-clipv .vid video { display: block; width: auto; height: auto; max-width: 100%; min-width: min(320px, 100%); max-height: max(240px, calc(100svh - 340px)); background: #000; }
+.pl-clipv.is-portrait .vid { width: min(420px, 100%); justify-self: center; }
+.pl-clipv-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px 24px; }
+@media (max-width: 640px) { .pl-clipv-head { grid-template-columns: minmax(0, 1fr); } }
+.pl-clipv-head h1 { font: 760 var(--fs-2xl)/1.15 var(--font-sans); letter-spacing: -.02em; }
+.pl-clipv .pl-lrow .hc-thumb { aspect-ratio: 16 / 10; object-fit: cover; }
+.pl-clipv-quiet { gap: 4px; margin-top: -8px; }
+.pl-clipv-quiet .bad { color: var(--bad); }
+.skel.pl-clipv .vid { aspect-ratio: 16 / 9; background: var(--fill-2); }
 .skel .pl-stack .fan > .fan-fill { height: auto; box-shadow: none; }
 .skel .pl-count > div { background: var(--fill); }
 .skel .pl-jam-media { background: none; }
@@ -918,6 +967,7 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 @media (min-width: 901px) {
   .pl-stage .art .art-bg { display: block; object-fit: cover; filter: blur(36px) saturate(1.2) brightness(.72); transform: scale(1.3); }
   .pl-stage .art img:not(.art-bg) { object-fit: contain; filter: drop-shadow(0 18px 36px rgb(0 0 0 / .45)); }
+  .pl-stage .art video.cover-motion { object-fit: contain; }
 }
 /* A game's portrait cover (3:4) fills a tall frame: no letterbox, no blurred copy (web/src/portrait.ts picks it). */
 .pl-stage .art.is-portrait img { object-fit: cover; }
@@ -932,3 +982,64 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 .support-email { margin: 0; font: 700 clamp(var(--fs-lg), 5.2vw, var(--fs-2xl))/1.3 var(--font-sans); overflow-wrap: anywhere; }
 .support-list { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; color: var(--text-2); }
 .support-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 20px; align-items: start; }
+
+/* ---- Scroll motion (play site) -----------------------------------------------------------------
+   Driven by the page's own scroll position (CSS scroll-driven animations), so it costs no script and
+   runs on the compositor. Browsers without `animation-timeline` and people who ask for reduced motion
+   (or switch Effects off) get the still page, which is complete on its own.
+   - The featured stage recedes as you scroll past it: the card eases back, the art drifts slower than
+     the page (parallax) and the words fade.
+   - Each section fades in as it enters; its heading rises and its cards, chart rows and mood plates
+     follow one after another. Scrolling back up plays it in reverse, so nothing gets stuck half drawn.
+   - Images inside the mood plates and the discovery band drift against the page.
+   Sections only animate opacity (no transform), so a fixed dialog inside one still sits on the viewport.
+   Individual `translate`/`scale` properties are used so the existing hover transforms keep working. */
+@keyframes pl-sec-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes pl-head-in { from { opacity: 0; translate: 0 28px; } to { opacity: 1; translate: none; } }
+@keyframes pl-item-in { from { opacity: 0; translate: 0 36px; scale: .94; } to { opacity: 1; translate: none; scale: none; } }
+@keyframes pl-stage-out { to { scale: .95; opacity: .6; } }
+@keyframes pl-stage-art { to { translate: 0 7%; scale: 1.16; } }
+@keyframes pl-stage-copy { to { translate: 0 -40px; opacity: .15; } }
+@keyframes pl-drift { from { translate: 0 12%; } to { translate: 0 -12%; } }
+@keyframes pl-band-drift { from { translate: 0 -6%; scale: 1.14; } to { translate: 0 6%; scale: 1.14; } }
+
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    /* the stage */
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-stage { view-timeline: --pl-stage block; transform-origin: 50% 0; animation: pl-stage-out linear both; animation-timeline: --pl-stage; animation-range: exit 0% exit 90%; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-stage .art > img:not(.art-bg) { animation: pl-stage-art linear both; animation-timeline: --pl-stage; animation-range: exit 0% exit 100%; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-stage .copy { animation: pl-stage-copy linear both; animation-timeline: --pl-stage; animation-range: exit 0% exit 100%; }
+
+    /* sections as they come in */
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-main > .route > :is(.pl-sec, .pl-jam) { animation: pl-sec-in linear both; animation-timeline: view(); animation-range: entry 0% entry 30%; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-main > .route > .pl-sec > .pl-head { animation: pl-head-in linear both; animation-timeline: view(); animation-range: entry 0% entry 100%; }
+
+    /* the cards, chart rows and plates in a section follow one after another */
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-main > .route > .pl-sec > :is(.pl-rail, .pl-rank, .pl-tiles) { view-timeline: --pl-items block; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-main > .route > .pl-sec > :is(.pl-rail, .pl-rank, .pl-tiles) > * {
+      animation: pl-item-in linear both; animation-timeline: --pl-items;
+      animation-range: entry calc(var(--i, 0) * 7%) entry calc(45% + var(--i, 0) * 7%);
+    }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-main > .route > .pl-sec > .pl-tiles > * { animation-timeline: view(); animation-range: entry calc(var(--i, 0) * 8%) entry calc(60% + var(--i, 0) * 8%); }
+    :root[data-site="play"]:not([data-fx-pref="off"]) :is(.pl-rail, .pl-rank, .pl-tiles) > :nth-child(2) { --i: 1; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) :is(.pl-rail, .pl-rank, .pl-tiles) > :nth-child(3) { --i: 2; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) :is(.pl-rail, .pl-rank, .pl-tiles) > :nth-child(4) { --i: 3; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) :is(.pl-rail, .pl-rank, .pl-tiles) > :nth-child(5) { --i: 4; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) :is(.pl-rail, .pl-rank, .pl-tiles) > :nth-child(n+6) { --i: 5; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-tiles > :nth-child(3n+1) { --i: 0; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-tiles > :nth-child(3n+2) { --i: 1; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-tiles > :nth-child(3n) { --i: 2; }
+
+    /* pictures that drift against the page */
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-tile img { animation: pl-drift linear both; animation-timeline: view(); animation-range: cover; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-jam > img { animation: pl-band-drift linear both; animation-timeline: view(); animation-range: cover; }
+  }
+}
+
+/* ---- Top island offsets ---- */
+/* Things that stick to the top of the window move down below the island while it shows */
+:root:has(.pl-top.is-island) { --island-h: 80px; }
+@media (max-width: 720px) { :root:has(.pl-top.is-island.is-away) { --island-h: 0px; } }
+.pl-gtabs { top: calc(12px + var(--island-h, 0px)); transition: top var(--dur) var(--ease); }
+.pl-cols > aside { top: max(88px, calc(16px + var(--island-h, 0px))); }
+.pl-settings nav, .pl-legal nav { top: calc(24px + var(--island-h, 0px)); }

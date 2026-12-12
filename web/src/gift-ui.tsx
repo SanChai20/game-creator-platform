@@ -1,6 +1,6 @@
 // Gifts between friends (src/gifts.ts), on the web. The game page offers "Gift to a friend" (pay for a friend; the game
 // lands in their library) and, on a paid game the player does not own, "Ask a friend to gift it". Both open GiftDialog,
-// which lists the player's friends. A gift goes through Stripe Checkout like any purchase, charged on the creator's own
+// which lists the player's friends. A gift goes through Stripe Checkout like any purchase, charged on the platform's own
 // Stripe account, and is non-refundable: the dialog says so and the player ticks it before continuing (buy-consent.tsx).
 import { useEffect, useMemo, useState } from 'react';
 import { api, price, t, useAct, useApp } from './lib';

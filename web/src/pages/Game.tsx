@@ -33,10 +33,39 @@ import { BundleLines, type BundleLine } from '../bundle-ui';
 import { AddToList } from '../collection-ui';
 import { CommunityBoard, ReviewReply } from '../community-ui';
 import { ClipSaveDialog, ClipsSection } from '../clip-ui';
+import { ClipRings } from '../clip-uploads';
 import { LevelsSection } from '../level-ui';
 import type { ClipTake } from '../player';
 
 export { Stage } from '../player';
+
+// Wide play: while a game plays on a wide screen, the buy card can fold away to one round button so the game takes the page's
+// whole width (not fullscreen: the page, its header and the game's own menu stay). The choice is kept on this device and
+// applies to every game; narrow screens stack the card under the game already, so they never fold it.
+const WIDE_KEY = 'hc.play.wide';
+const WIDE_MQ = '(min-width: 961px)';
+function useWidePlay(): [boolean, (on: boolean) => void, boolean] {
+  const [on, setOn] = useState(() => { try { return localStorage.getItem(WIDE_KEY) === '1'; } catch { return false; } });
+  const [roomy, setRoomy] = useState(() => typeof matchMedia !== 'function' || matchMedia(WIDE_MQ).matches);
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const m = matchMedia(WIDE_MQ), f = () => setRoomy(m.matches);
+    m.addEventListener?.('change', f); return () => m.removeEventListener?.('change', f);
+  }, []);
+  const set = useCallback((x: boolean) => { setOn(x); try { localStorage.setItem(WIDE_KEY, x ? '1' : '0'); } catch { /* private mode */ } }, []);
+  return [on, set, roomy];
+}
+/** Record: a ring with a dot. */
+const RecIcon = () => (
+  <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3.6" fill="currentColor" stroke="none" /></svg>
+);
+/** A window with its right-hand panel: filled when the panel shows, empty when it is folded away. */
+const PanelIcon = ({ open }: { open: boolean }) => (
+  <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3.5" y="4.5" width="17" height="15" rx="3" /><path d="M14.5 4.5v15" />
+    {open && <path d="M14.5 5h3a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1-2.5 2.5h-3z" fill="currentColor" opacity=".35" stroke="none" />}
+  </svg>
+);
 
 function MyProgress({ slug, playing }: { slug: string; playing: boolean }) {
   const { act, busy } = useAct();
@@ -174,6 +203,10 @@ export function Game({ slug }: { slug: string }) {
   const consent = useBuyConsent();
   const [take, setTake] = useState<ClipTake | null>(null);
   useInstallHold(!!url || busy === 'play');
+  const [widePref, setWidePref, roomy] = useWidePlay();
+  const [recording, setRecording] = useState(false);
+  const wide = widePref && roomy && !!url;
+  const setWide = (x: boolean) => { setWidePref(x); requestAnimationFrame(() => document.querySelector('.pl-gh')?.scrollIntoView({ block: 'start', behavior: 'smooth' })); };
 
   const [rating, setRating] = useState(5), [body, setBody] = useState('');
   const cv = useCompat(data?.compat), [gate, setGate] = useState(false);
@@ -223,6 +256,8 @@ export function Game({ slug }: { slug: string }) {
         return;
       }
       toast(r.result === 'gift' ? t('Gift sent. Your friend can play it now, and you both got a notification.', '礼物已送出。好友现在就能游玩，你们双方都收到了通知。')
+        : r.result === 'blocked_refunded' ? t('Paid purchases are not available in the country of your billing address, so your payment was refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款已全额退回。')
+        : r.result === 'blocked_refund_pending' ? t('Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款正在全额退回。')
         : r.result === 'duplicate_refunded' ? (gift ? t('Your friend already had this game, so your payment was refunded in full.', '好友已拥有这款游戏，你的付款已全额退回。')
           : t('You already own this game, so this second payment was refunded in full.', '你已拥有这款游戏，本次重复付款已全额退回。'))
         : t('Purchase complete. Enjoy the game.', '购买成功，祝你玩得开心。'));
@@ -344,7 +379,7 @@ export function Game({ slug }: { slug: string }) {
   const canGift = !!user && !!data.gift && !data.is_owner && !!config.payments;
   const offer = data.bundle_offer as { title: string; slug: string; percent_off: number; price_cents: number } | null;
   const payCents = Math.min(g.price_cents, coupon ? coupon.price_cents : Infinity, offer ? offer.price_cents : Infinity);
-  // a paid game is for sale while its creator's selling account takes payments (players pay the creator directly)
+  // a paid game is for sale once its creator has given their payout details (payments v5: the platform sells it)
   const canBuy = !!config.payments && data.for_sale !== false;
   const sale = saleOn(g);
   const ks = keyStyle(g.slug);
@@ -379,14 +414,14 @@ export function Game({ slug }: { slug: string }) {
         </Notice>
       )}
       {/* Key Colour Game Hero Split (.pl-gh) */}
-      <section className="pl-gh" style={ks}>
+      <section className={`pl-gh${wide ? ' is-wide' : ''}`} style={ks}>
         <div className={`shot${url || busy === 'play' ? ' is-playing' : ''}`}>
           <Stage
-            social={!!user} ctl={stage} poster={shown(g).cover || g.screenshot} blur={adult && !adultOk}
+            social={!!user} ctl={stage} poster={shown(g).cover || g.screenshot} posterMotion={shown(g).cover ? g.cover_video : null} blur={adult && !adultOk}
             seed={g.slug} url={url} starting={busy === 'play'} onTrialOver={endTrial} onSessionEnded={onSessionEnded}
             onQuit={quitGame} orientation={data.compat?.requirements?.orientation} controls={data.controls}
-            badge={url && trialEnd !== null ? clock(left) : undefined} bar={false} splashMark={<BrandMark />}
-            onClip={data.clips_open && user && !playingAs?.guest ? (c) => { stage.current?.exit(); setTake(c); } : undefined}
+            badge={url && trialEnd !== null ? clock(left) : undefined} bar={false} splashMark={<BrandMark />} wide={wide}
+            onClip={data.clips_open && user && !playingAs?.guest ? (c) => { stage.current?.exit(); setTake(c); } : undefined} onRecording={setRecording}
           >
             <div className="hc-col" style={{ justifyItems: 'center', textAlign: 'center', maxWidth: 380 }}>
               {adultGate ? (
@@ -421,8 +456,30 @@ export function Game({ slug }: { slug: string }) {
           </Stage>
         </div>
 
+        {/* Wide play: the card folded away; round buttons left in its place bring it back, go fullscreen or record a clip. */}
+        {wide && (
+          <div className="buy-rail">
+            <Button iconOnly onClick={() => setWide(false)} aria-label={t('Show game details', '显示游戏详情')} title={t('Show game details', '显示游戏详情')} aria-expanded={false}>
+              <PanelIcon open={false} />
+            </Button>
+            <Button iconOnly onClick={() => stage.current?.enter()} aria-label={t('Fullscreen', '全屏')} title={t('Fullscreen', '全屏')}>
+              <Icon kind="expand" />
+            </Button>
+            {data.clips_open && user && !playingAs?.guest && (recording ? (
+              <Button variant="danger" iconOnly onClick={() => stage.current?.clipStop()} aria-label={t('Stop recording', '停止录制')} title={t('Stop recording', '停止录制')}>
+                <Icon kind="stop" />
+              </Button>
+            ) : (
+              <Button iconOnly onClick={() => stage.current?.clipStart()} aria-label={t('Record a clip', '录制片段')} title={t('Record up to 30 seconds to share', '录制最长 30 秒的片段用于分享')}>
+                <RecIcon />
+              </Button>
+            ))}
+            <ClipRings slug={slug} />
+          </div>
+        )}
+
         {/* Right Key Colour Buy / Play Panel */}
-        <div className="buy">
+        <div className="buy" hidden={wide}>
           <div className="hc-col" style={{ gap: 14 }}>
             <div className="hc-row wrap" style={{ gap: 6 }}>
               {g.tags.slice(0, 3).map((x: string) => (
@@ -459,19 +516,27 @@ export function Game({ slug }: { slug: string }) {
                     <div className="hc-meter"><i style={{ '--w': `${Math.min(100, (left / (trial.minutes * 60)) * 100)}%` } as CSSProperties} /></div>
                   </div>
                 )}
-                {locked ? (
-                  canGift && canBuy ? (
-                    <BuyMenu label={<>{t('Buy game', '购买并开始游玩')} · {price(payCents)}</>} price={price(payCents)} disabled={busy === 'buy'} onBuy={() => void buy()} onAsk={() => setGiftMode({ mode: 'ask' })} />
+                <div className="buy-play">
+                  {locked ? (
+                    canGift && canBuy ? (
+                      <BuyMenu label={<>{t('Buy game', '购买并开始游玩')} · {price(payCents)}</>} price={price(payCents)} disabled={busy === 'buy'} onBuy={() => void buy()} onAsk={() => setGiftMode({ mode: 'ask' })} />
+                    ) : (
+                      <Button variant="onkey" size="lg" block onClick={() => void buy()} disabled={busy === 'buy' || !canBuy}>
+                        {canBuy ? <>{t('Buy game', '购买并开始游玩')} · {price(payCents)}</> : t('Not for sale right now', '暂不出售')}
+                      </Button>
+                    )
                   ) : (
-                    <Button variant="onkey" size="lg" block onClick={() => void buy()} disabled={busy === 'buy' || !canBuy}>
-                      {canBuy ? <>{t('Buy game', '购买并开始游玩')} · {price(payCents)}</> : t('Not for sale right now', '暂不出售')}
+                    <Button variant="onkey" size="lg" block onClick={() => toStage()} disabled={busy === 'play' || !!url} icon={<Icon kind="play" />}>
+                      {busy === 'play' ? t('Starting…', '启动中…') : url ? t('Playing', '游玩中') : cont ? t('Continue playing', '继续游玩') : t('Play now', '立即游玩')}
                     </Button>
-                  )
-                ) : (
-                  <Button variant="onkey" size="lg" block onClick={() => toStage()} disabled={busy === 'play' || !!url} icon={<Icon kind="play" />}>
-                    {busy === 'play' ? t('Starting…', '启动中…') : url ? t('Playing', '游玩中') : cont ? t('Continue playing', '继续游玩') : t('Play now', '立即游玩')}
-                  </Button>
-                )}
+                  )}
+                  {/* Wide play: fold the card away so the game takes the page's width. */}
+                  {url && roomy && (
+                    <Button className="buy-fold" variant="tint" size="lg" iconOnly onClick={() => setWide(true)} aria-label={t('Hide details and widen the game', '收起详情，加宽游戏')} title={t('Hide details and widen the game', '收起详情，加宽游戏')} aria-expanded>
+                      <PanelIcon open />
+                    </Button>
+                  )}
+                </div>
 
                 {locked && canTry && !url && (
                   <Button variant="tint" block onClick={() => toStage()} disabled={busy === 'play'} icon={<Icon kind="play" />}>
@@ -656,7 +721,7 @@ export function Game({ slug }: { slug: string }) {
             {live && <CommunityBoard slug={slug} settings={settingsTo} />}
           </div>
 
-          {take && <ClipSaveDialog slug={slug} take={take} onClose={() => setTake(null)} />}
+          {take && <ClipSaveDialog slug={slug} game={title} take={take} onClose={() => setTake(null)} />}
           {user && live && !data.is_owner && <ReportGame slug={slug} />}
         </div>
 
@@ -677,7 +742,7 @@ export function Game({ slug }: { slug: string }) {
               {data.refund && !data.is_owner && <RefundBox st={data.refund as RefundState} title={title} onDone={reload} compact />}
               {locked && config.payments && (
                 <p className="hc-faint fs-xs">
-                  {t('Sold by {seller}. Payments by Stripe.', '由 {seller} 销售，付款由 Stripe 处理。', { seller: OPERATOR.name })} <Link to="/legal/purchases" className="hc-link">{legalTitle('purchases')}</Link> · <Link to="/legal/refunds" className="hc-link">{legalTitle('refunds')}</Link>
+                  {t('Sold by {seller}.', '由 {seller} 销售。', { seller: OPERATOR.name })} <Link to="/legal/purchases" className="hc-link">{legalTitle('purchases')}</Link> · <Link to="/legal/refunds" className="hc-link">{legalTitle('refunds')}</Link>
                 </p>
               )}
             </div>

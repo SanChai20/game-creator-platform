@@ -1,8 +1,9 @@
 // Game refunds (src/refunds.ts): the policy (within 1 day of buying, under 10 minutes played, once per game), every
-// reason listed when a purchase is not refundable, the instant self-service refund (on the creator's Stripe account, a
-// direct charge, with the platform's application fee given back), the requests that go to the platform instead (an
-// account refunding too often, play time that could not be confirmed, Stripe not answering), the admin's decisions, a
-// refund Stripe reports later (pending, failed), and build skills that never refund. Real migrations, in-memory SQLite, Stripe stubbed.
+// reason listed when a purchase is not refundable, the instant self-service refund (on the platform's own Stripe
+// account), the requests that go to the platform instead (an account refunding too often, play time that could not be
+// confirmed, Stripe not answering), the admin's decisions, the refund lifecycle (requested, pending, succeeded or failed:
+// only success reverses a sale, a failure after success gives it back and alerts an admin), and build skills that never
+// refund. Real migrations, in-memory SQLite, Stripe stubbed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -36,7 +37,7 @@ function stubPay({ fail = false, status = 'succeeded' } = {}) {
   const calls = { refunds: [] };
   return {
     calls,
-    async refund(pi, purchaseId, by, account) { if (fail) throw new Error('Stripe could not be reached'); calls.refunds.push({ pi, purchaseId, account }); return { id: 're_' + purchaseId, status }; },
+    async refund(pi, purchaseId) { if (fail) throw new Error('Stripe could not be reached'); calls.refunds.push({ pi, purchaseId }); return { id: 're_' + purchaseId, status }; },
   };
 }
 
@@ -49,7 +50,7 @@ async function world() {
   return { env, t };
 }
 async function buy(env, project, pi) {
-  await recordPurchase(env, SALE, { userId: 'u_buyer', projectId: project, ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_' + pi, paymentIntent: pi, stripeAccount: 'acct_maker' });
+  await recordPurchase(env, SALE, { userId: 'u_buyer', projectId: project, ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_' + pi, paymentIntent: pi });
   return env.DB.sql.prepare('SELECT * FROM purchases WHERE payment_intent = ?').get(pi);
 }
 const play = (env, project, seconds, extra = 0) => {
@@ -62,7 +63,7 @@ const state = async (env, project = 'g1', s = S) => gameRefundState(env, s, 'u_b
 test('the policy: within 1 day of buying and under 15 minutes played, every failing reason listed', () => {
   assert.equal(SETTING_DEFS.refund_window_hours.v, 24);
   assert.equal(SETTING_DEFS.refund_max_play_minutes.v, 15);
-  assert.equal(SETTING_DEFS.refund_fee_bearer, undefined, 'no fee bearer: refunds come from the creator\'s own Stripe account');
+  assert.equal(SETTING_DEFS.refund_fee_bearer, undefined, 'no fee bearer: Stripe\'s fee on a refunded sale is the platform\'s');
   const at = Date.now(), p = { status: 'paid', provider: 'stripe', payment_intent: 'pi', price_cents: 1000, created_at: at - 3600000 };
   assert.deepEqual(refundReasons(S, p, 14 * 60 + 59, at), []);
   assert.deepEqual(refundReasons(S, p, 15 * 60, at), ['played']);
@@ -97,19 +98,21 @@ test('the page gets the state: enabled, or greyed out with the reasons; play tim
   await assert.rejects(requestRefund(env, S, 'u_buyer', st.purchase_id, '', stubPay()), (e) => e.code === 'not_refundable' && /1 day|24 hours/.test(e.message) && /15 minutes/.test(e.message));
 });
 
-test('an eligible refund goes through at once, on the creator\'s account, with the platform\'s fee given back', async () => {
+test('an eligible refund goes through at once, on the platform\'s account, and takes back both shares', async () => {
   const { env } = await world(), pay = stubPay();
   const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_1'").get();
   const r = await requestRefund(env, S, 'u_buyer', p.id, 'Not my kind of game', pay);
   assert.equal(r.status, 'refunded');
-  assert.deepEqual(pay.calls.refunds, [{ pi: 'pi_1', purchaseId: p.id, account: 'acct_maker' }]);
+  assert.deepEqual(pay.calls.refunds, [{ pi: 'pi_1', purchaseId: p.id }]);
   assert.equal(await owns(env, 'u_buyer', 'g1'), false);
   const row = env.DB.sql.prepare('SELECT * FROM refund_requests WHERE id = ?').get(r.id);
   assert.equal(row.status, 'refunded');
   assert.equal(row.decided_by, 'auto');
   assert.equal(row.refund_ref, 're_' + p.id);
-  assert.equal(row.platform_fee_cents, 100);
-  assert.equal(row.creator_net_cents, 900);
+  assert.equal(row.platform_fee_cents, 150);
+  assert.equal(row.creator_net_cents, 850);
+  assert.equal(env.DB.sql.prepare("SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE user_id = 'u_maker'").get().n, 0);
+  assert.equal(env.DB.sql.prepare("SELECT status FROM stripe_refunds WHERE id = ?").get('re_' + p.id).status, 'succeeded');
   assert.equal(row.stripe_refund_status, 'succeeded');
   assert.equal(row.note, 'Not my kind of game');
   // once per purchase, and once per game: bought again, the second purchase is final
@@ -125,30 +128,63 @@ test('an eligible refund goes through at once, on the creator\'s account, with t
   assert.deepEqual(h.purchases[0].refund.reasons, ['refunded_before']);
 });
 
-test('the Stripe refund asks for the application fee back, on the creator\'s account; a platform charge stays on the platform', async () => {
+test('the Stripe refund is made on the platform\'s account, keyed on the purchase', async () => {
   const env = { STRIPE_SECRET_KEY: 'rk_test_x', STRIPE_API_BASE: 'https://stripe.test' };
   const calls = [], real = globalThis.fetch;
   globalThis.fetch = async (url, init) => { calls.push({ body: String(init.body), headers: init.headers }); return Response.json({ id: 're_1', status: 'pending' }); };
   try {
-    assert.deepEqual(await stripePay(env).refund('pi_1', 'pur_1', 'buyer', 'acct_maker'), { id: 're_1', status: 'pending' });
-    await stripePay(env).refund('pi_2', 'pur_2', 'admin', null);
+    assert.deepEqual(await stripePay(env).refund('pi_1', 'pur_1', 'buyer', 1), { id: 're_1', status: 'pending' });
   } finally { globalThis.fetch = real; }
-  assert.match(calls[0].body, /refund_application_fee=true/);
-  assert.equal(calls[0].headers['stripe-account'], 'acct_maker');
-  assert.equal(calls[0].headers['idempotency-key'], 'refund:pur_1');
-  assert.doesNotMatch(calls[1].body, /refund_application_fee/);
-  assert.equal(calls[1].headers['stripe-account'], undefined);
+  assert.doesNotMatch(calls[0].body, /refund_application_fee/);
+  assert.equal(calls[0].headers['stripe-account'], undefined);
+  assert.equal(calls[0].headers['idempotency-key'], 'refund:pur_1:1', 'each attempt has its own key');
 });
 
-test('a refund Stripe reports later (pending on the creator\'s balance, then failed) is kept on its request', async () => {
+test('a pending refund changes nothing until it succeeds; one that fails leaves access and earnings and goes to an admin', async () => {
+  const { env } = await world();
+  const credit = () => env.DB.sql.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = 'u_maker'").get().n;
+  const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_1'").get();
+  const r = await requestRefund(env, S, 'u_buyer', p.id, '', stubPay({ status: 'pending' }));
+  const req = () => env.DB.sql.prepare('SELECT status, stripe_refund_status, failure_reason, review_reason FROM refund_requests WHERE id = ?').get(r.id);
+  assert.equal(req().status, 'refunding');
+  assert.equal(await owns(env, 'u_buyer', 'g1'), true, 'access stays while the refund is pending');
+  assert.equal(credit(), 850, 'and so does the creator\'s share (held, not reversed)');
+  assert.equal(await syncRefund(env, { id: 're_' + p.id, status: 'failed', failure_reason: 'insufficient_funds', payment_intent: 'pi_1', amount: 1000 }), true);
+  assert.deepEqual({ ...req() }, { status: 'pending', stripe_refund_status: 'failed', failure_reason: 'insufficient_funds', review_reason: 'refund_failed' });
+  assert.equal(await owns(env, 'u_buyer', 'g1'), true);
+  assert.equal(credit(), 850);
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM stripe_refunds WHERE failed_at IS NOT NULL AND resolved_at IS NULL').get().n, 1, 'listed for an admin');
+  // a late "pending" for the same refund cannot move it back
+  await syncRefund(env, { id: 're_' + p.id, status: 'pending', payment_intent: 'pi_1', amount: 1000 });
+  assert.equal(env.DB.sql.prepare('SELECT status FROM stripe_refunds WHERE id = ?').get('re_' + p.id).status, 'failed');
+  assert.equal(await syncRefund(env, { id: 're_unknown', status: 'succeeded' }), false);
+});
+
+test('a pending refund that succeeds later ends access and reverses the sale once', async () => {
   const { env } = await world();
   const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_1'").get();
   const r = await requestRefund(env, S, 'u_buyer', p.id, '', stubPay({ status: 'pending' }));
-  assert.equal(env.DB.sql.prepare('SELECT stripe_refund_status FROM refund_requests WHERE id = ?').get(r.id).stripe_refund_status, 'pending');
-  assert.equal(await syncRefund(env, { id: 're_' + p.id, status: 'failed', failure_reason: 'insufficient_funds' }), true);
-  const row = env.DB.sql.prepare('SELECT stripe_refund_status, failure_reason FROM refund_requests WHERE id = ?').get(r.id);
-  assert.deepEqual({ ...row }, { stripe_refund_status: 'failed', failure_reason: 'insufficient_funds' });
-  assert.equal(await syncRefund(env, { id: 're_unknown', status: 'succeeded' }), false);
+  await syncRefund(env, { id: 're_' + p.id, status: 'succeeded', payment_intent: 'pi_1', amount: 1000 });
+  await syncRefund(env, { id: 're_' + p.id, status: 'succeeded', payment_intent: 'pi_1', amount: 1000 });
+  assert.equal(env.DB.sql.prepare('SELECT status FROM refund_requests WHERE id = ?').get(r.id).status, 'refunded');
+  assert.equal(await owns(env, 'u_buyer', 'g1'), false);
+  assert.deepEqual(env.DB.sql.prepare("SELECT kind, amount_cents FROM creator_ledger ORDER BY id").all().map((x) => [x.kind, x.amount_cents]), [['sale', 850], ['refund', -850]]);
+});
+
+test('a refund that fails after it had succeeded gives the sale back once: access, the creator\'s share and the books', async () => {
+  const { env } = await world();
+  const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_1'").get();
+  await requestRefund(env, S, 'u_buyer', p.id, '', stubPay());
+  assert.equal(await owns(env, 'u_buyer', 'g1'), false);
+  assert.equal(await syncRefund(env, { id: 're_' + p.id, status: 'failed', failure_reason: 'expired_or_canceled_card', payment_intent: 'pi_1', amount: 1000 }), true);
+  await syncRefund(env, { id: 're_' + p.id, status: 'failed', failure_reason: 'expired_or_canceled_card', payment_intent: 'pi_1', amount: 1000 });
+  assert.equal(await owns(env, 'u_buyer', 'g1'), true, 'the money stayed with the platform, so the buyer has the game again');
+  assert.deepEqual(env.DB.sql.prepare("SELECT kind, amount_cents FROM creator_ledger ORDER BY id").all().map((x) => [x.kind, x.amount_cents]), [['sale', 850], ['refund', -850], ['refund_failed', 850]]);
+  for (const x of env.DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(x.s, 0, x.entry);
+  assert.equal(env.DB.sql.prepare("SELECT SUM(amount) AS s FROM finance_journal WHERE account = 'creator_payable'").get().s, -850);
+  const q = env.DB.sql.prepare('SELECT status, review_reason FROM refund_requests WHERE purchase_id = ?').get(p.id);
+  assert.deepEqual([q.status, q.review_reason], ['pending', 'refund_failed']);
+  assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 1);
 });
 
 test('an account that refunds too often loses self-service: its refunds become requests the platform decides', async () => {
@@ -199,11 +235,11 @@ test('play time the platform could not confirm, or Stripe not answering, sends t
   assert.equal(await owns(env2, 'u_buyer', 'g1'), false);
 });
 
-test('an admin refund goes through on the creator\'s account and only once', async () => {
+test('an admin refund goes through on the platform\'s account and only once', async () => {
   const { env } = await world(), pay = stubPay();
   const p = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_1'").get();
   await adminRefund(env, S, 'u_admin', p.id, pay);
-  assert.deepEqual(pay.calls.refunds, [{ pi: 'pi_1', purchaseId: p.id, account: 'acct_maker' }]);
+  assert.deepEqual(pay.calls.refunds, [{ pi: 'pi_1', purchaseId: p.id }]);
   const row = env.DB.sql.prepare('SELECT * FROM refund_requests WHERE purchase_id = ?').get(p.id);
   assert.deepEqual([row.status, row.decided_by], ['refunded', 'admin:u_admin']);
   await assert.rejects(adminRefund(env, S, 'u_admin', p.id, pay), /Already refunded/);

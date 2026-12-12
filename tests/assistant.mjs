@@ -55,10 +55,14 @@ test('every read is a GET of a platform page endpoint, never a secret, a sign-in
     assert.ok(!NEVER.test(p), `${tool}.${section} reaches a forbidden path ${p}`);
     assert.ok(!/sessions|agents|keys|token|password|secret/i.test(p), `${tool}.${section}: ${p}`);
   }
-  // the code that calls the platform only ever sends GET, and the assistant has no write tool
+  // the code that calls the platform sends GET, and one PUT: a drafted reply to a buyer, kept for the creator to send
   const agent = readFileSync(new URL('../assistant/src/agent.ts', import.meta.url), 'utf8');
   assert.match(agent, /method: 'GET'/);
-  assert.ok(!/method: '(?:POST|PUT|PATCH|DELETE)'/.test(agent), 'no other method towards the platform');
+  assert.equal((agent.match(/method: '(?:POST|PUT|PATCH|DELETE)'/g) || []).join(), "method: 'PUT'", 'only the draft PUT');
+  assert.match(agent, /\/api\/console\/purchase-help\/\$\{encodeURIComponent\(id\)\}\/draft`, \{\s*method: 'PUT'/);
+  // and the platform refuses any other write that says it comes from the assistant
+  const index = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+  assert.match(index, /x-hearthcade-assistant'\) && m !== 'GET' && m !== 'HEAD' && !\(m === 'PUT' && .*purchase-help.*draft/);
   assert.ok(!/['"](?:read|bash|edit|write)['"]/.test(agent.match(/tools: \[[^\]]*\]/)?.[0] || ''), 'pi built-in tools are not enabled');
   assert.match(agent, /noTools: 'builtin'/);
   assert.match(agent, /if \(!allowed\.has\(e\.toolName\)\) return \{ block: true/);
@@ -112,7 +116,7 @@ test('conversations belong to one account: another account finds nothing and del
 
 test('one message at a time per conversation; the lock lapses if a run dies', async () => {
   const db = d1(), files = r2(), t = 1_000_000;
-  const s = await store.create(db, files, 'u_a', t);
+  const s = await store.create(db, files, 'u_a', 'creator', t);
   assert.equal(await store.lock(db, 'u_a', s.id, t), true);
   assert.equal(await store.lock(db, 'u_a', s.id, t + 1000), false);
   assert.equal(await store.lock(db, 'u_a', s.id, t + store.BUSY_MS + 1), true);

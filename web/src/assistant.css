@@ -39,6 +39,8 @@
 .as-bot.is-error .as-md { color: var(--bad); }
 .as-tools { display: flex; flex-wrap: wrap; gap: 6px; }
 .as-tools .chip { height: 24px; padding: 0 10px; font-size: var(--fs-xs); color: var(--text-3); pointer-events: none; }
+.as-draft { display: grid; gap: 8px; justify-items: start; padding: 10px 12px; border-radius: 14px; background: rgb(var(--accent-rgb) / .1); }
+.as-draft p { margin: 0; font-size: var(--fs-sm); }
 .as-typing { margin: 0; font-size: var(--fs-sm); }
 .as-typing span { display: inline-block; animation: as-dots 1.2s steps(4) infinite; overflow: hidden; vertical-align: bottom; width: 1.2em; }
 @keyframes as-dots { from { width: 0; } to { width: 1.2em; } }

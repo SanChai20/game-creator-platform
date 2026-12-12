@@ -78,7 +78,7 @@ export const GUIDES: [string, string][] = [
 
 export interface LlmsGame { slug: string; title: string; tagline: string | null; genre: string | null; price_cents: number; author: string; plays: number }
 export interface LlmsFacts { brand: string; origin: string; creatorOrigin?: string; games: number; creators: number; licenseTermCents: number; licenseTermDays: number; licenseLifetimeCents: number; feePercent: number; feeOpenPercent: number }
-const usd = (c: number) => (c > 0 ? `$${(c / 100).toFixed(c % 100 ? 2 : 0)}` : 'free');
+const gbp = (c: number) => (c > 0 ? `£${(c / 100).toFixed(c % 100 ? 2 : 0)}` : 'free');   // GBP (src/money.ts)
 
 export function llmsTxt(f: LlmsFacts, top: LlmsGame[]): string {
   const o = f.origin, co = f.creatorOrigin || o, b = f.brand;
@@ -97,7 +97,7 @@ Key facts:
 - Every game runs on every device: the platform's runtime adds touch controls, fullscreen, sound unlocking and Safari fixes to every game.
 - Six languages: English, 简体中文, 繁體中文, 日本語, 한국어, Español. Store listings are shown in the player's language.
 - Players sign in with a code sent to their email or with a passkey; free games, paid games, free trials, refunds within a day of buying.
-- Creators: a creator license is ${usd(f.licenseTermCents)} for ${f.licenseTermDays} days or ${usd(f.licenseLifetimeCents)} for life (one-time payments). The platform keeps ${f.feePercent}% of a sale (${f.feeOpenPercent}% when the game shares its build skill for free); game and skill sales are charged on the creator's own Stripe account (Stripe Connect direct charges), so players pay the creator, Stripe pays the creator out directly and charges its own processing fee there.
+- Creators: a creator license is ${gbp(f.licenseTermCents)} for ${f.licenseTermDays} days or ${gbp(f.licenseLifetimeCents)} for life (one-time payments). Prices are in pounds sterling (GBP). Horylo LLC sells every game and build skill and keeps one commission of ${f.feePercent}% of the discounted price before tax (${f.feeOpenPercent}% when the game shares its build skill for free), which covers the payment and payout fees it pays; creators withdraw their GBP earnings to their own payout account.
 - Copies of other creators' games are refused automatically; adult content is allowed only when declared, and is labelled 18+.
 
 ## Docs
@@ -115,7 +115,7 @@ ${GUIDES.map(([file, what]) => `- [${file.replace(/\.md$/, '')}](${o}/guides/${f
 
 ## Games
 
-${top.map((g) => `- [${g.title}](${o}/g/${encodeURIComponent(g.slug)})${g.tagline ? `: ${g.tagline}` : ''} (${[g.genre, g.price_cents > 0 ? usd(g.price_cents) : 'free', `by ${g.author}`].filter(Boolean).join(', ')})`).join('\n') || '- No games are live yet.'}
+${top.map((g) => `- [${g.title}](${o}/g/${encodeURIComponent(g.slug)})${g.tagline ? `: ${g.tagline}` : ''} (${[g.genre, g.price_cents > 0 ? gbp(g.price_cents) : 'free', `by ${g.author}`].filter(Boolean).join(', ')})`).join('\n') || '- No games are live yet.'}
 
 ## Optional
 
@@ -169,7 +169,7 @@ export function gamePage(origin: string, brand: string, g: GameRow): PageMeta {
     gamePlatform: ['Web browser', 'iOS', 'Android', 'Windows', 'macOS', 'Linux'], applicationCategory: 'Game', operatingSystem: 'Any (runs in a web browser)',
     playMode: g.multiplayer ? ['SinglePlayer', 'MultiPlayer'] : 'SinglePlayer', author: { '@type': 'Person', name: g.author },
     publisher: { '@id': `${origin}/#org` }, ...(g.age ? { contentRating: `${g.age}+` } : {}), ...(g.published_at ? { datePublished: new Date(g.published_at).toISOString().slice(0, 10) } : {}),
-    offers: { '@type': 'Offer', price: (g.price_cents / 100).toFixed(2), priceCurrency: 'USD', availability: 'https://schema.org/InStock', url },
+    offers: { '@type': 'Offer', price: (g.price_cents / 100).toFixed(2), priceCurrency: 'GBP', availability: 'https://schema.org/InStock', url },
     ...(rating ? { aggregateRating: { '@type': 'AggregateRating', ratingValue: rating, ratingCount: g.rating_count, bestRating: 5, worstRating: 1 } } : {}),
     isPartOf: { '@id': `${origin}/#website` },
   };
@@ -178,7 +178,7 @@ export function gamePage(origin: string, brand: string, g: GameRow): PageMeta {
     ...(g.genre ? [{ '@type': 'ListItem', position: 2, name: g.genre, item: `${origin}/c/${encodeURIComponent(g.genre)}` }] : []),
     { '@type': 'ListItem', position: g.genre ? 3 : 2, name: g.title, item: url },
   ] };
-  const facts = [g.genre, g.tags.slice(0, 6).join(', '), g.price_cents > 0 ? `$${(g.price_cents / 100).toFixed(2)}` : 'Free', `by ${g.author}`, rating ? `rated ${rating}/5 by ${g.rating_count}` : ''].filter(Boolean).join(' · ');
+  const facts = [g.genre, g.tags.slice(0, 6).join(', '), g.price_cents > 0 ? `£${(g.price_cents / 100).toFixed(2)}` : 'Free', `by ${g.author}`, rating ? `rated ${rating}/5 by ${g.rating_count}` : ''].filter(Boolean).join(' · ');
   return {
     title: `${g.title}: ${g.price_cents > 0 ? 'play' : 'play free'} in your browser | ${brand}`, description: desc, path: `/g/${encodeURIComponent(g.slug)}`, image: g.cover, type: 'video.game',
     jsonld: [game, crumbs],

@@ -45,7 +45,7 @@ export interface SkillTrRow {
 
 export { SKILL_LANGS, SKILL_TRANSLATION_LANGS, availableSkillLangs, missingSkillLangs, normalizeSkillLang, parseSkillI18n };
 
-const usd = (c: number) => `$${(c / 100).toFixed(2)}`;
+const gbp = (c: number) => `£${(c / 100).toFixed(2)}`;   // GBP pence (src/money.ts)
 const langNameOf = (l: string) => (SKILL_LANG_NAMES as Record<string, string>)[l] || l;
 const skillI18nOf = (raw: unknown): Record<string, { description: string; content: string }> => parseSkillI18n(raw) as Record<string, { description: string; content: string }>;
 export const NO_CODE = 'A build skill holds a game\'s practices, never its code: the platform refuses code blocks, HTML and code-like lines, and never shares source files or assets.';
@@ -306,13 +306,13 @@ export async function setSkillPrice(env: Env, s: Settings, p: Project, cents: un
   if (!Number.isFinite(c) || c < 0) throw bad('skill_price_cents must be 0 (free) or a price in cents.');
   if (c > 0) {
     if (!s.paid_skills_enabled) throw forbidden('Selling build skills is turned off on this platform. Share it for free (0) instead.');
-    if (c < s.skill_price_min_cents || c > s.skill_price_max_cents) throw bad(`A paid build skill costs from ${usd(s.skill_price_min_cents)} to ${usd(s.skill_price_max_cents)}.`);
+    if (c < s.skill_price_min_cents || c > s.skill_price_max_cents) throw bad(`A paid build skill costs from ${gbp(s.skill_price_min_cents)} to ${gbp(s.skill_price_max_cents)}.`);
     if (!(await env.DB.prepare('SELECT 1 FROM game_skills WHERE project_id = ? LIMIT 1').bind(p.id).first())) throw bad('There is no build skill to sell yet.', 'Ask the agent to write it first (build_skill {action: "write"}).');
     if (c !== (p.skill_price_cents || 0)) await requireSeller(env, p.owner_id);
   }
   if (c === (p.skill_price_cents || 0)) return;
   await env.DB.prepare('UPDATE projects SET skill_price_cents = ?, updated_at = ? WHERE id = ?').bind(c, now(), p.id).run();
-  await logEvent(env, p.id, 'skill_price', c ? `Build skill priced at ${usd(c)}` : 'Build skill shared for free', null, actor);
+  await logEvent(env, p.id, 'skill_price', c ? `Build skill priced at ${gbp(c)}` : 'Build skill shared for free', null, actor);
 }
 
 /** Who may read a skill's content: everyone for a free one; the creator, admins and buyers for a paid one. */
@@ -399,10 +399,11 @@ export async function storeList(env: Env, origin: string, user: User | null, q: 
   };
 }
 
-/** Whether a creator's selling account takes payments now (an active account whose Stripe account can charge cards). */
+/** Whether a creator's paid items can be sold now: an active creator who has given their payout details (payments v5:
+ *  the platform sells, and owes the creator their share). */
 async function sellerReady(env: Env, ownerId: string): Promise<boolean> {
-  const o = await env.DB.prepare('SELECT status, stripe_account, stripe_charges_enabled FROM users WHERE id = ?').bind(ownerId).first<{ status: string; stripe_account: string | null; stripe_charges_enabled: number }>();
-  return !!o && o.status === 'active' && !!o.stripe_account && !!o.stripe_charges_enabled;
+  const o = await env.DB.prepare('SELECT status, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = users.id) AS ready FROM users WHERE id = ?').bind(ownerId).first<{ status: string; ready: number }>();
+  return !!o && o.status === 'active' && !!o.ready;
 }
 
 /** One game's skill: its listing, and its full content and SKILL.md in the requested platform language (default English). */
@@ -475,7 +476,7 @@ export async function skillForAgent(env: Env, origin: string, p: Project, versio
   const cov = row ? skillCoverage(row, refTrLangs) : { available: [], missing: [...SKILL_LANGS] };
   return {
     game: p.slug, live_version: p.live_version, newest_version: p.preview_version, shared: !!p.open_implementation,
-    price: p.skill_price_cents > 0 ? usd(p.skill_price_cents) : 'free',
+    price: p.skill_price_cents > 0 ? gbp(p.skill_price_cents) : 'free',
     platform_languages: SKILL_LANGS,
     for_version: target ?? null, written_for_this_version: !!row,
     available_languages: cov.available,

@@ -1,3 +1,5 @@
+import { recordSignin } from './risk';
+import { requestPlace } from './regions';
 import type { Context } from 'hono';
 import { AppError, type Env, type User } from './env';
 import { hmacHex, now, rid, sha256, token, safeEqual } from './util';
@@ -55,9 +57,21 @@ export function sessionCookies(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN'
     proof counts as fresh for a few minutes, so sensitive changes right after signing in need no second proof. */
 async function insertSession(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email', ttlMs = SESSION_DAYS * 86400000): Promise<string> {
   const t = token(32), at = now();
-  await env.DB.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at, ua, confirmed_at, method) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(await sha256(t), userId, at, at + ttlMs, (req.headers.get('user-agent') || '').slice(0, 200), at, method).run();
+  // a passkey, or a sign-in that passed the two-factor challenge (every sign-in of an account with it on does), is a
+  // second factor: requireMfa accepts it for ten minutes (payments v7.5 §3.2)
+  const mfa = method === 'passkey' || !!(await env.DB.prepare('SELECT totp_enabled_at FROM users WHERE id = ?').bind(userId).first<{ totp_enabled_at: number | null }>())?.totp_enabled_at;
+  await env.DB.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at, ua, confirmed_at, method, mfa_at, ip_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(await sha256(t), userId, at, at + ttlMs, (req.headers.get('user-agent') || '').slice(0, 200), at, method, mfa ? at : null, await ipHash(env, req)).run();
+  // where the sign-in came from, kept 180 days for the creator risk model (src/risk.ts); never blocks a sign-in
+  await recordSignin(env, userId, requestPlace(req), await ipHash(env, req), req.headers.get('user-agent') || '').catch((e) => console.error('sign-in record failed', (e as Error).message));
   return t;
+}
+
+/** A keyed hash of the address a request came from, for the buyer–creator link check (v7.5 §3.1). The address itself is
+ *  never stored. */
+export async function ipHash(env: Pick<Env, 'SESSION_SECRET'>, req: Request): Promise<string | null> {
+  const ip = req.headers.get('cf-connecting-ip');
+  return ip ? (await sha256(`ip:${env.SESSION_SECRET || ''}:${ip}`)).slice(0, 32) : null;
 }
 export async function createSession(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email'): Promise<string> {
   return sessionCookie(req, await insertSession(env, req, userId, method), SESSION_DAYS * 86400);
@@ -67,7 +81,7 @@ export async function createSessionCookies(env: Env, req: Request, userId: strin
   return sessionCookies(env, req, await insertSession(env, req, userId, method, ttlS * 1000), ttlS, site);
 }
 
-const USER_COLS = 'u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_since, u.creator_plan, u.creator_until, u.stripe_account, u.stripe_charges_enabled, u.stripe_country, u.created_at, u.totp_enabled_at, u.lang, u.theme';
+const USER_COLS = 'u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_since, u.creator_plan, u.creator_until, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id) AS payout_ready, u.created_at, u.totp_enabled_at, u.lang, u.theme';
 
 export async function userFromRequest(env: Env, req: Request, site?: Site): Promise<User | null> {
   const t = sessionToken(req, site);

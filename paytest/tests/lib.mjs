@@ -1,0 +1,82 @@
+// Client for the payments test Worker (paytest/README.md). Needs PAYTEST_URL and PAYTEST_KEY; nothing else.
+import { appendFileSync } from 'node:fs';
+import { createHmac, randomBytes } from 'node:crypto';
+export const BASE = (process.env.PAYTEST_URL || '').replace(/\/$/, '');
+const KEY = process.env.PAYTEST_KEY || '';
+if (!BASE || !KEY) { console.error('Set PAYTEST_URL and PAYTEST_KEY.'); process.exit(2); }
+const LOG = process.env.PAYTEST_LOG || '';
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const rid = (n = 4) => randomBytes(n).toString('hex');
+
+/** One call to a /t/ route. Returns { status, json, text }. */
+export async function t(method, path, body, headers = {}) {
+  for (let tries = 0; ; tries++) {
+    const r = await fetch(BASE + '/t/' + path.replace(/^\//, ''), { method, redirect: 'manual', headers: { 'x-paytest-key': KEY, ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers }, body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined });
+    const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
+    // Cloudflare's own 5xx pages (not the platform's JSON) are retried: they are the edge, not the code under test
+    if (r.status >= 520 && tries < 2) { await sleep(1500); continue; }
+    return { status: r.status, json, text, headers: r.headers };
+  }
+}
+/** A test account: { id, role, name, email, ip, games? }. */
+export async function user(role = 'buyer', o = {}) {
+  const r = await t('POST', 'user', { role, ...o });
+  if (!r.json?.id) throw new Error('user: ' + r.text.slice(0, 300));
+  return { ...r.json, ...as(r.json.id) };
+}
+/** The platform's own routes as a test account. */
+export function as(id, base = {}) {
+  const call = (m) => (path, body, headers = {}) => t(m, `as/${id}${path}`, m === 'GET' || m === 'DELETE' ? undefined : body ?? {}, { ...base, ...headers });
+  return { get: call('GET'), post: call('POST'), put: call('PUT'), del: call('DELETE') };
+}
+export const state = async (q) => (await t('GET', 'state?' + new URLSearchParams(q))).json;
+export const sql = async (q, params = [], write = false) => { const r = await t('POST', 'sql', { sql: q, params }, write ? { 'x-paytest-write': '1' } : {}); if (!r.json?.results) throw new Error('sql: ' + r.text.slice(0, 300)); return r.json.results; };
+export const job = async (name) => (await t('POST', 'job', { job: name })).json;
+export const cron = async (line) => (await t('POST', 'cron', { cron: line })).json;
+export const stripe = async (method, path, params) => (await t(method, 'stripe' + path + (method === 'GET' && params ? '?' + new URLSearchParams(params) : ''), method === 'GET' ? undefined : params || {})).json;
+export const wise = async (method, path, body) => (await t(method, 'wise' + path, method === 'GET' ? undefined : body || {})).json;
+export const settings = async () => Object.fromEntries((await sql('SELECT key, value FROM settings')).map((r) => [r.key, r.value]));
+
+/** Buys a game as a buyer (the real route, with consent): { order, url } or { error, status }. */
+export async function buy(b, g, body = {}) {
+  const r = await b.post(`/api/games/${g.slug}/buy`, { consent: true, ...body });
+  if (r.status !== 200) return { error: r.json?.code || r.status, status: r.status, text: r.text.slice(0, 200) };
+  const o = (await sql('SELECT * FROM orders WHERE user_id = ? AND project_id = ? ORDER BY created_at DESC LIMIT 1', [b.id, g.id]))[0];
+  return { order: o, url: r.json.url };
+}
+/** Pays an order with a Stripe test payment method (see pay() in paytest/index.ts). */
+export const pay = async (order, pm = 'pm_card_visa', o = {}) => (await t('POST', 'pay', { order: order.id || order, payment_method: pm, ...o })).json;
+/** A whole sale: a new buyer (or o.buyer), the order through the real route, the payment, the paid event. */
+export async function sale(g, pm = 'pm_card_visa', o = {}) {
+  const b = o.buyer || await user('buyer', o.buyerOpts || {});
+  const x = await buy(b, g, o.buyBody || {}); if (x.error) throw new Error('buy failed: ' + JSON.stringify(x));
+  const p = await pay(x.order, pm, o.pay || {});
+  return { b, order: x.order, pi: p.payment_intent, paid: p.paid, pay: p, event: p.event };
+}
+export const purchaseOf = async (orderId) => (await sql('SELECT * FROM purchases WHERE order_id = ?', [orderId]))[0] || null;
+export const ledgerOf = async (ref) => sql('SELECT kind, amount_cents, available_at, evidence_hold, event_key, note FROM creator_ledger WHERE ref = ? ORDER BY id', [ref]);
+export const journalOf = async (ref) => sql('SELECT entry, kind, account, amount FROM finance_journal WHERE ref = ? ORDER BY id', [ref]);
+export const sum = (rows, k = 'amount_cents') => rows.reduce((s, r) => s + r[k], 0);
+export const fmt = (rows) => rows.map((r) => `${r.kind}:${r.amount_cents}${r.evidence_hold ? '(held)' : ''}`);
+export async function waitFor(fn, ms = 60000, step = 2000) { const t0 = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t0 > ms) return null; await sleep(step); } }
+
+/** A Stripe-style signature, for the webhook's own signature tests (which need a wrong or a right secret on purpose). */
+export function sign(payload, secret, at = Math.floor(Date.now() / 1000)) { return `t=${at},v1=${createHmac('sha256', secret).update(`${at}.${payload}`).digest('hex')}`; }
+/** A raw request to the platform (no test key, no account): the public webhook routes as Stripe or Wise reach them. */
+export async function raw(method, path, body, headers = {}) {
+  const r = await fetch(BASE + path, { method, redirect: 'manual', headers, body });
+  return { status: r.status, text: await r.text() };
+}
+
+const results = [];
+const out = (line) => { console.log(line); if (LOG) appendFileSync(LOG, line + '\n'); };
+/** One verdict. A check passes only on evidence read back from the platform or from Stripe/Wise. */
+export function check(section, name, ok, detail = '') { results.push({ section, name, ok: !!ok }); out(`${ok ? 'PASS' : 'FAIL'} [${section}] ${name}${detail !== '' && detail != null ? ' :: ' + (typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, 500) : ''}`); return !!ok; }
+export const note = (section, text) => out(`NOTE [${section}] ${text}`);
+/** Something the platform does that differs from the design or from Stripe's or Wise's documentation: reported, never a pass. */
+const findings = [];
+export const finding = (section, text) => { findings.push(text); out(`FINDING [${section}] ${text}`); };
+/** A feature that cannot be exercised in the sandbox, with the reason: reported, never a pass. */
+const untested = [];
+export const notTestable = (section, text) => { untested.push(text); out(`NOT TESTABLE [${section}] ${text}`); };
+export function done() { const f = results.filter((r) => !r.ok); out(`SUMMARY ${results.length - f.length} passed, ${f.length} failed${f.length ? ': ' + f.map((r) => r.name).join(' | ') : ''}${findings.length ? `; ${findings.length} finding(s)` : ''}${untested.length ? `; ${untested.length} not testable` : ''}`); process.exitCode = f.length ? 1 : 0; }

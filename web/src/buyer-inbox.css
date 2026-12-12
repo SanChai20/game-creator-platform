@@ -1,0 +1,72 @@
+/* Buyer messages (buyer-inbox.tsx): the round inbox button beside the creator assistant's, its panel, and the list both
+   the panel and /console/messages show. Shared looks only: the button and panel are .surface-float, rows .surface-sub,
+   tabs the shared Segmented pill. Layout and spacing only; no edge lines, no bars. */
+.bi-fab {
+  position: fixed; z-index: calc(var(--z-modal) - 2);
+  right: max(20px, env(safe-area-inset-right, 0px) + 12px); bottom: max(20px, env(safe-area-inset-bottom, 0px) + 12px);
+  width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+  background: var(--high); color: var(--text); transform-origin: center;
+  transition: transform var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+.bi-fab.is-beside { right: calc(max(20px, env(safe-area-inset-right, 0px) + 12px) + 68px); }
+.bi-fab svg { width: 26px; height: 26px; }
+.bi-fab:hover { background: var(--fill); }
+.bi-fab:active { transform: scale(.94); }
+.bi-fab:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 3px; }
+.bi-fab.is-open { background: var(--text); color: var(--on-text); }
+.bi-dot {
+  position: absolute; top: -2px; right: -2px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px;
+  background: var(--accent); color: var(--on-accent); font: 700 12px/22px var(--font-sans); text-align: center;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+.bi-panel {
+  position: fixed; z-index: calc(var(--z-modal) - 1);
+  right: max(20px, env(safe-area-inset-right, 0px) + 12px); bottom: calc(max(20px, env(safe-area-inset-bottom, 0px) + 12px) + 68px);
+  width: min(460px, calc(100vw - 40px)); height: min(640px, calc(100dvh - 120px));
+  display: grid; grid-template-rows: auto 1fr; overflow: hidden; transform-origin: bottom right; outline: none;
+}
+.bi-head { display: flex; align-items: center; gap: 6px; padding: 14px 10px 10px 16px; }
+.bi-mark { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; flex: none; background: rgb(var(--accent-rgb) / .14); color: var(--accent-text, var(--accent)); }
+.bi-mark svg { width: 19px; height: 19px; }
+.bi-title { flex: 1; min-width: 0; display: grid; gap: 1px; margin-left: 4px; }
+.bi-title b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bi-title small { color: var(--text-3); font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bi-body { overflow-y: auto; overscroll-behavior: contain; padding: 4px 14px 14px; }
+
+.bi-list { display: grid; gap: 12px; align-content: start; }
+.bi-tabs { justify-self: start; }
+.bi-list.is-compact .bi-tabs { justify-self: stretch; display: flex; }
+.bi-list.is-compact .bi-tabs > button { flex: 1; }
+.bi-tab { display: inline-flex; align-items: center; gap: 6px; }
+.bi-n { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: rgb(var(--text-rgb) / .1); font-size: 12px; font-weight: 650; line-height: 20px; text-align: center; }
+.bi-rows { display: grid; gap: 8px; }
+.bi-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 14px; text-align: left; width: 100%; cursor: pointer; color: inherit; font: inherit; }
+.bi-row:hover { background: var(--fill); }
+.bi-row:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+.bi-what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bi-badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.bi-row small { grid-column: 1 / -1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bi-list.is-compact .bi-row { grid-template-columns: minmax(0, 1fr); }
+.bi-list.is-compact .bi-badges { justify-content: flex-start; order: 2; }
+.bi-list.is-compact .bi-row small { order: 3; }
+.bi-skel { height: 64px; cursor: default; animation: hc-pulse 1.4s ease-in-out infinite; }
+.bi-empty { display: grid; justify-items: center; gap: 8px; padding: 40px 12px; text-align: center; }
+.bi-empty p { margin: 0; }
+.bi-empty-mark { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; background: var(--sunk); color: var(--text-3); }
+.bi-empty-mark svg { width: 26px; height: 26px; }
+
+/* phones: the panel is the whole screen and the corner buttons hide under it; on the page rows stack */
+@media (max-width: 640px) {
+  .bi-panel { inset: 0; width: 100%; height: 100dvh; border-radius: 0; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); animation: none; }
+  html.bi-open .bi-fab, html.bi-open .as-fab, html.as-open .bi-fab { display: none; }
+  html.bi-open body { overflow: hidden; }
+  .bi-fab { width: 52px; height: 52px; bottom: max(16px, env(safe-area-inset-bottom, 0px) + 12px); right: max(16px, env(safe-area-inset-right, 0px) + 8px); }
+  .bi-fab.is-beside { right: calc(max(16px, env(safe-area-inset-right, 0px) + 8px) + 62px); }
+  .bi-tabs { justify-self: stretch; display: flex; }
+  .bi-tabs > button { flex: 1; }
+  .bi-row { grid-template-columns: minmax(0, 1fr); }
+  .bi-badges { justify-content: flex-start; order: 2; }
+  .bi-row small { order: 3; }
+}
+@media print { .bi-fab, .bi-panel { display: none; } }

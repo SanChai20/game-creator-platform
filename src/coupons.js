@@ -5,12 +5,12 @@
 // Rules, enforced here and nowhere else:
 //   - Only a paid game has codes. At most 20 working discount codes and 1000 working keys per game; up to 100 keys a batch.
 //   - A code works while it is not switched off, not past its end date, and has uses left. Each account uses a code once.
-//   - A discount comes off the regular price; during a sale the buyer pays whichever is lower. Never below 50 cents,
+//   - A discount comes off the regular price; during a sale the buyer pays whichever is lower. Never below 30p (GBP pence),
 //     the smallest card payment.
 //   - A key gives the game to a signed-in account that does not own it and did not make it. Its purchase is recorded at
 //     no charge, with no credit for the creator and nothing to refund; it does not count as a sale.
 
-export const LIMITS = { discounts: 20, keys: 1000, batch: 100, percent_min: 5, percent_max: 90, uses_max: 10000, days_max: 365, note: 80, min_charge_cents: 50 };
+export const LIMITS = { discounts: 20, keys: 1000, batch: 100, percent_min: 5, percent_max: 90, uses_max: 10000, days_max: 365, note: 80, min_charge_cents: 30 };
 
 export class CouponError extends Error {
   constructor(status, message, code) { super(message); this.status = status; this.code = code; }
@@ -101,7 +101,7 @@ export async function lookup(db, raw, t = now()) {
       WHERE c.code = ? AND c.disabled_at IS NULL AND (c.expires_at IS NULL OR c.expires_at > ?) AND c.uses < c.max_uses AND p.status = 'live' AND p.hidden_at IS NULL`).bind(code, t).first();
 }
 
-/** What the buyer pays with a discount code: off the regular price, or the sale price when lower, at least 50 cents.
+/** What the buyer pays with a discount code: off the regular price, or the sale price when lower, at least 30p.
  * @param {number} regularCents @param {number} percentOff @param {number | null} [saleCents] */
 export function discounted(regularCents, percentOff, saleCents = null) {
   const off = Math.round(regularCents * (100 - percentOff) / 100);

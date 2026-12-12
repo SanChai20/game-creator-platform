@@ -41,8 +41,13 @@ function game(db, o = {}) {
   return id;
 }
 const row = (db, id) => db.sql.prepare('SELECT * FROM projects WHERE id = ?').get(id);
-function players(db, id, list) {   // [seconds, sessions, days between first and last]
-  list.forEach(([sec, ses, days], i) => db.sql.prepare('INSERT INTO player_games (project_id, user_id, first_at, last_at, sessions, seconds) VALUES (?, ?, ?, ?, ?, ?)').run(id, `p${i}`, T - 5 * DAY, T - 5 * DAY + days * DAY, ses, sec));
+let playN = 0;
+function players(db, id, list, o = {}) {   // [seconds, sessions, days between first and last]; o.kind: their live sessions' kind, o.prefix: user ids
+  list.forEach(([sec, ses, days], i) => {
+    const uid = `${o.prefix || 'p'}${i}`;
+    db.sql.prepare('INSERT INTO player_games (project_id, user_id, first_at, last_at, sessions, seconds) VALUES (?, ?, ?, ?, ?, ?)').run(id, uid, T - 5 * DAY, T - 5 * DAY + days * DAY, ses, sec);
+    db.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES (?, ?, 1, 'live', ?, ?, ?, ?)").run('pl' + ++playN, id, uid, o.kind || 'player', T - 5 * DAY, T - 5 * DAY);
+  });
 }
 
 test('the weekly cap: a few new games a week, more for well-rated games, never for updates or admins', async () => {
@@ -84,6 +89,45 @@ test('engagement is measured from players, the creator left out, and New shelf g
   const left = Q.graduation(S, b).needs.filter((x) => !x.ok).map((x) => x.id);
   assert.deepEqual(left, ['minutes', 'quit']);
   assert.match(Q.needText(Q.graduation(S, b).needs[1]), /at least 2 min \(now 0.3 min\)/);
+});
+
+test('the New shelf counts only real players: not the team, suspended accounts, uncounted sessions or rows with no play', async () => {
+  const { db, env } = world();
+  db.sql.exec("INSERT INTO users (id, email, name, pw_hash, created_at, status) VALUES ('p0', 'p0@x', 'P0', 'x', 0, 'active'), ('p1', 'p1@x', 'P1', 'x', 0, 'suspended')");
+  const g = game(db);
+  players(db, g, Array.from({ length: 6 }, () => [300, 2, 0]));
+  db.sql.prepare("INSERT INTO project_members (project_id, user_id, role, added_by, created_at, updated_at) VALUES (?, 'p2', 'write', 'u1', 0, 0)").run(g);   // a collaborator
+  db.sql.prepare('UPDATE player_games SET sessions = 0, seconds = 0 WHERE project_id = ? AND user_id = ?').run(g, 'p3');   // GCP.resume before any check-in
+  players(db, g, [[300, 2, 0]], { kind: 'guest_extra', prefix: 'gx' });   // a guest past the network's daily allowance
+  players(db, g, [[300, 2, 0]], { kind: 'owner', prefix: 'adm' });        // an admin (plays as 'owner')
+  await Q.engagementStmt(db, T).run();
+  assert.equal(row(db, g).eng_players, 3, 'p0, p4 and p5 count; the suspended p1, the collaborator p2, the empty row p3, the extra guest and the admin do not');
+  assert.equal(row(db, g).eng_avg_s, 300);
+  // every counted player gone: the numbers clear instead of staying stale
+  db.sql.prepare("UPDATE users SET status = 'suspended' WHERE id = 'p0'").run();
+  db.sql.prepare("DELETE FROM player_games WHERE project_id = ? AND user_id IN ('p4', 'p5')").run(g);
+  await Q.engagementStmt(db, T + 1).run(); await Q.engagementClearStmt(db, T + 1).run();
+  assert.deepEqual([row(db, g).eng_players, row(db, g).eng_avg_s, row(db, g).eng_at], [0, 0, T + 1]);
+});
+
+test('a suspended account\'s ratings leave the totals, and come back when the suspension is lifted', async () => {
+  const { db } = world();
+  const a = game(db, { rsum: 9, rcount: 2 }), b = game(db, { rsum: 2, rcount: 1 });
+  const rv = db.sql.prepare('INSERT INTO reviews (project_id, user_id, rating, hidden, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 0)');
+  rv.run(a, 'alt', 5, 0); rv.run(a, 'p9', 4, 0); rv.run(b, 'alt', 2, 0); rv.run(b, 'p8', 1, 1);   // p8's was already hidden
+  await db.batch(Q.suspendedRatingsStmts(db, 'alt', true));
+  assert.deepEqual([row(db, a).rating_sum, row(db, a).rating_count, row(db, b).rating_sum, row(db, b).rating_count], [4, 1, 0, 0]);
+  await db.batch(Q.suspendedRatingsStmts(db, 'alt', true));   // twice changes nothing
+  assert.deepEqual([row(db, a).rating_sum, row(db, a).rating_count], [4, 1]);
+  await db.batch(Q.suspendedRatingsStmts(db, 'alt', false));
+  assert.deepEqual([row(db, a).rating_sum, row(db, a).rating_count, row(db, b).rating_sum, row(db, b).rating_count], [9, 2, 2, 1]);
+  assert.equal(db.sql.prepare("SELECT hidden FROM reviews WHERE user_id = 'p8'").get().hidden, 1, 'a review hidden for another reason stays hidden');
+});
+
+test('a collaborator cannot rate a game they work on', () => {
+  const src = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const route = src.slice(src.indexOf("api.post('/games/:slug/reviews'"));
+  assert.match(route.slice(0, 1500), /FROM project_members WHERE project_id = \? AND user_id = \?.*cannot review a game you work on/);
 });
 
 test('shelves: the main store, the New shelf, search shows both, hidden games never', () => {

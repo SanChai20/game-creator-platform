@@ -1,9 +1,8 @@
-// Money after a sale, with Stripe direct charges: sales are charged on the creator's own Stripe account, so the platform
-// keeps no balance for creators. Proves: a sale records the platform's application fee and the creator's share; a refund
-// and a chargeback take access away exactly once whatever order the events arrive in, and a won chargeback gives it back
-// once; webhooks are told apart by the secret that signed them (platform, connected accounts, account updates) and a
-// wrong, missing or stale signature is refused; every Stripe request names one pinned API version and a creator's
-// requests carry the Stripe-Account header. Real migrations, in-memory SQLite.
+// Money after a sale, on the platform's own Stripe account (no Connect). Proves: a sale records the commission and the
+// creator's share in GBP; a refund and a chargeback take access away exactly once whatever order the events arrive in, a
+// won chargeback gives it back once, and a sale won and disputed again is taken back again; the one webhook secret is
+// checked and a wrong, missing or stale signature is refused; every Stripe request names one pinned API version and never
+// a connected account. Real migrations, in-memory SQLite.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -30,23 +29,25 @@ function d1() {
   return { prepare: (q) => stmt(q), batch, sql };
 }
 
-const S = { platform_fee_percent: 10, platform_fee_open_percent: 5, skill_fee_percent: 20, refund_window_hours: 0 };
+const S = { platform_fee_percent: 15, platform_fee_open_percent: 8, skill_fee_percent: 20, refund_window_hours: 0, earnings_hold_days: 14 };
 async function setup() {
   const DB = d1();
   DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 0, 0)").run();
   const env = { DB };
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1', stripeAccount: 'acct_maker' });
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
   return env;
 }
-const row = (env, pi = 'pi_1') => env.DB.sql.prepare('SELECT price_cents, fee_cents, net_cents, status, stripe_account FROM purchases WHERE payment_intent = ?').get(pi);
+const row = (env, pi = 'pi_1') => env.DB.sql.prepare('SELECT id, price_cents, fee_cents, net_cents, status, currency, dispute_open_at FROM purchases WHERE payment_intent = ?').get(pi);
+const ledger = (env) => env.DB.sql.prepare('SELECT kind, amount_cents FROM creator_ledger ORDER BY id').all().map((r) => [r.kind, r.amount_cents]);
 const sales = (env) => env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales;
 
-test('a sale records the application fee, the creator\'s share and the account it was charged on', async () => {
+test('a sale on the platform account records the 15% commission and the creator\'s GBP share', async () => {
   const env = await setup();
-  assert.deepEqual({ ...row(env) }, { price_cents: 1000, fee_cents: 100, net_cents: 900, status: 'paid', stripe_account: 'acct_maker' });
+  assert.deepEqual((({ id, dispute_open_at, ...r }) => r)(row(env)), { price_cents: 1000, fee_cents: 150, net_cents: 850, status: 'paid', currency: 'gbp' });
   assert.equal(sales(env), 1);
-  assert.deepEqual(splitSale(1000, S, true), { fee: 50, net: 950, cut: 50, cut_percent: 5 });
-  assert.deepEqual(splitSkillSale(1000, S), { fee: 200, net: 800, cut: 200, cut_percent: 20 });
+  assert.deepEqual(ledger(env), [['sale', 850]]);
+  assert.deepEqual(splitSale(1000, S, true), { fee: 80, net: 920, cut: 80, cut_percent: 8, bps: 800 });
+  assert.deepEqual(splitSkillSale(1000, S), { fee: 200, net: 800, cut: 200, cut_percent: 20, bps: 2000 });
 });
 
 test('a full refund takes access away once', async () => {
@@ -58,38 +59,73 @@ test('a full refund takes access away once', async () => {
   assert.equal(sales(env), 0);
 });
 
-test('a chargeback revokes access; winning it gives it back once', async () => {
-  const env = await setup();
+test('v7.5 §6: the buyer keeps access while a chargeback is open; its earnings are held, and winning gives them back once', async () => {
+  const env = await setup(), total = () => ledger(env).reduce((a, [, c]) => a + c, 0);
   assert.equal(await disputePurchase(env, 'pi_1'), true);
   assert.equal(await disputePurchase(env, 'pi_1'), false);
-  assert.equal(await owns(env, 'u_buyer', 'g1'), false);
-  assert.equal(sales(env), 0);
+  assert.equal(await owns(env, 'u_buyer', 'g1'), true, 'access stays while the dispute is open');
+  assert.equal(row(env).status, 'paid');
+  assert.ok(row(env).dispute_open_at);
+  assert.equal(total(), 0, 'the creator share is held');
   assert.equal(await disputeWon(env, 'pi_1'), true);
   assert.equal(await disputeWon(env, 'pi_1'), false);
   assert.equal(await owns(env, 'u_buyer', 'g1'), true);
+  assert.equal(row(env).dispute_open_at, null);
+  assert.equal(total(), 850);
   assert.equal(sales(env), 1);
 });
 
-test('a lost chargeback is marked lost once and stays revoked', async () => {
+test('each dispute is its own event: disputed, won, then disputed again takes the share back again', async () => {
+  const env = await setup(), total = () => ledger(env).reduce((a, [, c]) => a + c, 0);
+  assert.equal(await disputePurchase(env, 'pi_1', 'dp_1'), true);
+  assert.equal(await disputePurchase(env, 'pi_1', 'dp_1'), false, 'a replayed dispute.created counts once');
+  assert.equal(total(), 0);
+  assert.equal(await disputeWon(env, 'pi_1', 'dp_other'), false, 'the outcome of another dispute changes nothing');
+  assert.equal(await disputeWon(env, 'pi_1', 'dp_1'), true);
+  assert.equal(total(), 850);
+  assert.equal(await disputePurchase(env, 'pi_1', 'dp_2'), true, 'a second dispute after a win');
+  assert.equal(total(), 0, 'the creator\'s share is held again while it is open');
+  assert.equal(await owns(env, 'u_buyer', 'g1'), true);
+  assert.equal(await disputeLost(env, 'pi_1', 'dp_1'), false, 'the outcome of an earlier dispute changes nothing');
+  assert.equal(await disputeLost(env, 'pi_1', 'dp_2'), true);
+  assert.equal(await owns(env, 'u_buyer', 'g1'), false, 'a lost dispute ends access');
+  assert.equal(total(), 0, 'and stays taken back when it is lost');
+  assert.deepEqual(ledger(env).map(([k]) => k), ['sale', 'dispute', 'dispute_won', 'dispute']);
+  for (const r of env.DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(r.s, 0, r.entry);
+});
+
+test('a lost chargeback is marked lost once, ends access and stops counting as a sale', async () => {
   const env = await setup();
   assert.equal(await disputeLost(env, 'pi_1'), false);   // nothing disputed yet
   await disputePurchase(env, 'pi_1');
+  assert.equal(sales(env), 1, 'still a sale while the dispute is open');
   assert.equal(await disputeLost(env, 'pi_1'), true);
   assert.equal(await disputeLost(env, 'pi_1'), false);
   assert.equal(row(env).status, 'dispute_lost');
   assert.equal(await owns(env, 'u_buyer', 'g1'), false);
   assert.equal(sales(env), 0);
-  assert.equal(await disputeWon(env, 'pi_1'), false);    // a lost dispute is final
+  // a late win (the issuer reverses its decision, docs.stripe.com/disputes/how-disputes-work): the sale counts again
+  assert.equal(await disputeWon(env, 'pi_1'), true);
+  assert.equal(await disputeWon(env, 'pi_1'), false);
+  assert.equal(row(env).status, 'paid');
+  assert.equal(await owns(env, 'u_buyer', 'g1'), true);
+  assert.equal(sales(env), 1);
+  assert.deepEqual(ledger(env), [['sale', 850], ['dispute', -850], ['dispute_won', 850]]);
 });
 
-test('a won chargeback after a re-purchase does not clash', async () => {
+test('a radar early fraud warning holds the sale like an open dispute until an admin releases it', async () => {
+  const { earlyFraudWarning } = await import('../src/earnings.ts');
+  const { releaseRiskHold, balanceOf, disputeExposure } = await import('../src/payouts.ts');
   const env = await setup();
-  await disputePurchase(env, 'pi_1');
-  // the buyer bought the game again while the dispute was open
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_2', paymentIntent: 'pi_2', stripeAccount: 'acct_maker' });
-  assert.equal(await disputeWon(env, 'pi_1'), true);
-  assert.equal(row(env).status, 'dispute_won');
+  env.DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
+  assert.equal((await balanceOf(env, 'u_maker')).available, 850);
+  assert.equal(await earlyFraudWarning(env, 'pi_1', 'issfr_1'), true);
+  assert.equal((await balanceOf(env, 'u_maker')).available, 0, 'held');
   assert.equal(await owns(env, 'u_buyer', 'g1'), true);
+  assert.equal(await disputeExposure(env, { dispute_fee_cents: 2000 }), 1000 + 2000 - 850, 'counted in the reserve floor');
+  assert.equal(await releaseRiskHold(env, 'game', row(env).id, 'no dispute came'), true);
+  assert.equal((await balanceOf(env, 'u_maker')).available, 850);
+  assert.equal(await disputeExposure(env, { dispute_fee_cents: 2000 }), 0);
 });
 
 test('webhook signatures: only a fresh, correct signature is accepted', async () => {
@@ -107,38 +143,23 @@ test('webhook signatures: only a fresh, correct signature is accepted', async ()
   await assert.rejects(verifyWebhook({}, body, `t=${t},v1=${sig}`));
 });
 
-test('webhook signatures: each endpoint has its own secret, and the event says which one signed it', async () => {
-  const env = { STRIPE_WEBHOOK_SECRET: 'whsec_platform', STRIPE_CONNECT_WEBHOOK_SECRET: 'whsec_connect', STRIPE_ACCOUNTS_WEBHOOK_SECRET: 'whsec_accounts' };
-  const body = JSON.stringify({ id: 'evt_2', type: 'charge.refunded', account: 'acct_1' });
-  const t = Math.floor(Date.now() / 1000);
-  for (const [k, source] of [['whsec_platform', 'platform'], ['whsec_connect', 'connect'], ['whsec_accounts', 'accounts']]) {
-    const v = await verifyWebhook(env, body, `t=${t},v1=${await hmacHex(k, `${t}.${body}`)}`);
-    assert.equal(v.event.id, 'evt_2');
-    assert.equal(v.source, source);
-  }
-  await assert.rejects(verifyWebhook(env, body, `t=${t},v1=${await hmacHex('whsec_other', `${t}.${body}`)}`));
-});
-
 test('every Stripe request names one pinned API version', () => {
   assert.match(STRIPE_API_VERSION, /^\d{4}-\d{2}-\d{2}\.[a-z]+$/);
   assert.match(readFileSync(new URL('../src/stripe.ts', import.meta.url), 'utf8'), /'stripe-version': STRIPE_API_VERSION/);
 });
 
-test('a request for a creator\'s account carries the Stripe-Account header; a bad id is never sent', async () => {
+test('Stripe requests go to the platform\'s own account only, with the idempotency key and pinned version', async () => {
   const env = { STRIPE_SECRET_KEY: 'rk_test_x', STRIPE_API_BASE: 'https://stripe.test' };
   const calls = [], real = globalThis.fetch;
   globalThis.fetch = async (url, init) => { calls.push({ url: String(url), headers: init.headers }); return Response.json({ id: 'cs_1' }); };
   try {
-    await stripe(env, 'POST', '/checkout/sessions', { mode: 'payment' }, { account: 'acct_123', idempotencyKey: 'k1' });
-    await stripe(env, 'POST', '/checkout/sessions', { mode: 'payment' }, 'k2');   // the platform's own (a creator license)
-    await assert.rejects(stripe(env, 'POST', '/refunds', {}, { account: 'acct_1/../x' }));
+    await stripe(env, 'POST', '/checkout/sessions', { mode: 'payment' }, 'k2');
+    await stripe(env, 'POST', '/checkout/sessions', { mode: 'payment' }, { idempotencyKey: 'k3', account: 'acct_123' });   // an old option is ignored
   } finally { globalThis.fetch = real; }
   assert.equal(calls.length, 2);
-  assert.equal(calls[0].headers['stripe-account'], 'acct_123');
-  assert.equal(calls[0].headers['idempotency-key'], 'k1');
-  assert.equal(calls[0].headers['stripe-version'], STRIPE_API_VERSION);
-  assert.equal(calls[1].headers['stripe-account'], undefined);
-  assert.equal(calls[1].headers['idempotency-key'], 'k2');
+  for (const c of calls) { assert.equal(c.headers['stripe-account'], undefined); assert.equal(c.headers['stripe-version'], STRIPE_API_VERSION); }
+  assert.equal(calls[0].headers['idempotency-key'], 'k2');
+  assert.doesNotMatch(readFileSync(new URL('../src/stripe.ts', import.meta.url), 'utf8'), /stripe-account|\/v2\/core\/account/i);
 });
 
 test('a buyer can refund within the window, under the play limit, and once per game (play time is the platform clock)', async () => {
@@ -179,6 +200,6 @@ test('a buyer can refund within the window, under the play limit, and once per g
   db.prepare("UPDATE purchases SET created_at = ? WHERE payment_intent = 'pi_1'").run(t);
   // refunded once, bought again: the second purchase is final
   await refundPurchase(env, { paymentIntent: 'pi_1' });
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_2', paymentIntent: 'pi_2', stripeAccount: 'acct_maker' });
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_2', paymentIntent: 'pi_2' });
   assert.deepEqual((await gameRefundState(env, R, 'u_buyer', 'g1')).reasons, ['refunded_before']);
 });

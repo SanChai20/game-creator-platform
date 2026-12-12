@@ -29,10 +29,11 @@ export const READS: Record<string, ReadGroup> = {
     sections: { library: '/api/me/library', owned_games: '/api/me/library/games', continue: '/api/me/continue', for_you: '/api/me/for-you', clips: '/api/me/clips' },
   },
   my_creator: {
-    description: "The signed-in person's creator side, as the Creator Console shows it: overview, their projects (games), earnings, earnings per game and per build skill, the earnings ledger, withdrawals, bundles.",
+    description: "The signed-in person's creator side, as the Creator Console shows it: overview, their projects (games), earnings, earnings per game and per build skill, the earnings ledger, withdrawals, bundles, and buyer_messages (the inbox of what buyers wrote about purchases: filter pending = waiting for their answer, handled = answered and still open, closed; page and per_page; each has an id for my_buyer_message).",
     sections: {
       overview: '/api/console/overview', projects: '/api/console/projects', earnings: '/api/console/earnings', earnings_by_game: '/api/console/earnings/by-game',
       earnings_by_skill: '/api/console/earnings/by-skill', earnings_ledger: '/api/console/earnings/ledger', withdrawals: '/api/console/earnings/withdrawals', bundles: '/api/console/bundles',
+      buyer_messages: '/api/console/purchase-help',
     },
   },
   my_game: {
@@ -45,6 +46,11 @@ export const READS: Record<string, ReadGroup> = {
       implementation: '/api/console/projects/:id/implementation', coming_soon: '/api/console/projects/:id/coming-soon',
     },
   },
+  my_buyer_message: {
+    description: "One conversation with a buyer about a purchase (an id from my_creator section buyer_messages): what was bought and for how much, whether it can be refunded, every message in order, its status, and any reply already drafted for the creator.",
+    needs: 'id',
+    sections: { conversation: '/api/console/purchase-help/:id' },
+  },
   store_game: {
     description: "A live game's public store page by its slug, as players see it, plus the signed-in person's own progress in it: page, reviews, achievements, devlogs, community board, levels, my_progress.",
     needs: 'slug',
@@ -52,6 +58,20 @@ export const READS: Record<string, ReadGroup> = {
       page: '/api/games/:slug', reviews: '/api/games/:slug/reviews', achievements: '/api/games/:slug/achievements', devlogs: '/api/games/:slug/devlogs',
       board: '/api/games/:slug/board', levels: '/api/games/:slug/levels', my_progress: '/api/games/:slug/progress',
     },
+  },
+  my_support: {
+    description: "The signed-in person's own requests to HearthCade support (each with an id, subject, status: open = waiting for support, answered, closed). Check here before suggesting a new request: there may already be one about the same thing.",
+    sections: { requests: '/api/support/tickets' },
+  },
+  my_support_request: {
+    description: "One of the person's own support requests (an id st_… from my_support): every message, theirs and support's, in order.",
+    needs: 'id',
+    sections: { request: '/api/support/tickets/:id' },
+  },
+  my_purchase_help: {
+    description: "The person's own conversation with a game's creator about one purchase (a purchase id from my_account section purchases): what they wrote, the creator's answers, its status, and whether they can ask the platform to step in.",
+    needs: 'id',
+    sections: { conversation: '/api/me/purchases/:id/help' },
   },
   store: {
     description: 'The public store: search and browse games (q, tag, sort, price, rating, page), the home page lists, categories, the Creator Store of build skills, game jams, challenges, collections.',
@@ -62,15 +82,28 @@ export const READS: Record<string, ReadGroup> = {
   },
 };
 
+export type Role = 'player' | 'creator';
+/**
+ * The reads each assistant gets. The player assistant reads the player's own side (account, library, purchases, their
+ * support requests and purchase conversations) and the public store; the creator assistant also reads the Creator
+ * Console. The role is set by the platform from the site (src/assistant.ts), never by the model.
+ */
+export const ROLE_TOOLS: Record<Role, readonly string[]> = {
+  player: ['my_account', 'my_play', 'my_support', 'my_support_request', 'my_purchase_help', 'store_game', 'store'],
+  creator: ['my_account', 'my_play', 'my_creator', 'my_game', 'my_buyer_message', 'my_support', 'my_support_request', 'store_game', 'store'],
+};
+export const isRole = (v: unknown): v is Role => v === 'player' || v === 'creator';
+
 /** Paths that are never read even if a section were added for them: secrets, sign-ins, downloads, other people's files. */
 export const NEVER = /\/(?:account\/sessions|console\/agents|coupons\/keys|export|media|image|delete|download|admin|auth|oauth|acp|mcp|upload|rt)(?:\/|$)/;
 
 export type ReadArgs = { section?: unknown; id?: unknown; slug?: unknown } & Partial<Record<(typeof QUERY_KEYS)[number], unknown>>;
 
 /** The platform path (with query) for a read, or an error to hand back to the model. */
-export function readPath(tool: string, a: ReadArgs): { path: string } | { error: string } {
+export function readPath(tool: string, a: ReadArgs, role: Role = 'creator'): { path: string } | { error: string } {
   const g = READS[tool];
-  if (!g) return { error: `Unknown tool ${tool}.` };
+  if (!g || !ROLE_TOOLS[role].includes(tool)) return { error: `Unknown tool ${tool}.` };
+  if (role === 'player' && /^\/api\/console\//.test(Object.values(g.sections)[0])) return { error: 'That read is not available.' };
   const section = String(a.section ?? '');
   const tpl = Object.prototype.hasOwnProperty.call(g.sections, section) ? g.sections[section] : null;
   if (!tpl) return { error: `section must be one of: ${Object.keys(g.sections).join(', ')}.` };

@@ -5,7 +5,7 @@
 // While it is open the conversation is read again every few seconds, so replies appear without reopening it.
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { api, dateTime, t, useAct, usd } from './lib';
+import { api, dateTime, t, useAct, gbp } from './lib';
 import { ask } from './ask';
 import { Badge, Button, Chip, Icon } from './ui';
 import './purchase-help.css';
@@ -21,6 +21,8 @@ export interface CaseData {
   purchase: { id: string; title: string; slug: string; price_cents: number; status: string; refundable: boolean; created_at: number } | null;
   buyer: { name: string; email?: string | null }; creator: { name: string; email?: string | null };
   messages: CaseMsg[];
+  /** A reply the creator assistant drafted: shown to the creator only, sent only when they send it. */
+  draft?: { body: string; source: string; at: number } | null;
 }
 type Topic = 'not_working' | 'refund' | 'other';
 
@@ -43,7 +45,7 @@ function eventText(m: CaseMsg, who: (a: CaseMsg['author']) => string) {
   }
 }
 
-const sig = (x: CaseData | null) => x ? `${x.status}|${x.resolution}|${x.updated_at}|${x.messages.length}|${x.purchase?.status}` : 'none';
+const sig = (x: CaseData | null) => x ? `${x.status}|${x.resolution}|${x.updated_at}|${x.messages.length}|${x.purchase?.status}|${x.draft?.at ?? ''}` : 'none';
 
 /**
  * The chat panel. The buyer passes purchaseId (the conversation may not exist yet: the first message starts it); the
@@ -57,6 +59,8 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
   const [text, setText] = useState('');
   const [topic, setTopic] = useState<Topic>('not_working');
   const [mode, setMode] = useState<'message' | 'escalate'>('message');
+  /** The draft (by its time) the creator already moved into the composer, so its card steps aside. */
+  const [tookDraft, setTookDraft] = useState<number | null>(null);
   const latest = useRef(c); latest.current = c;
   const changed = useRef(onChanged); changed.current = onChanged;
   const closeRef = useRef(onClose); closeRef.current = onClose;
@@ -128,14 +132,21 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
     // Enter sends; Shift+Enter is a new line; Enter that confirms an input method's candidate (Chinese, Japanese…) does not send
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
   };
+  const draft = viewer === 'creator' && open && c?.draft && c.draft.at !== tookDraft ? c.draft : null;
+  const useDraft = () => { if (!draft) return; setText(draft.body); setTookDraft(draft.at); setTimeout(() => input.current?.focus(), 0); };
+  const sendDraft = () => {
+    if (!draft || busy) return;
+    act('send', async () => { const r = await api<{ case: CaseData }>(`/console/purchase-help/${c!.id}/reply`, { body: { body: draft.body } }); apply(r.case); }, t('Reply sent.', '回复已发送。'));
+  };
+  const dropDraft = () => act('drop', async () => { apply((await api<{ case: CaseData }>(`/console/purchase-help/${c!.id}/draft`, { method: 'DELETE' })).case); });
   const resolve = () => act('res', async () => { apply((await api<{ case: CaseData }>(`/me/purchase-help/${c!.id}/resolve`, { method: 'POST' })).case); }, t('Marked as sorted.', '已标记为已解决。'));
   const refund = async () => {
     if (!c || !p) return;
     const ok = await ask({
-      title: viewer === 'creator' ? t('Refund {price} to {name}?', '确定向 {name} 退款 {price} 吗？', { price: usd(p.price_cents), name: c.buyer.name }) : t('Refund {price} to the buyer?', '确定向买家退款 {price} 吗？', { price: usd(p.price_cents) }),
+      title: viewer === 'creator' ? t('Refund {price} to {name}?', '确定向 {name} 退款 {price} 吗？', { price: gbp(p.price_cents), name: c.buyer.name }) : t('Refund {price} to the buyer?', '确定向买家退款 {price} 吗？', { price: gbp(p.price_cents) }),
       body: viewer === 'creator'
-        ? t('It comes from your Stripe balance, the platform gives back its fee on this sale, and the buyer loses the game.', '款项从你的 Stripe 余额中退出，平台退回这笔销售的抽成，买家将失去这款游戏。')
-        : t('It comes from the creator\'s Stripe balance whatever the refund policy says, the platform gives back its fee, and the buyer loses the game.', '无论退款政策如何，款项都从创作者的 Stripe 余额中退出，平台退回抽成，买家将失去这款游戏。'),
+        ? t('The buyer gets their money back and loses the game, and your share of this sale is taken back.', '买家将收到退款并失去这款游戏，你在这笔销售中的分成会被扣回。')
+        : t('Whatever the refund policy says, the buyer gets their money back and loses the game, and the creator\'s share of this sale is taken back.', '无论退款政策如何，买家都将收到退款并失去这款游戏，创作者在这笔销售中的分成会被扣回。'),
       confirm: t('Refund', '退款'), danger: true,
     });
     if (!ok) return;
@@ -167,7 +178,7 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
         <header className="ph-chat-head">
           <div className="ph-chat-title">
             <b>{title}</b>
-            <span className="hc-small hc-mute">{other}{c ? ` · ${topicLabel(c.topic)}` : ''}{p ? ` · ${usd(p.price_cents)}` : ''}</span>
+            <span className="hc-small hc-mute">{other}{c ? ` · ${topicLabel(c.topic)}` : ''}{p ? ` · ${gbp(p.price_cents)}` : ''}</span>
             {viewer === 'admin' && c && <span className="hc-small hc-mute">{c.buyer.email || '—'} → {c.creator.email || '—'}{p ? ` · ${p.status}` : ''}</span>}
           </div>
           {c && <CaseStatusBadge c={c} />}
@@ -213,6 +224,17 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
               {viewer === 'admin' && open && p?.refundable && <Button size="sm" variant="danger" disabled={busy === 'refund'} onClick={refund}>{t('Refund', '退款')}</Button>}
               {viewer === 'admin' && open && <Button size="sm" disabled={busy === 'close'} onClick={close}>{t('Close without refund', '关闭且不退款')}</Button>}
             </div>
+          )}
+          {draft && (
+            <section className="ph-draft surface-sub" aria-label={t('Drafted reply', '草拟的回复')}>
+              <div className="ph-draft-head hc-small"><Icon kind="ask" /><b>{draft.source === 'agent' ? t('Drafted by your agent', '你的 AI 代理起草的回复') : t('Drafted by the assistant', 'AI 助手起草的回复')}</b><span className="hc-mute">{dateTime(draft.at)} · {t('not sent yet', '尚未发送')}</span></div>
+              <p className="ph-draft-body">{draft.body}</p>
+              <div className="ph-tools">
+                <Button size="sm" variant="ink" disabled={!!busy} onClick={sendDraft}><Icon kind="send" />{t('Send this reply', '发送这条回复')}</Button>
+                <Button size="sm" disabled={!!busy} onClick={useDraft}>{t('Edit first', '先修改')}</Button>
+                <Button size="sm" variant="ghost" disabled={!!busy} onClick={dropDraft}>{t('Discard', '丢弃')}</Button>
+              </div>
+            </section>
           )}
           {canWrite && (
             <div className={mode === 'escalate' ? 'ph-composer surface-sub escalate' : 'ph-composer surface-sub'}>

@@ -1,15 +1,16 @@
 // Admin Console (admin.hearthcade.com): intentionally follows Creator's quiet-software design (.ap-head, .ap-stats, .ap-panel, .ap-split, .hc-table-wrap, .ap-savebar).
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ago, api, bytes, date, dateTime, Fail, Link, num, playTime, query, series, t, tr, usd, useAct, useApp, useData, count } from '../lib';
+import { ago, api, money, bytes, date, dateTime, Fail, Link, num, playTime, query, series, t, tr, gbp, useAct, useApp, useData, count } from '../lib';
 import { Badge, Bars, Button, ChartBlock, CheckRow, Help, Modal, Notice, Input, ListPager, SearchInput, Segmented, Stat, StatusBadge, Switch, RowMenu, Select, Table, keyStyle, useClientPage } from '../ui';
 import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
 import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { siteUrl } from '../site';
+import { AdminRisk } from './AdminRisk';
 
 const MB = 1024 * 1024;
 const ADMIN_PAGE_SIZE = 15;
 
-export const adminTabs = (): [string, string][] => [['overview', t('Overview', '概览')], ['settings', t('Settings', '参数设置')], ['users', t('Users', '用户')], ['games', t('Games', '游戏')], ['money', t('Money', '资金')], ['reports', t('Reports', '举报')]];
+export const adminTabs = (): [string, string][] => [['overview', t('Overview', '概览')], ['settings', t('Settings', '参数设置')], ['users', t('Users', '用户')], ['games', t('Games', '游戏')], ['money', t('Money', '资金')], ['risk', t('Risk', '风控')], ['reports', t('Reports', '举报')], ['helpdesk', t('Helpdesk', '客服')]];
 const tabs = adminTabs;
 
 export function Admin({ tab }: { tab: string }) {
@@ -21,7 +22,7 @@ export function Admin({ tab }: { tab: string }) {
           <p>{t('Platform administration, moderation, payments, and system settings.', '平台运营管理、内容审核、支付与全局参数配置。')}</p>
         </div>
       </div>
-      {tab === 'overview' ? <Overview /> : tab === 'settings' ? <Settings /> : tab === 'users' ? <Users /> : tab === 'games' ? <Games /> : tab === 'money' ? <Money /> : tab === 'reports' ? <Reports /> : null}
+      {tab === 'overview' ? <Overview /> : tab === 'settings' ? <Settings /> : tab === 'users' ? <Users /> : tab === 'games' ? <Games /> : tab === 'money' ? <Money /> : tab === 'risk' ? <AdminRisk /> : tab === 'reports' ? <Reports /> : tab === 'helpdesk' ? <Helpdesk /> : null}
     </div>
   );
 }
@@ -81,6 +82,7 @@ export function AdminSkeleton({ tab }: { tab: string }) {
         : tab === 'users' ? <div className="ap-flow"><SearchSk placeholder={USERS_SEARCH()} /><UsersTableSkeleton /></div>
         : tab === 'games' ? <div className="ap-flow"><DailyChallengesSkeleton /><SearchSk placeholder={GAMES_SEARCH()} /><GamesTableSkeleton /></div>
         : tab === 'money' ? <div className="ap-flow"><TableSk h={HEADS.refunds} /><TableSk h={HEADS.sales} /></div>
+        : tab === 'risk' ? <TableSk h={HEADS.flags} rows={4} />
         : tab === 'reports' ? <div className="ap-flow"><ReportListSkeleton /><PlayerReportsSkeleton /></div>
         : null}
     </div>
@@ -121,11 +123,9 @@ function Overview() {
   const h = data.health, items: [string, boolean, string][] = [
     [t('Game deployment', '游戏部署'), h.deploy, h.deploy ? `${t('driver', '驱动')}: ${h.driver}` : t('CF_API_TOKEN and CF_ACCOUNT_ID are not set', '未设置 CF_API_TOKEN 与 CF_ACCOUNT_ID')],
     [t('Browser verification', '浏览器验证'), h.browser, h.browser ? t('ready', '就绪') : t('no browser binding', '缺少浏览器绑定')],
-    [t('Payments (Stripe)', '支付（Stripe）'), h.payments, h.payments ? t('ready', '就绪') : t('STRIPE_SECRET_KEY is not set: creator licenses, game sales and selling accounts are off', '未设置 STRIPE_SECRET_KEY：创作者许可证、游戏销售与收款商户账户均不可用')],
+    [t('Payments (Stripe)', '支付（Stripe）'), h.payments, h.payments ? t('ready', '就绪') : t('STRIPE_SECRET_KEY is not set: creator licenses and sales are off', '未设置 STRIPE_SECRET_KEY：创作者许可证和销售均不可用')],
     ...(h.payments && h.stripe_mode ? [[t('Stripe mode', 'Stripe 模式'), h.stripe_mode === 'live', h.stripe_mode === 'live' ? t('live: real payments', '正式环境：真实收款') : t('test key: payments are sandbox only', '测试密钥：只有沙盒支付')] as [string, boolean, string]] : []),
-    [t('Stripe webhook', 'Stripe Webhook'), h.webhook, h.webhook ? t('ready', '就绪') : t('STRIPE_WEBHOOK_SECRET is not set: creator licenses paid late will not sync', '未设置 STRIPE_WEBHOOK_SECRET：延迟到账的创作者许可证无法同步')],
-    [t('Stripe webhook, connected accounts', 'Stripe Webhook（关联账户）'), !!h.connect_webhook, h.connect_webhook ? t('ready', '就绪') : t('STRIPE_CONNECT_WEBHOOK_SECRET is not set: game and skill sales, refunds and disputes on creators\' accounts will not sync', '未设置 STRIPE_CONNECT_WEBHOOK_SECRET：创作者账户上的游戏与技能销售、退款和争议无法同步')],
-    [t('Stripe webhook, account updates', 'Stripe Webhook（账户状态）'), !!h.accounts_webhook, h.accounts_webhook ? t('ready', '就绪') : t('STRIPE_ACCOUNTS_WEBHOOK_SECRET is not set: a selling account that becomes ready or restricted will not sync', '未设置 STRIPE_ACCOUNTS_WEBHOOK_SECRET：收款商户账户的就绪或受限状态无法同步')],
+    [t('Stripe webhook', 'Stripe Webhook'), h.webhook, h.webhook ? t('ready', '就绪') : t('STRIPE_WEBHOOK_SECRET is not set: sales, refunds and disputes will not sync', '未设置 STRIPE_WEBHOOK_SECRET：销售、退款和争议无法同步')],
   ];
   return (
     <div className="ap-flow">
@@ -133,9 +133,9 @@ function Overview() {
         <Stat label={t('Users', '用户')} value={num(data.users.n)} sub={<>+{num(data.users.new30 || 0)} {t('in 30 days', '近 30 天')} · {num(data.users.creators || 0)} {t('creators', '位创作者')}</>} />
         <Stat label={t('Games live', '在线游戏')} value={num(data.games.live || 0)} sub={<>{num(data.games.paid || 0)} {t('paid', '款付费')} · {num(data.games.draft || 0)} {t('drafts', '款草稿')} · {num(data.games.offline || 0)} {t('offline', '款下线')}</>} />
         <Stat label={t('Plays, 30 days', '近 30 天游玩')} value={num(data.plays.plays)} sub={<>{playTime(data.plays.seconds)} · {count(data.plays.sessions, 'session', 'sessions', '次会话')}</>} />
-        <Stat label={t('Platform revenue', '平台收入')} value={usd(data.sales.fees + (data.skill_sales?.fees || 0) + data.creator_fees.total)} sub={<>{usd(data.sales.fees)} {t('from sales', '来自销售分成')} · {usd(data.skill_sales?.fees || 0)} {t('from skills', '来自技能')} · {usd(data.creator_fees.total)} {t('creator fees', '创作者费用')}</>} />
-        <Stat label={t('Game sales', '游戏销售额')} value={usd(data.sales.gross)} sub={<>{count(data.sales.n, 'sale', 'sales', '笔')} · {usd(data.sales.gross30)} {t('in 30 days', '近 30 天')}</>} />
-        <Stat label={t('Skill sales', '技能销售额')} value={usd(data.skill_sales?.gross || 0)} sub={<>{count(data.skill_sales?.n || 0, 'sale', 'sales', '笔')} · {t('{n} skills shared, {paid} paid', '已分享 {n} 个技能，{paid} 个付费', { n: data.skill_sales?.shared || 0, paid: data.skill_sales?.paid || 0 })}</>} />
+        <Stat label={t('Platform revenue', '平台收入')} value={gbp(data.sales.fees + (data.skill_sales?.fees || 0) + data.creator_fees.total)} sub={<>{gbp(data.sales.fees)} {t('from sales', '来自销售分成')} · {gbp(data.skill_sales?.fees || 0)} {t('from skills', '来自技能')} · {gbp(data.creator_fees.total)} {t('creator fees', '创作者费用')}</>} />
+        <Stat label={t('Game sales', '游戏销售额')} value={gbp(data.sales.gross)} sub={<>{count(data.sales.n, 'sale', 'sales', '笔')} · {gbp(data.sales.gross30)} {t('in 30 days', '近 30 天')}</>} />
+        <Stat label={t('Skill sales', '技能销售额')} value={gbp(data.skill_sales?.gross || 0)} sub={<>{count(data.skill_sales?.n || 0, 'sale', 'sales', '笔')} · {t('{n} skills shared, {paid} paid', '已分享 {n} 个技能，{paid} 个付费', { n: data.skill_sales?.shared || 0, paid: data.skill_sales?.paid || 0 })}</>} />
       </div>
 
       <div className="ap-split even">
@@ -144,7 +144,7 @@ function Overview() {
           <div className="hc-col" style={{ gap: 20 }}>
             <ChartBlock label={t('Plays per day', '每日游玩次数')}><Bars data={series<any>(data.daily, 30, (r) => r.plays)} tip={(d) => `${d.label} · ${d.value}`} /></ChartBlock>
             <ChartBlock label={t('Sign-ups per day', '每日注册')}><Bars data={series<any>(data.signups, 30, (r) => r.n)} tip={(d) => `${d.label} · ${d.value}`} /></ChartBlock>
-            <ChartBlock label={t('Sales per day (USD)', '每日销售额（美元）')}><Bars data={series<any>(data.sales_daily, 30, (r) => r.gross / 100)} tip={(d) => `${d.label} · $${d.value.toFixed(2)}`} /></ChartBlock>
+            <ChartBlock label={t('Sales per day (GBP)', '每日销售额（英镑）')}><Bars data={series<any>(data.sales_daily, 30, (r) => r.gross / 100)} tip={(d) => `${d.label} · ${gbp(Math.round(d.value * 100))}`} /></ChartBlock>
           </div>
         </section>
 
@@ -161,21 +161,21 @@ function Overview() {
   );
 }
 
-// Going live with Stripe (src/stripe-sandbox.ts): orders, licenses and selling accounts a sandbox left behind, looked up
-// on demand (each selling account is checked with Stripe), then cleared once. Every row taken out is archived.
+// Going live with Stripe (src/stripe-sandbox.ts): orders and licenses a sandbox left behind, looked up on demand, then
+// cleared once. Every row taken out is archived; nothing is deleted at Stripe.
 function StripeSandbox() {
   const { busy, act } = useAct(), [s, setS] = useState<any>(null), [licenses, setLicenses] = useState(true);
   const check = () => act('check', async () => setS(await api('/admin/stripe-sandbox')));
   const clear = () => act('clear', async () => { const r = await api<any>('/admin/stripe-sandbox/clear', { body: { licenses } }); setS(r.left); }, t('Sandbox data cleared.', '沙盒数据已清理。'));
-  const found = s && (s.games + s.skills + s.licenses + s.accounts) > 0;
+  const found = s && (s.games + s.skills + s.licenses) > 0;
   return (
     <section className="ap-panel">
       <header><h3>{t('Sandbox data', '沙盒数据')}</h3><span className="hc-spacer" /><Button size="sm" loading={busy === 'check'} onClick={check}>{s ? t('Check again', '重新检查') : t('Check', '检查')}</Button></header>
-      {!s ? <p className="hc-mute hc-small">{t('Orders paid with test cards, licenses bought with them and selling accounts made in a Stripe sandbox are worth nothing in live mode: the buyers own games nobody paid for, and the creators cannot sell. Check for them once after going live.', '用测试卡支付的订单、用测试卡买的许可证、在 Stripe 沙盒里开的收款商户账户，在正式环境里都没有价值：买家拥有无人付款的游戏，创作者也无法销售。切到正式环境后请检查一次。')}</p>
+      {!s ? <p className="hc-mute hc-small">{t('Orders paid with test cards and licenses bought with them are worth nothing in live mode: the buyers own games nobody paid for. Check for them once after going live.', '用测试卡支付的订单和用测试卡买的许可证在正式环境里没有价值：买家拥有无人付款的游戏。切到正式环境后请检查一次。')}</p>
         : !found ? <p className="hc-mute hc-small">{t('Nothing left from the sandbox.', '没有沙盒留下的数据。')}</p>
         : (
           <Notice tone="warn" title={t('Left over from the sandbox', '沙盒遗留数据')} actions={<Button variant="danger" size="sm" loading={busy === 'clear'} onClick={clear}>{t('Clear', '清理')}</Button>}>
-            <p className="hc-small">{t('{g} game orders and {k} skill orders paid with test cards; {l} licenses ({u} accounts) bought with them; {a} selling accounts from the sandbox. Rows are archived, not lost; creators with a sandbox selling account set up a live one from Sales.', '{g} 笔游戏订单、{k} 笔技能订单用测试卡支付；{l} 个许可证（{u} 个账户）用测试卡购买；{a} 个沙盒收款商户账户。数据会存档而不是直接丢失；沙盒收款商户账户的创作者需要在销售页重新开通正式账户。', { g: s.games, k: s.skills, l: s.licenses, u: s.license_users, a: s.accounts })}</p>
+            <p className="hc-small">{t('{g} game orders and {k} skill orders paid with test cards; {l} licenses ({u} accounts) bought with them. Rows are archived, not lost.', '{g} 笔游戏订单、{k} 笔技能订单用测试卡支付；{l} 个许可证（{u} 个账户）用测试卡购买。数据会存档而不是直接丢失。', { g: s.games, k: s.skills, l: s.licenses, u: s.license_users })}</p>
             {s.licenses > 0 && <label className="hc-row hc-small" style={{ cursor: 'pointer' }}><Switch checked={licenses} onChange={(e) => setLicenses(e.target.checked)} /><span>{t('Also take back licenses bought with test cards', '同时收回用测试卡购买的许可证')}</span></label>}
           </Notice>
         )}
@@ -256,7 +256,7 @@ function Settings() {
                     </Select>
                   ) : (
                     <div className="hc-row" style={{ gap: 8 }}>
-                      {d.type === 'cents' && <span className="hc-mute">$</span>}
+                      {d.type === 'cents' && <span className="hc-mute">£</span>}
                       <Input style={{ width: d.type === 'text' ? 'min(280px, 60vw)' : 160 }} mono={d.type !== 'text'} inputMode={d.type === 'text' ? 'text' : 'decimal'} value={v as string} onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} />
                       {d.type === 'bytes' && <span className="hc-mute">MB</span>}
                     </div>
@@ -361,6 +361,42 @@ function StorageRequests({ onChange }: { onChange: () => void }) {
           <td className="hc-small" style={{ minWidth: 240, maxWidth: 360, whiteSpace: 'pre-wrap', overflowWrap: 'break-word' }}>{r.reason}{r.note && <div className="hc-mute">{t('Answer', '答复')}: {r.note}</div>}</td>
           <td><StatusBadge status={r.status} />{r.status === 'approved' && r.granted_bytes ? <div className="hc-small">{bytes(r.granted_bytes)}</div> : null}</td>
           <td className="n">{r.status === 'pending' && <div className="hc-row" style={{ justifyContent: 'flex-end' }}><Button size="sm" variant="primary" disabled={busy === r.id} onClick={() => decide(r, true)}>{t('Approve', '批准')}</Button><Button size="sm" variant="danger" disabled={busy === r.id} onClick={() => decide(r, false)}>{t('Deny', '拒绝')}</Button></div>}</td>
+        </tr>)}</tbody>
+      </Table>
+      <ListPager flush page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
+    </section>
+  );
+}
+
+const SHELF_STATUS = (): Record<string, string> => ({ pending: t('awaiting a decision', '待处理'), approved: t('approved', '已批准'), declined: t('declined', '已拒绝'), closed: t('reached the main store', '已进入主商店') });
+/** Creators' requests to move a game from the New shelf to the main store (src/shelf-requests.ts). */
+function ShelfRequests({ onChange }: { onChange: () => void }) {
+  const [page, setPage] = useState(1);
+  const { busy, act } = useAct(), { data, reload } = useData<any>(`/admin/shelf-requests?page=${page}&per_page=10`);
+  useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
+  if (!data || !(data.total > 0 || data.requests?.length)) return null;
+  const decide = (r: any, approve: boolean) => {
+    const answer = prompt(approve ? t('Note for the creator (optional)', '给创作者的备注（可选）') : t('Reason shown to the creator (at least 10 characters)', '向创作者显示的原因（至少 10 个字符）'));
+    if (answer === null) return;
+    void act(r.id, async () => { await api(`/admin/shelf-requests/${r.id}`, { body: { action: approve ? 'approve' : 'decline', answer } }); await reload(); onChange(); }, approve ? t('Moved to the main store.', '已移到主商店。') : t('Request declined.', '已拒绝申请。'));
+  };
+  const rating = (r: any) => r.rating_count ? (r.rating_sum / r.rating_count).toFixed(1) : '—';
+  return (
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Main store requests', '主商店申请')}</h2>
+        <span className="hc-spacer" />
+        {data.waiting > 0 && <Badge tone="accent">{data.waiting} {t('waiting', '笔待处理')}</Badge>}
+      </header>
+      <Table stickyEnd>
+        <thead><tr><th>{t('Game', '游戏')}</th><th className="n">{t('Players', '玩家')}</th><th className="n">{t('Avg time', '平均时长')}</th><th className="n">{t('Quick exits', '秒退')}</th><th className="n">{t('Rating', '评分')}</th><th>{t('Why', '原因')}</th><th>{t('Status', '状态')}</th><th /></tr></thead>
+        <tbody>{data.requests.map((r: any) => <tr key={r.id}>
+          <td style={{ minWidth: 200, maxWidth: 300, whiteSpace: 'normal' }}>{r.game_status === 'live' ? <Link className="hc-link" to={`/g/${r.slug}`}><b>{r.title}</b></Link> : <b>{r.title}</b>}<div className="hc-small">{r.author} · {r.author_email} · {ago(r.created_at)}</div></td>
+          <td className="n">{num(r.eng_players || 0)}</td><td className="n">{playTime(r.eng_avg_s || 0)}</td><td className="n">{r.eng_players ? `${r.eng_quit}%` : '—'}</td>
+          <td className="n">{rating(r)} <span className="hc-mute">({r.rating_count})</span></td>
+          <td className="hc-small" style={{ minWidth: 240, maxWidth: 360, whiteSpace: 'pre-wrap', overflowWrap: 'break-word' }}>{r.note}{r.answer && <div className="hc-mute">{t('Answer', '答复')}: {r.answer}</div>}</td>
+          <td style={{ whiteSpace: 'nowrap' }}>{r.status === 'pending' ? <span className="hc-small">{SHELF_STATUS().pending}</span> : <Badge dot={false} tone={r.status === 'declined' ? 'bad' : 'good'}>{SHELF_STATUS()[r.status] || r.status}</Badge>}</td>
+          <td className="n">{r.status === 'pending' && <div className="hc-row" style={{ justifyContent: 'flex-end' }}><Button size="sm" variant="primary" disabled={busy === r.id} onClick={() => decide(r, true)}>{t('Move to the main store', '移到主商店')}</Button><Button size="sm" variant="danger" disabled={busy === r.id} onClick={() => decide(r, false)}>{t('Decline', '拒绝')}</Button></div>}</td>
         </tr>)}</tbody>
       </Table>
       <ListPager flush page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
@@ -518,6 +554,7 @@ function Games() {
   return (
     <div className="ap-flow">
       <Reviews onChange={reload} />
+      <ShelfRequests onChange={reload} />
       <StorageRequests onChange={reload} />
       <DailyChallenges />
       {release && <ReleasePanel key={release.id} game={release} onClose={() => { setRelease(null); void reload(); }} />}
@@ -530,9 +567,9 @@ function Games() {
               <tr key={g.id}>
                 <td>{g.status === 'live' ? <Link className="hc-link" to={`/g/${g.slug}`}><b>{g.title}</b></Link> : <b>{g.title}</b>}<div className="hc-small">{g.author} · {g.author_email}</div>{g.removed_reason && <div className="hc-small" style={{ color: 'var(--bad)' }}>{g.removed_reason}</div>}</td>
                 <td><div className="hc-row wrap" style={{ gap: 6 }}><StatusBadge status={g.status} />{!!g.featured && <Badge tone="accent" dot={false}>{t('featured', '精选')}</Badge>}{g.status === 'live' && g.shelf === 'new' && <Badge dot={false}>{t('New shelf', '新品架')}</Badge>}{!!g.hidden_at && <Badge tone="bad" dot={false}>{t('hidden', '已隐藏')}</Badge>}</div><div className="hc-code hc-small" style={{ marginTop: 4 }}>{g.live_version ? `v${g.live_version}` : '—'}</div></td>
-                <td className="n">{g.price_cents > 0 ? usd(g.price_cents) : t('Free', '免费')}</td><td className="n">{num(g.plays)}</td><td className="n">{num(g.plays7)}</td><td className="n">{playTime(g.seconds)}</td>
+                <td className="n">{g.price_cents > 0 ? gbp(g.price_cents) : t('Free', '免费')}</td><td className="n">{num(g.plays)}</td><td className="n">{num(g.plays7)}</td><td className="n">{playTime(g.seconds)}</td>
                 <td className="n">{g.rating_count ? (g.rating_sum / g.rating_count).toFixed(1) : '—'} <span className="hc-mute">({g.rating_count})</span></td>
-                <td className="n">{g.sales}</td><td className="n">{usd(g.fees)}</td><td className="n" style={g.errors > 0 ? { color: 'var(--bad)' } : undefined}>{num(g.errors)}</td>
+                <td className="n">{g.sales}</td><td className="n">{gbp(g.fees)}</td><td className="n" style={g.errors > 0 ? { color: 'var(--bad)' } : undefined}>{num(g.errors)}</td>
                 <td className="n" style={g.used_bytes > (g.storage_bytes ?? defaultStorage) ? { color: 'var(--bad)' } : undefined}>{bytes(g.used_bytes)}<div className="hc-small">{t('of {size}', '共 {size}', { size: bytes(g.storage_bytes ?? defaultStorage) })}{g.storage_bytes != null && ` · ${t('set for this game', '单独设置')}`}</div></td>
                 <td className="n"><RowMenu label={t('Actions for {name}', '{name} 的操作', { name: g.title })} disabled={busy === g.id} actions={[
                   { label: t('Release requirements', '发布要求'), onClick: () => setRelease(g) },
@@ -574,7 +611,7 @@ function MoneyCases({ bump }: { bump: () => void }) {
     <section className="ap-sec">
       <header>
         <h2>{t('Purchase help', '购买纠纷')}</h2>
-        <Help label={t('About purchase help', '关于购买纠纷')} text={t('Buyers write to the creator about a purchase first. When they cannot agree, the buyer asks the platform to step in and the case waits here. Refund takes the money from the creator\'s Stripe balance whatever the refund policy says, and gives back the platform fee.', '买家会先就购买问题联系创作者。双方无法达成一致时，买家可以请平台介入，事项会显示在这里。退款会从创作者的 Stripe 余额中扣款，不受退款政策限制，并退回平台抽成。')} />
+        <Help label={t('About purchase help', '关于购买纠纷')} text={t('Buyers write to the creator about a purchase first. When they cannot agree, the buyer asks the platform to step in and the case waits here. Refund pays the buyer back whatever the refund policy says, and takes the creator\'s share of that sale back from their earnings.', '买家会先就购买问题联系创作者。双方无法达成一致时，买家可以请平台介入，事项会显示在这里。退款会向买家退款，不受退款政策限制，并从创作者收益中扣回其在该笔销售中的分成。')} />
         <span className="hc-spacer" />
         {data?.waiting > 0 && <Badge tone="warn">{t('{n} waiting', '{n} 条待处理', { n: data.waiting })}</Badge>}
         <Segmented label={t('Which cases', '显示哪些事项')} value={all ? 'all' : 'platform'} onChange={(v) => { setAll(v === 'all'); setPage(1); }} options={[['platform', t('Sent to the platform', '已提交平台')], ['all', t('All conversations', '全部对话')]]} />
@@ -612,7 +649,7 @@ function MoneyRefunds({ stamp, bump }: { stamp: number; bump: () => void }) {
   const decide = (r: any, action: 'approve' | 'deny') => {
     const note = action === 'deny' ? prompt(t('Reason shown to the buyer', '向买家显示的原因')) : '';
     if (note === null) return;
-    if (action === 'approve' && !confirm(t('Refund {price} to {buyer}?', '确定向 {buyer} 退款 {price} 吗？', { price: usd(r.price_cents), buyer: r.buyer || '—' }))) return;
+    if (action === 'approve' && !confirm(t('Refund {price} to {buyer}?', '确定向 {buyer} 退款 {price} 吗？', { price: gbp(r.price_cents), buyer: r.buyer || '—' }))) return;
     void act(r.id, async () => { await api(`/admin/refunds/${r.id}`, { body: { action, note } }); await reload(); bump(); }, action === 'approve' ? t('Refunded.', '已退款。') : t('Declined. The buyer was told why.', '已拒绝，并已告知买家原因。'));
   };
   const restore = (r: any) => act('rv' + r.user_id, async () => { await api(`/admin/users/${r.user_id}/refund-review`, { body: { on: false } }); await reload(); }, t('Self-service refunds are back on for this account.', '已为该账户恢复自助退款。'));
@@ -633,12 +670,12 @@ function MoneyRefunds({ stamp, bump }: { stamp: number; bump: () => void }) {
               <tbody>{data.refunds.map((r: any) => <tr key={r.id}>
                 <td><Link className="hc-link" to={`/g/${r.slug}`}>{r.title}</Link>{r.note && <div className="hc-small" style={{ maxWidth: 280, whiteSpace: 'pre-wrap' }}>“{r.note}”</div>}</td>
                 <td className="hc-mute">{r.buyer || '—'}{r.buyer_review_at && <div><Badge dot={false} tone="accent">{t('no self-service', '无自助退款')}</Badge></div>}</td>
-                <td className="n">{usd(r.price_cents)}</td>
+                <td className="n">{money(r.price_cents, r.currency)}</td>
                 <td className="hc-small">{t('{n} min', '{n} 分钟', { n: Math.floor((r.played_seconds || 0) / 60) })} · {t('bought {when}', '购买于 {when}', { when: dateTime(r.bought_at) })}</td>
                 <td className="hc-small">{dateTime(r.created_at)}</td>
                 <td><StatusBadge status={r.status} />{r.review_reason && REVIEW[r.review_reason] && <div className="hc-small">{REVIEW[r.review_reason]()}</div>}{r.decided_by && !(r.review_reason === 'admin' && r.decided_by.startsWith('admin:')) && !(r.review_reason === 'creator' && r.decided_by.startsWith('creator:')) && <div className="hc-small">{r.decided_by === 'auto' ? t('automatic', '自动') : r.decided_by.startsWith('admin:') ? t('by an admin', '由管理员') : r.decided_by.startsWith('creator:') ? t('by the creator', '由创作者') : t('from Stripe', '来自 Stripe')}</div>}{r.decision_note && <div className="hc-small">{r.decision_note}</div>}</td>
                 <td className="hc-small">{r.status === 'refunded' && r.creator_net_cents != null ? <>
-                  {t('Creator −{amount}', '创作者 −{amount}', { amount: usd(r.creator_net_cents) })} · {t('Platform fee −{amount}', '平台抽成 −{amount}', { amount: usd(r.platform_fee_cents || 0) })}
+                  {t('Creator −{amount}', '创作者 −{amount}', { amount: gbp(r.creator_net_cents) })} · {t('Platform fee −{amount}', '平台抽成 −{amount}', { amount: gbp(r.platform_fee_cents || 0) })}
                   {r.stripe_refund_status && r.stripe_refund_status !== 'succeeded' && <div style={r.stripe_refund_status === 'failed' ? { color: 'var(--bad)' } : undefined}>{r.stripe_refund_status === 'failed' ? t('Stripe refund failed: {why}. Follow up in the Stripe Dashboard.', 'Stripe 退款失败：{why}。请在 Stripe 后台跟进。', { why: r.failure_reason || '—' }) : t('Stripe refund {status}: waiting for the creator\'s balance', 'Stripe 退款状态 {status}：等待创作者余额', { status: r.stripe_refund_status })}</div>}
                 </> : '—'}</td>
                 <td className="n">{r.status === 'pending' ? <div className="hc-row" style={{ justifyContent: 'flex-end' }}><Button size="sm" variant="primary" disabled={busy === r.id} onClick={() => decide(r, 'approve')}>{t('Refund', '退款')}</Button><Button size="sm" variant="danger" disabled={busy === r.id} onClick={() => decide(r, 'deny')}>{t('Decline', '拒绝')}</Button></div>
@@ -657,7 +694,7 @@ function MoneySales({ stamp, bump }: { stamp: number; bump: () => void }) {
   const { busy, act } = useAct();
   const { data, error, loading, reload } = useData<any>(`/admin/money/sales?page=${page}&per_page=${ADMIN_PAGE_SIZE}`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
-  const refund = (x: any) => { if (!x.price_cents ? confirm(t('Take this game back from {buyer}? Nothing was paid, so nothing is refunded.', '确定收回 {buyer} 的这款游戏吗？对方没有付款，所以不会退款。', { buyer: x.buyer })) : confirm(t('Refund {price} to {buyer}? Access is revoked; the money comes from the creator\'s Stripe balance and the platform gives back its fee.', '确定向 {buyer} 退款 {price} 吗？对方将失去访问权限；款项从创作者的 Stripe 余额中退出，平台也会退回其抽成。', { price: usd(x.price_cents), buyer: x.buyer }))) void act(x.id, async () => { await api(`/admin/purchases/${x.id}/refund`, { method: 'POST' }); await reload(); bump(); }, !x.price_cents ? t('Taken back.', '已收回。') : t('Refunded.', '已退款。')); };
+  const refund = (x: any) => { if (!x.price_cents ? confirm(t('Take this game back from {buyer}? Nothing was paid, so nothing is refunded.', '确定收回 {buyer} 的这款游戏吗？对方没有付款，所以不会退款。', { buyer: x.buyer })) : confirm(t('Refund {price} to {buyer}? Access is revoked, and the creator\'s share of the sale is taken back from their earnings.', '确定向 {buyer} 退款 {price} 吗？对方将失去访问权限，创作者在该笔销售中的分成将从其收益中扣回。', { price: gbp(x.price_cents), buyer: x.buyer }))) void act(x.id, async () => { await api(`/admin/purchases/${x.id}/refund`, { method: 'POST' }); await reload(); bump(); }, !x.price_cents ? t('Taken back.', '已收回。') : t('Refunded.', '已退款。')); };
   return (
     <section className="ap-sec">
       <header><h2>{t('Game sales', '游戏销售')}</h2></header>
@@ -670,7 +707,7 @@ function MoneySales({ stamp, bump }: { stamp: number; bump: () => void }) {
               <tbody>{data.purchases.map((x: any) => <tr key={x.id}>
                 <td>{x.item === 'skill' ? <><Link className="hc-link" to={`/creator-store/${x.slug}`}>{x.title}</Link> <Badge dot={false} tone="accent">{t('skill', '技能')}</Badge></> : <Link className="hc-link" to={`/g/${x.slug}`}>{x.title}</Link>}</td>
                 <td className="hc-mute">{x.buyer}</td><td className="hc-mute">{x.creator}</td>
-                <td className="n">{usd(x.price_cents)}</td><td className="n">{usd(x.fee_cents)}</td><td className="n">{usd(x.net_cents)}</td>
+                <td className="n">{money(x.price_cents, x.currency)}</td><td className="n">{money(x.fee_cents, x.currency)}</td><td className="n">{money(x.net_cents, x.currency)}</td>
                 <td><StatusBadge status={x.status} />{x.provider === 'admin' && <> <Badge dot={false}>{t('granted', '赠送')}</Badge></>}</td>
                 <td className="hc-small">{dateTime(x.created_at)}</td>
                 <td className="n">{x.status === 'paid' && x.gifted_by ? <span className="hc-small">{t('Gift · non-refundable', '礼物 · 不可退款')}</span> : x.status === 'paid' && x.item === 'skill' ? <span className="hc-small">{t('Non-refundable', '不可退款')}</span> : x.status === 'paid' && <Button size="sm" variant="danger" disabled={busy === x.id} onClick={() => refund(x)}>{x.provider === 'admin' || x.provider === 'kept' || !x.price_cents ? t('Revoke', '撤销') : t('Refund', '退款')}</Button>}</td>
@@ -696,11 +733,164 @@ function MoneyPayments({ stamp }: { stamp: number }) {
           <>
             <Table>
               <thead><tr><th>{t('User', '用户')}</th><th className="n">{t('Amount', '金额')}</th><th>{t('Source', '来源')}</th><th>{t('When', '时间')}</th></tr></thead>
-              <tbody>{data.payments.map((y: any) => <tr key={y.id}><td>{y.email}</td><td className="n">{usd(y.amount_cents)}</td><td className="hc-mute">{y.provider}</td><td className="hc-small">{dateTime(y.created_at)}</td></tr>)}</tbody>
+              <tbody>{data.payments.map((y: any) => <tr key={y.id}><td>{y.email}</td><td className="n">{money(y.amount_cents, y.currency)}</td><td className="hc-mute">{y.provider}</td><td className="hc-small">{dateTime(y.created_at)}</td></tr>)}</tbody>
             </Table>
             <ListPager flush page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
           </>
         ) : <div className="ap-panel"><p className="hc-mute">{t('None yet.', '暂无记录。')}</p></div>}
+    </section>
+  );
+}
+
+/** Creator withdrawals (payments v7.3, src/payouts.ts): authorised withdrawals are funded from the Wise GBP balance by the
+ *  scheduled job without an operator. Admins see the ones that need a look (held, outcome unknown, waiting for the
+ *  creator), record identity and tax review outcomes, and in a sandbox set up pre-approved test creators. */
+function MoneyPayouts({ stamp }: { stamp: number }) {
+  const { busy, act } = useAct();
+  const { data, error, loading, reload } = useData<any>('/admin/payouts');
+  useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
+  const review = (f: any, on: boolean) => act('v' + f.user_id, async () => { await api(`/admin/payouts/profiles/${f.user_id}/review`, { body: on ? { identity: 'approved', tax: 'approved' } : { identity: 'rejected', tax: 'rejected' } }); await reload(); }, on ? t('Identity and tax checks recorded as passed.', '已记录身份与税务审核通过。') : t('Recorded as not eligible.', '已记录为不符合条件。'));
+  const run = () => act('run', async () => { await api('/admin/payouts/run', { body: {} }); await reload(); }, t('Withdrawals checked.', '已检查提现。'));
+  // a final settlement when a creator's account or agreement ends: what is available, even below the minimum
+  const settle = (f: any) => act('f' + f.user_id, async () => { await api(`/admin/payouts/final/${f.user_id}`, { body: {} }); await reload(); }, t('Final settlement quoted. The creator authorises it in their console.', '已生成最终结算报价，由创作者在控制台授权。'));
+  const [note, setNote] = useState('');
+  const release = (h: any) => act('h' + h.id, async () => { await api(`/admin/payouts/${h.hold === 'risk' ? 'risk' : 'settlement'}-holds/${h.item}/${h.id}/release`, { body: { note } }); setNote(''); await reload(); }, t('Hold released.', '已解除暂扣。'));
+  // v7.5 review results on a creator's payout profile: references and results only
+  const [chk, setChk] = useState<{ f: any; form_ref: string; signed_on: string; treaty: string; tin_match: string; tier2: string; tier2_ref: string } | null>(null);
+  const checks = (body: Record<string, unknown>, msg: string) => chk && act('c' + chk.f.user_id, async () => { const r = await api<{ profile: any }>(`/admin/payouts/profiles/${chk.f.user_id}/checks`, { body }); setChk({ ...chk, f: { ...chk.f, ...r.profile } }); await reload(); }, msg);
+  const openChecks = (f: any) => setChk({ f, form_ref: f.tax_form_ref || '', signed_on: f.tax_signed_at ? new Date(f.tax_signed_at).toISOString().slice(0, 10) : '', treaty: f.tax_treaty || '', tin_match: f.tin_match || 'unchecked', tier2: f.tier2_status || 'none', tier2_ref: f.tier2_ref || '' });
+  // a correction to a creator's earnings (signed pounds, with the reason), and a failed refund followed up
+  const [adj, setAdj] = useState<{ user: string; name: string; amount: string; note: string } | null>(null);
+  const adjust = () => adj && act('adj', async () => { await api(`/admin/payouts/adjust/${adj.user}`, { body: { amount: adj.amount, note: adj.note } }); setAdj(null); await reload(); }, t('Earnings adjusted.', '已调整收益。'));
+  const [rnote, setRnote] = useState('');
+  const resolve = (r: any) => act('r' + r.id, async () => { await api(`/admin/payouts/failed-refunds/${r.id}/resolve`, { body: { note: rnote } }); setRnote(''); await reload(); }, t('Marked as resolved.', '已标记为已处理。'));
+  // Wise webhook subscriptions of the payout profile (src/wise.ts wiseWebhookSetup): checked, and the missing ones added
+  const [hooks, setHooks] = useState<{ url: string; events: { event: string; status: string }[]; others: { event: string; url: string }[] } | null>(null);
+  const checkHooks = () => act('hk', async () => { setHooks(await api('/admin/payouts/wise-webhooks')); });
+  const setupHooks = () => act('hk', async () => { setHooks(await api('/admin/payouts/wise-webhooks', { body: {} })); }, t('Wise webhooks set up.', '已设置 Wise webhook。'));
+  const open = data?.open || [], profiles = data?.profiles || [], holds = data?.settlement_holds || [], failed = data?.failed_refunds || [];
+  return (
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Creator payouts', '创作者打款')}</h2>
+        <Help label={t('About creator payouts', '关于创作者打款')} text={t('Withdrawals are sent through Wise automatically once the creator authorises them. This list shows the ones that need a look: on hold, waiting for the creator, or with an outcome still being confirmed with Wise. Record each creator\'s identity and tax review before they can link a payout account.', '创作者授权后，提现会通过 Wise 自动发送。此列表显示需要关注的提现：暂缓、等待创作者，或仍在与 Wise 核实结果的。创作者绑定收款账户前，请先记录其身份与税务审核结果。')} />
+        <span className="hc-spacer" />
+        {open.length > 0 && <Badge tone="warn">{t('{n} waiting', '{n} 条待处理', { n: open.length })}</Badge>}
+        <Button size="sm" disabled={busy === 'hk'} onClick={checkHooks}>{t('Wise webhooks', 'Wise webhook')}</Button>
+        <Button size="sm" disabled={busy === 'run'} onClick={run}>{t('Run now', '立即运行')}</Button>
+      </header>
+      {hooks && (
+        <div className="ap-panel surface hc-col" style={{ gap: 8, marginBottom: 16 }}>
+          <p className="hc-small hc-mute">{t('Sent to {url}', '发送到 {url}', { url: hooks.url })}</p>
+          <div className="hc-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            {hooks.events.map((e) => <Badge key={e.event} tone={e.status === 'missing' ? 'warn' : 'good'}>{e.event} · {e.status === 'missing' ? t('missing', '未订阅') : e.status === 'created' ? t('added', '已添加') : t('subscribed', '已订阅')}</Badge>)}
+          </div>
+          {hooks.others.length > 0 && <p className="hc-small hc-mute">{t('Other subscriptions on this profile: {list}', '该 profile 上的其他订阅：{list}', { list: hooks.others.map((o) => `${o.event} → ${o.url}`).join(', ') })}</p>}
+          {hooks.events.some((e) => e.status === 'missing') && <div><Button size="sm" variant="primary" disabled={busy === 'hk'} onClick={setupHooks}>{t('Add the missing ones', '补上缺少的订阅')}</Button></div>}
+        </div>
+      )}
+      {error && !data ? <Fail error={error} retry={reload} />
+        : loading && !data ? <TableSk h={HEADS.pay} />
+        : (
+          <div className="hc-col" style={{ gap: 16 }}>
+            {open.length ? (
+              <Table>
+                <thead><tr><th>{t('Creator', '创作者')}</th><th className="n">{t('Amount', '金额')}</th><th>{t('Status', '状态')}</th><th>{t('Why', '原因')}</th><th>{t('Updated', '更新时间')}</th></tr></thead>
+                <tbody>{open.map((p: any) => <tr key={p.id}>
+                  <td>{p.name || '—'}<div className="hc-small hc-mute">{p.email}</div></td>
+                  <td className="n">{gbp(p.amount_pence)}<div className="hc-small hc-mute">{p.target_currency}</div></td>
+                  <td><StatusBadge status={p.status} /></td>
+                  <td className="hc-small hc-mute">{p.hold_reason || p.wise_status || '—'}</td>
+                  <td className="hc-small">{dateTime(p.updated_at)}</td>
+                </tr>)}</tbody>
+              </Table>
+            ) : <div className="ap-panel"><p className="hc-mute">{t('No payouts waiting.', '暂无待处理的打款。')}</p></div>}
+            {profiles.length > 0 && (
+              <Table stickyEnd>
+                <thead><tr><th>{t('Creator', '创作者')}</th><th>{t('Payout details', '打款资料')}</th><th>{t('Tax form', '税表')}</th><th>{t('Status', '状态')}</th><th /></tr></thead>
+                <tbody>{profiles.map((f: any) => <tr key={f.user_id}>
+                  <td>{f.name || '—'}<div className="hc-small hc-mute">{f.email}</div></td>
+                  <td className="hc-small">{f.legal_name} · {f.entity === 'company' ? t('company', '公司') : t('individual', '个人')} · {f.country}<div className="hc-mute">{f.currency}{f.recipient_summary ? ` · ${f.recipient_summary}` : ''}{f.verification_status ? ` · ${f.verification_status}` : ''}</div></td>
+                  <td>{f.tax_form}</td>
+                  <td>{f.eligibility === 'approved' ? <Badge tone="good">{f.eligibility_source === 'fixture' ? t('Sandbox test creator', '沙盒测试创作者') : t('Checked', '已核对')}</Badge> : f.eligibility === 'rejected' ? <Badge tone="bad">{t('Not eligible', '不符合条件')}</Badge> : <Badge tone="warn">{t('To check', '待核对')}</Badge>}<div className="hc-small hc-mute">{dateTime(f.updated_at)}</div></td>
+                  <td className="n"><div className="hc-row" style={{ justifyContent: 'flex-end' }}>
+                    {f.payout_locked_at && <Button size="sm" disabled={busy === 'u' + f.user_id} onClick={() => act('u' + f.user_id, async () => { await api(`/admin/payouts/profiles/${f.user_id}/unlock`, { body: {} }); await reload(); }, t('Payout details unlocked.', '收款资料已解锁。'))}>{t('Unlock payout details', '解锁收款资料')}</Button>}
+                    {f.eligibility !== 'approved' && <Button size="sm" variant="primary" disabled={busy === 'v' + f.user_id} onClick={() => review(f, true)}>{t('Mark checked', '标记已核对')}</Button>}
+                    {f.eligibility !== 'rejected' && <Button size="sm" disabled={busy === 'v' + f.user_id} onClick={() => review(f, false)}>{t('Not eligible', '不符合条件')}</Button>}
+                    {f.eligibility === 'approved' && f.recipient_verified_at && <Button size="sm" variant="ghost" disabled={busy === 'f' + f.user_id} onClick={() => settle(f)}>{t('Final settlement', '最终结算')}</Button>}
+                    <Button size="sm" variant="ghost" onClick={() => openChecks(f)}>{t('Checks', '审核')}</Button>
+                    <Button size="sm" variant="ghost" onClick={() => setAdj({ user: f.user_id, name: f.name || f.email, amount: '', note: '' })}>{t('Adjust earnings', '调整收益')}</Button>
+                  </div></td>
+                </tr>)}</tbody>
+              </Table>
+            )}
+            {chk && (
+              <Notice title={t('Checks: {name}', '审核：{name}', { name: chk.f.name || chk.f.email || chk.f.legal_name })} actions={<Button size="sm" variant="ghost" onClick={() => setChk(null)}>{t('Close', '关闭')}</Button>}>
+                <div className="hc-col" style={{ gap: 10 }}>
+                  <p className="hc-small">{t('Payout name check: {s}. Wise result: {o} ({ty}). Name Wise resolved: {r}. Legal payee: {l}.', '收款户名核验：{s}。Wise 结果：{o}（{ty}）。Wise 解析的户名：{r}。法定收款人：{l}。', { s: chk.f.verification_status || '—', o: chk.f.verification_outcome || '—', ty: chk.f.verification_type || '—', r: chk.f.verification_resolved_name || '—', l: chk.f.legal_name })}</p>
+                  {chk.f.verification_status === 'review' && <div className="hc-row wrap" style={{ gap: 8 }}>
+                    <Button size="sm" variant="primary" onClick={() => checks({ recipient: 'approve' }, t('Name check approved.', '已通过户名核验。'))}>{t('Approve: a clear variant of the legal name', '通过：法定姓名的明显变体')}</Button>
+                    <Button size="sm" onClick={() => checks({ recipient: 'reject' }, t('Name check blocked.', '已拒绝户名核验。'))}>{t('Block: ask for new details', '拒绝：要求重新填写')}</Button>
+                  </div>}
+                  {chk.f.verification_status === 'fallback' && <Button size="sm" variant="primary" onClick={() => checks({ fallback_doc: true }, t('Fallback check complete.', '备用核验已完成。'))}>{t('Bank document reviewed (holder name and last four {l4} match)', '银行证明已审核（户名和末四位 {l4} 一致）', { l4: chk.f.recipient_last4 || '—' })}</Button>}
+                  <div className="hc-row wrap" style={{ gap: 8 }}>
+                    <Select value={chk.tier2} onChange={(e) => setChk({ ...chk, tier2: e.target.value })}>{['none', 'required', 'approved', 'rejected'].map((v) => <option key={v} value={v}>{t('Document and selfie check', '证件和自拍核验')}: {v}</option>)}</Select>
+                    <Input value={chk.tier2_ref} onChange={(e) => setChk({ ...chk, tier2_ref: e.target.value })} placeholder={t('Provider reference', '服务商参考号')} />
+                    <Button size="sm" onClick={() => checks({ tier2: { status: chk.tier2, ref: chk.tier2_ref } }, t('Identity check recorded.', '已记录身份核验。'))}>{t('Save', '保存')}</Button>
+                  </div>
+                  <div className="hc-row wrap" style={{ gap: 8 }}>
+                    <Input value={chk.form_ref} onChange={(e) => setChk({ ...chk, form_ref: e.target.value })} placeholder={t('Tax form id at the provider', '税表在服务商处的编号')} />
+                    <Input type="date" value={chk.signed_on} onChange={(e) => setChk({ ...chk, signed_on: e.target.value })} />
+                    <Input value={chk.treaty} onChange={(e) => setChk({ ...chk, treaty: e.target.value })} placeholder={t('Treaty claim summary', '税收协定摘要')} />
+                    {chk.f.tax_form === 'W-9' && <Select value={chk.tin_match} onChange={(e) => setChk({ ...chk, tin_match: e.target.value })}>{['unchecked', 'matched', 'mismatch', 'missing'].map((v) => <option key={v} value={v}>TIN: {v}</option>)}</Select>}
+                    <Button size="sm" onClick={() => checks({ tax: { form_ref: chk.form_ref, ...(chk.signed_on ? { signed_on: chk.signed_on } : {}), treaty: chk.treaty, ...(chk.f.tax_form === 'W-9' ? { tin_match: chk.tin_match } : {}) } }, t('Tax form recorded.', '已记录税表。'))}>{t('Save', '保存')}</Button>
+                  </div>
+                  {chk.f.tax_expires_at && <p className="hc-small hc-mute">{t('The tax form expires on {d}.', '税表于 {d} 到期。', { d: dateTime(chk.f.tax_expires_at) })}</p>}
+                  <div className="hc-row wrap" style={{ gap: 8 }}>
+                    <Button size="sm" disabled={!!chk.f.first_payout_reviewed_at} onClick={() => checks({ first_payout: true }, t('First withdrawal reviewed.', '已审核首笔提现。'))}>{chk.f.first_payout_reviewed_at ? t('First withdrawal reviewed', '首笔提现已审核') : t('Sales behind the first withdrawal reviewed', '首笔提现对应的销售已审核')}</Button>
+                  </div>
+                </div>
+              </Notice>
+            )}
+            {adj && (
+              <Notice title={t('Adjust earnings: {name}', '调整收益：{name}', { name: adj.name })} actions={<><Button size="sm" variant="primary" disabled={!adj.amount.trim() || !adj.note.trim() || busy === 'adj'} onClick={adjust}>{t('Save', '保存')}</Button><Button size="sm" variant="ghost" onClick={() => setAdj(null)}>{t('Cancel', '取消')}</Button></>}>
+                <p className="hc-small">{t('A credit in pounds (for example 12.50), or a debit with a minus sign (-12.50). The note is kept with your name.', '以英镑填写入账金额（例如 12.50），扣减请加负号（-12.50）。备注会和你的名字一起保存。')}</p>
+                <div className="hc-row wrap" style={{ gap: 8 }}>
+                  <Input value={adj.amount} onChange={(e) => setAdj({ ...adj, amount: e.target.value })} placeholder="12.50" />
+                  <Input value={adj.note} onChange={(e) => setAdj({ ...adj, note: e.target.value })} placeholder={t('Why', '原因')} />
+                </div>
+              </Notice>
+            )}
+            {failed.length > 0 && (
+              <div className="hc-col" style={{ gap: 8 }}>
+                <Notice tone="warn">{t('These Stripe refunds failed. The buyer keeps the game and the sale counts again; contact the buyer, then mark each one resolved.', '这些 Stripe 退款失败了。买家保留游戏，销售重新计入；请联系买家，然后逐一标记为已处理。')}</Notice>
+                <Input value={rnote} onChange={(e) => setRnote(e.target.value)} placeholder={t('How it was resolved', '处理方式')} />
+                <Table>
+                  <thead><tr><th>{t('Refund', '退款')}</th><th>{t('Why', '原因')}</th><th>{t('When', '时间')}</th><th /></tr></thead>
+                  <tbody>{failed.map((r: any) => <tr key={r.id}><td className="hc-mono hc-small">{r.id}<div className="hc-mute">{gbp(r.amount)} · {r.payment_intent}</div></td><td className="hc-small hc-mute">{r.failure_reason || r.status}</td><td className="hc-small">{dateTime(r.failed_at)}</td>
+                    <td className="n"><Button size="sm" disabled={!rnote.trim() || busy === 'r' + r.id} onClick={() => resolve(r)}>{t('Mark resolved', '标记已处理')}</Button></td></tr>)}</tbody>
+                </Table>
+              </div>
+            )}
+            {holds.length > 0 && (
+              <div className="hc-col" style={{ gap: 8 }}>
+                <Notice tone="warn">{t('These sales are on hold: they did not settle in GBP, or a risk check found an abnormal pattern on that sale (card testing, a highest Stripe Radar rating, an early fraud warning, a strong risk model signal, or two weak facts together). The reason is shown on each sale. Their earnings stay on hold until you release them; the Risk tab shows the full case.', '这些销售处于暂扣中：未以英镑结算，或风险检查在这笔销售上发现异常（盗卡测试、Stripe Radar 评为最高风险、早期欺诈预警、风控模型的强信号，或同时出现两个弱迹象）。每笔销售都标明了原因。在你解除前，相关收益保持暂扣；完整案件见“风控”标签页。')}</Notice>
+                <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('What you checked', '核对情况')} />
+                <Table>
+                  <thead><tr><th>{t('Sale', '销售')}</th><th>{t('Issue', '问题')}</th><th>{t('When', '时间')}</th><th /></tr></thead>
+                  <tbody>{holds.map((h: any) => <tr key={h.id}><td className="hc-mono hc-small">{h.id}<div className="hc-mute">{money(h.price_cents, h.currency)}</div></td><td className="hc-small hc-mute">{h.settlement_issue}</td><td className="hc-small">{dateTime(h.created_at)}</td>
+                    <td className="n"><Button size="sm" disabled={!note.trim() || busy === 'h' + h.id} onClick={() => release(h)}>{t('Release', '解除')}</Button></td></tr>)}</tbody>
+                </Table>
+              </div>
+            )}
+            {(data?.recent || []).length > 0 && (
+              <Table>
+                <thead><tr><th>{t('Creator', '创作者')}</th><th className="n">{t('Amount', '金额')}</th><th>{t('Status', '状态')}</th><th>{t('Wise transfer', 'Wise 转账')}</th><th>{t('When', '时间')}</th></tr></thead>
+                <tbody>{data.recent.map((p: any) => <tr key={p.id}><td>{p.name || '—'}<div className="hc-small hc-mute">{p.email}</div></td><td className="n">{gbp(p.amount_pence)}</td><td><StatusBadge status={p.status} /></td><td className="hc-mute">{p.wise_transfer_id || p.note || '—'}</td><td className="hc-small">{dateTime(p.updated_at)}</td></tr>)}</tbody>
+              </Table>
+            )}
+          </div>
+        )}
     </section>
   );
 }
@@ -714,6 +904,7 @@ function Money() {
   return (
     <div className="ap-flow">
       <MoneyCases bump={bump} />
+      <MoneyPayouts stamp={stamp} />
       <MoneyRefunds stamp={stamp} bump={bump} />
       <MoneySales stamp={stamp} bump={bump} />
       <div className="ap-split even">
@@ -757,7 +948,7 @@ function GameReports() {
             <span className="hc-small">{t('{n} open of {th} that hide it · {players} players', '{n} 条待处理（达到 {th} 条隐藏）· {players} 位玩家', { n: g.open, th: g.threshold ?? '—', players: g.players })}</span>
           </div>
           <div className="hc-row wrap" style={{ gap: 6 }}>{Object.entries(g.reasons).map(([k, n]) => <Badge key={k}>{(GAME_REASONS()[k] || k) + ' ' + n}</Badge>)}</div>
-          {g.reports.length > 0 && <div className="reply">{g.reports.map((r: any, i: number) => <div key={i} className="hc-small"><b>{GAME_REASONS()[r.reason] || r.reason}</b> · {r.name}{r.version ? ` · v${r.version}` : ''}{r.detail ? `: ${r.detail}` : ''} <span className="hc-mute">{ago(r.created_at)}</span></div>)}</div>}
+          {g.reports.length > 0 && <div className="reply">{g.reports.map((r: any, i: number) => <div key={i} className="hc-small"><b>{GAME_REASONS()[r.reason] || r.reason}</b> · {r.name}{r.version ? ` · v${r.version}` : ''}{r.detail ? `: ${r.detail}` : ''} <span className="hc-mute">{ago(r.created_at)}</span> {r.ai_risk != null && <AiHint ai={{ risk: r.ai_risk, severity: r.ai_severity }} />}</div>)}</div>}
           <footer>
             <Button size="sm" variant="secondary" disabled={busy === g.id} onClick={() => void decide(g, 'dismiss', t('Reports dismissed; the game is back in the store.', '已驳回举报，游戏已回到商店。'))}>{t('Dismiss reports and show it', '驳回举报并恢复显示')}</Button>
             {!g.hidden_at || g.open > 0 ? <Button size="sm" variant="danger" disabled={busy === g.id} onClick={() => void decide(g, 'hide', t('The game stays hidden from the store.', '游戏将继续在商店中隐藏。'))}>{t('Uphold and keep it hidden', '维持举报并保持隐藏')}</Button> : null}
@@ -927,6 +1118,7 @@ function Reports() {
                     <span className="hc-small">{r.target.email}</span>
                     {r.target.status !== 'active' && <Badge tone="bad">{r.target.status}</Badge>}
                     {r.target.reports > 1 && <Badge tone="accent">{t('{n} reports', '{n} 次举报', { n: r.target.reports })}</Badge>}
+                    {r.status === 'open' && <AiHint ai={r.ai} />}
                   </span>
                   <span className="hc-small">{dateTime(r.created_at)}</span>
                 </div>
@@ -956,6 +1148,155 @@ function Reports() {
           </div>
         )}
       </section>
+    </div>
+  );
+}
+
+// ---- helpdesk: support requests (src/support.ts) and the AI layer (src/ai.ts) --------------------------------------
+// The AI orders the queue and offers a draft or a translation; the admin reads, edits and sends every answer.
+const pct = (p: number | null | undefined) => p == null ? '—' : `${Math.round(p * 100)}%`;
+const SUPPORT_CAT = (): Record<string, string> => ({
+  purchase: t('Purchase or refund', '购买或退款'), account: t('Account or sign-in', '账户或登录'), security: t('Security or fraud', '安全或欺诈'),
+  game_problem: t('Game does not work', '游戏故障'), creator_money: t('Creator earnings', '创作者收益'), creator_publishing: t('Creator publishing', '创作者发布'),
+  report_abuse: t('Report', '举报'), other: t('Other', '其他'),
+});
+const SEVERITY = (): Record<string, string> => ({ none: t('nothing wrong', '无问题'), low: t('minor', '轻微'), high: t('serious', '严重'), critical: t('critical', '紧急') });
+/** The AI's hint on a report: how likely it breaks the rules, and how serious. A hint only. */
+function AiHint({ ai }: { ai?: { risk: number; severity: string } | null }) {
+  if (!ai) return null;
+  const tone = ai.severity === 'critical' ? 'bad' : ai.severity === 'high' ? 'warn' : 'neutral';
+  return <Badge dot={false} tone={tone as any}>{t('AI hint: {p} likely, {s}', 'AI 提示：违规可能 {p}，{s}', { p: pct(ai.risk), s: SEVERITY()[ai.severity] || ai.severity })}</Badge>;
+}
+const SUPPORT_STATUS = (): [string, string][] => [['waiting', t('Waiting', '待回复')], ['answered', t('Answered', '已回复')], ['closed', t('Closed', '已关闭')], ['all', t('All', '全部')]];
+
+function HelpdeskTicket({ id, onChanged }: { id: string; onChanged: () => void }) {
+  // keyed by id by its caller, and the stale check below too: an answer typed for one request never goes to another
+  const { data, error, stale, reload } = useData<{ ticket: any }>(`/admin/support/${id}`);
+  const { user } = useApp();
+  const [text, setText] = useState(''), [busy, setBusy] = useState<string | null>(null), [err, setErr] = useState<string | null>(null);
+  const [tr8, setTr8] = useState<Record<string, string>>({});
+  useEffect(() => { setText(''); setTr8({}); setErr(null); }, [id]);
+  const tk = stale || data?.ticket?.id !== id ? null : data?.ticket;
+  const run = async (k: string, f: () => Promise<void>) => { setBusy(k); setErr(null); try { await f(); } catch (e) { setErr((e as Error).message); } finally { setBusy(null); } };
+  const draft = () => run('draft', async () => { const r = await api<{ draft: string }>(`/admin/support/${id}/draft`, { method: 'POST' }); setText(r.draft); });
+  const translate = () => run('tr', async () => {
+    const r = await api<{ translations: { id: string; text: string | null }[] }>(`/admin/support/${id}/translate`, { body: { target: (user as any)?.lang === 'zh' ? 'zh' : 'en' } });
+    setTr8(Object.fromEntries(r.translations.filter((x) => x.text).map((x) => [x.id, x.text!])));
+  });
+  const reply = (close: boolean) => run(close ? 'close-reply' : 'reply', async () => { await api(`/admin/support/${id}/reply`, { body: { body: text, close } }); setText(''); await reload(); onChanged(); });
+  const status = (s: 'open' | 'closed') => run(s, async () => { await api(`/admin/support/${id}/status`, { body: { status: s } }); await reload(); onChanged(); });
+  if (error && !data) return <Fail error={error} retry={reload} />;
+  if (!tk) return <div className="ap-panel"><SkLines lines={6} /></div>;
+  return (
+    <div className="ap-panel hc-col" style={{ gap: 12 }}>
+      <div className="hc-row wrap" style={{ gap: 8 }}>
+        <b style={{ fontSize: 'var(--fs-lg)' }}>{tk.subject}</b>
+        <Badge dot={false}>{tk.site === 'creator' ? t('Creator', '创作者') : t('Player', '玩家')}</Badge>
+        {tk.source !== 'form' && <Badge dot={false} tone="info">{t('From the assistant', '由助手转来')}</Badge>}
+        <Badge dot={false}>{tk.lang}</Badge>
+      </div>
+      <div className="hc-small">{tk.user?.name} · {tk.user?.email} · {dateTime(tk.created_at)}</div>
+      {tk.ai && (
+        <div className="surface-sub" style={{ padding: '8px 12px', borderRadius: 12 }}>
+          <span className="hc-small"><b>{t('AI hint', 'AI 提示')}</b>: {SUPPORT_CAT()[tk.ai.category] || tk.ai.category} · {t('urgency {p}', '紧急度 {p}', { p: pct(tk.ai.urgency) })} · {t('needs a staff decision {p}', '需人工决定 {p}', { p: pct(tk.ai.human) })} <span className="hc-mute">({tk.ai.model})</span></span>
+        </div>
+      )}
+      {tk.context?.messages?.length > 0 && (
+        <details className="surface-sub" style={{ padding: '8px 12px', borderRadius: 12 }}>
+          <summary className="hc-small" style={{ cursor: 'pointer' }}>{t('The assistant conversation it came from ({n} messages)', '转来前与助手的对话（{n} 条）', { n: tk.context.messages.length })}</summary>
+          <div className="hc-col" style={{ gap: 6, marginTop: 8 }}>{tk.context.messages.map((m: any, i: number) => <div key={i} className="hc-small" style={{ whiteSpace: 'pre-wrap' }}><b>{m.role === 'user' ? t('Person', '用户') : t('Assistant', '助手')}:</b> {m.text}</div>)}</div>
+        </details>
+      )}
+      <div className="hc-col" style={{ gap: 8 }}>
+        {tk.messages.map((m: any) => (
+          <div key={m.id} className="surface-sub" style={{ padding: '10px 12px', borderRadius: 12, background: m.author === 'support' ? 'rgb(var(--accent-rgb) / .08)' : undefined }}>
+            <div className="hc-small hc-mute">{m.author === 'support' ? t('Support', '客服') : tk.user?.name} · {ago(m.created_at)}</div>
+            <div style={{ whiteSpace: 'pre-wrap' }}>{m.body}</div>
+            {tr8[m.id] && <div className="hc-small" style={{ whiteSpace: 'pre-wrap', marginTop: 6 }}><b>{t('Translation', '译文')}:</b> {tr8[m.id]}</div>}
+          </div>
+        ))}
+      </div>
+      <textarea className="input hc-textarea" rows={6} value={text} maxLength={4000} onChange={(e) => setText(e.target.value)} placeholder={t('Your answer. It is emailed to the person and shown on their Help and support page.', '你的回复。会通过邮件发给用户，并显示在其“帮助与客服”页面。')} />
+      {err && <Notice tone="bad">{err}</Notice>}
+      <div className="hc-row wrap" style={{ gap: 8 }}>
+        <Button size="sm" variant="primary" disabled={!!busy || text.trim().length < 2} loading={busy === 'reply'} onClick={() => void reply(false)}>{t('Send answer', '发送回复')}</Button>
+        <Button size="sm" variant="secondary" disabled={!!busy || text.trim().length < 2} loading={busy === 'close-reply'} onClick={() => void reply(true)}>{t('Send and close', '发送并关闭')}</Button>
+        <Button size="sm" variant="ghost" disabled={!!busy} loading={busy === 'draft'} onClick={() => void draft()}>{t('Draft with AI', 'AI 起草')}</Button>
+        <Button size="sm" variant="ghost" disabled={!!busy} loading={busy === 'tr'} onClick={() => void translate()}>{t('Translate', '翻译')}</Button>
+        <span className="hc-spacer" />
+        {tk.status === 'closed'
+          ? <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void status('open')}>{t('Reopen', '重新打开')}</Button>
+          : <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void status('closed')}>{t('Close without answer', '直接关闭')}</Button>}
+      </div>
+      <p className="hc-small hc-mute">{t('AI drafts are suggestions: check every fact, and never promise a refund or an account change you have not made.', 'AI 草稿仅供参考：请核对每个事实，不要承诺尚未执行的退款或账户变更。')}</p>
+    </div>
+  );
+}
+
+function AiUsage() {
+  const { data, error, reload } = useData<any>('/admin/ai-usage?days=7');
+  if (error && !data) return <Fail error={error} retry={reload} />;
+  if (!data) return <SkTable />;
+  const cost = (m: number) => `$${(Number(m || 0) / 1e6).toFixed(4)}`;
+  const total = data.rows.reduce((a: number, r: any) => a + Number(r.cost_micro || 0), 0);
+  return (
+    <section className="ap-sec">
+      <header><h2>{t('AI usage, last 7 days', 'AI 用量（近 7 天）')}</h2><span className="hc-spacer" /><span className="hc-small">{t('Total {c}', '合计 {c}', { c: cost(total) })}</span></header>
+      <Table dense>
+        <thead><tr><th>{t('Task', '任务')}</th><th>{t('Models, in order', '模型（按顺序）')}</th><th>{t('Calls', '调用')}</th><th>{t('Failed', '失败')}</th><th>{t('Fallbacks', '回退')}</th><th>{t('Avg time', '平均耗时')}</th><th>{t('Cost', '成本')}</th></tr></thead>
+        <tbody>{data.tasks.map((task: any) => {
+          const rows = data.rows.filter((r: any) => r.task === task.id), calls = rows.reduce((a: number, r: any) => a + Number(r.calls), 0);
+          const ok = rows.reduce((a: number, r: any) => a + Number(r.ok), 0), fb = rows.reduce((a: number, r: any) => a + Number(r.fallbacks), 0);
+          const ms = calls ? Math.round(rows.reduce((a: number, r: any) => a + Number(r.avg_ms) * Number(r.calls), 0) / calls) : 0;
+          return (
+            <tr key={task.id}>
+              <td><b>{task.id}</b><div className="hc-small hc-mute">{task.about}</div></td>
+              <td className="hc-small">{task.models.join(' → ')}{task.overridden && <> <Badge dot={false} tone="info">{t('set in Settings', '已在设置中修改')}</Badge></>}</td>
+              <td>{num(calls)}</td><td>{num(calls - ok)}</td><td>{num(fb)}</td><td>{calls ? `${ms} ms` : '—'}</td><td>{cost(rows.reduce((a: number, r: any) => a + Number(r.cost_micro || 0), 0))}</td>
+            </tr>
+          );
+        })}</tbody>
+      </Table>
+      <p className="hc-small hc-mute">{t('Change a task\'s models under Settings, AI ("task=model,model; …"). Costs are estimated from the tokens each call reported and the published price per model.', '可在“参数设置 → AI”中修改任务使用的模型（格式："任务=模型,模型; …"）。成本根据每次调用返回的 token 数和各模型公布的单价估算。')}</p>
+    </section>
+  );
+}
+
+function Helpdesk() {
+  const [status, setStatus] = useState('waiting'), [page, setPage] = useState(1);
+  const [open, setOpen] = useState<string | null>(() => new URLSearchParams(location.search).get('ticket'));
+  useEffect(() => { setPage(1); }, [status]);
+  const { data, error, loading, reload } = useData<any>(`/admin/support?status=${status}&page=${page}&per_page=${ADMIN_PAGE_SIZE}`);
+  return (
+    <div className="ap-flow">
+      <section className="ap-sec">
+        <header>
+          <h2>{t('Support requests', '客服请求')}</h2>
+          {data && <Badge dot={false} tone={data.waiting ? 'accent' : 'neutral'}>{t('{n} waiting', '{n} 条待回复', { n: data.waiting })}</Badge>}
+          <span className="hc-spacer" />
+          <Segmented options={SUPPORT_STATUS() as [string, string][]} value={status} onChange={setStatus} />
+        </header>
+        {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <SkTable /> : (
+          <div className="ap-split" style={{ alignItems: 'start' }}>
+            <div className="hc-col" style={{ gap: 6 }}>
+              {!data.tickets.length ? <div className="ap-panel"><p className="hc-mute">{t('No requests here.', '这里没有请求。')}</p></div> : data.tickets.map((x: any) => (
+                <button key={x.id} type="button" className="ap-panel" onClick={() => setOpen(x.id)} style={{ textAlign: 'left', cursor: 'pointer', background: open === x.id ? 'rgb(var(--accent-rgb) / .1)' : undefined, border: 0, font: 'inherit', color: 'inherit', display: 'grid', gap: 4 }}>
+                  <span className="hc-row wrap" style={{ gap: 6 }}>
+                    <b>{x.subject}</b>
+                    {x.ai_urgency != null && x.ai_urgency >= 0.7 && <Badge dot={false} tone="bad">{t('urgent', '紧急')}</Badge>}
+                    {x.ai_human != null && x.ai_human >= 0.7 && <Badge dot={false} tone="warn">{t('needs a decision', '需人工决定')}</Badge>}
+                    {x.source !== 'form' && <Badge dot={false} tone="info">{t('assistant', '助手')}</Badge>}
+                  </span>
+                  <span className="hc-small hc-mute">{x.name} · {x.ai_category ? SUPPORT_CAT()[x.ai_category] || x.ai_category : t('not sorted yet', '尚未分类')} · {ago(x.updated_at)}</span>
+                </button>
+              ))}
+              <ListPager page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
+            </div>
+            {open ? <HelpdeskTicket key={open} id={open} onChanged={reload} /> : <div className="ap-panel"><p className="hc-mute">{t('Pick a request to read and answer it.', '选择一条请求查看并回复。')}</p></div>}
+          </div>
+        )}
+      </section>
+      <AiUsage />
     </div>
   );
 }
