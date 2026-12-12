@@ -279,7 +279,8 @@ api.post('/auth/login', async (c) => {
   catch (e) { if (!(await hasMark(c.env, 'loginok:' + email + '|' + net))) throw e; }
   const u = await c.env.DB.prepare("SELECT id, name, status, role FROM users WHERE email = ? AND status != 'deleted'").bind(email).first<{ id: string; name: string; status: string; role: string }>();
   if (await adminSiteGate(c) && (!u || u.role !== 'admin' || u.status !== 'active')) {
-    console.warn(JSON.stringify({ event: 'admin_login_refused', email, net }));
+    // the address is masked in the log (audit R22): enough to spot a pattern, not a list of who tried
+    console.warn(JSON.stringify({ event: 'admin_login_refused', email: email.replace(/^(.)[^@]*/, '$1***'), net }));
     throw adminOnlyError();
   }
   const lang = pageLang(c.req.raw), { handle, code } = await startCode(c.env, 'login', email, u?.id || null);
