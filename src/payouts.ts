@@ -270,6 +270,13 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
   const details: Record<string, string> = {};
   for (const f of req.fields) if (typed[f.key] !== undefined && typed[f.key] !== '') details[f.key] = typed[f.key];
   const r = await api.createRecipient({ currency, type, holder: p!.legal_name, details });
+  // The same account linked again (F14): Wise answers with the recipient already on file, for the same route and account.
+  // Nothing changes then: no new wait, no reset of passed checks, no "account changed" mail. Only a recipient Wise could
+  // not check yet (retry, blocked) is checked again, still without a new wait.
+  const pp = p as PayoutProfile & { recipient_hash?: string | null };
+  const same = !!p!.wise_recipient_id && r.id === p!.wise_recipient_id && r.type === p!.recipient_type && r.currency.toUpperCase() === String(p!.recipient_currency || '').toUpperCase()
+    && (last4Of(details) || null) === (p!.recipient_last4 || null) && (r.accountHash ?? null) === (pp.recipient_hash ?? null);
+  if (same && p!.verification_status !== 'retry' && p!.verification_status !== 'blocked') return p!;
   // Wise's live transfer requirements for this route (never a hard-coded list, owner's decision 2026-12-12): a route
   // asking for a detail the platform cannot fill is refused now, not when the first withdrawal is sent. No answer from
   // Wise: the check is left to the transfer itself.
@@ -287,7 +294,7 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
   const last4 = last4Of(details), summary = `${type.replace(/_/g, ' ')}${last4 ? ` ••${last4}` : ''}`;
   // A change of payout account (any account linked before) is used only after a wait, and the creator is told, so a
   // takeover of the account cannot redirect money at once. A withdrawal already submitted keeps its own recipient.
-  const changed = !!(old || p!.recipient_summary), usable = changed ? t + Math.max(0, s.payout_account_hold_hours) * 3600000 : t;
+  const changed = !same && !!(old || p!.recipient_summary), usable = same ? Math.max(t, p!.recipient_usable_at || 0) : changed ? t + Math.max(0, s.payout_account_hold_hours) * 3600000 : t;
   await env.DB.batch([
     env.DB.prepare(`UPDATE payout_profiles SET wise_recipient_id = ?, recipient_currency = ?, recipient_type = ?, recipient_summary = ?, recipient_verified_at = ?, recipient_usable_at = ?,
         recipient_country = ?, recipient_holder = ?, recipient_last4 = ?, verification_type = ?, verification_outcome = ?, verification_resolved_name = ?, verification_status = ?, verification_attempts = ?,
@@ -571,7 +578,7 @@ async function saveTransfer(env: Env, id: string, tr: { id: string; status: stri
  * The scheduled job: funds authorised withdrawals and follows the ones on their way. Each payout is handled on its own,
  * so one held or failing route never stops the others. Ordinary withdrawals need no operator.
  */
-export type RunSettings = Pick<Settings, 'payouts_enabled' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & GateSettings & RiskSettings;
+export type RunSettings = Pick<Settings, 'payouts_enabled' | 'payout_recipient_currencies' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & GateSettings & RiskSettings;
 
 /** The lease every payout run and Wise webhook takes (src/locks.ts): one consumer works the payout queue at a time. */
 export const PAYOUT_LEASE = 'payouts';
@@ -756,6 +763,13 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   if (p.status === 'held' && p.action_due_at && p.action_due_at < now()) {
     const why = ENDING_REASONS.has(String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || '')) ? 'Cancelled: this payout route could not be used in time' : 'Cancelled: the required step was not completed in time';
     return (await restore(env, p, 'canceled', why, { unfunded: true })) ? 'action_expired' : 'raced';
+  }
+  // A currency the owner closed after the withdrawal was authorised: nothing goes to Wise; the amount returns and the
+  // creator is asked to choose another payout currency (re-verification, 09 AC6).
+  if (!currencyAllowed(s, p.target_currency)) {
+    if (!(await restore(env, p, 'canceled', 'Cancelled: payouts in this currency are no longer available', { unfunded: true }))) return 'raced';
+    await payoutActionMail(env, p.user_id, 'currency_closed', { until: now() }).catch((e) => console.error('payout currency mail failed', e));
+    return 'currency_closed';
   }
   // Before funding: the creator is still eligible, the recipient is still the one authorised, and later refunds or
   // disputes have not taken back what the reservation stands on.

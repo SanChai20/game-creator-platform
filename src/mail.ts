@@ -137,10 +137,11 @@ const PAYOUT_ACTIONS: Record<string, string> = {
   tax_form_expired: 'Your tax form has expired, so withdrawals are paused. Please send a new form by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
   identity_check: 'Your withdrawal is waiting for an identity check (a document and a selfie). Please complete it by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
   tax_renewal: 'Your tax form expires on {until} UTC. Please send a new one before then: from that date withdrawals are paused until a valid form is on file.',
+  currency_closed: 'Payouts in your payout currency are no longer available, so your withdrawal was cancelled and its amount returned to your available earnings. Choose another payout currency, then request the withdrawal again.',
   email_changed: 'The sign-in email of your account was changed. For your safety, withdrawals wait until {until} UTC. If you did not make this change, contact support at once.',
 };
 const PAYOUT_SUBJECTS: Record<string, string> = {
-  account_changed: 'your payout account was changed', tax_renewal: 'your tax form expires soon', email_changed: 'withdrawals wait after your email change',
+  account_changed: 'your payout account was changed', tax_renewal: 'your tax form expires soon', email_changed: 'withdrawals wait after your email change', currency_closed: 'your withdrawal was cancelled',
 };
 
 /** Tells a creator about a step they need to take for a withdrawal, or that their payout account changed (v7.3 §7). */

@@ -911,3 +911,34 @@ test('re-verification observations: a non-cash REJECTED funding alerts once; a l
   assert.equal(p.action_due_at, null, 'no deadline left on a funded withdrawal');
   balanced(env);
 });
+
+test('re-verification F14: linking the same account again changes nothing: no wait, no reset, no mail', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  const acct = { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } };
+  const first = await P.bindRecipient(env, S, 'u_maker', acct, wise);
+  env.DB.sql.exec("UPDATE payout_profiles SET recipient_usable_at = 0, verification_status = 'fallback_passed', fallback_doc_reviewed_at = 5, fallback_doc_reviewed_by = 'admin'");
+  const make = wise.createRecipient.bind(wise);
+  wise.createRecipient = async (a) => ({ ...(await make(a)), id: first.wise_recipient_id });   // Wise: same account, same recipient
+  const again = await P.bindRecipient(env, S, 'u_maker', acct, wise);
+  assert.equal(again.wise_recipient_id, first.wise_recipient_id);
+  assert.equal(again.recipient_usable_at, 0, 'no new wait');
+  assert.equal(again.verification_status, 'fallback_passed', 'passed checks kept');
+  assert.equal(again.fallback_doc_reviewed_at, 5);
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM payout_recipients WHERE replaced_at IS NOT NULL').get().n, 0);
+  // another account is still a change: it waits
+  wise.createRecipient = make;
+  const other = await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '87654321' } }, wise);
+  assert.ok(other.recipient_usable_at > Date.now() + 47 * 3600000);
+});
+
+test('re-verification 09 AC6: a withdrawal in a currency closed after authorisation is cancelled before Wise, amount returned', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  const r = await P.runPayouts(env, { ...S, payout_recipient_currencies: 'EUR,USD' }, wise);
+  assert.equal(r.currency_closed, 1);
+  const p = payout(env, id);
+  assert.equal(p.status, 'canceled');
+  assert.equal(p.wise_transfer_id, null, 'nothing went to Wise');
+  assert.equal((await P.balanceOf(env, 'u_maker')).reserved, 0);
+  balanced(env);
+});
