@@ -4,7 +4,7 @@
 // a new one, the list of earlier ones, and deleting one or all of them.
 import './assistant.css';
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ago, api, getLang, t } from './lib';
+import { ago, api, getLang, navigate, t } from './lib';
 import { ask } from './ask';
 import { Button } from './ui';
 import { Icon } from './ui/icons';
@@ -23,9 +23,12 @@ const TOOL_LABEL = (name: string) => ({
   my_game: t('Checking your game', '查看你的游戏'),
   store_game: t('Checking the game page', '查看游戏页面'),
   store: t('Checking the store', '查看商店'),
+  my_buyer_message: t('Reading a buyer message', '阅读买家留言'),
+  draft_buyer_reply: t('Drafting a reply for you to review', '起草回复，等你确认'),
 } as Record<string, string>)[name] || t('Looking it up', '查询中');
 
 const STARTERS = () => [
+  t('Summarize my pending buyer messages and draft replies', '总结待处理的买家留言并起草回复'),
   t('How do refunds work for my paid game?', '我的付费游戏怎么处理退款？'),
   t('How much have my games sold, and how do players pay me?', '我的游戏卖了多少，玩家如何向我付款？'),
   t('Which games have I played the most?', '我玩得最多的是哪些游戏？'),
@@ -257,6 +260,12 @@ function Panel({ onClose }: { onClose: () => void }) {
                 {!!m.tools?.length && <div className="as-tools">{[...new Set(m.tools)].map((n) => <span key={n} className="chip">{TOOL_LABEL(n)}</span>)}</div>}
                 {m.text ? <AnswerText text={m.text} /> : m.pending ? <p className="mute as-typing">{activity || t('Thinking', '思考中')}<span aria-hidden="true">…</span></p> : null}
                 {m.pending && m.text && activity && <p className="mute as-typing">{activity}<span aria-hidden="true">…</span></p>}
+                {!m.pending && m.tools?.includes('draft_buyer_reply') && (
+                  <div className="as-draft surface-sub">
+                    <p>{t('Drafts are not sent. Review, edit and send each one yourself.', '草稿不会自动发送，请逐条检查、修改后自己发送。')}</p>
+                    <Button size="sm" variant="ink" onClick={() => { onClose(); navigate('/console/messages'); }}><Icon kind="inbox" />{t('Review drafts', '去审阅草稿')}</Button>
+                  </div>
+                )}
               </div>
             ))}
           {error && <p className="as-error" role="alert">{error}</p>}

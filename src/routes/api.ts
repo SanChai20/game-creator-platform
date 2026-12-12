@@ -28,7 +28,7 @@ import { authorizePayout, bindRecipient, cancelPayout, confirmReceipt, payoutReq
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
 import { autoRefundSmall, gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund, syncStripeRefunds } from '../refunds';
-import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, CASE_FILTERS, creatorCases, creatorRefund, type CaseFilter, creatorWrite, escalate } from '../purchase-help';
+import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, CASE_FILTERS, creatorCases, creatorRefund, type CaseFilter, creatorWrite, escalate, saveDraft } from '../purchase-help';
 import { liveSkill, setSkillPrice, skillCopied, skillCoverage, skillLangCodes, skillSalesOf, storeItem, storeList } from '../skills';
 import { enqueue } from '../pipeline';
 import { matureOf } from '../../web/src/gamemeta';
@@ -2165,6 +2165,18 @@ api.post('/console/purchase-help/:id/reply', async (c) => {
   await rateLimit(c.env, 'pchelp:' + u.id, 60, 3600);
   const b = await c.req.json<{ body?: string }>().catch(() => ({} as any));
   return c.json({ case: await caseView(c.env, await creatorWrite(c.env, u.id, c.req.param('id'), b, c.get('origin')), 'creator') });
+});
+// A reply drafted for the creator to review (by the creator assistant, which says so in a header, or by the creator):
+// kept on the conversation, never sent. The creator sends it from the conversation (POST .../reply). DELETE drops it.
+api.put('/console/purchase-help/:id/draft', async (c) => {
+  const u = requireUser(c);
+  await rateLimit(c.env, 'pchelpdraft:' + u.id, 120, 3600);
+  const b = await c.req.json<{ body?: string }>().catch(() => ({} as any));
+  return c.json({ case: await caseView(c.env, await saveDraft(c.env, u.id, c.req.param('id'), { body: b.body }, 'assistant'), 'creator') });
+});
+api.delete('/console/purchase-help/:id/draft', async (c) => {
+  const u = requireUser(c);
+  return c.json({ case: await caseView(c.env, await saveDraft(c.env, u.id, c.req.param('id'), { body: '' }, 'assistant'), 'creator') });
 });
 // The creator refunds the sale from their own Stripe account: money moves, so it needs a fresh proof it is them (audit H2).
 api.post('/console/purchase-help/:id/refund', async (c) => {
