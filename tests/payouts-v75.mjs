@@ -860,3 +860,31 @@ test('R11: the funded mark and its journal entry are one write; an older mark wi
   await P.runPayouts(env, S, wise);
   assert.equal(entries(), 3, 'never twice');
 });
+
+test('re-verification F15: earnings that fall after the transfer exists cancel it at Wise and return the amount once', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  wise.fundAnswer = { status: 'REJECTED', errorCode: 'security.step_required' };
+  await P.runPayouts(env, S, wise);
+  delete wise.fundAnswer;
+  env.DB.sql.exec(`INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'adjustment', -100000, 'adj1', 'refund', 0, 0, 'gbp', 'adj1')`);
+  const r = await P.runPayouts(env, S, wise);
+  assert.equal(r.canceled_refund, 1);
+  const p = payout(env, q.id);
+  assert.equal(p.status, 'canceled');
+  assert.equal(p.funded_at, null);
+  assert.equal([...wise.transfers.values()][0].status, 'cancelled');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE event_key = 'payout_returned:' || ?").get(q.id).n, 1);
+  await P.runPayouts(env, S, wise);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE event_key = 'payout_returned:' || ?").get(q.id).n, 1, 'returned once');
+});
+
+test('re-verification F15: a suspended account after the transfer exists alerts the admins once', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  wise.fundAnswer = { status: 'REJECTED', errorCode: 'security.step_required' };
+  await P.runPayouts(env, S, wise);
+  env.DB.sql.exec("UPDATE users SET status = 'suspended' WHERE id = 'u_maker'");
+  await P.runPayouts(env, S, wise);
+  const p = payout(env, q.id);
+  assert.match(p.hold_reason, /^prefund:/);
+  assert.match(env.DB.sql.prepare("SELECT alerted_reason FROM payouts WHERE id = ?").get(q.id).alerted_reason, /^prefund:/);
+});

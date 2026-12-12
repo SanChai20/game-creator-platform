@@ -1060,7 +1060,20 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     // and the amount returned (above). Following, refunds and returns go on whatever the reason.
     const block = await fundBlock(env, s, p);
     if (block) {
+      // Earnings that no longer cover it (a refund, a dispute, an adjustment): stopped like step() stops one with no
+      // transfer yet. The unfunded transfer is cancelled at Wise and the reservation returned once Wise confirms; until
+      // then it stays held and the cancel is asked again on the next run (re-verification F15).
+      if (block === 'earnings_reduced') {
+        const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown) return null; throw err; });
+        if (c?.status === WISE_CANCELLED) return (await restore(env, p, 'canceled', 'Stopped before sending: your cleared earnings went down (a refund, a dispute, or sales placed under review)')) ? 'canceled_refund' : 'raced';
+        await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'prefund:earnings_reduced' });
+        return 'cancel_pending';
+      }
       const ends = ACTION_REASONS.has(block) || ENDING_REASONS.has(block) || block === 'currency_closed';
+      // a hold with no end that only an admin can lift (a suspended account, a risk review) is told to the admins once
+      // (re-verification F15, 08 PF3); the owner's own pause is not
+      if (!ends && block !== 'payouts_paused') await alertOnce(env, p, `prefund:${block}`, 'a withdrawal waits before funding', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}, Wise transfer ${p.wise_transfer_id}) by ${p.user_id} was not funded: ${block}.`,
+        'The transfer stays unfunded at Wise. Lift the condition and the next run funds it, or cancel it in Admin, Payouts.']);
       await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: ends ? p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000 : p.action_due_at ?? null });
       return 'prefund_hold';
     }
