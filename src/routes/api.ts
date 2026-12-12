@@ -101,7 +101,7 @@ import { pageMeta, parsePage } from '../paging';
 import { normalizeProjectIds } from '../mcp/scope';
 import { addSeen, clearSeen, seenList, setPrefs } from '../account-prefs';
 import { counterInfo, receiveCounter, receiveNotice, type NoticeInput } from '../copyright';
-import { creatorRiskStatus, fileAppeal } from '../risk';
+import { creatorRiskStatus, fileAppeal, saleStopped } from '../risk';
 import { answerSafety, openSafetyCheck, recordSecurity } from '../safety';
 
 type App = { Bindings: Env; Variables: AppVariables };
@@ -1863,10 +1863,14 @@ api.get('/media/*', async (c) => {
 async function sellerOf(env: Env, projectId: string): Promise<{ name: string; ready: boolean }> {
   // Payments v5: the platform sells every game on its own account; a creator's game is for sale once the creator is active
   // and has given their payout details (/legal/creators §1).
-  const o = await env.DB.prepare('SELECT u.status, u.name, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id) AS payout_ready FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?').bind(projectId)
-    .first<{ status: string; name: string; payout_ready: number }>();
+  const o = await env.DB.prepare(`SELECT u.status, u.name, p.hidden_reason, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id) AS payout_ready,
+      (SELECT finding_level FROM risk_cases rc WHERE rc.creator_id = u.id) AS finding_level FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?`).bind(projectId)
+    .first<{ status: string; name: string; hidden_reason: string | null; payout_ready: number; finding_level: number | null }>();
   // nothing of a suspended creator is sold (audit H6): their games stay with the players who own them, unlisted
-  const ready = !!o && o.status === 'active' && !!o.payout_ready;
+  // Audit R04: hiding a game from the store's lists (reports, an admin) leaves its own page and sale alone, but a hiding
+  // that stops the sale does stop it, also through a direct link: a confirmed sanctions or off-platform finding. A
+  // creator with an L4 finding (sanctions, minors) is paid nothing in any form, so nothing of theirs is sold either.
+  const ready = !!o && o.status === 'active' && !!o.payout_ready && !saleStopped(o.hidden_reason, o.finding_level);
   return { name: o?.name || '', ready };
 }
 
