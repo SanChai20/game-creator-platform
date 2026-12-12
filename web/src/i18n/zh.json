@@ -328,5 +328,7 @@
   "hold": "暂扣",
   "Business hours to answer a creator's appeal": "回复创作者申诉的时限（工作小时）",
   "A sale showing two weak facts of different kinds (a link to the creator and a risky payment rating or a ghost buyer): hold it for review": "同一笔销售同时出现两种不同类型的弱迹象（与创作者有关联，且付款风险评级偏高或买家为幽灵买家）时：暂扣待审核",
-  "This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.": "这笔付款正在与你的发卡行争议中，是否退款由争议结果决定。"
+  "This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.": "这笔付款正在与你的发卡行争议中，是否退款由争议结果决定。",
+  "Choose a currency": "选择币种",
+  "We no longer pay in {cur}. Choose another currency to receive.": "我们已不再以 {cur} 付款，请选择其他收款币种。"
 }
