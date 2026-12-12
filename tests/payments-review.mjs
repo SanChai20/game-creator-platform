@@ -871,3 +871,13 @@ test('Wise webhooks: the missing profile subscriptions are listed, then added to
     assert.ok(posts.every((p) => p.delivery.url === url && p.delivery.version === '4.0.0'));
   } finally { globalThis.fetch = real; }
 });
+
+test('Wise webhooks: a 429 is waited out once, then reported as too many requests', async () => {
+  const env = { WISE_API_BASE: 'https://api.wise-sandbox.com', WISE_API_TOKEN: 't', WISE_PROFILE_ID: '42' };
+  const real = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response('{}', { status: 429, headers: { 'retry-after': '0' } }); };
+  try { await assert.rejects(W.wiseWebhookSetup(env, 'https://hearthcade.com/api/wise/webhook', true), (e) => e.status === 429); }
+  finally { globalThis.fetch = real; }
+  assert.equal(calls, 2);
+});

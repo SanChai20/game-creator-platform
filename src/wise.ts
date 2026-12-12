@@ -568,9 +568,17 @@ export async function wiseWebhookSetup(env: Env, url: string, apply: boolean): P
   if (!mode || mode === 'mock' || !env.WISE_API_TOKEN || !env.WISE_PROFILE_ID) throw new AppError(503, 'Payouts are not configured yet.', 'payouts_unavailable');
   const base = String(env.WISE_API_BASE).replace(/\/$/, ''), path = `/v3/profiles/${encodeURIComponent(String(env.WISE_PROFILE_ID))}/subscriptions`;
   const call = async (method: string, body?: unknown): Promise<any> => {
-    let r: Response;
-    try { r = await fetch(base + path, { method, headers: { authorization: `Bearer ${env.WISE_API_TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) }); }
-    catch (e) { throw new WiseUnknown(`Wise could not be reached: ${redact((e as Error).message)}`); }
+    let r!: Response;
+    // a 429 is waited out once, as Retry-After asks (at most 10 s); still refused, the admin is told to try again later
+    for (let tries = 0; tries < 2; tries++) {
+      try { r = await fetch(base + path, { method, headers: { authorization: `Bearer ${env.WISE_API_TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) }); }
+      catch (e) { throw new WiseUnknown(`Wise could not be reached: ${redact((e as Error).message)}`); }
+      if (r.status !== 429) break;
+      const wait = retryAfterMs(r.headers.get('retry-after'));
+      if (tries > 0 || wait > 10000) break;
+      await new Promise((ok) => setTimeout(ok, wait));
+    }
+    if (r.status === 429) throw new WiseRateLimited('Wise: HTTP 429');
     const j = await r.json<any>().catch(() => ({}));
     if (!r.ok) throw new AppError(502, `Payout service: ${redact(j?.errors?.[0]?.message || j?.message || j?.error || `HTTP ${r.status}`)}`, 'wise_error', String(j?.errors?.[0]?.code || ''));
     return j;
