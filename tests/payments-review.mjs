@@ -646,3 +646,126 @@ test('F5: an event whose processing keeps meeting a Stripe error does not hold u
   } finally { globalThis.fetch = real; }
   assert.deepEqual(done, ['evt_next']);
 });
+
+// ---- Wise sandbox findings (2026-12-12) --------------------------------------------------------------------------------
+
+test('sandbox F8: two creators Wise gives the same recipient keep their own rows, and it is not deactivated while one uses it', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  let shared = true;
+  const api = Object.assign(Object.create(wise), { async createRecipient(a) { const r = await wise.createRecipient(a); if (!shared) return r; wise.recipients.set('r_same', { ...wise.recipients.get(r.id) }); return { ...r, id: 'r_same' }; } });
+  for (const u of ['u_maker', 'u_buyer']) {
+    await P.seedFixtureCreator(env, 'admin', u);
+    await P.bindRecipient(env, S, u, { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, api);
+  }
+  assert.deepEqual(env.DB.sql.prepare("SELECT user_id FROM payout_recipients WHERE id = 'r_same' ORDER BY user_id").all().map((r) => r.user_id), ['u_buyer', 'u_maker']);
+  shared = false;
+  await P.bindRecipient(env, S, 'u_buyer', { type: 'sort_code', details: { sortCode: '200000', accountNumber: '55779911' } }, api);
+  assert.equal(wise.recipients.get('r_same').active, true, 'still used by u_maker');
+  assert.equal(env.DB.sql.prepare("SELECT deactivated_at FROM payout_recipients WHERE id = 'r_same' AND user_id = 'u_maker'").get().deactivated_at, null);
+});
+
+test('sandbox F9: Wise\'s email recipient type is never offered and cannot be bound', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  await assert.rejects(P.bindRecipient(env, S, 'u_maker', { type: 'email', details: { email: 'x@y.test' } }, wise), (e) => e.code === 'payout_route_unsupported');
+  assert.equal(wise.recipients.size, 0, 'nothing was created at Wise');
+  const parsed = W.parseRequirements([{ type: 'sort_code', title: 'UK', fields: [] }, { type: 'email', title: 'Email', fields: [{ name: 'Email', group: [{ key: 'email' }] }] }, { type: 'EMAIL', fields: [] }]);
+  assert.deepEqual(parsed.map((x) => x.type), ['sort_code']);
+  const r = await P.payoutRequirements(env, S, 'u_maker', wise);
+  assert.ok(r.types.length > 0);
+  assert.ok(!r.types.some((x) => x.type === 'email'));
+});
+
+test('sandbox F3: a funding Wise refuses outright alerts once, waits an hour, and has an end', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  let calls = 0;
+  const api = Object.assign(Object.create(wise), { async fund() { calls++; throw Object.assign(new (await import('../src/env.ts')).AppError(502, 'Payout service: forbidden', 'wise_error', 'forbidden')); } });
+  await P.runPayouts(env, S, api);
+  let p = payout(env, id);
+  assert.match(p.hold_reason, /^fund_refused:/);
+  assert.equal(p.alerted_reason, 'fund_refused');
+  assert.ok(p.action_due_at > Date.now());
+  await P.runPayouts(env, S, api);
+  assert.equal(calls, 1, 'not called again within the hour');
+});
+
+test('sandbox F5: a sale whose fee cannot be read goes to the settlement holds, and releasing it looks the fee up again', async () => {
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  const real = globalThis.fetch;
+  let good = false;
+  globalThis.fetch = async () => new Response(JSON.stringify({ id: 'pi_1', latest_charge: good ? { balance_transaction: { id: 'txn_1', amount: 1000, fee: 35, net: 965, currency: 'gbp', available_on: 0 } } : { balance_transaction: null } }), { status: 200 });
+  try {
+    for (let i = 0; i < 25; i++) await P.fillProcessingFees(env);
+    assert.equal(row(env).fee_attempts, 20, 'no more tries once out of them');
+    assert.match(row(env).settlement_issue, /^fee unreadable: /);
+    assert.ok((await P.adminPayouts(env)).settlement_holds.some((h) => h.id === row(env).id), 'shown to admins');
+    assert.equal(env.DB.sql.prepare("SELECT evidence_hold FROM creator_ledger WHERE ref = ? AND kind = 'sale'").get(row(env).id).evidence_hold, 1, 'its earnings wait');
+    assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM creator_ledger WHERE ref = ? AND evidence_hold = 0 AND amount_cents != 0').get(row(env).id).n, 0, 'every line of the sale waits');
+    assert.equal(await P.releaseSettlementHold(env, 'game', row(env).id, 'checked in Stripe'), true);
+    assert.equal(row(env).settlement_issue, null);
+    assert.equal(row(env).fee_attempts, 0);
+    env.DB.sql.prepare('UPDATE purchases SET created_at = 0 WHERE id = ?').run(row(env).id); // older than the 30-day window
+    good = true;
+    assert.equal(await P.fillProcessingFees(env), 1, 'a released sale is looked up whatever its age');
+    assert.equal(row(env).processing_cents, 35);
+  } finally { globalThis.fetch = real; }
+});
+
+test('sandbox F5: a refunded sale held for its fee does not take the refund out of the creator\'s other sales', async () => {
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'sale_refund', -(SELECT SUM(amount_cents) FROM creator_ledger WHERE ref = ?1), 'gbp', ?1, 'refund', 0, 0, 'test:refund')").run(row(env).id);
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'sale', 1000, 'gbp', 'other_sale', 'other', 0, 0, 'test:other')").run();
+  env.DB.sql.prepare('UPDATE creator_ledger SET available_at = 0').run();
+  const before = (await P.balanceOf(env, 'u_maker'));
+  assert.equal(before.available, 1000);
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ id: 'pi_1', latest_charge: { balance_transaction: null } }), { status: 200 });
+  try { for (let i = 0; i < 20; i++) await P.fillProcessingFees(env); } finally { globalThis.fetch = real; }
+  assert.match(row(env).settlement_issue, /^fee unreadable: /);
+  const after = await P.balanceOf(env, 'u_maker');
+  assert.equal(after.available, 1000, 'the other sale is still withdrawable in full');
+});
+
+test('a refund booked after a sale\'s earnings were held waits with them', async () => {
+  const env = await sale();
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'sale', 1000, 'gbp', 'other_sale', 'other', 0, 0, 'test:other')").run();
+  env.DB.sql.prepare('UPDATE creator_ledger SET available_at = 0').run();
+  await P.holdForSettlement(env, 'game', row(env).id, 'test hold');
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'refund', -(SELECT SUM(amount_cents) FROM creator_ledger WHERE ref = ?1), 'gbp', ?1, 'refund', 0, 0, 'test:refund')").run(row(env).id);
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 1000);
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'dispute_won', -(SELECT amount_cents FROM creator_ledger WHERE event_key = 'test:refund'), 'gbp', ?1, 'won', 0, 0, 'test:won')").run(row(env).id);
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 1000, 'a restoration waits with the held sale too');
+  env.DB.sql.prepare("DELETE FROM creator_ledger WHERE event_key = 'test:won'").run();
+  await P.releaseSettlementHold(env, 'game', row(env).id, 'checked');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 1000, 'released: the sale and its refund cancel out');
+});
+
+test('sandbox F7: a returned payout keeps no hold reason or next check', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const t = payout(env, id).wise_transfer_id;
+  wise.simulate(t, 'funds_refunded');
+  await P.wiseEvent(env, S, 'd_r', t, 'funds_refunded', wise, { type: 'transfers#refund', refundAmount: 102.00, refundCurrency: 'GBP' });
+  const p = payout(env, id);
+  assert.equal(p.status, 'returned');
+  assert.equal(p.hold_reason, null);
+  assert.equal(p.next_check_at, null);
+  assert.equal(p.note, 'Cancelled before it was sent, and refunded');
+});
+
+test('sandbox F1: a payout failure event is kept with its reason on the payout', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const t = payout(env, id).wise_transfer_id;
+  assert.equal(await P.storeWiseEvent(env, 'd_f', t, '', { type: 'transfers#payout-failure', failureCode: 'ACCOUNT_CLOSED', failureDescription: 'The account is closed' }), true);
+  // the first attempt fails (Wise down): the event stays unprocessed and the reason is recorded when it is retried
+  const down = Object.assign(Object.create(wise), { async transfer() { throw new W.WiseUnknown('down'); }, async getTransfer() { throw new W.WiseUnknown('down'); } });
+  await P.processWiseEvent(env, S, 'd_f', t, down).catch(() => {});
+  if (env.DB.sql.prepare("SELECT processed_at FROM wise_events WHERE id = 'd_f'").get().processed_at == null) await P.processWiseEvent(env, S, 'd_f', t, wise);
+  assert.equal(payout(env, id).wise_failure, 'ACCOUNT_CLOSED: The account is closed');
+  assert.equal(env.DB.sql.prepare("SELECT failure_code FROM wise_events WHERE id = 'd_f'").get().failure_code, 'ACCOUNT_CLOSED');
+  assert.ok(env.DB.sql.prepare("SELECT processed_at FROM wise_events WHERE id = 'd_f'").get().processed_at != null);
+  assert.equal(await P.storeWiseEvent(env, 'd_f', t, '', { type: 'transfers#payout-failure', failureCode: 'ACCOUNT_CLOSED' }), false, 'a redelivery is a duplicate');
+});

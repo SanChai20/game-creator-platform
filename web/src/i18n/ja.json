@@ -6578,6 +6578,7 @@
   "In shadow: {code} ({n} creators)": "シャドー：{code}（クリエイター {n} 人）",
   "Show game details": "ゲームの詳細を表示",
   "Hide details and widen the game": "詳細を隠してゲームを広げる",
+  "This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.": "この支払いはカード発行会社との間で異議申し立て中のため、返金されるかどうかはその結果で決まります。",
   "{s} · {mb} MB. It saves in the background while you keep playing. Anyone with the link can watch it, and it shows on the game's page.": "{s} · {mb} MB。保存はバックグラウンドで行われるので、そのまま遊び続けられます。リンクを知っている人は誰でも見られ、ゲームのページにも表示されます。",
   "Recorded in this game. Play it yourself.": "このゲームで録画されました。あなたも遊んでみよう。",
   "The connection dropped. Try again.": "接続が切れました。もう一度お試しください。",

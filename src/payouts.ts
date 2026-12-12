@@ -62,8 +62,12 @@ const OPEN = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held')";
 const OPEN_OR_SENT = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held', 'sent')";
 
 /** SQL: whether a ledger row (alias l) counts towards the available balance at time ?1: it has cleared its review period,
- *  and, for a credit, no refund request for its sale is still open (asked for, or sent to Stripe and not yet succeeded). */
-const CLEARED = `(l.available_at <= ?1 AND l.evidence_hold = 0 AND NOT (l.amount_cents > 0 AND EXISTS (SELECT 1 FROM refund_requests rr WHERE rr.purchase_id = l.ref AND rr.status IN ('pending', 'refunding'))))`;
+ *  and, for a credit, no refund request for its sale is still open (asked for, or sent to Stripe and not yet succeeded).
+ *  Every line of a sale whose credit is held waits with it, also one booked after the hold: a debit (refund, dispute)
+ *  never comes out of the creator's other sales, and a restoration (dispute won, failed refund) is not paid out before
+ *  an admin releases the hold. */
+const CLEARED = `(l.available_at <= ?1 AND l.evidence_hold = 0 AND NOT (l.amount_cents > 0 AND EXISTS (SELECT 1 FROM refund_requests rr WHERE rr.purchase_id = l.ref AND rr.status IN ('pending', 'refunding')))
+  AND NOT (l.ref IS NOT NULL AND EXISTS (SELECT 1 FROM creator_ledger h WHERE h.ref = l.ref AND h.user_id = l.user_id AND h.amount_cents > 0 AND h.evidence_hold = 1)))`;
 
 /** What the platform owes a creator in GBP. Never a negative available amount: a debit larger than what is there (a
  *  refund of a sale already paid out) is an offset that comes off future earnings. */
@@ -195,7 +199,8 @@ export function currencyAllowed(s: Partial<Pick<Settings, 'payout_recipient_curr
 
 type RecipientSettings = Pick<Settings, 'payout_alipay_enabled' | 'payout_account_hold_hours' | 'payout_recipient_currencies' | 'payout_requirements_cache_hours' | 'payout_verification_retries' | 'payout_min_cents'>;
 
-/** Account types a creator may use: Alipay only once its separate release checks passed. */
+/** Account types a creator may use: Alipay only once its separate release checks passed. (Wise's email type never gets
+ *  this far: parseRequirements drops it, and bindRecipient refuses it.) */
 const typeAllowed = (s: Pick<Settings, 'payout_alipay_enabled'>, type: string) => !/alipay/i.test(type) || !!s.payout_alipay_enabled;
 
 /** A quote to ask Wise's account requirements against (the requirements depend on it); nothing is reserved. */
@@ -252,6 +257,8 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
   const type = String(b.type || ''), currency = p!.currency.toUpperCase();
   if (!currencyAllowed(s, currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
   if (!type) throw bad('Choose how you are paid.');
+  // Wise's email type is not supported at all (owner's decision, 2026-12-12): refused before anything goes to Wise
+  if (type.toLowerCase() === 'email') throw new AppError(409, 'This payout account cannot be paid automatically yet. Choose another payout account or currency.', 'payout_route_unsupported');
   if (!typeAllowed(s, type)) throw new AppError(409, 'Alipay payouts are not available yet.', 'alipay_off');
   const typed = cleanDetails(b.details);
   const q = await requirementsQuote(env, s, userId, currency, api);
@@ -284,9 +291,10 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
         recipient_country = ?, recipient_holder = ?, recipient_last4 = ?, verification_type = ?, verification_outcome = ?, verification_resolved_name = ?, verification_status = ?, verification_attempts = ?,
         fallback_doc_reviewed_at = NULL, fallback_doc_reviewed_by = NULL, recipient_hash = ?, updated_at = ? WHERE user_id = ?`)
       .bind(r.id, r.currency, r.type, summary.slice(0, 80), t, usable, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, attempts, r.accountHash ?? null, t, userId),
+    // keyed per creator: Wise returns the same recipient id for the same holder and account on another creator (F8)
     env.DB.prepare(`INSERT OR REPLACE INTO payout_recipients (id, user_id, currency, type, country, holder, last4, verification_type, verification_outcome, resolved_name, verification_status, recipient_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .bind(r.id, userId, r.currency, r.type, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, r.accountHash ?? null, t),
-    ...(old && old !== r.id ? [env.DB.prepare('UPDATE payout_recipients SET replaced_at = ? WHERE id = ? AND replaced_at IS NULL').bind(t, old)] : []),
+    ...(old && old !== r.id ? [env.DB.prepare('UPDATE payout_recipients SET replaced_at = ? WHERE id = ? AND user_id = ? AND replaced_at IS NULL').bind(t, old, userId)] : []),
   ]);
   if (old && old !== r.id) await retireRecipients(env, api).catch((err) => console.error('recipient deactivation failed', (err as Error).message));
   if (changed) await payoutActionMail(env, userId, 'account_changed', { until: usable }).catch((err) => console.error('payout account mail failed', err));
@@ -296,13 +304,17 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
 
 /** Deactivates replaced recipients at Wise once no withdrawal in progress uses them; they stay in the history. */
 export async function retireRecipients(env: Env, api: WiseApi = wise(env), max = 10): Promise<number> {
-  const rows = (await env.DB.prepare(`SELECT r.id FROM payout_recipients r WHERE r.replaced_at IS NOT NULL AND r.deactivated_at IS NULL
-      AND NOT EXISTS (SELECT 1 FROM payouts p WHERE p.recipient_id = r.id AND p.status IN ${OPEN_OR_SENT}) LIMIT ?`).bind(max).all<{ id: string }>()).results;
+  // A recipient Wise shares between creators (same holder and account) is deactivated only when no creator still uses it
+  // and no withdrawal to it is open (F8).
+  const rows = (await env.DB.prepare(`SELECT r.id, r.user_id FROM payout_recipients r WHERE r.replaced_at IS NOT NULL AND r.deactivated_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM payouts p WHERE p.recipient_id = r.id AND p.status IN ${OPEN_OR_SENT})
+      AND NOT EXISTS (SELECT 1 FROM payout_profiles f WHERE f.wise_recipient_id = r.id)
+      AND NOT EXISTS (SELECT 1 FROM payout_recipients o WHERE o.id = r.id AND o.user_id != r.user_id AND o.replaced_at IS NULL) LIMIT ?`).bind(max).all<{ id: string; user_id: string }>()).results;
   let n = 0;
   for (const r of rows) {
     try { await api.deactivateRecipient(r.id); }
     catch (err) { if (err instanceof WiseUnknown) continue; console.error('recipient deactivation refused', r.id, (err as Error).message); }
-    await env.DB.prepare('UPDATE payout_recipients SET deactivated_at = ? WHERE id = ?').bind(now(), r.id).run();
+    await env.DB.prepare('UPDATE payout_recipients SET deactivated_at = ? WHERE id = ?').bind(now(), r.id).run();   // every creator's row of it
     n++;
   }
   return n;
@@ -507,7 +519,7 @@ async function restore(env: Env, p: PayoutRow, status: 'canceled' | 'returned' |
   const guard = { sql: 'EXISTS (SELECT 1 FROM payouts WHERE id = ? AND closed_at = ?)', args: [p.id, t] };
   const reserved = !!(await env.DB.prepare("SELECT 1 FROM creator_ledger WHERE event_key = 'payout:' || ?").bind(p.id).first());
   const [upd] = await env.DB.batch([
-    env.DB.prepare(`UPDATE payouts SET status = ?1, note = ?2, closed_at = ?3, updated_at = ?3, returned_pence = ?5 WHERE id = ?4 AND status NOT IN ('returned', 'failed', 'canceled')${only}`).bind(status, note, t, p.id, funded ? back : null),
+    env.DB.prepare(`UPDATE payouts SET status = ?1, note = ?2, closed_at = ?3, updated_at = ?3, returned_pence = ?5, hold_reason = NULL, next_check_at = NULL WHERE id = ?4 AND status NOT IN ('returned', 'failed', 'canceled')${only}`).bind(status, note, t, p.id, funded ? back : null),
     env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout_returned', -amount_cents - ?5, ?2, ?3, ?4, ?4, currency, 'payout_returned:' || ?2 FROM creator_ledger WHERE event_key = 'payout:' || ?2 AND EXISTS (SELECT 1 FROM payouts WHERE id = ?2 AND closed_at = ?4)`)
       .bind(p.user_id, p.id, short > 0 ? `${note}: amount returned, less ${gbp(short)} the banks kept` : `${note}: amount returned`, t, short),
     ...(reserved ? journal(env, p.id, 'payout_returned', funded
@@ -699,8 +711,8 @@ async function needsFirstReview(env: Env, s: Pick<Settings, 'payout_first_review
   if (s.payout_first_review && !reviewed && !(await env.DB.prepare("SELECT 1 FROM payouts WHERE user_id = ? AND status IN ('sent', 'delivered') LIMIT 1").bind(p.user_id).first())
     && !(await firstPayoutAutoPass(env, s, p.user_id, prof.verification_status))) return true;
   if (prof.verification_status === 'fallback_passed') {
-    const rec = await env.DB.prepare('SELECT created_at FROM payout_recipients WHERE id = ?').bind(p.recipient_id).first<{ created_at: number }>();
-    if (reviewed < (rec?.created_at || 0) && !(await env.DB.prepare("SELECT 1 FROM payouts WHERE recipient_id = ? AND status IN ('sent', 'delivered') LIMIT 1").bind(p.recipient_id).first())) return true;
+    const rec = await env.DB.prepare('SELECT created_at FROM payout_recipients WHERE id = ? AND user_id = ?').bind(p.recipient_id, p.user_id).first<{ created_at: number }>();
+    if (reviewed < (rec?.created_at || 0) && !(await env.DB.prepare("SELECT 1 FROM payouts WHERE recipient_id = ? AND user_id = ? AND status IN ('sent', 'delivered') LIMIT 1").bind(p.recipient_id, p.user_id).first())) return true;
   }
   return false;
 }
@@ -749,7 +761,7 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   // cleared earnings (2026-12-12 review, W7): what has cleared, with this withdrawal's own reservation already taken off,
   // may not be below zero. Earnings still in their review period never pay for it.
   const bal = await balanceOf(env, p.user_id);
-  if (bal.total < 0 || bal.cleared < 0) return (await restore(env, p, 'canceled', 'Stopped before sending: a refund or dispute changed your earnings', { unfunded: true })) ? 'canceled_refund' : 'raced';
+  if (bal.total < 0 || bal.cleared < 0) return (await restore(env, p, 'canceled', 'Stopped before sending: your cleared earnings went down (a refund, a dispute, or sales placed under review)', { unfunded: true })) ? 'canceled_refund' : 'raced';
   // An expired quote is refreshed; when the new one gives less than the creator authorised, it waits for them again.
   let quoteId = p.quote_id!, debit = p.source_debit_pence || 0;
   if ((p.quote_expires_at || 0) <= now() + 60000) {
@@ -831,7 +843,17 @@ async function fund(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'pay
     // Refused (transfer.invalid-state, "already funded", anything else): most often an earlier funding whose answer was
     // lost did go through. Never treated as a failure, never funded again here and never given back to the balance: the
     // transfer's own state at Wise decides.
-    console.warn('payout funding refused, looking the transfer up', p.id, (err as AppError).hint || (err as Error).message);
+    const why = String((err as AppError).hint || (err as Error).message).slice(0, 80);
+    console.warn('payout funding refused, looking the transfer up', p.id, why);
+    // A refusal that is not about an earlier payment (for example 403 forbidden on the profile) will not go away on the
+    // next run: admins are told once, the action period starts, and the funding call is not repeated for an hour (F3).
+    // The transfer's own state is still read first on every run, so a funding that did go through is never missed.
+    if (!/invalid-state|payment\.exists|already/i.test(why)) {
+      await alertOnce(env, p, 'fund_refused', 'Wise refused to fund a withdrawal', [`Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): the funding call was refused: ${why}.`,
+        `It is tried again hourly; if it is still refused after ${Math.max(1, s.payout_action_days)} days the transfer is cancelled and the amount returns to the creator's available earnings. Check the Wise profile (permissions, verification, Business Payment Approvals).`]);
+      await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `fund_refused:${now()}`, action_due_at: p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000 });
+      return 'fund_refused';
+    }
     return follow(env, api, { ...p, status: p.status === 'unknown' ? 'unknown' : 'funding' }, s, { noFund: String((err as AppError).hint || (err as Error).message).slice(0, 80) });
   }
   if (r.status === 'CREATED') {
@@ -905,6 +927,9 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'p
     // the call is repeated, which Wise answers with payment.exists if that payment still stands (never a second debit).
     const created = /^fund_created:(\d+)$/.exec(String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || ''));
     if (created && Number(created[1]) > now() - 86400000) return 'fund_pending';
+    // a funding Wise refused outright is asked again only hourly (F3)
+    const refused = /^fund_refused:(\d+)$/.exec(String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || ''));
+    if (refused && Number(refused[1]) > now() - 3600000) return 'fund_backoff';
     if (created) await alertOnce(env, p, 'fund_created_stale', 'a withdrawal has not been funded a day after Wise accepted the payment', [
       `Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): Wise answered the funding with CREATED on ${new Date(Number(created[1])).toISOString().slice(0, 16)} UTC and the transfer still waits for its payment.`,
       'The funding call is repeated each run (Wise answers payment.exists while that payment stands, never a second debit). Check the transfer in Wise.']);
@@ -916,6 +941,7 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'p
   if (WISE_FINAL_RETURNED.has(tr.status)) {
     // The money is back in the balance only now (W5). What came back is Wise's own figure from its transfers#refund event
     // (a SWIFT bounce-back can lose intermediary fees); the creator is given back what came back (the owner's decision).
+    if (p.status === 'returned') return 'returned';   // already booked: a later event changes nothing
     const back = await refundedPence(env, p.wise_transfer_id!);
     // Wise sends transfers#state-change and transfers#refund together; when the state change is handled first the refund
     // amount is not stored yet. It is waited for up to an hour (the refund event follows the payout at once) before the
@@ -928,7 +954,8 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'p
       }
       if (Number(w[1]) > now() - 3600000) return 'refund_pending';
     }
-    await restore(env, { ...p, funded_at: p.funded_at || now() }, 'returned', 'Returned by the receiving bank', { returned: back });
+    // a transfer that was sent came back from the receiving bank; one cancelled before it was sent was refunded (F7)
+    await restore(env, { ...p, funded_at: p.funded_at || now() }, 'returned', (p as PayoutRow & { sent_at?: number | null }).sent_at ? 'Returned by the receiving bank' : 'Cancelled before it was sent, and refunded', { returned: back });
     return 'returned';
   }
   if (tr.status === WISE_CANCELLED) {
@@ -1011,7 +1038,7 @@ export async function recordChecks(env: Env, adminId: string, userId: string, b:
   if (!set.length) throw bad('Nothing to record.');
   await env.DB.batch([
     env.DB.prepare(`UPDATE payout_profiles SET ${set.join(', ')}, updated_at = ? WHERE user_id = ?`).bind(...args, t, userId),
-    ...(set.some((x) => x.startsWith('verification_status')) && p.wise_recipient_id ? [env.DB.prepare('UPDATE payout_recipients SET verification_status = (SELECT verification_status FROM payout_profiles WHERE user_id = ?) WHERE id = ?').bind(userId, p.wise_recipient_id)] : []),
+    ...(set.some((x) => x.startsWith('verification_status')) && p.wise_recipient_id ? [env.DB.prepare('UPDATE payout_recipients SET verification_status = (SELECT verification_status FROM payout_profiles WHERE user_id = ?) WHERE id = ? AND user_id = ?').bind(userId, p.wise_recipient_id, userId)] : []),
   ]);
   console.log(JSON.stringify({ event: 'payout_checks', user: userId, by: adminId, keys: set.map((x) => x.split(' ')[0]) }));
   return (await profileOf(env, userId))!;
@@ -1024,16 +1051,27 @@ export async function confirmReceipt(env: Env, userId: string | null, payoutId: 
 }
 
 /** Extra facts a Wise event carries: its type and, for transfers#refund, what was refunded (major units, as Wise sends). */
-export interface WiseEventInfo { type?: string | null; refundAmount?: number | null; refundCurrency?: string | null }
+export interface WiseEventInfo { type?: string | null; refundAmount?: number | null; refundCurrency?: string | null; failureCode?: string | null; failureDescription?: string | null }
 
 /** Stores a Wise webhook delivery (deduplicated on its delivery id). False for a duplicate. Wise asks for an answer within
  *  5 seconds, so the webhook stores first and works afterwards (W6); a stored event is also picked up by the payout run. */
 export async function storeWiseEvent(env: Env, deliveryId: string, transferId: string, state: string, info: WiseEventInfo = {}): Promise<boolean> {
   const cur = String(info.refundCurrency || '').toUpperCase() || null;
   const amount = info.refundAmount != null && Number.isFinite(Number(info.refundAmount)) ? Math.round(Number(info.refundAmount) * 10 ** (cur === 'JPY' || cur === 'KRW' ? 0 : 2)) : null;
-  const ins = await env.DB.prepare('INSERT OR IGNORE INTO wise_events (id, transfer_id, state, received_at, event_type, refund_amount, refund_currency) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(deliveryId, transferId, state, now(), info.type ? String(info.type).slice(0, 60) : null, amount, cur).run();
+  const ins = await env.DB.prepare('INSERT OR IGNORE INTO wise_events (id, transfer_id, state, received_at, event_type, refund_amount, refund_currency, failure_code, failure_description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(deliveryId, transferId, state, now(), info.type ? String(info.type).slice(0, 60) : null, amount, cur, info.failureCode ?? null, info.failureDescription ?? null).run();
   return !!ins.meta.changes;
+}
+
+/** Wise's transfers#payout-failure (F1): the reason (for example ACCOUNT_CLOSED) is kept on the payout and admins are
+ *  told once. Not every payout failure changes the transfer's state, so the transfer is also followed as usual. */
+export async function payoutFailure(env: Env, transferId: string, code: string | null, description: string | null): Promise<void> {
+  const p = await env.DB.prepare('SELECT * FROM payouts WHERE wise_transfer_id = ?').bind(transferId).first<PayoutRow>();
+  if (!p) return;
+  const text = [code, description].filter(Boolean).join(': ').slice(0, 300) || 'no reason given';
+  await env.DB.prepare('UPDATE payouts SET wise_failure = ?, updated_at = ? WHERE id = ?').bind(text, now(), p.id).run();
+  await alertOnce(env, p, `payout_failure:${code || ''}`.slice(0, 80), 'Wise reported a payout failure', [`Withdrawal ${p.id} (Wise transfer ${transferId}, ${p.target_currency}): ${text}.`,
+    'The transfer is followed from Wise\'s own record; a returned transfer gives the amount back to the creator once the money is back. Ask the creator to check their payout account if the reason is about it.']);
 }
 
 /** Works on a stored Wise event: its payout is followed at once from Wise's own record (the event body is not trusted
@@ -1051,8 +1089,11 @@ export async function wiseEvent(env: Env, s: Pick<Settings, 'payout_action_days'
   return processWiseEvent(env, s, deliveryId, transferId, api);
 }
 
-/** Follows the payout a Wise event named, from Wise's own record, and marks the event done. */
+/** Follows the payout a Wise event named, from Wise's own record, and marks the event done. A payout-failure event's
+ *  reason is recorded here, by the one durable consumer, so a failed attempt is retried with the event (F1). */
 async function followEvent(env: Env, s: Pick<Settings, 'payout_action_days'>, api: WiseApi, deliveryId: string, transferId: string): Promise<string> {
+  const ev = await env.DB.prepare('SELECT event_type, failure_code, failure_description FROM wise_events WHERE id = ?').bind(deliveryId).first<{ event_type: string | null; failure_code: string | null; failure_description: string | null }>();
+  if (ev?.event_type === 'transfers#payout-failure') await payoutFailure(env, transferId, ev.failure_code, ev.failure_description);
   const p = await env.DB.prepare('SELECT * FROM payouts WHERE wise_transfer_id = ?').bind(transferId).first<PayoutRow>();
   const out = p ? await follow(env, api, p, s) : 'unknown_transfer';
   await env.DB.prepare('UPDATE wise_events SET processed_at = ? WHERE id = ?').bind(now(), deliveryId).run();
@@ -1099,15 +1140,33 @@ export async function stripeProcessingCents(env: Env, paymentIntent: string): Pr
   return { fee: Math.max(0, Math.round(bt.fee || 0)), evidence: `${bt.id} ${bt.currency} gross ${bt.amount} fee ${bt.fee} net ${bt.net} available ${bt.available_on}`, currency: String(bt.currency).toLowerCase(), card: pi?.latest_charge?.payment_method_details?.card?.fingerprint || null, riskLevel: pi?.latest_charge?.outcome?.risk_level || null, outcome: pi?.latest_charge?.outcome?.type || null, threeDs: pi?.latest_charge?.payment_method_details?.card?.three_d_secure?.result || null };
 }
 
+/** tries before a sale's processing fee is left for an admin, and the settlement-hold prefix it is left with */
+const FEE_ATTEMPTS = 20, FEE_UNREAD = 'fee unreadable: ';
 /** Records Stripe's fee on recent GBP sales as a platform expense (a few each run, from the scheduled job). */
-export async function fillProcessingFees(env: Env, max = 10): Promise<number> {
-  const rows = (await env.DB.prepare(`SELECT 'game' AS item, id, payment_intent FROM purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND duplicate = 0 AND created_at > ?2
-      UNION ALL SELECT 'skill', id, payment_intent FROM skill_purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND created_at > ?2 LIMIT ?3`)
-    .bind(CURRENCY, now() - 30 * 86400000, max).all<{ item: Item; id: string; payment_intent: string }>()).results;
+export async function fillProcessingFees(env: Env, max = 50): Promise<number> {
+  // oldest first, and a sale whose fee cannot be read stops taking a slot after FEE_ATTEMPTS tries (F5); one an admin
+  // released from that hold is tried again whatever its age
+  const rows = (await env.DB.prepare(`SELECT * FROM (SELECT 'game' AS item, id, payment_intent, created_at FROM purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND duplicate = 0 AND (created_at > ?2 OR fee_released_at IS NOT NULL) AND fee_attempts < ?4
+      UNION ALL SELECT 'skill', id, payment_intent, created_at FROM skill_purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND (created_at > ?2 OR fee_released_at IS NOT NULL) AND fee_attempts < ?4) ORDER BY created_at LIMIT ?3`)
+    .bind(CURRENCY, now() - 30 * 86400000, max, FEE_ATTEMPTS).all<{ item: Item; id: string; payment_intent: string }>()).results;
   let n = 0, s: Settings | undefined;
   for (const r of rows) {
     const fee = await stripeProcessingCents(env, r.payment_intent).catch((e) => { console.warn('processing fee lookup failed', r.id, e); return null; });
-    if (!fee) continue;
+    if (!fee) {
+      // out of tries: in the same batch as the last try, the sale goes to the admins' settlement holds (its earnings
+      // wait) instead of dropping out silently; releasing that hold puts it back here for fresh tries (releaseSettlementHold)
+      const table = r.item === 'skill' ? 'skill_purchases' : 'purchases';
+      const [, held] = await env.DB.batch([
+        env.DB.prepare(`UPDATE ${table} SET fee_attempts = fee_attempts + 1 WHERE id = ?`).bind(r.id),
+        env.DB.prepare(`UPDATE ${table} SET settlement_issue = ? WHERE id = ? AND settlement_issue IS NULL AND fee_attempts >= ?`).bind(`${FEE_UNREAD}Stripe's processing fee for ${r.payment_intent} could not be read after ${FEE_ATTEMPTS} tries`, r.id, FEE_ATTEMPTS),
+        // every line of the sale (its credit and any refund or dispute debits so far), so only what is left of it waits
+        // and a reversal already booked does not come out of the creator's other sales
+        env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 1 WHERE ref = ? AND amount_cents != 0 AND EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND settlement_issue LIKE '${FEE_UNREAD}%')`).bind(r.id, r.id),
+      ]);
+      if (held.meta.changes) await moneyAlertMail(env, 'A sale\'s processing fee could not be read', [`${r.item === 'skill' ? 'Skill' : 'Game'} sale ${r.id} (${r.payment_intent}): Stripe's processing fee could not be read after ${FEE_ATTEMPTS} tries, so its earnings are held.`,
+        'Check the charge in Stripe, then release the settlement hold in the admin payouts page: the fee is looked up again.']).catch(() => 0);
+      continue;
+    }
     // the charge's card and Stripe Radar's rating of it (src/earnings.ts chargeRiskCheck)
     await chargeRiskCheck(env, s ??= await getSettings(env), r.item, r.id, fee).catch((e) => console.error('charge risk check failed', r.id, (e as Error).message));
     if (fee.currency !== CURRENCY) { await holdForSettlement(env, r.item, r.id, `settled in ${fee.currency.toUpperCase()}: ${fee.evidence}`); continue; }
@@ -1119,7 +1178,7 @@ export async function fillProcessingFees(env: Env, max = 10): Promise<number> {
 /** A sale whose Stripe settlement is not in GBP (v7.3 §4): its earnings stay on hold until an admin has investigated. */
 export async function holdForSettlement(env: Env, item: Item, id: string, issue: string): Promise<void> {
   const table = item === 'skill' ? 'skill_purchases' : 'purchases';
-  console.error('sale settled outside GBP; its earnings are held for investigation', item, id, issue);
+  console.error('sale settlement held for investigation', item, id, issue);
   await env.DB.batch([
     env.DB.prepare(`UPDATE ${table} SET settlement_issue = ? WHERE id = ? AND settlement_issue IS NULL`).bind(issue.slice(0, 300), id),
     env.DB.prepare("UPDATE creator_ledger SET evidence_hold = 1 WHERE ref = ? AND kind = ? AND amount_cents > 0").bind(id, item === 'skill' ? 'skill_sale' : 'sale'),
@@ -1129,11 +1188,13 @@ export async function holdForSettlement(env: Env, item: Item, id: string, issue:
 /** An admin has reconciled the settlement of a held sale: its earnings follow their normal review period again. */
 export async function releaseSettlementHold(env: Env, item: Item, id: string, note: string): Promise<boolean> {
   const table = item === 'skill' ? 'skill_purchases' : 'purchases';
-  const [u] = await env.DB.batch([
+  const [f, u] = await env.DB.batch([
+    // a sale held because its fee could not be read goes back to the fee lookup with fresh tries (fillProcessingFees)
+    env.DB.prepare(`UPDATE ${table} SET settlement_issue = NULL, fee_attempts = 0, fee_released_at = ? WHERE id = ? AND settlement_issue LIKE '${FEE_UNREAD}%'`).bind(now(), id),
     env.DB.prepare(`UPDATE ${table} SET settlement_issue = 'resolved: ' || substr(?, 1, 200) WHERE id = ? AND settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%'`).bind(note, id),
     env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 0 WHERE ref = ? AND evidence_hold = 1 AND NOT EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%')`).bind(id, id),
   ]);
-  return !!u.meta.changes;
+  return !!(f.meta.changes || u.meta.changes);
 }
 
 /** An admin has reviewed a sale held for a risk reason (v7.5 §3.1): its earnings follow their normal review period again,

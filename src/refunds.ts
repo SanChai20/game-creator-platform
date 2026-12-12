@@ -455,6 +455,14 @@ export async function requestRefund(env: Env, s: RefundSettings, userId: string,
     throw notFound('No such purchase.');
   }
   if (p.gifted_by) throw new AppError(409, 'Gifted games are non-refundable.', 'gift_non_refundable');
+  // A chargeback in progress decides the money, and Stripe refuses a refund on it (charge_disputed); an inquiry
+  // (warning_*) can still be refunded, which closes it. Read from Stripe; if it cannot be read, the refund is tried (F4).
+  const pd = p as PurchaseRow & { dispute_open_at?: number | null; dispute_ref?: string | null };
+  if (pd.dispute_open_at && pd.dispute_ref && p.payment_intent) {
+    const d = await stripe<{ status?: string }>(env, 'GET', `/disputes/${encodeURIComponent(pd.dispute_ref)}`).catch(() => null);
+    if (d?.status && !String(d.status).startsWith('warning_') && !['won', 'lost', 'prevented'].includes(d.status))
+      throw new AppError(409, 'This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.', 'refund_disputed');
+  }
   const t = now(), st = (await refundStates(env, s, userId, [p], t)).get(p.id)!;
   if (st.request) throw new AppError(409, st.request.status === 'pending' ? 'You already asked for a refund of this game. We will email you when it is decided.' : 'A refund was already made or requested for this purchase.', 'refund_requested');
   if (!st.refundable) throw new AppError(409, `This game cannot be refunded: ${st.reasons.map((r) => reasonText(s, r)).join(' ')}`, 'not_refundable', st.reasons.join(','));

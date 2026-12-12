@@ -135,9 +135,11 @@ export function flatten(o: Record<string, unknown>, pre = ''): Record<string, un
   return out;
 }
 
-/** Wise's account requirements, as the form needs them. The holder name is HearthCade's to fill (the legal payee name). */
+/** Wise's account requirements, as the form needs them. The holder name is HearthCade's to fill (the legal payee name).
+ *  Wise's `email` type (a payout to an email address the receiver claims later) is dropped here, for every currency, so
+ *  it never reaches the cache, the API or the form: the platform does not support it (owner's decision, 2026-12-12). */
 export function parseRequirements(list: any[]): WiseAccountType[] {
-  return (Array.isArray(list) ? list : []).map((t) => ({
+  return (Array.isArray(list) ? list : []).filter((t) => String(t?.type).toLowerCase() !== 'email').map((t) => ({
     type: String(t.type), title: String(t.title || t.type),
     fields: (t.fields || []).flatMap((f: any) => (f.group || []).map((g: any): WiseField => ({
       key: String(g.key), name: String(f.name || g.name || g.key), type: String(g.type || 'text'), required: !!g.required, refresh: !!g.refreshRequirementsOnChange,
