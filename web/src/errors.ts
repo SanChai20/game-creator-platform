@@ -509,7 +509,6 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "payouts.unavailable": (p) => t("Payouts are not configured yet.", "打款尚未配置。", p),
   "payouts.wise_error": (p) => t("Wise: {reason}", "Wise：{reason}", p),
   "payouts.currency_closed": (p) => t("Payouts in this currency are not available yet. Choose another payout currency.", "\u8be5\u5e01\u79cd\u6682\u4e0d\u652f\u6301\u6536\u6b3e\uff0c\u8bf7\u9009\u62e9\u5176\u4ed6\u6536\u6b3e\u5e01\u79cd\u3002", p),
-  "payouts.velocity": (p) => t("New creators can withdraw up to {max} every {days} days. You can withdraw {left} now.", "\u65b0\u521b\u4f5c\u8005\u6bcf {days} \u5929\u6700\u591a\u53ef\u63d0\u73b0 {max}\u3002\u4f60\u73b0\u5728\u53ef\u4ee5\u63d0\u73b0 {left}\u3002", p),
   "payouts.not_in_review": (p) => t("This payout account is not waiting for review.", "\u8be5\u6536\u6b3e\u8d26\u6237\u4e0d\u5728\u5f85\u5ba1\u6838\u72b6\u6001\u3002", p),
   "payouts.tier2_values": (p) => t("tier2.status is required, approved, rejected or none.", "tier2.status \u53ea\u80fd\u662f required\u3001approved\u3001rejected \u6216 none\u3002", p),
   "payouts.not_fallback": (p) => t("This payout account does not use the fallback check.", "\u8be5\u6536\u6b3e\u8d26\u6237\u4e0d\u9002\u7528\u5907\u7528\u6838\u9a8c\u3002", p),

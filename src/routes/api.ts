@@ -22,7 +22,7 @@ import { ensurePreview } from '../cleanup';
 import { deleteAccount, deleteBlocker } from '../account';
 import { devMailOn, devOutbox, payoutActionMail, testMailbox } from '../mail';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
-import { disputeLost, disputePurchase, disputeWon, earlyFraudWarning, freeSkillShared, owns, ownsSkill, partialRefund, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
+import { disputeLost, disputePurchase, disputeWon, earlyFraudWarning, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
 import { authorizePayout, bindRecipient, cancelPayout, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, wiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
@@ -2365,6 +2365,10 @@ api.post('/stripe/webhook', async (c) => {
     const pi = piOf(o.payment_intent)!;
     await syncPayment(c.env, pi);
     await earlyFraudWarning(c.env, pi, String(o.id || 'efw'));
+  } else if (event.type === 'payment_intent.payment_failed' && o?.object === 'payment_intent') {
+    // a failed card attempt counts against its buyer for card testing (many cards or failures from one buyer)
+    const err = o.last_payment_error || {};
+    await recordPaymentFailure(c.env, await getSettings(c.env), { eventId: String(event.id || `${o.id}:${o.created}`), paymentIntent: String(o.id), orderId: o.metadata?.order_id || null, card: err.payment_method?.card?.fingerprint || null, code: err.decline_code || err.code || null, at: (Number(event.created) || 0) * 1000 || undefined });
   }
   return c.json({ received: true });
 });

@@ -19,6 +19,16 @@ the model, where it lives in the code, the cutover, and what a person has to do 
   effective date (`commission_change_on`, `*_next` settings; `applyCommissionChange` runs in the scheduled job).
 - **Holds.** Earnings become available 14 days after payment. An open refund request, refund or dispute keeps them on
   hold, and so does a sale whose Stripe settlement was not in GBP until an admin reconciles it.
+- **Sale risk checks** (`src/earnings.ts`, admin group "Sale risk checks"). They look for patterns healthy sales do not
+  show and hold only the sales that show them, until an admin releases each one; a game is never held for how much or
+  how fast it sells, and there is no per-period withdrawal cap. The checks: the buyer is linked to the creator (own
+  account, private email domain, a network the creator signed in from in the last 90 days, the creator's own card);
+  Stripe Radar rated the payment at `risk_radar_hold` or above, or put it in manual review; card testing, many cards
+  (`risk_buyer_cards_per_day`) or failed payments (`risk_buyer_failed_payments_per_day`, from
+  `payment_intent.payment_failed`) from one buyer in 24 hours, holding that buyer's sales of those 24 hours; one buyer
+  paying for at least `risk_one_buyer_percent` of a creator's sales in 7 days once there are `risk_one_buyer_min_sales`,
+  holding that buyer's sales; a creator whose disputes and early fraud warnings reach `risk_dispute_rate_percent` of
+  their sales in 90 days (at least `risk_dispute_min_count`), holding their new sales; an early fraud warning.
 - **Refunds** reverse both shares in proportion, cumulatively and deterministically (the creator's part and tax round
   down, the commission takes the rounding, so a completed refund reverses exactly). Only what Stripe reports as
   **succeeded** counts: a pending refund changes nothing, a partial one keeps access, a completed one ends it, and a
@@ -92,7 +102,7 @@ owner's own approval.
 
 1. **Stripe, live GBP Checkout**: one real purchase with Adaptive Pricing on and Alipay excluded; confirm the charge
    settles in GBP and the processing fee is booked.
-2. **Stripe webhook**: on the live endpoint add `refund.created` (and keep `refund.updated`, `refund.failed`,
+2. **Stripe webhook**: on the live endpoint add `refund.created` and `payment_intent.payment_failed` (and keep `refund.updated`, `refund.failed`,
    `charge.refunded`, the dispute and Checkout events); delete the old connected-accounts and Accounts v2 endpoints, and
    remove the `STRIPE_CONNECT_WEBHOOK_SECRET` and `STRIPE_ACCOUNTS_WEBHOOK_SECRET` Worker secrets.
 3. **Stripe → Wise**: GBP settlement → Stripe payout → credit to the Wise GBP balance (balance 183450371 is £0 today),

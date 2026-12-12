@@ -329,18 +329,41 @@ export async function holdSale(env: Env, item: Item, id: string, reason: string)
 /** Free email providers: sharing one of these is not a link between a buyer and a creator. */
 const PUBLIC_MAIL = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'yahoo.com', 'yahoo.co.uk', 'icloud.com', 'me.com', 'mac.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.de', 'mail.com', 'yandex.com', 'qq.com', '163.com', '126.com', 'foxmail.com', 'naver.com', 'hanmail.net', 'daum.net', 'yahoo.co.jp', 'hotmail.co.uk', 'btinternet.com', 'zoho.com', 'fastmail.com', 'tutanota.com', 'hey.com']);
 
+// ----- sale risk checks (v7.5 §3.1) ------------------------------------------------------------------------------------
+// Every check below looks for a pattern that healthy sales do not show, and holds only the sales that show it: a game
+// that sells a lot, or suddenly, is never held for its volume. A held sale's earnings wait for an admin (releaseRiskHold);
+// the creator's other earnings are untouched. The checks:
+//   at the sale       the buyer is linked to the creator (own account, private email domain, a recent creator sign-in
+//                     network); one buyer paid for most of the creator's recent sales; the creator's dispute rate is high
+//   at the charge     Stripe Radar rated the payment risky; the buyer paid with the creator's card; card testing
+//   at a failure      card testing (many cards or failed payments from one buyer)
+
+type RiskSettings = Pick<Settings, 'risk_buyer_cards_per_day' | 'risk_buyer_failed_payments_per_day' | 'risk_one_buyer_percent' | 'risk_one_buyer_min_sales' | 'risk_dispute_rate_percent' | 'risk_dispute_min_count'>;
+const DAY_MS = 86400000;
+/** How far back a creator's sign-in network still links them to a buyer on the same network. */
+const LINK_NETWORK_DAYS = 90;
+
+/** SQL: sales matching `where` (on x, the sale, and o, its order) with who paid for each (a gift's payer, else the buyer),
+ *  as (item, id, owner_id, payer, card_fp, created_at, risk_hold). Only paid sales. */
+const salesByPayer = (where: string) => `SELECT 'game' AS item, x.id, x.owner_id, COALESCE(o.user_id, x.gifted_by, x.user_id) AS payer, x.card_fp, x.created_at, x.risk_hold FROM purchases x LEFT JOIN orders o ON o.id = x.order_id WHERE x.status = 'paid' AND ${where.replace(/\bGIFT\b/g, 'x.gifted_by')}
+  UNION ALL SELECT 'skill', x.id, x.owner_id, COALESCE(o.user_id, x.user_id), x.card_fp, x.created_at, x.risk_hold FROM skill_purchases x LEFT JOIN orders o ON o.id = x.order_id WHERE x.status = 'paid' AND ${where.replace(/\bGIFT\b/g, 'NULL')}`;
+
+/** Holds each of these sales that is not held already (one reason per sale; the first one is kept). */
+async function holdAll(env: Env, rows: { item: Item; id: string; risk_hold?: string | null }[], reason: string): Promise<void> {
+  for (const r of rows) if (!r.risk_hold || r.risk_hold.startsWith('resolved:')) await holdSale(env, r.item, r.id, reason);
+}
+
 /**
- * Buyer–creator link and velocity checks on a new sale (v7.5 §3.1): its earnings are held for review when the buyer is the
- * creator's own account, shares a private email domain or the network a creator's sign-in came from, or when the sale
- * goes past an owner-set daily cap (sales per creator, sales from one buyer to one creator). The card fingerprint is
- * compared later, once Stripe's charge is read (cardLinkCheck).
+ * The checks run when a sale is recorded. The buyer–creator link holds this sale; one buyer paying for most of a creator's
+ * week holds that buyer's sales of the week; a high dispute rate holds the creator's new sale. Card testing is looked at
+ * too, from the failed payments already known. Returns the reason this sale was held, or null.
  */
-export async function riskCheck(env: Env, s: Pick<Settings, 'velocity_sales_per_day' | 'velocity_buyer_sales_per_day'>, item: Item, purchaseId: string): Promise<string | null> {
+export async function riskCheck(env: Env, s: RiskSettings, item: Item, purchaseId: string): Promise<string | null> {
   const it = ITEM[item];
-  const p = await env.DB.prepare(`SELECT x.id, x.user_id, x.owner_id, x.created_at, x.gifted_by, o.buyer_ip_hash, o.user_id AS payer FROM ${it.table} x LEFT JOIN orders o ON o.id = x.order_id WHERE x.id = ?`).bind(purchaseId)
+  const p = await env.DB.prepare(`SELECT x.id, x.user_id, x.owner_id, x.created_at, ${item === 'game' ? 'x.gifted_by' : 'NULL AS gifted_by'}, o.buyer_ip_hash, o.user_id AS payer FROM ${it.table} x LEFT JOIN orders o ON o.id = x.order_id WHERE x.id = ?`).bind(purchaseId)
     .first<{ id: string; user_id: string; owner_id: string; created_at: number; gifted_by?: string | null; buyer_ip_hash: string | null; payer: string | null }>();
   if (!p) return null;
-  const buyer = p.payer || p.gifted_by || p.user_id;
+  const buyer = p.payer || p.gifted_by || p.user_id, t = p.created_at;
   let reason: string | null = null;
   if (buyer === p.owner_id || p.user_id === p.owner_id) reason = 'buyer is the creator';
   if (!reason) {
@@ -348,21 +371,89 @@ export async function riskCheck(env: Env, s: Pick<Settings, 'velocity_sales_per_
     const dom = (e?: string | null) => String(e || '').toLowerCase().split('@')[1] || '';
     if (dom(b?.email) && dom(b?.email) === dom(c?.email) && !PUBLIC_MAIL.has(dom(b?.email))) reason = 'buyer and creator share an email domain';
   }
-  if (!reason && p.buyer_ip_hash && await env.DB.prepare('SELECT 1 FROM sessions WHERE user_id = ? AND ip_hash = ? LIMIT 1').bind(p.owner_id, p.buyer_ip_hash).first()) reason = 'buyer and creator share a network or device';
-  const day = p.created_at - 86400000;
-  if (!reason && s.velocity_sales_per_day > 0) {
-    const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE user_id = ? AND kind IN ('sale', 'skill_sale') AND created_at > ?").bind(p.owner_id, day).first<{ n: number }>())?.n || 0;
-    if (n > s.velocity_sales_per_day) reason = `more than ${s.velocity_sales_per_day} sales for this creator in a day`;
+  // a network the creator signed in from recently (an old one may since be someone else's address)
+  if (!reason && p.buyer_ip_hash && await env.DB.prepare('SELECT 1 FROM sessions WHERE user_id = ? AND ip_hash = ? AND created_at > ? LIMIT 1').bind(p.owner_id, p.buyer_ip_hash, t - LINK_NETWORK_DAYS * DAY_MS).first()) reason = 'buyer and creator share a network or device';
+  if (reason) { await holdSale(env, item, p.id, reason); return reason; }
+  // A high dispute rate is the creator's own anomaly: their new sales wait until an admin has looked.
+  if (s.risk_dispute_rate_percent > 0) {
+    const r = await env.DB.prepare(`SELECT COUNT(*) AS sales, SUM(CASE WHEN x.efw_ref IS NOT NULL OR EXISTS (SELECT 1 FROM creator_ledger l WHERE l.ref = x.id AND l.kind = 'dispute') THEN 1 ELSE 0 END) AS bad
+        FROM (SELECT id, efw_ref FROM purchases WHERE owner_id = ?1 AND created_at > ?2 UNION ALL SELECT id, efw_ref FROM skill_purchases WHERE owner_id = ?1 AND created_at > ?2) x`)
+      .bind(p.owner_id, t - 90 * DAY_MS).first<{ sales: number; bad: number | null }>();
+    const bad = r?.bad || 0, sales = r?.sales || 0;
+    if (bad >= Math.max(1, s.risk_dispute_min_count) && sales > 0 && bad * 100 >= s.risk_dispute_rate_percent * sales) {
+      reason = `the creator's dispute rate is high: ${bad} disputes or fraud warnings in ${sales} sales over 90 days`;
+      await holdSale(env, item, p.id, reason);
+      return reason;
+    }
   }
-  if (!reason && s.velocity_buyer_sales_per_day > 0) {
-    const n = (await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM purchases WHERE owner_id = ?1 AND (user_id = ?2 OR gifted_by = ?2) AND created_at > ?3) + (SELECT COUNT(*) FROM skill_purchases WHERE owner_id = ?1 AND user_id = ?2 AND created_at > ?3) AS n`).bind(p.owner_id, buyer, day).first<{ n: number }>())?.n || 0;
-    if (n > s.velocity_buyer_sales_per_day) reason = `more than ${s.velocity_buyer_sales_per_day} sales from one buyer to this creator in a day`;
-  }
-  if (reason) await holdSale(env, item, p.id, reason);
-  return reason;
+  return (await oneBuyerCheck(env, s, p.owner_id, buyer, t, p.id)) || (await buyerCardCheck(env, s, buyer, t, p.id));
 }
 
-/** The card a sale was paid with, once known: held when the creator has paid with the same card (v7.5 §3.1). */
+/**
+ * One buyer paid for most of a creator's sales in the last 7 days (their own copies and gifts): a few buyers cashing out
+ * stolen cards, or a creator buying their own game through friends. Many different buyers, however many sales, never
+ * match. The buyer's sales of the week are held. Returns the reason when `id` is among them.
+ */
+async function oneBuyerCheck(env: Env, s: RiskSettings, ownerId: string, buyer: string, t: number, id: string): Promise<string | null> {
+  if (!(s.risk_one_buyer_percent > 0)) return null;
+  const rows = (await env.DB.prepare(salesByPayer('x.owner_id = ?1 AND x.created_at > ?2 AND x.created_at <= ?3'))
+    .bind(ownerId, t - 7 * DAY_MS, t).all<{ item: Item; id: string; payer: string; risk_hold: string | null }>()).results;
+  const mine = rows.filter((r) => r.payer === buyer);
+  if (rows.length < Math.max(2, s.risk_one_buyer_min_sales) || mine.length * 100 < s.risk_one_buyer_percent * rows.length) return null;
+  const reason = `one buyer paid for ${mine.length} of the creator's ${rows.length} sales in 7 days`;
+  await holdAll(env, mine, reason);
+  return mine.some((r) => r.id === id) ? reason : null;
+}
+
+/**
+ * Card testing: one buyer paid or tried to pay with many different cards, or had many card payments fail, within 24
+ * hours. Their sales in those 24 hours (with any creator) are held; nobody else's. Run at each sale, once a sale's card is
+ * known, and at each failed payment. Returns the reason when `id` is among the held sales.
+ */
+export async function buyerCardCheck(env: Env, s: RiskSettings, buyer: string, t: number, id?: string): Promise<string | null> {
+  if (!buyer || !(s.risk_buyer_cards_per_day > 0 || s.risk_buyer_failed_payments_per_day > 0)) return null;
+  const since = t - DAY_MS, until = t + DAY_MS;
+  const [sales, fails] = await Promise.all([
+    env.DB.prepare(salesByPayer(`(x.user_id = ?1 OR GIFT = ?1 OR x.order_id IN (SELECT id FROM orders WHERE user_id = ?1 AND created_at > ?2 - ${DAY_MS})) AND COALESCE(o.user_id, GIFT, x.user_id) = ?1 AND x.created_at > ?2 AND x.created_at < ?3`)).bind(buyer, since, until).all<{ item: Item; id: string; card_fp: string | null; risk_hold: string | null }>(),
+    env.DB.prepare('SELECT card_fp FROM payment_failures WHERE buyer_id = ? AND created_at > ? AND created_at < ?').bind(buyer, since, until).all<{ card_fp: string | null }>(),
+  ]);
+  const cards = new Set([...sales.results, ...fails.results].map((r) => r.card_fp).filter(Boolean)).size, failed = fails.results.length;
+  let reason: string | null = null;
+  if (s.risk_buyer_cards_per_day > 0 && cards >= s.risk_buyer_cards_per_day) reason = `card testing: the buyer used ${cards} different cards in 24 hours`;
+  else if (s.risk_buyer_failed_payments_per_day > 0 && failed >= s.risk_buyer_failed_payments_per_day) reason = `card testing: ${failed} failed card payments by the buyer in 24 hours`;
+  if (!reason || !sales.results.length) return null;
+  await holdAll(env, sales.results, reason);
+  return id && sales.results.some((r) => r.id === id) ? reason : null;
+}
+
+// Stripe Radar sets charge.outcome.risk_level on every assessed card payment: normal, elevated (allowed by default),
+// highest (blocked by default unless a rule allows it), not_assessed or unknown. outcome.type is manual_review when a
+// review rule or elevated risk sent it to the review queue (Radar for Fraud Teams only). risk_score is not used: it is
+// only returned on some Radar plans. https://docs.stripe.com/radar/risk-evaluation
+const RADAR_RANK: Record<string, number> = { normal: 0, elevated: 1, highest: 2 };
+
+/**
+ * What Stripe's charge says about a sale, once it is read: the card (held when the creator has paid with the same card,
+ * and counted for card testing) and Radar's rating (held at or above the level set in risk_radar_hold, or when Radar put
+ * the payment in manual review). Returns the reason this sale was held, or null.
+ */
+export async function chargeRiskCheck(env: Env, s: RiskSettings & Pick<Settings, 'risk_radar_hold'>, item: Item, purchaseId: string, c: { card?: string | null; riskLevel?: string | null; outcome?: string | null }): Promise<string | null> {
+  const it = ITEM[item];
+  const p = await env.DB.prepare(`SELECT x.id, x.owner_id, x.created_at, COALESCE(o.user_id, ${item === 'game' ? 'x.gifted_by, ' : ''}x.user_id) AS payer FROM ${it.table} x LEFT JOIN orders o ON o.id = x.order_id WHERE x.id = ?`).bind(purchaseId)
+    .first<{ id: string; owner_id: string; created_at: number; payer: string }>();
+  if (!p) return null;
+  if (c.card && await cardLinkCheck(env, item, purchaseId, c.card)) return 'buyer and creator paid with the same card';
+  const level = String(c.riskLevel || ''), want = RADAR_RANK[s.risk_radar_hold];
+  if (s.risk_radar_hold !== 'off' && (c.outcome === 'manual_review' || (want !== undefined && (RADAR_RANK[level] ?? -1) >= want))) {
+    const reason = c.outcome === 'manual_review' ? 'Stripe Radar put the payment in manual review' : `Stripe Radar rated the payment ${level} risk`;
+    await holdSale(env, item, purchaseId, reason);
+    return reason;
+  }
+  return c.card ? buyerCardCheck(env, s, p.payer, p.created_at, p.id) : null;
+}
+
+/** The card a sale was paid with, once known: kept on the sale, and the sale held when the creator has paid with the same
+ *  card (v7.5 §3.1). */
 export async function cardLinkCheck(env: Env, item: Item, purchaseId: string, fingerprint: string): Promise<boolean> {
   const it = ITEM[item];
   const p = await env.DB.prepare(`SELECT owner_id FROM ${it.table} WHERE id = ?`).bind(purchaseId).first<{ owner_id: string }>();
@@ -372,6 +463,21 @@ export async function cardLinkCheck(env: Env, item: Item, purchaseId: string, fi
   if (!shared) return false;
   await holdSale(env, item, purchaseId, 'buyer and creator paid with the same card');
   return true;
+}
+
+/**
+ * A card payment failed (Stripe's payment_intent.payment_failed): recorded once per attempt against the buyer of the
+ * order, then the buyer is checked for card testing. Failures of a payment not made through an order here are ignored.
+ */
+export async function recordPaymentFailure(env: Env, s: RiskSettings, a: { eventId: string; paymentIntent: string; orderId?: string | null; card?: string | null; code?: string | null; at?: number }): Promise<boolean> {
+  if (!a.orderId) return false;
+  const o = await env.DB.prepare('SELECT user_id FROM orders WHERE id = ?').bind(a.orderId).first<{ user_id: string }>();
+  if (!o) return false;
+  const t = a.at ?? now();
+  const r = await env.DB.prepare('INSERT OR IGNORE INTO payment_failures (id, buyer_id, order_id, payment_intent, card_fp, code, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .bind(a.eventId.slice(0, 80), o.user_id, a.orderId, a.paymentIntent.slice(0, 80), a.card ? a.card.slice(0, 64) : null, a.code ? a.code.slice(0, 60) : null, t).run();
+  if (r.meta.changes) await buyerCardCheck(env, s, o.user_id, t);
+  return !!r.meta.changes;
 }
 
 /**
