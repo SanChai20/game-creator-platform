@@ -53,6 +53,8 @@ run jobs, and read the events and the books.
 | `POST /t/event` | Delivers a Stripe event signed with the deployment's webhook secret (optionally with a signature fault). |
 | `POST /t/wise-event` | Delivers a Wise event to the real webhook route, signed with a key pair made in the Worker (Wise's private key is Wise's; real Wise deliveries are still checked against Wise's key). |
 | `POST /t/job`, `POST /t/cron` | Runs one scheduled job, or a whole cron line, and waits for it. `{ job: 'payouts', wise: {...}, max }` runs the payout run with chosen Wise answers (below). |
+| `POST /t/lease` | Takes or drops the payouts lease (`{ action: 'take' \| 'drop', holder, ms }`), so a test can stage a payout without the scheduled run touching it. `POST /t/job` with `unhold: <holder>` lets that lease go just before its run and `rehold: { holder, ms }` takes it back right after. |
+| `GET /t/exposure` | What the payout run adds to the reserve floor for open disputes (`disputeExposure`). |
 | `POST /t/payout` | One payout step (`bind`, `request`, `authorize`) through the platform's own functions with chosen Wise answers. |
 | `GET /t/state` | Balance, ledger, sales, payouts, events, books. |
 | `POST /t/mature` | Moves a creator's unheld earnings to "available now" (saves waiting out the review period). |
@@ -91,6 +93,7 @@ us and the issues these tests found.
 | `05-wise-webhooks` | The Wise webhook route: signatures, duplicates, refund amounts, payout failures, balance credits. |
 | `06-payout-transfer` | A transfer's life at Wise: funded, sent, received, bounced back, refunded, cancelled. |
 | `07-payout-currencies` | Every enabled payout currency besides GBP: requirements, a recipient of the local type, the quote, funding, sent or returned. `PAYTEST_CURRENCIES=EUR,USD` limits it. |
+| `08-wise-quotes-funding` | Wise in depth: expired quotes and rate changes, the fee cap, no answer or a refusal at each step of creating and funding a transfer, webhooks out of order and under the lease, the payout queue and the rate limits. `PAYTEST_ONLY=QA,FB,EC,QD` runs some groups. |
 
 A check passes only on what is read back from the platform, Stripe or Wise. `FINDING` lines are behaviour that differs
 from the design or the providers' documentation; `NOT TESTABLE` lines say what the sandbox cannot show, and why.
