@@ -596,6 +596,11 @@ export const ERRORS = {
   "copyright.notice_no_longer_disables": "The notice it answers no longer disables the game.",
   "copyright.not_about_your_games": "No copyright notice with that reference is about one of your games.",
   "copyright.action_must_one": "action must be one of: {actions}.",
+  "risk.note_required": "Write a note: why this decision (it goes in the case record).",
+  "risk.select_sales": "Select the sales first.",
+  "risk.sale_not_creator": "Sale {id} is not this creator's.",
+  "risk.no_signal": "No such signal on this case.",
+  "risk.unknown_action": "Unknown action.",
 };
 
 const esc = (s) => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');

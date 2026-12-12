@@ -39,7 +39,10 @@ function world() {
   return { DB, WISE_API_BASE: 'mock', STRIPE_SECRET_KEY: 'sk_test_x', DEV_MAIL: '1', DEPLOY_DRIVER: 'local' };
 }
 let n = 0;
-const sell = (env, extra = {}, s = S) => {
+// The single-fact holds as they were before the risk model (each mode setting can still be put back to hold; design D3).
+const HOLD = { ...S, risk_mode_sale_same_network: 'hold', risk_mode_sale_same_domain: 'hold', risk_mode_sale_same_card: 'hold', risk_mode_sale_one_buyer: 'hold', risk_radar_hold: 'elevated', risk_buyer_cards_per_day: 3 };
+let SALE = S;
+const sell = (env, extra = {}, s = SALE) => {
   ++n;
   env.DB.sql.prepare("INSERT OR IGNORE INTO users (id, email, name, pw_hash, role, status, created_at) VALUES (?, ?, 'Buyer', '', 'user', 'active', 0)").run(extra.userId || 'u_b' + n, extra.email || 'b' + n + '@gmail.com');
   const { email, ...rest } = extra;
@@ -223,8 +226,9 @@ test('first-payout review: the first live withdrawal waits for the owner; later 
   assert.equal(env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q2.id).status, 'funding');
 });
 
-test('buyer–creator links hold a sale\'s earnings until an admin releases them', async () => {
-  const env = world(), s = S;
+test('in hold mode: buyer–creator links hold a sale\'s earnings until an admin releases them', async () => {
+  SALE = HOLD;
+  const env = world(), s = HOLD;
   const held = () => env.DB.sql.prepare('SELECT id, risk_hold FROM purchases WHERE risk_hold IS NOT NULL').all();
   await sell(env, { userId: 'u_maker' }, s);                                     // the creator's own account
   await sell(env, { email: 'x@studio.test' }, s);                                // a private domain shared with the creator
@@ -237,9 +241,11 @@ test('buyer–creator links hold a sale\'s earnings until an admin releases them
   assert.equal(await P.releaseRiskHold(env, 'game', h.id, 'checked: a test purchase by the creator'), true);
   assert.equal((await P.balanceOf(env, 'u_maker')).available, before + 850);
   assert.equal(await P.releaseRiskHold(env, 'game', h.id, 'again'), false);
+  SALE = S;
 });
 
-test('the same network or card as the creator holds the sale', async () => {
+test('in hold mode: the same network or card as the creator holds the sale', async () => {
+  SALE = HOLD;
   const env = world();
   env.DB.sql.exec(`INSERT INTO sessions (id, user_id, created_at, expires_at, ip_hash) VALUES ('s_maker', 'u_maker', ${Date.now() - DAY}, 9e15, 'iphash1')`);
   env.DB.sql.exec("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, commission_bps, fee_policy, platform_pence, creator_pence, created_at, buyer_ip_hash) VALUES ('ord_1', 'u_x', 'game', 'g1', 'u_x', 'u_maker', 'gbp', 1000, 1000, 1500, 'v7', 150, 850, 0, 'iphash1')");
@@ -250,9 +256,10 @@ test('the same network or card as the creator holds the sale', async () => {
   env.DB.sql.exec("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, status, provider, provider_ref, created_at, card_fp) VALUES ('pur_mine', 'u_maker', 'g7', 'u_other', 1000, 150, 850, 'paid', 'stripe', 'cs_mine', 0, 'fp_card1')");
   await sell(env, { userId: 'u_y' });
   const id = env.DB.sql.prepare("SELECT id FROM purchases WHERE user_id = 'u_y'").get().id;
-  assert.equal(await cardLinkCheck(env, 'game', id, 'fp_other'), false);
-  assert.equal(await cardLinkCheck(env, 'game', id, 'fp_card1'), true);
+  assert.equal(await cardLinkCheck(env, 'game', id, 'fp_other', 'hold'), false);
+  assert.equal(await cardLinkCheck(env, 'game', id, 'fp_card1', 'hold'), true);
   assert.equal(env.DB.sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(id).risk_hold, 'buyer and creator paid with the same card');
+  SALE = S;
 });
 
 test('new creators: no withdrawals until the reserve is set; then a share of recent sales stays in reserve', async () => {
@@ -297,7 +304,8 @@ test('a popular new creator is never held or capped for selling well', async () 
   assert.ok((await P.requestPayout(env, S, 'u_maker', 20000, wise)).id);
 });
 
-test('one buyer behind most of a creator\'s week holds only that buyer\'s sales', async () => {
+test('in hold mode: one buyer behind most of a creator\'s week holds only that buyer\'s sales', async () => {
+  SALE = HOLD;
   const env = world();
   env.DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, created_at) VALUES ('u_gifter', 'g@gmail.com', 'G', '', 0)");
   for (let i = 0; i < 4; i++) await sell(env);                                   // four ordinary buyers
@@ -315,19 +323,21 @@ test('one buyer behind most of a creator\'s week holds only that buyer\'s sales'
   const env2 = world();
   for (let i = 0; i < 3; i++) await sell(env2, { giftedBy: 'u_fan' });
   assert.equal(env2.DB.sql.prepare('SELECT COUNT(*) AS n FROM purchases WHERE risk_hold IS NOT NULL').get().n, 0);
+  SALE = S;
 });
 
-test('card testing: many cards or failed payments from one buyer hold only that buyer\'s sales', async () => {
+test('in hold mode: card testing: many cards or failed payments from one buyer hold only that buyer\'s sales', async () => {
+  SALE = HOLD;
   const env = world();
   const order = (id, user) => env.DB.sql.exec(`INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, commission_bps, fee_policy, platform_pence, creator_pence, created_at) VALUES ('${id}', '${user}', 'game', 'g1', '${user}', 'u_maker', 'gbp', 1000, 1000, 1500, 'v7', 150, 850, ${Date.now()})`);
   order('ord_t', 'u_tester'); order('ord_ok', 'u_ok');
   await sell(env, { userId: 'u_tester', orderId: 'ord_t' });
   await sell(env, { userId: 'u_ok', orderId: 'ord_ok' });
   // four declined attempts: not yet five
-  for (let i = 0; i < 4; i++) assert.equal(await recordPaymentFailure(env, S, { eventId: 'evt_' + i, paymentIntent: 'pi_f' + i, orderId: 'ord_t', code: 'card_declined' }), true);
-  assert.equal(await recordPaymentFailure(env, S, { eventId: 'evt_0', paymentIntent: 'pi_f0', orderId: 'ord_t' }), false, 'each attempt counts once');
+  for (let i = 0; i < 4; i++) assert.equal(await recordPaymentFailure(env, HOLD, { eventId: 'evt_' + i, paymentIntent: 'pi_f' + i, orderId: 'ord_t', code: 'card_declined' }), true);
+  assert.equal(await recordPaymentFailure(env, HOLD, { eventId: 'evt_0', paymentIntent: 'pi_f0', orderId: 'ord_t' }), false, 'each attempt counts once');
   assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM purchases WHERE risk_hold IS NOT NULL').get().n, 0);
-  await recordPaymentFailure(env, S, { eventId: 'evt_9', paymentIntent: 'pi_f9', orderId: 'ord_t' });
+  await recordPaymentFailure(env, HOLD, { eventId: 'evt_9', paymentIntent: 'pi_f9', orderId: 'ord_t' });
   const held = env.DB.sql.prepare('SELECT user_id, risk_hold FROM purchases WHERE risk_hold IS NOT NULL').all();
   assert.deepEqual(held.map((h) => h.user_id), ['u_tester']);
   assert.match(held[0].risk_hold, /card testing: 5 failed card payments/);
@@ -335,45 +345,55 @@ test('card testing: many cards or failed payments from one buyer hold only that 
   const env2 = world();
   env2.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g2', 'u_maker', 'g2', 'G2', 'live', 1000, 0, 0), ('g3', 'u_maker', 'g3', 'G3', 'live', 1000, 0, 0)");
   const ids = [];
-  for (const g of ['g1', 'g2', 'g3']) { await recordPurchase(env2, S, { userId: 'u_cards', projectId: g, ownerId: 'u_maker', title: g, priceCents: 1000, provider: 'stripe', providerRef: 'cs_' + g, paymentIntent: 'pi_' + g }); ids.push(env2.DB.sql.prepare('SELECT id FROM purchases WHERE project_id = ?').get(g).id); }
-  assert.equal(await chargeRiskCheck(env2, S, 'game', ids[0], { card: 'fp_1', riskLevel: 'normal' }), null);
-  assert.equal(await chargeRiskCheck(env2, S, 'game', ids[1], { card: 'fp_2', riskLevel: 'normal' }), null);
-  assert.match(await chargeRiskCheck(env2, S, 'game', ids[2], { card: 'fp_3', riskLevel: 'normal' }), /3 different cards/);
+  for (const g of ['g1', 'g2', 'g3']) { await recordPurchase(env2, HOLD, { userId: 'u_cards', projectId: g, ownerId: 'u_maker', title: g, priceCents: 1000, provider: 'stripe', providerRef: 'cs_' + g, paymentIntent: 'pi_' + g }); ids.push(env2.DB.sql.prepare('SELECT id FROM purchases WHERE project_id = ?').get(g).id); }
+  assert.equal(await chargeRiskCheck(env2, HOLD, 'game', ids[0], { card: 'fp_1', riskLevel: 'normal' }), null);
+  assert.equal(await chargeRiskCheck(env2, HOLD, 'game', ids[1], { card: 'fp_2', riskLevel: 'normal' }), null);
+  assert.match(await chargeRiskCheck(env2, HOLD, 'game', ids[2], { card: 'fp_3', riskLevel: 'normal' }), /3 different cards/);
   assert.equal(env2.DB.sql.prepare('SELECT COUNT(*) AS n FROM purchases WHERE risk_hold LIKE \'card testing%\'').get().n, 3);
   // three cards 23 hours apart: no 24 hours hold three, so nothing is held, whatever order the charges are read in
   const env3 = world();
   env3.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g2', 'u_maker', 'g2', 'G2', 'live', 1000, 0, 0), ('g3', 'u_maker', 'g3', 'G3', 'live', 1000, 0, 0)");
   const ids3 = [];
-  for (const g of ['g1', 'g2', 'g3']) { await recordPurchase(env3, S, { userId: 'u_slow', projectId: g, ownerId: 'u_maker', title: g, priceCents: 1000, provider: 'stripe', providerRef: 'cs3_' + g, paymentIntent: 'pi3_' + g }); ids3.push(env3.DB.sql.prepare('SELECT id FROM purchases WHERE project_id = ?').get(g).id); }
+  for (const g of ['g1', 'g2', 'g3']) { await recordPurchase(env3, HOLD, { userId: 'u_slow', projectId: g, ownerId: 'u_maker', title: g, priceCents: 1000, provider: 'stripe', providerRef: 'cs3_' + g, paymentIntent: 'pi3_' + g }); ids3.push(env3.DB.sql.prepare('SELECT id FROM purchases WHERE project_id = ?').get(g).id); }
   ids3.forEach((id, i) => env3.DB.sql.prepare('UPDATE purchases SET created_at = ? WHERE id = ?').run(Date.now() - (2 - i) * 23 * 3600000, id));
-  await chargeRiskCheck(env3, S, 'game', ids3[0], { card: 'fp_a', riskLevel: 'normal' });
-  await chargeRiskCheck(env3, S, 'game', ids3[2], { card: 'fp_c', riskLevel: 'normal' });
-  assert.equal(await chargeRiskCheck(env3, S, 'game', ids3[1], { card: 'fp_b', riskLevel: 'normal' }), null);
+  await chargeRiskCheck(env3, HOLD, 'game', ids3[0], { card: 'fp_a', riskLevel: 'normal' });
+  await chargeRiskCheck(env3, HOLD, 'game', ids3[2], { card: 'fp_c', riskLevel: 'normal' });
+  assert.equal(await chargeRiskCheck(env3, HOLD, 'game', ids3[1], { card: 'fp_b', riskLevel: 'normal' }), null);
   assert.equal(env3.DB.sql.prepare('SELECT COUNT(*) AS n FROM purchases WHERE risk_hold IS NOT NULL').get().n, 0);
+  SALE = S;
 });
 
-test('Stripe Radar\'s rating holds a risky payment at the level the owner chose', async () => {
+test('in hold mode: Stripe Radar\'s rating holds a risky payment at the level the owner chose', async () => {
+  SALE = HOLD;
   const env = world();
   for (let i = 0; i < 4; i++) await sell(env);
   const ids = env.DB.sql.prepare('SELECT id FROM purchases ORDER BY id').all().map((r) => r.id);
-  assert.equal(await chargeRiskCheck(env, S, 'game', ids[0], { riskLevel: 'normal', outcome: 'authorized' }), null);
-  assert.equal(await chargeRiskCheck(env, S, 'game', ids[1], { riskLevel: 'elevated', outcome: 'authorized' }), 'Stripe Radar rated the payment elevated risk');
-  assert.equal(await chargeRiskCheck(env, { ...S, risk_radar_hold: 'highest' }, 'game', ids[2], { riskLevel: 'elevated', outcome: 'authorized' }), null);
-  assert.equal(await chargeRiskCheck(env, S, 'game', ids[3], { riskLevel: 'normal', outcome: 'manual_review' }), 'Stripe Radar put the payment in manual review');
-  assert.equal(await chargeRiskCheck(env, { ...S, risk_radar_hold: 'off' }, 'game', ids[2], { riskLevel: 'highest' }), null);
+  assert.equal(await chargeRiskCheck(env, HOLD, 'game', ids[0], { riskLevel: 'normal', outcome: 'authorized' }), null);
+  assert.equal(await chargeRiskCheck(env, HOLD, 'game', ids[1], { riskLevel: 'elevated', outcome: 'authorized' }), 'Stripe Radar rated the payment elevated risk');
+  assert.equal(await chargeRiskCheck(env, { ...HOLD, risk_radar_hold: 'highest' }, 'game', ids[2], { riskLevel: 'elevated', outcome: 'authorized' }), null);
+  assert.equal(await chargeRiskCheck(env, HOLD, 'game', ids[3], { riskLevel: 'normal', outcome: 'manual_review' }), 'Stripe Radar put the payment in manual review');
+  assert.equal(await chargeRiskCheck(env, { ...HOLD, risk_radar_hold: 'off' }, 'game', ids[2], { riskLevel: 'highest' }), null);
+  SALE = S;
 });
 
-test('a high dispute rate holds the creator\'s new sales; a few disputes among many sales do not', async () => {
+test('by default (design D3) the single facts are flagged on the sale, not held; Radar elevated is flagged, highest holds', async () => {
+  const env = world();
+  env.DB.sql.exec(`INSERT INTO sessions (id, user_id, created_at, expires_at, ip_hash) VALUES ('s_maker', 'u_maker', ${Date.now() - DAY}, 9e15, 'iphash1')`);
+  env.DB.sql.exec("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, commission_bps, fee_policy, platform_pence, creator_pence, created_at, buyer_ip_hash) VALUES ('ord_1', 'u_x', 'game', 'g1', 'u_x', 'u_maker', 'gbp', 1000, 1000, 1500, 'v7', 150, 850, 0, 'iphash1')");
+  await sell(env, { userId: 'u_x', orderId: 'ord_1' });
+  await sell(env, { email: 'x@studio.test' });
+  const rows = env.DB.sql.prepare('SELECT id, risk_hold, risk_flags FROM purchases ORDER BY created_at, id').all();
+  assert.deepEqual(rows.map((r) => [r.risk_hold, JSON.parse(r.risk_flags)]), [[null, ['same_network']], [null, ['same_domain']]]);
+  assert.equal(await chargeRiskCheck(env, S, 'game', rows[0].id, { riskLevel: 'elevated', outcome: 'authorized' }), null);
+  assert.equal(await chargeRiskCheck(env, S, 'game', rows[1].id, { riskLevel: 'highest', outcome: 'authorized' }), 'Stripe Radar rated the payment highest risk');
+});
+
+test('disputes no longer hold every new sale: the risk model looks at fraud-confirmed sales by card and payer (src/risk.ts)', async () => {
   const env = world();
   for (let i = 0; i < 10; i++) await sell(env);
-  for (const pi of ['pi_' + (n - 9), 'pi_' + (n - 8)]) await disputePurchase(env, pi, 'dp_' + pi);
+  for (const pi of ['pi_' + (n - 9), 'pi_' + (n - 8), 'pi_' + (n - 3)]) await disputePurchase(env, pi, 'dp_' + pi);
   await sell(env);
-  assert.equal(env.DB.sql.prepare('SELECT risk_hold FROM purchases WHERE payment_intent = ?').get('pi_' + n).risk_hold, null, 'two disputes: below the minimum count');
-  await disputePurchase(env, 'pi_' + (n - 3), 'dp_3');
-  await sell(env);
-  assert.match(env.DB.sql.prepare('SELECT risk_hold FROM purchases WHERE payment_intent = ?').get('pi_' + n).risk_hold, /dispute rate is high: 3 disputes or fraud warnings in 12 sales/);
-  await sell(env, {}, { ...S, risk_dispute_rate_percent: 50 });
-  assert.equal(env.DB.sql.prepare('SELECT risk_hold FROM purchases WHERE payment_intent = ?').get('pi_' + n).risk_hold, null, '3 in 13 is under 50%');
+  assert.equal(env.DB.sql.prepare('SELECT risk_hold FROM purchases WHERE payment_intent = ?').get('pi_' + n).risk_hold, null);
 });
 
 test('an old sign-in network no longer links a buyer to the creator', async () => {

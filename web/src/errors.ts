@@ -592,6 +592,11 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "copyright.notice_no_longer_disables": (p) => t("The notice it answers no longer disables the game.", "它所回应的通知已不再禁用该游戏。", p),
   "copyright.not_about_your_games": (p) => t("No copyright notice with that reference is about one of your games.", "没有这个编号、且涉及你的游戏的版权通知。", p),
   "copyright.action_must_one": (p) => t("action must be one of: {actions}.", "action 必须是以下之一：{actions}。", p),
+  "risk.note_required": (p) => t("Write a note: why this decision (it goes in the case record).", "写一条备注：说明做出此决定的原因（会记入案件记录）。", p),
+  "risk.select_sales": (p) => t("Select the sales first.", "请先选择销售。", p),
+  "risk.sale_not_creator": (p) => t("Sale {id} is not this creator's.", "销售 {id} 不属于这位创作者。", p),
+  "risk.no_signal": (p) => t("No such signal on this case.", "此案件中没有这个信号。", p),
+  "risk.unknown_action": (p) => t("Unknown action.", "未知的操作。", p),
 };
 
 /** The message for an error key in the current language, or null for a key this build does not know. */

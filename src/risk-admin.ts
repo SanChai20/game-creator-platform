@@ -1,0 +1,149 @@
+// The admin side of the creator risk model (design §8.2, §11): the queue of cases, a case with its evidence, and what a
+// reviewer can do. Every action needs a note and is written to risk_events (on top of the admin log every admin request
+// gets). Vendor names are fine here: this is the admin backend.
+import { AppError, bad, type Env } from './env';
+import type { Item } from './earnings';
+import { now } from './util';
+import { stripe } from './stripe';
+import { recordStripeRefund, settleStripeRefunds } from './refunds';
+import { releaseRiskHold } from './payouts';
+import { evaluateCreator, logRisk, type RiskSettings, SIGNALS } from './risk';
+
+const TABLE = (item: string) => (item === 'skill' ? 'skill_purchases' : 'purchases');
+type SaleRef = { item: Item; id: string };
+
+/** Cases that need or may need a person: L3, then L2, then Watch, then shadow-only; red lines first within a level. */
+export async function riskQueue(env: Env, o: { shadow?: boolean } = {}) {
+  const rows = (await env.DB.prepare(`SELECT c.*, u.name, u.email,
+      (SELECT COUNT(*) FROM risk_signals s WHERE s.creator_id = c.creator_id AND s.status IN ('active', 'confirmed') AND s.redline = 1 AND s.strength != 'weak' AND s.shadow = 0) AS redlines,
+      (SELECT GROUP_CONCAT(code, ',') FROM risk_signals s WHERE s.creator_id = c.creator_id AND s.status IN ('active', 'confirmed') AND (s.shadow = 0 OR ?1)) AS codes,
+      (SELECT COALESCE(SUM(net_cents), 0) FROM purchases WHERE owner_id = c.creator_id AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' AND status = 'paid')
+        + (SELECT COALESCE(SUM(net_cents), 0) FROM skill_purchases WHERE owner_id = c.creator_id AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' AND status = 'paid') AS held_pence,
+      (SELECT COUNT(*) FROM risk_appeals a WHERE a.creator_id = c.creator_id AND a.status = 'open') AS appeals
+    FROM risk_cases c LEFT JOIN users u ON u.id = c.creator_id
+    WHERE c.level >= 1 OR (?1 AND c.shadow_level >= 1) OR EXISTS (SELECT 1 FROM risk_appeals a WHERE a.creator_id = c.creator_id AND a.status = 'open')
+    ORDER BY c.level DESC, redlines DESC, c.risk_index DESC, c.level_since LIMIT 200`).bind(o.shadow ? 1 : 0).all<Record<string, unknown>>()).results;
+  return { cases: rows, overdue: rows.filter((r) => Number(r.level) >= 2 && r.review_due_at && Number(r.review_due_at) < now()).length };
+}
+
+/** One creator's case: the level, every signal episode with its evidence and sales, the sales in detail, the audit trail. */
+export async function riskCase(env: Env, creatorId: string) {
+  const [user, kase, signals, links, events, allow, appeals] = await Promise.all([
+    env.DB.prepare('SELECT id, name, email, created_at, status FROM users WHERE id = ?').bind(creatorId).first(),
+    env.DB.prepare('SELECT * FROM risk_cases WHERE creator_id = ?').bind(creatorId).first(),
+    env.DB.prepare('SELECT * FROM risk_signals WHERE creator_id = ? ORDER BY status = \'active\' DESC, last_seen DESC LIMIT 200').bind(creatorId).all<Record<string, any>>(),
+    env.DB.prepare('SELECT l.signal_id, l.item, l.sale_id FROM risk_signal_sales l JOIN risk_signals s ON s.id = l.signal_id WHERE s.creator_id = ? LIMIT 2000').bind(creatorId).all<{ signal_id: string; item: Item; sale_id: string }>(),
+    env.DB.prepare('SELECT * FROM risk_events WHERE creator_id = ? ORDER BY at DESC LIMIT 200').bind(creatorId).all(),
+    env.DB.prepare('SELECT * FROM risk_allow WHERE creator_id = ? ORDER BY at DESC').bind(creatorId).all(),
+    env.DB.prepare('SELECT * FROM risk_appeals WHERE creator_id = ? ORDER BY created_at DESC').bind(creatorId).all(),
+  ]);
+  if (!user) throw new AppError(404, 'No such creator.', 'not_found');
+  const ids = [...new Set(links.results.map((l) => l.sale_id))].slice(0, 500), sales: Record<string, unknown>[] = [];
+  for (let i = 0; i < ids.length; i += 50) {
+    const part = ids.slice(i, i + 50), q = part.map(() => '?').join(',');
+    const cols = (item: string) => `'${item}' AS item, x.id, x.project_id, x.user_id, COALESCE(o.user_id, ${item === 'game' ? 'x.gifted_by, ' : ''}x.user_id) AS payer, x.price_cents, x.net_cents, x.status, x.created_at, substr(x.card_fp, -6) AS card, substr(o.buyer_ip_hash, -6) AS net,
+      x.radar_level, x.three_ds, x.risk_flags, x.risk_hold, x.efw_ref, x.dispute_reason, x.fraud_refund, x.buyer_account_age_h, x.payment_intent, COALESCE(o.platform_subsidy_pence, 0) AS subsidy`;
+    const r = await env.DB.prepare(`SELECT ${cols('game')} FROM purchases x LEFT JOIN orders o ON o.id = x.order_id WHERE x.id IN (${q})
+        UNION ALL SELECT ${cols('skill')} FROM skill_purchases x LEFT JOIN orders o ON o.id = x.order_id WHERE x.id IN (${q})`).bind(...part, ...part).all<Record<string, unknown>>();
+    sales.push(...r.results);
+  }
+  const bySignal: Record<string, string[]> = {};
+  for (const l of links.results) (bySignal[l.signal_id] ||= []).push(l.sale_id);
+  return {
+    user, case: kase, appeals: appeals.results, allow: allow.results, events: events.results,
+    signals: signals.results.map((s) => ({ ...s, evidence: safeJson(s.evidence), sales: bySignal[s.id] || [] })),
+    sales: sales.sort((a, b) => Number(b.created_at) - Number(a.created_at)),
+  };
+}
+const safeJson = (v: unknown) => { try { return JSON.parse(String(v || '{}')); } catch { return {}; } };
+
+/** Allow-list entries written when a signal is cleared as legitimate, so the same innocent fact never fires again. */
+async function allowFor(env: Env, s: Record<string, any>, adminId: string, note: string, at: number): Promise<number> {
+  const ev = safeJson(s.evidence), put: [string, string][] = [];
+  const payerCodes = ['payer_concentration', 'linked_weak_cluster', 'linked_strong', 'refund_cycling', 'value_transfer', 'subsidy_extraction', 'mutual_purchases'];
+  if (payerCodes.includes(s.code)) {
+    const payers = (await env.DB.prepare(`SELECT DISTINCT COALESCE(o.user_id, x.gifted_by, x.user_id) AS payer, x.card_fp FROM risk_signal_sales l JOIN purchases x ON x.id = l.sale_id LEFT JOIN orders o ON o.id = x.order_id WHERE l.signal_id = ?1
+        UNION SELECT DISTINCT COALESCE(o.user_id, x.user_id), x.card_fp FROM risk_signal_sales l JOIN skill_purchases x ON x.id = l.sale_id LEFT JOIN orders o ON o.id = x.order_id WHERE l.signal_id = ?1`).bind(s.id).all<{ payer: string; card_fp: string | null }>()).results;
+    for (const p of payers) { put.push(['payer', p.payer]); if (s.code === 'linked_strong' && p.card_fp) put.push(['card', p.card_fp]); }
+  }
+  for (const c of [...(ev.creators || [])]) put.push(['creator', String(c)]);
+  if (s.code.startsWith('content_') || s.code === 'offplatform_payment') for (const g of ev.games || []) put.push(['game', String(g)]);
+  if (s.code === 'payee_conflict') put.push(['signal', 'payee_conflict']);
+  for (const [kind, value] of put) await env.DB.prepare('INSERT OR IGNORE INTO risk_allow (creator_id, kind, value, note, by, at) VALUES (?, ?, ?, ?, ?, ?)').bind(s.creator_id, kind, value, note.slice(0, 300), adminId, at).run();
+  return put.length;
+}
+
+/** Releases the model's holds on these sales, unless another active signal in hold mode still names them. */
+async function releaseModelHolds(env: Env, st: RiskSettings, sales: SaleRef[], note: string): Promise<number> {
+  let n = 0;
+  for (const r of sales) {
+    const still = await env.DB.prepare(`SELECT s.code FROM risk_signal_sales l JOIN risk_signals s ON s.id = l.signal_id WHERE l.sale_id = ? AND s.status IN ('active', 'confirmed') AND s.shadow = 0 AND s.strength != 'weak'`).bind(r.id).all<{ code: string }>();
+    if (still.results.some((x) => (st as Record<string, unknown>)[`risk_mode_${x.code}`] === 'hold')) continue;
+    const h = await env.DB.prepare(`SELECT risk_hold FROM ${TABLE(r.item)} WHERE id = ?`).bind(r.id).first<{ risk_hold: string | null }>();
+    if (h?.risk_hold?.startsWith('risk model:') && await releaseRiskHold(env, r.item, r.id, note)) n++;
+  }
+  return n;
+}
+
+const signalSales = async (env: Env, signalId: string): Promise<SaleRef[]> =>
+  (await env.DB.prepare('SELECT item, sale_id AS id FROM risk_signal_sales WHERE signal_id = ?').bind(signalId).all<SaleRef>()).results;
+
+/**
+ * A reviewer's action on a case: release or refund selected sales, clear a signal as legitimate (allow-listed, its holds
+ * released), confirm it as abuse (kept, never expires), remove an allow-list entry, or add a note.
+ */
+export async function riskAction(env: Env, st: RiskSettings, adminId: string, creatorId: string, b: Record<string, any>): Promise<Record<string, unknown>> {
+  const note = String(b.note || '').trim(), at = now(), action = String(b.action || '');
+  if (note.length < 3) throw bad('Write a note: why this decision (it goes in the case record).');
+  const own = (r: SaleRef) => env.DB.prepare(`SELECT id FROM ${TABLE(r.item)} WHERE id = ? AND owner_id = ?`).bind(r.id, creatorId).first();
+  const pick = async (): Promise<SaleRef[]> => {
+    const list = (Array.isArray(b.sales) ? b.sales : []).slice(0, 200).map((x: any) => ({ item: x.item === 'skill' ? 'skill' : 'game', id: String(x.id) }) as SaleRef);
+    if (!list.length) throw bad('Select the sales first.');
+    for (const r of list) if (!(await own(r))) throw bad(`Sale ${r.id} is not this creator's.`);
+    return list;
+  };
+  let out: Record<string, unknown> = {};
+  if (action === 'release') {
+    const sales = await pick();
+    let n = 0;
+    for (const r of sales) if (await releaseRiskHold(env, r.item, r.id, `risk review: ${note}`)) n++;
+    out = { released: n };
+  } else if (action === 'refund_fraud') {
+    const sales = await pick();
+    let n = 0;
+    for (const r of sales) if (await refundAsFraud(env, r, adminId)) n++;
+    out = { refunded: n };
+  } else if (action === 'clear' || action === 'confirm') {
+    const s = await env.DB.prepare('SELECT * FROM risk_signals WHERE id = ? AND creator_id = ?').bind(String(b.signal), creatorId).first<Record<string, any>>();
+    if (!s) throw new AppError(404, 'No such signal on this case.', 'not_found');
+    if (action === 'clear') {
+      await env.DB.prepare("UPDATE risk_signals SET status = 'cleared', decided_by = ?, decided_at = ?, note = ? WHERE id = ?").bind(adminId, at, note.slice(0, 500), s.id).run();
+      out = { allowed: await allowFor(env, s, adminId, note, at), released: await releaseModelHolds(env, st, await signalSales(env, s.id), `risk review: ${note}`) };
+    } else {
+      await env.DB.prepare("UPDATE risk_signals SET status = 'confirmed', expires_at = NULL, decided_by = ?, decided_at = ?, note = ? WHERE id = ?").bind(adminId, at, note.slice(0, 500), s.id).run();
+    }
+    out = { ...out, code: s.code };
+  } else if (action === 'allow_remove') {
+    await env.DB.prepare('DELETE FROM risk_allow WHERE creator_id = ? AND kind = ? AND value = ?').bind(creatorId, String(b.kind), String(b.value)).run();
+  } else if (action !== 'note') throw bad('Unknown action.');
+  await logRisk(env, creatorId, adminId, action, { note, ...out, signal: b.signal || undefined, sales: Array.isArray(b.sales) ? b.sales.length : undefined }, at);
+  const r = await evaluateCreator(env, st, creatorId, `admin ${action}`);
+  return { ok: true, level: r.level, ...out };
+}
+
+/**
+ * Refunds a sale as fraudulent (Stripe: reason fraudulent also adds the card and email to Radar's block lists,
+ * docs.stripe.com/radar/transaction-risk-prevention). The refund goes back to the payer's own card, so it also ends any
+ * transfer of value. Keyed on the sale, so it is sent once; the sale ends through the usual refund records.
+ */
+export async function refundAsFraud(env: Env, r: SaleRef, adminId: string): Promise<boolean> {
+  const p = await env.DB.prepare(`SELECT id, payment_intent, status, provider FROM ${TABLE(r.item)} WHERE id = ?`).bind(r.id).first<{ id: string; payment_intent: string | null; status: string; provider: string }>();
+  if (!p || p.status !== 'paid' || p.provider !== 'stripe' || !p.payment_intent) return false;
+  await env.DB.prepare(`UPDATE ${TABLE(r.item)} SET fraud_refund = 1 WHERE id = ?`).bind(p.id).run();
+  const refund = await stripe(env, 'POST', '/refunds', { payment_intent: p.payment_intent, reason: 'fraudulent', metadata: { purchase: p.id, risk: 'fraud', by: adminId } }, { idempotencyKey: `risk:fraud:${p.id}` });
+  await recordStripeRefund(env, { ...refund, payment_intent: p.payment_intent }, 'admin');
+  await settleStripeRefunds(env, p.payment_intent);
+  return true;
+}
+
+export const SIGNAL_CODES = Object.keys(SIGNALS);

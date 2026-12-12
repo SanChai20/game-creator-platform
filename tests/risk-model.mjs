@@ -233,7 +233,9 @@ test('levels: one family is one voice; index orders only', () => {
 test('modes: off drops a signal, the model switch turns everything off', () => {
   assert.equal(R.modeOf({ ...S, risk_mode_fraud_watch: 'off' }, 'fraud_watch'), 'off');
   assert.equal(R.modeOf({ ...S, risk_model_enabled: false }, 'fraud_cluster'), 'off');
-  assert.equal(R.modeOf(DEFAULTS, 'fraud_cluster'), 'shadow', 'P1 ships every signal in shadow');
+  assert.equal(R.modeOf(DEFAULTS, 'fraud_cluster'), 'hold', 'strong signals hold their sales by default');
+  assert.equal(R.modeOf(DEFAULTS, 'fraud_watch'), 'flag', 'weak signals only flag');
+  assert.equal(R.modeOf(DEFAULTS, 'ghost_share'), 'shadow', 'the ghost share watches before it counts');
 });
 
 test('business hours skip weekends', () => {
@@ -279,19 +281,20 @@ test('engine: a sale queues its creator; the queue is drained once; facts are re
   assert.equal(await R.runRiskQueue(env, PAY), 0);
 });
 
-test('engine: in shadow (the P1 defaults) a fraud cluster is stored for admins and holds nothing, and the case stays L0', async () => {
+test('engine: in shadow a fraud cluster is stored for admins and holds nothing, and the case stays L0', async () => {
   const env = await world(20);
   for (let i = 0; i < 20; i++) await buy(env, i);
   for (let i = 0; i < 4; i++) { await E.earlyFraudWarning(env, `pi_${i}`, `efw_${i}`); env.DB.sql.exec(`UPDATE purchases SET card_fp = 'card${i}' WHERE payment_intent = 'pi_${i}'`); }
   const before = held(env);
-  const r = await R.evaluateCreator(env, PAY, 'maker');
+  const SH = { ...PAY, ...Object.fromEntries(Object.keys(R.SIGNALS).map((c) => [`risk_mode_${c}`, 'shadow'])) };
+  const r = await R.evaluateCreator(env, SH, 'maker');
   assert.equal(r.level, 0);
   assert.equal(r.shadowLevel, 2, 'what it would be is kept for admins');
   const sig = env.DB.sql.prepare("SELECT * FROM risk_signals WHERE code = 'fraud_cluster'").get();
   assert.equal(sig.shadow, 1);
   assert.equal(held(env), before, 'shadow holds nothing beyond what the existing checks held');
   // idempotent
-  await R.evaluateCreator(env, PAY, 'maker');
+  await R.evaluateCreator(env, SH, 'maker');
   assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM risk_signals').get().n, 1);
   assert.equal(env.DB.sql.prepare('SELECT level, shadow_level FROM risk_cases').get().shadow_level, 2);
 });
@@ -334,19 +337,19 @@ test('engine: weak signals expire after their period once their conditions stop 
   assert.equal(r.level, 2);
 });
 
-test('sale facts: a buyer on the creator\'s network is flagged; with the default mode the sale is still held (P1 keeps today\'s behaviour)', async () => {
+test('sale facts: a buyer on the creator\'s network is flagged; by default it is only flagged; in hold mode it is held', async () => {
   const env = await world(2);
   env.DB.sql.exec(`INSERT INTO sessions (id, user_id, created_at, expires_at, ip_hash) VALUES ('s', 'maker', ${Date.now()}, 9e15, 'net1')`);
   env.DB.sql.exec("INSERT INTO orders (id, user_id, kind, project_id, owner_id, currency, list_pence, amount_pence, commission_bps, fee_policy, platform_pence, creator_pence, status, created_at, buyer_ip_hash) VALUES ('o1', 'b0', 'game', 'g1', 'maker', 'gbp', 1000, 1000, 1500, 'v7.3', 150, 850, 'open', 0, 'net1')");
-  await E.recordPurchase(env, PAY, { userId: 'b0', projectId: 'g1', ownerId: 'maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_n', paymentIntent: 'pi_n', orderId: 'o1' });
+  await E.recordPurchase(env, { ...PAY, risk_mode_sale_same_network: 'hold' }, { userId: 'b0', projectId: 'g1', ownerId: 'maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_n', paymentIntent: 'pi_n', orderId: 'o1' });
   const p = env.DB.sql.prepare("SELECT risk_flags, risk_hold FROM purchases WHERE payment_intent = 'pi_n'").get();
   assert.deepEqual(JSON.parse(p.risk_flags), ['same_network']);
   assert.match(p.risk_hold, /network/);
-  // flag mode: recorded, not held
+  // the default (flag): recorded, not held
   const env2 = await world(2);
   env2.DB.sql.exec(`INSERT INTO sessions (id, user_id, created_at, expires_at, ip_hash) VALUES ('s', 'maker', ${Date.now()}, 9e15, 'net1')`);
   env2.DB.sql.exec("INSERT INTO orders (id, user_id, kind, project_id, owner_id, currency, list_pence, amount_pence, commission_bps, fee_policy, platform_pence, creator_pence, status, created_at, buyer_ip_hash) VALUES ('o1', 'b0', 'game', 'g1', 'maker', 'gbp', 1000, 1000, 1500, 'v7.3', 150, 850, 'open', 0, 'net1')");
-  await E.recordPurchase(env2, { ...PAY, risk_mode_sale_same_network: 'flag' }, { userId: 'b0', projectId: 'g1', ownerId: 'maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_n', paymentIntent: 'pi_n', orderId: 'o1' });
+  await E.recordPurchase(env2, PAY, { userId: 'b0', projectId: 'g1', ownerId: 'maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_n', paymentIntent: 'pi_n', orderId: 'o1' });
   assert.equal(env2.DB.sql.prepare("SELECT risk_hold FROM purchases WHERE payment_intent = 'pi_n'").get().risk_hold, null);
 });
 
@@ -384,4 +387,77 @@ test('review targets: L2 within 5 business days, L3 within 3', () => {
   assert.equal(DEFAULTS.risk_review_sla_hours_l2, 120);
   assert.equal(DEFAULTS.risk_review_sla_hours_l3, 72);
   assert.equal(DEFAULTS.risk_review_sla_hours_appeal, 120);
+});
+
+// ---- P2: two weak facts on one sale, and the admin's decisions ----------------------------------------------------
+
+test('double weak: a sale with a link to the creator and a risky rating is named; either fact alone is not', () => {
+  const both = sale({ flags: ['same_network'], radar: 'elevated' });
+  const link = sale({ flags: ['same_network'] }), rated = sale({ radar: 'elevated' });
+  const f = facts({ sales: [both, link, rated] });
+  assert.deepEqual(R.doubleWeakSales(f, S).map((r) => r.id), [both.id]);
+  const old = sale({ flags: ['same_network'], radar: 'elevated', at: T - 40 * DAY }), gone = sale({ flags: ['same_network'], radar: 'elevated', refunded: true });
+  assert.deepEqual(R.doubleWeakSales(facts({ sales: [old, gone] }), S), [], 'older than 30 days or refunded: nothing');
+});
+
+test('double weak: with the defaults only that sale is held; the other sales flow', async () => {
+  const env = await world(6);
+  for (let i = 0; i < 6; i++) await buy(env, i);
+  env.DB.sql.exec(`UPDATE purchases SET risk_flags = '["same_network"]', radar_level = 'elevated' WHERE payment_intent = 'pi_2'`);
+  await R.evaluateCreator(env, PAY, 'maker');
+  const h = env.DB.sql.prepare('SELECT payment_intent, risk_hold FROM purchases WHERE risk_hold IS NOT NULL').all();
+  assert.deepEqual(h.map((x) => [x.payment_intent, x.risk_hold]), [['pi_2', 'risk model: two weak facts on one sale']]);
+});
+
+const A = await import('../src/risk-admin.ts');
+
+async function fraudCase() {
+  const env = await world(20);
+  for (let i = 0; i < 20; i++) await buy(env, i);
+  for (let i = 0; i < 4; i++) env.DB.sql.exec(`UPDATE purchases SET efw_ref = 'efw${i}', card_fp = 'card${i}' WHERE payment_intent = 'pi_${i}'`);
+  const st = { ...PAY, ...ON };
+  await R.evaluateCreator(env, st, 'maker');
+  return { env, st, sig: env.DB.sql.prepare("SELECT id FROM risk_signals WHERE code = 'fraud_cluster'").get().id };
+}
+
+test('admin: every decision needs a note, and sales must be the creator\'s', async () => {
+  const { env, st } = await fraudCase();
+  await assert.rejects(A.riskAction(env, st, 'admin', 'maker', { action: 'note', note: '' }), /note/);
+  await assert.rejects(A.riskAction(env, st, 'admin', 'maker', { action: 'release', note: 'checked', sales: [{ item: 'game', id: 'nope' }] }), /not this creator/);
+});
+
+test('admin: clearing a signal releases the model\'s holds and the case drops back', async () => {
+  const { env, st, sig } = await fraudCase();
+  assert.equal(held(env), 4);
+  const q = await A.riskQueue(env);
+  assert.equal(q.cases.length, 1);
+  const r = await A.riskAction(env, st, 'admin', 'maker', { action: 'clear', signal: sig, note: 'family cards, all genuine' });
+  assert.equal(r.released, 4);
+  assert.equal(held(env), 0);
+  assert.equal(r.level, 0);
+  await R.evaluateCreator(env, st, 'maker');
+  assert.equal(held(env), 0, 'the same evidence does not hold again');
+  assert.ok(JSON.stringify((await A.riskCase(env, 'maker')).events).includes('clear'), 'the decision is in the case record');
+});
+
+test('admin: clearing a payer signal allow-lists those payers', async () => {
+  const env = await world(3);
+  await buy(env, 1);
+  const id = env.DB.sql.prepare('SELECT id FROM purchases').get().id;
+  env.DB.sql.exec("INSERT INTO risk_signals (id, creator_id, code, family, strength, status, shadow, redline, episode, first_seen, last_seen) VALUES ('pc', 'maker', 'payer_concentration', 'SHAPE', 'weak', 'active', 0, 0, 1, 0, 0)");
+  env.DB.sql.exec(`INSERT INTO risk_signal_sales (signal_id, item, sale_id) VALUES ('pc', 'game', '${id}')`);
+  const r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'clear', signal: 'pc', note: 'a known fan' });
+  assert.equal(r.allowed, 1);
+  assert.deepEqual(env.DB.sql.prepare("SELECT kind, value FROM risk_allow WHERE creator_id = 'maker'").all().map((x) => [x.kind, x.value]), [['payer', 'b1']]);
+});
+
+test('admin: confirming makes a signal permanent; releasing named sales lets them flow', async () => {
+  const { env, st, sig } = await fraudCase();
+  await A.riskAction(env, st, 'admin', 'maker', { action: 'confirm', signal: sig, note: 'stolen cards confirmed' });
+  const s = env.DB.sql.prepare('SELECT status, expires_at FROM risk_signals WHERE id = ?').get(sig);
+  assert.deepEqual([s.status, s.expires_at], ['confirmed', null]);
+  const one = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_0'").get().id;
+  const r = await A.riskAction(env, st, 'admin', 'maker', { action: 'release', note: 'this one was fine', sales: [{ item: 'game', id: one }] });
+  assert.equal(r.released, 1);
+  assert.equal(held(env), 3);
 });

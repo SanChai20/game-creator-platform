@@ -321,5 +321,6 @@
   "shadow": "仅记录",
   "flag": "标记",
   "hold": "暂扣",
-  "Business hours to answer a creator's appeal": "回复创作者申诉的时限（工作小时）"
+  "Business hours to answer a creator's appeal": "回复创作者申诉的时限（工作小时）",
+  "A sale showing two weak facts of different kinds (a link to the creator and a risky payment rating or a ghost buyer): hold it for review": "同一笔销售同时出现两种不同类型的弱迹象（与创作者有关联，且付款风险评级偏高或买家为幽灵买家）时：暂扣待审核"
 }
