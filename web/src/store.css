@@ -644,6 +644,20 @@
 .skel :is(.pl-poster, .pl-clip):not(.sk)::after { content: none; }
 .skel .pl-clip .len, .skel .pl-poster :is(.pill, .round), .skel .pl-stack .fan > .fan-fill { background: var(--fill-2); }
 .skel.pl-watch .vid { background: var(--fill-2); }
+/* /clip/<id> (clip-ui.tsx ClipPage): the video large and centred, then a compact title row with the share buttons, the
+   game with its cover, and the quiet actions. */
+.pl-clipv { display: grid; gap: 20px; width: min(1100px, 100%); margin-inline: auto; }
+.pl-clipv > * { min-width: 0; overflow-wrap: anywhere; }
+.pl-clipv .vid { justify-self: center; width: fit-content; max-width: 100%; border-radius: var(--r-2xl); overflow: hidden; background: #000; }
+.pl-clipv .vid video { display: block; width: auto; height: auto; max-width: 100%; min-width: min(320px, 100%); max-height: max(240px, calc(100svh - 340px)); background: #000; }
+.pl-clipv.is-portrait .vid { width: min(420px, 100%); justify-self: center; }
+.pl-clipv-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px 24px; }
+@media (max-width: 640px) { .pl-clipv-head { grid-template-columns: minmax(0, 1fr); } }
+.pl-clipv-head h1 { font: 760 var(--fs-2xl)/1.15 var(--font-sans); letter-spacing: -.02em; }
+.pl-clipv .pl-lrow .hc-thumb { aspect-ratio: 16 / 10; object-fit: cover; }
+.pl-clipv-quiet { gap: 4px; margin-top: -8px; }
+.pl-clipv-quiet .bad { color: var(--bad); }
+.skel.pl-clipv .vid { aspect-ratio: 16 / 9; background: var(--fill-2); }
 .skel .pl-stack .fan > .fan-fill { height: auto; box-shadow: none; }
 .skel .pl-count > div { background: var(--fill); }
 .skel .pl-jam-media { background: none; }
