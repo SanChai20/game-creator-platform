@@ -2420,7 +2420,9 @@ export async function processStripeEvent(env: Env, event: any): Promise<void> {
   const id = String(event?.id || '');
   try { await handleStripeEvent(env, event); }
   catch (e) {
-    if (id) await env.DB.prepare('UPDATE stripe_events SET attempts = attempts + 1, error = ? WHERE id = ?').bind(String((e as Error).message).slice(0, 300), id).run().catch(() => {});
+    // an outage or rate limit (stripe_unknown) is not the event's fault: recorded, never counted towards giving it up (F4)
+    const count = (e as AppError)?.code === 'stripe_unknown' ? 0 : 1;
+    if (id) await env.DB.prepare('UPDATE stripe_events SET attempts = attempts + ?, error = ? WHERE id = ?').bind(count, String((e as Error).message).slice(0, 300), id).run().catch(() => {});
     throw e;
   }
   if (id) await env.DB.prepare('UPDATE stripe_events SET processed_at = ?, attempts = attempts + 1, error = NULL WHERE id = ?').bind(now(), id).run();
