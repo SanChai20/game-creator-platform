@@ -554,3 +554,36 @@ export async function verifyWiseSignature(pem: string, body: string, signature: 
     return await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, sig, new TextEncoder().encode(body));
   } catch { return false; }
 }
+
+/** The Wise events the platform handles, each a profile-level subscription to /api/wise/webhook (schema 4.0.0, whose
+ *  payloads src/routes/api.ts reads). wise.com's own webhook form offers only simplified groups and lacks
+ *  transfers#refund and transfers#payout-failure, so they are subscribed through the API with the Worker's token
+ *  (docs.wise.com, profile webhook subscriptions: GET and POST /v3/profiles/{profileId}/subscriptions). */
+export const WISE_WEBHOOK_EVENTS = ['transfers#state-change', 'transfers#refund', 'transfers#payout-failure', 'balances#update'] as const;
+export interface WiseWebhookStatus { url: string; events: { event: string; status: 'subscribed' | 'created' | 'missing'; id?: string }[]; others: { event: string; url: string }[] }
+
+/** Lists this profile's Wise webhook subscriptions and, with `apply`, creates the missing ones for `url`. */
+export async function wiseWebhookSetup(env: Env, url: string, apply: boolean): Promise<WiseWebhookStatus> {
+  const mode = wiseMode(env);
+  if (!mode || mode === 'mock' || !env.WISE_API_TOKEN || !env.WISE_PROFILE_ID) throw new AppError(503, 'Payouts are not configured yet.', 'payouts_unavailable');
+  const base = String(env.WISE_API_BASE).replace(/\/$/, ''), path = `/v3/profiles/${encodeURIComponent(String(env.WISE_PROFILE_ID))}/subscriptions`;
+  const call = async (method: string, body?: unknown): Promise<any> => {
+    let r: Response;
+    try { r = await fetch(base + path, { method, headers: { authorization: `Bearer ${env.WISE_API_TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) }); }
+    catch (e) { throw new WiseUnknown(`Wise could not be reached: ${redact((e as Error).message)}`); }
+    const j = await r.json<any>().catch(() => ({}));
+    if (!r.ok) throw new AppError(502, `Payout service: ${redact(j?.errors?.[0]?.message || j?.message || j?.error || `HTTP ${r.status}`)}`, 'wise_error', String(j?.errors?.[0]?.code || ''));
+    return j;
+  };
+  const list: any[] = await call('GET').then((j) => (Array.isArray(j) ? j : []));
+  const ours = (s: any) => String(s?.delivery?.url || '') === url;
+  const out: WiseWebhookStatus = { url, events: [], others: list.filter((s) => !ours(s)).map((s) => ({ event: String(s.trigger_on || ''), url: String(s?.delivery?.url || '') })) };
+  for (const event of WISE_WEBHOOK_EVENTS) {
+    const have = list.find((s) => ours(s) && s.trigger_on === event);
+    if (have) { out.events.push({ event, status: 'subscribed', id: String(have.id) }); continue; }
+    if (!apply) { out.events.push({ event, status: 'missing' }); continue; }
+    const made = await call('POST', { name: `HearthCade ${event}`, trigger_on: event, delivery: { version: '4.0.0', url } });
+    out.events.push({ event, status: 'created', id: made?.id ? String(made.id) : undefined });
+  }
+  return out;
+}
