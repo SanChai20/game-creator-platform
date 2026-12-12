@@ -1,0 +1,15 @@
+/* Clips saved in the background (clip-uploads.tsx): small cards bottom left, above the dock. */
+.clip-ups { position: fixed; z-index: var(--z-toast); left: 20px; bottom: calc(var(--dock-h, 68px) + 32px + env(safe-area-inset-bottom, 0px)); display: grid; gap: 10px; width: min(400px, calc(100vw - 40px)); }
+.clip-up { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: var(--r-xl); }
+.clip-up-ic { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--fill); font-weight: 800; }
+.clip-up-ic .ico { width: 18px; height: 18px; }
+.clip-up-body { flex: 1 1 auto; min-width: 0; display: grid; gap: 6px; }
+.clip-up-body b { font-size: var(--fs-sm); }
+.clip-up-body small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clip-up-body .hc-meter { height: 6px; }
+.clip-up-body .hc-meter > i { transition: width .3s linear; }
+.clip-ring svg { width: 30px; height: 30px; }
+.clip-ring.done { --b-bg: var(--good); --b-fg: #fff; --b-hover: var(--good); }
+.clip-ring.bad { --b-bg: var(--bad); --b-fg: #fff; --b-hover: var(--bad); }
+.clip-ring.bad b { font: 800 18px/1 var(--font-sans); }
+.clip-ring:not(.done):not(.bad) { cursor: default; }
