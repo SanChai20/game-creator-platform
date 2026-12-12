@@ -550,7 +550,7 @@ export async function decideRefund(env: Env, s: RefundSettings, adminId: string,
 
 /** An admin refunds a game purchase directly (support cases, or where the law requires it), with the same books. The
  *  creator who sold it can do the same for their own sale from a purchase-help case (`as: 'creator'`, src/purchase-help.ts). */
-export async function adminRefund(env: Env, s: RefundSettings, adminId: string, purchaseId: string, pay: RefundPay, origin?: string, opts: { as?: 'admin' | 'creator'; origin?: RefundOrigin } = {}): Promise<void> {
+export async function adminRefund(env: Env, s: RefundSettings, adminId: string, purchaseId: string, pay: RefundPay, origin?: string, opts: { as?: 'admin' | 'creator'; origin?: RefundOrigin; hold?: string } = {}): Promise<'held' | void> {
   const as = opts.as || 'admin', source: RefundOrigin = opts.origin || (as === 'creator' ? 'creator' : adminId === 'removal' ? 'removal' : 'admin');
   const p = await env.DB.prepare('SELECT x.*, g.title FROM purchases x JOIN projects g ON g.id = x.project_id WHERE x.id = ?').bind(purchaseId).first<PurchaseRow>();
   if (!p) {
@@ -576,6 +576,12 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
       if (!re.meta.changes) throw new AppError(409, 'A refund of this purchase is already being processed.', 'refund_in_progress');
     }
     else await insertRequest(env, { id, p, status: 'pending', note: null, played: 0, review: as, by: null, t: now(), origin: source });
+  }
+  // `hold`: the request waits for an admin instead of being sent (a creator agreed to a refund their earnings cannot
+  // cover, audit R16). While it is open the sale's credit is held, and decideRefund sends it.
+  if (opts.hold) {
+    await env.DB.prepare("UPDATE refund_requests SET review_reason = ?, decided_by = NULL WHERE id = ? AND status = 'pending'").bind(opts.hold, id).run();
+    return 'held';
   }
   await env.DB.prepare('UPDATE refund_requests SET decided_by = ? WHERE id = ?').bind(as + ':' + adminId, id).run();
   if (await settleRefund(env, s, p, id, 'admin', pay) === 'refunded' && p.provider === 'stripe') await Promise.all([refundDecidedMail(env, id, origin).catch(() => false), saleRefundedMail(env, id, origin).catch(() => false)]);

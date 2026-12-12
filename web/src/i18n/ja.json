@@ -6617,5 +6617,8 @@
   "A paid game must cost between {game_price_min_cents} and {game_price_max_cents} pence (GBP). Use 0 for a free game.": "有料ゲームの価格は {game_price_min_cents}〜{game_price_max_cents} ペンス（英ポンド）にしてください。無料ゲームは 0 にします。",
   "A sale price must be at least {sale_price_min_cents} pence (GBP).": "セール価格は {sale_price_min_cents} ペンス（英ポンド）以上にしてください。",
   "A sale must take at least {sale_min_percent_off}% off the regular price of {regular} pence: {most} pence or less.": "セールは通常価格 {regular} ペンスから {sale_min_percent_off}% 以上の割引が必要です: {most} ペンス以下。",
-  "Contact the support team instead": "代わりにサポートチームに連絡する"
+  "Contact the support team instead": "代わりにサポートチームに連絡する",
+  "The creator agreed, but their earnings do not cover their share": "クリエイターは同意しましたが、収益が取り分に足りません",
+  "{name} agreed to a refund. The platform finishes it.": "{name} が返金に同意しました。返金はプラットフォームが行います。",
+  "The platform finishes this refund and lets the buyer know.": "この返金はプラットフォームが行い、購入者に知らせます。"
 }

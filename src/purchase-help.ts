@@ -13,6 +13,7 @@
 import { AppError, notFound, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { adminRefund, type RefundPay, type RefundSettings } from './refunds';
+import { balanceOf } from './payouts';
 import { sendMail } from './mail';
 import { resolveSiteOrigins } from './sites';
 import { now, rid } from './util';
@@ -205,6 +206,9 @@ async function close(env: Env, c: CaseRow, resolution: 'resolved' | 'refunded' |
 /**
  * The creator refunds the sale a case is about (on the platform's Stripe account; their share of the sale comes off
  * their earnings once the refund succeeds). Games only: build skills are non-refundable on the site, and gifts are refunded only by the platform.
+ * When the creator's earnings would not cover their share of the sale (it was already paid out), the refund is not sent
+ * at once: it becomes a refund request the platform finishes, and the case goes to the platform (audit R16). The buyer
+ * still gets the refund; the platform first checks it, since the platform would carry the creator's share.
  */
 export async function creatorRefund(env: Env, s: RefundSettings, creatorId: string, caseId: string, note: unknown, pay: RefundPay, origin?: string): Promise<CaseRow> {
   const c = await caseById(env, caseId);
@@ -213,10 +217,27 @@ export async function creatorRefund(env: Env, s: RefundSettings, creatorId: stri
   if (!p || p.item !== 'game') throw new AppError(409, 'Build skills are non-refundable on the site.', 'skill_non_refundable');
   if (p.status !== 'paid') throw new AppError(409, 'This purchase was already refunded or disputed.', 'not_paid');
   if (p.gifted_by || p.provider !== 'stripe' || !(p.price_cents > 0)) throw new AppError(409, 'Nothing was paid for this copy, or it was a gift: ask the platform if it must be refunded.', 'not_charged');
-  await adminRefund(env, s, creatorId, p.id, pay, origin, { as: 'creator' });
   const text = cleanBody(note);
+  if (await shortOfShare(env, creatorId, p.id)) {
+    if (c.status === 'escalated') throw new AppError(409, 'This refund is already being processed.', 'refund_in_progress');
+    await adminRefund(env, s, creatorId, p.id, pay, origin, { as: 'creator', hold: 'creator_short' });
+    const t = now();
+    await env.DB.prepare("UPDATE purchase_cases SET status = 'escalated', escalated_at = ?, escalation_note = ?, last_from = 'creator', updated_at = ? WHERE id = ? AND status != 'resolved'").bind(t, text || null, t, c.id).run();
+    await addMessage(env, c.id, 'creator', creatorId, text, 'refund_agreed', t);
+    const out = (await caseById(env, c.id))!;
+    await notify(env, out, 'creator', 'refund_agreed', text, origin);
+    return out;
+  }
+  await adminRefund(env, s, creatorId, p.id, pay, origin, { as: 'creator' });
   await close(env, c, 'refunded', 'creator:' + creatorId, 'creator', creatorId, text);
   return (await caseById(env, c.id))!;
+}
+
+/** Whether taking the creator's share of this sale back would leave their earnings below zero (the share was already
+ *  paid out and nothing else covers it). */
+async function shortOfShare(env: Env, creatorId: string, purchaseId: string): Promise<boolean> {
+  const share = (await env.DB.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE ref = ? AND user_id = ?').bind(purchaseId, creatorId).first<{ n: number }>())?.n || 0;
+  return share > 0 && (await balanceOf(env, creatorId)).total < share;
 }
 
 /** An admin acts on a case: writes to both sides, refunds the purchase (whatever the refund policy says), or closes it. */
@@ -315,7 +336,7 @@ async function mailTo(env: Env, to: string, name: string, subject: string, lines
 }
 
 /** Emails whoever should hear about a change to a case. Courtesy email: a failure is logged and passed over. */
-async function notify(env: Env, c: CaseRow, from: CaseAuthor, what: 'opened' | 'message' | 'escalated' | 'refunded' | 'closed', body: string, origin?: string): Promise<void> {
+async function notify(env: Env, c: CaseRow, from: CaseAuthor, what: 'opened' | 'message' | 'escalated' | 'refund_agreed' | 'refunded' | 'closed', body: string, origin?: string): Promise<void> {
   try {
     const base = env.PUBLIC_ORIGIN || origin || 'https://hearthcade.com';
     const sites = resolveSiteOrigins({ ...env, PUBLIC_ORIGIN: base }, new URL(base));
@@ -340,6 +361,10 @@ async function notify(env: Env, c: CaseRow, from: CaseAuthor, what: 'opened' | '
       creator && jobs.push(creator(`a buyer of ${r.title} asked the platform to step in`, [`The buyer of ${r.title} asked the platform to step in. A person reads the conversation and writes to you both. You can still answer, or refund the sale, from the conversation.`], quote(body)));
       const support = String((await getSettings(env)).support_email || '');
       if (support) jobs.push(mailTo(env, support, 'support', `purchase case needs a decision: ${r.title}`, [`A buyer asked the platform to step in about a purchase of ${r.title}. Admin, Money, Purchase help has the conversation, a refund button and a close button.`], quote(body), { href: `${adminSite}/money?case=${encodeURIComponent(c.id)}`, label: 'Open the case' }));
+    } else if (what === 'refund_agreed') {
+      buyer && jobs.push(buyer([`The creator of ${r.title} agreed to refund your purchase. The platform finishes the refund, usually within 2 business days, and you get a separate email when it is done.`], quote(body)));
+      const support = String((await getSettings(env)).support_email || '');
+      if (support) jobs.push(mailTo(env, support, 'support', `creator refund needs a decision: ${r.title}`, [`The creator of ${r.title} agreed to refund a sale, but their earnings would not cover their share of it. Admin, Money, Purchase help has the case: refund it there to send the refund, or close it.`], quote(body), { href: `${adminSite}/money?case=${encodeURIComponent(c.id)}`, label: 'Open the case' }));
     } else if (what === 'refunded') {
       buyer && jobs.push(buyer([`The platform decided to refund your purchase of ${r.title}. You get a separate email about the refund itself.`], quote(body)));
       creator && jobs.push(creator(`the platform refunded a sale of ${r.title}`, [`After reading the conversation, the platform refunded a sale of ${r.title} Your share of that sale comes off your earnings; no fee is charged to you for the refund.`], quote(body)));
