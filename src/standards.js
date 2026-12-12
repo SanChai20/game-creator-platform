@@ -161,10 +161,10 @@ export const STANDARDS = [
   // ---- what the platform does not take ------------------------------------------------------------------------------
   {
     id: 'no-trailer', area: 'not-offered', title: 'Trailers and video',
-    where: 'Nowhere: the store has no video slot.',
-    spec: ['Do not make a trailer for the store. Video in the bundle counts against the game\'s storage.'],
-    do: ['Spend the effort on the cover and the first view of play.'], dont: ['Ship trailer files in the bundle.'],
-    enforced: 'game_standards check notes video files in the bundle.', checks: ['unused-store-files'], guide: '/guides/standards.md#no-trailer',
+    where: 'The store has one video slot, the optional cover video (update_project {cover_video}): a short silent loop over the still cover in the home spotlight, on the game page and on a store card under the pointer. There is no trailer player.',
+    spec: ['A cover video is an MP4 (H.264) or WebM video or an animated GIF, 16:9, 1 to 30 seconds, under 8 MB. It never plays sound and players who ask for reduced motion or data saving see the still cover only.', 'Video in the bundle counts against the game\'s storage and nothing in the store plays it.'],
+    do: ['Spend the effort on the cover and the first view of play.', 'Make any cover video a seamless loop of real play, with the subject in the middle like the cover.'], dont: ['Ship trailer files in the bundle.', 'Rely on the cover video: the still cover must work alone.'],
+    enforced: 'game_standards check notes video files in the bundle; a cover video is played and reviewed before it is kept.', checks: ['unused-store-files'], guide: '/guides/standards.md#no-trailer',
   },
   {
     id: 'no-icons', area: 'not-offered', title: 'Icons, logos and title art',
