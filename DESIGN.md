@@ -14,44 +14,45 @@ colors:
   play-day-paper: "#eef3fa"
   play-day-surface: "#ffffff"
   play-day-accent: "#0f52cc"
-  creator-day-paper: "#ffffff"
-  creator-day-surface: "#f4f4f4"
-  creator-day-sunk: "#ebebeb"
-  creator-day-text: "#111111"
-  creator-day-muted: "#6b6b6b"
-  creator-day-accent: "#1a4be0"
-  creator-night-paper: "#0b0d12"
-  creator-night-surface: "#13161f"
-  creator-night-accent: "#2f64f2"
-  creator-night-accent-text: "#78a5ff"
+  creator-day-paper: "#f3f4f6"
+  creator-day-surface: "#ffffff"
+  creator-day-sunk: "#e9eaee"
+  creator-day-text: "#15161a"
+  creator-day-muted: "#565b66"
+  creator-day-accent: "#3d4fd1"
+  creator-night-paper: "#121316"
+  creator-night-surface: "#1b1c20"
+  creator-night-accent: "#5b69d6"
+  creator-night-accent-text: "#9db0f5"
   admin-amber: "#b45309"
   status-good: "#0f7a52"
   status-bad: "#c8281e"
   status-warn: "#a8550a"
 typography:
   play-display:
-    fontFamily: "Anybody, ui-sans-serif, system-ui, sans-serif"
-    fontStretch: "112%"
-    fontWeight: 500
-    letterSpacing: "-0.025em"
+    fontFamily: "Hubot Sans, ui-sans-serif, system-ui, sans-serif"
+    fontStretch: "125%"
   play-body:
-    fontFamily: "Onest, ui-sans-serif, system-ui, sans-serif"
-    fontSize: "15.5px"
-    lineHeight: 1.55
+    fontFamily: "Mona Sans, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "16px"
   play-mono:
-    fontFamily: "Martian Mono, ui-monospace, SF Mono, monospace"
+    fontFamily: "JetBrains Mono, ui-monospace, SF Mono, monospace"
   creator-display:
-    fontFamily: "Instrument Sans, ui-sans-serif, system-ui, sans-serif"
-    fontStretch: "96%"
-    fontWeight: 500
-    letterSpacing: "-0.036em"
+    fontFamily: "Mona Sans, ui-sans-serif, system-ui, sans-serif"
+    fontStretch: "100%"
+    fontWeight: 760
+    letterSpacing: "-0.03em"
+  creator-body:
+    fontFamily: "Mona Sans, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "15px"
   creator-mono:
-    fontFamily: "DM Mono, ui-monospace, SF Mono, monospace"
+    fontFamily: "JetBrains Mono, ui-monospace, SF Mono, monospace"
 rounded:
   play-btn: "6px"
   play-card: "14px"
-  creator-btn: "999px"
-  creator-card: "8px"
+  creator-btn: "12px"
+  creator-ctrl: "12px"
+  creator-card: "16px"
 spacing:
   wrap: "1280px"
   nav: "72px"
@@ -59,6 +60,10 @@ spacing:
 ---
 
 # Design System: HearthCade
+
+> **Source of truth.** Colours, fonts, sizes, spacing and radii are defined once, in `web/src/ui/tokens.ts`. Where this file
+> or another document disagrees with it, the tokens win; update the document. The creator-site values below were
+> brought in line with the tokens on 2026-12-12.
 
 ## Overview
 
@@ -74,22 +79,17 @@ HearthCade runs two deliberately distinct Taste Skill 2.5.1 visual systems acros
      - **`silk-folds` Media Band** (`.band-silk.ink`): mid-page WebGL anisotropic satin shader in blue-black-cornflower behind interactive rankings, Challenges, Jams, and Staff Lists, with CSS fallback and Pause button.
      - **`close-word` + `footer-statement`**: closing band breaks out into the lit Sky ground (`#c6d3df` / `#0a0d14` ink in Night; inverted `#0a0d14` in Day) crowned by an edge-to-edge monumental `HEARTHCADE` wordmark.
 
-2. **HearthCade Creator (`creator.hearthcade.com` · `software`) — "Sheet & Biro" (`white-link-blue`)**:
-   - Defaults to **Day** (`#ffffff` sheet, `#f4f4f4` surface, `#111111` ink, `#1a4be0` biro cobalt accent), with a carbon Night counterpart (`#0b0d12` / `#13161f` / `#2f64f2`, link text `#78a5ff`).
-   - Typography: tight **Instrument Sans** (`font-stretch: 96%`, tracking `-0.036em`, weight `500`) + **DM Mono** code/telemetry.
-   - Geometry: `sharp` developer-tool radii (`4px/6px/8px` cards & frames) paired with full-pill primary CTAs (`data-buttons="pill"`) and tonal secondary buttons.
-   - Signature Surfaces & Moments:
-     - **Centered Navigation (`nav-centre`)**: 3-column desktop grid centering links on the viewport axis, with the `stack` 3-bar cobalt mark (`BrandMark`).
-     - **`centred` Hero + `painterly-landscape` Studio Frame**: centered headline with inline `stack` mark, `bg-topglow` atmospheric wash, official full-color tool marks, and a 1280px WebGL `painterly-landscape` canvas holding the live dark-ink Workbench preview window dissolving cleanly at its foot into `var(--paper)`.
-     - **`counter-rolls` Proof Ledger** (`OdometerValue`): vertical digit-strip odometer rolling live creator economics and game counts.
-     - **`pinned-chapters` Workflow** (`CreatorWorkflowChapters`): 2-screen sticky scroll narrative (`01`–`04`) transitioning live studio captures (MCP handshake, scene diff, headless Chromium audit, edge release), degrading cleanly to stacked cards on mobile and reduced motion.
-     - **Dark Architectural Band** (`CreatorPipelineDiagram`): `#111111` band with cobalt `#4e7eff` pulsing SVG signal traces and Pause toggle, followed by sharp `Start building` cards, `bg-dusk` Creator Store bento, and **`close-word` + `footer-dark`**.
+2. **HearthCade Creator (`creator.hearthcade.com`, also admin) — "Quiet software"**:
+   - Neutral tone steps: day paper `#f3f4f6` with white surfaces, night paper `#121316` with `#1b1c20` surfaces; one indigo accent (`#3d4fd1` day, `#5b69d6` night, accent text `#3a4bc4` / `#9db0f5`). The background stays plain everywhere on the creator site, public pages included (no ember dot grid; sanchai, 2026-12-12).
+   - Typography: **Mona Sans** for headings (100% width, weight ~760, tracking `-0.03em`) and text (15px base), **JetBrains Mono** for code.
+   - Geometry: three radii only: `--r-card` 16px for outer boxes (`.surface`, `.ap-panel`), `--r-ctrl` 12px for controls and boxes inside them, `--r-pill` for pills (`tests/radius-scale.mjs`). Buttons 44px (`--btn-h`), large 52px, list and nav items 40px.
+   - Layout: 256px left sidebar, breadcrumb top bar with a Ctrl+K palette, large page title, borderless panels; text fields carry a 1.5px outline that turns indigo on focus (the one exception to "no hairlines", see CLAUDE.md). Sign-in and sign-up use the same look.
 
 3. **ACP Workbench Shield (`data-workbench="1"`)**:
    - Navigating to `/console/workbench` or `/workbench` sets `document.documentElement.dataset.workbench = '1'` (both pre-paint in `web/index.html` and on SPA transitions in `web/src/main.tsx`), restoring 100% of the legacy Mineral Alabaster / Obsidian Console + Studio Teal (`#0b6e68`) + `Bricolage Grotesque` / `Geist` / `Geist Mono` + `18px`/`999px` tokens and control geometry without modifying any file in `web/src/workbench/` or `web/src/pages/Workbench.tsx`.
 
 ## Named Rules
-- **One-Voice Origin Rule**: Play uses Sky Blue (`#5ab9fc` / `#0f52cc`) and Creator uses Biro Cobalt (`#1a4be0` / `#2f64f2`); never mix palettes across origins.
+- **One-Voice Origin Rule**: Play and Creator each keep their own palette (Creator: the indigo accent in `creatorDayTheme` / `creatorNightTheme`, `web/src/ui/tokens.ts`); never mix palettes across origins.
 - **Zero-Violet Rule**: Violet/purple/lavender tones are excluded across all tokens, effects, and shaders.
 - **Zero-Stripe Rule (`tests/no-accent-bars.mjs`)**: Never use colored side border bars (`>= 1.5px`), one-sided inset shadows, or thin pseudo-element stripes. Nav/footer links use `1px` `background-image` drawn underlines.
 - **Standards Contract (`tests/standards.mjs`)**: Baseline rules for `.hero-body h2`, `.hero-body .lede`, `.gp-head h1`, `.game .art`, `.game-b h3`, and `.prose` remain intact for automated listing checks.

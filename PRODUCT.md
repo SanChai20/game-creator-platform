@@ -39,7 +39,7 @@ HearthCade is a dual-sided web game arcade and AI-agent game creation studio: pl
 ## Brand Commitments
 
 - **Name:** HearthCade (`hearthcade.com`, `creator.hearthcade.com`).
-- **Typography:** Self-hosted `Bricolage Grotesque` (display), `Geist` (UI/body), `Geist Mono` (telemetry/code) paired with regional CJK system stacks.
+- **Typography:** Self-hosted `Hubot Sans` (play display), `Mona Sans` (text everywhere and creator headings), `JetBrains Mono` (code), paired with regional CJK system stacks. The workbench keeps `Bricolage Grotesque` / `Geist` / `Geist Mono`. The exact stacks are in `web/src/ui/tokens.ts`.
 - **User preference & craft direction:** Tactile large pill buttons, generous breathing room and crisp rhythm, soft rounded hardware-inspired surfaces, authentic original visual voice rather than generic SaaS dark/neon or warm-cream+coral defaults.
 
 ## Product Principles

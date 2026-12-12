@@ -56,7 +56,7 @@ export function Docs() {
         <h1>{t('Make a game here', '在这里发布游戏')}</h1>
         <p>{t('Everything you need to go from a connected agent to a live web game.', '从连接智能体到网页游戏上线，你需要知道的一切。')}</p>
 
-        <section id="connect" className="hc-col" style={{ gap: 14 }}>
+        <section id="connect" className="hc-col gap-4">
           <h2>{t('Connect your agent', '连接你的智能体')}</h2>
           <p>{t('There are two ways to work with an agent, and we recommend the first. In the HearthCade workbench, your agents run on your computer and you work with them in the console, next to your games. The other way keeps you in the agent you already use: add HearthCade to Claude, ChatGPT, Codex or Cursor and it calls the platform\'s tools from there. Both reach the same tools, games and versions.', '与智能体协作有两种方式，推荐第一种。在 HearthCade 工作台中，智能体在你的电脑上运行，你在控制台里、在你的游戏旁边与它们协作。另一种方式让你留在已经在用的智能体里：把 HearthCade 添加到 Claude、ChatGPT、Codex 或 Cursor，由它在那里调用平台的工具。两种方式使用相同的工具、游戏和版本。')}</p>
           <div className="ap-panel"><ConnectChoice /></div>
@@ -73,13 +73,13 @@ export function Docs() {
           </ul>
         </section>
 
-        <section id="prompt" className="hc-col" style={{ gap: 14 }}>
+        <section id="prompt" className="hc-col gap-4">
           <h2>{t('Your first prompt', '第一句指令')}</h2>
           <p>{t('Then ask for a game in plain words. Something like:', '然后用平常的话提出需求，比如：')}</p>
           <Code text={starterPrompt()} />
         </section>
 
-        <section id="rules" className="hc-col" style={{ gap: 14 }}>
+        <section id="rules" className="hc-col gap-4">
           <h2>{t('The rules', '规则')}</h2>
           <p>{t('Web games only: games that run in a browser page. Native, mobile, console and desktop builds are not accepted. Beyond that, genre, engine, art direction, camera and controls are never prescribed or scored.', '仅支持网页游戏：在浏览器页面中运行的游戏。不接受原生、移动端、主机或桌面端构建。除此之外，题材、引擎、美术风格、镜头与操作方式从不设限，也不评分。')}</p>
           <ul className="ticks ap-doc-points">
@@ -93,7 +93,7 @@ export function Docs() {
           <p><a className="hc-link" href="/guides/platform-contract.md" target="_blank" rel="noreferrer">{t('Read the full platform contract', '阅读完整的平台约定')} →</a></p>
         </section>
 
-        <section id="engines" className="hc-col" style={{ gap: 14 }}>
+        <section id="engines" className="hc-col gap-4">
           <h2>{t('Game engines', '游戏引擎')}</h2>
           <p>{t('Any engine with a web export can publish here. Export the game to Web, HTML5 or WebGL in its engine and upload the export folder as it is: compressed builds, threaded builds and large WebAssembly files are taken, and you do not edit the export\'s index.html. Unreal Engine and CryEngine are not supported, because neither has a maintained web export.', '任何能导出网页版本的引擎都可以在这里发布。在引擎中把游戏导出为 Web、HTML5 或 WebGL，然后原样上传导出文件夹：压缩构建、多线程构建和大型 WebAssembly 文件都可以，也不需要修改导出的 index.html。不支持 Unreal Engine 与 CryEngine，因为两者都没有仍在维护的网页导出。')}</p>
           <Table dense className="ap-doc-engines">
@@ -126,7 +126,7 @@ export function Docs() {
           <p><a className="hc-link" href="/guides/engines.md" target="_blank" rel="noreferrer">{t('Read the engines guide', '阅读引擎指南')} →</a></p>
         </section>
 
-        <section id="cli" className="hc-col" style={{ gap: 14 }}>
+        <section id="cli" className="hc-col gap-4">
           <h2>{t('Command line', '命令行')}</h2>
           <p>{t('The hearthcade command line publishes a game from a terminal or a CI job, without an agent. It is one file with no dependencies and needs Node 18 or newer. It signs in through your browser, as an agent does: there are no API keys.', 'hearthcade 命令行无需智能体，就能从终端或 CI 任务发布游戏。它只有一个文件，没有依赖，需要 Node 18 或更高版本。它和智能体一样通过浏览器登录：不存在 API 密钥。')}</p>
           <Code text={`curl -fsS ${config.origin}/cli/hearthcade.mjs -o hearthcade.mjs\nnode hearthcade.mjs login                # approve the link in any browser\nnode hearthcade.mjs init --engine godot  # link the engine project to a game\nnode hearthcade.mjs deploy               # upload, preview, wait for the check\nnode hearthcade.mjs deploy --publish     # ...and go live once verified`} />
@@ -152,7 +152,7 @@ export function Docs() {
           <p><a className="hc-link" href="/guides/engines.md" target="_blank" rel="noreferrer">{t('Read the command line reference', '阅读命令行参考')} →</a> · <a className="hc-link" href="/cli/github-action.yml" target="_blank" rel="noreferrer">{t('Open the GitHub Actions template', '打开 GitHub Actions 模板')} →</a></p>
         </section>
 
-        <section id="features" className="hc-col" style={{ gap: 14 }}>
+        <section id="features" className="hc-col gap-4">
           <h2>{t('What every game gets', '每款游戏自带的能力')}</h2>
           <ul className="ticks ap-doc-points">
             <li><strong>{t('Hosted for you', '托管无忧')}</strong> {t('Every version is served from Cloudflare\'s network close to players, at a preview address and a live one, with nothing to host or scale.', '每个版本都由贴近玩家的 Cloudflare 网络提供服务，预览与正式版各有地址，无需自建托管或扩容。')}</li>
@@ -167,7 +167,7 @@ export function Docs() {
           ]} />
         </section>
 
-        <section id="progress" className="hc-col" style={{ gap: 14 }}>
+        <section id="progress" className="hc-col gap-4">
           <h2>{t('Player progress', '玩家进度')}</h2>
           <p>{t('Every game keeps each player\'s progress with the platform, so it follows them to any device and survives new versions. Players are always signed in, and everything below belongs to one player in one game: the platform checks the signed play session on every call, so a game can never read or change another player\'s data, or another game\'s.', '每款游戏都把每位玩家的进度交给平台保存，换设备、出新版本都不会丢。玩家始终处于登录状态，以下所有数据都只属于某一位玩家在某一款游戏中的记录：平台在每次调用时都会校验签名的游玩会话，游戏无法读取或修改其他玩家或其他游戏的数据。')}</p>
           <Code text={`// load before the first playable frame\nconst save = (await GCP.save.get('slot1')) || { v: 1, level: 1 };\n\n// save at checkpoints and when the tab is hidden (JSON, 256 KB per key)\nawait GCP.save.set('slot1', { v: 1, level: 4, coins: 120 });\n\n// numbers worth tracking: add, max, min, set\nawait GCP.playerStats.add('levels_cleared');\nawait GCP.playerStats.max('best_combo', 17);\n\n// what the platform recorded by itself: sessions, play time, first and last played\nconst record = await GCP.playRecord();\n\n// optional, for the player's Continue row: where they are, and landing them in the saved run\nGCP.resume.set({ label: 'Act 2, Floor 14', progress: 0.4 });\nif (GCP.launch.continue && save.run) startRun(save.run);`} />
@@ -179,7 +179,7 @@ export function Docs() {
           <p><a className="hc-link" href="/guides/saves.md" target="_blank" rel="noreferrer">{t('Read the saves guide', '阅读存档指南')} →</a></p>
         </section>
 
-        <section id="metadata" className="hc-col" style={{ gap: 14 }}>
+        <section id="metadata" className="hc-col gap-4">
           <h2>{t('Game metadata', '游戏元数据')}</h2>
           <p>{t('Every game describes itself the same way, so its store page can tell a player before they press Play what kind of game it is, who it is for, whether it runs on their device and whether it speaks their language. Your agent declares it with the game_metadata tool, which lists what is missing, the values each field accepts and a suggestion detected from the code.', '每款游戏都以同样的方式描述自己，让商店页面在玩家点击“游玩”之前就能说明：这是什么类型的游戏、适合谁、能否在他们的设备上运行、是否支持他们的语言。智能体通过 game_metadata 工具声明这些信息，该工具会列出缺少的项目、每个字段可接受的值，以及根据代码检测得出的建议。')}</p>
           <Table dense className="ap-doc-meta">
@@ -208,7 +208,7 @@ export function Docs() {
           <p><a className="hc-link" href="/guides/game-metadata.md" target="_blank" rel="noreferrer">{t('Read the full metadata specification', '阅读完整的元数据规范')} →</a> · <a className="hc-link" href="/guides/game-metadata.md#cover-image" target="_blank" rel="noreferrer">{t('Read the cover image spec', '阅读封面图规范')} →</a></p>
         </section>
 
-        <section id="services" className="hc-col" style={{ gap: 14 }}>
+        <section id="services" className="hc-col gap-4">
           <h2>{t('Platform services', '平台服务')}</h2>
           <p>{t('Everything below is ready for every game, with no keys, setup or backend of your own. The game reaches it through the injected GCP object; your agent reaches it through the platform\'s MCP tools. Agents can list it all, with this platform\'s limits, with the platform_services tool.', '以下能力对每款游戏开箱即用，无需密钥、配置或自建后端。游戏通过平台注入的 GCP 对象调用，智能体通过平台的 MCP 工具调用。智能体可用 platform_services 工具列出全部服务及本平台的限制。')}</p>
           <div className="ap-panel">
@@ -240,7 +240,7 @@ export function Docs() {
           <p><a className="hc-link" href="/guides/services.md" target="_blank" rel="noreferrer">{t('Read the services guide', '阅读服务指南')} →</a> · <a className="hc-link" href="/guides/standards.md" target="_blank" rel="noreferrer">{t('Read the game standards', '阅读游戏标准')} →</a></p>
         </section>
 
-        <section id="storage" className="hc-col" style={{ gap: 14 }}>
+        <section id="storage" className="hc-col gap-4">
           <h2>{t('Game storage', '游戏存储空间')}</h2>
           <p>{t('Each game has {size} of storage for all its files together (one file at most {file}). Uploads that would go over it are refused, and a version over it cannot be deployed or published. Your agent sees how much is used in every answer and tells you as it fills up.', '每款游戏的全部文件共享 {size} 的存储空间（单个文件最大 {file}）。超出空间的上传会被拒绝，超出空间的版本无法部署或发布。你的智能体在每次回复中都能看到已用空间，并会在快满时告诉你。', { size: bytes(Number(s.bundle_max_bytes)), file: bytes(Number(s.file_max_bytes)) })}</p>
           <Ticks items={[
@@ -252,7 +252,7 @@ export function Docs() {
           <p><a className="hc-link" href="/guides/storage.md" target="_blank" rel="noreferrer">{t('Read the storage guide', '阅读存储空间指南')} →</a></p>
         </section>
 
-        <section id="money" className="hc-col" style={{ gap: 14 }}>
+        <section id="money" className="hc-col gap-4">
           <h2>{t('Pricing and selling', '费用与销售')}</h2>
           <Ticks items={[
             t('The console and Workbench use a one-time license. Choose {term} for {len} or {life} for lifetime access.', '控制台和工作台使用一次性许可。{term} 有效 {len}，{life} 永久有效。', { term: price(s.license_term_cents), len: termLength(s.license_term_days), life: price(s.license_lifetime_cents) }),
