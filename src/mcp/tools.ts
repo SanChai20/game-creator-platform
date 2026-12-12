@@ -601,6 +601,9 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   if (s.creator_fee_required && !licensee.creator && !a.dry_run) throw forbidden(`Publishing needs a valid creator license (${licenseText(licensee)} on ${licensee.id === c.user.id ? 'this account' : 'the owner\'s account'}).`, `Ask the user to get one at ${c.origin}/license: ${offersText(s)}. Then call publish again. Preview stays available meanwhile.`);
   // Every platform requirement, checked on the server (src/release-gate.ts). The pipeline checks them again right before
   // the switch, so this answer is for the agent: every rule that fails, with what to do.
+  // Sharing how the game is built changes what is disclosed and the commission, so it is the owner's call like a price,
+  // never a side effect of a collaborator's publish (audit R02); leaving it out keeps the current choice.
+  if (typeof a.open_implementation === 'boolean' && a.open_implementation !== !!p.open_implementation) assertCan(roleIn(c, p), 'pricing', 'changing open_implementation');
   const openAfter = typeof a.open_implementation === 'boolean' ? a.open_implementation : undefined;
   const gate = await releaseGate(c.env, p, v, { mode: rollback ? 'rollback' : 'publish', openImplementation: openAfter });
   // build fields declared after this version was deployed: the refusal says they apply from the next deploy

@@ -158,6 +158,12 @@ export function latestVerdicts(reviews: ReviewLite[]): Map<string, ReviewLite> {
   return out;
 }
 
+/** Reviews as they count at the moment of a merge (audit R02): one from someone who no longer holds a reviewing role on
+ *  the project (removed, or lowered to read) counts as dismissed, so a departed collaborator's approval never merges. */
+export function currentReviews<R extends ReviewLite>(reviews: R[], reviewers: Set<string>): R[] {
+  return reviews.map((r) => (reviewers.has(r.user_id) ? r : { ...r, dismissed: 1 }));
+}
+
 export function mergeability(m: MergeState, prot: Protection): Mergeability {
   const blockers: Mergeability['blockers'] = [], warnings: string[] = [];
   const latest = latestVerdicts(m.reviews);

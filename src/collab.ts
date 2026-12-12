@@ -22,7 +22,7 @@ import { hmacHex, isText, now, parseJson, rid } from './util';
 import { diffFiles, diffLine, isSame, type FileSig } from './version-sync';
 import {
   LIMITS, PERMS, ROLE_TEXT, atLeast, branchName, can, hasConflictMarkers, inviteOpen, isMemberRole, looksLikeEmail, mayManage, mayPushMain,
-  merge3Text, mergeTrees, mergeability, normEmail, parseProtection, updateProtection,
+  merge3Text, mergeTrees, mergeability, currentReviews, normEmail, parseProtection, updateProtection,
   type Action, type MemberRole, type Mergeability, type Protection, type ReviewLite, type Role, type Verdict,
 } from './collab-core';
 
@@ -567,6 +567,8 @@ export async function mergeStateOf(env: Env, p: Project, c: Change) {
     const files = (await listFiles(env, branchWs(p.id, b.id))).map((f) => ({ path: f.path, size: f.size, sha: f.sha }));
     wsAhead = !isSame(diffFiles(versionFiles(headV), files));
   }
+  // who can review now: the owner and members with write or more (a platform admin is not a reviewer of its own accord)
+  const canReview = new Set([p.owner_id, ...(await env.DB.prepare("SELECT user_id FROM project_members WHERE project_id = ? AND role IN ('write','maintain','admin')").bind(p.id).all<{ user_id: string }>()).results.map((r) => r.user_id)]);
   const prot0 = protectionOf(p), reviewers = await reviewersFor(env, p, c.author_id);
   const prot = { ...prot0, required_approvals: Math.min(prot0.required_approvals, reviewers) };
   const state = {
@@ -574,7 +576,7 @@ export async function mergeStateOf(env: Env, p: Project, c: Change) {
     head: b?.status === 'open' ? (b.head_version ?? null) : null, head_status: headV?.status ?? null,
     head_eligible: headV ? versionEligible(headV, s.verify_browser_required).ok : false,
     workspace_ahead: wsAhead, behind, conflicts: b ? parseJson<string[]>(b.conflicts, []) : [],
-    reviews: reviews.map((r) => ({ user_id: r.user_id, verdict: r.verdict as Verdict, version: r.version, created_at: r.created_at, dismissed: r.dismissed })) as ReviewLite[],
+    reviews: currentReviews(reviews.map((r) => ({ user_id: r.user_id, verdict: r.verdict as Verdict, version: r.version, created_at: r.created_at, dismissed: r.dismissed })) as ReviewLite[], canReview),
   };
   const m = mergeability(state, prot);
   if (b?.status !== 'open' && c.status === 'open') m.blockers.unshift({ id: 'branch_gone', text: 'The branch was deleted.', bypass: false }), m.mergeable = false, m.bypassable = false;
