@@ -86,9 +86,13 @@ the model, where it lives in the code, the cutover, and what a person has to do 
   dispute fee (`dispute_fee_cents`, £20) is refunded in full at once when an early fraud warning or a new inquiry
   arrives (Stripe: refunding is most worthwhile at or below the dispute fee, and a full refund can resolve an inquiry);
   a larger one stays held and an admin is emailed.
-- **Payout currencies at launch (owner's decision, 2026-12-12).** Every payout currency except BRL (needs
-  `transferNature` on the quote, not built) and CNY (Alipay, behind its own switch) is open by default
-  (`payout_recipient_currencies`). Routes that need a transfer purpose (AED, INR, PHP, THB, IDR, KRW) get the
+- **Payout currencies at launch (owner's decision, 2026-12-12).** Only the currencies that passed the Wise sandbox test
+  are open by default (`payout_recipient_currencies`): GBP, EUR, USD, CAD, AUD, NZD, HKD, SGD, KRW, CHF, SEK, NOK, DKK,
+  PLN, CZK, RON, TRY, ZAR, MYR, PHP, THB, VND and ILS. INR, JPY, MXN, IDR, HUF and AED are closed until they pass (why:
+  [wise-sandbox-test-results.md](wise-sandbox-test-results.md), "Currencies open for payouts"); BRL (needs
+  `transferNature` on the quote, not built) and CNY (Alipay, behind its own switch) were never open. The payout
+  countries follow (`payout_countries`: Japan, Mexico, India, Indonesia and the UAE are out). A creator whose currency
+  closed is asked to choose another one. Routes that need a transfer purpose (PHP, THB, KRW) get the
   platform's own answer from `src/wise.ts` `PURPOSE_ACCEPTED`, by the owner's rule: royalties, then services, nothing
   else (whole key or name only, never "Other"). A route that offers neither, or asks for anything else it cannot fill (an
   invoice number, a source of funds), waits as `transfer_details_required`, an admin is emailed once, and the attempt is

@@ -14,8 +14,9 @@ test('sanctioned countries are never open, even with an empty list', () => {
 
 test('payouts open where Wise pays locally, and mainland China only with Alipay on', () => {
   const s = { payout_countries: PAYOUT_COUNTRIES_DEFAULT, payout_alipay_enabled: false };
-  for (const c of ['GB', 'FR', 'US', 'KR', 'IN', 'IL', 'NO']) assert.ok(payoutCountryOpen(s, c), c);
-  for (const c of ['CN', 'BR', 'NG', 'RU', 'IR']) assert.ok(!payoutCountryOpen(s, c), c);
+  for (const c of ['GB', 'FR', 'HU', 'US', 'KR', 'IL', 'NO', 'VN']) assert.ok(payoutCountryOpen(s, c), c);
+  // closed with their currencies (owner's rule 2026-12-12: only sandbox-passed currencies)
+  for (const c of ['CN', 'BR', 'NG', 'RU', 'IR', 'IN', 'JP', 'MX', 'ID', 'AE']) assert.ok(!payoutCountryOpen(s, c), c);
   assert.ok(payoutCountryOpen({ ...s, payout_alipay_enabled: true }, 'CN'));
 });
 
@@ -39,4 +40,12 @@ test('a billing address in a prohibited place is caught by country, or by region
   assert.ok(!prohibitedAddress({ country: 'UA', state: 'Kyiv' }));
   assert.ok(!prohibitedAddress({ country: 'GB', city: 'Donetsk Road' }));
   assert.ok(!prohibitedAddress(null));
+});
+
+test('payout currencies: only the sandbox-passed ones are open by default (owner\'s rule 2026-12-12)', async () => {
+  const { SETTING_DEFS } = await import('../src/settings.ts');
+  const open = SETTING_DEFS.payout_recipient_currencies.v.split(',');
+  assert.equal(open.length, 23);
+  for (const c of ['INR', 'JPY', 'MXN', 'IDR', 'HUF', 'AED', 'BRL', 'CNY']) assert.ok(!open.includes(c), c);
+  assert.equal(SETTING_DEFS.payout_recipient_currencies.public, true, 'the payout form and policy read it');
 });

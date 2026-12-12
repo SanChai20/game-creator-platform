@@ -110,7 +110,14 @@ function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
 const ISO = 'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW'.split(' ');
 /** Where a US business cannot send money (src/regions.ts SANCTIONED). */
 const NO_PAYOUT = ['CU', 'IR', 'KP', 'SY', 'RU', 'BY'];
-const CURRENCIES = ['GBP', 'EUR', 'USD', 'CAD', 'AUD', 'NZD', 'JPY', 'HKD', 'SGD', 'CNY', 'KRW', 'MXN', 'BRL', 'INR', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'RON', 'TRY', 'ZAR', 'IDR', 'MYR', 'PHP', 'THB', 'VND', 'AED', 'ILS'];
+/** Every payout currency the platform can ask Wise for; an empty setting opens them all (src/payouts.ts currencyAllowed). */
+const ALL_CURRENCIES = ['GBP', 'EUR', 'USD', 'CAD', 'AUD', 'NZD', 'JPY', 'HKD', 'SGD', 'CNY', 'KRW', 'MXN', 'BRL', 'INR', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'RON', 'TRY', 'ZAR', 'IDR', 'MYR', 'PHP', 'THB', 'VND', 'AED', 'ILS'];
+/** The currencies creators can be paid in (setting payout_recipient_currencies, src/payouts.ts currencyAllowed); CNY only
+ *  with Alipay switched on. */
+function currencies(settings: Record<string, unknown>): string[] {
+  const set = String(settings.payout_recipient_currencies ?? '').toUpperCase().split(/[\s,]+/).filter(Boolean);
+  return (set.length ? set : ALL_CURRENCIES).filter((c) => c !== 'CNY' || !!settings.payout_alipay_enabled);
+}
 /** The countries creators can be paid in (setting payout_countries, src/payouts.ts payoutCountryOpen). */
 function countries(settings: Record<string, unknown>): [string, string][] {
   let dn: Intl.DisplayNames | null = null;
@@ -145,13 +152,16 @@ function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: (
   const [f, setF] = useState(() => ({ legal_name: profile?.legal_name || '', entity: profile?.entity || 'individual', country: profile?.country || '', currency: profile?.currency || 'GBP', confirm: false, accept: false }));
   const { config } = useApp();
   const list = useMemo(() => countries(config.settings), [config.settings]);
+  const curs = useMemo(() => currencies(config.settings), [config.settings]);
+  // a currency that has been closed since it was chosen: the creator picks an open one
+  const closed = !!f.currency && !curs.includes(f.currency);
   const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
   const form = f.country ? taxFormFor(f.country, f.entity) : '';
   const save = () => act('save', async () => { await api('/console/payout-profile', { method: 'PUT', body: { ...f, tax_form: form } }); onSaved(); onClose(); }, t('Payout details saved. We check your identity and tax details before you can link a payout account.', '收款资料已保存。我们会先核对你的身份和税务资料，之后你才能绑定收款账户。'));
   return (
     <Modal onClose={onClose} title={t('Payout details', '打款资料')} footer={<>
       <Button variant="ghost" onClick={onClose}>{t('Cancel', '取消')}</Button>
-      <Button variant="primary" onClick={save} disabled={busy === 'save' || !f.confirm || !f.accept || !f.country}>{t('Save', '保存')}</Button>
+      <Button variant="primary" onClick={save} disabled={busy === 'save' || !f.confirm || !f.accept || !f.country || closed}>{t('Save', '保存')}</Button>
     </>}>
       <div className="hc-col" style={{ gap: 14 }}>
         <p className="hc-small hc-mute">{t('We pay your earnings to the person or company named here. Changing who is paid means we check the details again.', '我们会向这里填写的个人或公司支付收益。更改收款人后，我们会重新核对资料。')}</p>
@@ -168,8 +178,9 @@ function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: (
           </Select>
         </Field>
         <Field label={t('Currency to receive', '收款币种')} hint={t('Earnings are kept in pounds (GBP) and converted when we pay you in another currency.', '收益以英镑（GBP）记账，以其他币种收款时会自动换算。')}>
-          <Select value={f.currency} onChange={(e) => set('currency', e.target.value)}>{CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}</Select>
+          <Select value={closed ? '' : f.currency} onChange={(e) => set('currency', e.target.value)}>{closed && <option value="" disabled>{t('Choose a currency', '选择币种')}</option>}{curs.map((c) => <option key={c} value={c}>{c}</option>)}</Select>
         </Field>
+        {closed && <Notice tone="warn">{t('We no longer pay in {cur}. Choose another currency to receive.', '我们已不再以 {cur} 付款，请选择其他收款币种。', { cur: f.currency })}</Notice>}
         {form && <Notice>{t('Your tax form is {form}. We check it, with your identity, before you can link a payout account.', '你需要提交的税表是 {form}。绑定收款账户前，我们会连同你的身份一起核对。', { form })}</Notice>}
         <label className="hc-row" style={{ gap: 8, alignItems: 'flex-start' }}>
           <input type="checkbox" checked={f.confirm} onChange={(e) => set('confirm', e.target.checked)} />
