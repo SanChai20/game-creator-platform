@@ -524,10 +524,12 @@ const liveGames = (env: Env, limit: number) => env.DB.prepare(`SELECT p.slug, p.
 const genreOf = (tags: string | null) => normalizeStoredTags(parseJson<string[]>(tags, []))[0] || null;
 
 const creatorPaths = (env: Env) => env.DB.prepare("SELECT DISTINCT owner_id AS id FROM projects WHERE status = 'live' AND hidden_at IS NULL LIMIT 20000").all<{ id: string }>().then((r) => r.results.map((x) => x.id)).catch(() => [] as string[]);
+// A response from the asset store has fixed headers; the admin site adds its own after the route (above), so copy it.
+const copyable = async (r: Promise<Response>) => { const res = await r; return new Response(res.body, res); };
 // Each site's own favicon (scripts/brand-icons.py): red for Play, blue for Creator, yellow for Admin.
 const siteAsset = (c: Context<App>, file: string) => {
   const site = c.get('site'), suffix = site === 'creator' || site === 'admin' ? `-${site}` : '';
-  return c.env.ASSETS.fetch(new Request(new URL(file.replace(/\.(\w+)$/, `${suffix}.$1`), c.req.url), c.req.raw));
+  return copyable(c.env.ASSETS.fetch(new Request(new URL(file.replace(/\.(\w+)$/, `${suffix}.$1`), c.req.url), c.req.raw)));
 };
 app.get('/favicon.svg', (c) => siteAsset(c, '/favicon.svg'));
 app.get('/favicon.ico', (c) => siteAsset(c, '/favicon.ico'));
@@ -536,7 +538,7 @@ app.get('/manifest.webmanifest', (c) => {
   const request = site === 'creator' || site === 'admin'
     ? new Request(new URL(`/${site}.webmanifest`, c.req.url), c.req.raw)
     : c.req.raw;
-  return c.env.ASSETS.fetch(request);
+  return copyable(c.env.ASSETS.fetch(request));
 });
 app.get('/robots.txt', (c) => {
   const site = c.get('site'), sites = c.get('sites');
