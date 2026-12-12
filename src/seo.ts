@@ -143,9 +143,12 @@ export function injectMeta(html: string, origin: string, m: PageMeta): string {
       m.oembed ? `<link rel="alternate" type="application/json+oembed" href="${h(m.oembed)}" title="${h(m.title)}">` : '', `<meta name="twitter:card" content="${m.image ? 'summary_large_image' : 'summary'}">`,
       `<link rel="alternate" type="text/plain" title="Summary for language models" href="${h(origin)}/llms.txt">`,
       ...(m.jsonld || []).map((j) => `<script type="application/ld+json">${ld(j)}</script>`)].filter(Boolean).join('\n');
-  let out = html.replace(/<title>[^<]*<\/title>/, `<title>${h(m.title)}</title>`).replace(/<meta name="description" content="[^"]*">/, `<meta name="description" content="${h(desc)}">`);
-  out = out.replace('</head>', `${tags}\n</head>`);
-  if (m.noscript && !m.noindex) out = out.replace('<div id="root"></div>', `<div id="root"></div><noscript>${m.noscript}</noscript>`);
+  // replacer functions, never replacement strings: a title or description with "$&", "$'" or "$1" in it is kept as written
+  // instead of being read as a replacement pattern (audit R23)
+  const title = `<title>${h(m.title)}</title>`, description = `<meta name="description" content="${h(desc)}">`;
+  let out = html.replace(/<title>[^<]*<\/title>/, () => title).replace(/<meta name="description" content="[^"]*">/, () => description);
+  out = out.replace('</head>', () => `${tags}\n</head>`);
+  if (m.noscript && !m.noindex) { const ns = `<div id="root"></div><noscript>${m.noscript}</noscript>`; out = out.replace('<div id="root"></div>', () => ns); }
   return out;
 }
 

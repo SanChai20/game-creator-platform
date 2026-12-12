@@ -1819,7 +1819,9 @@ api.post('/games/:slug/reviews', async (c) => {
 
 const MEDIA_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', ...MOTION.types };
 api.get('/media/*', async (c) => {
-  const key = decodeURIComponent(new URL(c.req.url).pathname.replace(/^\/api\/media\//, ''));
+  // a malformed escape is a file that does not exist (404), never a server error (audit R23)
+  let key: string;
+  try { key = decodeURIComponent(new URL(c.req.url).pathname.replace(/^\/api\/media\//, '')); } catch { throw notFound(); }
   // shots/<project>/<version>[-play-i].ext, covers/<project>-<time>.ext and a language's cover covers/<project>-<lang>-<time>.ext
   // (portrait covers: covers/<project>-p<time>.ext and covers/<project>-<lang>-p<time>.ext)
   const m = key.match(/^(shots)\/([A-Za-z0-9_\-]+)\/([A-Za-z0-9_.\-]+)$/) || key.match(/^(covers)\/([A-Za-z0-9_]+)-((?:[A-Za-z]{2}(?:-[A-Za-z]{2})?-)?[A-Za-z0-9]+\.[a-z0-9]+)$/);

@@ -134,3 +134,13 @@ test('new listing text for a language keeps that language\'s cover and portrait 
   assert.deepEqual(mergeListingText({ ko: { title: 'k' } }, { ko: {} }), {});
   assert.equal(stored.zh.title, '旧', 'the stored record is not changed in place');
 });
+
+test('R23: a media path with a malformed escape is a 404, not a server error', async () => {
+  const { api } = await import('../src/routes/api.ts');
+  const app = new Hono();
+  app.onError((e, c) => c.json({ error: e.message }, e.status ?? 500));
+  app.route('/api', api);
+  const env = { DB: { prepare: () => ({ bind: () => ({ first: async () => null }) }) }, FILES: { get: async () => null } };
+  assert.equal((await app.request('/api/media/covers/game-%E0%A4%A.png', {}, env)).status, 404);
+  assert.equal((await app.request('/api/media/covers/%', {}, env)).status, 404);
+});

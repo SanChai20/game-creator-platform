@@ -157,6 +157,8 @@ test('reports: only open reports from different players count, they hide a game 
   const { db, env } = world();
   assert.equal(Q.hideThreshold(S, 10), 5); assert.equal(Q.hideThreshold(S, 120), 12); assert.equal(Q.hideThreshold(S, 100000), 25);
   assert.equal(Q.hideThreshold({ ...S, report_hide_min: 0 }, 10), Infinity);
+  // external audit acd110b E15: the defaults at 10, 50, 100, 250 and 10,000 players
+  assert.deepEqual([10, 50, 100, 250, 10000].map((n) => Q.hideThreshold(S, n)), [5, 5, 10, 25, 25]);
   const id = game(db, { live: 3 }), p = row(db, id);
   players(db, id, Array.from({ length: 20 }, () => [100, 1, 0]));
   for (let i = 0; i < 4; i++) assert.equal((await Q.fileReport(env, S, p, 'p' + i, 'low_effort', '', T)).hidden, false);

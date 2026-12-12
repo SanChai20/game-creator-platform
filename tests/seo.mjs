@@ -85,3 +85,14 @@ test('the service worker never keeps the crawler files or the sign-up link page'
   for (const p of ['/robots.txt', '/sitemap.xml', '/llms.txt', '/llms-full.txt', '/verify', '/api/me']) assert.ok(NEVER.test(p), p);
   assert.ok(!NEVER.test('/g/fun'));
 });
+
+test('R23: a title or description with replacement patterns ($&, $\', $1) is kept as written', () => {
+  const title = "Cash $& Grab $' $1 $$", description = 'Win $` and $& prizes';
+  const out = S.injectMeta(INDEX, O, { title, description, path: '/g/x', noscript: '<p>$& $1</p>', jsonld: [{ name: title }] });
+  assert.match(out, /<title>Cash \$&#38; Grab \$&#39; \$1 \$\$<\/title>/);
+  assert.ok(out.includes('<meta name="description" content="Win $` and $&#38; prizes">'));
+  assert.ok(out.includes('<noscript><p>$& $1</p></noscript>'));
+  assert.ok(out.includes('"name":"Cash $\\u0026 Grab $\' $1 $$"'));
+  assert.equal(out.match(/<\/head>/g).length, 1);
+  assert.ok(!out.includes('<title>HearthCade</title>'));
+});
