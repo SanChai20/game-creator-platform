@@ -2948,6 +2948,7 @@
   "Sign-in codes go to the new address once it is confirmed. We tell the old address about the change.": "新電子郵件確認後，登入驗證碼會寄到新地址。我們會通知舊地址這項變更。",
   "{title} build skill": "{title} 建構技能",
   "Sections": "章節",
+  "Close menu": "關閉選單",
   "Sign-ups are closed": "暫未開放註冊",
   "New accounts cannot be created right now. If you already have an account, sign in with it.": "目前無法建立新帳戶。如果你已經有帳戶，請直接登入。",
   "Go to sign in": "前往登入",

@@ -2933,6 +2933,7 @@
   "Sign-in codes go to the new address once it is confirmed. We tell the old address about the change.": "확인이 끝나면 로그인 코드는 새 주소로 전송됩니다. 이전 주소에는 변경 사실을 알려 드립니다.",
   "{title} build skill": "{title} 빌드 스킬",
   "Sections": "섹션",
+  "Close menu": "메뉴 닫기",
   "Sign-ups are closed": "가입을 받지 않습니다",
   "New accounts cannot be created right now. If you already have an account, sign in with it.": "지금은 새 계정을 만들 수 없습니다. 이미 계정이 있다면 그 계정으로 로그인하세요.",
   "Go to sign in": "로그인하러 가기",

@@ -477,15 +477,21 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
 
   const initial = Array.from(user?.name || user?.email || 'U')[0].toUpperCase();
 
+  // where the brand mark goes: the console with a license, the license page for a signed-in creator without one, and
+  // the docs for a visitor (the license page would only ask them to sign in)
+  const creatorHome = site === 'creator' ? (licensed ? '/console' : user ? '/license' : '/docs') : '/';
   return (
     <div className={`ap-shell${site === 'creator' ? ' ap-creator-shell' : ''}`}>
       <a className="hc-skip" href="#main">{t('Skip to content', '跳到正文')}</a>
       <div className={sideOpen ? 'hc-scrim open' : 'hc-scrim'} onClick={() => setSideOpen(false)} aria-hidden="true" />
 
       <aside className={sideOpen ? 'ap-side open' : 'ap-side'} aria-label={site === 'admin' ? t('Admin navigation', '管理导航') : t('Creator navigation', '创作者导航')}>
-        <Link to={site === 'creator' ? (licensed ? '/console' : '/license') : '/'} className="hc-mark" aria-label={brand}>
-          <BrandMark /><span>{brand}</span><small>{site === 'admin' ? t('Admin', '管理') : t('Creator', '创作者')}</small>
-        </Link>
+        <div className="ap-side-head">
+          <Link to={creatorHome} className="hc-mark" aria-label={brand}>
+            <BrandMark /><span>{brand}</span><small>{site === 'admin' ? t('Admin', '管理') : t('Creator', '创作者')}</small>
+          </Link>
+          <button type="button" className="hc-btn hc-btn--sm hc-btn--icon ap-side-close" onClick={() => setSideOpen(false)} aria-label={t('Close menu', '关闭菜单')}><Icon kind="x" /></button>
+        </div>
 
         {/* Project switcher (Creator with projects) */}
         {showProjects ? (
@@ -557,6 +563,9 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
               <Link to="/docs" aria-current={path.startsWith('/docs') ? 'page' : undefined}>
                 <Icon kind="book" /><span>{t('Docs', '文档')}</span>
               </Link>
+              {!licensed && <Link to="/creator-store" aria-current={path.startsWith('/creator-store') ? 'page' : undefined}>
+                <Icon kind="spark" /><span>{t('Creator Store', '技能商店')}</span>
+              </Link>}
               <Link to="/license" aria-current={path === '/license' ? 'page' : undefined}>
                 <Icon kind="key" /><span>{t('Creator license', '创作者许可证')}</span>
               </Link>
@@ -631,6 +640,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
           <button type="button" className="hc-btn hc-btn--sm hc-btn--icon ap-menu-btn" onClick={() => setSideOpen(true)} aria-label={t('Open menu', '打开菜单')}>
             <Icon kind="menu" />
           </button>
+          <Link to={creatorHome} className="ap-top-mark" aria-label={brand}><BrandMark /></Link>
           <nav className="ap-crumbs" aria-label={t('Breadcrumb', '导航路径')}>
             {crumbs.map((c, i) => (
               <span key={i} className="hc-row" style={{ gap: 8 }}>
@@ -649,11 +659,12 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         </header>
 
         <main id="main" className="ap-page">{children}</main>
-        {site === 'creator' && user && !pending && (path === '/console' || (!licensed && path === '/license')) && (
+        {site === 'creator' && !pending && !path.startsWith('/workbench') && (
           <footer className="ap-console-footer">
             <nav aria-label={t('Resources', '资源')}>
               <Link to="/docs">{t('Docs', '文档')}</Link>
               <Link to="/license">{t('License', '许可证')}</Link>
+              <Link to="/creator-store">{t('Creator Store', '技能商店')}</Link>
               <Link to="/support">{t('Help and support', '帮助与客服')}</Link>
               <Link to="/legal/terms">{legalTitle('terms')}</Link>
               <Link to="/legal/privacy">{legalTitle('privacy')}</Link>
