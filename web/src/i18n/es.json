@@ -6574,5 +6574,7 @@
   "Red-line findings and signals in shadow": "Hallazgos de línea roja y señales en sombra",
   "Finding: {k}": "Hallazgo: {k}",
   "Creators with a second finding": "Creadores con un segundo hallazgo",
-  "In shadow: {code} ({n} creators)": "En sombra: {code} ({n} creadores)"
+  "In shadow: {code} ({n} creators)": "En sombra: {code} ({n} creadores)",
+  "Show game details": "Mostrar detalles del juego",
+  "Hide details and widen the game": "Ocultar detalles y ampliar el juego"
 }

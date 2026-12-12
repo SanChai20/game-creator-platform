@@ -6575,5 +6575,7 @@
   "Red-line findings and signals in shadow": "레드라인 판정과 섀도 신호",
   "Finding: {k}": "판정: {k}",
   "Creators with a second finding": "두 번째 판정을 받은 크리에이터",
-  "In shadow: {code} ({n} creators)": "섀도: {code}(크리에이터 {n}명)"
+  "In shadow: {code} ({n} creators)": "섀도: {code}(크리에이터 {n}명)",
+  "Show game details": "게임 정보 보기",
+  "Hide details and widen the game": "정보를 접고 게임 넓히기"
 }

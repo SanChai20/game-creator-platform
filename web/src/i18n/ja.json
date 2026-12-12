@@ -6575,5 +6575,7 @@
   "Red-line findings and signals in shadow": "レッドラインの認定とシャドーのシグナル",
   "Finding: {k}": "認定：{k}",
   "Creators with a second finding": "2 回目の認定があるクリエイター",
-  "In shadow: {code} ({n} creators)": "シャドー：{code}（クリエイター {n} 人）"
+  "In shadow: {code} ({n} creators)": "シャドー：{code}（クリエイター {n} 人）",
+  "Show game details": "ゲームの詳細を表示",
+  "Hide details and widen the game": "詳細を隠してゲームを広げる"
 }

@@ -6596,5 +6596,7 @@
   "Red-line findings and signals in shadow": "紅線認定與影子模式訊號",
   "Finding: {k}": "認定：{k}",
   "Creators with a second finding": "有第二次認定的創作者",
-  "In shadow: {code} ({n} creators)": "影子模式：{code}（{n} 位創作者）"
+  "In shadow: {code} ({n} creators)": "影子模式：{code}（{n} 位創作者）",
+  "Show game details": "顯示遊戲詳情",
+  "Hide details and widen the game": "收起詳情，加寬遊戲"
 }
