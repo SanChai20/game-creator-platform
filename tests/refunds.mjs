@@ -287,3 +287,14 @@ test('E05: an admin or removal refund neither counts towards the refund limit no
   assert.equal((await state(env, 'g3', lim)).review, true);
   assert.deepEqual((await requestRefund(env, lim, 'u_buyer', c.id, '', pay)).review_reason, 'frequent');
 });
+
+// ---- external audit acd110b, R17: the self-service limits are strictly less than, at the exact boundaries --------------
+test('R17: 14:59 of play and 23:59:59 after buying are inside; 15:00 and 24:00:00 are not', () => {
+  const s = { ...S, refund_window_hours: 24, refund_max_play_minutes: 15 }, at = 1_000_000_000_000;
+  const p = { status: 'paid', provider: 'stripe', payment_intent: 'pi_x', price_cents: 500, created_at: at };
+  assert.deepEqual(refundReasons(s, p, 15 * 60 - 1, at), []);
+  assert.deepEqual(refundReasons(s, p, 15 * 60, at), ['played']);
+  assert.deepEqual(refundReasons(s, p, 0, at + 24 * 3600000 - 1000), []);
+  assert.deepEqual(refundReasons(s, p, 0, at + 24 * 3600000), ['window']);
+  assert.deepEqual(refundReasons(s, p, 15 * 60, at + 24 * 3600000), ['window', 'played']);
+});
