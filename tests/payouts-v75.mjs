@@ -725,3 +725,42 @@ test('E09 (R06): a retry stopped before funding funds once the reason is gone; a
   assert.equal(payout(env, q.id).status, 'canceled');
   assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE ref = ? AND amount_cents > 0", ).get(q.id).n, 1);
 });
+
+// ---- external audit acd110b, R07 (E10): the new-creator reserve holds until the money leaves --------------------------
+const { refundPurchase } = await import('../src/earnings.ts');
+const RES = { ...S, new_creator_reserve_percent: 20, new_creator_days: 90, new_creator_reserve_days: 60 };
+async function newCreatorQuote(s) {
+  const env = world(), wise = mockWise(true);
+  await fixture(env);
+  await P.bindRecipient(env, s, 'u_maker', GB, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  const pis = [];
+  for (let i = 0; i < 15; i++) { await sell(env); pis.push('pi_' + n); }
+  clear(env);
+  const w = await P.withdrawable(env, s, 'u_maker');
+  assert.deepEqual([w.balance.available, w.reserve, w.available], [12750, 2550, 10200]);
+  const q = await P.requestPayout(env, s, 'u_maker', 10000, wise);
+  return { env, wise, q, pis };
+}
+
+test('E10 (R07): a refund between the quote and the authorisation: the reserve is kept, the old amount is refused', async () => {
+  const { env, wise, q, pis } = await newCreatorQuote(RES);
+  await refundPurchase(env, { paymentIntent: pis[0] });
+  assert.equal((await P.withdrawable(env, RES, 'u_maker')).available, 9520);
+  await assert.rejects(P.authorizePayout(env, 'u_maker', q.id, wise, RES), (e) => e.code === 'payout_amount');
+});
+
+test('E10 (R07): a refund after the authorisation: the withdrawal is stopped before funding rather than paid from the reserve', async () => {
+  const { env, wise, q, pis } = await newCreatorQuote(RES);
+  await P.authorizePayout(env, 'u_maker', q.id, wise, RES);
+  await refundPurchase(env, { paymentIntent: pis[0] });
+  await P.runPayouts(env, RES, wise);
+  const r = env.DB.sql.prepare('SELECT status, funded_at FROM payouts WHERE id = ?').get(q.id);
+  assert.deepEqual([r.status, r.funded_at], ['canceled', null]);
+  assert.equal(wise.transfers.size, 0);
+  // the control: without the refund it is funded
+  const c = await newCreatorQuote(RES);
+  await P.authorizePayout(c.env, 'u_maker', c.q.id, c.wise, RES);
+  await P.runPayouts(c.env, RES, c.wise);
+  assert.ok(c.env.DB.sql.prepare('SELECT funded_at FROM payouts WHERE id = ?').get(c.q.id).funded_at);
+});
