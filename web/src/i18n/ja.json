@@ -6153,8 +6153,6 @@
   "This payout route is not available right now. Try again later or use another payout account.": "この受取方法は現在利用できません。後でもう一度試すか、別の受取口座を使ってください。",
   "Too many requests right now. Try again in a moment.": "現在リクエストが多すぎます。少し待ってからもう一度お試しください。",
   "Payouts are not available in this country yet. The Creator Earnings and Payout Policy lists where we can pay.": "この国ではまだ支払いを受けられません。支払い可能な地域はクリエイター収益・支払いポリシーに記載しています。",
-  "Paid purchases are not available in your country or region yet. Free games are. The Purchase Terms list where we sell.": "お住まいの国または地域では、有料の購入はまだご利用いただけません。無料ゲームはプレイできます。販売地域は購入規約に記載しています。",
-  "Countries where paid purchases are open, comma-separated ISO codes (UK and EU after VAT registration, and countries whose tax on digital sales starts above a threshold); empty opens every country except sanctioned ones": "有料の購入を提供する国（カンマ区切りの ISO コード。英国と EU は VAT 登録後、その他はデジタル販売の課税に登録基準額がある国）。空欄にすると制裁対象国を除くすべての国に提供",
   "Countries where creators can be paid, comma-separated ISO codes (local-currency routes Wise sends to); empty opens every country except sanctioned ones": "クリエイターが支払いを受けられる国（カンマ区切りの ISO コード。Wise が現地送金できる通貨の国）。空欄にすると制裁対象国を除くすべての国に提供",
   "Pending|待处理": "未対応",
   "Handled": "対応済み",

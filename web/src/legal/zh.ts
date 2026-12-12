@@ -4,7 +4,7 @@
 import type { LegalDoc, LegalVars, Section } from '../legal-text.ts';
 
 export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
-  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, saleCountries, payoutCountries, agent, agentPhone, dmcaReg } = v;
+  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, agent, agentPhone, dmcaReg } = v;
   const minGbp = `£${Number.isInteger(payoutMin) ? payoutMin : payoutMin.toFixed(2)}`, hold = `${holdDays} 天`;
   const window = hours % 24 === 0 ? `${hours / 24} 天（${hours} 小时）` : `${hours} 小时`;
   const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
@@ -41,7 +41,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
       ] },
       { h: '8. 服务的可用范围', body: [
         `${brand} 由美国运营。如果您位于或通常居住在受美国全面制裁的国家或地区，或者您被列入美国、英国、欧盟或联合国的制裁名单，或由被列入名单者拥有或控制，则您不得使用本服务，也不得利用本服务与此类人士进行交易。在法律、制裁或我们的支付和付款服务提供商有要求时，我们可以按国家或地区限制购买、付费功能或创作者付款；如适用限制，我们会在您付款或设置付款之前告知您。请勿使用虚假信息、他人的账户或网络工具规避这些限制。`,
-        `付费购买向位于以下国家和地区的买家开放：${saleCountries}。在其他地区，您仍然可以玩免费游戏。居住在以下国家和地区的创作者可以收款：${payoutCountries}。我们会根据我们的税务登记以及支付和付款服务提供商的允许范围开放或关闭国家和地区；这些清单始终显示我们当前销售和付款的地区。`,
+        `在本节第一段和法律允许的范围内，付费购买在所有地区开放。居住在以下国家和地区的创作者可以收款：${payoutCountries}。我们会根据我们的付款服务提供商和法律的允许范围开放或关闭收款国家和地区；此清单始终显示我们当前付款的地区。`,
       ] },
       { h: '9. 保证与责任', body: [
         '在法律允许的范围内，免费和实验性功能按其现有可用状态提供，除不能排除的默示保证外，不附带任何默示保证。我们不承诺本服务不会中断，也不承诺每款游戏都没有错误。本条款中的任何内容均不排除关于您所购买数字内容的质量或符合性的法定保证，也不排除不可放弃的补救措施。',
@@ -61,7 +61,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
       ] },
       { h: '2. 价格、货币与支付费用', body: [
         `${brand} 的商品价格以英镑（GBP）计价。在支持的情况下，结账时您可以使用当地货币付款。相应汇率由我们的支付服务提供商设定并包含其换汇费用，因此当地货币金额可能与按市场汇率换算的金额不同；该费用由服务提供商收取，不属于我们的价格。`,
-        `付款前，结账页面会显示扣款总额和币种，包括我们必须披露的税费和其他费用。结账页面提供该选项时，您可以选择以英镑付款。您的银行或发卡机构可能依其自身条款另行收费，这些费用不属于我们的价格。可用币种和付款方式取决于这笔交易以及您所在的地区。付费购买仅在《服务条款》第 8 节列出的国家和地区开放。`,
+        `付款前，结账页面会显示扣款总额和币种，包括我们必须披露的税费和其他费用。结账页面提供该选项时，您可以选择以英镑付款。您的银行或发卡机构可能依其自身条款另行收费，这些费用不属于我们的价格。可用币种和付款方式取决于这笔交易以及您所在的地区。`,
         '您的订单、价格和任何退款均按结账时确认的金额以英镑记录。更换支付服务提供商绝不会改变您已经购买的内容。',
       ] },
       { h: '3. 税费、折扣与错误', body: [

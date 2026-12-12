@@ -4,7 +4,7 @@
 import type { LegalDoc, LegalVars, Section } from '../legal-text.ts';
 
 export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
-  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, saleCountries, payoutCountries, agent, agentPhone, dmcaReg } = v;
+  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, agent, agentPhone, dmcaReg } = v;
   const minGbp = `£${Number.isInteger(payoutMin) ? payoutMin : payoutMin.toFixed(2)}`, hold = `${holdDays} 天`;
   const window = hours % 24 === 0 ? `${hours / 24} 天（${hours} 小時）` : `${hours} 小時`;
   const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
@@ -41,7 +41,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
       ] },
       { h: '8. 服務的可用範圍', body: [
         `${brand} 由美國營運。如果您位於或通常居住在受美國全面制裁的國家或地區，或者您被列入美國、英國、歐盟或聯合國的制裁名單，或由被列入名單者擁有或控制，則您不得使用本服務，也不得利用本服務與此類人士進行交易。在法律、制裁或我們的支付和撥款服務提供商有要求時，我們可以按國家或地區限制購買、付費功能或創作者撥款；如適用限制，我們會在您付款或設定撥款之前告知您。請勿使用虛假資訊、他人的帳戶或網路工具規避這些限制。`,
-        `付費購買向位於以下國家和地區的買家開放：${saleCountries}。在其他地區，您仍然可以玩免費遊戲。居住在以下國家和地區的創作者可以收款：${payoutCountries}。我們會依據我們的稅務登記以及支付和撥款服務提供商的允許範圍開放或關閉國家和地區；這些清單始終顯示我們目前銷售和付款的地區。`,
+        `在本節第一段和法律允許的範圍內，付費購買在所有地區開放。居住在以下國家和地區的創作者可以收款：${payoutCountries}。我們會依據我們的撥款服務提供商和法律的允許範圍開放或關閉收款國家和地區；此清單始終顯示我們目前付款的地區。`,
       ] },
       { h: '9. 保證與責任', body: [
         '在法律允許的範圍內，免費和實驗性功能按其現有可用狀態提供，除不能排除的默示保證外，不附帶任何默示保證。我們不承諾本服務不會中斷，也不承諾每款遊戲都沒有錯誤。本條款中的任何內容均不排除關於您所購買數位內容的品質或符合性的法定保證，也不排除不可放棄的補救措施。',
@@ -61,7 +61,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
       ] },
       { h: '2. 價格、貨幣與支付費用', body: [
         `${brand} 的商品價格以英鎊（GBP）計價。在支援的情況下，結帳時您可以使用當地貨幣付款。相應匯率由我們的支付服務提供商設定並包含其換匯費用，因此當地貨幣金額可能與按市場匯率換算的金額不同；該費用由服務提供商收取，不屬於我們的價格。`,
-        `付款前，結帳頁面會顯示扣款總額和幣別，包括我們必須揭露的稅費和其他費用。結帳頁面提供該選項時，您可以選擇以英鎊付款。您的銀行或發卡機構可能依其自身條款另行收費，這些費用不屬於我們的價格。可用幣別和付款方式取決於這筆交易以及您所在的地區。付費購買僅在《服務條款》第 8 節列出的國家和地區開放。`,
+        `付款前，結帳頁面會顯示扣款總額和幣別，包括我們必須揭露的稅費和其他費用。結帳頁面提供該選項時，您可以選擇以英鎊付款。您的銀行或發卡機構可能依其自身條款另行收費，這些費用不屬於我們的價格。可用幣別和付款方式取決於這筆交易以及您所在的地區。`,
         '您的訂單、價格和任何退款，均按結帳時確認的金額以英鎊記錄。更換支付服務提供商絕不會改變您已經購買的內容。',
       ] },
       { h: '3. 稅費、折扣與錯誤', body: [
