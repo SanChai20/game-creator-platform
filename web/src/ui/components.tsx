@@ -7,6 +7,7 @@ import { Link, api, navigate, num, t, type GameCard } from '../lib';
 import { CountUp } from './count';
 import { Icon, type IconKind } from './icons';
 import { keyStyle } from './keycolor';
+import { currentSite } from '../site';
 
 const cx = (...c: (string | false | null | undefined | 0)[]) => c.filter(Boolean).join(' ');
 
@@ -76,13 +77,15 @@ export const Eyebrow = ({ children, tone, className }: { children: ReactNode; to
 export type Tone = 'neutral' | 'good' | 'bad' | 'warn' | 'accent' | 'info' | 'solid' | 'key';
 const toneClass = (tone?: Tone) => (tone === 'accent' ? 'sig hc-badge--accent' : tone && tone !== 'neutral' ? `${tone} hc-badge--${tone}` : '');
 
-/** A small status label. `dot` adds the coloured dot in front; `solid` renders a solid ink pill. */
-export const Badge = ({ tone, solid, dot = !solid, children, className, style }: { tone?: Tone; solid?: boolean; dot?: boolean; children: ReactNode; className?: string; style?: CSSProperties }) => (
-  <span className={cx('badge hc-badge', toneClass(solid && !tone ? 'solid' : tone), solid && 'solid hc-badge--solid', !dot && 'plain', className)} style={style}>
+/** A small status label. `dot` adds the coloured dot in front; `solid` renders a solid ink pill.
+ *  The creator site never shows the dot (owner's rule, 2026-12-12): its badges are colour and text only. */
+export const Badge = ({ tone, solid, dot: wantDot = !solid, children, className, style }: { tone?: Tone; solid?: boolean; dot?: boolean; children: ReactNode; className?: string; style?: CSSProperties }) => {
+  const dot = wantDot && currentSite() !== 'creator';
+  return <span className={cx('badge hc-badge', toneClass(solid && !tone ? 'solid' : tone), solid && 'solid hc-badge--solid', !dot && 'plain', className)} style={style}>
     {dot && <i aria-hidden="true" />}
     {children}
-  </span>
-);
+  </span>;
+};
 
 export function StatusBadge({ status }: { status: string }) {
   const map: Record<string, [Tone, string]> = {
