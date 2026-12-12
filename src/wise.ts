@@ -174,14 +174,18 @@ export function quoteFromWise(q: any): WiseQuote {
   return { id: String(q.id), sourceCurrency: q.sourceCurrency, targetCurrency: tc, sourceAmount: toMinor(opt.sourceAmount ?? q.sourceAmount, 'GBP'), targetAmount: toMinor(opt.targetAmount ?? q.targetAmount, tc), fee: toMinor(opt.fee?.total ?? 0, 'GBP'), rate: Number(q.rate), expiresAt: Date.parse(q.expirationTime) || Date.now() + 30 * 60000 };
 }
 
-/** What a creator payout is, for Wise's transfer details: the accepted answers, best first. A route that asks for a
- *  transfer purpose (THB, INR, AED, PHP, KRW) or a source of funds gets HearthCade's own answer, never a guess at the
- *  creator's: these are earnings from selling games and build skills (royalties, services, business income). A value is
- *  taken only when its whole key (or the key's last part, or its whole name) is one of these, so "Rent or other property
- *  expenses" is never read as "Other" (2026-12-12 re-verification, N2). When nothing on the list is offered the payout
- *  is held for an admin (transfer_details_required): a purpose is a statement to Wise and must be true. */
-export const PURPOSE_ACCEPTED = ['royalties', 'royalty', 'royalty_payments', 'software_development_service', 'software_development_services', 'software_development', 'it_services', 'it_service', 'computer_services', 'software', 'software_services',
-  'professional_services', 'freelance', 'freelancing', 'services', 'service', 'business', 'business_income', 'business_revenue', 'sales', 'income', 'other'];
+/** What a creator payout is, for Wise's transfer details, as the owner decided (2026-12-12): royalties first, then
+ *  services; nothing else. These are earnings from selling games and build skills. A value is taken only when its whole
+ *  key (or the key's last part, or its whole name) is one of these, so "Rent or other property expenses" or "Financial
+ *  services" never match. When neither is offered on a route, the payout is held and the admins are told
+ *  (transfer_details_required): a purpose is a statement to Wise and must be true. The same list answers any other
+ *  required choice (a source of funds), so a route that asks for one is held too. */
+export const PURPOSE_ACCEPTED = [
+  // royalties
+  'royalties', 'royalty', 'royalty_payments', 'royalty_fees',
+  // services
+  'services', 'service', 'software_development_service', 'software_development_services', 'it_services', 'it_service', 'computer_services', 'professional_services',
+];
 const norm = (x: string) => String(x || '').trim().toLowerCase().replace(/[\s.\-/]+/g, '_');
 /** the accepted answer for one select field, or null: matched on whole normalised key, key tail or name */
 export function pickPurpose(values: { key: string; name: string }[]): { key: string; name: string } | null {

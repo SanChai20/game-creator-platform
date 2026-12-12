@@ -85,9 +85,10 @@ the model, where it lives in the code, the cutover, and what a person has to do 
 - **Payout currencies at launch (owner's decision, 2026-12-12).** Every payout currency except BRL (needs
   `transferNature` on the quote, not built) and CNY (Alipay, behind its own switch) is open by default
   (`payout_recipient_currencies`). Routes that need a transfer purpose (AED, INR, PHP, THB, IDR, KRW) get the
-  platform's own answer from `src/wise.ts` `transferDetails` (royalties, software or IT services, other, best first);
-  a route asking for anything it cannot fill (an invoice number) waits as `transfer_details_required` and an admin is
-  emailed. Wise's requirements change over time, so the live requirements call is the real gate.
+  platform's own answer from `src/wise.ts` `PURPOSE_ACCEPTED`, by the owner's rule: royalties, then services, nothing
+  else (whole key or name only, never "Other"). A route that offers neither, or asks for anything else it cannot fill (an
+  invoice number, a source of funds), waits as `transfer_details_required`, an admin is emailed once, and the attempt is
+  cancelled after `payout_action_days`. Wise's requirements change over time, so the live requirements call is the real gate.
 - **Withdrawal safety (2026-12-12 review).** A quote is read only from Wise's BALANCE pay-in option (a missing or
   disabled one means no quote, and a payout being refreshed waits as `route_unavailable`). Transfer requirements are
   called before every transfer; the reference is `HearthCade` (fits ACH's 10 characters). A funding answered `CREATED` stays in funding and is not
