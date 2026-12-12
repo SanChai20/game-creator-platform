@@ -10,7 +10,8 @@ export const STRIPE_EVENT_ATTEMPTS = 8;
 /** Stripe events stored but not processed (a failure, or a Worker stopped after the answer), read back from Stripe by id
  *  (events are kept 30 days) and worked on one at a time, fewest attempts first. One event that keeps failing never
  *  blocks the others: each failure is counted and the run goes on, and after STRIPE_EVENT_ATTEMPTS the event is given up
- *  with one admin alert. Only a payment service that cannot be reached (an outage or a rate limit) ends the run early. */
+ *  with one admin alert. A payment service that cannot be reached (an outage or a rate limit) ends the run early and
+ *  never counts towards giving an event up. */
 export async function retryInbox(env: Env, process: (env: Env, event: any) => Promise<void>, max = 10): Promise<number> {
   const rows = (await env.DB.prepare('SELECT id, type, attempts FROM stripe_events WHERE processed_at IS NULL AND failed_at IS NULL AND received_at < ? ORDER BY attempts, received_at LIMIT ?')
     .bind(now() - 5 * 60000, max).all<{ id: string; type: string; attempts: number }>()).results;
@@ -22,6 +23,9 @@ export async function retryInbox(env: Env, process: (env: Env, event: any) => Pr
       n++;
     } catch (e) {
       const err = e as AppError;
+      // the payment service could not be reached (an outage, a rate limit): not the event's fault, so it is neither counted
+      // nor given up; the run stops and the next one tries again
+      if (err?.code === 'stripe_unknown') break;
       // a failed fetch is counted here (processing counts its own failures, so this adds nothing then)
       await env.DB.prepare('UPDATE stripe_events SET attempts = attempts + 1, error = ? WHERE id = ? AND attempts = ?').bind(String(err.message).slice(0, 300), r.id, r.attempts).run().catch(() => 0);
       const row = await env.DB.prepare('SELECT attempts FROM stripe_events WHERE id = ?').bind(r.id).first<{ attempts: number }>();
@@ -31,7 +35,6 @@ export async function retryInbox(env: Env, process: (env: Env, event: any) => Pr
           `Stripe event ${r.id} (${r.type}) failed ${STRIPE_EVENT_ATTEMPTS} times and is no longer retried. Last error: ${String(err.message).slice(0, 300)}`,
           'Check the object in the Stripe Dashboard and bring the sale or refund in line by hand.']).catch(() => 0);
       }
-      if (err?.code === 'stripe_unknown') break;
     }
   }
   return n;

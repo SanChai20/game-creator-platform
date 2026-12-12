@@ -571,3 +571,30 @@ test('N7: a prevented dispute follows its case type: block releases, resolution 
   await E.applyDispute(b, dispute('needs_response'));
   assert.equal(await E.applyDispute(b, dispute('prevented', { payment_method_details: { card: { case_type: 'resolution' } } })), 'lost');
 });
+
+test('N1: an outage never makes an event give up', async () => {
+  const { retryInbox } = await import('../src/stripe-inbox.ts');
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  env.DB.sql.exec("INSERT INTO stripe_events (id, type, received_at) VALUES ('evt_x', 'charge.refunded', 0)");
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response('{}', { status: 503 });
+  try { for (let i = 0; i < 10; i++) await retryInbox(env, async () => {}); }
+  finally { globalThis.fetch = real; }
+  const r = env.DB.sql.prepare("SELECT attempts, failed_at FROM stripe_events WHERE id = 'evt_x'").get();
+  assert.equal(r.failed_at, null);
+});
+
+test('N3: a returned transfer older than the polling window is still looked at while it waits for its refund amount', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const t = payout(env, id).wise_transfer_id;
+  wise.simulate(t, 'outgoing_payment_sent');
+  await P.runPayouts(env, S, wise);
+  env.DB.sql.exec(`UPDATE payouts SET sent_at = 1, next_check_at = 0 WHERE id = '${id}'`);
+  wise.simulate(t, 'funds_refunded');
+  await P.runPayouts(env, S, wise);
+  const p = payout(env, id);
+  assert.match(p.hold_reason, /^refund_wait:/);
+  assert.ok(p.next_check_at < Date.now() + 3600000, 'polled again soon, not parked');
+});

@@ -612,7 +612,9 @@ const POLL_DAYS = 30;
 /** Sets when a sent or delivered withdrawal is looked at next: hourly for its first 3 days, daily to 30 days, then never. */
 async function schedulePoll(env: Env, id: string): Promise<void> {
   const t = now();
-  await env.DB.prepare(`UPDATE payouts SET next_check_at = CASE WHEN COALESCE(sent_at, updated_at) > ?1 - 3 * 86400000 THEN ?1 + 3600000
+  // a transfer on its way back (or waiting for its refund amount) is looked at again soon, however old it is
+  await env.DB.prepare(`UPDATE payouts SET next_check_at = CASE WHEN hold_reason LIKE 'refund_wait:%' THEN ?1 + 600000 WHEN hold_reason = 'returning' THEN ?1 + 3600000
+      WHEN COALESCE(sent_at, updated_at) > ?1 - 3 * 86400000 THEN ?1 + 3600000
       WHEN COALESCE(sent_at, updated_at) > ?1 - ?2 THEN ?1 + 86400000 ELSE 9e15 END WHERE id = ?3 AND status IN ('sent', 'delivered')`).bind(t, POLL_DAYS * 86400000, id).run();
 }
 
