@@ -299,3 +299,12 @@ test('every MCP tool has a least role, and a tool without one is refused to coll
   assert.equal(roles.get('list_files'), 'read');
   assert.equal(roles.get('publish'), 'admin');
 });
+
+test('audit R02: an approval from someone who left the project, or was lowered to read, no longer counts at merge', () => {
+  const prot = { ...DEFAULT_PROTECTION, required_approvals: 1 };
+  const reviews = [rv('bob', 'approve')];
+  assert.equal(mergeability(state({ reviews: C.currentReviews(reviews, new Set(['owner', 'bob'])) }), prot).mergeable, true);
+  const m = mergeability(state({ reviews: C.currentReviews(reviews, new Set(['owner'])) }), prot);
+  assert.equal(m.mergeable, false);
+  assert.ok(ids(m).includes('approvals'), ids(m).join());
+});
