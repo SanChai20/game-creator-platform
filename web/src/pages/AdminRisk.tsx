@@ -3,7 +3,7 @@
 // them as fraud, clear a signal as legitimate (its evidence is allow-listed), or confirm it. Every decision needs a note.
 import { useState } from 'react';
 import { api, dateTime, Fail, gbp, t, useAct, useData } from '../lib';
-import { Badge, Button, Help, Input, Notice, Select, Switch, Table, type Tone } from '../ui';
+import { Badge, Button, Help, Input, Notice, Segmented, Select, Stat, Switch, Table, type Tone } from '../ui';
 import { Skeleton, SkTable } from '../ui/skeleton';
 
 const LEVELS = (): [string, Tone][] => [[t('Clear', '正常'), 'neutral'], [t('Watch', '观察'), 'info'], [t('Review', '待审核'), 'warn'], [t('Restricted', '已限制'), 'bad'], [t('Owner only', '仅限所有者处理'), 'bad']];
@@ -24,8 +24,69 @@ const flags = (v: unknown) => { try { return (JSON.parse(String(v || '[]')) as s
 const evidence = (e: Record<string, unknown>) => Object.entries(e || {}).filter(([k]) => k !== 'keys').map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ');
 
 export function AdminRisk() {
-  const [open, setOpen] = useState<string | null>(null);
-  return open ? <RiskCase id={open} back={() => setOpen(null)} /> : <RiskQueue onOpen={setOpen} />;
+  const [open, setOpen] = useState<string | null>(null), [view, setView] = useState<'cases' | 'metrics'>('cases');
+  if (open) return <RiskCase id={open} back={() => setOpen(null)} />;
+  return (
+    <div className="ap-flow">
+      <Segmented options={[['cases', t('Cases', '案件')], ['metrics', t('Metrics', '指标')]]} value={view} onChange={setView} label={t('Risk views', '风控视图')} />
+      {view === 'cases' ? <RiskQueue onOpen={setOpen} /> : <RiskMetrics />}
+    </div>
+  );
+}
+
+const pctOf = (v: number | null | undefined) => (v == null ? '—' : `${v}%`);
+const hrs = (v: number | null | undefined) => (v == null ? '—' : t('{n} h', '{n} 小时', { n: v }));
+
+/** Design §10.1: how often the model was right, who it touched who was legitimate, review times, the platform guard. */
+function RiskMetrics() {
+  const { data, error, loading, reload } = useData<any>('/admin/risk/metrics');
+  if (error && !data) return <Fail error={error} retry={reload} />;
+  if (loading && !data) return <Skeleton><SkTable rows={3} head={[t('Metric', '指标'), t('Value', '数值')]} /></Skeleton>;
+  const g = data.guard;
+  return (
+    <div className="ap-flow">
+      <section className="ap-sec">
+        <header><h2>{t('Accuracy', '准确度')}</h2><Help label={t('About these numbers', '关于这些数字')} text={t('Counted from decisions people made on cases. A signal or hold cleared as legitimate counts against precision. Targets: no legitimate creator affected, every restriction confirmed, every review inside its target.', '根据人工对案件做出的决定统计。被排除为正常的信号或暂扣会降低准确率。目标：不影响任何正常创作者，每次限制都被确认，每次审核都在时限内完成。')} /></header>
+        <div className="ap-stats cols-4">
+          <Stat label={t('Hold precision', '暂扣准确率')} value={pctOf(data.hold_precision)} sub={t('{n} held sales decided', '已决定 {n} 笔暂扣销售', { n: data.held_sales_decided })} />
+          <Stat label={t('Signal precision', '信号准确率')} value={pctOf(data.signal_precision)} sub={t('{n} signals decided', '已决定 {n} 个信号', { n: data.signals_decided })} />
+          <Stat label={t('Restriction precision', '限制准确率')} value={pctOf(data.restriction_precision)} sub={t('{n} restrictions decided', '已决定 {n} 次限制', { n: data.restrictions_decided })} />
+          <Stat label={t('Legitimate creators affected', '受影响的正常创作者')} value={data.legitimate_affected} sub={t('{n} of them restricted', '其中 {n} 位曾被限制', { n: data.legitimate_restricted })} />
+        </div>
+      </section>
+      <section className="ap-sec">
+        <header><h2>{t('Reviews and appeals', '审核与申诉')}</h2></header>
+        <div className="ap-stats cols-4">
+          <Stat label={t('Review time, median', '审核用时（中位数）')} value={hrs(data.review.median_h)} sub={t('95th percentile {v}', '第 95 百分位 {v}', { v: hrs(data.review.p95_h) })} />
+          <Stat label={t('Inside the target', '在时限内')} value={pctOf(data.review.inside_percent)} sub={t('{n} reviews', '{n} 次审核', { n: data.review.decided })} />
+          <Stat label={t('Overdue cases', '逾期案件')} value={data.overdue} />
+          <Stat label={t('Appeals', '申诉')} value={data.appeals.total} sub={t('{n} overturned, {o} open', '推翻 {n} 个，待处理 {o} 个', { n: data.appeals.overturned, o: data.appeals.open })} />
+        </div>
+      </section>
+      <section className="ap-sec">
+        <header><h2>{t('Platform guard', '平台防线')}</h2>{g && <Badge tone={g.level === 'alert' ? 'bad' : g.level === 'warn' ? 'warn' : 'good'}>{g.level}</Badge>}</header>
+        {!g ? <div className="ap-panel"><p className="hc-mute">{t('Computed by the daily job.', '由每日任务计算。')}</p></div> : (
+          <div className="ap-stats cols-4">
+            <Stat label={t('Fraud reports and disputes, 30 days', '欺诈报告与争议（30 天）')} value={`${g.last30.ratio}%`} sub={t('{a} of {b} card payments', '{b} 笔卡付款中 {a} 笔', { a: g.last30.reported, b: g.last30.payments })} />
+            <Stat label={t('This month', '本月')} value={`${g.month.ratio}%`} sub={t('{a} of {b} card payments', '{b} 笔卡付款中 {a} 笔', { a: g.month.reported, b: g.month.payments })} />
+            <Stat label={t('Failed card payments, 30 days', '卡付款失败（30 天）')} value={`${g.last30.failedShare}%`} sub={t('{n} failed', '失败 {n} 笔', { n: g.last30.failed })} />
+            <Stat label={t('Unrecovered balances', '无法追回的余额')} value={gbp(data.unrecovered.pence)} sub={t('{n} creators, over 90 days', '{n} 位创作者，超过 90 天', { n: data.unrecovered.creators })} />
+          </div>
+        )}
+      </section>
+      <section className="ap-sec">
+        <header><h2>{t('Red-line findings and signals in shadow', '红线认定与影子模式信号')}</h2></header>
+        <Table dense>
+          <thead><tr><th>{t('What', '内容')}</th><th className="n">{t('Count', '数量')}</th></tr></thead>
+          <tbody>
+            {Object.entries(data.findings as Record<string, number>).map(([k, n]) => <tr key={'f' + k}><td>{t('Finding: {k}', '认定：{k}', { k })}</td><td className="n">{n}</td></tr>)}
+            <tr><td>{t('Creators with a second finding', '有第二次认定的创作者')}</td><td className="n">{data.repeat_creators}</td></tr>
+            {(data.shadow as any[]).map((x) => <tr key={'s' + x.code}><td>{t('In shadow: {code} ({n} creators)', '影子模式：{code}（{n} 位创作者）', { code: x.code, n: x.creators })}</td><td className="n">{x.n}</td></tr>)}
+          </tbody>
+        </Table>
+      </section>
+    </div>
+  );
 }
 
 function RiskQueue({ onOpen }: { onOpen: (id: string) => void }) {

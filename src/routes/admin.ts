@@ -36,7 +36,7 @@ import { parsePounds } from '../money';
 import { adjustEarnings, adminPayouts, balanceOf, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
-import { riskAction, riskCase, riskQueue } from '../risk-admin';
+import { riskAction, riskCase, riskMetrics, riskQueue } from '../risk-admin';
 import { recordSecurity } from '../safety';
 
 export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
@@ -476,6 +476,7 @@ admin.post('/payouts/profiles/:id/unlock', async (c) => {
   await c.env.DB.prepare('UPDATE payout_profiles SET payout_locked_at = NULL WHERE user_id = ?').bind(c.req.param('id')).run();
   return c.json({ ok: true });
 });
+admin.get('/risk/metrics', async (c) => c.json(await riskMetrics(c.env, await getSettings(c.env))));
 admin.get('/risk/cases', async (c) => c.json(await riskQueue(c.env, { shadow: c.req.query('shadow') === '1' })));
 admin.get('/risk/cases/:id', async (c) => c.json(await riskCase(c.env, c.req.param('id'))));
 admin.post('/risk/cases/:id/action', async (c) => {

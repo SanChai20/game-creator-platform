@@ -539,3 +539,29 @@ test('D7: reversing a game\'s sales needs the game removed and its title typed',
 });
 
 function DB2(env) { env.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g2', 'maker', 'g2', 'G2', 'live', 1000, 0, 0)"); }
+
+// ---- P4: platform guard and metrics -------------------------------------------------------------------------------
+
+test('platform guard: the count ratio of fraud reports plus disputes, kept daily; it never touches a creator', async () => {
+  const env = await world(20);
+  for (let i = 0; i < 20; i++) await buy(env, i);
+  env.DB.sql.exec("UPDATE purchases SET efw_ref = 'efw' WHERE payment_intent IN ('pi_0', 'pi_1')");
+  env.DB.sql.exec("UPDATE purchases SET dispute_ref = 'dp' WHERE payment_intent IN ('pi_1', 'pi_2')");
+  const g = await R.platformGuard(env, PAY);
+  assert.deepEqual([g.last30.payments, g.last30.reported, g.last30.ratio], [20, 3, 15], 'a sale with both counts once');
+  assert.equal(g.level, 'alert');
+  assert.ok(JSON.parse(env.DB.sql.prepare("SELECT value FROM settings WHERE key = '_risk_platform_guard'").get().value).last30);
+  assert.equal(held(env), 0);
+});
+
+test('metrics: precision from decisions, a cleared creator counts as legitimate affected, review time is measured', async () => {
+  const { env, st, sig } = await fraudCase();
+  await A.riskAction(env, st, 'admin', 'maker', { action: 'clear', signal: sig, note: 'genuine' });
+  const m = await A.riskMetrics(env, st);
+  assert.equal(m.signal_precision, 0);
+  assert.equal(m.hold_precision, 0);
+  assert.equal(m.held_sales_decided, 4);
+  assert.equal(m.legitimate_affected, 1);
+  assert.equal(m.review.decided, 1);
+  assert.equal(m.review.inside_percent, 100);
+});
