@@ -35,6 +35,17 @@ const lf = (rows) => rows.map((r) => `${r.kind}:${r.amount_cents}`);
 const amountOf = (rows, kind, account) => rows.filter((r) => r.kind === kind && r.account === account).reduce((n, r) => n + r.amount, 0);
 const wiseAcct = async (id) => (await wise('GET', '/v2/accounts/' + id)).json;
 const wiseTransfer = async (id) => (await wise('GET', '/v1/transfers/' + id)).json;
+const today = () => new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+/** Wise's own transfers on the profile (created since yesterday) that carry this customerTransactionId (as in 08). */
+async function wiseTransfersFor(ctid) {
+  const hits = [];
+  for (let offset = 0; offset < 400; offset += 100) {
+    const list = (await wise('GET', `/v1/transfers?profile=${PROFILE}&createdDateStart=${today()}&limit=100&offset=${offset}`)).json || [];
+    for (const x of list) if (x.customerTransactionId === ctid) hits.push({ id: x.id, status: x.status });
+    if (list.length < 100) break;
+  }
+  return hits;
+}
 const sim = async (id, st) => { const r = await wise('GET', `/v1/simulation/transfers/${id}/${st}`); await sleep(6500); return r.status; };
 const short = (p) => p && { id: p.id, status: p.status, hold: p.hold_reason, due: p.action_due_at ? Math.round((p.action_due_at - Date.now()) / 3600000) + 'h' : null, transfer: p.wise_transfer_id, funded: !!p.funded_at, withholding: p.withholding_pence, net: p.net_pence };
 const vs = (p) => p && { status: p.verification_status, type: p.verification_type, outcome: p.verification_outcome, resolved: p.verification_resolved_name, attempts: p.verification_attempts, recipient: p.wise_recipient_id, accept_required: p.recipient_accept_required, accept_quote: p.recipient_accept_quote, usable_in_h: p.recipient_usable_at ? Math.round((p.recipient_usable_at - Date.now()) / 360000) / 10 : null };
@@ -168,12 +179,12 @@ try {
     await cse(S, 'NA4', async () => {
       const c = await creator(0); made.push(c);
       const seen = [];
-      for (let i = 0; i < 3; i++) { const b = await bindv(c, 'verify:NAME_MATCHING:COULD_NOT_CHECK'); const p = await prof(c.id); seen.push({ ok: b.ok, status: p.verification_status, attempts: p.verification_attempts, recipient: p.wise_recipient_id }); }
+      for (let i = 0; i < 3; i++) { const b = await bindv(c, 'verify:NAME_MATCHING:COULD_NOT_CHECK'); const p = await prof(c.id); seen.push({ ok: b.ok, status: p.verification_status, attempts: p.verification_attempts, recipient: p.wise_recipient_id, usable_in_s: Math.round((p.recipient_usable_at - Date.now()) / 1000) }); }
       const r = await request(c), g = await gateOf(c);
-      // binding the same account again starts the 48-hour wait (see AC3b), which the request meets first: the account's own
-      // state is read from the earnings page (payoutGate)
-      check(S, `NA4 COULD_NOT_CHECK three times with payout_verification_retries ${S0.payout_verification_retries ?? 0} on the test Worker: retry each time with the attempts counted (1, 2, 3), and the account cannot be paid (recipient_invalid: enter the details again); a withdrawal is refused`,
-        seen.every((x) => x.ok && x.status === 'retry') && seen.map((x) => x.attempts).join() === '1,2,3' && g === 'recipient_invalid' && r.status === 409 && ['recipient_invalid', 'payout_account_hold'].includes(r.json?.code),
+      // #525 (F14): the same account linked again while in retry is checked again, without a new wait, so the request now
+      // meets the account's own state (the first run also accepted payout_account_hold here, only because of F14)
+      check(S, `NA4 COULD_NOT_CHECK three times on the same account with payout_verification_retries ${S0.payout_verification_retries ?? 0} on the test Worker: checked again each time (#525: a recipient in retry is checked again), retry with the attempts counted (1, 2, 3), the same recipient, no wait (recipient_usable_at never in the future), and the account cannot be paid (recipient_invalid); a withdrawal is refused recipient_invalid`,
+        seen.every((x) => x.ok && x.status === 'retry' && x.recipient === seen[0].recipient && x.usable_in_s <= 0) && seen.map((x) => x.attempts).join() === '1,2,3' && g === 'recipient_invalid' && r.status === 409 && r.json?.code === 'recipient_invalid',
         { binds: seen, gate: g, request: [r.status, r.json?.code] });
       const c2 = await creator(0); made.push(c2);
       settingsChanged.add('payout_verification_retries');
@@ -191,19 +202,33 @@ try {
       const c = await creator(0); made.push(c);
       const variant = '  ' + c.legal.toUpperCase().replace(' ', '   ') + ' ';
       const b1 = await bindv(c, `verify:NAME_RESOLUTION:SUCCESS:${variant}`), p1 = await prof(c.id);
-      const b2 = await bindv(c, 'verify:NAME_RESOLUTION:SUCCESS:Someone Else Entirely'), p2 = await prof(c.id), row = await recRows(p2.wise_recipient_id);
       check(S, 'NA5 NAME_RESOLUTION SUCCESS with the legal name in another case and spacing: passed', b1.ok && p1.verification_status === 'passed' && p1.verification_type === 'NAME_RESOLUTION', { resolved: variant, profile: vs(p1) });
-      check(S, 'NA5b NAME_RESOLUTION SUCCESS with another name: review, and the name Wise resolved is kept for the operator (profile and recipient history)',
-        b2.ok && p2.verification_status === 'review' && p2.verification_resolved_name === 'Someone Else Entirely' && (await sql('SELECT resolved_name FROM payout_recipients WHERE id = ? AND user_id = ?', [p2.wise_recipient_id, c.id]))[0]?.resolved_name === 'Someone Else Entirely',
+      // #525 (F14): the same account linked again with a passed check changes nothing, whatever a new check would say; the
+      // first run showed NA5b on this same creator and account, which the fix now (rightly) leaves alone
+      const bs = await bindv(c, 'verify:NAME_RESOLUTION:SUCCESS:Someone Else Entirely'), ps = await prof(c.id);
+      check(S, 'NA5c (F14) the same account linked again (Wise returns the same recipient) while its check passed: nothing changes (still passed, the resolved name and the link time kept), even with another name put on the answer',
+        bs.ok && ps.wise_recipient_id === p1.wise_recipient_id && ps.verification_status === 'passed' && ps.verification_resolved_name === p1.verification_resolved_name && ps.recipient_verified_at === p1.recipient_verified_at && ps.recipient_usable_at === p1.recipient_usable_at,
+        { before: vs(p1), after: vs(ps) });
+      const c2 = await creator(0); made.push(c2);
+      const b2 = await bindv(c2, 'verify:NAME_RESOLUTION:SUCCESS:Someone Else Entirely'), p2 = await prof(c2.id), row = await recRows(p2.wise_recipient_id);
+      check(S, 'NA5b NAME_RESOLUTION SUCCESS with another name (a second creator\'s first account): review, and the name Wise resolved is kept for the operator (profile and recipient history)',
+        b2.ok && p2.verification_status === 'review' && p2.verification_resolved_name === 'Someone Else Entirely' && (await sql('SELECT resolved_name FROM payout_recipients WHERE id = ? AND user_id = ?', [p2.wise_recipient_id, c2.id]))[0]?.resolved_name === 'Someone Else Entirely',
         { profile: vs(p2), rows: row });
     });
 
     await cse(S, 'NA6', async () => {
       const c = await creator(0); made.push(c);
       const b1 = await bindv(c, 'verify:ACCOUNT_EXISTENCE:SUCCESS'), p1 = await prof(c.id);
-      const b2 = await bindv(c, 'verify:ACCOUNT_EXISTENCE:FAILURE'), p2 = await prof(c.id), r = await request(c), g = await gateOf(c);
       check(S, 'NA6 ACCOUNT_EXISTENCE SUCCESS (an existence check alone, on a bank account): the fallback check', b1.ok && p1.verification_status === 'fallback' && p1.verification_type === 'ACCOUNT_EXISTENCE', vs(p1));
-      check(S, 'NA6b ACCOUNT_EXISTENCE FAILURE: blocked, the account cannot be paid (recipient_invalid), a withdrawal is refused', b2.ok && p2.verification_status === 'blocked' && g === 'recipient_invalid' && r.status === 409 && ['recipient_invalid', 'payout_account_hold'].includes(r.json?.code), { profile: vs(p2), gate: g, request: [r.status, r.json?.code] });
+      // #525 (F14): the same account linked again in "fallback" is not checked again; NA6b now runs on a second creator's
+      // first account (the first run staged it on the same account, and accepted payout_account_hold only because of F14)
+      const bs = await bindv(c, 'verify:ACCOUNT_EXISTENCE:FAILURE'), ps = await prof(c.id);
+      check(S, 'NA6c (F14) the same account linked again while it waits for the fallback check: nothing changes (still fallback, the type, the link time and the wait kept)',
+        bs.ok && ps.wise_recipient_id === p1.wise_recipient_id && ps.verification_status === 'fallback' && ps.verification_type === 'ACCOUNT_EXISTENCE' && ps.recipient_verified_at === p1.recipient_verified_at && ps.recipient_usable_at === p1.recipient_usable_at,
+        { before: vs(p1), after: vs(ps) });
+      const c2 = await creator(0); made.push(c2);
+      const b2 = await bindv(c2, 'verify:ACCOUNT_EXISTENCE:FAILURE'), p2 = await prof(c2.id), r = await request(c2), g = await gateOf(c2);
+      check(S, 'NA6b ACCOUNT_EXISTENCE FAILURE (a second creator\'s first account): blocked, the account cannot be paid (recipient_invalid), a withdrawal is refused recipient_invalid', b2.ok && p2.verification_status === 'blocked' && g === 'recipient_invalid' && r.status === 409 && r.json?.code === 'recipient_invalid', { profile: vs(p2), gate: g, request: [r.status, r.json?.code] });
     });
 
     await cse(S, 'NA7', async () => {
@@ -284,16 +309,41 @@ try {
     });
 
     await cse(S, 'AC3', async () => {
-      const c = await creator(0); made.push(c);
-      const p0 = await linked(c, { i: 0 }), rows0 = await sql('SELECT id, replaced_at FROM payout_recipients WHERE user_id = ?', [c.id]);
+      const c = await creator(2); made.push(c);
+      await linked(c, { i: 0 });
+      const p0 = await prof(c.id), rows0 = await sql('SELECT id, replaced_at, verification_status FROM payout_recipients WHERE user_id = ?', [c.id]);
       await sleep(1500);
       const b = await c.put('/api/console/payout-recipient', { type: 'sort_code', details: uk(0) }, { 'x-paytest-fresh': '1' });
-      const p1 = await prof(c.id), rows1 = await sql('SELECT id, replaced_at FROM payout_recipients WHERE user_id = ?', [c.id]), r = await request(c);
+      const p1 = await prof(c.id), rows1 = await sql('SELECT id, replaced_at, verification_status FROM payout_recipients WHERE user_id = ?', [c.id]), r = await request(c);
       check(S, 'AC3 the same details bound again: Wise returns the same recipient id and nothing is marked replaced',
         b.status === 200 && p1.wise_recipient_id === p0.wise_recipient_id && rows1.length === 1 && !rows1[0].replaced_at, { before: rows0, after: rows1 });
-      const same = p1.recipient_usable_at === p0.recipient_usable_at && p1.verification_status === p0.verification_status;
-      if (same) check(S, 'AC3b the profile is unchanged by binding the same account again: no new wait, the checks done stay done', true, { before: vs(p0), after: vs(p1), request: [r.status, r.json?.code] });
-      else finding(S, `AC3b (new) binding the same account again (Wise returned the same recipient ${p1.wise_recipient_id}) is treated as a change of account: a new ${Math.round((p1.recipient_usable_at - Date.now()) / 3600000)}-hour wait starts (recipient_usable_at moved from the time it was first linked to +48 h), the "account changed" mail is sent, and the checks already done are reset (verification_status ${p0.verification_status} -> ${p1.verification_status}, fallback document review cleared); a withdrawal is now refused ${r.json?.code}. Expected: nothing changes. src/payouts.ts bindRecipient: changed = !!(old || p.recipient_summary) does not compare old with the new id. ${JSON.stringify({ before: vs(p0), after: vs(p1), fallback_doc_reviewed_at: [p0.fallback_doc_reviewed_at, p1.fallback_doc_reviewed_at] })}`);
+      const ev = { before: { ...vs(p0), usable_at: p0.recipient_usable_at, linked_at: p0.recipient_verified_at, fallback_doc: p0.fallback_doc_reviewed_at, first_payout: p0.first_payout_reviewed_at },
+        after: { ...vs(p1), usable_at: p1.recipient_usable_at, linked_at: p1.recipient_verified_at, fallback_doc: p1.fallback_doc_reviewed_at, first_payout: p1.first_payout_reviewed_at }, request: [r.status, r.json?.code, r.json?.quote?.status] };
+      const same = p1.recipient_usable_at === p0.recipient_usable_at && p1.recipient_verified_at === p0.recipient_verified_at && p1.verification_status === p0.verification_status && p0.verification_status === 'fallback_passed'
+        && p1.fallback_doc_reviewed_at === p0.fallback_doc_reviewed_at && !!p0.fallback_doc_reviewed_at && p1.first_payout_reviewed_at === p0.first_payout_reviewed_at && rows1[0]?.verification_status === rows0[0]?.verification_status;
+      if (same && r.status === 200 && r.json?.quote?.status === 'quoted') check(S, 'AC3b (F14) the same account linked again (real route) changes nothing: the same recipient, recipient_usable_at and the link time unchanged, the verification status (fallback_passed) and the fallback review kept, nothing marked replaced; the next withdrawal is quoted (not refused for an account hold)', true, ev);
+      else if (!same && p1.recipient_usable_at > Date.now()) finding(S, `AC3b (F14, still open) binding the same account again (Wise returned the same recipient ${p1.wise_recipient_id}) is treated as a change of account: a new wait, the checks reset; a withdrawal is refused ${r.json?.code}. ${JSON.stringify(ev)}`);
+      else check(S, 'AC3b (F14) the same account linked again changes nothing and the next withdrawal is quoted', false, ev);
+      if (r.json?.quote?.id) await cancel(c, r.json.quote.id);
+    });
+
+    await cse(S, 'AC3c', async () => {
+      // #525's exception: a recipient Wise could not check (retry) or that failed its check (blocked) is checked again when
+      // the same account is linked again, still without a new wait. The results are put on the recipient Wise really
+      // returns (the same id).
+      const out = {};
+      for (const [k, first] of [['retry', 'verify:NAME_MATCHING:COULD_NOT_CHECK'], ['blocked', 'verify:NAME_MATCHING:FAILURE']]) {
+        const c = await creator(2); made.push(c);
+        const b0 = await bindv(c, first), p0 = await prof(c.id);
+        await sleep(1500);
+        const b1 = await bindv(c, 'verify:NAME_MATCHING:SUCCESS'), p1 = await prof(c.id), rows = await sql('SELECT id, replaced_at, verification_status FROM payout_recipients WHERE user_id = ?', [c.id]);
+        const r = await request(c), g = await gateOf(c);
+        out[k] = { ok: b0.ok && b1.ok && p0.verification_status === k && p1.wise_recipient_id === p0.wise_recipient_id && p1.verification_status === 'passed' && p1.recipient_usable_at <= Date.now() && rows.length === 1 && !rows[0].replaced_at && rows[0].verification_status === 'passed' && g == null && r.status === 200 && r.json?.quote?.status === 'quoted',
+          before: vs(p0), after: vs(p1), usable_minus_linked_ms: p1.recipient_usable_at - p1.recipient_verified_at, rows, gate: g, request: [r.status, r.json?.code, r.json?.quote?.status] };
+        if (r.json?.quote?.id) await cancel(c, r.json.quote.id);
+      }
+      check(S, 'AC3c (F14 exception) the same account linked again while its check is "retry" or "blocked" is checked again (the new result, NAME_MATCHING SUCCESS, is taken: passed) with the same recipient, no new wait (usable now) and nothing replaced; the next withdrawal is quoted',
+        out.retry.ok && out.blocked.ok, out);
     });
 
     await cse(S, 'AC4', async () => {
@@ -349,7 +399,13 @@ try {
       } finally { await restoreSetting('payout_recipient_currencies'); settingsChanged.delete('payout_recipient_currencies'); }
       check(S, 'AC6 a currency closed by the owner (payout_recipient_currencies GBP,EUR): a USD creator\'s requirements, linking and withdrawal request answer 409 payout_currency_closed',
         [rq, bd, rr].every((x) => x.status === 409 && x.json?.code === 'payout_currency_closed'), [rq, bd, rr].map((x) => [x.status, x.json?.code]));
-      note(S, `AC6 a USD withdrawal authorised before the currency was closed, at the next run: ${JSON.stringify({ run: r, payout: short(p) })}. The run (src/payouts.ts step) does not check payout_recipient_currencies: ${p.funded_at ? 'it was funded and sent on to Wise' : 'it was not funded (' + p.status + '/' + p.hold_reason + ')'}`);
+      // #525: the run cancels a withdrawal whose currency was closed after it was authorised, before anything goes to Wise
+      const atWise = await wiseTransfersFor(p.customer_transaction_id), l = await ledger(before.id), j = await journal(before.id);
+      const r2 = await frun(), l2 = await ledger(before.id);
+      const ev = { run: r, payout: { ...short(p), note: p.note }, at_wise: atWise, ledger: lf(l), journal: jf(j), ledger_after_another_run: lf(l2) };
+      if (p.funded_at || p.wise_transfer_id || atWise.length) finding(S, `AC6b (still open) a USD withdrawal authorised before the currency was closed went to Wise at the next run. ${JSON.stringify(ev)}`);
+      else check(S, 'AC6b a USD withdrawal authorised before its currency was closed: the next run cancels it before anything goes to Wise (result currency_closed, "Cancelled: payouts in this currency are no longer available", no transfer at Wise for its customerTransactionId), the amount is back once (also after another run), the books balanced',
+        (r.currency_closed || 0) >= 1 && p.status === 'canceled' && /no longer available/.test(p.note || '') && !p.wise_transfer_id && !p.funded_at && atWise.length === 0 && l.length === 2 && sum(l) === 0 && l2.length === 2 && balanced(j), ev);
       if (p.funded_at) await toSent(p); else await tidy(u);
     });
   }

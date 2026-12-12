@@ -367,9 +367,17 @@ try {
         check(S, 'FB3b (F12) an hour later (SQL: updated_at aged 1 h 2 min) the create call is made once more; still refused, the hold, its deadline and the attempts follow (deadline unchanged)',
           c4n === 1 && p4.status === 'held' && p4.hold_reason === last.hold_reason && p4.action_due_at === last.action_due_at && p4.attempts === last.attempts + 1,
           { run: (({ _faults, ...r }) => r)(r4), create_calls: c4n, ...short(p4) });
+        // #523 (F13): runQueue leaves a refused route out of its holds list during the hourly backoff ("refused routes
+        // skipped during their hourly backoff"), so a deadline that passes within the hour is acted on at the next hourly
+        // look, not at once. Shown first; then the hour is moved too (SQL) and the withdrawal ends.
         await sql('UPDATE payouts SET action_due_at = ? WHERE id = ?', [Date.now() - 1000, p0.id], true);
+        const r5a = await frun(plan), p5a = await payout(p0.id), c5a = r5a._faults.filter((f) => f.startsWith('createTransfer')).length;
+        check(S, 'FB3c0 (#523) the action period is over (SQL) but the last refusal is less than an hour old: the run leaves the refused hold alone during its hourly backoff (still held, no create call, nothing returned yet)',
+          p5a.status === 'held' && p5a.hold_reason === last.hold_reason && c5a === 0 && (await ledger(p0.id)).length === 1,
+          { run: (({ _faults, ...r }) => r)(r5a), create_calls: c5a, ...short(p5a) });
+        await sql('UPDATE payouts SET updated_at = ? WHERE id = ?', [Date.now() - 3700000, p0.id], true);
         const r5 = await frun(plan), p5 = await payout(p0.id), l5 = await ledger(p0.id);
-        check(S, 'FB3c (F12) after the action period (SQL: action_due_at into the past) the withdrawal is cancelled with nothing at Wise and the amount back once',
+        check(S, 'FB3c (F12) after the action period, at the next hourly look (SQL: action_due_at into the past, updated_at aged 1 h 2 min) the withdrawal is cancelled with nothing at Wise and the amount back once',
           p5.status === 'canceled' && !p5.wise_transfer_id && l5.length === 2 && sum(l5) === 0 && balanced(await journal(p0.id)) && (await wiseTransfersFor({ ctid: p0.customer_transaction_id })).length === 0,
           { run: (({ _faults, ...r }) => r)(r5), status: p5.status, note: p5.note, ledger: lf(l5) });
         if (p5.status === 'canceled') spare.push(c3);
@@ -390,9 +398,10 @@ try {
       check(S, 'FB3d (F12) Wise refuses to create the transfer for a reason that is not the account (transfer.route.unavailable, at the edge of the client, three runs): held transfer_refused with a deadline, admins alerted once (alerted_reason transfer_refused), the create call made once and not repeated within the hour',
         ps.every((p) => p.status === 'held' && p.hold_reason === 'transfer_refused') && last.alerted_reason === 'transfer_refused' && last.action_due_at > Date.now() && creates[0] === 1 && creates[1] === 0 && creates[2] === 0 && !last.wise_transfer_id,
         { runs: rs.map(({ _faults, ...r }) => r), create_calls_per_run: creates, last: short(last) });
-      await sql('UPDATE payouts SET action_due_at = ? WHERE id = ?', [Date.now() - 1000, p0.id], true);
+      // #523: as in FB3c, the refused hold is looked at again only after its hourly backoff (SQL moves both)
+      await sql('UPDATE payouts SET action_due_at = ?, updated_at = ? WHERE id = ?', [Date.now() - 1000, Date.now() - 3700000, p0.id], true);
       const r5 = await frun(plan), p5 = await payout(p0.id), l5 = await ledger(p0.id);
-      check(S, 'FB3e (F12) after the action period (SQL) the transfer_refused withdrawal ends: cancelled "this payout route could not be used in time", the amount back once',
+      check(S, 'FB3e (F12) after the action period, at the next hourly look (SQL: deadline into the past, updated_at aged 1 h 2 min) the transfer_refused withdrawal ends: cancelled "this payout route could not be used in time", the amount back once',
         p5.status === 'canceled' && /could not be used in time/.test(p5.note || '') && l5.length === 2 && sum(l5) === 0 && balanced(await journal(p0.id)),
         { run: (({ _faults, ...r }) => r)(r5), status: p5.status, note: p5.note, ledger: lf(l5) });
       if (p5.status === 'canceled') spare.push(cr); else await tidy(cr);
@@ -439,8 +448,8 @@ try {
     await cse(S, 'FB7', async () => {
       await drain(); const p0 = await authorised(c7);
       const r1 = await frun({ fund: 'rejected:balance.insufficient_funds' }), p1 = await payout(p0.id);
-      check(S, 'FB7 the funding is refused for lack of funds: insufficient_cash, stays "funding" with no deadline',
-        r1.insufficient_cash >= 1 && p1.status === 'funding' && !p1.action_due_at && !p1.funded_at, { run: r1, faults: r1._faults, ...short(p1) });
+      check(S, 'FB7 the funding is refused for lack of funds: insufficient_cash, stays "funding" with no deadline and no admin alert (alerted_reason empty: #523 alerts only a non-cash refusal)',
+        r1.insufficient_cash >= 1 && p1.status === 'funding' && !p1.action_due_at && !p1.funded_at && !p1.alerted_reason, { run: r1, faults: r1._faults, ...short(p1) });
       const r2 = await frun(), p2 = await payout(p0.id);
       check(S, 'FB7b the next run funds it', !!p2.funded_at && (await fundedRows(p0.id)).length === 1, { run: r2, ...short(p2) });
       if (p2.funded_at) { fb.fb7 = p0.id; funded.push({ cr: c7, id: p0.id }); }
@@ -451,6 +460,14 @@ try {
       const r1 = await frun({ fund: 'rejected:sca.required@always' }), a1 = await payout(p8.id), b1 = await payout(p14.id);
       check(S, 'FB8 the funding is refused for another reason (sca.required): stays "funding" with the code as its hold reason and a deadline (fund_rejected)',
         r1.fund_rejected >= 1 && [a1, b1].every((x) => x.status === 'funding' && x.hold_reason === 'sca.required' && x.action_due_at > Date.now() && !x.funded_at), { run: r1, a: short(a1), b: short(b1) });
+      // #523: a funding Wise answers REJECTED for a reason other than cash alerts the admin once (alertOnce, alerted_reason
+      // fund_rejected). A second run with the same refusal: the funding is asked again, the guard is unchanged, so no
+      // second mail (the mails themselves are not recorded anywhere the suite can read, as in QA10)
+      const r1b = await frun({ fund: 'rejected:sca.required@always' }), a1b = await payout(p8.id), b1b = await payout(p14.id);
+      const fundCalls = r1b._faults.filter((f) => f.startsWith('fund')).length;
+      check(S, 'FB8a (#523) the non-cash REJECTED funding alerts the admin once: alerted_reason fund_rejected on both after the first run, unchanged after a second refused run (the funding asked again, the deadline kept)',
+        [a1, b1].every((x) => x.alerted_reason === 'fund_rejected') && [a1b, b1b].every((x) => x.alerted_reason === 'fund_rejected' && x.status === 'funding' && x.hold_reason === 'sca.required' && !x.funded_at) && a1b.action_due_at === a1.action_due_at && b1b.action_due_at === b1.action_due_at && fundCalls >= 2,
+        { first: [a1.alerted_reason, b1.alerted_reason], second_run: (({ _faults, ...r }) => r)(r1b), fund_calls_second_run: fundCalls, second: [short(a1b), short(b1b)] });
       // FB14: the other one is cancelled at Wise while it waits unfunded
       const can = await wise('PUT', `/v1/transfers/${b1.wise_transfer_id}/cancel`, {});
       await sql('UPDATE payouts SET action_due_at = ? WHERE id = ?', [Date.now() - 1000, p8.id], true);
@@ -460,7 +477,6 @@ try {
       check(S, 'FB8b after the deadline (SQL: action_due_at into the past) the transfer is cancelled at Wise, the payout cancelled, the amount back once, nothing debited at Wise',
         a2.status === 'canceled' && wa.status === 'cancelled' && la.length === 2 && sum(la) === 0 && balanced(await journal(p8.id)) && cash1 === cash0 && !a2.funded_at,
         { run: r2, ...short(a2), note: a2.note, wise: wa.status, ledger: lf(la), balance_change: cash1 - cash0 });
-      note(S, `FB8: admin alert for a funding refused with sca.required: ${a2.alerted_reason || a1.alerted_reason ? 'alerted_reason ' + (a2.alerted_reason || a1.alerted_reason) : 'none (alerted_reason empty from the refusal to the cancellation): an operator is not told that Horylo\'s Wise profile needs a security step; belongs with F3'}`);
       check(S, 'FB14 an unfunded transfer cancelled at Wise (PUT /v1/transfers/{id}/cancel after FB8\'s first step): "failed", "Transfer cancelled", the amount back once',
         can.status === 200 && b2.status === 'failed' && b2.note === 'Transfer cancelled' && lb.length === 2 && sum(lb) === 0 && balanced(await journal(p14.id)),
         { cancel: can.status, wise: can.json?.status, ...short(b2), note: b2.note, ledger: lf(lb) });
@@ -484,6 +500,8 @@ try {
       if (mark) await sql('UPDATE payouts SET hold_reason = ? WHERE id = ?', ['fund_refused:' + (Number(mark[1]) - 3700000), p0.id], true);
       const r4 = await frun(), p4 = await payout(p0.id);
       check(S, `FB9b once Wise accepts the call again, the next run${mark ? ' after the hour (SQL: the fund_refused mark aged 1 h 2 min)' : ''} funds it once`, !!p4.funded_at && (await fundedRows(p0.id)).length === 1, { run: r4, ...short(p4) });
+      check(S, 'FB9c (#523) the funding that had a deadline (fund_refused) clears it once funded: action_due_at empty, the hold reason cleared',
+        !!p4.funded_at && last.action_due_at > 0 && p4.action_due_at == null && p4.hold_reason == null, { deadline_before: last.action_due_at, after: short(p4) });
       if (p4.funded_at) funded.push({ cr: c9, id: p0.id });
     }, c9);
 
@@ -740,36 +758,113 @@ try {
     });
 
     await cse(S, 'QD9', async () => {
-      // runQueue's new-funding list: status IN ('authorized','held') AND wise_transfer_id IS NULL ORDER BY requested_at, id
-      // LIMIT max. Two older withdrawals held for a reason only an admin clears (first-payout review not recorded) and one
-      // newer, fully reviewed, authorised one; runs with max 2. Expected: the newer one is funded within a run or two.
-      const hs = await Promise.all([creator('GBP', { review: false }), creator('GBP', { review: false })]);
+      // runQueue's new funding since #523 (F13): withdrawals that can be funded (authorised, or held only for cash) are
+      // taken oldest first, LIMIT max; the other holds separately, least recently touched first (ORDER BY updated_at),
+      // LIMIT max; both go through in request order and the cash-block rule is kept. Holds here are withdrawals of
+      // creators whose first-payout review is not recorded (only an admin clears it). Runs of max 2.
+      const R = 2;
+      const HOLDS_SQL = `SELECT id FROM payouts WHERE wise_transfer_id IS NULL AND status = 'held' AND COALESCE(hold_reason, '') NOT IN ('insufficient_cash', 'reserve_floor_unset')
+        AND NOT (hold_reason IN ('transfer_refused', 'recipient_invalid') AND updated_at > ?) ORDER BY updated_at LIMIT ?`;
+      const FUNDABLE_SQL = "SELECT id FROM payouts WHERE wise_transfer_id IS NULL AND (status = 'authorized' OR (status = 'held' AND hold_reason IN ('insufficient_cash', 'reserve_floor_unset'))) ORDER BY requested_at, id LIMIT ?";
+      const x2 = (x) => `${x.status}${x.hold_reason ? ':' + x.hold_reason : ''}${x.funded_at ? ' funded' : ''}`;
+      const hs = [...await Promise.all([creator('GBP', { review: false }), creator('GBP', { review: false })])];
       const [cn] = await spareCreators(1);
       await drain();
       const ph = [];
       for (const h of hs) { ph.push(await authorised(h)); await sleep(1100); }
       const pn = await authorised(cn);
-      const others = (await sql("SELECT COUNT(*) AS n FROM payouts WHERE status IN ('authorized','held') AND wise_transfer_id IS NULL AND requested_at < ? AND id NOT IN (?, ?)", [pn.requested_at, ph[0].id, ph[1].id]))[0].n;
-      const rounds = [];
+      const others = async (mine) => (await sql(`SELECT COUNT(*) AS n FROM payouts WHERE wise_transfer_id IS NULL AND status IN ('authorized','held') AND id NOT IN (${mine.map(() => '?').join(',')})`, mine))[0].n;
+      const name = (id, map) => map[id] || 'other';
+      // ---- QD9: the old F13 case (two older holds, one newer fundable)
+      const othersA = await others([...ph, pn].map((p) => p.id));
+      const mapA = Object.fromEntries([...ph.map((p, i) => [p.id, 'held' + i]), [pn.id, 'newer']]);
+      const roundsA = [];
       let xs = [];
       for (let i = 0; i < 3; i++) {
-        const window = (await sql("SELECT id FROM payouts WHERE status IN ('authorized','held') AND wise_transfer_id IS NULL ORDER BY requested_at, id LIMIT 2")).map((r) => r.id);
-        const r = await frun(null, { max: 2 });
+        const fw = (await sql(FUNDABLE_SQL, [R])).map((r) => name(r.id, mapA)), hw = (await sql(HOLDS_SQL, [Date.now() - 3600000, R])).map((r) => name(r.id, mapA));
+        const r = await frun(null, { max: R });
         xs = await Promise.all([...ph, pn].map((p) => payout(p.id)));
-        rounds.push({ window: window.map((id) => (id === pn.id ? 'newer' : ph.findIndex((p) => p.id === id) >= 0 ? 'held' + ph.findIndex((p) => p.id === id) : id)), run: r, held: xs.slice(0, 2).map((x) => `${x.status}:${x.hold_reason}`), newer: `${x2(xs[2])}` });
+        roundsA.push({ fundable_window: fw, holds_window: hw, run: r, held: xs.slice(0, 2).map(x2), newer: x2(xs[2]) });
         if (xs[2].funded_at) break;
       }
-      function x2(x) { return `${x.status}${x.hold_reason ? ':' + x.hold_reason : ''}${x.funded_at ? ' funded' : ''}`; }
-      const ev = { other_older_unsent: others, rounds };
-      if (xs[2].funded_at) check(S, `QD9 two older withdrawals held for the first-payout review (only an admin clears it) and a newer fundable one, runs of max 2: the newer one is funded (run ${rounds.length})`, true, ev);
-      else if (xs.slice(0, 2).every((x) => x.status === 'held' && x.hold_reason === 'first_payout_review')) finding(S, `QD9 (F13) held withdrawals fill the run's window and starve fundable ones: two older withdrawals held for the first-payout review (only an admin clears it) take both places of a run of max 2 (runQueue: status IN ('authorized','held') AND wise_transfer_id IS NULL ORDER BY requested_at, id LIMIT max), so the newer, fully reviewed, authorised withdrawal is never looked at in ${rounds.length} runs (still ${x2(xs[2])}). With the default run size (20) the same happens behind 20 such holds. ${JSON.stringify(ev)}`);
-      else check(S, 'QD9 the staged withdrawals are as set up (two held first_payout_review, one authorised)', false, ev);
-      // the held ones are cancelled by their creators; the newer one is funded by a normal run (max 40)
-      for (let i = 0; i < 2; i++) await cancel(hs[i], ph[i].id);
-      if (!xs[2].funded_at) await frun();
-      const pf = await payout(pn.id);
-      if (pf.funded_at) funded.push({ cr: cn, id: pn.id }); else await tidy(cn);
-      note(S, `QD9 cleanup: held ones ${(await Promise.all(ph.map((p) => payout(p.id)))).map((x) => x.status).join(', ')}; newer ${x2(pf)} after a run of max ${MAX}`);
+      const evA = { other_open_unsent: othersA, rounds: roundsA };
+      // before its first run an authorised withdrawal is in the fundable list (it is not held yet): run 1 holds the two
+      // older ones, so the newer one can be funded from run 2 at the latest
+      if (xs[2].funded_at && roundsA.length <= 2 && xs.slice(0, 2).every((x) => x.status === 'held' && x.hold_reason === 'first_payout_review'))
+        check(S, `QD9 (F13) two older withdrawals held for the first-payout review (only an admin clears it) and a newer fundable one, runs of max ${R}: the newer one is funded (run ${roundsA.length}) while the older ones stay held`, true, evA);
+      else if (!xs[2].funded_at && xs.slice(0, 2).every((x) => x.status === 'held' && x.hold_reason === 'first_payout_review')) finding(S, `QD9 (F13, still open) held withdrawals fill the run's window and starve fundable ones: the newer, fully reviewed, authorised withdrawal was not funded in ${roundsA.length} runs of max ${R} behind two first-payout-review holds (still ${x2(xs[2])}). ${JSON.stringify(evA)}`);
+      else check(S, `QD9 (F13) the newer fundable withdrawal is funded within two runs of max ${R} while the two older ones stay held for the first-payout review`, false, evA);
+      if (xs[2].funded_at) funded.push({ cr: cn, id: pn.id });
+
+      // ---- QD9b: more holds than the run size are all looked at over successive runs (rotation), and the fundable ones
+      // keep oldest-first order beside them
+      const hs2 = [...await Promise.all([creator('GBP', { review: false }), creator('GBP', { review: false }), creator('GBP', { review: false })])];
+      for (const h of hs2) { hs.push(h); ph.push(await authorised(h)); await sleep(1100); }
+      const rs0 = await frun();   // the three new ones are held (first_payout_review) by a normal run
+      const fs = await spareCreators(3), pf = [];
+      for (const f of fs) { pf.push(await authorised(f)); await sleep(1100); }
+      const mapB = Object.fromEntries([...ph.map((p, i) => [p.id, 'H' + i]), ...pf.map((p, i) => [p.id, 'F' + i])]);
+      const othersB = await others([...ph, ...pf].map((p) => p.id));
+      const staged = await Promise.all(ph.map((p) => payout(p.id)));
+      const roundsB = [], visitedAll = new Set();
+      let ok = staged.every((x) => x.status === 'held' && x.hold_reason === 'first_payout_review');
+      for (let i = 0; i < 3; i++) {
+        const before = await Promise.all(ph.map((p) => payout(p.id)));
+        const hw = (await sql(HOLDS_SQL, [Date.now() - 3600000, R])).map((r) => r.id), fw = (await sql(FUNDABLE_SQL, [R])).map((r) => r.id);
+        const r = await frun(null, { max: R });
+        const after = await Promise.all(ph.map((p) => payout(p.id))), fx = await Promise.all(pf.map((p) => payout(p.id)));
+        const visited = ph.filter((p, k) => after[k].updated_at !== before[k].updated_at).map((p) => p.id);
+        visited.forEach((id) => visitedAll.add(id));
+        // the holds a run looks at are exactly the least recently touched ones it read (its holds window)
+        const sameAsWindow = visited.length === hw.length && visited.every((id) => hw.includes(id));
+        ok = ok && sameAsWindow && after.every((x) => x.status === 'held' && x.hold_reason === 'first_payout_review');
+        roundsB.push({ holds_window: hw.map((id) => name(id, mapB)), fundable_window: fw.map((id) => name(id, mapB)), run: r, holds_looked_at: visited.map((id) => name(id, mapB)), fundable: fx.map((x, k) => `F${k}:${x2(x)}`) });
+      }
+      const fx = await Promise.all(pf.map((p) => payout(p.id)));
+      const fundedByRound = roundsB.map((rd) => rd.fundable.filter((f) => f.endsWith(' funded')).length);
+      const evB = { other_open_unsent: othersB, staging_run: rs0, rounds: roundsB, funded_after_each_run: fundedByRound };
+      check(S, `QD9b (F13 design) five holds and run size ${R}: each run looks at exactly the ${R} least recently touched holds it read, and over three runs every hold is looked at (none left out)`,
+        othersB === 0 && ok && visitedAll.size === ph.length, { looked_at: [...visitedAll].map((id) => name(id, mapB)), ...evB });
+      check(S, `QD9c (F13 design) three fundable withdrawals beside the five holds, runs of max ${R}: funded oldest first (F0 and F1 in run 1, F2 in run 2), each once`,
+        othersB === 0 && fundedByRound[0] === 2 && fundedByRound[1] === 3 && roundsB[0].fundable[0].endsWith(' funded') && roundsB[0].fundable[1].endsWith(' funded') && fx[0].funded_at <= fx[1].funded_at && fx[1].funded_at <= fx[2].funded_at
+          && (await Promise.all(pf.map((p) => fundedRows(p.id)))).every((rows) => rows.length === 1),
+        { funded_at: fx.map((x) => x.funded_at), requested_at: fx.map((x) => x.requested_at), rounds: roundsB.map((rd) => rd.fundable) });
+      for (let k = 0; k < pf.length; k++) if (fx[k].funded_at) funded.push({ cr: fs[k], id: pf[k].id });
+
+      // ---- QD9d: the cash-block rule beside the holds: the oldest fundable one does not fit the cash, so the later one
+      // that would fit waits too
+      const [ca, cb] = await spareCreators(2);
+      const topA = (await state({ creator: ca.id })).withdrawable?.available;
+      const pa = await authorised(ca, topA); await sleep(1100);
+      const pb = await authorised(cb, MIN);
+      const B = await gbpAtWise(), E = (await t('GET', 'exposure')).json?.exposure;
+      if (typeof E !== 'number') throw new Error('no dispute exposure from /t/exposure');
+      const spendable = Math.round((pa.source_debit_pence + pb.source_debit_pence) / 2);   // the later one fits, the oldest does not
+      const floor = B - E - spendable;
+      const mapD = { ...mapB, [pa.id]: 'A', [pb.id]: 'B' };
+      const othersD = await others([...ph, pa, pb].map((p) => p.id));
+      settingsChanged.add('payout_reserve_floor_cents');
+      let evD, okD;
+      try {
+        await setting({ payout_reserve_floor_cents: floor });
+        const before = await Promise.all(ph.map((p) => payout(p.id)));
+        const hw = (await sql(HOLDS_SQL, [Date.now() - 3600000, R])).map((r) => r.id);
+        const r = await frun(null, { max: R });
+        const after = await Promise.all(ph.map((p) => payout(p.id))), xa = await payout(pa.id), xb = await payout(pb.id);
+        const visited = ph.filter((p, k) => after[k].updated_at !== before[k].updated_at).map((p) => p.id);
+        evD = { other_open_unsent: othersD, floor, balance: B, exposure: E, spendable, debit: { A: pa.source_debit_pence, B: pb.source_debit_pence }, run: r, holds_window: hw.map((id) => name(id, mapD)), holds_looked_at: visited.map((id) => name(id, mapD)), A: short(xa), B: short(xb) };
+        okD = othersD === 0 && pa.source_debit_pence > spendable && pb.source_debit_pence <= spendable && xa.status === 'held' && xa.hold_reason === 'insufficient_cash' && !xa.wise_transfer_id
+          && xb.status === 'authorized' && !xb.wise_transfer_id && !xb.funded_at && r.insufficient_cash === 1 && (r.queued || 0) >= 1 && visited.length === hw.length && visited.every((id) => hw.includes(id));
+      } finally { await restoreSetting('payout_reserve_floor_cents'); settingsChanged.delete('payout_reserve_floor_cents'); }
+      check(S, `QD9d (F13 design, cash-block rule) beside the holds, the oldest fundable withdrawal (${pa.source_debit_pence}p) does not fit the spendable cash (floor set so ${spendable}p is spendable) and the later one (${pb.source_debit_pence}p) would: the oldest waits insufficient_cash, the later one waits too (not looked at: queued, nothing at Wise), the holds older than them are still looked at`, okD, evD);
+      const r5 = await frun(), ya = await payout(pa.id), yb = await payout(pb.id);
+      check(S, 'QD9e with the floor back, the next run funds both, the oldest first, once each',
+        !!ya.funded_at && !!yb.funded_at && ya.funded_at <= yb.funded_at && (await fundedRows(pa.id)).length === 1 && (await fundedRows(pb.id)).length === 1, { run: r5, A: short(ya), B: short(yb) });
+      for (const [c, x] of [[ca, ya], [cb, yb]]) if (x.funded_at) funded.push({ cr: c, id: x.id });
+      // the held ones are cancelled by their creators (amount back once)
+      for (let i = 0; i < ph.length; i++) await cancel(hs[i], ph[i].id);
+      const ends = await Promise.all(ph.map(async (p) => ({ x: await payout(p.id), l: await ledger(p.id) })));
+      note(S, `QD9 cleanup: the ${ph.length} held ones ${ends.map(({ x, l }) => `${x.status} (${lf(l).join(' ')})`).join(', ')}`);
     });
 
     await cse(S, 'QD10', async () => {

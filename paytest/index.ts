@@ -293,6 +293,37 @@ function faultyWise(env: Env, plan: Record<string, string>, log: string[], hooks
   return api;
 }
 
+/** A D1 binding for one payout run made by a test (/t/job), whose payouts-lease statements (src/locks.ts acquire and
+ *  release) hand the lease over without a gap: the run's acquire may take the lease from the test's holder (unhold), and
+ *  the run's release passes it to the test's holder (rehold) instead of freeing it. Every other statement is the real one.
+ *  ok is false when src/locks.ts no longer has the statements this expects; the caller then falls back to let go and take. */
+function leaseHandover(db: D1Database, unhold: string | null, rehold: { holder: string; ms: number } | null) {
+  const ACQ = 'WHERE job_locks.expires_at <= ?4 OR job_locks.holder = ?2', REL = 'DELETE FROM job_locks WHERE name = ? AND holder = ?';
+  const st = { ok: acquire.toString().includes(ACQ) && release.toString().includes(REL), db: db };
+  const bound = <T extends object>(t: T) => new Proxy(t, { get(o, k) { const v = Reflect.get(o, k, o); return typeof v === 'function' ? v.bind(o) : v; } });
+  const withBind = (real: D1PreparedStatement, bind: (...v: unknown[]) => D1PreparedStatement) =>
+    new Proxy(real, { get(o, k) { if (k === 'bind') return bind; const v = Reflect.get(o, k, o); return typeof v === 'function' ? v.bind(o) : v; } });
+  st.db = new Proxy(db, {
+    get(o, k) {
+      if (k !== 'prepare') { const v = Reflect.get(o, k, o); return typeof v === 'function' ? v.bind(o) : v; }
+      return (sql: string) => {
+        if (st.ok && unhold && sql.includes('INSERT INTO job_locks') && sql.includes(ACQ)) {
+          const sql2 = sql.replace(ACQ, `${ACQ} OR (job_locks.name = '${PAYOUT_LEASE}' AND job_locks.holder = ?5)`);
+          return withBind(o.prepare(sql2), (...v) => o.prepare(sql2).bind(...v, unhold));
+        }
+        if (st.ok && rehold && sql.trim() === REL) {
+          return withBind(o.prepare(sql), (...v) => {
+            if (v[0] !== PAYOUT_LEASE) return o.prepare(sql).bind(...v);
+            return o.prepare('UPDATE job_locks SET holder = ?, expires_at = ? WHERE name = ? AND holder = ?').bind(rehold.holder, now() + rehold.ms, v[0], v[1]);
+          });
+        }
+        return bound(o.prepare(sql));
+      };
+    },
+  });
+  return st;
+}
+
 // ---- scheduled jobs on demand ------------------------------------------------------------------------------------
 const JOBS: Record<string, (env: Env) => Promise<unknown>> = {
   'stripe events': (env) => retryStripeEvents(env),
@@ -434,14 +465,20 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
     let result: unknown = null;
     // { job: 'payouts', wise: { fund: 'unknown_after' }, max: 5 }: the payout run with chosen Wise answers (faultyWise)
     const faults: string[] = [];
-    const run = name === 'payouts' && (b.wise || b.max) ? async () => runPayouts(env, await getSettings(env), b.wise ? faultyWise(env, b.wise, faults) : wise(env), Number(b.max) || 20) : () => fn(env);
-    // { unhold: '<holder>' }: a payouts lease a test staged with /t/lease is let go just before the run takes it, so no
-    // scheduled run can work on the staged payouts in between; { rehold: { holder, ms } } takes it again right after the
-    // run, so the test can stage the next step before any scheduled run sees it.
-    if (name === 'payouts' && b.unhold) await env.DB.prepare('DELETE FROM job_locks WHERE name = ? AND holder = ?').bind(PAYOUT_LEASE, String(b.unhold)).run();
+    // { unhold: '<holder>' }: the payouts lease a test staged with /t/lease passes to the run, so no scheduled run can work
+    // on the staged payouts in between; { rehold: { holder, ms } }: the run hands it back to that holder when it ends, so
+    // the test can stage the next step before any scheduled run sees it. The hand-over is made inside the lease's own
+    // statements (leaseHandover), so there is no moment in which the lease is free for the scheduled run to take.
+    const rehold = name === 'payouts' && b.rehold?.holder ? { holder: String(b.rehold.holder), ms: Math.min(600000, Number(b.rehold.ms) || 180000) } : null;
+    const hand = name === 'payouts' ? leaseHandover(env.DB, b.unhold ? String(b.unhold) : null, rehold) : null;
+    const renv = hand ? { ...env, DB: hand.db } as Env : env;
+    const run = name === 'payouts' && (b.wise || b.max) ? async () => runPayouts(renv, await getSettings(env), b.wise ? faultyWise(renv, b.wise, faults) : wise(renv), Number(b.max) || 20) : () => fn(renv);
+    // the lease's statements in src/locks.ts changed: the old way (let go before, taken again after, with a short gap)
+    if (name === 'payouts' && b.unhold && !hand?.ok) await env.DB.prepare('DELETE FROM job_locks WHERE name = ? AND holder = ?').bind(PAYOUT_LEASE, String(b.unhold)).run();
     await runJob(env, name, async () => { result = await run(); });
-    const held = name === 'payouts' && b.rehold?.holder ? !!(await acquire(env, PAYOUT_LEASE, Math.min(600000, Number(b.rehold.ms) || 180000), String(b.rehold.holder))) : undefined;
-    return J({ job: name, result, faults, held, run: await env.DB.prepare('SELECT * FROM job_runs WHERE job = ?').bind(name).first() });
+    // after a hand-over the test's holder has the lease already (this renews it); otherwise it is taken again if free
+    const held = rehold ? !!(await acquire(env, PAYOUT_LEASE, rehold.ms, rehold.holder)) : undefined;
+    return J({ job: name, result, faults, held, handover: hand ? hand.ok : undefined, run: await env.DB.prepare('SELECT * FROM job_runs WHERE job = ?').bind(name).first() });
   }
   if (p === 'payout' && m === 'POST') {
     // A payout step with chosen Wise answers (faultyWise), through the platform's own functions. The routes' own guards
