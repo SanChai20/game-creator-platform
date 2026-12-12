@@ -116,7 +116,7 @@ test('conversations belong to one account: another account finds nothing and del
 
 test('one message at a time per conversation; the lock lapses if a run dies', async () => {
   const db = d1(), files = r2(), t = 1_000_000;
-  const s = await store.create(db, files, 'u_a', t);
+  const s = await store.create(db, files, 'u_a', 'creator', t);
   assert.equal(await store.lock(db, 'u_a', s.id, t), true);
   assert.equal(await store.lock(db, 'u_a', s.id, t + 1000), false);
   assert.equal(await store.lock(db, 'u_a', s.id, t + store.BUSY_MS + 1), true);

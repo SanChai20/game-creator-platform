@@ -50,6 +50,7 @@ import { getSettings, applyCommissionChange } from './settings';
 import { dayOf, esc, now, parseJson } from './util';
 import { GUIDES, adminRobotsTxt, creatorPage, creatorRobotsTxt, gamePage, homePage, injectMeta, isPrivatePath, llmsTxt, robotsTxt, siteJsonLd, sitemapXml, staticPage, type PageMeta, type SitemapEntry } from './seo';
 import { assistantApi } from './assistant';
+import { supportApi } from './support';
 import { resolveSiteOrigins, siteOfUrl, siteRedirectUrl, type Site, type SiteOrigins } from './sites';
 import { GENRES } from '../web/src/gamemeta';
 import { embedHtml, embedLang, embedSize, oembed, shareDescription, slugFromUrl, type ShareGame } from './share';
@@ -185,6 +186,11 @@ app.use('/api/*', async (c, next) => {
   if (c.req.header('x-hearthcade-assistant') && m !== 'GET' && m !== 'HEAD' && !(m === 'PUT' && /^\/api\/console\/purchase-help\/[A-Za-z0-9_-]+\/draft$/.test(path))) {
     throw new AppError(403, 'The assistant can only read, and draft replies for you to send.', 'assistant_read_only');
   }
+  // The player assistant reads only the player's side: never the Creator Console, never a draft. Any value but
+  // "creator" counts as the player assistant, so a missing role narrows, never widens.
+  if (c.req.header('x-hearthcade-assistant') && c.req.header('x-hearthcade-assistant') !== 'creator' && /^\/api\/(?:console|admin|acp|collab)(?:\/|$)/.test(path)) {
+    throw new AppError(403, 'The player assistant cannot read that.', 'assistant_scope');
+  }
   // A ticketed play-clock check-in (every 30 s per open game) needs no sign-in lookup: the route reads its ticket instead.
   const ticketed = m === 'POST' && c.req.header(CLOCK_HEADER) && /^\/api\/plays\/[^/]+\/seen$/.test(path);
   c.set('user', path === '/api/stripe/webhook' || ticketed ? null : await userFromRequest(c.env, c.req.raw, site));
@@ -196,7 +202,8 @@ app.route('/api/social', social);
 app.route('/api/push', push);
 app.route('/api/acp', acpApi);   // the ACP workbench in the console (src/acp.ts)
 app.route('/api/collab', collab);   // working together on a game: people, branches, change requests (src/routes/collab.ts)
-app.route('/api/assistant', assistantApi);   // the creator assistant on the Creator site (src/assistant.ts, assistant/)
+app.route('/api/assistant', assistantApi);
+app.route('/api/support', supportApi);   // support requests: written on the site, answered from Admin, Support (src/support.ts)   // the creator assistant on the Creator site (src/assistant.ts, assistant/)
 app.route('/api', follows);   // creator profiles, following, the notification bell (src/routes/follows.ts)
 app.route('/api', api);
 app.route('/download/desktop', desktop);   // the desktop app's installers and updater manifest (src/desktop.ts)
@@ -938,6 +945,8 @@ const handler = {
       env.DB.prepare('DELETE FROM bot_fleets WHERE started_at < ?').bind(t - 90 * 86400000),
       env.DB.prepare('DELETE FROM ai_usage WHERE day < ?').bind(dayOf(t - 60 * 86400000)),
       env.DB.prepare('DELETE FROM dup_judgments WHERE created_at < ?').bind(t - 30 * 86400000),
+      // the AI layer's call log (src/ai.ts): a month is enough to compare models and costs
+      env.DB.prepare('DELETE FROM ai_calls WHERE at < ?').bind(t - 30 * 86400000),
       env.DB.prepare('DELETE FROM matches WHERE created_at < ?').bind(t - 30 * 86400000),   // ratings stay; the match log is a month
       oldSeatsStmt(env.DB, t - 86400000),   // a match lasts an hour: older seats lead nowhere
       oldPicksStmt(env.DB, t),

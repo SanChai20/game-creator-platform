@@ -4,7 +4,8 @@ export const MAX_SESSIONS = 100;
 export const BUSY_MS = 180_000;
 export const TITLE_MAX = 60;
 
-export interface Row { id: string; user_id: string; title: string; created_at: number; updated_at: number; messages: number; busy_until: number; tokens_in: number; tokens_out: number; compactions: number }
+export type Role = 'player' | 'creator';
+export interface Row { id: string; user_id: string; role?: Role; handoff?: string | null; title: string; created_at: number; updated_at: number; messages: number; busy_until: number; tokens_in: number; tokens_out: number; compactions: number }
 type DB = Pick<D1Database, 'prepare'>;
 type Files = Pick<R2Bucket, 'get' | 'put' | 'delete'>;
 
@@ -12,19 +13,20 @@ export const entriesKey = (userId: string, id: string) => `assistant/sessions/${
 export const newId = () => 'as_' + [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
 export const titleOf = (text: string) => { const t = text.replace(/\s+/g, ' ').trim(); return Array.from(t).length > TITLE_MAX ? Array.from(t).slice(0, TITLE_MAX - 1).join('') + '…' : t; };
 
-export async function list(db: DB, userId: string): Promise<Row[]> {
-  return (await db.prepare('SELECT * FROM assistant_sessions WHERE user_id = ? ORDER BY updated_at DESC LIMIT ?').bind(userId, MAX_SESSIONS).all<Row>()).results;
+// Every query names the role too: the player assistant and the creator assistant each see only their own conversations.
+export async function list(db: DB, userId: string, role: Role = 'creator'): Promise<Row[]> {
+  return (await db.prepare('SELECT * FROM assistant_sessions WHERE user_id = ? AND role = ? ORDER BY updated_at DESC LIMIT ?').bind(userId, role, MAX_SESSIONS).all<Row>()).results;
 }
-export async function get(db: DB, userId: string, id: string): Promise<Row | null> {
-  return db.prepare('SELECT * FROM assistant_sessions WHERE id = ? AND user_id = ?').bind(id, userId).first<Row>();
+export async function get(db: DB, userId: string, id: string, role: Role = 'creator'): Promise<Row | null> {
+  return db.prepare('SELECT * FROM assistant_sessions WHERE id = ? AND user_id = ? AND role = ?').bind(id, userId, role).first<Row>();
 }
-export async function create(db: DB, files: Files, userId: string, at = Date.now()): Promise<Row> {
+export async function create(db: DB, files: Files, userId: string, role: Role = 'creator', at = Date.now()): Promise<Row> {
   const id = newId();
-  await db.prepare('INSERT INTO assistant_sessions (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').bind(id, userId, '', at, at).run();
+  await db.prepare('INSERT INTO assistant_sessions (id, user_id, role, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').bind(id, userId, role, '', at, at).run();
   // past the cap, the oldest conversations go
-  const old = (await db.prepare('SELECT id FROM assistant_sessions WHERE user_id = ? ORDER BY updated_at DESC LIMIT -1 OFFSET ?').bind(userId, MAX_SESSIONS).all<{ id: string }>()).results;
+  const old = (await db.prepare('SELECT id FROM assistant_sessions WHERE user_id = ? AND role = ? ORDER BY updated_at DESC LIMIT -1 OFFSET ?').bind(userId, role, MAX_SESSIONS).all<{ id: string }>()).results;
   for (const o of old) await remove(db, files, userId, o.id);
-  return (await get(db, userId, id))!;
+  return (await get(db, userId, id, role))!;
 }
 export async function remove(db: DB, files: Files, userId: string, id: string): Promise<boolean> {
   const r = await db.prepare('DELETE FROM assistant_sessions WHERE id = ? AND user_id = ?').bind(id, userId).run();
@@ -32,14 +34,24 @@ export async function remove(db: DB, files: Files, userId: string, id: string): 
   await files.delete(entriesKey(userId, id));
   return true;
 }
-/** Every conversation of an account (the account's own "delete all", and account deletion). */
-export async function removeAll(db: DB, files: Files, userId: string): Promise<number> {
-  const ids = (await db.prepare('SELECT id FROM assistant_sessions WHERE user_id = ?').bind(userId).all<{ id: string }>()).results;
+/** Every conversation of an account with one assistant (the account's own "delete all"). */
+export async function removeAll(db: DB, files: Files, userId: string, role: Role = 'creator'): Promise<number> {
+  const ids = (await db.prepare('SELECT id FROM assistant_sessions WHERE user_id = ? AND role = ?').bind(userId, role).all<{ id: string }>()).results;
   for (const { id } of ids) await files.delete(entriesKey(userId, id));
-  await db.prepare('DELETE FROM assistant_sessions WHERE user_id = ?').bind(userId).run();
-  await db.prepare('DELETE FROM assistant_usage WHERE user_id = ?').bind(userId).run();
+  await db.prepare('DELETE FROM assistant_sessions WHERE user_id = ? AND role = ?').bind(userId, role).run();
+  await db.prepare('DELETE FROM assistant_usage WHERE user_id = ?').bind(usageKey(userId, role)).run();
   return ids.length;
 }
+
+// ----- a handover to support the assistant proposed, waiting for the person ----------------------------------------
+export interface Handoff { topic: string; subject: string; summary: string; at: number }
+export async function setHandoff(db: DB, userId: string, id: string, h: Handoff): Promise<void> {
+  await db.prepare('UPDATE assistant_sessions SET handoff = ? WHERE id = ? AND user_id = ?').bind(JSON.stringify(h), id, userId).run();
+}
+export async function clearHandoff(db: DB, userId: string, id: string): Promise<void> {
+  await db.prepare('UPDATE assistant_sessions SET handoff = NULL WHERE id = ? AND user_id = ?').bind(id, userId).run();
+}
+export const handoffOf = (r: Pick<Row, 'handoff'>): Handoff | null => { try { return r.handoff ? JSON.parse(r.handoff) : null; } catch { return null; } };
 /** Takes the conversation for one message; false while another message in it is still being answered. */
 export async function lock(db: DB, userId: string, id: string, at = Date.now()): Promise<boolean> {
   const r = await db.prepare('UPDATE assistant_sessions SET busy_until = ? WHERE id = ? AND user_id = ? AND busy_until < ?').bind(at + BUSY_MS, id, userId, at).run();
@@ -54,6 +66,8 @@ export async function unlock(db: DB, userId: string, id: string): Promise<void> 
 }
 
 export const day = (at = Date.now()) => new Date(at).toISOString().slice(0, 10);
+/** Each assistant has its own daily limit: the player assistant's count is kept under "p:" + the account id. */
+export const usageKey = (userId: string, role: Role = 'creator') => role === 'player' ? 'p:' + userId : userId;
 /** Counts one message against the account's daily limit; false when the limit is reached (nothing counted). */
 export async function spend(db: DB, userId: string, limit: number, at = Date.now()): Promise<boolean> {
   if (limit <= 0) return true;

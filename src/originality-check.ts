@@ -245,7 +245,7 @@ async function judgeCopy(env: Env, state: Record<string, unknown>, clefOnly = fa
   if (hit && now() - hit.created_at < JUDGE_CACHE_MS) { const a = parseJson<any>(hit.answer, null); if (a?.final) return a; }
   const ask = async (model: 'clef' | 'clef-flash') => {
     if (!(await aiBudget(env, model === 'clef' ? 'dup_judge' : 'dup_judge_flash'))) return null;
-    const a = (await aiDecide(env, model, judgeState(state), JUDGE_QUESTIONS as Record<string, Question>))?.verdict;
+    const a = (await aiDecide(env, model, judgeState(state), JUDGE_QUESTIONS as Record<string, Question>, 15000, {}, model === 'clef' ? 'copy_judge' : 'copy_judge_flash'))?.verdict;
     return a?.type === 'choice' ? { verdict: a.choice, p: a.probabilities[a.choice] ?? a.confidence, probabilities: a.probabilities, model } : null;
   };
   // clefOnly (the same tagline, or 3+ shared names): the cheap model could only wave it through, so clef decides alone
@@ -306,7 +306,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
   //    The review looks at frames taken while the game was played and compares what it saw with the declared content.
   let content: any = null;
   if (s.content_check) {
-    const ai = (await aiBudget(env, 'content_review')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra) : null;
+    const ai = (await aiBudget(env, 'content_review')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review') : null;
     const declared = await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null);
     content = await contentCheck({ listing, html: me.html, pageText: report.page?.text || '', texts: me.texts, report, shot: me.shot, frames: me.frames, content: declared, ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed });
     if (content.notes?.length) report.notes = [...(report.notes || []), ...content.notes];
@@ -407,7 +407,7 @@ export async function guardCover(env: Env, p: Project, bytes: Uint8Array, lang =
   if (!playedOnce(p)) return;
   const s = await getSettings(env);
   if (!s.content_check) return;
-  const ai = (await aiBudget(env, 'content_cover')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra) : null;
+  const ai = (await aiBudget(env, 'content_cover')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_cover') : null;
   if (!ai) { await logEvent(env, p.id, 'cover_unreviewed', `Cover (${lang}) changed after release with no content review available`, p.live_version ?? null, 'content').catch(() => {}); return; }
   const r = await contentCheck({ listing: { title: p.title, tagline: p.tagline, description: p.description }, shot: bytes, content: await liveDeclared(env, p), ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed });
   if (!r.ok && s.content_block) {

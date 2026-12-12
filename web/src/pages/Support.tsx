@@ -1,11 +1,13 @@
-// Help and support (/support): one page on every site. The address players and creators write to, what to put in the
-// email, and the pages that already answer the common questions. The address is the admin setting support_email, else
+// Help and support (/support): one page on every site. A signed-in person writes to support here and reads the answers
+// (support-ui.tsx MyRequests, src/support.ts); everyone sees the address players and creators can also write to, what to
+// put in the email, and the pages that already answer the common questions. The address is the admin setting support_email, else
 // OPERATOR.supportEmail. It is the only inbox the site shows: where its mail is forwarded is set up outside the code.
 import type { ReactNode } from 'react';
 import { Link, t, useApp } from '../lib';
 import { OPERATOR, DEFAULT_BRAND } from '../operator';
 import { currentSite, siteUrl, type Site } from '../site';
 import { Button, Card, Icon } from '../ui';
+import { MyRequests } from '../support-ui';
 
 /** The support address shown everywhere on the site. */
 export const supportEmail = (settings: Record<string, unknown>) => String(settings.support_email || OPERATOR.supportEmail);
@@ -18,14 +20,14 @@ function Go({ site, to, children }: { site: Site; to: string; children: ReactNod
 }
 
 export function Support() {
-  const { config, toast } = useApp(), s = config.settings, brand = String(s.brand_name || DEFAULT_BRAND);
+  const { config, toast, user } = useApp(), s = config.settings, brand = String(s.brand_name || DEFAULT_BRAND);
   const email = supportEmail(s), isPlay = currentSite() === 'play';
   const copy = async () => {
     try { await navigator.clipboard.writeText(email); toast(t('Email address copied.', '邮箱地址已复制。')); }
     catch { toast(t('Copying is blocked here. Select the text and copy it.', '此处无法复制，请选中文本后手动复制。'), true); }
   };
   const title = t('Help and support', '帮助与客服');
-  const sub = t('Questions about a game, a purchase, your account or selling on {brand}? Write to us and a person will answer.', '对游戏、购买、账户或在 {brand} 上销售有疑问？给我们发邮件，会有专人回复你。', { brand });
+  const sub = t('Questions about a game, a purchase, your account or selling on {brand}? Write to us and a person will answer.', '对游戏、购买、账户或在 {brand} 上销售有疑问？给我们留言，会有专人回复你。', { brand });
 
   return (
     <div className="hc-col" style={{ gap: isPlay ? 'var(--section-gap)' : 28 }}>
@@ -34,6 +36,8 @@ export function Support() {
       ) : (
         <div className="ap-head"><div><h1>{title}</h1><p>{sub}</p></div></div>
       )}
+
+      {user && <MyRequests />}
 
       <Card pad title={t('Email support', '邮件联系客服')}>
         <p className="support-email"><a className="hc-link" href={`mailto:${email}`}>{email}</a></p>

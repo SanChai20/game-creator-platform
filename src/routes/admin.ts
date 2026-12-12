@@ -30,6 +30,8 @@ import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } fro
 import { reportQueuePage, reviewReports, suspendedRatingsStmts, type ReviewAction } from '../store-quality';
 import { closeShelfRequestsStmt, decideShelf } from '../shelf-requests';
 import { pageMeta, parsePage } from '../paging';
+import { adminDraft as supportDraft, adminList as supportAdminList, adminReply as supportReply, adminSetStatus as supportSetStatus, adminTranslate as supportTranslate, adminView as supportAdminView, ticketOf as supportTicket } from '../support';
+import { usageSummary as aiUsageSummary } from '../ai';
 import { parsePounds } from '../money';
 import { adjustEarnings, adminPayouts, balanceOf, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
 import { CollectionError, moderate as moderateList } from '../collections.js';
@@ -603,12 +605,12 @@ admin.get('/social-reports', async (c) => {
   const [rows, tot] = await Promise.all([
     c.env.DB.prepare(`SELECT r.*, a.name AS reporter_name, a.email AS reporter_email, b.name AS target_name, b.email AS target_email, b.status AS target_status,
         (SELECT COUNT(*) FROM social_reports x WHERE x.target_id = r.target_id) AS target_reports
-        FROM social_reports r JOIN users a ON a.id = r.reporter_id JOIN users b ON b.id = r.target_id WHERE ${status} ORDER BY r.created_at DESC LIMIT ?1 OFFSET ?2`).bind(pg.limit, pg.offset).all<Record<string, any>>(),
+        FROM social_reports r JOIN users a ON a.id = r.reporter_id JOIN users b ON b.id = r.target_id WHERE ${status} ORDER BY CASE WHEN r.status = 'open' THEN COALESCE(r.ai_risk, 0.5) ELSE 0 END DESC, r.created_at DESC LIMIT ?1 OFFSET ?2`).bind(pg.limit, pg.offset).all<Record<string, any>>(),
     c.env.DB.prepare(`SELECT COUNT(*) AS n FROM social_reports r WHERE ${status}`).first<{ n: number }>(),
   ]);
   return c.json({
     reports: rows.results.map((r) => { let ctx: { messages?: unknown[] } = {}; try { ctx = JSON.parse(r.context || '{}'); } catch { /* bad row */ }
-      return { id: r.id, reason: r.reason, detail: r.detail, status: r.status, created_at: r.created_at, handled_at: r.handled_at, messages: ctx.messages || [],
+      return { id: r.id, reason: r.reason, detail: r.detail, status: r.status, created_at: r.created_at, handled_at: r.handled_at, messages: ctx.messages || [], ai: r.ai_risk == null ? null : { risk: r.ai_risk, severity: r.ai_severity },
         reporter: { id: r.reporter_id, name: r.reporter_name, email: r.reporter_email }, target: { id: r.target_id, name: r.target_name, email: r.target_email, status: r.target_status, reports: r.target_reports } }; }),
     ...pageMeta(tot?.n || 0, pg.page, pg.per_page),
   });
@@ -620,4 +622,45 @@ admin.post('/social-reports/:id', async (c) => {
   const r = await c.env.DB.prepare('UPDATE social_reports SET status = ?, handled_by = ?, handled_at = ? WHERE id = ?').bind(b.status, me.id, now(), c.req.param('id')).run();
   if (!r.meta.changes) throw notFound('No such report.');
   return c.json({ ok: true });
+});
+
+// ----- support requests (src/support.ts) and the AI layer (src/ai.ts) -----------------------------------------------
+// The queue: waiting requests first, ordered by the AI's urgency hint (unsorted ones in the middle), then the oldest.
+// A draft or a translation is only shown to the admin, who edits and sends the answer themselves.
+admin.get('/support', async (c) => {
+  const pg = parsePage((k) => c.req.query(k), 20, 100);
+  const st = String(c.req.query('status') || 'waiting');
+  const status = (['waiting', 'answered', 'closed', 'all'].includes(st) ? st : 'waiting') as 'waiting' | 'answered' | 'closed' | 'all';
+  const r = await supportAdminList(c.env, { status, limit: pg.limit, offset: pg.offset });
+  return c.json({ tickets: r.tickets, waiting: r.waiting, ...pageMeta(r.total, pg.page, pg.per_page) });
+});
+admin.get('/support/:id', async (c) => {
+  const t = await supportTicket(c.env, c.req.param('id'));
+  if (!t) throw notFound('No such request.');
+  return c.json({ ticket: await supportAdminView(c.env, t) });
+});
+admin.post('/support/:id/reply', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ body?: string; close?: boolean }>().catch(() => ({} as { body?: string; close?: boolean }));
+  const sites = c.get('sites');
+  const t = await supportReply(c.env, me.id, c.req.param('id'), b.body, b.close === true, sites.play, sites.creator);
+  return c.json({ ticket: await supportAdminView(c.env, t) });
+});
+admin.post('/support/:id/status', async (c) => {
+  const b = await c.req.json<{ status?: string }>().catch(() => ({} as { status?: string }));
+  if (b.status !== 'open' && b.status !== 'closed') throw bad('status must be open or closed.');
+  return c.json({ ticket: await supportAdminView(c.env, await supportSetStatus(c.env, c.req.param('id'), b.status)) });
+});
+admin.post('/support/:id/draft', async (c) => {
+  const text = await supportDraft(c.env, c.req.param('id'));
+  if (!text) throw new AppError(503, 'No draft could be written just now. Try again, or write the answer yourself.', 'ai_unavailable');
+  return c.json({ draft: text });
+});
+admin.post('/support/:id/translate', async (c) => {
+  const b = await c.req.json<{ target?: string }>().catch(() => ({} as { target?: string }));
+  const target = ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es'].includes(String(b.target)) ? String(b.target) : 'en';
+  return c.json({ translations: await supportTranslate(c.env, c.req.param('id'), target) });
+});
+admin.get('/ai-usage', async (c) => {
+  const days = Math.max(1, Math.min(30, Number(c.req.query('days')) || 7));
+  return c.json(await aiUsageSummary(c.env, days));
 });
