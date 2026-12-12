@@ -25,22 +25,28 @@ export async function stripePayoutPaid(env: Env, po: StripePayout): Promise<bool
   const [ins] = await env.DB.batch([
     env.DB.prepare("INSERT OR IGNORE INTO stripe_payouts (id, amount, currency, status, paid_at, arrival_date) VALUES (?, ?, 'gbp', 'paid', ?, ?)")
       .bind(po.id, po.amount, t, po.arrival_date ? po.arrival_date * 1000 : null),
-    ...journal(env, po.id, 'stripe_payout', [['cash_in_transit', po.amount], ['stripe_clearing', -po.amount]], { evidence: `stripe payout ${po.id}`, at: t }),
+    // guarded: a payout whose failure was handled first (events are not ordered) is never booked as paid
+    ...journal(env, po.id, 'stripe_payout', [['cash_in_transit', po.amount], ['stripe_clearing', -po.amount]],
+      { evidence: `stripe payout ${po.id}`, at: t, guard: { sql: "EXISTS (SELECT 1 FROM stripe_payouts WHERE id = ? AND status = 'paid')", args: [po.id] } }),
   ]);
   if (!(ins as any)?.meta?.changes) return false;
   // a credit that arrived before Stripe's event (webhooks are not ordered) is matched now
-  const early = await env.DB.prepare("SELECT id FROM wise_credits WHERE payout_id IS NULL AND currency = 'GBP' AND amount = ? ORDER BY received_at LIMIT 1").bind(po.amount).first<{ id: string }>();
-  if (early) await match(env, early.id, po.id, po.amount);
+  const early = (await env.DB.prepare("SELECT id FROM wise_credits WHERE payout_id IS NULL AND settlement = 1 AND amount = ? ORDER BY received_at LIMIT 5").bind(po.amount).all<{ id: string }>()).results;
+  for (const c of early) if (await match(env, c.id, po.id, po.amount)) break;
   return true;
 }
 
 /** payout.failed: a payout that was paid and then failed is back on the Stripe balance. */
 export async function stripePayoutFailed(env: Env, po: StripePayout): Promise<boolean> {
   const t = now();
+  // a failure that comes before the paid event is kept, so the paid event that follows books nothing
+  if (String(po.currency).toLowerCase() === 'gbp' && po.amount > 0)
+    await env.DB.prepare("INSERT OR IGNORE INTO stripe_payouts (id, amount, currency, status, paid_at) VALUES (?, ?, 'gbp', 'failed', ?)").bind(po.id, po.amount, t).run();
   const [r] = await env.DB.batch([
     env.DB.prepare("UPDATE stripe_payouts SET status = 'failed' WHERE id = ? AND status = 'paid'").bind(po.id),
+    // reversed only if it was booked as paid
     ...journal(env, po.id, 'stripe_payout_failed', [['stripe_clearing', po.amount], ['cash_in_transit', -po.amount]],
-      { evidence: `stripe payout ${po.id} failed`, at: t, guard: { sql: "EXISTS (SELECT 1 FROM stripe_payouts WHERE id = ? AND status = 'failed')", args: [po.id] } }),
+      { evidence: `stripe payout ${po.id} failed`, at: t, guard: { sql: "EXISTS (SELECT 1 FROM stripe_payouts WHERE id = ? AND status = 'failed') AND EXISTS (SELECT 1 FROM finance_journal WHERE entry = ?)", args: [po.id, `${po.id}:stripe_payout`] } }),
   ]);
   if (!(r as any)?.meta?.changes) {
     const arrived = await env.DB.prepare("SELECT 1 FROM stripe_payouts WHERE id = ? AND status = 'arrived'").bind(po.id).first();
@@ -77,11 +83,19 @@ export async function wiseBalanceUpdate(env: Env, deliveryId: string, d: WiseBal
   if (env.WISE_PROFILE_ID && d.resource?.profile_id != null && String(d.resource.profile_id) !== String(env.WISE_PROFILE_ID)) return 'ignored';
   const pence = Math.round(Number(d.amount) * 100);
   if (!Number.isFinite(pence) || pence <= 0) return 'ignored';
-  const ins = await env.DB.prepare("INSERT OR IGNORE INTO wise_credits (id, amount, currency, occurred_at, channel, reference, received_at) VALUES (?, ?, 'GBP', ?, ?, ?, ?)")
-    .bind(deliveryId, pence, d.occurred_at ? String(d.occurred_at).slice(0, 40) : null, d.channel_name ? String(d.channel_name).slice(0, 40) : null, d.transfer_reference ? String(d.transfer_reference).slice(0, 80) : null, now()).run();
+  // A credit whose transfer_reference is one of the platform's own transfers is that transfer coming back (docs.wise.com,
+  // refund to balance: "refund credits will reference a specific transfer ID you created"); it is booked when the payout
+  // is followed, so it is never a settlement.
+  const ref = d.transfer_reference ? String(d.transfer_reference).slice(0, 80) : null;
+  const own = ref ? !!(await env.DB.prepare('SELECT 1 FROM payouts WHERE wise_transfer_id = ?').bind(ref).first()) : false;
+  const ins = await env.DB.prepare("INSERT OR IGNORE INTO wise_credits (id, amount, currency, occurred_at, channel, reference, settlement, received_at) VALUES (?, ?, 'GBP', ?, ?, ?, ?, ?)")
+    .bind(deliveryId, pence, d.occurred_at ? String(d.occurred_at).slice(0, 40) : null, d.channel_name ? String(d.channel_name).slice(0, 40) : null, ref, own ? 0 : 1, now()).run();
   if (!ins.meta.changes) return 'duplicate';
-  const po = await env.DB.prepare("SELECT id FROM stripe_payouts WHERE status = 'paid' AND amount = ? ORDER BY paid_at LIMIT 1").bind(pence).first<{ id: string }>();
-  return po && (await match(env, deliveryId, po.id, pence)) ? 'matched' : 'unmatched';
+  if (own) return 'returned_transfer';
+  // the oldest open payout of that amount; if another credit takes it first, the next one
+  const open = (await env.DB.prepare("SELECT id FROM stripe_payouts WHERE status = 'paid' AND amount = ? ORDER BY paid_at LIMIT 5").bind(pence).all<{ id: string }>()).results;
+  for (const po of open) if (await match(env, deliveryId, po.id, pence)) return 'matched';
+  return 'unmatched';
 }
 
 /** Daily: Stripe payouts still in transit some days after their expected arrival are sent to an admin, once each. */

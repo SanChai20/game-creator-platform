@@ -462,3 +462,18 @@ test('W10: one Wise credit is matched to one Stripe payout, even when two payout
   assert.equal(acct(env, 'cash_in_transit'), 5000, 'the other payout is still in transit');
   balanced(env);
 });
+
+test('W10: a failure handled before its paid event books nothing; a returned creator transfer is never a settlement', async () => {
+  const env = await sale();
+  const clearing = acct(env, 'stripe_clearing');
+  assert.equal(await C.stripePayoutFailed(env, { id: 'po_f', amount: 5000, currency: 'gbp' }), false);
+  assert.equal(await C.stripePayoutPaid(env, { id: 'po_f', amount: 5000, currency: 'gbp' }), false);
+  assert.equal(acct(env, 'stripe_clearing'), clearing);
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  env.DB.sql.exec("INSERT INTO payouts (id, user_id, amount_pence, net_pence, status, recipient_id, target_currency, requested_at, updated_at, wise_transfer_id) VALUES ('pay_1', 'u_maker', 3000, 3000, 'sent', 'r1', 'GBP', 0, 0, '777')");
+  await C.stripePayoutPaid(env, { id: 'po_2', amount: 3000, currency: 'gbp' });
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_ret', { amount: 30, currency: 'GBP', transaction_type: 'credit', transfer_reference: '777' }), 'returned_transfer');
+  assert.equal(acct(env, 'cash_in_transit'), 3000, 'the Stripe payout is still in transit');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_set', { amount: 30, currency: 'GBP', transaction_type: 'credit', transfer_reference: 'BNK-1' }), 'matched');
+  balanced(env);
+});

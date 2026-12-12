@@ -19,6 +19,7 @@ CREATE TABLE wise_credits (
   occurred_at TEXT,
   channel TEXT,
   reference TEXT,
+  settlement INTEGER NOT NULL DEFAULT 1,     -- 0: one of the platform's own transfers coming back (never matched)
   payout_id TEXT,                            -- the Stripe payout it was matched to, if any
   received_at INTEGER NOT NULL
 );
