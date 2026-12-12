@@ -30,6 +30,7 @@ export interface CaseRow {
   topic: CaseTopic; status: CaseStatus; escalated_at: number | null; escalation_note: string | null;
   resolution: string | null; resolved_by: string | null; resolved_at: number | null; last_from: CaseAuthor;
   creator_replied_at: number | null; created_at: number; updated_at: number;
+  draft_body?: string | null; draft_source?: string | null; draft_at?: number | null;
 }
 export interface CaseMessage { id: string; author: CaseAuthor; kind: string; body: string; created_at: number; name?: string | null }
 
@@ -90,6 +91,8 @@ export async function caseView(env: Env, c: CaseRow, viewer: 'buyer' | 'creator'
     buyer: { name: nameOf(c.buyer_id), ...(viewer === 'admin' ? { id: c.buyer_id, email: who.get(c.buyer_id)?.email || null } : {}) },
     creator: { name: nameOf(c.owner_id), ...(viewer === 'admin' ? { id: c.owner_id, email: who.get(c.owner_id)?.email || null } : {}) },
     messages: msgs.map((m) => ({ id: m.id, author: m.author, kind: m.kind, body: m.body, created_at: m.created_at })),
+    // a reply drafted for the creator to review: only the creator sees it, and only they can send it
+    draft: viewer === 'creator' && c.draft_body && c.status !== 'resolved' ? { body: c.draft_body, source: c.draft_source || 'assistant', at: c.draft_at } : null,
   };
 }
 
@@ -149,10 +152,24 @@ export async function creatorWrite(env: Env, creatorId: string, caseId: string, 
   await roomLeft(env, c.id);
   const t = now();
   await addMessage(env, c.id, 'creator', creatorId, body, 'message', t);
-  await env.DB.prepare("UPDATE purchase_cases SET last_from = 'creator', creator_replied_at = COALESCE(creator_replied_at, ?1), updated_at = ?1 WHERE id = ?2").bind(t, c.id).run();
+  await env.DB.prepare("UPDATE purchase_cases SET last_from = 'creator', creator_replied_at = COALESCE(creator_replied_at, ?1), updated_at = ?1, draft_body = NULL, draft_source = NULL, draft_at = NULL WHERE id = ?2").bind(t, c.id).run();
   const out = (await caseById(env, c.id))!;
   await notify(env, out, 'creator', 'message', body, origin);
   return out;
+}
+
+export type DraftSource = 'assistant' | 'agent';
+/** Keeps a reply drafted for the creator (by the creator assistant or their own agent), or clears it (body empty).
+ *  Nothing is sent: the creator reviews the draft in the conversation and sends it themselves (creatorWrite). */
+export async function saveDraft(env: Env, creatorId: string, caseId: string, input: { body?: unknown }, source: DraftSource): Promise<CaseRow> {
+  const c = await caseById(env, caseId);
+  if (!c || c.owner_id !== creatorId) throw notFound('No such conversation.');
+  const body = cleanBody(input.body);
+  if (body && c.status === 'resolved') throw new AppError(409, 'This conversation is closed, so there is nothing to reply to.', 'case_closed');
+  if (body && body.length < 2) throw new AppError(400, 'Write a reply first.', 'bad_request');
+  await env.DB.prepare('UPDATE purchase_cases SET draft_body = ?1, draft_source = ?2, draft_at = ?3 WHERE id = ?4')
+    .bind(body || null, body ? source : null, body ? now() : null, c.id).run();
+  return (await caseById(env, c.id))!;
 }
 
 /** The buyer asks the platform to step in. */
@@ -232,7 +249,7 @@ export async function adminAct(env: Env, s: RefundSettings, adminId: string, cas
 
 // ---- lists ----------------------------------------------------------------------------------------------------------
 
-const LIST_COLS = `c.id, c.purchase_id, c.item, c.topic, c.status, c.resolution, c.last_from, c.escalated_at, c.created_at, c.updated_at, p.title, p.slug,
+const LIST_COLS = `c.id, c.purchase_id, c.item, c.topic, c.status, c.resolution, c.last_from, c.escalated_at, c.created_at, c.updated_at, c.draft_at, c.project_id, p.title, p.slug,
   (SELECT body FROM purchase_case_messages m WHERE m.case_id = c.id AND m.kind = 'message' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_body`;
 
 /** The creator's inbox views: waiting for their answer, answered (still open or with the platform), and closed. */

@@ -178,6 +178,11 @@ app.use('/api/*', async (c, next) => {
       if (!o && sessionToken(c.req.raw, site) && fetchSite !== 'same-origin' && fetchSite !== 'none') throw new AppError(403, 'Cross-site request refused.', 'csrf');
     }
   }
+  // The creator assistant reads as the person (assistant/src/agent.ts): it may GET, and keep a drafted reply to a buyer,
+  // never anything else. The header only ever narrows what a request may do.
+  if (c.req.header('x-hearthcade-assistant') && m !== 'GET' && m !== 'HEAD' && !(m === 'PUT' && /^\/api\/console\/purchase-help\/[A-Za-z0-9_-]+\/draft$/.test(path))) {
+    throw new AppError(403, 'The assistant can only read, and draft replies for you to send.', 'assistant_read_only');
+  }
   // A ticketed play-clock check-in (every 30 s per open game) needs no sign-in lookup: the route reads its ticket instead.
   const ticketed = m === 'POST' && c.req.header(CLOCK_HEADER) && /^\/api\/plays\/[^/]+\/seen$/.test(path);
   c.set('user', path === '/api/stripe/webhook' || ticketed ? null : await userFromRequest(c.env, c.req.raw, site));
