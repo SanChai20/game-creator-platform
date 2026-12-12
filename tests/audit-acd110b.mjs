@@ -227,3 +227,25 @@ test('E14 (R19): a content review that was asked and gave no usable answer is a 
   const fine = { verdict: { type: 'choice', choice: 'fine', probabilities: { fine: 0.95 } } };
   assert.equal((await contentCheck({ listing, ai: async () => fine, aiRequired: true })).ok, true);
 });
+
+// ---- R18: prices are GBP pence everywhere an agent or a creator reads them; migrations keep unique numbers ------------
+test('R18: no agent-facing text, error or export calls a price US cents or dollars', () => {
+  const files = ['src/mcp/tools.ts', 'src/projects.ts', 'src/sales.ts', 'src/error-catalog.js', 'web/src/errors.ts', 'web/src/pages/Revenue.tsx'];
+  for (const f of files) {
+    const src = readFileSync(new URL('../' + f, import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /US cents|美分|_usd'|= \$\d/, f);
+  }
+  const tools = readFileSync(new URL('../src/mcp/tools.ts', import.meta.url), 'utf8');
+  assert.match(tools, /price in GBP pence \(e\.g\. 499 = £4\.99\)/);
+  const rev = readFileSync(new URL('../web/src/pages/Revenue.tsx', import.meta.url), 'utf8');
+  assert.match(rev, /'currency', 'price', 'platform_fee', 'to_you'/, 'each order row says its own currency');
+});
+
+test('R18: migration numbers are unique from 0102 on (the three historic pairs stay as applied)', () => {
+  const names = readdirSync(new URL('../migrations/', import.meta.url)).filter((f) => f.endsWith('.sql'));
+  const by = new Map();
+  for (const f of names) { const n = f.slice(0, 4); by.set(n, [...(by.get(n) || []), f]); }
+  const dup = [...by].filter(([, v]) => v.length > 1).map(([n]) => n);
+  assert.deepEqual(dup, ['0099', '0100', '0101'], 'wrangler records each applied file by its full name, so the old pairs are not renamed');
+  assert.ok(names.every((f) => /^\d{4}_[a-z0-9_]+\.sql$/.test(f)));
+});

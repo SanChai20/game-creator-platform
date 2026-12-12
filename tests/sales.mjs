@@ -73,8 +73,8 @@ test('the SQL price matches the code', () => {
 test('the rules: a paid game, at least the minimum discount, not below the lowest sale price, at most the longest sale', () => {
   const p = { price_cents: 1000 };
   assert.deepEqual(planSale(p, S, { price_cents: 900, days: 7 }, T), { sale_price_cents: 900, sale_starts_at: T, sale_ends_at: T + 7 * DAY_MS });
-  assert.throws(() => planSale(p, S, { price_cents: 901, days: 7 }, T), /at least 10% off.*900 cents or less/);
-  assert.throws(() => planSale(p, S, { price_cents: 98, days: 7 }, T), /at least 99 cents/);
+  assert.throws(() => planSale(p, S, { price_cents: 901, days: 7 }, T), /at least 10% off.*900 pence or less/);
+  assert.throws(() => planSale(p, S, { price_cents: 98, days: 7 }, T), /at least 99 pence/);
   assert.throws(() => planSale(p, S, { price_cents: 500, days: 31 }, T), /at most 30 days/);
   assert.throws(() => planSale(p, S, { price_cents: 500, days: 0 }, T), /whole number of days/);
   assert.throws(() => planSale(p, S, { price_cents: 500, days: 1.5 }, T), /whole number of days/);

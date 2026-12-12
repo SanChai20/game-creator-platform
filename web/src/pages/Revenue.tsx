@@ -15,7 +15,8 @@ const DAYS = () => [['7', t('7 days', '7 天')], ['30', t('30 days', '30 天')],
 const HEAD = () => [t('Period', '时间'), t('Game sales', '游戏销量'), t('Skill sales', '技能销量'), t('Buyers paid', '买家支付'), t('Platform fees', '平台抽成'), t('To you', '归你所得')];
 const NOTE = () => t('Amounts are in pounds (GBP). Days, months and years follow your own time zone. Sales refunded or disputed since are not counted. “To you” is your share after the platform commission; no payment fee is deducted from it.', '金额以英镑（GBP）计。日、月、年按你所在的时区划分。已退款或有争议的销售不计入。“归你所得”是扣除平台抽成后的分成，不再扣除任何支付手续费。');
 
-const dollars = (cents: number) => ((cents || 0) / 100).toFixed(2);
+// amounts in the CSV: major units of the row's own currency (GBP pence → pounds), never US dollars (audit R18)
+const major = (minor: number) => ((minor || 0) / 100).toFixed(2);
 const cell = (v: unknown) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 function saveCsv(name: string, rows: unknown[][]) {
   // a BOM so spreadsheet apps read the titles as UTF-8
@@ -83,14 +84,14 @@ export function Revenue({ id }: { id: string }) {
   const ever = g.n + s.n;
 
   const exportTable = () => saveCsv(`${fileSlug(p.slug)}-sales-${by}${by === 'day' ? `-${days}d` : ''}.csv`, [
-    ['period', 'game_sales', 'skill_sales', 'buyers_paid_usd', 'platform_fees_usd', 'to_you_usd'],
-    ...all.map((r) => [r.period, r.games, r.skills, dollars(r.gross), dollars(r.fees), dollars(r.net)]),
+    ['period', 'game_sales', 'skill_sales', 'buyers_paid_gbp', 'platform_fees_gbp', 'to_you_gbp'],
+    ...all.map((r) => [r.period, r.games, r.skills, major(r.gross), major(r.fees), major(r.net)]),
   ]);
   const exportOrders = () => act('orders', async () => {
     const { orders } = await api<{ orders: any[] }>(`/console/projects/${id}/revenue/orders`);
     saveCsv(`${fileSlug(p.slug)}-orders.csv`, [
-      ['order_id', 'date', 'time', 'item', 'gift', 'status', 'price_usd', 'platform_fee_usd', 'to_you_usd', 'refunded_date'],
-      ...orders.slice().reverse().map((o) => [o.id, ...localStamp(o.created_at), o.item, o.gift ? 'yes' : 'no', o.duplicate ? 'duplicate_refunded' : o.status, dollars(o.price_cents), dollars(o.fee_cents), dollars(o.net_cents), o.refunded_at ? localStamp(o.refunded_at)[0] : '']),
+      ['order_id', 'date', 'time', 'item', 'gift', 'status', 'currency', 'price', 'platform_fee', 'to_you', 'refunded_date'],
+      ...orders.slice().reverse().map((o) => [o.id, ...localStamp(o.created_at), o.item, o.gift ? 'yes' : 'no', o.duplicate ? 'duplicate_refunded' : o.status, String(o.currency || 'gbp').toUpperCase(), major(o.price_cents), major(o.fee_cents), major(o.net_cents), o.refunded_at ? localStamp(o.refunded_at)[0] : '']),
     ]);
   });
 

@@ -55,12 +55,12 @@ export function planSale(p: SaleCols, s: SaleRules, input: SaleInput, at = now()
   const regular = Number(p.price_cents) || 0;
   if (!(regular > 0)) throw bad('Only a paid game can go on sale. Set a price first (price_cents).');
   const price = Math.round(Number(input.price_cents)), days = Number(input.days);
-  if (!Number.isFinite(price) || price <= 0) throw bad('The sale price must be a positive number of US cents (e.g. 299 = $2.99).');
+  if (!Number.isFinite(price) || price <= 0) throw bad('The sale price must be a positive number of pence (GBP, e.g. 299 = £2.99).');
   if (!Number.isInteger(days) || days < 1) throw bad('A sale lasts a whole number of days, at least 1.');
   if (days > s.sale_max_days) throw bad(`A sale can last at most ${s.sale_max_days} days.`);
-  if (price < s.sale_price_min_cents) throw bad(`A sale price must be at least ${s.sale_price_min_cents} cents.`);
+  if (price < s.sale_price_min_cents) throw bad(`A sale price must be at least ${s.sale_price_min_cents} pence (GBP).`);
   const most = Math.floor((regular * (100 - s.sale_min_percent_off)) / 100);
-  if (price > most) throw bad(`A sale must take at least ${s.sale_min_percent_off}% off the regular price of ${regular} cents: ${most} cents or less.`);
+  if (price > most) throw bad(`A sale must take at least ${s.sale_min_percent_off}% off the regular price of ${regular} pence: ${most} pence or less.`);
   const running = saleOf(p, at);
   if (running) {
     const ends = running.starts_at + days * DAY_MS;

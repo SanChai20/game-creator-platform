@@ -174,10 +174,10 @@ async function updateProjectMetaOnce(env: Env, p: Project, input: Record<string,
   }
   if (input.price_cents !== undefined) {
     const s = await getSettings(env), price = Math.round(Number(input.price_cents));
-    if (!Number.isFinite(price) || price < 0) throw bad('price_cents must be 0 (free) or a positive number of US cents.');
+    if (!Number.isFinite(price) || price < 0) throw bad('price_cents must be 0 (free) or a positive number of pence (GBP, e.g. 499 = £4.99).');
     if (price > 0) {
       if (!s.paid_games_enabled) throw forbidden('Paid games are turned off on this platform. Set price_cents to 0.');
-      if (price < s.game_price_min_cents || price > s.game_price_max_cents) throw bad(`A paid game must cost between ${s.game_price_min_cents} and ${s.game_price_max_cents} cents. Use 0 for a free game.`);
+      if (price < s.game_price_min_cents || price > s.game_price_max_cents) throw bad(`A paid game must cost between ${s.game_price_min_cents} and ${s.game_price_max_cents} pence (GBP). Use 0 for a free game.`);
       // players pay the creator directly (Stripe direct charges), so a price needs the creator's selling account
       if (price !== p.price_cents) await requireSeller(env, p.owner_id);
     }
