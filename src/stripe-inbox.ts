@@ -17,15 +17,18 @@ export async function retryInbox(env: Env, process: (env: Env, event: any) => Pr
     .bind(now() - 5 * 60000, max).all<{ id: string; type: string; attempts: number }>()).results;
   let n = 0;
   for (const r of rows) {
+    let fetched = false;
     try {
       const event = await stripe<any>(env, 'GET', `/events/${encodeURIComponent(r.id)}`);
+      fetched = true;
       await process(env, event);
       n++;
     } catch (e) {
       const err = e as AppError;
-      // the payment service could not be reached (an outage, a rate limit): not the event's fault, so it is neither counted
-      // nor given up; the run stops and the next one tries again
-      if (err?.code === 'stripe_unknown') break;
+      // The payment service could not be reached (an outage, a rate limit): not the event's fault, so it is neither counted
+      // nor given up. If reading the event itself failed, Stripe is down and the run stops; if only its processing did
+      // (Stripe failing on one object), the run goes on to the next event so the others never wait behind it (F5).
+      if (err?.code === 'stripe_unknown') { if (fetched) continue; break; }
       // a failed fetch is counted here (processing counts its own failures, so this adds nothing then)
       await env.DB.prepare('UPDATE stripe_events SET attempts = attempts + 1, error = ? WHERE id = ? AND attempts = ?').bind(String(err.message).slice(0, 300), r.id, r.attempts).run().catch(() => 0);
       const row = await env.DB.prepare('SELECT attempts FROM stripe_events WHERE id = ?').bind(r.id).first<{ attempts: number }>();

@@ -275,13 +275,13 @@ test('W3: a route that needs details HearthCade cannot fill waits before any tra
 
 test('W3: a required transfer purpose (THB, INR, CNY sub-purpose) is filled with the platform\'s own answer', async () => {
   const fields = { THB: [
-    { key: 'transferPurpose', required: true, refresh: true, values: [{ key: 'verification.transfers.purpose.pay.bills', name: 'Rent' }, { key: 'verification.transfers.purpose.other', name: 'Other' }] },
+    { key: 'transferPurpose', required: true, refresh: true, values: [{ key: 'verification.transfers.purpose.pay.bills', name: 'Rent' }, { key: 'verification.transfers.purpose.services', name: 'Services' }, { key: 'verification.transfers.purpose.other', name: 'Other' }] },
     { key: 'transferPurposeSubTransferPurpose', required: true, when: 'transferPurpose', values: [{ key: 'TRANSLATION_SERVICE', name: 'Translation service' }, { key: 'SOFTWARE_DEVELOPMENT_SERVICE', name: 'Software development service' }] },
   ] };
   const wise = W.mockWise(true); wise.transferFields = fields;
   const q = await wise.quote({ target: 'THB', sourcePence: 10000 });
   const r = await W.transferDetails(wise, { recipientId: '1', quoteId: q.id, reference: W.TRANSFER_REFERENCE });
-  assert.deepEqual(r.details, { transferPurpose: 'verification.transfers.purpose.other', transferPurposeSubTransferPurpose: 'SOFTWARE_DEVELOPMENT_SERVICE' });
+  assert.deepEqual(r.details, { transferPurpose: 'verification.transfers.purpose.services', transferPurposeSubTransferPurpose: 'SOFTWARE_DEVELOPMENT_SERVICE' });
   assert.deepEqual(r.missing, []);
   // a free-text field (an invoice number) cannot be filled: the payout waits for an admin
   wise.transferFields = { THB: [{ key: 'transferPurposeInvoiceNumber', required: true }] };
@@ -364,7 +364,7 @@ test('decision 4: binding a payout account checks the live transfer requirements
   wise.transferFields.GBP = [{ key: 'transferPurposeInvoiceNumber', required: true }];
   await assert.rejects(P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise), (e) => e.code === 'payout_route_unsupported');
   assert.equal([...wise.recipients.values()].filter((r) => r.active).length, 0, 'the recipient made at Wise is deactivated');
-  wise.transferFields.GBP = [{ key: 'transferPurpose', required: true, values: [{ key: 'other', name: 'Other' }] }];
+  wise.transferFields.GBP = [{ key: 'transferPurpose', required: true, values: [{ key: 'other', name: 'Other' }, { key: 'royalties', name: 'Royalties' }] }];
   const prof = await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
   assert.ok(prof.wise_recipient_id);
 });
@@ -520,7 +520,8 @@ test('N2: a transfer purpose is taken only on a whole match, never "Rent or othe
   const guide = [['buy.property', 'Buying property abroad'], ['rent.property', 'Rent or other property expenses'], ['mortgage', 'Mortgage payment'],
     ['tuition', 'Tuition fees or studying expenses'], ['family', 'Sending money home to family'], ['living', 'General monthly living expenses'], ['other', 'Other']]
     .map(([k, n]) => ({ key: `verification.transfers.purpose.${k}`, name: n }));
-  assert.equal(W.pickPurpose(guide).key, 'verification.transfers.purpose.other');
+  assert.equal(W.pickPurpose(guide), null, 'neither royalties nor services: held (the owner\'s rule), never "Other"');
+  assert.equal(W.pickPurpose([...guide, { key: 'x.services', name: 'Services' }, { key: 'x.royalties', name: 'Royalties' }]).key, 'x.royalties', 'royalties first');
   assert.equal(W.pickPurpose([{ key: 'GOODS', name: 'Goods' }, { key: 'SERVICES', name: 'Services' }]).key, 'SERVICES');
   assert.equal(W.pickPurpose([{ key: 'x', name: 'Interpretation service' }, { key: 'y', name: 'Financial services' }]), null);
   assert.equal(W.pickPurpose(guide.slice(0, 6)), null, 'nothing accepted: the payout is held');
@@ -624,4 +625,21 @@ test('F4: an outage during processing is not counted towards giving an event up'
   try { await retryInbox(env, async () => { throw outage; }); }
   finally { globalThis.fetch = real; }
   assert.equal(env.DB.sql.prepare("SELECT failed_at FROM stripe_events WHERE id = 'evt_y'").get().failed_at, null);
+});
+
+test('F5: an event whose processing keeps meeting a Stripe error does not hold up the events behind it', async () => {
+  const { retryInbox } = await import('../src/stripe-inbox.ts');
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  env.DB.sql.exec("INSERT INTO stripe_events (id, type, received_at) VALUES ('evt_stuck', 'charge.refunded', 0), ('evt_next', 'charge.refunded', 1)");
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url) => new Response(JSON.stringify({ id: String(url).split('/').pop(), type: 'charge.refunded', data: { object: {} } }), { status: 200 });
+  const done = [];
+  try {
+    await retryInbox(env, async (env, ev) => {
+      if (ev.id === 'evt_stuck') throw Object.assign(new Error('Payment service: HTTP 500'), { code: 'stripe_unknown' });
+      done.push(ev.id); await env.DB.prepare('UPDATE stripe_events SET processed_at = 1 WHERE id = ?').bind(ev.id).run();
+    });
+  } finally { globalThis.fetch = real; }
+  assert.deepEqual(done, ['evt_next']);
 });
