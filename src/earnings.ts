@@ -394,15 +394,22 @@ export async function riskCheck(env: Env, s: RiskSettings, item: Item, purchaseI
  * stolen cards, or a creator buying their own game through friends. Many different buyers, however many sales, never
  * match. The buyer's sales of the week are held. Returns the reason when `id` is among them.
  */
-async function oneBuyerCheck(env: Env, s: RiskSettings, ownerId: string, buyer: string, t: number, id: string): Promise<string | null> {
+async function oneBuyerCheck(env: Env, s: RiskSettings, ownerId: string, _buyer: string, t: number, id: string): Promise<string | null> {
   if (!(s.risk_one_buyer_percent > 0)) return null;
   const rows = (await env.DB.prepare(salesByPayer('x.owner_id = ?1 AND x.created_at > ?2 AND x.created_at <= ?3'))
     .bind(ownerId, t - 7 * DAY_MS, t).all<{ item: Item; id: string; payer: string; risk_hold: string | null }>()).results;
-  const mine = rows.filter((r) => r.payer === buyer);
-  if (rows.length < Math.max(2, s.risk_one_buyer_min_sales) || mine.length * 100 < s.risk_one_buyer_percent * rows.length) return null;
-  const reason = `one buyer paid for ${mine.length} of the creator's ${rows.length} sales in 7 days`;
-  await holdAll(env, mine, reason);
-  return mine.some((r) => r.id === id) ? reason : null;
+  if (rows.length < Math.max(2, s.risk_one_buyer_min_sales)) return null;
+  // every payer is looked at, not only this sale's: a majority built up before the minimum was reached is still found
+  const byPayer = new Map<string, typeof rows>();
+  for (const r of rows) byPayer.set(r.payer, [...(byPayer.get(r.payer) || []), r]);
+  let mineReason: string | null = null;
+  for (const list of byPayer.values()) {
+    if (list.length * 100 < s.risk_one_buyer_percent * rows.length) continue;
+    const reason = `one buyer paid for ${list.length} of the creator's ${rows.length} sales in 7 days`;
+    await holdAll(env, list, reason);
+    if (list.some((r) => r.id === id)) mineReason = reason;
+  }
+  return mineReason;
 }
 
 /**
@@ -414,16 +421,23 @@ export async function buyerCardCheck(env: Env, s: RiskSettings, buyer: string, t
   if (!buyer || !(s.risk_buyer_cards_per_day > 0 || s.risk_buyer_failed_payments_per_day > 0)) return null;
   const since = t - DAY_MS, until = t + DAY_MS;
   const [sales, fails] = await Promise.all([
-    env.DB.prepare(salesByPayer(`(x.user_id = ?1 OR GIFT = ?1 OR x.order_id IN (SELECT id FROM orders WHERE user_id = ?1 AND created_at > ?2 - ${DAY_MS})) AND COALESCE(o.user_id, GIFT, x.user_id) = ?1 AND x.created_at > ?2 AND x.created_at < ?3`)).bind(buyer, since, until).all<{ item: Item; id: string; card_fp: string | null; risk_hold: string | null }>(),
-    env.DB.prepare('SELECT card_fp FROM payment_failures WHERE buyer_id = ? AND created_at > ? AND created_at < ?').bind(buyer, since, until).all<{ card_fp: string | null }>(),
+    env.DB.prepare(salesByPayer(`(x.user_id = ?1 OR GIFT = ?1 OR x.order_id IN (SELECT id FROM orders WHERE user_id = ?1 AND created_at > ?2 - ${DAY_MS})) AND COALESCE(o.user_id, GIFT, x.user_id) = ?1 AND x.created_at > ?2 AND x.created_at < ?3`)).bind(buyer, since, until).all<{ item: Item; id: string; card_fp: string | null; risk_hold: string | null; created_at: number }>(),
+    env.DB.prepare('SELECT card_fp, created_at FROM payment_failures WHERE buyer_id = ? AND created_at > ? AND created_at < ?').bind(buyer, since, until).all<{ card_fp: string | null; created_at: number }>(),
   ]);
-  const cards = new Set([...sales.results, ...fails.results].map((r) => r.card_fp).filter(Boolean)).size, failed = fails.results.length;
-  let reason: string | null = null;
-  if (s.risk_buyer_cards_per_day > 0 && cards >= s.risk_buyer_cards_per_day) reason = `card testing: the buyer used ${cards} different cards in 24 hours`;
-  else if (s.risk_buyer_failed_payments_per_day > 0 && failed >= s.risk_buyer_failed_payments_per_day) reason = `card testing: ${failed} failed card payments by the buyer in 24 hours`;
-  if (!reason || !sales.results.length) return null;
-  await holdAll(env, sales.results, reason);
-  return id && sales.results.some((r) => r.id === id) ? reason : null;
+  // a true rolling 24 hours: each window ends at one event and holds the sales inside it when it reaches a threshold
+  type Ev = { at: number; card: string | null; sale?: { item: Item; id: string; risk_hold: string | null } };
+  const evs: Ev[] = [...sales.results.map((r) => ({ at: r.created_at, card: r.card_fp, sale: r })), ...fails.results.map((r) => ({ at: r.created_at, card: r.card_fp }))].sort((x, y) => x.at - y.at);
+  const held = new Map<string, string>();
+  for (let i = 0; i < evs.length; i++) {
+    const win = evs.filter((e) => e.at > evs[i].at - DAY_MS && e.at <= evs[i].at);
+    const cards = new Set(win.map((e) => e.card).filter(Boolean)).size, failed = win.filter((e) => !e.sale).length;
+    let reason: string | null = null;
+    if (s.risk_buyer_cards_per_day > 0 && cards >= s.risk_buyer_cards_per_day) reason = `card testing: the buyer used ${cards} different cards in 24 hours`;
+    else if (s.risk_buyer_failed_payments_per_day > 0 && failed >= s.risk_buyer_failed_payments_per_day) reason = `card testing: ${failed} failed card payments by the buyer in 24 hours`;
+    if (reason) for (const e of win) if (e.sale && !held.has(e.sale.id)) held.set(e.sale.id, reason);
+  }
+  for (const r of sales.results) { const reason = held.get(r.id); if (reason) await holdAll(env, [r], reason); }
+  return id ? held.get(id) || null : null;
 }
 
 // Stripe Radar sets charge.outcome.risk_level on every assessed card payment: normal, elevated (allowed by default),
