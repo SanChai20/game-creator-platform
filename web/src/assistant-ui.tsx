@@ -7,7 +7,7 @@
 // a new one, the list of earlier ones, and deleting one or all of them.
 import './assistant.css';
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ago, api, getLang, navigate, t } from './lib';
+import { Link, ago, api, getLang, navigate, t } from './lib';
 import { ask } from './ask';
 import { Button } from './ui';
 import { Icon } from './ui/icons';
@@ -52,6 +52,13 @@ const STARTERS = () => [
   t('What does a version need before I can publish it?', '一个版本要满足什么条件才能发布？'),
 ];
 
+// A HearthCade link in an answer opens in the app (the other HearthCade site in this tab), like any other link on the
+// page; on a phone the panel covers the page, so it steps aside first.
+function AnswerLink({ href, children }: { href: string; children: ReactNode }) {
+  const close = () => { if (window.matchMedia('(max-width: 720px)').matches) dispatchEvent(new CustomEvent('hc:dock-open', { detail: 'page' })); };
+  return <Link to={href} onClick={close}>{children}</Link>;
+}
+
 // ----- answers: a small Markdown reader that builds elements (never HTML), keeps only HearthCade links, no pictures -----
 function inline(text: string, key: string): ReactNode[] {
   const out: ReactNode[] = [];
@@ -64,8 +71,8 @@ function inline(text: string, key: string): ReactNode[] {
     else if (m[2]) out.push(<b key={k}>{inline(m[2], k)}</b>);
     else if (m[3]) out.push(<i key={k}>{m[3]}</i>);
     else if (m[4] !== undefined) out.push(m[4]);   // a picture: only its words
-    else if (m[5]) { const href = safeHref(m[6], location.href); out.push(href ? <a key={k} href={href} target={href.startsWith('/') ? undefined : '_blank'} rel="noreferrer">{m[5]}</a> : `${m[5]} (${m[6]})`); }
-    else if (m[7]) { const href = safeHref(m[7], location.href); out.push(href ? <a key={k} href={href} target="_blank" rel="noreferrer">{m[7]}</a> : m[7]); }
+    else if (m[5]) { const href = safeHref(m[6], location.href); out.push(href ? <AnswerLink key={k} href={href}>{m[5]}</AnswerLink> : `${m[5]} (${m[6]})`); }
+    else if (m[7]) { const href = safeHref(m[7], location.href); out.push(href ? <AnswerLink key={k} href={href}>{m[7]}</AnswerLink> : m[7]); }
     last = m.index + m[0].length;
   }
   if (last < text.length) out.push(text.slice(last));
