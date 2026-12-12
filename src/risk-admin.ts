@@ -7,7 +7,12 @@ import { now } from './util';
 import { stripe } from './stripe';
 import { recordStripeRefund, settleStripeRefunds } from './refunds';
 import { releaseRiskHold } from './payouts';
-import { evaluateCreator, logRisk, type RiskSettings, SIGNALS } from './risk';
+import { evaluateCreator, logRisk, recipientKey, type RiskSettings, SIGNALS } from './risk';
+import { holdSale } from './earnings';
+import { logEvent } from './projects';
+import { undeployGame } from './deploy';
+import { suspendedRatingsStmts } from './store-quality';
+import { moneyAlertMail } from './mail';
 
 const TABLE = (item: string) => (item === 'skill' ? 'skill_purchases' : 'purchases');
 type SaleRef = { item: Item; id: string };
@@ -51,6 +56,7 @@ export async function riskCase(env: Env, creatorId: string) {
   for (const l of links.results) (bySignal[l.signal_id] ||= []).push(l.sale_id);
   return {
     user, case: kase, appeals: appeals.results, allow: allow.results, events: events.results,
+    games: (await env.DB.prepare('SELECT id, title, status, removal_refunds FROM projects WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 100').bind(creatorId).all()).results,
     signals: signals.results.map((s) => ({ ...s, evidence: safeJson(s.evidence), sales: bySignal[s.id] || [] })),
     sales: sales.sort((a, b) => Number(b.created_at) - Number(a.created_at)),
   };
@@ -125,6 +131,30 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
     out = { ...out, code: s.code };
   } else if (action === 'allow_remove') {
     await env.DB.prepare('DELETE FROM risk_allow WHERE creator_id = ? AND kind = ? AND value = ?').bind(creatorId, String(b.kind), String(b.value)).run();
+  } else if (action === 'pause' || action === 'resume') {
+    // a reviewer pauses withdrawals (the case counts as L3) or takes their own pause off; the signals still decide the rest
+    await env.DB.prepare(`INSERT INTO risk_cases (creator_id, level, level_since, manual_level, updated_at) VALUES (?1, 0, ?2, ?3, ?2)
+        ON CONFLICT(creator_id) DO UPDATE SET manual_level = ?3, updated_at = ?2`).bind(creatorId, at, action === 'pause' ? 3 : null).run();
+    out = { paused: action === 'pause' };
+  } else if (action === 'finding') {
+    out = await confirmFinding(env, adminId, creatorId, String(b.finding || ''), b.game ? String(b.game) : null, note, at);
+  } else if (action === 'reverse_game') {
+    out = await reverseGame(env, creatorId, String(b.game || ''), String(b.typed || ''), note);
+  } else if (action === 'answer_appeal') {
+    const outcome = b.outcome === 'overturned' ? 'overturned' : 'upheld';
+    const r = await env.DB.prepare("UPDATE risk_appeals SET status = 'answered', answered_at = ?, outcome = ?, note = ? WHERE id = ? AND creator_id = ? AND status = 'open'").bind(at, outcome, note.slice(0, 1000), String(b.appeal || ''), creatorId).run();
+    if (!r.meta.changes) throw bad('That request for a review is not open.');
+    // overturned: every active signal is cleared as legitimate and the reviewer's pause comes off (design §9)
+    if (outcome === 'overturned') {
+      const live = (await env.DB.prepare("SELECT * FROM risk_signals WHERE creator_id = ? AND status = 'active'").bind(creatorId).all<Record<string, any>>()).results;
+      for (const sg of live) {
+        await env.DB.prepare("UPDATE risk_signals SET status = 'cleared', decided_by = ?, decided_at = ?, note = ? WHERE id = ?").bind(adminId, at, `appeal: ${note}`.slice(0, 500), sg.id).run();
+        await allowFor(env, sg, adminId, note, at);
+        await releaseModelHolds(env, st, await signalSales(env, sg.id), `risk appeal: ${note}`);
+      }
+      await env.DB.prepare('UPDATE risk_cases SET manual_level = NULL WHERE creator_id = ?').bind(creatorId).run();
+    }
+    out = { outcome };
   } else if (action !== 'note') throw bad('Unknown action.');
   await logRisk(env, creatorId, adminId, action, { note, ...out, signal: b.signal || undefined, sales: Array.isArray(b.sales) ? b.sales.length : undefined }, at);
   const r = await evaluateCreator(env, st, creatorId, `admin ${action}`);
@@ -147,3 +177,87 @@ export async function refundAsFraud(env: Env, r: SaleRef, adminId: string): Prom
 }
 
 export const SIGNAL_CODES = Object.keys(SIGNALS);
+
+/** Confirmed red-line findings (design §8.6). The reviewer chooses the finding; the consequence follows from it. */
+export const FINDINGS = ['minors', 'content_concealed', 'content_first', 'offplatform', 'money_moving', 'third_party_payout', 'sanctions'] as const;
+type Finding = typeof FINDINGS[number];
+const CONTENT: Finding[] = ['minors', 'content_concealed', 'content_first'];
+
+async function confirmFinding(env: Env, adminId: string, creatorId: string, finding: string, gameId: string | null, note: string, at: number): Promise<Record<string, unknown>> {
+  if (!(FINDINGS as readonly string[]).includes(finding)) throw bad('Choose what was found.');
+  const f = finding as Finding;
+  const game = gameId ? await env.DB.prepare('SELECT id, title, status FROM projects WHERE id = ? AND owner_id = ?').bind(gameId, creatorId).first<{ id: string; title: string; status: string }>() : null;
+  if ((CONTENT.includes(f) || f === 'offplatform') && !game) throw bad('Choose the game this finding is about.');
+  // earlier confirmed findings of the same kind decide whether this is a second one
+  const prior = (await env.DB.prepare("SELECT detail FROM risk_events WHERE creator_id = ? AND type = 'finding'").bind(creatorId).all<{ detail: string }>()).results
+    .map((r) => { try { return JSON.parse(r.detail).finding as string; } catch { return ''; } });
+  const second = (CONTENT.includes(f) && prior.some((x) => CONTENT.includes(x as Finding))) || (f === 'offplatform' && prior.includes('offplatform')) || (f === 'third_party_payout' && prior.includes('third_party_payout'));
+  let level: number | null = null, suspend = false, ban = false, removed = false, hidden = false, held = 0;
+  if (f === 'minors') { level = 4; suspend = true; ban = true; }
+  else if (f === 'content_concealed') level = 3;
+  else if (f === 'content_first') { if (second) level = 3; }
+  else if (f === 'offplatform') { if (second) level = 3; }
+  else if (f === 'money_moving') { level = 3; ban = true; }
+  else if (f === 'third_party_payout') level = 3;
+  else if (f === 'sanctions') { level = 4; }
+  if (game && (CONTENT.includes(f))) {
+    // the game is removed; its sales are not refunded by the removal itself (the owner decides that: reverse_game, D7)
+    await env.DB.prepare("UPDATE projects SET status = 'removed', removed_reason = ?, removal_refunds = 0, updated_at = ? WHERE id = ?").bind(`Content and Acceptable Use Policy (${f})`, at, game.id).run();
+    await undeployGame(env, game.id, 'live').catch(() => 0); await undeployGame(env, game.id, 'preview').catch(() => 0);
+    await logEvent(env, game.id, 'removed', `risk finding: ${f}`, null, 'admin');
+    removed = true;
+    held = await holdGameEarnings(env, creatorId, game.id, `risk finding: ${f}`);
+  } else if (game && f === 'offplatform' && game.status === 'live') {
+    // the link or mechanism must go before the game returns: off the store until then
+    await env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'risk_offplatform' WHERE id = ? AND hidden_at IS NULL").bind(at, game.id).run();
+    hidden = true;
+  }
+  if (f === 'sanctions') {
+    await env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'risk_sanctions' WHERE owner_id = ? AND hidden_at IS NULL AND status != 'removed'").bind(at, creatorId).run();
+  }
+  if (suspend) await env.DB.batch([
+    env.DB.prepare("UPDATE users SET status = 'suspended' WHERE id = ?").bind(creatorId),
+    ...suspendedRatingsStmts(env.DB, creatorId, true),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(creatorId),
+    env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'owner_suspended' WHERE owner_id = ? AND hidden_at IS NULL AND status != 'removed'").bind(at, creatorId),
+  ]);
+  if (level != null) await env.DB.prepare(`INSERT INTO risk_cases (creator_id, level, level_since, manual_level, updated_at) VALUES (?1, 0, ?2, ?3, ?2)
+      ON CONFLICT(creator_id) DO UPDATE SET manual_level = MAX(COALESCE(manual_level, 0), ?3), updated_at = ?2`).bind(creatorId, at, level).run();
+  const banned = ban ? await banCreator(env, creatorId, `finding: ${f}`, at) : 0;
+  await logRisk(env, creatorId, adminId, 'finding', { finding: f, game: game?.id, second, level, suspended: suspend, banned, removed, hidden, held, note }, at);
+  if (f === 'minors' || f === 'sanctions' || level === 4) await moneyAlertMail(env, `risk finding confirmed: ${f}`, [`Creator ${creatorId}: ${f} confirmed by ${adminId}.`, f === 'minors' ? 'The account is suspended and withdrawals stop. Close the account today and report where the law requires (D8).' : 'No payment in any form. Follow counsel\'s instructions on blocking and reporting (D8).', `Note: ${note}`]).catch(() => 0);
+  return { finding: f, second, set_level: level, suspended: suspend, banned, removed, hidden, held };
+}
+
+/** Holds the earnings of a game's sales made since the creator's last withdrawal was sent (what is not yet withdrawn). */
+async function holdGameEarnings(env: Env, creatorId: string, gameId: string, reason: string): Promise<number> {
+  const last = (await env.DB.prepare("SELECT MAX(COALESCE(funded_at, updated_at)) AS t FROM payouts WHERE user_id = ? AND status IN ('sent', 'delivered')").bind(creatorId).first<{ t: number | null }>())?.t || 0;
+  const rows = (await env.DB.prepare("SELECT id FROM purchases WHERE owner_id = ? AND project_id = ? AND status = 'paid' AND created_at > ? AND (risk_hold IS NULL OR risk_hold LIKE 'resolved:%')").bind(creatorId, gameId, last).all<{ id: string }>()).results;
+  for (const r of rows) await holdSale(env, 'game', r.id, reason);
+  return rows.length;
+}
+
+/** Puts the creator's payout recipients, identity reference and own cards on the permanent ban list (design §8.6). */
+export async function banCreator(env: Env, creatorId: string, reason: string, at = now()): Promise<number> {
+  const recs = (await env.DB.prepare('SELECT recipient_hash, holder, country, currency, last4 FROM payout_recipients WHERE user_id = ?').bind(creatorId).all<Record<string, string | null>>()).results;
+  const prof = await env.DB.prepare('SELECT tier2_ref FROM payout_profiles WHERE user_id = ?').bind(creatorId).first<{ tier2_ref: string | null }>();
+  const cards = (await env.DB.prepare('SELECT DISTINCT card_fp FROM account_cards WHERE user_id = ?').bind(creatorId).all<{ card_fp: string }>()).results;
+  const put: [string, string][] = [...recs.map((r) => ['recipient', recipientKey(r)] as [string, string]), ...(prof?.tier2_ref ? [['identity', prof.tier2_ref] as [string, string]] : []), ...cards.map((c) => ['card', c.card_fp] as [string, string])];
+  for (const [kind, value] of put) await env.DB.prepare('INSERT OR IGNORE INTO risk_bans (kind, value, creator_id, reason, at) VALUES (?, ?, ?, ?, ?)').bind(kind, value, creatorId, reason.slice(0, 200), at).run();
+  return put.length;
+}
+
+/**
+ * D7, an owner's decision: reverse the sales of a removed game. Every paid sale that is not a gift is refunded to its
+ * payer by the scheduled removal-refund job (a refund only goes back to the payer's own payment method, so this also ends
+ * any transfer of value). Typed confirmation: the game's title.
+ */
+async function reverseGame(env: Env, creatorId: string, gameId: string, typed: string, note: string): Promise<Record<string, unknown>> {
+  const g = await env.DB.prepare('SELECT id, title, status, removal_refunds FROM projects WHERE id = ? AND owner_id = ?').bind(gameId, creatorId).first<{ id: string; title: string; status: string; removal_refunds: number }>();
+  if (!g) throw bad("Choose one of this creator's games.");
+  if (g.status !== 'removed') throw bad('Remove the game first (confirm a content finding, or remove it in Games).');
+  if (typed.trim() !== g.title.trim()) throw bad("Type the game's title exactly to confirm.");
+  await env.DB.prepare('UPDATE projects SET removal_refunds = 1 WHERE id = ?').bind(g.id).run();
+  await logEvent(env, g.id, 'removed', `sales reversed (risk review): ${note}`.slice(0, 300), null, 'admin');
+  return { reversed: g.id };
+}

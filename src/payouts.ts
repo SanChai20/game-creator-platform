@@ -14,7 +14,7 @@ import { AppError, bad, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { stripe } from './stripe';
 import { chargeRiskCheck, journal, setProcessingFee, type Item } from './earnings';
-import { enqueueRisk } from './risk';
+import { enqueueRisk, firstPayoutAutoPass, withdrawalsPaused, type RiskSettings } from './risk';
 import { CURRENCY, gbp } from './money';
 import { TRANSFER_REFERENCE, transferDetails, WiseNoBalanceOption, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseVerification } from './wise';
 import { now, rid } from './util';
@@ -540,7 +540,7 @@ async function saveTransfer(env: Env, id: string, tr: { id: string; status: stri
  * The scheduled job: funds authorised withdrawals and follows the ones on their way. Each payout is handled on its own,
  * so one held or failing route never stops the others. Ordinary withdrawals need no operator.
  */
-export type RunSettings = Pick<Settings, 'payouts_enabled' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & GateSettings;
+export type RunSettings = Pick<Settings, 'payouts_enabled' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & GateSettings & RiskSettings;
 
 /** The lease every payout run and Wise webhook takes (src/locks.ts): one consumer works the payout queue at a time. */
 export const PAYOUT_LEASE = 'payouts';
@@ -682,9 +682,10 @@ export async function disputeExposure(env: Env, s: Pick<Settings, 'dispute_fee_c
 
 /** Whether this withdrawal waits for an owner's review first (v7.5 §3.1, §7.1): a creator's first withdrawal, and the
  *  first one to a recipient that passed only the fallback check. */
-async function needsFirstReview(env: Env, s: Pick<Settings, 'payout_first_review'>, prof: PayoutProfile, p: PayoutRow): Promise<boolean> {
+async function needsFirstReview(env: Env, s: Pick<Settings, 'payout_first_review'> & RiskSettings, prof: PayoutProfile, p: PayoutRow): Promise<boolean> {
   const reviewed = prof.first_payout_reviewed_at || 0;
-  if (s.payout_first_review && !reviewed && !(await env.DB.prepare("SELECT 1 FROM payouts WHERE user_id = ? AND status IN ('sent', 'delivered') LIMIT 1").bind(p.user_id).first())) return true;
+  if (s.payout_first_review && !reviewed && !(await env.DB.prepare("SELECT 1 FROM payouts WHERE user_id = ? AND status IN ('sent', 'delivered') LIMIT 1").bind(p.user_id).first())
+    && !(await firstPayoutAutoPass(env, s, p.user_id, prof.verification_status))) return true;
   if (prof.verification_status === 'fallback_passed') {
     const rec = await env.DB.prepare('SELECT created_at FROM payout_recipients WHERE id = ?').bind(p.recipient_id).first<{ created_at: number }>();
     if (reviewed < (rec?.created_at || 0) && !(await env.DB.prepare("SELECT 1 FROM payouts WHERE recipient_id = ? AND status IN ('sent', 'delivered') LIMIT 1").bind(p.recipient_id).first())) return true;
@@ -722,6 +723,11 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   if ((prof!.recipient_usable_at || 0) > now()) return hold(env, p, 'recipient_change_hold', s);
   const gate = await payoutGate(env, s, prof!);
   if (gate) return hold(env, p, gate.reason, s);
+  // the creator risk model (design §8.1): at L3, or paused by a reviewer, withdrawals wait; evaluated now, not from the queue
+  if (await withdrawalsPaused(env, s, p.user_id)) {
+    await alertOnce(env, p, 'risk_review', 'a withdrawal waits for a risk review', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}) by creator ${p.user_id} is paused: their risk case is at L3. Review the case in Admin, Risk.`]);
+    return hold(env, p, 'risk_review', s);
+  }
   if (await needsFirstReview(env, s, prof!, p)) return hold(env, p, 'first_payout_review', s);
   // v7.5 §6: refunds and disputes since the authorisation are rechecked before funding. The withdrawal must still stand on
   // cleared earnings (2026-12-12 review, W7): what has cleared, with this withdrawal's own reservation already taken off,

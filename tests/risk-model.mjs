@@ -461,3 +461,81 @@ test('admin: confirming makes a signal permanent; releasing named sales lets the
   assert.equal(r.released, 1);
   assert.equal(held(env), 3);
 });
+
+// ---- P3: what the creator sees, appeals, findings, reversal --------------------------------------------------------
+
+test('the creator is told a reason category, never which check fired', () => {
+  assert.equal(R.pauseReason(['fraud_cluster']), 'unauthorised');
+  assert.equal(R.pauseReason(['fraud_cluster', 'linked_strong']), 'connected');
+  assert.equal(R.pauseReason(['closed_relink', 'fraud_cluster']), 'closed');
+  assert.equal(R.pauseReason(['velocity_shape']), 'review');
+});
+
+test('creator status: a pause with its date; held sales show as being checked only from day 14', async () => {
+  const { env } = await fraudCase();
+  let st = await R.creatorRiskStatus(env, 'maker');
+  assert.equal(st.paused, false);
+  assert.deepEqual(st.checking, [], 'inside the normal review period nothing is shown');
+  st = await R.creatorRiskStatus(env, 'maker', Date.now() + 15 * DAY);
+  assert.equal(st.checking.length, 4);
+  env.DB.sql.exec("UPDATE risk_cases SET level = 3, review_due_at = 123");
+  st = await R.creatorRiskStatus(env, 'maker');
+  assert.deepEqual([st.paused, st.reason, st.until], [true, 'unauthorised', 123]);
+});
+
+test('appeals: one open at a time, a short one is refused, the case records it', async () => {
+  const { env, st } = await fraudCase();
+  await assert.rejects(R.fileAppeal(env, st, 'maker', 'no'), /more/);
+  const a = await R.fileAppeal(env, st, 'maker', 'These were my real customers from a game jam.');
+  assert.ok(a.due > Date.now());
+  await assert.rejects(R.fileAppeal(env, st, 'maker', 'And another thing about these sales.'), /still open/);
+  assert.equal((await R.creatorRiskStatus(env, 'maker')).appeal.id, a.id);
+  // overturned: every active signal is cleared, the model's holds come off
+  const r = await A.riskAction(env, st, 'admin', 'maker', { action: 'answer_appeal', appeal: a.id, outcome: 'overturned', note: 're-read the payments: a game jam' });
+  assert.equal(r.outcome, 'overturned');
+  assert.equal(held(env), 0);
+  assert.equal(env.DB.sql.prepare("SELECT status FROM risk_signals WHERE code = 'fraud_cluster'").get().status, 'cleared');
+  assert.equal(env.DB.sql.prepare('SELECT status, outcome FROM risk_appeals').get().outcome, 'overturned');
+});
+
+test('pause and resume: a reviewer\'s pause makes the case L3 until they take it off', async () => {
+  const env = await world(2);
+  let r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'pause', note: 'asked for documents' });
+  assert.equal(r.level, 3);
+  assert.equal(await R.withdrawalsPaused(env, PAY, 'maker'), true);
+  r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'resume', note: 'documents fine' });
+  assert.equal(r.level, 0);
+  assert.equal(await R.withdrawalsPaused(env, PAY, 'maker'), false);
+});
+
+test('findings: a first content finding removes the game and holds its earnings; a second one restricts', async () => {
+  const env = await world(4);
+  for (let i = 0; i < 3; i++) await buy(env, i);
+  DB2(env);
+  await assert.rejects(A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'content_first', note: 'gambling' }), /game/);
+  let r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'content_first', game: 'g1', note: 'real-money prizes' });
+  assert.deepEqual([r.level, env.DB.sql.prepare("SELECT status FROM projects WHERE id = 'g1'").get().status], [0, 'removed']);
+  assert.equal(held(env), 3, 'its earnings wait for the owner');
+  r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'content_first', game: 'g2', note: 'again' });
+  assert.equal(r.level, 3, 'a second confirmed finding restricts');
+});
+
+test('findings: minors suspends the account at once and bans its payout details', async () => {
+  const env = await world(2);
+  env.DB.sql.exec("INSERT INTO payout_recipients (id, user_id, type, recipient_hash, holder, country, currency, last4, created_at) VALUES ('r1', 'maker', 'sort_code', 'hash1', 'M', 'GB', 'GBP', '1234', 0)");
+  const r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'minors', game: 'g1', note: 'confirmed' });
+  assert.equal(r.level, 4);
+  assert.equal(env.DB.sql.prepare("SELECT status FROM users WHERE id = 'maker'").get().status, 'suspended');
+  assert.deepEqual(env.DB.sql.prepare('SELECT kind, value FROM risk_bans').all().map((x) => [x.kind, x.value]), [['recipient', 'h:hash1']]);
+});
+
+test('D7: reversing a game\'s sales needs the game removed and its title typed', async () => {
+  const env = await world(2);
+  await assert.rejects(A.riskAction(env, PAY, 'admin', 'maker', { action: 'reverse_game', game: 'g1', typed: 'G', note: 'fraud ring' }), /Remove the game first/);
+  env.DB.sql.exec("UPDATE projects SET status = 'removed' WHERE id = 'g1'");
+  await assert.rejects(A.riskAction(env, PAY, 'admin', 'maker', { action: 'reverse_game', game: 'g1', typed: 'g', note: 'fraud ring' }), /title/);
+  await A.riskAction(env, PAY, 'admin', 'maker', { action: 'reverse_game', game: 'g1', typed: 'G', note: 'fraud ring' });
+  assert.equal(env.DB.sql.prepare("SELECT removal_refunds FROM projects WHERE id = 'g1'").get().removal_refunds, 1, 'the removal refund job refunds each payer');
+});
+
+function DB2(env) { env.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g2', 'maker', 'g2', 'G2', 'live', 1000, 0, 0)"); }

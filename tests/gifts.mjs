@@ -67,6 +67,7 @@ test('only friends can gift: not strangers, not across a block, not yourself', a
 test('a game the recipient owns or made, a free game, or gifts turned off: refused', async () => {
   const env = world();
   await assert.rejects(checkGift(env, S, 'u_ana', 'u_maker', game(env)), (e) => e.code === 'own_game');
+  await assert.rejects(checkGift(env, S, 'u_maker', 'u_ana', game(env)), (e) => e.code === 'own_game' && /your own game/.test(e.message));
   await recordPurchase(env, S, { userId: 'u_ana', projectId: 'g1', ownerId: 'u_maker', title: 'Star', priceCents: 1000, provider: 'stripe', providerRef: 'cs_own', paymentIntent: 'pi_own' });
   await assert.rejects(checkGift(env, S, 'u_ben', 'u_ana', game(env)), (e) => e.code === 'already_owned');
   await assert.rejects(askForGift(env, S, 'u_ana', 'u_ben', game(env)), (e) => e.code === 'already_owned');

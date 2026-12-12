@@ -100,6 +100,7 @@ import { pageMeta, parsePage } from '../paging';
 import { normalizeProjectIds } from '../mcp/scope';
 import { addSeen, clearSeen, seenList, setPrefs } from '../account-prefs';
 import { counterInfo, receiveCounter, receiveNotice, type NoticeInput } from '../copyright';
+import { creatorRiskStatus, fileAppeal } from '../risk';
 
 type App = { Bindings: Env; Variables: AppVariables };
 export const api = new Hono<App>();
@@ -1885,6 +1886,9 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   // currency can never be charged as pence.
   if (!settings.gbp_prices_confirmed) throw new AppError(409, 'Purchases open again shortly: prices are being set in pounds.', 'prices_unconfirmed');
   if (!Number.isInteger(amount) || amount < MIN_CHARGE_PENCE) throw new AppError(409, 'This price is below the smallest card payment.', 'price_too_low');
+  // risk model D2: the creator never pays for their own game or skill, for themselves or as a gift (they already have
+  // full access; such a payment is otherwise held as buyer_is_creator)
+  if (o.owner && o.owner === u.id) throw new AppError(409, 'You made this game. Paying for a copy of your own game is not possible.', 'own_game');
   // Stripe prohibits any dealings with people in these places (src/regions.ts, terms §8). A local run is not checked.
   const place = requestPlace(c.req.raw);
   if (place && prohibitedPlace(place.country, place.region)) throw new AppError(451, 'Paid purchases are not available in your country or region.', 'sale_prohibited');
@@ -2897,10 +2901,12 @@ api.get('/console/projects/:id/implementation', async (c) => {
 // Every payment for the creator's games and skills is listed, a duplicate payment that was refunded at once included.
 const ORDERS_SQL = `SELECT * FROM (
     SELECT x.id, 'game' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
+      (x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%') AS checking,
       (SELECT q.stripe_refund_status FROM refund_requests q WHERE q.purchase_id = x.id) AS refund_status
     FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND (?4 IS NULL OR x.project_id = ?4)
     UNION ALL
-    SELECT x.id, 'skill' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, 0 AS gift, 0 AS duplicate, NULL AS refund_status
+    SELECT x.id, 'skill' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.status, x.created_at, x.refunded_at, 0 AS gift, 0 AS duplicate,
+      (x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%') AS checking, NULL AS refund_status
     FROM skill_purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.fee_cents + x.net_cents > 0 AND (?4 IS NULL OR x.project_id = ?4)
   ) ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3`;
 const ORDERS_COUNT = `SELECT (SELECT COUNT(*) FROM purchases WHERE owner_id = ?1 AND provider = 'stripe' AND (?2 IS NULL OR project_id = ?2))
@@ -2929,7 +2935,14 @@ api.get('/console/earnings', async (c) => {
     fee_percent: s.platform_fee_percent, fee_open_percent: s.platform_fee_open_percent, skill_fee_percent: s.skill_fee_percent,
     game_sales: gameTotal, skill_sales: skills.total, by_skill: skills.by_game, by_game: byGame.results, orders: orders.results,
     payments: stripeReady(c.env), paid_games: !!s.paid_games_enabled, alipay: !!s.payout_alipay_enabled, user: pubUser(u),
+    risk: await creatorRiskStatus(c.env, u.id),
   });
+});
+
+// A creator's request for a review of a risk decision on their account (risk model design §9).
+api.post('/console/earnings/risk/appeal', async (c) => {
+  const u = requireUser(c), b = await c.req.json<{ statement?: string }>().catch(() => ({} as { statement?: string }));
+  return c.json(await fileAppeal(c.env, await getSettings(c.env), u.id, String(b.statement || '')));
 });
 
 // Withdrawals (payments v7.3, /legal/payouts, src/payouts.ts): the creator's payee details and agreement, their Wise

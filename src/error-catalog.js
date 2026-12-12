@@ -601,6 +601,15 @@ export const ERRORS = {
   "risk.sale_not_creator": "Sale {id} is not this creator's.",
   "risk.no_signal": "No such signal on this case.",
   "risk.unknown_action": "Unknown action.",
+  "risk.own_game": "You made this game. Paying for a copy of your own game is not possible.",
+  "risk.appeal_not_open": "That request for a review is not open.",
+  "risk.choose_finding": "Choose what was found.",
+  "risk.choose_finding_game": "Choose the game this finding is about.",
+  "risk.choose_game": "Choose one of this creator's games.",
+  "risk.remove_first": "Remove the game first (confirm a content finding, or remove it in Games).",
+  "risk.type_title": "Type the game's title exactly to confirm.",
+  "risk.appeal_more": "Tell us a little more (at least 10 characters).",
+  "risk.appeal_open": "Your earlier request is still open. We will answer it first.",
 };
 
 const esc = (s) => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');
