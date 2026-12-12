@@ -6617,5 +6617,8 @@
   "A paid game must cost between {game_price_min_cents} and {game_price_max_cents} pence (GBP). Use 0 for a free game.": "유료 게임의 가격은 {game_price_min_cents}~{game_price_max_cents} 펜스(영국 파운드)여야 합니다. 무료 게임은 0으로 설정하세요.",
   "A sale price must be at least {sale_price_min_cents} pence (GBP).": "할인 가격은 최소 {sale_price_min_cents} 펜스(영국 파운드)여야 합니다.",
   "A sale must take at least {sale_min_percent_off}% off the regular price of {regular} pence: {most} pence or less.": "할인은 정가 {regular} 펜스에서 최소 {sale_min_percent_off}% 할인되어야 합니다: {most} 펜스 이하.",
-  "Contact the support team instead": "대신 지원팀에 문의하기"
+  "Contact the support team instead": "대신 지원팀에 문의하기",
+  "The creator agreed, but their earnings do not cover their share": "크리에이터가 동의했지만 수익이 몫을 충당하지 못합니다",
+  "{name} agreed to a refund. The platform finishes it.": "{name} 님이 환불에 동의했습니다. 환불은 플랫폼이 마무리합니다.",
+  "The platform finishes this refund and lets the buyer know.": "이 환불은 플랫폼이 마무리하고 구매자에게 알립니다."
 }

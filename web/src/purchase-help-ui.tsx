@@ -5,7 +5,7 @@
 // While it is open the conversation is read again every few seconds, so replies appear without reopening it.
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { api, dateTime, t, useAct, gbp } from './lib';
+import { api, dateTime, t, useAct, useApp, gbp } from './lib';
 import { ask } from './ask';
 import { Badge, Button, Chip, Icon } from './ui';
 import './purchase-help.css';
@@ -37,6 +37,7 @@ export function CaseStatusBadge({ c }: { c: Pick<CaseData, 'status' | 'resolutio
 function eventText(m: CaseMsg, who: (a: CaseMsg['author']) => string) {
   switch (m.kind) {
     case 'escalated': return t('{name} asked the platform to step in.', '{name} 请平台介入。', { name: who(m.author) });
+    case 'refund_agreed': return t('{name} agreed to a refund. The platform finishes it.', '{name} 已同意退款，由平台完成退款。', { name: who(m.author) });
     case 'refunded': return m.author === 'platform' && !m.body ? t('The purchase was refunded.', '该订单已退款。') : t('{name} refunded the purchase.', '{name} 已退款。', { name: who(m.author) });
     case 'resolved': return t('{name} marked this as sorted.', '{name} 标记为已解决。', { name: who(m.author) });
     case 'closed': return t('The platform closed the case without a refund.', '平台已关闭此事项，未退款。');
@@ -54,7 +55,7 @@ const sig = (x: CaseData | null) => x ? `${x.status}|${x.resolution}|${x.updated
 export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChanged, escalateHours }: {
   viewer: Viewer; purchaseId?: string; caseId?: string; title: string; onClose: () => void; onChanged?: (c: CaseData | null) => void; escalateHours?: number;
 }) {
-  const { busy, act } = useAct();
+  const { busy, act } = useAct(), { toast } = useApp();
   const [c, setC] = useState<CaseData | null | undefined>(undefined);
   const [text, setText] = useState('');
   const [topic, setTopic] = useState<Topic>('not_working');
@@ -153,7 +154,9 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
     act('refund', async () => {
       const r = await api<{ case: CaseData }>(viewer === 'creator' ? `/console/purchase-help/${c.id}/refund` : `/admin/cases/${c.id}`, { body: viewer === 'creator' ? { note: text } : { action: 'refund', note: text } });
       setText(''); apply(r.case);
-    }, t('Refunded.', '已退款。'));
+      // the creator's earnings did not cover their share: the platform finishes the refund (audit R16)
+      toast(r.case.status === 'escalated' ? t('The platform finishes this refund and lets the buyer know.', '平台将完成这笔退款并通知买家。') : t('Refunded.', '已退款。'));
+    });
   };
   const close = async () => {
     if (!c || !(await ask({ title: t('Close this case without a refund?', '确定关闭此事项且不退款吗？'), body: t('Both sides are emailed, with your note. The buyer can open it again by writing.', '双方都会收到邮件和你的备注。买家再次留言即可重新打开。'), confirm: t('Close case', '关闭事项') }))) return;

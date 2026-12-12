@@ -6616,5 +6616,8 @@
   "A paid game must cost between {game_price_min_cents} and {game_price_max_cents} pence (GBP). Use 0 for a free game.": "Un juego de pago debe costar entre {game_price_min_cents} y {game_price_max_cents} peniques (GBP). Usa 0 para un juego gratis.",
   "A sale price must be at least {sale_price_min_cents} pence (GBP).": "Un precio de oferta debe ser de al menos {sale_price_min_cents} peniques (GBP).",
   "A sale must take at least {sale_min_percent_off}% off the regular price of {regular} pence: {most} pence or less.": "Una oferta debe rebajar al menos un {sale_min_percent_off}% el precio normal de {regular} peniques: {most} peniques o menos.",
-  "Contact the support team instead": "Contactar con el equipo de soporte"
+  "Contact the support team instead": "Contactar con el equipo de soporte",
+  "The creator agreed, but their earnings do not cover their share": "El creador aceptó, pero sus ganancias no cubren su parte",
+  "{name} agreed to a refund. The platform finishes it.": "{name} aceptó el reembolso. La plataforma lo completa.",
+  "The platform finishes this refund and lets the buyer know.": "La plataforma completa este reembolso y avisa al comprador."
 }

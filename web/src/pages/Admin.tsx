@@ -598,6 +598,7 @@ const REVIEW: Record<string, () => string> = {
   refund_failed: () => t('Stripe did not refund it: try again', 'Stripe 未能退款：请重试'),
   admin: () => t('Refunded by an admin', '由管理员退款'),
   creator: () => t('Refunded by the creator', '由创作者退款'),
+  creator_short: () => t('The creator agreed, but their earnings do not cover their share', '创作者已同意，但其收益不足以抵扣其分成'),
 };
 
 /** Purchase help cases (src/purchase-help.ts): a buyer and a creator who could not agree asked the platform to step in.

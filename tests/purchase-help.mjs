@@ -165,3 +165,27 @@ test('a drafted reply is kept for the creator only, never sent, and cleared when
   await H.saveDraft(env, 'u_maker', c.id, { body: 'Another try' }, 'agent');
   assert.equal((await H.saveDraft(env, 'u_maker', c.id, { body: '' }, 'agent')).draft_body, null);
 });
+
+test('R16: a creator who agrees to a refund their earnings cannot cover hands it to the platform, which finishes it', async () => {
+  const { env, p } = await world();
+  // the creator's share of the sale was already paid out
+  const share = env.DB.sql.prepare("SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE ref = ? AND user_id = 'u_maker'").get(p.id).n;
+  assert.ok(share > 0);
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'payout', ?, 'po_1', 'paid out', 0, 0, 'gbp', 'payout:po_1')").run(-share);
+  const c = await H.buyerWrite(env, 'u_buyer', p.id, { body: 'Refund please', topic: 'refund' });
+  devOutbox.length = 0;
+  const pay = stubPay();
+  const r = await H.creatorRefund(env, S, 'u_maker', c.id, 'Fine by me.', pay);
+  assert.equal(r.status, 'escalated');
+  assert.deepEqual(pay.calls, [], 'nothing is sent to Stripe yet');
+  assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p.id).status, 'paid');
+  const rq = env.DB.sql.prepare('SELECT status, decided_by, review_reason, origin FROM refund_requests WHERE purchase_id = ?').get(p.id);
+  assert.deepEqual({ ...rq }, { status: 'pending', decided_by: null, review_reason: 'creator_short', origin: 'creator' });
+  assert.ok(mailsTo('b@x.test').some((m) => /agreed to refund/.test(m.text || m.html || JSON.stringify(m))), 'the buyer is told the platform finishes it');
+  await assert.rejects(H.creatorRefund(env, S, 'u_maker', c.id, '', pay), (e) => e.code === 'refund_in_progress');
+  // the admin refunds from the case: the open request is sent once and the case closes
+  const done = await H.adminAct(env, S, 'u_admin', c.id, 'refund', '', pay);
+  assert.equal(done.resolution, 'refunded');
+  assert.equal(pay.calls.length, 1);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p.id).status, 'refunded');
+});
