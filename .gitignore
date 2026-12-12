@@ -17,3 +17,5 @@ scripts/load/tokens.json
 e2e-local/
 scripts/load/clock-tokens.json
 web/public/acp/
+wrangler.paytest.jsonc
+wrangler.staging.jsonc
