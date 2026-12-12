@@ -37,27 +37,27 @@
 .pl-top .pl-coins i { width: 14px; height: 14px; border-radius: 50%; background: var(--c-gold); }
 .pl-top .pl-top-auth { flex: none; gap: 8px; }
 
-/* Scrolled past, the bar floats as an island (the shared .surface-float look) at the top of the window, like the dock
-   at the bottom. The slot keeps the bar's height so the page does not jump. Theme and language stay in the full bar. */
-.pl-top-slot { height: 92px; }
-.pl-top.is-island {
-  position: fixed; z-index: var(--z-nav); top: 12px; left: 50%; translate: -50% 0;
-  width: min(1040px, calc(100% - 48px)); height: 68px; padding: 0 8px 0 20px; gap: 8px;
-  border-radius: 999px; transform-origin: 50% 0; animation: pl-island-in var(--dur) var(--ease-enter) backwards;
-  transition: translate var(--dur) var(--ease), opacity var(--dur) var(--ease);
+/* The bar sticks to the top of the window. Once the page scrolls it eases into a floating island (the shared
+   .surface-float look), like the dock at the bottom: it grows 16px past the content column on each side, so its
+   contents stay exactly where they were, and loses 24px of height that it gives back as margin, so the page below
+   never moves. Everything is one transition on the same element. */
+.pl-top {
+  position: sticky; z-index: var(--z-nav); top: 0; margin-inline: 0; padding-inline: 0; border-radius: 999px;
+  transition: top var(--dur-slow) var(--ease), height var(--dur-slow) var(--ease), margin var(--dur-slow) var(--ease),
+    padding var(--dur-slow) var(--ease), background-color var(--dur-slow) var(--ease), box-shadow var(--dur-slow) var(--ease),
+    translate var(--dur-slow) var(--ease), opacity var(--dur-slow) var(--ease);
 }
-.pl-top.is-island .hc-mark { font-size: 19px; }
+.pl-top:not(.is-island) { background-color: transparent; box-shadow: none; }
+.pl-top.is-island { top: 12px; height: 68px; margin: 0 -16px 24px; padding-inline: 16px 8px; animation: none; transform-origin: 50% 0; }
+.pl-top.is-island :is(.pl-top-search, .pl-top-icon, .hc-avatar) { transition: width var(--dur-slow) var(--ease), height var(--dur-slow) var(--ease); }
 .pl-top.is-island :is(.pl-top-search, .pl-top-icon, .hc-avatar) { height: 52px; }
 .pl-top.is-island :is(.pl-top-icon, .hc-avatar) { width: 52px; }
-.pl-top.is-island :is(.hc-theme, .pill-sel, .lang-menu) { display: none; }
-@keyframes pl-island-in { from { opacity: 0; translate: -50% -24px; } }
 @media (max-width: 720px) {
-  .pl-top.is-island { top: max(10px, env(safe-area-inset-top)); left: 12px; right: 12px; width: auto; translate: none; height: 60px; padding: 0 8px 0 16px; }
+  .pl-top.is-island { top: max(10px, env(safe-area-inset-top)); height: 60px; margin: 0 -8px 32px; padding-inline: 8px 8px; }
   .pl-top.is-island :is(.pl-top-search, .pl-top-icon, .hc-avatar) { width: 44px; height: 44px; }
   .pl-top.is-island.is-away { translate: 0 calc(-100% - 24px); opacity: 0; pointer-events: none; }
-  @keyframes pl-island-in { from { opacity: 0; translate: 0 -24px; } }
 }
-@media (max-width: 560px) { .pl-top-slot { height: 76px; } }
+@media (max-width: 560px) { .pl-top.is-island { margin-bottom: 16px; } }
 
 /* ---- Floating bottom dock (inverse tone; key-coloured search orb) ----------------------------- */
 .pl-dock {

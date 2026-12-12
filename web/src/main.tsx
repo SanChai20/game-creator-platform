@@ -147,34 +147,30 @@ function linkOperator(text: string) {
   return rest.length ? <>{before}<a href={OPERATOR.url} target="_blank" rel="noreferrer">{OPERATOR.name}</a>{rest.join(OPERATOR.name)}</> : text;
 }
 
-// The top bar becomes a floating island once it has scrolled out of view, so search, notifications and the account
-// stay in reach on long pages. On phones the island steps aside while you scroll down and comes back when you scroll up,
-// so it and the bottom dock never cover the page together.
+// The top bar stays at the top of the window and eases into a floating island as soon as the page scrolls, so search,
+// notifications and the account stay in reach. The change is a CSS transition on the same element (no swap, no jump).
+// On phones the island steps aside while you scroll down and comes back when you scroll up, so it and the bottom dock
+// never cover the page together.
 function useTopIsland() {
-  const slot = useRef<HTMLDivElement>(null);
   const [island, setIsland] = useState(false), [away, setAway] = useState(false);
   useEffect(() => {
-    const el = slot.current;
-    if (!el || typeof IntersectionObserver !== 'function') return;
-    const io = new IntersectionObserver(([e]) => setIsland(!e.isIntersecting), { threshold: 0 });
-    io.observe(el);
-    return () => io.disconnect();
-  }, []);
-  useEffect(() => {
-    if (!island) { setAway(false); return; }
     let last = scrollY, raf = 0;
     const tick = () => {
       raf = 0;
-      const y = scrollY, d = y - last;
+      const y = scrollY;
+      setIsland(y > 4);
+      if (y < 160) { setAway(false); last = y; return; }
+      const d = y - last;
       if (Math.abs(d) < 8) return; // ignore jitter and momentum tails
       setAway(d > 0);
       last = y;
     };
     const on = () => { if (!raf) raf = requestAnimationFrame(tick); };
+    tick();
     addEventListener('scroll', on, { passive: true });
     return () => { removeEventListener('scroll', on); if (raf) cancelAnimationFrame(raf); };
-  }, [island]);
-  return { slot, island, away };
+  }, []);
+  return { island, away };
 }
 
 // =================================================================================================
@@ -215,7 +211,6 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
     <div className="pl-shell">
       <a className="hc-skip" href="#main">{t('Skip to content', '跳到正文')}</a>
       <div className="hc-wrap">
-        <div className="pl-top-slot" ref={top.slot}>
         <header className={'pl-top' + (top.island ? ' is-island surface-float' : '') + (top.island && top.away ? ' is-away' : '')}>
           <Link to="/" className="hc-mark" aria-label={brand}>
             <BrandMark /><span>{brand}</span>
@@ -272,7 +267,6 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
             </div>
           )}
         </header>
-        </div>
 
         <main id="main" className="pl-main">{children}</main>
 
