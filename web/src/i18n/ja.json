@@ -5695,6 +5695,7 @@
   "The notice it answers no longer disables the game.": "回答対象の通知は、もうゲームを無効化していません。",
   "No copyright notice with that reference is about one of your games.": "その参照番号で、あなたのゲームに関する著作権侵害通知はありません。",
   "action must be one of: {actions}.": "action は次のいずれかにしてください：{actions}。",
+  "The counter-notice could not be emailed to the sender of the notice, so nothing changed. Try again in a few minutes.": "異議申立通知を通知の送信者にメールできなかったため、何も変更されていません。数分後にもう一度お試しください。",
   "Enter your full legal name (or your company's), as on your bank account.": "銀行口座と同じ法的氏名（または会社名）を入力してください。",
   "Choose whether you are paid as an individual or a company.": "個人として受け取るか、会社として受け取るかを選んでください。",
   "Choose your country of tax residence.": "税務上の居住国を選んでください。",

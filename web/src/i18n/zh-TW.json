@@ -5716,6 +5716,7 @@
   "The notice it answers no longer disables the game.": "它所回應的通知已不再停用該遊戲。",
   "No copyright notice with that reference is about one of your games.": "沒有這個編號、且涉及你的遊戲的版權通知。",
   "action must be one of: {actions}.": "action 必須是以下之一：{actions}。",
+  "The counter-notice could not be emailed to the sender of the notice, so nothing changed. Try again in a few minutes.": "反通知未能寄給通知寄件人，因此沒有任何變更。請幾分鐘後再試。",
   "Enter your full legal name (or your company's), as on your bank account.": "請填寫你的法定全名（或公司名稱），與銀行帳戶上一致。",
   "Choose whether you are paid as an individual or a company.": "請選擇以個人還是公司身分收款。",
   "Choose your country of tax residence.": "請選擇你的稅務居民所在國家/地區。",

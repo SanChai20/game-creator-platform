@@ -145,3 +145,52 @@ test('the policy names the registered agent with every detail §512(c)(2) asks t
   const text = JSON.stringify(secs);
   for (const s of [OPERATOR.dmcaRegistration, OPERATOR.copyrightPhone, OPERATOR.address, OPERATOR.legalEmail, 'Repeat infringers', 'Standard technical measures', 'Counter-notices']) assert.ok(text.includes(s), s);
 });
+
+test('a notice naming several games makes one record per game, each decided on its own', async () => {
+  const { env, DB } = world();
+  DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, tags, created_at, updated_at) VALUES ('g2', 'u1', 'two', 'Two', 'live', '[]', 0, 0)").run();
+  const r = await C.receiveNotice(env, { ...NOTICE, material: 'https://hearthcade.com/g/bloom\nhttps://hearthcade.com/g/two' }, { net: 'n' });
+  assert.deepEqual(r.projects, ['bloom', 'two']); assert.equal(r.ids.length, 2);
+  await C.decide(env, 'a', r.ids[1], { action: 'disable' });
+  assert.equal(DB.sql.prepare("SELECT status FROM projects WHERE id = 'g2'").get().status, 'offline');
+  assert.equal(project(DB).status, 'live');
+});
+
+test('a counter-notice accepted after the sender went to court keeps the game held, with no restore date', async () => {
+  const { env, DB } = world();
+  const { id } = await C.receiveNotice(env, NOTICE, { net: 'n' });
+  await C.decide(env, 'a', id, { action: 'disable' });
+  await C.decide(env, 'a', id, { action: 'court' });
+  const { id: cid } = await C.receiveCounter(env, { ...COUNTER, notice_id: id }, { userId: 'u1', net: 'n' });
+  const r = await C.decide(env, 'a', cid, { action: 'accept_counter' });
+  assert.equal(r.restore_after, undefined);
+  const n = DB.sql.prepare('SELECT status, restore_after FROM copyright_notices WHERE id = ?').get(id);
+  assert.equal(n.status, 'court'); assert.equal(n.restore_after, null);
+  assert.equal(await C.restoreDue(env, Date.now() + 365 * 86400_000), 0);
+  assert.equal(project(DB).copyright_hold, id);
+});
+
+test('if the counter-notice cannot be emailed to the sender, nothing changes and the admin can try again', async () => {
+  const { env, DB } = world();
+  const { id } = await C.receiveNotice(env, NOTICE, { net: 'n' });
+  await C.decide(env, 'a', id, { action: 'disable' });
+  const { id: cid } = await C.receiveCounter(env, { ...COUNTER, notice_id: id }, { userId: 'u1', net: 'n' });
+  const offline = { ...env, DEV_MAIL: '0' };   // no email binding: every send fails
+  await assert.rejects(C.decide(offline, 'a', cid, { action: 'accept_counter' }), /could not be emailed/);
+  assert.equal(DB.sql.prepare('SELECT status FROM copyright_notices WHERE id = ?').get(cid).status, 'received');
+  assert.equal(DB.sql.prepare('SELECT status FROM copyright_notices WHERE id = ?').get(id).status, 'disabled');
+  assert.ok((await C.decide(env, 'a', cid, { action: 'accept_counter' })).restore_after);
+});
+
+test('resolving one of two notices on a game leaves it held by the other, even one waiting out a counter-notice', async () => {
+  const { env, DB } = world();
+  const first = (await C.receiveNotice(env, NOTICE, { net: 'n' })).id;
+  await C.decide(env, 'a', first, { action: 'disable' });
+  const { id: cid } = await C.receiveCounter(env, { ...COUNTER, notice_id: first }, { userId: 'u1', net: 'n' });
+  await C.decide(env, 'a', cid, { action: 'accept_counter' });
+  const second = (await C.receiveNotice(env, NOTICE, { net: 'n' })).id;
+  await C.decide(env, 'a', second, { action: 'disable' });
+  assert.equal(project(DB).copyright_hold, second);
+  await C.decide(env, 'a', second, { action: 'withdraw' });
+  assert.equal(project(DB).copyright_hold, first);
+});

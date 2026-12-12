@@ -51,7 +51,7 @@ function NoticeForm() {
   if (done) return <Sent id={done}>{t('We emailed you a copy. Our copyright agent reviews it and writes to you when it is decided.', '我们已把副本发到你的邮箱。版权代理人审核后会写信告知结果。')}</Sent>;
   const submit = async (e: { preventDefault: () => void }) => {
     e.preventDefault(); setBusy(true); setErr(null);
-    try { const r = await api<{ id: string }>('/copyright/notices', { body: { ...f.v, ...f.ticks } }); setDone(r.id); }
+    try { const r = await api<{ id: string; ids?: string[] }>('/copyright/notices', { body: { ...f.v, ...f.ticks } }); setDone((r.ids || [r.id]).join(', ')); }
     catch (x) { setErr(x as ApiError); } finally { setBusy(false); }
   };
   return (

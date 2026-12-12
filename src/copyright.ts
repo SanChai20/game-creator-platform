@@ -39,21 +39,33 @@ const row = (env: Env, id: string) => env.DB.prepare('SELECT * FROM copyright_no
 
 // ---- receiving -------------------------------------------------------------------------------------------------------
 
-/** A notice of claimed infringement. Finds the game it names, stores it, and sends the sender a copy and the agent a note. */
-export async function receiveNotice(env: Env, b: NoticeInput, who: { userId?: string | null; net: string; actor?: string }): Promise<{ id: string; project: string | null }> {
-  const n = cleanNotice('notice', b), t = now(), id = 'cn_' + rid(14);
-  let p: Project | null = null;
-  for (const slug of slugsIn(n.material)) { p = await getProject(env, slug); if (p) break; }
-  await env.DB.prepare(`INSERT INTO copyright_notices (id, kind, project_id, owner_id, user_id, name, organization, address, phone, email, work, material, explanation, signature, statements, status, net, created_at)
-    VALUES (?, 'notice', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?)`)
-    .bind(id, p?.id ?? null, p?.owner_id ?? null, who.userId ?? null, n.name, n.organization, n.address, n.phone, n.email, n.work, n.material, n.explanation, n.signature, JSON.stringify(n.statements), who.net, t).run();
-  await log(env, id, p?.id ?? null, 'received', p ? `About "${p.title}" (${p.slug}).` : 'No game on the platform matched the addresses given.', who.actor || 'sender');
-  await mail(env, id, p?.id ?? null, n.email, `Copyright notice received (${id})`, [
-    `Hi ${n.name},`, `We received your notice of claimed copyright infringement. Its reference is ${id}. Our copyright agent reviews it and writes to you at this address when it is decided.`,
-    noticeText({ ...n, id, created_at: t }), `How we handle notices: ${policyUrl(env)}`, `— ${OPERATOR.name}, Copyright Agent`,
+/**
+ * A notice of claimed infringement. Each game it names becomes its own record (one reference each, decided on its own),
+ * so a notice about several games never leaves one of them unhandled. The sender gets one copy listing every reference;
+ * the agent gets a note.
+ */
+export async function receiveNotice(env: Env, b: NoticeInput, who: { userId?: string | null; net: string; actor?: string }): Promise<{ id: string; ids: string[]; project: string | null; projects: string[] }> {
+  const n = cleanNotice('notice', b), t = now();
+  const games: Project[] = [];
+  for (const slug of slugsIn(n.material)) { const p = await getProject(env, slug); if (p && !games.some((g) => g.id === p.id)) games.push(p); if (games.length >= 20) break; }
+  const targets: (Project | null)[] = games.length ? games : [null];
+  const ids: string[] = [];
+  for (const p of targets) {
+    const id = 'cn_' + rid(14);
+    ids.push(id);
+    await env.DB.prepare(`INSERT INTO copyright_notices (id, kind, project_id, owner_id, user_id, name, organization, address, phone, email, work, material, explanation, signature, statements, status, net, created_at)
+      VALUES (?, 'notice', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?)`)
+      .bind(id, p?.id ?? null, p?.owner_id ?? null, who.userId ?? null, n.name, n.organization, n.address, n.phone, n.email, n.work, n.material, n.explanation, n.signature, JSON.stringify(n.statements), who.net, t).run();
+    await log(env, id, p?.id ?? null, 'received', (p ? `About "${p.title}" (${p.slug}).` : 'No game on the platform matched the addresses given.') + (targets.length > 1 ? ` One of ${targets.length} records for one notice: ${ids.length === 1 ? 'the first' : `with ${ids[0]}`}.` : ''), who.actor || 'sender');
+  }
+  const refs = targets.map((p, i) => p ? `${ids[i]} (${p.title})` : ids[i]).join(', ');
+  await mail(env, ids[0], games[0]?.id ?? null, n.email, `Copyright notice received (${ids[0]})`, [
+    `Hi ${n.name},`, ids.length > 1 ? `We received your notice of claimed copyright infringement. It names ${ids.length} games, and each has its own reference: ${refs}. Our copyright agent reviews them and writes to you at this address when each is decided.`
+      : `We received your notice of claimed copyright infringement. Its reference is ${ids[0]}. Our copyright agent reviews it and writes to you at this address when it is decided.`,
+    noticeText({ ...n, id: ids.join(', '), created_at: t }), `How we handle notices: ${policyUrl(env)}`, `— ${OPERATOR.name}, Copyright Agent`,
   ], 'acknowledgement to the sender');
-  await mail(env, id, p?.id ?? null, OPERATOR.legalEmail, `New copyright notice ${id}${p ? `: ${p.title}` : ''}`, [noticeText({ ...n, id, created_at: t }), 'Decide it in the admin console under Reports, Copyright.'], 'note to the agent');
-  return { id, project: p?.slug ?? null };
+  await mail(env, ids[0], games[0]?.id ?? null, OPERATOR.legalEmail, `New copyright notice ${ids[0]}${games.length ? `: ${games.map((g) => g.title).join(', ')}` : ''}`, [noticeText({ ...n, id: refs, created_at: t }), 'Decide it in the admin console under Reports, Copyright.'], 'note to the agent');
+  return { id: ids[0], ids, project: games[0]?.slug ?? null, projects: games.map((g) => g.slug) };
 }
 
 /** A counter-notice from the creator whose game a notice disabled. Only that game's owner can send one. */
@@ -92,7 +104,7 @@ async function liftHold(env: Env, n: NoticeRow, actor: string): Promise<boolean>
   const r = await env.DB.prepare('UPDATE projects SET copyright_hold = NULL, updated_at = ? WHERE id = ? AND copyright_hold = ?').bind(now(), n.project_id, n.id).run();
   if (!r.meta.changes) return false;
   // another notice that disabled the same game keeps it held
-  const other = await env.DB.prepare("SELECT id FROM copyright_notices WHERE kind = 'notice' AND project_id = ? AND id != ? AND status IN ('disabled', 'court') ORDER BY created_at LIMIT 1").bind(n.project_id, n.id).first<{ id: string }>();
+  const other = await env.DB.prepare("SELECT id FROM copyright_notices WHERE kind = 'notice' AND project_id = ? AND id != ? AND status IN ('disabled', 'countered', 'court') ORDER BY created_at LIMIT 1").bind(n.project_id, n.id).first<{ id: string }>();
   if (other) { await env.DB.prepare('UPDATE projects SET copyright_hold = ? WHERE id = ?').bind(other.id, n.project_id).run(); return false; }
   await logEvent(env, n.project_id, 'copyright_restored', `The hold from copyright notice ${n.id} was lifted: the game can be put back online.`, null, actor);
   return true;
@@ -166,22 +178,27 @@ export async function decide(env: Env, adminId: string, id: string, d: Decision)
     await mail(env, n.id, n.project_id, n.email, `Counter-notice ${n.id}: not accepted`, [`Hi ${n.name},`, `We reviewed your counter-notice and could not accept it.${note ? ` ${note}` : ''}`, `You can send a corrected one at ${policyUrl(env)}${parent ? `?counter=${parent.id}` : ''}.`, `— ${OPERATOR.name}, Copyright Agent`], 'decision to the creator');
     return { ok: true };
   }
-  // accept_counter
+  // accept_counter: forward it to the sender first. Only once that email went out does the counter-notice count as
+  // accepted and the restore date start, so a failed send changes nothing and the admin can simply try again.
   if (!parent || (parent.status !== 'disabled' && parent.status !== 'court')) throw bad('The notice it answers no longer disables the game.');
-  const restoreAfter = addBusinessDays(t, RESTORE_BUSINESS_DAYS);
-  await env.DB.batch([
-    set().bind('accepted', note, t, adminId, n.id),
-    env.DB.prepare("UPDATE copyright_notices SET status = 'countered', restore_after = ? WHERE id = ?").bind(restoreAfter, parent.id),
-  ]);
-  const when = new Date(restoreAfter).toISOString().slice(0, 10);
-  await log(env, n.id, n.project_id, 'accepted', `Forwarded to the sender of ${parent.id}.`, adminId);
-  await log(env, parent.id, parent.project_id, 'countered', `Counter-notice ${n.id} accepted: the game comes back on ${when} unless the sender files a court action.`, adminId);
-  await mail(env, parent.id, parent.project_id, parent.email, `Counter-notice to your copyright notice ${parent.id}`, [
-    `Hi ${parent.name},`, 'The creator of the material you reported sent the counter-notice below. We will restore the material on or after ' + when + ` (10 business days from today) unless, before then, you tell ${OPERATOR.legalEmail} that you have filed an action seeking a court order to restrain them from engaging in infringing activity relating to the material on our system.`,
+  const court = parent.status === 'court';   // the sender already filed in court: the game stays held, no restore date
+  const restoreAfter = court ? null : addBusinessDays(t, RESTORE_BUSINESS_DAYS);
+  const when = restoreAfter ? new Date(restoreAfter).toISOString().slice(0, 10) : '';
+  const sent = await mail(env, parent.id, parent.project_id, parent.email, `Counter-notice to your copyright notice ${parent.id}`, [
+    `Hi ${parent.name},`, court ? 'The creator of the material you reported sent the counter-notice below. You told us you have filed a court action, so the material stays disabled while it is pending.'
+      : 'The creator of the material you reported sent the counter-notice below. We will restore the material on or after ' + when + ` (10 business days from today) unless, before then, you tell ${OPERATOR.legalEmail} that you have filed an action seeking a court order to restrain them from engaging in infringing activity relating to the material on our system.`,
     counterText(n), `— ${OPERATOR.name}, Copyright Agent`,
   ], 'counter-notice forwarded to the sender');
-  await mail(env, n.id, n.project_id, n.email, `Counter-notice ${n.id} accepted`, [`Hi ${n.name},`, `We forwarded your counter-notice to the sender of the notice. Unless they tell us they have filed a court action, your game can go back online on or after ${when}; we email you when it can.`, `— ${OPERATOR.name}, Copyright Agent`], 'decision to the creator');
-  return { ok: true, restore_after: restoreAfter };
+  if (!sent) throw new AppError(502, 'The counter-notice could not be emailed to the sender of the notice, so nothing changed. Try again in a few minutes.', 'mail_failed');
+  await env.DB.batch([
+    set().bind('accepted', note, t, adminId, n.id),
+    ...(court ? [] : [env.DB.prepare("UPDATE copyright_notices SET status = 'countered', restore_after = ? WHERE id = ? AND status = 'disabled'").bind(restoreAfter, parent.id)]),
+  ]);
+  await log(env, n.id, n.project_id, 'accepted', `Forwarded to the sender of ${parent.id}.`, adminId);
+  await log(env, parent.id, parent.project_id, 'countered', court ? `Counter-notice ${n.id} accepted and forwarded; the sender already filed in court, so the game stays disabled.` : `Counter-notice ${n.id} accepted: the game comes back on ${when} unless the sender files a court action.`, adminId);
+  await mail(env, n.id, n.project_id, n.email, `Counter-notice ${n.id} accepted`, [`Hi ${n.name},`, court ? 'We forwarded your counter-notice to the sender of the notice. They have told us they filed a court action, so your game stays offline while it is pending.'
+    : `We forwarded your counter-notice to the sender of the notice. Unless they tell us they have filed a court action, your game can go back online on or after ${when}; we email you when it can.`, `— ${OPERATOR.name}, Copyright Agent`], 'decision to the creator');
+  return { ok: true, ...(restoreAfter ? { restore_after: restoreAfter } : {}) };
 }
 
 async function tellRestored(env: Env, n: NoticeRow) {
