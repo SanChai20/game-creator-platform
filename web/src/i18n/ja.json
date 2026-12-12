@@ -6616,5 +6616,6 @@
   "skill_price_cents must be 0 (free) or a price in pence (GBP).": "skill_price_cents は 0（無料）またはペンス単位の価格（英ポンド）にしてください。",
   "A paid game must cost between {game_price_min_cents} and {game_price_max_cents} pence (GBP). Use 0 for a free game.": "有料ゲームの価格は {game_price_min_cents}〜{game_price_max_cents} ペンス（英ポンド）にしてください。無料ゲームは 0 にします。",
   "A sale price must be at least {sale_price_min_cents} pence (GBP).": "セール価格は {sale_price_min_cents} ペンス（英ポンド）以上にしてください。",
-  "A sale must take at least {sale_min_percent_off}% off the regular price of {regular} pence: {most} pence or less.": "セールは通常価格 {regular} ペンスから {sale_min_percent_off}% 以上の割引が必要です: {most} ペンス以下。"
+  "A sale must take at least {sale_min_percent_off}% off the regular price of {regular} pence: {most} pence or less.": "セールは通常価格 {regular} ペンスから {sale_min_percent_off}% 以上の割引が必要です: {most} ペンス以下。",
+  "Contact the support team instead": "代わりにサポートチームに連絡する"
 }

@@ -6637,5 +6637,6 @@
   "skill_price_cents must be 0 (free) or a price in pence (GBP).": "skill_price_cents 必須是 0（免費）或以便士計的價格（英鎊）。",
   "A paid game must cost between {game_price_min_cents} and {game_price_max_cents} pence (GBP). Use 0 for a free game.": "付費遊戲的價格必須在 {game_price_min_cents} 到 {game_price_max_cents} 便士（英鎊）之間。免費遊戲請設為 0。",
   "A sale price must be at least {sale_price_min_cents} pence (GBP).": "特價至少為 {sale_price_min_cents} 便士（英鎊）。",
-  "A sale must take at least {sale_min_percent_off}% off the regular price of {regular} pence: {most} pence or less.": "特價必須比原價 {regular} 便士至少便宜 {sale_min_percent_off}%：即 {most} 便士或更低。"
+  "A sale must take at least {sale_min_percent_off}% off the regular price of {regular} pence: {most} pence or less.": "特價必須比原價 {regular} 便士至少便宜 {sale_min_percent_off}%：即 {most} 便士或更低。",
+  "Contact the support team instead": "改為聯絡客服團隊"
 }
