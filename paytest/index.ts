@@ -6,18 +6,20 @@
 //   - no sign-in: test accounts are made in one call and any route can be called as a given account;
 //   - a payment with a Stripe test payment method, delivered to the real webhook route as a signed event;
 //   - the scheduled jobs on demand; the Wise sandbox simulation calls; a state view; a console page.
+//   - answers the Wise sandbox cannot be made to give (no answer, a refused funding, a name-check result, a changed
+//     rate), put at the edge of the real sandbox client for one call (faultyWise).
 //
 // It refuses to do anything unless the Stripe key is a test key and Wise points at its sandbox (sandboxProblem).
 // See paytest/README.md.
 import handler from '../src/index';
-import type { Env } from '../src/env';
+import { AppError, type Env } from '../src/env';
 import { createSession } from '../src/auth';
 import { stripe } from '../src/stripe';
 import { keyMode } from '../src/stripe-sandbox';
-import { wiseMode } from '../src/wise';
+import { wise, wiseMode, WiseNoBalanceOption, WiseRateLimited, WiseUnknown, type WiseApi } from '../src/wise';
 import { getSettings } from '../src/settings';
 import { runJob } from '../src/rankings';
-import { balanceOf, fillProcessingFees, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
+import { authorizePayout, balanceOf, bindRecipient, fillProcessingFees, requestPayout, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
 import { retryStripeEvents } from '../src/routes/api';
 import { reconcileCash } from '../src/cash';
 import { fillRefundFx, removalRefunds } from '../src/refunds';
@@ -196,6 +198,82 @@ async function findPayment(env: Env, orderId: string): Promise<any | null> {
   return null;
 }
 
+// ---- answers the sandbox cannot be made to give -----------------------------------------------------------------------
+/**
+ * The real Wise sandbox client with chosen answers at its edge, for the cases Wise's sandbox cannot produce: a call with
+ * no answer (a timeout), a funding Wise refuses or only accepts for processing, a transfer Wise refuses to create, a rate
+ * that moved, a name-check result (the sandbox returns none), Wise asking us to slow down. Everything else, and every
+ * call not named in the plan, goes to the sandbox unchanged, and the platform code that reacts is the production code.
+ *
+ * plan: { <method>: '<answer>' or '<answer>@always' }. Without @always an answer is given once (the first call).
+ *   quote:               unknown | no_balance | rate_limited | lower:<percent>   (a real quote whose target amount is that much lower)
+ *   createTransfer:      unknown_before | unknown_after (made at Wise, answer lost) | refuse:<code>
+ *   fund:                unknown_before | unknown_after (funded at Wise, answer lost) | created | rejected:<code> | throw:<code>
+ *   getTransfer, findTransfer, cancelTransfer, transferRequirements, gbpBalance, deactivateRecipient: unknown
+ *   transferRequirements: purpose   (one more required choice, none of whose values is acceptable)
+ *   createRecipient:     verify:<TYPE>:<OUTCOME>[:<resolved name>]   (the recipient is made at Wise; this is its name-check result)
+ */
+function faultyWise(env: Env, plan: Record<string, string>, log: string[]): WiseApi {
+  const real = wise(env), used = new Set<string>();
+  const take = (k: string): string => {
+    const v = String(plan?.[k] || '');
+    if (!v) return '';
+    const always = v.endsWith('@always'), what = always ? v.slice(0, -7) : v;
+    if (!always && used.has(k)) return '';
+    used.add(k); log.push(`${k}:${what}`);
+    return what;
+  };
+  const lost = (k: string) => new WiseUnknown(`paytest: no answer to ${k}`);
+  const api: WiseApi = {
+    mode: real.mode,
+    async quote(a) {
+      const f = take('quote');
+      if (f === 'unknown') throw lost('quote');
+      if (f === 'no_balance') throw new WiseNoBalanceOption('paytest: balance option disabled');
+      if (f === 'rate_limited') { api.rateLimited = true; throw new WiseRateLimited('paytest: HTTP 429'); }
+      const q = await real.quote(a);
+      return f.startsWith('lower:') ? { ...q, targetAmount: Math.floor(q.targetAmount * (100 - Number(f.slice(6))) / 100) } : q;
+    },
+    requirements: (q, c) => real.requirements(q, c),
+    async createRecipient(a) {
+      const f = take('createRecipient'), r = await real.createRecipient(a);
+      if (!f.startsWith('verify:')) return r;
+      const [, type, outcome, ...name] = f.split(':');
+      return { ...r, verifications: [{ type, outcome, resolvedName: name.length ? name.join(':') : null }] };
+    },
+    async deactivateRecipient(id) { if (take('deactivateRecipient') === 'unknown') throw lost('deactivateRecipient'); return real.deactivateRecipient(id); },
+    async createTransfer(a) {
+      const f = take('createTransfer');
+      if (f === 'unknown_before') throw lost('createTransfer');
+      if (f.startsWith('refuse:')) throw Object.assign(new AppError(502, `Payout service: ${f.slice(7)}`, 'wise_error', f.slice(7)), { httpStatus: 422 });
+      const tr = await real.createTransfer(a);
+      if (f === 'unknown_after') throw lost('createTransfer');
+      return tr;
+    },
+    async fund(id) {
+      const f = take('fund');
+      if (f === 'unknown_before') throw lost('fund');
+      if (f === 'created') return { status: 'CREATED' };
+      if (f.startsWith('rejected:')) return { status: 'REJECTED', errorCode: f.slice(9) };
+      if (f.startsWith('throw:')) throw Object.assign(new AppError(502, `Payout service: ${f.slice(6)}`, 'wise_error', f.slice(6)), { httpStatus: 403 });
+      const r = await real.fund(id);
+      if (f === 'unknown_after') throw lost('fund');
+      return r;
+    },
+    async transferRequirements(a) {
+      const f = take('transferRequirements');
+      if (f === 'unknown') throw lost('transferRequirements');
+      const list = await real.transferRequirements(a);
+      return f === 'purpose' ? [...list, { key: 'sourceOfFunds', required: true, refresh: false, values: [{ key: 'GIFT', name: 'A gift' }, { key: 'LOAN', name: 'A loan' }] }] : list;
+    },
+    async getTransfer(id) { if (take('getTransfer') === 'unknown') throw lost('getTransfer'); return real.getTransfer(id); },
+    async findTransfer(a) { if (take('findTransfer') === 'unknown') throw lost('findTransfer'); return real.findTransfer(a); },
+    async cancelTransfer(id) { if (take('cancelTransfer') === 'unknown') throw lost('cancelTransfer'); return real.cancelTransfer(id); },
+    async gbpBalance() { if (take('gbpBalance') === 'unknown') throw lost('gbpBalance'); return real.gbpBalance(); },
+  };
+  return api;
+}
+
 // ---- scheduled jobs on demand ------------------------------------------------------------------------------------
 const JOBS: Record<string, (env: Env) => Promise<unknown>> = {
   'stripe events': (env) => retryStripeEvents(env),
@@ -332,11 +410,33 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
   if (p === 'event' && m === 'POST') { const b = await body(); return J(await deliver(env, ctx, origin, b.event || b, b.event ? b : {})); }
   if (p === 'cron' && m === 'POST') return J({ ran: await cron(env, String((await body()).cron || '*/10 * * * *')) });
   if (p === 'job' && m === 'POST') {
-    const name = String((await body()).job || ''), fn = JOBS[name];
+    const b = await body(), name = String(b.job || ''), fn = JOBS[name];
     if (!fn) return J({ error: 'unknown job', jobs: Object.keys(JOBS) }, 400);
     let result: unknown = null;
-    await runJob(env, name, async () => { result = await fn(env); });
-    return J({ job: name, result, run: await env.DB.prepare('SELECT * FROM job_runs WHERE job = ?').bind(name).first() });
+    // { job: 'payouts', wise: { fund: 'unknown_after' }, max: 5 }: the payout run with chosen Wise answers (faultyWise)
+    const faults: string[] = [];
+    const run = name === 'payouts' && (b.wise || b.max) ? async () => runPayouts(env, await getSettings(env), b.wise ? faultyWise(env, b.wise, faults) : wise(env), Number(b.max) || 20) : () => fn(env);
+    await runJob(env, name, async () => { result = await run(); });
+    return J({ job: name, result, faults, run: await env.DB.prepare('SELECT * FROM job_runs WHERE job = ?').bind(name).first() });
+  }
+  if (p === 'payout' && m === 'POST') {
+    // A payout step with chosen Wise answers (faultyWise), through the platform's own functions. The routes' own guards
+    // (sign-in, second factor, rate limits) are not in this path: they are tested on the real routes.
+    //   { user, action: 'bind', type, details, wise: { createRecipient: 'verify:NAME_MATCHING:PARTIAL_FAILURE:J Smith' } }
+    //   { user, action: 'request', amount_pence, wise: { quote: 'lower:3' } }     { user, action: 'authorize', id, wise }
+    const b = await body(), faults: string[] = [], api = faultyWise(env, b.wise || {}, faults), s = await getSettings(env), user = String(b.user || '');
+    try {
+      const result = b.action === 'bind' ? await bindRecipient(env, s, user, { type: b.type, details: b.details }, api)
+        : b.action === 'request' ? await requestPayout(env, s, user, Number(b.amount_pence), api)
+        : b.action === 'authorize' ? await authorizePayout(env, user, String(b.id || ''), api)
+        : null;
+      if (result === null) return J({ error: 'action is bind, request or authorize' }, 400);
+      return J({ ok: true, result, faults });
+    } catch (e) {
+      const a = e as AppError & { fields?: unknown };
+      if (!(e instanceof AppError)) throw e;
+      return J({ ok: false, status: a.status, code: a.code, error: a.message, hint: a.hint ?? null, fields: a.fields ?? null, faults }, 200);
+    }
   }
   if (p === 'state') return J(await state(env, url.searchParams));
   if (p === 'mature' && m === 'POST') {

@@ -31,27 +31,32 @@ note('Wise webhook', `withdrawal ${q.id}, Wise transfer ${T} (${real} at Wise), 
 
 let S = 'Wise webhook';
 const body = JSON.stringify(stateChange(T, 'outgoing_payment_sent'));
-const n0 = (await rows(T)).length;
+// Wise's own deliveries for this transfer (waiting, processing) can arrive at any moment: only rows with the state the
+// refused requests claimed count as "stored"
+const claimed = async () => (await rows(T)).filter((r) => r.state === 'outgoing_payment_sent').length;
+const n0 = await claimed();
 const u1 = await raw('POST', '/api/wise/webhook', body, { 'content-type': 'application/json' });
 const u2 = await raw('POST', '/api/wise/webhook', body, { 'content-type': 'application/json', 'x-signature-sha256': 'AAAA' + Buffer.from('not a signature').toString('base64') });
 const u3 = await ev({ raw: body, own_key: true });
 const u4 = await ev({ raw: body, tamper: true });
 const u5 = await ev({ raw: body, unsigned: true });
-check(S, 'V1 an event with no signature, a made-up signature, a signature by another key, or a body changed after signing is refused (400) and nothing is stored', [u1.status, u2.status, u3.status, u4.status, u5.status].every((s) => s === 400) && (await rows(T)).length === n0, { unsigned: u1.status, garbage: u2.status, other_key: u3.status, tampered: u4.status, unsigned_via_harness: u5.status });
+check(S, 'V1 an event with no signature, a made-up signature, a signature by another key, or a body changed after signing is refused (400) and nothing is stored', [u1.status, u2.status, u3.status, u4.status, u5.status].every((s) => s === 400) && (await claimed()) === n0, { unsigned: u1.status, garbage: u2.status, other_key: u3.status, tampered: u4.status, unsigned_via_harness: u5.status });
 
 // a correctly signed event that claims more than Wise's own record says
 const d1 = 'paytest-' + rid(8), t0 = Date.now();
 const a1 = await ev({ raw: body, delivery: d1 }), ms = Date.now() - t0;
+// the route answers at once and works on the event after; when the scheduled run holds the lease the event waits for a run
+await waitFor(async () => { const r = (await rows(T)).find((x) => x.id === d1); if (r?.processed_at) return true; await job('payouts'); return false; }, 90000, 4000);
 p = await payout(q.id);
 const e1 = (await rows(T)).find((r) => r.id === d1);
 check(S, 'V2 a signed event is stored and answered at once (Wise asks for an answer within 5 seconds)', a1.status === 200 && a1.json?.received === true && !!e1 && e1.event_type === 'transfers#state-change' && ms < 5000, { answer: a1.json, ms });
-check(S, 'V3 the event\'s own claim ("sent") is not believed: the withdrawal follows Wise\'s record of the transfer, which has not moved', p.status !== 'sent' && !p.sent_at && p.wise_status === real, { platform_status: p.status, wise_status: p.wise_status, wise_record: real, event_claimed: 'outgoing_payment_sent' });
+check(S, 'V3 the event\'s own claim ("sent") is not believed: the withdrawal follows Wise\'s record of the transfer, which has not moved', !!e1?.processed_at && p.status !== 'sent' && !p.sent_at && p.wise_status === (await wise('GET', '/v1/transfers/' + T)).json?.status && p.wise_status !== 'outgoing_payment_sent', { platform_status: p.status, wise_status: p.wise_status, wise_record: real, event_claimed: 'outgoing_payment_sent' });
 const a2 = await ev({ raw: body, delivery: d1 });
 check(S, 'V4 the same delivery again (Wise retries with the same X-Delivery-Id) is recognised as a duplicate and stored once', a2.status === 200 && a2.json?.duplicate === true && (await rows(T)).filter((r) => r.id === d1).length === 1, a2.json);
 const a3 = await ev({ raw: body });
-const hashed = (await rows(T)).length;
+const hashed = await claimed();
 const a3b = await ev({ raw: body });
-check(S, 'V5 without a delivery id the body itself identifies the delivery: the same body twice is stored once', a3.status === 200 && a3b.json?.duplicate === true && (await rows(T)).length === hashed, [a3.json, a3b.json]);
+check(S, 'V5 without a delivery id the body itself identifies the delivery: the same body twice is stored once', a3.status === 200 && a3b.json?.duplicate === true && (await claimed()) === hashed, [a3.json, a3b.json]);
 
 // a transfer the platform does not know
 const unknown = '99' + String(Date.now()).slice(-8), d2 = 'paytest-' + rid(8);

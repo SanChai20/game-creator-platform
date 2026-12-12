@@ -7,7 +7,10 @@ set -e
 cd "$(dirname "$0")/.."
 NAME="${PAYTEST_NAME:-gcp-staging}"
 HOST="${PAYTEST_ORIGIN:-https://gcp-staging.sanchai-a65.workers.dev}"
-D1="${PAYTEST_D1_ID:?the test database id}" KV="${PAYTEST_KV_ID:?the test KV namespace id}"
+# the test database and KV namespace are found by name when their ids are not given
+D1="${PAYTEST_D1_ID:-$(npx wrangler d1 list --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{try{console.log((JSON.parse(s).find((x)=>x.name===process.argv[1])||{}).uuid||"")}catch{console.log("")}})' "$NAME-db")}"
+KV="${PAYTEST_KV_ID:-$(npx wrangler kv namespace list 2>/dev/null | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{try{console.log((JSON.parse(s.slice(s.indexOf("["))).find((x)=>x.title===process.argv[1])||{}).id||"")}catch{console.log("")}})' "$NAME-oauth")}"
+[ -n "$D1" ] && [ -n "$KV" ] || { echo "could not find the test database ($NAME-db) or KV namespace ($NAME-oauth): set PAYTEST_D1_ID and PAYTEST_KV_ID"; exit 1; }
 [ "${PAYTEST_SKIP_BUILD:-}" = 1 ] || { node scripts/prepare.mjs >/dev/null; npm run build >/dev/null; }
 NAME="$NAME" HOST="$HOST" D1="$D1" KV="$KV" python3 - <<'PY'
 import re, os
@@ -35,4 +38,10 @@ PY
 if grep -v '^\s*//' wrangler.paytest.jsonc | grep -q '"gcp-db"\|"bucket_name": "gcp-games"\|custom_domain\|hearthcade\.com"'; then echo "the generated config still points at production"; exit 1; fi
 npx wrangler d1 migrations apply "$NAME-db" --remote -c wrangler.paytest.jsonc
 npx wrangler deploy -c wrangler.paytest.jsonc
+# PAYTEST_ROTATE_KEY=1: a new key for the /t/ routes, written to paytest/out/key (not committed). A session that does
+# not have the current key gets in this way; the old key stops working.
+if [ "${PAYTEST_ROTATE_KEY:-}" = 1 ]; then
+  mkdir -p paytest/out && node -e 'process.stdout.write(require("crypto").randomBytes(24).toString("hex"))' > paytest/out/key
+  npx wrangler secret put PAYTEST_KEY -c wrangler.paytest.jsonc < paytest/out/key >/dev/null && echo "new PAYTEST_KEY written to paytest/out/key"
+fi
 echo "deployed $(git log --oneline -1)"
