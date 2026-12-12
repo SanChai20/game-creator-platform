@@ -273,6 +273,15 @@ export function signalsFor(f: Facts, st: RiskSettings, a: Allow = emptyAllow()):
   return out.filter((s) => !a.signal.has(s.code));
 }
 
+/** Sales that show two weak facts of different kinds at once (design §6.2): a link to the creator together with a risky
+ *  payment rating or a ghost buyer. Each such sale is held for review on its own; nothing else is. */
+export function doubleWeakSales(f: Facts, st: RiskSettings, a: Allow = emptyAllow()): SaleRef[] {
+  const byPayer = new Map<string, Set<string>>();
+  for (const s of f.sales) if (s.at > f.at - 90 * DAY && s.net) byPayer.set(s.net, (byPayer.get(s.net) || new Set()).add(s.payer));
+  const crowded = new Set([...byPayer].filter(([, p]) => p.size >= 3).map(([n]) => n));
+  return refs(f.sales.filter((s) => s.at > f.at - 30 * DAY && !s.refunded && weakLink(f, s, a, crowded) && (s.radar === 'elevated' || isGhost(f, s, st))));
+}
+
 export type Tier = 'new' | 'established';
 export function trustTier(f: Facts, st: RiskSettings): Tier {
   const l = f.lifetime;
@@ -465,13 +474,25 @@ export async function evaluateCreator(env: Env, st: RiskSettings, creatorId: str
     }
     for (const r of s.sales) await env.DB.prepare('INSERT OR IGNORE INTO risk_signal_sales (signal_id, item, sale_id) VALUES (?, ?, ?)').bind(id, r.item, r.id).run();
     // only strong or conclusive evidence in hold mode holds money, and only on the sales it names (I3, I5)
-    if (mode === 'hold' && s.strength !== 'weak') for (const r of s.sales) await holdSale(env, r.item, r.id, `risk model: ${s.code}`);
+    // a sale a person already released stays released: their decision stands over the same evidence
+    if (mode === 'hold' && s.strength !== 'weak') for (const r of s.sales) if (!(await decided(env, r))) await holdSale(env, r.item, r.id, `risk model: ${s.code}`);
+  }
+
+  // a single sale with two weak facts of different kinds is held for review (only that sale)
+  if (st.risk_mode_sale_double_weak === 'hold') for (const r of doubleWeakSales(facts, st, allow)) {
+    if (!(await heldOrDecided(env, r))) await holdSale(env, r.item, r.id, 'risk model: two weak facts on one sale');
   }
 
   // expiry: a signal whose conditions stopped holding expires after its period; red lines and conclusive ones never do
   await env.DB.prepare("UPDATE risk_signals SET status = 'expired' WHERE creator_id = ? AND status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?").bind(creatorId, at).run();
   return { ...(await updateCase(env, creatorId, facts, st, at, events)), signals: found };
 }
+
+const holdOf = async (env: Env, r: SaleRef) =>
+  (await env.DB.prepare(`SELECT risk_hold FROM ${r.item === 'skill' ? 'skill_purchases' : 'purchases'} WHERE id = ?`).bind(r.id).first<{ risk_hold: string | null }>())?.risk_hold ?? null;
+/** A person released this sale's hold before. */
+const decided = async (env: Env, r: SaleRef) => !!(await holdOf(env, r))?.startsWith('resolved:');
+const heldOrDecided = async (env: Env, r: SaleRef) => !!(await holdOf(env, r));
 
 /** Recomputes the creator's case from the stored active signals. */
 export async function updateCase(env: Env, creatorId: string, facts: Facts | null, st: RiskSettings, at = now(), events: [string, Record<string, unknown>][] = []): Promise<{ level: number; shadowLevel: number }> {

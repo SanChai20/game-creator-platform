@@ -2,6 +2,7 @@
 // code, its files and its look, and compares them with the live games of other creators (only versions that existed
 // before this one). Code everyone starts from (templates, kits, libraries) is ignored. Clear copies and uploads
 // that are not games fail the check; Workers AI's decision models (Clef) are asked only about borderline cases, under a daily cap.
+import { recordContentEvent } from './risk';
 import { AppError, type Env, type Project, type Version } from './env';
 import { ensureVersionMeta, logEvent, verKey } from './projects';
 import { getSettings } from './settings';
@@ -316,6 +317,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
       if (!s.content_block) { c.ok = true; c.detail = `Warning: ${c.detail}`; report.warnings = [...(report.warnings || []), `${c.label}: ${content.reason}`]; }
       checks.push(c);
       await logEvent(env, p.id, 'content_flagged', `${content.category}: ${content.reason}`.slice(0, 300), v.n, 'content');
+      await recordContentEvent(env, p.id, v.n, 'refused', content.category).catch((e) => console.error('risk content event failed', (e as Error).message));
     } else checks.push({ id: 'content', ok: true, label: 'Safe for players', detail: content.by === 'ai' ? `Reviewed from ${content.ai?.frames || 0} frame(s) of the game in play: nothing disallowed, and nothing beyond the declared content.` : 'Rule check: nothing disallowed found (the AI review was not available).', hint: '' });
   }
 
@@ -376,6 +378,7 @@ export async function guardListing(env: Env, p: Project, next: ListingText): Pro
     const r = contentRules(text, (await liveDeclared(env, p)) as any) as { reason?: string; category?: string } | null;
     if (r?.reason) {
       await logEvent(env, p.id, 'content_flagged', `listing: ${r.category}: ${r.reason}`.slice(0, 300), p.live_version ?? null, 'content');
+      await recordContentEvent(env, p.id, p.live_version ?? null, 'refused', r.category).catch((e) => console.error('risk content event failed', (e as Error).message));
       throw new AppError(409, `This listing change was not saved: ${r.reason} A live game's listing follows the same content rules as a release.`, 'listing_refused');
     }
   }
@@ -409,6 +412,7 @@ export async function guardCover(env: Env, p: Project, bytes: Uint8Array, lang =
   const r = await contentCheck({ listing: { title: p.title, tagline: p.tagline, description: p.description }, shot: bytes, content: await liveDeclared(env, p), ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed });
   if (!r.ok && s.content_block) {
     await logEvent(env, p.id, 'content_flagged', `cover (${lang}): ${r.category}: ${r.reason}`.slice(0, 300), p.live_version ?? null, 'content');
+    await recordContentEvent(env, p.id, p.live_version ?? null, 'refused', r.category).catch((e) => console.error('risk content event failed', (e as Error).message));
     throw new AppError(409, `This cover was not saved: ${r.reason}`, 'cover_refused');
   }
 }

@@ -438,7 +438,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   }, [site, path, licensed, activeProjectId, activeProject?.title, lang]);
 
   const adminActiveTab = path === '/' || path === '/admin' ? 'overview' : (path.match(/^\/(?:admin\/)?([a-z]+)/)?.[1] || 'overview');
-  const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', money: 'coin', reports: 'flag' };
+  const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', money: 'coin', risk: 'shield', reports: 'flag' };
 
   const paletteItems = useMemo<PaletteItem[]>(() => {
     if (site === 'admin') {
@@ -865,7 +865,7 @@ function AdminRoutes({ user, onLogout }: { user: Me | null; onLogout: () => void
   if (path === '/account') return <Account />;
   let m: RegExpMatchArray | null;
   if (path === '/' || path === '/overview' || path === '/admin' || path === '/admin/overview') return <Admin tab="overview" />;
-  if ((m = path.match(/^\/(?:admin\/)?(settings|users|games|money|reports|helpdesk)$/))) return <Admin tab={m[1]} />;
+  if ((m = path.match(/^\/(?:admin\/)?(settings|users|games|money|risk|reports|helpdesk)$/))) return <Admin tab={m[1]} />;
   return <NotFound />;
 }
 

@@ -608,6 +608,11 @@ export const ERRORS = {
   "support.many_today": "You opened several requests today. Add to an open one instead.",
   "support.request_full": "This request is full. Open a new one.",
   "support.write_answer_first": "Write the answer first.",
+  "risk.note_required": "Write a note: why this decision (it goes in the case record).",
+  "risk.select_sales": "Select the sales first.",
+  "risk.sale_not_creator": "Sale {id} is not this creator's.",
+  "risk.no_signal": "No such signal on this case.",
+  "risk.unknown_action": "Unknown action.",
 };
 
 const esc = (s) => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');

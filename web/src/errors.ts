@@ -604,6 +604,11 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "support.many_today": (p) => t("You opened several requests today. Add to an open one instead.", "你今天已经提交了好几条请求。请在已有的请求里补充。", p),
   "support.request_full": (p) => t("This request is full. Open a new one.", "这条请求已满，请新建一条。", p),
   "support.write_answer_first": (p) => t("Write the answer first.", "请先写回复。", p),
+  "risk.note_required": (p) => t("Write a note: why this decision (it goes in the case record).", "写一条备注：说明做出此决定的原因（会记入案件记录）。", p),
+  "risk.select_sales": (p) => t("Select the sales first.", "请先选择销售。", p),
+  "risk.sale_not_creator": (p) => t("Sale {id} is not this creator's.", "销售 {id} 不属于这位创作者。", p),
+  "risk.no_signal": (p) => t("No such signal on this case.", "此案件中没有这个信号。", p),
+  "risk.unknown_action": (p) => t("Unknown action.", "未知的操作。", p),
 };
 
 /** The message for an error key in the current language, or null for a key this build does not know. */

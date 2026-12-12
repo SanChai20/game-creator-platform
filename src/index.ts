@@ -664,7 +664,7 @@ async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: stri
 /** The addresses the web app has a page for (web/src/main.tsx Routes); anything else is a not-found page. */
 const PLAY_PATHS = /^\/(?:|browse|categories|queue|redeem|collections|clips|tv|jams|login|signup|verify|forgot|reset|account|library|purchases|gifts|create|creator-store|docs|download|license|team|console|device|legal|support|offline|authorize|playtest|clip|bundles|u|c|g|creator)(?:\/.*)?$/;
 const CREATOR_PATHS = /^\/(?:|console|create|creator-store|docs|team|license|workbench|login|signup|verify|forgot|reset|account|device|offline)(?:\/.*)?$/;
-const ADMIN_PATHS = /^\/(?:|overview|settings|users|games|money|reports|admin|claim-admin|login|forgot|reset|account|offline)(?:\/.*)?$/;
+const ADMIN_PATHS = /^\/(?:|overview|settings|users|games|money|risk|reports|admin|claim-admin|login|forgot|reset|account|offline)(?:\/.*)?$/;
 const knownAppPath = (path: string, site: Site = 'play') =>
   site === 'creator' ? CREATOR_PATHS.test(path) : site === 'admin' ? ADMIN_PATHS.test(path) : PLAY_PATHS.test(path);
 
