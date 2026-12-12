@@ -524,6 +524,9 @@ test('N2: a transfer purpose is taken only on a whole match, never "Rent or othe
   assert.equal(W.pickPurpose([...guide, { key: 'x.services', name: 'Services' }, { key: 'x.royalties', name: 'Royalties' }]).key, 'x.royalties', 'royalties first');
   assert.equal(W.pickPurpose([{ key: 'GOODS', name: 'Goods' }, { key: 'SERVICES', name: 'Services' }]).key, 'SERVICES');
   assert.equal(W.pickPurpose([{ key: 'x', name: 'Interpretation service' }, { key: 'y', name: 'Financial services' }]), null);
+  assert.equal(W.pickPurpose([{ key: 'verification.transfers.purpose.financial.services', name: 'Financial services' },
+    { key: 'verification.transfers.purpose.pay.for.goods.or.services', name: 'Paying for goods or services' }]), null, 'dotted keys match only as a whole');
+  assert.equal(W.pickPurpose([{ key: 'verification.transfers.purpose.services', name: 'Business services' }]).key, 'verification.transfers.purpose.services');
   assert.equal(W.pickPurpose(guide.slice(0, 6)), null, 'nothing accepted: the payout is held');
 });
 
