@@ -46,7 +46,7 @@ export function useBuyConsent() {
         <Button variant="primary" disabled={!ok} onClick={() => finish(true)}>{t('Continue to payment', '前往付款')} · {open.price}</Button>
       </>}>
       <div className="hc-col" style={{ gap: 14 }}>
-        <p className="hc-mute hc-small">{t('You pay on the next page, with Stripe.', '你将在下一页通过 Stripe 付款。')}</p>
+        <p className="hc-mute hc-small">{t('You pay on the next page, on our secure checkout.', '你将在下一页的安全结账页面付款。')}</p>
         <ConsentCheck kind={open.kind} giftFor={open.giftFor} checked={ok} onChange={setOk} />
       </div>
     </Modal>

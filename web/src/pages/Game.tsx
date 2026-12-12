@@ -677,7 +677,7 @@ export function Game({ slug }: { slug: string }) {
               {data.refund && !data.is_owner && <RefundBox st={data.refund as RefundState} title={title} onDone={reload} compact />}
               {locked && config.payments && (
                 <p className="hc-faint fs-xs">
-                  {t('Sold by {seller}. Payments by Stripe.', '由 {seller} 销售，付款由 Stripe 处理。', { seller: OPERATOR.name })} <Link to="/legal/purchases" className="hc-link">{legalTitle('purchases')}</Link> · <Link to="/legal/refunds" className="hc-link">{legalTitle('refunds')}</Link>
+                  {t('Sold by {seller}.', '由 {seller} 销售。', { seller: OPERATOR.name })} <Link to="/legal/purchases" className="hc-link">{legalTitle('purchases')}</Link> · <Link to="/legal/refunds" className="hc-link">{legalTitle('refunds')}</Link>
                 </p>
               )}
             </div>
