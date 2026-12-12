@@ -701,6 +701,7 @@ test('sandbox F5: a sale whose fee cannot be read goes to the settlement holds, 
     assert.match(row(env).settlement_issue, /^fee unreadable: /);
     assert.ok((await P.adminPayouts(env)).settlement_holds.some((h) => h.id === row(env).id), 'shown to admins');
     assert.equal(env.DB.sql.prepare("SELECT evidence_hold FROM creator_ledger WHERE ref = ? AND kind = 'sale'").get(row(env).id).evidence_hold, 1, 'its earnings wait');
+    assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM creator_ledger WHERE ref = ? AND evidence_hold = 0 AND amount_cents != 0').get(row(env).id).n, 0, 'every line of the sale waits');
     assert.equal(await P.releaseSettlementHold(env, 'game', row(env).id, 'checked in Stripe'), true);
     assert.equal(row(env).settlement_issue, null);
     assert.equal(row(env).fee_attempts, 0);
@@ -709,6 +710,22 @@ test('sandbox F5: a sale whose fee cannot be read goes to the settlement holds, 
     assert.equal(await P.fillProcessingFees(env), 1, 'a released sale is looked up whatever its age');
     assert.equal(row(env).processing_cents, 35);
   } finally { globalThis.fetch = real; }
+});
+
+test('sandbox F5: a refunded sale held for its fee does not take the refund out of the creator\'s other sales', async () => {
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'sale_refund', -(SELECT SUM(amount_cents) FROM creator_ledger WHERE ref = ?1), 'gbp', ?1, 'refund', 0, 0, 'test:refund')").run(row(env).id);
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, currency, ref, note, available_at, created_at, event_key) VALUES ('u_maker', 'sale', 1000, 'gbp', 'other_sale', 'other', 0, 0, 'test:other')").run();
+  env.DB.sql.prepare('UPDATE creator_ledger SET available_at = 0').run();
+  const before = (await P.balanceOf(env, 'u_maker'));
+  assert.equal(before.available, 1000);
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ id: 'pi_1', latest_charge: { balance_transaction: null } }), { status: 200 });
+  try { for (let i = 0; i < 20; i++) await P.fillProcessingFees(env); } finally { globalThis.fetch = real; }
+  assert.match(row(env).settlement_issue, /^fee unreadable: /);
+  const after = await P.balanceOf(env, 'u_maker');
+  assert.equal(after.available, 1000, 'the other sale is still withdrawable in full');
 });
 
 test('sandbox F7: a returned payout keeps no hold reason or next check', async () => {

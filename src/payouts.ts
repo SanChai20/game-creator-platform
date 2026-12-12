@@ -1155,7 +1155,9 @@ export async function fillProcessingFees(env: Env, max = 50): Promise<number> {
       const [, held] = await env.DB.batch([
         env.DB.prepare(`UPDATE ${table} SET fee_attempts = fee_attempts + 1 WHERE id = ?`).bind(r.id),
         env.DB.prepare(`UPDATE ${table} SET settlement_issue = ? WHERE id = ? AND settlement_issue IS NULL AND fee_attempts >= ?`).bind(`${FEE_UNREAD}Stripe's processing fee for ${r.payment_intent} could not be read after ${FEE_ATTEMPTS} tries`, r.id, FEE_ATTEMPTS),
-        env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 1 WHERE ref = ? AND kind = ? AND amount_cents > 0 AND EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND settlement_issue LIKE '${FEE_UNREAD}%')`).bind(r.id, r.item === 'skill' ? 'skill_sale' : 'sale', r.id),
+        // every line of the sale (its credit and any refund or dispute debits so far), so only what is left of it waits
+        // and a reversal already booked does not come out of the creator's other sales
+        env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 1 WHERE ref = ? AND amount_cents != 0 AND EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND settlement_issue LIKE '${FEE_UNREAD}%')`).bind(r.id, r.id),
       ]);
       if (held.meta.changes) await moneyAlertMail(env, 'A sale\'s processing fee could not be read', [`${r.item === 'skill' ? 'Skill' : 'Game'} sale ${r.id} (${r.payment_intent}): Stripe's processing fee could not be read after ${FEE_ATTEMPTS} tries, so its earnings are held.`,
         'Check the charge in Stripe, then release the settlement hold in the admin payouts page: the fee is looked up again.']).catch(() => 0);
