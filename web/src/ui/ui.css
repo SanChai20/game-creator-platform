@@ -342,6 +342,10 @@ a.gtag:hover { background: var(--fill-2); color: var(--text); }
 /* ---- Covers & Thumbs -------------------------------------------------------------------------- */
 .hc-cover { position: relative; display: block; aspect-ratio: 16 / 10; border-radius: var(--r-card); overflow: hidden; background: var(--key); isolation: isolate; }
 .hc-cover > img { width: 100%; height: 100%; object-fit: cover; transition: transform var(--dur-slow) var(--ease); }
+.hc-cover > img.cover-motion { position: absolute; inset: 0; }
+/* A moving cover (web/src/cover-motion.tsx) over the still one: invisible until it is really playing, then a fade. */
+.cover-motion { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; pointer-events: none; transition: opacity var(--dur-slow) var(--ease); }
+.cover-motion.on { opacity: 1; }
 .hc-cover.is-tall { aspect-ratio: 3 / 4; }
 .hc-cover.is-square { aspect-ratio: 1; }
 .hc-cover.is-wide { aspect-ratio: 21 / 9; }

@@ -42,6 +42,7 @@ import { currentChecks, gateError, gateView, recordGate, releaseGate, storedGate
 import { PRICE_NOW_SQL, applySale, checkoutExpiry, saleOf, saleView } from '../sales';
 import { exportZip, planExport } from '../youtube-export';
 import { checkCover, COVER, imageSize } from '../cover-spec.js';
+import { MOTION, removeCoverVideo, reviewPassOk, storeCoverVideo } from '../cover-motion';
 import { ensureCompat, ensureVersionMeta, getProject, getVersion, listFiles, logEvent, ownedProject, publicVersion, updateProjectMeta, versionEligible } from '../projects';
 import { budgetOf, latestRequest } from '../storage';
 import { getSettings, SETTING_DEFS } from '../settings';
@@ -114,7 +115,9 @@ function card(origin: string, r: Record<string, any>, at = now()) {
   // carries the regular price (struck through in the store), the percent off and when the sale ends
   const sale = saleOf(r as Project, at);
   return {
-    id: r.id, slug: r.slug, title: r.title, tagline: r.tagline, tags: normalizeStoredTags(parseJson<string[]>(r.tags, [])), /* only genres and tags on the platform list */ cover: media(origin, r.cover_key), portrait: media(origin, r.portrait_key ?? null), price_cents: sale ? sale.price_cents : r.price_cents,
+    id: r.id, slug: r.slug, title: r.title, tagline: r.tagline, tags: normalizeStoredTags(parseJson<string[]>(r.tags, [])), /* only genres and tags on the platform list */ cover: media(origin, r.cover_key), portrait: media(origin, r.portrait_key ?? null),
+    // the moving cover (src/cover-motion.ts), never for an adults-only game, whose cover the store blurs
+    cover_video: matureList(r).length ? null : media(origin, r.cover_video_key ?? null), price_cents: sale ? sale.price_cents : r.price_cents,
     sale: sale && { regular_cents: sale.regular_cents, percent_off: sale.percent_off, ends_at: sale.ends_at },
     trial_minutes: r.price_cents > 0 ? Number(r.trial_minutes) || 0 : 0,   // the web app also applies the platform's trial settings
     plays: r.plays, minutes: Math.round(r.seconds / 60), rating: r.rating_count ? Math.round((r.rating_sum / r.rating_count) * 10) / 10 : null, rating_count: r.rating_count,
@@ -1175,7 +1178,23 @@ async function dropOldCover(env: Env, oldKey: string | null | undefined, newKey:
 api.get('/console/projects/:id/cover', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
   c.header('cache-control', 'private, no-store');
-  return c.json({ cover: p.cover_key ? `${c.get('reqOrigin') || c.get('origin')}/api/media/${p.cover_key}` : null, spec: { width: COVER.width, height: COVER.height, max_bytes: COVER.max_bytes } });
+  const o = c.get('reqOrigin') || c.get('origin');
+  return c.json({ cover: p.cover_key ? `${o}/api/media/${p.cover_key}` : null, designed: hasDesignedCover(p), video: p.cover_video_key ? `${o}/api/media/${p.cover_video_key}` : null,
+    spec: { width: COVER.width, height: COVER.height, max_bytes: COVER.max_bytes }, video_spec: { max_bytes: MOTION.max_bytes, max_seconds: MOTION.max_seconds, min_width: MOTION.min_width, min_height: MOTION.min_height } });
+});
+// The moving cover (src/cover-motion.ts): an MP4, WebM or animated GIF that plays over the still cover. Played in the
+// platform's browser and reviewed before it is kept; the agent sets it with update_project {cover_video}.
+api.put('/console/projects/:id/cover-video', async (c) => {
+  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  await rateLimit(c.env, 'cover-video:' + u.id, 12, 3600);
+  const bytes = await bodyCapped(c.req.raw, MOTION.max_bytes, `A cover video must be under ${MOTION.max_bytes / 1024 / 1024} MB.`);
+  const r = await storeCoverVideo(c.env, p, bytes, c.get('origin'), u.name || u.id);
+  return c.json({ video: `${c.get('reqOrigin') || c.get('origin')}/api/media/${r.key}`, kind: r.kind, width: r.width, height: r.height, seconds: r.seconds });
+});
+api.delete('/console/projects/:id/cover-video', async (c) => {
+  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  await removeCoverVideo(c.env, p, u.name || u.id);
+  return c.json({ video: null });
 });
 api.put('/console/projects/:id/cover', async (c) => {
   const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
@@ -1792,7 +1811,7 @@ api.post('/games/:slug/reviews', async (c) => {
   return c.json({ ok: true });
 });
 
-const MEDIA_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+const MEDIA_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', ...MOTION.types };
 api.get('/media/*', async (c) => {
   const key = decodeURIComponent(new URL(c.req.url).pathname.replace(/^\/api\/media\//, ''));
   // shots/<project>/<version>[-play-i].ext, covers/<project>-<time>.ext and a language's cover covers/<project>-<lang>-<time>.ext
@@ -1801,22 +1820,31 @@ api.get('/media/*', async (c) => {
   if (!m || key.includes('..')) throw notFound();
   // Public only for a live game's cover and the pictures of versions that went live. A draft's, a removed game's or the
   // verifier's frames of an unpublished version are for the creator and admins.
-  const p = await c.env.DB.prepare('SELECT owner_id, status, cover_key, portrait_key, listing_i18n, coming_soon_at, published_at, hidden_at FROM projects WHERE id = ?').bind(m[2]).first<Project>();
+  const p = await c.env.DB.prepare('SELECT owner_id, status, cover_key, portrait_key, cover_video_key, listing_i18n, coming_soon_at, published_at, hidden_at FROM projects WHERE id = ?').bind(m[2]).first<Project>();
   if (!p) throw notFound();
+  const motion = m[1] === 'covers' && /\.(mp4|webm|gif)$/.test(key);
+  // the moving cover is public with the cover; the review browser reads a new one with a short-lived pass first
+  const reviewing = motion && await reviewPassOk(c.env, key, c.req.query('review'));
   const n = m[1] === 'shots' ? Number((m[3].match(/^(\d+)/) || [])[1]) : NaN;
   // a live game's covers: the main one and each listing language's (update_project covers)
-  const langCover = m[1] === 'covers' && (key === p.portrait_key || Object.values(parseJson<Record<string, { cover_key?: string; portrait_key?: string }>>(p.listing_i18n || '{}', {})).some((x) => x?.cover_key === key || x?.portrait_key === key));
+  const langCover = m[1] === 'covers' && (key === p.portrait_key || (!!p.cover_video_key && key === p.cover_video_key) || Object.values(parseJson<Record<string, { cover_key?: string; portrait_key?: string }>>(p.listing_i18n || '{}', {})).some((x) => x?.cover_key === key || x?.portrait_key === key));
   // ...and the covers of a game announced on a coming soon page (src/wishlist.js); its frames stay private until release
   const published = (p.status === 'live' && (key === p.cover_key || langCover || (Number.isInteger(n) && !!(await c.env.DB.prepare('SELECT 1 FROM versions WHERE project_id = ? AND n = ? AND published_at IS NOT NULL').bind(m[2], n).first())))) || ((isComingSoon(p) || (key === p.cover_key && !!(await c.env.DB.prepare("SELECT 1 FROM playtests WHERE project_id = ? AND status = 'open' AND closes_at > ?").bind(m[2], now()).first()))) && (key === p.cover_key || langCover));
   const u = c.get('user');
-  if (!published && !(u && (u.id === p.owner_id || u.role === 'admin'))) throw notFound();
+  if (!published && !reviewing && !(u && (u.id === p.owner_id || u.role === 'admin'))) throw notFound();
+  if (motion && !reviewing && key !== p.cover_video_key) throw notFound();   // a refused or replaced one is never served
   // Only pictures, typed by their name, never by what was stored with them: this is the platform's own origin, so an
   // object stored as HTML or SVG must never render here as a page.
   const type = MEDIA_TYPES[(key.match(/\.([a-z0-9]+)$/) || [])[1] || ''];
   if (!type) throw notFound();
-  const obj = await c.env.FILES.get(key);
+  // videos are read in ranges (Safari plays nothing without them, and every browser seeks with them)
+  const ranged = motion && !!c.req.header('range');
+  const obj = await c.env.FILES.get(key, ranged ? { range: c.req.raw.headers } : undefined);
   if (!obj) throw notFound();
-  return new Response(obj.body, { headers: {
+  const part = ranged && obj.range && 'offset' in obj.range ? { offset: obj.range.offset ?? 0, length: obj.range.length ?? obj.size - (obj.range.offset ?? 0) } : null;
+  return new Response(obj.body, { status: part ? 206 : 200, headers: {
+    ...(motion ? { 'accept-ranges': 'bytes' } : {}),
+    ...(part ? { 'content-range': `bytes ${part.offset}-${part.offset + part.length - 1}/${obj.size}`, 'content-length': String(part.length) } : {}),
     'content-type': type, 'cache-control': published ? 'public, max-age=3600' : 'private, no-store', etag: obj.httpEtag,
     'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox",
     // loadable by a cross-origin isolated page (a game that needs threads, src/index.ts withIsolation) and its frame

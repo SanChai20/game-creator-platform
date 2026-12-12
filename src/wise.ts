@@ -187,13 +187,17 @@ export const PURPOSE_ACCEPTED = [
   'services', 'service', 'software_development_service', 'software_development_services', 'it_services', 'it_service', 'computer_services', 'professional_services',
 ];
 const norm = (x: string) => String(x || '').trim().toLowerCase().replace(/[\s.\-/]+/g, '_');
-/** the accepted answer for one select field, or null: matched on whole normalised key, key tail or name */
+/** Wise's documented key prefixes for a transfer purpose and a source of funds; what follows is the value itself. */
+const PURPOSE_PREFIXES = ['verification.transfers.purpose.', 'verification.source.of.funds.'];
+/** the accepted answer for one select field, or null: the whole key, the whole key after a known prefix, or the whole
+ *  name must be one of PURPOSE_ACCEPTED ("...purpose.financial.services" or "Paying for goods or services" never match) */
 export function pickPurpose(values: { key: string; name: string }[]): { key: string; name: string } | null {
+  const forms = (v: { key: string; name: string }) => {
+    const k = String(v.key || ''), pre = PURPOSE_PREFIXES.find((x) => k.toLowerCase().startsWith(x));
+    return [norm(k), pre ? norm(k.slice(pre.length)) : null, norm(v.name)];
+  };
   for (const want of PURPOSE_ACCEPTED) {
-    const hit = values.find((v) => {
-      const k = norm(v.key), parts = String(v.key || '').split('.');
-      return k === want || norm(parts[parts.length - 1]) === want || norm(parts.slice(-2).join('.')) === want || norm(v.name) === want;
-    });
+    const hit = values.find((v) => forms(v).includes(want));
     if (hit) return hit;
   }
   return null;

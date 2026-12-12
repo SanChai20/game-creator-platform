@@ -359,7 +359,7 @@ export async function publishGate(env: Env, p: Project, v: Version): Promise<str
 // a cover) is checked here before it is stored: the content rules on the text, the title against other creators' live
 // games, and the cover by the content review when AI is available (otherwise it is logged for the admins to look at).
 const playedOnce = (p: Pick<Project, 'live_version' | 'published_at'>) => !!(p.live_version || (p as any).published_at);
-async function liveDeclared(env: Env, p: Project) {
+export async function liveDeclared(env: Env, p: Project) {
   const v = p.live_version ? await env.DB.prepare('SELECT * FROM versions WHERE project_id = ? AND n = ?').bind(p.id, p.live_version).first<Version>() : null;
   return v ? await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null) : null;
 }

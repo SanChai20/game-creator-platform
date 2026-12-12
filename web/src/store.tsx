@@ -8,6 +8,7 @@ import { ago, api, blurb, shown, count, CoverImg, GameTile, genreHue, genreName,
 import { Button, Icon, keyColorFor, coverFit, keyStyle, setDocumentKeyColor, wordFit } from './ui';
 import { creatorPath } from './follow';
 import { useTallFrame } from './portrait';
+import { CoverMotion } from './cover-motion';
 
 export { genreHue, genreName, lastVisit };
 export interface Genre { tag: string; n: number; covers?: string[]; group?: string | null }
@@ -227,6 +228,7 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
         <Link to={to} className={'art' + (tall ? ' is-portrait' : '')} aria-label={g.title}>
           {g.cover && !tall && <img className="art-bg" src={g.cover} alt="" aria-hidden="true" decoding="async" />}
           {tall && g.portrait ? <CoverImg g={g} src={g.portrait} lazy={false} /> : g.cover ? <CoverImg g={g} src={g.cover} lazy={false} /> : <span className="hc-cover-fallback" title={g.title} style={coverFit(g.title)}><span>{g.title}</span></span>}
+          {g.cover && !(tall && g.portrait) && <CoverMotion key={g.slug} src={g.cover_video} mature={g.mature} />}
           <MatureTag g={g} />
           {(g.playing ?? 0) > 0 ? (
             <span className="live"><i aria-hidden="true" />{t('{n} playing now', '{n} 人正在玩', { n: num(g.playing ?? 0) })}</span>
