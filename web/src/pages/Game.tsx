@@ -33,6 +33,7 @@ import { BundleLines, type BundleLine } from '../bundle-ui';
 import { AddToList } from '../collection-ui';
 import { CommunityBoard, ReviewReply } from '../community-ui';
 import { ClipSaveDialog, ClipsSection } from '../clip-ui';
+import { ClipRings } from '../clip-uploads';
 import { LevelsSection } from '../level-ui';
 import type { ClipTake } from '../player';
 
@@ -472,6 +473,7 @@ export function Game({ slug }: { slug: string }) {
                 <RecIcon />
               </Button>
             ))}
+            <ClipRings slug={slug} />
           </div>
         )}
 
@@ -718,7 +720,7 @@ export function Game({ slug }: { slug: string }) {
             {live && <CommunityBoard slug={slug} settings={settingsTo} />}
           </div>
 
-          {take && <ClipSaveDialog slug={slug} take={take} onClose={() => setTake(null)} />}
+          {take && <ClipSaveDialog slug={slug} game={title} take={take} onClose={() => setTake(null)} />}
           {user && live && !data.is_owner && <ReportGame slug={slug} />}
         </div>
 
