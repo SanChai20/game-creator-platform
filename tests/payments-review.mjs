@@ -942,3 +942,22 @@ test('re-verification 09 AC6: a withdrawal in a currency closed after authorisat
   assert.equal((await P.balanceOf(env, 'u_maker')).reserved, 0);
   balanced(env);
 });
+
+test('audit R09/E11: the fallback review also accepts a check result at Wise first; an unaccepted result is never paid', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '200000', accountNumber: '55779911' } }, wise);
+  // the combination the audit built by hand: a fallback check whose result Wise wants accepted
+  env.DB.sql.exec("UPDATE payout_profiles SET verification_status = 'fallback', recipient_accept_required = 1, recipient_accept_quote = 'q_fb', recipient_holder = legal_name, tier2_status = 'approved' WHERE user_id = 'u_maker'");
+  const pr = () => env.DB.sql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_maker'").get();
+  assert.equal((await P.payoutGate(env, S, pr()))?.reason, 'recipient_review');
+  const refusing = Object.assign(Object.create(wise), { async acceptConfirmation() { throw new (await import('../src/env.ts')).AppError(502, 'Payout service: forbidden', 'wise_error'); } });
+  await assert.rejects(P.recordChecks(env, 'u_admin', 'u_maker', { fallback_doc: true }, refusing), /forbidden/);
+  assert.deepEqual([pr().verification_status, pr().recipient_accept_required], ['fallback', 1], 'nothing passed when Wise refuses');
+  await P.recordChecks(env, 'u_admin', 'u_maker', { fallback_doc: true }, wise);
+  assert.deepEqual([pr().verification_status, pr().recipient_accept_required], ['fallback_passed', 0]);
+  assert.deepEqual(wise.accepted, [{ id: pr().wise_recipient_id, quoteId: 'q_fb' }]);
+  // even a passed status is not paid while a result still waits for acceptance
+  env.DB.sql.exec("UPDATE payout_profiles SET verification_status = 'passed', recipient_accept_required = 1 WHERE user_id = 'u_maker'");
+  assert.equal((await P.payoutGate(env, S, pr()))?.reason, 'recipient_review');
+});
