@@ -615,3 +615,29 @@ test('safety track: a sign-in from a known device is not the pattern', async () 
   await P.runPayouts(env, S, wise);
   assert.equal(env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q.id).status, 'funding');
 });
+
+test('safety track: an open check keeps holding after the 72-hour window; an admin unlock supersedes a "no"', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  takeover(env);
+  await P.runPayouts(env, S, wise);
+  // the events age out of the window: the unanswered check still holds
+  env.DB.sql.exec(`UPDATE account_signins SET at = at - 5 * 86400000; UPDATE account_security SET at = at - 5 * 86400000; UPDATE payout_recipients SET created_at = created_at - 5 * 86400000; UPDATE payouts SET requested_at = requested_at - 5 * 86400000`);
+  await P.runPayouts(env, S, wise);
+  assert.equal(env.DB.sql.prepare('SELECT hold_reason FROM payouts WHERE id = ?').get(q.id).hold_reason, 'safety_hold');
+  const c = await Sf.openSafetyCheck(env, 'u_maker');
+  await Sf.answerSafety(env, 'u_maker', c.id, false);
+  await P.cancelUnfunded(env, 'u_maker', 'not me');
+  await Sf.unlockPayouts(env, 'u_maker');
+  assert.equal(await Sf.safetyGate(env, 'u_maker'), null, 'the "no" no longer cancels withdrawals after the unlock');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM safety_checks WHERE status = 'unlocked'").get().n, 1);
+});
+
+test('safety track: after an admin unlock, the earlier "no" no longer cancels withdrawals while the pattern still matches', async () => {
+  const { env, wise } = await readyToWithdraw(S);
+  takeover(env);
+  await P.runPayouts(env, S, wise);
+  await Sf.answerSafety(env, 'u_maker', (await Sf.openSafetyCheck(env, 'u_maker')).id, false);
+  assert.equal(await Sf.safetyGate(env, 'u_maker'), 'safety_no');
+  await Sf.unlockPayouts(env, 'u_maker');
+  assert.equal(await Sf.safetyGate(env, 'u_maker'), null);
+});

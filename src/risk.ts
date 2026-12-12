@@ -467,8 +467,10 @@ export async function evaluateCreator(env: Env, st: RiskSettings, creatorId: str
       await env.DB.prepare('UPDATE risk_signals SET last_seen = ?, expires_at = CASE WHEN status = \'confirmed\' THEN NULL ELSE ? END, evidence = ?, shadow = ? WHERE id = ?')
         .bind(at, expires, JSON.stringify({ ...s.evidence, keys }), shadow, open.id).run();
     } else {
-      id = 'rs_' + crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+      // the id follows from (creator, code, episode), so two evaluations racing on the same next episode write the same
+      // row and their sale links always point at a signal that exists
       const episode = (mine.at(-1)?.episode || 0) + 1;
+      id = await signalId(creatorId, s.code, episode);
       await env.DB.prepare('INSERT OR IGNORE INTO risk_signals (id, creator_id, code, family, strength, status, shadow, redline, episode, first_seen, last_seen, expires_at, evidence) VALUES (?, ?, ?, ?, ?, \'active\', ?, ?, ?, ?, ?, ?, ?)')
         .bind(id, creatorId, s.code, s.family, s.strength, shadow, s.redline ? 1 : 0, episode, at, at, expires, JSON.stringify({ ...s.evidence, keys: s.keys })).run();
       events.push(['signal', { code: s.code, strength: s.strength, shadow: !!shadow, cause }]);
@@ -481,7 +483,12 @@ export async function evaluateCreator(env: Env, st: RiskSettings, creatorId: str
 
   // a single sale with two weak facts of different kinds is held for review (only that sale)
   if (st.risk_mode_sale_double_weak === 'hold') for (const r of doubleWeakSales(facts, st, allow)) {
-    if (!(await heldOrDecided(env, r))) await holdSale(env, r.item, r.id, 'risk model: two weak facts on one sale');
+    if (!(await heldOrDecided(env, r))) {
+      await holdSale(env, r.item, r.id, 'risk model: two weak facts on one sale');
+      // the hold has a case, so it is in the queue and on the case page even with no creator-level signal
+      await env.DB.prepare('INSERT OR IGNORE INTO risk_cases (creator_id, level, level_since, updated_at) VALUES (?, 0, ?, ?)').bind(creatorId, at, at).run();
+      events.push(['double_weak_hold', { sale: r.id, item: r.item }]);
+    }
   }
 
   // expiry: a signal whose conditions stopped holding expires after its period; red lines and conclusive ones never do
@@ -494,6 +501,11 @@ const holdOf = async (env: Env, r: SaleRef) =>
 /** A person released this sale's hold before. */
 const decided = async (env: Env, r: SaleRef) => !!(await holdOf(env, r))?.startsWith('resolved:');
 const heldOrDecided = async (env: Env, r: SaleRef) => !!(await holdOf(env, r));
+
+async function signalId(creator: string, code: string, episode: number): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${creator}|${code}|${episode}`)));
+  return 'rs_' + [...d.slice(0, 10)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 /** Recomputes the creator's case from the stored active signals. */
 export async function updateCase(env: Env, creatorId: string, facts: Facts | null, st: RiskSettings, at = now(), events: [string, Record<string, unknown>][] = []): Promise<{ level: number; shadowLevel: number }> {
