@@ -1,9 +1,9 @@
-// Creator Docs (/docs): 3-column .ap-docs layout (left nav + prose article + right TOC).
+// Creator Docs (/docs): 2-column .ap-docs layout (section list, which marks the section in view, + prose article).
 import { useEffect, useState } from 'react';
 import { bytes, price, t, useApp } from '../lib';
 import { termLength } from './License';
 import { gameCommission, releaseTerms } from '../license-terms';
-import { Badge, Code, Table, Ticks } from '../ui';
+import { Code, Table, Ticks } from '../ui';
 import { ConnectChoice, starterPrompt } from './Creators';
 import { docsGroups } from './DocsSkeleton';
 
@@ -27,6 +27,14 @@ export function Docs() {
     return () => io.disconnect();
   }, []);
 
+  // On a narrow screen the section list is one sideways-scrolling row: keep the section in view visible in it.
+  useEffect(() => {
+    const row = document.querySelector<HTMLElement>('.ap-doc-links'), a = row?.querySelector<HTMLElement>(`a[href="#${active}"]`);
+    if (!row || !a || row.scrollWidth <= row.clientWidth) return;
+    const l = a.offsetLeft - row.offsetLeft, r = l + a.offsetWidth;
+    if (l < row.scrollLeft || r > row.scrollLeft + row.clientWidth - 32) row.scrollTo({ left: Math.max(0, l - 16), behavior: 'smooth' });
+  }, [active]);
+
   const groups = docsGroups();
 
   return (
@@ -45,7 +53,6 @@ export function Docs() {
       </nav>
 
       <article className="ap-doc">
-        <Badge tone="accent" style={{ width: 'max-content' }}>{t('Docs', '文档')}</Badge>
         <h1>{t('Make a game here', '在这里发布游戏')}</h1>
         <p>{t('Everything you need to go from a connected agent to a live web game.', '从连接智能体到网页游戏上线，你需要知道的一切。')}</p>
 
@@ -190,7 +197,7 @@ export function Docs() {
               ['listing_language', t('The language the title, tagline, description and cover are written in (worked out from the text when not set)', '标题、简介、描述与封面所用的语言（未设置时根据文字判断）'), false],
               ['listing_translations', t('The title, tagline, description and controls in every other platform language the game is played in. Players see the listing in their platform language when the game supports it, else in English, else in the game\'s own language. Required for each platform language the game declares.', '游戏支持的每种平台语言下的标题、简介、描述与操作说明。玩家的平台语言若被游戏支持，就以该语言显示，否则显示英文，再否则显示游戏自身的语言。游戏声明的每种平台语言都必须提供。'), true],
               ['covers', t('A cover per language (update_project), for covers that show the game\'s name or other text', '每种语言各自的封面（update_project），适用于带有游戏名称或其他文字的封面'), false],
-            ] as [string, string, boolean][]).map(([k, d, req]) => <tr key={k}><td className="hc-code">{k}</td><td>{d}</td><td>{req ? t('Required', '必填') : t('Recommended', '建议填写')}</td></tr>)}</tbody>
+            ] as [string, string, boolean][]).map(([k, d, req]) => <tr key={k}><td className="hc-code">{k}</td><td>{d}</td><td className="req">{req ? t('Required', '必填') : t('Recommended', '建议填写')}</td></tr>)}</tbody>
           </Table>
           <Code text={`// gcp.json, frozen with each version\n{\n  "requirements": { "graphics": "webgl2", "input": ["keyboard", "touch"], "devices": ["desktop", "mobile"] },\n  "languages": { "default": "en", "supported": [{ "code": "en" }, { "code": "ja", "subtitles": true }], "follows_platform": true },\n  "players": { "min": 1, "max": 4, "modes": ["single", "coop-online"] },\n  "content": { "violence": "cartoon", "flashing_lights": false },\n  "session_minutes": 10,\n  "progress": { "cloud_saves": true, "leaderboards": true },\n  "accessibility": ["pause-anytime", "remappable-controls"]\n}`} />
           <Ticks items={[
@@ -224,7 +231,7 @@ export function Docs() {
               ] as [string, string, string][]).map(([title, text, reach]) => (
                 <div key={reach}>
                   <span><b>{title}</b><small>{text}</small></span>
-                  <span className="r hc-code">{reach}</span>
+                  <span className="r hc-code">{reach.split(' · ').map((r) => <span key={r}>{r}</span>)}</span>
                 </div>
               ))}
             </div>
@@ -261,12 +268,6 @@ export function Docs() {
         </section>
       </article>
 
-      <aside className="toc">
-        <b>{t('On this page', '本页')}</b>
-        {groups.flatMap((g) => g.items).map(([id, label]) => (
-          <a key={id} href={`#${id}`} className={active === id ? 'on' : undefined} onClick={() => setActive(id)}>{label}</a>
-        ))}
-      </aside>
     </div>
   );
 }
