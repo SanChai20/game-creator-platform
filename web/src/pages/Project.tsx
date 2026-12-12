@@ -546,8 +546,8 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
           {s.paid_games_enabled && !user?.seller_ready && (
             <Notice tone={p.price_cents > 0 || p.skill_price_cents > 0 ? 'warn' : 'info'} actions={<Button size="sm" variant="primary" to="/console/earnings">{t('Add payout details', '填写打款资料')}</Button>}>
               {p.price_cents > 0 || p.skill_price_cents > 0
-                ? t('Players cannot buy this game or its skill until you add your payout details under Sales. We pay your share of each sale through Wise.', '在你于“销售”页填写打款资料之前，玩家无法购买这款游戏或其技能。你在每笔销售中的分成将通过 Wise 支付给你。')
-                : t('To set a price, first add your payout details under Sales. Players buy from the platform, and we pay your share of each sale through Wise.', '要设置价格，请先在“销售”页填写打款资料。玩家向平台购买，你在每笔销售中的分成将通过 Wise 支付给你。')}
+                ? t('Players cannot buy this game or its skill until you add your payout details under Sales. You withdraw your share of each sale to your own payout account.', '在你于“销售”页填写打款资料之前，玩家无法购买这款游戏或其技能。你在每笔销售中的分成可提现到你本人的收款账户。')
+                : t('To set a price, first add your payout details under Sales. Players buy from the platform, and you withdraw your share of each sale to your own payout account.', '要设置价格，请先在“销售”页填写打款资料。玩家向平台购买，你在每笔销售中的分成可提现到你本人的收款账户。')}
             </Notice>
           )}
           <div className="ap-split even">
@@ -572,7 +572,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                     <Button size="sm" variant="ghost" onClick={() => setPriceText(null)}>{t('Cancel', '取消')}</Button>
                   </div>
                 )}
-                {data.split ? <KeyValue items={[[t('Platform fee', '平台抽成'), gbp(data.split.cut ?? data.split.fee)], [t('You receive per sale, before Stripe’s fee', '每笔销售你获得（未扣 Stripe 手续费）'), gbp(data.split.net), 'good']]} />
+                {data.split ? <KeyValue items={[[t('Platform fee', '平台抽成'), gbp(data.split.cut ?? data.split.fee)], [t('You receive per sale', '每笔销售你获得'), gbp(data.split.net), 'good']]} />
                   : <p className="hc-small">{s.paid_games_enabled ? t('Free to play. Set a price between {min} and {max} to sell it; the platform keeps {cut}% of each sale.', '目前免费。可在 {min} 至 {max} 之间定价销售，平台从每笔销售中收取 {cut}%。', { min: gbp(s.game_price_min_cents), max: gbp(s.game_price_max_cents), cut: s.platform_fee_percent }) + processingNote(s) : t('Paid games are turned off on this platform.', '平台暂未开放付费游戏。')}</p>}
               </section>
               {s.paid_games_enabled && data.sale && <SaleCard id={id} regular={reg} sale={data.sale as SaleView} reload={reload} />}

@@ -97,7 +97,7 @@ Key facts:
 - Every game runs on every device: the platform's runtime adds touch controls, fullscreen, sound unlocking and Safari fixes to every game.
 - Six languages: English, 简体中文, 繁體中文, 日本語, 한국어, Español. Store listings are shown in the player's language.
 - Players sign in with a code sent to their email or with a passkey; free games, paid games, free trials, refunds within a day of buying.
-- Creators: a creator license is ${gbp(f.licenseTermCents)} for ${f.licenseTermDays} days or ${gbp(f.licenseLifetimeCents)} for life (one-time payments). Prices are in pounds sterling (GBP). Horylo LLC sells every game and build skill and keeps one commission of ${f.feePercent}% of the discounted price before tax (${f.feeOpenPercent}% when the game shares its build skill for free), which covers the Stripe and Wise fees it pays; creators withdraw their GBP earnings through Wise.
+- Creators: a creator license is ${gbp(f.licenseTermCents)} for ${f.licenseTermDays} days or ${gbp(f.licenseLifetimeCents)} for life (one-time payments). Prices are in pounds sterling (GBP). Horylo LLC sells every game and build skill and keeps one commission of ${f.feePercent}% of the discounted price before tax (${f.feeOpenPercent}% when the game shares its build skill for free), which covers the payment and payout fees it pays; creators withdraw their GBP earnings to their own payout account.
 - Copies of other creators' games are refused automatically; adult content is allowed only when declared, and is labelled 18+.
 
 ## Docs

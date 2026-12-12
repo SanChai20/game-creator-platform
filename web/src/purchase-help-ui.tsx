@@ -134,8 +134,8 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
     const ok = await ask({
       title: viewer === 'creator' ? t('Refund {price} to {name}?', '确定向 {name} 退款 {price} 吗？', { price: gbp(p.price_cents), name: c.buyer.name }) : t('Refund {price} to the buyer?', '确定向买家退款 {price} 吗？', { price: gbp(p.price_cents) }),
       body: viewer === 'creator'
-        ? t('It comes from your Stripe balance, the platform gives back its fee on this sale, and the buyer loses the game.', '款项从你的 Stripe 余额中退出，平台退回这笔销售的抽成，买家将失去这款游戏。')
-        : t('It comes from the creator\'s Stripe balance whatever the refund policy says, the platform gives back its fee, and the buyer loses the game.', '无论退款政策如何，款项都从创作者的 Stripe 余额中退出，平台退回抽成，买家将失去这款游戏。'),
+        ? t('The buyer gets their money back and loses the game, and your share of this sale is taken back.', '买家将收到退款并失去这款游戏，你在这笔销售中的分成会被扣回。')
+        : t('Whatever the refund policy says, the buyer gets their money back and loses the game, and the creator\'s share of this sale is taken back.', '无论退款政策如何，买家都将收到退款并失去这款游戏，创作者在这笔销售中的分成会被扣回。'),
       confirm: t('Refund', '退款'), danger: true,
     });
     if (!ok) return;

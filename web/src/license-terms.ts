@@ -24,5 +24,5 @@ export function gameCommission(s: Config['settings']) {
 
 /** Who bears the payment processing fee: the platform, out of its one commission (payments v7.3). Starts with a space. */
 export function processingNote(_s?: unknown): string {
-  return ' ' + t('Prices are in pounds (GBP). The commission covers Stripe and Wise fees; nothing else is deducted.', '价格以英镑（GBP）计。抽成已涵盖 Stripe 和 Wise 费用，不再另行扣除。');
+  return ' ' + t('Prices are in pounds (GBP). Payment and payout fees are already included in the commission; nothing else is deducted.', '价格以英镑（GBP）计。支付和提现手续费已包含在平台抽成里，不再另行扣除。');
 }

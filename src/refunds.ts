@@ -384,6 +384,7 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
   if (p.status !== 'paid') throw new AppError(400, 'Already refunded.', 'bad_request');
   // gifts are final for everyone; a refund that the law requires is made in the Stripe Dashboard, whose webhook takes the
   // game back and the creator's credit like any refund
+  if (p.gifted_by && as === 'creator') throw new AppError(409, 'Gifted games are non-refundable.', 'gift_non_refundable');
   if (p.gifted_by) throw new AppError(409, 'Gifted games are non-refundable. If a refund is required by law, refund the payment in the Stripe Dashboard: access and the creator\'s credit follow it.', 'gift_non_refundable');
   const open = await env.DB.prepare("SELECT id FROM refund_requests WHERE purchase_id = ? AND status = 'pending'").bind(p.id).first<{ id: string }>();
   let id = open?.id;

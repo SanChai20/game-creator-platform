@@ -117,7 +117,7 @@ export function License() {
         })}
       </div>
       <p className="hc-small lic-terms">
-        {t('The two licenses cannot be converted into each other, and while one is valid you cannot buy the other. Payment by Stripe.', '两种许可不能互相转换；在一种许可有效期内，不能购买另一种。通过 Stripe 支付。')}{' '}
+        {t('The two licenses cannot be converted into each other, and while one is valid you cannot buy the other.', '两种许可不能互相转换；在一种许可有效期内，不能购买另一种。')}{' '}
         <Link to="/legal/refunds">{t('Refund policy', '退款政策')}</Link>
       </p>
     </div>
@@ -138,7 +138,7 @@ function MyLicense() {
   const opens: [IconKind, string, string, string][] = [
     ['desk', '/console', t('Creator console', '创作者控制台'), t('Follow your games, previews and players.', '管理你的游戏、预览与玩家。')],
     ['wand', '/console/workbench', t('Workbench', '工作台'), releaseTerms(config.settings)],
-    ['coin', '/console/earnings', t('Sell your games', '出售游戏'), t('Sell games and earn a share of each sale, paid to you through Wise.', '出售游戏并从每笔销售中获得分成，通过 Wise 支付给你。')],
+    ['coin', '/console/earnings', t('Sell your games', '出售游戏'), t('Sell games and earn a share of each sale, withdrawn to your own payout account.', '出售游戏并从每笔销售中获得分成，可提现到你本人的收款账户。')],
     ['tag', '/creator-store', t('Creator Store', '创作者商店'), t('Share and sell the skills your agent builds.', '分享和出售你的智能体构建的技能。')],
   ];
 

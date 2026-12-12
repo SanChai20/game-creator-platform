@@ -113,7 +113,7 @@ export async function commissionChangeMail(env: Env, origin?: string): Promise<n
   for (const r of rows) {
     if (await simpleMail(env, r.email, r.name || '', `the platform commission changes on ${on}`, [
       `From ${on} (UTC), new orders for your games and build skills use a platform commission of ${s.platform_fee_percent_next}% (${s.platform_fee_open_percent_next}% for games that share their build skill for free, ${s.skill_fee_percent_next}% on paid build skill sales). Until then it stays ${s.platform_fee_percent}% (${s.platform_fee_open_percent}%, ${s.skill_fee_percent}% on skills).`,
-      'Orders placed before that date, and the earnings you already have, keep their original rate. The commission still covers the Stripe and Wise fees. If you do not want to sell at the new rate, you can stop selling before it applies.',
+      'Orders placed before that date, and the earnings you already have, keep their original rate. Payment and payout fees are still included in the commission. If you do not want to sell at the new rate, you can stop selling before it applies.',
     ], { href: `${origin || originOf(env)}/console/earnings`, label: 'See your earnings' })) n++;
   }
   return n;
@@ -126,7 +126,7 @@ const PAYOUT_ACTIONS: Record<string, string> = {
   payout_profile_required: 'Your withdrawal is waiting for your payout details. Please add them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
   payout_ineligible: 'Your withdrawal cannot be sent because your payout checks did not pass. Contact support by {until} UTC; otherwise the withdrawal is cancelled and its amount returned to your available earnings.',
   recipient_changed: 'Your payout account changed after you authorised a withdrawal, so it was not sent. Ask for a new withdrawal, or it is cancelled on {until} UTC and its amount returned to your available earnings.',
-  recipient_invalid: 'Wise could not use your payout account details. Please correct them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
+  recipient_invalid: 'We could not use your payout account details. Please correct them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
   security_action: 'Your withdrawal needs a security step before it can be sent. Please complete it by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
   tax_form_expired: 'Your tax form has expired, so withdrawals are paused. Please send a new form by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
   identity_check: 'Your withdrawal is waiting for an identity check (a document and a selfie). Please complete it by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
