@@ -41,14 +41,18 @@ export const SCREENS = [
 
 const mark = readFileSync(new URL('web/public/favicon.svg', ROOT), 'utf8');
 const font = readFileSync(new URL('web/public/fonts/bricolage-grotesque-latin.woff2', ROOT)).toString('base64');
-const page = `<!doctype html><html><head><style>
+const pageWith = (mark, zoom = 1) => `<!doctype html><html><head><style>
+.m { zoom: ${zoom}; }
 @font-face { font-family: B; src: url(data:font/woff2;base64,${font}) format('woff2'); font-weight: 200 800; }
-html, body { margin: 0; height: 100%; background: #111015; }
+html, body { margin: 0; height: 100%; background: #1a1921; }
 body { display: grid; place-content: center; justify-items: center; }
 .m { display: flex; align-items: center; gap: 3.2vmin; }
 .m svg { width: 15vmin; height: 15vmin; }
 .m b { font: 800 8.4vmin/1 B, sans-serif; font-stretch: 80%; letter-spacing: .04em; text-transform: uppercase; color: #fff7ee; }
 </style></head><body><div class="m">${mark}<b>HearthCade</b></div></body></html>`;
+const page = pageWith(mark);
+// The bigger pictures draw the 256px mark instead of the favicon's 96px one, so the sphere stays sharp.
+const bigMark = (site) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><image width="64" height="64" href="data:image/png;base64,${readFileSync(new URL(`web/public/icons/mark-${site}.png`, ROOT)).toString('base64')}"/></svg>`;
 
 rmSync(OUT, { recursive: true, force: true });
 mkdirSync(OUT, { recursive: true });
@@ -65,6 +69,24 @@ for (const s of SCREENS) {
     await ctx.close();
     links.push(`<link rel="apple-touch-startup-image" href="/splash/${file}" media="(device-width: ${s.w}px) and (device-height: ${s.h}px) and (-webkit-device-pixel-ratio: ${s.dpr}) and (orientation: ${landscape ? 'landscape' : 'portrait'})">`);
   }
+}
+// Share images (og:image) for pages that have no picture of their own, one per site (src/index.ts).
+for (const site of ['play', 'creator']) {
+  const ctx = await browser.newContext({ viewport: { width: 1200, height: 630 }, deviceScaleFactor: 1 });
+  const p = await ctx.newPage();
+  await p.setContent(pageWith(bigMark(site), 1.9)); await p.evaluate(() => document.fonts.ready);
+  await p.screenshot({ path: new URL(`web/public/icons/og-${site}.png`, ROOT).pathname });
+  await ctx.close();
+}
+// Stripe's branding logo (non-square, on Checkout's light page): the mark and the name in dark ink, on transparency.
+{
+  const ctx = await browser.newContext({ viewport: { width: 1000, height: 240 }, deviceScaleFactor: 2 });
+  const p = await ctx.newPage();
+  await p.setContent(pageWith(bigMark('play')).replace('background: #1a1921;', 'background: transparent;').replace('color: #fff7ee;', 'color: #17151c;')
+    .replace('.m svg { width: 15vmin; height: 15vmin; }', '.m svg { width: 70vmin; height: 70vmin; }').replace('gap: 3.2vmin;', 'gap: 14vmin;').replace('8.4vmin/1', '40vmin/1'));
+  await p.evaluate(() => document.fonts.ready);
+  await p.locator('.m').screenshot({ path: new URL('brand/stripe/logo.png', ROOT).pathname, omitBackground: true });
+  await ctx.close();
 }
 await browser.close();
 

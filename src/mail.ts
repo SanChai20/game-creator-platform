@@ -27,13 +27,19 @@ export function testMailbox(env: Env, req: Request, email: string): boolean {
   return d === 0;
 }
 
-export async function sendMail(env: Env, m: Mail): Promise<boolean> {
+/** Every email opens with HearthCade's mark (the Play logo, web/public/icons/mark-play.png) above the message. */
+export function withMark(env: Env, html: string, brand: string): string {
+  return `<div style="margin:0 0 18px"><img src="${esc(originOf(env))}/icons/mark-play.png" width="40" height="40" alt="${esc(brand)}" style="display:block;width:40px;height:40px;border:0"></div>${html}`;
+}
+
+export async function sendMail(env: Env, input: Mail): Promise<boolean> {
+  const brand = (await getSettings(env).catch(() => null))?.brand_name || 'HearthCade';
+  const m = { ...input, html: withMark(env, input.html, brand) };
   if (devMailOn(env)) { devOutbox.push({ ...m, at: Date.now() }); if (devOutbox.length > 200) devOutbox.shift(); console.log(`[dev mail] to ${m.to}: ${m.subject}`); return true; }
   if (!env.EMAIL) return false;
   try {
     const host = new URL(originOf(env)).hostname.replace(/^www\./, '');
-    const name = (await getSettings(env)).brand_name || 'HearthCade';
-    await env.EMAIL.send({ from: { email: `notifications@${host}`, name }, to: m.to, subject: m.subject, text: m.text, html: m.html });
+    await env.EMAIL.send({ from: { email: `notifications@${host}`, name: brand }, to: m.to, subject: m.subject, text: m.text, html: m.html });
     return true;
   } catch (e) {
     console.error('email not sent:', m.subject, (e as Error).message);
