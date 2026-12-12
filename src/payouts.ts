@@ -721,7 +721,9 @@ async function needsFirstReview(env: Env, s: Pick<Settings, 'payout_first_review
 const ACTION_REASONS = new Set(['safety_hold', 'payout_review_pending', 'agreement_required', 'payout_profile_required', 'payout_ineligible', 'recipient_changed', 'recipient_invalid', 'security_action', 'tax_form_expired', 'identity_check']);
 /** Reasons the creator cannot act on that still end: the unfunded attempt is cancelled after payout_action_days and its
  *  amount returned (a route that needs details the platform cannot give, or has no usable balance option). */
-const ENDING_REASONS = new Set(['transfer_details_required', 'route_unavailable']);
+const ENDING_REASONS = new Set(['transfer_details_required', 'route_unavailable', 'transfer_refused']);
+/** Holds from a transfer Wise refused to create: asked again hourly, not every run (F12). */
+const REFUSED_REASONS = new Set(['transfer_refused', 'recipient_invalid']);
 
 /** Tells the admins about a payout once per reason: a payout held or waiting on every run is not reported every run. */
 async function alertOnce(env: Env, p: PayoutRow, reason: string, subject: string, lines: string[]): Promise<void> {
@@ -762,6 +764,10 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   // may not be below zero. Earnings still in their review period never pay for it.
   const bal = await balanceOf(env, p.user_id);
   if (bal.total < 0 || bal.cleared < 0) return (await restore(env, p, 'canceled', 'Stopped before sending: your cleared earnings went down (a refund, a dispute, or sales placed under review)', { unfunded: true })) ? 'canceled_refund' : 'raced';
+  // A transfer Wise refused to create is asked again only hourly, not every run (F12); a new payout account from the
+  // creator moves it on at once (the recipient check above).
+  const held = String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || '');
+  if (p.status === 'held' && REFUSED_REASONS.has(held) && (p as PayoutRow & { updated_at?: number }).updated_at! > now() - 3600000) return 'refused_backoff';
   // An expired quote is refreshed; when the new one gives less than the creator authorised, it waits for them again.
   let quoteId = p.quote_id!, debit = p.source_debit_pence || 0;
   if ((p.quote_expires_at || 0) <= now() + 60000) {
@@ -810,9 +816,15 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     // Only Wise's own refusal (an answer with an error, code wise_error) proves no transfer was made; anything else may
     // have made one, so it is looked up by its customerTransactionId on the next run.
     if (err instanceof WiseUnknown || (err as AppError).code !== 'wise_error') { await setStatus(env, p.id, ['funding'], { status: 'unknown', hold_reason: 'create_unknown' }); return 'unknown'; }
-    // refused before any transfer existed (for example the recipient details): the creator corrects them
+    // refused before any transfer existed. About the payout account (Wise's code, message or field, for example
+    // validation.failure.bankDetails.missing on field "account"): the creator corrects it within the action period.
+    // Anything else: admins are told once, and it ends after the action period like an unusable route (F12).
     if (!(await setStatus(env, p.id, ['funding'], { status: 'authorized' }, true))) return 'raced';
-    return hold(env, { ...p, status: 'authorized' }, /recipient|account/i.test(String((err as AppError).hint || (err as Error).message)) ? 'recipient_invalid' : 'transfer_refused', s);
+    const e = err as AppError & { field?: string }, said = `${e.hint || ''} ${e.message || ''}`;
+    const account = /recipient|account|bank/i.test(said) || /account/i.test(String(e.field || ''));
+    if (!account) await alertOnce(env, p, 'transfer_refused', 'Wise refused to create a withdrawal\'s transfer', [`Withdrawal ${p.id} (${p.target_currency}): Wise answered ${String(e.hint || 'no code')}: ${String(e.message || '').slice(0, 200)}.`,
+      `It is asked again hourly; if nothing changes it is cancelled after ${Math.max(1, s.payout_action_days)} days and the amount returns to the creator's available earnings.`]);
+    return hold(env, { ...p, status: 'authorized' }, account ? 'recipient_invalid' : 'transfer_refused', s);
   }
   // The transfer id is saved first; if that write does not go through, nothing is funded now: the next run finds the
   // transfer from its customerTransactionId and carries on from Wise's own record.

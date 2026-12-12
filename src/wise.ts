@@ -268,7 +268,7 @@ export function wise(env: Env): WiseApi {
     if (!r.ok) {
       const errs = Array.isArray(j?.errors) ? j.errors : [];
       if (/accounts|account-requirements/.test(path) && errs.some((e: any) => e?.path)) throw new WiseFieldError(errs.map((e: any) => ({ path: String(e.path || ''), message: redact(e.message || e.code || 'Not valid') })));
-      throw Object.assign(new AppError(502, `Payout service: ${redact(errs[0]?.message || j?.message || j?.error || `HTTP ${r.status}`)}`, 'wise_error', String(errs[0]?.code || j?.errorCode || '')), { httpStatus: r.status });
+      throw Object.assign(new AppError(502, `Payout service: ${redact(errs[0]?.message || j?.message || j?.error || `HTTP ${r.status}`)}`, 'wise_error', String(errs[0]?.code || j?.errorCode || '')), { httpStatus: r.status, field: errs[0]?.field ? String(errs[0].field).slice(0, 60) : undefined });
     }
     return j as T;
   };

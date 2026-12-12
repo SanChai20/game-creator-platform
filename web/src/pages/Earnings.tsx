@@ -332,6 +332,7 @@ const holdText = (r?: string) => ({
   insufficient_cash: t('It is sent as soon as it can be, in the order withdrawals were asked for.', '会按申请先后顺序尽快发出。'),
   transfer_details_required: t('We are checking what this payout route needs before we send it. You do not need to do anything; we will contact you if we need something from you.', '我们正在确认这种收款方式发出前需要的信息。你无需操作；如需你提供什么，我们会联系你。'),
   route_unavailable: t('This payout route is not available right now. It is tried again automatically.', '这种收款方式暂时不可用，系统会自动重试。'),
+  transfer_refused: t('This withdrawal could not be sent right now. We are looking into it and try again automatically.', '这笔提现暂时无法发出。我们正在处理，并会自动重试。'),
   safety_hold: t('Your sign-in details and payout account changed recently from a new device. Answer "Was this you?" above to continue.', '你的登录信息和收款账户最近在新设备上被更改。请在上方回答“是你本人操作的吗？”以继续。'),
   risk_review: t('We are checking some recent sales on your account. Withdrawals wait until we finish; your earnings keep adding up.', '我们正在核查你账户近期的一些销售。核查结束前提现会等待；你的收益照常累计。'),
 } as Record<string, string>)[r || ''] || t('It is sent as soon as it can be.', '会尽快发出。');

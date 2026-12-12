@@ -6589,5 +6589,6 @@
   "Your clip is saved. Its link is ready to share.": "Tu clip está guardado. Ya puedes compartir el enlace.",
   "Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.": "Las compras de pago no están disponibles en el país de su dirección de facturación, así que su pago se está reembolsando íntegramente.",
   "Choose a currency": "Elige una moneda",
-  "We no longer pay in {cur}. Choose another currency to receive.": "Ya no pagamos en {cur}. Elige otra moneda para recibir los pagos."
+  "We no longer pay in {cur}. Choose another currency to receive.": "Ya no pagamos en {cur}. Elige otra moneda para recibir los pagos.",
+  "This withdrawal could not be sent right now. We are looking into it and try again automatically.": "Este retiro no se pudo enviar por ahora. Lo estamos revisando y lo intentaremos de nuevo automáticamente."
 }

@@ -689,6 +689,30 @@ test('sandbox F3: a funding Wise refuses outright alerts once, waits an hour, an
   assert.equal(calls, 1, 'not called again within the hour');
 });
 
+test('sandbox F12: a transfer Wise refuses to create alerts once, is asked again hourly, and has an end', async () => {
+  const { AppError } = await import('../src/env.ts');
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  let calls = 0;
+  const api = Object.assign(Object.create(wise), { async createTransfer() { calls++; throw Object.assign(new AppError(502, 'Payout service: this route is closed', 'wise_error', 'transfer.not.allowed'), { httpStatus: 422 }); } });
+  await P.runPayouts(env, S, api);
+  let p = payout(env, id);
+  assert.equal(p.hold_reason, 'transfer_refused');
+  assert.equal(p.alerted_reason, 'transfer_refused');
+  assert.ok(p.action_due_at > Date.now(), 'it ends');
+  await P.runPayouts(env, S, api);
+  assert.equal(calls, 1, 'not created again within the hour');
+});
+
+test('sandbox F12: a bank-details refusal asks the creator to correct the payout account', async () => {
+  const { AppError } = await import('../src/env.ts');
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorised(env, wise);
+  const api = Object.assign(Object.create(wise), { async createTransfer() { throw Object.assign(new AppError(502, 'Payout service: We could not send to this payee as we are unable to recognise the bank', 'wise_error', 'validation.failure.bankDetails.missing'), { httpStatus: 422, field: 'account' }); } });
+  await P.runPayouts(env, S, api);
+  const p = payout(env, id);
+  assert.equal(p.hold_reason, 'recipient_invalid');
+  assert.ok(p.action_due_at > Date.now());
+});
+
 test('sandbox F5: a sale whose fee cannot be read goes to the settlement holds, and releasing it looks the fee up again', async () => {
   const env = await sale();
   Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
