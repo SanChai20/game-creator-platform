@@ -6183,5 +6183,7 @@
   "Send this reply": "この返信を送信",
   "Edit first": "先に編集",
   "The assistant can only read, and draft replies for you to send.": "アシスタントは読み取りと、あなたが送信する返信の下書きしかできません。",
-  "This conversation is closed, so there is nothing to reply to.": "この会話は終了しているため、返信は不要です。"
+  "This conversation is closed, so there is nothing to reply to.": "この会話は終了しているため、返信は不要です。",
+  "Paid purchases are not available in your country or region.": "お住まいの国または地域では有料の購入をご利用いただけません。",
+  "Paid purchases are not available in the country of your billing address, so your payment was refunded in full.": "請求先住所の国または地域では有料の購入をご利用いただけないため、お支払いは全額返金されました。"
 }

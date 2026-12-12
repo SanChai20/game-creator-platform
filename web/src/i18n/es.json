@@ -6182,5 +6182,7 @@
   "Send this reply": "Enviar esta respuesta",
   "Edit first": "Editar primero",
   "The assistant can only read, and draft replies for you to send.": "El asistente solo puede leer y redactar respuestas para que tú las envíes.",
-  "This conversation is closed, so there is nothing to reply to.": "Esta conversación está cerrada, así que no hay nada que responder."
+  "This conversation is closed, so there is nothing to reply to.": "Esta conversación está cerrada, así que no hay nada que responder.",
+  "Paid purchases are not available in your country or region.": "Las compras de pago no están disponibles en su país o región.",
+  "Paid purchases are not available in the country of your billing address, so your payment was refunded in full.": "Las compras de pago no están disponibles en el país de su dirección de facturación, así que su pago se ha reembolsado íntegramente."
 }
