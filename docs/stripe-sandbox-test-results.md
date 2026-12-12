@@ -11,9 +11,13 @@ This document was put together on 2026-12-12 from the records listed under "Sour
 The same day the three Stripe suites were rerun on the test Worker built from main `1996c91` (15:07 to 15:13 UTC), and
 again on main `5c7045a`, after the external-audit fix round (#527 to #545), at 18:06 to 18:17 UTC, and last on main
 `63dac67` (with #546, #548, #549 and #557), at 20:35 to 20:54 UTC: "Results", "Cases", the audit fixes' rows under
-"Findings and their state" and "Test rounds" now come from that last run. Every section names the record it comes from. Where a record does not say something, this document says "not
-recorded". Unlike the Wise document, no part of this one is written by `paytest/report.mjs`: that script skips the
-outputs of suites 01 to 03 (`!/^0[123]-/` in `paytest/report.mjs`), so update this document by hand after a run.
+"Findings and their state" and "Test rounds" now come from that last run. Later the same day (21:54 to about 23:40
+UTC) five new suites were written and run on the test Worker with the `src/` of main `0071d59` (identical to `63dac67`):
+`10-purchase-kinds`, `11-stripe-payout`, `12-risk-model`, `13-scheduled-jobs` and `14-load-purchases` (the load run);
+their results are under "Results" (second table), "Cases" and "Findings from suites 10 to 14". Every section names the
+record it comes from. Where a record does not say something, this document says "not recorded". Unlike the Wise
+document, no part of this one is written by `paytest/report.mjs`: that script skips the outputs of suites 01 to 03 and
+10 to 14 (`!/^(0[123]|1[0-4])[a-z]?-/` in `paytest/report.mjs`), so update this document by hand after a run.
 
 ## Sources
 
@@ -26,9 +30,10 @@ outputs of suites 01 to 03 (`!/^0[123]-/` in `paytest/report.mjs`), so update th
 | `/tmp/sbx/01-run1-5c7045a.out`, `02-run1-5c7045a.out` (session scratch space, not kept) | 2026-12-12, 18:06 to 18:12 UTC, main `5c7045a` | The first run of 01 and 02 on `5c7045a`: 01 had one failure (A17, a test flaw, fixed and rerun); 02 passed and was rerun only to reword H1 |
 | `/tmp/sbx/prev-01-purchases.out`, `prev-02-refunds.out`, `prev-03-disputes.out` (session scratch space, not kept) | Copies of the `paytest/out` files of the run on main `1996c91` | The results that stood in "Cases" until the `5c7045a` run |
 | `/tmp/sbx/old-01-purchases.out`, `old-02-refunds.out`, `old-03-disputes.out` (session scratch space, not kept) | Copies of the previous `paytest/out` files, taken before the rerun | The run on main `66b4726` (10:11 to 10:16 UTC), whose results stood in "Cases" until the rerun |
+| `/tmp/sbx/s5/10-run1.out`, `10-run2.out`, `11-run1.out`, `11-run2.out`, `12-run1.out` to `12-run5.out`, `13-run1.out`, `13-run2.out`, `14-run1.out`, `npmtest.out`, probes `p1.mjs` to `p10.mjs` (session scratch space, not kept); the last run of each copied to `paytest/out/<suite>.out` (not committed) | 2026-12-12, 21:54 to about 23:40 UTC, main `0071d59` | Suites 10 to 14 and `npm test` (see "Test rounds") |
 | `paytest/out/env.json` (not committed) | Rewritten by every `paytest/run.sh` call | The test Worker's environment: Stripe test key, `livemode: false`, account `acct_1UljjyFQN3vs6qOu`, default currency GBP, `earnings_hold_days` 14, `platform_fee_percent` 15, `dispute_fee_cents` 2000 |
 | `/tmp/sbx/f6probe.mjs` and its output (session scratch space, not kept) | 2026-12-12, main `1996c91` | A one-off check of F6 on the test Worker (not a suite) |
-| `paytest/tests/01-purchases.mjs`, `02-refunds.mjs`, `03-disputes.mjs`, `paytest/README.md`, `paytest/run.sh` | In the repository | The suites, the test Worker and the runner |
+| `paytest/tests/01-purchases.mjs`, `02-refunds.mjs`, `03-disputes.mjs`, `10-purchase-kinds.mjs` to `14-load-purchases.mjs`, `paytest/README.md`, `paytest/run.sh` | In the repository | The suites, the test Worker and the runner |
 | `/tmp/sbx/` on the machine that ran the tests (session scratch space, not kept) | 2026-12-12, 06:40 to 11:26 UTC | Earlier outputs: `results.log`, `results-ca01f54.log`, `suite/a.out`, `b.out`, `c.out`, `paytest-dc49100.log`, `02.out`, `03.out`, `paytest-66b4726.log`, `01b.out`, `01c.out`, `02b.out`, `03b.out` |
 | `/mnt/project-files/payments-review-2026-12-12/sandbox-testing.md` | Updated 2026-12-12 | Coverage list: the hosted Checkout runs in a real browser, the three Stripe suites, the Wise suites, what is not testable, what is still to run |
 | `/mnt/project-files/payments-review-2026-12-12/sandbox-findings.md` | 2026-12-12, main `66b4726` | Findings F1 to F12 and decisions D-a to D-c; F4, F5 and F6 come from the Stripe side |
@@ -52,8 +57,10 @@ Places checked that hold no Stripe sandbox test results:
 ```sh
 # 1. Put the code under test on the test Worker (finds its database and KV by name; never touches production)
 CLOUDFLARE_API_TOKEN=... bash paytest/deploy.sh
-# 2. Run the three Stripe suites (01-purchases, 02-refunds, 03-disputes), one after another
+# 2. Run the Stripe suites (01 to 03 and 10 to 14), one after another
 PAYTEST_KEY=... bash paytest/run.sh stripe
+# 11 again, following a payout made earlier instead of making a new one
+cd paytest/tests && PAYTEST_PAYOUT=po_... node 11-stripe-payout.mjs
 ```
 
 - Test Worker: `gcp-staging`, https://gcp-staging.sanchai-a65.workers.dev. See [paytest/README.md](../paytest/README.md)
@@ -69,7 +76,15 @@ PAYTEST_KEY=... bash paytest/run.sh stripe
   blocks the test card (`paytest/README.md`).
 - Test payment methods the suites use: `pm_card_visa`, `pm_card_chargeDeclined`, `pm_card_pendingRefund`,
   `pm_card_refundFail`, `pm_card_createDispute`, `pm_card_createDisputeInquiry`,
-  `pm_card_createDisputeProductNotReceived`, `pm_card_createIssuerFraudRecord` (read from `paytest/tests/*.mjs`).
+  `pm_card_createDisputeProductNotReceived`, `pm_card_createIssuerFraudRecord`, and in 10 to 14 also
+  `pm_card_bypassPending`, `pm_card_mastercard`, `pm_card_visa_debit`, `pm_card_mastercard_debit`,
+  `pm_card_riskLevelElevated`, `pm_card_amex` (read from `paytest/tests/*.mjs`).
+- `12-risk-model` and `13-scheduled-jobs` change settings and put them back in a `finally` (then wait 16 s for the
+  settings cache). `12` runs the risk daily pass, which queues every creator with recent sales or active signals: on the
+  test Worker that was 540, later 721 creators, and the scheduled runs drained them at about 5 to 7 a minute. `12`
+  therefore moves the creator under test to the front of `risk_jobs` (SQL) and runs the queue two creators at a time
+  (`/t/job {job: 'risk model', max: 2}`, added to the harness in this round), after any scheduled run that started
+  before the last settings change has ended.
 - Hosted Checkout in a real browser is not part of the suites. It was run by hand once (see "Hosted Checkout in a real
   browser"); how it was driven is not recorded.
 
@@ -89,6 +104,12 @@ PAYTEST_KEY=... bash paytest/run.sh stripe
 | The sandbox sometimes answered HTTP 500 when a test payment was made, although the payment had succeeded at Stripe. | `results.log` notes "found after Stripe's 500: true" |
 | One `03-disputes` run produced, within 30 minutes: `payment_intent.succeeded` x80, `charge.refunded` x42, `refund.created` x42, `refund.updated` x44, `refund.failed` x3, `charge.dispute.created` x14, `charge.dispute.updated` x8, `charge.dispute.closed` x8, `charge.dispute.funds_withdrawn` x8, `charge.dispute.funds_reinstated` x2, `radar.early_fraud_warning.created` x4, `payment_intent.payment_failed` x1. | `03-disputes` last note |
 | `checkout.stripe.com` could not be reached from the development container, so the gift tests paid with test-mode PaymentIntents delivered as signed `checkout.session.completed` events. | PR #193 |
+| A Stripe payout needs at least £200 (`amount_too_small`: "Amount must be no less than £200.00") and the available balance (`balance_insufficient`). The sandbox's available GBP balance was -8127p while 9,777,495p was pending. Sales paid with `pm_card_bypassPending` are available at once (four £99.99 sales lifted it to 30629p). | Probes before `11-stripe-payout`; `11` P1 |
+| A sandbox payout (`po_1UlyUVFQN3vs6qOugKjfx2k9`, 20000p, arrival date two days ahead) was `paid` within a second. Stripe sent `payout.updated` x2, `payout.paid` and then `payout.created`: `payout.created` can arrive after `payout.paid`. The account's test bank account is `ba_1UljlAFQN3vs6qOuahKirpzW`; the test Worker's key cannot list external accounts (`more_permissions_required`). | `11-stripe-payout` |
+| `pm_card_visa` has one card fingerprint for every payment, so any account that pays with it "shares a card" with every buyer who does; `pm_card_riskLevelElevated` gives Radar `elevated`; `pm_card_visa`, `pm_card_visa_debit`, `pm_card_mastercard` and `pm_card_mastercard_debit` are four different fingerprints. | `12-risk-model` RL0, RF4, RF6 |
+| Stripe answers 404 "No such notification" for an event id it does not have. | `13-scheduled-jobs` SE2 |
+| The Wise sandbox takes any 8-digit account number at sort code 231470. The fixed UK test accounts of the Wise suites (231470/28821822, 404784/70872490) are linked by hundreds of earlier test creators (the largest loose-hash group had 238), so a new creator on them is linked to all of those at once. | Probe `p6.mjs`; `12-risk-model` first run (RS1, RS2) |
+| A checkout opened during a scheduled commission change whose date has come uses the new rate before the job makes it current (`ratesAt`). | `13-scheduled-jobs` CC1 |
 | Stripe Connect era, no longer relevant since Connect was removed (PR #461): the sandbox refused `type: express` accounts for a new platform; Managed Payments was on by default and refused the Checkout; a v2 account in DE or JP asking only for `stripe_transfers` was refused with `capability_not_available_without_other_capability`; Stripe answers 403, not 404, for an account of the other mode; Stripe accepts a manual payout while the schedule is automatic. | PRs #69, #417, #435, #423 |
 
 ## Findings and their state
@@ -128,6 +149,14 @@ The code review items that ask for a sandbox check (`reverify-findings.md`, "For
 | --- | --- |
 | S6: a refund of an Adaptive Pricing payment, to confirm Stripe refunds at the original rate (no FX difference) | Not recorded as run. No suite refunds an Adaptive Pricing payment. |
 
+Findings from suites 10 to 14 (main `0071d59`, 2026-12-12). Both are open: nothing under `src/` was changed in this
+round.
+
+| Id | Finding | Expected (source) | Seen in | Responsible code |
+| --- | --- | --- | --- | --- |
+| F16 | A creator license sale and its refunded duplicate leave no `finance_journal` entry. The lifetime license (5000p, payment `pay_wd6j9b6sxqy9x5h3` in the last run, `pay_in923iprgap28kuy` in the first) and the term license paid afterwards and refunded as a duplicate (1000p): no journal rows under the payment, its session, its payment intent or its order. The money is in the Stripe balance, and a Stripe payout takes the whole payout amount out of `stripe_clearing`, so `stripe_clearing` goes below what it holds by every license sale. | `docs/payments-gbp.md` "Ledger": "every money movement has a balanced `finance_journal` entry" | `10-purchase-kinds` LC5 (both runs) | `src/license.ts` `grantLicense` (line 75) writes only the `payments` row; `src/routes/api.ts` `applySession` license branch (lines 2360 to 2372) and its duplicate refund write no journal; `recordPurchase` (`src/earnings.ts`), the sale journal, is not used for licenses; `src/cash.ts` line 29 books a payout as `cash_in_transit` + / `stripe_clearing` - |
+| F17 | A case that steps from L2 to L3 keeps its L2 review deadline. Creator Y on a shared payout account was L2 for `shared_recipient` (due 2026-12-19 00:00, `risk_review_sla_hours_l2` 120 business hours); after X's "minors" finding Y got `closed_relink` (conclusive) and went to L3 (run 4 at 22:53, run 5 at 23:20 UTC), still due 2026-12-19 00:00, which the creator is shown as the pause's end; `risk_review_sla_hours_l3` (72 business hours) gives 2026-12-17 00:00. A case that reaches L3 straight from L0 or from a red-line L2 (24 h) gets a deadline within 72 h (`12` RV4b, RP2). | `docs/risk-model.md` levels table: "L3 Restricted \| ... review within `risk_review_sla_hours_l3`" | `12-risk-model` RF2b (run 4 and run 5; see the 12 section) | `src/risk.ts` `updateCase`: `const due = level >= 2 ? (prev && prev.level >= 2 && prev.review_due_at ? prev.review_due_at : at + businessHours(at, sla)) : null` |
+
 Older findings from sandbox testing in the Stripe Connect era (PRs #435, #438, #439, #442, #448, 2026-12-09) were fixed
 in those PRs. Stripe Connect was removed afterwards (PR #461); what of those fixes still applies is not recorded.
 
@@ -135,12 +164,21 @@ in those PRs. Stripe Connect was removed afterwards (PR #461); what of those fix
 
 | Item | Why | What covers it instead |
 | --- | --- | --- |
-| A Stripe payout landing in the Wise GBP balance and being matched to it | The Stripe sandbox and the Wise sandbox are separate systems; a sandbox payout moves no money into a sandbox Wise balance | The Wise side with signed `balances#update` credits (`05-wise-webhooks` B1 to B3). The owner agreed to this split (`sandbox-testing.md`). The live route was not proven either: the live bank account's status was still `new` on 2026-12-11 (`review-2026-12-11.md`) |
-| A Stripe sandbox payout to the test GBP bank account | Listed under "Still to run" | Not recorded as run. The platform's handling of `payout.paid` and `payout.failed` is exercised with signed events in `05-wise-webhooks` M1 to M6 (#546) |
+| A Stripe payout landing in the Wise GBP balance and being matched to it | The Stripe sandbox and the Wise sandbox are separate systems; a sandbox payout moves no money into a sandbox Wise balance (`11-stripe-payout` P8) | The Wise side with signed `balances#update` credits (`05-wise-webhooks` B1 to B3). The owner agreed to this split (`sandbox-testing.md`). The live route was not proven either: the live bank account's status was still `new` on 2026-12-11 (`review-2026-12-11.md`) |
+| A Stripe sandbox payout to the test GBP bank account | Run since `0071d59`: `11-stripe-payout` (20000p, paid, booked once on `payout.paid`) | A failed sandbox payout (`payout.failed` from Stripe itself) was not made: the account's bank account cannot be changed to a failing test account without changing the sandbox account's settings. `payout.failed` is exercised with signed events in `05-wise-webhooks` M1 to M6 (#546) |
 | Crypto payment methods | Switched off in the sandbox and in live | Not in scope |
-| Gifts, build-skill purchases, creator license, sale prices, discount codes and keys, bundles; duplicate-payment refund, purchase help, refund of a foreign-currency sale; admin money pages, Stripe inbox retry | Listed under "Still to run" in `sandbox-testing.md` | Gifts were run once in the Connect era (PR #193, 25 of 25); a creator license paid by a signed paid-session event (not hosted Checkout) in `01-purchases` A17; creator refunds from a purchase-help case in `02-refunds` C1 to C2d and removal refunds in D1 to D4 (since `63dac67`); the rest is not recorded as run. Unit tests below |
+| Gifts, build-skill purchases, creator license, sale prices, discount codes and keys, bundles, duplicate-payment refund, Open Implementation 8%, Stripe inbox retry, the scheduled commission change | Were "Still to run" in `sandbox-testing.md` | Run since `0071d59`: `10-purchase-kinds` and `13-scheduled-jobs`. Creator refunds from a purchase-help case are `02-refunds` C1 to C2d |
+| Still not run: a refund of a foreign-currency (Adaptive Pricing) sale (S6 above), the admin money pages, a buyer's own refund request during an inquiry (F4), the repurchase-then-refund-fails path (E03), an admin's case refund at the buyer's request (`adminAct`, #549) | Not in any suite | Unit tests below |
+| A refunded or lost-dispute creator license taking the license back (`10` LC6) | `revokeCreatorFee` finds the license through Stripe's `GET /checkout/sessions?payment_intent=`; the harness pays a separate PaymentIntent and delivers the session as a signed event, so Stripe's own session stays open with no payment intent and the lookup finds nothing | Needs a payment on the hosted Checkout page. `tests/license.mjs` covers a grant marked refunded being taken back (`syncLicense`), not the Stripe lookup |
+| Tax at each step (`10` TX1) | Turning `stripe_tax_enabled` on needs tax registrations in the Stripe Dashboard, a change to the sandbox account | No sandbox case; every sandbox sale had `tax_cents` 0 and no `tax_payable` line |
+| A HearthCade-funded discount, and one payment for a whole bundle (`10` CP11, BD0) | Neither exists in the code: every discount is the creator's (`funded_by: creator`, subsidy 0), and a bundle is a discount on each game bought on its own | Not applicable while the features do not exist |
+| A Radar `highest` rating holding a sale (`12` RF7) | Stripe's highest-risk test card is blocked by Radar's default rule before it is charged; changing Radar rules changes the sandbox account | The same hold path with `elevated` (`12` RF4, RF5) |
+| The risk model's emails (admins at L2/L3, the creator at a pause or clearing, an appeal received) and the platform guard's email | The test Worker records no sent mail where a suite can read it | The level changes that trigger them (`12` RL2, RV4, RA3, RP1, RG3) |
+| The account safety track (a sign-in from a new network and device, then a sign-in change and a payout change within 72 h) | The harness signs every test account in with one fixed user agent (`paytest/index.ts` `cookieOf`), so a new device cannot be made | Not covered |
+| Risk model rules with no case yet: the first-withdrawal auto pass (D1), signal expiry after 30/90 days, the "established" trust tier, `ghost_share`, the signals `fraud_cluster`, `fraud_watch`, `repeat_cluster`, `linked_fraud`, `radar_share`, `decline_storm`, `payer_concentration`, `refund_cycling`, `linked_weak_cluster`, `own_payment_fraud`, `closed_relink_soft`, `mutual_purchases`, `linked_creators_threshold` (seen only as a side effect in `12`'s first run), `third_party_payout`, `payee_conflict`, `sanctioned_access`, content and off-platform signals; the findings other than "minors"; the redline SLA A/B | Not run in this round (time and sandbox cost); several need weeks of history, many test cards with fraud reports, or content-check events. Listed as "not covered" notes in `12-risk-model` | The pause at the payout run is `08-wise-quotes-funding` PF4; the first-withdrawal review is `04-payouts` U1; unit tests `tests/risk-model.mjs` |
 
-Unit tests that cover the Stripe paths with a mock Stripe (named here, not rerun for this document): `tests/payments.mjs`,
+Unit tests that cover the Stripe paths with a mock Stripe (all of `npm test` was run once on 2026-12-12 at 22:11 UTC,
+1687 of 1687 passed): `tests/payments.mjs`,
 `tests/refunds.mjs`, `tests/payments-review.mjs` (fixes S1 to S6 and N1 to N9), `tests/money-safety.mjs`,
 `tests/stripe-sandbox.mjs` (test and live mode, clearing sandbox leftovers), `tests/checkout-text.mjs`,
 `tests/refund-ends-play.mjs`, `tests/purchase-help.mjs`.
@@ -149,8 +187,19 @@ Unit tests that cover the Stripe paths with a mock Stripe (named here, not rerun
 
 - `sandbox-testing.md` says, under "Not testable", that the Stripe half of the Stripe to Wise route is covered by
   "Stripe sandbox payouts to its test GBP bank account", and lists that same payout under "Still to run". No record
-  shows such a payout. The Wise document's line "the Stripe side in the Stripe suites" has the same gap: suites 01 to 03
+  showed such a payout until `11-stripe-payout` made one on `0071d59` (`po_1UlyUVFQN3vs6qOugKjfx2k9`). Suites 01 to 03
   do not test payouts.
+- Suites 10 to 14 were run on `0071d59` while 01 to 03 were last run on `63dac67`; no file under `src/` differs between
+  the two. Suites 10, 11 and runs 1 to 3 of 12 ran on the deploy of `63dac67`; the test Worker was then redeployed from
+  `0071d59` at about 22:43 UTC (version `cb56e7f0`) only for a harness change (`/t/job` `max` for the risk model run),
+  and runs 4 and 5 of 12, 13 and 14 ran on that.
+- Test flaws found and fixed in this round (no expectation weakened): `10` LC6 (a harness limit, now reported as not
+  testable with the evidence that shows it); `11` P4 (read the event 0.2 s before its processing finished); `12` RS1,
+  RS2, RF1, RF2 (fixed bank accounts shared by hundreds of earlier test creators; the "minors" finding needs the game),
+  RM2 to RL7 in runs 2 and 3 (the creator under test was queued behind 540 creators the first run's daily passes had
+  queued), RL9 in run 4 (evaluated by a scheduled run that read the settings before the change); `13` CR3 (the Worker's
+  own 23:00 scheduled run overwrote `job_runs` for `payouts`). Runs 2 and 3 of `12` were stopped by hand at points where
+  no setting had been changed, and the settings were read back unchanged.
 - The Stripe results are from main `63dac67`, so they include #509 (F4 to F6), #516, #518, #520, the audit fix
   round #527 to #545 and #546 to #557. Before that they were from `5c7045a`, before that from `1996c91`, and before that from `66b4726`; the `03-disputes` C7 note of
   that run ("the platform tries Stripe, which refuses: charge_disputed") described the code before F4 was fixed.
@@ -197,6 +246,20 @@ waits for a settled balance transaction; every sandbox refund is in GBP or settl
 `63dac67` are E1, E1b, E2 (#549), C1 to C2d (#557) and D1 to D4 (#548); those added on `5c7045a` are A16 and A17 (#527)
 and B9, B9b, H1 and H2 (#533). The first `02` run on `63dac67` had two failures, P5 and D4, both test flaws (see "Where
 the records disagree or are stale"); the first `01` run on `5c7045a` had one, A17, also a test flaw.
+
+Suites 10 to 14, final run of each on 2026-12-12 (see each suite's section under "Cases" for the earlier runs and their
+test flaws): `src/` of main `0071d59` (identical to `63dac67`), Stripe test key, account `acct_1UljjyFQN3vs6qOu`.
+
+| Suite | Run (UTC) | Passed | Failed | Findings | Not testable |
+| --- | --- | --- | --- | --- | --- |
+| `10-purchase-kinds` | 22:02 to 22:08 | 69 | 0 | 1 (LC5, F16) | 4 (CP11, BD0, LC6, TX1) |
+| `11-stripe-payout` | 22:11 (P1 from the 22:08 run) | 6 (+ P1) | 0 | 0 | 1 (P8) |
+| `12-risk-model` | 23:15 to 23:23 | 41 | 0 | 1 (RF2b, F17) | 3 (RF7, emails, safety track) |
+| `13-scheduled-jobs` | 23:02 to 23:15 | 13 | 0 | 0 | 0 |
+| `14-load-purchases` | 23:01 to 23:02 | 4 | 0 | 0 | 0 |
+| **Total** | | **133 (+ P1)** | **0** | **2** | **8** |
+
+`npm test` (unit tests, local, once, 22:11 to 22:15 UTC): 1687 tests, 1687 passed, 0 failed, 0 skipped (188 s).
 
 ## Cases
 
@@ -347,6 +410,392 @@ Chargebacks won and lost, inquiries, early fraud warnings.
 | pass | Fraud warning | no Stripe event is left unprocessed or in error | `[]` |
 | note | Fraud warning | Stripe's own events received in the last 30 minutes: charge.dispute.closed x4, charge.dispute.created x7, charge.dispute.funds_reinstated x1, charge.dispute.funds_withdrawn x4, charge.dispute.updated x4, charge.refunded x52, payment_intent.succeeded x101, radar.early_fraud_warning.created x2, refund.created x52, refund.failed x4, refund.updated x54 |  |
 
+### 10-purchase-kinds
+
+Every kind of purchase to the penny, through the real routes (`/t/pay` pays a real sandbox PaymentIntent and delivers
+the paid session signed to the real webhook). Run on the test Worker deployed from main
+`63dac67`, 2026-12-12, about 22:02 to 22:08 UTC (`/tmp/sbx/s5/10-run2.out`, copied to `paytest/out/10-purchase-kinds.out`):
+69 passed, 0 failed, 1 finding, 4 not testable. The first run (ended 22:00 UTC, `/tmp/sbx/s5/10-run1.out`) had the same
+results except LC6, which failed; LC6 was a harness limit, not a product failure (see below), and is now reported as
+not testable with its evidence.
+
+What the sandbox showed:
+
+- Gifts: £4.99 split 75p/424p, the purchase is the friend's (`gifted_by` the payer), both are notified, neither the friend,
+  the payer nor the admin route can refund it (409 `gift_non_refundable`, as the terms say); a Stripe refund made at
+  Stripe reverses it (`sale:424`, `refund:-424`). Two friends paying for the same gift: the second payment is refunded in
+  full at Stripe with reason `duplicate` and kept as a refunded duplicate with no share.
+- Sale prices: commission on the sale price (£14.99: 225p/1274p, gifts too); the minimum price A/B (500, then 0, then
+  back to 199) refuses at checkout with nothing at Stripe.
+- Coupons and keys: creator-funded only (`funded_by: creator`, `platform_subsidy_pence` 0). A 20% code on £19.99:
+  1599p, 240p/1359p, the single use counted once; codes do not stack with a sale; a key gives the game at 0p with no
+  order, no credit, no journal and nothing at Stripe; two accounts redeeming one key at once: exactly one gets it.
+- Bundles: there is no bundle payment. The complete-the-set price (20% off) applies to the next game only when a game
+  of the set is kept past the refund window (or came by key); refunded on its own.
+- Open Implementation: 8% (800 bps) on games and gifts (£4.99: 40p/459p), locked on the order.
+- Build skills: £2.99 at 15% (45p/254p), the paid session delivered five times at once gives one skill sale; a second
+  paid checkout is refunded (399p, `duplicate`); not refundable by the buyer or the admin route.
+- Duplicate payment of one game: the second payment (1599p) is refunded in full, the code's use is not counted.
+- Creator license: lifetime 5000p and term 1000p at 100% to the platform; the lifetime session delivered five times at
+  once grants once; the term payment afterwards is refunded (1000p, `duplicate`).
+- Orders of refunded duplicates (gift and game) stay `open` (noted, not judged: no rule names their state).
+- GF1b (a creator gifting their own game) was refused as `not_friends` because the creator and the friend were not
+  friends; the own-game refusal itself, with the two as friends, is `12-risk-model` RF9.
+
+Finding (new, F-S1 below): LC5, a creator license sale and its refunded duplicate leave no `finance_journal` entry.
+
+Not testable: CP11 (a HearthCade-funded discount: the code has none, every discount is the creator's), BD0 (one payment
+for a bundle: the code has none), LC6 (a refunded license taking the license back: `revokeCreatorFee` finds the license
+through Stripe's `GET /checkout/sessions?payment_intent=`, and the harness pays a separate PaymentIntent, so Stripe's
+session stays open with no payment intent; Stripe refunded the payment, its `charge.refunded` events were processed
+without an error, and the account kept its license. Needs a payment on the hosted Checkout page), TX1 (tax: turning
+`stripe_tax_enabled` on needs tax registrations in the Stripe Dashboard, a change to the sandbox account).
+
+Evidence is shortened to about 170 characters; the full lines are in `paytest/out/`.
+
+| Result | Area | Case | Evidence |
+| --- | --- | --- | --- |
+| pass | Gift | GF0 the payer and the recipients become friends through the real friend routes |  |
+| pass | Gift | GF1 a gift to someone who is not a friend is refused (403 not_friends) | `[403,"not_friends"]` |
+| pass | Gift | GF1b the creator cannot gift their own game (not friends here; refused before checkout either way) | `[403,"not_friends"]` |
+| pass | Gift | GF1c a gift without the immediate-access consent is refused | `[400,"consent_required"]` |
+| pass | Gift | GF2 the gift order: kind gift, the friend as beneficiary, the payer as buyer, £4.99 at 15%: commission 75p, creator 424p; the Checkout Session names the recipient in its metadata | `{"status":200,"kind":"gift","beneficiary":true,"amount":499,"split":[75,424],"session":{"kind":"gift"}}` |
+| pass | Gift | GF3 paid: the purchase is the friend's (user_id = recipient, gifted_by = payer), charged 499, commission 75, creator 424, one ledger credit "Gift sale of", journal balanced | `{"charged":499,"tax":0,"commission":75,"creator":424,"bps":1500,"ledger":["sale:424"],"journal":"stripe_clearing:499 creator_payable:-424 platform_commission:-75","journa...` |
+| pass | Gift | GF3 the friend owns the game, the payer does not | `{"friend":true,"payer":false}` |
+| pass | Gift | GF3 both sides are told: gift_received to the friend, gift_sent to the payer | `["gift_received","gift_sent"]` |
+| pass | Gift | GF3 the payer can still buy the game for themselves (it is not theirs) | `ord_jbmtmygdjf2rva7x82px` |
+| pass | Gift | GF4 the friend cannot refund a gift (409 gift_non_refundable, as the terms say: "Games bought as a gift for a friend are non-refundable") | `[409,"gift_non_refundable",["gift"]]` |
+| pass | Gift | GF4 the payer cannot refund it either (it is not their purchase) | `[404,"not_found"]` |
+| pass | Gift | GF4 the admin refund refuses a gift (409 gift_non_refundable); nothing is refunded at Stripe | `[409,"gift_non_refundable"]` |
+| pass | Gift | GF5 a gift to a friend who already owns the game is refused before checkout (409 already_owned) | `[409,"already_owned"]` |
+| pass | Gift | GF6 two friends pay for the same gift: the first is granted (one paid purchase, one ledger credit), the second payment is refunded in full at Stripe (reason duplicate) and kept as a refunded duplicate with no share | `{"first":{"by":true,"net":169},"second":{"status":"refunded","net":0},"stripe":[[199,"succeeded","duplicate"]],"recipient_rows":["paid","refunded:dup"]}` |
+| note | Gift | GF6 the duplicate gift's order stays open (the order of a refunded duplicate is not closed) |  |
+| pass | Gift | GF7 a gift refunded at Stripe (as the admin refund tells an admin to do when the law requires it): the sale ends, the creator's 424p comes back off the ledger, the journal balances, the friend loses the game | `{"stripe":"succeeded","sale":"refunded","ledger":["sale:424","refund:-424"]}` |
+| pass | Sale price | SP1 a sale price below sale_price_min_cents (199p) is refused | `[400,"A sale price must be at least 199 pence (GBP)."]` |
+| pass | Sale price | SP2 a sale taking less than the minimum 10% off (£25.00 to £24.00) is refused | `[400,"A sale must take at least 10% off the regular price of 2500 pence: 2250 pence or less."]` |
+| pass | Sale price | SP3 the creator puts game D (£25.00) on sale at £14.99 for 2 days | `[200,{"sale_price_cents":1499,"sale_ends_at":1797285842836}]` |
+| pass | Sale price | SP4 the order charges the sale price: list 2500, amount 1499, creator-funded discount 1001 (sale), commission 15% of 1499 = 225, creator 1274; the Checkout Session total is 1499 and closes when the sale ends | `{"list":2500,"amount":1499,"discount":"{\"sale\":true,\"funded_by\":\"creator\"}","creator_discount":1001,"subsidy":0,"split":[225,1274],"session_total":1499}` |
+| pass | Sale price | SP5 paid: the sale is recorded at 1499 with commission 225 and creator 1274 (the commission is taken on the sale price, not the list price); ledger and journal agree | `{"charged":1499,"tax":0,"commission":225,"creator":1274,"bps":1500,"ledger":["sale:1274"],"journal":"stripe_clearing:1499 creator_payable:-1274 platform_commission:-225",...` |
+| pass | Sale price | SP6 a gift bought during the sale is charged the sale price (1499) and split on it | `{"charged":1499,"tax":0,"commission":225,"creator":1274,"bps":1500,"ledger":["sale:1274"],"journal":"stripe_clearing:1499 creator_payable:-1274 platform_commission:-225",...` |
+| pass | Sale price | SP7 a game price below game_price_min_cents (199p) is refused | `[400,"A paid game must cost between 199 and 9999 pence (GBP). Use 0 for a free game."]` |
+| pass | Sale price | SP8 A/B min_paid_price_cents 500: a £1.99 game is refused (409 price_below_minimum, nothing at Stripe), a £4.99 one is refused too (499 < 500) | `[409,"price_below_minimum",409,"price_below_minimum"]` |
+| pass | Sale price | SP8 min_paid_price_cents 0 ("not set yet"): paid checkout stays closed (409 paid_checkout_closed) | `[409,"paid_checkout_closed"]` |
+| pass | Sale price | SP8 put back to 199: the £1.99 game is sold again | `199` |
+| pass | Coupon | CP1 the creator makes a single-use 20% code for game C (£19.99) | `[200,null]` |
+| pass | Coupon | CP2 the order: list 1999, amount 1599 (round(1999 x 0.8)), creator-funded discount 400 (coupon), no platform subsidy, commission 240, creator 1359 | `{"amount":1599,"list":1999,"discount":"{\"coupon\":\"cpn_bk9qkc9jdllu\",\"funded_by\":\"creator\"}","creator_discount":400,"subsidy":0,"split":[240,1359]}` |
+| pass | Coupon | CP3 paid: the creator-funded discount lowers the eligible sale (terms: "the GBP price ... after the discounts Creator funds"): sale 1599, commission 240, creator 1359, journal without a subsidy line; the code's one use is counted once | `{"charged":1599,"tax":0,"commission":240,"creator":1359,"bps":1500,"ledger":["sale:1359"],"journal":"stripe_clearing:1599 creator_payable:-1359 platform_commission:-240",...` |
+| pass | Coupon | CP4 single use: a second buyer is refused the used-up code (404 bad_code), nothing is opened at Stripe | `{"error":"bad_code","status":404,"text":"{\"error\":\"That code does not work for this game. It may have run out or ended.\",\"code\":\"bad_code\",\"key\":\"coupons.code_...` |
+| pass | Coupon | CP5 a code for game C used on game D is refused (404 bad_code) | `{"error":"bad_code","status":404,"text":"{\"error\":\"That code does not work for this game. It may have run out or ended.\",\"code\":\"bad_code\",\"key\":\"coupons.code_...` |
+| pass | Coupon | CP6 an expired code is refused (404 bad_code); its end date was moved a minute into the past with SQL (the route only sets whole days ahead) | `{"error":"bad_code","status":404,"text":"{\"error\":\"That code does not work for this game. It may have run out or ended.\",\"code\":\"bad_code\",\"key\":\"coupons.code_...` |
+| pass | Coupon | CP7 a code the creator switched off is refused (404 bad_code) | `[200,{"error":"bad_code","status":404,"text":"{\"error\":\"That code does not work for this game. It may have run out or ended.\",\"code\":\"bad_code\",\"key\":\"coupons....` |
+| pass | Coupon | CP8 each account uses a code once: after refunding the discounted purchase (899 refunded) the same buyer is refused the code again (409 used) | `{"refund":[200,"refunded"],"again":{"error":"used","status":409,"text":"{\"error\":\"You already used this code.\",\"code\":\"used\",\"key\":\"coupons.already_used_code\"...` |
+| pass | Coupon | CP9 a 90% code that takes £4.99 to 50p (below the minimum paid price 199p) is refused at checkout (409 price_below_minimum) | `{"error":"price_below_minimum","status":409,"text":"{\"error\":\"This price is below the lowest price the store accepts (£1.99).\",\"code\":\"price_below_minimum\",\"hint...` |
+| pass | Coupon | CP10 a 20% code during the £14.99 sale: the buyer pays the lower price (1499: 20% off £25 is 2000), discounts do not stack | `{"amount":1499,"discount":"{\"coupon\":\"cpn_efttmxxmsz7r\",\"funded_by\":\"creator\"}"}` |
+| not testable | Coupon | CP11 a platform-funded discount does not exist in the code: every order is written with funded_by "creator" and platform_subsidy_pence 0 (src/routes/api.ts checkout(): "Every discount on sale today (a sale, a coupon, a bundle) is the creator's own"; subsidy = 0). The Creator Distribution Agreement (web/src/legal-text.ts §5: "a discount or coupon funded by HearthCade does not reduce it") and docs/payments-gbp.md "Discounts" describe one, and the risk model has a signal for it (subsidy_extraction). Nothing to test: no route makes one, so the rule that it does not reduce the eligible sale cannot be exercised. |  |
+| pass | Keys | KY1 the creator makes a batch of 3 single-use keys for game F | `[200,3]` |
+| pass | Keys | KY2 a key gives the game at no charge: purchase price 0, provider key, no creator credit, no journal entry, no order, nothing at Stripe | `{"status":"paid","price":0,"provider":"key","net":0}` |
+| pass | Keys | KY3 a used key is refused (404 bad_code) | `[404,"bad_code"]` |
+| pass | Keys | KY4 a key for a game the account already owns is refused (409 owned) and stays unused | `[409,"owned"]` |
+| pass | Keys | KY5 the creator cannot redeem a key for their own game (409 own_game) | `[409,"own_game"]` |
+| pass | Keys | KY6 a key purchase is not refundable (nothing was charged) | `[409,"not_refundable","{\"error\":\"This game cannot be refunded: This game was given to you, so nothing was paid.\",\"code\":\"not_refundable\",\"hint\""]` |
+| pass | Keys | KY7 two accounts redeem the same key at the same moment: exactly one gets the game | `[[200,null],[404,"bad_code"]]` |
+| pass | Bundle | BD1 a creator groups two £19.99 games into a bundle at 20% off | `[200,null]` |
+| not testable | Bundle | BD0 one payment for a whole bundle does not exist: "Each game is still bought on its own (one checkout, one purchase, refunded on its own), and a player who owns any other game of the bundle pays less for the rest" (src/bundles.js header). So there is no bundle payment to split between games or creators (a bundle has only one creator's games), and no bundle refund; what exists is tested below: the complete-the-set price, its split and the refund of a discounted purchase. |  |
+| pass | Bundle | BD2 a player who owns game X (by key: not refundable, so it counts at once) pays 1599 for game Y: creator-funded discount 400 (bundle), commission 240, creator 1359 | `{"amount":1599,"discount":"{\"bundle\":\"bnd_3c71065c300t5u\",\"funded_by\":\"creator\"}","creator_discount":400,"split":[240,1359]}` |
+| pass | Bundle | BD3 paid: sale 1599, commission 240, creator 1359, ledger and journal agree | `{"charged":1599,"tax":0,"commission":240,"creator":1359,"bps":1500,"ledger":["sale:1359"],"journal":"stripe_clearing:1599 creator_payable:-1359 platform_commission:-240",...` |
+| pass | Bundle | BD4 a player who bought X through Checkout minutes ago (still refundable) pays the full 1999 for Y: the bundle price needs a game kept past the refund window (audit M13) | `{"amount":1999,"discount":null}` |
+| pass | Bundle | BD5 the discounted bundle purchase is refunded on its own: Stripe refunds 1599, the creator's 1359 comes back off the ledger, journal balanced, game X (the key) is kept | `{"answer":[200,"refunded"],"stripe":[[1599,"succeeded"]],"ledger":["sale:1359","refund:-1359"]}` |
+| pass | Open Implementation | OI1 the creator marks game A as Open Implementation through the console (build skill shared for free) | `[200,{"open_implementation":1,"skill_price_cents":0}]` |
+| pass | Open Implementation | OI2 the order is placed at the Open Implementation rate: 800 bps, £4.99: commission 40, creator 459, open_implementation 1 | `{"bps":800,"open":1,"split":[40,459]}` |
+| pass | Open Implementation | OI3 paid: the sale is recorded at 8%: commission 40, creator 459 | `{"charged":499,"tax":0,"commission":40,"creator":459,"bps":800,"ledger":["sale:459"],"journal":"stripe_clearing:499 creator_payable:-459 platform_commission:-40","journal...` |
+| pass | Open Implementation | OI4 a gift of the Open Implementation game is at 8% too (the rate table: "Game sales, including games bought as gifts") | `{"charged":499,"tax":0,"commission":40,"creator":459,"bps":800,"ledger":["sale:459"],"journal":"stripe_clearing:499 creator_payable:-459 platform_commission:-40","journal...` |
+| pass | Open Implementation | OI5 turned off again, the next order is back at 15%; the order placed at 8% keeps its rate (locked on the order) | `[1500,800]` |
+| pass | Build skill | SK1 the creator shares game E's build skill and sells it for £2.99 (the skill row is a fixture: an agent writes it through build_skill) | `[200,null,{"open_implementation":1,"skill_price_cents":299}]` |
+| pass | Build skill | SK2 the skill order: kind skill, 299 at the skill rate 15%: commission 45, creator 254 | `{"amount":299,"bps":1500,"split":[45,254]}` |
+| pass | Build skill | SK3 paid, its paid session delivered five times at once: one skill purchase at 299 (commission 45, creator 254), one skill_sale ledger credit, one balanced journal entry, nothing refunded | `{"answers":[200,200,200,200,200],"rows":1,"sale":{"price":299,"fee":45,"net":254},"ledger":["skill_sale:254"],"journal":"stripe_clearing:299 creator_payable:-254 platform...` |
+| pass | Build skill | SK4 buying the skill again is refused (409 already) | `[409,"already"]` |
+| pass | Build skill | SK5 the second checkout (opened before the first was paid, at £3.99) paid as well: refunded in full at Stripe (reason duplicate, 399), recorded as a refunded skill purchase with no share; the buyer has one paid skill | `{"second_order":true,"row":{"status":"refunded","net":0},"stripe":[[399,"succeeded","duplicate"]]}` |
+| pass | Build skill | SK6 a build skill is not refundable by the buyer (409 skill_non_refundable; terms: "Build skills are non-refundable") | `[409,"skill_non_refundable"]` |
+| pass | Build skill | SK7 nor by the admin refund route (409 skill_non_refundable); nothing refunded at Stripe | `[409,"skill_non_refundable"]` |
+| pass | Build skill | SK8 the creator cannot buy their own game's skill | `[400,"bad_request"]` |
+| pass | Duplicate payment | DP1 two open checkouts for one game: a plain one (1999) and one with a code (1599), separate orders and sessions | `[1999,1599]` |
+| pass | Duplicate payment | DP2 the second payment is refunded in full at Stripe (1599, reason duplicate) and grants nothing: one paid purchase, the duplicate kept as refunded with no share, one ledger credit (the first sale's), no journal entry for the duplicate, the code's use not counted | `{"first":{"status":"paid","net":1699},"rows":["paid:1699","refunded:dup:0"],"stripe":[[1599,"succeeded","duplicate"]],"code_uses":0}` |
+| pass | Duplicate payment | DP3 Stripe's own events for the duplicate refund are processed and change nothing (the first sale is still paid with its credit) | `["sale:1699"]` |
+| note | Duplicate payment | DP2 the duplicate's order stays open |  |
+| pass | Creator license | LC1 two license checkouts opened: lifetime (5000) and term (1000), each an order of kind license at 100% to the platform (commission 10000 bps, no creator share) | `[[5000,10000,0],[1000,10000,0]]` |
+| pass | Creator license | LC2 the lifetime license paid, its paid session delivered five times at once: granted once (one paid payment of 5000, plan lifetime), the account licensed, nothing refunded at Stripe | `{"answers":[200,200,200,200,200],"payments":[["paid","lifetime",5000]],"user":{"creator":1,"creator_plan":"lifetime","creator_until":null}}` |
+| pass | Creator license | LC3 the term checkout paid afterwards: the account already holds a license, so the payment is refunded in full (1000, reason duplicate) and kept as a refunded payment; the lifetime license stands | `{"stripe":[[1000,"succeeded","duplicate"]],"payments":[["paid","lifetime",5000],["refunded","term",1000]]}` |
+| pass | Creator license | LC4 a licensed account cannot open another license checkout (409 already) | `[409,"already"]` |
+| finding | Creator license | LC5 a creator license sale (5000p) and the refunded duplicate (1000p) leave no finance_journal entry (no rows under the payment pay_wd6j9b6sxqy9x5h3, its session, its payment intent or its order). docs/payments-gbp.md "Ledger": "every money movement has a balanced finance_journal entry", and a Stripe payout moves the whole Stripe balance out of stripe_clearing (src/cash.ts stripePayoutPaid), so stripe_clearing does not hold the license money it pays out. grantLicense (src/license.ts) writes only the payments row; recordPurchase (src/earnings.ts), the only sale journal, is not called for licenses; the processing fees job does not read license fees either. |  |
+| not testable | Creator license | LC6 a refunded creator license taking the license back: Stripe refunded the payment (succeeded) and its charge.refunded events were processed (ok,ok,ok,ok,ok), but revokeCreatorFee looks the license up through GET /checkout/sessions?payment_intent=..., and the harness pays a separate PaymentIntent (/t/pay), so Stripe's session is open with no payment intent and the lookup returns nothing. Needs a payment through the hosted Checkout page. The account kept lifetime. |  |
+| pass | Creator license | LC7 the buyer's refund route does not take a license (it is not a game purchase) | `[404,"not_found"]` |
+| not testable | Tax | TX1 tax at every step: stripe_tax_enabled is off (no row: default off) on the test Worker, and turning it on needs tax registrations added in the Stripe Dashboard (the setting's own label), which is a change to the Stripe sandbox account itself that these tests may not make. Every sale above was recorded with tax_cents 0 and no tax_payable journal line. The split on a tax-inclusive price (base = price - tax) is covered by unit tests only. |  |
+| pass | Stripe events | no Stripe event of this run is left unprocessed or in error | `[]` |
+| note | Stripe events | creator u_dr9daeysdz332d, bundle creator u_wufnjpbz9j6q2i |  |
+
+### 11-stripe-payout
+
+A real Stripe sandbox payout. First run 22:08 to 22:10 UTC (`/tmp/sbx/s5/11-run1.out`): 5 passed, 1 failed (P4, a test
+flaw), 1 not testable. Rerun following the same payout (`PAYTEST_PAYOUT=po_1UlyUVFQN3vs6qOugKjfx2k9`, 22:11 UTC,
+`/tmp/sbx/s5/11-run2.out`, copied to `paytest/out/11-stripe-payout.out`): 6 passed, 0 failed, 1 not testable. P1 and the
+balance notes are from the first run (the rerun makes no sales).
+
+What the sandbox showed:
+
+- The sandbox account's available GBP balance was -8127p (pending 9,777,495p). Stripe refuses a payout below £200
+  (`amount_too_small`, "Amount must be no less than £200.00") and one above the available balance
+  (`balance_insufficient`), from probes before the suite.
+- Four £99.99 sales paid with `pm_card_bypassPending` through the buy route lifted the available balance to 30629p at
+  once; `POST /v1/payouts` of 20000p then made `po_1UlyUVFQN3vs6qOugKjfx2k9` (standard, to the account's test bank
+  account `ba_1UljlAFQN3vs6qOuahKirpzW`, arrival date 2026-12-14), and Stripe had it `paid` within a second, before
+  its arrival date.
+- Stripe sent `payout.updated` x2, `payout.paid` and `payout.created`, in that order (`payout.created` 0.8 s after
+  `payout.paid`); each was stored and processed without an error. The platform booked the payout once on
+  `payout.paid`: a `stripe_payouts` row (paid, 20000, arrival 2026-12-14) and the journal pair `cash_in_transit` +20000 /
+  `stripe_clearing` -20000. The cash-in-transit job left it in transit without an alert; the same `payout.paid` under
+  another event id booked nothing more.
+- The account's external accounts cannot be listed with the test Worker's key (`more_permissions_required`).
+- The first run's P4 failure: the suite read the `payout.paid` row 0.2 s before its processing finished
+  (`processed_at` null, the `stripe_payouts` row already written). The suite now waits until every event Stripe lists for
+  the payout is stored and processed. No expectation was changed.
+
+Not testable: P8, the payout reaching the Wise balance and being matched (the Stripe sandbox pays its own test bank
+account, never the Wise sandbox); the matching is `05-wise-webhooks` M1 to M6.
+
+Evidence is shortened to about 170 characters; the full lines are in `paytest/out/`.
+
+| Result | Area | Case | Evidence |
+| --- | --- | --- | --- |
+| note | Stripe payout | account acct_1UljjyFQN3vs6qOu: payouts_enabled true, schedule {"delay_days":2,"interval":"daily"}, debit_negative_balances true |  |
+| note | Stripe payout | external accounts: not readable with this key (more_permissions_required: the key lacks the permission for this endpoint); the account object lists none (field absent) |  |
+| note | Stripe payout | the test Worker's webhook endpoint listens to payout.created true, payout.paid true, payout.failed true |  |
+| note | Stripe payout | following po_1UlyUVFQN3vs6qOugKjfx2k9 made earlier: paid, 20000 gbp, arrival 2026-12-14T00:00:00.000Z |  |
+| note | Stripe payout (run 1) | balance before: available -8127p, pending 9777495p |  |
+| pass | Stripe payout (run 1) | P1 4 sale(s) of £99.99 paid with Stripe's bypass-pending test card through the buy route, each recorded as paid | `{"paid":["paid","paid","paid","paid"],"sales":4}` |
+| note | Stripe payout (run 1) | balance after the sales: available 30629p (was -8127p), pending 9777495p |  |
+| pass | Stripe payout | P2 Stripe made the payout: po_1UlyUVFQN3vs6qOugKjfx2k9, 20000 gbp, paid, to ba_1UljlAFQN3vs6qOuahKirpzW | `{"id":"po_1UlyUVFQN3vs6qOugKjfx2k9","status":"paid","amount":20000,"method":"standard","arrival":1797206400,"destination":"ba_1UljlAFQN3vs6qOuahKirpzW","automatic":false}` |
+| note | Stripe payout | Stripe's event list for po_1UlyUVFQN3vs6qOugKjfx2k9: 4 event(s); stored by the test Worker: 4 |  |
+| note | Stripe payout | after 1 s: Stripe has the payout paid (arrival 2026-12-14T00:00); the test Worker received [["payout.updated","processed",null],["payout.updated","processed",null],["payout.created","processed",null],["payout.paid","processed",null]]; Stripe's own event list has payout.paid |  |
+| pass | Stripe payout | P3 payout.created as Stripe delivered it was received and processed without an error (the platform books nothing for it) | `{"id":"evt_1UlyUWFQN3vs6qOuZ9QwTu3E","type":"payout.created","received_at":1797113409115,"processed_at":1797113409183,"error":null,"status":"paid"}` |
+| pass | Stripe payout | P4 payout.paid, delivered by Stripe, is processed: one stripe_payouts row (paid, the amount, the arrival date) | `{"event":{"id":"evt_1UlyUWFQN3vs6qOupwblZv3r","type":"payout.paid","received_at":1797113408282,"processed_at":1797113408470,"error":null,"status":"paid"},"row":{"id":"po_...` |
+| pass | Stripe payout | P5 the journal moves 20000p from stripe_clearing to cash_in_transit, balanced | `["stripe_payout/cash_in_transit:20000","stripe_payout/stripe_clearing:-20000"]` |
+| pass | Stripe payout | P6 the cash-in-transit job leaves it in transit (no Wise credit of that amount; not yet three days past its arrival date, so no alert) | `{"job":0,"run_error":null,"row":{"status":"paid","alerted_at":null}}` |
+| pass | Stripe payout | P7 the same payout.paid again under another event id books nothing more (the entry key is the payout) | `{"status":200,"json":{"received":true}}` |
+| not testable | Stripe payout | P8 the payout landing in the Wise GBP balance and being matched (wise_cash): the Stripe sandbox pays to its own test bank account, never into the Wise sandbox balance, so no balances#update credit follows; the matching is covered with signed events in 05-wise-webhooks M1 to M6 |  |
+
+### 12-risk-model
+
+`docs/risk-model.md` rule by rule, each case naming the line it checks. Sales go through the buy route with Stripe's
+test cards; the card, Radar rating and links are read by the platform's own "processing fees" job; the model runs as the
+platform's own queue run. SQL staging is named in the suite: a held sale's date moved back 15 days (RL6), the creator
+under test moved to the front of `risk_jobs`. Final run (run 5) 2026-12-12, 23:15 to 23:23 UTC
+(`/tmp/sbx/s5/12-run5.out`, copied to `paytest/out/12-risk-model.out`): 41 passed, 0 failed, 1 finding, 3 not
+testable. Every setting changed (`risk_model_enabled`, `risk_mode_linked_strong`, `risk_review_sla_hours_l2`, `_l3`,
+`_appeal`, `risk_platform_ratio_warn_percent`, `_alert_percent`) was put back in a `finally`; afterwards no `risk_*`
+setting row was left on the test Worker (as before the run).
+
+Earlier runs: run 1 (22:11 to 22:19 UTC) 38 passed, 4 failed (RS1, RS2, RF1, RF2), all test flaws: the fixed Wise test
+account is linked by hundreds of earlier test creators, so Z (meant to have its own account) also got
+`shared_recipient`, and X and Y got `linked_creators_threshold` (their links' earnings together above the £2000
+identity-check threshold) and went to L3 at once; the "minors" finding needs the game it is about
+(`src/risk-admin.ts` line 196). Runs 2 and 3 were stopped by hand after false failures (RM2 to RL7: the queue never
+reached the creator); run 4 (22:45 to 22:56 UTC) 40 passed, 1 failed (RL9: the case was evaluated by a scheduled run that
+had read the settings before `risk_review_sla_hours_l2` was set to 16, so it got 120), 1 finding (RF2b), 3 not testable.
+
+What the sandbox showed:
+
+- A sale queues its creator (`cause: sale`). With `risk_model_enabled` off the queue is not drained and no signal is
+  raised; `risk_mode_linked_strong` `flag` raises the signal without holding, `hold` holds exactly the three sales it
+  names and not the creator's fourth sale (their credits `evidence_hold` 1, the other 0).
+- One strong attribution signal (`linked_strong`, the creator's own card on three buyers' sales): L2, not paused,
+  index 35, due 120 business hours on (A/B with 16: due 16 business hours on); nothing shown to the creator until a held
+  sale is 14 days old, then "being checked". A released sale is not held again; a cleared signal is not raised again on
+  the same evidence.
+- `value_transfer` (4 sales of £75, 2 payers, no play): strong red line, its sales held, L2 due in 24 business hours;
+  the creator's own card then on those buyers: L3, paused with reason `connected` and the date, index 70, the L3
+  deadline the earlier red-line one (within 72 hours). An appeal is due in 120 business hours (A/B 4), a second one is
+  refused 409, an overturned appeal clears every signal, releases the sales and lifts the pause.
+- A reviewer's pause: L3, reason `review`, due 72 business hours on (A/B 8); resumed: L0.
+- Two creators on one bank account (Wise's loose hash, read back from the Wise sandbox recipient, equal for both, other
+  for a third): `shared_recipient` for both, L2. The "minors" finding on one: suspended, L4, the recipient hash banned;
+  the other then gets `closed_relink` (conclusive), L3, reason `closed`.
+- Sale facts: a buyer on the creator's network is flagged `same_network`, not held; Radar `elevated` alone is not held;
+  both on one sale hold that sale ("two weak facts"); four different cards from one buyer in 24 hours hold all four
+  ("card testing"); a creator cannot pay for their own game, for themselves or as a gift to a friend (409 `own_game`);
+  "refund as fraud" makes one Stripe refund with reason `fraudulent` and marks the sale.
+- The daily pass writes the platform guard (`_risk_platform_guard`, the worse ratio 3.32% on the test Worker) and adds
+  no signal, case or hold; the warn and alert settings A/B/C give `ok`, `warn`, `alert`.
+- The daily pass also queued every creator with recent sales or active signals (540, later 721, on the test Worker);
+  the scheduled runs drained them at about 5 to 7 a minute and held the `risk-evaluate` lease for its full 5 minutes
+  each time it was read. `docs/risk-model.md` states no throughput, so this is recorded, not judged.
+
+Finding (new, F17 above): RF2b, a case stepping from L2 to L3 keeps its L2 review deadline (runs 4 and 5).
+
+Not testable: RF7 (a Radar `highest` rating: blocked before the charge by Radar's default rule), the risk emails (no
+mail record), the account safety track (one fixed user agent in the harness). Rules without a case are listed under
+"Not testable in the sandbox, and not yet run" and as "not covered" notes in the suite.
+
+Evidence is shortened to about 170 characters; the full lines are in `paytest/out/`.
+
+| Result | Area | Case | Evidence |
+| --- | --- | --- | --- |
+| pass | Link (strong) | RQ1 a sale puts its creator in the risk queue (docs/risk-model.md: "events (sales, refunds, disputes, early fraud warnings, charge facts, payout account changes, withdrawals) call enqueueRisk") | `[{"cause":"sale"}]` |
+| pass | Link (strong) | RL0 the processing fees job records the creator's own card (account_cards) and each sale's card; the three visa sales share it, the mastercard sale does not | `{"own_cards":1}` |
+| pass | Link (strong) | RM1 A/B risk_model_enabled off: the queue is not drained and no signal is raised (docs/risk-model.md: "`risk_model_enabled` turns the whole model off.") | `{"queued":true,"signals":0}` |
+| pass | Link (strong) | RM2 A/B risk_mode_linked_strong flag: the signal is raised (strong, LINK) but no sale is held (docs/risk-model.md: "every signal has `risk_mode_<code>`, one of `off`, `shadow`, `flag` or `hold`") | `{"signals":["linked_strong/strong/active"],"held":0}` |
+| pass | Link (strong) | RL1 hold mode: the three sales the signal names are held (their credit on hold), the creator's other sale is not (docs/risk-model.md: "A strong signal in `hold` mode holds the sales it names and nothing else. The creator's other earnings keep clearing on time.") | `{"held":["risk model: linked_strong","risk model: linked_strong","risk model: linked_strong",null],"ledger":[1,1,1,0]}` |
+| pass | Link (strong) | RL2 one strong attribution signal and no behaviour signal: L2 Review, not L3, withdrawals not paused (docs/risk-model.md: "A restriction needs both kinds of evidence."; table: "L2 Review \| a strong signal") | `{"level":2,"restricted_at":null,"index":35}` |
+| pass | Link (strong) | RL3 the risk index orders the queue: one strong family is 35 (docs/risk-model.md: "The risk index (weak 10, strong 35, conclusive 100 per family) only orders the queue.") | `35` |
+| pass | Link (strong) | RL4 the review deadline is risk_review_sla_hours_l2 (120) business hours from the evaluation (docs/risk-model.md: "review within `risk_review_sla_hours_l2` business hours") | `{"due":"2026-12-19T00:00:00.000Z","from":"2026-12-12T23:16:21.923Z"}` |
+| pass | Link (strong) | RL5 the creator is told nothing below L3: no pause, no reason; a held sale younger than 14 days is not shown as "being checked" (docs/risk-model.md: "Sales held from day 14: "Being checked" on each one") | `{"paused":false,"reason":null,"until":null,"checking":[],"appeal":null}` |
+| pass | Link (strong) | RL6 A/B the same held sale dated 15 days back (SQL): now listed as being checked | `["pur_74c7295b53b94037bc73"]` |
+| pass | Link (strong) | RL7 an admin releases one held sale; the next evaluation does not hold it again (docs/risk-model.md: "a sale a person released is not held again") | `{"answer":{"ok":true,"level":2,"released":1},"hold":"resolved: risk review: paytest 12"}` |
+| pass | Link (strong) | RL8 the reviewer clears the signal as legitimate: its holds are released, and the next evaluation raises no new episode on the same evidence (docs/risk-model.md: "A cleared episode is not raised again on the same evidence keys") | `{"answer":{"ok":true,"level":0,"allowed":6,"released":2,"code":"linked_strong"},"signals":["linked_strong#1/cleared"],"held":0}` |
+| pass | Behaviour (red line) | RV1 value moved to a few payers who never play (4 sales, £300, 2 payers, no play): value_transfer (strong, MOVE, red line), its sales held | `{"signals":["value_transfer/strong/redline"]}` |
+| pass | Behaviour (red line) | RV2 behaviour alone never restricts: L2, withdrawals not paused (docs/risk-model.md: "A victim of someone else's fraud shows behaviour without attribution, so behaviour alone never restricts anyone.") | `{"level":2}` |
+| pass | Behaviour (red line) | RV3 a red-line case at L2 is due within risk_review_sla_hours_redline (24) business hours (docs/risk-model.md: "Red-line signals ... are reviewed within `risk_review_sla_hours_redline`") | `{"due":"2026-12-15T00:00:00.000Z","since":"2026-12-12T23:17:48.603Z"}` |
+| pass | Behaviour (red line) | RV4 strong behaviour plus strong attribution (value_transfer + linked_strong): L3 Restricted (docs/risk-model.md: "L3 takes a conclusive signal, or a strong behaviour signal plus a strong attribution signal.") | `{"level":3,"signals":["value_transfer/active","linked_strong/active"]}` |
+| pass | Behaviour (red line) | RV5 at L3 the creator sees the pause with its reason category and the date, never the check (reason "connected": "Some recent sales appear to come from accounts connected to yours") (docs/risk-model.md: "At L3: a pause notice with the reason category and the date.") | `{"paused":true,"reason":"connected","until":1797292800000,"checking":[],"appeal":null}` |
+| pass | Behaviour (red line) | RV4b the L3 review is due no later than risk_review_sla_hours_l3 (72) business hours after the case reached L3 (docs/risk-model.md: "L3 Restricted \| ... review within `risk_review_sla_hours_l3`"); the earlier red-line deadline from L2 is kept | `{"due":"2026-12-15T00:00:00.000Z","l3_since":"2026-12-12T23:17:56.862Z","l2_due":"2026-12-15T00:00:00.000Z"}` |
+| pass | Behaviour (red line) | RV6 two strong families: risk index 70 | `70` |
+| pass | Behaviour (red line) | RA1 the creator asks for a review: acknowledged at once, answer due within risk_review_sla_hours_appeal (120) business hours (docs/risk-model.md: "Request for a review: acknowledged at once and answered within `risk_review_sla_hours_appeal`.") | `{"id":"ap_04c21a9c5cb74374b0ce","due":1797638400000}` |
+| pass | Behaviour (red line) | RA2 a second request while one is open is refused (409) | `[409,"conflict"]` |
+| pass | Behaviour (red line) | RA3 the appeal overturned: every active signal cleared, the held sales released, the pause lifted (docs/risk-model.md: "answer an appeal (overturning clears every active signal)") | `{"answer":{"ok":true,"level":0,"outcome":"overturned"},"signals":["value_transfer/cleared","linked_strong/cleared"],"level":0}` |
+| pass | Reviewer pause | RP1 a reviewer's pause puts the case at L3 and pauses withdrawals; the creator is told (reason "review") (docs/risk-model.md: "L3 Restricted \| conclusive, or strong behaviour + strong attribution, or a reviewer's pause or finding") | `{"level":3,"status":{"paused":true,"reason":"review","until":1797465600000,"checking":[],"appeal":null}}` |
+| pass | Reviewer pause | RP2 A/B risk_review_sla_hours_l3 72 then 8: the L3 review is due 72 business hours after the pause, the next one 8 (docs/risk-model.md: "review within `risk_review_sla_hours_l3`") | `{"p1_h":97,"p2_h":33}` |
+| pass | Reviewer pause | RA4 A/B risk_review_sla_hours_appeal 4: the answer is due 4 business hours on (RA1: 120 by default) | `{"id":"ap_94f5acb1e416481982ab","due":1797220800000}` |
+| pass | Reviewer pause | RP3 resumed: back to L0 and not paused | `0` |
+| note | Reviewer pause | RP4 a withdrawal of a paused creator waiting as risk_review at the payout run is 08-wise-quotes-funding PF4 (the same reviewer pause, through the real payout run and Wise) |  |
+| pass | Reviewer pause | RL9 A/B risk_review_sla_hours_l2 16 (RL4: 120): the same linked_strong case is due 16 business hours on | `{"level":2,"hours":41}` |
+| pass | Payout account | RS0 the payout accounts are linked through the real route (Wise sandbox recipients); the stored recipient_hash is Wise's details.hashedByLooseHashAlgorithm, the same for X and Y, another for Z (docs/risk-model.md: "`recipient_hash` is Wise's `details.hashedByLooseHashAlgorithm`") | `{"answers":[200,200,200],"same_xy":true,"z_differs":true,"wise":true}` |
+| pass | Payout account | RS1 a payout account matching another creator's raises shared_recipient (strong, ACCOUNT) for both, naming the other creator; the creator with their own account has none | `{"x":["shared_recipient"],"y":["shared_recipient"],"z":[]}` |
+| pass | Payout account | RS2 a strong attribution signal with no behaviour: L2 for both, not paused | `[2,2]` |
+| pass | Payout account | RF1 a reviewer confirms the "minors" finding on X: account suspended, L4, the payout recipient banned (docs/risk-model.md: "\| Minors \| Account suspended, L4, payout recipients, identity and cards permanently banned \|") | `{"answer":{"ok":true,"level":4,"finding":"minors","second":false,"set_level":4,"suspended":true,"banned":1,"removed":true,"hidden":false,"held":0},"user":"suspended","ban...` |
+| pass | Payout account | RF2 the ban list feeds closed_relink: Y, on the same account, gets the conclusive signal, L3, and is told "Your payout details match an account we closed" (reason closed) (docs/risk-model.md: "The ban list (`risk_bans`) feeds the `closed_relink` signals.") | `{"signals":["shared_recipient/strong","closed_relink/conclusive"],"level":3,"status":{"paused":true,"reason":"closed","until":1797638400000,"checking":[],"appeal":null}}` |
+| finding | Payout account | RF2b a case stepping from L2 (shared_recipient, due risk_review_sla_hours_l2 = 120 business hours) to L3 (closed_relink) keeps the L2 deadline: the L3 review is due 2026-12-19T00:00:00.000Z, not within risk_review_sla_hours_l3 (72) of the restriction (by 2026-12-17T00:00:00.000Z); docs/risk-model.md table: "L3 Restricted \| ... review within `risk_review_sla_hours_l3`", and the creator is shown that later date as the pause's end (status.until). src/risk.ts updateCase: "const due = level >= 2 ? (prev && prev.level >= 2 && prev.review_due_at ? prev.review_due_at : at + businessHours(at, sla)) : null" keeps any earlier L2 due date. {"l2_due":"2026-12-19T00:00:00.000Z","l3_since":"2026-12-12T23:20:35.388Z","l3_due":"2026-12-19T00:00:00.000Z","l3_sla_due":"2026-12-17T00:00:00.000Z"} |  |
+| pass | Sale facts | RF3 a buyer on a network the creator signed in from: the sale is flagged same_network, not held (docs/risk-model.md: "Single facts are flagged by default (design D3): same network") | `{"flags":"[\"same_network\"]","hold":null,"radar":"normal"}` |
+| pass | Sale facts | RF4 Stripe's elevated-risk test card: Radar rates the charge elevated (read by the fees job); elevated alone is below risk_radar_hold (highest), so the sale is not held for it | `{"radar":"elevated","flags":"[\"same_network\"]","hold":null}` |
+| pass | Sale facts | RF5 two weak facts of different kinds on one sale (same network + elevated Radar rating): that sale is held, the one with one fact and the unlinked one are not (docs/risk-model.md: "The sale is held only when two weak facts of different kinds meet on one sale.") | `{"held":[null,"risk model: two weak facts on one sale",null]}` |
+| pass | Sale facts | RF6 card testing: one buyer paying with 4 different cards in 24 hours (risk_buyer_cards_per_day 4) has those sales held (docs/risk-model.md: "Card testing, a `highest` Radar rating and early fraud warnings still hold the sale.") | `["card testing: the buyer used 4 different cards in 24 hours","card testing: the buyer used 4 different cards in 24 hours","card testing: the buyer used 4 different cards...` |
+| not testable | Sale facts | RF7 a "highest" Radar rating: Stripe's highest-risk test card is blocked by Radar's default rule before it is charged, so no sale exists to hold; changing the Radar rules is a change to the sandbox account. The hold on Radar's rating is the same code path as RF4 with the level compared to risk_radar_hold |  |
+| note | Sale facts | RF8 an early fraud warning holding the sale is 03-disputes D2 (Stripe's own radar.early_fraud_warning.created on pm_card_createIssuerFraudRecord) |  |
+| pass | Sale facts | RF9 the checkout refuses a creator paying for their own game, as a gift to a friend (409 own_game) or for themselves (docs/risk-model.md: "The checkout refuses a creator paying for their own game, for themselves or as a gift (D2).") | `[409,"own_game",400]` |
+| pass | Sale facts | RF10 the reviewer's "refund as fraud": one Stripe refund of the whole sale with reason fraudulent, the sale refunded and marked as a fraud refund (docs/risk-model.md: "refund as fraud (Stripe `reason=fraudulent`, which also adds the card and email to Radar's block lists)") | `{"answer":{"ok":true,"level":0,"refunded":1},"stripe":[[199,"fraudulent","succeeded"]],"sale":{"status":"refunded","fraud_refund":1}}` |
+| note | Sale facts | RF10 block lists emptied after the fraud refund: ["card_fingerprint_blocklist:rsli_1UlzbLFQN3vs6qOuPVKNuhMP"] |  |
+| pass | Platform guard | RG1 the daily pass writes the platform guard: the count ratio of early fraud warnings plus disputes to card payments over 30 days and this month, and the failed share (docs/risk-model.md: "Platform guard: the VAMP-shaped count ratio of early fraud warnings plus disputes to card payments") | `{"level":"alert","last30":{"payments":1724,"reported":57,"ratio":3.31,"failed":11,"failedShare":0.63},"month":{"payments":1719,"reported":57,"ratio":3.32,"failed":11,"fai...` |
+| pass | Platform guard | RG2 it takes no action on any creator: no signal, case or hold added by the pass (docs/risk-model.md: "It takes no action on any creator.") | `{"before":{"s":828,"c":730,"h":116},"after":{"s":828,"c":730,"h":116},"cron_ran":false}` |
+| pass | Platform guard | RG3 A/B/C risk_platform_ratio_warn_percent and _alert_percent around the ratio (3.32%): above both "ok", warning below it "warn", alert below it "alert" (docs/risk-model.md: "The owner is emailed at `risk_platform_ratio_warn_percent` and `risk_platform_ratio_alert_percent`.") | `{"ratio":3.32,"levels":["ok","warn","alert"]}` |
+| note | Platform guard | RG3 the owner's email at warn and alert (once a day, with 20 or more payments) is not recorded anywhere the suite can read |  |
+| not testable | Not covered | "Admins are emailed when a case reaches L2 or L3." / "The creator is emailed only when withdrawals are paused or when they are cleared." / "Emails: when withdrawals are paused, when they are cleared, and when an appeal is received.": the test Worker records no sent mail where the suite can read it; the level changes that trigger them are RL2, RV4, RA3, RP1 |  |
+| not testable | Not covered | "Account safety track" (sign-in from a new network and device + sign-in change + new payout account or withdrawal within 72 hours; safety_hold; "Was this you?"): the harness signs every test account in with one fixed user agent (paytest/index.ts cookieOf), so a sign-in from a new device cannot be made; the pattern needs a new network and a new device |  |
+| note | Not covered | not covered: "First withdrawal (D1)": with `risk_first_payout_auto` on, a first withdrawal skips the review only with no signal ever, L0, 5 payers and a passed name check: not run in this round: it needs a full withdrawal through Wise per arm and a name check that passed (the sandbox returns none; only /t/payout can put one on). The review itself (payout_first_review) is 04-payouts U1 |  |
+| note | Not covered | not covered: Signal expiry: "a weak signal expires" after risk_weak_expiry_days (30), strong after 90; red lines and conclusive never: needs signals whose conditions stopped holding for 30 or 90 days; not staged |  |
+| note | Not covered | not covered: Trust tier "established" (90 days, 50 sales, 30 payers, a delivered payout) and "never for an established creator" on two weak families: needs 90 days of history and 50 sales; not staged |  |
+| note | Not covered | not covered: ghost_share (shadow until 60 days of live sales), the daily ghost share and queueing creators due: needs sales 7 days old from accounts younger than 24 hours that never play; the daily pass ran in RG1 (the ghost share is null below 20 sales in the window) |  |
+| note | Not covered | not covered: fraud_cluster, fraud_watch, repeat_cluster, linked_fraud, radar_share, decline_storm, payer_concentration, refund_cycling, linked_weak_cluster, own_payment_fraud, closed_relink_soft, mutual_purchases, linked_creators_threshold, third_party_payout, payee_conflict, sanctioned_access, content signals, offplatform_payment: one case per signal was not in scope of this round; the levels and holds they feed are shown with linked_strong, value_transfer, shared_recipient and closed_relink. Several need many distinct test cards (fraud_cluster needs 3 cards with fraud reports) or content-check events |  |
+| note | Not covered | not covered: Findings other than "minors": content first/concealed, off-platform payments, moving money, third-party payout, sanctions; reverse a removed game's sales (D7): not run in this round; the finding route and the ban list are shown with "minors" (RF1, RF2); reverse_game uses the removal refunds of 02-refunds D1 to D4 |  |
+| note | Not covered | not covered: "Payout run: re-evaluates the creator just before funding": 08-wise-quotes-funding PF4 (a reviewer pause taking effect at the payout run) |  |
+| note | Not covered | not covered: Risk "Metrics" page (design §10.1): an admin read-only page; no rule to check |  |
+| note | Not covered | not covered: risk_review_sla_hours_redline A/B: one value (24, RV3): a second red-line case costs another £300 of sandbox sales; the redline SLA differs from the L2 one (RL4) as stated |  |
+| note | Risk | creators: L u_69k6pwdgtc4ft6, V u_6ikcweaxr5zp7m, P1 u_gmvxtkx9uzpdhw, P2 u_s5kaa97sw2t4ar, X u_mzxfwmr6aqf8hv, Y u_sdfbfs4fv4tc8m, Z u_wdtxmqrgtz76b9, N u_5wipz283xw32pd, CT u_u34xa359dkwqwm |  |
+
+### 13-scheduled-jobs
+
+The three cron lines of `wrangler.jsonc` (`17 3 * * *`, `*/10 * * * *`, `* * * * *`) run through the platform's own
+scheduled handler (`/t/cron`), and a case for each payment job no suite exercised before. The scheduled handler
+(`src/index.ts` `scheduled`) and the suite case for each payment job:
+
+| Job | Cron lines | What it does | Case |
+| --- | --- | --- | --- |
+| (none) | `* * * * *` | The handler returns after playing, pipeline reconcile and workbench revokes, before any payment job | 13 CR1 |
+| removal refunds | `*/10`, daily | Refunds buyers of removed games, per order with backoff | 02 D1 to D4 |
+| stripe events | `*/10`, daily | Retries stored Stripe events not processed after 5 minutes; gives up after 8 attempts | 13 SE1 to SE3 (new) |
+| cash in transit | `*/10`, daily | Stripe payouts not matched to a Wise credit 3 days after arrival are sent to an admin | 05 M1 to M6; 11 P6 |
+| processing fees | `*/10`, daily | Stripe's fee, card fingerprint, Radar level, charge risk facts | 01 A14, A14b; 12 RL0, RF4, RF6 |
+| risk model | `*/10`, daily | Evaluates queued creators, 40 a run | 12 (every case), RQ1 |
+| refund exchange | `*/10`, daily | Exchange difference on refunds in another currency | 02 D4 |
+| payouts | `*/10`, daily | Funds and follows authorised withdrawals at Wise | 04 to 08 |
+| commission change | `*/10`, daily | A scheduled commission change becomes the current rate | 13 CC1 to CC4 (new) |
+| risk daily | daily | Platform ghost share and guard, queues creators due | 12 RG1 to RG3 |
+| gift requests | daily | Lapsed gift requests closed, answered ones removed after a year | 13 GR1, GR2 (new) |
+| cleanup | daily | Among others: expired coupon holds and Checkout Session records | 13 CR3 (runs without an error; the rows it deletes are already ignored by the queries once expired) |
+
+Run 1 (22:56 to 23:01 UTC, `/tmp/sbx/s5/13-run1.out`): 12 passed, 1 failed (CR3, a test flaw: the Worker's own 23:00
+scheduled run started its `payouts` job just before the suite's daily run and finished after it, writing its earlier
+start time over the suite's in `job_runs`; every `/t/cron` call now waits for minutes 5 to 8 of each ten). Run 2 (23:02
+to 23:15 UTC, `/tmp/sbx/s5/13-run2.out`, copied to `paytest/out/13-scheduled-jobs.out`): 13 passed, 0 failed.
+
+What the sandbox showed:
+
+- A real Stripe `charge.refunded` event of a refunded sale, put back to "not processed" (SQL, as when the Worker stops
+  after answering Stripe), was fetched from Stripe and processed by the "stripe events" job; nothing was booked twice
+  (same ledger, journal and refund rows). An event id Stripe does not have is answered 404 ("No such notification"),
+  counted as an attempt with its error kept, and given up at the eighth attempt (`failed_at`), after which runs leave it.
+- The scheduled commission change: the admin route refuses a past date (400); staged with SQL for yesterday at 20/10/20,
+  a new order locked 2000 bps before the job ran; the ten-minute run made the rates current and cleared the date; the
+  order paid 499p split 100p/399p. The rows were put back exactly as they were (no row for these keys before), and the
+  next order locked 1500 bps. The test Worker sold at 20% for those minutes (no other suite ran).
+- A lapsed gift request (expiry moved into the past with SQL) is closed by the daily line; a gift checkout naming the
+  closed request still opens (200) and the request stays closed (noted).
+- No job recorded an error in the ten-minute or the daily run.
+
+Evidence is shortened to about 170 characters; the full lines are in `paytest/out/`.
+
+| Result | Area | Case | Evidence |
+| --- | --- | --- | --- |
+| pass | Cron lines | CR1 the every-minute line runs playing, pipeline reconcile and workbench revokes and no payment job (the handler returns before them) | `["pipeline reconcile","playing","workbench revokes"]` |
+| pass | Cron lines | CR2 the ten-minute line runs every payment job: removal refunds, stripe events, cash in transit, processing fees, risk model, refund exchange, payouts, commission change; none of the daily ones | `{"ran":["cash in transit","commission change","copyright restores","debug sessions","engagement","identity index","jams","mature","payouts","picks","pipeline reconcile","...` |
+| note | Cron lines | CR2 errors recorded by this ten-minute run: [] |  |
+| pass | Stripe events retry | SE1 a stored Stripe event left unprocessed (charge.refunded, older than 5 minutes) is fetched from Stripe and processed by the "stripe events" job; the refunded sale it belongs to books nothing twice (same ledger, journal and refund rows) | `{"event":"evt_3UlzAoFQN3vs6qOu1YXzcPPu","row":{"processed_at":1797116847370,"attempts":1,"error":null,"failed_at":null},"ledger":[2,2,0],"journal":[8,8],"refunds":[1,1],"...` |
+| pass | Stripe events retry | SE2 an event Stripe cannot return (404) is counted as a failed attempt with its error kept, not processed | `{"attempts":7,"error":"Payment service: No such notification: 'evt_paytest_gone_bc4689718f14146bdfdd'","failed_at":null}` |
+| pass | Stripe events retry | SE3 at the eighth failure (STRIPE_EVENT_ATTEMPTS) the event is given up (failed_at set) and the next run leaves it alone | `{"attempts":[8,8],"failed_at":true}` |
+| pass | Commission change | CC0 the admin route refuses a change dated in the past (at least 30 days' notice, src/settings.ts) | `[400,"bad_request"]` |
+| pass | Commission change | CC1 once the date has come, a new order already locks the new rate (20% = 2000 bps) before the job runs (ratesAt, src/money.ts) | `2000` |
+| pass | Commission change | CC2 the ten-minute run's "commission change" job makes the new rates current (20, 10, 20) and clears the date | `{"platform_fee_percent":20,"platform_fee_open_percent":10,"skill_fee_percent":20,"commission_change_on":""}` |
+| pass | Commission change | CC3 the order paid: 499 split at the locked 20% (platform 100, creator 399); ledger and journal agree | `{"bps":2000,"fee":100,"net":399,"ledger":399,"journal_sum":0}` |
+| pass | Commission change | CC4 settings put back: a new order locks 15% (1500 bps) again | `1500` |
+| pass | Gift requests | GR1 a player asks a friend for a game as a gift (pending) | `[200,{"ok":true,"request":"gfr_ij5uw2czucqpyens","already":false}]` |
+| pass | Gift requests | GR2 the daily line closes a request past its expiry (status closed, answered) | `{"status":"closed","answered_at":1797117300747}` |
+| pass | Gift requests | CR3 the daily line runs the daily payment jobs (risk daily, gift requests, cleanup) and every ten-minute payment job too | `{"ran":["cash in transit","cleanup","commission change","copyright restores","debug sessions","engagement","fingerprints","gift requests","identity index","idle previews"...` |
+| note | Gift requests | CR3 errors recorded by this daily run: [] |  |
+| note | Gift requests | GR3 paying for a closed request: 200  (a gift can still be bought; the closed request is not reopened: closed) |  |
+| note | Jobs | cases for the other payment jobs: processing fees 01-purchases (fees) and 12-risk-model (card and Radar facts); removal refunds and refund exchange 02-refunds D1 to D4 and the exchange case; cash in transit 05-wise-webhooks and 11-stripe-payout; payouts 04 to 08; risk model and risk daily 12-risk-model |  |
+
+### 14-load-purchases (load run)
+
+30 purchases started at once through the real buy route, each paid with `pm_card_visa` and its paid session delivered
+to the real webhook; every second session (15) delivered twice more at the same moment. Calls that reach Stripe are
+metered by a token bucket in the script at 15 a second (estimated per step: the buy route 2, a payment 3, a repeated
+delivery 1). Run 2026-12-12, about 23:01 to 23:02 UTC (`/tmp/sbx/s5/14-run1.out`, copied to
+`paytest/out/14-load-purchases.out`): 4 passed, 0 failed.
+
+| Measure | Value |
+| --- | --- |
+| Purchases started / paid at Stripe / sales recorded | 30 / 30 / 30 (one creator, games at 199p, 299p and 499p; 9970p in all) |
+| Granted exactly once | 30 of 30: one purchase row each (paid), one ledger credit equal to the creator share, one balanced journal entry (at least 3 lines, summing to 0) |
+| Platform 5xx (buy route, webhook, repeated deliveries) | 0 |
+| Stripe 429s seen by the platform | 0 |
+| Stripe events delivered by Stripe during the run left in error or unprocessed | 0 |
+| Buy route answer (ms) | min 787, median 2181, p90 3497, max 3923 |
+| Payment and webhook (ms) | min 1335, median 5902, p90 7956, max 8660 |
+| Start to sale recorded (ms) | min 4653, median 10412, p90 13347, max 13842 (wall time of the whole run 13.8 s) |
+| Stripe calls (script's estimate) | 180, peak 17 in one second (the bucket starts full, so the first second can exceed the 15 a second it meters; under Stripe's 20 a second either way). The platform's own Stripe calls inside the webhook are not counted by the platform, so the true number is not recorded |
+| Wise calls | none (a purchase makes none) |
+
+Evidence is shortened to about 170 characters; the full lines are in `paytest/out/`.
+
+| Result | Area | Case | Evidence |
+| --- | --- | --- | --- |
+| note | Load | 30 buyers and one creator with 3 games (199, 299, 499) made; Stripe calls metered at 15/s |  |
+| pass | Load | LD1 30 purchases started at once: every order paid at Stripe and its sale recorded | `{"paid":30,"recorded":30,"failed":[]}` |
+| pass | Load | LD2 each paid order granted exactly once (one purchase row, paid), with one ledger credit equal to the creator share and one balanced journal entry (half of the sessions delivered three times, two of them at once) | `{"bad":[],"checked":30}` |
+| pass | Load | LD3 no platform 5xx on the buy route, the pay webhook or the repeated deliveries | `[]` |
+| pass | Load | LD4 Stripe's own events for these payments (delivered by Stripe to the test Worker during the run) are processed without an error | `{"n":0}` |
+| note | Load | Stripe 429s seen by the platform: 0 ([]) |  |
+| note | Load | timings ms: buy {"min":787,"median":2181,"p90":3497,"max":3923}; pay+webhook {"min":1335,"median":5902,"p90":7956,"max":8660}; start to sale recorded {"min":4653,"median":10412,"p90":13347,"max":13842}; wall 13842 |  |
+| note | Load | metered Stripe calls by this script's estimate: 180, peak 17 in one second (limit 15); Wise calls: none (a purchase makes none) |  |
+| note | Load | creator u_5aq4h82286jpdm; total sold 9970p |  |
+
 ## Earlier rounds
 
 ### Hosted Checkout in a real browser
@@ -441,3 +890,4 @@ Reported in PR bodies only; no output files were found. The platform then sold t
 | 2026-12-12, 15:07 to 15:13 | `1996c91` | Suites 01 to 03 after #509: 98 passed, 0 failed; F4 and F5 verified (C7b, A14b); F6 checked once outside the suites | `/tmp/sbx/prev-0[123]-*.out`; `/tmp/sbx/f6probe.mjs` |
 | 2026-12-12, 18:06 to 18:17 | `5c7045a` | Suites 01 to 03 after the audit fix round (#527 to #545): first pass 40 + 40 + 23 with one failure (A17, test flaw); final 104 passed, 0 failed; #527 verified (A16, A17), #533 verified (B9, B9b, H1, H2) | `/tmp/sbx/01-run1-5c7045a.out`, `02-run1-5c7045a.out` (the final 5c7045a outputs were overwritten by the next round) |
 | 2026-12-12, 20:35 to 20:54 | `63dac67` | Suites 01 to 03 after #546, #548, #549 and #557: first `02` pass 50 passed, 2 failed (P5, D4, test flaws); final 41 + 52 + 23 = 116 passed, 0 failed, 1 not testable; #549 verified (E1, E1b, E2), #557 verified (C1 to C2d), #548 verified (D1 to D4; D5 not testable); #546 verified in `05-wise-webhooks` M1 to M6 | `paytest/out/0[123]-*.out`; `/tmp/sbx/02-run1-63dac67.out`, `02-run2-63dac67.out`, `01-run-63dac67.out`, `03-run-63dac67.out` |
+| 2026-12-12, 21:54 to 23:23 | `63dac67` deploy for 10, 11, 12 runs 1 to 3; `0071d59` (same `src/`, harness change) for 12 runs 4 and 5, 13, 14 | New suites 10 to 14 and `npm test`: final 69 + 6 (+ P1) + 41 + 13 + 4 = 133 passed, 0 failed, findings F16 (LC5) and F17 (RF2b), 8 not testable; a real Stripe sandbox payout made and booked; test flaws fixed: 10 LC6, 11 P4, 12 RS1/RS2/RF1/RF2 and the queue timing, 13 CR3; `npm test` 1687 of 1687 | `/tmp/sbx/s5/*.out`; `paytest/out/1[0-4]-*.out`; `/tmp/sbx/agent-notes-5.md` |

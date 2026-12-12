@@ -20,7 +20,7 @@ const ABOUT = {
 const esc = (s) => String(s).replace(/\|/g, '\\|').replace(/[\r\n]+/g, ' ');
 const env = existsSync(join(out, 'env.json')) ? JSON.parse(readFileSync(join(out, 'env.json'), 'utf8')) : null;
 let commit = ''; try { commit = execSync('git log -1 --format=%h%x20%s', { cwd: root }).toString().trim(); } catch { /* not a checkout */ }
-const files = existsSync(out) ? readdirSync(out).filter((f) => /^\d\d[a-z]?-.*\.out$/.test(f) && !/^0[123][a-z]?-/.test(f)).sort() : [];
+const files = existsSync(out) ? readdirSync(out).filter((f) => /^\d\d[a-z]?-.*\.out$/.test(f) && !/^(0[123]|1[0-4])[a-z]?-/.test(f)).sort() : [];
 let cases = '', totals = [];
 for (const f of files) {
   const name = f.replace(/\.out$/, ''), lines = readFileSync(join(out, f), 'utf8').split('\n');
