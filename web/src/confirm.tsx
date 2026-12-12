@@ -3,12 +3,13 @@ import { api, setConfirmHandler, t, useApp } from './lib';
 import { Button, Field, Input, Modal, Notice } from './ui';
 import { authError } from './pages/Auth';
 import { getPasskey, passkeyCancelled, passkeysSupported } from './passkey';
+import { currentSite } from './site';
 
 // ---- confirming it is you ------------------------------------------------------------------------------------------
 /**
  * Sensitive changes (two-factor, passkeys, deleting the account, payout details, approving an agent,
  * changing the email, an admin's money actions) need a fresh proof that the person at this sign-in is its owner: signing
- * in counts for ten minutes, after that a passkey or a code we email. Any page asks for it the same way: when the server
+ * in counts for ten minutes (four hours on the admin site), after that a passkey or a code we email. Any page asks for it the same way: when the server
  * answers confirm_required, api() (src/lib.tsx) waits for this dialog and tries the change again once it is given.
  * ConfirmHost is mounted once, at the root of the app.
  */
@@ -53,7 +54,9 @@ function ConfirmDialog({ hasPasskey, onClose, onConfirmed, title, text }: { hasP
     <Modal onClose={onClose}>
       <div className="stack">
         <h2>{title ?? t('Confirm it is you', '确认是你本人')}</h2>
-        <p className="mute">{text ?? t('This change protects your account, so we check it is really you first. After that you can make changes for 10 minutes.', '此更改关系到账户安全，所以我们需要先确认是你本人。确认后 10 分钟内可以继续更改。')}</p>
+        <p className="mute">{text ?? (currentSite() === 'admin'
+          ? t('This change protects your account, so we check it is really you first. After that you can make changes for 4 hours.', '此更改关系到账户安全，所以我们需要先确认是你本人。确认后 4 小时内可以继续更改。')
+          : t('This change protects your account, so we check it is really you first. After that you can make changes for 10 minutes.', '此更改关系到账户安全，所以我们需要先确认是你本人。确认后 10 分钟内可以继续更改。'))}</p>
         {handle ? <form onSubmit={check} className="stack">
           <Field label={t('Code we emailed to {email}', '我们发送到 {email} 的验证码', { email: user?.email || '' })}><Input value={code} onChange={(e) => setCode(e.target.value.replace(/[^\d]/g, '').slice(0, 6))} required mono autoFocus inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" placeholder="123456" className="otp" /></Field>
           {err && <Notice tone="bad" role="alert">{err}</Notice>}

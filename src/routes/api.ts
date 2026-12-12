@@ -9,7 +9,7 @@ import { guardCover } from '../originality-check';
 import { writingProblem } from '../text-rules.js';
 import { trustedVoter, VOTER_WAIT } from '../voter-trust.js';
 import { clearGuestCookie, clientNet, createSessionCookies, ipHash, endPreviousLogin, existingGuestId, guestCookieId, guestIdentity, userById, userFromRequest, isGuestId, loginIdOf, newUserId, rateLimit, setMark, hasMark, underLimit, requireUser, sessionCookies, sessionToken, type AppVariables, type Ctx } from '../auth';
-import { CODE_TTL_MS, CONFIRM_WINDOW_MS, checkCode, cleanName, confirmedUntil, markConfirmed, newSignupLink, normEmail, peekSignupLink, publicDisplayName, safeNext, startCode, takeSignupLink, validEmail } from '../email-auth';
+import { CODE_TTL_MS, CONFIRM_WINDOW_MS, checkCode, confirmWindowFor, cleanName, confirmedUntil, markConfirmed, newSignupLink, normEmail, peekSignupLink, publicDisplayName, safeNext, startCode, takeSignupLink, validEmail } from '../email-auth';
 import { ALGS, PASSKEY_CHALLENGE_TTL_MS, passkeyName, verifyAssertion, verifyRegistration, type AssertionJSON, type RegistrationJSON } from '../passkey';
 import { sendAuthMail } from '../auth-mail';
 import { requireMfa } from '../mfa';
@@ -432,10 +432,11 @@ api.post('/guest-progress', async (c) => {
 });
 
 // ----- account: sign-ins, passkeys, two-factor, deletion (security review, finding 8) ------------------------------
-// Sensitive changes need a fresh proof that the person at this sign-in is its owner: signing in counts for ten minutes,
+// Sensitive changes need a fresh proof that the person at this sign-in is its owner: signing in counts for ten minutes
+// (four hours on the admin site, confirmWindowFor),
 // and after that a code we email or one of the account's passkeys (src/email-auth.ts, confirmedUntil).
 export async function requireConfirmed(c: Ctx) {
-  if (!(await confirmedUntil(c.env, await loginIdOf(c.req.raw, c.get('site'))))) throw new AppError(403, 'Confirm it is you first.', 'confirm_required');
+  if (!(await confirmedUntil(c.env, await loginIdOf(c.req.raw, c.get('site')), now(), confirmWindowFor(c.get('site'))))) throw new AppError(403, 'Confirm it is you first.', 'confirm_required');
 }
 /** Ends every sign-in of this account except the one making the request. */
 async function endOtherSessions(c: Ctx, userId: string) {
@@ -459,7 +460,7 @@ api.get('/account', async (c) => {
     sessions: rows.results.map((r) => ({ created_at: r.created_at, ua: r.ua || '', method: r.method || null, current: r.id === mine })),
     sessions_total: sessTot?.n || 0,
     passkeys: keys.results,
-    confirmed_until: await confirmedUntil(c.env, mine),
+    confirmed_until: await confirmedUntil(c.env, mine, t, confirmWindowFor(c.get('site'))),
     delete_blocker: await deleteBlocker(c.env, u),
     two_factor: await twoFactorState(c.env, u.id),
   });
@@ -498,7 +499,7 @@ api.post('/account/confirm', async (c) => {
   if (id) await markConfirmed(c.env, id);
   // the code went to the account's email, so it proves the address too (a free trial needs that, src/trials.ts)
   await c.env.DB.prepare('UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ? AND email = ?').bind(now(), u.id, r.email).run();
-  return c.json({ ok: true, confirmed_until: await confirmedUntil(c.env, id) });
+  return c.json({ ok: true, confirmed_until: await confirmedUntil(c.env, id, now(), confirmWindowFor(c.get('site'))) });
 });
 api.post('/account/confirm/passkey', async (c) => {
   const u = requireUser(c), b = await c.req.json<{ credential?: AssertionJSON }>().catch(() => ({} as any));
@@ -506,7 +507,7 @@ api.post('/account/confirm/passkey', async (c) => {
   await checkPasskey(c, b.credential as AssertionJSON, 'confirm', u.id);
   const id = await loginIdOf(c.req.raw, c.get('site'));
   if (id) await markConfirmed(c.env, id, now(), true);
-  return c.json({ ok: true, confirmed_until: await confirmedUntil(c.env, id) });
+  return c.json({ ok: true, confirmed_until: await confirmedUntil(c.env, id, now(), confirmWindowFor(c.get('site'))) });
 });
 // Confirming with the authenticator app (or a recovery code): a second factor, so it also counts for requireMfa.
 api.post('/account/confirm/two-factor', async (c) => {
@@ -515,7 +516,7 @@ api.post('/account/confirm/two-factor', async (c) => {
   if (!(await useCode(c.env, u.id, String(b.code || '')))) throw new AppError(401, 'That code is not right. Use the code your authenticator app shows now.', 'bad_totp');
   const id = await loginIdOf(c.req.raw, c.get('site'));
   if (id) await markConfirmed(c.env, id, now(), true);
-  return c.json({ ok: true, confirmed_until: await confirmedUntil(c.env, id) });
+  return c.json({ ok: true, confirmed_until: await confirmedUntil(c.env, id, now(), confirmWindowFor(c.get('site'))) });
 });
 
 // Changing the display name and the email address (audit D1). The name is checked like any public text. A new email is
