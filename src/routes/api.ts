@@ -2277,14 +2277,19 @@ async function blockedRefund(env: Env, session: any, pi: string | null): Promise
     // held before the refund: whatever happens to the refund, this order is never fulfilled
     await env.DB.prepare("UPDATE orders SET status = 'blocked' WHERE id = ? AND status = 'open'").bind(orderId).run();
   }
-  // a refund already on record (an earlier call, or its webhook) is read back rather than asked for again
-  const had = await env.DB.prepare("SELECT status FROM stripe_refunds WHERE payment_intent = ? ORDER BY CASE status WHEN 'succeeded' THEN 0 ELSE 1 END LIMIT 1").bind(pi).first<{ status: string }>();
-  if (had) return had.status === 'succeeded' ? 'blocked_refunded' : 'blocked_refund_pending';
-  const country = String(session?.customer_details?.address?.country || '').toUpperCase();
-  const refund = await stripe(env, 'POST', '/refunds', { payment_intent: pi, reason: 'requested_by_customer', metadata: { session: session.id, order_id: orderId, why: `billing country ${country} is prohibited` } }, { idempotencyKey: 'blocked:' + session.id });
-  await recordStripeRefund(env, refund as any, 'admin');
-  const known = refund?.id ? (await env.DB.prepare('SELECT status FROM stripe_refunds WHERE id = ?').bind(refund.id).first<{ status: string }>())?.status : null;
-  return (known || refund?.status) === 'succeeded' ? 'blocked_refunded' : 'blocked_refund_pending';
+  // refunds already on record for the payment (an earlier call, its webhook, or one made by hand) count towards the
+  // whole amount; only what they leave is asked for, so the buyer always gets everything back
+  const total = Number(session?.amount_total || 0);
+  const sums = async () => (await env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN status = 'succeeded' THEN amount ELSE 0 END), 0) AS done, COALESCE(SUM(CASE WHEN status IN ('succeeded', 'pending', 'requires_action') THEN amount ELSE 0 END), 0) AS live FROM stripe_refunds WHERE payment_intent = ?").bind(pi).first<{ done: number; live: number }>()) || { done: 0, live: 0 };
+  let { done, live } = await sums();
+  const left = total - live;
+  if (left > 0) {
+    const country = String(session?.customer_details?.address?.country || '').toUpperCase();
+    const refund = await stripe(env, 'POST', '/refunds', { payment_intent: pi, ...(live > 0 ? { amount: left } : {}), reason: 'requested_by_customer', metadata: { session: session.id, order_id: orderId, why: `billing country ${country} is prohibited` } }, { idempotencyKey: `blocked:${session.id}:${live}` });
+    await recordStripeRefund(env, refund as any, 'admin');
+    ({ done, live } = await sums());
+  }
+  return total > 0 && done >= total ? 'blocked_refunded' : 'blocked_refund_pending';
 }
 
 /** Applies a paid Checkout Session (always on the platform's own Stripe account). Safe to call more than once for the
