@@ -364,7 +364,7 @@ export function disclosure(p: PayoutRow & { rate?: number | null }) {
     id: p.id, status: p.status, amount_pence: p.amount_pence, withholding_pence: p.withholding_pence, net_pence: p.net_pence,
     receive_currency: p.target_currency, estimated_receipt: p.target_estimate, rate: p.rate ?? null, quote_expires_at: p.quote_expires_at,
     fee_paid_by_hearthcade_pence: p.wise_fee_pence, timing: 'Usually within 1 to 2 business days once sent',
-    note: 'HearthCade pays the Wise fee. Your bank or receiving institution may apply its own charges.',
+    note: 'HearthCade pays the transfer fee. Your bank or receiving institution may apply its own charges.',
   };
 }
 
@@ -374,7 +374,7 @@ export type RequestSettings = Pick<Settings, 'payout_min_cents' | 'payouts_enabl
 
 /** Why a withdrawal cannot be requested now, as the creator reads it. */
 const GATE_TEXT: Record<string, string> = {
-  recipient_invalid: 'Wise could not confirm your payout account. Enter your account details again.',
+  recipient_invalid: 'We could not confirm your payout account. Enter your account details again.',
   recipient_review: 'Your payout account is being checked. You can withdraw once the check is complete.',
   email_change_hold: 'Your sign-in email changed recently. For your safety, withdrawals wait 48 hours after the change.',
   tax_form_expired: 'Your tax form has expired. Send a new one to withdraw again.',
@@ -434,7 +434,7 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
   const ctid = p.customer_transaction_id || crypto.randomUUID();
   const [upd] = await env.DB.batch([
     env.DB.prepare("UPDATE payouts SET status = 'authorized', authorized_at = ?1, min_receipt = ?2, customer_transaction_id = ?3, updated_at = ?1 WHERE id = ?4 AND status IN ('quoted', 'reauth')").bind(t, p.target_estimate, ctid, p.id),
-    env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout', ?2, ?3, 'Withdrawal through Wise', ?4, ?4, ?5, 'payout:' || ?3 WHERE EXISTS (SELECT 1 FROM payouts WHERE id = ?3 AND status = 'authorized' AND authorized_at = ?4)")
+    env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout', ?2, ?3, 'Withdrawal', ?4, ?4, ?5, 'payout:' || ?3 WHERE EXISTS (SELECT 1 FROM payouts WHERE id = ?3 AND status = 'authorized' AND authorized_at = ?4)")
       .bind(userId, -p.amount_pence, p.id, t, CURRENCY),
     ...journal(env, p.id, 'payout_reserve', [['creator_payable', p.amount_pence], ['payout_payable', -p.net_pence], ['withholding', -p.withholding_pence]], { guard: { sql: 'EXISTS (SELECT 1 FROM payouts WHERE id = ? AND authorized_at = ?)', args: [p.id, t] }, at: t }),
   ]);

@@ -151,7 +151,7 @@ function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: (
       <Button variant="primary" onClick={save} disabled={busy === 'save' || !f.confirm || !f.accept || !f.country}>{t('Save', '保存')}</Button>
     </>}>
       <div className="hc-col" style={{ gap: 14 }}>
-        <p className="hc-small hc-mute">{t('We pay your earnings through Wise, to the person or company named here. Changing who is paid means we check the details again.', '我们通过 Wise 向这里填写的个人或公司支付收益。更改收款人后，我们会重新核对资料。')}</p>
+        <p className="hc-small hc-mute">{t('We pay your earnings to the person or company named here. Changing who is paid means we check the details again.', '我们会向这里填写的个人或公司支付收益。更改收款人后，我们会重新核对资料。')}</p>
         <Field label={t('Paid as', '收款身份')}>
           <Segmented value={f.entity} onChange={(v) => set('entity', v)} options={[['individual', t('An individual', '个人')], ['company', t('A company', '公司')]]} />
         </Field>
@@ -164,7 +164,7 @@ function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: (
             {list.map(([c, n]) => <option key={c} value={c}>{n}</option>)}
           </Select>
         </Field>
-        <Field label={t('Currency to receive', '收款币种')} hint={t('Earnings are kept in pounds (GBP). Wise converts them when it pays you in another currency.', '收益以英镑（GBP）记账。以其他币种收款时由 Wise 换算。')}>
+        <Field label={t('Currency to receive', '收款币种')} hint={t('Earnings are kept in pounds (GBP) and converted when we pay you in another currency.', '收益以英镑（GBP）记账，以其他币种收款时会自动换算。')}>
           <Select value={f.currency} onChange={(e) => set('currency', e.target.value)}>{CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}</Select>
         </Field>
         {form && <Notice>{t('Your tax form is {form}. We check it, with your identity, before you can link a payout account.', '你需要提交的税表是 {form}。绑定收款账户前，我们会连同你的身份一起核对。', { form })}</Notice>}
@@ -233,10 +233,10 @@ function RecipientDialog({ profile, onClose, onSaved }: { profile: any; onClose:
       <Button variant="primary" onClick={save} disabled={busy === 'rcpt' || refreshing || !cur}>{t('Link account', '绑定账户')}</Button>
     </>}>
       <div className="hc-col" style={{ gap: 14 }}>
-        <p className="hc-small hc-mute">{t('The account must be in the name of {name}. Wise pays it in {cur}. Your details go straight to Wise: HearthCade keeps only the last four characters to show you.', '该账户必须属于 {name}。Wise 以 {cur} 付款至此账户。你的账户信息直接发送给 Wise，HearthCade 只保留最后四位用于显示。', { name: profile.legal_name, cur: profile.currency })}</p>
+        <p className="hc-small hc-mute">{t('The account must be in the name of {name}. It is paid in {cur}. Your details go straight to our payout partner: HearthCade keeps only the last four characters to show you.', '该账户必须属于 {name}，以 {cur} 收款。你的账户信息直接发送给我们的付款合作方，HearthCade 只保留最后四位用于显示。', { name: profile.legal_name, cur: profile.currency })}</p>
         {loadErr && <Notice tone="bad">{loadErr}</Notice>}
-        {!types && !loadErr && <p className="hc-small hc-mute">{t('Loading the account details Wise needs…', '正在加载 Wise 需要的账户信息…')}</p>}
-        {types && !types.length && <Notice tone="warn">{t('Wise cannot pay {cur} to a new account right now. Choose another payout currency in your payout details.', 'Wise 目前无法向新账户支付 {cur}。请在打款资料中选择其他收款币种。', { cur: profile.currency })}</Notice>}
+        {!types && !loadErr && <p className="hc-small hc-mute">{t('Loading the account details needed…', '正在加载所需的账户信息…')}</p>}
+        {types && !types.length && <Notice tone="warn">{t('We cannot pay {cur} to a new account right now. Choose another payout currency in your payout details.', '目前无法向新账户支付 {cur}。请在打款资料中选择其他收款币种。', { cur: profile.currency })}</Notice>}
         {types && types.length > 1 && <Field label={t('Account type', '账户类型')}>
           <Select value={type} onChange={(e) => { setType(e.target.value); setD({}); setErrs({}); }}>{types.map((x) => <option key={x.type} value={x.type}>{x.title}</option>)}</Select>
         </Field>}
@@ -261,7 +261,7 @@ function WithdrawDialog({ available, min, onClose, onDone }: { available: number
     const r = await api<any>(`/console/payouts/${q.id}/authorize`, { body: {} });
     if (!r.authorized) { setQ(r.quote); throw new Error(t('The quote changed. Check the new amount and authorise again.', '报价已变化。请核对新金额后再次授权。')); }
     onDone(); onClose();
-  }, t('Withdrawal authorised. Wise sends it automatically.', '提现已授权，Wise 将自动打款。'));
+  }, t('Withdrawal authorised. It is sent automatically.', '提现已授权，将自动打款。'));
   const cancel = () => { if (q) void api(`/console/payouts/${q.id}/cancel`, { body: {} }).catch(() => {}); onClose(); };
   return (
     <Modal onClose={cancel} title={t('Withdraw earnings', '提现收益')} footer={<>
@@ -281,7 +281,7 @@ function WithdrawDialog({ available, min, onClose, onDone }: { available: number
             [t('Sent', '发送金额'), gbp(q.net_pence)],
             [t('You receive (estimate)', '预计到账'), money(q.estimated_receipt, q.receive_currency)],
             [t('Receiving currency', '收款币种'), q.receive_currency],
-            [t('Wise fee', 'Wise 手续费'), t('Paid by HearthCade', '由 HearthCade 承担')],
+            [t('Transfer fee', '转账手续费'), t('Paid by HearthCade', '由 HearthCade 承担')],
             [t('Timing', '到账时间'), t('Usually 1 to 2 business days once sent', '发出后通常 1 至 2 个工作日')],
           ]} />
         )}
@@ -305,7 +305,7 @@ const holdText = (r?: string) => ({
   payout_profile_required: t('It waits for your payout details.', '正在等待你的收款资料。'),
   payout_ineligible: t('Your payout checks did not pass. Contact support.', '你的收款审核未通过，请联系客服。'),
   recipient_changed: t('Your payout account changed after you authorised it. Ask for a new withdrawal.', '授权后你的收款账户发生了变更，请重新申请提现。'),
-  recipient_invalid: t('Wise could not use your payout account. Correct it.', 'Wise 无法使用你的收款账户，请更正。'),
+  recipient_invalid: t('We could not use your payout account. Correct it.', '无法使用你的收款账户，请更正。'),
   recipient_change_hold: t('Your new payout account is in its waiting period.', '你的新收款账户正处于等待期。'),
   security_action: t('It needs a security step.', '需要完成一个安全步骤。'),
   recipient_review: t('Your payout account is being checked.', '你的收款账户正在核验中。'),
@@ -319,11 +319,11 @@ const holdText = (r?: string) => ({
 } as Record<string, string>)[r || ''] || t('It is sent as soon as it can be.', '会尽快发出。');
 /** The payout name check on the creator's account (payments v7.5 §7.1), as they read it. */
 const verifyText = (v?: string | null) => ({
-  passed: [t('Name confirmed by Wise', 'Wise 已确认户名'), 'good'],
+  passed: [t('Account name confirmed', '户名已确认'), 'good'],
   fallback_passed: [t('Account confirmed', '账户已确认'), 'good'],
   review: [t('Being checked', '核验中'), 'warn'],
   fallback: [t('Needs a bank document', '需要银行证明'), 'warn'],
-  retry: [t('Wise could not check it: enter it again later', 'Wise 暂时无法核验：请稍后重新填写'), 'warn'],
+  retry: [t('Could not check it: enter it again later', '暂时无法核验：请稍后重新填写'), 'warn'],
   blocked: [t('Name does not match: enter new details', '户名不符：请重新填写'), 'bad'],
 } as Record<string, [string, 'good' | 'warn' | 'bad']>)[v || ''] || null;
 const checkText = (r?: string) => ({ payout_review_pending: t('Identity and tax checks pending', '身份和税务审核中'), agreement_required: t('Accept the agreement', '请接受协议'), payout_ineligible: t('Not eligible for payouts', '不符合收款条件') } as Record<string, string>)[r || ''] || t('Checks pending', '审核中');
@@ -341,7 +341,7 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
     <section className="ap-sec">
       <header>
         <h2>{t('Your earnings', '你的收益')}</h2>
-        <Help label={t('About earnings', '关于收益')} text={t('Your share of each sale in pounds (GBP): the discounted price before tax, less one platform commission that covers Stripe and Wise fees. Nothing else is deducted. A sale’s share becomes available after a review period of {days} days. Refunds and disputes take the share of that sale back.', '你在每笔销售中的分成，以英镑（GBP）计：折后不含税售价扣除一次平台抽成，抽成已涵盖 Stripe 和 Wise 费用，不再另行扣除。每笔销售的分成需经过 {days} 天审核期后才可提现。退款和争议会扣回该笔销售的分成。', { days: data.hold_days ?? 0 })} />
+        <Help label={t('About earnings', '关于收益')} text={t('Your share of each sale in pounds (GBP): the discounted price before tax, less one platform commission, which already includes payment and payout fees. Nothing else is deducted. A sale’s share becomes available after a review period of {days} days. Refunds and disputes take the share of that sale back.', '你在每笔销售中的分成，以英镑（GBP）计：折后不含税售价扣除一次平台抽成，支付和提现手续费已包含在平台抽成里，不再另行扣除。每笔销售的分成需经过 {days} 天审核期后才可提现。退款和争议会扣回该笔销售的分成。', { days: data.hold_days ?? 0 })} />
         <span className="hc-spacer" />
         {!prof ? <Badge>{t('No payout details', '未填写打款资料')}</Badge> : ok ? <Badge tone="good">{t('Checks passed', '审核已通过')}</Badge> : <Badge tone="warn">{checkText(data.eligibility?.reason)}</Badge>}
       </header>
@@ -364,11 +364,11 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
                 [t('Tax form', '税表'), prof.tax_form],
               ] : [[t('Paid to', '收款人'), '—']]} />
             </div>
-            {!prof && <Notice tone="warn">{t('Add your payout details before you set a price. No Stripe account is needed: players pay the platform, and we pay your share through Wise.', '设置价格前，请先填写打款资料。无需 Stripe 账户：玩家向平台付款，我们通过 Wise 向你支付分成。')}</Notice>}
+            {!prof && <Notice tone="warn">{t('Add your payout details before you set a price. Players pay the platform, and you withdraw your share to your own payout account.', '设置价格前，请先填写打款资料。玩家向平台付款，你的分成可提现到你本人的收款账户。')}</Notice>}
             {data.commission_change && <Notice>{t('From {date}, new orders use a platform commission of {cut}% ({open}% for games that share their build skill for free, {skill}% on build skill sales). Orders before then, and the earnings you have, keep their rate.', '自 {date} 起，新订单的平台抽成为 {cut}%（免费分享构建技能的游戏为 {open}%，构建技能销售为 {skill}%）。此前的订单及你已有的收益保持原费率。', { date: data.commission_change.on, cut: data.commission_change.cut, open: data.commission_change.open, skill: data.commission_change.skill })}</Notice>}
             {prof?.recipient_usable_at > Date.now() && <Notice tone="warn">{t('Your payout account was changed. For your safety, withdrawals use it from {time}.', '你的收款账户已变更。为了你的安全，自 {time} 起才会用于提现。', { time: dateTime(prof.recipient_usable_at) })}</Notice>}
             {open?.status === 'held' && <Notice tone="warn">{holdText(open.hold_reason)}{open.action_due_at ? ' ' + t('If nothing changes by {time}, the withdrawal is cancelled and its amount returns to your available earnings.', '如果到 {time} 仍未处理，这笔提现将被取消，金额退回你的可提现收益。', { time: dateTime(open.action_due_at) }) : ''}</Notice>}
-            {prof?.verification_status === 'fallback' && <Notice tone="warn">{t('Wise does not confirm account names for this payout route. Send support a recent bank statement or your bank\'s confirmation showing {name} and the last four characters {last4}; we also check your identity with a document and a selfie, and review your first withdrawal to this account.', 'Wise 不对这种收款方式核验户名。请向客服发送一份近期银行对账单或银行出具的证明，显示户名 {name} 和账号末四位 {last4}；我们还会通过证件和自拍核验你的身份，并审核你向此账户的首笔提现。', { name: prof.legal_name, last4: prof.recipient_last4 || '—' })}</Notice>}
+            {prof?.verification_status === 'fallback' && <Notice tone="warn">{t('We cannot confirm account names automatically for this payout route. Send support a recent bank statement or your bank\'s confirmation showing {name} and the last four characters {last4}; we also check your identity with a document and a selfie, and review your first withdrawal to this account.', '这种收款方式无法自动核验户名。请向客服发送一份近期银行对账单或银行出具的证明，显示户名 {name} 和账号末四位 {last4}；我们还会通过证件和自拍核验你的身份，并审核你向此账户的首笔提现。', { name: prof.legal_name, last4: prof.recipient_last4 || '—' })}</Notice>}
             {data.gate && !open && data.gate.reason !== 'recipient_invalid' && <Notice tone="warn">{holdText(data.gate.reason)}</Notice>}
             {prof && ok && data.mfa_ready === false && <Notice>{t('Changing your payout account and withdrawing need two-factor sign-in or a passkey. Add one on your account page.', '更换收款账户和提现需要两步验证或通行密钥。请在账户页面添加。')} <Link to="/account">{t('Account', '账户')}</Link></Notice>}
             {!data.payouts_enabled && prof && <p className="hc-small hc-mute">{t('Withdrawals are not open yet. Your earnings keep adding up meanwhile.', '提现尚未开放。在此期间你的收益会继续累积。')}</p>}
@@ -461,7 +461,7 @@ export function Earnings() {
       <div className="ap-head">
         <div>
           <h1>{t('Sales', '销售')}</h1>
-          <p>{t('Players buy from the platform in pounds (GBP), and you earn a share of each sale. The platform keeps one commission of {cut}% of the discounted price before tax ({open}% while a game shares its build skill for free, {skill}% of a skill sale). It covers Stripe and Wise fees, so nothing else is deducted. You withdraw your share through Wise.', '玩家以英镑（GBP）向平台购买，你从每笔销售中获得分成。平台对折后不含税售价收取一次抽成：{cut}%（免费分享构建技能的游戏为 {open}%，技能销售为 {skill}%）。抽成已涵盖 Stripe 和 Wise 费用，不再另行扣除。你的分成通过 Wise 提现。', { cut: data.fee_percent, open: data.fee_open_percent ?? data.fee_percent, skill: data.skill_fee_percent })}</p>
+          <p>{t('Players buy from the platform in pounds (GBP), and you earn a share of each sale. The platform keeps one commission of {cut}% of the discounted price before tax ({open}% while a game shares its build skill for free, {skill}% of a skill sale). Payment and payout fees are already included in the commission, so nothing else is deducted. You withdraw your share to your own payout account.', '玩家以英镑（GBP）向平台购买，你从每笔销售中获得分成。平台对折后不含税售价收取一次抽成：{cut}%（免费分享构建技能的游戏为 {open}%，技能销售为 {skill}%）。支付和提现手续费已包含在平台抽成里，不再另行扣除。你的分成可提现到你本人的收款账户。', { cut: data.fee_percent, open: data.fee_open_percent ?? data.fee_percent, skill: data.skill_fee_percent })}</p>
         </div>
       </div>
 

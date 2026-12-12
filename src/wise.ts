@@ -172,7 +172,7 @@ export function wise(env: Env): WiseApi {
     if (!r.ok) {
       const errs = Array.isArray(j?.errors) ? j.errors : [];
       if (/accounts|account-requirements/.test(path) && errs.some((e: any) => e?.path)) throw new WiseFieldError(errs.map((e: any) => ({ path: String(e.path || ''), message: redact(e.message || e.code || 'Not valid') })));
-      throw new AppError(502, `Wise: ${redact(errs[0]?.message || j?.message || j?.error || `HTTP ${r.status}`)}`, 'wise_error', String(errs[0]?.code || ''));
+      throw new AppError(502, `Payout service: ${redact(errs[0]?.message || j?.message || j?.error || `HTTP ${r.status}`)}`, 'wise_error', String(errs[0]?.code || ''));
     }
     return j as T;
   };
@@ -289,12 +289,12 @@ export function mockWise(fresh = false): MockWise {
     },
     async requirements(quoteId, current) {
       const q = m.quotes.get(quoteId);
-      if (!q) throw new AppError(400, 'Wise: quote not found', 'wise_error');
+      if (!q) throw new AppError(400, 'Payout service: quote not found', 'wise_error');
       return mockRequirements(q.targetCurrency, current?.details || {});
     },
     async createRecipient(a) {
       const cur = a.currency.toUpperCase(), types = mockRequirements(cur, a.details), t = types.find((x) => x.type === a.type);
-      if (!t) throw new AppError(400, 'Wise: this account type is not available for the currency', 'wise_error');
+      if (!t) throw new AppError(400, 'Payout service: this account type is not available for the currency', 'wise_error');
       const errs: { path: string; message: string }[] = [];
       for (const f of t.fields) {
         const v = String(a.details[f.key] ?? '');
@@ -320,8 +320,8 @@ export function mockWise(fresh = false): MockWise {
     async createTransfer(a) {
       for (const t of m.transfers.values()) if (t.customerTransactionId === a.customerTransactionId) return t;   // Wise's idempotency
       const q = m.quotes.get(a.quoteId);
-      if (!q) throw new AppError(400, 'Wise: quote not found', 'wise_error');
-      if (q.expiresAt < Date.now()) throw new AppError(400, 'Wise: quote expired', 'wise_error', 'quote.expired');
+      if (!q) throw new AppError(400, 'Payout service: quote not found', 'wise_error');
+      if (q.expiresAt < Date.now()) throw new AppError(400, 'Payout service: quote expired', 'wise_error', 'quote.expired');
       const t = { id: String(++seq), status: 'incoming_payment_waiting', customerTransactionId: a.customerTransactionId, funded: false, quoteId: q.id, source: q.sourceAmount, targetValue: q.targetAmount, targetCurrency: q.targetCurrency };
       m.transfers.set(t.id, t);
       if (m.failNext.createTransfer === 'unknown') { delete m.failNext.createTransfer; throw new WiseUnknown('Wise: timeout'); }   // created, answer lost
@@ -329,8 +329,8 @@ export function mockWise(fresh = false): MockWise {
     },
     async fund(id) {
       const t = m.transfers.get(id);
-      if (!t) throw new AppError(404, 'Wise: transfer not found', 'wise_error');
-      if (t.funded) throw new AppError(409, 'Wise: transfer is not in a state that can be funded', 'wise_error', 'transfer.invalid-state');   // as Wise answers a second funding
+      if (!t) throw new AppError(404, 'Payout service: transfer not found', 'wise_error');
+      if (t.funded) throw new AppError(409, 'Payout service: transfer is not in a state that can be funded', 'wise_error', 'transfer.invalid-state');   // as Wise answers a second funding
       if (m.cash < t.source) return { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
       m.cash -= t.source; t.funded = true; t.status = 'processing';
       if (m.failNext.fund === 'unknown') { delete m.failNext.fund; throw new WiseUnknown('Wise: timeout'); }   // funded, answer lost
@@ -339,7 +339,7 @@ export function mockWise(fresh = false): MockWise {
     async getTransfer(id) {
       fail('getTransfer');
       const t = m.transfers.get(id);
-      if (!t) throw new AppError(404, 'Wise: transfer not found', 'wise_error');
+      if (!t) throw new AppError(404, 'Payout service: transfer not found', 'wise_error');
       return { ...t };
     },
     async findTransfer(a) {
@@ -349,8 +349,8 @@ export function mockWise(fresh = false): MockWise {
     },
     async cancelTransfer(id) {
       const t = m.transfers.get(id);
-      if (!t) throw new AppError(404, 'Wise: transfer not found', 'wise_error');
-      if (t.funded) throw new AppError(409, 'Wise: transfer already funded', 'wise_error', 'transfer.already.funded');
+      if (!t) throw new AppError(404, 'Payout service: transfer not found', 'wise_error');
+      if (t.funded) throw new AppError(409, 'Payout service: transfer already funded', 'wise_error', 'transfer.already.funded');
       t.status = 'cancelled';
       return { ...t };
     },
@@ -366,7 +366,7 @@ export function mockWise(fresh = false): MockWise {
     if (!f || (k === 'createTransfer' || k === 'fund') && f === 'unknown') return;
     delete m.failNext[k];
     if (f === 'unknown') throw new WiseUnknown('Wise: timeout');
-    throw new AppError(502, 'Wise: refused', 'wise_error');
+    throw new AppError(502, 'Payout service: refused', 'wise_error');
   }
   if (!fresh) shared = m;
   return m;

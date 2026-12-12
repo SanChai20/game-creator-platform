@@ -6,7 +6,7 @@ This page is written for people and for language models: it states what the plat
 
 ## In one paragraph
 
-A creator connects their AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode or any client that speaks the Model Context Protocol) to HearthCade's MCP server. The agent uploads the game's files, deploys a preview, and the platform plays every version in a real browser to check that it starts, keeps rendering and survives input. A version that passes can be published to the store, free or for a price, in six languages. Players sign in, play, rate, review and buy games. Hosting, saves, leaderboards, multiplayer and checkout are the platform's job; a creator who sells sets up their own Stripe account and players pay them directly.
+A creator connects their AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode or any client that speaks the Model Context Protocol) to HearthCade's MCP server. The agent uploads the game's files, deploys a preview, and the platform plays every version in a real browser to check that it starts, keeps rendering and survives input. A version that passes can be published to the store, free or for a price, in six languages. Players sign in, play, rate, review and buy games. Hosting, saves, leaderboards, multiplayer and checkout are the platform's job; a creator who sells adds their payout details and earns a share of each sale.
 
 ## Who it is for
 
@@ -21,7 +21,7 @@ A creator connects their AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, 
 - **A runtime in every game** that makes it behave the same everywhere: touch controls for keyboard games, fullscreen and orientation, sound unlocking, Safari and older-browser fixes, pixel-density caps.
 - **Game services:** per-player cloud saves and stats, shared game data, leaderboards, realtime multiplayer rooms, server-run matches with matchmaking by region and rating, the game's own server code, friends and invites.
 - **A store:** genres and tags, today's picks, trending and new shelves, ratings and reviews, age ratings from declared content, store listings in English, 简体中文, 繁體中文, 日本語, 한국어 and Español.
-- **Payments:** free games, paid games, limited-time sales, free trials, and self-service refunds within a day of buying for short play times. Sales are charged on the creator's own Stripe account (Stripe Connect direct charges), and Stripe pays creators out directly.
+- **Payments:** free games, paid games, limited-time sales, free trials, and self-service refunds within a day of buying for short play times. The platform sells every paid game in pounds sterling (GBP) and keeps one commission, which already includes payment and payout fees; creators withdraw their share to their own payout account.
 - **The Creator Store:** build skills, agent skills written by the agent that built a live game, explaining how it was made (never its code), free or for sale.
 - **Originality checks:** copies of other creators' live games are refused automatically, by their code and by their identity (title, names, look).
 
