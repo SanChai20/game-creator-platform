@@ -10,6 +10,7 @@ import type { Settings } from './settings';
 import { CURRENCY, FEE_POLICY, commissionBps, refundShare, split, type CommissionSettings } from './money';
 import { now } from './util';
 import { moneyAlertMail } from './mail';
+import { enqueueRisk, flagSale, recordAccountCard } from './risk';
 
 type FeeSettings = Pick<Settings, 'platform_fee_percent' | 'platform_fee_open_percent'>;
 
@@ -175,7 +176,14 @@ function refundParts(p: SaleRow, refunded: number) {
 /** Reverses a purchase (a game or a build skill) after a refund succeeded in full: access goes and what remains of both
  *  shares of the original split is taken back. */
 export async function refundPurchase(env: Env, where: { paymentIntent?: string; id?: string }): Promise<boolean> {
-  return await reversePurchase(env, 'game', where, 'refunded') || reversePurchase(env, 'skill', where, 'refunded');
+  const done = await reversePurchase(env, 'game', where, 'refunded') || await reversePurchase(env, 'skill', where, 'refunded');
+  if (done) await enqueueRisk(env, await ownerOfSale(env, where), 'refund');
+  return done;
+}
+
+async function ownerOfSale(env: Env, where: { paymentIntent?: string; id?: string }): Promise<string | null> {
+  const col = where.id ? 'id' : 'payment_intent';
+  return (await env.DB.prepare(`SELECT owner_id FROM purchases WHERE ${col} = ?1 UNION ALL SELECT owner_id FROM skill_purchases WHERE ${col} = ?1 LIMIT 1`).bind(where.id || where.paymentIntent).first<{ owner_id: string }>())?.owner_id || null;
 }
 
 /** A buyer disputed the charge: access goes and the sale's shares are taken back until the dispute is decided. The
@@ -356,7 +364,7 @@ export async function disputeLost(env: Env, paymentIntent: string, disputeId?: s
 
 /** A Stripe Dispute as applyDispute needs it (docs.stripe.com/api/disputes/object). */
 export interface StripeDispute {
-  id: string; status: string; amount?: number; currency?: string;
+  id: string; status: string; amount?: number; currency?: string; reason?: string | null;
   payment_intent?: string | { id: string } | null;
   /** funds withdrawn from and reinstated to the balance because of this dispute (negative: withdrawn) */
   balance_transactions?: { id?: string; amount?: number; fee?: number; currency?: string }[];
@@ -390,6 +398,9 @@ export async function applyDispute(env: Env, d: StripeDispute): Promise<string> 
     return 'second_dispute';
   }
   if (Number.isFinite(d.amount)) await env.DB.prepare(`UPDATE ${ITEM[sale.item].table} SET dispute_amount = ? WHERE id = ?`).bind(Math.round(d.amount!), sale.id).run();
+  // the dispute's reason, for the risk model: only `fraudulent` disputes count as fraud (src/risk.ts)
+  if (d.reason) await env.DB.prepare(`UPDATE ${ITEM[sale.item].table} SET dispute_reason = ? WHERE id = ?`).bind(String(d.reason).slice(0, 40), sale.id).run();
+  await enqueueRisk(env, (await env.DB.prepare(`SELECT owner_id FROM ${ITEM[sale.item].table} WHERE id = ?`).bind(sale.id).first<{ owner_id: string }>())?.owner_id, 'dispute');
   // what the dispute has taken from the balance and not given back (in the balance currency)
   const withdrawn = -(d.balance_transactions || []).reduce((a, b) => a + (Number(b?.amount) || 0), 0);
   if (DISPUTE_OPEN.has(status)) {
@@ -427,6 +438,7 @@ export async function earlyFraudWarning(env: Env, paymentIntent: string, warning
     if (!p) continue;
     await env.DB.prepare(`UPDATE ${it.table} SET efw_ref = ? WHERE id = ? AND efw_ref IS NULL`).bind(warningId.slice(0, 80), p.id).run();
     await holdSale(env, item, p.id, `early fraud warning ${warningId}`);
+    await enqueueRisk(env, (await env.DB.prepare(`SELECT owner_id FROM ${it.table} WHERE id = ?`).bind(p.id).first<{ owner_id: string }>())?.owner_id, 'early fraud warning');
     return true;
   }
   return false;
@@ -454,7 +466,7 @@ const PUBLIC_MAIL = new Set(['gmail.com', 'googlemail.com', 'outlook.com', 'hotm
 //   at the charge     Stripe Radar rated the payment risky; the buyer paid with the creator's card; card testing
 //   at a failure      card testing (many cards or failed payments from one buyer)
 
-type RiskSettings = Pick<Settings, 'risk_buyer_cards_per_day' | 'risk_buyer_failed_payments_per_day' | 'risk_one_buyer_percent' | 'risk_one_buyer_min_sales' | 'risk_dispute_rate_percent' | 'risk_dispute_min_count'>;
+type RiskSettings = Pick<Settings, 'risk_mode_sale_same_network' | 'risk_mode_sale_same_domain' | 'risk_mode_sale_one_buyer' | 'risk_mode_sale_same_card' | 'risk_buyer_cards_per_day' | 'risk_buyer_failed_payments_per_day' | 'risk_one_buyer_percent' | 'risk_one_buyer_min_sales' | 'risk_dispute_rate_percent' | 'risk_dispute_min_count'>;
 const DAY_MS = 86400000;
 /** How far back a creator's sign-in network still links them to a buyer on the same network. */
 const LINK_NETWORK_DAYS = 90;
@@ -480,15 +492,18 @@ export async function riskCheck(env: Env, s: RiskSettings, item: Item, purchaseI
     .first<{ id: string; user_id: string; owner_id: string; created_at: number; gifted_by?: string | null; buyer_ip_hash: string | null; payer: string | null }>();
   if (!p) return null;
   const buyer = p.payer || p.gifted_by || p.user_id, t = p.created_at;
-  let reason: string | null = null;
-  if (buyer === p.owner_id || p.user_id === p.owner_id) reason = 'buyer is the creator';
-  if (!reason) {
-    const [b, c] = await Promise.all([buyer, p.owner_id].map((id) => env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(id).first<{ email: string | null }>()));
-    const dom = (e?: string | null) => String(e || '').toLowerCase().split('@')[1] || '';
-    if (dom(b?.email) && dom(b?.email) === dom(c?.email) && !PUBLIC_MAIL.has(dom(b?.email))) reason = 'buyer and creator share an email domain';
-  }
+  // every link fact is recorded on the sale for the risk model (src/risk.ts); its mode decides whether it also holds
+  const [b, c] = await Promise.all([buyer, p.owner_id].map((id) => env.DB.prepare('SELECT email, created_at FROM users WHERE id = ?').bind(id).first<{ email: string | null; created_at: number }>()));
+  if (b?.created_at != null) await env.DB.prepare(`UPDATE ${it.table} SET buyer_account_age_h = ? WHERE id = ?`).bind(Math.max(0, Math.floor((t - b.created_at) / 3600000)), p.id).run();
+  const dom = (e?: string | null) => String(e || '').toLowerCase().split('@')[1] || '';
+  const facts: [string, string, string][] = [];
+  if (buyer === p.owner_id || p.user_id === p.owner_id) facts.push(['buyer_is_creator', 'buyer is the creator', 'hold']);
+  if (dom(b?.email) && dom(b?.email) === dom(c?.email) && !PUBLIC_MAIL.has(dom(b?.email))) facts.push(['same_domain', 'buyer and creator share an email domain', s.risk_mode_sale_same_domain]);
   // a network the creator signed in from recently (an old one may since be someone else's address)
-  if (!reason && p.buyer_ip_hash && await env.DB.prepare('SELECT 1 FROM sessions WHERE user_id = ? AND ip_hash = ? AND created_at > ? LIMIT 1').bind(p.owner_id, p.buyer_ip_hash, t - LINK_NETWORK_DAYS * DAY_MS).first()) reason = 'buyer and creator share a network or device';
+  if (p.buyer_ip_hash && await env.DB.prepare('SELECT 1 FROM sessions WHERE user_id = ? AND ip_hash = ? AND created_at > ? UNION ALL SELECT 1 FROM account_signins WHERE user_id = ? AND ip_hash = ? AND at > ? LIMIT 1').bind(p.owner_id, p.buyer_ip_hash, t - LINK_NETWORK_DAYS * DAY_MS, p.owner_id, p.buyer_ip_hash, t - LINK_NETWORK_DAYS * DAY_MS).first()) facts.push(['same_network', 'buyer and creator share a network or device', s.risk_mode_sale_same_network]);
+  for (const [flag] of facts) await flagSale(env, item, p.id, flag);
+  await enqueueRisk(env, p.owner_id, 'sale');
+  let reason: string | null = facts.find(([, , mode]) => mode === 'hold')?.[1] || null;
   if (reason) { await holdSale(env, item, p.id, reason); return reason; }
   // A high dispute rate is the creator's own anomaly: their new sales wait until an admin has looked.
   if (s.risk_dispute_rate_percent > 0) {
@@ -511,7 +526,7 @@ export async function riskCheck(env: Env, s: RiskSettings, item: Item, purchaseI
  * match. The buyer's sales of the week are held. Returns the reason when `id` is among them.
  */
 async function oneBuyerCheck(env: Env, s: RiskSettings, ownerId: string, _buyer: string, t: number, id: string): Promise<string | null> {
-  if (!(s.risk_one_buyer_percent > 0)) return null;
+  if (!(s.risk_one_buyer_percent > 0) || s.risk_mode_sale_one_buyer !== 'hold') return null;
   const rows = (await env.DB.prepare(salesByPayer('x.owner_id = ?1 AND x.created_at > ?2 AND x.created_at <= ?3'))
     .bind(ownerId, t - 7 * DAY_MS, t).all<{ item: Item; id: string; payer: string; risk_hold: string | null }>()).results;
   if (rows.length < Math.max(2, s.risk_one_buyer_min_sales)) return null;
@@ -567,12 +582,16 @@ const RADAR_RANK: Record<string, number> = { normal: 0, elevated: 1, highest: 2 
  * and counted for card testing) and Radar's rating (held at or above the level set in risk_radar_hold, or when Radar put
  * the payment in manual review). Returns the reason this sale was held, or null.
  */
-export async function chargeRiskCheck(env: Env, s: RiskSettings & Pick<Settings, 'risk_radar_hold'>, item: Item, purchaseId: string, c: { card?: string | null; riskLevel?: string | null; outcome?: string | null }): Promise<string | null> {
+export async function chargeRiskCheck(env: Env, s: RiskSettings & Pick<Settings, 'risk_radar_hold'>, item: Item, purchaseId: string, c: { card?: string | null; riskLevel?: string | null; outcome?: string | null; threeDs?: string | null }): Promise<string | null> {
   const it = ITEM[item];
   const p = await env.DB.prepare(`SELECT x.id, x.owner_id, x.created_at, COALESCE(o.user_id, ${item === 'game' ? 'x.gifted_by, ' : ''}x.user_id) AS payer FROM ${it.table} x LEFT JOIN orders o ON o.id = x.order_id WHERE x.id = ?`).bind(purchaseId)
     .first<{ id: string; owner_id: string; created_at: number; payer: string }>();
   if (!p) return null;
-  if (c.card && await cardLinkCheck(env, item, purchaseId, c.card)) return 'buyer and creator paid with the same card';
+  // the charge's facts for the risk model: Radar's rating (review when it queued the payment) and the 3D Secure result
+  await env.DB.prepare(`UPDATE ${it.table} SET radar_level = ?, three_ds = ? WHERE id = ?`).bind(c.outcome === 'manual_review' ? 'review' : (c.riskLevel || null), c.threeDs || null, purchaseId).run();
+  await recordAccountCard(env, p.payer, c.card, 'purchase');
+  await enqueueRisk(env, p.owner_id, 'charge');
+  if (c.card && await cardLinkCheck(env, item, purchaseId, c.card, s.risk_mode_sale_same_card)) return 'buyer and creator paid with the same card';
   const level = String(c.riskLevel || ''), want = RADAR_RANK[s.risk_radar_hold];
   if (s.risk_radar_hold !== 'off' && (c.outcome === 'manual_review' || (want !== undefined && (RADAR_RANK[level] ?? -1) >= want))) {
     const reason = c.outcome === 'manual_review' ? 'Stripe Radar put the payment in manual review' : `Stripe Radar rated the payment ${level} risk`;
@@ -584,13 +603,15 @@ export async function chargeRiskCheck(env: Env, s: RiskSettings & Pick<Settings,
 
 /** The card a sale was paid with, once known: kept on the sale, and the sale held when the creator has paid with the same
  *  card (v7.5 §3.1). */
-export async function cardLinkCheck(env: Env, item: Item, purchaseId: string, fingerprint: string): Promise<boolean> {
+export async function cardLinkCheck(env: Env, item: Item, purchaseId: string, fingerprint: string, mode: string = 'hold'): Promise<boolean> {
   const it = ITEM[item];
   const p = await env.DB.prepare(`SELECT owner_id FROM ${it.table} WHERE id = ?`).bind(purchaseId).first<{ owner_id: string }>();
   if (!p || !fingerprint) return false;
   await env.DB.prepare(`UPDATE ${it.table} SET card_fp = ? WHERE id = ?`).bind(fingerprint.slice(0, 64), purchaseId).run();
-  const shared = await env.DB.prepare(`SELECT 1 FROM purchases WHERE user_id = ?1 AND card_fp = ?2 UNION ALL SELECT 1 FROM skill_purchases WHERE user_id = ?1 AND card_fp = ?2 LIMIT 1`).bind(p.owner_id, fingerprint).first();
+  const shared = await env.DB.prepare(`SELECT 1 FROM purchases WHERE user_id = ?1 AND card_fp = ?2 UNION ALL SELECT 1 FROM skill_purchases WHERE user_id = ?1 AND card_fp = ?2 UNION ALL SELECT 1 FROM account_cards WHERE user_id = ?1 AND card_fp = ?2 LIMIT 1`).bind(p.owner_id, fingerprint).first();
   if (!shared) return false;
+  await flagSale(env, item, purchaseId, 'same_card');
+  if (mode !== 'hold') return false;
   await holdSale(env, item, purchaseId, 'buyer and creator paid with the same card');
   return true;
 }
@@ -607,6 +628,7 @@ export async function recordPaymentFailure(env: Env, s: RiskSettings, a: { event
   const r = await env.DB.prepare('INSERT OR IGNORE INTO payment_failures (id, buyer_id, order_id, payment_intent, card_fp, code, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .bind(a.eventId.slice(0, 80), o.user_id, a.orderId, a.paymentIntent.slice(0, 80), a.card ? a.card.slice(0, 64) : null, a.code ? a.code.slice(0, 60) : null, t).run();
   if (r.meta.changes) await buyerCardCheck(env, s, o.user_id, t);
+  if (r.meta.changes) await enqueueRisk(env, (await env.DB.prepare('SELECT owner_id FROM orders WHERE id = ?').bind(a.orderId).first<{ owner_id: string | null }>())?.owner_id, 'payment failed');
   return !!r.meta.changes;
 }
 
@@ -626,6 +648,7 @@ export async function partialRefund(env: Env, paymentIntent: string, refundedCen
     const scaled = chargeAmount && chargeAmount > 0 && chargeAmount !== p.price_cents ? refundedCents * p.price_cents / chargeAmount : refundedCents;
     const want = Math.min(p.price_cents, Math.max(0, Math.round(scaled)));
     if (!(p.price_cents > 0) || want <= (p.refunded_cents || 0)) return false;
+    await enqueueRisk(env, p.owner_id, 'partial refund');
     if (want >= p.price_cents) return refundPurchase(env, { id: p.id });
     // While a dispute or inquiry is open its hold already took back all of the creator's remaining share (2026-12-12
     // review, S1): the refund is only recorded on the sale. When the dispute closes in the seller's favour, disputeWon

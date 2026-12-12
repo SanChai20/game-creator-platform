@@ -1,3 +1,5 @@
+import { recordSignin } from './risk';
+import { requestPlace } from './regions';
 import type { Context } from 'hono';
 import { AppError, type Env, type User } from './env';
 import { hmacHex, now, rid, sha256, token, safeEqual } from './util';
@@ -60,6 +62,8 @@ async function insertSession(env: Env, req: Request, userId: string, method: 'em
   const mfa = method === 'passkey' || !!(await env.DB.prepare('SELECT totp_enabled_at FROM users WHERE id = ?').bind(userId).first<{ totp_enabled_at: number | null }>())?.totp_enabled_at;
   await env.DB.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at, ua, confirmed_at, method, mfa_at, ip_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .bind(await sha256(t), userId, at, at + ttlMs, (req.headers.get('user-agent') || '').slice(0, 200), at, method, mfa ? at : null, await ipHash(env, req)).run();
+  // where the sign-in came from, kept 180 days for the creator risk model (src/risk.ts); never blocks a sign-in
+  await recordSignin(env, userId, requestPlace(req), await ipHash(env, req), req.headers.get('user-agent') || '').catch((e) => console.error('sign-in record failed', (e as Error).message));
   return t;
 }
 
