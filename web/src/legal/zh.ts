@@ -4,7 +4,7 @@
 import type { LegalDoc, LegalVars, Section } from '../legal-text.ts';
 
 export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
-  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, agent, agentPhone, dmcaReg } = v;
+  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, payoutCurrencies, agent, agentPhone, dmcaReg } = v;
   const minGbp = `£${Number.isInteger(payoutMin) ? payoutMin : payoutMin.toFixed(2)}`, hold = `${holdDays} 天`;
   const window = hours % 24 === 0 ? `${hours / 24} 天（${hours} 小时）` : `${hours} 小时`;
   const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
@@ -215,7 +215,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
           ['收益和提现', '英镑（GBP）'],
           ['审核期', `自付款成功起 ${hold}`],
           ['最低提现金额', `可用收益 ${minGbp}`],
-          [`打款方式`, `银行转账至以您本人名义开立并已验证的账户，币种为英镑或我们的付款服务提供商支持的其他货币`],
+          [`打款方式`, `银行转账至以您本人名义开立并已验证的账户，可选币种：${payoutCurrencies}`],
         ] },
       ] },
       { h: '2. 您的收益状态', body: [

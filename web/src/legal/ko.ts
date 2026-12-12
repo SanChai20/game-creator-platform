@@ -4,7 +4,7 @@
 import type { LegalDoc, LegalVars, Section } from '../legal-text.ts';
 
 export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
-  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, agent, agentPhone, dmcaReg } = v;
+  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, payoutCurrencies, agent, agentPhone, dmcaReg } = v;
   const minGbp = `£${Number.isInteger(payoutMin) ? payoutMin : payoutMin.toFixed(2)}`, hold = `${holdDays}일`;
   const window = hours % 24 === 0 ? `${hours / 24}일(${hours}시간)` : `${hours}시간`;
   const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
@@ -215,7 +215,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
           ['수익 및 출금', '영국 파운드(GBP)'],
           ['검토 기간', `결제 성공 후 ${hold}`],
           ['최소 출금액', `사용 가능한 수익 ${minGbp}`],
-          [`지급 수단`, `본인 명의의 확인된 계좌로 은행 송금(영국 파운드 또는 당사의 지급 제공업체가 지원하는 다른 통화)`],
+          [`지급 수단`, `본인 명의의 확인된 계좌로 은행 송금(지원 통화: ${payoutCurrencies})`],
         ] },
       ] },
       { h: '2. 수익의 상태', body: [
