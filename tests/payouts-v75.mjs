@@ -304,6 +304,12 @@ test('one buyer behind most of a creator\'s week holds only that buyer\'s sales'
   const rows = env.DB.sql.prepare('SELECT gifted_by, risk_hold FROM purchases ORDER BY created_at, id').all();
   assert.equal(rows.filter((r) => r.risk_hold).length, 6);
   assert.ok(rows.filter((r) => r.risk_hold).every((r) => r.gifted_by === 'u_gifter' && /one buyer paid for 6 of the creator's 10 sales/.test(r.risk_hold)));
+  // the majority built up before the minimum was reached is found once later sales from others reach it
+  const env3 = world();
+  for (let i = 0; i < 6; i++) await sell(env3, { giftedBy: 'u_gifter' });
+  for (let i = 0; i < 4; i++) await sell(env3);
+  assert.equal(env3.DB.sql.prepare("SELECT COUNT(*) AS n FROM purchases WHERE risk_hold LIKE 'one buyer%' AND gifted_by = 'u_gifter'").get().n, 6);
+  assert.equal(env3.DB.sql.prepare('SELECT COUNT(*) AS n FROM purchases WHERE risk_hold IS NOT NULL AND gifted_by IS NULL').get().n, 0);
   // below the minimum number of sales, a fan buying a few gifts is normal
   const env2 = world();
   for (let i = 0; i < 3; i++) await sell(env2, { giftedBy: 'u_fan' });
@@ -333,6 +339,16 @@ test('card testing: many cards or failed payments from one buyer hold only that 
   assert.equal(await chargeRiskCheck(env2, S, 'game', ids[1], { card: 'fp_2', riskLevel: 'normal' }), null);
   assert.match(await chargeRiskCheck(env2, S, 'game', ids[2], { card: 'fp_3', riskLevel: 'normal' }), /3 different cards/);
   assert.equal(env2.DB.sql.prepare('SELECT COUNT(*) AS n FROM purchases WHERE risk_hold LIKE \'card testing%\'').get().n, 3);
+  // three cards 23 hours apart: no 24 hours hold three, so nothing is held, whatever order the charges are read in
+  const env3 = world();
+  env3.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g2', 'u_maker', 'g2', 'G2', 'live', 1000, 0, 0), ('g3', 'u_maker', 'g3', 'G3', 'live', 1000, 0, 0)");
+  const ids3 = [];
+  for (const g of ['g1', 'g2', 'g3']) { await recordPurchase(env3, S, { userId: 'u_slow', projectId: g, ownerId: 'u_maker', title: g, priceCents: 1000, provider: 'stripe', providerRef: 'cs3_' + g, paymentIntent: 'pi3_' + g }); ids3.push(env3.DB.sql.prepare('SELECT id FROM purchases WHERE project_id = ?').get(g).id); }
+  ids3.forEach((id, i) => env3.DB.sql.prepare('UPDATE purchases SET created_at = ? WHERE id = ?').run(Date.now() - (2 - i) * 23 * 3600000, id));
+  await chargeRiskCheck(env3, S, 'game', ids3[0], { card: 'fp_a', riskLevel: 'normal' });
+  await chargeRiskCheck(env3, S, 'game', ids3[2], { card: 'fp_c', riskLevel: 'normal' });
+  assert.equal(await chargeRiskCheck(env3, S, 'game', ids3[1], { card: 'fp_b', riskLevel: 'normal' }), null);
+  assert.equal(env3.DB.sql.prepare('SELECT COUNT(*) AS n FROM purchases WHERE risk_hold IS NOT NULL').get().n, 0);
 });
 
 test('Stripe Radar\'s rating holds a risky payment at the level the owner chose', async () => {
