@@ -38,6 +38,30 @@ import type { ClipTake } from '../player';
 
 export { Stage } from '../player';
 
+// Wide play: while a game plays on a wide screen, the buy card can fold away to one round button so the game takes the page's
+// whole width (not fullscreen: the page, its header and the game's own menu stay). The choice is kept on this device and
+// applies to every game; narrow screens stack the card under the game already, so they never fold it.
+const WIDE_KEY = 'hc.play.wide';
+const WIDE_MQ = '(min-width: 961px)';
+function useWidePlay(): [boolean, (on: boolean) => void, boolean] {
+  const [on, setOn] = useState(() => { try { return localStorage.getItem(WIDE_KEY) === '1'; } catch { return false; } });
+  const [roomy, setRoomy] = useState(() => typeof matchMedia !== 'function' || matchMedia(WIDE_MQ).matches);
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const m = matchMedia(WIDE_MQ), f = () => setRoomy(m.matches);
+    m.addEventListener?.('change', f); return () => m.removeEventListener?.('change', f);
+  }, []);
+  const set = useCallback((x: boolean) => { setOn(x); try { localStorage.setItem(WIDE_KEY, x ? '1' : '0'); } catch { /* private mode */ } }, []);
+  return [on, set, roomy];
+}
+/** A window with its right-hand panel: filled when the panel shows, empty when it is folded away. */
+const PanelIcon = ({ open }: { open: boolean }) => (
+  <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <rect x="3.5" y="4.5" width="17" height="15" rx="3" /><path d="M14.5 4.5v15" />
+    {open && <path d="M14.5 5h3a2.5 2.5 0 0 1 2.5 2.5v9a2.5 2.5 0 0 1-2.5 2.5h-3z" fill="currentColor" opacity=".35" stroke="none" />}
+  </svg>
+);
+
 function MyProgress({ slug, playing }: { slug: string; playing: boolean }) {
   const { act, busy } = useAct();
   const { data, reload } = useData<any>(`/games/${encodeURIComponent(slug)}/progress`);
@@ -174,6 +198,9 @@ export function Game({ slug }: { slug: string }) {
   const consent = useBuyConsent();
   const [take, setTake] = useState<ClipTake | null>(null);
   useInstallHold(!!url || busy === 'play');
+  const [widePref, setWidePref, roomy] = useWidePlay();
+  const wide = widePref && roomy && !!url;
+  const setWide = (x: boolean) => { setWidePref(x); requestAnimationFrame(() => document.querySelector('.pl-gh')?.scrollIntoView({ block: 'start', behavior: 'smooth' })); };
 
   const [rating, setRating] = useState(5), [body, setBody] = useState('');
   const cv = useCompat(data?.compat), [gate, setGate] = useState(false);
@@ -380,13 +407,13 @@ export function Game({ slug }: { slug: string }) {
         </Notice>
       )}
       {/* Key Colour Game Hero Split (.pl-gh) */}
-      <section className="pl-gh" style={ks}>
+      <section className={`pl-gh${wide ? ' is-wide' : ''}`} style={ks}>
         <div className={`shot${url || busy === 'play' ? ' is-playing' : ''}`}>
           <Stage
             social={!!user} ctl={stage} poster={shown(g).cover || g.screenshot} posterMotion={shown(g).cover ? g.cover_video : null} blur={adult && !adultOk}
             seed={g.slug} url={url} starting={busy === 'play'} onTrialOver={endTrial} onSessionEnded={onSessionEnded}
             onQuit={quitGame} orientation={data.compat?.requirements?.orientation} controls={data.controls}
-            badge={url && trialEnd !== null ? clock(left) : undefined} bar={false} splashMark={<BrandMark />}
+            badge={url && trialEnd !== null ? clock(left) : undefined} bar={false} splashMark={<BrandMark />} wide={wide}
             onClip={data.clips_open && user && !playingAs?.guest ? (c) => { stage.current?.exit(); setTake(c); } : undefined}
           >
             <div className="hc-col" style={{ justifyItems: 'center', textAlign: 'center', maxWidth: 380 }}>
@@ -422,10 +449,19 @@ export function Game({ slug }: { slug: string }) {
           </Stage>
         </div>
 
+        {/* Wide play: the card folded away; the one round button left in its place brings it back. */}
+        {wide && (
+          <div className="buy-rail">
+            <Button iconOnly onClick={() => setWide(false)} aria-label={t('Show game details', '显示游戏详情')} title={t('Show game details', '显示游戏详情')} aria-expanded={false}>
+              <PanelIcon open={false} />
+            </Button>
+          </div>
+        )}
+
         {/* Right Key Colour Buy / Play Panel */}
-        <div className="buy">
+        <div className="buy" hidden={wide}>
           <div className="hc-col" style={{ gap: 14 }}>
-            <div className="hc-row wrap" style={{ gap: 6 }}>
+            <div className="hc-row wrap buy-top" style={{ gap: 6 }}>
               {g.tags.slice(0, 3).map((x: string) => (
                 <Link key={x} to={`/c/${encodeURIComponent(x)}`} className="hc-badge" style={{ background: 'rgb(0 0 0 / .18)', color: 'inherit' }}>
                   {genreName(x)}
@@ -433,6 +469,11 @@ export function Game({ slug }: { slug: string }) {
               ))}
               {meta?.rating && <AgeBadge age={meta.rating.age} />}
               {paid && data.owned && !data.is_owner && <span className="hc-badge" style={{ background: 'rgb(0 0 0 / .22)', color: 'inherit' }}>✓ {t('Owned', '已拥有')}</span>}
+              {url && roomy && (
+                <Button className="buy-fold" variant="tint" size="sm" iconOnly onClick={() => setWide(true)} aria-label={t('Hide details and widen the game', '收起详情，加宽游戏')} title={t('Hide details and widen the game', '收起详情，加宽游戏')} aria-expanded>
+                  <PanelIcon open />
+                </Button>
+              )}
             </div>
             <h1 className="hc-display" data-long-title={title.length + (title.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length || 0) > 44 || undefined} style={wordFit(title)}>{title}</h1>
             <p>{tagline ? `${tagline} · ${g.author}` : g.author}</p>
