@@ -47,6 +47,7 @@ export const TOOL_ROLES: Record<string, Role> = {
   coupons: 'admin', // discounts and free copies of a paid game
   bundles: 'admin', // sets prices across the owner's games
   community: 'admin', // speaks for the game in public, under the owner's name
+  buyer_messages: 'admin', // the user's own buyers' conversations; drafts only, never sent
   devlog: 'admin', // posts news to the game's players, like a release
 };
 

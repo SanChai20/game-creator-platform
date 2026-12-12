@@ -145,3 +145,23 @@ test('build skills: the buyer can write about them, but they are not refunded fr
   const closed = await H.creatorCases(env, 'u_maker', { limit: 10, offset: 0, filter: 'closed' });
   assert.equal(closed.cases.length, 1); assert.deepEqual(closed.counts, { pending: 0, handled: 0, closed: 1 });
 });
+
+test('a drafted reply is kept for the creator only, never sent, and cleared when the creator sends a reply', async () => {
+  const { env } = await world();
+  env.DB.sql.prepare("INSERT INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at) VALUES ('sp9', 'u_buyer', 'g1', 'u_maker', 300, 15, 285, 'stripe', 'cs_d', 'paid', 0)").run();
+  const c = await H.buyerWrite(env, 'u_buyer', 'sp9', { body: 'The skill file is empty.' });
+  await assert.rejects(H.saveDraft(env, 'u_other', c.id, { body: 'Hi!' }, 'assistant'), (e) => e.status === 404);
+  const d = await H.saveDraft(env, 'u_maker', c.id, { body: 'Sorry! Here is a fixed file.' }, 'assistant');
+  const view = await H.caseView(env, d, 'creator', S);
+  assert.equal(view.draft.body, 'Sorry! Here is a fixed file.'); assert.equal(view.draft.source, 'assistant');
+  assert.equal((await H.caseView(env, d, 'buyer', S)).draft, null);
+  assert.equal((await H.caseView(env, d, 'admin', S)).draft, null);
+  // nothing was sent: the buyer still waits, no creator message
+  assert.equal(d.last_from, 'buyer'); assert.equal(view.messages.filter((m) => m.author === 'creator').length, 0);
+  assert.ok((await H.creatorCases(env, 'u_maker', { limit: 10, offset: 0 })).cases[0].draft_at);
+  const sent = await H.creatorWrite(env, 'u_maker', c.id, { body: 'Sorry! Here is a fixed file.' });
+  assert.equal(sent.draft_body, null); assert.equal((await H.caseView(env, sent, 'creator', S)).draft, null);
+  // an empty body drops a draft
+  await H.saveDraft(env, 'u_maker', c.id, { body: 'Another try' }, 'agent');
+  assert.equal((await H.saveDraft(env, 'u_maker', c.id, { body: '' }, 'agent')).draft_body, null);
+});

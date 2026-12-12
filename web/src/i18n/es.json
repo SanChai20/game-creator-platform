@@ -6168,5 +6168,20 @@
   "Calculate tax at checkout with Stripe Tax (turn on only after the tax registrations are added in the Stripe Dashboard); prices include tax": "Calcular impuestos en el pago con Stripe Tax (actívelo solo después de añadir los registros fiscales en el panel de Stripe); los precios incluyen impuestos",
   "Stripe tax code for games and gifts (default: Video Games - downloaded - non subscription - with permanent rights)": "Código fiscal de Stripe para juegos y regalos (predeterminado: Video Games - downloaded - non subscription - with permanent rights)",
   "Stripe tax code for build skills (default: General - Electronically Supplied Services)": "Código fiscal de Stripe para habilidades de construcción (predeterminado: General - Electronically Supplied Services)",
-  "Stripe tax code for creator licenses (default: Software as a service - business use)": "Código fiscal de Stripe para licencias de creador (predeterminado: Software as a service - business use)"
+  "Stripe tax code for creator licenses (default: Software as a service - business use)": "Código fiscal de Stripe para licencias de creador (predeterminado: Software as a service - business use)",
+  "Reading a buyer message": "Leyendo un mensaje de comprador",
+  "Drafting a reply for you to review": "Redactando una respuesta para que la revises",
+  "Summarize my pending buyer messages and draft replies": "Resume mis mensajes de compradores pendientes y redacta respuestas",
+  "Drafts are not sent. Review, edit and send each one yourself.": "Los borradores no se envían. Revisa, edita y envía cada uno tú mismo.",
+  "Review drafts": "Revisar borradores",
+  "Draft ready": "Borrador listo",
+  "Reply sent.": "Respuesta enviada.",
+  "Drafted reply": "Respuesta redactada",
+  "Drafted by your agent": "Redactado por tu agente",
+  "Drafted by the assistant": "Redactado por el asistente",
+  "not sent yet": "aún no enviado",
+  "Send this reply": "Enviar esta respuesta",
+  "Edit first": "Editar primero",
+  "The assistant can only read, and draft replies for you to send.": "El asistente solo puede leer y redactar respuestas para que tú las envíes.",
+  "This conversation is closed, so there is nothing to reply to.": "Esta conversación está cerrada, así que no hay nada que responder."
 }

@@ -29,10 +29,11 @@ export const READS: Record<string, ReadGroup> = {
     sections: { library: '/api/me/library', owned_games: '/api/me/library/games', continue: '/api/me/continue', for_you: '/api/me/for-you', clips: '/api/me/clips' },
   },
   my_creator: {
-    description: "The signed-in person's creator side, as the Creator Console shows it: overview, their projects (games), earnings, earnings per game and per build skill, the earnings ledger, withdrawals, bundles.",
+    description: "The signed-in person's creator side, as the Creator Console shows it: overview, their projects (games), earnings, earnings per game and per build skill, the earnings ledger, withdrawals, bundles, and buyer_messages (the inbox of what buyers wrote about purchases: filter pending = waiting for their answer, handled = answered and still open, closed; page and per_page; each has an id for my_buyer_message).",
     sections: {
       overview: '/api/console/overview', projects: '/api/console/projects', earnings: '/api/console/earnings', earnings_by_game: '/api/console/earnings/by-game',
       earnings_by_skill: '/api/console/earnings/by-skill', earnings_ledger: '/api/console/earnings/ledger', withdrawals: '/api/console/earnings/withdrawals', bundles: '/api/console/bundles',
+      buyer_messages: '/api/console/purchase-help',
     },
   },
   my_game: {
@@ -44,6 +45,11 @@ export const READS: Record<string, ReadGroup> = {
       playtests: '/api/console/projects/:id/playtests', coupons: '/api/console/projects/:id/coupons', online: '/api/console/projects/:id/online',
       implementation: '/api/console/projects/:id/implementation', coming_soon: '/api/console/projects/:id/coming-soon',
     },
+  },
+  my_buyer_message: {
+    description: "One conversation with a buyer about a purchase (an id from my_creator section buyer_messages): what was bought and for how much, whether it can be refunded, every message in order, its status, and any reply already drafted for the creator.",
+    needs: 'id',
+    sections: { conversation: '/api/console/purchase-help/:id' },
   },
   store_game: {
     description: "A live game's public store page by its slug, as players see it, plus the signed-in person's own progress in it: page, reviews, achievements, devlogs, community board, levels, my_progress.",

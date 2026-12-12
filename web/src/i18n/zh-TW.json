@@ -6190,5 +6190,20 @@
   "Calculate tax at checkout with Stripe Tax (turn on only after the tax registrations are added in the Stripe Dashboard); prices include tax": "結帳時用 Stripe Tax 計算稅款（在 Stripe 控制台新增稅務登記後再開啟）；價格含稅",
   "Stripe tax code for games and gifts (default: Video Games - downloaded - non subscription - with permanent rights)": "遊戲和禮物的 Stripe 稅碼（預設：Video Games - downloaded - non subscription - with permanent rights）",
   "Stripe tax code for build skills (default: General - Electronically Supplied Services)": "建構技能的 Stripe 稅碼（預設：General - Electronically Supplied Services）",
-  "Stripe tax code for creator licenses (default: Software as a service - business use)": "創作者授權的 Stripe 稅碼（預設：Software as a service - business use）"
+  "Stripe tax code for creator licenses (default: Software as a service - business use)": "創作者授權的 Stripe 稅碼（預設：Software as a service - business use）",
+  "Reading a buyer message": "閱讀買家留言",
+  "Drafting a reply for you to review": "起草回覆，等你確認",
+  "Summarize my pending buyer messages and draft replies": "總結待處理的買家留言並起草回覆",
+  "Drafts are not sent. Review, edit and send each one yourself.": "草稿不會自動發送，請逐則檢查、修改後自己發送。",
+  "Review drafts": "去審閱草稿",
+  "Draft ready": "有草稿待確認",
+  "Reply sent.": "回覆已發送。",
+  "Drafted reply": "草擬的回覆",
+  "Drafted by your agent": "你的 AI 代理起草的回覆",
+  "Drafted by the assistant": "AI 助手起草的回覆",
+  "not sent yet": "尚未發送",
+  "Send this reply": "發送這則回覆",
+  "Edit first": "先修改",
+  "The assistant can only read, and draft replies for you to send.": "助手只能讀取資訊，並起草回覆供你發送。",
+  "This conversation is closed, so there is nothing to reply to.": "此對話已關閉，無需回覆。"
 }

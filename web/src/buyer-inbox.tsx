@@ -5,7 +5,7 @@
 // conversations waiting for the creator is kept here once, read every minute while the tab is visible, and shown on the
 // corner button and the sidebar link.
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { api, dateTime, Fail, navigate, query, t, useData } from './lib';
+import { api, dateTime, Fail, navigate, query, t, useData, useLocation } from './lib';
 import { Badge, Button, Help, Icon, ListPager, Segmented } from './ui';
 import { CaseStatusBadge, ChatDialog, topicLabel } from './purchase-help-ui';
 import './buyer-inbox.css';
@@ -87,6 +87,7 @@ export function InboxList({ filter, onFilter, openId, onOpen, compact, onRefund 
               <button key={x.id} type="button" className="surface-sub bi-row" onClick={() => onOpen(x.id)} aria-haspopup="dialog">
                 <span className="bi-what"><b>{x.title}</b> <span className="mute">· {x.buyer_name || '—'} · {topicLabel(x.topic)}</span></span>
                 <span className="bi-badges">
+                  {x.draft_at && x.status !== 'resolved' && <Badge tone="info">{t('Draft ready', '有草稿待确认')}</Badge>}
                   {filter !== 'pending' && x.status !== 'resolved' && x.last_from === 'buyer' && <Badge tone="warn">{t('Needs your answer', '待你回复')}</Badge>}
                   <CaseStatusBadge c={x} />
                 </span>
@@ -112,6 +113,9 @@ export function BuyerMessagesPage() {
   const q = query();
   const [filter, setFilterState] = useState<InboxFilter>(() => isFilter(q.get('view')) ? q.get('view') as InboxFilter : 'pending');
   const [openId, setOpenId] = useState<string | null>(() => q.get('case'));
+  // a link to another conversation while this page is open (from the assistant, say) opens it
+  const loc = useLocation();
+  useEffect(() => { const id = query().get('case'); if (id) setOpenId(id); }, [loc]);
   const setFilter = (f: InboxFilter) => { setFilterState(f); navigate(`/console/messages${f === 'pending' ? '' : `?view=${f}`}`, true); };
   const open = (id: string | null) => {
     setOpenId(id);
