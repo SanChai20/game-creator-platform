@@ -167,6 +167,12 @@ export interface RefundPay {
 
 export const refundKey = (purchaseId: string, attempt: number) => `refund:${purchaseId}:${attempt}`;
 
+/** A claimed attempt that never got Stripe's answer (the Worker stopped) can be claimed again after this long. */
+export const STALE_CLAIM_MS = 10 * 60000;
+/** SQL: a request that can be settled now: waiting, or a claim that stopped before Stripe answered (?S: now - stale). */
+const CLAIMABLE = "(status = 'pending' OR (status = 'refunding' AND refund_ref IS NULL AND COALESCE(refund_claimed_at, 0) < ?S))";
+const claimable = (t = now()) => CLAIMABLE.replace('?S', String(t - STALE_CLAIM_MS));
+
 export function stripePay(env: Env): RefundPay {
   return {
     async refund(pi, purchaseId, _by, attempt) {   // the same parameters whoever asks, so a retry under the same key is accepted
@@ -323,11 +329,14 @@ export async function settleRefund(env: Env, _s: RefundSettings, p: PurchaseRow,
   const stripePaid = p.provider === 'stripe' && !!p.payment_intent;
   // Claim this attempt with a guarded change (pending → refunding, attempt n): two approvals of one request at once,
   // or an admin refund racing the removal job, send one refund, and the other is told it is already under way.
-  const cur = await env.DB.prepare('SELECT status, refund_attempts FROM refund_requests WHERE id = ?').bind(requestId).first<{ status: string; refund_attempts: number }>();
-  if (!cur || cur.status !== 'pending') throw new AppError(409, 'This refund is already being processed.', 'refund_in_progress');
+  // A claim left by a Worker that stopped before Stripe answered is taken again after STALE_CLAIM_MS; the new attempt
+  // first adopts any refund the earlier one made (refundAttempt), so it never refunds twice.
+  const t0 = now();
+  const cur = await env.DB.prepare(`SELECT status, refund_attempts FROM refund_requests WHERE id = ? AND ${claimable(t0)}`).bind(requestId).first<{ status: string; refund_attempts: number }>();
+  if (!cur) throw new AppError(409, 'This refund is already being processed.', 'refund_in_progress');
   const n = (cur.refund_attempts || 0) + 1;
-  const claim = await env.DB.prepare("UPDATE refund_requests SET status = 'refunding', refund_attempts = ?1, decided_at = COALESCE(decided_at, ?2) WHERE id = ?3 AND status = 'pending' AND refund_attempts = ?4")
-    .bind(n, now(), requestId, n - 1).run();
+  const claim = await env.DB.prepare(`UPDATE refund_requests SET status = 'refunding', refund_attempts = ?1, refund_claimed_at = ?2, decided_at = COALESCE(decided_at, ?2) WHERE id = ?3 AND refund_attempts = ?4 AND ${claimable(t0)}`)
+    .bind(n, t0, requestId, n - 1).run();
   if (!claim.meta.changes) throw new AppError(409, 'This refund is already being processed.', 'refund_in_progress');
   const giveBack = async (why: string) => {
     await env.DB.prepare("UPDATE refund_requests SET status = 'pending', review_reason = 'refund_failed', failure_reason = COALESCE(?1, failure_reason) WHERE id = ?2 AND status = 'refunding' AND refund_attempts = ?3").bind(why.slice(0, 80), requestId, n).run();
@@ -341,6 +350,9 @@ export async function settleRefund(env: Env, _s: RefundSettings, p: PurchaseRow,
   if (stripePaid) {
     if (r.status !== 'succeeded') return 'refunding';
     await settleStripeRefunds(env, p.payment_intent!);
+    // Only a sale Stripe has refunded in full counts as refunded: anything less goes back to an admin, with no email
+    const still = await env.DB.prepare("SELECT 1 FROM purchases WHERE id = ?1 AND status = 'paid' UNION ALL SELECT 1 FROM skill_purchases WHERE id = ?1 AND status = 'paid'").bind(p.id).first();
+    if (still) { await giveBack('refund_incomplete'); throw new AppError(409, 'The refund was not made. Try again.', 'refund_missing'); }
   } else {
     await refundPurchase(env, { id: p.id });   // access goes, the sale no longer counts, the request is marked refunded
   }
@@ -360,7 +372,9 @@ async function refundAttempt(env: Env, p: PurchaseRow, by: 'buyer' | 'admin', pa
   if (n > 1 && pay.list) {
     for (const x of await pay.list(pi)) {
       const st = String(x.status || '');
-      if (!x.id || FAILED.has(st) || FAILED.has(String(await known(x.id)))) continue;
+      // only a refund one of this request's own attempts made (our metadata names the purchase), never another refund on
+      // the payment such as an earlier partial one from the Dashboard
+      if (!x.id || x.metadata?.purchase !== p.id || FAILED.has(st) || FAILED.has(String(await known(x.id)))) continue;
       await recordStripeRefund(env, { ...x, payment_intent: pi, metadata: { purchase: p.id } }, by);
       return { id: x.id, status: st || null, amount: x.amount, currency: x.currency || undefined };
     }
@@ -467,10 +481,12 @@ export async function requestRefund(env: Env, s: RefundSettings, userId: string,
 /** An admin settles a waiting request: approve refunds it (it was eligible when it was made, whatever the time now),
  *  deny keeps the sale and tells the buyer why. */
 export async function decideRefund(env: Env, s: RefundSettings, adminId: string, requestId: string, action: 'approve' | 'deny', note: string, pay: RefundPay, origin?: string): Promise<'refunded' | 'denied'> {
-  const r = await env.DB.prepare("SELECT * FROM refund_requests WHERE id = ? AND status = 'pending'").bind(requestId).first<{ id: string; purchase_id: string }>();
+  const r = await env.DB.prepare(`SELECT * FROM refund_requests WHERE id = ? AND ${claimable()}`).bind(requestId).first<{ id: string; purchase_id: string }>();
   if (!r) throw notFound('No open refund request with that id. It may have been decided meanwhile.');
   const msg = note.trim().slice(0, 500) || null;
   if (action === 'deny') {
+    // a stale claim may have moved money before its Worker stopped, so it can only be approved (which finds that refund)
+    if ((r as { status?: string }).status === 'refunding') throw new AppError(409, 'This refund is already being processed.', 'refund_in_progress');
     const d = await env.DB.prepare("UPDATE refund_requests SET status = 'denied', decided_by = ?, decision_note = ?, decided_at = ? WHERE id = ? AND status = 'pending'").bind('admin:' + adminId, msg, now(), r.id).run();
     if (!d.meta.changes) throw notFound('That request was decided meanwhile.');
     await refundDecidedMail(env, r.id, origin).catch(() => false);
@@ -478,10 +494,10 @@ export async function decideRefund(env: Env, s: RefundSettings, adminId: string,
   }
   const p = await env.DB.prepare('SELECT x.*, g.title FROM purchases x JOIN projects g ON g.id = x.project_id WHERE x.id = ?').bind(r.purchase_id).first<PurchaseRow>();
   if (!p || p.status !== 'paid') {
-    await env.DB.prepare("UPDATE refund_requests SET status = 'closed', decided_by = ?, decided_at = ? WHERE id = ? AND status = 'pending'").bind('admin:' + adminId, now(), r.id).run();
+    await env.DB.prepare(`UPDATE refund_requests SET status = 'closed', decided_by = ?, decided_at = ? WHERE id = ? AND ${claimable()}`).bind('admin:' + adminId, now(), r.id).run();
     throw new AppError(409, 'That purchase was already refunded or disputed, so the request was closed.', 'not_paid');
   }
-  await env.DB.prepare("UPDATE refund_requests SET decided_by = ?, decision_note = ? WHERE id = ? AND status = 'pending'").bind('admin:' + adminId, msg, r.id).run();
+  await env.DB.prepare(`UPDATE refund_requests SET decided_by = ?, decision_note = ? WHERE id = ? AND ${claimable()}`).bind('admin:' + adminId, msg, r.id).run();
   if (await settleRefund(env, s, p, r.id, 'admin', pay) === 'refunded') await Promise.all([refundDecidedMail(env, r.id, origin).catch(() => false), saleRefundedMail(env, r.id, origin).catch(() => false)]);
   return 'refunded';
 }
@@ -499,7 +515,7 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
   // gifts are final for everyone; a refund that the law requires is made in the Stripe Dashboard, whose webhook takes the
   // game back and the creator's credit like any refund
   if (p.gifted_by) throw new AppError(409, 'Gifted games are non-refundable. If a refund is required by law, refund the payment in the Stripe Dashboard: access and the creator\'s credit follow it.', 'gift_non_refundable');
-  const open = await env.DB.prepare("SELECT id FROM refund_requests WHERE purchase_id = ? AND status = 'pending'").bind(p.id).first<{ id: string }>();
+  const open = await env.DB.prepare(`SELECT id FROM refund_requests WHERE purchase_id = ? AND ${claimable()}`).bind(p.id).first<{ id: string }>();
   let id = open?.id;
   if (!id) {
     id = 'rfr_' + rid(16);
