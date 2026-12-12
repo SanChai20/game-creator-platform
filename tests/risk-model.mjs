@@ -565,3 +565,20 @@ test('metrics: precision from decisions, a cleared creator counts as legitimate 
   assert.equal(m.review.decided, 1);
   assert.equal(m.review.inside_percent, 100);
 });
+
+test('double weak: the held sale has a case, is in the queue and on the case page', async () => {
+  const env = await world(6);
+  for (let i = 0; i < 6; i++) await buy(env, i);
+  env.DB.sql.exec(`UPDATE purchases SET risk_flags = '["same_network"]', radar_level = 'elevated' WHERE payment_intent = 'pi_2'`);
+  await R.evaluateCreator(env, PAY, 'maker');
+  assert.equal((await A.riskQueue(env)).cases.length, 1);
+  const c = await A.riskCase(env, 'maker');
+  assert.deepEqual(c.sales.map((s) => s.payment_intent), ['pi_2']);
+});
+
+test('signal ids follow from creator, code and episode, so racing evaluations write one row', async () => {
+  const { env, st } = await fraudCase();
+  await Promise.all([R.evaluateCreator(env, st, 'maker'), R.evaluateCreator(env, st, 'maker')]);
+  const orphan = env.DB.sql.prepare('SELECT COUNT(*) AS n FROM risk_signal_sales l LEFT JOIN risk_signals s ON s.id = l.signal_id WHERE s.id IS NULL').get().n;
+  assert.equal(orphan, 0);
+});

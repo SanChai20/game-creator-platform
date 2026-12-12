@@ -27,7 +27,7 @@ export async function riskQueue(env: Env, o: { shadow?: boolean } = {}) {
         + (SELECT COALESCE(SUM(net_cents), 0) FROM skill_purchases WHERE owner_id = c.creator_id AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' AND status = 'paid') AS held_pence,
       (SELECT COUNT(*) FROM risk_appeals a WHERE a.creator_id = c.creator_id AND a.status = 'open') AS appeals
     FROM risk_cases c LEFT JOIN users u ON u.id = c.creator_id
-    WHERE c.level >= 1 OR (?1 AND c.shadow_level >= 1) OR EXISTS (SELECT 1 FROM risk_appeals a WHERE a.creator_id = c.creator_id AND a.status = 'open')
+    WHERE c.level >= 1 OR (?1 AND c.shadow_level >= 1) OR EXISTS (SELECT 1 FROM risk_appeals a WHERE a.creator_id = c.creator_id AND a.status = 'open') OR held_pence > 0
     ORDER BY c.level DESC, redlines DESC, c.risk_index DESC, c.level_since LIMIT 200`).bind(o.shadow ? 1 : 0).all<Record<string, unknown>>()).results;
   return { cases: rows, overdue: rows.filter((r) => Number(r.level) >= 2 && r.review_due_at && Number(r.review_due_at) < now()).length };
 }
@@ -44,7 +44,10 @@ export async function riskCase(env: Env, creatorId: string) {
     env.DB.prepare('SELECT * FROM risk_appeals WHERE creator_id = ? ORDER BY created_at DESC').bind(creatorId).all(),
   ]);
   if (!user) throw new AppError(404, 'No such creator.', 'not_found');
-  const ids = [...new Set(links.results.map((l) => l.sale_id))].slice(0, 500), sales: Record<string, unknown>[] = [];
+  // every sale of the creator on a risk hold is shown too, also one held for two weak facts with no creator-level signal
+  const heldNow = (await env.DB.prepare(`SELECT id FROM purchases WHERE owner_id = ?1 AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%'
+      UNION ALL SELECT id FROM skill_purchases WHERE owner_id = ?1 AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' LIMIT 500`).bind(creatorId).all<{ id: string }>()).results.map((r) => r.id);
+  const ids = [...new Set([...heldNow, ...links.results.map((l) => l.sale_id)])].slice(0, 500), sales: Record<string, unknown>[] = [];
   for (let i = 0; i < ids.length; i += 50) {
     const part = ids.slice(i, i + 50), q = part.map(() => '?').join(',');
     const cols = (item: string) => `'${item}' AS item, x.id, x.project_id, x.user_id, COALESCE(o.user_id, ${item === 'game' ? 'x.gifted_by, ' : ''}x.user_id) AS payer, x.price_cents, x.net_cents, x.status, x.created_at, substr(x.card_fp, -6) AS card, substr(o.buyer_ip_hash, -6) AS net,
