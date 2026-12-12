@@ -15,6 +15,24 @@ body {
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
   overflow-x: clip;
 }
+/* Play (hearthcade.com): the ember dot background, a warm dot grid over a soft fire glow at the bottom. The owner
+   approved this one decorative gradient for the play site's page background only; surfaces stay flat. */
+:root[data-site="play"]:not([data-workbench="1"]) { background: #eeebe7; }
+:root[data-site="play"]:not([data-workbench="1"])[data-theme="night"] { background: #151210; }
+:root[data-site="play"]:not([data-workbench="1"]) body {
+  background:
+    radial-gradient(90% 50% at 50% 110%, rgba(255,140,60,.38), rgba(255,190,120,.12) 45%, transparent 72%),
+    radial-gradient(circle, rgba(120,70,40,.14) 1.1px, transparent 1.5px) 0 0 / 16px 16px,
+    linear-gradient(180deg, #eeebe7, #f2e9df);
+  background-attachment: fixed;
+}
+:root[data-site="play"]:not([data-workbench="1"])[data-theme="night"] body {
+  background:
+    radial-gradient(90% 50% at 50% 110%, rgba(255,110,40,.42), transparent 72%),
+    radial-gradient(circle, rgba(255,190,130,.12) 1.1px, transparent 1.5px) 0 0 / 16px 16px,
+    #151210;
+  background-attachment: fixed;
+}
 #root { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
 main { flex: 1; min-width: 0; }
 
