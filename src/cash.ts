@@ -3,7 +3,7 @@
 // A Stripe payout leaves stripe_clearing when Stripe reports it paid (payout.paid) and is cash_in_transit until the
 // matching credit lands on the Wise GBP balance (Wise balances#update, transaction_type credit), when it becomes wise_cash.
 // A payout can still fail after it was paid (payout.failed): the money goes back to the Stripe balance, so the transit
-// entry is reversed. Credits are matched to the oldest open payout of exactly the same amount; one that has not arrived
+// entry is reversed. A credit is matched to the one open payout of exactly the same amount near its arrival; one that has not arrived
 // a few days after its arrival date is sent to an admin to reconcile by hand (v7.5 §7). Dispute fees are read from the
 // dispute's balance transactions (their fee) and booked as a provider expense, a reinstated fee as its reversal.
 import type { Env } from './env';
@@ -70,22 +70,47 @@ async function match(env: Env, creditId: string, payoutId: string, amount: numbe
   return !!(res[1] as any)?.meta?.changes;
 }
 
-/** A stored, unmatched settlement credit: the oldest open payout of its amount; if another credit takes it first, the next. */
-async function matchCredit(env: Env, creditId: string): Promise<boolean> {
-  const c = await env.DB.prepare('SELECT amount FROM wise_credits WHERE id = ? AND payout_id IS NULL AND settlement = 1').bind(creditId).first<{ amount: number }>();
-  if (!c) return false;
-  const open = (await env.DB.prepare("SELECT id FROM stripe_payouts WHERE status = 'paid' AND amount = ? ORDER BY paid_at LIMIT 5").bind(c.amount).all<{ id: string }>()).results;
-  for (const po of open) if (await match(env, creditId, po.id, c.amount)) return true;
-  return false;
+/**
+ * A credit and a payout are matched only when the pair is the one answer (audit R13): the same amount, the credit landing
+ * within MATCH_WINDOW_DAYS of the payout's expected arrival, and no other open payout or unclaimed credit of that amount
+ * in the window. A credit of the same amount from elsewhere (an owner's top-up) far from any payout is never taken for a
+ * settlement, and two candidates are left for an admin: the late-payout alert sends them to reconcile by hand.
+ */
+const MATCH_WINDOW_DAYS = 5;
+const WINDOW = MATCH_WINDOW_DAYS * DAY;
+
+/** The open payouts a credit could be: same amount, expected arrival within the window of when the credit landed. */
+async function payoutsFor(env: Env, amount: number, at: number): Promise<string[]> {
+  return (await env.DB.prepare("SELECT id FROM stripe_payouts WHERE status = 'paid' AND amount = ?1 AND ABS(COALESCE(arrival_date, paid_at) - ?2) <= ?3 ORDER BY paid_at LIMIT 3")
+    .bind(amount, at, WINDOW).all<{ id: string }>()).results.map((r) => r.id);
 }
 
-/** An open payout: the oldest unmatched settlement credit of its amount; if another payout takes it first, the next. */
+/** The unclaimed settlement credits a payout could be: same amount, landed within the window of its expected arrival. */
+async function creditsFor(env: Env, amount: number, at: number): Promise<string[]> {
+  return (await env.DB.prepare('SELECT id FROM wise_credits WHERE payout_id IS NULL AND settlement = 1 AND amount = ?1 AND ABS(received_at - ?2) <= ?3 ORDER BY received_at LIMIT 3')
+    .bind(amount, at, WINDOW).all<{ id: string }>()).results.map((r) => r.id);
+}
+
+/** A stored, unmatched settlement credit: the one open payout it can be, when exactly one can. */
+async function matchCredit(env: Env, creditId: string): Promise<boolean> {
+  const c = await env.DB.prepare('SELECT amount, received_at FROM wise_credits WHERE id = ? AND payout_id IS NULL AND settlement = 1').bind(creditId).first<{ amount: number; received_at: number }>();
+  if (!c) return false;
+  const open = await payoutsFor(env, c.amount, c.received_at);
+  if (open.length !== 1) return false;
+  const po = (await env.DB.prepare('SELECT COALESCE(arrival_date, paid_at) AS at FROM stripe_payouts WHERE id = ?').bind(open[0]).first<{ at: number }>())!;
+  if ((await creditsFor(env, c.amount, po.at)).length !== 1) return false;
+  return match(env, creditId, open[0], c.amount);
+}
+
+/** An open payout: the one unmatched settlement credit it can be, when exactly one can. */
 async function matchPayout(env: Env, payoutId: string): Promise<boolean> {
-  const po = await env.DB.prepare("SELECT amount FROM stripe_payouts WHERE id = ? AND status = 'paid'").bind(payoutId).first<{ amount: number }>();
+  const po = await env.DB.prepare("SELECT amount, COALESCE(arrival_date, paid_at) AS at FROM stripe_payouts WHERE id = ? AND status = 'paid'").bind(payoutId).first<{ amount: number; at: number }>();
   if (!po) return false;
-  const early = (await env.DB.prepare('SELECT id FROM wise_credits WHERE payout_id IS NULL AND settlement = 1 AND amount = ? ORDER BY received_at LIMIT 5').bind(po.amount).all<{ id: string }>()).results;
-  for (const c of early) if (await match(env, c.id, payoutId, po.amount)) return true;
-  return false;
+  const credits = await creditsFor(env, po.amount, po.at);
+  if (credits.length !== 1) return false;
+  const c = (await env.DB.prepare('SELECT received_at FROM wise_credits WHERE id = ?').bind(credits[0]).first<{ received_at: number }>())!;
+  if ((await payoutsFor(env, po.amount, c.received_at)).length !== 1) return false;
+  return match(env, credits[0], payoutId, po.amount);
 }
 
 export interface WiseBalanceUpdate { amount?: number; currency?: string; transaction_type?: string; channel_name?: string; transfer_reference?: string; occurred_at?: string; resource?: { profile_id?: number | string } }
@@ -125,7 +150,7 @@ export async function reconcileCash(env: Env): Promise<number> {
     if (!r.meta.changes) continue;
     await moneyAlertMail(env, 'a Stripe payout has not reached Wise', [
       `Stripe payout ${p.id} of ${(p.amount / 100).toFixed(2)} GBP was due ${new Date(p.arrival_date ?? p.paid_at).toISOString().slice(0, 10)}, and no Wise GBP credit of that amount has been matched to it.`,
-      'Compare the Stripe payout with the Wise balance statement. A credit of a different amount (a bank fee) is not matched automatically.']).catch(() => 0);
+      'Compare the Stripe payout with the Wise balance statement. A credit of a different amount (a bank fee), one far from the expected arrival, or two credits or payouts of the same amount at once are not matched automatically.']).catch(() => 0);
   }
   return late.length;
 }
