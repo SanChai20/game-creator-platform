@@ -2964,6 +2964,17 @@ api.get('/console/earnings', async (c) => {
   });
 });
 
+// The creator's own ledger and withdrawals on their own, read-only (the creator assistant's earnings_ledger and
+// withdrawals sections read these; audit R19): the same rows the Earnings page shows, newest first, at most 50.
+api.get('/console/earnings/ledger', async (c) => {
+  const u = requireUser(c), pv = await payoutView(c.env, u.id, await getSettings(c.env));
+  return c.json({ balance: pv.balance, ledger: pv.ledger, currency: CURRENCY });
+});
+api.get('/console/earnings/withdrawals', async (c) => {
+  const u = requireUser(c), pv = await payoutView(c.env, u.id, await getSettings(c.env));
+  return c.json({ withdrawals: pv.payouts, gate: pv.gate, currency: CURRENCY });
+});
+
 // "Was this you?" (account safety track, risk model §8.4). Yes needs two-step verification; no locks payout details,
 // cancels withdrawals not yet sent and signs out every other session.
 api.post('/console/safety/:id', async (c) => {

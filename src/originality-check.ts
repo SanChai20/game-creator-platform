@@ -308,9 +308,14 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
   if (s.content_check) {
     const ai = (await aiBudget(env, 'content_review')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review') : null;
     const declared = await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null);
-    content = await contentCheck({ listing, html: me.html, pageText: report.page?.text || '', texts: me.texts, report, shot: me.shot, frames: me.frames, content: declared, ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed });
+    content = await contentCheck({ listing, html: me.html, pageText: report.page?.text || '', texts: me.texts, report, shot: me.shot, frames: me.frames, content: declared, ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed, aiRequired: !!ai });
     if (content.notes?.length) report.notes = [...(report.notes || []), ...content.notes];
-    if (!content.ok) {
+    if (content.category === 'review_unavailable') {
+      // not a finding about the game: no content event, no flag; the version is simply not verified until reviewed
+      checks.push(s.content_block ? { id: 'content', ok: false, label: 'Content review', detail: content.reason, hint: 'Deploy the preview again in a few minutes.' }
+        : { id: 'content', ok: true, label: 'Content review', detail: `Warning: ${content.reason}`, hint: '' });
+      console.error('content review unavailable', p.id, v.n);
+    } else if (!content.ok) {
       const c = { id: 'content', ok: false, label: content.undeclared ? 'Content is declared' : 'Safe for players', detail: content.reason, hint: content.undeclared
         ? 'Mature games are allowed, but what players see must be declared, and explicit sexual content is never allowed. Declare it with game_metadata (action "declare", content: sexual "suggestive" | "nudity" (non-sexual nudity only), violence "realistic" | "graphic", blood, adult_themes), then deploy a new preview: the game is listed as 18+, its cover is blurred and players confirm before it starts. If the review saw something the game does not show, change what the listing and screens show, then deploy again.'
         : 'Mature content is allowed when declared, but some content is never allowed: pornography and explicit sexual activity, sexual content involving minors, hate, scams, phishing, promotion of self-harm, and code that mines, collects passwords or talks to hidden servers. If this was judged wrongly, change what the listing and screens show, then deploy again.' };

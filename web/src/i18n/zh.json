@@ -184,7 +184,6 @@
   "Voice chat in parties (peer to peer between members)": "派对语音聊天（成员之间点对点）",
   "Admins need two-factor sign-in or a passkey to make changes": "管理员需开启两步验证或使用通行密钥才能进行更改",
   "Show the creator assistant on the Creator site to accounts with a valid creator license": "在创作站向持有有效创作者许可的账户显示创作助手",
-  "Messages each account can send the creator assistant per day (0: no limit)": "每个账户每天可以向创作助手发送的消息数（0：不限）",
   "Hours a buyer waits for the creator to answer a purchase question before they can ask the platform to step in (they can at once after the creator answers)": "买家等待创作者回复购买问题的小时数，之后才能请平台介入（创作者回复后即可立即请求）",
   "Allow adult (18+) games that declare non-sexual nudity, mature themes or graphic violence (shown blurred, with a warning players confirm). Explicit sexual content is never allowed.": "允许声明了非性意味裸露、成人主题或血腥暴力的成人（18+）游戏（封面模糊显示，玩家需确认警告）。露骨的性内容一律不允许。",
   "Lowest amount of available earnings a creator can ask to be paid out (shown in the creator agreement and payout policy)": "创作者申请打款时可用收益的最低金额（显示在创作者协议和付款政策中）",
@@ -248,7 +247,6 @@
   "This payout route is not available right now. It is tried again automatically.": "这种收款方式暂时不可用，系统会自动重试。",
   "AI": "AI",
   "Show the player assistant on the Play site to signed-in players": "在游玩站向已登录玩家显示玩家助手",
-  "Messages each account can send the player assistant per day (0: no limit)": "每个账户每天可向玩家助手发送的消息数（0：不限）",
   "Models per AI task, as \"task=model,model; task=model\" (empty: the defaults; tasks and their defaults are listed under Helpdesk, AI usage)": "每个 AI 任务使用的模型，格式为 \"task=model,model; task=model\"（留空：使用默认；任务及其默认模型见“客服 → AI 用量”）",
   "Sort new support requests and reports with AI (topic, urgency, likely rule-breaking): hints for the queue, never a decision": "用 AI 为新的客服请求和举报分类（主题、紧急度、是否可能违规）：仅作为队列排序提示，从不做决定",
   "A sale whose buyer used a network the creator signed in from in 90 days: hold it, or only flag it for the risk model": "买家使用了创作者 90 天内登录过的网络的销售：暂扣，或只为风控模型做标记",
@@ -331,5 +329,7 @@
   "This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.": "这笔付款正在与你的发卡行争议中，是否退款由争议结果决定。",
   "Choose a currency": "选择币种",
   "We no longer pay in {cur}. Choose another currency to receive.": "我们已不再以 {cur} 付款，请选择其他收款币种。",
-  "This withdrawal could not be sent right now. We are looking into it and try again automatically.": "这笔提现暂时无法发出。我们正在处理，并会自动重试。"
+  "This withdrawal could not be sent right now. We are looking into it and try again automatically.": "这笔提现暂时无法发出。我们正在处理，并会自动重试。",
+  "Messages each account can send the creator assistant per day (0: paused)": "每个账户每天可向创作者助手发送的消息数（0：暂停）",
+  "Messages each account can send the player assistant per day (0: paused)": "每个账户每天可向玩家助手发送的消息数（0：暂停）"
 }

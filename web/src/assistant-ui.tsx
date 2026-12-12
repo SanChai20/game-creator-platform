@@ -195,6 +195,7 @@ function Panel({ onClose, role }: { onClose: () => void; role: Role }) {
       if (!res.ok || !res.body) {
         const j = await res.json().catch(() => ({}));
         throw new Error(res.status === 429 && j.code === 'daily_limit' ? t('You reached today\'s limit of assistant messages. It resets at midnight UTC.', '今天的助手提问次数已用完，UTC 零点重置。')
+          : res.status === 429 && j.code === 'assistant_paused' ? t('The assistant is not taking messages right now. Try again later.', '助手暂时不接收消息，请稍后再试。')
           : res.status === 429 ? t('Too many messages at once. Wait a minute and try again.', '提问太频繁了，请稍等一分钟再试。')
           : res.status === 409 ? t('This conversation is still answering. Wait a moment.', '这个对话还在回答上一条，请稍等。')
           : j.error || t('The assistant could not answer just now. Try again in a moment.', '助手暂时无法回答，请稍后再试。'));

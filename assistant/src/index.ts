@@ -67,6 +67,7 @@ async function handle(req: Request, env: AEnv, ctx: ExecutionContext): Promise<R
   if (prompt.length > 4000) return err(400, 'too_long', 'Keep a message under 4,000 characters.');
   if (!(await store.lock(db, c.userId, id))) return err(409, 'busy', 'This conversation is still answering the last message.');
   const limit = Number(req.headers.get('x-hc-daily-limit')) || 0;
+  if (!(limit > 0)) { await store.unlock(db, c.userId, id); return err(429, 'assistant_paused', 'The assistant is not taking messages right now. Try again later.'); }
   if (!(await store.spend(db, store.usageKey(c.userId, c.role), limit))) { await store.unlock(db, c.userId, id); return err(429, 'daily_limit', 'You reached today\'s limit of assistant messages. It resets at midnight UTC.'); }
 
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();

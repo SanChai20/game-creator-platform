@@ -124,8 +124,10 @@ async function logCall(env: Env, r: { task: string; model: string; provider: str
 async function takeBudget(env: Env, task: TaskId): Promise<boolean> {
   const purpose = 'task:' + task, cap = AI_TASKS[task].daily;
   const r = await env.DB.prepare(`INSERT INTO ai_usage (day, purpose, calls) VALUES (?1, ?2, 1)
-      ON CONFLICT(day, purpose) DO UPDATE SET calls = calls + 1 WHERE calls < ?3`).bind(day(), purpose, cap).run().catch(() => null);
-  return !r || !!r.meta?.changes;
+      ON CONFLICT(day, purpose) DO UPDATE SET calls = calls + 1 WHERE calls < ?3`).bind(day(), purpose, cap).run()
+    .catch((e) => { console.error('ai budget could not be counted, no call made', task, String((e as Error)?.message || e).slice(0, 200)); return null; });
+  // a budget that cannot be counted is not a budget: no call (audit R19/E14)
+  return !!r?.meta?.changes;
 }
 const busy = (msg: string) => /capacity|rate.?limit|too many|\b3040\b|\b429\b|overloaded|busy|timed out|timeout/i.test(msg);
 const race = <T>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error('timed out')), ms))]);
@@ -174,7 +176,12 @@ export function validAnswers(questions: Record<string, Question>, answers: any):
     const a = answers[id];
     if (!a || a.type !== q.type) return null;
     if (q.type === 'noul' && !(typeof a.noul === 'number' && a.noul >= 0 && a.noul <= 1)) return null;
-    if (q.type === 'choice' && !(typeof a.choice === 'string' && a.choice in q.criteria)) return null;
+    if (q.type === 'choice') {
+      if (!(typeof a.choice === 'string' && a.choice in q.criteria)) return null;
+      // every allowed answer has its probability: a missing one is an unknown, never a 0 (audit R19/E14)
+      const p = a.probabilities;
+      if (!p || typeof p !== 'object' || !Object.keys(q.criteria).every((k) => typeof p[k] === 'number' && p[k] >= 0 && p[k] <= 1)) return null;
+    }
   }
   return answers;
 }

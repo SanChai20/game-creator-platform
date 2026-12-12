@@ -5413,7 +5413,6 @@
   "The right side panel next to the conversation: this session's plan, team, Environment and views added by plugins. Off, its toggle and resizer are hidden and the workbench stays focused on the agent list and conversation.": "El panel lateral a la derecha de la conversación: el plan de esta sesión, el equipo, el entorno y las vistas que añaden los plugins. Desactivado, se ocultan su botón y su separador y el banco de trabajo se centra en la lista de agentes y la conversación.",
   "Connect: {urls}": "Conexiones: {urls}",
   "Show the creator assistant on the Creator site to accounts with a valid creator license": "Mostrar el asistente para creadores en el sitio Creator a las cuentas con una licencia de creador válida",
-  "Messages each account can send the creator assistant per day (0: no limit)": "Mensajes que cada cuenta puede enviar al asistente para creadores al día (0: sin límite)",
   "The assistant is on the Creator site.": "El asistente está en el sitio Creator.",
   "The assistant is not available.": "El asistente no está disponible.",
   "The creator assistant comes with a creator license.": "El asistente para creadores viene con una licencia de creador.",
@@ -6308,7 +6307,6 @@
   "from the assistant": "desde el asistente",
   "AI": "IA",
   "Show the player assistant on the Play site to signed-in players": "Mostrar el asistente para jugadores en el sitio de juego a los jugadores con sesión iniciada",
-  "Messages each account can send the player assistant per day (0: no limit)": "Mensajes que cada cuenta puede enviar al asistente para jugadores por día (0: sin límite)",
   "Models per AI task, as \"task=model,model; task=model\" (empty: the defaults; tasks and their defaults are listed under Helpdesk, AI usage)": "Modelos por tarea de IA, como \"task=model,model; task=model\" (vacío: los predeterminados; las tareas y sus valores predeterminados están en Atención al cliente, Uso de IA)",
   "Sort new support requests and reports with AI (topic, urgency, likely rule-breaking): hints for the queue, never a decision": "Clasificar con IA las nuevas solicitudes de soporte y denuncias (tema, urgencia, probable infracción): pistas para ordenar la cola, nunca una decisión",
   "The player assistant cannot read that.": "El asistente para jugadores no puede leer eso.",
@@ -6610,5 +6608,8 @@
   "We cannot pay out to your country at the moment. If that does not change, the withdrawal is cancelled and its amount returns to your available earnings.": "Ahora mismo no podemos pagar en tu país. Si eso no cambia, el retiro se cancela y su importe vuelve a tus ganancias disponibles.",
   "Withdrawals are paused for a moment. It is sent when they resume.": "Los retiros están en pausa por un momento. Se enviará cuando se reanuden.",
   "Payouts in this currency are no longer available. Choose another payout currency.": "Los pagos en esta moneda ya no están disponibles. Elige otra moneda de cobro.",
-  "Your cleared earnings went down after you authorised this withdrawal.": "Tus ganancias liquidadas bajaron después de que autorizaras este retiro."
+  "Your cleared earnings went down after you authorised this withdrawal.": "Tus ganancias liquidadas bajaron después de que autorizaras este retiro.",
+  "Messages each account can send the creator assistant per day (0: paused)": "Mensajes que cada cuenta puede enviar al asistente de creadores por día (0: en pausa)",
+  "Messages each account can send the player assistant per day (0: paused)": "Mensajes que cada cuenta puede enviar al asistente de jugadores por día (0: en pausa)",
+  "The assistant is not taking messages right now. Try again later.": "El asistente no acepta mensajes en este momento. Inténtalo más tarde."
 }
