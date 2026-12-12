@@ -6167,5 +6167,7 @@
   "Calculate tax at checkout with Stripe Tax (turn on only after the tax registrations are added in the Stripe Dashboard); prices include tax": "Calcular impuestos en el pago con Stripe Tax (actívelo solo después de añadir los registros fiscales en el panel de Stripe); los precios incluyen impuestos",
   "Stripe tax code for games and gifts (default: Video Games - downloaded - non subscription - with permanent rights)": "Código fiscal de Stripe para juegos y regalos (predeterminado: Video Games - downloaded - non subscription - with permanent rights)",
   "Stripe tax code for build skills (default: General - Electronically Supplied Services)": "Código fiscal de Stripe para habilidades de construcción (predeterminado: General - Electronically Supplied Services)",
-  "Stripe tax code for creator licenses (default: Software as a service - business use)": "Código fiscal de Stripe para licencias de creador (predeterminado: Software as a service - business use)"
+  "Stripe tax code for creator licenses (default: Software as a service - business use)": "Código fiscal de Stripe para licencias de creador (predeterminado: Software as a service - business use)",
+  "Paid purchases are not available in your country or region.": "Las compras de pago no están disponibles en su país o región.",
+  "Paid purchases are not available in the country of your billing address, so your payment was refunded in full.": "Las compras de pago no están disponibles en el país de su dirección de facturación, así que su pago se ha reembolsado íntegramente."
 }

@@ -175,7 +175,7 @@ export function SkillPage({ slug }: { slug: string }) {
     const paid = query().get('paid'); if (!paid) return;
     navigate(`/creator-store/${slug}`, true);
     if (!user) return;
-    api('/billing/confirm', { body: { session_id: paid } }).then(() => { toast(t('Purchase complete. The skill is yours.', '购买成功，技能已归你所有。')); void reload(); }, (e) => toast((e as Error).message, true));
+    api<{ result: string }>('/billing/confirm', { body: { session_id: paid } }).then((r) => { toast(r.result === 'blocked_refunded' ? t('Paid purchases are not available in the country of your billing address, so your payment was refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款已全额退回。') : t('Purchase complete. The skill is yours.', '购买成功，技能已归你所有。'), r.result === 'blocked_refunded'); void reload(); }, (e) => toast((e as Error).message, true));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;

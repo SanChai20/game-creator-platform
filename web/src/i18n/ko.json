@@ -6168,5 +6168,7 @@
   "Calculate tax at checkout with Stripe Tax (turn on only after the tax registrations are added in the Stripe Dashboard); prices include tax": "결제 시 Stripe Tax로 세금 계산(Stripe 대시보드에 세무 등록을 추가한 후에 켜기). 가격은 세금 포함",
   "Stripe tax code for games and gifts (default: Video Games - downloaded - non subscription - with permanent rights)": "게임과 선물의 Stripe 세금 코드(기본값: Video Games - downloaded - non subscription - with permanent rights)",
   "Stripe tax code for build skills (default: General - Electronically Supplied Services)": "빌드 스킬의 Stripe 세금 코드(기본값: General - Electronically Supplied Services)",
-  "Stripe tax code for creator licenses (default: Software as a service - business use)": "크리에이터 라이선스의 Stripe 세금 코드(기본값: Software as a service - business use)"
+  "Stripe tax code for creator licenses (default: Software as a service - business use)": "크리에이터 라이선스의 Stripe 세금 코드(기본값: Software as a service - business use)",
+  "Paid purchases are not available in your country or region.": "귀하의 국가 또는 지역에서는 유료 구매를 이용할 수 없습니다.",
+  "Paid purchases are not available in the country of your billing address, so your payment was refunded in full.": "청구지 주소의 국가 또는 지역에서는 유료 구매를 이용할 수 없어 결제 금액이 전액 환불되었습니다."
 }
