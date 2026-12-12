@@ -150,17 +150,22 @@ owner's own approval.
 1. **Stripe, live GBP Checkout**: one real purchase with Adaptive Pricing on and Alipay excluded; confirm the charge
    settles in GBP and the processing fee is booked.
 2. **Stripe webhook**: on the live endpoint add `refund.created`, `payment_intent.payment_failed`, `charge.dispute.updated`,
-   `charge.dispute.funds_withdrawn` and `charge.dispute.funds_reinstated` (and keep `refund.updated`, `refund.failed`,
+   `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`, `payout.paid` and `payout.failed` (and keep `refund.updated`, `refund.failed`,
    `charge.refunded`, the other dispute events and the Checkout events); delete the old connected-accounts and Accounts v2 endpoints, and
    remove the `STRIPE_CONNECT_WEBHOOK_SECRET` and `STRIPE_ACCOUNTS_WEBHOOK_SECRET` Worker secrets.
 3. **Stripe → Wise**: GBP settlement → Stripe payout → credit to the Wise GBP balance (balance 183450371 is £0 today),
    and confirm Stripe's payout minimum and fee for this route (£200 and 0.5% are unverified).
 4. **Wise API**: live token, profile 160531788, webhook public key and subscriptions (`transfers#state-change`,
-   `transfers#refund`, `transfers#payout-failure`). Business Payment Approvals must be **off** for this profile: they
+   `transfers#refund`, `transfers#payout-failure`, and `balances#update` at the profile level for the books). Business Payment Approvals must be **off** for this profile: they
    are not compatible with creating transfers over the API with a personal token (the quote is refused for a missing
    approval). Keep the undated base `https://api.wise.com`: the client calls the versioned `/v1`, `/v3` and `/v4` paths
    itself, so a dated base would break it. SCA applies only to profiles outside US, AU, NZ, SG, CA and MY (Horylo's is a
    US profile). The sandbox is `https://api.wise-sandbox.com`.
+   Books (W10): a Stripe payout is booked from `stripe_clearing` to `cash_in_transit` at `payout.paid` (reversed at
+   `payout.failed`), and to `wise_cash` when a Wise GBP credit of exactly the same amount arrives (`balances#update`,
+   `src/cash.ts`). A payout not matched three days after its arrival date is emailed to admins once, to reconcile by
+   hand (a credit of a different amount, such as one less a bank fee, is never matched automatically). Dispute fees
+   (and their return) are booked to `provider_expense` from the dispute's balance transactions.
 5. **Prices**: the owner sets GBP prices and limits, then turns on `gbp_prices_confirmed`.
 6. **Reserve floor**: the owner approves an amount, sets `payout_reserve_floor_cents`, then `payout_reserve_floor_set`.
 7. **Payouts**: turn on `payouts_enabled` only after steps 3, 4 and 6.

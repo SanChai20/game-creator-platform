@@ -398,3 +398,54 @@ test('decision 1: a small inquiry whose refund failed is refunded when the event
   const big = await sale();
   assert.equal(await autoRefundSmall(big, 'pi_1', 'inquiry', 'dp_2', 999, false), 'none', 'a later event on a large inquiry sends no second alert');
 });
+
+// ---- W10: cash between Stripe and Wise, and dispute fees, in the books ------------------------------------------------
+const C = await import('../src/cash.ts');
+const acct = (env, a) => env.DB.sql.prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE account = ?').get(a).n;
+
+test('W10: a Stripe payout is in transit until the matching Wise credit, once; a credit that came first is matched later', async () => {
+  const env = await sale();
+  const clearing = acct(env, 'stripe_clearing');
+  assert.equal(await C.stripePayoutPaid(env, { id: 'po_1', amount: 5000, currency: 'gbp', arrival_date: 1 }), true);
+  assert.equal(await C.stripePayoutPaid(env, { id: 'po_1', amount: 5000, currency: 'gbp' }), false, 'a replay books nothing');
+  assert.equal(acct(env, 'cash_in_transit'), 5000);
+  assert.equal(acct(env, 'stripe_clearing'), clearing - 5000);
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_debit', { amount: 50, currency: 'GBP', transaction_type: 'debit' }), 'ignored');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_other', { amount: 12.34, currency: 'GBP', transaction_type: 'credit' }), 'unmatched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_1', { amount: 50, currency: 'GBP', transaction_type: 'credit' }), 'matched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_1', { amount: 50, currency: 'GBP', transaction_type: 'credit' }), 'duplicate');
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  assert.equal(acct(env, 'wise_cash'), 5000);
+  // Wise's credit arrives before Stripe's event
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_2', { amount: 70, currency: 'GBP', transaction_type: 'credit' }), 'unmatched');
+  await C.stripePayoutPaid(env, { id: 'po_2', amount: 7000, currency: 'gbp' });
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  assert.equal(acct(env, 'wise_cash'), 12000);
+  balanced(env);
+});
+
+test('W10: a payout that fails after it was paid goes back to clearing; one that never arrives alerts once', async () => {
+  const env = await sale();
+  const clearing = acct(env, 'stripe_clearing');
+  await C.stripePayoutPaid(env, { id: 'po_1', amount: 5000, currency: 'gbp' });
+  assert.equal(await C.stripePayoutFailed(env, { id: 'po_1', amount: 5000, currency: 'gbp' }), true);
+  assert.equal(await C.stripePayoutFailed(env, { id: 'po_1', amount: 5000, currency: 'gbp' }), false);
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  assert.equal(acct(env, 'stripe_clearing'), clearing);
+  await C.stripePayoutPaid(env, { id: 'po_late', amount: 900, currency: 'gbp', arrival_date: 1 });
+  assert.equal(await C.reconcileCash(env), 1);
+  assert.equal(await C.reconcileCash(env), 0, 'told once');
+  balanced(env);
+});
+
+test('W10: dispute fees from the dispute balance transactions are a provider expense, booked once', async () => {
+  const env = await sale();
+  const before = acct(env, 'provider_expense');
+  const d = dispute('needs_response', { balance_transactions: [{ id: 'txn_d1', amount: -1000, fee: 2000, currency: 'gbp' }] });
+  assert.equal(await C.disputeFees(env, d), 2);
+  await C.disputeFees(env, d);
+  assert.equal(acct(env, 'provider_expense') - before, 2000);
+  await C.disputeFees(env, dispute('won', { balance_transactions: [{ id: 'txn_d1', amount: -1000, fee: 2000, currency: 'gbp' }, { id: 'txn_d2', amount: 1000, fee: -2000, currency: 'gbp' }] }));
+  assert.equal(acct(env, 'provider_expense') - before, 0, 'a returned fee reverses it');
+  balanced(env);
+});
