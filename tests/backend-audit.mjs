@@ -105,8 +105,32 @@ test('the same checkout applied twice at once (webhook and return page) is one g
   user(DB, 'u_c');
   const out = await Promise.all(Array.from({ length: 6 }, () => grantLicense(env, S, 'u_c', 'lifetime', 'stripe', 'cs_same', 1000)));
   assert.equal(out.filter((r) => r === 'granted').length, 1);
-  assert.ok(out.every((r) => r === 'granted' || r === 'exists' || r === 'already_licensed'), out.join());
+  // never 'already_licensed': that answer makes the caller refund the payment, and this payment is the license (R03/E01)
+  assert.ok(out.every((r) => r === 'granted' || r === 'exists'), out.join());
   assert.equal(DB.sql.prepare('SELECT COUNT(*) AS n FROM payments').get().n, 1);
+});
+
+test('R03/E01: the same checkout applied at once, over many rounds, is never reported for a refund', async () => {
+  for (let round = 0; round < 40; round++) {
+    const DB = d1({ racy: true }), env = { DB };
+    user(DB, 'u_c');
+    const plan = round % 2 ? 'term' : 'lifetime';
+    const out = await Promise.all([grantLicense(env, S, 'u_c', plan, 'stripe', 'cs_one', 1000), grantLicense(env, S, 'u_c', plan, 'stripe', 'cs_one', 1000)]);
+    assert.deepEqual(out.slice().sort(), ['exists', 'granted'], `round ${round}: ${out.join()}`);
+    // replayed later (a webhook retry): still the same payment
+    assert.equal(await grantLicense(env, S, 'u_c', plan, 'stripe', 'cs_one', 1000), 'exists');
+  }
+});
+
+test('R03/E01: two different paid checkouts at once: exactly one is granted and only the other is reported for a refund', async () => {
+  for (let round = 0; round < 20; round++) {
+    const DB = d1({ racy: true }), env = { DB };
+    user(DB, 'u_c');
+    const out = await Promise.all([grantLicense(env, S, 'u_c', 'term', 'stripe', 'cs_a', 1000), grantLicense(env, S, 'u_c', 'term', 'stripe', 'cs_b', 1000)]);
+    assert.deepEqual(out.slice().sort(), ['already_licensed', 'granted'], `round ${round}: ${out.join()}`);
+    const loser = out[0] === 'granted' ? 'cs_b' : 'cs_a';
+    assert.equal(DB.sql.prepare('SELECT COUNT(*) AS n FROM payments WHERE provider_ref = ?').get(loser).n, 0);
+  }
 });
 
 test('boundary: an expired term license can be bought again; admin grants always apply', async () => {
