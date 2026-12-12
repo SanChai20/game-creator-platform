@@ -237,7 +237,8 @@ export async function adminAct(env: Env, s: RefundSettings, adminId: string, cas
     const p = await purchaseOf(env, c.purchase_id);
     if (!p) throw notFound('The purchase is gone.');
     if (p.item === 'skill') throw new AppError(409, 'Build skills are non-refundable on the site. If a refund is required, refund the payment in the Stripe Dashboard: access follows it. Then close the case.', 'skill_non_refundable');
-    if (p.status === 'paid') await adminRefund(env, s, adminId, p.id, pay, origin);
+    // the buyer asked for it in their case: it is their own refund, even though an admin made it (audit E05)
+    if (p.status === 'paid') await adminRefund(env, s, adminId, p.id, pay, origin, { origin: 'buyer' });
     await close(env, c, 'refunded', 'admin:' + adminId, 'platform', adminId, text, t);
   } else {
     await close(env, c, 'closed', 'admin:' + adminId, 'platform', adminId, text, t);

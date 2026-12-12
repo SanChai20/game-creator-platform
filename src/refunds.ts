@@ -111,7 +111,7 @@ async function accountReview(env: Env, s: Limits, userId: string, at: number): P
   const u = await env.DB.prepare('SELECT refund_review_at FROM users WHERE id = ?').bind(userId).first<{ refund_review_at: number | null }>();
   if (u?.refund_review_at) return 'account';
   if (!((s.refund_limit_count || 0) > 0)) return null;
-  const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM purchases WHERE user_id = ? AND status = 'refunded' AND gifted_by IS NULL AND duplicate = 0 AND refunded_at > ?").bind(userId, at - Math.max(1, s.refund_limit_days || 30) * 86400000).first<{ n: number }>();
+  const r = await env.DB.prepare(`SELECT COUNT(*) AS n FROM purchases p WHERE p.user_id = ? AND p.status = 'refunded' AND p.gifted_by IS NULL AND p.duplicate = 0 AND p.refunded_at > ? AND NOT ${PLATFORM_REFUND}`).bind(userId, at - Math.max(1, s.refund_limit_days || 30) * 86400000).first<{ n: number }>();
   return overRefundLimit(s, r?.n || 0) ? 'frequent' : null;
 }
 
@@ -127,7 +127,8 @@ export async function refundStates(env: Env, s: RS & Limits, userId: string, pur
     env.DB.prepare(`SELECT ${REQ_COLS} FROM refund_requests WHERE purchase_id IN (${purchases.map(() => '?').join(',')})`).bind(...purchases.map((p) => p.id)).all<RefundRequestInfo & { purchase_id: string }>(),
     // a gift that was given back (a friend's duplicate payment, a Stripe-side refund) is not this player's own refund, and
     // neither is a second payment given back at once (duplicate = 1, audit H3)
-    env.DB.prepare(`SELECT id, project_id FROM purchases WHERE user_id = ? AND status = 'refunded' AND gifted_by IS NULL AND duplicate = 0 AND project_id IN (${pids.map(() => '?').join(',')})`).bind(userId, ...pids).all<{ id: string; project_id: string }>(),
+    // and neither is a refund the platform made on its own (an admin's correction, a game taken down: audit E05)
+    env.DB.prepare(`SELECT p.id, p.project_id FROM purchases p WHERE p.user_id = ? AND p.status = 'refunded' AND p.gifted_by IS NULL AND p.duplicate = 0 AND NOT ${PLATFORM_REFUND} AND p.project_id IN (${pids.map(() => '?').join(',')})`).bind(userId, ...pids).all<{ id: string; project_id: string }>(),
     accountReview(env, s, userId, at),
   ]);
   const reqOf = new Map(reqs.results.map(({ purchase_id, ...r }) => [purchase_id, r]));
@@ -457,9 +458,15 @@ export function reasonText(s: RS, r: RefundReason): string {
   }[r];
 }
 
-const insertRequest = (env: Env, a: { id: string; p: PurchaseRow; status: 'pending'; note: string | null; played: number; review: string | null; by: string | null; t: number }) =>
-  env.DB.prepare("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, note, played_seconds, bought_at, review_reason, decided_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (purchase_id) DO NOTHING")
-    .bind(a.id, a.p.id, a.p.user_id, a.p.project_id, a.p.owner_id, a.p.price_cents, a.status, a.note, a.played, a.p.created_at, a.review, a.by, a.t).run();
+/** Who started a refund (audit E05): the buyer (or the creator agreeing to the buyer's request), or the platform itself
+ *  correcting something (an admin) or taking a game down (removal). Only the buyer's own count towards their limits. */
+export type RefundOrigin = 'buyer' | 'creator' | 'admin' | 'removal';
+/** SQL: the purchase (alias `p`) was refunded on the platform's own initiative, so it is not the buyer's own refund. */
+const PLATFORM_REFUND = "EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.origin IN ('admin', 'removal'))";
+
+const insertRequest = (env: Env, a: { id: string; p: PurchaseRow; status: 'pending'; note: string | null; played: number; review: string | null; by: string | null; t: number; origin: RefundOrigin }) =>
+  env.DB.prepare("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, note, played_seconds, bought_at, review_reason, decided_by, created_at, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (purchase_id) DO NOTHING")
+    .bind(a.id, a.p.id, a.p.user_id, a.p.project_id, a.p.owner_id, a.p.price_cents, a.status, a.note, a.played, a.p.created_at, a.review, a.by, a.t, a.origin).run();
 
 /**
  * A buyer refunds one of their game purchases. Checks the policy on the server and refunds at once when the platform can
@@ -489,7 +496,7 @@ export async function requestRefund(env: Env, s: RefundSettings, userId: string,
   const review = st.review_reason || (st.unconfirmed ? 'play_unconfirmed' : s.refund_auto === false ? 'manual' : null);
   if (review === 'frequent') await env.DB.prepare('UPDATE users SET refund_review_at = ? WHERE id = ? AND refund_review_at IS NULL').bind(t, userId).run();
   const id = 'rfr_' + rid(16);
-  const ins = await insertRequest(env, { id, p, status: 'pending', note: note.trim().slice(0, 1000) || null, played: st.played_seconds, review, by: review ? null : 'auto', t });
+  const ins = await insertRequest(env, { id, p, status: 'pending', note: note.trim().slice(0, 1000) || null, played: st.played_seconds, review, by: review ? null : 'auto', t, origin: 'buyer' });
   if (!ins.meta.changes) throw new AppError(409, 'A refund was already made or requested for this purchase.', 'refund_requested');
   if (!review) {
     let done: 'refunded' | 'refunding';
@@ -536,8 +543,8 @@ export async function decideRefund(env: Env, s: RefundSettings, adminId: string,
 
 /** An admin refunds a game purchase directly (support cases, or where the law requires it), with the same books. The
  *  creator who sold it can do the same for their own sale from a purchase-help case (`as: 'creator'`, src/purchase-help.ts). */
-export async function adminRefund(env: Env, s: RefundSettings, adminId: string, purchaseId: string, pay: RefundPay, origin?: string, opts: { as?: 'admin' | 'creator' } = {}): Promise<void> {
-  const as = opts.as || 'admin';
+export async function adminRefund(env: Env, s: RefundSettings, adminId: string, purchaseId: string, pay: RefundPay, origin?: string, opts: { as?: 'admin' | 'creator'; origin?: RefundOrigin } = {}): Promise<void> {
+  const as = opts.as || 'admin', source: RefundOrigin = opts.origin || (as === 'creator' ? 'creator' : adminId === 'removal' ? 'removal' : 'admin');
   const p = await env.DB.prepare('SELECT x.*, g.title FROM purchases x JOIN projects g ON g.id = x.project_id WHERE x.id = ?').bind(purchaseId).first<PurchaseRow>();
   if (!p) {
     if (await env.DB.prepare('SELECT 1 FROM skill_purchases WHERE id = ?').bind(purchaseId).first()) throw new AppError(409, 'Build skills are non-refundable.', 'skill_non_refundable');
@@ -558,10 +565,10 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
     // (only a closed request is reopened: one already refunding is left to finish, so two refunds are never sent)
     if (prev) {
       id = prev.id;
-      const re = await env.DB.prepare("UPDATE refund_requests SET status = 'pending', decided_at = NULL, decision_note = NULL, review_reason = ? WHERE id = ? AND status IN ('denied', 'closed')").bind(as, id).run();
+      const re = await env.DB.prepare("UPDATE refund_requests SET status = 'pending', decided_at = NULL, decision_note = NULL, review_reason = ?, origin = ? WHERE id = ? AND status IN ('denied', 'closed')").bind(as, source, id).run();
       if (!re.meta.changes) throw new AppError(409, 'A refund of this purchase is already being processed.', 'refund_in_progress');
     }
-    else await insertRequest(env, { id, p, status: 'pending', note: null, played: 0, review: as, by: null, t: now() });
+    else await insertRequest(env, { id, p, status: 'pending', note: null, played: 0, review: as, by: null, t: now(), origin: source });
   }
   await env.DB.prepare('UPDATE refund_requests SET decided_by = ? WHERE id = ?').bind(as + ':' + adminId, id).run();
   if (await settleRefund(env, s, p, id, 'admin', pay) === 'refunded' && p.provider === 'stripe') await Promise.all([refundDecidedMail(env, id, origin).catch(() => false), saleRefundedMail(env, id, origin).catch(() => false)]);
