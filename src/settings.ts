@@ -1,3 +1,4 @@
+import { SALE_COUNTRIES_DEFAULT, PAYOUT_COUNTRIES_DEFAULT } from './regions';
 import { bad, type Env } from './env';
 import { now } from './util';
 import { COMMISSION_NOTICE_DAYS, commissionChangeAt } from './money';
@@ -62,6 +63,9 @@ export const SETTING_DEFS = {
   payout_reserve_floor_set: { v: false, type: 'bool', group: 'Payouts', label: 'The owner has approved the GBP reserve floor above (until then no withdrawal is funded)' },
   payout_account_hold_hours: { v: 48, type: 'int', group: 'Payouts', label: 'Hours a changed payout account waits before a withdrawal can use it' },
   payout_action_days: { v: 7, type: 'int', group: 'Payouts', label: 'Days a creator has to complete a security or account step before an unfunded withdrawal is cancelled and its amount returned' },
+  // Where paid purchases and payouts are open (src/regions.ts explains the defaults). Shown on the legal pages.
+  paid_sale_countries: { v: SALE_COUNTRIES_DEFAULT, type: 'text', group: 'Paid games', label: 'Countries where paid purchases are open, comma-separated ISO codes (UK and EU after VAT registration, and countries whose tax on digital sales starts above a threshold); empty opens every country except sanctioned ones', public: true },
+  payout_countries: { v: PAYOUT_COUNTRIES_DEFAULT, type: 'text', group: 'Payouts', label: 'Countries where creators can be paid, comma-separated ISO codes (local-currency routes Wise sends to); empty opens every country except sanctioned ones', public: true },
   payout_alipay_enabled: { v: false, type: 'bool', group: 'Payouts', label: 'Offer Alipay (mainland China, GBP to CNY) as a payout method; only after Wise has confirmed the purpose and recipient type', public: true },
   // Payments v7.5 §7.1, §3.1, §3.2 and §3. A value of 0 below means the owner has not set it yet ("Pending"): the feature it
   // guards stays off, or (where the spec says so) the payouts it protects stay closed.

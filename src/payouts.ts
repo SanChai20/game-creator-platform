@@ -9,6 +9,7 @@
 // first (a request that cannot be paid in full makes the later ones wait), only from cash above the owner-approved GBP
 // reserve floor; a changed payout account is used only 48 hours after the change; a step the creator must take has 7
 // days before an unfunded attempt is cancelled; and a final settlement below the minimum when an account ends.
+import { SANCTIONED, countryOpen } from './regions';
 import { AppError, bad, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { stripe } from './stripe';
@@ -23,7 +24,7 @@ import { acquire, release, renew, type Lease } from './locks';
 export const TAX_FORMS = ['W-9', 'W-8BEN', 'W-8BEN-E'] as const;
 export type TaxForm = typeof TAX_FORMS[number];
 /** Countries a US business cannot pay (OFAC comprehensive sanctions) or Wise does not send to. */
-export const NO_PAYOUT_COUNTRIES = ['CU', 'IR', 'KP', 'SY', 'RU', 'BY'];
+export const NO_PAYOUT_COUNTRIES = SANCTIONED;
 /** Currencies a creator can ask to receive; Wise converts from GBP. */
 export const PAYOUT_CURRENCIES = ['GBP', 'EUR', 'USD', 'CAD', 'AUD', 'NZD', 'JPY', 'HKD', 'SGD', 'CNY', 'KRW', 'MXN', 'BRL', 'INR', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'RON', 'TRY', 'ZAR', 'IDR', 'MYR', 'PHP', 'THB', 'VND', 'AED', 'ILS'];
 /** The agreement version a creator accepts with their payout details (Creator Distribution Agreement + Earnings and
@@ -94,7 +95,7 @@ export function eligible(env: Env, p: PayoutProfile | null): { ok: boolean; reas
 
 /** Checks and saves a creator's payee details and their acceptance of the agreement. Changing who is paid sends the
  *  profile back to review and unbinds the recipient; a withdrawal already authorised keeps its recipient. */
-export async function setProfile(env: Env, userId: string, b: Record<string, unknown>, s: Pick<Settings, 'payout_recipient_currencies'> = { payout_recipient_currencies: '' }): Promise<PayoutProfile> {
+export async function setProfile(env: Env, userId: string, b: Record<string, unknown>, s: Partial<Pick<Settings, 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled'>> = {}): Promise<PayoutProfile> {
   const legal_name = String(b.legal_name || '').trim().replace(/\s+/g, ' ');
   const entity = b.entity === 'company' ? 'company' : b.entity === 'individual' ? 'individual' : null;
   const country = String(b.country || '').trim().toUpperCase();
@@ -104,6 +105,7 @@ export async function setProfile(env: Env, userId: string, b: Record<string, unk
   if (!entity) throw bad('Choose whether you are paid as an individual or a company.');
   if (!/^[A-Z]{2}$/.test(country)) throw bad('Choose your country of tax residence.');
   if (NO_PAYOUT_COUNTRIES.includes(country)) throw new AppError(409, 'We cannot pay creators resident in this country.', 'payout_country');
+  if (!payoutCountryOpen(s, country)) throw new AppError(409, 'Payouts are not available in this country yet. The Creator Earnings and Payout Policy lists where we can pay.', 'payout_country');
   if (!tax_form) throw bad('Choose your tax form: W-9, W-8BEN or W-8BEN-E.');
   const want: TaxForm = country === 'US' ? 'W-9' : entity === 'company' ? 'W-8BEN-E' : 'W-8BEN';
   if (tax_form !== want) throw new AppError(400, `For your country and type, the tax form is ${want}.`, 'tax_form');
@@ -178,7 +180,13 @@ export function verificationAction(v: WiseVerification[], type: string, legalNam
 }
 
 /** Whether the owner allows paying out in this currency (payout_recipient_currencies; empty allows every route). */
-export function currencyAllowed(s: Pick<Settings, 'payout_recipient_currencies'>, currency: string): boolean {
+/** Whether creators resident in a country can be paid: the open list, plus mainland China when Alipay payouts are on. */
+export function payoutCountryOpen(s: Partial<Pick<Settings, 'payout_countries' | 'payout_alipay_enabled'>>, country: string): boolean {
+  if (s.payout_countries === undefined) return !SANCTIONED.includes(country.toUpperCase());
+  return countryOpen(s.payout_countries, country) || (country.toUpperCase() === 'CN' && !!s.payout_alipay_enabled);
+}
+
+export function currencyAllowed(s: Partial<Pick<Settings, 'payout_recipient_currencies'>>, currency: string): boolean {
   const list = String(s.payout_recipient_currencies || '').toUpperCase().split(/[\s,]+/).filter(Boolean);
   return !list.length || list.includes(currency.toUpperCase());
 }

@@ -6172,5 +6172,9 @@
   "Wise does not confirm account names for this payout route. Send support a recent bank statement or your bank's confirmation showing {name} and the last four characters {last4}; we also check your identity with a document and a selfie, and review your first withdrawal to this account.": "Wise 不對這種收款方式核驗戶名。請向客服傳送一份近期銀行對帳單或銀行出具的證明，顯示戶名 {name} 和帳號末四碼 {last4}；我們也會透過證件和自拍核驗你的身分，並審核你向此帳戶的首筆提領。",
   "This payout account cannot be paid automatically yet. Choose another payout account or currency.": "此收款帳戶暫時無法自動付款，請選擇其他收款帳戶或幣種。",
   "This payout route is not available right now. Try again later or use another payout account.": "此收款管道暫時無法使用，請稍後再試或使用其他收款帳戶。",
-  "Too many requests right now. Try again in a moment.": "目前請求過多，請稍後再試。"
+  "Too many requests right now. Try again in a moment.": "目前請求過多，請稍後再試。",
+  "Payouts are not available in this country yet. The Creator Earnings and Payout Policy lists where we can pay.": "該國家/地區暫不支援收款。《創作者收益與付款政策》列出了我們可以付款的地區。",
+  "Paid purchases are not available in your country or region yet. Free games are. The Purchase Terms list where we sell.": "你所在的國家或地區暫不支援付費購買，免費遊戲可以照常玩。《購買條款》列出了我們銷售的地區。",
+  "Countries where paid purchases are open, comma-separated ISO codes (UK and EU after VAT registration, and countries whose tax on digital sales starts above a threshold); empty opens every country except sanctioned ones": "開放付費購買的國家，以逗號分隔的 ISO 代碼（英國和歐盟須先完成 VAT 登記，其餘為數位銷售稅有註冊門檻的國家）；留空則開放受制裁國家以外的所有國家",
+  "Countries where creators can be paid, comma-separated ISO codes (local-currency routes Wise sends to); empty opens every country except sanctioned ones": "創作者可以收款的國家，以逗號分隔的 ISO 代碼（Wise 可本地轉帳的幣別所在國）；留空則開放受制裁國家以外的所有國家"
 }
