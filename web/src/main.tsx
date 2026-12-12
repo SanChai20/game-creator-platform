@@ -147,6 +147,36 @@ function linkOperator(text: string) {
   return rest.length ? <>{before}<a href={OPERATOR.url} target="_blank" rel="noreferrer">{OPERATOR.name}</a>{rest.join(OPERATOR.name)}</> : text;
 }
 
+// The top bar becomes a floating island once it has scrolled out of view, so search, notifications and the account
+// stay in reach on long pages. On phones the island steps aside while you scroll down and comes back when you scroll up,
+// so it and the bottom dock never cover the page together.
+function useTopIsland() {
+  const slot = useRef<HTMLDivElement>(null);
+  const [island, setIsland] = useState(false), [away, setAway] = useState(false);
+  useEffect(() => {
+    const el = slot.current;
+    if (!el || typeof IntersectionObserver !== 'function') return;
+    const io = new IntersectionObserver(([e]) => setIsland(!e.isIntersecting), { threshold: 0 });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!island) { setAway(false); return; }
+    let last = scrollY, raf = 0;
+    const tick = () => {
+      raf = 0;
+      const y = scrollY, d = y - last;
+      if (Math.abs(d) < 8) return; // ignore jitter and momentum tails
+      setAway(d > 0);
+      last = y;
+    };
+    const on = () => { if (!raf) raf = requestAnimationFrame(tick); };
+    addEventListener('scroll', on, { passive: true });
+    return () => { removeEventListener('scroll', on); if (raf) cancelAnimationFrame(raf); };
+  }, [island]);
+  return { slot, island, away };
+}
+
 // =================================================================================================
 // PLAY SHELL (`hearthcade.com`): Key Colour top bar + floating bottom `.pl-dock.ink` + quiet footer
 // =================================================================================================
@@ -158,6 +188,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
   const [palOpen, setPalOpen] = useState(false);
   const openPal = useCallback(() => setPalOpen(true), []);
   useGlobalPaletteHotkey(openPal, 'play');
+  const top = useTopIsland();
 
   const onStore = path === '/' || path.startsWith('/g/') || path === '/browse' || path.startsWith('/creator/');
   const onDiscover = path === '/categories' || path.startsWith('/c/') || path === '/queue' || path.startsWith('/collections') || path.startsWith('/bundles');
@@ -184,7 +215,8 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
     <div className="pl-shell">
       <a className="hc-skip" href="#main">{t('Skip to content', '跳到正文')}</a>
       <div className="hc-wrap">
-        <header className="pl-top">
+        <div className="pl-top-slot" ref={top.slot}>
+        <header className={'pl-top' + (top.island ? ' is-island surface-float' : '') + (top.island && top.away ? ' is-away' : '')}>
           <Link to="/" className="hc-mark" aria-label={brand}>
             <BrandMark /><span>{brand}</span>
           </Link>
@@ -240,6 +272,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
             </div>
           )}
         </header>
+        </div>
 
         <main id="main" className="pl-main">{children}</main>
 
