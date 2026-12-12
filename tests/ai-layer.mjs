@@ -250,3 +250,18 @@ test('user-facing copy of the assistants and support names no vendor', () => {
     for (const s of strings) assert.ok(!/stripe|wise|cloudflare|workers ai|gemma|llama|qwen|glm|openai|clef/i.test(s), `${f}: "${s}"`);
   }
 });
+
+test('the assistants link only pages that exist, and links in answers open in the app', () => {
+  const agent = readFileSync(new URL('../assistant/src/agent.ts', import.meta.url), 'utf8');
+  const main = readFileSync(new URL('../web/src/main.tsx', import.meta.url), 'utf8');
+  const block = agent.slice(agent.indexOf('export function sitePages'), agent.indexOf('export function systemPrompt'));
+  const paths = [...new Set([...block.matchAll(/'[^']*?:?\s*(\/[a-z/]*)(?:[\s?'(]|$)/g)].map((m) => m[1]).filter((p) => p.length > 1 && !p.includes('<')))];
+  assert.ok(paths.includes('/support') && paths.includes('/purchases') && paths.includes('/console/messages'), paths.join(' '));
+  for (const p of paths) {
+    const base = p.replace(/\/$/, '');
+    assert.ok(main.includes(`path === '${base}'`), `${p} is not a page in web/src/main.tsx`);
+  }
+  assert.match(agent, /sitePages\(c\),[\s\S]*sitePages\(c\),/, 'both assistants get the page list');
+  const ui = readFileSync(new URL('../web/src/assistant-ui.tsx', import.meta.url), 'utf8');
+  assert.match(ui, /function AnswerLink[\s\S]*<Link to=\{href\}/, 'answer links go through the app router');
+});
