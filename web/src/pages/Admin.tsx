@@ -1154,12 +1154,13 @@ function AiHint({ ai }: { ai?: { risk: number; severity: string } | null }) {
 const SUPPORT_STATUS = (): [string, string][] => [['waiting', t('Waiting', '待回复')], ['answered', t('Answered', '已回复')], ['closed', t('Closed', '已关闭')], ['all', t('All', '全部')]];
 
 function HelpdeskTicket({ id, onChanged }: { id: string; onChanged: () => void }) {
-  const { data, error, reload } = useData<{ ticket: any }>(`/admin/support/${id}`);
+  // keyed by id by its caller, and the stale check below too: an answer typed for one request never goes to another
+  const { data, error, stale, reload } = useData<{ ticket: any }>(`/admin/support/${id}`);
   const { user } = useApp();
   const [text, setText] = useState(''), [busy, setBusy] = useState<string | null>(null), [err, setErr] = useState<string | null>(null);
   const [tr8, setTr8] = useState<Record<string, string>>({});
   useEffect(() => { setText(''); setTr8({}); setErr(null); }, [id]);
-  const tk = data?.ticket;
+  const tk = stale || data?.ticket?.id !== id ? null : data?.ticket;
   const run = async (k: string, f: () => Promise<void>) => { setBusy(k); setErr(null); try { await f(); } catch (e) { setErr((e as Error).message); } finally { setBusy(null); } };
   const draft = () => run('draft', async () => { const r = await api<{ draft: string }>(`/admin/support/${id}/draft`, { method: 'POST' }); setText(r.draft); });
   const translate = () => run('tr', async () => {
@@ -1275,7 +1276,7 @@ function Helpdesk() {
               ))}
               <ListPager page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
             </div>
-            {open ? <HelpdeskTicket id={open} onChanged={reload} /> : <div className="ap-panel"><p className="hc-mute">{t('Pick a request to read and answer it.', '选择一条请求查看并回复。')}</p></div>}
+            {open ? <HelpdeskTicket key={open} id={open} onChanged={reload} /> : <div className="ap-panel"><p className="hc-mute">{t('Pick a request to read and answer it.', '选择一条请求查看并回复。')}</p></div>}
           </div>
         )}
       </section>
