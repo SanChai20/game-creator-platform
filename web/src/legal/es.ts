@@ -4,7 +4,7 @@
 import type { LegalDoc, LegalVars, Section } from '../legal-text.ts';
 
 export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
-  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, saleCountries, payoutCountries, agent, agentPhone, dmcaReg } = v;
+  const { brand, op, state, address, support, legal, cut, openCut, skillPct, hours, minutes, limitN, limitDays, chatDays, payoutMin, holdDays, payoutCountries, agent, agentPhone, dmcaReg } = v;
   const minGbp = `£${Number.isInteger(payoutMin) ? payoutMin : payoutMin.toFixed(2)}`, hold = `${holdDays} día${holdDays === 1 ? '' : 's'}`;
   const window = hours % 24 === 0 ? `${hours / 24} día${hours === 24 ? '' : 's'} (${hours} horas)` : `${hours} horas`;
   const share = 100 - cut, openShare = 100 - openCut, skillShare = 100 - skillPct;
@@ -41,7 +41,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
       ] },
       { h: '8. Dónde está disponible el Servicio', body: [
         `${brand} se gestiona desde los Estados Unidos. No puede usar el Servicio si se encuentra o reside habitualmente en un país o región sujeto a sanciones integrales de los Estados Unidos, o si figura en una lista de sanciones de los Estados Unidos, el Reino Unido, la Unión Europea o las Naciones Unidas, o es propiedad de alguien que figure en ella o está controlado por esa persona, y no puede usarlo para tratar con esas personas. Podemos limitar por país las compras, las funciones de pago o los pagos a creadores cuando lo exijan la ley, las sanciones o nuestros proveedores de pagos y de pagos a creadores; cuando se aplique un límite, se lo indicaremos antes de que pague o configure sus pagos. No use datos falsos, la cuenta de otra persona ni herramientas de red para eludir estos límites.`,
-        `Las compras de pago están disponibles para compradores que se encuentren en: ${saleCountries}. En otros lugares puede seguir jugando a los juegos gratuitos. Los creadores pueden cobrar si residen en: ${payoutCountries}. Abrimos o cerramos países según lo permitan nuestros registros fiscales y nuestros proveedores de pagos y de pagos a creadores; estas listas muestran siempre dónde vendemos y pagamos hoy.`,
+        `Las compras de pago están abiertas en todas partes, dentro de lo que permiten el primer párrafo de esta sección y la ley. Los creadores pueden cobrar si residen en: ${payoutCountries}. Abrimos o cerramos países de cobro según lo permitan nuestro proveedor de pagos a creadores y la ley; esta lista muestra siempre dónde pagamos hoy.`,
       ] },
       { h: '9. Garantías y responsabilidad', body: [
         'En la medida en que la ley lo permita, las funciones gratuitas y experimentales se ofrecen según disponibilidad, sin garantías implícitas más allá de las que no pueden excluirse. No prometemos que el Servicio funcione sin interrupciones ni que todos los juegos estén libres de errores. Nada de lo aquí dispuesto excluye las garantías legales sobre la calidad o la conformidad del contenido digital que usted compra, ni los remedios a los que no se puede renunciar.',
@@ -61,7 +61,7 @@ export function legalText(doc: LegalDoc, v: LegalVars): Section[] {
       ] },
       { h: '2. Precios, monedas y comisiones de pago', body: [
         `Los precios en ${brand} se fijan en libras esterlinas (GBP). Cuando está disponible, el proceso de pago le permite pagar en su moneda local. El tipo de cambio lo fija nuestro proveedor de pagos e incluye su cargo de conversión, por lo que el importe local puede diferir de una conversión al tipo de mercado; ese cargo es del proveedor y no forma parte de nuestro precio.`,
-        `Antes de pagar, verá el importe total y la moneda del cargo, incluidos los impuestos y cargos que debamos indicar. Puede pagar en libras cuando el proceso de pago ofrezca esa opción. Su banco o el emisor de su tarjeta pueden cobrar sus propias comisiones según sus propias condiciones; no forman parte de nuestro precio. Las monedas y los métodos de pago disponibles dependen de la compra y de dónde se encuentre usted. Las compras de pago solo están disponibles en los países indicados en la sección 8 de los Términos del Servicio.`,
+        `Antes de pagar, verá el importe total y la moneda del cargo, incluidos los impuestos y cargos que debamos indicar. Puede pagar en libras cuando el proceso de pago ofrezca esa opción. Su banco o el emisor de su tarjeta pueden cobrar sus propias comisiones según sus propias condiciones; no forman parte de nuestro precio. Las monedas y los métodos de pago disponibles dependen de la compra y de dónde se encuentre usted.`,
         'Su pedido, su precio y cualquier reembolso se registran en GBP por los importes confirmados en el pago. Cambiar de proveedor de pagos nunca cambia lo que usted ya compró.',
       ] },
       { h: '3. Impuestos, descuentos y errores', body: [

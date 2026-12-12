@@ -1,5 +1,4 @@
 // The web app's API: accounts, marketplace, play sessions, purchases, the creator console and billing.
-import { countryOpen, requestCountry } from '../regions';
 import { dropGrantLinks } from '../grant-links';
 import { deviceFilter } from '../go-live';
 import { consoleDeploy, consoleUploadUrl } from '../console-deploy';
@@ -1846,10 +1845,6 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   // currency can never be charged as pence.
   if (!settings.gbp_prices_confirmed) throw new AppError(409, 'Purchases open again shortly: prices are being set in pounds.', 'prices_unconfirmed');
   if (!Number.isInteger(amount) || amount < MIN_CHARGE_PENCE) throw new AppError(409, 'This price is below the smallest card payment.', 'price_too_low');
-  // Paid purchases are open only where HearthCade may sell without an unmet tax registration (src/regions.ts, terms §8).
-  // The buyer's country is where Cloudflare places the request; a local run without Cloudflare is not checked.
-  const where = requestCountry(c.req.raw);
-  if (where !== null && !countryOpen(settings.paid_sale_countries, where)) throw new AppError(409, 'Paid purchases are not available in your country or region yet. Free games are. The Purchase Terms list where we sell.', 'sale_region');
   if (!platformSale) {
     const seller = await sellerOf(c.env, metadata.project_id);
     if (!seller.ready) throw new AppError(409, 'This game is not for sale right now.', 'not_for_sale');
