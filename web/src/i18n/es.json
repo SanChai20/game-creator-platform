@@ -6599,5 +6599,10 @@
   "added": "añadido",
   "subscribed": "suscrito",
   "Other subscriptions on this profile: {list}": "Otras suscripciones de este perfil: {list}",
-  "Add the missing ones": "Añadir las que faltan"
+  "Add the missing ones": "Añadir las que faltan",
+  "Your account is restricted, so this withdrawal waits for our team. Contact support.": "Tu cuenta está restringida, así que este retiro espera a nuestro equipo. Contacta con soporte.",
+  "We cannot pay out to your country at the moment. If that does not change, the withdrawal is cancelled and its amount returns to your available earnings.": "Ahora mismo no podemos pagar en tu país. Si eso no cambia, el retiro se cancela y su importe vuelve a tus ganancias disponibles.",
+  "Withdrawals are paused for a moment. It is sent when they resume.": "Los retiros están en pausa por un momento. Se enviará cuando se reanuden.",
+  "Payouts in this currency are no longer available. Choose another payout currency.": "Los pagos en esta moneda ya no están disponibles. Elige otra moneda de cobro.",
+  "Your cleared earnings went down after you authorised this withdrawal.": "Tus ganancias liquidadas bajaron después de que autorizaras este retiro."
 }

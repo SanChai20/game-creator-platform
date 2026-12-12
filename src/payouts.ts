@@ -578,7 +578,7 @@ async function saveTransfer(env: Env, id: string, tr: { id: string; status: stri
  * The scheduled job: funds authorised withdrawals and follows the ones on their way. Each payout is handled on its own,
  * so one held or failing route never stops the others. Ordinary withdrawals need no operator.
  */
-export type RunSettings = Pick<Settings, 'payouts_enabled' | 'payout_recipient_currencies' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & GateSettings & RiskSettings;
+export type RunSettings = Pick<Settings, 'payouts_enabled' | 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & GateSettings & RiskSettings;
 
 /** The lease every payout run and Wise webhook takes (src/locks.ts): one consumer works the payout queue at a time. */
 export const PAYOUT_LEASE = 'payouts';
@@ -743,7 +743,7 @@ async function needsFirstReview(env: Env, s: Pick<Settings, 'payout_first_review
 const ACTION_REASONS = new Set(['safety_hold', 'payout_review_pending', 'agreement_required', 'payout_profile_required', 'payout_ineligible', 'recipient_changed', 'recipient_invalid', 'security_action', 'tax_form_expired', 'identity_check']);
 /** Reasons the creator cannot act on that still end: the unfunded attempt is cancelled after payout_action_days and its
  *  amount returned (a route that needs details the platform cannot give, or has no usable balance option). */
-const ENDING_REASONS = new Set(['transfer_details_required', 'route_unavailable', 'transfer_refused']);
+const ENDING_REASONS = new Set(['transfer_details_required', 'route_unavailable', 'transfer_refused', 'payout_country_closed']);
 /** Holds from a transfer Wise refused to create: asked again hourly, not every run (F12). */
 const REFUSED_REASONS = new Set(['transfer_refused', 'recipient_invalid']);
 
@@ -751,6 +751,38 @@ const REFUSED_REASONS = new Set(['transfer_refused', 'recipient_invalid']);
 async function alertOnce(env: Env, p: PayoutRow, reason: string, subject: string, lines: string[]): Promise<void> {
   const r = await env.DB.prepare('UPDATE payouts SET alerted_reason = ? WHERE id = ? AND COALESCE(alerted_reason, \'\') != ?').bind(reason, p.id, reason).run();
   if (r.meta.changes) await moneyAlertMail(env, subject, lines).catch(() => 0);
+}
+
+/** The account is still active and its payout country still open. */
+async function accountBlock(env: Env, s: Pick<Settings, 'payout_countries' | 'payout_alipay_enabled'>, userId: string, prof: PayoutProfile): Promise<string | null> {
+  const u = await env.DB.prepare('SELECT status FROM users WHERE id = ?').bind(userId).first<{ status: string | null }>();
+  if (!u || u.status !== 'active') return 'account_restricted';
+  if (prof.country && !payoutCountryOpen(s, prof.country)) return 'payout_country_closed';
+  return null;
+}
+
+/**
+ * Every check that must still hold the moment money is committed (audit R06, P0-02), for a transfer that already exists
+ * at Wise but was never funded: a retry after a refused or lost funding, a webhook, an admin re-run. step() runs the same
+ * checks before a transfer is created; this one runs before each later funding call, so a pause, a closed currency or
+ * country, an expired tax form, a suspended account or a risk review stops the funding however it is reached. Returns
+ * why it must wait, or null.
+ */
+async function fundBlock(env: Env, s: RunSettings, p: PayoutRow): Promise<string | null> {
+  if (!s.payouts_enabled) return 'payouts_paused';
+  if (!currencyAllowed(s, p.target_currency)) return 'currency_closed';
+  const prof = await profileOf(env, p.user_id), e = eligible(env, prof);
+  if (!e.ok) return e.reason || 'payout_review_pending';
+  if (prof!.wise_recipient_id !== p.recipient_id) return 'recipient_changed';
+  const block = await accountBlock(env, s, p.user_id, prof!);
+  if (block) return block;
+  const gate = await payoutGate(env, s, prof!);
+  if (gate) return gate.reason;
+  if (await safetyGate(env, p.user_id)) return 'safety_hold';
+  if (await withdrawalsPaused(env, s, p.user_id)) return 'risk_review';
+  const bal = await balanceOf(env, p.user_id);
+  if (bal.total < 0 || bal.cleared < 0) return 'earnings_reduced';
+  return null;
 }
 
 async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo: boolean): Promise<string> {
@@ -776,6 +808,14 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   const prof = await profileOf(env, p.user_id), e = eligible(env, prof);
   if (!e.ok || prof!.wise_recipient_id !== p.recipient_id) return hold(env, p, e.reason || 'recipient_changed', s);
   if ((prof!.recipient_usable_at || 0) > now()) return hold(env, p, 'recipient_change_hold', s);
+  // The account and the country are read again too (audit R06/E08): a country the owner closed after the authorisation
+  // waits, and ends with the amount returned if it stays closed; an account an admin suspended waits for an admin, who
+  // settles what it is owed by hand. Nothing is taken from the creator either way.
+  const block = await accountBlock(env, s, p.user_id, prof!);
+  if (block) {
+    if (block === 'account_restricted') await alertOnce(env, p, 'account_restricted', 'a withdrawal waits: the account is not active', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}) by ${p.user_id} is paused because the account is no longer active. Settle it by hand or cancel it in Admin, Payouts.`]);
+    return hold(env, p, block, s);
+  }
   const gate = await payoutGate(env, s, prof!);
   if (gate) return hold(env, p, gate.reason, s);
   // account safety track (risk model §8.4): a likely takeover waits for the creator's answer; "not me" cancels
@@ -876,7 +916,7 @@ async function hold(env: Env, p: PayoutRow, reason: string, s: Pick<Settings, 'p
 }
 
 /** Funds a created transfer from the GBP balance, exactly once. */
-async function fund(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'payout_action_days'>): Promise<string> {
+async function fund(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): Promise<string> {
   let r;
   try { r = await api.fund(p.wise_transfer_id!); }
   catch (err) {
@@ -929,7 +969,7 @@ async function funded(env: Env, p: PayoutRow): Promise<string> {
 }
 
 /** Follows a payout that has (or may have) a Wise transfer, from Wise's own record. */
-async function follow(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'payout_action_days'>, o: { noFund?: string } = {}): Promise<string> {
+async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: { noFund?: string } = {}): Promise<string> {
   if (!p.wise_transfer_id) {
     // The create call was made but its transfer id was never saved (no answer, or the run stopped). Wise is asked what
     // it actually has for this customerTransactionId first; only when it has nothing is the create call repeated with
@@ -976,6 +1016,16 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'p
     if (created) await alertOnce(env, p, 'fund_created_stale', 'a withdrawal has not been funded a day after Wise accepted the payment', [
       `Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): Wise answered the funding with CREATED on ${new Date(Number(created[1])).toISOString().slice(0, 16)} UTC and the transfer still waits for its payment.`,
       'The funding call is repeated each run (Wise answers payment.exists while that payment stands, never a second debit). Check the transfer in Wise.']);
+    // Not funded yet, so the checks are made again before money is committed (audit R06/E09): a pause, a closed route,
+    // an expired tax form or a risk review that came after the transfer was created stops this funding. The transfer
+    // stays unfunded at Wise; a reason someone must act on starts the action period, after which it is cancelled at Wise
+    // and the amount returned (above). Following, refunds and returns go on whatever the reason.
+    const block = await fundBlock(env, s, p);
+    if (block) {
+      const ends = ACTION_REASONS.has(block) || ENDING_REASONS.has(block) || block === 'currency_closed';
+      await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: ends ? p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000 : p.action_due_at ?? null });
+      return 'prefund_hold';
+    }
     // not funded: safe to fund now (Wise refuses a second funding of the same transfer)
     return fund(env, api, { ...p, status: p.status === 'unknown' ? 'unknown' : 'funding' }, s);
   }
@@ -1130,7 +1180,7 @@ export async function payoutFailure(env: Env, transferId: string, code: string |
 
 /** Works on a stored Wise event: its payout is followed at once from Wise's own record (the event body is not trusted
  *  for state) when no payout run holds the queue; otherwise it waits in wise_events for the run (one consumer). */
-export async function processWiseEvent(env: Env, s: Pick<Settings, 'payout_action_days'>, deliveryId: string, transferId: string, api: WiseApi = wise(env)): Promise<string> {
+export async function processWiseEvent(env: Env, s: RunSettings, deliveryId: string, transferId: string, api: WiseApi = wise(env)): Promise<string> {
   const lease = await acquire(env, PAYOUT_LEASE, 60000);
   if (!lease) return 'queued';
   try { return await followEvent(env, s, api, deliveryId, transferId); }
@@ -1138,14 +1188,14 @@ export async function processWiseEvent(env: Env, s: Pick<Settings, 'payout_actio
 }
 
 /** A Wise webhook named a transfer: stored, then followed (tests and callers that can wait use this one). */
-export async function wiseEvent(env: Env, s: Pick<Settings, 'payout_action_days'>, deliveryId: string, transferId: string, state: string, api: WiseApi = wise(env), info: WiseEventInfo = {}): Promise<string> {
+export async function wiseEvent(env: Env, s: RunSettings, deliveryId: string, transferId: string, state: string, api: WiseApi = wise(env), info: WiseEventInfo = {}): Promise<string> {
   if (!(await storeWiseEvent(env, deliveryId, transferId, state, info))) return 'duplicate';
   return processWiseEvent(env, s, deliveryId, transferId, api);
 }
 
 /** Follows the payout a Wise event named, from Wise's own record, and marks the event done. A payout-failure event's
  *  reason is recorded here, by the one durable consumer, so a failed attempt is retried with the event (F1). */
-async function followEvent(env: Env, s: Pick<Settings, 'payout_action_days'>, api: WiseApi, deliveryId: string, transferId: string): Promise<string> {
+async function followEvent(env: Env, s: RunSettings, api: WiseApi, deliveryId: string, transferId: string): Promise<string> {
   const ev = await env.DB.prepare('SELECT event_type, failure_code, failure_description FROM wise_events WHERE id = ?').bind(deliveryId).first<{ event_type: string | null; failure_code: string | null; failure_description: string | null }>();
   if (ev?.event_type === 'transfers#payout-failure') await payoutFailure(env, transferId, ev.failure_code, ev.failure_description);
   const p = await env.DB.prepare('SELECT * FROM payouts WHERE wise_transfer_id = ?').bind(transferId).first<PayoutRow>();
