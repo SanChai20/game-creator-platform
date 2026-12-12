@@ -21,10 +21,13 @@ export interface StripePayout { id: string; amount: number; currency: string; st
 export async function stripePayoutPaid(env: Env, po: StripePayout): Promise<boolean> {
   if (String(po.currency).toLowerCase() !== 'gbp' || !(po.amount > 0)) return false;
   const t = now();
-  const ins = await env.DB.prepare("INSERT OR IGNORE INTO stripe_payouts (id, amount, currency, status, paid_at, arrival_date) VALUES (?, ?, 'gbp', 'paid', ?, ?)")
-    .bind(po.id, po.amount, t, po.arrival_date ? po.arrival_date * 1000 : null).run();
-  if (!ins.meta.changes) return false;
-  await env.DB.batch(journal(env, po.id, 'stripe_payout', [['cash_in_transit', po.amount], ['stripe_clearing', -po.amount]], { evidence: `stripe payout ${po.id}`, at: t }));
+  // the payout row and its journal lines commit together; a replay re-runs both and adds nothing (entry keys are unique)
+  const [ins] = await env.DB.batch([
+    env.DB.prepare("INSERT OR IGNORE INTO stripe_payouts (id, amount, currency, status, paid_at, arrival_date) VALUES (?, ?, 'gbp', 'paid', ?, ?)")
+      .bind(po.id, po.amount, t, po.arrival_date ? po.arrival_date * 1000 : null),
+    ...journal(env, po.id, 'stripe_payout', [['cash_in_transit', po.amount], ['stripe_clearing', -po.amount]], { evidence: `stripe payout ${po.id}`, at: t }),
+  ]);
+  if (!(ins as any)?.meta?.changes) return false;
   // a credit that arrived before Stripe's event (webhooks are not ordered) is matched now
   const early = await env.DB.prepare("SELECT id FROM wise_credits WHERE payout_id IS NULL AND currency = 'GBP' AND amount = ? ORDER BY received_at LIMIT 1").bind(po.amount).first<{ id: string }>();
   if (early) await match(env, early.id, po.id, po.amount);
@@ -34,25 +37,34 @@ export async function stripePayoutPaid(env: Env, po: StripePayout): Promise<bool
 /** payout.failed: a payout that was paid and then failed is back on the Stripe balance. */
 export async function stripePayoutFailed(env: Env, po: StripePayout): Promise<boolean> {
   const t = now();
-  const r = await env.DB.prepare("UPDATE stripe_payouts SET status = 'failed' WHERE id = ? AND status = 'paid'").bind(po.id).run();
-  if (!r.meta.changes) {
+  const [r] = await env.DB.batch([
+    env.DB.prepare("UPDATE stripe_payouts SET status = 'failed' WHERE id = ? AND status = 'paid'").bind(po.id),
+    ...journal(env, po.id, 'stripe_payout_failed', [['stripe_clearing', po.amount], ['cash_in_transit', -po.amount]],
+      { evidence: `stripe payout ${po.id} failed`, at: t, guard: { sql: "EXISTS (SELECT 1 FROM stripe_payouts WHERE id = ? AND status = 'failed')", args: [po.id] } }),
+  ]);
+  if (!(r as any)?.meta?.changes) {
     const arrived = await env.DB.prepare("SELECT 1 FROM stripe_payouts WHERE id = ? AND status = 'arrived'").bind(po.id).first();
     if (arrived) await moneyAlertMail(env, 'a Stripe payout failed after it reached Wise', [`Stripe payout ${po.id} (${po.amount} pence) failed, but a Wise credit of the same amount was matched to it. Check both statements and correct the books.`]).catch(() => 0);
     return false;
   }
-  await env.DB.batch(journal(env, po.id, 'stripe_payout_failed', [['stripe_clearing', po.amount], ['cash_in_transit', -po.amount]], { evidence: `stripe payout ${po.id} failed`, at: t }));
   return true;
 }
 
+/** Matches a Wise credit to a Stripe payout in one transaction: the credit is claimed only while unclaimed, the payout
+ *  moves only while in transit and only with that claim, and the journal lines post only if both happened. */
 async function match(env: Env, creditId: string, payoutId: string, amount: number): Promise<boolean> {
   const t = now();
-  const r = await env.DB.prepare("UPDATE stripe_payouts SET status = 'arrived', arrived_at = ?, wise_credit = ? WHERE id = ? AND status = 'paid'").bind(t, creditId, payoutId).run();
-  if (!r.meta.changes) return false;
-  await env.DB.batch([
-    env.DB.prepare('UPDATE wise_credits SET payout_id = ? WHERE id = ?').bind(payoutId, creditId),
-    ...journal(env, payoutId, 'wise_credit', [['wise_cash', amount], ['cash_in_transit', -amount]], { evidence: `wise credit ${creditId}`, at: t }),
+  const res = await env.DB.batch([
+    env.DB.prepare('UPDATE wise_credits SET payout_id = ? WHERE id = ? AND payout_id IS NULL').bind(payoutId, creditId),
+    env.DB.prepare("UPDATE stripe_payouts SET status = 'arrived', arrived_at = ?, wise_credit = ? WHERE id = ? AND status = 'paid' AND EXISTS (SELECT 1 FROM wise_credits WHERE id = ? AND payout_id = ?)")
+      .bind(t, creditId, payoutId, creditId, payoutId),
+    ...journal(env, payoutId, 'wise_credit', [['wise_cash', amount], ['cash_in_transit', -amount]],
+      { evidence: `wise credit ${creditId}`, at: t, guard: { sql: "EXISTS (SELECT 1 FROM stripe_payouts WHERE id = ? AND status = 'arrived' AND wise_credit = ?)", args: [payoutId, creditId] } }),
   ]);
-  return true;
+  const moved = !!(res[1] as any)?.meta?.changes;
+  // a credit claimed for a payout that had already moved is released for another
+  if (!moved) await env.DB.prepare("UPDATE wise_credits SET payout_id = NULL WHERE id = ? AND payout_id = ? AND NOT EXISTS (SELECT 1 FROM stripe_payouts WHERE id = ? AND wise_credit = ?)").bind(creditId, payoutId, payoutId, creditId).run();
+  return moved;
 }
 
 export interface WiseBalanceUpdate { amount?: number; currency?: string; transaction_type?: string; channel_name?: string; transfer_reference?: string; occurred_at?: string; resource?: { profile_id?: number | string } }

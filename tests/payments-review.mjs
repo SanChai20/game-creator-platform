@@ -28,7 +28,10 @@ function d1() {
     all: async () => ({ results: sql.prepare(q).all(...args) }),
     run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
   });
-  const batch = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const s of list) out.push(await s.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
+  // D1 runs one batch at a time, as one transaction: concurrent batches queue here the same way
+  let chain = Promise.resolve();
+  const one = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const s of list) out.push(await s.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
+  const batch = (list) => { const r = chain.then(() => one(list)); chain = r.catch(() => 0); return r; };
   return { prepare: (q) => stmt(q), batch, sql };
 }
 const DEFAULTS = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
@@ -447,5 +450,15 @@ test('W10: dispute fees from the dispute balance transactions are a provider exp
   assert.equal(acct(env, 'provider_expense') - before, 2000);
   await C.disputeFees(env, dispute('won', { balance_transactions: [{ id: 'txn_d1', amount: -1000, fee: 2000, currency: 'gbp' }, { id: 'txn_d2', amount: 1000, fee: -2000, currency: 'gbp' }] }));
   assert.equal(acct(env, 'provider_expense') - before, 0, 'a returned fee reverses it');
+  balanced(env);
+});
+
+test('W10: one Wise credit is matched to one Stripe payout, even when two payouts of that amount are paid at once', async () => {
+  const env = await sale();
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_x', { amount: 50, currency: 'GBP', transaction_type: 'credit' }), 'unmatched');
+  await Promise.all([C.stripePayoutPaid(env, { id: 'po_a', amount: 5000, currency: 'gbp' }), C.stripePayoutPaid(env, { id: 'po_b', amount: 5000, currency: 'gbp' })]);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM stripe_payouts WHERE status = 'arrived'").get().n, 1);
+  assert.equal(acct(env, 'wise_cash'), 5000);
+  assert.equal(acct(env, 'cash_in_transit'), 5000, 'the other payout is still in transit');
   balanced(env);
 });
