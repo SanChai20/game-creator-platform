@@ -166,6 +166,8 @@ owner's own approval.
    approval). Keep the undated base `https://api.wise.com`: the client calls the versioned `/v1`, `/v3` and `/v4` paths
    itself, so a dated base would break it. SCA applies only to profiles outside US, AU, NZ, SG, CA and MY (Horylo's is a
    US profile). The sandbox is `https://api.wise-sandbox.com`.
+   What the sandbox showed (every enabled currency, funding, returns, webhooks), the issues found and how to rerun
+   the tests are in [wise-sandbox-test-results.md](wise-sandbox-test-results.md).
    Books (W10): a Stripe payout is booked from `stripe_clearing` to `cash_in_transit` at `payout.paid` (reversed at
    `payout.failed`), and to `wise_cash` when a Wise GBP credit of exactly the same amount arrives (`balances#update`,
    `src/cash.ts`). A payout not matched three days after its arrival date is emailed to admins once, to reconcile by

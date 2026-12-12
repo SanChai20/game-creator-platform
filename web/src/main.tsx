@@ -23,6 +23,7 @@ import { announceAuth, GuestProgressPrompt, useAuthSync } from './account-sync';
 import { FriendsButton, SocialRoot } from './social';
 import { NotificationsButton } from './follow';
 import { InstallAppLink, InstallPrompt } from './install-tip';
+import { ClipUploads } from './clip-uploads';
 import { pushLanguage, startPwa } from './pwa';
 import { syncAccount } from './account-prefs';
 import { PadPrompt } from './bigscreen';
@@ -959,6 +960,7 @@ function App() {
       {!bare && site === 'play' && <SocialRoot />}
       {!bare && site === 'play' && <InstallPrompt />}
       {!bare && site === 'play' && <PadPrompt />}
+      {site === 'play' && <ClipUploads />}
       {toastMsg && (
         <div className={'hc-toast' + (toastMsg.bad ? ' bad' : '')} role="status">
           <span className="ic" aria-hidden="true">{toastMsg.bad ? '!' : '✓'}</span>

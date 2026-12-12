@@ -6578,5 +6578,15 @@
   "In shadow: {code} ({n} creators)": "섀도: {code}(크리에이터 {n}명)",
   "Show game details": "게임 정보 보기",
   "Hide details and widen the game": "정보를 접고 게임 넓히기",
-  "This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.": "이 결제는 카드 발급사와 분쟁 중이므로, 환불 여부는 분쟁 결과에 따라 결정됩니다."
+  "This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.": "이 결제는 카드 발급사와 분쟁 중이므로, 환불 여부는 분쟁 결과에 따라 결정됩니다.",
+  "{s} · {mb} MB. It saves in the background while you keep playing. Anyone with the link can watch it, and it shows on the game's page.": "{s} · {mb} MB. 저장은 백그라운드에서 진행되니 계속 플레이하세요. 링크가 있는 누구나 볼 수 있고, 게임 페이지에도 표시됩니다.",
+  "Recorded in this game. Play it yourself.": "이 게임에서 녹화했어요. 직접 플레이해 보세요.",
+  "The connection dropped. Try again.": "연결이 끊겼어요. 다시 시도하세요.",
+  "The clip could not be saved.": "클립을 저장하지 못했어요.",
+  "Clip saved": "클립 저장됨",
+  "Clip not saved": "클립이 저장되지 않았어요",
+  "Saving clip · {pct}%": "클립 저장 중 · {pct}%",
+  "Clip saved. Open it": "클립 저장됨. 열기",
+  "Your clip is saved. Its link is ready to share.": "클립이 저장됐어요. 링크를 공유할 수 있어요.",
+  "Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.": "청구지 주소의 국가 또는 지역에서는 유료 구매를 이용할 수 없어 결제 금액을 전액 환불하는 중입니다."
 }

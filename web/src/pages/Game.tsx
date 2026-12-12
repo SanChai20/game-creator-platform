@@ -33,6 +33,7 @@ import { BundleLines, type BundleLine } from '../bundle-ui';
 import { AddToList } from '../collection-ui';
 import { CommunityBoard, ReviewReply } from '../community-ui';
 import { ClipSaveDialog, ClipsSection } from '../clip-ui';
+import { ClipRings } from '../clip-uploads';
 import { LevelsSection } from '../level-ui';
 import type { ClipTake } from '../player';
 
@@ -54,6 +55,10 @@ function useWidePlay(): [boolean, (on: boolean) => void, boolean] {
   const set = useCallback((x: boolean) => { setOn(x); try { localStorage.setItem(WIDE_KEY, x ? '1' : '0'); } catch { /* private mode */ } }, []);
   return [on, set, roomy];
 }
+/** Record: a ring with a dot. */
+const RecIcon = () => (
+  <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><circle cx="12" cy="12" r="8" /><circle cx="12" cy="12" r="3.6" fill="currentColor" stroke="none" /></svg>
+);
 /** A window with its right-hand panel: filled when the panel shows, empty when it is folded away. */
 const PanelIcon = ({ open }: { open: boolean }) => (
   <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -199,6 +204,7 @@ export function Game({ slug }: { slug: string }) {
   const [take, setTake] = useState<ClipTake | null>(null);
   useInstallHold(!!url || busy === 'play');
   const [widePref, setWidePref, roomy] = useWidePlay();
+  const [recording, setRecording] = useState(false);
   const wide = widePref && roomy && !!url;
   const setWide = (x: boolean) => { setWidePref(x); requestAnimationFrame(() => document.querySelector('.pl-gh')?.scrollIntoView({ block: 'start', behavior: 'smooth' })); };
 
@@ -251,6 +257,7 @@ export function Game({ slug }: { slug: string }) {
       }
       toast(r.result === 'gift' ? t('Gift sent. Your friend can play it now, and you both got a notification.', '礼物已送出。好友现在就能游玩，你们双方都收到了通知。')
         : r.result === 'blocked_refunded' ? t('Paid purchases are not available in the country of your billing address, so your payment was refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款已全额退回。')
+        : r.result === 'blocked_refund_pending' ? t('Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款正在全额退回。')
         : r.result === 'duplicate_refunded' ? (gift ? t('Your friend already had this game, so your payment was refunded in full.', '好友已拥有这款游戏，你的付款已全额退回。')
           : t('You already own this game, so this second payment was refunded in full.', '你已拥有这款游戏，本次重复付款已全额退回。'))
         : t('Purchase complete. Enjoy the game.', '购买成功，祝你玩得开心。'));
@@ -414,7 +421,7 @@ export function Game({ slug }: { slug: string }) {
             seed={g.slug} url={url} starting={busy === 'play'} onTrialOver={endTrial} onSessionEnded={onSessionEnded}
             onQuit={quitGame} orientation={data.compat?.requirements?.orientation} controls={data.controls}
             badge={url && trialEnd !== null ? clock(left) : undefined} bar={false} splashMark={<BrandMark />} wide={wide}
-            onClip={data.clips_open && user && !playingAs?.guest ? (c) => { stage.current?.exit(); setTake(c); } : undefined}
+            onClip={data.clips_open && user && !playingAs?.guest ? (c) => { stage.current?.exit(); setTake(c); } : undefined} onRecording={setRecording}
           >
             <div className="hc-col" style={{ justifyItems: 'center', textAlign: 'center', maxWidth: 380 }}>
               {adultGate ? (
@@ -449,12 +456,25 @@ export function Game({ slug }: { slug: string }) {
           </Stage>
         </div>
 
-        {/* Wide play: the card folded away; the one round button left in its place brings it back. */}
+        {/* Wide play: the card folded away; round buttons left in its place bring it back, go fullscreen or record a clip. */}
         {wide && (
           <div className="buy-rail">
             <Button iconOnly onClick={() => setWide(false)} aria-label={t('Show game details', '显示游戏详情')} title={t('Show game details', '显示游戏详情')} aria-expanded={false}>
               <PanelIcon open={false} />
             </Button>
+            <Button iconOnly onClick={() => stage.current?.enter()} aria-label={t('Fullscreen', '全屏')} title={t('Fullscreen', '全屏')}>
+              <Icon kind="expand" />
+            </Button>
+            {data.clips_open && user && !playingAs?.guest && (recording ? (
+              <Button variant="danger" iconOnly onClick={() => stage.current?.clipStop()} aria-label={t('Stop recording', '停止录制')} title={t('Stop recording', '停止录制')}>
+                <Icon kind="stop" />
+              </Button>
+            ) : (
+              <Button iconOnly onClick={() => stage.current?.clipStart()} aria-label={t('Record a clip', '录制片段')} title={t('Record up to 30 seconds to share', '录制最长 30 秒的片段用于分享')}>
+                <RecIcon />
+              </Button>
+            ))}
+            <ClipRings slug={slug} />
           </div>
         )}
 
@@ -701,7 +721,7 @@ export function Game({ slug }: { slug: string }) {
             {live && <CommunityBoard slug={slug} settings={settingsTo} />}
           </div>
 
-          {take && <ClipSaveDialog slug={slug} take={take} onClose={() => setTake(null)} />}
+          {take && <ClipSaveDialog slug={slug} game={title} take={take} onClose={() => setTake(null)} />}
           {user && live && !data.is_owner && <ReportGame slug={slug} />}
         </div>
 

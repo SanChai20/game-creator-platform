@@ -6578,5 +6578,15 @@
   "In shadow: {code} ({n} creators)": "シャドー：{code}（クリエイター {n} 人）",
   "Show game details": "ゲームの詳細を表示",
   "Hide details and widen the game": "詳細を隠してゲームを広げる",
-  "This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.": "この支払いはカード発行会社との間で異議申し立て中のため、返金されるかどうかはその結果で決まります。"
+  "This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.": "この支払いはカード発行会社との間で異議申し立て中のため、返金されるかどうかはその結果で決まります。",
+  "{s} · {mb} MB. It saves in the background while you keep playing. Anyone with the link can watch it, and it shows on the game's page.": "{s} · {mb} MB。保存はバックグラウンドで行われるので、そのまま遊び続けられます。リンクを知っている人は誰でも見られ、ゲームのページにも表示されます。",
+  "Recorded in this game. Play it yourself.": "このゲームで録画されました。あなたも遊んでみよう。",
+  "The connection dropped. Try again.": "接続が切れました。もう一度お試しください。",
+  "The clip could not be saved.": "クリップを保存できませんでした。",
+  "Clip saved": "クリップを保存しました",
+  "Clip not saved": "クリップは保存されていません",
+  "Saving clip · {pct}%": "クリップを保存中 · {pct}%",
+  "Clip saved. Open it": "クリップを保存しました。開く",
+  "Your clip is saved. Its link is ready to share.": "クリップを保存しました。リンクを共有できます。",
+  "Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.": "請求先住所の国または地域では有料の購入をご利用いただけないため、お支払いは全額返金の手続き中です。"
 }
