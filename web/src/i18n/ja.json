@@ -6151,5 +6151,15 @@
   "Wise does not confirm account names for this payout route. Send support a recent bank statement or your bank's confirmation showing {name} and the last four characters {last4}; we also check your identity with a document and a selfie, and review your first withdrawal to this account.": "この受取方法では Wise は口座名義を確認しません。{name} の名義と末尾 4 文字 {last4} が記載された最近の銀行取引明細書または銀行の証明書をサポートに送ってください。あわせて本人確認書類と自撮りで本人確認を行い、この口座への初回出金を審査します。",
   "This payout account cannot be paid automatically yet. Choose another payout account or currency.": "この受取口座にはまだ自動で支払えません。別の受取口座または通貨を選んでください。",
   "This payout route is not available right now. Try again later or use another payout account.": "この受取方法は現在利用できません。後でもう一度試すか、別の受取口座を使ってください。",
-  "Too many requests right now. Try again in a moment.": "現在リクエストが多すぎます。少し待ってからもう一度お試しください。"
+  "Too many requests right now. Try again in a moment.": "現在リクエストが多すぎます。少し待ってからもう一度お試しください。",
+  "Pending|待处理": "未対応",
+  "Handled": "対応済み",
+  "Closed|已关闭": "終了",
+  "Nothing is waiting for your answer.": "返信待ちのメッセージはありません。",
+  "No conversations you have answered are still open.": "返信済みで進行中の会話はありません。",
+  "No closed conversations yet.": "終了した会話はまだありません。",
+  "About games and skills buyers bought from you": "購入したゲームやスキルについて購入者から届いたメッセージ",
+  "Open as a page": "ページで開く",
+  "Buyer messages, {n} waiting for you": "購入者からのメッセージ、返信待ち {n} 件",
+  "Close buyer messages": "購入者からのメッセージを閉じる"
 }

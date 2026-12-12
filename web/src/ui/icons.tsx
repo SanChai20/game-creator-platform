@@ -11,7 +11,7 @@ export type IconKind =
   | 'flag' | 'gear' | 'chart' | 'file' | 'folder' | 'send' | 'refresh' | 'phone'
   | 'tv' | 'gift' | 'film' | 'ticket' | 'download' | 'lock' | 'star' | 'thumb'
   | 'thumbDown' | 'chat' | 'menu' | 'trophy' | 'key' | 'copy' | 'globe' | 'expand'
-  | 'pause' | 'share' | 'cal' | 'volume' | 'logout' | 'bolt' | 'eye' | 'tag' | 'puzzle' | 'plug' | 'ask' | 'history' | 'trash' | 'stop';
+  | 'pause' | 'share' | 'cal' | 'volume' | 'logout' | 'bolt' | 'eye' | 'tag' | 'puzzle' | 'plug' | 'ask' | 'history' | 'trash' | 'stop' | 'inbox';
 
 const HOME = <path d="M4 10.5 12 4l8 6.5V20h-5v-6H9v6H4z" />;
 
@@ -61,6 +61,7 @@ const PATHS: Record<IconKind, ReactNode> = {
   thumb: <path d="M7 11v9H4v-9zM7 11l4-8a2 2 0 0 1 2 2v4h5.5a2 2 0 0 1 2 2.3l-1.2 7A2 2 0 0 1 17.3 20H7" />,
   thumbDown: <path d="M17 13V4h3v9zM17 13l-4 8a2 2 0 0 1-2-2v-4H5.5a2 2 0 0 1-2-2.3l1.2-7A2 2 0 0 1 6.7 4H17" />,
   chat: <path d="M4 5h16v11H9l-5 4z" />,
+  inbox: <><path d="M5.6 5h12.8L21 13v6H3v-6z" /><path d="M3 13h5l1.5 2.5h5L16 13h5" /></>,
   // a speech bubble with a question mark: "ask me" (the creator assistant)
   ask: <><path d="M12 3.5c4.7 0 8.5 3.3 8.5 7.5s-3.8 7.5-8.5 7.5c-1 0-2-.15-2.9-.43L4.5 20l1.2-3.8C4.3 14.8 3.5 13 3.5 11c0-4.2 3.8-7.5 8.5-7.5Z" /><path d="M10 9.2a2.1 2.1 0 1 1 3 1.9c-.6.3-1 .8-1 1.5v.4" /><circle cx="12" cy="15.4" r=".4" fill="currentColor" /></>,
   history: <><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6" /><path d="M3.5 4v4.5H8M12 7.5V12l3 2" /></>,

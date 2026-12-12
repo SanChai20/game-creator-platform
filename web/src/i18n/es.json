@@ -6150,5 +6150,15 @@
   "Wise does not confirm account names for this payout route. Send support a recent bank statement or your bank's confirmation showing {name} and the last four characters {last4}; we also check your identity with a document and a selfie, and review your first withdrawal to this account.": "Wise no confirma el nombre de la cuenta en esta vía de cobro. Envía a soporte un extracto bancario reciente o una confirmación de tu banco que muestre {name} y los últimos cuatro caracteres {last4}; también comprobamos tu identidad con un documento y un selfi, y revisamos tu primer retiro a esta cuenta.",
   "This payout account cannot be paid automatically yet. Choose another payout account or currency.": "Esta cuenta de cobro todavía no puede recibir pagos automáticos. Elige otra cuenta o moneda de cobro.",
   "This payout route is not available right now. Try again later or use another payout account.": "Esta vía de cobro no está disponible ahora. Inténtalo más tarde o usa otra cuenta de cobro.",
-  "Too many requests right now. Try again in a moment.": "Hay demasiadas solicitudes ahora. Inténtalo de nuevo en un momento."
+  "Too many requests right now. Try again in a moment.": "Hay demasiadas solicitudes ahora. Inténtalo de nuevo en un momento.",
+  "Pending|待处理": "Pendientes",
+  "Handled": "Atendidos",
+  "Closed|已关闭": "Cerrados",
+  "Nothing is waiting for your answer.": "No hay nada esperando tu respuesta.",
+  "No conversations you have answered are still open.": "No hay conversaciones respondidas que sigan abiertas.",
+  "No closed conversations yet.": "Aún no hay conversaciones cerradas.",
+  "About games and skills buyers bought from you": "Sobre juegos y skills que te compraron",
+  "Open as a page": "Abrir como página",
+  "Buyer messages, {n} waiting for you": "Mensajes de compradores, {n} esperan tu respuesta",
+  "Close buyer messages": "Cerrar mensajes de compradores"
 }

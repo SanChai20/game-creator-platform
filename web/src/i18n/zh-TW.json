@@ -6172,5 +6172,15 @@
   "Wise does not confirm account names for this payout route. Send support a recent bank statement or your bank's confirmation showing {name} and the last four characters {last4}; we also check your identity with a document and a selfie, and review your first withdrawal to this account.": "Wise 不對這種收款方式核驗戶名。請向客服傳送一份近期銀行對帳單或銀行出具的證明，顯示戶名 {name} 和帳號末四碼 {last4}；我們也會透過證件和自拍核驗你的身分，並審核你向此帳戶的首筆提領。",
   "This payout account cannot be paid automatically yet. Choose another payout account or currency.": "此收款帳戶暫時無法自動付款，請選擇其他收款帳戶或幣種。",
   "This payout route is not available right now. Try again later or use another payout account.": "此收款管道暫時無法使用，請稍後再試或使用其他收款帳戶。",
-  "Too many requests right now. Try again in a moment.": "目前請求過多，請稍後再試。"
+  "Too many requests right now. Try again in a moment.": "目前請求過多，請稍後再試。",
+  "Pending|待处理": "待處理",
+  "Handled": "已處理",
+  "Closed|已关闭": "已關閉",
+  "Nothing is waiting for your answer.": "沒有等你回覆的留言。",
+  "No conversations you have answered are still open.": "沒有你已回覆、仍在進行中的對話。",
+  "No closed conversations yet.": "還沒有已關閉的對話。",
+  "About games and skills buyers bought from you": "買家就購買的遊戲和技能給你的留言",
+  "Open as a page": "在頁面中開啟",
+  "Buyer messages, {n} waiting for you": "買家留言，{n} 則待回覆",
+  "Close buyer messages": "關閉買家留言"
 }

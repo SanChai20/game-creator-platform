@@ -6151,5 +6151,15 @@
   "Wise does not confirm account names for this payout route. Send support a recent bank statement or your bank's confirmation showing {name} and the last four characters {last4}; we also check your identity with a document and a selfie, and review your first withdrawal to this account.": "이 지급 방식에서는 Wise가 계좌 이름을 확인하지 않습니다. {name} 명의와 마지막 네 자리 {last4}가 표시된 최근 은행 거래 내역서나 은행 확인서를 고객 지원팀에 보내 주세요. 또한 신분증과 셀카로 신원을 확인하고 이 계좌로의 첫 출금을 검토합니다.",
   "This payout account cannot be paid automatically yet. Choose another payout account or currency.": "이 수취 계좌로는 아직 자동 지급할 수 없습니다. 다른 수취 계좌나 통화를 선택하세요.",
   "This payout route is not available right now. Try again later or use another payout account.": "이 수취 경로는 지금 사용할 수 없습니다. 나중에 다시 시도하거나 다른 수취 계좌를 사용하세요.",
-  "Too many requests right now. Try again in a moment.": "지금 요청이 너무 많습니다. 잠시 후 다시 시도하세요."
+  "Too many requests right now. Try again in a moment.": "지금 요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
+  "Pending|待处理": "처리 대기",
+  "Handled": "처리됨",
+  "Closed|已关闭": "종료됨",
+  "Nothing is waiting for your answer.": "답변을 기다리는 메시지가 없습니다.",
+  "No conversations you have answered are still open.": "답변했고 아직 진행 중인 대화가 없습니다.",
+  "No closed conversations yet.": "종료된 대화가 아직 없습니다.",
+  "About games and skills buyers bought from you": "구매자가 구매한 게임과 스킬에 대해 보낸 메시지",
+  "Open as a page": "페이지로 열기",
+  "Buyer messages, {n} waiting for you": "구매자 메시지, 답변 대기 {n}건",
+  "Close buyer messages": "구매자 메시지 닫기"
 }

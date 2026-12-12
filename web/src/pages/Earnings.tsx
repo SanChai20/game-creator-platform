@@ -7,7 +7,6 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, date, dateTime, Fail, Link, locale, money, navigate, num, query, t, gbp, useAct, useApp, useData } from '../lib';
 import { ask } from '../ask';
 import { Badge, Button, Field, Fold, Help, Input, KeyValue, ListPager, Modal, Notice, Segmented, Select, Stat, StatusBadge, Table } from '../ui';
-import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
 import { Skeleton, SkBtn, SkRows, SkT, SkTable } from '../ui/skeleton';
 
 function orderStatus(o: any) {
@@ -409,47 +408,13 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
   );
 }
 
-/** Buyers' messages about their purchases (src/purchase-help.ts): the ones waiting for the creator's answer first. An
- *  email about a new message links here with ?case=<id>, which opens that conversation. */
-function BuyerMessages({ stamp, onRefund }: { stamp: number; onRefund: () => void }) {
-  const [page, setPage] = useState(1);
-  const [openId, setOpenId] = useState<string | null>(() => query().get('case'));
-  const { data, error, reload } = useData<any>(`/console/purchase-help?page=${page}&per_page=10`);
-  useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (error && !data) return null;
-  if (!data?.total) return null;
-  return (
-    <section className="ap-sec">
-      <header>
-        <h2>{t('Buyer messages', '买家留言')}</h2>
-        <Help label={t('About buyer messages', '关于买家留言')} text={t('Buyers can write to you about a game or skill they bought. Neither side sees the other\'s email address. If you cannot agree, the buyer can ask the platform to step in, and the platform may refund the sale, which takes your share of it back.', '买家可以就购买的游戏或技能联系你。双方都看不到对方的邮箱地址。如果无法达成一致，买家可以请平台介入，平台可能会退款，并扣回你在该笔销售中的分成。')} />
-        <span className="hc-spacer" />
-        {data.waiting > 0 && <Badge tone="warn">{t('{n} waiting for you', '{n} 条待回复', { n: data.waiting })}</Badge>}
-      </header>
-      <div className="ph-list">
-        {data.cases.map((x: any) => (
-          <button key={x.id} type="button" className="surface-sub ph-row" onClick={() => setOpenId(x.id)} aria-haspopup="dialog">
-            <span><b>{x.title}</b> <span className="hc-mute">· {x.buyer_name || '—'} · {topicLabel(x.topic)}</span></span>
-            <span className="hc-row" style={{ gap: 6 }}>{x.status !== 'resolved' && x.last_from === 'buyer' && <Badge tone="warn">{t('Needs your answer', '待你回复')}</Badge>}<CaseStatusBadge c={x} /></span>
-            <small className="hc-mute">{dateTime(x.updated_at)} · {x.last_body || ''}</small>
-          </button>
-        ))}
-      </div>
-      <ListPager flush page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
-      {openId && (
-        <ChatDialog viewer="creator" caseId={openId} title={data.cases.find((x: any) => x.id === openId)?.title || t('Buyer message', '买家留言')} escalateHours={data.escalate_hours}
-          onClose={() => { setOpenId(null); void reload(); }} onChanged={(x) => { void reload(); if (x?.resolution === 'refunded') onRefund(); }} />
-      )}
-    </section>
-  );
-}
-
 export function Earnings() {
   const { refresh } = useApp();
   const { data, error, loading, reload } = useData<any>('/console/earnings?summary=1');
   const [stamp, setStamp] = useState(0);
-  // old links back from Stripe's selling-account setup (before payments v5) land here: drop their query
-  useEffect(() => { const q = query(); if (q.get('seller') || q.get('dashboard')) navigate('/console/earnings', true); }, []);
+  // old links back from Stripe's selling-account setup (before payments v5) land here: drop their query; an older email
+  // about a buyer's message (?case=) opens it in the buyer messages inbox
+  useEffect(() => { const q = query(); if (q.get('case')) navigate(`/console/messages?case=${encodeURIComponent(q.get('case')!)}`, true); else if (q.get('seller') || q.get('dashboard')) navigate('/console/earnings', true); }, []);
 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   if (loading && !data) return <EarningsSkeleton />;
@@ -475,7 +440,6 @@ export function Earnings() {
         <Stat label={t('To you', '归你所得')} value={gbp((g.net || 0) + (k.net || 0))} sub={t('your share of sales', '你的销售分成')} />
       </div>
 
-      <BuyerMessages stamp={stamp} onRefund={() => setStamp((n) => n + 1)} />
       <OrdersCard stamp={stamp} />
       <ByGameCard stamp={stamp} />
       <BySkillCard stamp={stamp} />
