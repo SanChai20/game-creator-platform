@@ -28,7 +28,7 @@ import { applyDispute, earlyFraudWarning, type StripeDispute, freeSkillShared, o
 import { authorizePayout, bindRecipient, cancelPayout, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
-import { autoRefundSmall, gameRefundState, purchaseHistory, recordStripeRefund, requestRefund, stripePay, syncRefund, syncStripeRefunds } from '../refunds';
+import { autoRefundSmall, gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund, syncStripeRefunds } from '../refunds';
 import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, CASE_FILTERS, creatorCases, creatorRefund, type CaseFilter, creatorWrite, escalate, saveDraft } from '../purchase-help';
 import { liveSkill, setSkillPrice, skillCopied, skillCoverage, skillLangCodes, skillSalesOf, storeItem, storeList } from '../skills';
 import { enqueue } from '../pipeline';
@@ -2286,7 +2286,7 @@ async function blockedRefund(env: Env, session: any, pi: string | null): Promise
   if (left > 0) {
     const country = String(session?.customer_details?.address?.country || '').toUpperCase();
     const refund = await stripe(env, 'POST', '/refunds', { payment_intent: pi, ...(live > 0 ? { amount: left } : {}), reason: 'requested_by_customer', metadata: { session: session.id, order_id: orderId, why: `billing country ${country} is prohibited` } }, { idempotencyKey: `blocked:${session.id}:${live}` });
-    await recordStripeRefund(env, refund as any, 'admin');
+    await syncRefund(env, refund as any);   // recorded like any refund; a failure already in the response emails the admins
     ({ done, live } = await sums());
   }
   return total > 0 && done >= total ? 'blocked_refunded' : 'blocked_refund_pending';
