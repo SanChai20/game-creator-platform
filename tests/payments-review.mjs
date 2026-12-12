@@ -28,7 +28,10 @@ function d1() {
     all: async () => ({ results: sql.prepare(q).all(...args) }),
     run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
   });
-  const batch = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const s of list) out.push(await s.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
+  // D1 runs one batch at a time, as one transaction: concurrent batches queue here the same way
+  let chain = Promise.resolve();
+  const one = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const s of list) out.push(await s.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
+  const batch = (list) => { const r = chain.then(() => one(list)); chain = r.catch(() => 0); return r; };
   return { prepare: (q) => stmt(q), batch, sql };
 }
 const DEFAULTS = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
@@ -397,4 +400,95 @@ test('decision 1: a small inquiry whose refund failed is refunded when the event
   assert.equal(row(env).status, 'refunded');
   const big = await sale();
   assert.equal(await autoRefundSmall(big, 'pi_1', 'inquiry', 'dp_2', 999, false), 'none', 'a later event on a large inquiry sends no second alert');
+});
+
+// ---- W10: cash between Stripe and Wise, and dispute fees, in the books ------------------------------------------------
+const C = await import('../src/cash.ts');
+const acct = (env, a) => env.DB.sql.prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE account = ?').get(a).n;
+
+test('W10: a Stripe payout is in transit until the matching Wise credit, once; a credit that came first is matched later', async () => {
+  const env = await sale();
+  const clearing = acct(env, 'stripe_clearing');
+  assert.equal(await C.stripePayoutPaid(env, { id: 'po_1', amount: 5000, currency: 'gbp', arrival_date: 1 }), true);
+  assert.equal(await C.stripePayoutPaid(env, { id: 'po_1', amount: 5000, currency: 'gbp' }), false, 'a replay books nothing');
+  assert.equal(acct(env, 'cash_in_transit'), 5000);
+  assert.equal(acct(env, 'stripe_clearing'), clearing - 5000);
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_debit', { amount: 50, currency: 'GBP', transaction_type: 'debit' }), 'ignored');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_other', { amount: 12.34, currency: 'GBP', transaction_type: 'credit' }), 'unmatched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_1', { amount: 50, currency: 'GBP', transaction_type: 'credit' }), 'matched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_1', { amount: 50, currency: 'GBP', transaction_type: 'credit' }), 'duplicate');
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  assert.equal(acct(env, 'wise_cash'), 5000);
+  // Wise's credit arrives before Stripe's event
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_2', { amount: 70, currency: 'GBP', transaction_type: 'credit' }), 'unmatched');
+  await C.stripePayoutPaid(env, { id: 'po_2', amount: 7000, currency: 'gbp' });
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  assert.equal(acct(env, 'wise_cash'), 12000);
+  balanced(env);
+});
+
+test('W10: a payout that fails after it was paid goes back to clearing; one that never arrives alerts once', async () => {
+  const env = await sale();
+  const clearing = acct(env, 'stripe_clearing');
+  await C.stripePayoutPaid(env, { id: 'po_1', amount: 5000, currency: 'gbp' });
+  assert.equal(await C.stripePayoutFailed(env, { id: 'po_1', amount: 5000, currency: 'gbp' }), true);
+  assert.equal(await C.stripePayoutFailed(env, { id: 'po_1', amount: 5000, currency: 'gbp' }), false);
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  assert.equal(acct(env, 'stripe_clearing'), clearing);
+  await C.stripePayoutPaid(env, { id: 'po_late', amount: 900, currency: 'gbp', arrival_date: 1 });
+  assert.equal(await C.reconcileCash(env), 1);
+  assert.equal(await C.reconcileCash(env), 0, 'told once');
+  balanced(env);
+});
+
+test('W10: dispute fees from the dispute balance transactions are a provider expense, booked once', async () => {
+  const env = await sale();
+  const before = acct(env, 'provider_expense');
+  const d = dispute('needs_response', { balance_transactions: [{ id: 'txn_d1', amount: -1000, fee: 2000, currency: 'gbp' }] });
+  assert.equal(await C.disputeFees(env, d), 2);
+  await C.disputeFees(env, d);
+  assert.equal(acct(env, 'provider_expense') - before, 2000);
+  await C.disputeFees(env, dispute('won', { balance_transactions: [{ id: 'txn_d1', amount: -1000, fee: 2000, currency: 'gbp' }, { id: 'txn_d2', amount: 1000, fee: -2000, currency: 'gbp' }] }));
+  assert.equal(acct(env, 'provider_expense') - before, 0, 'a returned fee reverses it');
+  balanced(env);
+});
+
+test('W10: one Wise credit is matched to one Stripe payout, even when two payouts of that amount are paid at once', async () => {
+  const env = await sale();
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_x', { amount: 50, currency: 'GBP', transaction_type: 'credit' }), 'unmatched');
+  await Promise.all([C.stripePayoutPaid(env, { id: 'po_a', amount: 5000, currency: 'gbp' }), C.stripePayoutPaid(env, { id: 'po_b', amount: 5000, currency: 'gbp' })]);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM stripe_payouts WHERE status = 'arrived'").get().n, 1);
+  assert.equal(acct(env, 'wise_cash'), 5000);
+  assert.equal(acct(env, 'cash_in_transit'), 5000, 'the other payout is still in transit');
+  balanced(env);
+});
+
+test('W10: a failure handled before its paid event books nothing; a returned creator transfer is never a settlement', async () => {
+  const env = await sale();
+  const clearing = acct(env, 'stripe_clearing');
+  assert.equal(await C.stripePayoutFailed(env, { id: 'po_f', amount: 5000, currency: 'gbp' }), false);
+  assert.equal(await C.stripePayoutPaid(env, { id: 'po_f', amount: 5000, currency: 'gbp' }), false);
+  assert.equal(acct(env, 'stripe_clearing'), clearing);
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  env.DB.sql.exec("INSERT INTO payouts (id, user_id, amount_pence, net_pence, status, recipient_id, target_currency, requested_at, updated_at, wise_transfer_id) VALUES ('pay_1', 'u_maker', 3000, 3000, 'sent', 'r1', 'GBP', 0, 0, '777')");
+  await C.stripePayoutPaid(env, { id: 'po_2', amount: 3000, currency: 'gbp' });
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_ret', { amount: 30, currency: 'GBP', transaction_type: 'credit', transfer_reference: '777' }), 'returned_transfer');
+  assert.equal(acct(env, 'cash_in_transit'), 3000, 'the Stripe payout is still in transit');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_set', { amount: 30, currency: 'GBP', transaction_type: 'credit', transfer_reference: 'BNK-1' }), 'matched');
+  balanced(env);
+});
+
+test('W10: a credit stored before its match failed is matched on redelivery, and by the cron', async () => {
+  const env = await sale();
+  await C.stripePayoutPaid(env, { id: 'po_r', amount: 4000, currency: 'gbp' });
+  // a stored credit whose match never ran (the Worker stopped after storing it)
+  env.DB.sql.exec("INSERT INTO wise_credits (id, amount, currency, settlement, received_at) VALUES ('d_r', 4000, 'GBP', 1, 0)");
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_r', { amount: 40, currency: 'GBP', transaction_type: 'credit' }), 'matched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_r', { amount: 40, currency: 'GBP', transaction_type: 'credit' }), 'duplicate');
+  await C.stripePayoutPaid(env, { id: 'po_s', amount: 6000, currency: 'gbp' });
+  env.DB.sql.exec("INSERT INTO wise_credits (id, amount, currency, settlement, received_at) VALUES ('d_s', 6000, 'GBP', 1, 0)");
+  await C.reconcileCash(env);
+  assert.equal(acct(env, 'cash_in_transit'), 0);
+  assert.equal(acct(env, 'wise_cash'), 10000);
+  balanced(env);
 });
