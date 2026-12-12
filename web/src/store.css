@@ -48,16 +48,13 @@
     translate var(--dur-slow) var(--ease), opacity var(--dur-slow) var(--ease);
 }
 .pl-top:not(.is-island) { background-color: transparent; box-shadow: none; }
-.pl-top.is-island { top: 12px; height: 68px; margin: 0 -16px 24px; padding-inline: 16px 8px; animation: none; transform-origin: 50% 0; }
-.pl-top.is-island :is(.pl-top-search, .pl-top-icon, .hc-avatar) { transition: width var(--dur-slow) var(--ease), height var(--dur-slow) var(--ease); }
-.pl-top.is-island :is(.pl-top-search, .pl-top-icon, .hc-avatar) { height: 52px; }
-.pl-top.is-island :is(.pl-top-icon, .hc-avatar) { width: 52px; }
+.pl-top.is-island { top: 12px; height: 68px; margin: 0 -16px 24px; padding-inline: 16px; animation: none; transform-origin: 50% 0; }
+/* only the container changes: the logo, search, buttons and avatar keep their size, spacing and place */
 @media (max-width: 720px) {
-  .pl-top.is-island { top: max(10px, env(safe-area-inset-top)); height: 60px; margin: 0 -8px 32px; padding-inline: 8px 8px; }
-  .pl-top.is-island :is(.pl-top-search, .pl-top-icon, .hc-avatar) { width: 44px; height: 44px; }
+  .pl-top.is-island { top: max(10px, env(safe-area-inset-top)); margin-inline: -8px; padding-inline: 8px; }
   .pl-top.is-island.is-away { translate: 0 calc(-100% - 24px); opacity: 0; pointer-events: none; }
 }
-@media (max-width: 560px) { .pl-top.is-island { margin-bottom: 16px; } }
+@media (max-width: 560px) { .pl-top.is-island { height: 60px; margin-bottom: 16px; } }
 
 /* ---- Floating bottom dock (inverse tone; key-coloured search orb) ----------------------------- */
 .pl-dock {
