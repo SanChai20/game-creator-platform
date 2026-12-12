@@ -64,11 +64,10 @@ async function match(env: Env, creditId: string, payoutId: string, amount: numbe
       .bind(t, creditId, payoutId, creditId, payoutId),
     ...journal(env, payoutId, 'wise_credit', [['wise_cash', amount], ['cash_in_transit', -amount]],
       { evidence: `wise credit ${creditId}`, at: t, guard: { sql: "EXISTS (SELECT 1 FROM stripe_payouts WHERE id = ? AND status = 'arrived' AND wise_credit = ?)", args: [payoutId, creditId] } }),
+    // in the same transaction: a claim on a payout that had already moved to another credit is released
+    env.DB.prepare('UPDATE wise_credits SET payout_id = NULL WHERE id = ? AND payout_id = ? AND NOT EXISTS (SELECT 1 FROM stripe_payouts WHERE id = ? AND wise_credit = ?)').bind(creditId, payoutId, payoutId, creditId),
   ]);
-  const moved = !!(res[1] as any)?.meta?.changes;
-  // a credit claimed for a payout that had already moved is released for another
-  if (!moved) await env.DB.prepare("UPDATE wise_credits SET payout_id = NULL WHERE id = ? AND payout_id = ? AND NOT EXISTS (SELECT 1 FROM stripe_payouts WHERE id = ? AND wise_credit = ?)").bind(creditId, payoutId, payoutId, creditId).run();
-  return moved;
+  return !!(res[1] as any)?.meta?.changes;
 }
 
 /** A stored, unmatched settlement credit: the oldest open payout of its amount; if another credit takes it first, the next. */
