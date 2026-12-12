@@ -434,7 +434,7 @@
 .pl-gh > .buy .buy-fold { flex: none; width: auto; aspect-ratio: 1; padding: 0; }
 .pl-gh.is-wide { grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; }
 .pl-gh.is-wide > .buy { display: none; }
-.pl-gh > .buy-rail { display: flex; flex-direction: column; align-items: center; }
+.pl-gh > .buy-rail { display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .pl-gh.is-wide .shot { align-self: stretch; }
 .pl-gh .stage.wide:not(.filled):not(.immersive):not(:fullscreen) { width: 100%; max-width: none; min-height: 320px; max-height: calc(100dvh - 92px - var(--dock-h, 68px) - 40px); }
 .pl-gh.is-wide { scroll-margin-top: 92px; }
