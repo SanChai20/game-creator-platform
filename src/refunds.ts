@@ -366,11 +366,11 @@ async function refundAttempt(env: Env, p: PurchaseRow, by: 'buyer' | 'admin', pa
     }
   }
   const r = await pay.refund(pi, p.id, by, n);
-  if (!r.id) throw new AppError(502, 'Stripe did not return a refund.', 'refund_missing');
+  if (!r.id) throw new AppError(502, 'The refund was not made. Try again.', 'refund_missing');
   const before = await known(r.id);
   if ((before && FAILED.has(before)) || FAILED.has(String(r.status))) {
     if (!before) await recordStripeRefund(env, { id: r.id, status: r.status, amount: r.amount, currency: r.currency, payment_intent: pi, metadata: { purchase: p.id } }, by);
-    throw new AppError(502, 'Stripe returned a refund that failed; no money moved.', 'refund_replayed');
+    throw new AppError(502, 'The refund failed and no money moved. Try again.', 'refund_replayed');
   }
   // Stripe always reports the refund's amount and currency; without them (a test double) the estimate is what is left of
   // the order, in its own currency, until Stripe's own figures arrive
