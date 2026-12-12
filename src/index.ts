@@ -1,7 +1,7 @@
 // HearthCade platform Worker: web API, OAuth authorization server, MCP server, and static hosting
 // for the web app, the SDK, the kits and the vendored Three.js build.
 // @ts-ignore plain JS module
-import { removalRefunds } from './refunds';
+import { fillRefundFx, removalRefunds } from './refunds';
 import { fillProcessingFees, runPayouts } from './payouts';
 import { restoreDue } from './copyright';
 import { phaseNotices as jamNotices } from './jams.js';
@@ -885,6 +885,8 @@ const handler = {
     job('removal refunds', () => removalRefunds(env));
     // Stripe's processing fee on GBP sales, recorded as a platform expense (src/payouts.ts)
     job('processing fees', () => fillProcessingFees(env));
+    // the exchange difference on refunds paid in the buyer's own currency, booked as a platform expense (src/refunds.ts)
+    job('refund exchange', () => fillRefundFx(env));
     // authorised creator withdrawals: funded from the Wise GBP balance and followed until sent or returned
     if (env.WISE_API_BASE) job('payouts', async () => runPayouts(env, await getSettings(env)));
     // a scheduled commission change becomes the current rate once its date has come (orders lock their own rate)

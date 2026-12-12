@@ -2343,9 +2343,10 @@ api.post('/stripe/webhook', async (c) => {
     // charge.refunded counts refunds that have not succeeded yet, so what has actually been refunded is read from Stripe's
     // own refunds: a partial amount takes back its share and the buyer keeps the game; the whole amount ends access and
     // reverses the sale. A refunded creator license takes back the license.
-    const out = await syncStripeRefunds(c.env, pi, o.amount > 0 ? o.amount : undefined);
+    const out = await syncStripeRefunds(c.env, pi, o.amount > 0 ? o.amount : undefined, typeof o.currency === 'string' ? o.currency : null);
     if (out === 'none' && o.refunded) {
-      const ok = (await c.env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM stripe_refunds WHERE payment_intent = ? AND status = 'succeeded'").bind(pi).first<{ n: number }>())?.n || 0;
+      // compared in the charge's own currency (a refund recorded before its currency was kept counts as the charge's)
+      const ok = (await c.env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM stripe_refunds WHERE payment_intent = ?1 AND status = 'succeeded' AND COALESCE(lower(currency), ?2) = ?2").bind(pi, String(o.currency || 'gbp').toLowerCase()).first<{ n: number }>())?.n || 0;
       if (ok >= (o.amount || 0) && o.amount > 0) await revokeCreatorFee(c.env, pi);
     }
   } else if ((event.type === 'refund.created' || event.type === 'refund.updated' || event.type === 'refund.failed') && o?.object === 'refund') {

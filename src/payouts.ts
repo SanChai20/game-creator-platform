@@ -18,6 +18,7 @@ import { WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, w
 import { now, rid } from './util';
 import { payoutActionMail, payoutWaitMail } from './mail';
 import { keyMode as stripeKeyMode } from './stripe-sandbox';
+import { acquire, release, renew, type Lease } from './locks';
 
 export const TAX_FORMS = ['W-9', 'W-8BEN', 'W-8BEN-E'] as const;
 export type TaxForm = typeof TAX_FORMS[number];
@@ -443,19 +444,27 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
 
 /** The creator cancels a withdrawal that has not been funded yet: the reserved amount comes back. */
 export async function cancelPayout(env: Env, userId: string, payoutId: string): Promise<void> {
-  const p = await env.DB.prepare(`SELECT * FROM payouts WHERE id = ? AND user_id = ? AND status IN ('quoted', 'reauth', 'authorized', 'held') AND wise_transfer_id IS NULL`).bind(payoutId, userId).first<PayoutRow>();
+  const p = await env.DB.prepare(`SELECT * FROM payouts WHERE id = ? AND user_id = ? AND status IN ${CANCELLABLE} AND wise_transfer_id IS NULL AND funded_at IS NULL`).bind(payoutId, userId).first<PayoutRow>();
   if (!p) throw new AppError(409, 'This withdrawal can no longer be cancelled.', 'payout_locked');
-  await restore(env, p, 'canceled', 'Cancelled by the creator');
+  // guarded in the same statement that closes it: a payout run that claimed it for funding meanwhile wins
+  if (!(await restore(env, p, 'canceled', 'Cancelled by the creator', { unfunded: true }))) throw new AppError(409, 'This withdrawal can no longer be cancelled.', 'payout_locked');
 }
+
+/** Statuses a withdrawal can be cancelled from: nothing has been sent to Wise for it. */
+const CANCELLABLE = "('quoted', 'reauth', 'authorized', 'held')";
 
 /** Gives a withdrawal's reserved amount back once (cancelled, returned, failed, or conclusively unfunded). A transfer
  *  Wise reports returned after it was sent, or after the creator confirmed it arrived, is returned the same way. */
-async function restore(env: Env, p: PayoutRow, status: 'canceled' | 'returned' | 'failed', note: string): Promise<boolean> {
+async function restore(env: Env, p: PayoutRow, status: 'canceled' | 'returned' | 'failed', note: string, o: { unfunded?: boolean } = {}): Promise<boolean> {
   const t = now(), funded = !!p.funded_at;
+  // A cancellation on our side (the creator, an expired step, a refund before funding) only closes a withdrawal that has
+  // nothing at Wise: still in a cancellable status, no transfer and never funded, checked in the closing statement itself.
+  // A return or failure is only ever recorded from Wise's own record of the transfer.
+  const only = o.unfunded ? ` AND status IN ${CANCELLABLE} AND wise_transfer_id IS NULL AND funded_at IS NULL` : '';
   const guard = { sql: 'EXISTS (SELECT 1 FROM payouts WHERE id = ? AND closed_at = ?)', args: [p.id, t] };
   const reserved = !!(await env.DB.prepare("SELECT 1 FROM creator_ledger WHERE event_key = 'payout:' || ?").bind(p.id).first());
   const [upd] = await env.DB.batch([
-    env.DB.prepare(`UPDATE payouts SET status = ?1, note = ?2, closed_at = ?3, updated_at = ?3 WHERE id = ?4 AND status NOT IN ('returned', 'failed', 'canceled')`).bind(status, note, t, p.id),
+    env.DB.prepare(`UPDATE payouts SET status = ?1, note = ?2, closed_at = ?3, updated_at = ?3 WHERE id = ?4 AND status NOT IN ('returned', 'failed', 'canceled')${only}`).bind(status, note, t, p.id),
     env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout_returned', -amount_cents, ?2, ?3, ?4, ?4, currency, 'payout_returned:' || ?2 FROM creator_ledger WHERE event_key = 'payout:' || ?2 AND EXISTS (SELECT 1 FROM payouts WHERE id = ?2 AND closed_at = ?4)`)
       .bind(p.user_id, p.id, `${note}: amount returned`, t),
     ...(reserved ? journal(env, p.id, 'payout_returned', funded
@@ -465,10 +474,20 @@ async function restore(env: Env, p: PayoutRow, status: 'canceled' | 'returned' |
   return !!upd.meta.changes;
 }
 
-async function setStatus(env: Env, id: string, from: string[], patch: Record<string, unknown>): Promise<boolean> {
+/** A guarded status change: only from one of `from`. `unsent` also requires that nothing was created at Wise for it yet
+ *  (no transfer id, never funded), for every change made before a transfer exists. */
+async function setStatus(env: Env, id: string, from: string[], patch: Record<string, unknown>, unsent = false): Promise<boolean> {
   const keys = Object.keys(patch), t = now();
-  const r = await env.DB.prepare(`UPDATE payouts SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ? AND status IN (${from.map(() => '?').join(', ')})`)
+  const r = await env.DB.prepare(`UPDATE payouts SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ? AND status IN (${from.map(() => '?').join(', ')})${unsent ? ' AND wise_transfer_id IS NULL AND funded_at IS NULL' : ''}`)
     .bind(...keys.map((k) => patch[k]), t, id, ...from).run();
+  return !!r.meta.changes;
+}
+
+/** Saves the transfer Wise made for a payout being funded. Only onto a payout still in 'funding' or 'unknown' that has
+ *  no other transfer: false means the write did not happen, and the caller must not fund. */
+async function saveTransfer(env: Env, id: string, tr: { id: string; status: string }): Promise<boolean> {
+  const r = await env.DB.prepare("UPDATE payouts SET wise_transfer_id = ?1, wise_status = ?2, status = 'funding', updated_at = ?3 WHERE id = ?4 AND status IN ('funding', 'unknown') AND (wise_transfer_id IS NULL OR wise_transfer_id = ?1)")
+    .bind(tr.id, tr.status, now(), id).run();
   return !!r.meta.changes;
 }
 
@@ -478,12 +497,43 @@ async function setStatus(env: Env, id: string, from: string[], patch: Record<str
  */
 export type RunSettings = Pick<Settings, 'payouts_enabled' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & GateSettings;
 
+/** The lease every payout run and Wise webhook takes (src/locks.ts): one consumer works the payout queue at a time. */
+export const PAYOUT_LEASE = 'payouts';
+const LEASE_MS = 5 * 60000;
+
+/**
+ * The payout queue has one consumer at a time (2026-12-11 payments check, v7.5 §7): a run takes the payouts lease or,
+ * when another run or a webhook holds it, does nothing (the cron comes back in 10 minutes). Inside a run each payout is
+ * still claimed with a guarded status change before anything is sent to Wise, so even a run whose lease ran out can never
+ * fund one twice. The lease is renewed before each payout; a run that lost it stops.
+ */
 export async function runPayouts(env: Env, s: RunSettings, api: WiseApi = wise(env), max = 20): Promise<Record<string, number>> {
+  const lease = await acquire(env, PAYOUT_LEASE, LEASE_MS);
+  if (!lease) return { locked: 1 };
+  try { return await runQueue(env, s, api, max, lease); }
+  finally { await release(env, lease).catch((e) => console.error('payout lease release failed', (e as Error).message)); }
+}
+
+async function runQueue(env: Env, s: RunSettings, api: WiseApi, max: number, lease: Lease): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
   const bump = (k: string) => { out[k] = (out[k] || 0) + 1; };
+  // before each payout: still the holder, and Wise is not asking us to slow down
+  const go = async () => {
+    if (api.rateLimited) { out.rate_limited = 1; return false; }
+    if (!(await renew(env, lease))) { out.lease_lost = 1; return false; }
+    return true;
+  };
+  // Wise webhooks that arrived while a run held the lease were queued (wise_events.processed_at IS NULL): followed first.
+  const events = (await env.DB.prepare('SELECT id, transfer_id FROM wise_events WHERE processed_at IS NULL ORDER BY received_at LIMIT ?').bind(max).all<{ id: string; transfer_id: string }>()).results;
+  for (const ev of events) {
+    if (!(await go())) return out;
+    try { bump('event_' + (await followEvent(env, s, api, ev.id, ev.transfer_id))); }
+    catch (e) { console.error('queued Wise event failed', ev.id, (e as Error).message); bump('error'); }
+  }
   // Withdrawals with something already at Wise are followed on their own: one route never stops another.
   const moving = (await env.DB.prepare(`SELECT * FROM payouts WHERE status IN ('funding', 'unknown', 'sent') OR (status = 'held' AND wise_transfer_id IS NOT NULL) ORDER BY updated_at LIMIT ?`).bind(max).all<PayoutRow>()).results;
   for (const p of moving) {
+    if (!(await go())) return out;
     try { bump(await step(env, s, api, p, false)); }
     catch (e) { console.error('payout step failed', p.id, (e as Error).message); bump('error'); }
   }
@@ -493,6 +543,7 @@ export async function runPayouts(env: Env, s: RunSettings, api: WiseApi = wise(e
   let blocked = false;
   for (const p of queue) {
     if (blocked) { bump('queued'); continue; }
+    if (!(await go())) return out;
     try {
       const r = await step(env, s, api, p, false);
       if (r === 'insufficient_cash' || r === 'reserve_floor_unset') blocked = true;
@@ -562,13 +613,14 @@ async function needsFirstReview(env: Env, s: Pick<Settings, 'payout_first_review
 const ACTION_REASONS = new Set(['payout_review_pending', 'agreement_required', 'payout_profile_required', 'payout_ineligible', 'recipient_changed', 'recipient_invalid', 'security_action', 'tax_form_expired', 'identity_check']);
 
 async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo: boolean): Promise<string> {
-  // Something already happened at Wise: look it up before anything else is decided.
-  if (p.wise_transfer_id || p.status === 'unknown') return follow(env, api, p, s);
+  // Something already happened (or may have happened) at Wise: look it up before anything else is decided. A payout in
+  // 'funding' without a transfer id is one whose create call was made by a run that stopped before saving the id.
+  if (p.wise_transfer_id || p.status === 'unknown' || p.status === 'funding') return follow(env, api, p, s);
+  if (p.status !== 'authorized' && p.status !== 'held') return 'skipped';
   if (!s.payouts_enabled) return 'paused';
   // A step the creator had to take and did not: the unfunded attempt is cancelled and its amount returned once.
   if (p.status === 'held' && p.action_due_at && p.action_due_at < now()) {
-    await restore(env, p, 'canceled', 'Cancelled: the required step was not completed in time');
-    return 'action_expired';
+    return (await restore(env, p, 'canceled', 'Cancelled: the required step was not completed in time', { unfunded: true })) ? 'action_expired' : 'raced';
   }
   // Before funding: the creator is still eligible, the recipient is still the one authorised, and later refunds or
   // disputes have not taken back what the reservation stands on.
@@ -579,14 +631,14 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   if (gate) return hold(env, p, gate.reason, s);
   if (await needsFirstReview(env, s, prof!, p)) return hold(env, p, 'first_payout_review', s);
   const bal = await balanceOf(env, p.user_id);
-  if (bal.total < 0) { await restore(env, p, 'canceled', 'Stopped before sending: a refund or dispute changed your earnings'); return 'canceled_refund'; }
+  if (bal.total < 0) return (await restore(env, p, 'canceled', 'Stopped before sending: a refund or dispute changed your earnings', { unfunded: true })) ? 'canceled_refund' : 'raced';
   // An expired quote is refreshed; when the new one gives less than the creator authorised, it waits for them again.
   let quoteId = p.quote_id!, debit = p.source_debit_pence || 0;
   if ((p.quote_expires_at || 0) <= now() + 60000) {
     const q = await quoteFor(api, p.net_pence, p.target_currency, p.recipient_id);
-    await setStatus(env, p.id, [p.status], { quote_id: q.id, quote_expires_at: q.expiresAt, rate: q.rate, wise_fee_pence: q.fee, source_debit_pence: q.sourceAmount, target_estimate: q.targetAmount });
-    quoteId = q.id; debit = q.sourceAmount;
-    if (q.targetAmount < (p.min_receipt || 0)) { await setStatus(env, p.id, [p.status], { status: 'reauth', hold_reason: 'quote_changed' }); return 'reauth'; }
+    if (!(await setStatus(env, p.id, [p.status], { quote_id: q.id, quote_expires_at: q.expiresAt, rate: q.rate, wise_fee_pence: q.fee, source_debit_pence: q.sourceAmount, target_estimate: q.targetAmount }, true))) return 'raced';
+    quoteId = q.id; debit = q.sourceAmount; p = { ...p, quote_id: q.id, source_debit_pence: q.sourceAmount };
+    if (q.targetAmount < (p.min_receipt || 0)) { await setStatus(env, p.id, [p.status], { status: 'reauth', hold_reason: 'quote_changed' }, true); return 'reauth'; }
   }
   // Cash: Horylo's GBP balance, less the owner-approved reserve floor and what other withdrawals being funded have
   // claimed but Wise has not debited yet. Without an approved floor nothing is funded.
@@ -594,24 +646,32 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   const claimed = (await env.DB.prepare("SELECT COALESCE(SUM(source_debit_pence), 0) AS n FROM payouts WHERE status IN ('funding', 'unknown') AND funded_at IS NULL AND id != ?").bind(p.id).first<{ n: number }>())?.n || 0;
   const floor = Math.max(0, s.payout_reserve_floor_cents) + await disputeExposure(env, s);
   if ((await api.gbpBalance()) - floor - claimed < debit) { await hold(env, p, 'insufficient_cash', s); return 'insufficient_cash'; }
-  // The transfer is created with the id fixed at authorisation, and its id is kept before it is funded.
-  if (!(await setStatus(env, p.id, ['authorized', 'held'], { status: 'funding', hold_reason: null, action_due_at: null, attempts: p.attempts + 1 }))) return 'raced';
+  // Claimed with a guarded status change (still the status we read, nothing at Wise yet): if it changed meanwhile (the
+  // creator cancelled, another run took it) nothing is sent. The transfer is created with the customerTransactionId fixed
+  // at authorisation, and its id is saved before it is funded (v7.5 §7 steps 3 and 4).
+  if (!(await setStatus(env, p.id, [p.status], { status: 'funding', hold_reason: null, action_due_at: null, attempts: p.attempts + 1 }, true))) return 'raced';
   let tr;
   try { tr = await api.createTransfer({ recipientId: p.recipient_id, quoteId, customerTransactionId: p.customer_transaction_id!, reference: 'HearthCade earnings' }); }
   catch (err) {
-    if (err instanceof WiseUnknown) { await setStatus(env, p.id, ['funding'], { status: 'unknown', hold_reason: 'create_unknown' }); return 'unknown'; }
+    // Only Wise's own refusal (an answer with an error, code wise_error) proves no transfer was made; anything else may
+    // have made one, so it is looked up by its customerTransactionId on the next run.
+    if (err instanceof WiseUnknown || (err as AppError).code !== 'wise_error') { await setStatus(env, p.id, ['funding'], { status: 'unknown', hold_reason: 'create_unknown' }); return 'unknown'; }
     // refused before any transfer existed (for example the recipient details): the creator corrects them
-    await setStatus(env, p.id, ['funding'], { status: 'authorized' });
+    if (!(await setStatus(env, p.id, ['funding'], { status: 'authorized' }, true))) return 'raced';
     return hold(env, { ...p, status: 'authorized' }, /recipient|account/i.test(String((err as AppError).hint || (err as Error).message)) ? 'recipient_invalid' : 'transfer_refused', s);
   }
-  await setStatus(env, p.id, ['funding'], { wise_transfer_id: tr.id, wise_status: tr.status });
+  // The transfer id is saved first; if that write does not go through, nothing is funded now: the next run finds the
+  // transfer from its customerTransactionId and carries on from Wise's own record.
+  if (!(await saveTransfer(env, p.id, tr))) return 'raced';
   return fund(env, api, { ...p, wise_transfer_id: tr.id, status: 'funding', source_debit_pence: debit }, s);
 }
 
 /** Pauses a withdrawal. A reason that needs someone to act starts the action period once and tells the creator. */
 async function hold(env: Env, p: PayoutRow, reason: string, s: Pick<Settings, 'payout_action_days'>): Promise<string> {
   const due = ACTION_REASONS.has(reason) ? (p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000) : (p.action_due_at ?? null);
-  await setStatus(env, p.id, [p.status], { status: 'held', hold_reason: reason, action_due_at: due });
+  // only a payout that has nothing at Wise is held; one being funded is never moved back
+  if (p.status !== 'authorized' && p.status !== 'held') return 'raced';
+  if (!(await setStatus(env, p.id, [p.status], { status: 'held', hold_reason: reason, action_due_at: due }, true))) return 'raced';
   if (ACTION_REASONS.has(reason) && !p.action_due_at) await payoutActionMail(env, p.user_id, reason, { until: due! }).catch((e) => console.error('payout action mail failed', e));
   return 'held';
 }
@@ -622,11 +682,17 @@ async function fund(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'pay
   try { r = await api.fund(p.wise_transfer_id!); }
   catch (err) {
     if (err instanceof WiseUnknown) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'unknown', hold_reason: 'fund_unknown' }); return 'unknown'; }
-    // already funded (a lost answer from an earlier attempt): follow the transfer instead
-    if (/already/i.test((err as Error).message)) return follow(env, api, { ...p, status: 'unknown' }, s);
-    throw err;
+    // Refused (transfer.invalid-state, "already funded", anything else): most often an earlier funding whose answer was
+    // lost did go through. Never treated as a failure, never funded again here and never given back to the balance: the
+    // transfer's own state at Wise decides.
+    console.warn('payout funding refused, looking the transfer up', p.id, (err as AppError).hint || (err as Error).message);
+    return follow(env, api, { ...p, status: p.status === 'unknown' ? 'unknown' : 'funding' }, s, { noFund: String((err as AppError).hint || (err as Error).message).slice(0, 80) });
   }
   if (r.status !== 'COMPLETED') {
+    // transfer.invalid-state: already funded (an earlier call whose answer was lost), cancelled or being processed. Wise:
+    // retrieve the latest transfer state and reconcile, never fund again (docs.wise.com, funding errors). So the
+    // transfer's own state decides, as for a refused call.
+    if (/invalid-state|already/i.test(r.errorCode)) return follow(env, api, { ...p, status: p.status === 'unknown' ? 'unknown' : 'funding' }, s, { noFund: r.errorCode.slice(0, 80) });
     // Not funded. Short of cash: it is funded on a later run. Anything else (a security step on Horylo's Wise profile)
     // starts the action period; the transfer stays reserved until it is funded or Wise confirms it cancelled.
     const cash = /insufficient/i.test(r.errorCode);
@@ -646,31 +712,40 @@ async function funded(env: Env, p: PayoutRow): Promise<string> {
 }
 
 /** Follows a payout that has (or may have) a Wise transfer, from Wise's own record. */
-async function follow(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'payout_action_days'>): Promise<string> {
+async function follow(env: Env, api: WiseApi, p: PayoutRow, s: Pick<Settings, 'payout_action_days'>, o: { noFund?: string } = {}): Promise<string> {
   if (!p.wise_transfer_id) {
-    // the create call gave no answer: repeating it with the same customerTransactionId returns the transfer if it exists
+    // The create call was made but its transfer id was never saved (no answer, or the run stopped). Wise is asked what
+    // it actually has for this customerTransactionId first; only when it has nothing is the create call repeated with
+    // the same id, which Wise treats as the same request.
     let tr;
-    try { tr = await api.createTransfer({ recipientId: p.recipient_id, quoteId: p.quote_id!, customerTransactionId: p.customer_transaction_id!, reference: 'HearthCade earnings' }); }
-    catch (err) {
-      if (err instanceof WiseUnknown) return 'unknown';
-      // refused (the quote expired before any transfer existed): conclusively unfunded, so it is quoted again
-      if (!(await setStatus(env, p.id, ['unknown'], { status: 'authorized', hold_reason: null, quote_expires_at: 0 }))) return 'raced';
-      return 'requeued';
+    try { tr = await api.findTransfer({ customerTransactionId: p.customer_transaction_id!, quoteId: p.quote_id, since: p.authorized_at || p.requested_at || now() - 30 * 86400000 }); }
+    catch (err) { if (err instanceof WiseUnknown) return 'unknown'; throw err; }
+    if (!tr) {
+      try { tr = await api.createTransfer({ recipientId: p.recipient_id, quoteId: p.quote_id!, customerTransactionId: p.customer_transaction_id!, reference: 'HearthCade earnings' }); }
+      catch (err) {
+        if (err instanceof WiseUnknown || (err as AppError).code !== 'wise_error') return 'unknown';
+        // Wise has no transfer for it and refused to make one (the quote expired): conclusively unfunded, quoted again
+        if (!(await setStatus(env, p.id, ['unknown', 'funding'], { status: 'authorized', hold_reason: null, quote_expires_at: 0 }, true))) return 'raced';
+        return 'requeued';
+      }
     }
-    await setStatus(env, p.id, ['unknown'], { wise_transfer_id: tr.id, wise_status: tr.status, status: 'funding' });
-    return fund(env, api, { ...p, wise_transfer_id: tr.id, status: 'funding' }, s);
+    if (!(await saveTransfer(env, p.id, tr))) return 'raced';
+    p = { ...p, wise_transfer_id: tr.id, status: 'funding' };
   }
   let tr;
-  try { tr = await api.getTransfer(p.wise_transfer_id); } catch (err) { if (err instanceof WiseUnknown) return 'unknown'; throw err; }
+  try { tr = await api.getTransfer(p.wise_transfer_id!); } catch (err) { if (err instanceof WiseUnknown) return 'unknown'; throw err; }
   await setStatus(env, p.id, [p.status], { wise_status: tr.status });
   if (tr.status === 'incoming_payment_waiting') {
     if (p.funded_at) return 'waiting';
     // the action period ran out on an unfunded transfer: cancel it at Wise, and return the amount once Wise confirms
     if (p.action_due_at && p.action_due_at < now()) {
-      const c = await api.cancelTransfer(p.wise_transfer_id).catch((err) => { if (err instanceof WiseUnknown) return null; throw err; });
+      const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown) return null; throw err; });
       if (c?.status === WISE_CANCELLED) { await restore(env, p, 'canceled', 'Cancelled: the required step was not completed in time'); return 'action_expired'; }
       return 'cancel_pending';
     }
+    // Wise refused the funding but the transfer still waits: kept as it is for the next run (never funded twice in a
+    // row, never given back); a security step or a lack of cash shows as the hold reason
+    if (o.noFund) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: o.noFund }); return 'fund_refused'; }
     // not funded: safe to fund now (Wise refuses a second funding of the same transfer)
     return fund(env, api, { ...p, status: p.status === 'unknown' ? 'unknown' : 'funding' }, s);
   }
@@ -767,9 +842,19 @@ export async function confirmReceipt(env: Env, userId: string | null, payoutId: 
 export async function wiseEvent(env: Env, s: Pick<Settings, 'payout_action_days'>, deliveryId: string, transferId: string, state: string, api: WiseApi = wise(env)): Promise<string> {
   const ins = await env.DB.prepare('INSERT OR IGNORE INTO wise_events (id, transfer_id, state, received_at) VALUES (?, ?, ?, ?)').bind(deliveryId, transferId, state, now()).run();
   if (!ins.meta.changes) return 'duplicate';
+  // Followed at once when no payout run holds the queue; otherwise it waits in wise_events for the run (one consumer).
+  const lease = await acquire(env, PAYOUT_LEASE, 60000);
+  if (!lease) return 'queued';
+  try { return await followEvent(env, s, api, deliveryId, transferId); }
+  finally { await release(env, lease).catch((e) => console.error('payout lease release failed', (e as Error).message)); }
+}
+
+/** Follows the payout a Wise event named, from Wise's own record, and marks the event done. */
+async function followEvent(env: Env, s: Pick<Settings, 'payout_action_days'>, api: WiseApi, deliveryId: string, transferId: string): Promise<string> {
   const p = await env.DB.prepare('SELECT * FROM payouts WHERE wise_transfer_id = ?').bind(transferId).first<PayoutRow>();
-  if (!p) return 'unknown_transfer';
-  return follow(env, api, p, s);
+  const out = p ? await follow(env, api, p, s) : 'unknown_transfer';
+  await env.DB.prepare('UPDATE wise_events SET processed_at = ? WHERE id = ?').bind(now(), deliveryId).run();
+  return out;
 }
 
 /** The creator's own withdrawals and ledger, newest first. */

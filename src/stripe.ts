@@ -30,14 +30,21 @@ export async function stripe<T = any>(env: Env, method: 'GET' | 'POST', path: st
   const qs = params ? encode(params).join('&') : '';
   // 'stripe_error': Stripe answered and refused, so nothing happened. 'stripe_unknown': no answer, a server error or a
   // request still in flight, so it may have gone through; retry with the same idempotency key to learn which.
-  let r: Response;
-  try {
-    r = await fetch(`${env.STRIPE_API_BASE}/v1${path}${method === 'GET' && qs ? '?' + qs : ''}`, {
-      method,
-      headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, 'stripe-version': STRIPE_API_VERSION, 'content-type': 'application/x-www-form-urlencoded', ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}) },
-      body: method === 'POST' ? qs : undefined,
-    });
-  } catch (e) { throw new AppError(502, `Stripe could not be reached: ${(e as Error).message}`, 'stripe_unknown'); }
+  let r!: Response;
+  // A 429 (rate limit, or a lock_timeout on an object another request holds) means Stripe did not run the request and
+  // cached nothing under the idempotency key, so it is sent again, with the same key, after an exponential backoff with
+  // jitter: twice at most, then the caller's own retry takes over (docs.stripe.com/rate-limits, error-low-level).
+  for (let attempt = 0; ; attempt++) {
+    try {
+      r = await fetch(`${env.STRIPE_API_BASE}/v1${path}${method === 'GET' && qs ? '?' + qs : ''}`, {
+        method,
+        headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, 'stripe-version': STRIPE_API_VERSION, 'content-type': 'application/x-www-form-urlencoded', ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}) },
+        body: method === 'POST' ? qs : undefined,
+      });
+    } catch (e) { throw new AppError(502, `Stripe could not be reached: ${(e as Error).message}`, 'stripe_unknown'); }
+    if (r.status !== 429 || attempt >= 2) break;
+    await new Promise((ok) => setTimeout(ok, 500 * 2 ** attempt + Math.random() * 250));
+  }
   const j = await r.json<any>().catch(() => ({}));
   if (!r.ok) throw Object.assign(new AppError(502, `Stripe: ${j?.error?.message || `HTTP ${r.status}`}`, r.status >= 500 || r.status === 409 || r.status === 429 ? 'stripe_unknown' : 'stripe_error'), { stripeCode: j?.error?.code as string | undefined });
   return j as T;
