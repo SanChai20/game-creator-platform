@@ -449,11 +449,14 @@ export function Game({ slug }: { slug: string }) {
           </Stage>
         </div>
 
-        {/* Wide play: the card folded away; the one round button left in its place brings it back. */}
+        {/* Wide play: the card folded away; round buttons left in its place bring it back or go fullscreen. */}
         {wide && (
           <div className="buy-rail">
             <Button iconOnly onClick={() => setWide(false)} aria-label={t('Show game details', '显示游戏详情')} title={t('Show game details', '显示游戏详情')} aria-expanded={false}>
               <PanelIcon open={false} />
+            </Button>
+            <Button iconOnly onClick={() => stage.current?.enter()} aria-label={t('Fullscreen', '全屏')} title={t('Fullscreen', '全屏')}>
+              <Icon kind="expand" />
             </Button>
           </div>
         )}
