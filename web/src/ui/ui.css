@@ -311,6 +311,8 @@ select.input option { background: var(--surface); color: var(--text); }
   background: rgb(var(--t) / .1); color: var(--tf); font: 650 12.5px/1 var(--font-sans); white-space: nowrap; flex: none;
 }
 .hc-badge i, .badge i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+/* the creator site's badges carry no leading dot, whoever draws them */
+:root[data-site="creator"] :is(.hc-badge, .badge) > i:first-child:empty { display: none; }
 .hc-badge--good, .badge.good { --t: var(--good-rgb); --tf: var(--good); }
 .hc-badge--bad, .badge.bad { --t: var(--bad-rgb); --tf: var(--bad); }
 .hc-badge--warn, .badge.warn { --t: var(--warn-rgb); --tf: var(--warn); }
