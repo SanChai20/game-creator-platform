@@ -25,6 +25,7 @@ import { elementFullscreen, isIOSDevice, thisDevice } from './install';
 import { barsShowing, tuckLook, tuckStart, type TuckState, type ViewportSizes } from './tuck';
 import { playWindow } from './play-window';
 import './player.css';
+import { CoverMotion } from './cover-motion';
 
 // What a game may do inside the player. Never allow-top-navigation: a game must not be able to replace the platform's page
 // (with a lookalike sign-in, say). Games run on their own site (GAME_HOST), so allow-same-origin only gives a game its own
@@ -263,7 +264,7 @@ export interface StageViewport {
 /** A recording of the game the player made (Record clip): the video and how long it is. */
 export interface ClipTake { blob: Blob; type: string; ms: number }
 
-export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded, onQuit, orientation = 'any', badge, ctl, blur, tools, controls, starting = false, onCaptureHook, social = false, viewport = null, onClip, bar = true, onActive, splashMark }: {
+export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, onSessionEnded, onQuit, orientation = 'any', badge, ctl, blur, tools, controls, starting = false, onCaptureHook, social = false, viewport = null, onClip, bar = true, onActive, splashMark }: {
   /** Players can record a clip of the game (at most 30 seconds); the recording is handed over here. */
   onClip?: (c: ClipTake) => void;
   /** Friends on the platform: the game's GCP.friends / GCP.presence messages reach the friends panel (the game page sets it). */
@@ -279,7 +280,9 @@ export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded
   onActive?: (on: boolean) => void;
   /** Extra buttons in the bar under the game (the console's preview puts its feedback capture there). */
   tools?: ReactNode;
-  poster: string | null; seed: string; url: string | null; children?: ReactNode; onTrialOver?: () => void;
+  poster: string | null; seed: string;
+  /** The game's moving cover, played over the poster until the game starts (web/src/cover-motion.tsx). */
+  posterMotion?: string | null; url: string | null; children?: ReactNode; onTrialOver?: () => void;
   /** The platform refused the game's session (signed out, switched accounts, signed in after guest play, token ran out). */
   onSessionEnded?: (reason: string) => void;
   /** The player quit the game (the platform menu's Quit, or GCP.quit() from the game): stop it, usually by clearing url. */
@@ -663,7 +666,7 @@ export function Stage({ poster, seed, url, children, onTrialOver, onSessionEnded
             <div className={'stage ink' + (immersive ? ' immersive' : '') + (active ? ' filled' : '') + (edge ? ' edge' : '') + (asking ? ' tuck' : '')} ref={box}
               style={stageStyle}>
             {url ? <iframe ref={frame} src={url} title="Game" style={active ? undefined : { inset: 'auto', top: 0, left: 0, width: frameW, height: frameH, maxWidth: 'none', maxHeight: 'none', transform: frameScale < 1 ? `scale(${frameScale})` : undefined, transformOrigin: '0 0' }} onLoad={() => { post(); postLang(); }} inert={menu || hung || held || asking} sandbox={GAME_SANDBOX} allow="gamepad; autoplay; clipboard-write; accelerometer; gyroscope; screen-wake-lock; xr-spatial-tracking; cross-origin-isolated" /> : (
-              <><div className={'poster' + (blur && poster ? ' mature-blur' : '')} style={poster ? { backgroundImage: `url(${poster})` } : artStyle(seed)} /><div className="over">{children}</div></>
+              <><div className={'poster' + (blur && poster ? ' mature-blur' : '')} style={poster ? { backgroundImage: `url(${poster})` } : artStyle(seed)}>{poster && !blur && <CoverMotion src={posterMotion} />}</div><div className="over">{children}</div></>
             )}
         {splash.phase !== 'off' && <Splash out={splash.phase === 'out'} mark={splashMark} />}
         {url && !menu && !hung && !held && (

@@ -74,6 +74,7 @@ interface Tool {
 export { WEB_ONLY } from '../web-only.js';
 import { WEB_ONLY } from '../web-only.js';
 import { COVER, PORTRAIT, checkCover, checkPortrait, coverRules, portraitRules } from '../cover-spec.js';
+import { MOTION, motionRules, removeCoverVideo, storeCoverVideo } from '../cover-motion';
 import { guardCover } from '../originality-check';
 import { AREAS, STANDARDS, checkStandards, findingLine, renderStandards, standardById, standardsIndex } from '../standards.js';
 import { SPLIT, deviceProblems } from '../platform-requirements.js';
@@ -848,7 +849,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'update_project', title: 'Update listing, price, sale, cover or sharing',
-    description: 'Updates the marketplace listing: title, tagline, description, genre and secondary genres, tags (both from the platform lists; see game_metadata), controls text, the listing translated into platform languages, price, free trial, cover image and the optional portrait cover for tall frames. price_cents 0 means free; a positive value makes it a paid game (one-time purchase in US cents), and the platform keeps its cut of each sale. trial_minutes lets players who have not bought a paid game play it for that many minutes in total (counted per account on the server, across reloads and devices) before they are asked to buy; 0 turns the trial off. Only set a price or a trial when the user has chosen them. sale puts a paid game on a limited-time sale: {price_cents, days}; the store shows the sale price with the regular price struck through and when it ends, and buyers pay the sale price until it ends (then the regular price is back by itself). Sending sale again while one runs changes it; null ends it early. The regular price cannot change during a sale. Only start a sale when the user has chosen one. cover is the workspace path of the store cover; without one, the verification screenshot is used, which rarely survives the store\'s crops, so design one. ' + coverRules() + ' The answer carries cover_check: the image size and anything wrong with it. open_implementation true lets other developers\' agents learn how the live game is built through get_implementation (engine, rendering, input, techniques, a summary; never code or files); false stops sharing at once. Only set it when the user has chosen to share. Sharing puts the game\'s build skill (written with build_skill) in the Creator Store; skill_price_cents 0 shares it for free, a price sells it (the user\'s choice).',
+    description: 'Updates the marketplace listing: title, tagline, description, genre and secondary genres, tags (both from the platform lists; see game_metadata), controls text, the listing translated into platform languages, price, free trial, cover image, the optional portrait cover for tall frames and the optional cover video. price_cents 0 means free; a positive value makes it a paid game (one-time purchase in US cents), and the platform keeps its cut of each sale. trial_minutes lets players who have not bought a paid game play it for that many minutes in total (counted per account on the server, across reloads and devices) before they are asked to buy; 0 turns the trial off. Only set a price or a trial when the user has chosen them. sale puts a paid game on a limited-time sale: {price_cents, days}; the store shows the sale price with the regular price struck through and when it ends, and buyers pay the sale price until it ends (then the regular price is back by itself). Sending sale again while one runs changes it; null ends it early. The regular price cannot change during a sale. Only start a sale when the user has chosen one. cover is the workspace path of the store cover; without one, the verification screenshot is used, which rarely survives the store\'s crops, so design one. ' + coverRules() + ' The answer carries cover_check: the image size and anything wrong with it. open_implementation true lets other developers\' agents learn how the live game is built through get_implementation (engine, rendering, input, techniques, a summary; never code or files); false stops sharing at once. Only set it when the user has chosen to share. Sharing puts the game\'s build skill (written with build_skill) in the Creator Store; skill_price_cents 0 shares it for free, a price sells it (the user\'s choice).',
     inputSchema: obj({
       project: PROJECT, title: { type: 'string' }, tagline: { type: 'string' }, description: { type: 'string' }, tags: TAGS_SCHEMA,
       controls: { type: 'string', description: 'How to play, shown on the game page (keys, touch).' },
@@ -857,6 +858,7 @@ export const TOOLS: Tool[] = [
       cover: { type: 'string', description: 'Workspace path of the cover image, e.g. "cover.jpg". This is the main cover and the fallback for languages without a localized cover. Use a 16:9 image at least 1280x720 and follow the cover template’s safe area. Recommended: text-free art with no title baked in; the store renders the localized title itself, so this one cover serves all six languages.' },
       covers: { type: 'object', description: 'Optional. A cover per platform language, only for covers that show text such as the game\'s name (a text-free cover, the recommended kind, needs none): {"zh": "cover-zh.jpg", "ja": "cover-ja.jpg"}, workspace paths; null removes one. The listing\'s own language uses cover. Players see the cover of the language the listing is shown in.' },
       portrait: { type: ['string', 'null'], description: `Optional, recommended: workspace path of a portrait cover, ${PORTRAIT.width}x${PORTRAIT.height} (3:4, at least ${PORTRAIT.min_width}x${PORTRAIT.min_height}), png, jpg or webp under 2 MB. Tall frames (the desktop home spotlight, sign-in and registration art) show it instead of letterboxing the 16:9 cover. Make it text-free like the cover, subject in the middle. null removes it. Never required to publish.` },
+      cover_video: { type: ['string', 'null'], description: 'Optional: workspace path of a cover video (.mp4, .webm or animated .gif) that plays silently on a loop over the still cover. ' + motionRules() },
       portraits: { type: 'object', description: 'Optional. A portrait cover per platform language, only when the portrait shows text: {"zh": "portrait-zh.jpg"}; null removes one. A language without its own shows the main portrait.' },
       listing_language: LISTING_LANGUAGE_SCHEMA,
       open_implementation: { type: 'boolean', description: 'Share how the live game is built with other agents (no code), and its build skill in the Creator Store. Default off.' },
@@ -921,7 +923,7 @@ export const TOOLS: Tool[] = [
           perLangPortrait.push([l, v]);
         }
       }
-      const { cover: _c, covers: _cs, portrait: _pt, portraits: _pts, open_implementation: open, skill_price_cents: skillPrice, sale: saleIn, coming_soon: soonIn, release_note: noteIn, ...meta } = a;
+      const { cover: _c, covers: _cs, portrait: _pt, portraits: _pts, cover_video: _cv, open_implementation: open, skill_price_cents: skillPrice, sale: saleIn, coming_soon: soonIn, release_note: noteIn, ...meta } = a;
       await updateProjectMeta(c.env, p, meta);
       if (saleIn !== undefined) await applySale(c.env, await fresh(c, p.id), saleIn, c.client);
       const now1 = await fresh(c, p.id), own = baseListingLang(now1), langCovers: Record<string, string | null> = {};
@@ -945,6 +947,21 @@ export const TOOLS: Tool[] = [
           }
         });
         for (const [l, key] of Object.entries(keys)) langCovers[l] = key === null ? null : `${c.origin}/api/media/${key}`;
+      }
+      // the moving cover, after the still one (it needs one to play over)
+      let coverVideo: string | null | undefined;
+      if (a.cover_video !== undefined) {
+        if (a.cover_video === null) { await removeCoverVideo(c.env, await fresh(c, p.id), c.client || 'agent'); coverVideo = null; }
+        else {
+          if (typeof a.cover_video !== 'string') throw bad('cover_video must be a workspace path or null.');
+          const path = cleanPath(a.cover_video) || '';
+          if (!['mp4', 'webm', 'gif'].includes(extOf(path))) throw bad('cover_video must be an .mp4, .webm or .gif file.', motionRules(c.origin));
+          const { row, bytes } = await readFile(c.env, p.id, path);
+          if (row.size > MOTION.max_bytes) throw bad(`A cover video must be under ${MOTION.max_bytes / 1024 / 1024} MB.`, motionRules(c.origin));
+          const r = await storeCoverVideo(c.env, await fresh(c, p.id), bytes, c.origin, c.client || 'agent');
+          coverVideo = `${c.origin}/api/media/${r.key}`;
+          coverChecks.video = { kind: r.kind, size: { width: r.width, height: r.height }, seconds: r.seconds };
+        }
       }
       let portrait: string | null | undefined;
       const langPortraits: Record<string, string | null> = {};
@@ -986,7 +1003,7 @@ export const TOOLS: Tool[] = [
       }
       const q = await fresh(c, p.id), s = await getSettings(c.env);
       if (a.trial_minutes !== undefined) await logEvent(c.env, p.id, 'trial', Number(a.trial_minutes) > 0 ? `Free trial set to ${Math.round(Number(a.trial_minutes))} min` : 'Free trial turned off', null, c.client);
-      return { ok: true, title: q.title, ...(comingSoon ? { coming_soon: comingSoon } : {}), ...(a.tags !== undefined || a.genre !== undefined || a.genres !== undefined ? tagAnswer(q, a.tags) : {}), price: q.price_cents ? gbp(q.price_cents) : 'free', sale: saleText(q, s), free_trial: trialText(q, s), creator_receives_per_sale: q.price_cents ? `${gbp(splitSale(q.price_cents, s, freeSkillShared(q)).net)} (no payment fees are deducted)` : null, ...(cover ? { cover } : {}), ...(Object.keys(langCovers).length ? { covers: langCovers } : {}), ...(portrait !== undefined ? { portrait } : {}), ...(Object.keys(langPortraits).length ? { portraits: langPortraits } : {}), ...(Object.keys(coverChecks).length ? { cover_check: { ...coverChecks, look_at_it: `Check that the subject and any important text stay visible in responsive placements, 16:10 cards and 21:9 Creator skill headers. Check that the artwork remains recognizable in small search thumbnails. Template: ${c.origin}${COVER.template}` } } : {}), ...(cover && !a.covers ? { cover_languages_note: 'If this cover shows title text, localize it for each language with update_project {covers: {en, zh, "zh-TW", ja, ko, es}}. Text-free/neutral artwork only needs this main cover.' } : {}), open_implementation: sharing(q), ...(q.skill_price_cents > 0 ? { creator_receives_per_skill_sale: gbp(splitSkillSale(q.skill_price_cents, s).net) } : {}) };
+      return { ok: true, title: q.title, ...(comingSoon ? { coming_soon: comingSoon } : {}), ...(a.tags !== undefined || a.genre !== undefined || a.genres !== undefined ? tagAnswer(q, a.tags) : {}), price: q.price_cents ? gbp(q.price_cents) : 'free', sale: saleText(q, s), free_trial: trialText(q, s), creator_receives_per_sale: q.price_cents ? `${gbp(splitSale(q.price_cents, s, freeSkillShared(q)).net)} (no payment fees are deducted)` : null, ...(cover ? { cover } : {}), ...(Object.keys(langCovers).length ? { covers: langCovers } : {}), ...(portrait !== undefined ? { portrait } : {}), ...(coverVideo !== undefined ? { cover_video: coverVideo } : {}), ...(Object.keys(langPortraits).length ? { portraits: langPortraits } : {}), ...(Object.keys(coverChecks).length ? { cover_check: { ...coverChecks, look_at_it: `Check that the subject and any important text stay visible in responsive placements, 16:10 cards and 21:9 Creator skill headers. Check that the artwork remains recognizable in small search thumbnails. Template: ${c.origin}${COVER.template}` } } : {}), ...(cover && !a.covers ? { cover_languages_note: 'If this cover shows title text, localize it for each language with update_project {covers: {en, zh, "zh-TW", ja, ko, es}}. Text-free/neutral artwork only needs this main cover.' } : {}), open_implementation: sharing(q), ...(q.skill_price_cents > 0 ? { creator_receives_per_skill_sale: gbp(splitSkillSale(q.skill_price_cents, s).net) } : {}) };
     },
   },
   {
