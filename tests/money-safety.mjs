@@ -340,6 +340,42 @@ test('an admin refund never reopens a request that is already refunding', async 
   assert.equal(stub.calls.length, 0);
 });
 
+test('a retry never takes an earlier partial refund made in the Dashboard for its own: nothing marked refunded, no email', async () => {
+  const env = world(), p = await usdSale(env);
+  await R.syncRefund(env, { id: 're_dash', status: 'succeeded', amount: 500, currency: 'usd', payment_intent: 'pi_usd' });
+  const r = await R.requestRefund(env, S, 'u_buyer', p.id, '', pay(() => { throw new Error('Stripe: card_declined'); }));
+  assert.equal(r.status, 'pending');
+  const stub = pay(() => { throw new Error('Stripe: card_declined'); });
+  stub.list = async () => [{ id: 're_dash', status: 'succeeded', amount: 500, currency: 'usd' }];
+  const mails = [], real = globalThis.fetch;
+  env.RESEND_API_KEY = 're_test';
+  globalThis.fetch = async (url) => { mails.push(String(url)); return Response.json({ id: 'm' }); };
+  try { await assert.rejects(R.decideRefund(env, S, 'admin', r.id, 'approve', '', stub)); }
+  finally { globalThis.fetch = real; }
+  assert.equal(stub.calls.length, 1, 'a new refund was asked for, the Dashboard one was not adopted');
+  assert.equal(mails.length, 0);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM refund_requests WHERE id = ?').get(r.id).status, 'pending');
+  assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p.id).status, 'paid');
+  assert.equal(await owns(env, 'u_buyer', 'g1'), true);
+});
+
+test('a refund claim left by a stopped Worker is taken again after a while and finds its own refund instead of a second', async () => {
+  const env = world(), p = await usdSale(env);
+  const r = await R.requestRefund(env, { ...S, refund_auto: false }, 'u_buyer', p.id, '', pay(() => ({ id: 'x', status: 'succeeded' })));
+  // the Worker claimed attempt 1 and stopped before saving Stripe's answer
+  const t = Date.now();
+  env.DB.sql.prepare("UPDATE refund_requests SET status = 'refunding', refund_attempts = 1, refund_claimed_at = ? WHERE id = ?").run(t, r.id);
+  const stub = pay(() => ({ id: 're_second', status: 'succeeded', amount: 1270, currency: 'usd' }));
+  stub.list = async () => [{ id: 're_first', status: 'succeeded', amount: 1270, currency: 'usd', metadata: { purchase: p.id } }];
+  await assert.rejects(R.decideRefund(env, S, 'admin', r.id, 'approve', '', stub), 'a fresh claim is left alone');
+  env.DB.sql.prepare('UPDATE refund_requests SET refund_claimed_at = ? WHERE id = ?').run(t - R.STALE_CLAIM_MS - 1000, r.id);
+  await assert.rejects(R.decideRefund(env, S, 'admin', r.id, 'deny', '', stub), (e) => e.code === 'refund_in_progress', 'money may have moved: no deny');
+  assert.equal(await R.decideRefund(env, S, 'admin', r.id, 'approve', '', stub), 'refunded');
+  assert.equal(stub.calls.length, 0, 'no second refund');
+  assert.equal(env.DB.sql.prepare('SELECT refund_ref FROM refund_requests WHERE id = ?').get(r.id).refund_ref, 're_first');
+  assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p.id).status, 'refunded');
+});
+
 test('a Stripe 429 is sent again with the same idempotency key after a short backoff', async () => {
   const env = world(), seen = [], real = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
