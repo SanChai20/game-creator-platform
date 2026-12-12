@@ -382,6 +382,8 @@
 .pl-gh > * { min-width: 0; }
 .pl-gh .shot { position: relative; border-radius: var(--r-2xl); overflow: hidden; background: var(--key); }
 .pl-gh .shot.is-playing { align-self: start; background: transparent; overflow: visible; }
+/* A running game keeps small corners: the large card radius would cut off what a game draws in its corners. */
+.pl-gh .shot.is-playing .stage:not(.filled):not(:fullscreen) { border-radius: 10px; }
 .pl-gh .shot:not(.is-playing)::before { content: ""; display: block; aspect-ratio: 16 / 10; }
 .pl-gh .shot img { width: 100%; height: 100%; object-fit: cover; }
 /* The poster starts at its natural height and fills the row if the information needs more room. */
