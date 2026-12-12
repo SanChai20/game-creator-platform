@@ -3,13 +3,22 @@
 // them as fraud, clear a signal as legitimate (its evidence is allow-listed), or confirm it. Every decision needs a note.
 import { useState } from 'react';
 import { api, dateTime, Fail, gbp, t, useAct, useData } from '../lib';
-import { Badge, Button, Help, Input, Notice, Switch, Table, type Tone } from '../ui';
+import { Badge, Button, Help, Input, Notice, Select, Switch, Table, type Tone } from '../ui';
 import { Skeleton, SkTable } from '../ui/skeleton';
 
 const LEVELS = (): [string, Tone][] => [[t('Clear', '正常'), 'neutral'], [t('Watch', '观察'), 'info'], [t('Review', '待审核'), 'warn'], [t('Restricted', '已限制'), 'bad'], [t('Owner only', '仅限所有者处理'), 'bad']];
 const Level = ({ n }: { n: number }) => { const [l, tone] = LEVELS()[Math.max(0, Math.min(4, n))]; return <Badge tone={tone}>L{n} · {l}</Badge>; };
 const STRENGTH: Record<string, Tone> = { weak: 'neutral', strong: 'warn', conclusive: 'bad' };
 const STATUS = (): Record<string, [string, Tone]> => ({ active: [t('Active', '生效中'), 'warn'], cleared: [t('Cleared', '已排除'), 'good'], confirmed: [t('Confirmed', '已确认'), 'bad'], expired: [t('Expired', '已过期'), 'neutral'] });
+const FINDINGS = (): [string, string][] => [
+  ['content_first', t('Prohibited content, first time and not concealed', '违规内容：首次且未隐瞒')],
+  ['content_concealed', t('Prohibited content, concealed or republished', '违规内容：刻意隐瞒或下架后重新发布')],
+  ['minors', t('Sexualisation of minors', '涉及未成年人的性化内容')],
+  ['offplatform', t('Payments taken outside the checkout', '绕过平台收银台收款')],
+  ['money_moving', t('Moving money (self-purchases, value transfer, a ring)', '转移资金（自购、价值转移、团伙）')],
+  ['third_party_payout', t('Deliberate payout to a third party', '故意向第三方打款')],
+  ['sanctions', t('Confirmed sanctions match', '确认命中制裁名单')],
+];
 const short = (v: unknown) => (v == null || v === '' ? '—' : String(v));
 const flags = (v: unknown) => { try { return (JSON.parse(String(v || '[]')) as string[]).join(', ') || '—'; } catch { return '—'; } };
 const evidence = (e: Record<string, unknown>) => Object.entries(e || {}).filter(([k]) => k !== 'keys').map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ');
@@ -94,6 +103,8 @@ function RiskCase({ id, back }: { id: string; back: () => void }) {
           {data.appeals?.some((a: any) => a.status === 'open') && <Notice tone="info">{t('The creator has an open appeal.', '该创作者有一个待处理的申诉。')}</Notice>}
         </div>
       </section>
+
+      <Decisions data={data} busy={busy} noNote={noNote} run={run} />
 
       <section className="ap-sec">
         <header><h2>{t('Signals', '信号')}</h2></header>
@@ -189,5 +200,54 @@ function RiskCase({ id, back }: { id: string; back: () => void }) {
         )}
       </section>
     </div>
+  );
+}
+
+/** The decisions on the whole case (design §8.2, §8.6, §9): pause, a confirmed finding, reversing a game's sales, appeals. */
+function Decisions({ data, busy, noNote, run }: { data: any; busy: string; noNote: boolean; run: (key: string, body: Record<string, unknown>, ok: string) => void }) {
+  const k = data.case || {}, games = (data.games || []) as any[], open = ((data.appeals || []) as any[]).filter((a) => a.status === 'open');
+  const [finding, setFinding] = useState('content_first'), [game, setGame] = useState(''), [rev, setRev] = useState(''), [typed, setTyped] = useState('');
+  const needsGame = ['content_first', 'content_concealed', 'minors', 'offplatform'].includes(finding);
+  const removed = games.filter((g) => g.status === 'removed');
+  return (
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Decisions', '处理决定')}</h2>
+        <span className="hc-spacer" />
+        {k.manual_level >= 3
+          ? <Button size="sm" disabled={noNote || busy === 'resume'} onClick={() => run('resume', { action: 'resume' }, t('Withdrawals resumed.', '已恢复提现。'))}>{t('Resume withdrawals', '恢复提现')}</Button>
+          : <Button size="sm" variant="danger" disabled={noNote || busy === 'pause'} onClick={() => run('pause', { action: 'pause' }, t('Withdrawals paused.', '已暂停提现。'))}>{t('Pause withdrawals', '暂停提现')}</Button>}
+      </header>
+      {open.map((a) => (
+        <div key={a.id} className="surface ap-panel hc-col" style={{ gap: 8 }}>
+          <div className="hc-row wrap" style={{ gap: 8 }}><Badge tone="info">{t('Request for a review', '复核申请')}</Badge><span className="hc-small hc-mute">{dateTime(a.created_at)}</span></div>
+          <p style={{ whiteSpace: 'pre-wrap' }}>{a.statement}</p>
+          <div className="hc-row wrap" style={{ gap: 8 }}>
+            <Button size="sm" disabled={noNote || busy === 'ao' + a.id} onClick={() => run('ao' + a.id, { action: 'answer_appeal', appeal: a.id, outcome: 'overturned' }, t('Decision overturned. Signals cleared.', '已推翻原决定，信号已排除。'))}>{t('Overturn (clear the case)', '推翻（排除整个案件）')}</Button>
+            <Button size="sm" variant="ghost" disabled={noNote || busy === 'au' + a.id} onClick={() => run('au' + a.id, { action: 'answer_appeal', appeal: a.id, outcome: 'upheld' }, t('Decision upheld.', '已维持原决定。'))}>{t('Uphold', '维持')}</Button>
+          </div>
+        </div>
+      ))}
+      <div className="surface ap-panel hc-col" style={{ gap: 10 }}>
+        <b>{t('Confirm a finding', '确认违规认定')}</b>
+        <p className="hc-small hc-mute">{t('Choose what was found. The consequence is fixed by the risk model design (section 8.6): removal, holds, pause, suspension or ban follow from the finding.', '选择认定的违规类型。处理后果由风控模型设计（第 8.6 节）固定：下架、暂扣、暂停、停用或永久封禁都由认定类型决定。')}</p>
+        <div className="hc-row wrap" style={{ gap: 8 }}>
+          <Select value={finding} onChange={(e) => setFinding(e.target.value)} aria-label={t('Finding', '认定类型')}>{FINDINGS().map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
+          {needsGame && <Select value={game} onChange={(e) => setGame(e.target.value)} aria-label={t('Game', '游戏')}><option value="">{t('Choose the game', '选择游戏')}</option>{games.map((g) => <option key={g.id} value={g.id}>{g.title} ({g.status})</option>)}</Select>}
+          <Button size="sm" variant="danger" disabled={noNote || (needsGame && !game) || busy === 'finding'} onClick={() => run('finding', { action: 'finding', finding, game: needsGame ? game : undefined }, t('Finding confirmed.', '已确认违规认定。'))}>{t('Confirm finding', '确认认定')}</Button>
+        </div>
+      </div>
+      {removed.length > 0 && (
+        <div className="surface ap-panel hc-col" style={{ gap: 10 }}>
+          <b>{t('Reverse a removed game\'s sales', '撤销已下架游戏的销售')}</b>
+          <p className="hc-small hc-mute">{t('Every paid sale that is not a gift is refunded to its payer, a few at a time. This cannot be undone. Type the game\'s title to confirm.', '所有非赠送的付费销售都会逐步退款给付款人。此操作无法撤销。请输入游戏标题确认。')}</p>
+          <div className="hc-row wrap" style={{ gap: 8 }}>
+            <Select value={rev} onChange={(e) => setRev(e.target.value)} aria-label={t('Game', '游戏')}><option value="">{t('Choose the game', '选择游戏')}</option>{removed.map((g) => <option key={g.id} value={g.id} disabled={!!g.removal_refunds}>{g.title}</option>)}</Select>
+            <Input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={t('Game title', '游戏标题')} />
+            <Button size="sm" variant="danger" disabled={noNote || !rev || !typed || busy === 'rev'} onClick={() => { run('rev', { action: 'reverse_game', game: rev, typed }, t('Sales are being reversed.', '正在撤销销售。')); setTyped(''); }}>{t('Reverse sales', '撤销销售')}</Button>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }

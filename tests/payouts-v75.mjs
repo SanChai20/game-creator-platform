@@ -533,3 +533,41 @@ test('the oldest withdrawal waiting for cash alerts the owner once after N busin
   assert.equal(devOutbox.filter((m) => /waiting for cash/.test(m.subject || '')).length, 1);
   assert.ok(env.DB.sql.prepare('SELECT wait_alerted_at FROM payouts WHERE id = ?').get(q.id).wait_alerted_at);
 });
+
+// ---- creator risk model P3: the payout run --------------------------------------------------------------------------
+
+async function readyToWithdraw(s) {
+  const env = world(), wise = mockWise(true);
+  await fixture(env);
+  await P.bindRecipient(env, s, 'u_maker', GB, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  for (let i = 0; i < 30; i++) await sell(env);
+  clear(env);
+  const q = await P.requestPayout(env, s, 'u_maker', 10000, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  return { env, wise, q };
+}
+
+test('risk model: a creator at L3 has their withdrawal wait as risk_review; it goes once the pause ends', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  env.DB.sql.exec("INSERT INTO risk_cases (creator_id, level, level_since, manual_level, updated_at) VALUES ('u_maker', 3, 0, 3, 0)");
+  await P.runPayouts(env, S, wise);
+  const row = env.DB.sql.prepare('SELECT status, hold_reason, action_due_at FROM payouts WHERE id = ?').get(q.id);
+  assert.deepEqual([row.status, row.hold_reason, row.action_due_at], ['held', 'risk_review', null], 'not a creator step: no deadline that would cancel it');
+  env.DB.sql.exec("UPDATE risk_cases SET manual_level = NULL, level = 0");
+  await P.runPayouts(env, S, wise);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q.id).status, 'funding');
+});
+
+test('risk model D1: with the switch on, a clean creator\'s first withdrawal skips the review; off by default', async () => {
+  assert.equal(DEFAULTS.risk_first_payout_auto, false);
+  const on = { ...S, payout_first_review: true, risk_first_payout_auto: true };
+  const a = await readyToWithdraw(on);
+  await P.runPayouts(a.env, on, a.wise);
+  assert.equal(a.env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(a.q.id).status, 'funding');
+  // any signal ever raised sends it to a person
+  const b = await readyToWithdraw(on);
+  b.env.DB.sql.exec("INSERT INTO risk_signals (id, creator_id, code, family, strength, status, shadow, redline, episode, first_seen, last_seen) VALUES ('x', 'u_maker', 'payer_concentration', 'SHAPE', 'weak', 'expired', 1, 0, 1, 0, 0)");
+  await P.runPayouts(b.env, on, b.wise);
+  assert.equal(b.env.DB.sql.prepare('SELECT hold_reason FROM payouts WHERE id = ?').get(b.q.id).hold_reason, 'first_payout_review');
+});

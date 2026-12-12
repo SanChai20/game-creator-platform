@@ -609,6 +609,15 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "risk.sale_not_creator": (p) => t("Sale {id} is not this creator's.", "销售 {id} 不属于这位创作者。", p),
   "risk.no_signal": (p) => t("No such signal on this case.", "此案件中没有这个信号。", p),
   "risk.unknown_action": (p) => t("Unknown action.", "未知的操作。", p),
+  "risk.own_game": (p) => t("You made this game. Paying for a copy of your own game is not possible.", "这款游戏是你制作的，无法为自己的游戏付费购买。", p),
+  "risk.appeal_not_open": (p) => t("That request for a review is not open.", "该复核申请不在待处理状态。", p),
+  "risk.choose_finding": (p) => t("Choose what was found.", "请选择认定的违规类型。", p),
+  "risk.choose_finding_game": (p) => t("Choose the game this finding is about.", "请选择此认定涉及的游戏。", p),
+  "risk.choose_game": (p) => t("Choose one of this creator's games.", "请选择这位创作者的一款游戏。", p),
+  "risk.remove_first": (p) => t("Remove the game first (confirm a content finding, or remove it in Games).", "请先下架该游戏（确认内容违规认定，或在“游戏”中移除）。", p),
+  "risk.type_title": (p) => t("Type the game's title exactly to confirm.", "请准确输入游戏标题以确认。", p),
+  "risk.appeal_more": (p) => t("Tell us a little more (at least 10 characters).", "请多写一些（至少 10 个字符）。", p),
+  "risk.appeal_open": (p) => t("Your earlier request is still open. We will answer it first.", "你之前的申请仍在处理中，我们会先答复它。", p),
 };
 
 /** The message for an error key in the current language, or null for a key this build does not know. */

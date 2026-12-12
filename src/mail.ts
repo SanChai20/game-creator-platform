@@ -169,6 +169,27 @@ export async function moneyAlertMail(env: Env, subject: string, lines: string[],
   return n;
 }
 
+// ---- creator risk model (src/risk.ts): what a creator is told. Never the detection details, never a vendor name ------
+const RISK_REASONS: Record<string, string> = {
+  unauthorised: 'Several recent payments were reported as unauthorised.',
+  connected: 'Some recent sales appear to come from accounts connected to yours.',
+  closed: 'Your payout details match an account we closed.',
+  review: 'Some recent activity on your account needs a check.',
+};
+/** Tells a creator their withdrawals are paused while sales are checked (L3), that the check ended, or that their request
+ *  for a review arrived. */
+export async function riskCreatorMail(env: Env, userId: string, kind: 'paused' | 'cleared' | 'appeal', v: { reason?: string; until?: number | null } = {}, origin?: string): Promise<boolean> {
+  const u = await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(userId).first<{ email: string | null; name: string | null }>();
+  if (!u?.email) return false;
+  const by = v.until ? new Date(v.until).toISOString().slice(0, 10) : null;
+  const [subject, lines] = kind === 'paused'
+    ? ['withdrawals are paused while we check some sales', ["We've paused withdrawals while we check some recent sales on your account. Your games stay on sale and your earnings keep adding up.",
+        RISK_REASONS[v.reason || 'review'] || RISK_REASONS.review, by ? `We'll finish by ${by}.` : "We'll finish as soon as we can.", 'If you can tell us more about these sales, open your earnings and send us a note.']]
+    : kind === 'cleared' ? ['withdrawals are open again', ['Thanks for your patience. Everything is in order and withdrawals are open again.']]
+    : ['we received your request for a review', ['Thanks. We received your request for a review and will answer within 5 business days.', 'Your games stay on sale while we look.']];
+  return simpleMail(env, u.email, u.name || '', subject, lines, { href: `${origin || originOf(env)}/console/earnings`, label: 'Open your earnings' }).catch(() => false);
+}
+
 // ---- requests to move a game to the main store (src/shelf-requests.ts) ---------------------------------------------
 /** Tells the admins a creator asked for their game to move from the New shelf to the main store. */
 export async function shelfRequestAdminMail(env: Env, r: { title: string; slug: string; author: string; note: string }, origin?: string): Promise<number> {

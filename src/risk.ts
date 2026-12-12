@@ -11,10 +11,11 @@
 import type { Env } from './env';
 import type { Settings } from './settings';
 import { now } from './util';
+import { AppError } from './env';
 import { holdSale, type Item } from './earnings';
 import { SANCTIONED, prohibitedPlace } from './regions';
 import { withLease } from './locks';
-import { moneyAlertMail } from './mail';
+import { moneyAlertMail, riskCreatorMail } from './mail';
 
 export type Family = 'FRAUD' | 'SHAPE' | 'ABUSE' | 'MOVE' | 'LINK' | 'ACCOUNT' | 'CONTENT';
 export type Strength = 'weak' | 'strong' | 'conclusive';
@@ -517,8 +518,71 @@ export async function updateCase(env: Env, creatorId: string, facts: Facts | nul
     const codes = live.filter((s) => !s.shadow).map((s) => s.code);
     await moneyAlertMail(env, `risk case at L${level}${redline ? ' (red line)' : ''}`, [`Creator ${creatorId} is now at L${level} (${level >= 3 ? 'restricted' : 'review'}).`, `Active signals: ${codes.join(', ') || 'none'}.`, `Review by ${due ? new Date(due).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'soon'}. Held sales stay held until someone decides.`]).catch((e) => console.error('risk case mail failed', (e as Error).message));
   }
+  // the creator hears about a pause (L3) and its end, never about anything below it
+  const was = prev?.level ?? 0;
+  if (was < 3 && level >= 3) await riskCreatorMail(env, creatorId, 'paused', { reason: pauseReason(counted.map((s) => s.code)), until: due }).catch(() => false);
+  if (was >= 3 && level < 3) await riskCreatorMail(env, creatorId, 'cleared').catch(() => false);
   for (const [type, detail] of events) await logRisk(env, creatorId, 'system', type, detail, at);
   return { level, shadowLevel };
+}
+
+/** The reason category a paused creator is told (design §9): never which check fired. */
+export function pauseReason(codes: string[]): 'unauthorised' | 'connected' | 'closed' | 'review' {
+  if (codes.some((c) => c === 'closed_relink' || c === 'closed_relink_soft')) return 'closed';
+  if (codes.some((c) => SIGNALS[c as SignalCode]?.family === 'LINK' || c === 'shared_recipient' || c === 'shared_card')) return 'connected';
+  if (codes.some((c) => SIGNALS[c as SignalCode]?.family === 'FRAUD')) return 'unauthorised';
+  return 'review';
+}
+
+/**
+ * Whether the creator's withdrawals are paused (L3 or a reviewer's pause). Called by the payout run just before a
+ * withdrawal is funded, after evaluating the creator again, so a pause takes effect on evidence that arrived since the
+ * last queued evaluation.
+ */
+export async function withdrawalsPaused(env: Env, st: RiskSettings, creatorId: string): Promise<boolean> {
+  if (!st.risk_model_enabled) {
+    const m = await env.DB.prepare('SELECT manual_level FROM risk_cases WHERE creator_id = ?').bind(creatorId).first<{ manual_level: number | null }>();
+    return (m?.manual_level ?? 0) >= 3;
+  }
+  return (await evaluateCreator(env, st, creatorId, 'payout')).level >= 3;
+}
+
+/**
+ * D1: a creator's first withdrawal may skip the person's review when nothing about them has ever been raised: L0 with no
+ * signal ever recorded (shadow included), at least five different payers, and a payout name check that passed.
+ */
+export async function firstPayoutAutoPass(env: Env, st: RiskSettings, creatorId: string, verification: string | null | undefined): Promise<boolean> {
+  if (!st.risk_first_payout_auto || !st.risk_model_enabled || verification !== 'passed') return false;
+  if (await env.DB.prepare('SELECT 1 FROM risk_signals WHERE creator_id = ? LIMIT 1').bind(creatorId).first()) return false;
+  if (((await env.DB.prepare('SELECT level FROM risk_cases WHERE creator_id = ?').bind(creatorId).first<{ level: number }>())?.level ?? 0) > 0) return false;
+  const payers = await env.DB.prepare(`SELECT COUNT(DISTINCT payer) AS n FROM (SELECT COALESCE(o.user_id, x.gifted_by, x.user_id) AS payer FROM purchases x LEFT JOIN orders o ON o.id = x.order_id WHERE x.owner_id = ?1 AND x.status = 'paid' AND x.price_cents > 0
+      UNION ALL SELECT COALESCE(o.user_id, x.user_id) FROM skill_purchases x LEFT JOIN orders o ON o.id = x.order_id WHERE x.owner_id = ?1 AND x.status = 'paid' AND x.price_cents > 0)`).bind(creatorId).first<{ n: number }>();
+  return (payers?.n || 0) >= 5;
+}
+
+/** What the creator sees about their own case (design §9): a pause and its reason category, and the sales being checked. */
+export async function creatorRiskStatus(env: Env, creatorId: string, at = now()) {
+  const c = await env.DB.prepare('SELECT level, review_due_at FROM risk_cases WHERE creator_id = ?').bind(creatorId).first<{ level: number; review_due_at: number | null }>();
+  const paused = (c?.level ?? 0) >= 3;
+  const codes = paused ? (await env.DB.prepare("SELECT code FROM risk_signals WHERE creator_id = ? AND status IN ('active', 'confirmed') AND shadow = 0").bind(creatorId).all<{ code: string }>()).results.map((r) => r.code) : [];
+  // a held sale is shown as being checked only from day 14 (before that it is inside the normal review period anyway)
+  const checking = (await env.DB.prepare(`SELECT id, 'game' AS item FROM purchases WHERE owner_id = ?1 AND status = 'paid' AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' AND created_at <= ?2
+      UNION ALL SELECT id, 'skill' FROM skill_purchases WHERE owner_id = ?1 AND status = 'paid' AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' AND created_at <= ?2`).bind(creatorId, at - 14 * DAY).all<{ id: string; item: string }>()).results;
+  const appeal = await env.DB.prepare("SELECT id, created_at FROM risk_appeals WHERE creator_id = ? AND status = 'open' ORDER BY created_at DESC LIMIT 1").bind(creatorId).first<{ id: string; created_at: number }>();
+  return { paused, reason: paused ? pauseReason(codes) : null, until: paused ? c?.review_due_at ?? null : null, checking: checking.map((s) => s.id), appeal: appeal ? { id: appeal.id, at: appeal.created_at } : null };
+}
+
+/** A creator's request for a review (design §9): acknowledged at once, answered within the appeal target, admins emailed. */
+export async function fileAppeal(env: Env, st: RiskSettings, creatorId: string, statement: string, at = now()): Promise<{ id: string; due: number }> {
+  const text = String(statement || '').trim().slice(0, 4000);
+  if (text.length < 10) throw new AppError(400, 'Tell us a little more (at least 10 characters).', 'bad_request');
+  if (await env.DB.prepare("SELECT 1 FROM risk_appeals WHERE creator_id = ? AND status = 'open'").bind(creatorId).first()) throw new AppError(409, 'Your earlier request is still open. We will answer it first.', 'conflict');
+  const id = `ap_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`, due = at + businessHours(at, st.risk_review_sla_hours_appeal);
+  await env.DB.prepare('INSERT INTO risk_appeals (id, creator_id, case_ref, statement, status, created_at) VALUES (?, ?, ?, ?, \'open\', ?)').bind(id, creatorId, creatorId, text, at).run();
+  await logRisk(env, creatorId, creatorId, 'appeal', { id, due }, at);
+  await moneyAlertMail(env, 'a creator asked for a review', [`Creator ${creatorId} asked for a review of their risk case (${id}).`, `Answer by ${new Date(due).toISOString().slice(0, 16).replace('T', ' ')} UTC.`, `Their statement: ${text.slice(0, 1500)}`]).catch(() => 0);
+  await riskCreatorMail(env, creatorId, 'appeal').catch(() => false);
+  return { id, due };
 }
 
 export async function logRisk(env: Env, creatorId: string, actor: string, type: string, detail: Record<string, unknown>, at = now()): Promise<void> {
