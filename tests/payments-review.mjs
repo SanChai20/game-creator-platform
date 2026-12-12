@@ -365,3 +365,36 @@ test('decision 4: binding a payout account checks the live transfer requirements
   const prof = await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
   assert.ok(prof.wise_recipient_id);
 });
+
+test('R1: the live Wise client funds a transfer from the GBP balance, reading the balance id once', async () => {
+  const env = { WISE_API_BASE: 'https://api.wise-sandbox.com', WISE_API_TOKEN: 't', WISE_PROFILE_ID: '42' };
+  const calls = [], real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), body: init.body });
+    if (String(url).includes('/balances')) return new Response(JSON.stringify([{ id: 7, currency: 'GBP', amount: { value: 10, currency: 'GBP' } }]), { status: 200 });
+    return new Response(JSON.stringify({ type: 'BALANCE', status: 'COMPLETED', errorCode: null }), { status: 201 });
+  };
+  try {
+    const api = W.wise(env);
+    assert.deepEqual(await api.fund('1'), { status: 'COMPLETED' });
+    assert.deepEqual(await api.fund('2'), { status: 'COMPLETED' });
+    assert.equal(calls.filter((c) => c.url.includes('/balances')).length, 1, 'the balance id is cached per client');
+    assert.equal(JSON.parse(calls.at(-1).body).balanceId, 7);
+  } finally { globalThis.fetch = real; }
+});
+
+test('decision 1: a small inquiry whose refund failed is refunded when the event is retried, and a large one alerts only once', async () => {
+  const { autoRefundSmall } = await import('../src/refunds.ts');
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  assert.equal(await E.applyDispute(env, dispute('warning_needs_response')), 'held');
+  // the event is retried: the hold already exists, so applyDispute answers open, and the refund is tried again
+  assert.equal(await E.applyDispute(env, dispute('warning_needs_response')), 'open');
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ id: 're_auto', status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_1' }), { status: 200 });
+  try { assert.equal(await autoRefundSmall(env, 'pi_1', 'inquiry', 'dp_1', 1000, false), 'refunded'); }
+  finally { globalThis.fetch = real; }
+  assert.equal(row(env).status, 'refunded');
+  const big = await sale();
+  assert.equal(await autoRefundSmall(big, 'pi_1', 'inquiry', 'dp_2', 999, false), 'none', 'a later event on a large inquiry sends no second alert');
+});

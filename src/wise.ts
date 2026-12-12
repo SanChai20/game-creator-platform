@@ -324,9 +324,9 @@ export function wise(env: Env): WiseApi {
       return b ? toMinor(b.amount?.value ?? 0, 'GBP') : 0;
     },
   };
-  return api;
   // the GBP balance id does not change: read once per client (one payout run), not once per funding (R1)
   let balanceIdCache: number | null | undefined;
+  return api;
   async function gbpBalanceId(): Promise<number | null> {
     if (balanceIdCache !== undefined) return balanceIdCache;
     const list = await call<any[]>('GET', `/v4/profiles/${profile}/balances?types=STANDARD`).catch(() => null);

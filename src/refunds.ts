@@ -630,13 +630,14 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
  * full at once (the refund then ends the sale through the usual refund records); a larger sale stays held and an admin
  * is told. Once per warning or dispute (the Stripe call is keyed on it).
  */
-export async function autoRefundSmall(env: Env, pi: string, why: 'early_fraud_warning' | 'inquiry', ref: string, maxPence: number): Promise<'refunded' | 'alerted' | 'none'> {
+export async function autoRefundSmall(env: Env, pi: string, why: 'early_fraud_warning' | 'inquiry', ref: string, maxPence: number, alert = true): Promise<'refunded' | 'alerted' | 'none'> {
   const p = await env.DB.prepare("SELECT id, price_cents, COALESCE(refunded_cents, 0) AS refunded, currency FROM purchases WHERE payment_intent = ?1 AND status = 'paid' UNION ALL SELECT id, price_cents, COALESCE(refunded_cents, 0), currency FROM skill_purchases WHERE payment_intent = ?1 AND status = 'paid' LIMIT 1")
     .bind(pi).first<{ id: string; price_cents: number; refunded: number; currency: string }>();
   if (!p) return 'none';
   const left = p.price_cents - p.refunded;
   if (left <= 0) return 'none';
   if (p.currency !== 'gbp' || left > Math.max(0, maxPence)) {
+    if (!alert) return 'none';
     await moneyAlertMail(env, why === 'inquiry' ? 'a dispute inquiry needs a response' : 'an early fraud warning on a sale', [
       `Sale ${p.id} (${pi}, ${left} pence left) has ${why === 'inquiry' ? `inquiry ${ref}` : `early fraud warning ${ref}`}. Its earnings are held.`,
       why === 'inquiry' ? 'Respond to the inquiry in Stripe with evidence, or refund it in full to resolve it.' : 'Decide in Stripe whether to refund it; about 40% of warnings become fraud disputes.']).catch(() => 0);
