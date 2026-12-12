@@ -26,7 +26,7 @@ import { devMailOn, devOutbox, payoutActionMail, testMailbox } from '../mail';
 import { retryInbox } from '../stripe-inbox';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
 import { applyDispute, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
-import { authorizePayout, bindRecipient, cancelPayout, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
+import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
 import { autoRefundSmall, gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund, syncStripeRefunds } from '../refunds';
@@ -102,6 +102,7 @@ import { normalizeProjectIds } from '../mcp/scope';
 import { addSeen, clearSeen, seenList, setPrefs } from '../account-prefs';
 import { counterInfo, receiveCounter, receiveNotice, type NoticeInput } from '../copyright';
 import { creatorRiskStatus, fileAppeal } from '../risk';
+import { answerSafety, openSafetyCheck, recordSecurity } from '../safety';
 
 type App = { Bindings: Env; Variables: AppVariables };
 export const api = new Hono<App>();
@@ -568,6 +569,7 @@ api.post('/account/email', async (c) => {
   const t = now();
   const upd = await c.env.DB.prepare("UPDATE users SET email = ?, email_verified_at = ?, email_changed_at = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM users WHERE email = ? AND id != ?)").bind(r.email, t, t, u.id, r.email, u.id).run().catch(() => null);
   if (!upd?.meta.changes) throw new AppError(409, 'Another account uses this email.', 'email_taken');
+  await recordSecurity(c.env, u.id, 'email_changed', u.email).catch(() => 0);
   // codes and links still on their way to the old address stop working
   await c.env.DB.batch([
     c.env.DB.prepare('DELETE FROM email_codes WHERE email = ?').bind(u.email),
@@ -609,6 +611,7 @@ api.post('/account/passkeys', async (c) => {
   const name = cleanName(b.name) || passkeyName(c.req.header('user-agent') || '');
   await c.env.DB.prepare('INSERT INTO passkeys (id, user_id, public_key, alg, sign_count, transports, name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     .bind(pk.id, u.id, JSON.stringify(pk.jwk), pk.alg, pk.counter, JSON.stringify(pk.transports), name, now()).run();
+  await recordSecurity(c.env, u.id, 'passkey_added').catch(() => 0);
   return c.json({ ok: true, id: pk.id, name });
 });
 api.post('/account/passkeys/:id/rename', async (c) => {
@@ -620,7 +623,8 @@ api.post('/account/passkeys/:id/rename', async (c) => {
 api.post('/account/passkeys/:id/delete', async (c) => {
   const u = requireUser(c);
   await requireConfirmed(c);
-  await c.env.DB.prepare('DELETE FROM passkeys WHERE id = ? AND user_id = ?').bind(c.req.param('id'), u.id).run();
+  const del = await c.env.DB.prepare('DELETE FROM passkeys WHERE id = ? AND user_id = ?').bind(c.req.param('id'), u.id).run();
+  if (del.meta.changes) await recordSecurity(c.env, u.id, 'passkey_removed').catch(() => 0);
   return c.json({ ok: true });
 });
 
@@ -653,6 +657,7 @@ api.post('/account/2fa/disable', async (c) => {
   await requireConfirmed(c);
   await requireCode(c, u, b.code);
   await disableTwoFactor(c.env, u.id);
+  await recordSecurity(c.env, u.id, 'two_factor_off').catch(() => 0);
   return c.json({ ok: true });
 });
 api.post('/account/2fa/recovery-codes', async (c) => {
@@ -2938,8 +2943,19 @@ api.get('/console/earnings', async (c) => {
     fee_percent: s.platform_fee_percent, fee_open_percent: s.platform_fee_open_percent, skill_fee_percent: s.skill_fee_percent,
     game_sales: gameTotal, skill_sales: skills.total, by_skill: skills.by_game, by_game: byGame.results, orders: orders.results,
     payments: stripeReady(c.env), paid_games: !!s.paid_games_enabled, alipay: !!s.payout_alipay_enabled, user: pubUser(u),
-    risk: await creatorRiskStatus(c.env, u.id),
+    risk: await creatorRiskStatus(c.env, u.id), safety: await openSafetyCheck(c.env, u.id),
   });
+});
+
+// "Was this you?" (account safety track, risk model §8.4). Yes needs two-step verification; no locks payout details,
+// cancels withdrawals not yet sent and signs out every other session.
+api.post('/console/safety/:id', async (c) => {
+  const u = requireUser(c), b = await c.req.json<{ answer?: string }>().catch(() => ({} as { answer?: string }));
+  const yes = b.answer === 'yes';
+  if (yes) { await requireConfirmed(c); await requireMfa(c); }
+  if (!(await answerSafety(c.env, u.id, c.req.param('id'), yes))) throw new AppError(409, 'This check was already answered.', 'answered');
+  if (!yes) { await cancelUnfunded(c.env, u.id, 'Cancelled: you told us recent changes to your account were not you'); await endOtherSessions(c, u.id); }
+  return c.json({ ok: true });
 });
 
 // A creator's request for a review of a risk decision on their account (risk model design §9).

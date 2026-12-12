@@ -190,6 +190,17 @@ export async function riskCreatorMail(env: Env, userId: string, kind: 'paused' |
   return simpleMail(env, u.email, u.name || '', subject, lines, { href: `${origin || originOf(env)}/console/earnings`, label: 'Open your earnings' }).catch(() => false);
 }
 
+/** "Was this you?" (account safety track, risk model §8.4): to the address on file and to any earlier one. */
+export async function safetyCheckMail(env: Env, userId: string, earlier: string[] = [], origin?: string): Promise<number> {
+  const u = await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(userId).first<{ email: string | null; name: string | null }>();
+  const to = [...new Set([u?.email, ...earlier].filter(Boolean) as string[])];
+  let n = 0;
+  for (const a of to) if (await simpleMail(env, a, u?.name || '', 'was this you?', ['Your account\'s sign-in details and payout account were changed from a new device. Was this you?',
+    'Open your earnings and answer. Until you do, withdrawals not yet sent wait. If it was not you, choose "No, it wasn\'t me": we lock your payout details and sign out every other device.'],
+    { href: `${origin || originOf(env)}/console/earnings`, label: 'Open your earnings' }).catch(() => false)) n++;
+  return n;
+}
+
 // ---- requests to move a game to the main store (src/shelf-requests.ts) ---------------------------------------------
 /** Tells the admins a creator asked for their game to move from the New shelf to the main store. */
 export async function shelfRequestAdminMail(env: Env, r: { title: string; slug: string; author: string; note: string }, origin?: string): Promise<number> {

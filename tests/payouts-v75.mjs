@@ -382,7 +382,7 @@ test('by default (design D3) the single facts are flagged on the sale, not held;
   env.DB.sql.exec("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, commission_bps, fee_policy, platform_pence, creator_pence, created_at, buyer_ip_hash) VALUES ('ord_1', 'u_x', 'game', 'g1', 'u_x', 'u_maker', 'gbp', 1000, 1000, 1500, 'v7', 150, 850, 0, 'iphash1')");
   await sell(env, { userId: 'u_x', orderId: 'ord_1' });
   await sell(env, { email: 'x@studio.test' });
-  const rows = env.DB.sql.prepare('SELECT id, risk_hold, risk_flags FROM purchases ORDER BY created_at, id').all();
+  const rows = env.DB.sql.prepare('SELECT id, risk_hold, risk_flags FROM purchases ORDER BY rowid').all();
   assert.deepEqual(rows.map((r) => [r.risk_hold, JSON.parse(r.risk_flags)]), [[null, ['same_network']], [null, ['same_domain']]]);
   assert.equal(await chargeRiskCheck(env, S, 'game', rows[0].id, { riskLevel: 'elevated', outcome: 'authorized' }), null);
   assert.equal(await chargeRiskCheck(env, S, 'game', rows[1].id, { riskLevel: 'highest', outcome: 'authorized' }), 'Stripe Radar rated the payment highest risk');
@@ -570,4 +570,48 @@ test('risk model D1: with the switch on, a clean creator\'s first withdrawal ski
   b.env.DB.sql.exec("INSERT INTO risk_signals (id, creator_id, code, family, strength, status, shadow, redline, episode, first_seen, last_seen) VALUES ('x', 'u_maker', 'payer_concentration', 'SHAPE', 'weak', 'expired', 1, 0, 1, 0, 0)");
   await P.runPayouts(b.env, on, b.wise);
   assert.equal(b.env.DB.sql.prepare('SELECT hold_reason FROM payouts WHERE id = ?').get(b.q.id).hold_reason, 'first_payout_review');
+});
+
+// ---- account safety track (risk model §8.4) -------------------------------------------------------------------------
+const Sf = await import('../src/safety.ts');
+const takeover = (env, ua = 'ua2') => {
+  const t = Date.now();
+  env.DB.sql.exec(`INSERT INTO account_signins (user_id, at, ip_hash, ua_hash) VALUES ('u_maker', ${t - 10 * 86400000}, 'net1', 'ua1'), ('u_maker', ${t - 3600000}, 'net2', '${ua}')`);
+  env.DB.sql.exec(`INSERT INTO account_security (user_id, at, kind, old_email) VALUES ('u_maker', ${t - 1800000}, 'email_changed', 'old@x.test')`);
+};
+
+test('safety track: new device + sign-in change + payout change holds the withdrawal and asks; yes lets it go', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  takeover(env);
+  await P.runPayouts(env, S, wise);
+  const row = env.DB.sql.prepare('SELECT status, hold_reason, action_due_at FROM payouts WHERE id = ?').get(q.id);
+  assert.deepEqual([row.status, row.hold_reason], ['held', 'safety_hold']);
+  assert.ok(row.action_due_at > Date.now(), 'no answer: the usual step deadline cancels it');
+  const c = await Sf.openSafetyCheck(env, 'u_maker');
+  assert.ok(c);
+  await P.runPayouts(env, S, wise);
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM safety_checks').get().n, 1, 'asked once');
+  assert.equal(await Sf.answerSafety(env, 'u_maker', c.id, true), true);
+  await P.runPayouts(env, S, wise);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q.id).status, 'funding');
+  assert.equal(env.DB.sql.prepare("SELECT level FROM risk_cases WHERE creator_id = 'u_maker'").get()?.level ?? 0, 0, 'never a risk matter');
+});
+
+test('safety track: "not me" locks payout details and cancels what was not sent', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  takeover(env);
+  await P.runPayouts(env, S, wise);
+  const c = await Sf.openSafetyCheck(env, 'u_maker');
+  await Sf.answerSafety(env, 'u_maker', c.id, false);
+  assert.equal(await P.cancelUnfunded(env, 'u_maker', 'not me'), 1);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q.id).status, 'canceled');
+  await assert.rejects(P.bindRecipient(env, S, 'u_maker', GB, wise), (e) => e.code === 'payout_details_locked');
+  await assert.rejects(P.requestPayout(env, S, 'u_maker', 10000, wise), (e) => e.code === 'payout_details_locked');
+});
+
+test('safety track: a sign-in from a known device is not the pattern', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  takeover(env, 'ua1');
+  await P.runPayouts(env, S, wise);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q.id).status, 'funding');
 });

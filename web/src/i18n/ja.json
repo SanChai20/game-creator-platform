@@ -6528,5 +6528,16 @@
   "We are checking {n} of your sales": "{n} 件の販売を確認しています",
   "This usually takes up to 5 business days. Your other earnings are not affected.": "通常は最大 5 営業日かかります。その他の収益には影響しません。",
   "Ask for a review": "審査を依頼",
-  "What should we know about these sales?": "これらの販売について、知っておくべきことは何ですか？"
+  "What should we know about these sales?": "これらの販売について、知っておくべきことは何ですか？",
+  "Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.": "最近の変更はご本人ではないとのことでしたので、受取情報をロックしました。ロック解除はサポートにお問い合わせください。",
+  "This check was already answered.": "この確認にはすでに回答済みです。",
+  "Payout details unlocked.": "受取情報のロックを解除しました。",
+  "Unlock payout details": "受取情報のロックを解除",
+  "Your sign-in details and payout account changed recently from a new device. Answer \"Was this you?\" above to continue.": "最近、新しい端末からサインイン情報と受取口座が変更されました。続行するには、上の「ご本人ですか？」に回答してください。",
+  "Thanks. Your withdrawals continue.": "ありがとうございます。出金はそのまま進みます。",
+  "Your payout details are locked and other devices are signed out. We will contact you.": "受取情報をロックし、他の端末からサインアウトしました。こちらからご連絡します。",
+  "Was this you?": "ご本人ですか？",
+  "Yes, it was me": "はい、本人です",
+  "No, it wasn't me": "いいえ、本人ではありません",
+  "Your sign-in details and payout account were changed from a new device on {date}. Withdrawals not yet sent wait for your answer.": "{date} に新しい端末からサインイン情報と受取口座が変更されました。未送金の出金はご回答まで待機します。"
 }

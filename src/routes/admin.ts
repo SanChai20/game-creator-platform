@@ -37,6 +37,7 @@ import { adjustEarnings, adminPayouts, balanceOf, confirmReceipt, recordChecks, 
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
 import { riskAction, riskCase, riskQueue } from '../risk-admin';
+import { recordSecurity } from '../safety';
 
 export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
@@ -214,6 +215,7 @@ admin.patch('/users/:id', async (c) => {
   // turns two-factor off and they sign in with an email code alone (and can turn it on again from their account).
   if (b.two_factor === false) {
     await disableTwoFactor(c.env, id);
+    await recordSecurity(c.env, id, 'two_factor_off').catch(() => 0);
     console.log(JSON.stringify({ event: 'two_factor_reset', user: id, by: me.id }));
   }
   if (b.role === 'admin' || b.role === 'user') {
@@ -468,6 +470,12 @@ admin.post('/payouts/risk-holds/:item/:id/release', async (c) => {
   return c.json({ ok: true });
 });
 // The creator risk model (src/risk.ts, src/risk-admin.ts): the queue of cases, one case, and a reviewer's actions.
+// Account safety track (risk model §8.4): payout details locked after a creator said recent changes were not them.
+admin.post('/payouts/profiles/:id/unlock', async (c) => {
+  requireAdmin(c as any);
+  await c.env.DB.prepare('UPDATE payout_profiles SET payout_locked_at = NULL WHERE user_id = ?').bind(c.req.param('id')).run();
+  return c.json({ ok: true });
+});
 admin.get('/risk/cases', async (c) => c.json(await riskQueue(c.env, { shadow: c.req.query('shadow') === '1' })));
 admin.get('/risk/cases/:id', async (c) => c.json(await riskCase(c.env, c.req.param('id'))));
 admin.post('/risk/cases/:id/action', async (c) => {

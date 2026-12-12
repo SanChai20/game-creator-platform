@@ -6528,5 +6528,16 @@
   "We are checking {n} of your sales": "판매 {n}건을 확인하고 있습니다",
   "This usually takes up to 5 business days. Your other earnings are not affected.": "보통 영업일 기준 최대 5일이 걸립니다. 다른 수익에는 영향이 없습니다.",
   "Ask for a review": "검토 요청하기",
-  "What should we know about these sales?": "이 판매에 대해 저희가 알아야 할 내용은 무엇인가요?"
+  "What should we know about these sales?": "이 판매에 대해 저희가 알아야 할 내용은 무엇인가요?",
+  "Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.": "최근 변경이 본인이 한 것이 아니라고 알려 주셔서 수취 정보를 잠갔습니다. 잠금 해제는 고객 지원에 문의하세요.",
+  "This check was already answered.": "이 확인에는 이미 답변하셨습니다.",
+  "Payout details unlocked.": "수취 정보 잠금을 해제했습니다.",
+  "Unlock payout details": "수취 정보 잠금 해제",
+  "Your sign-in details and payout account changed recently from a new device. Answer \"Was this you?\" above to continue.": "최근 새 기기에서 로그인 정보와 수취 계좌가 변경되었습니다. 계속하려면 위의 '본인이 맞나요?'에 답하세요.",
+  "Thanks. Your withdrawals continue.": "감사합니다. 출금이 계속 진행됩니다.",
+  "Your payout details are locked and other devices are signed out. We will contact you.": "수취 정보를 잠그고 다른 기기에서 로그아웃했습니다. 연락드리겠습니다.",
+  "Was this you?": "본인이 맞나요?",
+  "Yes, it was me": "네, 제가 했습니다",
+  "No, it wasn't me": "아니요, 제가 아닙니다",
+  "Your sign-in details and payout account were changed from a new device on {date}. Withdrawals not yet sent wait for your answer.": "{date}에 새 기기에서 로그인 정보와 수취 계좌가 변경되었습니다. 아직 보내지 않은 출금은 답변을 기다립니다."
 }
