@@ -236,5 +236,11 @@
   "off": "关闭",
   "This payout account cannot be paid automatically yet. Choose another payout account or currency.": "此收款账户暂时无法自动付款，请选择其他收款账户或币种。",
   "This payout route is not available right now. Try again later or use another payout account.": "此收款渠道暂时不可用，请稍后再试或使用其他收款账户。",
-  "Too many requests right now. Try again in a moment.": "当前请求过多，请稍后再试。"
+  "Too many requests right now. Try again in a moment.": "当前请求过多，请稍后再试。",
+  "Countries where paid purchases are open, comma-separated ISO codes (UK and EU after VAT registration, and countries whose tax on digital sales starts above a threshold); empty opens every country except sanctioned ones": "开放付费购买的国家，用逗号分隔的 ISO 代码（英国和欧盟须先完成 VAT 登记，其余为数字销售税有注册门槛的国家）；留空则开放除受制裁国家以外的所有国家",
+  "Countries where creators can be paid, comma-separated ISO codes (local-currency routes Wise sends to); empty opens every country except sanctioned ones": "创作者可以收款的国家，用逗号分隔的 ISO 代码（Wise 可本地转账的币种所在国）；留空则开放除受制裁国家以外的所有国家",
+  "Calculate tax at checkout with Stripe Tax (turn on only after the tax registrations are added in the Stripe Dashboard); prices include tax": "结账时用 Stripe Tax 计算税款（在 Stripe 控制台添加税务登记后再开启）；价格含税",
+  "Stripe tax code for games and gifts (default: Video Games - downloaded - non subscription - with permanent rights)": "游戏和礼物的 Stripe 税码（默认：Video Games - downloaded - non subscription - with permanent rights）",
+  "Stripe tax code for build skills (default: General - Electronically Supplied Services)": "构建技能的 Stripe 税码（默认：General - Electronically Supplied Services）",
+  "Stripe tax code for creator licenses (default: Software as a service - business use)": "创作者许可的 Stripe 税码（默认：Software as a service - business use）"
 }

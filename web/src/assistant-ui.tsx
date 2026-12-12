@@ -286,7 +286,13 @@ function Panel({ onClose }: { onClose: () => void }) {
 export default function CreatorAssistant() {
   const [open, setOpen] = useState(false);
   useEffect(() => {
+    const on = (e: Event) => { if ((e as CustomEvent).detail !== 'assistant') setOpen(false); };
+    addEventListener('hc:dock-open', on);
+    return () => removeEventListener('hc:dock-open', on);
+  }, []);
+  useEffect(() => {
     if (!open) return;
+    dispatchEvent(new CustomEvent('hc:dock-open', { detail: 'assistant' }));
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
     addEventListener('keydown', k);
     document.documentElement.classList.add('as-open');

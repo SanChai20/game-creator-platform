@@ -1,4 +1,5 @@
 // The web app's API: accounts, marketplace, play sessions, purchases, the creator console and billing.
+import { countryOpen, requestCountry } from '../regions';
 import { dropGrantLinks } from '../grant-links';
 import { deviceFilter } from '../go-live';
 import { consoleDeploy, consoleUploadUrl } from '../console-deploy';
@@ -27,7 +28,7 @@ import { authorizePayout, bindRecipient, cancelPayout, confirmReceipt, payoutReq
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
 import { autoRefundSmall, gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund, syncStripeRefunds } from '../refunds';
-import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, creatorCases, creatorRefund, creatorWrite, escalate } from '../purchase-help';
+import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, CASE_FILTERS, creatorCases, creatorRefund, type CaseFilter, creatorWrite, escalate } from '../purchase-help';
 import { liveSkill, setSkillPrice, skillCopied, skillCoverage, skillLangCodes, skillSalesOf, storeItem, storeList } from '../skills';
 import { enqueue } from '../pipeline';
 import { matureOf } from '../../web/src/gamemeta';
@@ -1845,6 +1846,10 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   // currency can never be charged as pence.
   if (!settings.gbp_prices_confirmed) throw new AppError(409, 'Purchases open again shortly: prices are being set in pounds.', 'prices_unconfirmed');
   if (!Number.isInteger(amount) || amount < MIN_CHARGE_PENCE) throw new AppError(409, 'This price is below the smallest card payment.', 'price_too_low');
+  // Paid purchases are open only where HearthCade may sell without an unmet tax registration (src/regions.ts, terms §8).
+  // The buyer's country is where Cloudflare places the request; a local run without Cloudflare is not checked.
+  const where = requestCountry(c.req.raw);
+  if (where !== null && !countryOpen(settings.paid_sale_countries, where)) throw new AppError(409, 'Paid purchases are not available in your country or region yet. Free games are. The Purchase Terms list where we sell.', 'sale_region');
   if (!platformSale) {
     const seller = await sellerOf(c.env, metadata.project_id);
     if (!seller.ready) throw new AppError(409, 'This game is not for sale right now.', 'not_for_sale');
@@ -1885,6 +1890,8 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   await c.env.DB.prepare(`INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, discount, creator_discount_pence, platform_subsidy_pence, commission_bps, open_implementation, fee_policy, platform_pence, creator_pence, consent_at, created_at, buyer_ip_hash)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(orderId, u.id, saleKind, metadata.project_id || null, o.beneficiary || u.id, platformSale ? null : o.owner || null, CURRENCY, o.listPence ?? amount, amount, discount ? JSON.stringify({ ...discount, funded_by: 'creator' }) : null, creatorDiscount, subsidy, bps, o.open ? 1 : 0, FEE_POLICY, sp.platform, sp.creator, consentAt, t0, await ipHash(c.env, c.req.raw)).run();
+  const taxOn = !!settings.stripe_tax_enabled;
+  const taxCode = String((saleKind === 'license' ? settings.tax_code_license : saleKind === 'skill' ? settings.tax_code_skill : settings.tax_code_game) || '').trim();
   const meta = { ...metadata, order_id: orderId, ...(consentAt ? { immediate_access_consent_at: new Date(consentAt).toISOString() } : {}) };
   const session = await stripe<{ id: string; url: string }>(c.env, 'POST', '/checkout/sessions', {
     // Horylo LLC is the merchant of record itself, so Stripe's Managed Payments (Stripe as merchant of record), which new
@@ -1894,7 +1901,9 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
     locale: CHECKOUT_LOCALE[lang],
     mode: 'payment', integration_identifier: 'hearthcade_checkout_kqzvmrtd', client_reference_id: u.id, customer_email: u.email, metadata: meta,
     payment_intent_data: { metadata: meta },
-    line_items: { 0: { quantity: 1, price_data: { currency: CURRENCY, unit_amount: amount, product_data: { name, description: `Sold by ${OPERATOR.name} on ${brand}` } } } },
+    line_items: { 0: { quantity: 1, price_data: { currency: CURRENCY, unit_amount: amount, ...(taxOn ? { tax_behavior: 'inclusive' } : {}), product_data: { name, description: `Sold by ${OPERATOR.name} on ${brand}`, ...(taxOn && taxCode ? { tax_code: taxCode } : {}) } } } },
+    // Stripe Tax (setting stripe_tax_enabled): the listed price includes any tax; Checkout asks for the billing address it needs
+    ...(taxOn ? { automatic_tax: { enabled: true }, billing_address_collection: 'required' } : {}),
     // GBP is the integration currency; Adaptive Pricing may show an eligible buyer their own currency (kept as evidence
     // on the sale), and buyer Alipay is outside the launch payment methods.
     adaptive_pricing: { enabled: true },
@@ -2138,8 +2147,10 @@ api.get('/console/purchase-help', async (c) => {
   const u = requireUser(c);
   c.header('cache-control', 'private, no-store');
   const pg = parsePage((k) => c.req.query(k), 10, 50);
-  const [r, s] = await Promise.all([creatorCases(c.env, u.id, { limit: pg.limit, offset: pg.offset }), getSettings(c.env)]);
-  return c.json({ cases: r.cases, waiting: r.waiting, escalate_hours: s.purchase_help_escalate_hours, ...pageMeta(r.total, pg.page, pg.per_page) });
+  const f = c.req.query('filter') as CaseFilter | undefined;
+  const filter = f && CASE_FILTERS.includes(f) ? f : null;
+  const [r, s] = await Promise.all([creatorCases(c.env, u.id, { limit: pg.limit, offset: pg.offset, filter }), getSettings(c.env)]);
+  return c.json({ cases: r.cases, waiting: r.waiting, counts: r.counts, all: r.all, escalate_hours: s.purchase_help_escalate_hours, ...pageMeta(r.total, pg.page, pg.per_page) });
 });
 api.get('/console/purchase-help/:id', async (c) => {
   const u = requireUser(c);

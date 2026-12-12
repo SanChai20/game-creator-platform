@@ -7,7 +7,6 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, date, dateTime, Fail, Link, locale, money, navigate, num, query, t, gbp, useAct, useApp, useData } from '../lib';
 import { ask } from '../ask';
 import { Badge, Button, Field, Fold, Help, Input, KeyValue, ListPager, Modal, Notice, Segmented, Select, Stat, StatusBadge, Table } from '../ui';
-import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
 import { Skeleton, SkBtn, SkRows, SkT, SkTable } from '../ui/skeleton';
 
 function orderStatus(o: any) {
@@ -109,13 +108,16 @@ function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
 
 /** Every ISO 3166 country code; names come from the browser in the reader's language. */
 const ISO = 'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW'.split(' ');
-/** Where a US business cannot send money (src/payouts.ts NO_PAYOUT_COUNTRIES). */
+/** Where a US business cannot send money (src/regions.ts SANCTIONED). */
 const NO_PAYOUT = ['CU', 'IR', 'KP', 'SY', 'RU', 'BY'];
 const CURRENCIES = ['GBP', 'EUR', 'USD', 'CAD', 'AUD', 'NZD', 'JPY', 'HKD', 'SGD', 'CNY', 'KRW', 'MXN', 'BRL', 'INR', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'RON', 'TRY', 'ZAR', 'IDR', 'MYR', 'PHP', 'THB', 'VND', 'AED', 'ILS'];
-function countries(): [string, string][] {
+/** The countries creators can be paid in (setting payout_countries, src/payouts.ts payoutCountryOpen). */
+function countries(settings: Record<string, unknown>): [string, string][] {
   let dn: Intl.DisplayNames | null = null;
   try { dn = new Intl.DisplayNames([locale()], { type: 'region' }); } catch { /* older browser: codes only */ }
-  return ISO.filter((c) => !NO_PAYOUT.includes(c)).map((c): [string, string] => [c, dn?.of(c) || c]).sort((a, b) => a[1].localeCompare(b[1], locale()));
+  const open = String(settings.payout_countries ?? '').toUpperCase().split(/[\s,]+/).filter(Boolean);
+  const ok = (c: string) => !NO_PAYOUT.includes(c) && (!open.length || open.includes(c) || (c === 'CN' && !!settings.payout_alipay_enabled));
+  return ISO.filter(ok).map((c): [string, string] => [c, dn?.of(c) || c]).sort((a, b) => a[1].localeCompare(b[1], locale()));
 }
 /** The tax form for a country and type (src/payouts.ts setProfile checks the same). */
 const taxFormFor = (country: string, entity: string) => (country === 'US' ? 'W-9' : entity === 'company' ? 'W-8BEN-E' : 'W-8BEN');
@@ -141,7 +143,8 @@ export const EarningsSkeleton = () => (
 function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: () => void; onSaved: () => void }) {
   const { busy, act } = useAct();
   const [f, setF] = useState(() => ({ legal_name: profile?.legal_name || '', entity: profile?.entity || 'individual', country: profile?.country || '', currency: profile?.currency || 'GBP', confirm: false, accept: false }));
-  const list = useMemo(countries, []);
+  const { config } = useApp();
+  const list = useMemo(() => countries(config.settings), [config.settings]);
   const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
   const form = f.country ? taxFormFor(f.country, f.entity) : '';
   const save = () => act('save', async () => { await api('/console/payout-profile', { method: 'PUT', body: { ...f, tax_form: form } }); onSaved(); onClose(); }, t('Payout details saved. We check your identity and tax details before you can link a payout account.', '收款资料已保存。我们会先核对你的身份和税务资料，之后你才能绑定收款账户。'));
@@ -409,47 +412,13 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
   );
 }
 
-/** Buyers' messages about their purchases (src/purchase-help.ts): the ones waiting for the creator's answer first. An
- *  email about a new message links here with ?case=<id>, which opens that conversation. */
-function BuyerMessages({ stamp, onRefund }: { stamp: number; onRefund: () => void }) {
-  const [page, setPage] = useState(1);
-  const [openId, setOpenId] = useState<string | null>(() => query().get('case'));
-  const { data, error, reload } = useData<any>(`/console/purchase-help?page=${page}&per_page=10`);
-  useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (error && !data) return null;
-  if (!data?.total) return null;
-  return (
-    <section className="ap-sec">
-      <header>
-        <h2>{t('Buyer messages', '买家留言')}</h2>
-        <Help label={t('About buyer messages', '关于买家留言')} text={t('Buyers can write to you about a game or skill they bought. Neither side sees the other\'s email address. If you cannot agree, the buyer can ask the platform to step in, and the platform may refund the sale, which takes your share of it back.', '买家可以就购买的游戏或技能联系你。双方都看不到对方的邮箱地址。如果无法达成一致，买家可以请平台介入，平台可能会退款，并扣回你在该笔销售中的分成。')} />
-        <span className="hc-spacer" />
-        {data.waiting > 0 && <Badge tone="warn">{t('{n} waiting for you', '{n} 条待回复', { n: data.waiting })}</Badge>}
-      </header>
-      <div className="ph-list">
-        {data.cases.map((x: any) => (
-          <button key={x.id} type="button" className="surface-sub ph-row" onClick={() => setOpenId(x.id)} aria-haspopup="dialog">
-            <span><b>{x.title}</b> <span className="hc-mute">· {x.buyer_name || '—'} · {topicLabel(x.topic)}</span></span>
-            <span className="hc-row" style={{ gap: 6 }}>{x.status !== 'resolved' && x.last_from === 'buyer' && <Badge tone="warn">{t('Needs your answer', '待你回复')}</Badge>}<CaseStatusBadge c={x} /></span>
-            <small className="hc-mute">{dateTime(x.updated_at)} · {x.last_body || ''}</small>
-          </button>
-        ))}
-      </div>
-      <ListPager flush page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
-      {openId && (
-        <ChatDialog viewer="creator" caseId={openId} title={data.cases.find((x: any) => x.id === openId)?.title || t('Buyer message', '买家留言')} escalateHours={data.escalate_hours}
-          onClose={() => { setOpenId(null); void reload(); }} onChanged={(x) => { void reload(); if (x?.resolution === 'refunded') onRefund(); }} />
-      )}
-    </section>
-  );
-}
-
 export function Earnings() {
   const { refresh } = useApp();
   const { data, error, loading, reload } = useData<any>('/console/earnings?summary=1');
   const [stamp, setStamp] = useState(0);
-  // old links back from Stripe's selling-account setup (before payments v5) land here: drop their query
-  useEffect(() => { const q = query(); if (q.get('seller') || q.get('dashboard')) navigate('/console/earnings', true); }, []);
+  // old links back from Stripe's selling-account setup (before payments v5) land here: drop their query; an older email
+  // about a buyer's message (?case=) opens it in the buyer messages inbox
+  useEffect(() => { const q = query(); if (q.get('case')) navigate(`/console/messages?case=${encodeURIComponent(q.get('case')!)}`, true); else if (q.get('seller') || q.get('dashboard')) navigate('/console/earnings', true); }, []);
 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   if (loading && !data) return <EarningsSkeleton />;
@@ -475,7 +444,6 @@ export function Earnings() {
         <Stat label={t('To you', '归你所得')} value={gbp((g.net || 0) + (k.net || 0))} sub={t('your share of sales', '你的销售分成')} />
       </div>
 
-      <BuyerMessages stamp={stamp} onRefund={() => setStamp((n) => n + 1)} />
       <OrdersCard stamp={stamp} />
       <ByGameCard stamp={stamp} />
       <BySkillCard stamp={stamp} />
