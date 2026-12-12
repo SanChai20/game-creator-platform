@@ -288,17 +288,24 @@ export async function fillRefundFx(env: Env, max = 10): Promise<number> {
   const rows = (await env.DB.prepare(`SELECT r.id, r.amount, lower(r.currency) AS currency, r.purchase_id, COALESCE(x.price_cents, y.price_cents) AS price_cents, lower(COALESCE(x.currency, y.currency)) AS own,
       lower(COALESCE(x.presentment_currency, y.presentment_currency)) AS pcur, COALESCE(x.presentment_amount, y.presentment_amount) AS pamount
     FROM stripe_refunds r LEFT JOIN purchases x ON x.id = r.purchase_id LEFT JOIN skill_purchases y ON y.id = r.purchase_id
-    WHERE r.status = 'succeeded' AND r.fx_cents IS NULL AND r.currency IS NOT NULL AND r.purchase_id IS NOT NULL LIMIT ?`).bind(max)
+    WHERE r.status = 'succeeded' AND r.fx_cents IS NULL AND r.currency IS NOT NULL AND r.purchase_id IS NOT NULL AND (r.fx_retry_at IS NULL OR r.fx_retry_at <= ?2)
+    ORDER BY r.fx_retry_at IS NOT NULL, r.fx_retry_at LIMIT ?1`).bind(max, now())
     .all<{ id: string; amount: number; currency: string; purchase_id: string; price_cents: number | null; own: string | null; pcur: string | null; pamount: number | null }>()).results;
   let n = 0;
   for (const r of rows) {
     const own = r.own || 'gbp';
     // a refund in the order's own currency has no exchange difference
     if (r.currency === own || !r.price_cents) { await env.DB.prepare('UPDATE stripe_refunds SET fx_cents = 0 WHERE id = ? AND fx_cents IS NULL').bind(r.id).run(); continue; }
-    if (r.currency !== r.pcur || !(r.pamount! > 0)) { console.error('refund currency matches neither the order nor what the buyer paid', r.id, r.currency); continue; }
+    // a row that cannot be checked now waits, longer each time (audit R15), so it never keeps the others out of the run;
+    // one that can never be checked is set aside for an admin at once
+    if (r.currency !== r.pcur || !(r.pamount! > 0)) {
+      console.error('refund currency matches neither the order nor what the buyer paid', r.id, r.currency);
+      await fxLater(env, r.id, true, `refund ${r.id} is in ${r.currency}, which is neither the order's currency nor what the buyer paid`);
+      continue;
+    }
     const rf = await stripe<any>(env, 'GET', `/refunds/${encodeURIComponent(r.id)}`, { 'expand[]': 'balance_transaction' }).catch((e) => { console.warn('refund lookup failed', r.id, (e as Error).message); return null; });
     const bt = rf?.balance_transaction;
-    if (!bt || typeof bt !== 'object' || String(bt.currency).toLowerCase() !== own) continue;   // not settled yet, or not in GBP: tried again later
+    if (!bt || typeof bt !== 'object' || String(bt.currency).toLowerCase() !== own) { await fxLater(env, r.id, false, `refund ${r.id} has no settled ${own.toUpperCase()} balance transaction`); continue; }   // not settled yet, or not in GBP: tried again later
     const gbp = Math.abs(Math.round(bt.amount || 0)), share = Math.round(r.amount * r.price_cents / r.pamount!), fx = gbp - share;
     const guard = { sql: 'EXISTS (SELECT 1 FROM stripe_refunds WHERE id = ? AND fx_cents = ?)', args: [r.id, fx] };
     const [u] = await env.DB.batch([
@@ -308,6 +315,15 @@ export async function fillRefundFx(env: Env, max = 10): Promise<number> {
     if (u.meta.changes) n++;
   }
   return n;
+}
+
+/** Puts off an exchange check that could not be done: a growing wait, and after REFUND_JOB_TRIES (or at once when it can
+ *  never be done) it is set aside and an admin is told once. */
+async function fxLater(env: Env, id: string, never: boolean, why: string): Promise<void> {
+  const r = await env.DB.prepare('UPDATE stripe_refunds SET fx_attempts = fx_attempts + 1 WHERE id = ? AND fx_cents IS NULL RETURNING fx_attempts').bind(id).first<{ fx_attempts: number }>();
+  const tries = r?.fx_attempts ?? 0, dead = never || tries >= REFUND_JOB_TRIES;
+  await env.DB.prepare('UPDATE stripe_refunds SET fx_retry_at = ? WHERE id = ?').bind(dead ? 8.64e15 : now() + refundJobWait(tries), id).run();
+  if (dead && (never ? tries === 1 : tries === REFUND_JOB_TRIES)) await moneyAlertMail(env, 'a refund\'s exchange check was set aside', [`${why}.`, 'Compare the refund with its balance transaction in Stripe and book any difference by hand.']).catch(() => 0);
 }
 
 /** Emails the admins when a refund failed; the Admin Money page lists failures until one is resolved. */
@@ -623,17 +639,35 @@ export async function removalRefunds(env: Env, pay: RefundPay = stripePay(env), 
   return (await withLease(env, 'removal_refunds', 10 * 60000, () => removalRefundsRun(env, pay, max, origin))) ?? 0;
 }
 
+/** Attempts before a refund job is set aside for an admin (a dead letter): about a day and a half of growing waits. */
+export const REFUND_JOB_TRIES = 8;
+/** Wait before the next attempt of a refund job that failed `attempts` times: 2, 4, 8 … minutes, at most 6 hours. */
+export const refundJobWait = (attempts: number) => Math.min(6 * 3600000, 60000 * 2 ** Math.min(attempts, 12));
+
 async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?: string): Promise<number> {
-  const s = await getSettings(env);
-  const games = (await env.DB.prepare("SELECT id FROM projects WHERE status = 'removed' AND removal_refunds = 1 LIMIT 5").all<{ id: string }>()).results;
+  const s = await getSettings(env), t = now();
+  // Each purchase is its own job (audit R15): one that keeps failing waits longer each time and, after REFUND_JOB_TRIES,
+  // is set aside for an admin, so it never holds back the other purchases or games. Only games with a purchase due now
+  // are read; a game is done once nothing but set-aside purchases is left.
+  const due = "p.status = 'paid' AND p.gifted_by IS NULL AND p.provider = 'stripe' AND p.price_cents > 0 AND p.refund_job_attempts < ?2";
+  const games = (await env.DB.prepare(`SELECT g.id FROM projects g WHERE g.status = 'removed' AND g.removal_refunds = 1 AND (
+      EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND ${due} AND (p.refund_job_retry_at IS NULL OR p.refund_job_retry_at <= ?1))
+      OR NOT EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND ${due})) LIMIT 5`).bind(t, REFUND_JOB_TRIES).all<{ id: string }>()).results;
   let n = 0;
   for (const g of games) {
-    const rows = (await env.DB.prepare("SELECT id FROM purchases WHERE project_id = ? AND status = 'paid' AND gifted_by IS NULL AND provider = 'stripe' AND price_cents > 0 LIMIT ?").bind(g.id, max - n).all<{ id: string }>()).results;
+    const rows = (await env.DB.prepare(`SELECT p.id, p.refund_job_attempts AS attempts FROM purchases p WHERE p.project_id = ?3 AND ${due} AND (p.refund_job_retry_at IS NULL OR p.refund_job_retry_at <= ?1) ORDER BY p.refund_job_retry_at IS NOT NULL, p.refund_job_retry_at LIMIT ?4`)
+      .bind(t, REFUND_JOB_TRIES, g.id, max - n).all<{ id: string; attempts: number }>()).results;
     for (const r of rows) {
       try { await adminRefund(env, s, 'removal', r.id, pay, origin); n++; }
-      catch (e) { console.error('removal refund failed', r.id, String(e)); }   // tried again on the next run
+      catch (e) {
+        const tries = r.attempts + 1;
+        console.error('removal refund failed', r.id, tries, String(e));
+        await env.DB.prepare('UPDATE purchases SET refund_job_attempts = ?, refund_job_retry_at = ? WHERE id = ?').bind(tries, now() + refundJobWait(tries), r.id).run();
+        if (tries >= REFUND_JOB_TRIES) await moneyAlertMail(env, 'a removal refund was set aside', [`Purchase ${r.id} of removed game ${g.id} could not be refunded after ${tries} attempts (${String(e).slice(0, 200)}).`, 'Refund it by hand in Stripe or Admin, then mark the case done. The other buyers are refunded as usual.']).catch(() => 0);
+      }
     }
-    if (!rows.length) await env.DB.prepare('UPDATE projects SET removal_refunds = 0 WHERE id = ?').bind(g.id).run();
+    const left = await env.DB.prepare(`SELECT 1 FROM purchases p WHERE p.project_id = ?3 AND ${due} LIMIT 1`).bind(t, REFUND_JOB_TRIES, g.id).first();
+    if (!left) await env.DB.prepare('UPDATE projects SET removal_refunds = 0 WHERE id = ?').bind(g.id).run();
     if (n >= max) break;
   }
   return n;
