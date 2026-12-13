@@ -235,13 +235,15 @@ function WorkbenchPage() {
 // ----- connecting a computer -------------------------------------------------------------------------------------------
 function PairApproval({ code, onDone }: { code: string; onDone: () => void }) {
   const { toast } = useApp(), { busy, act } = useAct();
-  const d = useData<{ code: string; host: string; agent: string; cwd: string | null; os: string | null; from: string | null; elsewhere: boolean; projects: { id: string; title: string; status: string }[] }>(`/acp/pair/${encodeURIComponent(code)}`);
+  const d = useData<{ code: string; host: string; agent: string; cwd: string | null; os: string | null; from: string | null; elsewhere: boolean; invited_only?: boolean; projects: { id: string; title: string; status: string }[] }>(`/acp/pair/${encodeURIComponent(code)}`);
   const [scope, setScope] = useState<'all' | 'selected'>('all'), [picked, setPicked] = useState<string[]>([]), [q, setQ] = useState('');
   if (d.error) return <Notice tone="bad" title={t('This code cannot be used', '此代码无法使用')} actions={<Button size="sm" onClick={onDone}>{t('Close', '关闭')}</Button>}>{d.error.message}</Notice>;
   if (!d.data) return <Card pad><Skeleton><SkRows n={3} thumb={false} /></Skeleton></Card>;
   const p = d.data, list = p.projects.filter((x) => !q || x.title.toLowerCase().includes(q.toLowerCase()));
+  // without a creator license: only projects the account was invited to, picked by name (never "all")
+  const invited = !!p.invited_only, sc = invited ? 'selected' : scope;
   const decide = (decision: 'approve' | 'deny') => act('pair', async () => {
-    await api(`/acp/pair/${encodeURIComponent(code)}`, { method: 'POST', body: { decision, project_scope: scope, project_ids: picked } });
+    await api(`/acp/pair/${encodeURIComponent(code)}`, { method: 'POST', body: { decision, project_scope: sc, project_ids: picked } });
     toast(decision === 'approve' ? t('Connected. Your agent appears here in a moment.', '已连接。你的智能体马上会出现在这里。') : t('Declined.', '已拒绝。'));
     onDone();
   });
@@ -258,9 +260,10 @@ function PairApproval({ code, onDone }: { code: string; onDone: () => void }) {
         {p.elsewhere && <Notice tone="bad" title={t('This request comes from another country than you', '此请求来自与你不同的国家')}>{t('If you did not just run the command yourself, decline it.', '如果这不是你刚刚运行的命令，请拒绝。')}</Notice>}
         <fieldset className="wb-scope">
           <legend><Label help={t('Limits what the agents on this computer can reach. They can read, change and deploy only these games, and cannot see your other ones.', '限制这台电脑上的智能体可访问的范围。它们只能读取、修改和部署这些游戏，看不到你的其他游戏。')}>{t('Which games may its agents work on?', '它的智能体可以处理哪些游戏？')}</Label></legend>
-          <label className={scope === 'all' ? 'on' : ''}><input type="radio" name="scope" checked={scope === 'all'} onChange={() => setScope('all')} /><span><b>{t('All my games', '我的全部游戏')}</b><small>{t('Including games created later.', '包括之后创建的游戏。')}</small></span></label>
-          <label className={scope === 'selected' ? 'on' : ''}><input type="radio" name="scope" checked={scope === 'selected'} onChange={() => setScope('selected')} disabled={!p.projects.length} /><span><b>{t('Only the games I pick', '仅我选择的游戏')}</b><small>{p.projects.length ? t('It cannot see or create other games.', '它无法查看或创建其他游戏。') : t('You have no games yet.', '你还没有游戏。')}</small></span></label>
-          {scope === 'selected' && (
+          {invited && <p className="dim fs-sm">{t('Without a creator license, the workbench works only on the projects you were invited to. Pick them below.', '没有创作者许可时，工作台只能用于你受邀加入的项目。请在下面选择。')}</p>}
+          {!invited && <label className={scope === 'all' ? 'on' : ''}><input type="radio" name="scope" checked={scope === 'all'} onChange={() => setScope('all')} /><span><b>{t('All my games', '我的全部游戏')}</b><small>{t('Including games created later.', '包括之后创建的游戏。')}</small></span></label>}
+          <label className={sc === 'selected' ? 'on' : ''}><input type="radio" name="scope" checked={sc === 'selected'} onChange={() => setScope('selected')} disabled={!p.projects.length} /><span><b>{t('Only the games I pick', '仅我选择的游戏')}</b><small>{p.projects.length ? t('It cannot see or create other games.', '它无法查看或创建其他游戏。') : t('You have no games yet.', '你还没有游戏。')}</small></span></label>
+          {sc === 'selected' && (
             <div className="wb-pick">
               {p.projects.length > 8 && <input className="input" type="search" placeholder={t('Search your games', '搜索你的游戏')} value={q} onChange={(e) => setQ(e.target.value)} />}
               <div className="wb-pick-list">{list.map((x) => <label key={x.id}><input type="checkbox" checked={picked.includes(x.id)} onChange={(e) => setPicked((v) => e.target.checked ? [...v, x.id] : v.filter((y) => y !== x.id))} /> {x.title}</label>)}</div>
@@ -268,7 +271,7 @@ function PairApproval({ code, onDone }: { code: string; onDone: () => void }) {
           )}
         </fieldset>
         <div className="row wrapx">
-          <Button variant="primary" onClick={() => decide('approve')} disabled={busy === 'pair' || (scope === 'selected' && !picked.length)}>{t('Connect', '连接')}</Button>
+          <Button variant="primary" onClick={() => decide('approve')} disabled={busy === 'pair' || (sc === 'selected' && !picked.length)}>{t('Connect', '连接')}</Button>
           <Button onClick={() => decide('deny')} disabled={busy === 'pair'}>{t('Decline', '拒绝')}</Button>
         </div>
       </div>

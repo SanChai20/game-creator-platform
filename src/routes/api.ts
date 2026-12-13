@@ -102,7 +102,7 @@ import { acquire, release } from '../locks';
 // @ts-ignore plain JS module
 import { claimGuest, guestProgress } from '../session-binding.js';
 import { pushTo, socialHub } from '../social';
-import { acpControl, revokeAccountAccess } from '../acp-control';
+import { acpControl, revokeAccountAccess, revokeLicensedAccess } from '../acp-control';
 import { askForGift, cancelGiftRequest, checkGift, declineGift, gameGiftState, giftDelivered, giftableFriends, giftOverview, giftsOn } from '../gifts';
 // @ts-ignore plain JS module
 import { ensureProfile, relation, renameStmt } from '../social-rules.js';
@@ -2385,7 +2385,7 @@ async function revokeCreatorFee(env: Env, paymentIntent: string, status: 'refund
   if (r.meta.changes) { if (status === 'refunded') await bookLicenseRefunds(env, pay.id, paymentIntent); else await bookLicenseChange(env, pay.id, 'license_dispute'); }   // F16
   await syncLicense(env, pay.user_id);   // any other paid grant (an admin grant, a later payment) still counts
   const u = await userById(env, pay.user_id);
-  if (u && !u.creator) await revokeAccountAccess(env, pay.user_id).catch(() => {});
+  if (u && !u.creator) await revokeLicensedAccess(env, pay.user_id).catch(() => {});   // work on projects they were invited to goes on
 }
 
 /**
@@ -2402,7 +2402,7 @@ async function settleLicenseRefunds(env: Env, pi: string, total?: number): Promi
   const out = await followLicenseRefunds(env, pay, pi, total, (lines) => moneyAlertMail(env, 'a failed license refund met another license', lines));
   if (out === 'revoked') {
     const u = await userById(env, pay.user_id);
-    if (u && !u.creator) await revokeAccountAccess(env, pay.user_id).catch(() => {});
+    if (u && !u.creator) await revokeLicensedAccess(env, pay.user_id).catch(() => {});   // work on projects they were invited to goes on
   }
 }
 

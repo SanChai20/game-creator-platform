@@ -6965,5 +6965,7 @@
   "You are preparing this for the project's owner, who is always the one paid: the person or company named here must be the owner. The owner confirms it, with their own declarations, before anything changes.": "你是在替專案擁有者準備這些資料。收款人永遠是擁有者：這裡填寫的個人或公司必須是擁有者本人。擁有者本人確認並作出聲明後，資料才會更改。",
   "Payee: {name} ({kind}), {country}, paid in {cur}, tax form {form}": "收款人：{name}（{kind}），{country}，以 {cur} 收款，稅表 {form}",
   "Payout account: {type}{last4} in the name of {name}, paid in {cur}": "收款帳戶：{type}{last4}，戶名 {name}，以 {cur} 收款",
-  "The owner's tax form is {form}. Only the owner signs it.": "擁有者需要提交的稅表是 {form}，只能由擁有者本人簽署。"
+  "The owner's tax form is {form}. Only the owner signs it.": "擁有者需要提交的稅表是 {form}，只能由擁有者本人簽署。",
+  "Without a creator license, the workbench works only on the projects you were invited to. Connect this machine again and choose those projects.": "沒有創作者授權時，工作台只能用於你受邀加入的專案。請重新連接這台電腦並選擇這些專案。",
+  "Without a creator license, the workbench works only on the projects you were invited to. Pick them below.": "沒有創作者授權時，工作台只能用於你受邀加入的專案。請在下面選擇。"
 }

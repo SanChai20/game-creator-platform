@@ -6944,5 +6944,7 @@
   "You are preparing this for the project's owner, who is always the one paid: the person or company named here must be the owner. The owner confirms it, with their own declarations, before anything changes.": "프로젝트 소유자를 위해 준비하는 중입니다. 대금은 항상 소유자에게 지급되므로 여기에 적는 개인이나 회사는 소유자여야 합니다. 소유자가 직접 확인하고 진술해야 변경됩니다.",
   "Payee: {name} ({kind}), {country}, paid in {cur}, tax form {form}": "수령인: {name}({kind}), {country}, {cur}로 수령, 세금 양식 {form}",
   "Payout account: {type}{last4} in the name of {name}, paid in {cur}": "수령 계좌: {type}{last4}, 예금주 {name}, {cur}로 수령",
-  "The owner's tax form is {form}. Only the owner signs it.": "소유자의 세금 양식은 {form}입니다. 서명은 소유자만 할 수 있습니다."
+  "The owner's tax form is {form}. Only the owner signs it.": "소유자의 세금 양식은 {form}입니다. 서명은 소유자만 할 수 있습니다.",
+  "Without a creator license, the workbench works only on the projects you were invited to. Connect this machine again and choose those projects.": "크리에이터 라이선스가 없으면 워크벤치는 초대받은 프로젝트에서만 쓸 수 있습니다. 이 컴퓨터를 다시 연결하고 해당 프로젝트를 고르세요.",
+  "Without a creator license, the workbench works only on the projects you were invited to. Pick them below.": "크리에이터 라이선스가 없으면 워크벤치는 초대받은 프로젝트에서만 쓸 수 있습니다. 아래에서 고르세요."
 }
