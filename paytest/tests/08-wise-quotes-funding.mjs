@@ -675,15 +675,29 @@ try {
     const prefund = async (id, what, reason, cr, block, lift, o = {}) => {
       const p0 = await unfunded(cr, o.amount);
       const cash0 = await gbpAtWise();
-      let r1, p1, w1, cash1, blocked;
+      let r1, p1, w1, cash1, blocked, r1b, p1b, w1b;
       let held1;
       let more;
-      try { blocked = await block(p0); r1 = await frun(); p1 = await payout(p0.id); w1 = await wiseTransfer(p0.wise_transfer_id); cash1 = await gbpAtWise(); held1 = await ledger(p0.id); if (o.more) more = await o.more(p0); }
+      try {
+        blocked = await block(p0); r1 = await frun(); p1 = await payout(p0.id); w1 = await wiseTransfer(p0.wise_transfer_id); cash1 = await gbpAtWise(); held1 = await ledger(p0.id);
+        // a second run with the condition still in place: still held, and the admin alert (if any) is not raised again
+        r1b = await frun(); p1b = await payout(p0.id); w1b = await wiseTransfer(p0.wise_transfer_id);
+        if (o.more) more = await o.more(p0);
+      }
       finally { await lift(p0); }
       const deadline = o.deadline ? p1.action_due_at > Date.now() : p1.action_due_at == null;
       check(S, `${id} (#529) ${what} after the transfer was created at Wise and before it was funded: the next run makes no funding call (Wise's transfer still waits for its money, nothing booked) and holds it prefund:${reason}${o.deadline ? ' with a deadline (an action period)' : ', no deadline'}`,
         (r1.prefund_hold || 0) >= 1 && p1.status === 'funding' && p1.hold_reason === `prefund:${reason}` && !p1.funded_at && w1.status === 'incoming_payment_waiting' && (await fundedRows(p0.id)).length === 0 && deadline,
         { staged: blocked, run: r1, ...short(p1), wise: w1.status, wise_balance_change: cash1 - cash0 });
+      // #559 (F15): a prefund hold with no deadline that only an admin can lift is told to the admins once, alerted_reason
+      // prefund:<reason>; the owner's pause and holds with a deadline (an action period or an ending reason) are not
+      const want = o.alert ? `prefund:${reason}` : null;
+      const alertOk = o.alert
+        ? p0.alerted_reason !== want && p1.alerted_reason === want && p1b.alerted_reason === want
+        : !String(p1.alerted_reason || '').startsWith('prefund:') && !String(p1b.alerted_reason || '').startsWith('prefund:') && p1b.alerted_reason === p0.alerted_reason;
+      check(S, `${id}c (#559) ${o.alert ? `a hold with no deadline only an admin can lift: the first held run sets alerted_reason ${want} (the admins told once); a second run with the condition still in place keeps it held and leaves alerted_reason as it is` : `${reason === 'payouts_paused' ? 'the owner\'s own pause' : 'a hold with a deadline'}: no prefund alert (alerted_reason unchanged over two held runs)`}`,
+        alertOk && (r1b.prefund_hold || 0) >= 1 && p1b.status === 'funding' && p1b.hold_reason === `prefund:${reason}` && !p1b.funded_at && w1b.status === 'incoming_payment_waiting' && p1b.action_due_at === p1.action_due_at,
+        { alerted_reason: { staged: p0.alerted_reason, run1: p1.alerted_reason, run2: p1b.alerted_reason }, run2: r1b, hold2: p1b.hold_reason, due_same: p1b.action_due_at === p1.action_due_at, wise2: w1b.status });
       const r2 = await frun(), p2 = await payout(p0.id), w2 = await wiseTransfer(p0.wise_transfer_id);
       const r3 = await frun(), p3 = await payout(p0.id);
       check(S, `${id}b the condition lifted: the next run funds it once (hold and deadline cleared, one payout_funded entry, a second run adds nothing)`,
@@ -692,6 +706,10 @@ try {
       if (p2.funded_at) funded.push({ cr, id: p0.id });
       return { ...p0, held: p1, heldLedger: held1, more };
     };
+    // A run follows a payout either through a Wise webhook queued while the lease was held (runQueue counts the result as
+    // event_<result>: the sandbox's own state-change event for the transfer often arrives during the staging run) or
+    // through the funding queue (<result>). Both go through the same follow()/fundBlock code, so both are counted.
+    const outcome = (r, k) => (r?.[k] || 0) + (r?.['event_' + k] || 0);
     const flip = async (k, v) => { settingsChanged.add(k); await setting({ [k]: v }); };
     const back = async (k) => { await restoreSetting(k); settingsChanged.delete(k); };
 
@@ -712,15 +730,17 @@ try {
       const cr = await creator();   // its sessions end with the suspension: not reused afterwards
       const patch = (status) => t('PATCH', `as/${admin.id}/api/admin/users/${cr.id}`, { status });
       const st3 = await prefund('PF3', 'the account suspended by an admin (PATCH /api/admin/users)', 'account_restricted', cr, async () => { const r = await patch('suspended'); return [r.status, (await sql('SELECT status FROM users WHERE id = ?', [cr.id]))[0]?.status]; },
-        async () => { await patch('active'); });
-      if (st3?.held) note(S, `PF3: the held transfer's alerted_reason is ${JSON.stringify(st3.held.alerted_reason)} and its deadline ${JSON.stringify(st3.held.action_due_at)} (step() alerts an admin once for account_restricted; this path, fundBlock in follow(), does not)`);
+        async () => { await patch('active'); }, { alert: true });
+      if (st3?.held) note(S, `PF3: the held transfer's alerted_reason is ${JSON.stringify(st3.held.alerted_reason)} and its deadline ${JSON.stringify(st3.held.action_due_at)}; that the admin mail itself goes out once is not readable back (alertOnce sends only when it changes alerted_reason; mail is not recorded in the database)`);
     });
     await cse(S, 'PF4', async () => {
       const [cr] = await spareCreators(1);
       const act = (action) => admin.post(`/api/admin/risk/cases/${cr.id}/action`, { action, note: 'paytest PF4' });
       await prefund('PF4', 'a reviewer paused the creator\'s withdrawals (risk case action "pause")', 'risk_review', cr, async () => { const r = await act('pause'); return [r.status, r.json?.level ?? r.json?.code]; },
-        async () => { const r = await act('resume'); if (r.status !== 200) throw new Error('risk resume: ' + r.text.slice(0, 200)); });
+        async () => { const r = await act('resume'); if (r.status !== 200) throw new Error('risk resume: ' + r.text.slice(0, 200)); }, { alert: true });
     });
+    // a safety check is answered by the creator (src/safety.ts) and safety_hold is an action reason with a deadline, so
+    // #559 sends no prefund alert for it (PF5c expects none)
     await cse(S, 'PF5', async () => {
       const [cr] = await spareCreators(1);
       const sc = 'sc_paytest' + rid(6);
@@ -730,45 +750,71 @@ try {
     await cse(S, 'PF6', async () => {
       // a new creator: 13600p of sales, a reserve of 10% (1360p). After this withdrawal's 10000p reservation 3600p has
       // cleared; an admin debit of 3000p (a correction, as for a refund made outside the platform) leaves 600p, still above
-      // zero but below the reserve: #529 (earnings fell) and #531 (the reserve is kept at funding) both stop it
+      // zero but below the reserve: fundBlock answers earnings_reduced. #559 (F15): the unfunded transfer is cancelled at
+      // Wise and, once Wise answers cancelled, the reservation is returned once with the note "Stopped before sending: ..."
       const cr = await creator();
       const adjust = (amount, key) => admin.post(`/api/admin/payouts/adjust/${cr.id}`, { amount, note: 'paytest PF6', ...(key ? { key } : {}) });
       const k1 = 'pt-pf6-' + rid(4), k2 = 'pt-pf6-' + rid(4);
       const nokey = await adjust('-30.00');
       check(S, 'PF6a (#544) an earnings adjustment without its request key is refused (400 key_required) and books nothing',
         nokey.status === 400 && nokey.json?.code === 'key_required' && (await sql("SELECT COUNT(*) AS n FROM creator_ledger WHERE user_id = ? AND kind = 'adjustment'", [cr.id]))[0].n === 0, [nokey.status, nokey.json?.code]);
-      const staged = await prefund('PF6', 'cleared earnings fell below the new-creator reserve (an admin debit of 3000p: 600p cleared after the reservation, reserve 1360p)', 'earnings_reduced', cr, async () => {
+      const p0 = await unfunded(cr);
+      const l0 = await ledger(p0.id), cash0 = await gbpAtWise();
+      let r1, p1, w1, l1, j1, cash1, bal1, r2, p2, w2, l2, j2, view, staged;
+      try {
         const a = await adjust('-30.00', k1), a2 = await adjust('-30.00', k1);
         const rows = await sql("SELECT amount_cents FROM creator_ledger WHERE user_id = ? AND kind = 'adjustment'", [cr.id]);
         check(S, 'PF6c (#544) the same adjustment sent twice with one request key is booked once', a.status === 200 && a2.status === 200 && rows.length === 1 && rows[0].amount_cents === -3000, { answers: [a.status, a.json?.ok, a2.status, a2.json?.ok], rows });
-        return { balance: (await state({ creator: cr.id })).balance, withdrawable: (await state({ creator: cr.id })).withdrawable };
-      }, async () => { await adjust('30.00', k2); }, { more: async (p0) => {
-        // PF6d: what happens to the hold over the following runs, with the earnings left as they are: three more runs,
-        // then the withdrawal aged 30 days (SQL: requested_at, authorized_at and updated_at moved back) and one more run.
-        // Read back each time: status, hold, deadline, admin alert, reservation; and whether the creator can cancel it.
-        const seen = [];
-        for (let i = 0; i < 3; i++) { const r = await frun(); const x = await payout(p0.id); seen.push({ run: r, status: x.status, hold: x.hold_reason, due: x.action_due_at, alerted: x.alerted_reason, wait_alerted: x.wait_alerted_at }); }
-        const aged = 30 * 86400000;
-        await sql('UPDATE payouts SET requested_at = requested_at - ?1, authorized_at = authorized_at - ?1, updated_at = updated_at - ?1 WHERE id = ?2', [aged, p0.id], true);
-        const ra = await frun(), xa = await payout(p0.id);
-        seen.push({ aged_30_days: true, run: ra, status: xa.status, hold: xa.hold_reason, due: xa.action_due_at, alerted: xa.alerted_reason, wait_alerted: xa.wait_alerted_at });
-        const cancelTry = await cancel(cr, p0.id), view = await cr.get('/api/console/earnings'), led = await ledger(p0.id), w = await wiseTransfer(p0.wise_transfer_id);
-        const mine = (view.json?.payouts || []).find((y) => y.id === p0.id) || null;
-        return { seen, cancel: [cancelTry.status, cancelTry.json?.code], console: mine && typeof mine === 'object' ? { status: mine.status, hold_reason: mine.hold_reason, action_due_at: mine.action_due_at } : mine, ledger: lf(led), wise: w.status, bal: (await state({ creator: cr.id })).balance };
-      } });
-      note(S, `PF6 staged payout ${staged?.id}`);
-      const m = staged?.more;
-      if (m) {
-        const allHeld = m.seen.every((x) => x.status === 'funding' && x.hold === 'prefund:earnings_reduced' && x.due == null);
-        check(S, 'PF6d the hold read back over three more runs and once more after the withdrawal was aged 30 days (SQL): each run reads the checks again and keeps it held prefund:earnings_reduced, unfunded at Wise; nothing is booked twice',
-          allHeld && m.wise === 'incoming_payment_waiting' && sum(staged.heldLedger || []) === -MIN, m);
-        note(S, `PF6d evidence: over ${m.seen.length} runs (the last after aging 30 days) deadline ${JSON.stringify(m.seen.map((x) => x.due))}, admin alert ${JSON.stringify(m.seen.map((x) => x.alerted))}, wait alert ${JSON.stringify(m.seen.map((x) => x.wait_alerted))}; the creator's cancel ${JSON.stringify(m.cancel)}; the creator's console shows ${JSON.stringify(m.console)}; ledger ${m.ledger.join(' ')}; balance reserved ${m.bal?.reserved}`);
-      }
-      // #531's description: "step() and fundBlock(): ... otherwise it is stopped before funding and the amount returned, so
-      // the creator asks again". step() does so (PF7); a transfer already at Wise is only held, with no deadline
-      const h = staged?.held;
-      if (h && h.hold_reason === 'prefund:earnings_reduced' && h.action_due_at == null && sum(staged.heldLedger || []) === -MIN && m && m.seen.every((x) => x.hold === 'prefund:earnings_reduced' && x.due == null && !x.alerted) && m.cancel[0] === 409)
-        finding(S, `PF6 (#531/#529) a transfer already made at Wise whose creator's cleared earnings fell below the reserve before funding is held prefund:earnings_reduced with no deadline and its ${MIN}p stays reserved (ledger ${lf(staged.heldLedger).join(' ')}); #531 says fundBlock, like step(), stops it "and the amount returned, so the creator asks again". Read back over ${m.seen.length} more runs (the last after the withdrawal was aged 30 days): still held, no deadline, no admin alert (alerted_reason ${JSON.stringify(m.seen.at(-1).alerted)}, wait_alerted_at ${JSON.stringify(m.seen.at(-1).wait_alerted)}), and the creator cannot cancel it (${m.cancel.join(' ')}), so the amount stays reserved until the earnings come back or an admin acts. src/payouts.ts fundBlock() returns earnings_reduced (line 795), follow() gives a deadline only for ACTION_REASONS, ENDING_REASONS or currency_closed (line 1063); no mail or alertOnce in that path; waitAlert covers insufficient_cash only. payout ${h.id}`);
+        const st = await state({ creator: cr.id }); staged = { balance: st.balance, withdrawable: st.withdrawable };
+        r1 = await frun(); p1 = await payout(p0.id); w1 = await wiseTransfer(p0.wise_transfer_id); l1 = await ledger(p0.id); j1 = await journal(p0.id); cash1 = await gbpAtWise(); bal1 = (await state({ creator: cr.id })).balance;
+        // a further run with the earnings still reduced: nothing changes
+        r2 = await frun(); p2 = await payout(p0.id); w2 = await wiseTransfer(p0.wise_transfer_id); l2 = await ledger(p0.id); j2 = await journal(p0.id);
+        view = (await cr.get('/api/console/earnings')).json?.payouts?.find?.((y) => y.id === p0.id) || null;
+      } finally { await adjust('30.00', k2); }
+      note(S, `PF6 staged payout ${p0.id} (Wise transfer ${p0.wise_transfer_id}); earnings after the debit ${JSON.stringify(staged)}`);
+      const returned = l1.filter((y) => y.kind === 'payout_returned');
+      check(S, 'PF6 (#559, F15) cleared earnings fell below the new-creator reserve (an admin debit of 3000p: 600p cleared after the reservation, reserve 1360p) after the transfer was created at Wise and before it was funded: the next run cancels the transfer at Wise (read back from Wise: cancelled), never funds it, cancels the payout with the note "Stopped before sending: your cleared earnings went down..." and gives the reservation back once; the journal balances',
+        outcome(r1, 'canceled_refund') >= 1 && p1.status === 'canceled' && /^Stopped before sending: your cleared earnings went down/.test(p1.note || '') && !p1.funded_at && p1.hold_reason == null && !!p1.closed_at
+          && w1.status === 'cancelled' && (await fundedRows(p0.id)).length === 0
+          && sum(l0) === -MIN && l1.length === 2 && returned.length === 1 && returned[0].amount_cents === MIN && sum(l1) === 0 && balanced(j1),
+        { run: r1, ...short(p1), note: p1.note, wise: w1.status, ledger: lf(l1), journal: jf(j1), wise_balance_change: cash1 - cash0, creator_balance: bal1, console: view && { status: view.status, note: view.note } });
+      check(S, 'PF6b a further run with the earnings still reduced changes nothing: still cancelled (same close time and note), Wise still cancelled, no second payout_returned, the journal unchanged',
+        p2.status === 'canceled' && p2.closed_at === p1.closed_at && p2.note === p1.note && w2.status === 'cancelled' && l2.length === l1.length && l2.filter((y) => y.kind === 'payout_returned').length === 1 && j2.length === j1.length && balanced(j2),
+        { run: r2, status: p2.status, closed_same: p2.closed_at === p1.closed_at, wise: w2.status, ledger: lf(l2), journal_rows: [j1.length, j2.length] });
+      if (p1.status === 'funding' && p1.hold_reason === 'prefund:earnings_reduced')
+        finding(S, `PF6 (F15 still open after #559) the transfer whose earnings fell before funding is still only held prefund:earnings_reduced (run ${JSON.stringify(r1)}, Wise ${w1.status}, ledger ${lf(l1).join(' ')}): not cancelled at Wise and not returned. payout ${p0.id}`);
+      spare.push(cr);   // 13600p again after the correction: usable by a later case
+    });
+
+    // #559 (F15): Wise gives no answer to the cancel (cancelTransfer at the edge of the client, every call of that run): the
+    // payout stays held prefund:earnings_reduced (cancel_pending), nothing is returned, and the next normal run asks again,
+    // reads Wise's cancelled answer and returns the reservation once
+    await cse(S, 'PF6u', async () => {
+      const cr = await creator();
+      const adjust = (amount, key) => admin.post(`/api/admin/payouts/adjust/${cr.id}`, { amount, note: 'paytest PF6u', key });
+      const p0 = await unfunded(cr);
+      let r1, p1, w1, l1, r2, p2, w2, l2, j2, r3, p3, l3, j3;
+      try {
+        const a = await adjust('-30.00', 'pt-pf6u-' + rid(4));
+        if (a.status !== 200) throw new Error('adjust: ' + a.text.slice(0, 200));
+        r1 = await frun({ cancelTransfer: 'unknown@always' }); p1 = await payout(p0.id); w1 = await wiseTransfer(p0.wise_transfer_id); l1 = await ledger(p0.id);
+        r2 = await frun(); p2 = await payout(p0.id); w2 = await wiseTransfer(p0.wise_transfer_id); l2 = await ledger(p0.id); j2 = await journal(p0.id);
+        r3 = await frun(); p3 = await payout(p0.id); l3 = await ledger(p0.id); j3 = await journal(p0.id);
+      } finally { await adjust('30.00', 'pt-pf6u-' + rid(4)); }
+      const faults = r1._faults.filter((f) => f.startsWith('cancelTransfer'));
+      check(S, 'PF6u (#559, F15) earnings fell below the reserve before funding and Wise gives no answer to the cancel: the payout stays funding, held prefund:earnings_reduced (run result cancel_pending), unfunded; Wise\'s transfer still waits (read back from Wise); nothing returned yet',
+        faults.length >= 1 && outcome(r1, 'cancel_pending') >= 1 && outcome(r1, 'canceled_refund') === 0 && p1.status === 'funding' && p1.hold_reason === 'prefund:earnings_reduced' && !p1.funded_at && !p1.closed_at
+          && w1.status === 'incoming_payment_waiting' && l1.length === 1 && sum(l1) === -MIN && (await fundedRows(p0.id)).length === 0,
+        { faults_used: faults.length, run: r1, ...short(p1), wise: w1.status, ledger: lf(l1) });
+      const ret2 = l2.filter((y) => y.kind === 'payout_returned');
+      check(S, 'PF6v the next normal run asks Wise again: the transfer is cancelled at Wise (read back), the payout cancelled with the "Stopped before sending" note, the reservation back once, the journal balances',
+        outcome(r2, 'canceled_refund') >= 1 && p2.status === 'canceled' && /^Stopped before sending: your cleared earnings went down/.test(p2.note || '') && !p2.funded_at && w2.status === 'cancelled'
+          && l2.length === 2 && ret2.length === 1 && ret2[0].amount_cents === MIN && sum(l2) === 0 && balanced(j2),
+        { run: r2, ...short(p2), note: p2.note, wise: w2.status, ledger: lf(l2), journal: jf(j2) });
+      check(S, 'PF6w one more run changes nothing (same close time, one payout_returned, journal unchanged)',
+        p3.status === 'canceled' && p3.closed_at === p2.closed_at && l3.length === l2.length && j3.length === j2.length,
+        { run: r3, status: p3.status, ledger: lf(l3), journal_rows: [j2.length, j3.length] });
+      spare.push(cr);
     });
 
     // #531 at funding, before the transfer is created (step): the withdrawable amount, all of it, authorised; then the

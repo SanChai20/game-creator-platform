@@ -320,9 +320,73 @@ check(S, 'LC3 the term checkout paid afterwards: the account already holds a lic
   { stripe: lr2.map((x) => [x.amount, x.status, x.reason]), payments: lpay2.map((x) => [x.status, x.plan, x.amount_cents]) });
 r = await lb.post('/api/billing/license', { plan: 'term' });
 check(S, 'LC4 a licensed account cannot open another license checkout (409 already)', r.status === 409 && r.json?.code === 'already', [r.status, r.json?.code]);
-const lj = await sql('SELECT entry, account, amount FROM finance_journal WHERE ref IN (?, ?, ?, ?)', [lpay[0]?.id || '', lpay[0]?.provider_ref || '', lp1.payment_intent || '', big.id]);
-if (lj.length === 0) finding(S, `LC5 a creator license sale (5000p) and the refunded duplicate (1000p) leave no finance_journal entry (no rows under the payment ${lpay[0]?.id}, its session, its payment intent or its order). docs/payments-gbp.md "Ledger": "every money movement has a balanced finance_journal entry", and a Stripe payout moves the whole Stripe balance out of stripe_clearing (src/cash.ts stripePayoutPaid), so stripe_clearing does not hold the license money it pays out. grantLicense (src/license.ts) writes only the payments row; recordPurchase (src/earnings.ts), the only sale journal, is not called for licenses; the processing fees job does not read license fees either.`);
-else check(S, 'LC5 the license sale is in the books', sum(lj, 'amount') === 0, jrow(lj));
+// F16 (#561): a paid GBP license is booked in the same batch as its payments row, entry <payment id>:license_sale
+// (stripe_clearing +amount, tax_payable -tax, platform_license -rest; a zero tax line is not written), once however many
+// times the session is delivered; the refunded duplicate books the sale and its refund; admin and free grants book nothing
+const jOf = async (ref) => sql('SELECT entry, kind, account, amount, created_at, evidence FROM finance_journal WHERE ref = ? ORDER BY id', [ref]);
+const acct = (j, a, kind) => j.filter((x) => x.account === a && (!kind || x.kind === kind)).reduce((n, x) => n + x.amount, 0);
+const licLines = (j, kind, amount, tax) => { const e = j.filter((x) => x.kind === kind); return acct(e, 'stripe_clearing') === amount && acct(e, 'tax_payable') === -tax && acct(e, 'platform_license') === -(amount - tax) && e.length === (tax ? 3 : 2) && sum(e, 'amount') === 0; };
+const lpayFull = (await sql('SELECT id, status, amount_cents, provider, provider_ref, created_at FROM payments WHERE id = ?', [lpay[0]?.id || '']))[0];
+const bigTax = Number((await stripe('GET', '/checkout/sessions/' + big.session_id))?.total_details?.amount_tax || 0);
+const lj = lpayFull ? await jOf(lpayFull.id) : [];
+const ljOther = await sql('SELECT entry FROM finance_journal WHERE ref IN (?, ?, ?)', [lpay[0]?.provider_ref || '', lp1.payment_intent || '', big.id]);
+check(S, `LC5 (F16, #561) the lifetime license sale (5000p, tax ${bigTax}p from Stripe's session) is booked once although its session was delivered five times at once: one entry <payment id>:license_sale, stripe_clearing +5000, tax_payable -tax, platform_license -(5000 - tax), balanced, written with the payments row (same created_at); nothing under the session, payment intent or order`,
+  !!lpayFull && lj.length > 0 && lj.every((x) => x.entry === `${lpayFull.id}:license_sale`) && licLines(lj, 'license_sale', 5000, bigTax) && lj.every((x) => x.created_at === lpayFull.created_at) && ljOther.length === 0,
+  { payment: lpayFull && [lpayFull.id, lpayFull.status, lpayFull.amount_cents], journal: jrow(lj), entries: [...new Set(lj.map((x) => x.entry.replace(lpayFull?.id || '', '<pay>')))], same_batch_time: lj.every((x) => x.created_at === lpayFull?.created_at), journal_sum: sum(lj, 'amount'), elsewhere: ljOther.length });
+const ldup = (await sql("SELECT id, status, amount_cents, provider_ref FROM payments WHERE user_id = ? AND kind = 'creator_fee' AND status = 'refunded' AND provider_ref = ?", [lb.id, small.session_id || '']))[0];
+const smallTax = Number((await stripe('GET', '/checkout/sessions/' + small.session_id))?.total_details?.amount_tax || 0);
+const ldj = ldup ? await jOf(ldup.id) : [];
+check(S, 'LC5b (F16) the refunded duplicate (1000p) books its sale and its refund: license_sale (stripe_clearing +1000, platform_license -1000 less tax) and license_refund (the same lines reversed), stripe_clearing nets to zero, the journal balances',
+  !!ldup && ldup.amount_cents === 1000 && licLines(ldj, 'license_sale', 1000, smallTax) && licLines(ldj.map((x) => ({ ...x, amount: x.kind === 'license_refund' ? -x.amount : x.amount })), 'license_refund', 1000, smallTax)
+    && ldj.every((x) => x.kind === 'license_sale' || x.kind === 'license_refund') && acct(ldj, 'stripe_clearing') === 0 && sum(ldj, 'amount') === 0,
+  { payment: ldup && [ldup.status, ldup.amount_cents], journal: ldj.map((x) => `${x.kind}/${x.account}:${x.amount}`).join(' '), stripe_clearing: acct(ldj, 'stripe_clearing') });
+// the duplicate's paid session delivered again, three times at once: the record is found, nothing is added
+const ldw = lp2.paid ? await Promise.all((await Promise.all(Array.from({ length: 3 }, () => lkev(small, lp2.payment_intent)))).map((e) => t('POST', 'event', e).then((x) => x.json))) : [];
+await sleep(3000);
+const ldRows = await sql("SELECT status FROM payments WHERE provider_ref = ?", [small.session_id || '']);
+const ldj2 = ldup ? await jOf(ldup.id) : [];
+check(S, 'LC5c (F16) the duplicate\'s paid session delivered again three times at once: still one refunded payment for that session, one refund at Stripe, the journal unchanged (no second sale or refund entry)',
+  ldw.length === 3 && ldw.every((x) => x.status === 200) && ldRows.length === 1 && ldRows[0].status === 'refunded' && (await refundsOf(lp2.payment_intent)).length === 1 && ldj2.length === ldj.length && ldj.length > 0,
+  { answers: ldw.map((x) => x.status), payments: ldRows.map((x) => x.status), journal_rows: [ldj.length, ldj2.length] });
+// an admin grant (PATCH /api/admin/users/:id license) and a free license (its price set to 0 for the moment) book nothing
+const la = await user('buyer');
+const lar = await patch(admin, `/api/admin/users/${la.id}`, { license: 'term' });
+const lap = await sql("SELECT id, provider, amount_cents, status FROM payments WHERE user_id = ? AND kind = 'creator_fee'", [la.id]);
+const laj = lap.length ? await sql(`SELECT entry FROM finance_journal WHERE ref IN (${lap.map(() => '?').join(',')})`, lap.map((x) => x.id)) : [];
+check(S, 'LC5d (F16) an admin grant (PATCH /api/admin/users/:id license term) gives the license and books nothing in the journal',
+  lar.status === 200 && lap.length === 1 && lap[0].provider === 'admin' && lap[0].amount_cents === 0 && lap[0].status === 'paid' && laj.length === 0,
+  { answer: lar.status, payments: lap.map((x) => [x.provider, x.amount_cents, x.status]), journal_rows: laj.length });
+const termBefore = (await sql("SELECT value FROM settings WHERE key = 'license_term_cents'"))[0];
+const lf = await user('buyer');
+let lfr, lfp = [], lfj = [];
+try {
+  await setting({ license_term_cents: 0 });
+  lfr = await lf.post('/api/billing/license', { plan: 'term' });
+  lfp = await sql("SELECT id, provider, provider_ref, amount_cents, status FROM payments WHERE user_id = ? AND kind = 'creator_fee'", [lf.id]);
+  lfj = lfp.length ? await sql(`SELECT entry FROM finance_journal WHERE ref IN (${lfp.map(() => '?').join(',')})`, lfp.map((x) => x.id)) : [];
+} finally {
+  if (termBefore) { await sql("UPDATE settings SET value = ?, updated_at = ? WHERE key = 'license_term_cents'", [termBefore.value, Date.now()], true); await sleep(16000); }
+  else { await sql("DELETE FROM settings WHERE key = 'license_term_cents'", [], true); await sleep(16000); }
+}
+check(S, 'LC5e (F16) a free license (license_term_cents 0 for the case, put back after) is granted at once and books nothing in the journal',
+  lfr?.status === 200 && lfr.json?.granted === 'term' && lfp.length === 1 && lfp[0].amount_cents === 0 && /^free:term:/.test(lfp[0].provider_ref) && lfj.length === 0,
+  { answer: [lfr?.status, lfr?.json?.granted], payments: lfp.map((x) => [x.provider, x.amount_cents, x.status]), journal_rows: lfj.length, setting_restored: JSON.stringify((await sql("SELECT value FROM settings WHERE key = 'license_term_cents'"))[0]?.value ?? null) === JSON.stringify(termBefore?.value ?? null) });
+// a partial refund of the license made at Stripe (as from the Dashboard): the fix thread for #561 says it is still not
+// journaled; shown here from what is read back
+const lpr = await stripe('POST', '/refunds', { payment_intent: lp1.payment_intent, amount: 1000 });
+const lprRow = lpr?.id ? await waitFor(async () => (await sql("SELECT status FROM stripe_refunds WHERE id = ? AND status = 'succeeded'", [lpr.id]))[0] || null, 60000, 3000) : null;
+await waitFor(async () => (await sql("SELECT 1 FROM stripe_events WHERE type = 'charge.refunded' AND received_at > ? AND processed_at IS NULL", [Date.now() - 300000])).length === 0 || null, 60000, 3000);
+await sleep(3000);
+const lpj = lpayFull ? await jOf(lpayFull.id) : [];
+const lpPay = (await sql('SELECT status FROM payments WHERE id = ?', [lpayFull?.id || '']))[0];
+const lpU = (await sql('SELECT creator, creator_plan FROM users WHERE id = ?', [lb.id]))[0];
+const lpBooked = lpj.filter((x) => x.kind !== 'license_sale');
+check(S, 'LC5p a partial refund of the license at Stripe (1000p of 5000p, succeeded): the license and its payment stay as they are (paid, still licensed), as a partial refund of a game keeps the game',
+  lpr?.status === 'succeeded' && !!lprRow && lpPay?.status === 'paid' && lpU?.creator === 1, { stripe: [lpr?.amount, lpr?.status], recorded: lprRow?.status, payment: lpPay?.status, user: lpU });
+if (lpr?.status === 'succeeded' && acct(lpBooked, 'stripe_clearing') === -1000 && sum(lpj, 'amount') === 0)
+  check(S, 'LC5q the partial license refund is booked: stripe_clearing -1000, balanced', true, lpj.map((x) => `${x.kind}/${x.account}:${x.amount}`).join(' '));
+else if (lpr?.status === 'succeeded')
+  finding(S, `LC5q (F16 remainder) a partial refund of a creator license is not journaled: Stripe refunded 1000p of the 5000p license (refund ${lpr.id}, recorded in stripe_refunds as ${lprRow?.status}; charge.refunded processed), but the payment ${lpayFull?.id} has only its license_sale entry (${lpj.map((x) => `${x.kind}/${x.account}:${x.amount}`).join(' ')}): stripe_clearing still +5000 for 4000p left in Stripe. handleStripeEvent (src/routes/api.ts, charge.refunded) calls revokeCreatorFee only when the whole charge is refunded, and bookLicenseChange (src/license.ts) books only the whole sale reversed.`);
 // the license refunded "where the law requires it" (terms): made at Stripe, as from the Dashboard; the license follows it
 const lsr = await stripe('POST', '/refunds', { payment_intent: lp1.payment_intent });
 const lrev = await waitFor(async () => { const p = (await sql('SELECT status FROM payments WHERE id = ?', [lpay[0]?.id]))[0]; return p?.status === 'refunded' ? p : null; }, 90000, 3000);
@@ -334,7 +398,7 @@ if (!lrev && !lsess.payment_intent && !(lbyPi.data || []).length) {
   // separate PaymentIntent and delivers the session as an event, so Stripe's own session is still open with no payment
   // intent and the lookup finds nothing. Only a real hosted Checkout payment links them.
   const lev = await sql("SELECT processed_at, error FROM stripe_events WHERE type = 'charge.refunded' AND received_at > ? ORDER BY received_at DESC LIMIT 5", [Date.now() - 180000]);
-  notTestable(S, `LC6 a refunded creator license taking the license back: Stripe refunded the payment (${lsr.status}) and its charge.refunded events were processed (${lev.map((e) => e.error ? 'error' : e.processed_at ? 'ok' : 'pending').join(',')}), but revokeCreatorFee looks the license up through GET /checkout/sessions?payment_intent=..., and the harness pays a separate PaymentIntent (/t/pay), so Stripe's session ${big.session_id ? 'is ' + lsess.status + ' with no payment intent' : 'is missing'} and the lookup returns nothing. Needs a payment through the hosted Checkout page. The account kept ${lu2.creator_plan}.`);
+  notTestable(S, `LC6 a refunded creator license taking the license back: Stripe refunded the payment (${lsr.status}) and its charge.refunded events were processed (${lev.map((e) => e.error ? 'error' : e.processed_at ? 'ok' : 'pending').join(',')}), but revokeCreatorFee looks the license up through GET /checkout/sessions?payment_intent=..., and the harness pays a separate PaymentIntent (/t/pay), so Stripe's session ${big.session_id ? 'is ' + lsess.status + ' with no payment intent' : 'is missing'} and the lookup returns nothing. Needs a payment through the hosted Checkout page. The account kept ${lu2.creator_plan}; the payment's journal is ${(await jOf(lpayFull?.id || '')).map((x) => `${x.kind}/${x.account}:${x.amount}`).join(' ') || 'empty'} (bookLicenseChange is reached only through that lookup, so the full refund's license_refund entry is not shown here either).`);
 } else check(S, 'LC6 the lifetime license refunded at Stripe (terms: "Creator licenses are refunded where the law requires it"; no self-service route exists): the payment is marked refunded and the account loses the license',
   !!lrev && lu2.creator === 0, { stripe: lsr.status, payment: lrev?.status, user: lu2 });
 r = await lb.post('/api/me/purchases/' + (lpay[0]?.id || 'x') + '/refund', {});
