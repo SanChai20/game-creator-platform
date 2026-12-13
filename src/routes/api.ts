@@ -90,6 +90,7 @@ import { LIMITS as PLAYTEST_LIMITS, PlaytestError, answer, byCode, canPlay, clos
 import { WishError, addWish, announceIssues, canWish, comingSoonGames, isComingSoon, isWished, removeWish, setComingSoon, wishCount, wishlistOf } from '../wishlist.js';
 // @ts-ignore plain JS module
 import { declaredFor, rarityOf, unlocksOf, viewOf } from '../achievements.js';
+import { acquire, release } from '../locks';
 // @ts-ignore plain JS module
 import { claimGuest, guestProgress } from '../session-binding.js';
 import { pushTo, socialHub } from '../social';
@@ -1891,8 +1892,8 @@ api.get('/media/*', async (c) => {
 /** Who sells a project, and whether it can be sold now: an active creator who has given their payout details. */
 async function sellerOf(env: Env, projectId: string): Promise<{ name: string; ready: boolean }> {
   // Payments v5: the platform sells every game on its own account; a creator's game is for sale once the creator is active
-  // and has given their payout details (/legal/creators §1), unless the payee review turned them down (audit E07).
-  const o = await env.DB.prepare(`SELECT u.status, u.name, p.hidden_reason, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id AND COALESCE(pp.eligibility, '') != 'rejected') AS payout_ready,
+  // and has given their payout details (/legal/creators §1), unless the payee review turned them down (audit E07) or a sanctions match was confirmed (external review 2026-12-13).
+  const o = await env.DB.prepare(`SELECT u.status, u.name, p.hidden_reason, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id AND COALESCE(pp.eligibility, '') != 'rejected' AND COALESCE(pp.sanctions_status, '') != 'blocked') AS payout_ready,
       (SELECT finding_level FROM risk_cases rc WHERE rc.creator_id = u.id) AS finding_level FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?`).bind(projectId)
     .first<{ status: string; name: string; hidden_reason: string | null; payout_ready: number; finding_level: number | null }>();
   // nothing of a suspended creator is sold (audit H6): their games stay with the players who own them, unlisted
@@ -1960,7 +1961,15 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   const discount = metadata.coupon_id ? { coupon: metadata.coupon_id } : metadata.bundle_id ? { bundle: metadata.bundle_id } : metadata.sale_regular_cents ? { sale: true } : null;
   const creatorDiscount = discount ? Math.max(0, (o.listPence ?? amount) - amount) : 0, subsidy = 0, sp = split(amount + subsidy, bps);
   // One active Checkout per order (v7.3 §4): the same buyer asking again for the same thing at the same terms is sent back
-  // to their open session instead of a second one. A session that has expired closes its order.
+  // to their open session instead of a second one. A session that has expired closes its order. Two requests at once
+  // (a double click, two tabs) both found no session yet and each opened one (external review 2026-12-13): the look-up and
+  // the opening now hold a short lease per buyer and item, and the second request is told to try again a moment later,
+  // when it is sent back to the first one's session.
+  const slot = await acquire(c.env, `checkout:${u.id}:${saleKind}:${metadata.project_id || ''}:${o.beneficiary || u.id}`, 60_000);
+  if (!slot) throw new AppError(409, 'Your checkout is already opening. Try again in a moment.', 'checkout_opening');
+  try { return await openCheckout(); }
+  finally { await release(c.env, slot).catch(() => {}); }
+  async function openCheckout() {
   const prev = await c.env.DB.prepare(`SELECT id, session_id FROM orders WHERE user_id = ? AND kind = ? AND COALESCE(project_id, '') = ? AND COALESCE(beneficiary_id, '') = ? AND amount_pence = ? AND commission_bps = ? AND COALESCE(discount, '') = ?
       AND status = 'open' AND session_id IS NOT NULL AND created_at > ? ORDER BY created_at DESC LIMIT 1`)
     .bind(u.id, saleKind, metadata.project_id || '', o.beneficiary || u.id, amount, bps, discount ? JSON.stringify({ ...discount, funded_by: 'creator' }) : '', t0 - 23 * 3600000).first<{ id: string; session_id: string }>();
@@ -2004,6 +2013,7 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
     c.env.DB.prepare('UPDATE orders SET session_id = ? WHERE id = ?').bind(session.id, orderId),
   ]);
   return c.json({ url: session.url });
+  }
 }
 
 // Creator licenses (src/license.ts). The web app's license page lists what can be bought; choosing one opens Stripe
@@ -2332,6 +2342,20 @@ async function syncPayment(env: Env, paymentIntent: string): Promise<void> {
   if (list.data[0]) await applySession(env, list.data[0]);
 }
 
+/**
+ * Gives a second game, gift or skill payment straight back and records the refund like any other (external review
+ * 2026-12-13): Stripe can leave it pending and fail it later, so the duplicate's refunded_at is set only once Stripe
+ * reports it succeeded (settleStripeRefunds sets it then), and a failure is listed for an admin and emailed. Returns when
+ * it was refunded, or null while it is under way.
+ */
+async function giveBackDuplicate(env: Env, pi: string, sessionId: string): Promise<number | null> {
+  const r = await refundDuplicate(env, pi, sessionId);
+  if (!r?.id) return null;
+  const { newlyFailed } = await recordStripeRefund(env, { ...r, payment_intent: pi });
+  if (newlyFailed) await refundFailedAlert(env);
+  return r.status === 'succeeded' ? now() : null;
+}
+
 /** Gives a second payment straight back (the buyer already owns it, or the license was already granted). */
 async function refundDuplicate(env: Env, pi: string, sessionId: string): Promise<StripeRefund> {
   return stripe<StripeRefund>(env, 'POST', '/refunds', { payment_intent: pi, reason: 'duplicate', metadata: { session: sessionId } }, { idempotencyKey: 'dup:' + sessionId });
@@ -2369,17 +2393,21 @@ async function orderTerms(env: Env, session: any) {
  * told it was refunded only once Stripe reports the refund succeeded; until then, that it is being refunded.
  * Returns null when the payment is not blocked, else 'blocked_refunded' or 'blocked_refund_pending'.
  */
-async function blockedRefund(env: Env, session: any, pi: string | null): Promise<'blocked_refunded' | 'blocked_refund_pending' | null> {
+async function blockedRefund(env: Env, session: any, pi: string | null): Promise<'blocked_refunded' | 'blocked_refund_pending' | 'unavailable_refunded' | 'unavailable_refund_pending' | null> {
   const orderId = String(session?.metadata?.order_id || '');
   if (!orderId || !pi) return null;
-  const order = await env.DB.prepare('SELECT status FROM orders WHERE id = ?').bind(orderId).first<{ status: string }>();
+  const order = await env.DB.prepare('SELECT status, owner_id FROM orders WHERE id = ?').bind(orderId).first<{ status: string; owner_id: string | null }>();
   if (!order) return null;
-  if (order.status !== 'blocked' && order.status !== 'blocked_refunded') {
+  let seller = order.status === 'blocked_seller';
+  if (order.status !== 'blocked' && order.status !== 'blocked_refunded' && !seller) {
     if (order.status !== 'open') return null;
     const address = session?.customer_details?.address || null;
-    if (!prohibitedAddress(address)) return null;
+    // A seller confirmed as a sanctions match (or with an L4 finding) after this checkout opened (external review
+    // 2026-12-13): nothing of theirs may be sold, so a payment that arrives late is given back like a prohibited place's.
+    seller = !prohibitedAddress(address) && !!order.owner_id && await sellerBarred(env, order.owner_id);
+    if (!seller && !prohibitedAddress(address)) return null;
     // held before the refund: whatever happens to the refund, this order is never fulfilled
-    await env.DB.prepare("UPDATE orders SET status = 'blocked' WHERE id = ? AND status = 'open'").bind(orderId).run();
+    await env.DB.prepare("UPDATE orders SET status = ? WHERE id = ? AND status = 'open'").bind(seller ? 'blocked_seller' : 'blocked', orderId).run();
   }
   // refunds already on record for the payment (an earlier call, its webhook, or one made by hand) count towards the
   // whole amount; only what they leave is asked for, so the buyer always gets everything back
@@ -2394,11 +2422,19 @@ async function blockedRefund(env: Env, session: any, pi: string | null): Promise
   const left = total - live;
   if (left > 0) {
     const country = String(session?.customer_details?.address?.country || '').toUpperCase();
-    const refund = await stripe(env, 'POST', '/refunds', { payment_intent: pi, ...(live > 0 ? { amount: left } : {}), reason: 'requested_by_customer', metadata: { session: session.id, order_id: orderId, why: `billing country ${country} is prohibited` } }, { idempotencyKey: `blocked:${session.id}:${live}` });
+    const refund = await stripe(env, 'POST', '/refunds', { payment_intent: pi, ...(live > 0 ? { amount: left } : {}), reason: 'requested_by_customer', metadata: { session: session.id, order_id: orderId, why: seller ? 'the seller can no longer sell' : `billing country ${country} is prohibited` } }, { idempotencyKey: `blocked:${session.id}:${live}` });
     await syncRefund(env, refund as any);   // recorded like any refund; a failure already in the response emails the admins
     ({ done, live } = await sums());
   }
-  return total > 0 && done >= total ? 'blocked_refunded' : 'blocked_refund_pending';
+  const back = total > 0 && done >= total;
+  if (seller) return back ? 'unavailable_refunded' : 'unavailable_refund_pending';
+  return back ? 'blocked_refunded' : 'blocked_refund_pending';
+}
+
+/** A seller nothing may be sold for: a confirmed sanctions match, or an L4 risk finding (sanctions, minors). */
+async function sellerBarred(env: Env, ownerId: string): Promise<boolean> {
+  const r = await env.DB.prepare("SELECT EXISTS (SELECT 1 FROM payout_profiles WHERE user_id = ?1 AND sanctions_status = 'blocked') OR EXISTS (SELECT 1 FROM risk_cases WHERE creator_id = ?1 AND finding_level >= 4) AS barred").bind(ownerId).first<{ barred: number }>();
+  return !!r?.barred;
 }
 
 /** Applies a paid Checkout Session (always on the platform's own Stripe account). Safe to call more than once for the
@@ -2470,9 +2506,9 @@ async function recordSession(env: Env, session: any): Promise<string> {
       // back at once and kept on record as refunded, instead of failing and leaving the money taken.
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'game';
-      if (pi) await refundDuplicate(env, pi, session.id);
+      const doneAt = pi ? await giveBackDuplicate(env, pi, session.id) : null;
       await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?)")
-        .bind('pur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now(), sale.currency, sale.orderId).run();
+        .bind('pur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, sale.currency, sale.orderId).run();
       return 'duplicate_refunded';
     }
     if (m.coupon_id) await countDiscountUse(env.DB, m.coupon_id, m.user_id, session.id);
@@ -2486,9 +2522,9 @@ async function recordSession(env: Env, session: any): Promise<string> {
     if (m.recipient_id === p.owner_id) {
       // the friend made the game (it changed hands while the checkout was open): nothing to give, the payment goes back
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
-      if (pi) await refundDuplicate(env, pi, session.id);
+      const doneAt = pi ? await giveBackDuplicate(env, pi, session.id) : null;
       await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?)")
-        .bind('pur_' + rid(20), m.recipient_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now(), m.user_id, sale.currency, sale.orderId).run();
+        .bind('pur_' + rid(20), m.recipient_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, m.user_id, sale.currency, sale.orderId).run();
       return 'duplicate_refunded';
     }
     try { await recordPurchase(env, await getSettings(env), { openImplementation: freeSkillShared(p), ...sale }); }
@@ -2497,9 +2533,9 @@ async function recordSession(env: Env, session: any): Promise<string> {
       // was open): the payment is given back to the payer at once and kept on record as refunded.
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
-      if (pi) await refundDuplicate(env, pi, session.id);
+      const doneAt = pi ? await giveBackDuplicate(env, pi, session.id) : null;
       await env.DB.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?)")
-        .bind('pur_' + rid(20), m.recipient_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now(), m.user_id, sale.currency, sale.orderId).run();
+        .bind('pur_' + rid(20), m.recipient_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, m.user_id, sale.currency, sale.orderId).run();
       return 'duplicate_refunded';
     }
     const row = await env.DB.prepare('SELECT id, status FROM purchases WHERE provider_ref = ?').bind(session.id).first<{ id: string; status: string }>();
@@ -2522,9 +2558,9 @@ async function recordSession(env: Env, session: any): Promise<string> {
     catch (e) {
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM skill_purchases WHERE provider_ref = ?').bind(session.id).first()) return 'skill';
-      if (pi) await refundDuplicate(env, pi, session.id);
+      const doneAt = pi ? await giveBackDuplicate(env, pi, session.id) : null;
       await env.DB.prepare("INSERT INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, ?, ?)")
-        .bind('spur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), now(), sale.currency, sale.orderId).run();
+        .bind('spur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, sale.currency, sale.orderId).run();
       return 'duplicate_refunded';
     }
     return 'skill';
@@ -3030,7 +3066,7 @@ api.get('/console/projects/:id/implementation', async (c) => {
 const ORDERS_SQL = `SELECT * FROM (
     SELECT x.id, 'game' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.status, x.created_at, x.refunded_at, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
       (x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%') AS checking,
-      (SELECT q.stripe_refund_status FROM refund_requests q WHERE q.purchase_id = x.id) AS refund_status
+      COALESCE((SELECT q.stripe_refund_status FROM refund_requests q WHERE q.purchase_id = x.id), CASE WHEN x.duplicate = 1 THEN (SELECT r.status FROM stripe_refunds r WHERE r.payment_intent = x.payment_intent ORDER BY r.updated_at DESC LIMIT 1) END) AS refund_status
     FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND (?4 IS NULL OR x.project_id = ?4)
     UNION ALL
     SELECT x.id, 'skill' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.status, x.created_at, x.refunded_at, 0 AS gift, 0 AS duplicate,

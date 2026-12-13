@@ -254,6 +254,20 @@ export async function recordStripeRefund(env: Env, r: StripeRefund, by?: 'buyer'
  * left for an admin. Idempotent. `chargeAmount` is the charge's own total when it differs from the order's.
  */
 export async function settleStripeRefunds(env: Env, pi: string, chargeAmount?: number, chargeCurrency?: string | null): Promise<'refunded' | 'partial' | 'restored' | 'none'> {
+  // Settled until nothing is left to change (external review 2026-12-13): two refund events settled at once each read
+  // the succeeded total before acting, so the one that read it first could write back an older total after the other
+  // (200p and 300p refunded, the sale left at 200p and the creator charged for 200p). Every pass reads the total again
+  // after its own change, so whichever settles last ends the sale at what has actually succeeded.
+  let out: 'refunded' | 'partial' | 'restored' | 'none' = 'none';
+  for (let n = 0; n < 4; n++) {
+    const r = await settleOnce(env, pi, chargeAmount, chargeCurrency);
+    if (r === 'none') break;
+    out = out === 'none' || r === 'refunded' ? r : out;
+  }
+  return out;
+}
+
+async function settleOnce(env: Env, pi: string, chargeAmount?: number, chargeCurrency?: string | null): Promise<'refunded' | 'partial' | 'restored' | 'none'> {
   const p = await env.DB.prepare("SELECT id, status, price_cents, refunded_cents, currency, presentment_currency, presentment_amount, status = 'paid' AS live FROM purchases WHERE payment_intent = ?1 AND status IN ('paid', 'refunded') UNION ALL SELECT id, status, price_cents, refunded_cents, currency, presentment_currency, presentment_amount, status = 'paid' FROM skill_purchases WHERE payment_intent = ?1 AND status IN ('paid', 'refunded') ORDER BY live DESC LIMIT 1")
     .bind(pi).first<{ id: string; status: string; price_cents: number; refunded_cents: number; currency: string | null; presentment_currency: string | null; presentment_amount: number | null }>();
   if (!p) return 'none';
@@ -270,7 +284,14 @@ export async function settleStripeRefunds(env: Env, pi: string, chargeAmount?: n
   }
   const total = p.price_cents, done = share >= 1 ? total : Math.min(total, Math.round(share * total));
   if (p.status === 'refunded') {
-    if (done >= total) return 'none';
+    // a duplicate payment given back at once is marked refunded only when its refund has succeeded
+    if (done >= total) {
+      await env.DB.batch([
+        env.DB.prepare('UPDATE purchases SET refunded_at = ?2 WHERE payment_intent = ?1 AND duplicate = 1 AND refunded_at IS NULL').bind(pi, now()),
+        env.DB.prepare('UPDATE skill_purchases SET refunded_at = ?2 WHERE payment_intent = ?1 AND fee_cents + net_cents = 0 AND refunded_at IS NULL').bind(pi, now()),
+      ]);
+      return 'none';
+    }
     // the full refund did not stay successful: the money is still with the platform, so the sale counts again
     if (!(await restoreRefund(env, p.id))) return 'none';
     await env.DB.prepare("UPDATE refund_requests SET status = 'pending', review_reason = 'refund_failed', decided_by = NULL WHERE purchase_id = ? AND status IN ('refunded', 'refunding')").bind(p.id).run();
@@ -401,10 +422,21 @@ export async function settleRefund(env: Env, _s: RefundSettings, p: PurchaseRow,
   try {
     r = stripePaid ? await refundAttempt(env, p, by, pay, n) : { id: null, status: 'succeeded' };
   } catch (e) { await giveBack((e as AppError).code || 'stripe_error'); throw e; }
+  // The refund's state as recorded, which only moves forward, wins over Stripe's first answer (external review
+  // 2026-12-13): a refund.failed event handled before this write found no request with this refund yet, so the request
+  // stayed 'refunding' for good. It is read again after the write and a failure gives the request back here.
+  const known = r.id ? await env.DB.prepare('SELECT status, failure_reason FROM stripe_refunds WHERE id = ?').bind(r.id).first<{ status: string; failure_reason: string | null }>() : null;
+  const state = known && (RANK[known.status] ?? 0) > (RANK[String(r.status)] ?? 0) ? known.status : r.status;
   await env.DB.prepare(`UPDATE refund_requests SET refund_ref = ?1, platform_fee_cents = ?2, creator_net_cents = ?3, stripe_refund_status = COALESCE(?4, stripe_refund_status), currency = ?6 WHERE id = ?5`)
-    .bind(r.id, p.fee_cents, p.net_cents, r.status, requestId, p.currency || 'gbp').run();
+    .bind(r.id, p.fee_cents, p.net_cents, state, requestId, p.currency || 'gbp').run();
   if (stripePaid) {
-    if (r.status !== 'succeeded') return 'refunding';
+    const after = r.id ? (await env.DB.prepare('SELECT status, failure_reason FROM stripe_refunds WHERE id = ?').bind(r.id).first<{ status: string; failure_reason: string | null }>()) : null;
+    if (after && FAILED.has(after.status)) {
+      await env.DB.prepare('UPDATE refund_requests SET failure_reason = ?1, stripe_refund_status = ?2, decided_by = NULL WHERE id = ?3').bind(String(after.failure_reason || after.status).slice(0, 80), after.status, requestId).run();
+      await giveBack(String(after.failure_reason || after.status));
+      throw new AppError(502, 'The refund failed and no money moved. Try again.', 'refund_failed');
+    }
+    if (state !== 'succeeded' && after?.status !== 'succeeded') return 'refunding';
     await settleStripeRefunds(env, p.payment_intent!);
     // Only a sale Stripe has refunded in full counts as refunded: anything less goes back to an admin, with no email
     const still = await env.DB.prepare("SELECT 1 FROM purchases WHERE id = ?1 AND status = 'paid' UNION ALL SELECT 1 FROM skill_purchases WHERE id = ?1 AND status = 'paid'").bind(p.id).first();
