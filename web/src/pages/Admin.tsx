@@ -10,7 +10,8 @@ import { AdminRisk } from './AdminRisk';
 const MB = 1024 * 1024;
 const ADMIN_PAGE_SIZE = 15;
 
-export const adminTabs = (): [string, string][] => [['overview', t('Overview', '概览')], ['settings', t('Settings', '参数设置')], ['users', t('Users', '用户')], ['games', t('Games', '游戏')], ['money', t('Money', '资金')], ['risk', t('Risk', '风控')], ['reports', t('Reports', '举报')], ['helpdesk', t('Helpdesk', '客服')]];
+import { adminTabs } from './admin-tabs';
+export { adminTabs };
 const tabs = adminTabs;
 
 export function Admin({ tab }: { tab: string }) {
