@@ -6729,5 +6729,9 @@
   "Get quote for {amount}": "取得 {amount} 的報價",
   "Already paid": "已支付",
   "Later": "稍後",
-  "Amounts that are due later are paid on their date, not early. This link works once, until {time}.": "稍後到期的金額會按日期支付，不會提前。此連結僅可使用一次，有效期至 {time}。"
+  "Amounts that are due later are paid on their date, not early. This link works once, until {time}.": "稍後到期的金額會按日期支付，不會提前。此連結僅可使用一次，有效期至 {time}。",
+  "Alipay payouts (CNY) are for individuals only. Choose another payout currency for a company.": "支付寶收款（人民幣）只限個人，公司請選擇其他收款幣種。",
+  "Alipay payouts (CNY) are for residents of mainland China, Hong Kong or Macau.": "支付寶收款（人民幣）只限中國大陸、香港或澳門居民。",
+  "For Alipay, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.": "支付寶收款請用拼音（拉丁字母）填寫與身分證一致的姓名，姓和名之間空一格，例如 ZHANG San。",
+  "For Alipay: in Pinyin as on your ID, surname first, for example ZHANG San.": "支付寶收款：用拼音填寫，與身分證一致，姓在前，例如 ZHANG San。"
 }

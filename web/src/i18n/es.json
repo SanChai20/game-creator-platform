@@ -6707,5 +6707,9 @@
   "Get quote for {amount}": "Obtener cotización por {amount}",
   "Already paid": "Ya pagado",
   "Later": "Después",
-  "Amounts that are due later are paid on their date, not early. This link works once, until {time}.": "Los importes que vencen después se pagan en su fecha, no antes. Este enlace funciona una vez, hasta {time}."
+  "Amounts that are due later are paid on their date, not early. This link works once, until {time}.": "Los importes que vencen después se pagan en su fecha, no antes. Este enlace funciona una vez, hasta {time}.",
+  "Alipay payouts (CNY) are for individuals only. Choose another payout currency for a company.": "Los pagos por Alipay (CNY) son solo para particulares. Si cobras como empresa, elige otra moneda.",
+  "Alipay payouts (CNY) are for residents of mainland China, Hong Kong or Macau.": "Los pagos por Alipay (CNY) son solo para residentes de China continental, Hong Kong o Macao.",
+  "For Alipay, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.": "Para Alipay, escribe tu nombre completo en pinyin (letras latinas), como en tu documento de identidad, con un espacio entre apellido y nombre; por ejemplo, ZHANG San.",
+  "For Alipay: in Pinyin as on your ID, surname first, for example ZHANG San.": "Para Alipay: en pinyin, como en tu documento, primero el apellido; por ejemplo, ZHANG San."
 }

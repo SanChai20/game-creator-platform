@@ -6708,5 +6708,9 @@
   "Get quote for {amount}": "{amount} 견적 받기",
   "Already paid": "지급 완료",
   "Later": "추후",
-  "Amounts that are due later are paid on their date, not early. This link works once, until {time}.": "추후 지급 금액은 앞당기지 않고 해당 날짜에 지급됩니다. 이 링크는 {time}까지 한 번만 사용할 수 있습니다."
+  "Amounts that are due later are paid on their date, not early. This link works once, until {time}.": "추후 지급 금액은 앞당기지 않고 해당 날짜에 지급됩니다. 이 링크는 {time}까지 한 번만 사용할 수 있습니다.",
+  "Alipay payouts (CNY) are for individuals only. Choose another payout currency for a company.": "알리페이 수령(위안화)은 개인만 가능합니다. 회사는 다른 수령 통화를 선택하세요.",
+  "Alipay payouts (CNY) are for residents of mainland China, Hong Kong or Macau.": "알리페이 수령(위안화)은 중국 본토, 홍콩 또는 마카오 거주자만 가능합니다.",
+  "For Alipay, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.": "알리페이는 신분증과 같은 이름을 병음(로마자)으로, 성과 이름 사이에 공백을 넣어 입력하세요. 예: ZHANG San",
+  "For Alipay: in Pinyin as on your ID, surname first, for example ZHANG San.": "알리페이: 신분증과 같은 이름을 병음으로, 성을 먼저 입력하세요. 예: ZHANG San"
 }

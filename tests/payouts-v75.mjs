@@ -186,9 +186,26 @@ test('a fallback recipient: its first withdrawal waits for review; Alipay only w
   assert.equal(types.length, 0, 'Alipay is offered only once enabled');
   await assert.rejects(P.bindRecipient(env2, all, 'u_maker', { type: 'chinese_alipay', details: { accountNumber: 'a@b.cn' } }, wise), (e) => e.code === 'alipay_off');
   const on = { ...all, payout_alipay_enabled: true };
+  // Alipay takes a mainland, Hong Kong or Macau individual named in Pinyin (Wise refuses Chinese characters)
+  await assert.rejects(P.bindRecipient(env2, on, 'u_maker', { type: 'chinese_alipay', details: { accountNumber: 'a@b.cn' } }, wise), (e) => e.code === 'alipay_country');
+  env2.DB.sql.exec("UPDATE payout_profiles SET country = 'CN', legal_name = '张三' WHERE user_id = 'u_maker'");
+  await assert.rejects(P.bindRecipient(env2, on, 'u_maker', { type: 'chinese_alipay', details: { accountNumber: 'a@b.cn' } }, wise), (e) => e.code === 'alipay_pinyin_name');
+  env2.DB.sql.exec("UPDATE payout_profiles SET legal_name = 'ZHANG San' WHERE user_id = 'u_maker'");
+  assert.deepEqual((await P.payoutRequirements(env2, on, 'u_maker', null, wise)).types.map((x) => x.type), ['chinese_alipay'], 'only Alipay is offered for CNY (no WeChat Pay, no Hong Kong account)');
   const p = await P.bindRecipient(env2, on, 'u_maker', { type: 'chinese_alipay', details: { accountNumber: 'a@b.cn' } }, wise);
   assert.equal(p.verification_status, 'passed');
   assert.ok(!dump(env2).includes('a@b.cn'));
+  // WeChat Pay is personal-sender only: never offered, refused if sent
+  await assert.rejects(P.bindRecipient(env2, on, 'u_maker', { type: 'chinese_wechatpay', details: { accountNumber: '13800138000' } }, wise), (e) => e.code === 'payout_route_unsupported');
+  // CNY goes to Alipay only (Wise also offers CNY to Hong Kong and mainland company accounts; untested, not offered)
+  await assert.rejects(P.bindRecipient(env2, on, 'u_maker', { type: 'hongkong', details: { bankCode: '004', accountNumber: '231289112' } }, wise), (e) => e.code === 'payout_route_unsupported');
+});
+
+test('CNY payout details: individual, mainland/HK/Macau resident, Pinyin name', () => {
+  assert.throws(() => P.alipayPayee('company', 'CN', 'ZHANG San'), (e) => e.code === 'alipay_individual_only');
+  assert.throws(() => P.alipayPayee('individual', 'GB', 'ZHANG San'), (e) => e.code === 'alipay_country');
+  for (const n of ['张三', 'Zhang', 'ZHANG  ', 'Zhāng Sān', 'ZHANG 三']) assert.throws(() => P.alipayPayee('individual', 'CN', n), (e) => e.code === 'alipay_pinyin_name', n);
+  for (const [c, n] of [['CN', 'ZHANG San'], ['CN', 'OUYANG Xiao Ming'], ['HK', 'CHAN Tai Man'], ['MO', "LEI Ka-Wai"], ['CN', 'XI An']]) P.alipayPayee('individual', c, n);
 });
 
 test('allowed recipient currencies limit routes', async () => {
