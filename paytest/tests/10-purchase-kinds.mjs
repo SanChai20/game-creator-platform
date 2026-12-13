@@ -380,6 +380,10 @@ check(S, 'LC5e (F16) a free license (license_term_cents 0 for the case, put back
 // test runner). So each case first shows what Stripe's own events did through the real webhook, then runs the production
 // booking through /t/license-book, which stands in for that one lookup only (paytest/index.ts), and reads the journal back.
 const lbook = async (payId, pi, action = 'refunds') => (await t('POST', 'license-book', { payment: payId, payment_intent: pi, action })).json || {};
+/** The same with the HTTP status (a booking that throws answers 5xx), for the cases where "without error" is the point. */
+const lbookS = async (payId, pi, action) => { const r = await t('POST', 'license-book', { payment: payId, payment_intent: pi, action }); return { status: r.status, ...(r.json || { error: r.text.slice(0, 200) }) }; };
+/** Two reads of a journal are the same rows (entry, account, amount, time). */
+const jsame = (a, b) => a.length === b.length && a.every((x, i) => x.entry === b[i].entry && x.account === b[i].account && x.amount === b[i].amount && x.created_at === b[i].created_at);
 const evSettled = (types = "'charge.refunded', 'refund.created', 'refund.updated', 'refund.failed', 'charge.refund.updated'") => waitFor(async () => (await sql(`SELECT 1 FROM stripe_events WHERE type IN (${types}) AND received_at > ? AND processed_at IS NULL`, [Date.now() - 900000])).length === 0 || null, 90000, 3000);
 const chargeOf = async (pi) => { const x = await stripe('GET', '/payment_intents/' + pi, { 'expand[]': 'latest_charge' }); return x?.latest_charge && typeof x.latest_charge === 'object' ? x.latest_charge : null; };
 const leftAtStripe = async (pi) => { const c = await chargeOf(pi); return c ? c.amount - c.amount_refunded : null; };
@@ -511,15 +515,32 @@ else {
   if (ldPay0?.status === 'disputed' && ldj0.some((x) => x.kind === 'license_dispute')) check(S, 'LC5g-w the webhook itself took the license back and booked the lost dispute', true, ljline(ldj0));
   else notTestable(S, `LC5g-w the lost dispute booked by the webhook itself: Stripe's dispute ${ldd.id} is lost and its events were processed, but handleStripeEvent reaches revokeCreatorFee (and bookLicenseChange) only through the same session lookup as LC6, which the harness's PaymentIntent cannot satisfy. The payment stays ${ldPay0?.status}; journal: ${ljline(ldj0)}.`);
   const lg1 = await lbook(ldx.row.id, ldx.p.payment_intent, 'dispute'), lgj1 = await jOf(ldx.row.id);
-  const lg2 = await lbook(ldx.row.id, ldx.p.payment_intent, 'dispute'), lgj2 = await jOf(ldx.row.id);
+  const lg2 = await lbookS(ldx.row.id, ldx.p.payment_intent, 'dispute'), lgj2 = await jOf(ldx.row.id);
   const lgD = lgj1.filter((x) => x.kind === 'license_dispute');
   check(S, 'LC5g the lost dispute (1000p, no refunds) takes out what is booked for the sale: license_dispute stripe_clearing -1000, platform_license +1000 less tax, balanced; stripe_clearing for the sale 0',
     lg1.ok === true && acct(lgD, 'stripe_clearing') === -1000 && acct(lgD, 'platform_license') + acct(lgD, 'tax_payable') === 1000 && sum(lgD, 'amount') === 0 && acct(lgj1, 'stripe_clearing') === 0 && sum(lgj1, 'amount') === 0,
     { dispute: [ldLost.status, ldLost.amount], answer: lg1, journal: ljline(lgj1) });
-  // the lost dispute booked a second time (nothing is still booked for the sale): it should book nothing
-  if (lg2.ok === true && lgj2.length === lgj1.length) check(S, 'LC5g2 the lost dispute booked a second time, with nothing still booked for the sale, books nothing', true, { answer: lg2, rows: [lgj1.length, lgj2.length] });
-  else finding(S, `LC5g2 bookLicenseChange with nothing left to take out throws instead of booking nothing: the lost dispute on ${ldx.row.id} was booked (stripe_clearing 0 for the sale); booked again, the query "SELECT account, -SUM(amount) ... WHERE ref = ? GROUP BY account" gives only zero lines, journal() drops them and env.DB.batch([]) fails (${JSON.stringify(lg2).slice(0, 160)}); journal rows ${lgj1.length} then ${lgj2.length}. src/license.ts bookLicenseChange has no "if (stmts.length)" guard as bookLicenseRefunds has. Through the webhook it is reached only when revokeCreatorFee moves the payment from paid to disputed (once), so it shows only when nothing is still booked for a sale at that moment (or for a won dispute with no license_dispute entry), as a webhook error after the status change.`);
+  // F18 (#566): the lost dispute booked a second time, with nothing still booked for the sale, is no statement at all
+  check(S, 'LC5g2 (F18, #566) the lost dispute booked a second time, with nothing still booked for the sale (stripe_clearing 0): answered 200 ok without error, no journal row added, the journal unchanged row for row, still one license_dispute entry',
+    lg2.status === 200 && lg2.ok === true && !lg2.error && lgj2.length === lgj1.length && jsame(lgj1, lgj2) && new Set(lgj2.filter((x) => x.kind === 'license_dispute').map((x) => x.entry)).size === 1 && acct(lgj2, 'stripe_clearing') === 0 && sum(lgj2, 'amount') === 0,
+    { answer: lg2, rows: [lgj1.length, lgj2.length], journal: ljline(lgj2) });
 }
+// LC5g3 (F18, #566) a won dispute on a license that was never booked as lost (no license_dispute entry): the refund-fail
+// license above, still holding money at Stripe; LC5g4 a lost dispute on a license already refunded in full (the refunded
+// duplicate, stripe_clearing 0). Both are no statement at all: answered without error, the journal unchanged.
+if (lfx.row) {
+  const lw0 = await jOf(lfx.row.id), lw = await lbookS(lfx.row.id, lfx.p.payment_intent, 'dispute_won'), lw1 = await jOf(lfx.row.id);
+  check(S, 'LC5g3 (F18, #566) a won dispute on a license with no license_dispute entry (the refund-fail term license, money still booked for it): answered 200 ok without error, no journal row added, the journal unchanged row for row, no license_dispute_won entry',
+    lw0.length > 0 && !lw0.some((x) => x.kind === 'license_dispute') && lw.status === 200 && lw.ok === true && !lw.error && lw1.length === lw0.length && jsame(lw0, lw1) && !lw1.some((x) => x.kind === 'license_dispute_won') && sum(lw1, 'amount') === 0,
+    { answer: lw, rows: [lw0.length, lw1.length], stripe_clearing: acct(lw1, 'stripe_clearing'), journal: ljline(lw1) });
+} else notTestable(S, `LC5g3 a won dispute with no license_dispute entry: the refund-fail license was not paid (${JSON.stringify(lfx.p).slice(0, 160)}).`);
+if (ldup) {
+  const lz0 = await jOf(ldup.id), lzLeft = await leftAtStripe(lp2.payment_intent);
+  const lz = await lbookS(ldup.id, lp2.payment_intent, 'dispute'), lz1 = await jOf(ldup.id);
+  check(S, 'LC5g4 (F18, #566) a lost dispute booked on a license already refunded in full (the refunded duplicate, 1000p refunded, stripe_clearing 0, 0 left at Stripe): answered 200 ok without error, no journal row added, the journal unchanged row for row, no license_dispute entry',
+    lz0.length > 0 && acct(lz0, 'stripe_clearing') === 0 && lzLeft === 0 && lz.status === 200 && lz.ok === true && !lz.error && lz1.length === lz0.length && jsame(lz0, lz1) && !lz1.some((x) => x.kind === 'license_dispute') && sum(lz1, 'amount') === 0,
+    { answer: lz, rows: [lz0.length, lz1.length], left_at_stripe: lzLeft, journal: ljline(lz1) });
+} else notTestable(S, 'LC5g4 a dispute on a license refunded in full: the refunded duplicate license payment was not found.');
 r = await lb.post('/api/me/purchases/' + (lpay[0]?.id || 'x') + '/refund', {});
 check(S, 'LC7 the buyer\'s refund route does not take a license (it is not a game purchase)', r.status === 404 || r.status === 409, [r.status, r.json?.code]);
 
