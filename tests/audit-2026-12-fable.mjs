@@ -248,24 +248,36 @@ test('F-08: a call that changes something is held, with nothing changed, until i
 });
 
 // ---- F-09: invitation emails ----------------------------------------------------------------------------------------
-test('F-09: one address gets at most 3 invitation emails a day, a plain note when it has no account, and can stop them', async () => {
+test('F-09: one address gets at most 3 invitation emails a day, none when it has no account, and can stop them', async () => {
   const { invite, stopInvites } = await load('src/collab.ts');
+  const { OWNER_ACCESS } = await load('src/collab-core.ts');
   const mails = [];
   const w = base({ EMAIL: { send: async (m) => { mails.push(m); } }, PUBLIC_ORIGIN: 'https://hearthcade.com' });
+  w.q("UPDATE users SET creator = 1 WHERE id = 'u_owner'");
+  w.q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('u_v', 'victim@example.com', 'V', '', 'active', 1), ('u_v2', 'victim2@example.com', 'V2', '', 'active', 1)");
   w.q("UPDATE projects SET title = 'Click http://evil.example now' WHERE id = 'game01aa'");
   const p = w.DB.sql.prepare("SELECT * FROM projects WHERE id = 'game01aa'").get();
   const owner = { id: 'u_owner', name: 'Free prizes at evil.example', email: 'o@x' };
+  const dev = { perms: { dev: 1 } };
+  // invitations are only for people who already have an account (sanchai 2026-12-13): no email to an address without one,
+  // and the answer is the same, so the form never tells who is registered
+  const none = await invite(w.env, owner, OWNER_ACCESS, p, 'nobody@example.com', dev, 'https://creator.hearthcade.com');
+  assert.equal(none.emailed, false);
+  assert.equal(mails.length, 0);
   const sent = [];
-  for (let i = 0; i < 5; i++) sent.push((await invite(w.env, owner, 'owner', p, 'victim@example.com', 'read', 'https://creator.hearthcade.com')).emailed);
+  for (let i = 0; i < 5; i++) sent.push((await invite(w.env, owner, OWNER_ACCESS, p, 'victim@example.com', dev, 'https://creator.hearthcade.com')).emailed);
   assert.deepEqual(sent, [true, true, true, false, false], 'the 4th and 5th are not emailed');
   assert.equal(mails.length, 3);
   const texts = JSON.stringify(mails);
-  assert.ok(!texts.includes('evil.example'), 'nothing the inviter wrote reaches an address with no account');
   assert.ok(texts.includes('/api/collab/stop-invites?e=victim%40example.com'));
+  assert.ok(texts.includes('need a creator license'), 'the email says no license is needed');
   // the stop link: only with its signature
   assert.equal(await stopInvites(w.env, 'victim2@example.com', 'nope'), false);
   const { hmacHex } = await load('src/util.ts');
   const sig = (await hmacHex('test-secret', 'invite-stop|victim2@example.com')).slice(0, 32);
   assert.equal(await stopInvites(w.env, 'victim2@example.com', sig), true);
-  assert.equal((await invite(w.env, owner, 'owner', p, 'victim2@example.com', 'read', 'https://creator.hearthcade.com')).emailed, false);
+  assert.equal((await invite(w.env, owner, OWNER_ACCESS, p, 'victim2@example.com', dev, 'https://creator.hearthcade.com')).emailed, false);
+  // no new invitations while the owner's license is not valid
+  w.q("UPDATE users SET creator = 0 WHERE id = 'u_owner'");
+  await assert.rejects(invite(w.env, owner, OWNER_ACCESS, p, 'victim@example.com', dev, 'https://creator.hearthcade.com'), /license is not valid/);
 });

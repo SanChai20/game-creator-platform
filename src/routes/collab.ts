@@ -7,9 +7,9 @@ import { rateLimit, requireUser } from '../auth';
 import {
   accessProject, branchView, changeDetail, createBranch, deleteBranch, dismissReview, getBranch, getChange, invite, listBranches, listChanges,
   listMembers, mergeChange, myInvites, openChange, removeMember, resolveConflict, respondInvite, review, revokeInvite,
-  setChangeStatus, setProtection, setRole, sharedProjects, updateBranch, branchWs, targetState, stopInvites,
+  setChangeStatus, setProtection, setAccess, sharedProjects, accessView, updateBranch, branchWs, targetState, stopInvites,
 } from '../collab';
-import { ROLE_TEXT, MEMBER_ROLES, LIMITS } from '../collab-core';
+import { AREAS, LIMITS, PRESETS, can, type Action } from '../collab-core';
 import { getVersion } from '../projects';
 import { enqueue } from '../pipeline';
 import { readSourceFile } from '../version-store';
@@ -38,9 +38,8 @@ collab.get('/mine', async (c) => {
   const [inv, shared] = await Promise.all([myInvites(c.env, u), sharedProjects(c.env, u.id)]);
   c.header('cache-control', 'private, no-store');
   return c.json({
-    invitations: inv.map((r: any) => ({ id: r.id, role: r.role, created_at: r.created_at, expires_at: r.expires_at, project: { id: r.project_id, title: r.title, slug: r.slug, cover: media(origin, r.cover_key) }, invited_by: r.invited_by })),
-    shared: shared.map((r: any) => ({ id: r.id, slug: r.slug, title: r.title, tagline: r.tagline, status: r.status, cover: media(origin, r.cover_key), role: r.role, owner: r.owner_name, open_changes: r.open_changes, updated_at: r.updated_at })),
-    roles: Object.fromEntries([...MEMBER_ROLES, 'owner' as const].map((r) => [r, ROLE_TEXT[r]])),
+    invitations: inv.map((r) => ({ id: r.id, kind: r.kind, perms: r.perms, summary: r.summary, title: r.member_title, created_at: r.created_at, expires_at: r.expires_at, project: { id: r.project_id, title: r.title, slug: r.slug, cover: media(origin, r.cover_key) }, invited_by: r.invited_by })),
+    shared: shared.map((r) => ({ id: r.id, slug: r.slug, title: r.title, tagline: r.tagline, status: r.status, cover: media(origin, r.cover_key), kind: r.kind, perms: r.perms, areas: r.areas, summary: r.summary, member_title: r.member_title, owner: r.owner_name, open_changes: r.open_changes, updated_at: r.updated_at })),
   });
 });
 
@@ -50,41 +49,43 @@ collab.post('/invites/:id/:answer{accept|decline}', async (c) => {
 });
 
 // ---- one project ----------------------------------------------------------------------------------------------------
-async function proj(c: any, need: 'read' | 'write' = 'read') {
+/** The project and the caller's access. Branches and change requests need development read; the team needs membership. */
+async function proj(c: any, need: Action = 'dev_read') {
   const u = requireUser(c);
-  const { p, role } = await accessProject(c.env, u, c.req.param('id'), need);
-  return { u, p, role };
+  const { p, access } = await accessProject(c.env, u, c.req.param('id'), need);
+  return { u, p, role: access };
 }
 
 collab.get('/projects/:id', async (c) => {
-  const { p, role } = await proj(c), origin = c.get('reqOrigin') || c.get('origin');
-  const [people, br, changes] = await Promise.all([listMembers(c.env, p, role), listBranches(c.env, p), listChanges(c.env, p, 'open')]);
+  const { p, role } = await proj(c, 'view'), origin = c.get('reqOrigin') || c.get('origin');
+  const dev = can(role, 'dev_read');
+  const [people, br, changes] = await Promise.all([listMembers(c.env, p, role), dev ? listBranches(c.env, p) : null, dev ? listChanges(c.env, p, 'open') : []]);
   c.header('cache-control', 'private, no-store');
   return c.json({
     project: { id: p.id, slug: p.slug, title: p.title, status: p.status, cover: media(origin, p.cover_key), preview_version: p.preview_version, live_version: p.status === 'live' ? p.live_version : null },
-    role, role_text: ROLE_TEXT[role], roles: Object.fromEntries([...MEMBER_ROLES, 'owner' as const].map((r) => [r, ROLE_TEXT[r]])), limits: { members: LIMITS.members, branches: LIMITS.branches },
-    ...people, main: br.main, branches: br.branches, changes,
+    access: accessView(role), areas: AREAS, presets: PRESETS, limits: { members: LIMITS.members, branches: LIMITS.branches },
+    ...people, main: br?.main ?? null, branches: br?.branches ?? [], changes,
   });
 });
 
 collab.post('/projects/:id/invites', async (c) => {
-  const { u, p, role } = await proj(c), b = await body(c); await writeCap(c, u);
-  return c.json(await invite(c.env, u, role, p, b.email, b.role, c.get('sites')?.creator || c.get('origin'), VIA));
+  const { u, p, role } = await proj(c, 'view'), b = await body(c); await writeCap(c, u);
+  return c.json(await invite(c.env, u, role, p, b.email, { admin: b.admin, perms: b.perms, title: b.title }, c.get('sites')?.creator || c.get('origin'), VIA));
 });
 collab.delete('/projects/:id/invites/:inv', async (c) => {
-  const { u, p, role } = await proj(c); await writeCap(c, u);
-  return c.json(await revokeInvite(c.env, role, p, c.req.param('inv')));
+  const { u, p, role } = await proj(c, 'view'); await writeCap(c, u);
+  return c.json(await revokeInvite(c.env, u, role, p, c.req.param('inv')));
 });
 collab.post('/projects/:id/members/:uid', async (c) => {
-  const { u, p, role } = await proj(c), b = await body(c); await writeCap(c, u);
-  return c.json(await setRole(c.env, u, role, p, c.req.param('uid'), b.role, VIA));
+  const { u, p, role } = await proj(c, 'view'), b = await body(c); await writeCap(c, u);
+  return c.json(await setAccess(c.env, u, role, p, c.req.param('uid'), { admin: b.admin, perms: b.perms, title: b.title }, VIA));
 });
 collab.delete('/projects/:id/members/:uid', async (c) => {
-  const { u, p, role } = await proj(c); await writeCap(c, u);
+  const { u, p, role } = await proj(c, 'view'); await writeCap(c, u);
   return c.json(await removeMember(c.env, u, role, p, c.req.param('uid'), VIA));
 });
 collab.post('/projects/:id/protection', async (c) => {
-  const { u, p, role } = await proj(c), b = await body(c); await writeCap(c, u);
+  const { u, p, role } = await proj(c, 'view'), b = await body(c); await writeCap(c, u);
   return c.json(await setProtection(c.env, u, role, p, b, VIA));
 });
 

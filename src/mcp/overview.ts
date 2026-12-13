@@ -39,7 +39,7 @@ export const TOOL_GROUPS: ToolGroup[] = [
     ['delete_project', 'remove a project that is not live and nobody bought (two calls, confirm)'],
   ] },
   { id: 'team', title: 'Working together (people and agents)', tools: [
-    ['collaborators', 'who works on the game and with which role (read, write, maintain, admin); invite, change roles, answer invitations sent to you'],
+    ['collaborators', 'who works on the game and what each may do (owner, admins, and members with none / read only / edit per area); invite, change access, answer invitations sent to you'],
     ['branches', 'a working copy per developer or agent, forked from main; bring main in (conflicts marked), resolve, delete; main\'s protection'],
     ['change_requests', 'propose a branch for main, review it (approve, request changes, comment), merge it (three-way merge, verified as a new main version)'],
   ] },

@@ -15,15 +15,16 @@
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User, type Version } from './env';
 import { checkProject, deleteFile, fileObjectKey, getProject, getVersion, listFiles, logEvent, putFile, snapshot, verKey, versionEligible, wsKey } from './projects';
 import { getSettings } from './settings';
+import { licenseOf } from './license';
 import { assertFits } from './storage';
 import { sendMail } from './mail';
 import { hasMark, rateLimit, setMark, underLimit } from './auth';
 import { hmacHex, isText, now, parseJson, rid } from './util';
 import { diffFiles, diffLine, isSame, type FileSig } from './version-sync';
 import {
-  LIMITS, PERMS, ROLE_TEXT, atLeast, branchName, can, hasConflictMarkers, inviteOpen, isMemberRole, looksLikeEmail, mayManage, mayPushMain,
-  merge3Text, mergeTrees, mergeability, currentReviews, normEmail, parseProtection, updateProtection,
-  type Action, type MemberRole, type Mergeability, type Protection, type ReviewLite, type Role, type Verdict,
+  ADMIN_ACCESS, LIMITS, NO_PERMS, OWNER_ACCESS, accessOf, accessText, branchName, can, hasConflictMarkers, inviteOpen, isAction, looksLikeEmail, mayManage, mayPushMain,
+  merge3Text, mergeTrees, mergeability, currentReviews, needText, normEmail, normPerms, parsePerms, parseProtection, updateProtection, visibleAreas,
+  type Access, type Action, type Mergeability, type Perms, type Protection, type ReviewLite, type Verdict,
 } from './collab-core';
 
 export const branchWs = (pid: string, bid: string) => `${pid}~${bid}`;
@@ -42,35 +43,43 @@ export interface Change {
 // ---------------------------------------------------------------------------------------------
 // Access
 // ---------------------------------------------------------------------------------------------
-/** This user's role on the project: owner, a collaborator's role, or null. Being a platform admin gives no role on
- *  anyone's project (audit R02, sanchai 2026-12-13): an admin who must act on a game does it from the admin site
- *  (hide, take down, remove, refund), never as its owner, in the console or through an agent. */
-export async function roleOf(env: Env, user: Pick<User, 'id' | 'role'>, p: Pick<Project, 'id' | 'owner_id'>): Promise<Role | null> {
-  if (p.owner_id === user.id) return 'owner';
-  const m = await env.DB.prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ?').bind(p.id, user.id).first<{ role: string }>();
-  return m && isMemberRole(m.role) ? m.role : null;
+/** This user's access to the project: the owner, an admin, a member with their grid, or null. Being a platform admin
+ *  gives no access to anyone's project (audit R02, sanchai 2026-12-13): an admin who must act on a game does it from the
+ *  admin site (hide, take down, remove, refund), never as its owner, in the console or through an agent. */
+export async function accessFor(env: Env, user: Pick<User, 'id'>, p: Pick<Project, 'id' | 'owner_id'>): Promise<Access | null> {
+  if (p.owner_id === user.id) return OWNER_ACCESS;
+  const m = await env.DB.prepare('SELECT role, perms FROM project_members WHERE project_id = ? AND user_id = ?').bind(p.id, user.id).first<{ role: string; perms: string }>();
+  return accessOf(m);
 }
 
-const roleRefusal = (role: Role, need: Role, what: string) => forbidden(
-  `Your role on this project is ${role}, and ${what} needs ${need} or higher.`,
-  `${ROLE_TEXT[role]} Ask the owner or an admin of the project for a higher role (collaborators {action: "list"} shows who they are).`,
+const refusal = (a: Access, action: Action, what: string) => forbidden(
+  `You don't have this permission on this project: ${what} needs ${needText(action)}. Your access: ${accessText(a)}.`,
+  'Ask the owner or an admin of the project to change your access (collaborators {action: "list"} shows who they are).',
 );
 
 /**
- * The project and this user's role, refused unless the role reaches `need`. A project the user has no role on is
- * answered exactly like one that does not exist, so collaborator access never reveals other creators' games.
+ * The project and this user's access, refused unless it allows `need`. A project the user has no access to is answered
+ * exactly like one that does not exist, so membership never reveals other creators' games.
  */
-export async function accessProject(env: Env, user: User, idOrSlug: string, need: Role | Action = 'read', what = 'this'): Promise<{ p: Project; role: Role }> {
+export async function accessProject(env: Env, user: User, idOrSlug: string, need: Action = 'view', what = 'this'): Promise<{ p: Project; access: Access }> {
   const p = await getProject(env, idOrSlug);
-  const role = p ? await roleOf(env, user, p) : null;
-  if (!p || !role || p.status === 'removed') throw notFound(`No project "${idOrSlug}". Call list_projects to see yours and the ones shared with you.`);
-  const needRole = (need in PERMS ? PERMS[need as Action] : need) as Role;
-  if (!atLeast(role, needRole)) throw roleRefusal(role, needRole, what);
-  return { p, role };
+  const access = p ? await accessFor(env, user, p) : null;
+  if (!p || !access || p.status === 'removed') throw notFound(`No project "${idOrSlug}". Call list_projects to see yours and the ones shared with you.`);
+  if (!isAction(need)) throw forbidden('Unknown permission.');
+  if (!can(access, need)) throw refusal(access, need, what);
+  return { p, access };
 }
 
-export function assertCan(role: Role, action: Action, what: string) {
-  if (!can(role, action)) throw roleRefusal(role, PERMS[action], what);
+export function assertCan(a: Access, action: Action, what: string) {
+  if (!can(a, action)) throw refusal(a, action, what);
+}
+
+/** What the console and agents are told about someone's access to a project: the same table the server checks. */
+export function accessView(a: Access) {
+  const actions = {} as Record<Action, boolean>;
+  for (const k of ['view', 'dev_read', 'push_branch', 'merge', 'store_read', 'edit_listing', 'buyers_read', 'buyers_reply', 'refund', 'data_read', 'pricing_read', 'pricing',
+    'finance_read', 'finance', 'publish', 'manage_members', 'protection', 'audit_log', 'grant_admin', 'grant_finance', 'open_implementation', 'delete_project'] as Action[]) actions[k] = can(a, k);
+  return { kind: a.kind, perms: a.perms, areas: visibleAreas(a), can: actions, summary: accessText(a) };
 }
 
 /** main's newest version: main deploys and merges (versions without a branch). 0 when main has none yet. */
@@ -114,13 +123,15 @@ export interface Target { ws: string; branch: Branch | null; label: string }
  * The workspace a call names: main (no branch, or "main") or an open branch. Writing main needs the role main's
  * protection allows; writing a branch needs write. Reading needs read.
  */
-export async function target(env: Env, p: Project, role: Role, raw: unknown, mode: 'read' | 'write'): Promise<Target> {
+export async function target(env: Env, p: Project, role: Access, raw: unknown, mode: 'read' | 'write'): Promise<Target> {
   const name = raw === undefined || raw === null || raw === '' ? 'main' : String(raw).trim().toLowerCase();
+  assertCan(role, 'dev_read', 'reading the game\'s files');
   if (name === 'main') {
     if (mode === 'write' && !mayPushMain(role, protectionOf(p))) {
       const prot = protectionOf(p);
+      const who = prot.main_writers === 'owner' ? 'only the owner can' : prot.main_writers === 'admin' ? 'only admins and the owner can' : 'it needs development edit with the merge switch';
       throw forbidden(
-        `main is protected: your role (${role}) cannot change it directly${prot.main_writers !== 'maintain' ? ` (only ${prot.main_writers} can)` : ''}.`,
+        `main is protected: ${who} change it directly. Your access: ${accessText(role)}.`,
         'Work on a branch and propose it: branches {project, action: "create", name}, then upload_files/deploy_preview with {branch}, then change_requests {action: "open", branch}.',
       );
     }
@@ -152,63 +163,80 @@ export async function targetState(env: Env, p: Project, t: Target) {
 // ---------------------------------------------------------------------------------------------
 // Collaborators and invitations
 // ---------------------------------------------------------------------------------------------
-export async function listMembers(env: Env, p: Project, viewer: Role) {
+const TITLE_MAX = 40;
+const cleanTitle = (t: unknown) => String(t ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, TITLE_MAX) || null;
+
+/** The access someone asked to give: admin, or a member with a grid (a preset only fills the grid in). */
+export function requestedAccess(input: { admin?: unknown; perms?: unknown }): Access {
+  if (input.admin === true) return ADMIN_ACCESS;
+  if (input.admin !== undefined && input.admin !== false) throw bad('admin is true or false.');
+  const r = parsePerms(input.perms ?? {});
+  if (!r.ok) throw bad(r.error);
+  return { kind: 'member', perms: r.value };
+}
+const storedRole = (a: Access) => (a.kind === 'admin' ? 'admin' : 'member');
+const storedPerms = (a: Access) => JSON.stringify(a.kind === 'member' ? a.perms : NO_PERMS);
+
+export async function listMembers(env: Env, p: Project, viewer: Access) {
   const owner = await env.DB.prepare('SELECT id, name, email FROM users WHERE id = ?').bind(p.owner_id).first<{ id: string; name: string; email: string }>();
-  const rows = (await env.DB.prepare('SELECT m.user_id, m.role, m.created_at, u.name, u.email FROM project_members m JOIN users u ON u.id = m.user_id WHERE m.project_id = ? ORDER BY m.created_at').bind(p.id).all<any>()).results;
-  const admin = atLeast(viewer, 'admin');
-  const invites = admin ? (await env.DB.prepare("SELECT id, email, role, invited_by, created_at, expires_at FROM project_invites WHERE project_id = ? AND status = 'pending' AND expires_at > ? ORDER BY created_at DESC").bind(p.id, now()).all<any>()).results : [];
+  const rows = (await env.DB.prepare('SELECT m.user_id, m.role, m.perms, m.title, m.created_at, u.name, u.email FROM project_members m JOIN users u ON u.id = m.user_id WHERE m.project_id = ? ORDER BY m.created_at').bind(p.id).all<any>()).results;
+  const manager = can(viewer, 'manage_members');
+  const invites = manager ? (await env.DB.prepare("SELECT id, email, role, perms, title, invited_by, created_at, expires_at FROM project_invites WHERE project_id = ? AND status = 'pending' AND expires_at > ? ORDER BY created_at DESC").bind(p.id, now()).all<any>()).results : [];
+  const view = (a: Access) => ({ kind: a.kind, perms: a.perms, summary: accessText(a) });
   return {
     members: [
-      { user_id: owner?.id || p.owner_id, name: owner?.name || 'Owner', role: 'owner' as Role, ...(admin && owner ? { email: owner.email } : {}) },
-      ...rows.map((r) => ({ user_id: r.user_id, name: r.name, role: r.role as Role, since: r.created_at, ...(admin ? { email: r.email } : {}) })),
+      { user_id: owner?.id || p.owner_id, name: owner?.name || 'Owner', title: null, ...view(OWNER_ACCESS), ...(manager && owner ? { email: owner.email } : {}) },
+      ...rows.map((r) => ({ user_id: r.user_id, name: r.name, title: r.title || null, ...view(accessOf(r) || { kind: 'member', perms: NO_PERMS }), since: r.created_at, ...(manager ? { email: r.email } : {}) })),
     ],
-    invites: invites.map((i) => ({ id: i.id, email: i.email, role: i.role, created_at: i.created_at, expires_at: i.expires_at })),
+    invites: invites.map((i) => ({ id: i.id, email: i.email, title: i.title || null, ...view(accessOf(i) || { kind: 'member', perms: NO_PERMS }), created_at: i.created_at, expires_at: i.expires_at })),
   };
 }
 
-export async function invite(env: Env, actor: User, role: Role, p: Project, rawEmail: unknown, rawRole: unknown, origin: string, via = 'console') {
+export async function invite(env: Env, actor: User, actorAccess: Access, p: Project, rawEmail: unknown, input: { admin?: unknown; perms?: unknown; title?: unknown }, origin: string, via = 'console') {
   const email = normEmail(rawEmail);
-  if (!looksLikeEmail(email)) throw bad('Give the email address the collaborator signs in to HearthCade with.');
-  if (!isMemberRole(rawRole)) throw bad('role is one of read, write, maintain, admin.', Object.values(ROLE_TEXT).slice(0, 4).join(' '));
-  const ok = mayManage(role, null, rawRole);
+  if (!looksLikeEmail(email)) throw bad('Give the email address the person signs in to HearthCade with.');
+  const next = requestedAccess(input), title = cleanTitle(input.title);
+  const ok = mayManage(actorAccess, actor.id, null, null, next);
   if (!ok.ok) throw forbidden(ok.error);
+  // new invitations go out only while the owner's licence is valid: members work under the owner's licence
+  const owner = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(p.owner_id).first<User>();
+  if ((await getSettings(env)).creator_fee_required && !(owner && licenseOf(owner).active)) throw forbidden('The owner\'s creator license is not valid right now, so no new invitations can be sent. Members already in the project keep working.');
   await rateLimit(env, 'collab_invite:' + actor.id, 30, 3600);   // invitations are emailed: a cap per inviter per hour
-  const existing = await env.DB.prepare('SELECT u.id, (SELECT role FROM project_members m WHERE m.project_id = ? AND m.user_id = u.id) AS role FROM users u WHERE u.email = ?').bind(p.id, email).first<{ id: string; role: string | null }>();
+  // only people who already have an account are invited (sanchai 2026-12-13); the answer is the same whether or not the
+  // address has one, so the invite form never tells an inviter which addresses are registered
+  const existing = await env.DB.prepare('SELECT u.id, u.status, (SELECT 1 FROM project_members m WHERE m.project_id = ? AND m.user_id = u.id) AS member FROM users u WHERE u.email = ?').bind(p.id, email).first<{ id: string; status: string | null; member: number | null }>();
   if (existing?.id === p.owner_id) throw bad('That is the owner of this project.');
-  if (existing?.role) throw bad(`That person is already a collaborator (${existing.role}).`, 'collaborators {action: "set_role"} changes their role.');
+  if (existing?.member) throw bad('That person is already a member.', 'collaborators {action: "set_access"} changes their access.');
   const t = now();
   const [members, pending] = await Promise.all([
     env.DB.prepare('SELECT COUNT(*) AS n FROM project_members WHERE project_id = ?').bind(p.id).first<{ n: number }>(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM project_invites WHERE project_id = ? AND status = 'pending' AND expires_at > ?").bind(p.id, t).first<{ n: number }>(),
   ]);
-  if ((members?.n || 0) >= LIMITS.members) throw forbidden(`This project already has ${LIMITS.members} collaborators, the most it can have.`);
+  if ((members?.n || 0) >= LIMITS.members) throw forbidden(`This project already has ${LIMITS.members} members, the most it can have.`);
   if ((pending?.n || 0) >= LIMITS.pending_invites) throw forbidden(`This project has ${LIMITS.pending_invites} open invitations. Revoke some first.`);
   const id = 'inv_' + rid(14), exp = t + LIMITS.invite_days * 86400000;
-  // an open invitation to the same address is renewed with the new role rather than doubled (one open per address)
+  // an open invitation to the same address is renewed with the new access rather than doubled (one open per address)
   await env.DB.batch([
     env.DB.prepare("UPDATE project_invites SET status = 'revoked', responded_at = ? WHERE project_id = ? AND email = ? AND status = 'pending'").bind(t, p.id, email),
-    env.DB.prepare('INSERT INTO project_invites (id, project_id, email, role, invited_by, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, \'pending\', ?, ?)').bind(id, p.id, email, rawRole, actor.id, t, exp),
+    env.DB.prepare('INSERT INTO project_invites (id, project_id, email, role, perms, title, invited_by, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, \'pending\', ?, ?)').bind(id, p.id, email, storedRole(next), storedPerms(next), title, actor.id, t, exp),
   ]);
-  await logEvent(env, p.id, 'member_invited', `${actor.name} invited ${email} as ${rawRole}`, null, via);
+  await logEvent(env, p.id, 'member_invited', `${actor.name} invited ${email} (${accessText(next)})`, null, via);
   const creatorOrigin = env.CREATOR_ORIGIN ? env.CREATOR_ORIGIN.replace(/\/+$/, '') : origin;
-  const link = `${creatorOrigin}/team`;
+  const link = `${creatorOrigin}/projects`;
   // The email goes out from the platform's own address, so it is held to what an address may get (audit 2026-12-06
-  // F-09): at most INVITE_MAILS_PER_DAY a day to one address from every inviter together, none to an address that
-  // asked for no more, and to an address with no account only a plain note (no title or name the inviter wrote). The
-  // invitation itself is made either way, and waits on the team page.
+  // F-09): at most INVITE_MAILS_PER_DAY a day to one address from every inviter together, none to an address that asked
+  // for no more. An address with no account (or a closed one) gets no email at all: invitations are for account holders,
+  // and the invitation row waits in case the person signs up with that address within the week.
   const stop = `${creatorOrigin}/api/collab/stop-invites?e=${encodeURIComponent(email)}&s=${await inviteStopSig(env, email)}`;
-  const mailOk = !(await hasMark(env, INVITE_BLOCK + email)) && await underLimit(env, 'invite_mail:' + email, INVITE_MAILS_PER_DAY, 86400);
-  const plain = !existing;
-  const sent = !mailOk ? false : await sendMail(env, plain ? {
-    to: email, subject: 'You were invited to work on a game on HearthCade',
-    text: `Someone invited this email address to work on a game on HearthCade as ${rawRole}.\n\nIf you expected it, create an account or sign in with this email address and accept: ${link}\nIf not, you can ignore this email. The invitation is open for ${LIMITS.invite_days} days.\n\nNo more invitations to this address: ${stop}`,
-    html: `<p>Someone invited this email address to work on a game on HearthCade as <b>${rawRole}</b>.</p><p>If you expected it, <a href="${esc(link)}">create an account or sign in with this email address and accept</a>. If not, you can ignore this email. The invitation is open for ${LIMITS.invite_days} days.</p><p><a href="${esc(stop)}">No more invitations to this address</a></p>`,
-  } : {
+  const reachable = !!existing && existing.status === 'active';
+  const mailOk = reachable && !(await hasMark(env, INVITE_BLOCK + email)) && await underLimit(env, 'invite_mail:' + email, INVITE_MAILS_PER_DAY, 86400);
+  const what = accessText(next);
+  const sent = !mailOk ? false : await sendMail(env, {
     to: email, subject: `${actor.name} invited you to work on ${p.title}`,
-    text: `${actor.name} invited you to work on "${p.title}" on HearthCade as ${rawRole}.\n\n${ROLE_TEXT[rawRole]}\n\nSign in with this email address and accept: ${link}\n\nThe invitation is open for ${LIMITS.invite_days} days.\n\nNo more invitations to this address: ${stop}`,
-    html: `<p>${esc(actor.name)} invited you to work on <b>${esc(p.title)}</b> on HearthCade as <b>${rawRole}</b>.</p><p>${esc(ROLE_TEXT[rawRole])}</p><p><a href="${esc(link)}">Sign in with this email address and accept</a>. The invitation is open for ${LIMITS.invite_days} days.</p><p><a href="${esc(stop)}">No more invitations to this address</a></p>`,
+    text: `${actor.name} invited you to work on "${p.title}" on HearthCade.\n\nYour access: ${what}.\n\nYou don't need a creator license to join. Sales income goes to the project's owner; the platform does not pay members. You can leave at any time.\n\nSign in with this email address and accept: ${link}\n\nThe invitation is open for ${LIMITS.invite_days} days.\n\nNo more invitations to this address: ${stop}`,
+    html: `<p>${esc(actor.name)} invited you to work on <b>${esc(p.title)}</b> on HearthCade.</p><p>Your access: ${esc(what)}.</p><p>You don't need a creator license to join. Sales income goes to the project's owner; the platform does not pay members. You can leave at any time.</p><p><a href="${esc(link)}">Sign in with this email address and accept</a>. The invitation is open for ${LIMITS.invite_days} days.</p><p><a href="${esc(stop)}">No more invitations to this address</a></p>`,
   }).catch(() => false);
-  return { invite: { id, email, role: rawRole, expires_at: exp }, emailed: sent };
+  return { invite: { id, email, title, kind: next.kind, perms: next.perms, summary: what, expires_at: exp }, emailed: sent };
 }
 export const INVITE_MAILS_PER_DAY = 3;
 const INVITE_BLOCK = 'invite_block:';
@@ -224,10 +252,14 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '
 
 /** The open invitations for the address this account signs in with. */
 export async function myInvites(env: Env, user: User) {
-  const rows = await env.DB.prepare(`SELECT i.id, i.role, i.created_at, i.expires_at, p.id AS project_id, p.title, p.slug, p.cover_key, u.name AS invited_by
+  const rows = await env.DB.prepare(`SELECT i.id, i.role, i.perms, i.title, i.created_at, i.expires_at, p.id AS project_id, p.title AS project_title, p.slug, p.cover_key, u.name AS invited_by
     FROM project_invites i JOIN projects p ON p.id = i.project_id JOIN users u ON u.id = i.invited_by
     WHERE i.email = ? AND i.status = 'pending' AND i.expires_at > ? AND p.status != 'removed' ORDER BY i.created_at DESC LIMIT 50`).bind(normEmail(user.email), now()).all<any>();
-  return rows.results;
+  return rows.results.map((r) => {
+    const a = accessOf(r) || { kind: 'member' as const, perms: NO_PERMS };
+    return { id: r.id, project_id: r.project_id, title: r.project_title, slug: r.slug, cover_key: r.cover_key, invited_by: r.invited_by, member_title: r.title || null,
+      kind: a.kind, perms: a.perms, summary: accessText(a), created_at: r.created_at, expires_at: r.expires_at };
+  });
 }
 
 export async function respondInvite(env: Env, user: User, id: string, accept: boolean, via = 'console') {
@@ -243,53 +275,60 @@ export async function respondInvite(env: Env, user: User, id: string, accept: bo
     .bind(accept ? 'accepted' : 'declined', t, user.id, id, t).run();
   if (!claimed.meta.changes) throw new AppError(409, 'This invitation was already answered.', 'invite_closed');
   if (!accept) { await logEvent(env, p.id, 'invite_declined', `${user.name} declined`, null, via); return { declined: true, project: p.id }; }
+  const a = accessOf(inv) || { kind: 'member' as const, perms: NO_PERMS };
   // the member count is checked in the same statement that adds the row, so simultaneous accepts never pass the limit
-  const added = await env.DB.prepare(`INSERT INTO project_members (project_id, user_id, role, added_by, created_at, updated_at)
-    SELECT ?1, ?2, ?3, ?4, ?5, ?5 WHERE (SELECT COUNT(*) FROM project_members WHERE project_id = ?1) < ?6
-    ON CONFLICT(project_id, user_id) DO UPDATE SET role = excluded.role, updated_at = excluded.updated_at`).bind(p.id, user.id, inv.role, inv.invited_by, t, LIMITS.members).run();
+  const added = await env.DB.prepare(`INSERT INTO project_members (project_id, user_id, role, perms, title, added_by, created_at, updated_at)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7 WHERE (SELECT COUNT(*) FROM project_members WHERE project_id = ?1) < ?8
+    ON CONFLICT(project_id, user_id) DO UPDATE SET role = excluded.role, perms = excluded.perms, title = excluded.title, updated_at = excluded.updated_at`)
+    .bind(p.id, user.id, storedRole(a), storedPerms(a), inv.title || null, inv.invited_by, t, LIMITS.members).run();
   if (!added.meta.changes) {
     await env.DB.prepare("UPDATE project_invites SET status = 'pending', responded_at = NULL, user_id = NULL WHERE id = ?").bind(id).run();
-    throw forbidden(`This project already has ${LIMITS.members} collaborators, the most it can have.`);
+    throw forbidden(`This project already has ${LIMITS.members} members, the most it can have.`);
   }
-  await logEvent(env, p.id, 'member_joined', `${user.name} joined as ${inv.role}`, null, via);
-  return { joined: true, project: p.id, slug: p.slug, title: p.title, role: inv.role as MemberRole };
+  await logEvent(env, p.id, 'member_joined', `${user.name} joined (${accessText(a)})`, null, via);
+  return { joined: true, project: p.id, slug: p.slug, title: p.title, access: accessView(a) };
 }
 
-export async function revokeInvite(env: Env, role: Role, p: Project, id: string) {
-  const inv = await env.DB.prepare("SELECT role FROM project_invites WHERE id = ? AND project_id = ? AND status = 'pending'").bind(id, p.id).first<{ role: MemberRole }>();
+export async function revokeInvite(env: Env, actor: User, actorAccess: Access, p: Project, id: string) {
+  const inv = await env.DB.prepare("SELECT role, perms FROM project_invites WHERE id = ? AND project_id = ? AND status = 'pending'").bind(id, p.id).first<{ role: string; perms: string }>();
   if (!inv) throw notFound('No open invitation with that id.');
-  const ok = mayManage(role, null, inv.role);
+  const ok = mayManage(actorAccess, actor.id, null, accessOf(inv), null);
   if (!ok.ok) throw forbidden(ok.error);
   await env.DB.prepare("UPDATE project_invites SET status = 'revoked', responded_at = ? WHERE id = ? AND status = 'pending'").bind(now(), id).run();
   return { revoked: id };
 }
 
-export async function setRole(env: Env, actor: User, role: Role, p: Project, userId: string, rawRole: unknown, via = 'console') {
-  if (!isMemberRole(rawRole)) throw bad('role is one of read, write, maintain, admin.');
-  const cur = await roleOf(env, { id: userId, role: 'user' }, p);
-  if (!cur) throw notFound('That person is not a collaborator on this project.');
-  const ok = mayManage(role, cur, rawRole);
+/** Changes a member's access (and title). Takes effect on their next request: access is read on every call. */
+export async function setAccess(env: Env, actor: User, actorAccess: Access, p: Project, userId: string, input: { admin?: unknown; perms?: unknown; title?: unknown }, via = 'console') {
+  const cur = await accessFor(env, { id: userId }, p);
+  if (!cur || cur.kind === 'owner') throw notFound('That person is not a member of this project.');
+  const next = input.admin === undefined && input.perms === undefined ? cur : requestedAccess(input);
+  const ok = mayManage(actorAccess, actor.id, userId, cur, next);
   if (!ok.ok) throw forbidden(ok.error);
-  await env.DB.prepare('UPDATE project_members SET role = ?, updated_at = ? WHERE project_id = ? AND user_id = ?').bind(rawRole, now(), p.id, userId).run();
-  await logEvent(env, p.id, 'member_role', `${actor.name} set ${userId} to ${rawRole}`, null, via);
-  return { user_id: userId, role: rawRole };
+  const title = input.title === undefined ? undefined : cleanTitle(input.title);
+  await env.DB.prepare(`UPDATE project_members SET role = ?, perms = ?, ${title === undefined ? '' : 'title = ?, '}updated_at = ? WHERE project_id = ? AND user_id = ?`)
+    .bind(...[storedRole(next), storedPerms(next), ...(title === undefined ? [] : [title]), now(), p.id, userId]).run();
+  await logEvent(env, p.id, 'member_access', `${actor.name} set ${userId} to ${accessText(next)}`, null, via);
+  return { user_id: userId, ...accessView(next), ...(title !== undefined ? { title } : {}) };
 }
 
-export async function removeMember(env: Env, actor: User, role: Role, p: Project, userId: string, via = 'console') {
-  const cur = await roleOf(env, { id: userId, role: 'user' }, p);
-  if (!cur || cur === 'owner') throw notFound('That person is not a collaborator on this project.');
-  if (userId !== actor.id) { const ok = mayManage(role, cur, null); if (!ok.ok) throw forbidden(ok.error); }
+export async function removeMember(env: Env, actor: User, actorAccess: Access, p: Project, userId: string, via = 'console') {
+  const cur = await accessFor(env, { id: userId }, p);
+  if (!cur || cur.kind === 'owner') throw notFound('That person is not a member of this project.');
+  // anyone may leave; removing someone else follows the same rules as changing their access
+  if (userId !== actor.id) { const ok = mayManage(actorAccess, actor.id, userId, cur, null); if (!ok.ok) throw forbidden(ok.error); }
   await env.DB.prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?').bind(p.id, userId).run();
   await logEvent(env, p.id, userId === actor.id ? 'member_left' : 'member_removed', userId === actor.id ? `${actor.name} left` : `${actor.name} removed ${userId}`, null, via);
   return { removed: userId };
 }
 
-/** Projects shared with this user (not their own), with their role. */
+/** Projects shared with this user (not their own), with their access. */
 export async function sharedProjects(env: Env, userId: string) {
-  return (await env.DB.prepare(`SELECT p.id, p.slug, p.title, p.tagline, p.status, p.cover_key, p.preview_version, p.updated_at, m.role, u.name AS owner_name,
+  const rows = (await env.DB.prepare(`SELECT p.id, p.slug, p.title, p.tagline, p.status, p.cover_key, p.preview_version, p.updated_at, m.role, m.perms, m.title AS member_title, u.name AS owner_name,
       (SELECT COUNT(*) FROM change_requests c WHERE c.project_id = p.id AND c.status = 'open') AS open_changes
     FROM project_members m JOIN projects p ON p.id = m.project_id JOIN users u ON u.id = p.owner_id
     WHERE m.user_id = ? AND p.status != 'removed' ORDER BY p.updated_at DESC LIMIT 200`).bind(userId).all<any>()).results;
+  return rows.map(({ role, perms, ...r }) => { const a = accessOf({ role, perms }) || { kind: 'member' as const, perms: NO_PERMS }; return { ...r, kind: a.kind, perms: a.perms, areas: visibleAreas(a), summary: accessText(a) }; });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -353,7 +392,7 @@ export async function listBranches(env: Env, p: Project) {
  * and that version is its merge base. `from: "workspace"` forks main's workspace as it is instead (for a game with no
  * version yet, or to carry undeployed work over); its merge base is then the version main's workspace is based on.
  */
-export async function createBranch(env: Env, user: User, role: Role, p: Project, rawName: unknown, from: unknown, via = 'console') {
+export async function createBranch(env: Env, user: User, role: Access, p: Project, rawName: unknown, from: unknown, via = 'console') {
   assertCan(role, 'push_branch', 'creating a branch');
   const nm = branchName(rawName);
   if (!nm.ok) throw bad(nm.error);
@@ -402,7 +441,7 @@ export async function createBranch(env: Env, user: User, role: Role, p: Project,
   return { branch: await branchView(env, p, b), files: files.length };
 }
 
-export async function deleteBranch(env: Env, user: User, role: Role, p: Project, name: string, via = 'console') {
+export async function deleteBranch(env: Env, user: User, role: Access, p: Project, name: string, via = 'console') {
   const b = await getBranch(env, p, name);
   if (b.created_by !== user.id) assertCan(role, 'manage_branches', `deleting ${b.name}, which someone else created,`);
   const ws = branchWs(p.id, b.id);
@@ -428,7 +467,7 @@ async function readText(env: Env, key: string): Promise<string | null> {
  * main's changes come in, lines both changed get git's conflict markers, and a file one side deleted while the other
  * changed it keeps the branch's side and is listed as a conflict. The branch's merge base becomes main's newest version.
  */
-export async function updateBranch(env: Env, user: User, role: Role, p: Project, name: string, via = 'console') {
+export async function updateBranch(env: Env, user: User, role: Access, p: Project, name: string, via = 'console') {
   const b0 = await getBranch(env, p, name);
   assertCan(role, 'push_branch', `updating ${b0.name}`);
   const ws = branchWs(p.id, b0.id);
@@ -472,7 +511,7 @@ export async function updateBranch(env: Env, user: User, role: Role, p: Project,
 }
 
 /** Marks conflicts resolved: take main's file, keep the branch's, or (text) accept what is in the workspace now. */
-export async function resolveConflict(env: Env, role: Role, p: Project, name: string, path: string, take: unknown) {
+export async function resolveConflict(env: Env, role: Access, p: Project, name: string, path: string, take: unknown) {
   const b0 = await getBranch(env, p, name);
   assertCan(role, 'push_branch', `resolving conflicts on ${b0.name}`);
   const ws = branchWs(p.id, b0.id);
@@ -521,7 +560,7 @@ export async function getChange(env: Env, p: Project, number: unknown): Promise<
   return c;
 }
 
-export async function openChange(env: Env, user: User, role: Role, p: Project, branch: string, title: unknown, body: unknown, via = 'console') {
+export async function openChange(env: Env, user: User, role: Access, p: Project, branch: string, title: unknown, body: unknown, via = 'console') {
   assertCan(role, 'open_change', 'opening a change request');
   const b = await getBranch(env, p, branch);
   const t = String(title ?? '').trim().slice(0, LIMITS.title);
@@ -552,9 +591,15 @@ async function reviewsOf(env: Env, changeId: string) {
 }
 
 /** How many people other than the author could approve: the effective approvals needed never exceed it. */
+/** Who can review now: the owner, admins and members with development edit (a platform admin is not a reviewer of its own accord). */
+async function reviewerIds(env: Env, p: Project): Promise<Set<string>> {
+  const rows = (await env.DB.prepare('SELECT user_id, role, perms FROM project_members WHERE project_id = ?').bind(p.id).all<{ user_id: string; role: string; perms: string }>()).results;
+  return new Set([p.owner_id, ...rows.filter((r) => can(accessOf(r), 'review')).map((r) => r.user_id)]);
+}
 async function reviewersFor(env: Env, p: Project, authorId: string): Promise<number> {
-  const r = await env.DB.prepare("SELECT COUNT(*) AS n FROM project_members WHERE project_id = ? AND user_id != ? AND role IN ('write','maintain','admin')").bind(p.id, authorId).first<{ n: number }>();
-  return (r?.n || 0) + (p.owner_id !== authorId ? 1 : 0);
+  const ids = await reviewerIds(env, p);
+  ids.delete(authorId);
+  return ids.size;
 }
 
 export async function mergeStateOf(env: Env, p: Project, c: Change) {
@@ -569,8 +614,7 @@ export async function mergeStateOf(env: Env, p: Project, c: Change) {
     const files = (await listFiles(env, branchWs(p.id, b.id))).map((f) => ({ path: f.path, size: f.size, sha: f.sha }));
     wsAhead = !isSame(diffFiles(versionFiles(headV), files));
   }
-  // who can review now: the owner and members with write or more (a platform admin is not a reviewer of its own accord)
-  const canReview = new Set([p.owner_id, ...(await env.DB.prepare("SELECT user_id FROM project_members WHERE project_id = ? AND role IN ('write','maintain','admin')").bind(p.id).all<{ user_id: string }>()).results.map((r) => r.user_id)]);
+  const canReview = await reviewerIds(env, p);
   const prot0 = protectionOf(p), reviewers = await reviewersFor(env, p, c.author_id);
   const prot = { ...prot0, required_approvals: Math.min(prot0.required_approvals, reviewers) };
   const state = {
@@ -586,7 +630,7 @@ export async function mergeStateOf(env: Env, p: Project, c: Change) {
   return { b, headV, reviews, head, m, prot };
 }
 
-export async function changeDetail(env: Env, p: Project, viewer: User, role: Role, number: unknown) {
+export async function changeDetail(env: Env, p: Project, viewer: User, role: Access, number: unknown) {
   const c = await getChange(env, p, number);
   const { b, headV, reviews, head, m, prot } = await mergeStateOf(env, p, c);
   const author = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(c.author_id).first<{ name: string }>();
@@ -604,11 +648,11 @@ export async function changeDetail(env: Env, p: Project, viewer: User, role: Rol
     files_changed: changes ? { summary: diffLine(changes), added: changes.added.map((f) => f.path), changed: changes.changed.map((f) => f.path), removed: changes.removed.map((f) => f.path) } : null,
     merge_preview: preview,
     mergeable: m.mergeable && (!preview || preview.clean), blockers: [...m.blockers, ...(preview && !preview.clean ? [{ id: 'merge_conflicts', text: `Merging now would conflict in ${preview.conflicts.map((x) => x.path).join(', ')}. Bring main into the branch (branches {action: "update"}), resolve, deploy the branch again.`, bypass: false }] : [])],
-    bypassable: m.bypassable && (!preview || preview.clean) && atLeast(role, 'admin'),
+    bypassable: m.bypassable && (!preview || preview.clean) && can(role, 'manage_members'),
     approvals: m.approvals.length, required_approvals: prot.required_approvals, changes_requested: m.changes_requested.length, warnings: m.warnings,
     reviews: reviews.map((r) => ({ id: r.id, by: r.name, user_id: r.user_id, verdict: r.verdict, body: r.body, version: r.version, path: r.path, line: r.line, dismissed: !!r.dismissed, via: r.actor, created_at: r.created_at,
       ...(r.verdict === 'approve' && prot.dismiss_stale && r.version !== (b?.head_version ?? null) ? { stale: true } : {}) })),
-    you: { role, may_review: can(role, 'review') && viewer.id !== c.author_id, may_merge: can(role, 'merge'), is_author: viewer.id === c.author_id },
+    you: { access: accessView(role), may_review: can(role, 'review') && viewer.id !== c.author_id, may_merge: can(role, 'merge'), is_author: viewer.id === c.author_id },
   };
 }
 
@@ -637,7 +681,7 @@ export async function listChanges(env: Env, p: Project, status: unknown) {
   return rows.results;
 }
 
-export async function review(env: Env, user: User, role: Role, p: Project, number: unknown, verdict: unknown, body: unknown, path?: unknown, line?: unknown, via = 'console') {
+export async function review(env: Env, user: User, role: Access, p: Project, number: unknown, verdict: unknown, body: unknown, path?: unknown, line?: unknown, via = 'console') {
   const v = verdict === 'approve' || verdict === 'request_changes' || verdict === 'comment' ? verdict : null;
   if (!v) throw bad('verdict is "approve", "request_changes" or "comment".');
   assertCan(role, v === 'comment' ? 'comment' : 'review', v === 'comment' ? 'commenting' : 'reviewing');
@@ -659,7 +703,7 @@ export async function review(env: Env, user: User, role: Role, p: Project, numbe
   return { review: id, verdict: v, version: b?.head_version ?? null, change: await changeDetail(env, p, user, role, c.number) };
 }
 
-export async function dismissReview(env: Env, user: User, role: Role, p: Project, number: unknown, reviewId: unknown) {
+export async function dismissReview(env: Env, user: User, role: Access, p: Project, number: unknown, reviewId: unknown) {
   assertCan(role, 'manage_changes', 'dismissing a review');
   const c = await getChange(env, p, number);
   const r = await env.DB.prepare('UPDATE change_reviews SET dismissed = 1, dismissed_by = ? WHERE id = ? AND change_id = ? AND dismissed = 0').bind(user.id, String(reviewId), c.id).run();
@@ -667,7 +711,7 @@ export async function dismissReview(env: Env, user: User, role: Role, p: Project
   return { dismissed: reviewId };
 }
 
-export async function setChangeStatus(env: Env, user: User, role: Role, p: Project, number: unknown, to: 'closed' | 'open', via = 'console') {
+export async function setChangeStatus(env: Env, user: User, role: Access, p: Project, number: unknown, to: 'closed' | 'open', via = 'console') {
   const c = await getChange(env, p, number);
   if (c.author_id !== user.id) assertCan(role, 'manage_changes', `${to === 'closed' ? 'closing' : 'reopening'} someone else's change request`);
   const t = now();
@@ -697,7 +741,7 @@ const CLAIM_STALE_MS = 5 * 60_000;
  * is not met (unless an admin bypasses the ones that may be), when any file conflicts, or when the merged files fail the
  * static checks. `enqueue` starts the merged version's deploy and verification (src/pipeline.ts).
  */
-export async function mergeChange(env: Env, user: User, role: Role, p: Project, number: unknown, opts: { bypass?: boolean; delete_branch?: boolean; via?: string; origin: string; enqueue: (n: number) => Promise<unknown> }) {
+export async function mergeChange(env: Env, user: User, role: Access, p: Project, number: unknown, opts: { bypass?: boolean; delete_branch?: boolean; via?: string; origin: string; enqueue: (n: number) => Promise<unknown> }) {
   assertCan(role, 'merge', 'merging into main');
   const via = opts.via || 'console';
   const c0 = await getChange(env, p, number);
@@ -715,10 +759,10 @@ export async function mergeChange(env: Env, user: User, role: Role, p: Project, 
     const { b, headV, head, m } = await mergeStateOf(env, p, c);
     let bypassed: string[] = [];
     if (!m.mergeable) {
-      const canBypass = opts.bypass === true && m.bypassable && atLeast(role, 'admin');
+      const canBypass = opts.bypass === true && m.bypassable && can(role, 'manage_members');
       if (!canBypass) {
         throw new AppError(409, `#${c.number} cannot be merged yet: ${m.blockers.map((x) => x.text).join(' ')}`, 'not_mergeable',
-          m.bypassable && atLeast(role, 'admin') ? 'As an admin you may merge anyway with bypass: true; it is recorded.' : 'change_requests {action: "get", number} shows what it needs.');
+          m.bypassable && can(role, 'manage_members') ? 'As an admin you may merge anyway with bypass: true; it is recorded.' : 'change_requests {action: "get", number} shows what it needs.');
       }
       bypassed = m.blockers.map((x) => x.id);
     }
@@ -794,7 +838,7 @@ async function followMerge(env: Env, p: Project, ws: string, expect: number, to:
   } catch { return false; }
 }
 
-export async function setProtection(env: Env, user: User, role: Role, p: Project, input: Record<string, unknown>, via = 'console') {
+export async function setProtection(env: Env, user: User, role: Access, p: Project, input: Record<string, unknown>, via = 'console') {
   assertCan(role, 'protection', 'changing main\'s protection');
   const r = updateProtection(protectionOf(p), input);
   if (!r.ok) throw bad(r.error);

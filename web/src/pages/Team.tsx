@@ -7,30 +7,18 @@ import { projectTabs } from './Analytics';
 import { ProjectIdentity } from './ProjectIdentity';
 import { Sk, SkBtn, Skeleton, SkLines, SkRows, SkT, SkTable } from '../ui/skeleton';
 
-type Role = 'read' | 'write' | 'maintain' | 'admin' | 'owner';
-const ROLES: Role[] = ['read', 'write', 'maintain', 'admin'];
-const RANK: Record<Role, number> = { read: 1, write: 2, maintain: 3, admin: 4, owner: 5 };
-const atLeast = (r: Role, n: Role) => RANK[r] >= RANK[n];
+import { AccessBadge, PermGrid, NO_PERMS, accessSummary, type AccessView, type Kind, type Perms } from './TeamAccess';
 
-export const roleName = (r: Role) => ({ read: t('Read', '只读'), write: t('Write', '写入'), maintain: t('Maintain', '维护'), admin: t('Admin', '管理员'), owner: t('Owner', '所有者') }[r] || r);
-const roleText = (r: Role) => ({
-  read: t('Sees the game, its versions, branches and change requests, and comments.', '可查看游戏、版本、分支和变更请求，并发表评论。'),
-  write: t('Also works on branches, deploys previews, opens and reviews change requests.', '还可在分支上工作、部署预览、发起和审查变更请求。'),
-  maintain: t('Also merges change requests into main, manages branches and edits the store listing.', '还可将变更请求合并到 main、管理分支并编辑商店信息。'),
-  admin: t('Also invites people, sets main\'s protection, publishes and rolls back.', '还可邀请成员、设置 main 的保护规则、发布和回滚。'),
-  owner: t('Everything, including prices, earnings and deleting the game.', '全部权限，包括定价、收益和删除游戏。'),
-}[r]);
-const RoleBadge = ({ role }: { role: Role }) => <Badge tone={role === 'owner' || role === 'admin' ? 'accent' : role === 'read' ? 'neutral' : 'info'} dot={false}>{roleName(role)}</Badge>;
 const changeTone = (s: string): Tone => (s === 'merged' ? 'good' : s === 'closed' ? 'neutral' : 'info');
 const changeLabel = (s: string) => ({ open: t('Open', '进行中'), merging: t('Merging', '合并中'), merged: t('Merged', '已合并'), closed: t('Closed', '已关闭') }[s] || s);
 
 function HowItWorks() {
   return (
     <Steps items={[
-      <><b>{t('Invite', '邀请')}</b> · {t('The owner invites people by email, each with a role.', '所有者通过邮箱邀请成员，并为每人分配角色。')}</>,
+      <><b>{t('Invite', '邀请')}</b> · {t('The owner or an admin invites people who have an account, by email, and chooses what each may see and do.', '所有者或管理员通过邮箱邀请已有账户的人，并为每人选择能看到和能做的事。')}</>,
       <><b>{t('Branch', '分支')}</b> · {t('Each person or agent works on a branch of its own, so nobody overwrites anyone.', '每个人或智能体都在自己的分支上工作，互不覆盖。')}</>,
       <><b>{t('Change request', '变更请求')}</b> · {t('A verified branch version is proposed for main and reviewed.', '把通过验证的分支版本提交到 main，并接受审查。')}</>,
-      <><b>{t('Merge', '合并')}</b> · {t('A maintainer merges it: a three-way merge, verified as a new main version.', '维护者执行合并：三方合并后生成新的 main 版本并重新验证。')}</>,
+      <><b>{t('Merge', '合并')}</b> · {t('Someone who may merge does it: a three-way merge, verified as a new main version.', '有合并权限的人执行合并：三方合并后生成新的 main 版本并重新验证。')}</>,
     ]} />
   );
 }
@@ -58,8 +46,10 @@ export function Team() {
       {data.invitations.length > 0 && (
         <div className="hc-col" style={{ gap: 12 }}>
           {data.invitations.map((i: any) => (
-            <Notice key={i.id} tone="info" title={`${i.project.title} · ${roleName(i.role)}`}>
-              <div>{t('From {name}', '来自 {name}', { name: i.invited_by })} · {t('expires {when}', '{when}过期', { when: dateTime(i.expires_at) })} · {roleText(i.role)}</div>
+            <Notice key={i.id} tone="info" title={i.project.title}>
+              <div>{t('From {name}', '来自 {name}', { name: i.invited_by })} · {t('expires {when}', '{when}过期', { when: dateTime(i.expires_at) })}</div>
+              <div>{accessSummary(i.kind, i.perms)}</div>
+              <div className="hc-small" style={{ marginTop: 6 }}>{t('You don\'t need a creator license to join. Sales income goes to the project\'s owner; the platform does not pay members. You can leave at any time.', '加入不需要创作者许可。销售收入归项目所有者，平台不向成员付款。你可以随时退出。')}</div>
               <div className="hc-row" style={{ marginTop: 12 }}>
                 <Button size="sm" variant="primary" disabled={!!busy} onClick={() => answer(i.id, 'accept')}>{t('Accept', '接受')}</Button>
                 <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => answer(i.id, 'decline')}>{t('Decline', '拒绝')}</Button>
@@ -87,7 +77,7 @@ export function Team() {
                   <span className="b">
                     <b>{p.title}</b>
                     <span className="row">
-                      <RoleBadge role={p.role} />
+                      <AccessBadge kind={p.kind} title={p.member_title} />
                       <span>{t('Owned by {name}', '所有者：{name}', { name: p.owner })} · {ago(p.updated_at)}</span>
                     </span>
                   </span>
@@ -116,9 +106,8 @@ export function Team() {
 type Tab = 'changes' | 'branches' | 'people' | 'settings';
 type ChangeStatus = 'open' | 'merged' | 'closed' | 'all';
 
-const teamTabs = (protection: boolean): [Tab, string][] => [
-  ['changes', t('Change requests', '变更请求')],
-  ['branches', t('Branches', '分支')],
+const teamTabs = (protection: boolean, dev = true): [Tab, string][] => [
+  ...(dev ? [['changes', t('Change requests', '变更请求')], ['branches', t('Branches', '分支')]] as [Tab, string][] : []),
   ['people', t('People', '成员')],
   ...(protection ? [['settings', t('Protection', '保护规则')] as [Tab, string]] : []),
 ];
@@ -136,19 +125,20 @@ export function TeamProject({ id, inConsole }: { id: string; inConsole?: boolean
   const [tab, setTab] = useState<Tab>('changes');
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   if (!data) return <TeamProjectSkeleton inConsole={inConsole} id={id} />;
-  const role: Role = data.role, p = data.project;
-  const tabs = teamTabs(atLeast(role, 'admin'));
+  const access: AccessView = data.access, p = data.project;
+  const tabs = teamTabs(!!access.can.protection, !!access.can.dev_read);
+  const shown = tabs.some(([k]) => k === tab) ? tab : tabs[0][0];
 
   return (
     <div className="hc-col" style={{ gap: 24 }}>
       <div className="ap-head">
         <ProjectIdentity
           project={p}
-          badge={<RoleBadge role={role} />}
+          badge={<AccessBadge kind={access.kind} />}
           subtitle={<>
-            {roleText(role)}
+            {accessSummary(access.kind, access.perms)}
             {p.preview_version ? ` · ${t('Preview: version {n}', '预览：版本 {n}', { n: p.preview_version })}` : ''}
-            {data.main.head_version ? ` · ${t('main: version {n}', 'main：版本 {n}', { n: data.main.head_version })}` : ''}
+            {data.main?.head_version ? ` · ${t('main: version {n}', 'main：版本 {n}', { n: data.main.head_version })}` : ''}
           </>}
         />
         {!inConsole && <div className="acts"><Button to="/team">← {t('Team', '团队')}</Button></div>}
@@ -156,17 +146,17 @@ export function TeamProject({ id, inConsole }: { id: string; inConsole?: boolean
 
       {inConsole && projectTabs(id, 'team')}
 
-      <div><Segmented label={t('Section', '分区')} options={tabs} value={tab} onChange={setTab} /></div>
+      <div><Segmented label={t('Section', '分区')} options={tabs} value={shown} onChange={setTab} /></div>
 
-      {tab === 'changes' && <Changes id={id} role={role} data={data} reload={reload} />}
-      {tab === 'branches' && <Branches id={id} role={role} data={data} reload={reload} />}
-      {tab === 'people' && <People id={id} role={role} data={data} reload={reload} />}
-      {tab === 'settings' && <Protection id={id} data={data} reload={reload} />}
+      {shown === 'changes' && <Changes id={id} role={access} data={data} reload={reload} />}
+      {shown === 'branches' && <Branches id={id} role={access} data={data} reload={reload} />}
+      {shown === 'people' && <People id={id} role={access} data={data} reload={reload} />}
+      {shown === 'settings' && <Protection id={id} data={data} reload={reload} />}
     </div>
   );
 }
 
-function Changes({ id, role, data, reload }: { id: string; role: Role; data: any; reload: () => Promise<void> }) {
+function Changes({ id, role, data, reload }: { id: string; role: AccessView; data: any; reload: () => Promise<void> }) {
   const [status, setStatus] = useState<ChangeStatus>('open');
   const list = useData<any>(`/collab/projects/${id}/changes?status=${status}`);
   const [open, setOpen] = useState<number | null>(null), [creating, setCreating] = useState(false);
@@ -177,7 +167,7 @@ function Changes({ id, role, data, reload }: { id: string; role: Role; data: any
         <h2>{t('Change requests', '变更请求')}</h2>
         <span className="hc-spacer" />
         <Segmented label={t('Status', '状态')} options={changeStatuses()} value={status} onChange={setStatus} />
-        {atLeast(role, 'write') && (
+        {role.can.push_branch && (
           <Button size="sm" variant="primary" disabled={!free.length} title={free.length ? undefined : t('Deploy a branch first', '请先部署一个分支')} onClick={() => setCreating(true)}>
             <Icon kind="plus" />{t('New change request', '新建变更请求')}
           </Button>
@@ -337,7 +327,7 @@ function ChangeDetail({ id, number, onClose }: { id: string; number: number; onC
   );
 }
 
-function Branches({ id, role, data, reload }: { id: string; role: Role; data: any; reload: () => Promise<void> }) {
+function Branches({ id, role, data, reload }: { id: string; role: AccessView; data: any; reload: () => Promise<void> }) {
   const { busy, act } = useAct(), { user } = useApp();
   const [name, setName] = useState('');
   const call = (op: string, body: unknown, ok: string) => act(op + JSON.stringify(body), async () => { await api(`/collab/projects/${id}/branches${op ? '/' + op : ''}`, { method: 'POST', body }); await reload(); }, ok);
@@ -361,8 +351,8 @@ function Branches({ id, role, data, reload }: { id: string; role: Role; data: an
               <td>{b.change_request ? `#${b.change_request.number}` : '—'}</td>
               <td className="n">
                 <div className="hc-row" style={{ justifyContent: 'flex-end' }}>
-                  {atLeast(role, 'write') && b.main_versions_since_base > 0 && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void call('update', { name: b.name }, t('main brought into the branch', '已将 main 合入分支'))}>{t('Bring in main', '合入 main')}</Button>}
-                  {(atLeast(role, 'maintain') || b.created_by_id === user?.id) && <Button size="sm" variant="danger" disabled={!!busy} onClick={async () => { if (await ask({ title: t('Delete branch {name}? Its open change request is closed.', '删除分支 {name}？其进行中的变更请求将被关闭。', { name: b.name }), confirm: t('Delete', '删除'), danger: true })) void call('delete', { name: b.name }, t('Branch deleted', '分支已删除')); }}>{t('Delete', '删除')}</Button>}
+                  {role.can.push_branch && b.main_versions_since_base > 0 && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void call('update', { name: b.name }, t('main brought into the branch', '已将 main 合入分支'))}>{t('Bring in main', '合入 main')}</Button>}
+                  {(role.can.merge || b.created_by_id === user?.id) && <Button size="sm" variant="danger" disabled={!!busy} onClick={async () => { if (await ask({ title: t('Delete branch {name}? Its open change request is closed.', '删除分支 {name}？其进行中的变更请求将被关闭。', { name: b.name }), confirm: t('Delete', '删除'), danger: true })) void call('delete', { name: b.name }, t('Branch deleted', '分支已删除')); }}>{t('Delete', '删除')}</Button>}
                 </div>
               </td>
             </tr>
@@ -370,7 +360,7 @@ function Branches({ id, role, data, reload }: { id: string; role: Role; data: an
         </tbody>
       </Table>
       {data.branches.some((b: any) => b.conflicts.length) && <Notice tone="bad" title={t('Conflicts to resolve', '待解决的冲突')}>{t('Bringing main in left both sides of some lines in the files, between <<<<<<< and >>>>>>>. Ask your agent to fix them (branches {action: "status"} lists them), upload, and deploy the branch again.', '合入 main 后，部分文件里同时保留了双方的改动，位于 <<<<<<< 与 >>>>>>> 之间。请让你的智能体修复（branches {action: "status"} 会列出这些文件），上传后重新部署该分支。')}</Notice>}
-      {atLeast(role, 'write') && (
+      {role.can.push_branch && (
         <section className="ap-panel">
           <form className="hc-row wrap" onSubmit={(e) => { e.preventDefault(); void call('', { name }, t('Branch created', '分支已创建')).then((ok) => { if (ok) setName(''); }); }}>
             <Input style={{ flex: '1 1 220px' }} mono minLength={2} maxLength={48} value={name} onChange={(e) => setName(e.target.value)} placeholder={t('e.g. boss-fight or anna/menus', '例如 boss-fight 或 anna/menus')} aria-label={t('New branch name', '新分支名称')} />
@@ -384,48 +374,66 @@ function Branches({ id, role, data, reload }: { id: string; role: Role; data: an
   );
 }
 
-function People({ id, role, data, reload }: { id: string; role: Role; data: any; reload: () => Promise<void> }) {
+function People({ id, role, data, reload }: { id: string; role: AccessView; data: any; reload: () => Promise<void> }) {
   const { busy, act } = useAct(), { user } = useApp();
-  const [email, setEmail] = useState(''), [newRole, setNewRole] = useState<Role>('write');
-  const admin = atLeast(role, 'admin');
-  const grantable = ROLES.filter((r) => r !== 'admin' || role === 'owner');
-  const manageable = (r: Role) => admin && r !== 'owner' && (r !== 'admin' || role === 'owner');
+  const [email, setEmail] = useState(''), [title, setTitle] = useState('');
+  const [kind, setKind] = useState<Kind>('member'), [perms, setPerms] = useState<Perms>({ ...data.presets.developer });
+  const [editing, setEditing] = useState<any>(null);
+  const manager = !!role.can.manage_members, owner = role.kind === 'owner';
+  // the owner names and removes admins; nobody changes their own access or the owner's
+  const manageable = (m: any) => manager && m.kind !== 'owner' && m.user_id !== user?.id && (m.kind !== 'admin' || owner);
   return (
     <section className="ap-sec">
       <header>
         <h2>{t('People', '成员')}</h2>
         <span className="hc-spacer" />
-        <span className="hc-small">{t('Up to {n} collaborators', '最多 {n} 位协作者', { n: data.limits.members })}</span>
+        <span className="hc-small">{t('Up to {n} members', '最多 {n} 位成员', { n: data.limits.members })}</span>
       </header>
       <Table dense className="ap-team-data">
-        <thead><tr><th>{t('Name', '名称')}</th><th>{t('Role', '角色')}</th><th /></tr></thead>
+        <thead><tr><th>{t('Name', '名称')}</th><th>{t('Access', '权限')}</th><th /></tr></thead>
         <tbody>{data.members.map((m: any) => (
           <tr key={m.user_id}>
             <td>
               <div className="hc-cell">
                 <span className="hc-avatar sm" style={keyStyle(m.user_id || m.name)} aria-hidden="true">{(m.name || '?').trim().charAt(0).toUpperCase()}</span>
-                <span>{m.name}{m.email ? <small>{m.email}</small> : null}</span>
+                <span>{m.name} <AccessBadge kind={m.kind} title={m.title} />{m.email ? <small>{m.email}</small> : null}</span>
               </div>
             </td>
-            <td>{manageable(m.role) ? (
-              <Select style={{ width: 'auto' }} value={m.role} disabled={!!busy} onChange={(e) => void act('role' + m.user_id, async () => { await api(`/collab/projects/${id}/members/${m.user_id}`, { method: 'POST', body: { role: e.target.value } }); await reload(); }, t('Role changed', '角色已更改'))}>
-                {grantable.map((r) => <option key={r} value={r}>{roleName(r)}</option>)}
-              </Select>) : <RoleBadge role={m.role} />}</td>
-            <td className="n">{m.role !== 'owner' && (manageable(m.role) || m.user_id === user?.id) && (
-              <Button size="sm" variant="danger" disabled={!!busy} onClick={async () => { if (await ask({ title: m.user_id === user?.id ? t('Leave this game?', '确定离开这个游戏？') : t('Remove {name}?', '移除 {name}？', { name: m.name }), confirm: m.user_id === user?.id ? t('Leave', '离开') : t('Remove', '移除'), danger: true })) void act('rm' + m.user_id, async () => { await api(`/collab/projects/${id}/members/${m.user_id}`, { method: 'DELETE' }); if (m.user_id === user?.id) navigate('/team'); else await reload(); }, t('Removed', '已移除')); }}>
-                {m.user_id === user?.id ? t('Leave', '离开') : t('Remove', '移除')}
-              </Button>)}</td>
+            <td className="hc-small">{accessSummary(m.kind, m.perms)}</td>
+            <td className="n">
+              <div className="hc-row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                {manageable(m) && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setEditing({ ...m, perms: { ...NO_PERMS, ...m.perms } })}>{t('Change', '修改')}</Button>}
+                {m.kind !== 'owner' && (manageable(m) || m.user_id === user?.id) && (
+                  <Button size="sm" variant="danger" disabled={!!busy} onClick={async () => { if (await ask({ title: m.user_id === user?.id ? t('Leave this game?', '确定离开这个游戏？') : t('Remove {name}?', '移除 {name}？', { name: m.name }), confirm: m.user_id === user?.id ? t('Leave', '离开') : t('Remove', '移除'), danger: true })) void act('rm' + m.user_id, async () => { await api(`/collab/projects/${id}/members/${m.user_id}`, { method: 'DELETE' }); if (m.user_id === user?.id) navigate('/team'); else await reload(); }, t('Removed', '已移除')); }}>
+                    {m.user_id === user?.id ? t('Leave', '离开') : t('Remove', '移除')}
+                  </Button>)}
+              </div>
+            </td>
           </tr>
         ))}</tbody>
       </Table>
 
-      {admin && data.invites.length > 0 && (
+      {editing && (
+        <Modal title={t('Access for {name}', '{name} 的权限', { name: editing.name })} onClose={() => setEditing(null)}
+          footer={<><Button variant="ghost" onClick={() => setEditing(null)}>{t('Cancel', '取消')}</Button><Button variant="primary" disabled={!!busy} onClick={() => void act('set' + editing.user_id, async () => {
+            await api(`/collab/projects/${id}/members/${editing.user_id}`, { body: { admin: editing.kind === 'admin', ...(editing.kind === 'admin' ? {} : { perms: editing.perms }), title: editing.title || '' } });
+            setEditing(null); await reload();
+          }, t('Access changed', '权限已更改'))}>{t('Save', '保存')}</Button></>}>
+          <div className="hc-col" style={{ gap: 12 }}>
+            <Input value={editing.title || ''} onChange={(e) => setEditing({ ...editing, title: e.target.value })} maxLength={40} placeholder={t('Label, e.g. Support (optional, gives no permission)', '称呼，例如“客服”（选填，不带任何权限）')} aria-label={t('Label', '称呼')} />
+            <PermGrid kind={editing.kind} perms={editing.perms} actor={role.kind} presets={data.presets} keepFinanceEdit={editing.perms.finance === 2}
+              onChange={(k, p) => setEditing({ ...editing, kind: k, perms: p })} />
+          </div>
+        </Modal>
+      )}
+
+      {manager && data.invites.length > 0 && (
         <section className="ap-panel">
           <header><h3>{t('Waiting for an answer', '等待回复')}</h3></header>
           <div className="ap-list">
             {data.invites.map((i: any) => (
               <div key={i.id}>
-                <span><b>{i.email}</b><small>{roleName(i.role)} · {t('expires {when}', '{when}过期', { when: dateTime(i.expires_at) })}</small></span>
+                <span><b>{i.email}</b><small>{accessSummary(i.kind, i.perms)} · {t('expires {when}', '{when}过期', { when: dateTime(i.expires_at) })}</small></span>
                 <span className="r"><Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void act('rv' + i.id, async () => { await api(`/collab/projects/${id}/invites/${i.id}`, { method: 'DELETE' }); await reload(); }, t('Invitation revoked', '邀请已撤回'))}>{t('Revoke', '撤回')}</Button></span>
               </div>
             ))}
@@ -433,17 +441,17 @@ function People({ id, role, data, reload }: { id: string; role: Role; data: any;
         </section>
       )}
 
-      {admin && (
+      {manager && (
         <section className="ap-panel">
           <header><h3>{t('Invite', '邀请')}</h3></header>
-          <form className="hc-col" style={{ gap: 12 }} onSubmit={(e) => { e.preventDefault(); void act('invite', async () => { await api(`/collab/projects/${id}/invites`, { body: { email, role: newRole } }); setEmail(''); await reload(); }, t('Invitation sent', '邀请已发送')); }}>
+          <form className="hc-col" style={{ gap: 12 }} onSubmit={(e) => { e.preventDefault(); void act('invite', async () => { await api(`/collab/projects/${id}/invites`, { body: { email, title, admin: kind === 'admin', ...(kind === 'admin' ? {} : { perms }) } }); setEmail(''); setTitle(''); await reload(); }, t('Invitation sent', '邀请已发送')); }}>
             <div className="hc-row wrap">
               <Input style={{ flex: '1 1 240px' }} type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t('Email they sign in with', '对方登录所用的邮箱')} aria-label={t('Email', '邮箱')} />
-              <Select style={{ width: 'auto' }} value={newRole} onChange={(e) => setNewRole(e.target.value as Role)} aria-label={t('Role', '角色')}>{grantable.map((r) => <option key={r} value={r}>{roleName(r)}</option>)}</Select>
-              <Help label={t('About roles', '关于角色')} text={<>{ROLES.map((r) => <span key={r} style={{ display: 'block' }}><b>{roleName(r)}</b> · {roleText(r)}</span>)}</>} />
-              <Button variant="primary" disabled={!!busy || !email}>{t('Invite', '邀请')}</Button>
+              <Input style={{ flex: '1 1 160px' }} value={title} maxLength={40} onChange={(e) => setTitle(e.target.value)} placeholder={t('Label (optional)', '称呼（选填）')} aria-label={t('Label', '称呼')} />
             </div>
-            <p className="hc-small">{roleText(newRole)} {t('The invitation is emailed and open for 7 days.', '邀请将通过邮件发送，7 天内有效。')}</p>
+            <PermGrid kind={kind} perms={perms} actor={role.kind} presets={data.presets} onChange={(k, p) => { setKind(k); setPerms(p); }} />
+            <div className="hc-row"><Button variant="primary" disabled={!!busy || !email}>{t('Invite', '邀请')}</Button></div>
+            <p className="hc-small">{t('Only people who already have a HearthCade account can be invited, by the email they sign in with. The invitation is emailed and open for 7 days. Members need no creator license; sales income always goes to you as the owner.', '只能邀请已有 HearthCade 账户的人，填写对方登录所用的邮箱。邀请通过邮件发送，7 天内有效。成员不需要创作者许可；销售收入始终归你（所有者）。')}</p>
           </form>
         </section>
       )}
@@ -453,7 +461,7 @@ function People({ id, role, data, reload }: { id: string; role: Role; data: any;
 
 function Protection({ id, data, reload }: { id: string; data: any; reload: () => Promise<void> }) {
   const { busy, act } = useAct();
-  const [p, setP] = useState<any>(data.main.protection);
+  const [p, setP] = useState<any>({ ...data.main.protection, main_writers: data.main.protection.main_writers === 'maintain' ? 'merge' : data.main.protection.main_writers });
   const set = (k: string, v: unknown) => setP((x: any) => ({ ...x, [k]: v }));
   return (
     <section className="ap-panel">
@@ -471,7 +479,7 @@ function Protection({ id, data, reload }: { id: string; data: any; reload: () =>
         <label className="hc-row"><Switch checked={p.allow_bypass} onChange={(e) => set('allow_bypass', e.target.checked)} /><Label help={t('Gives admins and the owner an escape hatch for urgent fixes. Every bypass is recorded in the change request history.', '为管理员和所有者保留紧急修复的通道。每次跳过都会记录在变更请求历史中。')}>{t('Admins may merge without approvals or verification (recorded)', '管理员可跳过批准或验证直接合并（会被记录）')}</Label></label>
         <Field label={t('Who may change main directly', '谁可以直接修改 main')} help={t('Who can upload to main without a change request. Everyone else works on a branch and asks for a merge.', '谁可以不经变更请求直接上传到 main。其他人需在分支上工作并申请合并。')}>
           <Select value={p.main_writers} onChange={(e) => set('main_writers', e.target.value)}>
-            <option value="maintain">{t('Maintainers and above', '维护者及以上')}</option>
+            <option value="merge">{t('Members who may merge, admins and the owner', '可合并的成员、管理员和所有者')}</option>
             <option value="admin">{t('Admins and the owner', '管理员和所有者')}</option>
             <option value="owner">{t('Only the owner', '仅所有者')}</option>
           </Select>

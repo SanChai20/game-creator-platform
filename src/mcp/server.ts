@@ -74,7 +74,7 @@ async function dispatch(msg: any, c: ToolCtx): Promise<unknown | null> {
         const held = await holdForAck(c.env, c.grant, c.user.id, tool.name, args);
         if (held) return ok({ content: [{ type: 'text', text: JSON.stringify(held, null, 1) }], isError: false });
         delete (args as Record<string, unknown>)[ACK_ARG];
-        let result = await tool.run(args, { ...c, tool: tool.name, roles: new Map() });
+        let result = await tool.run(args, { ...c, tool: tool.name, access: new Map() });
         // content written by players or other creators in the answer is remembered for this agent; a tool that cannot be
         // undone or speaks in public, called in the hour after, says so in its answer (audit 2026-12-06 M-02)
         const read = untrustedSources(result instanceof WithImages ? result.data : result);

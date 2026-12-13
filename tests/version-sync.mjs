@@ -72,7 +72,7 @@ test('pull_version, checkout_version and diff_versions are read-only, guarded an
   assert.match(entry('diff_versions'), /DIFF_LIMITS\.file_bytes/);
   const up = read('src/routes/upload.ts');
   assert.match(up, /FROM downloads WHERE token_hash = \?/);
-  assert.match(up, /accessProject\(env, user, g\.project_id, 'read'\)/, 'a download needs a role on the project');
+  assert.match(up, /accessProject\(env, user, g\.project_id, 'dev_read'\)/, 'a download needs development read on the project');
   assert.match(read('src/index.ts'), /DELETE FROM downloads WHERE expires_at < \?/);
   assert.match(read('src/version-store.ts'), /new ZipPassThrough\(f\.path\)/, 'the zip is streamed, not built in memory');
 });

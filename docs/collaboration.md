@@ -1,8 +1,8 @@
 # Working together on a game
 
 Several people, and each person's agents (MCP clients, ACP agents in the Workbench), can build one game at once
-without overwriting each other. The model is GitHub's, cut down to what a game on HearthCade needs: collaborators with
-roles, a branch each, change requests that are reviewed, a protected main, and merges that combine everyone's work and
+without overwriting each other. The development side is GitHub's, cut down to what a game on HearthCade needs: a
+branch each, change requests that are reviewed, a protected main, and merges that combine everyone's work and
 report conflicts the way git does.
 
 Code: rules in `src/collab-core.ts` (pure, no imports, tested in `tests/collab.mjs`), the Worker side in
@@ -16,7 +16,7 @@ the pages in `web/src/pages/Team.tsx` (`/team`, `/team/:id`, `/console/p/:id/tea
 | GitHub | HearthCade | Reference |
 | --- | --- | --- |
 | Repository collaborators, invited by account, accepting the invitation | `project_members`, `project_invites`: invited by the email they sign in with, open 7 days | [Inviting collaborators](https://docs.github.com/en/account-and-profile/setting-up-and-managing-your-personal-account-on-github/managing-access-to-your-personal-repositories/inviting-collaborators-to-a-personal-repository) |
-| Repository roles Read, Triage, Write, Maintain, Admin | read, write, maintain, admin, plus the owner (Triage folded into write: there are no issues) | [Repository roles](https://docs.github.com/en/organizations/managing-user-access-to-your-organizations-repositories/managing-repository-roles/repository-roles-for-an-organization), [expanded permissions](https://github.blog/news-insights/product-news/delegate-responsibilities-with-expanded-repository-permissions) |
+| Repository roles Read, Triage, Write, Maintain, Admin | the owner, admins, and members with none / read only / edit per area plus the merge and publish switches (dev read ≈ Read, dev edit ≈ Write, dev edit + merge ≈ Maintain) | [Repository roles](https://docs.github.com/en/organizations/managing-user-access-to-your-organizations-repositories/managing-repository-roles/repository-roles-for-an-organization), [expanded permissions](https://github.blog/news-insights/product-news/delegate-responsibilities-with-expanded-repository-permissions) |
 | Branches | `branches`: a working copy of the whole game, forked from a main version | |
 | Protected branch: required reviews, required status checks, dismiss stale approvals, who can push, admin bypass | `projects.protection`: `required_approvals`, `require_verified`, `dismiss_stale`, `main_writers`, `allow_bypass` | [About protected branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches), [required approvals hardening](https://github.blog/changelog/2023-06-06-security-enhancements-to-required-approvals-on-pull-requests/) |
 | Pull requests, reviews (approve, request changes, comment), dismissing a review | `change_requests`, `change_reviews` | [About pull request reviews](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/reviewing-changes-in-pull-requests/about-pull-request-reviews) |
@@ -27,11 +27,10 @@ the pages in `web/src/pages/Team.tsx` (`/team`, `/team/:id`, `/console/p/:id/tea
 
 Where it differs, on purpose:
 
-- **Money stays the owner's.** Prices, sales, trials, the build skill's price, earnings, deleting the game and the admin
-  role are the owner's alone, whatever role anyone else holds. A console project page (it shows earnings) is the
-  owner's; collaborators use `/team/:id`, which needs no creator license.
-- **No access, no trace.** A project you have no role on answers exactly like one that does not exist (404), so being
-  a collaborator never reveals other creators' games.
+- **Not only developers.** A team also has support, operations and finance people, so access is a level per feature area
+  rather than GitHub's single ladder (see "Who may do what").
+- **No access, no trace.** A project you are not a member of answers exactly like one that does not exist (404), so being
+  a member never reveals other creators' games.
 - **Approvals never exceed the people who can give them.** Required approvals are capped at the number of members other
   than the author who may review, so a two-person team with `required_approvals: 2` is not stuck.
 - **A project nobody else works on is never protected for its owner.** The owner always writes main directly; protection
@@ -39,19 +38,64 @@ Where it differs, on purpose:
 - **Adjacent-line edits conflict**, as in git: two people changing neighbouring lines get a conflict to resolve, not a
   silent guess.
 
-## Roles
+## Who may do what
 
-| Role | Can |
-| --- | --- |
-| read | See the game, its versions, branches and change requests; download files; comment |
-| write | Also work on branches (upload, deploy branch previews), open change requests, review them, use debug_preview |
-| maintain | Also change main directly (when protection allows), merge change requests, manage branches, edit the store listing, game data and rooms |
-| admin | Also invite and remove collaborators up to maintain, set main's protection, publish, roll back, unpublish |
-| owner | Everything, including prices, earnings, admins and deleting the game. A platform admin has no role on other people's projects: they act from the admin site (audit R02, 2026-12-13) |
+Owner decisions of 2026-12-13 (design: `/mnt/project-files/member-roles/design.md`). These are rules, not suggestions:
 
-Every MCP tool has a least role in `TOOL_ROLES` (`src/mcp/scope.ts`); a tool without one is the owner's (fail closed,
-checked by `tests/collab.mjs`). Workspace tools enter at read and then check write on the branch, or main's protection
-on main (`target()` in `src/collab.ts`).
+1. **One game = one project = one team.** Access is per project: being an admin of one game gives nothing on another.
+2. **No built-in roles.** Two fixed positions: the **owner** (who created the project, `projects.owner_id`) and
+   **admins** (named by the owner). Every other member has a level per area, each **none / read only / edit**:
+
+   | Area | Read only sees | Edit also does |
+   | --- | --- | --- |
+   | `dev` development | versions, branches, change requests, files, previews; comments | works on branches, deploys previews, opens and reviews change requests, debug_preview |
+   | `store` store and community | store page draft, reviews and discussions, wishlists, playtest results | edits the store page, cover, coming soon page; replies and moderates as the game; devlogs; playtests |
+   | `buyers` buyer messages | this game's buyer conversations and the order each is about | replies, asks for refunds |
+   | `data` | plays, play time, retention, players online, player errors; never money | (no edit level) |
+   | `pricing` pricing and promotions | prices, sales, trials, discount codes | changes them, the build skill's price |
+   | `finance` | this game's sales, orders, refunds and ledger only | prepares payout and tax details for the owner to confirm, asks for payouts, exports orders |
+
+   Two switches: **merge** (change main directly when protection allows, merge change requests, manage branches, game
+   data and rooms; needs dev edit) and **publish** (publish, roll back, unpublish, relist, ask for the main store, enter
+   events, all under the owner's creator license). Every member sees the overview and the team. **Read only never
+   changes anything.**
+3. **Presets only fill the grid in** (Developer, Operations, Support, Data only in the invite dialog; `PRESETS`). Nothing
+   is saved as a role, so changing a preset never changes anyone's access.
+4. **Who gives what.** The owner and admins invite, change and remove members. Only the owner names or removes admins
+   and gives finance edit (an admin may give finance read only, and may lower or keep a finance edit the owner gave).
+   Nobody changes their own access or the owner's. Anyone may leave; the owner cannot (they delete the project).
+5. **The owner's alone:** naming admins, giving finance edit, confirming payout or tax changes, signing tax forms and the
+   creator agreement, sharing how the game is built (`open_implementation`), bundles across games, deleting the game.
+6. **Members are never the payee.** The platform pays only the owner (or the owner's company). A finance member only
+   operates on the owner's behalf; money can only go to an account in the owner's legal name.
+7. **A member's change to the payout account or tax details takes effect only after the owner confirms it.**
+8. **Per-project ledgers.** The owner has a total balance, and each project keeps its own ledger. A project's finance
+   member sees only that project's figures, never other projects or the total.
+9. **Direct refunds** only by the owner, admins, and members with both buyer messages edit and finance edit; anyone else
+   with buyer messages edit can only request one.
+10. **Licenses.** Only creating a project needs a creator license. Members need none: they work under the owner's
+    license (publishing checks the owner's), and new invitations go out only while the owner's license is valid. A member
+    without a license may use the workbench, only for projects they are a member of. The creator assistant stays for
+    licensed creators only.
+11. **Invitations** go by email to people who already have an account, using the address they sign in with, and are
+    open 7 days. An address with no account gets no email (the answer is the same either way, so the form never tells
+    who is registered). Once joined, the project appears in the member's project list so they can come back to it.
+12. **No project transfer**, ever.
+13. A platform admin has no access to other people's projects: they act from the admin site (audit R02, 2026-12-13).
+
+Code: `NEEDS` in `src/collab-core.ts` is the one table, `can(access, action)` the one check; `accessFor` and
+`accessProject` in `src/collab.ts` read a member's access on every request, so a change or removal takes effect at once.
+Stored as `project_members.role` (`admin` or `member`) and `perms` (JSON grid), `title` a display label that gives no
+permission (`migrations/0126_member_permissions.sql`). Every MCP tool needs an action in `TOOL_NEEDS`
+(`src/mcp/scope.ts`); a tool without one is the owner's (fail closed, checked by `tests/collab.mjs`). Workspace tools
+enter at dev read and then check dev edit on the branch, or main's protection on main (`target()` in `src/collab.ts`).
+No MCP tool moves money or touches payout and tax details.
+
+Built in stages, each merged when its checks pass: (1) the model, one server check for the console and MCP, the team
+page's grid and invitations; (2) the sidebar split and the project switcher listing shared projects; (3) each area opened
+by permission in the console (buyer messages with refund requests, store and community, data, pricing); (4) the activity
+log; (5) per-project ledgers, the project finance view, payout delegation with the owner's confirmation; (6) agent
+connections narrowed per area, the workbench for members. Until a stage lands, its console pages stay the owner's.
 
 ## Workspaces and versions
 
@@ -67,7 +111,7 @@ on main (`target()` in `src/collab.ts`).
 
 ## A change, start to finish
 
-1. The owner invites people: `collaborators {action: "invite", email, role}` or the Team tab. The invitee accepts at
+1. The owner or an admin invites people: `collaborators {action: "invite", email, perms | preset | admin}` or the Team tab. The invitee accepts at
    `/team` or with `collaborators {action: "accept"}`.
 2. Each person or agent creates a branch: `branches {action: "create", name, from_version?}`.
 3. They work on it (`upload_files {branch}`) and deploy it (`deploy_preview {branch}`).
@@ -76,7 +120,7 @@ on main (`target()` in `src/collab.ts`).
 5. Others review: `change_requests {action: "review", number, verdict: "approve" | "request_changes" | "comment"}`.
    A request for changes blocks until that reviewer approves (or an admin dismisses it). With `dismiss_stale`, an
    approval counts only for the version it reviewed.
-6. A maintainer merges: `change_requests {action: "merge", number, delete_branch?}`. An admin may bypass missing
+6. Someone with the merge switch merges: `change_requests {action: "merge", number, delete_branch?}`. An admin may bypass missing
    approvals or a failed verification when `allow_bypass` is on (recorded); never conflicts, an unfinished
    verification or a closed request.
 
@@ -117,7 +161,7 @@ Every rule that two people or agents could race on is enforced in the database, 
 | The same change request merged twice | The claim (open → merging) |
 | Two branches with one name, two open change requests for one branch, two pending invitations to one email | Unique partial indexes |
 | One invitation accepted twice, or the member limit passed by accepts at once | A conditional `UPDATE` claims the invitation; the member row is `INSERT … SELECT … WHERE (count) < limit` |
-| A removed member's upload URL | The upload and download grants check the role again on every use |
+| A removed member's upload URL | The upload and download grants check access again on every use |
 
 `tests/collab-live.mjs` runs each of these against a real Worker: a double accept, 12 creates of one branch name at
 once, three maintainers merging the same change request at once, two change requests merged at once (main's history
@@ -126,7 +170,7 @@ a removed member's upload URL, and deleting a branch closing its change request.
 
 ## Limits
 
-`LIMITS` in `src/collab-core.ts`: 25 collaborators and 50 pending invitations per game, invitations open 7 days and
+`LIMITS` in `src/collab-core.ts`: 25 members and 50 pending invitations per game, invitations open 7 days and
 30 sent per hour per person, 30 open branches per game and 10 per person, 50 open change requests, titles 120
 characters, bodies 8,000, review comments 4,000, 400 reviews per change request, text merges up to 2 MB per file
 (bigger files conflict when both sides changed them). The console API allows 240 writes per 10 minutes per person.

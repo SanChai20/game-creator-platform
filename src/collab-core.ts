@@ -1,6 +1,6 @@
 // Multi-developer, multi-agent collaboration on one game: the rules, with no imports, so tests/collab.mjs loads this file
 // as it is. Modelled on how GitHub runs a repository (docs/collaboration.md has the design and the references):
-//   - people:   the owner plus collaborators with a role (read, write, maintain, admin), invited and accepting;
+//   - people:   the owner, admins, and members with a level per feature area (see Access below), invited and accepting;
 //   - branches: main is the game's own workspace and version line; every other branch is a working copy of its own,
 //               forked from a main version (its merge base), deployed as versions of its own;
 //   - change requests (pull requests): a branch's newest version proposed for main, reviewed (approve, request changes,
@@ -10,40 +10,138 @@
 // The storage side (D1, R2, locks, the merge itself) is src/collab.ts.
 
 // ---------------------------------------------------------------------------------------------
-// Roles and what each may do
+// Access: the owner, admins, and members with a level per feature area (owner decisions 2026-12-13,
+// docs/collaboration.md "Who may do what"). There are no built-in roles: each member has none / read / edit in each
+// area, plus two switches (merge into main, publish). Presets only fill the grid in; they are never stored.
 // ---------------------------------------------------------------------------------------------
-export type Role = 'read' | 'write' | 'maintain' | 'admin' | 'owner';
-/** Roles a collaborator can be given (the owner is the project's owner_id, never a membership). */
-export const MEMBER_ROLES = ['read', 'write', 'maintain', 'admin'] as const;
-export type MemberRole = typeof MEMBER_ROLES[number];
-const RANK: Record<Role, number> = { read: 1, write: 2, maintain: 3, admin: 4, owner: 5 };
-export const isMemberRole = (r: unknown): r is MemberRole => typeof r === 'string' && (MEMBER_ROLES as readonly string[]).includes(r);
-export const atLeast = (have: Role | null | undefined, need: Role) => !!have && RANK[have] >= RANK[need];
+export const AREAS = ['dev', 'store', 'buyers', 'data', 'pricing', 'finance'] as const;
+export type Area = typeof AREAS[number];
+/** 0 none, 1 read only, 2 edit. The data area has no edit level. */
+export type Level = 0 | 1 | 2;
+export interface Perms { dev: Level; store: Level; buyers: Level; data: Level; pricing: Level; finance: Level; merge: boolean; publish: boolean }
+export type Kind = 'owner' | 'admin' | 'member';
+export interface Access { kind: Kind; perms: Perms }
+
+export const NO_PERMS: Perms = { dev: 0, store: 0, buyers: 0, data: 0, pricing: 0, finance: 0, merge: false, publish: false };
+export const FULL_PERMS: Perms = { dev: 2, store: 2, buyers: 2, data: 1, pricing: 2, finance: 2, merge: true, publish: true };
+export const OWNER_ACCESS: Access = { kind: 'owner', perms: FULL_PERMS };
+export const ADMIN_ACCESS: Access = { kind: 'admin', perms: FULL_PERMS };
+const MAX_LEVEL: Record<Area, Level> = { dev: 2, store: 2, buyers: 2, data: 1, pricing: 2, finance: 2 };
+
+/** A grid as given (an object, or its JSON), made safe: unknown keys dropped, levels clamped, merge only with dev edit. */
+export function normPerms(raw: unknown): Perms {
+  let o: any = raw;
+  if (typeof raw === 'string') { try { o = JSON.parse(raw); } catch { o = null; } }
+  if (!o || typeof o !== 'object') return { ...NO_PERMS };
+  const out: Perms = { ...NO_PERMS };
+  for (const a of AREAS) { const v = Number(o[a]); out[a] = (Number.isInteger(v) && v > 0 ? Math.min(v, MAX_LEVEL[a]) : 0) as Level; }
+  out.merge = o.merge === true && out.dev === 2;
+  out.publish = o.publish === true;
+  return out;
+}
+/** A grid someone asked for, checked strictly: wrong keys or values are refused rather than quietly changed. */
+export function parsePerms(raw: unknown): { ok: true; value: Perms } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'perms is an object with a level per area: dev, store, buyers, data, pricing, finance (0 none, 1 read only, 2 edit; data is 0 or 1), and merge and publish (true or false).' };
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if ((AREAS as readonly string[]).includes(k)) { if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > MAX_LEVEL[k as Area]) return { ok: false, error: `perms.${k} is ${k === 'data' ? '0 or 1' : '0, 1 or 2'} (none, read only${k === 'data' ? '' : ', edit'}).` }; }
+    else if (k === 'merge' || k === 'publish') { if (typeof v !== 'boolean') return { ok: false, error: `perms.${k} is true or false.` }; }
+    else return { ok: false, error: `Unknown area "${k}". Areas: ${AREAS.join(', ')}, and the switches merge and publish.` };
+  }
+  const value = normPerms(raw);
+  if ((raw as any).merge === true && value.dev !== 2) return { ok: false, error: 'merge needs dev at 2 (edit).' };
+  if (value.publish && value.dev === 0 && value.store === 0) return { ok: false, error: 'publish needs dev or store at least read only, so the member can see what goes live.' };
+  return { ok: true, value };
+}
+/** Access as stored on a membership row: role 'admin' or 'member', perms the grid. */
+export function accessOf(row: { role?: string | null; perms?: unknown } | null | undefined): Access | null {
+  if (!row) return null;
+  if (row.role === 'admin') return ADMIN_ACCESS;
+  if (row.role === 'member') return { kind: 'member', perms: normPerms(row.perms) };
+  return null;
+}
+
+/** Quick-fill presets of the invite dialog (sanchai 2026-12-13: they only fill the grid in, nothing is saved as a role). */
+export const PRESETS: Record<'developer' | 'operations' | 'support' | 'viewer', Perms> = {
+  developer: { ...NO_PERMS, dev: 2, store: 1, data: 1 },
+  operations: { ...NO_PERMS, dev: 1, store: 2, data: 1, pricing: 2 },
+  support: { ...NO_PERMS, store: 1, buyers: 2, data: 1 },
+  viewer: { ...NO_PERMS, data: 1 },
+};
 
 export type Action =
-  | 'view' | 'comment'
-  | 'push_branch' | 'deploy_branch' | 'open_change' | 'review'
-  | 'push_main' | 'merge' | 'manage_branches' | 'edit_listing' | 'manage_changes' | 'game_data'
-  | 'manage_members' | 'protection' | 'publish'
-  | 'pricing' | 'delete_project' | 'grant_admin' | 'earnings';
+  | 'view' | 'dev_read' | 'comment'
+  | 'push_branch' | 'deploy_branch' | 'open_change' | 'review' | 'debug'
+  | 'push_main' | 'merge' | 'manage_branches' | 'manage_changes' | 'game_data'
+  | 'store_read' | 'edit_listing' | 'community' | 'devlog' | 'playtest'
+  | 'buyers_read' | 'buyers_reply' | 'refund'
+  | 'data_read'
+  | 'pricing_read' | 'pricing'
+  | 'finance_read' | 'finance'
+  | 'publish'
+  | 'manage_members' | 'protection' | 'audit_log'
+  | 'grant_admin' | 'grant_finance' | 'open_implementation' | 'bundles' | 'delete_project' | 'confirm_payout' | 'owner_only';
 
-/** The least role for each action, as GitHub's Read, Write, Maintain and Admin; the money and the project itself stay the owner's. */
-export const PERMS: Record<Action, Role> = {
-  view: 'read', comment: 'read',
-  push_branch: 'write', deploy_branch: 'write', open_change: 'write', review: 'write',
-  push_main: 'maintain', merge: 'maintain', manage_branches: 'maintain', edit_listing: 'maintain', manage_changes: 'maintain', game_data: 'maintain',
-  manage_members: 'admin', protection: 'admin', publish: 'admin',
-  pricing: 'owner', delete_project: 'owner', grant_admin: 'owner', earnings: 'owner',
+type Need = { area: Area; level: Level; merge?: true } | { switch: 'publish' } | { both: [Area, Level][] } | 'member' | 'admin' | 'owner';
+/** What each action needs. The owner and admins have every area at edit; a few things stay the owner's alone. */
+export const NEEDS: Record<Action, Need> = {
+  view: 'member',
+  dev_read: { area: 'dev', level: 1 }, comment: { area: 'dev', level: 1 },
+  push_branch: { area: 'dev', level: 2 }, deploy_branch: { area: 'dev', level: 2 }, open_change: { area: 'dev', level: 2 }, review: { area: 'dev', level: 2 }, debug: { area: 'dev', level: 2 },
+  push_main: { area: 'dev', level: 2, merge: true }, merge: { area: 'dev', level: 2, merge: true }, manage_branches: { area: 'dev', level: 2, merge: true },
+  manage_changes: { area: 'dev', level: 2, merge: true }, game_data: { area: 'dev', level: 2, merge: true },
+  store_read: { area: 'store', level: 1 }, edit_listing: { area: 'store', level: 2 }, community: { area: 'store', level: 2 }, devlog: { area: 'store', level: 2 }, playtest: { area: 'store', level: 2 },
+  buyers_read: { area: 'buyers', level: 1 }, buyers_reply: { area: 'buyers', level: 2 },
+  // a direct refund spends the owner's money: buyer messages edit AND finance edit (sanchai 2026-12-13); others request one
+  refund: { both: [['buyers', 2], ['finance', 2]] },
+  data_read: { area: 'data', level: 1 },
+  pricing_read: { area: 'pricing', level: 1 }, pricing: { area: 'pricing', level: 2 },
+  finance_read: { area: 'finance', level: 1 }, finance: { area: 'finance', level: 2 },
+  publish: { switch: 'publish' },
+  manage_members: 'admin', protection: 'admin', audit_log: 'admin',
+  // the owner's alone: who is an admin, who handles money, the cut and its method, cross-game prices, the project itself,
+  // and confirming a payout or tax change a finance member prepared
+  grant_admin: 'owner', grant_finance: 'owner', open_implementation: 'owner', bundles: 'owner', delete_project: 'owner', confirm_payout: 'owner', owner_only: 'owner',
 };
-export const can = (role: Role | null | undefined, action: Action) => atLeast(role, PERMS[action]);
+export const isAction = (a: unknown): a is Action => typeof a === 'string' && Object.prototype.hasOwnProperty.call(NEEDS, a);
 
-export const ROLE_TEXT: Record<Role, string> = {
-  read: 'Read: sees the project, its versions, branches and change requests, downloads files and comments.',
-  write: 'Write: also works on branches (upload, deploy previews), opens change requests and reviews them.',
-  maintain: 'Maintain: also changes main directly (when protection allows), merges change requests, manages branches and edits the store listing.',
-  admin: 'Admin: also invites and removes collaborators (up to maintain), sets main\'s protection, and publishes, rolls back and unpublishes.',
-  owner: 'Owner: everything, including prices, sales, earnings, admins and deleting the game.',
-};
+export function can(a: Access | null | undefined, action: Action): boolean {
+  if (!a) return false;
+  const need = NEEDS[action];
+  if (a.kind === 'owner') return true;
+  if (need === 'owner') return false;
+  if (a.kind === 'admin') return true;
+  if (need === 'admin') return false;
+  if (need === 'member') return true;
+  if ('switch' in need) return a.perms.publish === true;
+  if ('both' in need) return need.both.every(([ar, l]) => a.perms[ar] >= l);
+  return a.perms[need.area] >= need.level && (!need.merge || a.perms.merge === true);
+}
+
+const AREA_TEXT: Record<Area, string> = { dev: 'development', store: 'store and community', buyers: 'buyer messages', data: 'data', pricing: 'pricing and promotions', finance: 'finance' };
+const LEVEL_TEXT = ['none', 'read only', 'edit'];
+/** What an action needs, in words, for a refusal. */
+export function needText(action: Action): string {
+  const n = NEEDS[action];
+  if (n === 'owner') return 'the project\'s owner';
+  if (n === 'admin') return 'an admin of the project (or its owner)';
+  if (n === 'member') return 'membership of the project';
+  if ('switch' in n) return 'the publish switch';
+  if ('both' in n) return n.both.map(([ar, l]) => `${AREA_TEXT[ar]} at ${LEVEL_TEXT[l]}`).join(' and ');
+  return `${AREA_TEXT[n.area]} at ${LEVEL_TEXT[n.level]}${n.merge ? ' with the merge switch' : ''}`;
+}
+/** A member's access in words: "admin", or the areas they have, e.g. "buyer messages: edit, data: read only". */
+export function accessText(a: Access | null | undefined): string {
+  if (!a) return 'no access';
+  if (a.kind !== 'member') return a.kind;
+  const parts = AREAS.filter((ar) => a.perms[ar] > 0).map((ar) => `${AREA_TEXT[ar]}: ${LEVEL_TEXT[a.perms[ar]]}`);
+  if (a.perms.merge) parts.push('may merge into main');
+  if (a.perms.publish) parts.push('may publish');
+  return parts.length ? parts.join(', ') : 'overview and team only';
+}
+/** Which areas this access shows (the sidebar and pages use the same list as the server). */
+export function visibleAreas(a: Access | null | undefined): Area[] {
+  return a ? AREAS.filter((ar) => a.perms[ar] > 0) : [];
+}
 
 // ---------------------------------------------------------------------------------------------
 // Limits
@@ -86,10 +184,10 @@ export interface Protection {
   required_approvals: number;      // approvals from someone other than the author on the change's current version (0 to 5)
   require_verified: boolean;       // the proposed version must have passed verification
   dismiss_stale: boolean;          // an approval counts only for the version it reviewed
-  main_writers: 'maintain' | 'admin' | 'owner';   // who may upload to main and deploy it directly
+  main_writers: 'merge' | 'admin' | 'owner';   // who may upload to main and deploy it directly: members with the merge switch, admins, or the owner only
   allow_bypass: boolean;           // admins (and the owner) may merge without the approvals or verification, logged
 }
-export const DEFAULT_PROTECTION: Protection = { required_approvals: 1, require_verified: true, dismiss_stale: true, main_writers: 'maintain', allow_bypass: true };
+export const DEFAULT_PROTECTION: Protection = { required_approvals: 1, require_verified: true, dismiss_stale: true, main_writers: 'merge', allow_bypass: true };
 
 export function parseProtection(raw: unknown): Protection {
   let o: any = raw;
@@ -99,7 +197,7 @@ export function parseProtection(raw: unknown): Protection {
     required_approvals: Number.isInteger(o.required_approvals) ? Math.max(0, Math.min(5, o.required_approvals)) : DEFAULT_PROTECTION.required_approvals,
     require_verified: typeof o.require_verified === 'boolean' ? o.require_verified : DEFAULT_PROTECTION.require_verified,
     dismiss_stale: typeof o.dismiss_stale === 'boolean' ? o.dismiss_stale : DEFAULT_PROTECTION.dismiss_stale,
-    main_writers: ['maintain', 'admin', 'owner'].includes(o.main_writers) ? o.main_writers : DEFAULT_PROTECTION.main_writers,
+    main_writers: o.main_writers === 'maintain' ? 'merge' : ['merge', 'admin', 'owner'].includes(o.main_writers) ? o.main_writers : DEFAULT_PROTECTION.main_writers,
     allow_bypass: typeof o.allow_bypass === 'boolean' ? o.allow_bypass : DEFAULT_PROTECTION.allow_bypass,
   };
 }
@@ -111,16 +209,18 @@ export function updateProtection(cur: Protection, input: Record<string, unknown>
     if (v === undefined) continue;
     if (k === 'required_approvals') { if (!Number.isInteger(v) || (v as number) < 0 || (v as number) > 5) return { ok: false, error: 'required_approvals is a whole number from 0 to 5.' }; next.required_approvals = v as number; }
     else if (k === 'require_verified' || k === 'dismiss_stale' || k === 'allow_bypass') { if (typeof v !== 'boolean') return { ok: false, error: `${k} is true or false.` }; (next as any)[k] = v; }
-    else if (k === 'main_writers') { if (!['maintain', 'admin', 'owner'].includes(v as string)) return { ok: false, error: 'main_writers is "maintain", "admin" or "owner".' }; next.main_writers = v as Protection['main_writers']; }
+    else if (k === 'main_writers') { if (!['merge', 'admin', 'owner'].includes(v as string)) return { ok: false, error: 'main_writers is "merge" (members with the merge switch, admins and the owner), "admin" or "owner".' }; next.main_writers = v as Protection['main_writers']; }
     else return { ok: false, error: `Unknown protection setting "${k}". Settings: required_approvals, require_verified, dismiss_stale, main_writers, allow_bypass.` };
   }
   return { ok: true, value: next };
 }
 
-/** Whether this role may write main's workspace directly. A project nobody else works on is never protected for its owner. */
-export function mayPushMain(role: Role | null | undefined, prot: Protection): boolean {
-  if (role === 'owner') return true;
-  return atLeast(role, prot.main_writers) && atLeast(role, 'maintain');
+/** Whether this person may write main's workspace directly. The owner always may. */
+export function mayPushMain(a: Access | null | undefined, prot: Protection): boolean {
+  if (!a) return false;
+  if (a.kind === 'owner') return true;
+  if (a.kind === 'admin') return prot.main_writers !== 'owner';
+  return prot.main_writers === 'merge' && can(a, 'push_main');
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -355,10 +455,17 @@ export function hasConflictMarkers(text: string): boolean {
 export interface InviteLite { status: 'pending' | 'accepted' | 'declined' | 'revoked' | 'expired'; expires_at: number }
 export const inviteOpen = (i: InviteLite, t: number) => i.status === 'pending' && i.expires_at > t;
 
-/** Who may give or take away a role: admins up to maintain, only the owner admin; nobody touches the owner or a higher role. */
-export function mayManage(actor: Role | null | undefined, targetCurrent: Role | null, targetNew: Role | null): { ok: true } | { ok: false; error: string } {
-  if (!atLeast(actor, 'admin')) return { ok: false, error: 'Only the owner or an admin of this project manages its collaborators.' };
-  if (targetCurrent === 'owner' || targetNew === 'owner') return { ok: false, error: 'The owner\'s access cannot be changed here.' };
-  if (actor !== 'owner' && (targetCurrent === 'admin' || targetNew === 'admin')) return { ok: false, error: 'Only the owner gives or takes away the admin role.' };
+/**
+ * Who may give, change or take away access (design 4.3): the owner and admins manage members; only the owner names or
+ * removes admins and gives finance edit; nobody changes their own access or the owner's. `next` null removes.
+ */
+export function mayManage(actor: Access | null | undefined, actorId: string, targetId: string | null, cur: Access | null, next: Access | null): { ok: true } | { ok: false; error: string } {
+  if (!can(actor, 'manage_members')) return { ok: false, error: 'Only the owner or an admin of this project manages its members.' };
+  if (cur?.kind === 'owner' || next?.kind === 'owner') return { ok: false, error: 'The owner\'s access cannot be changed here.' };
+  if (targetId && targetId === actorId) return { ok: false, error: 'Nobody changes their own access. Ask the owner, or leave the project.' };
+  if (actor!.kind !== 'owner') {
+    if (cur?.kind === 'admin' || next?.kind === 'admin') return { ok: false, error: 'Only the owner names or removes admins.' };
+    if (next && next.perms.finance === 2 && !(cur && cur.kind === 'member' && cur.perms.finance === 2)) return { ok: false, error: 'Only the owner gives finance edit. An admin can give finance read only.' };
+  }
   return { ok: true };
 }

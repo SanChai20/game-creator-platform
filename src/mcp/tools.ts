@@ -59,10 +59,10 @@ import { DEBUG_LIMITS, VIEWPORTS } from '../debug-core.js';
 import { FEEDBACK_LIMITS } from '../feedback-rules.js';
 import { assertCanCreateProject, isProjectAllowed, scopedProject } from './scope';
 import { assertCan, autoResolve, branchWs, mainHead, target, withLock, type Target } from '../collab';
-import type { Role } from '../collab-core';
+import { accessOf, accessText, can, type Access } from '../collab-core';
 import { COLLAB_TOOLS } from './collab-tools';
 
-export interface ToolCtx { env: Env; user: User; origin: string; client: string; allowedProjects: string[] | null; tool?: string; roles?: Map<string, Role>; /** the OAuth grant of the call (src/grant-links.ts) */ grant?: string | null }
+export interface ToolCtx { env: Env; user: User; origin: string; client: string; allowedProjects: string[] | null; tool?: string; access?: Map<string, Access>; /** the OAuth grant of the call (src/grant-links.ts) */ grant?: string | null }
 /** A tool answer with pictures: the JSON part is sent as text, each image as an MCP image block after it. */
 export class WithImages { constructor(public data: unknown, public images: { data: Uint8Array; type: string }[]) {} }
 interface Tool {
@@ -284,7 +284,8 @@ async function versionsAfter(env: Env, pid: string, base: number, branch: string
 
 /** The project read again after a change, for an answer (access was checked by scopedProject). */
 async function fresh(c: ToolCtx, id: string): Promise<Project> { return (await getProject(c.env, id))!; }
-const roleIn = (c: ToolCtx, p: Project): Role => c.roles?.get(p.id) ?? 'owner';
+// the caller's access, recorded by scopedProject for this call; never assumed (a project not looked up has no access)
+const roleIn = (c: ToolCtx, p: Project): Access => { const a = c.access?.get(p.id); if (!a) throw forbidden('No access recorded for this project.'); return a; };
 /** The workspace a call names with its branch argument (main when omitted), checked for this caller's role. */
 const wsTarget = (c: ToolCtx, p: Project, branch: unknown, mode: 'read' | 'write'): Promise<Target> => target(c.env, p, roleIn(c, p), branch, mode);
 /** The newest version on a target's line of history and the version its workspace is based on. */
@@ -603,7 +604,7 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   // the switch, so this answer is for the agent: every rule that fails, with what to do.
   // Sharing how the game is built changes what is disclosed and the commission, so it is the owner's call like a price,
   // never a side effect of a collaborator's publish (audit R02); leaving it out keeps the current choice.
-  if (typeof a.open_implementation === 'boolean' && a.open_implementation !== !!p.open_implementation) assertCan(roleIn(c, p), 'pricing', 'changing open_implementation');
+  if (typeof a.open_implementation === 'boolean' && a.open_implementation !== !!p.open_implementation) assertCan(roleIn(c, p), 'open_implementation', 'changing open_implementation');
   const openAfter = typeof a.open_implementation === 'boolean' ? a.open_implementation : undefined;
   const gate = await releaseGate(c.env, p, v, { mode: rollback ? 'rollback' : 'publish', openImplementation: openAfter });
   // build fields declared after this version was deployed: the refusal says they apply from the next deploy
@@ -742,7 +743,7 @@ export const TOOLS: Tool[] = [
           '4b. Look at the game and listen to the creator: debug_preview opens the preview in a browser you drive (screenshots, clicks, keys, the game\'s state), and creator_feedback returns the annotated screenshots and notes the creator left while playing the preview. Read creator_feedback at the start of every session and whenever an answer carries creator_feedback; each item is removed once you read it.',
           '4c. If the game shares its build skill (Open Implementation on), update it before every release: build_skill {project, action: "get"}, revise it for what changed, then build_skill {project, action: "write", version, content}. publish refuses a version without one while sharing is on.',
           '4d. Working from another machine or agent on the same account, as with git: pull_version downloads any version\'s complete files (or the workspace) and gives its base_version; checkout_version puts a version back into the workspace; diff_versions shows what changed between versions. Deploy with deploy_preview {base_version}: it is refused, and says what came in between, when someone deployed a newer version since. list_versions says who deployed each version and what it was built on.',
-          '4e. Working with other people and other agents, as on GitHub: the owner invites collaborators with a role (collaborators {action: "invite"}: read, write, maintain, admin). Each developer or agent works on a branch of its own (branches {action: "create", name}; then upload_files, deploy_preview, list_files, diff_versions and pull_version take {branch}), proposes it for main with change_requests {action: "open", branch, title}, others review it (approve, request_changes, comment), and a maintainer merges it: a three-way merge into a new main version that is verified like any deploy. A conflict refuses the merge with the files; branches {action: "update"} brings main in and marks conflicts with <<<<<<< ======= >>>>>>>. main is protected for collaborators (required approvals, verification); list_projects shows projects shared with you.',
+          '4e. Working with other people and other agents: the owner (or an admin) invites people who already have an account (collaborators {action: "invite"}) with a level per area (dev, store, buyers, data, pricing, finance: none / read only / edit) plus the merge and publish switches; there are no roles, presets only fill the grid in. Members need no creator license; the owner is always the payee; there is no project transfer. Each developer or agent works on a branch of its own (branches {action: "create", name}; then upload_files, deploy_preview, list_files, diff_versions and pull_version take {branch}), proposes it for main with change_requests {action: "open", branch, title}, others review it (approve, request_changes, comment), and someone with the merge switch merges it: a three-way merge into a new main version that is verified like any deploy. A conflict refuses the merge with the files; branches {action: "update"} brings main in and marks conflicts with <<<<<<< ======= >>>>>>>. main is protected for collaborators (required approvals, verification); list_projects shows projects shared with you.',
           '5. publish: the verified version goes live in the marketplace. rollback, unpublish and get_stats afterwards. update_project sets the listing, price and cover (and a cover per language); game_data and game_room manage the game\'s data and multiplayer rooms.',
         ],
         services: {
@@ -800,25 +801,26 @@ export const TOOLS: Tool[] = [
         const rows = c.allowedProjects === null
           ? await c.env.DB.prepare("SELECT id, slug, title, tagline, tags, status, CASE WHEN status = 'live' THEN live_version ELSE NULL END AS live_version, preview_version, price_cents, CASE WHEN price_cents > 0 THEN trial_minutes ELSE 0 END AS trial_minutes, plays, sales, updated_at FROM projects WHERE owner_id = ? AND status != 'removed' ORDER BY updated_at DESC").bind(c.user.id).all<any>()
           : await c.env.DB.prepare("SELECT id, slug, title, tagline, tags, status, CASE WHEN status = 'live' THEN live_version ELSE NULL END AS live_version, preview_version, price_cents, CASE WHEN price_cents > 0 THEN trial_minutes ELSE 0 END AS trial_minutes, plays, sales, updated_at FROM projects WHERE owner_id = ?1 AND status != 'removed' AND id IN (SELECT value FROM json_each(?2)) ORDER BY updated_at DESC").bind(c.user.id, JSON.stringify(c.allowedProjects)).all<any>();
-        // projects other creators shared with this account (src/collab.ts), with the role it has on each
-        const shared = (await c.env.DB.prepare(`SELECT p.id, p.slug, p.title, p.tagline, p.tags, p.status, CASE WHEN p.status = 'live' THEN p.live_version ELSE NULL END AS live_version, p.preview_version, p.updated_at, m.role, u.name AS owner
+        // projects other creators shared with this account (src/collab.ts), with the access it has on each
+        const shared = (await c.env.DB.prepare(`SELECT p.id, p.slug, p.title, p.tagline, p.tags, p.status, CASE WHEN p.status = 'live' THEN p.live_version ELSE NULL END AS live_version, p.preview_version, p.updated_at, m.role, m.perms, u.name AS owner
             FROM project_members m JOIN projects p ON p.id = m.project_id JOIN users u ON u.id = p.owner_id WHERE m.user_id = ?1 AND p.status != 'removed' ORDER BY p.updated_at DESC LIMIT 200`).bind(c.user.id).all<any>()).results
           .filter((r) => isProjectAllowed(c.allowedProjects, r.id));
         // the genre and secondary genres are stored among the tags; split them out as every other answer does
         return {
           projects: rows.results.map((r) => { const { tags, ...rest } = r; return { ...rest, role: 'owner', ...tagAnswer({ tags } as Project, undefined) }; }),
-          ...(shared.length ? { shared_with_you: shared.map((r) => { const { tags, ...rest } = r; return { ...rest, ...tagAnswer({ tags } as Project, undefined) }; }), shared_note: 'Projects other creators invited you to, with your role on each. Work on a branch of your own (branches {action: "create"}) and propose it with change_requests; collaborators {action: "list"} shows the team.' } : {}),
+          ...(shared.length ? { shared_with_you: shared.map((r) => { const { tags, role, perms, ...rest } = r; return { ...rest, access: accessText(accessOf({ role, perms })), ...tagAnswer({ tags } as Project, undefined) }; }), shared_note: 'Projects other creators invited you to, with your access on each (only what it allows works there). With development edit, work on a branch of your own (branches {action: "create"}) and propose it with change_requests; collaborators {action: "list"} shows the team.' } : {}),
           ...(c.allowedProjects !== null ? { access_scope: 'selected', note: 'This agent connection is limited to selected projects chosen during authorization.' } : {}),
         };
       }
-      const p = await scopedProject(c, a.project), files = await listFiles(c.env, p.id);
-      const latest = await c.env.DB.prepare('SELECT * FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT 1').bind(p.id).first<any>();
+      const p = await scopedProject(c, a.project), acc = roleIn(c, p), dev = can(acc, 'dev_read'), files = dev ? await listFiles(c.env, p.id) : [];
+      const latest = dev ? await c.env.DB.prepare('SELECT * FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT 1').bind(p.id).first<any>() : null;
       return {
+        your_access: accessText(acc),
         project: p.id, slug: p.slug, title: p.title, tagline: p.tagline, description: p.description, controls: p.controls, ...tagAnswer(p, undefined),
         cover: p.cover_key ? `${c.origin}/api/media/${p.cover_key}` : null,
         status: p.status, price: p.price_cents ? gbp(p.price_cents) : 'free', sale: saleText(p, await getSettings(c.env)), free_trial: trialText(p, await getSettings(c.env)), live_version: p.status === 'live' ? p.live_version : null, preview_version: p.preview_version,
-        workspace: { files: files.length, bytes: files.reduce((x, f) => x + f.size, 0) }, storage: await storageLine(c.env, p, files),
-        latest_version: latest ? await versionReport(c, p, latest.n, latest) : null,
+        ...(dev ? { workspace: { files: files.length, bytes: files.reduce((x, f) => x + f.size, 0) }, storage: await storageLine(c.env, p, files),
+          latest_version: latest ? await versionReport(c, p, latest.n, latest) : null } : {}),
         game_page: p.status === 'live' ? `${c.origin}/g/${p.slug}` : null, console_page: `${c.origin}/console/projects/${p.id}`,
         open_implementation: sharing(p),
       };
@@ -874,9 +876,10 @@ export const TOOLS: Tool[] = [
     }, ['project']),
     run: async (a, c) => {
       const p = await scopedProject(c, a.project);
-      // the listing is the maintainers'; money and sharing the build stay the owner's (src/collab-core.ts)
-      const ownerOnly = (['price_cents', 'trial_minutes', 'sale', 'skill_price_cents', 'open_implementation'] as const).filter((k) => a[k] !== undefined);
-      if (ownerOnly.length) assertCan(roleIn(c, p), 'pricing', `changing ${ownerOnly.join(', ')}`);
+      // the listing needs store edit (the tool's entry); prices need pricing edit; sharing the build stays the owner's (src/collab-core.ts)
+      const priced = (['price_cents', 'trial_minutes', 'sale', 'skill_price_cents'] as const).filter((k) => a[k] !== undefined);
+      if (priced.length) assertCan(roleIn(c, p), 'pricing', `changing ${priced.join(', ')}`);
+      if (a.open_implementation !== undefined) assertCan(roleIn(c, p), 'open_implementation', 'changing open_implementation');
       let cover: string | undefined;
       const coverChecks: Record<string, unknown> = {};
       const storeCover = async (raw: unknown, tag: string) => {
@@ -1891,7 +1894,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
     }, ['project', 'action']),
     run: async (a, c) => {
       const p = await scopedProject(c, a.project);
-      assertCan(roleIn(c, p), 'pricing', 'speaking for the game in public');
+      assertCan(roleIn(c, p), 'community', 'speaking for the game in public');
       const me = { id: p.owner_id, role: 'player' };   // posts appear as the owner's
       const guard = async <T>(fn: () => Promise<T>): Promise<T> => { try { return await fn(); } catch (e) { if (e instanceof CommunityError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; } };
       if (a.action === 'reviews') {
@@ -1952,12 +1955,12 @@ The whole set as one page: get_started {topic: "standards"}.`,
       const guard = async <T>(fn: () => Promise<T>): Promise<T> => { try { return await fn(); } catch (e) { if (e instanceof BundleError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; } };
       if (a.action === 'list') return { bundles: (await myBundles(c.env.DB, c.user.id)).map((b: any) => ({ ...b, link: `${c.origin}/bundles/${b.slug}` })) };
       // every game named must be one this connection may work on, and the user's to price
-      if (Array.isArray(a.games)) for (const g of a.games) { const p = await scopedProject(c, String(g)); assertCan(roleIn(c, p), 'pricing', 'putting games in a bundle'); }
+      if (Array.isArray(a.games)) for (const g of a.games) { const p = await scopedProject(c, String(g)); assertCan(roleIn(c, p), 'bundles', 'putting games in a bundle'); }
       if (a.action === 'create') { const r = await guard(() => createBundle(c.env.DB, c.user.id, a)); return { ok: true, ...r, link: `${c.origin}/bundles/${r.slug}` }; }
       if (a.action === 'update' || a.action === 'remove') {
         const b = (await myBundles(c.env.DB, c.user.id)).find((x: any) => x.id === a.bundle || x.slug === a.bundle);
         if (!b) throw bad('No such bundle of yours.', 'Run bundles {action: "list"} for the ids.');
-        for (const g of b.games) { const p = await scopedProject(c, g.id); assertCan(roleIn(c, p), 'pricing', 'changing a bundle'); }
+        for (const g of b.games) { const p = await scopedProject(c, g.id); assertCan(roleIn(c, p), 'bundles', 'changing a bundle'); }
       }
       if (a.action === 'update') return guard(() => updateBundle(c.env.DB, c.user.id, String(a.bundle || ''), a));
       if (a.action === 'remove') return guard(() => removeBundle(c.env.DB, c.user.id, String(a.bundle || '')));

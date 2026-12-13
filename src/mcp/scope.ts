@@ -3,7 +3,7 @@
 // or access limited to a specific set of project IDs chosen during OAuth or device authorization (`string[]`).
 import { bad, forbidden, type Env, type Project, type User } from '../env';
 import { accessProject } from '../collab';
-import { type Role } from '../collab-core';
+import { type Access, type Action } from '../collab-core';
 
 export interface McpAuthProps {
   userId?: string;
@@ -24,31 +24,33 @@ export interface ScopedCtx {
   env: Env;
   user: User;
   allowedProjects: string[] | null;
-  /** The tool being called: it decides the least role a collaborator needs (TOOL_ROLES). */
+  /** The tool being called: it decides the permission a member needs (TOOL_NEEDS). */
   tool?: string;
-  /** Each project's role for this call, filled by scopedProject. */
-  roles?: Map<string, Role>;
+  /** Each project's access for this call, filled by scopedProject. */
+  access?: Map<string, Access>;
 }
 
 /**
- * The least role each tool needs on a project (src/collab-core.ts). A tool not listed needs the owner, so a tool added
- * later stays the owner's until someone decides otherwise. Tools that write a workspace check main's protection or the
- * branch themselves (src/collab.ts target), and tools with owner-only parts (prices, sales) check those parts.
+ * The permission each tool needs on a project (src/collab-core.ts NEEDS), the same table the console's routes check.
+ * A tool not listed needs the owner, so a tool added later stays the owner's until someone decides otherwise. Tools that
+ * write a workspace check main's protection or the branch themselves (src/collab.ts target), and tools with parts that
+ * need more (prices on update_project, listing fields on game_metadata) check those parts.
  */
-export const TOOL_ROLES: Record<string, Role> = {
-  list_projects: 'read', list_files: 'read', list_versions: 'read', pull_version: 'read', diff_versions: 'read', game_standards: 'read', engine_kit: 'read',
-  game_storage: 'read', upload_files: 'read', create_upload_url: 'read', checkout_version: 'read', deploy_preview: 'read',
-  game_metadata: 'read', compatibility: 'read', collaborators: 'read', branches: 'read', change_requests: 'read',
-  debug_preview: 'write',
-  update_project: 'maintain', game_data: 'maintain', game_room: 'maintain', build_skill: 'maintain',
-  publish: 'admin', rollback: 'admin', unpublish: 'admin',
-  jam: 'admin', // enters the game in a public event under the owner's name
-  playtest: 'maintain', // opens the preview to outside players
-  coupons: 'admin', // discounts and free copies of a paid game
-  bundles: 'admin', // sets prices across the owner's games
-  community: 'admin', // speaks for the game in public, under the owner's name
-  buyer_messages: 'admin', // the user's own buyers' conversations; drafts only, never sent
-  devlog: 'admin', // posts news to the game's players, like a release
+export const TOOL_NEEDS: Record<string, Action> = {
+  list_projects: 'view', collaborators: 'view',
+  list_files: 'dev_read', list_versions: 'dev_read', pull_version: 'dev_read', diff_versions: 'dev_read', game_standards: 'dev_read', engine_kit: 'dev_read',
+  game_storage: 'dev_read', upload_files: 'dev_read', create_upload_url: 'dev_read', checkout_version: 'dev_read', deploy_preview: 'dev_read',
+  game_metadata: 'dev_read', compatibility: 'dev_read', branches: 'dev_read', change_requests: 'dev_read',
+  debug_preview: 'debug',
+  update_project: 'edit_listing', game_data: 'game_data', game_room: 'game_data', build_skill: 'pricing',
+  publish: 'publish', rollback: 'publish', unpublish: 'publish',
+  jam: 'publish', // enters the game in a public event under the owner's name
+  playtest: 'playtest', // opens the preview to outside players
+  coupons: 'pricing', // discounts and free copies of a paid game
+  bundles: 'bundles', // sets prices across the owner's games: the owner's account, not one project
+  community: 'community', // speaks for the game in public
+  buyer_messages: 'buyers_read', // the game's buyers' conversations; drafts only, never sent (drafting checks buyers_reply)
+  devlog: 'devlog', // posts news to the game's players
 };
 
 const MAX_SELECTED_PROJECTS = 500;
@@ -115,14 +117,13 @@ export async function listSelectableProjects(env: Env, userId: string): Promise<
 }
 
 /**
- * Resolves a project by id or slug and enforces the user's role on it (owner, or a collaborator with at least the role
- * the tool needs) and the grant's project scope.
+ * Resolves a project by id or slug and enforces the user's access on it (the permission the tool needs, TOOL_NEEDS) and
+ * the grant's project scope.
  */
-export async function scopedProject(c: ScopedCtx, idOrSlug: string, need?: Role): Promise<Project> {
-  const { p, role } = await accessProject(c.env, c.user, idOrSlug, need ?? (c.tool ? TOOL_ROLES[c.tool] ?? 'owner' : 'owner'), c.tool ? `calling ${c.tool}` : 'this');
-  // a platform admin's connection has only the role the person holds on the project, like anyone's (src/collab.ts roleOf)
-  const r = role;
-  c.roles?.set(p.id, r);
+export async function scopedProject(c: ScopedCtx, idOrSlug: string, need?: Action): Promise<Project> {
+  const { p, access } = await accessProject(c.env, c.user, idOrSlug, need ?? (c.tool ? TOOL_NEEDS[c.tool] ?? 'owner_only' : 'owner_only'), c.tool ? `calling ${c.tool}` : 'this');
+  // a platform admin's connection has only the access the person holds on the project, like anyone's (src/collab.ts accessFor)
+  c.access?.set(p.id, access);
   if (c.allowedProjects !== null) {
     // Even if the authorizing user is an admin, a project-scoped agent may only touch the explicitly authorized projects.
     if (!c.allowedProjects.includes(p.id)) {

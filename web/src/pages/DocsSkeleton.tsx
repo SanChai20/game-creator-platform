@@ -25,6 +25,7 @@ export function docsGroups(): { cap: string; items: [string, string][] }[] {
       ],
     },
     { cap: t('Selling', '售卖'), items: [['money', t('Pricing and selling', '费用与销售')]] },
+    { cap: t('Teams', '团队'), items: [['team', t('Teams and permissions', '团队与权限')]] },
   ];
 }
 
