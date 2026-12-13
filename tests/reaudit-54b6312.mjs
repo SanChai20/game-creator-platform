@@ -111,3 +111,51 @@ test('R04/E07: a payee the review turned down cannot set a price or sell; a revi
   const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
   assert.match(api, /payout_profiles pp WHERE pp\.user_id = u\.id AND COALESCE\(pp\.eligibility, ''\) != 'rejected'\) AS payout_ready/);
 });
+
+// ---- daily payment check (baseline 63dac673), low items --------------------------------------------------------------
+
+const E = await import('../src/earnings.ts');
+const RA = await import('../src/risk-admin.ts');
+const apiSrc = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+
+test('daily check: a fraud refund Stripe refuses takes the fraud mark off again', async () => {
+  const env = { ...world(), STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.invalid' };
+  await E.recordPurchase(env, S, { userId: 'p0', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 500, currency: 'gbp', provider: 'stripe', providerRef: 'cs_f', paymentIntent: 'pi_f' });
+  const id = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_f'").get().id;
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: 'charge_already_refunded' } }), { status: 400, headers: { 'stripe-should-retry': 'false' } });
+  try { await assert.rejects(RA.refundAsFraud(env, { item: 'game', id }, 'u_adm')); }
+  finally { globalThis.fetch = real; }
+  const p = env.DB.sql.prepare('SELECT fraud_refund, status FROM purchases WHERE id = ?').get(id);
+  assert.equal(p.fraud_refund, 0, 'nothing was refunded, so the sale is not marked as a fraud refund');
+  assert.equal(p.status, 'paid');
+});
+
+test('daily check: a sale whose risk check failed is checked again on schedule, not held for good', async () => {
+  const env = world();
+  await E.recordPurchase(env, S, { userId: 'p0', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 500, currency: 'gbp', provider: 'stripe', providerRef: 'cs_r', paymentIntent: 'pi_r' });
+  const id = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_r'").get().id;
+  env.DB.sql.prepare('UPDATE purchases SET risk_hold = ?, created_at = ? WHERE id = ?').run(E.RISK_PENDING, Date.now() - 3600_000, id);
+  assert.equal(await E.retrySaleRisk(env), 1);
+  assert.notEqual(env.DB.sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(id).risk_hold, E.RISK_PENDING, 'the check ran and its outcome replaced the pending hold');
+  assert.equal(await E.retrySaleRisk(env), 0, 'nothing left to retry');
+});
+
+test('daily check: the blocked-country refund reads the whole and what was refunded in the charge\'s own currency', () => {
+  const fn = apiSrc.slice(apiSrc.indexOf('async function blockedRefund'), apiSrc.indexOf('async function blockedRefund') + 4000);
+  assert.match(fn, /presentment_currency/, 'the presentment currency is used when it differs');
+  assert.match(fn, /presentment_amount/);
+  assert.match(fn, /FROM stripe_refunds WHERE payment_intent = \?1 AND COALESCE\(lower\(currency\), \?2\) = \?2/, 'refunds of another currency are not summed in');
+});
+
+test('daily check: the Wise webhook ignores test notifications and events of another profile', () => {
+  const fn = apiSrc.slice(apiSrc.indexOf("api.post('/wise/webhook'"), apiSrc.indexOf("api.post('/wise/webhook'") + 3000);
+  assert.match(fn, /x-test-notification/);
+  assert.match(fn, /WISE_PROFILE_ID && profile != null && String\(profile\) !== String\(c\.env\.WISE_PROFILE_ID\)/);
+  assert.ok(fn.indexOf('x-test-notification') < fn.indexOf("'balances#update'"), 'checked before any event is acted on');
+});
+
+test('daily check: the sale risk retry runs on the schedule', () => {
+  const idx = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+  assert.match(idx, /job\('sale risk retry', \(\) => retrySaleRisk\(env\)\)/);
+});

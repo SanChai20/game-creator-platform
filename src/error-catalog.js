@@ -525,6 +525,7 @@ export const ERRORS = {
   "payouts.available_changed": "Your available earnings changed. Ask for a new withdrawal.",
   "payouts.withdrawal_changed_meanwhile": "This withdrawal changed meanwhile. Reload and try again.",
   "payouts.adjustment_no_request_key": "This adjustment has no request key. Reload the page and try again.",
+  "payouts.tax_date_required": "Record the date the W-8 was signed before approving the tax review.",
   "payouts.adjustment_key_conflict": "This request key was already used for a different adjustment. Reload the page and enter it again.",
   "payouts.already_authorised": "This withdrawal was already authorised.",
   "payouts.locked": "This withdrawal can no longer be cancelled.",

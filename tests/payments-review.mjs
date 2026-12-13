@@ -128,6 +128,22 @@ test('S1: settling Stripe refunds on a disputed sale goes through the same rules
   balanced(env);
 });
 
+test('daily check: a partial refund that failed while a dispute was open gives its share back when the dispute is won', async () => {
+  const env = await sale();
+  assert.equal(await E.partialRefund(env, 'pi_1', 300), true);
+  assert.equal(share(env), 595);
+  await E.applyDispute(env, dispute('warning_needs_response', { amount: 700 }));
+  assert.equal(share(env), 0, 'held');
+  // the earlier partial refund fails while the dispute is open: nothing of it reached the buyer
+  await E.partialRefund(env, 'pi_1', 0);
+  assert.equal(row(env).refunded_cents, 0);
+  assert.equal(await E.applyDispute(env, dispute('warning_closed', { amount: 700 })), 'won');
+  assert.equal(share(env), 850, 'the whole share comes back, the failed refund\'s part included');
+  assert.equal(await E.applyDispute(env, dispute('warning_closed', { amount: 700 })), 'none');
+  assert.equal(share(env), 850, 'once');
+  balanced(env);
+});
+
 // ---- S2: every dispute status --------------------------------------------------------------------------------------
 
 test('S2: prevented with no money taken releases the hold; prevented with money taken ends the sale', async () => {

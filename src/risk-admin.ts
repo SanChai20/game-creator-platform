@@ -5,7 +5,7 @@ import { AppError, bad, type Env } from './env';
 import type { Item } from './earnings';
 import { now } from './util';
 import { stripe } from './stripe';
-import { recordStripeRefund, settleStripeRefunds } from './refunds';
+import { recordStripeRefund, settleStripeRefunds, type StripeRefund } from './refunds';
 import { releaseRiskHold } from './payouts';
 import { businessHours, evaluateCreator, logRisk, recipientKey, type RiskSettings, SIGNALS } from './risk';
 import { holdSale } from './earnings';
@@ -175,8 +175,15 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
 export async function refundAsFraud(env: Env, r: SaleRef, adminId: string): Promise<boolean> {
   const p = await env.DB.prepare(`SELECT id, payment_intent, status, provider FROM ${TABLE(r.item)} WHERE id = ?`).bind(r.id).first<{ id: string; payment_intent: string | null; status: string; provider: string }>();
   if (!p || p.status !== 'paid' || p.provider !== 'stripe' || !p.payment_intent) return false;
-  await env.DB.prepare(`UPDATE ${TABLE(r.item)} SET fraud_refund = 1 WHERE id = ?`).bind(p.id).run();
-  const refund = await stripe(env, 'POST', '/refunds', { payment_intent: p.payment_intent, reason: 'fraudulent', metadata: { purchase: p.id, risk: 'fraud', by: adminId } }, { idempotencyKey: `risk:fraud:${p.id}` });
+  // marked before Stripe is asked, so the refund's own events already see the reviewer's fraud finding; if Stripe refuses
+  // or cannot be reached, nothing was refunded and the mark is taken off again (daily payment check, low item)
+  const marked = await env.DB.prepare(`UPDATE ${TABLE(r.item)} SET fraud_refund = 1 WHERE id = ? AND COALESCE(fraud_refund, 0) = 0`).bind(p.id).run();
+  let refund;
+  try { refund = await stripe<StripeRefund>(env, 'POST', '/refunds', { payment_intent: p.payment_intent, reason: 'fraudulent', metadata: { purchase: p.id, risk: 'fraud', by: adminId } }, { idempotencyKey: `risk:fraud:${p.id}` }); }
+  catch (e) {
+    if (marked.meta.changes) await env.DB.prepare(`UPDATE ${TABLE(r.item)} SET fraud_refund = 0 WHERE id = ?`).bind(p.id).run();
+    throw e;
+  }
   await recordStripeRefund(env, { ...refund, payment_intent: p.payment_intent }, 'admin');
   await settleStripeRefunds(env, p.payment_intent);
   return true;

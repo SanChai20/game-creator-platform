@@ -6,7 +6,7 @@
 // the locked rate (commission_bps, fee_policy) and what Stripe actually charged the buyer (presentment_*). Amounts are
 // minor units of the row's currency: GBP pence for every sale since v7.3.
 import { AppError, type Env } from './env';
-import type { Settings } from './settings';
+import { getSettings, type Settings } from './settings';
 import { CURRENCY, FEE_POLICY, commissionBps, refundShare, split, type CommissionSettings } from './money';
 import { now } from './util';
 import { moneyAlertMail } from './mail';
@@ -165,11 +165,27 @@ export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<bo
   return true;
 }
 
+/**
+ * Every scheduled run: sales whose risk check failed (an outage) are checked again, a few at a time (daily payment check,
+ * low item). Before, only a new delivery of the payment ran it again, and a payment already recorded is not delivered
+ * again, so such a sale could stay held for good. Returns how many were checked.
+ */
+export async function retrySaleRisk(env: Env, max = 10): Promise<number> {
+  const s = await getSettings(env), before = now() - 10 * 60_000;
+  let n = 0;
+  for (const item of ['game', 'skill'] as Item[]) {
+    const rows = (await env.DB.prepare(`SELECT id FROM ${ITEM[item].table} WHERE risk_hold = ? AND created_at < ? ORDER BY created_at LIMIT ?`).bind(RISK_PENDING, before, max - n).all<{ id: string }>()).results;
+    for (const r of rows) { await saleRisk(env, s, item, r.id); n++; }
+    if (n >= max) break;
+  }
+  return n;
+}
+
 /** What a sale's risk_hold says while its risk check has not finished. */
 export const RISK_PENDING = 'risk check pending';
 
 /** Runs a new sale's risk check, then lets the sale's earnings count unless the check held it. A check that fails leaves
- *  the sale held as pending (shown to admins with the other held sales); the next delivery of the payment runs it again. */
+ *  the sale held as pending (shown to admins with the other held sales); retrySaleRisk runs it again on schedule. */
 async function saleRisk(env: Env, s: Settings, item: Item, id: string): Promise<void> {
   const it = ITEM[item];
   try { await riskCheck(env, s, item, id); }
@@ -374,9 +390,11 @@ async function disputeWonOf(env: Env, item: Item, paymentIntent: string, dispute
       : env.DB.prepare(`UPDATE ${it.table} SET dispute_open_at = NULL, refund_token = ? WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL AND dispute_ref = ?`).bind(tok, p.id, dref),
     env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'dispute_won', -amount_cents, ?2, 'Dispute won, sale restored', MAX(available_at, ?3), ?3, currency, ?5 FROM creator_ledger WHERE event_key = ?4 AND EXISTS (SELECT 1 FROM " + it.table + " WHERE id = ?2 AND refund_token = ?6)").bind(p.owner_id, p.id, t, `dispute:${dref}:${p.id}`, `dispute_won:${dref}:${p.id}`, tok),
     ...journal(env, p.id, `dispute_won:${dref}`, lines.map((l) => [l.account, -l.amount] as JournalLine), { guard, at: t }),
-    ...(gbpSale && dc > 0 ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
-        SELECT ?, 'partial_refund', ?, ?, 'Partly refunded sale', ?, ?, ?, ? WHERE ${guard.sql}`).bind(p.owner_id, -dc, p.id, t, t, CURRENCY, `partial_refund:${is}:${p.id}`, ...guard.args)] : []),
-    ...(gbpSale && is > was ? journal(env, p.id, `partial_refund:${is}`, [['creator_payable', dc], ['platform_commission', dp], ['tax_payable', dt], ['platform_subsidy', -ds], ['stripe_clearing', -(dc + dp + dt - ds)]], { guard, at: t }) : []),
+    // both ways (daily payment check, low item): a partial refund made before the dispute that failed while it was open
+    // lowers the total again, and its share comes back with the win
+    ...(gbpSale && dc !== 0 ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`).bind(p.owner_id, dc > 0 ? 'partial_refund' : 'refund_failed', -dc, p.id, dc > 0 ? 'Partly refunded sale' : 'Refund failed, share restored', t, t, CURRENCY, `partial_refund:${is}:${dref}:${p.id}`, ...guard.args)] : []),
+    ...(gbpSale && is !== was ? journal(env, p.id, `partial_refund:${is}:${dref}`, [['creator_payable', dc], ['platform_commission', dp], ['tax_payable', dt], ['platform_subsidy', -ds], ['stripe_clearing', -(dc + dp + dt - ds)]], { guard, at: t }) : []),
     ...(late ? [env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)] : []),
     env.DB.prepare(`UPDATE orders SET status = CASE WHEN ? > 0 THEN 'partially_refunded' ELSE 'paid' END WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(is, p.id, tok),
   ]);

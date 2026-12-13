@@ -2380,8 +2380,13 @@ async function blockedRefund(env: Env, session: any, pi: string | null): Promise
   }
   // refunds already on record for the payment (an earlier call, its webhook, or one made by hand) count towards the
   // whole amount; only what they leave is asked for, so the buyer always gets everything back
-  const total = Number(session?.amount_total || 0);
-  const sums = async () => (await env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN status = 'succeeded' THEN amount ELSE 0 END), 0) AS done, COALESCE(SUM(CASE WHEN status IN ('succeeded', 'pending', 'requires_action') THEN amount ELSE 0 END), 0) AS live FROM stripe_refunds WHERE payment_intent = ?").bind(pi).first<{ done: number; live: number }>()) || { done: 0, live: 0 };
+  // Stripe's refund amounts are in the charge's own currency: the buyer's, when Adaptive Pricing showed them one, else the
+  // order's GBP. The whole and what is already refunded are both read in it, never pence against cents of another
+  // currency (daily payment check, low item).
+  const pd = session?.presentment_details, own = String(session?.currency || 'gbp').toLowerCase();
+  const cur = pd?.presentment_currency && String(pd.presentment_currency).toLowerCase() !== own ? String(pd.presentment_currency).toLowerCase() : own;
+  const total = cur === own ? Number(session?.amount_total || 0) : Number(pd.presentment_amount || 0);
+  const sums = async () => (await env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN status = 'succeeded' THEN amount ELSE 0 END), 0) AS done, COALESCE(SUM(CASE WHEN status IN ('succeeded', 'pending', 'requires_action') THEN amount ELSE 0 END), 0) AS live FROM stripe_refunds WHERE payment_intent = ?1 AND COALESCE(lower(currency), ?2) = ?2").bind(pi, cur).first<{ done: number; live: number }>()) || { done: 0, live: 0 };
   let { done, live } = await sums();
   const left = total - live;
   if (left > 0) {
@@ -3165,6 +3170,12 @@ api.post('/wise/webhook', async (c) => {
   try { e = JSON.parse(body || '{}'); } catch { return c.json({ error: 'bad body' }, 400); }
   // transfers#payout-failure names its transfer as data.transfer_id, with no data.resource (F1)
   const transfer = String(e?.data?.resource?.id ?? e?.data?.transfer_id ?? ''), state = String(e?.data?.current_state || '');
+  // Wise's subscription check (X-Test-Notification) and events of another profile than the platform's own are answered
+  // and left alone (daily payment check: profile and mode). The other environment is already kept out by the signature:
+  // sandbox and live sign with different keys, and only this environment's key is configured.
+  if (c.req.header('x-test-notification') === 'true') return c.json({ received: true, ignored: 'test' });
+  const profile = e?.data?.resource?.profile_id ?? e?.data?.profile_id;
+  if (c.env.WISE_PROFILE_ID && profile != null && String(profile) !== String(c.env.WISE_PROFILE_ID)) return c.json({ received: true, ignored: 'profile' });
   if (e?.event_type === 'balances#update') {
     // a credit on the GBP balance: matched to the Stripe payout it came from (src/cash.ts, W10)
     const out = await wiseBalanceUpdate(c.env, c.req.header('x-delivery-id') || (await sha256(body)), e.data || {});
