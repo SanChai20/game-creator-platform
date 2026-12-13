@@ -22,6 +22,7 @@ import { now, rid } from './util';
 import { moneyAlertMail, payoutActionMail, payoutWaitMail } from './mail';
 import { keyMode as stripeKeyMode } from './stripe-sandbox';
 import { acquire, release, renew, type Lease } from './locks';
+import { sanctionsHold, screenCreator, type SanctionsStatus } from './sanctions';
 
 export const TAX_FORMS = ['W-9', 'W-8BEN', 'W-8BEN-E'] as const;
 export type TaxForm = typeof TAX_FORMS[number];
@@ -49,6 +50,8 @@ export interface PayoutProfile {
   fallback_doc_reviewed_at: number | null; first_payout_reviewed_at: number | null;
   tax_form_ref: string | null; tax_signed_at: number | null; tax_expires_at: number | null; tax_treaty: string | null;
   tin_match: 'unchecked' | 'matched' | 'mismatch' | 'missing'; tax_renewal_noticed_at: number | null;
+  /** US sanctions screening (src/sanctions.ts): review or blocked holds every withdrawal */
+  sanctions_status?: SanctionsStatus;
   submitted_at: number; updated_at: number;
 }
 /** In GBP pence. available: free to withdraw; pending: in review or held by an open refund; reserved: in a withdrawal on
@@ -334,6 +337,8 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
   if (old && old !== r.id) await retireRecipients(env, api).catch((err) => console.error('recipient deactivation failed', (err as Error).message));
   if (changed) await payoutActionMail(env, userId, 'account_changed', { until: usable }).catch((err) => console.error('payout account mail failed', err));
   await enqueueRisk(env, userId, 'payout account');
+  // the names on the new account are screened at once; a match only holds withdrawals (src/sanctions.ts)
+  await screenCreator(env, userId, 'bind').catch((err) => console.error('sanctions screening at bind failed', (err as Error).message));
   return (await profileOf(env, userId))!;
 }
 
@@ -400,6 +405,8 @@ export type GateSettings = Pick<Settings, 'email_change_hold_hours' | 'tier2_thr
 export async function payoutGate(env: Env, s: GateSettings, p: PayoutProfile, at = now()): Promise<{ reason: string; until?: number } | null> {
   const rb = recipientBlock(p);
   if (rb) return { reason: rb };
+  // a close sanctions match with a matching country, waiting for an admin (or confirmed): src/sanctions.ts
+  if (p.sanctions_status === 'review' || p.sanctions_status === 'blocked') return { reason: 'sanctions_review' };
   const u = await env.DB.prepare('SELECT email_changed_at FROM users WHERE id = ?').bind(p.user_id).first<{ email_changed_at: number | null }>();
   const emailUntil = (u?.email_changed_at || 0) + Math.max(0, s.email_change_hold_hours) * 3600000;
   if (u?.email_changed_at && emailUntil > at) return { reason: 'email_change_hold', until: emailUntil };
@@ -461,6 +468,8 @@ const GATE_TEXT: Record<string, string> = {
   tin_match_pending: 'Your taxpayer number is being matched with the IRS. You can withdraw once the match is complete.',
   identity_check: 'Withdrawals need an identity check (a document and a selfie) first.',
   new_creator_reserve_unset: 'Withdrawals for new creators open soon.',
+  sanctions_review: 'Your payout details are being reviewed. You can withdraw once the review is complete.',
+  sanctions_list_unavailable: 'Withdrawals are paused for a routine check. Try again later.',
 };
 
 export async function requestPayout(env: Env, s: RequestSettings, userId: string, amountPence: number, api: WiseApi = wise(env), opts: { final?: boolean } = {}) {
@@ -472,7 +481,9 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
   if (!currencyAllowed(s, prof!.recipient_currency || prof!.currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
   const t = now();
   if ((prof!.recipient_usable_at || 0) > t) throw new AppError(409, `Your new payout account can be used from ${new Date(prof!.recipient_usable_at!).toISOString().slice(0, 16).replace('T', ' ')} UTC.`, 'payout_account_hold');
-  const gate = await payoutGate(env, s, prof!, t);
+  const sx = await sanctionsHold(env, userId);
+  if (sx) throw new AppError(409, GATE_TEXT[sx], sx);
+  const gate = await payoutGate(env, s, (await profileOf(env, userId))!, t);
   if (gate) throw new AppError(409, GATE_TEXT[gate.reason] || 'Your payout checks are not complete yet.', gate.reason);
   // a final settlement (the account or agreement ends) pays what is left, even below the usual minimum
   const amount = Math.round(Number(amountPence)), min = opts.final ? 1 : Math.max(1, s.payout_min_cents || 0);
@@ -819,7 +830,10 @@ async function fundBlock(env: Env, s: RunSettings, p: PayoutRow): Promise<string
   if (prof!.wise_recipient_id !== p.recipient_id) return 'recipient_changed';
   const block = await accountBlock(env, s, p.user_id, prof!);
   if (block) return block;
-  const gate = await payoutGate(env, s, prof!);
+  // screened again right before the money is committed (src/sanctions.ts)
+  const sx = await sanctionsHold(env, p.user_id);
+  if (sx) return sx;
+  const gate = await payoutGate(env, s, (await profileOf(env, p.user_id))!);
   if (gate) return gate.reason;
   if (await safetyGate(env, p.user_id)) return 'safety_hold';
   if (await withdrawalsPaused(env, s, p.user_id)) return 'risk_review';
@@ -862,7 +876,14 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     if (block === 'account_restricted') await alertOnce(env, p, 'account_restricted', 'a withdrawal waits: the account is not active', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}) by ${p.user_id} is paused because the account is no longer active. Settle it by hand or cancel it in Admin, Payouts.`]);
     return hold(env, p, block, s);
   }
-  const gate = await payoutGate(env, s, prof!);
+  // US sanctions screening before the transfer is created (src/sanctions.ts): a match under review holds it, without a
+  // deadline (nothing for the creator to do); the admins were told when the match was found
+  const sx = await sanctionsHold(env, p.user_id);
+  if (sx) {
+    if (sx === 'sanctions_list_unavailable') await alertOnce(env, p, sx, 'a withdrawal waits: no sanctions list stored', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}) waits because no OFAC sanctions list has been stored yet. Refresh it in Admin, Money, Sanctions.`]);
+    return hold(env, p, sx, s);
+  }
+  const gate = await payoutGate(env, s, (await profileOf(env, p.user_id))!);
   if (gate) return hold(env, p, gate.reason, s);
   // account safety track (risk model §8.4): a likely takeover waits for the creator's answer; "not me" cancels
   const safe = await safetyGate(env, p.user_id);

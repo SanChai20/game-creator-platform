@@ -77,6 +77,8 @@ async function match(env: Env, creditId: string, payoutId: string, amount: numbe
  * settlement, and two candidates are left for an admin: the late-payout alert sends them to reconcile by hand.
  */
 const MATCH_WINDOW_DAYS = 5;
+/** The only balances#update channel a Stripe payout can arrive on (audit R13). */
+export const SETTLEMENT_CHANNEL = 'TRANSFER';
 const WINDOW = MATCH_WINDOW_DAYS * DAY;
 
 /** The open payouts a credit could be: same amount, expected arrival within the window of when the credit landed. */
@@ -128,9 +130,16 @@ export async function wiseBalanceUpdate(env: Env, deliveryId: string, d: WiseBal
   // is followed, so it is never a settlement.
   const ref = d.transfer_reference ? String(d.transfer_reference).slice(0, 80) : null;
   const own = ref ? !!(await env.DB.prepare('SELECT 1 FROM payouts WHERE wise_transfer_id = ?').bind(ref).first()) : false;
+  // Only a bank transfer can be a Stripe payout (audit R13): Stripe pays into the GBP account details, which Wise reports
+  // with channel_name TRANSFER (docs.wise.com balances#update, credit sample). Anything else (a card top-up arrives as
+  // CARD, seen in the Wise sandbox 2026-12-13) or a credit with no channel is stored but never matched to a payout; an
+  // unmatched payout still goes to an admin after its grace days.
+  const channel = d.channel_name ? String(d.channel_name).slice(0, 40) : null;
+  const bank = String(channel || '').toUpperCase() === SETTLEMENT_CHANNEL;
   const ins = await env.DB.prepare("INSERT OR IGNORE INTO wise_credits (id, amount, currency, occurred_at, channel, reference, settlement, received_at) VALUES (?, ?, 'GBP', ?, ?, ?, ?, ?)")
-    .bind(deliveryId, pence, d.occurred_at ? String(d.occurred_at).slice(0, 40) : null, d.channel_name ? String(d.channel_name).slice(0, 40) : null, ref, own ? 0 : 1, now()).run();
+    .bind(deliveryId, pence, d.occurred_at ? String(d.occurred_at).slice(0, 40) : null, channel, ref, own || !bank ? 0 : 1, now()).run();
   if (own) return 'returned_transfer';
+  if (!bank) return 'not_settlement';
   // a redelivery of a credit stored before a failed match tries the match again
   const done = !ins.meta.changes && !!(await env.DB.prepare('SELECT 1 FROM wise_credits WHERE id = ? AND payout_id IS NOT NULL').bind(deliveryId).first());
   if (done) return 'duplicate';

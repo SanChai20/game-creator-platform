@@ -897,6 +897,65 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
   );
 }
 
+/** US sanctions screening (src/sanctions.ts): OFAC's lists, refreshed daily. A close name with a matching country holds
+ *  that creator's withdrawals until an admin clears it (another person) or confirms it; a close name alone is listed
+ *  under "Recorded only" and holds nothing. */
+function MoneySanctions({ stamp }: { stamp: number }) {
+  const { busy, act } = useAct();
+  const [all, setAll] = useState(false);
+  const { data, error, loading, reload } = useData<any>(`/admin/sanctions${all ? '?all=1' : ''}`);
+  useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const refresh = () => act('sx-refresh', async () => { await api('/admin/sanctions/refresh', { body: {} }); await reload(); }, t('Refresh queued: the list is checked within 10 minutes.', '已排队刷新：10 分钟内会检查名单。'));
+  const decide = (h: any, decision: 'clear' | 'confirm') => act('sx' + h.id, async () => { await api(`/admin/sanctions/hits/${h.id}`, { body: { decision, note: notes[h.id] || '' } }); await reload(); },
+    decision === 'clear' ? t('Cleared: withdrawals go on.', '已排除：提现恢复。') : t('Confirmed: withdrawals stay held.', '已确认：提现保持暂停。'));
+  const hits = data?.hits || [];
+  return (
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Sanctions screening', '制裁名单筛查')}</h2>
+        <Help label={t('About sanctions screening', '关于制裁名单筛查')} text={t('Creators are screened against OFAC\'s SDN and consolidated lists when they link a payout account, before every withdrawal, and whenever the list changes (checked daily). A close name together with a matching country (where the creator lives or is paid) holds their withdrawals until you review it here. A close name alone is only recorded. Before confirming, compare the date of birth, address and identity documents on the OFAC entry.', '创作者在绑定收款账户时、每次提现前、以及名单更新后（每日检查）都会与 OFAC 的 SDN 和综合名单比对。只有姓名高度相似且国家也一致（创作者所在国家或收款国家）时，才会暂停其提现，等待你在这里审核；只是姓名相似的只做记录。确认前，请核对 OFAC 条目上的出生日期、地址和证件信息。')} />
+        <span className="hc-spacer" />
+        {data?.open > 0 && <Badge tone="warn">{t('{n} to review', '{n} 条待审核', { n: data.open })}</Badge>}
+        <Button size="sm" variant="ghost" onClick={() => setAll(!all)}>{all ? t('To review only', '只看待审核') : t('Show all', '显示全部')}</Button>
+        <Button size="sm" disabled={busy === 'sx-refresh' || data?.refresh_pending} onClick={refresh}>{data?.refresh_pending ? t('Refresh queued', '已排队刷新') : t('Refresh now', '立即刷新')}</Button>
+      </header>
+      {error && !data ? <Fail error={error} retry={reload} />
+        : loading && !data ? <TableSk h={HEADS.pay} />
+        : (
+          <div className="hc-col" style={{ gap: 12 }}>
+            <p className="hc-small hc-mute">
+              {data?.list ? t('List {v} from {src}: {n} entries, {m} names, stored {at}.', '名单 {v}（来源 {src}）：{n} 个条目，{m} 个名字，存入于 {at}。', { v: data.list.version, src: data.list.source, n: num(data.list.entries), m: num(data.list.names), at: dateTime(data.list.fetched_at) }) : t('No list stored yet. Live withdrawals wait until one is.', '尚未存入名单。在此之前，正式环境的提现会暂停。')}
+              {' '}{data?.last_ok_at ? t('Last checked {at}.', '最近检查于 {at}。', { at: dateTime(data.last_ok_at) }) : ''}
+              {data?.last_error ? ' ' + t('Last error: {e}', '最近错误：{e}', { e: data.last_error }) : ''}
+            </p>
+            {hits.length ? (
+              <Table>
+                <thead><tr><th>{t('Creator', '创作者')}</th><th>{t('Listed', '名单条目')}</th><th>{t('Countries', '国家')}</th><th className="n">{t('Score', '相似度')}</th><th>{t('Status', '状态')}</th><th>{t('Decision', '处理')}</th></tr></thead>
+                <tbody>{hits.map((h: any) => <tr key={h.id}>
+                  <td>{h.screened_name}<div className="hc-small hc-mute">{h.email || h.user_id}</div></td>
+                  <td>{h.listed_name}<div className="hc-small hc-mute">{h.list} {h.uid}{h.primary_name !== h.listed_name ? ` · ${h.primary_name}` : ''}{h.programs ? ` · ${h.programs}` : ''}</div></td>
+                  <td className="hc-small">{t('Listed: {a}', '条目：{a}', { a: h.entry_countries || '—' })}<div className="hc-mute">{t('Creator: {b}', '创作者：{b}', { b: h.creator_countries || '—' })}</div></td>
+                  <td className="n">{Math.round(h.score * 100)}%</td>
+                  <td>{h.status === 'open' ? <Badge tone="warn">{t('Withdrawals held', '提现已暂停')}</Badge> : h.status === 'confirmed' ? <Badge tone="bad">{t('Confirmed', '已确认')}</Badge> : h.status === 'cleared' ? <Badge tone="good">{t('Cleared', '已排除')}</Badge> : <Badge>{t('Recorded only', '仅记录')}</Badge>}
+                    {h.reviewed_at && <div className="hc-small hc-mute">{dateTime(h.reviewed_at)}{h.note ? ` · ${h.note}` : ''}</div>}</td>
+                  <td>{h.status === 'open' || h.status === 'logged' ? (
+                    <div className="hc-col" style={{ gap: 6 }}>
+                      <Input value={notes[h.id] || ''} onChange={(e) => setNotes({ ...notes, [h.id]: e.target.value })} placeholder={t('What you checked', '你核对了什么')} />
+                      <div className="hc-row" style={{ gap: 6 }}>
+                        <Button size="sm" disabled={!notes[h.id]?.trim() || busy === 'sx' + h.id} onClick={() => decide(h, 'clear')}>{t('Not this person', '不是此人')}</Button>
+                        <Button size="sm" variant="ghost" disabled={!notes[h.id]?.trim() || busy === 'sx' + h.id} onClick={() => decide(h, 'confirm')}>{t('Confirm match', '确认命中')}</Button>
+                      </div>
+                    </div>) : null}</td>
+                </tr>)}</tbody>
+              </Table>
+            ) : <div className="ap-panel"><p className="hc-mute">{all ? t('No matches recorded.', '没有任何匹配记录。') : t('Nothing to review.', '没有待审核的匹配。')}</p></div>}
+          </div>
+        )}
+    </section>
+  );
+}
+
 function Money() {
   const { busy, act } = useAct();
   const [stamp, setStamp] = useState(0);
@@ -907,6 +966,7 @@ function Money() {
     <div className="ap-flow">
       <MoneyCases bump={bump} />
       <MoneyPayouts stamp={stamp} />
+      <MoneySanctions stamp={stamp} />
       <MoneyRefunds stamp={stamp} bump={bump} />
       <MoneySales stamp={stamp} bump={bump} />
       <div className="ap-split even">

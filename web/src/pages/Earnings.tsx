@@ -339,6 +339,8 @@ const holdText = (r?: string) => ({
   payouts_paused: t('Withdrawals are paused for a moment. It is sent when they resume.', '提现暂时暂停，恢复后会发出。'),
   currency_closed: t('Payouts in this currency are no longer available. Choose another payout currency.', '这种币种已不再支持提现，请选择其他收款币种。'),
   earnings_reduced: t('Your cleared earnings went down after you authorised this withdrawal.', '授权后你的已结算收益减少了。'),
+  sanctions_review: t('Your payout details are being reviewed. It is sent once the review is complete; you do not need to do anything.', '你的收款资料正在审核。审核完成后会发出，你无需操作。'),
+  sanctions_list_unavailable: t('Withdrawals are paused for a routine check. It is sent when the check is back.', '提现因例行检查暂停，检查恢复后会发出。'),
   risk_review: t('We are checking some recent sales on your account. Withdrawals wait until we finish; your earnings keep adding up.', '我们正在核查你账户近期的一些销售。核查结束前提现会等待；你的收益照常累计。'),
 } as Record<string, string>)[r || ''] || t('It is sent as soon as it can be.', '会尽快发出。');
 const RISK_REASON = (r?: string | null) => ({

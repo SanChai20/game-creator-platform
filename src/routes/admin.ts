@@ -34,6 +34,7 @@ import { pageMeta, parsePage } from '../paging';
 import { adminDraft as supportDraft, adminList as supportAdminList, adminReply as supportReply, adminSetStatus as supportSetStatus, adminTranslate as supportTranslate, adminView as supportAdminView, ticketOf as supportTicket } from '../support';
 import { usageSummary as aiUsageSummary } from '../ai';
 import { parsePounds } from '../money';
+import { requestSanctionsRefresh, reviewSanctionsHit, sanctionsHits, sanctionsState, screenCreator } from '../sanctions';
 import { adjustEarnings, adminPayouts, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator, withdrawable } from '../payouts';
 import { wiseWebhookSetup } from '../wise';
 import { CollectionError, moderate as moderateList } from '../collections.js';
@@ -460,6 +461,16 @@ admin.post('/payouts/final/:user', async (c) => {
   const user = c.req.param('user'), s = await getSettings(c.env), w = await withdrawable(c.env, s, user);
   if (w.available <= 0) throw new AppError(409, 'Nothing is available to settle yet.', 'payout_amount');
   return c.json({ ok: true, quote: await requestPayout(c.env, s, user, w.available, undefined, { final: true }) });
+});
+// US sanctions screening (src/sanctions.ts): the list's state, matches to review, a refresh now, a creator screened now,
+// and an admin's decision on a match (cleared: a different person; confirmed: withdrawals stay held).
+admin.get('/sanctions', async (c) => c.json({ ...(await sanctionsState(c.env)), hits: await sanctionsHits(c.env, c.req.query('all') === '1' ? 'all' : 'open') }));
+admin.post('/sanctions/refresh', async (c) => { await requestSanctionsRefresh(c.env); return c.json({ ok: true, queued: true }); });
+admin.post('/sanctions/screen/:user', async (c) => { const r = await screenCreator(c.env, c.req.param('user'), 'admin'); return c.json({ status: r.status, screened: r.screened, matches: r.matches.length }); });
+admin.post('/sanctions/hits/:id', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ decision?: string; note?: string }>().catch(() => ({} as { decision?: string; note?: string }));
+  if (b.decision !== 'clear' && b.decision !== 'confirm') throw bad('decision must be clear or confirm.');
+  return c.json({ ok: true, status: await reviewSanctionsHit(c.env, me.id, c.req.param('id'), b.decision, String(b.note || '')) });
 });
 // A correction to a creator's earnings (for example a payment returned outside Wise's reports): signed pounds and a note,
 // kept with the admin's id. The form makes a key when it opens; a request without one is refused, and the same key
