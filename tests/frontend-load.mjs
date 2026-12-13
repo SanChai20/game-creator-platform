@@ -54,7 +54,7 @@ test('each site loads its own part of a language file', () => {
 test('covers come in the size the screen needs, and fall back to the cover itself', () => {
   const lib = read('web/src/lib.tsx');
   assert.match(lib, /\/cdn-cgi\/image\/width=\$\{width\},fit=scale-down,format=auto/);
-  assert.match(lib, /srcSet=\{set\}/);
+  assert.match(lib, /srcSet: set/);
   assert.match(lib, /el\.removeAttribute\('srcset'\); el\.src = src;/, 'a size that fails loads the original');
   assert.match(lib, /\\\.\(\?:jpe\?g\|png\|webp\)\$/, 'never a moving cover');
 });
