@@ -134,6 +134,111 @@ function LedgerByProjectCard({ stamp }: { stamp: number }) {
   );
 }
 
+const SETUP = (): Record<string, [string, 'good' | 'warn' | 'bad' | undefined]> => ({
+  ready: [t('Ready', '已就绪'), 'good'], checking: [t('Being checked', '核查中'), 'warn'], missing: [t('Not set up', '未设置'), undefined], rejected: [t('Not accepted', '未通过'), 'bad'],
+});
+/** A prepared payout change, in the reader's language. */
+const changeText = (c: any) => {
+  const d = c.detail || {};
+  return c.kind === 'profile'
+    ? t('Payee: {name} ({kind}), {country}, paid in {cur}, tax form {form}', '收款人：{name}（{kind}），{country}，以 {cur} 收款，税表 {form}', { name: d.legal_name, kind: d.entity === 'company' ? t('company', '公司') : t('individual', '个人'), country: d.country, cur: d.currency, form: d.tax_form })
+    : t('Payout account: {type}{last4} in the name of {name}, paid in {cur}', '收款账户：{type}{last4}，户名 {name}，以 {cur} 收款', { type: d.type, last4: d.last4 ? ` ••${d.last4}` : '', name: d.holder, cur: d.currency });
+};
+const CHANGE_STATUS = (): Record<string, string> => ({
+  pending: t('Waiting for the owner', '等待所有者确认'), confirmed: t('Confirmed', '已确认'), rejected: t('Rejected', '已拒绝'), expired: t('Lapsed', '已过期'), void: t('Void', '已作废'),
+});
+
+/** A project's finance page: the owner's payout setup as a finance member may see it (status at read; at edit the payee
+ *  and masked account, and changes they can prepare for the owner to confirm). Never balances or withdrawals. */
+export function PayoutSetupCard({ project }: { project: string }) {
+  const { data, error, reload } = useData<any>(`/console/projects/${encodeURIComponent(project)}/payout`);
+  const [dialog, setDialog] = useState<'' | 'profile' | 'recipient'>('');
+  if (error && !data) return null;
+  if (!data || data.mine) return null;
+  const st = SETUP(), row = (label: string, k: string) => <div className="hc-row" style={{ gap: 8 }}><span className="hc-small" style={{ minWidth: 140 }}>{label}</span><Badge tone={st[k]?.[1]}>{st[k]?.[0] || k}</Badge></div>;
+  const p = data.profile;
+  return (
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Payout and tax details', '收款与税务')}</h2>
+        <Help label={t('About payout details', '关于收款资料')} text={t('The project\'s owner is always the one paid. Someone with finance edit may prepare changes to the owner\'s payout details; each takes effect only when the owner confirms it. Only the owner withdraws.', '收款人永远是项目所有者。有财务编辑权限的成员可以替所有者准备收款资料的改动，每项改动都要所有者确认后才生效。只有所有者可以提现。')} />
+      </header>
+      <div className="ap-panel">
+        <div className="hc-col" style={{ gap: 10 }}>
+          {row(t('Payee', '收款人'), data.status.payee)}
+          {row(t('Tax details', '税务资料'), data.status.tax)}
+          {row(t('Payout account', '收款账户'), data.status.account)}
+          {p && <p className="hc-small hc-mute">{p.legal_name} · {p.country} · {p.currency}{p.account ? ` · ${p.account}` : ''}</p>}
+          {'changes' in data && (
+            <div className="hc-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <Button size="sm" onClick={() => setDialog('profile')}>{t('Prepare payee details', '准备收款人资料')}</Button>
+              {p && data.status.payee === 'ready' && <Button size="sm" onClick={() => setDialog('recipient')}>{t('Prepare payout account', '准备收款账户')}</Button>}
+            </div>
+          )}
+        </div>
+      </div>
+      {data.changes?.length ? (
+        <Table>
+          <thead><tr><th>{t('When', '时间')}</th><th>{t('By', '提交人')}</th><th>{t('Change', '改动')}</th><th>{t('Status', '状态')}</th></tr></thead>
+          <tbody>{data.changes.map((c: any) => <tr key={c.id}><td className="hc-mute when">{dateTime(c.created_at)}</td><td>{c.by}</td><td className="hc-small">{changeText(c)}</td><td><Badge tone={c.status === 'confirmed' ? 'good' : c.status === 'pending' ? 'warn' : undefined}>{CHANGE_STATUS()[c.status] || c.status}</Badge></td></tr>)}</tbody>
+        </Table>
+      ) : null}
+      {dialog === 'profile' && <ProfileDialog project={project} profile={p} onClose={() => setDialog('')} onSaved={() => void reload()} />}
+      {dialog === 'recipient' && p && <RecipientDialog project={project} profile={p} onClose={() => setDialog('')} onSaved={() => void reload()} />}
+    </section>
+  );
+}
+
+/** The owner's side: payout changes a team member prepared, confirmed with two-step verification. */
+function PayoutChangesCard({ onChanged }: { onChanged: () => void }) {
+  const { data, reload } = useData<any>('/console/payout-changes');
+  const { busy, act } = useAct();
+  const [declare, setDeclare] = useState<string | null>(null), [f, setF] = useState({ confirm: false, accept: false });
+  if (!data?.changes?.length) return null;
+  const decide = (id: string, yes: boolean, body: Record<string, unknown> = {}) => act(id + yes, async () => {
+    await api(`/console/payout-changes/${id}/${yes ? 'confirm' : 'reject'}`, { body });
+    setDeclare(null); await reload(); onChanged();
+  }, yes ? t('Change confirmed.', '改动已确认。') : t('Change rejected. Nothing changed.', '已拒绝，资料未作改动。'));
+  return (
+    <section className="ap-sec">
+      <header><h2>{t('Changes waiting for you', '等待你确认的改动')}</h2></header>
+      <Notice tone="warn">{t('A team member prepared these changes to your payout details. Nothing changes until you confirm. If you did not expect one, reject it and check who has finance access.', '团队成员替你准备了以下收款资料改动。你确认之前不会有任何改动。如果不是你预期的，请拒绝，并检查谁有财务权限。')}</Notice>
+      <Table>
+        <thead><tr><th>{t('When', '时间')}</th><th>{t('By', '提交人')}</th><th>{t('Change', '改动')}</th></tr></thead>
+        <tbody>{data.changes.map((c: any) => (
+          <tr key={c.id}>
+            <td className="hc-mute when">{dateTime(c.created_at)}</td>
+            <td>{c.by}<div className="hc-small hc-mute">{c.project}</div></td>
+            <td className="hc-small">{changeText(c)}<div className="hc-mute">{t('Lapses {date}', '{date} 过期', { date: date(c.expires_at) })}</div>
+            <div className="hc-row" style={{ gap: 6, marginTop: 8 }}>
+              <Button size="sm" variant="primary" loading={busy === c.id + true} onClick={() => c.kind === 'profile' ? setDeclare(c.id) : void decide(c.id, true)}>{t('Confirm', '确认')}</Button>
+              <Button size="sm" variant="ghost" loading={busy === c.id + false} onClick={() => void decide(c.id, false)}>{t('Reject', '拒绝')}</Button>
+            </div></td>
+          </tr>
+        ))}</tbody>
+      </Table>
+      {declare && (
+        <Modal onClose={() => setDeclare(null)} title={t('Confirm payee details', '确认收款人资料')} footer={<>
+          <Button variant="ghost" onClick={() => setDeclare(null)}>{t('Cancel', '取消')}</Button>
+          <Button variant="primary" disabled={!f.confirm || !f.accept || busy === declare + true} onClick={() => void decide(declare, true, f)}>{t('Confirm', '确认')}</Button>
+        </>}>
+          <div className="hc-col" style={{ gap: 12 }}>
+            <p className="hc-small">{changeText(data.changes.find((c: any) => c.id === declare))}</p>
+            <label className="hc-row" style={{ gap: 8, alignItems: 'flex-start' }}>
+              <input type="checkbox" checked={f.confirm} onChange={(e) => setF((x) => ({ ...x, confirm: e.target.checked }))} />
+              <span className="hc-small">{t('These details are mine and true.', '以上资料属于我本人且真实无误。')}</span>
+            </label>
+            <label className="hc-row" style={{ gap: 8, alignItems: 'flex-start' }}>
+              <input type="checkbox" checked={f.accept} onChange={(e) => setF((x) => ({ ...x, accept: e.target.checked }))} />
+              <span className="hc-small">{t('I accept the Creator Distribution Agreement and the Earnings and Payout Policy.', '我接受《创作者分发协议》和《收益与打款政策》。')} <Link className="hc-link" to="/legal/creators">{t('Agreement', '协议')}</Link> · <Link className="hc-link" to="/legal/payouts">{t('Payout policy', '打款政策')}</Link></span>
+            </label>
+          </div>
+        </Modal>
+      )}
+    </section>
+  );
+}
+
 function ByGameCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   const [page, setPage] = useState(1);
   const { data, error, loading, stale, reload } = useData<any>(pending ? null : `/console/earnings/by-game?page=${page}&per_page=10`);
@@ -241,7 +346,8 @@ function AlipayGuide({ step }: { step: 'profile' | 'account' }) {
   );
 }
 
-function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: () => void; onSaved: () => void }) {
+/** The payee details: the owner's own form, or (project) a team member's change prepared for the owner to confirm. */
+function ProfileDialog({ profile, onClose, onSaved, project }: { profile: any; onClose: () => void; onSaved: () => void; project?: string }) {
   const { busy, act } = useAct();
   const [f, setF] = useState(() => ({ legal_name: profile?.legal_name || '', entity: profile?.entity || 'individual', country: profile?.country || '', currency: profile?.currency || 'GBP', confirm: false, accept: false }));
   const { config } = useApp();
@@ -251,14 +357,18 @@ function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: (
   const closed = !!f.currency && !curs.includes(f.currency);
   const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
   const form = f.country ? taxFormFor(f.country, f.entity) : '';
-  const save = () => act('save', async () => { await api('/console/payout-profile', { method: 'PUT', body: { ...f, tax_form: form } }); onSaved(); onClose(); }, t('Payout details saved. We check your identity and tax details before you can link a payout account.', '收款资料已保存。我们会先核对你的身份和税务资料，之后你才能绑定收款账户。'));
+  const save = () => act('save', async () => {
+    if (project) await api(`/console/projects/${encodeURIComponent(project)}/payout/profile`, { method: 'PUT', body: { legal_name: f.legal_name, entity: f.entity, country: f.country, currency: f.currency, tax_form: form } });
+    else await api('/console/payout-profile', { method: 'PUT', body: { ...f, tax_form: form } });
+    onSaved(); onClose();
+  }, project ? t('Sent to the owner to confirm. Nothing changes until they do.', '已发给所有者确认。所有者确认前不会有任何改动。') : t('Payout details saved. We check your identity and tax details before you can link a payout account.', '收款资料已保存。我们会先核对你的身份和税务资料，之后你才能绑定收款账户。'));
   return (
     <Modal onClose={onClose} title={t('Payout details', '打款资料')} footer={<>
       <Button variant="ghost" onClick={onClose}>{t('Cancel', '取消')}</Button>
-      <Button variant="primary" onClick={save} disabled={busy === 'save' || !f.confirm || !f.accept || !f.country || closed}>{t('Save', '保存')}</Button>
+      <Button variant="primary" onClick={save} disabled={busy === 'save' || (!project && (!f.confirm || !f.accept)) || !f.country || closed}>{project ? t('Send to the owner', '发给所有者确认') : t('Save', '保存')}</Button>
     </>}>
       <div className="hc-col" style={{ gap: 14 }}>
-        <p className="hc-small hc-mute">{t('We pay your earnings to the person or company named here. Changing who is paid means we check the details again.', '我们会向这里填写的个人或公司支付收益。更改收款人后，我们会重新核对资料。')}</p>
+        <p className="hc-small hc-mute">{project ? t('You are preparing this for the project\'s owner, who is always the one paid: the person or company named here must be the owner. The owner confirms it, with their own declarations, before anything changes.', '你是在替项目所有者准备这些资料。收款人永远是所有者：这里填写的个人或公司必须是所有者本人。所有者本人确认并作出声明后，资料才会更改。') : t('We pay your earnings to the person or company named here. Changing who is paid means we check the details again.', '我们会向这里填写的个人或公司支付收益。更改收款人后，我们会重新核对资料。')}</p>
         <Field label={t('Paid as', '收款身份')}>
           <Segmented value={f.entity} onChange={(v) => set('entity', v)} options={[['individual', t('An individual', '个人')], ['company', t('A company', '公司')]]} />
         </Field>
@@ -276,15 +386,16 @@ function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: (
         </Field>
         {f.currency === 'CNY' && <AlipayGuide step="profile" />}
         {closed && <Notice tone="warn">{t('We no longer pay in {cur}. Choose another currency to receive.', '我们已不再以 {cur} 付款，请选择其他收款币种。', { cur: f.currency })}</Notice>}
-        {form && <Notice>{t('Your tax form is {form}. We check it, with your identity, before you can link a payout account.', '你需要提交的税表是 {form}。绑定收款账户前，我们会连同你的身份一起核对。', { form })}</Notice>}
-        <label className="hc-row" style={{ gap: 8, alignItems: 'flex-start' }}>
+        {form && project && <Notice>{t('The owner\'s tax form is {form}. Only the owner signs it.', '所有者需要提交的税表是 {form}，只能由所有者本人签署。', { form })}</Notice>}
+        {form && !project && <Notice>{t('Your tax form is {form}. We check it, with your identity, before you can link a payout account.', '你需要提交的税表是 {form}。绑定收款账户前，我们会连同你的身份一起核对。', { form })}</Notice>}
+        {!project && <><label className="hc-row" style={{ gap: 8, alignItems: 'flex-start' }}>
           <input type="checkbox" checked={f.confirm} onChange={(e) => set('confirm', e.target.checked)} />
           <span className="hc-small">{t('These details are mine and true.', '以上资料属于我本人且真实无误。')}</span>
         </label>
         <label className="hc-row" style={{ gap: 8, alignItems: 'flex-start' }}>
           <input type="checkbox" checked={f.accept} onChange={(e) => set('accept', e.target.checked)} />
           <span className="hc-small">{t('I accept the Creator Distribution Agreement and the Earnings and Payout Policy.', '我接受《创作者分发协议》和《收益与打款政策》。')} <Link className="hc-link" to="/legal/creators">{t('Agreement', '协议')}</Link> · <Link className="hc-link" to="/legal/payouts">{t('Payout policy', '打款政策')}</Link></span>
-        </label>
+        </label></>}
       </div>
     </Modal>
   );
@@ -299,20 +410,21 @@ type WiseType = { type: string; title: string; fields: WiseField[] };
  * fields that disappear are dropped. The details go to Wise and are never stored by HearthCade; Wise's field errors are
  * shown next to each field.
  */
-function RecipientDialog({ profile, onClose, onSaved }: { profile: any; onClose: () => void; onSaved: () => void }) {
+function RecipientDialog({ profile, onClose, onSaved, project }: { profile: any; onClose: () => void; onSaved: () => void; project?: string }) {
+  const reqs = project ? `/console/projects/${encodeURIComponent(project)}/payout/requirements` : '/console/payout-requirements';
   const { busy, act } = useAct();
   const [types, setTypes] = useState<WiseType[] | null>(null), [loadErr, setLoadErr] = useState('');
   const [type, setType] = useState(''), [d, setD] = useState<Record<string, string>>({}), [errs, setErrs] = useState<Record<string, string>>({});
   const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
-    api<{ types: WiseType[] }>('/console/payout-requirements').then((r) => { setTypes(r.types); setType(r.types[0]?.type || ''); }, (e) => setLoadErr((e as Error).message));
+    api<{ types: WiseType[] }>(reqs).then((r) => { setTypes(r.types); setType(r.types[0]?.type || ''); }, (e) => setLoadErr((e as Error).message));
   }, []);
   const cur = types?.find((x) => x.type === type);
   // a refreshing field changed: ask Wise again, keep only the values of fields that are still asked for
   const refresh = async (values: Record<string, string>) => {
     setRefreshing(true);
     try {
-      const r = await api<{ types: WiseType[] }>('/console/payout-requirements', { body: { type, details: values } });
+      const r = await api<{ types: WiseType[] }>(reqs, { body: { type, details: values } });
       setTypes(r.types);
       const keys = new Set((r.types.find((x) => x.type === type)?.fields || []).map((f) => f.key));
       setD(Object.fromEntries(Object.entries(values).filter(([k]) => keys.has(k))));
@@ -332,14 +444,14 @@ function RecipientDialog({ profile, onClose, onSaved }: { profile: any; onClose:
   const save = () => act('rcpt', async () => {
     const mine = Object.fromEntries((cur?.fields || []).map((f) => [f.key, local(f, d[f.key] || '')]).filter(([, m]) => m));
     if (Object.keys(mine).length) { setErrs(mine); throw new Error(t('Check the payout account details marked below.', '请检查下方标出的收款账户信息。')); }
-    try { await api('/console/payout-recipient', { method: 'PUT', body: { type, details: d } }); }
+    try { await api(project ? `/console/projects/${encodeURIComponent(project)}/payout/account` : '/console/payout-recipient', { method: 'PUT', body: { type, details: d } }); }
     catch (e) { const f = (e as { fields?: { path: string; message: string }[] }).fields; if (f?.length) setErrs(Object.fromEntries(f.map((x) => [x.path, x.message]))); throw e; }
     onSaved(); onClose();
-  }, t('Payout account linked.', '收款账户已绑定。'));
+  }, project ? t('Sent to the owner to confirm. Nothing changes until they do.', '已发给所有者确认。所有者确认前不会有任何改动。') : t('Payout account linked.', '收款账户已绑定。'));
   return (
     <Modal onClose={onClose} title={t('Payout account', '收款账户')} footer={<>
       <Button variant="ghost" onClick={onClose}>{t('Cancel', '取消')}</Button>
-      <Button variant="primary" onClick={save} disabled={busy === 'rcpt' || refreshing || !cur}>{t('Link account', '绑定账户')}</Button>
+      <Button variant="primary" onClick={save} disabled={busy === 'rcpt' || refreshing || !cur}>{project ? t('Send to the owner', '发给所有者确认') : t('Link account', '绑定账户')}</Button>
     </>}>
       <div className="hc-col" style={{ gap: 14 }}>
         <p className="hc-small hc-mute">{t('The account must be in the name of {name}. It is paid in {cur}. Your details go straight to our payout partner: HearthCade keeps only the last four characters to show you.', '该账户必须属于 {name}，以 {cur} 收款。你的账户信息直接发送给我们的付款合作方，HearthCade 只保留最后四位用于显示。', { name: profile.legal_name, cur: profile.currency })}</p>
@@ -605,6 +717,7 @@ export function Earnings() {
         </div>
       </div>
 
+      <PayoutChangesCard onChanged={changed} />
       <EarningsPanel data={data} onChanged={changed} />
       {!data.profile && data.seller?.priced_items > 0 && <Notice tone="warn">{t('You have priced games or skills. Players cannot buy them until you add your payout details.', '你有已定价的游戏或技能。在你填写打款资料之前，玩家无法购买。')}</Notice>}
 

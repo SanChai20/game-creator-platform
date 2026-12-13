@@ -17,7 +17,7 @@ import { chargeRiskCheck, journal, setProcessingFee, type Item } from './earning
 import { enqueueRisk, firstPayoutAutoPass, withdrawalsPaused, type RiskSettings } from './risk';
 import { safetyGate } from './safety';
 import { CURRENCY, gbp } from './money';
-import { TRANSFER_REFERENCE, transferDetails, WiseNoBalanceOption, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseVerification } from './wise';
+import { TRANSFER_REFERENCE, transferDetails, WiseNoBalanceOption, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseRecipient, type WiseVerification } from './wise';
 import { now, rid } from './util';
 import { moneyAlertMail, payoutActionMail, payoutWaitMail } from './mail';
 import { keyMode as stripeKeyMode } from './stripe-sandbox';
@@ -117,8 +117,11 @@ export function eligible(env: Env, p: PayoutProfile | null, o: { final?: boolean
 
 /** Checks and saves a creator's payee details and their acceptance of the agreement. Changing who is paid sends the
  *  profile back to review and unbinds the recipient; a withdrawal already authorised keeps its recipient. */
-export async function setProfile(env: Env, userId: string, b: Record<string, unknown>, s: Partial<Pick<Settings, 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled'>> = {}): Promise<PayoutProfile> {
-  if (await env.DB.prepare("SELECT 1 FROM final_settlements WHERE user_id = ? AND status = 'open'").bind(userId).first()) throw new AppError(409, 'Your payout account cannot be changed while your final settlement is paid.', 'settlement_account_locked');
+export type ProfileSettings = Partial<Pick<Settings, 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled'>>;
+export type ProfileFields = { legal_name: string; entity: 'individual' | 'company'; country: string; tax_form: TaxForm; currency: string };
+/** The payee details checked and tidied, as setProfile saves them; the creator's own declarations are not part of it. A
+ *  team member preparing a change for the owner (src/payout-delegation.ts) is checked by the same rules. */
+export function checkProfile(b: Record<string, unknown>, s: ProfileSettings = {}): ProfileFields {
   const legal_name = String(b.legal_name || '').trim().replace(/\s+/g, ' ');
   const entity = b.entity === 'company' ? 'company' : b.entity === 'individual' ? 'individual' : null;
   const country = String(b.country || '').trim().toUpperCase();
@@ -135,6 +138,12 @@ export async function setProfile(env: Env, userId: string, b: Record<string, unk
   if (!PAYOUT_CURRENCIES.includes(currency)) throw bad('Choose a payout currency.');
   if (!currencyAllowed(s, currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
   if (currency === 'CNY') alipayPayee(entity, country, legal_name);
+  return { legal_name, entity, country, tax_form, currency };
+}
+
+export async function setProfile(env: Env, userId: string, b: Record<string, unknown>, s: ProfileSettings = {}): Promise<PayoutProfile> {
+  if (await env.DB.prepare("SELECT 1 FROM final_settlements WHERE user_id = ? AND status = 'open'").bind(userId).first()) throw new AppError(409, 'Your payout account cannot be changed while your final settlement is paid.', 'settlement_account_locked');
+  const { legal_name, entity, country, tax_form, currency } = checkProfile(b, s);
   if (b.confirm !== true) throw bad('Confirm that the details are yours and true.');
   if (b.accept !== true) throw new AppError(400, 'Accept the Creator Distribution Agreement and the Earnings and Payout Policy.', 'agreement_required');
   const t = now();
@@ -304,6 +313,15 @@ function cleanDetails(d: unknown): Record<string, string> {
  * account is a new recipient: the old one is kept for history and deactivated, and the change starts the 48-hour hold.
  */
 export async function bindRecipient(env: Env, s: RecipientSettings, userId: string, b: Record<string, unknown>, api: WiseApi = wise(env)): Promise<PayoutProfile> {
+  return applyRecipient(env, s, userId, await prepareRecipient(env, s, userId, b, api), api);
+}
+
+/** A recipient created at Wise for the creator but not yet linked: Wise's answer and the masked account (no details). */
+export interface PreparedRecipient { r: WiseRecipient; type: string; last4: string | null; holder: string; currency: string; quoteId: string; at: number }
+
+/** The checks before an account is linked, and the recipient created at Wise (bindRecipient's first half). Nothing is
+ *  saved. A team member's prepared change keeps this until the owner confirms it (src/payout-delegation.ts). */
+export async function prepareRecipient(env: Env, s: RecipientSettings, userId: string, b: Record<string, unknown>, api: WiseApi = wise(env)): Promise<PreparedRecipient> {
   const p = await profileOf(env, userId), e = eligible(env, p);
   if (!e.ok) throw new AppError(409, 'Your payout account can be linked once your identity, tax and agreement checks have passed.', e.reason);
   // a final settlement pays only the account linked when it started (owner's decision, 2026-12-13)
@@ -327,12 +345,26 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
   const details: Record<string, string> = {};
   for (const f of req.fields) if (typed[f.key] !== undefined && typed[f.key] !== '') details[f.key] = typed[f.key];
   const r = await api.createRecipient({ currency, type, holder: p!.legal_name, details });
+  return { r, type, last4: last4Of(details) || null, holder: p!.legal_name, currency, quoteId: q.id, at: now() };
+}
+
+/** Links a prepared recipient (bindRecipient's second half): the owner's own link, or their confirmation of a change a
+ *  team member prepared. The profile is read again, so a recipient prepared for another payee or currency is refused. */
+export async function applyRecipient(env: Env, s: RecipientSettings, userId: string, prep: PreparedRecipient, api: WiseApi = wise(env)): Promise<PayoutProfile> {
+  const p = await profileOf(env, userId), e = eligible(env, p);
+  if (!e.ok) throw new AppError(409, 'Your payout account can be linked once your identity, tax and agreement checks have passed.', e.reason);
+  if (await env.DB.prepare("SELECT 1 FROM final_settlements WHERE user_id = ? AND status = 'open'").bind(userId).first()) throw new AppError(409, 'Your payout account cannot be changed while your final settlement is paid.', 'settlement_account_locked');
+  if ((p as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
+  if (prep.holder !== p!.legal_name || prep.currency !== p!.currency.toUpperCase()) throw new AppError(409, 'The payout details changed since this account was entered. Enter the account again.', 'payout_change_stale');
+  const { r, type, currency } = prep;
+  // a recipient confirmed later (a team member's prepared change) is checked against a fresh quote: Wise's quotes expire
+  const q = now() - prep.at > 10 * 60000 ? await requirementsQuote(env, s, userId, currency, api) : { id: prep.quoteId };
   // The same account linked again (F14): Wise answers with the recipient already on file, for the same route and account.
   // Nothing changes then: no new wait, no reset of passed checks, no "account changed" mail. Only a recipient Wise could
   // not check yet (retry, blocked) is checked again, still without a new wait.
   const pp = p as PayoutProfile & { recipient_hash?: string | null };
   const same = !!p!.wise_recipient_id && r.id === p!.wise_recipient_id && r.type === p!.recipient_type && r.currency.toUpperCase() === String(p!.recipient_currency || '').toUpperCase()
-    && (last4Of(details) || null) === (p!.recipient_last4 || null) && (r.accountHash ?? null) === (pp.recipient_hash ?? null);
+    && (prep.last4 || null) === (p!.recipient_last4 || null) && (r.accountHash ?? null) === (pp.recipient_hash ?? null);
   // ... unless Wise now asks for something new about it (R09 re-review): a check result that needs acceptance, or one
   // that no longer passes as it did. Then the check is recorded again (still without a new wait or a change mail).
   // The comparison is with what Wise said last time (its outcome and the confirmation quote), so a result an admin already
@@ -355,7 +387,7 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
   // Wise could not check: the creator enters the details again later; after the owner-set number of tries, the fallback
   const attempts = v.status === 'retry' ? (p!.verification_status === 'retry' ? (p!.verification_attempts || 0) + 1 : 1) : 0;
   if (v.status === 'retry' && s.payout_verification_retries > 0 && attempts > s.payout_verification_retries) v = { ...v, status: 'fallback' };
-  const last4 = last4Of(details), summary = `${type.replace(/_/g, ' ')}${last4 ? ` ••${last4}` : ''}`;
+  const last4 = prep.last4, summary = `${type.replace(/_/g, ' ')}${last4 ? ` ••${last4}` : ''}`;
   // A change of payout account (any account linked before) is used only after a wait, and the creator is told, so a
   // takeover of the account cannot redirect money at once. A withdrawal already submitted keeps its own recipient.
   const changed = !same && !!(old || p!.recipient_summary), usable = same ? Math.max(t, p!.recipient_usable_at || 0) : changed ? t + Math.max(0, s.payout_account_hold_hours) * 3600000 : t;

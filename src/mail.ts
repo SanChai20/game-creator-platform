@@ -250,3 +250,14 @@ export async function settlementLinkMail(env: Env, to: string, name: string, tok
     `The link works once, until ${until} UTC. If you did not expect this email, you can ignore it.`,
   ], { href: `${creatorOriginOf(env)}/settle/${token}`, label: 'Open your settlement' });
 }
+
+/** Tells a project's owner that a team member prepared a change to their payout or tax details: nothing changes until
+ *  they confirm it on their earnings page (src/payout-delegation.ts). */
+export async function payoutChangeMail(env: Env, ownerId: string, by: string, project: string, what: string): Promise<boolean> {
+  const u = await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(ownerId).first<{ email: string | null; name: string | null }>();
+  if (!u?.email) return false;
+  return simpleMail(env, u.email, u.name || '', 'a change to your payout details is waiting for you', [
+    `${by}, a member of your team on ${project}, prepared a change to your payout details: ${what}.`,
+    'Nothing changes until you confirm it. If you did not expect this, reject it and check who has finance access on the project. The request lapses after 7 days.',
+  ], { href: `${creatorOriginOf(env)}/console/earnings`, label: 'Review the change' });
+}

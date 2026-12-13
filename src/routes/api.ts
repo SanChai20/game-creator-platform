@@ -1,4 +1,5 @@
 // The web app's API: accounts, marketplace, play sessions, purchases, the creator console and billing.
+import { decideChange, memberPayoutView, ownerChanges, prepareAccountChange, prepareProfileChange } from '../payout-delegation';
 import { ownerLedger, projectEntries, projectFigures } from '../project-ledger';
 import { prohibitedAddress, prohibitedPlace, requestPlace } from '../regions';
 import { disputeFees, stripePayoutFailed, stripePayoutPaid, wiseBalanceUpdate } from '../cash';
@@ -3301,6 +3302,55 @@ api.put('/console/payout-recipient', async (c) => {
   await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);   // every route below asks Wise for a quote (R2)
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
   return c.json({ profile: await bindRecipient(c.env, await getSettings(c.env), u.id, b) });
+});
+// A team member with finance edit (or an admin) prepares payout or tax changes for the project's owner
+// (src/payout-delegation.ts): two-step verification and a fresh confirmation, and nothing changes until the owner
+// confirms. The owner is always the payee; only the owner withdraws.
+api.get('/console/projects/:id/payout', async (c) => {
+  const u = requireUser(c), { p, access } = await accessProject(c.env, u, c.req.param('id'), 'finance_read');
+  c.header('cache-control', 'private, no-store');
+  return c.json({ ...(await memberPayoutView(c.env, p.owner_id, p.id, can(access, 'finance'))), mine: p.owner_id === u.id });
+});
+const delegateReqs = async (c: Ctx) => {
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id') || '', 'finance');
+  await rateLimit(c.env, 'payoutreqs:' + u.id, 60, 3600);
+  await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);
+  const b = c.req.method === 'POST' ? await c.req.json<{ type?: unknown; details?: unknown }>().catch(() => ({} as { type?: unknown; details?: unknown })) : null;
+  c.header('cache-control', 'private, no-store');
+  return c.json(await payoutRequirements(c.env, await getSettings(c.env), p.owner_id, b));
+};
+api.get('/console/projects/:id/payout/requirements', delegateReqs);
+api.post('/console/projects/:id/payout/requirements', delegateReqs);
+api.put('/console/projects/:id/payout/profile', async (c) => {
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'finance');
+  await requireMfa(c); await requireConfirmed(c);
+  await rateLimit(c.env, 'payoutprof:' + u.id, 10, 3600);
+  const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+  return c.json({ change: await prepareProfileChange(c.env, await getSettings(c.env), p.owner_id, p.id, u.id, b) });
+});
+api.put('/console/projects/:id/payout/account', async (c) => {
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'finance');
+  await requireMfa(c); await requireConfirmed(c);
+  await rateLimit(c.env, 'payoutrcpt:' + u.id, 10, 3600);
+  await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);
+  const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+  return c.json({ change: await prepareAccountChange(c.env, await getSettings(c.env), p.owner_id, p.id, u.id, b) });
+});
+// The owner's side: changes waiting, confirmed with two-step verification (payee details also with their declarations).
+api.get('/console/payout-changes', async (c) => {
+  const u = requireUser(c);
+  return c.json({ changes: await ownerChanges(c.env, u.id) });
+});
+api.post('/console/payout-changes/:id/confirm', async (c) => {
+  const u = requireUser(c);
+  await requireMfa(c);
+  await rateLimit(c.env, 'payoutrcpt:' + u.id, 10, 3600);
+  const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+  return c.json(await decideChange(c.env, await getSettings(c.env), u.id, c.req.param('id'), true, b));
+});
+api.post('/console/payout-changes/:id/reject', async (c) => {
+  const u = requireUser(c);
+  return c.json(await decideChange(c.env, await getSettings(c.env), u.id, c.req.param('id'), false, {}));
 });
 api.post('/console/payouts', async (c) => {
   const u = requireUser(c);

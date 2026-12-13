@@ -129,6 +129,16 @@ account's lines equal the owner's total (`tests/project-ledger.mjs`). `GET /cons
 bound to the owner and this project only) and `GET /console/earnings/by-project` (the owner). Only the owner requests
 withdrawals (owner's decision 2026-12-13).
 
+Payout delegation (`src/payout-delegation.ts`, `migrations/0129_payout_changes.sql`): finance edit or admin, with
+`requireMfa` and `requireConfirmed`, prepares payee details (`checkProfile`, the owner's own rules) or a payout account
+(`prepareRecipient`: the recipient is created at the partner in the owner's legal name, only its id and masked account
+kept) at `PUT /console/projects/:id/payout/{profile,account}`. The owner sees `GET /console/payout-changes` and confirms
+with `requireMfa` (`setProfile` with the owner's own `confirm`/`accept`, or `applyRecipient`: the usual 48-hour wait,
+mail, risk check and sanctions screening) or rejects. One pending change per kind; 7 days to lapse; void when the
+preparer loses finance edit, the project is removed, or the owner is locked or in final settlement; the new recipient
+of a closed change is deactivated if nothing uses it. `GET /console/projects/:id/payout` shows status at finance read,
+plus payee and masked account at edit. Audit rows for payout routes are sensitive and never keep the request body.
+
 ## Workspaces and versions
 
 - **Main** is the game itself: its workspace id is the project id, its versions have `branch = NULL`, and main's newest

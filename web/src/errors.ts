@@ -667,6 +667,9 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "risk.type_title": (p) => t("Type the game's title exactly to confirm.", "请准确输入游戏标题以确认。", p),
   "risk.appeal_more": (p) => t("Tell us a little more (at least 10 characters).", "请多写一些（至少 10 个字符）。", p),
   "risk.appeal_open": (p) => t("Your earlier request is still open. We will answer it first.", "你之前的申请仍在处理中，我们会先答复它。", p),
+  "payouts.own_payout": (p) => t("Change your own payout details on your earnings page.", "请在你的收益页面修改你自己的收款资料。", p),
+  "payouts.change_closed": (p) => t("This change can no longer be confirmed. Ask for it to be prepared again.", "这项改动已无法确认，请让对方重新提交。", p),
+  "payouts.change_stale": (p) => t("The payout details changed since this account was entered. Enter the account again.", "填写这个账户后收款资料已有变化，请重新填写账户。", p),
   "payouts.details_locked": (p) => t("Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.", "你告诉我们最近的更改不是你本人操作的，因此你的收款资料已锁定。请联系客服解锁。", p),
   "safety.already_answered": (p) => t("This check was already answered.", "这项确认已经回答过了。", p),
 };
