@@ -6653,7 +6653,6 @@
   "decision must be clear or confirm.": "decision 必須是 clear 或 confirm。",
   "Say what you checked.": "請說明你核對了什麼。",
   "No such match.": "沒有這筆比對紀錄。",
-  "Sanctions list checked.": "已檢查制裁名單。",
   "Cleared: withdrawals go on.": "已排除：提領恢復。",
   "Confirmed: withdrawals stay held.": "已確認：提領維持暫停。",
   "Sanctions screening": "制裁名單篩查",
@@ -6678,5 +6677,7 @@
   "No matches recorded.": "沒有任何比對紀錄。",
   "Nothing to review.": "沒有待審核的比對。",
   "Your payout details are being reviewed. It is sent once the review is complete; you do not need to do anything.": "你的收款資料正在審核。審核完成後會發出，你無需操作。",
-  "Withdrawals are paused for a routine check. It is sent when the check is back.": "提領因例行檢查暫停，檢查恢復後會發出。"
+  "Withdrawals are paused for a routine check. It is sent when the check is back.": "提領因例行檢查暫停，檢查恢復後會發出。",
+  "Refresh queued: the list is checked within 10 minutes.": "已排入重新整理：10 分鐘內會檢查名單。",
+  "Refresh queued": "已排入重新整理"
 }

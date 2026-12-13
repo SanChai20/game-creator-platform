@@ -6632,7 +6632,6 @@
   "decision must be clear or confirm.": "decision は clear または confirm にしてください。",
   "Say what you checked.": "何を確認したかを書いてください。",
   "No such match.": "該当する照合結果がありません。",
-  "Sanctions list checked.": "制裁リストを確認しました。",
   "Cleared: withdrawals go on.": "除外しました。出金は再開されます。",
   "Confirmed: withdrawals stay held.": "確定しました。出金は保留のままです。",
   "Sanctions screening": "制裁リスト照合",
@@ -6657,5 +6656,7 @@
   "No matches recorded.": "照合結果はありません。",
   "Nothing to review.": "確認待ちの照合はありません。",
   "Your payout details are being reviewed. It is sent once the review is complete; you do not need to do anything.": "受取情報を確認しています。確認が終わり次第送金されます。操作は不要です。",
-  "Withdrawals are paused for a routine check. It is sent when the check is back.": "定期確認のため出金を一時停止しています。確認が再開され次第送金されます。"
+  "Withdrawals are paused for a routine check. It is sent when the check is back.": "定期確認のため出金を一時停止しています。確認が再開され次第送金されます。",
+  "Refresh queued: the list is checked within 10 minutes.": "更新を予約しました。10 分以内にリストを確認します。",
+  "Refresh queued": "更新予約済み"
 }

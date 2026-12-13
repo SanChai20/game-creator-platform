@@ -28,7 +28,8 @@ CREATE TABLE sanctions_state (
   last_attempt_at INTEGER,
   last_ok_at INTEGER,
   last_error TEXT,
-  stale_alerted_at INTEGER
+  stale_alerted_at INTEGER,
+  refresh_requested_at INTEGER      -- an admin's "Refresh now": the next 10-minute run refreshes
 );
 -- what screening found: 'review' pauses the creator's withdrawals until an admin clears it; 'logged' is a close name
 -- without a matching country, recorded only. sig is the listed name, its countries and the creator's name: a cleared

@@ -100,7 +100,7 @@ export async function currentList(env: Env): Promise<{ version: string; names: L
   return cache;
 }
 
-async function setState(env: Env, patch: { last_attempt_at?: number; last_ok_at?: number; last_error?: string | null; stale_alerted_at?: number }) {
+async function setState(env: Env, patch: { last_attempt_at?: number; last_ok_at?: number; last_error?: string | null; stale_alerted_at?: number; refresh_requested_at?: number }) {
   await env.DB.prepare('INSERT OR IGNORE INTO sanctions_state (id) VALUES (1)').run();
   const keys = Object.keys(patch);
   if (keys.length) await env.DB.prepare(`UPDATE sanctions_state SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = 1`).bind(...keys.map((k) => (patch as Record<string, unknown>)[k] ?? null)).run();
@@ -108,31 +108,35 @@ async function setState(env: Env, patch: { last_attempt_at?: number; last_ok_at?
 
 export async function sanctionsState(env: Env) {
   const [s, l, counts] = await Promise.all([
-    env.DB.prepare('SELECT last_attempt_at, last_ok_at, last_error FROM sanctions_state WHERE id = 1').first<{ last_attempt_at: number | null; last_ok_at: number | null; last_error: string | null }>(),
+    env.DB.prepare('SELECT last_attempt_at, last_ok_at, last_error, refresh_requested_at FROM sanctions_state WHERE id = 1').first<{ last_attempt_at: number | null; last_ok_at: number | null; last_error: string | null; refresh_requested_at: number | null }>(),
     env.DB.prepare('SELECT version, entries, names, source, fetched_at FROM sanctions_lists WHERE current = 1').first(),
     env.DB.prepare("SELECT SUM(status = 'open') AS open, SUM(status = 'logged') AS logged, SUM(status = 'confirmed') AS confirmed FROM sanctions_hits").first<{ open: number | null; logged: number | null; confirmed: number | null }>(),
   ]);
-  return { list: l || null, last_attempt_at: s?.last_attempt_at ?? null, last_ok_at: s?.last_ok_at ?? null, last_error: s?.last_error ?? null, open: counts?.open || 0, logged: counts?.logged || 0, confirmed: counts?.confirmed || 0 };
+  return { list: l || null, last_attempt_at: s?.last_attempt_at ?? null, last_ok_at: s?.last_ok_at ?? null, last_error: s?.last_error ?? null, refresh_pending: !!s?.refresh_requested_at && s.refresh_requested_at >= (s.last_attempt_at || 0), open: counts?.open || 0, logged: counts?.logged || 0, confirmed: counts?.confirmed || 0 };
 }
 
 /** Stores a parsed list as a new version and makes it current. The old version's rows go afterwards, a slice at a time. */
 async function store(env: Env, version: string, hash: string, source: string, entries: number, names: ListedName[]): Promise<void> {
   // a version left half-written by a run that stopped is written again from the start
   await deleteVersion(env, version);
+  // statements are made one batch at a time, so the whole list is never held twice in memory
   const COLS = 9, PER = Math.floor(100 / COLS), STMTS = 50;
-  const stmts = [];
-  for (let i = 0; i < names.length; i += PER) {
-    const part = names.slice(i, i + PER);
-    stmts.push(env.DB.prepare(`INSERT INTO sanctions_names (version, uid, list, etype, name, norm, countries, programs, primary_name) VALUES ${part.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`)
-      .bind(...part.flatMap((n) => [version, n.uid, n.list, n.etype, n.name, n.norm, n.countries, n.programs, n.primary])));
+  for (let i = 0; i < names.length; i += PER * STMTS) {
+    const stmts = [];
+    for (let j = i; j < Math.min(names.length, i + PER * STMTS); j += PER) {
+      const part = names.slice(j, Math.min(j + PER, names.length));
+      stmts.push(env.DB.prepare(`INSERT INTO sanctions_names (version, uid, list, etype, name, norm, countries, programs, primary_name) VALUES ${part.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')}`)
+        .bind(...part.flatMap((n) => [version, n.uid, n.list, n.etype, n.name, n.norm, n.countries, n.programs, n.primary])));
+    }
+    await env.DB.batch(stmts);
   }
-  for (let i = 0; i < stmts.length; i += STMTS) await env.DB.batch(stmts.slice(i, i + STMTS));
   const t = now();
   await env.DB.batch([
     env.DB.prepare('UPDATE sanctions_lists SET current = 0 WHERE current = 1'),
     env.DB.prepare('INSERT OR REPLACE INTO sanctions_lists (version, hash, entries, names, source, fetched_at, current) VALUES (?, ?, ?, ?, ?, ?, 1)').bind(version, hash, entries, names.length, source, t),
   ]);
-  cache = null;
+  // the names just stored are the current list: kept in memory as they are, not read back
+  cache = { version, names };
   const old = (await env.DB.prepare('SELECT version FROM sanctions_lists WHERE current = 0').all<{ version: string }>()).results;
   for (const o of old) { await deleteVersion(env, o.version); await env.DB.prepare('DELETE FROM sanctions_lists WHERE version = ? AND current = 0').bind(o.version).run(); }
 }
@@ -154,18 +158,19 @@ export async function refreshSanctions(env: Env, o: { fetcher?: Fetcher } = {}):
   const t = now();
   try {
     await setState(env, { last_attempt_at: t });
-    let files;
+    let files: Fetched | undefined;
     try { files = await fetchLists(o.fetcher || ((u) => fetch(u, { headers: { accept: 'text/csv,text/plain,*/*' } }))); }
     catch (e) { return await failed(env, (e as Error).message); }
-    const hash = files.hash, version = hash.slice(0, 16);
+    const hash = files!.hash, version = hash.slice(0, 16);
     const cur = await env.DB.prepare('SELECT version, hash FROM sanctions_lists WHERE current = 1').first<{ version: string; hash: string }>();
     if (cur?.hash === hash) {
       await setState(env, { last_ok_at: t, last_error: null });
       // creators not screened against this version yet (a run stopped while screening) are screened now
       return { result: 'unchanged', version, rescreened: await rescreen(env, version, 200) };
     }
-    const names = files.names;
-    await store(env, version, hash, files.source, files.sdn + files.cons, names);
+    const names = files.names, source = files.source, entries = files.sdn + files.cons;
+    files = undefined;
+    await store(env, version, hash, source, entries, names);
     await setState(env, { last_ok_at: t, last_error: null });
     return { result: 'changed', version, names: names.length, rescreened: await rescreen(env, version, 5000) };
   } finally { await release(env, lease).catch(() => {}); }
@@ -185,12 +190,19 @@ async function failed(env: Env, error: string) {
   return { result: 'failed' as const, error };
 }
 
-/** Every 10 minutes, until a first list is stored: one try an hour. */
-export async function bootstrapSanctions(env: Env): Promise<string> {
-  if (await env.DB.prepare('SELECT 1 FROM sanctions_lists WHERE current = 1').first()) return 'stored';
-  const s = await env.DB.prepare('SELECT last_attempt_at FROM sanctions_state WHERE id = 1').first<{ last_attempt_at: number | null }>();
-  if (s?.last_attempt_at && s.last_attempt_at > now() - 3600000) return 'waiting';
-  return (await refreshSanctions(env)).result;
+/** Every 10 minutes: a refresh an admin asked for, and until a first list is stored, one try an hour. (The refresh
+ *  reads a large file and writes tens of thousands of rows: it runs in a scheduled run, not in an admin's request.) */
+export async function bootstrapSanctions(env: Env, o: { fetcher?: Fetcher } = {}): Promise<string> {
+  const s = await env.DB.prepare('SELECT last_attempt_at, refresh_requested_at FROM sanctions_state WHERE id = 1').first<{ last_attempt_at: number | null; refresh_requested_at: number | null }>();
+  const asked = !!s?.refresh_requested_at && s.refresh_requested_at >= (s.last_attempt_at || 0);
+  if (!asked && await env.DB.prepare('SELECT 1 FROM sanctions_lists WHERE current = 1').first()) return 'stored';
+  if (!asked && s?.last_attempt_at && s.last_attempt_at > now() - 3600000) return 'waiting';
+  return (await refreshSanctions(env, o)).result;
+}
+
+/** Admin, Refresh now: the next 10-minute run refreshes the list. */
+export async function requestSanctionsRefresh(env: Env): Promise<void> {
+  await setState(env, { refresh_requested_at: now() });
 }
 
 /** Creators with payout details not yet screened against this version. */

@@ -905,7 +905,7 @@ function MoneySanctions({ stamp }: { stamp: number }) {
   const { data, error, loading, reload } = useData<any>(`/admin/sanctions${all ? '?all=1' : ''}`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   const [notes, setNotes] = useState<Record<string, string>>({});
-  const refresh = () => act('sx-refresh', async () => { const r = await api<{ result: string; error?: string }>('/admin/sanctions/refresh', { body: {} }); await reload(); if (r.result === 'failed') throw new Error(r.error || 'failed'); }, t('Sanctions list checked.', '已检查制裁名单。'));
+  const refresh = () => act('sx-refresh', async () => { await api('/admin/sanctions/refresh', { body: {} }); await reload(); }, t('Refresh queued: the list is checked within 10 minutes.', '已排队刷新：10 分钟内会检查名单。'));
   const decide = (h: any, decision: 'clear' | 'confirm') => act('sx' + h.id, async () => { await api(`/admin/sanctions/hits/${h.id}`, { body: { decision, note: notes[h.id] || '' } }); await reload(); },
     decision === 'clear' ? t('Cleared: withdrawals go on.', '已排除：提现恢复。') : t('Confirmed: withdrawals stay held.', '已确认：提现保持暂停。'));
   const hits = data?.hits || [];
@@ -917,7 +917,7 @@ function MoneySanctions({ stamp }: { stamp: number }) {
         <span className="hc-spacer" />
         {data?.open > 0 && <Badge tone="warn">{t('{n} to review', '{n} 条待审核', { n: data.open })}</Badge>}
         <Button size="sm" variant="ghost" onClick={() => setAll(!all)}>{all ? t('To review only', '只看待审核') : t('Show all', '显示全部')}</Button>
-        <Button size="sm" disabled={busy === 'sx-refresh'} onClick={refresh}>{t('Refresh now', '立即刷新')}</Button>
+        <Button size="sm" disabled={busy === 'sx-refresh' || data?.refresh_pending} onClick={refresh}>{data?.refresh_pending ? t('Refresh queued', '已排队刷新') : t('Refresh now', '立即刷新')}</Button>
       </header>
       {error && !data ? <Fail error={error} retry={reload} />
         : loading && !data ? <TableSk h={HEADS.pay} />

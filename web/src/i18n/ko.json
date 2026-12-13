@@ -6632,7 +6632,6 @@
   "decision must be clear or confirm.": "decision은 clear 또는 confirm이어야 합니다.",
   "Say what you checked.": "무엇을 확인했는지 적어 주세요.",
   "No such match.": "해당하는 일치 기록이 없습니다.",
-  "Sanctions list checked.": "제재 명단을 확인했습니다.",
   "Cleared: withdrawals go on.": "제외됨: 출금이 재개됩니다.",
   "Confirmed: withdrawals stay held.": "확정됨: 출금이 보류된 상태로 유지됩니다.",
   "Sanctions screening": "제재 명단 심사",
@@ -6657,5 +6656,7 @@
   "No matches recorded.": "일치 기록이 없습니다.",
   "Nothing to review.": "검토할 일치 항목이 없습니다.",
   "Your payout details are being reviewed. It is sent once the review is complete; you do not need to do anything.": "수취 정보를 검토하고 있습니다. 검토가 끝나면 송금됩니다. 따로 하실 일은 없습니다.",
-  "Withdrawals are paused for a routine check. It is sent when the check is back.": "정기 점검으로 출금이 잠시 멈췄습니다. 점검이 끝나면 송금됩니다."
+  "Withdrawals are paused for a routine check. It is sent when the check is back.": "정기 점검으로 출금이 잠시 멈췄습니다. 점검이 끝나면 송금됩니다.",
+  "Refresh queued: the list is checked within 10 minutes.": "새로 고침을 예약했습니다. 10분 안에 명단을 확인합니다.",
+  "Refresh queued": "새로 고침 예약됨"
 }

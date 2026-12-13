@@ -6631,7 +6631,6 @@
   "decision must be clear or confirm.": "decision debe ser clear o confirm.",
   "Say what you checked.": "Indica qué comprobaste.",
   "No such match.": "No existe esa coincidencia.",
-  "Sanctions list checked.": "Lista de sanciones comprobada.",
   "Cleared: withdrawals go on.": "Descartada: los retiros continúan.",
   "Confirmed: withdrawals stay held.": "Confirmada: los retiros siguen retenidos.",
   "Sanctions screening": "Control de listas de sanciones",
@@ -6656,5 +6655,7 @@
   "No matches recorded.": "No hay coincidencias registradas.",
   "Nothing to review.": "No hay nada que revisar.",
   "Your payout details are being reviewed. It is sent once the review is complete; you do not need to do anything.": "Estamos revisando tus datos de cobro. Se enviará cuando termine la revisión; no tienes que hacer nada.",
-  "Withdrawals are paused for a routine check. It is sent when the check is back.": "Los retiros están en pausa por una comprobación rutinaria. Se enviará cuando se reanude."
+  "Withdrawals are paused for a routine check. It is sent when the check is back.": "Los retiros están en pausa por una comprobación rutinaria. Se enviará cuando se reanude.",
+  "Refresh queued: the list is checked within 10 minutes.": "Actualización en cola: la lista se comprueba en 10 minutos.",
+  "Refresh queued": "Actualización en cola"
 }
