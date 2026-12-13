@@ -3223,7 +3223,7 @@ api.get('/console/earnings', async (c) => {
     game_sales: gameTotal, skill_sales: skills.total, by_skill: skills.by_game, by_game: byGame.results, orders: orders.results,
     payments: stripeReady(c.env), paid_games: !!s.paid_games_enabled, alipay: !!s.payout_alipay_enabled, user: pubUser(u),
     risk: await creatorRiskStatus(c.env, u.id), safety: await openSafetyCheck(c.env, u.id),
-    identity: { available: identityReady(c.env), check: pv.profile ? checkView(await creatorCheck(c.env, u.id)) : null },
+    identity: { available: identityReady(c.env), check: pv.profile && identityReady(c.env) ? checkView(await creatorCheck(c.env, u.id)) : null },
   });
 });
 
