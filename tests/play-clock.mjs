@@ -297,3 +297,21 @@ test('R17: the play clock at scale records the same gaps as the database clock',
   core.checkInBook(book, 'ps1', 'u_p', 30_000, T0 + 3660_000, 30);
   assert.equal(s.gap_ms, 0);
 });
+
+test('R17: the page\'s last check-in (final) marks the session closed, on the database clock and the clock at scale', async () => {
+  const env = setup();
+  await checkIn(env, S, 'ps1', 'u_p', 30_000, T0 + 30_000);
+  assert.equal(play(env).closed, 0);
+  await checkIn(env, S, 'ps1', 'u_p', 10_000, T0 + 40_000, true);
+  assert.equal(play(env).closed, 1);
+  const r = { ...play(env), closed: 0, seen_at: null }, book = core.emptyBook();
+  book.scopes.g1 = { clock_at: 0, last_counted_at: 0, clock_saved: 0 };
+  const s = core.openInBook(book, r, T0);
+  core.checkInBook(book, 'ps1', 'u_p', 30_000, T0 + 30_000, 30);
+  assert.ok(!s.closed);
+  core.markFlushed(book, [s], T0 + 30_000);
+  core.checkInBook(book, 'ps1', 'u_p', 10_000, T0 + 40_000, 30, true);
+  assert.equal(s.closed, 1);
+  assert.ok(core.dirtySessions(book).includes(s), 'the close is written out');
+  assert.match(readFileSync(new URL('../web/src/play-clock.ts', import.meta.url), 'utf8'), /final: true/);
+});

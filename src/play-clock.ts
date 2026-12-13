@@ -47,18 +47,22 @@ export function creditSeconds(prevAt: number, t: number, visibleMs: unknown): nu
  *  computer slept, the network dropped, the browser froze the tab). A short drop stays inside the grace (audit R17). */
 export const gapAfter = (prevAt: number, t: number) => Math.max(0, t - prevAt - MAX_CREDIT_MS);
 
+type SpanRow = { started_at: number; seen_at: number | null; gap_ms?: number | null };
+
 /**
- * Seconds of play the platform can vouch for across a player's sessions of one game, for the refund rule: each session
- * from its start to the page's last check-in, minus the stretches with no check-in (gap_ms), and time two sessions were
- * open at once (two tabs, two devices) counted once. Only server timestamps are used, never what the page or the game
- * reports. Where the gaps of overlapping sessions cannot be placed exactly, the smaller of the two upper bounds is used:
- * the sessions' own lengths summed, and the union of their spans (audit R17).
+ * The play time of a player's sessions of one game, by server timestamps only (audit R17), as two bounds in milliseconds:
+ *   - `low`, what the platform can vouch for: the union of the sessions' spans less every stretch with no check-in
+ *     (gap_ms), and never less than the longest single session without its own gaps. Overlapping sessions (two tabs, two
+ *     devices) count once, also when they share the same gap;
+ *   - `high`, what it might have been: the union of the spans with the gaps counted (the game may have been played
+ *     while check-ins were held back).
+ * A refund is decided by `low` only when `high` falls on the same side of the limit; otherwise a person decides.
  */
-export function verifiedSeconds(rows: { started_at: number; seen_at: number | null; gap_ms?: number | null }[]): number {
-  let own = 0;
+export function playSpan(rows: SpanRow[]): { low: number; high: number } {
+  let longest = 0, gaps = 0;
   const spans = rows.map((r) => {
-    const end = Math.max(r.started_at, r.seen_at ?? r.started_at);
-    own += Math.max(0, end - r.started_at - Math.max(0, r.gap_ms || 0));
+    const end = Math.max(r.started_at, r.seen_at ?? r.started_at), gap = Math.max(0, r.gap_ms || 0);
+    longest = Math.max(longest, end - r.started_at - gap); gaps += gap;
     return [r.started_at, end] as const;
   }).sort((a, b) => a[0] - b[0]);
   let union = 0, from = -Infinity, to = -Infinity;
@@ -66,8 +70,11 @@ export function verifiedSeconds(rows: { started_at: number; seen_at: number | nu
     if (a > to) { if (to > from) union += to - from; from = a; to = b; } else to = Math.max(to, b);
   }
   if (to > from) union += to - from;
-  return Math.round(Math.min(own, union) / 1000);
+  return { low: Math.max(0, longest, union - gaps), high: union };
 }
+
+/** Whole seconds of play the platform can vouch for (playSpan's low), rounded down so 899.6 s stays under 900 s. */
+export const verifiedSeconds = (rows: SpanRow[]): number => Math.floor(playSpan(rows).low / 1000);
 
 /** Wall-clock seconds a session has been open, by the platform's timestamps only: start to the page's last check-in. */
 export const openSeconds = (p: Pick<PlayRow, 'started_at' | 'seen_at'>) => Math.max(0, Math.round(((p.seen_at ?? p.started_at) - p.started_at) / 1000));
@@ -79,7 +86,7 @@ export type CheckinResult = { ok: true; counted: boolean; seconds: number } | { 
  * it passes the minimum, and keeps the daily totals, the game's totals and the player's own record. `player` is the
  * account (or guest) the page is signed in as: a session can only be checked in by the identity it was started for.
  */
-export async function checkIn(env: Env, s: Pick<Settings, 'play_min_seconds'>, sessionId: string, player: string, visibleMs: unknown, t: number): Promise<CheckinResult> {
+export async function checkIn(env: Env, s: Pick<Settings, 'play_min_seconds'>, sessionId: string, player: string, visibleMs: unknown, t: number, final = false): Promise<CheckinResult> {
   const db = env.DB;
   const play = await db.prepare('SELECT id, project_id, version, env, user_id, kind, started_at, seen_at, seconds, counted, trial, trial_seconds, trial_until, login_id FROM plays WHERE id = ? AND user_id = ?').bind(sessionId, player).first<PlayRow & { login_id?: string | null }>();
   if (!play || play.kind === 'verify') return { ok: false, reason: 'unknown' };
@@ -105,8 +112,8 @@ export async function checkIn(env: Env, s: Pick<Settings, 'play_min_seconds'>, s
   const becameCounted = counts && !play.counted && total >= s.play_min_seconds
     && !(await db.prepare("SELECT 1 FROM plays WHERE user_id = ? AND project_id = ? AND env = 'live' AND counted_at > ? LIMIT 1").bind(player, play.project_id, t - COUNT_EVERY_MS).first());
   // Moved only from the clock value read above, so two check-ins of one session racing each other credit the time once.
-  const moved = await db.prepare('UPDATE plays SET seen_at = ?1, seconds = seconds + ?2, counted = CASE WHEN ?3 THEN 1 ELSE counted END, counted_at = CASE WHEN ?3 THEN ?1 ELSE counted_at END, gap_ms = gap_ms + ?6 WHERE id = ?4 AND COALESCE(seen_at, -1) = ?5 RETURNING id')
-    .bind(t, add, becameCounted ? 1 : 0, play.id, play.seen_at ?? -1, gapAfter(prev, t)).first<{ id: string }>();
+  const moved = await db.prepare('UPDATE plays SET seen_at = ?1, seconds = seconds + ?2, counted = CASE WHEN ?3 THEN 1 ELSE counted END, counted_at = CASE WHEN ?3 THEN ?1 ELSE counted_at END, gap_ms = gap_ms + ?6, closed = MAX(closed, ?7) WHERE id = ?4 AND COALESCE(seen_at, -1) = ?5 RETURNING id')
+    .bind(t, add, becameCounted ? 1 : 0, play.id, play.seen_at ?? -1, gapAfter(prev, t), final ? 1 : 0).first<{ id: string }>();
   if (!moved) return { ok: false, reason: 'too_soon' };
   const first = play.seen_at === null, stmts: D1PreparedStatement[] = [];
   if (counts && (add || becameCounted)) {

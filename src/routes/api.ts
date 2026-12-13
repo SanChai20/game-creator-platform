@@ -2144,7 +2144,8 @@ api.delete('/me/gifts/requests/:id', async (c) => {
 // play number (counted plays, play time, players online, the player's record, trial time, refund play time) comes from it.
 api.post('/plays/:sid/seen', async (c) => {
   const s = await getSettings(c.env), sid = c.req.param('sid');
-  const b = await c.req.json<{ visible_ms?: number }>().catch(() => ({} as { visible_ms?: number }));
+  const b = await c.req.json<{ visible_ms?: number; final?: boolean }>().catch(() => ({} as { visible_ms?: number; final?: boolean }));
+  const final = b.final === true;   // the page is leaving the game (R17: a session that just stops has an unknown tail)
   // At scale (play_clock_do) the check-in goes to the player's clock in a Durable Object. Its ticket says whose it is
   // without a database read, and the clock confirms the sign-in once a minute (src/clock-do.ts). Free-trial sessions,
   // and anything the clock does not know, take the database path below.
@@ -2154,13 +2155,13 @@ api.post('/plays/:sid/seen', async (c) => {
     const player = ticketed && (!isGuestId(ticketed) || ticketed === await guestCookieId(c.env, c.req.raw)) ? ticketed
       : ((c.get('user') ?? await userFromRequest(c.env, c.req.raw))?.id || await existingGuestId(c.env, c.req.raw));
     if (!player) throw new AppError(401, 'Sign in first.', 'unauthenticated');
-    const r = await playClock(c.env, player).checkIn(sid, player, b.visible_ms, now(), s.play_min_seconds);
+    const r = await playClock(c.env, player).checkIn(sid, player, b.visible_ms, now(), s.play_min_seconds, final);
     if (r.ok || r.reason !== 'unknown') { return c.json(JSON.parse(JSON.stringify(r))); }
-    return c.json(await checkIn(c.env, s, sid, player, b.visible_ms, now()));
+    return c.json(await checkIn(c.env, s, sid, player, b.visible_ms, now(), final));
   }
   const u = c.get('user'), player = u?.id || await existingGuestId(c.env, c.req.raw);
   if (!player) throw new AppError(401, 'Sign in first.', 'unauthenticated');
-  return c.json(await checkIn(c.env, s, sid, player, b.visible_ms, now()));
+  return c.json(await checkIn(c.env, s, sid, player, b.visible_ms, now(), final));
 });
 
 // A buyer refunds a game themselves (src/refunds.ts): within refund_window_hours of buying it and with less than
