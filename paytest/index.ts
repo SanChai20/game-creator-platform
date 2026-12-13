@@ -634,8 +634,10 @@ export default {
     if (problem) return J({ error: `The payments test Worker refuses to run: ${problem}.` }, 503);
     const url = new URL(req.url);
     if (url.pathname === '/t' || url.pathname.startsWith('/t/')) return harness(req, env, ctx, url).catch((e) => J({ error: 'test route failed: ' + String((e as Error)?.message || e), stack: String((e as Error)?.stack || '').slice(0, 600) }, 500));
-    // a page navigation (the return from Stripe Checkout included) lands on the console; everything else is the platform
-    if (req.method === 'GET' && !/^\/(api|mcp|oauth|acp|assets|fonts|icons|\.well-known)(\/|$)/.test(url.pathname) && (req.headers.get('accept') || '').includes('text/html'))
+    // a page navigation (the return from Stripe Checkout included) lands on the console; everything else is the platform.
+    // The sign-in pages and the Creator Console open as on the real site, so a person can try a flow by hand (the
+    // identity check comes back to /console/earnings).
+    if (req.method === 'GET' && !/^\/(api|mcp|oauth|acp|assets|fonts|icons|\.well-known|login|signup|console)(\/|$)/.test(url.pathname) && (req.headers.get('accept') || '').includes('text/html'))
       return new Response(null, { status: 302, headers: { location: '/t/' + (url.search ? '#back=' + encodeURIComponent(url.pathname + url.search) : '') } });
     return handler.fetch!(req as any, env, ctx);
   },
