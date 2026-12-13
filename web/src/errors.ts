@@ -518,6 +518,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "payouts.alipay_individual_only": (p) => t("Alipay payouts (CNY) are for individuals only. Choose another payout currency for a company.", "支付宝收款（人民币）只限个人，公司请选择其他收款币种。", p),
   "payouts.alipay_country": (p) => t("Alipay payouts (CNY) are for residents of mainland China, Hong Kong or Macau.", "支付宝收款（人民币）只限中国大陆、香港或澳门居民。", p),
   "payouts.alipay_pinyin_name": (p) => t("For Alipay, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.", "支付宝收款请用拼音（拉丁字母）填写与身份证一致的姓名，姓和名之间空一格，例如 ZHANG San。", p),
+  "payouts.quote_changed": (p) => t("The amount you would receive changed. Check the new amount and confirm it.", "到账金额已变化。请核对新金额后再确认。", p),
   "payouts.alipay_over_limit": (p) => t("For Alipay, one withdrawal can be at most 50,000 CNY, about {max} now. Withdraw a smaller amount.", "支付宝单笔最多收 50,000 元人民币，按当前汇率约合 {max}。请减少提现金额。", p),
   "payouts.alipay_off": (p) => t("Alipay payouts are not available yet.", "支付宝收款暂未开放。", p),
   "payouts.payouts_off": (p) => t("Withdrawals are not open yet.", "提现尚未开放。", p),

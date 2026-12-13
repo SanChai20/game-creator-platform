@@ -3256,8 +3256,8 @@ api.get('/settlement/:token', async (c) => { await settleLimit(c); return c.json
 api.post('/settlement/:token/quote', async (c) => { await settleLimit(c); return c.json({ ok: true, quote: await linkQuote(c.env, c.req.param('token')) }); });
 api.post('/settlement/:token/authorize', async (c) => {
   await settleLimit(c);
-  const b = await c.req.json<{ id?: string }>().catch(() => ({} as { id?: string }));
-  return c.json(await linkAuthorize(c.env, c.req.param('token'), String(b.id || '')));
+  const b = await c.req.json<{ id?: string; quote?: string; receive?: number }>().catch(() => ({} as { id?: string; quote?: string; receive?: number }));
+  return c.json(await linkAuthorize(c.env, c.req.param('token'), String(b.id || ''), undefined, { quote: b.quote ?? null, receive: b.receive ?? null }));
 });
 
 // A creator's request for a review of a risk decision on their account (risk model design §9).
@@ -3395,7 +3395,8 @@ api.post('/console/payouts/:id/authorize', async (c) => {
   await requireMfa(c);
   await rateLimit(c.env, 'payoutauth:' + u.id, 20, 3600);
   await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);   // an expired quote is refreshed (R2)
-  const r = await authorizePayout(c.env, u.id, c.req.param('id'), undefined, await getSettings(c.env));
+  const b = await c.req.json<{ quote?: string; receive?: number }>().catch(() => ({} as { quote?: string; receive?: number }));
+  const r = await authorizePayout(c.env, u.id, c.req.param('id'), undefined, await getSettings(c.env), { quote: b.quote ?? null, receive: b.receive ?? null });
   return c.json({ ok: true, ...r, ...(await payoutView(c.env, u.id)) });
 });
 api.post('/console/payouts/:id/cancel', async (c) => {

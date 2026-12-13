@@ -22,7 +22,7 @@ export function Settle({ token }: { token: string }) {
   const a = data.allocation, q = data.quote, base = `/settlement/${encodeURIComponent(token)}`;
   const quote = () => act('quote', async () => { await api(`${base}/quote`, { body: {} }); await reload(); });
   const authorize = () => act('auth', async () => {
-    const r = await api<any>(`${base}/authorize`, { body: { id: q.id } });
+    const r = await api<any>(`${base}/authorize`, { body: { id: q.id, quote: q.quote_ref, receive: q.estimated_receipt } });
     if (!r.authorized) { await reload(); throw new Error(t('The quote changed. Check the new amount and authorise again.', '报价已变化。请核对新金额后再次授权。')); }
     setDone(true);
   }, t('Payment authorised. It is sent automatically.', '付款已授权，将自动发出。'));

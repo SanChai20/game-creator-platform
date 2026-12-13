@@ -10,7 +10,7 @@ import { stripe } from './stripe';
 import { recordStripeRefund, settleStripeRefunds, type StripeRefund } from './refunds';
 import { releaseRiskHold } from './payouts';
 import { businessHours, evaluateCreator, logRisk, recipientKey, type RiskSettings, SIGNALS } from './risk';
-import { holdSale } from './earnings';
+import { holdSale, withdrawnBySale } from './earnings';
 import { logEvent } from './projects';
 import { undeployGame } from './deploy';
 import { suspendedRatingsStmts } from './store-quality';
@@ -257,17 +257,15 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
  * last withdrawal were held).
  */
 export async function holdGameEarnings(env: Env, creatorId: string, gameId: string, reason: string): Promise<number> {
-  const paid = (await env.DB.prepare("SELECT COALESCE(SUM(amount_pence), 0) AS n FROM payouts WHERE user_id = ? AND funded_at IS NOT NULL AND status NOT IN ('returned', 'failed', 'canceled')").bind(creatorId).first<{ n: number }>())?.n || 0;
-  // every sale's share still credited, oldest first (GBP: the only currency paid out)
-  const shares = (await env.DB.prepare(`SELECT l.ref, SUM(l.amount_cents) AS left_, MIN(l.created_at) AS at, x.project_id, x.status, x.risk_hold FROM creator_ledger l JOIN purchases x ON x.id = l.ref
-      WHERE l.user_id = ? AND l.currency = 'gbp' GROUP BY l.ref ORDER BY at, l.ref`).bind(creatorId).all<{ ref: string; left_: number; at: number; project_id: string; status: string; risk_hold: string | null }>()).results;
-  let withdrawn = paid, n = 0;
-  for (const r of shares) {
-    const covered = Math.min(Math.max(0, r.left_), withdrawn);
-    withdrawn -= covered;
-    if (r.project_id !== gameId || r.status !== 'paid' || r.left_ - covered <= 0 || (r.risk_hold && !r.risk_hold.startsWith('resolved:'))) continue;
-    // exactly what is left of it (owner decision 2026-12-13): £70 of a £170 sale of which £100 was withdrawn
-    await holdSale(env, 'game', r.ref, reason, covered);
+  let n = 0;
+  // every sale's share still credited, oldest first, games and build skills alike (audit A-09: skill sales were left
+  // out, so a withdrawal was counted against the game's sales and less of the game was held)
+  for (const r of await withdrawnBySale(env, creatorId)) {
+    if (r.item !== 'game' || r.project_id !== gameId || r.status !== 'paid' || r.left <= 0 || (r.risk_hold && !r.risk_hold.startsWith('resolved:'))) continue;
+    // exactly what is left of it (owner decision 2026-12-13): £70 of a £170 sale of which £100 was withdrawn. A sale
+    // wholly withdrawn is held too, with nothing to take out now, so a withdrawal that comes back stays held with it
+    // (risk review v1, P0-04)
+    await holdSale(env, 'game', r.ref, reason, r.covered);
     n++;
   }
   return n;

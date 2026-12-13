@@ -35,6 +35,10 @@ export const isCategory = (c: unknown): c is Category => typeof c === 'string' &
 
 /** How far back a takedown refunds buyers. */
 export const TAKEDOWN_REFUND_DAYS = 60;
+/** SQL (purchase p, its game g): a purchase a takedown refunds: made inside the takedown's window, from its start
+ *  (removal_refund_since) up to the takedown itself (risk review v1, P0-03: a buyer of the fixed version that came back
+ *  was refunded by the old takedown's job). */
+export const TAKEDOWN_PURCHASE = "g.takedown_category IS NOT NULL AND g.takedown_category != 'minor' AND p.created_at >= COALESCE(g.removal_refund_since, 0) AND p.created_at <= COALESCE(g.takedown_at, p.created_at)";
 const DAY = 86400000;
 
 /**
@@ -62,7 +66,9 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
     else await logEvent(env, p.id, 'offline', `Held offline until fixed (${why})`.slice(0, 300), p.live_version, actor);
     return { category, severity: v.severity, refunded_from: null as number | null, held: 0, removed: false };
   }
-  const since = at - TAKEDOWN_REFUND_DAYS * DAY, refund = p.price_cents > 0 ? 1 : 0;
+  // Every buyer-harming or serious takedown refunds the paid purchases of its window, whatever the price is now (risk
+  // review v1, P1-11: a game set to free just before a fraud takedown refunded nobody); the job refunds paid purchases only.
+  const since = at - TAKEDOWN_REFUND_DAYS * DAY, refund = 1;
   if (v.severity === 'serious') {
     await env.DB.prepare("UPDATE projects SET status = 'removed', removed_reason = ?, removal_refunds = ?, removal_refund_since = ?, owners_only = 0, takedown_category = ?, takedown_at = ?, updated_at = ? WHERE id = ?")
       .bind(why, refund, since, category, at, at, p.id).run();
@@ -85,12 +91,29 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
  * read from Stripe yet is charged once it is. Runs with the removal-refund job.
  */
 export async function chargeTakedownFees(env: Env, max = 50): Promise<number> {
-  const rows = (await env.DB.prepare(`SELECT p.id, p.owner_id, p.processing_cents AS fee, g.takedown_category AS cat FROM purchases p JOIN projects g ON g.id = p.project_id
-      WHERE g.takedown_category IS NOT NULL AND g.takedown_category != 'minor' AND p.status = 'refunded' AND p.refunded_at >= g.takedown_at AND p.created_at >= COALESCE(g.removal_refund_since, 0)
-        AND p.processing_cents > 0 AND p.currency = ?1 AND NOT EXISTS (SELECT 1 FROM creator_ledger l WHERE l.event_key = 'takedown_fee:' || p.id) LIMIT ?2`).bind(CURRENCY, max).all<{ id: string; owner_id: string; fee: number; cat: string }>()).results;
+  // Only sales the takedown's own refund job refunded (risk review v1, P0-03/D2): bought inside the takedown's window
+  // (before it, not after a fixed version came back) and refunded by a removal request. Each charge is keyed on the
+  // refund that made it (the sale's refund_token), so a refund that later fails gives the fee back (below) and a refund
+  // made again charges it again once.
+  const rows = (await env.DB.prepare(`SELECT p.id, p.owner_id, p.processing_cents AS fee, g.takedown_category AS cat, p.refund_token AS tok FROM purchases p JOIN projects g ON g.id = p.project_id
+      WHERE ${TAKEDOWN_PURCHASE} AND p.status = 'refunded' AND p.refunded_at >= g.takedown_at
+        AND EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.origin = 'removal' AND q.status = 'refunded')
+        AND p.processing_cents > 0 AND p.currency = ?1 AND NOT EXISTS (SELECT 1 FROM creator_ledger l WHERE l.event_key IN ('takedown_fee:' || p.id, 'takedown_fee:' || p.id || ':' || COALESCE(p.refund_token, ''))) LIMIT ?2`).bind(CURRENCY, max).all<{ id: string; owner_id: string; fee: number; cat: string; tok: string | null }>()).results;
   let n = 0;
+  // a fee charged for a refund that did not stand (the sale is paid again, or refunded again by another refund) comes back
+  const back = (await env.DB.prepare(`SELECT l.user_id, l.amount_cents, l.event_key, l.ref FROM creator_ledger l JOIN purchases p ON l.event_key LIKE 'takedown_fee:' || p.id || ':%'
+      WHERE l.kind = 'adjustment' AND l.amount_cents < 0 AND (p.status != 'refunded' OR l.event_key != 'takedown_fee:' || p.id || ':' || COALESCE(p.refund_token, ''))
+        AND NOT EXISTS (SELECT 1 FROM creator_ledger b WHERE b.event_key = 'back:' || l.event_key) LIMIT ?1`).bind(max).all<{ user_id: string; amount_cents: number; event_key: string; ref: string }>()).results;
+  for (const b of back) {
+    const t = now();
+    await env.DB.batch([
+      env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES (?, 'adjustment', ?, ?, 'Takedown refund did not go through: payment fee given back', ?, ?, ?, ?)")
+        .bind(b.user_id, -b.amount_cents, b.ref, t, t, CURRENCY, `back:${b.event_key}`),
+      ...journal(env, `back:${b.ref}`, 'adjustment', [['creator_payable', b.amount_cents], ['platform_adjustment', -b.amount_cents]], { evidence: `refund of ${b.ref} did not stand`, at: t }),
+    ]);
+  }
   for (const r of rows) {
-    const ref = `takedown_fee:${r.id}`, t = now();
+    const ref = `takedown_fee:${r.id}:${r.tok || ''}`, t = now();
     const [ins] = await env.DB.batch([
       env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES (?, 'adjustment', ?, ?, ?, ?, ?, ?, ?)")
         .bind(r.owner_id, -r.fee, ref, `Payment fee of a sale refunded after a takedown (${r.cat})`, t, t, CURRENCY, ref),
