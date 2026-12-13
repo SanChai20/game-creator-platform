@@ -1,4 +1,5 @@
 // The web app's API: accounts, marketplace, play sessions, purchases, the creator console and billing.
+import { ownerLedger, projectEntries, projectFigures } from '../project-ledger';
 import { prohibitedAddress, prohibitedPlace, requestPlace } from '../regions';
 import { disputeFees, stripePayoutFailed, stripePayoutPaid, wiseBalanceUpdate } from '../cash';
 import { dropGrantLinks } from '../grant-links';
@@ -3422,6 +3423,21 @@ api.get('/console/projects/:id/revenue/orders', async (c) => {
   await rateLimit(c.env, 'revexport:' + u.id, 30, 3600);
   const rows = await c.env.DB.prepare(ORDERS_SQL).bind(p.owner_id, 20000, 0, p.id).all();
   return c.json({ orders: rows.results });
+});
+
+// Each project's own ledger (src/project-ledger.ts): the project's figures and lines, for whoever may see its finances.
+// Only this project's rows of its owner: never the owner's total, withdrawals or other games.
+api.get('/console/projects/:id/ledger', async (c) => {
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'finance_read');
+  const pg = parsePage((k) => c.req.query(k), 15, 100);
+  const [figures, lines] = await Promise.all([projectFigures(c.env, p.owner_id, p.id), projectEntries(c.env, p.owner_id, p.id, pg.limit, pg.offset)]);
+  return c.json({ figures, entries: lines.entries, ...pageMeta(lines.total, pg.page, pg.per_page) });
+});
+
+// The owner's ledger split by project, with the account's own lines (withdrawals, adjustments). Owner only.
+api.get('/console/earnings/by-project', async (c) => {
+  const u = requireUser(c);
+  return c.json(await ownerLedger(c.env, u.id));
 });
 
 api.get('/console/earnings/by-game', async (c) => {

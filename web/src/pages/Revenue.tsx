@@ -5,7 +5,7 @@ import { api, Fail, num, t, gbp, useAct, useData } from '../lib';
 import { Bars, Button, ChartBlock, EmptyState, Icon, ListPager, Segmented, Stat, StatusBadge, Table, useClientPage } from '../ui';
 import { Skeleton, SkBars, SkT, SkTable } from '../ui/skeleton';
 import { ProjectIdentity } from './ProjectIdentity';
-import { OrdersCard } from './Earnings';
+import { OrdersCard, ProjectLedgerCard } from './Earnings';
 
 type By = 'day' | 'month' | 'year';
 type Days = '7' | '30' | '90' | '365';
@@ -154,6 +154,7 @@ export function Revenue({ id }: { id: string }) {
             <ListPager flush page={pg.page} total={pg.total} perPage={pg.perPage} onPage={pg.setPage} />
           </section>
 
+          <ProjectLedgerCard project={id} />
           <OrdersCard stamp={0} project={id} actions={<Button size="sm" loading={busy === 'orders'} onClick={() => void exportOrders()}><Icon kind="download" />{t('Export all orders (CSV)', '导出全部订单 (CSV)')}</Button>} />
         </>
       )}

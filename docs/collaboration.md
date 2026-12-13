@@ -121,6 +121,14 @@ strings are cut to 120 characters. Nobody can edit or delete rows; they are dele
 admins read it (`audit_log`) at `GET /api/collab/projects/:id/audit` and on the team page's Activity tab; refund rows
 (`sensitive`) show their before/after only to people with finance read.
 
+Per-project ledgers (`src/project-ledger.ts`, no migration): the owner keeps one balance and payout account. Each
+`creator_ledger` row of a sale (the sale, its processing fee, refunds, disputes, a takedown's fee via
+`takedown_fee:<purchase>`) belongs to the sale's project; withdrawals and adjustments belong to the account. The figures
+are read with `CLEARED` and the per-sale `hold_free_pence` exactly as `balanceOf` does, so the projects' earned plus the
+account's lines equal the owner's total (`tests/project-ledger.mjs`). `GET /console/projects/:id/ledger` (finance_read,
+bound to the owner and this project only) and `GET /console/earnings/by-project` (the owner). Only the owner requests
+withdrawals (owner's decision 2026-12-13).
+
 ## Workspaces and versions
 
 - **Main** is the game itself: its workspace id is the project id, its versions have `branch = NULL`, and main's newest
