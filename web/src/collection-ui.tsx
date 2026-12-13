@@ -69,8 +69,11 @@ export function CollectionsPage() {
       {title !== null && (
         <form className="hc-surface hc-pad hc-row wrap" onSubmit={(e) => { e.preventDefault(); void create(); }}>
           <Input style={{ flex: '1 1 280px' }} value={title} maxLength={80} onChange={(e) => setTitle(e.target.value)} placeholder={t('Title, such as Best 10-minute puzzlers', '标题，例如：最佳十分钟解谜游戏')} aria-label={t('Title', '标题')} autoFocus />
-          <Button variant="ink" type="submit" disabled={busy === 'new' || !title.trim()}>{t('Create', '创建')}</Button>
-          <Button variant="ghost" onClick={() => setTitle(null)}>{t('Cancel', '取消')}</Button>
+          {/* the two buttons stay together: on a narrow screen they drop below the title as one row */}
+          <div className="hc-row" style={{ flex: 'none', flexWrap: 'nowrap' }}>
+            <Button variant="ink" type="submit" disabled={busy === 'new' || !title.trim()}>{t('Create', '创建')}</Button>
+            <Button variant="ghost" onClick={() => setTitle(null)}>{t('Cancel', '取消')}</Button>
+          </div>
         </form>
       )}
 

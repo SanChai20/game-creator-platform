@@ -829,20 +829,22 @@
 .pl-2col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--grid-gap, 16px); }
 @media (max-width: 900px) {
   .pl-settings { grid-template-columns: minmax(0, 1fr); }
-  .pl-settings nav { position: static; display: flex; overflow-x: auto; }
-  .pl-settings nav a { flex: none; }
-  :root:is([data-site="play"], [data-site="creator"]) .pl-settings nav { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: 6px; overflow: visible; }
-  :root:is([data-site="play"], [data-site="creator"]) .pl-settings nav a { min-height: 44px; height: auto; max-width: 100%; padding: 6px 14px; }
-  :root:is([data-site="play"], [data-site="creator"]) .pl-settings nav a:not([aria-current="true"]):not(.on) { background: var(--fill); }
+  /* One row of compact pills that scrolls sideways, instead of a stacked list of full-width rows. */
+  .pl-settings nav { position: static; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .pl-settings nav::-webkit-scrollbar { display: none; }
+  .pl-settings nav a { flex: none; gap: 8px; height: 40px; padding: 0 14px; border-radius: var(--r-pill); font-size: var(--fs-sm); white-space: nowrap; }
+  .pl-settings nav a svg { width: 16px; height: 16px; }
+  .pl-settings nav a:not([aria-current="true"]):not(.on) { background: var(--fill); }
   :root:is([data-site="play"], [data-site="creator"]) .pl-settings .hc-seg { flex-wrap: wrap; overflow: visible; }
   .pl-2col { grid-template-columns: minmax(0, 1fr); }
   .pl-settings section { padding: 24px; }
 }
 @media (max-width: 560px) {
-  .pl-setrow { gap: 10px; flex-wrap: wrap; }
-  /* A switch stays on its label's line; only wide controls drop below. */
-  .pl-setrow:has(> :last-child :is(.switch, .hc-switch, input[type="checkbox"])), .pl-setrow:has(> :is(.switch, .hc-switch, input[type="checkbox"]):last-child) { flex-wrap: nowrap; }
-  .pl-setrow > :is(select, .hc-select, .input) { width: 100%; }
+  /* On a phone every control except a switch sits below its label, full width, so a list never mixes "beside" and
+     "below" (sanchai, 2026-12-13). A switch stays on its label's line. */
+  .pl-setrow { gap: 10px; flex-direction: column; align-items: stretch; }
+  .pl-setrow:has(> :last-child :is(.switch, .hc-switch, input[type="checkbox"])), .pl-setrow:has(> :is(.switch, .hc-switch, input[type="checkbox"]):last-child) { flex-direction: row; align-items: center; }
+  .pl-setrow > :is(select, .hc-select, .input) { width: 100% !important; }
 }
 
 .pl-receipts { display: grid; gap: 12px; }
