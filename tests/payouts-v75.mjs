@@ -888,3 +888,129 @@ test('re-verification F15: a suspended account after the transfer exists alerts 
   assert.match(p.hold_reason, /^prefund:/);
   assert.match(env.DB.sql.prepare("SELECT alerted_reason FROM payouts WHERE id = ?").get(q.id).alerted_reason, /^prefund:/);
 });
+
+// ---- daily payment check 2026-12-13 items 1–2, re-review R06/R10/R12: the last gate before money moves ------------------
+const tid = (env, id) => env.DB.sql.prepare('SELECT wise_transfer_id FROM payouts WHERE id = ?').get(id).wise_transfer_id;
+for (const [name, change, reason] of [
+  ['the account is suspended', (env) => env.DB.sql.exec("UPDATE users SET status = 'suspended' WHERE id = 'u_maker'"), 'prefund:account_restricted'],
+  ['the tax form expires', (env) => env.DB.sql.exec("UPDATE payout_profiles SET tax_form = 'W-8BEN', tax_expires_at = 1 WHERE user_id = 'u_maker'"), 'prefund:tax_form_expired'],
+  ['the payout account changes', (env) => env.DB.sql.exec(`UPDATE payout_profiles SET recipient_usable_at = ${Date.now() + DAY} WHERE user_id = 'u_maker'`), 'prefund:recipient_change_hold'],
+]) {
+  test(`R06 re-review: when ${name} while the transfer is being created, the first funding does not go`, async () => {
+    const { env, wise, q } = await readyToWithdraw(S);
+    const create = wise.createTransfer.bind(wise);
+    wise.createTransfer = async (a) => { const t = await create(a); change(env); return t; };
+    const cash = wise.cash;
+    await P.runPayouts(env, S, wise);
+    const r = payout(env, q.id);
+    assert.deepEqual([r.status, r.funded_at, r.hold_reason], ['funding', null, reason]);
+    assert.equal([...wise.transfers.values()][0].funded, false);
+    assert.equal(wise.cash, cash, 'no cash moved');
+  });
+}
+
+test('R06 re-review: a funding retry keeps the reserve floor; the control with enough cash funds', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  wise.fundAnswer = { status: 'REJECTED', errorCode: 'security.step_required' };
+  await P.runPayouts(env, S, wise);
+  const debit = env.DB.sql.prepare('SELECT source_debit_pence FROM payouts WHERE id = ?').get(q.id).source_debit_pence;
+  wise.cash = S.payout_reserve_floor_cents + debit - 1;   // one penny short once the floor is kept
+  await P.runPayouts(env, S, wise);
+  assert.deepEqual([payout(env, q.id).funded_at, payout(env, q.id).hold_reason], [null, 'insufficient_cash']);
+  assert.equal(wise.cash, S.payout_reserve_floor_cents + debit - 1);
+  wise.cash += 1;
+  await P.runPayouts(env, S, wise);
+  assert.ok(payout(env, q.id).funded_at, 'funded once the floor is covered');
+  assert.equal(wise.cash, S.payout_reserve_floor_cents);
+});
+
+test('daily check item 1: a consumer that lost the payouts lease while creating the transfer does not fund', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  const create = wise.createTransfer.bind(wise);
+  // the run's lease ran out during a slow call and another consumer took it
+  wise.createTransfer = async (a) => { const t = await create(a); env.DB.sql.exec("UPDATE job_locks SET holder = 'next', expires_at = 9e15 WHERE name = 'payouts'"); return t; };
+  const out = await P.runPayouts(env, S, wise);
+  assert.equal(out.lease_lost, 1);
+  assert.equal(payout(env, q.id).funded_at, null);
+  assert.equal([...wise.transfers.values()][0].funded, false);
+  // the next holder follows it from Wise's record and funds it once
+  env.DB.sql.exec("DELETE FROM job_locks");
+  wise.createTransfer = create;
+  await P.runPayouts(env, S, wise);
+  assert.ok(payout(env, q.id).funded_at);
+  assert.equal([...wise.transfers.values()].filter((t) => t.funded).length, 1);
+});
+
+test('daily check item 1: a webhook holds the payouts lease as long as a run and renews it before funding', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  wise.fundAnswer = { status: 'REJECTED', errorCode: 'security.step_required' };
+  await P.runPayouts(env, S, wise);
+  const seen = [];
+  const get = wise.getTransfer.bind(wise);
+  wise.getTransfer = async (id) => { seen.push(env.DB.sql.prepare("SELECT expires_at FROM job_locks WHERE name = 'payouts'").get()?.expires_at - Date.now()); return get(id); };
+  assert.equal(await P.wiseEvent(env, S, 'dlv_lease', tid(env, q.id), 'incoming_payment_waiting', wise), 'funded');
+  assert.ok(seen[0] > 4 * 60000, 'the webhook lease lasts minutes, like a run, not 60 seconds');
+});
+
+test('R12 re-review: a lower quote and its wait are one write; a stored quote below the authorised amount is never funded', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  const min = env.DB.sql.prepare('SELECT min_receipt FROM payouts WHERE id = ?').get(q.id).min_receipt;
+  // left by an older run that stopped between the two writes: the lower quote on an authorised payout
+  env.DB.sql.exec(`UPDATE payouts SET target_estimate = ${min - 1}, quote_expires_at = ${Date.now() + DAY} WHERE id = '${q.id}'`);
+  await P.runPayouts(env, S, wise);
+  const r = payout(env, q.id);
+  assert.deepEqual([r.status, r.hold_reason, r.funded_at], ['reauth', 'quote_changed', null]);
+  assert.ok(r.action_due_at > Date.now());
+  assert.equal(wise.transfers.size, 0);
+  assert.match(readFileSync(new URL('../src/payouts.ts', import.meta.url), 'utf8'), /\.\.\.quote, status: 'reauth'/);
+});
+
+test('daily check item 2: Wise events that keep failing never hold the queue; after 8 tries they are set aside and admins told', async () => {
+  const { env, wise, q } = await readyToWithdraw(S);
+  await P.runPayouts(env, S, wise);
+  const good = tid(env, q.id);
+  // 20 older events whose follow-up throws: Wise answers 403 for their transfers
+  const cols = env.DB.sql.prepare('PRAGMA table_info(payouts)').all().map((c) => c.name);
+  const own = { id: 'po_bad', wise_transfer_id: 'bad', customer_transaction_id: 'ctx_bad', user_id: 'u_bad' };
+  const sel = cols.map((c) => own[c] ? '?' : c).join(', ');
+  for (let i = 0; i < 20; i++) {
+    env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES (?, ?, 'X', '', 'user', 'active', 0)").run('u_bad' + i, `x${i}@x.test`);
+    env.DB.sql.prepare(`INSERT INTO payouts (${cols.join(', ')}) SELECT ${sel} FROM payouts WHERE id = ?`).run(...cols.filter((c) => own[c]).map((c) => own[c] + i), q.id);
+    await P.storeWiseEvent(env, 'dlv_bad' + i, 'bad' + i, 'outgoing_payment_sent');
+  }
+  const get = wise.getTransfer.bind(wise);
+  wise.getTransfer = async (id) => { if (String(id).startsWith('bad')) { const e = new Error('Payout service: forbidden'); e.code = 'wise_error'; e.status = 403; throw e; } return get(id); };
+  // then one ordinary event
+  wise.transfers.get(good).status = 'outgoing_payment_sent';
+  await P.storeWiseEvent(env, 'dlv_good', good, 'outgoing_payment_sent');
+  env.DB.sql.exec("UPDATE wise_events SET received_at = received_at + 1000 WHERE id = 'dlv_good'");
+  const ev = (id) => env.DB.sql.prepare('SELECT processed_at, attempts, retry_at, dead_at, last_error FROM wise_events WHERE id = ?').get(id);
+  await P.runPayouts(env, S, wise);   // the 20 failing ones take the first window and are put back with a wait
+  assert.equal(ev('dlv_bad0').attempts, 1);
+  assert.ok(ev('dlv_bad0').retry_at > Date.now());
+  assert.match(ev('dlv_bad0').last_error, /forbidden/);
+  await P.runPayouts(env, S, wise);   // the ordinary event is no longer kept out
+  assert.ok(ev('dlv_good').processed_at, 'the ordinary event is followed');
+  assert.equal(env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q.id).status, 'sent');
+  devOutbox.length = 0;
+  for (let k = 0; k < 7; k++) { env.DB.sql.exec("UPDATE wise_events SET retry_at = 0 WHERE dead_at IS NULL AND processed_at IS NULL"); await P.runPayouts(env, S, wise); }
+  assert.equal(ev('dlv_bad0').attempts, P.WISE_EVENT_TRIES);
+  assert.ok(ev('dlv_bad0').dead_at, 'set aside after 8 tries');
+  assert.equal(ev('dlv_bad0').processed_at, null);
+  assert.ok(devOutbox.some((m) => /set aside/.test(m.subject || '')), 'admins are told');
+  const before = ev('dlv_bad0').attempts;
+  env.DB.sql.exec("UPDATE wise_events SET retry_at = 0");
+  await P.runPayouts(env, S, wise);
+  assert.equal(ev('dlv_bad0').attempts, before, 'a set-aside event is not taken again');
+});
+
+test('R10 re-review: an event for a transfer the platform does not know yet is kept and retried for a day, then closed', async () => {
+  const { env, wise } = await readyToWithdraw(S);
+  assert.equal(await P.wiseEvent(env, S, 'dlv_unk', 'not_yet', 'outgoing_payment_sent', wise), 'unmatched');
+  const ev = () => env.DB.sql.prepare("SELECT processed_at, attempts FROM wise_events WHERE id = 'dlv_unk'").get();
+  assert.equal(ev().processed_at, null);
+  assert.equal(ev().attempts, 1);
+  env.DB.sql.exec(`UPDATE wise_events SET received_at = ${Date.now() - 2 * DAY}, retry_at = 0 WHERE id = 'dlv_unk'`);
+  await P.runPayouts(env, S, wise);
+  assert.ok(ev().processed_at, 'closed as not ours after a day');
+});
