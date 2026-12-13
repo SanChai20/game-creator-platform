@@ -49,8 +49,16 @@ the model, where it lives in the code, the cutover, and what a person has to do 
   wait. With no reserve floor approved, nothing is funded.
 - **Payout accounts.** A changed account can be used 48 hours later, and the creator is emailed. A step the creator has
   to take on an unfunded withdrawal must be taken within 7 days, or it is cancelled and the amount returned.
-- **Closing an account.** An admin can pay a final settlement below £100 once checks are complete; an account with
-  earnings or a withdrawal on its way cannot be self-deleted.
+- **Closing an account.** An account with earnings or a withdrawal on its way cannot be self-deleted. When an account
+  or agreement ends, an admin starts a final settlement (Admin, Money, Final settlement; `src/settlement.ts`):
+  - the payout account linked at that moment is locked and is the only one paid; payee details cannot change until the
+    settlement ends;
+  - the creator gets a one-time link at the account's email (valid 7 days), so they do not need to sign in;
+  - each sale is split into payable now, due later (the new-creator reserve at its normal date, a sale still clearing)
+    and held (identity, tax, sanctions or risk checks, a sale under review); nothing is paid early;
+  - the creator authorises a final withdrawal (no minimum) from the link; the payout run checks everything again;
+  - a daily round emails a new link when another part becomes payable, tells admins once about a payment that came
+    back, and closes the settlement when nothing is owed and nothing is on its way.
 - **Phases.** Phase 1 uses a pre-approved sandbox fixture creator, which never counts against a live Stripe key or the
   live Wise API. Phase 2 records identity, tax and sanctions reviews. Paying out to Alipay in mainland China is behind
   its own switch (`payout_alipay_enabled`, off).

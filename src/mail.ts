@@ -239,3 +239,14 @@ export async function shelfRequestDecidedMail(env: Env, pid: string, approved: b
     : [`Your request to move ${r.title} to the main store was declined.`, ...(answer ? [`Why: ${answer}`] : []), 'It stays on the New shelf and still moves by itself once players stick with it.'];
   return simpleMail(env, r.email, r.name || '', approved ? `${r.title} is on the main store` : `your request for ${r.title} was declined`, lines, { href: `${creatorOriginOf(env)}/console/p/${r.id}`, label: 'Open the game in your console' });
 }
+
+/** A final settlement link (src/settlement.ts): sent only to the email the account had when the settlement started, so a
+ *  creator who can no longer sign in can confirm who they are and authorise the payment to their linked payout account. */
+export async function settlementLinkMail(env: Env, to: string, name: string, token: string, v: { until: number; first: boolean; account: string }): Promise<boolean> {
+  const until = new Date(v.until).toISOString().slice(0, 16).replace('T', ' ');
+  return simpleMail(env, to, name, v.first ? 'your final earnings settlement' : 'more of your final settlement is ready', [
+    v.first ? 'Your creator account or agreement has ended, and we owe you earnings. You do not need to sign in to receive them.' : 'Another part of your final settlement can now be paid.',
+    `Open the link below to see what is paid now and what follows later, and to authorise the payment to your linked payout account (${v.account}). Payments go only to that account; it cannot be changed during the settlement.`,
+    `The link works once, until ${until} UTC. If you did not expect this email, you can ignore it.`,
+  ], { href: `${creatorOriginOf(env)}/settle/${token}`, label: 'Open your settlement' });
+}

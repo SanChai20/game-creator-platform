@@ -753,8 +753,8 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   const review = (f: any, on: boolean) => act('v' + f.user_id, async () => { await api(`/admin/payouts/profiles/${f.user_id}/review`, { body: on ? { identity: 'approved', tax: 'approved' } : { identity: 'rejected', tax: 'rejected' } }); await reload(); }, on ? t('Identity and tax checks recorded as passed.', '已记录身份与税务审核通过。') : t('Recorded as not eligible.', '已记录为不符合条件。'));
   const run = () => act('run', async () => { await api('/admin/payouts/run', { body: {} }); await reload(); }, t('Withdrawals checked.', '已检查提现。'));
-  // a final settlement when a creator's account or agreement ends: what is available, even below the minimum
-  const settle = (f: any) => act('f' + f.user_id, async () => { await api(`/admin/payouts/final/${f.user_id}`, { body: {} }); await reload(); }, t('Final settlement quoted. The creator authorises it in their console.', '已生成最终结算报价，由创作者在控制台授权。'));
+  // a final settlement when a creator's account or agreement ends (src/settlement.ts)
+  const [fin, setFin] = useState<any>(null);
   const [note, setNote] = useState('');
   const release = (h: any) => act('h' + h.id, async () => { await api(`/admin/payouts/${h.hold === 'risk' ? 'risk' : 'settlement'}-holds/${h.item}/${h.id}/release`, { body: { note } }); setNote(''); await reload(); }, t('Hold released.', '已解除暂扣。'));
   // v7.5 review results on a creator's payout profile: references and results only
@@ -819,13 +819,14 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
                     {f.payout_locked_at && <Button size="sm" disabled={busy === 'u' + f.user_id} onClick={() => act('u' + f.user_id, async () => { await api(`/admin/payouts/profiles/${f.user_id}/unlock`, { body: {} }); await reload(); }, t('Payout details unlocked.', '收款资料已解锁。'))}>{t('Unlock payout details', '解锁收款资料')}</Button>}
                     {f.eligibility !== 'approved' && <Button size="sm" variant="primary" disabled={busy === 'v' + f.user_id} onClick={() => review(f, true)}>{t('Mark checked', '标记已核对')}</Button>}
                     {f.eligibility !== 'rejected' && <Button size="sm" disabled={busy === 'v' + f.user_id} onClick={() => review(f, false)}>{t('Not eligible', '不符合条件')}</Button>}
-                    {f.eligibility === 'approved' && f.recipient_verified_at && <Button size="sm" variant="ghost" disabled={busy === 'f' + f.user_id} onClick={() => settle(f)}>{t('Final settlement', '最终结算')}</Button>}
+                    {f.recipient_verified_at && <Button size="sm" variant="ghost" onClick={() => setFin(f)}>{t('Final settlement', '最终结算')}</Button>}
                     <Button size="sm" variant="ghost" onClick={() => openChecks(f)}>{t('Checks', '审核')}</Button>
                     <Button size="sm" variant="ghost" onClick={() => setAdj({ user: f.user_id, name: f.name || f.email, amount: '', note: '', key: crypto.randomUUID() })}>{t('Adjust earnings', '调整收益')}</Button>
                   </div></td>
                 </tr>)}</tbody>
               </Table>
             )}
+            {fin && <FinalSettlement f={fin} onClose={() => setFin(null)} onChanged={reload} />}
             {chk && (
               <Notice title={t('Checks: {name}', '审核：{name}', { name: chk.f.name || chk.f.email || chk.f.legal_name })} actions={<Button size="sm" variant="ghost" onClick={() => setChk(null)}>{t('Close', '关闭')}</Button>}>
                 <div className="hc-col" style={{ gap: 10 }}>
@@ -900,6 +901,51 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
 /** US sanctions screening (src/sanctions.ts): OFAC's lists, refreshed daily. A close name with a matching country holds
  *  that creator's withdrawals until an admin clears it (another person) or confirms it; a close name alone is listed
  *  under "Recorded only" and holds nothing. */
+/** A creator's final settlement (src/settlement.ts): each sale split into payable now, due later and held; starting one
+ *  locks the payout account and emails the creator a one-time link; a new link; closing it by hand. */
+function FinalSettlement({ f, onClose, onChanged }: { f: any; onClose: () => void; onChanged: () => void }) {
+  const { busy, act } = useAct();
+  const { data, reload } = useData<any>(`/admin/payouts/final/${f.user_id}`);
+  const [reason, setReason] = useState(''), [note, setNote] = useState('');
+  const st = data?.settlement, open = st?.status === 'open', a = data?.allocation;
+  const start = () => act('fs', async () => { await api(`/admin/payouts/final/${f.user_id}`, { body: { reason } }); setReason(''); await reload(); onChanged(); }, t('Settlement started. The creator was emailed a link.', '结算已开始，已向创作者发送链接邮件。'));
+  const resend = () => act('fs', async () => { await api(`/admin/payouts/final/${f.user_id}/resend`, { body: {} }); await reload(); }, t('A new link was emailed.', '已发送新链接邮件。'));
+  const cancel = () => act('fs', async () => { await api(`/admin/payouts/final/${f.user_id}/cancel`, { body: { note } }); setNote(''); await reload(); onChanged(); }, t('Settlement closed.', '结算已关闭。'));
+  return (
+    <Notice title={t('Final settlement: {name}', '最终结算：{name}', { name: f.name || f.email || f.legal_name })} actions={<Button size="sm" variant="ghost" onClick={onClose}>{t('Close', '关闭')}</Button>}>
+      {!data ? <p className="hc-mute">…</p> : (
+        <div className="hc-col" style={{ gap: 10 }}>
+          <p className="hc-small">{st ? t('{status} since {at}. Paid only to {account}. Link sent to {email} ({n} sent){active}.', '{status}，开始于 {at}。只支付到 {account}。链接发送至 {email}（已发 {n} 次）{active}。', {
+            status: open ? t('Open', '进行中') : st.status === 'done' ? t('Done', '已完成') : t('Closed', '已关闭'), at: dateTime(st.created_at), account: st.recipient_summary || '—', email: st.email, n: st.links_sent,
+            active: st.link_active ? t(', active until {until}', '，有效期至 {until}', { until: dateTime(st.link_expires_at) }) : '' }) : t('No settlement yet. Starting one locks the payout account linked now and emails the creator a one-time link; the reserve is paid at its normal date.', '尚未开始结算。开始后会锁定当前绑定的收款账户，并向创作者发送一次性链接；准备金按正常日期支付。')}</p>
+          {a && <p className="hc-small">{t('Payable now {now} · due later {later} · held {held}{hold} · already paid {paid}{offset}', '现在可付 {now} · 稍后到期 {later} · 暂扣 {held}{hold} · 已支付 {paid}{offset}', {
+            now: gbp(a.payable_now), later: gbp(a.totals.reserve + a.totals.clearing), held: gbp(a.totals.held), hold: a.hold ? ` (${a.hold})` : '', paid: gbp(a.totals.paid), offset: a.totals.offset ? t(' · owed back {n}', ' · 待扣回 {n}', { n: gbp(a.totals.offset) }) : '' })}{a.next_due ? ' · ' + t('next due {d}', '下一笔到期 {d}', { d: dateTime(a.next_due) }) : ''}</p>}
+          {a?.sales?.length > 0 && <Table dense>
+            <thead><tr><th>{t('Sale', '销售')}</th><th className="n">{t('Earned', '收益')}</th><th className="n">{t('Paid', '已付')}</th><th className="n">{t('Now', '现在')}</th><th className="n">{t('Reserve', '准备金')}</th><th className="n">{t('Clearing', '结算中')}</th><th className="n">{t('Held', '暂扣')}</th></tr></thead>
+            <tbody>{a.sales.map((x: any) => <tr key={x.ref}><td className="hc-small hc-mono">{x.ref}<div className="hc-mute">{dateTime(x.created_at)}</div></td><td className="n">{gbp(x.earned)}</td><td className="n">{gbp(x.paid)}</td><td className="n">{gbp(x.now)}</td>
+              <td className="n">{x.reserve ? <>{gbp(x.reserve)}<div className="hc-small hc-mute">{dateTime(x.reserve_due)}</div></> : '—'}</td>
+              <td className="n">{x.clearing ? <>{gbp(x.clearing)}<div className="hc-small hc-mute">{dateTime(x.clearing_due)}</div></> : '—'}</td>
+              <td className="n">{x.held ? <>{gbp(x.held)}<div className="hc-small hc-mute">{x.held_reason}</div></> : '—'}</td></tr>)}</tbody>
+          </Table>}
+          {data.payouts?.length > 0 && <p className="hc-small hc-mute">{data.payouts.map((p: any) => `${p.id} ${gbp(p.amount_pence)} ${p.status}${p.hold_reason ? ` (${p.hold_reason})` : ''}`).join(' · ')}</p>}
+          {!open ? (
+            <div className="hc-row" style={{ gap: 6 }}>
+              <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t('Why the account or agreement ended', '账户或协议终止的原因')} />
+              <Button size="sm" variant="primary" disabled={!reason.trim() || busy === 'fs'} onClick={start}>{t('Start settlement', '开始结算')}</Button>
+            </div>
+          ) : (
+            <div className="hc-row" style={{ gap: 6 }}>
+              <Button size="sm" disabled={busy === 'fs'} onClick={resend}>{t('Email a new link', '发送新链接')}</Button>
+              <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('Why you close it', '关闭原因')} />
+              <Button size="sm" variant="ghost" disabled={!note.trim() || busy === 'fs'} onClick={cancel}>{t('Close settlement', '关闭结算')}</Button>
+            </div>
+          )}
+        </div>
+      )}
+    </Notice>
+  );
+}
+
 function MoneySanctions({ stamp }: { stamp: number }) {
   const { busy, act } = useAct();
   const [all, setAll] = useState(false);

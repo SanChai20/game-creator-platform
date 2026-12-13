@@ -1059,5 +1059,6 @@ test('R07 re-review: the admin final settlement offers what can be withdrawn (re
   await assert.rejects(P.requestPayout(env, RES, 'u_maker', bal.available, wise, { final: true }), (e) => e.code === 'payout_amount');
   const q = await P.requestPayout(env, RES, 'u_maker', w.available, wise, { final: true });
   assert.equal(q.amount_pence ?? env.DB.sql.prepare('SELECT amount_pence FROM payouts WHERE id = ?').get(q.id).amount_pence, 10200);
-  assert.match(readFileSync(new URL('../src/routes/admin.ts', import.meta.url), 'utf8'), /payouts\/final[\s\S]{0,200}withdrawable\(/);
+  // the final settlement (src/settlement.ts) pays no more than a withdrawal allows: tests/settlement.mjs
+  assert.match(readFileSync(new URL('../src/settlement.ts', import.meta.url), 'utf8'), /payable = hold \? 0 : Math\.min\(sum\('now'\), w\.available\)/);
 });

@@ -27,6 +27,7 @@ import { devMailOn, devOutbox, moneyAlertMail, payoutActionMail, testMailbox } f
 import { retryInbox } from '../stripe-inbox';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
 import { applyDispute, journal, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
+import { linkAuthorize, linkQuote, linkView } from '../settlement';
 import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
@@ -3086,6 +3087,17 @@ api.post('/console/safety/:id', async (c) => {
   if (!(await answerSafety(c.env, u.id, c.req.param('id'), yes))) throw new AppError(409, 'This check was already answered.', 'answered');
   if (!yes) { await cancelUnfunded(c.env, u.id, 'Cancelled: you told us recent changes to your account were not you'); await endOtherSessions(c, u.id); }
   return c.json({ ok: true });
+});
+
+// A final settlement opened from its emailed link (src/settlement.ts): the creator may no longer be able to sign in, so
+// holding the link sent to the account's email is the check. Rate-limited per network so a link cannot be guessed.
+const settleLimit = (c: Ctx) => rateLimit(c.env, 'settle:' + clientNet(c.req.raw), 60, 3600);
+api.get('/settlement/:token', async (c) => { await settleLimit(c); return c.json(await linkView(c.env, c.req.param('token'))); });
+api.post('/settlement/:token/quote', async (c) => { await settleLimit(c); return c.json({ ok: true, quote: await linkQuote(c.env, c.req.param('token')) }); });
+api.post('/settlement/:token/authorize', async (c) => {
+  await settleLimit(c);
+  const b = await c.req.json<{ id?: string }>().catch(() => ({} as { id?: string }));
+  return c.json(await linkAuthorize(c.env, c.req.param('token'), String(b.id || '')));
 });
 
 // A creator's request for a review of a risk decision on their account (risk model design §9).

@@ -90,6 +90,7 @@ const Revenue = lazyNamed(() => import('./pages/Revenue'), 'Revenue');
 const Team = lazyNamed(() => import('./pages/Team'), 'Team');
 const TeamProject = lazyNamed(() => import('./pages/Team'), 'TeamProject');
 const Earnings = lazyNamed(() => import('./pages/Earnings'), 'Earnings');
+const Settle = lazyNamed(() => import('./pages/Settle'), 'Settle');
 const Workbench = lazyNamed(() => import('./pages/Workbench'), 'Workbench');
 const CreatorStore = lazyNamed(() => import('./pages/CreatorStore'), 'CreatorStore');
 const SkillPage = lazyNamed(() => import('./pages/CreatorStore'), 'SkillPage');
@@ -862,6 +863,8 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   const shared = SharedRoutes();
   if (shared) return shared;
   let m: RegExpMatchArray | null;
+  // a final settlement opened from its emailed link: no sign-in (src/settlement.ts)
+  if ((m = path.match(/^\/settle\/([A-Za-z0-9_-]{20,100})$/))) return <Settle key={m[1]} token={m[1]} />;
   if (path === '/creator-store') return <CreatorStore />;
   if ((m = path.match(/^\/creator-store\/([^/]+)$/))) return <SkillPage key={m[1]} slug={dec(m[1])} />;
   if (path === '/docs') return <Docs />;

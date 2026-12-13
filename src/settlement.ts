@@ -1,0 +1,285 @@
+// Final settlement when a creator's account or agreement ends (re-audit R07; owner's decisions, 2026-12-13).
+//
+// - Nothing is paid early: the new-creator reserve is paid at its normal date, a sale still clearing when it clears.
+// - The creator may no longer be able to sign in, so they confirm who they are through a one-time link sent to the
+//   account's email as it was when the settlement started.
+// - Money goes only to the payout account linked when the settlement started; it cannot be changed until the settlement
+//   ends (src/payouts.ts refuses a new account or new payee details while one is open).
+// - Every sale is allocated in three parts: payable now, due later (reserve or clearing, with its date), and held (an
+//   identity, tax, legal or risk check, or a sale under review), so the creator and the admin see the same breakdown.
+//
+// The payment itself is an ordinary final withdrawal (requestPayout with final: no minimum, no fee cap, the agreement
+// version the creator accepted), authorised by the creator from the link and funded by the normal payout run, which
+// checks everything again before money moves. A daily round sends a new link when another part becomes payable and
+// closes the settlement once nothing is owed and nothing is on its way.
+import { AppError, type Env } from './env';
+import { getSettings, type Settings } from './settings';
+import { CURRENCY } from './money';
+import { CLEARED, OPEN, authorizePayout, disclosure, eligible, newCreatorReserve, payoutGate, profileOf, requestPayout, withdrawable, type PayoutProfile } from './payouts';
+import { sanctionsHold } from './sanctions';
+import { openSafetyCheck } from './safety';
+import { moneyAlertMail, settlementLinkMail } from './mail';
+import { wise, type WiseApi } from './wise';
+import { now, rid, sha256, token } from './util';
+
+const DAY = 86400000;
+export const LINK_DAYS = 7;
+
+export interface SettlementRow {
+  id: string; user_id: string; status: 'open' | 'done' | 'canceled'; reason: string; recipient_id: string; recipient_summary: string | null;
+  email: string; created_by: string; created_at: number; closed_at: number | null; note: string | null;
+  link_hash: string | null; link_expires_at: number | null; link_sent_at: number | null; links_sent: number; verified_at: number | null; alerted_payout: string | null;
+}
+
+/** One sale (or a positive adjustment) split into what is payable now, what follows later and what is held. */
+export interface SaleAllocation {
+  ref: string; kind: string; created_at: number; earned: number;
+  paid: number; now: number; reserve: number; reserve_due: number | null; clearing: number; clearing_due: number | null; held: number; held_reason: string | null;
+}
+
+export interface Allocation {
+  sales: SaleAllocation[];
+  totals: { earned: number; paid: number; now: number; reserve: number; clearing: number; held: number; offset: number };
+  /** what a final withdrawal can be asked for now: 0 while a hold applies */
+  payable_now: number;
+  /** an identity, tax, legal or risk reason every part payable now waits for */
+  hold: string | null;
+  next_due: number | null;
+}
+
+type Row = { kind: string; amount: number; ref: string | null; available_at: number; created_at: number; cleared: number };
+
+/** Why nothing can be paid to this creator now, read without side effects (the payout run checks it all again). */
+async function holdReason(env: Env, s: Settings, userId: string, prof: PayoutProfile | null, recipientId: string | null, at: number): Promise<string | null> {
+  if (!s.payouts_enabled) return 'payouts_off';
+  const e = eligible(env, prof, { final: true });
+  if (!e.ok) return e.reason || 'payout_review_pending';
+  if (!prof!.wise_recipient_id || !prof!.recipient_verified_at) return 'recipient_required';
+  if (recipientId && prof!.wise_recipient_id !== recipientId) return 'recipient_changed';
+  if ((prof as PayoutProfile & { payout_locked_at?: number | null }).payout_locked_at) return 'safety_no';
+  const sx = await sanctionsHold(env, userId);
+  if (sx) return sx;
+  const gate = await payoutGate(env, s, prof!, at);
+  if (gate) return gate.reason;
+  if (await openSafetyCheck(env, userId)) return 'safety_hold';
+  const rc = await env.DB.prepare('SELECT level, manual_level, finding_level FROM risk_cases WHERE creator_id = ?').bind(userId).first<{ level: number | null; manual_level: number | null; finding_level: number | null }>();
+  if (Math.max(rc?.manual_level ?? 0, rc?.finding_level ?? 0, s.risk_model_enabled ? rc?.level ?? 0 : 0) >= 3) return 'risk_review';
+  return null;
+}
+
+/**
+ * The per-sale allocation. What has already gone out (withdrawals, negative adjustments) is taken from the oldest sales
+ * first. The new-creator reserve is spread over the sales in its window and falls due at the earlier of the sale's own
+ * reserve period ending and the creator no longer counting as new. The total payable now is exactly what a withdrawal
+ * may be asked for (src/payouts.ts withdrawable), so the breakdown never offers more than can be paid.
+ */
+export async function allocation(env: Env, s: Settings, userId: string, recipientId: string | null = null, at = now()): Promise<Allocation> {
+  const rows = (await env.DB.prepare(`SELECT l.kind, l.amount_cents AS amount, l.ref, l.available_at, l.created_at, CASE WHEN ${CLEARED} THEN 1 ELSE 0 END AS cleared
+      FROM creator_ledger l WHERE l.user_id = ?2 AND l.currency = ?3 ORDER BY l.created_at, l.id`).bind(at, userId, CURRENCY).all<Row>()).results;
+  const items = new Map<string, { ref: string; kind: string; created_at: number; earned: number; cleared: number; uncleared: number; available_at: number; past: boolean }>();
+  // a sale and everything booked against it (refund, dispute, restoration) share its ref; a positive adjustment stands alone
+  const heads = new Set(rows.filter((r) => r.ref && (r.kind === 'sale' || r.kind === 'skill_sale' || (r.kind === 'adjustment' && r.amount > 0))).map((r) => r.ref!));
+  let pool = 0;
+  for (const r of rows) {
+    if (!r.ref || !heads.has(r.ref)) { pool += r.amount; continue; }
+    let it = items.get(r.ref);
+    if (!it) items.set(r.ref, it = { ref: r.ref, kind: r.kind, created_at: r.created_at, earned: 0, cleared: 0, uncleared: 0, available_at: 0, past: true });
+    if (r.kind === 'sale' || r.kind === 'skill_sale') it.kind = r.kind;
+    it.earned += r.amount;
+    if (r.cleared) it.cleared += r.amount; else { it.uncleared += r.amount; it.available_at = Math.max(it.available_at, r.available_at); if (r.available_at > at) it.past = false; }
+  }
+  const list = [...items.values()].sort((a, b) => a.created_at - b.created_at);
+  // a sale whose debits exceed its credits (refunded after it was paid) adds its shortfall to what went out
+  for (const it of list) if (it.earned < 0) { pool += it.earned; it.cleared = 0; it.uncleared = 0; it.earned = 0; }
+  const sales: SaleAllocation[] = list.map((it) => ({ ref: it.ref, kind: it.kind, created_at: it.created_at, earned: it.earned, paid: 0, now: 0, reserve: 0, reserve_due: null,
+    clearing: 0, clearing_due: null, held: 0, held_reason: null }));
+  // what is left of each sale after what went out, oldest first, cleared parts before uncleared ones
+  let out = Math.max(0, -pool);
+  const left = list.map((it) => ({ cleared: Math.max(0, it.cleared), uncleared: Math.max(0, it.earned - Math.max(0, it.cleared)) }));
+  for (const part of ['cleared', 'uncleared'] as const) for (let i = 0; i < list.length && out > 0; i++) {
+    const take = Math.min(out, left[i][part]);
+    left[i][part] -= take; sales[i].paid += take; out -= take;
+  }
+  // the new-creator reserve, spread over the sales in its window, newest first so a rounding remainder lands on the newest
+  const nr = await newCreatorReserve(env, s, userId, at);
+  const first = list.filter((it) => it.kind === 'sale' || it.kind === 'skill_sale').reduce((m, it) => Math.min(m, it.created_at), Infinity);
+  const windowStart = at - Math.max(0, s.new_creator_reserve_days) * DAY, newUntil = first + Math.max(0, s.new_creator_days) * DAY;
+  let reserve = nr.reserve;
+  const inWindow = list.map((it, i) => ({ it, i })).filter(({ it }) => (it.kind === 'sale' || it.kind === 'skill_sale') && it.created_at > windowStart).reverse();
+  const share = (n: number) => Math.round(n * Math.min(100, Math.max(0, s.new_creator_reserve_percent)) / 100);
+  const dueOf = (created: number) => Math.min(created + Math.max(0, s.new_creator_reserve_days) * DAY, newUntil);
+  // each sale's share is kept from its own cleared part; a share it cannot cover (the sale is still clearing, or was
+  // already paid out) is kept from the newest other cleared parts, due with the sale it belongs to
+  const short: { due: number; n: number }[] = [];
+  for (const { it, i } of inWindow) {
+    const want = Math.min(reserve, share(Math.max(0, it.earned)));
+    if (want <= 0) continue;
+    const r = Math.min(want, left[i].cleared);
+    reserve -= want;
+    if (r > 0) { left[i].cleared -= r; sales[i].reserve += r; sales[i].reserve_due = dueOf(it.created_at); }
+    if (want > r) short.push({ due: dueOf(it.created_at), n: want - r });
+  }
+  if (reserve > 0) short.push({ due: dueOf(at), n: reserve });
+  for (const sh of short) for (let i = list.length - 1; i >= 0 && sh.n > 0; i--) {
+    const r = Math.min(sh.n, left[i].cleared);
+    if (r <= 0) continue;
+    left[i].cleared -= r; sh.n -= r; sales[i].reserve += r;
+    sales[i].reserve_due = Math.max(sales[i].reserve_due || 0, sh.due);
+  }
+  const prof = await profileOf(env, userId);
+  const hold = await holdReason(env, s, userId, prof, recipientId, at);
+  list.forEach((it, i) => {
+    const a = sales[i];
+    if (left[i].uncleared > 0) {
+      // still in its review period: due when it ends; past it and still not cleared: under review (refund, dispute, hold)
+      if (it.past) { a.held += left[i].uncleared; a.held_reason = 'sale_review'; } else { a.clearing = left[i].uncleared; a.clearing_due = it.available_at; }
+    }
+    if (left[i].cleared > 0) { if (hold) { a.held += left[i].cleared; a.held_reason = a.held_reason || hold; } else a.now = left[i].cleared; }
+  });
+  // the total payable now is what a withdrawal may be asked for: anything above it waits (a withdrawal on its way, a
+  // rounding difference) and is shown as held by the reserve, newest first
+  const w = await withdrawable(env, s, userId, at);
+  let over = sales.reduce((n, a) => n + a.now, 0) - (hold ? 0 : w.available);
+  for (let i = sales.length - 1; i >= 0 && over > 0; i--) {
+    const take = Math.min(over, sales[i].now);
+    sales[i].now -= take; sales[i].reserve += take; over -= take;
+    if (take > 0) sales[i].reserve_due = sales[i].reserve_due || dueOf(at);
+  }
+  const sum = (k: 'earned' | 'paid' | 'now' | 'reserve' | 'clearing' | 'held') => sales.reduce((n, a) => n + a[k], 0);
+  const dues = sales.flatMap((a) => [a.reserve ? a.reserve_due : null, a.clearing ? a.clearing_due : null]).filter((x): x is number => !!x && x > at);
+  const payable = hold ? 0 : Math.min(sum('now'), w.available);
+  return {
+    sales: sales.filter((a) => a.earned > 0).reverse(),
+    totals: { earned: sum('earned'), paid: sum('paid'), now: sum('now'), reserve: sum('reserve'), clearing: sum('clearing'), held: sum('held'), offset: Math.max(0, out) },
+    payable_now: payable, hold, next_due: dues.length ? Math.min(...dues) : null,
+  };
+}
+
+const masked = (p: PayoutProfile | null) => p ? [p.recipient_summary, p.recipient_last4 ? `••${p.recipient_last4}` : null].filter(Boolean).join(' ') || 'your linked account' : 'your linked account';
+
+export async function openSettlement(env: Env, userId: string): Promise<SettlementRow | null> {
+  return env.DB.prepare("SELECT * FROM final_settlements WHERE user_id = ? AND status = 'open'").bind(userId).first<SettlementRow>();
+}
+
+/** A new one-time link, emailed to the address recorded when the settlement started. */
+async function sendLink(env: Env, row: SettlementRow, first: boolean): Promise<boolean> {
+  const tok = token(32), t = now(), until = t + LINK_DAYS * DAY;
+  const r = await env.DB.prepare("UPDATE final_settlements SET link_hash = ?, link_expires_at = ?, link_sent_at = ?, links_sent = links_sent + 1 WHERE id = ? AND status = 'open'")
+    .bind(await sha256(tok), until, t, row.id).run();
+  if (!r.meta.changes) return false;
+  const u = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(row.user_id).first<{ name: string | null }>();
+  return settlementLinkMail(env, row.email, u?.name || '', tok, { until, first, account: row.recipient_summary || 'your linked account' });
+}
+
+/** An admin starts the settlement: the payout account linked now is the only one paid, and the creator is emailed a link. */
+export async function startSettlement(env: Env, adminId: string, userId: string, reason: string): Promise<SettlementRow> {
+  const why = String(reason || '').trim().slice(0, 500);
+  if (!why) throw new AppError(400, 'Say why the account or agreement ended.', 'settlement_reason');
+  const prof = await profileOf(env, userId);
+  if (!prof?.wise_recipient_id || !prof.recipient_verified_at) throw new AppError(409, 'This creator has no confirmed payout account to settle to.', 'recipient_required');
+  const u = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(userId).first<{ email: string | null }>();
+  if (!u?.email) throw new AppError(409, 'This creator has no email address to send the settlement link to.', 'settlement_no_email');
+  const id = 'fs_' + rid(16), t = now();
+  await env.DB.prepare("INSERT INTO final_settlements (id, user_id, status, reason, recipient_id, recipient_summary, email, created_by, created_at) VALUES (?, ?, 'open', ?, ?, ?, ?, ?, ?)")
+    .bind(id, userId, why, prof.wise_recipient_id, masked(prof), u.email, adminId, t).run()
+    .catch((e) => { if (/UNIQUE/i.test(String(e))) throw new AppError(409, 'A final settlement is already open for this creator.', 'settlement_open'); throw e; });
+  const row = (await env.DB.prepare('SELECT * FROM final_settlements WHERE id = ?').bind(id).first<SettlementRow>())!;
+  await sendLink(env, row, true);
+  return (await env.DB.prepare('SELECT * FROM final_settlements WHERE id = ?').bind(id).first<SettlementRow>())!;
+}
+
+export async function resendSettlement(env: Env, userId: string): Promise<void> {
+  const row = await openSettlement(env, userId);
+  if (!row) throw new AppError(404, 'No final settlement is open for this creator.', 'not_found');
+  await sendLink(env, row, false);
+}
+
+export async function cancelSettlement(env: Env, adminId: string, userId: string, note: string): Promise<void> {
+  const r = await env.DB.prepare("UPDATE final_settlements SET status = 'canceled', closed_at = ?, note = ?, link_hash = NULL WHERE user_id = ? AND status = 'open'")
+    .bind(now(), `${adminId}: ${String(note || '').trim().slice(0, 500)}`, userId).run();
+  if (!r.meta.changes) throw new AppError(404, 'No final settlement is open for this creator.', 'not_found');
+}
+
+/** What the admin sees: the open settlement (or none), the allocation, and the settlement's withdrawals. */
+export async function settlementView(env: Env, userId: string) {
+  const s = await getSettings(env), row = await openSettlement(env, userId);
+  const last = row || await env.DB.prepare('SELECT * FROM final_settlements WHERE user_id = ? ORDER BY created_at DESC LIMIT 1').bind(userId).first<SettlementRow>();
+  const payouts = (await env.DB.prepare('SELECT id, status, amount_pence, net_pence, hold_reason, requested_at, authorized_at, closed_at FROM payouts WHERE user_id = ? AND final = 1 ORDER BY requested_at DESC LIMIT 20').bind(userId).all()).results;
+  return {
+    settlement: last ? { ...last, link_hash: undefined, link_active: !!(last.link_hash && (last.link_expires_at || 0) > now()) } : null,
+    allocation: await allocation(env, s, userId, row?.recipient_id ?? null), payouts,
+  };
+}
+
+/** The settlement a link opens, or an error a creator can read. */
+async function byLink(env: Env, tok: string): Promise<SettlementRow> {
+  const t = String(tok || '');
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(t)) throw new AppError(404, 'This link is not valid. Ask support for a new one.', 'settlement_link');
+  const row = await env.DB.prepare("SELECT * FROM final_settlements WHERE link_hash = ? AND status = 'open'").bind(await sha256(t)).first<SettlementRow>();
+  if (!row) throw new AppError(404, 'This link is not valid. Ask support for a new one.', 'settlement_link');
+  if ((row.link_expires_at || 0) <= now()) throw new AppError(410, 'This link has expired. Ask support for a new one.', 'settlement_link_expired');
+  return row;
+}
+
+async function waiting(env: Env, userId: string) {
+  return env.DB.prepare("SELECT * FROM payouts WHERE user_id = ? AND final = 1 AND status IN ('quoted', 'reauth') ORDER BY requested_at DESC LIMIT 1").bind(userId).first<any>();
+}
+
+/** The creator opens the link: the breakdown, the account it goes to, and the payment waiting for their authorisation. */
+export async function linkView(env: Env, tok: string) {
+  const row = await byLink(env, tok), s = await getSettings(env);
+  await env.DB.prepare('UPDATE final_settlements SET verified_at = ? WHERE id = ?').bind(now(), row.id).run();
+  const quote = await waiting(env, row.user_id);
+  const busy = !quote && !!(await env.DB.prepare(`SELECT 1 FROM payouts WHERE user_id = ? AND status IN ${OPEN}`).bind(row.user_id).first());
+  return { account: row.recipient_summary, until: row.link_expires_at, allocation: await allocation(env, s, row.user_id, row.recipient_id), quote: quote ? disclosure(quote) : null, in_progress: busy };
+}
+
+/** The creator asks for what is payable now, to the locked account only. */
+export async function linkQuote(env: Env, tok: string, api: WiseApi = wise(env)) {
+  const row = await byLink(env, tok), s = await getSettings(env);
+  const prof = await profileOf(env, row.user_id);
+  if (prof?.wise_recipient_id !== row.recipient_id) throw new AppError(409, 'Your payout account changed after the settlement started. Contact support.', 'recipient_changed');
+  const a = await allocation(env, s, row.user_id, row.recipient_id);
+  if (a.hold || a.payable_now <= 0) throw new AppError(409, 'Nothing can be paid right now.', 'payout_amount');
+  return requestPayout(env, s, row.user_id, a.payable_now, api, { final: true });
+}
+
+/** The creator authorises the payment they saw. The link is spent once it is authorised; the next part gets a new one. */
+export async function linkAuthorize(env: Env, tok: string, payoutId: string, api: WiseApi = wise(env)) {
+  const row = await byLink(env, tok), s = await getSettings(env);
+  const p = await env.DB.prepare("SELECT recipient_id FROM payouts WHERE id = ? AND user_id = ? AND final = 1").bind(String(payoutId || ''), row.user_id).first<{ recipient_id: string }>();
+  if (!p) throw new AppError(404, 'No payment waits for your authorisation.', 'not_found');
+  if (p.recipient_id !== row.recipient_id) throw new AppError(409, 'Your payout account changed after the settlement started. Contact support.', 'recipient_changed');
+  const r = await authorizePayout(env, row.user_id, String(payoutId), api, s);
+  if (r.authorized) await env.DB.prepare('UPDATE final_settlements SET link_hash = NULL, link_expires_at = NULL WHERE id = ?').bind(row.id).run();
+  return r;
+}
+
+/**
+ * The daily round over open settlements: closes one once nothing is owed and nothing is on its way, tells admins once
+ * about a settlement payment that came back or failed, and emails a new link when another part has become payable
+ * (at most one live link, and not more than once a week).
+ */
+export async function settlementRounds(env: Env, s?: Settings, at = now()): Promise<Record<string, number>> {
+  const st = s || await getSettings(env), out = { done: 0, links: 0, alerts: 0 };
+  const rows = (await env.DB.prepare("SELECT * FROM final_settlements WHERE status = 'open' ORDER BY created_at LIMIT 50").all<SettlementRow>()).results;
+  for (const row of rows) {
+    const bad = await env.DB.prepare("SELECT id, status FROM payouts WHERE user_id = ? AND final = 1 AND status IN ('returned', 'failed') AND requested_at >= ? ORDER BY closed_at DESC LIMIT 1").bind(row.user_id, row.created_at).first<{ id: string; status: string }>();
+    if (bad && bad.id !== row.alerted_payout) {
+      await env.DB.prepare('UPDATE final_settlements SET alerted_payout = ? WHERE id = ?').bind(bad.id, row.id).run();
+      await moneyAlertMail(env, 'a final settlement payment did not arrive', [`Final settlement ${row.id} for ${row.user_id}: payment ${bad.id} was ${bad.status}. The amount is back in their balance. Check the payout account, then send the creator a new link from Admin, Money.`]).catch(() => 0);
+      out.alerts++;
+    }
+    const open = await env.DB.prepare(`SELECT 1 FROM payouts WHERE user_id = ? AND status IN ${OPEN}`).bind(row.user_id).first();
+    const bal = (await env.DB.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = ? AND currency = ?').bind(row.user_id, CURRENCY).first<{ n: number }>())?.n || 0;
+    if (!open && bal <= 0) {
+      const r = await env.DB.prepare("UPDATE final_settlements SET status = 'done', closed_at = ?, link_hash = NULL WHERE id = ? AND status = 'open'").bind(at, row.id).run();
+      if (r.meta.changes) out.done++;
+      continue;
+    }
+    if (open || (row.link_hash && (row.link_expires_at || 0) > at) || (row.link_sent_at || 0) > at - LINK_DAYS * DAY) continue;
+    const a = await allocation(env, st, row.user_id, row.recipient_id, at);
+    if (!a.hold && a.payable_now > 0 && await sendLink(env, row, false)) out.links++;
+  }
+  return out;
+}

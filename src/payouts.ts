@@ -61,7 +61,7 @@ export interface Balance { total: number; available: number; pending: number; he
    *  that have not cleared (or were taken back) */
   cleared: number }
 
-const OPEN = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held')";
+export const OPEN = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held')";
 const OPEN_OR_SENT = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held', 'sent')";
 
 /** SQL: whether a ledger row (alias l) counts towards the available balance at time ?1: it has cleared its review period,
@@ -71,7 +71,7 @@ const OPEN_OR_SENT = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', '
  *  Every line of a sale whose credit is held waits with it, also one booked after the hold: a debit (refund, dispute)
  *  never comes out of the creator's other sales, and a restoration (dispute won, failed refund) is not paid out before
  *  an admin releases the hold. */
-const CLEARED = `(l.available_at <= ?1 AND l.evidence_hold = 0 AND NOT (l.amount_cents > 0 AND EXISTS (SELECT 1 FROM refund_requests rr WHERE rr.purchase_id = l.ref AND rr.status IN ('pending', 'refunding')))
+export const CLEARED = `(l.available_at <= ?1 AND l.evidence_hold = 0 AND NOT (l.amount_cents > 0 AND EXISTS (SELECT 1 FROM refund_requests rr WHERE rr.purchase_id = l.ref AND rr.status IN ('pending', 'refunding')))
   AND NOT (l.amount_cents > 0 AND EXISTS (SELECT 1 FROM stripe_refunds sr WHERE sr.purchase_id = l.ref AND sr.status IN ('pending', 'requires_action')))
   AND NOT (l.ref IS NOT NULL AND EXISTS (SELECT 1 FROM creator_ledger h WHERE h.ref = l.ref AND h.user_id = l.user_id AND h.amount_cents > 0 AND h.evidence_hold = 1)))`;
 
@@ -96,11 +96,12 @@ export async function profileOf(env: Env, userId: string): Promise<PayoutProfile
 export const fixturesAllowed = (env: Env) => { const w = wiseMode(env); return (w === 'sandbox' || w === 'mock') && stripeKeyMode(env) !== 'live'; };
 
 /** One eligibility decision for both phases: phase 1 sandbox fixtures and phase 2 recorded reviews. */
-export function eligible(env: Env, p: PayoutProfile | null): { ok: boolean; reason?: string } {
+export function eligible(env: Env, p: PayoutProfile | null, o: { final?: boolean } = {}): { ok: boolean; reason?: string } {
   if (!p) return { ok: false, reason: 'payout_profile_required' };
   if (p.eligibility !== 'approved') return { ok: false, reason: p.eligibility === 'rejected' ? 'payout_ineligible' : 'payout_review_pending' };
   if (p.eligibility_source === 'fixture' ? !fixturesAllowed(env) : p.eligibility_source !== 'review') return { ok: false, reason: 'payout_review_pending' };
-  if (p.agreement_version !== AGREEMENT_VERSION || !p.agreement_accepted_at) return { ok: false, reason: 'agreement_required' };
+  // a final settlement pays what is owed under the agreement the creator accepted: a newer version is not asked for
+  if ((!o.final && p.agreement_version !== AGREEMENT_VERSION) || !p.agreement_accepted_at) return { ok: false, reason: 'agreement_required' };
   if (p.identity_status !== 'approved' || p.tax_status !== 'approved') return { ok: false, reason: 'payout_review_pending' };
   return { ok: true };
 }
@@ -108,6 +109,7 @@ export function eligible(env: Env, p: PayoutProfile | null): { ok: boolean; reas
 /** Checks and saves a creator's payee details and their acceptance of the agreement. Changing who is paid sends the
  *  profile back to review and unbinds the recipient; a withdrawal already authorised keeps its recipient. */
 export async function setProfile(env: Env, userId: string, b: Record<string, unknown>, s: Partial<Pick<Settings, 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled'>> = {}): Promise<PayoutProfile> {
+  if (await env.DB.prepare("SELECT 1 FROM final_settlements WHERE user_id = ? AND status = 'open'").bind(userId).first()) throw new AppError(409, 'Your payout account cannot be changed while your final settlement is paid.', 'settlement_account_locked');
   const legal_name = String(b.legal_name || '').trim().replace(/\s+/g, ' ');
   const entity = b.entity === 'company' ? 'company' : b.entity === 'individual' ? 'individual' : null;
   const country = String(b.country || '').trim().toUpperCase();
@@ -240,6 +242,8 @@ async function requirementsQuote(env: Env, s: Pick<Settings, 'payout_min_cents'>
 export async function payoutRequirements(env: Env, s: RecipientSettings, userId: string, current: { type?: unknown; details?: unknown } | null = null, api: WiseApi = wise(env)): Promise<{ currency: string; holder: string; types: WiseAccountType[] }> {
   const p = await profileOf(env, userId), e = eligible(env, p);
   if (!e.ok) throw new AppError(409, 'Your payout account can be linked once your identity, tax and agreement checks have passed.', e.reason);
+  // a final settlement pays only the account linked when it started (owner's decision, 2026-12-13)
+  if (await env.DB.prepare("SELECT 1 FROM final_settlements WHERE user_id = ? AND status = 'open'").bind(userId).first()) throw new AppError(409, 'Your payout account cannot be changed while your final settlement is paid.', 'settlement_account_locked');
   if ((p as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
   const currency = p!.currency.toUpperCase();
   if (!currencyAllowed(s, currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
@@ -276,6 +280,8 @@ function cleanDetails(d: unknown): Record<string, string> {
 export async function bindRecipient(env: Env, s: RecipientSettings, userId: string, b: Record<string, unknown>, api: WiseApi = wise(env)): Promise<PayoutProfile> {
   const p = await profileOf(env, userId), e = eligible(env, p);
   if (!e.ok) throw new AppError(409, 'Your payout account can be linked once your identity, tax and agreement checks have passed.', e.reason);
+  // a final settlement pays only the account linked when it started (owner's decision, 2026-12-13)
+  if (await env.DB.prepare("SELECT 1 FROM final_settlements WHERE user_id = ? AND status = 'open'").bind(userId).first()) throw new AppError(409, 'Your payout account cannot be changed while your final settlement is paid.', 'settlement_account_locked');
   if ((p as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
   const type = String(b.type || ''), currency = p!.currency.toUpperCase();
   if (!currencyAllowed(s, currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
@@ -474,7 +480,7 @@ const GATE_TEXT: Record<string, string> = {
 
 export async function requestPayout(env: Env, s: RequestSettings, userId: string, amountPence: number, api: WiseApi = wise(env), opts: { final?: boolean } = {}) {
   if (!s.payouts_enabled) throw new AppError(409, 'Withdrawals are not open yet.', 'payouts_off');
-  const prof = await profileOf(env, userId), e = eligible(env, prof);
+  const prof = await profileOf(env, userId), e = eligible(env, prof, opts);
   if (!e.ok) throw new AppError(409, 'Your payout checks are not complete yet.', e.reason);
   if ((prof as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
   if (!prof!.wise_recipient_id || !prof!.recipient_verified_at) throw new AppError(409, 'Link your payout account first.', 'recipient_required');
@@ -807,10 +813,12 @@ async function alertOnce(env: Env, p: PayoutRow, reason: string, subject: string
   if (r.meta.changes) await moneyAlertMail(env, subject, lines).catch(() => 0);
 }
 
-/** The account is still active and its payout country still open. */
-async function accountBlock(env: Env, s: Pick<Settings, 'payout_countries' | 'payout_alipay_enabled'>, userId: string, prof: PayoutProfile): Promise<string | null> {
+/** The account is still active and its payout country still open. An ended account is paid only through its final
+ *  settlement (src/settlement.ts): a final withdrawal to the payout account locked when the settlement started. */
+async function accountBlock(env: Env, s: Pick<Settings, 'payout_countries' | 'payout_alipay_enabled'>, userId: string, prof: PayoutProfile, p?: Pick<PayoutRow, 'final' | 'recipient_id'>): Promise<string | null> {
   const u = await env.DB.prepare('SELECT status FROM users WHERE id = ?').bind(userId).first<{ status: string | null }>();
-  if (!u || u.status !== 'active') return 'account_restricted';
+  const settling = !!p?.final && !!(await env.DB.prepare("SELECT 1 FROM final_settlements WHERE user_id = ? AND status = 'open' AND recipient_id = ?").bind(userId, p.recipient_id).first());
+  if (!u || (u.status !== 'active' && !settling)) return 'account_restricted';
   if (prof.country && !payoutCountryOpen(s, prof.country)) return 'payout_country_closed';
   return null;
 }
@@ -825,10 +833,10 @@ async function accountBlock(env: Env, s: Pick<Settings, 'payout_countries' | 'pa
 async function fundBlock(env: Env, s: RunSettings, p: PayoutRow): Promise<string | null> {
   if (!s.payouts_enabled) return 'payouts_paused';
   if (!currencyAllowed(s, p.target_currency)) return 'currency_closed';
-  const prof = await profileOf(env, p.user_id), e = eligible(env, prof);
+  const prof = await profileOf(env, p.user_id), e = eligible(env, prof, { final: !!p.final });
   if (!e.ok) return e.reason || 'payout_review_pending';
   if (prof!.wise_recipient_id !== p.recipient_id) return 'recipient_changed';
-  const block = await accountBlock(env, s, p.user_id, prof!);
+  const block = await accountBlock(env, s, p.user_id, prof!, p);
   if (block) return block;
   // screened again right before the money is committed (src/sanctions.ts)
   const sx = await sanctionsHold(env, p.user_id);
@@ -865,13 +873,13 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   }
   // Before funding: the creator is still eligible, the recipient is still the one authorised, and later refunds or
   // disputes have not taken back what the reservation stands on.
-  const prof = await profileOf(env, p.user_id), e = eligible(env, prof);
+  const prof = await profileOf(env, p.user_id), e = eligible(env, prof, { final: !!p.final });
   if (!e.ok || prof!.wise_recipient_id !== p.recipient_id) return hold(env, p, e.reason || 'recipient_changed', s);
   if ((prof!.recipient_usable_at || 0) > now()) return hold(env, p, 'recipient_change_hold', s);
   // The account and the country are read again too (audit R06/E08): a country the owner closed after the authorisation
   // waits, and ends with the amount returned if it stays closed; an account an admin suspended waits for an admin, who
   // settles what it is owed by hand. Nothing is taken from the creator either way.
-  const block = await accountBlock(env, s, p.user_id, prof!);
+  const block = await accountBlock(env, s, p.user_id, prof!, p);
   if (block) {
     if (block === 'account_restricted') await alertOnce(env, p, 'account_restricted', 'a withdrawal waits: the account is not active', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}) by ${p.user_id} is paused because the account is no longer active. Settle it by hand or cancel it in Admin, Payouts.`]);
     return hold(env, p, block, s);

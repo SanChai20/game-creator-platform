@@ -17,7 +17,7 @@ export const SITES = ['play', 'creator', 'admin'];
 /** Modules only one site's routes load (from main.tsx and route-skeleton.tsx). */
 export const ONLY = {
   play: ['pages/Home', 'pages/Game', 'pages/Browse', 'pages/Categories', 'pages/Queue', 'pages/Library', 'pages/Purchases', 'pages/Gifts', 'pages/Download', 'pages/Creator', 'pages/Profile', 'playtest-ui', 'coupon-ui', 'bundle-ui', 'collection-ui', 'clip-ui', 'jam-ui', 'bigscreen'],
-  creator: ['pages/Console', 'pages/License', 'pages/Project', 'pages/Analytics', 'pages/Revenue', 'pages/Team', 'pages/Earnings', 'pages/Workbench', 'pages/CreatorStore', 'pages/Docs', 'pages/DocsSkeleton'],
+  creator: ['pages/Console', 'pages/License', 'pages/Project', 'pages/Analytics', 'pages/Revenue', 'pages/Team', 'pages/Earnings', 'pages/Settle', 'pages/Workbench', 'pages/CreatorStore', 'pages/Docs', 'pages/DocsSkeleton'],
   admin: ['pages/Admin'],
 };
 const ROUTERS = ['main.tsx', 'route-skeleton.tsx'].map((f) => join(SRC, f));
