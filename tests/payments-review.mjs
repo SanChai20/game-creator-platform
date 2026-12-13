@@ -1057,3 +1057,75 @@ test('R09 re-review: an individual who becomes a company keeps none of the old t
   p = env.DB.sql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_maker'").get();
   assert.deepEqual([p.eligibility, p.tax_form_ref, p.tax_expires_at, p.tin_match, p.tier2_status, p.tier2_ref, p.wise_recipient_id], ['pending', null, null, 'unchecked', 'none', null, null]);
 });
+
+// ---- audit R14 re-review (54b6312): refunds out of order and at the same time ---------------------------------------
+
+test('R14: succeeded and failed for one refund at the same time end as failed, and the sale gets its share back', async () => {
+  const { recordStripeRefund, settleStripeRefunds: settle } = await import('../src/refunds.ts');
+  const env = await sale();
+  await recordStripeRefund(env, { id: 're_c', status: 'pending', amount: 400, currency: 'gbp', payment_intent: 'pi_1' });
+  // the failed event reads 'pending'; before its guarded write lands, the succeeded event moves the refund on
+  const prep = env.DB.prepare;
+  let once = true;
+  const racy = { ...env, DB: { ...env.DB, prepare: (q) => {
+    if (once && q.startsWith('UPDATE stripe_refunds SET status')) { once = false; env.DB.sql.exec("UPDATE stripe_refunds SET status = 'succeeded' WHERE id = 're_c'"); }
+    return prep(q);
+  } } };
+  await recordStripeRefund(racy, { id: 're_c', status: 'failed', amount: 400, currency: 'gbp', payment_intent: 'pi_1' });
+  assert.equal(env.DB.sql.prepare("SELECT status FROM stripe_refunds WHERE id = 're_c'").get().status, 'failed', 'failed ranks after succeeded');
+  await settle(env, 'pi_1');
+  assert.equal(row(env).refunded_cents, 0); assert.equal(share(env), 850);
+  balanced(env);
+});
+
+test('R14: 400p and 600p succeed (a full refund) and then both fail: the sale is paid again with nothing refunded', async () => {
+  const { recordStripeRefund, settleStripeRefunds: settle } = await import('../src/refunds.ts');
+  const env = await sale();
+  await recordStripeRefund(env, { id: 're_a', status: 'succeeded', amount: 400, currency: 'gbp', payment_intent: 'pi_1' });
+  await settle(env, 'pi_1');
+  assert.equal(row(env).refunded_cents, 400); assert.equal(share(env), 510);
+  await recordStripeRefund(env, { id: 're_b', status: 'succeeded', amount: 600, currency: 'gbp', payment_intent: 'pi_1' });
+  await settle(env, 'pi_1');
+  assert.equal(row(env).status, 'refunded'); assert.equal(share(env), 0);
+  await recordStripeRefund(env, { id: 're_a', status: 'failed', amount: 400, currency: 'gbp', payment_intent: 'pi_1' });
+  await recordStripeRefund(env, { id: 're_b', status: 'failed', amount: 600, currency: 'gbp', payment_intent: 'pi_1' });
+  assert.equal(await settle(env, 'pi_1'), 'restored');
+  assert.equal(row(env).status, 'paid'); assert.equal(row(env).refunded_cents, 0, 'not the old 400p');
+  assert.equal(share(env), 850);
+  balanced(env);
+});
+
+test('R14: a refund pending at Stripe with no request here (made in the Dashboard) holds the sale\'s credit', async () => {
+  const env = await sale();
+  const later = Date.now() + 60 * 86400000;
+  assert.equal((await P.balanceOf(env, 'u_maker', later)).available, 850);
+  env.DB.sql.exec(`INSERT INTO stripe_refunds (id, payment_intent, purchase_id, amount, currency, status, requested_by, created_at, updated_at) VALUES ('re_dash', 'pi_1', '${row(env).id}', 400, 'gbp', 'pending', 'stripe', 1, 1)`);
+  assert.equal((await P.balanceOf(env, 'u_maker', later)).available, 0, 'held while the refund is in flight');
+  env.DB.sql.exec("UPDATE stripe_refunds SET status = 'failed' WHERE id = 're_dash'");
+  assert.equal((await P.balanceOf(env, 'u_maker', later)).available, 850);
+});
+
+test('R14: an admin, a creator or a takedown cannot refund a sale in a formal dispute, like the buyer', async () => {
+  const { adminRefund } = await import('../src/refunds.ts');
+  const env = await sale();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  env.DB.sql.exec("UPDATE purchases SET dispute_open_at = 1, dispute_ref = 'dp_1' WHERE payment_intent = 'pi_1'");
+  const calls = [], pay = { async refund(pi) { calls.push(pi); return { id: 're_x', status: 'succeeded' }; } };
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ id: 'dp_1', status: 'needs_response' }), { status: 200 });
+  try {
+    for (const o of [{}, { as: 'creator' }, { origin: 'removal' }])
+      await assert.rejects(adminRefund(env, S, 'adm', row(env).id, pay, undefined, o), (e) => e.code === 'refund_disputed');
+  } finally { globalThis.fetch = real; }
+  assert.equal(calls.length, 0, 'no refund sent');
+  assert.equal(row(env).status, 'paid');
+});
+
+test('R14: a checkout recorded after its refunds were reported applies them at once', () => {
+  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const fn = api.slice(api.indexOf('async function applySession('), api.indexOf('async function recordSession('));
+  assert.match(fn, /recordSession\(env, session\)/);
+  assert.match(fn, /SELECT 1 FROM stripe_refunds WHERE payment_intent = \?/);
+  assert.match(fn, /settleStripeRefunds\(env, pi\)/);
+  assert.match(fn, /followLicenseRefunds\(env, pay, pi/);
+});
