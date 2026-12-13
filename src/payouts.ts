@@ -65,7 +65,8 @@ export interface Balance { total: number; available: number; pending: number; he
  *  until it is resolved on its own (risk review v1, P0-05: one reason cleared the shared evidence_hold flag while the
  *  other still stood, e.g. a risk re-check releasing a sale settled in USD). Read from the sale itself, so no release
  *  path can open a sale another reason still holds. */
-const SALE_HELD = (t: string) => `EXISTS (SELECT 1 FROM ${t} hx WHERE hx.id = l.ref AND ((hx.risk_hold IS NOT NULL AND hx.risk_hold NOT LIKE 'resolved:%') OR (hx.settlement_issue IS NOT NULL AND hx.settlement_issue NOT LIKE 'resolved:%')))`;
+const SALE_HELD = (t: string) => `EXISTS (SELECT 1 FROM ${t} hx WHERE hx.id = l.ref AND ((hx.risk_hold IS NOT NULL AND hx.risk_hold NOT LIKE 'resolved:%') OR (hx.settlement_issue IS NOT NULL AND hx.settlement_issue NOT LIKE 'resolved:%')
+  OR EXISTS (SELECT 1 FROM projects tg WHERE tg.id = hx.project_id AND tg.takedown_category IS NOT NULL AND tg.takedown_category != 'minor' AND tg.takedown_held_at IS NULL)))`;
 
 export const OPEN = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held')";
 const OPEN_OR_SENT = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held', 'sent')";
@@ -728,18 +729,27 @@ async function restore(env: Env, p: PayoutRow, status: 'canceled' | 'returned' |
  *  actually came back (the owner's decision, 2026-12-12), Wise cash follows it. Guarded on the figure booked before. */
 async function correctReturn(env: Env, p: PayoutRow, back: number): Promise<boolean> {
   const was = (p as PayoutRow & { returned_pence?: number | null }).returned_pence;
-  const now_ = Math.max(0, Math.min(p.net_pence, back));
-  if (was == null || now_ === was) return false;
-  const diff = now_ - was, t = now(), key = `payout_return_fix:${now_}`;
-  const guard = { sql: 'EXISTS (SELECT 1 FROM payouts WHERE id = ? AND returned_pence = ? AND updated_at = ?)', args: [p.id, now_, t] };
+  if (was == null || !p.funded_at) return false;
+  // What the return booked so far in Wise cash, and what it should be now: everything Wise gave back is Wise cash; the
+  // creator gets at most their net (the owner's decision, 2026-12-12); anything above that is Wise's own fee coming back,
+  // which comes off the fee expense (review v1 P1-14, audit A-10: the amount was cut to the net, so a refund of £100.20
+  // left Wise cash 20p short and the fee booked twice).
+  const cashWas = (await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE ref = ? AND account = 'wise_cash' AND (kind = 'payout_returned' OR kind LIKE 'payout_return_fix:%')").bind(p.id).first<{ n: number }>())?.n || 0;
+  const cash = Math.max(0, Math.round(back)), mine = Math.min(p.net_pence, cash);
+  if (cash === cashWas && mine === was) return false;
+  const dCash = cash - cashWas, dMine = mine - was, dFee = dCash - dMine, t = now();
+  // each correction is its own entry, keyed by when it was made (the same amount reported again later, £95 → £90 → £95
+  // → £90, is a new correction, not a replay of the first)
+  const key = `payout_return_fix:${t}:${was}>${mine}`;
+  const guard = { sql: 'EXISTS (SELECT 1 FROM payouts WHERE id = ? AND returned_pence = ? AND updated_at = ?)', args: [p.id, mine, t] };
   const [upd] = await env.DB.batch([
-    env.DB.prepare("UPDATE payouts SET returned_pence = ?1, updated_at = ?2 WHERE id = ?3 AND status = 'returned' AND returned_pence = ?4").bind(now_, t, p.id, was),
-    env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout_returned', ?2, ?3, ?4, ?5, ?5, ?6, ?7 WHERE ${guard.sql}`)
-      .bind(p.user_id, diff, p.id, diff < 0 ? `Returned withdrawal corrected: ${gbp(-diff)} less came back` : `Returned withdrawal corrected: ${gbp(diff)} more came back`, t, CURRENCY, `${key}:${p.id}`, ...guard.args),
-    ...journal(env, p.id, key, [['wise_cash', diff], ['creator_payable', -diff]], { guard, at: t }),
+    env.DB.prepare("UPDATE payouts SET returned_pence = ?1, updated_at = ?2 WHERE id = ?3 AND status = 'returned' AND returned_pence = ?4").bind(mine, t, p.id, was),
+    ...(dMine !== 0 ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout_returned', ?2, ?3, ?4, ?5, ?5, ?6, ?7 WHERE ${guard.sql}`)
+      .bind(p.user_id, dMine, p.id, dMine < 0 ? `Returned withdrawal corrected: ${gbp(-dMine)} less came back` : `Returned withdrawal corrected: ${gbp(dMine)} more came back`, t, CURRENCY, `${key}:${p.id}`, ...guard.args)] : []),
+    ...journal(env, p.id, key, [['wise_cash', dCash], ['creator_payable', -dMine], ['provider_expense', -dFee]], { guard, at: t }),
   ]);
   if (upd.meta.changes) await refreshHoldFree(env, p.user_id).catch(() => 0);
-  if (upd.meta.changes) await moneyAlertMail(env, 'a returned withdrawal was corrected', [`Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}) was booked back at ${gbp(was)}; Wise now reports ${gbp(now_)} came back.`, `The creator's earnings and Wise cash were corrected by ${gbp(diff)}.`]).catch(() => 0);
+  if (upd.meta.changes) await moneyAlertMail(env, 'a returned withdrawal was corrected', [`Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}) was booked back at ${gbp(cashWas)}; Wise now reports ${gbp(cash)} came back.`, `The creator's earnings were corrected by ${gbp(dMine)} and Wise cash by ${gbp(dCash)}.`]).catch(() => 0);
   return !!upd.meta.changes;
 }
 
@@ -1674,11 +1684,11 @@ export async function adminPayouts(env: Env) {
  * currency). A sale settled in anything else is reported for investigation instead of being converted here. null while
  * Stripe has not made the balance transaction yet.
  */
-export async function stripeProcessingCents(env: Env, paymentIntent: string): Promise<{ fee: number; evidence: string; currency: string; card?: string | null; riskLevel?: string | null; outcome?: string | null; threeDs?: string | null } | null> {
+export async function stripeProcessingCents(env: Env, paymentIntent: string): Promise<{ amount: number; fee: number; evidence: string; currency: string; card?: string | null; riskLevel?: string | null; outcome?: string | null; threeDs?: string | null } | null> {
   const pi = await stripe<any>(env, 'GET', `/payment_intents/${encodeURIComponent(paymentIntent)}`, { 'expand[]': 'latest_charge.balance_transaction' });
   const bt = pi?.latest_charge?.balance_transaction;
   if (!bt || typeof bt !== 'object' || !(bt.amount > 0)) return null;
-  return { fee: Math.max(0, Math.round(bt.fee || 0)), evidence: `${bt.id} ${bt.currency} gross ${bt.amount} fee ${bt.fee} net ${bt.net} available ${bt.available_on}`, currency: String(bt.currency).toLowerCase(), card: pi?.latest_charge?.payment_method_details?.card?.fingerprint || null, riskLevel: pi?.latest_charge?.outcome?.risk_level || null, outcome: pi?.latest_charge?.outcome?.type || null, threeDs: pi?.latest_charge?.payment_method_details?.card?.three_d_secure?.result || null };
+  return { amount: Math.round(bt.amount), fee: Math.max(0, Math.round(bt.fee || 0)), evidence: `${bt.id} ${bt.currency} gross ${bt.amount} fee ${bt.fee} net ${bt.net} available ${bt.available_on}`, currency: String(bt.currency).toLowerCase(), card: pi?.latest_charge?.payment_method_details?.card?.fingerprint || null, riskLevel: pi?.latest_charge?.outcome?.risk_level || null, outcome: pi?.latest_charge?.outcome?.type || null, threeDs: pi?.latest_charge?.payment_method_details?.card?.three_d_secure?.result || null };
 }
 
 /** A sale's risk_hold while its charge risk check (Radar, card) has not finished. */
@@ -1689,12 +1699,18 @@ const FEE_ATTEMPTS = 20, FEE_UNREAD = 'fee unreadable: ';
 export async function fillProcessingFees(env: Env, max = 50): Promise<number> {
   // oldest first, and a sale whose fee cannot be read stops taking a slot after FEE_ATTEMPTS tries (F5); one an admin
   // released from that hold is tried again whatever its age
-  const rows = (await env.DB.prepare(`SELECT * FROM (SELECT 'game' AS item, id, payment_intent, created_at FROM purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND duplicate = 0 AND (created_at > ?2 OR fee_released_at IS NOT NULL) AND fee_attempts < ?4
-      UNION ALL SELECT 'skill', id, payment_intent, created_at FROM skill_purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND (created_at > ?2 OR fee_released_at IS NOT NULL) AND fee_attempts < ?4) ORDER BY created_at LIMIT ?3`)
-    .bind(CURRENCY, now() - 30 * 86400000, max, FEE_ATTEMPTS).all<{ item: Item; id: string; payment_intent: string }>()).results;
+  // Every GBP sale is checked, whatever its age (review v1 P1-13: a sale older than 30 days whose fee was never read was
+  // never looked at again, and could be paid out unchecked).
+  const rows = (await env.DB.prepare(`SELECT * FROM (SELECT 'game' AS item, id, payment_intent, created_at, price_cents, presentment_amount FROM purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND duplicate = 0 AND fee_attempts < ?3
+      UNION ALL SELECT 'skill', id, payment_intent, created_at, price_cents, presentment_amount FROM skill_purchases WHERE processing_cents IS NULL AND settlement_issue IS NULL AND currency = ?1 AND provider = 'stripe' AND payment_intent IS NOT NULL AND fee_attempts < ?3) ORDER BY created_at LIMIT ?2`)
+    .bind(CURRENCY, max, FEE_ATTEMPTS).all<{ item: Item; id: string; payment_intent: string; price_cents: number; presentment_amount: number | null }>()).results;
   let n = 0, s: Settings | undefined;
   for (const r of rows) {
-    const fee = await stripeProcessingCents(env, r.payment_intent).catch((e) => { console.warn('processing fee lookup failed', r.id, e); return null; });
+    // the payment service not answering (an outage, a rate limit) is not the sale's fault: it never counts towards the
+    // tries that send a sale to the admins (review v1 P1-23), and the run stops until the next one
+    let down = false;
+    const fee = await stripeProcessingCents(env, r.payment_intent).catch((e) => { console.warn('processing fee lookup failed', r.id, e); down = (e as AppError)?.code === 'stripe_unknown'; return null; });
+    if (down) break;
     if (!fee) {
       // out of tries: in the same batch as the last try, the sale goes to the admins' settlement holds (its earnings
       // wait) instead of dropping out silently; releasing that hold puts it back here for fresh tries (releaseSettlementHold)
@@ -1729,6 +1745,10 @@ export async function fillProcessingFees(env: Env, max = 50): Promise<number> {
       env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 0 WHERE ref = ? AND evidence_hold = 1 AND NOT EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND ((risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%') OR (settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%')))`).bind(r.id, r.id),
     ]);
     if (fee.currency !== CURRENCY) { await holdForSettlement(env, r.item, r.id, `settled in ${fee.currency.toUpperCase()}: ${fee.evidence}`); continue; }
+    // the charge must be this sale's (review v1 P1-13: a £200 sale whose charge settled £100 was paid out as £200). A
+    // charge the buyer paid in their own currency (Adaptive Pricing) settles at Stripe's rate, so a little either way.
+    const slack = r.presentment_amount ? Math.max(2, Math.round(r.price_cents * 0.02)) : 0;
+    if (Math.abs(fee.amount - r.price_cents) > slack) { await holdForSettlement(env, r.item, r.id, `the charge settled ${gbp(fee.amount)}, not the sale's ${gbp(r.price_cents)}: ${fee.evidence}`); continue; }
     if (await setProcessingFee(env, r.item, r.id, fee.fee, fee.evidence)) n++;
   }
   return n;
@@ -1745,7 +1765,9 @@ export async function fillPaymentFees(env: Env, max = 50): Promise<number> {
     .bind(CURRENCY, FEE_ATTEMPTS, max).all<{ id: string; kind: string; payment_intent: string }>()).results;
   let n = 0;
   for (const r of rows) {
-    const fee = await stripeProcessingCents(env, r.payment_intent).catch((e) => { console.warn('processing fee lookup failed', r.id, e); return null; });
+    let down = false;
+    const fee = await stripeProcessingCents(env, r.payment_intent).catch((e) => { console.warn('processing fee lookup failed', r.id, e); down = (e as AppError)?.code === 'stripe_unknown'; return null; });
+    if (down) break;
     if (!fee || fee.currency !== CURRENCY) {
       const u = await env.DB.prepare('UPDATE payments SET fee_attempts = fee_attempts + ? WHERE id = ? RETURNING fee_attempts').bind(fee ? FEE_ATTEMPTS : 1, r.id).first<{ fee_attempts: number }>();
       if ((u?.fee_attempts ?? 0) >= FEE_ATTEMPTS) await moneyAlertMail(env, 'A payment\'s processing fee could not be booked', [`Payment ${r.id} (${r.kind}, ${r.payment_intent}): ${fee ? `settled in ${fee.currency.toUpperCase()}: ${fee.evidence}` : `Stripe's processing fee could not be read after ${FEE_ATTEMPTS} tries`}.`, 'Book the fee by hand from the charge in Stripe.']).catch(() => 0);

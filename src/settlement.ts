@@ -282,6 +282,13 @@ export async function settlementRounds(env: Env, s?: Settings, at = now()): Prom
   const back = (await env.DB.prepare(`SELECT fs.id, fs.user_id FROM final_settlements fs WHERE fs.status = 'done' AND fs.closed_at IS NOT NULL
       AND EXISTS (SELECT 1 FROM payouts p WHERE p.user_id = fs.user_id AND p.final = 1 AND p.status IN ('returned', 'failed') AND p.requested_at >= fs.created_at AND p.closed_at >= fs.closed_at)
       AND NOT EXISTS (SELECT 1 FROM final_settlements o WHERE o.user_id = fs.user_id AND o.status = 'open') ORDER BY fs.closed_at DESC LIMIT 50`).all<{ id: string; user_id: string }>()).results;
+  // Money that came back to a closed settlement another way (audit A-07: a chargeback won after the close) opens it
+  // again too: the creator is owed it, and only the settlement can pay a terminated account.
+  back.push(...(await env.DB.prepare(`SELECT fs.id, fs.user_id FROM final_settlements fs WHERE fs.status = 'done' AND fs.closed_at IS NOT NULL
+      AND (SELECT COALESCE(SUM(amount_cents), 0) FROM creator_ledger l WHERE l.user_id = fs.user_id AND l.currency = ?1) > 0
+      AND EXISTS (SELECT 1 FROM creator_ledger l WHERE l.user_id = fs.user_id AND l.currency = ?1 AND l.created_at > fs.closed_at AND l.amount_cents > 0)
+      AND fs.id = (SELECT id FROM final_settlements x WHERE x.user_id = fs.user_id ORDER BY x.created_at DESC LIMIT 1)
+      AND NOT EXISTS (SELECT 1 FROM final_settlements o WHERE o.user_id = fs.user_id AND o.status = 'open') LIMIT 50`).bind(CURRENCY).all<{ id: string; user_id: string }>()).results.filter((r) => !back.some((b) => b.id === r.id)));
   for (const r of back) {
     const u = await env.DB.prepare("UPDATE final_settlements SET status = 'open', closed_at = NULL, link_hash = NULL, link_expires_at = NULL, link_sent_at = NULL, note = COALESCE(note || ' ', '') || ? WHERE id = ? AND status = 'done'")
       .bind(`Reopened ${new Date(at).toISOString().slice(0, 10)}: a final payment came back after the settlement closed.`, r.id).run().catch(() => ({ meta: { changes: 0 } }));
@@ -297,7 +304,13 @@ export async function settlementRounds(env: Env, s?: Settings, at = now()): Prom
     }
     const open = await env.DB.prepare(`SELECT 1 FROM payouts WHERE user_id = ? AND status IN ${OPEN}`).bind(row.user_id).first();
     const bal = (await env.DB.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = ? AND currency = ?').bind(row.user_id, CURRENCY).first<{ n: number }>())?.n || 0;
-    if (!open && bal <= 0) {
+    // A sale still in dispute, or a refund still on its way, may yet give money back to the creator (audit A-07): the
+    // settlement stays open until they end.
+    const pending = !!(await env.DB.prepare(`SELECT 1 FROM purchases WHERE owner_id = ?1 AND status = 'paid' AND dispute_open_at IS NOT NULL
+        UNION ALL SELECT 1 FROM skill_purchases WHERE owner_id = ?1 AND status = 'paid' AND dispute_open_at IS NOT NULL
+        UNION ALL SELECT 1 FROM stripe_refunds r JOIN purchases p ON p.id = r.purchase_id WHERE p.owner_id = ?1 AND r.status IN ('pending', 'requires_action')
+        UNION ALL SELECT 1 FROM stripe_refunds r JOIN skill_purchases p ON p.id = r.purchase_id WHERE p.owner_id = ?1 AND r.status IN ('pending', 'requires_action') LIMIT 1`).bind(row.user_id).first());
+    if (!open && bal <= 0 && !pending) {
       const r = await env.DB.prepare("UPDATE final_settlements SET status = 'done', closed_at = ?, link_hash = NULL WHERE id = ? AND status = 'open'").bind(at, row.id).run();
       if (r.meta.changes) out.done++;
       continue;

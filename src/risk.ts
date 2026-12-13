@@ -356,11 +356,12 @@ export async function loadFacts(env: Env, creatorId: string, at = now()): Promis
   const recent = rows.filter((r) => r.item === 'game' && r.created_at > at - 30 * DAY);
   const users = [...new Set(recent.flatMap((r) => [r.payer, r.recipient]))], projects = [...new Set(recent.map((r) => r.project_id))];
   const play = new Map<string, number>();
-  for (let i = 0; i < users.length; i += 50) {
-    const u = users.slice(i, i + 50);
-    if (!u.length || !projects.length) break;
-    const r = await DB.prepare(`SELECT user_id, project_id, SUM(MAX(0, COALESCE(seen_at, started_at) - started_at)) / 1000 AS s FROM plays WHERE env = 'live' AND user_id IN (${u.map(() => '?').join(',')}) AND project_id IN (${projects.map(() => '?').join(',')}) GROUP BY user_id, project_id`)
-      .bind(...u, ...projects).all<{ user_id: string; project_id: string; s: number }>();
+  // both lists in slices, so one query never binds more than D1's 100 parameters (review v1 P1-22: 50 players and every
+  // game bound together passed 100 with 51 games)
+  for (let i = 0; i < users.length; i += 50) for (let j = 0; j < projects.length; j += 50) {
+    const u = users.slice(i, i + 50), g = projects.slice(j, j + 50);
+    const r = await DB.prepare(`SELECT user_id, project_id, SUM(MAX(0, COALESCE(seen_at, started_at) - started_at)) / 1000 AS s FROM plays WHERE env = 'live' AND user_id IN (${u.map(() => '?').join(',')}) AND project_id IN (${g.map(() => '?').join(',')}) GROUP BY user_id, project_id`)
+      .bind(...u, ...g).all<{ user_id: string; project_id: string; s: number }>();
     for (const x of r.results) play.set(`${x.user_id}|${x.project_id}`, Math.round(x.s || 0));
   }
   // payers new enough to be ghost buyers: do they play or buy anywhere else?
@@ -515,6 +516,9 @@ async function signalId(creator: string, code: string, episode: number): Promise
   return 'rs_' + [...d.slice(0, 10)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** SQL: a sale held by the risk model and not yet decided. */
+const RISK_HELD = "risk_hold LIKE 'risk model:%'";
+
 /** Recomputes the creator's case from the stored active signals. */
 export async function updateCase(env: Env, creatorId: string, facts: Facts | null, st: RiskSettings, at = now(), events: [string, Record<string, unknown>][] = []): Promise<{ level: number; shadowLevel: number }> {
   const live = (await env.DB.prepare("SELECT code, family, strength, shadow, redline FROM risk_signals WHERE creator_id = ? AND status IN ('active', 'confirmed')").bind(creatorId).all<{ code: string; family: Family; strength: Strength; shadow: number; redline: number }>()).results;
@@ -523,11 +527,18 @@ export async function updateCase(env: Env, creatorId: string, facts: Facts | nul
   const counted = live.filter((s) => !s.shadow);
   const level = Math.max(levelFor(counted, tier), prev?.manual_level ?? 0, prev?.finding_level ?? 0), shadowLevel = Math.max(levelFor(live, tier), level);
   const index = riskIndex(counted), redline = counted.some((s) => s.redline && s.strength !== 'weak');
-  const sla = level >= 3 ? st.risk_review_sla_hours_l3 : redline ? st.risk_review_sla_hours_redline : st.risk_review_sla_hours_l2;
-  // A case keeps its deadline while it stays open; one that escalates (L2 to L3) is due by the earlier of the old date and
-  // the higher level's own review time (re-verification F17).
+  // The review time is the shortest that applies: the level's, and a red line's when there is one (review v1 P1-20: an L3
+  // case with a red line got 72 hours, not the red line's 24).
+  const sla = Math.min(level >= 3 ? st.risk_review_sla_hours_l3 : st.risk_review_sla_hours_l2, redline ? st.risk_review_sla_hours_redline : Infinity);
+  // Money held on a case below L2 (sales held by two weak facts, or a strong signal's sales) needs a person too, by the
+  // L2 review time (review v1 P1-21: such a case had no deadline and its sales stayed held for months unnoticed).
+  const held = level < 2 && !!(await env.DB.prepare(`SELECT 1 FROM purchases WHERE owner_id = ?1 AND status = 'paid' AND ${RISK_HELD} UNION ALL SELECT 1 FROM skill_purchases WHERE owner_id = ?1 AND status = 'paid' AND ${RISK_HELD} LIMIT 1`).bind(creatorId).first());
+  // A case keeps its deadline while it stays open; anything new that calls for a shorter review (a step up, a red line,
+  // money held) brings it forward, never back (re-verification F17, review v1 P1-20).
   const fresh = at + businessHours(at, sla);
-  const due = level >= 2 ? (prev && prev.level >= 2 && prev.review_due_at ? (level > prev.level ? Math.min(prev.review_due_at, fresh) : prev.review_due_at) : fresh) : null;
+  const open = level >= 2 || held;
+  const before = prev?.review_due_at ?? null;
+  const due = open ? (before ? Math.min(before, fresh) : fresh) : null;
   if (!prev && !live.length) return { level: 0, shadowLevel: 0 };
   await env.DB.prepare(`INSERT INTO risk_cases (creator_id, level, level_since, shadow_level, risk_index, trust_tier, review_due_at, restricted_at, ever_restricted, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?3)
       ON CONFLICT(creator_id) DO UPDATE SET level_since = CASE WHEN level = excluded.level THEN level_since ELSE excluded.level_since END, level = excluded.level, shadow_level = excluded.shadow_level,
@@ -640,20 +651,26 @@ export function businessHours(from: number, hours: number): number {
 /** Puts a creator in line for an evaluation (one row per creator; a creator already waiting keeps their place). */
 export async function enqueueRisk(env: Env, creatorId: string | null | undefined, cause: string): Promise<void> {
   if (!creatorId) return;
-  await env.DB.prepare('INSERT INTO risk_jobs (creator_id, cause, queued_at) VALUES (?, ?, ?) ON CONFLICT(creator_id) DO NOTHING').bind(creatorId, cause.slice(0, 80), now()).run().catch((e) => console.error('risk enqueue failed', creatorId, (e as Error).message));
+  await env.DB.prepare('INSERT INTO risk_jobs (creator_id, cause, queued_at) VALUES (?, ?, ?) ON CONFLICT(creator_id) DO UPDATE SET queued_at = MIN(queued_at, excluded.queued_at)').bind(creatorId, cause.slice(0, 80), now()).run().catch((e) => console.error('risk enqueue failed', creatorId, (e as Error).message));
 }
 
-/** Drains the queue one creator at a time under a lease (the scheduled job). A creator is taken off the queue before the
- *  evaluation reads anything, so an event during it queues them again. */
+/** Drains the queue one creator at a time under a lease (the scheduled job). A job stays queued until its evaluation
+ *  finished (review v1 P1-22: it was deleted first, so an evaluation that failed was never done): it is put back
+ *  RISK_RETRY_MS while it runs, removed when it succeeds, and an event during it brings it forward again so it runs once
+ *  more. */
+const RISK_RETRY_MS = 15 * 60000;
 export async function runRiskQueue(env: Env, st: RiskSettings, max = 40): Promise<number> {
   if (!st.risk_model_enabled) return 0;
   return (await withLease(env, 'risk-evaluate', 5 * 60000, async () => {
     let n = 0;
     for (; n < max; n++) {
-      const j = await env.DB.prepare('SELECT creator_id, cause FROM risk_jobs ORDER BY queued_at LIMIT 1').first<{ creator_id: string; cause: string }>();
+      const t = now();
+      const j = await env.DB.prepare('SELECT creator_id, cause, queued_at FROM risk_jobs WHERE queued_at <= ? ORDER BY queued_at LIMIT 1').bind(t).first<{ creator_id: string; cause: string; queued_at: number }>();
       if (!j) break;
-      await env.DB.prepare('DELETE FROM risk_jobs WHERE creator_id = ?').bind(j.creator_id).run();
-      await evaluateCreator(env, st, j.creator_id, j.cause).catch((e) => console.error('risk evaluation failed', j.creator_id, (e as Error).message));
+      const later = t + RISK_RETRY_MS;
+      await env.DB.prepare('UPDATE risk_jobs SET queued_at = ? WHERE creator_id = ? AND queued_at = ?').bind(later, j.creator_id, j.queued_at).run();
+      const ok = await evaluateCreator(env, st, j.creator_id, j.cause).then(() => true, (e) => { console.error('risk evaluation failed; tried again later', j.creator_id, (e as Error).message); return false; });
+      if (ok) await env.DB.prepare('DELETE FROM risk_jobs WHERE creator_id = ? AND queued_at = ?').bind(j.creator_id, later).run();
     }
     return n;
   })) ?? 0;
@@ -672,7 +689,7 @@ export async function dailyRisk(env: Env, st: RiskSettings, at = now()): Promise
       UNION SELECT DISTINCT creator_id FROM risk_signals WHERE status = 'active'`).bind(at - (d + 1) * DAY, at - (d - 1) * DAY).all<{ c: string }>()).results;
   for (const r of due) await enqueueRisk(env, r.c, 'daily');
   // cases past their review deadline: the admins are emailed every day until someone decides
-  const overdue = (await env.DB.prepare('SELECT creator_id, level, review_due_at FROM risk_cases WHERE level >= 2 AND review_due_at IS NOT NULL AND review_due_at < ? ORDER BY review_due_at LIMIT 50').bind(at).all<{ creator_id: string; level: number; review_due_at: number }>()).results;
+  const overdue = (await env.DB.prepare('SELECT creator_id, level, review_due_at FROM risk_cases WHERE review_due_at IS NOT NULL AND review_due_at < ? ORDER BY review_due_at LIMIT 50').bind(at).all<{ creator_id: string; level: number; review_due_at: number }>()).results;
   if (overdue.length) await moneyAlertMail(env, `${overdue.length} risk case${overdue.length > 1 ? 's are' : ' is'} past the review deadline`, [...overdue.map((c) => `Creator ${c.creator_id}: L${c.level}, due ${new Date(c.review_due_at).toISOString().slice(0, 16).replace('T', ' ')} UTC.`), 'Held sales and paused withdrawals stay as they are until a decision.']).catch((e) => console.error('risk overdue mail failed', (e as Error).message));
   await env.DB.prepare('DELETE FROM account_signins WHERE at < ?').bind(at - 180 * DAY).run();
   await platformGuard(env, st, at).catch((e) => console.error('platform guard failed', (e as Error).message));

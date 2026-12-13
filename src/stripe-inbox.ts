@@ -13,14 +13,18 @@ export const STRIPE_EVENT_ATTEMPTS = 8;
  *  with one admin alert. A payment service that cannot be reached (an outage or a rate limit) ends the run early and
  *  never counts towards giving an event up. */
 export async function retryInbox(env: Env, process: (env: Env, event: any) => Promise<void>, max = 10): Promise<number> {
-  const rows = (await env.DB.prepare('SELECT id, type, attempts FROM stripe_events WHERE processed_at IS NULL AND failed_at IS NULL AND received_at < ? ORDER BY attempts, received_at LIMIT ?')
-    .bind(now() - 5 * 60000, max).all<{ id: string; type: string; attempts: number }>()).results;
-  let n = 0;
+  // An event the payment service could not answer for waits its own time (retry_at, growing each time) instead of being
+  // read first on every run (review v1 P1-23: one event whose read kept timing out stopped the others three runs in a row)
+  const t = now();
+  const rows = (await env.DB.prepare('SELECT id, type, attempts, unknown_tries FROM stripe_events WHERE processed_at IS NULL AND failed_at IS NULL AND received_at < ? AND (retry_at IS NULL OR retry_at <= ?) ORDER BY attempts, received_at LIMIT ?')
+    .bind(t - 5 * 60000, t, max).all<{ id: string; type: string; attempts: number; unknown_tries: number }>()).results;
+  let n = 0, down = 0;
+  const later = (r: { id: string; unknown_tries: number }) => env.DB.prepare('UPDATE stripe_events SET unknown_tries = unknown_tries + 1, retry_at = ? WHERE id = ?').bind(now() + Math.min(6 * 3600000, 60000 * 2 ** Math.min(r.unknown_tries || 0, 9)), r.id).run().catch(() => 0);
   for (const r of rows) {
     let fetched = false;
     try {
       const event = await stripe<any>(env, 'GET', `/events/${encodeURIComponent(r.id)}`);
-      fetched = true;
+      fetched = true; down = 0;
       await process(env, event);
       n++;
     } catch (e) {
@@ -28,7 +32,12 @@ export async function retryInbox(env: Env, process: (env: Env, event: any) => Pr
       // The payment service could not be reached (an outage, a rate limit): not the event's fault, so it is neither counted
       // nor given up. If reading the event itself failed, Stripe is down and the run stops; if only its processing did
       // (Stripe failing on one object), the run goes on to the next event so the others never wait behind it (F5).
-      if (err?.code === 'stripe_unknown') { if (fetched) continue; break; }
+      if (err?.code === 'stripe_unknown') {
+        await later(r);
+        // two reads in a row that got no answer: the service is down, so the run stops
+        if (!fetched && ++down >= 2) break;
+        continue;
+      }
       // a failed fetch is counted here (processing counts its own failures, so this adds nothing then)
       await env.DB.prepare('UPDATE stripe_events SET attempts = attempts + 1, error = ? WHERE id = ? AND attempts = ?').bind(String(err.message).slice(0, 300), r.id, r.attempts).run().catch(() => 0);
       const row = await env.DB.prepare('SELECT attempts FROM stripe_events WHERE id = ?').bind(r.id).first<{ attempts: number }>();

@@ -75,6 +75,8 @@ export interface WiseApi {
   gbpBalance(): Promise<number>;
 }
 
+/** Pages of 100 transfers one lookup reads at most before it gives up as unknown. */
+const FIND_PAGES = 30;
 /** Thrown when Wise gave no clear answer (network error, timeout, 5xx): the outcome must be looked up before any retry. */
 export class WiseUnknown extends AppError { constructor(m: string) { super(502, m, 'wise_unknown'); } }
 /** How long Wise asks us to wait, from a Retry-After header (seconds or an HTTP date); 2 s when it gives none. */
@@ -339,16 +341,19 @@ export function wise(env: Env): WiseApi {
     async findTransfer(a) {
       // Wise's transfer list has no filter by customerTransactionId: the transfers created since the payout was
       // authorised are read (newest first, a few pages) and matched on it, or on the quote (one transfer per quote).
+      // Only "not there" when every page was read (audit A-06: Wise lists oldest first, so a lookup that stopped after 5
+      // pages missed the newest transfers and answered "none", and the caller would create a second one). A lookup that
+      // could not read to the end is an unknown outcome: nothing new is created until it can.
       const start = new Date(a.since - 86400000).toISOString().slice(0, 10);
-      for (let offset = 0; offset < 500; offset += 100) {   // at most 5 pages per lookup (R1)
+      for (let offset = 0; offset < FIND_PAGES * 100; offset += 100) {
         const list = await call<any[]>('GET', `/v1/transfers?profile=${profile}&createdDateStart=${start}&limit=100&offset=${offset}`);
         for (const r of list || []) {
           if ((r.customerTransactionId && r.customerTransactionId === a.customerTransactionId) || (a.quoteId && r.quoteUuid === a.quoteId))
             return { id: String(r.id), status: String(r.status), customerTransactionId: r.customerTransactionId, targetValue: r.targetValue != null ? toMinor(r.targetValue, String(r.targetCurrency)) : undefined, targetCurrency: r.targetCurrency };
         }
-        if (!list || list.length < 100) break;
+        if (!list || list.length < 100) return null;
       }
-      return null;
+      throw new WiseUnknown(`transfer lookup for ${a.customerTransactionId} did not reach the end of ${FIND_PAGES} pages`);
     },
     async cancelTransfer(id) {
       const r = await call<any>('PUT', `/v1/transfers/${id}/cancel`);

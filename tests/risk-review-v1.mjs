@@ -643,3 +643,160 @@ test('P1-12: a half-refunded sale waiting on a new refund request does not take 
   assert.equal(b.available, share(env, 'pi_9'), 'the other sale is available in full (was £7.65 of £11.90)');
   assert.equal(b.held, share(env, 'pi_1'), 'what is held is what is left of the waiting sale');
 });
+
+// ==== Stage 3: payouts, cash matching, sanctions, takedown holds, risk jobs ==========================================
+const CA = await import('../src/cash.ts');
+const SX = await import('../src/sanctions.ts');
+const RK = await import('../src/risk.ts');
+const TK = await import('../src/takedown.ts');
+const withStripe = (env) => Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+const chargeOf = (amount, fee = 35) => async () => Response.json({ latest_charge: { balance_transaction: { id: 'txn', amount, fee, net: amount - fee, currency: 'gbp' }, outcome: { risk_level: 'normal' } } });
+
+test('P1-13: a sale older than 30 days whose fee was never read is checked; a charge that settled less than the sale is held', async () => {
+  const env = withStripe(await sale(20000));
+  env.DB.sql.exec(`UPDATE purchases SET created_at = ${Date.now() - 40 * 86400000}`);
+  const was = globalThis.fetch;
+  globalThis.fetch = chargeOf(10000);
+  try { await P.fillProcessingFees(env); } finally { globalThis.fetch = was; }
+  const r = row(env);
+  assert.match(String(r.settlement_issue), /settled £100\.00, not the sale's £200\.00/, 'was never looked at');
+  env.DB.sql.exec('UPDATE creator_ledger SET available_at = 0, evidence_hold = 0');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 0, 'not paid out');
+});
+
+test('P1-14 / A-10: a return booked before its amount was known follows Wise\'s figure: the fee that came back too, and £95 → £90 → £95 → £90', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  const { id, t } = await sentPayout(env, wise, 10200, 20);
+  wise.simulate(t, 'funds_refunded');
+  assert.equal(await P.wiseEvent(env, S, 'd_r0', t, 'funds_refunded', wise, {}), 'refund_pending');
+  env.DB.sql.prepare('UPDATE payouts SET hold_reason = ? WHERE id = ?').run(`refund_wait:${Date.now() - 2 * 3600_000}`, id);
+  assert.equal(await P.wiseEvent(env, S, 'd_r0b', t, 'funds_refunded', wise, {}), 'returned');   // no amount after an hour: the net is booked
+  const p0 = payout(env, id), cashBack = () => env.DB.sql.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE ref = ? AND account = 'wise_cash' AND (kind = 'payout_returned' OR kind LIKE 'payout_return_fix:%')").get(id).n;
+  const all = p0.source_debit_pence / 100;
+  assert.ok(p0.source_debit_pence > p0.net_pence, 'the mock charges a fee');
+  await P.wiseEvent(env, S, 'd_r1', t, 'funds_refunded', wise, { type: 'transfers#refund', refundAmount: all, refundCurrency: 'GBP' });
+  assert.equal(cashBack(), p0.source_debit_pence, 'all of it is back in Wise cash (was the net only)');
+  assert.equal(payout(env, id).returned_pence, p0.net_pence, 'the creator gets their net');
+  for (const [k, v] of [['d_a', 95], ['d_b', 90], ['d_c', 95], ['d_d', 90]]) await P.wiseEvent(env, S, k, t, 'funds_refunded', wise, { type: 'transfers#refund', refundAmount: v, refundCurrency: 'GBP' });
+  assert.equal(cashBack(), 9000);
+  assert.equal(payout(env, id).returned_pence, 9000);
+  assert.equal(env.DB.sql.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE ref = ? AND kind = 'payout_returned'").get(id).n, p0.amount_pence - (p0.net_pence - 9000));
+  balanced(env);
+});
+
+test('P1-16: a Wise credit that landed 12 days ago and reached us late is not taken for today\'s Stripe payout of the same amount', async () => {
+  const env = await sale();
+  await CA.stripePayoutPaid(env, { id: 'po_1', amount: 20000, currency: 'gbp', arrival_date: Math.floor(Date.now() / 1000) });
+  const old = new Date(Date.now() - 12 * 86400000).toISOString();
+  assert.equal(await CA.wiseBalanceUpdate(env, 'd_old', { step_id: 's_old', occurred_at: old, amount: 200, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'unmatched');
+  assert.equal(await CA.wiseBalanceUpdate(env, 'd_new', { step_id: 's_new', occurred_at: new Date().toISOString(), amount: 200, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'matched');
+  assert.equal(env.DB.sql.prepare("SELECT wise_credit FROM stripe_payouts WHERE id = 'po_1'").get().wise_credit, 'd_new');
+});
+
+test('P1-17: a credit with no stable identity is never matched automatically, so two deliveries cannot claim two payouts', async () => {
+  const env = await sale();
+  await CA.stripePayoutPaid(env, { id: 'po_a', amount: 5000, currency: 'gbp', arrival_date: Math.floor(Date.now() / 1000) });
+  const c = { amount: 50, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' };
+  assert.equal(await CA.wiseBalanceUpdate(env, 'd_1', c), 'unmatched_no_reference');
+  await CA.stripePayoutPaid(env, { id: 'po_b', amount: 5000, currency: 'gbp', arrival_date: Math.floor(Date.now() / 1000) });
+  assert.equal(await CA.wiseBalanceUpdate(env, 'd_2', c), 'unmatched_no_reference');
+  await CA.reconcileCash(env);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM stripe_payouts WHERE status = 'arrived'").get().n, 0);
+});
+
+test('P1-18: a list read while a refresh replaced it (fewer names than stored) is no list, never a clear screening', async () => {
+  const env = await sale();
+  env.DB.sql.exec("INSERT INTO sanctions_lists (version, hash, entries, names, source, fetched_at, current) VALUES ('v2', 'h', 3, 3, 'csl', 0, 1)");
+  env.DB.sql.exec("INSERT INTO sanctions_names (version, uid, list, etype, name, norm, countries, programs, primary_name) VALUES ('v2', '1', 'SDN', 'individual', 'A B', 'a b', 'IR', 'X', 'A B')");
+  assert.equal(await SX.currentList(env), null, 'one of three names read');
+});
+
+test('P1-19: a takedown whose hold failed half way holds the game\'s earnings until the scheduled job finishes it', async () => {
+  const env = await sale();
+  env.DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
+  const g = env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+  await assert.rejects(TK.takedownGame(env, g, 'fraud', 'scam', 'admin', async () => { throw new Error('database error'); }));
+  assert.equal(env.DB.sql.prepare("SELECT status FROM projects WHERE id = 'g1'").get().status, 'removed');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 0, 'not available while the hold is unfinished (was £8.50)');
+  assert.equal(await RA.finishTakedownHolds(env), 1);
+  assert.ok(row(env).risk_hold, 'held now');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 0);
+});
+
+const RS = { ...S, risk_model_enabled: true };
+test('P1-20: an L3 case with a red line is due by the red line\'s review time', async () => {
+  const env = await sale(), at = Date.now();
+  env.DB.sql.exec(`INSERT INTO risk_signals (id, creator_id, code, family, strength, status, shadow, redline, episode, first_seen, last_seen) VALUES ('rs1', 'u_maker', 'x', 'payment', 'strong', 'active', 0, 1, 1, ${at}, ${at})`);
+  env.DB.sql.exec(`INSERT INTO risk_cases (creator_id, level, manual_level, level_since, updated_at) VALUES ('u_maker', 0, 3, 0, 0)`);
+  await RK.updateCase(env, 'u_maker', null, RS, at);
+  const c = env.DB.sql.prepare('SELECT level, review_due_at FROM risk_cases').get();
+  assert.equal(c.level, 3);
+  assert.equal(c.review_due_at, at + RK.businessHours(at, Math.min(RS.risk_review_sla_hours_redline, RS.risk_review_sla_hours_l3)));
+});
+
+test('P1-21: money held on a case below L2 has a review deadline and shows as overdue when it passes', async () => {
+  const env = await sale(), at = Date.now();
+  env.DB.sql.exec("UPDATE purchases SET risk_hold = 'risk model: two weak facts on one sale'");
+  env.DB.sql.exec(`INSERT INTO risk_cases (creator_id, level, level_since, updated_at) VALUES ('u_maker', 0, 0, 0)`);
+  await RK.updateCase(env, 'u_maker', null, RS, at - 181 * 86400000);
+  const c = env.DB.sql.prepare('SELECT level, review_due_at FROM risk_cases').get();
+  assert.equal(c.level, 0);
+  assert.ok(c.review_due_at && c.review_due_at < at, 'due long ago');
+  assert.equal((await RA.riskQueue(env, {})).overdue, 1);
+});
+
+test('P1-22: a risk evaluation that fails stays queued and runs again; the plays query binds at most 100 values', async () => {
+  const env = await sale();
+  await RK.enqueueRisk(env, 'u_maker', 'sale');
+  const real = env.DB.prepare;
+  env.DB.prepare = (q) => { if (/FROM payout_recipients WHERE user_id/.test(q)) throw new Error('D1 too many SQL variables'); return real(q); };
+  await RK.runRiskQueue(env, RS);
+  env.DB.prepare = real;
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM risk_jobs WHERE creator_id = 'u_maker'").get().n, 1, 'kept (was deleted)');
+  assert.match(src('risk.ts'), /const u = users\.slice\(i, i \+ 50\), g = projects\.slice\(j, j \+ 50\);/);
+});
+
+test('P1-23: a 429 asking for 60 seconds is not sent again at once; an event Stripe cannot answer for does not stop the others', async () => {
+  const env = withStripe(await sale());
+  let calls = 0;
+  const was = globalThis.fetch;
+  globalThis.fetch = async () => { calls++; return new Response('{}', { status: 429, headers: { 'retry-after': '60' } }); };
+  const { stripe } = await import('../src/stripe.ts');
+  try { await assert.rejects(stripe(env, 'GET', '/charges/ch_1'), (e) => e.code === 'stripe_unknown'); } finally { globalThis.fetch = was; }
+  assert.equal(calls, 1, 'was 3 calls within 2 seconds');
+  // the inbox: ev_bad's read times out, ev_ok behind it is still processed
+  const { retryInbox } = await import('../src/stripe-inbox.ts');
+  const old = Date.now() - 3600_000;
+  env.DB.sql.exec(`INSERT INTO stripe_events (id, type, received_at, attempts) VALUES ('ev_bad', 'charge.refunded', ${old - 1}, 0), ('ev_ok', 'charge.refunded', ${old}, 0)`);
+  const done = [];
+  globalThis.fetch = async (u) => String(u).includes('ev_bad') ? (() => { throw new Error('timeout'); })() : Response.json({ id: 'ev_ok', type: 'charge.refunded' });
+  try { await retryInbox(env, async (_e, ev) => { done.push(ev.id); }); } finally { globalThis.fetch = was; }
+  assert.deepEqual(done, ['ev_ok']);
+  assert.ok(env.DB.sql.prepare("SELECT retry_at FROM stripe_events WHERE id = 'ev_bad'").get().retry_at > Date.now(), 'waits its own time');
+});
+
+test('A-06: a transfer lookup that cannot read to the end of Wise\'s list is unknown, never "no transfer"', async () => {
+  const env = { WISE_API_BASE: 'https://api.wise.test', WISE_API_TOKEN: 't', WISE_PROFILE_ID: '1' };
+  const was = globalThis.fetch;
+  let pages = 0;
+  globalThis.fetch = async () => { pages++; return Response.json(Array.from({ length: 100 }, (_, i) => ({ id: pages * 1000 + i, status: 'outgoing_payment_sent', customerTransactionId: 'other' }))); };
+  try { await assert.rejects(W.wise(env).findTransfer({ customerTransactionId: 'mine', quoteId: null, since: Date.now() }), (e) => e.code === 'wise_unknown'); }
+  finally { globalThis.fetch = was; }
+  assert.ok(pages > 5, 'reads past five pages');
+});
+
+test('A-07: a final settlement stays open while a sale is in dispute, and one closed before a late win opens again', async () => {
+  const SE = await import('../src/settlement.ts');
+  const env = await sale();
+  env.DB.sql.exec(`INSERT INTO final_settlements (id, user_id, status, reason, recipient_id, email, created_by, created_at) VALUES ('fs1', 'u_maker', 'open', 'ended', 'r1', 'm@x.test', 'admin', 0)`);
+  assert.equal(await E.applyDispute(env, dispute('needs_response')), 'held');
+  // the sale's £8.50 is all there was, and the dispute took it: the balance is nil
+  await SE.settlementRounds(env, S);
+  assert.equal(env.DB.sql.prepare("SELECT status FROM final_settlements WHERE id = 'fs1'").get().status, 'open', 'not closed while the dispute is open');
+  // closed earlier by the old rule, then the dispute is won
+  env.DB.sql.exec(`UPDATE final_settlements SET status = 'done', closed_at = ${Date.now() - 1000}`);
+  env.DB.sql.exec(`INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'dispute_won', 850, 'x', 'won', 0, ${Date.now()}, 'gbp', 'won:x')`);
+  const r = await SE.settlementRounds(env, S);
+  assert.equal(r.reopened, 1);
+  assert.equal(env.DB.sql.prepare("SELECT status FROM final_settlements WHERE id = 'fs1'").get().status, 'open');
+});

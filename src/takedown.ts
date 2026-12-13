@@ -70,17 +70,20 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
   // review v1, P1-11: a game set to free just before a fraud takedown refunded nobody); the job refunds paid purchases only.
   const since = at - TAKEDOWN_REFUND_DAYS * DAY, refund = 1;
   if (v.severity === 'serious') {
-    await env.DB.prepare("UPDATE projects SET status = 'removed', removed_reason = ?, removal_refunds = ?, removal_refund_since = ?, owners_only = 0, takedown_category = ?, takedown_at = ?, updated_at = ? WHERE id = ?")
+    await env.DB.prepare("UPDATE projects SET status = 'removed', removed_reason = ?, removal_refunds = ?, removal_refund_since = ?, owners_only = 0, takedown_category = ?, takedown_at = ?, updated_at = ?, takedown_held_at = NULL WHERE id = ?")
       .bind(why, refund, since, category, at, at, p.id).run();
     await undeployGame(env, p.id, 'live').catch(() => 0); await undeployGame(env, p.id, 'preview').catch(() => 0);
   } else {
     // buyer_harm: the version that harmed buyers goes; a fixed, newer version may come back. Buyers older than the
     // window keep playing meanwhile.
-    await env.DB.prepare('UPDATE projects SET violation_version = MAX(COALESCE(violation_version, 0), COALESCE(live_version, 0)), removal_refunds = ?, removal_refund_since = ?, takedown_category = ?, takedown_at = ? WHERE id = ?')
+    await env.DB.prepare('UPDATE projects SET violation_version = MAX(COALESCE(violation_version, 0), COALESCE(live_version, 0)), removal_refunds = ?, removal_refund_since = ?, takedown_category = ?, takedown_at = ?, takedown_held_at = NULL WHERE id = ?')
       .bind(refund, since, category, at, p.id).run();
     if (p.status === 'live') await takeOffline(env, p, actor, `Taken offline until fixed (${why})`.slice(0, 300));
   }
+  // Until the hold has run, the game's sales count towards no withdrawal (takedown_held_at is NULL, src/payouts.ts
+  // CLEARED); a hold that fails here is run again by the scheduled job (review v1 P1-19).
   const held = await hold(p.owner_id, p.id, `takedown: ${category}`);
+  await env.DB.prepare('UPDATE projects SET takedown_held_at = ? WHERE id = ? AND takedown_at = ?').bind(now(), p.id, at).run();
   await logEvent(env, p.id, v.severity === 'serious' ? 'removed' : 'offline', `${why}; purchases since ${new Date(since).toISOString().slice(0, 10)} refunded`.slice(0, 300), null, actor);
   return { category, severity: v.severity, refunded_from: since, held, removed: v.severity === 'serious' };
 }
