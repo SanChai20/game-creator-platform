@@ -1,9 +1,11 @@
 // Creator Console (/console): quiet software dashboard with .ap-head, .ap-stats, .ap-cards project grid, readiness & agents.
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { ago, api, date, Fail, Link, num, price, t, gbp, useAct, useApp, useData, count } from '../lib';
 import { Badge, Button, Icon, ListPager, Notice, Segmented, Select, Stat, StatusBadge, keyStyle } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
 import { ConnectChoice } from './Creators';
+// the shared-projects section loads with the Team page's code, only for accounts that are in a team
+const SharedWithYou = lazy(() => import('./Team').then((m) => ({ default: m.SharedWithYou })));
 
 const PER = 20;
 const AGENT_PER = 8;
@@ -22,7 +24,7 @@ function ConsoleHeading({ name }: { name?: string }) {
         <p>{t('Your games, recent performance, and connected agents.', '你的全部项目、近期表现与已连接的智能体。')}</p>
       </div>
       <div className="acts">
-        <Button to="/console/earnings"><Icon kind="coin" />{t('Sales', '销售')}</Button>
+        <Button to="/console/earnings"><Icon kind="coin" />{t('Earnings and payouts', '收益与提现')}</Button>
         <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Workbench', '打开工作台')}</Button>
       </div>
     </div>
@@ -68,7 +70,14 @@ function ConsoleConnectPanel({ pending }: { pending?: boolean }) {
   );
 }
 
+/** All projects. A member of someone else's project without a licence of their own sees only the projects shared with
+ * them and their invitations; a licensed creator sees their own games with those above them. */
 export function Console() {
+  const { user: me } = useApp();
+  return me && !me.creator ? <Suspense fallback={null}><SharedWithYou alone /></Suspense> : <OwnerConsole />;
+}
+
+function OwnerConsole() {
   const { user: me } = useApp(), { busy, act } = useAct();
   const { data, error, loading, reload } = useData<any>('/console/overview?projects=0');
 
@@ -105,6 +114,8 @@ export function Console() {
         </Notice>
       )}
       {u.creator && !me?.two_factor && <ProtectNotice />}
+
+      {me?.team && <Suspense fallback={null}><SharedWithYou /></Suspense>}
 
       <div className="ap-stats">
         <Stat label={t('Games', '游戏')} value={stats.total_games} sub={`${stats.live_games} ${t('live', '款已上线')}`} />

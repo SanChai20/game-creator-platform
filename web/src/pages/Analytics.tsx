@@ -1,4 +1,4 @@
-// Project Analytics (/console/p/:id/analytics) & shared projectTabs (.ap-subnav).
+// Project Analytics (/console/p/:id/analytics).
 import { useEffect, useState, type ReactNode } from 'react';
 import { ago, api, count, Fail, Link, num, t, useData } from '../lib';
 import { Badge, Bars, Button, ChartBlock, EmptyState, Icon, ListPager, Notice, Segmented, Share, Stat, StatusBadge, Table, useClientPage } from '../ui';
@@ -10,18 +10,6 @@ const DEVICE: Record<string, () => string> = { phone: () => t('Phone', '手机')
 const LENGTH: Record<string, () => string> = { 'under 30 s': () => t('under 30 s', '30 秒以内'), '30 s to 2 min': () => t('30 s to 2 min', '30 秒至 2 分钟'), '2 to 5 min': () => t('2 to 5 min', '2 至 5 分钟'), '5 to 15 min': () => t('5 to 15 min', '5 至 15 分钟'), '15 to 30 min': () => t('15 to 30 min', '15 至 30 分钟'), 'over 30 min': () => t('over 30 min', '30 分钟以上') };
 const mins = (m: number) => (m >= 120 ? `${num(m / 60)} ${t('h', '小时')}` : `${num(m)} ${t('min', '分钟')}`);
 const pct = (v: number) => `${v}%`;
-
-/** A game's sub-navigation bar inside Creator workspace (.ap-subnav). */
-export const projectTabs = (id: string, on: 'overview' | 'analytics' | 'selling' | 'revenue' | 'community' | 'team') => (
-  <nav className="ap-subnav" aria-label={t('Project', '项目')}>
-    <Link to={`/console/p/${id}`} aria-current={on === 'overview' ? 'page' : undefined}>{t('Overview', '概览')}</Link>
-    <Link to={`/console/p/${id}/selling`} aria-current={on === 'selling' ? 'page' : undefined}>{t('Sales and pricing', '销售与定价')}</Link>
-    <Link to={`/console/p/${id}/revenue`} aria-current={on === 'revenue' ? 'page' : undefined}>{t('Sales data', '销售数据')}</Link>
-    <Link to={`/console/p/${id}/community`} aria-current={on === 'community' ? 'page' : undefined}>{t('Players and community', '玩家与社区')}</Link>
-    <Link to={`/console/p/${id}/analytics`} aria-current={on === 'analytics' ? 'page' : undefined}>{t('Analytics', '数据分析')}</Link>
-    <Link to={`/console/p/${id}/team`} aria-current={on === 'team' ? 'page' : undefined}>{t('Team', '团队')}</Link>
-  </nav>
-);
 
 function LiveNow({ id, first }: { id: string; first: any }) {
   const [now, setNow] = useState(first);
@@ -100,7 +88,6 @@ export const AnalyticsSkeleton = ({ id, days = '30', project }: { id: string; da
       {project ? <ProjectIdentity compact project={project} badge={<StatusBadge status={project.status} />} subtitle={t('Analytics', '数据分析')} />
         : <ProjectIdentity compact title={<SkT w={240} />} subtitle={<SkT w={100} />} />}
     </div>
-    {projectTabs(id, 'analytics')}
     <div className="hc-row wrap"><Segmented label={t('Window', '时间范围')} value={days} onChange={() => {}} options={WINDOWS()} /></div>
     <LiveNowPanel />
     <div className="ap-stats">
@@ -151,7 +138,6 @@ export function Analytics({ id }: { id: string }) {
         </div>
       </div>
 
-      {projectTabs(id, 'analytics')}
 
       <div className="hc-row wrap">
         <Segmented label={t('Window', '时间范围')} value={days} onChange={setDays} options={WINDOWS() as [typeof days, string][]} />

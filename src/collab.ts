@@ -222,7 +222,7 @@ export async function invite(env: Env, actor: User, actorAccess: Access, p: Proj
   ]);
   await logEvent(env, p.id, 'member_invited', `${actor.name} invited ${email} (${accessText(next)})`, null, via);
   const creatorOrigin = env.CREATOR_ORIGIN ? env.CREATOR_ORIGIN.replace(/\/+$/, '') : origin;
-  const link = `${creatorOrigin}/projects`;
+  const link = `${creatorOrigin}/console`;
   // The email goes out from the platform's own address, so it is held to what an address may get (audit 2026-12-06
   // F-09): at most INVITE_MAILS_PER_DAY a day to one address from every inviter together, none to an address that asked
   // for no more. An address with no account (or a closed one) gets no email at all: invitations are for account holders,

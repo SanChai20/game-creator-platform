@@ -6866,5 +6866,21 @@
   "The owner, admins, and members with both buyer messages edit and finance edit refund directly; anyone else with buyer messages edit asks for a refund.": "オーナー、管理者、購入者メッセージと財務の両方の編集権を持つメンバーは直接返金できます。購入者メッセージの編集権だけの人は返金を申請します。",
   "A member without a license may use the workbench, only for the projects they are in. The creator assistant is for licensed creators.": "ライセンスのないメンバーもワークベンチを使えますが、参加しているプロジェクトだけです。クリエイターアシスタントはライセンスを持つクリエイター専用です。",
   "Read the teams and permissions guide": "チームと権限のガイドを読む",
-  "Teams": "チーム"
+  "Teams": "チーム",
+  "Earnings and payouts": "収益と出金",
+  "In {n} shared": "{n} 件に参加中",
+  "My projects": "自分のプロジェクト",
+  "Shared with me": "参加中のプロジェクト",
+  "New project": "新規プロジェクト",
+  "Needs a creator license": "クリエイターライセンスが必要",
+  "This project": "このプロジェクト",
+  "My account": "マイアカウント",
+  "Not active": "未有効",
+  "Your access": "あなたの権限",
+  "Sales income goes to the project's owner; the platform does not pay members. You can leave the project at any time on the Team page.": "売上はプロジェクトのオーナーに入り、プラットフォームはメンバーに支払いません。チームページからいつでもプロジェクトを抜けられます。",
+  "paid by players": "プレイヤーの支払額",
+  "No versions yet.": "まだバージョンがありません。",
+  "Recent errors": "最近のエラー",
+  "No access to development": "開発の権限がありません",
+  "Ask the owner or an admin for development access to see change requests and branches.": "変更リクエストとブランチを見るには、オーナーか管理者に開発の権限を依頼してください。"
 }

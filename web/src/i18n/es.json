@@ -6865,5 +6865,21 @@
   "The owner, admins, and members with both buyer messages edit and finance edit refund directly; anyone else with buyer messages edit asks for a refund.": "El propietario, los administradores y los miembros con edición de mensajes de compradores y de finanzas reembolsan directamente; cualquier otro con edición de mensajes de compradores pide el reembolso.",
   "A member without a license may use the workbench, only for the projects they are in. The creator assistant is for licensed creators.": "Un miembro sin licencia puede usar el banco de trabajo, solo en los proyectos en los que está. El asistente de creación es para creadores con licencia.",
   "Read the teams and permissions guide": "Leer la guía de equipos y permisos",
-  "Teams": "Equipos"
+  "Teams": "Equipos",
+  "Earnings and payouts": "Ganancias y pagos",
+  "In {n} shared": "En {n} compartidos",
+  "My projects": "Mis proyectos",
+  "Shared with me": "Compartidos conmigo",
+  "New project": "Nuevo proyecto",
+  "Needs a creator license": "Requiere licencia de creador",
+  "This project": "Este proyecto",
+  "My account": "Mi cuenta",
+  "Not active": "No activa",
+  "Your access": "Tu acceso",
+  "Sales income goes to the project's owner; the platform does not pay members. You can leave the project at any time on the Team page.": "Los ingresos por ventas van al propietario del proyecto; la plataforma no paga a los miembros. Puedes salir del proyecto cuando quieras desde la página Equipo.",
+  "paid by players": "pagado por jugadores",
+  "No versions yet.": "Aún no hay versiones.",
+  "Recent errors": "Errores recientes",
+  "No access to development": "Sin acceso a desarrollo",
+  "Ask the owner or an admin for development access to see change requests and branches.": "Pide al propietario o a un administrador acceso a desarrollo para ver solicitudes de cambio y ramas."
 }

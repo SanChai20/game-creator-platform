@@ -92,16 +92,14 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
     if (path === '/docs') return <L from={DocsSkeleton} to={(x) => <x.DocsSkeleton />} />;
     if (path === '/license') return <L from={License} to={(x) => <x.LicenseSkeleton active={user?.creator} />} />;
     const consolePath = path === '/' || path === '/create' ? '/console' : path;
-    if (!user?.creator && /^\/(console|workbench)(\/|$)/.test(consolePath)) return user && consolePath === '/console' ? <L from={License} to={(x) => <x.LicenseSkeleton />} /> : null;
+    if (!user?.creator && (!user?.team || /^\/(console\/(earnings|messages|workbench)|workbench)$/.test(consolePath)) && /^\/(console|workbench)(\/|$)/.test(consolePath)) return user && consolePath === '/console' ? <L from={License} to={(x) => <x.LicenseSkeleton />} /> : null;
     if (consolePath === '/console') return <L from={Console} to={(x) => <x.ConsoleSkeleton nag={!!user?.creator && user.two_factor === false} name={user?.name} />} />;
     if (path === '/console/earnings') return <L from={Earnings} to={(x) => <x.EarningsSkeleton />} />;
     if (path === '/console/workbench' || path === '/workbench') return <L from={Workbench} to={(x) => <x.WorkbenchSkeleton />} />;
     if ((m = path.match(/^\/console\/p\/([^/]+)\/analytics$/))) return <L from={Analytics} to={(x) => <x.AnalyticsSkeleton id={m![1]} />} />;
-    if ((m = path.match(/^\/console\/p\/([^/]+)\/team$/))) return <L from={Team} to={(x) => <x.TeamProjectSkeleton id={m![1]} inConsole />} />;
+    if ((m = path.match(/^\/console\/p\/([^/]+)\/(dev|team)$/))) return <L from={Team} to={(x) => <x.TeamProjectSkeleton view={m![2] as 'dev' | 'team'} />} />;
     if ((m = path.match(/^\/console\/p\/([^/]+)\/(selling|community)$/))) return <L from={Project} to={(x) => <x.ProjectSkeleton id={m![1]} section={m![2] as 'selling' | 'community'} />} />;
     if ((m = path.match(/^\/console\/(?:p|projects)\/([^/]+)$/))) return <L from={Project} to={(x) => <x.ProjectSkeleton id={m![1]} />} />;
-    if (path === '/team') return <L from={Team} to={(x) => <x.TeamSkeleton />} />;
-    if ((m = path.match(/^\/team\/([^/]+)$/))) return <L from={Team} to={(x) => <x.TeamProjectSkeleton id={dec(m![1])} />} />;
     if (path === '/creator-store') return <L from={CreatorStore} to={(x) => <x.CreatorStore pending />} />;
     if (/^\/creator-store\/[^/]+$/.test(path)) return <L from={CreatorStore} to={(x) => <x.SkillPageSkeleton />} />;
   }

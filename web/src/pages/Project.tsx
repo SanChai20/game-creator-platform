@@ -1,4 +1,4 @@
-// Project workspace (/console/p/:id, /selling, /community): Creator .ap-head + .ap-subnav + .ap-split + Key Colour picker.
+// Project workspace (/console/p/:id, /selling, /community): Creator .ap-head + .ap-split + Key Colour picker.
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePlayClock } from '../play-clock';
 import { ago, api, bytes, needsIsolation, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, gbp, useAct, useApp, useData, count } from '../lib';
@@ -9,7 +9,7 @@ import { eventDetail, eventKind, stageText } from '../event-text';
 import { ask } from '../ask';
 import { DeviceSwitch, PreviewSize, usePreviewScreen } from '../preview-tools';
 import { CaptureButtons, FeedbackEditor, FeedbackQueue, FeedbackQueueSkeleton, type Shot } from '../feedback';
-import { projectTabs } from './Analytics';
+import { MemberOverview } from './ProjectMember';
 import { ProjectIdentity } from './ProjectIdentity';
 import { CompatSection, useCompat, type GameCompat } from '../compat-ui';
 import { AgeBadge, ageLabel } from '../meta-ui';
@@ -419,7 +419,6 @@ export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; sect
       <ProjectIdentity title={<SkT w={260} />} subtitle={<SkT w={220} />} compact={section !== 'overview'} />
       <div className="acts"><SkBtn w={130} /><SkBtn w={100} /></div>
     </div>
-    {projectTabs(id, section)}
     {section === 'selling' ? (
       <div className="hc-col" style={{ gap: 24 }}>
         <p className="hc-mute">{SELLING_NOTE()}</p>
@@ -507,12 +506,13 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
   const stage = useRef<StageCtl>(null), stageBox = useRef<HTMLDivElement>(null), [shot, setShot] = useState<Shot | null>(null), [fbStamp, setFbStamp] = useState(0), [canCapture, setCanCapture] = useState(false);
   const screen = usePreviewScreen(!!preview, previewOrient, stageBox);
 
-  const working = !!data?.versions.some((v: any) => ['queued', 'deploying', 'verifying'].includes(v.status));
+  const working = !!data?.versions?.some((v: any) => ['queued', 'deploying', 'verifying'].includes(v.status));
   useEffect(() => { if (!working) return; const i = setInterval(() => { if (document.visibilityState === 'visible') void reload(); }, 4000); return () => clearInterval(i); }, [working, reload]);
-  useEffect(() => { if (data && open === null && data.versions[0]) setOpen(data.versions[0].version); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (data && open === null && data.versions?.[0]) setOpen(data.versions[0].version); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   if (loading && !data) return <ProjectSkeleton id={id} section={section} />;
+  if (data.member_view) return <MemberOverview id={id} data={data} />;
   const p = data.project, versions = data.versions as any[], reg: number = p.regular_price_cents ?? p.price_cents;
 
   // the preview window opens at once on the game's start screen; the game loads into it when the platform answers,
@@ -566,8 +566,6 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
           {p.status === 'offline' && p.live_version && <Button variant="primary" onClick={online} disabled={busy === 'on'}>{t('Put back online', '重新上线')}</Button>}
         </div>
       </div>
-
-      {projectTabs(id, section)}
 
       {p.status === 'removed' && <Notice tone="bad">{t('This game was removed by the platform.', '该游戏已被平台移除。')} {p.removed_reason}</Notice>}
 
