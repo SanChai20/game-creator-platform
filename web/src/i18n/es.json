@@ -6885,5 +6885,19 @@
   "No access to this area": "Sin acceso a esta área",
   "Ask the owner or an admin of the project for access.": "Pide acceso al propietario o a un administrador del proyecto.",
   "Refund requested. The owner, an admin or a teammate who handles money sends it.": "Reembolso solicitado. Lo envía el propietario, un administrador o un compañero que gestione el dinero.",
-  "{name} asked for a refund ({when}). Only your team sees this.": "{name} pidió un reembolso ({when}). Solo tu equipo lo ve."
+  "{name} asked for a refund ({when}). Only your team sees this.": "{name} pidió un reembolso ({when}). Solo tu equipo lo ve.",
+  "Tagline": "Eslogan",
+  "Sale price": "Precio de oferta",
+  "Sale ends": "Fin de la oferta",
+  "Theme colour": "Color del tema",
+  "Board off": "Foro desactivado",
+  "Clips off": "Clips desactivados",
+  "Levels off": "Niveles desactivados",
+  "Live version": "Versión publicada",
+  "Kept with the project. Nobody can delete entries.": "Se guarda con el proyecto. Nadie puede borrar entradas.",
+  "Who": "Quién",
+  "Agent: ": "Agente: ",
+  "Details are for the owner and finance.": "Los detalles son solo para el propietario y finanzas.",
+  "Nothing yet": "Nada todavía",
+  "Changes to this project by you, your team and your agents show here.": "Aquí aparecen los cambios que tú, tu equipo y tus agentes hacéis en este proyecto."
 }

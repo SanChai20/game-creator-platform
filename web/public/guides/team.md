@@ -91,6 +91,12 @@ Changes and removals take effect at once, in the console and for every agent con
   sees only the games they are in, never the owner's other games.
 - No agent tool ever moves money or touches payout and tax details: those are always done by a person.
 
+## Activity log
+
+The team page has an **Activity** tab for the owner and admins. Every change to the project shows there: who made it,
+when, whether in the console or through an agent connection (named by the app), and what changed from what to what.
+Entries are kept with the project and nobody can delete or edit them. Refunds and refund requests show their details only to people who can see the project's finances.
+
 ## Creator license
 
 - Only **creating** a project needs a creator license.

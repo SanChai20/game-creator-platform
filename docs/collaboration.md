@@ -97,7 +97,7 @@ Built in stages, each merged when its checks pass: (1) the model, one server che
 page's grid and invitations; (2) the sidebar split and the project switcher listing shared projects; (3) each area opened
 by permission in the console (buyer messages with refund requests, store and community, data, pricing); (4) the activity
 log; (5) per-project ledgers, the project finance view, payout delegation with the owner's confirmation; (6) agent
-connections narrowed per area, the workbench for members. Until a stage lands, its console pages stay the owner's. Stages 2 and 3 are live. Members (licensed or not) open the console
+connections narrowed per area, the workbench for members. Until a stage lands, its console pages stay the owner's. Stages 2, 3 and 4 are live. Members (licensed or not) open the console
 for their projects (`team` on `/api/me`); the sidebar's This project section lists each area at read or edit. The
 console routes check the same table (`accessProject(..., action)` in `src/routes/api.ts`): store and community
 (cover, coming soon, playtests, devlogs, shelf request; board, clips and levels moderation through `viewer.mod` in
@@ -112,6 +112,14 @@ Refunds from a buyer conversation: `refund` (owner, admins, or buyers edit + fin
 member's id. A member with buyers edit only calls `POST /console/purchase-help/:id/refund-request`
 (`teamRefundRequest`): no money moves, the buyer never sees it, a refund or the case closing clears it
 (`migrations/0127_refund_requests.sql`).
+
+Activity log (`project_audit`, `migrations/0128_project_audit.sql`, `src/project-audit.ts`): every change to a
+project by a person in the console (`auditRequest` middleware on `/api/*`, which reads the changed fields before and
+after the route runs) or by an agent tool call (`auditTool` in `src/mcp/server.ts`, `via` = `agent:<client>`) is one
+row: when, who, through what, the action, and a before/after summary. Secrets, codes and uploaded data are never kept,
+strings are cut to 120 characters. Nobody can edit or delete rows; they are deleted only with the project. Owner and
+admins read it (`audit_log`) at `GET /api/collab/projects/:id/audit` and on the team page's Activity tab; refund rows
+(`sensitive`) show their before/after only to people with finance read.
 
 ## Workspaces and versions
 
