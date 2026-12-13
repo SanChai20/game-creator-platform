@@ -587,7 +587,9 @@ async function saveTransfer(env: Env, id: string, tr: { id: string; status: stri
  * The scheduled job: funds authorised withdrawals and follows the ones on their way. Each payout is handled on its own,
  * so one held or failing route never stops the others. Ordinary withdrawals need no operator.
  */
-export type RunSettings = Pick<Settings, 'payouts_enabled' | 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & GateSettings & RiskSettings;
+/** The run's settings; `lease` is the payouts lease the caller holds: every funding call first checks it is still held
+ *  (daily payment check 2026-12-13 item 1). */
+export type RunSettings = { lease?: Lease } & Pick<Settings, 'payouts_enabled' | 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & GateSettings & RiskSettings;
 
 /** The lease every payout run and Wise webhook takes (src/locks.ts): one consumer works the payout queue at a time. */
 export const PAYOUT_LEASE = 'payouts';
@@ -602,7 +604,7 @@ const LEASE_MS = 5 * 60000;
 export async function runPayouts(env: Env, s: RunSettings, api: WiseApi = wise(env), max = 20): Promise<Record<string, number>> {
   const lease = await acquire(env, PAYOUT_LEASE, LEASE_MS);
   if (!lease) return { locked: 1 };
-  try { return await runQueue(env, s, api, max, lease); }
+  try { return await runQueue(env, { ...s, lease }, api, max, lease); }
   finally { await release(env, lease).catch((e) => console.error('payout lease release failed', (e as Error).message)); }
 }
 
@@ -617,11 +619,11 @@ async function runQueue(env: Env, s: RunSettings, api: WiseApi, max: number, lea
   };
   // Wise webhooks that arrived while a run held the lease were queued (wise_events.processed_at IS NULL): followed first.
   // One whose lookup failed waits for its retry time, so it never keeps newer events out (R10).
-  const events = (await env.DB.prepare('SELECT id, transfer_id FROM wise_events WHERE processed_at IS NULL AND (retry_at IS NULL OR retry_at <= ?) ORDER BY received_at LIMIT ?').bind(now(), max).all<{ id: string; transfer_id: string }>()).results;
+  const events = (await env.DB.prepare('SELECT id, transfer_id FROM wise_events WHERE processed_at IS NULL AND dead_at IS NULL AND (retry_at IS NULL OR retry_at <= ?) ORDER BY received_at LIMIT ?').bind(now(), max).all<{ id: string; transfer_id: string }>()).results;
   for (const ev of events) {
     if (!(await go())) return out;
     try { bump('event_' + (await followEvent(env, s, api, ev.id, ev.transfer_id))); }
-    catch (e) { console.error('queued Wise event failed', ev.id, (e as Error).message); bump('error'); }
+    catch (e) { console.error('queued Wise event failed', ev.id, (e as Error).message); bump(await eventFailed(env, ev.id, ev.transfer_id, (e as Error).message)); }
   }
   // Withdrawals with something already at Wise are followed on their own: one route never stops another. Those being
   // funded (or whose outcome is unknown) come first; sent and delivered ones are looked at again only when their next
@@ -853,6 +855,14 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   // creator moves it on at once (the recipient check above).
   const held = String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || '');
   if (p.status === 'held' && REFUSED_REASONS.has(held) && (p as PayoutRow & { updated_at?: number }).updated_at! > now() - 3600000) return 'refused_backoff';
+  // A stored quote already below what the creator authorised (left by a run that stopped between two writes before R12
+  // re-review) is never funded: it waits for the creator like a lower new quote.
+  if ((p.min_receipt || 0) > 0 && p.target_estimate != null && p.target_estimate < (p.min_receipt || 0) && (p.quote_expires_at || 0) > now() + 60000) {
+    const due = now() + Math.max(1, s.payout_action_days) * 86400000;
+    if (await setStatus(env, p.id, [p.status], { status: 'reauth', hold_reason: 'quote_changed', action_due_at: due }, true))
+      await payoutActionMail(env, p.user_id, 'quote_changed', { until: due }).catch((e) => console.error('payout action mail failed', e));
+    return 'reauth';
+  }
   // An expired quote is refreshed; when the new one gives less than the creator authorised, it waits for them again.
   let quoteId = p.quote_id!, debit = p.source_debit_pence || 0;
   if ((p.quote_expires_at || 0) <= now() + 60000) {
@@ -867,16 +877,19 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
       }
       throw err;
     }
-    if (!(await setStatus(env, p.id, [p.status], { quote_id: q.id, quote_expires_at: q.expiresAt, rate: q.rate, wise_fee_pence: q.fee, source_debit_pence: q.sourceAmount, target_estimate: q.targetAmount }, true))) return 'raced';
-    quoteId = q.id; debit = q.sourceAmount; p = { ...p, quote_id: q.id, source_debit_pence: q.sourceAmount };
+    const quote = { quote_id: q.id, quote_expires_at: q.expiresAt, rate: q.rate, wise_fee_pence: q.fee, source_debit_pence: q.sourceAmount, target_estimate: q.targetAmount };
     if (q.targetAmount < (p.min_receipt || 0)) {
       // the creator would receive less than they authorised: it waits for them to confirm the new amount, with the action
-      // period and an email (audit R12), and ends with the amount returned if they do not; nothing is at Wise yet
+      // period and an email (audit R12), and ends with the amount returned if they do not; nothing is at Wise yet. The new
+      // quote and the wait are one write (R12 re-review): a run that stops in between can never leave the lower quote on
+      // an authorised payout for the next run to fund.
       const due = now() + Math.max(1, s.payout_action_days) * 86400000;
-      if (await setStatus(env, p.id, [p.status], { status: 'reauth', hold_reason: 'quote_changed', action_due_at: due }, true))
+      if (await setStatus(env, p.id, [p.status], { ...quote, status: 'reauth', hold_reason: 'quote_changed', action_due_at: due }, true))
         await payoutActionMail(env, p.user_id, 'quote_changed', { until: due }).catch((e) => console.error('payout action mail failed', e));
       return 'reauth';
     }
+    if (!(await setStatus(env, p.id, [p.status], quote, true))) return 'raced';
+    quoteId = q.id; debit = q.sourceAmount; p = { ...p, quote_id: q.id, source_debit_pence: q.sourceAmount, target_estimate: q.targetAmount };
   }
   // Cash: Horylo's GBP balance, less the owner-approved reserve floor and what other withdrawals being funded have
   // claimed but Wise has not debited yet. Without an approved floor nothing is funded.
@@ -940,6 +953,8 @@ async function hold(env: Env, p: PayoutRow, reason: string, s: Pick<Settings, 'p
 
 /** Funds a created transfer from the GBP balance, exactly once. */
 async function fund(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): Promise<string> {
+  const stop = await fundGate(env, api, p, s);
+  if (stop) return stop;
   let r;
   try { r = await api.fund(p.wise_transfer_id!); }
   catch (err) {
@@ -1241,9 +1256,11 @@ export async function payoutFailure(env: Env, transferId: string, code: string |
 /** Works on a stored Wise event: its payout is followed at once from Wise's own record (the event body is not trusted
  *  for state) when no payout run holds the queue; otherwise it waits in wise_events for the run (one consumer). */
 export async function processWiseEvent(env: Env, s: RunSettings, deliveryId: string, transferId: string, api: WiseApi = wise(env)): Promise<string> {
-  const lease = await acquire(env, PAYOUT_LEASE, 60000);
+  // the same lease and length as a run: a follow-up that funds renews it first and stops if it was lost (item 1)
+  const lease = await acquire(env, PAYOUT_LEASE, LEASE_MS);
   if (!lease) return 'queued';
-  try { return await followEvent(env, s, api, deliveryId, transferId); }
+  try { return await followEvent(env, { ...s, lease }, api, deliveryId, transferId); }
+  catch (e) { console.error('Wise event failed', deliveryId, (e as Error).message); return eventFailed(env, deliveryId, transferId, (e as Error).message); }
   finally { await release(env, lease).catch((e) => console.error('payout lease release failed', (e as Error).message)); }
 }
 
@@ -1260,6 +1277,12 @@ async function followEvent(env: Env, s: RunSettings, api: WiseApi, deliveryId: s
   if (ev?.event_type === 'transfers#payout-failure') await payoutFailure(env, transferId, ev.failure_code, ev.failure_description);
   const p = await env.DB.prepare('SELECT * FROM payouts WHERE wise_transfer_id = ?').bind(transferId).first<PayoutRow>();
   const out = p ? await follow(env, api, p, s) : 'unknown_transfer';
+  if (out === 'unknown_transfer') {
+    // No payout has this transfer yet (audit R10): it may be another business's transfer, or one whose id this platform
+    // saves a moment later. Kept and looked at again for a day before it is closed as not ours.
+    const r = await env.DB.prepare('UPDATE wise_events SET attempts = attempts + 1, retry_at = ?2 + MIN(3600000, 60000 * (1 << MIN(attempts + 1, 6))) WHERE id = ?1 AND processed_at IS NULL AND received_at > ?2 - 86400000 RETURNING attempts').bind(deliveryId, now()).first<{ attempts: number }>();
+    if (r) return 'unmatched';
+  }
   if (out === 'unknown') {
     // Wise did not answer the lookup (audit R10/E12): the event is not done. It is tried again by the run, waiting 2, 4,
     // 8 … minutes up to an hour; admins are told once after a day of failed lookups.
@@ -1269,6 +1292,58 @@ async function followEvent(env: Env, s: RunSettings, api: WiseApi, deliveryId: s
   }
   await env.DB.prepare('UPDATE wise_events SET processed_at = ? WHERE id = ?').bind(now(), deliveryId).run();
   return out;
+}
+
+/** Attempts before a Wise event whose follow-up keeps failing is set aside (dead letter) and admins are told. */
+export const WISE_EVENT_TRIES = 8;
+
+/** A Wise event's follow-up threw (a 403 or 404 from Wise, a database error): tried again after 2, 4, 8 … minutes up to
+ *  an hour, and set aside with its error after WISE_EVENT_TRIES attempts, so it never keeps other events out of the
+ *  queue (daily payment check 2026-12-13 item 2). The transfer itself is still followed by the runs. */
+async function eventFailed(env: Env, deliveryId: string, transferId: string, error: string): Promise<string> {
+  const t = now(), why = String(error || 'error').slice(0, 300);
+  const r = await env.DB.prepare(`UPDATE wise_events SET attempts = attempts + 1, last_error = ?3, retry_at = ?2 + MIN(3600000, 60000 * (1 << MIN(attempts + 1, 6))),
+      dead_at = CASE WHEN attempts + 1 >= ?4 THEN ?2 ELSE NULL END WHERE id = ?1 AND processed_at IS NULL AND dead_at IS NULL RETURNING attempts, dead_at`).bind(deliveryId, t, why, WISE_EVENT_TRIES).first<{ attempts: number; dead_at: number | null }>();
+  if (r?.dead_at) {
+    await moneyAlertMail(env, 'a Wise event was set aside', [`Wise event ${deliveryId} (transfer ${transferId}) failed ${r.attempts} times and was set aside: ${why}.`,
+      'Its transfer is still followed by the payout runs. Check the error, then retry the event from the database (clear dead_at) or close it.']).catch(() => 0);
+    return 'dead';
+  }
+  return 'error';
+}
+
+/**
+ * The last checks before money moves (daily payment check 2026-12-13 item 1; audit R06), made right before every funding
+ * call, whichever path reached it (a new transfer, a retry, a webhook, a run that took over):
+ *   - the caller still holds the payouts lease (renewed here); a holder that lost it stops, so two consumers never fund
+ *     at once and the cash check below stays true;
+ *   - fundBlock again, with the recipient's waiting period: what changed while the transfer was being created counts;
+ *   - the amount the creator authorised: the stored quote must still give at least what they agreed to receive (R12);
+ *   - cash: the GBP balance less the reserve floor, open dispute exposure and what other fundings have claimed.
+ * Returns null to go ahead, or the result to stop with (the transfer stays unfunded at Wise; the next run follows it).
+ */
+async function fundGate(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): Promise<string | null> {
+  if (s.lease && !(await renew(env, s.lease))) return 'lease_lost';
+  const cur = await env.DB.prepare('SELECT status, quote_id, target_estimate, min_receipt, source_debit_pence, funded_at FROM payouts WHERE id = ?').bind(p.id).first<{ status: string; quote_id: string | null; target_estimate: number | null; min_receipt: number | null; source_debit_pence: number | null; funded_at: number | null }>();
+  if (!cur || cur.funded_at || (cur.status !== 'funding' && cur.status !== 'unknown')) return 'raced';
+  const prof = await profileOf(env, p.user_id);
+  const block = (prof && (prof.recipient_usable_at || 0) > now() ? 'recipient_change_hold' : null)
+    || ((cur.min_receipt || 0) > 0 && (cur.target_estimate ?? 0) < (cur.min_receipt || 0) ? 'below_authorized' : null)
+    || await fundBlock(env, s, p);
+  if (block) {
+    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: p.action_due_at ?? null });
+    return 'prefund_hold';
+  }
+  if (!s.payout_reserve_floor_set) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'reserve_floor_unset' }); return 'reserve_floor_unset'; }
+  // claimed by fundings under way (not by ones waiting at this gate, which would hold each other up)
+  const claimed = (await env.DB.prepare(`SELECT COALESCE(SUM(source_debit_pence), 0) AS n FROM payouts WHERE status IN ('funding', 'unknown') AND funded_at IS NULL AND id != ?
+      AND (hold_reason IS NULL OR hold_reason LIKE 'fund_created:%' OR hold_reason IN ('fund_unknown', 'create_unknown'))`).bind(p.id).first<{ n: number }>())?.n || 0;
+  const floor = Math.max(0, s.payout_reserve_floor_cents) + await disputeExposure(env, s);
+  if ((await api.gbpBalance()) - floor - claimed < (cur.source_debit_pence || p.source_debit_pence || p.net_pence)) {
+    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'insufficient_cash' });
+    return 'insufficient_cash';
+  }
+  return null;
 }
 
 /** The creator's own withdrawals and ledger, newest first. */
