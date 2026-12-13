@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { ago, api, dateTime, Fail, Link, navigate, t, useAct, useApp, useData } from '../lib';
 import { ask } from '../ask';
-import { Badge, Button, CheckRow, EmptyState, Field, Help, Icon, Input, Label, Modal, Notice, Segmented, Select, Steps, Switch, Table, Textarea, keyStyle, type Tone } from '../ui';
+import { Badge, Button, CheckRow, EmptyState, ListPager, Field, Help, Icon, Input, Label, Modal, Notice, Segmented, Select, Steps, Switch, Table, Textarea, keyStyle, type Tone } from '../ui';
 import { ProjectIdentity } from './ProjectIdentity';
 import { Sk, SkBtn, Skeleton, SkLines, SkRows, SkT, SkTable } from '../ui/skeleton';
 
@@ -106,7 +106,7 @@ export function SharedWithYou({ alone }: { alone?: boolean }) {
 }
 
 // ---- one game ------------------------------------------------------------------------------------------------------
-type Tab = 'changes' | 'branches' | 'people' | 'settings';
+type Tab = 'changes' | 'branches' | 'people' | 'settings' | 'activity';
 type ChangeStatus = 'open' | 'merged' | 'closed' | 'all';
 
 const teamTabs = (protection: boolean, dev = true): [Tab, string][] => [
@@ -131,7 +131,7 @@ export function TeamProject({ id, view }: { id: string; view: 'dev' | 'team' }) 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   if (!data) return <TeamProjectSkeleton view={view} />;
   const access: AccessView = data.access, p = data.project;
-  const tabs = view === 'team' ? teamTabs(false, false) : teamTabs(!!access.can.protection, !!access.can.dev_read).filter(([k]) => k !== 'people');
+  const tabs = view === 'team' ? [...teamTabs(false, false), ...(access.can.audit_log ? [['activity', t('Activity', '操作记录')] as [Tab, string]] : [])] : teamTabs(!!access.can.protection, !!access.can.dev_read).filter(([k]) => k !== 'people');
   if (!tabs.length) return <div className="ap-page"><EmptyState title={t('No access to development', '没有开发权限')}>{t('Ask the owner or an admin for development access to see change requests and branches.', '请向所有者或管理员申请开发权限，才能查看变更请求和分支。')}</EmptyState></div>;
   const shown = tabs.some(([k]) => k === tab) ? tab : tabs[0][0];
 
@@ -155,7 +155,50 @@ export function TeamProject({ id, view }: { id: string; view: 'dev' | 'team' }) 
       {shown === 'branches' && <Branches id={id} role={access} data={data} reload={reload} />}
       {shown === 'people' && <People id={id} role={access} data={data} reload={reload} />}
       {shown === 'settings' && <Protection id={id} data={data} reload={reload} />}
+      {shown === 'activity' && <Activity id={id} />}
     </div>
+  );
+}
+
+// ---- the activity log (src/project-audit.ts): the owner and admins ------------------------------------------------
+const FIELD_NAMES = (): Record<string, string> => ({
+  status: t('Status', '状态'), title: t('Title', '标题'), tagline: t('Tagline', '一句话简介'), price_cents: t('Price', '价格'), sale_price_cents: t('Sale price', '特价'),
+  sale_ends_at: t('Sale ends', '特价结束'), trial_minutes: t('Free trial', '免费试玩'), skill_price_cents: t('Skill price', '技能价格'), open_implementation: t('Open implementation', '公开实现'),
+  key_color: t('Theme colour', '主题色'), cover_key: t('Cover', '封面'), coming_soon_at: t('Coming soon page', '即将推出页'), board_off: t('Board off', '关闭讨论区'),
+  clips_off: t('Clips off', '关闭短片'), levels_off: t('Levels off', '关闭关卡分享'), live_version: t('Live version', '线上版本'),
+});
+const money = (k: string, v: unknown) => (/_cents$/.test(k) && typeof v === 'number' ? `£${(v / 100).toFixed(2)}` : v === null || v === undefined ? '—' : String(v));
+function changeText(e: any): string {
+  const names = FIELD_NAMES(), b = e.before || {}, a = e.after || {};
+  const parts = Object.keys(b).map((k) => `${names[k] || k}: ${money(k, b[k])} → ${money(k, a[k])}`);
+  // what was asked, apart from the fields whose change is already shown
+  const asked = Object.entries(a.request || {}).filter(([k]) => !(k in b));
+  if (asked.length) parts.push(asked.map(([k, v]) => `${names[k] || k}: ${typeof v === 'object' ? JSON.stringify(v) : money(k, v)}`).join(', '));
+  return parts.join(' · ');
+}
+function Activity({ id }: { id: string }) {
+  const [page, setPage] = useState(1);
+  const { data, error, reload } = useData<any>(`/collab/projects/${id}/audit?page=${page}&per_page=25`);
+  if (error && !data) return <Fail error={error} retry={reload} />;
+  if (!data) return <Skeleton><SkRows n={5} /></Skeleton>;
+  return (
+    <section className="ap-sec">
+      <header><h2>{t('Activity', '操作记录')}</h2><span className="hc-spacer" /><span className="hc-small hc-mute">{t('Kept with the project. Nobody can delete entries.', '随项目保存，任何人都不能删除。')}</span></header>
+      {data.entries.length ? (
+        <Table dense className="hc-table-cards">
+          <thead><tr><th>{t('When', '时间')}</th><th>{t('Who', '操作人')}</th><th>{t('What', '操作')}</th><th>{t('Change', '改动')}</th></tr></thead>
+          <tbody>{data.entries.map((e: any) => (
+            <tr key={e.id}>
+              <td title={dateTime(e.at)}>{ago(e.at)}</td>
+              <td>{e.user || '—'}<div className="hc-small hc-mute">{e.via === 'console' ? t('Console', '控制台') : e.via.replace(/^agent:/, t('Agent: ', '智能体：'))}</div></td>
+              <td className="hc-code">{e.action}{e.object ? ` · ${e.object}` : ''}</td>
+              <td className="hc-small">{e.sensitive && !e.after ? t('Details are for the owner and finance.', '详情仅所有者和财务可见。') : changeText(e)}</td>
+            </tr>
+          ))}</tbody>
+        </Table>
+      ) : <EmptyState compact title={t('Nothing yet', '还没有记录')}>{t('Changes to this project by you, your team and your agents show here.', '你、团队成员和智能体对这个项目的改动会显示在这里。')}</EmptyState>}
+      <ListPager page={page} total={data.total} perPage={data.per_page} onPage={setPage} />
+    </section>
   );
 }
 

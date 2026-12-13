@@ -11,6 +11,7 @@ import {
 } from '../collab';
 import { AREAS, LIMITS, PRESETS, can, type Action } from '../collab-core';
 import { getVersion } from '../projects';
+import { auditList } from '../project-audit';
 import { enqueue } from '../pipeline';
 import { readSourceFile } from '../version-store';
 import { diffFiles, diffLine, isSame, textDiff, type FileSig } from '../version-sync';
@@ -55,6 +56,16 @@ async function proj(c: any, need: Action = 'dev_read') {
   const { p, access } = await accessProject(c.env, u, c.req.param('id'), need);
   return { u, p, role: access };
 }
+
+// The project's activity log (src/project-audit.ts): the owner and admins. Entries about payout and tax details show their
+// summary only to those with finance read.
+collab.get('/projects/:id/audit', async (c) => {
+  const { p, role } = await proj(c, 'audit_log');
+  c.header('cache-control', 'private, no-store');
+  const page = Math.max(1, Math.round(Number(c.req.query('page')) || 1)), per = Math.min(100, Math.max(5, Math.round(Number(c.req.query('per_page')) || 25)));
+  const r = await auditList(c.env, p.id, { limit: per, offset: (page - 1) * per, details: can(role, 'finance_read') });
+  return c.json({ ...r, page, per_page: per, pages: Math.max(1, Math.ceil(r.total / per)) });
+});
 
 collab.get('/projects/:id', async (c) => {
   const { p, role } = await proj(c, 'view'), origin = c.get('reqOrigin') || c.get('origin');

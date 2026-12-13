@@ -6886,5 +6886,19 @@
   "No access to this area": "이 영역에 대한 권한이 없습니다",
   "Ask the owner or an admin of the project for access.": "프로젝트 소유자나 관리자에게 권한을 요청하세요.",
   "Refund requested. The owner, an admin or a teammate who handles money sends it.": "환불을 요청했습니다. 소유자, 관리자 또는 재무 담당 팀원이 환불합니다.",
-  "{name} asked for a refund ({when}). Only your team sees this.": "{name} 님이 환불을 요청했습니다({when}). 팀에게만 보입니다."
+  "{name} asked for a refund ({when}). Only your team sees this.": "{name} 님이 환불을 요청했습니다({when}). 팀에게만 보입니다.",
+  "Tagline": "한 줄 소개",
+  "Sale price": "할인가",
+  "Sale ends": "할인 종료",
+  "Theme colour": "테마 색상",
+  "Board off": "게시판 끄기",
+  "Clips off": "클립 끄기",
+  "Levels off": "레벨 공유 끄기",
+  "Live version": "라이브 버전",
+  "Kept with the project. Nobody can delete entries.": "프로젝트와 함께 보관되며 누구도 삭제할 수 없습니다.",
+  "Who": "작업자",
+  "Agent: ": "에이전트: ",
+  "Details are for the owner and finance.": "세부 정보는 소유자와 재무 담당만 볼 수 있습니다.",
+  "Nothing yet": "아직 없음",
+  "Changes to this project by you, your team and your agents show here.": "나, 팀원, 에이전트가 이 프로젝트에 한 변경 사항이 여기에 표시됩니다."
 }

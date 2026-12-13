@@ -6886,5 +6886,19 @@
   "No access to this area": "このエリアの権限がありません",
   "Ask the owner or an admin of the project for access.": "プロジェクトのオーナーか管理者に権限を依頼してください。",
   "Refund requested. The owner, an admin or a teammate who handles money sends it.": "返金を申請しました。オーナー、管理者、またはお金を扱うメンバーが返金します。",
-  "{name} asked for a refund ({when}). Only your team sees this.": "{name} が返金を申請しました（{when}）。チームにだけ表示されます。"
+  "{name} asked for a refund ({when}). Only your team sees this.": "{name} が返金を申請しました（{when}）。チームにだけ表示されます。",
+  "Tagline": "キャッチコピー",
+  "Sale price": "セール価格",
+  "Sale ends": "セール終了",
+  "Theme colour": "テーマカラー",
+  "Board off": "掲示板オフ",
+  "Clips off": "クリップオフ",
+  "Levels off": "レベル共有オフ",
+  "Live version": "公開中のバージョン",
+  "Kept with the project. Nobody can delete entries.": "プロジェクトと一緒に保存され、誰も削除できません。",
+  "Who": "実行者",
+  "Agent: ": "エージェント：",
+  "Details are for the owner and finance.": "詳細はオーナーと経理担当のみ表示されます。",
+  "Nothing yet": "まだありません",
+  "Changes to this project by you, your team and your agents show here.": "あなた、チーム、エージェントによるこのプロジェクトの変更がここに表示されます。"
 }

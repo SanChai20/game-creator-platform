@@ -1,6 +1,7 @@
 // HearthCade platform Worker: web API, OAuth authorization server, MCP server, and static hosting
 // for the web app, the SDK, the kits and the vendored Three.js build.
 // @ts-ignore plain JS module
+import { auditRequest } from './project-audit';
 import { reconcileCash } from './cash';
 import { settlementRounds } from './settlement';
 import { bootstrapSanctions, refreshSanctions } from './sanctions';
@@ -202,6 +203,8 @@ app.use('/api/*', async (c, next) => {
   c.set('user', path === '/api/stripe/webhook' || ticketed ? null : await userFromRequest(c.env, c.req.raw, site));
   await next();
 });
+// the project activity log: console changes by a project's owner or members (src/project-audit.ts)
+app.use('/api/*', auditRequest);
 app.route('/api/admin', admin);
 app.route('/api/device', deviceApi);
 app.route('/api/social', social);

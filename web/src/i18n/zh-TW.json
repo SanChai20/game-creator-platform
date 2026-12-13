@@ -6907,5 +6907,19 @@
   "No access to this area": "沒有這個功能區的權限",
   "Ask the owner or an admin of the project for access.": "請向專案所有者或管理員申請權限。",
   "Refund requested. The owner, an admin or a teammate who handles money sends it.": "已申請退款。由所有者、管理員或負責財務的成員發起退款。",
-  "{name} asked for a refund ({when}). Only your team sees this.": "{name} 申請了退款（{when}）。只有團隊能看到。"
+  "{name} asked for a refund ({when}). Only your team sees this.": "{name} 申請了退款（{when}）。只有團隊能看到。",
+  "Tagline": "一句話簡介",
+  "Sale price": "特價",
+  "Sale ends": "特價結束",
+  "Theme colour": "主題色",
+  "Board off": "關閉討論區",
+  "Clips off": "關閉短片",
+  "Levels off": "關閉關卡分享",
+  "Live version": "線上版本",
+  "Kept with the project. Nobody can delete entries.": "隨專案保存，任何人都不能刪除。",
+  "Who": "操作人",
+  "Agent: ": "智慧體：",
+  "Details are for the owner and finance.": "詳情僅擁有者和財務可見。",
+  "Nothing yet": "還沒有紀錄",
+  "Changes to this project by you, your team and your agents show here.": "你、團隊成員和智慧體對這個專案的改動會顯示在這裡。"
 }
