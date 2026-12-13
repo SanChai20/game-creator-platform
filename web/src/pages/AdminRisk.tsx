@@ -100,7 +100,7 @@ function RiskQueue({ onOpen }: { onOpen: (id: string) => void }) {
         <Help label={t('About the risk model', '关于风控模型')} text={t('The model looks for patterns that honest creators do not show and holds only the sales a strong signal names. A creator\'s other earnings keep flowing. Open a case to see the evidence and decide.', '风控模型只寻找正常创作者不会出现的模式，并且只暂扣强信号指向的那几笔销售，创作者的其他收益照常结算。打开案件查看证据并做出决定。')} />
         <span className="hc-spacer" />
         {data?.overdue > 0 && <Badge tone="bad">{t('{n} overdue', '{n} 个已逾期', { n: data.overdue })}</Badge>}
-        <label className="hc-row hc-small" style={{ cursor: 'pointer' }}>
+        <label className="hc-row hc-small">
           <Switch checked={shadow} onChange={(e) => setShadow(e.target.checked)} />
           <span>{t('Include signals still in shadow', '包含仍在影子模式的信号')}</span>
         </label>

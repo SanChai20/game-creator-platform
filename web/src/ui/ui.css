@@ -242,15 +242,19 @@ select.input option { background: var(--surface); color: var(--text); }
 }
 .hc-kbd, .key { display: inline-grid; place-items: center; min-width: 26px; height: 26px; padding: 0 7px; border-radius: 8px; background: var(--fill-2); color: var(--text-2); font: 600 12px/1 var(--font-sans); }
 
-.hc-switch { position: relative; display: inline-flex; align-items: center; gap: 12px; cursor: pointer; font-weight: 550; }
+.hc-switch { position: relative; display: inline-flex; align-items: center; gap: 12px; font-weight: 550; }
+.hc-switch .hc-track { cursor: pointer; }
 .hc-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .hc-switch .hc-track { width: 48px; height: 28px; border-radius: 999px; background: var(--fill-3); position: relative; flex: none; transition: background-color var(--dur) var(--ease); }
 .hc-switch .hc-track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgb(0 0 0 / .25); transition: transform var(--dur) var(--ease-spring); }
-.hc-switch:hover .hc-track { background: rgb(var(--text-rgb) / .22); }
+.hc-switch .hc-track:hover { background: rgb(var(--text-rgb) / .22); }
 .hc-switch input:checked + .hc-track { background: var(--accent); }
 .hc-switch input:checked + .hc-track::after { transform: translateX(20px); }
 .hc-switch input:focus-visible + .hc-track { outline: 3px solid var(--focus-ring); outline-offset: 3px; }
-.hc-switch:has(input:disabled) { opacity: .45; cursor: not-allowed; }
+.hc-switch:has(input:disabled) { opacity: .45; }
+.hc-switch:has(input:disabled) .hc-track { cursor: not-allowed; }
+/* Only the switch flips a toggle (switchOnlyClick in components.tsx), so its row's text is not shown as clickable. */
+label:has(> input.switch, input.switch) { cursor: auto; }
 
 .switch { appearance: none; position: relative; width: 48px; height: 28px; border-radius: 999px; background: var(--fill-3); cursor: pointer; flex: none; margin: 0; transition: background-color var(--dur) var(--ease); }
 .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgb(0 0 0 / .25); transition: transform var(--dur) var(--ease-spring); }
