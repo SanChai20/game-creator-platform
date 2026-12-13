@@ -147,6 +147,22 @@ export const EarningsSkeleton = () => (
 
 /** The creator's payee details and their acceptance of the agreement. Identity and tax checks follow before a payout
  *  account can be linked. */
+/** What a creator paid in CNY must know: Alipay only, who can use it, how to write the name, the limits and the first
+ *  receipt. Rules from Wise's help (Sending CNY via Alipay; Guide to CNY transfers), checked 2026-12-13. */
+function AlipayGuide({ step }: { step: 'profile' | 'account' }) {
+  return (
+    <Notice title={t('Receiving CNY to Alipay', '用支付宝收人民币')}>
+      <ul className="hc-small" style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 4 }}>
+        <li>{t('Who can use it: individuals aged 18 or over with a mainland China resident ID card, or Hong Kong and Macau residents with a Mainland Travel Permit. Not for companies.', '谁可以用：年满 18 岁的个人，持中国大陆居民身份证，或持港澳居民来往内地通行证的港澳居民。公司不能用。')}</li>
+        {step === 'profile' && <li>{t('Your name: in Pinyin (Latin letters), exactly as on your ID card. Surname first, then a space, then your given name written as one word, for example 张小明 is ZHANG Xiaoming. Write the surname in capitals, as on a passport. No Chinese characters or tone marks. Hong Kong and Macau residents use the spelling on their permit.', '姓名：用拼音（拉丁字母）填写，与身份证上的姓名完全一致。姓在前，空一格，再写名，名字的几个字连在一起写，例如 张小明 写作 ZHANG Xiaoming。姓用大写字母，和护照上的写法一样。不要写汉字，也不要写声调。港澳居民按通行证上的拼写填写。')}</li>}
+        {step === 'account' && <li>{t('Alipay account: the phone number or email you sign in to Alipay with. It must be your own Alipay account, and its real-name details must match the name in your payout details, or linking fails.', '支付宝账号：填写你登录支付宝用的手机号或邮箱。必须是你本人的支付宝，实名信息要和打款资料里的姓名一致，否则无法绑定。')}</li>}
+        <li>{t('First payment: Alipay sends you a notification. Open it and link a bank card within 72 hours, or the payment is cancelled and the amount returns to your earnings. Alipay may also ask for your ID within 24 hours.', '第一次收款：支付宝会给你发通知，请在 72 小时内打开并按提示绑定银行卡，否则这笔钱会被取消并退回你的收益余额。支付宝有时还会要求你在 24 小时内上传身份证件。')}</li>
+        <li>{t('Limits: at most 50,000 CNY per withdrawal and 300,000 CNY a year per person, counting what you receive from other services too.', '额度：每笔提现最多 50,000 元，每人每年最多 300,000 元，这个年度额度也包括你从其他平台收到的款项。')}</li>
+      </ul>
+    </Notice>
+  );
+}
+
 function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: () => void; onSaved: () => void }) {
   const { busy, act } = useAct();
   const [f, setF] = useState(() => ({ legal_name: profile?.legal_name || '', entity: profile?.entity || 'individual', country: profile?.country || '', currency: profile?.currency || 'GBP', confirm: false, accept: false }));
@@ -168,7 +184,7 @@ function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: (
         <Field label={t('Paid as', '收款身份')}>
           <Segmented value={f.entity} onChange={(v) => set('entity', v)} options={[['individual', t('An individual', '个人')], ['company', t('A company', '公司')]]} />
         </Field>
-        <Field label={t('Full legal name', '法定全名')} hint={f.currency === 'CNY' ? t('For Alipay: in Pinyin as on your ID, surname first, for example ZHANG San.', '支付宝收款：用拼音填写，与身份证一致，姓在前，例如 ZHANG San。') : t('As on your bank account and tax form.', '与你的银行账户和税表上一致。')}>
+        <Field label={t('Full legal name', '法定全名')} hint={f.currency === 'CNY' ? t('For Alipay: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.', '支付宝收款：用拼音填写，与身份证一致，姓在前，例如 ZHANG Xiaoming。') : t('As on your bank account and tax form.', '与你的银行账户和税表上一致。')}>
           <Input value={f.legal_name} maxLength={140} onChange={(e) => set('legal_name', e.target.value)} autoComplete="name" />
         </Field>
         <Field label={t('Country of tax residence', '税务居民所在国家/地区')}>
@@ -180,6 +196,7 @@ function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: (
         <Field label={t('Currency to receive', '收款币种')} hint={t('Earnings are kept in pounds (GBP) and converted when we pay you in another currency.', '收益以英镑（GBP）记账，以其他币种收款时会自动换算。')}>
           <Select value={closed ? '' : f.currency} onChange={(e) => set('currency', e.target.value)}>{closed && <option value="" disabled>{t('Choose a currency', '选择币种')}</option>}{curs.map((c) => <option key={c} value={c}>{c}</option>)}</Select>
         </Field>
+        {f.currency === 'CNY' && <AlipayGuide step="profile" />}
         {closed && <Notice tone="warn">{t('We no longer pay in {cur}. Choose another currency to receive.', '我们已不再以 {cur} 付款，请选择其他收款币种。', { cur: f.currency })}</Notice>}
         {form && <Notice>{t('Your tax form is {form}. We check it, with your identity, before you can link a payout account.', '你需要提交的税表是 {form}。绑定收款账户前，我们会连同你的身份一起核对。', { form })}</Notice>}
         <label className="hc-row" style={{ gap: 8, alignItems: 'flex-start' }}>
@@ -254,7 +271,8 @@ function RecipientDialog({ profile, onClose, onSaved }: { profile: any; onClose:
         {types && types.length > 1 && <Field label={t('Account type', '账户类型')}>
           <Select value={type} onChange={(e) => { setType(e.target.value); setD({}); setErrs({}); }}>{types.map((x) => <option key={x.type} value={x.type}>{x.title}</option>)}</Select>
         </Field>}
-        {(cur?.fields || []).map((f) => <Field key={f.key} label={f.name} hint={f.example ? t('For example {x}', '例如 {x}', { x: f.example }) : undefined} error={errs[f.key] || undefined}>
+        {type === 'chinese_alipay' && <AlipayGuide step="account" />}
+        {(cur?.fields || []).map((f) => <Field key={f.key} label={f.name} hint={type === 'chinese_alipay' && f.key === 'accountNumber' ? t('The phone number or email you sign in to Alipay with', '你登录支付宝用的手机号或邮箱') : f.example ? t('For example {x}', '例如 {x}', { x: f.example }) : undefined} error={errs[f.key] || undefined}>
           {f.values?.length
             ? <Select value={d[f.key] || ''} onChange={(e) => change(f, e.target.value)}><option value="">{t('Choose…', '请选择…')}</option>{f.values.map((v) => <option key={v.key} value={v.key}>{v.name}</option>)}</Select>
             : <Input value={d[f.key] || ''} maxLength={f.maxLength} autoComplete="off" spellCheck={false} onChange={(e) => change(f, e.target.value)} onBlur={(e) => setErrs((x) => ({ ...x, [f.key]: local(f, e.target.value) }))} />}

@@ -205,7 +205,22 @@ test('CNY payout details: individual, mainland/HK/Macau resident, Pinyin name', 
   assert.throws(() => P.alipayPayee('company', 'CN', 'ZHANG San'), (e) => e.code === 'alipay_individual_only');
   assert.throws(() => P.alipayPayee('individual', 'GB', 'ZHANG San'), (e) => e.code === 'alipay_country');
   for (const n of ['张三', 'Zhang', 'ZHANG  ', 'Zhāng Sān', 'ZHANG 三']) assert.throws(() => P.alipayPayee('individual', 'CN', n), (e) => e.code === 'alipay_pinyin_name', n);
-  for (const [c, n] of [['CN', 'ZHANG San'], ['CN', 'OUYANG Xiao Ming'], ['HK', 'CHAN Tai Man'], ['MO', "LEI Ka-Wai"], ['CN', 'XI An']]) P.alipayPayee('individual', c, n);
+  for (const [c, n] of [['CN', 'ZHANG San'], ['CN', 'OUYANG Xiao Ming'], ['HK', 'CHAN Tai Man'], ['MO', "LEI Ka-Wai"], ['CN', 'XI An'], ['CN', 'ZHANG Xiaoming'], ['CN', 'zhang xiaoming'], ['CN', 'LÜ Xiaoming']]) P.alipayPayee('individual', c, n);
+});
+
+test('an Alipay withdrawal above 50,000 CNY is refused with the most that fits', async () => {
+  const env = world(), wise = mockWise(true), on = { ...S, payout_recipient_currencies: '', payout_alipay_enabled: true };
+  await fixture(env, 'CNY');
+  env.DB.sql.exec("UPDATE payout_profiles SET country = 'CN', legal_name = 'ZHANG Xiaoming' WHERE user_id = 'u_maker'");
+  await sell(env, { priceCents: 1000000 });
+  clear(env);
+  await P.bindRecipient(env, on, 'u_maker', { type: 'chinese_alipay', details: { accountNumber: '13800138000' } }, wise);
+  await P.recordChecks(env, 'u_admin', 'u_maker', { tier2: { status: 'approved' }, first_payout: true });
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  // the in-memory Wise converts at 9.1 CNY a pound: 6,000 pounds is 54,600 CNY
+  await assert.rejects(P.requestPayout(env, on, 'u_maker', 600000, wise), (e) => e.code === 'alipay_over_limit' && /at most 50,000 CNY, about £54\d\d\.00 now/.test(e.message));
+  const q = await P.requestPayout(env, on, 'u_maker', 500000, wise);
+  assert.equal(q.status, 'quoted');
 });
 
 test('allowed recipient currencies limit routes', async () => {
