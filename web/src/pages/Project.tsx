@@ -236,7 +236,7 @@ function BuildSkill({ id, p, skill, reload }: { id: string; p: any; skill: any; 
         <span className="hc-spacer" />
         {on ? <Badge tone="accent">{paidSkill ? gbp(skill.price_cents) : t('Free', '免费')}</Badge> : <Badge>{t('Not shared', '未分享')}</Badge>}
       </header>
-      <label className="hc-row" style={{ gap: 12, cursor: 'pointer' }}>
+      <label className="hc-row" style={{ gap: 12 }}>
         <Switch checked={on} disabled={busy === 'impl'} onChange={(e) => void toggle(e.target.checked)} aria-label={t('Share this game\'s build skill', '分享这款游戏的构建技能')} />
         <Label help={t('When on, other developers can find this game in the Creator Store and copy its build skill: a written recipe their agents follow to make something similar. Your code is never shared.', '开启后，其他开发者可以在创作者商店找到这款游戏并复制它的构建技能：一份让他们的智能体照着做出类似作品的说明。你的代码永远不会被分享。')}>
           <b>{on ? t('In the Creator Store', '已上架创作者商店') : t('Not shared', '未分享')}</b>
