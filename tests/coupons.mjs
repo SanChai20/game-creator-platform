@@ -121,8 +121,8 @@ test('R15: a checkout whose payment is still on its way keeps the last use held 
   // a failed slow payment frees the use at once
   const c2 = await createDiscount(db, game('g'), { code: 'ONCE2', percent_off: 50, max_uses: 1, days: 30 }, T);
   await checkDiscount(db, 'once2', game('g'), 'u_a', T);
-  await holdForSlowPayment(db, c2.id, 'u_a', T);
-  await releaseHold(db, c2.id, 'u_a');
+  await holdForSlowPayment(db, c2.id, 'u_a', T, 'cs_2');
+  await releaseHold(db, c2.id, 'u_a', 'cs_2');
   assert.equal((await checkDiscount(db, 'once2', game('g'), 'u_b', T + 1)).id, c2.id);
 });
 

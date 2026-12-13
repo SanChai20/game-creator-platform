@@ -305,7 +305,7 @@ async function settleOnce(env: Env, pi: string, chargeAmount?: number, chargeCur
     }
     // the full refund did not stay successful: the money is still with the platform, so the sale counts again
     if (!(await restoreRefund(env, p.id))) return 'none';
-    await env.DB.prepare("UPDATE refund_requests SET status = 'pending', review_reason = 'refund_failed', decided_by = NULL WHERE purchase_id = ? AND status IN ('refunded', 'refunding')").bind(p.id).run();
+    await env.DB.prepare("UPDATE refund_requests SET status = 'pending', review_reason = 'refund_failed', decided_by = NULL, notified_at = NULL, notice_sent = 0, notice_attempts = 0 WHERE purchase_id = ? AND status IN ('refunded', 'refunding')").bind(p.id).run();
     // the sale is paid again at the partial total it had before the full refund; what has succeeded now may be less (a
     // partial refund that failed too), even nothing, so the total is set to it either way (audit R14 re-review)
     await partialRefund(env, pi, done);
@@ -607,22 +607,39 @@ export async function requestRefund(env: Env, s: RefundSettings, userId: string,
 
 /**
  * Tells the buyer the outcome of their refund request and, for a refund, the creator (re-review 54b6312 §8). The request
- * is claimed first (notified_at), so the same outcome is mailed once however many paths reach it; a request whose mails
- * a stopped Worker never sent is picked up by refundNoticesDue. Returns whether this call sent them.
+ * is claimed first (notified_at), so the same outcome is mailed once however many paths reach it. Each mail is marked
+ * sent only once it went out (review v1 P1-10: the claim alone counted as told, so a mail that failed was never sent);
+ * a claim whose mails did not all go out (a send failed, or the Worker stopped) is taken again after NOTICE_RETRY_MS by
+ * refundNoticesDue, and only the missing mail is sent, up to NOTICE_TRIES times. A request whose refund failed and
+ * succeeded again is told again. Returns whether this call sent anything.
  */
 export async function notifyRefundDecision(env: Env, id: string, origin?: string): Promise<boolean> {
-  const c = await env.DB.prepare("UPDATE refund_requests SET notified_at = ? WHERE id = ? AND notified_at IS NULL AND status IN ('refunded', 'denied')").bind(now(), id).run();
+  const t = now();
+  const c = await env.DB.prepare(`UPDATE refund_requests SET notice_sent = CASE WHEN notified_at IS NULL THEN 0 ELSE notice_sent END, notified_at = ?1
+      WHERE id = ?2 AND status IN ('refunded', 'denied') AND (notified_at IS NULL OR (notified_at < ?3 AND notice_sent < 3 AND notice_attempts < ?4))`).bind(t, id, t - NOTICE_RETRY_MS, NOTICE_TRIES).run();
   if (!c.meta.changes) return false;
-  await Promise.all([refundDecidedMail(env, id, origin).catch(() => false), saleRefundedMail(env, id, origin).catch(() => false)]);
-  return true;
+  const q = await env.DB.prepare(`SELECT q.status, q.notice_sent, b.email AS buyer, o.email AS creator FROM refund_requests q LEFT JOIN users b ON b.id = q.user_id LEFT JOIN users o ON o.id = q.owner_id WHERE q.id = ?`).bind(id)
+    .first<{ status: string; notice_sent: number; buyer: string | null; creator: string | null }>();
+  if (!q) return false;
+  // a mail with no one to send it to counts as sent
+  let sent = (q.notice_sent || 0) | (q.buyer ? 0 : 1) | (q.status === 'refunded' && q.creator ? 0 : 2);
+  const was = sent;
+  const [b, o] = await Promise.all([!(sent & 1) ? refundDecidedMail(env, id, origin).catch(() => false) : false, !(sent & 2) ? saleRefundedMail(env, id, origin).catch(() => false) : false]);
+  if (b) sent |= 1;
+  if (o) sent |= 2;
+  await env.DB.prepare('UPDATE refund_requests SET notice_sent = ?, notice_attempts = notice_attempts + ? WHERE id = ? AND notified_at = ?').bind(sent, sent === 3 ? 0 : 1, id, t).run();
+  return sent !== was;
 }
+const NOTICE_RETRY_MS = 10 * 60_000, NOTICE_TRIES = 8;
 
 /** Scheduled: refund outcomes committed more than 10 minutes ago whose mails were never sent (the Worker stopped between
- *  the settlement and the mails). A refund of a sale not paid through Stripe is not mailed, as before. */
+ *  the settlement and the mails, or a send failed). A refund of a sale not paid through Stripe is not mailed, as before. */
 export async function refundNoticesDue(env: Env, max = 20): Promise<number> {
+  const old = now() - NOTICE_RETRY_MS;
   const rows = (await env.DB.prepare(`SELECT q.id FROM refund_requests q JOIN purchases p ON p.id = q.purchase_id
-      WHERE q.notified_at IS NULL AND (q.status = 'denied' OR (q.status = 'refunded' AND p.provider = 'stripe')) AND COALESCE(q.decided_at, q.created_at) < ?
-      ORDER BY q.decided_at LIMIT ?`).bind(now() - 10 * 60_000, max).all<{ id: string }>()).results;
+      WHERE (q.status = 'denied' OR (q.status = 'refunded' AND p.provider = 'stripe'))
+        AND ((q.notified_at IS NULL AND COALESCE(q.decided_at, q.created_at) < ?1) OR (q.notified_at < ?1 AND q.notice_sent < 3 AND q.notice_attempts < ?3))
+      ORDER BY q.decided_at LIMIT ?2`).bind(old, max, NOTICE_TRIES).all<{ id: string }>()).results;
   let n = 0;
   for (const r of rows) if (await notifyRefundDecision(env, r.id)) n++;
   return n;
@@ -678,7 +695,7 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
     // (only a closed request is reopened: one already refunding is left to finish, so two refunds are never sent)
     if (prev) {
       id = prev.id;
-      const re = await env.DB.prepare("UPDATE refund_requests SET status = 'pending', decided_at = NULL, decision_note = NULL, review_reason = ?, origin = ? WHERE id = ? AND status IN ('denied', 'closed')").bind(as, source, id).run();
+      const re = await env.DB.prepare("UPDATE refund_requests SET status = 'pending', decided_at = NULL, decision_note = NULL, review_reason = ?, origin = ?, notified_at = NULL, notice_sent = 0, notice_attempts = 0 WHERE id = ? AND status IN ('denied', 'closed')").bind(as, source, id).run();
       if (!re.meta.changes) throw new AppError(409, 'A refund of this purchase is already being processed.', 'refund_in_progress');
     }
     else await insertRequest(env, { id, p, status: 'pending', note: null, played: 0, review: as, by: null, t: now(), origin: source });

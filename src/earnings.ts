@@ -428,6 +428,11 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
     .first<SaleRow & { dispute_ref: string | null; refund_token: string | null; dispute_refunded_cents: number | null }>();
   if (!p || !p.dispute_ref || (disputeId && disputeId !== p.dispute_ref)) return false;
   const late = p.status === 'dispute_lost';
+  // A late win after the buyer bought the item again (review v1 P1-08, audit A-12): putting this sale back to paid broke
+  // the one-paid-copy rule (a UNIQUE error, so the event failed for good and the creator never got the win back). The
+  // money is restored as for any win; the sale stays apart as 'won_duplicate' (the buyer keeps the newer copy) and an
+  // admin is told to refund one of the two payments.
+  const again = late ? await env.DB.prepare(`SELECT id FROM ${it.table} WHERE user_id = ? AND project_id = ? AND status = 'paid' AND id != ?`).bind(p.user_id, p.project_id, p.id).first<{ id: string }>() : null;
   const t = now(), tok = crypto.randomUUID(), dref = p.dispute_ref;
   // a late win also undoes what the loss booked (the part of a partial chargeback that was restored, refunds made while
   // it was open; those refunds are booked again below)
@@ -440,7 +445,7 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
   const gbpSale = p.currency === CURRENCY, cur = String(p.currency || CURRENCY).toLowerCase();
   const [restored] = await env.DB.batch([
     late
-      ? env.DB.prepare(`UPDATE ${it.table} SET status = 'paid', refunded_at = NULL, dispute_open_at = NULL, refund_token = ? WHERE id = ? AND status = 'dispute_lost' AND dispute_ref = ? AND COALESCE(refunded_cents, 0) = ?`).bind(tok, p.id, dref, is)
+      ? env.DB.prepare(`UPDATE ${it.table} SET status = ?, refunded_at = NULL, dispute_open_at = NULL, refund_token = ? WHERE id = ? AND status = 'dispute_lost' AND dispute_ref = ? AND COALESCE(refunded_cents, 0) = ?`).bind(again ? 'won_duplicate' : 'paid', tok, p.id, dref, is)
       : env.DB.prepare(`UPDATE ${it.table} SET dispute_open_at = NULL, refund_token = ? WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL AND dispute_ref = ? AND COALESCE(refunded_cents, 0) = ?`).bind(tok, p.id, dref, is),
     env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'dispute_won', -SUM(amount_cents), ?2, 'Dispute won, sale restored', MAX(MAX(available_at), ?3), ?3, MIN(currency), ?5 FROM creator_ledger WHERE event_key IN (?4, ?7) AND EXISTS (SELECT 1 FROM " + it.table + " WHERE id = ?2 AND refund_token = ?6) HAVING COUNT(*) > 0 AND SUM(amount_cents) != 0").bind(p.owner_id, p.id, t, `dispute:${dref}:${p.id}`, `dispute_won:${dref}:${p.id}`, tok, `dispute_lost:${dref}:${p.id}`),
     ...journal(env, p.id, `dispute_won:${dref}`, lines.map((l) => [l.account, -l.amount] as JournalLine), { guard, at: t }),
@@ -451,9 +456,10 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
     ...(dc !== 0 ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`).bind(p.owner_id, dc > 0 ? 'partial_refund' : 'refund_failed', -dc, p.id, dc > 0 ? 'Partly refunded sale' : 'Refund failed, share restored', t, t, cur, `partial_refund:${is}:${dref}:${p.id}`, ...guard.args)] : []),
     ...(gbpSale && is !== was ? journal(env, p.id, `partial_refund:${is}:${dref}`, [['creator_payable', dc], ['platform_commission', dp], ['tax_payable', dt], ['platform_subsidy', -ds], ['stripe_clearing', -(dc + dp + dt - ds)]], { guard, at: t }) : []),
-    ...(late ? [env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)] : []),
+    ...(late && !again ? [env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)] : []),
     env.DB.prepare(`UPDATE orders SET status = CASE WHEN ? > 0 THEN 'partially_refunded' ELSE 'paid' END WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(is, p.id, tok),
   ]);
+  if (restored.meta.changes && again) await moneyAlertMail(env, 'a chargeback won late met a later purchase of the same item', [`Sale ${p.id} (${paymentIntent}) was charged back, the buyer bought the item again (sale ${again.id}), and then the dispute was won.`, 'The creator\'s share of the first sale is restored and the buyer keeps one copy. The buyer has now paid twice: refund one of the two payments.']).catch(() => 0);
   if (!restored.meta.changes) {
     const now2 = await env.DB.prepare(`SELECT refunded_cents, status, dispute_ref FROM ${it.table} WHERE id = ?`).bind(p.id).first<{ refunded_cents: number | null; status: string; dispute_ref: string | null }>();
     if (now2 && now2.dispute_ref === dref && now2.status === p.status && (now2.refunded_cents || 0) !== is) return 'retry';

@@ -8,7 +8,7 @@ import { bootstrapSanctions, refreshSanctions } from './sanctions';
 import { refreshStale } from './identity';
 import { fillRefundFx, refundNoticesDue, removalRefunds } from './refunds';
 import { retrySaleRisk } from './earnings';
-import { fillProcessingFees, runPayouts } from './payouts';
+import { fillProcessingFees, fillPaymentFees, runPayouts } from './payouts';
 import { dailyRisk, runRiskQueue } from './risk';
 import { restoreDue } from './copyright';
 import { phaseNotices as jamNotices } from './jams.js';
@@ -925,6 +925,7 @@ const handler = {
     job('cash in transit', () => reconcileCash(env));
     // Stripe's processing fee on GBP sales, recorded as a platform expense (src/payouts.ts)
     job('processing fees', () => fillProcessingFees(env));
+    job('payment fees', () => fillPaymentFees(env));
     // the creator risk model: creators queued by sales, payments, disputes and payout changes are evaluated one at a time (src/risk.ts)
     job('risk model', async () => runRiskQueue(env, await getSettings(env)));
     // sales whose own risk check failed (an outage) are checked again, so their earnings are not held for good (src/earnings.ts)

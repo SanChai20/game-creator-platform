@@ -141,7 +141,7 @@ test('a duplicate payment given back is refunded only when Stripe says so; a pen
   await R.syncRefund(env, { id: 're_dup', object: 'refund', status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_2' });
   assert.ok(env.DB.sql.prepare("SELECT refunded_at FROM purchases WHERE id = 'pur_dup'").get().refunded_at > 0);
   const api = src('routes/api.ts');
-  assert.match(api, /const doneAt = pi \? await giveBackDuplicate\(env, pi, session\.id\) : null;/, 'every duplicate records its refund');
+  assert.match(api, /const doneAt = pi \? await giveBackDuplicate\(env, pi, session, m\.user_id\) : null;/, 'every duplicate records its refund');
   assert.doesNotMatch(api, /await refundDuplicate\(env, pi, session\.id\);\n/, 'no duplicate is marked refunded without its refund recorded');
 });
 
