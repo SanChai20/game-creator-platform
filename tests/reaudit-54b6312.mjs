@@ -159,3 +159,32 @@ test('daily check: the sale risk retry runs on the schedule', () => {
   const idx = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
   assert.match(idx, /job\('sale risk retry', \(\) => retrySaleRisk\(env\)\)/);
 });
+
+test('daily check: a sale credited in USD before the switch is taken back in USD, never as pence', async () => {
+  const env = world();
+  env.DB.sql.exec("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, currency) VALUES ('pur_usd', 'p0', 'g1', 'u_maker', 500, 0, 425, 'stripe', 'cs_usd', 'pi_usd', 'paid', 0, 'usd')");
+  env.DB.sql.exec("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'sale', 425, 'pur_usd', 'Sale', 0, 0, 'usd', 'sale:pur_usd')");
+  assert.equal(await E.refundPurchase(env, { paymentIntent: 'pi_usd' }), true);
+  const rows = env.DB.sql.prepare("SELECT kind, amount_cents, currency FROM creator_ledger WHERE ref = 'pur_usd' ORDER BY id").all().map((r) => [r.kind, r.amount_cents, r.currency]);
+  assert.deepEqual(rows, [['sale', 425, 'usd'], ['refund', -425, 'usd']]);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE currency = 'gbp'").get().n, 0, 'nothing booked in GBP');
+});
+
+test('daily check: a Checkout opened before the GBP switch and paid after it alerts the admins that the share is owed', async () => {
+  const env = { ...world(), DEPLOY_DRIVER: 'local' };
+  const before = devOutbox.length;
+  await E.recordPurchase(env, S, { userId: 'p1', projectId: 'g1', ownerId: 'u_maker', title: 'Game G', priceCents: 600, currency: 'usd', provider: 'stripe', providerRef: 'cs_old', paymentIntent: 'pi_old' });
+  const mail = devOutbox.slice(before).find((m) => /another currency than GBP/.test(m.subject));
+  assert.ok(mail, 'the admins are told');
+  assert.equal(mail.to, 'adm@x.test');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE ref = (SELECT id FROM purchases WHERE provider_ref = 'cs_old')").get().n, 0, 'no share is relabelled as pence');
+});
+
+test('daily check: a creator license price is free or at least the smallest card payment', async () => {
+  const { putSettings } = await import('../src/settings.ts');
+  const env = world();
+  await assert.rejects(putSettings(env, { license_term_cents: 10 }), /smallest card payment/);
+  await assert.rejects(putSettings(env, { license_lifetime_cents: 29 }), /smallest card payment/);
+  assert.equal((await putSettings(env, { license_term_cents: 0 })).license_term_cents, 0);
+  assert.equal((await putSettings(env, { license_lifetime_cents: 30 })).license_lifetime_cents, 30);
+});

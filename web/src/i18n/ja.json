@@ -6627,5 +6627,6 @@
   "The refund failed, so no money went back yet. The platform will look at it.": "返金に失敗したため、まだ返金されていません。プラットフォームが確認します。",
   "This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again tomorrow.": "このカバーは今は審査できないため、保存されませんでした。現在のカバーはそのままです。明日もう一度お試しください。",
   "Your payee details were not approved, so your games and build skills cannot be sold. Contact the platform if you think this is wrong.": "受取人情報が承認されなかったため、あなたのゲームとビルドスキルは販売できません。誤りだと思われる場合はプラットフォームにご連絡ください。",
-  "Record the date the W-8 was signed before approving the tax review.": "税務審査を承認する前に、W-8 の署名日を記録してください。"
+  "Record the date the W-8 was signed before approving the tax review.": "税務審査を承認する前に、W-8 の署名日を記録してください。",
+  "{label}: must be 0 (free) or at least {min} pence, the smallest card payment.": "{label}：0（無料）か、カード決済の最小額である {min} ペンス以上にしてください。"
 }

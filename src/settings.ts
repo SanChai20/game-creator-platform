@@ -1,7 +1,7 @@
 import { PAYOUT_COUNTRIES_DEFAULT } from './regions';
 import { bad, type Env } from './env';
 import { now } from './util';
-import { COMMISSION_NOTICE_DAYS, commissionChangeAt } from './money';
+import { COMMISSION_NOTICE_DAYS, MIN_CHARGE_PENCE, commissionChangeAt } from './money';
 
 // Every product parameter the admin can change. `public` ones are sent to the web app.
 export const SETTING_DEFS = {
@@ -324,6 +324,10 @@ export async function putSettings(env: Env, patch: Record<string, unknown>): Pro
     else if (def.type === 'number') { val = Number(v); if (v === '' || v === null || !Number.isFinite(val as number) || (val as number) < 0 || (val as number) > max) throw bad(`${def.label}: must be a number from 0 to ${max}.`); }
     else if (def.type === 'select') { if (!def.options!.includes(String(v))) throw bad(`${def.label}: must be one of ${def.options!.join(', ')}.`); val = String(v); }
     else val = String(v ?? '').slice(0, 300);
+    // a creator license is free (0) or a real card payment: a price under the smallest charge Stripe takes could never be
+    // paid (daily payment check). Game, gift and skill prices follow min_paid_price_cents at checkout instead.
+    if ((k === 'license_term_cents' || k === 'license_lifetime_cents') && (val as number) > 0 && (val as number) < MIN_CHARGE_PENCE)
+      throw bad(`${def.label}: must be 0 (free) or at least ${MIN_CHARGE_PENCE} pence, the smallest card payment.`);
     stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').bind(k, JSON.stringify(val), now()));
   }
   await checkCommissionChange(env, patch);

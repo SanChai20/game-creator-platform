@@ -6648,5 +6648,6 @@
   "The refund failed, so no money went back yet. The platform will look at it.": "退款失敗，款項尚未退回。平台會跟進處理。",
   "This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again tomorrow.": "此封面目前無法審核，因此未儲存，目前的封面保持不變。請明天再試。",
   "Your payee details were not approved, so your games and build skills cannot be sold. Contact the platform if you think this is wrong.": "你的收款資料未通過審核，因此你的遊戲和建構技能無法出售。如認為有誤，請聯絡平台。",
-  "Record the date the W-8 was signed before approving the tax review.": "請先記錄 W-8 的簽署日期，再核准稅務審核。"
+  "Record the date the W-8 was signed before approving the tax review.": "請先記錄 W-8 的簽署日期，再核准稅務審核。",
+  "{label}: must be 0 (free) or at least {min} pence, the smallest card payment.": "{label}：必須為 0（免費）或至少 {min} 便士，即最小的銀行卡付款金額。"
 }

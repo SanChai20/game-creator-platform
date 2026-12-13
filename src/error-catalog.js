@@ -432,6 +432,7 @@ export const ERRORS = {
   "settings.unknown_setting": "Unknown setting: {k}.",
   "settings.must_off": "{label}: must be on or off.",
   "settings.must_whole_number_from": "{label}: must be a whole number from 0 to {max}.",
+  "settings.license_price_min": "{label}: must be 0 (free) or at least {min} pence, the smallest card payment.",
   "settings.must_number_from_0": "{label}: must be a number from 0 to {max}.",
   "settings.must_one": "{label}: must be one of {def}.",
   "skills.translation_must_description_content": "Translation for \"{trLang}\" must be {description, content} with non-empty Markdown content.",
