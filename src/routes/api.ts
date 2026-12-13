@@ -46,7 +46,7 @@ import { MOTION, removeCoverVideo, reviewPassOk, storeCoverVideo } from '../cove
 import { ensureCompat, ensureVersionMeta, getProject, getVersion, listFiles, logEvent, ownedProject, publicVersion, updateProjectMeta, versionEligible } from '../projects';
 import { budgetOf, latestRequest } from '../storage';
 import { getSettings, SETTING_DEFS } from '../settings';
-import { bookLicenseChange, grantLicense, isPlan, licenseOf, licenseSaleLines, licenseView, offerOf, planName, syncLicense } from '../license';
+import { bookLicenseChange, bookLicenseRefunds, grantLicense, isPlan, licenseOf, licenseSaleLines, licenseView, offerOf, planName, syncLicense } from '../license';
 import { freeTrendingArgs, freeTrendingOrder, freeTrendingQuery } from '../catalog';
 import { gameAnalytics, ONLINE_WINDOW_MS, onlineNow } from '../analytics';
 import { currentPicks } from '../rankings';
@@ -2260,7 +2260,7 @@ async function revokeCreatorFee(env: Env, paymentIntent: string, status: 'refund
   const pay = await env.DB.prepare("SELECT id, user_id FROM payments WHERE provider_ref = ? AND kind = 'creator_fee' AND status = 'paid'").bind(sid).first<{ id: string; user_id: string }>();
   if (!pay) return;
   const r = await env.DB.prepare("UPDATE payments SET status = ? WHERE id = ? AND status = 'paid'").bind(status, pay.id).run();
-  if (r.meta.changes) await bookLicenseChange(env, pay.id, status === 'refunded' ? 'license_refund' : 'license_dispute');   // F16
+  if (r.meta.changes) { if (status === 'refunded') await bookLicenseRefunds(env, pay.id, paymentIntent); else await bookLicenseChange(env, pay.id, 'license_dispute'); }   // F16
   await syncLicense(env, pay.user_id);   // any other paid grant (an admin grant, a later payment) still counts
   const u = await userById(env, pay.user_id);
   if (u && !u.creator) await revokeAccountAccess(env, pay.user_id).catch(() => {});
@@ -2517,6 +2517,12 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
     // own refunds: a partial amount takes back its share and the buyer keeps the game; the whole amount ends access and
     // reverses the sale. A refunded creator license takes back the license.
     const out = await syncStripeRefunds(env, pi, o.amount > 0 ? o.amount : undefined, typeof o.currency === 'string' ? o.currency : null);
+    // a creator license: each refund is booked as Stripe reports it, a partial one too (the license stays) (F16)
+    if (out === 'none') {
+      const sid = await creatorFeeSession(env, pi);
+      const pay = sid ? await env.DB.prepare("SELECT id FROM payments WHERE provider_ref = ? AND kind = 'creator_fee'").bind(sid).first<{ id: string }>() : null;
+      if (pay) await bookLicenseRefunds(env, pay.id, pi);
+    }
     if (out === 'none' && o.refunded) {
       // compared in the charge's own currency (a refund recorded before its currency was kept counts as the charge's)
       const ok = (await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM stripe_refunds WHERE payment_intent = ?1 AND status = 'succeeded' AND COALESCE(lower(currency), ?2) = ?2").bind(pi, String(o.currency || 'gbp').toLowerCase()).first<{ n: number }>())?.n || 0;
