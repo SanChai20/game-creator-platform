@@ -41,8 +41,16 @@ Every member sees the project's overview and its team.
 - The invite form has quick-fill buttons: **Developer**, **Operations**, **Support** and **Data only**. They only tick the
   grid for you. Nothing is saved as a role, so you can change any line afterwards, and changing what a button fills in
   never changes anyone's access.
-- The invited person accepts on their projects page. Once joined, the project stays in their project list so they can
-  come back to it.
+- The invitation email links to **All projects** in the creator console, where the invited person accepts. Once joined,
+  the project is in their project switcher (top of the sidebar) next to their own projects, marked Owner, Admin or
+  Member, so they can come back to it. Someone without a creator license gets the console too, for these projects only.
+
+## The sidebar
+
+The sidebar has two parts. **This project** follows the project switcher and lists only the areas you can see in that
+project: Overview, Development, Store and community, Buyer messages, Data, Pricing and promotions, Finance, Team. An area
+you can only read is marked *Read only*. **My account** is the same for everyone: All projects (with the number of
+open invitations), Earnings and payouts (only if you own projects), Creator license.
 - New invitations go out only while the owner's creator license is valid. Members already in the project keep working.
 - A project has at most 25 members and 50 open invitations.
 

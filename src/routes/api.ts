@@ -7,6 +7,8 @@ import { consoleDeploy, consoleUploadUrl } from '../console-deploy';
 import { actBots, botOptions, botStatus, inviteBotFor, startBots, stopBots } from '../bots';
 import { Hono } from 'hono';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User } from '../env';
+import { accessProject, accessView } from '../collab';
+import { can, type Access } from '../collab-core';
 import { takeOffline } from '../takedown';
 import { guardCover } from '../originality-check';
 import { writingProblem } from '../text-rules.js';
@@ -166,8 +168,15 @@ api.get('/config', async (c) => {
 api.get('/me', async (c) => {
   const u = c.get('user');
   if (!u) return c.json({ user: null });
-  const makes = !!u.creator || !!u.creator_licensed || !!(await c.env.DB.prepare("SELECT 1 FROM projects WHERE owner_id = ? AND status != 'removed' LIMIT 1").bind(u.id).first());
-  return c.json({ user: { ...pubUser(u), makes_games: makes } });
+  // team: a member of someone else's project, or invited to one. Such an account opens the console for those projects
+  // only, with or without a licence of its own (docs/collaboration.md "Who may do what").
+  const [own, team] = await Promise.all([
+    u.creator || u.creator_licensed ? null : c.env.DB.prepare("SELECT 1 FROM projects WHERE owner_id = ? AND status != 'removed' LIMIT 1").bind(u.id).first(),
+    c.env.DB.prepare(`SELECT 1 FROM project_members m JOIN projects p ON p.id = m.project_id WHERE m.user_id = ? AND p.status != 'removed'
+      UNION ALL SELECT 1 FROM project_invites WHERE email = ? AND status = 'pending' AND expires_at > ? LIMIT 1`).bind(u.id, normEmail(u.email), now()).first(),
+  ]);
+  const makes = !!u.creator || !!u.creator_licensed || !!own;
+  return c.json({ user: { ...pubUser(u), makes_games: makes, team: !!team } });
 });
 
 // Preferences that follow the account across devices (src/account-prefs.ts): language, day/night, and the games the
@@ -2831,8 +2840,34 @@ api.get('/console/projects', async (c) => {
   });
 });
 
+/**
+ * A project's overview for a member who is not its owner: the parts their access opens (development, data, pricing,
+ * finance), never more. The owner's full overview below has the money and every setting.
+ */
+async function memberOverview(env: Env, origin: string, p: Project, access: Access) {
+  const db = env.DB, dev = can(access, 'dev_read'), data = can(access, 'data_read'), fin = can(access, 'finance_read'), pricing = can(access, 'pricing_read');
+  const owner = await db.prepare('SELECT name FROM users WHERE id = ?').bind(p.owner_id).first<{ name: string }>();
+  const [versions, daily, errors, sales] = await Promise.all([
+    dev ? db.prepare('SELECT * FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT 10').bind(p.id).all<any>() : null,
+    data ? db.prepare('SELECT day, sessions, plays, seconds FROM game_daily WHERE project_id = ? AND day >= ? ORDER BY day').bind(p.id, addDays(dayOf(now()), -29)).all() : null,
+    data ? db.prepare('SELECT version, env, message, count, last_at FROM client_errors WHERE project_id = ? ORDER BY last_at DESC LIMIT 20').bind(p.id).all() : null,
+    fin ? db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(net_cents), 0) AS net FROM purchases WHERE project_id = ? AND status = 'paid' AND provider != 'kept'").bind(p.id).first() : null,
+  ]);
+  const s = await getSettings(env);
+  const c0 = card(origin, { ...p, author: owner?.name || '' });
+  return {
+    member_view: true, access: accessView(access), owner: owner?.name || null,
+    project: { ...c0, ...(pricing ? {} : { price_cents: undefined, sale: undefined }), live_version: p.status === 'live' ? p.live_version : null, preview_version: p.preview_version, created_at: p.created_at, updated_at: p.updated_at },
+    ...(versions ? { versions: versions.results.map((v) => ({ ...publicVersion(v, origin), eligible: versionEligible(v, s.verify_browser_required) })) } : {}),
+    ...(daily ? { daily: daily.results, online: await onlineNow(env, p.id), errors: errors!.results } : {}),
+    ...(sales ? { sales } : {}),
+  };
+}
+
 api.get('/console/projects/:id', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id')), origin = c.get('reqOrigin') || c.get('origin'), db = c.env.DB;
+  // every member may open a project's overview; what it shows follows their access (src/collab-core.ts NEEDS)
+  const u = requireUser(c), { p, access } = await accessProject(c.env, u, c.req.param('id'), 'view'), origin = c.get('reqOrigin') || c.get('origin'), db = c.env.DB;
+  if (access.kind !== 'owner') return c.json(await memberOverview(c.env, origin, p, access));
   const [versions, events, daily, errors, files, sales, vTot, evTot, erTot] = await Promise.all([
     db.prepare('SELECT * FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT 30').bind(p.id).all<any>(),
     db.prepare('SELECT kind, detail, version, actor, created_at FROM events WHERE project_id = ? ORDER BY id DESC LIMIT 40').bind(p.id).all(),

@@ -808,3 +808,19 @@ html.app body::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
 /* members' permission grid (pages/TeamAccess.tsx): layout only, the pills are Segmented */
 .ap-perm-grid { display: grid; gap: 8px; }
 .ap-perm-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+/* sidebar: a "Read only" or "Not active" note at the end of a nav row, and the access label in the project switcher */
+.ap-nav a .note { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--text-3); white-space: nowrap; }
+.ap-proj-menu .ap-proj-kind { margin-left: auto; flex: none; padding: 0 8px; border-radius: var(--r-pill); background: var(--fill); color: var(--text-2); font-size: 12px; line-height: 22px; white-space: nowrap; }
+/* the creator sidebar holds a project section and the account section: on a short desktop window its rows and gaps
+   tighten so the whole list fits without scrolling the sidebar */
+@media (width > 960px) and (height < 960px) {
+  .ap-creator-shell .ap-side { gap: 6px; }
+  .ap-creator-shell .ap-nav a { height: 32px; }
+  .ap-creator-shell .ap-nav .cap { padding: 10px 12px 2px; }
+}
+@media (width > 960px) and (height < 860px) {
+  .ap-creator-shell .ap-nav a { height: 30px; }
+  .ap-creator-shell .ap-nav .cap { padding: 8px 12px 2px; }
+  .ap-creator-shell .ap-me { gap: 6px; }
+  .ap-creator-shell .ap-me .who { padding-block: 4px; }
+}

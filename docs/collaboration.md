@@ -7,7 +7,9 @@ report conflicts the way git does.
 
 Code: rules in `src/collab-core.ts` (pure, no imports, tested in `tests/collab.mjs`), the Worker side in
 `src/collab.ts`, MCP tools in `src/mcp/collab-tools.ts`, the console API in `src/routes/collab.ts` (`/api/collab/*`),
-the pages in `web/src/pages/Team.tsx` (`/team`, `/team/:id`, `/console/p/:id/team`). Schema
+the pages in `web/src/pages/Team.tsx` (invitations and shared projects on All projects `/console`, a project's
+Development page `/console/p/:id/dev` and its Team page `/console/p/:id/team`; the old `/team` and `/team/:id` addresses
+redirect there). Schema
 `migrations/0053_collaboration.sql`. The live test against a running Worker is `npm run test:collab`
 (`tests/collab-live.mjs`).
 
@@ -95,7 +97,9 @@ Built in stages, each merged when its checks pass: (1) the model, one server che
 page's grid and invitations; (2) the sidebar split and the project switcher listing shared projects; (3) each area opened
 by permission in the console (buyer messages with refund requests, store and community, data, pricing); (4) the activity
 log; (5) per-project ledgers, the project finance view, payout delegation with the owner's confirmation; (6) agent
-connections narrowed per area, the workbench for members. Until a stage lands, its console pages stay the owner's.
+connections narrowed per area, the workbench for members. Until a stage lands, its console pages stay the owner's. Stage 2 is live: members (licensed or not) open the console
+for their projects (`team` on `/api/me`), and the sidebar's This project section lists Overview, Development and Team
+for them; the other areas appear as stage 3 opens them (`MEMBER_OPEN` in `web/src/main.tsx`).
 
 ## Workspaces and versions
 
@@ -111,8 +115,8 @@ connections narrowed per area, the workbench for members. Until a stage lands, i
 
 ## A change, start to finish
 
-1. The owner or an admin invites people: `collaborators {action: "invite", email, perms | preset | admin}` or the Team tab. The invitee accepts at
-   `/team` or with `collaborators {action: "accept"}`.
+1. The owner or an admin invites people: `collaborators {action: "invite", email, perms | preset | admin}` or the Team tab. The invitee accepts on
+   All projects (`/console`, linked from the invitation email) or with `collaborators {action: "accept"}`.
 2. Each person or agent creates a branch: `branches {action: "create", name, from_version?}`.
 3. They work on it (`upload_files {branch}`) and deploy it (`deploy_preview {branch}`).
 4. They open a change request: `change_requests {action: "open", branch, title, body}`. Its head is the branch's newest

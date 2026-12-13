@@ -3,7 +3,6 @@ import { useState } from 'react';
 import { ago, api, dateTime, Fail, Link, navigate, t, useAct, useApp, useData } from '../lib';
 import { ask } from '../ask';
 import { Badge, Button, CheckRow, EmptyState, Field, Help, Icon, Input, Label, Modal, Notice, Segmented, Select, Steps, Switch, Table, Textarea, keyStyle, type Tone } from '../ui';
-import { projectTabs } from './Analytics';
 import { ProjectIdentity } from './ProjectIdentity';
 import { Sk, SkBtn, Skeleton, SkLines, SkRows, SkT, SkTable } from '../ui/skeleton';
 
@@ -23,25 +22,29 @@ function HowItWorks() {
   );
 }
 
-// ---- /team: invitations and games shared with you ------------------------------------------------------------------
-export function Team() {
+// ---- All projects (/console): invitations and games shared with you -------------------------------------------------
+/** Invitation cards and the games shared with this account. On a licensed creator's console it only appears when
+ * there is something to show; for a member without a licence it is the whole console (`alone`). */
+export function SharedWithYou({ alone }: { alone?: boolean }) {
   const { busy, act } = useAct();
   const { data, error, reload } = useData<any>('/collab/mine');
-  if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
-  if (!data) return <TeamSkeleton />;
+  if (error && !data) return alone ? <div className="ap-page"><Fail error={error} retry={reload} /></div> : null;
+  if (!data) return alone ? <TeamSkeleton /> : null;
+  if (!alone && !data.invitations.length && !data.shared.length) return null;
   const answer = (id: string, a: 'accept' | 'decline') => act(id + a, async () => {
     const r = await api(`/collab/invites/${id}/${a}`, { method: 'POST', body: {} });
-    if (a === 'accept' && r.project) navigate(`/team/${r.project}`); else await reload();
+    window.dispatchEvent(new Event('hc:projects-changed'));
+    if (a === 'accept' && r.project) navigate(`/console/p/${r.project}`); else await reload();
   }, a === 'accept' ? t('You joined the team', '你已加入团队') : t('Invitation declined', '已拒绝邀请'));
 
   return (
     <div className="hc-col" style={{ gap: 28 }}>
-      <div className="ap-head">
+      {alone && <div className="ap-head">
         <div>
-          <h1>{t('Working together', '协作开发')}</h1>
+          <h1>{t('All projects', '全部项目')}</h1>
           <p>{TEAM_INTRO()}</p>
         </div>
-      </div>
+      </div>}
 
       {data.invitations.length > 0 && (
         <div className="hc-col" style={{ gap: 12 }}>
@@ -66,7 +69,7 @@ export function Team() {
             {data.shared.map((p: any) => {
               const ks = keyStyle(p.slug || p.id);
               return (
-                <Link key={p.id} to={`/team/${p.id}`} className="ap-pcard">
+                <Link key={p.id} to={`/console/p/${p.id}`} className="ap-pcard">
                   <span className="hc-cover" style={ks}>
                     {p.cover ? <img src={p.cover} alt="" loading="lazy" /> : (
                       <span className="ap-pcard-title" aria-hidden="true">
@@ -94,10 +97,10 @@ export function Team() {
         )}
       </section>
 
-      <section className="ap-panel">
+      {alone && <section className="ap-panel">
         <header><h3>{t('How it works', '工作方式')}</h3></header>
         <HowItWorks />
-      </section>
+      </section>}
     </div>
   );
 }
@@ -120,13 +123,16 @@ const ChangesTableSkeleton = () => (
   </Skeleton>
 );
 
-export function TeamProject({ id, inConsole }: { id: string; inConsole?: boolean }) {
+/** A project's Development page (/console/p/:id/dev: change requests, branches, protection) or its Team page
+ * (/console/p/:id/team: the people and what each may do). */
+export function TeamProject({ id, view }: { id: string; view: 'dev' | 'team' }) {
   const { data, error, reload } = useData<any>(`/collab/projects/${id}`);
-  const [tab, setTab] = useState<Tab>('changes');
+  const [tab, setTab] = useState<Tab>(view === 'team' ? 'people' : 'changes');
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
-  if (!data) return <TeamProjectSkeleton inConsole={inConsole} id={id} />;
+  if (!data) return <TeamProjectSkeleton view={view} />;
   const access: AccessView = data.access, p = data.project;
-  const tabs = teamTabs(!!access.can.protection, !!access.can.dev_read);
+  const tabs = view === 'team' ? teamTabs(false, false) : teamTabs(!!access.can.protection, !!access.can.dev_read).filter(([k]) => k !== 'people');
+  if (!tabs.length) return <div className="ap-page"><EmptyState title={t('No access to development', '没有开发权限')}>{t('Ask the owner or an admin for development access to see change requests and branches.', '请向所有者或管理员申请开发权限，才能查看变更请求和分支。')}</EmptyState></div>;
   const shown = tabs.some(([k]) => k === tab) ? tab : tabs[0][0];
 
   return (
@@ -141,12 +147,9 @@ export function TeamProject({ id, inConsole }: { id: string; inConsole?: boolean
             {data.main?.head_version ? ` · ${t('main: version {n}', 'main：版本 {n}', { n: data.main.head_version })}` : ''}
           </>}
         />
-        {!inConsole && <div className="acts"><Button to="/team">← {t('Team', '团队')}</Button></div>}
       </div>
 
-      {inConsole && projectTabs(id, 'team')}
-
-      <div><Segmented label={t('Section', '分区')} options={tabs} value={shown} onChange={setTab} /></div>
+      {tabs.length > 1 && <div><Segmented label={t('Section', '分区')} options={tabs} value={shown} onChange={setTab} /></div>}
 
       {shown === 'changes' && <Changes id={id} role={access} data={data} reload={reload} />}
       {shown === 'branches' && <Branches id={id} role={access} data={data} reload={reload} />}
@@ -510,17 +513,21 @@ export const TeamSkeleton = () => (
   </Skeleton>
 );
 
-export const TeamProjectSkeleton = ({ inConsole, id = '' }: { inConsole?: boolean; id?: string }) => (
+export const TeamProjectSkeleton = ({ view = 'dev' }: { view?: 'dev' | 'team' }) => view === 'team' ? (
   <Skeleton className="hc-col" style={{ gap: 24 }}>
     <div className="ap-head"><ProjectIdentity title={<SkT w={240} />} subtitle={<SkT w={220} />} /></div>
-    {inConsole && projectTabs(id, 'team')}
-    <div><Segmented label={t('Section', '分区')} options={teamTabs(!!inConsole)} value="changes" onChange={() => {}} /></div>
+    <section className="ap-sec"><SkRows n={3} /></section>
+  </Skeleton>
+) : (
+  <Skeleton className="hc-col" style={{ gap: 24 }}>
+    <div className="ap-head"><ProjectIdentity title={<SkT w={240} />} subtitle={<SkT w={220} />} /></div>
+    <div><Segmented label={t('Section', '分区')} options={teamTabs(false).filter(([k]) => k !== 'people')} value="changes" onChange={() => {}} /></div>
     <section className="ap-sec">
       <header>
         <h2>{t('Change requests', '变更请求')}</h2>
         <span className="hc-spacer" />
         <Segmented label={t('Status', '状态')} options={changeStatuses()} value="open" onChange={() => {}} />
-        {inConsole && <SkBtn size="sm" w={165} />}
+        <SkBtn size="sm" w={165} />
       </header>
       <ChangesTableSkeleton />
     </section>

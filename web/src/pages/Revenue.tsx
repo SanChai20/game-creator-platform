@@ -4,7 +4,6 @@ import { useState } from 'react';
 import { api, Fail, num, t, gbp, useAct, useData } from '../lib';
 import { Bars, Button, ChartBlock, EmptyState, Icon, ListPager, Segmented, Stat, StatusBadge, Table, useClientPage } from '../ui';
 import { Skeleton, SkBars, SkT, SkTable } from '../ui/skeleton';
-import { projectTabs } from './Analytics';
 import { ProjectIdentity } from './ProjectIdentity';
 import { OrdersCard } from './Earnings';
 
@@ -42,7 +41,6 @@ function Header({ id, project }: { id: string; project?: any }) {
           </div>
         )}
       </div>
-      {projectTabs(id, 'revenue')}
     </>
   );
 }

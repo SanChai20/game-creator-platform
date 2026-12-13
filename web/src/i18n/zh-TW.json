@@ -6887,5 +6887,21 @@
   "The owner, admins, and members with both buyer messages edit and finance edit refund directly; anyone else with buyer messages edit asks for a refund.": "擁有者、管理員，以及同時有買家留言和財務「可改」權限的成員可以直接退款；其他有買家留言「可改」的成員只能提交退款申請。",
   "A member without a license may use the workbench, only for the projects they are in. The creator assistant is for licensed creators.": "沒有授權的成員可以使用工作台，但僅限他參與的專案。創作助手僅限持有創作者授權的使用者使用。",
   "Read the teams and permissions guide": "閱讀團隊與權限指南",
-  "Teams": "團隊"
+  "Teams": "團隊",
+  "Earnings and payouts": "收益與提現",
+  "In {n} shared": "參與 {n} 個專案",
+  "My projects": "我的專案",
+  "Shared with me": "參與的專案",
+  "New project": "新建專案",
+  "Needs a creator license": "需要創作者授權",
+  "This project": "本專案",
+  "My account": "我的帳戶",
+  "Not active": "未開通",
+  "Your access": "你的權限",
+  "Sales income goes to the project's owner; the platform does not pay members. You can leave the project at any time on the Team page.": "銷售收入歸專案所有者，平台不向成員付款。你可以隨時在「團隊」頁退出專案。",
+  "paid by players": "玩家支付",
+  "No versions yet.": "還沒有版本。",
+  "Recent errors": "近期錯誤",
+  "No access to development": "沒有開發權限",
+  "Ask the owner or an admin for development access to see change requests and branches.": "請向所有者或管理員申請開發權限，才能查看變更請求和分支。"
 }

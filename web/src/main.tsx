@@ -7,6 +7,13 @@ import './store.css';
 import { api, AppCtx, count, langReady, Link, loginUrl, navigate, setSignInGate, setTrialRules, usePageCrumb, t, useApp, useLang, useLocation, type Config, type Me } from './lib';
 
 interface ProjectItem { id: string; title: string; slug: string | null; status: string; cover?: string | null }
+/** A project someone else owns that this account is a member of (GET /api/collab/mine). */
+interface SharedItem extends ProjectItem { kind: 'admin' | 'member'; perms: Partial<Record<string, number | boolean>>; member_title?: string | null }
+type AreaKey = 'dev' | 'store' | 'buyers' | 'data' | 'pricing' | 'finance';
+/** The project areas in the sidebar's "This project" section. Members see an area at read (1) or edit (2) level; the
+ * owner sees all of them. Only the areas in MEMBER_OPEN have member pages yet; the rest open in later stages
+ * (docs/collaboration.md "Who may do what"), and until then the server refuses members there anyway. */
+const MEMBER_OPEN = new Set<AreaKey>(['dev']);
 import { BrandMark, Button, CommandPalette, EmptyState, Icon, keyStyle, useTextHeight, type IconKind, type PaletteItem } from './ui';
 import { applyTheme } from './ui/theme';
 import { RouteSkeleton, warmRouteSkeleton } from './route-skeleton';
@@ -87,7 +94,6 @@ const License = lazyNamed(() => import('./pages/License'), 'License');
 const Project = lazyNamed(() => import('./pages/Project'), 'Project');
 const Analytics = lazyNamed(() => import('./pages/Analytics'), 'Analytics');
 const Revenue = lazyNamed(() => import('./pages/Revenue'), 'Revenue');
-const Team = lazyNamed(() => import('./pages/Team'), 'Team');
 const TeamProject = lazyNamed(() => import('./pages/Team'), 'TeamProject');
 const Earnings = lazyNamed(() => import('./pages/Earnings'), 'Earnings');
 const Settle = lazyNamed(() => import('./pages/Settle'), 'Settle');
@@ -119,16 +125,16 @@ firstSession.catch(() => {});
 const isBare = (path: string, site: Site) =>
   /^\/(login|signup)\/?$/.test(path) || (site === 'play' && /^\/tv\/?$/.test(path));
 
-type ShellCache = { brand: string; signed: boolean; maker: boolean; admin: boolean; creator?: boolean };
+type ShellCache = { brand: string; signed: boolean; maker: boolean; admin: boolean; creator?: boolean; team?: boolean };
 const SHELL_KEY = 'gcp.shell';
 function readShell(): ShellCache {
   const none: ShellCache = { brand: 'HearthCade', signed: false, maker: false, admin: false };
   try { return { ...none, ...JSON.parse(localStorage.getItem(SHELL_KEY) || '{}') }; } catch { return none; }
 }
 function saveShell(brand: string, user: Me | null) {
-  try { localStorage.setItem(SHELL_KEY, JSON.stringify({ brand, signed: !!user, maker: !!user?.makes_games, admin: user?.role === 'admin', creator: user?.creator } satisfies ShellCache)); } catch { /* private mode */ }
+  try { localStorage.setItem(SHELL_KEY, JSON.stringify({ brand, signed: !!user, maker: !!user?.makes_games, admin: user?.role === 'admin', creator: user?.creator, team: user?.team } satisfies ShellCache)); } catch { /* private mode */ }
 }
-const shellUser = (s: ShellCache) => (s.signed ? { id: '', email: '', name: '', role: s.admin ? 'admin' : 'user', makes_games: s.maker, creator: s.creator } as Me : null);
+const shellUser = (s: ShellCache) => (s.signed ? { id: '', email: '', name: '', role: s.admin ? 'admin' : 'user', makes_games: s.maker, creator: s.creator, team: s.team } as Me : null);
 
 function useGlobalPaletteHotkey(onOpen: () => void, mode: 'play' | 'app') {
   useEffect(() => {
@@ -351,7 +357,11 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   const assistantOn = app?.config?.settings?.assistant_enabled !== false;   // the shell is also drawn before the app has its state
   const projectLimit = Number(app?.config?.settings?.projects_per_user) || 0;
   const licensed = !pending && !!user?.creator;
-  const showProjects = site === 'creator' && licensed && !!user?.makes_games;
+  const ownsProjects = site === 'creator' && licensed && !!user?.makes_games;
+  // a member of someone else's project (or invited to one) gets the switcher too, licence or not
+  const team = site === 'creator' && !pending && !!user?.team;
+  const showProjects = ownsProjects || team;
+  const [shared, setShared] = useState<SharedItem[]>([]), [invites, setInvites] = useState(0);
   const openPal = useCallback(() => setPalOpen(true), []);
   useGlobalPaletteHotkey(openPal, 'app');
 
@@ -388,24 +398,30 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   // Fetch recent creator projects and true total count for the sidebar switcher and command palette
   const onConsole = path === '/console';
   useEffect(() => {
-    if (!showProjects) { setProjects([]); setProjectTotal(0); return; }
+    if (!showProjects) { setProjects([]); setProjectTotal(0); setShared([]); setInvites(0); return; }
     let alive = true;
     if (!projLoadedRef.current) setProjState('loading');
-    api<{ projects: ProjectItem[]; total?: number }>('/console/projects?per_page=12')
-      .then((r) => {
+    Promise.all([
+      ownsProjects ? api<{ projects: ProjectItem[]; total?: number }>('/console/projects?per_page=12') : Promise.resolve({ projects: [] as ProjectItem[], total: 0 }),
+      team ? api<{ shared: SharedItem[]; invitations: unknown[] }>('/collab/mine') : Promise.resolve({ shared: [] as SharedItem[], invitations: [] }),
+    ])
+      .then(([r, m]) => {
         if (!alive) return;
         projLoadedRef.current = true;
         const list = r.projects || [];
         setProjects(list);
         setProjectTotal(typeof r.total === 'number' ? r.total : list.length);
+        setShared(m.shared || []);
+        setInvites((m.invitations || []).length);
         setProjState('ok');
       })
       .catch(() => { if (alive && !projLoadedRef.current) setProjState('failed'); });
     return () => { alive = false; };
-  }, [showProjects, user?.id, projTry, onConsole]);
+  }, [showProjects, ownsProjects, team, user?.id, projTry, onConsole]);
 
   const activeProjectId = path.match(/^\/console\/(?:p|projects)\/([^/]+)/)?.[1] || null;
-  const activeInRecent = projects.find((p) => p.id === activeProjectId) || null;
+  const activeShared = shared.find((p) => p.id === activeProjectId) || null;
+  const activeInRecent = projects.find((p) => p.id === activeProjectId) || activeShared;
 
   // When deep-linking to a project outside the recent 12, resolve its real title & cover separately
   useEffect(() => {
@@ -422,7 +438,11 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   }, [showProjects, activeProjectId, !!activeInRecent, user?.id]);
 
   const activeProject = activeInRecent || (resolvedActive?.id === activeProjectId ? resolvedActive : null);
-  const switcherProject = activeProjectId ? activeProject : (projects[0] || null);
+  const switcherProject = activeProjectId ? activeProject : (projects[0] || shared[0] || null);
+  // the caller's access to the switcher's project: owner unless it is one shared with them
+  const switcherShared = switcherProject ? shared.find((p) => p.id === switcherProject.id) || null : null;
+  const areaLevel = (a: AreaKey): number => (!switcherShared || switcherShared.kind === 'admin' ? 2 : MEMBER_OPEN.has(a) ? Number(switcherShared.perms?.[a]) || 0 : 0);
+  const kindLabel = (k: 'owner' | 'admin' | 'member') => (k === 'owner' ? t('Owner', '所有者') : k === 'admin' ? t('Admin', '管理员') : t('Member', '成员'));
   const menuProjects = useMemo(() => {
     if (activeProject && !projects.some((p) => p.id === activeProject.id)) return [activeProject, ...projects.slice(0, 7)];
     return projects.slice(0, 8);
@@ -444,18 +464,19 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         label,
       ];
     }
-    const list: ({ to: string; label: ReactNode } | ReactNode)[] = licensed ? [{ to: '/console', label: t('Console', '控制台') }] : [];
-    if (path === '/console') list.push(t('Overview', '概览'));
-    else if (path === '/console/earnings') list.push(t('Sales', '销售'));
+    const list: ({ to: string; label: ReactNode } | ReactNode)[] = licensed || team ? [{ to: '/console', label: t('Console', '控制台') }] : [];
+    if (path === '/console') list.push(t('All projects', '全部项目'));
+    else if (path === '/console/earnings') list.push(t('Earnings and payouts', '收益与提现'));
     else if (path === '/console/messages') list.push(t('Buyer messages', '买家留言'));
     else if (activeProjectId) {
       list.push(activeProject?.title || t('Project', '项目'));
-      if (path.endsWith('/selling')) list.push(t('Sales and pricing', '销售与定价'));
-      else if (path.endsWith('/community')) list.push(t('Players and community', '玩家与社区'));
-      else if (path.endsWith('/revenue')) list.push(t('Sales data', '销售数据'));
-      else if (path.endsWith('/analytics')) list.push(t('Analytics', '数据分析'));
+      if (path.endsWith('/selling')) list.push(t('Pricing and promotions', '定价与促销'));
+      else if (path.endsWith('/community')) list.push(t('Store and community', '商店与社区'));
+      else if (path.endsWith('/revenue')) list.push(t('Finance', '财务'));
+      else if (path.endsWith('/analytics')) list.push(t('Data', '数据'));
+      else if (path.endsWith('/dev')) list.push(t('Development', '开发'));
       else if (path.endsWith('/team')) list.push(t('Team', '团队'));
-    } else if (path === '/team' || path.startsWith('/team/')) list.push(t('Team projects', '团队项目'));
+    }
     else if (path.startsWith('/creator-store/')) list.push({ to: '/creator-store', label: t('Creator Store', '技能商店') }, skillCrumb || '');
     else if (path.startsWith('/creator-store')) list.push(t('Creator Store', '技能商店'));
     else if (path.startsWith('/docs')) list.push(t('Docs', '文档'));
@@ -464,7 +485,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     else if (path.startsWith('/legal')) list.push(t('Legal', '法律信息'));
     else if (path === '/support') list.push(t('Help and support', '帮助与客服'));
     return list;
-  }, [site, path, licensed, activeProjectId, activeProject?.title, lang, skillCrumb]);
+  }, [site, path, licensed, team, activeProjectId, activeProject?.title, lang, skillCrumb]);
 
   const adminActiveTab = path === '/' || path === '/admin' ? 'overview' : (path.match(/^\/(?:admin\/)?([a-z]+)/)?.[1] || 'overview');
   const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', money: 'coin', risk: 'shield', reports: 'flag' };
@@ -484,13 +505,14 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     const creatorTools: PaletteItem[] = licensed ? [
       { id: 'c-con', label: t('Console', '控制台'), meta: t('Page', '页面'), to: '/console', icon: 'home', group: t('Work', '工作') },
       { id: 'c-wb', label: t('Workbench', '工作台'), meta: t('Tool', '工具'), to: '/console/workbench', icon: 'wand', group: t('Work', '工作') },
-      { id: 'c-earn', label: t('Sales', '销售'), meta: t('Page', '页面'), to: '/console/earnings', icon: 'coin', group: t('Work', '工作') },
+      { id: 'c-earn', label: t('Earnings and payouts', '收益与提现'), meta: t('Page', '页面'), to: '/console/earnings', icon: 'coin', group: t('Work', '工作') },
       { id: 'c-msgs', label: t('Buyer messages', '买家留言'), meta: t('Page', '页面'), to: '/console/messages', icon: 'inbox', group: t('Work', '工作') },
-      { id: 'c-team', label: t('Team projects', '团队项目'), meta: t('Page', '页面'), to: '/team', icon: 'users', group: t('Work', '工作') },
       { id: 'c-store', label: t('Creator Store', '技能商店'), meta: t('Page', '页面'), to: '/creator-store', icon: 'spark', group: t('Resources', '资源') },
+    ] : team ? [
+      { id: 'c-con', label: t('All projects', '全部项目'), meta: t('Page', '页面'), to: '/console', icon: 'grid', group: t('Work', '工作') },
     ] : [];
     const palProjects = showProjects
-      ? (activeProject && !projects.some((p) => p.id === activeProject.id) ? [activeProject, ...projects] : projects)
+      ? [...(activeProject && !projects.some((p) => p.id === activeProject.id) && !shared.some((p) => p.id === activeProject.id) ? [activeProject] : []), ...projects, ...shared]
       : [];
     return [
       ...palProjects.map((p) => ({
@@ -503,13 +525,13 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       { id: 'c-lic', label: t('Creator license', '创作者许可证'), meta: t('Page', '页面'), to: '/license', icon: 'key', group: t('Resources', '资源') },
       { id: 'c-acct', label: t('Account settings', '账户设置'), meta: t('Page', '页面'), to: '/account', icon: 'gear', group: t('Resources', '资源') },
     ];
-  }, [site, projects, licensed, showProjects, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [site, projects, shared, licensed, team, showProjects, lang]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const initial = Array.from(user?.name || user?.email || 'U')[0].toUpperCase();
 
   // where the brand mark goes: the console with a license, the license page for a signed-in creator without one, and
   // the docs for a visitor (the license page would only ask them to sign in)
-  const creatorHome = site === 'creator' ? (licensed ? '/console' : user ? '/license' : '/docs') : '/';
+  const creatorHome = site === 'creator' ? (licensed || team ? '/console' : user ? '/license' : '/docs') : '/';
   return (
     <div className={`ap-shell${site === 'creator' ? ' ap-creator-shell' : ''}`}>
       <a className="hc-skip" href="#main">{t('Skip to content', '跳到正文')}</a>
@@ -537,17 +559,20 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                   <b>{switcherProject ? switcherProject.title : (activeProjectId ? t('Project', '项目') : t('All projects', '全部项目'))}</b>
                   <small>{projState === 'failed'
                     ? t('Could not load. Press to retry', '加载失败，点按重试')
-                    : projectTotal
-                      ? (projectLimit ? t('{n}/{max} projects', '{n}/{max} 款项目', { n: projectTotal, max: projectLimit }) : count(projectTotal, 'project', 'projects', '款项目'))
-                      : t('No projects yet', '暂无项目')}</small>
+                    : <>
+                      {switcherProject && <>{kindLabel(switcherShared ? switcherShared.kind : 'owner')} · </>}
+                      {projectTotal
+                        ? (projectLimit ? t('{n}/{max} projects', '{n}/{max} 款项目', { n: projectTotal, max: projectLimit }) : count(projectTotal, 'project', 'projects', '款项目'))
+                        : shared.length ? t('In {n} shared', '参与 {n} 个项目', { n: shared.length }) : t('No projects yet', '暂无项目')}
+                    </>}</small>
                 </span>
               )}
               <Icon kind="chev" />
             </button>
             {projMenu.open && (
               <div className="hc-menu is-left ap-proj-menu" role="menu">
-                <div className="cap">{t('Switch project', '切换项目')}</div>
-                {menuProjects.map((p) => (
+                {menuProjects.length > 0 && <div className="cap">{t('My projects', '我的项目')}</div>}
+                {menuProjects.filter((p) => !shared.some((x) => x.id === p.id)).map((p) => (
                   <Link key={p.id} role="menuitem" to={`/console/p/${p.id}`} aria-current={p.id === activeProjectId ? 'page' : undefined}>
                     <span className="hc-thumb" style={{ ...keyStyle(p.slug || p.id), width: 32, borderRadius: 6 }}>
                       {p.cover && <img src={p.cover} alt="" loading="lazy" />}
@@ -555,9 +580,21 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                     <span className="clip" title={p.title}>{p.title}</span>
                   </Link>
                 ))}
+                {shared.length > 0 && <div className="cap">{t('Shared with me', '参与的项目')}</div>}
+                {shared.slice(0, 8).map((p) => (
+                  <Link key={p.id} role="menuitem" to={`/console/p/${p.id}`} aria-current={p.id === activeProjectId ? 'page' : undefined}>
+                    <span className="hc-thumb" style={{ ...keyStyle(p.slug || p.id), width: 32, borderRadius: 6 }}>
+                      {p.cover && <img src={p.cover} alt="" loading="lazy" />}
+                    </span>
+                    <span className="clip" title={p.title}>{p.title}</span>
+                    <span className="ap-proj-kind">{kindLabel(p.kind)}</span>
+                  </Link>
+                ))}
                 <hr />
                 <Link role="menuitem" to="/console"><Icon kind="grid" />{t('All projects', '查看全部项目')}</Link>
-                <Link role="menuitem" to="/console/workbench"><Icon kind="plus" />{t('New in Workbench', '在工作台新建')}</Link>
+                {licensed
+                  ? <Link role="menuitem" to="/console/workbench"><Icon kind="plus" />{t('New in Workbench', '在工作台新建')}</Link>
+                  : <Link role="menuitem" to="/license"><Icon kind="plus" />{t('New project', '新建项目')}<span className="ap-proj-kind">{t('Needs a creator license', '需要创作者许可')}</span></Link>}
               </div>
             )}
           </div>
@@ -567,47 +604,55 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         <nav className="ap-nav">
           {site === 'creator' ? (
             <>
-              {licensed && <>
-                <div className="cap">{t('Work', '工作')}</div>
-                <Link to="/console" aria-current={path === '/console' || path.startsWith('/console/p') ? 'page' : undefined}>
-                  <Icon kind="home" /><span>{t('Console', '控制台')}</span>
+              {switcherProject && (() => {
+                const base = `/console/p/${switcherProject.id}`;
+                const item = (to: string, icon: IconKind, label: string, level = 2, extra?: ReactNode) => level > 0 && (
+                  <Link key={to} to={to} aria-current={path === to ? 'page' : undefined}>
+                    <Icon kind={icon} /><span>{label}</span>
+                    {extra}
+                    {level === 1 && <small className="note">{t('Read only', '只读')}</small>}
+                  </Link>
+                );
+                return <>
+                  <div className="cap">{t('This project', '本项目')}</div>
+                  {item(base, 'home', t('Overview', '概览'))}
+                  {item(`${base}/dev`, 'code', t('Development', '开发'), areaLevel('dev'))}
+                  {item(`${base}/community`, 'shelf', t('Store and community', '商店与社区'), areaLevel('store'))}
+                  {!switcherShared && item('/console/messages', 'inbox', t('Buyer messages', '买家留言'), 2, <Suspense fallback={null}><InboxNavCount /></Suspense>)}
+                  {/* data has no edit level, so it never says Read only */}
+                  {item(`${base}/analytics`, 'chart', t('Data', '数据'), areaLevel('data') ? 2 : 0)}
+                  {item(`${base}/selling`, 'tag', t('Pricing and promotions', '定价与促销'), areaLevel('pricing'))}
+                  {item(`${base}/revenue`, 'coin', t('Finance', '财务'), areaLevel('finance'))}
+                  {item(`${base}/team`, 'users', t('Team', '团队'))}
+                </>;
+              })()}
+
+              {(licensed || team) && <>
+                <div className="cap">{t('My account', '我的账户')}</div>
+                <Link to="/console" aria-current={path === '/console' ? 'page' : undefined}>
+                  <Icon kind="grid" /><span>{t('All projects', '全部项目')}</span>{invites > 0 && <span className="n">{invites}</span>}
                 </Link>
-                <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined}>
-                  <Icon kind="coin" /><span>{t('Sales', '销售')}</span>
-                </Link>
-                <Link to="/console/messages" aria-current={path === '/console/messages' ? 'page' : undefined}>
+                {licensed && <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined}>
+                  <Icon kind="coin" /><span>{t('Earnings and payouts', '收益与提现')}</span>
+                </Link>}
+                {licensed && !switcherProject && <Link to="/console/messages" aria-current={path === '/console/messages' ? 'page' : undefined}>
                   <Icon kind="inbox" /><span>{t('Buyer messages', '买家留言')}</span><Suspense fallback={null}><InboxNavCount /></Suspense>
-                </Link>
-                <Link to="/team" aria-current={path === '/team' || path.startsWith('/team/') ? 'page' : undefined}>
-                  <Icon kind="users" /><span>{t('Team projects', '团队项目')}</span>
-                </Link>
-                <Link to="/creator-store" aria-current={path.startsWith('/creator-store') ? 'page' : undefined}>
-                  <Icon kind="spark" /><span>{t('Creator Store', '技能商店')}</span>
-                </Link>
+                </Link>}
               </>}
+              <Link to="/license" aria-current={path === '/license' ? 'page' : undefined}>
+                <Icon kind="key" /><span>{t('Creator license', '创作者许可证')}</span>{user && !licensed && !pending && <small className="note">{t('Not active', '未开通')}</small>}
+              </Link>
 
               <div className="cap">{t('Tools & resources', '工具与资源')}</div>
               {licensed && <Link to="/console/workbench">
                 <Icon kind="wand" /><span>{t('Workbench', '工作台')}</span><Icon kind="ext" className="ext" />
               </Link>}
+              <Link to="/creator-store" aria-current={path.startsWith('/creator-store') ? 'page' : undefined}>
+                <Icon kind="spark" /><span>{t('Creator Store', '技能商店')}</span>
+              </Link>
               <Link to="/docs" aria-current={path.startsWith('/docs') ? 'page' : undefined}>
                 <Icon kind="book" /><span>{t('Docs', '文档')}</span>
               </Link>
-              {!licensed && <Link to="/creator-store" aria-current={path.startsWith('/creator-store') ? 'page' : undefined}>
-                <Icon kind="spark" /><span>{t('Creator Store', '技能商店')}</span>
-              </Link>}
-              <Link to="/license" aria-current={path === '/license' ? 'page' : undefined}>
-                <Icon kind="key" /><span>{t('Creator license', '创作者许可证')}</span>
-              </Link>
-              <a href={siteUrl('play', '/support')}>
-                <Icon kind="chat" /><span>{t('Help and support', '帮助与客服')}</span><Icon kind="ext" className="ext" />
-              </a>
-              <a href={siteUrl('play', '/')}>
-                <Icon kind="play" /><span>{t('Play site', '游玩站')}</span><Icon kind="ext" className="ext" />
-              </a>
-              <a href={siteUrl('play', '/jams')}>
-                <Icon kind="trophy" /><span>{t('Events', '活动')}</span><Icon kind="ext" className="ext" />
-              </a>
             </>
           ) : (
             <>
@@ -650,6 +695,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                   <Link role="menuitem" to="/account"><Icon kind="gear" />{t('Account settings', '账户设置')}</Link>
                   <Link role="menuitem" to="/support"><Icon kind="chat" />{t('Help and support', '帮助与客服')}</Link>
                   <a role="menuitem" href={siteUrl('play', '/')}><Icon kind="home" />{t('Open HearthCade Play', '前往游玩站')}</a>
+                  {site === 'creator' && <a role="menuitem" href={siteUrl('play', '/jams')}><Icon kind="trophy" />{t('Events', '活动')}</a>}
                   <hr />
                   <button role="menuitem" type="button" className="danger" onClick={onLogout}><Icon kind="logout" />{t('Sign out', '退出登录')}</button>
                 </div>
@@ -846,20 +892,29 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   const loc = useLocation(), path = loc.split('?')[0].replace(/\/+$/, '') || '/';
   const consoleEntry = path === '/' || path === '/create';
   const legacyDevice = path === '/device';
-  const needsLicense = !!user && !user.creator && (consoleEntry || path === '/console' || path.startsWith('/console/') || path === '/workbench');
+  // A member of someone else's project (or someone invited to one) opens the console and those projects without a
+  // licence; their own earnings, the account-wide buyer inbox and the workbench still need one (until stage 6).
+  const memberOnly = !!user && !user.creator && !!user.team;
+  const needsLicense = !!user && !user.creator && (memberOnly
+    ? path === '/console/earnings' || path === '/console/messages' || path === '/console/workbench' || path === '/workbench'
+    : consoleEntry || path === '/console' || path.startsWith('/console/') || path === '/workbench');
+  // old addresses: /team was the list of shared projects (now on All projects), /team/:id a project's development
+  // page, and invitation emails sent before stage 2 link to /projects
+  const moved = path === '/team' || path === '/projects' ? '/console' : path.match(/^\/team\/([^/]+)$/) ? `/console/p/${path.slice(6)}/dev` : null;
   const needUser = needsSignIn('creator', path);
   useEffect(() => {
     if (needUser && !user) navigate(loginUrl(consoleEntry ? `/console${location.search}${location.hash}` : undefined), true);
     else if (needsLicense) navigate('/license', true);
+    else if (moved) navigate(moved, true);
     else if (consoleEntry) navigate(`/console${location.search}${location.hash}`, true);
     else if (legacyDevice) {
       const code = new URLSearchParams(location.search).get('code');
       if (code) location.replace(siteUrl('play', `/device?code=${encodeURIComponent(code)}`));
       else navigate(user && !user.creator ? '/license' : '/console/workbench', true);
     }
-  }, [consoleEntry, legacyDevice, needsLicense, needUser, user, loc]);
+  }, [consoleEntry, legacyDevice, needsLicense, moved, needUser, user, loc]);
   if (needUser && !user) return toSignIn('creator');
-  if (legacyDevice || needsLicense) return null;
+  if (legacyDevice || needsLicense || moved) return null;
   if (consoleEntry) return <RouteSkeleton path="/console" site="creator" />;
   const shared = SharedRoutes();
   if (shared) return shared;
@@ -871,8 +926,6 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   if (path === '/docs') return <Docs />;
   if ((m = path.match(/^\/docs\/guide\/([a-z0-9-]{1,60})$/))) return <DocsGuide key={m[1]} name={m[1]} />;
   if (path === '/license') return <License />;
-  if (path === '/team') return <Team />;
-  if ((m = path.match(/^\/team\/([^/]+)$/))) return <TeamProject key={m[1]} id={dec(m[1])} />;
   if (path === '/console') return <Console />;
   if (path === '/console/earnings') return <Earnings />;
   if (path === '/console/messages') return <BuyerMessagesPage />;
@@ -882,7 +935,7 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   if ((m = path.match(/^\/console\/p\/([^/]+)\/(selling|community)$/))) return <Project key={m[1]} id={m[1]} section={m[2] as 'selling' | 'community'} />;
   if ((m = path.match(/^\/console\/p\/([^/]+)\/analytics$/))) return <Analytics key={m[1]} id={m[1]} />;
   if ((m = path.match(/^\/console\/p\/([^/]+)\/revenue$/))) return <Revenue key={m[1]} id={m[1]} />;
-  if ((m = path.match(/^\/console\/p\/([^/]+)\/team$/))) return <TeamProject key={m[1]} id={m[1]} inConsole />;
+  if ((m = path.match(/^\/console\/p\/([^/]+)\/(dev|team)$/))) return <TeamProject key={`${m[1]}-${m[2]}`} id={m[1]} view={m[2] as 'dev' | 'team'} />;
   return <NotFound />;
 }
 
