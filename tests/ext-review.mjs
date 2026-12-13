@@ -374,3 +374,39 @@ test('a quote refresh left waiting with nothing reserved (the Worker stopped bef
   assert.equal(payout(env, q.id).status, 'canceled');
   balanced(env);
 });
+
+// ---- owner decisions, 2026-12-13: who can sell a paid game ----------------------------------------------------------
+test('selling needs a tax form on record and, when asked for, a passed identity check; a payout account is not needed', async () => {
+  const env = await sale();
+  await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'seller_setup_required');
+  // payee details given, no payout account linked, no tax form recorded yet
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 1, 1)");
+  await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'tax_form_required');
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tf_1'");
+  await E.requireSeller(env, 'u_maker');
+  assert.equal(env.DB.sql.prepare("SELECT wise_recipient_id FROM payout_profiles").get().wise_recipient_id, null, 'no payout account, and still a seller');
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_status = 'rejected'");
+  await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'tax_form_required');
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_status = 'approved', tier2_status = 'required'");
+  await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'identity_check_required');
+  env.DB.sql.exec("UPDATE payout_profiles SET tier2_status = 'rejected'");
+  await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'identity_check_required');
+  env.DB.sql.exec("UPDATE payout_profiles SET tier2_status = 'approved'");
+  await E.requireSeller(env, 'u_maker');
+  // the sandbox test creator has no form, only against the sandbox
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = NULL, eligibility_source = 'fixture'");
+  await E.requireSeller({ ...env, WISE_API_BASE: 'mock' }, 'u_maker');
+  await assert.rejects(E.requireSeller({ ...env, WISE_API_BASE: 'https://api.wise.com' }, 'u_maker'), (e) => e.code === 'tax_form_required');
+});
+
+test('a paid game does not go live (or come back) without the tax form; checkout and the store check the same', async () => {
+  const gate = src('release-gate.ts');
+  assert.match(gate, /id: 'seller'.*modes: \['publish', 'rollback', 'restore'\], waivable: false/);
+  assert.match(gate, /p\.price_cents > 0 \? await sellerBlock\(env, p\.owner_id\) : null/);
+  const api = src('routes/api.ts');
+  assert.match(api, /o\.status === 'active' && !!o\.payout_ready && !saleStopped\(o\.hidden_reason, o\.finding_level\) && !\(await sellerBlock\(env, o\.owner_id\)\)/);
+  // a suspended creator: no new checkout opens (sellerOf), but a late payment of one already open is fulfilled; only a
+  // sanctions match or an L4 finding gives it back
+  assert.match(api, /async function sellerBarred[\s\S]{0,300}sanctions_status = 'blocked'[\s\S]{0,120}finding_level >= 4/);
+  assert.doesNotMatch(api.slice(api.indexOf('async function sellerBarred'), api.indexOf('async function applySession')), /status != 'active'|suspended/);
+});

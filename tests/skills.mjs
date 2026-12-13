@@ -249,7 +249,7 @@ test('a skill price stays within the platform range, and cannot be set before a 
   await assert.rejects(setSkillPrice(env, { ...S, paid_skills_enabled: false }, project(env), 999, 'c'), /turned off/);
   // a price needs the creator's payout details (payments v5: the platform sells it and pays their share); free needs none
   await assert.rejects(setSkillPrice(env, S, project(env), 999, 'c'), (e) => e.code === 'seller_setup_required');
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'US', 'W-9', 'USD', 0, 0)");
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'US', 'W-9', 'tf_1', 'USD', 0, 0)");
   await setSkillPrice(env, S, project(env), 999, 'c');
   assert.equal(project(env).skill_price_cents, 999);
   env.DB.sql.exec("DELETE FROM payout_profiles WHERE user_id = 'u_maker'");

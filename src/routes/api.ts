@@ -26,7 +26,7 @@ import { deleteAccount, deleteBlocker } from '../account';
 import { devMailOn, devOutbox, moneyAlertMail, payoutActionMail, testMailbox } from '../mail';
 import { retryInbox } from '../stripe-inbox';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
-import { applyDispute, journal, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
+import { applyDispute, journal, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, sellerBlock, splitSale, splitSkillSale } from '../earnings';
 import { linkAuthorize, linkQuote, linkView } from '../settlement';
 import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
@@ -1893,14 +1893,15 @@ api.get('/media/*', async (c) => {
 async function sellerOf(env: Env, projectId: string): Promise<{ name: string; ready: boolean }> {
   // Payments v5: the platform sells every game on its own account; a creator's game is for sale once the creator is active
   // and has given their payout details (/legal/creators §1), unless the payee review turned them down (audit E07) or a sanctions match was confirmed (external review 2026-12-13).
-  const o = await env.DB.prepare(`SELECT u.status, u.name, p.hidden_reason, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id AND COALESCE(pp.eligibility, '') != 'rejected' AND COALESCE(pp.sanctions_status, '') != 'blocked') AS payout_ready,
+  const o = await env.DB.prepare(`SELECT u.status, u.name, p.owner_id, p.hidden_reason, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id AND COALESCE(pp.eligibility, '') != 'rejected' AND COALESCE(pp.sanctions_status, '') != 'blocked') AS payout_ready,
       (SELECT finding_level FROM risk_cases rc WHERE rc.creator_id = u.id) AS finding_level FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?`).bind(projectId)
-    .first<{ status: string; name: string; hidden_reason: string | null; payout_ready: number; finding_level: number | null }>();
+    .first<{ status: string; name: string; owner_id: string; hidden_reason: string | null; payout_ready: number; finding_level: number | null }>();
   // nothing of a suspended creator is sold (audit H6): their games stay with the players who own them, unlisted
   // Audit R04: hiding a game from the store's lists (reports, an admin) leaves its own page and sale alone, but a hiding
   // that stops the sale does stop it, also through a direct link: a confirmed sanctions or off-platform finding. A
   // creator with an L4 finding (sanctions, minors) is paid nothing in any form, so nothing of theirs is sold either.
-  const ready = !!o && o.status === 'active' && !!o.payout_ready && !saleStopped(o.hidden_reason, o.finding_level);
+  // a tax form on record and the identity check when asked for (sanchai, 2026-12-13); a payout account is not needed
+  const ready = !!o && o.status === 'active' && !!o.payout_ready && !saleStopped(o.hidden_reason, o.finding_level) && !(await sellerBlock(env, o.owner_id));
   return { name: o?.name || '', ready };
 }
 

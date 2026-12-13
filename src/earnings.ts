@@ -9,6 +9,8 @@ import { AppError, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { CURRENCY, FEE_POLICY, commissionBps, refundShare, split, type CommissionSettings } from './money';
 import { now } from './util';
+import { wiseMode } from './wise';
+import { keyMode as stripeKeyMode } from './stripe-sandbox';
 import { moneyAlertMail } from './mail';
 import { enqueueRisk, flagSale, recordAccountCard } from './risk';
 import { verifiedSeconds } from './play-clock';
@@ -803,12 +805,29 @@ export async function ownsSkill(env: Env, userId: string, projectId: string): Pr
   return !!(await env.DB.prepare("SELECT 1 FROM skill_purchases WHERE user_id = ? AND project_id = ? AND status = 'paid'").bind(userId, projectId).first());
 }
 
-/** Whether a creator can set a price on a game or a build skill: they have given the details the platform needs to pay
- *  them (a payout profile, /legal/creators §1). Free games and free build skills need none. */
+/**
+ * What stops a creator selling (a priced game or build skill), or null when nothing does (sanchai, 2026-12-13):
+ * - payee details and the agreement (a payout profile, /legal/creators §1), and a payee the review did not turn down;
+ * - a tax form on file: the form itself received and recorded by the review (tax_form_ref), and not rejected;
+ * - the identity check (document and selfie) when the platform asked for it, or after it failed.
+ * A payout account (where the money goes) is not needed to sell: it is needed only to withdraw. A review still pending
+ * is the owner's launch decision (docs/payments-gbp.md, Phase 2) and does not stop sales either. The sandbox's test
+ * creators (eligibility_source 'fixture', only against the Wise sandbox and a Stripe test key) have no tax form.
+ */
+export async function sellerBlock(env: Env, ownerId: string): Promise<AppError | null> {
+  const pp = await env.DB.prepare('SELECT eligibility, eligibility_source, tax_status, tax_form_ref, tier2_status FROM payout_profiles WHERE user_id = ?').bind(ownerId)
+    .first<{ eligibility: string | null; eligibility_source: string | null; tax_status: string | null; tax_form_ref: string | null; tier2_status: string | null }>();
+  if (!pp) return new AppError(409, 'Add your payout details under Sales before you set a price. Free games and free build skills need none.', 'seller_setup_required');
+  // a payee the review turned down cannot sell (audit R04/E07 re-review)
+  if (pp.eligibility === 'rejected') return new AppError(409, 'Your payee details were not approved, so your games and build skills cannot be sold. Contact the platform if you think this is wrong.', 'seller_ineligible');
+  const w = wiseMode(env), fixture = pp.eligibility_source === 'fixture' && (w === 'sandbox' || w === 'mock') && stripeKeyMode(env) !== 'live';   // payouts.ts fixturesAllowed
+  if (!fixture && (!pp.tax_form_ref || pp.tax_status === 'rejected')) return new AppError(409, 'Send your tax form, and wait for us to record it, before you sell a game. Free games need none.', 'tax_form_required');
+  if (pp.tier2_status === 'required' || pp.tier2_status === 'rejected') return new AppError(409, 'Finish the identity check (a document and a selfie) before you sell a game. Free games need none.', 'identity_check_required');
+  return null;
+}
+
+/** Whether a creator can set a price on a game or a build skill: see sellerBlock. Free games and free build skills need none. */
 export async function requireSeller(env: Env, ownerId: string): Promise<void> {
-  const pp = await env.DB.prepare('SELECT eligibility FROM payout_profiles WHERE user_id = ?').bind(ownerId).first<{ eligibility: string | null }>();
-  if (!pp) throw new AppError(409, 'Add your payout details under Sales before you set a price. Free games and free build skills need none.', 'seller_setup_required');
-  // a payee the review turned down cannot sell (audit R04/E07 re-review); a review still pending is the owner's launch
-  // decision (docs/payments-gbp.md, Phase 2) and does not stop sales here
-  if (pp.eligibility === 'rejected') throw new AppError(409, 'Your payee details were not approved, so your games and build skills cannot be sold. Contact the platform if you think this is wrong.', 'seller_ineligible');
+  const e = await sellerBlock(env, ownerId);
+  if (e) throw e;
 }

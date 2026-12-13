@@ -6753,5 +6753,7 @@
   "Prices are USD per million input / output tokens. Up to {n} models per use.": "價格為每百萬輸入 / 輸出 token 的美元價。每項最多 {n} 個模型。",
   "Change the models of a use under Settings, AI. The assistants are logged in the AI Gateway, not here. Costs are estimated from the tokens each call reported and the published price per model.": "可在「參數設定 → AI」中修改每項用途的模型。兩個助理的呼叫記錄在 AI Gateway 中，不在此表。成本依每次呼叫回報的 token 數與各模型公布的單價估算。",
   "Models per AI use, tried in order": "每項 AI 用途使用的模型（依序嘗試）",
-  "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "每項顯示目前實際使用的模型。改過的用途儲存為 \"use=model,model\"；沒改的繼續跟隨平台預設。"
+  "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "每項顯示目前實際使用的模型。改過的用途儲存為 \"use=model,model\"；沒改的繼續跟隨平台預設。",
+  "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.": "請先提交稅表，並等待我們登記後再出售遊戲。免費遊戲不需要。",
+  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "請先完成身分驗證（證件和自拍）再出售遊戲。免費遊戲不需要。"
 }
