@@ -1,0 +1,231 @@
+// Identity checks through Didit (src/identity.ts): a session per creator, decisions read from Didit's API and applied to
+// the payout profile, repeat identities sent to review, nothing but a keyed reference stored. Real migrations, in-memory
+// SQLite, Didit's API faked with a fetch stub.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { register } from 'node:module';
+import { createHmac } from 'node:crypto';
+
+register('./ts-hook.mjs', import.meta.url);
+const I = await import('../src/identity.ts');
+const P = await import('../src/payouts.ts');
+
+function d1() {
+  const sql = new DatabaseSync(':memory:');
+  const dir = new URL('../migrations/', import.meta.url);
+  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  const stmt = (q, args = []) => ({
+    bind: (...a) => stmt(q, a),
+    first: async () => sql.prepare(q).get(...args) ?? null,
+    all: async () => ({ results: sql.prepare(q).all(...args) }),
+    run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
+  });
+  const batch = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const s of list) out.push(await s.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
+  return { prepare: (q) => stmt(q), batch, sql };
+}
+
+/** A fake Didit: sessions it created, and the decision each one returns. */
+function fakeDidit() {
+  const calls = [], decisions = {};
+  let n = 0;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = new URL(url), body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ method: init.method, path: u.pathname, body, key: init.headers['x-api-key'] });
+    if (init.method === 'POST' && u.pathname === '/v3/session/') {
+      const id = `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
+      return new Response(JSON.stringify({ session_id: id, url: `https://verify.example/session/${n}`, status: 'Not Started', vendor_data: body.vendor_data }), { status: 201 });
+    }
+    const m = u.pathname.match(/^\/v3\/session\/([^/]+)\/decision\/$/);
+    if (m) return decisions[m[1]] ? new Response(JSON.stringify(decisions[m[1]])) : new Response('{}', { status: 404 });
+    if (u.pathname === '/v3/blocklist/add/') return new Response('{}');
+    return new Response('{}', { status: 404 });
+  };
+  return { calls, decisions };
+}
+
+const ENV = (DB) => ({ DB, DIDIT_API_KEY: 'sk_test_x', DIDIT_WORKFLOW_ID: 'wf_1', IDENTITY_REF_KEY: 'pepper', DEV_MAIL: '1', WISE_API_BASE: 'mock', STRIPE_SECRET_KEY: 'sk_test_x' });
+function world() {
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_a', 'a@x.test', 'A', '', 'user', 'active', 0), ('u_b', 'b@x.test', 'B', '', 'user', 'active', 0)");
+  return ENV(DB);
+}
+async function payee(env, user, name = 'San Zhang', extra = {}) {
+  await P.setProfile(env, user, { legal_name: name, entity: 'individual', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true, ...extra });
+}
+const prof = (env, u) => env.DB.sql.prepare('SELECT * FROM payout_profiles WHERE user_id = ?').get(u);
+const approved = (sid, user, o = {}) => ({
+  session_id: sid, vendor_data: user, status: 'Approved', environment: 'live',
+  id_verifications: [{ status: 'Approved', issuing_state: 'CHN', document_type: 'Identity Card', document_number: 'E12345678', personal_number: '11010519491231002X', first_name: 'SAN', last_name: 'ZHANG', date_of_birth: '1990-01-01' }],
+  linked_records: { same_face: { count: 0, best_match: null } }, ...o,
+});
+const dump = (env) => env.DB.sql.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(({ name }) => JSON.stringify(env.DB.sql.prepare(`SELECT * FROM "${name}"`).all())).join('\n');
+
+test('a check is started once for the payee and its link offered again until it is used', async () => {
+  const env = world(), dd = fakeDidit();
+  await assert.rejects(I.startCheck(env, 'u_a'), (e) => e.code === 'payout_profile_required');
+  await payee(env, 'u_a');
+  const a = await I.startCheck(env, 'u_a', { lang: 'zh', returnTo: 'https://creator.test/console/earnings?identity=1' });
+  const b = await I.startCheck(env, 'u_a');
+  assert.equal(b.session_id, a.session_id);
+  assert.equal(b.reused, true);
+  assert.equal(dd.calls.filter((c) => c.path === '/v3/session/').length, 1);
+  const sent = dd.calls[0].body;
+  assert.equal(sent.vendor_data, 'u_a');
+  assert.equal(sent.workflow_id, 'wf_1');
+  assert.equal(sent.language, 'zh-CN');
+  assert.equal(sent.callback, 'https://creator.test/console/earnings?identity=1');
+  assert.ok(!JSON.stringify(sent).includes('San Zhang'), 'no personal data is sent to start a check');
+  // without configuration nothing starts
+  await assert.rejects(I.startCheck({ ...env, DIDIT_API_KEY: '' }, 'u_a'), (e) => e.code === 'identity_unavailable');
+});
+
+test('an approved check passes identity and the document check, storing only a keyed reference', async () => {
+  const env = world(), dd = fakeDidit();
+  await payee(env, 'u_a');
+  const { session_id } = await I.startCheck(env, 'u_a');
+  dd.decisions[session_id] = approved(session_id, 'u_a');
+  const r = await I.refreshCheck(env, session_id);
+  assert.equal(r.status, 'approved');
+  const p = prof(env, 'u_a');
+  assert.equal(p.identity_status, 'approved');
+  assert.equal(p.tier2_status, 'approved');
+  assert.match(p.tier2_ref, /^idv:[0-9a-f]{40}$/);
+  assert.equal(p.eligibility, 'pending', 'the tax review is still open');
+  const all = dump(env);
+  for (const secret of ['11010519491231002X', 'E12345678', '1990-01-01', 'verify.example/session']) assert.ok(!all.includes(secret), `${secret} is not stored`);
+  // the same decision again changes nothing
+  assert.equal((await I.refreshCheck(env, session_id)).changed, false);
+  // with the tax review approved too, the creator is eligible
+  await P.reviewProfile(env, 'admin', 'u_a', { identity: 'approved', tax: 'pending' });
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_status = 'approved', tax_signed_at = 1 WHERE user_id = 'u_a'");
+  await P.reviewProfile(env, 'admin', 'u_a', { identity: 'approved', tax: 'approved' });
+  assert.equal(prof(env, 'u_a').eligibility, 'approved');
+});
+
+test('the same document on a second account, a banned identity and a different name go to review', async () => {
+  const env = world(), dd = fakeDidit();
+  await payee(env, 'u_a'); await payee(env, 'u_b');
+  const a = await I.startCheck(env, 'u_a');
+  dd.decisions[a.session_id] = approved(a.session_id, 'u_a');
+  await I.refreshCheck(env, a.session_id);
+  // B shows A's document: review, B not approved
+  const b = await I.startCheck(env, 'u_b');
+  dd.decisions[b.session_id] = approved(b.session_id, 'u_b');
+  assert.equal((await I.refreshCheck(env, b.session_id)).status, 'review');
+  let row = env.DB.sql.prepare('SELECT * FROM identity_checks WHERE session_id = ?').get(b.session_id);
+  assert.equal(row.duplicate_of, 'u_a');
+  assert.equal(prof(env, 'u_b').tier2_status, 'none');
+  // an admin's approval after review is refused for a banned identity
+  env.DB.sql.prepare("INSERT INTO risk_bans (kind, value, creator_id, reason, at) VALUES ('identity', ?, 'u_a', 'test', 0)").run(prof(env, 'u_a').tier2_ref);
+  await assert.rejects(I.decideCheck(env, 'admin', 'u_b', b.session_id, true), (e) => e.code === 'identity_banned');
+  await I.decideCheck(env, 'admin', 'u_b', b.session_id, false);
+  assert.equal(prof(env, 'u_b').tier2_status, 'rejected');
+  // a resent Approved from Didit never undoes the decline here
+  assert.equal((await I.refreshCheck(env, b.session_id)).changed, false);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM identity_checks WHERE session_id = ?').get(b.session_id).status, 'declined');
+
+  // a different name on the document: review, then an admin approves it
+  const env2 = world(), dd2 = fakeDidit();
+  await payee(env2, 'u_a', 'Li Wei');
+  const c = await I.startCheck(env2, 'u_a');
+  dd2.decisions[c.session_id] = approved(c.session_id, 'u_a');
+  assert.equal((await I.refreshCheck(env2, c.session_id)).status, 'review');
+  row = env2.DB.sql.prepare('SELECT * FROM identity_checks WHERE session_id = ?').get(c.session_id);
+  assert.equal(row.name_match, 0);
+  await I.decideCheck(env2, 'admin', 'u_a', c.session_id, true);
+  assert.equal(prof(env2, 'u_a').tier2_status, 'approved');
+  assert.equal(prof(env2, 'u_a').identity_status, 'approved');
+});
+
+test('the same face on another account, found by Didit, goes to review', async () => {
+  const env = world(), dd = fakeDidit();
+  await payee(env, 'u_a'); await payee(env, 'u_b', 'Bo Chen');
+  const a = await I.startCheck(env, 'u_a');
+  const b = await I.startCheck(env, 'u_b');
+  dd.decisions[b.session_id] = approved(b.session_id, 'u_b', {
+    id_verifications: [{ issuing_state: 'GBR', document_number: '123456789', first_name: 'BO', last_name: 'CHEN' }],
+    linked_records: { same_face: { count: 1, best_match: { session_id: a.session_id } } },
+  });
+  assert.equal((await I.refreshCheck(env, b.session_id)).status, 'review');
+  assert.equal(env.DB.sql.prepare('SELECT duplicate_of FROM identity_checks WHERE session_id = ?').get(b.session_id).duplicate_of, 'u_a');
+});
+
+test('a check never approves a payee changed after it started, and a decision for another account is ignored', async () => {
+  const env = world(), dd = fakeDidit();
+  await payee(env, 'u_a');
+  const a = await I.startCheck(env, 'u_a');
+  await payee(env, 'u_a', 'Zhang San Feng');
+  dd.decisions[a.session_id] = approved(a.session_id, 'u_a', { id_verifications: [{ issuing_state: 'CHN', personal_number: '11010519491231002X', full_name: 'ZHANG SAN FENG' }] });
+  assert.equal((await I.refreshCheck(env, a.session_id)).status, 'review');
+  assert.equal(prof(env, 'u_a').tier2_status, 'none');
+  // the new payee starts a new check
+  const b = await I.startCheck(env, 'u_a');
+  assert.notEqual(b.session_id, a.session_id);
+  dd.decisions[b.session_id] = approved(b.session_id, 'u_b');
+  assert.equal((await I.refreshCheck(env, b.session_id)).status, 'unknown');
+});
+
+test('a live approval without a document number waits for review; a sandbox one gets a sandbox reference', async () => {
+  const env = world(), dd = fakeDidit();
+  await payee(env, 'u_a');
+  const a = await I.startCheck(env, 'u_a');
+  dd.decisions[a.session_id] = { session_id: a.session_id, vendor_data: 'u_a', status: 'Approved', environment: 'live', id_verifications: null };
+  assert.equal((await I.refreshCheck(env, a.session_id)).status, 'review');
+  const env2 = world(), dd2 = fakeDidit();
+  await payee(env2, 'u_a');
+  const b = await I.startCheck(env2, 'u_a');
+  dd2.decisions[b.session_id] = { session_id: b.session_id, vendor_data: 'u_a', status: 'Approved', environment: 'sandbox', id_verifications: null };
+  assert.equal((await I.refreshCheck(env2, b.session_id)).status, 'approved');
+  assert.equal(prof(env2, 'u_a').tier2_ref, `idv:sandbox:${b.session_id}`);
+  // declined later at Didit (an admin there): the pass is taken back
+  dd2.decisions[b.session_id] = { ...dd2.decisions[b.session_id], status: 'Declined' };
+  assert.equal((await I.refreshCheck(env2, b.session_id)).status, 'declined');
+  assert.equal(prof(env2, 'u_a').tier2_status, 'rejected');
+  assert.equal(prof(env2, 'u_a').identity_status, 'rejected');
+});
+
+test('a declined check lets the creator try again, a few times a month', async () => {
+  const env = world(), dd = fakeDidit();
+  await payee(env, 'u_a');
+  for (let i = 0; i < I.CHECKS_PER_30_DAYS; i++) {
+    const s = await I.startCheck(env, 'u_a');
+    dd.decisions[s.session_id] = { session_id: s.session_id, vendor_data: 'u_a', status: 'Declined', environment: 'live', decision_trace: { checks_not_passed: [{ feature: 'LIVENESS' }] } };
+    assert.equal((await I.refreshCheck(env, s.session_id)).status, 'declined');
+  }
+  assert.equal(prof(env, 'u_a').identity_status, 'pending');
+  await assert.rejects(I.startCheck(env, 'u_a'), (e) => e.code === 'identity_limit');
+});
+
+test('webhook: signed deliveries are checked, and only known sessions are followed', async () => {
+  const env = world(); fakeDidit();
+  await payee(env, 'u_a');
+  const a = await I.startCheck(env, 'u_a');
+  const raw = JSON.stringify({ session_id: a.session_id, status: 'Approved', vendor_data: 'u_a' });
+  assert.deepEqual(await I.webhookSession(env, raw, {}), { ok: true, session: a.session_id });
+  assert.equal((await I.webhookSession(env, JSON.stringify({ session_id: '00000000-0000-4000-8000-999999999999' }), {})).session, null);
+  const signed = { ...env, DIDIT_WEBHOOK_SECRET: 'whsec_test' }, ts = String(Math.floor(Date.now() / 1000));
+  const sig = createHmac('sha256', 'whsec_test').update(raw).digest('hex');
+  assert.equal((await I.webhookSession(signed, raw, { signature: sig, timestamp: ts })).ok, true);
+  assert.equal((await I.webhookSession(signed, raw, { signature: sig.replace(/^./, '0'), timestamp: ts })).ok, false);
+  assert.equal((await I.webhookSession(signed, raw, { signature: sig, timestamp: String(Number(ts) - 600) })).ok, false);
+});
+
+test('banning a creator puts their checked face and document on the blocklist', async () => {
+  const env = world(), dd = fakeDidit();
+  await payee(env, 'u_a');
+  const a = await I.startCheck(env, 'u_a');
+  dd.decisions[a.session_id] = approved(a.session_id, 'u_a');
+  await I.refreshCheck(env, a.session_id);
+  assert.equal(await I.blocklistCreator(env, 'u_a'), 1);
+  const call = dd.calls.find((c) => c.path === '/v3/blocklist/add/');
+  assert.deepEqual(call.body, { session_id: a.session_id, blocklist_face: true, blocklist_document: true });
+});
+
+test('names are compared as sets of words', () => {
+  assert.ok(I.nameMatches('ZHANG SAN', 'San Zhang'));
+  assert.ok(I.nameMatches('José  Álvarez', 'jose alvarez'));
+  assert.ok(!I.nameMatches('Zhang San', 'Zhang Sanfeng'));
+  assert.ok(!I.nameMatches('', 'x'));
+});

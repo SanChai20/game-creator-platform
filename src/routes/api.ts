@@ -34,6 +34,7 @@ import { retryInbox } from '../stripe-inbox';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
 import { applyDispute, journal, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, sellerBlock, splitSale, splitSkillSale } from '../earnings';
 import { linkAuthorize, linkQuote, linkView } from '../settlement';
+import { checkView, creatorCheck, identityReady, refreshCheck, startCheck, webhookSession } from '../identity';
 import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
@@ -3222,6 +3223,7 @@ api.get('/console/earnings', async (c) => {
     game_sales: gameTotal, skill_sales: skills.total, by_skill: skills.by_game, by_game: byGame.results, orders: orders.results,
     payments: stripeReady(c.env), paid_games: !!s.paid_games_enabled, alipay: !!s.payout_alipay_enabled, user: pubUser(u),
     risk: await creatorRiskStatus(c.env, u.id), safety: await openSafetyCheck(c.env, u.id),
+    identity: { available: identityReady(c.env), check: pv.profile ? checkView(await creatorCheck(c.env, u.id)) : null },
   });
 });
 
@@ -3274,6 +3276,31 @@ api.put('/console/payout-profile', async (c) => {
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
   return c.json({ profile: await setProfile(c.env, u.id, b, await getSettings(c.env)) });
 });
+// The identity check (a document and a selfie, src/identity.ts): the creator is sent to the check's own page and comes
+// back to Earnings. Starting one is a fresh proof it is them, and a few a month at most (each live check is billed).
+api.get('/console/identity', async (c) => {
+  const u = requireUser(c);
+  c.header('cache-control', 'private, no-store');
+  return c.json({ available: identityReady(c.env), check: checkView(await creatorCheck(c.env, u.id)) });
+});
+api.post('/console/identity', async (c) => {
+  const u = requireUser(c);
+  await requireConfirmed(c);
+  await rateLimit(c.env, 'identity:' + u.id, 10, 3600);
+  const back = `${String(c.get('sites')?.creator || c.get('origin') || '').replace(/\/+$/, '')}/console/earnings?identity=1`;
+  return c.json(await startCheck(c.env, u.id, { lang: u.lang || undefined, returnTo: back }));
+});
+// Didit webhook (status.updated). The body only names the session; its decision is read from Didit's API.
+api.post('/didit/webhook', async (c) => {
+  const raw = await c.req.text();
+  const r = await webhookSession(c.env, raw, { signature: c.req.header('x-signature') || null, timestamp: c.req.header('x-timestamp') || null });
+  if (!r.ok) return c.json({ error: 'bad signature' }, 400);
+  if (!r.session) return c.json({ received: true, ignored: 'session' });
+  const work = refreshCheck(c.env, r.session).catch((err) => console.error('identity webhook failed, left for the scheduled job', r.session, (err as Error).message));
+  try { c.executionCtx.waitUntil(work); } catch { await work; }
+  return c.json({ received: true });
+});
+
 /** All creators together: Wise quote calls a minute from user actions (R2). Wise publishes no fixed limit for a business
  *  profile's personal token, and quotes are the likeliest service limit, so user-triggered quotes are kept well below the
  *  partner figure of 100 a second; the payout run is serial and bounded on its own. */

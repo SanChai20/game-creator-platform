@@ -927,6 +927,7 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
                     <Button size="sm" onClick={() => checks({ recipient: 'reject' }, t('Name check blocked.', '已拒绝户名核验。'))}>{t('Block: ask for new details', '拒绝：要求重新填写')}</Button>
                   </div>}
                   {chk.f.verification_status === 'fallback' && <Button size="sm" variant="primary" onClick={() => checks({ fallback_doc: true }, t('Fallback check complete.', '备用核验已完成。'))}>{t('Bank document reviewed (holder name and last four {l4} match)', '银行证明已审核（户名和末四位 {l4} 一致）', { l4: chk.f.recipient_last4 || '—' })}</Button>}
+                  <IdentityChecks userId={chk.f.user_id} onChanged={reload} />
                   <div className="hc-row wrap" style={{ gap: 8 }}>
                     <Select value={chk.tier2} onChange={(e) => setChk({ ...chk, tier2: e.target.value })}>{['none', 'required', 'approved', 'rejected'].map((v) => <option key={v} value={v}>{t('Document and selfie check', '证件和自拍核验')}: {v}</option>)}</Select>
                     <Input value={chk.tier2_ref} onChange={(e) => setChk({ ...chk, tier2_ref: e.target.value })} placeholder={t('Provider reference', '服务商参考号')} />
@@ -1496,6 +1497,30 @@ function Helpdesk() {
         )}
       </section>
       <AiUsage />
+    </div>
+  );
+}
+
+/** A creator's Didit identity checks (src/identity.ts): the outcome, why one waits for review, and the review itself. */
+function IdentityChecks({ userId, onChanged }: { userId: string; onChanged: () => void }) {
+  const { data, reload } = useData<{ checks: any[] }>(`/admin/payouts/profiles/${userId}/identity`);
+  const { busy, act } = useAct();
+  const list = data?.checks || [];
+  if (!list.length) return <p className="hc-small hc-mute">{t('Didit identity checks: none started yet.', 'Didit 身份核验：尚未开始。')}</p>;
+  const tone = (s: string) => s === 'approved' ? 'good' : s === 'declined' ? 'bad' : s === 'review' ? 'warn' : undefined;
+  return (
+    <div className="hc-col" style={{ gap: 6 }}>
+      {list.map((c) => <div key={c.session_id} className="hc-row wrap" style={{ gap: 8 }}>
+        <Badge tone={tone(c.status) as any}>Didit · {c.status}</Badge>
+        <span className="hc-small hc-mute">{dateTime(c.created_at)}{c.doc_country ? ` · ${c.doc_country}` : ''}{c.doc_type ? ` · ${c.doc_type}` : ''}{c.name_match === 0 ? ' · ' + t('name differs', '姓名不一致') : ''}{c.duplicate_of ? ' · ' + t('also on {u}', '另一账号 {u}', { u: c.duplicate_of }) : ''}{c.environment === 'sandbox' ? ' · sandbox' : ''}</span>
+        {c.reason && <span className="hc-small">{c.reason}</span>}
+        <span className="hc-small hc-mute" title={c.session_id}>{String(c.session_id).slice(0, 8)}</span>
+        <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => act('r' + c.session_id, async () => { await api(`/admin/payouts/profiles/${userId}/identity/${c.session_id}/refresh`, { body: {} }); await reload(); onChanged(); })}>{t('Read again', '重新读取')}</Button>
+        {c.status === 'review' && <>
+          <Button size="sm" variant="primary" disabled={!!busy} onClick={() => act('a' + c.session_id, async () => { await api(`/admin/payouts/profiles/${userId}/identity/${c.session_id}/decide`, { body: { approve: true } }); await reload(); onChanged(); }, t('Identity approved.', '已通过身份核验。'))}>{t('Approve', '通过')}</Button>
+          <Button size="sm" disabled={!!busy} onClick={() => act('d' + c.session_id, async () => { await api(`/admin/payouts/profiles/${userId}/identity/${c.session_id}/decide`, { body: { approve: false } }); await reload(); onChanged(); }, t('Identity check declined.', '已拒绝身份核验。'))}>{t('Decline', '拒绝')}</Button>
+        </>}
+      </div>)}
     </div>
   );
 }

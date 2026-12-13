@@ -5,6 +5,7 @@ import { auditRequest } from './project-audit';
 import { reconcileCash } from './cash';
 import { settlementRounds } from './settlement';
 import { bootstrapSanctions, refreshSanctions } from './sanctions';
+import { refreshStale } from './identity';
 import { fillRefundFx, refundNoticesDue, removalRefunds } from './refunds';
 import { retrySaleRisk } from './earnings';
 import { fillProcessingFees, runPayouts } from './payouts';
@@ -930,6 +931,8 @@ const handler = {
     job('sale risk retry', () => retrySaleRisk(env));
     // the exchange difference on refunds paid in the buyer's own currency, booked as a platform expense (src/refunds.ts)
     job('refund exchange', () => fillRefundFx(env));
+    // identity checks with no outcome for 15 minutes: their decision is read from Didit, a few a run (src/identity.ts)
+    job('identity checks', () => refreshStale(env));
     // authorised creator withdrawals: funded from the Wise GBP balance and followed until sent or returned
     if (env.WISE_API_BASE) job('payouts', async () => runPayouts(env, await getSettings(env)));
     // US sanctions lists (src/sanctions.ts): until a first copy is stored, one try an hour; then the daily refresh below

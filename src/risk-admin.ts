@@ -4,6 +4,7 @@
 import { AppError, bad, type Env, type Project } from './env';
 import { isCategory, takedownGame, type Category } from './takedown';
 import type { Item } from './earnings';
+import { blocklistCreator } from './identity';
 import { now } from './util';
 import { stripe } from './stripe';
 import { recordStripeRefund, settleStripeRefunds, type StripeRefund } from './refunds';
@@ -279,6 +280,8 @@ export async function banCreator(env: Env, creatorId: string, reason: string, at
   const cards = (await env.DB.prepare('SELECT DISTINCT card_fp FROM account_cards WHERE user_id = ?').bind(creatorId).all<{ card_fp: string }>()).results;
   const put: [string, string][] = [...recs.map((r) => ['recipient', recipientKey(r)] as [string, string]), ...(prof?.tier2_ref ? [['identity', prof.tier2_ref] as [string, string]] : []), ...cards.map((c) => ['card', c.card_fp] as [string, string])];
   for (const [kind, value] of put) await env.DB.prepare('INSERT OR IGNORE INTO risk_bans (kind, value, creator_id, reason, at) VALUES (?, ?, ?, ?, ?)').bind(kind, value, creatorId, reason.slice(0, 200), at).run();
+  // the same face or document on a new account is declined by the identity check itself (src/identity.ts)
+  await blocklistCreator(env, creatorId).catch((e) => console.error('identity blocklist failed', creatorId, (e as Error).message));
   return put.length;
 }
 
