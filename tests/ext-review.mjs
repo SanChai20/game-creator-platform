@@ -484,7 +484,8 @@ test('violation categories (owner decision 2026-12-13): serious removes, buyer h
 test('the payment fee of a sale a takedown refunded is charged to the creator once; a suspended buyer is not refunded', async () => {
   const TD = await import('../src/takedown.ts');
   const env = await sale();
-  env.DB.sql.exec("UPDATE purchases SET processing_cents = 35, status = 'refunded', refunded_at = 2000, created_at = 1500");
+  env.DB.sql.exec("UPDATE purchases SET processing_cents = 35, status = 'refunded', refunded_at = 2000, created_at = 500, refund_token = 'tk1'");
+  env.DB.sql.exec("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, played_seconds, bought_at, created_at, origin) SELECT 'rq_rm', id, user_id, project_id, owner_id, price_cents, 'refunded', 0, 0, 0, 'removal' FROM purchases");
   env.DB.sql.exec("UPDATE projects SET status = 'removed', takedown_category = 'fraud', takedown_at = 1000, removal_refund_since = 0");
   assert.equal(await TD.chargeTakedownFees(env), 1);
   assert.equal(await TD.chargeTakedownFees(env), 0, 'once');

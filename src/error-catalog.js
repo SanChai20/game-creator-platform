@@ -523,6 +523,7 @@ export const ERRORS = {
   "payouts.alipay_individual_only": "Alipay payouts (CNY) are for individuals only. Choose another payout currency for a company.",
   "payouts.alipay_country": "Alipay payouts (CNY) are for residents of mainland China, Hong Kong or Macau.",
   "payouts.alipay_pinyin_name": "For Alipay, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.",
+  "payouts.quote_changed": "The amount you would receive changed. Check the new amount and confirm it.",
   "payouts.alipay_over_limit": "For Alipay, one withdrawal can be at most 50,000 CNY, about {max} now. Withdraw a smaller amount.",
   "payouts.alipay_off": "Alipay payouts are not available yet.",
   "payouts.payouts_off": "Withdrawals are not open yet.",

@@ -15,7 +15,7 @@
 import { AppError, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { CURRENCY } from './money';
-import { CLEARED, OPEN, authorizePayout, disclosure, eligible, newCreatorReserve, payoutGate, profileOf, requestPayout, withdrawable, type PayoutProfile } from './payouts';
+import { CLEARED, OPEN, authorizePayout, cancelFinalUnfunded, disclosure, eligible, newCreatorReserve, payoutGate, profileOf, requestPayout, withdrawable, type PayoutProfile } from './payouts';
 import { sanctionsHold } from './sanctions';
 import { openSafetyCheck } from './safety';
 import { moneyAlertMail, settlementLinkMail } from './mail';
@@ -208,6 +208,9 @@ export async function cancelSettlement(env: Env, adminId: string, userId: string
   const r = await env.DB.prepare("UPDATE final_settlements SET status = 'canceled', closed_at = ?, note = ?, link_hash = NULL WHERE user_id = ? AND status = 'open'")
     .bind(now(), `${adminId}: ${String(note || '').trim().slice(0, 500)}`, userId).run();
   if (!r.meta.changes) throw new AppError(404, 'No final settlement is open for this creator.', 'not_found');
+  // its final withdrawals not yet at Wise end with it (risk review v1, P0-08); one already at Wise is cancelled there
+  // by the next payout run
+  await cancelFinalUnfunded(env, userId, 'Cancelled: the final settlement it belonged to was cancelled');
 }
 
 /** What the admin sees: the open settlement (or none), the allocation, and the settlement's withdrawals. */
@@ -255,12 +258,12 @@ export async function linkQuote(env: Env, tok: string, api: WiseApi = wise(env))
 }
 
 /** The creator authorises the payment they saw. The link is spent once it is authorised; the next part gets a new one. */
-export async function linkAuthorize(env: Env, tok: string, payoutId: string, api: WiseApi = wise(env)) {
+export async function linkAuthorize(env: Env, tok: string, payoutId: string, api: WiseApi = wise(env), seen?: { quote?: string | null; receive?: number | null }) {
   const row = await byLink(env, tok), s = await getSettings(env);
   const p = await env.DB.prepare("SELECT recipient_id FROM payouts WHERE id = ? AND user_id = ? AND final = 1").bind(String(payoutId || ''), row.user_id).first<{ recipient_id: string }>();
   if (!p) throw new AppError(404, 'No payment waits for your authorisation.', 'not_found');
   if (p.recipient_id !== row.recipient_id) throw new AppError(409, 'Your payout account changed after the settlement started. Contact support.', 'recipient_changed');
-  const r = await authorizePayout(env, row.user_id, String(payoutId), api, s);
+  const r = await authorizePayout(env, row.user_id, String(payoutId), api, s, seen);
   if (r.authorized) await env.DB.prepare('UPDATE final_settlements SET link_hash = NULL, link_expires_at = NULL WHERE id = ?').bind(row.id).run();
   return r;
 }
@@ -299,6 +302,10 @@ export async function settlementRounds(env: Env, s?: Settings, at = now()): Prom
       if (r.meta.changes) out.done++;
       continue;
     }
+    // a final withdrawal whose new, lower amount waits for the creator (risk review v1, P1-15): the authorisation spent
+    // the link, and a creator who can no longer sign in has no other way to confirm, so a new link goes out at once
+    const reauth = await env.DB.prepare("SELECT 1 FROM payouts WHERE user_id = ? AND final = 1 AND status = 'reauth' AND requested_at >= ?").bind(row.user_id, row.created_at).first();
+    if (reauth && !(row.link_hash && (row.link_expires_at || 0) > at)) { if (await sendLink(env, row, false)) out.links++; continue; }
     if (open || (row.link_hash && (row.link_expires_at || 0) > at) || (row.link_sent_at || 0) > at - LINK_DAYS * DAY) continue;
     const a = await allocation(env, st, row.user_id, row.recipient_id, at);
     if (!a.hold && a.payable_now > 0 && await sendLink(env, row, false)) out.links++;

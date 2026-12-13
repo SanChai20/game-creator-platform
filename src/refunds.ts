@@ -781,6 +781,9 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
   // a removal for infringing, illegal or fraudulent content refunds the purchases of its last 60 days only (owner
   // decision 2026-12-13, projects.removal_refund_since); other removals every purchase
   const open = "p.status = 'paid' AND p.gifted_by IS NULL AND p.provider = 'stripe' AND p.price_cents > 0 AND p.refund_job_attempts < ?2 AND p.created_at >= COALESCE((SELECT g2.removal_refund_since FROM projects g2 WHERE g2.id = p.project_id), 0)"
+    // and made before the takedown (risk review v1, P0-03): a buyer of a fixed version that came back is never refunded
+    // by the old takedown's job
+    + " AND p.created_at <= COALESCE((SELECT g2.takedown_at FROM projects g2 WHERE g2.id = p.project_id), p.created_at)"
     // a takedown does not refund a buyer who broke the rules themselves (a suspended account; src/takedown.ts)
     + " AND NOT (EXISTS (SELECT 1 FROM projects g3 WHERE g3.id = p.project_id AND g3.takedown_category IS NOT NULL) AND EXISTS (SELECT 1 FROM users bu WHERE bu.id = p.user_id AND bu.status = 'suspended'))";
   const due = `${open} AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.status = 'refunding' AND q.refund_ref IS NOT NULL)`;

@@ -480,7 +480,7 @@ function WithdrawDialog({ available, min, onClose, onDone }: { available: number
   const [q, setQ] = useState<any>(null);
   const quote = () => act('quote', async () => { const r = await api<any>('/console/payouts', { body: { amount } }); setQ(r.quote); });
   const authorize = () => act('auth', async () => {
-    const r = await api<any>(`/console/payouts/${q.id}/authorize`, { body: {} });
+    const r = await api<any>(`/console/payouts/${q.id}/authorize`, { body: { quote: q.quote_ref, receive: q.estimated_receipt } });
     if (!r.authorized) { setQ(r.quote); throw new Error(t('The quote changed. Check the new amount and authorise again.', '报价已变化。请核对新金额后再次授权。')); }
     onDone(); onClose();
   }, t('Withdrawal authorised. It is sent automatically.', '提现已授权，将自动打款。'));
@@ -679,7 +679,7 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
               {prof && <Button variant="primary" onClick={() => setDialog('withdraw')} disabled={!canAsk}>{t('Withdraw', '提现')}</Button>}
               {prof && ok && <Button variant="ghost" onClick={() => setDialog('recipient')}>{linked ? t('Change payout account', '更换收款账户') : t('Link payout account', '绑定收款账户')}</Button>}
               <Button variant={prof ? 'ghost' : 'primary'} onClick={() => setDialog('profile')}>{prof ? t('Edit payout details', '修改打款资料') : t('Add payout details', '填写打款资料')}</Button>
-              {open?.status === 'quoted' || open?.status === 'reauth' ? <Button variant="ghost" onClick={() => act('auth', async () => { await api(`/console/payouts/${open.id}/authorize`, { body: {} }); onChanged(); })}>{t('Authorise withdrawal', '授权提现')}</Button> : null}
+              {open?.status === 'quoted' || open?.status === 'reauth' ? <Button variant="ghost" onClick={() => act('auth', async () => { await api(`/console/payouts/${open.id}/authorize`, { body: { receive: open.target_estimate } }); onChanged(); })}>{t('Authorise withdrawal', '授权提现')}</Button> : null}
               {!open && ok && linked && b.available < min && <span className="hc-small hc-mute">{t('You can withdraw once {min} is available.', '可提现金额达到 {min} 后即可提现。', { min: gbp(min) })}</span>}
             </div>
             {(data.payouts || []).length > 0 && (

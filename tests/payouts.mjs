@@ -341,7 +341,9 @@ test('an expired quote is refreshed; one that now gives less waits for the creat
   const r = await P.authorizePayout(env, 'u_maker', q.id, wise);
   assert.equal(r.authorized, false); assert.equal(r.reason, 'quote_changed');
   assert.equal(payout(env, q.id).status, 'reauth');
-  assert.deepEqual(await P.authorizePayout(env, 'u_maker', q.id, wise), { authorized: true, id: q.id }, 'accepted on the second look');
+  // risk review v1, P0-07: the same request again does not authorise the new amount; confirming the new quote does
+  await assert.rejects(P.authorizePayout(env, 'u_maker', q.id, wise), (e) => e.code === 'quote_changed');
+  assert.deepEqual(await P.authorizePayout(env, 'u_maker', q.id, wise, undefined, { quote: r.quote.quote_ref }), { authorized: true, id: q.id }, 'accepted once the new quote is confirmed');
 });
 
 test('R12: a quote that drops after the authorisation waits for the creator with an email and a deadline, then ends with the amount back', async () => {
@@ -390,7 +392,7 @@ test('R12: authorising the new amount clears the action period', async () => {
   wise.rate.EUR = 1.10;
   await P.runPayouts(env, S, wise);
   assert.equal(payout(env, q.id).status, 'reauth');
-  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise, undefined, { receive: payout(env, q.id).target_estimate });
   const row = payout(env, q.id);
   assert.deepEqual([row.status, row.action_due_at, row.hold_reason], ['authorized', null, null]);
 });
@@ -528,6 +530,8 @@ test('a final settlement can pay what is left below the £100 minimum', async ()
   await assert.rejects(P.requestPayout(env, S, 'u_maker', 2550, wise), (e) => e.code === 'payout_below_minimum');
   const q = await P.requestPayout(env, S, 'u_maker', 2550, wise, { final: true });
   assert.equal(payout(env, q.id).final, 1);
+  // a final payment belongs to an open final settlement to the locked account (risk review v1, P0-08)
+  env.DB.sql.prepare("INSERT INTO final_settlements (id, user_id, status, reason, recipient_id, email, created_by, created_at) VALUES ('fs_1', 'u_maker', 'open', 'ended', ?, 'm@x.test', 'admin', 0)").run(payout(env, q.id).recipient_id);
   await P.authorizePayout(env, 'u_maker', q.id, wise);
   assert.equal((await P.runPayouts(env, S, wise)).funded, 1);
 });
