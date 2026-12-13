@@ -121,8 +121,8 @@ export function ConnectChoice({ initial, pending }: { initial?: Way; pending?: b
       <div className="way-pick" role="radiogroup" aria-label={t('How you work with your agent', '你与智能体协作的方式')}>
         {ways.map(([k, tag, title, sub]) => (
           <button key={k} type="button" role="radio" aria-checked={way === k} className={way === k ? 'on' : ''} onClick={() => pick(k)}>
-            {/* every card keeps the tag's row, so titles and text line up whether or not a card is tagged */}
-            <span className={tag ? 'way-tag' : 'way-tag none'} aria-hidden={tag ? undefined : true}>{tag}</span><b>{title}</b><span>{sub}</span>
+            {/* the tag sits on the title's line, so tagged and untagged cards keep the same height */}
+            <span className="way-head"><b>{title}</b>{tag && <span className="way-tag">{tag}</span>}</span><span>{sub}</span>
           </button>
         ))}
       </div>
