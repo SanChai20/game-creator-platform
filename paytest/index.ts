@@ -22,6 +22,7 @@ import { runJob } from '../src/rankings';
 import { authorizePayout, balanceOf, bindRecipient, disputeExposure, fillProcessingFees, PAYOUT_LEASE, recordChecks, requestPayout, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
 import { acquire, release } from '../src/locks';
 import { retryStripeEvents } from '../src/routes/api';
+import { bookLicenseChange, bookLicenseRefunds } from '../src/license';
 import { reconcileCash } from '../src/cash';
 import { fillRefundFx, removalRefunds } from '../src/refunds';
 import { dailyRisk, runRiskQueue } from '../src/risk';
@@ -524,6 +525,24 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
       if (!(e instanceof AppError)) throw e;
       return J({ ok: false, status: e.status, code: e.code, error: e.message, hint: e.hint ?? null, faults, rebound }, 200);
     }
+  }
+  if (p === 'license-book' && m === 'POST') {
+    // The license bookings (src/license.ts bookLicenseRefunds, bookLicenseChange) for a license paid through /t/pay. The
+    // webhook reaches them only after creatorFeeSession finds the license's Checkout Session through Stripe's
+    // GET /checkout/sessions?payment_intent=, which only a payment on the hosted Checkout page links (10 LC6). This stands
+    // in for that one lookup alone: the payment intent must be the one /t/pay made for the license's order (Stripe's own
+    // metadata.order_id), then the production function runs on what Stripe's events recorded (stripe_refunds).
+    //   { payment: <payments.id>, payment_intent, action: 'refunds' | 'dispute' | 'dispute_won' }
+    const b = await body();
+    // a refunded duplicate's payments row carries no order_id: its order is the one whose session it was paid through
+    const pay = await env.DB.prepare("SELECT p.id, COALESCE(p.order_id, (SELECT o.id FROM orders o WHERE o.session_id = p.provider_ref)) AS order_id FROM payments p WHERE p.id = ? AND p.kind = 'creator_fee'").bind(String(b.payment || '')).first<{ id: string; order_id: string | null }>();
+    if (!pay) return J({ ok: false, error: 'no such license payment' });
+    const pi = await stripe<any>(env, 'GET', '/payment_intents/' + encodeURIComponent(String(b.payment_intent || '')));
+    if (!pay.order_id || pi?.metadata?.order_id !== pay.order_id) return J({ ok: false, error: 'the payment intent is not the one paid for this license' });
+    const action = String(b.action || 'refunds');
+    if (action === 'refunds') return J({ ok: true, statements: await bookLicenseRefunds(env, pay.id, pi.id) });
+    if (action === 'dispute' || action === 'dispute_won') { await bookLicenseChange(env, pay.id, action === 'dispute' ? 'license_dispute' : 'license_dispute_won'); return J({ ok: true }); }
+    return J({ ok: false, error: 'unknown action' });
   }
   if (p === 'lease' && m === 'POST') {
     // Holds the payouts lease for a test (src/locks.ts, the same lease every payout run and Wise webhook takes), so a

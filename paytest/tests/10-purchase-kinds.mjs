@@ -371,25 +371,94 @@ try {
 check(S, 'LC5e (F16) a free license (license_term_cents 0 for the case, put back after) is granted at once and books nothing in the journal',
   lfr?.status === 200 && lfr.json?.granted === 'term' && lfp.length === 1 && lfp[0].amount_cents === 0 && /^free:term:/.test(lfp[0].provider_ref) && lfj.length === 0,
   { answer: [lfr?.status, lfr?.json?.granted], payments: lfp.map((x) => [x.provider, x.amount_cents, x.status]), journal_rows: lfj.length, setting_restored: JSON.stringify((await sql("SELECT value FROM settings WHERE key = 'license_term_cents'"))[0]?.value ?? null) === JSON.stringify(termBefore?.value ?? null) });
-// a partial refund of the license made at Stripe (as from the Dashboard): the fix thread for #561 says it is still not
-// journaled; shown here from what is read back
+// F16 remainder (#563): each refund of a license is booked from Stripe's own refunds (stripe_refunds), once, under
+// <payment id>:license_refund:<refund id> (stripe_clearing -part, tax_payable +round(tax x part / sale), platform_license
+// +the rest); a refund that later fails is put back once (license_refund_failed:<id>); a lost dispute takes out what is
+// still booked, a won one puts it back; a duplicate booked with its plain license_refund adds nothing.
+// The webhook reaches these bookings only after creatorFeeSession finds the license's Checkout Session through Stripe's
+// GET /checkout/sessions?payment_intent=, which /t/pay cannot link (LC6; the hosted Checkout page is not reachable from the
+// test runner). So each case first shows what Stripe's own events did through the real webhook, then runs the production
+// booking through /t/license-book, which stands in for that one lookup only (paytest/index.ts), and reads the journal back.
+const lbook = async (payId, pi, action = 'refunds') => (await t('POST', 'license-book', { payment: payId, payment_intent: pi, action })).json || {};
+const evSettled = (types = "'charge.refunded', 'refund.created', 'refund.updated', 'refund.failed', 'charge.refund.updated'") => waitFor(async () => (await sql(`SELECT 1 FROM stripe_events WHERE type IN (${types}) AND received_at > ? AND processed_at IS NULL`, [Date.now() - 900000])).length === 0 || null, 90000, 3000);
+const chargeOf = async (pi) => { const x = await stripe('GET', '/payment_intents/' + pi, { 'expand[]': 'latest_charge' }); return x?.latest_charge && typeof x.latest_charge === 'object' ? x.latest_charge : null; };
+const leftAtStripe = async (pi) => { const c = await chargeOf(pi); return c ? c.amount - c.amount_refunded : null; };
+const refundRow = (id, status = 'succeeded') => waitFor(async () => (await sql('SELECT id, amount, status FROM stripe_refunds WHERE id = ? AND status = ?', [id, status]))[0] || null, 60000, 3000);
+const ljline = (j) => j.map((x) => `${x.kind}/${x.account}:${x.amount}`).join(' ');
+/** One refund's entry: stripe_clearing -part, tax_payable +t, platform_license +(part - t), balanced, entry and evidence named after the refund. */
+const refundBooked = (j, payId, kind, part, tax, total, sign = 1) => { const e = j.filter((x) => x.kind === kind), tt = Math.round(tax * part / total);
+  return e.length === (tt ? 3 : 2) && acct(e, 'stripe_clearing') === -part * sign && acct(e, 'tax_payable') === tt * sign && acct(e, 'platform_license') === (part - tt) * sign && sum(e, 'amount') === 0 && e.every((x) => x.entry === `${payId}:${kind}`); };
+/** A term license (1000p) for a new buyer, paid through /t/pay with a Stripe test payment method. */
+const licenseWith = async (pm) => { const u = await user('buyer'); await u.post('/api/billing/license', { plan: 'term' }); const o = await lastOrder(u.id, 'license'); const p = o ? await pay(o, pm) : {};
+  const row = p.paid ? await waitFor(async () => (await sql("SELECT id, amount_cents, status FROM payments WHERE user_id = ? AND kind = 'creator_fee' AND status = 'paid'", [u.id]))[0] || null, 30000, 1500) : null;
+  const tax = o ? Number((await stripe('GET', '/checkout/sessions/' + o.session_id))?.total_details?.amount_tax || 0) : 0;
+  return { u, o, p, row, tax }; };
+// started now, read below: a license paid with the refund-fail card and one paid with the dispute card
+const [lfx, ldx] = await Promise.all([licenseWith('pm_card_refundFail'), licenseWith('pm_card_createDispute')]);
+const lfR = lfx.row ? await stripe('POST', '/refunds', { payment_intent: lfx.p.payment_intent, amount: 400 }) : null;
+// booked at once while Stripe still has it succeeded (its charge.refunded comes at once too; the refund turns failed about
+// two minutes later), read in LC5f below
+const lfRow = lfR?.id ? await refundRow(lfR.id) : null;
+const lf1 = lfx.row && lfRow ? await lbook(lfx.row.id, lfx.p.payment_intent) : {}, lfj1 = lfx.row ? await jOf(lfx.row.id) : [];
+const ldd = ldx.row ? await waitFor(async () => (await stripe('GET', '/disputes', { payment_intent: ldx.p.payment_intent })).data?.[0] || null, 90000, 3000) : null;
+if (ldd) await stripe('POST', `/disputes/${ldd.id}`, { evidence: { uncategorized_text: 'losing_evidence' }, submit: true });
+
+// LC5p / LC5q: a partial refund of the lifetime license made at Stripe (as from the Dashboard)
 const lpr = await stripe('POST', '/refunds', { payment_intent: lp1.payment_intent, amount: 1000 });
-const lprRow = lpr?.id ? await waitFor(async () => (await sql("SELECT status FROM stripe_refunds WHERE id = ? AND status = 'succeeded'", [lpr.id]))[0] || null, 60000, 3000) : null;
-await waitFor(async () => (await sql("SELECT 1 FROM stripe_events WHERE type = 'charge.refunded' AND received_at > ? AND processed_at IS NULL", [Date.now() - 300000])).length === 0 || null, 60000, 3000);
-await sleep(3000);
-const lpj = lpayFull ? await jOf(lpayFull.id) : [];
+const lprRow = lpr?.id ? await refundRow(lpr.id) : null;
+await evSettled(); await sleep(3000);
+const lpjWire = lpayFull ? await jOf(lpayFull.id) : [];
 const lpPay = (await sql('SELECT status FROM payments WHERE id = ?', [lpayFull?.id || '']))[0];
 const lpU = (await sql('SELECT creator, creator_plan FROM users WHERE id = ?', [lb.id]))[0];
-const lpBooked = lpj.filter((x) => x.kind !== 'license_sale');
-check(S, 'LC5p a partial refund of the license at Stripe (1000p of 5000p, succeeded): the license and its payment stay as they are (paid, still licensed), as a partial refund of a game keeps the game',
+check(S, 'LC5p a partial refund of the license at Stripe (1000p of 5000p, succeeded, recorded in stripe_refunds): the license and its payment stay as they are (paid, still licensed), as a partial refund of a game keeps the game',
   lpr?.status === 'succeeded' && !!lprRow && lpPay?.status === 'paid' && lpU?.creator === 1, { stripe: [lpr?.amount, lpr?.status], recorded: lprRow?.status, payment: lpPay?.status, user: lpU });
-if (lpr?.status === 'succeeded' && acct(lpBooked, 'stripe_clearing') === -1000 && sum(lpj, 'amount') === 0)
-  check(S, 'LC5q the partial license refund is booked: stripe_clearing -1000, balanced', true, lpj.map((x) => `${x.kind}/${x.account}:${x.amount}`).join(' '));
-else if (lpr?.status === 'succeeded')
-  finding(S, `LC5q (F16 remainder) a partial refund of a creator license is not journaled: Stripe refunded 1000p of the 5000p license (refund ${lpr.id}, recorded in stripe_refunds as ${lprRow?.status}; charge.refunded processed), but the payment ${lpayFull?.id} has only its license_sale entry (${lpj.map((x) => `${x.kind}/${x.account}:${x.amount}`).join(' ')}): stripe_clearing still +5000 for 4000p left in Stripe. handleStripeEvent (src/routes/api.ts, charge.refunded) calls revokeCreatorFee only when the whole charge is refunded, and bookLicenseChange (src/license.ts) books only the whole sale reversed.`);
-// the license refunded "where the law requires it" (terms): made at Stripe, as from the Dashboard; the license follows it
+const lsessNow = await stripe('GET', '/checkout/sessions/' + big.session_id);
+if (lpjWire.some((x) => x.kind === `license_refund:${lpr?.id}`)) check(S, 'LC5q-w the webhook itself booked the partial refund (charge.refunded, creatorFeeSession found the session)', refundBooked(lpjWire, lpayFull.id, `license_refund:${lpr.id}`, 1000, bigTax, 5000), ljline(lpjWire));
+else notTestable(S, `LC5q-w the partial refund booked by the webhook itself: Stripe's charge.refunded for ${lpr?.id} was processed, but handleStripeEvent reaches bookLicenseRefunds only after creatorFeeSession finds the license's session through GET /checkout/sessions?payment_intent=, and the harness's PaymentIntent is not linked to it (session ${lsessNow?.status}, payment_intent ${lsessNow?.payment_intent || 'none'}; LC6). Journal after the event: ${ljline(lpjWire)}. The booking itself is checked below through /t/license-book.`);
+const lq1 = lpayFull ? await lbook(lpayFull.id, lp1.payment_intent) : {};
+const lqj1 = lpayFull ? await jOf(lpayFull.id) : [];
+const lqLeft = await leftAtStripe(lp1.payment_intent);
+const lqEntry = lqj1.filter((x) => x.kind === `license_refund:${lpr?.id}`);
+check(S, `LC5q (F16 remainder, #563) the partial license refund is booked once under its own entry <payment>:license_refund:<refund id>: stripe_clearing -1000, tax_payable +round(${bigTax} x 1000 / 5000), platform_license +the rest, balanced, evidence "stripe refund <id>"; stripe_clearing for the sale now equals what remains at Stripe (4000); the license is kept`,
+  lq1.ok === true && lq1.statements > 0 && refundBooked(lqj1, lpayFull?.id, `license_refund:${lpr?.id}`, 1000, bigTax, 5000) && lqEntry.every((x) => x.evidence === `stripe refund ${lpr.id}`) && acct(lqj1, 'stripe_clearing') === 4000 && lqLeft === 4000 && sum(lqj1, 'amount') === 0
+    && (await sql('SELECT status FROM payments WHERE id = ?', [lpayFull?.id || '']))[0]?.status === 'paid' && (await sql('SELECT creator FROM users WHERE id = ?', [lb.id]))[0]?.creator === 1,
+  { answer: lq1, journal: ljline(lqj1), stripe_clearing: acct(lqj1, 'stripe_clearing'), left_at_stripe: lqLeft, evidence: [...new Set(lqEntry.map((x) => x.evidence))] });
+// the same charge.refunded delivered again (Stripe's charge as it is now, signed), then the booking run again
+const lqCharge = await chargeOf(lp1.payment_intent);
+const lqEv = lqCharge ? (await t('POST', 'event', { id: 'evt_paytest_' + rid(10), object: 'event', api_version: '2026-11-18.endive', created: Math.floor(Date.now() / 1000), livemode: false, type: 'charge.refunded', data: { object: lqCharge } })).json : null;
+await sleep(3000);
+const lq2 = lpayFull ? await lbook(lpayFull.id, lp1.payment_intent) : {};
+const lqj2 = lpayFull ? await jOf(lpayFull.id) : [];
+check(S, 'LC5q2 the same charge.refunded delivered again (signed, through the real webhook) and the booking run again: nothing more is booked (no statement, the journal unchanged), the license is kept',
+  lqEv?.status === 200 && lq2.ok === true && lq2.statements === 0 && lqj2.length === lqj1.length && acct(lqj2, 'stripe_clearing') === 4000 && (await sql('SELECT creator FROM users WHERE id = ?', [lb.id]))[0]?.creator === 1,
+  { event: lqEv?.status, answer: lq2, journal_rows: [lqj1.length, lqj2.length] });
+// LC5r a second partial refund on the same payment
+const lr2r = await stripe('POST', '/refunds', { payment_intent: lp1.payment_intent, amount: 1500 });
+const lr2Row = lr2r?.id ? await refundRow(lr2r.id) : null;
+await evSettled(); await sleep(2000);
+const lrA = lpayFull ? await lbook(lpayFull.id, lp1.payment_intent) : {}, lrj1 = lpayFull ? await jOf(lpayFull.id) : [];
+const lrB = lpayFull ? await lbook(lpayFull.id, lp1.payment_intent) : {}, lrj2 = lpayFull ? await jOf(lpayFull.id) : [];
+const lrLeft = await leftAtStripe(lp1.payment_intent);
+check(S, 'LC5r a second partial refund (1500p) on the same payment books its own entry once: stripe_clearing -1500 under license_refund:<second refund id>, the first entry untouched, run twice adds nothing; stripe_clearing 2500 = what remains at Stripe; the license is kept',
+  lr2r?.status === 'succeeded' && !!lr2Row && lrA.statements > 0 && lrB.statements === 0 && lrj2.length === lrj1.length && refundBooked(lrj1, lpayFull?.id, `license_refund:${lr2r.id}`, 1500, bigTax, 5000) && refundBooked(lrj1, lpayFull?.id, `license_refund:${lpr?.id}`, 1000, bigTax, 5000)
+    && acct(lrj1, 'stripe_clearing') === 2500 && lrLeft === 2500 && sum(lrj1, 'amount') === 0 && (await sql('SELECT creator FROM users WHERE id = ?', [lb.id]))[0]?.creator === 1,
+  { stripe: [lr2r?.amount, lr2r?.status], answers: [lrA.statements, lrB.statements], journal: ljline(lrj1), stripe_clearing: acct(lrj1, 'stripe_clearing'), left_at_stripe: lrLeft });
+// LC5t a lost dispute takes out what is still booked (the sale less its refunds), a won one puts that back (the booking only:
+// Stripe's dispute card disputes a charge at payment and a disputed charge cannot be refunded, so no real dispute can follow
+// these refunds; the real lost dispute is LC5g below)
+const lt1 = lpayFull ? await lbook(lpayFull.id, lp1.payment_intent, 'dispute') : {}, ltj1 = lpayFull ? await jOf(lpayFull.id) : [];
+const lt2 = lpayFull ? await lbook(lpayFull.id, lp1.payment_intent, 'dispute_won') : {}, ltj2 = lpayFull ? await jOf(lpayFull.id) : [];
+const ltD = ltj1.filter((x) => x.kind === 'license_dispute'), ltW = ltj2.filter((x) => x.kind === 'license_dispute_won');
+check(S, 'LC5t (booking only) after refunds of 2500p, a lost dispute takes out what is still booked for the sale: license_dispute stripe_clearing -2500, platform_license +2500 less tax, stripe_clearing 0; a won one puts exactly that back (license_dispute_won), stripe_clearing 2500 again; both balanced',
+  lt1.ok === true && lt2.ok === true && acct(ltD, 'stripe_clearing') === -2500 && acct(ltD, 'platform_license') + acct(ltD, 'tax_payable') === 2500 && sum(ltD, 'amount') === 0 && acct(ltj1, 'stripe_clearing') === 0
+    && ltW.length === ltD.length && ltW.every((w) => ltD.some((d) => d.account === w.account && d.amount === -w.amount)) && acct(ltj2, 'stripe_clearing') === 2500 && sum(ltj2, 'amount') === 0,
+  { dispute: ljline(ltD), won: ljline(ltW), stripe_clearing: [acct(ltj1, 'stripe_clearing'), acct(ltj2, 'stripe_clearing')] });
+
+// LC6: the rest of the license refunded "where the law requires it" (terms): made at Stripe, as from the Dashboard
 const lsr = await stripe('POST', '/refunds', { payment_intent: lp1.payment_intent });
+const lsrRow = lsr?.id ? await refundRow(lsr.id) : null;
 const lrev = await waitFor(async () => { const p = (await sql('SELECT status FROM payments WHERE id = ?', [lpay[0]?.id]))[0]; return p?.status === 'refunded' ? p : null; }, 90000, 3000);
+await evSettled();
 const lu2 = (await sql('SELECT creator, creator_plan FROM users WHERE id = ?', [lb.id]))[0];
 const lsess = await stripe('GET', '/checkout/sessions/' + big.session_id);
 const lbyPi = await stripe('GET', '/checkout/sessions', { payment_intent: lp1.payment_intent, limit: 1 });
@@ -398,9 +467,59 @@ if (!lrev && !lsess.payment_intent && !(lbyPi.data || []).length) {
   // separate PaymentIntent and delivers the session as an event, so Stripe's own session is still open with no payment
   // intent and the lookup finds nothing. Only a real hosted Checkout payment links them.
   const lev = await sql("SELECT processed_at, error FROM stripe_events WHERE type = 'charge.refunded' AND received_at > ? ORDER BY received_at DESC LIMIT 5", [Date.now() - 180000]);
-  notTestable(S, `LC6 a refunded creator license taking the license back: Stripe refunded the payment (${lsr.status}) and its charge.refunded events were processed (${lev.map((e) => e.error ? 'error' : e.processed_at ? 'ok' : 'pending').join(',')}), but revokeCreatorFee looks the license up through GET /checkout/sessions?payment_intent=..., and the harness pays a separate PaymentIntent (/t/pay), so Stripe's session ${big.session_id ? 'is ' + lsess.status + ' with no payment intent' : 'is missing'} and the lookup returns nothing. Needs a payment through the hosted Checkout page. The account kept ${lu2.creator_plan}; the payment's journal is ${(await jOf(lpayFull?.id || '')).map((x) => `${x.kind}/${x.account}:${x.amount}`).join(' ') || 'empty'} (bookLicenseChange is reached only through that lookup, so the full refund's license_refund entry is not shown here either).`);
-} else check(S, 'LC6 the lifetime license refunded at Stripe (terms: "Creator licenses are refunded where the law requires it"; no self-service route exists): the payment is marked refunded and the account loses the license',
+  notTestable(S, `LC6 a license refunded in full taking the license back: Stripe refunded the rest (${lsr.status}, ${lsr.amount}p) and its charge.refunded events were processed (${lev.map((e) => e.error ? 'error' : e.processed_at ? 'ok' : 'pending').join(',')}), but revokeCreatorFee looks the license up through GET /checkout/sessions?payment_intent=..., and the harness pays a separate PaymentIntent (/t/pay), so Stripe's session ${big.session_id ? 'is ' + lsess.status + ' with no payment intent' : 'is missing'} and the lookup returns nothing. Needs a payment through the hosted Checkout page (checkout.stripe.com is not reachable from the test runner). The account kept ${lu2.creator_plan}; the payment stays ${(await sql('SELECT status FROM payments WHERE id = ?', [lpay[0]?.id || '']))[0]?.status}.`);
+} else check(S, 'LC6 the lifetime license refunded in full at Stripe (terms: "Creator licenses are refunded where the law requires it"; no self-service route exists): the payment is marked refunded and the account loses the license',
   !!lrev && lu2.creator === 0, { stripe: lsr.status, payment: lrev?.status, user: lu2 });
+const l6 = lpayFull ? await lbook(lpayFull.id, lp1.payment_intent) : {}, l6j = lpayFull ? await jOf(lpayFull.id) : [];
+const l6b = lpayFull ? await lbook(lpayFull.id, lp1.payment_intent) : {}, l6j2 = lpayFull ? await jOf(lpayFull.id) : [];
+const l6Left = await leftAtStripe(lp1.payment_intent);
+check(S, 'LC6b the refunds now add up to the whole 5000p (1000 + 1500 + 2500): the last one is booked once under its own entry, stripe_clearing for the sale is 0 = what remains at Stripe, platform_license and tax_payable net to 0, the journal balances',
+  lsr?.status === 'succeeded' && !!lsrRow && lsr.amount === 2500 && l6.statements > 0 && l6b.statements === 0 && l6j2.length === l6j.length && refundBooked(l6j, lpayFull?.id, `license_refund:${lsr.id}`, 2500, bigTax, 5000)
+    && acct(l6j, 'stripe_clearing') === 0 && l6Left === 0 && acct(l6j, 'platform_license') === 0 && acct(l6j, 'tax_payable') === 0 && sum(l6j, 'amount') === 0,
+  { stripe: [lsr?.amount, lsr?.status], answers: [l6.statements, l6b.statements], journal: ljline(l6j), stripe_clearing: acct(l6j, 'stripe_clearing'), left_at_stripe: l6Left });
+
+// LC5b2 the refunded duplicate (booked with its plain license_refund when it was refunded): its own charge.refunded events
+// are processed, and running the booking for it adds nothing
+await evSettled();
+const lb2 = ldup ? await lbook(ldup.id, lp2.payment_intent) : {}, lb2j = ldup ? await jOf(ldup.id) : [];
+check(S, 'LC5b2 the refunded duplicate (1000p, booked with its plain license_refund) gains nothing from the per-refund booking: no statement, the journal still license_sale + license_refund only, stripe_clearing 0, balanced',
+  !!ldup && lb2.ok === true && lb2.statements === 0 && lb2j.length === ldj.length && lb2j.every((x) => x.kind === 'license_sale' || x.kind === 'license_refund') && acct(lb2j, 'stripe_clearing') === 0 && sum(lb2j, 'amount') === 0 && (await leftAtStripe(lp2.payment_intent)) === 0,
+  { answer: lb2, journal: ljline(lb2j) });
+
+// LC5f a refund that succeeds and then fails (Stripe's refund-fail card): booked while succeeded, put back once when it fails
+check(S, 'LC5f a term license (1000p) paid with the refund-fail card, refunded 400p at Stripe: the refund first succeeds and is booked once under license_refund:<id> (stripe_clearing -400), stripe_clearing 600',
+  !!lfx.row && lfR?.status === 'succeeded' && !!lfRow && lf1.statements > 0 && refundBooked(lfj1, lfx.row.id, `license_refund:${lfR.id}`, 400, lfx.tax, 1000) && acct(lfj1, 'stripe_clearing') === 600 && sum(lfj1, 'amount') === 0,
+  { paid: lfx.p?.paid, stripe: [lfR?.amount, lfR?.status], answer: lf1, journal: ljline(lfj1) });
+const lfFailed = lfR?.id ? await waitFor(async () => (await sql("SELECT status FROM stripe_refunds WHERE id = ? AND status = 'failed'", [lfR.id]))[0] || null, 300000, 5000) : null;
+if (lfFailed) {
+  await evSettled();
+  const lf2 = await lbook(lfx.row.id, lfx.p.payment_intent), lfj2 = await jOf(lfx.row.id);
+  const lf3 = await lbook(lfx.row.id, lfx.p.payment_intent), lfj3 = await jOf(lfx.row.id);
+  const lfLeft = await leftAtStripe(lfx.p.payment_intent), lfStripe = await stripe('GET', '/refunds/' + lfR.id);
+  check(S, 'LC5f2 the refund then fails at Stripe (status failed, recorded in stripe_refunds): it is put back once under license_refund_failed:<id> (the refund lines reversed), stripe_clearing back to 1000 = what Stripe holds, run again adds nothing; the license is kept',
+    lfStripe?.status === 'failed' && lf2.statements > 0 && lf3.statements === 0 && lfj3.length === lfj2.length && refundBooked(lfj2, lfx.row.id, `license_refund_failed:${lfR.id}`, 400, lfx.tax, 1000, -1) && acct(lfj2, 'stripe_clearing') === 1000 && lfLeft === 1000 && sum(lfj2, 'amount') === 0
+      && (await sql('SELECT creator FROM users WHERE id = ?', [lfx.u.id]))[0]?.creator === 1,
+    { stripe: [lfStripe?.status, lfStripe?.failure_reason], answers: [lf2.statements, lf3.statements], journal: ljline(lfj2), left_at_stripe: lfLeft });
+} else notTestable(S, `LC5f2 the failed refund put back: Stripe's refund ${lfR?.id} on the refund-fail card was still ${(await sql('SELECT status FROM stripe_refunds WHERE id = ?', [lfR?.id || '']))[0]?.status || 'unrecorded'} in stripe_refunds after 300 s (Stripe: ${(lfR?.id && (await stripe('GET', '/refunds/' + lfR.id))?.status) || 'unknown'}).`);
+
+// LC5g a real lost dispute on a license (Stripe's dispute card, losing evidence submitted)
+const ldLost = ldd ? await waitFor(async () => { const d = await stripe('GET', '/disputes/' + ldd.id); return d?.status === 'lost' ? d : null; }, 180000, 5000) : null;
+await evSettled("'charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed', 'charge.dispute.funds_withdrawn'");
+const ldj0 = ldx.row ? await jOf(ldx.row.id) : [], ldPay0 = (await sql('SELECT status FROM payments WHERE id = ?', [ldx.row?.id || '']))[0];
+if (!ldx.row || !ldLost) notTestable(S, `LC5g a lost dispute on a license: ${!ldx.row ? `the dispute-card license was not paid (${JSON.stringify(ldx.p).slice(0, 160)})` : `Stripe's dispute ${ldd?.id || '(none found)'} did not reach lost within 180 s`}.`);
+else {
+  if (ldPay0?.status === 'disputed' && ldj0.some((x) => x.kind === 'license_dispute')) check(S, 'LC5g-w the webhook itself took the license back and booked the lost dispute', true, ljline(ldj0));
+  else notTestable(S, `LC5g-w the lost dispute booked by the webhook itself: Stripe's dispute ${ldd.id} is lost and its events were processed, but handleStripeEvent reaches revokeCreatorFee (and bookLicenseChange) only through the same session lookup as LC6, which the harness's PaymentIntent cannot satisfy. The payment stays ${ldPay0?.status}; journal: ${ljline(ldj0)}.`);
+  const lg1 = await lbook(ldx.row.id, ldx.p.payment_intent, 'dispute'), lgj1 = await jOf(ldx.row.id);
+  const lg2 = await lbook(ldx.row.id, ldx.p.payment_intent, 'dispute'), lgj2 = await jOf(ldx.row.id);
+  const lgD = lgj1.filter((x) => x.kind === 'license_dispute');
+  check(S, 'LC5g the lost dispute (1000p, no refunds) takes out what is booked for the sale: license_dispute stripe_clearing -1000, platform_license +1000 less tax, balanced; stripe_clearing for the sale 0',
+    lg1.ok === true && acct(lgD, 'stripe_clearing') === -1000 && acct(lgD, 'platform_license') + acct(lgD, 'tax_payable') === 1000 && sum(lgD, 'amount') === 0 && acct(lgj1, 'stripe_clearing') === 0 && sum(lgj1, 'amount') === 0,
+    { dispute: [ldLost.status, ldLost.amount], answer: lg1, journal: ljline(lgj1) });
+  // the lost dispute booked a second time (nothing is still booked for the sale): it should book nothing
+  if (lg2.ok === true && lgj2.length === lgj1.length) check(S, 'LC5g2 the lost dispute booked a second time, with nothing still booked for the sale, books nothing', true, { answer: lg2, rows: [lgj1.length, lgj2.length] });
+  else finding(S, `LC5g2 bookLicenseChange with nothing left to take out throws instead of booking nothing: the lost dispute on ${ldx.row.id} was booked (stripe_clearing 0 for the sale); booked again, the query "SELECT account, -SUM(amount) ... WHERE ref = ? GROUP BY account" gives only zero lines, journal() drops them and env.DB.batch([]) fails (${JSON.stringify(lg2).slice(0, 160)}); journal rows ${lgj1.length} then ${lgj2.length}. src/license.ts bookLicenseChange has no "if (stmts.length)" guard as bookLicenseRefunds has. Through the webhook it is reached only when revokeCreatorFee moves the payment from paid to disputed (once), so it shows only when nothing is still booked for a sale at that moment (or for a won dispute with no license_dispute entry), as a webhook error after the status change.`);
+}
 r = await lb.post('/api/me/purchases/' + (lpay[0]?.id || 'x') + '/refund', {});
 check(S, 'LC7 the buyer\'s refund route does not take a license (it is not a game purchase)', r.status === 404 || r.status === 409, [r.status, r.json?.code]);
 
