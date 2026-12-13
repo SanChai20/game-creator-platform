@@ -472,9 +472,11 @@ export async function syncRefund(env: Env, refund: StripeRefund): Promise<boolea
       const sale = await env.DB.prepare('SELECT id FROM purchases WHERE payment_intent = ?').bind(pi).first<{ id: string }>();
       if (sale) await (await import('./purchase-help')).caseRefundOutcome(env, sale.id, out === 'refunded' ? 'refunded' : 'failed').catch((e) => console.error('case update after a refund failed', sale.id, String(e)));
     }
-    if (out === 'refunded' && refund.status === 'succeeded') {
-      const q = await env.DB.prepare("SELECT id FROM refund_requests WHERE refund_ref = ? AND status = 'refunded'").bind(refund.id).first<{ id: string }>();
-      if (q) await Promise.all([refundDecidedMail(env, q.id).catch(() => false), saleRefundedMail(env, q.id).catch(() => false)]);
+    // every delivery of a succeeded refund looks for its untold request, not only the one that settled it: a replay after
+    // a stop between the settlement and the mails still tells both people, once (re-review 54b6312 §8)
+    if (refund.status === 'succeeded') {
+      const q = await env.DB.prepare("SELECT id FROM refund_requests WHERE refund_ref = ? AND status = 'refunded' AND notified_at IS NULL").bind(refund.id).first<{ id: string }>();
+      if (q) await notifyRefundDecision(env, q.id);
     }
   }
   return !!r.meta.changes;
@@ -553,11 +555,34 @@ export async function requestRefund(env: Env, s: RefundSettings, userId: string,
       return { id, status: 'pending', review_reason: 'refund_failed' };
     }
     if (done === 'refunding') return { id, status: 'pending', review_reason: 'processing' };
-    await Promise.all([refundDecidedMail(env, id, origin).catch(() => false), saleRefundedMail(env, id, origin).catch(() => false)]);
+    await notifyRefundDecision(env, id, origin);
     return { id, status: 'refunded', review_reason: null };
   }
   await refundReceivedMail(env, id, origin).catch(() => false);
   return { id, status: 'pending', review_reason: review };
+}
+
+/**
+ * Tells the buyer the outcome of their refund request and, for a refund, the creator (re-review 54b6312 §8). The request
+ * is claimed first (notified_at), so the same outcome is mailed once however many paths reach it; a request whose mails
+ * a stopped Worker never sent is picked up by refundNoticesDue. Returns whether this call sent them.
+ */
+export async function notifyRefundDecision(env: Env, id: string, origin?: string): Promise<boolean> {
+  const c = await env.DB.prepare("UPDATE refund_requests SET notified_at = ? WHERE id = ? AND notified_at IS NULL AND status IN ('refunded', 'denied')").bind(now(), id).run();
+  if (!c.meta.changes) return false;
+  await Promise.all([refundDecidedMail(env, id, origin).catch(() => false), saleRefundedMail(env, id, origin).catch(() => false)]);
+  return true;
+}
+
+/** Scheduled: refund outcomes committed more than 10 minutes ago whose mails were never sent (the Worker stopped between
+ *  the settlement and the mails). A refund of a sale not paid through Stripe is not mailed, as before. */
+export async function refundNoticesDue(env: Env, max = 20): Promise<number> {
+  const rows = (await env.DB.prepare(`SELECT q.id FROM refund_requests q JOIN purchases p ON p.id = q.purchase_id
+      WHERE q.notified_at IS NULL AND (q.status = 'denied' OR (q.status = 'refunded' AND p.provider = 'stripe')) AND COALESCE(q.decided_at, q.created_at) < ?
+      ORDER BY q.decided_at LIMIT ?`).bind(now() - 10 * 60_000, max).all<{ id: string }>()).results;
+  let n = 0;
+  for (const r of rows) if (await notifyRefundDecision(env, r.id)) n++;
+  return n;
 }
 
 /** An admin settles a waiting request: approve refunds it (it was eligible when it was made, whatever the time now),
@@ -571,7 +596,7 @@ export async function decideRefund(env: Env, s: RefundSettings, adminId: string,
     if ((r as { status?: string }).status === 'refunding') throw new AppError(409, 'This refund is already being processed.', 'refund_in_progress');
     const d = await env.DB.prepare("UPDATE refund_requests SET status = 'denied', decided_by = ?, decision_note = ?, decided_at = ? WHERE id = ? AND status = 'pending'").bind('admin:' + adminId, msg, now(), r.id).run();
     if (!d.meta.changes) throw notFound('That request was decided meanwhile.');
-    await refundDecidedMail(env, r.id, origin).catch(() => false);
+    await notifyRefundDecision(env, r.id, origin);
     return 'denied';
   }
   const p = await env.DB.prepare('SELECT x.*, g.title FROM purchases x JOIN projects g ON g.id = x.project_id WHERE x.id = ?').bind(r.purchase_id).first<PurchaseRow>();
@@ -581,7 +606,7 @@ export async function decideRefund(env: Env, s: RefundSettings, adminId: string,
   }
   await refusedWhileDisputed(env, p);
   await env.DB.prepare(`UPDATE refund_requests SET decided_by = ?, decision_note = ? WHERE id = ? AND ${claimable()}`).bind('admin:' + adminId, msg, r.id).run();
-  if (await settleRefund(env, s, p, r.id, 'admin', pay) === 'refunded') await Promise.all([refundDecidedMail(env, r.id, origin).catch(() => false), saleRefundedMail(env, r.id, origin).catch(() => false)]);
+  if (await settleRefund(env, s, p, r.id, 'admin', pay) === 'refunded') await notifyRefundDecision(env, r.id, origin);
   return 'refunded';
 }
 
@@ -622,7 +647,7 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
     return 'held';
   }
   await env.DB.prepare('UPDATE refund_requests SET decided_by = ? WHERE id = ?').bind(as + ':' + adminId, id).run();
-  if (await settleRefund(env, s, p, id, 'admin', pay) === 'refunded' && p.provider === 'stripe') await Promise.all([refundDecidedMail(env, id, origin).catch(() => false), saleRefundedMail(env, id, origin).catch(() => false)]);
+  if (await settleRefund(env, s, p, id, 'admin', pay) === 'refunded' && p.provider === 'stripe') await notifyRefundDecision(env, id, origin);
 }
 
 /** A buyer's purchase history: every game and build skill they bought, newest first, each game with its refund state. */
