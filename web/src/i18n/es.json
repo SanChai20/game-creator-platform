@@ -6635,7 +6635,6 @@
   "Confirmed: withdrawals stay held.": "Confirmada: los retiros siguen retenidos.",
   "Sanctions screening": "Control de listas de sanciones",
   "About sanctions screening": "Acerca del control de listas de sanciones",
-  "Creators are screened against OFAC's SDN and consolidated lists when they link a payout account, before every withdrawal, and whenever the list changes (checked daily). A close name together with a matching country (where the creator lives or is paid) holds their withdrawals until you review it here. A close name alone is only recorded. Before confirming, compare the date of birth, address and identity documents on the OFAC entry.": "Los creadores se comparan con la lista SDN y las listas consolidadas de la OFAC cuando vinculan una cuenta de cobro, antes de cada retiro y cada vez que cambia la lista (se revisa a diario). Solo un nombre muy parecido junto con un país que coincide (donde vive el creador o donde cobra) retiene sus retiros hasta que lo revises aquí. Un nombre parecido por sí solo solo se registra. Antes de confirmar, compara la fecha de nacimiento, la dirección y los documentos de identidad de la entrada de la OFAC.",
   "{n} to review": "{n} por revisar",
   "To review only": "Solo por revisar",
   "Refresh now": "Actualizar ahora",
@@ -6756,5 +6755,6 @@
   "It leaves the store and is no longer sold until you put it back. Players who bought it keep playing it.": "Sale de la tienda y deja de venderse hasta que lo vuelvas a publicar. Quienes lo compraron siguen jugando.",
   "Choose what was wrong: infringing, illegal, fraud or minor.": "Elige qué estaba mal: infracción, ilegal, fraude o leve.",
   "Give the reason shown to its creator.": "Indica el motivo que verá su creador.",
-  "Only a live or offline game can be taken down for a fixable problem.": "Solo un juego publicado o retirado puede retirarse por un problema corregible."
+  "Only a live or offline game can be taken down for a fixable problem.": "Solo un juego publicado o retirado puede retirarse por un problema corregible.",
+  "Creators are screened against OFAC's SDN and consolidated lists and the Commerce Department's Entity List and Denied Persons List when they link a payout account, before every withdrawal, and whenever the list changes (checked daily). A close name together with a matching country (where the creator lives or is paid) holds their withdrawals until you review it here. A close name alone is only recorded. Before confirming, compare the date of birth, address and identity documents on the listed entry.": "Los creadores se comparan con las listas SDN y consolidada de la OFAC y con la Entity List y la Denied Persons List del Departamento de Comercio de EE. UU. al vincular una cuenta de cobro, antes de cada retirada y cada vez que cambian las listas (se revisan a diario). Solo un nombre muy parecido junto con un país que coincide (donde vive o cobra el creador) retiene sus retiradas hasta que lo revises aquí. Un nombre parecido sin más solo se registra. Antes de confirmar, compara la fecha de nacimiento, la dirección y los documentos de identidad de la entrada de la lista."
 }

@@ -6636,7 +6636,6 @@
   "Confirmed: withdrawals stay held.": "확정됨: 출금이 보류된 상태로 유지됩니다.",
   "Sanctions screening": "제재 명단 심사",
   "About sanctions screening": "제재 명단 심사 안내",
-  "Creators are screened against OFAC's SDN and consolidated lists when they link a payout account, before every withdrawal, and whenever the list changes (checked daily). A close name together with a matching country (where the creator lives or is paid) holds their withdrawals until you review it here. A close name alone is only recorded. Before confirming, compare the date of birth, address and identity documents on the OFAC entry.": "크리에이터는 수취 계좌를 연결할 때, 출금할 때마다, 명단이 바뀔 때(매일 확인) OFAC의 SDN 명단과 통합 명단으로 심사됩니다. 이름이 매우 비슷하고 국가(크리에이터의 거주 국가 또는 수취 국가)도 일치할 때만 여기서 검토할 때까지 출금이 보류됩니다. 이름만 비슷한 경우는 기록만 합니다. 확정하기 전에 OFAC 항목의 생년월일, 주소, 신분증 정보를 대조하세요.",
   "{n} to review": "검토 대기 {n}건",
   "To review only": "검토 대기만 보기",
   "Refresh now": "지금 새로 고침",
@@ -6757,5 +6756,6 @@
   "It leaves the store and is no longer sold until you put it back. Players who bought it keep playing it.": "다시 올릴 때까지 스토어에서 내려가고 판매도 중단됩니다. 구매한 플레이어는 계속 플레이할 수 있습니다.",
   "Choose what was wrong: infringing, illegal, fraud or minor.": "문제 유형을 선택하세요: 침해, 불법, 사기 또는 경미.",
   "Give the reason shown to its creator.": "제작자에게 표시할 사유를 입력하세요.",
-  "Only a live or offline game can be taken down for a fixable problem.": "수정 가능한 문제로 내릴 수 있는 것은 공개 중이거나 비공개인 게임뿐입니다."
+  "Only a live or offline game can be taken down for a fixable problem.": "수정 가능한 문제로 내릴 수 있는 것은 공개 중이거나 비공개인 게임뿐입니다.",
+  "Creators are screened against OFAC's SDN and consolidated lists and the Commerce Department's Entity List and Denied Persons List when they link a payout account, before every withdrawal, and whenever the list changes (checked daily). A close name together with a matching country (where the creator lives or is paid) holds their withdrawals until you review it here. A close name alone is only recorded. Before confirming, compare the date of birth, address and identity documents on the listed entry.": "크리에이터는 지급 계좌를 연결할 때, 매 출금 전, 명단이 바뀔 때(매일 확인) OFAC의 SDN 및 통합 명단, 미국 상무부의 Entity List와 Denied Persons List와 대조됩니다. 이름이 매우 비슷하고 국가(크리에이터의 거주 국가 또는 지급 국가)도 일치할 때만 여기서 검토할 때까지 출금이 보류됩니다. 이름만 비슷하면 기록만 합니다. 확정하기 전에 명단 항목의 생년월일, 주소, 신분 서류를 비교하세요."
 }

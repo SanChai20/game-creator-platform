@@ -1,8 +1,9 @@
 // US sanctions screening (owner's decision, 2026-12-13). The matching rules are in src/sanctions-core.ts.
 //
-// The lists: OFAC's SDN list and its consolidated (non-SDN) lists, downloaded once a day by the scheduled job (and every
-// 10 minutes until a first copy is stored), from trade.gov's Consolidated Screening List file (the Treasury's entries in
-// it) or, failing that, from OFAC's own Sanctions List Service. A copy whose files have not
+// The lists: OFAC's SDN list and its consolidated (non-SDN) lists, and the Commerce Department's Entity List and Denied
+// Persons List (added 2026-12-13, same matching rule), downloaded once a day by the scheduled job (and every 10 minutes
+// until a first copy is stored), from trade.gov's Consolidated Screening List file or, failing that, OFAC's lists from
+// OFAC's own Sanctions List Service (which does not carry the Commerce lists). A copy whose files have not
 // changed is not stored again; a changed copy is stored in full, becomes current, and every creator with payout details
 // is screened again.
 //
@@ -21,7 +22,7 @@ import { acquire, release } from './locks';
 import { CslReader, CsvReader, cslNames, indexList, parseList, screen, type ListIndex, type ListedName, type Match } from './sanctions-core';
 
 /** trade.gov's Consolidated Screening List file: OFAC's SDN and non-SDN lists merged with other agencies' lists, free and
- *  without a key, updated as the agencies publish. Only the Treasury's entries are used. First choice, because OFAC's own
+ *  without a key, updated as the agencies publish. The Treasury's entries and the Commerce Entity List and Denied Persons List are used. First choice, because OFAC's own
  *  service does not complete a TLS handshake with Cloudflare Workers (HTTP 525, seen 2026-12-13). */
 export const CSL_URL = 'https://data.trade.gov/downloadable_consolidated_screening_list/v1/consolidated.csv';
 /** OFAC's own files, as the fallback: the Sanctions List Service, then the Treasury's older paths (which redirect to it). */
@@ -31,6 +32,9 @@ export const OFAC_SOURCES = [
 ] as const;
 /** A download with fewer entries than this is taken for a broken one (an error page, a cut-off file) and not stored. */
 const MIN_SDN = 3000, MIN_CONS = 50;
+/** The Commerce lists in the CSL file (Entity List about 3,000 entries, Denied Persons List about 800 at the end of 2026):
+ *  a CSL download with far fewer is incomplete. OFAC's own files (the fallback) do not carry them. */
+const MIN_EL = 500, MIN_DPL = 100;
 /** Creators screened again per scheduled run after a list change; the 10-minute run carries on with the rest. */
 const RESCREEN_PER_RUN = 300;
 /** Days without a successful refresh before the admins are told (once a day). */
@@ -46,7 +50,7 @@ async function download(fetcher: Fetcher, base: string, file: string): Promise<s
   return r.text();
 }
 
-type Fetched = { source: string; hash: string; sdn: number; cons: number; names: ListedName[] };
+type Fetched = { source: string; hash: string; sdn: number; cons: number; el?: number; dpl?: number; names: ListedName[] };
 
 /** The CSL file, read as it arrives (it is large; only the Treasury's rows are kept). */
 async function fetchCsl(fetcher: Fetcher): Promise<Fetched> {
@@ -58,8 +62,9 @@ async function fetchCsl(fetcher: Fetcher): Promise<Fetched> {
     for (;;) { const { done, value } = await reader.read(); if (done) break; csl.rows(csv.push(value)); }
   } else csl.rows(csv.push(await r.text()));
   csl.rows(csv.finish());
-  const { sdn, cons, names } = cslNames(csl.entries);
-  return { source: 'csl', hash: await sha256(JSON.stringify(csl.entries)), sdn, cons, names };
+  const { sdn, cons, el, dpl, names } = cslNames(csl.entries);
+  if (el < MIN_EL || dpl < MIN_DPL) throw new Error(`the download looks incomplete (${el} Entity List and ${dpl} Denied Persons List entries)`);
+  return { source: 'csl', hash: await sha256(JSON.stringify(csl.entries)), sdn, cons, el, dpl, names };
 }
 
 /** OFAC's six files from the first of its addresses that answers in full. */
@@ -170,7 +175,7 @@ export async function refreshSanctions(env: Env, o: { fetcher?: Fetcher } = {}):
       // creators not screened against this version yet (a run stopped while screening) are screened now
       return { result: 'unchanged', version, rescreened: await rescreen(env, version, RESCREEN_PER_RUN) };
     }
-    const names = files.names, source = files.source, entries = files.sdn + files.cons;
+    const names = files.names, source = files.source, entries = files.sdn + files.cons + (files.el || 0) + (files.dpl || 0);
     files = undefined;
     await store(env, version, hash, source, entries, names);
     await setState(env, { last_ok_at: t, last_error: null });
@@ -186,7 +191,7 @@ async function failed(env: Env, error: string) {
   if ((!s?.last_ok_at || s.last_ok_at < t - STALE_DAYS * DAY) && (!s?.stale_alerted_at || s.stale_alerted_at < t - DAY)) {
     await setState(env, { stale_alerted_at: t });
     await moneyAlertMail(env, 'the sanctions list could not be refreshed', [
-      s?.last_ok_at ? `The OFAC sanctions list was last refreshed ${new Date(s.last_ok_at).toISOString().slice(0, 10)}; refreshing has failed since. The stored copy is still used for screening.` : 'No OFAC sanctions list has been stored yet, so live withdrawals wait until one is.',
+      s?.last_ok_at ? `The sanctions list was last refreshed ${new Date(s.last_ok_at).toISOString().slice(0, 10)}; refreshing has failed since. The stored copy is still used for screening.` : 'No OFAC sanctions list has been stored yet, so live withdrawals wait until one is.',
       `Last error: ${error.slice(0, 200)}`, 'Check Admin, Money, Sanctions, and press Refresh now once the source answers again.']).catch(() => 0);
   }
   return { result: 'failed' as const, error };
