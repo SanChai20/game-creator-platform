@@ -1,0 +1,290 @@
+// Identity checks: a document and a selfie, run by Didit (docs/identity-checks.md). The creator starts a check from
+// Earnings; the Worker creates a Didit session for them (vendor_data = their user id) and sends them to its page. Didit
+// reports the outcome by webhook; the Worker never trusts the webhook body: it reads the session's decision from Didit's
+// API and applies that. One approved check passes both the basic identity check (identity_status) and the document and
+// selfie check (tier2_status) on the creator's payout profile.
+//
+// Kept here: the outcome, the document's issuing country and type, whether the name matched the legal payee name, and
+// identity_ref, a keyed hash of the document's issuing country and number (never the number, the date of birth or any
+// image). identity_ref is the profile's tier2_ref, so the risk ban list (src/risk.ts) recognises the same document on
+// another account. Didit's own face search catches the same face under another document: the workflow sends such a
+// session to review, and a banned creator's face and document go on Didit's blocklist (blocklistCreator).
+//
+// Never approved automatically, sent to an admin instead: a document already verified on another account, a banned
+// identity, a name that differs from the legal payee name, a decision without a document number (live), or a payee
+// changed after the check started. Nothing here rejects automatically except Didit's own decline.
+import { AppError, type Env } from './env';
+import { hmacHex, now, safeEqual } from './util';
+import { moneyAlertMail } from './mail';
+
+export const DIDIT_API_DEFAULT = 'https://verification.didit.me';
+/** checks a creator may start in 30 days (each live check is billed) */
+export const CHECKS_PER_30_DAYS = 5;
+/** a started check's link is offered again for this long (Didit's default session life is 7 days) */
+const REUSE_MS = 6 * 86400000;
+/** how often a creator's page may ask Didit for the state of a check that has no outcome yet */
+const REFRESH_MS = 60000;
+
+export type CheckStatus = 'started' | 'approved' | 'review' | 'declined' | 'expired' | 'abandoned';
+export interface IdentityCheck {
+  session_id: string; user_id: string; status: CheckStatus; url: string | null; reason: string | null;
+  doc_country: string | null; doc_type: string | null; name_match: number | null; identity_ref: string | null;
+  duplicate_of: string | null; environment: string | null; payee: string | null;
+  created_at: number; updated_at: number; decided_at: number | null;
+}
+
+export const identityReady = (env: Env) => !!(env.DIDIT_API_KEY && env.DIDIT_WORKFLOW_ID && env.IDENTITY_REF_KEY);
+
+/** A call to Didit's API. Didit answers 429 when its rate limit is reached; the caller sees a short "try again". */
+export async function didit<T = any>(env: Env, method: 'GET' | 'POST', path: string, body?: unknown, idem?: string): Promise<T> {
+  if (!env.DIDIT_API_KEY) throw new AppError(503, 'Identity checks are not available yet.', 'identity_unavailable');
+  const res = await fetch(`${(env.DIDIT_API_BASE || DIDIT_API_DEFAULT).replace(/\/+$/, '')}${path}`, {
+    method,
+    headers: { 'x-api-key': env.DIDIT_API_KEY, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}), ...(idem ? { 'Idempotency-Key': idem } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  if (res.status === 429) throw new AppError(503, 'Identity checks are busy. Try again in a minute.', 'identity_busy');
+  if (!res.ok) {
+    console.error(JSON.stringify({ event: 'didit_error', path: path.replace(/[0-9a-f-]{36}/g, ':id'), status: res.status, body: text.slice(0, 300) }));
+    throw new AppError(502, 'The identity check could not be reached. Try again later.', 'identity_upstream');
+  }
+  return (text ? JSON.parse(text) : {}) as T;
+}
+
+/** The payee an identity check is for: a check started for one payee never approves another (setProfile resets). */
+export const payeeKey = (p: { legal_name: string; entity: string; country: string }) => `${p.entity}|${p.country}|${p.legal_name}`;
+
+/** Names compared as sets of words, so "ZHANG San" on a document matches "San Zhang" as entered. */
+export function nameMatches(doc: string | null | undefined, legal: string | null | undefined): boolean {
+  const words = (x: string | null | undefined) => String(x || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).sort().join(' ');
+  const a = words(doc), b = words(legal);
+  return !!a && a === b;
+}
+
+/** Didit's session status as stored here. */
+export function mapStatus(s: unknown): CheckStatus {
+  switch (String(s || '')) {
+    case 'Approved': return 'approved';
+    case 'Declined': return 'declined';
+    case 'In Review': return 'review';
+    case 'Expired': return 'expired';
+    case 'Abandoned': return 'abandoned';
+    default: return 'started';   // Not Started, In Progress, Resubmitted ...
+  }
+}
+
+export async function latestCheck(env: Env, userId: string): Promise<IdentityCheck | null> {
+  return await env.DB.prepare('SELECT * FROM identity_checks WHERE user_id = ? ORDER BY created_at DESC LIMIT 1').bind(userId).first<IdentityCheck>();
+}
+
+/** What the creator sees of their latest check: its state and when, never the reason an admin reads. */
+export function checkView(c: IdentityCheck | null) {
+  return c ? { status: c.status, started_at: c.created_at, updated_at: c.updated_at, decided_at: c.decided_at } : null;
+}
+
+/** Starts a check for the creator (or offers again the one they started and have not finished). */
+export async function startCheck(env: Env, userId: string, o: { lang?: string; returnTo?: string } = {}): Promise<{ url: string; session_id: string; reused: boolean }> {
+  if (!identityReady(env)) throw new AppError(503, 'Identity checks are not available yet.', 'identity_unavailable');
+  const p = await env.DB.prepare('SELECT legal_name, entity, country, identity_status, tier2_status FROM payout_profiles WHERE user_id = ?').bind(userId)
+    .first<{ legal_name: string; entity: string; country: string; identity_status: string; tier2_status: string }>();
+  if (!p) throw new AppError(409, 'Add your payout details first.', 'payout_profile_required');
+  if (p.identity_status === 'approved' && p.tier2_status === 'approved') throw new AppError(409, 'Your identity is already confirmed.', 'identity_done');
+  const last = await latestCheck(env, userId), t = now(), payee = payeeKey(p);
+  if (last?.status === 'review' && last.payee === payee) throw new AppError(409, 'Your identity check is being reviewed. The result appears on your Earnings page.', 'identity_in_review');
+  if (last?.status === 'started' && last.url && last.payee === payee && t - last.created_at < REUSE_MS) return { url: last.url, session_id: last.session_id, reused: true };
+  const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM identity_checks WHERE user_id = ? AND created_at > ?').bind(userId, t - 30 * 86400000).first<{ n: number }>())?.n || 0;
+  if (n >= CHECKS_PER_30_DAYS) throw new AppError(429, 'You have started several identity checks recently. Contact support and we will help.', 'identity_limit');
+  const s = await didit<{ session_id: string; url: string }>(env, 'POST', '/v3/session/', {
+    workflow_id: env.DIDIT_WORKFLOW_ID,
+    vendor_data: userId,
+    ...(o.returnTo ? { callback: o.returnTo } : {}),
+    language: String(o.lang || '').startsWith('zh') ? 'zh-CN' : 'en',
+    metadata: { payee_entity: p.entity },
+  });
+  if (!s?.session_id || !s.url) throw new AppError(502, 'The identity check could not be started. Try again later.', 'identity_upstream');
+  await env.DB.prepare("INSERT INTO identity_checks (session_id, user_id, status, url, payee, created_at, updated_at) VALUES (?, ?, 'started', ?, ?, ?, ?)")
+    .bind(s.session_id, userId, s.url, payee, t, t).run();
+  console.log(JSON.stringify({ event: 'identity_started', user: userId, session: s.session_id }));
+  return { url: s.url, session_id: s.session_id, reused: false };
+}
+
+/** The document's identity key: its issuing country and the person's national number, else the document number. */
+async function documentRef(env: Env, iv: any): Promise<string | null> {
+  const country = String(iv?.issuing_state || iv?.issuing_country || '').toUpperCase().trim();
+  const num = String(iv?.personal_number || iv?.document_number || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!country || num.length < 4 || !env.IDENTITY_REF_KEY) return null;
+  return 'idv:' + (await hmacHex(env.IDENTITY_REF_KEY, `doc|${country}|${num}`)).slice(0, 40);
+}
+
+/**
+ * Applies a Didit decision (GET /v3/session/{id}/decision/) to the check and the creator's payout profile. Safe to run
+ * again with the same decision: nothing changes the second time.
+ */
+export async function applyDecision(env: Env, d: any): Promise<{ status: CheckStatus | 'unknown'; changed: boolean }> {
+  const sid = String(d?.session_id || '');
+  const row = sid ? await env.DB.prepare('SELECT * FROM identity_checks WHERE session_id = ?').bind(sid).first<IdentityCheck>() : null;
+  if (!row) return { status: 'unknown', changed: false };
+  if (String(d.vendor_data || '') !== row.user_id) {
+    console.error(JSON.stringify({ event: 'identity_vendor_mismatch', session: sid }));
+    return { status: 'unknown', changed: false };
+  }
+  const t = now(), env_ = d.environment === 'sandbox' ? 'sandbox' : d.environment === 'live' ? 'live' : null;
+  let status = mapStatus(d.status), reason: string | null = null;
+  const iv = Array.isArray(d.id_verifications) ? d.id_verifications.find((x: any) => x && (x.document_number || x.personal_number)) || d.id_verifications[0] : null;
+  // a sandbox session finished by simulation carries no document: it gets a per-session reference, never a live one
+  const ref = (await documentRef(env, iv)) || (env_ === 'sandbox' ? `idv:sandbox:${sid}` : null);
+  const prof = await env.DB.prepare('SELECT legal_name, entity, country, tier2_ref, tier2_status FROM payout_profiles WHERE user_id = ?').bind(row.user_id)
+    .first<{ legal_name: string; entity: string; country: string; tier2_ref: string | null; tier2_status: string }>();
+  const docName = iv ? (iv.full_name || [iv.first_name, iv.last_name].filter(Boolean).join(' ')) : '';
+  // a company is paid under its own name: the document is its representative's, so names are not compared
+  const nameMatch = !prof || prof.entity === 'company' || !docName ? null : nameMatches(docName, prof.legal_name) ? 1 : 0;
+
+  // the same person on another account: Didit's face search, the same document here, or a banned identity
+  let duplicate: string | null = null;
+  const same = d?.linked_records?.same_face?.best_match;
+  if (same?.session_id) {
+    const o = await env.DB.prepare('SELECT user_id FROM identity_checks WHERE session_id = ? AND user_id != ?').bind(String(same.session_id), row.user_id).first<{ user_id: string }>();
+    if (o) duplicate = o.user_id;
+  }
+  if (!duplicate && same?.vendor_data && String(same.vendor_data) !== row.user_id) duplicate = String(same.vendor_data).slice(0, 80);
+  if (!duplicate && ref) {
+    const o = await env.DB.prepare("SELECT user_id FROM payout_profiles WHERE tier2_ref = ?1 AND user_id != ?2 UNION SELECT user_id FROM identity_checks WHERE identity_ref = ?1 AND user_id != ?2 AND status IN ('approved', 'review') LIMIT 1").bind(ref, row.user_id).first<{ user_id: string }>();
+    if (o) duplicate = o.user_id;
+  }
+  const banned = ref ? await env.DB.prepare("SELECT creator_id FROM risk_bans WHERE kind = 'identity' AND value = ?").bind(ref).first<{ creator_id: string }>() : null;
+
+  if (status === 'approved') {
+    reason = !prof ? 'no payout details'
+      : payeeKey(prof) !== row.payee ? 'the payee changed after the check started'
+      : banned ? 'this identity is on the ban list'
+      : duplicate ? 'verified on another account'
+      : !ref ? 'no document number in the result'
+      : nameMatch === 0 ? 'the name on the document differs from the legal payee name'
+      : null;
+    if (reason) status = 'review';
+  } else if (status === 'review') {
+    reason = banned ? 'this identity is on the ban list' : duplicate ? 'verified on another account' : 'sent to review by the identity check';
+  } else if (status === 'declined') {
+    const w = d?.decision_trace?.checks_not_passed;
+    reason = Array.isArray(w) && w.length ? w.map((x: any) => String(x?.feature || x?.risk || x)).join(', ').slice(0, 200) : 'declined by the identity check';
+  }
+
+  const final = status === 'approved' || status === 'declined';
+  // a decided check only moves to declined (an admin's later decision in the Didit console): a resent Approved never
+  // undoes an admin's review here, and a check declined here stays declined
+  if ((row.status === 'approved' || row.status === 'declined') && (status !== 'declined' || row.status === 'declined')) return { status: row.status, changed: false };
+  if (row.status === status && row.identity_ref === ref && row.reason === reason) return { status, changed: false };
+  await env.DB.prepare(`UPDATE identity_checks SET status = ?, reason = ?, doc_country = ?, doc_type = ?, name_match = ?, identity_ref = ?, duplicate_of = ?, environment = ?,
+      url = CASE WHEN ? THEN NULL ELSE url END, updated_at = ?, decided_at = CASE WHEN ? THEN ? ELSE decided_at END WHERE session_id = ?`)
+    .bind(status, reason, iv?.issuing_state ? String(iv.issuing_state).slice(0, 3) : null, iv?.document_type ? String(iv.document_type).slice(0, 40) : null, nameMatch,
+      ref, duplicate, env_, final || status === 'review' ? 1 : 0, t, final ? 1 : 0, t, sid).run();
+
+  if (status === 'approved') await approveProfile(env, row.user_id, ref!, row.payee, t);
+  // a check that had passed and was later declined at Didit (an admin's decision there) takes the pass back
+  if (status === 'declined' && prof && ref && prof.tier2_ref === ref && prof.tier2_status === 'approved') {
+    await env.DB.prepare("UPDATE payout_profiles SET identity_status = 'rejected', tier2_status = 'rejected', tier2_at = ?1, eligibility = 'rejected', updated_at = ?1 WHERE user_id = ?2").bind(t, row.user_id).run();
+  }
+  if (status === 'review' && row.status !== 'review') {
+    await moneyAlertMail(env, 'An identity check needs a review', [`Creator ${row.user_id}: identity check ${sid} needs a look (${reason}).`, 'Open Admin > Payouts > Checks for this creator, or the session in the Didit console.']).catch(() => 0);
+  }
+  console.log(JSON.stringify({ event: 'identity_decision', user: row.user_id, session: sid, status, reason }));
+  return { status, changed: true };
+}
+
+/** One approved check passes the identity check and the document and selfie check; eligibility follows the tax review. */
+async function approveProfile(env: Env, userId: string, ref: string, payee: string | null, t: number) {
+  await env.DB.prepare(`UPDATE payout_profiles SET identity_status = 'approved', tier2_status = 'approved', tier2_ref = ?1, tier2_at = ?2,
+      eligibility = CASE WHEN tax_status = 'approved' THEN 'approved' ELSE eligibility END,
+      eligibility_source = CASE WHEN tax_status = 'approved' THEN 'review' ELSE eligibility_source END, updated_at = ?2
+    WHERE user_id = ?3 AND (entity || '|' || country || '|' || legal_name) = ?4`).bind(ref, t, userId, payee).run();
+}
+
+/** Reads the decision from Didit and applies it. */
+export async function refreshCheck(env: Env, sessionId: string) {
+  const d = await didit(env, 'GET', `/v3/session/${encodeURIComponent(sessionId)}/decision/`);
+  return applyDecision(env, d);
+}
+
+/** The creator's latest check, asking Didit again when it has no outcome yet and was not asked in the last minute. */
+export async function creatorCheck(env: Env, userId: string) {
+  let c = await latestCheck(env, userId);
+  if (c && c.status === 'started' && identityReady(env) && now() - c.updated_at > REFRESH_MS) {
+    await env.DB.prepare('UPDATE identity_checks SET updated_at = ? WHERE session_id = ? AND updated_at = ?').bind(now(), c.session_id, c.updated_at).run();
+    await refreshCheck(env, c.session_id).catch((e) => console.warn('identity refresh failed', c!.session_id, (e as Error).message));
+    c = await latestCheck(env, userId);
+  }
+  return c;
+}
+
+/**
+ * An admin's decision on a check sent to review here (a duplicate, a name difference, a ban list hit). Approving uses the
+ * document reference the check produced; a check without one is decided in the Didit console instead.
+ */
+export async function decideCheck(env: Env, adminId: string, userId: string, sessionId: string, approve: boolean): Promise<IdentityCheck> {
+  const row = await env.DB.prepare('SELECT * FROM identity_checks WHERE session_id = ? AND user_id = ?').bind(sessionId, userId).first<IdentityCheck>();
+  if (!row) throw new AppError(404, 'No such identity check for this creator.', 'not_found');
+  if (row.status !== 'review') throw new AppError(409, 'This identity check is not waiting for review.', 'identity_state');
+  const t = now();
+  if (approve) {
+    if (!row.identity_ref) throw new AppError(409, 'This check has no document reference. Decide it in the Didit console.', 'identity_no_ref');
+    const banned = await env.DB.prepare("SELECT 1 FROM risk_bans WHERE kind = 'identity' AND value = ?").bind(row.identity_ref).first();
+    if (banned) throw new AppError(409, 'This identity is on the ban list.', 'identity_banned');
+    await env.DB.prepare("UPDATE identity_checks SET status = 'approved', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review'").bind(`approved by ${adminId} after review`, t, t, sessionId).run();
+    await approveProfile(env, userId, row.identity_ref, row.payee, t);
+  } else {
+    await env.DB.prepare("UPDATE identity_checks SET status = 'declined', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review'").bind(`declined by ${adminId} after review`, t, t, sessionId).run();
+    await env.DB.prepare("UPDATE payout_profiles SET tier2_status = 'rejected', tier2_at = ?, updated_at = ? WHERE user_id = ?").bind(t, t, userId).run();
+  }
+  console.log(JSON.stringify({ event: 'identity_review', user: userId, session: sessionId, by: adminId, approve }));
+  return (await env.DB.prepare('SELECT * FROM identity_checks WHERE session_id = ?').bind(sessionId).first<IdentityCheck>())!;
+}
+
+/** Puts the face and document of a banned creator's checks on Didit's blocklist, so a new account with them is declined. */
+export async function blocklistCreator(env: Env, creatorId: string): Promise<number> {
+  if (!identityReady(env)) return 0;
+  const rows = (await env.DB.prepare("SELECT session_id FROM identity_checks WHERE user_id = ? AND status IN ('approved', 'review')").bind(creatorId).all<{ session_id: string }>()).results;
+  let n = 0;
+  for (const r of rows) {
+    for (const items of [{ blocklist_face: true, blocklist_document: true }, { blocklist_face: true }, { blocklist_document: true }]) {
+      // Didit refuses the whole call if one item is missing (a session without a document), so fall back to each alone
+      const ok = await didit(env, 'POST', '/v3/blocklist/add/', { session_id: r.session_id, ...items }, `ban:${r.session_id}:${Object.keys(items).join(',')}`).then(() => true, () => false);
+      if (ok) { n++; break; }
+    }
+  }
+  return n;
+}
+
+/**
+ * A Didit webhook delivery. Signed deliveries are checked against DIDIT_WEBHOOK_SECRET (X-Signature: HMAC-SHA256 of the
+ * raw body, and X-Timestamp within 5 minutes). The body only names the session: its decision is read from Didit's API,
+ * so a forged or replayed delivery cannot change anything. Returns the session to follow, or null.
+ */
+export async function webhookSession(env: Env, raw: string, headers: { signature?: string | null; timestamp?: string | null }): Promise<{ ok: boolean; session: string | null }> {
+  if (env.DIDIT_WEBHOOK_SECRET) {
+    const ts = Number(headers.timestamp || 0);
+    if (!ts || Math.abs(Date.now() / 1000 - ts) > 300) return { ok: false, session: null };
+    const want = await hmacHex(env.DIDIT_WEBHOOK_SECRET, raw);
+    if (!headers.signature || !safeEqual(want, headers.signature.toLowerCase())) return { ok: false, session: null };
+  }
+  let e: any;
+  try { e = JSON.parse(raw || '{}'); } catch { return { ok: false, session: null }; }
+  const sid = String(e?.session_id || '');
+  if (!/^[0-9a-f-]{36}$/i.test(sid)) return { ok: true, session: null };
+  const known = await env.DB.prepare('SELECT 1 FROM identity_checks WHERE session_id = ?').bind(sid).first();
+  return { ok: true, session: known ? sid : null };
+}
+
+/** Checks that have had no outcome for a while: asked again from the scheduled job, a few each run. */
+export async function refreshStale(env: Env, max = 20): Promise<number> {
+  if (!identityReady(env)) return 0;
+  const t = now();
+  const rows = (await env.DB.prepare("SELECT session_id FROM identity_checks WHERE status IN ('started', 'review') AND updated_at < ? AND created_at > ? ORDER BY updated_at LIMIT ?")
+    .bind(t - 15 * 60000, t - 10 * 86400000, max).all<{ session_id: string }>()).results;
+  let n = 0;
+  for (const r of rows) {
+    await env.DB.prepare('UPDATE identity_checks SET updated_at = ? WHERE session_id = ?').bind(t, r.session_id).run();
+    if ((await refreshCheck(env, r.session_id).catch(() => null))?.changed) n++;
+  }
+  return n;
+}

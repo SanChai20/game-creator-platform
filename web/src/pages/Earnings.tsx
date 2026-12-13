@@ -611,6 +611,22 @@ const verifyText = (v?: string | null) => ({
 } as Record<string, [string, 'good' | 'warn' | 'bad']>)[v || ''] || null;
 const checkText = (r?: string) => ({ payout_review_pending: t('Identity and tax checks pending', '身份和税务审核中'), agreement_required: t('Accept the agreement', '请接受协议'), payout_ineligible: t('Not eligible for payouts', '不符合收款条件') } as Record<string, string>)[r || ''] || t('Checks pending', '审核中');
 
+/** The identity check (a document and a selfie) on the creator's own phone or computer: started here, finished on the
+ *  check's own page, which sends them back to Earnings. Shown until both the identity and the document checks passed. */
+function IdentityCheck({ identity, prof }: { identity: any; prof: any }) {
+  const { busy, act } = useAct();
+  if (!identity?.available || !prof) return null;
+  const done = prof.identity_status === 'approved' && prof.tier2_status === 'approved';
+  const c = identity.check, st = c?.status as string | undefined;
+  if (done && st !== 'review') return null;
+  const go = () => act('idv', async () => { const r = await api<{ url: string }>('/console/identity', { body: {} }); window.location.assign(r.url); });
+  const btn = (label: string) => <Button size="sm" variant="primary" disabled={busy === 'idv'} onClick={go}>{label}</Button>;
+  if (st === 'review') return <Notice>{t('Your identity check is being reviewed by our team. The result appears here.', '你的身份核验正在由我们的团队复核，结果会显示在这里。')}</Notice>;
+  if (st === 'started') return <Notice tone="warn" actions={btn(t('Continue', '继续核验'))}>{t('Finish your identity check: a photo of your ID document and a short selfie. It takes about 3 minutes. If you already finished, the result appears here in a few minutes.', '请完成身份核验：拍摄身份证件并录一段简短自拍，约需 3 分钟。如果你已经完成，结果会在几分钟内显示在这里。')}</Notice>;
+  if (st === 'declined') return <Notice tone="bad" actions={btn(t('Try again', '重新核验'))}>{t('Your identity check did not pass. Check that the document is valid, the photo is sharp and shows the whole document, and that the selfie is in good light, then try again.', '你的身份核验未通过。请确认证件在有效期内、照片清晰且拍全整张证件、自拍光线充足，然后重试。')}</Notice>;
+  return <Notice tone="warn" actions={btn(st ? t('Start again', '重新开始') : t('Verify identity', '核验身份'))}>{t('Confirm your identity before you link a payout account: a photo of your passport or ID card and a short selfie, about 3 minutes on your phone or a computer with a camera. We keep only the result; the images stay with our verification partner.', '绑定收款账户前请先核验身份：拍摄护照或身份证并录一段简短自拍，用手机或带摄像头的电脑约需 3 分钟。我们只保存核验结果，图片由核验服务方保管。')}</Notice>;
+}
+
 /** What the platform owes the creator in GBP, their payee details and payout account, and their withdrawals. */
 function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }) {
   const { act } = useAct();
@@ -649,6 +665,7 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
                 [t('Tax form', '税表'), prof.tax_form],
               ] : [[t('Paid to', '收款人'), '—']]} />
             </div>
+            <IdentityCheck identity={data.identity} prof={prof} />
             {!prof && <Notice tone="warn">{t('Add your payout details before you set a price. Players pay the platform, and you withdraw your share to your own payout account.', '设置价格前，请先填写打款资料。玩家向平台付款，你的分成可提现到你本人的收款账户。')}</Notice>}
             {data.commission_change && <Notice>{t('From {date}, new orders use a platform commission of {cut}% ({open}% for games that share their build skill for free, {skill}% on build skill sales). Orders before then, and the earnings you have, keep their rate.', '自 {date} 起，新订单的平台抽成为 {cut}%（免费分享构建技能的游戏为 {open}%，构建技能销售为 {skill}%）。此前的订单及你已有的收益保持原费率。', { date: data.commission_change.on, cut: data.commission_change.cut, open: data.commission_change.open, skill: data.commission_change.skill })}</Notice>}
             {prof?.recipient_usable_at > Date.now() && <Notice tone="warn">{t('Your payout account was changed. For your safety, withdrawals use it from {time}.', '你的收款账户已变更。为了你的安全，自 {time} 起才会用于提现。', { time: dateTime(prof.recipient_usable_at) })}</Notice>}

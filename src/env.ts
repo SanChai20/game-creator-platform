@@ -48,6 +48,14 @@ export interface Env {
   WISE_API_TOKEN?: string;
   WISE_PROFILE_ID?: string;
   WISE_WEBHOOK_PUBLIC_KEY?: string;  // signing secret of the event destination for creators' Accounts v2 events (thin)
+  // Identity checks through Didit (src/identity.ts): API key and workflow of the application (sandbox on test Workers,
+  // live in production), the destination's webhook signing secret (optional: decisions are always read from the API),
+  // and the key that hashes document numbers into identity references. Unset: creators are checked by admins by hand.
+  DIDIT_API_KEY?: string;
+  DIDIT_WORKFLOW_ID?: string;
+  DIDIT_WEBHOOK_SECRET?: string;
+  DIDIT_API_BASE?: string;
+  IDENTITY_REF_KEY?: string;
   TEST_MAIL_TOKEN?: string;         // secret, optional: lets the live test scripts read their own sign-up links and codes for @example.com addresses (src/mail.ts testMailbox)
   DEV_MAIL?: string;                // "1" only in wrangler dev: emails are kept in memory for the tests (GET /api/dev/mail) instead of sent
   PUBLIC_ORIGIN?: string;           // set to pin the public origin (custom domain); otherwise taken from the request
