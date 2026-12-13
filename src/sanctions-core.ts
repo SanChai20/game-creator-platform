@@ -12,7 +12,10 @@
 // only recorded for an admin to look at; it does not pause anything. Nothing is ever rejected automatically.
 
 export type EntryType = 'individual' | 'entity';
-export interface ListedName { uid: string; list: 'SDN' | 'CONS'; etype: EntryType; name: string; norm: string; countries: string; programs: string; primary: string }
+/** OFAC's SDN and non-SDN (consolidated) lists; the Commerce Department's Entity List and Denied Persons List (BIS). */
+export type ListCode = 'SDN' | 'CONS' | 'EL' | 'DPL';
+/** 'any': a Commerce entry that does not say whether it is a person or an organisation, screened against both. */
+export interface ListedName { uid: string; list: ListCode; etype: EntryType | 'any'; name: string; norm: string; countries: string; programs: string; primary: string }
 export interface Match { name: ListedName; screened: string; score: number; countryMatch: boolean; level: 'review' | 'logged' }
 
 // ---- names ------------------------------------------------------------------------------------------------------------
@@ -121,7 +124,7 @@ export function screen(list: readonly ListedName[] | ListIndex, who: { names: st
       if (seen.has(i)) continue;
       seen.add(i);
       const e = ix.names[i];
-      if (e.etype !== who.etype) continue;
+      if (e.etype !== who.etype && e.etype !== 'any') continue;
       const score = nameScore(m.t, ix.words[i]);
       if (!score) continue;
       const countryMatch = e.countries.split(',').some((c) => c && cc.has(c));
@@ -249,16 +252,26 @@ export function parseList(list: 'SDN' | 'CONS', f: ListFiles): { entries: number
 
 // ---- the Consolidated Screening List (trade.gov) -------------------------------------------------------------------------
 
-/** One OFAC entry from trade.gov's Consolidated Screening List file: the same SDN and non-SDN lists as OFAC's own files,
- *  merged with other agencies' lists (only the Treasury's are kept). */
-export interface CslEntry { id: string; list: 'SDN' | 'CONS'; etype: EntryType; name: string; alt: string[]; countries: string[]; programs: string }
+/** One entry from trade.gov's Consolidated Screening List file: OFAC's SDN and non-SDN lists (the same as OFAC's own
+ *  files) and the Commerce Department's Entity List and Denied Persons List are kept; the other agencies' lists are not
+ *  (owner's decision, 2026-12-13). */
+export interface CslEntry { id: string; list: ListCode; etype: EntryType | 'any'; name: string; alt: string[]; countries: string[]; programs: string }
 
 /** Values of a multi-valued CSL column ("a; b; c"). */
 const many = (v: string | undefined) => String(v || '').split(/;\s*/).map((x) => x.trim()).filter(Boolean);
 /** A country given as an ISO code or a name. */
 const anyCountry = (v: string) => (/^[A-Z]{2}$/.test(v.trim()) ? v.trim() : countryCode(v));
 
-/** Reads CSL rows (the first is the header) and keeps the Treasury's sanctions entries (SDN and non-SDN lists). */
+/** Which kept list a CSL row's source names, or null for a list that is not screened. */
+export function cslList(source: string): ListCode | null {
+  if (/treasury/i.test(source)) return /specially designated nationals/i.test(source) ? 'SDN' : 'CONS';
+  if (/\bentity list\b/i.test(source)) return 'EL';
+  if (/denied persons/i.test(source)) return 'DPL';
+  return null;
+}
+
+/** Reads CSL rows (the first is the header) and keeps the Treasury's sanctions entries (SDN and non-SDN lists) and the
+ *  Commerce Department's Entity List and Denied Persons List. */
 export class CslReader {
   private cols: Record<string, number> | null = null;
   readonly entries: CslEntry[] = [];
@@ -266,8 +279,8 @@ export class CslReader {
     for (const r of rows) {
       if (!this.cols) { this.cols = Object.fromEntries(r.map((h, i) => [h.trim().toLowerCase(), i])); continue; }
       const get = (k: string) => { const i = this.cols![k]; return i == null ? '' : String(r[i] ?? '').trim(); };
-      const source = get('source');
-      if (!/treasury/i.test(source)) continue;
+      const list = cslList(get('source'));
+      if (!list) continue;
       const type = get('type').toLowerCase(), name = get('name');
       if (!name || type === 'vessel' || type === 'aircraft') continue;
       const countries = new Set<string>();
@@ -275,22 +288,22 @@ export class CslReader {
       for (const k of ['citizenships', 'nationalities']) for (const v of many(get(k))) { const c = anyCountry(v); if (c) countries.add(c); }
       for (const v of many(get('places_of_birth'))) { const parts = v.split(','); const c = anyCountry(parts[parts.length - 1]); if (c) countries.add(c); }
       for (const c of remarkCountries(get('remarks'))) countries.add(c);
-      this.entries.push({ id: get('entity_number') || get('_id') || name, list: /specially designated nationals/i.test(source) ? 'SDN' : 'CONS', etype: type === 'individual' ? 'individual' : 'entity',
+      this.entries.push({ id: get('entity_number') || get('_id') || name, list, etype: type === 'individual' ? 'individual' : type === 'entity' || list === 'SDN' || list === 'CONS' ? 'entity' : 'any',
         name, alt: many(get('alt_names')), countries: [...countries].sort(), programs: many(get('programs')).join(', ').slice(0, 200) });
     }
   }
 }
 
 /** CSL entries as listed names, like parseList's. */
-export function cslNames(entries: CslEntry[]): { sdn: number; cons: number; names: ListedName[] } {
+export function cslNames(entries: CslEntry[]): { sdn: number; cons: number; el: number; dpl: number; names: ListedName[] } {
   const names: ListedName[] = [];
-  let sdn = 0, cons = 0;
+  const n = { SDN: 0, CONS: 0, EL: 0, DPL: 0 };
   for (const e of entries) {
-    if (e.list === 'SDN') sdn++; else cons++;
-    for (const n of [e.name, ...e.alt]) {
-      const norm = normalize(n); if (!tokens(norm).length) continue;
-      names.push({ uid: `${e.list}:${e.id}`, list: e.list, etype: e.etype, name: n.slice(0, 300), norm: norm.slice(0, 300), countries: e.countries.join(','), programs: e.programs, primary: e.name.slice(0, 300) });
+    n[e.list]++;
+    for (const x of [e.name, ...e.alt]) {
+      const norm = normalize(x); if (!tokens(norm).length) continue;
+      names.push({ uid: `${e.list}:${e.id}`, list: e.list, etype: e.etype, name: x.slice(0, 300), norm: norm.slice(0, 300), countries: e.countries.join(','), programs: e.programs, primary: e.name.slice(0, 300) });
     }
   }
-  return { sdn, cons, names };
+  return { sdn: n.SDN, cons: n.CONS, el: n.EL, dpl: n.DPL, names };
 }

@@ -6636,7 +6636,6 @@
   "Confirmed: withdrawals stay held.": "確定しました。出金は保留のままです。",
   "Sanctions screening": "制裁リスト照合",
   "About sanctions screening": "制裁リスト照合について",
-  "Creators are screened against OFAC's SDN and consolidated lists when they link a payout account, before every withdrawal, and whenever the list changes (checked daily). A close name together with a matching country (where the creator lives or is paid) holds their withdrawals until you review it here. A close name alone is only recorded. Before confirming, compare the date of birth, address and identity documents on the OFAC entry.": "クリエイターは、受取口座の登録時、出金のたび、リストが更新されたとき（毎日確認）に、OFAC の SDN リストと統合リストと照合されます。名前が非常に近く、国（クリエイターの居住国または受取国）も一致した場合にのみ、ここで確認するまで出金を保留します。名前が近いだけの場合は記録のみです。確定する前に、OFAC の登録内容の生年月日、住所、身分証明書を照合してください。",
   "{n} to review": "確認待ち {n} 件",
   "To review only": "確認待ちのみ",
   "Refresh now": "今すぐ更新",
@@ -6734,5 +6733,6 @@
   "Models per AI use, tried in order": "AI の用途ごとのモデル（順に試行）",
   "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "各用途に現在使われているモデルを表示します。変更した用途は \"use=model,model\" として保存され、変更していない用途はプラットフォームの既定に従います。",
   "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.": "ゲームを販売する前に、税務フォームを提出し、こちらで登録されるまでお待ちください。無料ゲームには不要です。",
-  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "ゲームを販売する前に、本人確認（身分証明書と自撮り）を完了してください。無料ゲームには不要です。"
+  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "ゲームを販売する前に、本人確認（身分証明書と自撮り）を完了してください。無料ゲームには不要です。",
+  "Creators are screened against OFAC's SDN and consolidated lists and the Commerce Department's Entity List and Denied Persons List when they link a payout account, before every withdrawal, and whenever the list changes (checked daily). A close name together with a matching country (where the creator lives or is paid) holds their withdrawals until you review it here. A close name alone is only recorded. Before confirming, compare the date of birth, address and identity documents on the listed entry.": "クリエイターは、受取口座の登録時、毎回の出金前、リストの更新時（毎日確認）に、OFAC の SDN リストと統合リスト、米国商務省のエンティティリスト（Entity List）と取引禁止者リスト（Denied Persons List）と照合されます。名前が近く、かつ国（クリエイターの居住国または受取国）も一致する場合のみ、ここで確認するまで出金を保留します。名前が近いだけの場合は記録のみです。確定する前に、リスト記載の生年月日、住所、身分証明書を照合してください。"
 }

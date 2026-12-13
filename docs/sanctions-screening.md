@@ -5,10 +5,13 @@ matching), migration `0118_sanctions.sql`, tests `tests/sanctions.mjs`. Admin: M
 
 ## The lists
 
-OFAC's SDN list and its non-SDN (consolidated) lists. First choice: trade.gov's Consolidated Screening List file
-(`https://data.trade.gov/downloadable_consolidated_screening_list/v1/consolidated.csv`, free, no key), of which only the
-Treasury's entries are kept; it is read as a stream, so the whole file is never in memory. Fallback: OFAC's own
-Sanctions List Service exports (`https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/` `SDN.CSV`,
+OFAC's SDN list and its non-SDN (consolidated) lists, and the Commerce Department's (BIS) Entity List and Denied Persons
+List (added 2026-12-13 on the owner's decision; the same matching rule applies, and a Commerce entry that does not say
+whether it is a person or an organisation is screened against both kinds of creator). First choice: trade.gov's
+Consolidated Screening List file (`https://data.trade.gov/downloadable_consolidated_screening_list/v1/consolidated.csv`,
+free, no key), of which those four lists are kept (a file with fewer than 500 Entity List or 100 Denied Persons List
+entries is taken for a broken one); it is read as a stream, so the whole file is never in memory. Fallback: OFAC's own
+Sanctions List Service exports, which carry OFAC's lists only (`https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/` `SDN.CSV`,
 `ALT.CSV`, `ADD.CSV`, `CONS_PRIM.CSV`, `CONS_ALT.CSV`, `CONS_ADD.CSV`). On 2026-12-13 the OFAC service answered a
 Cloudflare Worker with HTTP 525 (TLS handshake failed) while the trade.gov file loaded; that is why trade.gov comes first.
 

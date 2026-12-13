@@ -6636,7 +6636,6 @@
   "Confirmed: withdrawals stay held.": "확정됨: 출금이 보류된 상태로 유지됩니다.",
   "Sanctions screening": "제재 명단 심사",
   "About sanctions screening": "제재 명단 심사 안내",
-  "Creators are screened against OFAC's SDN and consolidated lists when they link a payout account, before every withdrawal, and whenever the list changes (checked daily). A close name together with a matching country (where the creator lives or is paid) holds their withdrawals until you review it here. A close name alone is only recorded. Before confirming, compare the date of birth, address and identity documents on the OFAC entry.": "크리에이터는 수취 계좌를 연결할 때, 출금할 때마다, 명단이 바뀔 때(매일 확인) OFAC의 SDN 명단과 통합 명단으로 심사됩니다. 이름이 매우 비슷하고 국가(크리에이터의 거주 국가 또는 수취 국가)도 일치할 때만 여기서 검토할 때까지 출금이 보류됩니다. 이름만 비슷한 경우는 기록만 합니다. 확정하기 전에 OFAC 항목의 생년월일, 주소, 신분증 정보를 대조하세요.",
   "{n} to review": "검토 대기 {n}건",
   "To review only": "검토 대기만 보기",
   "Refresh now": "지금 새로 고침",
@@ -6734,5 +6733,6 @@
   "Models per AI use, tried in order": "AI 용도별 모델(순서대로 시도)",
   "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "각 용도에 지금 쓰이는 모델을 보여 줍니다. 바꾼 용도는 \"use=model,model\"로 저장되고, 바꾸지 않은 용도는 플랫폼 기본값을 따릅니다.",
   "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.": "게임을 판매하기 전에 세금 양식을 제출하고 등록될 때까지 기다려 주세요. 무료 게임은 필요하지 않습니다.",
-  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "게임을 판매하기 전에 본인 확인(신분증과 셀카)을 완료해 주세요. 무료 게임은 필요하지 않습니다."
+  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "게임을 판매하기 전에 본인 확인(신분증과 셀카)을 완료해 주세요. 무료 게임은 필요하지 않습니다.",
+  "Creators are screened against OFAC's SDN and consolidated lists and the Commerce Department's Entity List and Denied Persons List when they link a payout account, before every withdrawal, and whenever the list changes (checked daily). A close name together with a matching country (where the creator lives or is paid) holds their withdrawals until you review it here. A close name alone is only recorded. Before confirming, compare the date of birth, address and identity documents on the listed entry.": "크리에이터는 지급 계좌를 연결할 때, 매 출금 전, 명단이 바뀔 때(매일 확인) OFAC의 SDN 및 통합 명단, 미국 상무부의 Entity List와 Denied Persons List와 대조됩니다. 이름이 매우 비슷하고 국가(크리에이터의 거주 국가 또는 지급 국가)도 일치할 때만 여기서 검토할 때까지 출금이 보류됩니다. 이름만 비슷하면 기록만 합니다. 확정하기 전에 명단 항목의 생년월일, 주소, 신분 서류를 비교하세요."
 }

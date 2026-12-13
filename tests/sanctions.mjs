@@ -283,16 +283,23 @@ function cslRow(o) {
   return cols.map((c) => cq(o[c] ?? '')).join(',');
 }
 const SDN_SRC = 'Specially Designated Nationals (SDN) - Treasury Department', NS_SRC = 'Non-SDN Menu-Based Sanctions List (NS-MBS List) - Treasury Department';
-function cslFile(extra = [], filler = 3100) {
+const EL_SRC = 'Entity List (EL) - Bureau of Industry and Security', DPL_SRC = 'Denied Persons List (DPL) - Bureau of Industry and Security';
+function cslFile(extra = [], filler = 3100, commerce = true) {
   const rows = [
     { _id: 'a1', source: SDN_SRC, entity_number: '101', type: 'Individual', programs: 'SDGT; SYRIA', name: 'SMITH, John', addresses: 'Street 1, Damascus, , SY', alt_names: 'SMYTHE, John', citizenships: 'SY', remarks: 'DOB 1970' },
     { _id: 'a2', source: SDN_SRC, entity_number: '103', type: 'Individual', name: 'WANG, Wei', addresses: 'Beijing, CN', nationalities: 'CN' },
     { _id: 'a3', source: SDN_SRC, entity_number: '109', type: 'Vessel', name: 'SEA STAR' },
-    { _id: 'b1', source: 'Entity List (EL) - Bureau of Industry and Security', entity_number: '', type: 'Entity', name: 'EXPORT ONLY CO, "BIG" LTD', addresses: 'Somewhere, RU' },
+    { _id: 'b1', source: EL_SRC, entity_number: '', type: '', name: 'Shenzhen Example Photonics Technology Co., Ltd.', addresses: 'No. 8 Road, Nanshan District, Shenzhen, Guangdong, CN' },
+    { _id: 'b2', source: DPL_SRC, entity_number: '', type: '', name: 'CHEN, Minghua', addresses: 'Room 5, Futian, Shenzhen, CN' },
+    { _id: 'b3', source: 'Unverified List (UVL) - Bureau of Industry and Security', entity_number: '', type: '', name: 'EXPORT ONLY CO, "BIG" LTD', addresses: 'Somewhere, RU' },
     ...extra,
   ];
   for (let i = 0; i < filler; i++) rows.push({ _id: 'f' + i, source: SDN_SRC, entity_number: String(900000 + i), type: 'Individual', name: `QZXFILLER${i}, Person` });
   for (let i = 0; i < 60; i++) rows.push({ _id: 'n' + i, source: NS_SRC, entity_number: String(800000 + i), type: 'Entity', name: `QZXNONSDN${i} BANK` });
+  if (commerce) {
+    for (let i = 0; i < 600; i++) rows.push({ _id: 'e' + i, source: EL_SRC, type: '', name: `QZXENTITY${i} TRADING LTD`, addresses: 'Somewhere, CN' });
+    for (let i = 0; i < 120; i++) rows.push({ _id: 'd' + i, source: DPL_SRC, type: '', name: `QZXDENIED${i}, Person`, addresses: 'Somewhere, US' });
+  }
   return [CSL_HEADER, ...rows.map(cslRow)].join('\n') + '\n';
 }
 function cslFetcher(text, chunk = 777) {
@@ -308,7 +315,7 @@ function cslFetcher(text, chunk = 777) {
   return f;
 }
 
-test('the CSL file: read as a stream in pieces, only the Treasury\'s entries kept, aliases, codes and names of countries', async () => {
+test('the CSL file: read as a stream in pieces, the Treasury\'s and Commerce (Entity List, Denied Persons List) entries kept, aliases, codes and names of countries', async () => {
   const env = world(), f = cslFetcher(cslFile());
   const r = await X.refreshSanctions(env, { fetcher: f });
   assert.equal(r.result, 'changed');
@@ -318,7 +325,9 @@ test('the CSL file: read as a stream in pieces, only the Treasury\'s entries kep
   assert.deepEqual({ ...row('SMYTHE, John') }, { uid: 'SDN:101', list: 'SDN', etype: 'individual', countries: 'SY', primary_name: 'SMITH, John', programs: 'SDGT, SYRIA' });
   assert.equal(row('WANG, Wei').countries, 'CN');
   assert.equal(row('SEA STAR'), undefined, 'vessels left out');
-  assert.equal(row('EXPORT ONLY CO, "BIG" LTD'), undefined, 'export-control lists left out');
+  assert.equal(row('EXPORT ONLY CO, "BIG" LTD'), undefined, 'other export-control lists left out');
+  assert.deepEqual({ ...row('Shenzhen Example Photonics Technology Co., Ltd.') }, { uid: 'EL:b1', list: 'EL', etype: 'any', countries: 'CN', primary_name: 'Shenzhen Example Photonics Technology Co., Ltd.', programs: '' });
+  assert.equal(row('CHEN, Minghua').list, 'DPL');
   assert.equal(row('QZXNONSDN1 BANK').list, 'CONS');
   // the same file again: unchanged; a broken (short) file: refused, OFAC tried, the stored list kept
   assert.equal((await X.refreshSanctions(env, { fetcher: cslFetcher(cslFile()) })).result, 'unchanged');
@@ -329,6 +338,32 @@ test('the CSL file: read as a stream in pieces, only the Treasury\'s entries kep
   // screening works the same on this source
   await creator(env, 'John Smythe', 'SY');
   assert.equal((await X.screenCreator(env, 'u_maker', 'admin')).status, 'review');
+});
+
+test('Commerce lists: same rule as OFAC (close name and a matching country hold; name only is recorded); a file without them is refused', async () => {
+  const env = world();
+  await X.refreshSanctions(env, { fetcher: cslFetcher(cslFile()) });
+  // a Denied Persons entry that does not say person or organisation is screened against an individual creator too
+  await creator(env, 'Minghua Chen', 'GB');
+  const logged = await X.screenCreator(env, 'u_maker', 'admin');
+  assert.equal(logged.status, 'clear', 'another country: recorded only');
+  assert.ok(logged.matches.some((m) => m.name.list === 'DPL' && m.level === 'logged'));
+  env.DB.sql.exec("UPDATE payout_profiles SET country = 'CN' WHERE user_id = 'u_maker'");
+  assert.equal((await X.screenCreator(env, 'u_maker', 'admin')).status, 'review');
+  // a company creator against the Entity List: company words do not count, the name and the country do
+  env.DB.sql.exec("UPDATE payout_profiles SET legal_name = 'Shenzhen Example Photonics Technology Limited', entity = 'company', sanctions_status = 'unscreened' WHERE user_id = 'u_maker'");
+  env.DB.sql.exec('DELETE FROM sanctions_hits');
+  const el = await X.screenCreator(env, 'u_maker', 'admin');
+  assert.equal(el.status, 'review');
+  assert.ok(el.matches.some((m) => m.name.list === 'EL'));
+  // common Chinese names elsewhere on the lists do not hold anyone
+  env.DB.sql.exec("UPDATE payout_profiles SET legal_name = 'Wei Chen', entity = 'individual', sanctions_status = 'unscreened' WHERE user_id = 'u_maker'");
+  env.DB.sql.exec('DELETE FROM sanctions_hits');
+  assert.equal((await X.screenCreator(env, 'u_maker', 'admin')).status, 'clear');
+  // a CSL file that lost its Commerce lists is not stored (OFAC's files, the fallback, are tried)
+  const lost = await X.refreshSanctions(env, { fetcher: cslFetcher(cslFile([], 3100, false)) });
+  assert.equal(lost.result, 'failed');
+  assert.match(lost.error, /looks incomplete \(1 Entity List and 1 Denied Persons List/);
 });
 
 test('the CSV reader gives the same rows whatever the pieces', () => {
