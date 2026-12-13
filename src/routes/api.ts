@@ -23,14 +23,14 @@ import { GUEST_SESSION_S, PLAY_SESSION_S } from './rt';
 import { gameUrl, playKey, undeployGame } from '../deploy';
 import { ensurePreview } from '../cleanup';
 import { deleteAccount, deleteBlocker } from '../account';
-import { devMailOn, devOutbox, payoutActionMail, testMailbox } from '../mail';
+import { devMailOn, devOutbox, moneyAlertMail, payoutActionMail, testMailbox } from '../mail';
 import { retryInbox } from '../stripe-inbox';
 import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRecoveryCodes, startChallenge, twoFactorOn, twoFactorState, useCode } from '../two-factor';
 import { applyDispute, journal, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, splitSale, splitSkillSale } from '../earnings';
 import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
-import { autoRefundSmall, gameRefundState, purchaseHistory, requestRefund, stripePay, syncRefund, syncStripeRefunds } from '../refunds';
+import { autoRefundSmall, gameRefundState, purchaseHistory, recordStripeRefund, refundFailedAlert, requestRefund, stripePay, syncRefund, syncStripeRefunds, type StripeRefund } from '../refunds';
 import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, CASE_FILTERS, creatorCases, creatorRefund, type CaseFilter, creatorWrite, escalate, saveDraft } from '../purchase-help';
 import { liveSkill, setSkillPrice, skillCopied, skillCoverage, skillLangCodes, skillSalesOf, storeItem, storeList } from '../skills';
 import { enqueue } from '../pipeline';
@@ -47,7 +47,7 @@ import { MOTION, removeCoverVideo, reviewPassOk, storeCoverVideo } from '../cove
 import { ensureCompat, ensureVersionMeta, getProject, getVersion, listFiles, logEvent, ownedProject, publicVersion, updateProjectMeta, versionEligible } from '../projects';
 import { budgetOf, latestRequest } from '../storage';
 import { getSettings, SETTING_DEFS } from '../settings';
-import { bookLicenseChange, bookLicenseRefunds, grantLicense, isPlan, licenseOf, licenseSaleLines, licenseView, offerOf, planName, syncLicense } from '../license';
+import { bookLicenseChange, bookLicenseRefunds, followLicenseRefunds, grantLicense, isPlan, licenseOf, licenseSaleLines, licenseView, offerOf, planName, syncLicense } from '../license';
 import { freeTrendingArgs, freeTrendingOrder, freeTrendingQuery } from '../catalog';
 import { gameAnalytics, ONLINE_WINDOW_MS, onlineNow } from '../analytics';
 import { currentPicks } from '../rankings';
@@ -2290,6 +2290,24 @@ async function revokeCreatorFee(env: Env, paymentIntent: string, status: 'refund
   if (u && !u.creator) await revokeAccountAccess(env, pay.user_id).catch(() => {});
 }
 
+/**
+ * A creator license payment follows Stripe's refunds on it, whichever refund event arrives (charge.refunded, refund.created,
+ * refund.updated, refund.failed) (audit R03 re-review): src/license.ts followLicenseRefunds books each refund as it
+ * succeeds or fails, ends the license once the whole payment is refunded, and gives it back if that refund fails later.
+ * Payments of games and skills are left to the sale's own refund flow; Stripe is asked for the session only otherwise.
+ */
+async function settleLicenseRefunds(env: Env, pi: string, total?: number): Promise<void> {
+  if (await env.DB.prepare('SELECT 1 FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT 1 FROM skill_purchases WHERE payment_intent = ?1 LIMIT 1').bind(pi).first()) return;
+  const sid = await creatorFeeSession(env, pi);
+  const pay = sid ? await env.DB.prepare("SELECT id, user_id, status, amount_cents, currency FROM payments WHERE provider_ref = ? AND kind = 'creator_fee'").bind(sid).first<{ id: string; user_id: string; status: string; amount_cents: number; currency: string | null }>() : null;
+  if (!pay) return;
+  const out = await followLicenseRefunds(env, pay, pi, total, (lines) => moneyAlertMail(env, 'a failed license refund met another license', lines));
+  if (out === 'revoked') {
+    const u = await userById(env, pay.user_id);
+    if (u && !u.creator) await revokeAccountAccess(env, pay.user_id).catch(() => {});
+  }
+}
+
 /** A disputed creator license payment that the platform won: the license comes back. */
 async function restoreCreatorFee(env: Env, paymentIntent: string): Promise<void> {
   const sid = await creatorFeeSession(env, paymentIntent);
@@ -2312,8 +2330,8 @@ async function syncPayment(env: Env, paymentIntent: string): Promise<void> {
 }
 
 /** Gives a second payment straight back (the buyer already owns it, or the license was already granted). */
-async function refundDuplicate(env: Env, pi: string, sessionId: string): Promise<void> {
-  await stripe(env, 'POST', '/refunds', { payment_intent: pi, reason: 'duplicate', metadata: { session: sessionId } }, { idempotencyKey: 'dup:' + sessionId });
+async function refundDuplicate(env: Env, pi: string, sessionId: string): Promise<StripeRefund> {
+  return stripe<StripeRefund>(env, 'POST', '/refunds', { payment_intent: pi, reason: 'duplicate', metadata: { session: sessionId } }, { idempotencyKey: 'dup:' + sessionId });
 }
 
 /**
@@ -2390,18 +2408,26 @@ async function applySession(env: Env, session: any): Promise<string> {
     if (r === 'already_licensed') {
       // The account got a valid license while this checkout was open (another tab, the other kind): the payment is given
       // back at once and kept on record as refunded, so nobody pays for a license they cannot use.
-      if (pi) await refundDuplicate(env, pi, session.id);
-      // The payment came in and went straight back: both are booked, once, with the record (re-verification F16). A
-      // second delivery of the same session finds the record and adds nothing.
+      const refund = pi ? await refundDuplicate(env, pi, session.id) : null;
+      // The payment came in and is being given back: the sale is booked once with the record, and the record stays
+      // 'refunding' until Stripe's refund has actually succeeded (audit R03 re-review): the refund itself is booked from
+      // Stripe's own refund records like any other license refund, and a refund that fails leaves the record open and
+      // an admin alerted. A second delivery of the same session finds the record and adds nothing.
       const id = 'pay_' + rid(16), amount = session.amount_total || 0, currency = String(session.currency || 'gbp').toLowerCase();
       const lines = amount > 0 && currency === CURRENCY ? licenseSaleLines(amount, Number(session?.total_details?.amount_tax || 0)) : null;
       const guard = { sql: 'EXISTS (SELECT 1 FROM payments WHERE id = ?)', args: [id] };
       await env.DB.batch([
-        env.DB.prepare("INSERT OR IGNORE INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, created_at, currency) VALUES (?, ?, 'creator_fee', ?, 'stripe', ?, 'refunded', ?, ?, ?)")
+        env.DB.prepare("INSERT OR IGNORE INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, created_at, currency) VALUES (?, ?, 'creator_fee', ?, 'stripe', ?, 'refunding', ?, ?, ?)")
           .bind(id, m.user_id, amount, session.id, plan, now(), currency),
-        ...(lines ? [...journal(env, id, 'license_sale', lines, { evidence: `stripe checkout ${session.id} (duplicate)`, guard }),
-          ...journal(env, id, 'license_refund', lines.map(([a, v]) => [a, -v] as [string, number]), { evidence: `duplicate refunded for ${session.id}`, guard })] : []),
+        ...(lines ? journal(env, id, 'license_sale', lines, { evidence: `stripe checkout ${session.id} (duplicate)`, guard }) : []),
       ]);
+      if (!pi) console.error('duplicate license payment without a payment intent, not refunded', session.id);
+      if (refund?.id && pi) {
+        const { newlyFailed } = await recordStripeRefund(env, { ...refund, payment_intent: pi, amount: refund.amount ?? amount, currency: refund.currency || currency });
+        if (newlyFailed) await refundFailedAlert(env);
+        const pay = await env.DB.prepare("SELECT id, user_id, status, amount_cents, currency FROM payments WHERE provider_ref = ? AND kind = 'creator_fee'").bind(session.id).first<{ id: string; user_id: string; status: string; amount_cents: number; currency: string | null }>();
+        if (pay) await followLicenseRefunds(env, pay, pi);
+      }
       return 'duplicate_refunded';
     }
     return 'creator_fee';
@@ -2541,20 +2567,16 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
     // own refunds: a partial amount takes back its share and the buyer keeps the game; the whole amount ends access and
     // reverses the sale. A refunded creator license takes back the license.
     const out = await syncStripeRefunds(env, pi, o.amount > 0 ? o.amount : undefined, typeof o.currency === 'string' ? o.currency : null);
-    // a creator license: each refund is booked as Stripe reports it, a partial one too (the license stays) (F16)
-    if (out === 'none') {
-      const sid = await creatorFeeSession(env, pi);
-      const pay = sid ? await env.DB.prepare("SELECT id FROM payments WHERE provider_ref = ? AND kind = 'creator_fee'").bind(sid).first<{ id: string }>() : null;
-      if (pay) await bookLicenseRefunds(env, pay.id, pi);
-    }
-    if (out === 'none' && o.refunded) {
-      // compared in the charge's own currency (a refund recorded before its currency was kept counts as the charge's)
-      const ok = (await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM stripe_refunds WHERE payment_intent = ?1 AND status = 'succeeded' AND COALESCE(lower(currency), ?2) = ?2").bind(pi, String(o.currency || 'gbp').toLowerCase()).first<{ n: number }>())?.n || 0;
-      if (ok >= (o.amount || 0) && o.amount > 0) await revokeCreatorFee(env, pi);
-    }
+    // a creator license: each refund is booked as Stripe reports it, a partial one too (the license stays) (F16); the
+    // whole amount refunded ends the license
+    if (out === 'none') await settleLicenseRefunds(env, pi, o.amount > 0 ? o.amount : undefined);
   } else if ((event.type === 'refund.created' || event.type === 'refund.updated' || event.type === 'refund.failed') && o?.object === 'refund') {
-    // each refund's state is recorded; the sale follows only what has succeeded, and a failure is sent to an admin
+    // each refund's state is recorded; the sale follows only what has succeeded, and a failure is sent to an admin. A
+    // creator license follows the same events (audit R03 re-review): before, only charge.refunded moved it, so a refund
+    // that succeeded or failed later left the license and its books where they were.
     await syncRefund(env, o);
+    const pi = piOf(o.payment_intent);
+    if (pi) await settleLicenseRefunds(env, pi);
   } else if (/^charge\.dispute\.(created|updated|closed|funds_withdrawn|funds_reinstated)$/.test(String(event.type)) && o?.payment_intent && o?.id) {
     // Every dispute event is handled from the dispute as Stripe has it now (events are not ordered): refunds on the payment
     // are synced first (an inquiry stays refundable, and a refund made while it is open ends the sale once), then the

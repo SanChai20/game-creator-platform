@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
-const { licenseOf, withLicense, licenseFromGrants, grantLicense, bookLicenseChange, bookLicenseRefunds, revokeLicense, syncLicense, currentLicense, offers, offersText } = await import('../src/license.ts');
+const { licenseOf, withLicense, licenseFromGrants, grantLicense, bookLicenseChange, bookLicenseRefunds, followLicenseRefunds, revokeLicense, syncLicense, currentLicense, offers, offersText } = await import('../src/license.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
 
 function d1(upTo) {
@@ -157,4 +157,97 @@ test('re-verification F16: a paid license is booked once, balanced; a refund rev
   e.DB.sql.exec('DELETE FROM finance_journal');
   await grantLicense(e, S, 'u1', 'lifetime', 'admin', 'grant:u1', 0, true);
   assert.equal(lines().length, 0);
+});
+
+// ---- audit R03 re-review (54b6312): a license follows every refund event, to the penny --------------------------------
+
+async function paidLicense(e, ref = 'cs_r', pi = 'pi_r') {
+  await grantLicense(e, S, 'u1', 'lifetime', 'stripe', ref, 5000, false, { currency: 'gbp', taxCents: 833 });
+  return e.DB.sql.prepare('SELECT id, user_id, status, amount_cents, currency FROM payments WHERE provider_ref = ?').get(ref);
+}
+const setRefund = (e, rid, amount, status, pi = 'pi_r', at = 1) => e.DB.sql.exec(`INSERT INTO stripe_refunds (id, payment_intent, amount, status, created_at, updated_at, currency) VALUES ('${rid}', '${pi}', ${amount}, '${status}', ${at}, ${at}, 'gbp') ON CONFLICT (id) DO UPDATE SET status = excluded.status, amount = excluded.amount`);
+const acct = (e, a) => e.DB.sql.prepare('SELECT COALESCE(SUM(amount), 0) AS s FROM finance_journal WHERE account = ?').get(a).s;
+const payNow = (e, id) => e.DB.sql.prepare('SELECT status FROM payments WHERE id = ?').get(id).status;
+
+test('R03: two refunds of 2,500p each clear tax and licence revenue to the penny (tax follows the running total)', async () => {
+  const e = env(), pay = await paidLicense(e);
+  setRefund(e, 're_a', 2500, 'succeeded', 'pi_r', 1); setRefund(e, 're_b', 2500, 'succeeded', 'pi_r', 2);
+  await bookLicenseRefunds(e, pay.id, 'pi_r');
+  assert.equal(acct(e, 'stripe_clearing'), 0);
+  assert.equal(acct(e, 'tax_payable'), 0, 'no penny left on tax');
+  assert.equal(acct(e, 'platform_license'), 0, 'no penny left on licence revenue');
+  // a third refund beyond the sale books nothing more
+  setRefund(e, 're_c', 100, 'succeeded', 'pi_r', 3);
+  assert.equal(await bookLicenseRefunds(e, pay.id, 'pi_r'), 0);
+});
+
+test('R03: a refund pending at charge.refunded that later succeeds in full ends the license; a failure after that gives it back', async () => {
+  const e = env(), pay = await paidLicense(e);
+  setRefund(e, 're_p', 5000, 'pending');
+  assert.equal(await followLicenseRefunds(e, pay, 'pi_r'), 'none', 'pending changes nothing');
+  assert.equal(row(e).creator, 1); assert.equal(acct(e, 'stripe_clearing'), 5000);
+  setRefund(e, 're_p', 5000, 'succeeded');                       // refund.updated: succeeded
+  assert.equal(await followLicenseRefunds(e, { ...pay }, 'pi_r'), 'revoked');
+  assert.equal(payNow(e, pay.id), 'refunded'); assert.equal(row(e).creator, 0); assert.equal(acct(e, 'stripe_clearing'), 0);
+  setRefund(e, 're_p', 5000, 'failed');                          // refund.failed: the money stayed
+  assert.equal(await followLicenseRefunds(e, { ...pay, status: 'refunded' }, 'pi_r'), 'restored');
+  assert.equal(payNow(e, pay.id), 'paid'); assert.equal(row(e).creator, 1); assert.equal(acct(e, 'stripe_clearing'), 5000);
+  assert.equal(e.DB.sql.prepare('SELECT SUM(amount) AS s FROM finance_journal').get().s, 0, 'balanced');
+});
+
+test('R03: a partial refund that fails after it succeeded is put back from the refund event alone', async () => {
+  const e = env(), pay = await paidLicense(e);
+  setRefund(e, 're_1', 1000, 'succeeded');
+  await followLicenseRefunds(e, pay, 'pi_r');
+  assert.equal(acct(e, 'stripe_clearing'), 4000); assert.equal(payNow(e, pay.id), 'paid', 'a partial refund keeps the license');
+  setRefund(e, 're_1', 1000, 'failed');
+  await followLicenseRefunds(e, pay, 'pi_r');
+  assert.equal(acct(e, 'stripe_clearing'), 5000); assert.equal(acct(e, 'tax_payable'), -833); assert.equal(acct(e, 'platform_license'), -4167);
+});
+
+test('R03: a duplicate license payment stays refunding until its refund succeeds; a failed refund never grants it', async () => {
+  const e = env(); await paidLicense(e, 'cs_first', 'pi_first');
+  e.DB.sql.exec("INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, created_at, currency) VALUES ('pay_dup', 'u1', 'creator_fee', 5000, 'stripe', 'cs_dup', 'refunding', 'lifetime', 1, 'gbp')");
+  const dup = { id: 'pay_dup', user_id: 'u1', status: 'refunding', amount_cents: 5000, currency: 'gbp' };
+  setRefund(e, 're_d', 5000, 'pending', 'pi_dup');
+  assert.equal(await followLicenseRefunds(e, dup, 'pi_dup'), 'none');
+  assert.equal(payNow(e, 'pay_dup'), 'refunding', 'not refunded while Stripe has not refunded it');
+  setRefund(e, 're_d', 5000, 'failed', 'pi_dup');
+  await followLicenseRefunds(e, dup, 'pi_dup');
+  assert.equal(payNow(e, 'pay_dup'), 'refunding', 'a failed refund leaves it open for an admin, never a second paid grant');
+  setRefund(e, 're_d2', 5000, 'succeeded', 'pi_dup', 2);
+  assert.equal(await followLicenseRefunds(e, dup, 'pi_dup'), 'refunded');
+  assert.equal(payNow(e, 'pay_dup'), 'refunded');
+});
+
+test('R03: a full refund that fails while another license is valid is left to an admin, not granted twice', async () => {
+  const e = env(), pay = await paidLicense(e);
+  setRefund(e, 're_x', 5000, 'succeeded');
+  await followLicenseRefunds(e, pay, 'pi_r');
+  await grantLicense(e, S, 'u1', 'term', 'stripe', 'cs_new', 1000, false, { currency: 'gbp' });
+  setRefund(e, 're_x', 5000, 'failed');
+  const told = [];
+  assert.equal(await followLicenseRefunds(e, { ...pay, status: 'refunded' }, 'pi_r', undefined, async (l) => told.push(l)), 'none');
+  assert.equal(payNow(e, pay.id), 'refund_failed'); assert.equal(told.length, 1);
+  assert.equal(row(e).creator_plan, 'term', 'only the new grant counts');
+});
+
+test('R03: a grant refunded the old all-at-once way is never given back by a later refund event', async () => {
+  const e = env(), pay = await paidLicense(e);
+  e.DB.sql.exec(`UPDATE payments SET status = 'refunded' WHERE id = '${pay.id}'`);
+  e.DB.sql.exec(`INSERT INTO finance_journal (entry, ref, kind, account, amount, created_at) VALUES ('${pay.id}:license_refund', '${pay.id}', 'license_refund', 'stripe_clearing', -5000, 1)`);
+  setRefund(e, 're_old', 5000, 'failed');
+  assert.equal(await followLicenseRefunds(e, { ...pay, status: 'refunded' }, 'pi_r'), 'none');
+  assert.equal(payNow(e, pay.id), 'refunded');
+});
+
+test('R03: every refund event (created, updated, failed) and charge.refunded settle a license; a duplicate is not marked refunded up front', () => {
+  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const branch = api.slice(api.indexOf("event.type === 'refund.created'"), api.indexOf("charge\\.dispute"));
+  assert.match(branch, /syncRefund\(env, o\)[\s\S]*settleLicenseRefunds\(env, pi\)/);
+  const charge = api.slice(api.indexOf("event.type === 'charge.refunded'"), api.indexOf("event.type === 'refund.created'"));
+  assert.match(charge, /settleLicenseRefunds\(env, pi/);
+  const dup = api.slice(api.indexOf("if (r === 'already_licensed')"), api.indexOf("return 'duplicate_refunded'"));
+  assert.doesNotMatch(dup, /'refunded', \?/, 'the duplicate record is not written as refunded');
+  assert.doesNotMatch(dup, /'license_refund', lines/, 'its refund is booked from Stripe, not up front');
 });
