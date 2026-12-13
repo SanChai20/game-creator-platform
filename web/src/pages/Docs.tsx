@@ -1,6 +1,6 @@
 // Creator Docs (/docs): 2-column .ap-docs layout (section list, which marks the section in view, + prose article).
 import { useEffect, useState } from 'react';
-import { bytes, price, t, useApp } from '../lib';
+import { bytes, Link, price, t, useApp } from '../lib';
 import { termLength } from './License';
 import { gameCommission, releaseTerms } from '../license-terms';
 import { Code, Table, Ticks } from '../ui';
@@ -90,7 +90,7 @@ export function Docs() {
             <li><strong>{t('Fit its storage', '不超出存储空间')}</strong> {t('All its files together stay within the game\'s storage, the largest file and the file count.', '全部文件合计不超过游戏的存储空间，并遵守单个文件大小与文件数量的限制。')}</li>
             <li><strong>{t('List it in its languages', '用它的语言上架')}</strong> {t('For every platform language the game is played in, the store listing is in that language too.', '游戏支持的每种平台语言，商店信息也要提供该语言的版本。')}</li>
           </ul>
-          <p><a className="hc-link" href="/guides/platform-contract.md" target="_blank" rel="noreferrer">{t('Read the full platform contract', '阅读完整的平台约定')} →</a></p>
+          <p><Link className="hc-link" to="/docs/guide/platform-contract">{t('Read the full platform contract', '阅读完整的平台约定')} →</Link></p>
         </section>
 
         <section id="engines" className="hc-col gap-4">
@@ -123,7 +123,7 @@ export function Docs() {
             t('Saves, leaderboards and achievements are reached through a bridge for each engine, which your agent\'s engine_kit tool or the command line\'s init adds.', '存档、排行榜与成就通过各引擎的桥接文件调用，由智能体的 engine_kit 工具或命令行的 init 添加。'),
             t('An engine export follows the same rules as every game: the browser check, the storage limits, and no programs or installers, compressed ones included.', '引擎导出的游戏与所有游戏遵守相同的规则：浏览器验证、存储空间限制，以及不得包含程序或安装包（压缩后的也不行）。'),
           ]} />
-          <p><a className="hc-link" href="/guides/engines.md" target="_blank" rel="noreferrer">{t('Read the engines guide', '阅读引擎指南')} →</a></p>
+          <p><Link className="hc-link" to="/docs/guide/engines">{t('Read the engines guide', '阅读引擎指南')} →</Link></p>
         </section>
 
         <section id="cli" className="hc-col gap-4">
@@ -149,7 +149,7 @@ export function Docs() {
             t('For GitHub Actions, store what login --ci prints as the secret HEARTHCADE_AUTH and copy the workflow template to .github/workflows/. The secret lasts 30 days. Other CI systems use the HEARTHCADE_AUTH and HEARTHCADE_PROJECT variables the same way.', '在 GitHub Actions 中，把 login --ci 输出的内容保存为密钥 HEARTHCADE_AUTH，并把工作流模板复制到 .github/workflows/。密钥有效期 30 天。其他 CI 系统以同样的方式使用 HEARTHCADE_AUTH 与 HEARTHCADE_PROJECT 变量。'),
             t('To end a sign-in everywhere, revoke "hearthcade CLI" or "hearthcade CI" under connected agents in the console.', '要在所有地方结束登录，请在控制台的“已连接的智能体”中撤销“hearthcade CLI”或“hearthcade CI”。'),
           ]} />
-          <p><a className="hc-link" href="/guides/engines.md" target="_blank" rel="noreferrer">{t('Read the command line reference', '阅读命令行参考')} →</a> · <a className="hc-link" href="/cli/github-action.yml" target="_blank" rel="noreferrer">{t('Open the GitHub Actions template', '打开 GitHub Actions 模板')} →</a></p>
+          <p><Link className="hc-link" to="/docs/guide/engines#the-command-line">{t('Read the command line reference', '阅读命令行参考')} →</Link> · <Link className="hc-link" to="/docs/guide/github-action">{t('Open the GitHub Actions template', '打开 GitHub Actions 模板')} →</Link></p>
         </section>
 
         <section id="features" className="hc-col gap-4">
@@ -176,7 +176,7 @@ export function Docs() {
             t('Preview and live keep separate data, and the browser check plays under a throwaway identity, so testing never touches real progress.', '预览与正式版的数据互相独立，浏览器验证使用一次性身份，测试永远不会影响真实进度。'),
             t('Players see their own progress on the game page and can reset it. Creators see totals and averages, never one player\'s data.', '玩家可在游戏页面查看并重置自己的进度。创作者只能看到总数与平均值，看不到任何单个玩家的数据。'),
           ]} />
-          <p><a className="hc-link" href="/guides/saves.md" target="_blank" rel="noreferrer">{t('Read the saves guide', '阅读存档指南')} →</a></p>
+          <p><Link className="hc-link" to="/docs/guide/saves">{t('Read the saves guide', '阅读存档指南')} →</Link></p>
         </section>
 
         <section id="metadata" className="hc-col gap-4">
@@ -205,7 +205,7 @@ export function Docs() {
             t('Publishing is refused until the required fields are on record. Rolling back is never blocked.', '在必填字段齐全之前，发布会被拒绝。回滚永远不受影响。'),
             t('The platform scans the code at every deploy. Anything the declaration leaves out is shown as detected, and anything that disagrees with the code is reported to your agent.', '平台在每次部署时都会扫描代码。声明中缺少的内容会以“检测得出”的形式显示，与代码不符的地方会报告给你的智能体。'),
           ]} />
-          <p><a className="hc-link" href="/guides/game-metadata.md" target="_blank" rel="noreferrer">{t('Read the full metadata specification', '阅读完整的元数据规范')} →</a> · <a className="hc-link" href="/guides/game-metadata.md#cover-image" target="_blank" rel="noreferrer">{t('Read the cover image spec', '阅读封面图规范')} →</a></p>
+          <p><Link className="hc-link" to="/docs/guide/game-metadata">{t('Read the full metadata specification', '阅读完整的元数据规范')} →</Link> · <Link className="hc-link" to="/docs/guide/game-metadata#cover-image">{t('Read the cover image spec', '阅读封面图规范')} →</Link></p>
         </section>
 
         <section id="services" className="hc-col gap-4">
@@ -237,7 +237,7 @@ export function Docs() {
             </div>
           </div>
           <p>{t('Not provided: AI models for games, in-game purchases, chat channels inside games, push notifications, and secrets for server code. The services guide says what to use instead.', '不提供：供游戏使用的 AI 模型、游戏内购买、游戏内聊天频道、推送通知，以及服务端代码的密钥。服务指南说明了替代做法。')}</p>
-          <p><a className="hc-link" href="/guides/services.md" target="_blank" rel="noreferrer">{t('Read the services guide', '阅读服务指南')} →</a> · <a className="hc-link" href="/guides/standards.md" target="_blank" rel="noreferrer">{t('Read the game standards', '阅读游戏标准')} →</a></p>
+          <p><Link className="hc-link" to="/docs/guide/services">{t('Read the services guide', '阅读服务指南')} →</Link> · <Link className="hc-link" to="/docs/guide/standards">{t('Read the game standards', '阅读游戏标准')} →</Link></p>
         </section>
 
         <section id="storage" className="hc-col gap-4">
@@ -249,7 +249,7 @@ export function Docs() {
             t('Compress what ships: Draco or Meshopt models, KTX2 or WebP textures, Opus or OGG audio. Three.js and the platform modules are hosted for you and do not count.', '压缩要打包的资源：Draco 或 Meshopt 模型、KTX2 或 WebP 纹理、Opus 或 OGG 音频。Three.js 与平台模块由平台托管，不占用空间。'),
             ...(s.storage_requests_open ? [t('Need more? Your agent can ask for up to {size} for one game, with a reason. The platform reviews each request.', '还不够？你的智能体可以说明原因，为单款游戏申请最多 {size}。平台会审核每个申请。', { size: bytes(Number(s.storage_max_bytes)) })] : []),
           ]} />
-          <p><a className="hc-link" href="/guides/storage.md" target="_blank" rel="noreferrer">{t('Read the storage guide', '阅读存储空间指南')} →</a></p>
+          <p><Link className="hc-link" to="/docs/guide/storage">{t('Read the storage guide', '阅读存储空间指南')} →</Link></p>
         </section>
 
         <section id="money" className="hc-col gap-4">

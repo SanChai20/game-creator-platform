@@ -6707,5 +6707,11 @@
   "Get quote for {amount}": "Obtener cotización por {amount}",
   "Already paid": "Ya pagado",
   "Later": "Después",
-  "Amounts that are due later are paid on their date, not early. This link works once, until {time}.": "Los importes que vencen después se pagan en su fecha, no antes. Este enlace funciona una vez, hasta {time}."
+  "Amounts that are due later are paid on their date, not early. This link works once, until {time}.": "Los importes que vencen después se pagan en su fecha, no antes. Este enlace funciona una vez, hasta {time}.",
+  "Copy this workflow to .github/workflows/hearthcade.yml in your game's repository and save the output of hearthcade login --ci as the repository secret HEARTHCADE_AUTH. Each push to main then deploys a preview and waits for the browser check. The comments at the top of the file explain the rest.": "Copia este flujo de trabajo en .github/workflows/hearthcade.yml del repositorio de tu juego y guarda la salida de hearthcade login --ci como el secreto del repositorio HEARTHCADE_AUTH. A partir de entonces, cada push a main despliega una vista previa y espera la comprobación en el navegador. Los comentarios al principio del archivo explican el resto.",
+  "Back to the docs": "Volver a la documentación",
+  "Download the file": "Descargar el archivo",
+  "GitHub Actions template": "Plantilla de GitHub Actions",
+  "This guide could not be loaded. Try again, or go back to the docs.": "No se pudo cargar esta guía. Inténtalo de nuevo o vuelve a la documentación.",
+  "This guide is in English.": "Esta guía está en inglés."
 }
