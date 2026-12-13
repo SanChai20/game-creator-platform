@@ -87,7 +87,10 @@
     "GAME_HOST": "hearthcade.app",
     "GAME_ZONE_ID": "696f63e1c098bfd778b39bf941ae69c4",
     "GAMES_BUCKET": "gcp-games",
-    "STRIPE_API_BASE": "https://api.stripe.com"
+    "STRIPE_API_BASE": "https://api.stripe.com",
+    // the AI Gateway every Workers AI call goes through (Cloudflare dashboard > AI > AI Gateway); "" calls Workers AI
+    // directly. A name with no gateway behind it falls back to direct calls and logs the miss (src/ai-gateway.ts).
+    "AI_GATEWAY_ID": "hearthcade"
   }
   // Secrets (wrangler secret put …):
   //   SESSION_SECRET          signs play tokens and consent cookies (required)

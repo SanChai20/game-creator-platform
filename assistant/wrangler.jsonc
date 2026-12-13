@@ -36,6 +36,8 @@
   "vars": {
     "PLAY_ORIGIN": "https://hearthcade.com",
     "CREATOR_ORIGIN": "https://creator.hearthcade.com",
-    "ASSISTANT_THINKING": "off"
+    "ASSISTANT_THINKING": "off",
+    // the AI Gateway every model call goes through; "" calls Workers AI directly (src/ai-gateway.ts)
+    "AI_GATEWAY_ID": "hearthcade"
   }
 }

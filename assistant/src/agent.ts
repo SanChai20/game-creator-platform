@@ -15,6 +15,7 @@ import { StringEnum } from '@earendil-works/pi-ai';
 import { streamSimple as openaiStream } from '@earendil-works/pi-ai/api/openai-completions';
 import { Type } from 'typebox';
 import { cleanDeep, UNTRUSTED_NOTE } from '../../src/mcp/untrusted';
+import { runAi } from '../../src/ai-gateway';
 import { ID_RE, READS, ROLE_TOOLS, readPath, readText, QUERY_KEYS, type Role } from './reads';
 import type { Handoff } from './store';
 import { allDocs, listDocs, pageUrl, readDoc } from './docs';
@@ -67,7 +68,7 @@ export function completionAsStream(out: any): ReadableStream<Uint8Array> {
 }
 
 /** Workers AI through the binding, shaped as the OpenAI Chat Completions endpoint pi's implementation talks to. */
-function aiFetch(env: AEnv, models: string[]): typeof fetch {
+function aiFetch(env: AEnv, models: string[], roleTag = ''): typeof fetch {
   return (async (_url: RequestInfo | URL, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body || '{}'));
     const { model: _m, store: _s, stream_options: _o, max_completion_tokens, ...rest } = body;
@@ -84,10 +85,12 @@ function aiFetch(env: AEnv, models: string[]): typeof fetch {
         if (init?.signal?.aborted) break;
         if (!(await takeCall(env.DB, model, rpm).catch(() => true))) { last = 'platform budget for ' + model + ' spent this minute'; continue; }
         try {
-          const out = await env.AI.run(model as any, req as any).catch(async (e: unknown) => {
+          // through the HearthCade AI Gateway when AI_GATEWAY_ID names one (src/ai-gateway.ts)
+          const meta = { app: 'assistant', role: roleTag };
+          const out = await runAi(env, model, req, meta).catch(async (e: unknown) => {
             // some paths (local development among them) cannot stream: ask once more for the whole answer
             if (busy(0, String((e as Error)?.message || e))) throw e;
-            return completionAsStream(await env.AI.run(model as any, { ...req, stream: false } as any));
+            return completionAsStream(await runAi(env, model, { ...req, stream: false }, meta));
           }) as unknown;
           if (out instanceof ReadableStream) return new Response(out, { headers: { 'content-type': 'text/event-stream' } });
           return new Response(completionAsStream(out), { headers: { 'content-type': 'text/event-stream' } });
@@ -152,7 +155,7 @@ export function hearthcadeExtension(env: AEnv, c: Caller, model: string, hooksOr
     pi.registerProvider('workers-ai', {
       name: 'Workers AI', baseUrl: 'https://workers-ai.binding/v1', apiKey: 'binding', api: 'openai-completions',
       models: [{ id: model, name: model, reasoning: false, input: ['text'], cost: { input: 0.1, output: 0.3, cacheRead: 0, cacheWrite: 0 }, contextWindow: CONTEXT_WINDOW, maxTokens: 4096 }],
-      streamSimple: (m: any, ctx: any, opts: any) => openaiStream(m, ctx, { ...opts, fetch: aiFetch(env, [...new Set([model, env.ASSISTANT_FALLBACK_MODEL || FALLBACK_MODEL])]) }),
+      streamSimple: (m: any, ctx: any, opts: any) => openaiStream(m, ctx, { ...opts, fetch: aiFetch(env, [...new Set([model, env.ASSISTANT_FALLBACK_MODEL || FALLBACK_MODEL])], c.role) }),
     } as any);
 
     const allowed = new Set<string>();

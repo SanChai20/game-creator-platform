@@ -18,6 +18,7 @@ import { stripe } from '../src/stripe';
 import { keyMode } from '../src/stripe-sandbox';
 import { wise, wiseMode, WiseNoBalanceOption, WiseRateLimited, WiseUnknown, type WiseApi } from '../src/wise';
 import { getSettings } from '../src/settings';
+import { write as aiWrite } from '../src/ai';
 import { runJob } from '../src/rankings';
 import { authorizePayout, balanceOf, bindRecipient, disputeExposure, fillProcessingFees, PAYOUT_LEASE, recordChecks, requestPayout, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
 import { acquire, release } from '../src/locks';
@@ -455,6 +456,15 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
 
   if (p === '' && m === 'GET') return new Response(CONSOLE_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   if (p === 'env') return J(await envReport(env));
+  // { gateway?: '<id>' }: one short AI text task (the implementation summary) through the AI layer, with AI_GATEWAY_ID
+  // set to `gateway` when given ('' for none), and the AI Gateway log id the call left (src/ai-gateway.ts)
+  if (p === 'ai' && m === 'POST') {
+    const b = await body(), e = { ...env, ...('gateway' in b ? { AI_GATEWAY_ID: String(b.gateway || '') } : {}) } as Env;
+    const started = Date.now();
+    const r = await aiWrite(e, 'implementation_summary', 'Answer in five words or fewer.', String(b.text || 'Say hello to the HearthCade AI Gateway.'), 40).catch((x) => ({ error: String((x as Error)?.message || x) }));
+    const last = await env.DB.prepare('SELECT model, ok, error FROM ai_calls WHERE at >= ? ORDER BY at DESC LIMIT 3').bind(started).all().catch(() => null);
+    return J({ gateway: e.AI_GATEWAY_ID || null, result: r, logId: (e.AI as any)?.aiGatewayLogId ?? null, calls: last?.results ?? null });
+  }
   if (p === 'user' && m === 'POST') return J(await makeUser(env, ctx, origin, await body()));
   if (p === 'two-factor' && m === 'POST') return J(await twoFactor(env, ctx, origin, String((await body()).user || '')));
   if (p === 'pay' && m === 'POST') return J(await pay(env, ctx, origin, await body()));

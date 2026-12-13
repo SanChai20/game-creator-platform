@@ -12,6 +12,7 @@
 // or creators goes to a model only as data (in the state of a decision, or a user message marked as data), never as
 // instructions, and what comes back is shown to a person or reduced to a number.
 import type { Env } from './env';
+import { runAi } from './ai-gateway';
 
 // ----- prices (USD per million tokens, from the Workers AI pricing page, checked 2026-12-12) ------------------------
 export const PRICES: Record<string, { in: number; out: number }> = {
@@ -80,8 +81,8 @@ export interface Provider {
   id: string;
   matches: (model: string) => boolean;
   available: (env: Env) => boolean;
-  decide: (env: Env, model: string, input: { state: unknown; questions: Record<string, Question> } & Record<string, unknown>) => Promise<CallResult>;
-  text: (env: Env, model: string, messages: { role: 'system' | 'user' | 'assistant'; content: string }[], maxTokens: number) => Promise<CallResult & { text: string | null }>;
+  decide: (env: Env, model: string, input: { state: unknown; questions: Record<string, Question> } & Record<string, unknown>, task?: TaskId) => Promise<CallResult>;
+  text: (env: Env, model: string, messages: { role: 'system' | 'user' | 'assistant'; content: string }[], maxTokens: number, task?: TaskId) => Promise<CallResult & { text: string | null }>;
 }
 const usageOf = (out: any) => {
   const u = out?.usage || {};
@@ -97,16 +98,17 @@ const workersAi: Provider = {
   id: 'workers-ai',
   matches: (m) => m.startsWith('@cf/') || m.startsWith('@hf/'),
   available: (env) => !!env.AI && env.DEPLOY_DRIVER !== 'local',
-  async decide(env, model, input) {
+  // every call goes through the HearthCade AI Gateway when AI_GATEWAY_ID names one (src/ai-gateway.ts)
+  async decide(env, model, input, task) {
     // the decision models take their short name in the body ("clef", "clef-flash", "clef-omni")
-    const out = await env.AI!.run(model as any, { model: model.split('/').pop(), ...input } as any) as any;
+    const out = await runAi(env, model, { model: model.split('/').pop(), ...input }, { app: 'platform', task: task || '' });
     return { out, ...usageOf(out) };
   },
-  async text(env, model, messages, maxTokens) {
+  async text(env, model, messages, maxTokens, task) {
     const req: Record<string, unknown> = { messages, max_tokens: maxTokens };
     if (/gpt-oss/.test(model)) req.reasoning = { effort: 'low' };
     else req.chat_template_kwargs = { enable_thinking: false };
-    const out = await env.AI!.run(model as any, req as any) as any;
+    const out = await runAi(env, model, req, { app: 'platform', task: task || '' });
     return { out, text: textOf(out), ...usageOf(out) };
   },
 };
@@ -189,7 +191,7 @@ export function validAnswers(questions: Record<string, Question>, answers: any):
 /** A decision task: the answers, and the model that gave them. */
 export async function decide(env: Env, task: TaskId, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown> = {}, models?: string[]): Promise<{ answers: Record<string, Answer>; model: string } | null> {
   const r = await runTask(env, task, async (p, model) => {
-    const c = await p.decide(env, model, { state, questions, ...extra });
+    const c = await p.decide(env, model, { state, questions, ...extra }, task);
     return { value: validAnswers(questions, c.out?.answers), tokensIn: c.tokensIn, tokensOut: c.tokensOut };
   }, models);
   return r ? { answers: r.value, model: r.model } : null;
@@ -213,7 +215,7 @@ export const TEXT_MODEL = AI_TASKS.implementation_summary.models[0];
 export async function write(env: Env, task: TaskId, system: string, data: string, maxTokens?: number): Promise<{ text: string; model: string } | null> {
   const messages = [{ role: 'system' as const, content: system }, { role: 'user' as const, content: data }];
   const r = await runTask(env, task, async (p, model) => {
-    const c = await p.text(env, model, messages, maxTokens || (AI_TASKS[task] as AiTask).maxTokens || 700);
+    const c = await p.text(env, model, messages, maxTokens || (AI_TASKS[task] as AiTask).maxTokens || 700, task);
     return { value: c.text, tokensIn: c.tokensIn, tokensOut: c.tokensOut };
   });
   return r ? { text: r.value, model: r.model } : null;
