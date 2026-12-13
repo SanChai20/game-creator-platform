@@ -161,6 +161,10 @@ export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<bo
     console.warn('sale earnings held', a.item || 'game', id, a.amountMismatch);
     await moneyAlertMail(env, 'a checkout was paid at another amount than its order', [`Sale ${id} (${a.paymentIntent || a.providerRef}): ${a.amountMismatch}.`, 'The buyer has the item; the sale\'s earnings are held until an admin releases them.']).catch(() => 0);
   }
+  // a Checkout opened before the switch to GBP and paid after it (daily payment check): the creator is owed a share that
+  // is settled by hand under the cutover plan, so the admins are told at once rather than the sale passing unnoticed
+  if (!gbp && a.provider === 'stripe' && price > 0)
+    await moneyAlertMail(env, 'a sale in another currency than GBP was paid', [`Sale ${id} (${a.paymentIntent || a.providerRef}): ${price} ${currency.toUpperCase()} minor units for ${a.title}, owner ${a.ownerId}.`, 'No creator share was credited: settle it by hand under the GBP cutover plan.']).catch(() => 0);
   if (gbp && creator > 0) await saleRisk(env, s, a.item || 'game', id);
   return true;
 }
@@ -269,9 +273,11 @@ async function reversePurchase(env: Env, item: Item, where: { paymentIntent?: st
       : env.DB.prepare(`UPDATE ${it.table} SET status = ?, refunded_at = ?, refund_token = ?, refunded_cents = price_cents WHERE id = ? AND status = 'paid' AND dispute_open_at IS NULL`).bind(status, t, tok, p.id),
     // what is still credited for the sale is taken back, on the sale's own review period (or now, once it has passed);
     // once paid out, it is carried as an offset against future earnings (the balance goes below zero)
+    // in the currency the share was credited in (daily payment check: a sale from before the GBP switch is never taken
+    // back as pence); a share credited in more than one currency is left for an admin rather than summed across them
     env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
-        SELECT ?1, ?2, -SUM(amount_cents), ?3, ?4, MAX(MAX(available_at), ?5), ?5, ?6, ?8 FROM creator_ledger WHERE ref = ?3
-        HAVING SUM(amount_cents) > 0 AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ?3 AND refund_token = ?7)`)
+        SELECT ?1, ?2, -SUM(amount_cents), ?3, ?4, MAX(MAX(available_at), ?5), ?5, COALESCE(MIN(currency), ?6), ?8 FROM creator_ledger WHERE ref = ?3
+        HAVING SUM(amount_cents) > 0 AND COUNT(DISTINCT COALESCE(currency, ?6)) = 1 AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ?3 AND refund_token = ?7)`)
       .bind(p.owner_id, kind, p.id, status === 'refunded' ? 'Refunded sale' : 'Disputed sale (chargeback)', t, CURRENCY, tok, `${ev}:${p.id}`),
     ...(gbp && rest.gross > 0 ? journal(env, p.id, ev, [['creator_payable', rest.creator], ['platform_commission', rest.platform], ['tax_payable', rest.tax], ['platform_subsidy', -rest.subsidy], ['stripe_clearing', -(rest.creator + rest.platform + rest.tax - rest.subsidy)]], { guard, at: t }) : []),
     ...(disputed ? [] : [env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)]),
@@ -297,8 +303,8 @@ async function refundDisputed(env: Env, item: Item, p: SaleRow): Promise<boolean
     env.DB.prepare(`UPDATE ${it.table} SET status = 'refunded', refunded_at = ?, refund_token = ?, refunded_cents = price_cents, dispute_open_at = NULL WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL`).bind(t, tok, p.id),
     // anything still credited for the sale (there should be nothing) is taken back as for any full refund
     env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
-        SELECT ?1, 'refund', -SUM(amount_cents), ?2, 'Refunded sale', MAX(MAX(available_at), ?3), ?3, ?4, ?6 FROM creator_ledger WHERE ref = ?2
-        HAVING SUM(amount_cents) > 0 AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ?2 AND refund_token = ?5)`)
+        SELECT ?1, 'refund', -SUM(amount_cents), ?2, 'Refunded sale', MAX(MAX(available_at), ?3), ?3, COALESCE(MIN(currency), ?4), ?6 FROM creator_ledger WHERE ref = ?2
+        HAVING SUM(amount_cents) > 0 AND COUNT(DISTINCT COALESCE(currency, ?4)) = 1 AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ?2 AND refund_token = ?5)`)
       .bind(p.owner_id, p.id, t, CURRENCY, tok, `refund:${tok}:${p.id}`),
     env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok),
     env.DB.prepare("UPDATE refund_requests SET status = 'refunded', decided_at = COALESCE(decided_at, ?), decided_by = COALESCE(decided_by, 'payment') WHERE purchase_id = ? AND status IN ('pending', 'refunding') AND EXISTS (SELECT 1 FROM purchases WHERE id = ? AND refund_token = ?)").bind(t, p.id, p.id, tok),

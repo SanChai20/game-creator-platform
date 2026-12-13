@@ -6627,5 +6627,6 @@
   "The refund failed, so no money went back yet. The platform will look at it.": "환불에 실패해 아직 돈이 돌아가지 않았습니다. 플랫폼이 확인합니다.",
   "This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again tomorrow.": "지금은 이 커버를 검토할 수 없어 저장하지 않았습니다. 현재 커버는 그대로 유지됩니다. 내일 다시 시도해 주세요.",
   "Your payee details were not approved, so your games and build skills cannot be sold. Contact the platform if you think this is wrong.": "수취인 정보가 승인되지 않아 게임과 빌드 스킬을 판매할 수 없습니다. 잘못되었다고 생각되면 플랫폼에 문의해 주세요.",
-  "Record the date the W-8 was signed before approving the tax review.": "세무 검토를 승인하기 전에 W-8 서명일을 기록하세요."
+  "Record the date the W-8 was signed before approving the tax review.": "세무 검토를 승인하기 전에 W-8 서명일을 기록하세요.",
+  "{label}: must be 0 (free) or at least {min} pence, the smallest card payment.": "{label}: 0(무료)이거나 최소 카드 결제 금액인 {min}펜스 이상이어야 합니다."
 }

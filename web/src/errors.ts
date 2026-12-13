@@ -427,6 +427,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "settings.unknown_setting": (p) => t("Unknown setting: {k}.", "未知设置：{k}。", p),
   "settings.must_off": (p) => t("{label}: must be on or off.", "{label}：必须是开或关。", p),
   "settings.must_whole_number_from": (p) => t("{label}: must be a whole number from 0 to {max}.", "{label}：必须是 0 到 {max} 之间的整数。", p),
+  "settings.license_price_min": (p) => t("{label}: must be 0 (free) or at least {min} pence, the smallest card payment.", "{label}：必须为 0（免费）或至少 {min} 便士，即最小的银行卡付款金额。", p),
   "settings.must_number_from_0": (p) => t("{label}: must be a number from 0 to {max}.", "{label}：必须是 0 到 {max} 之间的数字。", p),
   "settings.must_one": (p) => t("{label}: must be one of {def}.", "{label}：必须是 {def} 之一。", p),
   "skills.translation_must_description_content": (p) => t("Translation for \"{trLang}\" must be {description, content} with non-empty Markdown content.", "“{trLang}”的翻译必须是 {description, content}，且 Markdown 内容不能为空。", p),
