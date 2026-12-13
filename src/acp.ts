@@ -21,8 +21,8 @@ import { AppError, bad, notFound, type Env, type User } from './env';
 import { clientNet, loginIdOf, rateLimit, requireUser, userById, type AppVariables } from './auth';
 import { confirmedUntil } from './email-auth';
 import { dropGrantLinks } from './grant-links';
-import { revokeAccountAccess } from './acp-control';
-export { revokeAccountAccess };
+import { linkFits, revokeAccountAccess, revokeLicensedAccess, workbenchProjects } from './acp-control';
+export { revokeAccountAccess, revokeLicensedAccess, workbenchProjects };
 import { getSettings } from './settings';
 import { b64u, now, sha256, token } from './util';
 import { listSelectableProjects, parseStoredProjectIds, resolveAllowedProjects } from './mcp/scope';
@@ -100,6 +100,9 @@ export function systemPrompt(origin: string, user: User, projects: { title: stri
 /** The platform plugins' briefing with every switch on (what an agent is told when the hub cannot be asked). */
 const DEFAULT_BRIEFING = Plg.platformBriefing(Plg.contributionsFor(BUILTIN_PLUGINS, [], null));
 
+const LICENSE_REQUIRED = () => new AppError(403, 'The workbench is part of the creator console: get a creator license first.', 'license_required');
+const INVITED_ONLY = () => new AppError(403, 'Without a creator license, the workbench works only on the projects you were invited to. Connect this machine again and choose those projects.', 'license_invited_only');
+
 async function linkBySecret(env: Env, req: Request, allowInactive = false): Promise<{ link: LinkRow; user: User }> {
   const h = req.headers.get('authorization') || '';
   const secret = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
@@ -110,7 +113,9 @@ async function linkBySecret(env: Env, req: Request, allowInactive = false): Prom
   if (!user || (user.status as string) === 'deleted') throw new AppError(403, 'This account is not active.', 'forbidden');
   if (!allowInactive) {
     if (user.status !== 'active') throw new AppError(403, 'This account is not active.', 'forbidden');
-    if (!user.creator) throw new AppError(403, 'The workbench is part of the creator console: get a creator license first.', 'license_required');
+    const scope = await workbenchProjects(env, user);
+    if (!scope) throw LICENSE_REQUIRED();
+    if (!linkFits(scope, link.project_ids)) throw INVITED_ONLY();
   }
   return { link, user };
 }
@@ -342,7 +347,8 @@ export function acpMachine(exchange: TokenExchange) {
     const claim = await c.env.DB.prepare("UPDATE acp_pairs SET status = 'used' WHERE id = ? AND status = 'approved'").bind(id).run();
     if (!claim.meta.changes) return c.json({ error: 'expired_token' }, 400, noStore);
     const user = row.user_id ? await userById(c.env, row.user_id) : null;
-    if (!user || user.status !== 'active' || !user.creator) return c.json({ error: 'access_denied' }, 400, noStore);
+    const scope = user && user.status === 'active' ? await workbenchProjects(c.env, user) : null;
+    if (!user || !scope || !linkFits(scope, row.project_ids)) return c.json({ error: 'access_denied' }, 400, noStore);
     const secret = 'hcw_' + token(32), linkId = 'acl_' + token(12);
     await c.env.DB.prepare('INSERT INTO acp_links (id, user_id, secret_hash, host, os, project_ids, created_at, last_used_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .bind(linkId, user.id, await sha256(secret), row.host, row.os, row.project_ids, t, t, t + LINK_TTL_DAYS * 86400_000).run();
@@ -477,17 +483,22 @@ export function acpMachine(exchange: TokenExchange) {
 
 // ----- the console's endpoints: /api/acp --------------------------------------------------------------------------------
 export const acpApi = new Hono<App>();
-function creatorOnly(c: Context<App>): User {
+/** The signed-in account, if it may use the workbench (a creator license, or invited to someone's project), and the
+ *  projects it may use it on. */
+async function creatorOnly(c: Context<App>): Promise<User & { scope: 'all' | string[] }> {
   const u = requireUser(c as any);
-  if (!u.creator) throw new AppError(403, 'The workbench is part of the creator console: get a creator license first.', 'license_required');
-  return u;
+  const scope = await workbenchProjects(c.env, u);
+  if (!scope) throw LICENSE_REQUIRED();
+  return { ...u, scope };
 }
+/** The projects the account may pick for the workbench. */
+const pickable = async (env: Env, u: User & { scope: 'all' | string[] }) => (await listSelectableProjects(env, u.id)).filter((p) => u.scope === 'all' || u.scope.includes(p.id));
 
 acpApi.get('/overview', async (c) => {
-  const u = creatorOnly(c), origin = c.get('origin');
+  const u = await creatorOnly(c), origin = c.get('origin');
   const [links, projects] = await Promise.all([
     c.env.DB.prepare('SELECT id, host, os, project_ids, created_at, last_used_at, expires_at FROM acp_links WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY COALESCE(last_used_at, created_at) DESC LIMIT 50').bind(u.id, now()).all<LinkRow>(),
-    listSelectableProjects(c.env, u.id),
+    pickable(c.env, u),
   ]);
   const title = new Map(projects.map((p) => [p.id, p]));
   return c.json({
@@ -502,7 +513,7 @@ acpApi.get('/overview', async (c) => {
 });
 
 async function pendingPair(c: Context<App>): Promise<PairRow> {
-  const u = creatorOnly(c);
+  const u = await creatorOnly(c);
   await rateLimit(c.env, 'acpcode:' + u.id, 30, 600);
   const code = normalizePairCode(c.req.param('code') || '');
   if (!code) throw bad('That code is not complete. It looks like ABCD-EFGH.');
@@ -511,12 +522,12 @@ async function pendingPair(c: Context<App>): Promise<PairRow> {
   return row;
 }
 acpApi.get('/pair/:code', async (c) => {
-  const row = await pendingPair(c), u = creatorOnly(c);
+  const row = await pendingPair(c), u = await creatorOnly(c);
   const here = placeOf(c.req.raw).country, elsewhere = !!(row.req_country && here && row.req_country !== here);
-  return c.json({ code: row.code, host: row.host, agent: row.agent, cwd: row.cwd, os: row.os, from: row.req_place, elsewhere, created_at: row.created_at, expires_at: row.expires_at, projects: (await listSelectableProjects(c.env, u.id)).slice(0, 500) });
+  return c.json({ code: row.code, host: row.host, agent: row.agent, cwd: row.cwd, os: row.os, from: row.req_place, elsewhere, created_at: row.created_at, expires_at: row.expires_at, projects: (await pickable(c.env, u)).slice(0, 500), invited_only: u.scope !== 'all' });
 });
 acpApi.post('/pair/:code', async (c) => {
-  const row = await pendingPair(c), u = creatorOnly(c);
+  const row = await pendingPair(c), u = await creatorOnly(c);
   const b = await c.req.json<{ decision?: string; project_scope?: string; project_ids?: string[] }>().catch(() => ({} as { decision?: string; project_scope?: string; project_ids?: string[] }));
   if (b.decision !== 'approve' && b.decision !== 'deny') throw bad('decision must be "approve" or "deny".');
   const status = b.decision === 'approve' ? 'approved' : 'denied';
@@ -525,14 +536,19 @@ acpApi.post('/pair/:code', async (c) => {
   if (status === 'approved' && !(await confirmedUntil(c.env, await loginIdOf(c.req.raw)))) throw new AppError(403, 'Confirm it is you first.', 'confirm_required');
   let ids: string | null = null;
   // Every game only when asked for in so many words; anything else names the games (none named: refused, never "all").
-  if (status === 'approved' && b.project_scope !== 'all') ids = JSON.stringify(await resolveAllowedProjects(c.env, u.id, b.project_ids));
+  if (status === 'approved' && b.project_scope === 'all' && u.scope !== 'all') throw INVITED_ONLY();
+  if (status === 'approved' && b.project_scope !== 'all') {
+    const chosen = await resolveAllowedProjects(c.env, u.id, b.project_ids);
+    if (u.scope !== 'all' && !chosen.every((id) => u.scope.includes(id))) throw INVITED_ONLY();
+    ids = JSON.stringify(chosen);
+  }
   const r = await c.env.DB.prepare("UPDATE acp_pairs SET status = ?, user_id = ?, project_ids = ? WHERE id = ? AND status = 'pending' AND expires_at > ?").bind(status, u.id, ids, row.id, now()).run();
   if (!r.meta.changes) throw notFound('That code is not valid any more. Run the command again.');
   return c.json({ ok: true, status });
 });
 
 acpApi.delete('/links/:id', async (c) => {
-  const u = creatorOnly(c), id = c.req.param('id');
+  const u = await creatorOnly(c), id = c.req.param('id');
   // the machine and every run of it end in one write: the runs are then all marked stopped, so each grant they hold is
   // a to-do that retryAcpRevokes finishes even if this request is cut off halfway
   const t = now();
@@ -556,7 +572,7 @@ acpApi.delete('/links/:id', async (c) => {
 });
 
 acpApi.get('/ws', async (c) => {
-  const u = creatorOnly(c);
+  const u = await creatorOnly(c);
   // a WebSocket carries the cookie from any site: only our own pages may open one (cross-site WebSocket hijacking)
   const o = c.req.header('origin'), sites = c.get('sites');
   // The Workbench is a Creator page: the store (where players' content is) and the admin site never open one (audit
@@ -897,7 +913,10 @@ export class AcpHub extends DurableObject<Env> {
   private async check(uid: string) {
     if (!uid) return;
     const user = await userById(this.env, uid);
-    if (!user || user.status !== 'active' || !user.creator) { await this.closeAccount(); return; }
+    const scope = user && user.status === 'active' ? await workbenchProjects(this.env, user) : null;
+    if (!user || !scope) { await this.closeAccount(); return; }
+    // without a license (it lapsed): only the runs of machines paired for projects the account was invited to go on
+    if (scope !== 'all') await this.closeRunsOutside(scope);
     await this.checkRuns();
     const views = this.views();
     if (!views.length) return;
@@ -913,6 +932,16 @@ export class AcpHub extends DurableObject<Env> {
     const gone = new Set((await this.env.DB.prepare('SELECT b.id FROM acp_bridges b LEFT JOIN acp_links l ON l.id = b.link_id WHERE b.id IN (SELECT value FROM json_each(?)) AND (b.stopped_at IS NOT NULL OR l.id IS NULL OR l.revoked_at IS NOT NULL)').bind(JSON.stringify(ids)).all<{ id: string }>()).results.map((r) => r.id));
     const drop = runs.filter((b) => gone.has(b.t.id));
     for (const b of drop) this.retire(b.ws, 4401, 'This machine was disconnected.');
+    if (drop.length) { this.announce(); await this.syncTeams(drop.map((b) => teamPlace(b.t.link, b.t.meta))).catch(() => {}); }
+    return drop.length;
+  }
+  /** Runs of machines paired for more than the projects the account may use now (its license lapsed) close; the rest go on. */
+  async closeRunsOutside(scope: string[]): Promise<number> {
+    const runs = this.bridges();
+    if (!runs.length) return 0;
+    const links = new Map((await this.env.DB.prepare('SELECT id, project_ids FROM acp_links WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify([...new Set(runs.map((b) => b.t.link).filter(Boolean))])).all<{ id: string; project_ids: string | null }>()).results.map((l) => [l.id, l.project_ids]));
+    const drop = runs.filter((b) => !linkFits(scope, links.get(b.t.link || '') ?? null));
+    for (const b of drop) this.retire(b.ws, CLOSE.accountOff, 'Without a creator license, the workbench works only on the projects you were invited to.');
     if (drop.length) { this.announce(); await this.syncTeams(drop.map((b) => teamPlace(b.t.link, b.t.meta))).catch(() => {}); }
     return drop.length;
   }

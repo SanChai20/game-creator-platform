@@ -6944,5 +6944,7 @@
   "You are preparing this for the project's owner, who is always the one paid: the person or company named here must be the owner. The owner confirms it, with their own declarations, before anything changes.": "プロジェクトのオーナーのために準備しています。支払いを受けるのは常にオーナーなので、ここに記入する個人または会社はオーナーでなければなりません。オーナー本人が確認し申告するまで何も変わりません。",
   "Payee: {name} ({kind}), {country}, paid in {cur}, tax form {form}": "受取人：{name}（{kind}）、{country}、{cur} で受取、税務書類 {form}",
   "Payout account: {type}{last4} in the name of {name}, paid in {cur}": "受取口座：{type}{last4}、名義 {name}、{cur} で受取",
-  "The owner's tax form is {form}. Only the owner signs it.": "オーナーの税務書類は {form} です。署名できるのはオーナー本人だけです。"
+  "The owner's tax form is {form}. Only the owner signs it.": "オーナーの税務書類は {form} です。署名できるのはオーナー本人だけです。",
+  "Without a creator license, the workbench works only on the projects you were invited to. Connect this machine again and choose those projects.": "クリエイターライセンスがない場合、ワークベンチは招待されたプロジェクトでのみ使えます。このマシンを接続し直して、それらのプロジェクトを選んでください。",
+  "Without a creator license, the workbench works only on the projects you were invited to. Pick them below.": "クリエイターライセンスがない場合、ワークベンチは招待されたプロジェクトでのみ使えます。下で選んでください。"
 }

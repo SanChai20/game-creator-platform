@@ -97,7 +97,7 @@ Built in stages, each merged when its checks pass: (1) the model, one server che
 page's grid and invitations; (2) the sidebar split and the project switcher listing shared projects; (3) each area opened
 by permission in the console (buyer messages with refund requests, store and community, data, pricing); (4) the activity
 log; (5) per-project ledgers, the project finance view, payout delegation with the owner's confirmation; (6) agent
-connections narrowed per area, the workbench for members. Until a stage lands, its console pages stay the owner's. Stages 2, 3 and 4 are live. Members (licensed or not) open the console
+connections narrowed per area, the workbench for members. Until a stage lands, its console pages stay the owner's. Stages 2 to 6 are live. Members (licensed or not) open the console
 for their projects (`team` on `/api/me`); the sidebar's This project section lists each area at read or edit. The
 console routes check the same table (`accessProject(..., action)` in `src/routes/api.ts`): store and community
 (cover, coming soon, playtests, devlogs, shelf request; board, clips and levels moderation through `viewer.mod` in
@@ -138,6 +138,14 @@ mail, risk check and sanctions screening) or rejects. One pending change per kin
 preparer loses finance edit, the project is removed, or the owner is locked or in final settlement; the new recipient
 of a closed change is deactivated if nothing uses it. `GET /console/projects/:id/payout` shows status at finance read,
 plus payee and masked account at edit. Audit rows for payout routes are sensitive and never keep the request body.
+
+Agents and the workbench (stage 6): every MCP tool is checked per project and per area (`TOOL_NEEDS` in
+`src/mcp/scope.ts`); `buyer_messages` takes `project` so a member lists one game's conversations (buyers read; draft
+needs buyers edit, saved for the owner's case). The workbench (`workbenchProjects` in `src/acp-control.ts`, checked in `src/acp.ts`): a creator license
+opens it for every project; without one, only for the live projects the account was invited to, never its own. Pairing
+a computer then needs those projects named (no "all"), and a machine paired for more is refused. A license that ends
+calls `revokeLicensedAccess`: with no invited projects everything stops as before (`revokeAccountAccess`), otherwise
+only runs of machines paired for more than the invited projects stop; the hub closes the same ones at its next check.
 
 ## Workspaces and versions
 

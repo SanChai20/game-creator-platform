@@ -67,6 +67,8 @@ both check it, and the creator assistant reads the guide.
 - Direct refunds only by the owner, admins, and members with both buyers edit and finance edit; others only request.
 - Only creating a project needs a creator license. Members without one may use the workbench, only for projects they
   are invited to; the creator assistant stays licence-only.
+  (`workbenchProjects` and `revokeLicensedAccess` in `src/acp-control.ts`: a lapsed licence stops only machines paired beyond
+  the invited projects.)
 - Invitees must already have an account; invitation is by email, and a joined project stays in the member's project
   list. Projects are never transferred.
 - No MCP tool moves money or touches payout or tax details.
