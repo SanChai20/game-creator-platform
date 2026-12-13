@@ -25,7 +25,8 @@ import { hostId, hostingProblems } from '../hosting';
 import { decideRequest, setGameStorage, MB } from '../storage';
 import { addDays, dayOf, now, rid } from '../util';
 import { currentPicks, JOBS } from '../rankings';
-import { requireConfirmed, takeOffline } from './api';
+import { requireConfirmed } from './api';
+import { isCategory, takedownGame, takeOffline, VIOLATIONS } from '../takedown';
 import { grantLicense, isPlan, revokeLicense } from '../license';
 import { acpControl, revokeAccountAccess } from '../acp-control';
 import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
@@ -270,12 +271,6 @@ admin.get('/games', async (c) => {
   return c.json({ total: total?.n || 0, per_page: pg.per_page, games: rows.results.map((g) => ({ ...g, cover: g.cover_key ? `${c.get('origin')}/api/media/${g.cover_key}` : null })) });
 });
 
-const TAKEDOWN = ['infringing', 'illegal', 'fraud', 'minor'] as const;
-type Takedown = typeof TAKEDOWN[number];
-const TAKEDOWN_LABEL: Record<Takedown, string> = { infringing: 'Removed for infringing material', illegal: 'Removed for illegal content', fraud: 'Removed: the game does not work as sold', minor: 'Taken offline until fixed' };
-/** How far back a takedown for infringing, illegal or fraudulent content refunds buyers (owner decision 2026-12-13). */
-export const TAKEDOWN_REFUND_DAYS = 60;
-
 admin.patch('/games/:id', async (c) => {
   const p = await getProject(c.env, c.req.param('id')), b = await c.req.json<Record<string, any>>().catch(() => ({} as Record<string, any>));
   if (!p) throw notFound();
@@ -287,29 +282,13 @@ admin.patch('/games/:id', async (c) => {
     if (b.shelf === 'main') await closeShelfRequestsStmt(c.env, p.id).run();
   }
   if (b.action === 'offline' && p.status === 'live') await takeOffline(c.env, p, 'admin');
-  // A takedown for a violation (owner decision 2026-12-13), by what was wrong:
-  //   infringing, illegal or fraudulent (the game does not really work): removed, and the buyers of its last 60 days are
-  //   refunded by the removal-refund job; the game's earnings not yet withdrawn are held, so the refunds come out of them
-  //   minor and fixable: taken offline, nothing refunded, its buyers keep playing; a fixed, newer version may go live
+  // A takedown for a violation, by its category (owner decisions 2026-12-13, src/takedown.ts VIOLATIONS)
   if (b.action === 'takedown') {
-    const why = String(b.reason || '').trim().slice(0, 300), cat = String(b.category || '');
-    if (!TAKEDOWN.includes(cat as Takedown)) throw bad('Choose what was wrong: infringing, illegal, fraud or minor.');
+    const why = String(b.reason || '').trim().slice(0, 300), cat = b.category;
+    if (!isCategory(cat)) throw bad('Choose what was wrong: one of the violation categories.');
     if (!why) throw bad('Give the reason shown to its creator.');
-    const t = now();
-    if (cat === 'minor') {
-      if (p.status !== 'live' && p.status !== 'offline') throw bad('Only a live or offline game can be taken down for a fixable problem.');
-      await c.env.DB.prepare('UPDATE projects SET violation_version = MAX(COALESCE(violation_version, 0), COALESCE(live_version, 0)) WHERE id = ?').bind(p.id).run();
-      if (p.status === 'live') await takeOffline(c.env, p, 'admin', `Taken offline until fixed (${why})`.slice(0, 300));
-      else await logEvent(c.env, p.id, 'offline', `Held offline until fixed (${why})`.slice(0, 300), p.live_version, 'admin');
-      return c.json({ ok: true, refunded_from: null });
-    }
-    const since = t - TAKEDOWN_REFUND_DAYS * 86400000;
-    await c.env.DB.prepare("UPDATE projects SET status = 'removed', removed_reason = ?, removal_refunds = ?, removal_refund_since = ?, owners_only = 0, updated_at = ? WHERE id = ?")
-      .bind(`${TAKEDOWN_LABEL[cat as Takedown]}: ${why}`.slice(0, 300), p.price_cents > 0 ? 1 : 0, since, t, p.id).run();
-    await undeployGame(c.env, p.id, 'live'); await undeployGame(c.env, p.id, 'preview');
-    const held = await holdGameEarnings(c.env, p.owner_id, p.id, `takedown: ${cat}`);
-    await logEvent(c.env, p.id, 'removed', `${TAKEDOWN_LABEL[cat as Takedown]}: ${why}; purchases since ${new Date(since).toISOString().slice(0, 10)} refunded`.slice(0, 300), null, 'admin');
-    return c.json({ ok: true, refunded_from: since, held });
+    if (VIOLATIONS[cat].severity !== 'serious' && p.status !== 'live' && p.status !== 'offline') throw bad('Only a live or offline game can be taken down for a fixable problem.');
+    return c.json({ ok: true, ...(await takedownGame(c.env, p, cat, why, 'admin', (o, g, r) => holdGameEarnings(c.env, o, g, r))) });
   }
   if (b.action === 'remove') {
     // A removed game cannot be played, so its buyers are refunded (audit H6): every paid purchase that is not a gift, by

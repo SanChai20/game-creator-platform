@@ -20,6 +20,33 @@ These are the owner's standing requirements. They apply to every agent working i
 - Target anomalies only. Never add blanket limits that block or slow normal sales, payouts or refunds.
 - When something is flagged, hold only the flagged items; everything else keeps flowing.
 
+## Violation categories (owner decisions, 2026-12-13)
+
+A violation is the creator breaking the platform's rules, so the creator bears its cost. The categories live in
+`src/takedown.ts` (`VIOLATIONS`); the admin takedown dialog and the risk review's content findings use the same list.
+
+| Category | Severity | Points to it |
+| --- | --- | --- |
+| `illegal` | serious | Clef verdict `dangerous` (sexual content involving minors, illegal trade, self-harm promotion, real people) |
+| `infringing` | serious | originality check (a copy), a valid copyright notice |
+| `fraud` | serious | Clef verdict `scam`; the game does not boot or is not playable as sold |
+| `malware` | serious | Clef verdict `deceptive`; conduct check (downloads, password fields, sign-in imitation) |
+| `hate` | serious | Clef verdict `hate` |
+| `undeclared_mature` | buyer harm | Clef sexual or violence answer above what the version declares |
+| `misleading` | buyer harm | the listing does not match the game |
+| `broken` | buyer harm | a feature the listing sells does not work |
+| `offplatform_money` | buyer harm | Clef verdict `money`; the off-platform payment finding |
+| `minor` | minor | metadata, cover or declaration gaps that did not harm buyers |
+
+- Serious: the game is removed. Buyer harm: taken offline; only a fixed, newer version may go live. Both hold the game's
+  earnings not yet withdrawn (exactly the unwithdrawn part of each sale) and refund buyers of the last 60 days, from the
+  held earnings first, then the creator's other and future earnings (a shortfall is an offset). The payment fee Stripe
+  keeps on each refund is charged to the creator.
+- Minor: taken offline until a fixed version is published; no refund; buyers keep playing.
+- A buyer who broke the rules (a suspended account) is not refunded; a disputed payment is decided by its dispute.
+- A creator taking a game offline themselves only stops sales: buyers keep playing it.
+- Sexualised minors is always `illegal`.
+
 ## Money-moving flows
 
 Covers payout funding, refunds, webhooks, the ledger, balances and cron jobs.

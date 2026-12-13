@@ -6,6 +6,7 @@ import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
 import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { siteUrl } from '../site';
 import { AdminRisk } from './AdminRisk';
+import { VIOLATION_CATEGORIES, violationEffect } from './violations';
 
 const MB = 1024 * 1024;
 const ADMIN_PAGE_SIZE = 15;
@@ -607,28 +608,20 @@ function DailyChallenges() {
   );
 }
 
-/** A takedown for a violation (owner decision 2026-12-13): what was wrong decides whether buyers are refunded. */
+/** A takedown for a violation (owner decisions 2026-12-13): its category decides whether buyers are refunded. */
 function TakedownDialog({ down, set, busy, onDone }: { down: { g: any; category: string; reason: string }; set: (d: { g: any; category: string; reason: string } | null) => void; busy: boolean; onDone: (body: Record<string, unknown>, msg: string) => void }) {
-  const what: Record<string, string> = {
-    minor: t('Taken offline until a fixed version is published. Nothing is refunded; buyers keep playing.', '下线，直到发布修正后的新版本。不退款，已购玩家照常可玩。'),
-    infringing: t('Removed. Buyers of the last 60 days are refunded from the game\'s held earnings.', '移除。近 60 天内的买家全额退款，从该游戏被冻结的收益中扣除。'),
-    illegal: t('Removed. Buyers of the last 60 days are refunded from the game\'s held earnings.', '移除。近 60 天内的买家全额退款，从该游戏被冻结的收益中扣除。'),
-    fraud: t('Removed. Buyers of the last 60 days are refunded from the game\'s held earnings.', '移除。近 60 天内的买家全额退款，从该游戏被冻结的收益中扣除。'),
-  };
-  const send = () => onDone({ action: 'takedown', category: down.category, reason: down.reason }, down.category === 'minor' ? t('Game taken offline until fixed.', '游戏已下线，待修正。') : t('Game removed; refunds are on their way.', '游戏已移除，退款处理中。'));
+  const cats = VIOLATION_CATEGORIES(), sev = cats.find(([k]) => k === down.category)?.[2] || 'minor';
+  const send = () => onDone({ action: 'takedown', category: down.category, reason: down.reason }, sev === 'minor' ? t('Game taken offline until fixed.', '游戏已下线，待修正。') : t('Game taken down; refunds are on their way.', '游戏已下架，退款处理中。'));
   return (
     <Modal onClose={() => set(null)} title={t('Take down "{title}"', '下架《{title}》', { title: down.g.title })} footer={<>
       <Button variant="ghost" onClick={() => set(null)}>{t('Cancel', '取消')}</Button>
-      <Button variant="danger" disabled={busy || !down.reason.trim()} onClick={send}>{down.category === 'minor' ? t('Take offline', '下线') : t('Remove and refund', '移除并退款')}</Button>
+      <Button variant="danger" disabled={busy || !down.reason.trim()} onClick={send}>{sev === 'minor' ? t('Take offline', '下线') : t('Take down and refund', '下架并退款')}</Button>
     </>}>
       <div className="ap-flow">
         <Select value={down.category} onChange={(e) => set({ ...down, category: e.target.value })}>
-          <option value="minor">{t('Minor, can be fixed', '轻微违规，可修正')}</option>
-          <option value="infringing">{t('Infringes someone\'s rights', '侵权')}</option>
-          <option value="illegal">{t('Illegal content', '违法内容')}</option>
-          <option value="fraud">{t('Fraud: the game does not work as sold', '诈骗：游戏无法按描述游玩')}</option>
+          {cats.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
         </Select>
-        <Notice>{what[down.category]}</Notice>
+        <Notice>{violationEffect(sev)}</Notice>
         <Input value={down.reason} onChange={(e) => set({ ...down, reason: e.target.value })} placeholder={t('The reason shown to its creator', '向创作者显示的原因')} />
       </div>
     </Modal>

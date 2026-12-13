@@ -18,6 +18,7 @@ import { AppError, notFound, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { applyDispute, journal, partialRefund, refundPurchase, restoreRefund, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
 import { withLease } from './locks';
+import { chargeTakedownFees } from './takedown';
 import { moneyAlertMail, refundDecidedMail, refundFailedMail, refundReceivedMail, saleRefundedMail } from './mail';
 import { stripe } from './stripe';
 import { now, rid } from './util';
@@ -779,15 +780,20 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
   // The game stays on the list until those finish too (`open`), so a refund that fails later is sent again from here.
   // a removal for infringing, illegal or fraudulent content refunds the purchases of its last 60 days only (owner
   // decision 2026-12-13, projects.removal_refund_since); other removals every purchase
-  const open = "p.status = 'paid' AND p.gifted_by IS NULL AND p.provider = 'stripe' AND p.price_cents > 0 AND p.refund_job_attempts < ?2 AND p.created_at >= COALESCE((SELECT g2.removal_refund_since FROM projects g2 WHERE g2.id = p.project_id), 0)";
+  const open = "p.status = 'paid' AND p.gifted_by IS NULL AND p.provider = 'stripe' AND p.price_cents > 0 AND p.refund_job_attempts < ?2 AND p.created_at >= COALESCE((SELECT g2.removal_refund_since FROM projects g2 WHERE g2.id = p.project_id), 0)"
+    // a takedown does not refund a buyer who broke the rules themselves (a suspended account; src/takedown.ts)
+    + " AND NOT (EXISTS (SELECT 1 FROM projects g3 WHERE g3.id = p.project_id AND g3.takedown_category IS NOT NULL) AND EXISTS (SELECT 1 FROM users bu WHERE bu.id = p.user_id AND bu.status = 'suspended'))";
   const due = `${open} AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.status = 'refunding' AND q.refund_ref IS NOT NULL)`;
-  const games = (await env.DB.prepare(`SELECT g.id FROM projects g WHERE g.status = 'removed' AND g.removal_refunds = 1 AND (
+  // the payment fees of sales a takedown refunded are the creator's (src/takedown.ts)
+  await chargeTakedownFees(env).catch((e) => console.error('takedown fee charge failed; tried again next run', String(e)));
+  // a removed game, or one taken down for harming its buyers (src/takedown.ts), also once a fixed version is back
+  const games = (await env.DB.prepare(`SELECT g.id FROM projects g WHERE (g.status = 'removed' OR g.takedown_category IS NOT NULL) AND g.removal_refunds = 1 AND (
       EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND ${due} AND (p.refund_job_retry_at IS NULL OR p.refund_job_retry_at <= ?1))
       OR NOT EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND ${open})) LIMIT 5`).bind(t, REFUND_JOB_TRIES).all<{ id: string }>()).results;
   // A refund still on its way after a day is checked against Stripe once a day, in case an event was missed: Stripe's own
   // list records its state and the sale follows (src/refunds.ts syncStripeRefunds).
   const late = (await env.DB.prepare(`SELECT p.id, p.payment_intent FROM purchases p JOIN projects g ON g.id = p.project_id JOIN refund_requests q ON q.purchase_id = p.id
-      WHERE g.status = 'removed' AND p.status = 'paid' AND p.payment_intent IS NOT NULL AND q.status = 'refunding' AND q.refund_ref IS NOT NULL AND COALESCE(q.refund_claimed_at, 0) < ?1
+      WHERE (g.status = 'removed' OR g.takedown_category IS NOT NULL) AND p.status = 'paid' AND p.payment_intent IS NOT NULL AND q.status = 'refunding' AND q.refund_ref IS NOT NULL AND COALESCE(q.refund_claimed_at, 0) < ?1
         AND COALESCE(p.refund_job_retry_at, 0) <= ?2 LIMIT 5`).bind(t - 86400000, t).all<{ id: string; payment_intent: string }>()).results;
   for (const x of late) {
     await env.DB.prepare('UPDATE purchases SET refund_job_retry_at = ? WHERE id = ?').bind(t + 86400000, x.id).run();

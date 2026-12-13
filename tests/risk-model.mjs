@@ -513,10 +513,11 @@ test('findings: a first content finding removes the game and holds its earnings;
   for (let i = 0; i < 3; i++) await buy(env, i);
   DB2(env);
   await assert.rejects(A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'content_first', note: 'gambling' }), /game/);
-  let r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'content_first', game: 'g1', note: 'real-money prizes' });
+  await assert.rejects(A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'content_first', game: 'g1', note: 'real-money prizes' }), /violation category/);
+  let r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'content_first', game: 'g1', category: 'illegal', note: 'real-money prizes' });
   assert.deepEqual([r.level, env.DB.sql.prepare("SELECT status FROM projects WHERE id = 'g1'").get().status], [0, 'removed']);
   assert.equal(held(env), 3, 'its earnings wait for the owner');
-  r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'content_first', game: 'g2', note: 'again' });
+  r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'content_first', game: 'g2', category: 'minor', note: 'again' });
   assert.equal(r.level, 3, 'a second confirmed finding restricts');
 });
 
@@ -532,7 +533,7 @@ test('findings: minors suspends the account at once and bans its payout details'
 test('R04: a reviewer resuming withdrawals or overturning an appeal keeps the level a confirmed finding set', async () => {
   const env = await world(2);
   DB2(env);
-  await A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'content_concealed', game: 'g1', note: 'hidden content' });
+  await A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'content_concealed', game: 'g1', category: 'misleading', note: 'hidden content' });
   let r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'pause', note: 'also asked for documents' });
   assert.equal(r.level, 3);
   r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'resume', note: 'documents fine' });
