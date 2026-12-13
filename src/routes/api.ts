@@ -297,9 +297,11 @@ api.post('/auth/login', async (c) => {
 
 // Signing in, step 2: the code from the email. With two-factor on, it opens the authenticator step (/auth/login/code).
 api.post('/auth/login/verify', async (c) => {
-  const b = await c.req.json<{ challenge?: string; code?: string }>().catch(() => ({} as any));
+  const b = await c.req.json<{ challenge?: string; challenges?: unknown; code?: string }>().catch(() => ({} as any));
   await rateLimit(c.env, 'loginverify:' + clientNet(c.req.raw), 60, 900);
-  const r = await checkCode(c.env, 'login', String(b.challenge || ''), String(b.code || ''));
+  // challenges: the earlier handles of this sign-in, so a code from an email that arrived late still works after a resend
+  const earlier = Array.isArray(b.challenges) ? b.challenges.map((h: unknown) => String(h || '')) : [];
+  const r = await checkCode(c.env, 'login', [String(b.challenge || ''), ...earlier], String(b.code || ''));
   if (!r.ok) throw r.reason === 'expired'
     ? new AppError(401, 'This code has expired or had too many wrong tries. Ask for a new code.', 'code_expired')
     : new AppError(401, 'That code is not right. Use the code in the latest email from us.', 'bad_email_code');

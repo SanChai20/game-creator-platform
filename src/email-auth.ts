@@ -88,20 +88,35 @@ export async function startCode(env: Env, purpose: CodePurpose, email: string, u
 }
 
 export type CodeResult = { ok: true; userId: string; email: string } | { ok: false; reason: 'expired' | 'bad_code' };
-/** Checks a code against its handle. A good code is used up; after CODE_TRIES wrong ones, or 10 minutes, the handle is gone. */
-export async function checkCode(env: Env, purpose: CodePurpose, handle: string, code: string, at = now()): Promise<CodeResult> {
-  if (!handle || handle.length > 100) return { ok: false, reason: 'expired' };
-  const id = await sha256(handle), clean = String(code || '').replace(/\D/g, '');
+/**
+ * Checks a code against its handle. A good code is used up; after CODE_TRIES wrong ones, or 10 minutes, the handle is gone.
+ * The browser may pass every handle it got in this sign-in (newest first, at most LIVE_CODES): an email can arrive minutes
+ * late (163.com and other providers defer a first delivery), so a code from an earlier email still works after the person
+ * asked for a new one. Each try counts against every handle passed, so more handles never mean more guesses, and only
+ * handles of the same email as the newest one count.
+ */
+export async function checkCode(env: Env, purpose: CodePurpose, handle: string | string[], code: string, at = now()): Promise<CodeResult> {
+  const handles = [...new Set((Array.isArray(handle) ? handle : [handle]).map((h) => String(h || '')))].filter((h) => h && h.length <= 100).slice(0, LIVE_CODES);
+  if (!handles.length) return { ok: false, reason: 'expired' };
+  const ids = await Promise.all(handles.map((h) => sha256(h))), clean = String(code || '').replace(/\D/g, '');
   // the try is counted before the code is compared, so parallel guesses all count
-  const r = await env.DB.prepare('UPDATE email_codes SET attempts = attempts + 1 WHERE id = ?1 AND purpose = ?2 AND expires_at > ?3 AND attempts < ?4 RETURNING user_id, email, code_hash')
-    .bind(id, purpose, at, CODE_TRIES).first<{ user_id: string | null; email: string; code_hash: string }>();
-  if (!r) { await env.DB.prepare('DELETE FROM email_codes WHERE id = ?').bind(id).run(); return { ok: false, reason: 'expired' }; }
-  if (clean.length !== 6 || !safeEqual(await codeHash(env, id, clean), r.code_hash) || !r.user_id) return { ok: false, reason: 'bad_code' };
-  const used = await env.DB.prepare('DELETE FROM email_codes WHERE id = ?').bind(id).run();
+  const rows: { id: string; user_id: string | null; email: string; code_hash: string }[] = [];
+  for (const id of ids) {
+    const r = await env.DB.prepare('UPDATE email_codes SET attempts = attempts + 1 WHERE id = ?1 AND purpose = ?2 AND expires_at > ?3 AND attempts < ?4 RETURNING id, user_id, email, code_hash')
+      .bind(id, purpose, at, CODE_TRIES).first<{ id: string; user_id: string | null; email: string; code_hash: string }>();
+    if (r) rows.push(r); else await env.DB.prepare('DELETE FROM email_codes WHERE id = ?').bind(id).run();
+  }
+  if (!rows.length) return { ok: false, reason: 'expired' };
+  const email = rows[0].email;
+  let hit: (typeof rows)[number] | null = null;
+  if (clean.length === 6) for (const r of rows) if (r.email === email && r.user_id && safeEqual(await codeHash(env, r.id, clean), r.code_hash)) { hit = r; break; }
+  if (!hit) return { ok: false, reason: 'bad_code' };
+  const r = hit;
+  const used = await env.DB.prepare('DELETE FROM email_codes WHERE id = ?').bind(r.id).run();
   if (!used.meta.changes) return { ok: false, reason: 'expired' };   // a parallel request with the same code got there first
   // the other codes of this email for the same purpose have done their job
   await env.DB.prepare('DELETE FROM email_codes WHERE email = ? AND purpose = ?').bind(r.email, purpose).run();
-  return { ok: true, userId: r.user_id, email: r.email };
+  return { ok: true, userId: r.user_id!, email: r.email };
 }
 
 // ---- proof that the person at this sign-in is its owner -------------------------------------------------------------
