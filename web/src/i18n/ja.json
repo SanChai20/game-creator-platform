@@ -6712,7 +6712,6 @@
   "Alipay payouts (CNY) are for individuals only. Choose another payout currency for a company.": "Alipay での受け取り（人民元）は個人のみです。法人の場合は別の受け取り通貨を選んでください。",
   "Alipay payouts (CNY) are for residents of mainland China, Hong Kong or Macau.": "Alipay での受け取り（人民元）は、中国本土・香港・マカオの居住者のみです。",
   "For Alipay, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.": "Alipay の場合は、身分証と同じ氏名をピンイン（ラテン文字）で、姓と名の間にスペースを入れて入力してください（例：ZHANG San）。",
-  "For Alipay: in Pinyin as on your ID, surname first, for example ZHANG San.": "Alipay の場合：身分証と同じ氏名をピンインで、姓を先に（例：ZHANG San）。",
   "Copy this workflow to .github/workflows/hearthcade.yml in your game's repository and save the output of hearthcade login --ci as the repository secret HEARTHCADE_AUTH. Each push to main then deploys a preview and waits for the browser check. The comments at the top of the file explain the rest.": "このワークフローをゲームのリポジトリの .github/workflows/hearthcade.yml にコピーし、hearthcade login --ci の出力をリポジトリシークレット HEARTHCADE_AUTH として保存します。以後、main へのプッシュごとにプレビューがデプロイされ、ブラウザチェックを待ちます。その他の設定はファイル冒頭のコメントで説明しています。",
   "Back to the docs": "ドキュメントに戻る",
   "Download the file": "ファイルをダウンロード",
@@ -6733,6 +6732,15 @@
   "Change the models of a use under Settings, AI. The assistants are logged in the AI Gateway, not here. Costs are estimated from the tokens each call reported and the published price per model.": "用途ごとのモデルは「設定 → AI」で変更できます。アシスタントの呼び出しはここではなく AI Gateway に記録されます。コストは各呼び出しのトークン数と各モデルの公開価格からの見積もりです。",
   "Models per AI use, tried in order": "AI の用途ごとのモデル（順に試行）",
   "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "各用途に現在使われているモデルを表示します。変更した用途は \"use=model,model\" として保存され、変更していない用途はプラットフォームの既定に従います。",
+  "For Alipay, one withdrawal can be at most 50,000 CNY, about {max} now. Withdraw a smaller amount.": "Alipay の受け取りは 1 回あたり最大 50,000 人民元（現在のレートで約 {max}）です。出金額を減らしてください。",
+  "Receiving CNY to Alipay": "Alipay で人民元を受け取る",
+  "Who can use it: individuals aged 18 or over with a mainland China resident ID card, or Hong Kong and Macau residents with a Mainland Travel Permit. Not for companies.": "利用できる方：18 歳以上の個人で、中国本土の居民身分証をお持ちの方、または往来内地通行証をお持ちの香港・マカオ居住者。法人は利用できません。",
+  "Your name: in Pinyin (Latin letters), exactly as on your ID card. Surname first, then a space, then your given name written as one word, for example 张小明 is ZHANG Xiaoming. Write the surname in capitals, as on a passport. No Chinese characters or tone marks. Hong Kong and Macau residents use the spelling on their permit.": "氏名：身分証と完全に同じ氏名をピンイン（ラテン文字）で入力します。姓を先に、スペースを 1 つ入れて、名は続けて 1 語で書きます（例：张小明 は ZHANG Xiaoming）。姓はパスポートと同じく大文字にします。漢字や声調記号は使わないでください。香港・マカオ居住者は通行証の綴りに合わせてください。",
+  "Alipay account: the phone number or email you sign in to Alipay with. It must be your own Alipay account, and its real-name details must match the name in your payout details, or linking fails.": "Alipay アカウント：Alipay のログインに使う電話番号またはメールアドレス。ご本人の Alipay で、実名情報が受け取り情報の氏名と一致している必要があります。一致しないと連携できません。",
+  "First payment: Alipay sends you a notification. Open it and link a bank card within 72 hours, or the payment is cancelled and the amount returns to your earnings. Alipay may also ask for your ID within 24 hours.": "初回の受け取り：Alipay から通知が届きます。72 時間以内に開いて銀行カードを連携してください。期限を過ぎると支払いは取り消され、金額は収益に戻ります。Alipay から 24 時間以内に身分証の提出を求められる場合もあります。",
+  "Limits: at most 50,000 CNY per withdrawal and 300,000 CNY a year per person, counting what you receive from other services too.": "上限：1 回の出金は最大 50,000 人民元、1 人あたり年間 300,000 人民元まで（他のサービスからの受け取りも含みます）。",
+  "For Alipay: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.": "Alipay の場合：身分証と同じ氏名をピンインで、姓を先に（例：ZHANG Xiaoming）。",
+  "The phone number or email you sign in to Alipay with": "Alipay のログインに使う電話番号またはメールアドレス",
   "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.": "ゲームを販売する前に、税務フォームを提出し、こちらで登録されるまでお待ちください。無料ゲームには不要です。",
   "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "ゲームを販売する前に、本人確認（身分証明書と自撮り）を完了してください。無料ゲームには不要です。"
 }

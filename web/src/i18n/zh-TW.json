@@ -6733,7 +6733,6 @@
   "Alipay payouts (CNY) are for individuals only. Choose another payout currency for a company.": "支付寶收款（人民幣）只限個人，公司請選擇其他收款幣種。",
   "Alipay payouts (CNY) are for residents of mainland China, Hong Kong or Macau.": "支付寶收款（人民幣）只限中國大陸、香港或澳門居民。",
   "For Alipay, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.": "支付寶收款請用拼音（拉丁字母）填寫與身分證一致的姓名，姓和名之間空一格，例如 ZHANG San。",
-  "For Alipay: in Pinyin as on your ID, surname first, for example ZHANG San.": "支付寶收款：用拼音填寫，與身分證一致，姓在前，例如 ZHANG San。",
   "Copy this workflow to .github/workflows/hearthcade.yml in your game's repository and save the output of hearthcade login --ci as the repository secret HEARTHCADE_AUTH. Each push to main then deploys a preview and waits for the browser check. The comments at the top of the file explain the rest.": "把這個工作流程複製到遊戲儲存庫的 .github/workflows/hearthcade.yml，並把 hearthcade login --ci 的輸出儲存為儲存庫密鑰 HEARTHCADE_AUTH。之後每次推送到 main 都會部署預覽版並等待瀏覽器驗證。檔案開頭的註解說明了其餘設定。",
   "Back to the docs": "返回文件",
   "Download the file": "下載檔案",
@@ -6754,6 +6753,15 @@
   "Change the models of a use under Settings, AI. The assistants are logged in the AI Gateway, not here. Costs are estimated from the tokens each call reported and the published price per model.": "可在「參數設定 → AI」中修改每項用途的模型。兩個助理的呼叫記錄在 AI Gateway 中，不在此表。成本依每次呼叫回報的 token 數與各模型公布的單價估算。",
   "Models per AI use, tried in order": "每項 AI 用途使用的模型（依序嘗試）",
   "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "每項顯示目前實際使用的模型。改過的用途儲存為 \"use=model,model\"；沒改的繼續跟隨平台預設。",
+  "For Alipay, one withdrawal can be at most 50,000 CNY, about {max} now. Withdraw a smaller amount.": "支付寶單筆最多收 50,000 元人民幣，按目前匯率約合 {max}。請減少提領金額。",
+  "Receiving CNY to Alipay": "用支付寶收人民幣",
+  "Who can use it: individuals aged 18 or over with a mainland China resident ID card, or Hong Kong and Macau residents with a Mainland Travel Permit. Not for companies.": "誰可以用：年滿 18 歲的個人，持中國大陸居民身分證，或持港澳居民來往內地通行證的港澳居民。公司不能用。",
+  "Your name: in Pinyin (Latin letters), exactly as on your ID card. Surname first, then a space, then your given name written as one word, for example 张小明 is ZHANG Xiaoming. Write the surname in capitals, as on a passport. No Chinese characters or tone marks. Hong Kong and Macau residents use the spelling on their permit.": "姓名：用拼音（拉丁字母）填寫，與身分證上的姓名完全一致。姓在前，空一格，再寫名，名字的幾個字連在一起寫，例如 张小明 寫作 ZHANG Xiaoming。姓用大寫字母，和護照上的寫法一樣。不要寫漢字，也不要寫聲調。港澳居民按通行證上的拼寫填寫。",
+  "Alipay account: the phone number or email you sign in to Alipay with. It must be your own Alipay account, and its real-name details must match the name in your payout details, or linking fails.": "支付寶帳號：填寫你登入支付寶用的手機號碼或電子郵件。必須是你本人的支付寶，實名資料要和收款資料裡的姓名一致，否則無法綁定。",
+  "First payment: Alipay sends you a notification. Open it and link a bank card within 72 hours, or the payment is cancelled and the amount returns to your earnings. Alipay may also ask for your ID within 24 hours.": "第一次收款：支付寶會傳送通知給你，請在 72 小時內開啟並依提示綁定銀行卡，否則這筆款項會被取消並退回你的收益餘額。支付寶有時還會要求你在 24 小時內上傳身分證件。",
+  "Limits: at most 50,000 CNY per withdrawal and 300,000 CNY a year per person, counting what you receive from other services too.": "額度：每筆提領最多 50,000 元，每人每年最多 300,000 元，這個年度額度也包括你從其他平台收到的款項。",
+  "For Alipay: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.": "支付寶收款：用拼音填寫，與身分證一致，姓在前，例如 ZHANG Xiaoming。",
+  "The phone number or email you sign in to Alipay with": "你登入支付寶用的手機號碼或電子郵件",
   "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.": "請先提交稅表，並等待我們登記後再出售遊戲。免費遊戲不需要。",
   "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "請先完成身分驗證（證件和自拍）再出售遊戲。免費遊戲不需要。"
 }
