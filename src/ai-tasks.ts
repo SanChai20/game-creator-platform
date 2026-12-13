@@ -21,7 +21,7 @@ export const SUPPORT_CATEGORIES = {
 } as const;
 export type SupportCategory = keyof typeof SUPPORT_CATEGORIES;
 
-const SUPPORT_QUESTIONS: Record<string, Question> = {
+export const SUPPORT_QUESTIONS: Record<string, Question> = {
   category: { type: 'choice', instructions: 'What is this support request mainly about?', criteria: SUPPORT_CATEGORIES },
   urgent: { type: 'noul', instructions: 'Is it urgent: money taken wrongly, an account taken over or locked out, a security or safety problem, or the person cannot use something they paid for?' },
   needs_human: { type: 'noul', instructions: 'Does it need a decision only staff can make (a refund, a payout, unlocking or restoring an account, a policy exception, a legal or safety matter), rather than an explanation?' },
@@ -41,7 +41,7 @@ export async function triageSupport(env: Env, t: { subject: string; body: string
   return r ? readSupportTriage(r.answers, r.model) : null;
 }
 
-const REPORT_QUESTIONS: Record<string, Question> = {
+export const REPORT_QUESTIONS: Record<string, Question> = {
   breaks_rules: { type: 'noul', instructions: 'Going only by the reported content (not by the reporter\'s claims alone), does it break common community rules: harassment, hate, threats, sexual content, scams or phishing, spam, cheating tools, or sharing private information?' },
   severity: {
     type: 'choice', instructions: 'If it breaks the rules, how serious is it?',

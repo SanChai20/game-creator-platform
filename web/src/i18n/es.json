@@ -6717,5 +6717,13 @@
   "Download the file": "Descargar el archivo",
   "GitHub Actions template": "Plantilla de GitHub Actions",
   "This guide could not be loaded. Try again, or go back to the docs.": "No se pudo cargar esta guía. Inténtalo de nuevo o vuelve a la documentación.",
-  "This guide is in English.": "Esta guía está en inglés."
+  "This guide is in English.": "Esta guía está en inglés.",
+  "Changed": "Cambiado",
+  "Use default": "Usar el predeterminado",
+  "Not a model id, skipped: {ids}": "No es un id de modelo, se omite: {ids}",
+  "Default: {models}": "Predeterminado: {models}",
+  "Prices are USD per million input / output tokens. Up to {n} models per use.": "Precios en USD por millón de tokens de entrada / salida. Hasta {n} modelos por uso.",
+  "Change the models of a use under Settings, AI. The assistants are logged in the AI Gateway, not here. Costs are estimated from the tokens each call reported and the published price per model.": "Cambia los modelos de un uso en Ajustes, IA. Los asistentes se registran en AI Gateway, no aquí. Los costes se estiman con los tokens que informa cada llamada y el precio publicado de cada modelo.",
+  "Models per AI use, tried in order": "Modelos por uso de IA, probados en orden",
+  "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "Cada uso muestra los modelos con los que funciona ahora. Un uso cambiado se guarda como \"use=model,model\"; uno sin cambios sigue el predeterminado de la plataforma."
 }

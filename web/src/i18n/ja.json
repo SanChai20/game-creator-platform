@@ -6718,5 +6718,13 @@
   "Download the file": "ファイルをダウンロード",
   "GitHub Actions template": "GitHub Actions テンプレート",
   "This guide could not be loaded. Try again, or go back to the docs.": "このガイドを読み込めませんでした。もう一度試すか、ドキュメントに戻ってください。",
-  "This guide is in English.": "このガイドは英語です。"
+  "This guide is in English.": "このガイドは英語です。",
+  "Changed": "変更済み",
+  "Use default": "既定に戻す",
+  "Not a model id, skipped: {ids}": "モデル ID ではないため無視しました：{ids}",
+  "Default: {models}": "既定：{models}",
+  "Prices are USD per million input / output tokens. Up to {n} models per use.": "価格は入力 / 出力 100 万トークンあたりの米ドルです。用途ごとに最大 {n} モデル。",
+  "Change the models of a use under Settings, AI. The assistants are logged in the AI Gateway, not here. Costs are estimated from the tokens each call reported and the published price per model.": "用途ごとのモデルは「設定 → AI」で変更できます。アシスタントの呼び出しはここではなく AI Gateway に記録されます。コストは各呼び出しのトークン数と各モデルの公開価格からの見積もりです。",
+  "Models per AI use, tried in order": "AI の用途ごとのモデル（順に試行）",
+  "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "各用途に現在使われているモデルを表示します。変更した用途は \"use=model,model\" として保存され、変更していない用途はプラットフォームの既定に従います。"
 }

@@ -331,5 +331,7 @@
   "We no longer pay in {cur}. Choose another currency to receive.": "我们已不再以 {cur} 付款，请选择其他收款币种。",
   "This withdrawal could not be sent right now. We are looking into it and try again automatically.": "这笔提现暂时无法发出。我们正在处理，并会自动重试。",
   "Messages each account can send the creator assistant per day (0: paused)": "每个账户每天可向创作者助手发送的消息数（0：暂停）",
-  "Messages each account can send the player assistant per day (0: paused)": "每个账户每天可向玩家助手发送的消息数（0：暂停）"
+  "Messages each account can send the player assistant per day (0: paused)": "每个账户每天可向玩家助手发送的消息数（0：暂停）",
+  "Models per AI use, tried in order": "每项 AI 用途使用的模型（按顺序尝试）",
+  "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "每项显示当前实际使用的模型。改过的用途保存为 \"use=model,model\"；没改的继续跟随平台默认。"
 }

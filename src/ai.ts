@@ -14,65 +14,15 @@
 import type { Env } from './env';
 import { runAi } from './ai-gateway';
 
-// ----- prices (USD per million tokens, from the Workers AI pricing page, checked 2026-12-12) ------------------------
-export const PRICES: Record<string, { in: number; out: number }> = {
-  '@cf/cloudflare/clef': { in: 0.24, out: 0 },
-  '@cf/cloudflare/clef-flash': { in: 0.038, out: 0 },
-  '@cf/cloudflare/clef-omni': { in: 0.15, out: 0 },
-  '@cf/google/gemma-4-26b-a4b-it': { in: 0.10, out: 0.30 },
-  '@cf/zai-org/glm-4.7-flash': { in: 0.06, out: 0.40 },
-  '@cf/openai/gpt-oss-20b': { in: 0.20, out: 0.30 },
-  '@cf/openai/gpt-oss-120b': { in: 0.35, out: 0.75 },
-  '@cf/qwen/qwen3.8-27b': { in: 0.45, out: 3.20 },
-  '@cf/ibm-granite/granite-4.0-h-micro': { in: 0.017, out: 0.112 },
-  '@cf/meta/m2m100-1.2b': { in: 0.342, out: 0.342 },
-  '@cf/meta/llama-guard-3-8b': { in: 0.484, out: 0.03 },
-  '@cf/deepseek-ai/deepseek-v4.1-flash-1017': { in: 0.30, out: 1.20 },
-};
-/** Millionths of a dollar for one call (0 for a model with no known price). */
-export const costMicro = (model: string, tin: number, tout: number) => {
-  const p = PRICES[model];
-  return p ? Math.round((tin * p.in + tout * p.out)) : 0;   // tokens × $/M = micro-dollars
-};
-
-// ----- tasks --------------------------------------------------------------------------------------------------------
-export type TaskKind = 'decide' | 'text';
-export interface AiTask { kind: TaskKind; models: string[]; timeoutMs: number; maxTokens?: number; daily: number; about: string }
-
-export const AI_TASKS = {
-  // already on the platform
-  implementation_summary: { kind: 'text', models: ['@cf/openai/gpt-oss-20b', '@cf/google/gemma-4-26b-a4b-it'], timeoutMs: 25000, maxTokens: 1600, daily: 2000, about: 'Plain-language summary of an open implementation' },
-  copy_judge_flash: { kind: 'decide', models: ['@cf/cloudflare/clef-flash'], timeoutMs: 15000, daily: 5000, about: 'First look at a close pair of games (copy or not)' },
-  copy_judge: { kind: 'decide', models: ['@cf/cloudflare/clef'], timeoutMs: 15000, daily: 5000, about: 'Final copy judgement for a close pair of games' },
-  content_review: { kind: 'decide', models: ['@cf/cloudflare/clef'], timeoutMs: 20000, daily: 5000, about: 'Content review of a verified version' },
-  content_cover: { kind: 'decide', models: ['@cf/cloudflare/clef'], timeoutMs: 20000, daily: 5000, about: 'Content review of a new cover' },
-  // work that people did by hand: the AI orders the queue and writes drafts; a person still decides and sends
-  support_triage: { kind: 'decide', models: ['@cf/cloudflare/clef-flash', '@cf/cloudflare/clef'], timeoutMs: 12000, daily: 5000, about: 'Sorts a new support request: topic, urgency, needs a person' },
-  support_draft: { kind: 'text', models: ['@cf/google/gemma-4-26b-a4b-it', '@cf/zai-org/glm-4.7-flash'], timeoutMs: 30000, maxTokens: 900, daily: 2000, about: 'Drafts a support reply for an admin to edit and send' },
-  report_triage: { kind: 'decide', models: ['@cf/cloudflare/clef-flash', '@cf/cloudflare/clef'], timeoutMs: 12000, daily: 5000, about: 'Rates a player or game report: likely breaks the rules, how serious' },
-  translate: { kind: 'text', models: ['@cf/google/gemma-4-26b-a4b-it', '@cf/zai-org/glm-4.7-flash'], timeoutMs: 25000, maxTokens: 1800, daily: 3000, about: 'Translates a support request or report for the admin' },
-} satisfies Record<string, AiTask>;
-export type TaskId = keyof typeof AI_TASKS;
-export const isTask = (v: unknown): v is TaskId => typeof v === 'string' && Object.prototype.hasOwnProperty.call(AI_TASKS, v);
-
-const MODEL_ID = /^@?[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*){1,3}$/i;
-/** The admin's model choices (setting ai_models): one "task=model,model" per line or separated by ";". Bad lines are skipped. */
-export function parseModelOverrides(raw: unknown): Partial<Record<TaskId, string[]>> {
-  const out: Partial<Record<TaskId, string[]>> = {};
-  for (const line of String(raw ?? '').split(/[\n;]+/)) {
-    const m = line.trim().match(/^([a-z_]+)\s*[=:]\s*(.+)$/i);
-    if (!m || !isTask(m[1])) continue;
-    const models = m[2].split(/[,\s]+/).map((x) => x.trim()).filter((x) => MODEL_ID.test(x) && providerOf(x)).slice(0, 4);
-    if (models.length) out[m[1]] = models;
-  }
-  return out;
-}
+// prices, tasks and their model chains live in ./ai-models (shared with the assistant Worker)
+export { PRICES, costMicro, AI_TASKS, isTask, parseModelOverrides, chainFor, MODEL_CAPS, MAX_CHAIN, capsOf, type TaskKind, type AiTask, type TaskId } from './ai-models';
+import { AI_TASKS, PRICES, costMicro, capsOf, chainFor, parseModelOverrides, type TaskId, type AiTask } from './ai-models';
 
 /** The models a task tries, in order: the admin's choice when there is one, else the task's own list. */
 export async function modelsFor(env: Env, task: TaskId): Promise<string[]> {
   const { getSettings } = await import('./settings');
   const s = await getSettings(env).catch(() => null);
-  return parseModelOverrides((s as any)?.ai_models)[task] || [...AI_TASKS[task].models];
+  return chainFor((s as any)?.ai_models, task);
 }
 
 // ----- providers ----------------------------------------------------------------------------------------------------
@@ -94,6 +44,23 @@ export const textOf = (out: any): string | null => {
   return typeof text === 'string' && text.trim() ? text.trim() : null;
 };
 
+/** Up to n items spread evenly over the list, first and last included, in order. */
+export function spread<T>(list: T[], n: number): T[] {
+  if (list.length <= n) return list.slice();
+  if (n <= 1) return list.slice(0, Math.max(0, n));
+  return Array.from({ length: n }, (_, i) => list[Math.round(i * (list.length - 1) / (n - 1))]);
+}
+/**
+ * A decision request cut to what this model takes (MODEL_CAPS): a model that takes no video gets none, and as many of the
+ * images as it takes, spread across them. So one request with a video and every frame can go down a chain of models.
+ */
+export function fitInput(model: string, input: Record<string, unknown>): Record<string, unknown> {
+  const caps = capsOf(model), out = { ...input };
+  if (!caps.video) { delete out.videos; delete out.audio; }
+  if (Array.isArray(out.images)) { out.images = spread(out.images as unknown[], caps.images); if (!(out.images as unknown[]).length) delete out.images; }
+  return out;
+}
+
 const workersAi: Provider = {
   id: 'workers-ai',
   matches: (m) => m.startsWith('@cf/') || m.startsWith('@hf/'),
@@ -101,7 +68,7 @@ const workersAi: Provider = {
   // every call goes through the HearthCade AI Gateway when AI_GATEWAY_ID names one (src/ai-gateway.ts)
   async decide(env, model, input, task) {
     // the decision models take their short name in the body ("clef", "clef-flash", "clef-omni")
-    const out = await runAi(env, model, { model: model.split('/').pop(), ...input }, { app: 'platform', task: task || '' });
+    const out = await runAi(env, model, { model: model.split('/').pop(), ...fitInput(model, input) }, { app: 'platform', task: task || '' });
     return { out, ...usageOf(out) };
   },
   async text(env, model, messages, maxTokens, task) {
@@ -212,12 +179,12 @@ export async function aiDecide(env: Env, model: DecisionModel | string, state: u
 export const TEXT_MODEL = AI_TASKS.implementation_summary.models[0];
 
 /** A text task: the system prompt is ours; `data` is text from people and is sent marked as data, never as instructions. */
-export async function write(env: Env, task: TaskId, system: string, data: string, maxTokens?: number): Promise<{ text: string; model: string } | null> {
+export async function write(env: Env, task: TaskId, system: string, data: string, maxTokens?: number, models?: string[]): Promise<{ text: string; model: string } | null> {
   const messages = [{ role: 'system' as const, content: system }, { role: 'user' as const, content: data }];
   const r = await runTask(env, task, async (p, model) => {
     const c = await p.text(env, model, messages, maxTokens || (AI_TASKS[task] as AiTask).maxTokens || 700, task);
     return { value: c.text, tokensIn: c.tokensIn, tokensOut: c.tokensOut };
-  });
+  }, models);
   return r ? { text: r.value, model: r.model } : null;
 }
 
@@ -236,7 +203,7 @@ export async function usageSummary(env: Env, days = 7) {
   return {
     days,
     rows: rows.map((r) => ({ ...r, avg_ms: Math.round(Number(r.avg_ms) || 0) })),
-    tasks: Object.entries(AI_TASKS).map(([id, t]) => ({ id, kind: t.kind, about: t.about, daily: t.daily, default_models: t.models, models: overrides[id as TaskId] || t.models, overridden: !!overrides[id as TaskId] })),
+    tasks: Object.entries(AI_TASKS).map(([id, t]) => ({ id, kind: t.kind, about: t.about, about_zh: t.about_zh, why: t.why, why_zh: t.why_zh, daily: t.daily, default_models: t.models, models: overrides[id as TaskId] || t.models, overridden: !!overrides[id as TaskId] })),
     prices: PRICES,
   };
 }

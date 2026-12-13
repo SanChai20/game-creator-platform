@@ -156,13 +156,17 @@ test('declaredLevels reads missing descriptors as none', () => {
   assert.equal(declaredLevels({ violence: 'graphic' }).violence, VIOLENCE_LEVELS.length - 1);
 });
 
-test('the review sends at most the image count Clef accepts, spread over the play', async () => {
+test('the review sends at most the image count clef-2 accepts, spread over the play (the AI layer cuts it per model)', async () => {
   assert.deepEqual(spread([0, 1, 2, 3, 4, 5, 6], 4), [0, 2, 4, 6]);
   assert.deepEqual(spread([0, 1], 4), [0, 1]);
-  let got = 0;
+  assert.equal(MAX_IMAGES, 32);
+  let got = 0, video = null;
   const f = (i) => new Uint8Array([0xff, 0xd8, i]);
   await contentCheck({ listing: {}, frames: [0, 1, 2, 3, 4, 5, 6].map(f), ai: async (_m, _s, _q, extra) => { got = extra.images.length; return null; } });
+  assert.equal(got, 7);
+  await contentCheck({ listing: {}, frames: Array.from({ length: 40 }, (_, i) => f(i)), video: 'data:video/mp4;base64,AA', ai: async (_m, _s, _q, extra) => { got = extra.images.length; video = extra.videos; return null; } });
   assert.equal(got, MAX_IMAGES);
+  assert.deepEqual(video, ['data:video/mp4;base64,AA'], 'a cover video goes along for the models that watch video');
 });
 
 // ---- audit R19 re-review (54b6312): no pass without a review that was meant to run -------------------------------------
