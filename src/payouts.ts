@@ -125,9 +125,19 @@ export async function setProfile(env: Env, userId: string, b: Record<string, unk
         eligibility = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 AND tax_form = ?5 THEN eligibility ELSE 'pending' END,
         identity_status = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 THEN identity_status ELSE 'pending' END,
         tax_status = CASE WHEN country = ?4 AND tax_form = ?5 AND entity = ?3 THEN tax_status ELSE 'pending' END,
-        wise_recipient_id = CASE WHEN legal_name = ?2 AND currency = ?6 THEN wise_recipient_id ELSE NULL END,
-        recipient_verified_at = CASE WHEN legal_name = ?2 AND currency = ?6 THEN recipient_verified_at ELSE NULL END,
-        verification_status = CASE WHEN legal_name = ?2 AND currency = ?6 THEN verification_status ELSE NULL END,
+        wise_recipient_id = CASE WHEN legal_name = ?2 AND currency = ?6 AND entity = ?3 THEN wise_recipient_id ELSE NULL END,
+        recipient_verified_at = CASE WHEN legal_name = ?2 AND currency = ?6 AND entity = ?3 THEN recipient_verified_at ELSE NULL END,
+        verification_status = CASE WHEN legal_name = ?2 AND currency = ?6 AND entity = ?3 THEN verification_status ELSE NULL END,
+        -- another payee (R09 re-review: an individual who becomes a company, a new name or country) keeps none of the old
+        -- payee's tax form, TIN match or document check: each is done again for the new one
+        tax_form_ref = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 AND tax_form = ?5 THEN tax_form_ref ELSE NULL END,
+        tax_signed_at = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 AND tax_form = ?5 THEN tax_signed_at ELSE NULL END,
+        tax_expires_at = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 AND tax_form = ?5 THEN tax_expires_at ELSE NULL END,
+        tax_treaty = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 AND tax_form = ?5 THEN tax_treaty ELSE NULL END,
+        tin_match = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 AND tax_form = ?5 THEN tin_match ELSE 'unchecked' END,
+        tier2_status = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 THEN tier2_status ELSE 'none' END,
+        tier2_ref = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 THEN tier2_ref ELSE NULL END,
+        tier2_at = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 THEN tier2_at ELSE NULL END,
         legal_name = ?2, entity = ?3, country = ?4, tax_form = ?5, currency = ?6, agreement_version = ?7, agreement_accepted_at = ?8, updated_at = ?8`)
     .bind(userId, legal_name, entity, country, tax_form, currency, AGREEMENT_VERSION, t).run();
   // a recipient unbound by the change is kept for history and deactivated at Wise by the scheduled job
@@ -276,7 +286,14 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
   const pp = p as PayoutProfile & { recipient_hash?: string | null };
   const same = !!p!.wise_recipient_id && r.id === p!.wise_recipient_id && r.type === p!.recipient_type && r.currency.toUpperCase() === String(p!.recipient_currency || '').toUpperCase()
     && (last4Of(details) || null) === (p!.recipient_last4 || null) && (r.accountHash ?? null) === (pp.recipient_hash ?? null);
-  if (same && p!.verification_status !== 'retry' && p!.verification_status !== 'blocked') return p!;
+  // ... unless Wise now asks for something new about it (R09 re-review): a check result that needs acceptance, or one
+  // that no longer passes as it did. Then the check is recorded again (still without a new wait or a change mail).
+  // The comparison is with what Wise said last time (its outcome and the confirmation quote), so a result an admin already
+  // reviewed or accepted is not reopened when Wise simply repeats it.
+  const pa = p as PayoutProfile & { recipient_accept_quote?: string | null };
+  const recheck = same && ((verificationAction(r.verifications, type, p!.legal_name).outcome ?? null) !== (p!.verification_outcome ?? null)
+    || (r.verifications.some((x) => x.requiresAcceptance) && (r.confirmationQuoteId ?? null) !== (pa.recipient_accept_quote ?? null)));
+  if (same && !recheck && p!.verification_status !== 'retry' && p!.verification_status !== 'blocked') return p!;
   // Wise's live transfer requirements for this route (never a hard-coded list, owner's decision 2026-12-12): a route
   // asking for a detail the platform cannot fill is refused now, not when the first withdrawal is sent. No answer from
   // Wise: the check is left to the transfer itself.
@@ -1220,12 +1237,14 @@ export async function recordChecks(env: Env, adminId: string, userId: string, b:
   if (!set.length) throw bad('Nothing to record.');
   // a recipient decision applies only to the recipient that was reviewed (and accepted at Wise): if the creator linked
   // another account meanwhile, nothing is recorded and the admin looks again
-  const decided = b.recipient === 'approve' || b.recipient === 'reject';
+  // The same goes for a fallback document review (R09 re-review): reviewed (and accepted at Wise) for account A, it is
+  // never recorded on account B linked while the admin was looking.
+  const decided = b.recipient === 'approve' || b.recipient === 'reject', docs = b.fallback_doc === true;
   const [upd] = await env.DB.batch([
-    env.DB.prepare(`UPDATE payout_profiles SET ${set.join(', ')}, updated_at = ? WHERE user_id = ?${decided ? " AND wise_recipient_id IS ? AND verification_status = 'review'" : ''}`).bind(...args, t, userId, ...(decided ? [p.wise_recipient_id] : [])),
+    env.DB.prepare(`UPDATE payout_profiles SET ${set.join(', ')}, updated_at = ? WHERE user_id = ?${decided ? " AND wise_recipient_id IS ? AND verification_status = 'review'" : docs ? ' AND wise_recipient_id IS ?' : ''}`).bind(...args, t, userId, ...(decided || docs ? [p.wise_recipient_id] : [])),
     ...(set.some((x) => x.startsWith('verification_status')) && p.wise_recipient_id ? [env.DB.prepare('UPDATE payout_recipients SET verification_status = (SELECT verification_status FROM payout_profiles WHERE user_id = ?1) WHERE id = ?2 AND user_id = ?1 AND EXISTS (SELECT 1 FROM payout_profiles WHERE user_id = ?1 AND wise_recipient_id = ?2 AND updated_at = ?3)').bind(userId, p.wise_recipient_id, t)] : []),
   ]);
-  if (decided && !upd.meta.changes) throw new AppError(409, 'This payout account is not waiting for review.', 'payout_state');
+  if ((decided || docs) && !upd.meta.changes) throw new AppError(409, 'This payout account is not waiting for review.', 'payout_state');
   console.log(JSON.stringify({ event: 'payout_checks', user: userId, by: adminId, keys: set.map((x) => x.split(' ')[0]) }));
   return (await profileOf(env, userId))!;
 }
