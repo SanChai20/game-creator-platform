@@ -597,6 +597,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "api.prices_unconfirmed": (p) => t("Purchases open again shortly: prices are being set in pounds.", "购买即将重新开放：价格正在改为英镑。", p),
   "api.price_too_low": (p) => t("This price is below the smallest card payment.", "该价格低于银行卡支付的最低金额。", p),
   "api.checkout_opening": (p) => t("Your checkout is already opening. Try again in a moment.", "你的结账页面正在打开，请稍后再试。", p),
+  "api.checkout_unknown": (p) => t("Your earlier checkout could not be checked just now. Try again in a moment.", "暂时无法确认你之前打开的结账页面，请稍后再试。", p),
   "api.sale_prohibited": (p) => t("Paid purchases are not available in your country or region.", "你所在的国家或地区不提供付费购买。", p),
   "payouts.country_closed": (p) => t("Payouts are not available in this country yet. The Creator Earnings and Payout Policy lists where we can pay.", "该国家/地区暂不支持收款。《创作者收益与付款政策》列出了我们可以付款的地区。", p),
   "earnings.tax_form_required": (p) => t("Send your tax form, and wait for us to record it, before you sell a game. Free games need none.", "请先提交税表，并等待我们登记后再出售游戏。免费游戏不需要。", p),

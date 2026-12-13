@@ -74,11 +74,13 @@ const OPEN_OR_SENT = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', '
  *  and, for a credit, no refund request for its sale is still open (asked for, or sent to Stripe and not yet succeeded),
  *  and no refund of its payment is pending at Stripe, also one made in the Stripe Dashboard with no request here (audit
  *  R14 re-review).
+ *  A sale waiting on a refund waits whole, what is left of it (review v1 P1-12: its credit waited but an earlier partial
+ *  refund's debit still counted, so a sale half refunded took £4.25 out of the creator's other sales).
  *  Every line of a sale whose credit is held waits with it, also one booked after the hold: a debit (refund, dispute)
  *  never comes out of the creator's other sales, and a restoration (dispute won, failed refund) is not paid out before
  *  an admin releases the hold. */
-export const CLEARED = `(l.available_at <= ?1 AND l.evidence_hold = 0 AND NOT (l.amount_cents > 0 AND EXISTS (SELECT 1 FROM refund_requests rr WHERE rr.purchase_id = l.ref AND rr.status IN ('pending', 'refunding')))
-  AND NOT (l.amount_cents > 0 AND EXISTS (SELECT 1 FROM stripe_refunds sr WHERE sr.purchase_id = l.ref AND sr.status IN ('pending', 'requires_action')))
+export const CLEARED = `(l.available_at <= ?1 AND l.evidence_hold = 0 AND NOT (l.ref IS NOT NULL AND EXISTS (SELECT 1 FROM refund_requests rr WHERE rr.purchase_id = l.ref AND rr.status IN ('pending', 'refunding')))
+  AND NOT (l.ref IS NOT NULL AND EXISTS (SELECT 1 FROM stripe_refunds sr WHERE sr.purchase_id = l.ref AND sr.status IN ('pending', 'requires_action')))
   AND NOT (l.ref IS NOT NULL AND EXISTS (SELECT 1 FROM creator_ledger h WHERE h.ref = l.ref AND h.user_id = l.user_id AND h.amount_cents > 0 AND h.evidence_hold = 1))
   AND NOT (l.ref IS NOT NULL AND ${SALE_HELD('purchases')}) AND NOT (l.ref IS NOT NULL AND ${SALE_HELD('skill_purchases')}))`;
 
@@ -93,7 +95,7 @@ export const HOLD_FREE = ['purchases', 'skill_purchases'].map((t) => `(SELECT CO
  *  refund of a sale already paid out) is an offset that comes off future earnings. */
 export async function balanceOf(env: Env, userId: string, at = now()): Promise<Balance> {
   const r = await env.DB.prepare(`SELECT COALESCE(SUM(l.amount_cents), 0) AS total, COALESCE(SUM(CASE WHEN ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS available,
-      COALESCE(SUM(CASE WHEN l.amount_cents > 0 AND l.available_at <= ?1 AND NOT ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS held,
+      COALESCE(SUM(CASE WHEN (l.amount_cents > 0 OR l.ref IS NOT NULL) AND l.available_at <= ?1 AND NOT ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS held,
       COALESCE(-SUM(CASE WHEN l.kind = 'payout' THEN l.amount_cents WHEN l.kind = 'payout_returned' THEN l.amount_cents ELSE 0 END), 0) AS out
     , ${HOLD_FREE} AS free
     FROM creator_ledger l WHERE l.user_id = ?2 AND l.currency = ?3`).bind(at, userId, CURRENCY).first<{ total: number; available: number; held: number; out: number; free: number }>();
@@ -1728,6 +1730,32 @@ export async function fillProcessingFees(env: Env, max = 50): Promise<number> {
     ]);
     if (fee.currency !== CURRENCY) { await holdForSettlement(env, r.item, r.id, `settled in ${fee.currency.toUpperCase()}: ${fee.evidence}`); continue; }
     if (await setProcessingFee(env, r.item, r.id, fee.fee, fee.evidence)) n++;
+  }
+  return n;
+}
+
+/**
+ * Records Stripe's fee on GBP payments that are not sales (review v1 P1-03, audit A-13): creator licenses and payments
+ * given back (duplicates, prohibited places, a seller who may no longer sell). A refund does not return the fee, so it
+ * is the platform's expense either way. A fee that cannot be read is tried again on later runs; after FEE_ATTEMPTS tries
+ * an admin is told once.
+ */
+export async function fillPaymentFees(env: Env, max = 50): Promise<number> {
+  const rows = (await env.DB.prepare("SELECT id, kind, payment_intent FROM payments WHERE processing_cents IS NULL AND payment_intent IS NOT NULL AND provider = 'stripe' AND lower(currency) = ?1 AND fee_attempts < ?2 ORDER BY created_at LIMIT ?3")
+    .bind(CURRENCY, FEE_ATTEMPTS, max).all<{ id: string; kind: string; payment_intent: string }>()).results;
+  let n = 0;
+  for (const r of rows) {
+    const fee = await stripeProcessingCents(env, r.payment_intent).catch((e) => { console.warn('processing fee lookup failed', r.id, e); return null; });
+    if (!fee || fee.currency !== CURRENCY) {
+      const u = await env.DB.prepare('UPDATE payments SET fee_attempts = fee_attempts + ? WHERE id = ? RETURNING fee_attempts').bind(fee ? FEE_ATTEMPTS : 1, r.id).first<{ fee_attempts: number }>();
+      if ((u?.fee_attempts ?? 0) >= FEE_ATTEMPTS) await moneyAlertMail(env, 'A payment\'s processing fee could not be booked', [`Payment ${r.id} (${r.kind}, ${r.payment_intent}): ${fee ? `settled in ${fee.currency.toUpperCase()}: ${fee.evidence}` : `Stripe's processing fee could not be read after ${FEE_ATTEMPTS} tries`}.`, 'Book the fee by hand from the charge in Stripe.']).catch(() => 0);
+      continue;
+    }
+    const [u] = await env.DB.batch([
+      env.DB.prepare('UPDATE payments SET processing_cents = ? WHERE id = ? AND processing_cents IS NULL').bind(fee.fee, r.id),
+      ...journal(env, r.id, 'stripe_fee', [['provider_expense', fee.fee], ['stripe_clearing', -fee.fee]], { evidence: fee.evidence, guard: { sql: 'EXISTS (SELECT 1 FROM payments WHERE id = ? AND processing_cents = ?)', args: [r.id, fee.fee] } }),
+    ]);
+    if (u.meta.changes) n++;
   }
   return n;
 }

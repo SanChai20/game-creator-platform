@@ -6968,5 +6968,7 @@
   "Finish your identity check: a photo of your ID document and a short selfie. It takes about 3 minutes. If you already finished, the result appears here in a few minutes.": "本人確認を完了してください：身分証明書の写真と短い自撮りで、約3分かかります。すでに完了している場合、数分で結果がここに表示されます。",
   "Your identity check did not pass. Check that the document is valid, the photo is sharp and shows the whole document, and that the selfie is in good light, then try again.": "本人確認が通りませんでした。書類が有効期限内であること、写真が鮮明で書類全体が写っていること、自撮りが明るい場所で撮られていることを確認して、もう一度お試しください。",
   "Verify identity": "本人確認する",
-  "Confirm your identity before you link a payout account: a photo of your passport or ID card and a short selfie, about 3 minutes on your phone or a computer with a camera. We keep only the result; the images stay with our verification partner.": "受取口座を登録する前に本人確認をしてください：パスポートまたは身分証明書の写真と短い自撮りで、スマートフォンかカメラ付きのパソコンで約3分です。保存するのは結果だけで、画像は確認サービス側で保管されます。"
+  "Confirm your identity before you link a payout account: a photo of your passport or ID card and a short selfie, about 3 minutes on your phone or a computer with a camera. We keep only the result; the images stay with our verification partner.": "受取口座を登録する前に本人確認をしてください：パスポートまたは身分証明書の写真と短い自撮りで、スマートフォンかカメラ付きのパソコンで約3分です。保存するのは結果だけで、画像は確認サービス側で保管されます。",
+  "The amount you would receive changed. Check the new amount and confirm it.": "受け取る金額が変わりました。新しい金額を確認してから承認してください。",
+  "Your earlier checkout could not be checked just now. Try again in a moment.": "先ほど開いたお支払い画面を今は確認できません。しばらくしてからもう一度お試しください。"
 }

@@ -38,7 +38,7 @@ async function raw(env: Env, ownerId: string, at: number, projectId?: string) {
   const args: unknown[] = [at, ownerId, CURRENCY, ...(projectId ? [projectId] : [])];
   const [rows, free] = await Promise.all([
     env.DB.prepare(`SELECT l.pid, l.kind, COALESCE(SUM(l.amount_cents), 0) AS total, COALESCE(SUM(CASE WHEN ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS available,
-        COALESCE(SUM(CASE WHEN l.amount_cents > 0 AND l.available_at <= ?1 AND NOT ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS held
+        COALESCE(SUM(CASE WHEN (l.amount_cents > 0 OR l.ref IS NOT NULL) AND l.available_at <= ?1 AND NOT ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS held
       FROM ${ROWS} l${only} GROUP BY l.pid, l.kind`).bind(...args).all<Raw>(),
     env.DB.prepare(`SELECT pid, COALESCE(SUM(free), 0) AS free FROM (${FREE})${projectId ? ' WHERE pid = ?4' : ''} GROUP BY pid`).bind(...args).all<{ pid: string; free: number }>(),
   ]);

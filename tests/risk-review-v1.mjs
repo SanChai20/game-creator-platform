@@ -467,3 +467,179 @@ test('A-05: a funding whose answer was lost, then cancelled at Wise, is not give
   assert.equal((await P.balanceOf(env, 'u_maker')).available, 8500);
   balanced(env);
 });
+
+// ==== Stage 2: checkout, licenses, refunds and disputes ===============================================================
+const LC = await import('../src/license.ts');
+const G = await import('../src/give-back.ts');
+const CP = await import('../src/coupons.js');
+const { orderMismatch } = await import('../src/checkout-checks.ts');
+const api = () => src('routes/api.ts');
+const LS = { ...S, license_term_cents: 1000, license_lifetime_cents: 5000, license_term_days: 365 };
+
+test('P1-01: a previous checkout that cannot be read is not followed by a second order and session', () => {
+  const a = api(), body = a.slice(a.indexOf('async function openCheckout()'), a.indexOf("api.get('/license'"));
+  assert.match(body, /if \(!old\) throw new AppError\(503, [^)]*'checkout_unknown'\)/);
+  assert.ok(body.indexOf("'checkout_unknown'") < body.indexOf('INSERT INTO orders'), 'refused before a new order is written');
+});
+
+test('P1-02: a session paid at another total, or for another buyer or item, does not match its order', () => {
+  const order = { amount_pence: 1000, kind: 'game', user_id: 'u_b', project_id: 'g1', beneficiary_id: 'u_b', currency: 'gbp' };
+  const ses = (o = {}) => ({ id: 'cs_1', amount_subtotal: 1000, amount_total: 1000, metadata: { kind: 'game', user_id: 'u_b', project_id: 'g1' }, ...o });
+  assert.equal(orderMismatch(ses(), order, 'ord_1', 'gbp'), null);
+  assert.match(orderMismatch(ses({ amount_total: 500 }), order, 'ord_1', 'gbp'), /total 500/, 'a £10 subtotal charged £5');
+  assert.ok(orderMismatch(ses({ metadata: { kind: 'game', user_id: 'u_x', project_id: 'g1' } }), order, 'ord_1', 'gbp'));
+  assert.ok(orderMismatch(ses({ metadata: { kind: 'game', user_id: 'u_b', project_id: 'g2' } }), order, 'ord_1', 'gbp'));
+  const lic = { ...order, kind: 'license', project_id: null, amount_pence: 5000 };
+  assert.match(orderMismatch({ id: 'cs_l', amount_subtotal: 1000, amount_total: 1000, metadata: { kind: 'creator_fee', user_id: 'u_b', plan: 'lifetime' } }, lic, 'ord_l', 'gbp'), /differs/, 'a £50 lifetime order paid £10');
+  // a license payment that does not match is refunded, not granted
+  assert.match(api(), /const r = off \? 'already_licensed' : await grantLicense\(/);
+});
+
+test('P1-03 / A-13: a duplicate payment given back is in the books until its refund succeeds; a refund that fails puts it back', async () => {
+  const env = await sale();
+  await G.recordGiveBack(env, { userId: 'u_buyer', sessionId: 'cs_2', paymentIntent: 'pi_2', amount: 1000, currency: 'gbp' });
+  await G.recordGiveBack(env, { userId: 'u_buyer', sessionId: 'cs_2', paymentIntent: 'pi_2', amount: 1000, currency: 'gbp' });   // a replay adds nothing
+  const before = journalBy(env).stripe_clearing;
+  assert.equal(journalBy(env).refund_payable, -1000, 'owed back to the buyer');
+  await R.recordStripeRefund(env, { id: 're_2', status: 'pending', amount: 1000, currency: 'gbp', payment_intent: 'pi_2' });
+  assert.equal(await G.followGiveBack(env, 'pi_2'), 'refunding', 'pending is not refunded');
+  await R.recordStripeRefund(env, { id: 're_2', status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_2' });
+  assert.equal(await G.followGiveBack(env, 'pi_2'), 'refunded');
+  assert.equal(journalBy(env).refund_payable, 0);
+  assert.equal(journalBy(env).stripe_clearing, before - 1000);
+  await R.recordStripeRefund(env, { id: 're_2', status: 'failed', amount: 1000, currency: 'gbp', payment_intent: 'pi_2' });
+  assert.equal(await G.followGiveBack(env, 'pi_2'), 'refunding');
+  assert.equal(journalBy(env).refund_payable, -1000, 'the money is still the buyer\'s');
+  balanced(env);
+  // the second payment's own insert cannot fail on a race with the return page
+  assert.doesNotMatch(api(), /await env\.DB\.prepare\("INSERT INTO (skill_)?purchases \(id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at/);
+});
+
+test('A-13: Stripe\'s processing fee is booked for a license and for a payment given back', async () => {
+  const env = await sale();
+  await LC.grantLicense(env, LS, 'u_buyer', 'term', 'stripe', 'cs_lic', 1000, false, { currency: 'gbp', paymentIntent: 'pi_lic' });
+  await G.recordGiveBack(env, { userId: 'u_buyer', sessionId: 'cs_2', paymentIntent: 'pi_2', amount: 1000, currency: 'gbp' });
+  const was = globalThis.fetch, base = { ...env, STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' };
+  globalThis.fetch = async () => Response.json({ latest_charge: { balance_transaction: { id: 'txn', amount: 1000, fee: 35, net: 965, currency: 'gbp' } } });
+  try { assert.equal(await P.fillPaymentFees(base), 2); assert.equal(await P.fillPaymentFees(base), 0, 'once'); }
+  finally { globalThis.fetch = was; }
+  assert.equal(env.DB.sql.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE kind = 'stripe_fee' AND ref IN (SELECT id FROM payments)").get().n, 0);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM finance_journal WHERE kind = 'stripe_fee' AND account = 'provider_expense' AND amount = 35 AND ref IN (SELECT id FROM payments)").get().n, 2);
+  balanced(env);
+});
+
+test('A-03: a license paid in USD under Adaptive Pricing and refunded in full ends the license and its books', async () => {
+  const env = await sale();
+  await LC.grantLicense(env, LS, 'u_buyer', 'lifetime', 'stripe', 'cs_lic', 1000, false, { currency: 'gbp', taxCents: 167, paymentIntent: 'pi_lic', presentment: { currency: 'usd', amount: 1300 } });
+  const pay = env.DB.sql.prepare("SELECT id, user_id, status, amount_cents, currency FROM payments WHERE provider_ref = 'cs_lic'").get();
+  assert.equal(env.DB.sql.prepare("SELECT creator FROM users WHERE id = 'u_buyer'").get().creator, 1);
+  // two USD refunds: $6.50 then $6.50
+  await R.recordStripeRefund(env, { id: 're_a', status: 'succeeded', amount: 650, currency: 'usd', payment_intent: 'pi_lic' });
+  assert.equal(await LC.followLicenseRefunds(env, pay, 'pi_lic'), 'none', 'half refunded keeps the license');
+  assert.equal(env.DB.sql.prepare("SELECT SUM(amount) AS n FROM finance_journal WHERE ref = ? AND account = 'stripe_clearing'").get(pay.id).n, 500, 'half of £10 booked out (was nothing)');
+  await R.recordStripeRefund(env, { id: 're_b', status: 'succeeded', amount: 650, currency: 'usd', payment_intent: 'pi_lic' });
+  assert.equal(await LC.followLicenseRefunds(env, pay, 'pi_lic'), 'revoked');
+  assert.equal(env.DB.sql.prepare("SELECT creator FROM users WHERE id = 'u_buyer'").get().creator, 0);
+  const lic = Object.fromEntries(env.DB.sql.prepare("SELECT account, SUM(amount) AS s FROM finance_journal WHERE ref = ? GROUP BY account").all(pay.id).map((r) => [r.account, r.s]));
+  assert.deepEqual(lic, { platform_license: 0, stripe_clearing: 0, tax_payable: 0 });
+});
+
+test('P1-06: a license grant recorded by a call that stopped before the account was updated is applied by the next delivery', async () => {
+  const env = await sale();
+  assert.equal(await LC.grantLicense(env, LS, 'u_buyer', 'lifetime', 'stripe', 'cs_lic', 5000, false, { currency: 'gbp' }), 'granted');
+  env.DB.sql.exec("UPDATE users SET creator = 0, creator_plan = NULL WHERE id = 'u_buyer'");   // the stop
+  assert.equal(await LC.grantLicense(env, LS, 'u_buyer', 'lifetime', 'stripe', 'cs_lic', 5000, false, { currency: 'gbp' }), 'exists');
+  const u = env.DB.sql.prepare("SELECT creator, creator_plan FROM users WHERE id = 'u_buyer'").get();
+  assert.deepEqual([u.creator, u.creator_plan], [1, 'lifetime']);
+  // the grant and the account are one batch
+  assert.match(src('license.ts'), /\[r\] = await env\.DB\.batch\(\[ins, [^\n]*syncLicenseStmt\(env, userId\)\]\)/);
+});
+
+test('P1-06: a second chargeback after a won first one takes the license sale out of the books again', async () => {
+  const env = await sale();
+  await LC.grantLicense(env, LS, 'u_buyer', 'lifetime', 'stripe', 'cs_lic', 5000, false, { currency: 'gbp' });
+  const id = env.DB.sql.prepare("SELECT id FROM payments WHERE provider_ref = 'cs_lic'").get().id;
+  const lic = () => env.DB.sql.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE ref = ? AND account = 'stripe_clearing'").get(id).n;
+  await LC.bookLicenseChange(env, id, 'license_dispute', 'dp_1');
+  await LC.bookLicenseChange(env, id, 'license_dispute_won', 'dp_1');
+  assert.equal(lic(), 5000);
+  await LC.bookLicenseChange(env, id, 'license_dispute', 'dp_2');
+  assert.equal(lic(), 0, 'was £50 left in Stripe clearing');
+  balanced(env);
+});
+
+test('P1-04: an older checkout expiring does not end the code\'s hold of the buyer\'s newer checkout', async () => {
+  const env = await sale(), db = env.DB;
+  db.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_b2', 'b2@x.test', 'B2', '', 'user', 'active', 0)");
+  const game = db.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+  const cp = await CP.createDiscount(db, game, { code: 'ONCE', percent_off: 25, max_uses: 1, days: 30 });
+  await CP.checkDiscount(db, 'once', game, 'u_buyer');
+  await CP.holdFor(db, cp.id, 'u_buyer', 'cs_old').run();
+  await CP.checkDiscount(db, 'once', game, 'u_buyer');          // a new checkout later
+  await CP.holdFor(db, cp.id, 'u_buyer', 'cs_new').run();
+  await CP.releaseHold(db, cp.id, 'u_buyer', 'cs_old');           // the old session's expiry event
+  await assert.rejects(CP.checkDiscount(db, 'once', game, 'u_b2'), (e) => e.code === 'bad_code', 'the one use stays held for the newer checkout');
+  await CP.releaseHold(db, cp.id, 'u_buyer', 'cs_new');
+  assert.ok(await CP.checkDiscount(db, 'once', game, 'u_b2'), 'its own expiry frees it');
+});
+
+test('P1-05: a Worker stopped while redeeming a key leaves the key unused, and the retry gets the game', async () => {
+  const env = await sale(), db = env.DB;
+  db.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_k', 'k@x.test', 'K', '', 'user', 'active', 0)");
+  const game = db.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+  const { codes } = await CP.createKeys(db, game, { count: 1 });
+  const real = db.prepare;
+  db.prepare = (q) => { const st = real(q); if (/INSERT INTO purchases|uses = uses - 1/.test(q)) { const w = (s) => ({ ...s, bind: (...a) => w(s.bind(...a)), run: async () => { throw new Error('worker stopped'); } }); return w(st); } return st; };
+  await assert.rejects(CP.redeemKey(db, codes[0], 'u_k'));
+  db.prepare = real;
+  assert.equal(db.sql.prepare("SELECT uses FROM coupons WHERE kind = 'key'").get().uses, 0, 'the key was not used up');
+  const r = await CP.redeemKey(db, codes[0], 'u_k');
+  assert.equal(r.project_id, 'g1');
+  assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM purchases WHERE user_id = 'u_k' AND status = 'paid'").get().n, 1);
+});
+
+test('P1-07: a dispute event is acted on only from the dispute as Stripe has it now; a failed read retries the event', () => {
+  const a = api();
+  assert.doesNotMatch(a, /\/disputes\/\$\{encodeURIComponent\(o\.id\)\}`\)\.catch\(\(\) => o as StripeDispute\)/);
+  assert.match(a, /const d = await stripe<StripeDispute>\(env, 'GET', `\/disputes\/\$\{encodeURIComponent\(o\.id\)\}`\);/);
+});
+
+test('P1-08 / A-12: a chargeback won late after the buyer bought the game again restores the creator\'s share without failing', async () => {
+  const env = await sale();
+  assert.equal(await E.applyDispute(env, dispute('needs_response')), 'held');
+  assert.equal(await E.applyDispute(env, dispute('lost', { balance_transactions: [{ id: 'txn_d', amount: -1000, currency: 'gbp' }] })), 'lost');
+  await E.recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_2', paymentIntent: 'pi_2' });
+  await E.applyDispute(env, dispute('won', { balance_transactions: [{ id: 'txn_d', amount: -1000, currency: 'gbp' }, { id: 'txn_w', amount: 1000, currency: 'gbp' }] }));
+  assert.equal(row(env).status, 'won_duplicate');
+  assert.equal(share(env), 850, 'the first sale\'s share is back');
+  assert.equal(row(env, 'pi_2').status, 'paid', 'the buyer keeps the newer copy');
+  balanced(env);
+});
+
+test('P1-10: a refund mail that failed is sent again later, and only the one that failed', async () => {
+  const { devOutbox } = await import('../src/mail.ts');
+  const env = await sale(), p = row(env);
+  env.DB.sql.prepare("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, played_seconds, bought_at, created_at, decided_at) VALUES ('rq', ?, 'u_buyer', 'g1', 'u_maker', 1000, 'refunded', 0, 0, ?, ?)").run(p.id, Date.now() - 3600_000, Date.now() - 3600_000);
+  // no mail service: nothing goes out, nothing is marked sent
+  await R.notifyRefundDecision(env, 'rq');
+  assert.equal(env.DB.sql.prepare("SELECT notice_sent FROM refund_requests WHERE id = 'rq'").get().notice_sent, 0);
+  // ten minutes on, with mail working
+  Object.assign(env, { DEV_MAIL: '1', DEPLOY_DRIVER: 'local', PUBLIC_ORIGIN: 'https://hearthcade.test' });
+  env.DB.sql.exec(`UPDATE refund_requests SET notified_at = ${Date.now() - 11 * 60_000}`);
+  const n0 = devOutbox.length;
+  assert.equal(await R.refundNoticesDue(env), 1);
+  assert.equal(devOutbox.length - n0, 2, 'buyer and creator');
+  env.DB.sql.exec(`UPDATE refund_requests SET notified_at = ${Date.now() - 11 * 60_000}`);
+  assert.equal(await R.refundNoticesDue(env), 0, 'nothing twice');
+});
+
+test('P1-12: a half-refunded sale waiting on a new refund request does not take its earlier refund out of another sale', async () => {
+  const env = await sale();
+  await E.recordPurchase(env, S, { userId: 'u_other', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1400, currency: 'gbp', provider: 'stripe', providerRef: 'cs_9', paymentIntent: 'pi_9' });
+  assert.equal(await E.partialRefund(env, 'pi_1', 500), true);
+  env.DB.sql.prepare("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, played_seconds, bought_at, created_at) VALUES ('rq', ?, 'u_buyer', 'g1', 'u_maker', 1000, 'pending', 0, 0, 0)").run(row(env).id);
+  env.DB.sql.exec('UPDATE creator_ledger SET evidence_hold = 0');
+  const b = await P.balanceOf(env, 'u_maker', Date.now() + 90 * 86400000);
+  assert.equal(b.available, share(env, 'pi_9'), 'the other sale is available in full (was £7.65 of £11.90)');
+  assert.equal(b.held, share(env, 'pi_1'), 'what is held is what is left of the waiting sale');
+});

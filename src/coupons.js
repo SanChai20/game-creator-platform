@@ -154,13 +154,21 @@ export const SLOW_PAY_HOLD_MS = 14 * 86400000;
  * for the buyer until the payment succeeds or fails, so a second buyer cannot take the last use meanwhile and the code
  * is never used more often than its limit.
  */
-export async function holdForSlowPayment(db, couponId, uid, t = now()) {
-  await db.prepare('INSERT INTO coupon_holds (coupon_id, user_id, expires_at) VALUES (?1, ?2, ?3) ON CONFLICT (coupon_id, user_id) DO UPDATE SET expires_at = MAX(expires_at, excluded.expires_at)').bind(couponId, uid, t + SLOW_PAY_HOLD_MS).run();
+export async function holdForSlowPayment(db, couponId, uid, t = now(), sessionId = null) {
+  await db.prepare('INSERT INTO coupon_holds (coupon_id, user_id, expires_at, session_id) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (coupon_id, user_id) DO UPDATE SET expires_at = MAX(expires_at, excluded.expires_at), session_id = COALESCE(excluded.session_id, session_id)').bind(couponId, uid, t + SLOW_PAY_HOLD_MS, sessionId).run();
 }
 
-/** The payment of a checkout with a code failed or the checkout expired: its hold ends at once. */
-export async function releaseHold(db, couponId, uid) {
-  await db.prepare('DELETE FROM coupon_holds WHERE coupon_id = ? AND user_id = ?').bind(couponId, uid).run();
+/** A checkout carrying a code was opened: the buyer's hold is this session's. */
+export function holdFor(db, couponId, uid, sessionId) {
+  return db.prepare('UPDATE coupon_holds SET session_id = ? WHERE coupon_id = ? AND user_id = ?').bind(sessionId, couponId, uid);
+}
+
+/** The payment of a checkout with a code failed or the checkout expired: its hold ends at once. Only the hold of that
+ *  checkout (review v1 P1-04): an older session of the same buyer expiring left a newer checkout without its hold, and a
+ *  one-use code was used twice. A hold not yet tied to a session ends when it runs out. */
+export async function releaseHold(db, couponId, uid, sessionId) {
+  if (!sessionId) return;
+  await db.prepare('DELETE FROM coupon_holds WHERE coupon_id = ? AND user_id = ? AND session_id = ?').bind(couponId, uid, sessionId).run();
 }
 
 /** Redeems a key: the game is the account's, at no charge. Returns { slug, title }. */
@@ -170,19 +178,22 @@ export async function redeemKey(db, raw, uid, t = now()) {
   if (!c || c.kind !== 'key') throw new CouponError(404, 'That key does not work. It may have been used already.', 'bad_code');
   if (c.owner_id === uid) throw new CouponError(409, 'This is your own game.', 'own_game');
   if (await db.prepare("SELECT 1 AS x FROM purchases WHERE user_id = ? AND project_id = ? AND status = 'paid'").bind(uid, c.project_id).first()) throw new CouponError(409, 'You already own this game. Keep the key for someone else.', 'owned');
-  // take the key first: of two accounts redeeming it at once, only one gets it
-  const took = await db.prepare(`UPDATE coupons SET uses = uses + 1 WHERE id = ? AND uses < max_uses AND disabled_at IS NULL`).bind(c.id).run();
-  if (!took.meta?.changes) throw new CouponError(409, 'That key was just used.', 'bad_code');
+  // The key's use, the game and the use's record are one batch (review v1 P1-05): a Worker stopped between taking the key
+  // and writing the game left the key used up and nothing owned. Of two accounts redeeming it at once, only one gets it.
   const pid = 'pur_' + randCode(20).toLowerCase();
-  try { await db.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at) VALUES (?, ?, ?, ?, 0, 0, 0, 'key', ?, 'paid', ?)").bind(pid, uid, c.project_id, c.owner_id, 'key:' + c.id, t).run(); }
-  catch (e) {
-    // bought or redeemed at the same moment: the key goes back unused
-    await db.prepare('UPDATE coupons SET uses = uses - 1 WHERE id = ? AND uses > 0').bind(c.id).run();
+  let took;
+  try {
+    [took] = await db.batch([
+      db.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at) SELECT ?, ?, ?, ?, 0, 0, 0, 'key', ?, 'paid', ? WHERE EXISTS (SELECT 1 FROM coupons WHERE id = ? AND uses < max_uses AND disabled_at IS NULL)")
+        .bind(pid, uid, c.project_id, c.owner_id, 'key:' + c.id, t, c.id),
+      db.prepare('UPDATE coupons SET uses = uses + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM purchases WHERE id = ?)').bind(c.id, pid),
+      db.prepare('INSERT INTO coupon_uses (coupon_id, user_id, ref, at) SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM purchases WHERE id = ?) ON CONFLICT DO NOTHING').bind(c.id, uid, pid, t, pid),
+    ]);
+  } catch (e) {
+    // bought or redeemed at the same moment: nothing was written, the key stays unused
     if (/UNIQUE/i.test(String(e?.message))) throw new CouponError(409, 'You already own this game. Keep the key for someone else.', 'owned');
     throw e;
   }
-  await db.batch([
-    db.prepare('INSERT INTO coupon_uses (coupon_id, user_id, ref, at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING').bind(c.id, uid, pid, t),
-  ]);
+  if (!took.meta?.changes) throw new CouponError(409, 'That key was just used.', 'bad_code');
   return { slug: c.slug, title: c.title, project_id: c.project_id };
 }

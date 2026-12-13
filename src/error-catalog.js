@@ -601,6 +601,7 @@ export const ERRORS = {
   "api.prices_unconfirmed": "Purchases open again shortly: prices are being set in pounds.",
   "api.price_too_low": "This price is below the smallest card payment.",
   "api.checkout_opening": "Your checkout is already opening. Try again in a moment.",
+  "api.checkout_unknown": "Your earlier checkout could not be checked just now. Try again in a moment.",
   "api.sale_prohibited": "Paid purchases are not available in your country or region.",
   "payouts.country_closed": "Payouts are not available in this country yet. The Creator Earnings and Payout Policy lists where we can pay.",
   "earnings.tax_form_required": "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.",
