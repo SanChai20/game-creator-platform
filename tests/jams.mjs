@@ -136,3 +136,56 @@ test('the home shelf shows the running featured event, and entrants hear about v
   assert.equal(JSON.parse(n[0].data).jam, j.slug);
   assert.equal(LIMITS.min_votes, 3);
 });
+
+test('the event words pass the community rules before it is published', async () => {
+  const { db } = world();
+  await assert.rejects(hostJam(db, 'u_c1', { ...jamSetup, title: 'Jam at www.spam.example' }, T - D), /title cannot be published/);
+  await assert.rejects(hostJam(db, 'u_c1', { ...jamSetup, theme: 'send BTC to double your crypto' }, T - D), /theme cannot be published/);
+  await assert.rejects(hostJam(db, 'u_c1', { ...jamSetup, description: 'Rules at https://example.com/rules' }, T - D), /description cannot be published/);
+  await assert.rejects(hostJam(db, 'u_c1', { ...jamSetup, criteria: ['Fun', 'send BTC to double'] }, T - D), /criterion cannot be published/);
+  await assert.rejects(hostJam(db, 'u_c1', { kind: 'festival', title: 'Fest', description: 'send BTC to double your coins', starts_at: T, ends_at: T + D }, T - D), /description/);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM jams').first()).n, 0);
+  assert.ok(await hostJam(db, 'u_c1', { ...jamSetup, description: 'Make something cosy. Prizes: a shout-out.' }, T - D));
+});
+
+test('the source language: the host picks it, the script overrules a plain mistake', () => {
+  assert.equal(cleanSetup({ ...jamSetup, lang: 'en' }, T).lang, 'en');
+  assert.equal(cleanSetup({ ...jamSetup, title: '冬季创作节', theme: '冰冻', lang: 'en' }, T).lang, 'zh');
+  assert.equal(cleanSetup({ ...jamSetup, title: '冬祭', theme: '氷', lang: 'ja' }, T).lang, 'ja');
+  assert.equal(cleanSetup({ ...jamSetup, lang: 'ko' }, T).lang, 'en');
+  assert.equal(cleanSetup({ ...jamSetup, title: 'Jam d\'hiver', lang: 'other' }, T).lang, 'other');
+  assert.equal(cleanSetup({ ...jamSetup }, T).lang, 'en');
+  assert.equal(cleanSetup({ ...jamSetup, title: '冬季創作節', theme: '冰凍', lang: 'zh-TW', region: 'local' }, T).region, 'zh,zh-TW');
+  assert.equal(cleanSetup({ ...jamSetup, lang: 'ja', title: '冬のジャム', region: 'local' }, T).region, 'ja');
+  assert.equal(cleanSetup({ ...jamSetup, lang: 'other', region: 'local' }, T).region, '');
+  assert.equal(cleanSetup({ ...jamSetup, lang: 'es', region: 'nope' }, T).region, '');
+});
+
+test('a language region: listed only inside it, always for its host, admins and entrants; its page opens for anyone', async () => {
+  const { db } = world();
+  const zh = await hostJam(db, 'u_c1', { ...jamSetup, title: '冬季创作节', theme: '冰冻', lang: 'zh', region: 'local' }, T - D);
+  const all = await hostJam(db, 'u_c2', { ...jamSetup, title: 'Global Jam' }, T - D);
+  const seen = async (who) => (await listJams(db, T + H, who)).current.map((j) => j.slug).sort();
+  assert.deepEqual(await seen({ lang: 'en' }), [all.slug]);
+  assert.deepEqual(await seen({ lang: 'zh' }), [all.slug, zh.slug].sort());
+  assert.deepEqual(await seen({ lang: 'zh-TW' }), [all.slug, zh.slug].sort());
+  assert.deepEqual(await seen({ lang: 'ja', id: 'u_c1', role: 'user' }), [all.slug, zh.slug].sort());
+  assert.deepEqual(await seen({ lang: 'es', id: 'u_p1', role: 'admin' }), [all.slug, zh.slug].sort());
+  assert.deepEqual(await seen({ lang: null, id: 'u_c2', role: 'user' }), [all.slug]);
+  await submit(db, await bySlug(db, zh.slug), 'u_c2', await P(db, 'new2'), T + 3 * H);
+  assert.deepEqual(await seen({ lang: 'en', id: 'u_c2', role: 'user' }), [all.slug, zh.slug].sort());
+  const v = publicView(await bySlug(db, zh.slug), null, T + H);
+  assert.deepEqual([v.lang, v.region], ['zh', ['zh', 'zh-TW']]);
+  assert.deepEqual(publicView(await bySlug(db, all.slug), null, T + H).region, []);
+});
+
+test('the home shelf shows a region\'s featured event only inside it', async () => {
+  const { db } = world();
+  const zh = await hostJam(db, 'u_admin', { ...jamSetup, title: '冬季创作节', theme: '冰冻', lang: 'zh', region: 'local' }, T - D);
+  await submit(db, await bySlug(db, zh.slug), 'u_c1', await P(db, 'new1'), T + 2 * H);
+  assert.equal((await featuredNow(db, T + 3 * H, 12, 'zh-TW'))?.jam.slug, zh.slug);
+  assert.equal((await featuredNow(db, T + 3 * H, 12, 'zh'))?.jam.slug, zh.slug);
+  assert.equal(await featuredNow(db, T + 3 * H, 12, 'en'), null);
+  assert.equal(await featuredNow(db, T + 3 * H, 12, null), null);
+  assert.equal(await featuredNow(db, T + 3 * H, 12, "zh,%'"), null);
+});

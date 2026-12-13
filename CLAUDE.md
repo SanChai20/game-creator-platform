@@ -38,3 +38,8 @@ display type outside page headings. See [web/src/ui/README.md](web/src/ui/README
 `.hc-select`, `.hc-textarea`, `.input`) are filled wells like the pill groups beside them, on every site. No outline,
 border or ring, focus included: focus is an accent-tinted fill, an error a red-tinted fill with its message. The thin
 outline tried on 2026-12-12 was dropped because it did not look good; do not bring it back.
+
+**Toggles flip only on the switch (sanchai, 2026-12-13).** Clicking a row's text must never flip its toggle, because
+that caused accidental changes. `switchOnlyClick` in `web/src/ui/components.tsx` cancels label clicks for `Switch` and
+`.hc-switch`; keep wrapping a switch in its row's `<label>` (the label stays its accessible name) and don't make the row
+itself clickable in other ways.

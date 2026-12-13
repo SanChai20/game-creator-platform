@@ -178,7 +178,7 @@ function StripeSandbox() {
         : (
           <Notice tone="warn" title={t('Left over from the sandbox', '沙盒遗留数据')} actions={<Button variant="danger" size="sm" loading={busy === 'clear'} onClick={clear}>{t('Clear', '清理')}</Button>}>
             <p className="hc-small">{t('{g} game orders and {k} skill orders paid with test cards; {l} licenses ({u} accounts) bought with them. Rows are archived, not lost.', '{g} 笔游戏订单、{k} 笔技能订单用测试卡支付；{l} 个许可证（{u} 个账户）用测试卡购买。数据会存档而不是直接丢失。', { g: s.games, k: s.skills, l: s.licenses, u: s.license_users })}</p>
-            {s.licenses > 0 && <label className="hc-row hc-small" style={{ cursor: 'pointer' }}><Switch checked={licenses} onChange={(e) => setLicenses(e.target.checked)} /><span>{t('Also take back licenses bought with test cards', '同时收回用测试卡购买的许可证')}</span></label>}
+            {s.licenses > 0 && <label className="hc-row hc-small"><Switch checked={licenses} onChange={(e) => setLicenses(e.target.checked)} /><span>{t('Also take back licenses bought with test cards', '同时收回用测试卡购买的许可证')}</span></label>}
           </Notice>
         )}
     </section>
@@ -1228,7 +1228,7 @@ function CopyrightNotices() {
       <header>
         <h2>{t('Copyright notices', '版权通知')}</h2>
         <span className="hc-spacer" />
-        <label className="hc-row hc-small" style={{ cursor: 'pointer' }}>
+        <label className="hc-row hc-small">
           <Switch checked={closed} onChange={(e) => setClosed(e.target.checked)} />
           <span>{t('Show decided', '显示已处理')}</span>
         </label>
@@ -1300,7 +1300,7 @@ function Reports() {
         <header>
           <h2>{t('Reported players', '被举报的玩家')}</h2>
           <span className="hc-spacer" />
-          <label className="hc-row hc-small" style={{ cursor: 'pointer' }}>
+          <label className="hc-row hc-small">
             <Switch checked={closed} onChange={(e) => setClosed(e.target.checked)} />
             <span>{t('Show closed reports', '显示已处理的举报')}</span>
           </label>

@@ -1,8 +1,8 @@
 // Game jams and festivals (src/jams.js): /jams, /jams/<slug>, store featured banner, and Creator console widget.
 import { JAM_TEXT as JAM_LIMITS } from '../../src/public-text.js';
 import { useEffect, useState, type ReactNode } from 'react';
-import { api, date, Fail, GameTile, getLang, Link, loginUrl, navigate, num, t, useAct, useApp, useData, type GameCard } from './lib';
-import { Badge, Button, EmptyState, Field, Icon, Input, Label, Segmented, Textarea, keyStyle, setDocumentKeyColor, wordFit } from './ui';
+import { api, date, Fail, GameTile, getLang, LANGS, Link, locale, loginUrl, navigate, num, t, useAct, useApp, useData, useLang, type GameCard } from './lib';
+import { Badge, Button, EmptyState, Field, Icon, Input, Label, Notice, Segmented, Select, Textarea, keyStyle, setDocumentKeyColor, wordFit } from './ui';
 import { SectionHead } from './store';
 import './follow.css';
 import { SkGame } from './skeletons';
@@ -13,6 +13,7 @@ interface Jam {
   id: string; slug: string; kind: 'jam' | 'festival'; title: string; description: string | null; theme: string | null; theme_hidden: boolean;
   criteria: string[]; new_only: boolean; starts_at: number; ends_at: number; voting_ends_at: number | null; featured: boolean;
   host: { id: string; name: string }; phase: Phase; is_host: boolean; entries?: number;
+  lang: string | null; region: string[];   // the language it is written in; [] = global, else the interface languages it is listed for
 }
 interface Entry { game: GameCard; entrant: string; voters: number; mine: boolean; my_scores?: Record<string, number> | null; played?: boolean; scores?: Record<string, number>; overall?: number | null; rank?: number | null }
 
@@ -25,6 +26,11 @@ const phaseLabel = (j: Jam) => ({
   ended: t('Ended', '已结束'),
   cancelled: t('Cancelled', '已取消'),
 }[j.phase]);
+/** A language's name in the reader's own language (Chinese, 中文, 中国語), for a language region's label. */
+const langName = (code: string) => { try { return new Intl.DisplayNames([locale()], { type: 'language' }).of(code === 'zh-TW' ? 'zh' : code) || code; } catch { return code; } };
+const regionLabel = (region: string[]) => t('{lang} region', '{lang}区', { lang: langName(region[0]) });
+/** The events lists for the reader's interface language: a language region's events are listed only inside it. */
+const jamsPath = (lang: string) => `/jams?lang=${encodeURIComponent(lang)}`;
 const tone = (p: Phase) => (p === 'entries' || p === 'voting' || p === 'running' ? 'good' : p === 'upcoming' ? 'accent' : undefined);
 
 function countdownParts(targetMs: number) {
@@ -60,6 +66,7 @@ function JamPosterCard({ j }: { j: Jam }) {
       <span className="row">
         <span className="pill">{phaseLabel(j)}</span>
         {j.featured && <span className="pill">{t('HearthCade event', 'HearthCade 官方活动')}</span>}
+        {!!j.region?.length && <span className="pill">{regionLabel(j.region)}</span>}
       </span>
       <div className="hc-col" style={{ gap: 10 }}>
         <span className="row" style={{ alignItems: 'flex-end' }}>
@@ -80,11 +87,11 @@ const fromLocal = (s: string) => new Date(s).getTime();
 
 function HostForm({ onDone, onCancel }: { onDone: (slug: string) => void; onCancel?: () => void }) {
   const { busy, act } = useAct(), day = 86400000, start = Math.ceil(Date.now() / 3600000) * 3600000 + day;
-  const [f, setF] = useState({ kind: 'jam' as 'jam' | 'festival', title: '', theme: '', description: '', criteria: [t('Fun', '趣味性'), t('Originality', '原创性'), t('Presentation', '表现力'), t('Theme', '主题')].join('\n'), starts: toLocal(start), ends: toLocal(start + 2 * day), voting: toLocal(start + 9 * day), new_only: true });
+  const [f, setF] = useState({ lang: getLang() as string, region: 'global' as 'global' | 'local', kind: 'jam' as 'jam' | 'festival', title: '', theme: '', description: '', criteria: [t('Fun', '趣味性'), t('Originality', '原创性'), t('Presentation', '表现力'), t('Theme', '主题')].join('\n'), starts: toLocal(start), ends: toLocal(start + 2 * day), voting: toLocal(start + 9 * day), new_only: true });
   const criteria = f.criteria.split('\n').map((line) => line.trim()).filter(Boolean);
   const invalidCriteria = f.kind === 'jam' && (criteria.length > JAM_LIMITS.criteria || criteria.some((line) => line.length > JAM_LIMITS.criterion));
   const go = () => act('host', async () => {
-    const r = await api<{ slug: string }>('/jams', { body: { kind: f.kind, title: f.title, theme: f.theme, description: f.description, criteria, starts_at: fromLocal(f.starts), ends_at: fromLocal(f.ends), voting_ends_at: f.kind === 'jam' ? fromLocal(f.voting) : undefined, new_only: f.new_only } });
+    const r = await api<{ slug: string }>('/jams', { body: { lang: f.lang, region: f.lang === 'other' ? 'global' : f.region, kind: f.kind, title: f.title, theme: f.theme, description: f.description, criteria, starts_at: fromLocal(f.starts), ends_at: fromLocal(f.ends), voting_ends_at: f.kind === 'jam' ? fromLocal(f.voting) : undefined, new_only: f.new_only } });
     onDone(r.slug);
   }, t('Your event is up.', '活动已发布。'));
   return (
@@ -100,6 +107,20 @@ function HostForm({ onDone, onCancel }: { onDone: (slug: string) => void; onCanc
         {f.kind === 'jam' && <Field label={t('Theme', '主题')} help={t('The idea every entry is built around, such as Only one button. It stays hidden until the jam starts, so nobody gets a head start.', '所有参赛作品围绕的创意，例如“只有一个按钮”。活动开始前保密，这样谁都不会提前准备。')}><Input value={f.theme} maxLength={80} onChange={(e) => setF({ ...f, theme: e.target.value })} placeholder={t('Theme (hidden until it starts)', '主题（开始前隐藏）')} /></Field>}
       </div>
       <Field label={t('Description', '说明')} help={t('Shown on the event page from the moment it is published: the rules, any prizes, and anything else entrants should know. Prizes cannot be money, gift cards or anything else of real value, and entry is always free.', '活动发布后即显示在活动页面上：规则、奖品以及参与者需要知道的其他事项。奖品不能是现金、礼品卡或其他具有实际价值的东西，参加活动始终免费。')}><Textarea rows={3} maxLength={2000} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} placeholder={t('Rules, prizes, anything entrants should know', '规则、奖品以及参与者需要知道的事')} /></Field>
+      <div className="pl-2col">
+        <Field label={t('Written in', '原文语言')} help={t('The language you write the event in.', '你撰写活动内容所用的语言。')}>
+          <Select value={f.lang} onChange={(e) => setF({ ...f, lang: e.target.value })} aria-label={t('Written in', '原文语言')}>
+            {LANGS.map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
+            <option value="other">{t('Another language', '其他语言')}</option>
+          </Select>
+        </Field>
+        <Field label={t('Who can find it', '谁能看到')} help={f.region === 'local' && f.lang !== 'other'
+          ? t('Listed only for people who use HearthCade in {lang}. Anyone with the link can still open it.', '只向使用{lang}界面的人列出。拿到链接的人仍然可以打开。', { lang: langName(f.lang) })
+          : t('Listed for everyone, whatever language they use HearthCade in.', '向所有人列出，不论他们使用哪种界面语言。')}>
+          <Segmented value={f.lang === 'other' ? 'global' : f.region} onChange={(r) => setF({ ...f, region: r })} label={t('Who can find it', '谁能看到')}
+            options={f.lang === 'other' ? [['global', t('Global', '全球')]] : [['global', t('Global', '全球')], ['local', t('Only the {lang} region', '仅{lang}区', { lang: langName(f.lang) })]]} />
+        </Field>
+      </div>
       <div className="hc-row wrap" style={{ gap: 16 }}>
         <Field label={<Label help={f.kind === 'jam' ? t('When the theme is revealed and creators can start entering games. In your local time.', '公布主题、创作者可以开始投稿的时间。按你的当地时间。') : t('When the festival opens to players. In your local time.', '游戏节向玩家开放的时间。按你的当地时间。')}>{t('Starts', '开始')}</Label>}><Input type="datetime-local" value={f.starts} onChange={(e) => setF({ ...f, starts: e.target.value })} /></Field>
         <Field label={<Label help={f.kind === 'jam' ? t('The last moment a creator can enter a game. Voting starts right after.', '创作者投稿的截止时间。投票随即开始。') : t('When the festival closes. Games stay on the platform afterwards.', '游戏节结束的时间。结束后游戏仍会留在平台上。')}>{f.kind === 'jam' ? t('Entries close', '投稿截止') : t('Ends', '结束')}</Label>}><Input type="datetime-local" value={f.ends} onChange={(e) => setF({ ...f, ends: e.target.value })} /></Field>
@@ -118,8 +139,8 @@ function HostForm({ onDone, onCancel }: { onDone: (slug: string) => void; onCanc
 
 /** /jams: featured jam banner, active/upcoming posters, past events, and host form for licensed creators. */
 export function JamsPage() {
-  const { user } = useApp();
-  const { data, error, reload } = useData<{ current: Jam[]; past: Jam[] }>('/jams');
+  const { user } = useApp(), lang = useLang();
+  const { data, error, reload } = useData<{ current: Jam[]; past: Jam[] }>(jamsPath(lang));
   const [host, setHost] = useState(false);
   useEffect(() => { document.title = t('Jams and festivals', '游戏创作节与游戏节'); }, []);
   if (error && !data) return <div className="pl-hero"><Fail error={error} retry={reload} /></div>;
@@ -144,6 +165,7 @@ export function JamsPage() {
             <span className="hc-row wrap">
               <Badge solid>{phaseLabel(lead)}</Badge>
               {lead.featured && <Badge style={{ background: 'rgb(0 0 0 / .16)', color: 'inherit' }}>{t('HearthCade event', 'HearthCade 官方活动')}</Badge>}
+              {!!lead.region?.length && <Badge style={{ background: 'rgb(0 0 0 / .16)', color: 'inherit' }}>{regionLabel(lead.region)}</Badge>}
             </span>
             <h1 className="hc-display" title={lead.title} style={wordFit(lead.title)}>{lead.title}</h1>
             <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '42ch', opacity: 0.9 }}>
@@ -279,7 +301,7 @@ function EnterCard({ slug, data, open, reload }: { slug: string; data: JamData; 
 
 /** /jams/<slug>: one event. */
 export function JamPage({ slug }: { slug: string }) {
-  const { user } = useApp(), { busy, act } = useAct();
+  const { user } = useApp(), { busy, act } = useAct(), lang = useLang();
   const { data, error, reload } = useData<JamData>(`/jams/${encodeURIComponent(slug)}`);
   useEffect(() => {
     if (data) {
@@ -295,14 +317,17 @@ export function JamPage({ slug }: { slug: string }) {
   const leave = (pid: string) => act('leave', async () => { await api(`/jams/${slug}/entries/${pid}`, { method: 'DELETE' }); await reload(); }, t('Entry withdrawn.', '已撤回参赛。'));
   const cancel = () => act('cancel', async () => { await api(`/jams/${slug}`, { method: 'DELETE' }); await reload(); }, t('The event is cancelled.', '活动已取消。'));
 
+  const outside = !!j.region?.length && !j.region.includes(lang);
   return (
     <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
+      {outside && <Notice tone="info">{t('This event is for the {lang} region, so it is shown in {lang}.', '这个活动面向{lang}区，内容以{lang}显示。', { lang: langName(j.region[0]) })}</Notice>}
       <section className="pl-jam" style={ks}>
         <div className="copy">
           <span className="hc-row wrap">
             <Badge solid>{phaseLabel(j)}</Badge>
             <Badge style={{ background: 'rgb(0 0 0 / .16)', color: 'inherit' }}>{data.entries.length === 1 ? t('1 entry', '1 个参赛作品') : t('{n} entries', '{n} 个参赛作品', { n: num(data.entries.length) })}</Badge>
             {j.featured && <Badge style={{ background: 'rgb(0 0 0 / .16)', color: 'inherit' }}>{t('HearthCade event', 'HearthCade 官方活动')}</Badge>}
+            {!!j.region?.length && <Badge style={{ background: 'rgb(0 0 0 / .16)', color: 'inherit' }}>{regionLabel(j.region)}</Badge>}
           </span>
           <h1 className="hc-display" title={j.title} style={wordFit(j.title)}>{j.title}</h1>
           <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '42ch', opacity: 0.9 }}>
@@ -361,7 +386,8 @@ export function JamPage({ slug }: { slug: string }) {
 
 /** The store's featured event banner on Play Home (Key Colour .pl-jam). */
 export function JamShelf() {
-  const { data } = useData<{ jam: Jam | null; games: GameCard[] }>('/jams/featured');
+  const lang = useLang();
+  const { data } = useData<{ jam: Jam | null; games: GameCard[] }>(`/jams/featured?lang=${encodeURIComponent(lang)}`);
   if (!data?.jam || !data.games.length) return null;
   const j = data.jam;
   const ks = keyStyle(j.slug);
@@ -393,7 +419,7 @@ export function JamShelf() {
 
 /** The Creator console's panel for jams and festivals. */
 export function ConsoleJams() {
-  const { data } = useData<{ current: Jam[]; past: Jam[] }>('/jams');
+  const { data } = useData<{ current: Jam[]; past: Jam[] }>(jamsPath(useLang()));
   if (!data) return <ConsoleJamsSkeleton />;
   const open = data.current.filter((j) => j.phase === 'entries' || j.phase === 'running' || j.phase === 'upcoming').slice(0, 4);
   return (

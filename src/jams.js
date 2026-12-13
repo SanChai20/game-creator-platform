@@ -13,6 +13,11 @@
 //   - Only a player who has played the live game may vote on it, never its owner, and only while voting is open; a
 //     vote scores every criterion from 1 to 5 and can be changed until voting closes.
 //   - An entry is ranked once it has at least `min_votes` voters; the others are listed unranked.
+//   - The event's words (title, theme, description, criteria) pass the community rules before it is published.
+//   - An event is global (listed for everyone) or kept to its language's region: listed only for visitors whose interface
+//     language is in that region (the Chinese region is 简体 and 繁體 together). Its host, admins and its entrants always
+//     see it, and its own page opens for anyone with the link (visibleTo).
+import { writingProblem } from './text-rules.js';
 import { trustedVoter, VOTER_WAIT } from './voter-trust.js';
 
 import { JAM_TEXT } from './public-text.js';
@@ -20,6 +25,51 @@ export const LIMITS = { title: 80, theme: 80, description: 2000, ...JAM_TEXT, op
   entry_days_max: 60, voting_days_max: 30, festival_days_max: 30, min_hours: 1 };
 export const DEFAULT_CRITERIA = ['Fun', 'Originality', 'Presentation', 'Theme'];
 const HOUR = 3600_000, DAY = 86400_000;
+/** The platform's interface languages. An event written in another language is 'other' and can only be global. */
+export const LANGS = ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es'];
+/** The interface languages that make up a language's region: Chinese is one region for 简体 and 繁體. */
+export const regionOf = (lang) => (lang === 'zh' || lang === 'zh-TW' ? ['zh', 'zh-TW'] : LANGS.includes(lang) ? [lang] : []);
+const CJK = ['zh', 'zh-TW', 'ja', 'ko'];
+/** The language a text's script shows (the same rule as a store listing's guess, web/src/languages.ts guessListingLang). */
+export function scriptLang(text) {
+  const s = String(text || '');
+  if (/[가-힯]/.test(s)) return 'ko';
+  if (/[぀-ヿ]/.test(s)) return 'ja';
+  if (/[一-鿿]/.test(s)) return /[們這說會國與為產開關時應從點擊將對]/.test(s) ? 'zh-TW' : 'zh';
+  if (/[áéíóúñ¿¡]/i.test(s) && /\b(el|la|los|las|una?|de|del|y|en|tu|con|para)\b/i.test(s)) return 'es';
+  return 'en';
+}
+/**
+ * The language the event is written in: the host's pick, unless the words are plainly in another script (a Chinese text
+ * marked English, an English text marked Korean). Kanji-only Japanese stays Japanese.
+ */
+export function sourceLang(picked, text) {
+  const seen = scriptLang(text), fam = (l) => (l === 'zh-TW' ? 'zh' : l);
+  const p = LANGS.includes(picked) || picked === 'other' ? picked : null;
+  if (!p) return seen;
+  if (p === 'ja' && fam(seen) === 'zh') return p;
+  if (p === 'other') return CJK.includes(seen) ? seen : p;
+  return fam(seen) !== fam(p) && (CJK.includes(seen) || CJK.includes(p)) ? seen : p;
+}
+/** Whether a visitor sees the event in the lists. who: { lang, id, role, entered: Set of event ids }. */
+export function visibleTo(j, who) {
+  if (!j.region || !who) return true;
+  if (who.role === 'admin' || (who.id && who.id === j.host_id) || who.entered?.has(j.id)) return true;
+  return String(j.region).split(',').includes(who.lang);
+}
+const RULES = {
+  title: 'The title cannot be published: it has a link or goes against the community rules.',
+  theme: 'The theme cannot be published: it has a link or goes against the community rules.',
+  description: 'The description cannot be published: it has a link or goes against the community rules.',
+  criteria: 'A criterion cannot be published: it has a link or goes against the community rules.',
+};
+/** The event's words against the community rules, links included (the same rule as reviews and board posts). */
+function checkWords(s) {
+  if (writingProblem(s.title)) throw new JamError(400, RULES.title, 'content');
+  if (s.theme && writingProblem(s.theme)) throw new JamError(400, RULES.theme, 'content');
+  if (s.description && writingProblem(s.description)) throw new JamError(400, RULES.description, 'content');
+  if ((s.criteria || []).some((c) => writingProblem(c))) throw new JamError(400, RULES.criteria, 'content');
+}
 
 export class JamError extends Error {
   constructor(status, message, code) { super(message); this.status = status; this.code = code; }
@@ -50,9 +100,14 @@ export function cleanSetup(raw = {}, t = now()) {
   if (!Number.isFinite(starts) || starts < t - 5 * 60_000) throw new JamError(400, 'starts_at must be now or later.', 'bad_request');
   if (!Number.isFinite(ends) || ends - starts < LIMITS.min_hours * HOUR) throw new JamError(400, 'ends_at must be at least an hour after starts_at.', 'bad_request');
   const out = { kind, title, description: text(raw.description, LIMITS.description) || null, starts_at: starts, ends_at: ends };
+  const done = (s) => {
+    checkWords(s);
+    const lang = sourceLang(raw.lang, [s.title, s.theme, s.description, ...(s.criteria || [])].filter(Boolean).join('\n'));
+    return { ...s, lang, region: raw.region === 'local' ? regionOf(lang).join(',') : '' };
+  };
   if (kind === 'festival') {
     if (ends - starts > LIMITS.festival_days_max * DAY) throw new JamError(400, `A festival lasts at most ${LIMITS.festival_days_max} days.`, 'bad_request');
-    return { ...out, theme: null, criteria: [], new_only: 0, voting_ends_at: null };
+    return done({ ...out, theme: null, criteria: [], new_only: 0, voting_ends_at: null });
   }
   if (ends - starts > LIMITS.entry_days_max * DAY) throw new JamError(400, `Entries can stay open at most ${LIMITS.entry_days_max} days.`, 'bad_request');
   const voting = Math.round(Number(raw.voting_ends_at ?? ends + 7 * DAY));
@@ -62,7 +117,7 @@ export function cleanSetup(raw = {}, t = now()) {
   const list = Array.isArray(raw.criteria) && raw.criteria.length ? raw.criteria : DEFAULT_CRITERIA;
   const criteria = [...new Set(list.map((c) => line(c, LIMITS.criterion)).filter(Boolean))];
   if (!criteria.length || criteria.length > LIMITS.criteria) throw new JamError(400, `Give 1 to ${LIMITS.criteria} criteria.`, 'bad_request');
-  return { ...out, theme, criteria, new_only: raw.new_only === false ? 0 : 1, voting_ends_at: voting };
+  return done({ ...out, theme, criteria, new_only: raw.new_only === false ? 0 : 1, voting_ends_at: voting });
 }
 
 async function hostOf(db, uid, t) {
@@ -80,9 +135,9 @@ export async function hostJam(db, uid, raw, t = now()) {
     if (open >= LIMITS.open_per_host) throw new JamError(409, `You can host at most ${LIMITS.open_per_host} events that have not ended.`, 'too_many');
   }
   const row = { id: 'jam_' + rand(10), slug: `${slugify(s.title) || 'jam'}-${rand(4)}`, host_id: uid, ...s, criteria: JSON.stringify(s.criteria), featured: admin ? 1 : 0, status: 'active', created_at: t };
-  await db.prepare(`INSERT INTO jams (id, slug, host_id, kind, title, theme, description, criteria, new_only, starts_at, ends_at, voting_ends_at, featured, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(row.id, row.slug, uid, row.kind, row.title, row.theme, row.description, row.criteria, row.new_only, row.starts_at, row.ends_at, row.voting_ends_at, row.featured, 'active', t).run();
+  await db.prepare(`INSERT INTO jams (id, slug, host_id, kind, title, theme, description, criteria, new_only, starts_at, ends_at, voting_ends_at, featured, status, created_at, lang, region)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(row.id, row.slug, uid, row.kind, row.title, row.theme, row.description, row.criteria, row.new_only, row.starts_at, row.ends_at, row.voting_ends_at, row.featured, 'active', t, row.lang, row.region).run();
   return row;
 }
 
@@ -109,14 +164,22 @@ export function publicView(j, viewer, t = now()) {
     theme: phase === 'upcoming' && !host ? null : j.theme, theme_hidden: phase === 'upcoming' && !!j.theme && !host,
     criteria: parse(j.criteria, []), new_only: !!j.new_only, starts_at: j.starts_at, ends_at: j.ends_at, voting_ends_at: j.voting_ends_at,
     featured: !!j.featured, host: { id: j.host_id, name: j.host_name || 'Deleted account' }, phase, is_host: host,
+    lang: j.lang || null, region: j.region ? String(j.region).split(',') : [],
   };
 }
 
-/** Events for the jams page: running and upcoming first, then the latest finished. */
-export async function listJams(db, t = now()) {
-  const rows = (await db.prepare(`SELECT j.*, u.name AS host_name, (SELECT COUNT(*) FROM jam_entries e WHERE e.jam_id = j.id) AS entries FROM jams j LEFT JOIN users u ON u.id = j.host_id
+/**
+ * Events for the jams page: running and upcoming first, then the latest finished. who: the visitor ({ lang, id, role });
+ * a region's events are left out for visitors outside it (visibleTo). Without who, every event is listed.
+ */
+export async function listJams(db, t = now(), who) {
+  let rows = (await db.prepare(`SELECT j.*, u.name AS host_name, (SELECT COUNT(*) FROM jam_entries e WHERE e.jam_id = j.id) AS entries FROM jams j LEFT JOIN users u ON u.id = j.host_id
       WHERE j.status = 'active' AND COALESCE(j.voting_ends_at, j.ends_at) > ?1 - 60 * 86400000
       ORDER BY j.featured DESC, j.starts_at ASC LIMIT 100`).bind(t).all()).results;
+  if (who) {
+    const entered = who.id && rows.some((j) => j.region) ? new Set((await db.prepare('SELECT DISTINCT jam_id FROM jam_entries WHERE user_id = ?').bind(who.id).all()).results.map((r) => r.jam_id)) : undefined;
+    rows = rows.filter((j) => visibleTo(j, { ...who, entered }));
+  }
   const view = (j) => ({ ...publicView(j, null, t), entries: j.entries });
   const done = (j) => ['results', 'ended'].includes(phaseOf(j, t));
   return { current: rows.filter((j) => !done(j)).map(view), past: rows.filter(done).sort((a, b) => b.ends_at - a.ends_at).slice(0, 20).map(view) };
@@ -204,10 +267,14 @@ export async function entriesOf(db, j, viewer, t = now()) {
   return list;
 }
 
-/** The games of the featured event that is running now, for the store's home shelf (null when none). */
-export async function featuredNow(db, t = now(), limit = 12) {
+/**
+ * The games of the featured event that is running now, for the store's home shelf (null when none): a global one, or
+ * one of the region of `lang` (the visitor's interface language; without it, global events only).
+ */
+/** @param {any} db @param {number} [t] @param {number} [limit] @param {string | null} [lang] */
+export async function featuredNow(db, t = now(), limit = 12, lang = null) {
   const j = await db.prepare(`SELECT j.*, u.name AS host_name FROM jams j LEFT JOIN users u ON u.id = j.host_id WHERE j.status = 'active' AND j.featured = 1 AND j.starts_at <= ?1
-      AND COALESCE(j.voting_ends_at, j.ends_at) > ?1 ORDER BY j.starts_at DESC LIMIT 1`).bind(t).first();
+      AND COALESCE(j.voting_ends_at, j.ends_at) > ?1 AND (j.region = '' OR instr(',' || j.region || ',', ?2) > 0) ORDER BY j.starts_at DESC LIMIT 1`).bind(t, LANGS.includes(lang) ? `,${lang},` : '#').first();
   if (!j) return null;
   const games = (await db.prepare(`SELECT p.*, u.name AS author FROM jam_entries e JOIN projects p ON p.id = e.project_id JOIN users u ON u.id = p.owner_id
       WHERE e.jam_id = ? AND p.status != 'removed' AND p.hidden_at IS NULL AND COALESCE(p.age, 0) < 18 ORDER BY p.plays DESC LIMIT ?`).bind(j.id, limit).all()).results;

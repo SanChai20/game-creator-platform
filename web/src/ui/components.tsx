@@ -540,6 +540,20 @@ export function PillSelect<T extends string>({ value, options, onChange, label, 
 }
 export const Textarea = ({ className, ...p }: TextareaHTMLAttributes<HTMLTextAreaElement>) => <textarea className={cx('input hc-textarea', className)} {...p} />;
 export const Switch = (p: InputHTMLAttributes<HTMLInputElement>) => <input type="checkbox" className="switch" {...p} />;
+/* A toggle flips only when the switch itself is clicked or tapped (sanchai, 2026-12-13: whole-row clicks caused
+   accidental changes). Rows keep wrapping a switch in a <label> so it is still the switch's accessible name, but a click
+   on the label's text is cancelled here, which stops the browser forwarding it to the switch. Keyboard (Space) on the
+   focused switch is untouched. Covers `Switch` (.switch) and the `.hc-switch` pill, whose visible toggle is .hc-track. */
+export function switchOnlyClick(e: MouseEvent) {
+  const target = e.target as Element | null;
+  const label = target?.closest?.('label') as HTMLLabelElement | null;
+  const control = label?.control;
+  if (!control || !control.matches('input.switch, .hc-switch input')) return;
+  if (target === control || target?.closest('.hc-track')) return;
+  if (target?.closest('a, button, input, select, textarea, [role="button"]')) return;
+  e.preventDefault();
+}
+if (typeof document !== 'undefined') document.addEventListener('click', switchOnlyClick, true);
 /** A search box with its icon. */
 export const SearchInput = ({ className, ...p }: InputHTMLAttributes<HTMLInputElement>) => (
   <label className={cx('search hc-search', className)}>

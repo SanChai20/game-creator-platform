@@ -10,6 +10,7 @@ import { AppError, bad, forbidden, notFound, type Env, type Project, type User }
 import { takeOffline } from '../takedown';
 import { guardCover } from '../originality-check';
 import { writingProblem } from '../text-rules.js';
+import { isLang } from '../../web/src/i18n/langs';
 import { trustedVoter, VOTER_WAIT } from '../voter-trust.js';
 import { clearGuestCookie, clientNet, createSessionCookies, ipHash, endPreviousLogin, existingGuestId, guestCookieId, guestIdentity, userById, userFromRequest, isGuestId, loginIdOf, newUserId, rateLimit, setMark, hasMark, underLimit, requireUser, sessionCookies, sessionToken, type AppVariables, type Ctx } from '../auth';
 import { CODE_TTL_MS, CONFIRM_WINDOW_MS, checkCode, confirmWindowFor, cleanName, confirmedUntil, markConfirmed, newSignupLink, normEmail, peekSignupLink, publicDisplayName, safeNext, startCode, takeSignupLink, validEmail } from '../email-auth';
@@ -1270,9 +1271,16 @@ async function jamOf(c: Ctx) {
   if (!j || (j.status === 'cancelled' && !(c.get('user') && ((c.get('user') as User).id === j.host_id || (c.get('user') as User).role === 'admin')))) throw notFound('No such jam.');
   return j;
 }
-api.get('/jams', async (c) => c.json(await listJams(c.env.DB)));
+// The visitor's interface language, for language regions: ?lang= (the web app sends it), else the gcp_lang cookie, else
+// the browser's Accept-Language.
+const jamLang = (c: Ctx) => { const q = c.req.query('lang'); return q && isLang(q) ? q : pageLang(c.req.raw); };
+api.get('/jams', async (c) => {
+  const u = c.get('user') as User | undefined;
+  return c.json(await listJams(c.env.DB, undefined, { lang: jamLang(c), id: u?.id, role: u?.role }));
+});
+// edge-cached per address, so it reads only ?lang= (a cookie would hand one language's copy to everyone)
 api.get('/jams/featured', (c) => edgeCached(c, 60, async () => {
-  const f = await featuredNow(c.env.DB) as any;
+  const f = await featuredNow(c.env.DB, undefined, undefined, c.req.query('lang') || null) as any;
   return c.json(f ? { jam: f.jam, games: f.games.map((r: any) => card(c.get('origin'), r)) } : { jam: null, games: [] });
 }));
 api.post('/jams', async (c) => {
