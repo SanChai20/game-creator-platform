@@ -328,6 +328,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "api.passkey_any_account_here": (p) => t("This passkey is not on any account here. Sign in with an email code, then add it on your account page.", "此通行密钥不属于这里的任何账户。请用邮箱验证码登录，然后在账户页面添加它。", p),
   "api.account_has_passkey_yet": (p) => t("This account has no passkey yet.", "此账户还没有通行密钥。", p),
   "api.passwords_gone_sign_code": (p) => t("Passwords are gone. Sign in with a code we email you, or with a passkey.", "密码已停用。请使用我们发送到邮箱的验证码或通行密钥登录。", p),
+  "api.sign_in_cannot_carried": (p) => t("This sign-in cannot be carried there.", "无法把这次登录带到那里。", p),
   "api.found": (p) => t("Not found.", "未找到。", p),
   "api.confirm": (p) => t("Confirm it is you first.", "请先确认是你本人。", p),
   "api.account_have_up_passkeys": (p) => t("An account can have up to {MAX_PASSKEYS} passkeys. Remove one first.", "一个账户最多可有 {MAX_PASSKEYS} 个通行密钥，请先移除一个。", p),

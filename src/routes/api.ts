@@ -14,6 +14,7 @@ import { clearGuestCookie, clientNet, createSessionCookies, ipHash, endPreviousL
 import { CODE_TTL_MS, CONFIRM_WINDOW_MS, checkCode, confirmWindowFor, cleanName, confirmedUntil, markConfirmed, newSignupLink, normEmail, peekSignupLink, publicDisplayName, safeNext, startCode, takeSignupLink, validEmail } from '../email-auth';
 import { ALGS, PASSKEY_CHALLENGE_TTL_MS, passkeyName, verifyAssertion, verifyRegistration, type AssertionJSON, type RegistrationJSON } from '../passkey';
 import { sendAuthMail } from '../auth-mail';
+import { handoffSite, issueHandoff, redeemHandoff, dropHandoff } from '../handoff';
 import { requireMfa } from '../mfa';
 import { authFeature } from '../auth-feature';
 import { pageLang } from '../consent-text';
@@ -414,6 +415,28 @@ api.post('/auth/logout', async (c) => {
   if (t && u) await acpControl(c.env, u.id)?.closeLogin(await sha256(t)).catch(() => {});
   for (const sc of sessionCookies(c.env, c.req.raw, '', 0, site)) c.header('set-cookie', sc, { append: true });
   return c.json({ ok: true });
+});
+// Carrying this sign-in to the other site (play <-> creator), whose browser may not hold this site's cookie (the
+// installed iPhone app, the desktop app): a one-time code for the link, traded there for a sign-in (src/handoff.ts).
+api.post('/auth/handoff', async (c) => {
+  const u = requireUser(c), site = c.get('site'), b = await c.req.json<{ to?: unknown }>().catch(() => ({} as { to?: unknown }));
+  const to = handoffSite(b.to), loginId = await loginIdOf(c.req.raw, site);
+  if (!to || site === 'admin' || to === site || !loginId) throw bad('This sign-in cannot be carried there.');
+  // far more than anyone clicks between the two sites, and the codes cost nothing to refuse
+  await rateLimit(c.env, 'handoff:' + u.id, 60, 600);
+  return c.json({ code: await issueHandoff(c.env, u.id, loginId, to) });
+});
+api.post('/auth/handoff/redeem', async (c) => {
+  const site = c.get('site'), b = await c.req.json<{ code?: unknown }>().catch(() => ({} as { code?: unknown }));
+  await rateLimit(c.env, 'handoffredeem:' + clientNet(c.req.raw), 60, 600);
+  const code = typeof b.code === 'string' ? b.code : '';
+  // already signed in here: keep that sign-in (whoever it is), and just use the code up
+  if (c.get('user')) { if (code) await dropHandoff(c.env, code); return c.json({ ok: true, signed_in: true, carried: false }); }
+  const r = await redeemHandoff(c.env, c.req.raw, site, code);
+  if (!r.ok) return c.json({ ok: true, signed_in: false, carried: false });
+  await c.env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(now(), r.userId).run();
+  for (const sc of r.cookies) c.header('set-cookie', sc, { append: true });
+  return c.json({ ok: true, signed_in: true, carried: true });
 });
 // Passwords are gone: a page still open from before gets told what to do instead.
 for (const p of ['/auth/forgot', '/auth/reset', '/auth/password']) api.post(p, () => { throw new AppError(410, 'Passwords are gone. Sign in with a code we email you, or with a passkey.', 'no_passwords'); });

@@ -31,6 +31,7 @@ import { startPadNav } from './gamepad';
 import { ConfirmHost } from './confirm';
 import { AskHost } from './ask';
 import { currentSite, setRuntimeSites, siteUrl, type Site } from './site';
+import { installHandoffLinks, redeemArrivedHandoff } from './handoff';
 import { needsSignIn, type GateSite } from './sign-in-gate';
 
 // Mark images once loaded/errored so cover fades work cleanly.
@@ -905,6 +906,8 @@ function App() {
   const [state, setState] = useState<{ user: Me | null; config: Config } | null>(null), [failed, setFailed] = useState(false);
   const [toastMsg, setToast] = useState<{ msg: string; bad: boolean } | null>(null), timer = useRef(0);
   const refresh = useCallback(async () => {
+    // arrived from the other site with its sign-in: take it on here first, so /me already sees it (web/src/handoff.ts)
+    await redeemArrivedHandoff();
     const [cfg, me] = await Promise.all([api<Config>('/config'), api<{ user: Me | null }>('/me')]);
     setRuntimeSites(cfg.site, cfg.sites);
     setTrialRules(cfg.settings);
@@ -919,6 +922,8 @@ function App() {
   useEffect(() => { if (signedIn && site === 'play') void pushLanguage(); }, [lang, signedIn, site]);
   useEffect(() => { refresh().catch(() => setFailed(true)); }, [refresh]);
   useAuthSync(state ? state.user?.id || null : null, refresh);
+  const signedInRef = useRef(false); signedInRef.current = signedIn;
+  useEffect(() => installHandoffLinks(() => signedInRef.current), []);
   const toast = useCallback((msg: string, bad = false) => {
     setToast({ msg, bad });
     clearTimeout(timer.current);
