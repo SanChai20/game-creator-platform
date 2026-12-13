@@ -430,3 +430,11 @@ test('a paid game goes live only once its creator has a tax form on record (sanc
   w.DB.sql.exec("UPDATE payout_profiles SET tier2_status = 'approved'");
   assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'no payout account needed');
 });
+
+test('a game taken offline until fixed comes back only with a newer version (owner decision 2026-12-13)', async () => {
+  const w = world({ project: { status: 'offline', live_version: 3 }, version: { published_at: 1000 } });
+  w.DB.sql.exec("UPDATE projects SET violation_version = 3"); w.p.violation_version = 3;
+  for (const mode of ['restore', 'rollback', 'publish']) assert.equal((await gate(w, mode)).failures.find((r) => r.id === 'violation_fixed')?.code, 'violation_not_fixed', mode);
+  w.v = { ...w.v, n: 4 };
+  assert.equal(statusOf(await gate(w), 'violation_fixed'), 'pass', 'a newer version may go live');
+});

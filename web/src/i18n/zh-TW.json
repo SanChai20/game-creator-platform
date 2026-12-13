@@ -6763,5 +6763,20 @@
   "For Alipay: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.": "支付寶收款：用拼音填寫，與身分證一致，姓在前，例如 ZHANG Xiaoming。",
   "The phone number or email you sign in to Alipay with": "你登入支付寶用的手機號碼或電子郵件",
   "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.": "請先提交稅表，並等待我們登記後再出售遊戲。免費遊戲不需要。",
-  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "請先完成身分驗證（證件和自拍）再出售遊戲。免費遊戲不需要。"
+  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "請先完成身分驗證（證件和自拍）再出售遊戲。免費遊戲不需要。",
+  "Taken offline until a fixed version is published. Nothing is refunded; buyers keep playing.": "下線，直到發布修正後的新版本。不退款，已購玩家照常可玩。",
+  "Removed. Buyers of the last 60 days are refunded from the game's held earnings.": "移除。近 60 天內的買家全額退款，從該遊戲被凍結的收益中扣除。",
+  "Game taken offline until fixed.": "遊戲已下線，待修正。",
+  "Game removed; refunds are on their way.": "遊戲已移除，退款處理中。",
+  "Take down \"{title}\"": "下架《{title}》",
+  "Remove and refund": "移除並退款",
+  "Minor, can be fixed": "輕微違規，可修正",
+  "Infringes someone's rights": "侵權",
+  "Illegal content": "違法內容",
+  "Fraud: the game does not work as sold": "詐騙：遊戲無法按描述遊玩",
+  "The reason shown to its creator": "向創作者顯示的原因",
+  "It leaves the store and is no longer sold until you put it back. Players who bought it keep playing it.": "在重新上線之前，它會從商店下架並停止出售。已購買的玩家仍可繼續遊玩。",
+  "Choose what was wrong: infringing, illegal, fraud or minor.": "請選擇違規類型：侵權、違法、詐騙或輕微。",
+  "Give the reason shown to its creator.": "請填寫向創作者顯示的原因。",
+  "Only a live or offline game can be taken down for a fixable problem.": "只有已上線或已下線的遊戲才能因可修正的問題下架。"
 }

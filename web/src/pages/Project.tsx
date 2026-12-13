@@ -529,7 +529,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
     } catch (e) { setPvOpen({ error: (e as Error).message || t('The preview could not start. Try again.', '预览无法启动，请重试。') }); }
   };
   const closePreview = () => { setPreview(null); setPvOpen(null); setShot(null); void reload(); };
-  const offline = async () => { if (await ask({ title: t('Take this game offline?', '下线这款游戏吗？'), body: t('Players will not be able to open it until you put it back.', '在重新上线之前，玩家将无法打开它。'), confirm: t('Take offline', '下线'), danger: true })) void act('off', async () => { await api(`/console/projects/${id}/offline`, { method: 'POST' }); await reload(); }, t('The game is offline.', '游戏已下线。')); };
+  const offline = async () => { if (await ask({ title: t('Take this game offline?', '下线这款游戏吗？'), body: t('It leaves the store and is no longer sold until you put it back. Players who bought it keep playing it.', '在重新上线之前，它会从商店下架并停止出售。已购买的玩家仍可继续游玩。'), confirm: t('Take offline', '下线'), danger: true })) void act('off', async () => { await api(`/console/projects/${id}/offline`, { method: 'POST' }); await reload(); }, t('The game is offline.', '游戏已下线。')); };
   const remove = async () => {
     const ok = await ask({
       title: t('Delete "{title}"?', '删除“{title}”吗？', { title: p.title }),

@@ -6741,5 +6741,20 @@
   "For Alipay: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.": "Para Alipay: en pinyin, como en tu documento, primero el apellido; por ejemplo, ZHANG Xiaoming.",
   "The phone number or email you sign in to Alipay with": "El teléfono o el correo con el que inicias sesión en Alipay",
   "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.": "Envía tu formulario fiscal y espera a que lo registremos antes de vender un juego. Los juegos gratis no lo necesitan.",
-  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "Completa la verificación de identidad (un documento y un selfie) antes de vender un juego. Los juegos gratis no la necesitan."
+  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "Completa la verificación de identidad (un documento y un selfie) antes de vender un juego. Los juegos gratis no la necesitan.",
+  "Taken offline until a fixed version is published. Nothing is refunded; buyers keep playing.": "Se retira hasta que se publique una versión corregida. No se reembolsa nada; los compradores siguen jugando.",
+  "Removed. Buyers of the last 60 days are refunded from the game's held earnings.": "Se elimina. Se reembolsa a los compradores de los últimos 60 días con las ganancias retenidas del juego.",
+  "Game taken offline until fixed.": "Juego retirado hasta que se corrija.",
+  "Game removed; refunds are on their way.": "Juego eliminado; los reembolsos están en curso.",
+  "Take down \"{title}\"": "Retirar \"{title}\"",
+  "Remove and refund": "Eliminar y reembolsar",
+  "Minor, can be fixed": "Leve, se puede corregir",
+  "Infringes someone's rights": "Infringe derechos de terceros",
+  "Illegal content": "Contenido ilegal",
+  "Fraud: the game does not work as sold": "Fraude: el juego no funciona como se vendió",
+  "The reason shown to its creator": "El motivo que verá su creador",
+  "It leaves the store and is no longer sold until you put it back. Players who bought it keep playing it.": "Sale de la tienda y deja de venderse hasta que lo vuelvas a publicar. Quienes lo compraron siguen jugando.",
+  "Choose what was wrong: infringing, illegal, fraud or minor.": "Elige qué estaba mal: infracción, ilegal, fraude o leve.",
+  "Give the reason shown to its creator.": "Indica el motivo que verá su creador.",
+  "Only a live or offline game can be taken down for a fixable problem.": "Solo un juego publicado o retirado puede retirarse por un problema corregible."
 }

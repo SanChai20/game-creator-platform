@@ -25,7 +25,7 @@ import { holdReason } from './copyright-core';
 import { checkCover, coverRules } from './cover-spec.js';
 
 /** The ruleset's version. Bump it whenever a rule is added or tightened; each stored outcome names the one it used. */
-export const RULESET = '2026-12-13.1';
+export const RULESET = '2026-12-13.2';
 
 export type GateMode = 'publish' | 'rollback' | 'restore';
 export type RuleStatus = 'pass' | 'fail' | 'waived' | 'skipped';
@@ -48,6 +48,7 @@ export const RULES: { id: string; title: string; modes: GateMode[]; waivable: bo
   { id: 'copyright', title: 'No copyright notice holds it offline', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A game whose access was disabled after a valid copyright notice (/legal/copyright) stays offline, by any path, until the notice is withdrawn or the creator\'s counter-notice runs its course.' },
   { id: 'allowed_content', title: 'Its content is allowed on the platform', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Explicit sexual content is never sold or hosted, declared or not (the Content and Acceptable Use Policy, and the rules of the platform\'s payment providers). A version that declares content.sexual "explicit" cannot go live.' },
   { id: 'account', title: 'The creator\'s account is in good standing', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A suspended account cannot put games live.' },
+  { id: 'violation_fixed', title: 'A problem the platform found is fixed', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A game the platform took offline for a fixable problem goes live again only with a newer version that fixes it; the version that had the problem, and older ones, stay offline. Its buyers keep playing meanwhile.' },
   { id: 'seller', title: 'A paid game\'s creator can sell', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A game with a price goes live only when its creator has given their payee details, has a tax form on record and, when the platform asked for it, passed the identity check. A payout account is not needed to sell. Free games need none of this.' },
   { id: 'license', title: 'The creator has a valid creator license', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Publishing needs a creator license while the platform requires one.' },
   { id: 'release_kind', title: 'The release is what it says it is', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A rollback only goes back to a version that was live before, and putting a game back online only brings back its last live version. Anything else is a new release and meets every rule.' },
@@ -202,6 +203,8 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
 
   const owner = await env.DB.prepare('SELECT id, role, status, creator, creator_plan, creator_until, creator_since FROM users WHERE id = ?').bind(p.owner_id).first<Pick<User, 'id' | 'role' | 'status' | 'creator' | 'creator_plan' | 'creator_until' | 'creator_since'>>();
   rule('account', !owner || owner.status !== 'active' ? { code: 'account_suspended', http: 403, reason: 'The creator\'s account is suspended, so its games cannot go live.', fix: 'Contact the platform.' } : null);
+  // a game taken offline until fixed (owner decision 2026-12-13): only a newer version comes back
+  rule('violation_fixed', p.violation_version != null && v.n <= p.violation_version ? { code: 'violation_not_fixed', http: 409, reason: `The platform took this game offline for a problem in version ${p.violation_version}, so that version and older ones cannot go live again.`, fix: 'Fix the problem, deploy_preview a new version and publish it.' } : null);
   // sanchai, 2026-12-13: no tax form, or an identity check asked for and not passed, and a paid game does not go live
   const sb = p.price_cents > 0 ? await sellerBlock(env, p.owner_id) : null;
   rule('seller', sb ? { code: sb.code, http: 409, reason: sb.message, fix: 'Finish these under Sales, or make the game free, then publish again.' } : null);

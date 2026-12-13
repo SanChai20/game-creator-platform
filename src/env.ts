@@ -88,6 +88,9 @@ export interface Project {
   age: number | null;                           // the live version's age rating (null until recorded)
   mature: string;                               // adults-only categories of the live version, comma-separated: sexual, violence, other ('' for everyone)
   storage_bytes?: number | null;                // storage this game may use; null: the platform default (bundle_max_bytes)
+  owners_only?: number;                         // offline, still playable by its buyers (src/routes/api.ts takeOffline)
+  removal_refund_since?: number | null;         // a removal refunds purchases made from this time (src/refunds.ts)
+  violation_version?: number | null;            // taken offline for a fixable violation in this version (src/release-gate.ts)
   copyright_hold?: string | null;               // the copyright notice that disabled access to the game (src/copyright.ts)
 }
 
