@@ -109,7 +109,7 @@ test('R04/E07: a payee the review turned down cannot set a price or sell; a revi
   env.DB.sql.exec("UPDATE payout_profiles SET eligibility = 'rejected'");
   await assert.rejects(requireSeller(env, 'u_maker'), (e) => e.code === 'seller_ineligible');
   const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
-  assert.match(api, /payout_profiles pp WHERE pp\.user_id = u\.id AND COALESCE\(pp\.eligibility, ''\) != 'rejected'\) AS payout_ready/);
+  assert.match(api, /payout_profiles pp WHERE pp\.user_id = u\.id AND COALESCE\(pp\.eligibility, ''\) != 'rejected'(?: AND COALESCE\(pp\.sanctions_status, ''\) != 'blocked')?\) AS payout_ready/);
 });
 
 // ---- daily payment check (baseline 63dac673), low items --------------------------------------------------------------
