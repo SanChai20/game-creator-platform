@@ -625,9 +625,27 @@ async function restore(env: Env, p: PayoutRow, status: 'canceled' | 'returned' |
   return !!upd.meta.changes;
 }
 
+/** Brings a returned withdrawal in line with the refund amount Wise reported after it was booked: the creator keeps what
+ *  actually came back (the owner's decision, 2026-12-12), Wise cash follows it. Guarded on the figure booked before. */
+async function correctReturn(env: Env, p: PayoutRow, back: number): Promise<boolean> {
+  const was = (p as PayoutRow & { returned_pence?: number | null }).returned_pence;
+  const now_ = Math.max(0, Math.min(p.net_pence, back));
+  if (was == null || now_ === was) return false;
+  const diff = now_ - was, t = now(), key = `payout_return_fix:${now_}`;
+  const guard = { sql: 'EXISTS (SELECT 1 FROM payouts WHERE id = ? AND returned_pence = ? AND updated_at = ?)', args: [p.id, now_, t] };
+  const [upd] = await env.DB.batch([
+    env.DB.prepare("UPDATE payouts SET returned_pence = ?1, updated_at = ?2 WHERE id = ?3 AND status = 'returned' AND returned_pence = ?4").bind(now_, t, p.id, was),
+    env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout_returned', ?2, ?3, ?4, ?5, ?5, ?6, ?7 WHERE ${guard.sql}`)
+      .bind(p.user_id, diff, p.id, diff < 0 ? `Returned withdrawal corrected: ${gbp(-diff)} less came back` : `Returned withdrawal corrected: ${gbp(diff)} more came back`, t, CURRENCY, `${key}:${p.id}`, ...guard.args),
+    ...journal(env, p.id, key, [['wise_cash', diff], ['creator_payable', -diff]], { guard, at: t }),
+  ]);
+  if (upd.meta.changes) await moneyAlertMail(env, 'a returned withdrawal was corrected', [`Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}) was booked back at ${gbp(was)}; Wise now reports ${gbp(now_)} came back.`, `The creator's earnings and Wise cash were corrected by ${gbp(diff)}.`]).catch(() => 0);
+  return !!upd.meta.changes;
+}
+
 /** What Wise refunded to the GBP balance for a transfer, from its transfers#refund event (GBP pence); null if not known. */
 async function refundedPence(env: Env, transferId: string): Promise<number | null> {
-  const r = await env.DB.prepare("SELECT refund_amount, refund_currency FROM wise_events WHERE transfer_id = ? AND refund_amount IS NOT NULL ORDER BY received_at DESC LIMIT 1").bind(transferId).first<{ refund_amount: number; refund_currency: string | null }>();
+  const r = await env.DB.prepare("SELECT refund_amount, refund_currency FROM wise_events WHERE transfer_id = ? AND refund_amount IS NOT NULL ORDER BY received_at DESC, rowid DESC LIMIT 1").bind(transferId).first<{ refund_amount: number; refund_currency: string | null }>();
   if (!r) return null;
   if (String(r.refund_currency || 'GBP').toUpperCase() !== 'GBP') return null;
   return r.refund_amount;
@@ -656,7 +674,7 @@ async function saveTransfer(env: Env, id: string, tr: { id: string; status: stri
  */
 /** The run's settings; `lease` is the payouts lease the caller holds: every funding call first checks it is still held
  *  (daily payment check 2026-12-13 item 1). */
-export type RunSettings = { lease?: Lease } & Pick<Settings, 'payouts_enabled' | 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & GateSettings & RiskSettings;
+export type RunSettings = { lease?: Lease } & Pick<Settings, 'payouts_enabled' | 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & Partial<Pick<Settings, 'backup_withholding_percent'>> & GateSettings & RiskSettings;
 
 /** The lease every payout run and Wise webhook takes (src/locks.ts): one consumer works the payout queue at a time. */
 export const PAYOUT_LEASE = 'payouts';
@@ -856,6 +874,7 @@ async function fundBlock(env: Env, s: RunSettings, p: PayoutRow): Promise<string
   const prof = await profileOf(env, p.user_id), e = eligible(env, prof, { final: !!p.final });
   if (!e.ok) return e.reason || 'payout_review_pending';
   if (prof!.wise_recipient_id !== p.recipient_id) return 'recipient_changed';
+  if (withholdingChanged(prof!, p, s)) return 'withholding_changed';
   const block = await accountBlock(env, s, p.user_id, prof!, p);
   if (block) return block;
   // screened again right before the money is committed (src/sanctions.ts)
@@ -869,6 +888,14 @@ async function fundBlock(env: Env, s: RunSettings, p: PayoutRow): Promise<string
   if (bal.total < 0 || bal.cleared < (await newCreatorReserve(env, s, p.user_id)).reserve) return 'earnings_reduced';
   return null;
 }
+
+/** The withholding the creator's tax status calls for now differs from the one worked out at the request (external
+ *  review 2026-12-13: a W-9 TIN that stopped matching after the authorisation was still funded with nothing withheld). */
+function withholdingChanged(prof: PayoutProfile, p: PayoutRow, s: Partial<Pick<Settings, 'backup_withholding_percent'>>): boolean {
+  return withholdingFor(prof, p.amount_pence, s.backup_withholding_percent != null ? { backup_withholding_percent: s.backup_withholding_percent } : undefined) !== (p.withholding_pence || 0);
+}
+const TAX_CHANGED_NOTE = 'Stopped before sending: your tax details changed, so the amount withheld is different. Ask for a new withdrawal.';
+const BELOW_AUTHORIZED_NOTE = 'Stopped before sending: the amount you would receive fell below the amount you authorised. Ask for a new withdrawal.';
 
 async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo: boolean): Promise<string> {
   // Something already happened (or may have happened) at Wise: look it up before anything else is decided. A payout in
@@ -895,6 +922,8 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   // disputes have not taken back what the reservation stands on.
   const prof = await profileOf(env, p.user_id), e = eligible(env, prof, { final: !!p.final });
   if (!e.ok || prof!.wise_recipient_id !== p.recipient_id) return hold(env, p, e.reason || 'recipient_changed', s);
+  // the tax status changed since the request: nothing goes to Wise on the old withholding; the creator asks again
+  if (withholdingChanged(prof!, p, s)) return (await restore(env, p, 'canceled', TAX_CHANGED_NOTE, { unfunded: true })) ? 'withholding_changed' : 'raced';
   if ((prof!.recipient_usable_at || 0) > now()) return hold(env, p, 'recipient_change_hold', s);
   // The account and the country are read again too (audit R06/E08): a country the owner closed after the authorisation
   // waits, and ends with the amount returned if it stays closed; an account an admin suspended waits for an admin, who
@@ -1152,15 +1181,21 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     // an expired tax form or a risk review that came after the transfer was created stops this funding. The transfer
     // stays unfunded at Wise; a reason someone must act on starts the action period, after which it is cancelled at Wise
     // and the amount returned (above). Following, refunds and returns go on whatever the reason.
-    const block = await fundBlock(env, s, p);
+    // What Wise's own transfer would deliver now, not the quote stored here (external review 2026-12-13): a transfer
+    // that waited for cash past its rate guarantee can deliver less (EUR 117 authorised, 112 at Wise) and is never funded
+    // below what the creator authorised.
+    const below = (p.min_receipt || 0) > 0 && tr.targetValue != null && tr.targetValue < (p.min_receipt || 0) ? 'below_authorized' : null;
+    const block = below || await fundBlock(env, s, p);
     if (block) {
       // Earnings that no longer cover it (a refund, a dispute, an adjustment): stopped like step() stops one with no
       // transfer yet. The unfunded transfer is cancelled at Wise and the reservation returned once Wise confirms; until
-      // then it stays held and the cancel is asked again on the next run (re-verification F15).
-      if (block === 'earnings_reduced') {
+      // then it stays held and the cancel is asked again on the next run (re-verification F15). A tax status that changed
+      // since the request, and a transfer that would now deliver less than was authorised, end the same way.
+      const stop = { earnings_reduced: ['Stopped before sending: your cleared earnings went down (a refund, a dispute, or sales placed under review)', 'canceled_refund'], withholding_changed: [TAX_CHANGED_NOTE, 'withholding_changed'], below_authorized: [BELOW_AUTHORIZED_NOTE, 'below_authorized'] }[block as 'earnings_reduced'];
+      if (stop) {
         const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown) return null; throw err; });
-        if (c?.status === WISE_CANCELLED) return (await restore(env, p, 'canceled', 'Stopped before sending: your cleared earnings went down (a refund, a dispute, or sales placed under review)')) ? 'canceled_refund' : 'raced';
-        await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'prefund:earnings_reduced' });
+        if (c?.status === WISE_CANCELLED) return (await restore(env, p, 'canceled', stop[0])) ? stop[1] : 'raced';
+        await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}` });
         return 'cancel_pending';
       }
       const ends = ACTION_REASONS.has(block) || ENDING_REASONS.has(block) || block === 'currency_closed';
@@ -1179,8 +1214,11 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
   if (WISE_FINAL_RETURNED.has(tr.status)) {
     // The money is back in the balance only now (W5). What came back is Wise's own figure from its transfers#refund event
     // (a SWIFT bounce-back can lose intermediary fees); the creator is given back what came back (the owner's decision).
-    if (p.status === 'returned') return 'returned';   // already booked: a later event changes nothing
     const back = await refundedPence(env, p.wise_transfer_id!);
+    // Already booked. A refund amount Wise reports after the booking (the whole net was given back while it had not said,
+    // or it reports a smaller figure later) corrects the return by the difference, once per figure (external review
+    // 2026-12-13: a return booked at the full amount was never brought down to what actually came back).
+    if (p.status === 'returned') { if (back != null) await correctReturn(env, p, back); return 'returned'; }
     // Wise sends transfers#state-change and transfers#refund together; when the state change is handled first the refund
     // amount is not stored yet. It is waited for up to an hour (the refund event follows the payout at once) before the
     // whole net amount is given back with an admin alert (2026-12-12 re-verification, N3).

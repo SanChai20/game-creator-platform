@@ -115,7 +115,16 @@ async function matchPayout(env: Env, payoutId: string): Promise<boolean> {
   return match(env, credits[0], payoutId, po.amount);
 }
 
-export interface WiseBalanceUpdate { amount?: number; currency?: string; transaction_type?: string; channel_name?: string; transfer_reference?: string; occurred_at?: string; resource?: { profile_id?: number | string } }
+export interface WiseBalanceUpdate { amount?: number; currency?: string; transaction_type?: string; channel_name?: string; transfer_reference?: string; occurred_at?: string; step_id?: number | string; balance_id?: number | string; resource?: { profile_id?: number | string } }
+
+/** The balance transaction a balances#update reports, whatever delivery carried it (external review 2026-12-13): Wise's
+ *  step_id on the balance (docs.wise.com balances#update), else its transfer reference, time and amount. Null when the
+ *  event carries none of them. A manual redelivery has a new X-Delivery-Id but the same transaction. */
+export function creditKey(d: WiseBalanceUpdate, pence: number): string | null {
+  if (d.step_id != null && String(d.step_id) !== '') return `step:${d.balance_id ?? ''}:${d.step_id}`.slice(0, 120);
+  if (d.transfer_reference && d.occurred_at) return `ref:${d.transfer_reference}:${d.occurred_at}:${pence}`.slice(0, 160);
+  return null;
+}
 
 /** Wise balances#update: a GBP credit on the platform's profile is matched to the oldest open Stripe payout of the same
  *  amount. Debits (the platform's own payouts) and credits that match nothing (a returned creator payout, booked when it
@@ -136,14 +145,18 @@ export async function wiseBalanceUpdate(env: Env, deliveryId: string, d: WiseBal
   // unmatched payout still goes to an admin after its grace days.
   const channel = d.channel_name ? String(d.channel_name).slice(0, 40) : null;
   const bank = String(channel || '').toUpperCase() === SETTLEMENT_CHANNEL;
-  const ins = await env.DB.prepare("INSERT OR IGNORE INTO wise_credits (id, amount, currency, occurred_at, channel, reference, settlement, received_at) VALUES (?, ?, 'GBP', ?, ?, ?, ?, ?)")
-    .bind(deliveryId, pence, d.occurred_at ? String(d.occurred_at).slice(0, 40) : null, channel, ref, own || !bank ? 0 : 1, now()).run();
+  // the same balance transaction delivered again under another delivery id is the credit already stored, never a second
+  const key = creditKey(d, pence);
+  const known = key ? await env.DB.prepare('SELECT id FROM wise_credits WHERE txn_key = ?').bind(key).first<{ id: string }>() : null;
+  const id = known?.id || deliveryId;
+  const ins = known ? { meta: { changes: 0 } } : await env.DB.prepare("INSERT OR IGNORE INTO wise_credits (id, amount, currency, occurred_at, channel, reference, settlement, received_at, txn_key) VALUES (?, ?, 'GBP', ?, ?, ?, ?, ?, ?)")
+    .bind(deliveryId, pence, d.occurred_at ? String(d.occurred_at).slice(0, 40) : null, channel, ref, own || !bank ? 0 : 1, now(), key).run();
   if (own) return 'returned_transfer';
   if (!bank) return 'not_settlement';
   // a redelivery of a credit stored before a failed match tries the match again
-  const done = !ins.meta.changes && !!(await env.DB.prepare('SELECT 1 FROM wise_credits WHERE id = ? AND payout_id IS NOT NULL').bind(deliveryId).first());
+  const done = !ins.meta.changes && !!(await env.DB.prepare('SELECT 1 FROM wise_credits WHERE id = ? AND payout_id IS NOT NULL').bind(id).first());
   if (done) return 'duplicate';
-  return (await matchCredit(env, deliveryId)) ? 'matched' : 'unmatched';
+  return (await matchCredit(env, id)) ? 'matched' : 'unmatched';
 }
 
 /** Every run: Stripe payouts still in transit some days after their expected arrival are sent to an admin, once each. */
