@@ -6731,5 +6731,7 @@
   "Prices are USD per million input / output tokens. Up to {n} models per use.": "Precios en USD por millón de tokens de entrada / salida. Hasta {n} modelos por uso.",
   "Change the models of a use under Settings, AI. The assistants are logged in the AI Gateway, not here. Costs are estimated from the tokens each call reported and the published price per model.": "Cambia los modelos de un uso en Ajustes, IA. Los asistentes se registran en AI Gateway, no aquí. Los costes se estiman con los tokens que informa cada llamada y el precio publicado de cada modelo.",
   "Models per AI use, tried in order": "Modelos por uso de IA, probados en orden",
-  "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "Cada uso muestra los modelos con los que funciona ahora. Un uso cambiado se guarda como \"use=model,model\"; uno sin cambios sigue el predeterminado de la plataforma."
+  "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "Cada uso muestra los modelos con los que funciona ahora. Un uso cambiado se guarda como \"use=model,model\"; uno sin cambios sigue el predeterminado de la plataforma.",
+  "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.": "Envía tu formulario fiscal y espera a que lo registremos antes de vender un juego. Los juegos gratis no lo necesitan.",
+  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "Completa la verificación de identidad (un documento y un selfie) antes de vender un juego. Los juegos gratis no la necesitan."
 }

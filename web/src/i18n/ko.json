@@ -6732,5 +6732,7 @@
   "Prices are USD per million input / output tokens. Up to {n} models per use.": "가격은 입력 / 출력 100만 토큰당 미국 달러입니다. 용도마다 최대 {n}개 모델.",
   "Change the models of a use under Settings, AI. The assistants are logged in the AI Gateway, not here. Costs are estimated from the tokens each call reported and the published price per model.": "용도별 모델은 설정 → AI에서 바꿀 수 있습니다. 어시스턴트 호출은 여기가 아니라 AI Gateway에 기록됩니다. 비용은 각 호출이 보고한 토큰 수와 모델별 공개 가격으로 추정합니다.",
   "Models per AI use, tried in order": "AI 용도별 모델(순서대로 시도)",
-  "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "각 용도에 지금 쓰이는 모델을 보여 줍니다. 바꾼 용도는 \"use=model,model\"로 저장되고, 바꾸지 않은 용도는 플랫폼 기본값을 따릅니다."
+  "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "각 용도에 지금 쓰이는 모델을 보여 줍니다. 바꾼 용도는 \"use=model,model\"로 저장되고, 바꾸지 않은 용도는 플랫폼 기본값을 따릅니다.",
+  "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.": "게임을 판매하기 전에 세금 양식을 제출하고 등록될 때까지 기다려 주세요. 무료 게임은 필요하지 않습니다.",
+  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "게임을 판매하기 전에 본인 확인(신분증과 셀카)을 완료해 주세요. 무료 게임은 필요하지 않습니다."
 }

@@ -11,6 +11,7 @@
 import { AppError, type Env, type Project, type User, type Version } from './env';
 import { getSettings, type Settings } from './settings';
 import { licenseOf } from './license';
+import { sellerBlock } from './earnings';
 import { ensureVersionMeta, logEvent, versionEligible } from './projects';
 import { overBudget } from './storage';
 import { skillGate } from './skills';
@@ -24,7 +25,7 @@ import { holdReason } from './copyright-core';
 import { checkCover, coverRules } from './cover-spec.js';
 
 /** The ruleset's version. Bump it whenever a rule is added or tightened; each stored outcome names the one it used. */
-export const RULESET = '2026-12-11.2';
+export const RULESET = '2026-12-13.1';
 
 export type GateMode = 'publish' | 'rollback' | 'restore';
 export type RuleStatus = 'pass' | 'fail' | 'waived' | 'skipped';
@@ -47,6 +48,7 @@ export const RULES: { id: string; title: string; modes: GateMode[]; waivable: bo
   { id: 'copyright', title: 'No copyright notice holds it offline', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A game whose access was disabled after a valid copyright notice (/legal/copyright) stays offline, by any path, until the notice is withdrawn or the creator\'s counter-notice runs its course.' },
   { id: 'allowed_content', title: 'Its content is allowed on the platform', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Explicit sexual content is never sold or hosted, declared or not (the Content and Acceptable Use Policy, and the rules of the platform\'s payment providers). A version that declares content.sexual "explicit" cannot go live.' },
   { id: 'account', title: 'The creator\'s account is in good standing', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A suspended account cannot put games live.' },
+  { id: 'seller', title: 'A paid game\'s creator can sell', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A game with a price goes live only when its creator has given their payee details, has a tax form on record and, when the platform asked for it, passed the identity check. A payout account is not needed to sell. Free games need none of this.' },
   { id: 'license', title: 'The creator has a valid creator license', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Publishing needs a creator license while the platform requires one.' },
   { id: 'release_kind', title: 'The release is what it says it is', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A rollback only goes back to a version that was live before, and putting a game back online only brings back its last live version. Anything else is a new release and meets every rule.' },
   { id: 'main_line', title: 'It is a version of the game, not of a branch', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A version deployed from a collaborator\'s branch never goes live by any path: the change is merged into the game first, and the merged version is what goes live.' },
@@ -200,6 +202,9 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
 
   const owner = await env.DB.prepare('SELECT id, role, status, creator, creator_plan, creator_until, creator_since FROM users WHERE id = ?').bind(p.owner_id).first<Pick<User, 'id' | 'role' | 'status' | 'creator' | 'creator_plan' | 'creator_until' | 'creator_since'>>();
   rule('account', !owner || owner.status !== 'active' ? { code: 'account_suspended', http: 403, reason: 'The creator\'s account is suspended, so its games cannot go live.', fix: 'Contact the platform.' } : null);
+  // sanchai, 2026-12-13: no tax form, or an identity check asked for and not passed, and a paid game does not go live
+  const sb = p.price_cents > 0 ? await sellerBlock(env, p.owner_id) : null;
+  rule('seller', sb ? { code: sb.code, http: 409, reason: sb.message, fix: 'Finish these under Sales, or make the game free, then publish again.' } : null);
   rule('license', s.creator_fee_required && !(owner && licenseOf(owner).active) ? { code: 'license_required', http: 403, reason: 'Publishing needs a valid creator license, and this account has none.', fix: 'Get a creator license at /license, then publish again. Preview stays available meanwhile.' } : null);
 
   const kind = mode === 'rollback' && !v.published_at ? `Version ${v.n} was never live, so it cannot be rolled back to.`
