@@ -34,7 +34,7 @@ import { pageMeta, parsePage } from '../paging';
 import { adminDraft as supportDraft, adminList as supportAdminList, adminReply as supportReply, adminSetStatus as supportSetStatus, adminTranslate as supportTranslate, adminView as supportAdminView, ticketOf as supportTicket } from '../support';
 import { usageSummary as aiUsageSummary } from '../ai';
 import { parsePounds } from '../money';
-import { adjustEarnings, adminPayouts, balanceOf, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
+import { adjustEarnings, adminPayouts, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator, withdrawable } from '../payouts';
 import { wiseWebhookSetup } from '../wise';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
@@ -454,10 +454,12 @@ admin.post('/payouts/profiles/:user/fixture', async (c) => {
 });
 // A final settlement when a creator's account or agreement ends (v7.3 §5): what is available, even below the minimum,
 // quoted for the creator to authorise. Holds and open refunds or disputes are still respected.
+// The amount is what the creator can withdraw now (R07 re-review): the new-creator reserve is kept like for any withdrawal,
+// so the button no longer offers a figure requestPayout then refuses. Releasing the reserve at the end is the owner's call.
 admin.post('/payouts/final/:user', async (c) => {
-  const user = c.req.param('user'), bal = await balanceOf(c.env, user);
-  if (bal.available <= 0) throw new AppError(409, 'Nothing is available to settle yet.', 'payout_amount');
-  return c.json({ ok: true, quote: await requestPayout(c.env, await getSettings(c.env), user, bal.available, undefined, { final: true }) });
+  const user = c.req.param('user'), s = await getSettings(c.env), w = await withdrawable(c.env, s, user);
+  if (w.available <= 0) throw new AppError(409, 'Nothing is available to settle yet.', 'payout_amount');
+  return c.json({ ok: true, quote: await requestPayout(c.env, s, user, w.available, undefined, { final: true }) });
 });
 // A correction to a creator's earnings (for example a payment returned outside Wise's reports): signed pounds and a note,
 // kept with the admin's id. The form makes a key when it opens; a request without one is refused, and the same key

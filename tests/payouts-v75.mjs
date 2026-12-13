@@ -1014,3 +1014,50 @@ test('R10 re-review: an event for a transfer the platform does not know yet is k
   await P.runPayouts(env, S, wise);
   assert.ok(ev().processed_at, 'closed as not ours after a day');
 });
+
+test('R11 re-review: a cancel that read the payout unreserved, with an authorisation landing before its close, books both reversals', async () => {
+  const { env, wise, q } = await quotedPayout();
+  // the authorisation commits after the cancel has read everything and just before its closing write
+  const batch = env.DB.batch;
+  let once = false;
+  env.DB.batch = async (list) => {
+    if (!once) { once = true; env.DB.batch = batch; await P.authorizePayout(env, 'u_maker', q.id, wise, S); }
+    return batch(list);
+  };
+  await P.cancelPayout(env, 'u_maker', q.id);
+  env.DB.batch = batch;
+  assert.equal(env.DB.sql.prepare('SELECT status FROM payouts WHERE id = ?').get(q.id).status, 'canceled');
+  const led = env.DB.sql.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE ref = ? AND kind IN ('payout', 'payout_returned')").get(q.id).n;
+  assert.equal(led, 0, 'the creator ledger is square');
+  const payable = env.DB.sql.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE ref = ? AND account = 'payout_payable'").get(q.id).n;
+  assert.equal(payable, 0, 'payout_payable is closed for the cancelled withdrawal');
+  // the control: a cancel of a withdrawal never authorised books nothing
+  const c = await quotedPayout();
+  await P.cancelPayout(c.env, 'u_maker', c.q.id);
+  assert.equal(c.env.DB.sql.prepare("SELECT COUNT(*) AS n FROM finance_journal WHERE ref = ?").get(c.q.id).n, 0);
+});
+
+test('R11 re-review: the same adjustment key with a different amount or creator is refused', async () => {
+  const env = world();
+  env.DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_two', 't@x.test', 'Two', '', 'user', 'active', 0)");
+  assert.equal(await P.adjustEarnings(env, 'u_admin', 'u_maker', 1250, 'Returned outside Wise', 'form-9'), true);
+  assert.equal(await P.adjustEarnings(env, 'u_admin', 'u_maker', 1250, 'Returned outside Wise', 'form-9'), false);
+  await assert.rejects(P.adjustEarnings(env, 'u_admin', 'u_maker', 1300, 'Returned outside Wise', 'form-9'), (e) => e.code === 'key_conflict');
+  await assert.rejects(P.adjustEarnings(env, 'u_admin', 'u_two', 1250, 'Returned outside Wise', 'form-9'), (e) => e.code === 'key_conflict');
+});
+
+test('R07 re-review: the admin final settlement offers what can be withdrawn (reserve kept), which requestPayout accepts', async () => {
+  const env = world(), wise = mockWise(true);
+  await fixture(env);
+  await P.bindRecipient(env, RES, 'u_maker', GB, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  for (let i = 0; i < 15; i++) await sell(env);
+  clear(env);
+  const bal = await P.balanceOf(env, 'u_maker'), w = await P.withdrawable(env, RES, 'u_maker');
+  assert.deepEqual([bal.available, w.available], [12750, 10200]);
+  // the old button amount (balance.available) was refused
+  await assert.rejects(P.requestPayout(env, RES, 'u_maker', bal.available, wise, { final: true }), (e) => e.code === 'payout_amount');
+  const q = await P.requestPayout(env, RES, 'u_maker', w.available, wise, { final: true });
+  assert.equal(q.amount_pence ?? env.DB.sql.prepare('SELECT amount_pence FROM payouts WHERE id = ?').get(q.id).amount_pence, 10200);
+  assert.match(readFileSync(new URL('../src/routes/admin.ts', import.meta.url), 'utf8'), /payouts\/final[\s\S]{0,200}withdrawable\(/);
+});
