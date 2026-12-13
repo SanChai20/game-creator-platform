@@ -11,6 +11,7 @@ import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund
 import { adminAct, adminCases, caseById, caseView } from '../purchase-help';
 import { getProject, getVersion, logEvent } from '../projects';
 import { getSettings, putSettings, SETTING_DEFS } from '../settings';
+import { AI_TASKS, MAX_CHAIN, PRICES } from '../ai-models';
 import { commissionChangeMail } from '../mail';
 import { stripe, stripeReady } from '../stripe';
 import { clearSandbox, keyMode, sandboxSummary } from '../stripe-sandbox';
@@ -170,7 +171,12 @@ admin.get('/flags', async (c) => {
   return c.json({ flags: rows.results, ...pageMeta(tot?.n || 0, pg.page, pg.per_page) });
 });
 
-admin.get('/settings', async (c) => c.json({ defs: SETTING_DEFS, values: await getSettings(c.env, true) }));
+// ai_tasks: every AI use with its default chain, so Settings can show what the ai_models setting changes (src/ai-models.ts)
+admin.get('/settings', async (c) => c.json({
+  defs: SETTING_DEFS, values: await getSettings(c.env, true),
+  ai_tasks: Object.entries(AI_TASKS).map(([id, t]) => ({ id, kind: t.kind, about: t.about, about_zh: t.about_zh, why: t.why, why_zh: t.why_zh, default_models: t.models })),
+  ai_prices: PRICES, ai_max_chain: MAX_CHAIN,
+}));
 admin.put('/settings', async (c) => {
   const patch = await c.req.json<Record<string, unknown>>(), before = await getSettings(c.env, true);
   const values = await putSettings(c.env, patch);

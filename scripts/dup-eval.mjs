@@ -49,11 +49,11 @@ BASES.forEach((b, i0) => {
 });
 
 const ACC = process.env.CLOUDFLARE_ACCOUNT_ID, TOK = process.env.CLOUDFLARE_API_TOKEN || process.env.CLOUDFLARE_ACCOUNT_API_TOKEN;
-const PRICE = { 'clef-flash': 0.038, clef: 0.24 }, CAP = Number(process.env.MAX_USD || 0.25);
+const PRICE = { 'clef-flash': 0.038, clef: 0.24, 'clef-2': 0.24, 'clef-omni': 0.15 }, CAP = Number(process.env.MAX_USD || 0.25);
 let spent = 0;
 async function ask(model, state) {
   for (let t = 0; t < 3; t++) {
-    const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${ACC}/ai/run/@cf/cloudflare/${model}`, { method: 'POST', headers: { authorization: `Bearer ${TOK}`, 'content-type': 'application/json' }, body: JSON.stringify({ model, state: judgeState(state), questions: JUDGE_QUESTIONS }) });
+    const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${ACC}/ai/run/@cf/cloudflare/${model}`, { method: 'POST', headers: { authorization: `Bearer ${TOK}`, 'content-type': 'application/json', ...(process.env.AI_GATEWAY_ID ? { 'cf-aig-gateway-id': process.env.AI_GATEWAY_ID } : {}) }, body: JSON.stringify({ model, state: judgeState(state), questions: JUDGE_QUESTIONS }) });
     const j = await r.json().catch(() => null);
     if (j?.success) { spent += (j.result.usage?.input_tokens || 0) * PRICE[model] / 1e6; const a = j.result.answers.verdict; return { choice: a.choice, p: a.probabilities }; }
     await new Promise((s) => setTimeout(s, 1000 * (t + 1)));
@@ -70,9 +70,10 @@ if (rows[0]?.['clef-flash']) for (const t of [0.65, 0.7, FLASH_SURE, 0.8]) {
   const fin = rows.filter((r) => !r.clefOnly && r['clef-flash'] && r['clef-flash'].choice !== 'copy' && r['clef-flash'].p[r['clef-flash'].choice] >= t);
   console.log(`clef-flash final at ${t}${t === FLASH_SURE ? ' (in use)' : ''}: ${fin.length}/${rows.length} pairs, copies let through ${fin.filter(isCopy).length}`);
 }
-if (rows[0]?.clef) for (const t of [0.2, CLEF_COPY, 0.5]) {
-  const bad = rows.filter((r) => r.clef && (r.clef.p.copy >= t) !== isCopy(r));
-  console.log(`clef refusing from ${t}${t === CLEF_COPY ? ' (in use)' : ''}: ${bad.length}/${rows.length} wrong`, bad.map((r) => `${r.label}/${r.kind} ${r.clef.p.copy.toFixed(2)}`).slice(0, 5));
+// the final-stage models (clef, clef-2, clef-omni): how each would refuse from the copy threshold
+for (const m of models.filter((x) => x !== 'clef-flash')) for (const t of [0.2, CLEF_COPY, 0.5]) {
+  const bad = rows.filter((r) => r[m] && (r[m].p.copy >= t) !== isCopy(r));
+  console.log(`${m} refusing from ${t}${t === CLEF_COPY ? ' (in use)' : ''}: ${bad.length}/${rows.filter((r) => r[m]).length} wrong (${rows.filter((r) => !r[m]).length} unanswered)`, bad.map((r) => `${r.label}/${r.kind} ${r[m].p.copy.toFixed(2)}`).slice(0, 5));
 }
-if (process.env.KIND) for (const r of rows) console.log(`${r.label}/${r.kind}${r.clefOnly ? ' (clef only)' : ''}: clef p(copy) ${r.clef?.p.copy?.toFixed(2)}`);
+if (process.env.KIND) for (const r of rows) console.log(`${r.label}/${r.kind}${r.clefOnly ? ' (clef only)' : ''}: ${models.map((m) => `${m} p(copy) ${r[m]?.p.copy?.toFixed(2)}`).join(', ')}`);
 console.log(`spent about $${spent.toFixed(4)}`);

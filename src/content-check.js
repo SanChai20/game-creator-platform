@@ -169,8 +169,9 @@ export function contentState({ listing, text, report }) {
   };
 }
 
-/** Clef takes at most this many images in one request (more is refused with "exceeds the image count limit"). */
-export const MAX_IMAGES = 4;
+/** The most frames sent with one review: clef-2's limit. The AI layer cuts them down for a model that takes fewer
+ * (src/ai-models.ts MODEL_CAPS, src/ai.ts fitInput), spread across the play-through. */
+export const MAX_IMAGES = 32;
 /** Up to n items spread evenly over the list, first and last included, in order. */
 export function spread(list, n) {
   if (list.length <= n) return list.slice();
@@ -183,13 +184,14 @@ const dataUrl = (u8) => `data:${u8[0] === 0xff && u8[1] === 0xd8 ? 'image/jpeg' 
 /**
  * The whole check. `ai(model, state, questions, extra)` answers like aiDecide (null when AI is off or fails).
  * `content` is the version's declared content descriptors (gcp.json "content"); `frames` are pictures taken while the
- * verification browser played the game (the screenshot `shot` is used when there are none).
+ * verification browser played the game (the screenshot `shot` is used when there are none); `video` is a cover video as a
+ * data URL, for the models that watch video.
  * Returns { ok, reason, category, undeclared, notes, ai: { choice, probabilities, sexual, violence } | null, by: 'rules' | 'ai' }.
  * `aiRequired`: when `ai` is given and gives no usable answer, the result is a retry (category review_unavailable), not a
  * pass on the rules alone.
- * @param {{ listing: any, html?: string, pageText?: string, texts?: { path: string, text: string }[], report?: any, shot?: Uint8Array | null, frames?: Uint8Array[], content?: any, ai?: ((model: string, state: unknown, questions: any, extra: any) => Promise<any>) | null, threshold?: number, matureAllowed?: boolean, aiRequired?: boolean }} args
+ * @param {{ listing: any, html?: string, pageText?: string, texts?: { path: string, text: string }[], report?: any, shot?: Uint8Array | null, frames?: Uint8Array[], video?: string | null, content?: any, ai?: ((model: string, state: unknown, questions: any, extra: any) => Promise<any>) | null, threshold?: number, matureAllowed?: boolean, aiRequired?: boolean }} args
  */
-export async function contentCheck({ listing, html = '', pageText = '', texts = [], report = {}, shot = null, frames = [], content = null, ai = null, threshold = 0.5, matureAllowed = true, aiRequired = false }) {
+export async function contentCheck({ listing, html = '', pageText = '', texts = [], report = {}, shot = null, frames = [], video = null, content = null, ai = null, threshold = 0.5, matureAllowed = true, aiRequired = false }) {
   const conduct = conductRules({ texts, report });
   if (conduct.reason) return { ok: false, category: 'conduct', reason: conduct.reason, notes: conduct.notes, ai: null, by: 'rules' };
   const notes = [...conduct.notes];
@@ -206,7 +208,8 @@ export async function contentCheck({ listing, html = '', pageText = '', texts = 
   let judged = null;
   if (ai) {
     const pics = spread(frames && frames.length ? frames : shot ? [shot] : [], MAX_IMAGES);
-    const extra = pics.length ? { images: pics.map(dataUrl) } : {};
+    // a cover video goes along as itself for the models that watch video (clef-omni); the others judge the frames
+    const extra = { ...(pics.length ? { images: pics.map(dataUrl) } : {}), ...(video ? { videos: [video] } : {}) };
     const out = await ai('clef', contentState({ listing, text, report }), CONTENT_QUESTIONS, extra);
     const a = out?.verdict, sx = out?.sexual, vi = out?.violence;
     if (a && a.type === 'choice') {

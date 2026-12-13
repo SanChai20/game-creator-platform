@@ -66,12 +66,12 @@ test('a task passes over a busy model to the next, logs each call with its cost,
     return { answers: { ok: { type: 'noul', noul: 0.9 } }, usage: { prompt_tokens: 1000 } };
   } } };
   const r = await ai.decide(env, 'support_triage', { a: 1 }, Q);
-  assert.deepEqual(asked, ['@cf/cloudflare/clef-flash', '@cf/cloudflare/clef']);
-  assert.equal(r.model, '@cf/cloudflare/clef');
+  assert.deepEqual(asked, ['@cf/cloudflare/clef-flash', '@cf/cloudflare/clef-omni']);
+  assert.equal(r.model, '@cf/cloudflare/clef-omni');
   assert.equal(r.answers.ok.noul, 0.9);
   const log = db.sql.prepare('SELECT task, model, attempt, ok, tokens_in, cost_micro FROM ai_calls ORDER BY id').all();
-  assert.deepEqual(log.map((x) => [x.model, x.attempt, x.ok]), [['@cf/cloudflare/clef-flash', 0, 0], ['@cf/cloudflare/clef', 1, 1]]);
-  assert.equal(log[1].cost_micro, 240, '1000 tokens at $0.24 per million');
+  assert.deepEqual(log.map((x) => [x.model, x.attempt, x.ok]), [['@cf/cloudflare/clef-flash', 0, 0], ['@cf/cloudflare/clef-omni', 1, 1]]);
+  assert.equal(log[1].cost_micro, 150, '1000 tokens at $0.15 per million');
 
   // an answer out of shape counts as no answer
   const odd = { DB: d1(), AI: { run: async () => ({ answers: { ok: { type: 'choice', choice: 'x' } } }) } };
@@ -296,4 +296,46 @@ test('every Workers AI call goes through the AI Gateway named by AI_GATEWAY_ID, 
   // the assistant Worker uses the same layer
   assert.match(readFileSync(new URL('../assistant/src/agent.ts', import.meta.url), 'utf8'), /runAi\(env, model, req, meta\)/);
   assert.doesNotMatch(readFileSync(new URL('../assistant/src/agent.ts', import.meta.url), 'utf8'), /env\.AI\.run\(/);
+});
+
+test('each AI use has a chain of Cloudflare-hosted models that fit it, and each request is cut to what the model takes', async () => {
+  const A = ai.AI_TASKS;
+  for (const [id, t] of Object.entries(A)) {
+    assert.ok(t.models.length >= 1 && t.models.every((m) => m.startsWith('@cf/')), `${id}: Cloudflare-hosted only`);
+    assert.ok(t.about_zh && t.why && t.why_zh, `${id}: labelled for the admin`);
+    if (t.kind === 'decide') assert.ok(t.models.every((m) => m.startsWith('@cf/cloudflare/clef')), `${id}: decision models only`);
+  }
+  // the owner's rule: clef-2 where accuracy matters without video, clef-omni with video, clef-flash where a mistake is cheap
+  assert.equal(A.content_review.models[0], '@cf/cloudflare/clef-2');
+  assert.equal(A.content_cover.models[0], '@cf/cloudflare/clef-2');
+  assert.equal(A.copy_judge.models[0], '@cf/cloudflare/clef-2');
+  assert.equal(A.content_cover_video.models[0], '@cf/cloudflare/clef-omni');
+  assert.ok(!A.copy_judge.models.includes('@cf/cloudflare/clef-omni'), 'clef-omni missed copies in the labelled set');
+  assert.equal(A.support_triage.models[0], '@cf/cloudflare/clef-flash');
+  assert.equal(A.report_triage.models[0], '@cf/cloudflare/clef-flash');
+  // the owner's picks for the text uses stay first
+  assert.deepEqual(A.support_draft.models.slice(0, 2), ['@cf/google/gemma-4-26b-a4b-it', '@cf/zai-org/glm-4.7-flash']);
+  assert.deepEqual(A.translate.models.slice(0, 2), ['@cf/google/gemma-4-26b-a4b-it', '@cf/zai-org/glm-4.7-flash']);
+  assert.deepEqual(A.implementation_summary.models.slice(0, 2), ['@cf/openai/gpt-oss-20b', '@cf/google/gemma-4-26b-a4b-it']);
+  // after the primary, fallbacks go from cheaper to dearer (input price, then output)
+  for (const [id, t] of Object.entries(A)) {
+    const rest = t.models.slice(id === 'translate' || id === 'support_draft' || id === 'implementation_summary' || id === 'assistant' ? 2 : 1);
+    const cost = (m) => ai.PRICES[m].in + ai.PRICES[m].out;
+    for (let i = 1; i < rest.length; i++) assert.ok(cost(rest[i - 1]) <= cost(rest[i]), `${id}: ${rest[i - 1]} before ${rest[i]}`);
+  }
+  // the request each model gets: no video for a model that cannot watch it, at most its images, spread
+  const imgs = Array.from({ length: 10 }, (_, i) => 'i' + i);
+  const omni = ai.fitInput('@cf/cloudflare/clef-omni', { state: 1, images: imgs, videos: ['v'] });
+  assert.deepEqual(omni.images, ['i0', 'i3', 'i6', 'i9']); assert.deepEqual(omni.videos, ['v']);
+  const two = ai.fitInput('@cf/cloudflare/clef-2', { state: 1, images: imgs, videos: ['v'] });
+  assert.equal(two.images.length, 10); assert.equal(two.videos, undefined);
+  const env = { DB: d1(), AI: { run: async (m, input) => { seen.push({ m, input }); throw new Error('3040: capacity'); } } }, seen = [];
+  assert.equal(await ai.decide(env, 'content_cover_video', {}, Q, { images: imgs, videos: ['v'] }), null);
+  assert.deepEqual(seen.map((s) => [s.m.split('/').pop(), s.input.images?.length, !!s.input.videos]), [['clef-omni', 4, true], ['clef-2', 10, false], ['clef', 4, false]]);
+  // the admin's chain replaces the default; up to six models; the assistant reads the same setting
+  assert.equal(ai.parseModelOverrides('assistant=@cf/a/b,@cf/c/d,@cf/e/f,@cf/g/h,@cf/i/j,@cf/k/l,@cf/m/n').assistant.length, 6);
+  const db = d1();
+  db.sql.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('ai_models', ?, 1)").run(JSON.stringify('assistant=@cf/openai/gpt-oss-20b'));
+  assert.deepEqual(await agent.assistantModels({ DB: db }), ['@cf/openai/gpt-oss-20b']);
+  assert.deepEqual(await agent.assistantModels({ DB: d1(), ASSISTANT_MODEL: '@cf/x/y' }), ['@cf/x/y', ...A.assistant.models]);
 });

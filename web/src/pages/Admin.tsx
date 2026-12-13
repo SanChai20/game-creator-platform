@@ -1,6 +1,6 @@
 // Admin Console (admin.hearthcade.com): intentionally follows Creator's quiet-software design (.ap-head, .ap-stats, .ap-panel, .ap-split, .hc-table-wrap, .ap-savebar).
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ago, api, money, bytes, date, dateTime, Fail, Link, num, playTime, query, series, t, tr, gbp, useAct, useApp, useData, count } from '../lib';
+import { ago, api, money, bytes, date, dateTime, Fail, Link, num, playTime, query, series, t, tr, gbp, useAct, useApp, useData, count, getLang } from '../lib';
 import { Badge, Bars, Button, ChartBlock, CheckRow, Help, Modal, Notice, Input, ListPager, SearchInput, Segmented, Stat, StatusBadge, Switch, RowMenu, Select, Table, keyStyle, useClientPage } from '../ui';
 import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
 import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
@@ -216,7 +216,7 @@ function Jobs({ jobs, picks }: { jobs: { job: string; every: number; last_run_at
 
 function Settings() {
   const { refresh } = useApp(), { busy, act } = useAct();
-  const { data, error, loading, reload } = useData<{ defs: Record<string, any>; values: Record<string, any> }>('/admin/settings');
+  const { data, error, loading, reload } = useData<{ defs: Record<string, any>; values: Record<string, any>; ai_tasks?: AiTaskInfo[]; ai_prices?: Record<string, { in: number; out: number }>; ai_max_chain?: number }>('/admin/settings');
   const [draft, setDraft] = useState<Record<string, string | boolean>>({});
   useEffect(() => { setDraft({}); }, [data]);
   const groups = useMemo(() => { const g = new Map<string, string[]>(); for (const [k, d] of Object.entries(data?.defs || {})) g.set(d.group, [...(g.get(d.group) || []), k]); return [...g.entries()]; }, [data]);
@@ -242,6 +242,9 @@ function Settings() {
           <div>
             {keys.map((k, idx) => {
               const d = data!.defs[k], v = show(k), changed = k in draft;
+              if (k === 'ai_models' && data!.ai_tasks?.length) return (
+                <AiModelsSetting key={k} first={idx === 0} label={tr(d.label)} help={d.help ? tr(d.help) : ''} changed={changed} value={String(v)} tasks={data!.ai_tasks} prices={data!.ai_prices || {}} max={data!.ai_max_chain || 6} onChange={(s) => setDraft({ ...draft, [k]: s })} />
+              );
               return (
                 <label className="pl-setrow" key={k} style={idx === 0 ? { borderTop: 0 } : undefined}>
                   <span style={{ flex: 1, minWidth: 0 }}>
@@ -275,6 +278,71 @@ function Settings() {
           <Button variant="primary" onClick={save} disabled={busy === 'save'}>{t('Save changes', '保存修改')}</Button>
         </div>
       )}
+    </div>
+  );
+}
+
+interface AiTaskInfo { id: string; kind: string; about: string; about_zh: string; why: string; why_zh?: string; default_models: string[] }
+const AI_MODEL_ID = /^@(cf|hf)\/[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*){1,2}$/i;
+const splitModels = (s: string) => [...new Set(s.split(/[,\s]+/).map((x) => x.trim()).filter(Boolean))];
+/** The ai_models setting as saved: "use=model,model" lines, read the same way as src/ai-models.ts parseModelOverrides. */
+function readAiModels(raw: string, ids: Set<string>) {
+  const out: Record<string, string[]> = {};
+  for (const line of raw.split(/[\n;]+/)) {
+    const m = line.trim().match(/^([a-z_]+)\s*[=:]\s*(.+)$/i);
+    if (m && ids.has(m[1])) { const l = splitModels(m[2]).filter((x) => AI_MODEL_ID.test(x)); if (l.length) out[m[1]] = l; }
+  }
+  return out;
+}
+
+/** Settings, AI: every AI use with the models it runs on now, in order. Only the uses changed from the default are saved. */
+function AiModelsSetting({ first, label, help, changed, value, tasks, prices, max, onChange }: { first: boolean; label: string; help: string; changed: boolean; value: string; tasks: AiTaskInfo[]; prices: Record<string, { in: number; out: number }>; max: number; onChange: (s: string) => void }) {
+  const ids = useMemo(() => new Set(tasks.map((x) => x.id)), [tasks]);
+  const saved = useMemo(() => readAiModels(value, ids), [value, ids]);
+  const [text, setText] = useState<Record<string, string>>({});
+  useEffect(() => { if (!changed) setText({}); }, [changed, value]);   // saved or discarded: show what is stored
+  const zh = getLang().startsWith('zh');
+  const shown = (task: AiTaskInfo) => text[task.id] ?? (saved[task.id] || task.default_models).join(', ');
+  const write = (next: Record<string, string>) => {
+    setText(next);
+    const lines: string[] = [];
+    for (const task of tasks) {
+      const l = splitModels(next[task.id] ?? (saved[task.id] || task.default_models).join(', ')).filter((x) => AI_MODEL_ID.test(x)).slice(0, max);
+      if (l.length && l.join(',') !== task.default_models.join(',')) lines.push(`${task.id}=${l.join(',')}`);
+    }
+    onChange(lines.join('\n'));
+  };
+  const price = (m: string) => prices[m] ? `$${prices[m].in}${prices[m].out ? ` / $${prices[m].out}` : ''}` : '';
+  return (
+    <div className="pl-setrow" style={{ display: 'block', ...(first ? { borderTop: 0 } : {}) }}>
+      <b>{label}</b>
+      {help && <small style={{ display: 'block', marginTop: 2 }}>{help}</small>}
+      <small className="hc-code" style={{ display: 'block', marginTop: 2 }}>ai_models{changed ? ` · ${t('changed', '已修改')}` : ''}</small>
+      <div className="ap-flow" style={{ gap: 12, marginTop: 12 }}>
+        {tasks.map((task) => {
+          const now = splitModels(shown(task)), bad = now.filter((x) => !AI_MODEL_ID.test(x)), good = now.filter((x) => AI_MODEL_ID.test(x)).slice(0, max);
+          const isDefault = good.join(',') === task.default_models.join(',');
+          return (
+            <div key={task.id} className="surface-sub" style={{ padding: 12 }}>
+              <div className="hc-row wrap" style={{ gap: 8 }}>
+                <b>{zh ? task.about_zh : task.about}</b>
+                <span className="hc-code hc-small hc-mute">{task.id}</span>
+                {isDefault ? <Badge dot={false}>{t('Default', '默认')}</Badge> : <Badge dot={false} tone="info">{t('Changed', '已修改')}</Badge>}
+                <span className="hc-spacer" />
+                {!isDefault && <Button variant="ghost" onClick={() => write({ ...text, [task.id]: task.default_models.join(', ') })}>{t('Use default', '恢复默认')}</Button>}
+              </div>
+              <Input mono style={{ width: '100%', marginTop: 8 }} value={shown(task)} aria-label={task.id} onChange={(e) => write({ ...text, [task.id]: e.target.value })} />
+              <small className="hc-small hc-mute" style={{ display: 'block', marginTop: 6 }}>
+                {good.map((m, i) => `${i + 1}. ${m.split('/').pop()}${price(m) ? ` (${price(m)})` : ''}`).join('  →  ')}
+              </small>
+              {bad.length > 0 && <small style={{ display: 'block', marginTop: 4, color: 'var(--bad)' }}>{t('Not a model id, skipped: {ids}', '不是模型 ID，已忽略：{ids}', { ids: bad.join(', ') })}</small>}
+              {!isDefault && <small className="hc-small hc-mute" style={{ display: 'block', marginTop: 4 }}>{t('Default: {models}', '默认：{models}', { models: task.default_models.map((m) => m.split('/').pop()).join(' → ') })}</small>}
+              <small className="hc-small hc-mute" style={{ display: "block", marginTop: 4 }}>{zh && task.why_zh ? task.why_zh : task.why}</small>
+            </div>
+          );
+        })}
+        <small className="hc-small hc-mute">{t('Prices are USD per million input / output tokens. Up to {n} models per use.', '价格为每百万输入 / 输出 token 的美元价。每项最多 {n} 个模型。', { n: max })}</small>
+      </div>
     </div>
   );
 }
@@ -1358,14 +1426,14 @@ function AiUsage() {
           const ms = calls ? Math.round(rows.reduce((a: number, r: any) => a + Number(r.avg_ms) * Number(r.calls), 0) / calls) : 0;
           return (
             <tr key={task.id}>
-              <td><b>{task.id}</b><div className="hc-small hc-mute">{task.about}</div></td>
+              <td><b>{getLang().startsWith('zh') && task.about_zh ? task.about_zh : task.about}</b><div className="hc-small hc-mute">{task.id}</div></td>
               <td className="hc-small">{task.models.join(' → ')}{task.overridden && <> <Badge dot={false} tone="info">{t('set in Settings', '已在设置中修改')}</Badge></>}</td>
               <td>{num(calls)}</td><td>{num(calls - ok)}</td><td>{num(fb)}</td><td>{calls ? `${ms} ms` : '—'}</td><td>{cost(rows.reduce((a: number, r: any) => a + Number(r.cost_micro || 0), 0))}</td>
             </tr>
           );
         })}</tbody>
       </Table>
-      <p className="hc-small hc-mute">{t('Change a task\'s models under Settings, AI ("task=model,model; …"). Costs are estimated from the tokens each call reported and the published price per model.', '可在“参数设置 → AI”中修改任务使用的模型（格式："任务=模型,模型; …"）。成本根据每次调用返回的 token 数和各模型公布的单价估算。')}</p>
+      <p className="hc-small hc-mute">{t('Change the models of a use under Settings, AI. The assistants are logged in the AI Gateway, not here. Costs are estimated from the tokens each call reported and the published price per model.', '可在“参数设置 → AI”中修改每项使用的模型。两个助手的调用记录在 AI Gateway 中，不在此表。成本根据每次调用返回的 token 数和各模型公布的单价估算。')}</p>
     </section>
   );
 }

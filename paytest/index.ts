@@ -18,7 +18,7 @@ import { stripe } from '../src/stripe';
 import { keyMode } from '../src/stripe-sandbox';
 import { wise, wiseMode, WiseNoBalanceOption, WiseRateLimited, WiseUnknown, type WiseApi } from '../src/wise';
 import { getSettings } from '../src/settings';
-import { write as aiWrite } from '../src/ai';
+import { write as aiWrite, decide as aiDecideTask, AI_TASKS, type TaskId } from '../src/ai';
 import { runJob } from '../src/rankings';
 import { authorizePayout, balanceOf, bindRecipient, disputeExposure, fillProcessingFees, PAYOUT_LEASE, recordChecks, requestPayout, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
 import { acquire, release } from '../src/locks';
@@ -470,8 +470,14 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
   if (p === 'ai' && m === 'POST') {
     const b = await body(), e = { ...env, ...('gateway' in b ? { AI_GATEWAY_ID: String(b.gateway || '') } : {}) } as Env;
     const started = Date.now();
-    const r = await aiWrite(e, 'implementation_summary', 'Answer in five words or fewer.', String(b.text || 'Say hello to the HearthCade AI Gateway.'), 40).catch((x) => ({ error: String((x as Error)?.message || x) }));
-    const last = await env.DB.prepare('SELECT model, ok, error FROM ai_calls WHERE at >= ? ORDER BY at DESC LIMIT 3').bind(started).all().catch(() => null);
+    // { task, models?, state?, questions?, extra?, system?, text? }: that task through the AI layer, on its own chain or on
+    // `models`; with no task, one short implementation summary
+    const task = String(b.task || 'implementation_summary') as TaskId, models = Array.isArray(b.models) ? b.models.map(String) : undefined;
+    const fail = (x: unknown) => ({ error: String((x as Error)?.message || x) });
+    const r = AI_TASKS[task]?.kind === 'decide'
+      ? await aiDecideTask(e, task, b.state ?? {}, b.questions || {}, b.extra || {}, models).catch(fail)
+      : await aiWrite(e, task, String(b.system || 'Answer in five words or fewer.'), String(b.text || 'Say hello to the HearthCade AI Gateway.'), Number(b.max) || 40, models).catch(fail);
+    const last = await env.DB.prepare('SELECT model, ok, error, ms, tokens_in FROM ai_calls WHERE at >= ? ORDER BY id DESC LIMIT 8').bind(started).all().catch(() => null);
     return J({ gateway: e.AI_GATEWAY_ID || null, result: r, logId: (e.AI as any)?.aiGatewayLogId ?? null, calls: last?.results ?? null });
   }
   if (p === 'user' && m === 'POST') return J(await makeUser(env, ctx, origin, await body()));
