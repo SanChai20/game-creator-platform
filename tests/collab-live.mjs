@@ -4,7 +4,7 @@
 // and the races: the same invitation accepted twice at once, the same branch created many times at once, the same
 // change request merged by several maintainers at once, two change requests merged at once, many agents writing one
 // workspace at once (every file's bytes must match its recorded hash), and a removed collaborator's upload URL.
-//   node tests/collab-live.mjs          (BASE, default http://127.0.0.1:8787)
+//   LOCAL_D1=1 node tests/collab-live.mjs          (BASE, default http://127.0.0.1:8787)
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 
@@ -53,13 +53,18 @@ async function agent(cl, name) {
   const code = new URL(approve.headers.get('location')).searchParams.get('code');
   const tok = must(await cl.post('/oauth/token', new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: 'http://127.0.0.1:9999/cb', client_id: reg.client_id, code_verifier: verifier, resource: `${BASE}/mcp` }).toString(), { raw: true, headers: { 'content-type': 'application/x-www-form-urlencoded' } }));
   let id = 0;
-  const call = async (tool, args = {}) => {
+  let call = async (tool, args = {}) => {
     const r = await fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${tok.access_token}` }, body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name: tool, arguments: args } }) });
     const j = await r.json(), x = j.result;
     if (!x) throw new Error(`${tool}: ${JSON.stringify(j).slice(0, 300)}`);
     if (x.isError) return { error: x.content[0].text };
     try { return JSON.parse(x.content[0].text); } catch { return x.content[0].text; }
   };
+  // this script plays the user too: a call held because the agent read other people's text (audit F-08) is confirmed as
+  // the user would confirm it, so the checks below see the call's real answer
+  const raw = call;
+  const confirmed = async (tool, args = {}) => { const r = await raw(tool, args); return r && r.after_untrusted && r.done === false ? raw(tool, { ...args, after_untrusted: r.after_untrusted }) : r; };
+  call = confirmed;
   call.ok = async (tool, args) => { const r = await call(tool, args); assert.ok(!r?.error, `${tool} ${JSON.stringify(args).slice(0, 200)}: ${r?.error}`); return r; };
   call.err = async (tool, args, re) => { const r = await call(tool, args); assert.ok(r?.error, `${tool} should have been refused: ${JSON.stringify(r).slice(0, 300)}`); if (re) assert.match(r.error, re); return r.error; };
   return call;
@@ -102,6 +107,12 @@ const time = async (label, fn) => { const t = Date.now(); const r = await fn(); 
 async function main() {
   console.log(`collaboration against ${BASE}`);
   const [owner, bea, cal, dee] = await Promise.all(['Owner', 'Bea', 'Cal', 'Dee'].map(person));
+  // invitations go out only while the owner's creator license is valid: give the local owner one (LOCAL_D1=1 runs the
+  // update on the local D1 the dev server uses; against another server, use an owner who has a license)
+  if (process.env.LOCAL_D1) {
+    const { execFileSync } = await import('node:child_process');
+    execFileSync('npx', ['wrangler', 'd1', 'execute', 'gcp-db', '--local', '--command', `UPDATE users SET creator = 1, creator_plan = 'lifetime' WHERE email = '${owner.email}'`], { stdio: 'ignore' });
+  }
   const O = await agent(owner.cl, 'Owner agent'), B = await agent(bea.cl, 'Bea agent'), C = await agent(cal.cl, 'Cal agent'), D = await agent(dee.cl, 'Dee agent');
   ok('four accounts, each with an agent connection');
 
@@ -118,7 +129,7 @@ async function main() {
   await D.err('collaborators', { project }, /No project/);
   ok('a stranger cannot see the project (answered as if it did not exist)');
 
-  const inv = await O.ok('collaborators', { project, action: 'invite', email: bea.email, role: 'write' });
+  const inv = await O.ok('collaborators', { project, action: 'invite', email: bea.email, perms: { dev: 2 } });
   assert.ok(inv.invite.id.startsWith('inv_'));
   await lastMail(bea.email, /invited you to work on/);
   await D.err('collaborators', { action: 'accept', invite: inv.invite.id }, /No such invitation/);
@@ -128,35 +139,35 @@ async function main() {
   assert.equal(both.filter((r) => r.error && /already answered|is accepted/.test(r.error)).length, 1, JSON.stringify(both));
   ok('invitation emailed; a stranger cannot accept it; accepted twice at once, it joins once');
 
-  const invC = await O.ok('collaborators', { project, action: 'invite', email: cal.email, role: 'maintain' });
+  const invC = await O.ok('collaborators', { project, action: 'invite', email: cal.email, perms: { dev: 2, merge: true, store: 2 } });
   // Cal answers in the console
   const mine = must(await cal.cl.get('/api/collab/mine'));
   assert.ok(mine.invitations.some((i) => i.id === invC.invite.id));
   must(await cal.cl.post(`/api/collab/invites/${invC.invite.id}/accept`, {}));
-  const invD = await O.ok('collaborators', { project, action: 'invite', email: dee.email, role: 'read' });
+  const invD = await O.ok('collaborators', { project, action: 'invite', email: dee.email, perms: { dev: 1 } });
   await O.ok('collaborators', { project, action: 'revoke', invite: invD.invite.id });
   await D.err('collaborators', { action: 'accept', invite: invD.invite.id }, /revoked/);
-  await O.err('collaborators', { project, action: 'invite', email: bea.email, role: 'read' }, /already a collaborator/);
-  await B.err('collaborators', { project, action: 'invite', email: dee.email, role: 'read' }, /owner or an admin/);
-  await C.err('collaborators', { project, action: 'invite', email: dee.email, role: 'admin' }, /owner or an admin|Only the owner/);
+  await O.err('collaborators', { project, action: 'invite', email: bea.email, perms: { dev: 1 } }, /already a member/);
+  await B.err('collaborators', { project, action: 'invite', email: dee.email, perms: { dev: 1 } }, /owner or an admin/);
+  await C.err('collaborators', { project, action: 'invite', email: dee.email, admin: true }, /owner or an admin|Only the owner/);
   ok('Cal joined from the console; a revoked invitation cannot be accepted; writers cannot invite, and only the owner grants admin');
 
   const lp = await B.ok('list_projects', {});
-  assert.ok(lp.shared_with_you.some((x) => x.id === project && x.role === 'write'));
+  assert.ok(lp.shared_with_you.some((x) => x.id === project && /development: edit/.test(x.access)));
   const team = await B.ok('collaborators', { project });
-  assert.equal(team.your_role, 'write'); assert.equal(team.members.length, 3); assert.ok(!team.members[0].email, 'emails are for admins');
+  assert.equal(team.your_access.kind, 'member'); assert.equal(team.your_access.perms.dev, 2); assert.equal(team.members.length, 3); assert.ok(!team.members[0].email, 'emails are for admins');
   ok('Bea sees the shared project with her role; the team list hides emails from non-admins');
 
-  // ---- what each role may do ----------------------------------------------------------------------------------------
+  // ---- what each member may do ----------------------------------------------------------------------------------------
   await B.err('upload_files', { project, files: [{ path: 'x.txt', content: 'x' }] }, /main is protected/);
   await B.err('deploy_preview', { project }, /main is protected/);
-  await B.err('update_project', { project, tagline: 'new' }, /needs maintain/);
-  await C.err('update_project', { project, price_cents: 499 }, /needs owner/);
-  await C.err('publish', { project, version: v1, dry_run: true }, /needs admin/);
-  await B.err('delete_project', { project }, /needs owner/);
-  await B.err('get_stats', { project }, /needs owner/);
+  await B.err('update_project', { project, tagline: 'new' }, /needs store and community at edit/);
+  await C.err('update_project', { project, price_cents: 499 }, /needs pricing and promotions at edit/);
+  await C.err('publish', { project, version: v1, dry_run: true }, /needs the publish switch/);
+  await B.err('delete_project', { project }, /needs the project's owner/);
+  await B.err('get_stats', { project }, /needs the project's owner/);
   await C.ok('update_project', { project, tagline: 'Two people made this' });
-  ok('writers cannot touch main, the listing or money; maintainers edit the listing but not prices; publish needs admin');
+  ok('dev edit cannot touch main, the listing or money; store edit changes the listing but not prices; publish needs its switch');
 
   // ---- branches ----------------------------------------------------------------------------------------------------
   const nameRace = await Promise.all(Array.from({ length: 12 }, () => B('branches', { project, action: 'create', name: 'bea/speed' })));
@@ -199,7 +210,7 @@ async function main() {
   assert.ok(cr1.blockers.some((b) => b.id === 'approvals'));
   await B.err('change_requests', { project, action: 'open', branch: 'bea/speed', title: 'Again' }, /already has an open change request/);
   await B.err('change_requests', { project, action: 'review', number: 1, verdict: 'approve' }, /You opened this change request/);
-  await B.err('change_requests', { project, action: 'merge', number: 1 }, /needs maintain/);
+  await B.err('change_requests', { project, action: 'merge', number: 1 }, /with the merge switch/);
   await C.err('change_requests', { project, action: 'merge', number: 1 }, /cannot be merged yet/);
   await C.ok('change_requests', { project, action: 'review', number: 1, verdict: 'request_changes', body: 'Too fast?' });
   await O.ok('change_requests', { project, action: 'review', number: 1, verdict: 'approve' });
@@ -350,7 +361,7 @@ async function main() {
 
   // ---- the console sees the same --------------------------------------------------------------------------------------
   const view = must(await cal.cl.get(`/api/collab/projects/${project}`));
-  assert.equal(view.role, 'maintain'); assert.ok(view.branches.length >= 1);
+  assert.equal(view.access.perms.merge, true); assert.ok(view.branches.length >= 1);
   must(await dee.cl.get(`/api/collab/projects/${project}`), 404);
   ok('the console API answers with the same rules (a stranger gets 404)');
   console.log(`\nall ${step} collaboration checks passed`);

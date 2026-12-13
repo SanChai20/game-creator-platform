@@ -74,6 +74,7 @@ export const GUIDES: [string, string][] = [
   ['engines.md', 'Game engines: publishing a Unity, Godot, Cocos Creator, Construct, GameMaker, Defold or RPG Maker web export, and the hearthcade command line for terminals and CI'],
   ['storage.md', 'Game storage limits and how to stay inside them'],
   ['test-bots.md', 'Preview test bots for multiplayer games'],
+  ['team.md', 'Teams and permissions: owner, admins, per-area member access, invitations, who is paid, refunds and licenses'],
 ];
 
 export interface LlmsGame { slug: string; title: string; tagline: string | null; genre: string | null; price_cents: number; author: string; plays: number }

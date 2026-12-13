@@ -7,27 +7,70 @@ import { readFileSync } from 'node:fs';
 import { register } from 'node:module';
 register('./ts-hook.mjs', import.meta.url);
 const C = await import('../src/collab-core.ts');
-const { atLeast, can, PERMS, branchName, parseProtection, updateProtection, DEFAULT_PROTECTION, mayPushMain, mergeability, mergeTrees, diffHunks, merge3Text, hasConflictMarkers, mayManage, inviteOpen, looksLikeEmail, normEmail } = C;
+const { can, NEEDS, OWNER_ACCESS, ADMIN_ACCESS, NO_PERMS, FULL_PERMS, PRESETS, normPerms, parsePerms, accessOf, visibleAreas, branchName, parseProtection, updateProtection, DEFAULT_PROTECTION, mayPushMain, mergeability, mergeTrees, diffHunks, merge3Text, hasConflictMarkers, mayManage, inviteOpen, looksLikeEmail, normEmail } = C;
 
 // a seeded random source so a failure can be replayed
 let seed = 12345;
 const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
 const ri = (n) => Math.floor(rnd() * n);
 
-test('roles rank like GitHub: read < write < maintain < admin < owner', () => {
-  const order = ['read', 'write', 'maintain', 'admin', 'owner'];
-  for (const [i, a] of order.entries()) for (const [j, b] of order.entries()) assert.equal(atLeast(a, b), i >= j, `${a} ≥ ${b}`);
-  assert.equal(atLeast(null, 'read'), false);
-  assert.equal(atLeast(undefined, 'read'), false);
-  assert.equal(atLeast('nonsense', 'read'), false);
-  // the money and the project itself are the owner's alone
-  for (const a of ['pricing', 'delete_project', 'grant_admin', 'earnings']) { assert.equal(PERMS[a], 'owner'); assert.equal(can('admin', a), false); assert.equal(can('owner', a), true); }
-  assert.equal(can('write', 'push_main'), false);
-  assert.equal(can('write', 'review'), true);
-  assert.equal(can('read', 'review'), false);
-  assert.equal(can('maintain', 'merge'), true);
-  assert.equal(can('maintain', 'publish'), false);
-  assert.equal(can('admin', 'publish'), true);
+const member = (perms) => ({ kind: 'member', perms: normPerms(perms) });
+
+test('access: owner, admins, and members with a level per area (owner decisions 2026-12-13)', () => {
+  // every action is listed, and the owner may do all of them
+  for (const a of Object.keys(NEEDS)) assert.equal(can(OWNER_ACCESS, a), true, a);
+  // the owner's alone: admins, finance edit, the build's sharing, cross-game bundles, deleting, confirming payout changes
+  for (const a of ['grant_admin', 'grant_finance', 'open_implementation', 'bundles', 'delete_project', 'confirm_payout', 'owner_only']) {
+    assert.equal(can(ADMIN_ACCESS, a), false, a);
+    assert.equal(can(member({ ...FULL_PERMS }), a), false, a);
+  }
+  // admins: every area, publishing, members, protection
+  for (const a of ['merge', 'publish', 'manage_members', 'protection', 'audit_log', 'pricing', 'finance', 'refund', 'buyers_reply']) assert.equal(can(ADMIN_ACCESS, a), true, a);
+  // nobody without access
+  for (const a of Object.keys(NEEDS)) { assert.equal(can(null, a), false, a); assert.equal(can(undefined, a), false, a); }
+  // a member with nothing sees the overview and the team only
+  const none = member({});
+  assert.equal(can(none, 'view'), true);
+  for (const a of Object.keys(NEEDS).filter((x) => x !== 'view')) assert.equal(can(none, a), false, a);
+  // read only never changes anything
+  const reader = member({ dev: 1, store: 1, buyers: 1, data: 1, pricing: 1, finance: 1 });
+  for (const a of ['dev_read', 'comment', 'store_read', 'buyers_read', 'data_read', 'pricing_read', 'finance_read']) assert.equal(can(reader, a), true, a);
+  for (const a of ['push_branch', 'deploy_branch', 'open_change', 'review', 'debug', 'push_main', 'merge', 'edit_listing', 'community', 'devlog', 'playtest', 'buyers_reply', 'refund', 'pricing', 'finance', 'publish', 'manage_members'])
+    assert.equal(can(reader, a), false, a);
+  // merge needs dev edit AND the switch; the switch alone is dropped
+  assert.equal(can(member({ dev: 2 }), 'merge'), false);
+  assert.equal(can(member({ dev: 2, merge: true }), 'merge'), true);
+  assert.equal(normPerms({ dev: 1, merge: true }).merge, false);
+  // publish is its own switch
+  assert.equal(can(member({ dev: 2, merge: true }), 'publish'), false);
+  assert.equal(can(member({ dev: 1, publish: true }), 'publish'), true);
+  // a direct refund needs buyer messages edit AND finance edit; either alone only requests one
+  assert.equal(can(member({ buyers: 2 }), 'refund'), false);
+  assert.equal(can(member({ finance: 2 }), 'refund'), false);
+  assert.equal(can(member({ buyers: 2, finance: 1 }), 'refund'), false);
+  assert.equal(can(member({ buyers: 2, finance: 2 }), 'refund'), true);
+  // data has no edit level
+  assert.equal(normPerms({ data: 2 }).data, 1);
+});
+
+test('access: grids are parsed strictly and stored safely', () => {
+  assert.deepEqual(normPerms(null), NO_PERMS);
+  assert.deepEqual(normPerms('not json'), NO_PERMS);
+  assert.deepEqual(normPerms('{"dev":9,"store":-1,"x":2,"publish":"yes"}'), { ...NO_PERMS, dev: 2 });
+  assert.ok(parsePerms({ dev: 2, merge: true, data: 1 }).ok);
+  for (const bad of [null, [], 'dev', { dev: 3 }, { data: 2 }, { dev: 1.5 }, { dev: '2' }, { merge: 1 }, { owner: 2 }, { dev: 1, merge: true }, { publish: true }])
+    assert.equal(parsePerms(bad).ok, false, JSON.stringify(bad));
+  // stored rows: role admin or member; anything else (the old ladder, junk) gives no access
+  assert.equal(accessOf({ role: 'admin', perms: '{}' }).kind, 'admin');
+  assert.deepEqual(accessOf({ role: 'member', perms: '{"buyers":2}' }), { kind: 'member', perms: { ...NO_PERMS, buyers: 2 } });
+  for (const r of ['read', 'write', 'maintain', 'owner', '', null]) assert.equal(accessOf({ role: r, perms: '{"dev":2}' }), null, String(r));
+  assert.equal(accessOf(null), null);
+  // presets only fill the grid in and are valid grids
+  for (const [k, v] of Object.entries(PRESETS)) assert.ok(parsePerms(v).ok, k);
+  assert.deepEqual(visibleAreas(member({ buyers: 2, data: 1 })), ['buyers', 'data']);
+  // the migration maps the old ladder to valid grids
+  const mig = readFileSync(new URL('../migrations/0126_member_permissions.sql', import.meta.url), 'utf8');
+  for (const m of mig.matchAll(/SET perms = '([^']+)'/g)) assert.ok(parsePerms(JSON.parse(m[1])).ok, m[1]);
 });
 
 test('branch names', () => {
@@ -47,35 +90,51 @@ test('protection: parsed defensively, updated strictly', () => {
   assert.deepEqual(parseProtection(null), DEFAULT_PROTECTION);
   assert.deepEqual(parseProtection('not json'), DEFAULT_PROTECTION);
   assert.deepEqual(parseProtection('{"required_approvals":9,"main_writers":"write","allow_bypass":"yes"}'), { ...DEFAULT_PROTECTION, required_approvals: 5 });
+  assert.equal(parseProtection('{"main_writers":"maintain"}').main_writers, 'merge');
   assert.equal(parseProtection({ required_approvals: -3 }).required_approvals, 0);
   const u = updateProtection(DEFAULT_PROTECTION, { required_approvals: 2, main_writers: 'admin', dismiss_stale: false });
   assert.ok(u.ok); assert.deepEqual(u.value, { ...DEFAULT_PROTECTION, required_approvals: 2, main_writers: 'admin', dismiss_stale: false });
-  for (const bad of [{ required_approvals: 6 }, { required_approvals: 1.5 }, { required_approvals: '2' }, { require_verified: 1 }, { main_writers: 'write' }, { branch: 'x' }, { __proto__: 1, x: 2 }])
+  for (const bad of [{ required_approvals: 6 }, { required_approvals: 1.5 }, { required_approvals: '2' }, { require_verified: 1 }, { main_writers: 'write' }, { main_writers: 'maintain' }, { branch: 'x' }, { __proto__: 1, x: 2 }])
     assert.equal(updateProtection(DEFAULT_PROTECTION, bad).ok, false, JSON.stringify(bad));
-  // the owner may always change main; write never may, whatever the setting
-  for (const mw of ['maintain', 'admin', 'owner']) {
+  // the owner may always change main; dev edit without the merge switch never may, whatever the setting
+  const merger = member({ dev: 2, merge: true }), dever = member({ dev: 2 }), reader = member({ dev: 1 });
+  for (const mw of ['merge', 'admin', 'owner']) {
     const p = { ...DEFAULT_PROTECTION, main_writers: mw };
-    assert.equal(mayPushMain('owner', p), true);
-    assert.equal(mayPushMain('write', p), false);
-    assert.equal(mayPushMain('read', p), false);
+    assert.equal(mayPushMain(OWNER_ACCESS, p), true);
+    assert.equal(mayPushMain(dever, p), false);
+    assert.equal(mayPushMain(reader, p), false);
     assert.equal(mayPushMain(null, p), false);
-    assert.equal(mayPushMain('maintain', p), mw === 'maintain');
-    assert.equal(mayPushMain('admin', p), mw !== 'owner');
+    assert.equal(mayPushMain(merger, p), mw === 'merge');
+    assert.equal(mayPushMain(ADMIN_ACCESS, p), mw !== 'owner');
   }
 });
 
-test('who manages whom', () => {
-  assert.ok(mayManage('owner', null, 'admin').ok);
-  assert.ok(mayManage('owner', 'admin', null).ok);
-  assert.ok(mayManage('admin', null, 'maintain').ok);
-  assert.ok(mayManage('admin', 'write', 'read').ok);
-  assert.equal(mayManage('admin', null, 'admin').ok, false);
-  assert.equal(mayManage('admin', 'admin', 'read').ok, false);
-  assert.equal(mayManage('admin', 'admin', null).ok, false);
-  assert.equal(mayManage('maintain', null, 'read').ok, false);
-  assert.equal(mayManage('write', 'read', null).ok, false);
-  assert.equal(mayManage(null, null, 'read').ok, false);
-  for (const a of ['owner', 'admin']) { assert.equal(mayManage(a, 'owner', 'read').ok, false); assert.equal(mayManage(a, 'read', 'owner').ok, false); }
+test('who manages whom (design 4.3)', () => {
+  const sup = member({ buyers: 2 }), fin = member({ finance: 2 }), finRead = member({ finance: 1 });
+  // the owner names admins and gives finance edit
+  assert.ok(mayManage(OWNER_ACCESS, 'o', null, null, ADMIN_ACCESS).ok);
+  assert.ok(mayManage(OWNER_ACCESS, 'o', 'x', ADMIN_ACCESS, null).ok);
+  assert.ok(mayManage(OWNER_ACCESS, 'o', null, null, fin).ok);
+  // admins manage members, every area up to edit, finance up to read only
+  assert.ok(mayManage(ADMIN_ACCESS, 'a', null, null, sup).ok);
+  assert.ok(mayManage(ADMIN_ACCESS, 'a', 'x', sup, finRead).ok);
+  assert.ok(mayManage(ADMIN_ACCESS, 'a', 'x', sup, null).ok);
+  assert.equal(mayManage(ADMIN_ACCESS, 'a', null, null, fin).ok, false);
+  assert.equal(mayManage(ADMIN_ACCESS, 'a', 'x', finRead, fin).ok, false);
+  // an admin may lower or keep a finance edit the owner gave, and remove that member
+  assert.ok(mayManage(ADMIN_ACCESS, 'a', 'x', fin, finRead).ok);
+  assert.ok(mayManage(ADMIN_ACCESS, 'a', 'x', fin, member({ finance: 2, data: 1 })).ok);
+  assert.ok(mayManage(ADMIN_ACCESS, 'a', 'x', fin, null).ok);
+  // only the owner names or removes admins
+  assert.equal(mayManage(ADMIN_ACCESS, 'a', null, null, ADMIN_ACCESS).ok, false);
+  assert.equal(mayManage(ADMIN_ACCESS, 'a', 'x', ADMIN_ACCESS, sup).ok, false);
+  assert.equal(mayManage(ADMIN_ACCESS, 'a', 'x', ADMIN_ACCESS, null).ok, false);
+  // members never manage, whatever their areas
+  assert.equal(mayManage(member({ ...FULL_PERMS }), 'm', null, null, sup).ok, false);
+  assert.equal(mayManage(null, 'm', null, null, sup).ok, false);
+  // nobody touches the owner, or their own access
+  for (const a of [OWNER_ACCESS, ADMIN_ACCESS]) { assert.equal(mayManage(a, 'a', 'o', OWNER_ACCESS, sup).ok, false); assert.equal(mayManage(a, 'a', 'x', sup, OWNER_ACCESS).ok, false); }
+  assert.equal(mayManage(ADMIN_ACCESS, 'a', 'a', ADMIN_ACCESS, sup).ok, false);
 });
 
 test('invitations are open while pending and unexpired', () => {
@@ -280,24 +339,28 @@ test('big texts merge within time', () => {
   assert.ok(Date.now() - t0 < 2000, `${Date.now() - t0} ms`);
 });
 
-test('every MCP tool has a least role, and a tool without one is refused to collaborators', () => {
+test('every MCP tool needs a permission, and a tool without one is the owner\'s alone', () => {
   const scope = readFileSync(new URL('../src/mcp/scope.ts', import.meta.url), 'utf8');
-  const block = scope.slice(scope.indexOf('export const TOOL_ROLES'), scope.indexOf('};', scope.indexOf('export const TOOL_ROLES')));
-  const roles = new Map([...block.matchAll(/(\w+): '(read|write|maintain|admin|owner)'/g)].map((m) => [m[1], m[2]]));
+  const block = scope.slice(scope.indexOf('export const TOOL_NEEDS'), scope.indexOf('};', scope.indexOf('export const TOOL_NEEDS')));
+  const needs = new Map([...block.matchAll(/(\w+): '(\w+)'/g)].map((m) => [m[1], m[2]]));
+  for (const [tool, action] of needs) assert.ok(action in NEEDS, `${tool}: ${action}`);
   // fail closed: an unlisted tool needs the owner
-  assert.match(scope, /TOOL_ROLES\[c\.tool\] \?\? 'owner'/);
+  assert.match(scope, /TOOL_NEEDS\[c\.tool\] \?\? 'owner_only'/);
   const src = readFileSync(new URL('../src/mcp/tools.ts', import.meta.url), 'utf8') + readFileSync(new URL('../src/mcp/collab-tools.ts', import.meta.url), 'utf8');
   const tools = [...src.matchAll(/^\s{2,4}name: '([a-z_]+)',/gm)].map((m) => m[1]);
   assert.ok(tools.length > 20, `found ${tools.length} tools`);
-  const unlisted = tools.filter((t) => !roles.has(t));
+  const unlisted = tools.filter((t) => !needs.has(t));
   // the tools left out take no project (the first four) or stay the owner's on purpose (stats, feedback, bots, deleting):
-  // a new tool lands here until someone decides what role it needs
+  // a new tool lands here until someone decides what it needs
   assert.deepEqual(unlisted.sort(), ['create_project', 'creator_feedback', 'delete_project', 'find_implementations', 'get_implementation', 'get_started', 'get_stats', 'platform_services', 'preview_bots'].sort());
-  // workspace tools enter at read and check write on the branch or main themselves (wsTarget)
+  // workspace tools enter at development read and check write on the branch or main themselves (wsTarget)
   assert.match(src, /name: 'upload_files'[\s\S]*?wsTarget\(c, p, a\.branch, 'write'\)/);
-  for (const t of ['collaborators', 'branches', 'change_requests', 'list_files', 'upload_files', 'deploy_preview']) assert.ok(roles.has(t), t);
-  assert.equal(roles.get('list_files'), 'read');
-  assert.equal(roles.get('publish'), 'admin');
+  assert.equal(needs.get('list_files'), 'dev_read');
+  assert.equal(needs.get('publish'), 'publish');
+  assert.equal(needs.get('bundles'), 'bundles');
+  assert.equal(needs.get('collaborators'), 'view');
+  // no tool ever moves money or touches payout and tax details (design 11)
+  for (const t of tools) assert.doesNotMatch(t, /payout|tax|withdraw|refund/, t);
 });
 
 test('audit R02: an approval from someone who left the project, or was lowered to read, no longer counts at merge', () => {

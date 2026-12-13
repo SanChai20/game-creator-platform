@@ -1,0 +1,95 @@
+# Teams and permissions
+
+One game is one project, and one project has one team. A team is not only developers: support, operations and finance
+people work on the same game, each seeing and doing only what they were given. This page is the rule book. The console
+and agents are held to exactly the same rules, checked on the server on every request.
+
+## Who is who
+
+- **Owner**: the person who created the project. There is one owner per project, and it never changes: projects cannot
+  be transferred.
+- **Admins**: named by the owner. An admin may do everything in the project except the owner-only things listed below.
+- **Members**: everyone else. A member has a level in each area of the project. There are no built-in roles.
+
+## Areas and levels
+
+Each area is **none**, **read only** or **edit**. Read only never changes anything.
+
+| Area | Read only sees | Edit also does |
+| --- | --- | --- |
+| Development | versions, branches, change requests, files, previews; comments | works on branches, deploys previews, opens and reviews change requests, debugs the preview |
+| Store and community | the store page draft, reviews and discussions, wishlists, playtest results | edits the store page, cover and coming soon page; replies and moderates as the game; posts devlogs; runs playtests |
+| Buyer messages | this game's buyer conversations and the order each is about | replies, asks for refunds |
+| Data | plays, play time, retention, players online, errors players hit; never any money | (no edit level) |
+| Pricing and promotions | prices, sales, free trials, discount codes | changes them, and the build skill's price |
+| Finance | this game's sales, orders, refunds and ledger only | prepares payout and tax details for the owner to confirm, asks for payouts, exports orders |
+
+Two switches go on top:
+
+- **May merge into main**: changes main directly (when main's protection allows), merges change requests, manages
+  branches, game data and rooms. Needs development edit.
+- **May publish**: publishes, rolls back, takes the game offline and back online, asks for the main store and enters
+  events. Publishing always happens under the owner's creator license.
+
+Every member sees the project's overview and its team.
+
+## Inviting people
+
+- The owner or an admin invites from the project's team page, or an agent with `collaborators {action: "invite"}`.
+- Only people who **already have a HearthCade account** can be invited, using the email address they sign in with. The
+  invitation is emailed and open for 7 days. An address without an account gets no email.
+- The invite form has quick-fill buttons: **Developer**, **Operations**, **Support** and **Data only**. They only tick the
+  grid for you. Nothing is saved as a role, so you can change any line afterwards, and changing what a button fills in
+  never changes anyone's access.
+- The invited person accepts on their projects page. Once joined, the project stays in their project list so they can
+  come back to it.
+- New invitations go out only while the owner's creator license is valid. Members already in the project keep working.
+- A project has at most 25 members and 50 open invitations.
+
+## Who may give what
+
+| | Owner | Admin | Member |
+| --- | --- | --- | --- |
+| Invite, change and remove members | yes | yes (not admins) | no; may leave |
+| Give finance edit | yes | no (finance read only) | no |
+| Name or remove admins | yes | no | no |
+| Change their own access | — | no | no |
+
+Changes and removals take effect at once, in the console and for every agent connection.
+
+## Only the owner
+
+- names and removes admins, and gives finance edit;
+- confirms changes to the payout account or tax details that someone else prepared;
+- signs tax forms and the creator agreement;
+- decides whether the game's build is shared (open implementation);
+- puts games in bundles (they span several of the owner's games);
+- deletes the project.
+
+## Money
+
+- **The owner is always the payee.** The platform pays only the owner (or the owner's company). Members are never paid by
+  the platform, and money can only go to an account in the owner's legal name. How a team shares its income is up to the
+  team, outside the platform.
+- **A finance member works on the owner's behalf.** A member with finance edit (or an admin) may prepare changes to the
+  payout account or tax details, but a change **takes effect only after the owner confirms it**.
+- **Each project has its own ledger.** The owner sees a total balance and each project's own figures. A finance member
+  of a project sees only that project's figures: never another project, never the total.
+- **Refunds.** The owner, admins, and members with both buyer messages edit and finance edit may refund directly. Anyone
+  else with buyer messages edit can only ask for a refund, which someone who may refund then approves or declines.
+- No agent tool ever moves money or touches payout and tax details: those are always done by a person.
+
+## Creator license
+
+- Only **creating** a project needs a creator license.
+- Members need no license to join or to work in the project.
+- A member without a license may use the workbench, only for the projects they are a member of.
+- The creator assistant is for licensed creators only.
+- A member who later buys a license and creates projects of their own keeps exactly the same access to other people's
+  projects.
+
+## Agents
+
+An agent connection acts for one person and never has more access than that person has on the project right now. A
+connection limited to selected projects works only on those. `collaborators {action: "list"}` shows your own access on
+a project, and a refusal says which permission was missing.

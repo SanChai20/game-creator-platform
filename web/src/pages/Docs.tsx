@@ -9,7 +9,7 @@ import { docsGroups } from './DocsSkeleton';
 
 export const CLI_ENGINES = 'unity, godot, cocos, construct, gamemaker, defold, playcanvas, rpgmaker, laya, gdevelop, emscripten, bevy';
 
-const DOC_IDS = ['connect', 'prompt', 'rules', 'engines', 'cli', 'features', 'progress', 'metadata', 'services', 'storage', 'money'] as const;
+const DOC_IDS = ['connect', 'prompt', 'rules', 'engines', 'cli', 'features', 'progress', 'metadata', 'services', 'storage', 'money', 'team'] as const;
 
 export function Docs() {
   const { config } = useApp(), s = config.settings;
@@ -265,6 +265,19 @@ export function Docs() {
               ...(s.paid_skills_enabled !== false ? [t('Or sell the build skill: the game keeps the standard cut, and the platform keeps {pct}% of each skill sale. Skill sales are final: build skills are non-refundable.', '也可以出售构建技能：游戏按标准比例分成，平台从每笔技能销售中收取 {pct}%。技能销售为最终交易：构建技能不可退款。', { pct: Number(s.skill_fee_percent ?? 5) })] : []),
             ] : []),
           ]} />
+        </section>
+
+        <section id="team" className="hc-col gap-4">
+          <h2>{t('Teams and permissions', '团队与权限')}</h2>
+          <Ticks items={[
+            t('One game is one project with one team. The owner (who created it) and admins the owner names may do everything; every other member has none, read only or edit in each area: development, store and community, buyer messages, data, pricing and promotions, finance. Two switches add merging into main and publishing. Read only never changes anything.', '一个游戏就是一个项目、一个团队。所有者（创建项目的人）和所有者任命的管理员可以做所有事；其他成员在每个功能区是“无 / 只读 / 可改”之一：开发、商店与社区、买家留言、数据、定价与促销、财务。另有“可合并到 main”和“可发布上线”两个开关。只读在任何功能区都不能改任何东西。'),
+            t('Invite people who already have an account, by the email they sign in with. The Developer, Operations, Support and Data only buttons only fill the grid in; nothing is saved as a role. Members need no creator license, and the project stays in their project list once they join.', '邀请已有账户的人，填写对方登录所用的邮箱。“开发、运营、客服、只看数据”几个按钮只是帮忙勾选权限，不保存为角色。成员不需要创作者许可，加入后项目会一直留在他的项目列表里。'),
+            t('Only the owner names admins, gives finance edit, confirms payout or tax changes, signs tax forms and deletes the project. Projects are never transferred.', '只有所有者能任命管理员、给出财务“可改”、确认收款或税务改动、签署税表、删除项目。项目不支持转让。'),
+            t('The owner is always the payee: the platform never pays members. A member\'s change to the payout account or tax details takes effect only after the owner confirms it. Each project keeps its own ledger beside the owner\'s total, and a project\'s finance member sees only that project.', '收款人永远是所有者，平台不向成员付款。成员修改收款账户或税务资料，要所有者确认后才生效。每个项目有独立账目，所有者另有总余额；一个项目的财务成员只能看到这个项目。'),
+            t('The owner, admins, and members with both buyer messages edit and finance edit refund directly; anyone else with buyer messages edit asks for a refund.', '所有者、管理员，以及同时有买家留言和财务“可改”权限的成员可以直接退款；其他有买家留言“可改”的成员只能提交退款申请。'),
+            t('A member without a license may use the workbench, only for the projects they are in. The creator assistant is for licensed creators.', '没有许可的成员可以使用工作台，但仅限他参与的项目。创作助手仅限持有创作者许可的用户使用。'),
+          ]} />
+          <p><Link className="hc-link" to="/docs/guide/team">{t('Read the teams and permissions guide', '阅读团队与权限指南')} →</Link></p>
         </section>
       </article>
 

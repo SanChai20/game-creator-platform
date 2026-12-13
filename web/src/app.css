@@ -804,3 +804,7 @@ html.app body::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
 .ap-guide .ap-doc img { display: block; max-width: 100%; height: auto; border-radius: var(--r-card); }
 .ap-guide .ap-doc li > div { margin-top: 4px; }
 .ap-guide-back { font-size: 15px; }
+
+/* members' permission grid (pages/TeamAccess.tsx): layout only, the pills are Segmented */
+.ap-perm-grid { display: grid; gap: 8px; }
+.ap-perm-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }

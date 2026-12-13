@@ -47,6 +47,26 @@ A violation is the creator breaking the platform's rules, so the creator bears i
 - A creator taking a game offline themselves only stops sales: buyers keep playing it.
 - Sexualised minors is always `illegal`.
 
+## Project members and permissions (owner decisions, 2026-12-13)
+
+Rules for teams on a game; details in [docs/collaboration.md](docs/collaboration.md) "Who may do what" and the creator
+guide `web/public/guides/team.md`. The one permission table is `NEEDS` in `src/collab-core.ts`; the console and MCP
+both check it, and the creator assistant reads the guide.
+
+- One game = one project = one team. No built-in roles: the owner, admins the owner names, and members with none / read
+  only / edit per area (dev, store, buyers, data, pricing, finance) plus the merge and publish switches. Invite presets
+  (Developer, Operations, Support, Data only) only pre-fill the grid; never store them as roles.
+- Members are never the payee: the platform pays only the owner (or the owner's company).
+- A member's change to the payout account or tax details takes effect only after the owner confirms it.
+- Balances are split per project: the owner sees a total, each project has its own ledger, and a project's finance
+  member sees only that project's figures, never other projects or the total.
+- Direct refunds only by the owner, admins, and members with both buyers edit and finance edit; others only request.
+- Only creating a project needs a creator license. Members without one may use the workbench, only for projects they
+  are invited to; the creator assistant stays licence-only.
+- Invitees must already have an account; invitation is by email, and a joined project stays in the member's project
+  list. Projects are never transferred.
+- No MCP tool moves money or touches payout or tax details.
+
 ## Money-moving flows
 
 Covers payout funding, refunds, webhooks, the ledger, balances and cron jobs.

@@ -41,8 +41,8 @@ async function grant(env: Env, token: string) {
   }
   const user = await userById(env, g.user_id);
   if (!user || user.status !== 'active') throw new AppError(403, 'Account not active.');
-  // the role is checked again on every upload: a collaborator removed since the URL was made cannot use it
-  const { p, role } = await accessProject(env, user, g.project_id, 'read');
+  // access is checked again on every upload: a collaborator removed since the URL was made cannot use it
+  const { p, access: role } = await accessProject(env, user, g.project_id, 'dev_read');
   const branchId = g.ws && g.ws.startsWith(p.id + '~') ? g.ws.slice(p.id.length + 1) : null;
   const name = branchId ? (await env.DB.prepare("SELECT name FROM branches WHERE id = ? AND status = 'open'").bind(branchId).first<{ name: string }>())?.name : null;
   if (branchId && !name) throw new AppError(410, 'The branch this upload URL was made for was deleted.', 'branch_gone');
@@ -177,7 +177,7 @@ async function downloadGrant(env: Env, token: string) {
   }
   const user = await userById(env, g.user_id);
   if (!user || user.status !== 'active') throw new AppError(403, 'Account not active.');
-  const { p: project } = await accessProject(env, user, g.project_id, 'read');
+  const { p: project } = await accessProject(env, user, g.project_id, 'dev_read');
   const source: Source = g.version ? { version: g.version } : { workspace: true, ...(g.ws && g.ws.startsWith(project.id + '~') ? { ws: g.ws, label: 'the branch' } : {}) };
   return { project, source };
 }
