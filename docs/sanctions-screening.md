@@ -5,14 +5,18 @@ matching), migration `0118_sanctions.sql`, tests `tests/sanctions.mjs`. Admin: M
 
 ## The lists
 
-OFAC's SDN list and consolidated (non-SDN) lists, from the Treasury's Sanctions List Service exports
-(`https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/` `SDN.CSV`, `ALT.CSV`, `ADD.CSV`,
-`CONS_PRIM.CSV`, `CONS_ALT.CSV`, `CONS_ADD.CSV`), with the older `www.treasury.gov/ofac/downloads/` paths as a fallback.
-Free, no key. The daily cron downloads them; when the SHA-256 of the files is unchanged nothing is stored. A changed copy
-is written in full as a new version, made current, the old version removed, and every creator with payout details is
-screened again. Until a first copy exists, the 10-minute cron tries once an hour. A download with fewer than 3,000 SDN
-or 50 consolidated entries is taken for a broken one and the stored copy is kept. After 3 days without a successful
-refresh the admins get one mail a day; the stored copy keeps being used.
+OFAC's SDN list and its non-SDN (consolidated) lists. First choice: trade.gov's Consolidated Screening List file
+(`https://data.trade.gov/downloadable_consolidated_screening_list/v1/consolidated.csv`, free, no key), of which only the
+Treasury's entries are kept; it is read as a stream, so the whole file is never in memory. Fallback: OFAC's own
+Sanctions List Service exports (`https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/` `SDN.CSV`,
+`ALT.CSV`, `ADD.CSV`, `CONS_PRIM.CSV`, `CONS_ALT.CSV`, `CONS_ADD.CSV`). On 2026-12-13 the OFAC service answered a
+Cloudflare Worker with HTTP 525 (TLS handshake failed) while the trade.gov file loaded; that is why trade.gov comes first.
+
+The daily cron downloads the list; when its SHA-256 is unchanged nothing is stored. A changed copy is written in full as
+a new version, made current, the old version removed, and every creator with payout details is screened again. Until a
+first copy exists, the 10-minute cron tries once an hour. A download with fewer than 3,000 SDN or 50 non-SDN entries is
+taken for a broken one and the stored copy is kept. After 3 days without a successful refresh the admins get one mail a
+day; the stored copy keeps being used.
 
 ## When a creator is screened
 

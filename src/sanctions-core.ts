@@ -172,30 +172,35 @@ export function remarkCountries(remarks: string): string[] {
 
 // ---- OFAC's files ------------------------------------------------------------------------------------------------------
 
+/** An incremental CSV reader (RFC 4180 quoting): push text in pieces, get the finished rows back. Used for the large
+ *  screening-list file so it is never held whole in memory. */
+export class CsvReader {
+  private row: string[] = []; private f = ''; private q = false; private quoteEnd = false; private cr = false;
+  push(text: string): string[][] {
+    const out: string[][] = [];
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (this.cr) { this.cr = false; if (ch === '\n') continue; }
+      if (this.q) {
+        if (this.quoteEnd) { this.quoteEnd = false; if (ch === '"') { this.f += '"'; continue; } this.q = false; }
+        else if (ch === '"') { this.quoteEnd = true; continue; }
+        else { this.f += ch; continue; }
+      }
+      if (ch === '"') { this.q = true; this.quoteEnd = false; }
+      else if (ch === ',') { this.row.push(this.f); this.f = ''; }
+      else if (ch === '\n' || ch === '\r') { this.cr = ch === '\r'; this.end(out); }
+      else if (ch !== '\u001a') this.f += ch;
+    }
+    return out;
+  }
+  finish(): string[][] { const out: string[][] = []; if (this.q && this.quoteEnd) { this.q = false; this.quoteEnd = false; } this.end(out); return out; }
+  private end(out: string[][]) { this.row.push(this.f); this.f = ''; if (this.row.some((x) => x.trim())) out.push(this.row); this.row = []; }
+}
+
 /** OFAC's comma-separated files: quoted fields with commas inside, "-0-" for an empty value, no header. */
 export function parseCsv(text: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [], f = '', q = false;
-  const s = String(text || '').replace(/\u001a/g, '');
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i];
-    if (q) {
-      if (ch === '"') { if (s[i + 1] === '"') { f += '"'; i++; } else q = false; }
-      else f += ch;
-      continue;
-    }
-    if (ch === '"') q = true;
-    else if (ch === ',') { row.push(f); f = ''; }
-    else if (ch === '\n' || ch === '\r') {
-      if (ch === '\r' && s[i + 1] === '\n') i++;
-      row.push(f); f = '';
-      if (row.some((x) => x.trim())) rows.push(row);
-      row = [];
-    } else f += ch;
-  }
-  row.push(f);
-  if (row.some((x) => x.trim())) rows.push(row);
-  return rows.map((r) => r.map((x) => { const v = x.trim(); return v === '-0-' ? '' : v; }));
+  const r = new CsvReader(), rows = [...r.push(String(text || '')), ...r.finish()];
+  return rows.map((x) => x.map((v) => { const t = v.trim(); return t === '-0-' ? '' : t; }));
 }
 
 export interface ListFiles { prim: string; alt: string; add: string }
@@ -221,4 +226,52 @@ export function parseList(list: 'SDN' | 'CONS', f: ListFiles): { entries: number
   for (const [id, p] of prim) push(id, p.name);
   for (const r of parseCsv(f.alt)) if (r[0]) push(r[0], r[3] || '');
   return { entries: prim.size, names };
+}
+
+// ---- the Consolidated Screening List (trade.gov) -------------------------------------------------------------------------
+
+/** One OFAC entry from trade.gov's Consolidated Screening List file: the same SDN and non-SDN lists as OFAC's own files,
+ *  merged with other agencies' lists (only the Treasury's are kept). */
+export interface CslEntry { id: string; list: 'SDN' | 'CONS'; etype: EntryType; name: string; alt: string[]; countries: string[]; programs: string }
+
+/** Values of a multi-valued CSL column ("a; b; c"). */
+const many = (v: string | undefined) => String(v || '').split(/;\s*/).map((x) => x.trim()).filter(Boolean);
+/** A country given as an ISO code or a name. */
+const anyCountry = (v: string) => (/^[A-Z]{2}$/.test(v.trim()) ? v.trim() : countryCode(v));
+
+/** Reads CSL rows (the first is the header) and keeps the Treasury's sanctions entries (SDN and non-SDN lists). */
+export class CslReader {
+  private cols: Record<string, number> | null = null;
+  readonly entries: CslEntry[] = [];
+  rows(rows: string[][]): void {
+    for (const r of rows) {
+      if (!this.cols) { this.cols = Object.fromEntries(r.map((h, i) => [h.trim().toLowerCase(), i])); continue; }
+      const get = (k: string) => { const i = this.cols![k]; return i == null ? '' : String(r[i] ?? '').trim(); };
+      const source = get('source');
+      if (!/treasury/i.test(source)) continue;
+      const type = get('type').toLowerCase(), name = get('name');
+      if (!name || type === 'vessel' || type === 'aircraft') continue;
+      const countries = new Set<string>();
+      for (const a of many(get('addresses'))) { const parts = a.split(',').map((x) => x.trim()).filter(Boolean); const c = parts.length ? anyCountry(parts[parts.length - 1]) : null; if (c) countries.add(c); }
+      for (const k of ['citizenships', 'nationalities']) for (const v of many(get(k))) { const c = anyCountry(v); if (c) countries.add(c); }
+      for (const v of many(get('places_of_birth'))) { const parts = v.split(','); const c = anyCountry(parts[parts.length - 1]); if (c) countries.add(c); }
+      for (const c of remarkCountries(get('remarks'))) countries.add(c);
+      this.entries.push({ id: get('entity_number') || get('_id') || name, list: /specially designated nationals/i.test(source) ? 'SDN' : 'CONS', etype: type === 'individual' ? 'individual' : 'entity',
+        name, alt: many(get('alt_names')), countries: [...countries].sort(), programs: many(get('programs')).join(', ').slice(0, 200) });
+    }
+  }
+}
+
+/** CSL entries as listed names, like parseList's. */
+export function cslNames(entries: CslEntry[]): { sdn: number; cons: number; names: ListedName[] } {
+  const names: ListedName[] = [];
+  let sdn = 0, cons = 0;
+  for (const e of entries) {
+    if (e.list === 'SDN') sdn++; else cons++;
+    for (const n of [e.name, ...e.alt]) {
+      const norm = normalize(n); if (!tokens(norm).length) continue;
+      names.push({ uid: `${e.list}:${e.id}`, list: e.list, etype: e.etype, name: n.slice(0, 300), norm: norm.slice(0, 300), countries: e.countries.join(','), programs: e.programs, primary: e.name.slice(0, 300) });
+    }
+  }
+  return { sdn, cons, names };
 }

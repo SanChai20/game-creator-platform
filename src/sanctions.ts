@@ -1,7 +1,8 @@
 // US sanctions screening (owner's decision, 2026-12-13). The matching rules are in src/sanctions-core.ts.
 //
-// The lists: OFAC's SDN list and its consolidated (non-SDN) lists, downloaded from the Treasury's Sanctions List Service
-// once a day by the scheduled job (and every 10 minutes until a first copy is stored). A copy whose files have not
+// The lists: OFAC's SDN list and its consolidated (non-SDN) lists, downloaded once a day by the scheduled job (and every
+// 10 minutes until a first copy is stored), from trade.gov's Consolidated Screening List file (the Treasury's entries in
+// it) or, failing that, from OFAC's own Sanctions List Service. A copy whose files have not
 // changed is not stored again; a changed copy is stored in full, becomes current, and every creator with payout details
 // is screened again.
 //
@@ -17,9 +18,13 @@ import { moneyAlertMail } from './mail';
 import { now, rid, sha256 } from './util';
 import { wiseMode } from './wise';
 import { acquire, release } from './locks';
-import { parseList, screen, type ListedName, type Match } from './sanctions-core';
+import { CslReader, CsvReader, cslNames, parseList, screen, type ListedName, type Match } from './sanctions-core';
 
-/** Where OFAC publishes the lists, in order of preference: the Sanctions List Service, then the Treasury's older paths. */
+/** trade.gov's Consolidated Screening List file: OFAC's SDN and non-SDN lists merged with other agencies' lists, free and
+ *  without a key, updated as the agencies publish. Only the Treasury's entries are used. First choice, because OFAC's own
+ *  service does not complete a TLS handshake with Cloudflare Workers (HTTP 525, seen 2026-12-13). */
+export const CSL_URL = 'https://data.trade.gov/downloadable_consolidated_screening_list/v1/consolidated.csv';
+/** OFAC's own files, as the fallback: the Sanctions List Service, then the Treasury's older paths (which redirect to it). */
 export const OFAC_SOURCES = [
   { name: 'sls', base: 'https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/', sdn: ['SDN.CSV', 'ALT.CSV', 'ADD.CSV'], cons: ['CONS_PRIM.CSV', 'CONS_ALT.CSV', 'CONS_ADD.CSV'] },
   { name: 'treasury', base: 'https://www.treasury.gov/ofac/downloads/', sdn: ['sdn.csv', 'alt.csv', 'add.csv'], cons: ['consolidated/cons_prim.csv', 'consolidated/cons_alt.csv', 'consolidated/cons_add.csv'] },
@@ -30,7 +35,7 @@ const MIN_SDN = 3000, MIN_CONS = 50;
 export const STALE_DAYS = 3;
 const DAY = 86400000;
 
-export type Fetcher = (url: string) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>;
+export type Fetcher = (url: string) => Promise<{ ok: boolean; status: number; text: () => Promise<string>; body?: ReadableStream<Uint8Array> | null }>;
 export type SanctionsStatus = 'unscreened' | 'clear' | 'review' | 'blocked';
 
 async function download(fetcher: Fetcher, base: string, file: string): Promise<string> {
@@ -39,17 +44,47 @@ async function download(fetcher: Fetcher, base: string, file: string): Promise<s
   return r.text();
 }
 
-/** The six files from the first source that answers in full. */
-async function fetchLists(fetcher: Fetcher): Promise<{ source: string; sdn: string[]; cons: string[] }> {
+type Fetched = { source: string; hash: string; sdn: number; cons: number; names: ListedName[] };
+
+/** The CSL file, read as it arrives (it is large; only the Treasury's rows are kept). */
+async function fetchCsl(fetcher: Fetcher): Promise<Fetched> {
+  const r = await fetcher(CSL_URL);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const csv = new CsvReader(), csl = new CslReader();
+  if (r.body) {
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (;;) { const { done, value } = await reader.read(); if (done) break; csl.rows(csv.push(value)); }
+  } else csl.rows(csv.push(await r.text()));
+  csl.rows(csv.finish());
+  const { sdn, cons, names } = cslNames(csl.entries);
+  return { source: 'csl', hash: await sha256(JSON.stringify(csl.entries)), sdn, cons, names };
+}
+
+/** OFAC's six files from the first of its addresses that answers in full. */
+async function fetchOfac(fetcher: Fetcher): Promise<Fetched> {
   const errors: string[] = [];
   for (const src of OFAC_SOURCES) {
     try {
-      const sdn = await Promise.all(src.sdn.map((f) => download(fetcher, src.base, f)));
-      const cons = await Promise.all(src.cons.map((f) => download(fetcher, src.base, f)));
-      return { source: src.name, sdn, cons };
+      const f = await Promise.all(src.sdn.map((x) => download(fetcher, src.base, x)));
+      const c = await Promise.all(src.cons.map((x) => download(fetcher, src.base, x)));
+      const sdn = parseList('SDN', { prim: f[0], alt: f[1], add: f[2] }), cons = parseList('CONS', { prim: c[0], alt: c[1], add: c[2] });
+      return { source: 'ofac-' + src.name, hash: await sha256(f.join('\n\u0000\n') + '\n\u0001\n' + c.join('\n\u0000\n')), sdn: sdn.entries, cons: cons.entries, names: [...sdn.names, ...cons.names] };
     } catch (e) { errors.push(`${src.name}: ${(e as Error).message}`); }
   }
-  throw new Error(errors.join('; ').slice(0, 300));
+  throw new Error(errors.join('; '));
+}
+
+/** The lists from the first source that answers in full and looks complete. */
+async function fetchLists(fetcher: Fetcher): Promise<Fetched> {
+  const errors: string[] = [];
+  for (const [name, get] of [['csl', fetchCsl], ['ofac', fetchOfac]] as const) {
+    try {
+      const f = await get(fetcher);
+      if (f.sdn < MIN_SDN || f.cons < MIN_CONS) throw new Error(`the download looks incomplete (${f.sdn} SDN and ${f.cons} non-SDN entries)`);
+      return f;
+    } catch (e) { errors.push(`${name}: ${(e as Error).message}`); }
+  }
+  throw new Error(errors.join('; ').slice(0, 300) + '; the stored list is kept');
 }
 
 let cache: { version: string; names: ListedName[] } | null = null;
@@ -122,18 +157,15 @@ export async function refreshSanctions(env: Env, o: { fetcher?: Fetcher } = {}):
     let files;
     try { files = await fetchLists(o.fetcher || ((u) => fetch(u, { headers: { accept: 'text/csv,text/plain,*/*' } }))); }
     catch (e) { return await failed(env, (e as Error).message); }
-    const hash = await sha256(files.sdn.join('\n\u0000\n') + '\n\u0001\n' + files.cons.join('\n\u0000\n')), version = hash.slice(0, 16);
+    const hash = files.hash, version = hash.slice(0, 16);
     const cur = await env.DB.prepare('SELECT version, hash FROM sanctions_lists WHERE current = 1').first<{ version: string; hash: string }>();
     if (cur?.hash === hash) {
       await setState(env, { last_ok_at: t, last_error: null });
       // creators not screened against this version yet (a run stopped while screening) are screened now
       return { result: 'unchanged', version, rescreened: await rescreen(env, version, 200) };
     }
-    const sdn = parseList('SDN', { prim: files.sdn[0], alt: files.sdn[1], add: files.sdn[2] });
-    const cons = parseList('CONS', { prim: files.cons[0], alt: files.cons[1], add: files.cons[2] });
-    if (sdn.entries < MIN_SDN || cons.entries < MIN_CONS) return await failed(env, `the download looks incomplete (${sdn.entries} SDN and ${cons.entries} consolidated entries); the stored list is kept`);
-    const names = [...sdn.names, ...cons.names];
-    await store(env, version, hash, files.source, sdn.entries + cons.entries, names);
+    const names = files.names;
+    await store(env, version, hash, files.source, files.sdn + files.cons, names);
     await setState(env, { last_ok_at: t, last_error: null });
     return { result: 'changed', version, names: names.length, rescreened: await rescreen(env, version, 5000) };
   } finally { await release(env, lease).catch(() => {}); }

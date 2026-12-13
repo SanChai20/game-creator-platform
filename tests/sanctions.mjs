@@ -149,7 +149,9 @@ test('refresh: stored in full and made current; unchanged files are not stored a
   const env = world(), f = fetcherFor();
   const r1 = await X.refreshSanctions(env, { fetcher: f });
   assert.equal(r1.result, 'changed');
-  assert.ok(f.calls[0].startsWith('https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/'));
+  assert.equal(f.calls[0], X.CSL_URL, 'trade.gov first');
+  assert.ok(f.calls[1].startsWith('https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/'), 'then OFAC');
+  assert.equal((await X.sanctionsState(env)).list.source, 'ofac-sls');
   const count = env.DB.sql.prepare('SELECT COUNT(*) AS n FROM sanctions_names').get().n;
   assert.equal(count, r1.names);
   assert.equal((await X.refreshSanctions(env, { fetcher: fetcherFor() })).result, 'unchanged');
@@ -265,4 +267,73 @@ test('with no list stored, a live deployment holds withdrawals; a sandbox goes o
   }
   assert.equal(await X.sanctionsHold(live, 'u_maker'), 'sanctions_list_unavailable');
   assert.equal(await X.sanctionsHold(sandbox, 'u_maker'), null);
+});
+
+// ---- trade.gov's Consolidated Screening List file ----------------------------------------------------------------------
+
+const CSL_HEADER = '_id,source,entity_number,type,programs,name,title,addresses,federal_register_notice,start_date,end_date,standard_order,license_requirement,license_policy,call_sign,vessel_type,gross_tonnage,gross_registered_tonnage,vessel_flag,vessel_owner,remarks,source_list_url,alt_names,citizenships,dates_of_birth,nationalities,places_of_birth,source_information_url,ids';
+const cq = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+function cslRow(o) {
+  const cols = CSL_HEADER.split(',');
+  return cols.map((c) => cq(o[c] ?? '')).join(',');
+}
+const SDN_SRC = 'Specially Designated Nationals (SDN) - Treasury Department', NS_SRC = 'Non-SDN Menu-Based Sanctions List (NS-MBS List) - Treasury Department';
+function cslFile(extra = [], filler = 3100) {
+  const rows = [
+    { _id: 'a1', source: SDN_SRC, entity_number: '101', type: 'Individual', programs: 'SDGT; SYRIA', name: 'SMITH, John', addresses: 'Street 1, Damascus, , SY', alt_names: 'SMYTHE, John', citizenships: 'SY', remarks: 'DOB 1970' },
+    { _id: 'a2', source: SDN_SRC, entity_number: '103', type: 'Individual', name: 'WANG, Wei', addresses: 'Beijing, CN', nationalities: 'CN' },
+    { _id: 'a3', source: SDN_SRC, entity_number: '109', type: 'Vessel', name: 'SEA STAR' },
+    { _id: 'b1', source: 'Entity List (EL) - Bureau of Industry and Security', entity_number: '', type: 'Entity', name: 'EXPORT ONLY CO, "BIG" LTD', addresses: 'Somewhere, RU' },
+    ...extra,
+  ];
+  for (let i = 0; i < filler; i++) rows.push({ _id: 'f' + i, source: SDN_SRC, entity_number: String(900000 + i), type: 'Individual', name: `QZXFILLER${i}, Person` });
+  for (let i = 0; i < 60; i++) rows.push({ _id: 'n' + i, source: NS_SRC, entity_number: String(800000 + i), type: 'Entity', name: `QZXNONSDN${i} BANK` });
+  return [CSL_HEADER, ...rows.map(cslRow)].join('\n') + '\n';
+}
+function cslFetcher(text, chunk = 777) {
+  const calls = [];
+  const f = async (url) => {
+    calls.push(url);
+    if (url !== X.CSL_URL) return { ok: false, status: 404, text: async () => '' };
+    const bytes = new TextEncoder().encode(text);
+    const body = new ReadableStream({ start(c) { for (let i = 0; i < bytes.length; i += chunk) c.enqueue(bytes.slice(i, i + chunk)); c.close(); } });
+    return { ok: true, status: 200, text: async () => text, body };
+  };
+  f.calls = calls;
+  return f;
+}
+
+test('the CSL file: read as a stream in pieces, only the Treasury\'s entries kept, aliases, codes and names of countries', async () => {
+  const env = world(), f = cslFetcher(cslFile());
+  const r = await X.refreshSanctions(env, { fetcher: f });
+  assert.equal(r.result, 'changed');
+  assert.deepEqual(f.calls, [X.CSL_URL], 'OFAC is not asked when trade.gov answers');
+  assert.equal((await X.sanctionsState(env)).list.source, 'csl');
+  const row = (n) => env.DB.sql.prepare('SELECT uid, list, etype, countries, primary_name, programs FROM sanctions_names WHERE name = ?').get(n);
+  assert.deepEqual({ ...row('SMYTHE, John') }, { uid: 'SDN:101', list: 'SDN', etype: 'individual', countries: 'SY', primary_name: 'SMITH, John', programs: 'SDGT, SYRIA' });
+  assert.equal(row('WANG, Wei').countries, 'CN');
+  assert.equal(row('SEA STAR'), undefined, 'vessels left out');
+  assert.equal(row('EXPORT ONLY CO, "BIG" LTD'), undefined, 'export-control lists left out');
+  assert.equal(row('QZXNONSDN1 BANK').list, 'CONS');
+  // the same file again: unchanged; a broken (short) file: refused, OFAC tried, the stored list kept
+  assert.equal((await X.refreshSanctions(env, { fetcher: cslFetcher(cslFile()) })).result, 'unchanged');
+  const short = await X.refreshSanctions(env, { fetcher: cslFetcher(cslFile([], 10)) });
+  assert.equal(short.result, 'failed');
+  assert.match(short.error, /csl: the download looks incomplete.*ofac:/);
+  assert.equal((await X.sanctionsState(env)).list.version, r.version);
+  // screening works the same on this source
+  await creator(env, 'John Smythe', 'SY');
+  assert.equal((await X.screenCreator(env, 'u_maker', 'admin')).status, 'review');
+});
+
+test('the CSV reader gives the same rows whatever the pieces', () => {
+  const text = 'a,"b, ""c""",d\r\n"x\ny",2,3\r\n\u001a';
+  const whole = core.parseCsv(text);
+  for (const size of [1, 2, 3, 5, 8]) {
+    const r = new core.CsvReader(), rows = [];
+    for (let i = 0; i < text.length; i += size) rows.push(...r.push(text.slice(i, i + size)));
+    rows.push(...r.finish());
+    assert.deepEqual(rows, whole, `pieces of ${size}`);
+  }
+  assert.deepEqual(whole, [['a', 'b, "c"', 'd'], ['x\ny', '2', '3']]);
 });
