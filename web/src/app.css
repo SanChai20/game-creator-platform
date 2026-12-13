@@ -353,14 +353,14 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 .ap-skill-toc header { margin-bottom: 8px; }
 .ap-skill-toc a { padding: 6px 10px; margin-inline: -10px; border-radius: var(--r-ctrl); color: var(--text-2); font-size: var(--fs-sm); }
 .ap-skill-toc a:hover { background: var(--fill); color: var(--text); }
-/* The skill's actions: under the title on narrow screens, at the top of the side column on wide ones, where the side
-   column follows the reader down the long skill text. */
+/* The skill's actions: under the title on narrow screens, at the top of the side column on wide ones. The side column
+   flows with the page: no sticky box, no height cap, no scrollbar of its own (sanchai, 2026-12-13). */
 .ap-skill-acts-side { display: none; }
 @media (min-width: 1101px) {
   .ap-skill-detail .ap-skill-acts-head { display: none; }
   .ap-skill-acts-side { display: flex; flex-wrap: wrap; gap: 8px; }
   .ap-skill-acts-side > * { flex: 1 1 100%; }
-  .ap-skill-detail .ap-split.side > aside { position: sticky; top: 16px; align-self: start; max-height: calc(100svh - 32px); overflow-y: auto; scrollbar-width: thin; }
+  .ap-skill-detail .ap-split.side > aside { align-self: start; }
 }
 .ap-skill-detail .ap-doc { max-width: none; }
 .ap-skill-facts { margin: 0; }
