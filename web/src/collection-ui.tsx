@@ -1,6 +1,6 @@
 // Curated collections (src/collections.js): /collections, /collections/:slug, game page "Add to list", and home staff picks.
 import { useState, type ReactNode } from 'react';
-import { api, Fail, GameTile, Link, local, loginUrl, navigate, num, price, shown, t, useAct, useApp, useData, type GameCard } from './lib';
+import { api, coverProps, Fail, GameTile, Link, local, loginUrl, navigate, num, price, shown, t, useAct, useApp, useData, type GameCard } from './lib';
 import { Badge, Button, EmptyState, Icon, Input, Modal, Textarea, keyStyle, wordFit } from './ui';
 import { SectionHead } from './store';
 import './follow.css';
@@ -18,7 +18,7 @@ function ListCard({ l }: { l: ListSum }) {
           const c = l.covers[i];
           const ks = keyStyle(c ? c.slug : `${l.slug}-${i}`);
           return c?.cover ? (
-            <img key={i} src={c.cover} alt="" loading="lazy" style={ks} />
+            <img key={i} {...coverProps(c.cover)} alt="" loading="lazy" style={ks} />
           ) : (
             <span key={i} className="fan-fill" style={{ ...ks, display: 'grid', placeItems: 'center', color: 'var(--on-key)', fontFamily: 'var(--font-display)', fontWeight: 900, fontSize: 28 }}>
               {c ? c.title.slice(0, 1).toUpperCase() : ''}
@@ -170,7 +170,7 @@ export function CollectionPage({ slug }: { slug: string }) {
                 <div key={raw.id} className="pl-lrow pl-list-rank" style={ks}>
                   <b className="hc-display">{i + 1}</b>
                   <Link to={`/g/${g.slug}`} className="hc-thumb" style={ks} aria-label={g.title}>
-                    {g.cover ? <img src={g.cover} alt="" loading="lazy" /> : <b style={{ display: 'grid', placeItems: 'center', width: '100%', height: '100%', color: 'var(--on-key)' }}>{g.title.slice(0, 1)}</b>}
+                    {g.cover ? <img {...coverProps(g.cover, '96px')} alt="" loading="lazy" /> : <b style={{ display: 'grid', placeItems: 'center', width: '100%', height: '100%', color: 'var(--on-key)' }}>{g.title.slice(0, 1)}</b>}
                   </Link>
                   <div style={{ minWidth: 0 }}>
                     <Link to={`/g/${g.slug}`}><b>{local(raw, 'title')}</b></Link>

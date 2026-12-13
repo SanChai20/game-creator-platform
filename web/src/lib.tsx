@@ -420,12 +420,17 @@ const coverSet = (src: string) => { const p = resizable(src); return p ? COVER_W
  *  wide it shows (a lazy cover is measured by browsers that can; the rest assume a screen-wide cover on a phone). A size
  *  that fails to load falls back to the cover itself. */
 export function CoverImg({ g, src, lazy = true, first, sizes }: { g: { mature?: string[] }; src: string; lazy?: boolean; first?: boolean; sizes?: string }) {
-  const set = coverSet(src), isLazy = lazy && !first;
-  return (
-    <img src={set ? coverAt(src, 640) : src} srcSet={set} sizes={set ? sizes || `${isLazy ? 'auto, ' : ''}(max-width: 720px) 100vw, 640px` : undefined}
-      alt="" loading={isLazy ? 'lazy' : undefined} decoding={first ? undefined : 'async'} fetchPriority={first ? 'high' : undefined} className={isMature(g) ? 'mature-blur' : undefined}
-      onError={set ? (e) => { const el = e.currentTarget; if (el.getAttribute('src') !== src) { el.removeAttribute('srcset'); el.src = src; } } : undefined} />
-  );
+  const isLazy = lazy && !first;
+  return <img {...coverProps(src, sizes, isLazy)} alt="" loading={isLazy ? 'lazy' : undefined} decoding={first ? undefined : 'async'} fetchPriority={first ? 'high' : undefined} className={isMature(g) ? 'mature-blur' : undefined} />;
+}
+/** The src, srcset, sizes and fallback of a cover picture, for an <img> of a page's own. */
+export function coverProps(src: string, sizes?: string, lazy = true) {
+  const set = coverSet(src);
+  if (!set) return { src };
+  return {
+    src: coverAt(src, 640), srcSet: set, sizes: sizes || `${lazy ? 'auto, ' : ''}(max-width: 720px) 100vw, 640px`,
+    onError: (e: { currentTarget: HTMLImageElement }) => { const el = e.currentTarget; if (el.getAttribute('src') !== src) { el.removeAttribute('srcset'); el.src = src; } },
+  };
 }
 /** The 18+ label on an adults-only game's cover, naming what it contains. */
 export function MatureTag({ g }: { g: { mature?: string[] } }) {

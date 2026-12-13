@@ -4,7 +4,7 @@
 // SearchBox, QueueBand, MoreLike, MoreFrom.
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { SkHits, SkShelf } from './skeletons';
-import { ago, api, blurb, shown, count, CoverImg, coverAt, GameTile, genreHue, genreName, lastVisit, Link, navigate, num, price, PriceTag, recentPlays, SaleTag, seenGames, t, trialLabel, trialOf, MatureTag, useLang, Verdict, type GameCard } from './lib';
+import { ago, api, blurb, shown, count, CoverImg, coverAt, coverProps, GameTile, genreHue, genreName, lastVisit, Link, navigate, num, price, PriceTag, recentPlays, SaleTag, seenGames, t, trialLabel, trialOf, MatureTag, useLang, Verdict, type GameCard } from './lib';
 import { Button, Icon, keyColorFor, coverFit, keyStyle, setDocumentKeyColor, wordFit } from './ui';
 import { creatorPath } from './follow';
 import { useTallFrame } from './portrait';
@@ -412,7 +412,7 @@ export function Cartridge({ g, large }: { g: Genre; large?: boolean }) {
     <Link to={`/c/${encodeURIComponent(g.tag)}`} className={'pl-tile' + (large ? ' lg' : '')} style={keyStyle(g.tag)}>
       <b>{genreName(g.tag)}</b>
       <span>{num(g.n)} {g.n === 1 ? t('game', '款') : t('games', '款')}</span>
-      {cover && <img src={cover} alt="" loading="lazy" decoding="async" />}
+      {cover && <img {...coverProps(cover)} alt="" loading="lazy" decoding="async" />}
     </Link>
   );
 }
@@ -444,7 +444,7 @@ export function Since({ newCount, since, recent: showRecent = true }: { newCount
             {recent.map(shown).map((r) => (
               <div key={r.slug} className="pl-lrow" style={keyStyle(r.slug)}>
                 <span className="hc-thumb" style={keyStyle(r.slug)}>
-                  {r.cover && <img src={r.cover} alt="" loading="lazy" />}
+                  {r.cover && <img {...coverProps(r.cover, '96px')} alt="" loading="lazy" />}
                 </span>
                 <div style={{ minWidth: 0 }}>
                   <b>{r.title}</b>
