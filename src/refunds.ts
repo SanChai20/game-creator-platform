@@ -702,10 +702,23 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
   // Each purchase is its own job (audit R15): one that keeps failing waits longer each time and, after REFUND_JOB_TRIES,
   // is set aside for an admin, so it never holds back the other purchases or games. Only games with a purchase due now
   // are read; a game is done once nothing but set-aside purchases is left.
-  const due = "p.status = 'paid' AND p.gifted_by IS NULL AND p.provider = 'stripe' AND p.price_cents > 0 AND p.refund_job_attempts < ?2";
+  // A purchase whose refund was sent and is still on its way at Stripe (its request 'refunding') is not due: waiting for
+  // Stripe's answer is not a failure (audit R15 re-review), and the refund events finish it or send it back to 'pending'.
+  // The game stays on the list until those finish too (`open`), so a refund that fails later is sent again from here.
+  const open = "p.status = 'paid' AND p.gifted_by IS NULL AND p.provider = 'stripe' AND p.price_cents > 0 AND p.refund_job_attempts < ?2";
+  const due = `${open} AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.status = 'refunding' AND q.refund_ref IS NOT NULL)`;
   const games = (await env.DB.prepare(`SELECT g.id FROM projects g WHERE g.status = 'removed' AND g.removal_refunds = 1 AND (
       EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND ${due} AND (p.refund_job_retry_at IS NULL OR p.refund_job_retry_at <= ?1))
-      OR NOT EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND ${due})) LIMIT 5`).bind(t, REFUND_JOB_TRIES).all<{ id: string }>()).results;
+      OR NOT EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND ${open})) LIMIT 5`).bind(t, REFUND_JOB_TRIES).all<{ id: string }>()).results;
+  // A refund still on its way after a day is checked against Stripe once a day, in case an event was missed: Stripe's own
+  // list records its state and the sale follows (src/refunds.ts syncStripeRefunds).
+  const late = (await env.DB.prepare(`SELECT p.id, p.payment_intent FROM purchases p JOIN projects g ON g.id = p.project_id JOIN refund_requests q ON q.purchase_id = p.id
+      WHERE g.status = 'removed' AND p.status = 'paid' AND p.payment_intent IS NOT NULL AND q.status = 'refunding' AND q.refund_ref IS NOT NULL AND COALESCE(q.refund_claimed_at, 0) < ?1
+        AND COALESCE(p.refund_job_retry_at, 0) <= ?2 LIMIT 5`).bind(t - 86400000, t).all<{ id: string; payment_intent: string }>()).results;
+  for (const x of late) {
+    await env.DB.prepare('UPDATE purchases SET refund_job_retry_at = ? WHERE id = ?').bind(t + 86400000, x.id).run();
+    await syncStripeRefunds(env, x.payment_intent).catch((e) => console.warn('removal refund check failed; tried again tomorrow', x.id, String(e)));
+  }
   let n = 0;
   for (const g of games) {
     const rows = (await env.DB.prepare(`SELECT p.id, p.refund_job_attempts AS attempts FROM purchases p WHERE p.project_id = ?3 AND ${due} AND (p.refund_job_retry_at IS NULL OR p.refund_job_retry_at <= ?1) ORDER BY p.refund_job_retry_at IS NOT NULL, p.refund_job_retry_at LIMIT ?4`)
@@ -713,13 +726,20 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
     for (const r of rows) {
       try { await adminRefund(env, s, 'removal', r.id, pay, origin); n++; }
       catch (e) {
+        // a formal dispute decides this payment: it waits a day and is asked again, without counting as a failure, so a
+        // dispute that runs for weeks never sets it aside as broken (a lost dispute ends the sale; a won one is refunded)
+        const code = (e as AppError)?.code;
+        if (code === 'refund_disputed' || code === 'refund_in_progress') {
+          await env.DB.prepare('UPDATE purchases SET refund_job_retry_at = ? WHERE id = ?').bind(now() + 86400000, r.id).run();
+          continue;
+        }
         const tries = r.attempts + 1;
         console.error('removal refund failed', r.id, tries, String(e));
         await env.DB.prepare('UPDATE purchases SET refund_job_attempts = ?, refund_job_retry_at = ? WHERE id = ?').bind(tries, now() + refundJobWait(tries), r.id).run();
         if (tries >= REFUND_JOB_TRIES) await moneyAlertMail(env, 'a removal refund was set aside', [`Purchase ${r.id} of removed game ${g.id} could not be refunded after ${tries} attempts (${String(e).slice(0, 200)}).`, 'Refund it by hand in Stripe or Admin, then mark the case done. The other buyers are refunded as usual.']).catch(() => 0);
       }
     }
-    const left = await env.DB.prepare(`SELECT 1 FROM purchases p WHERE p.project_id = ?3 AND ${due} LIMIT 1`).bind(t, REFUND_JOB_TRIES, g.id).first();
+    const left = await env.DB.prepare(`SELECT 1 FROM purchases p WHERE p.project_id = ?3 AND ${open} LIMIT 1`).bind(t, REFUND_JOB_TRIES, g.id).first();
     if (!left) await env.DB.prepare('UPDATE projects SET removal_refunds = 0 WHERE id = ?').bind(g.id).run();
     if (n >= max) break;
   }

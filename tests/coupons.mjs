@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { batchKeys, checkDiscount, cleanCode, countDiscountUse, createDiscount, createKeys, disable, discounted, listCoupons, lookup, redeemKey } from '../src/coupons.js';
+import { batchKeys, checkDiscount, cleanCode, countDiscountUse, createDiscount, createKeys, disable, discounted, holdForSlowPayment, HOLD_MS, listCoupons, lookup, redeemKey, releaseHold } from '../src/coupons.js';
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -106,4 +106,37 @@ test('a key bought at the same moment goes back unused', async () => {
   db.prepare = (s) => { if (s.startsWith('INSERT INTO purchases')) { q("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at) VALUES ('p1', 'u_a', 'g', 'u_c', 1000, 100, 900, 'stripe', 'cs_x', 'paid', 1)"); db.prepare = real; } return real(s); };
   await assert.rejects(redeemKey(db, codes[0], 'u_a', T), code('owned'));
   assert.ok(await lookup(db, codes[0], T));
+});
+
+// ---- audit R15 re-review (54b6312): slow payments and an interrupted count --------------------------------------------
+test('R15: a checkout whose payment is still on its way keeps the last use held past the hour; a failure frees it', async () => {
+  const { db, game } = world();
+  const c = await createDiscount(db, game('g'), { code: 'ONCE', percent_off: 50, max_uses: 1, days: 30 }, T);
+  await checkDiscount(db, 'once', game('g'), 'u_a', T);
+  await holdForSlowPayment(db, c.id, 'u_a', T + 30 * 60_000);          // checkout completed, payment pending
+  const later = T + HOLD_MS + 6 * 60_000;                              // minute 66: the checkout's own hold is over
+  await assert.rejects(checkDiscount(db, 'once', game('g'), 'u_b', later), code('bad_code'), 'the second buyer cannot take it');
+  await countDiscountUse(db, c.id, 'u_a', 'cs_a', later + 3 * D);      // the payment arrives days later
+  assert.equal(db.sql.prepare('SELECT uses FROM coupons WHERE id = ?').get(c.id).uses, 1, 'used once, never 2 of 1');
+  // a failed slow payment frees the use at once
+  const c2 = await createDiscount(db, game('g'), { code: 'ONCE2', percent_off: 50, max_uses: 1, days: 30 }, T);
+  await checkDiscount(db, 'once2', game('g'), 'u_a', T);
+  await holdForSlowPayment(db, c2.id, 'u_a', T);
+  await releaseHold(db, c2.id, 'u_a');
+  assert.equal((await checkDiscount(db, 'once2', game('g'), 'u_b', T + 1)).id, c2.id);
+});
+
+test('R15: the use and its count are one batch, and a replay repairs a count left behind', async () => {
+  const { db, game } = world();
+  const c = await createDiscount(db, game('g'), { code: 'COUNT', percent_off: 50, max_uses: 5, days: 30 }, T);
+  // an old interruption: the use recorded, the count never raised
+  db.sql.prepare("INSERT INTO coupon_uses (coupon_id, user_id, ref, at) VALUES (?, 'u_a', 'cs_a', ?)").run(c.id, T);
+  assert.equal(await countDiscountUse(db, c.id, 'u_a', 'cs_a', T), false, 'the same checkout again');
+  assert.equal(db.sql.prepare('SELECT uses FROM coupons WHERE id = ?').get(c.id).uses, 1, 'repaired');
+  // a batch that fails leaves neither the use nor the count
+  const batch = db.batch;
+  db.batch = async (list) => { db.sql.exec('BEGIN'); try { await list[0].run(); throw new Error('worker stopped'); } catch (e) { db.sql.exec('ROLLBACK'); throw e; } };
+  await assert.rejects(countDiscountUse(db, c.id, 'u_b', 'cs_b', T));
+  db.batch = batch;
+  assert.equal(db.sql.prepare('SELECT COUNT(*) AS n FROM coupon_uses WHERE coupon_id = ?').get(c.id).n, 1);
 });

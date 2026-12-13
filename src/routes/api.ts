@@ -84,7 +84,7 @@ import { addClip, ClipError, clipsOf, clipsOpen, countView, deleteClip, getClip,
 import { CommunityError, editPost, moderatePost, removePost, removeReviewReply, reply as boardReply, replyToReview, reportPost, setBoard, startThread, thread as boardThread, threads as boardThreads, withReplies } from '../community.js';
 import { CollectionError, addGame as addToList, browse as browseLists, createCollection, deleteCollection, follow as followList, listsFor, removeGame as removeFromList, reorder as reorderList, staffPicks, updateCollection, view as listView } from '../collections.js';
 import { BundleError, LIMITS as BUNDLE_LIMITS, bundleable, bundleDiscount, bundlesOf, bundleView, createBundle, myBundles, removeBundle, updateBundle } from '../bundles.js';
-import { CouponError, LIMITS as COUPON_LIMITS, HOLD_MS as COUPON_HOLD_MS, batchKeys, checkDiscount, countDiscountUse, createDiscount, createKeys, disable as disableCoupon, discounted, listCoupons, redeemKey } from '../coupons.js';
+import { CouponError, LIMITS as COUPON_LIMITS, HOLD_MS as COUPON_HOLD_MS, batchKeys, checkDiscount, countDiscountUse, createDiscount, holdForSlowPayment, releaseHold, createKeys, disable as disableCoupon, discounted, listCoupons, redeemKey } from '../coupons.js';
 import { LIMITS as PLAYTEST_LIMITS, PlaytestError, answer, byCode, canPlay, closeExpired, closePlaytest, inviteView, join, listPlaytests, openPlaytest, results } from '../playtests.js';
 import { WishError, addWish, announceIssues, canWish, comingSoonGames, isComingSoon, isWished, removeWish, setComingSoon, wishCount, wishlistOf } from '../wishlist.js';
 // @ts-ignore plain JS module
@@ -2579,8 +2579,13 @@ export const retryStripeEvents = (env: Env, max = 10): Promise<number> => retryI
 async function handleStripeEvent(env: Env, event: any): Promise<void> {
   const o = event.data?.object;
   const piOf = (x: any): string | null => (typeof x === 'string' ? x : x?.id) || null;
-  if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') await applySession(env, o);
-  else if (event.type === 'charge.refunded' && o?.payment_intent) {
+  if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
+    // a checkout completed with its payment still on the way keeps its discount code's use held until it arrives (R15)
+    if (event.type === 'checkout.session.completed' && o?.payment_status === 'unpaid' && o?.metadata?.coupon_id && o?.metadata?.user_id) await holdForSlowPayment(env.DB, o.metadata.coupon_id, o.metadata.user_id);
+    await applySession(env, o);
+  } else if ((event.type === 'checkout.session.async_payment_failed' || event.type === 'checkout.session.expired') && o?.metadata?.coupon_id && o?.metadata?.user_id) {
+    await releaseHold(env.DB, o.metadata.coupon_id, o.metadata.user_id);
+  } else if (event.type === 'charge.refunded' && o?.payment_intent) {
     const pi = piOf(o.payment_intent)!;
     await syncPayment(env, pi);
     // charge.refunded counts refunds that have not succeeded yet, so what has actually been refunded is read from Stripe's
