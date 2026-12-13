@@ -18,6 +18,7 @@ import { stripe } from '../src/stripe';
 import { keyMode } from '../src/stripe-sandbox';
 import { wise, wiseMode, WiseNoBalanceOption, WiseRateLimited, WiseUnknown, type WiseApi } from '../src/wise';
 import { getSettings } from '../src/settings';
+import { write as aiWrite } from '../src/ai';
 import { runJob } from '../src/rankings';
 import { authorizePayout, balanceOf, bindRecipient, disputeExposure, fillProcessingFees, PAYOUT_LEASE, recordChecks, requestPayout, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
 import { acquire, release } from '../src/locks';
@@ -33,6 +34,15 @@ import { CONSOLE_HTML } from './console';
 export * from '../src/index';
 
 type Ctx = ExecutionContext;
+/** The test Worker never sends real email: its origin (workers.dev) is no sending domain, so every send failed and
+ *  logged an error, and its accounts are @example.com anyway. Mail goes to this outbox instead (the last 200, per
+ *  isolate), read with GET /t/mail. deploy.sh leaves the EMAIL binding out, so Durable Objects skip mail quietly. */
+const outbox: { at: number; to: string; subject: string; text: string }[] = [];
+const testMail: NonNullable<Env['EMAIL']> = {
+  async send(m) { outbox.push({ at: Date.now(), to: m.to, subject: m.subject, text: m.text }); if (outbox.length > 200) outbox.shift(); return { messageId: 'paytest-' + outbox.length }; },
+};
+const withOutbox = (env: Env): Env => ({ ...env, EMAIL: testMail });
+
 const J = (body: unknown, status = 200) => new Response(JSON.stringify(body, null, 1), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const key = (env: Env) => String((env as unknown as { PAYTEST_KEY?: string }).PAYTEST_KEY || '');
 
@@ -455,6 +465,15 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
 
   if (p === '' && m === 'GET') return new Response(CONSOLE_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   if (p === 'env') return J(await envReport(env));
+  // { gateway?: '<id>' }: one short AI text task (the implementation summary) through the AI layer, with AI_GATEWAY_ID
+  // set to `gateway` when given ('' for none), and the AI Gateway log id the call left (src/ai-gateway.ts)
+  if (p === 'ai' && m === 'POST') {
+    const b = await body(), e = { ...env, ...('gateway' in b ? { AI_GATEWAY_ID: String(b.gateway || '') } : {}) } as Env;
+    const started = Date.now();
+    const r = await aiWrite(e, 'implementation_summary', 'Answer in five words or fewer.', String(b.text || 'Say hello to the HearthCade AI Gateway.'), 40).catch((x) => ({ error: String((x as Error)?.message || x) }));
+    const last = await env.DB.prepare('SELECT model, ok, error FROM ai_calls WHERE at >= ? ORDER BY at DESC LIMIT 3').bind(started).all().catch(() => null);
+    return J({ gateway: e.AI_GATEWAY_ID || null, result: r, logId: (e.AI as any)?.aiGatewayLogId ?? null, calls: last?.results ?? null });
+  }
   if (p === 'user' && m === 'POST') return J(await makeUser(env, ctx, origin, await body()));
   if (p === 'two-factor' && m === 'POST') return J(await twoFactor(env, ctx, origin, String((await body()).user || '')));
   if (p === 'pay' && m === 'POST') return J(await pay(env, ctx, origin, await body()));
@@ -555,6 +574,7 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
   // what the payout run adds to the reserve floor for open disputes and early fraud warnings (src/payouts.ts disputeExposure)
   if (p === 'exposure') return J({ exposure: await disputeExposure(env, await getSettings(env)) });
   if (p === 'state') return J(await state(env, url.searchParams));
+  if (p === 'mail' && m === 'GET') return J({ mail: outbox.slice().reverse() });
   if (p === 'mature' && m === 'POST') {
     // moves the creator's unheld earnings to "available now": the hold period itself is asserted by the tests on
     // available_at; this only saves waiting 14 days before a withdrawal can be tried
@@ -602,7 +622,8 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
 }
 
 export default {
-  async fetch(req: Request, env: Env, ctx: Ctx): Promise<Response> {
+  async fetch(req: Request, rawEnv: Env, ctx: Ctx): Promise<Response> {
+    const env = withOutbox(rawEnv);
     const problem = sandboxProblem(env);
     if (problem) return J({ error: `The payments test Worker refuses to run: ${problem}.` }, 503);
     const url = new URL(req.url);
@@ -612,7 +633,8 @@ export default {
       return new Response(null, { status: 302, headers: { location: '/t/' + (url.search ? '#back=' + encodeURIComponent(url.pathname + url.search) : '') } });
     return handler.fetch!(req as any, env, ctx);
   },
-  async scheduled(event: ScheduledController, env: Env, ctx: Ctx): Promise<void> {
+  async scheduled(event: ScheduledController, rawEnv: Env, ctx: Ctx): Promise<void> {
+    const env = withOutbox(rawEnv);
     if (sandboxProblem(env)) { console.error('paytest: scheduled run refused,', sandboxProblem(env)); return; }
     return handler.scheduled!(event, env, ctx);
   },

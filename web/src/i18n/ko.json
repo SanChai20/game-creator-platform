@@ -6712,5 +6712,11 @@
   "Alipay payouts (CNY) are for individuals only. Choose another payout currency for a company.": "알리페이 수령(위안화)은 개인만 가능합니다. 회사는 다른 수령 통화를 선택하세요.",
   "Alipay payouts (CNY) are for residents of mainland China, Hong Kong or Macau.": "알리페이 수령(위안화)은 중국 본토, 홍콩 또는 마카오 거주자만 가능합니다.",
   "For Alipay, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.": "알리페이는 신분증과 같은 이름을 병음(로마자)으로, 성과 이름 사이에 공백을 넣어 입력하세요. 예: ZHANG San",
-  "For Alipay: in Pinyin as on your ID, surname first, for example ZHANG San.": "알리페이: 신분증과 같은 이름을 병음으로, 성을 먼저 입력하세요. 예: ZHANG San"
+  "For Alipay: in Pinyin as on your ID, surname first, for example ZHANG San.": "알리페이: 신분증과 같은 이름을 병음으로, 성을 먼저 입력하세요. 예: ZHANG San",
+  "Copy this workflow to .github/workflows/hearthcade.yml in your game's repository and save the output of hearthcade login --ci as the repository secret HEARTHCADE_AUTH. Each push to main then deploys a preview and waits for the browser check. The comments at the top of the file explain the rest.": "이 워크플로를 게임 저장소의 .github/workflows/hearthcade.yml에 복사하고, hearthcade login --ci의 출력을 저장소 시크릿 HEARTHCADE_AUTH로 저장하세요. 이후 main에 푸시할 때마다 미리보기가 배포되고 브라우저 검사를 기다립니다. 나머지 설정은 파일 맨 위의 주석에 설명되어 있습니다.",
+  "Back to the docs": "문서로 돌아가기",
+  "Download the file": "파일 다운로드",
+  "GitHub Actions template": "GitHub Actions 템플릿",
+  "This guide could not be loaded. Try again, or go back to the docs.": "이 가이드를 불러오지 못했습니다. 다시 시도하거나 문서로 돌아가세요.",
+  "This guide is in English.": "이 가이드는 영어로 되어 있습니다."
 }

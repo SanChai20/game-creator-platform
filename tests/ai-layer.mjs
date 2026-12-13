@@ -265,3 +265,35 @@ test('the assistants link only pages that exist, and links in answers open in th
   const ui = readFileSync(new URL('../web/src/assistant-ui.tsx', import.meta.url), 'utf8');
   assert.match(ui, /function AnswerLink[\s\S]*<Link to=\{href\}/, 'answer links go through the app router');
 });
+
+test('every Workers AI call goes through the AI Gateway named by AI_GATEWAY_ID, and straight to Workers AI without one', async () => {
+  const seen = [];
+  const reply = { choices: [{ message: { content: 'Hola' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } };
+  const run = async (model, input, opts) => { seen.push({ model, opts }); return reply; };
+  // no gateway named: no third argument, as before
+  assert.equal(await tasks.translateText({ DB: d1(), AI: { run } }, 'hi', 'es'), 'Hola');
+  assert.equal(seen.pop().opts, undefined);
+  // named: the gateway, the cache skipped, the log tagged with the task
+  assert.equal(await tasks.translateText({ DB: d1(), AI: { run }, AI_GATEWAY_ID: ' hearthcade ' }, 'hi', 'es'), 'Hola');
+  const o = seen.pop().opts;
+  assert.equal(o.gateway.id, 'hearthcade');
+  assert.equal(o.gateway.skipCache, true);
+  assert.equal(o.gateway.metadata.app, 'platform');
+  assert.ok(o.gateway.metadata.task);
+  // decisions too
+  const env2 = { DB: d1(), AI_GATEWAY_ID: 'hearthcade', AI: { run: async (m, i, opts) => { seen.push({ opts }); return { answers: { ok: { type: 'noul', noul: 0.2 } } }; } } };
+  assert.equal((await ai.aiDecide(env2, 'clef-flash', {}, Q)).ok.noul, 0.2);
+  assert.equal(seen.pop().opts.gateway.metadata.task, 'copy_judge_flash');
+  // a gateway that does not exist does not take AI down: one more call without it
+  const gw = await import('../src/ai-gateway.ts');
+  const calls = [];
+  const missing = { AI_GATEWAY_ID: 'gone', AI: { run: async (m, i, opts) => { calls.push(opts); if (opts) throw new Error('AiError: Please configure AI Gateway in the Cloudflare dashboard'); return 'direct'; } } };
+  assert.equal(await gw.runAi(missing, '@cf/x', {}), 'direct');
+  assert.equal(calls.length, 2);
+  // any other error (a spend limit, a model error) is not retried around the gateway
+  const limited = { AI_GATEWAY_ID: 'hearthcade', AI: { run: async () => { throw new Error('spend limit reached'); } } };
+  await assert.rejects(gw.runAi(limited, '@cf/x', {}), /spend limit/);
+  // the assistant Worker uses the same layer
+  assert.match(readFileSync(new URL('../assistant/src/agent.ts', import.meta.url), 'utf8'), /runAi\(env, model, req, meta\)/);
+  assert.doesNotMatch(readFileSync(new URL('../assistant/src/agent.ts', import.meta.url), 'utf8'), /env\.AI\.run\(/);
+});

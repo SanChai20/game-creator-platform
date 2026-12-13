@@ -795,3 +795,12 @@ html.app body::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
   .hc-table-cards .hc-table td.card-aside { grid-column: 2; grid-row: 1; justify-self: end; }
   .hc-table-cards .hc-table td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 2px; font: 600 var(--fs-xs)/1.3 var(--font-sans); color: var(--text-3); }
 }
+
+/* A guide read inside the docs (/docs/guide/<name>, pages/DocsGuide.tsx): the docs' article, without the section list. */
+.ap-guide .ap-doc { margin-inline: auto; }
+.ap-guide .ap-doc :is(h2, h3, h4) { scroll-margin-block-start: calc(var(--ap-top-height, 0px) + 16px); }
+.ap-guide .ap-doc h3 { font: 680 19px/1.3 var(--font-sans); margin-top: 8px; }
+.ap-guide .ap-doc h4 { font: 650 16px/1.35 var(--font-sans); }
+.ap-guide .ap-doc img { display: block; max-width: 100%; height: auto; border-radius: var(--r-card); }
+.ap-guide .ap-doc li > div { margin-top: 4px; }
+.ap-guide-back { font-size: 15px; }

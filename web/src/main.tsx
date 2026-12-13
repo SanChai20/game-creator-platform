@@ -95,6 +95,7 @@ const Workbench = lazyNamed(() => import('./pages/Workbench'), 'Workbench');
 const CreatorStore = lazyNamed(() => import('./pages/CreatorStore'), 'CreatorStore');
 const SkillPage = lazyNamed(() => import('./pages/CreatorStore'), 'SkillPage');
 const Docs = lazyNamed(() => import('./pages/Docs'), 'Docs');
+const DocsGuide = lazyNamed(() => import('./pages/DocsGuide'), 'DocsGuide');
 const Device = lazyNamed(() => import('./pages/Device'), 'Device');
 
 // Admin pages
@@ -868,6 +869,7 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   if (path === '/creator-store') return <CreatorStore />;
   if ((m = path.match(/^\/creator-store\/([^/]+)$/))) return <SkillPage key={m[1]} slug={dec(m[1])} />;
   if (path === '/docs') return <Docs />;
+  if ((m = path.match(/^\/docs\/guide\/([a-z0-9-]{1,60})$/))) return <DocsGuide key={m[1]} name={m[1]} />;
   if (path === '/license') return <License />;
   if (path === '/team') return <Team />;
   if ((m = path.match(/^\/team\/([^/]+)$/))) return <TeamProject key={m[1]} id={dec(m[1])} />;
