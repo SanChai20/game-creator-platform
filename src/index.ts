@@ -1,5 +1,6 @@
 // HearthCade platform Worker: web API, OAuth authorization server, MCP server, and static hosting
 // for the web app, the SDK, the kits and the vendored Three.js build.
+import { retireChangeRecipients } from './payout-delegation';
 // @ts-ignore plain JS module
 import { auditRequest } from './project-audit';
 import { reconcileCash } from './cash';
@@ -939,6 +940,8 @@ const handler = {
     job('identity checks', () => refreshStale(env));
     // authorised creator withdrawals: funded from the Wise GBP balance and followed until sent or returned
     if (env.WISE_API_BASE) job('payouts', async () => runPayouts(env, await getSettings(env)));
+    // recipients created for team members' account changes that were rejected or lapsed, whose deactivation is still owed
+    if (env.WISE_API_BASE) job('change recipients', () => retireChangeRecipients(env));
     // US sanctions lists (src/sanctions.ts): until a first copy is stored, one try an hour; then the daily refresh below
     job('sanctions bootstrap', () => bootstrapSanctions(env));
     // a scheduled commission change becomes the current rate once its date has come (orders lock their own rate)

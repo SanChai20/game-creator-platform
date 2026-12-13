@@ -800,3 +800,140 @@ test('A-07: a final settlement stays open while a sale is in dispute, and one cl
   assert.equal(r.reopened, 1);
   assert.equal(env.DB.sql.prepare("SELECT status FROM final_settlements WHERE id = 'fs1'").get().status, 'open');
 });
+
+// ----- stage 4: team members' payout changes (P1-24..P1-26, P2-09), admin MFA (P1-27/A-02), MCP scope (P1-28/A-14) -----
+const D = await import('../src/payout-delegation.ts');
+const FIN = JSON.stringify({ dev: 0, store: 0, buyers: 0, data: 0, pricing: 0, finance: 2, merge: false, publish: false });
+async function team() {
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_fin', 'f@x.test', 'Mei', '', 'user', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 0, 0)");
+  DB.sql.prepare("INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES ('g1', 'u_fin', 'member', ?, 'u_maker', 0, 0)").run(FIN);
+  const env = { DB, WISE_API_BASE: 'mock', STRIPE_SECRET_KEY: 'sk_test_x', DEV_MAIL: '1', DEPLOY_DRIVER: 'local' }, wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '87654321' } }, wise);
+  return { env, wise, linked: env.DB.sql.prepare("SELECT wise_recipient_id AS r FROM payout_profiles WHERE user_id = 'u_maker'").get().r };
+}
+const IBAN = { type: 'iban', details: { IBAN: 'GB29NWBK60161331926819' } };
+const pchange = (env, id) => env.DB.sql.prepare('SELECT * FROM payout_changes WHERE id = ?').get(id);
+const linkedNow = (env) => env.DB.sql.prepare("SELECT wise_recipient_id AS r FROM payout_profiles WHERE user_id = 'u_maker'").get().r;
+
+test('P1-24: a reject that arrives while a confirm is applying loses; the record matches what is linked', async () => {
+  const { env, wise } = await team();
+  const c = await D.prepareAccountChange(env, S, 'u_maker', 'g1', 'u_fin', IBAN, wise);
+  const rid = JSON.parse(c.payload).r.id;
+  let rejected = null;
+  between(env, /FROM final_settlements WHERE user_id = \? AND status = 'open'/, async () => {
+    rejected = await D.decideChange(env, S, 'u_maker', c.id, false, {}, wise).then((r) => r.status, (e) => e.code);
+  });
+  const r = await D.decideChange(env, S, 'u_maker', c.id, true, {}, wise).then((x) => x.status, (e) => e.code);
+  assert.equal(r, 'confirmed');
+  assert.notEqual(rejected, 'rejected', 'only one decision wins');
+  assert.equal(pchange(env, c.id).status, 'confirmed');
+  assert.equal(linkedNow(env), rid, 'the confirmed account is the linked one');
+  assert.equal(wise.recipients.get(rid).active, true, 'and it was not deactivated');
+});
+
+test('P1-24: a confirm that stopped half way is settled by what was actually linked', async () => {
+  const { env, wise, linked } = await team();
+  const c = await D.prepareAccountChange(env, S, 'u_maker', 'g1', 'u_fin', IBAN, wise);
+  // claimed, the process died before anything was linked
+  env.DB.sql.prepare("UPDATE payout_changes SET status = 'applying', decided_at = ? WHERE id = ?").run(Date.now() - D.APPLY_MS - 1000, c.id);
+  await D.ownerChanges(env, 'u_maker', wise);
+  assert.equal(pchange(env, c.id).status, 'void');
+  assert.equal(linkedNow(env), linked);
+  assert.equal(wise.recipients.get(JSON.parse(c.payload).r.id).active, false, 'its recipient retired');
+});
+
+test('P1-25: two changes of a kind prepared at once: one waits, never two', async () => {
+  const { env, wise } = await team();
+  const f = { legal_name: 'Maker Studio Ltd', entity: 'company', country: 'GB', tax_form: 'W-8BEN-E', currency: 'GBP' };
+  const out = await Promise.allSettled([D.prepareProfileChange(env, S, 'u_maker', 'g1', 'u_fin', f, wise), D.prepareProfileChange(env, S, 'u_maker', 'g1', 'u_fin', { ...f, legal_name: 'Maker Ltd' }, wise)]);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM payout_changes WHERE status = 'pending'").get().n, 1);
+  assert.ok(out.some((o) => o.status === 'fulfilled'));
+});
+
+test('P1-25: the same account entered again keeps its recipient active for the newer change', async () => {
+  const { env, wise } = await team();
+  const make = wise.createRecipient.bind(wise);
+  let first = null;
+  // Wise answers with the recipient already on file for the same holder and account
+  wise.createRecipient = async (a) => { const r = await make(a); if (!first) first = r; else { wise.recipients.delete(r.id); return { ...r, id: first.id }; } return r; };
+  const a = await D.prepareAccountChange(env, S, 'u_maker', 'g1', 'u_fin', IBAN, wise);
+  const b = await D.prepareAccountChange(env, S, 'u_maker', 'g1', 'u_fin', IBAN, wise);
+  assert.equal(pchange(env, a.id).status, 'void');
+  assert.equal(JSON.parse(b.payload).r.id, first.id);
+  assert.equal(wise.recipients.get(first.id).active, true, 'still used by the newer change');
+  await D.decideChange(env, S, 'u_maker', b.id, true, {}, wise);
+  assert.equal(linkedNow(env), first.id);
+});
+
+test('P1-26: a final settlement that starts during the last partner call keeps the old account', async () => {
+  const { env, wise, linked } = await team();
+  const c = await D.prepareAccountChange(env, S, 'u_maker', 'g1', 'u_fin', IBAN, wise);
+  const tr = wise.transferRequirements.bind(wise);
+  wise.transferRequirements = async (a) => {
+    env.DB.sql.exec(`INSERT INTO final_settlements (id, user_id, status, reason, recipient_id, email, created_by, created_at) VALUES ('fs1', 'u_maker', 'open', 'ended', '${linked}', 'm@x.test', 'admin', 0)`);
+    return tr(a);
+  };
+  await assert.rejects(D.decideChange(env, S, 'u_maker', c.id, true, {}, wise), (e) => e.code === 'settlement_account_locked');
+  assert.equal(linkedNow(env), linked, 'the settlement\'s account stays linked');
+  assert.equal(pchange(env, c.id).status, 'void');
+  // the owner's own payee form loses the same race
+  env.DB.sql.exec("DELETE FROM final_settlements");
+  const sel = env.DB.prepare;
+  let once = false;
+  env.DB.prepare = (q) => { if (!once && /INSERT INTO payout_profiles \(user_id, legal_name/.test(q)) { once = true; env.DB.sql.exec(`INSERT INTO final_settlements (id, user_id, status, reason, recipient_id, email, created_by, created_at) VALUES ('fs2', 'u_maker', 'open', 'ended', '${linked}', 'm@x.test', 'admin', 0)`); } return sel(q); };
+  await assert.rejects(P.setProfile(env, 'u_maker', { legal_name: 'Someone Else', entity: 'individual', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true }, S), (e) => e.code === 'settlement_account_locked');
+  env.DB.prepare = sel;
+  assert.equal(linkedNow(env), linked);
+});
+
+test('P2-09: a deactivation the partner did not answer is tried again by the job', async () => {
+  const { env, wise } = await team();
+  const c = await D.prepareAccountChange(env, S, 'u_maker', 'g1', 'u_fin', IBAN, wise);
+  const rid = JSON.parse(c.payload).r.id, off = wise.deactivateRecipient.bind(wise);
+  wise.deactivateRecipient = async () => { throw new W.WiseUnknown('Wise: timeout'); };
+  await D.decideChange(env, S, 'u_maker', c.id, false, {}, wise);
+  assert.equal(wise.recipients.get(rid).active, true);
+  wise.deactivateRecipient = off;
+  assert.equal(await D.retireChangeRecipients(env, wise), 1);
+  assert.equal(wise.recipients.get(rid).active, false);
+  assert.equal(await D.retireChangeRecipients(env, wise), 0, 'once');
+});
+
+test('P1-27 / A-02: sanctions and copyright decisions need a fresh second factor', async () => {
+  const { adminSensitive } = await import('../src/admin-confirm.ts');
+  assert.match(src('routes/admin.ts'), /adminSensitive\(path\)/, 'the admin router uses the list');
+  for (const p of ['/sanctions/hits/h1', '/copyright/n1', '/game-reports/g1', '/payouts/risk-holds/sale/1/release', '/payouts/profiles/u1/unlock', '/settings']) assert.ok(adminSensitive(p), p);
+  assert.ok(!adminSensitive('/collections/x'));
+});
+
+test('A-02: adding or removing a factor, and the payee form, need the factor once the account has one', () => {
+  const api = src('routes/api.ts');
+  const route = (m) => { const i = api.indexOf(m); assert.ok(i >= 0, m); return api.slice(i, api.indexOf('\napi.', i + 10)); };
+  for (const m of ["api.post('/account/passkeys/options'", "api.post('/account/passkeys', ", "api.post('/account/2fa/setup'", "api.post('/account/2fa/enable'", "api.put('/console/payout-profile'"]) assert.match(route(m), /requireMfaIfStrong\(c\)/, m);
+  assert.match(route("api.post('/account/passkeys/:id/delete'"), /requireMfa\(c\)/);
+  assert.match(route("api.post('/account/2fa/enable'"), /recordSecurity\(c\.env, u\.id, 'two_factor_on'\)/);
+});
+
+test('P1-28 / A-14: a connection limited to one game sees only that game\'s bundles and buyer counts; dev read cannot ask for storage', async () => {
+  const tools = src('mcp/tools.ts');
+  assert.match(tools, /myBundles\(c\.env\.DB, c\.user\.id\)\)\.filter\(\(b: any\) => b\.games\.every\(\(g: any\) => isProjectAllowed\(c\.allowedProjects, g\.id\)\)\)/);
+  assert.match(tools, /if \(action === 'request'\) assertCan\(roleIn\(c, p\), 'push_branch'/);
+  assert.match(tools, /jamEligible\(c\.env\.DB, j, c\.user\.id\)\)\.filter/);
+  const PH = await import('../src/purchase-help.ts');
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@x.test', 'B', '', 'user', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('pA', 'u_maker', 'a', 'A', 'live', 1000, 0, 0), ('pB', 'u_maker', 'b', 'B', 'live', 1000, 0, 0)");
+  const cols = DB.sql.prepare('PRAGMA table_info(purchase_cases)').all().map((c) => c.name);
+  const base = { owner_id: 'u_maker', buyer_id: 'u_buyer', status: 'open', last_from: 'buyer', created_at: 1, updated_at: 1 };
+  for (const [id, pid] of [['k1', 'pA'], ['k2', 'pB'], ['k3', 'pB']]) {
+    const r = { ...base, id, project_id: pid, purchase_id: 'pu_' + id };
+    for (const c of DB.sql.prepare('PRAGMA table_info(purchase_cases)').all()) if (c.notnull && r[c.name] === undefined && c.dflt_value == null) r[c.name] = c.type === 'INTEGER' ? 0 : 'x';
+    const keys = Object.keys(r).filter((k) => cols.includes(k));
+    DB.sql.prepare(`INSERT INTO purchase_cases (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...keys.map((k) => r[k]));
+  }
+  const r = await PH.creatorCases({ DB }, 'u_maker', { limit: 20, offset: 0, projects: ['pA'] });
+  assert.equal(r.total, 1); assert.equal(r.cases.length, 1); assert.equal(r.cases[0].project_id, 'pA');
+});

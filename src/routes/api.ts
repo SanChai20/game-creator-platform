@@ -21,7 +21,7 @@ import { CODE_TTL_MS, CONFIRM_WINDOW_MS, checkCode, confirmWindowFor, cleanName,
 import { ALGS, PASSKEY_CHALLENGE_TTL_MS, passkeyName, verifyAssertion, verifyRegistration, type AssertionJSON, type RegistrationJSON } from '../passkey';
 import { sendAuthMail } from '../auth-mail';
 import { handoffSite, issueHandoff, redeemHandoff, dropHandoff } from '../handoff';
-import { requireMfa } from '../mfa';
+import { requireMfa, requireMfaIfStrong } from '../mfa';
 import { authFeature } from '../auth-feature';
 import { pageLang } from '../consent-text';
 import { CHECKOUT_LOCALE, sellerNote } from '../checkout-text';
@@ -635,6 +635,7 @@ const MAX_PASSKEYS = 20;
 api.post('/account/passkeys/options', async (c) => {
   const u = requireUser(c);
   await requireConfirmed(c);
+  await requireMfaIfStrong(c);   // A-02: an emailed code alone never adds a factor beside an existing one
   const have = (await c.env.DB.prepare('SELECT id, transports FROM passkeys WHERE user_id = ?').bind(u.id).all<{ id: string; transports: string | null }>()).results;
   if (have.length >= MAX_PASSKEYS) throw new AppError(409, `An account can have up to ${MAX_PASSKEYS} passkeys. Remove one first.`, 'too_many');
   const s = await getSettings(c.env);
@@ -650,6 +651,7 @@ api.post('/account/passkeys/options', async (c) => {
 api.post('/account/passkeys', async (c) => {
   const u = requireUser(c), b = await c.req.json<{ credential?: RegistrationJSON; name?: string }>().catch(() => ({} as any));
   await requireConfirmed(c);
+  await requireMfaIfStrong(c);
   const challenge = await takePasskeyChallenge(c, b.credential as RegistrationJSON, 'register', u.id);
   let pk;
   try { pk = await verifyRegistration(b.credential as RegistrationJSON, { challenge, ...rpOf(c) }); } catch (e) { throw passkeyFailed(e); }
@@ -669,6 +671,7 @@ api.post('/account/passkeys/:id/rename', async (c) => {
 api.post('/account/passkeys/:id/delete', async (c) => {
   const u = requireUser(c);
   await requireConfirmed(c);
+  await requireMfa(c);   // A-02: removing a factor needs a factor (this one or another), never an emailed code alone
   const del = await c.env.DB.prepare('DELETE FROM passkeys WHERE id = ? AND user_id = ?').bind(c.req.param('id'), u.id).run();
   if (del.meta.changes) await recordSecurity(c.env, u.id, 'passkey_removed').catch(() => 0);
   return c.json({ ok: true });
@@ -685,6 +688,7 @@ api.post('/account/2fa/setup', async (c) => {
   const u = requireUser(c);
   if (u.totp_enabled_at) throw new AppError(409, 'Two-factor sign-in is already on.', 'already_on');
   await requireConfirmed(c);
+  await requireMfaIfStrong(c);   // A-02: an account with a passkey adds an authenticator app only after using the passkey
   return c.json(await beginSetup(c.env, u, (await getSettings(c.env)).brand_name || DEFAULT_BRAND));
 });
 // 2. a code from the app proves it has the secret: two-factor is on, the recovery codes are shown once, and every other
@@ -692,9 +696,13 @@ api.post('/account/2fa/setup', async (c) => {
 api.post('/account/2fa/enable', async (c) => {
   const u = requireUser(c), b = await c.req.json<{ code?: string }>().catch(() => ({} as any));
   if (u.totp_enabled_at) throw new AppError(409, 'Two-factor sign-in is already on.', 'already_on');
+  await requireConfirmed(c);
+  await requireMfaIfStrong(c);
   await rateLimit(c.env, '2facheck:' + u.id, 10, 900);
   const codes = await confirmSetup(c.env, u.id, String(b.code || '').replace(/\s/g, ''));
   if (!codes) throw new AppError(400, 'That code is not right, or the setup expired. Check the time on your phone, or start again.', 'bad_code');
+  // a change to how the account signs in, for the takeover pattern (src/safety.ts)
+  await recordSecurity(c.env, u.id, 'two_factor_on').catch(() => 0);
   return c.json({ ok: true, recovery_codes: codes, ended: await endOtherSessions(c, u.id) });
 });
 api.post('/account/2fa/disable', async (c) => {
@@ -3310,6 +3318,7 @@ api.post('/console/earnings/risk/appeal', async (c) => {
 api.put('/console/payout-profile', async (c) => {
   const u = requireUser(c);
   await requireConfirmed(c);   // where the money goes: a fresh proof it is them
+  await requireMfaIfStrong(c);   // A-02: with a second factor on the account, the payee is changed only with it
   await rateLimit(c.env, 'payoutprof:' + u.id, 10, 3600);
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
   return c.json({ profile: await setProfile(c.env, u.id, b, await getSettings(c.env)) });

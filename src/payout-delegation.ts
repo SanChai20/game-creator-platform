@@ -18,7 +18,7 @@ import { can } from './collab-core';
 import { applyRecipient, checkProfile, prepareRecipient, profileOf, setProfile, type PreparedRecipient, type ProfileFields, type ProfileSettings } from './payouts';
 import { payoutChangeMail } from './mail';
 import type { Settings } from './settings';
-import { wise, type WiseApi } from './wise';
+import { wise, WiseUnknown, type WiseApi } from './wise';
 import { now, rid } from './util';
 
 export const CHANGE_DAYS = 7;
@@ -36,11 +36,24 @@ const fields = (f: ProfileFields) => `${f.entity === 'company' ? 'company' : 'in
 
 async function insert(env: Env, c: Omit<Change, 'id' | 'status' | 'created_at' | 'expires_at' | 'decided_at' | 'decided_by' | 'note'>, api?: WiseApi): Promise<Change> {
   const t = now(), id = 'pc_' + rid();
-  // one change of a kind waits at a time: a newer one replaces the older
+  await settleApplying(env, c.owner_id, api);
+  // one change of a kind waits at a time (unique index, migration 0133): a newer one replaces the older. The older ones'
+  // recipients are retired only after the new change is saved, so a recipient the partner hands back again for the same
+  // account (P1-25) is seen as still in use.
   const older = (await env.DB.prepare("SELECT * FROM payout_changes WHERE owner_id = ? AND kind = ? AND status = 'pending'").bind(c.owner_id, c.kind).all<Change>()).results;
-  for (const o of older) await close(env, o, 'void', null, 'Replaced by a newer change', api);
-  await env.DB.prepare('INSERT INTO payout_changes (id, owner_id, project_id, by_user, kind, payload, summary, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(id, c.owner_id, c.project_id, c.by_user, c.kind, c.payload, c.summary, 'pending', t, t + CHANGE_DAYS * 86400000).run();
+  const closed: Change[] = [];
+  for (const o of older) if (await end(env, o, 'void', null, 'Replaced by a newer change')) closed.push(o);
+  try {
+    await env.DB.prepare('INSERT INTO payout_changes (id, owner_id, project_id, by_user, kind, payload, summary, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, c.owner_id, c.project_id, c.by_user, c.kind, c.payload, c.summary, 'pending', t, t + CHANGE_DAYS * 86400000).run();
+  } catch (e) {
+    if (!/UNIQUE/i.test((e as Error).message)) throw e;
+    // another change of this kind was saved (or is being applied) at the same moment: this one is not kept
+    if (c.kind === 'account') await retire(env, { id, kind: 'account', payload: c.payload }, api, false);
+    for (const o of closed) await retire(env, o, api);
+    throw new AppError(409, 'Another change to these payout details is being prepared or applied. Try again in a moment.', 'payout_change_busy');
+  }
+  for (const o of closed) await retire(env, o, api);
   const [by, proj] = await Promise.all([
     env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(c.by_user).first<{ name: string | null }>(),
     env.DB.prepare('SELECT title FROM projects WHERE id = ?').bind(c.project_id).first<{ title: string }>(),
@@ -67,15 +80,62 @@ export async function prepareAccountChange(env: Env, s: RecipientSettings, owner
   return insert(env, { owner_id: ownerId, project_id: projectId, by_user: byUser, kind: 'account', payload: JSON.stringify(prep), summary }, api);
 }
 
-/** Ends a pending change. A recipient that was created only for it, and that nothing else uses, is deactivated. */
-async function close(env: Env, c: Change, status: 'confirmed' | 'rejected' | 'expired' | 'void', by: string | null, note: string | null, api?: WiseApi) {
-  const r = await env.DB.prepare("UPDATE payout_changes SET status = ?, decided_at = ?, decided_by = ?, note = ? WHERE id = ? AND status = 'pending'").bind(status, now(), by, note, c.id).run();
-  if (!r.meta.changes || status === 'confirmed' || c.kind !== 'account') return;
+/** Ends a change that is still in `from` (pending, or applying for the one request that claimed it). Only one ending
+ *  wins: the update is conditional on the status, so a confirm and a reject can never both succeed (P1-24). */
+async function end(env: Env, c: Pick<Change, 'id'>, status: 'confirmed' | 'rejected' | 'expired' | 'void', by: string | null, note: string | null, from: 'pending' | 'applying' = 'pending') {
+  const r = await env.DB.prepare('UPDATE payout_changes SET status = ?, decided_at = ?, decided_by = COALESCE(?, decided_by), note = ? WHERE id = ? AND status = ?').bind(status, now(), by, note, c.id, from).run();
+  return !!r.meta.changes;
+}
+
+/** Ends a change and, for an account change that was not confirmed, retires the recipient created for it. */
+async function close(env: Env, c: Change, status: 'confirmed' | 'rejected' | 'expired' | 'void', by: string | null, note: string | null, api?: WiseApi, from: 'pending' | 'applying' = 'pending') {
+  const won = await end(env, c, status, by, note, from);
+  if (won && status !== 'confirmed') await retire(env, c, api);
+  return won;
+}
+
+/** Deactivates the recipient an unconfirmed account change created, unless anything still uses it: a linked or kept
+ *  recipient, a withdrawal, or another open change (the partner returns the same recipient id for the same account,
+ *  P1-25). A deactivation the partner did not answer is left for retireChangeRecipients to try again (P2-09). */
+async function retire(env: Env, c: Pick<Change, 'id' | 'kind' | 'payload'>, api?: WiseApi, mark = true) {
+  if (c.kind !== 'account') return;
   const id = (JSON.parse(c.payload) as PreparedRecipient).r?.id;
-  if (!id) return;
-  const used = await env.DB.prepare('SELECT 1 FROM payout_profiles WHERE wise_recipient_id = ?1 UNION ALL SELECT 1 FROM payout_recipients WHERE id = ?1 UNION ALL SELECT 1 FROM payouts WHERE recipient_id = ?1 LIMIT 1').bind(id).first();
+  const done = () => mark ? env.DB.prepare('UPDATE payout_changes SET recipient_retired_at = ? WHERE id = ?').bind(now(), c.id).run() : null;
+  if (!id) { await done(); return; }
+  const used = await env.DB.prepare(`SELECT 1 FROM payout_profiles WHERE wise_recipient_id = ?1 UNION ALL SELECT 1 FROM payout_recipients WHERE id = ?1 UNION ALL SELECT 1 FROM payouts WHERE recipient_id = ?1
+      UNION ALL SELECT 1 FROM payout_changes WHERE id != ?2 AND status IN ('pending', 'applying') AND json_extract(payload, '$.r.id') = ?1 LIMIT 1`).bind(id, c.id).first();
+  if (used) { await done(); return; }
   // the payout partner is reached only here, so a list or a status read never needs it
-  if (!used) await Promise.resolve().then(() => (api || wise(env)).deactivateRecipient(id)).catch((e) => console.error('recipient deactivation failed', (e as Error).message));
+  try { await (api || wise(env)).deactivateRecipient(id); }
+  catch (e) {
+    if (e instanceof WiseUnknown) { console.error('recipient deactivation not answered', (e as Error).message); return; }
+    console.error('recipient deactivation refused', (e as Error).message);
+  }
+  await done();
+}
+
+/** Recipients of closed, unconfirmed account changes whose deactivation is still owed (the payouts job). */
+export async function retireChangeRecipients(env: Env, api?: WiseApi, max = 10): Promise<number> {
+  const rows = (await env.DB.prepare("SELECT * FROM payout_changes WHERE kind = 'account' AND recipient_retired_at IS NULL AND status IN ('rejected', 'expired', 'void') ORDER BY decided_at LIMIT ?").bind(max).all<Change>()).results;
+  let n = 0;
+  for (const c of rows) { await retire(env, c, api); n++; }
+  return n;
+}
+
+export const APPLY_MS = 5 * 60000;
+
+/** A change whose confirming request stopped half way (claimed, never finished) is settled by what actually happened:
+ *  confirmed when the owner's details are the change's, otherwise void (P1-24). */
+async function settleApplying(env: Env, ownerId: string, api?: WiseApi) {
+  const rows = (await env.DB.prepare("SELECT * FROM payout_changes WHERE owner_id = ? AND status = 'applying' AND decided_at < ?").bind(ownerId, now() - APPLY_MS).all<Change>()).results;
+  if (!rows.length) return;
+  const p = await profileOf(env, ownerId) as Record<string, unknown> | null;
+  for (const c of rows) {
+    const pl = JSON.parse(c.payload);
+    const applied = !!p && (c.kind === 'account' ? p.wise_recipient_id === pl.r?.id
+      : ['legal_name', 'entity', 'country', 'tax_form', 'currency'].every((k) => String(p[k] ?? '') === String(pl[k] ?? '')));
+    await close(env, c, applied ? 'confirmed' : 'void', null, applied ? null : 'The confirmation did not finish', api, 'applying');
+  }
 }
 
 /** Pending changes that can no longer be confirmed are closed: lapsed, preparer without finance edit, project gone. */
@@ -109,6 +169,7 @@ const shown = async (env: Env, rows: Change[]) => {
 
 /** The owner's changes waiting for them. */
 export async function ownerChanges(env: Env, ownerId: string, api?: WiseApi) {
+  await settleApplying(env, ownerId, api);
   const rows = (await env.DB.prepare("SELECT * FROM payout_changes WHERE owner_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 20").bind(ownerId).all<Change>()).results;
   return shown(env, await tidy(env, rows, api));
 }
@@ -118,18 +179,23 @@ export async function decideChange(env: Env, s: Pick<Settings, 'payout_recipient
   const row = await env.DB.prepare("SELECT * FROM payout_changes WHERE id = ? AND owner_id = ? AND status = 'pending'").bind(id, ownerId).first<Change>();
   if (!row) throw new AppError(404, 'Not found.', 'not_found');
   const [c] = await tidy(env, [row], api);
-  if (!c) throw new AppError(409, 'This change can no longer be confirmed. Ask for it to be prepared again.', 'payout_change_closed');
-  if (!accept) { await close(env, c, 'rejected', ownerId, null, api); return { status: 'rejected' }; }
+  const gone = () => new AppError(409, 'This change can no longer be confirmed. Ask for it to be prepared again.', 'payout_change_closed');
+  if (!c) throw gone();
+  if (!accept) { if (!await close(env, c, 'rejected', ownerId, null, api)) throw gone(); return { status: 'rejected' }; }
+  // claimed before anything changes: a reject (or a second confirm) arriving now finds it no longer pending (P1-24)
+  const claim = await env.DB.prepare("UPDATE payout_changes SET status = 'applying', decided_at = ?, decided_by = ? WHERE id = ? AND status = 'pending'").bind(now(), ownerId, c.id).run();
+  if (!claim.meta.changes) throw gone();
   try {
     if (c.kind === 'profile') await setProfile(env, ownerId, { ...(JSON.parse(c.payload) as ProfileFields), confirm: b.confirm, accept: b.accept }, s);
     else await applyRecipient(env, s, ownerId, JSON.parse(c.payload) as PreparedRecipient, api || wise(env));
   } catch (e) {
     const code = (e as AppError).code;
-    // a change that can never apply now is closed; one the owner can fix (their declarations) stays
-    if (code === 'payout_change_stale' || code === 'settlement_account_locked' || code === 'payout_details_locked' || code === 'payout_country' || code === 'payout_currency_closed') await close(env, c, 'void', null, (e as Error).message, api);
+    // a change that can never apply now is closed; one the owner can fix (their declarations) waits again
+    if (code === 'payout_change_stale' || code === 'settlement_account_locked' || code === 'payout_details_locked' || code === 'payout_country' || code === 'payout_currency_closed') await close(env, c, 'void', null, (e as Error).message, api, 'applying');
+    else await env.DB.prepare("UPDATE payout_changes SET status = 'pending', decided_at = NULL, decided_by = NULL WHERE id = ? AND status = 'applying'").bind(c.id).run();
     throw e;
   }
-  await close(env, c, 'confirmed', ownerId, null, api);
+  await end(env, c, 'confirmed', ownerId, null, 'applying');
   return { status: 'confirmed' };
 }
 
@@ -143,6 +209,7 @@ export async function memberPayoutView(env: Env, ownerId: string, projectId: str
     account: !p?.wise_recipient_id ? 'missing' : p.verification_status === 'passed' || p.verification_status === 'fallback_passed' ? 'ready' : 'checking',
   };
   if (!edit) return { status };
+  await settleApplying(env, ownerId, api);
   await tidy(env, (await env.DB.prepare("SELECT * FROM payout_changes WHERE owner_id = ? AND status = 'pending'").bind(ownerId).all<Change>()).results, api);
   const changes = (await env.DB.prepare('SELECT * FROM payout_changes WHERE owner_id = ? AND project_id = ? ORDER BY created_at DESC LIMIT 10').bind(ownerId, projectId).all<Change>()).results;
   return {

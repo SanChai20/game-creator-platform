@@ -6991,5 +6991,6 @@
   "Verify identity": "驗證身分",
   "Confirm your identity before you link a payout account: a photo of your passport or ID card and a short selfie, about 3 minutes on your phone or a computer with a camera. We keep only the result; the images stay with our verification partner.": "綁定收款帳戶前請先驗證身分：拍攝護照或身分證並錄一段簡短自拍，用手機或有鏡頭的電腦約需 3 分鐘。我們只保存驗證結果，圖片由驗證服務方保管。",
   "The amount you would receive changed. Check the new amount and confirm it.": "到帳金額已變更。請核對新金額後再確認。",
-  "Your earlier checkout could not be checked just now. Try again in a moment.": "暫時無法確認你先前開啟的結帳頁面，請稍後再試。"
+  "Your earlier checkout could not be checked just now. Try again in a moment.": "暫時無法確認你先前開啟的結帳頁面，請稍後再試。",
+  "Another change to these payout details is being prepared or applied. Try again in a moment.": "另一項收款資料變更正在提交或生效，請稍後再試。"
 }

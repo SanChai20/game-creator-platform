@@ -45,6 +45,7 @@ import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
 import { holdGameEarnings, riskAction, riskCase, riskMetrics, riskQueue } from '../risk-admin';
 import { recordSecurity, unlockPayouts } from '../safety';
+import { adminSensitive } from '../admin-confirm';
 
 export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
@@ -52,8 +53,6 @@ export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // money, grant access or change who can do what need a fresh proof it is the admin, as a sign-in from a new place does.
 // Also releases (publishing past a review or waiving a release rule), a game's status (removing or restoring it) and a
 // user's refund review (audit R01: every action that moves money, grants access or lifts a restriction).
-const CONFIRM = [/^\/purchases\/[^/]+\/refund$/, /^\/cases\//, /^\/refunds\//, /^\/grant-game$/, /^\/settings$/, /^\/users\/[^/]+$/, /^\/users\/[^/]+\/refund-review$/, /^\/stripe-sandbox\/clear$/, /^\/payouts\//, /^\/risk\/cases\/[^/]+\/action$/,
-  /^\/games\/[^/]+$/, /^\/games\/[^/]+\/release\//, /^\/reviews\//];
 admin.use('*', async (c, next) => {
   const me = requireAdmin(c as any);
   if (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS') return next();
@@ -61,7 +60,7 @@ admin.use('*', async (c, next) => {
   const s = await getSettings(c.env);
   if (s.admin_strong_auth && !me.totp_enabled_at && !(await c.env.DB.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(me.id).first()))
     throw new AppError(403, 'Admin changes need two-factor sign-in or a passkey on your account. Add one on your account page, then try again.', 'admin_strong_auth');
-  const sensitive = CONFIRM.some((re) => re.test(path));
+  const sensitive = adminSensitive(path);
   if (s.admin_strong_auth) {
     // Having a second factor on the account is not proof this sign-in used it (audit R01): every admin change needs a
     // sign-in that passed two-factor or a passkey at some point, and the sensitive ones a fresh one (ten minutes). The

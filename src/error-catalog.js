@@ -686,6 +686,7 @@ export const ERRORS = {
   "risk.appeal_more": "Tell us a little more (at least 10 characters).",
   "risk.appeal_open": "Your earlier request is still open. We will answer it first.",
   "payouts.own_payout": "Change your own payout details on your earnings page.",
+  "payouts.change_busy": "Another change to these payout details is being prepared or applied. Try again in a moment.",
   "payouts.change_closed": "This change can no longer be confirmed. Ask for it to be prepared again.",
   "payouts.change_stale": "The payout details changed since this account was entered. Enter the account again.",
   "payouts.details_locked": "Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.",
