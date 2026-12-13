@@ -1002,3 +1002,58 @@ for (const ahead of [20, 1000]) {
     assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM payouts WHERE status = 'held'").get().n, ahead, 'the holds stay held');
   });
 }
+
+test('R09 re-review: the same account linked again with a new check result that needs acceptance is checked again', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  const acct = { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } };
+  const first = await P.bindRecipient(env, S, 'u_maker', acct, wise);
+  assert.equal(first.verification_status, 'passed');
+  env.DB.sql.exec("UPDATE payout_profiles SET recipient_usable_at = 0");
+  const make = wise.createRecipient.bind(wise);
+  wise.createRecipient = async (a) => ({ ...(await make(a)), id: first.wise_recipient_id });
+  wise.verify = { outcome: 'PARTIAL_FAILURE', requiresAcceptance: true, quoteId: 'q2', resolvedName: 'M Maker' };
+  const again = await P.bindRecipient(env, S, 'u_maker', acct, wise);
+  assert.equal(again.wise_recipient_id, first.wise_recipient_id);
+  assert.deepEqual([again.verification_status, again.recipient_accept_required, again.recipient_accept_quote], ['review', 1, 'q2'], 'the new duty is recorded');
+  assert.equal(again.recipient_usable_at <= Date.now(), true, 'still no new wait for the same account');
+  assert.equal((await P.payoutGate(env, S, again))?.reason, 'recipient_review');
+  // the same answer once more, after an admin approved it (and accepted q2 at Wise): nothing is reopened
+  await P.recordChecks(env, 'u_admin', 'u_maker', { recipient: 'approve' }, wise);
+  const third = await P.bindRecipient(env, S, 'u_maker', acct, wise);
+  assert.deepEqual([third.verification_status, third.recipient_accept_required], ['passed', 0]);
+});
+
+test('R09 re-review: a fallback review of account A is not recorded on account B linked meanwhile', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '200000', accountNumber: '55779911' } }, wise);
+  env.DB.sql.exec("UPDATE payout_profiles SET verification_status = 'fallback', recipient_accept_required = 1, recipient_accept_quote = 'q_a', recipient_holder = legal_name, tier2_status = 'approved' WHERE user_id = 'u_maker'");
+  const pr = () => env.DB.sql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_maker'").get();
+  const a = pr().wise_recipient_id;
+  // while the admin's review of A is accepted at Wise, the creator links B
+  const accepting = Object.assign(Object.create(wise), { async acceptConfirmation(id, q) {
+    await wise.acceptConfirmation(id, q);
+    await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '200000', accountNumber: '11223344' } }, wise);
+    env.DB.sql.exec("UPDATE payout_profiles SET verification_status = 'review', recipient_accept_required = 1, recipient_accept_quote = 'q_b' WHERE user_id = 'u_maker'");
+  } });
+  await assert.rejects(P.recordChecks(env, 'u_admin', 'u_maker', { fallback_doc: true }, accepting), (e) => e.code === 'payout_state');
+  const b = pr();
+  assert.notEqual(b.wise_recipient_id, a);
+  assert.deepEqual([b.verification_status, b.recipient_accept_required, b.recipient_accept_quote, b.fallback_doc_reviewed_at], ['review', 1, 'q_b', null], 'B keeps its own open checks');
+});
+
+test('R09 re-review: an individual who becomes a company keeps none of the old tax form, document check or payout account', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tb_1', tax_signed_at = 1, tax_expires_at = 9e15, tin_match = 'matched', tier2_status = 'approved', tier2_ref = 'dd_1', tier2_at = 1 WHERE user_id = 'u_maker'");
+  const base = { legal_name: 'Sandbox Test Creator', country: 'GB', currency: 'GBP', confirm: true, accept: true };
+  // the same payee again keeps everything
+  await P.setProfile(env, 'u_maker', { ...base, entity: 'individual', tax_form: 'W-8BEN' });
+  let p = env.DB.sql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_maker'").get();
+  assert.deepEqual([p.tax_form_ref, p.tier2_status, !!p.wise_recipient_id], ['tb_1', 'approved', true]);
+  await P.setProfile(env, 'u_maker', { ...base, entity: 'company', tax_form: 'W-8BEN-E' });
+  p = env.DB.sql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_maker'").get();
+  assert.deepEqual([p.eligibility, p.tax_form_ref, p.tax_expires_at, p.tin_match, p.tier2_status, p.tier2_ref, p.wise_recipient_id], ['pending', null, null, 'unchecked', 'none', null, null]);
+});
