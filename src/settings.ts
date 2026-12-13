@@ -1,5 +1,5 @@
 import { PAYOUT_COUNTRIES_DEFAULT } from './regions';
-import { bad, type Env } from './env';
+import { AppError, bad, type Env } from './env';
 import { now } from './util';
 import { COMMISSION_NOTICE_DAYS, MIN_CHARGE_PENCE, commissionChangeAt } from './money';
 
@@ -346,7 +346,11 @@ async function checkCommissionChange(env: Env, patch: Record<string, unknown>): 
   const touched = Object.keys(patch);
   if (!touched.some((k) => RATE_KEYS.includes(k) || NEXT_KEYS.includes(k))) return;
   const cur = await getSettings(env, true);
-  const sold = !!(await env.DB.prepare("SELECT 1 FROM orders WHERE status != 'open' AND status != 'expired' AND commission_bps < 10000 LIMIT 1").first().catch(() => null));
+  // fails closed (external review 2026-12-13): a look-up that timed out used to count as "nothing sold yet", and an 8% to
+  // 12% change then applied at once. Without an answer nothing is saved and the admin is asked to try again.
+  let sold: boolean;
+  try { sold = !!(await env.DB.prepare("SELECT 1 FROM orders WHERE status != 'open' AND status != 'expired' AND commission_bps < 10000 LIMIT 1").first()); }
+  catch (e) { console.error('commission check: sales look-up failed', (e as Error).message); throw new AppError(503, 'Could not check past sales, so the commission was not changed. Try again.', 'commission_check_failed'); }
   if (sold && touched.some((k) => RATE_KEYS.includes(k) && Number(patch[k]) !== Number(cur[k as SettingKey])))
     throw bad('Commission rates change with notice: set the new rates and the date they apply from (at least 30 days ahead) under Commission change.');
   const date = String((patch.commission_change_on ?? cur.commission_change_on) || '').trim();

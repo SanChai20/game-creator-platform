@@ -245,12 +245,26 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
   return { finding: f, second, set_level: level, suspended: suspend, banned, removed, hidden, held };
 }
 
-/** Holds the earnings of a game's sales made since the creator's last withdrawal was sent (what is not yet withdrawn). */
+/**
+ * Holds the earnings of a game's sales that are not yet withdrawn. What was withdrawn comes off the creator's oldest sales
+ * first, as in a final settlement (src/settlement.ts): a sale only partly withdrawn still has earnings to hold (external
+ * review 2026-12-13: a £170 sale with £100 of it withdrawn kept its £70 available, because only sales made after the
+ * last withdrawal were held).
+ */
 async function holdGameEarnings(env: Env, creatorId: string, gameId: string, reason: string): Promise<number> {
-  const last = (await env.DB.prepare("SELECT MAX(COALESCE(funded_at, updated_at)) AS t FROM payouts WHERE user_id = ? AND status IN ('sent', 'delivered')").bind(creatorId).first<{ t: number | null }>())?.t || 0;
-  const rows = (await env.DB.prepare("SELECT id FROM purchases WHERE owner_id = ? AND project_id = ? AND status = 'paid' AND created_at > ? AND (risk_hold IS NULL OR risk_hold LIKE 'resolved:%')").bind(creatorId, gameId, last).all<{ id: string }>()).results;
-  for (const r of rows) await holdSale(env, 'game', r.id, reason);
-  return rows.length;
+  const paid = (await env.DB.prepare("SELECT COALESCE(SUM(amount_pence), 0) AS n FROM payouts WHERE user_id = ? AND funded_at IS NOT NULL AND status NOT IN ('returned', 'failed', 'canceled')").bind(creatorId).first<{ n: number }>())?.n || 0;
+  // every sale's share still credited, oldest first (GBP: the only currency paid out)
+  const shares = (await env.DB.prepare(`SELECT l.ref, SUM(l.amount_cents) AS left_, MIN(l.created_at) AS at, x.project_id, x.status, x.risk_hold FROM creator_ledger l JOIN purchases x ON x.id = l.ref
+      WHERE l.user_id = ? AND l.currency = 'gbp' GROUP BY l.ref ORDER BY at, l.ref`).bind(creatorId).all<{ ref: string; left_: number; at: number; project_id: string; status: string; risk_hold: string | null }>()).results;
+  let withdrawn = paid, n = 0;
+  for (const r of shares) {
+    const covered = Math.min(Math.max(0, r.left_), withdrawn);
+    withdrawn -= covered;
+    if (r.project_id !== gameId || r.status !== 'paid' || r.left_ - covered <= 0 || (r.risk_hold && !r.risk_hold.startsWith('resolved:'))) continue;
+    await holdSale(env, 'game', r.ref, reason);
+    n++;
+  }
+  return n;
 }
 
 /** Puts the creator's payout recipients, identity reference and own cards on the permanent ban list (design §8.6). */

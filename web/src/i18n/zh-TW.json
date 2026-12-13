@@ -6745,6 +6745,7 @@
   "This skill stopped being for sale before your payment went through, so your payment was refunded in full.": "這項技能在你付款完成前已停止銷售，你的付款已全額退回。",
   "This skill stopped being for sale before your payment went through, so your payment is being refunded in full.": "這項技能在你付款完成前已停止銷售，你的付款正在全額退回。",
   "Your checkout is already opening. Try again in a moment.": "你的結帳頁面正在開啟，請稍後再試。",
+  "Could not check past sales, so the commission was not changed. Try again.": "無法核對過往銷售，佣金未變更。請重試。",
   "Changed": "已修改",
   "Use default": "恢復預設",
   "Not a model id, skipped: {ids}": "不是模型 ID，已略過：{ids}",
