@@ -347,7 +347,7 @@ async function fxLater(env: Env, id: string, never: boolean, why: string): Promi
 }
 
 /** Emails the admins when a refund failed; the Admin Money page lists failures until one is resolved. */
-async function refundFailedAlert(env: Env): Promise<void> {
+export async function refundFailedAlert(env: Env): Promise<void> {
   await refundFailedMail(env).catch((e) => console.error('refund failure alert not sent', (e as Error).message));
 }
 

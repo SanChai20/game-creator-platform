@@ -131,7 +131,10 @@ export async function bookLicenseChange(env: Env, paymentId: string, kind: 'lice
 /**
  * Books each refund of a paid license sale once, from Stripe's own refunds (stripe_refunds): the refunded part out of
  * Stripe's balance against licence revenue, tax in proportion (re-verification F16, 10 LC5q). A partial refund keeps the
- * license; a refund that later fails is put back. A duplicate payment booked with its refund already adds nothing.
+ * license; a refund that later fails is put back, line for line as it was booked. A duplicate payment booked with its
+ * refund already adds nothing. Tax follows the running total (audit R03 re-review): each refund books the tax due on
+ * everything refunded so far less what is already booked, so the last refund leaves no penny on the tax or licence
+ * accounts, however the refunds were split.
  */
 export async function bookLicenseRefunds(env: Env, paymentId: string, pi: string): Promise<number> {
   const sale = (await env.DB.prepare('SELECT account, amount FROM finance_journal WHERE entry = ?').bind(`${paymentId}:license_sale`).all<{ account: string; amount: number }>()).results;
@@ -139,17 +142,71 @@ export async function bookLicenseRefunds(env: Env, paymentId: string, pi: string
   const amount = sale.find((x) => x.account === 'stripe_clearing')?.amount || 0, tax = -(sale.find((x) => x.account === 'tax_payable')?.amount || 0);
   if (amount <= 0) return 0;
   const refunds = (await env.DB.prepare("SELECT id, amount, status FROM stripe_refunds WHERE payment_intent = ? AND COALESCE(lower(currency), ?2) = ?2 ORDER BY created_at, id").bind(pi, CURRENCY).all<{ id: string; amount: number; status: string }>()).results;
-  const booked = new Set((await env.DB.prepare("SELECT DISTINCT kind FROM finance_journal WHERE ref = ? AND kind LIKE 'license_refund%'").bind(paymentId).all<{ kind: string }>()).results.map((x) => x.kind));
+  const rows = (await env.DB.prepare("SELECT kind, account, amount FROM finance_journal WHERE ref = ? AND kind LIKE 'license_refund%'").bind(paymentId).all<{ kind: string; account: string; amount: number }>()).results;
+  const booked = new Map<string, [string, number][]>();
+  for (const x of rows) booked.set(x.kind, [...(booked.get(x.kind) || []), [x.account, x.amount]]);
+  // what the refunds booked so far add up to: money out of Stripe's balance, and the tax taken back with it
+  let out = -rows.filter((x) => x.account === 'stripe_clearing').reduce((n, x) => n + x.amount, 0);
+  let taxOut = rows.filter((x) => x.account === 'tax_payable').reduce((n, x) => n + x.amount, 0);
   const stmts = [];
   for (const r of refunds) {
-    const part = Math.max(0, Math.min(amount, r.amount)), t = Math.round(tax * part / amount);
-    const lines: [string, number][] = [['stripe_clearing', -part], ['tax_payable', t], ['platform_license', part - t]];
-    if (r.status === 'succeeded' && !booked.has(`license_refund:${r.id}`)) stmts.push(...journal(env, paymentId, `license_refund:${r.id}`, lines, { evidence: `stripe refund ${r.id}` }));
-    else if ((r.status === 'failed' || r.status === 'canceled') && booked.has(`license_refund:${r.id}`) && !booked.has(`license_refund_failed:${r.id}`))
-      stmts.push(...journal(env, paymentId, `license_refund_failed:${r.id}`, lines.map(([a, v]) => [a, -v] as [string, number]), { evidence: `stripe refund ${r.id} ${r.status}` }));
+    const kind = `license_refund:${r.id}`, back = `license_refund_failed:${r.id}`;
+    if (r.status === 'succeeded' && !booked.has(kind)) {
+      const part = Math.max(0, Math.min(amount - out, r.amount));
+      if (!part) continue;
+      const t = out + part >= amount ? tax - taxOut : Math.round(tax * (out + part) / amount) - taxOut;
+      const lines: [string, number][] = [['stripe_clearing', -part], ['tax_payable', t], ['platform_license', part - t]];
+      stmts.push(...journal(env, paymentId, kind, lines, { evidence: `stripe refund ${r.id}` }));
+      booked.set(kind, lines); out += part; taxOut += t;
+    } else if ((r.status === 'failed' || r.status === 'canceled') && booked.has(kind) && !booked.has(back)) {
+      const lines = booked.get(kind)!;
+      stmts.push(...journal(env, paymentId, back, lines.map(([a, v]) => [a, -v] as [string, number]), { evidence: `stripe refund ${r.id} ${r.status}` }));
+      booked.set(back, lines);
+      out += lines.find(([a]) => a === 'stripe_clearing')?.[1] || 0;
+      taxOut -= lines.find(([a]) => a === 'tax_payable')?.[1] || 0;
+    }
   }
   if (stmts.length) await env.DB.batch(stmts);
   return stmts.length;
+}
+
+/**
+ * A creator license payment follows Stripe's refunds on it, from any refund event (audit R03 re-review): each refund is
+ * booked as it succeeds or fails; the grant ends once the whole payment has been refunded; a payment given back as a
+ * duplicate ('refunding') is closed as refunded only then; and a grant ended by a refund that later failed comes back,
+ * unless the account meanwhile holds another valid license, in which case an admin is told (both payments stay with the
+ * platform). Returns the account whose license may have changed. `total` is the charge's own amount when known.
+ */
+export async function followLicenseRefunds(env: Env, pay: { id: string; user_id: string; status: string; amount_cents: number; currency: string | null }, pi: string, total?: number, alert?: (lines: string[]) => Promise<unknown>): Promise<'revoked' | 'refunded' | 'restored' | 'none'> {
+  await bookLicenseRefunds(env, pay.id, pi);
+  const cur = String(pay.currency || CURRENCY).toLowerCase(), whole = total && total > 0 ? total : pay.amount_cents;
+  const ok = (await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM stripe_refunds WHERE payment_intent = ?1 AND status = 'succeeded' AND COALESCE(lower(currency), ?2) = ?2").bind(pi, cur).first<{ n: number }>())?.n || 0;
+  if (whole > 0 && ok >= whole) {
+    if (pay.status === 'refunding') {
+      const r = await env.DB.prepare("UPDATE payments SET status = 'refunded' WHERE id = ? AND status = 'refunding'").bind(pay.id).run();
+      return r.meta.changes ? 'refunded' : 'none';
+    }
+    if (pay.status !== 'paid') return 'none';
+    const r = await env.DB.prepare("UPDATE payments SET status = 'refunded' WHERE id = ? AND status = 'paid'").bind(pay.id).run();
+    if (!r.meta.changes) return 'none';
+    await syncLicense(env, pay.user_id);
+    return 'revoked';
+  }
+  // Not refunded in full. A grant this module ended (a refund that has since failed is on record, and the refund was not
+  // booked the old all-at-once way) is given back, if that leaves the account with one valid license.
+  if (pay.status !== 'refunded') return 'none';
+  const failed = await env.DB.prepare("SELECT 1 FROM stripe_refunds WHERE payment_intent = ? AND status IN ('failed', 'canceled')").bind(pi).first();
+  if (!failed || await env.DB.prepare('SELECT 1 FROM finance_journal WHERE entry = ?').bind(`${pay.id}:license_refund`).first()) return 'none';
+  const other = await env.DB.prepare("SELECT 1 FROM payments WHERE user_id = ? AND kind = 'creator_fee' AND status = 'paid' AND id != ? AND (plan IS NOT 'term' OR expires_at > ?)").bind(pay.user_id, pay.id, now()).first();
+  if (other) {
+    const r = await env.DB.prepare("UPDATE payments SET status = 'refund_failed' WHERE id = ? AND status = 'refunded'").bind(pay.id).run();
+    if (r.meta.changes && alert) await alert([`The refund of creator license payment ${pay.id} (${pi}) failed after the license had ended.`, 'The account holds another valid license, so this grant was not given back. Both payments stay with the platform: refund one of them.']).catch(() => 0);
+    return 'none';
+  }
+  const r = await env.DB.prepare("UPDATE payments SET status = 'paid' WHERE id = ? AND status = 'refunded'").bind(pay.id).run();
+  if (!r.meta.changes) return 'none';
+  await syncLicense(env, pay.user_id);
+  return 'restored';
 }
 
 /** Takes an account's license away (admin): every grant is marked revoked, the payments stay on record. */
