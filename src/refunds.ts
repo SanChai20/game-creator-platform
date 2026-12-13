@@ -222,7 +222,7 @@ export interface StripeRefund { id?: string; status?: string | null; amount?: nu
  * even one whose state is not new. `estimate` marks an amount we worked out ourselves (Stripe's answer had none): it is
  * kept only until Stripe reports the real one.
  */
-export async function recordStripeRefund(env: Env, r: StripeRefund, by?: 'buyer' | 'admin' | 'stripe', o: { estimate?: boolean } = {}): Promise<{ pi: string | null; newlyFailed: boolean }> {
+export async function recordStripeRefund(env: Env, r: StripeRefund, by?: 'buyer' | 'admin' | 'stripe', o: { estimate?: boolean; tries?: number } = {}): Promise<{ pi: string | null; newlyFailed: boolean }> {
   const pi = typeof r.payment_intent === 'string' ? r.payment_intent : r.payment_intent?.id || null;
   const status = String(r.status || 'pending').slice(0, 20);
   if (!r.id || !pi || !(status in RANK)) return { pi, newlyFailed: false };
@@ -239,9 +239,12 @@ export async function recordStripeRefund(env: Env, r: StripeRefund, by?: 'buyer'
   if (!o.estimate && amount > 0 && (amount !== cur.amount || (currency && currency !== cur.currency)))
     await env.DB.prepare('UPDATE stripe_refunds SET amount = ?, currency = COALESCE(?, currency), updated_at = ? WHERE id = ?').bind(amount, currency, t, r.id).run();
   if (status === cur.status || RANK[status] <= (RANK[cur.status] ?? 0)) return { pi, newlyFailed: false };
-  // forward only, guarded on the state read: two events at once move it once
+  // forward only, guarded on the state read: two events at once move it once. A guard that missed means another event
+  // moved it meanwhile: the state is read again and this one applies if it is still further along (audit R14 re-review:
+  // succeeded and failed arriving together left it succeeded, although failed ranks after it)
   const u = await env.DB.prepare('UPDATE stripe_refunds SET status = ?, failure_reason = ?, updated_at = ?, failed_at = ? WHERE id = ? AND status = ?')
     .bind(status, FAILED.has(status) ? String(r.failure_reason || status).slice(0, 80) : null, t, FAILED.has(status) ? t : null, r.id, cur.status).run();
+  if (!u.meta.changes && (o.tries ?? 0) < 5) return recordStripeRefund(env, r, by, { ...o, tries: (o.tries ?? 0) + 1 });
   return { pi, newlyFailed: !!u.meta.changes && FAILED.has(status) };
 }
 
@@ -271,7 +274,9 @@ export async function settleStripeRefunds(env: Env, pi: string, chargeAmount?: n
     // the full refund did not stay successful: the money is still with the platform, so the sale counts again
     if (!(await restoreRefund(env, p.id))) return 'none';
     await env.DB.prepare("UPDATE refund_requests SET status = 'pending', review_reason = 'refund_failed', decided_by = NULL WHERE purchase_id = ? AND status IN ('refunded', 'refunding')").bind(p.id).run();
-    if (done > 0) await partialRefund(env, pi, done);
+    // the sale is paid again at the partial total it had before the full refund; what has succeeded now may be less (a
+    // partial refund that failed too), even nothing, so the total is set to it either way (audit R14 re-review)
+    await partialRefund(env, pi, done);
     // a dispute hold reopened by the restore is brought in line with the dispute as Stripe has it now: if the inquiry
     // closed meanwhile, no further event would ever release it (2026-12-12 re-verification, N8)
     const back = await env.DB.prepare('SELECT dispute_ref FROM purchases WHERE id = ?1 AND dispute_open_at IS NOT NULL UNION ALL SELECT dispute_ref FROM skill_purchases WHERE id = ?1 AND dispute_open_at IS NOT NULL').bind(p.id).first<{ dispute_ref: string | null }>();
@@ -282,8 +287,15 @@ export async function settleStripeRefunds(env: Env, pi: string, chargeAmount?: n
     return 'restored';
   }
   if (done >= total) return (await refundPurchase(env, { id: p.id })) ? 'refunded' : 'none';
-  // a partial refund that failed after it had succeeded lowers the total again (audit R14/E04): the share comes back
-  if (done !== (p.refunded_cents || 0) && (await partialRefund(env, pi, done))) return 'partial';
+  // a partial refund that failed after it had succeeded lowers the total again (audit R14/E04): the share comes back.
+  // The change is guarded on the total read; when another event changed it meanwhile, the total is read again, so the
+  // sale ends at what has succeeded whichever event commits last.
+  for (let n = 0, cur = p.refunded_cents || 0; n < 3 && done !== cur; n++) {
+    if (await partialRefund(env, pi, done)) return 'partial';
+    const now_ = await env.DB.prepare("SELECT refunded_cents, status FROM purchases WHERE id = ?1 UNION ALL SELECT refunded_cents, status FROM skill_purchases WHERE id = ?1").bind(p.id).first<{ refunded_cents: number; status: string }>();
+    if (!now_ || now_.status !== 'paid') break;
+    cur = now_.refunded_cents || 0;
+  }
   return 'none';
 }
 
@@ -488,6 +500,20 @@ const insertRequest = (env: Env, a: { id: string; p: PurchaseRow; status: 'pendi
     .bind(a.id, a.p.id, a.p.user_id, a.p.project_id, a.p.owner_id, a.p.price_cents, a.status, a.note, a.played, a.p.created_at, a.review, a.by, a.t, a.origin).run();
 
 /**
+ * A chargeback in progress decides the money, and Stripe refuses a refund on it (charge_disputed); an inquiry (warning_*)
+ * can still be refunded, which closes it. Read from Stripe; if it cannot be read, the refund is tried (F4), and Stripe
+ * refuses it if the dispute is formal. Every refund entry point asks this same question (audit R14 re-review): the buyer,
+ * an admin approving a request or refunding directly, a creator from a purchase-help case, and a takedown.
+ */
+async function refusedWhileDisputed(env: Env, p: PurchaseRow): Promise<void> {
+  const pd = p as PurchaseRow & { dispute_open_at?: number | null; dispute_ref?: string | null };
+  if (!(pd.dispute_open_at && pd.dispute_ref && p.payment_intent)) return;
+  const d = await stripe<{ status?: string }>(env, 'GET', `/disputes/${encodeURIComponent(pd.dispute_ref)}`).catch(() => null);
+  if (d?.status && !String(d.status).startsWith('warning_') && !['won', 'lost', 'prevented'].includes(d.status))
+    throw new AppError(409, 'This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.', 'refund_disputed');
+}
+
+/**
  * A buyer refunds one of their game purchases. Checks the policy on the server and refunds at once when the platform can
  * settle it by itself; otherwise records a request for an admin. Returns what happened.
  */
@@ -498,14 +524,7 @@ export async function requestRefund(env: Env, s: RefundSettings, userId: string,
     throw notFound('No such purchase.');
   }
   if (p.gifted_by) throw new AppError(409, 'Gifted games are non-refundable.', 'gift_non_refundable');
-  // A chargeback in progress decides the money, and Stripe refuses a refund on it (charge_disputed); an inquiry
-  // (warning_*) can still be refunded, which closes it. Read from Stripe; if it cannot be read, the refund is tried (F4).
-  const pd = p as PurchaseRow & { dispute_open_at?: number | null; dispute_ref?: string | null };
-  if (pd.dispute_open_at && pd.dispute_ref && p.payment_intent) {
-    const d = await stripe<{ status?: string }>(env, 'GET', `/disputes/${encodeURIComponent(pd.dispute_ref)}`).catch(() => null);
-    if (d?.status && !String(d.status).startsWith('warning_') && !['won', 'lost', 'prevented'].includes(d.status))
-      throw new AppError(409, 'This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.', 'refund_disputed');
-  }
+  await refusedWhileDisputed(env, p);
   const t = now(), st = (await refundStates(env, s, userId, [p], t)).get(p.id)!;
   if (st.request) throw new AppError(409, st.request.status === 'pending' ? 'You already asked for a refund of this game. We will email you when it is decided.' : 'A refund was already made or requested for this purchase.', 'refund_requested');
   if (!st.refundable) throw new AppError(409, `This game cannot be refunded: ${st.reasons.map((r) => reasonText(s, r)).join(' ')}`, 'not_refundable', st.reasons.join(','));
@@ -555,6 +574,7 @@ export async function decideRefund(env: Env, s: RefundSettings, adminId: string,
     await env.DB.prepare(`UPDATE refund_requests SET status = 'closed', decided_by = ?, decided_at = ? WHERE id = ? AND ${claimable()}`).bind('admin:' + adminId, now(), r.id).run();
     throw new AppError(409, 'That purchase was already refunded or disputed, so the request was closed.', 'not_paid');
   }
+  await refusedWhileDisputed(env, p);
   await env.DB.prepare(`UPDATE refund_requests SET decided_by = ?, decision_note = ? WHERE id = ? AND ${claimable()}`).bind('admin:' + adminId, msg, r.id).run();
   if (await settleRefund(env, s, p, r.id, 'admin', pay) === 'refunded') await Promise.all([refundDecidedMail(env, r.id, origin).catch(() => false), saleRefundedMail(env, r.id, origin).catch(() => false)]);
   return 'refunded';
@@ -574,6 +594,7 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
   // game back and the creator's credit like any refund
   if (p.gifted_by && as === 'creator') throw new AppError(409, 'Gifted games are non-refundable.', 'gift_non_refundable');
   if (p.gifted_by) throw new AppError(409, 'Gifted games are non-refundable. If a refund is required by law, refund the payment in the Stripe Dashboard: access and the creator\'s credit follow it.', 'gift_non_refundable');
+  await refusedWhileDisputed(env, p);
   const open = await env.DB.prepare(`SELECT id FROM refund_requests WHERE purchase_id = ? AND ${claimable()}`).bind(p.id).first<{ id: string }>();
   let id = open?.id;
   if (!id) {

@@ -30,7 +30,7 @@ import { applyDispute, journal, earlyFraudWarning, type StripeDispute, freeSkill
 import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
-import { autoRefundSmall, gameRefundState, purchaseHistory, recordStripeRefund, refundFailedAlert, requestRefund, stripePay, syncRefund, syncStripeRefunds, type StripeRefund } from '../refunds';
+import { autoRefundSmall, gameRefundState, purchaseHistory, recordStripeRefund, refundFailedAlert, requestRefund, settleStripeRefunds, stripePay, syncRefund, syncStripeRefunds, type StripeRefund } from '../refunds';
 import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, CASE_FILTERS, creatorCases, creatorRefund, type CaseFilter, creatorWrite, escalate, saveDraft } from '../purchase-help';
 import { liveSkill, setSkillPrice, skillCopied, skillCoverage, skillLangCodes, skillSalesOf, storeItem, storeList } from '../skills';
 import { enqueue } from '../pipeline';
@@ -2395,7 +2395,27 @@ async function blockedRefund(env: Env, session: any, pi: string | null): Promise
 
 /** Applies a paid Checkout Session (always on the platform's own Stripe account). Safe to call more than once for the
  *  same session. */
+/**
+ * Records a paid Checkout Session, then applies any refund Stripe already reported for its payment (audit R14 re-review):
+ * refund events can arrive before checkout.session.completed, and then found no sale to apply to. They are kept in
+ * stripe_refunds, so the sale recorded now is brought in line with them without waiting for another event.
+ */
 async function applySession(env: Env, session: any): Promise<string> {
+  const out = await recordSession(env, session);
+  const pi = typeof session?.payment_intent === 'string' ? session.payment_intent : session?.payment_intent?.id || null;
+  if (pi && ['game', 'gift', 'skill', 'creator_fee'].includes(out) && await env.DB.prepare('SELECT 1 FROM stripe_refunds WHERE payment_intent = ?').bind(pi).first()) {
+    if (out === 'creator_fee') {
+      const pay = await env.DB.prepare("SELECT id, user_id, status, amount_cents, currency FROM payments WHERE provider_ref = ? AND kind = 'creator_fee'").bind(session.id).first<{ id: string; user_id: string; status: string; amount_cents: number; currency: string | null }>();
+      if (pay) await followLicenseRefunds(env, pay, pi, session.amount_total || undefined, (lines) => moneyAlertMail(env, 'a failed license refund met another license', lines));
+    } else {
+      await env.DB.prepare('UPDATE stripe_refunds SET purchase_id = (SELECT id FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT id FROM skill_purchases WHERE payment_intent = ?1 LIMIT 1) WHERE payment_intent = ?1 AND purchase_id IS NULL').bind(pi).run();
+      await settleStripeRefunds(env, pi);
+    }
+  }
+  return out;
+}
+
+async function recordSession(env: Env, session: any): Promise<string> {
   if (!session || session.payment_status !== 'paid') return 'unpaid';
   const m = session.metadata || {};
   const pi = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id || null;
