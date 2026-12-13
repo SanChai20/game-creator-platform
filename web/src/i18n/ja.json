@@ -6740,5 +6740,7 @@
   "First payment: Alipay sends you a notification. Open it and link a bank card within 72 hours, or the payment is cancelled and the amount returns to your earnings. Alipay may also ask for your ID within 24 hours.": "初回の受け取り：Alipay から通知が届きます。72 時間以内に開いて銀行カードを連携してください。期限を過ぎると支払いは取り消され、金額は収益に戻ります。Alipay から 24 時間以内に身分証の提出を求められる場合もあります。",
   "Limits: at most 50,000 CNY per withdrawal and 300,000 CNY a year per person, counting what you receive from other services too.": "上限：1 回の出金は最大 50,000 人民元、1 人あたり年間 300,000 人民元まで（他のサービスからの受け取りも含みます）。",
   "For Alipay: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.": "Alipay の場合：身分証と同じ氏名をピンインで、姓を先に（例：ZHANG Xiaoming）。",
-  "The phone number or email you sign in to Alipay with": "Alipay のログインに使う電話番号またはメールアドレス"
+  "The phone number or email you sign in to Alipay with": "Alipay のログインに使う電話番号またはメールアドレス",
+  "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.": "ゲームを販売する前に、税務フォームを提出し、こちらで登録されるまでお待ちください。無料ゲームには不要です。",
+  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "ゲームを販売する前に、本人確認（身分証明書と自撮り）を完了してください。無料ゲームには不要です。"
 }

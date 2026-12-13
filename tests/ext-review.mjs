@@ -304,6 +304,34 @@ test('a first content finding holds what is left of a sale only partly withdrawn
   assert.equal((await P.balanceOf(env, 'u_maker')).available, 0, 'its remaining £70 is no longer available');
 });
 
+test('exact freeze (owner decision 2026-12-13): a first finding holds £70 of a £170 sale with £100 withdrawn, and the creator\'s other £50 stays available', async () => {
+  const env = await wiseWorld();
+  env.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g2', 'u_maker', 'g2', 'Other', 'live', 1000, 0, 0)");
+  await E.recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 20000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_big', paymentIntent: 'pi_big' });
+  env.DB.sql.exec("UPDATE creator_ledger SET amount_cents = 17000, available_at = 0, created_at = 1"); env.DB.sql.exec("UPDATE purchases SET created_at = 1");
+  env.DB.sql.exec("INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, final, requested_at, updated_at, funded_at, sent_at) VALUES ('po_1', 'u_maker', 10000, 0, 10000, 'sent', 'r1', 'GBP', 0, 2, 3, 3, 3)");
+  env.DB.sql.exec("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'payout', -10000, 'po_1', 'Withdrawal', 2, 2, 'gbp', 'payout:po_1')");
+  // a later sale of the other game: £50, cleared
+  env.DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_b2', 'b2@buyer.test', 'B2', '', 'user', 'active', 0)");
+  await E.recordPurchase(env, S, { userId: 'u_b2', projectId: 'g2', ownerId: 'u_maker', title: 'Other', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_g2', paymentIntent: 'pi_g2' });
+  const g2 = env.DB.sql.prepare("SELECT id FROM purchases WHERE project_id = 'g2'").get().id;
+  env.DB.sql.exec(`UPDATE creator_ledger SET amount_cents = 5000, available_at = 0, created_at = 5 WHERE ref = '${g2}'`);
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 12000);
+  await RA.riskAction(env, S, 'admin', 'u_maker', { action: 'finding', finding: 'content_first', game: 'g1', note: 'policy breach' });
+  const b = await P.balanceOf(env, 'u_maker');
+  assert.equal(b.available, 5000, 'only the £70 left of the sale is held; the other game\'s £50 is not pressed by it (was £0)');
+  assert.equal(b.held, 7000);
+  assert.equal(env.DB.sql.prepare("SELECT hold_free_pence FROM purchases WHERE payment_intent = 'pi_big'").get().hold_free_pence, 10000);
+  // the per-sale allocation agrees with the balance
+  const SET = await import('../src/settlement.ts');
+  const al = await SET.allocation(env, S, 'u_maker');
+  const big = al.sales.find((x) => x.ref === env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_big'").get().id);
+  assert.equal(big.paid, 10000); assert.equal(big.held + big.now + big.reserve + big.clearing, 7000);
+  // released: everything counts again, nothing counted twice
+  await P.releaseRiskHold(env, 'game', env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_big'").get().id, 'cleared');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 12000);
+});
+
 test('a commission change from 8% to 12% is refused when the past-sales look-up times out, not applied', async () => {
   const env = await sale();
   const ST = await import('../src/settings.ts');
@@ -373,4 +401,40 @@ test('a quote refresh left waiting with nothing reserved (the Worker stopped bef
   assert.notEqual(again.id, q.id);
   assert.equal(payout(env, q.id).status, 'canceled');
   balanced(env);
+});
+
+// ---- owner decisions, 2026-12-13: who can sell a paid game ----------------------------------------------------------
+test('selling needs a tax form on record and, when asked for, a passed identity check; a payout account is not needed', async () => {
+  const env = await sale();
+  await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'seller_setup_required');
+  // payee details given, no payout account linked, no tax form recorded yet
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 1, 1)");
+  await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'tax_form_required');
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tf_1'");
+  await E.requireSeller(env, 'u_maker');
+  assert.equal(env.DB.sql.prepare("SELECT wise_recipient_id FROM payout_profiles").get().wise_recipient_id, null, 'no payout account, and still a seller');
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_status = 'rejected'");
+  await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'tax_form_required');
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_status = 'approved', tier2_status = 'required'");
+  await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'identity_check_required');
+  env.DB.sql.exec("UPDATE payout_profiles SET tier2_status = 'rejected'");
+  await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'identity_check_required');
+  env.DB.sql.exec("UPDATE payout_profiles SET tier2_status = 'approved'");
+  await E.requireSeller(env, 'u_maker');
+  // the sandbox test creator has no form, only against the sandbox
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = NULL, eligibility_source = 'fixture'");
+  await E.requireSeller({ ...env, WISE_API_BASE: 'mock' }, 'u_maker');
+  await assert.rejects(E.requireSeller({ ...env, WISE_API_BASE: 'https://api.wise.com' }, 'u_maker'), (e) => e.code === 'tax_form_required');
+});
+
+test('a paid game does not go live (or come back) without the tax form; checkout and the store check the same', async () => {
+  const gate = src('release-gate.ts');
+  assert.match(gate, /id: 'seller'.*modes: \['publish', 'rollback', 'restore'\], waivable: false/);
+  assert.match(gate, /p\.price_cents > 0 \? await sellerBlock\(env, p\.owner_id\) : null/);
+  const api = src('routes/api.ts');
+  assert.match(api, /o\.status === 'active' && !!o\.payout_ready && !saleStopped\(o\.hidden_reason, o\.finding_level\) && !\(await sellerBlock\(env, o\.owner_id\)\)/);
+  // a suspended creator: no new checkout opens (sellerOf), but a late payment of one already open is fulfilled; only a
+  // sanctions match or an L4 finding gives it back
+  assert.match(api, /async function sellerBarred[\s\S]{0,300}sanctions_status = 'blocked'[\s\S]{0,120}finding_level >= 4/);
+  assert.doesNotMatch(api.slice(api.indexOf('async function sellerBarred'), api.indexOf('async function applySession')), /status != 'active'|suspended/);
 });

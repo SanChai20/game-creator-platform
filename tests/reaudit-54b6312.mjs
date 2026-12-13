@@ -104,7 +104,7 @@ test('R04: dismissing reports never lifts a hiding for a confirmed finding or a 
 test('R04/E07: a payee the review turned down cannot set a price or sell; a review still pending is the owner\'s launch decision', async () => {
   const env = world();
   await assert.rejects(requireSeller(env, 'u_maker'), (e) => e.code === 'seller_setup_required');
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, eligibility, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 'pending', 1, 1)");
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, tax_form_ref, currency, eligibility, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'GB', 'W-8BEN', 'tf_1', 'GBP', 'pending', 1, 1)");
   await requireSeller(env, 'u_maker');
   env.DB.sql.exec("UPDATE payout_profiles SET eligibility = 'rejected'");
   await assert.rejects(requireSeller(env, 'u_maker'), (e) => e.code === 'seller_ineligible');

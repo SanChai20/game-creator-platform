@@ -6740,5 +6740,7 @@
   "First payment: Alipay sends you a notification. Open it and link a bank card within 72 hours, or the payment is cancelled and the amount returns to your earnings. Alipay may also ask for your ID within 24 hours.": "첫 수령: 알리페이에서 알림이 옵니다. 72시간 안에 열어 은행 카드를 연결하지 않으면 지급이 취소되고 금액은 수익으로 돌아옵니다. 알리페이가 24시간 안에 신분증 제출을 요청할 수도 있습니다.",
   "Limits: at most 50,000 CNY per withdrawal and 300,000 CNY a year per person, counting what you receive from other services too.": "한도: 출금 1회 최대 50,000위안, 1인당 연간 최대 300,000위안(다른 서비스에서 받은 금액 포함).",
   "For Alipay: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.": "알리페이: 신분증과 같은 이름을 병음으로, 성을 먼저 입력하세요. 예: ZHANG Xiaoming",
-  "The phone number or email you sign in to Alipay with": "알리페이에 로그인할 때 쓰는 휴대폰 번호 또는 이메일"
+  "The phone number or email you sign in to Alipay with": "알리페이에 로그인할 때 쓰는 휴대폰 번호 또는 이메일",
+  "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.": "게임을 판매하기 전에 세금 양식을 제출하고 등록될 때까지 기다려 주세요. 무료 게임은 필요하지 않습니다.",
+  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "게임을 판매하기 전에 본인 확인(신분증과 셀카)을 완료해 주세요. 무료 게임은 필요하지 않습니다."
 }

@@ -23,8 +23,8 @@ export async function riskQueue(env: Env, o: { shadow?: boolean } = {}) {
   const rows = (await env.DB.prepare(`SELECT c.*, u.name, u.email,
       (SELECT COUNT(*) FROM risk_signals s WHERE s.creator_id = c.creator_id AND s.status IN ('active', 'confirmed') AND s.redline = 1 AND s.strength != 'weak' AND s.shadow = 0) AS redlines,
       (SELECT GROUP_CONCAT(code, ',') FROM risk_signals s WHERE s.creator_id = c.creator_id AND s.status IN ('active', 'confirmed') AND (s.shadow = 0 OR ?1)) AS codes,
-      (SELECT COALESCE(SUM(net_cents), 0) FROM purchases WHERE owner_id = c.creator_id AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' AND status = 'paid')
-        + (SELECT COALESCE(SUM(net_cents), 0) FROM skill_purchases WHERE owner_id = c.creator_id AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' AND status = 'paid') AS held_pence,
+      (SELECT COALESCE(SUM(MAX(0, net_cents - hold_free_pence)), 0) FROM purchases WHERE owner_id = c.creator_id AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' AND status = 'paid')
+        + (SELECT COALESCE(SUM(MAX(0, net_cents - hold_free_pence)), 0) FROM skill_purchases WHERE owner_id = c.creator_id AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' AND status = 'paid') AS held_pence,
       (SELECT COUNT(*) FROM risk_appeals a WHERE a.creator_id = c.creator_id AND a.status = 'open') AS appeals
     FROM risk_cases c LEFT JOIN users u ON u.id = c.creator_id
     WHERE c.level >= 1 OR (?1 AND c.shadow_level >= 1) OR EXISTS (SELECT 1 FROM risk_appeals a WHERE a.creator_id = c.creator_id AND a.status = 'open') OR held_pence > 0
@@ -261,7 +261,8 @@ async function holdGameEarnings(env: Env, creatorId: string, gameId: string, rea
     const covered = Math.min(Math.max(0, r.left_), withdrawn);
     withdrawn -= covered;
     if (r.project_id !== gameId || r.status !== 'paid' || r.left_ - covered <= 0 || (r.risk_hold && !r.risk_hold.startsWith('resolved:'))) continue;
-    await holdSale(env, 'game', r.ref, reason);
+    // exactly what is left of it (owner decision 2026-12-13): £70 of a £170 sale of which £100 was withdrawn
+    await holdSale(env, 'game', r.ref, reason, covered);
     n++;
   }
   return n;

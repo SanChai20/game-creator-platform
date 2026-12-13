@@ -415,3 +415,18 @@ test('R19: a report whose phone and tablet pass is an empty list, or that has no
   assert.equal(cur.ok, false); assert.match(cur.problems.join(' '), /content review/);
   assert.equal(currentChecks(noContent.v, { ...S, content_check: false }).ok, true, 'not while the platform has the content review off');
 });
+
+test('a paid game goes live only once its creator has a tax form on record (sanchai, 2026-12-13); a free game needs none', async () => {
+  const w = world();
+  assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'free: nothing asked');
+  w.DB.sql.exec("UPDATE projects SET price_cents = 499"); w.p.price_cents = 499;
+  let g = await gate(w);
+  assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'seller_setup_required');
+  w.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, submitted_at, updated_at) VALUES ('u1', 'Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 1, 1)");
+  g = await gate(w, 'restore');
+  assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'tax_form_required', 'putting it back online is checked too');
+  w.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tf_1', tier2_status = 'required'");
+  assert.equal((await gate(w)).failures.find((r) => r.id === 'seller')?.code, 'identity_check_required');
+  w.DB.sql.exec("UPDATE payout_profiles SET tier2_status = 'approved'");
+  assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'no payout account needed');
+});

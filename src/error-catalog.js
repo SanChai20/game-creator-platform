@@ -588,6 +588,8 @@ export const ERRORS = {
   "api.checkout_opening": "Your checkout is already opening. Try again in a moment.",
   "api.sale_prohibited": "Paid purchases are not available in your country or region.",
   "payouts.country_closed": "Payouts are not available in this country yet. The Creator Earnings and Payout Policy lists where we can pay.",
+  "earnings.tax_form_required": "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.",
+  "earnings.identity_check_required": "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.",
   "settings.commission_check_failed": "Could not check past sales, so the commission was not changed. Try again.",
   "settings.commission_notice": "Commission rates change with notice: set the new rates and the date they apply from (at least 30 days ahead) under Commission change.",
   "settings.commission_date": "Enter the date the new commission applies from as YYYY-MM-DD.",

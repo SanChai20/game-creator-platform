@@ -531,6 +531,9 @@ GCP.ready();
   // paid game: a price needs payout details first (payments v5); then purchase required, checkout, webhook, split, refund path
   assert.equal((await A.patch(`/api/console/projects/${pid}`, { price_cents: 499 })).json.code, 'seller_setup_required');
   must(await A.put('/api/console/payout-profile', { legal_name: 'E2E Maker', entity: 'individual', country: 'US', tax_form: 'W-9', currency: 'GBP', confirm: true, accept: true }));
+  // and a tax form on record (sanchai, 2026-12-13): recorded by the review
+  assert.equal((await A.patch(`/api/console/projects/${pid}`, { price_cents: 499 })).json.code, 'tax_form_required');
+  must(await ADM.post(`/api/admin/payouts/profiles/${must(await A.get('/api/me')).user.id}/checks`, { tax: { form_ref: 'e2e-form' } }));
   const priced = await tool('update_project', { project: pid, price_cents: 499 });
   assert.match(priced.creator_receives_per_sale, /^£4\.24 \(no payment fees/);   // £4.99 less one 15% commission (75p)
   await tool('update_project', { project: pid, price_cents: 50 }, true);

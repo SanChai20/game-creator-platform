@@ -6761,5 +6761,7 @@
   "First payment: Alipay sends you a notification. Open it and link a bank card within 72 hours, or the payment is cancelled and the amount returns to your earnings. Alipay may also ask for your ID within 24 hours.": "第一次收款：支付寶會傳送通知給你，請在 72 小時內開啟並依提示綁定銀行卡，否則這筆款項會被取消並退回你的收益餘額。支付寶有時還會要求你在 24 小時內上傳身分證件。",
   "Limits: at most 50,000 CNY per withdrawal and 300,000 CNY a year per person, counting what you receive from other services too.": "額度：每筆提領最多 50,000 元，每人每年最多 300,000 元，這個年度額度也包括你從其他平台收到的款項。",
   "For Alipay: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.": "支付寶收款：用拼音填寫，與身分證一致，姓在前，例如 ZHANG Xiaoming。",
-  "The phone number or email you sign in to Alipay with": "你登入支付寶用的手機號碼或電子郵件"
+  "The phone number or email you sign in to Alipay with": "你登入支付寶用的手機號碼或電子郵件",
+  "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.": "請先提交稅表，並等待我們登記後再出售遊戲。免費遊戲不需要。",
+  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "請先完成身分驗證（證件和自拍）再出售遊戲。免費遊戲不需要。"
 }
