@@ -6722,5 +6722,13 @@
   "This game stopped being for sale before your payment went through, so your payment is being refunded in full.": "Este juego dejó de estar a la venta antes de que se completara tu pago, así que se te está reembolsando el importe íntegro.",
   "This skill stopped being for sale before your payment went through, so your payment was refunded in full.": "Esta habilidad dejó de estar a la venta antes de que se completara tu pago, así que se te ha reembolsado el importe íntegro.",
   "This skill stopped being for sale before your payment went through, so your payment is being refunded in full.": "Esta habilidad dejó de estar a la venta antes de que se completara tu pago, así que se te está reembolsando el importe íntegro.",
-  "Your checkout is already opening. Try again in a moment.": "Tu pago ya se está abriendo. Vuelve a intentarlo en un momento."
+  "Your checkout is already opening. Try again in a moment.": "Tu pago ya se está abriendo. Vuelve a intentarlo en un momento.",
+  "Changed": "Cambiado",
+  "Use default": "Usar el predeterminado",
+  "Not a model id, skipped: {ids}": "No es un id de modelo, se omite: {ids}",
+  "Default: {models}": "Predeterminado: {models}",
+  "Prices are USD per million input / output tokens. Up to {n} models per use.": "Precios en USD por millón de tokens de entrada / salida. Hasta {n} modelos por uso.",
+  "Change the models of a use under Settings, AI. The assistants are logged in the AI Gateway, not here. Costs are estimated from the tokens each call reported and the published price per model.": "Cambia los modelos de un uso en Ajustes, IA. Los asistentes se registran en AI Gateway, no aquí. Los costes se estiman con los tokens que informa cada llamada y el precio publicado de cada modelo.",
+  "Models per AI use, tried in order": "Modelos por uso de IA, probados en orden",
+  "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "Cada uso muestra los modelos con los que funciona ahora. Un uso cambiado se guarda como \"use=model,model\"; uno sin cambios sigue el predeterminado de la plataforma."
 }

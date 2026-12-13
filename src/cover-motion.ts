@@ -9,7 +9,7 @@ import { aiDecide, type Question } from './ai';
 import { aiBudget, liveDeclared } from './originality-check';
 import { hasDesignedCover } from './listing';
 import { launchWithRetry } from './browser-limit';
-import { hmacHex, now, safeEqual, unb64 } from './util';
+import { b64, hmacHex, now, safeEqual, unb64 } from './util';
 // @ts-ignore plain JS module
 import { MOTION, checkMotion, gifInfo, motionRules, probeInPage, sniffMotion } from './cover-motion-core.js';
 // @ts-ignore plain JS module
@@ -90,10 +90,13 @@ export async function storeCoverVideo(env: Env, p: Project, bytes: Uint8Array, o
       // a moving cover is seen before anyone presses Play, so it is always reviewed, released game or not, and is
       // never stored unreviewed: with no review available it is refused rather than shown
       const ai = (await aiBudget(env, 'content_cover_video'))
-        ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra)
+        ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 25000, extra, 'content_cover_video')
         : null;
       if (!ai || !frames.length) throw new AppError(503, 'The cover video could not be reviewed right now. Try again later.', 'cover_video_unreviewed');
-      const r = await contentCheck({ listing: { title: p.title, tagline: p.tagline, description: p.description }, frames, content: await liveDeclared(env, p), ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed });
+      // clef-omni watches the video itself (MP4 or WebM, up to 16 MiB and 60 s); the other models in the chain judge the frames
+      const video = kind !== 'gif' && bytes.length <= 16 * 1024 * 1024 && Number.isFinite(info.seconds) && info.seconds <= 60
+        ? `data:${(MOTION.types as Record<string, string>)[kind]};base64,${b64(bytes)}` : null;
+      const r = await contentCheck({ listing: { title: p.title, tagline: p.tagline, description: p.description }, frames, video, content: await liveDeclared(env, p), ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed });
       if (!r.ai) throw new AppError(503, 'The cover video could not be reviewed right now. Try again later.', 'cover_video_unreviewed');
       if (!r.ok) {
         await logEvent(env, p.id, 'content_flagged', `cover video: ${r.category}: ${r.reason}`.slice(0, 300), p.live_version ?? null, 'content').catch(() => {});

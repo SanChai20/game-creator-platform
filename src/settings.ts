@@ -30,7 +30,7 @@ export const SETTING_DEFS = {
   player_assistant_enabled: { v: true, type: 'bool', group: 'AI', label: 'Show the player assistant on the Play site to signed-in players', public: true },
   player_assistant_daily_messages: { v: 30, type: 'int', group: 'AI', label: 'Messages each account can send the player assistant per day (0: paused)', public: false },
   // The AI layer (src/ai.ts): which models each task tries, in order. Empty: the defaults shown under Admin, Support.
-  ai_models: { v: '', type: 'text', group: 'AI', label: 'Models per AI task, as "task=model,model; task=model" (empty: the defaults; tasks and their defaults are listed under Helpdesk, AI usage)', public: false },
+  ai_models: { v: '', type: 'text', group: 'AI', label: 'Models per AI use, tried in order', help: 'Each use shows the models it runs on now. A changed use is saved as "use=model,model"; an unchanged one keeps following the platform default.', public: false },
   support_ai_triage: { v: true, type: 'bool', group: 'AI', label: 'Sort new support requests and reports with AI (topic, urgency, likely rule-breaking): hints for the queue, never a decision', public: false },
 
   // Horylo LLC sells every game (payments v7.3, docs/payments-gbp.md). One commission comes off the discounted, pre-tax GBP

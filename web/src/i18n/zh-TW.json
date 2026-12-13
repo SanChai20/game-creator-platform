@@ -6744,5 +6744,13 @@
   "This game stopped being for sale before your payment went through, so your payment is being refunded in full.": "這款遊戲在你付款完成前已停止銷售，你的付款正在全額退回。",
   "This skill stopped being for sale before your payment went through, so your payment was refunded in full.": "這項技能在你付款完成前已停止銷售，你的付款已全額退回。",
   "This skill stopped being for sale before your payment went through, so your payment is being refunded in full.": "這項技能在你付款完成前已停止銷售，你的付款正在全額退回。",
-  "Your checkout is already opening. Try again in a moment.": "你的結帳頁面正在開啟，請稍後再試。"
+  "Your checkout is already opening. Try again in a moment.": "你的結帳頁面正在開啟，請稍後再試。",
+  "Changed": "已修改",
+  "Use default": "恢復預設",
+  "Not a model id, skipped: {ids}": "不是模型 ID，已略過：{ids}",
+  "Default: {models}": "預設：{models}",
+  "Prices are USD per million input / output tokens. Up to {n} models per use.": "價格為每百萬輸入 / 輸出 token 的美元價。每項最多 {n} 個模型。",
+  "Change the models of a use under Settings, AI. The assistants are logged in the AI Gateway, not here. Costs are estimated from the tokens each call reported and the published price per model.": "可在「參數設定 → AI」中修改每項用途的模型。兩個助理的呼叫記錄在 AI Gateway 中，不在此表。成本依每次呼叫回報的 token 數與各模型公布的單價估算。",
+  "Models per AI use, tried in order": "每項 AI 用途使用的模型（依序嘗試）",
+  "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "每項顯示目前實際使用的模型。改過的用途儲存為 \"use=model,model\"；沒改的繼續跟隨平台預設。"
 }

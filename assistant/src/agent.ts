@@ -16,6 +16,7 @@ import { streamSimple as openaiStream } from '@earendil-works/pi-ai/api/openai-c
 import { Type } from 'typebox';
 import { cleanDeep, UNTRUSTED_NOTE } from '../../src/mcp/untrusted';
 import { runAi } from '../../src/ai-gateway';
+import { AI_TASKS, parseModelOverrides } from '../../src/ai-models';
 import { ID_RE, READS, ROLE_TOOLS, readPath, readText, QUERY_KEYS, type Role } from './reads';
 import type { Handoff } from './store';
 import { allDocs, listDocs, pageUrl, readDoc } from './docs';
@@ -23,7 +24,7 @@ import { parts, search } from './docs-core';
 import type { AEnv, Origins } from './env';
 import { takeCall, MODEL_RPM } from './store';
 
-export const DEFAULT_MODEL = '@cf/google/gemma-4-26b-a4b-it';
+export const DEFAULT_MODEL = AI_TASKS.assistant.models[0];
 /** What pi is told the window is. The model takes 256K; compacting well before that keeps each message cheap. */
 export const CONTEXT_WINDOW = 64000;
 export const MAX_TOOL_CALLS = 12;
@@ -44,11 +45,20 @@ export interface Caller {
 }
 
 /**
- * The models, cheapest first. Workers AI limits each model per account (300 requests a minute for these), so when the
- * first is busy or at its limit the request goes to the next, and after a short pause round again: hundreds of creators
- * asking at once slow down instead of failing.
+ * The models, in order: the admin's choice for the "assistant" task (setting ai_models, read from the shared database),
+ * else the chain in src/ai-models.ts, after ASSISTANT_MODEL / ASSISTANT_FALLBACK_MODEL when those vars are set. Workers AI
+ * limits each model per account, so when one is busy, at its limit or failing the request goes to the next, and after a
+ * short pause round again: hundreds of creators asking at once slow down instead of failing.
  */
-export const FALLBACK_MODEL = '@cf/zai-org/glm-4.7-flash';   // $0.0605 per M input, $0.40 per M output, 131K, tool calling
+export const FALLBACK_MODEL = AI_TASKS.assistant.models[1];
+export async function assistantModels(env: AEnv): Promise<string[]> {
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'ai_models'").first<{ value: string }>().catch(() => null);
+  let raw: unknown = '';
+  try { raw = row ? JSON.parse(row.value) : ''; } catch { raw = ''; }
+  const set = parseModelOverrides(raw).assistant;
+  if (set?.length) return set;
+  return [...new Set([env.ASSISTANT_MODEL, env.ASSISTANT_FALLBACK_MODEL, ...AI_TASKS.assistant.models].filter((m): m is string => !!m))];
+}
 const busy = (status: number, msg: string) => status === 429 || /capacity|rate.?limit|too many|\b3040\b|\b429\b|overloaded|busy/i.test(msg);
 
 /** A whole chat completion replayed as the stream of chunks pi reads. */
@@ -72,16 +82,22 @@ function aiFetch(env: AEnv, models: string[], roleTag = ''): typeof fetch {
   return (async (_url: RequestInfo | URL, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body || '{}'));
     const { model: _m, store: _s, stream_options: _o, max_completion_tokens, ...rest } = body;
-    const req: Record<string, unknown> = { ...rest, stream: true, max_tokens: max_completion_tokens ?? body.max_tokens ?? 2048 };
+    const base: Record<string, unknown> = { ...rest, stream: true, max_tokens: max_completion_tokens ?? body.max_tokens ?? 2048 };
     const thinking = (env.ASSISTANT_THINKING || 'off').toLowerCase();
-    if (thinking === 'off') req.chat_template_kwargs = { enable_thinking: false };
-    else req.reasoning_effort = thinking;
+    // gpt-oss always reasons and has no switch for it: the least it does is "low"
+    const shape = (model: string): Record<string, unknown> => /gpt-oss/.test(model) ? { ...base, reasoning_effort: thinking === 'off' ? 'low' : thinking }
+      : thinking === 'off' ? { ...base, chat_template_kwargs: { enable_thinking: false } } : { ...base, reasoning_effort: thinking };
     let last = '';
     const rpm = Number(env.ASSISTANT_MODEL_RPM) || MODEL_RPM;
     // up to about 40 seconds of waiting for room in the next minute before saying the assistant is busy
+    let failed = 0;
     for (let round = 0; round < 6; round++) {
+      // every model failed (not busy) in the last round: say so instead of waiting
+      if (round && failed >= models.length) break;
+      failed = 0;
       if (round) await new Promise((r) => setTimeout(r, Math.min(12000, 1500 * 2 ** (round - 1)) * (0.75 + Math.random() * 0.5)));
       for (const model of models) {
+        const req = shape(model);
         if (init?.signal?.aborted) break;
         if (!(await takeCall(env.DB, model, rpm).catch(() => true))) { last = 'platform budget for ' + model + ' spent this minute'; continue; }
         try {
@@ -96,14 +112,16 @@ function aiFetch(env: AEnv, models: string[], roleTag = ''): typeof fetch {
           return new Response(completionAsStream(out), { headers: { 'content-type': 'text/event-stream' } });
         } catch (e) {
           last = String((e as Error)?.message || e);
-          if (!busy(0, last)) {
-            const status = /context|too long|maximum.*tokens/i.test(last) ? 400 : 502;
-            return new Response(JSON.stringify({ error: { message: last.slice(0, 500), code: status === 400 ? 'context_length_exceeded' : 'upstream' } }), { status, headers: { 'content-type': 'application/json' } });
+          if (/context|too long|maximum.*tokens/i.test(last)) {
+            return new Response(JSON.stringify({ error: { message: last.slice(0, 500), code: 'context_length_exceeded' } }), { status: 400, headers: { 'content-type': 'application/json' } });
           }
-          console.warn('assistant model busy', model, last.slice(0, 160));
+          // busy: the next model, and round again; any other failure: the next model
+          if (!busy(0, last)) { failed++; console.error('assistant model failed, trying the next', model, last.slice(0, 200)); }
+          else console.warn('assistant model busy', model, last.slice(0, 160));
         }
       }
     }
+    if (failed >= models.length) return new Response(JSON.stringify({ error: { message: last.slice(0, 500), code: 'upstream' } }), { status: 502, headers: { 'content-type': 'application/json' } });
     return new Response(JSON.stringify({ error: { message: 'All assistant models are busy: ' + last.slice(0, 300), code: 'rate_limited' } }), { status: 429, headers: { 'content-type': 'application/json' } });
   }) as typeof fetch;
 }
@@ -148,14 +166,16 @@ export interface ExtensionHooks {
   priorUserTurns?: number;
 }
 
-export function hearthcadeExtension(env: AEnv, c: Caller, model: string, hooksOrOnTool: ExtensionHooks | ExtensionHooks['onTool']) {
+export function hearthcadeExtension(env: AEnv, c: Caller, modelOrChain: string | string[], hooksOrOnTool: ExtensionHooks | ExtensionHooks['onTool']) {
+  const chain = Array.isArray(modelOrChain) ? modelOrChain : [modelOrChain, env.ASSISTANT_FALLBACK_MODEL || FALLBACK_MODEL];
+  const model = chain[0];
   const hooks: ExtensionHooks = typeof hooksOrOnTool === 'function' ? { onTool: hooksOrOnTool } : hooksOrOnTool;
   const onTool = hooks.onTool;
   return (pi: ExtensionAPI) => {
     pi.registerProvider('workers-ai', {
       name: 'Workers AI', baseUrl: 'https://workers-ai.binding/v1', apiKey: 'binding', api: 'openai-completions',
       models: [{ id: model, name: model, reasoning: false, input: ['text'], cost: { input: 0.1, output: 0.3, cacheRead: 0, cacheWrite: 0 }, contextWindow: CONTEXT_WINDOW, maxTokens: 4096 }],
-      streamSimple: (m: any, ctx: any, opts: any) => openaiStream(m, ctx, { ...opts, fetch: aiFetch(env, [...new Set([model, env.ASSISTANT_FALLBACK_MODEL || FALLBACK_MODEL])], c.role) }),
+      streamSimple: (m: any, ctx: any, opts: any) => openaiStream(m, ctx, { ...opts, fetch: aiFetch(env, [...new Set(chain)], c.role) }),
     } as any);
 
     const allowed = new Set<string>();
@@ -378,12 +398,12 @@ export const userTurns = (entries: any[] | null) => (entries || []).filter((e) =
 
 /** One message from the person, answered with the conversation so far (`entries`: pi's session file, or none). */
 export async function runTurn(env: AEnv, c: Caller, entries: any[] | null, prompt: string, hooks: RunHooks, signal?: AbortSignal) {
-  const model = env.ASSISTANT_MODEL || DEFAULT_MODEL;
+  const chain = await assistantModels(env), model = chain[0];
   const settingsManager = SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 12000, keepRecentTokens: 16000 }, retry: { enabled: true, maxRetries: 2 } } as any);
   const resourceLoader = new DefaultResourceLoader({
     cwd: CWD, agentDir: AGENT_DIR, settingsManager, noExtensions: false, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
     disabledBuiltinExtensions: ['mcp', 'codemode', 'tool_search'],
-    extensionFactories: [{ name: 'hearthcade-assistant', factory: hearthcadeExtension(env, c, model, { onTool: hooks.onTool, onHandoff: hooks.onHandoff, priorUserTurns: userTurns(entries) }) }],
+    extensionFactories: [{ name: 'hearthcade-assistant', factory: hearthcadeExtension(env, c, chain, { onTool: hooks.onTool, onHandoff: hooks.onHandoff, priorUserTurns: userTurns(entries) }) }],
     systemPrompt: systemPrompt(c),
   });
   await resourceLoader.reload();
