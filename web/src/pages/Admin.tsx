@@ -427,7 +427,7 @@ function Reviews({ onChange }: { onChange: () => void }) {
       <Table stickyEnd>
         <thead><tr><th>{t('Game', '游戏')}</th><th className="n">{t('Version', '版本')}</th><th>{t('Why', '原因')}</th><th>{t('Status', '状态')}</th><th /></tr></thead>
         <tbody>{data.reviews.map((r: any) => { const key = `${r.project_id}:${r.n}`; return <tr key={key}>
-          <td><b>{r.title}</b> <a className="hc-link hc-small" href={siteUrl('creator', `/console/p/${r.project_id}`)} target="_blank" rel="noreferrer">{t('Open project', '打开项目')}</a><div className="hc-small">{r.author} · {r.author_email} · {ago(r.created_at)}</div></td>
+          <td><b>{r.title}</b> <a className="hc-link hc-small" href={siteUrl('play', `/g/${encodeURIComponent(r.slug)}`)} target="_blank" rel="noreferrer">{t('Open game page', '前往游戏详情')}</a><div className="hc-small">{r.author} · {r.author_email} · {ago(r.created_at)}</div></td>
           <td className="n">{r.n}</td>
           <td className="hc-small">{why(r.why)}{r.review_note && <div className="hc-mute">{t('Answer', '答复')}: {r.review_note}</div>}</td>
           <td><StatusBadge status={r.review} /></td>

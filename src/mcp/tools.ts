@@ -2020,10 +2020,10 @@ The whole set as one page: get_started {topic: "standards"}.`,
       language: { type: 'string', enum: [...SKILL_LANGS], description: 'Optional platform language for the build skill (default: "en", canonical English).' },
     }, ['game']), annotations: { readOnlyHint: true },
     run: async (a, c) => {
-      // When project-scoped, do not grant owner/admin bypass on out-of-scope projects of this account.
+      // When project-scoped, do not grant owner access on out-of-scope projects of this account.
       const slug = String(a.game || '').trim().replace(/^.*\/(?:g|creator-store)\//, '').replace(/[/?#].*$/, '');
       const target = c.allowedProjects !== null ? await getProject(c.env, slug) : null;
-      const reader = c.allowedProjects !== null && target && (target.owner_id === c.user.id || c.user.role === 'admin') && !isProjectAllowed(c.allowedProjects, target.id)
+      const reader = c.allowedProjects !== null && target && target.owner_id === c.user.id && !isProjectAllowed(c.allowedProjects, target.id)
         ? null
         : c.user;
       const card = await implementationCard(c.env, c.origin, reader, a.game);

@@ -66,8 +66,9 @@ export async function getProject(env: Env, idOrSlug: string): Promise<Project | 
 }
 export async function ownedProject(env: Env, user: User, idOrSlug: string): Promise<Project> {
   const p = await getProject(env, idOrSlug);
-  if (!p || p.status === 'removed' && user.role !== 'admin') throw notFound(`No project "${idOrSlug}". Call list_projects to see yours.`);
-  if (p.owner_id !== user.id && user.role !== 'admin') throw forbidden('That project belongs to someone else.');
+  if (!p || p.status === 'removed') throw notFound(`No project "${idOrSlug}". Call list_projects to see yours.`);
+  // a platform admin is not the owner of other people's projects (audit R02): they act from the admin site
+  if (p.owner_id !== user.id) throw forbidden('That project belongs to someone else.');
   return p;
 }
 

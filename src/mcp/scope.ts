@@ -2,8 +2,8 @@
 // A grant has either unrestricted access to all projects in the account (`allowedProjects === null`),
 // or access limited to a specific set of project IDs chosen during OAuth or device authorization (`string[]`).
 import { bad, forbidden, type Env, type Project, type User } from '../env';
-import { accessProject, roleOf } from '../collab';
-import { atLeast, type Role } from '../collab-core';
+import { accessProject } from '../collab';
+import { type Role } from '../collab-core';
 
 export interface McpAuthProps {
   userId?: string;
@@ -120,13 +120,8 @@ export async function listSelectableProjects(env: Env, userId: string): Promise<
  */
 export async function scopedProject(c: ScopedCtx, idOrSlug: string, need?: Role): Promise<Project> {
   const { p, role } = await accessProject(c.env, c.user, idOrSlug, need ?? (c.tool ? TOOL_ROLES[c.tool] ?? 'owner' : 'owner'), c.tool ? `calling ${c.tool}` : 'this');
-  let r = role;
-  if (c.allowedProjects !== null && c.user.role === 'admin' && p.owner_id !== c.user.id) {
-    // a project-scoped connection never gets the platform admin's reach: only the role the person holds on the project
-    r = (await roleOf(c.env, { id: c.user.id, role: 'user' } as any, p)) as Role;
-    const needRole = need ?? (c.tool ? TOOL_ROLES[c.tool] ?? 'owner' : 'owner');
-    if (!r || !atLeast(r, needRole)) throw forbidden(`This agent connection is limited to selected projects and cannot use platform admin access on "${p.title}".`, 'Reconnect without a project selection to act as a platform admin.');
-  }
+  // a platform admin's connection has only the role the person holds on the project, like anyone's (src/collab.ts roleOf)
+  const r = role;
   c.roles?.set(p.id, r);
   if (c.allowedProjects !== null) {
     // Even if the authorizing user is an admin, a project-scoped agent may only touch the explicitly authorized projects.
