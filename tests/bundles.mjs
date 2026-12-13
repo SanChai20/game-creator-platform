@@ -99,3 +99,17 @@ test('editing and removing: the owner only', async () => {
   assert.deepEqual(await myBundles(db, 'u_c'), []);
   assert.equal(db.sql.prepare('SELECT COUNT(*) AS n FROM bundle_games').get().n, 0);
 });
+
+test('R16 re-review: a purchase with a refund asked for or on its way, or under dispute, earns no bundle discount', async () => {
+  const { db, q, buy } = world();
+  await createBundle(db, 'u_c', { title: 'Trio', percent_off: 25, games: ['a', 'b', 'c'] });
+  buy('u_a', 'b');
+  const cut = 1000;                                            // bought long before the refund window closed
+  assert.equal((await bundleDiscount(db, 'a', 'u_a', cut)).percent_off, 25);
+  q("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, played_seconds, bought_at, created_at) VALUES ('rq1', 'pu_abpaid', 'u_a', 'b', 'u_c', 0, 'refunding', 0, 1, 1)");
+  assert.equal(await bundleDiscount(db, 'a', 'u_a', cut), null, 'a refund on its way');
+  q("UPDATE refund_requests SET status = 'denied' WHERE id = 'rq1'");
+  assert.equal((await bundleDiscount(db, 'a', 'u_a', cut)).percent_off, 25, 'a refused request no longer counts against it');
+  q("UPDATE purchases SET dispute_open_at = 5 WHERE id = 'pu_abpaid'");
+  assert.equal(await bundleDiscount(db, 'a', 'u_a', cut), null, 'under dispute');
+});

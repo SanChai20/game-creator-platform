@@ -467,6 +467,11 @@ export async function syncRefund(env: Env, refund: StripeRefund): Promise<boolea
   }
   if (pi) {
     const out = await settleStripeRefunds(env, pi);
+    // a purchase-help case about this sale follows the refund's outcome (audit R16 re-review)
+    if (out === 'refunded' || FAILED.has(String(refund.status))) {
+      const sale = await env.DB.prepare('SELECT id FROM purchases WHERE payment_intent = ?').bind(pi).first<{ id: string }>();
+      if (sale) await (await import('./purchase-help')).caseRefundOutcome(env, sale.id, out === 'refunded' ? 'refunded' : 'failed').catch((e) => console.error('case update after a refund failed', sale.id, String(e)));
+    }
     if (out === 'refunded' && refund.status === 'succeeded') {
       const q = await env.DB.prepare("SELECT id FROM refund_requests WHERE refund_ref = ? AND status = 'refunded'").bind(refund.id).first<{ id: string }>();
       if (q) await Promise.all([refundDecidedMail(env, q.id).catch(() => false), saleRefundedMail(env, q.id).catch(() => false)]);

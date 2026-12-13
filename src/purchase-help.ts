@@ -229,8 +229,46 @@ export async function creatorRefund(env: Env, s: RefundSettings, creatorId: stri
     return out;
   }
   await adminRefund(env, s, creatorId, p.id, pay, origin, { as: 'creator' });
-  await close(env, c, 'refunded', 'creator:' + creatorId, 'creator', creatorId, text);
+  await closeIfRefunded(env, c, 'creator:' + creatorId, 'creator', creatorId, text);
   return (await caseById(env, c.id))!;
+}
+
+/**
+ * After a refund is sent from a case, the case is closed as refunded only when the sale is refunded (audit R16 re-review).
+ * A refund Stripe has accepted but not finished leaves the case open with a 'refund_sent' note; Stripe's answer then
+ * closes it, or reopens it if the refund failed (caseRefundOutcome). Returns whether the case was closed now.
+ */
+async function closeIfRefunded(env: Env, c: CaseRow, by: string, author: CaseAuthor, userId: string | null, text: string, t = now()): Promise<boolean> {
+  const p = await purchaseOf(env, c.purchase_id);
+  if (!p || p.status !== 'paid') { await close(env, c, 'refunded', by, author, userId, text, t); return true; }
+  await addMessage(env, c.id, author, userId, text, 'refund_sent', t);
+  await env.DB.prepare('UPDATE purchase_cases SET last_from = ?, updated_at = ? WHERE id = ?').bind(author, t, c.id).run();
+  return false;
+}
+
+/**
+ * Stripe's answer on the refund of a sale reaches the case about it: a refund sent from the case that succeeded closes it
+ * as refunded and tells both sides; one that failed is written into the case, and a case already closed as refunded is
+ * opened again, so it never says refunded while the buyer still has not got the money (audit R16 re-review).
+ */
+export async function caseRefundOutcome(env: Env, purchaseId: string, outcome: 'refunded' | 'failed', origin?: string): Promise<void> {
+  const c = await env.DB.prepare('SELECT * FROM purchase_cases WHERE purchase_id = ?').bind(purchaseId).first<CaseRow>();
+  if (!c) return;
+  const sent = await env.DB.prepare("SELECT 1 FROM purchase_case_messages WHERE case_id = ? AND kind = 'refund_sent' AND created_at >= COALESCE(?, 0)").bind(c.id, c.resolved_at).first();
+  const t = now();
+  if (outcome === 'refunded') {
+    if (c.status === 'resolved' || !sent) return;
+    await close(env, c, 'refunded', 'payment', 'platform', null, '', t);
+    await notify(env, (await caseById(env, c.id))!, 'platform', 'refunded', '', origin);
+    return;
+  }
+  if (c.status === 'resolved' && c.resolution === 'refunded') {
+    await env.DB.prepare("UPDATE purchase_cases SET status = 'open', resolution = NULL, resolved_by = NULL, resolved_at = NULL, last_from = 'platform', updated_at = ? WHERE id = ? AND status = 'resolved'").bind(t, c.id).run();
+    await addMessage(env, c.id, 'platform', null, 'The refund failed, so no money went back yet. The platform will look at it.', 'reopened', t);
+  } else if (c.status !== 'resolved' && sent) {
+    await addMessage(env, c.id, 'platform', null, 'The refund failed, so no money went back yet. The platform will look at it.', 'refund_failed', t);
+    await env.DB.prepare("UPDATE purchase_cases SET last_from = 'platform', updated_at = ? WHERE id = ?").bind(t, c.id).run();
+  }
 }
 
 /** Whether taking the creator's share of this sale back would leave their earnings below zero (the share was already
@@ -260,7 +298,8 @@ export async function adminAct(env: Env, s: RefundSettings, adminId: string, cas
     if (p.item === 'skill') throw new AppError(409, 'Build skills are non-refundable on the site. If a refund is required, refund the payment in the Stripe Dashboard: access follows it. Then close the case.', 'skill_non_refundable');
     // the buyer asked for it in their case: it is their own refund, even though an admin made it (audit E05)
     if (p.status === 'paid') await adminRefund(env, s, adminId, p.id, pay, origin, { origin: 'buyer' });
-    await close(env, c, 'refunded', 'admin:' + adminId, 'platform', adminId, text, t);
+    // closed as refunded once the sale is; a refund still on its way at Stripe closes it when it succeeds
+    if (!(await closeIfRefunded(env, c, 'admin:' + adminId, 'platform', adminId, text, t))) return (await caseById(env, c.id))!;
   } else {
     await close(env, c, 'closed', 'admin:' + adminId, 'platform', adminId, text, t);
   }
