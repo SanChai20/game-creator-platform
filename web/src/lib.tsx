@@ -7,7 +7,7 @@ import { hue as tone } from './ui/tokens';
 import { coverFit, keyStyle, rememberKeyColors } from './ui/keycolor';
 import { Icon } from './ui/icons';
 import { deviceKind } from './device-kind';
-import { resolveAppTarget, sharedCookieAttr, type RuntimeSites, type Site } from './site';
+import { currentSite, resolveAppTarget, sharedCookieAttr, siteOrigins, type RuntimeSites, type Site } from './site';
 import { CoverMotion } from './cover-motion';
 // Components that used to live here; kept as re-exports so existing imports keep working. New code imports from './ui'.
 export { Bars, Code, Modal, Spinner, StatusBadge } from './ui/components';
@@ -29,7 +29,16 @@ let dict: Record<string, string> = {};
 const DICTS: Record<Exclude<Lang, 'en'>, () => Promise<{ default: Record<string, string> }>> = {
   zh: () => import('./i18n/zh.json'), 'zh-TW': () => import('./i18n/zh-TW.json'), ja: () => import('./i18n/ja.json'), ko: () => import('./i18n/ko.json'), es: () => import('./i18n/es.json'),
 };
-const loadDict = async (l: Lang) => (l === 'en' ? {} : (await DICTS[l]().catch(() => ({ default: {} }))).default);
+// Each site's own part of a language file (scripts/i18n-sites.mjs writes them before every build): the store does not
+// wait for the Creator and admin sites' words. A deployment on one address serves every site's pages, so it loads the
+// whole file, as does a build without the split. 简体中文 is in the code; its file only translates the admin settings.
+const SITE_DICTS = import.meta.glob<{ default: Record<string, string> }>('./i18n/sites/*.json');
+const loadDict = async (l: Lang) => {
+  const site = currentSite(), split = siteOrigins().split;
+  if (l === 'en' || (l === 'zh' && split && site !== 'admin')) return {};
+  const from = (split && SITE_DICTS[`./i18n/sites/${l}.${site}.json`]) || DICTS[l];
+  return (await from().catch(() => ({ default: {} }))).default;
+};
 const langSubs = new Set<() => void>();
 const fill = (s: string, vars?: Record<string, string | number>) => (vars ? s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m)) : s);
 /** Pick the string for the current language. English and 简体中文 are given here; the others come from i18n/<lang>.json. */
@@ -393,9 +402,35 @@ export function blurb(g: { title: string; tagline?: string | null }): string {
 /** Adults-only games: what they are flagged for, in words. */
 export const matureName = (c: string) => ({ sexual: t('Sexual content', '性内容'), violence: t('Graphic violence', '血腥暴力'), other: t('Mature themes', '成人主题') } as Record<string, string>)[c] ?? c;
 export const isMature = (g: { mature?: string[] } | null | undefined) => !!g?.mature?.length;
-/** A cover image: blurred for an adults-only game, everywhere in the store, until its page has been confirmed. */
-export function CoverImg({ g, src, lazy = true }: { g: { mature?: string[] }; src: string; lazy?: boolean }) {
-  return <img src={src} alt="" loading={lazy ? 'lazy' : undefined} decoding="async" className={isMature(g) ? 'mature-blur' : undefined} />;
+// Covers in the size the screen needs, as AVIF or WebP where the browser takes them: Cloudflare's image resizing
+// (/cdn-cgi/image/…) reads the platform's own public cover and keeps each size at the edge. Only a public cover of this
+// site, on the deployed sites (a local or one-address deployment has no resizing), and a picture, not a moving cover.
+const COVER_WIDTHS = [320, 480, 640, 960, 1280, 1920];
+const resizable = (src: string) => {
+  try {
+    const u = new URL(src, location.href), o = siteOrigins();
+    return o.split && (u.origin === location.origin || u.origin === o.play) && /^\/api\/media\/covers\/[^?#]+\.(?:jpe?g|png|webp)$/i.test(u.pathname) && !u.search ? u : null;
+  } catch { return null; }
+};
+/** A cover at a width (resized on the cover's own site), or the cover itself where it cannot be resized. */
+export const coverAt = (src: string, width: number) => { const u = resizable(src); return u ? `${u.origin}/cdn-cgi/image/width=${width},fit=scale-down,format=auto,quality=82${u.pathname}` : src; };
+const coverSet = (src: string) => { const p = resizable(src); return p ? COVER_WIDTHS.map((w) => `${coverAt(src, w)} ${w}w`).join(', ') : undefined; };
+/** A cover image: blurred for an adults-only game, everywhere in the store, until its page has been confirmed. `first`:
+ *  the page's main picture (the home page's featured game), asked for ahead of everything else on the page. `sizes`: how
+ *  wide it shows (a lazy cover is measured by browsers that can; the rest assume a screen-wide cover on a phone). A size
+ *  that fails to load falls back to the cover itself. */
+export function CoverImg({ g, src, lazy = true, first, sizes }: { g: { mature?: string[] }; src: string; lazy?: boolean; first?: boolean; sizes?: string }) {
+  const isLazy = lazy && !first;
+  return <img {...coverProps(src, sizes, isLazy)} alt="" loading={isLazy ? 'lazy' : undefined} decoding={first ? undefined : 'async'} fetchPriority={first ? 'high' : undefined} className={isMature(g) ? 'mature-blur' : undefined} />;
+}
+/** The src, srcset, sizes and fallback of a cover picture, for an <img> of a page's own. */
+export function coverProps(src: string, sizes?: string, lazy = true) {
+  const set = coverSet(src);
+  if (!set) return { src };
+  return {
+    src: coverAt(src, 640), srcSet: set, sizes: sizes || `${lazy ? 'auto, ' : ''}(max-width: 720px) 100vw, 640px`,
+    onError: (e: { currentTarget: HTMLImageElement }) => { const el = e.currentTarget; if (el.getAttribute('src') !== src) { el.removeAttribute('srcset'); el.src = src; } },
+  };
 }
 /** The 18+ label on an adults-only game's cover, naming what it contains. */
 export function MatureTag({ g }: { g: { mature?: string[] } }) {

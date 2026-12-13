@@ -25,7 +25,7 @@ export const projectTabs = (id: string, on: 'overview' | 'analytics' | 'selling'
 
 function LiveNow({ id, first }: { id: string; first: any }) {
   const [now, setNow] = useState(first);
-  useEffect(() => { const i = setInterval(() => { void api(`/console/projects/${id}/online`).then(setNow).catch(() => { }); }, 15000); return () => clearInterval(i); }, [id]);
+  useEffect(() => { const i = setInterval(() => { if (document.visibilityState === 'visible') void api(`/console/projects/${id}/online`).then(setNow).catch(() => { }); }, 15000); return () => clearInterval(i); }, [id]);
   const roomsPg = useClientPage<any>(now.rooms?.busiest || [], 10, [id]);
   return (
     <LiveNowPanel now={now}>

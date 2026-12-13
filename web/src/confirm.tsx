@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, setConfirmHandler, t, useApp } from './lib';
 import { Button, Field, Input, Modal, Notice } from './ui';
-import { authError } from './pages/Auth';
+import { authError } from './auth-error';
 import { getPasskey, passkeyCancelled, passkeysSupported } from './passkey';
 import { currentSite } from './site';
 

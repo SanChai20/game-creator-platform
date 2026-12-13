@@ -14,8 +14,8 @@
 // Numbers that the admin console controls (fees, refund window) come in through LegalVars, so the pages always match
 // what the site does. Change EFFECTIVE in Legal.tsx when a text changes in a meaningful way.
 
-export type LegalDoc = 'terms' | 'purchases' | 'refunds' | 'content' | 'creators' | 'payouts' | 'privacy' | 'cookies' | 'copyright';
-export const LEGAL_DOCS: LegalDoc[] = ['terms', 'purchases', 'refunds', 'content', 'creators', 'payouts', 'privacy', 'cookies', 'copyright'];
+import { LEGAL_DOCS, type LegalDoc } from './legal-docs.ts';
+export { LEGAL_DOCS, type LegalDoc };
 
 export type Block = string | { list: string[] } | { rows: [string, string][] };
 export interface Section { h: string; body: Block[] }

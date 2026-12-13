@@ -9,13 +9,11 @@ import { api, AppCtx, count, langReady, Link, loginUrl, navigate, setSignInGate,
 interface ProjectItem { id: string; title: string; slug: string | null; status: string; cover?: string | null }
 import { BrandMark, Button, CommandPalette, EmptyState, Icon, keyStyle, useTextHeight, type IconKind, type PaletteItem } from './ui';
 import { applyTheme } from './ui/theme';
-import { RouteSkeleton } from './route-skeleton';
+import { RouteSkeleton, warmRouteSkeleton } from './route-skeleton';
 import { Sk, SkT } from './ui/skeleton';
-import { Auth, ClaimAdmin, Verify } from './pages/Auth';
-import { Account } from './pages/Account';
-import { adminTabs } from './pages/Admin';
-import { Legal, LEGAL_DOCS, legalTitle, type LegalDoc } from './pages/Legal';
-import { Support } from './pages/Support';
+import { adminTabs } from './pages/admin-tabs';
+import { LEGAL_DOCS, type LegalDoc } from './legal-docs';
+import { legalTitle } from './legal-title';
 import { LangPicker, ThemeSwitch } from './prefs-ui';
 import { useChromeless } from './chromeless';
 import { OPERATOR } from './operator';
@@ -100,6 +98,21 @@ const Device = lazyNamed(() => import('./pages/Device'), 'Device');
 
 // Admin pages
 const Admin = lazyNamed(() => import('./pages/Admin'), 'Admin');
+
+// Pages on every site
+const Auth = lazyNamed(() => import('./pages/Auth'), 'Auth');
+const ClaimAdmin = lazyNamed(() => import('./pages/Auth'), 'ClaimAdmin');
+const Verify = lazyNamed(() => import('./pages/Auth'), 'Verify');
+const Account = lazyNamed(() => import('./pages/Account'), 'Account');
+const Support = lazyNamed(() => import('./pages/Support'), 'Support');
+const Legal = lazyNamed(() => import('./pages/Legal'), 'Legal');
+
+// The settings and the session. Arrived from the other site with its sign-in: take it on first, so /me already sees it
+// (web/src/handoff.ts). The settings do not depend on the session, so they are asked for at the same time.
+const loadSession = () => Promise.all([api<Config>('/config'), redeemArrivedHandoff().then(() => api<{ user: Me | null }>('/me'))]);
+// The first load starts as this module runs, not after the first render; the app's first refresh takes it.
+let firstSession: ReturnType<typeof loadSession> | null = loadSession();
+firstSession.catch(() => {});
 
 const isBare = (path: string, site: Site) =>
   /^\/(login|signup)\/?$/.test(path) || (site === 'play' && /^\/tv\/?$/.test(path));
@@ -341,11 +354,25 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   useGlobalPaletteHotkey(openPal, 'app');
 
   useEffect(() => { setSideOpen(false); }, [loc]);
+  // The menu drawer (phones and narrow windows) holds the keyboard while open, like a dialog: focus moves into it, Tab
+  // stays inside it, Escape closes it, and focus goes back to the menu button.
+  const sideRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!sideOpen) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setSideOpen(false); };
+    const side = sideRef.current, opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    side?.querySelector<HTMLElement>('.ap-side-close')?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { setSideOpen(false); return; }
+      if (e.key !== 'Tab' || !side) return;
+      const all = [...side.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])')].filter((el) => el.getClientRects().length > 0);
+      if (!all.length) return;
+      const first = all[0], last = all[all.length - 1], at = document.activeElement;
+      if (!side.contains(at)) { e.preventDefault(); first.focus(); }
+      else if (e.shiftKey && at === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus(); }
+    };
     addEventListener('keydown', onKey);
-    return () => removeEventListener('keydown', onKey);
+    return () => { removeEventListener('keydown', onKey); if (opener?.isConnected && side?.contains(document.activeElement)) opener.focus({ preventScroll: true }); };
   }, [sideOpen]);
 
   const projLoadedRef = useRef(false);
@@ -486,7 +513,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       <a className="hc-skip" href="#main">{t('Skip to content', '跳到正文')}</a>
       <div className={sideOpen ? 'hc-scrim open' : 'hc-scrim'} onClick={() => setSideOpen(false)} aria-hidden="true" />
 
-      <aside className={sideOpen ? 'ap-side open' : 'ap-side'} aria-label={site === 'admin' ? t('Admin navigation', '管理导航') : t('Creator navigation', '创作者导航')}>
+      <aside id="ap-side" ref={sideRef} className={sideOpen ? 'ap-side open' : 'ap-side'} aria-label={site === 'admin' ? t('Admin navigation', '管理导航') : t('Creator navigation', '创作者导航')}>
         <div className="ap-side-head">
           <Link to={creatorHome} className="hc-mark" aria-label={brand}>
             <BrandMark /><span>{brand}</span><small>{site === 'admin' ? t('Admin', '管理') : t('Creator', '创作者')}</small>
@@ -638,7 +665,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
 
       <div className="ap-main">
         <header className="ap-top">
-          <button type="button" className="hc-btn hc-btn--sm hc-btn--icon ap-menu-btn" onClick={() => setSideOpen(true)} aria-label={t('Open menu', '打开菜单')}>
+          <button type="button" className="hc-btn hc-btn--sm hc-btn--icon ap-menu-btn" onClick={() => setSideOpen(true)} aria-label={t('Open menu', '打开菜单')} aria-expanded={sideOpen} aria-controls="ap-side">
             <Icon kind="menu" />
           </button>
           <Link to={creatorHome} className="ap-top-mark" aria-label={brand}><BrandMark /></Link>
@@ -906,9 +933,8 @@ function App() {
   const [state, setState] = useState<{ user: Me | null; config: Config } | null>(null), [failed, setFailed] = useState(false);
   const [toastMsg, setToast] = useState<{ msg: string; bad: boolean } | null>(null), timer = useRef(0);
   const refresh = useCallback(async () => {
-    // arrived from the other site with its sign-in: take it on here first, so /me already sees it (web/src/handoff.ts)
-    await redeemArrivedHandoff();
-    const [cfg, me] = await Promise.all([api<Config>('/config'), api<{ user: Me | null }>('/me')]);
+    const early = firstSession; firstSession = null;
+    const [cfg, me] = await (early || loadSession());
     setRuntimeSites(cfg.site, cfg.sites);
     setTrialRules(cfg.settings);
     // set before the state, so a navigation right after sign-in or sign-out already sees the new session
@@ -993,4 +1019,10 @@ if (currentSite() === 'play') {
   startPwa();
   startPadNav();
 }
-void langReady.then(() => createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>));
+// Everything the first screen needs starts now, side by side: the language, the settings and session (the app's first
+// refresh takes these), and the code of the first page's skeleton. The first render waits for the language and, for at
+// most 3 s, for that skeleton, so the outline shows in one go instead of an empty frame first.
+const firstPath = location.pathname.replace(/\/+$/, '') || '/', firstHint = shellUser(readShell());
+const firstSkeleton = warmRouteSkeleton(!firstHint && needsSignIn(currentSite(), firstPath, location.search) ? '/login' : firstPath, currentSite(), firstHint);
+void Promise.all([langReady, Promise.race([firstSkeleton, new Promise((ok) => setTimeout(ok, 3000))])])
+  .then(() => createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>));

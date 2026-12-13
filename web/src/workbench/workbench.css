@@ -108,7 +108,8 @@ html[data-workbench="1"][data-theme="night"] :is(.wb-side, .wb-rail) { backgroun
 .wb-bar { position: relative; height: 6px; border-radius: var(--r-sm); background: rgb(var(--text-rgb) / .08); overflow: hidden; }
 .wb-bar i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--accent); transition: width .6s ease; }
 .wb-bar.busy i { width: 30%; animation: wb-slide 1.4s ease-in-out infinite; }
-@keyframes wb-slide { from { left: -30%; } to { left: 100%; } }
+/* moved with transform (the bar is 30% wide: -100% to 333% of itself is -30% to 100% of the track), so no frame re-lays out the page */
+@keyframes wb-slide { from { transform: translateX(-100%); } to { transform: translateX(333.34%); } }
 @media (prefers-reduced-motion: reduce) { .wb-bar.busy i { animation: none; left: 0; width: 100%; opacity: .35; } }
 .wb-start-stall { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px 10px; border-radius: var(--r-sm); background: rgb(var(--warn-rgb) / .1); font-size: 13px; }
 .wb-start-stall span { flex: 1; min-width: 200px; }

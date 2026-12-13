@@ -544,7 +544,10 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
   .ap-shell { grid-template-columns: 1fr; }
   .ap-side { position: fixed; z-index: var(--z-modal); left: 0; top: 0; bottom: 0; width: min(300px, 86vw); background: var(--paper); box-shadow: var(--shadow-3); transform: translateX(-105%); transition: transform var(--dur-slow) var(--ease-drawer); }
   .ap-side.open { transform: none; }
-  .ap-creator-shell .ap-side:not(.open) { visibility: hidden; }
+  /* closed, it is out of the keyboard's reach too (it hides once it has slid away) */
+  .ap-side:not(.open) { visibility: hidden; transition: transform var(--dur-slow) var(--ease-drawer), visibility 0s linear var(--dur-slow); }
+  /* opened from the Home Screen app, the drawer runs under the status bar and the home indicator: its contents start below them */
+  .ap-side { padding-top: max(20px, calc(env(safe-area-inset-top, 0px) + 12px)); padding-bottom: max(20px, calc(env(safe-area-inset-bottom, 0px) + 12px)); padding-left: max(14px, env(safe-area-inset-left, 0px)); }
   /* phone top bar: menu, brand and search; both buttons are the same 40px rounded square on the same fill */
   .ap-menu-btn { display: inline-flex; }
   :is(.ap-menu-btn, .ap-side-close).hc-btn, .ap-cmd { width: 40px; height: 40px; min-height: 40px; padding: 0; justify-content: center; border-radius: var(--r-ctrl); background: var(--fill); color: var(--text-2); flex: none; }

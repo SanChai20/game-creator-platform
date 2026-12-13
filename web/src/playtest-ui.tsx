@@ -1,7 +1,7 @@
 // Playtests (src/playtests.js): tester invite page (/playtest/<code>) and Creator console playtest panel.
 import { PLAYTEST_TEXT as PLAYTEST_LIMITS } from '../../src/public-text.js';
 import { useEffect, useState } from 'react';
-import { api, date, Fail, needsIsolation, Link, loginUrl, num, t, useAct, useApp, useData } from './lib';
+import { api, coverProps, date, Fail, needsIsolation, Link, loginUrl, num, t, useAct, useApp, useData } from './lib';
 import { Badge, Button, EmptyState, Field, Icon, Input, Label, Table, Textarea, keyStyle, setDocumentKeyColor } from './ui';
 import { usePlayClock } from './play-clock';
 import { Stage, withPlayLang, type Orientation } from './player';
@@ -91,7 +91,7 @@ export function PlaytestPage({ code }: { code: string }) {
       ) : (
         <>
           <div className="pl-gift" style={ks}>
-            {d.cover && <img src={d.cover} alt="" loading="lazy" />}
+            {d.cover && <img {...coverProps(d.cover)} alt="" loading="lazy" />}
             <b>{d.game.title}</b>
             <div className="hc-row wrap">
               <span className="hc-tag">{d.title}</span>

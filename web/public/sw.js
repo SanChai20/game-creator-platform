@@ -16,7 +16,10 @@ self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(FILES).then((c) => c.addAll(['/offline', '/icons/icon-192.png'])).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
-  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('hc-') && k !== PAGES && k !== FILES).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('hc-') && k !== PAGES && k !== FILES).map((k) => caches.delete(k))))
+    // pages start loading while this worker wakes up, instead of after it (page() takes the answer)
+    .then(() => self.registration.navigationPreload?.enable().catch(() => {}))
+    .then(() => self.clients.claim()));
 });
 
 self.addEventListener('fetch', (e) => {
@@ -24,17 +27,19 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin || NEVER.test(url.pathname)) return;
-  if (req.mode === 'navigate') { e.respondWith(page(req)); return; }
+  if (req.mode === 'navigate') { e.respondWith(page(req, e.preloadResponse)); return; }
   if (KEPT.test(url.pathname)) { e.respondWith(kept(req)); return; }
   if (REFRESHED.test(url.pathname)) e.respondWith(refreshed(e, req));
 });
 
-// A page: the network, keeping a copy of the home page (the app itself, which works out every route on its own) for
-// later; offline, that copy (the app then shows what it can), else offline.html.
-async function page(req) {
+// A page: the network (the answer navigation preload already asked for, when there is one), keeping a copy of the app's
+// start page (the app itself, which works out every route on its own) for later: / on the store, /console on the
+// Creator site, whose installed app starts there. Offline, that copy (the app then shows what it can), else offline.html.
+const START = /^\/(console\/?)?$/;
+async function page(req, preloaded) {
   try {
-    const res = await fetch(req);
-    if (res.ok && new URL(req.url).pathname === '/' && (res.headers.get('content-type') || '').includes('text/html')) { const c = await caches.open(PAGES); await c.put('/', res.clone()); }
+    const res = (await preloaded?.catch(() => null)) || await fetch(req);
+    if (res.ok && START.test(new URL(req.url).pathname) && (res.headers.get('content-type') || '').includes('text/html')) { const c = await caches.open(PAGES); await c.put('/', res.clone()); }
     return res;
   } catch {
     return (await caches.match('/', { cacheName: PAGES })) || (await caches.match('/offline')) || new Response('Offline', { status: 503, headers: { 'content-type': 'text/plain' } });
@@ -46,8 +51,20 @@ async function kept(req) {
   const res = await fetch(req);
   // A build file from before a deploy is gone, and the asset store answers its name with the app page: never keep that
   // under the file's name, or the page stays blank until the cache is cleared.
-  if (res.ok && !(res.headers.get('content-type') || '').includes('text/html')) { const c = await caches.open(FILES); await c.put(req, res.clone()); }
+  if (res.ok && !(res.headers.get('content-type') || '').includes('text/html')) { const c = await caches.open(FILES); await c.put(req, res.clone()); trim(c); }
   return res;
+}
+// Each deploy brings new build files under new names; the oldest go once there are more than this many, so the cache
+// does not grow with every deploy. A cache's keys come back oldest first.
+const MAX_FILES = 400;
+let trimming = false;
+async function trim(c) {
+  if (trimming) return;
+  trimming = true;
+  try {
+    const ks = (await c.keys()).filter((r) => KEPT.test(new URL(r.url).pathname));
+    for (const r of ks.slice(0, Math.max(0, ks.length - MAX_FILES))) await c.delete(r);
+  } catch { /* storage busy: next time */ } finally { trimming = false; }
 }
 async function refreshed(e, req) {
   const hit = await caches.match(req);

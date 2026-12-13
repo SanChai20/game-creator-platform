@@ -36,7 +36,8 @@ function skipArg(src, i) { // to the next top-level comma
 
 export function scan() {
   const keys = new Map(), problems = [];
-  const add = (en, zh, where) => { const k = keys.get(en); if (!k) keys.set(en, { zh, where, all: new Set([zh]) }); else k.all.add(zh); };
+  // `files`: every file that uses the string (scripts/i18n-sites.mjs splits the dictionaries by site with it)
+  const add = (en, zh, where) => { const file = where.replace(/:\d+$/, ''), k = keys.get(en); if (!k) keys.set(en, { zh, where, all: new Set([zh]), files: new Set([file]) }); else { k.all.add(zh); k.files.add(file); } };
   for (const f of files(join(ROOT, 'web/src'))) {
     const src = readFileSync(f, 'utf8'), rel = relative(ROOT, f);
     const line = (i) => src.slice(0, i).split('\n').length;
