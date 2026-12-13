@@ -57,6 +57,7 @@ run jobs, and read the events and the books.
 | `GET /t/exposure` | What the payout run adds to the reserve floor for open disputes (`disputeExposure`). |
 | `POST /t/payout` | One payout step (`bind`, `request`, `authorize`) through the platform's own functions with chosen Wise answers. |
 | `POST /t/checks` | An admin's review results through `recordChecks` (the function behind `POST /api/admin/payouts/profiles/:user/checks`) with chosen Wise answers to the acceptance call; `during` links another account inside that call. Bypasses only the admin sign-in and role check of the admin route. |
+| `POST /t/license-book` | A creator license's refund and dispute bookings (`bookLicenseRefunds`, `bookLicenseChange` in `src/license.ts`) for a license paid through `/t/pay`: `{ payment, payment_intent, action: 'refunds' \| 'dispute' \| 'dispute_won' }`. Stands in only for the webhook's session lookup (`GET /checkout/sessions?payment_intent=`), which a `/t/pay` payment cannot satisfy; the payment intent must carry the license order's id in its Stripe metadata. |
 | `GET /t/state` | Balance, ledger, sales, payouts, events, books. |
 | `POST /t/mature` | Moves a creator's unheld earnings to "available now" (saves waiting out the review period). |
 | `POST /t/sql` | Reads the test database (writes need `x-paytest-write: 1`). |
