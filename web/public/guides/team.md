@@ -81,8 +81,11 @@ Changes and removals take effect at once, in the console and for every agent con
   team, outside the platform.
 - **A finance member works on the owner's behalf.** A member with finance edit (or an admin) may prepare changes to the
   payout account or tax details, but a change **takes effect only after the owner confirms it**.
-- **Each project has its own ledger.** The owner sees a total balance and each project's own figures. A finance member
-  of a project sees only that project's figures: never another project, never the total.
+- **Each project has its own ledger.** The owner's Earnings page shows the total balance split by game (**Balance by
+  game**: earned, cleared, waiting, on hold), with withdrawals and adjustments as lines of the account itself. Each
+  game's Finance page shows **This game's ledger**: its sales, payment fees, refunds and disputes. A finance member of a
+  project sees only that project's figures: never another project, never the total, never the withdrawals.
+- **Only the owner withdraws.** Withdrawals come from the owner's whole balance, so only the owner requests them.
 - **Refunds.** The owner, admins, and members with both buyer messages edit and finance edit may refund directly, from
   the conversation's **Refund this sale** button. Anyone else with buyer messages edit presses **Ask for a refund**
   instead: the request (with an optional note) shows in the conversation for the team only, never for the buyer, and

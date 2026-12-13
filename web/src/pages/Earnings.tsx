@@ -56,6 +56,84 @@ export function OrdersCard({ stamp, pending, project, actions }: { stamp: number
   );
 }
 
+const LEDGER_KIND = (): Record<string, string> => ({
+  sale: t('Sale', '销售'), skill_sale: t('Build skill sale', '构建技能销售'), processing_fee: t('Payment fee', '支付手续费'), refund: t('Refund', '退款'),
+  partial_refund: t('Partial refund', '部分退款'), refund_failed: t('Refund failed, restored', '退款失败·已恢复'), dispute: t('Dispute', '争议'),
+  dispute_won: t('Dispute won', '争议胜诉'), dispute_lost: t('Dispute lost', '争议败诉'), adjustment: t('Adjustment', '调整'),
+});
+
+/** One project's own ledger (src/project-ledger.ts): its figures and lines, on its Finance page. Never the owner's total. */
+export function ProjectLedgerCard({ project }: { project: string }) {
+  const [page, setPage] = useState(1);
+  const { data, error, reload } = useData<any>(`/console/projects/${encodeURIComponent(project)}/ledger?page=${page}&per_page=15`);
+  const head = [t('When', '时间'), t('What', '内容'), t('Status', '状态'), t('Amount', '金额')], kinds = LEDGER_KIND();
+  if (error && !data) return <section className="ap-sec"><header><h2>{t('This game\'s ledger', '本游戏账目')}</h2></header><Fail error={error} retry={reload} /></section>;
+  if (!data) return <section className="ap-sec"><header><h2>{t('This game\'s ledger', '本游戏账目')}</h2></header><Skeleton><SkTable rows={3} head={head} num={[3]} /></Skeleton></section>;
+  const f = data.figures;
+  return (
+    <section className="ap-sec">
+      <header>
+        <h2>{t('This game\'s ledger', '本游戏账目')}</h2>
+        <Help label={t('About this ledger', '关于本账目')} text={t('Every line of this game\'s sales in its owner\'s earnings: sales, payment fees, refunds and disputes. Cleared lines count towards the owner\'s balance; withdrawals are made by the owner from their whole balance and are not shown per game.', '这款游戏的销售在所有者收益中的每一笔：销售、支付手续费、退款和争议。已结清的部分计入所有者余额；提现由所有者从总余额中发起，不按游戏显示。')} />
+      </header>
+      <div className="ap-stats">
+        <Stat tone="accent" label={t('Earned', '已入账')} value={gbp(f.earned)} sub={t('{sales} sales · {back} refunds and disputes', '销售 {sales} · 退款与争议 {back}', { sales: gbp(f.sales), back: gbp(f.refunds + f.disputes) })} />
+        <Stat label={t('Cleared', '已结清')} value={gbp(f.cleared)} sub={t('Counts towards the balance', '计入余额')} />
+        <Stat label={t('Waiting', '待结清')} value={gbp(f.waiting)} sub={f.held ? t('{amount} on hold for review', '{amount} 审核中', { amount: gbp(f.held) }) : t('In the review period', '在审核期内')} />
+      </div>
+      {data.entries.length ? (
+        <>
+          <Table>
+            <thead><tr>{head.map((h, i) => <th key={i} className={i === 3 ? 'n' : undefined}>{h}</th>)}</tr></thead>
+            <tbody>{data.entries.map((e: any) => (
+              <tr key={e.id}>
+                <td className="hc-mute when">{dateTime(e.created_at)}</td>
+                <td className="note"><span title={e.note}>{kinds[e.kind] || e.kind}</span></td>
+                <td>{e.cleared ? <Badge tone="good">{t('Cleared', '已结清')}</Badge> : <Badge>{t('Waiting until {date}', '{date} 前待结清', { date: date(e.available_at) })}</Badge>}</td>
+                <td className="n" style={{ fontWeight: 700, color: e.amount_cents < 0 ? 'var(--bad)' : undefined }}>{gbp(e.amount_cents)}</td>
+              </tr>
+            ))}</tbody>
+          </Table>
+          <ListPager flush page={page} total={data.total} perPage={data.per_page || 15} onPage={setPage} />
+        </>
+      ) : <div className="ap-panel"><p className="hc-mute">{t('Nothing in this game\'s ledger yet.', '本游戏账目暂无记录。')}</p></div>}
+    </section>
+  );
+}
+
+/** The owner's balance split by game, with the account's own lines (withdrawals, adjustments). */
+function LedgerByProjectCard({ stamp }: { stamp: number }) {
+  const { data, error, reload } = useData<any>('/console/earnings/by-project');
+  useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
+  const head = [t('Game', '游戏'), t('Earned', '已入账'), t('Cleared', '已结清'), t('Waiting', '待结清'), t('On hold', '审核中')];
+  if (error && !data) return <section className="ap-sec"><header><h2>{t('Balance by game', '按游戏分账')}</h2></header><Fail error={error} retry={reload} /></section>;
+  if (!data) return <section className="ap-sec"><header><h2>{t('Balance by game', '按游戏分账')}</h2></header><Skeleton><SkTable rows={3} head={head} num={[1, 2, 3, 4]} /></Skeleton></section>;
+  if (!data.projects.length && !data.account.total) return null;
+  const a = data.account;
+  return (
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Balance by game', '按游戏分账')}</h2>
+        <Help label={t('About the balance by game', '关于按游戏分账')} text={t('Each game keeps its own ledger. A team member with finance access to a game sees only that game\'s figures, never this total or your withdrawals.', '每款游戏都有自己的账目。对某款游戏有财务权限的团队成员只能看到这款游戏的数字，看不到这里的总额和你的提现。')} />
+      </header>
+      <Table>
+        <thead><tr>{head.map((h, i) => <th key={i} className={i ? 'n' : undefined}>{h}</th>)}</tr></thead>
+        <tbody>
+          {data.projects.map((p: any) => (
+            <tr key={p.id}>
+              <td><Link className="hc-link clip2" to={`/console/p/${p.id}/revenue`} title={p.title}>{p.title}</Link></td>
+              <td className="n">{gbp(p.earned)}</td><td className="n">{gbp(p.cleared)}</td><td className="n">{gbp(p.waiting)}</td><td className="n hc-mute">{gbp(p.held)}</td>
+            </tr>
+          ))}
+          {a.withdrawn ? <tr><td className="hc-mute">{t('Withdrawals', '提现')}</td><td className="n">{gbp(a.withdrawn)}</td><td /><td /><td /></tr> : null}
+          {a.adjustments || a.other ? <tr><td className="hc-mute">{t('Adjustments', '调整')}</td><td className="n">{gbp(a.adjustments + a.other)}</td><td /><td /><td /></tr> : null}
+          <tr><td style={{ fontWeight: 700 }}>{t('Total', '合计')}</td><td className="n" style={{ fontWeight: 700 }}>{gbp(data.total)}</td><td /><td /><td /></tr>
+        </tbody>
+      </Table>
+    </section>
+  );
+}
+
 function ByGameCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   const [page, setPage] = useState(1);
   const { data, error, loading, stale, reload } = useData<any>(pending ? null : `/console/earnings/by-game?page=${page}&per_page=10`);
@@ -537,6 +615,7 @@ export function Earnings() {
         <Stat label={t('To you', '归你所得')} value={gbp((g.net || 0) + (k.net || 0))} sub={t('your share of sales', '你的销售分成')} />
       </div>
 
+      <LedgerByProjectCard stamp={stamp} />
       <OrdersCard stamp={stamp} />
       <ByGameCard stamp={stamp} />
       <BySkillCard stamp={stamp} />

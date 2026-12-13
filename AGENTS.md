@@ -60,6 +60,8 @@ both check it, and the creator assistant reads the guide.
 - A member's change to the payout account or tax details takes effect only after the owner confirms it.
 - Balances are split per project: the owner sees a total, each project has its own ledger, and a project's finance
   member sees only that project's figures, never other projects or the total.
+  Project figures are read from `creator_ledger` (`src/project-ledger.ts`), never booked separately. Only the owner
+  requests withdrawals.
 - Direct refunds only by the owner, admins, and members with both buyers edit and finance edit; others only request.
 - Only creating a project needs a creator license. Members without one may use the workbench, only for projects they
   are invited to; the creator assistant stays licence-only.
