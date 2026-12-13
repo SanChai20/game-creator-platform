@@ -274,12 +274,13 @@ test('every Workers AI call goes through the AI Gateway named by AI_GATEWAY_ID, 
   assert.equal(await tasks.translateText({ DB: d1(), AI: { run } }, 'hi', 'es'), 'Hola');
   assert.equal(seen.pop().opts, undefined);
   // named: the gateway, the cache skipped, the log tagged with the task
-  assert.equal(await tasks.translateText({ DB: d1(), AI: { run }, AI_GATEWAY_ID: ' hearthcade ' }, 'hi', 'es'), 'Hola');
+  assert.equal(await tasks.translateText({ DB: d1(), AI: { run }, AI_GATEWAY_ID: ' hearthcade ', PUBLIC_ORIGIN: 'https://hearthcade.com' }, 'hi', 'es'), 'Hola');
   const o = seen.pop().opts;
   assert.equal(o.gateway.id, 'hearthcade');
   assert.equal(o.gateway.skipCache, true);
   assert.equal(o.gateway.metadata.app, 'platform');
   assert.ok(o.gateway.metadata.task);
+  assert.equal(o.gateway.metadata.site, 'hearthcade.com', 'production and staging are told apart in the gateway logs');
   // decisions too
   const env2 = { DB: d1(), AI_GATEWAY_ID: 'hearthcade', AI: { run: async (m, i, opts) => { seen.push({ opts }); return { answers: { ok: { type: 'noul', noul: 0.2 } } }; } } };
   assert.equal((await ai.aiDecide(env2, 'clef-flash', {}, Q)).ok.noul, 0.2);

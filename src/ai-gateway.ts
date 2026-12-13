@@ -7,7 +7,7 @@
 // not take the platform's AI down with it, so a call refused for that reason is made once more without the gateway, and
 // the miss is logged. Any other error (a spend limit reached, a model error) is the caller's to handle, as before.
 
-export interface GatewayEnv { AI_GATEWAY_ID?: string }
+export interface GatewayEnv { AI_GATEWAY_ID?: string; PUBLIC_ORIGIN?: string; PLAY_ORIGIN?: string }
 
 /** The gateway's name, or '' when calls go straight to Workers AI. */
 export const gatewayId = (env: GatewayEnv) => String(env.AI_GATEWAY_ID || '').trim();
@@ -20,7 +20,10 @@ export const gatewayId = (env: GatewayEnv) => String(env.AI_GATEWAY_ID || '').tr
 export function gatewayOptions(env: GatewayEnv, metadata?: Record<string, string | number | boolean>): { gateway: { id: string; skipCache: true; metadata?: Record<string, string | number | boolean> } } | undefined {
   const id = gatewayId(env);
   if (!id) return undefined;
-  const meta = metadata ? Object.fromEntries(Object.entries(metadata).filter(([, v]) => v !== '' && v != null).slice(0, 5)) : {};
+  // `site` tells production from the staging Worker in the gateway's logs (both use the same gateway)
+  let site = '';
+  try { site = new URL(String(env.PUBLIC_ORIGIN || env.PLAY_ORIGIN || '')).hostname; } catch { /* no origin */ }
+  const meta = Object.fromEntries(Object.entries({ ...(metadata || {}), ...(site ? { site } : {}) }).filter(([, v]) => v !== '' && v != null).slice(0, 5));
   return { gateway: { id, skipCache: true, ...(Object.keys(meta).length ? { metadata: meta } : {}) } };
 }
 
