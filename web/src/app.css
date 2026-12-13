@@ -824,3 +824,5 @@ html.app body::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
   .ap-creator-shell .ap-me { gap: 6px; }
   .ap-creator-shell .ap-me .who { padding-block: 4px; }
 }
+/* a read-only area for a team member: the cards stay, their controls are disabled (a fieldset leaves no box of its own) */
+fieldset.ap-readonly { display: contents; border: 0; margin: 0; padding: 0; min-width: 0; }

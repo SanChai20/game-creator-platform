@@ -6903,5 +6903,9 @@
   "No versions yet.": "還沒有版本。",
   "Recent errors": "近期錯誤",
   "No access to development": "沒有開發權限",
-  "Ask the owner or an admin for development access to see change requests and branches.": "請向所有者或管理員申請開發權限，才能查看變更請求和分支。"
+  "Ask the owner or an admin for development access to see change requests and branches.": "請向所有者或管理員申請開發權限，才能查看變更請求和分支。",
+  "No access to this area": "沒有這個功能區的權限",
+  "Ask the owner or an admin of the project for access.": "請向專案所有者或管理員申請權限。",
+  "Refund requested. The owner, an admin or a teammate who handles money sends it.": "已申請退款。由所有者、管理員或負責財務的成員發起退款。",
+  "{name} asked for a refund ({when}). Only your team sees this.": "{name} 申請了退款（{when}）。只有團隊能看到。"
 }

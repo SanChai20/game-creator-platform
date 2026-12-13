@@ -97,9 +97,21 @@ Built in stages, each merged when its checks pass: (1) the model, one server che
 page's grid and invitations; (2) the sidebar split and the project switcher listing shared projects; (3) each area opened
 by permission in the console (buyer messages with refund requests, store and community, data, pricing); (4) the activity
 log; (5) per-project ledgers, the project finance view, payout delegation with the owner's confirmation; (6) agent
-connections narrowed per area, the workbench for members. Until a stage lands, its console pages stay the owner's. Stage 2 is live: members (licensed or not) open the console
-for their projects (`team` on `/api/me`), and the sidebar's This project section lists Overview, Development and Team
-for them; the other areas appear as stage 3 opens them (`MEMBER_OPEN` in `web/src/main.tsx`).
+connections narrowed per area, the workbench for members. Until a stage lands, its console pages stay the owner's. Stages 2 and 3 are live. Members (licensed or not) open the console
+for their projects (`team` on `/api/me`); the sidebar's This project section lists each area at read or edit. The
+console routes check the same table (`accessProject(..., action)` in `src/routes/api.ts`): store and community
+(cover, coming soon, playtests, devlogs, shelf request; board, clips and levels moderation through `viewer.mod` in
+`src/community.js`), data (analytics, online, errors), pricing (price, sale, trial, coupons; per field in
+`PATCH /console/projects/:id`), finance (this game's revenue and orders, queried by the game and its owner), and buyer
+messages per game (`/console/p/:id/messages`, `?project=` on `/console/purchase-help`). A member's project page is
+`memberView()`: the owner's payload cut to their areas. Still the owner's: deploying main from the console, the
+feedback queue, test bots, bundles, the build skill and open implementation, exporting to other stores, deleting.
+
+Refunds from a buyer conversation: `refund` (owner, admins, or buyers edit + finance edit) sends it through
+`creatorRefund` with the owner's id, so the owner's earnings carry it exactly as before, and the message carries the
+member's id. A member with buyers edit only calls `POST /console/purchase-help/:id/refund-request`
+(`teamRefundRequest`): no money moves, the buyer never sees it, a refund or the case closing clears it
+(`migrations/0127_refund_requests.sql`).
 
 ## Workspaces and versions
 

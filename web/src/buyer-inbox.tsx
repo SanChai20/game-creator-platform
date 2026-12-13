@@ -58,15 +58,20 @@ const emptyText = (f: InboxFilter) => ({
 
 /** The three views and their conversations. Opening one shows the conversation in the chat dialog; onRefund lets the
  *  page behind (Sales) read its totals again after a refund. */
-export function InboxList({ filter, onFilter, openId, onOpen, compact, onRefund }: {
+export function InboxList({ filter, onFilter, openId, onOpen, compact, onRefund, project, onCanReply }: {
   filter: InboxFilter; onFilter: (f: InboxFilter) => void; openId: string | null; onOpen: (id: string | null) => void; compact?: boolean; onRefund?: () => void;
+  /** One game's conversations (its page in the project section, for the owner or a team member). */
+  project?: string;
+  /** Told whether the viewer may answer in this game (a team member at read only may not). */
+  onCanReply?: (ok: boolean) => void;
 }) {
   const [page, setPage] = useState(1);
   const per = compact ? 8 : 15;
   useEffect(() => setPage(1), [filter]);
-  const { data, error, loading, stale, reload } = useData<any>(`/console/purchase-help?filter=${filter}&page=${page}&per_page=${per}`);
-  const c: Counts | null = data?.counts || counts;
-  useEffect(() => { if (data?.counts) void refreshInbox(data.counts); }, [data]);
+  const { data, error, loading, stale, reload } = useData<any>(`/console/purchase-help?filter=${filter}&page=${page}&per_page=${per}${project ? `&project=${encodeURIComponent(project)}` : ''}`);
+  // one game's counts are its own: the shared count (the corner button, the sidebar) stays the owner's whole inbox
+  const c: Counts | null = data?.counts || (project ? null : counts);
+  useEffect(() => { if (data?.counts && !project) void refreshInbox(data.counts); if (data?.you) onCanReply?.(!!data.you.reply); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
   const reloadAll = () => { void reload(); void refreshInbox(); };
   const title = data?.cases?.find((x: any) => x.id === openId)?.title;
 
@@ -88,6 +93,7 @@ export function InboxList({ filter, onFilter, openId, onOpen, compact, onRefund 
                 <span className="bi-what"><b>{x.title}</b> <span className="mute">· {x.buyer_name || '—'} · {topicLabel(x.topic)}</span></span>
                 <span className="bi-badges">
                   {x.draft_at && x.status !== 'resolved' && <Badge tone="info">{t('Draft ready', '有草稿待确认')}</Badge>}
+                  {x.refund_request_at && x.status !== 'resolved' && <Badge tone="warn">{t('Refund requested', '已申请退款')}</Badge>}
                   {filter !== 'pending' && x.status !== 'resolved' && x.last_from === 'buyer' && <Badge tone="warn">{t('Needs your answer', '待你回复')}</Badge>}
                   <CaseStatusBadge c={x} />
                 </span>
@@ -108,29 +114,32 @@ export function InboxList({ filter, onFilter, openId, onOpen, compact, onRefund 
 const ABOUT = () => t('Buyers can write to you about a game or skill they bought. Neither side sees the other\'s email address. If you cannot agree, the buyer can ask the platform to step in, and the platform may refund the sale, which takes your share of it back.', '买家可以就购买的游戏或技能联系你。双方都看不到对方的邮箱地址。如果无法达成一致，买家可以请平台介入，平台可能会退款，并扣回你在该笔销售中的分成。');
 
 // ---- the page --------------------------------------------------------------------------------------------------------
-/** /console/messages: the whole inbox. ?view= picks the view, ?case= opens a conversation (emails link here). */
-export function BuyerMessagesPage() {
+/** /console/messages: the whole inbox; /console/p/:id/messages: one game's, for its owner or a team member with buyer
+ *  messages access. ?view= picks the view, ?case= opens a conversation (emails link here). */
+export function BuyerMessagesPage({ project }: { project?: string }) {
+  const [readOnly, setReadOnly] = useState(false);
+  const base = project ? `/console/p/${project}/messages` : '/console/messages';
   const q = query();
   const [filter, setFilterState] = useState<InboxFilter>(() => isFilter(q.get('view')) ? q.get('view') as InboxFilter : 'pending');
   const [openId, setOpenId] = useState<string | null>(() => q.get('case'));
   // a link to another conversation while this page is open (from the assistant, say) opens it
   const loc = useLocation();
   useEffect(() => { const id = query().get('case'); if (id) setOpenId(id); }, [loc]);
-  const setFilter = (f: InboxFilter) => { setFilterState(f); navigate(`/console/messages${f === 'pending' ? '' : `?view=${f}`}`, true); };
+  const setFilter = (f: InboxFilter) => { setFilterState(f); navigate(`${base}${f === 'pending' ? '' : `?view=${f}`}`, true); };
   const open = (id: string | null) => {
     setOpenId(id);
-    if (!id && query().get('case')) navigate(`/console/messages${filter === 'pending' ? '' : `?view=${filter}`}`, true);
+    if (!id && query().get('case')) navigate(`${base}${filter === 'pending' ? '' : `?view=${filter}`}`, true);
   };
   return (
     <div className="ap-flow">
       <div className="ap-head">
         <div>
-          <h1>{t('Buyer messages', '买家留言')}</h1>
+          <h1>{t('Buyer messages', '买家留言')}{readOnly && <> <Badge>{t('Read only', '只读')}</Badge></>}</h1>
           <p>{ABOUT()}</p>
         </div>
       </div>
       <section className="ap-sec bi-page">
-        <InboxList filter={filter} onFilter={setFilter} openId={openId} onOpen={open} />
+        <InboxList filter={filter} onFilter={setFilter} openId={openId} onOpen={open} project={project} onCanReply={(ok) => setReadOnly(!ok)} />
       </section>
     </div>
   );

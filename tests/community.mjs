@@ -119,3 +119,17 @@ test('the board switched off, the hourly limit, account deletion', async () => {
   assert.equal(v.thread.hidden, 'author'); assert.equal(v.thread.body, '');
   assert.equal(v.thread.replies, 1);   // only u_b's reply is still visible
 });
+
+// A project member with store and community edit moderates like the creator (the route marks them viewer.mod after
+// checking their access, src/routes/api.ts boardGame); a plain player or another member does not.
+test('members: a moderator member switches the board and hides posts as the creator; others cannot', async () => {
+  const { db, game, who } = world();
+  const mod = { ...who('u_e'), mod: true };
+  await setBoard(db, game(), mod, false);
+  assert.equal(game().board_off, 1);
+  await setBoard(db, game(), mod, true);
+  const th = await startThread(db, game(), who('u_a'), { title: 'Hello all', body: 'x' }, T);
+  await moderatePost(db, game(), mod, th.id, { hidden: true });
+  assert.equal(db.sql.prepare('SELECT hidden_by FROM board_posts WHERE id = ?').get(th.id).hidden_by, 'creator');
+  await assert.rejects(setBoard(db, game(), who('u_e'), false), code('forbidden'));
+});

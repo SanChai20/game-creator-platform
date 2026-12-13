@@ -28,7 +28,7 @@ const pad = (n: number) => String(n).padStart(2, '0');
 const localStamp = (ms: number) => { const d = new Date(ms); return [`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`]; };
 const fileSlug = (s: string) => (s || 'game').replace(/[^a-z0-9-]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'game';
 
-function Header({ id, project }: { id: string; project?: any }) {
+function Header({ id, project, mine = true }: { id: string; project?: any; mine?: boolean }) {
   return (
     <>
       <div className="ap-head">
@@ -37,7 +37,7 @@ function Header({ id, project }: { id: string; project?: any }) {
         {project && (
           <div className="acts">
             {project.status === 'live' && <Button to={`/g/${project.slug}`}><Icon kind="eye" />{t('Store page', '商店页面')}</Button>}
-            <Button to="/console/earnings">{t('All sales', '全部销售')}</Button>
+            {mine && <Button to="/console/earnings">{t('All sales', '全部销售')}</Button>}
           </div>
         )}
       </div>
@@ -65,7 +65,7 @@ export function Revenue({ id }: { id: string }) {
   if ((loading && !data) || stale) {
     return (
       <Skeleton className="hc-col" style={{ gap: 24 }}>
-        <Header id={id} project={data?.project} />
+        <Header id={id} project={data?.project} mine={data?.mine !== false} />
         {controls}
         <div className="ap-stats">{[t('Sales', '销量'), t('Buyers paid', '买家支付'), t('Platform fees', '平台抽成'), t('To you', '归你所得')].map((l, i) => <Stat key={i} label={l} value={<SkT w={48} />} sub={<SkT w={100} />} />)}</div>
         <section className="ap-sec"><header><h2>{t('Sales over time', '销售趋势')}</h2></header><div className="ap-panel"><div className="hc-col" style={{ gap: 20 }}><ChartBlock label={t('To you', '归你所得')} value={<SkT w={44} />}><SkBars /></ChartBlock><ChartBlock label={t('Sales', '销量')} value={<SkT w={44} />}><SkBars height={140} /></ChartBlock></div></div></section>
@@ -95,7 +95,7 @@ export function Revenue({ id }: { id: string }) {
 
   return (
     <div className="hc-col" style={{ gap: 24 }}>
-      <Header id={id} project={p} />
+      <Header id={id} project={p} mine={data?.mine !== false} />
       {controls}
 
       <div className="ap-stats">

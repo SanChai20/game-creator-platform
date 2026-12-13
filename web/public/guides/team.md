@@ -83,8 +83,12 @@ Changes and removals take effect at once, in the console and for every agent con
   payout account or tax details, but a change **takes effect only after the owner confirms it**.
 - **Each project has its own ledger.** The owner sees a total balance and each project's own figures. A finance member
   of a project sees only that project's figures: never another project, never the total.
-- **Refunds.** The owner, admins, and members with both buyer messages edit and finance edit may refund directly. Anyone
-  else with buyer messages edit can only ask for a refund, which someone who may refund then approves or declines.
+- **Refunds.** The owner, admins, and members with both buyer messages edit and finance edit may refund directly, from
+  the conversation's **Refund this sale** button. Anyone else with buyer messages edit presses **Ask for a refund**
+  instead: the request (with an optional note) shows in the conversation for the team only, never for the buyer, and
+  someone who may refund then sends it or leaves it. Either way the refund comes off the owner's share of that sale.
+- **Buyer messages per game.** Each game's conversations are on its own Buyer messages page in the sidebar. A member
+  sees only the games they are in, never the owner's other games.
 - No agent tool ever moves money or touches payout and tax details: those are always done by a person.
 
 ## Creator license

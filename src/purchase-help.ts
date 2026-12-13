@@ -28,6 +28,7 @@ export const MAX_MESSAGES = 60;
 
 export interface CaseRow {
   id: string; purchase_id: string; item: 'game' | 'skill'; buyer_id: string; owner_id: string; project_id: string;
+  refund_request_by?: string | null; refund_request_at?: number | null; refund_request_note?: string | null;
   topic: CaseTopic; status: CaseStatus; escalated_at: number | null; escalation_note: string | null;
   resolution: string | null; resolved_by: string | null; resolved_at: number | null; last_from: CaseAuthor;
   creator_replied_at: number | null; created_at: number; updated_at: number;
@@ -94,6 +95,8 @@ export async function caseView(env: Env, c: CaseRow, viewer: 'buyer' | 'creator'
     messages: msgs.map((m) => ({ id: m.id, author: m.author, kind: m.kind, body: m.body, created_at: m.created_at })),
     // a reply drafted for the creator to review: only the creator sees it, and only they can send it
     draft: viewer === 'creator' && c.draft_body && c.status !== 'resolved' ? { body: c.draft_body, source: c.draft_source || 'assistant', at: c.draft_at } : null,
+    // a team member's request that the sale be refunded: the team sees it, the buyer never does
+    refund_request: viewer !== 'buyer' && c.refund_request_at ? { by: await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(c.refund_request_by).first<{ name: string }>().then((r) => r?.name || 'A team member'), at: c.refund_request_at, note: c.refund_request_note || null } : null,
   };
 }
 
@@ -144,7 +147,9 @@ export async function buyerWrite(env: Env, buyerId: string, purchaseId: string, 
 }
 
 /** The creator answers a case about one of their sales. */
-export async function creatorWrite(env: Env, creatorId: string, caseId: string, input: { body?: unknown }, origin?: string): Promise<CaseRow> {
+/** creatorId is the game's owner (whose conversation it is); actorId who wrote it: the owner or a project member who may
+ *  answer buyers (src/routes/api.ts checks that). */
+export async function creatorWrite(env: Env, creatorId: string, caseId: string, input: { body?: unknown }, origin?: string, actorId = creatorId): Promise<CaseRow> {
   const body = cleanBody(input.body);
   if (body.length < 2) throw new AppError(400, 'Write a message first.', 'bad_request');
   const c = await caseById(env, caseId);
@@ -152,7 +157,7 @@ export async function creatorWrite(env: Env, creatorId: string, caseId: string, 
   if (c.status === 'resolved') throw new AppError(409, 'This conversation is closed. The buyer can open it again by writing to you.', 'case_closed');
   await roomLeft(env, c.id);
   const t = now();
-  await addMessage(env, c.id, 'creator', creatorId, body, 'message', t);
+  await addMessage(env, c.id, 'creator', actorId, body, 'message', t);
   await env.DB.prepare("UPDATE purchase_cases SET last_from = 'creator', creator_replied_at = COALESCE(creator_replied_at, ?1), updated_at = ?1, draft_body = NULL, draft_source = NULL, draft_at = NULL WHERE id = ?2").bind(t, c.id).run();
   const out = (await caseById(env, c.id))!;
   await notify(env, out, 'creator', 'message', body, origin);
@@ -198,7 +203,7 @@ export async function buyerResolve(env: Env, buyerId: string, caseId: string): P
 }
 
 async function close(env: Env, c: CaseRow, resolution: 'resolved' | 'refunded' | 'closed', by: string, author: CaseAuthor, userId: string | null, note: string, t = now()) {
-  await env.DB.prepare("UPDATE purchase_cases SET status = 'resolved', resolution = ?, resolved_by = ?, resolved_at = ?, last_from = ?, updated_at = ? WHERE id = ? AND status != 'resolved'")
+  await env.DB.prepare("UPDATE purchase_cases SET status = 'resolved', resolution = ?, resolved_by = ?, resolved_at = ?, last_from = ?, updated_at = ?, refund_request_by = NULL, refund_request_at = NULL, refund_request_note = NULL WHERE id = ? AND status != 'resolved'")
     .bind(resolution, by, t, author, t, c.id).run();
   await addMessage(env, c.id, author, userId, note, resolution, t);
 }
@@ -210,7 +215,7 @@ async function close(env: Env, c: CaseRow, resolution: 'resolved' | 'refunded' |
  * at once: it becomes a refund request the platform finishes, and the case goes to the platform (audit R16). The buyer
  * still gets the refund; the platform first checks it, since the platform would carry the creator's share.
  */
-export async function creatorRefund(env: Env, s: RefundSettings, creatorId: string, caseId: string, note: unknown, pay: RefundPay, origin?: string): Promise<CaseRow> {
+export async function creatorRefund(env: Env, s: RefundSettings, creatorId: string, caseId: string, note: unknown, pay: RefundPay, origin?: string, actorId = creatorId): Promise<CaseRow> {
   const c = await caseById(env, caseId);
   if (!c || c.owner_id !== creatorId) throw notFound('No such conversation.');
   const p = await purchaseOf(env, c.purchase_id);
@@ -223,13 +228,36 @@ export async function creatorRefund(env: Env, s: RefundSettings, creatorId: stri
     await adminRefund(env, s, creatorId, p.id, pay, origin, { as: 'creator', hold: 'creator_short' });
     const t = now();
     await env.DB.prepare("UPDATE purchase_cases SET status = 'escalated', escalated_at = ?, escalation_note = ?, last_from = 'creator', updated_at = ? WHERE id = ? AND status != 'resolved'").bind(t, text || null, t, c.id).run();
-    await addMessage(env, c.id, 'creator', creatorId, text, 'refund_agreed', t);
+    await addMessage(env, c.id, 'creator', actorId, text, 'refund_agreed', t);
+    await clearRefundRequest(env, c.id);
     const out = (await caseById(env, c.id))!;
     await notify(env, out, 'creator', 'refund_agreed', text, origin);
     return out;
   }
   await adminRefund(env, s, creatorId, p.id, pay, origin, { as: 'creator' });
-  await closeIfRefunded(env, c, 'creator:' + creatorId, 'creator', creatorId, text);
+  await clearRefundRequest(env, c.id);
+  await closeIfRefunded(env, c, 'creator:' + actorId, 'creator', actorId, text);
+  return (await caseById(env, c.id))!;
+}
+
+const clearRefundRequest = (env: Env, id: string) =>
+  env.DB.prepare('UPDATE purchase_cases SET refund_request_by = NULL, refund_request_at = NULL, refund_request_note = NULL WHERE id = ?').bind(id).run();
+
+/**
+ * A project member who may answer buyers but not refund (buyer messages edit without finance edit) asks for the refund
+ * instead (sanchai 2026-12-13): the owner, an admin or a member with both edits then sends it with creatorRefund. Only
+ * the team sees the request, never the buyer; no money moves here. A refund or the case closing clears it.
+ */
+export async function teamRefundRequest(env: Env, ownerId: string, caseId: string, userId: string, note: unknown): Promise<CaseRow> {
+  const c = await caseById(env, caseId);
+  if (!c || c.owner_id !== ownerId) throw notFound('No such conversation.');
+  if (c.status === 'resolved') throw new AppError(409, 'This conversation is closed. The buyer can open it again by writing to you.', 'case_closed');
+  const p = await purchaseOf(env, c.purchase_id);
+  if (!p || p.item !== 'game') throw new AppError(409, 'Build skills are non-refundable on the site.', 'skill_non_refundable');
+  if (p.status !== 'paid') throw new AppError(409, 'This purchase was already refunded or disputed.', 'not_paid');
+  if (p.gifted_by || p.provider !== 'stripe' || !(p.price_cents > 0)) throw new AppError(409, 'Nothing was paid for this copy, or it was a gift: ask the platform if it must be refunded.', 'not_charged');
+  await env.DB.prepare('UPDATE purchase_cases SET refund_request_by = ?, refund_request_at = ?, refund_request_note = ? WHERE id = ?')
+    .bind(userId, now(), cleanBody(note).slice(0, 1000) || null, c.id).run();
   return (await caseById(env, c.id))!;
 }
 
@@ -310,7 +338,7 @@ export async function adminAct(env: Env, s: RefundSettings, adminId: string, cas
 
 // ---- lists ----------------------------------------------------------------------------------------------------------
 
-const LIST_COLS = `c.id, c.purchase_id, c.item, c.topic, c.status, c.resolution, c.last_from, c.escalated_at, c.created_at, c.updated_at, c.draft_at, c.project_id, p.title, p.slug,
+const LIST_COLS = `c.id, c.purchase_id, c.item, c.topic, c.status, c.resolution, c.last_from, c.escalated_at, c.created_at, c.updated_at, c.draft_at, c.refund_request_at, c.project_id, p.title, p.slug,
   (SELECT body FROM purchase_case_messages m WHERE m.case_id = c.id AND m.kind = 'message' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_body`;
 
 /** The creator's inbox views: waiting for their answer, answered (still open or with the platform), and closed. */
@@ -324,16 +352,18 @@ const FILTER_SQL: Record<CaseFilter, string> = {
 
 /** A creator's cases: open ones first (the ones waiting for their answer at the top), or one inbox view of them. The
  *  counts of each view come back with every page, for the inbox's tabs and badge. */
-export async function creatorCases(env: Env, creatorId: string, opts: { limit: number; offset: number; filter?: CaseFilter | null }) {
-  const where = opts.filter && FILTER_SQL[opts.filter] ? ` AND ${FILTER_SQL[opts.filter]}` : '';
+/** The owner's conversations, or with opts.project one game's (its page for the team: a member sees only that game's). */
+export async function creatorCases(env: Env, creatorId: string, opts: { limit: number; offset: number; filter?: CaseFilter | null; project?: string | null }) {
+  const proj = opts.project ? ' AND c.project_id = ?4' : '';
+  const where = (opts.filter && FILTER_SQL[opts.filter] ? ` AND ${FILTER_SQL[opts.filter]}` : '') + proj;
   const [rows, tot] = await Promise.all([
     env.DB.prepare(`SELECT ${LIST_COLS}, b.name AS buyer_name FROM purchase_cases c JOIN projects p ON p.id = c.project_id LEFT JOIN users b ON b.id = c.buyer_id
-      WHERE c.owner_id = ?1${where} ORDER BY (c.status != 'resolved') DESC, (c.status != 'resolved' AND c.last_from = 'buyer') DESC, c.updated_at DESC LIMIT ?2 OFFSET ?3`).bind(creatorId, opts.limit, opts.offset).all<Record<string, unknown>>(),
+      WHERE c.owner_id = ?1${where} ORDER BY (c.status != 'resolved') DESC, (c.status != 'resolved' AND c.last_from = 'buyer') DESC, c.updated_at DESC LIMIT ?2 OFFSET ?3`).bind(...[creatorId, opts.limit, opts.offset, ...(opts.project ? [opts.project] : [])]).all<Record<string, unknown>>(),
     env.DB.prepare(`SELECT COUNT(*) AS n,
         SUM(CASE WHEN ${FILTER_SQL.pending} THEN 1 ELSE 0 END) AS pending,
         SUM(CASE WHEN ${FILTER_SQL.handled} THEN 1 ELSE 0 END) AS handled,
         SUM(CASE WHEN ${FILTER_SQL.closed} THEN 1 ELSE 0 END) AS closed
-      FROM purchase_cases c WHERE c.owner_id = ?`).bind(creatorId).first<{ n: number; pending: number | null; handled: number | null; closed: number | null }>(),
+      FROM purchase_cases c WHERE c.owner_id = ?1${opts.project ? ' AND c.project_id = ?2' : ''}`).bind(...[creatorId, ...(opts.project ? [opts.project] : [])]).first<{ n: number; pending: number | null; handled: number | null; closed: number | null }>(),
   ]);
   const counts = { pending: tot?.pending || 0, handled: tot?.handled || 0, closed: tot?.closed || 0 };
   const total = opts.filter && FILTER_SQL[opts.filter] ? counts[opts.filter] : tot?.n || 0;

@@ -23,7 +23,12 @@ export interface CaseData {
   messages: CaseMsg[];
   /** A reply the creator assistant drafted: shown to the creator only, sent only when they send it. */
   draft?: { body: string; source: string; at: number } | null;
+  /** A team member's request that the sale be refunded: the team sees it, never the buyer. */
+  refund_request?: { by: string; at: number; note: string | null } | null;
 }
+/** What the signed-in creator-side viewer may do: the game's owner may do both; a project member what their access
+ *  allows (answer: buyer messages edit; refund: buyer messages edit and finance edit). */
+interface You { reply: boolean; refund: boolean }
 type Topic = 'not_working' | 'refund' | 'other';
 
 export const topicLabel = (k: string) => ({ not_working: t('It does not work', '无法正常使用'), refund: t('I want a refund', '我想退款'), other: t('Something else', '其他问题') } as Record<string, string>)[k] || k;
@@ -64,6 +69,7 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
   const [mode, setMode] = useState<'message' | 'escalate'>('message');
   /** The draft (by its time) the creator already moved into the composer, so its card steps aside. */
   const [tookDraft, setTookDraft] = useState<number | null>(null);
+  const [you, setYou] = useState<You>({ reply: true, refund: true });
   const latest = useRef(c); latest.current = c;
   const changed = useRef(onChanged); changed.current = onChanged;
   const closeRef = useRef(onClose); closeRef.current = onClose;
@@ -78,7 +84,7 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
     const load = async (first = false) => {
       if (!live || inFlight || (!first && document.visibilityState !== 'visible')) return;
       inFlight = true;
-      try { const r = await api<{ case: CaseData | null }>(url); if (live) { if (first) setC(r.case); else if (sig(r.case) !== sig(latest.current ?? null)) apply(r.case); } }
+      try { const r = await api<{ case: CaseData | null; you?: You }>(url); if (live && r.you) setYou(r.you); if (live) { if (first) setC(r.case); else if (sig(r.case) !== sig(latest.current ?? null)) apply(r.case); } }
       catch { if (first && live) setC(null); }
       finally { inFlight = false; }
     };
@@ -113,7 +119,7 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
   const mine = (a: CaseMsg['author']) => (viewer === 'buyer' && a === 'buyer') || (viewer === 'creator' && a === 'creator') || (viewer === 'admin' && a === 'platform');
 
   const open = !!c && c.status !== 'resolved', p = c?.purchase;
-  const canWrite = loaded && (viewer !== 'creator' || open);
+  const canWrite = loaded && (viewer !== 'creator' || (open && you.reply));
   const trimmed = text.trim();
 
   const send = () => {
@@ -135,7 +141,7 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
     // Enter sends; Shift+Enter is a new line; Enter that confirms an input method's candidate (Chinese, Japanese…) does not send
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
   };
-  const draft = viewer === 'creator' && open && c?.draft && c.draft.at !== tookDraft ? c.draft : null;
+  const draft = viewer === 'creator' && open && you.reply && c?.draft && c.draft.at !== tookDraft ? c.draft : null;
   const useDraft = () => { if (!draft) return; setText(draft.body); setTookDraft(draft.at); setTimeout(() => input.current?.focus(), 0); };
   const sendDraft = () => {
     if (!draft || busy) return;
@@ -160,6 +166,10 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
       toast(r.case.status === 'escalated' ? t('The platform finishes this refund and lets the buyer know.', '平台将完成这笔退款并通知买家。') : t('Refunded.', '已退款。'));
     });
   };
+  // a member who may answer but not refund asks the team for the refund; nothing is sent to the buyer
+  const askRefund = () => act('askref', async () => {
+    apply((await api<{ case: CaseData }>(`/console/purchase-help/${c!.id}/refund-request`, { body: { note: text } })).case); setText('');
+  }, t('Refund requested. The owner, an admin or a teammate who handles money sends it.', '已申请退款。由所有者、管理员或负责财务的成员发起退款。'));
   const close = async () => {
     if (!c || !(await ask({ title: t('Close this case without a refund?', '确定关闭此事项且不退款吗？'), body: t('Both sides are emailed, with your note. The buyer can open it again by writing.', '双方都会收到邮件和你的备注。买家再次留言即可重新打开。'), confirm: t('Close case', '关闭事项') }))) return;
     act('close', async () => { apply((await api<{ case: CaseData }>(`/admin/cases/${c.id}`, { body: { action: 'close', note: text } })).case); setText(''); }, t('Closed.', '已关闭。'));
@@ -225,10 +235,14 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
                 ? <Button size="sm" variant="ghost" onClick={() => setMode('message')}>{t('Cancel', '取消')}</Button>
                 : <Button size="sm" onClick={() => { setMode('escalate'); input.current?.focus(); }}><Icon kind="flag" />{t('Ask the platform to step in', '请平台介入')}</Button>)}
               {viewer === 'buyer' && open && mode === 'message' && <Button size="sm" variant="ghost" disabled={busy === 'res'} onClick={resolve}><Icon kind="check" />{t('It is sorted', '已解决')}</Button>}
-              {viewer === 'creator' && open && p?.refundable && <Button size="sm" disabled={busy === 'refund'} onClick={refund}>{t('Refund this sale', '退款此订单')}</Button>}
+              {viewer === 'creator' && open && p?.refundable && you.refund && <Button size="sm" disabled={busy === 'refund'} onClick={refund}>{t('Refund this sale', '退款此订单')}</Button>}
+              {viewer === 'creator' && open && p?.refundable && !you.refund && you.reply && !c.refund_request && <Button size="sm" disabled={busy === 'askref'} onClick={askRefund}>{t('Ask for a refund', '申请退款')}</Button>}
               {viewer === 'admin' && open && p?.refundable && <Button size="sm" variant="danger" disabled={busy === 'refund'} onClick={refund}>{t('Refund', '退款')}</Button>}
               {viewer === 'admin' && open && <Button size="sm" disabled={busy === 'close'} onClick={close}>{t('Close without refund', '关闭且不退款')}</Button>}
             </div>
+          )}
+          {viewer !== 'buyer' && open && c?.refund_request && (
+            <p className="ph-hint hc-small">{t('{name} asked for a refund ({when}). Only your team sees this.', '{name} 申请了退款（{when}）。只有团队能看到。', { name: c.refund_request.by, when: dateTime(c.refund_request.at) })}{c.refund_request.note ? ` “${c.refund_request.note}”` : ''}</p>
           )}
           {draft && (
             <section className="ph-draft surface-sub" aria-label={t('Drafted reply', '草拟的回复')}>

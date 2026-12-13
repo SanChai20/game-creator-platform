@@ -6882,5 +6882,9 @@
   "No versions yet.": "아직 버전이 없습니다.",
   "Recent errors": "최근 오류",
   "No access to development": "개발 권한 없음",
-  "Ask the owner or an admin for development access to see change requests and branches.": "변경 요청과 브랜치를 보려면 소유자나 관리자에게 개발 권한을 요청하세요."
+  "Ask the owner or an admin for development access to see change requests and branches.": "변경 요청과 브랜치를 보려면 소유자나 관리자에게 개발 권한을 요청하세요.",
+  "No access to this area": "이 영역에 대한 권한이 없습니다",
+  "Ask the owner or an admin of the project for access.": "프로젝트 소유자나 관리자에게 권한을 요청하세요.",
+  "Refund requested. The owner, an admin or a teammate who handles money sends it.": "환불을 요청했습니다. 소유자, 관리자 또는 재무 담당 팀원이 환불합니다.",
+  "{name} asked for a refund ({when}). Only your team sees this.": "{name} 님이 환불을 요청했습니다({when}). 팀에게만 보입니다."
 }
