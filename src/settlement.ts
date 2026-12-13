@@ -261,7 +261,19 @@ export async function linkAuthorize(env: Env, tok: string, payoutId: string, api
  * (at most one live link, and not more than once a week).
  */
 export async function settlementRounds(env: Env, s?: Settings, at = now()): Promise<Record<string, number>> {
-  const st = s || await getSettings(env), out = { done: 0, links: 0, alerts: 0 };
+  const st = s || await getSettings(env), out = { done: 0, links: 0, alerts: 0, reopened: 0 };
+  // A settlement closes once its last payment was sent, but a bank can still send a payment back after that (external
+  // review 2026-12-13: £170 came back after the close and nothing reopened it or told anyone). A final payment that was
+  // returned or failed after the settlement closed opens it again, so the round below tells the admins and the creator
+  // gets a new link to the same locked account.
+  const back = (await env.DB.prepare(`SELECT fs.id, fs.user_id FROM final_settlements fs WHERE fs.status = 'done' AND fs.closed_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM payouts p WHERE p.user_id = fs.user_id AND p.final = 1 AND p.status IN ('returned', 'failed') AND p.requested_at >= fs.created_at AND p.closed_at >= fs.closed_at)
+      AND NOT EXISTS (SELECT 1 FROM final_settlements o WHERE o.user_id = fs.user_id AND o.status = 'open') ORDER BY fs.closed_at DESC LIMIT 50`).all<{ id: string; user_id: string }>()).results;
+  for (const r of back) {
+    const u = await env.DB.prepare("UPDATE final_settlements SET status = 'open', closed_at = NULL, link_hash = NULL, link_expires_at = NULL, link_sent_at = NULL, note = COALESCE(note || ' ', '') || ? WHERE id = ? AND status = 'done'")
+      .bind(`Reopened ${new Date(at).toISOString().slice(0, 10)}: a final payment came back after the settlement closed.`, r.id).run().catch(() => ({ meta: { changes: 0 } }));
+    if (u.meta.changes) out.reopened++;
+  }
   const rows = (await env.DB.prepare("SELECT * FROM final_settlements WHERE status = 'open' ORDER BY created_at LIMIT 50").all<SettlementRow>()).results;
   for (const row of rows) {
     const bad = await env.DB.prepare("SELECT id, status FROM payouts WHERE user_id = ? AND final = 1 AND status IN ('returned', 'failed') AND requested_at >= ? ORDER BY closed_at DESC LIMIT 1").bind(row.user_id, row.created_at).first<{ id: string; status: string }>();
