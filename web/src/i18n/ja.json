@@ -6734,5 +6734,20 @@
   "Models per AI use, tried in order": "AI の用途ごとのモデル（順に試行）",
   "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "各用途に現在使われているモデルを表示します。変更した用途は \"use=model,model\" として保存され、変更していない用途はプラットフォームの既定に従います。",
   "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.": "ゲームを販売する前に、税務フォームを提出し、こちらで登録されるまでお待ちください。無料ゲームには不要です。",
-  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "ゲームを販売する前に、本人確認（身分証明書と自撮り）を完了してください。無料ゲームには不要です。"
+  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "ゲームを販売する前に、本人確認（身分証明書と自撮り）を完了してください。無料ゲームには不要です。",
+  "Taken offline until a fixed version is published. Nothing is refunded; buyers keep playing.": "修正版が公開されるまで非公開になります。返金はなく、購入者は引き続き遊べます。",
+  "Removed. Buyers of the last 60 days are refunded from the game's held earnings.": "削除します。過去 60 日間の購入者に、このゲームの保留中の収益から返金します。",
+  "Game taken offline until fixed.": "ゲームを修正まで非公開にしました。",
+  "Game removed; refunds are on their way.": "ゲームを削除しました。返金を処理中です。",
+  "Take down \"{title}\"": "「{title}」を取り下げる",
+  "Remove and refund": "削除して返金",
+  "Minor, can be fixed": "軽微で修正可能",
+  "Infringes someone's rights": "他者の権利を侵害",
+  "Illegal content": "違法なコンテンツ",
+  "Fraud: the game does not work as sold": "詐欺：説明どおりに遊べない",
+  "The reason shown to its creator": "クリエイターに表示する理由",
+  "It leaves the store and is no longer sold until you put it back. Players who bought it keep playing it.": "元に戻すまでストアから外れ、販売も停止します。購入したプレイヤーは引き続き遊べます。",
+  "Choose what was wrong: infringing, illegal, fraud or minor.": "問題の種類を選んでください：侵害、違法、詐欺、軽微。",
+  "Give the reason shown to its creator.": "クリエイターに表示する理由を入力してください。",
+  "Only a live or offline game can be taken down for a fixable problem.": "修正可能な問題で取り下げられるのは、公開中または非公開のゲームだけです。"
 }

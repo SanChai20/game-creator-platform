@@ -872,7 +872,7 @@ type GamePageProject = Project & { author: string; hidden_at: number | null };
 async function liveGame(c: Ctx, slug: string): Promise<GamePageProject> {
   const p = await c.env.DB.prepare('SELECT p.*, u.name AS author FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.slug = ?').bind(slug).first<GamePageProject>();
   const u = c.get('user');
-  if (!p || (p.status !== 'live' && !(u && (u.id === p.owner_id || u.role === 'admin')))) throw notFound('That game is not available.');
+  if (!p || (p.status !== 'live' && !(u && (u.id === p.owner_id || u.role === 'admin')) && !(await ownersOnly(c.env, p, u)))) throw notFound('That game is not available.');
   return p;
 }
 
@@ -1042,7 +1042,7 @@ async function startPlay(
 
 api.post('/games/:slug/play', async (c) => {
   const p = await liveGame(c, c.req.param('slug'));
-  if (p.status !== 'live' || !p.live_version) throw new AppError(409, 'This game is offline.', 'offline');
+  if (!p.live_version || (p.status !== 'live' && !(await ownersOnly(c.env, p, c.get('user'))))) throw new AppError(409, 'This game is offline.', 'offline');
   const body = await c.req.json<{ confirm_mature?: boolean; launch_key?: string }>().catch(() => ({} as { confirm_mature?: boolean; launch_key?: string }));
   // An adults-only game starts only after the player has seen the warning and confirmed (the game page sends confirm_mature).
   if ((await liveMature(c.env, p)).length) {
@@ -3004,10 +3004,21 @@ api.post('/console/projects/:id/offline', async (c) => {
   await takeOffline(c.env, p, 'console');
   return c.json({ ok: true });
 });
-export async function takeOffline(env: Env, p: Project, actor: string) {
-  await env.DB.prepare("UPDATE projects SET status = 'offline', updated_at = ? WHERE id = ? AND status = 'live'").bind(now(), p.id).run();
-  await undeployGame(env, p.id, 'live');
-  await logEvent(env, p.id, 'offline', 'Taken offline', p.live_version, actor);
+/**
+ * Takes a game offline: off the store and no longer sold. A game that players have bought stays playable by them
+ * (owner decision 2026-12-13: a creator may stop selling a game, but buyers keep what they paid for), so its live Worker
+ * stays and only owners can start it; a game nobody bought is taken down.
+ */
+export async function takeOffline(env: Env, p: Project, actor: string, note = 'Taken offline') {
+  const bought = !!(await env.DB.prepare("SELECT 1 FROM purchases WHERE project_id = ? AND status = 'paid' LIMIT 1").bind(p.id).first());
+  await env.DB.prepare("UPDATE projects SET status = 'offline', owners_only = ?, updated_at = ? WHERE id = ? AND status = 'live'").bind(bought ? 1 : 0, now(), p.id).run();
+  if (!bought) await undeployGame(env, p.id, 'live');
+  await logEvent(env, p.id, 'offline', bought ? `${note}: no longer sold; its buyers keep playing it` : note, p.live_version, actor);
+}
+
+/** Whether this game, taken offline, is still playable by this player: they own it (src/routes/api.ts takeOffline). */
+async function ownersOnly(env: Env, p: Project, u: User | null | undefined): Promise<boolean> {
+  return p.status === 'offline' && !!p.owners_only && !!p.live_version && !p.copyright_hold && !!u && await owns(env, u.id, p.id);
 }
 
 // Delete project (src/project-delete.ts): the body's confirm is the game's address, typed by the creator.

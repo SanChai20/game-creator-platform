@@ -6734,5 +6734,20 @@
   "Models per AI use, tried in order": "AI 용도별 모델(순서대로 시도)",
   "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "각 용도에 지금 쓰이는 모델을 보여 줍니다. 바꾼 용도는 \"use=model,model\"로 저장되고, 바꾸지 않은 용도는 플랫폼 기본값을 따릅니다.",
   "Send your tax form, and wait for us to record it, before you sell a game. Free games need none.": "게임을 판매하기 전에 세금 양식을 제출하고 등록될 때까지 기다려 주세요. 무료 게임은 필요하지 않습니다.",
-  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "게임을 판매하기 전에 본인 확인(신분증과 셀카)을 완료해 주세요. 무료 게임은 필요하지 않습니다."
+  "Finish the identity check (a document and a selfie) before you sell a game. Free games need none.": "게임을 판매하기 전에 본인 확인(신분증과 셀카)을 완료해 주세요. 무료 게임은 필요하지 않습니다.",
+  "Taken offline until a fixed version is published. Nothing is refunded; buyers keep playing.": "수정된 버전이 게시될 때까지 비공개됩니다. 환불은 없으며 구매자는 계속 플레이할 수 있습니다.",
+  "Removed. Buyers of the last 60 days are refunded from the game's held earnings.": "삭제합니다. 최근 60일간의 구매자에게 이 게임의 보류된 수익에서 환불합니다.",
+  "Game taken offline until fixed.": "게임을 수정될 때까지 비공개했습니다.",
+  "Game removed; refunds are on their way.": "게임을 삭제했습니다. 환불이 진행 중입니다.",
+  "Take down \"{title}\"": "\"{title}\" 내리기",
+  "Remove and refund": "삭제하고 환불",
+  "Minor, can be fixed": "경미함, 수정 가능",
+  "Infringes someone's rights": "타인의 권리 침해",
+  "Illegal content": "불법 콘텐츠",
+  "Fraud: the game does not work as sold": "사기: 설명대로 플레이할 수 없음",
+  "The reason shown to its creator": "제작자에게 표시할 사유",
+  "It leaves the store and is no longer sold until you put it back. Players who bought it keep playing it.": "다시 올릴 때까지 스토어에서 내려가고 판매도 중단됩니다. 구매한 플레이어는 계속 플레이할 수 있습니다.",
+  "Choose what was wrong: infringing, illegal, fraud or minor.": "문제 유형을 선택하세요: 침해, 불법, 사기 또는 경미.",
+  "Give the reason shown to its creator.": "제작자에게 표시할 사유를 입력하세요.",
+  "Only a live or offline game can be taken down for a fixable problem.": "수정 가능한 문제로 내릴 수 있는 것은 공개 중이거나 비공개인 게임뿐입니다."
 }
