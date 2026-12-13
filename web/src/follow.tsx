@@ -167,7 +167,7 @@ export function NotificationsButton() {
                     <li key={n.id} className={n.read ? '' : 'unread'}>
                       <Link to={v!.to} className="nb-row" onClick={() => { void markRead(n); close(); }}>
                         <span className="nb-art" style={keyStyle(g ? g.slug : n.actor.id)}>
-                          {g?.cover ? <CoverImg g={g} src={g.cover} /> : <Monogram id={n.actor.id} name={n.actor.name} size="sm" />}
+                          {g?.cover ? <CoverImg g={g} src={g.cover} sizes="64px" /> : <Monogram id={n.actor.id} name={n.actor.name} size="sm" />}
                         </span>
                         <span className="nb-body"><span className="nb-text">{v!.text}</span><small className="hc-mute">{ago(n.at)}</small></span>
                         {!n.read && <i className="nb-dot" aria-label={t('New', '新')} />}

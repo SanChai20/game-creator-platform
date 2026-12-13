@@ -402,10 +402,30 @@ export function blurb(g: { title: string; tagline?: string | null }): string {
 /** Adults-only games: what they are flagged for, in words. */
 export const matureName = (c: string) => ({ sexual: t('Sexual content', '性内容'), violence: t('Graphic violence', '血腥暴力'), other: t('Mature themes', '成人主题') } as Record<string, string>)[c] ?? c;
 export const isMature = (g: { mature?: string[] } | null | undefined) => !!g?.mature?.length;
+// Covers in the size the screen needs, as AVIF or WebP where the browser takes them: Cloudflare's image resizing
+// (/cdn-cgi/image/…) reads the platform's own public cover and keeps each size at the edge. Only a public cover of this
+// site, on the deployed sites (a local or one-address deployment has no resizing), and a picture, not a moving cover.
+const COVER_WIDTHS = [320, 480, 640, 960, 1280, 1920];
+const resizable = (src: string) => {
+  try {
+    const u = new URL(src, location.href), o = siteOrigins();
+    return o.split && (u.origin === location.origin || u.origin === o.play) && /^\/api\/media\/covers\/[^?#]+\.(?:jpe?g|png|webp)$/i.test(u.pathname) && !u.search ? u : null;
+  } catch { return null; }
+};
+/** A cover at a width (resized on the cover's own site), or the cover itself where it cannot be resized. */
+export const coverAt = (src: string, width: number) => { const u = resizable(src); return u ? `${u.origin}/cdn-cgi/image/width=${width},fit=scale-down,format=auto,quality=82${u.pathname}` : src; };
+const coverSet = (src: string) => { const p = resizable(src); return p ? COVER_WIDTHS.map((w) => `${coverAt(src, w)} ${w}w`).join(', ') : undefined; };
 /** A cover image: blurred for an adults-only game, everywhere in the store, until its page has been confirmed. `first`:
- *  the page's main picture (the home page's featured game), asked for ahead of everything else on the page. */
-export function CoverImg({ g, src, lazy = true, first }: { g: { mature?: string[] }; src: string; lazy?: boolean; first?: boolean }) {
-  return <img src={src} alt="" loading={lazy && !first ? 'lazy' : undefined} decoding={first ? undefined : 'async'} fetchPriority={first ? 'high' : undefined} className={isMature(g) ? 'mature-blur' : undefined} />;
+ *  the page's main picture (the home page's featured game), asked for ahead of everything else on the page. `sizes`: how
+ *  wide it shows (a lazy cover is measured by browsers that can; the rest assume a screen-wide cover on a phone). A size
+ *  that fails to load falls back to the cover itself. */
+export function CoverImg({ g, src, lazy = true, first, sizes }: { g: { mature?: string[] }; src: string; lazy?: boolean; first?: boolean; sizes?: string }) {
+  const set = coverSet(src), isLazy = lazy && !first;
+  return (
+    <img src={set ? coverAt(src, 640) : src} srcSet={set} sizes={set ? sizes || `${isLazy ? 'auto, ' : ''}(max-width: 720px) 100vw, 640px` : undefined}
+      alt="" loading={isLazy ? 'lazy' : undefined} decoding={first ? undefined : 'async'} fetchPriority={first ? 'high' : undefined} className={isMature(g) ? 'mature-blur' : undefined}
+      onError={set ? (e) => { const el = e.currentTarget; if (el.getAttribute('src') !== src) { el.removeAttribute('srcset'); el.src = src; } } : undefined} />
+  );
 }
 /** The 18+ label on an adults-only game's cover, naming what it contains. */
 export function MatureTag({ g }: { g: { mature?: string[] } }) {

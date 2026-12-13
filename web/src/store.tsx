@@ -4,7 +4,7 @@
 // SearchBox, QueueBand, MoreLike, MoreFrom.
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { SkHits, SkShelf } from './skeletons';
-import { ago, api, blurb, shown, count, CoverImg, GameTile, genreHue, genreName, lastVisit, Link, navigate, num, price, PriceTag, recentPlays, SaleTag, seenGames, t, trialLabel, trialOf, MatureTag, useLang, Verdict, type GameCard } from './lib';
+import { ago, api, blurb, shown, count, CoverImg, coverAt, GameTile, genreHue, genreName, lastVisit, Link, navigate, num, price, PriceTag, recentPlays, SaleTag, seenGames, t, trialLabel, trialOf, MatureTag, useLang, Verdict, type GameCard } from './lib';
 import { Button, Icon, keyColorFor, coverFit, keyStyle, setDocumentKeyColor, wordFit } from './ui';
 import { creatorPath } from './follow';
 import { useTallFrame } from './portrait';
@@ -95,7 +95,7 @@ export function SearchBox({ initial = '', autoFocus, big, hotkey, onSubmit }: { 
         <div className="hc-surface-float hc-palette-list" id={id} role="listbox" style={{ position: 'absolute', left: 0, right: 0, top: 'calc(100% + 8px)', zIndex: 'var(--z-modal)', padding: 8 }}>
           {hits.map(shown).map((g, i) => (
             <Link key={g.id} to={`/g/${g.slug}`} className={'hc-palette-item' + (i === sel ? ' is-on' : '')} style={keyStyle(g.slug)} onClick={() => setOpen(false)}>
-              <span className="hc-thumb" style={keyStyle(g.slug)}>{g.cover && <CoverImg g={g} src={g.cover} />}</span>
+              <span className="hc-thumb" style={keyStyle(g.slug)}>{g.cover && <CoverImg g={g} src={g.cover} sizes="96px" />}</span>
               <span className="grow"><b className="clip" style={{ display: 'block' }}>{g.title}</b><small className="hc-mute">{g.author}</small></span>
               <PriceTag g={g} />
             </Link>
@@ -226,8 +226,8 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
           </div>
         </div>
         <Link to={to} className={'art' + (tall ? ' is-portrait' : '')} aria-label={g.title}>
-          {g.cover && !tall && <img className="art-bg" src={g.cover} alt="" aria-hidden="true" decoding="async" />}
-          {tall && g.portrait ? <CoverImg g={g} src={g.portrait} first /> : g.cover ? <CoverImg g={g} src={g.cover} first /> : <span className="hc-cover-fallback" title={g.title} style={coverFit(g.title)}><span>{g.title}</span></span>}
+          {g.cover && !tall && <img className="art-bg" src={coverAt(g.cover, 320)} alt="" aria-hidden="true" decoding="async" />}
+          {tall && g.portrait ? <CoverImg g={g} src={g.portrait} first sizes="(max-width: 900px) 100vw, 40vw" /> : g.cover ? <CoverImg g={g} src={g.cover} first sizes="(max-width: 900px) 100vw, 50vw" /> : <span className="hc-cover-fallback" title={g.title} style={coverFit(g.title)}><span>{g.title}</span></span>}
           {g.cover && !(tall && g.portrait) && <CoverMotion key={g.slug} src={g.cover_video} mature={g.mature} />}
           <MatureTag g={g} />
           {(g.playing ?? 0) > 0 ? (

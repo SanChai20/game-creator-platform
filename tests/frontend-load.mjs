@@ -50,3 +50,11 @@ test('each site loads its own part of a language file', () => {
   assert.equal(Object.keys(z.admin).length, Object.keys(zh).length);
   assert.ok(siteFiles('creator').has('web/src/pages/Game.tsx'), "the Creator site's preview uses the game page's words");
 });
+
+test('covers come in the size the screen needs, and fall back to the cover itself', () => {
+  const lib = read('web/src/lib.tsx');
+  assert.match(lib, /\/cdn-cgi\/image\/width=\$\{width\},fit=scale-down,format=auto/);
+  assert.match(lib, /srcSet=\{set\}/);
+  assert.match(lib, /el\.removeAttribute\('srcset'\); el\.src = src;/, 'a size that fails loads the original');
+  assert.match(lib, /\\\.\(\?:jpe\?g\|png\|webp\)\$/, 'never a moving cover');
+});
