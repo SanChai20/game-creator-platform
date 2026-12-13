@@ -6626,5 +6626,6 @@
   "{name} sent a refund. It shows here once the payment provider confirms it.": "{name} が返金を送信しました。決済代行会社が確認すると、ここに表示されます。",
   "The refund failed, so no money went back yet. The platform will look at it.": "返金に失敗したため、まだ返金されていません。プラットフォームが確認します。",
   "This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again tomorrow.": "このカバーは今は審査できないため、保存されませんでした。現在のカバーはそのままです。明日もう一度お試しください。",
-  "Your payee details were not approved, so your games and build skills cannot be sold. Contact the platform if you think this is wrong.": "受取人情報が承認されなかったため、あなたのゲームとビルドスキルは販売できません。誤りだと思われる場合はプラットフォームにご連絡ください。"
+  "Your payee details were not approved, so your games and build skills cannot be sold. Contact the platform if you think this is wrong.": "受取人情報が承認されなかったため、あなたのゲームとビルドスキルは販売できません。誤りだと思われる場合はプラットフォームにご連絡ください。",
+  "Record the date the W-8 was signed before approving the tax review.": "税務審査を承認する前に、W-8 の署名日を記録してください。"
 }

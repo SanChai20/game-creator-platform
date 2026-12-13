@@ -3,6 +3,7 @@
 // @ts-ignore plain JS module
 import { reconcileCash } from './cash';
 import { fillRefundFx, removalRefunds } from './refunds';
+import { retrySaleRisk } from './earnings';
 import { fillProcessingFees, runPayouts } from './payouts';
 import { dailyRisk, runRiskQueue } from './risk';
 import { restoreDue } from './copyright';
@@ -914,6 +915,8 @@ const handler = {
     job('processing fees', () => fillProcessingFees(env));
     // the creator risk model: creators queued by sales, payments, disputes and payout changes are evaluated one at a time (src/risk.ts)
     job('risk model', async () => runRiskQueue(env, await getSettings(env)));
+    // sales whose own risk check failed (an outage) are checked again, so their earnings are not held for good (src/earnings.ts)
+    job('sale risk retry', () => retrySaleRisk(env));
     // the exchange difference on refunds paid in the buyer's own currency, booked as a platform expense (src/refunds.ts)
     job('refund exchange', () => fillRefundFx(env));
     // authorised creator withdrawals: funded from the Wise GBP balance and followed until sent or returned

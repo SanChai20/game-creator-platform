@@ -164,6 +164,11 @@ export async function seedFixtureCreator(env: Env, adminId: string, userId: stri
 export async function reviewProfile(env: Env, adminId: string, userId: string, r: { identity: 'approved' | 'rejected' | 'pending'; tax: 'approved' | 'rejected' | 'pending' }): Promise<void> {
   const ok = ['approved', 'rejected', 'pending'];
   if (!ok.includes(r.identity) || !ok.includes(r.tax)) throw bad('identity and tax are approved, rejected or pending.');
+  // a W-8 is approved only with the date it was signed on record: that date is what makes it expire (daily payment check)
+  if (r.tax === 'approved') {
+    const cur = await env.DB.prepare('SELECT tax_form, tax_signed_at FROM payout_profiles WHERE user_id = ?').bind(userId).first<{ tax_form: string; tax_signed_at: number | null }>();
+    if (cur && cur.tax_form !== 'W-9' && !cur.tax_signed_at) throw new AppError(409, 'Record the date the W-8 was signed before approving the tax review.', 'tax_date_required');
+  }
   const decision = r.identity === 'approved' && r.tax === 'approved' ? 'approved' : r.identity === 'rejected' || r.tax === 'rejected' ? 'rejected' : 'pending';
   const u = await env.DB.prepare("UPDATE payout_profiles SET identity_status = ?1, tax_status = ?2, eligibility = ?3, eligibility_source = 'review', reviewed_by = ?4, reviewed_at = ?5, updated_at = ?5 WHERE user_id = ?6")
     .bind(r.identity, r.tax, decision, adminId, now(), userId).run();
@@ -399,6 +404,9 @@ export async function payoutGate(env: Env, s: GateSettings, p: PayoutProfile, at
   const emailUntil = (u?.email_changed_at || 0) + Math.max(0, s.email_change_hold_hours) * 3600000;
   if (u?.email_changed_at && emailUntil > at) return { reason: 'email_change_hold', until: emailUntil };
   if (p.tax_form !== 'W-9' && p.tax_expires_at && p.tax_expires_at <= at) return { reason: 'tax_form_expired' };
+  // a W-8 approved with no signing date on record has no end either (daily payment check): it waits for the review to
+  // record the date, as a review still pending (the sandbox fixture creator has no form)
+  if (p.tax_form !== 'W-9' && !p.tax_expires_at && p.eligibility_source !== 'fixture') return { reason: 'payout_review_pending' };
   if (p.tax_form === 'W-9' && p.tin_match === 'unchecked' && p.eligibility_source !== 'fixture') return { reason: 'tin_match_pending' };
   if (p.tier2_status === 'required' || p.tier2_status === 'rejected') return { reason: 'identity_check' };
   if (s.tier2_threshold_cents > 0 && p.tier2_status !== 'approved') {

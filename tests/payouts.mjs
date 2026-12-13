@@ -258,6 +258,10 @@ test('phase 2: payee details need the agreement; checks are recorded by review; 
   await assert.rejects(P.setProfile(env, 'u_maker', { ...ok, country: 'IR', accept: true }), (e) => e.code === 'payout_country');
   let p = await P.setProfile(env, 'u_maker', { ...ok, accept: true });
   assert.deepEqual(P.eligible(env, p), { ok: false, reason: 'payout_review_pending' });
+  // a W-8 is approved only with its signing date on record (daily payment check: an undated W-8 never expired)
+  await assert.rejects(P.reviewProfile(env, 'admin', 'u_maker', { identity: 'approved', tax: 'approved' }), (e) => e.code === 'tax_date_required');
+  assert.equal((await P.payoutGate(env, S, { ...p, verification_status: 'passed', tax_status: 'approved', tax_expires_at: null, eligibility_source: 'review' }))?.reason, 'payout_review_pending', 'an undated W-8 waits');
+  env.DB.sql.prepare("UPDATE payout_profiles SET tax_signed_at = ?, tax_expires_at = ? WHERE user_id = 'u_maker'").run(Date.now() - 86400000, Date.now() + 365 * 86400000);
   await P.reviewProfile(env, 'admin', 'u_maker', { identity: 'approved', tax: 'approved' });
   p = await P.profileOf(env, 'u_maker');
   assert.equal(P.eligible({ ...env, STRIPE_SECRET_KEY: 'sk_live_x', WISE_API_BASE: 'https://api.wise.com' }, p).ok, true, 'a recorded review counts live');
