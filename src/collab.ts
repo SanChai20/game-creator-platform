@@ -77,7 +77,7 @@ export function assertCan(a: Access, action: Action, what: string) {
 /** What the console and agents are told about someone's access to a project: the same table the server checks. */
 export function accessView(a: Access) {
   const actions = {} as Record<Action, boolean>;
-  for (const k of ['view', 'dev_read', 'push_branch', 'merge', 'store_read', 'edit_listing', 'buyers_read', 'buyers_reply', 'refund', 'data_read', 'pricing_read', 'pricing',
+  for (const k of ['view', 'dev_read', 'push_branch', 'merge', 'store_read', 'edit_listing', 'community', 'devlog', 'playtest', 'debug', 'bundles', 'buyers_read', 'buyers_reply', 'refund', 'data_read', 'pricing_read', 'pricing',
     'finance_read', 'finance', 'publish', 'manage_members', 'protection', 'audit_log', 'grant_admin', 'grant_finance', 'open_implementation', 'delete_project'] as Action[]) actions[k] = can(a, k);
   return { kind: a.kind, perms: a.perms, areas: visibleAreas(a), can: actions, summary: accessText(a) };
 }

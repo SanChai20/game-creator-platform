@@ -10,6 +10,7 @@ import { ask } from '../ask';
 import { DeviceSwitch, PreviewSize, usePreviewScreen } from '../preview-tools';
 import { CaptureButtons, FeedbackEditor, FeedbackQueue, FeedbackQueueSkeleton, type Shot } from '../feedback';
 import { MemberOverview } from './ProjectMember';
+import type { AccessView } from './TeamAccess';
 import { ProjectIdentity } from './ProjectIdentity';
 import { CompatSection, useCompat, type GameCompat } from '../compat-ui';
 import { AgeBadge, ageLabel } from '../meta-ui';
@@ -512,8 +513,16 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   if (loading && !data) return <ProjectSkeleton id={id} section={section} />;
-  if (data.member_view) return <MemberOverview id={id} data={data} />;
-  const p = data.project, versions = data.versions as any[], reg: number = p.regular_price_cents ?? p.price_cents;
+  // a team member: the overview is their own page; the store and pricing pages show what their access opens, without
+  // edit controls at read only (the server refuses anything else anyway; src/collab-core.ts NEEDS)
+  if (data.member_view && section === 'overview') return <MemberOverview id={id} data={data} />;
+  const acc: AccessView | null = data.member_view ? data.access : null;
+  const canDo = (a: string) => !acc || !!acc.can[a];
+  if (acc && !canDo(section === 'selling' ? 'pricing_read' : 'store_read')) {
+    return <div className="ap-page"><EmptyState icon="lock" title={t('No access to this area', '没有这个功能区的权限')}>{t('Ask the owner or an admin of the project for access.', '请向项目所有者或管理员申请权限。')}</EmptyState></div>;
+  }
+  const readOnly = !!acc && !canDo(section === 'selling' ? 'pricing' : 'edit_listing');
+  const p = data.project, versions = (data.versions || []) as any[], reg: number = p.regular_price_cents ?? p.price_cents;
 
   // the preview window opens at once on the game's start screen; the game loads into it when the platform answers,
   // and a failure is said inside it
@@ -546,8 +555,9 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
     if (!Number.isFinite(cents) || cents < 0) throw new Error(t('Enter a price like 4.99, or 0 for free.', '请输入类似 4.99 的价格，免费请填 0。'));
     await api(`/console/projects/${id}`, { method: 'PATCH', body: { price_cents: cents } }); setPriceText(null); await reload();
   }, t('Price saved.', '价格已保存。'));
-  const plays = series<any>(data.daily, 30, (r) => r.plays), mins = series<any>(data.daily, 30, (r) => Math.round(r.seconds / 60));
-  const sum30 = (k: string) => data.daily.reduce((a: number, r: any) => a + r[k], 0);
+  const daily: any[] = data.daily || [];
+  const plays = series<any>(daily, 30, (r) => r.plays), mins = series<any>(daily, 30, (r) => Math.round(r.seconds / 60));
+  const sum30 = (k: string) => daily.reduce((a: number, r: any) => a + r[k], 0);
 
   return (
     <div className="ap-flow">
@@ -555,15 +565,15 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
         <ProjectIdentity
           project={p}
           compact={section !== 'overview'}
-          badge={<StatusBadge status={p.status} />}
+          badge={<><StatusBadge status={p.status} />{readOnly && <Badge>{t('Read only', '只读')}</Badge>}</>}
           subtitle={`${p.live_version ? `v${p.live_version}` : t('not published', '未发布')}${p.tagline ? ` · ${p.tagline}` : ''}`}
         />
         <div className="acts">
           {p.status === 'live' && <Button to={`/g/${p.slug}`}><Icon kind="eye" />{t('Store page', '商店页面')}</Button>}
-          {p.preview_version && <Button onClick={() => void playPreview()} disabled={!!pvOpen && !preview && !pvOpen.error}><Icon kind="play" />{t('Play preview', '试玩预览')} v{p.preview_version}</Button>}
-          <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Workbench', '打开工作台')}</Button>
-          {p.status === 'live' && <Button variant="danger" onClick={offline} disabled={busy === 'off'}>{t('Take offline', '下线')}</Button>}
-          {p.status === 'offline' && p.live_version && <Button variant="primary" onClick={online} disabled={busy === 'on'}>{t('Put back online', '重新上线')}</Button>}
+          {p.preview_version && canDo('dev_read') && <Button onClick={() => void playPreview()} disabled={!!pvOpen && !preview && !pvOpen.error}><Icon kind="play" />{t('Play preview', '试玩预览')} v{p.preview_version}</Button>}
+          {!acc && <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Workbench', '打开工作台')}</Button>}
+          {p.status === 'live' && canDo('publish') && <Button variant="danger" onClick={offline} disabled={busy === 'off'}>{t('Take offline', '下线')}</Button>}
+          {p.status === 'offline' && p.live_version && canDo('publish') && <Button variant="primary" onClick={online} disabled={busy === 'on'}>{t('Put back online', '重新上线')}</Button>}
         </div>
       </div>
 
@@ -572,7 +582,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
       {section === 'selling' ? (
         <div className="hc-col" style={{ gap: 24 }}>
           <p className="hc-mute">{SELLING_NOTE()}</p>
-          {s.paid_games_enabled && !user?.seller_ready && (
+          {s.paid_games_enabled && !acc && !user?.seller_ready && (
             <Notice tone={p.price_cents > 0 || p.skill_price_cents > 0 ? 'warn' : 'info'} actions={<Button size="sm" variant="primary" to="/console/earnings">{t('Add payout details', '填写打款资料')}</Button>}>
               {p.price_cents > 0 || p.skill_price_cents > 0
                 ? t('Players cannot buy this game or its skill until you add your payout details under Sales. You withdraw your share of each sale to your own payout account.', '在你于“销售”页填写打款资料之前，玩家无法购买这款游戏或其技能。你在每笔销售中的分成可提现到你本人的收款账户。')
@@ -585,7 +595,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                 <header>
                   <h3><Label help={t('The regular price players pay to own the game, in pounds (GBP). Free games can be played by anyone. One platform commission is taken from each sale and covers payment fees.', '玩家购买这款游戏的原价（英镑）。免费游戏任何人都能玩。每笔销售只收取一次平台抽成，已涵盖支付手续费。')}>{t('Price', '价格')}</Label></h3>
                   <span className="hc-spacer" />
-                  {priceText === null && s.paid_games_enabled && (
+                  {priceText === null && s.paid_games_enabled && canDo('pricing') && (
                     <Button size="sm" onClick={() => setPriceText((reg / 100).toFixed(2))} disabled={!!data.sale?.running} title={data.sale?.running ? t('End the sale to change the regular price.', '结束特价后才能修改原价。') : undefined}>
                       {t('Change', '修改')}
                     </Button>
@@ -604,20 +614,38 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                 {data.split ? <KeyValue items={[[t('Platform fee', '平台抽成'), gbp(data.split.cut ?? data.split.fee)], [t('You receive per sale', '每笔销售你获得'), gbp(data.split.net), 'good']]} />
                   : <p className="hc-small">{s.paid_games_enabled ? t('Free to play. Set a price between {min} and {max} to sell it; the platform keeps {cut}% of each sale.', '目前免费。可在 {min} 至 {max} 之间定价销售，平台从每笔销售中收取 {cut}%。', { min: gbp(s.game_price_min_cents), max: gbp(s.game_price_max_cents), cut: s.platform_fee_percent }) + processingNote(s) : t('Paid games are turned off on this platform.', '平台暂未开放付费游戏。')}</p>}
               </section>
-              {s.paid_games_enabled && data.sale && <SaleCard id={id} regular={reg} sale={data.sale as SaleView} reload={reload} />}
-              {s.paid_games_enabled && s.trials_enabled !== false && <FreeTrial id={id} paid={p.price_cents > 0} trial={data.trial} max={Number(s.trial_max_minutes) || 120} reload={reload} />}
+              <fieldset className="ap-readonly" disabled={readOnly}>
+                {s.paid_games_enabled && data.sale && <SaleCard id={id} regular={reg} sale={data.sale as SaleView} reload={reload} />}
+                {s.paid_games_enabled && s.trials_enabled !== false && <FreeTrial id={id} paid={p.price_cents > 0} trial={data.trial} max={Number(s.trial_max_minutes) || 120} reload={reload} />}
+              </fieldset>
             </div>
             <div className="hc-col" style={{ gap: 20 }}>
-              {s.paid_games_enabled && p.status !== 'removed' && <CouponsCard id={id} paid={p.price_cents > 0} />}
-              {s.paid_games_enabled && p.status !== 'removed' && <BundlesCard id={p.id} paid={p.price_cents > 0} />}
-              <BuildSkill id={id} p={p} skill={data.skill} reload={reload} />
-              {p.status !== 'removed' && (p.live_version || versions.some((v) => v.status === 'verified')) && <PublishElsewhereCard id={p.id} />}
+              <fieldset className="ap-readonly" disabled={readOnly}>
+                {s.paid_games_enabled && p.status !== 'removed' && <CouponsCard id={id} paid={p.price_cents > 0} />}
+              </fieldset>
+              {/* bundles span the owner's games, and the build skill and other stores are the owner's: not a member's */}
+              {!acc && s.paid_games_enabled && p.status !== 'removed' && <BundlesCard id={p.id} paid={p.price_cents > 0} />}
+              {!acc && <BuildSkill id={id} p={p} skill={data.skill} reload={reload} />}
+              {!acc && p.status !== 'removed' && (p.live_version || versions.some((v) => v.status === 'verified')) && <PublishElsewhereCard id={p.id} />}
             </div>
           </div>
         </div>
       ) : section === 'community' ? (
         <div className="hc-col" style={{ gap: 24 }}>
           <p className="hc-mute">{COMMUNITY_NOTE()}</p>
+          {/* a team member edits the store look here; the owner has it on the overview */}
+          {acc && p.status !== 'removed' && (
+            <fieldset className="ap-readonly" disabled={readOnly}>
+              <div className="ap-split even ap-look">
+                <section className="ap-panel">
+                  <header><h3>{t('Cover', '封面')}</h3></header>
+                  <CoverUpload id={id} onChange={() => void reload()} />
+                </section>
+                <KeyColorPanel id={p.id} slug={p.slug || p.id} title={p.title} initial={(p as any).key_color || null} />
+              </div>
+            </fieldset>
+          )}
+          <fieldset className="ap-readonly" disabled={readOnly}>
           <div className="ap-split even">
             <div className="hc-col" style={{ gap: 20 }}>
               {p.status !== 'removed' && <DevlogCard id={id} slug={p.slug} live={p.status === 'live' || (!!p.coming_soon_at && !p.published_at)} />}
@@ -629,6 +657,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
               {p.status !== 'removed' && p.player_features && <PlayerFeaturesCard slug={p.slug} live={p.status === 'live'} initial={p.player_features} />}
             </div>
           </div>
+          </fieldset>
         </div>
       ) : (
         <div className="ap-flow">

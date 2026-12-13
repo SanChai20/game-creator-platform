@@ -6881,5 +6881,9 @@
   "No versions yet.": "Aún no hay versiones.",
   "Recent errors": "Errores recientes",
   "No access to development": "Sin acceso a desarrollo",
-  "Ask the owner or an admin for development access to see change requests and branches.": "Pide al propietario o a un administrador acceso a desarrollo para ver solicitudes de cambio y ramas."
+  "Ask the owner or an admin for development access to see change requests and branches.": "Pide al propietario o a un administrador acceso a desarrollo para ver solicitudes de cambio y ramas.",
+  "No access to this area": "Sin acceso a esta área",
+  "Ask the owner or an admin of the project for access.": "Pide acceso al propietario o a un administrador del proyecto.",
+  "Refund requested. The owner, an admin or a teammate who handles money sends it.": "Reembolso solicitado. Lo envía el propietario, un administrador o un compañero que gestione el dinero.",
+  "{name} asked for a refund ({when}). Only your team sees this.": "{name} pidió un reembolso ({when}). Solo tu equipo lo ve."
 }

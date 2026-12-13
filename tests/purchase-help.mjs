@@ -217,3 +217,44 @@ test('R16: a refund Stripe has not finished leaves the case open; success closes
   assert.equal(back.status, 'open'); assert.equal(back.resolution, null);
   assert.equal(kinds().at(-1), 'reopened');
 });
+
+// Project members (sanchai 2026-12-13): a member who may answer buyers but not refund asks for the refund; one with buyer
+// messages edit and finance edit sends it, from the owner's earnings, written in under their own name.
+test('members: a refund request is the team\'s only and moves no money; a member\'s refund comes off the owner\'s share', async () => {
+  const { env, p } = await world();
+  const c = await H.buyerWrite(env, 'u_buyer', p.id, { body: 'Refund please', topic: 'refund' });
+  const pay = stubPay();
+  // the route passes the game's owner; a request for someone else's game is refused like any other case
+  await assert.rejects(H.teamRefundRequest(env, 'u_other', c.id, 'u_other', 'no'), (e) => e.status === 404);
+  const asked = await H.teamRefundRequest(env, 'u_maker', c.id, 'u_other', 'The game crashes on their phone.');
+  assert.equal(asked.refund_request_by, 'u_other'); assert.equal(asked.status, 'open');
+  assert.equal(pay.calls.length, 0);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p.id).status, 'paid');
+  // the buyer sees nothing of it; the team sees who asked
+  assert.equal((await H.caseView(env, asked, 'buyer')).refund_request, null);
+  assert.equal((await H.caseView(env, asked, 'creator')).refund_request.by, 'Other');
+  assert.ok(!(await H.caseView(env, asked, 'buyer')).messages.some((m) => /crashes/.test(m.body)));
+  // a member who may refund sends it: the owner's sale, the member's name on the message
+  const r = await H.creatorRefund(env, S, 'u_maker', c.id, 'Refunded for you.', pay, undefined, 'u_other');
+  assert.equal(r.resolution, 'refunded'); assert.equal(r.resolved_by, 'creator:u_other'); assert.equal(r.refund_request_by, null);
+  assert.deepEqual(pay.calls, [{ pi: 'pi_1', purchaseId: p.id }]);
+  const rq = env.DB.sql.prepare('SELECT decided_by FROM refund_requests WHERE purchase_id = ?').get(p.id);
+  assert.equal(rq.decided_by, 'creator:u_maker');   // the ledger is the owner's
+  assert.equal(env.DB.sql.prepare("SELECT user_id FROM purchase_case_messages WHERE case_id = ? AND kind = 'refunded'").get(c.id).user_id, 'u_other');
+  await assert.rejects(H.teamRefundRequest(env, 'u_maker', c.id, 'u_other', ''), (e) => e.code === 'case_closed');
+});
+
+test('members: one game\'s conversations only, for its page', async () => {
+  const { env, p } = await world();
+  env.DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g2', 'u_maker', 'g2', 'Game Two', 'live', 500, 0, 0)").run();
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g2', ownerId: 'u_maker', title: 'G2', priceCents: 500, provider: 'stripe', providerRef: 'cs_2', paymentIntent: 'pi_2' });
+  const p2 = env.DB.sql.prepare("SELECT * FROM purchases WHERE project_id = 'g2'").get();
+  await H.buyerWrite(env, 'u_buyer', p.id, { body: 'About game one', topic: 'other' });
+  await H.buyerWrite(env, 'u_buyer', p2.id, { body: 'About game two', topic: 'other' });
+  const all = await H.creatorCases(env, 'u_maker', { limit: 10, offset: 0 });
+  assert.equal(all.all, 2);
+  const one = await H.creatorCases(env, 'u_maker', { limit: 10, offset: 0, project: 'g2' });
+  assert.equal(one.all, 1); assert.equal(one.cases.length, 1); assert.equal(one.cases[0].project_id, 'g2');
+  const pending = await H.creatorCases(env, 'u_maker', { limit: 10, offset: 0, project: 'g1', filter: 'pending' });
+  assert.equal(pending.cases.length, 1); assert.equal(pending.cases[0].project_id, 'g1'); assert.equal(pending.counts.pending, 1);
+});

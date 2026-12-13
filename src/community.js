@@ -25,11 +25,12 @@ const now = () => Date.now();
 const text = (v, n) => String(v ?? '').replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, n);
 const line = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const rid = () => 'bp_' + [...crypto.getRandomValues(new Uint8Array(10))].map((b) => b.toString(36).padStart(2, '0')).join('').slice(0, 16);
-const isMod = (p, viewer) => !!viewer && (viewer.id === p.owner_id || viewer.role === 'admin');
+// the creator, a platform admin, or a project member with store and community edit (viewer.mod, set by the route)
+const isMod = (p, viewer) => !!viewer && (viewer.id === p.owner_id || viewer.role === 'admin' || viewer.mod === true);
 
 /** The content rules for what is posted (audit D9): no links but the game creator's, nothing never allowed. */
 function checkWriting(p, viewer, ...parts) {
-  const problem = writingProblem(parts.filter(Boolean).join('\n'), { links: !!viewer && (viewer.id === p.owner_id || viewer.role === 'admin'), adult: (p.age || 0) >= 18 });
+  const problem = writingProblem(parts.filter(Boolean).join('\n'), { links: isMod(p, viewer), adult: (p.age || 0) >= 18 });
   if (problem) throw new CommunityError(400, problem, 'not_allowed');
 }
 /** Whether this account opened the game, which is what a report needs (audit M3). */
@@ -180,7 +181,7 @@ export async function moderatePost(db, p, viewer, id, raw = {}, t = now()) {
     // what its author removed stays removed, with its text, and what an admin hid only an admin restores (audit M4)
     if (!raw.hidden && r.hidden_by === 'author') throw new CommunityError(403, 'Its author removed this post.', 'forbidden');
     if (!raw.hidden && r.hidden_by === 'admin' && viewer.role !== 'admin') throw new CommunityError(403, 'An admin hid this post.', 'forbidden');
-    await setHidden(db, r, !!raw.hidden, viewer.id === p.owner_id ? 'creator' : 'admin', t);
+    await setHidden(db, r, !!raw.hidden, viewer.id === p.owner_id || viewer.mod === true ? 'creator' : 'admin', t);
     if (!raw.hidden) await db.prepare('UPDATE board_posts SET reports = 0 WHERE id = ?').bind(r.id).run();
   }
   return { ok: true };

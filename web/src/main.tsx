@@ -10,10 +10,8 @@ interface ProjectItem { id: string; title: string; slug: string | null; status: 
 /** A project someone else owns that this account is a member of (GET /api/collab/mine). */
 interface SharedItem extends ProjectItem { kind: 'admin' | 'member'; perms: Partial<Record<string, number | boolean>>; member_title?: string | null }
 type AreaKey = 'dev' | 'store' | 'buyers' | 'data' | 'pricing' | 'finance';
-/** The project areas in the sidebar's "This project" section. Members see an area at read (1) or edit (2) level; the
- * owner sees all of them. Only the areas in MEMBER_OPEN have member pages yet; the rest open in later stages
- * (docs/collaboration.md "Who may do what"), and until then the server refuses members there anyway. */
-const MEMBER_OPEN = new Set<AreaKey>(['dev']);
+/** The project areas in the sidebar's "This project" section. Members see an area at read (1) or edit (2) level, an
+ * admin and the owner all of them (docs/collaboration.md "Who may do what"); the server checks the same table. */
 import { BrandMark, Button, CommandPalette, EmptyState, Icon, keyStyle, useTextHeight, type IconKind, type PaletteItem } from './ui';
 import { applyTheme } from './ui/theme';
 import { RouteSkeleton, warmRouteSkeleton } from './route-skeleton';
@@ -441,7 +439,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   const switcherProject = activeProjectId ? activeProject : (projects[0] || shared[0] || null);
   // the caller's access to the switcher's project: owner unless it is one shared with them
   const switcherShared = switcherProject ? shared.find((p) => p.id === switcherProject.id) || null : null;
-  const areaLevel = (a: AreaKey): number => (!switcherShared || switcherShared.kind === 'admin' ? 2 : MEMBER_OPEN.has(a) ? Number(switcherShared.perms?.[a]) || 0 : 0);
+  const areaLevel = (a: AreaKey): number => (!switcherShared || switcherShared.kind === 'admin' ? 2 : Number(switcherShared.perms?.[a]) || 0);
   const kindLabel = (k: 'owner' | 'admin' | 'member') => (k === 'owner' ? t('Owner', '所有者') : k === 'admin' ? t('Admin', '管理员') : t('Member', '成员'));
   const menuProjects = useMemo(() => {
     if (activeProject && !projects.some((p) => p.id === activeProject.id)) return [activeProject, ...projects.slice(0, 7)];
@@ -475,6 +473,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       else if (path.endsWith('/revenue')) list.push(t('Finance', '财务'));
       else if (path.endsWith('/analytics')) list.push(t('Data', '数据'));
       else if (path.endsWith('/dev')) list.push(t('Development', '开发'));
+      else if (path.endsWith('/messages')) list.push(t('Buyer messages', '买家留言'));
       else if (path.endsWith('/team')) list.push(t('Team', '团队'));
     }
     else if (path.startsWith('/creator-store/')) list.push({ to: '/creator-store', label: t('Creator Store', '技能商店') }, skillCrumb || '');
@@ -618,7 +617,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                   {item(base, 'home', t('Overview', '概览'))}
                   {item(`${base}/dev`, 'code', t('Development', '开发'), areaLevel('dev'))}
                   {item(`${base}/community`, 'shelf', t('Store and community', '商店与社区'), areaLevel('store'))}
-                  {!switcherShared && item('/console/messages', 'inbox', t('Buyer messages', '买家留言'), 2, <Suspense fallback={null}><InboxNavCount /></Suspense>)}
+                  {item(`${base}/messages`, 'inbox', t('Buyer messages', '买家留言'), areaLevel('buyers'))}
                   {/* data has no edit level, so it never says Read only */}
                   {item(`${base}/analytics`, 'chart', t('Data', '数据'), areaLevel('data') ? 2 : 0)}
                   {item(`${base}/selling`, 'tag', t('Pricing and promotions', '定价与促销'), areaLevel('pricing'))}
@@ -935,6 +934,7 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   if ((m = path.match(/^\/console\/p\/([^/]+)\/(selling|community)$/))) return <Project key={m[1]} id={m[1]} section={m[2] as 'selling' | 'community'} />;
   if ((m = path.match(/^\/console\/p\/([^/]+)\/analytics$/))) return <Analytics key={m[1]} id={m[1]} />;
   if ((m = path.match(/^\/console\/p\/([^/]+)\/revenue$/))) return <Revenue key={m[1]} id={m[1]} />;
+  if ((m = path.match(/^\/console\/p\/([^/]+)\/messages$/))) return <BuyerMessagesPage key={m[1]} project={m[1]} />;
   if ((m = path.match(/^\/console\/p\/([^/]+)\/(dev|team)$/))) return <TeamProject key={`${m[1]}-${m[2]}`} id={m[1]} view={m[2] as 'dev' | 'team'} />;
   return <NotFound />;
 }

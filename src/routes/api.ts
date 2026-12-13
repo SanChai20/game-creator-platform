@@ -7,8 +7,8 @@ import { consoleDeploy, consoleUploadUrl } from '../console-deploy';
 import { actBots, botOptions, botStatus, inviteBotFor, startBots, stopBots } from '../bots';
 import { Hono } from 'hono';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User } from '../env';
-import { accessProject, accessView } from '../collab';
-import { can, type Access } from '../collab-core';
+import { accessFor, accessProject, accessView } from '../collab';
+import { can, type Access, type Action } from '../collab-core';
 import { takeOffline } from '../takedown';
 import { guardCover } from '../originality-check';
 import { writingProblem } from '../text-rules.js';
@@ -36,7 +36,7 @@ import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmRe
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
 import { autoRefundSmall, gameRefundState, purchaseHistory, recordStripeRefund, refundFailedAlert, requestRefund, settleStripeRefunds, stripePay, syncRefund, syncStripeRefunds, type StripeRefund } from '../refunds';
-import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, CASE_FILTERS, creatorCases, creatorRefund, type CaseFilter, creatorWrite, escalate, saveDraft } from '../purchase-help';
+import { buyerCase, buyerResolve, buyerWrite, caseById, casesOfPurchases, caseView, CASE_FILTERS, creatorCases, creatorRefund, teamRefundRequest, type CaseFilter, creatorWrite, escalate, saveDraft } from '../purchase-help';
 import { liveSkill, setSkillPrice, skillCopied, skillCoverage, skillLangCodes, skillSalesOf, storeItem, storeList } from '../skills';
 import { enqueue } from '../pipeline';
 import { matureOf } from '../../web/src/gamemeta';
@@ -1187,18 +1187,18 @@ const comingSoonView = async (c: Ctx, p: Project) => {
 };
 // Ask the platform to move a game from the New shelf to the main store (src/shelf-requests.ts).
 api.post('/console/projects/:id/shelf-request', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'edit_listing');
   await rateLimit(c.env, 'shelfreq:' + u.id, 10, 86400);
   const b = await c.req.json<{ note?: string }>().catch(() => ({} as { note?: string }));
   return c.json(await askShelf(c.env, u, p, b.note, c.get('origin')));
 });
 
 api.get('/console/projects/:id/coming-soon', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'store_read');
   return c.json(await comingSoonView(c, p));
 });
 api.put('/console/projects/:id/coming-soon', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'edit_listing');
   const b = await c.req.json<{ on?: boolean; release_note?: string | null }>().catch(() => ({} as { on?: boolean; release_note?: string | null }));
   const before = isComingSoon(p);
   await setComingSoon(c.env.DB, p, { on: typeof b.on === 'boolean' ? b.on : undefined, release_note: b.release_note }).catch(wishErr);
@@ -1223,7 +1223,7 @@ async function dropOldCover(env: Env, oldKey: string | null | undefined, newKey:
 // The game's cover from the console (the agent sets it with update_project's cover): a png, jpg or webp under 2 MB,
 // 16:9 at 1920x1080 ideally. It is the picture of the store card, the game page and a coming soon page.
 api.get('/console/projects/:id/cover', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'store_read');
   c.header('cache-control', 'private, no-store');
   const o = c.get('reqOrigin') || c.get('origin');
   return c.json({ cover: p.cover_key ? `${o}/api/media/${p.cover_key}` : null, designed: hasDesignedCover(p), video: p.cover_video_key ? `${o}/api/media/${p.cover_video_key}` : null,
@@ -1232,19 +1232,19 @@ api.get('/console/projects/:id/cover', async (c) => {
 // The moving cover (src/cover-motion.ts): an MP4, WebM or animated GIF that plays over the still cover. Played in the
 // platform's browser and reviewed before it is kept; the agent sets it with update_project {cover_video}.
 api.put('/console/projects/:id/cover-video', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'edit_listing');
   await rateLimit(c.env, 'cover-video:' + u.id, 12, 3600);
   const bytes = await bodyCapped(c.req.raw, MOTION.max_bytes, `A cover video must be under ${MOTION.max_bytes / 1024 / 1024} MB.`);
   const r = await storeCoverVideo(c.env, p, bytes, c.get('origin'), u.name || u.id);
   return c.json({ video: `${c.get('reqOrigin') || c.get('origin')}/api/media/${r.key}`, kind: r.kind, width: r.width, height: r.height, seconds: r.seconds });
 });
 api.delete('/console/projects/:id/cover-video', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'edit_listing');
   await removeCoverVideo(c.env, p, u.name || u.id);
   return c.json({ video: null });
 });
 api.put('/console/projects/:id/cover', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'edit_listing');
   await rateLimit(c.env, 'cover:' + u.id, 30, 3600);
   const bytes = await bodyCapped(c.req.raw, COVER.max_bytes, 'The cover must be under 2 MB.');
   if (!bytes.length) throw bad('Choose an image to upload.');
@@ -1372,8 +1372,12 @@ api.put('/jams/:slug/votes/:pid', async (c) => {
 const communityErr = (e: unknown): never => { if (e instanceof CommunityError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; };
 const viewerOf = (c: Ctx) => { const u = c.get('user'); return u && !isGuestId(u.id) ? { id: u.id, role: u.role } : null; };
 const boardGame = async (c: Ctx) => {
-  const p = await c.env.DB.prepare('SELECT * FROM projects WHERE slug = ?').bind(c.req.param('slug')).first<any>(), v = viewerOf(c);
-  if (!p || p.status === 'removed' || (p.status !== 'live' && !(v && (v.id === p.owner_id || v.role === 'admin')))) throw notFound('No such game.');
+  const p = await c.env.DB.prepare('SELECT * FROM projects WHERE slug = ?').bind(c.req.param('slug')).first<any>(), v0 = viewerOf(c);
+  // a member with store and community edit moderates the game's board, review replies, clips and levels as its creator
+  // does (src/community.js isMod); other members and players do not
+  const mod = !!v0 && !!p && v0.id !== p.owner_id && v0.role !== 'admin' && can(await accessFor(c.env, v0, p), 'community');
+  const v = v0 && mod ? { ...v0, mod: true } : v0;
+  if (!p || p.status === 'removed' || (p.status !== 'live' && !(v && (v.id === p.owner_id || v.role === 'admin' || mod)))) throw notFound('No such game.');
   return { p, v };
 };
 api.put('/games/:slug/reviews/:uid/reply', async (c) => {
@@ -1456,7 +1460,7 @@ api.post('/games/:slug/clips', async (c) => {
 });
 api.put('/games/:slug/clips', async (c) => {
   requireUser(c); const { p, v } = await boardGame(c), b = await c.req.json<{ on?: boolean }>().catch(() => ({} as { on?: boolean }));
-  if (!v || (v.id !== p.owner_id && v.role !== 'admin')) throw new AppError(403, 'Only the game\'s creator can turn clips off.', 'forbidden');
+  if (!v || (v.id !== p.owner_id && v.role !== 'admin' && !('mod' in v))) throw new AppError(403, 'Only the game\'s creator can turn clips off.', 'forbidden');
   await setClipsOff(c.env.DB, p.id, b.on === false);
   return c.json({ clips_off: b.on === false });
 });
@@ -1515,7 +1519,7 @@ api.get('/games/:slug/levels', async (c) => {
 });
 api.put('/games/:slug/levels', async (c) => {
   requireUser(c); const { p, v } = await boardGame(c), b = await c.req.json<{ on?: boolean }>().catch(() => ({} as { on?: boolean }));
-  if (!v || (v.id !== p.owner_id && v.role !== 'admin')) throw new AppError(403, 'Only the game\'s creator can turn level sharing off.', 'forbidden');
+  if (!v || (v.id !== p.owner_id && v.role !== 'admin' && !('mod' in v))) throw new AppError(403, 'Only the game\'s creator can turn level sharing off.', 'forbidden');
   await setLevelsOff(c.env.DB, p.id, b.on === false);
   return c.json({ off: b.on === false });
 });
@@ -1635,12 +1639,12 @@ api.delete('/console/bundles/:id', async (c) => {
 // enters a code at checkout, a key holder redeems it on /redeem.
 const couponErr = (e: unknown): never => { if (e instanceof CouponError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; };
 api.get('/console/projects/:id/coupons', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'pricing_read');
   c.header('cache-control', 'private, no-store');
   return c.json({ price_cents: p.price_cents, limits: COUPON_LIMITS, ...(await listCoupons(c.env.DB, p.id)) });
 });
 api.post('/console/projects/:id/coupons', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'pricing');
   await rateLimit(c.env, 'coupon:' + u.id, 60, 3600);
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
   if (b.kind === 'keys') {
@@ -1653,12 +1657,12 @@ api.post('/console/projects/:id/coupons', async (c) => {
   return c.json({ ok: true, coupon: row });
 });
 api.post('/console/projects/:id/coupons/off', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'pricing');
   const b = await c.req.json<{ id?: string; batch?: string }>().catch(() => ({} as { id?: string; batch?: string }));
   return c.json(await disableCoupon(c.env.DB, p.id, b).catch(couponErr));
 });
 api.get('/console/projects/:id/coupons/keys/:batch', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'pricing');
   c.header('cache-control', 'private, no-store');
   return c.json({ keys: await batchKeys(c.env.DB, p.id, c.req.param('batch')) });
 });
@@ -1684,13 +1688,13 @@ api.post('/redeem', async (c) => {
 const playtestErr = (e: unknown): never => { if (e instanceof PlaytestError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; };
 const inviteLink = (c: Ctx, code: string) => `${c.get('origin')}/playtest/${code}`;
 api.get('/console/projects/:id/playtests', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'store_read');
   const v = p.preview_version ? await c.env.DB.prepare('SELECT status FROM versions WHERE project_id = ? AND n = ?').bind(p.id, p.preview_version).first<{ status: string }>() : null;
   const list = (await listPlaytests(c.env.DB, p.id)) as any[];
   return c.json({ preview_version: p.preview_version || null, preview_ready: v?.status === 'verified', limits: PLAYTEST_LIMITS, playtests: list.map((x) => ({ ...x, link: inviteLink(c, x.code) })) });
 });
 api.post('/console/projects/:id/playtests', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'playtest');
   await rateLimit(c.env, 'playtest:' + u.id, 20, 3600);
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({}));
   const row = await openPlaytest(c.env.DB, p, b).catch(playtestErr);
@@ -1698,11 +1702,11 @@ api.post('/console/projects/:id/playtests', async (c) => {
   return c.json({ ok: true, id: row.id, code: row.code, link: inviteLink(c, row.code), closes_at: row.closes_at });
 });
 api.post('/console/projects/:id/playtests/:pt/close', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'playtest');
   return c.json(await closePlaytest(c.env.DB, p.id, c.req.param('pt')).catch(playtestErr));
 });
 api.get('/console/projects/:id/playtests/:pt', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'store_read');
   await closeExpired(c.env.DB, p.id);
   const pt = await c.env.DB.prepare('SELECT * FROM playtests WHERE id = ? AND project_id = ?').bind(c.req.param('pt'), p.id).first<any>();
   if (!pt) throw new AppError(404, 'No such playtest.', 'not_found');
@@ -1739,7 +1743,7 @@ api.put('/playtests/:code/answers', async (c) => {
 });
 
 api.post('/console/projects/:id/devlogs', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'devlog');
   if (p.status !== 'live' && !isComingSoon(p)) throw new AppError(409, 'Publish the game, or put up its coming soon page, first: a post is for its players.', 'not_live');
   await rateLimit(c.env, 'devlog:' + u.id, 20, 3600);
   const b = await c.req.json<{ title?: string; body?: string }>().catch(() => ({} as { title?: string; body?: string }));
@@ -1748,12 +1752,12 @@ api.post('/console/projects/:id/devlogs', async (c) => {
   return c.json({ ok: true, ...r });
 });
 api.patch('/console/projects/:id/devlogs/:did', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'devlog');
   const b = await c.req.json<{ title?: string; body?: string }>().catch(() => ({} as { title?: string; body?: string }));
   return c.json(await editDevlog(c.env.DB, p.id, c.req.param('did'), b).catch(devlogErr));
 });
 api.delete('/console/projects/:id/devlogs/:did', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'devlog');
   return c.json(await deleteDevlog(c.env.DB, p.id, c.req.param('did')).catch(devlogErr));
 });
 
@@ -2296,48 +2300,70 @@ api.post('/me/purchase-help/:id/resolve', async (c) => {
   const u = requireUser(c);
   return c.json({ case: await caseView(c.env, await buyerResolve(c.env, u.id, c.req.param('id')), 'buyer') });
 });
+// The owner's conversations, or with ?project=<id> one game's, for the owner or a member with buyer messages read
+// (that game's only: a member never sees the owner's other games).
 api.get('/console/purchase-help', async (c) => {
   const u = requireUser(c);
   c.header('cache-control', 'private, no-store');
   const pg = parsePage((k) => c.req.query(k), 10, 50);
   const f = c.req.query('filter') as CaseFilter | undefined;
   const filter = f && CASE_FILTERS.includes(f) ? f : null;
-  const [r, s] = await Promise.all([creatorCases(c.env, u.id, { limit: pg.limit, offset: pg.offset, filter }), getSettings(c.env)]);
-  return c.json({ cases: r.cases, waiting: r.waiting, counts: r.counts, all: r.all, escalate_hours: s.purchase_help_escalate_hours, ...pageMeta(r.total, pg.page, pg.per_page) });
+  const pid = c.req.query('project'), proj = pid ? await accessProject(c.env, u, String(pid), 'buyers_read') : null;
+  const [r, s] = await Promise.all([creatorCases(c.env, proj ? proj.p.owner_id : u.id, { limit: pg.limit, offset: pg.offset, filter, project: proj?.p.id }), getSettings(c.env)]);
+  return c.json({ cases: r.cases, waiting: r.waiting, counts: r.counts, all: r.all, escalate_hours: s.purchase_help_escalate_hours, ...pageMeta(r.total, pg.page, pg.per_page),
+    ...(proj ? { you: { reply: can(proj.access, 'buyers_reply'), refund: can(proj.access, 'refund') } } : {}) });
 });
+/** A conversation and what the caller may do on it: its game's owner, or a member of that game with `need`. */
+async function caseFor(c: Ctx, need: Action) {
+  const u = requireUser(c), k = await caseById(c.env, c.req.param('id') || '');
+  const access = k ? await accessFor(c.env, u, { id: k.project_id, owner_id: k.owner_id }) : null;
+  if (!k || !access) throw notFound('No such conversation.');
+  if (!can(access, need)) await accessProject(c.env, u, k.project_id, need);   // refuses with what is missing
+  return { u, k, access, you: { reply: can(access, 'buyers_reply'), refund: can(access, 'refund') } };
+}
 api.get('/console/purchase-help/:id', async (c) => {
-  const u = requireUser(c);
+  const { k, you } = await caseFor(c, 'buyers_read');
   c.header('cache-control', 'private, no-store');
-  const k = await caseById(c.env, c.req.param('id'));
-  if (!k || k.owner_id !== u.id) throw notFound('No such conversation.');
-  return c.json({ case: await caseView(c.env, k, 'creator') });
+  return c.json({ case: await caseView(c.env, k, 'creator'), you });
 });
 api.post('/console/purchase-help/:id/reply', async (c) => {
-  const u = requireUser(c);
+  const { u, k, you } = await caseFor(c, 'buyers_reply');
   await rateLimit(c.env, 'pchelp:' + u.id, 60, 3600);
   const b = await c.req.json<{ body?: string }>().catch(() => ({} as any));
-  return c.json({ case: await caseView(c.env, await creatorWrite(c.env, u.id, c.req.param('id'), b, c.get('origin')), 'creator') });
+  return c.json({ case: await caseView(c.env, await creatorWrite(c.env, k.owner_id, k.id, b, c.get('origin'), u.id), 'creator'), you });
 });
 // A reply drafted for the creator to review (by the creator assistant, which says so in a header, or by the creator):
 // kept on the conversation, never sent. The creator sends it from the conversation (POST .../reply). DELETE drops it.
 api.put('/console/purchase-help/:id/draft', async (c) => {
-  const u = requireUser(c);
+  const { u, k, you } = await caseFor(c, 'buyers_reply');
   await rateLimit(c.env, 'pchelpdraft:' + u.id, 120, 3600);
   const b = await c.req.json<{ body?: string }>().catch(() => ({} as any));
-  return c.json({ case: await caseView(c.env, await saveDraft(c.env, u.id, c.req.param('id'), { body: b.body }, 'assistant'), 'creator') });
+  return c.json({ case: await caseView(c.env, await saveDraft(c.env, k.owner_id, k.id, { body: b.body }, 'assistant'), 'creator'), you });
 });
 api.delete('/console/purchase-help/:id/draft', async (c) => {
-  const u = requireUser(c);
-  return c.json({ case: await caseView(c.env, await saveDraft(c.env, u.id, c.req.param('id'), { body: '' }, 'assistant'), 'creator') });
+  const { k, you } = await caseFor(c, 'buyers_reply');
+  return c.json({ case: await caseView(c.env, await saveDraft(c.env, k.owner_id, k.id, { body: '' }, 'assistant'), 'creator'), you });
 });
-// The creator refunds the sale from their own Stripe account: money moves, so it needs a fresh proof it is them (audit H2).
+// The refund of the sale: the game's owner, an admin of the project, or a member with buyer messages edit AND finance
+// edit (sanchai 2026-12-13). The owner's share comes off the owner's earnings as before; money moves, so it needs a
+// fresh proof it is them (audit H2).
 api.post('/console/purchase-help/:id/refund', async (c) => {
-  const u = requireUser(c);
+  const { u, k, you } = await caseFor(c, 'refund');
   await requireConfirmed(c);
   await rateLimit(c.env, 'pchelpref:' + u.id, 20, 3600);
   const b = await c.req.json<{ note?: string }>().catch(() => ({} as any));
-  const k = await creatorRefund(c.env, await getSettings(c.env), u.id, c.req.param('id'), b.note, stripePay(c.env), c.get('origin'));
-  return c.json({ case: await caseView(c.env, k, 'creator') });
+  const out = await creatorRefund(c.env, await getSettings(c.env), k.owner_id, k.id, b.note, stripePay(c.env), c.get('origin'), u.id);
+  if (u.id !== k.owner_id) await logEvent(c.env, k.project_id, 'refund', `Refund sent from a buyer conversation by team member ${u.name || u.id}`, null, 'console').catch(() => {});
+  return c.json({ case: await caseView(c.env, out, 'creator'), you });
+});
+// A member who may answer buyers but not refund asks for the refund; no money moves (src/purchase-help.ts teamRefundRequest).
+api.post('/console/purchase-help/:id/refund-request', async (c) => {
+  const { u, k, you } = await caseFor(c, 'buyers_reply');
+  await rateLimit(c.env, 'pchelpreq:' + u.id, 30, 3600);
+  const b = await c.req.json<{ note?: string }>().catch(() => ({} as any));
+  const out = await teamRefundRequest(c.env, k.owner_id, k.id, u.id, b.note);
+  await logEvent(c.env, k.project_id, 'refund_request', `Refund requested by ${u.name || u.id}`, null, 'console').catch(() => {});
+  return c.json({ case: await caseView(c.env, out, 'creator'), you });
 });
 
 async function creatorFeeSession(env: Env, paymentIntent: string): Promise<string | null> {
@@ -2844,30 +2870,29 @@ api.get('/console/projects', async (c) => {
  * A project's overview for a member who is not its owner: the parts their access opens (development, data, pricing,
  * finance), never more. The owner's full overview below has the money and every setting.
  */
-async function memberOverview(env: Env, origin: string, p: Project, access: Access) {
-  const db = env.DB, dev = can(access, 'dev_read'), data = can(access, 'data_read'), fin = can(access, 'finance_read'), pricing = can(access, 'pricing_read');
-  const owner = await db.prepare('SELECT name FROM users WHERE id = ?').bind(p.owner_id).first<{ name: string }>();
-  const [versions, daily, errors, sales] = await Promise.all([
-    dev ? db.prepare('SELECT * FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT 10').bind(p.id).all<any>() : null,
-    data ? db.prepare('SELECT day, sessions, plays, seconds FROM game_daily WHERE project_id = ? AND day >= ? ORDER BY day').bind(p.id, addDays(dayOf(now()), -29)).all() : null,
-    data ? db.prepare('SELECT version, env, message, count, last_at FROM client_errors WHERE project_id = ? ORDER BY last_at DESC LIMIT 20').bind(p.id).all() : null,
-    fin ? db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(net_cents), 0) AS net FROM purchases WHERE project_id = ? AND status = 'paid' AND provider != 'kept'").bind(p.id).first() : null,
-  ]);
-  const s = await getSettings(env);
-  const c0 = card(origin, { ...p, author: owner?.name || '' });
+/** A member's view of the project page: the owner's payload with only the parts their access opens (src/collab-core.ts
+ * NEEDS). Development: versions, files, activity. Store and community: the store standing, metadata and player
+ * features. Data: plays, errors, players online. Pricing: price, sale, trial, build skill (its sales only with finance).
+ * Finance: sales. Nothing else of the owner's (the open implementation, other games, totals) is in it. */
+function memberView(full: Record<string, any>, access: Access, owner: string) {
+  const dev = can(access, 'dev_read'), store = can(access, 'store_read'), data = can(access, 'data_read'), pricing = can(access, 'pricing_read'), fin = can(access, 'finance_read');
+  const { regular_price_cents, price_cents, sale: cardSale, player_features, description, controls, open_implementation_at, ...card } = full.project;
   return {
-    member_view: true, access: accessView(access), owner: owner?.name || null,
-    project: { ...c0, ...(pricing ? {} : { price_cents: undefined, sale: undefined }), live_version: p.status === 'live' ? p.live_version : null, preview_version: p.preview_version, created_at: p.created_at, updated_at: p.updated_at },
-    ...(versions ? { versions: versions.results.map((v) => ({ ...publicVersion(v, origin), eligible: versionEligible(v, s.verify_browser_required) })) } : {}),
-    ...(daily ? { daily: daily.results, online: await onlineNow(env, p.id), errors: errors!.results } : {}),
-    ...(sales ? { sales } : {}),
+    member_view: true, access: accessView(access), owner,
+    project: { ...card, ...(store ? { player_features, description, controls } : {}), ...(pricing ? { regular_price_cents, price_cents, sale: cardSale } : {}) },
+    ...(store ? { store: full.store, metadata: full.metadata } : {}),
+    ...(dev ? { versions: full.versions, versions_total: full.versions_total, files: full.files, events: full.events, events_total: full.events_total } : {}),
+    ...(data ? { daily: full.daily, online: full.online } : {}),
+    ...(data || dev ? { errors: full.errors, errors_total: full.errors_total } : {}),
+    ...(fin ? { sales: full.sales } : {}),
+    ...(pricing ? { split: full.split, sale: full.sale, trial: full.trial, skill: fin ? full.skill : { ...full.skill, sales: undefined } } : {}),
   };
 }
 
 api.get('/console/projects/:id', async (c) => {
   // every member may open a project's overview; what it shows follows their access (src/collab-core.ts NEEDS)
   const u = requireUser(c), { p, access } = await accessProject(c.env, u, c.req.param('id'), 'view'), origin = c.get('reqOrigin') || c.get('origin'), db = c.env.DB;
-  if (access.kind !== 'owner') return c.json(await memberOverview(c.env, origin, p, access));
+  const author = access.kind === 'owner' ? u.name : (await db.prepare('SELECT name FROM users WHERE id = ?').bind(p.owner_id).first<{ name: string }>())?.name || '';
   const [versions, events, daily, errors, files, sales, vTot, evTot, erTot] = await Promise.all([
     db.prepare('SELECT * FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT 30').bind(p.id).all<any>(),
     db.prepare('SELECT kind, detail, version, actor, created_at FROM events WHERE project_id = ? ORDER BY id DESC LIMIT 40').bind(p.id).all(),
@@ -2910,11 +2935,11 @@ api.get('/console/projects/:id', async (c) => {
   });
   const liveSk = await liveSkill(c.env, p).catch(() => null);
   const liveCov = liveSk && !liveSk.generated ? skillCoverage(liveSk.row, await skillLangCodes(c.env, p.id, liveSk.row.version, liveSk.row.i18n)) : null;
-  return c.json({
+  const full = {
     metadata,
     // the New shelf, hiding by reports and the weekly cap on new games (src/store-quality.ts)
     store: await storeStatus(c.env, s, p),
-    project: { ...card(origin, { ...p, author: u.name }), regular_price_cents: p.price_cents, open_implementation_at: p.open_implementation_at, description: p.description, controls: p.controls, live_version: p.live_version, preview_version: p.preview_version, removed_reason: p.removed_reason, created_at: p.created_at, updated_at: p.updated_at,
+    project: { ...card(origin, { ...p, author }), regular_price_cents: p.price_cents, open_implementation_at: p.open_implementation_at, description: p.description, controls: p.controls, live_version: p.live_version, preview_version: p.preview_version, removed_reason: p.removed_reason, created_at: p.created_at, updated_at: p.updated_at,
       // what players can add to the game: the discussion board, clips and shared levels (the console's Community tab)
       player_features: { board: !(p as any).board_off, clips: !(p as any).clips_off, levels: !(p as any).levels_off, levels_supported: supportsLevels((versions.results as any[]).find((v) => v.n === p.live_version)?.manifest || null) } },
     versions: versions.results.map((v) => { const g = storedGate(v); return { ...publicVersion(v, origin), eligible: versionEligible(v, s.verify_browser_required), current: currentChecks(v, s), release: g ? gateView(g) : null }; }),
@@ -2937,11 +2962,12 @@ api.get('/console/projects/:id', async (c) => {
     trial: { minutes: p.trial_minutes, active: trialMinutes(p, s) > 0, ...trials },
     online: await onlineNow(c.env, p.id),
     implementation: p.open_implementation ? await db.prepare('SELECT version, summary_source, reads, created_at FROM implementations WHERE project_id = ?').bind(p.id).first() : null,
-  });
+  };
+  return c.json(access.kind === 'owner' ? full : memberView(full, access, author));
 });
 
 api.get('/console/projects/:id/versions', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id')), origin = c.get('reqOrigin') || c.get('origin');
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'dev_read'), origin = c.get('reqOrigin') || c.get('origin');
   const pg = parsePage((k) => c.req.query(k), 10, 50);
   const [rows, tot, s] = await Promise.all([
     c.env.DB.prepare('SELECT * FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT ? OFFSET ?').bind(p.id, pg.limit, pg.offset).all<any>(),
@@ -2955,7 +2981,9 @@ api.get('/console/projects/:id/versions', async (c) => {
 });
 
 api.get('/console/projects/:id/errors', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  // the game's errors matter to development and to data: either opens them
+  const u = requireUser(c), { p, access } = await accessProject(c.env, u, c.req.param('id'), 'view');
+  if (!can(access, 'dev_read') && !can(access, 'data_read')) await accessProject(c.env, u, p.id, 'data_read');
   const pg = parsePage((k) => c.req.query(k), 10, 100);
   const envName = c.req.query('env');
   const days = Number(c.req.query('days') || 0);
@@ -2973,7 +3001,7 @@ api.get('/console/projects/:id/errors', async (c) => {
 });
 
 api.get('/console/projects/:id/events', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'dev_read');
   const pg = parsePage((k) => c.req.query(k), 15, 100);
   const [rows, tot] = await Promise.all([
     c.env.DB.prepare('SELECT kind, detail, version, actor, created_at FROM events WHERE project_id = ? ORDER BY id DESC LIMIT ? OFFSET ?').bind(p.id, pg.limit, pg.offset).all(),
@@ -3016,11 +3044,11 @@ export async function trialStats(env: Env, pid: string): Promise<{ players: numb
 
 // Analytics: the full picture for a window of days, and the cheap live count the dashboard polls.
 api.get('/console/projects/:id/analytics', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
-  return c.json({ project: { id: p.id, title: p.title, slug: p.slug, status: p.status, live_version: p.live_version, cover: media(c.get('reqOrigin') || c.get('origin'), p.cover_key) }, ...(await gameAnalytics(c.env, p.id, Number(c.req.query('days')) || 30, c.req.query('funnel') ? String(c.req.query('funnel')).split(',').slice(0, 10) : undefined)) });
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'data_read');
+  return c.json({ mine: p.owner_id === u.id, project: { id: p.id, title: p.title, slug: p.slug, status: p.status, live_version: p.live_version, cover: media(c.get('reqOrigin') || c.get('origin'), p.cover_key) }, ...(await gameAnalytics(c.env, p.id, Number(c.req.query('days')) || 30, c.req.query('funnel') ? String(c.req.query('funnel')).split(',').slice(0, 10) : undefined)) });
 });
 api.get('/console/projects/:id/online', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'data_read');
   return c.json(await onlineNow(c.env, p.id));
 });
 
@@ -3035,7 +3063,7 @@ api.post('/console/projects/:id/deploy', async (c) => {
   return c.json(await consoleDeploy(c.env, c.get('origin'), u, p, b.note));
 });
 api.post('/console/projects/:id/preview', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'dev_read');
   if (!p.preview_version) throw new AppError(409, 'No preview has been deployed yet. Ask your agent to run deploy_preview.', 'no_preview');
   await ensurePreview(c.env, c.get('origin'), p);   // removed after two idle weeks: deployed again first
   // The player is set up from the same facts the game page uses for the live version (the orientation it declares), so
@@ -3081,7 +3109,7 @@ api.delete('/console/projects/:id/feedback/:fid', async (c) => {
 });
 
 api.post('/console/projects/:id/offline', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'publish');
   if (p.status !== 'live') throw bad('This game is not live.');
   await takeOffline(c.env, p, 'console');
   return c.json({ ok: true });
@@ -3106,9 +3134,10 @@ api.get('/console/projects/:id/delete', async (c) => {
 });
 
 api.post('/console/projects/:id/online', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id')), s = await getSettings(c.env);
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'publish'), s = await getSettings(c.env);
   if (p.status !== 'offline' || !p.live_version) throw bad('Only a game that was taken offline can be put back online.');
-  if (s.creator_fee_required && !u.creator) throw forbidden('A creator license is required to publish.');
+  // the owner's licence, whoever presses the button (a member with the publish switch needs none of their own)
+  if (s.creator_fee_required && !(p.owner_id === u.id ? u.creator : (await c.env.DB.prepare('SELECT creator FROM users WHERE id = ?').bind(p.owner_id).first<{ creator: number }>())?.creator)) throw forbidden('A creator license is required to publish.');
   // checked here so the console can say why at once; the pipeline checks again before the game goes back live
   const v = await getVersion(c.env, p.id, p.live_version);
   if (!v) throw bad('The version that was live no longer exists.');
@@ -3120,8 +3149,15 @@ api.post('/console/projects/:id/online', async (c) => {
 });
 
 api.patch('/console/projects/:id', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p, access } = await accessProject(c.env, u, c.req.param('id'), 'view');
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, any>));
+  // each field is its area's: prices, the trial and the sale need pricing edit, the colour store edit, and opening the
+  // implementation is the owner's (src/collab-core.ts NEEDS); all are checked before anything is written
+  const needs: Action[] = [];
+  if (['price_cents', 'trial_minutes', 'skill_price_cents', 'sale'].some((k) => b[k] !== undefined)) needs.push('pricing');
+  if (b.key_color !== undefined) needs.push('edit_listing');
+  if (typeof b.open_implementation === 'boolean') needs.push('open_implementation');
+  for (const n of needs) if (!can(access, n)) await accessProject(c.env, u, p.id, n);
   if (b.price_cents !== undefined || b.trial_minutes !== undefined) await updateProjectMeta(c.env, p, { price_cents: b.price_cents, trial_minutes: b.trial_minutes });
   if (b.trial_minutes !== undefined) await logEvent(c.env, p.id, 'trial', Number(b.trial_minutes) > 0 ? `Free trial set to ${Math.round(Number(b.trial_minutes))} min` : 'Free trial turned off', null, 'console');
   if (b.skill_price_cents !== undefined) await setSkillPrice(c.env, await getSettings(c.env), p, b.skill_price_cents, 'console');
@@ -3332,9 +3368,10 @@ api.post('/wise/webhook', async (c) => {
 // Every sale, refund and chargeback of this creator's games and build skills, newest first.
 api.get('/console/earnings/orders', async (c) => {
   const u = requireUser(c), db = c.env.DB, pg = parsePage((k) => c.req.query(k), 10, 100);
-  // ?project=<id>: one game's orders (its sales page); it must be the creator's own
-  const project = c.req.query('project') ? (await ownedProject(c.env, u, String(c.req.query('project')))).id : null;
-  const [rows, tot] = await Promise.all([db.prepare(ORDERS_SQL).bind(u.id, pg.limit, pg.offset, project).all(), db.prepare(ORDERS_COUNT).bind(u.id, project).first<{ n: number }>()]);
+  // ?project=<id>: one game's orders (its sales page), for its owner or a member with finance read (that game's only)
+  const proj = c.req.query('project') ? (await accessProject(c.env, u, String(c.req.query('project')), 'finance_read')).p : null;
+  const owner = proj ? proj.owner_id : u.id, project = proj ? proj.id : null;
+  const [rows, tot] = await Promise.all([db.prepare(ORDERS_SQL).bind(owner, pg.limit, pg.offset, project).all(), db.prepare(ORDERS_COUNT).bind(owner, project).first<{ n: number }>()]);
   return c.json({ orders: rows.results, ...pageMeta(tot?.n || 0, pg.page, pg.per_page) });
 });
 
@@ -3342,14 +3379,16 @@ api.get('/console/earnings/orders', async (c) => {
 // build skill sales, by the creator's local day, month or year. by: day (with days 7, 30, 90 or 365), month (the last 12)
 // or year (every year since the first sale). tz is the browser's getTimezoneOffset() in minutes (UTC-8 is 480). Sales
 // refunded or disputed since are left out, like every other sales total on the Sales page.
+// The game's figures belong to its owner: a member with finance read sees this game's, never the owner's other games
+// or totals (sanchai 2026-12-13), so every query is by this project and its owner.
 api.get('/console/projects/:id/revenue', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id')), db = c.env.DB;
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'finance_read'), db = c.env.DB;
   const by = (['day', 'month', 'year'] as const).find((x) => x === c.req.query('by')) || 'day';
   const days = [7, 30, 90, 365].includes(Number(c.req.query('days'))) ? Number(c.req.query('days')) : 30;
   const tz = Math.max(-840, Math.min(840, Math.round(Number(c.req.query('tz')) || 0)));
   const shift = tz * 60000, local = new Date(now() - shift), today = local.toISOString().slice(0, 10);
   const Y = local.getUTCFullYear(), M = local.getUTCMonth();
-  const first = by === 'year' ? await db.prepare(`SELECT MIN(created_at) AS t FROM (SELECT created_at FROM purchases WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' UNION ALL SELECT created_at FROM skill_purchases WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid')`).bind(u.id, p.id).first<{ t: number | null }>() : null;
+  const first = by === 'year' ? await db.prepare(`SELECT MIN(created_at) AS t FROM (SELECT created_at FROM purchases WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' UNION ALL SELECT created_at FROM skill_purchases WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid')`).bind(p.owner_id, p.id).first<{ t: number | null }>() : null;
   const firstYear = first?.t ? new Date(first.t - shift).getUTCFullYear() : Y;
   // the periods shown, oldest first, and the local midnight the first one starts at (as a UTC time)
   const periods: string[] = by === 'day'
@@ -3361,9 +3400,9 @@ api.get('/console/projects/:id/revenue', async (c) => {
   const KEY = `strftime('${by === 'day' ? '%Y-%m-%d' : by === 'month' ? '%Y-%m' : '%Y'}', (created_at - ?3) / 1000, 'unixepoch')`;
   const totals = (table: string) => db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(net_cents), 0) AS net,
       (SELECT COUNT(*) FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND provider = 'stripe' AND status != 'paid'${table === 'purchases' ? ' AND duplicate = 0' : ' AND fee_cents + net_cents > 0'}) AS refunded
-    FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' AND currency = 'gbp'`).bind(u.id, p.id).first<{ n: number; gross: number; fees: number; net: number; refunded: number }>();
+    FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' AND currency = 'gbp'`).bind(p.owner_id, p.id).first<{ n: number; gross: number; fees: number; net: number; refunded: number }>();
   const perPeriod = (table: string) => db.prepare(`SELECT ${KEY} AS k, COUNT(*) AS n, SUM(price_cents) AS gross, SUM(fee_cents) AS fees, SUM(net_cents) AS net
-    FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' AND currency = 'gbp' AND created_at >= ?4 GROUP BY k`).bind(u.id, p.id, shift, from).all<{ k: string; n: number; gross: number; fees: number; net: number }>();
+    FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' AND currency = 'gbp' AND created_at >= ?4 GROUP BY k`).bind(p.owner_id, p.id, shift, from).all<{ k: string; n: number; gross: number; fees: number; net: number }>();
   const [game, skill, gameRows, skillRows] = await Promise.all([totals('purchases'), totals('skill_purchases'), perPeriod('purchases'), perPeriod('skill_purchases')]);
   const g = new Map(gameRows.results.map((r) => [r.k, r])), k = new Map(skillRows.results.map((r) => [r.k, r]));
   const rows = periods.map((period) => {
@@ -3372,16 +3411,16 @@ api.get('/console/projects/:id/revenue', async (c) => {
   });
   return c.json({
     project: { id: p.id, title: p.title, slug: p.slug, status: p.status, price_cents: p.price_cents, skill_price_cents: p.skill_price_cents || 0, cover: media(c.get('reqOrigin') || c.get('origin'), p.cover_key) },
-    by, days, game, skill, rows,
+    mine: p.owner_id === u.id, by, days, game, skill, rows,
   });
 });
 
 // Every order of one game (game sales, gifts and build skill sales, refunded ones too), for the CSV export on its Sales data
 // tab. Times are milliseconds; the browser writes them in the creator's own time zone.
 api.get('/console/projects/:id/revenue/orders', async (c) => {
-  const u = requireUser(c), p = await ownedProject(c.env, u, c.req.param('id'));
+  const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'finance_read');
   await rateLimit(c.env, 'revexport:' + u.id, 30, 3600);
-  const rows = await c.env.DB.prepare(ORDERS_SQL).bind(u.id, 20000, 0, p.id).all();
+  const rows = await c.env.DB.prepare(ORDERS_SQL).bind(p.owner_id, 20000, 0, p.id).all();
   return c.json({ orders: rows.results });
 });
 

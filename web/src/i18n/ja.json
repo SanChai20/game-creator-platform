@@ -6882,5 +6882,9 @@
   "No versions yet.": "まだバージョンがありません。",
   "Recent errors": "最近のエラー",
   "No access to development": "開発の権限がありません",
-  "Ask the owner or an admin for development access to see change requests and branches.": "変更リクエストとブランチを見るには、オーナーか管理者に開発の権限を依頼してください。"
+  "Ask the owner or an admin for development access to see change requests and branches.": "変更リクエストとブランチを見るには、オーナーか管理者に開発の権限を依頼してください。",
+  "No access to this area": "このエリアの権限がありません",
+  "Ask the owner or an admin of the project for access.": "プロジェクトのオーナーか管理者に権限を依頼してください。",
+  "Refund requested. The owner, an admin or a teammate who handles money sends it.": "返金を申請しました。オーナー、管理者、またはお金を扱うメンバーが返金します。",
+  "{name} asked for a refund ({when}). Only your team sees this.": "{name} が返金を申請しました（{when}）。チームにだけ表示されます。"
 }
