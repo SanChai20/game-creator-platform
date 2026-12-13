@@ -41,6 +41,8 @@ function eventText(m: CaseMsg, who: (a: CaseMsg['author']) => string) {
     case 'refunded': return m.author === 'platform' && !m.body ? t('The purchase was refunded.', '该订单已退款。') : t('{name} refunded the purchase.', '{name} 已退款。', { name: who(m.author) });
     case 'resolved': return t('{name} marked this as sorted.', '{name} 标记为已解决。', { name: who(m.author) });
     case 'closed': return t('The platform closed the case without a refund.', '平台已关闭此事项，未退款。');
+    case 'refund_sent': return t('{name} sent a refund. It shows here once the payment provider confirms it.', '{name} 已发起退款，支付机构确认后会显示在这里。', { name: who(m.author) });
+    case 'refund_failed': return t('The refund failed, so no money went back yet. The platform will look at it.', '退款失败，款项尚未退回。平台会跟进处理。');
     case 'reopened': return t('{name} opened the conversation again.', '{name} 重新打开了对话。', { name: who(m.author) });
     default: return '';
   }

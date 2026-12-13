@@ -189,3 +189,31 @@ test('R16: a creator who agrees to a refund their earnings cannot cover hands it
   assert.equal(pay.calls.length, 1);
   assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p.id).status, 'refunded');
 });
+
+// ---- audit R16 re-review (54b6312): a case says refunded only when the money went back ---------------------------------
+test('R16: a refund Stripe has not finished leaves the case open; success closes it, a failure is written in and reopens a closed one', async () => {
+  const { syncRefund } = await import('../src/refunds.ts');
+  const { env, p } = await world();
+  const c = await H.buyerWrite(env, 'u_buyer', p.id, { body: 'Refund please', topic: 'refund' });
+  const pending = { calls: [], async refund(pi, purchaseId) { this.calls.push(purchaseId); return { id: 're_' + purchaseId, status: 'pending' }; } };
+  const r = await H.creatorRefund(env, S, 'u_maker', c.id, 'Sure.', pending);
+  assert.equal(r.status, 'open', 'not closed while the refund is on its way');
+  assert.equal(r.resolution, null);
+  const kinds = () => env.DB.sql.prepare('SELECT kind FROM purchase_case_messages WHERE case_id = ? ORDER BY created_at, rowid').all(c.id).map((m) => m.kind);
+  assert.ok(kinds().includes('refund_sent'));
+  // Stripe: failed. The case says so and stays open.
+  await syncRefund(env, { id: 're_' + p.id, status: 'failed', amount: 1000, currency: 'gbp', payment_intent: 'pi_1', failure_reason: 'expired_or_canceled_card' });
+  assert.equal((await H.caseById(env, c.id)).status, 'open');
+  assert.ok(kinds().includes('refund_failed'));
+  // an admin sends it again from the case and it succeeds later: closed as refunded only then
+  const again = await H.adminAct(env, S, 'u_admin', c.id, 'refund', '', { async refund(pi, purchaseId) { return { id: 're_2' + purchaseId, status: 'pending' }; } });
+  assert.equal(again.status, 'open');
+  await syncRefund(env, { id: 're_2' + p.id, status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_1' });
+  const done = await H.caseById(env, c.id);
+  assert.equal(done.status, 'resolved'); assert.equal(done.resolution, 'refunded'); assert.equal(done.resolved_by, 'payment');
+  // a refund that fails even after it had succeeded reopens the case
+  await syncRefund(env, { id: 're_2' + p.id, status: 'failed', amount: 1000, currency: 'gbp', payment_intent: 'pi_1' });
+  const back = await H.caseById(env, c.id);
+  assert.equal(back.status, 'open'); assert.equal(back.resolution, null);
+  assert.equal(kinds().at(-1), 'reopened');
+});

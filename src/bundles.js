@@ -99,7 +99,10 @@ export async function myBundles(db, ownerId) {
 const ownedIn = async (db, uid, ids, settledBefore = Infinity) => {
   if (!uid || !ids.length) return new Set();
   const cut = Number.isFinite(settledBefore) ? settledBefore : 8.64e15;
-  const rows = (await db.prepare(`SELECT project_id FROM purchases WHERE user_id = ? AND status = 'paid' AND (created_at <= ? OR provider != 'stripe') AND project_id IN (${ids.map(() => '?').join(',')})`).bind(uid, cut, ...ids).all()).results;
+  // With `settledBefore`, a purchase with a refund asked for or on its way, or under dispute, does not count either: its
+  // money may still go back (audit R16 re-review).
+  const open = Number.isFinite(settledBefore) ? " AND x.dispute_open_at IS NULL AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = x.id AND q.status IN ('pending', 'refunding'))" : '';
+  const rows = (await db.prepare(`SELECT x.project_id FROM purchases x WHERE x.user_id = ? AND x.status = 'paid' AND (x.created_at <= ? OR x.provider != 'stripe')${open} AND x.project_id IN (${ids.map(() => '?').join(',')})`).bind(uid, cut, ...ids).all()).results;
   return new Set(rows.map((r) => r.project_id));
 };
 const liveGames = async (db, bundleId) => (await db.prepare("SELECT p.*, u.name AS author FROM bundle_games g JOIN projects p ON p.id = g.project_id JOIN users u ON u.id = p.owner_id WHERE g.bundle_id = ? AND p.status = 'live' AND p.hidden_at IS NULL AND p.price_cents > 0 ORDER BY g.position").bind(bundleId).all()).results;

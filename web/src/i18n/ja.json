@@ -6622,5 +6622,7 @@
   "{name} agreed to a refund. The platform finishes it.": "{name} が返金に同意しました。返金はプラットフォームが行います。",
   "The platform finishes this refund and lets the buyer know.": "この返金はプラットフォームが行い、購入者に知らせます。",
   "This sign-in cannot be carried there.": "このサインインはそちらに引き継げません。",
-  "This request key was already used for a different adjustment. Reload the page and enter it again.": "このリクエストキーは別の調整にすでに使われています。ページを再読み込みして入力し直してください。"
+  "This request key was already used for a different adjustment. Reload the page and enter it again.": "このリクエストキーは別の調整にすでに使われています。ページを再読み込みして入力し直してください。",
+  "{name} sent a refund. It shows here once the payment provider confirms it.": "{name} が返金を送信しました。決済代行会社が確認すると、ここに表示されます。",
+  "The refund failed, so no money went back yet. The platform will look at it.": "返金に失敗したため、まだ返金されていません。プラットフォームが確認します。"
 }
