@@ -126,7 +126,7 @@ await evaluate(V.id);
 const sV2 = await signals(V.id), cV2 = await caseOf(V.id), stV2 = await status(V);
 check(S, `RV4 strong behaviour plus strong attribution (value_transfer + linked_strong): L3 Restricted (${src('L3 takes a conclusive signal, or a strong behaviour signal plus a strong attribution signal.')})`, cV2?.level === 3 && sV2.some((x) => x.code === 'linked_strong' && x.status === 'active') && !!cV2.restricted_at, { level: cV2?.level, signals: sV2.map((x) => `${x.code}/${x.status}`) });
 check(S, `RV5 at L3 the creator sees the pause with its reason category and the date, never the check (reason "connected": "Some recent sales appear to come from accounts connected to yours") (${src('At L3: a pause notice with the reason category and the date.')})`, stV2?.paused === true && stV2.reason === 'connected' && stV2.until === cV2.review_due_at && !JSON.stringify(stV2).includes('linked_strong') && !JSON.stringify(stV2).includes('value_transfer'), stV2);
-check(S, `RV4b the L3 review is due no later than risk_review_sla_hours_l3 (72) business hours after the case reached L3 (${src('L3 Restricted | ... review within `risk_review_sla_hours_l3`')}); the earlier red-line deadline from L2 is kept`, !!cV2?.review_due_at && cV2.review_due_at <= cV2.level_since + bh(cV2.level_since, 72) + 1000, cV2 && { due: new Date(cV2.review_due_at).toISOString(), l3_since: new Date(cV2.level_since).toISOString(), l2_due: cV?.review_due_at && new Date(cV.review_due_at).toISOString() });
+check(S, `RV4b (F17) the L3 review is due no later than risk_review_sla_hours_l3 (72) business hours after the case reached L3 (${src('L3 Restricted | ... review within `risk_review_sla_hours_l3`')}); the red-line deadline from L2 (24 business hours), already earlier than the L3 one, is kept exactly`, !!cV2?.review_due_at && cV?.level === 2 && cV2.level === 3 && cV2.review_due_at <= cV2.level_since + bh(cV2.level_since, 72) + 1000 && cV2.review_due_at === cV.review_due_at && cV.review_due_at < cV2.level_since + bh(cV2.level_since, 72), cV2 && { due: new Date(cV2.review_due_at).toISOString(), l3_since: new Date(cV2.level_since).toISOString(), l2_due: cV?.review_due_at && new Date(cV.review_due_at).toISOString() });
 check(S, 'RV6 two strong families: risk index 70', cV2?.risk_index === 70, cV2?.risk_index);
 // a request for a review, then the reviewer overturns it
 const tA = Date.now();
@@ -195,6 +195,11 @@ check(S, 'RS1 a payout account matching another creator\'s raises shared_recipie
   { x: sx.map((x) => x.code), y: sy.map((x) => x.code), z: sz.map((x) => x.code) });
 check(S, 'RS2 a strong attribution signal with no behaviour: L2 for both, not paused', (await caseOf(X.id))?.level === 2 && (await caseOf(Y.id))?.level === 2, [(await caseOf(X.id))?.level, (await caseOf(Y.id))?.level]);
 const cyL2 = await caseOf(Y.id);
+// F17 (#561): while a case stays at its level its deadline holds: Y evaluated again at L2 keeps the same due date
+await evaluate(Y.id);
+const cyL2b = await caseOf(Y.id);
+check(S, 'RF2a (F17) a case evaluated again at the same level (Y, L2) keeps its review deadline and level_since', cyL2?.level === 2 && cyL2b?.level === 2 && !!cyL2.review_due_at && cyL2b.review_due_at === cyL2.review_due_at && cyL2b.level_since === cyL2.level_since,
+  { level: [cyL2?.level, cyL2b?.level], due: [cyL2?.review_due_at, cyL2b?.review_due_at].map((x) => x && new Date(x).toISOString()) });
 r = await action(X, { action: 'finding', finding: 'minors', game: X.games.A.id });
 const xu = (await sql('SELECT status FROM users WHERE id = ?', [X.id]))[0], bans = await sql('SELECT kind, value FROM risk_bans WHERE creator_id = ?', [X.id]);
 check(S, `RF1 a reviewer confirms the "minors" finding on X: account suspended, L4, the payout recipient banned (${src('| Minors | Account suspended, L4, payout recipients, identity and cards permanently banned |')})`, r.status === 200 && xu.status === 'suspended' && (await caseOf(X.id))?.finding_level === 4 && bans.some((b) => b.kind === 'recipient' && b.value === 'h:' + hx?.recipient_hash), { answer: r.json, user: xu.status, bans: bans.map((b) => b.kind) });
@@ -202,11 +207,16 @@ await evaluate(Y.id);
 const sy2 = await signals(Y.id), cy = await caseOf(Y.id), sty = await status(Y);
 check(S, `RF2 the ban list feeds closed_relink: Y, on the same account, gets the conclusive signal, L3, and is told "Your payout details match an account we closed" (reason closed) (${src('The ban list (`risk_bans`) feeds the `closed_relink` signals.')})`, sy2.some((x) => x.code === 'closed_relink' && x.strength === 'conclusive') && cy?.level === 3 && sty?.paused === true && sty.reason === 'closed', { signals: sy2.map((x) => `${x.code}/${x.strength}`), level: cy?.level, status: sty });
 {
-  const l3due = cy && cy.level_since + bh(cy.level_since, 72);
-  const ok = !!cy?.review_due_at && cy.level === 3 && cy.review_due_at <= l3due + 1000;
-  const ev = cy && { l2_due: cyL2?.review_due_at && new Date(cyL2.review_due_at).toISOString(), l3_since: new Date(cy.level_since).toISOString(), l3_due: cy.review_due_at && new Date(cy.review_due_at).toISOString(), l3_sla_due: new Date(l3due).toISOString() };
-  if (cy?.level === 3 && !ok && cy.review_due_at === cyL2?.review_due_at) finding(S, `RF2b a case stepping from L2 (shared_recipient, due risk_review_sla_hours_l2 = 120 business hours) to L3 (closed_relink) keeps the L2 deadline: the L3 review is due ${ev.l3_due}, not within risk_review_sla_hours_l3 (72) of the restriction (by ${ev.l3_sla_due}); docs/risk-model.md table: "L3 Restricted | ... review within \`risk_review_sla_hours_l3\`", and the creator is shown that later date as the pause's end (status.until). src/risk.ts updateCase: "const due = level >= 2 ? (prev && prev.level >= 2 && prev.review_due_at ? prev.review_due_at : at + businessHours(at, sla)) : null" keeps any earlier L2 due date. ${JSON.stringify(ev)}`);
-  else check(S, 'RF2b the L3 review is due within risk_review_sla_hours_l3 (72) business hours of the restriction', ok, ev);
+  // F17 (#561): on escalation from L2 to L3 the deadline becomes the earlier of the old one and the L3 review time from
+  // the escalation (level_since); Y's L2 deadline was 120 business hours out, so the L3 one (72) is the earlier here
+  const l3due = cy && cy.level_since + bh(cy.level_since, 72), want = cy && Math.min(cyL2?.review_due_at ?? Infinity, l3due);
+  const ev = cy && { l2_due: cyL2?.review_due_at && new Date(cyL2.review_due_at).toISOString(), l3_since: new Date(cy.level_since).toISOString(), l3_due: cy.review_due_at && new Date(cy.review_due_at).toISOString(), l3_sla_due: new Date(l3due).toISOString(), creator_until: sty?.until && new Date(sty.until).toISOString() };
+  check(S, `RF2b (F17) a case stepping from L2 (shared_recipient, due in risk_review_sla_hours_l2 = 120 business hours) to L3 (closed_relink) is due by the earlier of the old deadline and risk_review_sla_hours_l3 (72) business hours from the escalation: here the L3 one, earlier than the L2 date; the creator is shown that date (status.until) (${src('L3 Restricted | ... review within `risk_review_sla_hours_l3`')})`,
+    cy?.level === 3 && cyL2?.level === 2 && !!cy.review_due_at && Math.abs(cy.review_due_at - want) < 1000 && cy.review_due_at < cyL2.review_due_at && sty?.until === cy.review_due_at, ev);
+  await evaluate(Y.id);
+  const cy2 = await caseOf(Y.id);
+  check(S, 'RF2c (F17) the case evaluated again at L3: the deadline and level_since unchanged', cy2?.level === 3 && cy2.review_due_at === cy?.review_due_at && cy2.level_since === cy?.level_since,
+    { level: cy2?.level, due: [cy?.review_due_at, cy2?.review_due_at].map((x) => x && new Date(x).toISOString()) });
 }
 
 // ======================================================================================================================
