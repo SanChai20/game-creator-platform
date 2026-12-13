@@ -28,7 +28,7 @@ import { currentPicks, JOBS } from '../rankings';
 import { requireConfirmed } from './api';
 import { isCategory, takedownGame, takeOffline, VIOLATIONS } from '../takedown';
 import { grantLicense, isPlan, revokeLicense } from '../license';
-import { acpControl, revokeAccountAccess } from '../acp-control';
+import { acpControl, revokeAccountAccess, revokeLicensedAccess } from '../acp-control';
 import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
 import { reportQueuePage, reviewReports, suspendedRatingsStmts, type ReviewAction } from '../store-quality';
 import { closeShelfRequestsStmt, decideShelf } from '../shelf-requests';
@@ -216,7 +216,7 @@ admin.patch('/users/:id', async (c) => {
   // creator true / false are the older form of the same thing (true grants lifetime).
   const lic = b.license ?? (b.creator === true ? 'lifetime' : b.creator === false ? 'none' : undefined);
   if (lic !== undefined) {
-    if (lic === 'none') { await revokeLicense(c.env, id); await revokeAccountAccess(c.env, id).catch(() => {}); }
+    if (lic === 'none') { await revokeLicense(c.env, id); await revokeLicensedAccess(c.env, id).catch(() => {}); }   // work on projects they were invited to goes on
     else if (isPlan(lic)) { await revokeLicense(c.env, id); await grantLicense(c.env, await getSettings(c.env), id, lic, 'admin', 'grant:' + id + ':' + rid(6), 0, true); }
     else throw bad('license must be "term", "lifetime" or "none".');
   }

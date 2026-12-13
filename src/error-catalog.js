@@ -11,6 +11,7 @@
 export const ERRORS = {
   "acp.machine_connected_run_command": "This machine is not connected. Run the command again to connect it.",
   "acp.machine_s_connection_was": "This machine's connection was removed or has expired. Run the command again to connect it.",
+  "acp.invited_only": "Without a creator license, the workbench works only on the projects you were invited to. Connect this machine again and choose those projects.",
   "acp.account_active": "This account is not active.",
   "acp.workbench_part_creator_console": "The workbench is part of the creator console: get a creator license first.",
   "acp.could_create_code_try": "Could not create a code. Try again.",

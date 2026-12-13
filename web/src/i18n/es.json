@@ -6944,6 +6944,8 @@
   "Payee: {name} ({kind}), {country}, paid in {cur}, tax form {form}": "Beneficiario: {name} ({kind}), {country}, cobra en {cur}, formulario fiscal {form}",
   "Payout account: {type}{last4} in the name of {name}, paid in {cur}": "Cuenta de cobro: {type}{last4} a nombre de {name}, cobra en {cur}",
   "The owner's tax form is {form}. Only the owner signs it.": "El formulario fiscal del propietario es {form}. Solo el propietario lo firma.",
+  "Without a creator license, the workbench works only on the projects you were invited to. Connect this machine again and choose those projects.": "Sin licencia de creador, el banco de trabajo solo funciona en los proyectos a los que te invitaron. Vuelve a conectar este equipo y elige esos proyectos.",
+  "Without a creator license, the workbench works only on the projects you were invited to. Pick them below.": "Sin licencia de creador, el banco de trabajo solo funciona en los proyectos a los que te invitaron. Elígelos abajo.",
   "Identity checks are not available yet.": "La verificación de identidad aún no está disponible.",
   "Identity checks are busy. Try again in a minute.": "La verificación de identidad está ocupada. Inténtalo de nuevo en un minuto.",
   "The identity check could not be reached. Try again later.": "No se pudo contactar con la verificación de identidad. Inténtalo más tarde.",

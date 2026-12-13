@@ -111,7 +111,10 @@ Entries are kept with the project and nobody can delete or edit them. Refunds an
 
 - Only **creating** a project needs a creator license.
 - Members need no license to join or to work in the project.
-- A member without a license may use the workbench, only for the projects they are a member of.
+- A member without a license may use the workbench, only for the projects they are a member of: when connecting a
+  computer they pick those projects by name ("all my games" is not offered), and never their own projects.
+- If a member's own license ends, only the workbench agents connected for more than the projects they were invited to
+  stop. Work on other people's projects goes on.
 - The creator assistant is for licensed creators only.
 - A member who later buys a license and creates projects of their own keeps exactly the same access to other people's
   projects.
@@ -120,4 +123,6 @@ Entries are kept with the project and nobody can delete or edit them. Refunds an
 
 An agent connection acts for one person and never has more access than that person has on the project right now. A
 connection limited to selected projects works only on those. `collaborators {action: "list"}` shows your own access on
-a project, and a refusal says which permission was missing.
+a project, and a refusal says which permission was missing. Each tool needs the matching area: for example
+`buyer_messages {action: "list", project}` lists one game's buyer conversations for a member with buyer messages
+read, and drafting needs buyer messages edit.

@@ -6966,6 +6966,8 @@
   "Payee: {name} ({kind}), {country}, paid in {cur}, tax form {form}": "收款人：{name}（{kind}），{country}，以 {cur} 收款，稅表 {form}",
   "Payout account: {type}{last4} in the name of {name}, paid in {cur}": "收款帳戶：{type}{last4}，戶名 {name}，以 {cur} 收款",
   "The owner's tax form is {form}. Only the owner signs it.": "擁有者需要提交的稅表是 {form}，只能由擁有者本人簽署。",
+  "Without a creator license, the workbench works only on the projects you were invited to. Connect this machine again and choose those projects.": "沒有創作者授權時，工作台只能用於你受邀加入的專案。請重新連接這台電腦並選擇這些專案。",
+  "Without a creator license, the workbench works only on the projects you were invited to. Pick them below.": "沒有創作者授權時，工作台只能用於你受邀加入的專案。請在下面選擇。",
   "Identity checks are not available yet.": "身分驗證尚未開放。",
   "Identity checks are busy. Try again in a minute.": "身分驗證繁忙，請一分鐘後再試。",
   "The identity check could not be reached. Try again later.": "暫時無法連線至身分驗證，請稍後再試。",

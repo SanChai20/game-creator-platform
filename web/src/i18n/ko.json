@@ -6945,6 +6945,8 @@
   "Payee: {name} ({kind}), {country}, paid in {cur}, tax form {form}": "수령인: {name}({kind}), {country}, {cur}로 수령, 세금 양식 {form}",
   "Payout account: {type}{last4} in the name of {name}, paid in {cur}": "수령 계좌: {type}{last4}, 예금주 {name}, {cur}로 수령",
   "The owner's tax form is {form}. Only the owner signs it.": "소유자의 세금 양식은 {form}입니다. 서명은 소유자만 할 수 있습니다.",
+  "Without a creator license, the workbench works only on the projects you were invited to. Connect this machine again and choose those projects.": "크리에이터 라이선스가 없으면 워크벤치는 초대받은 프로젝트에서만 쓸 수 있습니다. 이 컴퓨터를 다시 연결하고 해당 프로젝트를 고르세요.",
+  "Without a creator license, the workbench works only on the projects you were invited to. Pick them below.": "크리에이터 라이선스가 없으면 워크벤치는 초대받은 프로젝트에서만 쓸 수 있습니다. 아래에서 고르세요.",
   "Identity checks are not available yet.": "본인 확인은 아직 이용할 수 없습니다.",
   "Identity checks are busy. Try again in a minute.": "본인 확인 요청이 많습니다. 1분 후 다시 시도하세요.",
   "The identity check could not be reached. Try again later.": "본인 확인에 연결할 수 없습니다. 잠시 후 다시 시도하세요.",

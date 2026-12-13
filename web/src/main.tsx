@@ -643,7 +643,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
               </Link>
 
               <div className="cap">{t('Tools & resources', '工具与资源')}</div>
-              {licensed && <Link to="/console/workbench">
+              {(licensed || !!user?.team) && <Link to="/console/workbench">
                 <Icon kind="wand" /><span>{t('Workbench', '工作台')}</span><Icon kind="ext" className="ext" />
               </Link>}
               <Link to="/creator-store" aria-current={path.startsWith('/creator-store') ? 'page' : undefined}>
@@ -892,10 +892,11 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   const consoleEntry = path === '/' || path === '/create';
   const legacyDevice = path === '/device';
   // A member of someone else's project (or someone invited to one) opens the console and those projects without a
-  // licence; their own earnings, the account-wide buyer inbox and the workbench still need one (until stage 6).
+  // licence; their own earnings and the account-wide buyer inbox still need one. The workbench is open to them, only
+  // for the projects they were invited to (src/acp-control.ts workbenchProjects).
   const memberOnly = !!user && !user.creator && !!user.team;
   const needsLicense = !!user && !user.creator && (memberOnly
-    ? path === '/console/earnings' || path === '/console/messages' || path === '/console/workbench' || path === '/workbench'
+    ? path === '/console/earnings' || path === '/console/messages'
     : consoleEntry || path === '/console' || path.startsWith('/console/') || path === '/workbench');
   // old addresses: /team was the list of shared projects (now on All projects), /team/:id a project's development
   // page, and invitation emails sent before stage 2 link to /projects

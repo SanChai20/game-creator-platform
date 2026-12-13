@@ -6945,6 +6945,8 @@
   "Payee: {name} ({kind}), {country}, paid in {cur}, tax form {form}": "受取人：{name}（{kind}）、{country}、{cur} で受取、税務書類 {form}",
   "Payout account: {type}{last4} in the name of {name}, paid in {cur}": "受取口座：{type}{last4}、名義 {name}、{cur} で受取",
   "The owner's tax form is {form}. Only the owner signs it.": "オーナーの税務書類は {form} です。署名できるのはオーナー本人だけです。",
+  "Without a creator license, the workbench works only on the projects you were invited to. Connect this machine again and choose those projects.": "クリエイターライセンスがない場合、ワークベンチは招待されたプロジェクトでのみ使えます。このマシンを接続し直して、それらのプロジェクトを選んでください。",
+  "Without a creator license, the workbench works only on the projects you were invited to. Pick them below.": "クリエイターライセンスがない場合、ワークベンチは招待されたプロジェクトでのみ使えます。下で選んでください。",
   "Identity checks are not available yet.": "本人確認はまだご利用いただけません。",
   "Identity checks are busy. Try again in a minute.": "本人確認が混み合っています。1分後にもう一度お試しください。",
   "The identity check could not be reached. Try again later.": "本人確認に接続できませんでした。しばらくしてからお試しください。",
