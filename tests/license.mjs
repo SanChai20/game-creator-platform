@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
-const { licenseOf, withLicense, licenseFromGrants, grantLicense, bookLicenseChange, revokeLicense, syncLicense, currentLicense, offers, offersText } = await import('../src/license.ts');
+const { licenseOf, withLicense, licenseFromGrants, grantLicense, bookLicenseChange, bookLicenseRefunds, revokeLicense, syncLicense, currentLicense, offers, offersText } = await import('../src/license.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
 
 function d1(upTo) {
@@ -130,10 +130,26 @@ test('re-verification F16: a paid license is booked once, balanced; a refund rev
   assert.deepEqual([a, b].sort(), ['exists', 'granted']);
   assert.deepEqual(lines(), ['license_sale/stripe_clearing:5000', 'license_sale/tax_payable:-833', 'license_sale/platform_license:-4167']);
   const id = e.DB.sql.prepare("SELECT id FROM payments WHERE provider_ref = 'cs_l1'").get().id;
-  await bookLicenseChange(e, id, 'license_refund');
-  await bookLicenseChange(e, id, 'license_refund');
-  assert.equal(e.DB.sql.prepare('SELECT SUM(amount) AS s FROM finance_journal').get().s, 0);
-  assert.equal(e.DB.sql.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM finance_journal WHERE account = 'stripe_clearing'").get().s, 0, 'reversed once');
+  const clearing = () => e.DB.sql.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM finance_journal WHERE account = 'stripe_clearing'").get().s;
+  const refund = (rid, amount, status) => e.DB.sql.exec(`INSERT OR REPLACE INTO stripe_refunds (id, payment_intent, amount, status, created_at, updated_at, currency) VALUES ('${rid}', 'pi_l1', ${amount}, '${status}', 1, 1, 'gbp')`);
+  // a partial refund of 1000p: booked once, the license kept (10 LC5q)
+  refund('re_1', 1000, 'succeeded');
+  assert.equal(await bookLicenseRefunds(e, id, 'pi_l1'), 3);
+  assert.equal(await bookLicenseRefunds(e, id, 'pi_l1'), 0, 'once per refund');
+  assert.equal(clearing(), 4000);
+  assert.equal(e.DB.sql.prepare("SELECT amount FROM finance_journal WHERE kind = 'license_refund:re_1' AND account = 'tax_payable'").get().amount, 167, 'tax in proportion');
+  // a refund that failed afterwards is put back
+  refund('re_1', 1000, 'failed');
+  await bookLicenseRefunds(e, id, 'pi_l1');
+  assert.equal(clearing(), 5000);
+  // the rest refunded: nothing left at Stripe, nothing left booked
+  refund('re_2', 5000, 'succeeded');
+  await bookLicenseRefunds(e, id, 'pi_l1');
+  assert.equal(clearing(), 0);
+  assert.equal(e.DB.sql.prepare('SELECT SUM(amount) AS s FROM finance_journal').get().s, 0, 'balanced');
+  // a lost dispute after everything was refunded takes nothing more
+  await bookLicenseChange(e, id, 'license_dispute');
+  assert.equal(clearing(), 0);
   e.DB.sql.exec('DELETE FROM finance_journal');
   await grantLicense(e, S, 'u1', 'lifetime', 'admin', 'grant:u1', 0, true);
   assert.equal(lines().length, 0);

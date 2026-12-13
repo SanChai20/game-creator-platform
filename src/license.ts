@@ -113,13 +113,40 @@ export function licenseSaleLines(amount: number, tax: number): [string, number][
   return [['stripe_clearing', amount], ['tax_payable', -t], ['platform_license', -(amount - t)]];
 }
 
-/** Books a change to a paid license sale (a refund, a lost or won dispute) once: the sale's own lines, reversed or put
- *  back. Nothing for a grant that was never booked (admin, free, other currencies). */
-export async function bookLicenseChange(env: Env, paymentId: string, kind: 'license_refund' | 'license_dispute' | 'license_dispute_won'): Promise<void> {
-  const rows = (await env.DB.prepare("SELECT account, amount FROM finance_journal WHERE entry = ? ").bind(`${paymentId}:license_sale`).all<{ account: string; amount: number }>()).results;
-  if (!rows.length) return;
-  const sign = kind === 'license_dispute_won' ? 1 : -1;
-  await env.DB.batch(journal(env, paymentId, kind, rows.map((x) => [x.account, sign * x.amount] as [string, number])));
+/** Books a lost or won dispute of a paid license sale once: a lost one takes out what is still booked for the sale
+ *  (the sale less any refunds booked), a won one puts that back. Nothing for a grant that was never booked (admin, free,
+ *  other currencies). */
+export async function bookLicenseChange(env: Env, paymentId: string, kind: 'license_dispute' | 'license_dispute_won'): Promise<void> {
+  if (!(await env.DB.prepare('SELECT 1 FROM finance_journal WHERE entry = ?').bind(`${paymentId}:license_sale`).first())) return;
+  const q = kind === 'license_dispute'
+    ? 'SELECT account, -SUM(amount) AS amount FROM finance_journal WHERE ref = ? GROUP BY account'
+    : "SELECT account, -amount AS amount FROM finance_journal WHERE entry = ? || ':license_dispute'";
+  const rows = (await env.DB.prepare(q).bind(paymentId).all<{ account: string; amount: number }>()).results;
+  await env.DB.batch(journal(env, paymentId, kind, rows.map((x) => [x.account, x.amount] as [string, number])));
+}
+
+/**
+ * Books each refund of a paid license sale once, from Stripe's own refunds (stripe_refunds): the refunded part out of
+ * Stripe's balance against licence revenue, tax in proportion (re-verification F16, 10 LC5q). A partial refund keeps the
+ * license; a refund that later fails is put back. A duplicate payment booked with its refund already adds nothing.
+ */
+export async function bookLicenseRefunds(env: Env, paymentId: string, pi: string): Promise<number> {
+  const sale = (await env.DB.prepare('SELECT account, amount FROM finance_journal WHERE entry = ?').bind(`${paymentId}:license_sale`).all<{ account: string; amount: number }>()).results;
+  if (!sale.length || await env.DB.prepare('SELECT 1 FROM finance_journal WHERE entry = ?').bind(`${paymentId}:license_refund`).first()) return 0;
+  const amount = sale.find((x) => x.account === 'stripe_clearing')?.amount || 0, tax = -(sale.find((x) => x.account === 'tax_payable')?.amount || 0);
+  if (amount <= 0) return 0;
+  const refunds = (await env.DB.prepare("SELECT id, amount, status FROM stripe_refunds WHERE payment_intent = ? AND COALESCE(lower(currency), ?2) = ?2 ORDER BY created_at, id").bind(pi, CURRENCY).all<{ id: string; amount: number; status: string }>()).results;
+  const booked = new Set((await env.DB.prepare("SELECT DISTINCT kind FROM finance_journal WHERE ref = ? AND kind LIKE 'license_refund%'").bind(paymentId).all<{ kind: string }>()).results.map((x) => x.kind));
+  const stmts = [];
+  for (const r of refunds) {
+    const part = Math.max(0, Math.min(amount, r.amount)), t = Math.round(tax * part / amount);
+    const lines: [string, number][] = [['stripe_clearing', -part], ['tax_payable', t], ['platform_license', part - t]];
+    if (r.status === 'succeeded' && !booked.has(`license_refund:${r.id}`)) stmts.push(...journal(env, paymentId, `license_refund:${r.id}`, lines, { evidence: `stripe refund ${r.id}` }));
+    else if ((r.status === 'failed' || r.status === 'canceled') && booked.has(`license_refund:${r.id}`) && !booked.has(`license_refund_failed:${r.id}`))
+      stmts.push(...journal(env, paymentId, `license_refund_failed:${r.id}`, lines.map(([a, v]) => [a, -v] as [string, number]), { evidence: `stripe refund ${r.id} ${r.status}` }));
+  }
+  if (stmts.length) await env.DB.batch(stmts);
+  return stmts.length;
 }
 
 /** Takes an account's license away (admin): every grant is marked revoked, the payments stay on record. */
