@@ -102,6 +102,7 @@ The value for the `payout_recipient_currencies` setting:
 | JPY, MXN | Everything up to the funding passed. The sandbox then bounced the transfer by itself before it was sent, so "sent" was never seen. The return was handled correctly. | A sandbox run that reaches "sent", or a small live transfer the owner approves |
 | IDR | Everything up to the funding passed. The sandbox will not process the transfer ("processing is suspended ... ensure profile is verified and consult the relevant regional guide"). | The same |
 | HUF, AED | The transfer reached "sent", then the sandbox bounced it back and refunded it, so the money did not stay delivered. The return was handled correctly. | The same |
+| CNY | Alipay only, behind `payout_alipay_enabled`. Everything up to the funding passed; the sandbox bounces Alipay transfers by itself before "sent". The return was handled correctly. | A small live transfer to a real Alipay account, then the switch and the currency |
 
 ### Second attempt at the closed currencies (2026-12-12, `07a` and `07b`)
 
@@ -124,8 +125,28 @@ automatic bounces, the IDR suspension, or test account numbers for these currenc
 the sandbox does, not that the platform or the live route is wrong: in every one the platform linked, quoted, funded
 and handled the return correctly. The sandbox cannot prove them; a small live transfer can.
 
-BRL and CNY were never open (BRL needs a transfer nature on the quote, CNY is Alipay behind its own switch). The test
-Worker keeps all 29 candidate currencies switched on in its own settings so the closed ones can still be tested; the
+### CNY to Alipay (2026-12-13, `07` with `PAYTEST_CURRENCIES=CNY`, Worker built from `1f23c39`)
+
+`07` now has CNY as a candidate and turns `payout_alipay_enabled` on for its run (CN opens with it), then puts it back.
+Result: 10 passed, 1 failed, 1 not testable.
+
+| Step | Result |
+| --- | --- |
+| Requirements | Passed. Wise's business profile offers four CNY types: `chinese_alipay`, `hongkong`, `hong_kong_fps`, `chinese_local_business` (no `chinese_wechatpay`). The platform offers only `chinese_alipay`, with `legalType` (PRIVATE only), `email` (optional) and `accountNumber` (the Alipay ID, 6 to 254 characters). |
+| Pinyin name | Passed. Wise refuses `张三` as `accountHolderName` ("Please enter the recipients first and last name"); the platform refuses a Chinese-character payee name for CNY first (`alipay_pinyin_name`). |
+| Recipient | Passed. Created at Wise as `ChineseAlipay`, country CN, in the Pinyin legal name. The sandbox returns no confirmation outcome, so the name check is `fallback`. |
+| Transfer purpose | Passed. Wise asks for `transferPurpose` (`SALARY_PAYMENT` or `SERVICES`); after `SERVICES` it asks for the required `transferPurposeToCnyAlipaySubTransferPurpose` (14 values, no royalties). The platform sends `SERVICES` and `SOFTWARE_DEVELOPMENT_SERVICE` (the owner's choice, 2026-12-13) and keeps them on the withdrawal. |
+| Quote | Failed by 1p of tolerance: the creator's 10000p converted to 10003p, so HearthCade paid 3p more than needed (Wise fee 330p, debit 10333p). This is `quoteFor`'s third quote adding the fee difference twice; it never leaves a creator short, but it overpays more on routes with a higher percentage fee (CNY is about £2.39 + 0.88%). Not changed here. |
+| Funding | Passed. Funded from the GBP balance; the balance fell by exactly the quoted 10333p; books balanced. |
+| Sent | Not testable. The sandbox bounces Alipay transfers by itself after "funds converted" (states incoming_payment_waiting > processing > funds_converted > bounced_back > funds_refunded), as it does JPY and MXN. Seen on three transfers, with and without the sub-purpose. |
+| Returned | Passed. Once Wise refunded 10333p the withdrawal is "returned", the creator has the whole 10000p back and the fee expense is reversed. |
+
+So CNY stays closed (and `payout_alipay_enabled` stays off) until a small live transfer to a real Alipay account passes.
+The sandbox cannot show the recipient's bank card linking, Alipay's document requests, the 50,000 CNY per transfer and
+300,000 CNY per year limits, or `ALIPAY_ACCOUNT_NUMBER_NOT_MATCHED`.
+
+BRL was never open (it needs a transfer nature on the quote). The test
+Worker keeps all 30 candidate currencies switched on in its own settings so the closed ones can still be tested; the
 production default is the open list. When a closed currency passes later, move it in this table and in the setting in
 the same change.
 

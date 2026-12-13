@@ -189,7 +189,7 @@ for (const r of ready) {
   r.funded = ok;
   if (cur === 'CNY') {
     const det = JSON.parse(p.transfer_details || '{}');
-    check(S, 'CNY 5b the transfer declares purpose SERVICES and the Alipay sub-purpose SOFTWARE_DEVELOPMENT_SERVICE (owner's choice, 2026-12-13), kept on the withdrawal', det.transferPurpose === 'SERVICES' && det.transferPurposeToCnyAlipaySubTransferPurpose === 'SOFTWARE_DEVELOPMENT_SERVICE', { details: det });
+    check(S, "CNY 5b the transfer declares purpose SERVICES and the Alipay sub-purpose SOFTWARE_DEVELOPMENT_SERVICE (the owner's choice, 2026-12-13), kept on the withdrawal", det.transferPurpose === 'SERVICES' && det.transferPurposeToCnyAlipaySubTransferPurpose === 'SOFTWARE_DEVELOPMENT_SERVICE', { details: det });
   }
   check(S, `${cur} 5 funding: the run creates the transfer for the authorised quote and recipient and funds it from the GBP balance; the fee is booked as HearthCade's expense`, ok,
     { status: p.status, hold: p.hold_reason, transfer: p.wise_transfer_id, wise_state: tr?.status, wise_source: tr?.sourceValue, wise_target: tr?.targetValue, target_currency: tr?.targetCurrency, details: p.transfer_details, journal: j.map((y) => `${y.account}:${y.amount}`).join(' ') });
