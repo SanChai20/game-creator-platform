@@ -10,8 +10,10 @@ export interface ClockSession {
   last_beat_at: number; frames: number; ready: number; errors: number;
   /** milliseconds between check-ins the platform did not see the session open (src/play-clock.ts gapAfter) */
   gap_ms: number;
+  /** 1 once the page's last check-in said it was leaving (final: true) */
+  closed?: number;
   /** what the database already holds for this session, so a flush writes only what changed */
-  saved: { seen_at: number | null; seconds: number; counted: number; gap_ms: number; last_beat_at: number; frames: number; ready: number; errors: number };
+  saved: { seen_at: number | null; seconds: number; counted: number; gap_ms: number; closed?: number; last_beat_at: number; frames: number; ready: number; errors: number };
   /** seconds credited to the player's record since the last flush; whether this session still has to add itself to the record */
   record_add: number; record_first: boolean;
   /** when the sign-in this session is bound to was last confirmed */
@@ -45,13 +47,13 @@ const dayOf = (t: number) => new Date(t).toISOString().slice(0, 10);
 export const scopeOf = (game: string, env: string) => `${game}${env === 'preview' ? ':preview' : ''}`;
 
 /** A session row from the database, as the book keeps it. */
-export function fromRow(p: PlayRow & { counted_at?: number | null; gap_ms?: number | null; last_beat_at?: number; frames?: number; ready?: number; errors?: number }, t: number): ClockSession {
+export function fromRow(p: PlayRow & { counted_at?: number | null; gap_ms?: number | null; closed?: number | null; last_beat_at?: number; frames?: number; ready?: number; errors?: number }, t: number): ClockSession {
   const s = {
     id: p.id, project_id: p.project_id, version: p.version, env: p.env, user_id: p.user_id, kind: p.kind,
     started_at: p.started_at, seen_at: p.seen_at, seconds: p.seconds, counted: p.counted, counted_at: p.counted_at ?? null,
-    last_beat_at: p.last_beat_at ?? p.started_at, frames: p.frames ?? 0, ready: p.ready ?? 0, errors: p.errors ?? 0, gap_ms: p.gap_ms ?? 0,
+    last_beat_at: p.last_beat_at ?? p.started_at, frames: p.frames ?? 0, ready: p.ready ?? 0, errors: p.errors ?? 0, gap_ms: p.gap_ms ?? 0, closed: p.closed ?? 0,
   };
-  return { ...s, saved: { seen_at: s.seen_at, seconds: s.seconds, counted: s.counted, gap_ms: s.gap_ms, last_beat_at: s.last_beat_at, frames: s.frames, ready: s.ready, errors: s.errors },
+  return { ...s, saved: { seen_at: s.seen_at, seconds: s.seconds, counted: s.counted, gap_ms: s.gap_ms, closed: s.closed, last_beat_at: s.last_beat_at, frames: s.frames, ready: s.ready, errors: s.errors },
     record_add: 0, record_first: p.seen_at === null, bound_at: t, human_ok_sent: false };
 }
 
@@ -72,7 +74,7 @@ function owe(book: Book, s: ClockSession, t: number, add: number, counted: boole
  * same sequence of check-ins: the session's clock moves, time is credited once across the player's sessions of a game,
  * and the play counts once it passes the minimum (at most once an hour per player and game).
  */
-export function checkInBook(book: Book, sid: string, player: string, visibleMs: unknown, t: number, minSeconds: number): CheckinResult {
+export function checkInBook(book: Book, sid: string, player: string, visibleMs: unknown, t: number, minSeconds: number, final = false): CheckinResult {
   const s = book.sessions[sid];
   if (!s || s.user_id !== player || s.kind === 'verify') return { ok: false, reason: 'unknown' };
   if (t - s.started_at > MAX_SESSION_MS) return { ok: false, reason: 'too_old' };
@@ -85,6 +87,7 @@ export function checkInBook(book: Book, sid: string, player: string, visibleMs: 
   const counts = s.kind === 'player' && s.env === 'live';
   const becameCounted = counts && !s.counted && total >= minSeconds && !(sc.last_counted_at > t - COUNT_EVERY_MS);
   s.gap_ms = (s.gap_ms || 0) + gapAfter(prev, t);   // a book saved before gap_ms existed has none
+  if (final) s.closed = 1;
   s.seen_at = t; s.seconds = total; s.record_add += add;
   if (becameCounted) { s.counted = 1; s.counted_at = t; sc.last_counted_at = t; }
   owe(book, s, t, counts ? add : 0, becameCounted);
@@ -113,7 +116,7 @@ export function beatBook(book: Book, sid: string, frames: unknown, newErrors: nu
 /** The sessions whose database row is out of date, and those that are over (idle for IDLE_AFTER_MS). */
 export function dirtySessions(book: Book): ClockSession[] {
   return Object.values(book.sessions).filter((s) => s.record_add || s.record_first && s.seen_at !== null
-    || s.seen_at !== s.saved.seen_at || s.gap_ms !== s.saved.gap_ms || s.seconds !== s.saved.seconds || s.counted !== s.saved.counted
+    || s.seen_at !== s.saved.seen_at || s.gap_ms !== s.saved.gap_ms || (s.closed || 0) !== (s.saved.closed || 0) || s.seconds !== s.saved.seconds || s.counted !== s.saved.counted
     || s.last_beat_at !== s.saved.last_beat_at || s.frames !== s.saved.frames || s.errors !== s.saved.errors || s.ready !== s.saved.ready);
 }
 export const lastActive = (s: ClockSession) => Math.max(s.seen_at ?? s.started_at, s.last_beat_at);

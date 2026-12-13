@@ -19,7 +19,7 @@ export function usePlayClock(session: string | null, clock?: string | null, onEn
       if (done) return;
       settle(); const ms = Math.round(visibleMs); visibleMs = 0;
       if (last) done = true;
-      void fetch(`/api/plays/${encodeURIComponent(session)}/seen`, { method: 'POST', credentials: 'same-origin', keepalive: last, headers: { 'content-type': 'application/json', ...(clock ? { 'x-gcp-clock': clock } : {}) }, body: JSON.stringify({ visible_ms: ms }) })
+      void fetch(`/api/plays/${encodeURIComponent(session)}/seen`, { method: 'POST', credentials: 'same-origin', keepalive: last, headers: { 'content-type': 'application/json', ...(clock ? { 'x-gcp-clock': clock } : {}) }, body: JSON.stringify(last ? { visible_ms: ms, final: true } : { visible_ms: ms }) })
         .then((r) => last ? null : r.json().then((j: { ok?: boolean; reason?: string } | null) => { if (j && j.ok === false && j.reason === 'ended' && !done) { done = true; ended.current?.(); } }))
         .catch(() => undefined);
     };

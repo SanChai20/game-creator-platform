@@ -300,3 +300,62 @@ test('R17: 14:59 of play and 23:59:59 after buying are inside; 15:00 and 24:00:0
   assert.deepEqual(refundReasons(s, p, 0, at + 24 * 3600000), ['window']);
   assert.deepEqual(refundReasons(s, p, 15 * 60, at + 24 * 3600000), ['window', 'played']);
 });
+
+// Daily payment check 2026-12-13 / audit R17 re-review: held-back check-ins and lost tails cannot buy an automatic refund.
+const { CLOSED_SINCE } = await import('../src/refunds.ts');
+async function stateAt(env, rows, at) {
+  env.DB.sql.prepare("DELETE FROM plays").run();
+  for (const [i, r] of rows.entries()) env.DB.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, started_at, last_beat_at, seen_at, seconds, gap_ms, closed) VALUES (?, 'g1', 1, 'live', 'u_buyer', ?, ?, ?, 0, ?, ?)")
+    .run('pl_r17_' + i, r.start, r.beat ?? r.start, r.seen, r.gap || 0, r.closed ?? 1);
+  const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE project_id = 'g1'").get();
+  return (await refundStates(env, S, 'u_buyer', [p], at)).get(p.id);
+}
+const MIN = 60_000;
+
+test('R17: 60 minutes played with a check-in let through every 10 minutes is not refunded automatically', async () => {
+  const { env } = await world();
+  const T = Math.max(Date.now(), CLOSED_SINCE) + MIN;
+  // six check-ins 10 minutes apart: each gap past the 60 s grace is 9 minutes, so 6 minutes measure as vouched for
+  const st = await stateAt(env, [{ start: T, seen: T + 60 * MIN, gap: 6 * 9 * MIN }], T + 61 * MIN);
+  assert.equal(st.played_seconds, 6 * 60);
+  assert.equal(st.unconfirmed, true, 'the gaps could carry it over 15 minutes: a person decides');
+  assert.equal(st.refundable, true, 'still under the limit by what is vouched for, so it is not denied');
+  // the same buyer's refund request is held for a person, not sent
+  assert.equal(st.reasons.length, 0);
+});
+
+test('R17: a session that stopped reporting without the page\'s last check-in has an unknown tail', async () => {
+  const { env } = await world();
+  const T = Math.max(Date.now(), CLOSED_SINCE) + MIN;
+  const lost = await stateAt(env, [{ start: T, seen: T + 2 * MIN, closed: 0 }], T + 30 * MIN);
+  assert.equal(lost.played_seconds, 120);
+  assert.equal(lost.unconfirmed, true);
+  // closed properly: 2 minutes, automatic
+  const closed = await stateAt(env, [{ start: T, seen: T + 2 * MIN, closed: 1 }], T + 30 * MIN);
+  assert.equal(closed.unconfirmed, false);
+  // still running (a check-in within the grace): measured as it is
+  const live = await stateAt(env, [{ start: T, seen: T + 29 * MIN + 30_000, closed: 0 }], T + 30 * MIN);
+  assert.equal(live.unconfirmed, false);
+  // a session from before the page sent its last check-in is not questioned
+  const old = await stateAt(env, [{ start: CLOSED_SINCE - 10 * MIN, seen: CLOSED_SINCE - 8 * MIN, closed: 0 }], T + 30 * MIN);
+  assert.equal(old.unconfirmed, false);
+});
+
+test('R17: a laptop that slept is not refunded automatically when the sleep could cross the limit, and two tabs sharing a gap count once', async () => {
+  const { env } = await world();
+  const T = Math.max(Date.now(), CLOSED_SINCE) + MIN;
+  const slept = await stateAt(env, [{ start: T, seen: T + 8 * 60 * MIN, gap: 8 * 60 * MIN - 5 * MIN }], T + 8 * 60 * MIN + MIN);
+  assert.equal(slept.played_seconds, 5 * 60);
+  assert.equal(slept.unconfirmed, true);
+  // a short gap that cannot reach the limit leaves it automatic
+  const short = await stateAt(env, [{ start: T, seen: T + 6 * MIN, gap: 2 * MIN }], T + 7 * MIN);
+  assert.equal(short.played_seconds, 4 * 60);
+  assert.equal(short.unconfirmed, false);
+  // two fully overlapping 20-minute tabs with the same 12-minute gap: 8 minutes vouched for, not 16
+  const tabs = await stateAt(env, [{ start: T, seen: T + 20 * MIN, gap: 12 * MIN }, { start: T, seen: T + 20 * MIN, gap: 12 * MIN }], T + 21 * MIN);
+  assert.equal(tabs.played_seconds, 8 * 60);
+  // 899.6 seconds is under 15 minutes
+  const edge = await stateAt(env, [{ start: T, seen: T + 899_600 }], T + 16 * MIN);
+  assert.equal(edge.played_seconds, 899);
+  assert.deepEqual(edge.reasons, []);
+});
