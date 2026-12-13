@@ -1,0 +1,113 @@
+// External re-review at 54b6312 (/mnt/project-files/reaudit-54b6312), R19 and R04: the shared AI budget is taken in one
+// statement; a released game's new cover waits when the review cannot run; a changed report drops its old AI rating and a
+// late rating of the old words is not written; a phishing or malware report reaches the admins at once; a report review
+// never lifts a stronger hiding; a payee the review turned down cannot sell. Real migrations, in-memory SQLite.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { register } from 'node:module';
+
+register('./ts-hook.mjs', import.meta.url);
+const O = await import('../src/originality-check.ts');
+const Q = await import('../src/store-quality.ts');
+const { requireSeller } = await import('../src/earnings.ts');
+const { devOutbox } = await import('../src/mail.ts');
+const { SETTING_DEFS } = await import('../src/settings.ts');
+const S = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
+
+function d1() {
+  const sql = new DatabaseSync(':memory:');
+  const dir = new URL('../migrations/', import.meta.url);
+  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  const stmt = (q, args = []) => ({
+    bind: (...a) => stmt(q, a),
+    first: async () => sql.prepare(q).get(...args) ?? null,
+    all: async () => ({ results: sql.prepare(q).all(...args) }),
+    run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
+  });
+  let chain = Promise.resolve();
+  const one = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const x of list) out.push(await x.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
+  const batch = (list) => { const r = chain.then(() => one(list)); chain = r.catch(() => 0); return r; };
+  return { prepare: (q) => stmt(q), batch, sql };
+}
+function world() {
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_adm', 'adm@x.test', 'Admin', '', 'admin', 'active', 0)");
+  for (let i = 0; i < 4; i++) DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES (?, ?, 'P', '', 'user', 'active', 0)").run('p' + i, `p${i}@x.test`);
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, live_version, published_at, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'Game G', 'live', 1, 1, 500, 0, 0)");
+  return { DB, AI: {}, DEPLOY_DRIVER: 'cloudflare', DEV_MAIL: '1', PUBLIC_ORIGIN: 'https://hearthcade.test' };
+}
+const project = (env) => env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+
+test('R19: the shared AI pool gives its last call to one check, whatever runs at once', async () => {
+  const env = world(), day = new Date().toISOString().slice(0, 10);
+  env.DB.sql.prepare("INSERT INTO ai_usage (day, purpose, calls) VALUES (?, 'content_review', ?)").run(day, S.content_ai_daily - 1);
+  const got = await Promise.all(Array.from({ length: 100 }, (_, i) => O.aiBudget(env, i % 2 ? 'content_cover' : 'content_review')));
+  assert.equal(got.filter(Boolean).length, 1, 'one call left, one check gets it');
+  assert.equal(env.DB.sql.prepare("SELECT SUM(calls) AS n FROM ai_usage WHERE day = ? AND purpose LIKE 'content%'").get(day).n, S.content_ai_daily, 'never past the cap');
+});
+
+test('R19: a released game\'s new cover is not saved when the review is meant to run and its budget is used up', async () => {
+  const env = world(), day = new Date().toISOString().slice(0, 10);
+  env.DB.sql.prepare("INSERT INTO ai_usage (day, purpose, calls) VALUES (?, 'content_review', ?)").run(day, S.content_ai_daily);
+  await assert.rejects(O.guardCover(env, project(env), new Uint8Array([1, 2, 3])), (e) => e.code === 'cover_review_unavailable');
+  // where no model is set up (local), the cover is saved and logged as before
+  await O.guardCover({ ...env, AI: undefined }, project(env), new Uint8Array([1, 2, 3]));
+});
+
+test('R19: a changed report drops its old AI rating, and a late rating of the old words is not written onto the new ones', async () => {
+  const env = world(), p = project(env);
+  await Q.fileReport(env, S, p, 'p0', 'broken', 'it crashes', 1000);
+  env.DB.sql.exec("UPDATE game_reports SET ai_risk = 0.88, ai_severity = 'high' WHERE user_id = 'p0'");
+  await Q.fileReport(env, S, p, 'p0', 'other', 'actually it is fine now', 2000);
+  const r = env.DB.sql.prepare("SELECT reason, ai_risk, ai_severity FROM game_reports WHERE user_id = 'p0'").get();
+  assert.equal(r.reason, 'other'); assert.equal(r.ai_risk, null); assert.equal(r.ai_severity, null);
+  const src = readFileSync(new URL('../src/ai-tasks.ts', import.meta.url), 'utf8');
+  const fn = src.slice(src.indexOf('export async function triageGameReport'), src.indexOf('export async function triageGameReport') + 1500);
+  assert.match(fn, /WHERE project_id = \? AND user_id = \? AND created_at = \?/, 'the rating is written onto the revision it read');
+});
+
+test('R19: the first phishing or malware report on a version reaches the admins at once; later ones and other reasons do not', async () => {
+  const env = { ...world(), DEPLOY_DRIVER: 'local' }, p = project(env);
+  const urgent = () => devOutbox.filter((m) => m.to === 'adm@x.test' && /Urgent report/.test(m.subject)).length;
+  const before = urgent();
+  await Q.fileReport(env, S, p, 'p0', 'broken', '', 1000);
+  assert.equal(urgent(), before);
+  await Q.fileReport(env, S, p, 'p1', 'phishing', 'asks for my bank password', 1001);
+  assert.equal(urgent(), before + 1, 'one report is enough');
+  await Q.fileReport(env, S, p, 'p2', 'malicious', '', 1002);
+  assert.equal(urgent(), before + 1, 'once per version');
+});
+
+test('R04: dismissing reports never lifts a hiding for a confirmed finding or a suspended owner; "show it again" lifts only what it may', async () => {
+  const env = world(), p = project(env);
+  const hidden = () => env.DB.sql.prepare("SELECT hidden_at, hidden_reason FROM projects WHERE id = 'g1'").get();
+  env.DB.sql.exec("UPDATE projects SET hidden_at = 5, hidden_reason = 'risk_offplatform' WHERE id = 'g1'");
+  await Q.fileReport(env, S, p, 'p0', 'broken', '', 1000);
+  await Q.reviewReports(env, 'u_adm', p, 'dismiss', 2000);
+  assert.equal(hidden().hidden_reason, 'risk_offplatform', 'dismissed reports leave the finding');
+  await Q.reviewReports(env, 'u_adm', p, 'hide', 2001);
+  assert.equal(hidden().hidden_reason, 'risk_offplatform', 'upheld reports never weaken it to an admin hiding');
+  env.DB.sql.exec("UPDATE projects SET hidden_reason = 'risk_sanctions' WHERE id = 'g1'");
+  await Q.reviewReports(env, 'u_adm', p, 'unhide', 2002);
+  assert.equal(hidden().hidden_reason, 'risk_sanctions', 'a sanctions hold is never lifted from the report queue');
+  env.DB.sql.exec("UPDATE projects SET hidden_reason = 'reports' WHERE id = 'g1'");
+  await Q.reviewReports(env, 'u_adm', p, 'dismiss', 2003);
+  assert.equal(hidden().hidden_at, null, 'a hiding by reports is lifted as before');
+  // a finding confirmed on a game already hidden by reports takes the stronger reason
+  const src = readFileSync(new URL('../src/risk-admin.ts', import.meta.url), 'utf8');
+  assert.match(src, /hidden_reason = 'risk_offplatform' WHERE id = \? AND \(hidden_at IS NULL OR hidden_reason IN \('reports', 'admin'\)\)/);
+  assert.match(src, /hidden_reason = 'risk_sanctions' WHERE owner_id = \? AND \(hidden_at IS NULL OR hidden_reason IN/);
+});
+
+test('R04/E07: a payee the review turned down cannot set a price or sell; a review still pending is the owner\'s launch decision', async () => {
+  const env = world();
+  await assert.rejects(requireSeller(env, 'u_maker'), (e) => e.code === 'seller_setup_required');
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, eligibility, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 'pending', 1, 1)");
+  await requireSeller(env, 'u_maker');
+  env.DB.sql.exec("UPDATE payout_profiles SET eligibility = 'rejected'");
+  await assert.rejects(requireSeller(env, 'u_maker'), (e) => e.code === 'seller_ineligible');
+  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  assert.match(api, /payout_profiles pp WHERE pp\.user_id = u\.id AND COALESCE\(pp\.eligibility, ''\) != 'rejected'\) AS payout_ready/);
+});

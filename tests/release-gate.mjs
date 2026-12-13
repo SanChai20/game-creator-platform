@@ -52,7 +52,7 @@ const pngBytes = (w, h) => {
 const defaults = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
 const S = { ...defaults, metadata_required: false };
 const ok = (id) => ({ id, ok: true, label: id, detail: '' });
-const FULL = { ok: true, browser: 'cloudflare-browser-rendering', devices: [], checks: [...REQUIRED_CHECKS, ...PLAYABILITY_CHECKS, 'renders', 'input', 'responds', 'original', 'is_game', 'content'].map(ok), originality: {} };
+const FULL = { ok: true, browser: 'cloudflare-browser-rendering', devices: [{ id: 'iphone', ok: true }, { id: 'ipad', ok: true }], checks: [...REQUIRED_CHECKS, ...PLAYABILITY_CHECKS, 'renders', 'input', 'responds', 'original', 'is_game', 'content'].map(ok), originality: {} };
 const sha32 = (t) => createHash('sha256').update(t).digest('hex').slice(0, 32);
 const FILES = [{ path: 'index.html', size: 5, sha: sha32('<p>x<') }];
 const MANIFEST = { compat: { requirements: { input: ['keyboard', 'mouse', 'touch'], devices: ['desktop', 'tablet', 'mobile'], orientation: 'landscape' } }, controls: { mode: 'auto' } };
@@ -404,4 +404,14 @@ test('explicit sexual content never goes live, by any path, and cannot be waived
   }
   const nude = world({ version: { manifest: meta('nudity') } });
   assert.equal(statusOf(await gate(nude), 'allowed_content'), 'pass');
+});
+
+// ---- audit R19 re-review (54b6312): an old report is current only with the evidence of today's checks ----------------
+test('R19: a report whose phone and tablet pass is an empty list, or that has no content review, is not current', () => {
+  const empty = world({ report: { ...FULL, devices: [] } });
+  assert.equal(currentChecks(empty.v, S).ok, false, 'an empty device list is no pass');
+  const noContent = world({ report: { ...FULL, checks: FULL.checks.filter((c) => c.id !== 'content') } });
+  const cur = currentChecks(noContent.v, S);
+  assert.equal(cur.ok, false); assert.match(cur.problems.join(' '), /content review/);
+  assert.equal(currentChecks(noContent.v, { ...S, content_check: false }).ok, true, 'not while the platform has the content review off');
 });

@@ -6623,5 +6623,7 @@
   "This sign-in cannot be carried there.": "Este inicio de sesión no se puede llevar allí.",
   "This request key was already used for a different adjustment. Reload the page and enter it again.": "Esta clave de solicitud ya se usó para otro ajuste. Recarga la página y vuelve a introducirlo.",
   "{name} sent a refund. It shows here once the payment provider confirms it.": "{name} envió un reembolso. Aparecerá aquí cuando el proveedor de pagos lo confirme.",
-  "The refund failed, so no money went back yet. The platform will look at it.": "El reembolso falló, así que aún no se devolvió el dinero. La plataforma lo revisará."
+  "The refund failed, so no money went back yet. The platform will look at it.": "El reembolso falló, así que aún no se devolvió el dinero. La plataforma lo revisará.",
+  "This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again tomorrow.": "No se pudo revisar esta portada ahora, así que no se guardó. La portada actual se mantiene. Inténtalo de nuevo mañana.",
+  "Your payee details were not approved, so your games and build skills cannot be sold. Contact the platform if you think this is wrong.": "Tus datos de cobro no se aprobaron, así que tus juegos y habilidades de creación no se pueden vender. Contacta con la plataforma si crees que es un error."
 }

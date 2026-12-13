@@ -219,6 +219,17 @@ export async function shelfRequestAdminMail(env: Env, r: { title: string; slug: 
   return n;
 }
 
+/** A player reported a game for phishing or malware (audit R19 re-review): the first such report on a version reaches the
+ *  admins at once, for a quick protective review, instead of waiting for enough reports to hide it. */
+export async function severeReportAdminMail(env: Env, r: { title: string; slug: string; reason: string; version: number | null }, origin?: string): Promise<number> {
+  const admins = (await env.DB.prepare("SELECT email, name FROM users WHERE role = 'admin' AND status = 'active' LIMIT 20").all<{ email: string; name: string | null }>()).results;
+  const what = r.reason === 'phishing' ? 'phishing (asking for passwords or payment details)' : 'malicious code';
+  const lines = [`A player reported ${r.title} (/g/${r.slug}${r.version ? `, version ${r.version}` : ''}) for ${what}.`, 'One report is enough to look now: check the game, then hide it, take it offline, or dismiss the report.'];
+  let n = 0;
+  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', `Urgent report: ${r.title}`, lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/games`, label: 'Open Admin, Games' }).catch(() => false)) n++;
+  return n;
+}
+
 /** Tells the creator what the admins decided about their request. */
 export async function shelfRequestDecidedMail(env: Env, pid: string, approved: boolean, answer: string | null): Promise<boolean> {
   const r = await env.DB.prepare('SELECT p.id, p.title, u.email, u.name FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?').bind(pid).first<{ id: string; title: string; email: string | null; name: string | null }>();

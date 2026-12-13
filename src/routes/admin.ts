@@ -218,7 +218,7 @@ admin.patch('/users/:id', async (c) => {
     if (b.status === 'suspended') await c.env.DB.batch([
       ...suspendedRatingsStmts(c.env.DB, id, true),
       c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
-      c.env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'owner_suspended' WHERE owner_id = ? AND hidden_at IS NULL AND status != 'removed'").bind(now(), id),
+      c.env.DB.prepare("UPDATE projects SET hidden_at = COALESCE(hidden_at, ?), hidden_reason = 'owner_suspended' WHERE owner_id = ? AND (hidden_at IS NULL OR hidden_reason IN ('reports', 'admin')) AND status != 'removed'").bind(now(), id),
     ]);
     else await c.env.DB.batch([
       ...suspendedRatingsStmts(c.env.DB, id, false),

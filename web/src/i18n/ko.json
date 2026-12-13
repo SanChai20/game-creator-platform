@@ -6624,5 +6624,7 @@
   "This sign-in cannot be carried there.": "이 로그인은 그곳으로 넘길 수 없습니다.",
   "This request key was already used for a different adjustment. Reload the page and enter it again.": "이 요청 키는 이미 다른 조정에 사용되었습니다. 페이지를 새로고침한 뒤 다시 입력하세요.",
   "{name} sent a refund. It shows here once the payment provider confirms it.": "{name} 님이 환불을 보냈습니다. 결제 대행사가 확인하면 여기에 표시됩니다.",
-  "The refund failed, so no money went back yet. The platform will look at it.": "환불에 실패해 아직 돈이 돌아가지 않았습니다. 플랫폼이 확인합니다."
+  "The refund failed, so no money went back yet. The platform will look at it.": "환불에 실패해 아직 돈이 돌아가지 않았습니다. 플랫폼이 확인합니다.",
+  "This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again tomorrow.": "지금은 이 커버를 검토할 수 없어 저장하지 않았습니다. 현재 커버는 그대로 유지됩니다. 내일 다시 시도해 주세요.",
+  "Your payee details were not approved, so your games and build skills cannot be sold. Contact the platform if you think this is wrong.": "수취인 정보가 승인되지 않아 게임과 빌드 스킬을 판매할 수 없습니다. 잘못되었다고 생각되면 플랫폼에 문의해 주세요."
 }

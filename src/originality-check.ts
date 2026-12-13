@@ -222,12 +222,16 @@ const namesText = (m: any) => m.kin?.name_examples?.length ? ` Names found in bo
 export async function aiBudget(env: Env, purpose: string): Promise<boolean> {
   const s = await getSettings(env), content = purpose.startsWith('content');
   if (!(content ? s.content_check : s.dup_ai) || !env.AI || env.DEPLOY_DRIVER === 'local') return false;
-  const day = dayOf(now());
-  const row = await env.DB.prepare("SELECT COALESCE(SUM(calls), 0) AS n FROM ai_usage WHERE day = ? AND purpose LIKE ?").bind(day, content ? 'content%' : 'dup%').first<{ n: number }>();
-  if ((row?.n || 0) >= (content ? s.content_ai_daily : s.dup_ai_daily)) return false;
-  await env.DB.prepare('INSERT INTO ai_usage (day, purpose, calls) VALUES (?, ?, 1) ON CONFLICT(day, purpose) DO UPDATE SET calls = calls + 1').bind(day, purpose).run();
-  return true;
+  // One statement reads the shared pool and takes a call from it (audit R19 re-review): read-then-add let 100 checks at
+  // once all pass a pool with one call left. D1 runs a statement on its own, so the last call goes to one check only.
+  const r = await env.DB.prepare(`INSERT INTO ai_usage (day, purpose, calls) SELECT ?1, ?2, 1 WHERE (SELECT COALESCE(SUM(calls), 0) FROM ai_usage WHERE day = ?1 AND purpose LIKE ?3) < ?4
+      ON CONFLICT(day, purpose) DO UPDATE SET calls = calls + 1 WHERE (SELECT COALESCE(SUM(calls), 0) FROM ai_usage WHERE day = ?1 AND purpose LIKE ?3) < ?4`)
+    .bind(dayOf(now()), purpose, content ? 'content%' : 'dup%', content ? s.content_ai_daily : s.dup_ai_daily).run()
+    .catch((e) => { console.error('ai budget could not be counted, no call made', purpose, String((e as Error)?.message || e).slice(0, 200)); return null; });
+  return !!r?.meta?.changes;
 }
+/** Whether the content review is meant to run with AI here (it is on and a model is bound), whatever today's budget says. */
+const contentAiConfigured = (env: Env, s: { content_check: boolean }) => !!s.content_check && !!env.AI && env.DEPLOY_DRIVER !== 'local';
 /** How long an AI answer about one pair of games is reused. */
 const JUDGE_CACHE_MS = 30 * 86400000;
 /**
@@ -308,7 +312,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
   if (s.content_check) {
     const ai = (await aiBudget(env, 'content_review')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review') : null;
     const declared = await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null);
-    content = await contentCheck({ listing, html: me.html, pageText: report.page?.text || '', texts: me.texts, report, shot: me.shot, frames: me.frames, content: declared, ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed, aiRequired: !!ai });
+    content = await contentCheck({ listing, html: me.html, pageText: report.page?.text || '', texts: me.texts, report, shot: me.shot, frames: me.frames, content: declared, ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed, aiRequired: contentAiConfigured(env, s) });
     if (content.notes?.length) report.notes = [...(report.notes || []), ...content.notes];
     if (content.category === 'review_unavailable') {
       // not a finding about the game: no content event, no flag; the version is simply not verified until reviewed
@@ -413,7 +417,13 @@ export async function guardCover(env: Env, p: Project, bytes: Uint8Array, lang =
   const s = await getSettings(env);
   if (!s.content_check) return;
   const ai = (await aiBudget(env, 'content_cover')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_cover') : null;
-  if (!ai) { await logEvent(env, p.id, 'cover_unreviewed', `Cover (${lang}) changed after release with no content review available`, p.live_version ?? null, 'content').catch(() => {}); return; }
+  if (!ai) {
+    await logEvent(env, p.id, 'cover_unreviewed', `Cover (${lang}) changed after release with no content review available`, p.live_version ?? null, 'content').catch(() => {});
+    // the review is meant to run but today's budget is used up: the cover of a released game waits (audit R19 re-review);
+    // the live cover stays as it is
+    if (contentAiConfigured(env, s) && s.content_block) throw new AppError(503, 'This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again tomorrow.', 'cover_review_unavailable');
+    return;
+  }
   const r = await contentCheck({ listing: { title: p.title, tagline: p.tagline, description: p.description }, shot: bytes, content: await liveDeclared(env, p), ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed });
   if (!r.ok && s.content_block) {
     await logEvent(env, p.id, 'content_flagged', `cover (${lang}): ${r.category}: ${r.reason}`.slice(0, 300), p.live_version ?? null, 'content');
