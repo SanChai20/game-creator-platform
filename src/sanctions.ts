@@ -18,7 +18,7 @@ import { moneyAlertMail } from './mail';
 import { now, rid, sha256 } from './util';
 import { wiseMode } from './wise';
 import { acquire, release } from './locks';
-import { CslReader, CsvReader, cslNames, parseList, screen, type ListedName, type Match } from './sanctions-core';
+import { CslReader, CsvReader, cslNames, indexList, parseList, screen, type ListIndex, type ListedName, type Match } from './sanctions-core';
 
 /** trade.gov's Consolidated Screening List file: OFAC's SDN and non-SDN lists merged with other agencies' lists, free and
  *  without a key, updated as the agencies publish. Only the Treasury's entries are used. First choice, because OFAC's own
@@ -31,6 +31,8 @@ export const OFAC_SOURCES = [
 ] as const;
 /** A download with fewer entries than this is taken for a broken one (an error page, a cut-off file) and not stored. */
 const MIN_SDN = 3000, MIN_CONS = 50;
+/** Creators screened again per scheduled run after a list change; the 10-minute run carries on with the rest. */
+const RESCREEN_PER_RUN = 300;
 /** Days without a successful refresh before the admins are told (once a day). */
 export const STALE_DAYS = 3;
 const DAY = 86400000;
@@ -87,16 +89,16 @@ async function fetchLists(fetcher: Fetcher): Promise<Fetched> {
   throw new Error(errors.join('; ').slice(0, 300) + '; the stored list is kept');
 }
 
-let cache: { version: string; names: ListedName[] } | null = null;
+let cache: { version: string; index: ListIndex } | null = null;
 
 /** The current list, kept in memory per version. null when none has been stored yet. */
-export async function currentList(env: Env): Promise<{ version: string; names: ListedName[] } | null> {
+export async function currentList(env: Env): Promise<{ version: string; index: ListIndex } | null> {
   const v = await env.DB.prepare('SELECT version FROM sanctions_lists WHERE current = 1').first<{ version: string }>();
   if (!v) return null;
   if (cache?.version === v.version) return cache;
   const rows = (await env.DB.prepare('SELECT uid, list, etype, name, norm, countries, programs, primary_name FROM sanctions_names WHERE version = ?').bind(v.version)
     .all<Omit<ListedName, 'primary'> & { primary_name: string }>()).results;
-  cache = { version: v.version, names: rows.map(({ primary_name, ...r }) => ({ ...r, primary: primary_name })) };
+  cache = { version: v.version, index: indexList(rows.map(({ primary_name, ...r }) => ({ ...r, primary: primary_name }))) };
   return cache;
 }
 
@@ -136,7 +138,7 @@ async function store(env: Env, version: string, hash: string, source: string, en
     env.DB.prepare('INSERT OR REPLACE INTO sanctions_lists (version, hash, entries, names, source, fetched_at, current) VALUES (?, ?, ?, ?, ?, ?, 1)').bind(version, hash, entries, names.length, source, t),
   ]);
   // the names just stored are the current list: kept in memory as they are, not read back
-  cache = { version, names };
+  cache = { version, index: indexList(names) };
   const old = (await env.DB.prepare('SELECT version FROM sanctions_lists WHERE current = 0').all<{ version: string }>()).results;
   for (const o of old) { await deleteVersion(env, o.version); await env.DB.prepare('DELETE FROM sanctions_lists WHERE version = ? AND current = 0').bind(o.version).run(); }
 }
@@ -166,13 +168,13 @@ export async function refreshSanctions(env: Env, o: { fetcher?: Fetcher } = {}):
     if (cur?.hash === hash) {
       await setState(env, { last_ok_at: t, last_error: null });
       // creators not screened against this version yet (a run stopped while screening) are screened now
-      return { result: 'unchanged', version, rescreened: await rescreen(env, version, 200) };
+      return { result: 'unchanged', version, rescreened: await rescreen(env, version, RESCREEN_PER_RUN) };
     }
     const names = files.names, source = files.source, entries = files.sdn + files.cons;
     files = undefined;
     await store(env, version, hash, source, entries, names);
     await setState(env, { last_ok_at: t, last_error: null });
-    return { result: 'changed', version, names: names.length, rescreened: await rescreen(env, version, 5000) };
+    return { result: 'changed', version, names: names.length, rescreened: await rescreen(env, version, RESCREEN_PER_RUN) };
   } finally { await release(env, lease).catch(() => {}); }
 }
 
@@ -195,7 +197,9 @@ async function failed(env: Env, error: string) {
 export async function bootstrapSanctions(env: Env, o: { fetcher?: Fetcher } = {}): Promise<string> {
   const s = await env.DB.prepare('SELECT last_attempt_at, refresh_requested_at FROM sanctions_state WHERE id = 1').first<{ last_attempt_at: number | null; refresh_requested_at: number | null }>();
   const asked = !!s?.refresh_requested_at && s.refresh_requested_at >= (s.last_attempt_at || 0);
-  if (!asked && await env.DB.prepare('SELECT 1 FROM sanctions_lists WHERE current = 1').first()) return 'stored';
+  const cur = await env.DB.prepare('SELECT version FROM sanctions_lists WHERE current = 1').first<{ version: string }>();
+  // creators not yet screened against the current list (a refresh screens a slice; the rest follow here)
+  if (!asked && cur) return `stored, ${await rescreen(env, cur.version, RESCREEN_PER_RUN)} screened`;
   if (!asked && s?.last_attempt_at && s.last_attempt_at > now() - 3600000) return 'waiting';
   return (await refreshSanctions(env, o)).result;
 }
@@ -234,7 +238,7 @@ export async function screenCreator(env: Env, userId: string, trigger: 'bind' | 
   const list = await currentList(env);
   if (!list) return { status: p.sanctions_status || 'unscreened', screened: false, matches: [] };
   const countries = [p.country, p.recipient_country].filter((c): c is string => !!c).map((c) => c.toUpperCase());
-  const matches = screen(list.names, { names: [p.legal_name, p.recipient_holder || '', p.verification_resolved_name || ''], countries, etype: p.entity === 'company' ? 'entity' : 'individual' });
+  const matches = screen(list.index, { names: [p.legal_name, p.recipient_holder || '', p.verification_resolved_name || ''], countries, etype: p.entity === 'company' ? 'entity' : 'individual' });
   const t = now();
   let raised = 0;
   for (const m of matches) {

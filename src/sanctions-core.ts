@@ -94,16 +94,35 @@ export function nameScore(a: string[], b: string[]): number {
   return score >= NAME_MIN ? score : 0;
 }
 
-/** The listed names a creator's names match, each with whether a country matches too (then it is for review). */
-export function screen(list: readonly ListedName[], who: { names: string[]; countries: string[]; etype: EntryType }): Match[] {
+/** A list ready to screen against: each name's words, and the names by the first two letters of each word. */
+export interface ListIndex { names: readonly ListedName[]; words: string[][]; byPrefix: Map<string, number[]> }
+export function indexList(names: readonly ListedName[]): ListIndex {
+  const words: string[][] = [], byPrefix = new Map<string, number[]>();
+  names.forEach((n, i) => {
+    const w = tokens(n.norm); words.push(w);
+    for (const p of new Set(w.map((x) => x.slice(0, 2)))) { let a = byPrefix.get(p); if (!a) byPrefix.set(p, (a = [])); a.push(i); }
+  });
+  return { names, words, byPrefix };
+}
+
+/**
+ * The listed names a creator's names match, each with whether a country matches too (then it is for review). Only names
+ * sharing the first two letters of a word with the creator's name are compared (close words almost always do, and a
+ * match needs every word of the shorter name to be close).
+ */
+export function screen(list: readonly ListedName[] | ListIndex, who: { names: string[]; countries: string[]; etype: EntryType }): Match[] {
+  const ix = Array.isArray(list) ? indexList(list as readonly ListedName[]) : (list as ListIndex);
   const mine = [...new Set(who.names.map((n) => normalize(n)).filter(Boolean))].map((n) => ({ n, t: tokens(n) })).filter((x) => x.t.length);
   const cc = new Set(who.countries.map((c) => String(c || '').toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c)));
   const best = new Map<string, Match>();
-  for (const e of list) {
-    if (e.etype !== who.etype) continue;
-    const et = tokens(e.norm);
-    for (const m of mine) {
-      const score = nameScore(m.t, et);
+  for (const m of mine) {
+    const seen = new Set<number>();
+    for (const p of new Set(m.t.map((x) => x.slice(0, 2)))) for (const i of ix.byPrefix.get(p) || []) {
+      if (seen.has(i)) continue;
+      seen.add(i);
+      const e = ix.names[i];
+      if (e.etype !== who.etype) continue;
+      const score = nameScore(m.t, ix.words[i]);
       if (!score) continue;
       const countryMatch = e.countries.split(',').some((c) => c && cc.has(c));
       const hit: Match = { name: e, screened: m.n, score: Math.round(score * 1000) / 1000, countryMatch, level: countryMatch ? 'review' : 'logged' };

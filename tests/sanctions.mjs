@@ -190,7 +190,7 @@ test('bootstrap: until a first list is stored, one try an hour', async () => {
   await X.requestSanctionsRefresh(env);
   env.DB.sql.exec("INSERT INTO sanctions_lists (version, hash, entries, names, source, fetched_at, current) VALUES ('v', 'h', 1, 1, 'x', 0, 1)");
   assert.equal(await X.bootstrapSanctions(env, { fetcher: fetcherFor() }), 'changed');
-  assert.equal(await X.bootstrapSanctions(env, { fetcher: fetcherFor() }), 'stored', 'once');
+  assert.match(await X.bootstrapSanctions(env, { fetcher: fetcherFor() }), /^stored/, 'once');
 });
 
 // ---- withdrawals --------------------------------------------------------------------------------------------------------
