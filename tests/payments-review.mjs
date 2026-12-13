@@ -430,13 +430,13 @@ test('W10: a Stripe payout is in transit until the matching Wise credit, once; a
   assert.equal(acct(env, 'cash_in_transit'), 5000);
   assert.equal(acct(env, 'stripe_clearing'), clearing - 5000);
   assert.equal(await C.wiseBalanceUpdate(env, 'd_debit', { amount: 50, currency: 'GBP', transaction_type: 'debit' }), 'ignored');
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_other', { amount: 12.34, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'unmatched');
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_1', { amount: 50, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'matched');
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_1', { amount: 50, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'duplicate');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_other', { step_id: 'd_other', amount: 12.34, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'unmatched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_1', { step_id: 'd_1', amount: 50, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'matched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_1', { step_id: 'd_1', amount: 50, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'duplicate');
   assert.equal(acct(env, 'cash_in_transit'), 0);
   assert.equal(acct(env, 'wise_cash'), 5000);
   // Wise's credit arrives before Stripe's event
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_2', { amount: 70, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'unmatched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_2', { step_id: 'd_2', amount: 70, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'unmatched');
   await C.stripePayoutPaid(env, { id: 'po_2', amount: 7000, currency: 'gbp' });
   assert.equal(acct(env, 'cash_in_transit'), 0);
   assert.equal(acct(env, 'wise_cash'), 12000);
@@ -471,7 +471,7 @@ test('W10: dispute fees from the dispute balance transactions are a provider exp
 
 test('W10: one Wise credit is matched to at most one Stripe payout, even when two payouts of that amount are paid at once', async () => {
   const env = await sale();
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_x', { amount: 50, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'unmatched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_x', { step_id: 'd_x', amount: 50, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'unmatched');
   await Promise.all([C.stripePayoutPaid(env, { id: 'po_a', amount: 5000, currency: 'gbp' }), C.stripePayoutPaid(env, { id: 'po_b', amount: 5000, currency: 'gbp' })]);
   const arrived = env.DB.sql.prepare("SELECT COUNT(*) AS n FROM stripe_payouts WHERE status = 'arrived'").get().n;
   assert.ok(arrived <= 1);
@@ -484,22 +484,22 @@ test('R13: a credit is matched only when the pair is the one answer: near the ex
   const env = await sale(), DAY = 86400000, sec = (ms) => Math.floor(ms / 1000);
   // an owner's top-up of the same amount, three weeks after a payout's expected arrival, is not taken for its settlement
   await C.stripePayoutPaid(env, { id: 'po_old', amount: 5000, currency: 'gbp', arrival_date: sec(Date.now() - 21 * DAY) });
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_topup', { amount: 50, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'unmatched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_topup', { step_id: 'd_topup', amount: 50, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'unmatched');
   // two open payouts of one amount near the credit: left for an admin, nothing booked
   await C.stripePayoutPaid(env, { id: 'po_1', amount: 7000, currency: 'gbp' });
   await C.stripePayoutPaid(env, { id: 'po_2', amount: 7000, currency: 'gbp' });
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_7', { amount: 70, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'unmatched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_7', { step_id: 'd_7', amount: 70, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'unmatched');
   assert.equal(acct(env, 'wise_cash'), 0);
   // two credits of one amount near one payout: the same
-  await C.wiseBalanceUpdate(env, 'd_9a', { amount: 90, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' });
-  await C.wiseBalanceUpdate(env, 'd_9b', { amount: 90, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' });
+  await C.wiseBalanceUpdate(env, 'd_9a', { step_id: 'd_9a', amount: 90, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' });
+  await C.wiseBalanceUpdate(env, 'd_9b', { step_id: 'd_9b', amount: 90, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' });
   await C.stripePayoutPaid(env, { id: 'po_9', amount: 9000, currency: 'gbp' });
   await C.reconcileCash(env);
   assert.equal(acct(env, 'wise_cash'), 0);
   assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM stripe_payouts WHERE status = 'arrived'").get().n, 0);
   // the one answer is still matched
   await C.stripePayoutPaid(env, { id: 'po_3', amount: 3000, currency: 'gbp' });
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_3', { amount: 30, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'matched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_3', { step_id: 'd_3', amount: 30, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'matched');
   assert.equal(acct(env, 'wise_cash'), 3000);
   balanced(env);
 });
@@ -513,9 +513,9 @@ test('W10: a failure handled before its paid event books nothing; a returned cre
   assert.equal(acct(env, 'cash_in_transit'), 0);
   env.DB.sql.exec("INSERT INTO payouts (id, user_id, amount_pence, net_pence, status, recipient_id, target_currency, requested_at, updated_at, wise_transfer_id) VALUES ('pay_1', 'u_maker', 3000, 3000, 'sent', 'r1', 'GBP', 0, 0, '777')");
   await C.stripePayoutPaid(env, { id: 'po_2', amount: 3000, currency: 'gbp' });
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_ret', { amount: 30, currency: 'GBP', transaction_type: 'credit', transfer_reference: '777' }), 'returned_transfer');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_ret', { step_id: 'd_ret', amount: 30, currency: 'GBP', transaction_type: 'credit', transfer_reference: '777' }), 'returned_transfer');
   assert.equal(acct(env, 'cash_in_transit'), 3000, 'the Stripe payout is still in transit');
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_set', { amount: 30, currency: 'GBP', transaction_type: 'credit', transfer_reference: 'BNK-1', channel_name: 'TRANSFER' }), 'matched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_set', { step_id: 'd_set', amount: 30, currency: 'GBP', transaction_type: 'credit', transfer_reference: 'BNK-1', channel_name: 'TRANSFER' }), 'matched');
   balanced(env);
 });
 
@@ -524,8 +524,8 @@ test('W10: a credit stored before its match failed is matched on redelivery, and
   await C.stripePayoutPaid(env, { id: 'po_r', amount: 4000, currency: 'gbp' });
   // a stored credit whose match never ran (the Worker stopped after storing it)
   env.DB.sql.prepare("INSERT INTO wise_credits (id, amount, currency, settlement, received_at) VALUES ('d_r', 4000, 'GBP', 1, ?)").run(Date.now());
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_r', { amount: 40, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'matched');
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_r', { amount: 40, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'duplicate');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_r', { step_id: 'd_r', amount: 40, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'matched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_r', { step_id: 'd_r', amount: 40, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER' }), 'duplicate');
   await C.stripePayoutPaid(env, { id: 'po_s', amount: 6000, currency: 'gbp' });
   env.DB.sql.prepare("INSERT INTO wise_credits (id, amount, currency, settlement, received_at) VALUES ('d_s', 6000, 'GBP', 1, ?)").run(Date.now());
   await C.reconcileCash(env);
@@ -1155,12 +1155,12 @@ test('R13: only a bank transfer credit (channel TRANSFER) can be a Stripe payout
   const env = await sale();
   await C.stripePayoutPaid(env, { id: 'po_r13', amount: 4200, currency: 'gbp', arrival_date: Math.floor(Date.now() / 1000) });
   // the Wise sandbox's top-up simulation arrives as CARD with a placeholder reference (seen 2026-12-13)
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_card', { amount: 42, currency: 'GBP', transaction_type: 'credit', channel_name: 'CARD', transfer_reference: 'BNK-1234567' }), 'not_settlement');
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_none', { amount: 42, currency: 'GBP', transaction_type: 'credit' }), 'not_settlement');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_card', { step_id: 'd_card', amount: 42, currency: 'GBP', transaction_type: 'credit', channel_name: 'CARD', transfer_reference: 'BNK-1234567' }), 'not_settlement');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_none', { step_id: 'd_none', amount: 42, currency: 'GBP', transaction_type: 'credit' }), 'not_settlement');
   assert.equal(env.DB.sql.prepare("SELECT status FROM stripe_payouts WHERE id = 'po_r13'").get().status, 'paid', 'still in transit');
   // the stored non-settlement credits never stand in the way of the real one, nor get matched by the run's sweep
   await C.reconcileCash(env);
   assert.equal(env.DB.sql.prepare("SELECT status FROM stripe_payouts WHERE id = 'po_r13'").get().status, 'paid');
-  assert.equal(await C.wiseBalanceUpdate(env, 'd_bank', { amount: 42, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER', transfer_reference: 'BNK-9' }), 'matched');
+  assert.equal(await C.wiseBalanceUpdate(env, 'd_bank', { step_id: 'd_bank', amount: 42, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER', transfer_reference: 'BNK-9' }), 'matched');
   assert.equal(env.DB.sql.prepare("SELECT wise_credit FROM stripe_payouts WHERE id = 'po_r13'").get().wise_credit, 'd_bank');
 });

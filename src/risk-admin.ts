@@ -31,7 +31,7 @@ export async function riskQueue(env: Env, o: { shadow?: boolean } = {}) {
     FROM risk_cases c LEFT JOIN users u ON u.id = c.creator_id
     WHERE c.level >= 1 OR (?1 AND c.shadow_level >= 1) OR EXISTS (SELECT 1 FROM risk_appeals a WHERE a.creator_id = c.creator_id AND a.status = 'open') OR held_pence > 0
     ORDER BY c.level DESC, redlines DESC, c.risk_index DESC, c.level_since LIMIT 200`).bind(o.shadow ? 1 : 0).all<Record<string, unknown>>()).results;
-  return { cases: rows, overdue: rows.filter((r) => Number(r.level) >= 2 && r.review_due_at && Number(r.review_due_at) < now()).length };
+  return { cases: rows, overdue: rows.filter((r) => r.review_due_at && Number(r.review_due_at) < now()).length };
 }
 
 /** One creator's case: the level, every signal episode with its evidence and sales, the sales in detail, the audit trail. */
@@ -256,6 +256,20 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
  * review 2026-12-13: a £170 sale with £100 of it withdrawn kept its £70 available, because only sales made after the
  * last withdrawal were held).
  */
+/** Scheduled: a violation takedown whose hold of the game's earnings did not finish (the Worker stopped, a database
+ *  error) is held now (review v1 P1-19). Until then the game's sales count towards no withdrawal. */
+export async function finishTakedownHolds(env: Env, max = 10): Promise<number> {
+  const rows = (await env.DB.prepare("SELECT id, owner_id, takedown_category, takedown_at FROM projects WHERE takedown_category IS NOT NULL AND takedown_category != 'minor' AND takedown_held_at IS NULL LIMIT ?").bind(max)
+    .all<{ id: string; owner_id: string; takedown_category: string; takedown_at: number }>()).results;
+  let n = 0;
+  for (const r of rows) {
+    await holdGameEarnings(env, r.owner_id, r.id, `takedown: ${r.takedown_category}`);
+    const u = await env.DB.prepare('UPDATE projects SET takedown_held_at = ? WHERE id = ? AND takedown_held_at IS NULL AND takedown_at = ?').bind(now(), r.id, r.takedown_at).run();
+    if (u.meta.changes) n++;
+  }
+  return n;
+}
+
 export async function holdGameEarnings(env: Env, creatorId: string, gameId: string, reason: string): Promise<number> {
   let n = 0;
   // every sale's share still credited, oldest first, games and build skills alike (audit A-09: skill sales were left
@@ -327,7 +341,7 @@ export async function riskMetrics(env: Env, st: RiskSettings, at = now()) {
       open = null;
     }
   }
-  const overdue = await DB.prepare('SELECT COUNT(*) AS n FROM risk_cases WHERE level >= 2 AND review_due_at IS NOT NULL AND review_due_at < ?').bind(at).first<{ n: number }>();
+  const overdue = await DB.prepare('SELECT COUNT(*) AS n FROM risk_cases WHERE review_due_at IS NOT NULL AND review_due_at < ?').bind(at).first<{ n: number }>();
   const appeals = (await DB.prepare('SELECT status, outcome, created_at, answered_at FROM risk_appeals').all<{ status: string; outcome: string | null; created_at: number; answered_at: number | null }>()).results;
   const answered = appeals.filter((a) => a.answered_at);
   const findings = (await DB.prepare("SELECT creator_id, detail FROM risk_events WHERE type = 'finding'").all<{ creator_id: string; detail: string }>()).results.map((r) => ({ c: r.creator_id, f: String(safeJson(r.detail).finding || '') }));

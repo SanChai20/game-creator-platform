@@ -23,6 +23,9 @@ function encode(obj: Record<string, unknown>, prefix = '', out: string[] = []): 
 /** Options of a request: its idempotency key. */
 export interface StripeOpts { idempotencyKey?: string }
 
+/** The longest a request waits on a 429 before sending it again itself; longer waits go back to the caller. */
+const MAX_INLINE_WAIT_MS = 5000;
+
 export async function stripe<T = any>(env: Env, method: 'GET' | 'POST', path: string, params?: Record<string, unknown>, opts: StripeOpts | string = {}): Promise<T> {
   if (!env.STRIPE_SECRET_KEY) throw new AppError(503, 'Payments are not configured yet.', 'payments_unavailable');
   const o: StripeOpts = typeof opts === 'string' ? { idempotencyKey: opts } : opts;
@@ -46,7 +49,12 @@ export async function stripe<T = any>(env: Env, method: 'GET' | 'POST', path: st
     } catch (e) { throw new AppError(502, `The payment service could not be reached: ${(e as Error).message}`, 'stripe_unknown'); }
     // Stripe-Should-Retry (docs.stripe.com/error-low-level): false means do not send it again, whatever the status
     if (r.status !== 429 || attempt >= 2 || r.headers.get('stripe-should-retry') === 'false') break;
-    await new Promise((ok) => setTimeout(ok, 500 * 2 ** attempt + Math.random() * 250));
+    // Retry-After is honoured (review v1 P1-23: a 429 asking for 60 s was sent again after 0.6 s and 1.8 s): a wait
+    // longer than a request can hold is left to the caller's own retry, which sees stripe_unknown
+    const after = Number(r.headers.get('retry-after'));
+    const wait = Math.max(500 * 2 ** attempt + Math.random() * 250, Number.isFinite(after) && after > 0 ? after * 1000 : 0);
+    if (wait > MAX_INLINE_WAIT_MS) break;
+    await new Promise((ok) => setTimeout(ok, wait));
   }
   const j = await r.json<any>().catch(() => ({}));
   // Stripe-Should-Retry: false on a 409 or 429 is a final refusal (sending it again changes nothing); a 5xx stays unknown,

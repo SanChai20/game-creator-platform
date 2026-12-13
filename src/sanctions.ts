@@ -96,15 +96,22 @@ async function fetchLists(fetcher: Fetcher): Promise<Fetched> {
 
 let cache: { version: string; index: ListIndex } | null = null;
 
-/** The current list, kept in memory per version. null when none has been stored yet. */
+/** The current list, kept in memory per version. null when none has been stored yet, or when what was read is not the
+ *  whole of one version (review v1 P1-18: a refresh that switched versions and deleted the old one during the read gave
+ *  a partial, even empty, list, and a creator screened against it came out clear). It is read again once; a list that
+ *  still does not add up counts as no list (a live withdrawal then waits). */
 export async function currentList(env: Env): Promise<{ version: string; index: ListIndex } | null> {
-  const v = await env.DB.prepare('SELECT version FROM sanctions_lists WHERE current = 1').first<{ version: string }>();
-  if (!v) return null;
-  if (cache?.version === v.version) return cache;
-  const rows = (await env.DB.prepare('SELECT uid, list, etype, name, norm, countries, programs, primary_name FROM sanctions_names WHERE version = ?').bind(v.version)
-    .all<Omit<ListedName, 'primary'> & { primary_name: string }>()).results;
-  cache = { version: v.version, index: indexList(rows.map(({ primary_name, ...r }) => ({ ...r, primary: primary_name }))) };
-  return cache;
+  for (let n = 0; n < 2; n++) {
+    const v = await env.DB.prepare('SELECT version, names FROM sanctions_lists WHERE current = 1').first<{ version: string; names: number }>();
+    if (!v) return null;
+    if (cache?.version === v.version) return cache;
+    const rows = (await env.DB.prepare('SELECT uid, list, etype, name, norm, countries, programs, primary_name FROM sanctions_names WHERE version = ?').bind(v.version)
+      .all<Omit<ListedName, 'primary'> & { primary_name: string }>()).results;
+    if (!rows.length || rows.length !== v.names) { console.error('sanctions list read incomplete', v.version, rows.length, v.names); continue; }
+    cache = { version: v.version, index: indexList(rows.map(({ primary_name, ...r }) => ({ ...r, primary: primary_name }))) };
+    return cache;
+  }
+  return null;
 }
 
 async function setState(env: Env, patch: { last_attempt_at?: number; last_ok_at?: number; last_error?: string | null; stale_alerted_at?: number; refresh_requested_at?: number }) {

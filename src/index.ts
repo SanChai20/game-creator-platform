@@ -7,6 +7,7 @@ import { settlementRounds } from './settlement';
 import { bootstrapSanctions, refreshSanctions } from './sanctions';
 import { refreshStale } from './identity';
 import { fillRefundFx, refundNoticesDue, removalRefunds } from './refunds';
+import { finishTakedownHolds } from './risk-admin';
 import { retrySaleRisk } from './earnings';
 import { fillProcessingFees, fillPaymentFees, runPayouts } from './payouts';
 import { dailyRisk, runRiskQueue } from './risk';
@@ -916,6 +917,8 @@ const handler = {
     // games a copyright notice disabled come back 10 business days after an accepted counter-notice (src/copyright.ts)
     job('copyright restores', () => restoreDue(env));
     // buyers of games the platform removed get their money back, a few at a time (src/refunds.ts, audit H6)
+    // a violation takedown whose hold of the game's earnings did not finish (src/risk-admin.ts)
+    job('takedown holds', () => finishTakedownHolds(env));
     job('removal refunds', () => removalRefunds(env));
     // refund outcomes whose mails a stopped Worker never sent: each request is mailed once (src/refunds.ts)
     job('refund notices', () => refundNoticesDue(env));

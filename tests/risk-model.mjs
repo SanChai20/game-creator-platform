@@ -629,9 +629,12 @@ test('signal ids follow from creator, code and episode, so racing evaluations wr
 
 test('re-verification F17: a case escalated from L2 to L3 is due by the L3 review time, never later than before', async () => {
   const env = await world(2);
-  const at = Date.now(), far = at + 400 * DAY;
-  env.DB.sql.exec(`INSERT INTO risk_cases (creator_id, level, manual_level, level_since, review_due_at, updated_at) VALUES ('maker', 2, 2, 0, ${far}, 0)`);
-  await R.updateCase(env, 'maker', null, { ...PAY, ...ON }, at);   // still L2: the deadline stays
+  const at = Date.now();
+  // opened at L2 an hour ago; still L2 now with nothing new: the deadline stays (a later recompute never moves it back)
+  env.DB.sql.exec(`INSERT INTO risk_cases (creator_id, level, manual_level, level_since, review_due_at, updated_at) VALUES ('maker', 0, 2, 0, NULL, 0)`);
+  await R.updateCase(env, 'maker', null, { ...PAY, ...ON }, at - 3600_000);
+  const far = env.DB.sql.prepare('SELECT review_due_at FROM risk_cases').get().review_due_at;
+  await R.updateCase(env, 'maker', null, { ...PAY, ...ON }, at);
   assert.equal(env.DB.sql.prepare('SELECT review_due_at FROM risk_cases').get().review_due_at, far);
   env.DB.sql.exec('UPDATE risk_cases SET manual_level = 3');
   await R.updateCase(env, 'maker', null, { ...PAY, ...ON }, at);

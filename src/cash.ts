@@ -88,14 +88,17 @@ async function payoutsFor(env: Env, amount: number, at: number): Promise<string[
 }
 
 /** The unclaimed settlement credits a payout could be: same amount, landed within the window of its expected arrival. */
+/** SQL: when a credit landed, by Wise's own occurred_at (review v1 P1-16: the time the webhook reached us let a credit
+ *  delivered 12 days late match a payout of the same amount), else when it reached us. */
+const LANDED = "COALESCE(CAST(strftime('%s', occurred_at) AS INTEGER) * 1000, received_at)";
 async function creditsFor(env: Env, amount: number, at: number): Promise<string[]> {
-  return (await env.DB.prepare('SELECT id FROM wise_credits WHERE payout_id IS NULL AND settlement = 1 AND amount = ?1 AND ABS(received_at - ?2) <= ?3 ORDER BY received_at LIMIT 3')
+  return (await env.DB.prepare(`SELECT id FROM wise_credits WHERE payout_id IS NULL AND settlement = 1 AND amount = ?1 AND ABS(${LANDED} - ?2) <= ?3 ORDER BY ${LANDED} LIMIT 3`)
     .bind(amount, at, WINDOW).all<{ id: string }>()).results.map((r) => r.id);
 }
 
 /** A stored, unmatched settlement credit: the one open payout it can be, when exactly one can. */
 async function matchCredit(env: Env, creditId: string): Promise<boolean> {
-  const c = await env.DB.prepare('SELECT amount, received_at FROM wise_credits WHERE id = ? AND payout_id IS NULL AND settlement = 1').bind(creditId).first<{ amount: number; received_at: number }>();
+  const c = await env.DB.prepare(`SELECT amount, ${LANDED} AS received_at FROM wise_credits WHERE id = ? AND payout_id IS NULL AND settlement = 1`).bind(creditId).first<{ amount: number; received_at: number }>();
   if (!c) return false;
   const open = await payoutsFor(env, c.amount, c.received_at);
   if (open.length !== 1) return false;
@@ -110,7 +113,7 @@ async function matchPayout(env: Env, payoutId: string): Promise<boolean> {
   if (!po) return false;
   const credits = await creditsFor(env, po.amount, po.at);
   if (credits.length !== 1) return false;
-  const c = (await env.DB.prepare('SELECT received_at FROM wise_credits WHERE id = ?').bind(credits[0]).first<{ received_at: number }>())!;
+  const c = (await env.DB.prepare(`SELECT ${LANDED} AS received_at FROM wise_credits WHERE id = ?`).bind(credits[0]).first<{ received_at: number }>())!;
   if ((await payoutsFor(env, po.amount, c.received_at)).length !== 1) return false;
   return match(env, credits[0], payoutId, po.amount);
 }
@@ -149,10 +152,15 @@ export async function wiseBalanceUpdate(env: Env, deliveryId: string, d: WiseBal
   const key = creditKey(d, pence);
   const known = key ? await env.DB.prepare('SELECT id FROM wise_credits WHERE txn_key = ?').bind(key).first<{ id: string }>() : null;
   const id = known?.id || deliveryId;
+  // A credit with no stable identity of its own (no step id, no reference and time) is never matched automatically
+  // (review v1 P1-17: the same credit delivered twice under two delivery ids matched two payouts of the same amount): it is
+  // stored for an admin, and the payout it may be goes to them as late.
+  const anon = !key;
   const ins = known ? { meta: { changes: 0 } } : await env.DB.prepare("INSERT OR IGNORE INTO wise_credits (id, amount, currency, occurred_at, channel, reference, settlement, received_at, txn_key) VALUES (?, ?, 'GBP', ?, ?, ?, ?, ?, ?)")
-    .bind(deliveryId, pence, d.occurred_at ? String(d.occurred_at).slice(0, 40) : null, channel, ref, own || !bank ? 0 : 1, now(), key).run();
+    .bind(deliveryId, pence, d.occurred_at ? String(d.occurred_at).slice(0, 40) : null, channel, ref, own || !bank || anon ? 0 : 1, now(), key).run();
   if (own) return 'returned_transfer';
   if (!bank) return 'not_settlement';
+  if (anon) return 'unmatched_no_reference';
   // a redelivery of a credit stored before a failed match tries the match again
   const done = !ins.meta.changes && !!(await env.DB.prepare('SELECT 1 FROM wise_credits WHERE id = ? AND payout_id IS NOT NULL').bind(id).first());
   if (done) return 'duplicate';
