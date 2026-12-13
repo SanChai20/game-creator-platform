@@ -1038,6 +1038,12 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
     :root[data-site="play"]:not([data-fx-pref="off"]) .pl-stage { view-timeline: --pl-stage block; transform-origin: 50% 0; animation: pl-stage-out linear both; animation-timeline: --pl-stage; animation-range: exit 0% exit 90%; }
     :root[data-site="play"]:not([data-fx-pref="off"]) .pl-stage .art > img:not(.art-bg) { animation: pl-stage-art linear both; animation-timeline: --pl-stage; animation-range: exit 0% exit 100%; }
     :root[data-site="play"]:not([data-fx-pref="off"]) .pl-stage .copy { animation: pl-stage-copy linear both; animation-timeline: --pl-stage; animation-range: exit 0% exit 100%; }
+    /* Keep the stage, its art and its words on layers of their own at a fixed raster scale: without this the browser
+       redraws the whole cover picture at a new size on every scroll frame while the stage shrinks, the biggest
+       single cost of scrolling the home page on a phone. */
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-stage { will-change: scale, opacity; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-stage .art > img:not(.art-bg) { will-change: translate, scale; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-stage .copy { will-change: translate, opacity; }
 
     /* sections as they come in */
     :root[data-site="play"]:not([data-fx-pref="off"]) .pl-main > .route > :is(.pl-sec, .pl-jam) { animation: pl-sec-in linear both; animation-timeline: view(); animation-range: entry 0% entry 30%; }
@@ -1062,6 +1068,17 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
     /* pictures that drift against the page */
     :root[data-site="play"]:not([data-fx-pref="off"]) .pl-tile img { animation: pl-drift linear both; animation-timeline: view(); animation-range: cover; }
     :root[data-site="play"]:not([data-fx-pref="off"]) .pl-jam > img { animation: pl-band-drift linear both; animation-timeline: view(); animation-range: cover; }
+  }
+
+  /* Phones and tablets keep the stage, the section fades and the rising headings, but not the one-by-one entrance of
+     every card, chart row and plate or the drifting pictures: on a touch screen those are dozens of animations tied
+     to the scroll position, and Safari before iOS 26.4 works each one out again on the main thread for every frame
+     of a scroll, which made phones hot and laggy. The cards simply sit in place. */
+  @media (hover: none) and (pointer: coarse) {
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-main > .route > .pl-sec > :is(.pl-rail, .pl-rank, .pl-tiles) { view-timeline: none; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-main > .route > .pl-sec > :is(.pl-rail, .pl-rank, .pl-tiles) > *,
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-tile img,
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-jam > img { animation: none; }
   }
 }
 
