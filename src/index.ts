@@ -2,6 +2,7 @@
 // for the web app, the SDK, the kits and the vendored Three.js build.
 // @ts-ignore plain JS module
 import { reconcileCash } from './cash';
+import { bootstrapSanctions, refreshSanctions } from './sanctions';
 import { fillRefundFx, refundNoticesDue, removalRefunds } from './refunds';
 import { retrySaleRisk } from './earnings';
 import { fillProcessingFees, runPayouts } from './payouts';
@@ -923,6 +924,8 @@ const handler = {
     job('refund exchange', () => fillRefundFx(env));
     // authorised creator withdrawals: funded from the Wise GBP balance and followed until sent or returned
     if (env.WISE_API_BASE) job('payouts', async () => runPayouts(env, await getSettings(env)));
+    // US sanctions lists (src/sanctions.ts): until a first copy is stored, one try an hour; then the daily refresh below
+    job('sanctions bootstrap', () => bootstrapSanctions(env));
     // a scheduled commission change becomes the current rate once its date has come (orders lock their own rate)
     job('commission change', () => applyCommissionChange(env));
     // bring game Workers deployed with an older runtime up to this build's (a no-op once all are current)
@@ -982,6 +985,8 @@ const handler = {
     job('risk daily', async () => dailyRisk(env, await getSettings(env)));
     // gift requests that lapsed are closed; answered ones go after a year (src/gifts.ts)
     job('gift requests', () => eachStmt(giftCleanupStmts(env, t)));
+    // OFAC's SDN and consolidated lists: downloaded daily, stored when they changed, every creator screened again (src/sanctions.ts)
+    job('sanctions list', () => refreshSanctions(env));
   },
 } satisfies ExportedHandler<Env>;
 export default handler;
