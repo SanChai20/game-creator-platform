@@ -125,10 +125,15 @@ test('scopedProject enforces project allowlist and blocks admin bypass when scop
   const owner = env.DB.sql.prepare("SELECT * FROM users WHERE id = 'u_owner'").get();
   const admin = env.DB.sql.prepare("SELECT * FROM users WHERE id = 'u_admin'").get();
 
-  // Unscoped owner can access both p1 and p2; unscoped admin can access p1 (legacy ownedProject behavior)
+  // Unscoped owner can access both p1 and p2. A platform admin has no role on someone else's project, scoped or not,
+  // and is answered as if it did not exist (audit R02, sanchai 2026-12-13: admins act from the admin site)
   assert.equal((await scopedProject({ env, user: owner, allowedProjects: null }, 'p1')).id, 'p1');
   assert.equal((await scopedProject({ env, user: owner, allowedProjects: null }, 'beta-game')).id, 'p2');
-  assert.equal((await scopedProject({ env, user: admin, allowedProjects: null }, 'p1')).id, 'p1');
+  await assert.rejects(() => scopedProject({ env, user: admin, allowedProjects: null }, 'p1'), (e) => e.status === 404);
+  await assert.rejects(() => scopedProject({ env, user: admin, allowedProjects: null }, 'p1', 'read'), (e) => e.status === 404);
+  const { ownedProject } = await import('../src/projects.ts');
+  await assert.rejects(() => ownedProject(env, admin, 'p1'), (e) => e.status === 403);
+  assert.equal((await ownedProject(env, owner, 'p1')).id, 'p1');
 
   // Scoped owner can access p1 (by id or slug), cannot access p2
   assert.equal((await scopedProject({ env, user: owner, allowedProjects: ['p1'] }, 'p1')).id, 'p1');
@@ -145,7 +150,7 @@ test('scopedProject enforces project allowlist and blocks admin bypass when scop
   // Scoped admin cannot bypass ownership even if project id were in allowedProjects
   await assert.rejects(
     () => scopedProject({ env, user: admin, allowedProjects: ['p1'] }, 'p1'),
-    (e) => e.status === 403 && e.code === 'forbidden',
+    (e) => e.status === 404,
   );
 });
 

@@ -42,9 +42,11 @@ export interface Change {
 // ---------------------------------------------------------------------------------------------
 // Access
 // ---------------------------------------------------------------------------------------------
-/** This user's role on the project: owner (or a platform admin), a collaborator's role, or null. */
+/** This user's role on the project: owner, a collaborator's role, or null. Being a platform admin gives no role on
+ *  anyone's project (audit R02, sanchai 2026-12-13): an admin who must act on a game does it from the admin site
+ *  (hide, take down, remove, refund), never as its owner, in the console or through an agent. */
 export async function roleOf(env: Env, user: Pick<User, 'id' | 'role'>, p: Pick<Project, 'id' | 'owner_id'>): Promise<Role | null> {
-  if (p.owner_id === user.id || user.role === 'admin') return 'owner';
+  if (p.owner_id === user.id) return 'owner';
   const m = await env.DB.prepare('SELECT role FROM project_members WHERE project_id = ? AND user_id = ?').bind(p.id, user.id).first<{ role: string }>();
   return m && isMemberRole(m.role) ? m.role : null;
 }
@@ -61,7 +63,7 @@ const roleRefusal = (role: Role, need: Role, what: string) => forbidden(
 export async function accessProject(env: Env, user: User, idOrSlug: string, need: Role | Action = 'read', what = 'this'): Promise<{ p: Project; role: Role }> {
   const p = await getProject(env, idOrSlug);
   const role = p ? await roleOf(env, user, p) : null;
-  if (!p || !role || (p.status === 'removed' && user.role !== 'admin')) throw notFound(`No project "${idOrSlug}". Call list_projects to see yours and the ones shared with you.`);
+  if (!p || !role || p.status === 'removed') throw notFound(`No project "${idOrSlug}". Call list_projects to see yours and the ones shared with you.`);
   const needRole = (need in PERMS ? PERMS[need as Action] : need) as Role;
   if (!atLeast(role, needRole)) throw roleRefusal(role, needRole, what);
   return { p, role };

@@ -47,7 +47,7 @@ Where it differs, on purpose:
 | write | Also work on branches (upload, deploy branch previews), open change requests, review them, use debug_preview |
 | maintain | Also change main directly (when protection allows), merge change requests, manage branches, edit the store listing, game data and rooms |
 | admin | Also invite and remove collaborators up to maintain, set main's protection, publish, roll back, unpublish |
-| owner | Everything, including prices, earnings, admins and deleting the game. A platform admin counts as owner, except on a connection the person limited to selected projects |
+| owner | Everything, including prices, earnings, admins and deleting the game. A platform admin has no role on other people's projects: they act from the admin site (audit R02, 2026-12-13) |
 
 Every MCP tool has a least role in `TOOL_ROLES` (`src/mcp/scope.ts`); a tool without one is the owner's (fail closed,
 checked by `tests/collab.mjs`). Workspace tools enter at read and then check write on the branch, or main's protection
