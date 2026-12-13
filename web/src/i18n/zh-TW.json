@@ -6729,5 +6729,11 @@
   "Get quote for {amount}": "取得 {amount} 的報價",
   "Already paid": "已支付",
   "Later": "稍後",
-  "Amounts that are due later are paid on their date, not early. This link works once, until {time}.": "稍後到期的金額會按日期支付，不會提前。此連結僅可使用一次，有效期至 {time}。"
+  "Amounts that are due later are paid on their date, not early. This link works once, until {time}.": "稍後到期的金額會按日期支付，不會提前。此連結僅可使用一次，有效期至 {time}。",
+  "Copy this workflow to .github/workflows/hearthcade.yml in your game's repository and save the output of hearthcade login --ci as the repository secret HEARTHCADE_AUTH. Each push to main then deploys a preview and waits for the browser check. The comments at the top of the file explain the rest.": "把這個工作流程複製到遊戲儲存庫的 .github/workflows/hearthcade.yml，並把 hearthcade login --ci 的輸出儲存為儲存庫密鑰 HEARTHCADE_AUTH。之後每次推送到 main 都會部署預覽版並等待瀏覽器驗證。檔案開頭的註解說明了其餘設定。",
+  "Back to the docs": "返回文件",
+  "Download the file": "下載檔案",
+  "GitHub Actions template": "GitHub Actions 範本",
+  "This guide could not be loaded. Try again, or go back to the docs.": "無法載入這篇指南。請重試，或返回文件。",
+  "This guide is in English.": "本指南為英文。"
 }

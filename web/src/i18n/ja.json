@@ -6708,5 +6708,11 @@
   "Get quote for {amount}": "{amount} の見積もりを取得",
   "Already paid": "支払済み",
   "Later": "後日",
-  "Amounts that are due later are paid on their date, not early. This link works once, until {time}.": "後日支払の金額は期日に支払われ、前倒しはされません。このリンクは {time} まで一度だけ使用できます。"
+  "Amounts that are due later are paid on their date, not early. This link works once, until {time}.": "後日支払の金額は期日に支払われ、前倒しはされません。このリンクは {time} まで一度だけ使用できます。",
+  "Copy this workflow to .github/workflows/hearthcade.yml in your game's repository and save the output of hearthcade login --ci as the repository secret HEARTHCADE_AUTH. Each push to main then deploys a preview and waits for the browser check. The comments at the top of the file explain the rest.": "このワークフローをゲームのリポジトリの .github/workflows/hearthcade.yml にコピーし、hearthcade login --ci の出力をリポジトリシークレット HEARTHCADE_AUTH として保存します。以後、main へのプッシュごとにプレビューがデプロイされ、ブラウザチェックを待ちます。その他の設定はファイル冒頭のコメントで説明しています。",
+  "Back to the docs": "ドキュメントに戻る",
+  "Download the file": "ファイルをダウンロード",
+  "GitHub Actions template": "GitHub Actions テンプレート",
+  "This guide could not be loaded. Try again, or go back to the docs.": "このガイドを読み込めませんでした。もう一度試すか、ドキュメントに戻ってください。",
+  "This guide is in English.": "このガイドは英語です。"
 }

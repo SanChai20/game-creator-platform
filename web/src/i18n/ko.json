@@ -6708,5 +6708,11 @@
   "Get quote for {amount}": "{amount} 견적 받기",
   "Already paid": "지급 완료",
   "Later": "추후",
-  "Amounts that are due later are paid on their date, not early. This link works once, until {time}.": "추후 지급 금액은 앞당기지 않고 해당 날짜에 지급됩니다. 이 링크는 {time}까지 한 번만 사용할 수 있습니다."
+  "Amounts that are due later are paid on their date, not early. This link works once, until {time}.": "추후 지급 금액은 앞당기지 않고 해당 날짜에 지급됩니다. 이 링크는 {time}까지 한 번만 사용할 수 있습니다.",
+  "Copy this workflow to .github/workflows/hearthcade.yml in your game's repository and save the output of hearthcade login --ci as the repository secret HEARTHCADE_AUTH. Each push to main then deploys a preview and waits for the browser check. The comments at the top of the file explain the rest.": "이 워크플로를 게임 저장소의 .github/workflows/hearthcade.yml에 복사하고, hearthcade login --ci의 출력을 저장소 시크릿 HEARTHCADE_AUTH로 저장하세요. 이후 main에 푸시할 때마다 미리보기가 배포되고 브라우저 검사를 기다립니다. 나머지 설정은 파일 맨 위의 주석에 설명되어 있습니다.",
+  "Back to the docs": "문서로 돌아가기",
+  "Download the file": "파일 다운로드",
+  "GitHub Actions template": "GitHub Actions 템플릿",
+  "This guide could not be loaded. Try again, or go back to the docs.": "이 가이드를 불러오지 못했습니다. 다시 시도하거나 문서로 돌아가세요.",
+  "This guide is in English.": "이 가이드는 영어로 되어 있습니다."
 }
