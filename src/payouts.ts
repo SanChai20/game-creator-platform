@@ -125,6 +125,7 @@ export async function setProfile(env: Env, userId: string, b: Record<string, unk
   if (tax_form !== want) throw new AppError(400, `For your country and type, the tax form is ${want}.`, 'tax_form');
   if (!PAYOUT_CURRENCIES.includes(currency)) throw bad('Choose a payout currency.');
   if (!currencyAllowed(s, currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
+  if (currency === 'CNY') alipayPayee(entity, country, legal_name);
   if (b.confirm !== true) throw bad('Confirm that the details are yours and true.');
   if (b.accept !== true) throw new AppError(400, 'Accept the Creator Distribution Agreement and the Earnings and Payout Policy.', 'agreement_required');
   const t = now();
@@ -210,6 +211,18 @@ export function verificationAction(v: WiseVerification[], type: string, legalNam
   return { status: 'fallback', type: exists?.type ?? null, outcome: exists?.outcome ?? null, resolved: null };
 }
 
+/** CNY is paid only to Alipay (Wise's chinese_alipay), which takes individuals who are mainland China, Hong Kong or Macau
+ *  residents, with the name in Pinyin as on their ID (Wise's name pattern takes Latin letters only; Chinese characters are
+ *  refused). The legal payee name is the one sent to Wise, screened and compared, so for CNY it must be the Pinyin name.
+ *  (Wise help: Sending CNY via Alipay; account requirements GBP to CNY, checked 2026-12-13.) */
+export const ALIPAY_COUNTRIES = ['CN', 'HK', 'MO'];
+export const PINYIN_NAME = /^[A-Za-z]+(?:['.-]?[A-Za-z]+)*(?: [A-Za-z]+(?:['.-]?[A-Za-z]+)*)+$/;
+export function alipayPayee(entity: string, country: string, legalName: string) {
+  if (entity !== 'individual') throw new AppError(409, 'Alipay payouts (CNY) are for individuals only. Choose another payout currency for a company.', 'alipay_individual_only');
+  if (!ALIPAY_COUNTRIES.includes(String(country).toUpperCase())) throw new AppError(409, 'Alipay payouts (CNY) are for residents of mainland China, Hong Kong or Macau.', 'alipay_country');
+  if (!PINYIN_NAME.test(String(legalName).trim())) throw new AppError(400, 'For Alipay, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.', 'alipay_pinyin_name');
+}
+
 /** Whether the owner allows paying out in this currency (payout_recipient_currencies; empty allows every route). */
 /** Whether creators resident in a country can be paid: the open list, plus mainland China when Alipay payouts are on. */
 export function payoutCountryOpen(s: Partial<Pick<Settings, 'payout_countries' | 'payout_alipay_enabled'>>, country: string): boolean {
@@ -226,7 +239,10 @@ type RecipientSettings = Pick<Settings, 'payout_alipay_enabled' | 'payout_accoun
 
 /** Account types a creator may use: Alipay only once its separate release checks passed. (Wise's email type never gets
  *  this far: parseRequirements drops it, and bindRecipient refuses it.) */
-const typeAllowed = (s: Pick<Settings, 'payout_alipay_enabled'>, type: string) => !/alipay/i.test(type) || !!s.payout_alipay_enabled;
+const typeAllowed = (s: Pick<Settings, 'payout_alipay_enabled'>, type: string, currency = '') => !/wechat/i.test(type) && (!/alipay/i.test(type) || !!s.payout_alipay_enabled)
+  // CNY is paid to Alipay only. Wise also offers a business profile CNY to Hong Kong accounts (hongkong, hong_kong_fps)
+  // and to mainland company accounts (chinese_local_business); none of these has been tested or approved (sandbox, 2026-12-13).
+  && (currency.toUpperCase() !== 'CNY' || type === 'chinese_alipay');
 
 /** A quote to ask Wise's account requirements against (the requirements depend on it); nothing is reserved. */
 async function requirementsQuote(env: Env, s: Pick<Settings, 'payout_min_cents'>, userId: string, currency: string, api: WiseApi) {
@@ -259,7 +275,7 @@ export async function payoutRequirements(env: Env, s: RecipientSettings, userId:
     types = await api.requirements(q.id, cur);
     if (!cur) await env.DB.prepare('INSERT INTO wise_requirements (currency, body, fetched_at) VALUES (?, ?, ?) ON CONFLICT(currency) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at').bind(currency, JSON.stringify(types), t).run();
   }
-  return { currency, holder: p!.legal_name, types: types.filter((x) => typeAllowed(s, x.type)) };
+  return { currency, holder: p!.legal_name, types: types.filter((x) => typeAllowed(s, x.type, currency)) };
 }
 
 /** Values the creator typed, as plain strings; anything else is dropped. Never logged or stored. */
@@ -288,7 +304,11 @@ export async function bindRecipient(env: Env, s: RecipientSettings, userId: stri
   if (!type) throw bad('Choose how you are paid.');
   // Wise's email type is not supported at all (owner's decision, 2026-12-12): refused before anything goes to Wise
   if (type.toLowerCase() === 'email') throw new AppError(409, 'This payout account cannot be paid automatically yet. Choose another payout account or currency.', 'payout_route_unsupported');
+  // WeChat Pay takes personal senders only; HearthCade pays from a business account (Wise help, 2026-12-13)
+  if (/wechat/i.test(type)) throw new AppError(409, 'This payout account cannot be paid automatically yet. Choose another payout account or currency.', 'payout_route_unsupported');
   if (!typeAllowed(s, type)) throw new AppError(409, 'Alipay payouts are not available yet.', 'alipay_off');
+  if (!typeAllowed(s, type, currency)) throw new AppError(409, 'This payout account cannot be paid automatically yet. Choose another payout account or currency.', 'payout_route_unsupported');
+  if (/alipay/i.test(type)) alipayPayee(p!.entity, p!.country, p!.legal_name);
   const typed = cleanDetails(b.details);
   const q = await requirementsQuote(env, s, userId, currency, api);
   const req = (await api.requirements(q.id, { type, holder: p!.legal_name, details: typed })).find((x) => x.type === type);

@@ -8,7 +8,7 @@ const MIN = Number(S0.payout_min_cents ?? 10000), CAP = Number(S0.payout_fee_cap
 // The candidates: every currency that has been open for payouts or may be opened. Production opens only the ones that
 // passed here (docs/wise-sandbox-test-results.md "Currencies open for payouts"); the test Worker keeps every candidate
 // switched on in its own settings so a closed currency can still be tested.
-const CANDIDATES = 'GBP,EUR,USD,CAD,AUD,NZD,JPY,HKD,SGD,KRW,MXN,INR,CHF,SEK,NOK,DKK,PLN,CZK,HUF,RON,TRY,ZAR,IDR,MYR,PHP,THB,VND,AED,ILS';
+const CANDIDATES = 'GBP,EUR,USD,CAD,AUD,NZD,JPY,HKD,SGD,CNY,KRW,MXN,INR,CHF,SEK,NOK,DKK,PLN,CZK,HUF,RON,TRY,ZAR,IDR,MYR,PHP,THB,VND,AED,ILS';
 if (S0.payout_recipient_currencies !== JSON.stringify(CANDIDATES)) {
   await sql("INSERT INTO settings (key, value, updated_at) VALUES ('payout_recipient_currencies', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", [JSON.stringify(CANDIDATES), Date.now()], true);
   await sleep(16000); // settings are cached for 15 s per isolate
@@ -18,6 +18,9 @@ if (S0.payout_recipient_currencies !== JSON.stringify(CANDIDATES)) {
 // the setting is put back as it was at the end.
 const COUNTRIES0 = S0.payout_countries;
 if (COUNTRIES0 !== JSON.stringify(CANDIDATE_COUNTRIES)) await putSettingRow('payout_countries', JSON.stringify(CANDIDATE_COUNTRIES));
+// CNY goes only to Alipay, behind its own switch (payout_alipay_enabled opens CN too): on for this run, put back after
+const ALIPAY0 = S0.payout_alipay_enabled;
+if (ALIPAY0 !== 'true') await putSettingRow('payout_alipay_enabled', 'true');
 const ENABLED = CANDIDATES.split(',');
 const PROFILE = Number((await t('GET', 'env')).json?.wise?.profile);
 const admin = await user('admin');
@@ -32,6 +35,9 @@ const P = {
   AUD: { country: 'AU', type: 'australian', d: { legalType: 'PRIVATE', bsbCode: '802985', accountNumber: '123456789' } },
   NZD: { country: 'NZ', type: 'newzealand', d: { legalType: 'PRIVATE', accountNumber: '01-0902-0068389-00' } },
   JPY: { country: 'JP', type: 'japanese', d: { legalType: 'PRIVATE', bankCode: '0005', branchCode: '001', accountType: 'SAVINGS', accountNumber: '1234567' } },
+  // Alipay: an individual in mainland China, Hong Kong or Macau, named in Pinyin (legal() is Latin letters); the Alipay ID
+  // is a phone number or email. Purpose SERVICES and its Alipay sub-purpose are chosen by the platform (transferDetails).
+  CNY: { country: 'CN', type: 'chinese_alipay', d: { legalType: 'PRIVATE', accountNumber: '13800138000' } },
   HKD: { country: 'HK', type: 'hongkong', d: { legalType: 'PRIVATE', bankCode: '004', accountNumber: '231289112' } },
   SGD: { country: 'SG', type: 'singapore', d: { legalType: 'PRIVATE', bankCode: '7171', accountNumber: '0052312891' } },
   KRW: { country: 'KR', type: 'south_korean_paygate', d: { email: 'pt-krw@example.com', legalType: 'PRIVATE', dateOfBirth: '1990-01-01', bankCode: 'first', accountNumber: '1254693521232', phoneNumber: '01012345678' } },
@@ -79,10 +85,15 @@ async function prepare(cur) {
   // 1. requirements
   const req = await cr.get('/api/console/payout-requirements');
   const types = req.json?.types || [], ty = types.find((y) => y.type === p.type);
-  check(S, `${cur} 1 requirements: the form for ${cur} comes from Wise and offers the local account type "${p.type}"`, req.status === 200 && req.json.currency === cur && !!ty && !types.some((y) => /alipay/i.test(y.type)), { status: req.status, types: types.map((y) => y.type), fields: ty?.fields.map((f) => f.key + (f.required ? '*' : '')) });
+  check(S, `${cur} 1 requirements: the form for ${cur} comes from Wise and offers the local account type "${p.type}"`, req.status === 200 && req.json.currency === cur && !!ty && (cur === 'CNY' ? types.every((y) => y.type === 'chinese_alipay') : !types.some((y) => /alipay/i.test(y.type))), { status: req.status, types: types.map((y) => y.type), fields: ty?.fields.map((f) => f.key + (f.required ? '*' : '')) });
   // F9 (owner's decision 2026-12-12): Wise offers an email type for every currency; the platform never offers it
   if (req.status === 200) check(S, `${cur} 1b (F9) the form for ${cur} offers no "email" recipient type`, !types.some((y) => String(y.type).toLowerCase() === 'email'), { types: types.map((y) => y.type) });
   if (!ty) return x;
+  if (cur === 'CNY') {
+    // Wise refuses Chinese characters in the holder name; the platform asks for Pinyin before anything reaches Wise
+    const zh = await cr.put('/api/console/payout-profile', { legal_name: '张三', entity: 'individual', country: 'CN', tax_form: 'W-8BEN', currency: 'CNY', confirm: true, accept: true });
+    check(S, 'CNY 1c a payee name in Chinese characters is refused with the Pinyin hint; the profile keeps its Pinyin name', zh.status === 400 && zh.json?.code === 'alipay_pinyin_name', { status: zh.status, code: zh.json?.code });
+  }
   // Filled in the way the form is: only the fields Wise asks for are typed; after a field that changes the form (the
   // recipient type, a country, a bank) the requirements are asked again with the values so far, and any field that
   // appeared is filled too. 'first' takes the first value Wise offers (a bank or a state from its list).
@@ -176,6 +187,10 @@ for (const r of ready) {
     && balanced(j) && j.find((y) => y.account === 'payout_payable')?.amount === p.net_pence && j.find((y) => y.account === 'wise_cash')?.amount === -p.source_debit_pence && (j.find((y) => y.account === 'provider_expense')?.amount || 0) === fee;
   if (ok && p.funded_at >= tBefore) debits += p.source_debit_pence; else if (ok) early.push(cur);
   r.funded = ok;
+  if (cur === 'CNY') {
+    const det = JSON.parse(p.transfer_details || '{}');
+    check(S, "CNY 5b the transfer declares purpose SERVICES and the Alipay sub-purpose SOFTWARE_DEVELOPMENT_SERVICE (the owner's choice, 2026-12-13), kept on the withdrawal", det.transferPurpose === 'SERVICES' && det.transferPurposeToCnyAlipaySubTransferPurpose === 'SOFTWARE_DEVELOPMENT_SERVICE', { details: det });
+  }
   check(S, `${cur} 5 funding: the run creates the transfer for the authorised quote and recipient and funds it from the GBP balance; the fee is booked as HearthCade's expense`, ok,
     { status: p.status, hold: p.hold_reason, transfer: p.wise_transfer_id, wise_state: tr?.status, wise_source: tr?.sourceValue, wise_target: tr?.targetValue, target_currency: tr?.targetCurrency, details: p.transfer_details, journal: j.map((y) => `${y.account}:${y.amount}`).join(' ') });
   if (!ok && p.status === 'held') finding(S, `${cur}: an authorised withdrawal to a ${P[cur].type} account was not funded: it is held with "${p.hold_reason}"${p.transfer_details ? ' (' + p.transfer_details + ')' : ''}`);
@@ -251,4 +266,5 @@ const left = await sql("SELECT COUNT(*) AS n FROM wise_events WHERE processed_at
 note('Currencies', `Wise events still waiting after two minutes: ${left[0].n}`);
 note('Currencies', 'creators: ' + rows.map((r) => `${r.cur}=${r.cr?.id}`).join(' '));
 if (COUNTRIES0 !== JSON.stringify(CANDIDATE_COUNTRIES)) await putSettingRow('payout_countries', COUNTRIES0);
+if (ALIPAY0 !== 'true') await putSettingRow('payout_alipay_enabled', ALIPAY0);
 done();

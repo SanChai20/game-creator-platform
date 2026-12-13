@@ -168,7 +168,7 @@ function ProfileDialog({ profile, onClose, onSaved }: { profile: any; onClose: (
         <Field label={t('Paid as', '收款身份')}>
           <Segmented value={f.entity} onChange={(v) => set('entity', v)} options={[['individual', t('An individual', '个人')], ['company', t('A company', '公司')]]} />
         </Field>
-        <Field label={t('Full legal name', '法定全名')} hint={t('As on your bank account and tax form.', '与你的银行账户和税表上一致。')}>
+        <Field label={t('Full legal name', '法定全名')} hint={f.currency === 'CNY' ? t('For Alipay: in Pinyin as on your ID, surname first, for example ZHANG San.', '支付宝收款：用拼音填写，与身份证一致，姓在前，例如 ZHANG San。') : t('As on your bank account and tax form.', '与你的银行账户和税表上一致。')}>
           <Input value={f.legal_name} maxLength={140} onChange={(e) => set('legal_name', e.target.value)} autoComplete="name" />
         </Field>
         <Field label={t('Country of tax residence', '税务居民所在国家/地区')}>

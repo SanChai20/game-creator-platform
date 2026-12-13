@@ -564,6 +564,11 @@ test('N2: a transfer purpose is taken only on a whole match, never "Rent or othe
   assert.equal(W.pickPurpose(guide), null, 'neither royalties nor services: held (the owner\'s rule), never "Other"');
   assert.equal(W.pickPurpose([...guide, { key: 'x.services', name: 'Services' }, { key: 'x.royalties', name: 'Royalties' }]).key, 'x.royalties', 'royalties first');
   assert.equal(W.pickPurpose([{ key: 'GOODS', name: 'Goods' }, { key: 'SERVICES', name: 'Services' }]).key, 'SERVICES');
+  // CNY to Alipay from a business profile (Wise sandbox, 2026-12-13): purpose SALARY_PAYMENT or SERVICES, then a required
+  // sub-purpose; the owner chose Software development service (2026-12-13)
+  assert.equal(W.pickPurpose([{ key: 'SALARY_PAYMENT', name: 'Salary payment' }, { key: 'SERVICES', name: 'Pay for services' }]).key, 'SERVICES');
+  const alipaySub = ['INTERPRETATION_SERVICE=Interpretation service', 'TRANSLATION_SERVICE=Translation service', 'HUMAN_RESOURCE_SERVICE=Human resource service', 'ESTATE_AGENCY_SERVICE=Estate agency service', 'SOFTWARE_DEVELOPMENT_SERVICE=Software development service', 'WEB_DESIGN_OR_DEVELOPMENT_SERVICE=Web design or development service', 'DRAFTING_LEGAL_SERVICE=Drafting legal service', 'LEGAL_RELATED_CERTIFICATION_SERVICE=Legal related certification service', 'ACCOUNTING_SERVICE=Accounting service', 'ARCHITECTURAL_DECORATION_DESIGN_SERVICE=Architectural decoration design service', 'ADVERTISING_SERVICE=Advertising service', 'MARKET_RESEARCH_SERVICE=Market research service', 'EXHIBITION_BOOTH_SERVICE=Exhibition booth service', 'ECOMMERCE_PROMOTION_SERVICE=Commission from online sales'].map((x) => { const [key, name] = x.split('='); return { key, name }; });
+  assert.equal(W.pickPurpose(alipaySub).key, 'SOFTWARE_DEVELOPMENT_SERVICE');
   assert.equal(W.pickPurpose([{ key: 'x', name: 'Interpretation service' }, { key: 'y', name: 'Financial services' }]), null);
   assert.equal(W.pickPurpose([{ key: 'verification.transfers.purpose.financial.services', name: 'Financial services' },
     { key: 'verification.transfers.purpose.pay.for.goods.or.services', name: 'Paying for goods or services' }]), null, 'dotted keys match only as a whole');

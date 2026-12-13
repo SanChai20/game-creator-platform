@@ -531,7 +531,7 @@ function mockRequirements(currency: string, values: Record<string, unknown>): Wi
       { type: 'aba', title: 'Local bank account', fields: [f('abaCode', 'Routing number', { pattern: '^\\d{9}$' }), f('accountNumber', 'Account number', { pattern: '^\\d{4,17}$' }), f('accountType', 'Account type', { type: 'radio', values: [{ key: 'CHECKING', name: 'Checking' }, { key: 'SAVINGS', name: 'Savings' }] }), ...address] },
       { type: 'swift_code', title: 'SWIFT', fields: [f('swiftCode', 'SWIFT / BIC', { pattern: '^[A-Z0-9]{8,11}$' }), f('accountNumber', 'Account number'), ...address] },
     ],
-    CNY: [{ type: 'chinese_alipay', title: 'Alipay', fields: [f('accountNumber', 'Alipay ID')] }],
+    CNY: [{ type: 'chinese_alipay', title: 'Alipay', fields: [f('accountNumber', 'Alipay ID')] }, { type: 'chinese_wechatpay', title: 'WeChat Pay', fields: [f('accountNumber', 'WeChat ID')] }, { type: 'hongkong', title: 'Hong Kong bank account', fields: [f('bankCode', 'Bank'), f('accountNumber', 'Account number')] }],
     KRW: [{ type: 'south_korean_paygate', title: 'Bank account', fields: [f('bankCode', 'Bank'), f('accountNumber', 'Account number', { pattern: '^\\d{6,20}$' })] }],
     JPY: [{ type: 'japanese', title: 'Bank account', fields: [f('bankCode', 'Bank'), f('branchCode', 'Branch'), f('accountNumber', 'Account number', { pattern: '^\\d{6,8}$' })] }],
   };
