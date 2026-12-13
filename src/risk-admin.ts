@@ -151,10 +151,11 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
     const outcome = b.outcome === 'overturned' ? 'overturned' : 'upheld';
     const r = await env.DB.prepare("UPDATE risk_appeals SET status = 'answered', answered_at = ?, outcome = ?, note = ? WHERE id = ? AND creator_id = ? AND status = 'open'").bind(at, outcome, note.slice(0, 1000), String(b.appeal || ''), creatorId).run();
     if (!r.meta.changes) throw bad('That request for a review is not open.');
-    // overturned: every active signal is cleared as legitimate and the reviewer's pause comes off (design §9); a level set
-    // by a confirmed finding stays, because the appeal answers the signals and the pause, not the finding (audit R04)
+    // overturned: every active or confirmed signal is cleared as legitimate and the reviewer's pause comes off (design §9;
+    // a confirmed signal left behind put the creator straight back at its level, audit A-16); a level set by a confirmed
+    // finding stays (its own column), because the appeal answers the signals and the pause, not the finding (audit R04)
     if (outcome === 'overturned') {
-      const live = (await env.DB.prepare("SELECT * FROM risk_signals WHERE creator_id = ? AND status = 'active'").bind(creatorId).all<Record<string, any>>()).results;
+      const live = (await env.DB.prepare("SELECT * FROM risk_signals WHERE creator_id = ? AND status IN ('active', 'confirmed')").bind(creatorId).all<Record<string, any>>()).results;
       for (const sg of live) {
         await env.DB.prepare("UPDATE risk_signals SET status = 'cleared', decided_by = ?, decided_at = ?, note = ? WHERE id = ?").bind(adminId, at, `appeal: ${note}`.slice(0, 500), sg.id).run();
         await allowFor(env, sg, adminId, note, at);

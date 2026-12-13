@@ -125,7 +125,7 @@ export const idleSessions = (book: Book, t: number) => Object.values(book.sessio
 /** Marks a flush as written: what the database holds now equals the book. */
 export function markFlushed(book: Book, written: ClockSession[], t: number) {
   for (const s of written) {
-    s.saved = { seen_at: s.seen_at, seconds: s.seconds, counted: s.counted, gap_ms: s.gap_ms, last_beat_at: s.last_beat_at, frames: s.frames, ready: s.ready, errors: s.errors };
+    s.saved = { seen_at: s.seen_at, seconds: s.seconds, counted: s.counted, gap_ms: s.gap_ms, closed: s.closed, last_beat_at: s.last_beat_at, frames: s.frames, ready: s.ready, errors: s.errors };
     s.record_add = 0; if (s.seen_at !== null) s.record_first = false;
   }
   for (const sc of Object.values(book.scopes)) sc.clock_saved = sc.clock_at;

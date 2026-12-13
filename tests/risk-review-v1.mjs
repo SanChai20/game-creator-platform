@@ -937,3 +937,81 @@ test('P1-28 / A-14: a connection limited to one game sees only that game\'s bund
   const r = await PH.creatorCases({ DB }, 'u_maker', { limit: 20, offset: 0, projects: ['pA'] });
   assert.equal(r.total, 1); assert.equal(r.cases.length, 1); assert.equal(r.cases[0].project_id, 'pA');
 });
+
+// ----- stage 5: P2 items of review v1 and the small items of the second audit -----
+test('P2-01 / A-18: sales summaries count what is left after partial refunds and only GBP sales', async () => {
+  const SK = await import('../src/skills.ts');
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at, open_implementation) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 0, 0, 1)");
+  DB.sql.exec(`INSERT INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at, currency, refunded_cents) VALUES
+    ('s1', 'u_b', 'g1', 'u_maker', 1000, 150, 850, 'stripe', 'cs_a', 'paid', 1, 'gbp', 500), ('s2', 'u_c', 'g1', 'u_maker', 800, 0, 800, 'stripe', 'cs_b', 'paid', 1, 'usd', 0)`);
+  const r = await SK.skillSalesOf({ DB }, 'u_maker');
+  assert.deepEqual([r.total.n, r.total.gross, r.total.net], [1, 500, 425], 'half of £10 left; the old USD sale is not added as pence');
+  assert.equal(r.by_game[0].net, 425);
+  const api = src('routes/api.ts');
+  for (const q of ["/console/earnings/by-game'", "/console/earnings/by-skill'"]) {
+    const i = api.indexOf(q); const body = api.slice(i, api.indexOf('\napi.', i + 10));
+    assert.match(body, /MAX\(0, x\.price_cents - x\.refunded_cents\)/, q); assert.match(body, /COALESCE\(x\.currency, 'gbp'\) = 'gbp'/, q);
+  }
+  assert.match(src('routes/admin.ts'), /AS fees30 FROM purchases WHERE status = 'paid' AND COALESCE\(currency, 'gbp'\) = 'gbp'/);
+  assert.match(src('mcp/tools.ts'), /SUM\(net_cents \* MAX\(0, price_cents - refunded_cents\) \/ MAX\(price_cents, 1\)\), 0\) AS net FROM purchases WHERE project_id = \? AND status = 'paid' AND COALESCE\(currency, 'gbp'\) = 'gbp'/);
+});
+
+test('P2-02: the order keeps the tax, commission and creator share the sale was booked with', async () => {
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@x.test', 'B', '', 'user', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 0, 0)");
+  DB.sql.exec("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, list_pence, amount_pence, tax_pence, commission_bps, fee_policy, platform_pence, creator_pence, status, created_at) VALUES ('ord1', 'u_buyer', 'game', 'g1', 'u_buyer', 'u_maker', 1000, 1000, 0, 1500, 'v1', 150, 850, 'open', 1)");
+  const env = { DB, WISE_API_BASE: 'mock' };
+  await E.recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, taxCents: 167, currency: 'gbp', provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1', orderId: 'ord1' });
+  const o = DB.sql.prepare("SELECT * FROM orders WHERE id = 'ord1'").get(), p = row(env);
+  assert.equal(o.status, 'paid');
+  assert.deepEqual([o.tax_pence, o.platform_pence, o.creator_pence], [p.tax_cents, p.fee_cents, p.net_cents]);
+  assert.equal(o.tax_pence, 167);
+});
+
+test('P2-03: deliveries of one gift that run at once notify each side once', async () => {
+  const GF = await import('../src/gifts.ts');
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_a', 'a@x.test', 'A', '', 'user', 'active', 0), ('u_b', 'b@x.test', 'B', '', 'user', 'active', 0)");
+  const env = { DB }, a = { purchaseId: 'pur_1', giver: 'u_a', recipient: 'u_b', project: { id: 'g1', slug: 'g', title: 'G' } };
+  await Promise.all([GF.giftDelivered(env, a), GF.giftDelivered(env, a), GF.giftDelivered(env, a)]);
+  const n = DB.sql.prepare("SELECT kind, COUNT(*) AS n FROM notifications GROUP BY kind ORDER BY kind").all().map((r) => [r.kind, r.n]);
+  assert.deepEqual(n, [['gift_received', 1], ['gift_sent', 1]]);
+});
+
+test('P2-04: a refund made in the Stripe Dashboard and still on its way does not earn a bundle discount', () => {
+  assert.match(src('bundles.js'), /NOT EXISTS \(SELECT 1 FROM stripe_refunds r WHERE r\.payment_intent = x\.payment_intent AND r\.status IN \('pending', 'requires_action'\)\)/);
+});
+
+test('P2-06: ¥1,999 refunded of ¥2,000 is a partial refund: the buyer keeps the game', async () => {
+  const env = await sale(1000, { presentment: { currency: 'jpy', amount: 2000 } });
+  env.DB.sql.exec(`INSERT INTO stripe_refunds (id, payment_intent, purchase_id, amount, status, created_at, updated_at, currency) VALUES ('re_1', 'pi_1', '${row(env).id}', 1999, 'succeeded', 1, 1, 'jpy')`);
+  assert.equal(await R.settleStripeRefunds(env, 'pi_1', 2000, 'jpy'), 'partial');
+  assert.equal(row(env).status, 'paid');
+  assert.ok(row(env).refunded_cents < 1000);
+});
+
+test('A-16: an overturned appeal clears confirmed signals too (the finding level stays apart)', () => {
+  assert.match(src('risk-admin.ts'), /outcome === 'overturned'\) \{\n\s+const live = \(await env\.DB\.prepare\("SELECT \* FROM risk_signals WHERE creator_id = \? AND status IN \('active', 'confirmed'\)"\)/);
+});
+
+test('A-19 / A-20: no "you are the seller" to creators; a fraud warning on a license reaches an admin', () => {
+  assert.ok(!/You are the seller/.test(src('purchase-help.ts')));
+  assert.match(src('routes/api.ts'), /early fraud warning on a creator license/);
+});
+
+test('A-21: a sale under the lowest paid price is refused; a closed session is not written again; webhooks are machine paths', async () => {
+  const SA = await import('../src/sales.ts');
+  const rules = { ...S, paid_games_enabled: true, sales_enabled: true, min_paid_price_cents: 199, sale_price_min_cents: 99, sale_min_percent_off: 10, sale_max_days: 14, sale_gap_days: 0 };
+  assert.throws(() => SA.planSale({ price_cents: 1000 }, rules, { price_cents: 150, days: 3 }), /at least 199 pence/);
+  assert.ok(SA.planSale({ price_cents: 1000 }, rules, { price_cents: 199, days: 3 }));
+  const CC = await import('../src/clock-core.ts');
+  const book = CC.emptyBook(), t = Date.now();
+  const s = CC.openInBook(book, { id: 'pl1', user_id: 'u', project_id: 'g', env: 'live', started_at: t, seen_at: t, seconds: 0 }, t);
+  s.closed = 1;
+  CC.markFlushed(book, CC.dirtySessions(book), t);
+  assert.deepEqual(CC.dirtySessions(book), []);
+  assert.match(src('index.ts'), /api\\\/wise\\\/webhook\$/);
+});

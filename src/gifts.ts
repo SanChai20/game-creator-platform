@@ -152,11 +152,16 @@ export async function giftDelivered(env: Env, a: { purchaseId: string; giver: st
     env.DB.prepare("UPDATE gift_requests SET status = 'gifted', purchase_id = ?1, answered_at = ?2 WHERE from_id = ?3 AND to_id = ?4 AND project_id = ?5 AND status = 'pending'").bind(a.purchaseId, t, a.recipient, a.giver, a.project.id),
     env.DB.prepare("UPDATE gift_requests SET status = 'closed', answered_at = ?1 WHERE from_id = ?2 AND project_id = ?3 AND status = 'pending'").bind(t, a.recipient, a.project.id),
     env.DB.prepare("UPDATE notifications SET read_at = ?1 WHERE kind = 'gift_request' AND actor_id = ?2 AND read_at IS NULL AND json_extract(data, '$.project.id') = ?3").bind(t, a.recipient, a.project.id),
-    notifyStmt(env, a.recipient, 'gift_received', a.giver, data, t),
-    notifyStmt(env, a.giver, 'gift_sent', a.recipient, data, t),
+    // each written only if not there yet, inside the transaction: deliveries of the same payment that run at once
+    // (webhook, return page, retry) still notify each side once (review v1 P2-03)
+    onceStmt(env, a.recipient, 'gift_received', a.giver, data, a.purchaseId, t),
+    onceStmt(env, a.giver, 'gift_sent', a.recipient, data, a.purchaseId, t),
   ]);
   return true;
 }
+const onceStmt = (env: Env, userId: string, kind: string, actorId: string, data: Record<string, unknown>, purchaseId: string, t: number) =>
+  env.DB.prepare("INSERT INTO notifications (user_id, kind, actor_id, data, created_at) SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT EXISTS (SELECT 1 FROM notifications WHERE user_id = ?1 AND kind = ?2 AND json_extract(data, '$.purchase') = ?6)")
+    .bind(userId, kind, actorId, JSON.stringify(data), t, purchaseId);
 
 export interface GiftOverviewPaging {
   incoming?: { limit: number; offset: number };
