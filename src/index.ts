@@ -2,6 +2,7 @@
 // for the web app, the SDK, the kits and the vendored Three.js build.
 // @ts-ignore plain JS module
 import { reconcileCash } from './cash';
+import { settlementRounds } from './settlement';
 import { bootstrapSanctions, refreshSanctions } from './sanctions';
 import { fillRefundFx, refundNoticesDue, removalRefunds } from './refunds';
 import { retrySaleRisk } from './earnings';
@@ -672,7 +673,7 @@ async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: stri
 
 /** The addresses the web app has a page for (web/src/main.tsx Routes); anything else is a not-found page. */
 const PLAY_PATHS = /^\/(?:|browse|categories|queue|redeem|collections|clips|tv|jams|login|signup|verify|forgot|reset|account|library|purchases|gifts|create|creator-store|docs|download|license|team|console|device|legal|support|offline|authorize|playtest|clip|bundles|u|c|g|creator)(?:\/.*)?$/;
-const CREATOR_PATHS = /^\/(?:|console|create|creator-store|docs|team|license|workbench|login|signup|verify|forgot|reset|account|device|offline)(?:\/.*)?$/;
+const CREATOR_PATHS = /^\/(?:|console|create|creator-store|docs|team|license|workbench|settle|login|signup|verify|forgot|reset|account|device|offline)(?:\/.*)?$/;
 const ADMIN_PATHS = /^\/(?:|overview|settings|users|games|money|risk|reports|admin|claim-admin|login|forgot|reset|account|offline)(?:\/.*)?$/;
 const knownAppPath = (path: string, site: Site = 'play') =>
   site === 'creator' ? CREATOR_PATHS.test(path) : site === 'admin' ? ADMIN_PATHS.test(path) : PLAY_PATHS.test(path);
@@ -987,6 +988,7 @@ const handler = {
     job('gift requests', () => eachStmt(giftCleanupStmts(env, t)));
     // OFAC's SDN and consolidated lists: downloaded daily, stored when they changed, every creator screened again (src/sanctions.ts)
     job('sanctions list', () => refreshSanctions(env));
+    job('final settlements', () => settlementRounds(env));
   },
 } satisfies ExportedHandler<Env>;
 export default handler;

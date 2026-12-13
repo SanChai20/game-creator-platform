@@ -35,7 +35,8 @@ import { adminDraft as supportDraft, adminList as supportAdminList, adminReply a
 import { usageSummary as aiUsageSummary } from '../ai';
 import { parsePounds } from '../money';
 import { requestSanctionsRefresh, reviewSanctionsHit, sanctionsHits, sanctionsState, screenCreator } from '../sanctions';
-import { adjustEarnings, adminPayouts, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, requestPayout, reviewProfile, runPayouts, seedFixtureCreator, withdrawable } from '../payouts';
+import { cancelSettlement, resendSettlement, settlementView, startSettlement } from '../settlement';
+import { adjustEarnings, adminPayouts, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
 import { wiseWebhookSetup } from '../wise';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
@@ -453,14 +454,19 @@ admin.post('/payouts/profiles/:user/fixture', async (c) => {
   const me = requireAdmin(c as any);
   return c.json({ ok: true, profile: await seedFixtureCreator(c.env, me.id, c.req.param('user')) });
 });
-// A final settlement when a creator's account or agreement ends (v7.3 §5): what is available, even below the minimum,
-// quoted for the creator to authorise. Holds and open refunds or disputes are still respected.
-// The amount is what the creator can withdraw now (R07 re-review): the new-creator reserve is kept like for any withdrawal,
-// so the button no longer offers a figure requestPayout then refuses. Releasing the reserve at the end is the owner's call.
+// A final settlement when a creator's account or agreement ends (src/settlement.ts; owner's decisions 2026-12-13): the
+// per-sale breakdown (payable now, due later, held), starting one (locks the payout account and emails the creator a
+// one-time link), sending a new link, and closing one by hand.
+admin.get('/payouts/final/:user', async (c) => c.json(await settlementView(c.env, c.req.param('user'))));
 admin.post('/payouts/final/:user', async (c) => {
-  const user = c.req.param('user'), s = await getSettings(c.env), w = await withdrawable(c.env, s, user);
-  if (w.available <= 0) throw new AppError(409, 'Nothing is available to settle yet.', 'payout_amount');
-  return c.json({ ok: true, quote: await requestPayout(c.env, s, user, w.available, undefined, { final: true }) });
+  const me = requireAdmin(c as any), b = await c.req.json<{ reason?: string }>().catch(() => ({} as { reason?: string }));
+  return c.json({ ok: true, settlement: await startSettlement(c.env, me.id, c.req.param('user'), String(b.reason || '')) });
+});
+admin.post('/payouts/final/:user/resend', async (c) => { await resendSettlement(c.env, c.req.param('user')); return c.json({ ok: true }); });
+admin.post('/payouts/final/:user/cancel', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ note?: string }>().catch(() => ({} as { note?: string }));
+  await cancelSettlement(c.env, me.id, c.req.param('user'), String(b.note || ''));
+  return c.json({ ok: true });
 });
 // US sanctions screening (src/sanctions.ts): the list's state, matches to review, a refresh now, a creator screened now,
 // and an admin's decision on a match (cleared: a different person; confirmed: withdrawals stay held).

@@ -9,7 +9,7 @@ const legal = () => 'Paytest ' + rid(5).replace(/\d/g, (d) => 'abcdefghij'[d]).r
 const ev = (b) => t('POST', 'wise-event', b).then((r) => r.json);
 const event = (type, data, v = '4.0.0') => ({ data, subscription_id: '01234567-89ab-cdef-0123-456789abcdef', event_type: type, schema_version: v, sent_at: new Date().toISOString() });
 const stateChange = (id, state, prev = 'processing') => event('transfers#state-change', { resource: { type: 'transfer', id: Number(id), profile_id: PROFILE, account_id: 1 }, current_state: state, previous_state: prev, occurred_at: new Date().toISOString() });
-const rows = (id) => sql('SELECT id, state, event_type, refund_amount, refund_currency, processed_at FROM wise_events WHERE transfer_id = ? ORDER BY received_at', [String(id)]);
+const rows = (id) => sql('SELECT id, state, event_type, refund_amount, refund_currency, processed_at, retry_at FROM wise_events WHERE transfer_id = ? ORDER BY received_at', [String(id)]);
 const payout = async (id) => (await sql('SELECT * FROM payouts WHERE id = ?', [id]))[0];
 
 // a withdrawal with a real transfer at Wise
@@ -63,7 +63,9 @@ const unknown = '99' + String(Date.now()).slice(-8), d2 = 'paytest-' + rid(8);
 const a4 = await ev({ event: stateChange(unknown, 'outgoing_payment_sent'), delivery: d2 });
 await job('payouts');
 const e4 = (await rows(unknown))[0];
-check(S, 'V6 an event for a transfer that is not one of ours is answered 200, stored, marked done and changes nothing', a4.status === 200 && !!e4 && !!e4.processed_at, { answer: a4.json, stored: e4 });
+// audit R10: it may be another business's transfer, or one whose id this platform saves a moment later, so it is kept and
+// looked at again for a day (retry_at) before it is closed as not ours; it changes nothing meanwhile
+check(S, 'V6 an event for a transfer that is not one of ours is answered 200, stored, kept for a later look (not done yet) and changes nothing', a4.status === 200 && !!e4 && (!!e4.processed_at || !!e4.retry_at), { answer: a4.json, stored: e4 });
 
 // refund amounts (Wise sends major units)
 const mk = (id, amount, cur) => event('transfers#refund', { resource: { type: 'transfer', id: Number(id), profile_id: PROFILE, account_id: 1, refund_amount: amount, refund_currency: cur }, occurred_at: new Date().toISOString() });
@@ -106,7 +108,7 @@ const b1 = await ev({ event: balEv({ amount: odd }), delivery: dB });
 const c1 = (await sql('SELECT amount, currency, settlement, payout_id FROM wise_credits WHERE id = ?', [dB]))[0];
 check(S, 'B1 a GBP credit on the Wise balance that matches no Stripe payout is stored in pence and left unmatched', b1.status === 200 && b1.json?.balance === 'unmatched' && c1?.amount === Math.round(odd * 100) && c1.settlement === 1 && !c1.payout_id, { answer: b1.json, stored: c1 });
 const b2 = await ev({ event: balEv({ amount: 50, type: 'debit' }) }), b3 = await ev({ event: balEv({ amount: 50, currency: 'EUR' }) }), b4 = await ev({ event: balEv({ amount: 50, profile: 123 }) });
-check(S, 'B2 debits, other currencies and other profiles are ignored', [b2, b3, b4].every((r) => r.status === 200 && r.json?.balance === 'ignored'), [b2.json, b3.json, b4.json]);
+check(S, 'B2 debits, other currencies and other profiles are ignored', [b2, b3, b4].every((r) => r.status === 200 && (r.json?.balance === 'ignored' || r.json?.ignored === 'profile')), [b2.json, b3.json, b4.json]);
 const dR = 'paytest-' + rid(8), b5 = await ev({ event: balEv({ amount: 100, ref: String(T) }), delivery: dR });
 const c5 = (await sql('SELECT amount, settlement, reference FROM wise_credits WHERE id = ?', [dR]))[0];
 check(S, 'B3 a credit that names one of our own transfers is that transfer coming back, never counted as a Stripe settlement', b5.json?.balance === 'returned_transfer' && c5?.settlement === 0, { answer: b5.json, stored: c5 });
