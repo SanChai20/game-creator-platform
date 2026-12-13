@@ -244,7 +244,7 @@ export async function rolloutRuntime(env: Env, max = 16): Promise<{ updated: str
   const hid = hostId(env), mid = matchHostId(env), fp = await fingerprint(env, hid), mfp = await fingerprint(env, mid);
   const stale = `FROM projects p CROSS JOIN (SELECT 'live' AS env UNION ALL SELECT 'preview') e
     LEFT JOIN game_workers w ON w.project_id = p.id AND w.env = e.env
-    WHERE p.status != 'removed' AND (CASE e.env WHEN 'live' THEN p.status = 'live' AND p.live_version IS NOT NULL ELSE p.preview_version IS NOT NULL END)
+    WHERE p.status != 'removed' AND (CASE e.env WHEN 'live' THEN (p.status = 'live' OR (p.status = 'offline' AND p.owners_only = 1)) AND p.live_version IS NOT NULL ELSE p.preview_version IS NOT NULL END)
       AND (w.runtime IS NULL OR w.host IS NULL OR CASE WHEN w.matches = 1 THEN w.runtime != ?4 OR w.host != ?5 ELSE w.runtime != ?1 OR w.host != ?2 END)
       AND w.idle_at IS NULL`;   // a preview removed for being idle is deployed again when it is next opened (src/cleanup.ts)
   const rows = await env.DB.prepare(`SELECT p.id, e.env AS env, CASE e.env WHEN 'live' THEN p.live_version ELSE p.preview_version END AS n, w.origin AS origin, w.host AS host ${stale} ORDER BY e.env = 'live' DESC, p.updated_at DESC LIMIT ?3`)

@@ -251,7 +251,7 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
  * review 2026-12-13: a £170 sale with £100 of it withdrawn kept its £70 available, because only sales made after the
  * last withdrawal were held).
  */
-async function holdGameEarnings(env: Env, creatorId: string, gameId: string, reason: string): Promise<number> {
+export async function holdGameEarnings(env: Env, creatorId: string, gameId: string, reason: string): Promise<number> {
   const paid = (await env.DB.prepare("SELECT COALESCE(SUM(amount_pence), 0) AS n FROM payouts WHERE user_id = ? AND funded_at IS NOT NULL AND status NOT IN ('returned', 'failed', 'canceled')").bind(creatorId).first<{ n: number }>())?.n || 0;
   // every sale's share still credited, oldest first (GBP: the only currency paid out)
   const shares = (await env.DB.prepare(`SELECT l.ref, SUM(l.amount_cents) AS left_, MIN(l.created_at) AS at, x.project_id, x.status, x.risk_hold FROM creator_ledger l JOIN purchases x ON x.id = l.ref

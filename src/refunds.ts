@@ -777,7 +777,9 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
   // A purchase whose refund was sent and is still on its way at Stripe (its request 'refunding') is not due: waiting for
   // Stripe's answer is not a failure (audit R15 re-review), and the refund events finish it or send it back to 'pending'.
   // The game stays on the list until those finish too (`open`), so a refund that fails later is sent again from here.
-  const open = "p.status = 'paid' AND p.gifted_by IS NULL AND p.provider = 'stripe' AND p.price_cents > 0 AND p.refund_job_attempts < ?2";
+  // a removal for infringing, illegal or fraudulent content refunds the purchases of its last 60 days only (owner
+  // decision 2026-12-13, projects.removal_refund_since); other removals every purchase
+  const open = "p.status = 'paid' AND p.gifted_by IS NULL AND p.provider = 'stripe' AND p.price_cents > 0 AND p.refund_job_attempts < ?2 AND p.created_at >= COALESCE((SELECT g2.removal_refund_since FROM projects g2 WHERE g2.id = p.project_id), 0)";
   const due = `${open} AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.status = 'refunding' AND q.refund_ref IS NOT NULL)`;
   const games = (await env.DB.prepare(`SELECT g.id FROM projects g WHERE g.status = 'removed' AND g.removal_refunds = 1 AND (
       EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND ${due} AND (p.refund_job_retry_at IS NULL OR p.refund_job_retry_at <= ?1))

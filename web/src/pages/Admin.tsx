@@ -607,6 +607,34 @@ function DailyChallenges() {
   );
 }
 
+/** A takedown for a violation (owner decision 2026-12-13): what was wrong decides whether buyers are refunded. */
+function TakedownDialog({ down, set, busy, onDone }: { down: { g: any; category: string; reason: string }; set: (d: { g: any; category: string; reason: string } | null) => void; busy: boolean; onDone: (body: Record<string, unknown>, msg: string) => void }) {
+  const what: Record<string, string> = {
+    minor: t('Taken offline until a fixed version is published. Nothing is refunded; buyers keep playing.', '下线，直到发布修正后的新版本。不退款，已购玩家照常可玩。'),
+    infringing: t('Removed. Buyers of the last 60 days are refunded from the game\'s held earnings.', '移除。近 60 天内的买家全额退款，从该游戏被冻结的收益中扣除。'),
+    illegal: t('Removed. Buyers of the last 60 days are refunded from the game\'s held earnings.', '移除。近 60 天内的买家全额退款，从该游戏被冻结的收益中扣除。'),
+    fraud: t('Removed. Buyers of the last 60 days are refunded from the game\'s held earnings.', '移除。近 60 天内的买家全额退款，从该游戏被冻结的收益中扣除。'),
+  };
+  const send = () => onDone({ action: 'takedown', category: down.category, reason: down.reason }, down.category === 'minor' ? t('Game taken offline until fixed.', '游戏已下线，待修正。') : t('Game removed; refunds are on their way.', '游戏已移除，退款处理中。'));
+  return (
+    <Modal onClose={() => set(null)} title={t('Take down "{title}"', '下架《{title}》', { title: down.g.title })} footer={<>
+      <Button variant="ghost" onClick={() => set(null)}>{t('Cancel', '取消')}</Button>
+      <Button variant="danger" disabled={busy || !down.reason.trim()} onClick={send}>{down.category === 'minor' ? t('Take offline', '下线') : t('Remove and refund', '移除并退款')}</Button>
+    </>}>
+      <div className="ap-flow">
+        <Select value={down.category} onChange={(e) => set({ ...down, category: e.target.value })}>
+          <option value="minor">{t('Minor, can be fixed', '轻微违规，可修正')}</option>
+          <option value="infringing">{t('Infringes someone\'s rights', '侵权')}</option>
+          <option value="illegal">{t('Illegal content', '违法内容')}</option>
+          <option value="fraud">{t('Fraud: the game does not work as sold', '诈骗：游戏无法按描述游玩')}</option>
+        </Select>
+        <Notice>{what[down.category]}</Notice>
+        <Input value={down.reason} onChange={(e) => set({ ...down, reason: e.target.value })} placeholder={t('The reason shown to its creator', '向创作者显示的原因')} />
+      </div>
+    </Modal>
+  );
+}
+
 function Games() {
   const { config } = useApp(), defaultStorage = config.settings.bundle_max_bytes as number;
   const { busy, act } = useAct(), { q, setQ, pager, data, error, loading, reload } = useSearch('/admin/games');
@@ -618,7 +646,8 @@ function Games() {
     void patch(g.id, { storage_mb: raw.trim() ? Number(raw) : null }, t('Storage updated.', '存储空间已更新。'));
   };
   const patch = (id: string, body: Record<string, unknown>, msg: string) => act(id, async () => { await api(`/admin/games/${id}`, { method: 'PATCH', body }); await reload(); }, msg);
-  const remove = (g: any) => { const reason = prompt(t('Remove "{title}" from the platform? Give the reason shown to its creator.', '确定将《{title}》从平台移除吗？请填写向创作者显示的原因。', { title: g.title })); if (reason !== null) void patch(g.id, { action: 'remove', reason }, t('Game removed.', '游戏已移除。')); };
+  const [down, setDown] = useState<{ g: any; category: string; reason: string } | null>(null);
+  const remove = (g: any) => setDown({ g, category: 'minor', reason: '' });
 
   return (
     <div className="ap-flow">
@@ -627,6 +656,7 @@ function Games() {
       <StorageRequests onChange={reload} />
       <DailyChallenges />
       {release && <ReleasePanel key={release.id} game={release} onClose={() => { setRelease(null); void reload(); }} />}
+      {down && <TakedownDialog down={down} set={setDown} busy={busy === down.g.id} onDone={(body, msg) => { void patch(down.g.id, body, msg); setDown(null); }} />}
       <div style={{ maxWidth: 420 }}><SearchInput placeholder={GAMES_SEARCH()} value={q} onChange={(e) => setQ(e.target.value)} /></div>
       {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <GamesTableSkeleton /> : (
         <>
@@ -646,7 +676,7 @@ function Games() {
                   g.status === 'live' && { label: g.featured ? t('Unfeature', '取消精选') : t('Feature', '设为精选'), onClick: () => patch(g.id, { featured: !g.featured }, t('Updated.', '已更新。')) },
                   g.status === 'live' && (g.shelf === 'new' ? { label: t('Move to the main store', '移到主商店'), onClick: () => patch(g.id, { shelf: 'main' }, t('Moved to the main store.', '已移到主商店。')) } : { label: t('Move to the New shelf', '移回新品架'), onClick: () => patch(g.id, { shelf: 'new' }, t('Moved to the New shelf.', '已移回新品架。')) }),
                   g.status === 'live' && { label: t('Take offline', '下线'), onClick: () => patch(g.id, { action: 'offline' }, t('Game taken offline.', '游戏已下线。')) },
-                  g.status === 'removed' ? { label: t('Restore', '恢复'), onClick: () => patch(g.id, { action: 'restore' }, t('Game restored.', '游戏已恢复。')) } : { label: t('Remove', '移除'), danger: true, onClick: () => remove(g) },
+                  g.status === 'removed' ? { label: t('Restore', '恢复'), onClick: () => patch(g.id, { action: 'restore' }, t('Game restored.', '游戏已恢复。')) } : { label: t('Take down', '下架处理'), danger: true, onClick: () => remove(g) },
                 ]} /></td>
               </tr>
             ))}</tbody>

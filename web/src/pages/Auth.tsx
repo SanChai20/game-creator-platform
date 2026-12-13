@@ -130,6 +130,8 @@ function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
   const { refresh, config } = useApp(), site = currentSite();
   const [email, setEmail] = useState(query().get('email') || ''), [code, setCode] = useState(''), [handle, setHandle] = useState(''), [challenge, setChallenge] = useState('');
   const [err, setErr] = useState(''), [busy, setBusy] = useState(''), [wait, startWait] = useCooldown(), [resent, setResent] = useState(false);
+  // the handles of codes asked for earlier in this sign-in: an email can arrive late, after a new code was asked for
+  const [earlier, setEarlier] = useState<string[]>([]);
   const auto = useRef<AbortController | null>(null);
   const done = async () => { announceAuth(); await refresh(); };
   const primaryVariant = site === 'play' ? 'ink' : 'primary';
@@ -157,41 +159,41 @@ function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
     try {
       const r = await api<{ challenge: string }>('/auth/login', { body: { email, next } });
       auto.current?.abort();
-      setResent(!!handle); setHandle(r.challenge); setCode(''); startWait();
+      setResent(!!handle); setEarlier(handle ? [handle, ...earlier].slice(0, 4) : []); setHandle(r.challenge); setCode(''); startWait();
     } catch (x) { setErr(authError(x)); }
     setBusy('');
   };
   const verify = async (e: FormEvent) => {
     e.preventDefault(); setErr(''); setBusy('verify');
     try {
-      const r = await api<{ two_factor?: boolean; challenge?: string }>('/auth/login/verify', { body: { challenge: handle, code } });
+      const r = await api<{ two_factor?: boolean; challenge?: string }>('/auth/login/verify', { body: { challenge: handle, challenges: earlier, code } });
       if (r.two_factor && r.challenge) { setChallenge(r.challenge); setBusy(''); return; }
       await done();
     } catch (x) {
-      if (x instanceof ApiError && x.code === 'code_expired') { setHandle(''); setCode(''); }
+      if (x instanceof ApiError && x.code === 'code_expired') { setHandle(''); setEarlier([]); setCode(''); }
       setErr(authError(x)); setBusy('');
     }
   };
 
-  if (challenge) return <CodeStep challenge={challenge} onRestart={(msg) => { setChallenge(''); setHandle(''); setCode(''); setErr(msg); }} />;
+  if (challenge) return <CodeStep challenge={challenge} onRestart={(msg) => { setChallenge(''); setHandle(''); setEarlier([]); setCode(''); setErr(msg); }} />;
   if (handle) return (
     <form onSubmit={verify} className="hc-col auth-fields" style={{ gap: 20 }}>
       <div className="hc-col" style={{ gap: 8 }}>
         <Eyebrow tone="accent">{t('Step 2 of 2', '第 2 步，共 2 步')}</Eyebrow>
         <h1 className={headingClass}>{t('Check your email', '查收邮件')}</h1>
-        <p className="hc-mute">{t('If {email} has an account, we sent it a 6-digit code. It works once, for 10 minutes. Check your spam folder if it does not arrive.', '如果 {email} 有账户，我们已向它发送了 6 位验证码。验证码只能使用一次，10 分钟内有效。如果没有收到，请检查垃圾邮件。', { email })}</p>
+        <p className="hc-mute">{t('If {email} has an account, we sent it a 6-digit code. It works once, for 10 minutes. Some mail providers, such as 163.com and QQ Mail, can take a few minutes to deliver it, so check your spam folder too.', '如果 {email} 有账户，我们已向它发送了 6 位验证码。验证码只能使用一次，10 分钟内有效。部分邮箱（如 163、QQ 邮箱）可能要几分钟才能收到，也请查看垃圾邮件。', { email })}</p>
       </div>
       <Field label={t('6-digit code', '6 位验证码')}>
         <Input value={code} onChange={(e) => setCode(e.target.value.replace(/[^\d]/g, '').slice(0, 6))} required mono autoFocus inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" placeholder="123456" className="otp" />
       </Field>
-      {resent && !err && <Notice tone="good" role="status">{t('We sent a new code. Use the one in the latest email.', '我们已发送新的验证码，请使用最新一封邮件中的验证码。')}</Notice>}
+      {resent && !err && <Notice tone="good" role="status">{t('We sent a new code. A code from any of our recent emails works.', '我们已发送新的验证码。最近几封邮件中的验证码都可以使用。')}</Notice>}
       {err && <Notice tone="bad" role="alert">{err}</Notice>}
       <Button type="submit" variant={primaryVariant} size="lg" block loading={busy === 'verify'} disabled={!!busy || code.length !== 6}>
         {t('Sign in', '登录')}
       </Button>
       <div className="hc-row wrap" style={{ justifyContent: 'center', gap: 18 }}>
         <button type="button" className="hc-link hc-small" disabled={wait > 0 || !!busy} onClick={() => void send()}>{wait > 0 ? t('Send a new code in {n}s', '{n} 秒后可重新发送', { n: wait }) : t('Send a new code', '重新发送验证码')}</button>
-        <button type="button" className="hc-link hc-small" onClick={() => { setHandle(''); setCode(''); setErr(''); setResent(false); }}>{t('Use a different email', '使用其他邮箱')}</button>
+        <button type="button" className="hc-link hc-small" onClick={() => { setHandle(''); setEarlier([]); setCode(''); setErr(''); setResent(false); }}>{t('Use a different email', '使用其他邮箱')}</button>
       </div>
     </form>
   );

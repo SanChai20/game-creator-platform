@@ -438,3 +438,29 @@ test('a paid game does not go live (or come back) without the tax form; checkout
   assert.match(api, /async function sellerBarred[\s\S]{0,300}sanctions_status = 'blocked'[\s\S]{0,120}finding_level >= 4/);
   assert.doesNotMatch(api.slice(api.indexOf('async function sellerBarred'), api.indexOf('async function applySession')), /status != 'active'|suspended/);
 });
+
+// ---- owner decisions, 2026-12-13: unlisting and takedowns -----------------------------------------------------------
+test('a creator may take a bought game offline: it stops being sold, and its buyers keep playing it', () => {
+  const api = src('routes/api.ts');
+  const off = api.slice(api.indexOf('export async function takeOffline'), api.indexOf('async function ownersOnly'));
+  assert.match(off, /SELECT 1 FROM purchases WHERE project_id = \? AND status = 'paid'/);
+  assert.match(off, /owners_only = \?/);
+  assert.match(off, /if \(!bought\) await undeployGame\(env, p\.id, 'live'\)/, 'the live build stays for its buyers');
+  assert.match(api, /async function ownersOnly[\s\S]{0,200}p\.status === 'offline' && !!p\.owners_only && !!p\.live_version && !p\.copyright_hold && !!u && await owns\(env, u\.id, p\.id\)/);
+  assert.match(api, /if \(!p\.live_version \|\| \(p\.status !== 'live' && !\(await ownersOnly\(c\.env, p, c\.get\('user'\)\)\)\)\) throw new AppError\(409, 'This game is offline\.'/);
+  // buying stays closed for an offline game
+  assert.match(api, /api\.post\('\/games\/:slug\/buy'[\s\S]{0,200}if \(p\.status !== 'live'\) throw new AppError\(409, 'This game is offline\.'/);
+  // runtime updates still reach it, and a copyright notice disables it for everyone
+  assert.match(src('deploy.ts'), /\(p\.status = 'live' OR \(p\.status = 'offline' AND p\.owners_only = 1\)\)/);
+  assert.match(src('copyright.ts'), /owners_only = 0[\s\S]{0,300}p\.status === 'offline' && p\.owners_only\)\) await undeployGame/);
+});
+
+test('a takedown refunds by what was wrong: infringing, illegal or fraud refund 60 days from held earnings; minor refunds nothing', () => {
+  const adm = src('routes/admin.ts');
+  const td = adm.slice(adm.indexOf("if (b.action === 'takedown')"), adm.indexOf("if (b.action === 'remove')"));
+  assert.match(adm, /TAKEDOWN_REFUND_DAYS = 60/);
+  assert.match(td, /if \(cat === 'minor'\)[\s\S]{0,700}violation_version = MAX[\s\S]{0,400}takeOffline\(c\.env, p, 'admin'[\s\S]{0,300}return c\.json/);
+  assert.doesNotMatch(td.slice(0, td.indexOf("const since")), /removal_refunds/, 'a minor problem refunds nothing');
+  assert.match(td, /removal_refunds = \?, removal_refund_since = \?[\s\S]{0,200}p\.price_cents > 0 \? 1 : 0, since/);
+  assert.match(td, /holdGameEarnings\(c\.env, p\.owner_id, p\.id/, 'the game\'s earnings not yet withdrawn are held first');
+});

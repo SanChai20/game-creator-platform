@@ -473,3 +473,19 @@ test('R15: a removal refund of a sale in a formal dispute waits for the dispute,
   assert.equal(stub.calls, 0);
   assert.equal(env.DB.sql.prepare('SELECT refund_job_attempts AS n FROM purchases LIMIT 1').get().n, 0);
 });
+
+test('a takedown for infringing, illegal or fraudulent content refunds only the buyers of its last 60 days (owner decision 2026-12-13)', async () => {
+  const env = world();
+  for (let i = 0; i < 4; i++) await sell(env);
+  const ids = env.DB.sql.prepare('SELECT id FROM purchases ORDER BY rowid').all().map((r) => r.id);
+  const DAY = 86400000, t = Date.now();
+  // two bought 90 days ago, two last week
+  env.DB.sql.prepare('UPDATE purchases SET created_at = ? WHERE id IN (?, ?)').run(t - 90 * DAY, ids[0], ids[1]);
+  env.DB.sql.prepare('UPDATE purchases SET created_at = ? WHERE id IN (?, ?)').run(t - 7 * DAY, ids[2], ids[3]);
+  env.DB.sql.prepare("UPDATE projects SET status = 'removed', removal_refunds = 1, removal_refund_since = ? WHERE id = 'g1'").run(t - 60 * DAY);
+  const stub = { calls: [], async refund(pi, purchaseId) { this.calls.push(purchaseId); return { id: 're_' + purchaseId, status: 'succeeded', amount: 1000, currency: 'gbp' }; } };
+  assert.equal(await R.removalRefunds(env, stub, 10), 2);
+  assert.deepEqual(stub.calls.sort(), [ids[2], ids[3]].sort());
+  assert.deepEqual(env.DB.sql.prepare("SELECT id FROM purchases WHERE status = 'paid' ORDER BY rowid").all().map((r) => r.id), [ids[0], ids[1]], 'older buyers keep their game');
+  assert.equal(env.DB.sql.prepare("SELECT removal_refunds FROM projects WHERE id = 'g1'").get().removal_refunds, 0, 'the job is done');
+});
