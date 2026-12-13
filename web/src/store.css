@@ -771,7 +771,7 @@
   transition: background-color var(--dur-fast), box-shadow var(--dur-fast);
 }
 .pl-code input:not(.pl-code-input):hover { background: var(--fill-2); }
-.pl-code input:not(.pl-code-input):focus-visible { outline: none; background: var(--surface); box-shadow: 0 0 0 3px var(--focus-ring); }
+.pl-code input:not(.pl-code-input):focus-visible { outline: none; background: rgb(var(--accent-rgb) / .16); box-shadow: none; }
 .pl-code.is-error input:not(.pl-code-input) { background: rgb(var(--bad-rgb) / .1); box-shadow: 0 0 0 2px var(--bad); }
 .pl-code-seg {
   flex: 1 1 0; min-width: 0; height: 80px; padding: 0 6px; border-radius: 18px; background: var(--fill);

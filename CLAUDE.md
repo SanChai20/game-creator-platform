@@ -34,8 +34,7 @@ menu or popover), `.surface-side` (a panel from an edge), and `Button`, `Segment
 from `web/src/ui/components.tsx`. No hairline borders around boxes, no slanted shapes (`--skew` is 0), no uppercase
 display type outside page headings. See [web/src/ui/README.md](web/src/ui/README.md) "The look".
 
-**Exception: text fields have an outline (sanchai, 2026-12-12).** On the creator and admin sites, inputs, selects and
-textareas (`.hc-input`, `.hc-select`, `.hc-textarea`, `.input`) carry a thin inset outline (`1.5px`, `--ctrl-edge`)
-that turns the accent colour on focus, so a field stands out from the page at 3:1 or better in both themes. Keep it:
-it is a control's edge, not a box border. It covers fields you type into only, never cards, panels or buttons
-(`web/src/ui/ui.css`, next to `.hc-input`).
+**Text fields are filled, never outlined (sanchai, 2026-12-13).** Inputs, selects and textareas (`.hc-input`,
+`.hc-select`, `.hc-textarea`, `.input`) are filled wells like the pill groups beside them, on every site. No outline,
+border or ring, focus included: focus is an accent-tinted fill, an error a red-tinted fill with its message. The thin
+outline tried on 2026-12-12 was dropped because it did not look good; do not bring it back.
