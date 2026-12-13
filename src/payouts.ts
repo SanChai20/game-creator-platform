@@ -216,7 +216,8 @@ export function verificationAction(v: WiseVerification[], type: string, legalNam
  *  refused). The legal payee name is the one sent to Wise, screened and compared, so for CNY it must be the Pinyin name.
  *  (Wise help: Sending CNY via Alipay; account requirements GBP to CNY, checked 2026-12-13.) */
 export const ALIPAY_COUNTRIES = ['CN', 'HK', 'MO'];
-export const PINYIN_NAME = /^[A-Za-z]+(?:['.-]?[A-Za-z]+)*(?: [A-Za-z]+(?:['.-]?[A-Za-z]+)*)+$/;
+export const ALIPAY_MAX_FEN = 5_000_000;
+export const PINYIN_NAME = /^[A-Za-zÜü]+(?:['.-]?[A-Za-zÜü]+)*(?: [A-Za-zÜü]+(?:['.-]?[A-Za-zÜü]+)*)+$/;
 export function alipayPayee(entity: string, country: string, legalName: string) {
   if (entity !== 'individual') throw new AppError(409, 'Alipay payouts (CNY) are for individuals only. Choose another payout currency for a company.', 'alipay_individual_only');
   if (!ALIPAY_COUNTRIES.includes(String(country).toUpperCase())) throw new AppError(409, 'Alipay payouts (CNY) are for residents of mainland China, Hong Kong or Macau.', 'alipay_country');
@@ -531,6 +532,12 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
   const withholding = withholdingFor(prof!, amount, s), net = amount - withholding;
   const q = await quoteFor(api, net, prof!.recipient_currency || prof!.currency, prof!.wise_recipient_id);
   if (!opts.final && q.fee > Math.ceil(net * Math.max(0, s.payout_fee_cap_percent) / 100) + 100) throw new AppError(409, 'This payout route costs more than HearthCade can cover for this amount. Try a larger amount or another payout account.', 'payout_route_cost');
+  // Alipay takes at most 50,000 CNY per transfer (Wise help, Sending CNY via Alipay, 2026-12-13): refused here with the
+  // most that fits at this quote's rate, rather than funded and refused later
+  if (String(q.targetCurrency).toUpperCase() === 'CNY' && q.targetAmount > ALIPAY_MAX_FEN) {
+    const most = Math.floor(amount * ALIPAY_MAX_FEN / q.targetAmount / 100) * 100;
+    throw new AppError(409, `For Alipay, one withdrawal can be at most 50,000 CNY, about ${gbp(most)} now. Withdraw a smaller amount.`, 'alipay_over_limit', gbp(most));
+  }
   const id = 'po_' + rid(20);
   await env.DB.prepare(`INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, quote_id, quote_expires_at, rate, wise_fee_pence, source_debit_pence, target_estimate, final, requested_at, updated_at)
       VALUES (?, ?, ?, ?, ?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
