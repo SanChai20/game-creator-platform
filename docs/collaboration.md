@@ -134,9 +134,13 @@ Payout delegation (`src/payout-delegation.ts`, `migrations/0129_payout_changes.s
 (`prepareRecipient`: the recipient is created at the partner in the owner's legal name, only its id and masked account
 kept) at `PUT /console/projects/:id/payout/{profile,account}`. The owner sees `GET /console/payout-changes` and confirms
 with `requireMfa` (`setProfile` with the owner's own `confirm`/`accept`, or `applyRecipient`: the usual 48-hour wait,
-mail, risk check and sanctions screening) or rejects. One pending change per kind; 7 days to lapse; void when the
-preparer loses finance edit, the project is removed, or the owner is locked or in final settlement; the new recipient
-of a closed change is deactivated if nothing uses it. `GET /console/projects/:id/payout` shows status at finance read,
+mail, risk check and sanctions screening) or rejects. One pending change per kind (a unique index, migration 0133; a
+newer one replaces the older, a simultaneous one gets `payout_change_busy`); 7 days to lapse; void when the
+preparer loses finance edit, the project is removed, or the owner is locked or in final settlement. A confirm first
+claims the change (`applying`), so a reject arriving meanwhile loses; one that stopped half way is settled after 5
+minutes by what is actually linked. The final profile write re-checks settlement, lock, payee and currency. The new
+recipient of a closed change is deactivated if nothing uses it (another open change included); an unanswered
+deactivation is retried by the `change recipients` job. `GET /console/projects/:id/payout` shows status at finance read,
 plus payee and masked account at edit. Audit rows for payout routes are sensitive and never keep the request body.
 
 Agents and the workbench (stage 6): every MCP tool is checked per project and per area (`TOOL_NEEDS` in

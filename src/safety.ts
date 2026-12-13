@@ -11,7 +11,7 @@ import { moneyAlertMail, safetyCheckMail } from './mail';
 const H72 = 72 * 3600000;
 
 /** Records a change to how an account signs in. */
-export async function recordSecurity(env: Env, userId: string, kind: 'email_changed' | 'two_factor_off' | 'passkey_added' | 'passkey_removed', oldEmail: string | null = null, at = now()): Promise<void> {
+export async function recordSecurity(env: Env, userId: string, kind: 'email_changed' | 'two_factor_on' | 'two_factor_off' | 'passkey_added' | 'passkey_removed', oldEmail: string | null = null, at = now()): Promise<void> {
   await env.DB.prepare('INSERT INTO account_security (user_id, at, kind, old_email) VALUES (?, ?, ?, ?)').bind(userId, at, kind, oldEmail).run();
 }
 

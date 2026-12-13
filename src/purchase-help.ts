@@ -353,17 +353,18 @@ const FILTER_SQL: Record<CaseFilter, string> = {
 /** A creator's cases: open ones first (the ones waiting for their answer at the top), or one inbox view of them. The
  *  counts of each view come back with every page, for the inbox's tabs and badge. */
 /** The owner's conversations, or with opts.project one game's (its page for the team: a member sees only that game's). */
-export async function creatorCases(env: Env, creatorId: string, opts: { limit: number; offset: number; filter?: CaseFilter | null; project?: string | null }) {
-  const proj = opts.project ? ' AND c.project_id = ?4' : '';
-  const where = (opts.filter && FILTER_SQL[opts.filter] ? ` AND ${FILTER_SQL[opts.filter]}` : '') + proj;
+export async function creatorCases(env: Env, creatorId: string, opts: { limit: number; offset: number; filter?: CaseFilter | null; project?: string | null; projects?: string[] | null }) {
+  // one game, or the games a connection is limited to: the list, the counts and the total all count only those
+  const scope = opts.project ? [opts.project] : opts.projects ?? null;
+  const where = (opts.filter && FILTER_SQL[opts.filter] ? ` AND ${FILTER_SQL[opts.filter]}` : '') + (scope ? ' AND c.project_id IN (SELECT value FROM json_each(?4))' : '');
   const [rows, tot] = await Promise.all([
     env.DB.prepare(`SELECT ${LIST_COLS}, b.name AS buyer_name FROM purchase_cases c JOIN projects p ON p.id = c.project_id LEFT JOIN users b ON b.id = c.buyer_id
-      WHERE c.owner_id = ?1${where} ORDER BY (c.status != 'resolved') DESC, (c.status != 'resolved' AND c.last_from = 'buyer') DESC, c.updated_at DESC LIMIT ?2 OFFSET ?3`).bind(...[creatorId, opts.limit, opts.offset, ...(opts.project ? [opts.project] : [])]).all<Record<string, unknown>>(),
+      WHERE c.owner_id = ?1${where} ORDER BY (c.status != 'resolved') DESC, (c.status != 'resolved' AND c.last_from = 'buyer') DESC, c.updated_at DESC LIMIT ?2 OFFSET ?3`).bind(...[creatorId, opts.limit, opts.offset, ...(scope ? [JSON.stringify(scope)] : [])]).all<Record<string, unknown>>(),
     env.DB.prepare(`SELECT COUNT(*) AS n,
         SUM(CASE WHEN ${FILTER_SQL.pending} THEN 1 ELSE 0 END) AS pending,
         SUM(CASE WHEN ${FILTER_SQL.handled} THEN 1 ELSE 0 END) AS handled,
         SUM(CASE WHEN ${FILTER_SQL.closed} THEN 1 ELSE 0 END) AS closed
-      FROM purchase_cases c WHERE c.owner_id = ?1${opts.project ? ' AND c.project_id = ?2' : ''}`).bind(...[creatorId, ...(opts.project ? [opts.project] : [])]).first<{ n: number; pending: number | null; handled: number | null; closed: number | null }>(),
+      FROM purchase_cases c WHERE c.owner_id = ?1${scope ? ' AND c.project_id IN (SELECT value FROM json_each(?2))' : ''}`).bind(...[creatorId, ...(scope ? [JSON.stringify(scope)] : [])]).first<{ n: number; pending: number | null; handled: number | null; closed: number | null }>(),
   ]);
   const counts = { pending: tot?.pending || 0, handled: tot?.handled || 0, closed: tot?.closed || 0 };
   const total = opts.filter && FILTER_SQL[opts.filter] ? counts[opts.filter] : tot?.n || 0;

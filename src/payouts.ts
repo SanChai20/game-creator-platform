@@ -175,8 +175,15 @@ export async function setProfile(env: Env, userId: string, b: Record<string, unk
         tier2_status = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 THEN tier2_status ELSE 'none' END,
         tier2_ref = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 THEN tier2_ref ELSE NULL END,
         tier2_at = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 THEN tier2_at ELSE NULL END,
-        legal_name = ?2, entity = ?3, country = ?4, tax_form = ?5, currency = ?6, agreement_version = ?7, agreement_accepted_at = ?8, updated_at = ?8`)
+        legal_name = ?2, entity = ?3, country = ?4, tax_form = ?5, currency = ?6, agreement_version = ?7, agreement_accepted_at = ?8, updated_at = ?8
+      WHERE payout_profiles.payout_locked_at IS NULL AND NOT EXISTS (SELECT 1 FROM final_settlements s WHERE s.user_id = ?1 AND s.status = 'open')`)
     .bind(userId, legal_name, entity, country, tax_form, currency, AGREEMENT_VERSION, t).run();
+  // checked again at the write itself: a final settlement or a lock that began after the checks above wins (P1-26)
+  const wrote = await env.DB.prepare('SELECT 1 FROM payout_profiles WHERE user_id = ? AND updated_at = ? AND legal_name = ? AND currency = ?').bind(userId, t, legal_name, currency).first();
+  if (!wrote) {
+    if (await env.DB.prepare("SELECT 1 FROM final_settlements WHERE user_id = ? AND status = 'open'").bind(userId).first()) throw new AppError(409, 'Your payout account cannot be changed while your final settlement is paid.', 'settlement_account_locked');
+    throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
+  }
   // a recipient unbound by the change is kept for history and deactivated at Wise by the scheduled job
   await env.DB.prepare("UPDATE payout_recipients SET replaced_at = ?1 WHERE user_id = ?2 AND replaced_at IS NULL AND id != COALESCE((SELECT wise_recipient_id FROM payout_profiles WHERE user_id = ?2), '')").bind(t, userId).run();
   return (await profileOf(env, userId))!;
@@ -358,6 +365,9 @@ export async function prepareRecipient(env: Env, s: RecipientSettings, userId: s
   return { r, type, last4: last4Of(details) || null, holder: p!.legal_name, currency, quoteId: q.id, at: now() };
 }
 
+// the profile write of applyRecipient took effect (the rows that go with it are written only then)
+const LINKED_NOW = 'EXISTS (SELECT 1 FROM payout_profiles WHERE user_id = ? AND wise_recipient_id = ? AND recipient_verified_at = ?)';
+
 /** Links a prepared recipient (bindRecipient's second half): the owner's own link, or their confirmation of a change a
  *  team member prepared. The profile is read again, so a recipient prepared for another payee or currency is refused. */
 export async function applyRecipient(env: Env, s: RecipientSettings, userId: string, prep: PreparedRecipient, api: WiseApi = wise(env)): Promise<PayoutProfile> {
@@ -404,14 +414,27 @@ export async function applyRecipient(env: Env, s: RecipientSettings, userId: str
   await env.DB.batch([
     env.DB.prepare(`UPDATE payout_profiles SET wise_recipient_id = ?, recipient_currency = ?, recipient_type = ?, recipient_summary = ?, recipient_verified_at = ?, recipient_usable_at = ?,
         recipient_country = ?, recipient_holder = ?, recipient_last4 = ?, verification_type = ?, verification_outcome = ?, verification_resolved_name = ?, verification_status = ?, verification_attempts = ?,
-        fallback_doc_reviewed_at = NULL, fallback_doc_reviewed_by = NULL, recipient_hash = ?, recipient_accept_required = ?, recipient_accept_quote = ?, updated_at = ? WHERE user_id = ?`)
+        fallback_doc_reviewed_at = NULL, fallback_doc_reviewed_by = NULL, recipient_hash = ?, recipient_accept_required = ?, recipient_accept_quote = ?, updated_at = ? WHERE user_id = ?
+        AND COALESCE(wise_recipient_id, '') = COALESCE(?, '') AND legal_name = ? AND upper(currency) = ? AND payout_locked_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM final_settlements s WHERE s.user_id = payout_profiles.user_id AND s.status = 'open')`)
       .bind(r.id, r.currency, r.type, summary.slice(0, 80), t, usable, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, attempts, r.accountHash ?? null,
-        r.verifications.some((x) => x.requiresAcceptance) ? 1 : 0, r.confirmationQuoteId ?? null, t, userId),
+        r.verifications.some((x) => x.requiresAcceptance) ? 1 : 0, r.confirmationQuoteId ?? null, t, userId,
+        old ?? null, p!.legal_name, currency),
     // keyed per creator: Wise returns the same recipient id for the same holder and account on another creator (F8)
-    env.DB.prepare(`INSERT OR REPLACE INTO payout_recipients (id, user_id, currency, type, country, holder, last4, verification_type, verification_outcome, resolved_name, verification_status, recipient_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(r.id, userId, r.currency, r.type, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, r.accountHash ?? null, t),
-    ...(old && old !== r.id ? [env.DB.prepare('UPDATE payout_recipients SET replaced_at = ? WHERE id = ? AND user_id = ? AND replaced_at IS NULL').bind(t, old, userId)] : []),
+    env.DB.prepare(`INSERT OR REPLACE INTO payout_recipients (id, user_id, currency, type, country, holder, last4, verification_type, verification_outcome, resolved_name, verification_status, recipient_hash, created_at)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${LINKED_NOW}`)
+      .bind(r.id, userId, r.currency, r.type, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, r.accountHash ?? null, t, userId, r.id, t),
+    ...(old && old !== r.id ? [env.DB.prepare(`UPDATE payout_recipients SET replaced_at = ? WHERE id = ? AND user_id = ? AND replaced_at IS NULL AND ${LINKED_NOW}`).bind(t, old, userId, userId, r.id, t)] : []),
   ]);
+  // Nothing was linked: between the checks above and this write a final settlement started, the details were locked, or
+  // the payee, currency or linked account changed (P1-26). The settlement keeps the account it started with.
+  const linked = await env.DB.prepare(`SELECT 1 FROM payout_profiles WHERE user_id = ? AND wise_recipient_id = ? AND recipient_verified_at = ?`).bind(userId, r.id, t).first();
+  if (!linked) {
+    if (await env.DB.prepare("SELECT 1 FROM final_settlements WHERE user_id = ? AND status = 'open'").bind(userId).first()) throw new AppError(409, 'Your payout account cannot be changed while your final settlement is paid.', 'settlement_account_locked');
+    const now2 = await profileOf(env, userId) as PayoutProfile & { payout_locked_at?: number | null } | null;
+    if (now2?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
+    throw new AppError(409, 'The payout details changed since this account was entered. Enter the account again.', 'payout_change_stale');
+  }
   if (old && old !== r.id) await retireRecipients(env, api).catch((err) => console.error('recipient deactivation failed', (err as Error).message));
   if (changed) await payoutActionMail(env, userId, 'account_changed', { until: usable }).catch((err) => console.error('payout account mail failed', err));
   await enqueueRisk(env, userId, 'payout account');

@@ -6970,5 +6970,6 @@
   "Verify identity": "본인 확인하기",
   "Confirm your identity before you link a payout account: a photo of your passport or ID card and a short selfie, about 3 minutes on your phone or a computer with a camera. We keep only the result; the images stay with our verification partner.": "지급 계좌를 연결하기 전에 본인 확인을 해 주세요: 여권이나 신분증 사진과 짧은 셀카로, 휴대폰이나 카메라가 있는 컴퓨터에서 약 3분 걸립니다. 저장하는 것은 결과뿐이며, 이미지는 확인 서비스 측에서 보관합니다.",
   "The amount you would receive changed. Check the new amount and confirm it.": "받으실 금액이 바뀌었습니다. 새 금액을 확인한 뒤 승인해 주세요.",
-  "Your earlier checkout could not be checked just now. Try again in a moment.": "앞서 연 결제 화면을 지금 확인할 수 없습니다. 잠시 후 다시 시도해 주세요."
+  "Your earlier checkout could not be checked just now. Try again in a moment.": "앞서 연 결제 화면을 지금 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+  "Another change to these payout details is being prepared or applied. Try again in a moment.": "다른 지급 정보 변경이 준비 중이거나 적용 중입니다. 잠시 후 다시 시도하세요."
 }

@@ -1122,6 +1122,8 @@ export const TOOLS: Tool[] = [
     }, ['project']),
     run: async (a, c) => {
       const p = await scopedProject(c, a.project), action = a.action || 'check';
+      // asking for more storage is a change to the game: dev edit, not the read access that lets a member check it (A-14)
+      if (action === 'request') assertCan(roleIn(c, p), 'push_branch', 'asking for more storage');
       if (action === 'request') return { project: p.id, ...(await requestStorage(c.env, c.user, p, a.megabytes, a.reason, c.client)), storage: await storageLine(c.env, await fresh(c, p.id)) };
       if (action !== 'check') throw bad('action must be "check" or "request".');
       const files = await listFiles(c.env, p.id), report = await storageReport(c.env, p, files);
@@ -1836,7 +1838,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
       const page = `${c.origin}/jams/${j.slug}`;
       if (a.action === 'get') {
         const entries = (await jamEntries(c.env.DB, j, c.user.id) as any[]).map((e) => ({ game: { id: e.game.id, slug: e.game.slug, title: e.game.title, author: e.game.author }, voters: e.voters, mine: e.mine, ...(e.rank !== undefined ? { rank: e.rank, overall: e.overall, scores: e.scores } : {}) }));
-        return { jam: jamView(j, c.user.id), entries, your_eligible_games: await jamEligible(c.env.DB, j, c.user.id), page };
+        return { jam: jamView(j, c.user.id), entries, your_eligible_games: (await jamEligible(c.env.DB, j, c.user.id)).filter((g: { id: string }) => isProjectAllowed(c.allowedProjects, g.id)), page };
       }
       const p = await scopedProject(c, a.project);
       if (a.action === 'enter') {
@@ -1930,7 +1932,8 @@ The whole set as one page: get_started {topic: "standards"}.`,
         const filter = CASE_FILTERS.includes(a.filter as CaseFilter) ? a.filter as CaseFilter : null;
         // one game: the owner's conversations about it, for anyone with buyer messages access on it (a team member)
         const one = a.project ? await scopedProject(c, String(a.project), 'buyers_read') : null;
-        const r = await creatorCases(c.env, one ? one.owner_id : c.user.id, { limit: 20, offset: (page - 1) * 20, filter, project: one?.id ?? null });
+        // a connection limited to some games counts and pages only those games' conversations (A-14)
+        const r = await creatorCases(c.env, one ? one.owner_id : c.user.id, { limit: 20, offset: (page - 1) * 20, filter, project: one?.id ?? null, projects: c.allowedProjects });
         const rows = r.cases.filter((x: any) => inScope(String(x.project_id)));
         return { counts: r.counts, total: r.total, page, cases: untrusted('buyer_messages', rows.map((x: any) => ({ ...x, link: link(String(x.id), one ? { owner_id: one.owner_id, project_id: one.id } : undefined) }))) };
       }
@@ -1959,7 +1962,8 @@ The whole set as one page: get_started {topic: "standards"}.`,
     }, ['action']),
     run: async (a, c) => {
       const guard = async <T>(fn: () => Promise<T>): Promise<T> => { try { return await fn(); } catch (e) { if (e instanceof BundleError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; } };
-      if (a.action === 'list') return { bundles: (await myBundles(c.env.DB, c.user.id)).map((b: any) => ({ ...b, link: `${c.origin}/bundles/${b.slug}` })) };
+      // a connection limited to some games sees only bundles made wholly of those games (A-14 / P1-28)
+      if (a.action === 'list') return { bundles: (await myBundles(c.env.DB, c.user.id)).filter((b: any) => b.games.every((g: any) => isProjectAllowed(c.allowedProjects, g.id))).map((b: any) => ({ ...b, link: `${c.origin}/bundles/${b.slug}` })) };
       // every game named must be one this connection may work on, and the user's to price
       if (Array.isArray(a.games)) for (const g of a.games) { const p = await scopedProject(c, String(g)); assertCan(roleIn(c, p), 'bundles', 'putting games in a bundle'); }
       if (a.action === 'create') { const r = await guard(() => createBundle(c.env.DB, c.user.id, a)); return { ok: true, ...r, link: `${c.origin}/bundles/${r.slug}` }; }
