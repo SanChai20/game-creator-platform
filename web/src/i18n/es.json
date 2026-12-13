@@ -6722,5 +6722,6 @@
   "This game stopped being for sale before your payment went through, so your payment is being refunded in full.": "Este juego dejó de estar a la venta antes de que se completara tu pago, así que se te está reembolsando el importe íntegro.",
   "This skill stopped being for sale before your payment went through, so your payment was refunded in full.": "Esta habilidad dejó de estar a la venta antes de que se completara tu pago, así que se te ha reembolsado el importe íntegro.",
   "This skill stopped being for sale before your payment went through, so your payment is being refunded in full.": "Esta habilidad dejó de estar a la venta antes de que se completara tu pago, así que se te está reembolsando el importe íntegro.",
-  "Your checkout is already opening. Try again in a moment.": "Tu pago ya se está abriendo. Vuelve a intentarlo en un momento."
+  "Your checkout is already opening. Try again in a moment.": "Tu pago ya se está abriendo. Vuelve a intentarlo en un momento.",
+  "Could not check past sales, so the commission was not changed. Try again.": "No se pudieron comprobar las ventas anteriores, así que la comisión no se cambió. Vuelve a intentarlo."
 }

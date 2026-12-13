@@ -109,10 +109,11 @@ export const CLOSED_SINCE = Date.parse('2026-12-13T04:30:00Z');
 async function playTimes(env: Env, userId: string, projectIds: string[], limitS: number, at = now()): Promise<Map<string, { played: number; unconfirmed: number }>> {
   const out = new Map<string, { played: number; unconfirmed: number }>();
   if (!projectIds.length) return out;
-  const r = await env.DB.prepare(`SELECT project_id, started_at, seen_at, gap_ms, last_beat_at, closed FROM plays WHERE user_id = ? AND env = 'live' AND project_id IN (${projectIds.map(() => '?').join(',')})`)
-    .bind(userId, ...projectIds).all<{ project_id: string; started_at: number; seen_at: number | null; gap_ms: number; last_beat_at: number; closed: number }>();
-  const by = new Map<string, typeof r.results>();
-  for (const x of r.results) { const l = by.get(x.project_id); if (l) l.push(x); else by.set(x.project_id, [x]); }
+  type Row = { project_id: string; started_at: number; seen_at: number | null; gap_ms: number; last_beat_at: number; closed: number };
+  const rows = (await inParts(projectIds, (part) => env.DB.prepare(`SELECT project_id, started_at, seen_at, gap_ms, last_beat_at, closed FROM plays WHERE user_id = ? AND env = 'live' AND project_id IN (${part.map(() => '?').join(',')})`)
+    .bind(userId, ...part).all<Row>())).flat();
+  const by = new Map<string, Row[]>();
+  for (const x of rows) { const l = by.get(x.project_id); if (l) l.push(x); else by.set(x.project_id, [x]); }
   const limitMs = limitS * 1000;
   for (const [pid, rows] of by) {
     const unconfirmed = rows.reduce((n, x) => n + Math.max(0, x.last_beat_at - (x.seen_at ?? x.started_at)) / 1000, 0);
@@ -122,6 +123,15 @@ async function playTimes(env: Env, userId: string, projectIds: string[], limitS:
     const lostTail = low < limitMs && rows.some((x) => !x.closed && x.seen_at !== null && x.started_at >= CLOSED_SINCE && Math.max(x.seen_at, x.last_beat_at) < at - SILENT_GRACE_MS);
     out.set(pid, { played: Math.floor(low / 1000), unconfirmed: silent >= SILENT_SESSIONS || gapsMatter || lostTail ? Number.MAX_SAFE_INTEGER : Math.round(unconfirmed) });
   }
+  return out;
+}
+
+/** D1 binds at most 100 parameters to a statement (external review 2026-12-13: a buyer with 100 games made the play-time
+ *  query bind 101 and fail). A list of ids is queried PART_IDS at a time, leaving room for the other parameters. */
+const PART_IDS = 90;
+async function inParts<T>(ids: string[], q: (part: string[]) => Promise<{ results: T[] }>): Promise<T[][]> {
+  const out: T[][] = [];
+  for (let i = 0; i < ids.length; i += PART_IDS) out.push((await q(ids.slice(i, i + PART_IDS))).results);
   return out;
 }
 
@@ -143,11 +153,11 @@ export async function refundStates(env: Env, s: RS & Limits, userId: string, pur
   const pids = [...new Set(purchases.map((p) => p.project_id))];
   const [times, reqs, refunded, acct] = await Promise.all([
     playTimes(env, userId, pids, s.refund_max_play_minutes * 60, at),
-    env.DB.prepare(`SELECT ${REQ_COLS} FROM refund_requests WHERE purchase_id IN (${purchases.map(() => '?').join(',')})`).bind(...purchases.map((p) => p.id)).all<RefundRequestInfo & { purchase_id: string }>(),
+    inParts(purchases.map((p) => p.id), (part) => env.DB.prepare(`SELECT ${REQ_COLS} FROM refund_requests WHERE purchase_id IN (${part.map(() => '?').join(',')})`).bind(...part).all<RefundRequestInfo & { purchase_id: string }>()).then((x) => ({ results: x.flat() })),
     // a gift that was given back (a friend's duplicate payment, a Stripe-side refund) is not this player's own refund, and
     // neither is a second payment given back at once (duplicate = 1, audit H3)
     // and neither is a refund the platform made on its own (an admin's correction, a game taken down: audit E05)
-    env.DB.prepare(`SELECT p.id, p.project_id FROM purchases p WHERE p.user_id = ? AND p.status = 'refunded' AND p.gifted_by IS NULL AND p.duplicate = 0 AND NOT ${PLATFORM_REFUND} AND p.project_id IN (${pids.map(() => '?').join(',')})`).bind(userId, ...pids).all<{ id: string; project_id: string }>(),
+    inParts(pids, (part) => env.DB.prepare(`SELECT p.id, p.project_id FROM purchases p WHERE p.user_id = ? AND p.status = 'refunded' AND p.gifted_by IS NULL AND p.duplicate = 0 AND NOT ${PLATFORM_REFUND} AND p.project_id IN (${part.map(() => '?').join(',')})`).bind(userId, ...part).all<{ id: string; project_id: string }>()).then((x) => ({ results: x.flat() })),
     accountReview(env, s, userId, at),
   ]);
   const reqOf = new Map(reqs.results.map(({ purchase_id, ...r }) => [purchase_id, r]));

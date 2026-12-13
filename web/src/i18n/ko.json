@@ -6723,5 +6723,6 @@
   "This game stopped being for sale before your payment went through, so your payment is being refunded in full.": "결제가 완료되기 전에 이 게임의 판매가 중단되어 결제 금액을 전액 환불하고 있습니다.",
   "This skill stopped being for sale before your payment went through, so your payment was refunded in full.": "결제가 완료되기 전에 이 스킬의 판매가 중단되어 결제 금액이 전액 환불되었습니다.",
   "This skill stopped being for sale before your payment went through, so your payment is being refunded in full.": "결제가 완료되기 전에 이 스킬의 판매가 중단되어 결제 금액을 전액 환불하고 있습니다.",
-  "Your checkout is already opening. Try again in a moment.": "결제 화면을 여는 중입니다. 잠시 후 다시 시도해 주세요."
+  "Your checkout is already opening. Try again in a moment.": "결제 화면을 여는 중입니다. 잠시 후 다시 시도해 주세요.",
+  "Could not check past sales, so the commission was not changed. Try again.": "과거 판매를 확인할 수 없어 수수료를 변경하지 않았습니다. 다시 시도해 주세요."
 }

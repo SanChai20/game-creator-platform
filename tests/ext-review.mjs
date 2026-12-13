@@ -285,3 +285,92 @@ test('one Wise credit delivered again under a new delivery id is not matched to 
   assert.equal(C.creditKey(noStep, 5000), 'ref:BNK-1:2026-12-13T10:00:00Z:5000');
   balanced(env);
 });
+
+// ---- risk controls and the ledger ------------------------------------------------------------------------------------
+
+const RA = await import('../src/risk-admin.ts');
+
+test('a first content finding holds what is left of a sale only partly withdrawn (£70 of £170), not only later sales', async () => {
+  const env = await wiseWorld();
+  env.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g2', 'u_maker', 'g2', 'Other', 'live', 1000, 0, 0)");
+  await E.recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 20000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_big', paymentIntent: 'pi_big' });
+  env.DB.sql.exec("UPDATE creator_ledger SET amount_cents = 17000, available_at = 0, created_at = 1"); env.DB.sql.exec("UPDATE purchases SET created_at = 1");
+  // £100 of it withdrawn and sent
+  env.DB.sql.exec("INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, final, requested_at, updated_at, funded_at, sent_at) VALUES ('po_1', 'u_maker', 10000, 0, 10000, 'sent', 'r1', 'GBP', 0, 2, 3, 3, 3)");
+  env.DB.sql.exec("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'payout', -10000, 'po_1', 'Withdrawal', 2, 2, 'gbp', 'payout:po_1')");
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 7000);
+  const r = await RA.riskAction(env, S, 'admin', 'u_maker', { action: 'finding', finding: 'content_first', game: 'g1', note: 'policy breach' });
+  assert.equal(r.held, 1, 'the partly withdrawn sale is held');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 0, 'its remaining £70 is no longer available');
+});
+
+test('a commission change from 8% to 12% is refused when the past-sales look-up times out, not applied', async () => {
+  const env = await sale();
+  const ST = await import('../src/settings.ts');
+  await ST.putSettings(env, { platform_fee_percent: 8 });
+  env.DB.sql.exec("INSERT INTO orders (id, user_id, kind, currency, list_pence, amount_pence, commission_bps, fee_policy, platform_pence, creator_pence, status, created_at) VALUES ('o1', 'u_buyer', 'game', 'gbp', 1000, 1000, 800, 'v7.3', 80, 920, 'paid', 0)");
+  await assert.rejects(ST.putSettings(env, { platform_fee_percent: 12 }), /notice/, 'refused when the look-up answers');
+  const prep = env.DB.prepare;
+  env.DB.prepare = (q) => /FROM orders WHERE status != 'open'/.test(q) ? { first: async () => { throw new Error('D1_ERROR: timeout'); } } : prep(q);
+  await assert.rejects(ST.putSettings(env, { platform_fee_percent: 12 }), (e) => e.code === 'commission_check_failed');
+  env.DB.prepare = prep;
+  assert.equal((await ST.getSettings(env, true)).platform_fee_percent, 8);
+});
+
+test('a legacy USD sale partly refunded reduces the creator\'s USD share; the new-creator reserve never counts USD as pence', async () => {
+  const env = await wiseWorld();
+  env.DB.sql.exec("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, currency) VALUES ('pur_usd', 'u_buyer', 'g1', 'u_maker', 1000, 150, 850, 'stripe', 'cs_usd', 'pi_usd', 'paid', 0, 'usd')");
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'sale', 850, 'pur_usd', 'Sale', 0, ?, 'usd', 'sale:pur_usd')").run(Date.now());
+  assert.equal(await E.partialRefund(env, 'pi_usd', 400), true);
+  const usd = env.DB.sql.prepare("SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE ref = 'pur_usd' AND currency = 'usd'").get().n;
+  assert.equal(usd, 850 - 340);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE ref = 'pur_usd' AND currency = 'gbp'").get().n, 0, 'nothing in GBP');
+  assert.equal((await P.newCreatorReserve(env, { new_creator_days: 60, new_creator_reserve_percent: 10, new_creator_reserve_days: 30 }, 'u_maker')).reserve, 0, 'no GBP sales, no GBP reserve');
+  // a sale recorded in another currency as evidence only (no share credited) gets no share taken back either
+  env.DB.sql.exec("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, currency) VALUES ('pur_eur', 'u_maker2', 'g1', 'u_maker', 1000, 150, 850, 'stripe', 'cs_eur', 'pi_eur', 'paid', 0, 'eur')");
+  await E.partialRefund(env, 'pi_eur', 400);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE ref = 'pur_eur'").get().n, 0);
+});
+
+// ---- queries and recovery --------------------------------------------------------------------------------------------
+
+test('a buyer with 101 games: the refund state query binds at most 100 parameters (D1\'s limit)', async () => {
+  const env = await sale();
+  const list = [];
+  for (let i = 0; i < 101; i++) {
+    env.DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES (?, 'u_maker', ?, 'G', 'live', 1000, 0, 0)").run('gx' + i, 'gx' + i);
+    list.push({ id: 'px' + i, user_id: 'u_buyer', project_id: 'gx' + i, owner_id: 'u_maker', price_cents: 1000, fee_cents: 150, net_cents: 850, provider: 'stripe', payment_intent: 'pi_x' + i, status: 'paid', created_at: Date.now() });
+  }
+  const prep = env.DB.prepare;
+  env.DB.prepare = (q) => { const s = prep(q), wrap = (st) => ({ ...st, bind: (...a) => { if (a.length > 100) throw new Error(`D1_ERROR: too many SQL variables (${a.length})`); return wrap(st.bind(...a)); } }); return wrap(s); };
+  const states = await R.refundStates(env, { refund_window_hours: 24, refund_max_play_minutes: 10 }, 'u_buyer', list);
+  assert.equal(states.size, 101);
+});
+
+test('a Worker stopped right after a refund was booked: the buyer\'s open session is already ended', async () => {
+  const env = await sale();
+  const t = Date.now();
+  env.DB.sql.prepare("INSERT INTO plays (id, project_id, version, user_id, env, kind, started_at, last_beat_at) VALUES ('pl1', 'g1', 1, 'u_buyer', 'live', 'player', ?, ?)").run(t - 60000, t);
+  // the stop: everything after the refund's own write fails
+  const prep = env.DB.prepare;
+  env.DB.prepare = (q) => /^SELECT 1 FROM purchases WHERE user_id = \? AND project_id = \? AND status = 'paid'$/.test(q) ? { bind: () => ({ first: async () => { throw new Error('worker stopped'); } }) } : prep(q);
+  await assert.rejects(E.refundPurchase(env, { id: row(env).id }), /worker stopped/);
+  env.DB.prepare = prep;
+  assert.equal(row(env).status, 'refunded');
+  assert.equal(env.DB.sql.prepare("SELECT login_id FROM plays WHERE id = 'pl1'").get().login_id, 'revoked');
+});
+
+test('a quote refresh left waiting with nothing reserved (the Worker stopped before the authorisation) does not block the next withdrawal', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
+  for (let i = 0; i < 12; i++) await sellW(env);
+  env.DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
+  const q = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+  // the refresh wrote 'reauth' with a new quote, then the Worker stopped; that quote expired too
+  env.DB.sql.prepare("UPDATE payouts SET status = 'reauth', quote_expires_at = 1 WHERE id = ?").run(q.id);
+  const again = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+  assert.notEqual(again.id, q.id);
+  assert.equal(payout(env, q.id).status, 'canceled');
+  balanced(env);
+});

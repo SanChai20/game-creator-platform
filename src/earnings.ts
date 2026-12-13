@@ -292,6 +292,7 @@ async function reverseOnce(env: Env, item: Item, where: { paymentIntent?: string
       .bind(p.owner_id, kind, p.id, status === 'refunded' ? 'Refunded sale' : 'Disputed sale (chargeback)', t, CURRENCY, tok, `${ev}:${p.id}`),
     ...(gbp && rest.gross > 0 ? journal(env, p.id, ev, [['creator_payable', rest.creator], ['platform_commission', rest.platform], ['tax_payable', rest.tax], ['platform_subsidy', -rest.subsidy], ['stripe_clearing', -(rest.creator + rest.platform + rest.tax - rest.subsidy)]], { guard, at: t }) : []),
     ...(disputed ? [] : [env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)]),
+    ...(disputed || item !== 'game' ? [] : [endAccessStmt(env, p, t, tok)]),
     // an open refund request for this sale is settled by it: refunded (by the request, an admin or the Stripe Dashboard),
     // or closed when the buyer disputed the charge instead
     env.DB.prepare("UPDATE refund_requests SET status = ?, decided_at = COALESCE(decided_at, ?), decided_by = COALESCE(decided_by, 'payment') WHERE purchase_id = ? AND status IN ('pending', 'refunding') AND EXISTS (SELECT 1 FROM purchases WHERE id = ? AND refund_token = ?)")
@@ -317,6 +318,7 @@ async function refundDisputed(env: Env, item: Item, p: SaleRow): Promise<boolean
   const it = ITEM[item], t = now(), tok = crypto.randomUUID();
   const [upd] = await env.DB.batch([
     env.DB.prepare(`UPDATE ${it.table} SET status = 'refunded', refunded_at = ?, refund_token = ?, refunded_cents = price_cents, dispute_open_at = NULL WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL`).bind(t, tok, p.id),
+    ...(item === 'game' ? [endAccessStmt(env, p, t, tok)] : []),
     // anything still credited for the sale (there should be nothing) is taken back as for any full refund
     env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
         SELECT ?1, 'refund', -SUM(amount_cents), ?2, 'Refunded sale', MAX(MAX(available_at), ?3), ?3, COALESCE(MIN(currency), ?4), ?6 FROM creator_ledger WHERE ref = ?2
@@ -328,6 +330,15 @@ async function refundDisputed(env: Env, item: Item, p: SaleRow): Promise<boolean
   ]);
   if (upd.meta.changes && item === 'game') await endAccess(env, p, t);
   return !!upd.meta.changes;
+}
+
+/** The buyer's open sessions of a game end in the same write that ends the sale (external review 2026-12-13): a Worker
+ *  stopped between the refund and endAccess left them playing, and nothing came back to end them. Guarded on the sale's
+ *  change (`tok`) and on the buyer owning no other paid copy, as endAccess checks. */
+function endAccessStmt(env: Env, p: { id: string; user_id: string; project_id: string }, t: number, tok: string) {
+  return env.DB.prepare(`UPDATE plays SET login_id = 'revoked' WHERE user_id = ?1 AND project_id = ?2 AND env = 'live' AND kind = 'player' AND last_beat_at > ?3
+      AND EXISTS (SELECT 1 FROM purchases WHERE id = ?4 AND refund_token = ?5) AND NOT EXISTS (SELECT 1 FROM purchases WHERE user_id = ?1 AND project_id = ?2 AND status = 'paid')`)
+    .bind(p.user_id, p.project_id, t - 7 * 3600_000, p.id, tok);
 }
 
 /** A refunded or lost-dispute game ends the buyer's open play sessions at once (audit L7), unless they own it another way
@@ -435,6 +446,7 @@ export async function disputeLost(env: Env, paymentIntent: string, disputeId?: s
     const t = now(), tok = crypto.randomUUID();
     const [r] = await env.DB.batch([
       env.DB.prepare(`UPDATE ${it.table} SET status = 'dispute_lost', refunded_at = ?, refund_token = ? WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL`).bind(t, tok, p.id),
+      ...(item === 'game' ? [endAccessStmt(env, p, t, tok)] : []),
       env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok),
       env.DB.prepare(`UPDATE orders SET status = 'dispute_lost' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok),
     ]);
@@ -754,9 +766,12 @@ async function partialOnce(env: Env, paymentIntent: string, refundedCents: numbe
     const key = `${want}:${tok.slice(0, 8)}`, back = dc < 0;
     const [upd] = await env.DB.batch([
       env.DB.prepare(`UPDATE ${it.table} SET refunded_cents = ?, refund_token = ? WHERE id = ? AND refunded_cents = ? AND status = 'paid' AND dispute_open_at IS NULL`).bind(want, tok, p.id, p.refunded_cents || 0),
-      ...(p.currency === CURRENCY && dc !== 0 ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
-          SELECT ?, ?, ?, ?, ?, MAX(COALESCE((SELECT MAX(available_at) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), 0), ?), ?, ?, ? WHERE ${guard.sql}`)
-        .bind(p.owner_id, back ? 'refund_failed' : 'partial_refund', -dc, p.id, back ? 'Refund failed, share restored' : 'Partly refunded sale', p.id, t, t, CURRENCY, `partial_refund:${key}:${p.id}`, ...guard.args)] : []),
+      // in the currency the share was credited in (external review 2026-12-13): a sale from before the GBP switch is
+      // reduced in its own currency, as its full refund already was, never left at its whole share
+      ...(dc !== 0 ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
+          SELECT ?, ?, ?, ?, ?, MAX(COALESCE((SELECT MAX(available_at) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), 0), ?), ?, COALESCE((SELECT MIN(currency) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), ?), ? WHERE ${guard.sql}
+          AND (SELECT COUNT(DISTINCT currency) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})) = 1`)
+        .bind(p.owner_id, back ? 'refund_failed' : 'partial_refund', -dc, p.id, back ? 'Refund failed, share restored' : 'Partly refunded sale', p.id, t, t, p.id, String(p.currency || CURRENCY).toLowerCase(), `partial_refund:${key}:${p.id}`, ...guard.args, p.id)] : []),
       ...(p.currency === CURRENCY ? journal(env, p.id, `partial_refund:${key}`, [['creator_payable', dc], ['platform_commission', dp], ['tax_payable', dt], ['platform_subsidy', -ds], ['stripe_clearing', -(dc + dp + dt - ds)]], { guard, at: t }) : []),
       env.DB.prepare(`UPDATE orders SET status = 'partially_refunded' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok),
     ]);

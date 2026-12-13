@@ -6723,5 +6723,6 @@
   "This game stopped being for sale before your payment went through, so your payment is being refunded in full.": "お支払いが完了する前にこのゲームの販売が終了したため、お支払いを全額返金しています。",
   "This skill stopped being for sale before your payment went through, so your payment was refunded in full.": "お支払いが完了する前にこのスキルの販売が終了したため、お支払いは全額返金されました。",
   "This skill stopped being for sale before your payment went through, so your payment is being refunded in full.": "お支払いが完了する前にこのスキルの販売が終了したため、お支払いを全額返金しています。",
-  "Your checkout is already opening. Try again in a moment.": "お支払い画面を開いています。しばらくしてからもう一度お試しください。"
+  "Your checkout is already opening. Try again in a moment.": "お支払い画面を開いています。しばらくしてからもう一度お試しください。",
+  "Could not check past sales, so the commission was not changed. Try again.": "過去の販売を確認できなかったため、手数料は変更されていません。もう一度お試しください。"
 }

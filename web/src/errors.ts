@@ -583,6 +583,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "api.checkout_opening": (p) => t("Your checkout is already opening. Try again in a moment.", "你的结账页面正在打开，请稍后再试。", p),
   "api.sale_prohibited": (p) => t("Paid purchases are not available in your country or region.", "你所在的国家或地区不提供付费购买。", p),
   "payouts.country_closed": (p) => t("Payouts are not available in this country yet. The Creator Earnings and Payout Policy lists where we can pay.", "该国家/地区暂不支持收款。《创作者收益与付款政策》列出了我们可以付款的地区。", p),
+  "settings.commission_check_failed": (p) => t("Could not check past sales, so the commission was not changed. Try again.", "无法核对过往销售，佣金未更改。请重试。", p),
   "settings.commission_notice": (p) => t("Commission rates change with notice: set the new rates and the date they apply from (at least 30 days ahead) under Commission change.", "佣金费率的变更须提前通知：请在“佣金变更”中设置新费率及生效日期（至少提前 30 天）。", p),
   "settings.commission_date": (p) => t("Enter the date the new commission applies from as YYYY-MM-DD.", "请以 YYYY-MM-DD 格式填写新佣金的生效日期。", p),
   "settings.commission_announced": (p) => t("This commission change has already been announced. Clear the date to cancel it, then schedule a new one.", "该佣金变更已经公布。请先清空日期以取消，再安排新的变更。", p),

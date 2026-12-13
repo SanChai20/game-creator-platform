@@ -415,8 +415,10 @@ export async function newCreatorReserve(env: Env, s: Pick<Settings, 'new_creator
   const isNew = !first || first > at - Math.max(0, s.new_creator_days) * 86400000;
   if (!isNew || !(s.new_creator_reserve_percent > 0)) return { isNew, reserve: 0 };
   // each sale keeps the share for its own period after the sale; what was already reversed (refund, dispute) is not kept twice
-  const r = await env.DB.prepare(`SELECT COALESCE(SUM(MAX(0, (SELECT SUM(x.amount_cents) FROM creator_ledger x WHERE x.ref = l.ref AND x.user_id = l.user_id))), 0) AS n
-      FROM creator_ledger l WHERE l.user_id = ? AND l.kind IN ('sale', 'skill_sale') AND l.created_at > ?`).bind(userId, at - Math.max(0, s.new_creator_reserve_days) * 86400000).first<{ n: number }>();
+  // GBP only, like the balance it is kept from (external review 2026-12-13: a sale credited in USD before the GBP switch
+  // was added to the reserve as if its cents were pence)
+  const r = await env.DB.prepare(`SELECT COALESCE(SUM(MAX(0, (SELECT SUM(x.amount_cents) FROM creator_ledger x WHERE x.ref = l.ref AND x.user_id = l.user_id AND x.currency = ?3))), 0) AS n
+      FROM creator_ledger l WHERE l.user_id = ?1 AND l.kind IN ('sale', 'skill_sale') AND l.created_at > ?2 AND l.currency = ?3`).bind(userId, at - Math.max(0, s.new_creator_reserve_days) * 86400000, CURRENCY).first<{ n: number }>();
   return { isNew, reserve: Math.round((r?.n || 0) * Math.min(100, s.new_creator_reserve_percent) / 100) };
 }
 
@@ -516,6 +518,11 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
   if (!Number.isInteger(amount) || amount <= 0) throw bad('Enter the amount to withdraw, in pounds.');
   // a quote nobody authorised within its life is dropped, so it never blocks a new request
   await env.DB.prepare("UPDATE payouts SET status = 'canceled', closed_at = ?1, updated_at = ?1, note = 'Quote not authorised' WHERE user_id = ?2 AND status = 'quoted' AND quote_expires_at < ?1").bind(t, userId).run();
+  // so is a refreshed quote left waiting with nothing reserved (external review 2026-12-13: a Worker stopped between the
+  // refresh and the authorisation left the withdrawal in 'reauth' for good, and every new request was refused as in
+  // progress). One that holds its reservation is the creator's to confirm or cancel, and the run ends it after its period.
+  await env.DB.prepare(`UPDATE payouts SET status = 'canceled', closed_at = ?1, updated_at = ?1, note = 'Quote not authorised' WHERE user_id = ?2 AND status = 'reauth' AND quote_expires_at < ?1 AND action_due_at IS NULL
+      AND wise_transfer_id IS NULL AND funded_at IS NULL AND NOT EXISTS (SELECT 1 FROM creator_ledger WHERE event_key = 'payout:' || payouts.id)`).bind(t, userId).run();
   if (await env.DB.prepare(`SELECT 1 FROM payouts WHERE user_id = ? AND status IN ${OPEN}`).bind(userId).first())
     throw new AppError(409, 'A withdrawal is already in progress. You can ask for the next one when it has been sent.', 'payout_open');
   const bal = await withdrawable(env, s, userId, t);
