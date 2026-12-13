@@ -38,10 +38,19 @@ type Ctx = ExecutionContext;
  *  logged an error, and its accounts are @example.com anyway. Mail goes to this outbox instead (the last 200, per
  *  isolate), read with GET /t/mail. deploy.sh leaves the EMAIL binding out, so Durable Objects skip mail quietly. */
 const outbox: { at: number; to: string; subject: string; text: string }[] = [];
-const testMail: NonNullable<Env['EMAIL']> = {
-  async send(m) { outbox.push({ at: Date.now(), to: m.to, subject: m.subject, text: m.text }); if (outbox.length > 200) outbox.shift(); return { messageId: 'paytest-' + outbox.length }; },
-};
-const withOutbox = (env: Env): Env => ({ ...env, EMAIL: testMail });
+/** Also kept in D1 (paytest_mail, the last 500), so /t/mail sees mail sent by any isolate: a sign-in code asked for from
+ *  a browser is usually sent by another isolate than the one that answers /t/mail. */
+const MAIL_TABLE = 'CREATE TABLE IF NOT EXISTS paytest_mail (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, to_addr TEXT NOT NULL, subject TEXT NOT NULL, text TEXT NOT NULL)';
+const testMail = (db: D1Database): NonNullable<Env['EMAIL']> => ({
+  async send(m) {
+    const row = { at: Date.now(), to: m.to, subject: m.subject, text: m.text };
+    outbox.push(row); if (outbox.length > 200) outbox.shift();
+    const put = () => db.batch([db.prepare('INSERT INTO paytest_mail (at, to_addr, subject, text) VALUES (?, ?, ?, ?)').bind(row.at, row.to, row.subject, row.text), db.prepare('DELETE FROM paytest_mail WHERE id <= (SELECT MAX(id) - 500 FROM paytest_mail)')]);
+    await put().catch(async () => { await db.prepare(MAIL_TABLE).run(); await put(); }).catch((e) => console.warn('paytest mail not stored', (e as Error).message));
+    return { messageId: 'paytest-' + outbox.length };
+  },
+});
+const withOutbox = (env: Env): Env => ({ ...env, EMAIL: testMail(env.DB) });
 
 const J = (body: unknown, status = 200) => new Response(JSON.stringify(body, null, 1), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const key = (env: Env) => String((env as unknown as { PAYTEST_KEY?: string }).PAYTEST_KEY || '');
@@ -580,7 +589,11 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
   // what the payout run adds to the reserve floor for open disputes and early fraud warnings (src/payouts.ts disputeExposure)
   if (p === 'exposure') return J({ exposure: await disputeExposure(env, await getSettings(env)) });
   if (p === 'state') return J(await state(env, url.searchParams));
-  if (p === 'mail' && m === 'GET') return J({ mail: outbox.slice().reverse() });
+  if (p === 'mail' && m === 'GET') {
+    await env.DB.prepare(MAIL_TABLE).run();
+    const rows = (await env.DB.prepare('SELECT at, to_addr AS "to", subject, text FROM paytest_mail ORDER BY id DESC LIMIT 200').all()).results;
+    return J({ mail: rows.length ? rows : outbox.slice().reverse() });
+  }
   if (p === 'mature' && m === 'POST') {
     // moves the creator's unheld earnings to "available now": the hold period itself is asserted by the tests on
     // available_at; this only saves waiting 14 days before a withdrawal can be tried
