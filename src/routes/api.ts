@@ -1877,7 +1877,9 @@ api.get('/media/*', async (c) => {
   return new Response(obj.body, { status: part ? 206 : 200, headers: {
     ...(motion ? { 'accept-ranges': 'bytes' } : {}),
     ...(part ? { 'content-range': `bytes ${part.offset}-${part.offset + part.length - 1}/${obj.size}`, 'content-length': String(part.length) } : {}),
-    'content-type': type, 'cache-control': published ? 'public, max-age=3600' : 'private, no-store', etag: obj.httpEtag,
+    // A cover's or picture's name changes whenever it is replaced, so a copy stays right: browsers keep it a day and
+    // refresh it behind that for a week. Not longer, so a picture taken down stops showing within days.
+    'content-type': type, 'cache-control': published ? (motion ? 'public, max-age=3600' : 'public, max-age=86400, stale-while-revalidate=604800') : 'private, no-store', etag: obj.httpEtag,
     'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox",
     // loadable by a cross-origin isolated page (a game that needs threads, src/index.ts withIsolation) and its frame
     'cross-origin-resource-policy': published ? 'cross-origin' : 'same-origin',

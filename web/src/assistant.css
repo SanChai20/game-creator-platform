@@ -43,7 +43,8 @@
 .as-draft p { margin: 0; font-size: var(--fs-sm); }
 .as-typing { margin: 0; font-size: var(--fs-sm); }
 .as-typing span { display: inline-block; animation: as-dots 1.2s steps(4) infinite; overflow: hidden; vertical-align: bottom; width: 1.2em; }
-@keyframes as-dots { from { width: 0; } to { width: 1.2em; } }
+/* the dots are uncovered left to right by a clip, not a changing width, so the line is not laid out again each step */
+@keyframes as-dots { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
 @media (prefers-reduced-motion: reduce) { .as-typing span { animation: none; } }
 .as-note { text-align: center; font-size: var(--fs-xs); margin: 0; }
 .as-error { margin: 0; padding: 9px 12px; border-radius: 12px; background: rgb(var(--bad-rgb) / .1); color: var(--bad); font-size: var(--fs-sm); }

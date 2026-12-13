@@ -227,7 +227,7 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
         </div>
         <Link to={to} className={'art' + (tall ? ' is-portrait' : '')} aria-label={g.title}>
           {g.cover && !tall && <img className="art-bg" src={g.cover} alt="" aria-hidden="true" decoding="async" />}
-          {tall && g.portrait ? <CoverImg g={g} src={g.portrait} lazy={false} /> : g.cover ? <CoverImg g={g} src={g.cover} lazy={false} /> : <span className="hc-cover-fallback" title={g.title} style={coverFit(g.title)}><span>{g.title}</span></span>}
+          {tall && g.portrait ? <CoverImg g={g} src={g.portrait} first /> : g.cover ? <CoverImg g={g} src={g.cover} first /> : <span className="hc-cover-fallback" title={g.title} style={coverFit(g.title)}><span>{g.title}</span></span>}
           {g.cover && !(tall && g.portrait) && <CoverMotion key={g.slug} src={g.cover_video} mature={g.mature} />}
           <MatureTag g={g} />
           {(g.playing ?? 0) > 0 ? (

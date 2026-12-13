@@ -2,43 +2,80 @@
 // signed-in page waits for the session. Every branch is the page's own skeleton, the one the page itself shows while
 // its data loads (or the page itself, drawn without its data), so the outline does not change shape when the page
 // takes over. A page that cannot draw without the app's settings gets a plain text outline.
-import { HomeSkeleton } from './pages/Home';
-import { Browse } from './pages/Browse';
-import { Categories, Category } from './pages/Categories';
-import { QueueSkeleton } from './pages/Queue';
-import { GameSkeleton } from './pages/Game';
-import { CreatorPageSkeleton } from './pages/Creator';
-import { ProfileSkeleton } from './pages/Profile';
-import { LibrarySkeleton } from './pages/Library';
-import { TeamProjectSkeleton, TeamSkeleton } from './pages/Team';
-import { ConsoleSkeleton } from './pages/Console';
-import { EarningsSkeleton } from './pages/Earnings';
-import { DocsSkeleton } from './pages/DocsSkeleton';
-import { LicenseSkeleton } from './pages/License';
-import { WorkbenchSkeleton } from './pages/Workbench';
-import { AnalyticsSkeleton } from './pages/Analytics';
-import { ProjectSkeleton } from './pages/Project';
-import { AdminSkeleton } from './pages/Admin';
-import { AccountSkeleton } from './pages/Account';
-import { PurchasesSkeleton } from './pages/Purchases';
-import { GiftsSkeleton } from './pages/Gifts';
-import { CreatorStore, SkillPageSkeleton } from './pages/CreatorStore';
-import { AuthSkeleton, VerifySkeleton } from './pages/Auth';
-import { DeviceSkeleton } from './pages/Device';
-import { LEGAL_DOCS, LegalSkeleton, type LegalDoc } from './pages/Legal';
-import { Download } from './pages/Download';
-import { JamSkeleton, JamsSkeleton } from './jam-ui';
-import { CollectionSkeleton, CollectionsSkeleton } from './collection-ui';
-import { BundleSkeleton } from './bundle-ui';
-import { ClipSkeleton, ClipsSkeleton } from './clip-ui';
-import { PlaytestSkeleton } from './playtest-ui';
-import { RedeemSkeleton } from './coupon-ui';
-import { BigScreenSkeleton } from './bigscreen';
+//
+// Each skeleton comes from its page's own module, loaded on demand (the same chunk the page itself needs), so this file
+// does not pull every page of every site into the first download. `warmRouteSkeleton` starts the current path's module
+// before the first render; `L` draws nothing until its module is in.
+import { useEffect, useState, type ReactNode } from 'react';
+import { LEGAL_DOCS, type LegalDoc } from './legal-docs';
 import { LangPicker, ThemeSwitch } from './prefs-ui';
 import { Skeleton, SkHeader, SkText } from './ui/skeleton';
 import { currentSite, type Site } from './site';
 import type { Me } from './lib';
-import type { ReactNode } from 'react';
+
+const Account = () => import('./pages/Account');
+const Admin = () => import('./pages/Admin');
+const Analytics = () => import('./pages/Analytics');
+const Auth = () => import('./pages/Auth');
+const Bigscreen = () => import('./bigscreen');
+const Browse = () => import('./pages/Browse');
+const Bundle = () => import('./bundle-ui');
+const Categories = () => import('./pages/Categories');
+const Clip = () => import('./clip-ui');
+const Collection = () => import('./collection-ui');
+const Console = () => import('./pages/Console');
+const Coupon = () => import('./coupon-ui');
+const Creator = () => import('./pages/Creator');
+const CreatorStore = () => import('./pages/CreatorStore');
+const Device = () => import('./pages/Device');
+const DocsSkeleton = () => import('./pages/DocsSkeleton');
+const Download = () => import('./pages/Download');
+const Earnings = () => import('./pages/Earnings');
+const Game = () => import('./pages/Game');
+const Gifts = () => import('./pages/Gifts');
+const Home = () => import('./pages/Home');
+const Jam = () => import('./jam-ui');
+const Legal = () => import('./pages/Legal');
+const Library = () => import('./pages/Library');
+const License = () => import('./pages/License');
+const Playtest = () => import('./playtest-ui');
+const Profile = () => import('./pages/Profile');
+const Project = () => import('./pages/Project');
+const Purchases = () => import('./pages/Purchases');
+const Queue = () => import('./pages/Queue');
+const Team = () => import('./pages/Team');
+const Workbench = () => import('./pages/Workbench');
+
+type Loader<M> = () => Promise<M>;
+const loaded = new Map<Loader<unknown>, unknown>(), loading = new Map<Loader<unknown>, Promise<unknown>>();
+function load<M>(from: Loader<M>): Promise<M> {
+  let p = loading.get(from) as Promise<M> | undefined;
+  if (!p) {
+    p = from().then((m) => { loaded.set(from, m); return m; });
+    p.catch(() => loading.delete(from));
+    loading.set(from, p);
+  }
+  return p;
+}
+interface Lazy<M> { from: Loader<M>; to: (m: M) => ReactNode }
+/** A skeleton drawn from its page's module once that module has loaded. */
+function L<M>({ from, to }: Lazy<M>) {
+  const [m, setM] = useState(() => loaded.get(from) as M | undefined);
+  useEffect(() => {
+    if (m) return;
+    let live = true;
+    load(from).then((x) => { if (live) setM(() => x); }, () => {});
+    return () => { live = false; };
+  }, [from, m]);
+  return m ? <>{to(m)}</> : null;
+}
+
+/** Starts loading the module of a path's skeleton, so the first render already has it. Never rejects. */
+export function warmRouteSkeleton(path: string, site: Site = currentSite(), user?: Me | null): Promise<void> {
+  const r = RouteSkeleton({ path, site, user });
+  const el = r && typeof r === 'object' && 'type' in r ? r : null;
+  return el && el.type === L ? load((el.props as Lazy<unknown>).from).then(() => {}, () => {}) : Promise.resolve();
+}
 
 const dec = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
 
@@ -47,59 +84,59 @@ const dec = (s: string) => { try { return decodeURIComponent(s); } catch { retur
 export function RouteSkeleton({ path, brand = '', site = currentSite(), user, notFound }: { path: string; brand?: string; site?: Site; user?: Me | null; notFound?: ReactNode }) {
   let m: RegExpMatchArray | null;
   if (site === 'admin') {
-    if (path === '/' || path === '/overview' || path === '/admin' || path === '/admin/overview') return <AdminSkeleton tab="overview" />;
-    if ((m = path.match(/^\/(?:admin\/)?(overview|settings|users|games|money|risk|reports)$/))) return <AdminSkeleton tab={m[1]} />;
+    if (path === '/' || path === '/overview' || path === '/admin' || path === '/admin/overview') return <L from={Admin} to={(x) => <x.AdminSkeleton tab="overview" />} />;
+    if ((m = path.match(/^\/(?:admin\/)?(overview|settings|users|games|money|risk|reports)$/))) return <L from={Admin} to={(x) => <x.AdminSkeleton tab={m![1]} />} />;
   }
   if (site === 'creator') {
     if (path === '/device') return null;
-    if (path === '/docs') return <DocsSkeleton />;
-    if (path === '/license') return <LicenseSkeleton active={user?.creator} />;
+    if (path === '/docs') return <L from={DocsSkeleton} to={(x) => <x.DocsSkeleton />} />;
+    if (path === '/license') return <L from={License} to={(x) => <x.LicenseSkeleton active={user?.creator} />} />;
     const consolePath = path === '/' || path === '/create' ? '/console' : path;
-    if (!user?.creator && /^\/(console|workbench)(\/|$)/.test(consolePath)) return user && consolePath === '/console' ? <LicenseSkeleton /> : null;
-    if (consolePath === '/console') return <ConsoleSkeleton nag={!!user?.creator && user.two_factor === false} name={user?.name} />;
-    if (path === '/console/earnings') return <EarningsSkeleton />;
-    if (path === '/console/workbench' || path === '/workbench') return <WorkbenchSkeleton />;
-    if ((m = path.match(/^\/console\/p\/([^/]+)\/analytics$/))) return <AnalyticsSkeleton id={m[1]} />;
-    if ((m = path.match(/^\/console\/p\/([^/]+)\/team$/))) return <TeamProjectSkeleton id={m[1]} inConsole />;
-    if ((m = path.match(/^\/console\/p\/([^/]+)\/(selling|community)$/))) return <ProjectSkeleton id={m[1]} section={m[2] as 'selling' | 'community'} />;
-    if ((m = path.match(/^\/console\/(?:p|projects)\/([^/]+)$/))) return <ProjectSkeleton id={m[1]} />;
-    if (path === '/team') return <TeamSkeleton />;
-    if ((m = path.match(/^\/team\/([^/]+)$/))) return <TeamProjectSkeleton id={dec(m[1])} />;
-    if (path === '/creator-store') return <CreatorStore pending />;
-    if (/^\/creator-store\/[^/]+$/.test(path)) return <SkillPageSkeleton />;
+    if (!user?.creator && /^\/(console|workbench)(\/|$)/.test(consolePath)) return user && consolePath === '/console' ? <L from={License} to={(x) => <x.LicenseSkeleton />} /> : null;
+    if (consolePath === '/console') return <L from={Console} to={(x) => <x.ConsoleSkeleton nag={!!user?.creator && user.two_factor === false} name={user?.name} />} />;
+    if (path === '/console/earnings') return <L from={Earnings} to={(x) => <x.EarningsSkeleton />} />;
+    if (path === '/console/workbench' || path === '/workbench') return <L from={Workbench} to={(x) => <x.WorkbenchSkeleton />} />;
+    if ((m = path.match(/^\/console\/p\/([^/]+)\/analytics$/))) return <L from={Analytics} to={(x) => <x.AnalyticsSkeleton id={m![1]} />} />;
+    if ((m = path.match(/^\/console\/p\/([^/]+)\/team$/))) return <L from={Team} to={(x) => <x.TeamProjectSkeleton id={m![1]} inConsole />} />;
+    if ((m = path.match(/^\/console\/p\/([^/]+)\/(selling|community)$/))) return <L from={Project} to={(x) => <x.ProjectSkeleton id={m![1]} section={m![2] as 'selling' | 'community'} />} />;
+    if ((m = path.match(/^\/console\/(?:p|projects)\/([^/]+)$/))) return <L from={Project} to={(x) => <x.ProjectSkeleton id={m![1]} />} />;
+    if (path === '/team') return <L from={Team} to={(x) => <x.TeamSkeleton />} />;
+    if ((m = path.match(/^\/team\/([^/]+)$/))) return <L from={Team} to={(x) => <x.TeamProjectSkeleton id={dec(m![1])} />} />;
+    if (path === '/creator-store') return <L from={CreatorStore} to={(x) => <x.CreatorStore pending />} />;
+    if (/^\/creator-store\/[^/]+$/.test(path)) return <L from={CreatorStore} to={(x) => <x.SkillPageSkeleton />} />;
   }
   if (site === 'play') {
-    if (path === '/') return <HomeSkeleton />;
-    if (/^\/g\/[^/]+$/.test(path)) return <GameSkeleton />;
-    if (path === '/browse') return <Browse pending />;
-    if (path === '/categories') return <Categories pending />;
-    if ((m = path.match(/^\/c\/([^/]+)$/))) return <Category pending tag={dec(m[1]).toLowerCase()} />;
-    if (path === '/queue') return <QueueSkeleton />;
-    if (/^\/creator\/[^/]+$/.test(path)) return <CreatorPageSkeleton />;
-    if (/^\/u\/[^/]+$/.test(path)) return <ProfileSkeleton />;
-    if (path === '/jams') return <JamsSkeleton canHost={!!user && (user.creator || user.role === 'admin')} />;
-    if (/^\/jams\/[a-z0-9-]{3,60}$/.test(path)) return <JamSkeleton />;
-    if (path === '/collections') return <CollectionsSkeleton />;
-    if (/^\/collections\/[a-z0-9-]{1,60}$/.test(path)) return <CollectionSkeleton />;
-    if (/^\/bundles\/[a-z0-9-]{1,60}$/.test(path)) return <BundleSkeleton signedIn={!!user} />;
-    if (/^\/clip\/clp_[a-z0-9]{6,20}$/.test(path)) return <ClipSkeleton />;
-    if (path === '/clips') return <ClipsSkeleton />;
-    if (/^\/playtest\/[a-z0-9]{6,20}$/.test(path)) return <PlaytestSkeleton />;
-    if (path === '/library') return <LibrarySkeleton />;
-    if (path === '/purchases') return <PurchasesSkeleton />;
-    if (path === '/gifts') return <GiftsSkeleton />;
-    if (path === '/redeem') return <RedeemSkeleton signedIn={!!user} />;
-    if (path === '/tv') return <BigScreenSkeleton brand={brand} user={user ?? null} />;
-    if (path === '/download') return <Download />;
+    if (path === '/') return <L from={Home} to={(x) => <x.HomeSkeleton />} />;
+    if (/^\/g\/[^/]+$/.test(path)) return <L from={Game} to={(x) => <x.GameSkeleton />} />;
+    if (path === '/browse') return <L from={Browse} to={(x) => <x.Browse pending />} />;
+    if (path === '/categories') return <L from={Categories} to={(x) => <x.Categories pending />} />;
+    if ((m = path.match(/^\/c\/([^/]+)$/))) return <L from={Categories} to={(x) => <x.Category pending tag={dec(m![1]).toLowerCase()} />} />;
+    if (path === '/queue') return <L from={Queue} to={(x) => <x.QueueSkeleton />} />;
+    if (/^\/creator\/[^/]+$/.test(path)) return <L from={Creator} to={(x) => <x.CreatorPageSkeleton />} />;
+    if (/^\/u\/[^/]+$/.test(path)) return <L from={Profile} to={(x) => <x.ProfileSkeleton />} />;
+    if (path === '/jams') return <L from={Jam} to={(x) => <x.JamsSkeleton canHost={!!user && (user.creator || user.role === 'admin')} />} />;
+    if (/^\/jams\/[a-z0-9-]{3,60}$/.test(path)) return <L from={Jam} to={(x) => <x.JamSkeleton />} />;
+    if (path === '/collections') return <L from={Collection} to={(x) => <x.CollectionsSkeleton />} />;
+    if (/^\/collections\/[a-z0-9-]{1,60}$/.test(path)) return <L from={Collection} to={(x) => <x.CollectionSkeleton />} />;
+    if (/^\/bundles\/[a-z0-9-]{1,60}$/.test(path)) return <L from={Bundle} to={(x) => <x.BundleSkeleton signedIn={!!user} />} />;
+    if (/^\/clip\/clp_[a-z0-9]{6,20}$/.test(path)) return <L from={Clip} to={(x) => <x.ClipSkeleton />} />;
+    if (path === '/clips') return <L from={Clip} to={(x) => <x.ClipsSkeleton />} />;
+    if (/^\/playtest\/[a-z0-9]{6,20}$/.test(path)) return <L from={Playtest} to={(x) => <x.PlaytestSkeleton />} />;
+    if (path === '/library') return <L from={Library} to={(x) => <x.LibrarySkeleton />} />;
+    if (path === '/purchases') return <L from={Purchases} to={(x) => <x.PurchasesSkeleton />} />;
+    if (path === '/gifts') return <L from={Gifts} to={(x) => <x.GiftsSkeleton />} />;
+    if (path === '/redeem') return <L from={Coupon} to={(x) => <x.RedeemSkeleton signedIn={!!user} />} />;
+    if (path === '/tv') return <L from={Bigscreen} to={(x) => <x.BigScreenSkeleton brand={brand} user={user ?? null} />} />;
+    if (path === '/download') return <L from={Download} to={(x) => <x.Download />} />;
   }
-  if (path === '/account') return <AccountSkeleton />;
-  if (path === '/login' || path === '/signup') return <AuthSkeleton mode={path === '/login' || site === 'admin' ? 'login' : 'signup'} brand={brand} tools={<><ThemeSwitch /><LangPicker short /></>} />;
-  if (path === '/forgot' || path === '/reset') return <AuthSkeleton mode="login" brand={brand} tools={<><ThemeSwitch /><LangPicker short /></>} />;
-  if (path === '/verify' && site !== 'admin') return <VerifySkeleton brand={brand} />;
-  if (path === '/device' && site === 'play') return <DeviceSkeleton />;
-  if (path === '/legal') return <LegalSkeleton doc="terms" brand={brand} />;
-  if ((m = path.match(/^\/legal\/([a-z]+)$/)) && LEGAL_DOCS.includes(m[1] as LegalDoc)) return <LegalSkeleton doc={m[1] as LegalDoc} brand={brand} />;
-  if (site === 'admin' && (m = path.match(/^\/admin(?:\/([a-z]+))?$/))) return <AdminSkeleton tab={m[1] || 'overview'} />;
+  if (path === '/account') return <L from={Account} to={(x) => <x.AccountSkeleton />} />;
+  if (path === '/login' || path === '/signup') return <L from={Auth} to={(x) => <x.AuthSkeleton mode={path === '/login' || site === 'admin' ? 'login' : 'signup'} brand={brand} tools={<><ThemeSwitch /><LangPicker short /></>} />} />;
+  if (path === '/forgot' || path === '/reset') return <L from={Auth} to={(x) => <x.AuthSkeleton mode="login" brand={brand} tools={<><ThemeSwitch /><LangPicker short /></>} />} />;
+  if (path === '/verify' && site !== 'admin') return <L from={Auth} to={(x) => <x.VerifySkeleton brand={brand} />} />;
+  if (path === '/device' && site === 'play') return <L from={Device} to={(x) => <x.DeviceSkeleton />} />;
+  if (path === '/legal') return <L from={Legal} to={(x) => <x.LegalSkeleton doc="terms" brand={brand} />} />;
+  if ((m = path.match(/^\/legal\/([a-z]+)$/)) && LEGAL_DOCS.includes(m[1] as LegalDoc)) return <L from={Legal} to={(x) => <x.LegalSkeleton doc={m![1] as LegalDoc} brand={brand} />} />;
+  if (site === 'admin' && (m = path.match(/^\/admin(?:\/([a-z]+))?$/))) return <L from={Admin} to={(x) => <x.AdminSkeleton tab={m![1] || 'overview'} />} />;
   return site !== 'admin' && notFound ? notFound : <TextPageSkeleton />;
 }
 

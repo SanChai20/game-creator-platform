@@ -12,9 +12,12 @@ function inline(s: string, key = ''): ReactNode[] {
   const out: ReactNode[] = [];
   // code first, then links, bold, italics
   // links may hold one level of brackets, as Wikipedia's do: https://en.wikipedia.org/wiki/Mario_(character) (B-19)
-  const re = /(`+)([\s\S]*?)\1|\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|(?<![\w*])\*([^*\n]+)\*(?!\w)|(https?:\/\/(?:[^\s<>()]|\([^\s<>()]*\))*(?:[^\s<>().,;:!?'"(]|\([^\s<>()]*\)))/g;
+  const re = /(`+)([\s\S]*?)\1|\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*(?!\w)|(https?:\/\/(?:[^\s<>()]|\([^\s<>()]*\))*(?:[^\s<>().,;:!?'"(]|\([^\s<>()]*\)))/g;
   let last = 0, m: RegExpExecArray | null, n = 0;
   while ((m = re.exec(s))) {
+    // italics need no word character or * just before them: checked here, as old Safari (before 16.4) cannot parse a
+    // lookbehind and would refuse the whole file
+    if (m[7] && /[\w*]/.test(s[m.index - 1] || '')) { re.lastIndex = m.index + 1; continue; }
     if (m.index > last) out.push(s.slice(last, m.index));
     const k = key + '.' + n++;
     // a path in code or a link to one opens the file from the agent's folder (files.tsx)
@@ -31,7 +34,7 @@ function inline(s: string, key = ''): ReactNode[] {
 
 /** A table row's cells: a | inside `code` or written \| is part of the cell, not a border (B-19). */
 function cellsOf(row: string): string[] {
-  const s = row.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '');
+  const r = row.trim().replace(/^\|/, ''), s = r.endsWith('|') && !r.endsWith('\\|') ? r.slice(0, -1) : r;
   const out: string[] = []; let cur = '', tick = 0;
   for (let i = 0; i < s.length; i++) {
     const c = s[i];

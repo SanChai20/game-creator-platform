@@ -53,8 +53,9 @@
 .pl-top { margin-top: env(safe-area-inset-top, 0px); }
 .pl-top:not(.is-island) { top: env(safe-area-inset-top, 0px); }
 .pl-top.is-island { top: 12px; height: 68px; margin-inline: -16px; margin-bottom: 24px; padding-inline: 16px; animation: none; transform-origin: 50% 0; }
-/* only the container changes: the logo, search, buttons and avatar keep their size, spacing and place */
-@media (max-width: 720px) {
+/* only the container changes: the logo, search, buttons and avatar keep their size, spacing and place. A phone held
+   sideways (a short window) hides it on the way down too, or the bar and the dock would leave little room between them. */
+@media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
   .pl-top.is-island { top: max(10px, env(safe-area-inset-top, 0px)); margin-inline: -8px; padding-inline: 8px; }
   /* Away means wholly off screen: it moves up by its own height plus its distance from the top plus its shadow, and
      turns invisible once there, so it is never left peeking out from under the status bar. */
@@ -88,7 +89,8 @@
   transition: transform var(--dur) var(--ease-spring), background-color var(--dur-slow) var(--ease), color var(--dur-slow) var(--ease);
 }
 .pl-dock .pl-orb svg { width: 24px; height: 24px; }
-.pl-dock .pl-orb:hover { transform: scale(1.06); }
+/* Movement on hover only where there is a real pointer: a tap on a phone leaves :hover stuck on what was tapped. */
+@media (hover: hover) { .pl-dock .pl-orb:hover { transform: scale(1.06); } }
 .pl-dock .pl-orb:active { transform: scale(.92); }
 @media (max-width: 720px) {
   .pl-dock { left: 12px; right: 12px; transform: none; justify-content: space-between; }
@@ -256,7 +258,7 @@
 /* ---- Game card, Poster, Ranking, Category tiles ----------------------------------------------- */
 .pl-card { position: relative; display: grid; gap: 16px; align-content: start; min-width: 0; }
 .pl-card .hc-cover img { transition: transform var(--dur-slow) var(--ease); }
-.pl-card:hover .hc-cover img { transform: scale(1.04); }
+@media (hover: hover) { .pl-card:hover .hc-cover img { transform: scale(1.04); } }
 .pl-card .go {
   position: absolute; right: 14px; bottom: 14px; width: 56px; height: 56px; border-radius: 50%;
   display: grid; place-items: center; background: var(--key); color: var(--on-key);
@@ -293,7 +295,7 @@
   padding: 32px; border-radius: var(--r-xl); background: var(--key); color: var(--on-key);
   overflow: hidden; isolation: isolate; transition: transform var(--dur) var(--ease-spring);
 }
-.pl-poster:hover { transform: translateY(-4px); }
+@media (hover: hover) { .pl-poster:hover { transform: translateY(-4px); } }
 .pl-poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -2; opacity: .92; }
 .pl-poster::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, rgb(0 0 0 / .1) 0%, rgb(0 0 0 / .52) 100%); }
 .pl-poster.sk { background: var(--surface); }
@@ -335,7 +337,7 @@
   border-radius: var(--r-xl); background: var(--key); color: var(--on-key); overflow: hidden; isolation: isolate;
   transition: transform var(--dur) var(--ease-spring);
 }
-.pl-tile:hover { transform: translateY(-4px) rotate(-.6deg); }
+@media (hover: hover) { .pl-tile:hover { transform: translateY(-4px) rotate(-.6deg); } }
 .pl-tile:active { transform: scale(.98); }
 .pl-tile b { font: 900 34px/.95 var(--font-display); font-stretch: var(--wdth-display); letter-spacing: -.035em; }
 .pl-tile span { font-weight: 650; opacity: .8; }
@@ -593,7 +595,7 @@
 .pl-secondary-sk-line { display: none; }
 @media (max-width: 480px) { .pl-secondary-sk-line { display: inline; } }
 .pl-clip { position: relative; display: grid; align-content: end; gap: 6px; aspect-ratio: 9 / 15; padding: 18px; border-radius: var(--r-xl); overflow: hidden; background: var(--key); color: #fff; isolation: isolate; transition: transform var(--dur) var(--ease-spring); }
-.pl-clip:hover { transform: scale(1.02); }
+@media (hover: hover) { .pl-clip:hover { transform: scale(1.02); } }
 .pl-clip img, .pl-clip video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: -2; pointer-events: none; }
 .pl-clip::after { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, transparent 45%, rgb(0 0 0 / .72)); }
 .pl-clip b { font-weight: 700; font-size: var(--fs-lg); line-height: 1.25; overflow-wrap: anywhere; }
@@ -633,7 +635,7 @@
 .pl-steps p { color: var(--text-2); }
 
 .pl-stack { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: var(--card-pad, 24px); border-radius: var(--r-2xl); background: var(--surface); transition: background-color var(--dur-fast), transform var(--dur) var(--ease-spring); }
-.pl-stack:hover { background: var(--rise); transform: translateY(-3px); }
+@media (hover: hover) { .pl-stack:hover { background: var(--rise); transform: translateY(-3px); } }
 .pl-stack .fan { position: relative; min-height: 124px; aspect-ratio: 2 / 1; }
 .pl-stack .fan img, .pl-stack .fan .fan-fill { position: absolute; top: 0; width: 62%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 18px; box-shadow: var(--shadow-2); background: var(--key); }
 .pl-stack .fan > :nth-child(1) { left: 0; transform: rotate(-6deg); top: 22px; }

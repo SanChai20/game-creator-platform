@@ -9,12 +9,8 @@ import { SkT, SkText } from '../ui/skeleton';
 import { LEGAL_DOCS, legalText, type Block, type LegalDoc } from '../legal-text';
 import { hasLegalText, loadLegalText, type LegalTextFn } from '../legal';
 import { CopyrightForms } from '../copyright-forms';
-export { LEGAL_DOCS, type LegalDoc };
-export const legalTitle = (d: LegalDoc) => ({
-  terms: t('Terms of service', '服务条款'), purchases: t('Purchase terms', '购买条款'), refunds: t('Refund policy', '退款政策'),
-  content: t('Content rules', '内容规范'), creators: t('Creator agreement', '创作者协议'), payouts: t('Creator payouts', '创作者收益与付款'),
-  privacy: t('Privacy policy', '隐私政策'), cookies: t('Cookies and storage', 'Cookie 与本地存储'), copyright: t('Copyright', '版权'),
-}[d]);
+import { legalTitle } from '../legal-title';
+export { LEGAL_DOCS, legalTitle, type LegalDoc };
 
 /** The date each text takes effect. Change it whenever that text changes in a meaningful way. */
 const EFFECTIVE: Record<LegalDoc, string> = {

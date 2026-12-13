@@ -63,9 +63,12 @@ function AnswerLink({ href, children }: { href: string; children: ReactNode }) {
 // ----- answers: a small Markdown reader that builds elements (never HTML), keeps only HearthCade links, no pictures -----
 function inline(text: string, key: string): ReactNode[] {
   const out: ReactNode[] = [];
-  const re = /(`[^`\n]+`)|\*\*([^*]+)\*\*|(?<![\w*])\*([^*\n]+)\*(?![\w*])|!\[([^\]]*)\]\([^)]*\)|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+  const re = /(`[^`\n]+`)|\*\*([^*]+)\*\*|\*([^*\n]+)\*(?![\w*])|!\[([^\]]*)\]\([^)]*\)|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
   let last = 0, m: RegExpExecArray | null, i = 0;
   while ((m = re.exec(text))) {
+    // italics need no word character or * just before them: checked here, as old Safari (before 16.4) cannot parse a
+    // lookbehind and would refuse the whole file
+    if (m[3] && /[\w*]/.test(text[m.index - 1] || '')) { re.lastIndex = m.index + 1; continue; }
     if (m.index > last) out.push(text.slice(last, m.index));
     const k = `${key}-${i++}`;
     if (m[1]) out.push(<code key={k}>{m[1].slice(1, -1)}</code>);

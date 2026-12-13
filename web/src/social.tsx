@@ -199,7 +199,7 @@ export function socialUser(u: { id: string; name: string } | null) {
   partyUser(u?.id || null, toast);
   if (!u) return;
   if (linked) { const l = linked; linked = null; openLinked(l.friends, l.chat); }
-  void loadSummary().then(() => { connect(); clearInterval(poll); poll = window.setInterval(() => { if (S.conn !== 'on') { void loadSummary(); if (S.open) void loadFriends(); } }, 60000); });
+  void loadSummary().then(() => { connect(); clearInterval(poll); poll = window.setInterval(() => { if (S.conn !== 'on' && document.visibilityState === 'visible') { void loadSummary(); if (S.open) void loadFriends(); } }, 60000); });
 }
 if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { send({ t: 'vis', vis: document.visibilityState !== 'hidden' }); if (document.visibilityState !== 'hidden' && S.user && !ws) connect(); });
 

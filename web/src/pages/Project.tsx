@@ -1,5 +1,5 @@
 // Project workspace (/console/p/:id, /selling, /community): Creator .ap-head + .ap-subnav + .ap-split + Key Colour picker.
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePlayClock } from '../play-clock';
 import { ago, api, bytes, needsIsolation, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, gbp, useAct, useApp, useData, count } from '../lib';
 import { withPlayLang, type Orientation, type StageCtl } from '../player';
@@ -7,7 +7,6 @@ import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Fold, Help
 import { Sk, Skeleton, SkBars, SkBtn, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { eventDetail, eventKind, stageText } from '../event-text';
 import { ask } from '../ask';
-import { Stage } from './Game';
 import { DeviceSwitch, PreviewSize, usePreviewScreen } from '../preview-tools';
 import { CaptureButtons, FeedbackEditor, FeedbackQueue, FeedbackQueueSkeleton, type Shot } from '../feedback';
 import { projectTabs } from './Analytics';
@@ -25,6 +24,8 @@ import { CoverUpload } from '../cover-ui';
 import { UploadBuildCard } from '../upload-build';
 import { PlayerFeaturesCard } from '../player-features-ui';
 import { processingNote } from '../license-terms';
+// the game player, loaded when a preview opens: most visits to a project never open one
+const Stage = lazy(() => import('./Game').then((m) => ({ default: m.Stage })));
 
 const metaField = (f: string) => ({
   genre: t('Genre', '类型'),
@@ -507,7 +508,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
   const screen = usePreviewScreen(!!preview, previewOrient, stageBox);
 
   const working = !!data?.versions.some((v: any) => ['queued', 'deploying', 'verifying'].includes(v.status));
-  useEffect(() => { if (!working) return; const i = setInterval(() => void reload(), 4000); return () => clearInterval(i); }, [working, reload]);
+  useEffect(() => { if (!working) return; const i = setInterval(() => { if (document.visibilityState === 'visible') void reload(); }, 4000); return () => clearInterval(i); }, [working, reload]);
   useEffect(() => { if (data && open === null && data.versions[0]) setOpen(data.versions[0].version); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
@@ -727,7 +728,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
             <div className="fb-stack">
               <div ref={stageBox} inert={shot ? true : undefined}>
                 {pvOpen?.error && !preview && <Notice tone="bad" role="alert" actions={<Button size="sm" onClick={() => void playPreview()}>{t('Retry', '重试')}</Button>}>{pvOpen.error}</Notice>}
-                <Stage ctl={stage} poster={null} seed={p.slug} url={preview} starting={!preview && !pvOpen?.error} orientation={previewOrient} viewport={screen.viewport} controls={versions.find((v) => v.version === p.preview_version)?.controls ?? null} onQuit={closePreview} tools={capture(false)} badge={capture(true)} onCaptureHook={setCanCapture} />
+                <Suspense fallback={null}><Stage ctl={stage} poster={null} seed={p.slug} url={preview} starting={!preview && !pvOpen?.error} orientation={previewOrient} viewport={screen.viewport} controls={versions.find((v) => v.version === p.preview_version)?.controls ?? null} onQuit={closePreview} tools={capture(false)} badge={capture(true)} onCaptureHook={setCanCapture} /></Suspense>
               </div>
               {shot && <div className="fb-over"><FeedbackEditor projectId={id} shot={shot} onCancel={() => setShot(null)} onDone={() => { setShot(null); setFbStamp((n) => n + 1); }} /></div>}
             </div>

@@ -5,3 +5,12 @@
   Origin-Agent-Cluster: ?1
   Content-Security-Policy: frame-ancestors 'self'
   X-Frame-Options: SAMEORIGIN
+
+# Build files carry a hash of their content in their name, so a name never changes meaning: kept for a year without
+# asking again. Fonts and icons keep their names across deploys, so they are kept for a while and refreshed behind.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/fonts/*
+  Cache-Control: public, max-age=2592000, stale-while-revalidate=604800
+/icons/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
