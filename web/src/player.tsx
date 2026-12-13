@@ -24,6 +24,7 @@ import { sanitizeControls, type TouchControls } from './touch-controls';
 import { elementFullscreen, isIOSDevice, thisDevice } from './install';
 import { barsShowing, tuckLook, tuckStart, type TuckState, type ViewportSizes } from './tuck';
 import { playWindow } from './play-window';
+import { fitInsets, type Insets } from './safe-insets';
 import './player.css';
 import { CoverMotion } from './cover-motion';
 
@@ -167,7 +168,6 @@ const okUiSize = (v: unknown) => { const n = Number(v); return Number.isFinite(n
 function readUiSize(seed: string): number | null { try { return okUiSize(localStorage.getItem(uiSizeKey(seed))); } catch { return null; } }
 function saveUiSize(seed: string, v: number) { try { localStorage.setItem(uiSizeKey(seed), String(v)); } catch { /* private mode */ } }
 
-type Insets = { top: number; right: number; bottom: number; left: number };
 /** The note on how to open the menu: shown at the start of the first few plays on a device. */
 const TIP_KEY = 'gcp.menu.tip', TIP_TIMES = 3;
 /** Where the player dragged the menu button for one game, per orientation: the share of the free width and height (0 to 1). */
@@ -192,7 +192,9 @@ function safeInsets(): Insets {
   document.body.appendChild(el);
   const cs = getComputedStyle(el), px = (v: string) => Math.max(0, Math.round(parseFloat(v) || 0));
   const out = { top: px(cs.paddingTop), right: px(cs.paddingRight), bottom: px(cs.paddingBottom), left: px(cs.paddingLeft) };
-  el.remove(); return out;
+  el.remove();
+  // Android browsers can report insets that do not apply (safe-insets.ts): the game is kept clear of real ones only.
+  return fitInsets(out, { ios: isIOSDevice(thisDevice()), innerW: innerWidth, innerH: innerHeight, screenW: screen.width || 0, screenH: screen.height || 0 });
 }
 const sameInsets = (a: Insets, b: Insets) => a.top === b.top && a.right === b.right && a.bottom === b.bottom && a.left === b.left;
 
@@ -662,8 +664,10 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
     return () => { clearTimeout(t0); clearTimeout(t1); setTip(null); };
   }, [active, !!url]); // eslint-disable-line react-hooks/exhaustive-deps
   const simulated = !active && !!viewport;
+  // While it fills the screen the stage's layers keep clear of the insets the player measured (--sa-*, player.css), not of
+  // env(safe-area-inset-*) directly, so a band an Android browser reports that does not apply never shows (safe-insets.ts).
   const stageStyle: CSSProperties | undefined = active
-    ? undefined
+    ? { '--sa-t': `${insets.top}px`, '--sa-r': `${insets.right}px`, '--sa-b': `${insets.bottom}px`, '--sa-l': `${insets.left}px` } as CSSProperties
     : viewport
       ? { width: viewport.displayW, height: viewport.displayH, maxWidth: '100%', aspectRatio: 'auto', marginInline: 'auto' }
       // a game in its play window: the stage has the window's shape (16:9), so no black band shows under the frame (the

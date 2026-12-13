@@ -8,9 +8,10 @@
 .stage:fullscreen, .stage.filled { border-radius: 0; }
 .stage:fullscreen, .stage.immersive { aspect-ratio: auto; }
 /* The game is kept clear of notches, rounded corners and the home indicator: an iframe does not get the
-   safe-area insets of the page, so the frame itself sits inside them. */
-.stage.filled iframe { inset: auto; top: env(safe-area-inset-top, 0px); left: env(safe-area-inset-left, 0px);
-  width: calc(100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)); height: calc(100% - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); }
+   safe-area insets of the page, so the frame itself sits inside them (--sa-*: the insets player.tsx measured and
+   checked, set on the stage while it fills the screen). */
+.stage.filled iframe { inset: auto; top: var(--sa-t); left: var(--sa-l);
+  width: calc(100% - var(--sa-l) - var(--sa-r)); height: calc(100% - var(--sa-t) - var(--sa-b)); }
 /* A game that handles the insets itself (GCP.setDisplay({ edgeToEdge: true })) covers the whole screen and is told them. */
 .stage.filled.edge iframe { inset: 0; width: 100%; height: 100%; }
 /* iPhone Safari has no element fullscreen: the stage covers the visible viewport instead. */
@@ -44,7 +45,6 @@ html.gcp-loose .modal, html.gcp-loose .modal > div { overflow: hidden !important
    a frame under it and cannot paint over it. Its corner keeps clear of the notch, the rounded corners and the home
    indicator while the stage fills the screen (--sa-*), and of nothing in the window on the page, where those are not. */
 .stage { --sa-t: 0px; --sa-r: 0px; --sa-b: 0px; --sa-l: 0px; }
-.stage.filled, .stage:fullscreen { --sa-t: env(safe-area-inset-top, 0px); --sa-r: env(safe-area-inset-right, 0px); --sa-b: env(safe-area-inset-bottom, 0px); --sa-l: env(safe-area-inset-left, 0px); }
 .stage-exit { position: absolute; z-index: 6; display: flex; align-items: center; gap: 8px; pointer-events: none; isolation: isolate; }
 /* The menu button is plain at first, then fades until it is barely there; touching or dragging it brings it back, and left
    alone it fades again. Only the button: the trial clock beside it stays readable. */
@@ -61,7 +61,7 @@ html.gcp-loose .modal, html.gcp-loose .modal > div { overflow: hidden !important
 .stage-exit.moved { flex-direction: row; }
 .stage-exit.dragging button { cursor: grabbing; transform: scale(1.12); box-shadow: 0 6px 22px rgb(0 0 0 / .5); }
 .stage-exit svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
-.stage-tip { position: absolute; z-index: 3; top: calc(12px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); max-width: min(440px, calc(100% - 32px)); padding: 8px 14px; border-radius: 12px; background: rgb(12 10 18 / .8); color: #fff; font: 600 13px/1.35 system-ui, -apple-system, sans-serif; text-align: center; pointer-events: none; animation: stage-tip 5s ease forwards; }
+.stage-tip { position: absolute; z-index: 3; top: calc(12px + var(--sa-t)); left: 50%; transform: translateX(-50%); max-width: min(440px, calc(100% - 32px)); padding: 8px 14px; border-radius: 12px; background: rgb(12 10 18 / .8); color: #fff; font: 600 13px/1.35 system-ui, -apple-system, sans-serif; text-align: center; pointer-events: none; animation: stage-tip 5s ease forwards; }
 @keyframes stage-tip { 0% { opacity: 0; } 6%, 85% { opacity: 1; } 100% { opacity: 0; } }
 .stage-badge { --pl: rgb(14 12 18 / .78); display: inline-flex; align-items: center; height: 28px; padding: 0 11px; border-radius: 999px; background: var(--pl); color: #fff; font: 600 12.5px/1 var(--font-mono, ui-monospace, monospace); }
 .stage-badge:has(> button) { padding: 0; }
@@ -131,7 +131,7 @@ html:has(.stage.filled), html:has(.stage.filled) body { overscroll-behavior: non
    own loading screen is up, then a fade into it. It covers the whole stage, notch and corners included, and sits under the
    menu button, the turn-your-phone card and the platform's cards. */
 .stage-splash { position: absolute; inset: 0; z-index: 2; display: grid; place-content: center; justify-items: center; gap: clamp(18px, 4vmin, 30px);
-  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  padding: var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l);
   background: #16161a; color: #f4f4f6; opacity: 1; transition: opacity .36s ease; }
 .stage-splash.out { opacity: 0; pointer-events: none; }
 .splash-mark { display: flex; align-items: center; gap: clamp(12px, 2.6vmin, 20px); animation: splash-in .7s cubic-bezier(.2, .8, .2, 1) both; }
