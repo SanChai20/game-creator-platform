@@ -1827,7 +1827,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
     }, ['action']),
     run: async (a, c) => {
       const guard = async <T>(fn: () => Promise<T>): Promise<T> => { try { return await fn(); } catch (e) { if (e instanceof JamError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; } };
-      if (a.action === 'list') return listJams(c.env.DB);
+      if (a.action === 'list') return listJams(c.env.DB, undefined, { lang: c.user.lang || null, id: c.user.id, role: c.user.role });   // a region's events only for its language
       const j = await jamBySlug(c.env.DB, String(a.slug || '')) as any;
       if (!j || j.status === 'cancelled') throw bad('No such jam or festival.', 'Run jam {action: "list"} for the slugs.');
       const page = `${c.origin}/jams/${j.slug}`;
