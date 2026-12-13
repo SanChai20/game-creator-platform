@@ -291,9 +291,12 @@ export async function phaseNotices(db, t = now()) {
   let n = 0;
   for (const j of due) {
     const phase = phaseOf(j, t), kind = phase === 'results' ? 'jam_results' : 'jam_voting';
+    // the title in every language it was translated into, so each entrant reads it in theirs (jam_title: the original)
+    const titles = Object.fromEntries((await db.prepare("SELECT lang, title FROM jam_i18n WHERE jam_id = ? AND status = 'ready' AND title IS NOT NULL").bind(j.id).all()).results.map((r) => [r.lang, r.title]));
+    if (LANGS.includes(j.lang)) titles[j.lang] = j.title;
     const r = await db.prepare(`INSERT INTO notifications (user_id, kind, actor_id, data, created_at)
-        SELECT e.user_id, ?1, ?2, json_object('project', e.project_id, 'jam', ?3, 'jam_title', ?4), ?5 FROM jam_entries e JOIN users u ON u.id = e.user_id AND u.status = 'active' WHERE e.jam_id = ?6`)
-      .bind(kind, j.host_id, j.slug, j.title, t, j.id).run();
+        SELECT e.user_id, ?1, ?2, json_object('project', e.project_id, 'jam', ?3, 'jam_title', ?4, 'jam_titles', json(?7)), ?5 FROM jam_entries e JOIN users u ON u.id = e.user_id AND u.status = 'active' WHERE e.jam_id = ?6`)
+      .bind(kind, j.host_id, j.slug, j.title, t, j.id, JSON.stringify(titles)).run();
     n += r.meta?.changes || 0;
     await db.prepare('UPDATE jams SET noticed = ? WHERE id = ?').bind(phase === 'results' ? 'voting,results' : 'voting', j.id).run();
   }

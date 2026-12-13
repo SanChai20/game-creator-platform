@@ -6802,5 +6802,14 @@
   "Removed. Buyers of the last 60 days are refunded, from the game's held earnings first, then the creator's other and future earnings, payment fees included.": "移除。近 60 天內的買家全額退款，先從該遊戲被凍結的收益扣，不夠再從創作者其他及以後的收益扣，支付手續費也由創作者承擔。",
   "Taken offline until a fixed, newer version is published. Buyers of the last 60 days are refunded from the creator's earnings, payment fees included; older buyers keep playing.": "下線，直到發布修正後的新版本。近 60 天內的買家全額退款，從創作者收益扣除（含支付手續費）；更早的買家照常可玩。",
   "Choose the violation category of this content finding.": "請選擇這項內容違規的類別。",
-  "Choose what was wrong: one of the violation categories.": "請選擇違規類型：違規類別之一。"
+  "Choose what was wrong: one of the violation categories.": "請選擇違規類型：違規類別之一。",
+  "another language": "其他語言",
+  "Listed for everyone, and translated automatically into the other languages.": "向所有人列出，並自動翻譯成其他語言。",
+  "Translated by the host": "主辦方提供的翻譯",
+  "Auto-translated": "自動翻譯",
+  "Written in {lang}. The original is what counts.": "原文為{lang}，以原文為準。",
+  "Show translation": "查看譯文",
+  "Show original": "查看原文",
+  "Original ({lang})": "原文（{lang}）",
+  "The translation will be ready soon.": "翻譯稍後就緒。"
 }

@@ -6780,5 +6780,14 @@
   "Removed. Buyers of the last 60 days are refunded, from the game's held earnings first, then the creator's other and future earnings, payment fees included.": "Se elimina. Se reembolsa a los compradores de los últimos 60 días, primero con las ganancias retenidas del juego y después con otras ganancias del creador y las futuras, comisiones de pago incluidas.",
   "Taken offline until a fixed, newer version is published. Buyers of the last 60 days are refunded from the creator's earnings, payment fees included; older buyers keep playing.": "Se retira hasta que se publique una versión nueva corregida. Se reembolsa a los compradores de los últimos 60 días con las ganancias del creador, comisiones de pago incluidas; los anteriores siguen jugando.",
   "Choose the violation category of this content finding.": "Elige la categoría de esta infracción de contenido.",
-  "Choose what was wrong: one of the violation categories.": "Elige qué estaba mal: una de las categorías de infracción."
+  "Choose what was wrong: one of the violation categories.": "Elige qué estaba mal: una de las categorías de infracción.",
+  "another language": "otro idioma",
+  "Listed for everyone, and translated automatically into the other languages.": "Aparece en las listas de todos y se traduce automáticamente a los demás idiomas.",
+  "Translated by the host": "Traducción del organizador",
+  "Auto-translated": "Traducción automática",
+  "Written in {lang}. The original is what counts.": "Escrito en {lang}. Lo que vale es el original.",
+  "Show translation": "Ver traducción",
+  "Show original": "Ver original",
+  "Original ({lang})": "Original ({lang})",
+  "The translation will be ready soon.": "La traducción estará lista pronto."
 }

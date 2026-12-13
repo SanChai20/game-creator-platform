@@ -1,6 +1,6 @@
 // Following creators, and the notification bell in the top bar.
 import { useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from 'react';
-import { ago, api, ApiError, CoverImg, Link, loginUrl, navigate, num, shown, t, useApp, type ListingI18n } from './lib';
+import { ago, api, ApiError, CoverImg, getLang, Link, loginUrl, navigate, num, shown, t, useApp, type ListingI18n } from './lib';
 import { Button, Icon, ListPager, keyStyle } from './ui';
 import { Skeleton, SkBtn, SkRows, SkT } from './ui/skeleton';
 import './follow.css';
@@ -81,6 +81,9 @@ async function loadFeed(more = false) {
     N.unread = r.unread; N.items = more && N.items ? [...N.items, ...r.items] : r.items; N.more = r.more; emit();
   } catch { if (!N.items) { N.items = []; emit(); } }
 }
+/** A jam's title in the reader's language when it was translated (jam_titles), else as its host wrote it. */
+const jamTitle = (d: any) => String(d?.jam_titles?.[getLang()] || (getLang() === 'zh-TW' ? d?.jam_titles?.zh : '') || d?.jam_title || '');
+
 export function notesArrived() { if (N.open) void loadFeed(); else void loadCount(); }
 async function markRead(n: Note) {
   if (n.read) return;
@@ -99,8 +102,8 @@ function noteView(n: Note): { text: string; to: string } | null {
     case 'devlog': return g ? { text: t('{name} posted news about {game}', '{name} 发布了 {game} 的动态', { name: n.actor.name, game: g.title }), to: `/g/${encodeURIComponent(g.slug)}#news` } : null;
     case 'wish_release': return g ? { text: t('{game} from your wishlist is out now', '你愿望单中的 {game} 现已推出', { game: g.title }), to: `/g/${encodeURIComponent(g.slug)}` } : null;
     case 'wish_sale': return g ? { text: t('{game} from your wishlist is on sale', '你愿望单中的 {game} 正在促销', { game: g.title }), to: `/g/${encodeURIComponent(g.slug)}` } : null;
-    case 'jam_voting': return n.data?.jam ? { text: t('Voting is open in {jam}', '{jam} 开始投票了', { jam: String(n.data.jam_title || '') }), to: `/jams/${encodeURIComponent(String(n.data.jam))}` } : null;
-    case 'jam_results': return n.data?.jam ? { text: t('The results of {jam} are in', '{jam} 的结果出炉了', { jam: String(n.data.jam_title || '') }), to: `/jams/${encodeURIComponent(String(n.data.jam))}` } : null;
+    case 'jam_voting': return n.data?.jam ? { text: t('Voting is open in {jam}', '{jam} 开始投票了', { jam: jamTitle(n.data) }), to: `/jams/${encodeURIComponent(String(n.data.jam))}` } : null;
+    case 'jam_results': return n.data?.jam ? { text: t('The results of {jam} are in', '{jam} 的结果出炉了', { jam: jamTitle(n.data) }), to: `/jams/${encodeURIComponent(String(n.data.jam))}` } : null;
     case 'review_reply': return g ? { text: t('{name} replied to your review of {game}', '{name} 回复了你对 {game} 的评价', { name: n.actor.name, game: g.title }), to: `/g/${encodeURIComponent(g.slug)}#reviews` } : null;
     case 'board_reply': return g ? { text: t('{name} replied to your thread on {game}', '{name} 回复了你在 {game} 的帖子', { name: n.actor.name, game: g.title }), to: `/g/${encodeURIComponent(g.slug)}?thread=${encodeURIComponent(String(n.data?.thread || ''))}#community` } : null;
     case 'gift_request': return g ? { text: t('{name} would like {game} as a gift', '{name} 想请你赠送 {game}', { name: n.actor.name, game: g.title }), to: '/gifts' } : null;

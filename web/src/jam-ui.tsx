@@ -14,6 +14,9 @@ interface Jam {
   criteria: string[]; new_only: boolean; starts_at: number; ends_at: number; voting_ends_at: number | null; featured: boolean;
   host: { id: string; name: string }; phase: Phase; is_host: boolean; entries?: number;
   lang: string | null; region: string[];   // the language it is written in; [] = global, else the interface languages it is listed for
+  // in the reader's language (src/jam-i18n.js): criteria stay the keys votes are filed under, criteria_labels are shown
+  criteria_labels?: string[]; shown?: { lang: string | null; source: 'ai' | 'host' | 'original' };
+  original?: { title: string; theme: string | null; description: string | null; criteria_labels: string[] };
 }
 interface Entry { game: GameCard; entrant: string; voters: number; mine: boolean; my_scores?: Record<string, number> | null; played?: boolean; scores?: Record<string, number>; overall?: number | null; rank?: number | null }
 
@@ -28,6 +31,8 @@ const phaseLabel = (j: Jam) => ({
 }[j.phase]);
 /** A language's name in the reader's own language (Chinese, 中文, 中国語), for a language region's label. */
 const langName = (code: string) => { try { return new Intl.DisplayNames([locale()], { type: 'language' }).of(code === 'zh-TW' ? 'zh' : code) || code; } catch { return code; } };
+/** The language an event was written in, telling 简体 from 繁體 (an event can be translated between them). */
+const writtenIn = (code: string | null) => (!code || code === 'other' ? t('another language', '其他语言') : (() => { try { return new Intl.DisplayNames([locale()], { type: 'language' }).of(code === 'zh' ? 'zh-Hans' : code === 'zh-TW' ? 'zh-Hant' : code) || code; } catch { return code; } })());
 const regionLabel = (region: string[]) => t('{lang} region', '{lang}区', { lang: langName(region[0]) });
 /** The events lists for the reader's interface language: a language region's events are listed only inside it. */
 const jamsPath = (lang: string) => `/jams?lang=${encodeURIComponent(lang)}`;
@@ -116,7 +121,7 @@ function HostForm({ onDone, onCancel }: { onDone: (slug: string) => void; onCanc
         </Field>
         <Field label={t('Who can find it', '谁能看到')} help={f.region === 'local' && f.lang !== 'other'
           ? t('Listed only for people who use HearthCade in {lang}. Anyone with the link can still open it.', '只向使用{lang}界面的人列出。拿到链接的人仍然可以打开。', { lang: langName(f.lang) })
-          : t('Listed for everyone, whatever language they use HearthCade in.', '向所有人列出，不论他们使用哪种界面语言。')}>
+          : t('Listed for everyone, and translated automatically into the other languages.', '向所有人列出，并自动翻译成其他语言。')}>
           <Segmented value={f.lang === 'other' ? 'global' : f.region} onChange={(r) => setF({ ...f, region: r })} label={t('Who can find it', '谁能看到')}
             options={f.lang === 'other' ? [['global', t('Global', '全球')]] : [['global', t('Global', '全球')], ['local', t('Only the {lang} region', '仅{lang}区', { lang: langName(f.lang) })]]} />
         </Field>
@@ -211,7 +216,7 @@ export function JamsPage() {
 
 const critName = (c: string) => ({ Fun: t('Fun', '趣味性'), Originality: t('Originality', '原创性'), Presentation: t('Presentation', '表现力'), Theme: t('Theme', '主题') } as Record<string, string>)[c] ?? c;
 
-function VoteBox({ slug, e, criteria, onDone }: { slug: string; e: Entry; criteria: string[]; onDone: () => void }) {
+function VoteBox({ slug, e, criteria, label: critName, onDone }: { slug: string; e: Entry; criteria: string[]; label: (c: string) => string; onDone: () => void }) {
   const { busy, act } = useAct(), [s, setS] = useState<Record<string, number>>(e.my_scores || {});
   const done = criteria.every((c) => s[c]);
   const send = () => act('vote:' + e.game.id, async () => { await api(`/jams/${slug}/votes/${e.game.id}`, { method: 'PUT', body: { scores: s } }); onDone(); }, t('Vote saved.', '投票已保存。'));
@@ -301,8 +306,8 @@ function EnterCard({ slug, data, open, reload }: { slug: string; data: JamData; 
 
 /** /jams/<slug>: one event. */
 export function JamPage({ slug }: { slug: string }) {
-  const { user } = useApp(), { busy, act } = useAct(), lang = useLang();
-  const { data, error, reload } = useData<JamData>(`/jams/${encodeURIComponent(slug)}`);
+  const { user } = useApp(), { busy, act } = useAct(), lang = useLang(), [orig, setOrig] = useState(false);
+  const { data, error, reload } = useData<JamData>(`/jams/${encodeURIComponent(slug)}?lang=${encodeURIComponent(lang)}`);
   useEffect(() => {
     if (data) {
       document.title = data.jam.title;
@@ -311,7 +316,12 @@ export function JamPage({ slug }: { slug: string }) {
   }, [data]);
   if (error && !data) return <div className="pl-hero">{error.status === 404 ? <EmptyState title={t('No such event', '找不到该活动')} action={<Button to="/jams">{t('All jams and festivals', '全部活动')}</Button>} /> : <Fail error={error} retry={reload} />}</div>;
   if (!data) return <JamSkeleton />;
-  const j = data.jam, open = j.kind === 'festival' ? j.phase === 'upcoming' || j.phase === 'running' : j.phase === 'entries';
+  // "Show original" puts the host's own words in place of the translation, everywhere on the page
+  const j: Jam = orig && data.jam.original ? { ...data.jam, ...data.jam.original } : data.jam;
+  const label = (c: string) => { const l = j.criteria_labels?.[j.criteria.indexOf(c)]; return l && l !== c ? l : critName(c); };
+  const translated = !!data.jam.original && data.jam.shown?.source !== 'original';
+  const pending = !translated && !j.region?.length && !!j.lang && j.lang !== lang;
+  const open = j.kind === 'festival' ? j.phase === 'upcoming' || j.phase === 'running' : j.phase === 'entries';
   const ks = keyStyle(j.slug);
   const leadCover = data.entries.find((e) => e.game.cover)?.game.cover;
   const leave = (pid: string) => act('leave', async () => { await api(`/jams/${slug}/entries/${pid}`, { method: 'DELETE' }); await reload(); }, t('Entry withdrawn.', '已撤回参赛。'));
@@ -347,13 +357,26 @@ export function JamPage({ slug }: { slug: string }) {
       <EnterCard slug={slug} data={data} open={open} reload={reload} />
 
       <section className="hc-surface hc-pad hc-col" style={{ gap: 14 }}>
+        {translated && (
+          <div className="hc-row wrap" style={{ gap: 8 }}>
+            <Badge>{data.jam.shown?.source === 'host' ? t('Translated by the host', '主办方提供的翻译') : t('Auto-translated', '自动翻译')}</Badge>
+            <span className="hc-small hc-mute">{t('Written in {lang}. The original is what counts.', '原文为{lang}，以原文为准。', { lang: writtenIn(j.lang) })}</span>
+            <Button size="sm" variant="ghost" onClick={() => setOrig(!orig)}>{orig ? t('Show translation', '查看译文') : t('Show original', '查看原文')}</Button>
+          </div>
+        )}
+        {pending && (
+          <div className="hc-row wrap" style={{ gap: 8 }}>
+            <Badge>{t('Original ({lang})', '原文（{lang}）', { lang: writtenIn(j.lang) })}</Badge>
+            <span className="hc-small hc-mute">{t('The translation will be ready soon.', '翻译稍后就绪。')}</span>
+          </div>
+        )}
         {j.description && <p style={{ fontSize: 'var(--fs-lg)', color: 'var(--text-2)' }}>{j.description}</p>}
         <dl className="pl-facts">
           <div><dt>{t('Starts', '开始')}</dt><dd>{date(j.starts_at)}</dd></div>
           <div><dt>{j.kind === 'jam' ? t('Entries close', '投稿截止') : t('Ends', '结束')}</dt><dd>{date(j.ends_at)}</dd></div>
           {j.voting_ends_at && <div><dt>{t('Voting closes', '投票截止')}</dt><dd>{date(j.voting_ends_at)}</dd></div>}
           {j.kind === 'jam' && <div><dt>{t('Theme', '主题')}</dt><dd>{j.theme ?? t('Revealed when the jam starts', '活动开始时公布')}</dd></div>}
-          {j.kind === 'jam' && <div><dt>{t('Scored on', '评分项')}</dt><dd>{j.criteria.map(critName).join(getLang() === 'zh' || getLang() === 'zh-TW' || getLang() === 'ja' ? '、' : ', ')}</dd></div>}
+          {j.kind === 'jam' && <div><dt>{t('Scored on', '评分项')}</dt><dd>{j.criteria.map(label).join(getLang() === 'zh' || getLang() === 'zh-TW' || getLang() === 'ja' ? '、' : ', ')}</dd></div>}
         </dl>
         {j.kind === 'jam' && (
           <p className="hc-small">
@@ -371,8 +394,8 @@ export function JamPage({ slug }: { slug: string }) {
               <div key={e.game.id} className="hc-col" style={{ gap: 10 }}>
                 {e.rank != null && <Badge tone="key" style={keyStyle(e.game.slug)}>#{e.rank}</Badge>}
                 <GameTile g={e.game} />
-                {j.phase === 'results' && <span className="hc-small">{e.overall != null ? `${e.overall.toFixed(2)} · ` : ''}{t('{n} voters', '{n} 位投票者', { n: num(e.voters) })}{e.scores && Object.keys(e.scores).length ? ` · ${j.criteria.map((c) => `${critName(c)} ${e.scores![c]?.toFixed(1) ?? '–'}`).join(' · ')}` : ''}</span>}
-                {j.phase === 'voting' && !e.mine && user && (e.played ? <VoteBox slug={slug} e={e} criteria={j.criteria} onDone={() => void reload()} /> : <span className="hc-small">{t('Play it to vote.', '玩过后即可投票。')}</span>)}
+                {j.phase === 'results' && <span className="hc-small">{e.overall != null ? `${e.overall.toFixed(2)} · ` : ''}{t('{n} voters', '{n} 位投票者', { n: num(e.voters) })}{e.scores && Object.keys(e.scores).length ? ` · ${j.criteria.map((c) => `${label(c)} ${e.scores![c]?.toFixed(1) ?? '–'}`).join(' · ')}` : ''}</span>}
+                {j.phase === 'voting' && !e.mine && user && (e.played ? <VoteBox slug={slug} e={e} criteria={j.criteria} label={label} onDone={() => void reload()} /> : <span className="hc-small">{t('Play it to vote.', '玩过后即可投票。')}</span>)}
                 {j.phase === 'voting' && e.mine && <span className="hc-small">{t('{n} voters so far', '目前 {n} 位投票者', { n: num(e.voters) })}</span>}
                 {open && e.mine && <div><Button size="sm" variant="ghost" onClick={() => void leave(e.game.id)} disabled={busy === 'leave'}>{t('Withdraw', '撤回')}</Button></div>}
               </div>

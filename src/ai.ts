@@ -188,6 +188,15 @@ export async function write(env: Env, task: TaskId, system: string, data: string
   return r ? { text: r.value, model: r.model } : null;
 }
 
+/** Like write, but an answer that check turns into null counts as unusable and the next model in the chain is tried. */
+export async function writeChecked<T>(env: Env, task: TaskId, system: string, data: string, check: (text: string) => T | null): Promise<{ value: T; model: string } | null> {
+  const messages = [{ role: 'system' as const, content: system }, { role: 'user' as const, content: data }];
+  return runTask(env, task, async (p, model) => {
+    const c = await p.text(env, model, messages, (AI_TASKS[task] as AiTask).maxTokens || 700, task);
+    return { value: check(c.text ?? ''), tokensIn: c.tokensIn, tokensOut: c.tokensOut };
+  });
+}
+
 /** The older entry point (open implementation summaries). */
 export async function aiText(env: Env, system: string, user: string, maxTokens = 700, _timeoutMs = 25000): Promise<string | null> {
   return (await write(env, 'implementation_summary', system, user, maxTokens))?.text ?? null;
