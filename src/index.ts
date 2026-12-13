@@ -944,6 +944,7 @@ const handler = {
       env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(t),
       env.DB.prepare('DELETE FROM signup_links WHERE expires_at < ?').bind(t),
       env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(t),
+      env.DB.prepare('DELETE FROM sign_in_handoffs WHERE expires_at < ?').bind(t),
       env.DB.prepare('DELETE FROM coupon_holds WHERE expires_at < ?').bind(t),
       // which creator's Stripe account a Checkout Session ran on: only needed until it is paid or expires
       env.DB.prepare('DELETE FROM checkout_sessions WHERE created_at < ?').bind(t - 30 * 86400000),

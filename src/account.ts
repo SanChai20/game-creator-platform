@@ -96,6 +96,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare('DELETE FROM email_codes WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM login_challenges WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM sign_in_handoffs WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM assistant_sessions WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM assistant_usage WHERE user_id IN (?, ?)').bind(userId, 'p:' + userId),

@@ -333,6 +333,7 @@ export const ERRORS = {
   "api.passkey_any_account_here": "This passkey is not on any account here. Sign in with an email code, then add it on your account page.",
   "api.account_has_passkey_yet": "This account has no passkey yet.",
   "api.passwords_gone_sign_code": "Passwords are gone. Sign in with a code we email you, or with a passkey.",
+  "api.sign_in_cannot_carried": "This sign-in cannot be carried there.",
   "api.found": "Not found.",
   "api.confirm": "Confirm it is you first.",
   "api.account_have_up_passkeys": "An account can have up to {MAX_PASSKEYS} passkeys. Remove one first.",

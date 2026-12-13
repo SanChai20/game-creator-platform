@@ -8,6 +8,7 @@ import { CountUp } from './count';
 import { Icon, type IconKind } from './icons';
 import { keyStyle } from './keycolor';
 import { currentSite } from '../site';
+import { followLink } from '../handoff';
 
 const cx = (...c: (string | false | null | undefined | 0)[]) => c.filter(Boolean).join(' ');
 
@@ -784,7 +785,7 @@ export function CommandPalette({
   const pick = (it: PaletteItem) => {
     onClose();
     if (it.onSelect) { it.onSelect(); return; }
-    if (it.href) { location.href = it.href; return; }
+    if (it.href) { followLink(it.href); return; }
     if (it.to) navigate(it.to);
   };
 

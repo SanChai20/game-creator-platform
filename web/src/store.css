@@ -48,11 +48,22 @@
     translate var(--dur-slow) var(--ease), opacity var(--dur-slow) var(--ease);
 }
 .pl-top:not(.is-island) { background-color: transparent; box-shadow: none; }
-.pl-top.is-island { top: 12px; height: 68px; margin: 0 -16px 24px; padding-inline: 16px; animation: none; transform-origin: 50% 0; }
+/* On a phone the page runs under the status bar (viewport-fit=cover), so the bar starts below it at the top of the
+   page too, never half under it. Both states keep the same margin-top, so switching never moves the page. */
+.pl-top { margin-top: env(safe-area-inset-top, 0px); }
+.pl-top:not(.is-island) { top: env(safe-area-inset-top, 0px); }
+.pl-top.is-island { top: 12px; height: 68px; margin-inline: -16px; margin-bottom: 24px; padding-inline: 16px; animation: none; transform-origin: 50% 0; }
 /* only the container changes: the logo, search, buttons and avatar keep their size, spacing and place */
 @media (max-width: 720px) {
-  .pl-top.is-island { top: max(10px, env(safe-area-inset-top)); margin-inline: -8px; padding-inline: 8px; }
-  .pl-top.is-island.is-away { translate: 0 calc(-100% - 24px); opacity: 0; pointer-events: none; }
+  .pl-top.is-island { top: max(10px, env(safe-area-inset-top, 0px)); margin-inline: -8px; padding-inline: 8px; }
+  /* Away means wholly off screen: it moves up by its own height plus its distance from the top plus its shadow, and
+     turns invisible once there, so it is never left peeking out from under the status bar. */
+  .pl-top.is-island.is-away {
+    translate: 0 calc(-100% - max(10px, env(safe-area-inset-top, 0px)) - 32px); opacity: 0; visibility: hidden; pointer-events: none;
+    transition: top var(--dur-slow) var(--ease), height var(--dur-slow) var(--ease), margin var(--dur-slow) var(--ease),
+      padding var(--dur-slow) var(--ease), background-color var(--dur-slow) var(--ease), box-shadow var(--dur-slow) var(--ease),
+      translate var(--dur-slow) var(--ease), opacity var(--dur-slow) var(--ease), visibility 0s linear var(--dur-slow);
+  }
 }
 @media (max-width: 560px) { .pl-top.is-island { height: 60px; margin-bottom: 16px; } }
 
