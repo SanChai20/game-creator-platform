@@ -105,7 +105,9 @@
   .fr-panel { top: 0; right: 0; bottom: 0; width: 100%; border-radius: 0; }
   .fr-toasts { left: 12px; right: 12px; width: auto; }
   .fr-acts .fr-st { display: none; }
-  .fr-set { flex-wrap: wrap; }
+  /* Dropdowns always go below their label, full width, so the list never staggers; switches and values stay beside. */
+  .fr-set:has(> select) { flex-direction: column; align-items: stretch; gap: 8px; }
+  .fr-set:has(> select) select { max-width: none; width: 100%; }
 }
 
 /* Parties and voice (party.tsx) */

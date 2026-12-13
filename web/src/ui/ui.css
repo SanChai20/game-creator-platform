@@ -72,8 +72,10 @@ a.sig:hover { color: var(--text); }
 .bad { color: var(--bad); }
 .warn { color: var(--warn); }
 .hc-code, .mono { font-family: var(--font-mono); font-size: .92em; }
-.hc-wrap, .wrap { width: min(var(--wrap), 100%); margin-inline: auto; padding-inline: var(--gut); }
-.pl-main .wrap, .ap-page .wrap { width: 100%; max-width: none; padding-inline: 0; }
+/* `.wrap` is the page column; `.hc-row.wrap` is only a wrapping row, so it must not pick up the column's inline padding
+   (that zeroed a padded box's sides, e.g. the new-list form on Collections). */
+.hc-wrap, .wrap:not(.hc-row) { width: min(var(--wrap), 100%); margin-inline: auto; padding-inline: var(--gut); }
+.pl-main .wrap:not(.hc-row), .ap-page .wrap:not(.hc-row) { width: 100%; max-width: none; padding-inline: 0; }
 .pl-main .page, .ap-page .page { padding-block: 0; }
 .page { padding-block: clamp(24px, 3.6vw, 48px) clamp(64px, 8vw, 112px); }
 .hc-row, .row { display: flex; align-items: center; gap: 12px; min-width: 0; }
