@@ -88,6 +88,16 @@ export async function allocation(env: Env, s: Settings, userId: string, recipien
     it.earned += r.amount;
     if (r.cleared) it.cleared += r.amount; else { it.uncleared += r.amount; it.available_at = Math.max(it.available_at, r.available_at); if (r.available_at > at) it.past = false; }
   }
+  // a held sale's part already withdrawn when the hold began counts as cleared (src/payouts.ts HOLD_FREE), as in balanceOf
+  const free = (await env.DB.prepare(`SELECT id, hold_free_pence AS n FROM purchases WHERE owner_id = ?1 AND hold_free_pence > 0 AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%'
+      UNION ALL SELECT id, hold_free_pence FROM skill_purchases WHERE owner_id = ?1 AND hold_free_pence > 0 AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%'`).bind(userId).all<{ id: string; n: number }>()).results;
+  for (const f of free) {
+    const it = items.get(f.id);
+    if (!it) continue;
+    const due = rows.filter((r) => r.ref === f.id && !r.cleared && r.available_at <= at).reduce((n, r) => n + r.amount, 0);
+    const move = Math.min(f.n, Math.max(0, due));
+    it.cleared += move; it.uncleared -= move;
+  }
   const list = [...items.values()].sort((a, b) => a.created_at - b.created_at);
   // a sale whose debits exceed its credits (refunded after it was paid) adds its shortfall to what went out
   for (const it of list) if (it.earned < 0) { pool += it.earned; it.cleared = 0; it.uncleared = 0; it.earned = 0; }

@@ -75,16 +75,25 @@ export const CLEARED = `(l.available_at <= ?1 AND l.evidence_hold = 0 AND NOT (l
   AND NOT (l.amount_cents > 0 AND EXISTS (SELECT 1 FROM stripe_refunds sr WHERE sr.purchase_id = l.ref AND sr.status IN ('pending', 'requires_action')))
   AND NOT (l.ref IS NOT NULL AND EXISTS (SELECT 1 FROM creator_ledger h WHERE h.ref = l.ref AND h.user_id = l.user_id AND h.amount_cents > 0 AND h.evidence_hold = 1)))`;
 
+/** SQL: the part of the creator's (?2) held sales that was already withdrawn when the hold began (hold_free_pence), at
+ *  most what is left of each sale's cleared share at ?1: it counts as paid from that sale, so a hold takes only the rest
+ *  out of the available balance (owner decision 2026-12-13: £70 held of a £170 sale with £100 withdrawn, not £170). */
+export const HOLD_FREE = ['purchases', 'skill_purchases'].map((t) => `(SELECT COALESCE(SUM(MIN(x.hold_free_pence, MAX(0, (SELECT COALESCE(SUM(h.amount_cents), 0) FROM creator_ledger h
+    WHERE h.ref = x.id AND h.user_id = ?2 AND h.currency = ?3 AND h.available_at <= ?1)))), 0) FROM ${t} x
+    WHERE x.owner_id = ?2 AND x.hold_free_pence > 0 AND x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%')`).join(' + ');
+
 /** What the platform owes a creator in GBP. Never a negative available amount: a debit larger than what is there (a
  *  refund of a sale already paid out) is an offset that comes off future earnings. */
 export async function balanceOf(env: Env, userId: string, at = now()): Promise<Balance> {
   const r = await env.DB.prepare(`SELECT COALESCE(SUM(l.amount_cents), 0) AS total, COALESCE(SUM(CASE WHEN ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS available,
       COALESCE(SUM(CASE WHEN l.amount_cents > 0 AND l.available_at <= ?1 AND NOT ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS held,
       COALESCE(-SUM(CASE WHEN l.kind = 'payout' THEN l.amount_cents WHEN l.kind = 'payout_returned' THEN l.amount_cents ELSE 0 END), 0) AS out
-    FROM creator_ledger l WHERE l.user_id = ?2 AND l.currency = ?3`).bind(at, userId, CURRENCY).first<{ total: number; available: number; held: number; out: number }>();
+    , ${HOLD_FREE} AS free
+    FROM creator_ledger l WHERE l.user_id = ?2 AND l.currency = ?3`).bind(at, userId, CURRENCY).first<{ total: number; available: number; held: number; out: number; free: number }>();
   const reserved = (await env.DB.prepare(`SELECT COALESCE(SUM(amount_pence), 0) AS n FROM payouts WHERE user_id = ? AND status IN ('authorized', 'reauth', 'funding', 'unknown', 'held')`).bind(userId).first<{ n: number }>())?.n || 0;
-  const total = r?.total || 0, available = Math.max(0, Math.min(total, r?.available || 0));
-  return { total, available, pending: Math.max(0, total - available), held: Math.max(0, r?.held || 0), reserved, offset: Math.max(0, -total), currency: 'gbp', cleared: r?.available || 0 };
+  const free = r?.free || 0, cleared = (r?.available || 0) + free;
+  const total = r?.total || 0, available = Math.max(0, Math.min(total, cleared));
+  return { total, available, pending: Math.max(0, total - available), held: Math.max(0, (r?.held || 0) - free), reserved, offset: Math.max(0, -total), currency: 'gbp', cleared };
 }
 
 export async function profileOf(env: Env, userId: string): Promise<PayoutProfile | null> {
