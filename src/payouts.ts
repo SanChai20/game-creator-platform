@@ -539,15 +539,17 @@ async function restore(env: Env, p: PayoutRow, status: 'canceled' | 'returned' |
   // nothing at Wise: still in a cancellable status, no transfer and never funded, checked in the closing statement itself.
   // A return or failure is only ever recorded from Wise's own record of the transfer.
   const only = o.unfunded ? ` AND status IN ${CANCELLABLE} AND wise_transfer_id IS NULL AND funded_at IS NULL` : '';
-  const guard = { sql: 'EXISTS (SELECT 1 FROM payouts WHERE id = ? AND closed_at = ?)', args: [p.id, t] };
-  const reserved = !!(await env.DB.prepare("SELECT 1 FROM creator_ledger WHERE event_key = 'payout:' || ?").bind(p.id).first());
+  // The reversal is booked only when this very write closed it and the reservation exists, both read inside the same
+  // batch (R11 re-review): an authorisation that lands between a read outside the batch and the close can no longer
+  // leave the creator's ledger returned but the journal's payout_payable open.
+  const guard = { sql: "EXISTS (SELECT 1 FROM payouts WHERE id = ? AND closed_at = ?) AND EXISTS (SELECT 1 FROM creator_ledger WHERE event_key = 'payout:' || ?)", args: [p.id, t, p.id] };
   const [upd] = await env.DB.batch([
     env.DB.prepare(`UPDATE payouts SET status = ?1, note = ?2, closed_at = ?3, updated_at = ?3, returned_pence = ?5, hold_reason = NULL, next_check_at = NULL WHERE id = ?4 AND status NOT IN ('returned', 'failed', 'canceled')${only}`).bind(status, note, t, p.id, funded ? back : null),
     env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout_returned', -amount_cents - ?5, ?2, ?3, ?4, ?4, currency, 'payout_returned:' || ?2 FROM creator_ledger WHERE event_key = 'payout:' || ?2 AND EXISTS (SELECT 1 FROM payouts WHERE id = ?2 AND closed_at = ?4)`)
       .bind(p.user_id, p.id, short > 0 ? `${note}: amount returned, less ${gbp(short)} the banks kept` : `${note}: amount returned`, t, short),
-    ...(reserved ? journal(env, p.id, 'payout_returned', funded
+    ...(journal(env, p.id, 'payout_returned', funded
       ? [['wise_cash', back + feeBack], ...(feeBack ? [['provider_expense', -feeBack] as [string, number]] : []), ['withholding', p.withholding_pence], ['creator_payable', -(p.amount_pence - short)]]
-      : [['payout_payable', p.net_pence], ['withholding', p.withholding_pence], ['creator_payable', -p.amount_pence]], { guard, at: t }) : []),
+      : [['payout_payable', p.net_pence], ['withholding', p.withholding_pence], ['creator_payable', -p.amount_pence]], { guard, at: t })),
   ]);
   // The owner's decision (2026-12-12): a shortfall on a returned transfer (fees the banks kept on a bounce-back) is the
   // creator's, so they get back what actually came back. An admin is told when Wise reported no amount.
@@ -1145,7 +1147,12 @@ export async function adjustEarnings(env: Env, adminId: string, userId: string, 
       .bind(userId, amount, ref, `${why} (admin ${adminId})`.slice(0, 400), t, CURRENCY),
     ...journal(env, ref, 'adjustment', [['creator_payable', -amount], ['platform_adjustment', amount]], { evidence: `admin ${adminId}: ${why}`.slice(0, 400), at: t }),
   ]);
-  return !!ins.meta.changes;
+  if (ins.meta.changes) return true;
+  // the same key again: a resend of the same adjustment adds nothing; a different creator or amount under that key is a
+  // mistake, refused rather than silently dropped (R11 re-review)
+  const had = await env.DB.prepare("SELECT user_id, amount_cents FROM creator_ledger WHERE event_key = 'adjustment:' || ?").bind(ref).first<{ user_id: string; amount_cents: number }>();
+  if (had && (had.user_id !== userId || had.amount_cents !== amount)) throw new AppError(409, 'This request key was already used for a different adjustment. Reload the page and enter it again.', 'key_conflict');
+  return false;
 }
 
 /**

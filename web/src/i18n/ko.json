@@ -6621,5 +6621,6 @@
   "The creator agreed, but their earnings do not cover their share": "크리에이터가 동의했지만 수익이 몫을 충당하지 못합니다",
   "{name} agreed to a refund. The platform finishes it.": "{name} 님이 환불에 동의했습니다. 환불은 플랫폼이 마무리합니다.",
   "The platform finishes this refund and lets the buyer know.": "이 환불은 플랫폼이 마무리하고 구매자에게 알립니다.",
-  "This sign-in cannot be carried there.": "이 로그인은 그곳으로 넘길 수 없습니다."
+  "This sign-in cannot be carried there.": "이 로그인은 그곳으로 넘길 수 없습니다.",
+  "This request key was already used for a different adjustment. Reload the page and enter it again.": "이 요청 키는 이미 다른 조정에 사용되었습니다. 페이지를 새로고침한 뒤 다시 입력하세요."
 }
