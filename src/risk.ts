@@ -393,9 +393,17 @@ export async function loadFacts(env: Env, creatorId: string, at = now()): Promis
     const r = await DB.prepare("SELECT DISTINCT a.user_id FROM account_cards a JOIN users u ON u.id = a.user_id WHERE a.card_fp = ? AND a.user_id != ? AND u.creator = 1").bind(c, creatorId).all<{ user_id: string }>();
     for (const x of r.results) sharedCard.add(x.user_id);
   }
+  // what each of them has earned, 90 creators a query: a payout account shared by hundreds of accounts must not cost a
+  // query per account (one query each took a risk run past the scheduled run's 15 minutes on the test Worker)
   const earned: Record<string, number> = {};
-  for (const c of [creatorId, ...sharedRecipient, ...sharedCard])
-    earned[c] = (await DB.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = ? AND kind IN ('sale', 'skill_sale', 'adjustment') AND amount_cents > 0").bind(c).first<{ n: number }>())?.n || 0;
+  const linkedIds = [...new Set([creatorId, ...sharedRecipient, ...sharedCard])];
+  for (const c of linkedIds) earned[c] = 0;
+  for (let i = 0; i < linkedIds.length; i += 90) {
+    const part = linkedIds.slice(i, i + 90);
+    const r = await DB.prepare(`SELECT user_id, SUM(amount_cents) AS n FROM creator_ledger WHERE user_id IN (${part.map(() => '?').join(',')}) AND kind IN ('sale', 'skill_sale', 'adjustment') AND amount_cents > 0 GROUP BY user_id`)
+      .bind(...part).all<{ user_id: string; n: number }>();
+    for (const x of r.results) earned[x.user_id] = x.n || 0;
+  }
 
   const counts = new Map<string, number>();
   for (const s of signR.results) if (s.country) counts.set(s.country, (counts.get(s.country) || 0) + 1);

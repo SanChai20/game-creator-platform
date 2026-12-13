@@ -29,6 +29,7 @@ sub(r'"database_name": "gcp-db", "database_id": "[^"]+"', '"database_name": "%s-
 sub(r'"bucket_name": "gcp-games"', '"bucket_name": "%s-games"' % name)
 sub(r'"binding": "OAUTH_KV", "id": "[^"]+"', '"binding": "OAUTH_KV", "id": "%s"' % os.environ['KV'])
 for a in ('4201', '4202', '4203', '4204', '4205'): sub('"namespace_id": "%s"' % a, '"namespace_id": "5%s"' % a[1:])
+sub(r'^\s*"send_email":.*$', '', flags=re.M)   # no real email from the test Worker: paytest/index.ts keeps an outbox (GET /t/mail)
 sub(r'^\s*"services":.*$', '', flags=re.M)   # the creator assistant Worker is bound to the live database: not bound here
 for k in ('PUBLIC_ORIGIN', 'CREATOR_ORIGIN', 'ADMIN_ORIGIN'): sub(r'"%s": "[^"]+"' % k, '"%s": "%s"' % (k, o))
 sub(r'^\s*"GAME_HOST": "hearthcade.app",\s*$', '', flags=re.M); sub(r'^\s*"GAME_ZONE_ID": "[^"]+",\s*$', '', flags=re.M)
