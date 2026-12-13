@@ -6778,5 +6778,19 @@
   "Choose what was wrong: infringing, illegal, fraud or minor.": "請選擇違規類型：侵權、違法、詐騙或輕微。",
   "Give the reason shown to its creator.": "請填寫向創作者顯示的原因。",
   "Only a live or offline game can be taken down for a fixable problem.": "只有已上線或已下線的遊戲才能因可修正的問題下架。",
-  "Creators are screened against OFAC's SDN and consolidated lists and the Commerce Department's Entity List and Denied Persons List when they link a payout account, before every withdrawal, and whenever the list changes (checked daily). A close name together with a matching country (where the creator lives or is paid) holds their withdrawals until you review it here. A close name alone is only recorded. Before confirming, compare the date of birth, address and identity documents on the listed entry.": "創作者在綁定收款帳戶時、每次提現前，以及名單更新後（每日檢查）都會與 OFAC 的 SDN 和綜合名單、美國商務部的實體清單（Entity List）和拒絕交易人員清單（Denied Persons List）比對。只有姓名高度相似且國家也一致（創作者所在國家或收款國家）時，才會暫停其提現，等待你在這裡審核；只是姓名相似的只做記錄。確認前，請核對名單條目上的出生日期、地址和證件資訊。"
+  "Creators are screened against OFAC's SDN and consolidated lists and the Commerce Department's Entity List and Denied Persons List when they link a payout account, before every withdrawal, and whenever the list changes (checked daily). A close name together with a matching country (where the creator lives or is paid) holds their withdrawals until you review it here. A close name alone is only recorded. Before confirming, compare the date of birth, address and identity documents on the listed entry.": "創作者在綁定收款帳戶時、每次提現前，以及名單更新後（每日檢查）都會與 OFAC 的 SDN 和綜合名單、美國商務部的實體清單（Entity List）和拒絕交易人員清單（Denied Persons List）比對。只有姓名高度相似且國家也一致（創作者所在國家或收款國家）時，才會暫停其提現，等待你在這裡審核；只是姓名相似的只做記錄。確認前，請核對名單條目上的出生日期、地址和證件資訊。",
+  "The title cannot be published: it has a link or goes against the community rules.": "標題無法發布：其中有連結或違反了社群規則。",
+  "The theme cannot be published: it has a link or goes against the community rules.": "主題無法發布：其中有連結或違反了社群規則。",
+  "The description cannot be published: it has a link or goes against the community rules.": "說明無法發布：其中有連結或違反了社群規則。",
+  "A criterion cannot be published: it has a link or goes against the community rules.": "有一個評分項目無法發布：其中有連結或違反了社群規則。",
+  "{lang} region": "{lang}區",
+  "Written in": "原文語言",
+  "The language you write the event in.": "你撰寫活動內容所用的語言。",
+  "Another language": "其他語言",
+  "Who can find it": "誰能看到",
+  "Listed only for people who use HearthCade in {lang}. Anyone with the link can still open it.": "只向使用{lang}介面的人列出。拿到連結的人仍然可以開啟。",
+  "Listed for everyone, whatever language they use HearthCade in.": "向所有人列出，不論他們使用哪種介面語言。",
+  "Global": "全球",
+  "Only the {lang} region": "僅{lang}區",
+  "This event is for the {lang} region, so it is shown in {lang}.": "這個活動面向{lang}區，內容以{lang}顯示。"
 }

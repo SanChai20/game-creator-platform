@@ -6757,5 +6757,19 @@
   "Choose what was wrong: infringing, illegal, fraud or minor.": "問題の種類を選んでください：侵害、違法、詐欺、軽微。",
   "Give the reason shown to its creator.": "クリエイターに表示する理由を入力してください。",
   "Only a live or offline game can be taken down for a fixable problem.": "修正可能な問題で取り下げられるのは、公開中または非公開のゲームだけです。",
-  "Creators are screened against OFAC's SDN and consolidated lists and the Commerce Department's Entity List and Denied Persons List when they link a payout account, before every withdrawal, and whenever the list changes (checked daily). A close name together with a matching country (where the creator lives or is paid) holds their withdrawals until you review it here. A close name alone is only recorded. Before confirming, compare the date of birth, address and identity documents on the listed entry.": "クリエイターは、受取口座の登録時、毎回の出金前、リストの更新時（毎日確認）に、OFAC の SDN リストと統合リスト、米国商務省のエンティティリスト（Entity List）と取引禁止者リスト（Denied Persons List）と照合されます。名前が近く、かつ国（クリエイターの居住国または受取国）も一致する場合のみ、ここで確認するまで出金を保留します。名前が近いだけの場合は記録のみです。確定する前に、リスト記載の生年月日、住所、身分証明書を照合してください。"
+  "Creators are screened against OFAC's SDN and consolidated lists and the Commerce Department's Entity List and Denied Persons List when they link a payout account, before every withdrawal, and whenever the list changes (checked daily). A close name together with a matching country (where the creator lives or is paid) holds their withdrawals until you review it here. A close name alone is only recorded. Before confirming, compare the date of birth, address and identity documents on the listed entry.": "クリエイターは、受取口座の登録時、毎回の出金前、リストの更新時（毎日確認）に、OFAC の SDN リストと統合リスト、米国商務省のエンティティリスト（Entity List）と取引禁止者リスト（Denied Persons List）と照合されます。名前が近く、かつ国（クリエイターの居住国または受取国）も一致する場合のみ、ここで確認するまで出金を保留します。名前が近いだけの場合は記録のみです。確定する前に、リスト記載の生年月日、住所、身分証明書を照合してください。",
+  "The title cannot be published: it has a link or goes against the community rules.": "タイトルを公開できません：リンクが含まれているか、コミュニティルールに反しています。",
+  "The theme cannot be published: it has a link or goes against the community rules.": "テーマを公開できません：リンクが含まれているか、コミュニティルールに反しています。",
+  "The description cannot be published: it has a link or goes against the community rules.": "説明を公開できません：リンクが含まれているか、コミュニティルールに反しています。",
+  "A criterion cannot be published: it has a link or goes against the community rules.": "評価項目の一つを公開できません：リンクが含まれているか、コミュニティルールに反しています。",
+  "{lang} region": "{lang}圏",
+  "Written in": "原文の言語",
+  "The language you write the event in.": "イベントの内容を書く言語です。",
+  "Another language": "その他の言語",
+  "Who can find it": "表示される相手",
+  "Listed only for people who use HearthCade in {lang}. Anyone with the link can still open it.": "HearthCade を{lang}で使っている人にだけ一覧に表示されます。リンクを知っている人は誰でも開けます。",
+  "Listed for everyone, whatever language they use HearthCade in.": "HearthCade をどの言語で使っていても、全員の一覧に表示されます。",
+  "Global": "全世界",
+  "Only the {lang} region": "{lang}圏のみ",
+  "This event is for the {lang} region, so it is shown in {lang}.": "このイベントは{lang}圏向けのため、{lang}で表示されます。"
 }
