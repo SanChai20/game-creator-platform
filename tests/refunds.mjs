@@ -359,3 +359,27 @@ test('R17: a laptop that slept is not refunded automatically when the sleep coul
   assert.equal(edge.played_seconds, 899);
   assert.deepEqual(edge.reasons, []);
 });
+
+test('re-review §8: refund mails are sent from the committed outcome, once, even when the Worker stopped before mailing', async () => {
+  const { devOutbox } = await import('../src/mail.ts');
+  const { refundNoticesDue } = await import('../src/refunds.ts');
+  const { env } = await world();
+  Object.assign(env, { DEV_MAIL: '1', DEPLOY_DRIVER: 'local', PUBLIC_ORIGIN: 'https://hearthcade.test' });
+  const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_1'").get();
+  const r = await requestRefund(env, S, 'u_buyer', p.id, '', stubPay({ status: 'pending' }));
+  const sent = () => devOutbox.filter((m) => /on its way back|was refunded/.test(m.subject)).length;
+  const base = sent();
+  await syncRefund(env, { id: 're_' + p.id, status: 'succeeded', payment_intent: 'pi_1', amount: 1000 });
+  assert.equal(sent() - base, 2, 'buyer and creator');
+  // the settlement committed but the Worker stopped before its mails: the same event delivered again sends them
+  env.DB.sql.prepare('UPDATE refund_requests SET notified_at = NULL WHERE id = ?').run(r.id);
+  await syncRefund(env, { id: 're_' + p.id, status: 'succeeded', payment_intent: 'pi_1', amount: 1000 });
+  assert.equal(sent() - base, 4, 'a replay after a lost send tells both people');
+  await syncRefund(env, { id: 're_' + p.id, status: 'succeeded', payment_intent: 'pi_1', amount: 1000 });
+  assert.equal(sent() - base, 4, 'and only once');
+  // with no replay at all, the scheduled sweep sends them
+  env.DB.sql.prepare('UPDATE refund_requests SET notified_at = NULL, decided_at = ? WHERE id = ?').run(Date.now() - 3600_000, r.id);
+  assert.equal(await refundNoticesDue(env), 1);
+  assert.equal(sent() - base, 6);
+  assert.equal(await refundNoticesDue(env), 0, 'nothing left');
+});

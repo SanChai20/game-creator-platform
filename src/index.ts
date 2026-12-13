@@ -2,7 +2,7 @@
 // for the web app, the SDK, the kits and the vendored Three.js build.
 // @ts-ignore plain JS module
 import { reconcileCash } from './cash';
-import { fillRefundFx, removalRefunds } from './refunds';
+import { fillRefundFx, refundNoticesDue, removalRefunds } from './refunds';
 import { retrySaleRisk } from './earnings';
 import { fillProcessingFees, runPayouts } from './payouts';
 import { dailyRisk, runRiskQueue } from './risk';
@@ -907,6 +907,8 @@ const handler = {
     job('copyright restores', () => restoreDue(env));
     // buyers of games the platform removed get their money back, a few at a time (src/refunds.ts, audit H6)
     job('removal refunds', () => removalRefunds(env));
+    // refund outcomes whose mails a stopped Worker never sent: each request is mailed once (src/refunds.ts)
+    job('refund notices', () => refundNoticesDue(env));
     // Stripe events stored but not processed (a failure, or a Worker stopped after answering): retried, one at a time
     job('stripe events', () => retryStripeEvents(env));
     // Stripe payouts that have not reached the Wise balance a few days after their arrival date are sent to an admin (src/cash.ts)
