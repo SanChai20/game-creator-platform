@@ -540,12 +540,14 @@ export async function earlyFraudWarning(env: Env, paymentIntent: string, warning
   return false;
 }
 
-/** Holds a sale's earnings for a risk reason until an admin releases it (the first reason is kept). */
-export async function holdSale(env: Env, item: Item, id: string, reason: string): Promise<void> {
+/** Holds a sale's earnings for a risk reason until an admin releases it (the first reason is kept). `free` is the part of
+ *  its share already withdrawn (src/risk-admin.ts holdGameEarnings): it stays counted as paid from this sale, so only
+ *  the rest is held (src/payouts.ts HOLD_FREE). */
+export async function holdSale(env: Env, item: Item, id: string, reason: string, free = 0): Promise<void> {
   const it = ITEM[item];
-  console.warn('sale earnings held', item, id, reason);
+  console.warn('sale earnings held', item, id, reason, free ? `(${free}p already withdrawn stays paid)` : '');
   await env.DB.batch([
-    env.DB.prepare(`UPDATE ${it.table} SET risk_hold = ? WHERE id = ? AND (risk_hold IS NULL OR risk_hold LIKE 'resolved:%' OR risk_hold = '${RISK_PENDING}')`).bind(reason.slice(0, 300), id),
+    env.DB.prepare(`UPDATE ${it.table} SET risk_hold = ?, hold_free_pence = ? WHERE id = ? AND (risk_hold IS NULL OR risk_hold LIKE 'resolved:%' OR risk_hold = '${RISK_PENDING}')`).bind(reason.slice(0, 300), Math.max(0, Math.floor(free)), id),
     env.DB.prepare('UPDATE creator_ledger SET evidence_hold = 1 WHERE ref = ? AND kind = ? AND amount_cents > 0').bind(id, it.kind),
   ]);
 }
