@@ -164,3 +164,19 @@ test('the review sends at most the image count Clef accepts, spread over the pla
   await contentCheck({ listing: {}, frames: [0, 1, 2, 3, 4, 5, 6].map(f), ai: async (_m, _s, _q, extra) => { got = extra.images.length; return null; } });
   assert.equal(got, MAX_IMAGES);
 });
+
+// ---- audit R19 re-review (54b6312): no pass without a review that was meant to run -------------------------------------
+test('R19: a verdict that picks a disallowed category while its probabilities clear the game is not used either way', async () => {
+  const listing = { title: 'Lucky Spins', tags: ['casual'] };
+  const torn = async () => ({ verdict: { type: 'choice', choice: 'gambling', probabilities: { fine: 0.95, gambling: 0.05 } } });
+  const r = await contentCheck({ listing, ai: torn, aiRequired: true });
+  assert.equal(r.ok, false); assert.equal(r.category, 'review_unavailable'); assert.equal(r.retry, true);
+  // agreeing answers are used as before
+  assert.equal((await contentCheck({ listing, ai: async () => ({ verdict: { type: 'choice', choice: 'fine', probabilities: { fine: 0.95, gambling: 0.05 } } }) })).ok, true);
+});
+
+test('R19: when the review is meant to run but today\'s budget is used up, the rules alone are no pass', async () => {
+  const r = await contentCheck({ listing: { title: 'Rock Dodger' }, ai: null, aiRequired: true });
+  assert.equal(r.ok, false); assert.equal(r.category, 'review_unavailable');
+  assert.equal((await contentCheck({ listing: { title: 'Rock Dodger' }, ai: null })).ok, true, 'AI not set up here: the rules decide');
+});

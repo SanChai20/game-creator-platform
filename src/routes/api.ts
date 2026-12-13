@@ -1888,8 +1888,8 @@ api.get('/media/*', async (c) => {
 /** Who sells a project, and whether it can be sold now: an active creator who has given their payout details. */
 async function sellerOf(env: Env, projectId: string): Promise<{ name: string; ready: boolean }> {
   // Payments v5: the platform sells every game on its own account; a creator's game is for sale once the creator is active
-  // and has given their payout details (/legal/creators §1).
-  const o = await env.DB.prepare(`SELECT u.status, u.name, p.hidden_reason, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id) AS payout_ready,
+  // and has given their payout details (/legal/creators §1), unless the payee review turned them down (audit E07).
+  const o = await env.DB.prepare(`SELECT u.status, u.name, p.hidden_reason, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id AND COALESCE(pp.eligibility, '') != 'rejected') AS payout_ready,
       (SELECT finding_level FROM risk_cases rc WHERE rc.creator_id = u.id) AS finding_level FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?`).bind(projectId)
     .first<{ status: string; name: string; hidden_reason: string | null; payout_ready: number; finding_level: number | null }>();
   // nothing of a suspended creator is sold (audit H6): their games stay with the players who own them, unlisted

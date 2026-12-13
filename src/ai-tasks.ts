@@ -101,8 +101,9 @@ export async function triageSocialReport(env: Env, id: string): Promise<void> {
 export async function triageGameReport(env: Env, projectId: string, userId: string): Promise<void> {
   const { getSettings } = await import('./settings');
   if (!(await getSettings(env)).support_ai_triage) return;
-  const r = await env.DB.prepare('SELECT r.reason, r.detail, p.title, p.tagline, p.description FROM game_reports r JOIN projects p ON p.id = r.project_id WHERE r.project_id = ? AND r.user_id = ?').bind(projectId, userId).first<Record<string, string>>();
+  const r = await env.DB.prepare('SELECT r.reason, r.detail, r.created_at, p.title, p.tagline, p.description FROM game_reports r JOIN projects p ON p.id = r.project_id WHERE r.project_id = ? AND r.user_id = ?').bind(projectId, userId).first<Record<string, string> & { created_at: number }>();
   if (!r) return;
   const t = await triageReport(env, { kind: 'game', reason: r.reason, detail: r.detail, content: { title: r.title, tagline: r.tagline, description: String(r.description || '').slice(0, 3000) } });
-  if (t) await env.DB.prepare('UPDATE game_reports SET ai_risk = ?, ai_severity = ? WHERE project_id = ? AND user_id = ?').bind(t.risk, t.severity, projectId, userId).run();
+  // written only onto the revision it rated: a rating of older words that arrives late is dropped (audit R19 re-review)
+  if (t) await env.DB.prepare('UPDATE game_reports SET ai_risk = ?, ai_severity = ? WHERE project_id = ? AND user_id = ? AND created_at = ?').bind(t.risk, t.severity, projectId, userId, r.created_at).run();
 }

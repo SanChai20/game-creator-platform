@@ -27,6 +27,7 @@ import { logEvent } from './projects';
 import { now } from './util';
 import { PRIOR_MEAN, PRIOR_N } from './rankings';
 import { closeShelfRequestsStmt, shelfRequestView } from './shelf-requests';
+import { severeReportAdminMail } from './mail';
 
 const DAY = 86400000, WEEK = 7 * DAY;
 const bayes = (p = '') => `((${p}rating_sum + ${PRIOR_MEAN * PRIOR_N}) * 1.0 / (${p}rating_count + ${PRIOR_N}))`;
@@ -264,13 +265,21 @@ export interface ReportOutcome { ok: true; open: number; threshold: number | nul
  * open reports reach the threshold.
  */
 export async function fileReport(env: Env, s: R, p: Project, userId: string, reason: ReportReason, detail: string, t = now()): Promise<ReportOutcome> {
+  // the first open phishing or malware report on this version, before this one: an admin is told at once (below)
+  const severe = SEVERE_REASONS.has(reason) && !(await env.DB.prepare("SELECT 1 FROM game_reports WHERE project_id = ? AND status = 'open' AND reason IN ('phishing', 'malicious') AND COALESCE(version, -1) = COALESCE(?, -1) LIMIT 1").bind(p.id, p.live_version).first());
+  // a changed report is a new revision: the AI rating of the old words is dropped, never kept on the new ones (R19 re-review)
   await env.DB.prepare(`INSERT INTO game_reports (project_id, user_id, reason, detail, version, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6)
-    ON CONFLICT(project_id, user_id) DO UPDATE SET reason = excluded.reason, detail = excluded.detail, created_at = excluded.created_at,
+    ON CONFLICT(project_id, user_id) DO UPDATE SET reason = excluded.reason, detail = excluded.detail, created_at = excluded.created_at, ai_risk = NULL, ai_severity = NULL,
       status = CASE WHEN game_reports.status = 'open' OR COALESCE(game_reports.version, -1) != COALESCE(excluded.version, -1) THEN 'open' ELSE game_reports.status END,
       version = excluded.version, resolved_at = CASE WHEN game_reports.status = 'open' OR COALESCE(game_reports.version, -1) != COALESCE(excluded.version, -1) THEN NULL ELSE game_reports.resolved_at END`)
     .bind(p.id, userId, reason, detail, p.live_version, t).run();
+  if (severe) await severeReportAdminMail(env, { title: p.title, slug: p.slug, reason, version: p.live_version ?? null }).catch((e) => console.error('urgent report mail failed', p.id, String(e)));
   return { ok: true, ...(await autoHide(env, s, p, t)) };
 }
+/** The hiding a report review may lift: by reports, or by an earlier report review. */
+const REPORT_HIDING = "('reports', 'admin')";
+/** Reports that one player's word is enough to look at now: they can cost players their accounts or money. */
+const SEVERE_REASONS = new Set<string>(['phishing', 'malicious']);
 
 /** Hides the game once enough different players reported it. Returns the open count and the threshold. */
 export async function autoHide(env: Env, s: R, p: Pick<Project, 'id' | 'owner_id' | 'live_version'> & { hidden_at?: number | null }, t = now()): Promise<{ open: number; threshold: number | null; hidden: boolean }> {
@@ -294,13 +303,17 @@ export async function reviewReports(env: Env, adminId: string, p: Pick<Project, 
   const db = env.DB;
   if (action === 'dismiss') await db.batch([
     db.prepare("UPDATE game_reports SET status = 'dismissed', resolved_at = ?, resolved_by = ? WHERE project_id = ? AND status = 'open'").bind(t, adminId, p.id),
-    db.prepare('UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE id = ?').bind(p.id),
+    // only the hiding that reports (or an earlier report review) caused is lifted: a game hidden for a confirmed risk
+    // finding or a suspended owner stays hidden whatever the reports say (audit R04 re-review)
+    db.prepare(`UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE id = ? AND hidden_reason IN ${REPORT_HIDING}`).bind(p.id),
   ]);
   else if (action === 'hide') await db.batch([
     db.prepare("UPDATE game_reports SET status = 'upheld', resolved_at = ?, resolved_by = ? WHERE project_id = ? AND status = 'open'").bind(t, adminId, p.id),
-    db.prepare("UPDATE projects SET hidden_at = COALESCE(hidden_at, ?), hidden_reason = 'admin' WHERE id = ?").bind(t, p.id),
+    db.prepare(`UPDATE projects SET hidden_at = COALESCE(hidden_at, ?), hidden_reason = 'admin' WHERE id = ? AND (hidden_reason IS NULL OR hidden_reason IN ${REPORT_HIDING})`).bind(t, p.id),
   ]);
-  else await db.prepare('UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE id = ?').bind(p.id).run();
+  // "Show it again" is an admin's own decision about this game: it also lifts an off-platform payment hiding once the link
+  // is gone, but never a sanctions hold or a suspended owner's hiding, which only their own decisions lift
+  else await db.prepare("UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE id = ? AND COALESCE(hidden_reason, '') NOT IN ('risk_sanctions', 'owner_suspended')").bind(p.id).run();
   const what = action === 'dismiss' ? 'Reports reviewed and dismissed: the game is back in the store.' : action === 'hide' ? 'Reports upheld: the game stays hidden from the store. Fix what players reported and contact the platform.' : 'Back in the store (an admin lifted the hiding).';
   await logEvent(env, p.id, 'reports_' + action, what, p.live_version ?? null, 'admin:' + adminId);
 }

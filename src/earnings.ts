@@ -738,6 +738,9 @@ export async function ownsSkill(env: Env, userId: string, projectId: string): Pr
 /** Whether a creator can set a price on a game or a build skill: they have given the details the platform needs to pay
  *  them (a payout profile, /legal/creators §1). Free games and free build skills need none. */
 export async function requireSeller(env: Env, ownerId: string): Promise<void> {
-  if (!(await env.DB.prepare('SELECT 1 FROM payout_profiles WHERE user_id = ?').bind(ownerId).first()))
-    throw new AppError(409, 'Add your payout details under Sales before you set a price. Free games and free build skills need none.', 'seller_setup_required');
+  const pp = await env.DB.prepare('SELECT eligibility FROM payout_profiles WHERE user_id = ?').bind(ownerId).first<{ eligibility: string | null }>();
+  if (!pp) throw new AppError(409, 'Add your payout details under Sales before you set a price. Free games and free build skills need none.', 'seller_setup_required');
+  // a payee the review turned down cannot sell (audit R04/E07 re-review); a review still pending is the owner's launch
+  // decision (docs/payments-gbp.md, Phase 2) and does not stop sales here
+  if (pp.eligibility === 'rejected') throw new AppError(409, 'Your payee details were not approved, so your games and build skills cannot be sold. Contact the platform if you think this is wrong.', 'seller_ineligible');
 }

@@ -214,18 +214,19 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
     removed = true;
     held = await holdGameEarnings(env, creatorId, game.id, `risk finding: ${f}`);
   } else if (game && f === 'offplatform' && game.status === 'live') {
-    // the link or mechanism must go before the game returns: off the store until then
-    await env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'risk_offplatform' WHERE id = ? AND hidden_at IS NULL").bind(at, game.id).run();
+    // the link or mechanism must go before the game returns: off the store until then. A game already hidden for player
+    // reports takes this stronger reason, so dismissing the reports never brings it back (audit R04 re-review)
+    await env.DB.prepare("UPDATE projects SET hidden_at = COALESCE(hidden_at, ?), hidden_reason = 'risk_offplatform' WHERE id = ? AND (hidden_at IS NULL OR hidden_reason IN ('reports', 'admin'))").bind(at, game.id).run();
     hidden = true;
   }
   if (f === 'sanctions') {
-    await env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'risk_sanctions' WHERE owner_id = ? AND hidden_at IS NULL AND status != 'removed'").bind(at, creatorId).run();
+    await env.DB.prepare("UPDATE projects SET hidden_at = COALESCE(hidden_at, ?), hidden_reason = 'risk_sanctions' WHERE owner_id = ? AND (hidden_at IS NULL OR hidden_reason IN ('reports', 'admin', 'risk_offplatform')) AND status != 'removed'").bind(at, creatorId).run();
   }
   if (suspend) await env.DB.batch([
     env.DB.prepare("UPDATE users SET status = 'suspended' WHERE id = ?").bind(creatorId),
     ...suspendedRatingsStmts(env.DB, creatorId, true),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(creatorId),
-    env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'owner_suspended' WHERE owner_id = ? AND hidden_at IS NULL AND status != 'removed'").bind(at, creatorId),
+    env.DB.prepare("UPDATE projects SET hidden_at = COALESCE(hidden_at, ?), hidden_reason = 'owner_suspended' WHERE owner_id = ? AND (hidden_at IS NULL OR hidden_reason IN ('reports', 'admin')) AND status != 'removed'").bind(at, creatorId),
   ]);
   // a finding's level has its own column: a reviewer taking their pause off, or an overturned appeal about the signals,
   // never lowers it (audit R04)

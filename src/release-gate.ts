@@ -84,7 +84,7 @@ export interface GateInput {
 }
 
 /** Whether a version's verification report is current: every check that exists today ran on it, and none only warned. */
-export function currentChecks(v: Version, s: Pick<Settings, 'verify_capture_required' | 'verify_devices'> & Partial<Pick<Settings, 'verify_playability_required'>>): { ok: boolean; problems: string[] } {
+export function currentChecks(v: Version, s: Pick<Settings, 'verify_capture_required' | 'verify_devices'> & Partial<Pick<Settings, 'verify_playability_required' | 'content_check'>>): { ok: boolean; problems: string[] } {
   const r = parseJson<Report>(v.report, {});
   // A version the verification browser could not run went through a person instead; the review is its check.
   // So does one an admin let qualify by a clean preview session alone (verify_browser_required off).
@@ -97,7 +97,10 @@ export function currentChecks(v: Version, s: Pick<Settings, 'verify_capture_requ
   // interface is the game's choice), so a capture finding never holds a release back: only a report without the check is old
   // the phone and tablet pass: every game must play on phones and tablets, so it is required while the platform runs it
   const profiles = String(s.verify_devices || '').split(',').map((x) => x.trim()).filter(Boolean);
-  if (profiles.length && !Array.isArray(r.devices)) problems.push('the phone and tablet pass did not run on it');
+  // an empty list is no pass either (audit R19 re-review): a report has a result for each phone or tablet it ran on
+  if (profiles.length && !(Array.isArray(r.devices) && r.devices.length)) problems.push('the phone and tablet pass did not run on it');
+  // the content review is part of verification while it is on: a report without it was made before it, or without it
+  if (s.content_check && !ids.has('content')) problems.push('its report has no content review');
   return { ok: !problems.length, problems };
 }
 

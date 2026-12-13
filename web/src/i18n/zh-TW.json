@@ -6645,5 +6645,7 @@
   "This sign-in cannot be carried there.": "無法把這次登入帶到那裡。",
   "This request key was already used for a different adjustment. Reload the page and enter it again.": "這個請求鍵已用於另一筆不同的調整，請重新整理頁面後重新填寫。",
   "{name} sent a refund. It shows here once the payment provider confirms it.": "{name} 已發起退款，支付機構確認後會顯示在這裡。",
-  "The refund failed, so no money went back yet. The platform will look at it.": "退款失敗，款項尚未退回。平台會跟進處理。"
+  "The refund failed, so no money went back yet. The platform will look at it.": "退款失敗，款項尚未退回。平台會跟進處理。",
+  "This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again tomorrow.": "此封面目前無法審核，因此未儲存，目前的封面保持不變。請明天再試。",
+  "Your payee details were not approved, so your games and build skills cannot be sold. Contact the platform if you think this is wrong.": "你的收款資料未通過審核，因此你的遊戲和建構技能無法出售。如認為有誤，請聯絡平台。"
 }

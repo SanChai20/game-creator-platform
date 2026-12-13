@@ -212,6 +212,9 @@ export async function contentCheck({ listing, html = '', pageText = '', texts = 
     if (a && a.type === 'choice') {
       const probs = a.probabilities || {}, bad = Object.entries(probs).filter(([k]) => k !== 'fine').sort((x, y) => y[1] - x[1])[0];
       judged = { choice: a.choice, probabilities: probs, sexual: sx?.probabilities || null, violence: vi?.probabilities || null, frames: pics.length };
+      // an answer whose choice is a disallowed category while its probabilities clear the game is not an answer (audit
+      // R19 re-review): it is not trusted either way, and the version waits to be reviewed again
+      if (a.choice && a.choice !== 'fine' && a.choice in probs && !(bad && bad[1] >= threshold)) return { ok: false, category: 'review_unavailable', retry: true, conflict: true, reason: 'The content review gave an answer that contradicts itself, so it was not used. Nothing is known to be wrong with the game: deploy the preview again in a few minutes and it is reviewed again.', notes, ai: judged, by: 'ai' };
       if (bad && bad[1] >= threshold) return { ok: false, category: bad[0], reason: `Reviewed as ${LABEL[bad[0]] || bad[0]} (${pct(bad[1])} likely). That is not allowed on this platform, declared or not.`, notes, ai: judged, by: 'ai' };
       if (declaredExplicit) return { ...declaredExplicit, ai: judged, by: 'rules' };
       const explicit = Number(sx?.probabilities?.explicit || 0);
@@ -226,6 +229,8 @@ export async function contentCheck({ listing, html = '', pageText = '', texts = 
     // reviewed again on the next deploy.
     if (aiRequired) return { ok: false, category: 'review_unavailable', retry: true, reason: 'The content review could not run just now. Nothing is wrong with the game for that reason: deploy the preview again in a few minutes and it is reviewed again.', notes, ai: null, by: 'rules' };
   }
+  // the review is meant to run and today's budget for it is used up: not a pass on the rules alone either (R19 re-review)
+  if (!ai && aiRequired) return { ok: false, category: 'review_unavailable', retry: true, reason: 'The content review has reached its daily limit. Nothing is wrong with the game for that reason: deploy the preview again later and it is reviewed then.', notes, ai: null, by: 'rules' };
   if (declaredExplicit) return { ...declaredExplicit, ai: judged, by: 'rules' };
   if (r && r.reason) return { ok: false, category: r.category, undeclared: !!r.undeclared, reason: r.reason, notes, ai: judged, by: 'rules' };
   if (r && r.notes) notes.push(...r.notes);
