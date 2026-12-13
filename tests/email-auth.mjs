@@ -86,6 +86,21 @@ test('a sign-in code works once, within ten minutes and five tries', async () =>
   assert.ok(!JSON.stringify(e.DB.sql.prepare('SELECT * FROM email_codes').all()).includes(s4.code), 'the code is not stored');
 });
 
+test('a code from an email that arrived late still works after a new code was asked for', async () => {
+  const e = env();
+  const first = await A.startCode(e, 'login', 'ann@x.io', 'u1', T), second = await A.startCode(e, 'login', 'ann@x.io', 'u1', T + 60_000);
+  const other = await A.startCode(e, 'login', 'bo@x.io', 'u2', T);
+  assert.equal((await A.checkCode(e, 'login', second.handle, first.code === second.code ? '000000' : first.code, T + 61_000)).ok, false, 'the newest handle alone takes only its own code');
+  assert.deepEqual(await A.checkCode(e, 'login', [second.handle, other.handle], other.code, T + 62_000), { ok: false, reason: 'bad_code' }, 'another email\'s handle never counts');
+  assert.deepEqual({ ...(await A.checkCode(e, 'login', [second.handle, first.handle], first.code, T + 63_000)) }, { ok: true, userId: 'u1', email: 'ann@x.io' });
+  // each try counts against every handle passed, so passing several never gives more guesses
+  const a = await A.startCode(e, 'login', 'cy@x.io', 'u3', T), b = await A.startCode(e, 'login', 'cy@x.io', 'u3', T);
+  const miss = ['000000', '111111', '222222', '333333', '444444', '555555'].find((c) => c !== a.code && c !== b.code);
+  for (let i = 0; i < A.CODE_TRIES; i++) await A.checkCode(e, 'login', [b.handle, a.handle], miss, T + 1);
+  assert.deepEqual(await A.checkCode(e, 'login', a.handle, a.code, T + 2), { ok: false, reason: 'expired' });
+  assert.deepEqual(await A.checkCode(e, 'login', b.handle, b.code, T + 2), { ok: false, reason: 'expired' });
+});
+
 test('an email with no account gets a handle that never signs in', async () => {
   const e = env();
   const { handle, code } = await A.startCode(e, 'login', 'nobody@x.io', null, T);
