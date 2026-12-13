@@ -10,6 +10,8 @@ import { fillProcessingFees, runPayouts } from './payouts';
 import { dailyRisk, runRiskQueue } from './risk';
 import { restoreDue } from './copyright';
 import { phaseNotices as jamNotices } from './jams.js';
+import { translateDue as jamTranslateDue } from './jam-i18n.js';
+import { writeChecked } from './ai';
 import { AuthorizationError, CimdFetchError, OAuthProvider, type ConsentDescription } from '@cloudflare/workers-oauth-provider';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -896,6 +898,8 @@ const handler = {
     job('pipeline reconcile', () => reconcilePipelineJobs(env, env.PUBLIC_ORIGIN || 'https://hearthcade.com'));
     // every minute too: Workbench agents' access that failed to end when their run stopped or their machine was disconnected (src/acp.ts)
     job('workbench revokes', () => retryAcpRevokes(env));
+    // every minute too: event translations that failed or were cut off, tried again at most 3 times (src/jam-i18n.js)
+    job('jam translations', () => jamTranslateDue(env.DB, (system: string, data: string, check: (text: string) => unknown) => writeChecked(env, 'event_translate', system, data, check)));
     if (event.cron === MINUTE_CRON) return;
     // every 10 minutes: how players stick with each game and New shelf graduation (src/store-quality.ts), then trending
     // scores (which weigh that engagement), then today's picks (chosen at the first run of each UTC day, from those scores)

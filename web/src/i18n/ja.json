@@ -6781,5 +6781,14 @@
   "Removed. Buyers of the last 60 days are refunded, from the game's held earnings first, then the creator's other and future earnings, payment fees included.": "削除します。過去 60 日間の購入者に返金し、まずこのゲームの保留中の収益から、足りなければクリエイターの他の収益や今後の収益から差し引きます。決済手数料も含みます。",
   "Taken offline until a fixed, newer version is published. Buyers of the last 60 days are refunded from the creator's earnings, payment fees included; older buyers keep playing.": "修正された新しいバージョンが公開されるまで非公開になります。過去 60 日間の購入者にクリエイターの収益から返金します（決済手数料を含む）。それより前の購入者は引き続き遊べます。",
   "Choose the violation category of this content finding.": "このコンテンツ違反のカテゴリを選んでください。",
-  "Choose what was wrong: one of the violation categories.": "問題の種類を、違反カテゴリの中から選んでください。"
+  "Choose what was wrong: one of the violation categories.": "問題の種類を、違反カテゴリの中から選んでください。",
+  "another language": "その他の言語",
+  "Listed for everyone, and translated automatically into the other languages.": "全員の一覧に表示され、ほかの言語に自動で翻訳されます。",
+  "Translated by the host": "主催者による翻訳",
+  "Auto-translated": "自動翻訳",
+  "Written in {lang}. The original is what counts.": "原文は{lang}です。原文が正式な内容です。",
+  "Show translation": "翻訳を表示",
+  "Show original": "原文を表示",
+  "Original ({lang})": "原文（{lang}）",
+  "The translation will be ready soon.": "翻訳はまもなく表示されます。"
 }

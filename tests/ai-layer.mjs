@@ -317,10 +317,11 @@ test('each AI use has a chain of Cloudflare-hosted models that fit it, and each 
   // the owner's picks for the text uses stay first
   assert.deepEqual(A.support_draft.models.slice(0, 2), ['@cf/google/gemma-4-26b-a4b-it', '@cf/zai-org/glm-4.7-flash']);
   assert.deepEqual(A.translate.models.slice(0, 2), ['@cf/google/gemma-4-26b-a4b-it', '@cf/zai-org/glm-4.7-flash']);
+  assert.deepEqual(A.event_translate.models.slice(0, 2), ['@cf/google/gemma-4-26b-a4b-it', '@cf/zai-org/glm-4.7-flash']);
   assert.deepEqual(A.implementation_summary.models.slice(0, 2), ['@cf/openai/gpt-oss-20b', '@cf/google/gemma-4-26b-a4b-it']);
   // after the primary, fallbacks go from cheaper to dearer (input price, then output)
   for (const [id, t] of Object.entries(A)) {
-    const rest = t.models.slice(id === 'translate' || id === 'support_draft' || id === 'implementation_summary' || id === 'assistant' ? 2 : 1);
+    const rest = t.models.slice(id === 'translate' || id === 'event_translate' || id === 'support_draft' || id === 'implementation_summary' || id === 'assistant' ? 2 : 1);
     const cost = (m) => ai.PRICES[m].in + ai.PRICES[m].out;
     for (let i = 1; i < rest.length; i++) assert.ok(cost(rest[i - 1]) <= cost(rest[i]), `${id}: ${rest[i - 1]} before ${rest[i]}`);
   }

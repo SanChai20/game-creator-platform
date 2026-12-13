@@ -55,6 +55,7 @@ import { freeTrendingArgs, freeTrendingOrder, freeTrendingQuery } from '../catal
 import { gameAnalytics, ONLINE_WINDOW_MS, onlineNow } from '../analytics';
 import { currentPicks } from '../rankings';
 import { triageGameReport } from '../ai-tasks';
+import { writeChecked } from '../ai';
 import { REPORT_REASONS, fileReport, shelfWhere, storeStatus, type ReportReason } from '../store-quality';
 import { askShelf } from '../shelf-requests';
 import { checkIn, sessionStartStmt } from '../play-clock';
@@ -81,6 +82,7 @@ import { ProfileError, access, profileOf, publicIds, setSettings, settingsOf, sh
 import { dismiss, forYou } from '../recommend.js';
 // @ts-ignore plain JS module
 import { challengesView, recordPlay as recordDailyPlay } from '../challenges.js';
+import { localize as jamLocalize, queueTranslations as jamQueue, translateJam, translationsOf as jamTranslations } from '../jam-i18n.js';
 import { JamError, LIMITS as JAM_LIMITS, bySlug as jamBySlug, cancelJam, entryOptions, entriesOf, featuredNow, hostJam, listJams, publicView, submit, vote, withdraw } from '../jams.js';
 import { get as getLevel, LevelError, levelsOpen, list as listLevels, rate as rateLevel, remove as removeLevel, report as reportLevel, setHidden as setLevelHidden, setLevelsOff, supportsLevels } from '../levels.js';
 import { addClip, ClipError, clipsOf, clipsOpen, countView, deleteClip, getClip, LIMITS as CLIP_LIMITS, myClips, prepareClip, reportClip, setClipsOff, setHidden as setClipHidden } from '../clips.js';
@@ -1274,27 +1276,37 @@ async function jamOf(c: Ctx) {
 // The visitor's interface language, for language regions: ?lang= (the web app sends it), else the gcp_lang cookie, else
 // the browser's Accept-Language.
 const jamLang = (c: Ctx) => { const q = c.req.query('lang'); return q && isLang(q) ? q : pageLang(c.req.raw); };
+// events in the visitor's language (src/jam-i18n.js): the translation when there is one, else the original
+const jamTranslator = (env: Env) => (system: string, data: string, check: (text: string) => unknown) => writeChecked(env, 'event_translate', system, data, check);
+async function localJams<T extends { id: string }>(c: Ctx, views: T[], lang: string | null): Promise<T[]> {
+  if (!lang || !views.length) return views;
+  const tr = await jamTranslations(c.env.DB, views.map((v) => v.id));
+  return views.map((v) => jamLocalize(v, tr.get(v.id), lang) as T);
+}
 api.get('/jams', async (c) => {
-  const u = c.get('user') as User | undefined;
-  return c.json(await listJams(c.env.DB, undefined, { lang: jamLang(c), id: u?.id, role: u?.role }));
+  const u = c.get('user') as User | undefined, lang = jamLang(c);
+  const l = await listJams(c.env.DB, undefined, { lang, id: u?.id, role: u?.role }) as { current: any[]; past: any[] };
+  return c.json({ current: await localJams(c, l.current, lang), past: await localJams(c, l.past, lang) });
 });
 // edge-cached per address, so it reads only ?lang= (a cookie would hand one language's copy to everyone)
 api.get('/jams/featured', (c) => edgeCached(c, 60, async () => {
-  const f = await featuredNow(c.env.DB, undefined, undefined, c.req.query('lang') || null) as any;
-  return c.json(f ? { jam: f.jam, games: f.games.map((r: any) => card(c.get('origin'), r)) } : { jam: null, games: [] });
+  const lang = c.req.query('lang') || null, f = await featuredNow(c.env.DB, undefined, undefined, lang) as any;
+  return c.json(f ? { jam: (await localJams(c, [f.jam], lang && isLang(lang) ? lang : null))[0], games: f.games.map((r: any) => card(c.get('origin'), r)) } : { jam: null, games: [] });
 }));
 api.post('/jams', async (c) => {
   const u = requireUser(c);
   await rateLimit(c.env, 'jamhost:' + u.id, 10, 86400);
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({}));
   const j = await hostJam(c.env.DB, u.id, b).catch(jamErr);
+  // translated in the background; a language that fails is retried by the scheduled job, and shows the original meanwhile
+  if (await jamQueue(c.env.DB, j)) { const work = translateJam(c.env.DB, j, jamTranslator(c.env)).catch(() => {}); try { c.executionCtx.waitUntil(work); } catch { await work; } }
   return c.json({ ok: true, slug: j.slug, url: `${c.get('origin')}/jams/${j.slug}` });
 });
 api.get('/jams/:slug', async (c) => {
   const j = await jamOf(c), u = c.get('user') as User | undefined, origin = c.get('origin');
   const list = await entriesOf(c.env.DB, j, u?.id) as any[];
   return c.json({
-    jam: publicView(j, u?.id),
+    jam: (await localJams(c, [publicView(j, u?.id)], jamLang(c)))[0],
     entries: list.map((e) => ({ ...e, game: card(origin, e.game) })),
     ...(u ? await (async () => { const o = await entryOptions(c.env.DB, j, u.id); return { eligible: o.eligible, blocked: o.blocked, my_entries: o.entered }; })() : {}),
     limits: { min_votes: JAM_LIMITS.min_votes, entries_per_creator: JAM_LIMITS.entries_per_creator },
