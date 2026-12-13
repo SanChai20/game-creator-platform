@@ -82,7 +82,7 @@ import { ProfileError, access, profileOf, publicIds, setSettings, settingsOf, sh
 import { dismiss, forYou } from '../recommend.js';
 // @ts-ignore plain JS module
 import { challengesView, recordPlay as recordDailyPlay } from '../challenges.js';
-import { localize as jamLocalize, queueTranslations as jamQueue, translateJam, translationsOf as jamTranslations } from '../jam-i18n.js';
+import { I18nError, hostView as jamI18nView, localize as jamLocalize, queueTranslations as jamQueue, resetTranslation as jamResetTranslation, translateOne as jamTranslateOne, saveTranslation as jamSaveTranslation, translateJam, translationsOf as jamTranslations } from '../jam-i18n.js';
 import { JamError, LIMITS as JAM_LIMITS, bySlug as jamBySlug, cancelJam, entryOptions, entriesOf, featuredNow, hostJam, listJams, publicView, submit, vote, withdraw } from '../jams.js';
 import { get as getLevel, LevelError, levelsOpen, list as listLevels, rate as rateLevel, remove as removeLevel, report as reportLevel, setHidden as setLevelHidden, setLevelsOff, supportsLevels } from '../levels.js';
 import { addClip, ClipError, clipsOf, clipsOpen, countView, deleteClip, getClip, LIMITS as CLIP_LIMITS, myClips, prepareClip, reportClip, setClipsOff, setHidden as setClipHidden } from '../clips.js';
@@ -1311,6 +1311,30 @@ api.get('/jams/:slug', async (c) => {
     ...(u ? await (async () => { const o = await entryOptions(c.env.DB, j, u.id); return { eligible: o.eligible, blocked: o.blocked, my_entries: o.entered }; })() : {}),
     limits: { min_votes: JAM_LIMITS.min_votes, entries_per_creator: JAM_LIMITS.entries_per_creator },
   });
+});
+// the host's review of the translations (src/jam-i18n.js): the host or an admin reads, rewrites or retranslates
+async function jamHostOf(c: Ctx) {
+  const u = requireUser(c), j = await jamOf(c);
+  if (u.id !== j.host_id && u.role !== 'admin') throw new AppError(403, 'Only the host can change the translations.', 'forbidden');
+  if (j.status === 'cancelled') throw new AppError(409, 'This event is cancelled.', 'cancelled');
+  return { u, j };
+}
+const i18nErr = (e: unknown): never => { if (e instanceof I18nError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; };
+api.get('/jams/:slug/i18n', async (c) => { const { j } = await jamHostOf(c); return c.json(await jamI18nView(c.env.DB, j)); });
+api.put('/jams/:slug/i18n/:lang', async (c) => {
+  const { u, j } = await jamHostOf(c);
+  await rateLimit(c.env, 'jami18n:' + u.id, 120, 3600);
+  const b = await c.req.json<Record<string, unknown>>().catch(() => ({}));
+  return c.json(await jamSaveTranslation(c.env.DB, j, c.req.param('lang'), b).catch(i18nErr));
+});
+api.post('/jams/:slug/i18n/:lang/retranslate', async (c) => {
+  const { j } = await jamHostOf(c);
+  await rateLimit(c.env, 'jamretranslate:' + j.id, 5, 86400);   // each event: 5 fresh translations a day
+  const lang = c.req.param('lang');
+  await jamResetTranslation(c.env.DB, j, lang).catch(i18nErr);
+  const work = jamTranslateOne(c.env.DB, j, lang, jamTranslator(c.env)).catch(() => {});
+  try { c.executionCtx.waitUntil(work); } catch { await work; }
+  return c.json({ ok: true, status: 'pending' });
 });
 api.delete('/jams/:slug', async (c) => {
   const u = requireUser(c), j = await jamOf(c);

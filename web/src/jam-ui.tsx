@@ -239,6 +239,61 @@ function VoteBox({ slug, e, criteria, label: critName, onDone }: { slug: string;
   );
 }
 
+interface I18nRow { lang: string; status: 'pending' | 'ready' | 'failed'; edited: string[]; title: string | null; theme: string | null; description: string | null; criteria: (string | null)[] }
+interface I18nView { lang: string | null; source: { title: string; theme: string | null; description: string | null; criteria: string[] }; built_in: string[]; translations: I18nRow[] }
+const nameOf = (code: string) => LANGS.find((l) => l.code === code)?.name || code;
+
+/** The host's view of the translations (src/jam-i18n.js): check each language, rewrite any field, or translate again. */
+function TranslationsPanel({ slug, onSaved }: { slug: string; onSaved: () => void }) {
+  const { data, reload } = useData<I18nView>(`/jams/${encodeURIComponent(slug)}/i18n`);
+  const { busy, act } = useAct();
+  const [pick, setPick] = useState('');
+  const [f, setF] = useState<{ title: string; theme: string; description: string; criteria: string[] } | null>(null);
+  const rows = data?.translations || [];
+  const cur = rows.find((r) => r.lang === pick) || rows[0];
+  useEffect(() => {
+    if (cur) setF({ title: cur.title || '', theme: cur.theme || '', description: cur.description || '', criteria: (data?.source.criteria || []).map((c, i) => cur.criteria[i] || '') });
+  }, [cur?.lang, cur?.status, cur?.title, data]);
+  // a language still being translated: look again shortly
+  useEffect(() => { if (!rows.some((r) => r.status === 'pending')) return; const id = setTimeout(() => void reload(), 15000); return () => clearTimeout(id); }, [data]);
+  if (!data || !rows.length || !cur || !f) return null;
+  const src = data.source;
+  const state = (r: I18nRow) => (r.status === 'pending' ? t('Translating', '翻译中') : r.status === 'failed' ? t('Could not translate', '未能翻译') : r.edited.length ? t('Edited by you', '已手动修改') : t('Auto-translated', '自动翻译'));
+  const save = () => act('i18n-save', async () => {
+    await api(`/jams/${encodeURIComponent(slug)}/i18n/${encodeURIComponent(cur.lang)}`, { method: 'PUT', body: { title: f.title, ...(src.theme ? { theme: f.theme } : {}), ...(src.description ? { description: f.description } : {}), ...(src.criteria.length ? { criteria: f.criteria } : {}) } });
+    await reload(); onSaved();
+  }, t('Translation saved.', '译文已保存。'));
+  const again = () => act('i18n-again', async () => { await api(`/jams/${encodeURIComponent(slug)}/i18n/${encodeURIComponent(cur.lang)}/retranslate`, { method: 'POST' }); await reload(); }, t('Translating again. It takes up to a minute.', '正在重新翻译，最多需要一分钟。'));
+  return (
+    <section className="hc-surface hc-pad hc-col" style={{ gap: 16 }}>
+      <div className="hc-col" style={{ gap: 4 }}>
+        <h2 style={{ fontSize: 'var(--fs-2xl)' }}>{t('Translations', '翻译')}</h2>
+        <p className="hc-mute hc-small">{t('Only you see this. Visitors read the event in their own language. Check any language and correct it if you like: your words replace the automatic ones. Your original always counts.', '只有你能看到这里。访客会看到自己语言的活动内容。你可以检查任一语言，需要时直接修改，你写的会替换自动译文。始终以你的原文为准。')}</p>
+      </div>
+      <Segmented wrap value={cur.lang} onChange={setPick} label={t('Language', '语言')} options={rows.map((r) => [r.lang, nameOf(r.lang)])} />
+      <div className="hc-row wrap" style={{ gap: 8 }}>
+        <Badge tone={cur.status === 'failed' ? 'bad' : cur.status === 'pending' ? undefined : 'good'}>{state(cur)}</Badge>
+        {cur.status === 'failed' && <span className="hc-small hc-mute">{t('Visitors in this language see your original. Translate again, or write the translation yourself.', '这种语言的访客会看到你的原文。可以重新翻译，或自己写译文。')}</span>}
+      </div>
+      <Field label={t('Title', '标题')} hint={src.title}><Input value={f.title} maxLength={120} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>
+      {src.theme && <Field label={t('Theme', '主题')} hint={src.theme}><Input value={f.theme} maxLength={120} onChange={(e) => setF({ ...f, theme: e.target.value })} /></Field>}
+      {src.description && <Field label={t('Description', '说明')}><Textarea rows={5} maxLength={3000} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>}
+      {src.criteria.some((c) => !data.built_in.includes(c)) && (
+        <div className="pl-2col">
+          {src.criteria.map((c, i) => data.built_in.includes(c) ? null : (
+            <Field key={i} label={t('Criterion: {name}', '评分项：{name}', { name: c })}><Input value={f.criteria[i] || ''} maxLength={60} onChange={(e) => { const v = f.criteria.slice(); v[i] = e.target.value; setF({ ...f, criteria: v }); }} /></Field>
+          ))}
+        </div>
+      )}
+      <div className="hc-row wrap">
+        <Button variant="ink" onClick={() => void save()} disabled={busy === 'i18n-save' || !f.title.trim()}>{t('Save translation', '保存译文')}</Button>
+        <Button variant="ghost" onClick={() => void again()} disabled={busy === 'i18n-again' || cur.status === 'pending'}>{t('Translate again', '重新自动翻译')}</Button>
+        {cur.edited.length > 0 && <span className="hc-small hc-mute">{t('Translating again replaces your edits in this language.', '重新翻译会替换你在这种语言里的修改。')}</span>}
+      </div>
+    </section>
+  );
+}
+
 interface Pick { id: string; slug?: string; title: string; reason?: 'not_live' | 'too_old' | 'mature' | 'hidden' }
 interface JamData { jam: Jam; entries: Entry[]; eligible?: Pick[]; blocked?: Pick[]; my_entries?: number; limits: { min_votes: number; entries_per_creator: number } }
 
@@ -385,6 +440,8 @@ export function JamPage({ slug }: { slug: string }) {
           </p>
         )}
       </section>
+
+      {(data.jam.is_host || user?.role === 'admin') && j.phase !== 'cancelled' && <TranslationsPanel slug={slug} onSaved={() => void reload()} />}
 
       <section className="pl-sec">
         <SectionHead title={j.phase === 'results' ? t('Results', '结果') : t('Entries', '参赛作品')} note={data.entries.length === 1 ? t('1 entry', '1 个参赛作品') : t('{n} entries', '{n} 个参赛作品', { n: num(data.entries.length) })} />

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { bySlug, hostJam, phaseNotices, publicView, submit, vote } from '../src/jams.js';
-import { checkTranslation, localize, pickFor, queueTranslations, sourceOf, targetsOf, translateDue, translateJam, translateOne, translationsOf } from '../src/jam-i18n.js';
+import { checkTranslation, hostView, resetTranslation, retranslate, saveTranslation, localize, pickFor, queueTranslations, sourceOf, targetsOf, translateDue, translateJam, translateOne, translationsOf } from '../src/jam-i18n.js';
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -115,4 +115,32 @@ test('notifications carry the title in each language', async () => {
   assert.equal(n.jam_title, '冬季创作节');
   assert.equal(n.jam_titles.zh, '冬季创作节');
   assert.equal(n.jam_titles.en, 'Winter Jam');
+});
+
+test('the host reviews: edits stick through automatic translation, show as the host\'s, pass the rules; retranslating drops them', async () => {
+  const { db } = world();
+  const j = await hostJam(db, 'u_c1', zhJam, T - D);
+  await queueTranslations(db, j, T - D);
+  await translateJam(db, j, fake([enAnswer]), T - D);
+  let v = await hostView(db, j);
+  assert.deepEqual(v.translations.map((r) => [r.lang, r.status]), [['en', 'ready'], ['zh-TW', 'pending'], ['ja', 'pending'], ['ko', 'pending'], ['es', 'ready']]);
+  assert.deepEqual(v.translations[0].criteria, ['Fun', 'Art']);
+  await assert.rejects(saveTranslation(db, j, 'fr', { title: 'x' }), /not translated into that language/);
+  await assert.rejects(saveTranslation(db, j, 'en', { title: 'Jam at www.spam.example' }), /cannot be saved/);
+  await assert.rejects(saveTranslation(db, j, 'en', { criteria: ['x'] }), /each criterion/);
+  assert.deepEqual((await saveTranslation(db, j, 'en', { title: 'The Winter Jam', theme: 'Frozen', criteria: ['Fun', 'Visuals'] }, T - D)).edited, ['title', 'criteria']);
+  const tr = (await translationsOf(db, [j.id])).get(j.id);
+  const view = localize(publicView(await bySlug(db, j.slug), null, T + H), tr, 'en');
+  assert.deepEqual([view.title, view.criteria_labels, view.shown.source, view.criteria], ['The Winter Jam', ['Fun', 'Visuals'], 'host', ['Fun', '画面']]);
+  // a language the host wrote before the automatic one arrived is not overwritten by it
+  await saveTranslation(db, j, 'ja', { title: '冬のジャム' }, T - D);
+  await translateOne(db, j, 'ja', fake([JSON.stringify({ title: '冬季ジャム', theme: '凍る', description: '上位100名', criteria: ['絵'] })]), T - D);
+  assert.equal((await db.prepare("SELECT title FROM jam_i18n WHERE jam_id = ? AND lang = 'ja'").bind(j.id).first()).title, '冬のジャム');
+  // translating again drops the edits for that language only
+  assert.equal(await retranslate(db, j, 'en', fake([enAnswer]), T - D + 1), 'ready');
+  v = await hostView(db, j);
+  assert.deepEqual([v.translations[0].title, v.translations[0].edited], ['Winter Jam', []]);
+  assert.equal(v.translations.find((r) => r.lang === 'ja').title, '冬のジャム');
+  await resetTranslation(db, j, 'ja', T);
+  assert.equal((await hostView(db, j)).translations.find((r) => r.lang === 'ja').status, 'pending');
 });

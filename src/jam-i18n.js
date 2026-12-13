@@ -179,3 +179,66 @@ export async function titlesOf(db, j) {
 }
 
 export { phaseOf };
+
+// ----- the host's review (stage 3) ------------------------------------------------------------------------------------
+// Optional and never in the way of publishing: the host (or an admin) reads each translation, rewrites any field by hand
+// (it then shows as "translated by the host" and an automatic retranslation never overwrites it), or asks for a fresh
+// automatic translation, which drops their edits for that language.
+export class I18nError extends Error { constructor(status, message, code) { super(message); this.status = status; this.code = code; } }
+const FIELDS = ['title', 'theme', 'description', 'criteria'];
+
+/** Every translation of an event for its host: status, which fields they edited, and the words. */
+export async function hostView(db, j) {
+  const rows = new Map((await db.prepare('SELECT * FROM jam_i18n WHERE jam_id = ?').bind(j.id).all()).results.map((r) => [r.lang, r]));
+  const criteria = parse(j.criteria, []);
+  return {
+    lang: j.lang || null,
+    source: { title: j.title, theme: j.theme || null, description: j.description || null, criteria },
+    built_in: criteria.filter((c) => BUILT_IN.includes(c)),
+    translations: targetsOf(j).map((l) => {
+      const r = rows.get(l);
+      const labels = parse(r?.criteria, []);
+      return { lang: l, status: r?.status || 'pending', edited: String(r?.edited || '').split(',').filter(Boolean), model: r?.model || null,
+        title: r?.title || null, theme: r?.theme || null, description: r?.description || null, criteria: criteria.map((c, i) => (typeof labels[i] === 'string' && labels[i]) || null) };
+    }),
+  };
+}
+
+/** The host's own words for one language. raw: any of title, theme, description, criteria (one per criterion). */
+export async function saveTranslation(db, j, lang, raw = {}, t = Date.now()) {
+  if (!targetsOf(j).includes(lang)) throw new I18nError(400, 'This event is not translated into that language.', 'bad_request');
+  const row = await db.prepare('SELECT * FROM jam_i18n WHERE jam_id = ? AND lang = ?').bind(j.id, lang).first();
+  const criteria = parse(j.criteria, []), was = parse(row?.criteria, []);
+  const edited = new Set(String(row?.edited || '').split(',').filter(Boolean));
+  const next = { title: row?.title ?? null, theme: row?.theme ?? null, description: row?.description ?? null, criteria: criteria.map((c, i) => (BUILT_IN.includes(c) ? c : was[i] ?? null)) };
+  const one = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  if (raw.title !== undefined) { const v = one(raw.title, MAX.title); if (!v) throw new I18nError(400, 'Give the translated title.', 'bad_request'); if (v !== next.title) { next.title = v; edited.add('title'); } }
+  if (raw.theme !== undefined && j.theme) { const v = one(raw.theme, MAX.theme) || null; if (v !== next.theme) { next.theme = v; edited.add('theme'); } }
+  if (raw.description !== undefined && j.description) {
+    const v = String(raw.description ?? '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX.description) || null;
+    if (v !== next.description) { next.description = v; edited.add('description'); }
+  }
+  if (raw.criteria !== undefined) {
+    if (!Array.isArray(raw.criteria) || raw.criteria.length !== criteria.length) throw new I18nError(400, 'Give one translation for each criterion.', 'bad_request');
+    const v = criteria.map((c, i) => (BUILT_IN.includes(c) ? c : one(raw.criteria[i], MAX.criterion) || null));
+    if (JSON.stringify(v) !== JSON.stringify(next.criteria)) { next.criteria = v; edited.add('criteria'); }
+  }
+  if ([next.title, next.theme, next.description, ...next.criteria].some((s) => s && writingProblem(s))) throw new I18nError(400, 'The translation cannot be saved: it has a link or goes against the community rules.', 'content');
+  const fields = FIELDS.filter((f) => edited.has(f)).join(',');
+  await db.prepare(`INSERT INTO jam_i18n (jam_id, lang, title, theme, description, criteria, status, edited, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'ready', ?, ?)
+      ON CONFLICT (jam_id, lang) DO UPDATE SET title = excluded.title, theme = excluded.theme, description = excluded.description, criteria = excluded.criteria, status = 'ready', edited = excluded.edited, updated_at = excluded.updated_at`)
+    .bind(j.id, lang, next.title || j.title, next.theme, next.description, JSON.stringify(next.criteria.map((c, i) => c || criteria[i])), fields, t).run();
+  return { ok: true, edited: fields ? fields.split(',') : [] };
+}
+
+/** Sets one language back to a fresh automatic translation: the host's edits for it are dropped. */
+export async function resetTranslation(db, j, lang, t = Date.now()) {
+  if (!targetsOf(j).includes(lang)) throw new I18nError(400, 'This event is not translated into that language.', 'bad_request');
+  await db.prepare(`INSERT INTO jam_i18n (jam_id, lang, status, edited, attempts, updated_at) VALUES (?, ?, 'pending', '', 0, ?)
+      ON CONFLICT (jam_id, lang) DO UPDATE SET status = 'pending', edited = '', attempts = 0, updated_at = excluded.updated_at`).bind(j.id, lang, t).run();
+}
+/** A fresh automatic translation of one language (resetTranslation, then translateOne). */
+export async function retranslate(db, j, lang, ai, t = Date.now()) {
+  await resetTranslation(db, j, lang, t);
+  return translateOne(db, j, lang, ai, t);
+}
