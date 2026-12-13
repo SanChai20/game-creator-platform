@@ -7,6 +7,7 @@ import { consoleDeploy, consoleUploadUrl } from '../console-deploy';
 import { actBots, botOptions, botStatus, inviteBotFor, startBots, stopBots } from '../bots';
 import { Hono } from 'hono';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User } from '../env';
+import { takeOffline } from '../takedown';
 import { guardCover } from '../originality-check';
 import { writingProblem } from '../text-rules.js';
 import { isLang } from '../../web/src/i18n/langs';
@@ -3014,17 +3015,7 @@ api.post('/console/projects/:id/offline', async (c) => {
   await takeOffline(c.env, p, 'console');
   return c.json({ ok: true });
 });
-/**
- * Takes a game offline: off the store and no longer sold. A game that players have bought stays playable by them
- * (owner decision 2026-12-13: a creator may stop selling a game, but buyers keep what they paid for), so its live Worker
- * stays and only owners can start it; a game nobody bought is taken down.
- */
-export async function takeOffline(env: Env, p: Project, actor: string, note = 'Taken offline') {
-  const bought = !!(await env.DB.prepare("SELECT 1 FROM purchases WHERE project_id = ? AND status = 'paid' LIMIT 1").bind(p.id).first());
-  await env.DB.prepare("UPDATE projects SET status = 'offline', owners_only = ?, updated_at = ? WHERE id = ? AND status = 'live'").bind(bought ? 1 : 0, now(), p.id).run();
-  if (!bought) await undeployGame(env, p.id, 'live');
-  await logEvent(env, p.id, 'offline', bought ? `${note}: no longer sold; its buyers keep playing it` : note, p.live_version, actor);
-}
+export { takeOffline };
 
 /** Whether this game, taken offline, is still playable by this player: they own it (src/routes/api.ts takeOffline). */
 async function ownersOnly(env: Env, p: Project, u: User | null | undefined): Promise<boolean> {

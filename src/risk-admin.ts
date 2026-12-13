@@ -1,7 +1,8 @@
 // The admin side of the creator risk model (design §8.2, §11): the queue of cases, a case with its evidence, and what a
 // reviewer can do. Every action needs a note and is written to risk_events (on top of the admin log every admin request
 // gets). Vendor names are fine here: this is the admin backend.
-import { AppError, bad, type Env } from './env';
+import { AppError, bad, type Env, type Project } from './env';
+import { isCategory, takedownGame, type Category } from './takedown';
 import type { Item } from './earnings';
 import { now } from './util';
 import { stripe } from './stripe';
@@ -142,7 +143,7 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
         ON CONFLICT(creator_id) DO UPDATE SET manual_level = ?3, updated_at = ?2`).bind(creatorId, at, action === 'pause' ? 3 : null).run();
     out = { paused: action === 'pause' };
   } else if (action === 'finding') {
-    out = await confirmFinding(env, adminId, creatorId, String(b.finding || ''), b.game ? String(b.game) : null, note, at);
+    out = await confirmFinding(env, adminId, creatorId, String(b.finding || ''), b.game ? String(b.game) : null, note, at, b.category);
   } else if (action === 'reverse_game') {
     out = await reverseGame(env, creatorId, String(b.game || ''), String(b.typed || ''), note);
   } else if (action === 'answer_appeal') {
@@ -196,11 +197,15 @@ export const FINDINGS = ['minors', 'content_concealed', 'content_first', 'offpla
 type Finding = typeof FINDINGS[number];
 const CONTENT: Finding[] = ['minors', 'content_concealed', 'content_first'];
 
-async function confirmFinding(env: Env, adminId: string, creatorId: string, finding: string, gameId: string | null, note: string, at: number): Promise<Record<string, unknown>> {
+async function confirmFinding(env: Env, adminId: string, creatorId: string, finding: string, gameId: string | null, note: string, at: number, category?: unknown): Promise<Record<string, unknown>> {
   if (!(FINDINGS as readonly string[]).includes(finding)) throw bad('Choose what was found.');
   const f = finding as Finding;
-  const game = gameId ? await env.DB.prepare('SELECT id, title, status FROM projects WHERE id = ? AND owner_id = ?').bind(gameId, creatorId).first<{ id: string; title: string; status: string }>() : null;
+  const game = gameId ? await env.DB.prepare('SELECT * FROM projects WHERE id = ? AND owner_id = ?').bind(gameId, creatorId).first<Project>() : null;
   if ((CONTENT.includes(f) || f === 'offplatform') && !game) throw bad('Choose the game this finding is about.');
+  // a content finding is taken down by its violation category (owner decision 2026-12-13, src/takedown.ts): sexualised
+  // minors is always illegal content; otherwise the reviewer says which category it is
+  const cat: Category | null = !CONTENT.includes(f) ? null : f === 'minors' ? 'illegal' : isCategory(category) ? category : null;
+  if (CONTENT.includes(f) && !cat) throw bad('Choose the violation category of this content finding.');
   // earlier confirmed findings of the same kind decide whether this is a second one
   const prior = (await env.DB.prepare("SELECT detail FROM risk_events WHERE creator_id = ? AND type = 'finding'").bind(creatorId).all<{ detail: string }>()).results
     .map((r) => { try { return JSON.parse(r.detail).finding as string; } catch { return ''; } });
@@ -213,13 +218,12 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
   else if (f === 'money_moving') { level = 3; ban = true; }
   else if (f === 'third_party_payout') level = 3;
   else if (f === 'sanctions') { level = 4; }
-  if (game && (CONTENT.includes(f))) {
-    // the game is removed; its sales are not refunded by the removal itself (the owner decides that: reverse_game, D7)
-    await env.DB.prepare("UPDATE projects SET status = 'removed', removed_reason = ?, removal_refunds = 0, updated_at = ? WHERE id = ?").bind(`Content and Acceptable Use Policy (${f})`, at, game.id).run();
-    await undeployGame(env, game.id, 'live').catch(() => 0); await undeployGame(env, game.id, 'preview').catch(() => 0);
-    await logEvent(env, game.id, 'removed', `risk finding: ${f}`, null, 'admin');
-    removed = true;
-    held = await holdGameEarnings(env, creatorId, game.id, `risk finding: ${f}`);
+  let takedown: Record<string, unknown> | null = null;
+  if (game && cat) {
+    // refunds and holds follow the category (buyers of the last 60 days refunded from the creator's earnings, except minor)
+    const r = await takedownGame(env, game, cat, `risk finding: ${f}`, 'admin', (o, g, why) => holdGameEarnings(env, o, g, `risk finding: ${f} (${why})`), at);
+    takedown = r; removed = r.removed; held = r.held;
+    if (r.severity === 'minor') held = await holdGameEarnings(env, creatorId, game.id, `risk finding: ${f}`);
   } else if (game && f === 'offplatform' && game.status === 'live') {
     // the link or mechanism must go before the game returns: off the store until then. A game already hidden for player
     // reports takes this stronger reason, so dismissing the reports never brings it back (audit R04 re-review)
@@ -240,9 +244,9 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
   if (level != null) await env.DB.prepare(`INSERT INTO risk_cases (creator_id, level, level_since, finding_level, updated_at) VALUES (?1, 0, ?2, ?3, ?2)
       ON CONFLICT(creator_id) DO UPDATE SET finding_level = MAX(COALESCE(finding_level, 0), ?3), updated_at = ?2`).bind(creatorId, at, level).run();
   const banned = ban ? await banCreator(env, creatorId, `finding: ${f}`, at) : 0;
-  await logRisk(env, creatorId, adminId, 'finding', { finding: f, game: game?.id, second, level, suspended: suspend, banned, removed, hidden, held, note }, at);
+  await logRisk(env, creatorId, adminId, 'finding', { finding: f, game: game?.id, category: cat, second, level, suspended: suspend, banned, removed, hidden, held, note }, at);
   if (f === 'minors' || f === 'sanctions' || level === 4) await moneyAlertMail(env, `risk finding confirmed: ${f}`, [`Creator ${creatorId}: ${f} confirmed by ${adminId}.`, f === 'minors' ? 'The account is suspended and withdrawals stop. Close the account today and report where the law requires (D8).' : 'No payment in any form. Follow counsel\'s instructions on blocking and reporting (D8).', `Note: ${note}`]).catch(() => 0);
-  return { finding: f, second, set_level: level, suspended: suspend, banned, removed, hidden, held };
+  return { finding: f, category: cat, takedown, second, set_level: level, suspended: suspend, banned, removed, hidden, held };
 }
 
 /**

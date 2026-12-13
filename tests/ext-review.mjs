@@ -299,7 +299,7 @@ test('a first content finding holds what is left of a sale only partly withdrawn
   env.DB.sql.exec("INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, final, requested_at, updated_at, funded_at, sent_at) VALUES ('po_1', 'u_maker', 10000, 0, 10000, 'sent', 'r1', 'GBP', 0, 2, 3, 3, 3)");
   env.DB.sql.exec("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'payout', -10000, 'po_1', 'Withdrawal', 2, 2, 'gbp', 'payout:po_1')");
   assert.equal((await P.balanceOf(env, 'u_maker')).available, 7000);
-  const r = await RA.riskAction(env, S, 'admin', 'u_maker', { action: 'finding', finding: 'content_first', game: 'g1', note: 'policy breach' });
+  const r = await RA.riskAction(env, S, 'admin', 'u_maker', { action: 'finding', finding: 'content_first', game: 'g1', category: 'infringing', note: 'policy breach' });
   assert.equal(r.held, 1, 'the partly withdrawn sale is held');
   assert.equal((await P.balanceOf(env, 'u_maker')).available, 0, 'its remaining £70 is no longer available');
 });
@@ -317,7 +317,7 @@ test('exact freeze (owner decision 2026-12-13): a first finding holds £70 of a 
   const g2 = env.DB.sql.prepare("SELECT id FROM purchases WHERE project_id = 'g2'").get().id;
   env.DB.sql.exec(`UPDATE creator_ledger SET amount_cents = 5000, available_at = 0, created_at = 5 WHERE ref = '${g2}'`);
   assert.equal((await P.balanceOf(env, 'u_maker')).available, 12000);
-  await RA.riskAction(env, S, 'admin', 'u_maker', { action: 'finding', finding: 'content_first', game: 'g1', note: 'policy breach' });
+  await RA.riskAction(env, S, 'admin', 'u_maker', { action: 'finding', finding: 'content_first', game: 'g1', category: 'infringing', note: 'policy breach' });
   const b = await P.balanceOf(env, 'u_maker');
   assert.equal(b.available, 5000, 'only the £70 left of the sale is held; the other game\'s £50 is not pressed by it (was £0)');
   assert.equal(b.held, 7000);
@@ -440,27 +440,58 @@ test('a paid game does not go live (or come back) without the tax form; checkout
 });
 
 // ---- owner decisions, 2026-12-13: unlisting and takedowns -----------------------------------------------------------
-test('a creator may take a bought game offline: it stops being sold, and its buyers keep playing it', () => {
+test('a creator may take a bought game offline: it stops being sold, and its buyers keep playing it', async () => {
+  const TD = await import('../src/takedown.ts');
+  const env = await sale();
+  const game = () => env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+  env.DB.sql.exec("UPDATE projects SET live_version = 1");
+  await TD.takeOffline(env, game(), 'console');
+  assert.deepEqual([game().status, game().owners_only], ['offline', 1], 'bought: buyers keep it');
   const api = src('routes/api.ts');
-  const off = api.slice(api.indexOf('export async function takeOffline'), api.indexOf('async function ownersOnly'));
-  assert.match(off, /SELECT 1 FROM purchases WHERE project_id = \? AND status = 'paid'/);
-  assert.match(off, /owners_only = \?/);
-  assert.match(off, /if \(!bought\) await undeployGame\(env, p\.id, 'live'\)/, 'the live build stays for its buyers');
   assert.match(api, /async function ownersOnly[\s\S]{0,200}p\.status === 'offline' && !!p\.owners_only && !!p\.live_version && !p\.copyright_hold && !!u && await owns\(env, u\.id, p\.id\)/);
   assert.match(api, /if \(!p\.live_version \|\| \(p\.status !== 'live' && !\(await ownersOnly\(c\.env, p, c\.get\('user'\)\)\)\)\) throw new AppError\(409, 'This game is offline\.'/);
-  // buying stays closed for an offline game
-  assert.match(api, /api\.post\('\/games\/:slug\/buy'[\s\S]{0,200}if \(p\.status !== 'live'\) throw new AppError\(409, 'This game is offline\.'/);
-  // runtime updates still reach it, and a copyright notice disables it for everyone
+  assert.match(api, /api\.post\('\/games\/:slug\/buy'[\s\S]{0,200}if \(p\.status !== 'live'\) throw new AppError\(409, 'This game is offline\.'/, 'buying stays closed');
   assert.match(src('deploy.ts'), /\(p\.status = 'live' OR \(p\.status = 'offline' AND p\.owners_only = 1\)\)/);
   assert.match(src('copyright.ts'), /owners_only = 0[\s\S]{0,300}p\.status === 'offline' && p\.owners_only\)\) await undeployGame/);
+  // nobody bought it: taken down
+  env.DB.sql.exec("UPDATE purchases SET status = 'refunded'"); env.DB.sql.exec("UPDATE projects SET status = 'live'");
+  await TD.takeOffline(env, game(), 'console');
+  assert.deepEqual([game().status, game().owners_only], ['offline', 0]);
 });
 
-test('a takedown refunds by what was wrong: infringing, illegal or fraud refund 60 days from held earnings; minor refunds nothing', () => {
-  const adm = src('routes/admin.ts');
-  const td = adm.slice(adm.indexOf("if (b.action === 'takedown')"), adm.indexOf("if (b.action === 'remove')"));
-  assert.match(adm, /TAKEDOWN_REFUND_DAYS = 60/);
-  assert.match(td, /if \(cat === 'minor'\)[\s\S]{0,700}violation_version = MAX[\s\S]{0,400}takeOffline\(c\.env, p, 'admin'[\s\S]{0,300}return c\.json/);
-  assert.doesNotMatch(td.slice(0, td.indexOf("const since")), /removal_refunds/, 'a minor problem refunds nothing');
-  assert.match(td, /removal_refunds = \?, removal_refund_since = \?[\s\S]{0,200}p\.price_cents > 0 \? 1 : 0, since/);
-  assert.match(td, /holdGameEarnings\(c\.env, p\.owner_id, p\.id/, 'the game\'s earnings not yet withdrawn are held first');
+test('violation categories (owner decision 2026-12-13): serious removes, buyer harm takes offline, both refund 60 days and hold; minor refunds nothing', async () => {
+  const TD = await import('../src/takedown.ts');
+  assert.deepEqual(Object.entries(TD.VIOLATIONS).map(([k, v]) => [k, v.severity]), [['illegal', 'serious'], ['infringing', 'serious'], ['fraud', 'serious'], ['malware', 'serious'], ['hate', 'serious'],
+    ['undeclared_mature', 'buyer_harm'], ['misleading', 'buyer_harm'], ['broken', 'buyer_harm'], ['offplatform_money', 'buyer_harm'], ['minor', 'minor']]);
+  const run = async (cat) => {
+    const env = await sale(), holds = [];
+    env.DB.sql.exec("UPDATE projects SET live_version = 2");
+    const p = env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+    const r = await TD.takedownGame(env, p, cat, 'checked', 'admin', async (o, g) => { holds.push(g); return 1; }, 1_000_000_000_000);
+    return { r, holds, g: env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get() };
+  };
+  let x = await run('fraud');
+  assert.deepEqual([x.g.status, x.g.removal_refunds, x.g.removal_refund_since, x.holds.length], ['removed', 1, 1_000_000_000_000 - 60 * 86400000, 1]);
+  x = await run('misleading');
+  assert.deepEqual([x.g.status, x.g.owners_only, x.g.violation_version, x.g.removal_refunds, x.holds.length], ['offline', 1, 2, 1, 1], 'offline until a newer version; recent buyers refunded; older ones keep playing');
+  x = await run('minor');
+  assert.deepEqual([x.g.status, x.g.violation_version, x.g.removal_refunds, x.holds.length], ['offline', 2, 0, 0]);
+  // a content finding needs a category; sexualised minors is always illegal content
+  const ra = src('risk-admin.ts');
+  assert.match(ra, /f === 'minors' \? 'illegal' : isCategory\(category\) \? category : null/);
+});
+
+test('the payment fee of a sale a takedown refunded is charged to the creator once; a suspended buyer is not refunded', async () => {
+  const TD = await import('../src/takedown.ts');
+  const env = await sale();
+  env.DB.sql.exec("UPDATE purchases SET processing_cents = 35, status = 'refunded', refunded_at = 2000, created_at = 1500");
+  env.DB.sql.exec("UPDATE projects SET status = 'removed', takedown_category = 'fraud', takedown_at = 1000, removal_refund_since = 0");
+  assert.equal(await TD.chargeTakedownFees(env), 1);
+  assert.equal(await TD.chargeTakedownFees(env), 0, 'once');
+  assert.deepEqual(env.DB.sql.prepare("SELECT kind, amount_cents FROM creator_ledger WHERE ref LIKE 'takedown_fee:%'").all().map((r) => [r.kind, r.amount_cents]), [['adjustment', -35]]);
+  balanced(env);
+  // a minor takedown charges nothing
+  env.DB.sql.exec("DELETE FROM creator_ledger WHERE ref LIKE 'takedown_fee:%'"); env.DB.sql.exec("UPDATE projects SET takedown_category = 'minor'");
+  assert.equal(await TD.chargeTakedownFees(env), 0);
+  assert.match(src('refunds.ts'), /g3\.takedown_category IS NOT NULL\) AND EXISTS \(SELECT 1 FROM users bu WHERE bu\.id = p\.user_id AND bu\.status = 'suspended'\)/);
 });

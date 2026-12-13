@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { api, dateTime, Fail, gbp, t, useAct, useData } from '../lib';
 import { Badge, Button, Help, Input, Notice, Segmented, Select, Stat, Switch, Table, type Tone } from '../ui';
 import { Skeleton, SkTable } from '../ui/skeleton';
+import { VIOLATION_CATEGORIES, violationEffect } from './violations';
 
 const LEVELS = (): [string, Tone][] => [[t('Clear', '正常'), 'neutral'], [t('Watch', '观察'), 'info'], [t('Review', '待审核'), 'warn'], [t('Restricted', '已限制'), 'bad'], [t('Owner only', '仅限所有者处理'), 'bad']];
 const Level = ({ n }: { n: number }) => { const [l, tone] = LEVELS()[Math.max(0, Math.min(4, n))]; return <Badge tone={tone}>L{n} · {l}</Badge>; };
@@ -267,7 +268,9 @@ function RiskCase({ id, back }: { id: string; back: () => void }) {
 /** The decisions on the whole case (design §8.2, §8.6, §9): pause, a confirmed finding, reversing a game's sales, appeals. */
 function Decisions({ data, busy, noNote, run }: { data: any; busy: string; noNote: boolean; run: (key: string, body: Record<string, unknown>, ok: string) => void }) {
   const k = data.case || {}, games = (data.games || []) as any[], open = ((data.appeals || []) as any[]).filter((a) => a.status === 'open');
-  const [finding, setFinding] = useState('content_first'), [game, setGame] = useState(''), [rev, setRev] = useState(''), [typed, setTyped] = useState('');
+  const [finding, setFinding] = useState('content_first'), [game, setGame] = useState(''), [rev, setRev] = useState(''), [typed, setTyped] = useState(''), [cat, setCat] = useState('');
+  // a content finding is taken down by its violation category (src/takedown.ts); sexualised minors is always illegal content
+  const needsCat = finding === 'content_first' || finding === 'content_concealed', cats = VIOLATION_CATEGORIES();
   const needsGame = ['content_first', 'content_concealed', 'minors', 'offplatform'].includes(finding);
   const removed = games.filter((g) => g.status === 'removed');
   return (
@@ -296,8 +299,10 @@ function Decisions({ data, busy, noNote, run }: { data: any; busy: string; noNot
         <div className="hc-row wrap" style={{ gap: 8 }}>
           <Select value={finding} onChange={(e) => setFinding(e.target.value)} aria-label={t('Finding', '认定类型')}>{FINDINGS().map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
           {needsGame && <Select value={game} onChange={(e) => setGame(e.target.value)} aria-label={t('Game', '游戏')}><option value="">{t('Choose the game', '选择游戏')}</option>{games.map((g) => <option key={g.id} value={g.id}>{g.title} ({g.status})</option>)}</Select>}
-          <Button size="sm" variant="danger" disabled={noNote || (needsGame && !game) || busy === 'finding'} onClick={() => run('finding', { action: 'finding', finding, game: needsGame ? game : undefined }, t('Finding confirmed.', '已确认违规认定。'))}>{t('Confirm finding', '确认认定')}</Button>
+          {needsCat && <Select value={cat} onChange={(e) => setCat(e.target.value)} aria-label={t('Violation category', '违规类别')}><option value="">{t('Choose the violation category', '选择违规类别')}</option>{cats.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select>}
+          <Button size="sm" variant="danger" disabled={noNote || (needsGame && !game) || (needsCat && !cat) || busy === 'finding'} onClick={() => run('finding', { action: 'finding', finding, game: needsGame ? game : undefined, category: needsCat ? cat : undefined }, t('Finding confirmed.', '已确认违规认定。'))}>{t('Confirm finding', '确认认定')}</Button>
         </div>
+        {needsCat && cat && <Notice>{violationEffect(cats.find(([k]) => k === cat)?.[2] || 'minor')}</Notice>}
       </div>
       {removed.length > 0 && (
         <div className="surface ap-panel hc-col" style={{ gap: 10 }}>
