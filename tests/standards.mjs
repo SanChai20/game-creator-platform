@@ -36,7 +36,7 @@ test('the numbers match the code that draws each surface', () => {
   has('web/src/player.tsx', `const BTN = ${N.menu_button.drag_size},`, 'button size used for dragging');
   has('web/src/player.css', `width: ${N.menu_button.size}px; height: ${N.menu_button.size}px; padding: 0; border: 0; border-radius: 50%;`, 'button size');
   has('web/src/player.css', `.stage-exit.top-left { top: calc(${N.menu_button.inset}px + var(--sa-t)); left: calc(${N.menu_button.inset}px + var(--sa-l)); }`, 'button inset');
-  has('web/src/player.css', '.stage.filled, .stage:fullscreen { --sa-t: env(safe-area-inset-top, 0px);', 'button inset follows the safe area while the stage fills the screen');
+  has('web/src/player.tsx', "? { '--sa-t': `${insets.top}px`, '--sa-r': `${insets.right}px`, '--sa-b': `${insets.bottom}px`, '--sa-l': `${insets.left}px` }", 'button inset follows the safe area while the stage fills the screen');
   has('web/src/player.css', `.stage-exit button { animation: stage-exit-dim ${N.menu_button.fade_after_s}s ease forwards; }`, 'fade time');
   has('web/src/player.css', `100% { opacity: ${String(N.menu_button.fade_to).replace(/^0/, '')}; }`, 'fade level');
   has('web/src/player.tsx', `TIP_TIMES = ${N.menu_button.tip_plays};`, 'tip plays');
