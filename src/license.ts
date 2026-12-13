@@ -122,7 +122,10 @@ export async function bookLicenseChange(env: Env, paymentId: string, kind: 'lice
     ? 'SELECT account, -SUM(amount) AS amount FROM finance_journal WHERE ref = ? GROUP BY account'
     : "SELECT account, -amount AS amount FROM finance_journal WHERE entry = ? || ':license_dispute'";
   const rows = (await env.DB.prepare(q).bind(paymentId).all<{ account: string; amount: number }>()).results;
-  await env.DB.batch(journal(env, paymentId, kind, rows.map((x) => [x.account, x.amount] as [string, number])));
+  // nothing left to book (a dispute on a sale already refunded in full, a won dispute never lost) is no statement at all:
+  // D1 refuses an empty batch (re-verification F18)
+  const stmts = journal(env, paymentId, kind, rows.map((x) => [x.account, x.amount] as [string, number]));
+  if (stmts.length) await env.DB.batch(stmts);
 }
 
 /**

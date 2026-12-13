@@ -147,8 +147,12 @@ test('re-verification F16: a paid license is booked once, balanced; a refund rev
   await bookLicenseRefunds(e, id, 'pi_l1');
   assert.equal(clearing(), 0);
   assert.equal(e.DB.sql.prepare('SELECT SUM(amount) AS s FROM finance_journal').get().s, 0, 'balanced');
-  // a lost dispute after everything was refunded takes nothing more
+  // a lost dispute after everything was refunded takes nothing more, and runs no empty batch (F18: D1 refuses one)
+  const batch = e.DB.batch;
+  e.DB.batch = (list) => { if (!list.length) throw new Error('D1_ERROR: No SQL statements detected'); return batch(list); };
   await bookLicenseChange(e, id, 'license_dispute');
+  await bookLicenseChange(e, id, 'license_dispute_won');
+  e.DB.batch = batch;
   assert.equal(clearing(), 0);
   e.DB.sql.exec('DELETE FROM finance_journal');
   await grantLicense(e, S, 'u1', 'lifetime', 'admin', 'grant:u1', 0, true);
