@@ -325,3 +325,22 @@ test('device OAuth stores selected project_ids and forwards them into grant meta
   assert.equal(captured[1].metadata.projectIds, undefined);
   assert.equal(captured[1].props.projectIds, undefined);
 });
+
+test('R02 re-review: an agent of a platform admin never reads a paid build skill it did not buy, scoped or not', async () => {
+  const env = world();
+  const t = Date.now();
+  env.DB.sql.prepare("UPDATE projects SET status = 'live', open_implementation = 1, skill_price_cents = 500, live_version = 1 WHERE id = 'p1'").run();
+  env.DB.sql.prepare("INSERT INTO game_skills (project_id, version, description, content, written_by, created_at, updated_at) VALUES ('p1', 1, 'Build it', '## What you are building\nSECRET-SKILL-BODY', 'agent', ?, ?)").run(t, t);
+  const { agentUser } = await import('../src/mcp/server.ts');
+  const { storeItem } = await import('../src/skills.ts');
+  const admin = env.DB.sql.prepare("SELECT * FROM users WHERE id = 'u_admin'").get();
+  assert.equal(agentUser(admin).role, 'user');
+  assert.equal(agentUser(admin).id, 'u_admin');
+  // what get_implementation reads with: the agent's user
+  const item = await storeItem(env, 'https://h.test', agentUser(admin), 'alpha-game');
+  assert.equal(item.locked, true); assert.equal(item.skill_md, null);
+  // the owner's own agent still reads it; handleMcp builds every tool context from agentUser
+  const owner = env.DB.sql.prepare("SELECT * FROM users WHERE id = 'u_owner'").get();
+  assert.equal((await storeItem(env, 'https://h.test', agentUser(owner), 'alpha-game')).locked, false);
+  assert.match(readFileSync(new URL('../src/mcp/server.ts', import.meta.url), 'utf8'), /const user = agentUser\(account\)/);
+});
