@@ -131,14 +131,36 @@ export async function checkDiscount(db, raw, p, uid, t = now(), hold = true) {
   return c;
 }
 
-/** After a paid checkout that carried a discount code: the use is counted once per account, and its hold ends. */
+/**
+ * After a paid checkout that carried a discount code: the use is counted once per account, and its hold ends. The use,
+ * the count and the hold's end are one batch, and the count is the number of recorded uses (audit R15 re-review): an
+ * interruption between them can no longer leave a use recorded and not counted, and a replay repairs any old drift.
+ */
 export async function countDiscountUse(db, couponId, uid, ref, t = now()) {
-  const r = await db.prepare('INSERT INTO coupon_uses (coupon_id, user_id, ref, at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING').bind(couponId, uid, ref, t).run();
-  await db.batch([
-    ...(r.meta?.changes ? [db.prepare('UPDATE coupons SET uses = uses + 1 WHERE id = ?').bind(couponId)] : []),
+  const [r] = await db.batch([
+    db.prepare('INSERT INTO coupon_uses (coupon_id, user_id, ref, at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING').bind(couponId, uid, ref, t),
+    db.prepare('UPDATE coupons SET uses = (SELECT COUNT(*) FROM coupon_uses WHERE coupon_id = ?1) WHERE id = ?1').bind(couponId),
     db.prepare('DELETE FROM coupon_holds WHERE coupon_id = ? AND (user_id = ? OR expires_at < ?)').bind(couponId, uid, t),
   ]);
   return !!r.meta?.changes;
+}
+
+/** How long a code's use stays held for a checkout that completed with a payment still on its way (a bank debit or
+ *  another delayed method): Stripe settles those within days, never at checkout time. */
+export const SLOW_PAY_HOLD_MS = 14 * 86400000;
+
+/**
+ * A checkout with a discount code completed but its payment has not arrived yet (audit R15 re-review): the use stays held
+ * for the buyer until the payment succeeds or fails, so a second buyer cannot take the last use meanwhile and the code
+ * is never used more often than its limit.
+ */
+export async function holdForSlowPayment(db, couponId, uid, t = now()) {
+  await db.prepare('INSERT INTO coupon_holds (coupon_id, user_id, expires_at) VALUES (?1, ?2, ?3) ON CONFLICT (coupon_id, user_id) DO UPDATE SET expires_at = MAX(expires_at, excluded.expires_at)').bind(couponId, uid, t + SLOW_PAY_HOLD_MS).run();
+}
+
+/** The payment of a checkout with a code failed or the checkout expired: its hold ends at once. */
+export async function releaseHold(db, couponId, uid) {
+  await db.prepare('DELETE FROM coupon_holds WHERE coupon_id = ? AND user_id = ?').bind(couponId, uid).run();
 }
 
 /** Redeems a key: the game is the account's, at no charge. Returns { slug, title }. */

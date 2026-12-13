@@ -432,3 +432,44 @@ test('R15: an exchange check that cannot be done waits; one that never can is se
   assert.ok(row('re_odd').fx_retry_at > Date.now() + 365 * 86400000, 'set aside');
   assert.ok(row('re_wait').fx_retry_at > Date.now() && row('re_wait').fx_retry_at < Date.now() + 86400000, 'waits a little');
 });
+
+// ---- audit R15 re-review (54b6312): waiting for Stripe is not a failure -----------------------------------------------
+test('R15: a removal refund pending at Stripe for a day is not counted as a failure, never set aside, and is checked with Stripe', async () => {
+  const env = world();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  await sell(env);
+  env.DB.sql.exec("UPDATE projects SET status = 'removed', removal_refunds = 1 WHERE id = 'g1'");
+  const stub = { calls: 0, async refund(pi, purchaseId) { this.calls++; return { id: 're_' + purchaseId, status: 'pending', amount: 1000, currency: 'gbp' }; } };
+  assert.equal(await R.removalRefunds(env, stub, 5), 1, 'sent');
+  const p = () => env.DB.sql.prepare('SELECT status, refund_job_attempts AS n FROM purchases ORDER BY rowid LIMIT 1').get();
+  const q = () => env.DB.sql.prepare('SELECT status FROM refund_requests LIMIT 1').get().status;
+  assert.equal(q(), 'refunding');
+  // the scheduled job runs every 10 minutes for two days of pending: no new refund, no failure counted, still on the list
+  const seen = [], real = globalThis.fetch;
+  globalThis.fetch = async (url) => { seen.push(String(url)); return Response.json({ data: [{ id: 're_' + env.DB.sql.prepare('SELECT id FROM purchases LIMIT 1').get().id, status: 'pending', amount: 1000, currency: 'gbp' }] }); };
+  try {
+    for (let i = 0; i < 300; i++) await R.removalRefunds(env, stub, 5);
+    assert.equal(stub.calls, 1, 'one refund only');
+    assert.equal(p().n, 0, 'no failure counted');
+    assert.equal(p().status, 'paid'); assert.equal(q(), 'refunding');
+    assert.equal(env.DB.sql.prepare("SELECT removal_refunds FROM projects WHERE id = 'g1'").get().removal_refunds, 1, 'the game is still being refunded');
+    // a day later the refund is checked with Stripe once
+    env.DB.sql.exec('UPDATE refund_requests SET refund_claimed_at = 0');
+    await R.removalRefunds(env, stub, 5); await R.removalRefunds(env, stub, 5);
+    assert.equal(seen.filter((u) => u.includes('/v1/refunds')).length, 1, 'checked once a day');
+  } finally { globalThis.fetch = real; }
+});
+
+test('R15: a removal refund of a sale in a formal dispute waits for the dispute, without counting as a failure', async () => {
+  const env = world();
+  Object.assign(env, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  await sell(env);
+  env.DB.sql.exec("UPDATE projects SET status = 'removed', removal_refunds = 1 WHERE id = 'g1'; UPDATE purchases SET dispute_open_at = 1, dispute_ref = 'dp_1'");
+  const stub = { calls: 0, async refund() { this.calls++; return { id: 're_x', status: 'succeeded' }; } };
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ id: 'dp_1', status: 'under_review' });
+  try { for (let i = 0; i < 10; i++) { env.DB.sql.exec('UPDATE purchases SET refund_job_retry_at = 0'); await R.removalRefunds(env, stub, 5); } }
+  finally { globalThis.fetch = real; }
+  assert.equal(stub.calls, 0);
+  assert.equal(env.DB.sql.prepare('SELECT refund_job_attempts AS n FROM purchases LIMIT 1').get().n, 0);
+});
