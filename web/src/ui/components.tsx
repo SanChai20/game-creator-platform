@@ -447,7 +447,7 @@ export function DrawerSheet({ open, onClose, title, children, footer }: { open: 
 export function Code({ text }: { text: string }) {
   const [done, setDone] = useState(false);
   const copy = () => { void navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1400); }); };
-  return <div className="code ink"><span>{text}</span><button className={cx('btn hc-btn btn-secondary btn-sm hc-btn--sm copy', done && 'done')} onClick={copy}>{done ? t('Copied', '已复制') : t('Copy', '复制')}</button></div>;
+  return <div className="code ink"><button className={cx('btn hc-btn btn-secondary btn-sm hc-btn--sm copy', done && 'done')} onClick={copy}>{done ? t('Copied', '已复制') : t('Copy', '复制')}</button><span>{text}</span></div>;
 }
 
 // ---- forms ------------------------------------------------------------------------------------
