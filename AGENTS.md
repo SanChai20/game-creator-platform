@@ -58,6 +58,8 @@ both check it, and the creator assistant reads the guide.
   (Developer, Operations, Support, Data only) only pre-fill the grid; never store them as roles.
 - Members are never the payee: the platform pays only the owner (or the owner's company).
 - A member's change to the payout account or tax details takes effect only after the owner confirms it.
+  (`src/payout-delegation.ts`: prepared with two-step sign-in, confirmed by the owner with two-step verification; bank
+  details only ever go to the payout partner.)
 - Balances are split per project: the owner sees a total, each project has its own ledger, and a project's finance
   member sees only that project's figures, never other projects or the total.
   Project figures are read from `creator_ledger` (`src/project-ledger.ts`), never booked separately. Only the owner

@@ -80,7 +80,14 @@ Changes and removals take effect at once, in the console and for every agent con
   the platform, and money can only go to an account in the owner's legal name. How a team shares its income is up to the
   team, outside the platform.
 - **A finance member works on the owner's behalf.** A member with finance edit (or an admin) may prepare changes to the
-  payout account or tax details, but a change **takes effect only after the owner confirms it**.
+  owner's payee details (legal name, individual or company, country, currency, tax form type) or payout account from the
+  game's Finance page, **Payout and tax details**. They need two-step sign-in (an authenticator app or a passkey). A
+  change **takes effect only after the owner confirms it** under **Changes waiting for you** on their Earnings page, with
+  two-step verification; payee details also need the owner's own declarations and acceptance of the agreement. The owner
+  is emailed about each change. A change lapses after 7 days and is void if the person who prepared it loses finance
+  edit, or during a final settlement or a payout lock. A confirmed new account waits 48 hours before use, as always.
+  Bank details go straight to the payout partner and are never kept; members see only the masked account.
+- **Finance read** sees whether the payee, tax details and payout account are ready, and nothing else.
 - **Each project has its own ledger.** The owner's Earnings page shows the total balance split by game (**Balance by
   game**: earned, cleared, waiting, on hold), with withdrawals and adjustments as lines of the account itself. Each
   game's Finance page shows **This game's ledger**: its sales, payment fees, refunds and disputes. A finance member of a
