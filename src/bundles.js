@@ -101,7 +101,9 @@ const ownedIn = async (db, uid, ids, settledBefore = Infinity) => {
   const cut = Number.isFinite(settledBefore) ? settledBefore : 8.64e15;
   // With `settledBefore`, a purchase with a refund asked for or on its way, or under dispute, does not count either: its
   // money may still go back (audit R16 re-review).
-  const open = Number.isFinite(settledBefore) ? " AND x.dispute_open_at IS NULL AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = x.id AND q.status IN ('pending', 'refunding'))" : '';
+  // A refund made in the Stripe Dashboard has no request here: one still on its way counts the same (review v1 P2-04).
+  const open = Number.isFinite(settledBefore) ? " AND x.dispute_open_at IS NULL AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = x.id AND q.status IN ('pending', 'refunding'))"
+    + " AND NOT EXISTS (SELECT 1 FROM stripe_refunds r WHERE r.payment_intent = x.payment_intent AND r.status IN ('pending', 'requires_action'))" : '';
   const rows = (await db.prepare(`SELECT x.project_id FROM purchases x WHERE x.user_id = ? AND x.status = 'paid' AND (x.created_at <= ? OR x.provider != 'stripe')${open} AND x.project_id IN (${ids.map(() => '?').join(',')})`).bind(uid, cut, ...ids).all()).results;
   return new Set(rows.map((r) => r.project_id));
 };

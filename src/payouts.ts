@@ -520,7 +520,7 @@ export async function payoutGate(env: Env, s: GateSettings, p: PayoutProfile, at
   if (p.tax_form === 'W-9' && p.tin_match === 'unchecked' && p.eligibility_source !== 'fixture') return { reason: 'tin_match_pending' };
   if (p.tier2_status === 'required' || p.tier2_status === 'rejected') return { reason: 'identity_check' };
   if (s.tier2_threshold_cents > 0 && p.tier2_status !== 'approved') {
-    const earned = (await env.DB.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = ? AND kind IN ('sale', 'skill_sale', 'adjustment') AND amount_cents > 0").bind(p.user_id).first<{ n: number }>())?.n || 0;
+    const earned = (await env.DB.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = ? AND kind IN ('sale', 'skill_sale', 'adjustment') AND amount_cents > 0 AND COALESCE(currency, 'gbp') = 'gbp'").bind(p.user_id).first<{ n: number }>())?.n || 0;
     if (earned > s.tier2_threshold_cents) return { reason: 'identity_check' };
   }
   if (p.verification_status === 'fallback_passed' && p.tier2_status !== 'approved') return { reason: 'identity_check' };

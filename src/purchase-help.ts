@@ -420,7 +420,7 @@ async function notify(env: Env, c: CaseRow, from: CaseAuthor, what: 'opened' | '
     const creator = r.os === 'active' && r.oe ? (subject: string, lines: string[], q = '') => mailTo(env, r.oe, r.on_ || '', subject, lines, q, toCreator) : null;
     const jobs: Promise<unknown>[] = [];
     if (what === 'opened' || (what === 'message' && from === 'buyer')) {
-      creator && jobs.push(creator(`a buyer of ${r.title} wrote to you`, [`${r.bn || 'A buyer'} bought ${r.title} and wrote to you about it. You are the seller, so they come to you first: answer within ${(await getSettings(env)).purchase_help_escalate_hours} hours, or they can ask the platform to step in. If a refund is fair, you can refund the sale from the conversation in one step.`], quote(body)));
+      creator && jobs.push(creator(`a buyer of ${r.title} wrote to you`, [`${r.bn || 'A buyer'} bought ${r.title} and wrote to you about it. As the game's creator you know it best, so they come to you first: answer within ${(await getSettings(env)).purchase_help_escalate_hours} hours, or they can ask the platform to step in. If a refund is fair, you can refund the sale from the conversation in one step.`], quote(body)));
     } else if (what === 'message' && from === 'creator') {
       buyer && jobs.push(buyer([`The creator of ${r.title} answered you.`, 'If you cannot sort it out together, you can ask the platform to step in from the conversation.'], quote(body)));
     } else if (what === 'message' && from === 'platform') {

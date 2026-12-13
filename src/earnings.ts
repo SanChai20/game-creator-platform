@@ -147,7 +147,11 @@ export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<bo
     ...(gbp && creator > 0 ? [env.DB.prepare('INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(a.ownerId, it.kind, creator, id, note, until, t, CURRENCY, `${it.kind}:${id}`)] : []),
     ...(gbp && price > 0 ? journal(env, id, 'sale', [['stripe_clearing', price], ['platform_subsidy', subsidy], ['creator_payable', -creator], ['platform_commission', -platform], ['tax_payable', -tax]], { evidence: ev, at: t }) : []),
     env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ?`).bind(a.projectId),
-    ...(a.orderId ? [env.DB.prepare("UPDATE orders SET status = 'paid', paid_at = ? WHERE id = ? AND status = 'open'").bind(t, a.orderId)] : []),
+    // the order keeps what the sale actually was (review v1 P2-02): the tax Stripe charged moves the split, so the
+    // commission and creator share quoted when it opened are replaced by the ones booked
+    ...(a.orderId ? [gbp
+      ? env.DB.prepare("UPDATE orders SET status = 'paid', paid_at = ?, tax_pence = ?, platform_pence = ?, creator_pence = ? WHERE id = ? AND status = 'open'").bind(t, tax, platform, creator, a.orderId)
+      : env.DB.prepare("UPDATE orders SET status = 'paid', paid_at = ? WHERE id = ? AND status = 'open'").bind(t, a.orderId)] : []),
     // Held in the same transaction as the sale (audit R14/E06): an amount that differs from the order is held for an
     // admin, and every other sale with a creator share waits until its risk check has run, so a check that fails half
     // way never leaves the earnings payable unchecked.

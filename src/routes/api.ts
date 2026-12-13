@@ -2810,6 +2810,11 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
     await syncPayment(env, pi);
     if (await earlyFraudWarning(env, pi, String(o.id || 'efw')))
       await autoRefundSmall(env, pi, 'early_fraud_warning', String(o.id || 'efw'), (await getSettings(env)).dispute_fee_cents);
+    else {
+      // not a sale: a creator license paid with a card its bank now calls fraudulent goes to an admin (audit A-20)
+      const lic = await env.DB.prepare("SELECT id, user_id, amount_cents FROM payments WHERE payment_intent = ? AND kind = 'creator_fee' AND status = 'paid'").bind(pi).first<{ id: string; user_id: string; amount_cents: number }>();
+      if (lic) await moneyAlertMail(env, 'early fraud warning on a creator license', [`License payment ${lic.id} (${pi}) of account ${lic.user_id}, ${lic.amount_cents}p: the card's bank reported it as fraud (${String(o.id || 'efw')}).`, 'Decide whether to refund it and end the license before a dispute arrives.']).catch(() => 0);
+    }
   } else if (event.type === 'payment_intent.payment_failed' && o?.object === 'payment_intent') {
     // a failed card attempt counts against its buyer for card testing (many cards or failures from one buyer)
     const err = o.last_payment_error || {};
@@ -2866,8 +2871,8 @@ api.get('/console/overview', async (c) => {
     includeProjects
       ? c.env.DB.prepare(`SELECT p.*, ? AS author, ${PREVIEW_COLS} FROM projects p ${PREVIEW_JOIN} WHERE p.owner_id = ? AND p.status != 'removed' ORDER BY p.updated_at DESC`).bind(u.name, u.id).all<Record<string, any>>()
       : Promise.resolve({ results: [] as Record<string, any>[] }),
-    c.env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(net_cents), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND provider != 'kept'").bind(u.id).first<{ n: number; net: number }>(),
-    c.env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(net_cents), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first<{ n: number; net: number }>(),
+    c.env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp' AND provider != 'kept'").bind(u.id).first<{ n: number; net: number }>(),
+    c.env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp'").bind(u.id).first<{ n: number; net: number }>(),
   ]);
   const stats = {
     total_games: agg?.total_games || 0,
@@ -2948,13 +2953,13 @@ api.get('/console/projects/:id', async (c) => {
     db.prepare('SELECT day, sessions, plays, seconds FROM game_daily WHERE project_id = ? AND day >= ? ORDER BY day').bind(p.id, addDays(dayOf(now()), -29)).all(),
     db.prepare('SELECT version, env, message, count, last_at FROM client_errors WHERE project_id = ? ORDER BY last_at DESC LIMIT 20').bind(p.id).all(),
     listFiles(c.env, p.id),
-    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(net_cents), 0) AS net FROM purchases WHERE project_id = ? AND status = 'paid' AND provider != 'kept'").bind(p.id).first(),
+    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM purchases WHERE project_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp' AND provider != 'kept'").bind(p.id).first(),
     db.prepare('SELECT COUNT(*) AS n FROM versions WHERE project_id = ?').bind(p.id).first<{ n: number }>(),
     db.prepare('SELECT COUNT(*) AS n FROM events WHERE project_id = ?').bind(p.id).first<{ n: number }>(),
     db.prepare('SELECT COUNT(*) AS n FROM client_errors WHERE project_id = ?').bind(p.id).first<{ n: number }>(),
   ]);
   const [skillSales, skillRows, skillTrLangs] = await Promise.all([
-    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(net_cents), 0) AS net FROM skill_purchases WHERE project_id = ? AND status = 'paid'").bind(p.id).first(),
+    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE project_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp'").bind(p.id).first(),
     db.prepare('SELECT version, description, content, i18n, written_by, updated_at, LENGTH(content) AS characters FROM game_skills WHERE project_id = ? ORDER BY version DESC LIMIT 10').bind(p.id).all<any>(),
     db.prepare('SELECT version, lang FROM game_skill_i18n WHERE project_id = ?').bind(p.id).all<{ version: number; lang: string }>(),
   ]);
@@ -3250,10 +3255,10 @@ api.get('/console/earnings', async (c) => {
   const summaryOnly = c.req.query('summary') === '1';
   const [orders, byGame, gameTotal, skills] = await Promise.all([
     summaryOnly ? Promise.resolve({ results: [] }) : db.prepare(ORDERS_SQL).bind(u.id, 10, 0, null).all(),
-    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare("SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents) AS gross, SUM(x.fee_cents) AS fees, SUM(x.net_cents) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND x.provider != 'kept' GROUP BY x.project_id ORDER BY net DESC LIMIT 10").bind(u.id).all(),
-    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(net_cents), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND provider != 'kept'").bind(u.id).first(),
+    summaryOnly ? Promise.resolve({ results: [] }) : db.prepare("SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS gross, SUM(x.fee_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS fees, SUM(x.net_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND COALESCE(x.currency, 'gbp') = 'gbp' AND x.provider != 'kept' GROUP BY x.project_id ORDER BY net DESC LIMIT 10").bind(u.id).all(),
+    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp' AND provider != 'kept'").bind(u.id).first(),
     summaryOnly
-      ? db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(net_cents), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid'").bind(u.id).first().then((total) => ({ total, by_game: [] }))
+      ? db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp'").bind(u.id).first().then((total) => ({ total, by_game: [] }))
       : skillSalesOf(c.env, u.id),
   ]);
   // games of this creator with a price: they can only be bought once the creator has given their payout details
@@ -3524,10 +3529,10 @@ api.get('/console/projects/:id/revenue', async (c) => {
       : Array.from({ length: Math.min(10, Y - firstYear + 1) }, (_, i) => String(Y - Math.min(10, Y - firstYear + 1) + 1 + i));
   const from = Date.parse(by === 'day' ? periods[0] + 'T00:00:00Z' : by === 'month' ? periods[0] + '-01T00:00:00Z' : periods[0] + '-01-01T00:00:00Z') + shift;
   const KEY = `strftime('${by === 'day' ? '%Y-%m-%d' : by === 'month' ? '%Y-%m' : '%Y'}', (created_at - ?3) / 1000, 'unixepoch')`;
-  const totals = (table: string) => db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(price_cents), 0) AS gross, COALESCE(SUM(fee_cents), 0) AS fees, COALESCE(SUM(net_cents), 0) AS net,
+  const totals = (table: string) => db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net,
       (SELECT COUNT(*) FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND provider = 'stripe' AND status != 'paid'${table === 'purchases' ? ' AND duplicate = 0' : ' AND fee_cents + net_cents > 0'}) AS refunded
     FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' AND currency = 'gbp'`).bind(p.owner_id, p.id).first<{ n: number; gross: number; fees: number; net: number; refunded: number }>();
-  const perPeriod = (table: string) => db.prepare(`SELECT ${KEY} AS k, COUNT(*) AS n, SUM(price_cents) AS gross, SUM(fee_cents) AS fees, SUM(net_cents) AS net
+  const perPeriod = (table: string) => db.prepare(`SELECT ${KEY} AS k, COUNT(*) AS n, SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS gross, SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS fees, SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS net
     FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' AND currency = 'gbp' AND created_at >= ?4 GROUP BY k`).bind(p.owner_id, p.id, shift, from).all<{ k: string; n: number; gross: number; fees: number; net: number }>();
   const [game, skill, gameRows, skillRows] = await Promise.all([totals('purchases'), totals('skill_purchases'), perPeriod('purchases'), perPeriod('skill_purchases')]);
   const g = new Map(gameRows.results.map((r) => [r.k, r])), k = new Map(skillRows.results.map((r) => [r.k, r]));
@@ -3568,7 +3573,7 @@ api.get('/console/earnings/by-project', async (c) => {
 api.get('/console/earnings/by-game', async (c) => {
   const u = requireUser(c), db = c.env.DB, pg = parsePage((k) => c.req.query(k), 10, 100);
   const [rows, tot] = await Promise.all([
-    db.prepare("SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents) AS gross, SUM(x.fee_cents) AS fees, SUM(x.net_cents) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND x.provider != 'kept' GROUP BY x.project_id ORDER BY net DESC, p.title ASC LIMIT ? OFFSET ?")
+    db.prepare("SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS gross, SUM(x.fee_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS fees, SUM(x.net_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND COALESCE(x.currency, 'gbp') = 'gbp' AND x.provider != 'kept' GROUP BY x.project_id ORDER BY net DESC, p.title ASC LIMIT ? OFFSET ?")
       .bind(u.id, pg.limit, pg.offset).all(),
     db.prepare("SELECT COUNT(DISTINCT x.project_id) AS n FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND x.provider != 'kept'").bind(u.id).first<{ n: number }>(),
   ]);
@@ -3578,7 +3583,7 @@ api.get('/console/earnings/by-game', async (c) => {
 api.get('/console/earnings/by-skill', async (c) => {
   const u = requireUser(c), db = c.env.DB, pg = parsePage((k) => c.req.query(k), 10, 100);
   const [rows, tot] = await Promise.all([
-    db.prepare("SELECT p.id, p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(x.price_cents), 0) AS gross, COALESCE(SUM(x.fee_cents), 0) AS fees, COALESCE(SUM(x.net_cents), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC, p.title ASC LIMIT ? OFFSET ?")
+    db.prepare("SELECT p.id, p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(x.price_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS gross, COALESCE(SUM(x.fee_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS fees, COALESCE(SUM(x.net_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' AND COALESCE(x.currency, 'gbp') = 'gbp' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC, p.title ASC LIMIT ? OFFSET ?")
       .bind(u.id, pg.limit, pg.offset).all(),
     db.prepare("SELECT COUNT(DISTINCT p.id) AS n FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL)").bind(u.id).first<{ n: number }>(),
   ]);

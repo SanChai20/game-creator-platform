@@ -293,7 +293,9 @@ async function settleOnce(env: Env, pi: string, chargeAmount?: number, chargeCur
     if (t && t > 0) share += x.n / t;
     else if (x.n > 0) console.error('refund in a currency its charge does not have, not counted', pi, x.cur, x.n);
   }
-  const total = p.price_cents, done = share >= 1 ? total : Math.min(total, Math.round(share * total));
+  // full only when the charge's own currency says so (review v1 P2-06): ¥1,999 of ¥2,000 is a partial refund, though its
+  // share of £10.00 rounds to the whole price, so a partial share stops a penny short of it
+  const total = p.price_cents, done = share >= 1 - 1e-9 ? total : Math.min(total - 1, Math.max(0, Math.round(share * total)));
   if (p.status === 'refunded') {
     // a duplicate payment given back at once is marked refunded only when its refund has succeeded
     if (done >= total) {

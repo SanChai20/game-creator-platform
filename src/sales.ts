@@ -16,7 +16,7 @@ import { now } from './util';
 export const DAY_MS = 86_400_000;
 
 type SaleCols = Pick<Project, 'price_cents'> & { sale_price_cents?: number | null; sale_starts_at?: number | null; sale_ends_at?: number | null; price_raised_at?: number | null };
-type SaleRules = Pick<Settings, 'sales_enabled' | 'sale_max_days' | 'sale_min_percent_off' | 'sale_price_min_cents' | 'sale_gap_days' | 'paid_games_enabled'>;
+type SaleRules = Pick<Settings, 'sales_enabled' | 'sale_max_days' | 'sale_min_percent_off' | 'sale_price_min_cents' | 'sale_gap_days' | 'paid_games_enabled'> & Partial<Pick<Settings, 'min_paid_price_cents'>>;
 
 export interface Sale { price_cents: number; regular_cents: number; percent_off: number; starts_at: number; ends_at: number }
 
@@ -58,7 +58,9 @@ export function planSale(p: SaleCols, s: SaleRules, input: SaleInput, at = now()
   if (!Number.isFinite(price) || price <= 0) throw bad('The sale price must be a positive number of pence (GBP, e.g. 299 = £2.99).');
   if (!Number.isInteger(days) || days < 1) throw bad('A sale lasts a whole number of days, at least 1.');
   if (days > s.sale_max_days) throw bad(`A sale can last at most ${s.sale_max_days} days.`);
-  if (price < s.sale_price_min_cents) throw bad(`A sale price must be at least ${s.sale_price_min_cents} pence (GBP).`);
+  // checkout refuses anything below the store's lowest paid price, so a sale below it could never be bought (audit A-21)
+  const floor = Math.max(s.sale_price_min_cents, Number(s.min_paid_price_cents) || 0);
+  if (price < floor) throw bad(`A sale price must be at least ${floor} pence (GBP).`);
   const most = Math.floor((regular * (100 - s.sale_min_percent_off)) / 100);
   if (price > most) throw bad(`A sale must take at least ${s.sale_min_percent_off}% off the regular price of ${regular} pence: ${most} pence or less.`);
   const running = saleOf(p, at);
