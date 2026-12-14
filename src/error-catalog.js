@@ -126,6 +126,7 @@ export const ERRORS = {
   "community.game_s_creator_reply": "Only the game's creator can reply to its reviews.",
   "community.write_reply": "Write a reply first.",
   "community.such_review": "No such review.",
+  "community.translation_unavailable": "Translation is not available right now. Try again later.",
   "community.cannot_reply_own_review": "You cannot reply to your own review.",
   "community.game_s_creator_remove": "Only the game's creator can remove its replies.",
   "community.reply_remove": "No reply to remove.",

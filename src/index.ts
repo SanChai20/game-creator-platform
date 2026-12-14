@@ -1072,6 +1072,8 @@ const handler = {
       env.DB.prepare('DELETE FROM dup_judgments WHERE created_at < ?').bind(t - 30 * 86400000),
       // the AI layer's call log (src/ai.ts): a month is enough to compare models and costs
       env.DB.prepare('DELETE FROM ai_calls WHERE at < ?').bind(t - 30 * 86400000),
+      // kept review translations (src/review-translate.ts): one asked for again after this is simply made again
+      env.DB.prepare('DELETE FROM review_translations WHERE created_at < ?').bind(t - 90 * 86400000),
       env.DB.prepare('DELETE FROM matches WHERE created_at < ?').bind(t - 30 * 86400000),   // ratings stay; the match log is a month
       oldSeatsStmt(env.DB, t - 86400000),   // a match lasts an hour: older seats lead nowhere
       oldPicksStmt(env.DB, t),

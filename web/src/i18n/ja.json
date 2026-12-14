@@ -6998,5 +6998,10 @@
   "This listing could not be reviewed right now, so the coming soon page was not put up. Try again later.": "このストアページは今は審査できないため、近日公開ページは公開されませんでした。後ほどもう一度お試しください。",
   "This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again later.": "このカバーは今は審査できないため、保存されませんでした。現在のカバーはそのままです。後ほどもう一度お試しください。",
   "Please complete the human verification challenge.": "認証チェックを完了してください。",
-  "Verification challenge failed. Please try again.": "認証に失敗しました。もう一度お試しください。"
+  "Verification challenge failed. Please try again.": "認証に失敗しました。もう一度お試しください。",
+  "Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.": "Alipay でお名前を確認できませんでした。Alipay の情報を入力し直す前に、Alipay アプリでアカウントの氏名が {name} と完全に一致していることを確認してください（ピンイン、姓と名の間にスペース）。氏名が一致しない支払いは受け取りを拒否され、返金されます。",
+  "Translated from {lang} by AI": "{lang}から AI が翻訳",
+  "Translated by AI": "AI による翻訳",
+  "Could not translate this right now. Try again later.": "今は翻訳できませんでした。しばらくしてからもう一度お試しください。",
+  "Translation is not available right now. Try again later.": "今は翻訳を利用できません。しばらくしてからもう一度お試しください。"
 }

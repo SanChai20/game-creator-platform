@@ -6997,5 +6997,10 @@
   "This listing could not be reviewed right now, so the coming soon page was not put up. Try again later.": "No se pudo revisar esta página ahora, así que no se publicó la página de Próximamente. Inténtalo de nuevo más tarde.",
   "This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again later.": "No se pudo revisar esta portada ahora, así que no se guardó. La portada actual se mantiene. Inténtalo de nuevo más tarde.",
   "Please complete the human verification challenge.": "Completa la verificación de seguridad.",
-  "Verification challenge failed. Please try again.": "La verificación ha fallado. Inténtalo de nuevo."
+  "Verification challenge failed. Please try again.": "La verificación ha fallado. Inténtalo de nuevo.",
+  "Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.": "Alipay no pudo confirmar su nombre. Antes de volver a introducir sus datos de Alipay, compruebe en la app de Alipay que el nombre de su cuenta sea exactamente {name}, en pinyin y con un espacio entre apellido y nombre. Un pago a un nombre que no coincide se rechaza y se devuelve.",
+  "Translated from {lang} by AI": "Traducido del {lang} por IA",
+  "Translated by AI": "Traducido por IA",
+  "Could not translate this right now. Try again later.": "No se ha podido traducir ahora. Inténtalo más tarde.",
+  "Translation is not available right now. Try again later.": "La traducción no está disponible ahora. Inténtalo más tarde."
 }

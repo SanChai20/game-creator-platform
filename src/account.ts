@@ -63,6 +63,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare(`UPDATE projects SET rating_sum = rating_sum - (SELECT r.rating FROM reviews r WHERE r.project_id = projects.id AND r.user_id = ?1),
       rating_count = rating_count - 1 WHERE id IN (SELECT project_id FROM reviews WHERE user_id = ?1 AND hidden = 0)`).bind(userId),
     db.prepare('DELETE FROM reviews WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM review_translations WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM saves WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM player_stats WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM player_games WHERE user_id = ?').bind(userId),

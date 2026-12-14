@@ -4,11 +4,12 @@ import { ago, api, Link, loginUrl, num, t, useAct, useApp, useData } from './lib
 import { Badge, Button, Card, Input, ListPager, Select, Textarea } from './ui';
 import { SectionHead } from './store';
 import './follow.css';
+import { TranslatableText, type TextLang } from './translate-ui';
 
-export interface ReviewReplyData { body: string; name: string; created_at: number; updated_at: number }
+export interface ReviewReplyData { body: string; name: string; created_at: number; updated_at: number; lang?: TextLang }
 
-/** Under a review: the creator's reply, and for the creator a box to write or change it. */
-export function ReviewReply({ slug, rid, reply, owner, onDone }: { slug: string; rid?: string; reply: ReviewReplyData | null; owner: boolean; onDone: () => void }) {
+/** Under a review: the creator's reply, and for the creator a box to write or change it. rref: the review's handle for Translate. */
+export function ReviewReply({ slug, rid, rref, reply, owner, onDone }: { slug: string; rid?: string; rref?: string | null; reply: ReviewReplyData | null; owner: boolean; onDone: () => void }) {
   const { busy, act } = useAct(), [text, setText] = useState<string | null>(null);
   const base = `/games/${encodeURIComponent(slug)}/reviews/${encodeURIComponent(rid || '')}/reply`;
   const save = () => text !== null && act('rr', async () => { await api(base, { method: 'PUT', body: { body: text } }); setText(null); onDone(); }, t('Your reply is posted.', '回复已发布。'));
@@ -21,7 +22,7 @@ export function ReviewReply({ slug, rid, reply, owner, onDone }: { slug: string;
   );
   return (
     <>
-      {reply && <div className="rv-reply"><div className="row fs-sm"><b>{reply.name}</b><Badge tone="good">{t('Creator', '创作者')}</Badge><span className="dim">{ago(reply.updated_at)}</span></div><p className="prose">{reply.body}</p></div>}
+      {reply && <div className="rv-reply"><div className="row fs-sm"><b>{reply.name}</b><Badge tone="good">{t('Creator', '创作者')}</Badge><span className="dim">{ago(reply.updated_at)}</span></div><TranslatableText slug={slug} rref={rref} part="reply" text={reply.body} lang={reply.lang} className="prose" /></div>}
       {owner && rid && <div className="row fs-sm"><button type="button" className="linkish" onClick={() => setText(reply?.body || '')}>{reply ? t('Edit reply', '编辑回复') : t('Reply', '回复')}</button>{reply && <button type="button" className="linkish" onClick={() => void remove()} disabled={busy === 'rrd'}>{t('Remove reply', '删除回复')}</button>}</div>}
     </>
   );

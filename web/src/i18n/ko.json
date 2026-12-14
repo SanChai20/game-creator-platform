@@ -6998,5 +6998,10 @@
   "This listing could not be reviewed right now, so the coming soon page was not put up. Try again later.": "지금은 이 스토어 페이지를 검토할 수 없어 곧 출시 페이지를 올리지 못했습니다. 나중에 다시 시도해 주세요.",
   "This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again later.": "지금은 이 커버를 검토할 수 없어 저장하지 않았습니다. 현재 커버는 그대로 유지됩니다. 나중에 다시 시도해 주세요.",
   "Please complete the human verification challenge.": "자동 입력 방지 확인을 완료해 주세요.",
-  "Verification challenge failed. Please try again.": "확인에 실패했습니다. 다시 시도해 주세요."
+  "Verification challenge failed. Please try again.": "확인에 실패했습니다. 다시 시도해 주세요.",
+  "Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.": "Alipay에서 이름을 확인하지 못했습니다. Alipay 정보를 다시 입력하기 전에 Alipay 앱에서 계정의 이름이 {name}과(와) 정확히 같은지 확인하세요(병음, 성과 이름 사이에 공백). 이름이 일치하지 않는 지급은 거절되어 반환됩니다.",
+  "Translated from {lang} by AI": "AI가 {lang}에서 번역함",
+  "Translated by AI": "AI 번역",
+  "Could not translate this right now. Try again later.": "지금은 번역할 수 없습니다. 잠시 후 다시 시도하세요.",
+  "Translation is not available right now. Try again later.": "지금은 번역을 사용할 수 없습니다. 잠시 후 다시 시도하세요."
 }

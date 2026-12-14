@@ -32,6 +32,7 @@ import { CouponField, type Applied } from '../coupon-ui';
 import { BundleLines, type BundleLine } from '../bundle-ui';
 import { AddToList } from '../collection-ui';
 import { CommunityBoard, ReviewReply } from '../community-ui';
+import { TranslatableText } from '../translate-ui';
 import { ClipSaveDialog, ClipsSection } from '../clip-ui';
 import { ClipRings } from '../clip-uploads';
 import { LevelsSection } from '../level-ui';
@@ -1020,8 +1021,8 @@ function ReviewsList({ slug, initial, total, owner, onChange }: { slug: string; 
                 <span>{r.rating}/5 · {up ? t('Recommended', '推荐') : down ? t('Not recommended', '不推荐') : t('Mixed', '一般')}</span>
               </span>
             </header>
-            {r.body && <p>{r.body}</p>}
-            <ReviewReply slug={slug} rid={r.rid} reply={r.reply} owner={owner} onDone={onChange} />
+            {r.body && <TranslatableText slug={slug} rref={r.ref} part="review" text={r.body} lang={r.lang} />}
+            <ReviewReply slug={slug} rid={r.rid} rref={r.ref} reply={r.reply} owner={owner} onDone={onChange} />
           </article>
         );
       })}

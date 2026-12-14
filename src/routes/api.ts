@@ -65,6 +65,8 @@ import { freeTrendingArgs, freeTrendingOrder, freeTrendingQuery } from '../catal
 import { gameAnalytics, ONLINE_WINDOW_MS, onlineNow } from '../analytics';
 import { currentPicks } from '../rankings';
 import { triageGameReport } from '../ai-tasks';
+import { translateReview } from '../review-translate';
+import { detectTextLang } from '../text-lang';
 import { writeChecked } from '../ai';
 import { REPORT_REASONS, fileReport, shelfWhere, storeStatus, type ReportReason } from '../store-quality';
 import { askShelf } from '../shelf-requests';
@@ -946,9 +948,15 @@ async function liveGame(c: Ctx, slug: string): Promise<GamePageProject> {
 
 /** Reviews as the game page shows them: a reviewer whose profile is public gets a link to it (src/profiles.js). */
 // reply: the creator's public reply (src/community.js); rid: the reviewer's id, only for the creator, who replies by it.
+// ref and lang: what the page needs for Translate (src/review-translate.ts): the review's public handle, and the language
+// the review and the reply are written in, read from their words ('' when there is nothing to translate).
 async function withProfiles(db: D1Database, rows: Record<string, any>[], me?: string, mod = false) {
   const open = await publicIds(db, rows.map((r) => r.user_id)) as Set<string>;
-  return rows.map((r) => ({ rating: r.rating, body: r.body, at: r.updated_at, name: r.name, mine: !!me && r.user_id === me, profile: open.has(r.user_id) || r.user_id === me ? r.user_id : null, reply: r.reply ?? null, ...(mod ? { rid: r.user_id } : {}) }));
+  return rows.map((r) => ({
+    rating: r.rating, body: r.body, at: r.updated_at, name: r.name, mine: !!me && r.user_id === me, profile: open.has(r.user_id) || r.user_id === me ? r.user_id : null,
+    ref: r.ref ?? null, lang: detectTextLang(r.body || ''),
+    reply: r.reply ? { ...r.reply, lang: detectTextLang(r.reply.body || '') } : null, ...(mod ? { rid: r.user_id } : {}),
+  }));
 }
 
 /** A game whose page anyone may open: live, or announced on a coming soon page (src/wishlist.js). */
@@ -961,7 +969,7 @@ async function pageGame(c: Ctx, slug: string): Promise<GamePageProject> {
 api.get('/games/:slug', async (c) => {
   const p = await pageGame(c, c.req.param('slug')), u = c.get('user'), origin = c.get('origin');
   const [reviews, revTot, dist] = await Promise.all([
-    c.env.DB.prepare('SELECT r.rating, r.body, r.created_at, r.updated_at, u.name, r.user_id FROM reviews r JOIN users u ON u.id = r.user_id WHERE r.project_id = ? AND r.hidden = 0 ORDER BY r.updated_at DESC LIMIT 10').bind(p.id).all<Record<string, any>>(),
+    c.env.DB.prepare('SELECT r.rating, r.body, r.created_at, r.updated_at, r.ref, u.name, r.user_id FROM reviews r JOIN users u ON u.id = r.user_id WHERE r.project_id = ? AND r.hidden = 0 ORDER BY r.updated_at DESC LIMIT 10').bind(p.id).all<Record<string, any>>(),
     c.env.DB.prepare('SELECT COUNT(*) AS n FROM reviews r JOIN users u ON u.id = r.user_id WHERE r.project_id = ? AND r.hidden = 0').bind(p.id).first<{ n: number }>(),
     c.env.DB.prepare('SELECT rating, COUNT(*) AS n FROM reviews WHERE project_id = ? AND hidden = 0 GROUP BY rating').bind(p.id).all<{ rating: number; n: number }>(),
   ]);
@@ -1051,7 +1059,7 @@ api.get('/games/:slug/reviews', async (c) => {
   const p = await liveGame(c, c.req.param('slug')), u = c.get('user');
   const pg = parsePage((k) => c.req.query(k), 10, 50);
   const [rows, tot] = await Promise.all([
-    c.env.DB.prepare('SELECT r.rating, r.body, r.created_at, r.updated_at, u.name, r.user_id FROM reviews r JOIN users u ON u.id = r.user_id WHERE r.project_id = ? AND r.hidden = 0 ORDER BY r.updated_at DESC LIMIT ? OFFSET ?')
+    c.env.DB.prepare('SELECT r.rating, r.body, r.created_at, r.updated_at, r.ref, u.name, r.user_id FROM reviews r JOIN users u ON u.id = r.user_id WHERE r.project_id = ? AND r.hidden = 0 ORDER BY r.updated_at DESC LIMIT ? OFFSET ?')
       .bind(p.id, pg.limit, pg.offset).all<Record<string, any>>(),
     c.env.DB.prepare('SELECT COUNT(*) AS n FROM reviews r JOIN users u ON u.id = r.user_id WHERE r.project_id = ? AND r.hidden = 0').bind(p.id).first<{ n: number }>(),
   ]);
@@ -1059,6 +1067,24 @@ api.get('/games/:slug/reviews', async (c) => {
     reviews: await withProfiles(c.env.DB, await withReplies(c.env.DB, p.id, rows.results), u?.id, !!u && (u.id === p.owner_id || u.role === 'admin')),
     ...pageMeta(tot?.n || 0, pg.page, pg.per_page),
   });
+});
+
+// Translate under a review or the creator's reply (src/review-translate.ts): into the reader's site language, kept per
+// language. Signed-out readers may translate too. Only a call that reaches a model counts against the reader's limit.
+api.post('/games/:slug/reviews/:ref/translate', async (c) => {
+  const p = await liveGame(c, c.req.param('slug')), u = c.get('user');
+  const b = await c.req.json<{ part?: string; to?: string }>().catch(() => ({} as { part?: string; to?: string }));
+  const part = b.part === 'reply' ? 'reply' : 'review', to = isLang(b.to) ? b.to : 'en';
+  const row = part === 'review'
+    ? await c.env.DB.prepare('SELECT user_id, body, updated_at FROM reviews WHERE ref = ? AND project_id = ? AND hidden = 0').bind(c.req.param('ref'), p.id).first<{ user_id: string; body: string; updated_at: number }>()
+    : await c.env.DB.prepare('SELECT rr.user_id, rr.body, rr.updated_at FROM reviews r JOIN review_replies rr ON rr.project_id = r.project_id AND rr.user_id = r.user_id WHERE r.ref = ? AND r.project_id = ? AND r.hidden = 0').bind(c.req.param('ref'), p.id).first<{ user_id: string; body: string; updated_at: number }>();
+  if (!row || !String(row.body || '').trim()) throw notFound('No such review.');
+  const who = u?.id || clientNet(c.req.raw);
+  const out = await translateReview(c.env, { projectId: p.id, userId: row.user_id, part, body: row.body, srcAt: row.updated_at }, to, async () => {
+    await rateLimit(c.env, 'reviewtr:' + who, 60, 3600);
+    await rateLimit(c.env, 'reviewtr:game:' + p.id, 600, 3600);   // one game's page cannot spend the whole day's budget
+  });
+  return c.json({ text: out.text, from: out.from, to: out.to, same: !!out.same });
 });
 
 /** New guests from one network whose sessions count toward one game's plays in a day (audit D6). */
@@ -1966,7 +1992,7 @@ api.post('/games/:slug/reviews', async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare(`UPDATE projects SET rating_sum = rating_sum + COALESCE((SELECT CASE WHEN hidden THEN 0 ELSE ?3 - rating END FROM reviews WHERE project_id = ?1 AND user_id = ?2), ?3),
         rating_count = rating_count + CASE WHEN EXISTS (${old}) THEN 0 ELSE 1 END WHERE id = ?1`).bind(p.id, u.id, rating),
-    c.env.DB.prepare('INSERT INTO reviews (project_id, user_id, rating, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, user_id) DO UPDATE SET rating = excluded.rating, body = excluded.body, updated_at = excluded.updated_at').bind(p.id, u.id, rating, text, t, t),
+    c.env.DB.prepare('INSERT INTO reviews (project_id, user_id, rating, body, created_at, updated_at, ref) VALUES (?, ?, ?, ?, ?, ?, lower(hex(randomblob(8)))) ON CONFLICT(project_id, user_id) DO UPDATE SET ref = COALESCE(reviews.ref, excluded.ref), rating = excluded.rating, body = excluded.body, updated_at = excluded.updated_at').bind(p.id, u.id, rating, text, t, t),
   ]);
   return c.json({ ok: true });
 });
