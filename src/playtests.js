@@ -44,10 +44,17 @@ export async function openPlaytest(db, p, raw, t = now()) {
   const v = await db.prepare('SELECT status FROM versions WHERE project_id = ? AND n = ?').bind(p.id, p.preview_version).first();
   if (!v || v.status !== 'verified') throw new PlaytestError(409, 'The preview has to pass verification before real players test it.', 'not_verified');
   await closeExpired(db, p.id, t);
-  if (await db.prepare("SELECT 1 AS x FROM playtests WHERE project_id = ? AND status = 'open'").bind(p.id).first()) throw new PlaytestError(409, 'This game already has an open playtest. Close it first.', 'already_open');
+  if (await db.prepare("SELECT 1 AS x FROM playtests WHERE project_id = ? AND status = 'open'").bind(p.id).first()) throw new PlaytestError(409, 'This game already has an open playtest. Close it first.', 'playtest_open_exists');
   const row = { id: id(), project_id: p.id, version: p.preview_version, code: code(), title: s.title, note: s.note, questions: JSON.stringify(s.questions), seats: s.seats, status: 'open', created_at: t, closes_at: t + s.days * DAY };
-  await db.prepare('INSERT INTO playtests (id, project_id, version, code, title, note, questions, seats, status, created_at, closes_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(row.id, row.project_id, row.version, row.code, row.title, row.note, row.questions, row.seats, row.status, row.created_at, row.closes_at).run();
+  try {
+    await db.prepare('INSERT INTO playtests (id, project_id, version, code, title, note, questions, seats, status, created_at, closes_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(row.id, row.project_id, row.version, row.code, row.title, row.note, row.questions, row.seats, row.status, row.created_at, row.closes_at).run();
+  } catch (e) {
+    if (/UNIQUE/i.test(String(e?.message)) && await db.prepare("SELECT 1 AS x FROM playtests WHERE project_id = ? AND status = 'open'").bind(p.id).first()) {
+      throw new PlaytestError(409, 'This game already has an open playtest. Close it first.', 'playtest_open_exists');
+    }
+    throw e;
+  }
   return row;
 }
 
@@ -61,11 +68,35 @@ export async function closePlaytest(db, pid, ptId, t = now()) {
   return { ok: true };
 }
 
+function matureFromManifest(manifest, gameAge, gameMature) {
+  const mf = parse(manifest, null);
+  const ratingAge = mf?.meta?.rating?.age ?? null;
+  const c = mf?.meta?.meta?.content ?? null;
+  const vCats = [];
+  if (c) {
+    if (c.sexual === 'nudity' || c.sexual === 'explicit') vCats.push('sexual');
+    if (c.violence === 'graphic' || (c.violence === 'realistic' && c.blood)) vCats.push('violence');
+    if (!vCats.length && (c.adult_themes || Number(ratingAge) >= 18)) vCats.push('other');
+  } else if (Number(ratingAge) >= 18) {
+    vCats.push('other');
+  }
+  const pCats = String(gameMature || '').split(',').filter(Boolean);
+  const age = ratingAge != null ? ratingAge : (gameAge ?? null);
+  const mature = vCats.length ? vCats : pCats.length ? pCats : (Number(age) >= 18 ? ['other'] : []);
+  return { age, mature };
+}
+
 /** A playtest by its invite code, with its game. */
 export async function byCode(db, c) {
   if (!/^[a-z0-9]{6,20}$/.test(String(c || ''))) return null;
-  return db.prepare(`SELECT t.*, p.slug, p.title AS game_title, p.tagline, p.cover_key, p.owner_id, p.preview_version, p.status AS game_status, u.name AS author
-      FROM playtests t JOIN projects p ON p.id = t.project_id JOIN users u ON u.id = p.owner_id WHERE t.code = ? AND p.status != 'removed'`).bind(c).first();
+  const row = await db.prepare(`SELECT t.*, p.slug, p.title AS game_title, p.tagline, p.cover_key, p.owner_id, p.preview_version, p.status AS game_status,
+      p.age AS game_age, p.mature AS game_mature, v.manifest AS version_manifest, u.name AS author
+      FROM playtests t JOIN projects p ON p.id = t.project_id
+      LEFT JOIN versions v ON v.project_id = p.id AND v.n = COALESCE(p.preview_version, t.version)
+      JOIN users u ON u.id = p.owner_id WHERE t.code = ? AND p.status != 'removed'`).bind(c).first();
+  if (!row) return null;
+  const { version_manifest, ...rest } = row;
+  return { ...rest, ...matureFromManifest(version_manifest, row.game_age, row.game_mature) };
 }
 
 /** What a visitor of the invite link sees: the playtest, and their own place in it. */
@@ -75,10 +106,12 @@ export async function inviteView(db, pt, uid, t = now()) {
     uid ? db.prepare('SELECT joined_at, answered_at, fun, answers FROM playtest_testers WHERE playtest_id = ? AND user_id = ?').bind(pt.id, uid).first() : null,
   ]);
   const testers = count?.n || 0;
+  const mature = Array.isArray(pt.mature) ? pt.mature : String(pt.game_mature || '').split(',').filter(Boolean);
+  const age = pt.age ?? pt.game_age ?? null;
   return {
     title: pt.title, note: pt.note, questions: parse(pt.questions, []), closes_at: pt.closes_at,
     open: isOpen(pt, t), full: testers >= pt.seats, owner: !!uid && uid === pt.owner_id,
-    game: { slug: pt.slug, title: pt.game_title, tagline: pt.tagline, author: pt.author },
+    game: { slug: pt.slug, title: pt.game_title, tagline: pt.tagline, author: pt.author, age, mature },
     joined: !!me, answered: !!me?.answered_at, mine: me?.answered_at ? { fun: me.fun, answers: parse(me.answers, []) } : null,
   };
 }

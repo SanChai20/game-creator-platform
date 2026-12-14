@@ -71,7 +71,7 @@ async function settle(call, project, version) {
 async function main() {
   console.log(`version sync against ${BASE}`);
   const cl = client();
-  must(await cl.post('/api/auth/signup', { email, name: 'Sync ' + run }));
+  must(await cl.post('/api/auth/signup', { email, name: 'Sync ' + run, age_confirmed: true }));
   const t = (await lastMail(email, /\/verify\?token=/)).text.match(/\/verify\?token=([\w-]+)/)[1];
   must(await cl.post('/api/auth/signup/confirm', { token: t }));
   const A = await agent(cl, 'Agent A'), B = await agent(cl, 'Agent B');

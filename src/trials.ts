@@ -13,11 +13,13 @@
 //  - no new trial session starts once the minutes are used;
 //  - only an account whose email is confirmed (users.email_verified_at) starts one (2026-12-09), so a throwaway address
 //    that never received our mail cannot open a fresh trial; see emailConfirmed.
+import { deletedAbuseMatch } from './account';
 import { AppError, type Env, type Project } from './env';
 import type { Settings } from './settings';
 import { now, rid } from './util';
 
 export const TRIAL_MIN_CHARGE_S = 30;
+const ABUSE_COOLDOWN_MS = 30 * 86400_000;
 
 export interface TrialState {
   minutes: number;
@@ -65,23 +67,50 @@ export async function trialState(env: Env, p: Project, s: Settings, userId: stri
  *  When `launchKey` is supplied, binds the up-front deduction and play session ID in `trial_launches` so retries after
  *  dropped responses or failed play-row inserts recover the same session without charging twice. */
 export async function beginTrial(env: Env, p: Project, s: Settings, userId: string, opts: BeginTrialOptions = {}): Promise<TrialState> {
-  const st = await trialState(env, p, s, userId);
-  if (!st) throw new AppError(402, 'Buy this game to play it.', 'purchase_required');
+  const minutes = trialMinutes(p, s);
+  if (!minutes) throw new AppError(402, 'Buy this game to play it.', 'purchase_required');
   if (!(await emailConfirmed(env, userId))) throw new AppError(403, 'Confirm your email to start the free trial.', 'email_unverified');
   const t = opts.now ?? now();
-  const limit = st.minutes * 60;
+  const abuse = await deletedAbuseMatch(env, { userId });
+  if (abuse?.ban_flag) throw new AppError(403, 'Free trials are not available on this account.', 'abuse_blocked');
+  if (abuse?.deleted_at != null && abuse.deleted_at > t - ABUSE_COOLDOWN_MS) {
+    throw new AppError(409, 'Free trials are not available because an earlier account with your details was recently closed.', 'deleted_account_cooldown');
+  }
+  const limit = minutes * 60;
   const key = cleanLaunchKey(opts.launchKey);
   type LaunchRow = { play_id: string; remaining_seconds: number; started_at: number; trial_until: number };
+
+  const settleOpenPlays = async (excludePlayId?: string) => {
+    const openPlays = (await env.DB.prepare(
+      `SELECT pl.id, pl.project_id, pl.user_id, pl.started_at, pl.trial_seconds,
+              COALESCE(pl.trial_until, tl.trial_until) AS trial_until
+       FROM plays pl
+       LEFT JOIN trial_launches tl ON tl.play_id = pl.id
+       WHERE pl.project_id = ? AND pl.user_id = ? AND pl.trial = 1 AND pl.closed = 0`,
+    ).bind(p.id, userId).all<{ id: string; project_id: string; user_id: string; started_at: number; trial_seconds: number; trial_until: number | null }>()).results;
+    const stmts: D1PreparedStatement[] = [];
+    for (const op of openPlays) {
+      if (excludePlayId && op.id === excludePlayId && (op.trial_until == null || op.trial_until > t)) continue;
+      if (op.trial_until != null) stmts.push(...trialOpenStmts(env.DB, op, t, op.trial_until));
+      stmts.push(env.DB.prepare('UPDATE plays SET closed = 1 WHERE id = ? AND closed = 0').bind(op.id));
+    }
+    if (stmts.length) await env.DB.batch(stmts);
+  };
 
   if (key) {
     const existing = await env.DB.prepare(
       'SELECT play_id, remaining_seconds, started_at, trial_until FROM trial_launches WHERE project_id = ? AND user_id = ? AND launch_key = ?',
     ).bind(p.id, userId, key).first<LaunchRow>();
     if (existing) {
+      await settleOpenPlays(existing.play_id);
+      const st = (await trialState(env, p, s, userId))!;
       const left = Math.max(0, Math.ceil((existing.trial_until - t) / 1000));
-      if (left <= 0) throw new AppError(402, `Your ${st.minutes}-minute free trial is used up. Buy the game to keep playing.`, 'trial_over');
+      const pl = await env.DB.prepare('SELECT closed FROM plays WHERE id = ?').bind(existing.play_id).first<{ closed: number }>();
+      if (left <= 0 || (pl?.closed && st.over)) throw new AppError(402, `Your ${st.minutes}-minute free trial is used up. Buy the game to keep playing.`, 'trial_over');
       return { ...st, remaining_seconds: left, over: false, play_id: existing.play_id, started_at: existing.started_at, trial_until: existing.trial_until, resumed: true };
     }
+    await settleOpenPlays();
+    const st = (await trialState(env, p, s, userId))!;
     if (st.over) throw new AppError(402, `Your ${st.minutes}-minute free trial is used up. Buy the game to keep playing.`, 'trial_over');
     const playId = opts.playId || ('ps_' + rid(16));
     const version = Number(opts.version ?? p.live_version ?? 0) || 0;
@@ -129,6 +158,8 @@ export async function beginTrial(env: Env, p: Project, s: Settings, userId: stri
     };
   }
 
+  await settleOpenPlays();
+  const st = (await trialState(env, p, s, userId))!;
   if (st.over) throw new AppError(402, `Your ${st.minutes}-minute free trial is used up. Buy the game to keep playing.`, 'trial_over');
   // Checked and charged in one statement, so sessions started at the same moment cannot all pass on the same last seconds.
   const row = await env.DB.prepare(`INSERT INTO trials (project_id, user_id, seconds, sessions, started_at, last_at) VALUES (?1, ?2, ?3, 1, ?4, ?4)

@@ -24,7 +24,7 @@ async function devMail(base, to, re) {
 /** Creates the account (an @example.com address) and leaves `post`'s client signed in to it. */
 export async function signUp(base, post, email, name) {
   assert.match(email, /@example\.com$/, 'test accounts use @example.com addresses');
-  const r = must(await post('/api/auth/signup', { email, name }, testMailHeaders()));
+  const r = must(await post('/api/auth/signup', { email, name, age_confirmed: true }, testMailHeaders()));
   const token = r.test_token || (TOKEN ? null : await devMail(base, email, /\/verify\?token=([\w-]+)/));
   assert.ok(token, 'no sign-up link came back: is TEST_MAIL_TOKEN the Worker\'s secret, and is the address new?');
   return must(await post('/api/auth/signup/confirm', { token }));

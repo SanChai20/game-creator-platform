@@ -100,12 +100,25 @@ const ownedIn = async (db, uid, ids, settledBefore = Infinity) => {
   if (!uid || !ids.length) return new Set();
   const cut = Number.isFinite(settledBefore) ? settledBefore : 8.64e15;
   // With `settledBefore`, a purchase with a refund asked for or on its way, or under dispute, does not count either: its
-  // money may still go back (audit R16 re-review).
+  // money may still go back (audit R16 re-review). Gifted copies are non-refundable, so they settle immediately.
   // A refund made in the Stripe Dashboard has no request here: one still on its way counts the same (review v1 P2-04).
   const open = Number.isFinite(settledBefore) ? " AND x.dispute_open_at IS NULL AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = x.id AND q.status IN ('pending', 'refunding'))"
     + " AND NOT EXISTS (SELECT 1 FROM stripe_refunds r WHERE r.payment_intent = x.payment_intent AND r.status IN ('pending', 'requires_action'))" : '';
-  const rows = (await db.prepare(`SELECT x.project_id FROM purchases x WHERE x.user_id = ? AND x.status = 'paid' AND (x.created_at <= ? OR x.provider != 'stripe')${open} AND x.project_id IN (${ids.map(() => '?').join(',')})`).bind(uid, cut, ...ids).all()).results;
+  const rows = (await db.prepare(`SELECT x.project_id FROM purchases x WHERE x.user_id = ? AND x.status = 'paid' AND (x.created_at <= ? OR x.provider != 'stripe' OR x.gifted_by IS NOT NULL)${open} AND x.project_id IN (${ids.map(() => '?').join(',')})`).bind(uid, cut, ...ids).all()).results;
   return new Set(rows.map((r) => r.project_id));
+};
+const nextUnlockAt = async (db, uid, ids, settledBefore, t = now()) => {
+  if (!uid || !ids.length || !Number.isFinite(settledBefore)) return null;
+  const win = Math.max(0, t - settledBefore);
+  const row = await db.prepare(
+    `SELECT MIN(x.created_at) AS earliest FROM purchases x
+     WHERE x.user_id = ? AND x.status = 'paid' AND x.provider = 'stripe' AND x.gifted_by IS NULL AND x.created_at > ?
+       AND x.dispute_open_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = x.id AND q.status IN ('pending', 'refunding'))
+       AND NOT EXISTS (SELECT 1 FROM stripe_refunds r WHERE r.payment_intent = x.payment_intent AND r.status IN ('pending', 'requires_action'))
+       AND x.project_id IN (${ids.map(() => '?').join(',')})`
+  ).bind(uid, settledBefore, ...ids).first();
+  return row?.earliest != null ? row.earliest + win : null;
 };
 const liveGames = async (db, bundleId) => (await db.prepare("SELECT p.*, u.name AS author FROM bundle_games g JOIN projects p ON p.id = g.project_id JOIN users u ON u.id = p.owner_id WHERE g.bundle_id = ? AND p.status = 'live' AND p.hidden_at IS NULL AND p.price_cents > 0 ORDER BY g.position").bind(bundleId).all()).results;
 
@@ -121,35 +134,44 @@ export async function bundleDiscount(db, projectId, uid, settledBefore = Infinit
 }
 
 /** The bundles a live game is shown in, for its page: each with how many of its games this player owns. */
-export async function bundlesOf(db, projectId, uid, settledBefore = Infinity) {
+export async function bundlesOf(db, projectId, uid, settledBefore = Infinity, t = now()) {
   const bs = (await db.prepare('SELECT b.id, b.slug, b.title, b.percent_off FROM bundle_games g JOIN bundles b ON b.id = g.bundle_id WHERE g.project_id = ? ORDER BY b.percent_off DESC LIMIT 5').bind(projectId).all()).results;
   const out = [];
   for (const b of bs) {
     const games = await liveGames(db, b.id);
     if (games.length < LIMITS.games_min || !games.some((p) => p.id === projectId)) continue;
-    const owned = await ownedIn(db, uid, games.map((p) => p.id)), settled = await ownedIn(db, uid, games.map((p) => p.id), settledBefore);
-    out.push({ slug: b.slug, title: b.title, percent_off: b.percent_off, games: games.length, owned: owned.size, applies: [...settled].some((id) => id !== projectId) });
+    const ids = games.map((p) => p.id);
+    const owned = await ownedIn(db, uid, ids), settled = await ownedIn(db, uid, ids, settledBefore);
+    const applies = [...settled].some((id) => id !== projectId);
+    const otherIds = ids.filter((id) => id !== projectId);
+    const unlocks_at = !applies && [...owned].some((id) => id !== projectId) ? await nextUnlockAt(db, uid, otherIds, settledBefore, t) : null;
+    out.push({ slug: b.slug, title: b.title, percent_off: b.percent_off, games: games.length, owned: owned.size, settled_owned: settled.size, applies, unlocks_at });
   }
   return out;
 }
 
 /** A bundle's public page: its live games, which this player owns, and what each of the rest costs them. */
-export async function bundleView(db, slug, uid, priceFor, settledBefore = Infinity) {
+export async function bundleView(db, slug, uid, priceFor, settledBefore = Infinity, t = now()) {
   const b = await db.prepare('SELECT b.*, u.name AS owner_name FROM bundles b JOIN users u ON u.id = b.owner_id WHERE b.slug = ?').bind(slug).first();
   if (!b) throw new BundleError(404, 'No such bundle.', 'not_found');
   const games = await liveGames(db, b.id);
   if (games.length < LIMITS.games_min) throw new BundleError(404, 'This bundle is not available now.', 'not_found');
-  const owned = await ownedIn(db, uid, games.map((p) => p.id)), settled = await ownedIn(db, uid, games.map((p) => p.id), settledBefore);
+  const ids = games.map((p) => p.id);
+  const owned = await ownedIn(db, uid, ids), settled = await ownedIn(db, uid, ids, settledBefore);
   const mine = uid === b.owner_id;
   const list = games.map((p) => {
     const has = owned.has(p.id) || mine, applies = !has && [...settled].some((id) => id !== p.id);
     return { game: p, owned: has, discounted: applies, price_cents: has ? 0 : priceFor(p, applies ? b.percent_off : null) };
   });
   const rest = list.filter((x) => !x.owned);
+  const unlocks_at = rest.length > 0 && !mine && settled.size === 0 && owned.size > 0
+    ? await nextUnlockAt(db, uid, ids.filter((id) => owned.has(id)), settledBefore, t)
+    : null;
   return {
     bundle: { id: b.id, slug: b.slug, title: b.title, description: b.description, percent_off: b.percent_off, owner: { id: b.owner_id, name: b.owner_name } },
-    games: list, owned: list.length - rest.length, total: list.length,
+    games: list, owned: list.length - rest.length, settled_owned: mine ? list.length : settled.size, total: list.length,
     rest_cents: rest.reduce((a, x) => a + x.price_cents, 0),
     rest_regular_cents: rest.reduce((a, x) => a + x.game.price_cents, 0),
+    unlocks_at,
   };
 }

@@ -35,7 +35,7 @@ async function lastMail(to, re) {
 }
 async function person(name) {
   const cl = client(), email = `collab-${name.toLowerCase()}-${run}@example.com`;
-  must(await cl.post('/api/auth/signup', { email, name: `${name} ${run}` }));
+  must(await cl.post('/api/auth/signup', { email, name: `${name} ${run}`, age_confirmed: true }));
   const t = (await lastMail(email, /\/verify\?token=/)).text.match(/\/verify\?token=([\w-]+)/)[1];
   must(await cl.post('/api/auth/signup/confirm', { token: t }));
   const me = must(await cl.get('/api/me'));

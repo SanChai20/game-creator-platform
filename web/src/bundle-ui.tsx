@@ -1,6 +1,6 @@
 // Bundles (src/bundles.js): public bundle page (/bundles/:slug), game page bundle lines, and Creator console bundle editor.
 import { useEffect, useState } from 'react';
-import { api, Fail, GameTile, Link, loginUrl, num, price, t, useAct, useApp, useData, gbp, type GameCard } from './lib';
+import { api, dateTime, Fail, GameTile, Link, loginUrl, num, price, t, useAct, useApp, useData, gbp, type GameCard } from './lib';
 import { Badge, Button, Field, Input, Label, Notice, Textarea, keyStyle, setDocumentKeyColor } from './ui';
 import './follow.css';
 import { SkGame } from './skeletons';
@@ -9,9 +9,9 @@ import { Sk, SkBtn, Skeleton, SkLines, SkT } from './ui/skeleton';
 interface View {
   bundle: { slug: string; title: string; description: string | null; percent_off: number; owner: { id: string; name: string } };
   games: { game: GameCard; owned: boolean; discounted: boolean; price_cents: number }[];
-  owned: number; total: number; rest_cents: number; rest_regular_cents: number;
+  owned: number; settled_owned?: number; total: number; rest_cents: number; rest_regular_cents: number; unlocks_at?: number | null;
 }
-export interface BundleLine { slug: string; title: string; percent_off: number; games: number; owned: number; applies: boolean }
+export interface BundleLine { slug: string; title: string; percent_off: number; games: number; owned: number; settled_owned?: number; applies: boolean; unlocks_at?: number | null }
 
 export function BundlePage({ slug }: { slug: string }) {
   const { user } = useApp(), { data, error, reload } = useData<View>(`/bundles/${encodeURIComponent(slug)}`);
@@ -66,7 +66,9 @@ export function BundlePage({ slug }: { slug: string }) {
             <p style={{ opacity: 0.85, lineHeight: 1.55 }}>
               {!user ? t('Own any game here and the rest are {pct}% off for you.', '拥有其中任意一款，其余游戏即可享受 {pct}% 折扣。', { pct: b.percent_off })
                 : left === 0 ? t('You own every game in this bundle.', '你已拥有本合集中的全部游戏。')
-                : data.owned ? t('You own {n} of {total}. The rest are {pct}% off for you.', '你已拥有 {n}/{total} 款，其余游戏可享 {pct}% 折扣。', { n: num(data.owned), total: num(data.total), pct: b.percent_off })
+                : data.owned && (data.settled_owned ?? data.owned) > 0 ? t('You own {n} of {total}. The rest are {pct}% off for you.', '你已拥有 {n}/{total} 款，其余游戏可享 {pct}% 折扣。', { n: num(data.owned), total: num(data.total), pct: b.percent_off })
+                : data.owned && data.unlocks_at ? t('You own {n} of {total}. Your {pct}% discount on the rest unlocks at {time} (once the 24-hour refund period ends).', '你已拥有 {n}/{total} 款。其余游戏的 {pct}% 折扣将在 {time}（24 小时退款期结束后）解锁。', { n: num(data.owned), total: num(data.total), pct: b.percent_off, time: dateTime(data.unlocks_at) })
+                : data.owned ? t('You own {n} of {total}. The {pct}% discount applies once a copy is no longer waiting on a refund or dispute.', '你已拥有 {n}/{total} 款。当已拥有游戏不再处于退款或争议期后，其余游戏即可享受 {pct}% 折扣。', { n: num(data.owned), total: num(data.total), pct: b.percent_off })
                 : t('Buy any game here and the rest are {pct}% off for you.', '购买其中任意一款，其余游戏即可享受 {pct}% 折扣。', { pct: b.percent_off })}
             </p>
             {data.owned > 0 && (
@@ -95,6 +97,7 @@ export function BundleLines({ lines }: { lines: BundleLine[] }) {
         <p key={l.slug} className="hc-small">
           <Link to={`/bundles/${l.slug}`} className="hc-link" style={{ fontWeight: 700 }}>{l.title}</Link>{' · '}
           {l.applies ? t('you own {n} of {total}: {pct}% off the rest', '你已拥有 {n}/{total} 款：其余 {pct}% 折扣', { n: l.owned, total: l.games, pct: l.percent_off })
+            : l.owned > 0 && l.unlocks_at ? t('you own {n} of {total}: {pct}% off the rest unlocks at {time}', '你已拥有 {n}/{total} 款：其余 {pct}% 折扣将在 {time} 解锁', { n: l.owned, total: l.games, pct: l.percent_off, time: dateTime(l.unlocks_at) })
             : t('bundle of {n}: own one, get {pct}% off the rest', '{n} 款合集：拥有一款，其余 {pct}% 折扣', { n: l.games, pct: l.percent_off })}
         </p>
       ))}

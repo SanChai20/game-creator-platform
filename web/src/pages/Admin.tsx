@@ -693,8 +693,8 @@ const REVIEW: Record<string, () => string> = {
   creator_short: () => t('The creator agreed, but their earnings do not cover their share', '创作者已同意，但其收益不足以抵扣其分成'),
 };
 
-/** Purchase help cases (src/purchase-help.ts): a buyer and a creator who could not agree asked the platform to step in.
- *  The admin reads the conversation, writes to both, refunds the purchase or closes the case. ?case=<id> opens one. */
+/** Purchase help cases (src/purchase-help.ts): platform-first buyer support; buyers write to the platform directly,
+ *  support handles refunds and asks the creator for technical help when needed. ?case=<id> opens one. */
 function MoneyCases({ bump }: { bump: () => void }) {
   const [page, setPage] = useState(1);
   const [all, setAll] = useState(false);
@@ -704,7 +704,7 @@ function MoneyCases({ bump }: { bump: () => void }) {
     <section className="ap-sec">
       <header>
         <h2>{t('Purchase help', '购买纠纷')}</h2>
-        <Help label={t('About purchase help', '关于购买纠纷')} text={t('Buyers write to the creator about a purchase first. When they cannot agree, the buyer asks the platform to step in and the case waits here. Refund pays the buyer back whatever the refund policy says, and takes the creator\'s share of that sale back from their earnings.', '买家会先就购买问题联系创作者。双方无法达成一致时，买家可以请平台介入，事项会显示在这里。退款会向买家退款，不受退款政策限制，并从创作者收益中扣回其在该笔销售中的分成。')} />
+        <Help label={t('About purchase help', '关于购买纠纷')} text={t('Buyers write to the platform directly about a purchase. Support handles the case here and asks the creator for technical help when needed. Refund pays the buyer back whatever the refund policy says, and takes the creator\'s share of that sale back from their earnings.', '买家就购买问题直接联系平台。客服在这里处理事项，如需技术协助再请创作者介入。退款会向买家退款，不受退款政策限制，并从创作者收益中扣回其在该笔销售中的分成。')} />
         <span className="hc-spacer" />
         {data?.waiting > 0 && <Badge tone="warn">{t('{n} waiting', '{n} 条待处理', { n: data.waiting })}</Badge>}
         <Segmented label={t('Which cases', '显示哪些事项')} value={all ? 'all' : 'platform'} onChange={(v) => { setAll(v === 'all'); setPage(1); }} options={[['platform', t('Sent to the platform', '已提交平台')], ['all', t('All conversations', '全部对话')]]} />
@@ -1048,6 +1048,12 @@ function MoneySanctions({ stamp }: { stamp: number }) {
   const decide = (h: any, decision: 'clear' | 'confirm') => act('sx' + h.id, async () => { await api(`/admin/sanctions/hits/${h.id}`, { body: { decision, note: notes[h.id] || '' } }); await reload(); },
     decision === 'clear' ? t('Cleared: withdrawals go on.', '已排除：提现恢复。') : t('Confirmed: withdrawals stay held.', '已确认：提现保持暂停。'));
   const hits = data?.hits || [];
+  const nameReviews = data?.name_reviews || [];
+  const nameCheckBadge = (st?: string | null) => {
+    if (!st) return null;
+    const tone = st === 'mismatch' ? 'bad' : st === 'uncertain' ? 'warn' : 'good';
+    return <Badge dot={false} tone={tone}>{st}</Badge>;
+  };
   return (
     <section className="ap-sec">
       <header>
@@ -1071,9 +1077,12 @@ function MoneySanctions({ stamp }: { stamp: number }) {
               <Table>
                 <thead><tr><th>{t('Creator', '创作者')}</th><th>{t('Listed', '名单条目')}</th><th>{t('Countries', '国家')}</th><th className="n">{t('Score', '相似度')}</th><th>{t('Status', '状态')}</th><th>{t('Decision', '处理')}</th></tr></thead>
                 <tbody>{hits.map((h: any) => <tr key={h.id}>
-                  <td>{h.screened_name}<div className="hc-small hc-mute">{h.email || h.user_id}</div></td>
+                  <td>{h.screened_name}
+                    {(h.transliterated_name || h.transliterated_doc_name) && <div className="hc-small">{t('Transliterated: {name}', '音译：{name}', { name: h.transliterated_name || h.transliterated_doc_name })}</div>}
+                    {h.name_check_status && <div className="hc-small hc-row wrap" style={{ gap: 6, marginTop: 2 }}>{nameCheckBadge(h.name_check_status)}{h.name_check_note && <span className="hc-mute">{h.name_check_note}</span>}</div>}
+                    <div className="hc-small hc-mute">{h.email || h.user_id}</div></td>
                   <td>{h.listed_name}<div className="hc-small hc-mute">{h.list} {h.uid}{h.primary_name !== h.listed_name ? ` · ${h.primary_name}` : ''}{h.programs ? ` · ${h.programs}` : ''}</div></td>
-                  <td className="hc-small">{t('Listed: {a}', '条目：{a}', { a: h.entry_countries || '—' })}<div className="hc-mute">{t('Creator: {b}', '创作者：{b}', { b: h.creator_countries || '—' })}</div></td>
+                  <td className="hc-small">{t('Listed: {a}', '条目：{a}', { a: h.entry_countries || '—' })}<div className="hc-mute">{t('Creator: {b}', '创作者：{b}', { b: h.creator_countries || '—' })}</div>{h.doc_country && <div className="hc-mute">{t('ID country: {c}', '证件国家：{c}', { c: h.doc_country })}</div>}</td>
                   <td className="n">{Math.round(h.score * 100)}%</td>
                   <td>{h.status === 'open' ? <Badge tone="warn">{t('Withdrawals held', '提现已暂停')}</Badge> : h.status === 'confirmed' ? <Badge tone="bad">{t('Confirmed', '已确认')}</Badge> : h.status === 'cleared' ? <Badge tone="good">{t('Cleared', '已排除')}</Badge> : <Badge>{t('Recorded only', '仅记录')}</Badge>}
                     {h.reviewed_at && <div className="hc-small hc-mute">{dateTime(h.reviewed_at)}{h.note ? ` · ${h.note}` : ''}</div>}</td>
@@ -1088,6 +1097,21 @@ function MoneySanctions({ stamp }: { stamp: number }) {
                 </tr>)}</tbody>
               </Table>
             ) : <div className="ap-panel"><p className="hc-mute">{all ? t('No matches recorded.', '没有任何匹配记录。') : t('Nothing to review.', '没有待审核的匹配。')}</p></div>}
+            {nameReviews.length > 0 && (
+              <div className="hc-col" style={{ gap: 8 }}>
+                <b className="hc-small">{t('Non-Latin name checks to review', '待复核的非拉丁姓名核验')}</b>
+                <Table dense>
+                  <thead><tr><th>{t('Creator', '创作者')}</th><th>{t('Legal name', '法定姓名')}</th><th>{t('Resolved / transliterated', '解析 / 音译姓名')}</th><th>{t('ID country', '证件国家')}</th><th>{t('Name check', '姓名核验')}</th></tr></thead>
+                  <tbody>{nameReviews.map((r: any) => <tr key={r.user_id}>
+                    <td>{r.user_name || '—'}<div className="hc-small hc-mute">{r.email || r.user_id}</div></td>
+                    <td className="hc-small">{r.legal_name}</td>
+                    <td className="hc-small">{r.verification_resolved_name || '—'}<div className="hc-mute">{r.transliterated_name || r.transliterated_doc_name || '—'}</div></td>
+                    <td className="hc-small">{r.doc_country || '—'}</td>
+                    <td className="hc-small">{nameCheckBadge(r.name_check_status)}{r.name_check_note && <div className="hc-mute">{r.name_check_note}</div>}</td>
+                  </tr>)}</tbody>
+                </Table>
+              </div>
+            )}
           </div>
         )}
     </section>
@@ -1512,7 +1536,7 @@ function IdentityChecks({ userId, onChanged }: { userId: string; onChanged: () =
     <div className="hc-col" style={{ gap: 6 }}>
       {list.map((c) => <div key={c.session_id} className="hc-row wrap" style={{ gap: 8 }}>
         <Badge tone={tone(c.status) as any}>Didit · {c.status}</Badge>
-        <span className="hc-small hc-mute">{dateTime(c.created_at)}{c.doc_country ? ` · ${c.doc_country}` : ''}{c.doc_type ? ` · ${c.doc_type}` : ''}{c.name_match === 0 ? ' · ' + t('name differs', '姓名不一致') : ''}{c.duplicate_of ? ' · ' + t('also on {u}', '另一账号 {u}', { u: c.duplicate_of }) : ''}{c.environment === 'sandbox' ? ' · sandbox' : ''}</span>
+        <span className="hc-small hc-mute">{dateTime(c.created_at)}{c.doc_country ? ` · ${c.doc_country}` : ''}{c.doc_type ? ` · ${c.doc_type}` : ''}{c.transliterated_doc_name ? ` · ${c.transliterated_doc_name}` : ''}{c.name_match === 0 ? ' · ' + t('name differs', '姓名不一致') : ''}{c.duplicate_of ? ' · ' + t('also on {u}', '另一账号 {u}', { u: c.duplicate_of }) : ''}{c.environment === 'sandbox' ? ' · sandbox' : ''}</span>
         {c.reason && <span className="hc-small">{c.reason}</span>}
         <span className="hc-small hc-mute" title={c.session_id}>{String(c.session_id).slice(0, 8)}</span>
         <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => act('r' + c.session_id, async () => { await api(`/admin/payouts/profiles/${userId}/identity/${c.session_id}/refresh`, { body: {} }); await reload(); onChanged(); })}>{t('Read again', '重新读取')}</Button>

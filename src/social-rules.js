@@ -217,7 +217,7 @@ export async function removeFriend(db, me, other, t = now()) {
 }
 export async function block(db, me, other, t = now()) {
   if (other === me) throw err(400, 'self', 'That is you.');
-  if (!(await db.prepare('SELECT 1 FROM users WHERE id = ?').bind(other).first())) throw err(404, 'not_found', 'No such player.');
+  if (!(await db.prepare("SELECT 1 FROM users WHERE id = ? AND status != 'deleted'").bind(other).first())) throw err(404, 'not_found', 'No such player.');
   const was = await areFriends(db, me, other);
   await exec(db, [...endTies(db, me, other, t), db.prepare('INSERT INTO blocks (user_id, blocked_id, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING').bind(me, other, t),
     db.prepare("UPDATE notifications SET read_at = ?3 WHERE user_id = ?1 AND actor_id = ?2 AND read_at IS NULL").bind(me, other, t),
@@ -240,18 +240,18 @@ export async function listFriends(db, me, max = LIMITS.friends_max) {
 }
 export async function listRequests(db, me) {
   const inc = await db.prepare(`SELECT u.id, u.name, r.created_at AS at FROM friend_requests r JOIN users u ON u.id = r.from_id WHERE r.to_id = ? AND u.status = 'active' ORDER BY r.created_at DESC LIMIT 200`).bind(me).all();
-  const out = await db.prepare(`SELECT u.id, u.name, r.created_at AS at FROM friend_requests r JOIN users u ON u.id = r.to_id WHERE r.from_id = ? ORDER BY r.created_at DESC LIMIT 200`).bind(me).all();
+  const out = await db.prepare(`SELECT u.id, u.name, r.created_at AS at FROM friend_requests r JOIN users u ON u.id = r.to_id WHERE r.from_id = ? AND u.status = 'active' ORDER BY r.created_at DESC LIMIT 200`).bind(me).all();
   return { incoming: inc.results, outgoing: out.results };
 }
 export async function listBlocked(db, me) {
-  const r = await db.prepare('SELECT u.id, u.name, b.created_at AS at FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ? ORDER BY b.created_at DESC LIMIT 500').bind(me).all();
+  const r = await db.prepare("SELECT u.id, u.name, b.created_at AS at FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ? AND u.status != 'deleted' ORDER BY b.created_at DESC LIMIT 500").bind(me).all();
   return r.results;
 }
 export async function listBlockedPage(db, me, { limit = 20, offset = 0 } = {}) {
   const lim = Math.max(1, Math.min(100, limit | 0 || 20)), off = Math.max(0, Math.min(50000, offset | 0));
   const [rows, tot] = await Promise.all([
-    db.prepare('SELECT u.id, u.name, b.created_at AS at FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ?1 ORDER BY b.created_at DESC LIMIT ?2 OFFSET ?3').bind(me, lim, off).all(),
-    db.prepare('SELECT COUNT(*) AS n FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ?').bind(me).first(),
+    db.prepare("SELECT u.id, u.name, b.created_at AS at FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ?1 AND u.status != 'deleted' ORDER BY b.created_at DESC LIMIT ?2 OFFSET ?3").bind(me, lim, off).all(),
+    db.prepare("SELECT COUNT(*) AS n FROM blocks b JOIN users u ON u.id = b.blocked_id WHERE b.user_id = ? AND u.status != 'deleted'").bind(me).first(),
   ]);
   return { blocked: rows.results, total: tot?.n || 0 };
 }
@@ -414,7 +414,9 @@ export async function createJoin(db, { me, friend, project, env = 'live', data }
 }
 export async function pendingInvites(db, me, t = now()) {
   const r = await db.prepare(`SELECT i.*, p.slug, p.title, ${GAME_COLS}, u.name AS from_name FROM game_invites i JOIN projects p ON p.id = i.project_id JOIN users u ON u.id = i.from_id
-      WHERE i.to_id = ? AND i.status = 'sent' AND i.expires_at > ? AND p.status = 'live' ORDER BY i.created_at DESC LIMIT 20`).bind(me, t).all();
+      WHERE i.to_id = ?1 AND i.status = 'sent' AND i.expires_at > ?2 AND p.status = 'live' AND u.status = 'active'
+        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.user_id = ?1 AND b.blocked_id = i.from_id) OR (b.user_id = i.from_id AND b.blocked_id = ?1))
+      ORDER BY i.created_at DESC LIMIT 20`).bind(me, t).all();
   return r.results.map((x) => ({ id: x.id, from: { id: x.from_id, name: x.from_name }, game: gameRef(x, x.project_id), kind: x.kind, label: joinOf(x).label || '', created_at: x.created_at, expires_at: x.expires_at }));
 }
 export async function cancelInvite(db, me, id, t = now()) {
@@ -454,7 +456,7 @@ export function deleteAccountStmts(db, uid) {
     db.prepare('DELETE FROM social_profiles WHERE user_id = ?').bind(uid),
     db.prepare('DELETE FROM friendships WHERE user_id = ?1 OR friend_id = ?1').bind(uid),
     db.prepare('DELETE FROM friend_requests WHERE from_id = ?1 OR to_id = ?1').bind(uid),
-    db.prepare('DELETE FROM blocks WHERE user_id = ?1').bind(uid),
+    db.prepare('DELETE FROM blocks WHERE user_id = ?1 OR blocked_id = ?1').bind(uid),
     db.prepare('DELETE FROM dm_messages WHERE from_id = ?1 OR to_id = ?1').bind(uid),
     db.prepare('DELETE FROM game_invites WHERE from_id = ?1 OR to_id = ?1').bind(uid),
     db.prepare('DELETE FROM notifications WHERE user_id = ?1 OR actor_id = ?1').bind(uid),

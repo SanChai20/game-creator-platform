@@ -117,7 +117,7 @@ async function makeUser(env: Env, ctx: Ctx, origin: string, b: any) {
   const mail = { 'x-test-mail': env.TEST_MAIL_TOKEN || '' };
   // each sign-up comes from its own address: the sign-up limit is per network (30 an hour), and test accounts are many
   const from = b.ip || `100.${64 + Math.floor(Math.random() * 64)}.${Math.floor(Math.random() * 256)}.${1 + Math.floor(Math.random() * 254)}`;
-  const s = await jsonOf(await call(env, ctx, origin, { path: '/api/auth/signup', body: { email, name }, headers: mail, ip: from }));
+  const s = await jsonOf(await call(env, ctx, origin, { path: '/api/auth/signup', body: { email, name, age_confirmed: true }, headers: mail, ip: from }));
   if (s.status !== 200 || !s.json?.test_token) return { error: 'signup failed', detail: s };
   const v = await jsonOf(await call(env, ctx, origin, { path: '/api/auth/signup/confirm', body: { token: s.json.test_token }, ip: from }));
   if (v.status !== 200) return { error: 'signup confirm failed', detail: v };

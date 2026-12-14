@@ -32,9 +32,10 @@ const shown = `p.status = 'live' AND p.hidden_at IS NULL AND COALESCE(p.age, 0) 
 
 /** Today's daily challenge, picked on first ask. null when no game qualifies. */
 export async function ensureDaily(db, t = now()) {
-  const day = dayOf(t), weekly = (await db.prepare('SELECT project_id FROM weekly_goals WHERE week = ?').bind(weekOf(t)).first())?.project_id || '';
+  const day = dayOf(t);
   const have = await db.prepare('SELECT * FROM daily_challenges WHERE day = ?').bind(day).first();
   if (have) return have;
+  const weekly = (await db.prepare('SELECT project_id FROM weekly_goals WHERE week = ?').bind(weekOf(t)).first())?.project_id || '';
   const since = t - 90 * DAY, recent = dayOf(t - LIMITS.daily_gap_days * DAY);
   const rows = (await db.prepare(`SELECT p.id, b.board, b.asc, COUNT(s.user_id) AS scorers FROM projects p JOIN boards b ON b.project_id = p.id
       JOIN scores s ON s.project_id = p.id AND s.board = b.board AND s.updated_at >= ?1
@@ -111,7 +112,9 @@ export async function schedule(db, t = now(), days = 7) {
 
 /** What a game's SDK gets from GCP.daily(): the seed of the day, and whether it is today's challenge (with its board). */
 export async function dailyFor(db, game, t = now()) {
-  const day = dayOf(t), c = await db.prepare('SELECT project_id, board FROM daily_challenges WHERE day = ?').bind(day).first();
+  const day = dayOf(t);
+  let c = await db.prepare('SELECT project_id, board FROM daily_challenges WHERE day = ?').bind(day).first();
+  if (!c) { await ensureWeekly(db, t); c = await ensureDaily(db, t); }
   const on = !!c && c.project_id === game;
   return { day, seed: seedOf(day, game), challenge: on, board: on ? c.board : null, ends_at: dayMs(day) + DAY };
 }
@@ -119,7 +122,9 @@ export async function dailyFor(db, game, t = now()) {
 /** A score the game's server code sent for a signed-in player of the live game: kept on the day's board when it is today's
     challenge board (a server-only board: only those are picked). */
 export async function recordScore(db, game, board, uid, name, score, t = now()) {
-  const day = dayOf(t), c = await db.prepare('SELECT project_id, board, asc FROM daily_challenges WHERE day = ?').bind(day).first();
+  const day = dayOf(t);
+  let c = await db.prepare('SELECT project_id, board, asc FROM daily_challenges WHERE day = ?').bind(day).first();
+  if (!c) { await ensureWeekly(db, t); c = await ensureDaily(db, t); }
   if (!c || c.project_id !== game || c.board !== board) return false;
   await db.prepare(`INSERT INTO challenge_scores (day, user_id, name, score, at) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(day, user_id) DO UPDATE SET score = ${c.asc ? 'MIN' : 'MAX'}(score, excluded.score), name = excluded.name, at = CASE WHEN excluded.score ${c.asc ? '<' : '>'} score THEN excluded.at ELSE at END`)
@@ -129,7 +134,9 @@ export async function recordScore(db, game, board, uid, name, score, t = now()) 
 
 /** A signed-in player started a live game: when it is today's challenge, their streak moves on. Returns the streak or null. */
 export async function recordPlay(db, game, uid, t = now()) {
-  const day = dayOf(t), c = await db.prepare('SELECT project_id FROM daily_challenges WHERE day = ?').bind(day).first();
+  const day = dayOf(t);
+  let c = await db.prepare('SELECT project_id FROM daily_challenges WHERE day = ?').bind(day).first();
+  if (!c) { await ensureWeekly(db, t); c = await ensureDaily(db, t); }
   if (!c || c.project_id !== game) return null;
   const yesterday = dayOf(dayMs(day) - DAY);
   await db.prepare(`INSERT INTO challenge_streaks (user_id, last_day, streak, best, days) VALUES (?1, ?2, 1, 1, 1)

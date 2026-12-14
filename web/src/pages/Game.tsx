@@ -448,7 +448,7 @@ export function Game({ slug }: { slug: string }) {
 
   const totalRatings = data.rating_dist.reduce((a: number, b: number) => a + b, 0);
   const posPct = totalRatings ? Math.round(((data.rating_dist[3] + data.rating_dist[4]) / totalRatings) * 100) : null;
-  const canReview = !!user && !data.is_owner && (data.played || !config.settings.review_requires_play);
+  const canReview = data.can_review ?? (!!user && !data.is_owner && (data.purchased ?? true) && (data.played || !config.settings.review_requires_play));
 
   const meta = data.meta as GameMeta | null | undefined, listings = offeredListings(g.lang || 'en', Object.keys(g.listing_i18n || {}), null) as Lang[];
   const title = local(g, 'title'), tagline = blurb({ title, tagline: local(g, 'tagline') }), description = local(g, 'description'), controls = local(g, 'controls');
@@ -786,11 +786,13 @@ export function Game({ slug }: { slug: string }) {
                 </div>
               </div>
             ) : !data.is_owner && (
-              <p className="hc-mute">
-                {!user
-                  ? <><Link to={loginUrl()} className="hc-link">{t('Sign in', '登录')}</Link> {t('and play to leave a review.', '并游玩后即可评价。')}</>
-                  : t('Play for at least {n} seconds to leave a review.', '游玩至少 {n} 秒后即可评价。', { n: config.settings.play_min_seconds })}
-              </p>
+              !user ? (
+                <p className="hc-mute"><Link to={loginUrl()} className="hc-link">{t('Sign in', '登录')}</Link> {t('and play to leave a review.', '并游玩后即可评价。')}</p>
+              ) : paid && data.purchased === false ? (
+                <p className="hc-mute">{t('Buy this game before reviewing it.', '购买这款游戏后即可评价。')}</p>
+              ) : !data.played && (paid || config.settings.review_requires_play) ? (
+                <p className="hc-mute">{t('Play for at least {n} seconds to leave a review.', '游玩至少 {n} 秒后即可评价。', { n: config.settings.play_min_seconds })}</p>
+              ) : null
             )}
 
             <ReviewsList slug={slug} initial={data.reviews} total={data.reviews_total ?? data.reviews.length} owner={!!data.is_owner || user?.role === 'admin'} onChange={reload} />
@@ -878,7 +880,7 @@ export function Game({ slug }: { slug: string }) {
 
       {verifyEmail && <VerifyEmailDialog onClose={() => setVerifyEmail(false)} onVerified={() => { setVerifyEmail(false); void reload(); start(); }} />}
       {consent.dialog}
-      {giftMode && <GiftDialog mode={giftMode.mode} preselect={giftMode.to} slug={g.slug} title={title} cents={g.price_cents} gift={data.gift} onClose={() => setGiftMode(null)} onDone={reload} />}
+      {giftMode && <GiftDialog mode={giftMode.mode} preselect={giftMode.to} slug={g.slug} title={title} cents={g.price_cents} gift={data.gift} adult={adult} onClose={() => setGiftMode(null)} onDone={reload} />}
 
       <div id="more" className="hc-col" style={{ gap: 'var(--section-gap)' }}>
         <NearView eager={eagerAll}>

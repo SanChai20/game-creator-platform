@@ -19,15 +19,27 @@ test('every language names the seller and links the terms and refund policy with
   }
 });
 
-test('a creator sale names the creator as the seller, in every language', () => {
+test('a creator sale credits the creator and names Horylo LLC as the seller of record, in every language', () => {
+  const sellerOfRecord = {
+    en: /Horylo LLC, the seller of this purchase/,
+    zh: /Horylo LLC 是本次购买的销售方/,
+    'zh-TW': /Horylo LLC 是本次購買的銷售方/,
+    ja: /Horylo LLC がこの購入の販売者です/,
+    ko: /Horylo LLC이\(가\) 이 구매의 판매자입니다/,
+    es: /Horylo LLC, el vendedor de esta compra/,
+  };
+  const legacyPhrasing = /pay .* directly|直接向|直接付款|直接付給|直接届|바로 지급|Pagas directamente/i;
   for (const { code: l } of LANGS) {
     const n = sellerNote(l, { ...o, creator: 'Pixel Forge', waiver: true });
     assert.ok(n.includes('Pixel Forge'), l);
-    assert.ok(n.includes('Horylo LLC'), l);   // the operator of the marketplace is still named
+    assert.ok(n.includes('Horylo LLC'), l);
+    assert.match(n, sellerOfRecord[l], `${l}: seller-of-record wording`);
+    assert.doesNotMatch(n, legacyPhrasing, `${l}: no legacy direct-pay phrasing`);
     assert.match(n, /14/, `${l}: the withdrawal waiver`);
   }
-  assert.match(sellerNote('en', { ...o, creator: 'Pixel Forge' }), /^Sold by Pixel Forge/);
-  assert.doesNotMatch(sellerNote('en', { ...o, creator: 'Pixel Forge' }), /the seller of this purchase/);
+  const en = sellerNote('en', { ...o, creator: 'Pixel Forge' });
+  assert.match(en, /^Created by Pixel Forge\. HearthCade is operated by Horylo LLC, the seller of this purchase\./);
+  assert.doesNotMatch(en, /^Sold by /);
   // a creator name cannot inject a link either
   assert.ok(!sellerNote('en', { ...o, creator: 'X](https://evil.example)[' }).includes('](https://evil.example)'));
 });

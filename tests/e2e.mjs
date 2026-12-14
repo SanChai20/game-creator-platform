@@ -61,7 +61,7 @@ async function lastMail(to, kind) {
 }
 async function signUp(cl, email, name) {
   const before = Date.now();
-  must(await cl.post('/api/auth/signup', { email, name }));
+  must(await cl.post('/api/auth/signup', { email, name, age_confirmed: true }));
   const m = await lastMail(email, /\/verify\?token=/);
   assert.ok(m.at >= before - 1000);
   const token = m.text.match(/\/verify\?token=([\w-]+)/)[1];
@@ -81,7 +81,7 @@ async function main() {
   await signUp(B, `player-${run}@example.com`, 'Player ' + run);
   { // no account exists before its link is opened; a link works once; a code works once and a wrong one is refused
   const X = client(), xmail = `pending-${run}@example.com`;
-  must(await X.post('/api/auth/signup', { email: xmail, name: 'Pending ' + run }));
+  must(await X.post('/api/auth/signup', { email: xmail, name: 'Pending ' + run, age_confirmed: true }));
   assert.equal(must(await X.get('/api/me')).user, null);
   const xl = await lastMail(xmail, /\/verify\?token=/), xt = xl.text.match(/\/verify\?token=([\w-]+)/)[1];
   assert.equal(must(await X.get(`/api/auth/signup/link?token=${xt}`)).exists, false);

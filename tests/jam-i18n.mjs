@@ -98,7 +98,7 @@ test('a visitor reads their language; the hidden theme stays hidden; votes keep 
   assert.equal(pickFor(tr, 'zh', 'zh'), null);
   // a vote is filed under the original criterion, whatever language the voter reads
   await submit(db, row, 'u_c2', await db.prepare("SELECT * FROM projects WHERE id = 'g2'").first(), T + 2 * H);
-  db.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES ('p1', 'g2', 1, 'live', 'u_p1', 'player', ?, ?)").run(T + 3 * H, T + 3 * H);
+  db.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, counted) VALUES ('p1', 'g2', 1, 'live', 'u_p1', 'player', ?, ?, 1)").run(T + 3 * H, T + 3 * H);
   db.sql.prepare('UPDATE users SET created_at = 0, email_verified_at = 1').run();
   await assert.rejects(vote(db, row, 'u_p1', 'g2', { Fun: 4, Art: 5 }, T + 3 * D), /missing: 画面/);
   assert.deepEqual((await vote(db, row, 'u_p1', 'g2', { Fun: 4, '画面': 5 }, T + 3 * D)).scores, { Fun: 4, '画面': 5 });
