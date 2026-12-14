@@ -48,10 +48,11 @@ export async function sendMail(env: Env, input: Mail): Promise<boolean> {
 }
 
 // ---- refunds (src/refunds.ts) ---------------------------------------------------------------------------------------
-interface RefundRow { id: string; status: string; price_cents: number; decision_note: string | null; review_reason: string | null; buyer_email: string | null; buyer_name: string | null; creator_email: string | null; creator_name: string | null; title: string; slug: string; creator_net_cents: number | null; platform_fee_cents: number | null }
+const mailable = (e: string | null | undefined): e is string => !!e && !e.endsWith('.invalid');
+interface RefundRow { id: string; status: string; origin: string | null; price_cents: number; decision_note: string | null; review_reason: string | null; gifted_by: string | null; buyer_email: string | null; buyer_name: string | null; payer_email: string | null; payer_name: string | null; creator_email: string | null; creator_name: string | null; title: string; slug: string; creator_net_cents: number | null; platform_fee_cents: number | null }
 async function refundRow(env: Env, id: string): Promise<RefundRow | null> {
-  return env.DB.prepare(`SELECT q.*, b.email AS buyer_email, b.name AS buyer_name, o.email AS creator_email, o.name AS creator_name, p.title, p.slug
-    FROM refund_requests q JOIN projects p ON p.id = q.project_id LEFT JOIN users b ON b.id = q.user_id LEFT JOIN users o ON o.id = q.owner_id WHERE q.id = ?`).bind(id).first<RefundRow>();
+  return env.DB.prepare(`SELECT q.*, q.origin, p2.gifted_by, b.email AS buyer_email, b.name AS buyer_name, payer.email AS payer_email, payer.name AS payer_name, o.email AS creator_email, o.name AS creator_name, p.title, p.slug
+    FROM refund_requests q JOIN projects p ON p.id = q.project_id LEFT JOIN purchases p2 ON p2.id = q.purchase_id LEFT JOIN users b ON b.id = q.user_id LEFT JOIN users payer ON payer.id = p2.gifted_by LEFT JOIN users o ON o.id = q.owner_id WHERE q.id = ?`).bind(id).first<RefundRow>();
 }
 /** How long a refund takes to show up, said the same way everywhere (the confirmation, the emails, the policy). */
 export const REFUND_TIMELINE = 'It usually takes 5 to 10 business days to show up on your statement, depending on your bank.';
@@ -68,16 +69,30 @@ async function simpleMail(env: Env, to: string, name: string, subject: string, l
 /** Tells a buyer their refund request reached the platform and waits for a decision. */
 export async function refundReceivedMail(env: Env, id: string, origin?: string): Promise<boolean> {
   const r = await refundRow(env, id);
-  if (!r?.buyer_email) return false;
+  if (!mailable(r?.buyer_email)) return false;
   return simpleMail(env, r.buyer_email, r.buyer_name || '', `we received your refund request for ${r.title}`,
     [`We received your request to refund ${r.title} (${gbp(r.price_cents)}). The platform reviews it, usually within 2 business days, and emails you the decision. You can keep playing meanwhile.`],
     { href: `${origin || originOf(env)}/purchases`, label: 'See your purchases' });
 }
 
-/** Tells a buyer their refund went through, or that the platform declined it and why. */
-export async function refundDecidedMail(env: Env, id: string, origin?: string): Promise<boolean> {
+/** Tells a buyer (or gift payer/recipient on a removal takedown) their refund outcome, or delegates creator notice. */
+export async function refundDecidedMail(env: Env, id: string, origin?: string, target: 'buyer' | 'payer' | 'creator' = 'buyer'): Promise<boolean> {
+  if (target === 'creator') return saleRefundedMail(env, id, origin);
   const r = await refundRow(env, id);
-  if (!r?.buyer_email || (r.status !== 'refunded' && r.status !== 'denied')) return false;
+  if (!r || (r.status !== 'refunded' && r.status !== 'denied')) return false;
+  if (r.gifted_by && r.origin === 'removal' && r.status === 'refunded') {
+    if (target === 'payer') {
+      if (!mailable(r.payer_email)) return false;
+      return simpleMail(env, r.payer_email, r.payer_name || '', `${gbp(r.price_cents)} for your gift of ${r.title} is on its way back`,
+        [`We removed ${r.title} from the platform for violating platform rules, so we refunded your gift payment of ${gbp(r.price_cents)} in full to the card or account you paid with. ${REFUND_TIMELINE}`, 'The game has also been removed from the recipient\'s library.'],
+        { href: `${origin || originOf(env)}/gifts`, label: 'See your gifts' });
+    }
+    if (!mailable(r.buyer_email)) return false;
+    return simpleMail(env, r.buyer_email, r.buyer_name || '', `${r.title} was removed from your library`,
+      [`${r.title} was removed from the platform for breaking the rules, so it has been removed from your library.`, 'The gift purchaser has been refunded in full. Your saves are kept.'],
+      { href: `${origin || originOf(env)}/library`, label: 'See your library' });
+  }
+  if (target === 'payer' || !mailable(r.buyer_email)) return false;
   const ok = r.status === 'refunded';
   return simpleMail(env, r.buyer_email, r.buyer_name || '', ok ? `${gbp(r.price_cents)} for ${r.title} is on its way back` : `your refund request for ${r.title}`,
     ok ? [`We refunded ${r.title}: ${gbp(r.price_cents)} goes back to the card or account you paid with. ${REFUND_TIMELINE}`, 'The game has left your library. Your saves are kept in case you buy it again; a game bought again after a refund cannot be refunded a second time.']
@@ -88,7 +103,7 @@ export async function refundDecidedMail(env: Env, id: string, origin?: string): 
 /** Tells a creator a sale of their game was refunded, and that their share of it comes off their earnings. */
 export async function saleRefundedMail(env: Env, id: string, origin?: string): Promise<boolean> {
   const r = await refundRow(env, id);
-  if (!r?.creator_email || r.status !== 'refunded') return false;
+  if (!mailable(r?.creator_email) || r.status !== 'refunded') return false;
   const fee = r.platform_fee_cents || 0;
   const lines = [`A sale of ${r.title} (${gbp(r.price_cents)}) was refunded to its buyer through the original payment. Your share of that sale is taken back from your earnings; no payment fee is charged to you for the refund. The console's Sales page shows the details.`];
   return simpleMail(env, r.creator_email, r.creator_name || '', `a sale of ${r.title} was refunded`, lines, { href: `${origin || creatorOriginOf(env)}/console/earnings`, label: 'See your Sales page' });

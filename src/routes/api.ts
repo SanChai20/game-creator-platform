@@ -992,6 +992,7 @@ api.get('/games/:slug', async (c) => {
     reviews_total: revTot?.n || 0,
     rating_dist: [1, 2, 3, 4, 5].map((n) => dist.results.find((d) => d.rating === n)?.n || 0),
     my_review: mine, played, owned, is_owner: !!u && u.id === p.owner_id,
+    playable: (p.status === 'live' || (p.status === 'offline' && !!p.owners_only && !p.copyright_hold && owned)) && !!p.live_version,
     // a paid game can be bought only while its creator is active and has given their payout details
     for_sale: p.price_cents > 0 && p.status === 'live' ? (await sellerOf(c.env, p.id)).ready : false,
     // the live version needs threads: the page must be cross-origin isolated to play it (web/src/lib.tsx useIsolation)
@@ -1948,7 +1949,7 @@ api.get('/media/*', async (c) => {
   if (!m || key.includes('..')) throw notFound();
   // Public only for a live game's cover and the pictures of versions that went live. A draft's, a removed game's or the
   // verifier's frames of an unpublished version are for the creator and admins.
-  const p = await c.env.DB.prepare('SELECT owner_id, status, cover_key, portrait_key, cover_video_key, listing_i18n, coming_soon_at, published_at, hidden_at FROM projects WHERE id = ?').bind(m[2]).first<Project>();
+  const p = await c.env.DB.prepare('SELECT owner_id, status, cover_key, portrait_key, cover_video_key, listing_i18n, coming_soon_at, published_at, hidden_at, owners_only, copyright_hold, live_version FROM projects WHERE id = ?').bind(m[2]).first<Project>();
   if (!p) throw notFound();
   const motion = m[1] === 'covers' && /\.(mp4|webm|gif)$/.test(key);
   // the moving cover is public with the cover; the review browser reads a new one with a short-lived pass first
@@ -1956,10 +1957,12 @@ api.get('/media/*', async (c) => {
   const n = m[1] === 'shots' ? Number((m[3].match(/^(\d+)/) || [])[1]) : NaN;
   // a live game's covers: the main one and each listing language's (update_project covers)
   const langCover = m[1] === 'covers' && (key === p.portrait_key || (!!p.cover_video_key && key === p.cover_video_key) || Object.values(parseJson<Record<string, { cover_key?: string; portrait_key?: string }>>(p.listing_i18n || '{}', {})).some((x) => x?.cover_key === key || x?.portrait_key === key));
+  const publishedShot = Number.isInteger(n) && !!(await c.env.DB.prepare('SELECT 1 FROM versions WHERE project_id = ? AND n = ? AND published_at IS NOT NULL').bind(m[2], n).first());
   // ...and the covers of a game announced on a coming soon page (src/wishlist.js); its frames stay private until release
-  const published = (p.status === 'live' && (key === p.cover_key || langCover || (Number.isInteger(n) && !!(await c.env.DB.prepare('SELECT 1 FROM versions WHERE project_id = ? AND n = ? AND published_at IS NOT NULL').bind(m[2], n).first())))) || ((isComingSoon(p) || (key === p.cover_key && !!(await c.env.DB.prepare("SELECT 1 FROM playtests WHERE project_id = ? AND status = 'open' AND closes_at > ?").bind(m[2], now()).first()))) && (key === p.cover_key || langCover));
+  const published = (p.status === 'live' && (key === p.cover_key || langCover || publishedShot)) || ((isComingSoon(p) || (key === p.cover_key && !!(await c.env.DB.prepare("SELECT 1 FROM playtests WHERE project_id = ? AND status = 'open' AND closes_at > ?").bind(m[2], now()).first()))) && (key === p.cover_key || langCover));
   const u = c.get('user');
-  if (!published && !reviewing && !(u && (u.id === p.owner_id || u.role === 'admin'))) throw notFound();
+  const ownerMedia = p.status === 'offline' && !!p.owners_only && !!p.live_version && !p.copyright_hold && !!u && (key === p.cover_key || langCover || publishedShot) && await owns(c.env, u.id, m[2]);
+  if (!published && !reviewing && !(u && (u.id === p.owner_id || u.role === 'admin')) && !ownerMedia) throw notFound();
   if (motion && !reviewing && key !== p.cover_video_key) throw notFound();   // a refused or replaced one is never served
   // Only pictures, typed by their name, never by what was stored with them: this is the platform's own origin, so an
   // object stored as HTML or SVG must never render here as a page.
@@ -3203,7 +3206,7 @@ export { takeOffline };
 
 /** Whether this game, taken offline, is still playable by this player: they own it (src/routes/api.ts takeOffline). */
 async function ownersOnly(env: Env, p: Project, u: User | null | undefined): Promise<boolean> {
-  return p.status === 'offline' && !!p.owners_only && !!p.live_version && !p.copyright_hold && !!u && await owns(env, u.id, p.id);
+  return p.status === 'offline' && !!p.owners_only && !!p.live_version && !p.copyright_hold && !!u && (u.id === p.owner_id || u.role === 'admin' || await owns(env, u.id, p.id));
 }
 
 // Delete project (src/project-delete.ts): the body's confirm is the game's address, typed by the creator.

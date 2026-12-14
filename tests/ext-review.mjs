@@ -449,7 +449,7 @@ test('a creator may take a bought game offline: it stops being sold, and its buy
   await TD.takeOffline(env, game(), 'console');
   assert.deepEqual([game().status, game().owners_only], ['offline', 1], 'bought: buyers keep it');
   const api = src('routes/api.ts');
-  assert.match(api, /async function ownersOnly[\s\S]{0,200}p\.status === 'offline' && !!p\.owners_only && !!p\.live_version && !p\.copyright_hold && !!u && await owns\(env, u\.id, p\.id\)/);
+  assert.match(api, /async function ownersOnly[\s\S]{0,200}p\.status === 'offline' && !!p\.owners_only && !!p\.live_version && !p\.copyright_hold && !!u && \(u\.id === p\.owner_id \|\| u\.role === 'admin' \|\| await owns\(env, u\.id, p\.id\)\)/);
   assert.match(api, /if \(!p\.live_version \|\| \(p\.status !== 'live' && !\(await ownersOnly\(c\.env, p, c\.get\('user'\)\)\)\)\) throw new AppError\(409, 'This game is offline\.'/);
   assert.match(api, /api\.post\('\/games\/:slug\/buy'[\s\S]{0,200}if \(p\.status !== 'live'\) throw new AppError\(409, 'This game is offline\.'/, 'buying stays closed');
   assert.match(src('deploy.ts'), /\(p\.status = 'live' OR \(p\.status = 'offline' AND p\.owners_only = 1\)\)/);
@@ -499,7 +499,7 @@ test('the payment fee of a takedown refund is the platform\'s: never charged, an
   assert.equal(await TD.returnTakedownFees(env), 0, 'once');
   assert.equal(fees(), 0);
   balanced(env);
-  assert.match(src('refunds.ts'), /g3\.takedown_category IS NOT NULL\) AND EXISTS \(SELECT 1 FROM users bu WHERE bu\.id = p\.user_id AND bu\.status = 'suspended'\)/);
+  assert.match(src('refunds.ts'), /g3\.takedown_category IS NOT NULL\) AND EXISTS \(SELECT 1 FROM users bu WHERE bu\.id = COALESCE\(p\.gifted_by, p\.user_id\) AND bu\.status = 'suspended'\)/);
 });
 
 test('retest 2026-12-14: a return booked before a stop frees no held sale: the next withdrawal brings the freeze up to date first', async () => {

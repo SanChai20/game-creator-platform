@@ -5,8 +5,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { register } from 'node:module';
+
+const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}');
+register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
+export async function resolve(s, c, n) { return s === 'cloudflare:workers' ? { url: ${JSON.stringify(shim)}, shortCircuit: true } : n(s, c); }
+export async function load(u, c, n) { return u.startsWith('file:') && u.endsWith('.json') && !c.importAttributes?.type ? { format: 'module', source: 'export default ' + await readFile(new URL(u), 'utf8'), shortCircuit: true } : n(u, c); }`));
+register('./ts-hook.mjs', import.meta.url);
+
 import { addToLibrary, libraryCounts, libraryList, libraryState, removeFromLibrary, LibraryError } from '../src/library.js';
 import { continueList } from '../src/player-data.js';
+const { servedVersion } = await import('../src/game-host.ts');
+const { api } = await import('../src/routes/api.ts');
+const { Hono } = await import('hono');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -18,7 +29,8 @@ function d1() {
     all: async () => ({ results: sql.prepare(q).all(...args) }),
     run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
   });
-  return { prepare: (q) => stmt(q), sql };
+  const batch = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const s of list) out.push(await s.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
+  return { prepare: (q) => stmt(q), batch, sql };
 }
 function game(db, id, { status = 'live', price = 0, owner = 'u_creator' } = {}) {
   db.sql.prepare('INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0)').run(id, owner, 'slug-' + id, 'Game ' + id, status, price);
@@ -121,4 +133,237 @@ test('item 13: library and continue search filters across all pages before pagin
   const contHit = await continueList(db, 'u_alice', { limit: 12, offset: 0, q: 'Starlight Odyssey' });
   assert.equal(contHit.total, 1);
   assert.deepEqual(contHit.list.map((x) => x.game_id), ['g_target']);
+});
+
+// ---- PR-0C: owned offline games (owners_only = 1, copyright_hold IS NULL) -----------------------------------------
+test('PR-0C: bought offline (owners_only = 1) games stay in library, counts, continueList and servedVersion; free added or held ones do not', async () => {
+  const db = d1();
+  const insert = (id, { status = 'offline', price = 500, ownersOnly = 1, hold = null, live = 2 } = {}) => {
+    db.sql.prepare('INSERT INTO projects (id, owner_id, slug, title, status, price_cents, owners_only, copyright_hold, live_version, preview_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 4, 0, 0)')
+      .run(id, 'u_creator', 'slug-' + id, 'Game ' + id, status, price, ownersOnly, hold, live);
+  };
+  // 1) Bought offline with owners_only = 1, no copyright hold -> visible & owned
+  insert('g_owned_off', { status: 'offline', price: 500, ownersOnly: 1, hold: null });
+  buy(db, 'u_alice', 'g_owned_off', 300);
+  // 2) Free added game that went offline (even with owners_only = 1) -> hidden
+  insert('g_free_live', { status: 'live', price: 0, ownersOnly: 0 });
+  await addToLibrary(db, 'u_alice', { id: 'g_free_live', status: 'live', price_cents: 0 }, 200);
+  db.sql.prepare("UPDATE projects SET status = 'offline', owners_only = 1 WHERE id = 'g_free_live'").run();
+  // 3) Bought offline with owners_only = 0 -> hidden
+  insert('g_no_owners', { status: 'offline', price: 500, ownersOnly: 0, hold: null });
+  buy(db, 'u_alice', 'g_no_owners', 400);
+  // 4) Bought offline with copyright_hold set -> hidden
+  insert('g_held', { status: 'offline', price: 500, ownersOnly: 1, hold: 'claim_1' });
+  buy(db, 'u_alice', 'g_held', 500);
+
+  for (const id of ['g_owned_off', 'g_free_live', 'g_no_owners', 'g_held']) {
+    db.sql.prepare('INSERT INTO player_games (project_id, user_id, first_at, last_at, sessions, seconds) VALUES (?, ?, 100, 100, 1, 60)').run(id, 'u_alice');
+  }
+
+  assert.deepEqual(await ids(db, 'u_alice'), ['g_owned_off:bought']);
+  assert.deepEqual(await ids(db, 'u_alice', { filter: 'bought' }), ['g_owned_off:bought']);
+  assert.deepEqual(await ids(db, 'u_alice', { filter: 'added' }), []);
+  assert.deepEqual(await libraryCounts(db, 'u_alice'), { all: 1, bought: 1, added: 0 });
+
+  const cont = await continueList(db, 'u_alice');
+  assert.equal(cont.total, 1);
+  assert.deepEqual(cont.list.map((x) => [x.game_id, x.owned]), [['g_owned_off', true]]);
+
+  // servedVersion returns live_version for offline owners_only=1 without copyright_hold
+  assert.equal(servedVersion({ status: 'offline', owners_only: 1, copyright_hold: null, live_version: 3, preview_version: 4 }, 'live'), 3);
+  assert.equal(servedVersion({ status: 'offline', owners_only: 0, copyright_hold: null, live_version: 3, preview_version: 4 }, 'live'), null);
+  assert.equal(servedVersion({ status: 'offline', owners_only: 1, copyright_hold: 'dmca_1', live_version: 3, preview_version: 4 }, 'live'), null);
+  assert.equal(servedVersion({ status: 'removed', owners_only: 1, copyright_hold: null, live_version: 3, preview_version: 4 }, 'live'), null);
+  assert.equal(servedVersion({ status: 'offline', owners_only: 1, copyright_hold: null, live_version: 3, preview_version: 4 }, 'preview'), 4);
+});
+
+test('PR-0C: /api/games/:slug and /api/media/* allow bought offline (owners_only=1) games for owners only, and block non-owners & copyright_hold', async () => {
+  const db = d1();
+  const t = Date.now();
+  db.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_creator', 'c@x.test', 'Creator', '', 'user', 'active', 0), ('u_owner', 'o@x.test', 'Owner', '', 'user', 'active', 0), ('u_other', 'x@x.test', 'Other', '', 'user', 'active', 0)").run();
+  db.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, owners_only, copyright_hold, live_version, cover_key, portrait_key, published_at, created_at, updated_at) VALUES ('g_off', 'u_creator', 'off-game', 'Offline Gem', 'offline', 500, 1, NULL, 1, 'covers/g_off-1.png', 'covers/g_off-p1.png', ?, 0, 0)").run(t);
+  db.sql.prepare("INSERT INTO versions (project_id, n, status, manifest, files, published_at, created_at) VALUES ('g_off', 1, 'verified', '{}', '[]', ?, 0)").run(t);
+  buy(db, 'u_owner', 'g_off', t);
+
+  const files = new Map([
+    ['covers/g_off-1.png', new Uint8Array([137, 80, 78, 71])],
+    ['covers/g_off-p1.png', new Uint8Array([137, 80, 78, 72])],
+    ['shots/g_off/1.png', new Uint8Array([137, 80, 78, 73])],
+  ]);
+  const env = {
+    DB: db,
+    FILES: {
+      get: async (k) => files.has(k) ? { body: files.get(k), size: files.get(k).length, httpEtag: '"e1"', httpMetadata: {} } : null,
+    },
+    KV: { get: async () => null, put: async () => {}, delete: async () => {} },
+  };
+
+  let currentUserId = null;
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', currentUserId ? db.sql.prepare('SELECT * FROM users WHERE id = ?').get(currentUserId) : null);
+    c.set('origin', 'https://hearthcade.test');
+    c.set('reqOrigin', 'https://hearthcade.test');
+    c.set('site', 'play');
+    c.set('sites', { play: 'https://hearthcade.test', creator: 'https://creator.hearthcade.test', admin: 'https://admin.hearthcade.test', split: true, rootDomain: 'hearthcade.test' });
+    await next();
+  });
+  app.route('/api', api);
+  app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
+
+  const get = (path, uid) => {
+    currentUserId = uid;
+    return app.request('https://hearthcade.test' + path, { method: 'GET' }, env);
+  };
+
+  // Owner sees playable: true and private media
+  const ownerPage = await get('/api/games/off-game', 'u_owner');
+  assert.equal(ownerPage.status, 200);
+  const ownerJson = await ownerPage.json();
+  assert.equal(ownerJson.playable, true);
+  assert.equal(ownerJson.owned, true);
+  assert.equal(ownerJson.for_sale, false);
+
+  for (const mediaPath of ['/api/media/covers/g_off-1.png', '/api/media/covers/g_off-p1.png', '/api/media/shots/g_off/1.png']) {
+    const res = await get(mediaPath, 'u_owner');
+    assert.equal(res.status, 200, mediaPath);
+    assert.equal(res.headers.get('cache-control'), 'private, no-store');
+    assert.equal(res.headers.get('cross-origin-resource-policy'), 'same-origin');
+  }
+
+  // Non-owner and anonymous user are refused (404) for both page and media
+  for (const uid of ['u_other', null]) {
+    assert.equal((await get('/api/games/off-game', uid)).status, 404, `page for ${uid}`);
+    assert.equal((await get('/api/media/covers/g_off-1.png', uid)).status, 404, `cover for ${uid}`);
+    assert.equal((await get('/api/media/shots/g_off/1.png', uid)).status, 404, `shot for ${uid}`);
+  }
+
+  // With copyright_hold set: owner is blocked (404) on page and media; creator sees playable: false
+  db.sql.prepare("UPDATE projects SET copyright_hold = 'dmca_1' WHERE id = 'g_off'").run();
+  assert.equal((await get('/api/games/off-game', 'u_owner')).status, 404);
+  assert.equal((await get('/api/media/covers/g_off-1.png', 'u_owner')).status, 404);
+  assert.equal((await get('/api/media/shots/g_off/1.png', 'u_owner')).status, 404);
+  const creatorHeld = await get('/api/games/off-game', 'u_creator');
+  assert.equal(creatorHeld.status, 200);
+  assert.equal((await creatorHeld.json()).playable, false);
+});
+
+test('PR-0C Gate 2: refunded buyer & gift payer excluded from owners_only=1 offline game; gift recipient keeps access', async () => {
+  const db = d1(), t = Date.now();
+  db.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_creator', 'c@x.test', 'Creator', '', 'user', 'active', 0), ('u_payer', 'p@x.test', 'Payer', '', 'user', 'active', 0), ('u_rcpt', 'r@x.test', 'Recipient', '', 'user', 'active', 0), ('u_refunded', 'rf@x.test', 'Refunded', '', 'user', 'active', 0)").run();
+  db.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, owners_only, copyright_hold, live_version, cover_key, published_at, created_at, updated_at) VALUES ('goff0002', 'u_creator', 'off-gift', 'Offline Gift', 'offline', 500, 1, NULL, 1, 'covers/goff0002-1.png', ?, 0, 0)").run(t);
+  db.sql.prepare("INSERT INTO versions (project_id, n, status, manifest, files, published_at, created_at) VALUES ('goff0002', 1, 'verified', '{}', '[]', ?, 0)").run(t);
+  // Gift purchase: user_id = u_rcpt, gifted_by = u_payer, status = 'paid'
+  db.sql.prepare("INSERT INTO purchases (id, user_id, gifted_by, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at) VALUES ('pur_gift', 'u_rcpt', 'u_payer', 'goff0002', 'u_creator', 500, 50, 450, 'stripe', 'cs_gift', 'paid', ?)").run(t);
+  // Refunded purchase: user_id = u_refunded, status = 'refunded'
+  db.sql.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at) VALUES ('pur_ref', 'u_refunded', 'goff0002', 'u_creator', 500, 50, 450, 'stripe', 'cs_ref', 'refunded', ?)").run(t);
+  for (const uid of ['u_rcpt', 'u_payer', 'u_refunded']) {
+    db.sql.prepare('INSERT INTO player_games (project_id, user_id, first_at, last_at, sessions, seconds) VALUES (?, ?, 100, 100, 1, 60)').run('goff0002', uid);
+  }
+
+  // Library & continueList: recipient sees it, payer & refunded do not
+  assert.deepEqual(await ids(db, 'u_rcpt'), ['goff0002:bought']);
+  assert.deepEqual(await libraryCounts(db, 'u_rcpt'), { all: 1, bought: 1, added: 0 });
+  assert.deepEqual((await continueList(db, 'u_rcpt')).list.map((x) => x.game_id), ['goff0002']);
+  for (const uid of ['u_payer', 'u_refunded']) {
+    assert.deepEqual(await ids(db, uid), []);
+    assert.deepEqual(await libraryCounts(db, uid), { all: 0, bought: 0, added: 0 });
+    assert.deepEqual((await continueList(db, uid)).list, []);
+  }
+
+  const files = new Map([['covers/goff0002-1.png', new Uint8Array([137, 80, 78, 71])]]);
+  const env = { DB: db, DEPLOY_DRIVER: 'local', SESSION_SECRET: 'test-secret', FILES: { get: async (k) => files.has(k) ? { body: files.get(k), size: files.get(k).length, httpEtag: '"e1"', httpMetadata: {} } : null }, KV: { get: async () => null, put: async () => {}, delete: async () => {} } };
+  let currentUserId = null;
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', currentUserId ? db.sql.prepare('SELECT * FROM users WHERE id = ?').get(currentUserId) : null);
+    c.set('origin', 'https://hearthcade.test');
+    c.set('reqOrigin', 'https://hearthcade.test');
+    c.set('site', 'play');
+    await next();
+  });
+  app.route('/api', api);
+  app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
+  const req = (method, path, uid) => { currentUserId = uid; return app.request('https://hearthcade.test' + path, { method }, env); };
+
+  // Recipient gets playable: true, media 200, and POST /play 200
+  const rcptPage = await req('GET', '/api/games/off-gift', 'u_rcpt');
+  assert.equal(rcptPage.status, 200);
+  assert.equal((await rcptPage.json()).playable, true);
+  assert.equal((await req('GET', '/api/media/covers/goff0002-1.png', 'u_rcpt')).status, 200);
+  const rcptPlay = await req('POST', '/api/games/off-gift/play', 'u_rcpt');
+  assert.equal(rcptPlay.status, 200, await rcptPlay.clone().text());
+
+  // Payer and refunded buyer are blocked (404) across page, media, and play
+  for (const uid of ['u_payer', 'u_refunded']) {
+    assert.equal((await req('GET', '/api/games/off-gift', uid)).status, 404);
+    assert.equal((await req('GET', '/api/media/covers/goff0002-1.png', uid)).status, 404);
+    assert.equal((await req('POST', '/api/games/off-gift/play', uid)).status, 404);
+  }
+
+  // status = 'removed' with owners_only = 1 is never playable
+  db.sql.prepare("UPDATE projects SET status = 'removed' WHERE id = 'goff0002'").run();
+  assert.equal((await req('GET', '/api/games/off-gift', 'u_rcpt')).status, 404);
+  assert.equal((await req('POST', '/api/games/off-gift/play', 'u_rcpt')).status, 404);
+  const creatorRemoved = await req('GET', '/api/games/off-gift', 'u_creator');
+  assert.equal((await creatorRemoved.json()).playable, false);
+  assert.deepEqual(await ids(db, 'u_rcpt'), []);
+  assert.deepEqual((await continueList(db, 'u_rcpt')).list, []);
+});
+
+test('PR-0C Gate 2 BUG: creator can launch own owners_only=1 offline game when GET /api/games/:slug reports playable: true', async () => {
+  const db = d1(), t = Date.now();
+  db.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_creator', 'c@x.test', 'Creator', '', 'user', 'active', 0)").run();
+  db.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, owners_only, copyright_hold, live_version, published_at, created_at, updated_at) VALUES ('gcre0001', 'u_creator', 'cre-off', 'Creator Offline', 'offline', 500, 1, NULL, 1, ?, 0, 0)").run(t);
+  db.sql.prepare("INSERT INTO versions (project_id, n, status, manifest, files, published_at, created_at) VALUES ('gcre0001', 1, 'verified', '{}', '[]', ?, 0)").run(t);
+
+  const env = { DB: db, DEPLOY_DRIVER: 'local', SESSION_SECRET: 'test-secret', KV: { get: async () => null, put: async () => {}, delete: async () => {} } };
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', db.sql.prepare("SELECT * FROM users WHERE id = 'u_creator'").get());
+    c.set('origin', 'https://hearthcade.test');
+    c.set('reqOrigin', 'https://hearthcade.test');
+    c.set('site', 'play');
+    await next();
+  });
+  app.route('/api', api);
+  app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
+
+  const page = await app.request('https://hearthcade.test/api/games/cre-off', { method: 'GET' }, env);
+  assert.equal(page.status, 200);
+  assert.equal((await page.json()).playable, true, 'GET /api/games/:slug advertises playable: true to creator');
+
+  const playRes = await app.request('https://hearthcade.test/api/games/cre-off/play', { method: 'POST' }, env);
+  assert.equal(playRes.status, 200, 'POST /api/games/:slug/play should succeed for creator when playable is true');
+});
+
+test('PR-0C Gate 2 BUG: owners_only=1 offline game with live_version IS NULL must not be playable or listed in library/continue/media', async () => {
+  const db = d1(), t = Date.now();
+  db.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_creator', 'c@x.test', 'Creator', '', 'user', 'active', 0), ('u_buyer', 'b@x.test', 'Buyer', '', 'user', 'active', 0)").run();
+  db.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, owners_only, copyright_hold, live_version, cover_key, published_at, created_at, updated_at) VALUES ('gnullv01', 'u_creator', 'null-ver', 'Null Version', 'offline', 500, 1, NULL, NULL, 'covers/gnullv01-1.png', ?, 0, 0)").run(t);
+  buy(db, 'u_buyer', 'gnullv01', t);
+  db.sql.prepare("INSERT INTO player_games (project_id, user_id, first_at, last_at, sessions, seconds) VALUES ('gnullv01', 'u_buyer', 100, 100, 1, 60), ('gnullv01', 'u_creator', 100, 100, 1, 60)").run();
+
+  const files = new Map([['covers/gnullv01-1.png', new Uint8Array([137, 80, 78, 71])]]);
+  const env = { DB: db, FILES: { get: async (k) => files.has(k) ? { body: files.get(k), size: files.get(k).length, httpEtag: '"e1"', httpMetadata: {} } : null }, KV: { get: async () => null, put: async () => {}, delete: async () => {} } };
+  let uid = 'u_creator';
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', db.sql.prepare('SELECT * FROM users WHERE id = ?').get(uid));
+    c.set('origin', 'https://hearthcade.test');
+    c.set('reqOrigin', 'https://hearthcade.test');
+    c.set('site', 'play');
+    await next();
+  });
+  app.route('/api', api);
+  app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
+
+  const page = await app.request('https://hearthcade.test/api/games/null-ver', { method: 'GET' }, env);
+  assert.equal((await page.json()).playable, false, 'creator must not see playable: true when live_version is NULL');
+
+  assert.deepEqual(await ids(db, 'u_buyer'), [], 'libraryList must exclude offline game with live_version IS NULL');
+  assert.deepEqual(await libraryCounts(db, 'u_buyer'), { all: 0, bought: 0, added: 0 }, 'libraryCounts must exclude live_version IS NULL');
+  assert.deepEqual((await continueList(db, 'u_buyer')).list, [], 'continueList must exclude live_version IS NULL');
+  uid = 'u_buyer';
+  assert.equal((await app.request('https://hearthcade.test/api/media/covers/gnullv01-1.png', { method: 'GET' }, env)).status, 404, '/api/media/* must not serve ownerMedia when live_version is NULL');
 });

@@ -377,8 +377,8 @@ export function Game({ slug }: { slug: string }) {
   useEffect(() => {
     if (!auto.current || !data) return; auto.current = false;
     navigate(`/g/${slug}`, true);
-    const g = data.game, free = g.price_cents === 0 || data.owned, guest = !user && config.settings.require_login_to_play === false && g.price_cents === 0;
-    if (g.status !== 'live' || !free) return;
+    const g = data.game, playable = g.status === 'live' || !!data.playable, free = g.price_cents === 0 || data.owned, guest = !user && config.settings.require_login_to_play === false && g.price_cents === 0;
+    if (!playable || !free) return;
     if (!user && !guest) { navigate(loginUrl(`/g/${slug}?play=1`), true); return; }
     if (!(data.mature?.length || g.mature?.length)) startRef.current();
   }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -391,7 +391,7 @@ export function Game({ slug }: { slug: string }) {
   }
   if (loading && !data) return <GameSkeleton />;
 
-  const g = data.game, live = g.status === 'live', paid = g.price_cents > 0, locked = paid && !data.owned;
+  const g = data.game, live = g.status === 'live', playable = live || !!data.playable, paid = g.price_cents > 0, locked = paid && !data.owned;
   const settingsTo = data.is_owner ? `/console/p/${g.id}/community` : undefined;
   const soon = (live ? null : data.coming_soon) as { release_note: string | null } | null;
   const trial = locked ? data.trial as { minutes: number; used_seconds: number; remaining_seconds: number; over: boolean; email_confirmed?: boolean } | null : null;
@@ -453,7 +453,7 @@ export function Game({ slug }: { slug: string }) {
   const title = local(g, 'title'), tagline = blurb({ title, tagline: local(g, 'tagline') }), description = local(g, 'description'), controls = local(g, 'controls');
   const genre = g.tags?.[0] as string | undefined, R = RARITY[rarity(g)];
   const tryLabel = fresh || !user ? t('Try free · {minutes} min', '免费试玩 {minutes} 分钟', { minutes: trial?.minutes ?? 0 }) : t('Continue trial · {left} min', '继续试玩 · 剩 {left} 分钟', { left: leftMin });
-  const cont = !locked && live && user ? data.continue as { last_played: number; saved_at: number | null; resume: { label: string; detail?: string; progress?: number } | null } | null : null;
+  const cont = !locked && playable && user ? data.continue as { last_played: number; saved_at: number | null; resume: { label: string; detail?: string; progress?: number } | null } | null : null;
   const toStage = (c = true) => { wantCont.current = c; play(); document.querySelector('.stage')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); };
   const canGift = !!user && !!data.gift && !data.is_owner && !!config.payments;
   const offer = data.bundle_offer as { title: string; slug: string; percent_off: number; price_cents: number } | null;
@@ -507,10 +507,10 @@ export function Game({ slug }: { slug: string }) {
                 <MatureGate cats={mature} onConfirm={confirmAdult} onCancel={() => setAdultGate(false)} />
               ) : gate && cv ? (
                 <CompatGate v={cv} onPlay={() => start()} onCancel={() => setGate(false)} />
-              ) : !live ? (
+              ) : !playable ? (
                 soon ? <ComingSoonPanel slug={slug} note={soon.release_note} wished={wished} onChange={setWished} owner={!!data.is_owner} />
                   : <Badge tone="solid">{t('Offline', '已下线')}</Badge>
-              ) : locked && canTry ? (
+              ) : live && locked && canTry ? (
                 <>
                   <PlayButton onClick={() => play()} disabled={busy === 'play'}>{busy === 'play' ? t('Starting…', '启动中…') : fresh || !user ? t('Try it free', '免费试玩') : t('Continue trial', '继续试玩')}</PlayButton>
                   <span style={{ color: '#fff', fontSize: 13.5, opacity: 0.9 }}>
@@ -518,7 +518,7 @@ export function Game({ slug }: { slug: string }) {
                       : t('{minutes} min free trial', '{minutes} 分钟免费试玩', { minutes: trial!.minutes })}
                   </span>
                 </>
-              ) : locked ? (
+              ) : live && locked ? (
                 <>
                   {trial?.over && <b style={{ color: '#fff' }}>{trialDone ? t('Your free trial has ended', '免费试玩已结束') : t('Free trial used', '免费试玩已用完')}</b>}
                   <PlayButton buy onClick={() => void buy()} disabled={busy === 'buy' || !canBuy}>{canBuy ? <>{t('Buy', '购买')} · {price(payCents)}</> : t('Not for sale right now', '暂不出售')}</PlayButton>
@@ -584,9 +584,9 @@ export function Game({ slug }: { slug: string }) {
           </div>
 
           <div className="hc-col" style={{ gap: 10 }}>
-            {live ? (
+            {playable ? (
               <>
-                {url && trialEnd !== null && trial && (
+                {live && url && trialEnd !== null && trial && (
                   <div className="surface-sub buy-trial" role="status">
                     <div className="hc-row">
                       <b className="grow">{t('Free trial', '免费试玩')}</b>
@@ -596,7 +596,7 @@ export function Game({ slug }: { slug: string }) {
                   </div>
                 )}
                 <div className="buy-play">
-                  {locked ? (
+                  {live && locked ? (
                     canGift && canBuy ? (
                       <BuyMenu label={<>{t('Buy game', '购买并开始游玩')} · {price(payCents)}</>} price={price(payCents)} disabled={busy === 'buy'} onBuy={() => void buy()} onAsk={() => setGiftMode({ mode: 'ask' })} />
                     ) : (
@@ -617,16 +617,22 @@ export function Game({ slug }: { slug: string }) {
                   )}
                 </div>
 
-                {locked && canTry && !url && (
+                {!live && (
+                  <div className="surface-sub" role="status" style={{ padding: '12px 14px', background: 'rgb(0 0 0 / .16)', color: 'inherit', fontSize: 'var(--fs-sm)' }}>
+                    {t('This game is no longer sold, but you own it and can keep playing.', '此游戏已停售，但你已购买仍可继续游玩。')}
+                  </div>
+                )}
+
+                {live && locked && canTry && !url && (
                   <Button variant="tint" block onClick={() => toStage()} disabled={busy === 'play'} icon={<Icon kind="play" />}>
                     {tryLabel}
                   </Button>
                 )}
-                {locked && canTry && !url && needsEmail && (
+                {live && locked && canTry && !url && needsEmail && (
                   <p className="mute small">{t('Free trials need a confirmed email. We will email you a code when you start.', '免费试玩需要先确认邮箱，开始时我们会给你发送验证码。')}</p>
                 )}
 
-                {(() => {
+                {live && (() => {
                   // Secondary actions: text buttons share the row and wrap when a locale runs long. The gift button
                   // always rides with the last text button, so it never ends up alone on a row of its own.
                   const more = [
@@ -817,16 +823,16 @@ export function Game({ slug }: { slug: string }) {
           {!narrow && creatorCard('pl-creator-side')}
 
           {/* Purchase extras: coupon, bundle offer, gift requests and refund */}
-          {live && (locked || data.refund || data.gift || (data.bundles?.length > 0)) && (
+          {((live && (locked || data.refund || data.gift || (data.bundles?.length > 0))) || (!live && data.refund && !data.is_owner)) && (
             <div className="hc-surface hc-pad hc-col" style={{ gap: 14 }}>
-              {locked && offer && (
+              {live && locked && offer && (
                 <p className="hc-small"><Badge tone="good">{t('Bundle price', '合集价')}</Badge> {t('You own another game of {title}: {pct}% off.', '你已拥有「{title}」中的其他游戏：{pct}% 折扣。', { title: offer.title, pct: offer.percent_off })}</p>
               )}
-              {locked && !data.is_owner && config.payments && <CouponField slug={slug} applied={coupon} onApply={setCoupon} />}
-              {locked && <BundleLines lines={(data.bundles || []) as BundleLine[]} />}
-              {canGift && <GiftRequests gift={data.gift as GameGift} locked={locked} onGive={(to) => setGiftMode({ mode: 'give', to })} />}
+              {live && locked && !data.is_owner && config.payments && <CouponField slug={slug} applied={coupon} onApply={setCoupon} />}
+              {live && locked && <BundleLines lines={(data.bundles || []) as BundleLine[]} />}
+              {live && canGift && <GiftRequests gift={data.gift as GameGift} locked={locked} onGive={(to) => setGiftMode({ mode: 'give', to })} />}
               {data.refund && !data.is_owner && <RefundBox st={data.refund as RefundState} title={title} onDone={reload} compact />}
-              {locked && config.payments && (
+              {live && locked && config.payments && (
                 <p className="hc-faint fs-xs">
                   {t('Sold by {seller}.', '由 {seller} 销售。', { seller: OPERATOR.name })} <Link to="/legal/purchases" className="hc-link">{legalTitle('purchases')}</Link> · <Link to="/legal/refunds" className="hc-link">{legalTitle('refunds')}</Link>
                 </p>
@@ -850,8 +856,8 @@ export function Game({ slug }: { slug: string }) {
             </dl>
           </div>
 
-          {user && live && <NearView eager={eagerAll}><MyProgress slug={slug} playing={!!url} /></NearView>}
-          {live && <NearView eager={eagerAll}><Achievements slug={slug} playing={!!url} /></NearView>}
+          {user && (playable || data.refund) && <NearView eager={eagerAll}><MyProgress slug={slug} playing={!!url} /></NearView>}
+          {(playable || data.refund) && <NearView eager={eagerAll}><Achievements slug={slug} playing={!!url} /></NearView>}
           {live && <ShareCard slug={slug} title={title} />}
 
           {!soon && (

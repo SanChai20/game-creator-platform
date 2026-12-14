@@ -34,13 +34,14 @@ export async function libraryList(db, userId, { limit = 24, offset = 0, filter =
   const searchSql = like
     ? " AND (p.title LIKE ?4 ESCAPE '\\' OR p.slug LIKE ?4 ESCAPE '\\' OR p.tagline LIKE ?4 ESCAPE '\\' OR (p.listing_i18n != '{}' AND EXISTS (SELECT 1 FROM json_each(p.listing_i18n) j WHERE json_extract(j.value, '$.title') LIKE ?4 ESCAPE '\\' OR json_extract(j.value, '$.tagline') LIKE ?4 ESCAPE '\\')))"
     : '';
+  const liveWhere = "(p.status = 'live' OR (p.status = 'offline' AND p.owners_only = 1 AND p.live_version IS NOT NULL AND p.copyright_hold IS NULL AND x.source = 'bought'))";
   const listSql = `SELECT x.project_id, x.source, x.added_at, (p.price_cents = 0 OR p.owner_id = ?1 OR EXISTS (${PAID})) AS owned,
       (SELECT pg.last_at FROM player_games pg WHERE pg.project_id = p.id AND pg.user_id = ?1) AS last_played,
       (SELECT COUNT(*) FROM achievement_unlocks a WHERE a.project_id = p.id AND a.user_id = ?1) AS ach_unlocked,
       (SELECT json_array_length(v.manifest, '$.achievements') FROM versions v WHERE v.project_id = p.id AND v.n = p.live_version) AS ach_total
     ${fromSql}
-    WHERE p.status = 'live'${searchSql} ORDER BY x.added_at DESC, x.project_id LIMIT ?2 OFFSET ?3`;
-  const countSql = `SELECT COUNT(*) AS n ${fromSql} WHERE p.status = 'live'${like ? searchSql.replaceAll('?4', '?2') : ''}`;
+    WHERE ${liveWhere}${searchSql} ORDER BY x.added_at DESC, x.project_id LIMIT ?2 OFFSET ?3`;
+  const countSql = `SELECT COUNT(*) AS n ${fromSql} WHERE ${liveWhere}${like ? searchSql.replaceAll('?4', '?2') : ''}`;
   const [rows, tot] = await Promise.all([
     like ? db.prepare(listSql).bind(userId, lim + 1, off, like).all() : db.prepare(listSql).bind(userId, lim + 1, off).all(),
     like ? db.prepare(countSql).bind(userId, like).first() : db.prepare(countSql).bind(userId).first(),
@@ -49,10 +50,10 @@ export async function libraryList(db, userId, { limit = 24, offset = 0, filter =
   return { list, more: rows.results.length > lim, total: tot?.n || 0 };
 }
 
-/** How many live games are in each part of the library, for its filter. */
+/** How many live (or owned offline) games are in each part of the library, for its filter. */
 export async function libraryCounts(db, userId) {
   const r = await db.prepare(`SELECT
-      (SELECT COUNT(DISTINCT b.project_id) FROM purchases b JOIN projects p ON p.id = b.project_id WHERE b.user_id = ?1 AND b.status = 'paid' AND p.status = 'live') AS bought,
+      (SELECT COUNT(DISTINCT b.project_id) FROM purchases b JOIN projects p ON p.id = b.project_id WHERE b.user_id = ?1 AND b.status = 'paid' AND (p.status = 'live' OR (p.status = 'offline' AND p.owners_only = 1 AND p.live_version IS NOT NULL AND p.copyright_hold IS NULL))) AS bought,
       (SELECT COUNT(*) FROM library_games l JOIN projects p ON p.id = l.project_id WHERE l.user_id = ?1 AND p.status = 'live' AND NOT EXISTS (${PAID})) AS added`).bind(userId).first();
   const bought = r?.bought || 0, added = r?.added || 0;
   return { all: bought + added, bought, added };

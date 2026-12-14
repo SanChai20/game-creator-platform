@@ -241,3 +241,33 @@ test('a conditional set in server code writes once, so two payouts racing from t
   assert.deepEqual(await op({ op: 'set', key: 'server:wallet', value: { coins: 0 } }), { ok: true });
   assert.deepEqual((await op({ op: 'get', key: 'server:wallet' })).value, { coins: 0 });
 });
+
+test('PR-0C: continueList includes bought or creator-owned offline (owners_only=1) games, excluding free, held, or non-owned offline games', async () => {
+  const db = d1();
+  const { continueList, playRecordStmt } = await import('../src/player-data.js');
+  const addGame = (id, { status = 'offline', price = 500, owner = 'u_creator', ownersOnly = 1, hold = null } = {}) => {
+    db.sql.prepare('INSERT INTO projects (id, owner_id, slug, title, status, price_cents, owners_only, copyright_hold, live_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, 0)')
+      .run(id, owner, 'slug-' + id, 'Game ' + id, status, price, ownersOnly, hold);
+  };
+  const played = (g, u, t) => playRecordStmt(db, { project_id: g, env: 'live', user_id: u, kind: 'player', version: 1 }, 15, true, t).run();
+
+  addGame('g_bought_off', { status: 'offline', price: 500, ownersOnly: 1 });
+  addGame('g_free_off', { status: 'offline', price: 0, ownersOnly: 1 });
+  addGame('g_held_off', { status: 'offline', price: 500, ownersOnly: 1, hold: 'claim_1' });
+  addGame('g_no_owners_off', { status: 'offline', price: 500, ownersOnly: 0 });
+  addGame('g_unbought_off', { status: 'offline', price: 500, ownersOnly: 1 });
+  addGame('g_creator_off', { status: 'offline', price: 500, owner: 'u_alice', ownersOnly: 1 });
+
+  db.sql.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at) VALUES ('p_b', 'u_alice', 'g_bought_off', 'u_creator', 500, 50, 450, 'stripe', 'cs_b', 'paid', 100), ('p_h', 'u_alice', 'g_held_off', 'u_creator', 500, 50, 450, 'stripe', 'cs_h', 'paid', 100), ('p_n', 'u_alice', 'g_no_owners_off', 'u_creator', 500, 50, 450, 'stripe', 'cs_n', 'paid', 100)").run();
+
+  await played('g_bought_off', 'u_alice', 1000);
+  await played('g_free_off', 'u_alice', 2000);
+  await played('g_held_off', 'u_alice', 3000);
+  await played('g_no_owners_off', 'u_alice', 4000);
+  await played('g_unbought_off', 'u_alice', 5000);
+  await played('g_creator_off', 'u_alice', 6000);
+
+  const res = await continueList(db, 'u_alice');
+  assert.equal(res.total, 2);
+  assert.deepEqual(res.list.map((x) => [x.game_id, x.owned]), [['g_creator_off', true], ['g_bought_off', true]]);
+});

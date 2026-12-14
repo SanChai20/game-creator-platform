@@ -197,10 +197,10 @@ rt.post('/renew', async (c) => {
   if (tok.k !== 'player' && tok.k !== 'owner') throw new AppError(409, 'This session is not renewed.', 'not_renewable');
   const left = tok.x - Math.floor(now() / 1000);
   if (left > RENEW_WITHIN_S) return c.json({ token: null, expires_in: left });
-  const p = await env.DB.prepare('SELECT price_cents, owner_id, status, owners_only, copyright_hold FROM projects WHERE id = ?').bind(tok.g).first<{ price_cents: number; owner_id: string; status: string; owners_only: number | null; copyright_hold: string | null }>();
+  const p = await env.DB.prepare('SELECT price_cents, owner_id, status, owners_only, live_version, copyright_hold FROM projects WHERE id = ?').bind(tok.g).first<{ price_cents: number; owner_id: string; status: string; owners_only: number | null; live_version: number | null; copyright_hold: string | null }>();
   // a game taken offline for its buyers only (a creator's own unlisting, a fixable takedown) keeps its buyers' sessions
   // going, as starting one does (api.ts ownersOnly; AGENTS.md: buyers keep playing); ownership is checked below
-  const buyersOnly = !!p && p.status === 'offline' && !!p.owners_only && !p.copyright_hold && p.price_cents > 0 && tok.k === 'player';
+  const buyersOnly = !!p && p.status === 'offline' && !!p.owners_only && !!p.live_version && !p.copyright_hold && (tok.k === 'owner' ? tok.u === p.owner_id : await owns(env, tok.u, tok.g));
   if (!p || (tok.e === 'live' && p.status !== 'live' && !buyersOnly)) throw new AppError(409, 'This game is offline.', 'offline');
   // A preview session of a paid game is a playtest tester's (audit L7): it is renewed while their playtest is open, not
   // on ownership of the live game, which a tester does not need.
@@ -578,7 +578,7 @@ rt.post('/match-check', async (c) => {
   for (const p of players) {
     if (!p || typeof p.u !== 'string') continue;
     if (p.tr && Number(p.px) && t / 1000 > Number(p.px)) { ended.push(p.u); continue; }
-    const problem = await bindingProblem(c.env.DB, { g, e, u: p.u, k: String(p.k || 'player'), s: String(p.s || '') }, t).catch(() => null);
+    const problem = await bindingProblem(c.env.DB, { g, e, u: p.u, k: String(p.k || 'player'), s: String(p.s || ''), tr: p.tr ? 1 : 0 }, t).catch(() => null);
     if (problem) ended.push(p.u);
   }
   return c.json({ ended });
