@@ -486,7 +486,9 @@ export async function verifyPage(page, url, opts = {}) {
     };
     const where = () => { try { const u = new URL(page.url()); return u.origin + u.pathname; } catch { return ''; } }, home = where();
     const errors0 = pageErrors.length, t0 = Date.now();
-    await page.evaluate(() => { window.__gcpBot = 1; }).catch(() => {});
+    let navigated = false;
+    const onNav = (frame) => { try { if (!frame || typeof page.mainFrame !== 'function' || frame === page.mainFrame()) navigated = true; } catch { navigated = true; } };
+    if (typeof page.on === 'function') page.on('framenavigated', onNav);
     let first = await read(), outcome = first && first.outcome ? { ...first.outcome } : { scores: 0, ends: 0, submits: 0, matchEnds: 0 };
     const keep = (r) => { if (r && r.outcome) for (const k of ['scores', 'ends', 'submits', 'matchEnds']) outcome[k] = Math.max(outcome[k] || 0, r.outcome[k] || 0); };
     // (a) does it react? Three rounds of: a moment with nothing pressed, then a burst of input, each between two pictures.
@@ -513,14 +515,14 @@ export async function verifyPage(page, url, opts = {}) {
     try {
       while (Date.now() - t0 < botS * 1000 && !problem) {
         for (let i = 0; i < 3 && Date.now() - t0 < botS * 1000; i++) await burst();
-        const stayed = await page.evaluate(() => window.__gcpBot === 1).catch(() => false);
+        const stayed = !navigated && where() === home;
         if (!stayed) {
           if (where() !== home) { problem = `it left the page during bot play (now at ${where().slice(0, 120)})`; break; }
           // the same address, a new page: the game reloaded itself (a "Play again"). Fine once it boots again.
           let back = null;
           for (let i = 0; i < 40 && !(back && back.ready); i++) { await sleep(500); back = await state(page).catch(() => null); if (back && back.fatal) break; }
           if (!(back && back.ready && !back.fatal)) { problem = 'it reloaded itself during bot play and did not start again within 20 s'; break; }
-          reloads++; await page.evaluate(() => { window.__gcpBot = 1; }).catch(() => {});
+          reloads++; navigated = false;
         }
         const now1 = await state(page).catch(() => null);
         if (!now1) { problem = 'the page stopped answering during bot play'; break; }
@@ -534,6 +536,10 @@ export async function verifyPage(page, url, opts = {}) {
         if (!e) problem = 'the page stopped answering after bot play'; else last = e;
       }
     } catch (e) { problem = 'bot play could not continue: ' + String(e && e.message || e).slice(0, 200); }
+    finally {
+      if (typeof page.off === 'function') page.off('framenavigated', onNav);
+      else if (typeof page.removeListener === 'function') page.removeListener('framenavigated', onNav);
+    }
     const { stateIdle, stateInput, selfFields, inputFields } = stateReaction(stateRounds);
     const playReport = outcomeReaction(outcomeRounds);
     const thrown = [...new Set(pageErrors.slice(errors0))];
@@ -569,7 +575,7 @@ export async function verifyPage(page, url, opts = {}) {
   // Frames for the content review (src/content-check.js): small JPEGs taken while the game starts, plays itself through and
   // takes input, so the review judges what a player actually sees, not only the first screen.
   const frames = [];
-  const snap = async () => { if (frames.length >= 8) return; try { frames.push(await page.screenshot({ type: 'jpeg', quality: 60 })); } catch { /* page busy or gone */ } };
+  const snap = async () => { if (frames.length >= 32) return; try { frames.push(await page.screenshot({ type: 'jpeg', quality: 60 })); } catch { /* page busy or gone */ } };
   const shoot = async () => { try { const b = await page.screenshot({ type: 'png' }); shots.push(b); return pngStats(b); } catch { return null; } };
   // what the game itself says while the "responds" check watches: its onState string and the sounds it has started
   const peekGame = () => page.evaluate(() => { const g = window.__GCP; if (!g) return null; let st = null; try { st = g.debugState ? g.debugState() : null; } catch { st = null; } return { state: st, starts: g.probe && g.probe.audio ? g.probe.audio.starts || 0 : 0 }; }).catch(() => null);

@@ -105,9 +105,9 @@ test('R04: dismissing reports never lifts a hiding for a confirmed finding or a 
   env.DB.sql.exec("UPDATE projects SET hidden_reason = 'reports' WHERE id = 'g1'");
   await Q.reviewReports(env, 'u_adm', p, 'dismiss', 2003);
   assert.equal(hidden().hidden_at, null, 'a hiding by reports is lifted as before');
-  // a finding confirmed on a game already hidden by reports takes the stronger reason
+  // a confirmed offplatform finding routes through takedownGame('offplatform_money', ...) per PR-1B
   const src = readFileSync(new URL('../src/risk-admin.ts', import.meta.url), 'utf8');
-  assert.match(src, /hidden_reason = 'risk_offplatform' WHERE id = \? AND \(hidden_at IS NULL OR hidden_reason IN \('reports', 'admin'\)\)/);
+  assert.match(src, /f === 'offplatform' \? 'offplatform_money'/);
   assert.match(src, /hidden_reason = 'risk_sanctions' WHERE owner_id = \? AND \(hidden_at IS NULL OR hidden_reason IN/);
 });
 

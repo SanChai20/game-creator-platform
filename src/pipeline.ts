@@ -147,8 +147,8 @@ async function runPreview(env: Env, job: PersistedJob, p: Project, v: Version, c
     const [sid, sid2] = ['vf_' + rid(12), 'vf_' + rid(12)], key = await playKey(env, p.id, 'preview'), x = Math.floor(now() / 1000) + 900;
     const play = env.DB.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES (?, ?, ?, 'preview', ?, 'verify', ?, ?)");
     await env.DB.batch([play.bind(sid, p.id, v.n, p.owner_id, now(), now()), play.bind(sid2, p.id, v.n, p.owner_id, now(), now())]);
-    const token = await signPlayToken({ g: p.id, e: 'preview', u: verifierId(sid), n: 'Verifier', k: 'verify', s: sid, x }, key);
-    const guestToken = await signPlayToken({ g: p.id, e: 'preview', u: verifierId(sid2), n: 'Verifier 2', k: 'verify', s: sid2, x }, key);
+    const token = await signPlayToken({ g: p.id, e: 'preview', u: verifierId(sid), n: 'Player', k: 'verify', s: sid, x }, key);
+    const guestToken = await signPlayToken({ g: p.id, e: 'preview', u: verifierId(sid2), n: 'Player 2', k: 'verify', s: sid2, x }, key);
     const mf = parseJson<{ usesWebGPU?: boolean; engine?: { usesWasm?: boolean }; compat?: { requirements?: { devices?: string[]; orientation?: string } } }>(v.manifest, {}), req = mf.compat?.requirements || {};
     const device = { devices: Array.isArray(req.devices) && req.devices.length ? req.devices : ['desktop', 'tablet', 'mobile'], orientation: String(req.orientation || 'any'), wasm: !!mf.engine?.usesWasm };
     const out = await browserVerify(env, `${url}?gcp_t=${token}&gcp_autostart=1`, !!mf.usesWebGPU, job.origin, `${url}?gcp_t=${guestToken}&gcp_autostart=1`, device, p.status === 'live');

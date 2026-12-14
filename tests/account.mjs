@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
-const { deleteAccount, deleteBlocker } = await import('../src/account.ts');
+const { deleteAccount, deleteBlocker, isDeletedAbuseEmail, deletedAbuseMatch } = await import('../src/account.ts');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -65,5 +65,66 @@ test('an account with games, earnings still owed or an admin role cannot be dele
   assert.equal(await deleteBlocker(e, { id: 'u1', role: 'user' }), null);
   e.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u1', 'sale', 850, 'pur_x', '', 0, 0, 'gbp', 'sale:pur_x')").run();
   assert.match(await deleteBlocker(e, { id: 'u1', role: 'user' }), /final settlement/);
+});
+
+test('PR-1B: deleteBlocker fails closed on DB error and blocks disputes, pending refunds, open settlements, and 30d payouts', async () => {
+  const e = env();
+  const realPrepare = e.DB.prepare;
+  e.DB.prepare = (q) => {
+    if (q.includes('creator_ledger')) return { bind: () => ({ first: async () => { throw new Error('db down'); } }) };
+    return realPrepare(q);
+  };
+  await assert.rejects(deleteBlocker(e, { id: 'u1', role: 'user' }), /db down/);
+  e.DB.prepare = realPrepare;
+
+  // open dispute
+  e.DB.sql.prepare("UPDATE purchases SET dispute_open_at = ? WHERE id = 'p1'").run(T);
+  assert.match(await deleteBlocker(e, { id: 'u1', role: 'user' }), /dispute/);
+  e.DB.sql.prepare("UPDATE purchases SET dispute_open_at = NULL WHERE id = 'p1'").run();
+
+  // pending refund request
+  e.DB.sql.prepare("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, played_seconds, bought_at, created_at) VALUES ('rr1', 'p1', 'u1', 'gamea1', 'u2', 500, 'pending', 0, 0, ?)").run(T);
+  assert.match(await deleteBlocker(e, { id: 'u1', role: 'user' }), /refund/);
+  e.DB.sql.prepare("DELETE FROM refund_requests WHERE id = 'rr1'").run();
+
+  // open final settlement
+  e.DB.sql.prepare("INSERT INTO final_settlements (id, user_id, status, reason, recipient_id, email, created_by, created_at) VALUES ('fs1', 'u1', 'open', 'closed', 'rec1', 'a@x.io', 'admin', ?)").run(T);
+  assert.match(await deleteBlocker(e, { id: 'u1', role: 'user' }), /final settlement/);
+  e.DB.sql.prepare("DELETE FROM final_settlements WHERE id = 'fs1'").run();
+
+  // paid payout within 30 days
+  e.DB.sql.prepare("INSERT INTO payouts (id, user_id, amount_pence, net_pence, status, recipient_id, target_currency, requested_at, delivered_at, updated_at) VALUES ('po1', 'u1', 1000, 1000, 'delivered', 'rec1', 'GBP', ?, ?, ?)").run(T - 5 * 86400000, T - 5 * 86400000, T - 5 * 86400000);
+  assert.match(await deleteBlocker(e, { id: 'u1', role: 'user' }), /30 days/);
+});
+
+test('PR-1B: deleteAccount purges PlayClock, cleans safety/blocks/trials/reports, and writes deleted_abuse_hashes', async () => {
+  const e = env();
+  e.SESSION_SECRET = 'test_secret_123';
+  let clockPurged = false;
+  e.PLAY_CLOCK = { idFromName: (id) => id, get: () => ({ purge: async () => { clockPurged = true; } }) };
+  e.DB.sql.exec(`CREATE TABLE IF NOT EXISTS deleted_abuse_hashes (kind TEXT NOT NULL, hash TEXT NOT NULL, deleted_at INTEGER NOT NULL, refunds_30d INTEGER NOT NULL DEFAULT 0, ban_flag INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, hash))`);
+  e.DB.sql.prepare("INSERT INTO account_security (user_id, at, kind) VALUES ('u1', ?, 'two_factor_on')").run(T);
+  e.DB.sql.prepare("INSERT INTO safety_checks (id, user_id, created_at, status) VALUES ('sc_del', 'u1', ?, 'pending')").run(T);
+  e.DB.sql.prepare("INSERT INTO trial_launches (project_id, user_id, launch_key, play_id, version, remaining_seconds, started_at, trial_until) VALUES ('gamea1', 'u1', 'lk1', 'pl1', 1, 60, ?, ?)").run(T, T + 60000);
+  e.DB.sql.prepare("INSERT INTO blocks (user_id, blocked_id, created_at) VALUES ('u2', 'u1', ?)").run(T);
+  e.DB.sql.prepare("INSERT INTO game_reports (project_id, user_id, reason, detail, status, created_at) VALUES ('gamea1', 'u1', 'broken', 'my report', 'open', ?)").run(T);
+  e.DB.sql.prepare("INSERT INTO account_cards (user_id, card_fp, source, first_seen) VALUES ('u1', 'fp_card_1', 'purchase', ?)").run(T);
+
+  await deleteAccount(e, 'u1');
+  assert.equal(clockPurged, true);
+  assert.equal(e.DB.sql.prepare("SELECT COUNT(*) AS n FROM account_security WHERE user_id = 'u1'").get().n, 0);
+  assert.equal(e.DB.sql.prepare("SELECT COUNT(*) AS n FROM safety_checks WHERE user_id = 'u1'").get().n, 0);
+  assert.equal(e.DB.sql.prepare("SELECT COUNT(*) AS n FROM trial_launches WHERE user_id = 'u1'").get().n, 0);
+  assert.equal(e.DB.sql.prepare("SELECT COUNT(*) AS n FROM blocks WHERE user_id = 'u1' OR blocked_id = 'u1'").get().n, 0);
+  assert.equal(e.DB.sql.prepare("SELECT status FROM game_reports WHERE user_id = 'u1'").get().status, 'withdrawn');
+
+  const otherHit = await isDeletedAbuseEmail(e, 'other@x.io');
+  assert.equal(otherHit, null);
+  const tagHit = await isDeletedAbuseEmail(e, 'a+tag@x.io');
+  assert.ok(tagHit?.matched);
+  const exactHit = await isDeletedAbuseEmail(e, 'a@x.io');
+  assert.ok(exactHit?.matched);
+  const cardHit = await deletedAbuseMatch(e, { cards: ['fp_card_1'] });
+  assert.ok(cardHit?.matched);
 });
 

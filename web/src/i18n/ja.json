@@ -7005,5 +7005,9 @@
   "Could not translate this right now. Try again later.": "今は翻訳できませんでした。しばらくしてからもう一度お試しください。",
   "Translation is not available right now. Try again later.": "今は翻訳を利用できません。しばらくしてからもう一度お試しください。",
   "Data is read only: it never shows money.": "データは閲覧のみです。金額は一切含みません。",
-  "Only the owner gives finance edit.": "財務の編集権を与えられるのはオーナーだけです。"
+  "Only the owner gives finance edit.": "財務の編集権を与えられるのはオーナーだけです。",
+  "Enter your full legal name (or your company's) in Latin letters, as on your payout account or passport.": "受取口座またはパスポートに記載されている通り、法的氏名（または会社名）をラテン文字で入力してください。",
+  "Your account has no open restriction to appeal.": "現在、異議申し立ての対象となる制限はありません。",
+  "You cannot use codes or keys on this account.": "このアカウントではコードやキーを使用できません。",
+  "This code cannot be used because an earlier account with your details was recently closed.": "同じ情報の以前のアカウントが最近閉鎖されたため、このコードは使用できません。"
 }

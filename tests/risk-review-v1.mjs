@@ -1016,25 +1016,30 @@ async function listed(env, names = [['1', 'Ivan Petrov', 'ivan petrov', 'RU']]) 
   for (const [uid, name, norm, cc] of names) env.DB.sql.prepare("INSERT INTO sanctions_names (version, uid, list, etype, name, norm, countries, programs, primary_name) VALUES ('v1', ?, 'SDN', 'individual', ?, ?, ?, 'X', ?)").run(uid, name, norm, cc, name);
   env.DB.sql.exec(`INSERT OR REPLACE INTO sanctions_state (id, last_ok_at) VALUES (1, ${Date.now()})`);
 }
-test('List 3: a legal name in another script than Latin goes to a person, never clear', async () => {
+test('List 3: a non-Latin name is transliterated for screening and held on country match or untestable script (D2)', async () => {
   const env = await sale();
   await listed(env);
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES ('u_maker', 'Иван Петров', 'individual', 'GB', 'W-8BEN', 'GBP', 'v', 0, 0, 0)");
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES ('u_maker', 'Иван Петров', 'individual', 'RU', 'W-8BEN', 'GBP', 'v', 0, 0, 0)");
   const r = await SX.screenCreator(env, 'u_maker', 'admin');
   assert.equal(r.status, 'review');
   assert.equal(await SX.sanctionsHold(env, 'u_maker'), 'sanctions_review');
+  // untestable script still goes to review, never clear
+  env.DB.sql.exec("DELETE FROM sanctions_hits; UPDATE payout_profiles SET legal_name = 'अजय शर्मा', country = 'GB', name_check_status = NULL");
+  assert.equal((await SX.screenCreator(env, 'u_maker', 'admin')).status, 'review');
   // a Latin name is screened as before
-  env.DB.sql.exec("DELETE FROM sanctions_hits; UPDATE payout_profiles SET legal_name = 'Maker Person'");
+  env.DB.sql.exec("DELETE FROM sanctions_hits; UPDATE payout_profiles SET legal_name = 'Maker Person', country = 'GB', name_check_status = NULL");
   assert.equal((await SX.screenCreator(env, 'u_maker', 'admin')).status, 'clear');
 });
 
-test('List 3: a sanctions list not refreshed for a week pauses live funding; a fresh one does not', async () => {
+test('List 3: an overdue sanctions list alerts admins without blanket-blocking clean screened creators; unscreened profiles still wait', async () => {
   const env = { ...(await sale()), WISE_API_BASE: 'https://api.wise.com' };
   await listed(env);
   env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES ('u_maker', 'Maker Person', 'individual', 'GB', 'W-8BEN', 'GBP', 'v', 0, 0, 0)");
   assert.equal(await SX.sanctionsHold(env, 'u_maker'), null);
   env.DB.sql.exec(`UPDATE sanctions_state SET last_ok_at = ${Date.now() - 8 * 86400000}`);
-  assert.equal(await SX.sanctionsHold(env, 'u_maker'), 'sanctions_list_unavailable');
+  assert.equal(await SX.sanctionsHold(env, 'u_maker'), null);
+  env.DB.sql.exec("UPDATE payout_profiles SET sanctions_status = 'unscreened'");
+  assert.equal(await SX.sanctionsHoldOnRecord(env, 'u_maker'), 'sanctions_list_unavailable');
 });
 
 test('List 3: the final settlement page reads the screening on record and writes nothing', async () => {

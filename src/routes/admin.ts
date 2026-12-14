@@ -124,7 +124,7 @@ admin.get('/overview', async (c) => {
     db.prepare("SELECT COUNT(*) AS n, SUM(status = 'live') AS live, SUM(status = 'live' AND price_cents > 0) AS paid, SUM(status = 'draft') AS draft, SUM(status = 'offline') AS offline, SUM(status = 'removed') AS removed FROM projects").first<any>(),
     db.prepare('SELECT COALESCE(SUM(plays), 0) AS plays, COALESCE(SUM(seconds), 0) AS seconds, COALESCE(SUM(sessions), 0) AS sessions FROM game_daily WHERE day >= ?').bind(since).first<any>(),
     db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1) ELSE 0 END), 0) AS gross30, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1) ELSE 0 END), 0) AS fees30 FROM purchases WHERE status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp' AND provider != 'kept'").bind(t30).first<any>(),
-    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(amount_cents), 0) AS total, COALESCE(SUM(CASE WHEN created_at >= ? THEN amount_cents ELSE 0 END), 0) AS total30 FROM payments WHERE kind = 'creator_fee' AND status IN ('paid', 'revoked') AND provider = 'stripe'").bind(t30).first<any>(),
+    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(amount_cents), 0) AS total, COALESCE(SUM(CASE WHEN created_at >= ? THEN amount_cents ELSE 0 END), 0) AS total30 FROM payments WHERE kind = 'creator_fee' AND status IN ('paid', 'revoked') AND provider = 'stripe' AND COALESCE(currency, 'gbp') = 'gbp'").bind(t30).first<any>(),
     db.prepare('SELECT day, SUM(sessions) AS sessions, SUM(plays) AS plays, SUM(seconds) AS seconds FROM game_daily WHERE day >= ? GROUP BY day ORDER BY day').bind(since).all(),
     db.prepare("SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day, COUNT(*) AS n FROM users WHERE created_at >= ? GROUP BY day ORDER BY day").bind(t30).all(),
     db.prepare("SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day, COUNT(*) AS n, SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS gross, SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS fees FROM purchases WHERE status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp' AND provider != 'kept' AND created_at >= ? GROUP BY day ORDER BY day").bind(t30).all(),
@@ -282,8 +282,8 @@ admin.get('/games', async (c) => {
        (SELECT COALESCE(SUM(size), 0) FROM files f WHERE f.project_id = p.id) AS used_bytes,
        u.name AS author, u.email AS author_email,
        (SELECT COALESCE(SUM(plays), 0) FROM game_daily d WHERE d.project_id = p.id AND d.day >= ?3) AS plays7,
-       (SELECT COALESCE(SUM(net_cents), 0) FROM purchases x WHERE x.project_id = p.id AND x.status = 'paid') AS net,
-       (SELECT COALESCE(SUM(fee_cents), 0) FROM purchases x WHERE x.project_id = p.id AND x.status = 'paid') AS fees,
+       (SELECT COALESCE(SUM(net_cents), 0) FROM purchases x WHERE x.project_id = p.id AND x.status = 'paid' AND COALESCE(x.currency, 'gbp') = 'gbp') AS net,
+       (SELECT COALESCE(SUM(fee_cents), 0) FROM purchases x WHERE x.project_id = p.id AND x.status = 'paid' AND COALESCE(x.currency, 'gbp') = 'gbp') AS fees,
        (SELECT COALESCE(SUM(count), 0) FROM client_errors e WHERE e.project_id = p.id AND e.env = 'live') AS errors
      FROM projects p JOIN users u ON u.id = p.owner_id WHERE ?1 = '' OR p.title LIKE ?2 ESCAPE '\\' OR p.slug LIKE ?2 ESCAPE '\\' OR u.email LIKE ?2 ESCAPE '\\'
      ORDER BY (p.status = 'live') DESC, p.plays DESC, p.updated_at DESC, p.id DESC LIMIT ?4 OFFSET ?5`).bind(q, like, since, pg.limit, pg.offset).all<any>();
@@ -486,7 +486,7 @@ admin.post('/payouts/profiles/:user/checks', async (c) => {
   return c.json({ ok: true, profile: await recordChecks(c.env, me.id, c.req.param('user'), b) });
 });
 // identity checks (src/identity.ts): a creator's checks, a fresh read of one from Didit, and a decision on one sent to review
-admin.get('/payouts/profiles/:user/identity', async (c) => c.json({ checks: (await c.env.DB.prepare('SELECT session_id, status, reason, doc_country, doc_type, name_match, duplicate_of, environment, created_at, updated_at, decided_at FROM identity_checks WHERE user_id = ? ORDER BY created_at DESC LIMIT 20').bind(c.req.param('user')).all()).results }));
+admin.get('/payouts/profiles/:user/identity', async (c) => c.json({ checks: (await c.env.DB.prepare('SELECT session_id, status, reason, doc_country, transliterated_doc_name, doc_type, name_match, duplicate_of, environment, created_at, updated_at, decided_at FROM identity_checks WHERE user_id = ? ORDER BY created_at DESC LIMIT 20').bind(c.req.param('user')).all()).results }));
 admin.post('/payouts/profiles/:user/identity/:session/refresh', async (c) => {
   const row = await c.env.DB.prepare('SELECT 1 FROM identity_checks WHERE session_id = ? AND user_id = ?').bind(c.req.param('session'), c.req.param('user')).first();
   if (!row) throw new AppError(404, 'No such identity check for this creator.', 'not_found');
@@ -516,7 +516,45 @@ admin.post('/payouts/final/:user/cancel', async (c) => {
 });
 // US sanctions screening (src/sanctions.ts): the list's state, matches to review, a refresh now, a creator screened now,
 // and an admin's decision on a match (cleared: a different person; confirmed: withdrawals stay held).
-admin.get('/sanctions', async (c) => c.json({ ...(await sanctionsState(c.env)), hits: await sanctionsHits(c.env, c.req.query('all') === '1' ? 'all' : 'open') }));
+admin.get('/sanctions', async (c) => {
+  const [state, rawHits] = await Promise.all([
+    sanctionsState(c.env),
+    sanctionsHits(c.env, c.req.query('all') === '1' ? 'all' : 'open'),
+  ]);
+  const hits = rawHits as Record<string, any>[];
+  const uids = [...new Set(hits.map((h) => String(h.user_id || '')).filter(Boolean))];
+  const profByUser = new Map<string, Record<string, unknown>>();
+  const docByUser = new Map<string, Record<string, unknown>>();
+  for (let i = 0; i < uids.length; i += 90) {
+    const part = uids.slice(i, i + 90), q = part.map(() => '?').join(',');
+    const [profs, docs] = await Promise.all([
+      c.env.DB.prepare(`SELECT user_id, legal_name, verification_resolved_name, transliterated_name, name_check_status, name_check_note FROM payout_profiles WHERE user_id IN (${q})`).bind(...part).all<Record<string, unknown>>().catch(() => ({ results: [] as Record<string, unknown>[] })),
+      c.env.DB.prepare(`SELECT user_id, doc_country, transliterated_doc_name FROM identity_checks WHERE user_id IN (${q}) ORDER BY created_at DESC`).bind(...part).all<Record<string, unknown>>().catch(() => ({ results: [] as Record<string, unknown>[] })),
+    ]);
+    for (const p of profs.results) profByUser.set(String(p.user_id), p);
+    for (const d of docs.results) if (!docByUser.has(String(d.user_id))) docByUser.set(String(d.user_id), d);
+  }
+  const enrichedHits = hits.map((h) => {
+    const p = profByUser.get(String(h.user_id)), d = docByUser.get(String(h.user_id));
+    return {
+      ...h,
+      transliterated_name: p?.transliterated_name ?? null,
+      name_check_status: p?.name_check_status ?? null,
+      name_check_note: p?.name_check_note ?? null,
+      doc_country: d?.doc_country ?? null,
+      transliterated_doc_name: d?.transliterated_doc_name ?? null,
+    };
+  });
+  const nameReviews = (await c.env.DB.prepare(
+    `SELECT p.user_id, u.email, u.name AS user_name, p.legal_name, p.verification_resolved_name, p.transliterated_name, p.name_check_status, p.name_check_note, p.sanctions_status,
+       (SELECT ic.doc_country FROM identity_checks ic WHERE ic.user_id = p.user_id ORDER BY ic.created_at DESC LIMIT 1) AS doc_country,
+       (SELECT ic.transliterated_doc_name FROM identity_checks ic WHERE ic.user_id = p.user_id ORDER BY ic.created_at DESC LIMIT 1) AS transliterated_doc_name
+     FROM payout_profiles p LEFT JOIN users u ON u.id = p.user_id
+     WHERE p.name_check_status IN ('mismatch', 'uncertain')
+     ORDER BY p.updated_at DESC LIMIT 100`
+  ).all<Record<string, unknown>>().catch(() => ({ results: [] as Record<string, unknown>[] }))).results;
+  return c.json({ ...state, hits: enrichedHits, name_reviews: nameReviews });
+});
 admin.post('/sanctions/refresh', async (c) => { await requestSanctionsRefresh(c.env); return c.json({ ok: true, queued: true }); });
 admin.post('/sanctions/screen/:user', async (c) => { const r = await screenCreator(c.env, c.req.param('user'), 'admin'); return c.json({ status: r.status, screened: r.screened, matches: r.matches.length }); });
 admin.post('/sanctions/hits/:id', async (c) => {

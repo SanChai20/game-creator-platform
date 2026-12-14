@@ -18,6 +18,52 @@ export class CouponError extends Error {
 const now = () => Date.now();
 const DAY = 86400_000;
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const enc = new TextEncoder();
+
+function canonicalEmail(raw) {
+  const e = String(raw || '').trim().toLowerCase().slice(0, 254);
+  const at = e.lastIndexOf('@');
+  if (at <= 0) return e;
+  let local = e.slice(0, at);
+  let domain = e.slice(at + 1);
+  if (domain === 'googlemail.com') domain = 'gmail.com';
+  const plus = local.indexOf('+');
+  if (plus >= 0) local = local.slice(0, plus);
+  if (domain === 'gmail.com') local = local.replace(/\./g, '');
+  return `${local}@${domain}`;
+}
+
+async function abuseHashHex(secret, kind, value) {
+  const key = String(secret || '') || 'hearthcade-abuse-salt';
+  const k = await crypto.subtle.importKey('raw', enc.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const norm = kind === 'email' ? canonicalEmail(value) : String(value || '').trim();
+  const buf = await crypto.subtle.sign('HMAC', k, enc.encode(`deleted-abuse:${kind}:${norm}`));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Prevents delete-recreate coupon/key and ban evasion using deleted_abuse_hashes. */
+async function checkDeletedAbuse(db, uid, t, opts = {}) {
+  if (!uid) return;
+  const secret = opts?.secret ?? '';
+  const u = await db.prepare('SELECT email FROM users WHERE id = ?').bind(uid).first();
+  const cRows = (await db.prepare('SELECT card_fp FROM account_cards WHERE user_id = ?').bind(uid).all()).results || [];
+  const checks = [];
+  if (u?.email && !u.email.endsWith('@deleted.invalid')) checks.push(['email', await abuseHashHex(secret, 'email', u.email)]);
+  for (const r of cRows) if (r.card_fp) checks.push(['card', await abuseHashHex(secret, 'card', r.card_fp)]);
+  if (!checks.length) return;
+  try {
+    for (const [kind, hash] of checks) {
+      const hit = await db.prepare('SELECT deleted_at, ban_flag FROM deleted_abuse_hashes WHERE kind = ? AND hash = ?').bind(kind, hash).first();
+      if (!hit) continue;
+      if (hit.ban_flag) throw new CouponError(403, 'You cannot use codes or keys on this account.', 'abuse_blocked');
+      if (hit.deleted_at > t - 30 * DAY) throw new CouponError(409, 'This code cannot be used because an earlier account with your details was recently closed.', 'deleted_account_cooldown');
+    }
+  } catch (e) {
+    if (e instanceof CouponError) throw e;
+    if (/no such table/i.test(String(e?.message))) return;
+    throw e;
+  }
+}
 const randCode = (n) => { const b = crypto.getRandomValues(new Uint8Array(n)); return [...b].map((x) => ALPHA[x % ALPHA.length]).join(''); };
 const rid = (p) => p + randCode(12).toLowerCase();
 
@@ -115,9 +161,10 @@ export const HOLD_MS = 60 * 60_000;
  * Checks a discount code for this buyer and game before checkout, and holds one of its uses for them for HOLD_MS (audit
  * M1): the uses paid for plus the uses held for other buyers never pass max_uses. Returns the coupon row.
  */
-export async function checkDiscount(db, raw, p, uid, t = now(), hold = true) {
+export async function checkDiscount(db, raw, p, uid, t = now(), hold = true, opts = {}) {
   const c = await lookup(db, raw, t);
   if (!c || c.kind !== 'discount' || c.project_id !== p.id) throw new CouponError(404, 'That code does not work for this game. It may have run out or ended.', 'bad_code');
+  await checkDeletedAbuse(db, uid, t, opts);
   if (await db.prepare('SELECT 1 AS x FROM coupon_uses WHERE coupon_id = ? AND user_id = ?').bind(c.id, uid).first()) throw new CouponError(409, 'You already used this code.', 'used');
   if (!hold) {   // a price preview: free uses left, holds of others counted, nothing held
     const left = await db.prepare('SELECT (SELECT max_uses - uses FROM coupons WHERE id = ?1) - (SELECT COUNT(*) FROM coupon_holds WHERE coupon_id = ?1 AND user_id != ?2 AND expires_at > ?3) AS n').bind(c.id, uid, t).first();
@@ -177,10 +224,11 @@ export async function releaseHold(db, couponId, uid, sessionId) {
 }
 
 /** Redeems a key: the game is the account's, at no charge. Returns { slug, title }. */
-export async function redeemKey(db, raw, uid, t = now()) {
+export async function redeemKey(db, raw, uid, t = now(), opts = {}) {
   if (!uid) throw new CouponError(401, 'Sign in to redeem a key.', 'unauthenticated');
   const c = await lookup(db, raw, t);
   if (!c || c.kind !== 'key') throw new CouponError(404, 'That key does not work. It may have been used already.', 'bad_code');
+  await checkDeletedAbuse(db, uid, t, opts);
   if (c.owner_id === uid) throw new CouponError(409, 'This is your own game.', 'own_game');
   if (await db.prepare("SELECT 1 AS x FROM purchases WHERE user_id = ? AND project_id = ? AND status = 'paid'").bind(uid, c.project_id).first()) throw new CouponError(409, 'You already own this game. Keep the key for someone else.', 'owned');
   // The key's use, the game and the use's record are one batch (review v1 P1-05): a Worker stopped between taking the key

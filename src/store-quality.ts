@@ -28,6 +28,9 @@ import { now } from './util';
 import { PRIOR_MEAN, PRIOR_N } from './rankings';
 import { closeShelfRequestsStmt, shelfRequestView } from './shelf-requests';
 import { moneyAlertMail, severeReportAdminMail } from './mail';
+import { recordContentEvent } from './risk';
+// @ts-ignore plain JS module
+import { VOTER_MIN_AGE_MS } from './voter-trust.js';
 
 const DAY = 86400000, WEEK = 7 * DAY;
 const bayes = (p = '') => `((${p}rating_sum + ${PRIOR_MEAN * PRIOR_N}) * 1.0 / (${p}rating_count + ${PRIOR_N}))`;
@@ -259,6 +262,8 @@ export function hideThreshold(s: R, players: number): number {
 
 export interface ReportOutcome { ok: true; open: number; threshold: number | null; hidden: boolean }
 
+const SERIOUS_SQL = SERIOUS_REPORTS.map((r) => `'${r}'`).join(', ');
+
 /**
  * A player's report. Only players who opened the live game can report it, once each (a new report replaces their open
  * one; after an admin dismissed theirs, they can report again once a newer version is live). Hides the game when the
@@ -267,33 +272,81 @@ export interface ReportOutcome { ok: true; open: number; threshold: number | nul
 export async function fileReport(env: Env, s: R, p: Project, userId: string, reason: ReportReason, detail: string, t = now()): Promise<ReportOutcome> {
   // the first open phishing or malware report on this version, before this one: an admin is told at once (below)
   const severe = SEVERE_REASONS.has(reason) && !(await env.DB.prepare("SELECT 1 FROM game_reports WHERE project_id = ? AND status = 'open' AND reason IN ('phishing', 'malicious') AND COALESCE(version, -1) = COALESCE(?, -1) LIMIT 1").bind(p.id, p.live_version).first());
-  // a changed report is a new revision: the AI rating of the old words is dropped, never kept on the new ones (R19 re-review)
+  // a changed report is a new revision: the AI rating of the old words is dropped, never kept on the new ones (R19 re-review);
+  // never downgrade an open serious report (e.g. phishing -> broken) or mutate an already-decided report on the same version.
   await env.DB.prepare(`INSERT INTO game_reports (project_id, user_id, reason, detail, version, status, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6)
-    ON CONFLICT(project_id, user_id) DO UPDATE SET reason = excluded.reason, detail = excluded.detail, created_at = excluded.created_at, ai_risk = NULL, ai_severity = NULL,
+    ON CONFLICT(project_id, user_id) DO UPDATE SET
+      reason = CASE
+        WHEN game_reports.status != 'open' AND COALESCE(game_reports.version, -1) = COALESCE(excluded.version, -1) THEN game_reports.reason
+        WHEN game_reports.status = 'open' AND COALESCE(game_reports.version, -1) = COALESCE(excluded.version, -1)
+          AND game_reports.reason IN (${SERIOUS_SQL}) AND excluded.reason NOT IN (${SERIOUS_SQL}) THEN game_reports.reason
+        ELSE excluded.reason
+      END,
+      detail = CASE
+        WHEN game_reports.status != 'open' AND COALESCE(game_reports.version, -1) = COALESCE(excluded.version, -1) THEN game_reports.detail
+        WHEN game_reports.status = 'open' AND COALESCE(game_reports.version, -1) = COALESCE(excluded.version, -1)
+          AND game_reports.reason IN (${SERIOUS_SQL}) AND excluded.reason NOT IN (${SERIOUS_SQL}) THEN game_reports.detail
+        ELSE excluded.detail
+      END,
+      created_at = CASE
+        WHEN game_reports.status != 'open' AND COALESCE(game_reports.version, -1) = COALESCE(excluded.version, -1) THEN game_reports.created_at
+        ELSE excluded.created_at
+      END,
+      ai_risk = CASE
+        WHEN game_reports.status != 'open' AND COALESCE(game_reports.version, -1) = COALESCE(excluded.version, -1) THEN game_reports.ai_risk
+        ELSE NULL
+      END,
+      ai_severity = CASE
+        WHEN game_reports.status != 'open' AND COALESCE(game_reports.version, -1) = COALESCE(excluded.version, -1) THEN game_reports.ai_severity
+        ELSE NULL
+      END,
       status = CASE WHEN game_reports.status = 'open' OR COALESCE(game_reports.version, -1) != COALESCE(excluded.version, -1) THEN 'open' ELSE game_reports.status END,
-      version = excluded.version, resolved_at = CASE WHEN game_reports.status = 'open' OR COALESCE(game_reports.version, -1) != COALESCE(excluded.version, -1) THEN NULL ELSE game_reports.resolved_at END`)
+      version = excluded.version,
+      resolved_at = CASE WHEN game_reports.status = 'open' OR COALESCE(game_reports.version, -1) != COALESCE(excluded.version, -1) THEN NULL ELSE game_reports.resolved_at END`)
     .bind(p.id, userId, reason, detail, p.live_version, t).run();
-  if (severe) await severeReportAdminMail(env, { title: p.title, slug: p.slug, reason, version: p.live_version ?? null }).catch((e) => console.error('urgent report mail failed', p.id, String(e)));
+  if (severe) {
+    const saved = await env.DB.prepare('SELECT status, reason FROM game_reports WHERE project_id = ? AND user_id = ? AND COALESCE(version, -1) = COALESCE(?, -1)').bind(p.id, userId, p.live_version).first<{ status: string; reason: string }>();
+    if (saved?.status === 'open' && SEVERE_REASONS.has(saved.reason)) {
+      await severeReportAdminMail(env, { title: p.title, slug: p.slug, reason, version: p.live_version ?? null }).catch((e) => console.error('urgent report mail failed', p.id, String(e)));
+    }
+  }
   return { ok: true, ...(await autoHide(env, s, p, t)) };
 }
 /** The hiding a report review may lift: by reports, or by an earlier report review. */
 const REPORT_HIDING = "('reports', 'admin')";
 /** Reports that one player's word is enough to look at now: they can cost players their accounts or money. */
 const SEVERE_REASONS = new Set<string>(['phishing', 'malicious']);
+const EVENT_CATEGORY: Record<string, string> = { phishing: 'deceptive', malicious: 'deceptive', offensive: 'hate' };
 
-/** Hides the game once enough different players reported it. Returns the open count and the threshold. */
+/** Hides the game once enough different trusted, active players who played it reported it. Returns the open count and the threshold. */
 export async function autoHide(env: Env, s: R, p: Pick<Project, 'id' | 'owner_id' | 'live_version'> & { hidden_at?: number | null; title?: string; slug?: string }, t = now()): Promise<{ open: number; threshold: number | null; hidden: boolean }> {
-  const row = await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM game_reports WHERE project_id = ?1 AND status = 'open') AS open,
+  const countedOpenWhere = `r.project_id = ?1 AND r.status = 'open' AND r.user_id != ?2
+    AND EXISTS (
+      SELECT 1 FROM users u
+      WHERE u.id = r.user_id AND u.status = 'active'
+        AND (u.role = 'admin'
+          OR EXISTS (SELECT 1 FROM purchases pu WHERE pu.user_id = u.id AND pu.status = 'paid' AND pu.price_cents > 0)
+          OR (u.email_verified_at IS NOT NULL AND ?3 - u.created_at >= ${VOTER_MIN_AGE_MS}))
+    )
+    AND EXISTS (
+      SELECT 1 FROM plays pl
+      WHERE pl.project_id = ?1 AND pl.user_id = r.user_id AND pl.env = 'live' AND pl.counted = 1
+    )`;
+  const row = await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM game_reports r WHERE ${countedOpenWhere}) AS open,
       (SELECT COUNT(*) FROM player_games WHERE project_id = ?1 AND user_id != ?2) AS players,
       (SELECT hidden_at FROM projects WHERE id = ?1) AS hidden_at,
       (SELECT title FROM projects WHERE id = ?1) AS title,
-      (SELECT slug FROM projects WHERE id = ?1) AS slug`).bind(p.id, p.owner_id).first<{ open: number; players: number; hidden_at: number | null; title: string | null; slug: string | null }>();
+      (SELECT slug FROM projects WHERE id = ?1) AS slug`).bind(p.id, p.owner_id, t).first<{ open: number; players: number; hidden_at: number | null; title: string | null; slug: string | null }>();
   const open = row?.open || 0, th = hideThreshold(s, row?.players || 0);
   if (row?.hidden_at) return { open, threshold: Number.isFinite(th) ? th : null, hidden: true };
   if (open < th) return { open, threshold: Number.isFinite(th) ? th : null, hidden: false };
   const r = await env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'reports' WHERE id = ? AND hidden_at IS NULL").bind(t, p.id).run();
   if (r.meta.changes) {
     await logEvent(env, p.id, 'auto_hidden', `Hidden from the store: ${open} players reported it. It stays playable by its link, and comes back by itself when a new version goes live (or when a platform admin reviews the reports).`, p.live_version ?? null, 'system');
+    const topReason = await env.DB.prepare(`SELECT r.reason, COUNT(*) AS n FROM game_reports r WHERE ${countedOpenWhere}
+      GROUP BY r.reason ORDER BY CASE r.reason WHEN 'phishing' THEN 4 WHEN 'malicious' THEN 4 WHEN 'offensive' THEN 3 WHEN 'stolen' THEN 2 ELSE 1 END DESC, n DESC LIMIT 1`).bind(p.id, p.owner_id, t).first<{ reason: string; n: number }>();
+    const category = topReason?.reason ? (EVENT_CATEGORY[topReason.reason] || topReason.reason) : 'other';
+    await recordContentEvent(env, p.id, p.live_version ?? null, 'reports_hidden', category).catch((e) => console.error('risk content event failed', (e as Error).message));
     const title = row?.title || p.title || p.id, slug = row?.slug || p.slug || p.id;
     await moneyAlertMail(env, `Game auto-hidden by reports: ${title}`, [
       `"${title}" (${p.id}, /g/${slug}) was automatically hidden from the store after reaching ${open} open player reports (threshold: ${th}).`,

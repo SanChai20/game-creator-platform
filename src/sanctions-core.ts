@@ -26,18 +26,395 @@ const NOISE = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'sir', 'sheikh',
 
 /** Lower case ASCII words: accents dropped, punctuation and hyphens split words, a few letters spelled out. */
 export function normalize(s: string): string {
-  return String(s || '').normalize('NFKD').replace(/[̀-ͯ]/g, '')
+  return String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
     .replace(/ß/g, 'ss').replace(/[æÆ]/g, 'ae').replace(/[øØ]/g, 'o').replace(/[łŁ]/g, 'l').replace(/[đĐ]/g, 'd').replace(/[ıİ]/g, 'i')
     .toLowerCase().replace(/&/g, ' and ').replace(/['’`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
 }
 
+/** True when a string contains any letter outside the Latin script (after NFKD decomposition). */
+export function hasNonLatin(s: string | null | undefined): boolean {
+  const t = String(s || '').trim();
+  return !!t && /(?![\p{Script=Latin}])\p{L}/u.test(t.normalize('NFKD'));
+}
+
+// ---- non-Latin transliteration (D2) ----------------------------------------------------------------------------------
+
+export interface TransliterationResult {
+  text: string;
+  script: string;
+  transliterated: boolean;
+  testable: boolean;
+}
+
+const CYRILLIC_MAP: Record<string, string> = {
+  'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 'yo', 'ж': 'zh', 'з': 'z', 'и': 'i',
+  'й': 'y', 'к': 'k', 'л': 'l', 'м': 'm', 'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't',
+  'у': 'u', 'ф': 'f', 'х': 'kh', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'щ': 'shch', 'ъ': '', 'ы': 'y', 'ь': '',
+  'э': 'e', 'ю': 'yu', 'я': 'ya',
+  // Ukrainian, Belarusian, Serbian, Macedonian, Bulgarian extensions
+  'є': 'ye', 'і': 'i', 'ї': 'yi', 'ґ': 'g', 'ў': 'w', 'ђ': 'dj', 'ј': 'j', 'љ': 'lj', 'њ': 'nj', 'ћ': 'c', 'џ': 'dz', 'ѕ': 'dz', 'ѓ': 'gj', 'ќ': 'kj',
+};
+
+const GREEK_DIGRAPHS: [string, string][] = [
+  ['ου', 'ou'], ['αυ', 'av'], ['ευ', 'ev'], ['ηυ', 'iv'], ['αι', 'ai'], ['ει', 'ei'], ['οι', 'oi'], ['υι', 'yi'],
+  ['μπ', 'b'], ['ντ', 'd'], ['γκ', 'g'], ['γγ', 'ng'], ['τσ', 'ts'], ['τζ', 'tz'],
+];
+const GREEK_MAP: Record<string, string> = {
+  'α': 'a', 'β': 'v', 'γ': 'g', 'δ': 'd', 'ε': 'e', 'ζ': 'z', 'η': 'i', 'θ': 'th', 'ι': 'i', 'κ': 'k',
+  'λ': 'l', 'μ': 'm', 'ν': 'n', 'ξ': 'x', 'ο': 'o', 'π': 'p', 'ρ': 'r', 'σ': 's', 'ς': 's', 'τ': 't',
+  'υ': 'y', 'φ': 'f', 'χ': 'ch', 'ψ': 'ps', 'ω': 'o',
+};
+
+const ARABIC_MAP: Record<string, string> = {
+  'ا': 'a', 'أ': 'a', 'إ': 'i', 'آ': 'a', 'ٱ': 'a', 'ب': 'b', 'ت': 't', 'ث': 'th', 'ج': 'j', 'ح': 'h',
+  'خ': 'kh', 'د': 'd', 'ذ': 'dh', 'ر': 'r', 'ز': 'z', 'س': 's', 'ش': 'sh', 'ص': 's', 'ض': 'd', 'ط': 't',
+  'ظ': 'z', 'ع': 'a', 'غ': 'gh', 'ف': 'f', 'ق': 'q', 'ك': 'k', 'ک': 'k', 'ل': 'l', 'م': 'm', 'ن': 'n',
+  'ه': 'h', 'ة': 'a', 'و': 'w', 'ؤ': 'u', 'ي': 'y', 'ى': 'a', 'ی': 'y', 'ئ': 'y', 'ء': '',
+  'پ': 'p', 'چ': 'ch', 'ژ': 'zh', 'گ': 'g', 'ڤ': 'v',
+};
+
+const HANGUL_L = ['g', 'kk', 'n', 'd', 'tt', 'r', 'm', 'b', 'pp', 's', 'ss', '', 'j', 'jj', 'ch', 'k', 't', 'p', 'h'];
+const HANGUL_V = ['a', 'ae', 'ya', 'yae', 'eo', 'e', 'yeo', 'ye', 'o', 'wa', 'wae', 'oe', 'yo', 'u', 'wo', 'we', 'wi', 'yu', 'eu', 'ui', 'i'];
+const HANGUL_T = ['', 'k', 'k', 'k', 'n', 'n', 'n', 't', 'l', 'l', 'l', 'l', 'l', 'l', 'l', 'l', 'm', 'p', 'p', 't', 't', 'ng', 't', 't', 'k', 't', 'p', 't'];
+const HANGUL_JAMO: Record<string, string> = {
+  'ㄱ': 'g', 'ㄲ': 'kk', 'ㄴ': 'n', 'ㄷ': 'd', 'ㄸ': 'tt', 'ㄹ': 'r', 'ㅁ': 'm', 'ㅂ': 'b', 'ㅃ': 'pp', 'ㅅ': 's', 'ㅆ': 'ss', 'ㅇ': '', 'ㅈ': 'j', 'ㅉ': 'jj', 'ㅊ': 'ch', 'ㅋ': 'k', 'ㅌ': 't', 'ㅍ': 'p', 'ㅎ': 'h',
+  'ㅏ': 'a', 'ㅐ': 'ae', 'ㅑ': 'ya', 'ㅒ': 'yae', 'ㅓ': 'eo', 'ㅔ': 'e', 'ㅕ': 'yeo', 'ㅖ': 'ye', 'ㅗ': 'o', 'ㅘ': 'wa', 'ㅙ': 'wae', 'ㅚ': 'oe', 'ㅛ': 'yo', 'ㅜ': 'u', 'ㅝ': 'wo', 'ㅞ': 'we', 'ㅟ': 'wi', 'ㅠ': 'yu', 'ㅡ': 'eu', 'ㅢ': 'ui', 'ㅣ': 'i',
+};
+
+// Hepburn romanization for Hiragana & Katakana (including small-yoon digraphs and Katakana foreign combinations)
+const KANA_DIGRAPHS: Record<string, string> = {
+  'きゃ': 'kya', 'きゅ': 'kyu', 'きょ': 'kyo', 'しゃ': 'sha', 'しゅ': 'shu', 'しょ': 'sho',
+  'ちゃ': 'cha', 'ちゅ': 'chu', 'ちょ': 'cho', 'にゃ': 'nya', 'にゅ': 'nyu', 'にょ': 'nyo',
+  'ひゃ': 'hya', 'ひゅ': 'hyu', 'ひょ': 'hyo', 'みゃ': 'mya', 'みゅ': 'myu', 'みょ': 'myo',
+  'りゃ': 'rya', 'りゅ': 'ryu', 'りょ': 'ryo', 'ぎゃ': 'gya', 'ぎゅ': 'gyu', 'ぎょ': 'gyo',
+  'じゃ': 'ja', 'じゅ': 'ju', 'じょ': 'jo', 'ぢゃ': 'ja', 'ぢゅ': 'ju', 'ぢょ': 'jo',
+  'びゃ': 'bya', 'びゅ': 'byu', 'びょ': 'byo', 'ぴゃ': 'pya', 'ぴゅ': 'pyu', 'ぴょ': 'pyo',
+  'ふぁ': 'fa', 'ふぃ': 'fi', 'ふぇ': 'fe', 'ふぉ': 'fo', 'てぃ': 'ti', 'でぃ': 'di', 'うぃ': 'wi', 'うぇ': 'we', 'うぉ': 'wo', 'ゔぁ': 'va', 'ゔぃ': 'vi', 'ゔぇ': 've', 'ゔぉ': 'vo',
+  'しぇ': 'she', 'じぇ': 'je', 'ちぇ': 'che', 'つぁ': 'tsa', 'つぃ': 'tsi', 'つぇ': 'tse', 'つぉ': 'tso', 'とぅ': 'tu', 'どぅ': 'du',
+};
+const KANA_MAP: Record<string, string> = {
+  'あ': 'a', 'い': 'i', 'う': 'u', 'え': 'e', 'お': 'o', 'ぁ': 'a', 'ぃ': 'i', 'ぅ': 'u', 'ぇ': 'e', 'ぉ': 'o',
+  'か': 'ka', 'き': 'ki', 'く': 'ku', 'け': 'ke', 'こ': 'ko', 'さ': 'sa', 'し': 'shi', 'す': 'su', 'せ': 'se', 'そ': 'so',
+  'た': 'ta', 'ち': 'chi', 'つ': 'tsu', 'て': 'te', 'と': 'to', 'な': 'na', 'に': 'ni', 'ぬ': 'nu', 'ね': 'ne', 'の': 'no',
+  'は': 'ha', 'ひ': 'hi', 'ふ': 'fu', 'へ': 'he', 'ほ': 'ho', 'ま': 'ma', 'み': 'mi', 'む': 'mu', 'め': 'me', 'も': 'mo',
+  'や': 'ya', 'ゆ': 'yu', 'よ': 'yo', 'ゃ': 'ya', 'ゅ': 'yu', 'ょ': 'yo',
+  'ら': 'ra', 'り': 'ri', 'る': 'ru', 'れ': 're', 'ろ': 'ro',
+  'わ': 'wa', 'ゐ': 'wi', 'ゑ': 'we', 'を': 'wo', 'ん': 'n',
+  'が': 'ga', 'ぎ': 'gi', 'ぐ': 'gu', 'げ': 'ge', 'ご': 'go', 'ざ': 'za', 'じ': 'ji', 'ず': 'zu', 'ぜ': 'ze', 'ぞ': 'zo',
+  'だ': 'da', 'ぢ': 'ji', 'づ': 'zu', 'で': 'de', 'ど': 'do',
+  'ば': 'ba', 'び': 'bi', 'ぶ': 'bu', 'べ': 'be', 'ぼ': 'bo', 'ぱ': 'pa', 'ぴ': 'pi', 'ぷ': 'pu', 'ぺ': 'pe', 'ぽ': 'po',
+  'ゔ': 'vu',
+};
+const toHiragana = (ch: string) => {
+  const c = ch.charCodeAt(0);
+  return c >= 0x30A1 && c <= 0x30F6 ? String.fromCharCode(c - 0x60) : ch;
+};
+
+// Polyphonic surnames & common characters where standard reading differs from the ICU bucket's default tone-1 reading
+const PINYIN_OVERRIDES: Record<string, string> = {
+  '曾': 'zeng', '单': 'shan', '区': 'ou', '仇': 'qiu', '查': 'zha', '解': 'xie', '朴': 'piao', '阿': 'a', '乐': 'le',
+  '沈': 'shen', '贾': 'jia', '盛': 'sheng', '任': 'ren', '石': 'shi', '长': 'zhang', '行': 'xing', '重': 'zhong',
+  '朝': 'chao', '传': 'chuan', '万': 'wan', '华': 'hua', '陆': 'lu', '叶': 'ye', '都': 'du', '盖': 'ge', '秘': 'bi',
+  '冼': 'xian', '繁': 'po', '隗': 'kui', '缪': 'miao', '折': 'she', '阚': 'kan', '尉': 'yu', '种': 'chong',
+  '句': 'gou', '员': 'yun', '过': 'guo', '哈': 'ha', '能': 'nai', '宿': 'su', '相': 'xiang', '红': 'hong',
+  '要': 'yao', '粘': 'nian', '祭': 'zhai', '度': 'du', '黑': 'hei', '率': 'lv', '那': 'na', '艾': 'ai', '车': 'che',
+  '藏': 'zang', '齐': 'qi', '卜': 'bu', '戚': 'qi', '邹': 'zou', '郭': 'guo', '和': 'he', '佛': 'fo', '陈': 'chen', '张': 'zhang',
+  '王': 'wang', '李': 'li', '刘': 'liu', '黄': 'huang', '赵': 'zhao', '周': 'zhou', '吴': 'wu', '徐': 'xu', '孙': 'sun',
+  '胡': 'hu', '朱': 'zhu', '高': 'gao', '林': 'lin', '罗': 'luo', '郑': 'zheng', '梁': 'liang', '谢': 'xie', '宋': 'song',
+  '唐': 'tang', '许': 'xu', '韩': 'han', '冯': 'feng', '邓': 'deng', '曹': 'cao', '彭': 'peng', '肖': 'xiao', '田': 'tian',
+  '董': 'dong', '袁': 'yuan', '潘': 'pan', '于': 'yu', '蒋': 'jiang', '蔡': 'cai', '余': 'yu', '杜': 'du', '程': 'cheng',
+  '苏': 'su', '魏': 'wei', '吕': 'lv', '丁': 'ding', '姚': 'yao', '卢': 'lu', '姜': 'jiang', '崔': 'cui', '钟': 'zhong',
+  '谭': 'tan', '汪': 'wang', '范': 'fan', '金': 'jin', '廖': 'liao', '夏': 'xia', '韦': 'wei', '付': 'fu', '方': 'fang',
+  '白': 'bai', '孟': 'meng', '熊': 'xiong', '秦': 'qin', '邱': 'qiu', '江': 'jiang', '尹': 'yin', '薛': 'xue', '闫': 'yan',
+  '段': 'duan', '雷': 'lei', '侯': 'hou', '龙': 'long', '史': 'shi', '陶': 'tao', '黎': 'li', '贺': 'he', '顾': 'gu',
+  '毛': 'mao', '郝': 'hao', '龚': 'gong', '邵': 'shao', '钱': 'qian', '严': 'yan', '覃': 'qin', '武': 'wu', '戴': 'dai',
+  '莫': 'mo', '孔': 'kong', '向': 'xiang', '汤': 'tang', '馬': 'ma', '劉': 'liu', '楊': 'yang', '黃': 'huang', '趙': 'zhao',
+  '吳': 'wu', '孫': 'sun', '鄭': 'zheng', '謝': 'xie', '許': 'xu', '韓': 'han', '馮': 'feng', '鄧': 'deng', '蕭': 'xiao',
+  '葉': 'ye', '蘇': 'su', '盧': 'lu', '鍾': 'zhong', '陸': 'lu', '韋': 'wei', '嚴': 'yan', '張': 'zhang', '陳': 'chen',
+};
+
+// Every Mandarin Pinyin syllable paired with its minimum ICU zh-u-co-pinyin collation boundary character
+const PINYIN_ANCHORS: [string, string][] = [
+  ['a', '啊'], ['ai', '哎'], ['an', '安'], ['ang', '肮'], ['ao', '凹'], ['ba', '八'], ['bai', '掰'], ['ban', '扳'], ['bang', '帮'], ['bao', '包'],
+  ['bei', '悲'], ['ben', '奔'], ['beng', '崩'], ['bi', '逼'], ['bian', '编'], ['biao', '标'], ['bie', '憋'], ['bin', '宾'], ['bing', '冰'], ['bo', '波'],
+  ['bu', '逋'], ['ca', '擦'], ['cai', '猜'], ['can', '参'], ['cang', '仓'], ['cao', '操'], ['ce', '册'], ['cen', '岑'], ['ceng', '噌'], ['cha', '叉'],
+  ['chai', '拆'], ['chan', '掺'], ['chang', '昌'], ['chao', '抄'], ['che', '车'], ['chen', '抻'], ['cheng', '撑'], ['chi', '吃'], ['chong', '充'], ['chou', '抽'],
+  ['chu', '出'], ['chuai', '揣'], ['chuan', '川'], ['chuang', '窗'], ['chui', '吹'], ['chun', '春'], ['chuo', '戳'], ['ci', '呲'], ['cong', '聪'], ['cou', '凑'],
+  ['cu', '粗'], ['cuan', '蹿'], ['cui', '催'], ['cun', '村'], ['cuo', '搓'], ['da', '搭'], ['dai', '呆'], ['dan', '丹'], ['dang', '当'], ['dao', '刀'],
+  ['de', '嘚'], ['dei', '得'], ['deng', '登'], ['di', '低'], ['dia', '嗲'], ['dian', '颠'], ['diao', '刁'], ['die', '爹'], ['ding', '丁'], ['diu', '丢'],
+  ['dong', '东'], ['dou', '兜'], ['du', '督'], ['duan', '端'], ['dui', '堆'], ['dun', '吨'], ['duo', '多'], ['e', '鹅'], ['ei', '诶'], ['en', '恩'],
+  ['er', '儿'], ['fa', '发'], ['fan', '帆'], ['fang', '方'], ['fei', '飞'], ['fen', '分'], ['feng', '风'], ['fo', '坲'], ['fou', '缶'], ['fu', '夫'],
+  ['ga', '旮'], ['gai', '该'], ['gan', '干'], ['gang', '刚'], ['gao', '高'], ['ge', '哥'], ['gei', '给'], ['gen', '根'], ['geng', '耕'], ['gong', '工'],
+  ['gou', '勾'], ['gu', '姑'], ['gua', '瓜'], ['guai', '乖'], ['guan', '关'], ['guang', '光'], ['gui', '归'], ['gun', '衮'], ['guo', '呙'], ['ha', '哈'],
+  ['hai', '嗨'], ['han', '酣'], ['hang', '夯'], ['hao', '蒿'], ['he', '喝'], ['hei', '黑'], ['hen', '痕'], ['heng', '哼'], ['hong', '轰'], ['hou', '侯'],
+  ['hu', '乎'], ['hua', '花'], ['huai', '怀'], ['huan', '欢'], ['huang', '荒'], ['hui', '灰'], ['hun', '昏'], ['huo', '豁'], ['ji', '几'], ['jia', '加'],
+  ['jian', '尖'], ['jiang', '江'], ['jiao', '交'], ['jie', '阶'], ['jin', '今'], ['jing', '京'], ['jiong', '迥'], ['jiu', '纠'], ['ju', '居'], ['juan', '捐'],
+  ['jue', '撅'], ['jun', '军'], ['ka', '咖'], ['kai', '开'], ['kan', '刊'], ['kang', '康'], ['kao', '尻'], ['ke', '科'], ['ken', '肯'], ['keng', '坑'],
+  ['kong', '空'], ['kou', '抠'], ['ku', '枯'], ['kua', '夸'], ['kuai', '快'], ['kuan', '宽'], ['kuang', '框'], ['kui', '亏'], ['kun', '昆'], ['kuo', '阔'],
+  ['la', '拉'], ['lai', '来'], ['lan', '兰'], ['lang', '郎'], ['lao', '捞'], ['le', '勒'], ['lei', '雷'], ['leng', '冷'], ['li', '哩'], ['lia', '俩'],
+  ['lian', '怜'], ['liang', '凉'], ['liao', '撩'], ['lie', '咧'], ['lin', '拎'], ['ling', '灵'], ['liu', '溜'], ['long', '龙'], ['lou', '搂'], ['lu', '噜'],
+  ['lv', '驴'], ['luan', '孪'], ['lue', '略'], ['lun', '抡'], ['luo', '罗'], ['ma', '妈'], ['mai', '埋'], ['man', '蛮'], ['mang', '忙'], ['mao', '猫'],
+  ['me', '么'], ['mei', '眉'], ['men', '门'], ['meng', '蒙'], ['mi', '咪'], ['mian', '眠'], ['miao', '喵'], ['mie', '咩'], ['min', '民'], ['ming', '名'],
+  ['miu', '谬'], ['mo', '摸'], ['mou', '哞'], ['mu', '毪'], ['na', '拿'], ['nai', '乃'], ['nan', '南'], ['nang', '囊'], ['nao', '挠'], ['ne', '呢'],
+  ['nei', '内'], ['nen', '嫩'], ['neng', '能'], ['ni', '妮'], ['nian', '拈'], ['niang', '娘'], ['niao', '鸟'], ['nie', '捏'], ['nin', '您'], ['ning', '宁'],
+  ['niu', '牛'], ['nong', '农'], ['nou', '耨'], ['nu', '奴'], ['nv', '女'], ['nuan', '暖'], ['nue', '虐'], ['nuo', '挪'], ['o', '哦'], ['ou', '欧'],
+  ['pa', '啪'], ['pai', '拍'], ['pan', '潘'], ['pang', '胖'], ['pao', '抛'], ['pei', '胚'], ['pen', '喷'], ['peng', '烹'], ['pi', '批'], ['pian', '偏'],
+  ['piao', '飘'], ['pie', '撇'], ['pin', '拼'], ['ping', '平'], ['po', '坡'], ['pou', '剖'], ['pu', '扑'], ['qi', '七'], ['qia', '掐'], ['qian', '千'],
+  ['qiang', '枪'], ['qiao', '敲'], ['qie', '切'], ['qin', '亲'], ['qing', '青'], ['qiong', '穷'], ['qiu', '丘'], ['qu', '区'], ['quan', '圈'], ['que', '缺'],
+  ['qun', '群'], ['ran', '然'], ['rang', '嚷'], ['rao', '饶'], ['re', '热'], ['ren', '人'], ['reng', '扔'], ['ri', '日'], ['rong', '荣'], ['rou', '肉'],
+  ['ru', '如'], ['ruan', '软'], ['rui', '瑞'], ['run', '润'], ['ruo', '若'], ['sa', '撒'], ['sai', '腮'], ['san', '三'], ['sang', '桑'], ['sao', '骚'],
+  ['se', '色'], ['sen', '森'], ['seng', '僧'], ['sha', '杀'], ['shai', '筛'], ['shan', '山'], ['shang', '伤'], ['shao', '烧'], ['she', '奢'], ['shen', '申'],
+  ['sheng', '生'], ['shi', '诗'], ['shou', '收'], ['shu', '书'], ['shua', '刷'], ['shuai', '衰'], ['shuan', '栓'], ['shuang', '双'], ['shui', '水'], ['shun', '顺'],
+  ['shuo', '说'], ['si', '私'], ['song', '松'], ['sou', '搜'], ['su', '苏'], ['suan', '酸'], ['sui', '虽'], ['sun', '孙'], ['suo', '缩'], ['ta', '他'],
+  ['tai', '胎'], ['tan', '摊'], ['tang', '汤'], ['tao', '涛'], ['te', '特'], ['teng', '腾'], ['ti', '梯'], ['tian', '天'], ['tiao', '挑'], ['tie', '贴'],
+  ['ting', '听'], ['tong', '通'], ['tou', '偷'], ['tu', '突'], ['tuan', '湍'], ['tui', '推'], ['tun', '吞'], ['tuo', '拖'], ['wa', '挖'], ['wai', '歪'],
+  ['wan', '弯'], ['wang', '汪'], ['wei', '威'], ['wen', '温'], ['weng', '翁'], ['wo', '窝'], ['wu', '乌'], ['xi', '西'], ['xia', '瞎'], ['xian', '先'],
+  ['xiang', '香'], ['xiao', '肖'], ['xie', '些'], ['xin', '新'], ['xing', '星'], ['xiong', '胸'], ['xiu', '修'], ['xu', '需'], ['xuan', '宣'], ['xue', '薛'],
+  ['xun', '寻'], ['ya', '丫'], ['yan', '烟'], ['yang', '央'], ['yao', '腰'], ['ye', '耶'], ['yi', '一'], ['yin', '因'], ['ying', '英'], ['yo', '哟'],
+  ['yong', '拥'], ['you', '优'], ['yu', '迂'], ['yuan', '冤'], ['yue', '约'], ['yun', '云'], ['za', '匝'], ['zai', '灾'], ['zan', '咱'], ['zang', '脏'],
+  ['zao', '遭'], ['ze', '则'], ['zei', '贼'], ['zen', '怎'], ['zeng', '增'], ['zha', '渣'], ['zhai', '摘'], ['zhan', '占'], ['zhang', '张'], ['zhao', '招'],
+  ['zhe', '遮'], ['zhen', '真'], ['zheng', '正'], ['zhi', '知'], ['zhong', '中'], ['zhou', '周'], ['zhu', '朱'], ['zhua', '抓'], ['zhuai', '拽'], ['zhuan', '专'],
+  ['zhuang', '庄'], ['zhui', '追'], ['zhun', '准'], ['zhuo', '桌'], ['zi', '资'], ['zong', '宗'], ['zou', '邹'], ['zu', '租'], ['zuan', '钻'], ['zui', '嘴'],
+  ['zun', '尊'], ['zuo', '做'],
+];
+
+let pinyinCollator: Intl.Collator | null | undefined;
+function hanToPinyin(ch: string): string | null {
+  if (PINYIN_OVERRIDES[ch]) return PINYIN_OVERRIDES[ch];
+  if (pinyinCollator === undefined) {
+    try {
+      const c = new Intl.Collator('zh-u-co-pinyin');
+      pinyinCollator = c.compare('啊', '八') < 0 && c.compare('八', '张') < 0 ? c : null;
+    } catch { pinyinCollator = null; }
+  }
+  if (!pinyinCollator) return null;
+  if (pinyinCollator.compare(ch, PINYIN_ANCHORS[0][1]) < 0) return null;
+  let lo = 0, hi = PINYIN_ANCHORS.length - 1, ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (pinyinCollator.compare(PINYIN_ANCHORS[mid][1], ch) <= 0) { ans = mid; lo = mid + 1; }
+    else hi = mid - 1;
+  }
+  return ans >= 0 ? PINYIN_ANCHORS[ans][0] : null;
+}
+
+const isHan = (c: number) => (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0xF900 && c <= 0xFAFF);
+const isHangulSyllable = (c: number) => c >= 0xAC00 && c <= 0xD7A3;
+const isKana = (c: number) => (c >= 0x3041 && c <= 0x3096) || (c >= 0x30A1 && c <= 0x30F6) || c === 0x30FC;
+const isCyrillic = (c: number) => c >= 0x0400 && c <= 0x04FF;
+const isGreek = (c: number) => (c >= 0x0370 && c <= 0x03FF) || (c >= 0x1F00 && c <= 0x1FFF);
+const isArabic = (c: number) => (c >= 0x0600 && c <= 0x06FF) || (c >= 0x0750 && c <= 0x077F);
+const isArabicDiacritic = (c: number) => (c >= 0x064B && c <= 0x065F) || c === 0x0670 || c === 0x0640;
+
+const capFirst = (s: string, upper: boolean) => upper && s ? s[0].toUpperCase() + s.slice(1) : s;
+
 /**
- * Names the list cannot be compared with: a name written partly or wholly in a script other than Latin (Chinese,
- * Cyrillic, Arabic...). The lists are in Latin letters and normalize() keeps only those, so such a name used to come out
- * empty, or as its Latin part only, and was recorded clear. It goes to a person instead (daily payment check, list 3).
+ * Deterministic rule-based transliteration to Latin letters for CJK/Pinyin, Hangul Revised Romanization,
+ * Japanese Kana Hepburn, Cyrillic BGN/PCGN, Greek, and Arabic.
+ * Rare or unsupported scripts (!hasLatin && unmappedRatio > 0.3) are marked testable: false.
  */
-export function unscreenable(names: string[]): string[] {
-  return [...new Set(names.map((n) => String(n || '').trim()).filter((n) => n && /(?![\p{Script=Latin}])\p{L}/u.test(n.normalize('NFKD'))))];
+export function transliterateToLatin(name: string): TransliterationResult {
+  const raw = String(name || '').trim().replace(/\s+/g, ' ');
+  if (!raw) return { text: '', script: 'Unknown', transliterated: false, testable: false };
+  // NFKC handles Arabic presentation forms cleanly; NFKD decomposes accented Latin/Cyrillic/Greek marks
+  const chars = [...raw.normalize('NFKC')];
+  let latinLetters = 0, nonLatinLetters = 0, unmappedLetters = 0;
+  const counts: Record<string, number> = { Han: 0, Hangul: 0, Kana: 0, Cyrillic: 0, Greek: 0, Arabic: 0, Other: 0 };
+  let out = '';
+  let prevTag = '';
+
+  const pushSyllable = (s: string, tag: string) => {
+    if (prevTag && prevTag !== tag && !out.endsWith(' ')) out += ' ';
+    else if ((tag === 'Han' || tag === 'Hangul') && prevTag === tag && !out.endsWith(' ')) out += ' ';
+    out += s;
+    prevTag = tag;
+  };
+
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    const cp = ch.codePointAt(0)!;
+    if (/\p{M}/u.test(ch) || isArabicDiacritic(cp)) continue;
+    if (cp === 0x30FB || cp === 0x00B7 || ch === '、' || ch === '，' || ch === '。') {
+      if (out && !out.endsWith(' ')) out += ' ';
+      prevTag = '';
+      continue;
+    }
+    if (/\p{Script=Latin}/u.test(ch)) {
+      latinLetters++;
+      if (prevTag && prevTag !== 'Latin' && !out.endsWith(' ')) out += ' ';
+      out += ch;
+      prevTag = 'Latin';
+      continue;
+    }
+    if (!/\p{L}/u.test(ch)) {
+      // digits, whitespace, punctuation
+      if (/\s/.test(ch)) { if (out && !out.endsWith(' ')) out += ' '; prevTag = ''; }
+      else { out += ch; prevTag = ''; }
+      continue;
+    }
+
+    // Non-Latin letter
+    nonLatinLetters++;
+    if (isKana(cp)) {
+      counts.Kana++;
+      if (ch === 'ー') { prevTag = 'Kana'; continue; }
+      const h = toHiragana(ch);
+      if (h === 'っ') {
+        const nextH = i + 1 < chars.length ? toHiragana(chars[i + 1]) : '';
+        const nextSyl = KANA_MAP[nextH];
+        if (nextSyl && /^[bcdfghjklmnpqrstvwxyz]/.test(nextSyl)) {
+          const dbl = nextSyl.startsWith('ch') ? 't' : nextSyl[0];
+          pushSyllable(dbl, 'Kana');
+        }
+        prevTag = 'Kana';
+        continue;
+      }
+      if (i + 1 < chars.length) {
+        const pair = h + toHiragana(chars[i + 1]);
+        if (KANA_DIGRAPHS[pair]) {
+          counts.Kana++; nonLatinLetters++;
+          pushSyllable(KANA_DIGRAPHS[pair], 'Kana');
+          i++;
+          continue;
+        }
+      }
+      if (KANA_MAP[h]) pushSyllable(KANA_MAP[h], 'Kana');
+      else unmappedLetters++;
+      continue;
+    }
+    if (isHangulSyllable(cp)) {
+      counts.Hangul++;
+      const s = cp - 0xAC00;
+      const L = Math.floor(s / 588), V = Math.floor((s % 588) / 28), T = s % 28;
+      pushSyllable(HANGUL_L[L] + HANGUL_V[V] + HANGUL_T[T], 'Hangul');
+      continue;
+    }
+    if (HANGUL_JAMO[ch] !== undefined) {
+      counts.Hangul++;
+      pushSyllable(HANGUL_JAMO[ch], 'Hangul');
+      continue;
+    }
+    if (isHan(cp)) {
+      counts.Han++;
+      const py = hanToPinyin(ch);
+      if (py) pushSyllable(py, 'Han');
+      else unmappedLetters++;
+      continue;
+    }
+    if (isCyrillic(cp)) {
+      counts.Cyrillic++;
+      const decomposed = ch.normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+      const base = decomposed.toLowerCase();
+      const mapped = CYRILLIC_MAP[base] ?? CYRILLIC_MAP[ch.toLowerCase()];
+      if (mapped !== undefined) {
+        const isUpper = ch !== ch.toLowerCase() && ch === ch.toUpperCase();
+        pushSyllable(capFirst(mapped, isUpper), 'Cyrillic');
+      } else unmappedLetters++;
+      continue;
+    }
+    if (isGreek(cp)) {
+      counts.Greek++;
+      const isUpper = ch !== ch.toLowerCase() && ch === ch.toUpperCase();
+      const base = ch.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      if (i + 1 < chars.length && isGreek(chars[i + 1].codePointAt(0)!)) {
+        const nextBase = chars[i + 1].normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        const dg = GREEK_DIGRAPHS.find(([k]) => k === base + nextBase);
+        if (dg) {
+          counts.Greek++; nonLatinLetters++;
+          pushSyllable(capFirst(dg[1], isUpper), 'Greek');
+          i++;
+          continue;
+        }
+      }
+      if (GREEK_MAP[base] !== undefined) pushSyllable(capFirst(GREEK_MAP[base], isUpper), 'Greek');
+      else unmappedLetters++;
+      continue;
+    }
+    if (isArabic(cp)) {
+      counts.Arabic++;
+      if (ch === 'ي' || ch === 'ى') {
+        const nextIsArabic = i + 1 < chars.length && isArabic(chars[i + 1].codePointAt(0)!) && !isArabicDiacritic(chars[i + 1].codePointAt(0)!);
+        pushSyllable(nextIsArabic ? 'y' : 'i', 'Arabic');
+      } else if (ARABIC_MAP[ch] !== undefined) {
+        pushSyllable(ARABIC_MAP[ch], 'Arabic');
+      } else {
+        unmappedLetters++;
+      }
+      continue;
+    }
+    counts.Other++;
+    unmappedLetters++;
+  }
+
+  const text = out.replace(/\s+/g, ' ').trim();
+  const totalLetters = latinLetters + nonLatinLetters;
+  const hasLatin = latinLetters > 0;
+  const unmappedRatio = totalLetters > 0 ? unmappedLetters / totalLetters : 1;
+  const testable = totalLetters > 0 && !(!hasLatin && unmappedRatio > 0.3);
+
+  let script = 'Latin';
+  if (nonLatinLetters > 0) {
+    // Prefer Kana when mixed Han+Kana (Japanese), else dominant non-Latin script
+    if (counts.Kana > 0) script = 'Kana';
+    else script = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || 'Other';
+  }
+  const transliterated = nonLatinLetters > 0 && text.length > 0 && (latinLetters + nonLatinLetters - unmappedLetters) > 0 && text !== raw;
+  return { text: transliterated || hasLatin ? text : '', script, transliterated, testable };
+}
+
+/**
+ * Generates screening variants for a transliterated name so CJK/Hangul 3–4 syllable names match both
+ * space-separated ("CHEN, Ming Hua") and joined given-name ("CHEN, Minghua") entries in OFAC/BIS.
+ */
+export function transliterationVariants(name: string): string[] {
+  const tr = transliterateToLatin(name);
+  if (!tr.testable || !tr.text) return [];
+  const out = [tr.text];
+  if (tr.transliterated && (tr.script === 'Han' || tr.script === 'Hangul')) {
+    const parts = tr.text.split(' ').filter(Boolean);
+    if (parts.length === 3) out.push(`${parts[0]} ${parts[1]}${parts[2]}`);
+    else if (parts.length === 4) {
+      out.push(`${parts[0]} ${parts[1]}${parts[2]}${parts[3]}`);
+      out.push(`${parts[0]}${parts[1]} ${parts[2]}${parts[3]}`);
+    }
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * Phonetic key for name tokens (Metaphone-style with transliteration equivalences such as
+ * Mohamed/Muhammad, Zhang/Chang, Smith/Smyth, Yusuf/Iusuf) used alongside 2-char prefixes in indexList().
+ */
+export function phoneticKey(word: string): string {
+  let w = String(word || '').toLowerCase().replace(/[^a-z]/g, '');
+  if (!w) return '';
+  w = w
+    .replace(/^zh/, 'C')
+    .replace(/^kn|^gn|^pn|^ae|^wr/, (m) => m.slice(1))
+    .replace(/^wh/, 'w')
+    .replace(/^x/, 's')
+    .replace(/ph/g, 'f')
+    .replace(/kh/g, 'k')
+    .replace(/sch|sh/g, 'S')
+    .replace(/ch|zh/g, 'C')
+    .replace(/th/g, 't')
+    .replace(/qu/g, 'k')
+    .replace(/ck/g, 'k')
+    .replace(/gh(?=$|[^aeiou])/g, '')
+    .replace(/gh/g, 'g')
+    .replace(/c(?=[eiy])/g, 's')
+    .replace(/c/g, 'k')
+    .replace(/d|t/g, 'T')
+    .replace(/v|w/g, 'V')
+    .replace(/z/g, 's')
+    .replace(/q/g, 'k')
+    .replace(/x/g, 'KS');
+  const first = w[0];
+  let rest = w.slice(1).replace(/[aeiouy]/g, '');
+  // Keep initial vowel/glide distinction collapsed for transliterated initials (A/E/I/O/U/Y -> A, except keep consonant)
+  const head = /[aeiouy]/.test(first) ? 'A' : first.toUpperCase();
+  const raw = (head + rest.toUpperCase()).replace(/(.)\1+/g, '$1');
+  return raw.slice(0, 6);
 }
 
 /** The words of a name that identify it. */
@@ -94,9 +471,20 @@ export function nameScore(a: string[], b: string[]): number {
     let best = 0, at = -1;
     for (let j = 0; j < l.length; j++) {
       if (used.has(j)) continue;
-      // short words must be equal; longer ones may differ by a letter or two, not by a whole syllable (Smith, Smithson)
-      const v = w.length <= 3 || l[j].length <= 3 ? (w === l[j] ? 1 : 0)
-        : Math.abs(w.length - l[j].length) > Math.max(1, Math.floor(Math.min(w.length, l[j].length) / 4)) ? 0 : jaroWinkler(w, l[j]);
+      // short words must be equal; longer ones may differ by a letter or two (or share a phonetic transliteration key), not by a whole syllable (Smith, Smithson)
+      let v = 0;
+      if (w.length <= 3 || l[j].length <= 3) {
+        v = w === l[j] ? 1 : 0;
+      } else {
+        const jw = jaroWinkler(w, l[j]);
+        const ph = phoneticKey(w);
+        const samePh = ph.length >= 3 && ph === phoneticKey(l[j]);
+        if (samePh && jw >= 0.70) {
+          v = Math.max(jw, 0.95);
+        } else if (Math.abs(w.length - l[j].length) <= Math.max(1, Math.floor(Math.min(w.length, l[j].length) / 4))) {
+          v = jw;
+        }
+      }
       if (v > best) { best = v; at = j; }
     }
     if (best < WORD_MIN) return 0;
@@ -106,21 +494,23 @@ export function nameScore(a: string[], b: string[]): number {
   return score >= NAME_MIN ? score : 0;
 }
 
-/** A list ready to screen against: each name's words, and the names by the first two letters of each word. */
-export interface ListIndex { names: readonly ListedName[]; words: string[][]; byPrefix: Map<string, number[]> }
+/** A list ready to screen against: each name's words, indexed by 2-char prefixes and phonetic keys. */
+export interface ListIndex { names: readonly ListedName[]; words: string[][]; byPrefix: Map<string, number[]>; byPhonetic?: Map<string, number[]> }
 export function indexList(names: readonly ListedName[]): ListIndex {
-  const words: string[][] = [], byPrefix = new Map<string, number[]>();
+  const words: string[][] = [], byPrefix = new Map<string, number[]>(), byPhonetic = new Map<string, number[]>();
   names.forEach((n, i) => {
     const w = tokens(n.norm); words.push(w);
     for (const p of new Set(w.map((x) => x.slice(0, 2)))) { let a = byPrefix.get(p); if (!a) byPrefix.set(p, (a = [])); a.push(i); }
+    for (const ph of new Set(w.filter((x) => x.length >= 4).map(phoneticKey).filter(Boolean))) {
+      let a = byPhonetic.get(ph); if (!a) byPhonetic.set(ph, (a = [])); a.push(i);
+    }
   });
-  return { names, words, byPrefix };
+  return { names, words, byPrefix, byPhonetic };
 }
 
 /**
- * The listed names a creator's names match, each with whether a country matches too (then it is for review). Only names
- * sharing the first two letters of a word with the creator's name are compared (close words almost always do, and a
- * match needs every word of the shorter name to be close).
+ * The listed names a creator's names match, each with whether a country matches too (then it is for review).
+ * Candidate rows share either a 2-char word prefix or a phonetic key with the creator's name.
  */
 export function screen(list: readonly ListedName[] | ListIndex, who: { names: string[]; countries: string[]; etype: EntryType }): Match[] {
   const ix = Array.isArray(list) ? indexList(list as readonly ListedName[]) : (list as ListIndex);
@@ -129,9 +519,16 @@ export function screen(list: readonly ListedName[] | ListIndex, who: { names: st
   const best = new Map<string, Match>();
   for (const m of mine) {
     const seen = new Set<number>();
-    for (const p of new Set(m.t.map((x) => x.slice(0, 2)))) for (const i of ix.byPrefix.get(p) || []) {
-      if (seen.has(i)) continue;
-      seen.add(i);
+    const candidates: number[] = [];
+    for (const p of new Set(m.t.map((x) => x.slice(0, 2)))) {
+      for (const i of ix.byPrefix.get(p) || []) if (!seen.has(i)) { seen.add(i); candidates.push(i); }
+    }
+    if (ix.byPhonetic) {
+      for (const ph of new Set(m.t.filter((x) => x.length >= 4).map(phoneticKey).filter(Boolean))) {
+        for (const i of ix.byPhonetic.get(ph) || []) if (!seen.has(i)) { seen.add(i); candidates.push(i); }
+      }
+    }
+    for (const i of candidates) {
       const e = ix.names[i];
       if (e.etype !== who.etype && e.etype !== 'any') continue;
       const score = nameScore(m.t, ix.words[i]);
@@ -185,6 +582,43 @@ export function countryCode(name: string): string | null {
   if (!n) return null;
   const idx = countryIndex();
   return idx.get(n) ?? idx.get('region ' + n) ?? null;
+}
+
+const ALPHA3_TO_2: Record<string, string> = {
+  AFG: 'AF', ALA: 'AX', ALB: 'AL', DZA: 'DZ', ASM: 'AS', AND: 'AD', AGO: 'AO', AIA: 'AI', ATA: 'AQ', ATG: 'AG',
+  ARG: 'AR', ARM: 'AM', ABW: 'AW', AUS: 'AU', AUT: 'AT', AZE: 'AZ', BHS: 'BS', BHR: 'BH', BGD: 'BD', BRB: 'BB',
+  BLR: 'BY', BEL: 'BE', BLZ: 'BZ', BEN: 'BJ', BMU: 'BM', BTN: 'BT', BOL: 'BO', BES: 'BQ', BIH: 'BA', BWA: 'BW',
+  BVT: 'BV', BRA: 'BR', IOT: 'IO', BRN: 'BN', BGR: 'BG', BFA: 'BF', BDI: 'BI', CPV: 'CV', KHM: 'KH', CMR: 'CM',
+  CAN: 'CA', CYM: 'KY', CAF: 'CF', TCD: 'TD', CHL: 'CL', CHN: 'CN', CXR: 'CX', CCK: 'CC', COL: 'CO', COM: 'KM',
+  COG: 'CG', COD: 'CD', COK: 'CK', CRI: 'CR', CIV: 'CI', HRV: 'HR', CUB: 'CU', CUW: 'CW', CYP: 'CY', CZE: 'CZ',
+  DNK: 'DK', DJI: 'DJ', DMA: 'DM', DOM: 'DO', ECU: 'EC', EGY: 'EG', SLV: 'SV', GNQ: 'GQ', ERI: 'ER', EST: 'EE',
+  SWZ: 'SZ', ETH: 'ET', FLK: 'FK', FRO: 'FO', FJI: 'FJ', FIN: 'FI', FRA: 'FR', GUF: 'GF', PYF: 'PF', ATF: 'TF',
+  GAB: 'GA', GMB: 'GM', GEO: 'GE', DEU: 'DE', GHA: 'GH', GIB: 'GI', GRC: 'GR', GRL: 'GL', GRD: 'GD', GLP: 'GP',
+  GUM: 'GU', GTM: 'GT', GGY: 'GG', GIN: 'GN', GNB: 'GW', GUY: 'GY', HTI: 'HT', HMD: 'HM', VAT: 'VA', HND: 'HN',
+  HKG: 'HK', HUN: 'HU', ISL: 'IS', IND: 'IN', IDN: 'ID', IRN: 'IR', IRQ: 'IQ', IRL: 'IE', IMN: 'IM', ISR: 'IL',
+  ITA: 'IT', JAM: 'JM', JPN: 'JP', JEY: 'JE', JOR: 'JO', KAZ: 'KZ', KEN: 'KE', KIR: 'KI', PRK: 'KP', KOR: 'KR',
+  KWT: 'KW', KGZ: 'KG', LAO: 'LA', LVA: 'LV', LBN: 'LB', LSO: 'LS', LBR: 'LR', LBY: 'LY', LIE: 'LI', LTU: 'LT',
+  LUX: 'LU', MAC: 'MO', MDG: 'MG', MWI: 'MW', MYS: 'MY', MDV: 'MV', MLI: 'ML', MLT: 'MT', MHL: 'MH', MTQ: 'MQ',
+  MRT: 'MR', MUS: 'MU', MYT: 'YT', MEX: 'MX', FSM: 'FM', MDA: 'MD', MCO: 'MC', MNG: 'MN', MNE: 'ME', MSR: 'MS',
+  MAR: 'MA', MOZ: 'MZ', MMR: 'MM', NAM: 'NA', NRU: 'NR', NPL: 'NP', NLD: 'NL', NCL: 'NC', NZL: 'NZ', NIC: 'NI',
+  NER: 'NE', NGA: 'NG', NIU: 'NU', NFK: 'NF', MKD: 'MK', MNP: 'MP', NOR: 'NO', OMN: 'OM', PAK: 'PK', PLW: 'PW',
+  PSE: 'PS', PAN: 'PA', PNG: 'PG', PRY: 'PY', PER: 'PE', PHL: 'PH', PCN: 'PN', POL: 'PL', PRT: 'PT', PRI: 'PR',
+  QAT: 'QA', REU: 'RE', ROU: 'RO', RUS: 'RU', RWA: 'RW', BLM: 'BL', SHN: 'SH', KNA: 'KN', LCA: 'LC', MAF: 'MF',
+  SPM: 'PM', VCT: 'VC', WSM: 'WS', SMR: 'SM', STP: 'ST', SAU: 'SA', SEN: 'SN', SRB: 'RS', SYC: 'SC', SLE: 'SL',
+  SGP: 'SG', SXM: 'SX', SVK: 'SK', SVN: 'SI', SLB: 'SB', SOM: 'SO', ZAF: 'ZA', SGS: 'GS', SSD: 'SS', ESP: 'ES',
+  LKA: 'LK', SDN: 'SD', SUR: 'SR', SJM: 'SJ', SWE: 'SE', CHE: 'CH', SYR: 'SY', TWN: 'TW', TJK: 'TJ', TZA: 'TZ',
+  THA: 'TH', TLS: 'TL', TGO: 'TG', TKL: 'TK', TON: 'TO', TTO: 'TT', TUN: 'TN', TUR: 'TR', TKM: 'TM', TCA: 'TC',
+  TUV: 'TV', UGA: 'UG', UKR: 'UA', ARE: 'AE', GBR: 'GB', USA: 'US', UMI: 'UM', URY: 'UY', UZB: 'UZ', VUT: 'VU',
+  VEN: 'VE', VNM: 'VN', VGB: 'VG', VIR: 'VI', WLF: 'WF', ESH: 'EH', YEM: 'YE', ZMB: 'ZM', ZWE: 'ZW', XKX: 'XK',
+};
+
+/** Converts an ISO alpha-2, ISO alpha-3 (e.g. from Didit issuing_state), or country name into an uppercase alpha-2 code. */
+export function toAlpha2(v: string | null | undefined): string | null {
+  const s = String(v || '').trim().toUpperCase();
+  if (!s) return null;
+  if (/^[A-Z]{2}$/.test(s)) return s;
+  if (/^[A-Z]{3}$/.test(s)) return ALPHA3_TO_2[s] || null;
+  return countryCode(s);
 }
 
 /** Countries an entry's remarks tie it to: nationality, citizenship, place of birth, registration. */

@@ -11,11 +11,18 @@
 (function () {
   'use strict';
   var cfg = window.__GCP_CONFIG || null;
+  var cs = null, prev = null;
+  try { cs = document.currentScript; prev = cs && cs.previousElementSibling; } catch (e) { /* not in a document */ }
+  var vAttr = cs && cs.getAttribute ? cs.getAttribute('data-v') : null;
+  try { if (cs && cs.removeAttribute) cs.removeAttribute('data-v'); } catch (e) {}
+  var vCap = window.__GCP_V;
+  try { delete window.__GCP_V; } catch (e) { window.__GCP_V = undefined; }
   // the config carries the player's play token: keep it inside the SDK, out of reach of the page's own scripts
   try { delete window.__GCP_CONFIG; } catch (e) { window.__GCP_CONFIG = undefined; }
-  try { var cs = document.currentScript, prev = cs && cs.previousElementSibling; if (prev && prev.tagName === 'SCRIPT' && prev.textContent.indexOf('__GCP_CONFIG') >= 0) prev.remove(); } catch (e) { /* not in a document */ }
+  try { if (prev && prev.tagName === 'SCRIPT' && prev.textContent.indexOf('__GCP_CONFIG') >= 0) prev.remove(); } catch (e) { /* not in a document */ }
   var standalone = !cfg;           // opened outside the platform (local file / local dev server)
   if (standalone) cfg = { api: '', token: '', gameId: 'local', version: 0, env: 'local', base: '', player: { id: 'local', name: 'Player' }, kind: 'owner', session: 'local' };
+  var isVerify = !standalone && (cfg.kind === 'verify' || (typeof vCap === 'string' && vCap.length >= 16 && vAttr === vCap));
   // Where the game runs outside HearthCade (2.18.0): 'youtube' inside a YouTube Playables package the platform exported
   // (src/youtube-export.ts sets window.__GCP_HOST and loads YouTube's SDK first). The SDK then makes no network calls of
   // its own and speaks to YouTube instead: ready, pause, sound, language, cloud save and score (see "YouTube Playables").
@@ -610,7 +617,7 @@
   function tokenExp(tk) { try { return JSON.parse(atob(String(tk).split('.')[0].replace(/-/g, '+').replace(/_/g, '/'))).x * 1000; } catch (e) { return 0; } }
   // Tokens last 30 minutes (the platform's src/routes/rt.ts), so this runs about twice an hour. One request at a time.
   var renewing = null;
-  function renewable() { return !standalone && !ended && !!cfg.token && cfg.kind !== 'verify' && !trial; }
+  function renewable() { return !standalone && !ended && !!cfg.token && !isVerify && !trial; }
   function stale() { var x = renewable() && tokenExp(cfg.token); return !!x && x - Date.now() < 5000; }
   function renew() {
     if (!renewable()) return Promise.resolve();
@@ -623,7 +630,7 @@
     return renewing;
   }
   function renewIfDue() { var x = renewable() && tokenExp(cfg.token); if (x && x - Date.now() < 15 * 60000) renew(); }
-  if (!standalone && cfg.kind !== 'verify') {
+  if (!standalone && !isVerify) {
     setInterval(renewIfDue, 60000);
     // timers sleep with the page: on waking (back in front, back from the back-forward cache, back online) at once
     try {
@@ -2170,13 +2177,13 @@
   // 'join' event; GCP.match.join(join) then enters the lobby. presence.set({ detail, joinable: match }) says what the
   // player is doing ("Private court, 3 of 8") and offers friends a place. Guests, the verifier and a game opened outside
   // the platform have no friends: list() gives [] and invite() a refusal with a code.
-  var friendsOk = !standalone && !!(cfg.player && cfg.player.id) && !/^guest_/.test(String(cfg.player.id)) && cfg.kind !== 'verify';
+  var friendsOk = !standalone && !!(cfg.player && cfg.player.id) && !/^guest_/.test(String(cfg.player.id)) && !isVerify;
   var FR = { fns: { change: [], join: [], answer: [] } };
   function frEmit(type, a) { (FR.fns[type] || []).slice().forEach(function (fn) { try { fn(a); } catch (e) { console.error(e); } }); }
   function lobbyOf(m) { return m && typeof m === 'object' && typeof m.lobby === 'string' ? m.lobby : null; }
   function cleanLabel(v) { return v == null ? undefined : String(v).slice(0, 60); }
   function frApi(body) {
-    if (!friendsOk) return Promise.resolve({ ok: false, code: standalone ? 'standalone' : cfg.kind === 'verify' ? 'verify' : 'guest', error: standalone ? 'Friends need the platform: open the game from its page.' : 'Sign in to play with friends.' });
+    if (!friendsOk) return Promise.resolve({ ok: false, code: standalone ? 'standalone' : isVerify ? 'verify' : 'guest', error: standalone ? 'Friends need the platform: open the game from its page.' : 'Sign in to play with friends.' });
     return fetch(cfg.api + '/api/rt/friends', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify(Object.assign({ t: cfg.token }, body)) })
       .then(function (r) { return r.json().then(function (j) { if (!r.ok) { if (r.status === 401 && j.code === 'session_ended') sessionEnded(j); return { ok: false, code: j.code || 'error', error: j.error || ('HTTP ' + r.status) }; } return j; }); })
       .catch(function (e) { return { ok: false, code: 'network', error: String(e && e.message || e) }; });
@@ -2376,7 +2383,7 @@
           (guest, levels_off, bad_title, not_allowed, too_big, too_many, rate_limited…). */
       publish: function (o) {
         o = o || {};
-        if (!canShare) return Promise.resolve({ ok: false, code: standalone ? 'standalone' : cfg.kind === 'verify' ? 'verify' : 'guest', error: standalone ? 'Shared levels need the platform: open the game from its page.' : 'Sign in to share levels.' });
+        if (!canShare) return Promise.resolve({ ok: false, code: standalone ? 'standalone' : isVerify ? 'verify' : 'guest', error: standalone ? 'Shared levels need the platform: open the game from its page.' : 'Sign in to share levels.' });
         var b = { op: 'publish', title: o.title, description: o.description, data: o.data }; if (o.id) b.id = String(o.id);
         return lvApi(b);
       },

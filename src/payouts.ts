@@ -19,10 +19,11 @@ import { safetyGate } from './safety';
 import { CURRENCY, gbp } from './money';
 import { TRANSFER_REFERENCE, transferDetails, WiseNoBalanceOption, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseRecipient, type WiseVerification } from './wise';
 import { now, rid } from './util';
-import { moneyAlertMail, payoutActionMail, payoutWaitMail } from './mail';
+import { moneyAlertMail, notifyAdmins, payoutActionMail, payoutWaitMail } from './mail';
 import { keyMode as stripeKeyMode } from './stripe-sandbox';
 import { acquire, release, renew, type Lease } from './locks';
-import { sanctionsHold, screenCreator, type SanctionsStatus } from './sanctions';
+import { aiNameMatch, sanctionsHold, screenCreator, type SanctionsStatus } from './sanctions';
+import { hasNonLatin, transliterateToLatin } from './sanctions-core';
 
 export const TAX_FORMS = ['W-9', 'W-8BEN', 'W-8BEN-E'] as const;
 export type TaxForm = typeof TAX_FORMS[number];
@@ -138,6 +139,9 @@ export function checkProfile(b: Record<string, unknown>, s: ProfileSettings = {}
   const tax_form = TAX_FORMS.find((f) => f === b.tax_form);
   const currency = String(b.currency || '').trim().toUpperCase();
   if (legal_name.length < 2 || legal_name.length > 140) throw bad('Enter your full legal name (or your company\'s), as on your bank account.');
+  if (!/\p{Script=Latin}/u.test(legal_name.normalize('NFKD')) || hasNonLatin(legal_name)) {
+    throw new AppError(409, "Enter your full legal name (or your company's) in Latin letters, as on your payout account or passport.", 'latin_legal_name');
+  }
   if (!entity) throw bad('Choose whether you are paid as an individual or a company.');
   if (!/^[A-Z]{2}$/.test(country)) throw bad('Choose your country of tax residence.');
   if (NO_PAYOUT_COUNTRIES.includes(country)) throw new AppError(409, 'We cannot pay creators resident in this country.', 'payout_country');
@@ -175,6 +179,9 @@ export async function setProfile(env: Env, userId: string, b: Record<string, unk
         tier2_status = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 THEN tier2_status ELSE 'none' END,
         tier2_ref = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 THEN tier2_ref ELSE NULL END,
         tier2_at = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 THEN tier2_at ELSE NULL END,
+        transliterated_name = CASE WHEN legal_name = ?2 THEN transliterated_name ELSE NULL END,
+        name_check_status = CASE WHEN legal_name = ?2 THEN name_check_status ELSE NULL END,
+        name_check_note = CASE WHEN legal_name = ?2 THEN name_check_note ELSE NULL END,
         legal_name = ?2, entity = ?3, country = ?4, tax_form = ?5, currency = ?6, agreement_version = ?7, agreement_accepted_at = ?8, updated_at = ?8
       WHERE payout_profiles.payout_locked_at IS NULL AND NOT EXISTS (SELECT 1 FROM final_settlements s WHERE s.user_id = ?1 AND s.status = 'open')`)
     .bind(userId, legal_name, entity, country, tax_form, currency, AGREEMENT_VERSION, t).run();
@@ -438,7 +445,8 @@ export async function applyRecipient(env: Env, s: RecipientSettings, userId: str
   await env.DB.batch([
     env.DB.prepare(`UPDATE payout_profiles SET wise_recipient_id = ?, recipient_currency = ?, recipient_type = ?, recipient_summary = ?, recipient_verified_at = ?, recipient_usable_at = ?,
         recipient_country = ?, recipient_holder = ?, recipient_last4 = ?, verification_type = ?, verification_outcome = ?, verification_resolved_name = ?, verification_status = ?, verification_attempts = ?,
-        fallback_doc_reviewed_at = NULL, fallback_doc_reviewed_by = NULL, recipient_hash = ?, recipient_accept_required = ?, recipient_accept_quote = ?, updated_at = ? WHERE user_id = ?
+        fallback_doc_reviewed_at = NULL, fallback_doc_reviewed_by = NULL, recipient_hash = ?, recipient_accept_required = ?, recipient_accept_quote = ?,
+        transliterated_name = NULL, name_check_status = NULL, name_check_note = NULL, updated_at = ? WHERE user_id = ?
         AND COALESCE(wise_recipient_id, '') = COALESCE(?, '') AND legal_name = ? AND upper(currency) = ? AND payout_locked_at IS NULL
         AND NOT EXISTS (SELECT 1 FROM final_settlements s WHERE s.user_id = payout_profiles.user_id AND s.status = 'open')`)
       .bind(r.id, r.currency, r.type, summary.slice(0, 80), t, usable, r.country, p!.legal_name, last4, v.type, v.outcome, v.resolved, v.status, attempts, r.accountHash ?? null,
@@ -462,8 +470,56 @@ export async function applyRecipient(env: Env, s: RecipientSettings, userId: str
   if (old && old !== r.id) await retireRecipients(env, api).catch((err) => console.error('recipient deactivation failed', (err as Error).message));
   if (changed) await payoutActionMail(env, userId, 'account_changed', { until: usable }).catch((err) => console.error('payout account mail failed', err));
   await enqueueRisk(env, userId, 'payout account');
-  // the names on the new account are screened at once; a match only holds withdrawals (src/sanctions.ts)
-  await screenCreator(env, userId, 'bind').catch((err) => console.error('sanctions screening at bind failed', (err as Error).message));
+  // the names on the new account are screened at once; a match only holds withdrawals (src/sanctions.ts).
+  // If Wise returned review solely because resolvedName is in a non-Latin script, transliterate + Workers AI name_match
+  // and upgrade verification_status to 'passed' when name_match === 'match' and sanctions_status === 'clear'.
+  const nonLatinResolved = v.status === 'review' && v.outcome === 'SUCCESS' && !r.verifications.some((x) => x.requiresAcceptance) && !!v.resolved && hasNonLatin(v.resolved);
+  const sx = await screenCreator(env, userId, 'bind').catch((err) => { console.error('sanctions screening at bind failed', (err as Error).message); return null; });
+  if (nonLatinResolved) {
+    let nameCheckStatus = sx?.nameCheckStatus ?? null;
+    if (!sx?.screened) {
+      const tr = transliterateToLatin(v.resolved!);
+      const transliteratedName = tr.text || null;
+      let nameCheckNote: string | null = null;
+      if (!tr.testable) {
+        nameCheckStatus = 'uncertain';
+        nameCheckNote = `Untestable script (${tr.script})`;
+      } else {
+        const ai = await aiNameMatch(env, { legalName: p!.legal_name, localName: v.resolved!, transliteratedName: tr.text, entityType: p!.entity === 'company' ? 'entity' : 'individual' });
+        if (ai) {
+          nameCheckStatus = ai.verdict === 'match' ? 'matched' : ai.verdict;
+          nameCheckNote = ai.note || null;
+        } else if (sameName(tr.text, p!.legal_name)) {
+          nameCheckStatus = 'matched';
+          nameCheckNote = 'Normalized transliteration match';
+        } else {
+          nameCheckStatus = 'uncertain';
+          nameCheckNote = 'AI unavailable for non-Latin name check';
+        }
+      }
+      await env.DB.prepare('UPDATE payout_profiles SET transliterated_name = ?, name_check_status = ?, name_check_note = ? WHERE user_id = ?')
+        .bind(transliteratedName, nameCheckStatus, nameCheckNote, userId).run();
+    }
+    if (nameCheckStatus === 'matched' && sx?.status === 'clear') {
+      await env.DB.batch([
+        env.DB.prepare("UPDATE payout_profiles SET verification_status = 'passed' WHERE user_id = ? AND wise_recipient_id = ? AND recipient_verified_at = ?").bind(userId, r.id, t),
+        env.DB.prepare("UPDATE payout_recipients SET verification_status = 'passed' WHERE id = ? AND user_id = ?").bind(r.id, userId),
+      ]);
+    } else {
+      await notifyAdmins(env, {
+        category: 'money',
+        kind: 'recipient_name_review',
+        subject: 'Payout recipient non-Latin name needs review',
+        lines: [
+          `Creator ${userId}: payout account returned "${v.resolved}" for legal name "${p!.legal_name}" (${type}, ${currency}).`,
+          `Name check: ${nameCheckStatus || 'unverified'}; sanctions status: ${sx?.status || 'unscreened'}.`,
+          'Review in Admin, Payouts before allowing withdrawals.',
+        ],
+        dedupeKey: `recipient_review:${userId}:${r.id}`,
+        cooldownMs: 3600_000,
+      }).catch(() => 0);
+    }
+  }
   return (await profileOf(env, userId))!;
 }
 

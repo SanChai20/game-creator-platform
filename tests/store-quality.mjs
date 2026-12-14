@@ -45,8 +45,10 @@ let playN = 0;
 function players(db, id, list, o = {}) {   // [seconds, sessions, days between first and last]; o.kind: their live sessions' kind, o.prefix: user ids
   list.forEach(([sec, ses, days], i) => {
     const uid = `${o.prefix || 'p'}${i}`;
+    db.sql.prepare("INSERT OR IGNORE INTO users (id, email, name, pw_hash, status, email_verified_at, created_at) VALUES (?, ?, ?, 'x', ?, ?, ?)")
+      .run(uid, `${uid}@x.test`, uid, o.status || 'active', o.verifiedAt === undefined ? 0 : o.verifiedAt, o.createdAt === undefined ? 0 : o.createdAt);
     db.sql.prepare('INSERT INTO player_games (project_id, user_id, first_at, last_at, sessions, seconds) VALUES (?, ?, ?, ?, ?, ?)').run(id, uid, T - 5 * DAY, T - 5 * DAY + days * DAY, ses, sec);
-    db.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES (?, ?, 1, 'live', ?, ?, ?, ?)").run('pl' + ++playN, id, uid, o.kind || 'player', T - 5 * DAY, T - 5 * DAY);
+    db.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, counted) VALUES (?, ?, 1, 'live', ?, ?, ?, ?, ?)").run('pl' + ++playN, id, uid, o.kind || 'player', T - 5 * DAY, T - 5 * DAY, o.counted ?? 1);
   });
 }
 
@@ -214,4 +216,19 @@ test('PR-0E: autoHide sends immediate moneyAlertMail once when auto-hidden and d
   const r2 = await Q.autoHide(env, S, row(db, id), T + 1000);
   assert.equal(r2.hidden, true);
   assert.equal(sent.filter((m) => m.to === 'adm@x.test').length, 1, 'no duplicate alert when already hidden');
+});
+
+test('PR-1B: uncounted plays and inactive/untrusted reporters cannot trigger autoHide', async () => {
+  const { db, env } = world();
+  const id = game(db, { live: 1 });
+  const p = row(db, id);
+  // 5 uncounted players (counted = 0)
+  players(db, id, Array.from({ length: 5 }, () => [100, 1, 0]), { prefix: 'uc', counted: 0 });
+  // 5 suspended reporters with counted = 1
+  players(db, id, Array.from({ length: 5 }, () => [100, 1, 0]), { prefix: 'su', status: 'suspended', counted: 1 });
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await Q.fileReport(env, S, p, 'uc' + i, 'broken', '', T)).hidden, false);
+    assert.equal((await Q.fileReport(env, S, p, 'su' + i, 'broken', '', T)).hidden, false);
+  }
+  assert.equal(row(db, id).hidden_at, null);
 });

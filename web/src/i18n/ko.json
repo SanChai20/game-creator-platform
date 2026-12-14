@@ -7005,5 +7005,9 @@
   "Could not translate this right now. Try again later.": "지금은 번역할 수 없습니다. 잠시 후 다시 시도하세요.",
   "Translation is not available right now. Try again later.": "지금은 번역을 사용할 수 없습니다. 잠시 후 다시 시도하세요.",
   "Data is read only: it never shows money.": "데이터는 읽기 전용입니다. 금액은 전혀 포함하지 않습니다.",
-  "Only the owner gives finance edit.": "재무 편집 권한은 소유자만 줄 수 있습니다."
+  "Only the owner gives finance edit.": "재무 편집 권한은 소유자만 줄 수 있습니다.",
+  "Enter your full legal name (or your company's) in Latin letters, as on your payout account or passport.": "정산 계좌 또는 여권에 표시된 대로 법적 성명(또는 회사명)을 라틴 문자로 입력하세요.",
+  "Your account has no open restriction to appeal.": "현재 이의를 제기할 수 있는 제한 사항이 없습니다.",
+  "You cannot use codes or keys on this account.": "이 계정에서는 코드나 키를 사용할 수 없습니다.",
+  "This code cannot be used because an earlier account with your details was recently closed.": "동일한 정보의 이전 계정이 최근에 해지되어 이 코드를 사용할 수 없습니다."
 }

@@ -71,8 +71,8 @@ async function insertSession(env: Env, req: Request, userId: string, method: 'em
 /** A keyed hash of the address a request came from, for the buyer–creator link check (v7.5 §3.1). The address itself is
  *  never stored. */
 export async function ipHash(env: Pick<Env, 'SESSION_SECRET'>, req: Request): Promise<string | null> {
-  const ip = req.headers.get('cf-connecting-ip');
-  return ip ? (await sha256(`ip:${env.SESSION_SECRET || ''}:${ip}`)).slice(0, 32) : null;
+  const ip = req.headers.get('cf-connecting-ip')?.trim();
+  return ip ? (await sha256(`ip:${env.SESSION_SECRET || ''}:${netOf(ip)}`)).slice(0, 32) : null;
 }
 export async function createSession(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email'): Promise<string> {
   return sessionCookie(req, await insertSession(env, req, userId, method), SESSION_DAYS * 86400);

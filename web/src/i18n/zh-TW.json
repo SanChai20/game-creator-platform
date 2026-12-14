@@ -7026,5 +7026,9 @@
   "Could not translate this right now. Try again later.": "暫時無法翻譯，請稍後再試。",
   "Translation is not available right now. Try again later.": "暫時無法翻譯，請稍後再試。",
   "Data is read only: it never shows money.": "資料只有唯讀：它不含任何金額。",
-  "Only the owner gives finance edit.": "只有擁有者能給出財務可改。"
+  "Only the owner gives finance edit.": "只有擁有者能給出財務可改。",
+  "Enter your full legal name (or your company's) in Latin letters, as on your payout account or passport.": "請使用拉丁字母填寫你的法定全名（或公司名稱），須與收款帳戶或護照一致。",
+  "Your account has no open restriction to appeal.": "你的帳戶目前沒有可申訴的未處理限制。",
+  "You cannot use codes or keys on this account.": "此帳戶無法使用優惠碼或啟用碼。",
+  "This code cannot be used because an earlier account with your details was recently closed.": "由於使用相同資訊的早期帳戶最近已關閉，無法使用此優惠碼。"
 }

@@ -677,3 +677,154 @@ test('retest 2026-12-14: an overturned appeal stopped after its answer is sent a
   await A.riskAction(env, st, 'admin', 'maker', { action: 'answer_appeal', appeal: a.id, outcome: 'overturned', note: 'again' });
   await assert.rejects(A.riskAction(env, st, 'admin', 'maker', { action: 'answer_appeal', appeal: a.id, outcome: 'upheld', note: 'changed my mind' }), /not open/);
 });
+
+// ---- Wave 1 PR-1B Part 2: Risk FP Reduction, Anti-Bypass & Safety Emergency --------------------------------------
+
+test('PR-1B: REDLINE_CATEGORIES includes all 7 serious/money categories', () => {
+  for (const c of ['explicit', 'minors', 'dangerous', 'scam', 'deceptive', 'hate', 'money']) {
+    assert.ok(R.REDLINE_CATEGORIES.has(c), c);
+  }
+  assert.ok(!R.REDLINE_CATEGORIES.has('sexual'));
+});
+
+test('PR-1B: crowded requires >= 3 distinct payers AND (same UA/card OR within 7 days); subsidy_extraction never fires on crowded alone', () => {
+  // CGNAT false positive: 3 payers spread over 60 days, distinct UAs & cards
+  const cgnat = [
+    sale({ payer: 'p1', net: 'cgnat1', ua: 'ua1', card: 'c1', at: T - 5 * DAY, subsidy: 1000 }),
+    sale({ payer: 'p2', net: 'cgnat1', ua: 'ua2', card: 'c2', at: T - 35 * DAY, subsidy: 1000 }),
+    sale({ payer: 'p3', net: 'cgnat1', ua: 'ua3', card: 'c3', at: T - 65 * DAY, subsidy: 1000 }),
+    ...many(2),
+  ];
+  assert.deepEqual(codes(facts({ sales: cgnat })), []);
+
+  // 3 payers within 7 days triggers crowded (linked_weak_cluster), but subsidy_extraction MUST NOT trigger on crowded alone
+  const burst = [
+    sale({ payer: 'p1', net: 'ip1', ua: 'ua1', at: T - 1 * DAY, subsidy: 1000 }),
+    sale({ payer: 'p2', net: 'ip1', ua: 'ua2', at: T - 2 * DAY, subsidy: 1000 }),
+    sale({ payer: 'p3', net: 'ip1', ua: 'ua3', at: T - 3 * DAY, subsidy: 1000 }),
+    sale({ payer: 'p4', net: 'ip1', ua: 'ua4', at: T - 4 * DAY, subsidy: 1000 }),
+    sale({ payer: 'p5', net: 'ip1', ua: 'ua5', at: T - 5 * DAY, subsidy: 1000 }),
+  ];
+  const burstCodes = codes(facts({ sales: burst }));
+  assert.ok(burstCodes.includes('linked_weak_cluster'), 'burst triggers crowded');
+  assert.ok(!burstCodes.includes('subsidy_extraction'), 'subsidy_extraction does not trigger on crowded alone');
+
+  // 5 payers across 30 days (no 3 within 7 days) sharing the same UA triggers crowded
+  const sameUa = [
+    sale({ payer: 'p1', net: 'ip2', ua: 'shared_ua', at: T - 1 * DAY }),
+    sale({ payer: 'p2', net: 'ip2', ua: 'shared_ua', at: T - 9 * DAY }),
+    sale({ payer: 'p3', net: 'ip2', ua: 'shared_ua', at: T - 17 * DAY }),
+    sale({ payer: 'p4', net: 'ip2', ua: 'shared_ua', at: T - 25 * DAY }),
+    sale({ payer: 'p5', net: 'ip2', ua: 'shared_ua', at: T - 29 * DAY }),
+  ];
+  assert.ok(codes(facts({ sales: sameUa })).includes('linked_weak_cluster'));
+});
+
+test('PR-1B: isGhost ignores gifts, refunded, disputed, <= 7d age, and counted > 0', () => {
+  const base = { payerAgeH: 1, playS: 0, payerOther: false, at: T - 8 * DAY };
+  assert.equal(R.isGhost(facts(), sale(base), S), true);
+  assert.equal(R.isGhost(facts(), sale({ ...base, gifted: true }), S), false);
+  assert.equal(R.isGhost(facts(), sale({ ...base, recipient: 'friend1' }), S), false);
+  assert.equal(R.isGhost(facts(), sale({ ...base, refunded: true }), S), false);
+  assert.equal(R.isGhost(facts(), sale({ ...base, disputed: true }), S), false);
+  assert.equal(R.isGhost(facts(), sale({ ...base, at: T - 7 * DAY }), S), false);
+  assert.equal(R.isGhost(facts(), sale({ ...base, counted: 1 }), S), false);
+});
+
+test('PR-1B: value_transfer includes skill_purchases and enforces < 300s play grace', () => {
+  // skill_purchases laundering
+  const skillWash = many(4, { item: 'skill', payer: 'mule', recipient: 'mule', price: 9999, playS: 0 });
+  assert.ok(codes(facts({ sales: skillWash })).includes('value_transfer'));
+  // play grace: >= 300s played does not trigger value_transfer
+  const played = many(4, { payer: 'fan1', price: 9999, playS: 300 });
+  assert.ok(!codes(facts({ sales: played })).includes('value_transfer'));
+});
+
+test('PR-1B: third_party_payout uses stable key and excludes ACCOUNT_EXISTENCE FAILURE', async () => {
+  const f = facts({ nameMismatches: 2 });
+  const sg = R.signalsFor(f, S).find((s) => s.code === 'third_party_payout');
+  assert.deepEqual(sg?.keys, ['third_party_payout']);
+
+  const env = await world(2);
+  env.DB.sql.exec(`INSERT INTO payout_recipients (id, user_id, type, holder, country, currency, last4, verification_type, verification_outcome, verification_status, created_at)
+    VALUES ('r1', 'maker', 'iban', 'M', 'DE', 'EUR', '1111', 'ACCOUNT_EXISTENCE', 'FAILURE', 'blocked', ${Date.now()}),
+           ('r2', 'maker', 'iban', 'M', 'DE', 'EUR', '2222', 'ACCOUNT_EXISTENCE', 'FAILURE', 'blocked', ${Date.now()})`);
+  const loaded = await R.loadFacts(env, 'maker');
+  assert.equal(loaded.nameMismatches, 0, 'ACCOUNT_EXISTENCE FAILURE is not a name mismatch');
+});
+
+test('PR-1B: loadFacts batches buyer history, computes dynamic buyer_account_age_h, matches payments disputes and dual h:/n: risk_bans', async () => {
+  const env = await world(3);
+  const nowMs = Date.now();
+  env.DB.sql.exec(`INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('dyn', 'd@x.test', 'Dyn', '', 'user', 'active', ${nowMs - 5 * 3600000})`);
+  env.DB.sql.exec(`INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, status, provider, provider_ref, currency, created_at, buyer_account_age_h)
+    VALUES ('p_dyn', 'dyn', 'g1', 'maker', 1000, 150, 850, 'paid', 'stripe', 'cs_dyn', 'gbp', ${nowMs}, NULL)`);
+  env.DB.sql.exec(`INSERT INTO payments (id, user_id, kind, amount_cents, currency, provider, provider_ref, status, created_at)
+    VALUES ('pay_disp', 'maker', 'creator_fee', 2000, 'gbp', 'stripe', 'cs_disp', 'disputed', ${nowMs - 1000})`);
+  env.DB.sql.exec(`INSERT INTO payout_recipients (id, user_id, type, recipient_hash, holder, country, currency, last4, created_at, deactivated_at)
+    VALUES ('r_old', 'maker', 'sort_code', 'h_new', 'Banned Person', 'GB', 'GBP', '9999', ${nowMs - 1000}, ${nowMs - 500})`);
+  env.DB.sql.exec(`INSERT INTO risk_bans (kind, value, creator_id, reason, at) VALUES ('recipient', 'n:banned person|GB|GBP|9999', 'evil_old', 'fraud', ${nowMs - 5000})`);
+  const loaded = await R.loadFacts(env, 'maker', nowMs);
+  assert.equal(loaded.sales.find((s) => s.id === 'p_dyn')?.payerAgeH, 5);
+  assert.deepEqual(loaded.ownPaymentFraud, ['pay_disp']);
+  assert.deepEqual(loaded.closedRelink, ['evil_old']);
+});
+
+test('PR-1B: updateCase opens case for held sale even when !prev && !live.length, and fileAppeal rejects when no restriction', async () => {
+  const env = await world(2);
+  await assert.rejects(R.fileAppeal(env, PAY, 'maker', 'Please review my account even though nothing is held.'), (e) => e.status === 409 && e.code === 'appeal_not_needed');
+  await buy(env, 0);
+  const pid = env.DB.sql.prepare('SELECT id FROM purchases').get().id;
+  await E.holdSale(env, 'game', pid, 'buyer and creator share a network or device');
+  await R.updateCase(env, 'maker', null, PAY);
+  const kase = env.DB.sql.prepare("SELECT * FROM risk_cases WHERE creator_id = 'maker'").get();
+  assert.ok(kase, 'risk_cases row created for held sale');
+  assert.ok(kase.review_due_at != null, 'SLA review_due_at set for held sale');
+});
+
+test('PR-1B: confirmFinding(offplatform) triggers takedownGame(offplatform_money) and refundAsFraud skips disputed/refunding', async () => {
+  const env = await world(3);
+  for (let i = 0; i < 3; i++) await buy(env, i);
+  const r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'offplatform', game: 'g1', note: 'links to external checkout' });
+  assert.equal(r.category, 'offplatform_money');
+  const g = env.DB.sql.prepare("SELECT status, takedown_category FROM projects WHERE id = 'g1'").get();
+  assert.deepEqual([g.status, g.takedown_category], ['offline', 'offplatform_money']);
+  assert.equal(held(env), 3);
+
+  const p0 = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_0'").get().id;
+  const p1 = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_1'").get().id;
+  env.DB.sql.exec(`UPDATE purchases SET dispute_open_at = 123 WHERE id = '${p0}'`);
+  env.DB.sql.exec(`UPDATE purchases SET status = 'refunding' WHERE id = '${p1}'`);
+  assert.equal(await A.refundAsFraud(env, { item: 'game', id: p0 }, 'admin'), false);
+  assert.equal(await A.refundAsFraud(env, { item: 'game', id: p1 }, 'admin'), false);
+});
+
+test('PR-1B: ipHash normalizes IPv6 /128, settings allows 4000 chars for ai_models, and emergencyStopSafety locks payouts', async () => {
+  const { ipHash } = await import('../src/auth.ts');
+  const { putSettings } = await import('../src/settings.ts');
+  const { verifySafetyEmergency, emergencyStopSafety } = await import('../src/safety.ts');
+  const { safetyEmergencySig } = await import('../src/mail.ts');
+
+  const h1 = await ipHash({ SESSION_SECRET: 'sec' }, new Request('https://x.test', { headers: { 'cf-connecting-ip': '2001:db8:abcd:1::1' } }));
+  const h2 = await ipHash({ SESSION_SECRET: 'sec' }, new Request('https://x.test', { headers: { 'cf-connecting-ip': '2001:db8:abcd:1::ffff' } }));
+  assert.equal(h1, h2);
+
+  const env = await world(1);
+  const longModels = 'a=m1,'.repeat(200);
+  assert.ok(longModels.length > 300 && longModels.length < 4000);
+  const saved = await putSettings(env, { ai_models: longModels });
+  assert.equal(saved.ai_models, longModels);
+
+  env.SESSION_SECRET = 'sec_emergency_test';
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, entity, country, legal_name, tax_form, currency, submitted_at, updated_at) VALUES ('maker', 'individual', 'GB', 'Maker Name', 'W-8BEN', 'GBP', 0, 0)");
+  env.DB.sql.exec("INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES ('s_maker', 'maker', 0, 9999999999999)");
+  env.DB.sql.exec("INSERT INTO safety_checks (id, user_id, created_at, status) VALUES ('sc_1', 'maker', 0, 'pending')");
+  const sig = await safetyEmergencySig(env, 'sc_1', 'maker');
+  assert.equal(await verifySafetyEmergency(env, 'sc_1', 'bad_sig'), null);
+  assert.ok(await verifySafetyEmergency(env, 'sc_1', sig));
+  const res = await emergencyStopSafety(env, 'sc_1', sig);
+  assert.deepEqual(res, { ok: true, userId: 'maker', already: false });
+  assert.ok(env.DB.sql.prepare("SELECT payout_locked_at FROM payout_profiles WHERE user_id = 'maker'").get().payout_locked_at != null);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM sessions WHERE user_id = 'maker'").get().n, 0);
+  assert.equal(env.DB.sql.prepare("SELECT status FROM safety_checks WHERE id = 'sc_1'").get().status, 'no');
+});

@@ -7004,5 +7004,9 @@
   "Could not translate this right now. Try again later.": "No se ha podido traducir ahora. Inténtalo más tarde.",
   "Translation is not available right now. Try again later.": "La traducción no está disponible ahora. Inténtalo más tarde.",
   "Data is read only: it never shows money.": "Los datos son solo de lectura: nunca muestran dinero.",
-  "Only the owner gives finance edit.": "Solo el propietario da edición de finanzas."
+  "Only the owner gives finance edit.": "Solo el propietario da edición de finanzas.",
+  "Enter your full legal name (or your company's) in Latin letters, as on your payout account or passport.": "Introduce tu nombre legal completo (o el de tu empresa) en letras latinas, tal como figura en tu cuenta de cobro o pasaporte.",
+  "Your account has no open restriction to appeal.": "Tu cuenta no tiene ninguna restricción abierta que apelar.",
+  "You cannot use codes or keys on this account.": "No puedes usar códigos ni claves en esta cuenta.",
+  "This code cannot be used because an earlier account with your details was recently closed.": "No se puede usar este código porque una cuenta anterior con tus datos se cerró recientemente."
 }
