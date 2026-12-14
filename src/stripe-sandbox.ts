@@ -33,10 +33,13 @@ const ORDERS = [
   { table: 'skill_purchases', counter: 'skill_sales', item: 'skill' },
 ] as const;
 
-interface Order { id: string; user_id: string; owner_id: string; project_id: string; price_cents: number; net_cents: number; status: string; duplicate?: number }
+interface Order {
+  id: string; user_id: string; owner_id: string; project_id: string; price_cents: number; net_cents: number; status: string;
+  duplicate?: number; order_id?: string | null; payment_intent?: string | null; provider_ref?: string | null;
+}
 interface Found {
   orders: (Order & { table: 'purchases' | 'skill_purchases'; counter: string })[];
-  licenses: { id: string; user_id: string; amount_cents: number }[];
+  licenses: { id: string; user_id: string; amount_cents: number; order_id: string | null; payment_intent: string | null; provider_ref: string | null }[];
 }
 
 async function find(env: Env): Promise<Found> {
@@ -45,7 +48,7 @@ async function find(env: Env): Promise<Found> {
     const rows = await env.DB.prepare(`SELECT * FROM ${o.table} WHERE ${TEST_REF}`).all<Order>();
     for (const r of rows.results) orders.push({ ...r, table: o.table, counter: o.counter });
   }
-  const licenses = (await env.DB.prepare(`SELECT id, user_id, amount_cents FROM payments WHERE kind = 'creator_fee' AND ${TEST_REF}`).all<Found['licenses'][number]>()).results;
+  const licenses = (await env.DB.prepare(`SELECT id, user_id, amount_cents, order_id, payment_intent, provider_ref FROM payments WHERE kind = 'creator_fee' AND ${TEST_REF}`).all<Found['licenses'][number]>()).results;
   return { orders, licenses };
 }
 
@@ -82,17 +85,50 @@ export async function clearSandbox(env: Env, opts: { licenses: boolean }): Promi
   guard(env);
   const before = await sandboxSummary(env);
   const f = await find(env), t = now(), db = env.DB;
+
+  const owners = [...new Set(f.orders.map((o) => o.owner_id).filter(Boolean))];
+  if (owners.length) {
+    const ownersJson = JSON.stringify(owners);
+    const hasOpenOrPaidPayout = await db.prepare(
+      "SELECT 1 FROM payouts WHERE user_id IN (SELECT value FROM json_each(?)) AND status NOT IN ('canceled', 'failed', 'returned') LIMIT 1"
+    ).bind(ownersJson).first();
+    const hasLedgerPayout = hasOpenOrPaidPayout || await db.prepare(
+      "SELECT 1 FROM creator_ledger WHERE user_id IN (SELECT value FROM json_each(?)) AND kind = 'payout' LIMIT 1"
+    ).bind(ownersJson).first();
+    if (hasLedgerPayout) {
+      throw new AppError(409, 'Cannot clear sandbox ledger rows because an affected creator has an open or paid withdrawal.', 'sandbox_payout_conflict');
+    }
+  }
+
   const keep = (source: string, rows: Record<string, unknown>[]) => rows.map((r) =>
     db.prepare('INSERT INTO stripe_sandbox_archive (source, row_id, row, cleared_at) VALUES (?, ?, ?, ?)').bind(source, String(r.id ?? ''), JSON.stringify(r), t));
 
-  // Orders paid with test cards: the order, any refund request, and the game's sales counter it added to.
+  // Orders paid with test cards: the order, any refund request, ledger/journal/refund/order/session rows, and the game's sales counter it added to.
   for (const o of f.orders) {
     const row = await db.prepare(`SELECT * FROM ${o.table} WHERE id = ?`).bind(o.id).first<Record<string, unknown>>();
     if (!row) continue;
+    const orderId = o.order_id ?? null;
+    const paymentIntent = o.payment_intent ?? null;
+    const providerRef = o.provider_ref ?? null;
     const requests = o.table === 'purchases' ? (await db.prepare('SELECT * FROM refund_requests WHERE purchase_id = ?').bind(o.id).all<Record<string, unknown>>()).results : [];
+    const ledgerWhere = "ref = ?1 OR ref = 'takedown_fee:' || ?1 OR substr(ref, 1, length(?1) + 14) = 'takedown_fee:' || ?1 || ':'";
+    const journalWhere = "ref = ?1 OR ref = 'back:' || ?1 OR ref = 'takedown_fee:' || ?1 OR substr(ref, 1, length(?1) + 14) = 'takedown_fee:' || ?1 || ':' OR ref = 'back:takedown_fee:' || ?1 OR substr(ref, 1, length(?1) + 19) = 'back:takedown_fee:' || ?1 || ':'";
+    const ledgerRows = (await db.prepare(`SELECT * FROM creator_ledger WHERE ${ledgerWhere}`).bind(o.id).all<Record<string, unknown>>()).results;
+    const journalRows = (await db.prepare(`SELECT * FROM finance_journal WHERE ${journalWhere}`).bind(o.id).all<Record<string, unknown>>()).results;
+    const stripeRefundRows = (await db.prepare('SELECT * FROM stripe_refunds WHERE purchase_id = ?1 OR (?2 IS NOT NULL AND payment_intent = ?2)').bind(o.id, paymentIntent).all<Record<string, unknown>>()).results;
+    const orderRows = (await db.prepare('SELECT * FROM orders WHERE (?1 IS NOT NULL AND id = ?1) OR (?2 IS NOT NULL AND session_id = ?2)').bind(orderId, providerRef).all<Record<string, unknown>>()).results;
+    const checkoutRows = providerRef ? (await db.prepare('SELECT * FROM checkout_sessions WHERE id = ?1').bind(providerRef).all<Record<string, unknown>>()).results : [];
     await db.batch([
       ...keep(o.table, [row]), ...keep('refund_requests', requests),
+      ...keep('creator_ledger', ledgerRows), ...keep('finance_journal', journalRows),
+      ...keep('stripe_refunds', stripeRefundRows), ...keep('orders', orderRows),
+      ...keep('checkout_sessions', checkoutRows),
       ...(o.table === 'purchases' ? [db.prepare('DELETE FROM refund_requests WHERE purchase_id = ?').bind(o.id)] : []),
+      db.prepare(`DELETE FROM creator_ledger WHERE ${ledgerWhere}`).bind(o.id),
+      db.prepare(`DELETE FROM finance_journal WHERE ${journalWhere}`).bind(o.id),
+      db.prepare('DELETE FROM stripe_refunds WHERE purchase_id = ?1 OR (?2 IS NOT NULL AND payment_intent = ?2)').bind(o.id, paymentIntent),
+      db.prepare('DELETE FROM orders WHERE (?1 IS NOT NULL AND id = ?1) OR (?2 IS NOT NULL AND session_id = ?2)').bind(orderId, providerRef),
+      ...(providerRef ? [db.prepare('DELETE FROM checkout_sessions WHERE id = ?1').bind(providerRef)] : []),
       db.prepare(`DELETE FROM ${o.table} WHERE id = ?`).bind(o.id),
       ...(o.duplicate ? [] : [db.prepare(`UPDATE projects SET ${o.counter} = MAX(0, ${o.counter} - 1) WHERE id = ?`).bind(o.project_id)]),
     ]);
@@ -100,8 +136,27 @@ export async function clearSandbox(env: Env, opts: { licenses: boolean }): Promi
 
   // Licenses bought with test cards; each account's license is then worked out again from the grants it has left.
   if (opts.licenses && f.licenses.length) {
-    const rows = (await db.prepare('SELECT * FROM payments WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(f.licenses.map((x) => x.id))).all<Record<string, unknown>>()).results;
-    await db.batch([...keep('payments', rows), db.prepare('DELETE FROM payments WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(f.licenses.map((x) => x.id)))]);
+    for (const lic of f.licenses) {
+      const row = await db.prepare('SELECT * FROM payments WHERE id = ?').bind(lic.id).first<Record<string, unknown>>();
+      if (!row) continue;
+      const orderId = lic.order_id ?? null;
+      const paymentIntent = lic.payment_intent ?? null;
+      const providerRef = lic.provider_ref ?? null;
+      const journalRows = (await db.prepare('SELECT * FROM finance_journal WHERE ref = ?').bind(lic.id).all<Record<string, unknown>>()).results;
+      const stripeRefundRows = paymentIntent ? (await db.prepare('SELECT * FROM stripe_refunds WHERE payment_intent = ?').bind(paymentIntent).all<Record<string, unknown>>()).results : [];
+      const orderRows = (await db.prepare('SELECT * FROM orders WHERE (?1 IS NOT NULL AND id = ?1) OR (?2 IS NOT NULL AND session_id = ?2)').bind(orderId, providerRef).all<Record<string, unknown>>()).results;
+      const checkoutRows = providerRef ? (await db.prepare('SELECT * FROM checkout_sessions WHERE id = ?1').bind(providerRef).all<Record<string, unknown>>()).results : [];
+      await db.batch([
+        ...keep('payments', [row]), ...keep('finance_journal', journalRows),
+        ...keep('stripe_refunds', stripeRefundRows), ...keep('orders', orderRows),
+        ...keep('checkout_sessions', checkoutRows),
+        db.prepare('DELETE FROM finance_journal WHERE ref = ?').bind(lic.id),
+        ...(paymentIntent ? [db.prepare('DELETE FROM stripe_refunds WHERE payment_intent = ?').bind(paymentIntent)] : []),
+        db.prepare('DELETE FROM orders WHERE (?1 IS NOT NULL AND id = ?1) OR (?2 IS NOT NULL AND session_id = ?2)').bind(orderId, providerRef),
+        ...(providerRef ? [db.prepare('DELETE FROM checkout_sessions WHERE id = ?1').bind(providerRef)] : []),
+        db.prepare('DELETE FROM payments WHERE id = ?').bind(lic.id),
+      ]);
+    }
     for (const u of new Set(f.licenses.map((x) => x.user_id))) await syncLicense(env, u);
   }
 

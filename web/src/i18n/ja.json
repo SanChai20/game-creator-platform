@@ -531,6 +531,7 @@
   "Cancel request": "リクエストを取り消す",
   "Cancel task": "タスクを取り消す",
   "Cancelled": "中止",
+  "Cannot clear sandbox ledger rows because an affected creator has an open or paid withdrawal.": "影響を受けるクリエイターに未完了または支払い済みの出金があるため、サンドボックスの台帳行を削除できません。",
   "Capture feedback": "フィードバックを撮る",
   "Card": "カード",
   "Card read by agents": "エージェントによるカードの閲覧",

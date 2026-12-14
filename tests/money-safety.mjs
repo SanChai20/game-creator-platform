@@ -10,12 +10,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
-const { recordPurchase, owns } = await import('../src/earnings.ts');
+const { recordPurchase, owns, withdrawnBySale, retrySaleRisk, RISK_PENDING } = await import('../src/earnings.ts');
 const P = await import('../src/payouts.ts');
 const R = await import('../src/refunds.ts');
 const L = await import('../src/locks.ts');
 const { mockWise, retryAfterMs } = await import('../src/wise.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
+const { holdGameEarnings, riskAction } = await import('../src/risk-admin.ts');
+const { takedownGame } = await import('../src/takedown.ts');
+const { projectFigures } = await import('../src/project-ledger.ts');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -488,4 +491,199 @@ test('a takedown for infringing, illegal or fraudulent content refunds only the 
   assert.deepEqual(stub.calls.sort(), [ids[2], ids[3]].sort());
   assert.deepEqual(env.DB.sql.prepare("SELECT id FROM purchases WHERE status = 'paid' ORDER BY rowid").all().map((r) => r.id), [ids[0], ids[1]], 'older buyers keep their game');
   assert.equal(env.DB.sql.prepare("SELECT removal_refunds FROM projects WHERE id = 'g1'").get().removal_refunds, 0, 'the job is done');
+});
+
+// ---- PR-0A [LEDGER-P0-2], [RISK-P1-6], [LEDGER-P0-3], [RISK-P0-6] -----------------------------------------------------
+
+test('PR-0A: Day 1 positive adjustment + Day 2 withdrawal + Day 10 fraud takedown -> hold_free_pence === 0 and fraud earnings stay unwithdrawable', async () => {
+  const env = world(), DAY = 86400000, t0 = Date.now(), day1 = t0 - 10 * DAY, day2 = t0 - 9 * DAY, day10 = t0 - 1 * DAY;
+  // Day 1: positive account-level adjustment of £10 (1000p)
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'adjustment', 1000, NULL, 'Goodwill credit', ?, ?, 'gbp', 'adj:day1')").run(day1, day1);
+  // Day 2: £10 (1000p) funded withdrawal
+  env.DB.sql.prepare("INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, requested_at, updated_at, funded_at, sent_at) VALUES ('po_day2', 'u_maker', 1000, 0, 1000, 'sent', 'r1', 'GBP', ?, ?, ?, ?)").run(day2, day2, day2, day2);
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'payout', -1000, 'po_day2', 'Withdrawal', ?, ?, 'gbp', 'payout:po_day2')").run(day2, day2);
+  // Day 10: sale of fraudulent game g1 (£10 -> 850p share), available at Day 10
+  await sell(env);
+  const p = env.DB.sql.prepare('SELECT id FROM purchases ORDER BY rowid DESC LIMIT 1').get();
+  env.DB.sql.prepare('UPDATE purchases SET created_at = ?, risk_hold = NULL WHERE id = ?').run(day10, p.id);
+  env.DB.sql.prepare('UPDATE creator_ledger SET created_at = ?, available_at = ?, evidence_hold = 0 WHERE ref = ?').run(day10, day10, p.id);
+
+  // Day 10 fraud takedown
+  const g = env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+  await takedownGame(env, g, 'fraud', 'scam', 'admin', (o, gid, why) => holdGameEarnings(env, o, gid, why), t0);
+
+  const row = env.DB.sql.prepare('SELECT risk_hold, hold_free_pence FROM purchases WHERE id = ?').get(p.id);
+  assert.match(row.risk_hold, /^takedown: fraud/);
+  assert.equal(row.hold_free_pence, 0, 'Day 2 withdrawal came from Day 1 adjustment, not Day 10 fraud sale');
+  const alloc = (await withdrawnBySale(env, 'u_maker')).find((x) => x.ref === p.id);
+  assert.equal(alloc.covered, 0);
+  const bal = await P.balanceOf(env, 'u_maker', t0 + 30 * DAY);
+  assert.equal(bal.available, 0, 'fraudulent game earnings cannot be withdrawn');
+  assert.equal(bal.held, 850);
+});
+
+test('PR-0A: settlement_issue sales are excluded from HOLD_FREE, project FREE, and withdrawnBySale allocation', async () => {
+  const env = world(), DAY = 86400000, t0 = Date.now(), day1 = t0 - 10 * DAY, day2 = t0 - 9 * DAY;
+  env.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g_settle', 'u_maker', 'gs', 'Settle', 'live', 1000, 0, 0)");
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_s1', 's1@b.test', 'B', '', 'user', 'active', 0), ('u_s2', 's2@b.test', 'B', '', 'user', 'active', 0)").run();
+
+  // Sale 1 on g_settle: cleared at day1, but has an active settlement_issue AND risk_hold + non-zero hold_free_pence
+  await recordPurchase(env, S, { userId: 'u_s1', projectId: 'g_settle', ownerId: 'u_maker', title: 'Settle', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_s1', paymentIntent: 'pi_s1' });
+  const pSettle = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_s1'").get().id;
+  env.DB.sql.prepare("UPDATE purchases SET created_at = ?, settlement_issue = 'settled in USD: txn_1', risk_hold = 'risk model: test', hold_free_pence = 850 WHERE id = ?").run(day1, pSettle);
+  env.DB.sql.prepare('UPDATE creator_ledger SET created_at = ?, available_at = ?, evidence_hold = 1 WHERE ref = ?').run(day1, day1, pSettle);
+
+  // Sale 2 on g1: healthy cleared sale (£10 -> 850p)
+  await recordPurchase(env, S, { userId: 'u_s2', projectId: 'g1', ownerId: 'u_maker', title: 'Game', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_s2', paymentIntent: 'pi_s2' });
+  const pOk = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_s2'").get().id;
+  env.DB.sql.prepare('UPDATE purchases SET created_at = ?, risk_hold = NULL WHERE id = ?').run(day1 + 1000, pOk);
+  env.DB.sql.prepare('UPDATE creator_ledger SET created_at = ?, available_at = ?, evidence_hold = 0 WHERE ref = ?').run(day1 + 1000, day1 + 1000, pOk);
+
+  // HOLD_FREE must NOT unfreeze the settlement_issue sale: available must only be pOk (850), never 1700
+  const bal = await P.balanceOf(env, 'u_maker', t0);
+  assert.equal(bal.available, 850, 'HOLD_FREE excludes settlement_issue sales');
+  assert.equal(bal.held, 850);
+  const pf = await projectFigures(env, 'u_maker', 'g_settle', t0);
+  assert.equal(pf.cleared, 0, 'project FREE excludes settlement_issue sales');
+  assert.equal(pf.held, 850);
+
+  // A Day 2 withdrawal of 500p must skip pSettle (settlement_issue) and allocate onto pOk
+  env.DB.sql.prepare("INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, requested_at, updated_at, funded_at, sent_at) VALUES ('po_s', 'u_maker', 500, 0, 500, 'sent', 'r1', 'GBP', ?, ?, ?, ?)").run(day2, day2, day2, day2);
+  const bySale = await withdrawnBySale(env, 'u_maker');
+  assert.equal(bySale.find((x) => x.ref === pSettle).covered, 0, 'settlement_issue sale absorbs 0 of withdrawal');
+  assert.equal(bySale.find((x) => x.ref === pOk).covered, 500, 'healthy sale absorbs the withdrawal');
+});
+
+test('PR-0A: holdGameEarnings overwrites pending/model/resolved holds; releaseModelHolds, saleRisk & fillProcessingFees cannot unhold; SALE_HELD catches active takedown window', async () => {
+  const env = world(), DAY = 86400000, t0 = Date.now();
+  // Create 4 paid sales with different pre-existing risk_hold states
+  const holds = [
+    { pi: 'pi_h1', hold: RISK_PENDING },
+    { pi: 'pi_h2', hold: P.CHARGE_RISK_PENDING },
+    { pi: 'pi_h3', hold: 'risk model: fraud_cluster' },
+    { pi: 'pi_h4', hold: 'resolved: old check' },
+  ];
+  const saleIds = [];
+  for (const h of holds) {
+    await sell(env, { paymentIntent: h.pi, providerRef: 'cs_' + h.pi });
+    const sid = env.DB.sql.prepare('SELECT id FROM purchases WHERE payment_intent = ?').get(h.pi).id;
+    env.DB.sql.prepare('UPDATE purchases SET risk_hold = ?, created_at = 0 WHERE id = ?').run(h.hold, sid);
+    env.DB.sql.prepare('UPDATE creator_ledger SET available_at = 0, evidence_hold = ? WHERE ref = ?').run(h.hold.startsWith('resolved:') ? 0 : 1, sid);
+    saleIds.push(sid);
+  }
+
+  // Take down g1 for fraud and hold its earnings
+  env.DB.sql.prepare("UPDATE projects SET status = 'removed', takedown_category = 'fraud', takedown_at = ?, removal_refund_since = ? WHERE id = 'g1'").run(t0, t0 - 60 * DAY);
+  const heldCount = await holdGameEarnings(env, 'u_maker', 'g1', 'takedown: fraud');
+  assert.equal(heldCount, 4, 'all 4 sales (pending, charge pending, risk model, resolved) are overwritten');
+  for (const sid of saleIds) {
+    const r = env.DB.sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(sid);
+    assert.equal(r.risk_hold, 'takedown: fraud');
+    assert.equal(env.DB.sql.prepare('SELECT evidence_hold FROM creator_ledger WHERE ref = ?').get(sid).evidence_hold, 1);
+  }
+  assert.equal((await P.balanceOf(env, 'u_maker', t0)).available, 0);
+
+  // 1) releaseModelHolds via riskAction('clear') and riskAction('answer_appeal' overturned) cannot unhold takedown sales
+  env.DB.sql.exec(`INSERT INTO risk_signals (id, creator_id, code, family, strength, status, shadow, redline, episode, first_seen, last_seen) VALUES ('sig_fc', 'u_maker', 'fraud_cluster', 'FRAUD', 'strong', 'active', 0, 0, 1, 0, 0)`);
+  env.DB.sql.prepare("INSERT INTO risk_signal_sales (signal_id, item, sale_id) VALUES ('sig_fc', 'game', ?)").run(saleIds[2]);
+  await riskAction(env, S, 'admin', 'u_maker', { action: 'clear', signal: 'sig_fc', note: 'legitimate buyer' });
+  env.DB.sql.exec("INSERT INTO risk_appeals (id, creator_id, statement, status, created_at) VALUES ('ap_1', 'u_maker', 'please review', 'open', 0)");
+  await riskAction(env, S, 'admin', 'u_maker', { action: 'answer_appeal', appeal: 'ap_1', outcome: 'overturned', note: 'overturned appeal' });
+
+  // 2) saleRisk via retrySaleRisk cannot unhold takedown sales
+  await retrySaleRisk(env, 10);
+
+  // 3) fillProcessingFees records the fee but cannot unhold takedown sales
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({
+    id: 'pi_any',
+    latest_charge: { outcome: { risk_level: 'normal', type: 'authorized' }, payment_method_details: { card: { fingerprint: 'fp_ok' } }, balance_transaction: { id: 'txn_ok', amount: 1000, fee: 35, net: 965, currency: 'gbp', available_on: 0 } },
+  });
+  try {
+    assert.equal(await P.fillProcessingFees(env, 10), 4);
+  } finally { globalThis.fetch = realFetch; }
+
+  for (const sid of saleIds) {
+    const r = env.DB.sql.prepare('SELECT risk_hold, processing_cents FROM purchases WHERE id = ?').get(sid);
+    assert.equal(r.risk_hold, 'takedown: fraud', `${sid}: takedown hold survives clear, appeal, retrySaleRisk, and fillProcessingFees`);
+    assert.equal(r.processing_cents, 35);
+    assert.equal(env.DB.sql.prepare('SELECT evidence_hold FROM creator_ledger WHERE ref = ?').get(sid).evidence_hold, 1);
+  }
+  assert.equal((await P.balanceOf(env, 'u_maker', t0)).available, 0);
+
+  // 4) SALE_HELD catches any paid sale inside an active non-minor takedown window even before holdSale / evidence_hold runs
+  env.DB.sql.prepare("UPDATE projects SET takedown_held_at = ? WHERE id = 'g1'").run(t0);
+  await sell(env, { paymentIntent: 'pi_win', providerRef: 'cs_pi_win' });
+  const winId = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_win'").get().id;
+  env.DB.sql.prepare('UPDATE purchases SET created_at = ?, risk_hold = NULL WHERE id = ?').run(t0 - 1000, winId);
+  env.DB.sql.prepare('UPDATE creator_ledger SET available_at = 0, evidence_hold = 0 WHERE ref = ?').run(winId);
+  assert.equal((await P.balanceOf(env, 'u_maker', t0)).available, 0, 'SALE_HELD catches paid sale inside active takedown window');
+
+  // A sale made AFTER takedown_at (e.g. a fixed version) is NOT caught by SALE_HELD
+  await sell(env, { paymentIntent: 'pi_after', providerRef: 'cs_pi_after' });
+  const afterId = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_after'").get().id;
+  env.DB.sql.prepare('UPDATE purchases SET created_at = ?, risk_hold = NULL WHERE id = ?').run(t0 + 1000, afterId);
+  env.DB.sql.prepare('UPDATE creator_ledger SET available_at = 0, evidence_hold = 0 WHERE ref = ?').run(afterId);
+  assert.equal((await P.balanceOf(env, 'u_maker', t0)).available, 850, 'sale after takedown_at is available');
+});
+
+test('PR-0A Gate 2 regression: withdrawnBySale must not let a post-payout negative adjustment reduce hold_free_pence of an already-withdrawn sale', async () => {
+  const env = world(), DAY = 86400000, t0 = Date.now();
+  const d1 = t0 - 20 * DAY, d2 = t0 - 15 * DAY, d10 = t0 - 10 * DAY, d11 = t0 - 5 * DAY;
+  env.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g2', 'u_maker', 'g2', 'Game 2', 'live', 1000, 0, 0)");
+
+  // Day 1: sale p1 on g1 (850p), withdrawn in full on Day 2
+  await sell(env, { paymentIntent: 'pi_d1', providerRef: 'cs_d1' });
+  const p1 = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_d1'").get().id;
+  env.DB.sql.prepare('UPDATE purchases SET created_at = ?, risk_hold = NULL WHERE id = ?').run(d1, p1);
+  env.DB.sql.prepare('UPDATE creator_ledger SET created_at = ?, available_at = ?, evidence_hold = 0 WHERE ref = ?').run(d1, d1, p1);
+  env.DB.sql.prepare("INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, requested_at, updated_at, funded_at, sent_at) VALUES ('po_d2', 'u_maker', 850, 0, 850, 'sent', 'r1', 'GBP', ?, ?, ?, ?)").run(d2, d2, d2, d2);
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'payout', -850, 'po_d2', 'Withdrawal', ?, ?, 'gbp', 'payout:po_d2')").run(d2, d2);
+
+  // Day 10: healthy sale p2 on g2 (850p), Day 11: negative account adjustment -600p (balance = 250p)
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g2', ownerId: 'u_maker', title: 'Game 2', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_d10', paymentIntent: 'pi_d10' });
+  const p2 = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_d10'").get().id;
+  env.DB.sql.prepare('UPDATE purchases SET created_at = ?, risk_hold = NULL WHERE id = ?').run(d10, p2);
+  env.DB.sql.prepare('UPDATE creator_ledger SET created_at = ?, available_at = ?, evidence_hold = 0 WHERE ref = ?').run(d10, d10, p2);
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'adjustment', -600, NULL, 'Manual debit', ?, ?, 'gbp', 'adj:d11')").run(d11, d11);
+
+  // Day 12: g1 takedown — p1 was already 100% withdrawn on Day 2, so g2's 250p must stay available
+  const g1 = env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+  await takedownGame(env, g1, 'fraud', 'scam', 'admin', (o, gid, why) => holdGameEarnings(env, o, gid, why), t0);
+  const p1After = env.DB.sql.prepare('SELECT hold_free_pence FROM purchases WHERE id = ?').get(p1);
+  assert.equal(p1After.hold_free_pence, 850, 'p1 was already 100% withdrawn before the Day 11 negative adjustment');
+  assert.equal((await P.balanceOf(env, 'u_maker', t0)).available, 250, 'healthy g2 balance remains withdrawable');
+});
+
+test('PR-0A Gate 2 regression: releaseModelHolds racing holdGameEarnings in non-minor takedown must not overwrite takedown hold with resolved:', async () => {
+  const env = world();
+  await sell(env, { paymentIntent: 'pi_race', providerRef: 'cs_race' });
+  const pid = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_race'").get().id;
+  env.DB.sql.prepare("UPDATE purchases SET risk_hold = 'risk model: fraud_cluster', created_at = 0 WHERE id = ?").run(pid);
+  env.DB.sql.prepare('UPDATE creator_ledger SET available_at = 0, evidence_hold = 1 WHERE ref = ?').run(pid);
+  env.DB.sql.exec("INSERT INTO risk_signals (id, creator_id, code, family, strength, status, shadow, redline, episode, first_seen, last_seen) VALUES ('sig_race', 'u_maker', 'fraud_cluster', 'FRAUD', 'strong', 'active', 0, 0, 1, 0, 0)");
+  env.DB.sql.prepare("INSERT INTO risk_signal_sales (signal_id, item, sale_id) VALUES ('sig_race', 'game', ?)").run(pid);
+
+  const origPrepare = env.DB.prepare.bind(env.DB);
+  let injected = false;
+  const racyEnv = {
+    ...env,
+    DB: {
+      ...env.DB,
+      prepare(q) {
+        if (!injected && q.startsWith("UPDATE purchases SET risk_hold = 'resolved: '")) {
+          injected = true;
+          const t = Date.now();
+          env.DB.sql.prepare("UPDATE projects SET status = 'removed', takedown_category = 'fraud', takedown_at = ?, removal_refund_since = ?, takedown_held_at = ? WHERE id = 'g1'").run(t, 0, t);
+          env.DB.sql.prepare("UPDATE purchases SET risk_hold = 'takedown: fraud', hold_free_pence = 0 WHERE id = ?").run(pid);
+        }
+        return origPrepare(q);
+      },
+    },
+  };
+
+  await riskAction(racyEnv, S, 'u_admin', 'u_maker', { action: 'clear', signal: 'sig_race', note: 'legitimate' });
+  const row = env.DB.sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(pid);
+  assert.match(row.risk_hold, /^takedown:/, 'takedown hold must not be overwritten by concurrent releaseRiskHold');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 0, 'takedown sale must stay held');
 });

@@ -533,6 +533,7 @@
   "Cancel request": "取消請求",
   "Cancel task": "取消任務",
   "Cancelled": "已取消",
+  "Cannot clear sandbox ledger rows because an affected creator has an open or paid withdrawal.": "無法清除沙盒帳本記錄，因為受影響的創作者有未結清或已撥款的提領。",
   "Capture feedback": "截圖回饋",
   "Card": "卡牌",
   "Card read by agents": "卡片被智慧體讀取",

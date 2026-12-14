@@ -101,6 +101,15 @@ export function refundShare(original: number, chargedTotal: number, refundedTota
   return Math.max(0, due - Math.max(0, alreadyReversed));
 }
 
+/** The charge's total in each currency it is known in: the order's own (GBP) price and, under Adaptive Pricing, what the
+ *  buyer paid in their currency. A charge reported by Stripe sets its own currency's total. */
+export function chargeTotals(p: { price_cents: number; currency?: string | null; presentment_currency?: string | null; presentment_amount?: number | null }, amount?: number, currency?: string | null): Map<string, number> {
+  const m = new Map<string, number>([[String(p.currency || CURRENCY).toLowerCase(), p.price_cents]]);
+  if (p.presentment_currency && p.presentment_amount && p.presentment_amount > 0) m.set(p.presentment_currency.toLowerCase(), p.presentment_amount);
+  if (amount && amount > 0) m.set(String(currency || p.currency || CURRENCY).toLowerCase(), amount);
+  return m;
+}
+
 /** Parses a pounds amount typed by a person ("12", "12.5", "£12.50") into pence, or null. */
 export function parsePounds(v: unknown): number | null {
   if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v * 100) : null;

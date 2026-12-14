@@ -531,6 +531,7 @@
   "Cancel request": "Cancelar petición",
   "Cancel task": "Cancelar tarea",
   "Cancelled": "Cancelado",
+  "Cannot clear sandbox ledger rows because an affected creator has an open or paid withdrawal.": "No se pueden borrar las filas del libro de cuentas del sandbox porque un creador afectado tiene un retiro abierto o pagado.",
   "Capture feedback": "Capturar comentario",
   "Card": "Cartas",
   "Card read by agents": "Ficha leída por agentes",

@@ -15,6 +15,8 @@
 // pending, and rarely fail it: every refund's state is kept in stripe_refunds and only what has succeeded reverses a sale
 // (see "the refund lifecycle" below).
 import { AppError, notFound, type Env } from './env';
+import { chargeTotals } from './money';
+export { chargeTotals } from './money';
 import { getSettings, type Settings } from './settings';
 import { applyDispute, journal, partialRefund, refundPurchase, restoreRefund, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
 import { withLease } from './locks';
@@ -59,15 +61,6 @@ export interface RefundState {
 }
 
 export interface PurchaseRow { id: string; user_id: string; project_id: string; owner_id: string; price_cents: number; fee_cents: number; net_cents: number; provider: string; payment_intent: string | null; status: string; created_at: number; title?: string; gifted_by?: string | null; currency?: string | null; presentment_currency?: string | null; presentment_amount?: number | null }
-
-/** The charge's total in each currency it is known in: the order's own (GBP) price and, under Adaptive Pricing, what the
- *  buyer paid in their currency. A charge reported by Stripe (charge.refunded) sets its own currency's total. */
-export function chargeTotals(p: { price_cents: number; currency?: string | null; presentment_currency?: string | null; presentment_amount?: number | null }, amount?: number, currency?: string | null): Map<string, number> {
-  const m = new Map<string, number>([[String(p.currency || 'gbp').toLowerCase(), p.price_cents]]);
-  if (p.presentment_currency && p.presentment_amount && p.presentment_amount > 0) m.set(p.presentment_currency.toLowerCase(), p.presentment_amount);
-  if (amount && amount > 0) m.set(String(currency || p.currency || 'gbp').toLowerCase(), amount);
-  return m;
-}
 
 /** The policy itself, without the database: every reason that applies, most important first. */
 export function refundReasons(s: RS, p: Pick<PurchaseRow, 'status' | 'provider' | 'payment_intent' | 'price_cents' | 'created_at'> & { gifted_by?: string | null }, playedS: number, at: number, o: { refundedBefore?: boolean; request?: Pick<RefundRequestInfo, 'status'> | null } = {}): RefundReason[] {
@@ -282,7 +275,7 @@ export async function settleStripeRefunds(env: Env, pi: string, chargeAmount?: n
 }
 
 async function settleOnce(env: Env, pi: string, chargeAmount?: number, chargeCurrency?: string | null): Promise<'refunded' | 'partial' | 'restored' | 'none'> {
-  const p = await env.DB.prepare("SELECT id, status, price_cents, refunded_cents, currency, presentment_currency, presentment_amount, status = 'paid' AS live FROM purchases WHERE payment_intent = ?1 AND status IN ('paid', 'refunded') UNION ALL SELECT id, status, price_cents, refunded_cents, currency, presentment_currency, presentment_amount, status = 'paid' FROM skill_purchases WHERE payment_intent = ?1 AND status IN ('paid', 'refunded') ORDER BY live DESC LIMIT 1")
+  const p = await env.DB.prepare("SELECT id, status, price_cents, refunded_cents, currency, presentment_currency, presentment_amount, status = 'paid' AS live, status = 'won_duplicate' AS dup FROM purchases WHERE payment_intent = ?1 AND status IN ('paid', 'refunded', 'dispute_lost', 'won_duplicate') UNION ALL SELECT id, status, price_cents, refunded_cents, currency, presentment_currency, presentment_amount, status = 'paid' AS live, status = 'won_duplicate' AS dup FROM skill_purchases WHERE payment_intent = ?1 AND status IN ('paid', 'refunded', 'dispute_lost', 'won_duplicate') ORDER BY live DESC, dup DESC LIMIT 1")
     .bind(pi).first<{ id: string; status: string; price_cents: number; refunded_cents: number; currency: string | null; presentment_currency: string | null; presentment_amount: number | null }>();
   if (!p) return 'none';
   // Each succeeded refund is compared with the charge in its own currency (Stripe's refund amounts are in the charge's
@@ -323,14 +316,14 @@ async function settleOnce(env: Env, pi: string, chargeAmount?: number, chargeCur
     }
     return 'restored';
   }
-  if (done >= total) return (await refundPurchase(env, { id: p.id })) ? 'refunded' : 'none';
+  if (done >= total && p.status !== 'dispute_lost') return (await refundPurchase(env, { id: p.id })) ? 'refunded' : 'none';
   // a partial refund that failed after it had succeeded lowers the total again (audit R14/E04): the share comes back.
   // The change is guarded on the total read; when another event changed it meanwhile, the total is read again, so the
   // sale ends at what has succeeded whichever event commits last.
   for (let n = 0, cur = p.refunded_cents || 0; n < 3 && done !== cur; n++) {
     if (await partialRefund(env, pi, done)) return 'partial';
     const now_ = await env.DB.prepare("SELECT refunded_cents, status FROM purchases WHERE id = ?1 UNION ALL SELECT refunded_cents, status FROM skill_purchases WHERE id = ?1").bind(p.id).first<{ refunded_cents: number; status: string }>();
-    if (!now_ || now_.status !== 'paid') break;
+    if (!now_ || !['paid', 'dispute_lost', 'won_duplicate'].includes(now_.status)) break;
     cur = now_.refunded_cents || 0;
   }
   return 'none';
@@ -455,7 +448,7 @@ export async function settleRefund(env: Env, _s: RefundSettings, p: PurchaseRow,
     if (state !== 'succeeded' && after?.status !== 'succeeded') return 'refunding';
     await settleStripeRefunds(env, p.payment_intent!);
     // Only a sale Stripe has refunded in full counts as refunded: anything less goes back to an admin, with no email
-    const still = await env.DB.prepare("SELECT 1 FROM purchases WHERE id = ?1 AND status = 'paid' UNION ALL SELECT 1 FROM skill_purchases WHERE id = ?1 AND status = 'paid'").bind(p.id).first();
+    const still = await env.DB.prepare("SELECT 1 FROM purchases WHERE id = ?1 AND status IN ('paid', 'won_duplicate') UNION ALL SELECT 1 FROM skill_purchases WHERE id = ?1 AND status IN ('paid', 'won_duplicate')").bind(p.id).first();
     if (still) { await giveBack('refund_incomplete'); throw new AppError(409, 'The refund was not made. Try again.', 'refund_missing'); }
   } else {
     await refundPurchase(env, { id: p.id });   // access goes, the sale no longer counts, the request is marked refunded
@@ -684,7 +677,7 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
     if (await env.DB.prepare('SELECT 1 FROM skill_purchases WHERE id = ?').bind(purchaseId).first()) throw new AppError(409, 'Build skills are non-refundable.', 'skill_non_refundable');
     throw notFound();
   }
-  if (p.status !== 'paid') throw new AppError(400, 'Already refunded.', 'bad_request');
+  if (p.status !== 'paid' && p.status !== 'won_duplicate') throw new AppError(400, 'Already refunded.', 'bad_request');
   // gifts are final for everyone; a refund that the law requires is made in the Stripe Dashboard, whose webhook takes the
   // game back and the creator's credit like any refund
   if (p.gifted_by && as === 'creator') throw new AppError(409, 'Gifted games are non-refundable.', 'gift_non_refundable');

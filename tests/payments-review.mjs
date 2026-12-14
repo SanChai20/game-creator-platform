@@ -17,6 +17,7 @@ const { settleStripeRefunds } = await import('../src/refunds.ts');
 const P = await import('../src/payouts.ts');
 const W = await import('../src/wise.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
+const { devOutbox } = await import('../src/mail.ts');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -1163,4 +1164,159 @@ test('R13: only a bank transfer credit (channel TRANSFER) can be a Stripe payout
   assert.equal(env.DB.sql.prepare("SELECT status FROM stripe_payouts WHERE id = 'po_r13'").get().status, 'paid');
   assert.equal(await C.wiseBalanceUpdate(env, 'd_bank', { step_id: 'd_bank', amount: 42, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER', transfer_reference: 'BNK-9' }), 'matched');
   assert.equal(env.DB.sql.prepare("SELECT wise_credit FROM stripe_payouts WHERE id = 'po_r13'").get().wise_credit, 'd_bank');
+});
+
+// ---- PR-0A [PAY-P0-1], [LEDGER-P1-2], [LEDGER-P1-3] ------------------------------------------------------------------
+
+async function eurSale(priceCents = 1999, eurAmount = 2491) {
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@buyer.test', 'Buyer', '', 'user', 'active', 0), ('u_admin', 'a@hc.test', 'Admin', '', 'admin', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1999, 0, 0)");
+  const env = { DB, WISE_API_BASE: 'mock', DEV_MAIL: '1', DEPLOY_DRIVER: 'local' };
+  await E.recordPurchase(env, S, {
+    userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G',
+    priceCents, currency: 'gbp', provider: 'stripe', providerRef: 'cs_eur', paymentIntent: 'pi_eur',
+    presentment: { currency: 'EUR', amount: eurAmount },
+  });
+  return env;
+}
+const acctSum = (env, a) => env.DB.sql.prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE account = ?').get(a).n;
+const rowByPi = (env, pi) => env.DB.sql.prepare('SELECT * FROM purchases WHERE payment_intent = ?').get(pi);
+const shareByPi = (env, pi) => env.DB.sql.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE ref = ?').get(rowByPi(env, pi).id).n;
+
+test('PR-0A: Adaptive Pricing full dispute with GBP appreciation (1959p on £19.99 / EUR 24.91) gives NO chargeback_kept, full loss, and zero dispute_suspense', async () => {
+  const env = await eurSale();
+  const baseOutbox = devOutbox.length;
+  const bt = [{ id: 'txn_w1', amount: -1959, currency: 'gbp' }];
+  assert.equal(await E.applyDispute(env, { id: 'dp_eur1', status: 'needs_response', amount: 2491, currency: 'eur', payment_intent: 'pi_eur', balance_transactions: bt }), 'held');
+  assert.equal(devOutbox.slice(baseOutbox).some((m) => /partial dispute/i.test(m.subject)), false, 'full EUR dispute is not treated as partial');
+  assert.equal(await E.applyDispute(env, { id: 'dp_eur1', status: 'lost', amount: 2491, currency: 'eur', payment_intent: 'pi_eur', balance_transactions: bt }), 'lost');
+
+  assert.equal(rowByPi(env, 'pi_eur').status, 'dispute_lost');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM purchases WHERE provider = 'chargeback_kept'").get().n, 0, 'NO chargeback_kept copy');
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), false, 'buyer loses access');
+  assert.equal(shareByPi(env, 'pi_eur'), 0, 'full creator share reversed');
+  assert.equal(acctSum(env, 'dispute_suspense'), 0, 'dispute_suspense nets to 0');
+  assert.equal(acctSum(env, 'provider_expense'), -40, '40p FX gain booked to provider_expense');
+  assert.equal(acctSum(env, 'stripe_clearing'), 40);
+  balanced(env);
+});
+
+test('PR-0A: Adaptive Pricing full dispute with GBP depreciation (2039p on £19.99 / EUR 24.91) nets dispute_suspense to 0 via provider_expense', async () => {
+  const env = await eurSale();
+  const bt = [{ id: 'txn_w2', amount: -2039, currency: 'gbp' }];
+  await E.applyDispute(env, { id: 'dp_eur2', status: 'needs_response', amount: 2491, currency: 'eur', payment_intent: 'pi_eur', balance_transactions: bt });
+  assert.equal(await E.applyDispute(env, { id: 'dp_eur2', status: 'lost', amount: 2491, currency: 'eur', payment_intent: 'pi_eur', balance_transactions: bt }), 'lost');
+
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM purchases WHERE provider = 'chargeback_kept'").get().n, 0);
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), false);
+  assert.equal(shareByPi(env, 'pi_eur'), 0);
+  assert.equal(acctSum(env, 'dispute_suspense'), 0, 'dispute_suspense nets to 0');
+  assert.equal(acctSum(env, 'provider_expense'), 40, '40p FX loss booked to provider_expense');
+  assert.equal(acctSum(env, 'stripe_clearing'), -40);
+  balanced(env);
+});
+
+test('PR-0A: Adaptive Pricing full dispute after prior partial refund (remaining EUR) gives full loss of remaining with NO chargeback_kept; true partial EUR dispute alerts', async () => {
+  const env = await eurSale();
+  assert.equal(await E.partialRefund(env, 'pi_eur', 500), true);
+  // Remaining GBP = 1499p; remaining EUR = Math.round(2491 * 1499 / 1999) = 1868
+  const baseOutbox = devOutbox.length;
+  const bt = [{ id: 'txn_w3', amount: -1468, currency: 'gbp' }];
+  assert.equal(await E.applyDispute(env, { id: 'dp_eur3', status: 'needs_response', amount: 1868, currency: 'eur', payment_intent: 'pi_eur', balance_transactions: bt }), 'held');
+  assert.equal(devOutbox.slice(baseOutbox).some((m) => /partial dispute/i.test(m.subject)), false, 'remaining EUR full dispute does not trigger partial alert');
+  assert.equal(await E.applyDispute(env, { id: 'dp_eur3', status: 'lost', amount: 1868, currency: 'eur', payment_intent: 'pi_eur', balance_transactions: bt }), 'lost');
+
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM purchases WHERE provider = 'chargeback_kept'").get().n, 0);
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), false);
+  assert.equal(shareByPi(env, 'pi_eur'), 0);
+  assert.equal(acctSum(env, 'dispute_suspense'), 0);
+  assert.equal(acctSum(env, 'provider_expense'), -31);
+  balanced(env);
+
+  // True partial EUR dispute (EUR 10.00 of EUR 24.91) triggers the partial dispute alert
+  const env2 = await eurSale();
+  const base2 = devOutbox.length;
+  assert.equal(await E.applyDispute(env2, { id: 'dp_eur_part', status: 'needs_response', amount: 1000, currency: 'eur', payment_intent: 'pi_eur', balance_transactions: [] }), 'held');
+  assert.equal(devOutbox.slice(base2).some((m) => /partial dispute/i.test(m.subject)), true, 'true partial EUR dispute alerts');
+});
+
+test('PR-0A: appeal win after :final (with and without positive reinstatement BT) restores sale and nets dispute_suspense to 0', async () => {
+  // 1) Lost without BTs (:final booked), then won without BTs -> :final reversed
+  const env1 = await eurSale();
+  await E.applyDispute(env1, { id: 'dp_app1', status: 'lost', amount: 2491, currency: 'eur', payment_intent: 'pi_eur', balance_transactions: [] });
+  assert.equal(acctSum(env1, 'stripe_clearing'), 0);
+  assert.equal(await E.applyDispute(env1, { id: 'dp_app1', status: 'won', amount: 2491, currency: 'eur', payment_intent: 'pi_eur', balance_transactions: [] }), 'won');
+  assert.equal(rowByPi(env1, 'pi_eur').status, 'paid');
+  assert.equal(acctSum(env1, 'dispute_suspense'), 0);
+  assert.equal(acctSum(env1, 'stripe_clearing'), 1999);
+  assert.equal(shareByPi(env1, 'pi_eur'), 1699);
+  balanced(env1);
+
+  // 2) Lost without BTs (:final booked), then appeal won with positive reinstatement BT (+2020p)
+  const env2 = await eurSale();
+  await E.applyDispute(env2, { id: 'dp_app2', status: 'lost', amount: 2491, currency: 'eur', payment_intent: 'pi_eur', balance_transactions: [] });
+  assert.equal(acctSum(env2, 'stripe_clearing'), 0);
+  assert.equal(await E.applyDispute(env2, { id: 'dp_app2', status: 'won', amount: 2491, currency: 'eur', payment_intent: 'pi_eur', balance_transactions: [{ id: 'txn_win2', amount: 2020, currency: 'gbp' }] }), 'won');
+  assert.equal(rowByPi(env2, 'pi_eur').status, 'paid');
+  assert.equal(acctSum(env2, 'dispute_suspense'), 0, 'dispute_suspense cleared to 0 after positive reinstatement BT');
+  assert.equal(acctSum(env2, 'stripe_clearing'), 2020);
+  assert.equal(acctSum(env2, 'provider_expense'), -21);
+  assert.equal(shareByPi(env2, 'pi_eur'), 1699);
+  balanced(env2);
+});
+
+test('PR-0A: disputeLostOnce and disputeWonOnce preserve original 14-day available_at (MAX(sale.available_at, t))', async () => {
+  // 1) Partial dispute loss preserves 14-day available_at on dispute_lost ledger credit
+  const env1 = await sale();
+  const orig1 = env1.DB.sql.prepare("SELECT available_at FROM creator_ledger WHERE kind = 'sale' AND ref = ?").get(row(env1).id).available_at;
+  assert.ok(orig1 > Date.now() + 13 * 86400000, 'original sale has 14-day hold');
+  await E.applyDispute(env1, dispute('lost', { amount: 400, balance_transactions: [{ id: 'txn_p', amount: -400, currency: 'gbp' }] }));
+  const lostRow = env1.DB.sql.prepare("SELECT available_at, amount_cents FROM creator_ledger WHERE kind = 'dispute_lost' AND ref = ?").get(row(env1).id);
+  assert.equal(lostRow.amount_cents, 510);
+  assert.equal(lostRow.available_at, orig1, 'dispute_lost preserves 14-day available_at');
+  assert.equal((await P.balanceOf(env1, 'u_maker')).available, 0, 'not withdrawable before 14-day clearing');
+  assert.equal((await P.balanceOf(env1, 'u_maker', orig1)).available, 510);
+
+  // 2) Won dispute preserves 14-day available_at on dispute_won ledger credit
+  const env2 = await sale();
+  const orig2 = env2.DB.sql.prepare("SELECT available_at FROM creator_ledger WHERE kind = 'sale' AND ref = ?").get(row(env2).id).available_at;
+  await E.applyDispute(env2, dispute('needs_response'));
+  await E.applyDispute(env2, dispute('won'));
+  const wonRow = env2.DB.sql.prepare("SELECT available_at, amount_cents FROM creator_ledger WHERE kind = 'dispute_won' AND ref = ?").get(row(env2).id);
+  assert.equal(wonRow.amount_cents, 850);
+  assert.equal(wonRow.available_at, orig2, 'dispute_won preserves 14-day available_at');
+  assert.equal((await P.balanceOf(env2, 'u_maker')).available, 0, 'not withdrawable before 14-day clearing');
+  assert.equal((await P.balanceOf(env2, 'u_maker', orig2)).available, 850);
+});
+
+test('PR-0A Gate 2 regression: JPY 0-decimal and USD Adaptive Pricing full dispute after prior partial refund must not mint chargeback_kept or alert as partial dispute', async () => {
+  for (const c of [
+    { cur: 'JPY', amt: 2005, refund: 9, bt: -980 },
+    { cur: 'USD', amt: 1350, refund: 6, bt: -980 },
+  ]) {
+    const DB = d1();
+    DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@buyer.test', 'Buyer', '', 'user', 'active', 0), ('u_admin', 'a@hc.test', 'Admin', '', 'admin', 'active', 0)");
+    DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 0, 0)");
+    const env = { DB, WISE_API_BASE: 'mock', DEV_MAIL: '1', DEPLOY_DRIVER: 'local' };
+    const pi = `pi_${c.cur}`;
+    await E.recordPurchase(env, S, {
+      userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G',
+      priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: `cs_${c.cur}`, paymentIntent: pi,
+      presentment: { currency: c.cur, amount: c.amt },
+    });
+    const p = DB.sql.prepare('SELECT id FROM purchases WHERE payment_intent = ?').get(pi);
+    DB.sql.prepare("INSERT INTO stripe_refunds (id, payment_intent, purchase_id, amount, currency, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'succeeded', 1, 1)")
+      .run(`re_${c.cur}`, pi, p.id, c.refund, c.cur.toLowerCase());
+    await settleStripeRefunds(env, pi);
+
+    const remainingCur = c.amt - c.refund;
+    const bt = [{ id: `txn_${c.cur}`, amount: c.bt, currency: 'gbp' }];
+    const baseOut = devOutbox.length;
+    await E.applyDispute(env, { id: `dp_${c.cur}`, status: 'needs_response', amount: remainingCur, currency: c.cur.toLowerCase(), payment_intent: pi, balance_transactions: bt });
+    assert.equal(devOutbox.slice(baseOut).some((m) => /partial dispute/i.test(m.subject)), false, `${c.cur}: full remaining dispute must not send partial dispute alert`);
+    await E.applyDispute(env, { id: `dp_${c.cur}`, status: 'lost', amount: remainingCur, currency: c.cur.toLowerCase(), payment_intent: pi, balance_transactions: bt });
+    assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM purchases WHERE provider = 'chargeback_kept'").get().n, 0, `${c.cur}: must not mint chargeback_kept`);
+    assert.equal(await E.owns(env, 'u_buyer', 'g1'), false, `${c.cur}: buyer must lose access`);
+  }
 });

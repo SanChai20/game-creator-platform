@@ -11,8 +11,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
-const { recordPurchase, owns } = await import('../src/earnings.ts');
-const { refundReasons, refundStates, gameRefundState, requestRefund, decideRefund, adminRefund, purchaseHistory, setRefundReview, overRefundLimit, syncRefund, stripePay } = await import('../src/refunds.ts');
+const { recordPurchase, owns, applyDispute } = await import('../src/earnings.ts');
+const { refundReasons, refundStates, gameRefundState, requestRefund, decideRefund, adminRefund, purchaseHistory, setRefundReview, overRefundLimit, syncRefund, settleStripeRefunds, stripePay } = await import('../src/refunds.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
 
 function d1() {
@@ -395,4 +395,79 @@ test('List 3: a first check-in sent as the last one, then a renewed token, is no
   const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE project_id = 'g1'").get();
   const after = (await refundStates(env, S, 'u_buyer', [p], T + 61 * MIN)).get(p.id);
   assert.equal(after.unconfirmed, true, 'a person decides');
+});
+
+// ---- PR-0A [PAY-P0-2]: settleOnce & adminRefund support dispute_lost and won_duplicate -------------------------------
+
+test('PR-0A: settleOnce handles a partial refund on a dispute_lost sale without changing its status', async () => {
+  const { env } = await world();
+  const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_1'").get();
+  // Partial chargeback lost (£2 of £10): creator keeps 680p (80% of 850p), buyer keeps a chargeback_kept copy
+  await applyDispute(env, { id: 'dp_part', status: 'needs_response', amount: 200, currency: 'gbp', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -200, currency: 'gbp' }] });
+  assert.equal(await applyDispute(env, { id: 'dp_part', status: 'lost', amount: 200, currency: 'gbp', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -200, currency: 'gbp' }] }), 'lost');
+  assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p.id).status, 'dispute_lost');
+
+  // A £5 partial refund succeeds at Stripe (e.g. made before the dispute or settled late)
+  env.DB.sql.prepare("INSERT INTO stripe_refunds (id, payment_intent, purchase_id, amount, currency, status, requested_by, created_at, updated_at) VALUES ('re_part', 'pi_1', ?, 500, 'gbp', 'succeeded', 'stripe', 1, 1)").run(p.id);
+  assert.equal(await settleStripeRefunds(env, 'pi_1'), 'partial');
+
+  const after = env.DB.sql.prepare('SELECT status, refunded_cents FROM purchases WHERE id = ?').get(p.id);
+  assert.equal(after.status, 'dispute_lost', 'stays dispute_lost, never overwritten with refunded');
+  assert.equal(after.refunded_cents, 500);
+  // Creator share reduced proportionally: 680 - 425 = 255p
+  assert.equal(env.DB.sql.prepare('SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE ref = ?').get(p.id).n, 255);
+  for (const x of env.DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(x.s, 0, x.entry);
+});
+
+async function setupWonDuplicate(env) {
+  const p1 = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_1'").get();
+  env.DB.sql.prepare("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, tax_pence, commission_bps, fee_policy, platform_pence, creator_pence, status, created_at) VALUES ('ord_1', 'u_buyer', 'game', 'g1', 'u_buyer', 'u_maker', 'gbp', 1000, 1000, 0, 1500, 'v7.3', 150, 850, 'paid', 0)").run();
+  env.DB.sql.prepare("UPDATE purchases SET order_id = 'ord_1' WHERE id = ?").run(p1.id);
+  // 1) First purchase loses dispute -> sales = 0
+  await applyDispute(env, { id: 'dp_dup', status: 'needs_response', amount: 1000, currency: 'gbp', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -1000, currency: 'gbp' }] });
+  await applyDispute(env, { id: 'dp_dup', status: 'lost', amount: 1000, currency: 'gbp', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -1000, currency: 'gbp' }] });
+  assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 0);
+  // 2) Buyer buys the game again -> sales = 1
+  const p2 = await buy(env, 'g1', 'pi_2');
+  assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 1);
+  // 3) First purchase wins late -> won_duplicate, sales stays 1
+  assert.equal(await applyDispute(env, { id: 'dp_dup', status: 'won', amount: 1000, currency: 'gbp', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -1000, currency: 'gbp' }, { id: 'txn_r', amount: 1000, currency: 'gbp' }] }), 'won');
+  assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p1.id).status, 'won_duplicate');
+  assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 1);
+  return { p1, p2 };
+}
+
+test('PR-0A: settleOnce handles a full refund on a won_duplicate sale without decrementing sales or revoking the newer paid copy', async () => {
+  const { env } = await world();
+  const { p1, p2 } = await setupWonDuplicate(env);
+  env.DB.sql.prepare("INSERT INTO stripe_refunds (id, payment_intent, purchase_id, amount, currency, status, requested_by, created_at, updated_at) VALUES ('re_dup', 'pi_1', ?, 1000, 'gbp', 'succeeded', 'stripe', 1, 1)").run(p1.id);
+
+  assert.equal(await settleStripeRefunds(env, 'pi_1'), 'refunded');
+
+  assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p1.id).status, 'refunded');
+  assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p2.id).status, 'paid');
+  assert.equal(await owns(env, 'u_buyer', 'g1'), true, 'buyer keeps the newer paid copy');
+  assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 1, 'projects.sales not decremented');
+  assert.equal(env.DB.sql.prepare('SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE ref = ?').get(p1.id).n, 0);
+  assert.equal(env.DB.sql.prepare("SELECT status FROM orders WHERE id = 'ord_1'").get().status, 'refunded');
+  for (const x of env.DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(x.s, 0, x.entry);
+});
+
+test('PR-0A: adminRefund succeeds on won_duplicate without decrementing projects.sales or revoking the newer paid copy', async () => {
+  const { env } = await world();
+  const { p1, p2 } = await setupWonDuplicate(env);
+  const t = Date.now();
+  env.DB.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, login_id, started_at, last_beat_at, seen_at, seconds) VALUES ('pl_active', 'g1', 1, 'live', 'u_buyer', 'sess_keep', ?, ?, ?, 0)").run(t, t, t);
+  const pay = { calls: { refunds: [] }, async refund(pi, purchaseId) { this.calls.refunds.push({ pi, purchaseId }); return { id: 're_' + purchaseId, status: 'succeeded', amount: 1000, currency: 'gbp' }; } };
+
+  await adminRefund(env, S, 'u_admin', p1.id, pay);
+
+  assert.deepEqual(pay.calls.refunds, [{ pi: 'pi_1', purchaseId: p1.id }]);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p1.id).status, 'refunded');
+  assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p2.id).status, 'paid');
+  assert.equal(await owns(env, 'u_buyer', 'g1'), true);
+  assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 1, 'projects.sales preserved');
+  assert.equal(env.DB.sql.prepare("SELECT login_id FROM plays WHERE id = 'pl_active'").get().login_id, 'sess_keep', 'active play session not revoked');
+  assert.equal(env.DB.sql.prepare('SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE ref = ?').get(p1.id).n, 0);
+  for (const x of env.DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(x.s, 0, x.entry);
 });
