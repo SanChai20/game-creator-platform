@@ -49,7 +49,14 @@ body.ap { min-height: 100svh; }
 .ap-proj svg { width: 18px; height: 18px; color: var(--text-3); flex: none; }
 .ap-creator-shell .ap-proj > .hc-thumb { flex: none; }
 .ap-proj-wrap .ap-proj-menu { grid-template-columns: minmax(0, 1fr); width: 100%; min-width: 0; max-height: 66svh; overflow-y: auto; }
-.ap-proj-menu a { padding-block: 8px; line-height: 1.35; overflow-wrap: anywhere; }
+.ap-proj-menu a { padding-block: 8px; line-height: 1.35; white-space: nowrap; min-width: 0; }
+/* every switcher row stays on one line: the title ends in an ellipsis (its title attribute shows it whole), the access
+   badge keeps its size; "New project" puts its licence hint on a second, smaller line instead of squeezing the label */
+.ap-proj-menu a > .clip { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ap-proj-menu a > :is(svg, .hc-thumb) { flex: none; }
+.ap-proj-menu a > .ap-proj-two { display: grid; min-width: 0; flex: 1 1 auto; line-height: 1.3; }
+.ap-proj-menu .ap-proj-two > * { overflow: hidden; text-overflow: ellipsis; }
+.ap-proj-menu .ap-proj-two small { color: var(--text-3); font-size: 12px; font-weight: 500; }
 .ap-proj-menu a[aria-current="page"] { background: var(--fill); }
 
 .ap-nav { display: grid; gap: 2px; align-content: start; }
@@ -76,6 +83,10 @@ body.ap { min-height: 100svh; }
 .ap-creator-shell .ap-me .who { box-sizing: border-box; }
 .ap-creator-shell .ap-me .hc-menu { grid-template-columns: minmax(0, 1fr); width: 100%; min-width: 0; overflow-wrap: anywhere; }
 .ap-creator-shell .ap-me .hc-menu a, .ap-creator-shell .ap-me .hc-menu button { padding-block: 8px; text-align: left; }
+.ap-creator-shell .ap-me .hc-menu :is(a, button) { padding-inline: 12px; white-space: nowrap; min-width: 0; }
+.ap-creator-shell .ap-me .hc-menu :is(a, button) > .clip { flex: 1 1 auto; }
+.ap-creator-shell .ap-me .hc-menu :is(a, button) > svg { flex: none; }
+.ap-creator-shell .ap-me .hc-menu .cap { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* every sidebar row stays on one line: a long label ends in an ellipsis (the row's title shows it whole) and a note
    such as "Read only" keeps its place at the end */
@@ -850,9 +861,8 @@ html.app body::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
 /* members' permission grid (pages/TeamAccess.tsx): layout only, the pills are Segmented */
 .ap-perm-grid { display: grid; gap: 8px; }
 .ap-perm-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-/* sidebar: a "Read only" or "Not active" note at the end of a nav row, and the access label in the project switcher */
+/* sidebar: a "Read only" or "Not active" note at the end of a nav row */
 .ap-nav a .note { margin-left: auto; margin-inline-start: -6px; font-size: 11.5px; font-weight: 500; color: var(--text-3); white-space: nowrap; }
-.ap-proj-menu .ap-proj-kind { margin-left: auto; flex: none; padding: 0 8px; border-radius: var(--r-pill); background: var(--fill); color: var(--text-2); font-size: 12px; line-height: 22px; white-space: nowrap; }
 /* the creator sidebar holds a project section and the account section: on a short desktop window its rows and gaps
    tighten so the whole list fits without scrolling the sidebar */
 @media (width > 960px) and (height < 960px) {
