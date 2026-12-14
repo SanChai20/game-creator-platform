@@ -675,11 +675,13 @@ export function CodeInput({
 }
 
 /** A row of mutually exclusive options (fixed inline-flex icon alignment). */
-export function Segmented<T extends string>({ options, value, onChange, wrap, label, className }: { options: [T, ReactNode][]; value: T; onChange: (v: T) => void; wrap?: boolean; label?: string; className?: string }) {
+/** Options are [value, label] or [value, label, why it can't be picked]: a third entry shows the option greyed out, so
+ *  rows of segmented controls keep the same columns even where a level does not apply. */
+export function Segmented<T extends string>({ options, value, onChange, wrap, label, className }: { options: ([T, ReactNode] | [T, ReactNode, string])[]; value: T; onChange: (v: T) => void; wrap?: boolean; label?: string; className?: string }) {
   return (
     <div className={cx('seg hc-seg', wrap && 'wrapx', className)} role="tablist" aria-label={label}>
-      {options.map(([k, l]) => (
-        <button key={k} type="button" role="tab" aria-selected={value === k} aria-pressed={value === k} className={value === k ? 'on' : ''} onClick={() => onChange(k)}>
+      {options.map(([k, l, off]) => (
+        <button key={k} type="button" role="tab" aria-selected={value === k} aria-pressed={value === k} className={value === k ? 'on' : ''} disabled={off !== undefined} title={off || undefined} onClick={() => onChange(k)}>
           {l}
         </button>
       ))}

@@ -354,18 +354,22 @@ export const EarningsSkeleton = () => (
       </header>
       <div className="ap-panel">
         <div className="hc-col" style={{ gap: 16 }}>
-          <div className="ap-split even">
-            <KeyValue items={[
-              [t('Available', '可提现'), <SkT key="a" w={64} />],
-              [t('In review period', '审核期中'), <SkT key="p" w={56} />],
-              [t('Lowest withdrawal', '最低提现金额'), <SkT key="m" w={56} />],
-            ]} />
-            <KeyValue items={[
-              [t('Paid to', '收款人'), <SkT key="n" w={110} />],
-              [t('Payout account', '收款账户'), <SkT key="r" w={120} />],
-              [t('Currency', '币种'), <SkT key="c" w={40} />],
-              [t('Tax form', '税表'), <SkT key="t" w={56} />],
-            ]} />
+          <div className="ap-split even ap-earn-boxes">
+            <div className="surface-sub ap-earn-box">
+              <div className="ap-earn-head"><span>{t('Available', '可提现')}</span><b><SkT w={96} /></b></div>
+              <KeyValue items={[
+                [t('In review period', '审核期中'), <SkT key="p" w={56} />],
+                [t('Lowest withdrawal', '最低提现金额'), <SkT key="m" w={56} />],
+              ]} />
+            </div>
+            <div className="surface-sub ap-earn-box">
+              <KeyValue items={[
+                [t('Paid to', '收款人'), <SkT key="n" w={110} />],
+                [t('Payout account', '收款账户'), <SkT key="r" w={120} />],
+                [t('Currency', '币种'), <SkT key="c" w={40} />],
+                [t('Tax form', '税表'), <SkT key="t" w={56} />],
+              ]} />
+            </div>
           </div>
           <div className="hc-row wrap">
             <SkBtn w={96} />
@@ -714,21 +718,25 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
       <div className="ap-panel">
         {!data.payments ? <Notice>{t('Selling is not open yet on this platform. You can still publish free games.', '本平台暂未开放销售。你仍然可以发布免费游戏。')}</Notice> : (
           <div className="hc-col" style={{ gap: 16 }}>
-            <div className="ap-split even">
-              <KeyValue items={[
-                [t('Available', '可提现'), <b key="a" style={{ color: 'var(--good)' }}>{gbp(b.available)}</b>],
-                [t('In review period', '审核期中'), gbp(b.pending)],
-                ...(b.reserved > 0 ? [[t('Being withdrawn', '提现中'), gbp(b.reserved)] as [string, string]] : []),
-                ...(b.reserve > 0 ? [[t('New-creator reserve', '新创作者储备'), gbp(b.reserve)] as [string, string]] : []),
-                ...(b.offset > 0 ? [[t('Offset against future earnings', '将从未来收益中扣回'), gbp(b.offset)] as [string, string]] : []),
-                [t('Lowest withdrawal', '最低提现金额'), gbp(min)],
-              ]} />
-              <KeyValue items={prof ? [
-                [t('Paid to', '收款人'), prof.legal_name],
-                [t('Payout account', '收款账户'), prof.recipient_summary ? <span key="r">{prof.recipient_summary}{verifyText(prof.verification_status) ? <> <Badge tone={verifyText(prof.verification_status)![1]}>{verifyText(prof.verification_status)![0]}</Badge></> : null}</span> : '—'],
-                [t('Currency', '币种'), prof.currency],
-                [t('Tax form', '税表'), prof.tax_form],
-              ] : [[t('Paid to', '收款人'), '—']]} />
+            <div className="ap-split even ap-earn-boxes">
+              <div className="surface-sub ap-earn-box">
+                <div className="ap-earn-head"><span>{t('Available', '可提现')}</span><b>{gbp(b.available)}</b></div>
+                <KeyValue items={[
+                  [t('In review period', '审核期中'), gbp(b.pending)],
+                  b.reserved > 0 && [t('Being withdrawn', '提现中'), gbp(b.reserved)],
+                  b.reserve > 0 && [t('New-creator reserve', '新创作者储备'), gbp(b.reserve)],
+                  b.offset > 0 && [t('Offset against future earnings', '将从未来收益中扣回'), gbp(b.offset)],
+                  [t('Lowest withdrawal', '最低提现金额'), gbp(min)],
+                ]} />
+              </div>
+              <div className="surface-sub ap-earn-box">
+                <KeyValue items={prof ? [
+                  [t('Paid to', '收款人'), prof.legal_name],
+                  [t('Payout account', '收款账户'), prof.recipient_summary ? <span key="r">{prof.recipient_summary}{verifyText(prof.verification_status) ? <> <Badge tone={verifyText(prof.verification_status)![1]}>{verifyText(prof.verification_status)![0]}</Badge></> : null}</span> : '—'],
+                  [t('Currency', '币种'), prof.currency],
+                  [t('Tax form', '税表'), prof.tax_form],
+                ] : [[t('Paid to', '收款人'), '—']]} />
+              </div>
             </div>
             <IdentityCheck identity={data.identity} prof={prof} />
             {prof && String(prof.currency || '').toUpperCase() === 'CNY' && ['retry', 'blocked', 'fallback'].includes(prof.verification_status) && (

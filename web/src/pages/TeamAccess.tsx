@@ -65,49 +65,49 @@ export function PermGrid({ kind, perms, onChange, actor, presets, keepFinanceEdi
     if (k === 'dev' && v !== 2) next.merge = false;
     onChange('member', next);
   };
-  const levels = (a: Area): [string, string][] => {
-    const max = a === 'data' ? 1 : 2;
-    const out: [string, string][] = [];
-    for (let l = 0; l <= max; l++) {
-      if (a === 'finance' && l === 2 && actor !== 'owner' && !keepFinanceEdit) continue;
-      out.push([String(l), levelName(l)]);
-    }
-    return out;
-  };
+  // every area shows the same three levels so the controls line up in one column (sanchai 2026-12-14); a level that
+  // can't be given stays visible, greyed out, with the reason
+  const levels = (a: Area): ([string, string] | [string, string, string])[] => [0, 1, 2].map((l) => {
+    if (a === 'data' && l === 2) return [String(l), levelName(l), t('Data is read only: it never shows money.', '数据只有只读：它不含任何金额。')];
+    if (a === 'finance' && l === 2 && actor !== 'owner' && !keepFinanceEdit) return [String(l), levelName(l), t('Only the owner gives finance edit.', '只有所有者能给出财务可改。')];
+    return [String(l), levelName(l)];
+  });
   return (
     <div className="hc-col" style={{ gap: 12 }}>
-      {actor === 'owner' && (
-        <label className="hc-row">
-          <Switch checked={kind === 'admin'} onChange={(e) => onChange(e.target.checked ? 'admin' : 'member', perms)} />
-          <Label help={t('Admins may do everything in the project except naming admins, giving finance edit, confirming payout and tax changes, and deleting it. Only you name admins.', '管理员可在项目里做所有事，但不能任命管理员、给出财务可改、确认收款与税务改动、删除项目。只有你能任命管理员。')}>{t('Admin', '管理员')}</Label>
-        </label>
-      )}
-      {kind === 'member' && <>
-        {presets && (
-          <div className="hc-row wrap" style={{ gap: 8 }}>
-            <span className="hc-small">{t('Quick fill', '快捷填充')}</span>
-            {Object.entries(presets).map(([k, v]) => (
-              <Button key={k} type="button" size="sm" variant="ghost" onClick={() => onChange('member', { ...v })}>{presetName(k)}</Button>
-            ))}
-          </div>
+      <div className="ap-perm-grid">
+        {actor === 'owner' && (
+          <label className="ap-perm-row">
+            <Label help={t('Admins may do everything in the project except naming admins, giving finance edit, confirming payout and tax changes, and deleting it. Only you name admins.', '管理员可在项目里做所有事，但不能任命管理员、给出财务可改、确认收款与税务改动、删除项目。只有你能任命管理员。')}>{t('Admin', '管理员')}</Label>
+            <Switch checked={kind === 'admin'} onChange={(e) => onChange(e.target.checked ? 'admin' : 'member', perms)} />
+          </label>
         )}
-        <div className="ap-perm-grid">
+        {kind === 'member' && <>
+          {presets && (
+            <div className="ap-perm-row ap-perm-stack ap-perm-fill">
+              <span className="hc-small">{t('Quick fill', '快捷填充')}</span>
+              <div className="ap-perm-presets">
+                {Object.entries(presets).map(([k, v]) => (
+                  <Button key={k} type="button" size="sm" variant="ghost" onClick={() => onChange('member', { ...v })}>{presetName(k)}</Button>
+                ))}
+              </div>
+            </div>
+          )}
           {AREAS.map((a) => (
-            <div key={a} className="ap-perm-row">
+            <div key={a} className="ap-perm-row ap-perm-stack">
               <Label help={areaHelp(a)}>{areaName(a)}</Label>
-              <Segmented label={areaName(a)} options={levels(a)} value={String(perms[a])} onChange={(v) => set(a, Number(v))} />
+              <Segmented className="ap-perm-seg" label={areaName(a)} options={levels(a)} value={String(perms[a])} onChange={(v) => set(a, Number(v))} />
             </div>
           ))}
-        </div>
-        <label className="hc-row">
-          <Switch checked={perms.merge} disabled={perms.dev !== 2} onChange={(e) => set('merge', e.target.checked)} />
-          <Label help={t('Changes main directly (when main\'s protection allows), merges change requests, manages branches and game data. Needs development edit.', '直接修改 main（受保护规则约束）、合并变更请求、管理分支和游戏数据。需要开发可改。')}>{t('May merge into main', '可合并到 main')}</Label>
-        </label>
-        <label className="hc-row">
-          <Switch checked={perms.publish} onChange={(e) => set('publish', e.target.checked)} />
-          <Label help={t('Publishes, rolls back, takes offline and back online, asks for the main store and enters events, under the owner\'s creator license.', '在所有者的创作者许可下发布、回滚、下线、重新上线、申请移入主商店、报名活动。')}>{t('May publish', '可发布上线')}</Label>
-        </label>
-      </>}
+          <label className="ap-perm-row">
+            <Label help={t('Changes main directly (when main\'s protection allows), merges change requests, manages branches and game data. Needs development edit.', '直接修改 main（受保护规则约束）、合并变更请求、管理分支和游戏数据。需要开发可改。')}>{t('May merge into main', '可合并到 main')}</Label>
+            <Switch checked={perms.merge} disabled={perms.dev !== 2} onChange={(e) => set('merge', e.target.checked)} />
+          </label>
+          <label className="ap-perm-row">
+            <Label help={t('Publishes, rolls back, takes offline and back online, asks for the main store and enters events, under the owner\'s creator license.', '在所有者的创作者许可下发布、回滚、下线、重新上线、申请移入主商店、报名活动。')}>{t('May publish', '可发布上线')}</Label>
+            <Switch checked={perms.publish} onChange={(e) => set('publish', e.target.checked)} />
+          </label>
+        </>}
+      </div>
       <p className="hc-small">{t('They will see: {list}', '对方将看到：{list}', { list: seesLine(kind, perms) })}</p>
     </div>
   );
