@@ -14,13 +14,14 @@
 // of this env, it would get nothing its creator does not already control. Only the local driver and tests hand in a
 // FILES binding of their own.
 // gcp-intrinsics.js must stay the FIRST import: modules are evaluated in import order, so it captures the built-ins
-// before the game's server modules (imported next) can replace them.
+// and claimFetch() claims ownFetch synchronously before any game server modules (loaded lazily below) can execute.
 import { I, hexOf, claimFetch } from './gcp-intrinsics.js';
 import { MatchCore, normalizeDef } from './match-core.js';
 
 const ownFetch = claimFetch();
-const userServer = (await import('./server/index.js')).default;
-const userMatch = (await import('./server/match.js')).default;
+let userServerPromise, userMatchPromise;
+const getUserServer = () => (userServerPromise ??= import('./server/index.js').then((m) => m.default));
+const getUserMatch = () => (userMatchPromise ??= import('./server/match.js').then((m) => m.default));
 
 // The Content-Type of each logical extension: the same map as src/asset-path.js (tests/asset-path.mjs checks it), with
 // a charset on text. Kept here because this module runs on its own in a game's Worker.
@@ -503,6 +504,7 @@ export async function handle(request, env, ctx, base = '') {
   }
   if (path === '/__gcp/match') return matchRoute(request, env, url);
   if (path.startsWith('/api/')) {
+    const userServer = await getUserServer();
     if (!userServer || typeof userServer.fetch !== 'function') return Response.json({ error: 'This game has no server code.' }, { status: 404 });
     // The game's server code is only for the game's own page: a call another game or site made a player's browser send
     // is refused before the creator's code runs, whatever it carries.
@@ -687,6 +689,7 @@ export async function verifyTicket(ticket, env) {
 async function matchRoute(request, env, url) {
   const json = (status, error, code) => Response.json({ error, code }, { status, headers: { 'cache-control': 'no-store' } });
   if (I.hGet(request.headers, 'upgrade') !== 'websocket') return json(426, 'Expected a WebSocket.', 'upgrade_required');
+  const userMatch = await getUserMatch();
   if (!userMatch) return json(404, 'This game has no server/match.js.', 'no_match_code');
   if (!env.MATCH) return json(501, 'Server-run matches are not available for this deployment. Deploy the game again (deploy_preview) on a platform with matches enabled.', 'matches_unavailable');
   const p = await verifyTicket(I.spGet(url.searchParams, 't'), env);
@@ -715,6 +718,7 @@ export class GameMatch {
       // running here. It never starts one: should this object have lost the match (the Worker was deployed again), the
       // match is over for whoever comes back.
       if (p.rj) return this.refuse(4004, 'This match is over.');
+      const userMatch = await getUserMatch();
       let def;
       try { def = normalizeDef(userMatch); } catch (e) { return this.refuse(4500, String(e.message || e)); }
       this.core = new MatchCore(def, { id: p.m, roster: p.r, seed: p.seed, queue: p.q, options: p.o, minPlayers: p.min }, {

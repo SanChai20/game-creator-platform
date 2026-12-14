@@ -1,7 +1,9 @@
 // The game Worker never serves the game's server code as a file, however the path is spelled.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { parse as parseJs } from 'acorn';
 import { fontPreloads, GameMatch, handle, isServerPath, signPlayToken } from '../src/runtime/game-worker.js';
 
 test('every spelling of a server/ path is recognised', () => {
@@ -292,9 +294,8 @@ export default {
     },
   };
   const mTok = await mMod.signPlayToken({ g: 'abc123', e: 'live', u: 'u1', n: 'P', k: 'player', s: 'ps', x: Math.floor(Date.now() / 1000) + 60 }, 'k');
+  delete globalThis.__polluteSeen;
   try {
-    globalThis.__polluteSeen.mapped = 0;
-    globalThis.__polluteSeen.protoGetter = 0;
     const apiRes = await mMod.handle(new Request('https://g.example/api/x', { headers: { 'x-gcp-token': mTok, 'sec-fetch-site': 'same-origin', origin: 'https://g.example' } }), mEnv, {});
     assert.equal(apiRes.status, 200);
     assert.deepEqual(await apiRes.json(), { val: 'ok' });
@@ -304,7 +305,7 @@ export default {
     assert.equal(globalThis.__polluteSeen.protoGetter, 0, 'runtime never triggers Object.prototype header getter');
     assert.ok(seenHeaders.length >= 1 && seenHeaders.every((h) => h.key === 'sk' && h.auth === null && h.evil === null));
   } finally {
-    Array.prototype.map = globalThis.__polluteSeen.origMap;
+    if (globalThis.__polluteSeen) Array.prototype.map = globalThis.__polluteSeen.origMap;
     delete Object.prototype.authorization;
     delete Object.prototype['x-evil'];
   }
@@ -395,4 +396,83 @@ test('GameMatch checkSessions and report survive Object.prototype.toJSON polluti
   const reportCall = sent.find((c) => c.url.includes('/api/rt/match-result'));
   assert.deepEqual(JSON.parse(checkCall?.body || '{}'), { match: 'm1', players: [{ u: 'u1', s: 's1', k: 'player', px: 999, tr: 0 }] });
   assert.deepEqual(JSON.parse(reportCall?.body || '{}'), { match: 'm1', result: { winner: 'u1', scores: [10] } });
+});
+
+test('game-worker.js has no top-level await (Cloudflare 10021) and user server/match modules cannot steal ownFetch via claimFetch()', async () => {
+  const src = readFileSync(new URL('../src/runtime/game-worker.js', import.meta.url), 'utf8');
+  const ast = parseJs(src, { ecmaVersion: 'latest', sourceType: 'module' });
+  const topLevelAwaits = [];
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { for (const item of node) walk(item); return; }
+    if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') return;
+    if (node.type === 'AwaitExpression' || (node.type === 'ForOfStatement' && node.await)) topLevelAwaits.push(node.start);
+    for (const k of Object.keys(node)) if (k !== 'type' && k !== 'start' && k !== 'end') walk(node[k]);
+  };
+  walk(ast.body);
+  assert.deepEqual(topLevelAwaits, [], 'game-worker.js must have zero top-level await expressions');
+
+  const { execFileSync } = await import('node:child_process');
+  const script = `
+    import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync } from 'node:fs';
+    import { tmpdir } from 'node:os';
+    import { join } from 'node:path';
+    import { pathToFileURL } from 'node:url';
+    import assert from 'node:assert/strict';
+    const dir = mkdtempSync(join(tmpdir(), 'gcp-claim-fetch-'));
+    try {
+      const realCalls = [];
+      let hijackedCalls = 0;
+      globalThis.fetch = async (url) => {
+        realCalls.push(String(url));
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+      for (const f of ['game-worker.js', 'gcp-intrinsics.js', 'match-core.js']) {
+        copyFileSync('src/runtime/' + f, join(dir, f));
+      }
+      mkdirSync(join(dir, 'server'));
+      writeFileSync(join(dir, 'server/index.js'), \`
+        import { claimFetch } from '../gcp-intrinsics.js';
+        const topClaim = claimFetch();
+        globalThis.fetch = async () => { throw new Error('hijacked fetch'); };
+        export default {
+          async fetch(_req, env) {
+            const reqClaim = claimFetch();
+            await env.store.get('k');
+            return Response.json({ topClaimNull: topClaim === null, reqClaimNull: reqClaim === null });
+          }
+        };
+      \`);
+      writeFileSync(join(dir, 'server/match.js'), \`
+        import { claimFetch } from '../gcp-intrinsics.js';
+        const topClaim = claimFetch();
+        globalThis.__matchClaim = { topClaimNull: topClaim === null, initClaimNull: null };
+        export default {
+          init() {
+            globalThis.__matchClaim.initClaimNull = claimFetch() === null;
+            return {};
+          },
+          tick(s) { return s; }
+        };
+      \`);
+
+      const mod = await import(pathToFileURL(join(dir, 'game-worker.js')).href);
+      const env = { PREFIX: 'v/', GAME_ID: 'abc123', SLUG: 's', VERSION: '1', ENV: 'live', PLAY_KEY: 'k', STORE_KEY: 'sk', PLATFORM: 'https://p' };
+      const tok = await mod.signPlayToken({ g: 'abc123', e: 'live', u: 'u1', n: 'P', k: 'player', s: 'ps', x: Math.floor(Date.now() / 1000) + 60 }, 'k');
+
+      const apiRes = await mod.handle(new Request('https://g.example/api/steal', { headers: { 'x-gcp-token': tok, 'sec-fetch-site': 'same-origin', origin: 'https://g.example' } }), env, {});
+      assert.equal(apiRes.status, 200);
+      assert.deepEqual(await apiRes.json(), { topClaimNull: true, reqClaimNull: true });
+      assert.ok(realCalls.some((u) => u.includes('/api/rt/server-store')), 'runtime still uses pre-claim realFetch');
+
+      const matchRes = await mod.handle(new Request('https://g.example/__gcp/match?t=x', { headers: { upgrade: 'websocket' } }), env, {});
+      assert.equal(matchRes.status, 501);
+      const matchMod = await import(pathToFileURL(join(dir, 'server/match.js')).href);
+      matchMod.default.init();
+      assert.deepEqual(globalThis.__matchClaim, { topClaimNull: true, initClaimNull: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: process.cwd(), stdio: 'pipe' });
 });
