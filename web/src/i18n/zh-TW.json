@@ -7005,5 +7005,8 @@
   "Important actions are confirmed with a code we email you. Changing your payout or tax details, payout account or email, and authorising withdrawals still need your authenticator app or a passkey.": "重要操作使用我們寄送的郵件驗證碼確認。變更收款或稅務資料、收款帳戶、電子郵件以及授權提領，仍需驗證器應用程式或密碼金鑰。",
   "Confirm important changes with": "重要操作驗證方式",
   "Two-factor (recommended)": "二重驗證（建議）",
-  "method must be \"factor\" or \"email\".": "method 必須是 \"factor\" 或 \"email\"。"
+  "method must be \"factor\" or \"email\".": "method 必須是 \"factor\" 或 \"email\"。",
+  "Tax forms are not available yet.": "稅表功能尚未開放。",
+  "Tax forms could not be reached. Try again later.": "暫時無法連線稅表服務，請稍後再試。",
+  "Tax forms refused our sign-in.": "稅表服務拒絕了我們的登入。"
 }

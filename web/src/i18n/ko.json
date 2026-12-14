@@ -6984,5 +6984,8 @@
   "Important actions are confirmed with a code we email you. Changing your payout or tax details, payout account or email, and authorising withdrawals still need your authenticator app or a passkey.": "중요한 작업은 이메일로 보내는 코드로 확인합니다. 정산·세금 정보, 정산 계좌, 이메일 변경과 출금 승인에는 여전히 인증 앱이나 패스키가 필요합니다.",
   "Confirm important changes with": "중요한 작업 확인 방법",
   "Two-factor (recommended)": "2단계 인증(권장)",
-  "method must be \"factor\" or \"email\".": "method는 \"factor\" 또는 \"email\"이어야 합니다."
+  "method must be \"factor\" or \"email\".": "method는 \"factor\" 또는 \"email\"이어야 합니다.",
+  "Tax forms are not available yet.": "세금 양식은 아직 사용할 수 없습니다.",
+  "Tax forms could not be reached. Try again later.": "세금 양식 서비스에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+  "Tax forms refused our sign-in.": "세금 양식 서비스가 로그인을 거부했습니다."
 }
