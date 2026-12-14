@@ -99,6 +99,7 @@ a.nb-row:hover { background: var(--fill); }
 .rv-reply { margin: 8px 0 0 16px; padding: 12px 16px; background: var(--fill); border-radius: 14px; }
 .rv-reply .prose { margin: 4px 0 0; }
 .board { overflow: hidden; border-radius: var(--r-xl); background: var(--surface); }
+.board-row { content-visibility: auto; contain-intrinsic-size: auto 76px; }
 .board-row + .board-row { border-top: 1px solid var(--line); }
 .board-row.off .board-head b { color: var(--text-3); }
 .board-head { all: unset; box-sizing: border-box; display: flex; width: 100%; padding: 16px 20px; cursor: pointer; transition: background-color var(--dur-fast); }
@@ -116,7 +117,7 @@ a.nb-row:hover { background: var(--fill); }
 .clip-save { width: min(640px, 100%); }
 
 .lv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
-.lv-row { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; padding: 16px 20px; border-radius: var(--r-xl); background: var(--surface); }
+.lv-row { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; padding: 16px 20px; border-radius: var(--r-xl); background: var(--surface); content-visibility: auto; contain-intrinsic-size: auto 110px; }
 .lv-main { gap: 4px; min-width: 0; flex: 1 1 260px; }
 .lv-title { overflow-wrap: anywhere; }
 .lv-desc { white-space: pre-line; overflow-wrap: anywhere; }

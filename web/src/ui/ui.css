@@ -11,7 +11,7 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-behavior: 
 html, body { margin: 0; background: var(--paper); color: var(--text); }
 body {
   font: var(--fw-text, 430) var(--fs-base, 16px)/1.55 var(--font-sans);
-  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
   transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
   overflow-x: clip;
 }

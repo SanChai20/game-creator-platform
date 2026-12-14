@@ -58,3 +58,25 @@ test('covers come in the size the screen needs, and fall back to the cover itsel
   assert.match(lib, /el\.removeAttribute\('srcset'\); el\.src = src;/, 'a size that fails loads the original');
   assert.match(lib, /\\\.\(\?:jpe\?g\|png\|webp\)\$/, 'never a moving cover');
 });
+
+test('mobile game detail and store scrolling stay off layout transitions and eager clip downloads', () => {
+  const player = read('web/src/player.tsx');
+  assert.match(player, /className="poster-img"[^>]*coverProps\(poster/);
+  assert.match(player, /fetchPriority="high"/);
+  assert.doesNotMatch(player, /backgroundImage:\s*`url\(\$\{poster\}\)`/);
+
+  const css = read('web/src/store.css');
+  assert.doesNotMatch(css, /:root:has\(\.pl-top/);
+  assert.doesNotMatch(css, /100vmax/);
+  assert.match(css, /@media\s*\(hover:\s*none\)\s*and\s*\(pointer:\s*coarse\)[\s\S]*\.pl-stage[\s\S]*animation:\s*none/);
+
+  const clips = read('web/src/clip-ui.tsx');
+  assert.match(clips, /IntersectionObserver/);
+  assert.match(clips, /\(hover:\s*none\)\s*and\s*\(pointer:\s*coarse\)/);
+
+  const community = read('web/src/community-ui.tsx');
+  assert.doesNotMatch(community, /id="community"/);
+
+  const main = read('web/src/main.tsx');
+  assert.ok(!staticImports(main).includes('./bigscreen'), 'main entry does not pull bigscreen into the first chunk');
+});

@@ -1,6 +1,6 @@
 // Clips (src/clips.js): short recordings players make while playing, /clip/<id>, /clips, and game page clips rail.
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ago, api, Fail, Link, loginUrl, navigate, num, shown, t, useAct, useApp, useData } from './lib';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ago, api, coverProps, Fail, Link, loginUrl, navigate, num, shown, t, useAct, useApp, useData } from './lib';
 import { Badge, Button, EmptyState, Icon, Input, Modal, Notice, Select, keyStyle } from './ui';
 import { SectionHead } from './store';
 import type { ClipTake } from './player';
@@ -64,10 +64,40 @@ function ClipShare({ clip, page = false }: { clip: Clip; page?: boolean }) {
   );
 }
 
-function ClipTile({ c, showGame = false }: { c: Clip; showGame?: boolean }) {
+function canPreviewClipVideo(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.matchMedia?.('(hover: none) and (pointer: coarse)').matches) return false;
+  if (window.matchMedia?.('(prefers-reduced-data: reduce)').matches) return false;
+  const c = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  if (c?.saveData || /(^|-)2g$/.test(c?.effectiveType || '')) return false;
+  return true;
+}
+
+function ClipTile({ c, showGame = false, poster }: { c: Clip; showGame?: boolean; poster?: string | null }) {
+  const ref = useRef<HTMLAnchorElement>(null);
+  const [allowVideo] = useState(canPreviewClipVideo);
+  const [seen, setSeen] = useState(false);
+
+  useEffect(() => {
+    if (!allowVideo || seen) return;
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === 'undefined') { setSeen(true); return; }
+    const io = new IntersectionObserver((es) => {
+      if (es.some((e) => e.isIntersecting)) { setSeen(true); io.disconnect(); }
+    }, { rootMargin: '250px 0px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [allowVideo, seen]);
+
+  const showVideo = allowVideo && seen;
   return (
-    <Link className="pl-clip" to={`/clip/${encodeURIComponent(c.id)}`} style={keyStyle(c.game.slug)}>
-      <video src={c.video + '#t=0.5'} preload="metadata" muted playsInline aria-hidden="true" tabIndex={-1} />
+    <Link ref={ref} className="pl-clip" to={`/clip/${encodeURIComponent(c.id)}`} style={keyStyle(c.game.slug)}>
+      {poster && <img {...coverProps(poster, '(max-width: 560px) 48vw, 240px')} alt="" loading="lazy" decoding="async" />}
+      {showVideo ? (
+        <video src={c.video + '#t=0.5'} preload="metadata" muted playsInline aria-hidden="true" tabIndex={-1} />
+      ) : (
+        <span className="pl-clip-play" aria-hidden="true"><Icon kind="play" /></span>
+      )}
       <span className="len">{secs(c.ms)}</span>
       <b className="clip">{c.title || (showGame ? c.game.title : t('Clip by {name}', '{name} 的片段', { name: c.by.name }))}</b>
       <small className="clip">{showGame ? `${c.game.title} · ` : `${c.by.name} · `}{ago(c.created_at)}{c.hidden ? ` · ${t('Hidden', '已隐藏')}` : ''}</small>
@@ -76,7 +106,7 @@ function ClipTile({ c, showGame = false }: { c: Clip; showGame?: boolean }) {
 }
 
 /** The game page's clips section. */
-export function ClipsSection({ slug, owner, off: isOff, settings }: { slug: string; owner: boolean; off: boolean; settings?: string }) {
+export function ClipsSection({ slug, owner, off: isOff, settings, poster }: { slug: string; owner: boolean; off: boolean; settings?: string; poster?: string | null }) {
   const { data } = useData<{ clips: Clip[]; open: boolean }>(`/games/${encodeURIComponent(slug)}/clips`);
   if (!data || (!data.clips.length && !owner)) return null;
   return (
@@ -86,7 +116,7 @@ export function ClipsSection({ slug, owner, off: isOff, settings }: { slug: stri
         note={owner ? (isOff ? t('Players cannot record this game. Clips already saved stay until you hide them.', '玩家无法录制这款游戏。已保存的片段会保留，直到你隐藏它们。') : t('Players record up to 30 seconds while playing (Record clip under the game) and share the link.', '玩家在游玩时最多可录制 30 秒（游戏下方的“录制片段”），并分享链接。')) : t('Moments players recorded and shared.', '玩家录制并分享的精彩时刻。')}
         extra={settings ? <Button to={settings} size="sm">{t('Switch it on or off in the console', '在控制台中开启或关闭')}</Button> : undefined}
       />
-      {data.clips.length ? <div className="pl-clips">{data.clips.map((c) => <ClipTile key={c.id} c={c} />)}</div> : <p className="hc-mute">{t('No clips yet.', '还没有片段。')}</p>}
+      {data.clips.length ? <div className="pl-clips">{data.clips.map((c) => <ClipTile key={c.id} c={c} poster={poster} />)}</div> : <p className="hc-mute">{t('No clips yet.', '还没有片段。')}</p>}
     </section>
   );
 }
@@ -139,7 +169,7 @@ export function ClipPage({ id }: { id: string }) {
         </div>
 
         <Link className="pl-lrow" to={`/g/${encodeURIComponent(c.game.slug)}`} style={ks}>
-          {cover ? <img className="hc-thumb" src={cover} alt="" loading="lazy" /> : (
+          {cover ? <img className="hc-thumb" {...coverProps(cover, '96px')} alt="" loading="lazy" decoding="async" /> : (
             <span className="hc-thumb" style={{ ...ks, display: 'grid', placeItems: 'center', color: 'var(--on-key)' }}><Icon kind="play" /></span>
           )}
           <div style={{ minWidth: 0 }}>

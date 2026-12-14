@@ -17,7 +17,7 @@
 // platform language on the page does not restart the game: it is told the new language (GCP.lang, GCP.onLang). A watchdog pings it
 // every second and offers Wait or Quit game when it stops answering.
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode, type Ref } from 'react';
-import { artStyle, getLang, t, useApp, useLang } from './lib';
+import { artStyle, coverProps, getLang, t, useApp, useLang } from './lib';
 import { BrandMark, Button } from './ui';
 import { attachFrame, fromGame } from './social';
 import { sanitizeControls, type TouchControls } from './touch-controls';
@@ -185,6 +185,7 @@ const BTN = 40, BTN_EDGE = 4;
     main thread that stops answering for HUNG_MS is stuck (a long garbage-collection or shader pause stays under it). */
 const HUNG_MS = 6000, HUNG_BOOT_MS = 45000, HUNG_WAIT_MS = 15000;
 const NO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
+let filledStages = 0;
 /** The screen's safe-area insets (notch, rounded corners, home indicator) in CSS px. A frame cannot see them itself. */
 function safeInsets(): Insets {
   const el = document.createElement('div');
@@ -403,6 +404,15 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
   const activeRef = useRef(false); activeRef.current = active;
   const onActiveRef = useRef(onActive); onActiveRef.current = onActive;
   useEffect(() => { onActiveRef.current?.(active); }, [active]);
+  useEffect(() => {
+    if (!active) return;
+    filledStages++;
+    document.documentElement.classList.add('gcp-stage-filled');
+    return () => {
+      filledStages = Math.max(0, filledStages - 1);
+      if (!filledStages) document.documentElement.classList.remove('gcp-stage-filled');
+    };
+  }, [active]);
   // A capture asks the game page and waits for its answer (only that frame's answers count).
   const capture = useCallback((picture = true) => new Promise<GameCapture>((resolve, reject) => {
     const win = frame.current?.contentWindow, src = urlRef.current;
@@ -684,7 +694,10 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
             <div className={'stage ink' + (wide && url && !viewport ? ' wide' : '') + (immersive ? ' immersive' : '') + (active ? ' filled' : '') + (edge ? ' edge' : '') + (asking ? ' tuck' : '')} ref={box}
               style={stageStyle}>
             {url ? <iframe ref={frame} src={url} title="Game" style={fillsBox ? undefined : { inset: 'auto', top: 0, left: 0, width: frameW, height: frameH, maxWidth: 'none', maxHeight: 'none', transform: frameScale < 1 ? `scale(${frameScale})` : undefined, transformOrigin: '0 0' }} onLoad={() => { post(); postLang(); }} inert={menu || hung || held || asking} sandbox={GAME_SANDBOX} allow="gamepad; autoplay; clipboard-write; accelerometer; gyroscope; screen-wake-lock; xr-spatial-tracking; cross-origin-isolated" /> : (
-              <><div className={'poster' + (blur && poster ? ' mature-blur' : '')} style={poster ? { backgroundImage: `url(${poster})` } : artStyle(seed)}>{poster && !blur && <CoverMotion src={posterMotion} />}</div><div className="over">{children}</div></>
+              <><div className={'poster' + (blur && poster ? ' mature-blur' : '')} style={poster ? undefined : artStyle(seed)}>
+                {poster && <img className="poster-img" {...coverProps(poster, '(max-width: 960px) 100vw, 68vw', false)} alt="" fetchPriority="high" decoding="async" />}
+                {poster && !blur && <CoverMotion src={posterMotion} />}
+              </div><div className="over">{children}</div></>
             )}
         {splash.phase !== 'off' && <Splash out={splash.phase === 'out'} mark={splashMark} />}
         {url && !menu && !hung && !held && (

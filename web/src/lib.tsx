@@ -1,5 +1,5 @@
 // Shared plumbing for the web app: language, API client, a tiny router, session state and small components.
-import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type AnchorHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type AnchorHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref } from 'react';
 import { Button, Notice } from './ui/components';
 import { detectLang, langTag, matchLang, type Lang } from './i18n/langs';
 import { offeredListings, pickListing } from './languages';
@@ -243,16 +243,16 @@ export function useIsolation(isolated: boolean | undefined) {
 }
 export const useLocation = () => useSyncExternalStore((f) => { navSubs.add(f); return () => navSubs.delete(f); }, () => location.pathname + location.search);
 export const query = () => new URLSearchParams(location.search);
-type LinkProps = { to: string; className?: string; children: ReactNode; onClick?: () => void; title?: string; scroll?: boolean } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href' | 'onClick' | 'className' | 'title' | 'children'>;
+type LinkProps = { to: string; className?: string; children: ReactNode; onClick?: () => void; title?: string; scroll?: boolean; ref?: Ref<HTMLAnchorElement> } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href' | 'onClick' | 'className' | 'title' | 'children'>;
 /** An in-app link (automatically uses a full navigation when `to` belongs to another HearthCade subdomain). */
-export function Link({ to, className, children, onClick, title, scroll, ...rest }: LinkProps) {
+export function Link({ to, className, children, onClick, title, scroll, ref, ...rest }: LinkProps) {
   const target = resolveAppTarget(to), { external } = target, href = external ? target.href : gated(target.href);
   const go = (e: MouseEvent) => {
     if (external) { onClick?.(); return; }
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault(); onClick?.(); navigate(href); if (scroll) window.scrollTo(0, 0);
   };
-  return <a href={href} className={className} onClick={go} title={title} {...rest}>{children}</a>;
+  return <a ref={ref} href={href} className={className} onClick={go} title={title} {...rest}>{children}</a>;
 }
 
 // ---- session ----------------------------------------------------------------------------------
@@ -405,7 +405,7 @@ export const isMature = (g: { mature?: string[] } | null | undefined) => !!g?.ma
 // Covers in the size the screen needs, as AVIF or WebP where the browser takes them: Cloudflare's image resizing
 // (/cdn-cgi/image/…) reads the platform's own public cover and keeps each size at the edge. Only a public cover of this
 // site, on the deployed sites (a local or one-address deployment has no resizing), and a picture, not a moving cover.
-const COVER_WIDTHS = [320, 480, 640, 960, 1280, 1920];
+const COVER_WIDTHS = [160, 320, 480, 640, 960, 1280, 1920];
 const resizable = (src: string) => {
   try {
     const u = new URL(src, location.href), o = siteOrigins();
@@ -427,8 +427,10 @@ export function CoverImg({ g, src, lazy = true, first, sizes }: { g: { mature?: 
 export function coverProps(src: string, sizes?: string, lazy = true) {
   const set = coverSet(src);
   if (!set) return { src };
+  const px = sizes ? /^(\d+)px$/.exec(sizes.trim()) : null;
+  const baseW = px && Number(px[1]) <= 160 ? 320 : 640;
   return {
-    src: coverAt(src, 640), srcSet: set, sizes: sizes || `${lazy ? 'auto, ' : ''}(max-width: 720px) 100vw, 640px`,
+    src: coverAt(src, baseW), srcSet: set, sizes: sizes || `${lazy ? 'auto, ' : ''}(max-width: 720px) 100vw, 640px`,
     onError: (e: { currentTarget: HTMLImageElement }) => { const el = e.currentTarget; if (el.getAttribute('src') !== src) { el.removeAttribute('srcset'); el.src = src; } },
   };
 }
@@ -444,7 +446,7 @@ export function GameTile({ g: raw, to, fresh }: { g: GameCard; to?: string; fres
   return (
     <Link to={to || `/g/${g.slug}`} className="pl-card" style={keyStyle(g.slug)}>
       <span className="hc-cover">
-        {g.cover ? <CoverImg g={g} src={g.cover} /> : <span className="hc-cover-fallback" title={g.title} style={coverFit(g.title)}><span>{g.title}</span></span>}
+        {g.cover ? <CoverImg g={g} src={g.cover} sizes="(max-width: 560px) 48vw, (max-width: 900px) 34vw, 320px" /> : <span className="hc-cover-fallback" title={g.title} style={coverFit(g.title)}><span>{g.title}</span></span>}
         {g.cover && <CoverMotion src={g.cover_video} mode="hover" mature={g.mature} />}
         <MatureTag g={g} />
         {g.coming_soon
