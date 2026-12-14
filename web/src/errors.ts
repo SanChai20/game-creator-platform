@@ -122,6 +122,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "community.game_s_creator_reply": (p) => t("Only the game's creator can reply to its reviews.", "只有游戏的创作者才能回复它的评价。", p),
   "community.write_reply": (p) => t("Write a reply first.", "请先写好回复。", p),
   "community.such_review": (p) => t("No such review.", "没有这条评价。", p),
+  "community.translation_unavailable": (p) => t("Translation is not available right now. Try again later.", "暂时无法翻译，请稍后再试。", p),
   "community.cannot_reply_own_review": (p) => t("You cannot reply to your own review.", "你不能回复自己的评价。", p),
   "community.game_s_creator_remove": (p) => t("Only the game's creator can remove its replies.", "只有游戏的创作者才能删除它的回复。", p),
   "community.reply_remove": (p) => t("No reply to remove.", "没有可删除的回复。", p),

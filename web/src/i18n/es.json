@@ -6990,5 +6990,9 @@
   "Payout record": "Comprobante de pago",
   "For Alipay, you can receive at most 300,000 CNY a year from us. About {max} is left this year; withdraw that much or less.": "Con Alipay puede recibir de nosotros como máximo 300,000 CNY al año. Este año le quedan unos {max}; retire esa cantidad o menos.",
   "There is no record for this withdrawal yet. A record is available once it has been sent.": "Todavía no hay comprobante de este retiro. Estará disponible cuando se haya enviado.",
-  "Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.": "Alipay no pudo confirmar su nombre. Antes de volver a introducir sus datos de Alipay, compruebe en la app de Alipay que el nombre de su cuenta sea exactamente {name}, en pinyin y con un espacio entre apellido y nombre. Un pago a un nombre que no coincide se rechaza y se devuelve."
+  "Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.": "Alipay no pudo confirmar su nombre. Antes de volver a introducir sus datos de Alipay, compruebe en la app de Alipay que el nombre de su cuenta sea exactamente {name}, en pinyin y con un espacio entre apellido y nombre. Un pago a un nombre que no coincide se rechaza y se devuelve.",
+  "Translated from {lang} by AI": "Traducido del {lang} por IA",
+  "Translated by AI": "Traducido por IA",
+  "Could not translate this right now. Try again later.": "No se ha podido traducir ahora. Inténtalo más tarde.",
+  "Translation is not available right now. Try again later.": "La traducción no está disponible ahora. Inténtalo más tarde."
 }

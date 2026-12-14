@@ -6991,5 +6991,9 @@
   "Payout record": "지급 기록",
   "For Alipay, you can receive at most 300,000 CNY a year from us. About {max} is left this year; withdraw that much or less.": "Alipay로는 당사로부터 연간 최대 300,000위안까지 받을 수 있습니다. 올해 남은 금액은 약 {max}이며, 그 이하로 출금하세요.",
   "There is no record for this withdrawal yet. A record is available once it has been sent.": "이 출금의 기록은 아직 없습니다. 송금된 후에 받을 수 있습니다.",
-  "Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.": "Alipay에서 이름을 확인하지 못했습니다. Alipay 정보를 다시 입력하기 전에 Alipay 앱에서 계정의 이름이 {name}과(와) 정확히 같은지 확인하세요(병음, 성과 이름 사이에 공백). 이름이 일치하지 않는 지급은 거절되어 반환됩니다."
+  "Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.": "Alipay에서 이름을 확인하지 못했습니다. Alipay 정보를 다시 입력하기 전에 Alipay 앱에서 계정의 이름이 {name}과(와) 정확히 같은지 확인하세요(병음, 성과 이름 사이에 공백). 이름이 일치하지 않는 지급은 거절되어 반환됩니다.",
+  "Translated from {lang} by AI": "AI가 {lang}에서 번역함",
+  "Translated by AI": "AI 번역",
+  "Could not translate this right now. Try again later.": "지금은 번역할 수 없습니다. 잠시 후 다시 시도하세요.",
+  "Translation is not available right now. Try again later.": "지금은 번역을 사용할 수 없습니다. 잠시 후 다시 시도하세요."
 }

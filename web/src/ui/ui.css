@@ -38,6 +38,38 @@ body {
     radial-gradient(circle, rgba(255,190,130,.12) 1.1px, transparent 1.5px) 0 0 / 16px 16px,
     #151210;
 }
+/* The hearth's flicker (owner, 2026-12-14): a faint second glow over the fire that breathes and leans like flames, in the
+   same colours. Kept quiet on purpose: it adds at most a tenth of the glow's strength and moves a few percent, so it never
+   pulls the eye from the page. It is its own fixed layer animated only by transform and opacity, so the compositor runs
+   it without repainting anything (the reason the background is a layer at all, above). Off for reduced motion. */
+:root[data-site="play"]:not([data-workbench="1"])::after {
+  content: ""; position: fixed; z-index: -1; left: -10%; right: -10%; bottom: 0; height: 60vh; height: 60lvh;
+  pointer-events: none; contain: strict; transform-origin: 50% 100%; will-change: transform, opacity;
+  background:
+    radial-gradient(34% 46% at 40% 112%, rgba(255,150,70,.20), transparent 70%),
+    radial-gradient(30% 40% at 62% 114%, rgba(255,120,50,.16), transparent 70%),
+    radial-gradient(60% 34% at 50% 116%, rgba(255,170,90,.12), transparent 72%);
+  animation: hc-hearth 7.3s ease-in-out infinite;
+}
+:root[data-site="play"]:not([data-workbench="1"])[data-theme="night"]::after {
+  background:
+    radial-gradient(34% 46% at 40% 112%, rgba(255,120,45,.22), transparent 70%),
+    radial-gradient(30% 40% at 62% 114%, rgba(255,95,35,.18), transparent 70%),
+    radial-gradient(60% 34% at 50% 116%, rgba(255,140,60,.12), transparent 72%);
+}
+/* uneven steps, so it reads as fire and not as a pulse */
+@keyframes hc-hearth {
+  0%, 100% { opacity: .55; transform: translate3d(0, 0, 0) scale(1, 1); }
+  13% { opacity: .85; transform: translate3d(-.6%, 0, 0) scale(1.01, 1.05); }
+  27% { opacity: .62; transform: translate3d(.4%, 0, 0) scale(.995, .98); }
+  41% { opacity: 1; transform: translate3d(.8%, 0, 0) scale(1.015, 1.07); }
+  56% { opacity: .7; transform: translate3d(-.3%, 0, 0) scale(1, 1.01); }
+  68% { opacity: .9; transform: translate3d(-.8%, 0, 0) scale(1.01, 1.06); }
+  84% { opacity: .6; transform: translate3d(.3%, 0, 0) scale(.99, .99); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-site="play"]:not([data-workbench="1"])::after { animation: none; opacity: .7; }
+}
 #root { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
 main { flex: 1; min-width: 0; }
 
