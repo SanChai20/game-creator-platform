@@ -378,9 +378,15 @@ interface Item { id: string; version: number | null; note: string; marks: Mark[]
 /** The queue on the project page: what is waiting for the agent, with Remove. */
 const FB_PER = 10;
 /** The feedback card while its queue loads: its title, a few lines and the note under it. */
-export const FeedbackQueueSkeleton = () => (
-  <Card title={t('Feedback for your agent', '给智能体的反馈')}><Skeleton><div className="pad"><EmptyState compact title={<SkT w={130} />}><SkLines lines={2} w="80%" last="50%" /></EmptyState></div><p className="dim fs-sm pad" style={{ paddingTop: 0 }}><SkT w="68%" /></p></Skeleton></Card>
-);
+export const FeedbackQueueSkeleton = ({ bare }: { bare?: boolean } = {}) => {
+  const inner = (
+    <>
+      <div className="pad"><EmptyState compact title={<SkT w={130} />}><SkLines lines={2} w="80%" last="50%" /></EmptyState></div>
+      <p className="dim fs-sm pad" style={{ paddingTop: 0 }}><SkT w="68%" /></p>
+    </>
+  );
+  return <Card title={t('Feedback for your agent', '给智能体的反馈')}>{bare ? inner : <Skeleton>{inner}</Skeleton>}</Card>;
+};
 
 export function FeedbackQueue({ projectId, stamp }: { projectId: string; stamp: number }) {
   const [page, setPage] = useState(1);

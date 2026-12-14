@@ -8,6 +8,7 @@ import { createPortal } from 'react-dom';
 import { api, dateTime, t, useAct, useApp, gbp } from './lib';
 import { ask } from './ask';
 import { Badge, Button, Chip, Icon } from './ui';
+import { Skeleton, SkLines, SkT } from './ui/skeleton';
 import './purchase-help.css';
 
 export type Viewer = 'buyer' | 'creator' | 'admin';
@@ -201,8 +202,18 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
         </header>
 
         <div className="ph-chat-body" ref={list} aria-live="polite">
-          {c === undefined ? <p className="ph-empty hc-small hc-mute">{t('Loading the conversation…', '正在加载对话…')}</p>
-            : !c ? (
+          {c === undefined ? (
+            <Skeleton className="hc-col" style={{ gap: 14, width: '100%' }}>
+              <div className="ph-msg">
+                <div className="ph-meta hc-small"><SkT w={120} /></div>
+                <div className="surface-sub ph-bubble"><SkLines lines={2} w={240} last={160} /></div>
+              </div>
+              <div className="ph-msg mine">
+                <div className="ph-meta hc-small"><SkT w={100} /></div>
+                <div className="surface-sub ph-bubble"><SkLines lines={2} w={200} last={130} /></div>
+              </div>
+            </Skeleton>
+          ) : !c ? (
               <div className="ph-empty">
                 <b>{t('Write to the creator', '给创作者留言')}</b>
                 <p className="hc-small hc-mute">{t('The creator sold you this and answers questions about it first. Your email address is not shown to them. If you cannot agree, you can then ask the platform to step in.', '这件商品由创作者出售，相关问题由创作者先行处理。你的邮箱地址不会展示给对方。如果无法达成一致，你之后可以请平台介入。')}</p>

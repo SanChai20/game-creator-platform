@@ -107,8 +107,15 @@ function LegalSections() {
 }
 
 export function LegalSkeleton({ doc, brand }: { doc: LegalDoc; brand?: string }) {
+  const lang = useLang();
   return (
     <LegalFrame doc={doc} brand={brand || DEFAULT_BRAND} pending>
+      {lang !== 'en' && (
+        <p className="hc-small">
+          {t('This is a translation of the English text and has the same meaning. If the two ever differ, the English text applies.', '本页为英文文本的译本，含义与英文文本相同。如两者有任何不一致，以英文文本为准。')}{' '}
+          <span className="hc-link hc-small">{t('Show the English text', '显示英文原文')}</span>
+        </p>
+      )}
       <LegalSections />
     </LegalFrame>
   );

@@ -104,12 +104,29 @@ export function BundleLines({ lines }: { lines: BundleLine[] }) {
 
 interface Mine { bundles: { id: string; slug: string; title: string; description: string | null; percent_off: number; games: { id: string; slug: string; title: string; price_cents: number; status: string }[] }[]; games: { id: string; slug: string; title: string; price_cents: number; status: string }[] }
 
+/** Skeleton matching BundlesCard while bundles load or on ProjectSkeleton. */
+export const BundlesCardSkeleton = ({ bare }: { bare?: boolean } = {}) => {
+  const body = (
+    <>
+      <header>
+        <h3>{t('Bundles', '合集')}</h3>
+        <span className="hc-spacer" />
+        <SkBtn size="sm" w={98} />
+      </header>
+      <p>{t('Group your paid games. Each is still bought on its own, and a player who owns one of them gets your discount on the rest.', '将你的付费游戏组成合集。每款游戏仍单独购买，已拥有其中一款的玩家购买其余游戏时可享受你设置的折扣。')}</p>
+      <p className="hc-small"><SkT w={210} /></p>
+    </>
+  );
+  return bare ? <section className="ap-panel" aria-hidden="true">{body}</section> : <Skeleton className="ap-panel">{body}</Skeleton>;
+};
+
 /** The console panel on a game's selling tab: the bundles this game is in, and a form for a new one. */
 export function BundlesCard({ id, paid }: { id: string; paid: boolean }) {
   const { busy, act } = useAct();
   const { data, reload } = useData<Mine>(paid ? '/console/bundles' : null);
   const [form, setForm] = useState<{ edit: string | null; title: string; description: string; pct: string; games: string[] } | null>(null);
-  if (!paid || !data) return null;
+  if (!paid) return null;
+  if (!data) return <BundlesCardSkeleton />;
   const here = data.bundles.filter((b) => b.games.some((g) => g.id === id));
   const save = () => form && act('bundle', async () => {
     const body = { title: form.title, description: form.description, percent_off: Number(form.pct), games: form.games };

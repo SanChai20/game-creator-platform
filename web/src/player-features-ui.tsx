@@ -4,8 +4,22 @@
 import { useState } from 'react';
 import { api, Link, t, useAct } from './lib';
 import { Card, Switch } from './ui';
+import { SkLines } from './ui/skeleton';
 
 export interface PlayerFeatures { board: boolean; clips: boolean; levels: boolean; levels_supported: boolean }
+
+export const PlayerFeaturesCardSkeleton = () => (
+  <Card title={t('Player features', '玩家功能')} pad>
+    <div className="stack" aria-hidden="true">
+      {[t('Discussion board', '讨论区'), t('Clips', '精彩片段')].map((title) => (
+        <div key={title} className="row" style={{ alignItems: 'flex-start', gap: 12 }}>
+          <Switch disabled />
+          <span className="stack s grow"><b>{title}</b><span className="mute fs-sm"><SkLines lines={2} w="92%" last="68%" /></span></span>
+        </div>
+      ))}
+    </div>
+  </Card>
+);
 
 export function PlayerFeaturesCard({ slug, live, initial }: { slug: string; live: boolean; initial: PlayerFeatures }) {
   const { busy, act } = useAct(), [f, setF] = useState(initial);

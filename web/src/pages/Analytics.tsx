@@ -2,8 +2,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ago, api, count, Fail, Link, num, t, useData } from '../lib';
 import { Badge, Bars, Button, ChartBlock, EmptyState, Icon, ListPager, Notice, Segmented, Share, Stat, StatusBadge, Table, useClientPage } from '../ui';
-import { Sk, Skeleton, SkBars, SkShare, SkT, SkTable } from '../ui/skeleton';
-import { EventsCard, FirstSessionCard, RetentionCard, StoreFunnelCard } from '../retention-ui';
+import { Sk, Skeleton, SkBars, SkBtn, SkLines, SkShare, SkT, SkTable } from '../ui/skeleton';
+import { EventsCard, EventsCardSkeleton, FirstSessionCard, FirstSessionCardSkeleton, RetentionCard, RetentionCardSkeleton, StoreFunnelCard, StoreFunnelCardSkeleton } from '../retention-ui';
 import { ProjectIdentity } from './ProjectIdentity';
 
 const DEVICE: Record<string, () => string> = { phone: () => t('Phone', '手机'), tablet: () => t('Tablet', '平板'), desktop: () => t('Desktop', '桌面电脑'), other: () => t('Other', '其他') };
@@ -64,7 +64,7 @@ function AnalyticsErrors({ id, days, totalReports, kinds }: { id: string; days: 
         <span className="hc-small">{count(totalReports, 'report', 'reports', '次报告')} · {count(kinds, 'kind', 'kinds', '种')}</span>
       </header>
       {error && !data ? <Fail error={error} retry={reload} />
-        : (loading && !data) || stale ? <Skeleton><SkTable rows={stale ? data?.errors?.length || 3 : 3} head={[t('Message', '信息'), t('Version', '版本'), t('Count', '次数'), t('Last seen', '最近出现')]} num={[2, 3]} /></Skeleton>
+        : (loading && !data) || stale ? <Skeleton><SkTable className="ap-project-errors" rows={stale ? data?.errors?.length || 3 : 3} head={[t('Message', '信息'), t('Version', '版本'), t('Count', '次数'), t('Last seen', '最近出现')]} num={[2, 3]} /></Skeleton>
         : data?.errors?.length ? (
           <>
             <Table className="ap-project-errors">
@@ -82,18 +82,27 @@ const WINDOWS = () => [['7', t('7 days', '7 天')], ['30', t('30 days', '30 天'
 const ONLINE_NOTE = () => t('Online means the page showing the game checked in with the platform in the last minute; the game\'s own heartbeats do not count. Rooms count players connected to GCP.room now.', '在线指显示游戏的页面在最近一分钟内向平台报到过；游戏自己的心跳不计入。房间人数为当前连接到 GCP.room 的玩家。');
 const MEASURED = () => t('Sessions, play time and players are measured by the platform: from when a player presses Play, and from the game page checking in every 30 seconds while the game is on screen. Nothing the game reports about itself changes them.', '会话、游玩时长和玩家数由平台自己测量：从玩家点击“开始”起，并由游戏页面在游戏显示期间每 30 秒报到一次。游戏自己上报的内容不会改变这些数字。');
 
-export const AnalyticsSkeleton = ({ id, days = '30', project }: { id: string; days?: string; project?: any }) => (
+export const AnalyticsSkeleton = ({ id: _id, days = '30', project, mine = true }: { id: string; days?: string; project?: any; mine?: boolean }) => (
   <Skeleton className="hc-col" style={{ gap: 24 }}>
     <div className="ap-head">
       {project ? <ProjectIdentity compact project={project} badge={<StatusBadge status={project.status} />} subtitle={t('Analytics', '数据分析')} />
-        : <ProjectIdentity compact title={<SkT w={240} />} subtitle={<SkT w={100} />} />}
+        : <ProjectIdentity compact title={<SkT w={240} />} badge={<Sk kind="tag" className="sk-badge" />} subtitle={t('Analytics', '数据分析')} />}
+      {project ? (
+        <div className="acts">
+          {project.status === 'live' && <Button to={`/g/${project.slug}`}><Icon kind="eye" />{t('Store page', '商店页面')}</Button>}
+          {mine && <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Workbench', '打开工作台')}</Button>}
+        </div>
+      ) : (
+        <div className="acts"><SkBtn w={120} /><SkBtn w={146} /></div>
+      )}
     </div>
     <div className="hc-row wrap"><Segmented label={t('Window', '时间范围')} value={days} onChange={() => {}} options={WINDOWS()} /></div>
     <LiveNowPanel />
     <div className="ap-stats">
-      {[t('Players', '玩家'), t('Sessions', '会话'), t('Time played', '游玩时长'), t('Returning players', '回访玩家')].map((l, i) => (
-        <Stat key={i} label={l} value={<SkT w={48} />} sub={<SkT w={100} />} />
-      ))}
+      <Stat label={t('Players', '玩家')} value={<SkT w={48} />} sub={<SkT w={118} />} />
+      <Stat label={t('Sessions', '会话')} value={<SkT w={48} />} sub={<SkLines lines={2} w="90%" last="56%" />} />
+      <Stat label={t('Time played', '游玩时长')} value={<SkT w={56} />} sub={<SkLines lines={2} w="90%" last="50%" />} />
+      <Stat label={t('Returning players', '回访玩家')} value={<SkT w={44} />} sub={<SkT w={104} />} />
     </div>
     <p className="hc-small">{MEASURED()}</p>
     <div className="ap-split side">
@@ -106,13 +115,48 @@ export const AnalyticsSkeleton = ({ id, days = '30', project }: { id: string; da
             <ChartBlock label={t('Minutes played', '游玩分钟数')} value={<SkT w={44} />}><SkBars height={140} /></ChartBlock>
           </div>
         </section>
+        <RetentionCardSkeleton />
+        <FirstSessionCardSkeleton />
+        <StoreFunnelCardSkeleton />
+        <EventsCardSkeleton />
+        <section className="ap-panel">
+          <header>
+            <h3>{t('Last 24 hours', '最近 24 小时')}</h3>
+            <span className="hc-spacer" />
+            <span className="hc-small">{t('sessions started per hour, UTC', '每小时开始的会话数（UTC）')}</span>
+          </header>
+          <SkBars n={24} height={140} />
+        </section>
+        <section className="ap-sec">
+          <header><h2>{t('By version', '按版本')}</h2></header>
+          <SkTable rows={3} head={[t('Version', '版本'), t('Players', '玩家'), t('Sessions', '会话'), t('Avg session', '平均时长')]} num={[1, 2, 3]} />
+        </section>
+        <section className="ap-panel">
+          <header>
+            <h3>{t('Reported by the game', '游戏自己上报的')}</h3>
+            <span className="hc-spacer" />
+            <span className="hc-small">{t('for finding bugs; not used in any number above', '用于排查问题；不计入上面的任何数字')}</span>
+          </header>
+          <p className="hc-small">{t('These come from the game itself, through its heartbeat, so the platform cannot confirm them: whether it reached GCP.ready, and the errors it caught.', '这些来自游戏本身的心跳，平台无法核实：游戏是否调用了 GCP.ready，以及它捕获到的错误。')}</p>
+          <div className="ap-stats">
+            <Stat label={t('Sessions with errors', '出错的会话')} value={<SkT w={48} />} sub={<SkT w={86} />} />
+            <Stat label={t('Never started', '未能启动')} value={<SkT w={36} />} sub={t('no GCP.ready before the player left', '玩家离开前未调用 GCP.ready')} />
+          </div>
+        </section>
+        <section className="ap-sec">
+          <header><h2>{t('Errors players hit', '玩家遇到的错误')}</h2><span className="hc-spacer" /><span className="hc-small"><SkT w={96} /></span></header>
+          <SkTable className="ap-project-errors" rows={3} head={[t('Message', '信息'), t('Version', '版本'), t('Count', '次数'), t('Last seen', '最近出现')]} num={[2, 3]} />
+        </section>
       </div>
       <aside className="hc-col" style={{ gap: 16 }}>
-        <section className="ap-panel"><header><h3>{t('Returning players', '回访玩家')}</h3></header><SkShare n={2} /><p className="hc-small">{t('Returning: played on an earlier day too.', '回访：此前某一天也玩过。')}</p></section>
-        <section className="ap-panel"><header><h3>{t('Session length', '单次时长')}</h3></header><SkShare n={6} /></section>
-        <section className="ap-panel"><header><h3>{t('Devices', '设备')}</h3></header><SkShare n={3} /></section>
+        <section className="ap-panel"><header><h3>{t('Returning players', '回访玩家')}</h3></header><SkShare names={[t('Returning', '回访'), t('New', '新玩家')]} /><p className="hc-small">{t('Returning: played on an earlier day too.', '回访：此前某一天也玩过。')}</p></section>
+        <section className="ap-panel"><header><h3>{t('Session length', '单次时长')}</h3></header><SkShare names={Object.values(LENGTH).map((f) => f())} /></section>
+        <section className="ap-panel"><header><h3>{t('Devices', '设备')}</h3></header><SkShare names={[DEVICE.desktop(), DEVICE.phone(), DEVICE.tablet()]} /></section>
+        <section className="ap-panel"><header><h3>{t('Browsers', '浏览器')}</h3></header><SkShare n={3} /></section>
+        <section className="ap-panel"><header><h3>{t('Operating systems', '操作系统')}</h3></header><SkShare n={3} /></section>
       </aside>
     </div>
+    <Notice tone="info">{t('Only signed-in players of the live game are counted here. Your own plays, preview sessions and the verifier are left out. Your agent sees the same numbers through get_stats.', '这里只统计线上游戏的已登录玩家；你本人的游玩、预览会话和自动验证都不计入。你的智能体可以通过 get_stats 看到同样的数据。')}</Notice>
   </Skeleton>
 );
 
@@ -123,7 +167,7 @@ export function Analytics({ id }: { id: string }) {
   const errVerPg = useClientPage<any>(data?.reported_by_game?.versions || [], 10, [id, days]);
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   // a new window keeps the game's header and shows the rest as its skeleton until that window's numbers arrive
-  if ((loading && !data) || stale) return <AnalyticsSkeleton id={id} days={days} project={stale ? data.project : undefined} />;
+  if ((loading && !data) || stale) return <AnalyticsSkeleton id={id} days={days} project={stale ? data.project : undefined} mine={stale ? data.mine !== false : true} />;
   const p = data.project, x = data.totals, daily = data.daily as any[], g = data.reported_by_game;
   const bar = (k: string) => daily.map((d) => ({ label: d.day, value: d[k] }));
   const empty = !x.sessions;

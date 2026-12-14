@@ -4,11 +4,11 @@ import { announceAuth } from '../account-sync';
 import { ago, api, navigate, t, useApp, useData } from '../lib';
 import { ask } from '../ask';
 import { Badge, Button, Field, Icon, Input, ListPager, Notice, Segmented, keyStyle, useClientPage, type IconKind } from '../ui';
-import { Sk, Skeleton, SkBtn, SkT, SkText } from '../ui/skeleton';
+import { Sk, Skeleton, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
 import { FriendsSettings } from '../social';
-import { ProfileSettings } from '../profile-ui';
+import { ProfileSettings, ProfileSettingsSkeleton } from '../profile-ui';
 import { DisplayNameField } from '../profile-fields';
-import { validDisplayName } from '../../../src/public-text.js';
+import { PROFILE_TEXT, validDisplayName } from '../../../src/public-text.js';
 import { PushSettings } from '../push-ui';
 import { authError } from './Auth';
 import { createPasskey, passkeyCancelled, passkeysSupported } from '../passkey';
@@ -73,50 +73,138 @@ function SettingsBlock({ id, title, sub, children }: { id: string; title: ReactN
 const NO_PASSWORDS = () => t('There are no passwords. You sign in with a code we email you, or with a passkey.', '账户没有密码。你可以使用我们通过邮件发送的验证码登录，或使用通行密钥登录。');
 const PASSKEYS_NOTE = () => t('Sign in with your fingerprint, face or device PIN instead of a code. Passkeys are kept by your phone, computer or password manager, and work only on this site, so they cannot be phished.', '使用指纹、面容或设备 PIN 代替验证码登录。通行密钥保存在你的手机、电脑或密码管理器中，只能在本站使用，因此无法被钓鱼窃取。');
 
-export const AccountSkeleton = () => (
-  <Skeleton className="hc-col" style={{ gap: currentSite() === 'play' ? 36 : 24 }}>
-    <section className={currentSite() === 'play' ? 'pl-hero' : 'ap-head'}>
-      <h1 className={currentSite() === 'play' ? 'hc-display' : undefined}>{t('Account', '账户')}</h1>
-    </section>
-    <div className="pl-settings">
-      <nav aria-hidden="true">{SECTIONS.map(([id, icon, label], i) => <a key={id} aria-current={i === 0 ? 'true' : undefined}><Icon kind={icon} />{label()}</a>)}</nav>
-      <div>
-        <SettingsBlock id="security" title={t('Sign-in and security', '登录与安全')} sub={NO_PASSWORDS()}>
-          <div className="hc-row wrap" style={{ gap: 20 }}>
-            <Sk kind="dot" className="hc-avatar lg" style={{ background: 'var(--fill-2)' }} />
-            <div className="hc-col" style={{ gap: 6, flex: 1, minWidth: 200 }}>
-              <b style={{ fontSize: 'var(--fs-xl)' }}><SkT w="min(260px, 70%)" /></b>
-              <small className="hc-small"><SkT w={220} /></small>
-              <div className="hc-row wrap" style={{ gap: 8, marginTop: 4 }}>
-                {[96, 80, 92].map((w) => <Sk key={w} kind="tag" w={w} h={28} />)}
+export const AccountSkeleton = ({ tfa }: { tfa?: boolean }) => {
+  const site = currentSite();
+  const nameHint = t('Use a name of {min} to {max} characters.', '名称需为 {min} 到 {max} 个字符。', { min: PROFILE_TEXT.nameMin, max: PROFILE_TEXT.nameMax });
+  return (
+    <Skeleton className="hc-col" style={{ gap: site === 'play' ? 36 : 24 }}>
+      {site === 'play' ? (
+        <section className="pl-hero">
+          <h1 className="hc-display">{t('Account', '账户')}</h1>
+        </section>
+      ) : (
+        <div className="ap-head">
+          <div>
+            <h1>{t('Account', '账户')}</h1>
+            <p><SkT w={260} /></p>
+          </div>
+        </div>
+      )}
+      <div className="pl-settings">
+        <nav aria-hidden="true">{SECTIONS.map(([id, icon, label], i) => <a key={id} aria-current={i === 0 ? 'true' : undefined}><Icon kind={icon} />{label()}</a>)}</nav>
+        <div>
+          <SettingsBlock id="security" title={t('Sign-in and security', '登录与安全')} sub={NO_PASSWORDS()}>
+            <div className="hc-row wrap" style={{ gap: 20 }}>
+              <Sk kind="dot" className="hc-avatar lg" style={{ background: 'var(--fill-2)' }} />
+              <div className="hc-col" style={{ gap: 6, flex: 1, minWidth: 200 }}>
+                <b style={{ fontSize: 'var(--fs-xl)' }}><SkT w="min(260px, 70%)" /></b>
+                <span className="hc-mute hc-small"><SkT w={220} /></span>
+                <div className="hc-row wrap" style={{ gap: 8, marginTop: 4 }}>
+                  {[112, 86, 108].map((w) => <Sk key={w} kind="tag" className="sk-badge" w={w} />)}
+                </div>
               </div>
             </div>
-          </div>
-          <div className="hc-notice"><SkText lines={2} /></div>
-          <div className="pl-setrow" style={{ borderTop: 0 }}>
-            <span><b>{t('Email code', '邮箱验证码')}</b><small><SkT w={164} /></small></span>
-            <Sk kind="tag" w={80} h={28} />
-          </div>
-          <div className="pl-2col">
-            <Field label={t('Display name', '显示名称')}><Input disabled /></Field>
-            <Field label={t('New email', '新邮箱')}><Input disabled /></Field>
-          </div>
-          <div className="hc-row"><SkBtn w={120} /></div>
-        </SettingsBlock>
-        <SettingsBlock id="devices" title={t('Where you are signed in', '登录设备')}>
-          <SkText lines={3} />
-        </SettingsBlock>
+            <Notice tone="info" title={<SkT w={210} />}><SkLines lines={2} /></Notice>
+            <div className="pl-setrow" style={{ borderTop: 0 }}>
+              <span><b>{t('Email code', '邮箱验证码')}</b><small><SkT w={240} /></small></span>
+              <Badge tone="good">{t('Always on', '始终开启')}</Badge>
+            </div>
+            <div className="hc-col" style={{ gap: 16, paddingTop: 18, borderTop: '1px solid var(--line)' }}>
+              <b style={{ fontSize: 'var(--fs-lg)' }}>{t('Name and email', '名称与邮箱')}</b>
+              <div className="pl-2col">
+                <div className="hc-col" style={{ gap: 12 }}>
+                  <Field label={t('Display name', '显示名称')} hint={<>{nameHint} 0/{PROFILE_TEXT.nameMax}</>}><Input disabled /></Field>
+                  <div><SkBtn w={112} /></div>
+                </div>
+                <div className="hc-col" style={{ gap: 12 }}>
+                  <Field label={t('New email', '新邮箱')}><Input type="email" disabled /></Field>
+                  <div><SkBtn w={120} /></div>
+                </div>
+              </div>
+              <p className="hc-small">{t('Sign-in codes go to the new address once it is confirmed. We tell the old address about the change.', '新邮箱确认后，登录验证码会发送到新地址。我们会通知旧邮箱此项更改。')}</p>
+            </div>
+            <div className="hc-col" style={{ gap: 14, paddingTop: 18, borderTop: '1px solid var(--line)' }}>
+              <div className="hc-row" style={{ justifyContent: 'space-between' }}>
+                <b style={{ fontSize: 'var(--fs-lg)' }}>{t('Passkeys', '通行密钥')}</b>
+                <Sk kind="tag" className="sk-badge" w={72} />
+              </div>
+              <p className="hc-mute">{PASSKEYS_NOTE()}</p>
+              <div><SkBtn w={156} /></div>
+            </div>
+            <div className="hc-col" style={{ gap: 14, paddingTop: 18, borderTop: '1px solid var(--line)' }}>
+              <div className="hc-row" style={{ justifyContent: 'space-between' }}>
+                <b style={{ fontSize: 'var(--fs-lg)' }}>{t('Two-factor sign-in', '两步验证登录')}</b>
+                <Sk kind="tag" className="sk-badge" w={56} />
+              </div>
+              <p className="hc-mute"><SkLines lines={2} /></p>
+              <div className="hc-row wrap"><SkBtn w={172} /></div>
+            </div>
+            {site !== 'admin' && tfa && (
+              <div className="hc-col" style={{ gap: 12, paddingTop: 18, borderTop: '1px solid var(--line)' }}>
+                <b style={{ fontSize: 'var(--fs-lg)' }}>{t('Confirming important changes', '重要操作验证方式')}</b>
+                <p className="hc-mute"><SkLines lines={2} /></p>
+                <div style={{ pointerEvents: 'none' }}>
+                  <Segmented<'factor' | 'email'> label={t('Confirm important changes with', '重要操作验证方式')} value="factor" onChange={() => {}}
+                    options={[['factor', t('Two-factor (recommended)', '二重验证（推荐）')], ['email', t('Email code', '邮箱验证码')]]} />
+                </div>
+              </div>
+            )}
+          </SettingsBlock>
+          <SettingsBlock id="devices" title={t('Where you are signed in', '登录设备')}>
+            <div className="hc-col" style={{ gap: 14 }}>
+              <div>
+                {[0, 1].map((i) => (
+                  <div key={i} className="pl-setrow" style={i === 0 ? { borderTop: 0 } : undefined}>
+                    <span><b><SkT w={132} /></b><small><SkT w={180} /></small></span>
+                    {i === 0 && <Sk kind="tag" className="sk-badge" w={92} />}
+                  </div>
+                ))}
+              </div>
+              <div><SkBtn w={184} /></div>
+            </div>
+          </SettingsBlock>
+          <SettingsBlock id="notifications" title={t('Notifications', '通知')}>
+            {site === 'play' ? <SkText lines={2} /> : (
+              <div className="hc-col" style={{ gap: 12 }}>
+                <p className="hc-mute">{t('Browser push notifications are managed on HearthCade Play.', '浏览器推送通知请在 HearthCade 游玩站管理。')}</p>
+                <div><Button href={siteUrl('play', '/account#acct-notifications')} size="sm">{t('Manage notifications on Play', '前往游玩站管理通知')} →</Button></div>
+              </div>
+            )}
+          </SettingsBlock>
+          <SettingsBlock id="profile" title={t('Your profile', '我的资料')}>
+            {site === 'admin' ? (
+              <div className="hc-col" style={{ gap: 12 }}>
+                <p className="hc-mute">{t('Player profile settings are managed on HearthCade Play.', '玩家资料设置请在 HearthCade 游玩站管理。')}</p>
+                <div><Button href={siteUrl('play', '/account#acct-profile')} size="sm">{t('Manage profile on Play', '前往游玩站管理资料')} →</Button></div>
+              </div>
+            ) : <ProfileSettingsSkeleton bare />}
+          </SettingsBlock>
+          <SettingsBlock id="privacy" title={t('Friends and privacy', '好友与隐私')}>
+            {site === 'play' ? <SkText lines={2} /> : (
+              <div className="hc-col" style={{ gap: 12 }}>
+                <p className="hc-mute">{t('Friends and privacy settings are managed on HearthCade Play.', '好友与隐私设置请在 HearthCade 游玩站管理。')}</p>
+                <div><Button href={siteUrl('play', '/account#acct-privacy')} size="sm">{t('Manage privacy on Play', '前往游玩站管理隐私')} →</Button></div>
+              </div>
+            )}
+          </SettingsBlock>
+          <SettingsBlock id="delete" title={t('Delete account', '删除账户')}>
+            <div className="hc-col" style={{ gap: 16 }}>
+              <p className="hc-mute">{t('This removes your email, name, passkeys, saves, stats, scores and reviews, and signs you out everywhere. Your purchase records are kept, because the law requires us to keep them, but no longer show who you are. It cannot be undone.', '这会删除你的邮箱、名称、通行密钥、存档、统计、分数和评价，并在所有设备上退出登录。购买记录依法保留，但不再显示你是谁。此操作无法撤销。')}</p>
+              <Notice tone="info"><SkLines lines={2} /></Notice>
+            </div>
+          </SettingsBlock>
+        </div>
       </div>
-    </div>
-  </Skeleton>
-);
+    </Skeleton>
+  );
+};
 
 /** The signed-in person's own account: how they sign in, where they are signed in, notifications, privacy, deleting it. */
 export function Account() {
   const { user } = useApp(), { data, reload } = useData<AccountData>('/account');
   const gate = useConfirmGate(!!data?.passkeys.length, reload);
   const [on, setOn] = useSpy(useMemo(() => SECTIONS.map(([id]) => id), []));
-  if (!user || !data) return <AccountSkeleton />;
+  if (!user || !data) return <AccountSkeleton tfa={user?.two_factor} />;
   const site = currentSite();
   const tfa = data.two_factor.enabled, keys = data.passkeys.length;
   const level = tfa && keys ? 3 : tfa || keys ? 2 : 1;

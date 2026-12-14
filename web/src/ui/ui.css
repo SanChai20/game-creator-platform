@@ -665,9 +665,10 @@ a.pg:hover, button.pg:hover { background: var(--fill); }
 .sk.sk-btn { display: inline-flex; padding: 0; color: transparent; border-radius: var(--r-btn); }
 .sk.sk-round { border-radius: 50%; }
 .sk.sk-clip { width: 100%; aspect-ratio: 16 / 9; border-radius: var(--r-card); }
-.sk.sk-badge { width: 58px; height: 24px; border-radius: 999px; }
+.sk.sk-badge { width: 58px; height: 26px; border-radius: 999px; }
 .sk-stack { display: grid; gap: 14px; align-content: start; justify-items: start; min-width: 0; width: 100%; }
-.bars.sk-bars > .sk { flex: 1 1 0; border-radius: 6px 6px 0 0; }
+.bars-wrap .bars.sk-bars > .sk, .bars.sk-bars > .sk { flex: 1 1 0; min-width: 3px; background: var(--fill-2); border-radius: 6px 6px 2px 2px; }
+.bars-wrap .bars.sk-bars > .sk:hover { background: var(--fill-2); }
 
 .hc-empty, .empty { display: grid; justify-items: center; text-align: center; gap: 14px; padding: 64px 24px; border-radius: var(--r-card); background: var(--surface); }
 .empty.compact { padding: 32px 20px; background: transparent; }
@@ -684,6 +685,7 @@ a.pg:hover, button.pg:hover { background: var(--fill); }
 .hc-avatar { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; flex: none; background: var(--key); color: var(--on-key); font: 750 15px/1 var(--font-sans); overflow: hidden; }
 .hc-avatar.sm { width: 32px; height: 32px; font-size: 12.5px; }
 .hc-avatar.lg { width: 96px; height: 96px; font-size: 34px; }
+.hc-avatar.sk { background: var(--fill-2); }
 
 .hc-mark { display: inline-flex; align-items: center; gap: 10px; font: 900 20px/1 var(--font-display); font-stretch: 125%; letter-spacing: -.04em; white-space: nowrap; border-radius: 10px; }
 /* HearthCade's original ball, with a highlight and a shaded rim. */

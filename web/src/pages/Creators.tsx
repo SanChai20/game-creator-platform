@@ -1,4 +1,4 @@
-import { SkText } from '../ui/skeleton';
+import { SkLines, SkT } from '../ui/skeleton';
 import { useState } from 'react';
 import { price, t, gbp, useApp } from '../lib';
 import { Button, Card, CelScene, Code, Eyebrow, Segmented, Steps } from '../ui';
@@ -107,6 +107,28 @@ const WAY_KEY = 'gcp.way';
 /** The two ways to work with an agent, side by side: the creator picks one. The workbench (ACP underneath) brings their
     agents into HearthCade, where our own orchestration runs them as a team; it is the one we recommend. The other (MCP
     underneath) brings HearthCade's tools into the agent they already use. Neither protocol name is shown to creators. */
+const AGENT_TABS = (): [string, string][] => [
+  ['claude-code', 'Claude Code'],
+  ['claude', 'Claude'],
+  ['chatgpt', 'ChatGPT'],
+  ['codex', 'Codex'],
+  ['cursor', 'Cursor'],
+  ['opencode', 'OpenCode'],
+  ['headless', t('No browser', '无浏览器')],
+  ['other', t('Any other agent', '其他智能体')],
+];
+
+function ConnectAgentSkeleton() {
+  return (
+    <div className="stack l" aria-hidden="true">
+      <Segmented wrap label={t('Agent', '智能体')} options={AGENT_TABS()} value="claude-code" onChange={() => {}} />
+      <div className="code ink"><span><SkT w="78%" /></span></div>
+      <Steps items={[<SkT key="1" w="48%" />, <SkLines key="2" lines={2} w="92%" last="64%" />]} />
+      <p className="dim fs-sm">{t('No API keys. Access is granted through sign-in, expires by itself, and can be revoked from your console at any time.', '无需任何 API 密钥。访问权限通过登录授予，会自动过期，并可随时在控制台撤销。')}</p>
+    </div>
+  );
+}
+
 /** The two ways to work with an agent. `pending`: drawn in a skeleton before the app has its settings, so the MCP
  *  instructions (which need them) are an outline. */
 export function ConnectChoice({ initial, pending }: { initial?: Way; pending?: boolean }) {
@@ -127,7 +149,7 @@ export function ConnectChoice({ initial, pending }: { initial?: Way; pending?: b
         ))}
       </div>
       <p className="dim fs-sm">{WAY_TEXT.both()}</p>
-      {way === 'mcp' ? (pending ? <SkText lines={4} /> : <ConnectAgent />) : (
+      {way === 'mcp' ? (pending ? <ConnectAgentSkeleton /> : <ConnectAgent />) : (
         <div className="stack">
           <p className="mute fs-sm">{WAY_TEXT.team()}</p>
           <div className="row wrapx"><Button variant="primary" size="sm" to="/console/workbench">{t('Open the workbench', '打开工作台')} <em aria-hidden="true">→</em></Button></div>

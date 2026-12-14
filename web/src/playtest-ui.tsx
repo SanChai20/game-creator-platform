@@ -156,12 +156,27 @@ function ResultsView({ pid, pt }: { pid: string; pt: string }) {
   );
 }
 
+/** Skeleton matching PlaytestCard while playtests load or on ProjectSkeleton. */
+export const PlaytestCardSkeleton = ({ bare }: { bare?: boolean } = {}) => {
+  const body = (
+    <>
+      <header>
+        <h3>{t('Playtests', '试玩测试')}</h3>
+        <span className="hc-spacer" />
+        <SkBtn size="sm" w={120} />
+      </header>
+      <p>{t('Invite real players to your preview with a link, ask them a few questions, and see how each of them played. Their play never counts toward the live game.', '用链接邀请真实玩家试玩你的预览版，问他们几个问题，并查看每个人的游玩情况。他们的游玩不会计入线上游戏。')}</p>
+    </>
+  );
+  return bare ? <section className="ap-panel" aria-hidden="true">{body}</section> : <Skeleton className="ap-panel">{body}</Skeleton>;
+};
+
 /** The Creator console panel: open a playtest on the preview, share its link, and read results. */
 export function PlaytestCard({ id }: { id: string }) {
   const { toast } = useApp(), { busy, act } = useAct();
   const { data, reload } = useData<PtList>(`/console/projects/${id}/playtests`);
   const [form, setForm] = useState<{ title: string; note: string; questions: string; seats: string; days: string } | null>(null), [show, setShow] = useState<string | null>(null);
-  if (!data) return null;
+  if (!data) return <PlaytestCardSkeleton />;
   const openOne = data.playtests.find((x) => x.status === 'open');
   const questions = (form?.questions || '').split('\n').map((line) => line.trim()).filter(Boolean);
   const invalidQuestions = questions.length > PLAYTEST_LIMITS.questions || questions.some((line) => line.length > PLAYTEST_LIMITS.question);

@@ -78,21 +78,34 @@ export function SkRows({ n = 5, thumb = true, meta = true, tail = 64 }: { n?: nu
 }
 /** A table: the real table, a head row and rows of cells. `head` is the real column names when the page knows them
  *  (then `cols` follows from it), true for placeholder names, or false for none; `num` marks right-aligned columns,
- *  `dense` is Table's dense, and `sub` gives the first cell a second line under it, as lists of people and games have. */
-export function SkTable({ rows = 6, cols = 5, head = true, num = [], dense, sub }: { rows?: number; cols?: number; head?: boolean | ReactNode[]; num?: number[]; dense?: boolean; sub?: boolean }) {
+ *  `dense` is Table's dense, and `sub` gives a cell (column 0 when true, or the given column index) a second line under it. */
+export function SkTable({ rows = 6, cols = 5, head = true, num = [], dense, sub, className }: { rows?: number; cols?: number; head?: boolean | ReactNode[]; num?: number[]; dense?: boolean; sub?: boolean | number; className?: string }) {
   if (Array.isArray(head)) cols = head.length;
   const cls = (c: number) => (num.includes(c) ? 'n' : undefined);
+  const subCol = sub === true ? 0 : typeof sub === 'number' ? sub : -1;
   return (
-    <div className={'tbl-wrap' + (dense ? ' dense' : '')}><table className="tbl">
+    <div className={'tbl-wrap hc-table-wrap' + (dense ? ' dense' : '') + (className ? ' ' + className : '')}><table className="tbl hc-table">
       {Array.isArray(head) ? <thead><tr>{head.map((h, c) => <th key={c} className={cls(c)}>{h}</th>)}</tr></thead>
         : head && <thead><tr>{times(cols).map((c) => <th key={c}><SkT w={c ? 44 : 70} /></th>)}</tr></thead>}
-      <tbody>{times(rows).map((r) => <tr key={r}>{times(cols).map((c) => <td key={c} className={cls(c)}><SkT w={c ? `${46 + ((r + c) * 17) % 40}%` : `${60 + (r * 11) % 30}%`} />{sub && !c && <div className="mute fs-sm"><SkT w={`${70 + (r * 7) % 25}%`} /></div>}</td>)}</tr>)}</tbody>
+      <tbody>{times(rows).map((r) => <tr key={r}>{times(cols).map((c) => <td key={c} className={cls(c)}><SkT w={c ? `${46 + ((r + c) * 17) % 40}%` : `${60 + (r * 11) % 30}%`} />{c === subCol && <div className="mute fs-sm"><SkT w={`${70 + (r * 7) % 25}%`} /></div>}</td>)}</tr>)}</tbody>
     </table></div>
   );
 }
-/** A chart: bars of uneven height, in Bars' box (`height` as the real chart's). */
+/** A chart: bars of uneven height, in Bars' box (`height` as the real chart's), including its axis row. */
 export function SkBars({ n = 30, height }: { n?: number; height?: number }) {
-  return <div className="bars sk-bars" style={height ? { height } : undefined} aria-hidden="true">{times(n).map((i) => <div key={i} className="sk" style={{ height: `${28 + ((i * 37) % 60)}%` }} />)}</div>;
+  return (
+    <div className="bars-wrap" aria-hidden="true">
+      <div className="bars sk-bars" style={height ? { height } : undefined}>
+        <span className="bars-grid" />
+        {times(n).map((i) => <div key={i} className="sk" style={{ height: `${28 + ((i * 37) % 60)}%` }} />)}
+      </div>
+      <div className="bars-axis">
+        <span><SkT w={36} /></span>
+        {n >= 7 && <span><SkT w={36} /></span>}
+        <span><SkT w={36} /></span>
+      </div>
+    </div>
+  );
 }
 /** Parts of a whole on their way, in Share's markup: `names` are the real row names when the page knows them. */
 export function SkShare({ n = 4, names }: { n?: number; names?: ReactNode[] }) {

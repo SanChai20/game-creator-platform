@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { announceAuth } from '../account-sync';
 import { DisplayNameField } from '../profile-fields';
-import { validDisplayName } from '../../../src/public-text.js';
+import { PROFILE_TEXT, validDisplayName } from '../../../src/public-text.js';
 import { api, ApiError, shown, Link, navigate, num, previousPage, query, t, useApp, useData, type GameCard } from '../lib';
 import { currentSite, siteUrl } from '../site';
 import { BrandMark, Button, Eyebrow, Field, Icon, Input, keyStyle, Notice } from '../ui';
@@ -89,16 +89,21 @@ function AuthShell({ brand, mode, tools, pending, children }: { brand: string; m
 export function AuthSkeleton({ mode, tools, brand }: { mode: 'login' | 'signup'; tools?: ReactNode; brand: string }) {
   const admin = currentSite() === 'admin', signup = mode === 'signup';
   const signInTitle = admin ? t('Welcome back', '欢迎回来') : t('Sign in', '登录');
+  const next = safeNext(query().get('next'), currentSite() === 'creator' ? '/console' : '/');
+  const forAgent = next.startsWith('/authorize') || next.startsWith('/device');
+  const nameHint = t('Use a name of {min} to {max} characters.', '名称需为 {min} 到 {max} 个字符。', { min: PROFILE_TEXT.nameMin, max: PROFILE_TEXT.nameMax });
   return (
     <AuthShell brand={brand} mode={mode} tools={tools} pending>
       <Skeleton className="hc-col" style={{ gap: 20 }}>
         <div className="hc-col" style={{ gap: 8 }}>
           <h1 className={admin && !signup ? 'hc-h2' : 'hc-display'}>{signup ? t('Create your account', '创建账户') : signInTitle}</h1>
-          <p className="hc-mute"><SkT w="80%" /></p>
+          <p className="hc-mute">{signup
+            ? (forAgent ? t('Create an account to connect your agent. You will confirm what it may do after you open the link we email you.', '创建账户以连接你的智能体。打开我们发送的邮件链接后，你将确认它可以执行的操作。') : t('One account for playing and for making games.', '一个账户，既能玩游戏，也能做游戏。'))
+            : (forAgent ? t('Sign in to connect your agent. You will confirm what it may do on the next screen.', '登录以连接你的智能体，下一步你将确认它可以执行的操作。') : admin ? t('Administrator sign-in only.', '仅限管理员邮箱登录。') : t('One account for playing and for making games.', '一个账户，既能玩游戏，也能做游戏。'))}</p>
         </div>
         <div className="hc-col auth-fields">
-          {signup && <Field label={t('Display name', '显示名称')}><Input disabled /></Field>}
-          <Field label={t('Email', '邮箱')} hint={<SkT w="84%" />}><Input type="email" disabled /></Field>
+          {signup && <Field label={t('Display name', '显示名称')} hint={<>{nameHint} 0/{PROFILE_TEXT.nameMax}</>}><Input disabled /></Field>}
+          <Field label={t('Email', '邮箱')} hint={signup ? t('We email you a link to confirm it. There are no passwords.', '我们会通过邮件发送确认链接，无需密码。') : t('We email you a code to sign in. There are no passwords.', '我们会通过邮件发送登录验证码，无需密码。')}><Input type="email" disabled /></Field>
           <SkBtn size="lg" w="100%" />
           {!signup && passkeysSupported() && (
             <>

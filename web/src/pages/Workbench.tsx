@@ -140,16 +140,33 @@ export function WorkbenchSkeleton() {
   useFillWindow(true);
   return (
     <div className="wb-full">
-      <div className="wb-menubar" aria-hidden="true"><SkT w={92} /></div>
+      <nav className="wb-menubar" aria-label={t('Workbench menu', '工作台菜单')}>
+        <Link to="/console" className="wb-back" title={t('Back to the console', '返回控制台')} aria-label={t('Back to the console', '返回控制台')}>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          <span>{t('Console', '控制台')}</span>
+        </Link>
+        <span className="wb-menubar-full">
+          <span className="wb-menubar-btn" aria-hidden="true">{t('File', '文件')}</span>
+        </span>
+        <span className="wb-menubar-more">
+          <span className="wb-menubar-btn" aria-hidden="true">{t('Menu', '菜单')}</span>
+        </span>
+        <span className="grow" />
+        <div className="wb-prefs">
+          <span className="btn btn-sm btn-ghost wb-side-btn wb-devices" aria-hidden="true">{t('Any device', '多设备')}</span>
+          <LangPicker short portal popClassName="wb-lang-pop" />
+          <ThemeSwitch />
+        </div>
+      </nav>
       <div className="wb wb-idle rail-off">
         <aside className="wb-side" aria-hidden="true">
           <div className="wb-side-h wb-head">
             <span className="wb-side-t">{t('Agents', '智能体')}</span>
           </div>
           <div className="wb-side-h"><span className="wb-side-t dim fs-xs">{t('Agents', '智能体')}</span><SkBtn size="sm" w={54} className="wb-side-btn" /></div>
-          <div className="wb-tree"><SkT w={140} /></div>
+          <div className="wb-tree"><p className="wb-empty"><SkT w={140} /></p></div>
           <div className="wb-side-h"><span className="wb-side-t dim fs-xs">{t('Sessions', '会话')}</span></div>
-          <div className="wb-sessions"><SkT w={160} /></div>
+          <div className="wb-sessions"><p className="wb-empty"><SkT w={160} /></p></div>
         </aside>
         <div className="wb-main">
           <header className="wb-top wb-head">
@@ -159,6 +176,7 @@ export function WorkbenchSkeleton() {
               <b className="clip">{t('HearthCade Workbench', 'HearthCade 工作台')}</b>
               <SkT w={110} className="wb-idle-stat" />
             </div>
+            <div className="wb-prefs wb-top-prefs"><LangPicker short portal popClassName="wb-lang-pop" /><ThemeSwitch /></div>
             <SkBtn size="sm" w={96} />
           </header>
           <div className="wb-scroll">
@@ -170,8 +188,8 @@ export function WorkbenchSkeleton() {
                     <p className="wb-idle-sub"><SkT w="90%" /></p>
                   </div>
                   <div className="stack wb-startcmd compact">
-                    <div className="wb-cmd-bar"><Sk kind="btn" w="min(220px, 72%)" h={36} /><SkT w={74} /></div>
-                    <div className="code"><SkT w="92%" /></div>
+                    <div className="wb-cmd-bar"><Sk kind="btn" w="min(220px, 72%)" h={32} /><SkT w={74} /></div>
+                    <div className="code"><span><SkT w="92%" /></span></div>
                     <p className="wb-cmd-foot"><SkT w="90%" /></p>
                     <div className="wb-idle-tip"><SkT w="64%" /></div>
                   </div>
@@ -238,7 +256,18 @@ function PairApproval({ code, onDone }: { code: string; onDone: () => void }) {
   const d = useData<{ code: string; host: string; agent: string; cwd: string | null; os: string | null; from: string | null; elsewhere: boolean; invited_only?: boolean; projects: { id: string; title: string; status: string }[] }>(`/acp/pair/${encodeURIComponent(code)}`);
   const [scope, setScope] = useState<'all' | 'selected'>('all'), [picked, setPicked] = useState<string[]>([]), [q, setQ] = useState('');
   if (d.error) return <Notice tone="bad" title={t('This code cannot be used', '此代码无法使用')} actions={<Button size="sm" onClick={onDone}>{t('Close', '关闭')}</Button>}>{d.error.message}</Notice>;
-  if (!d.data) return <Card pad><Skeleton><SkRows n={3} thumb={false} /></Skeleton></Card>;
+  if (!d.data) return (
+    <Card tone="accent" className="wb-pair" title={t('Connect this computer?', '连接这台电脑？')} aside={<SkT w={72} />}>
+      <Skeleton className="pad stack">
+        <SkText lines={2} />
+        <dl className="wb-kv">
+          <dt>{t('Computer', '电脑')}</dt><dd><SkT w={120} /></dd>
+          <dt>{t('Workspace', '工作区')}</dt><dd><SkT w={180} /></dd>
+        </dl>
+        <div className="row wrapx"><SkBtn w={96} /><SkBtn w={86} /></div>
+      </Skeleton>
+    </Card>
+  );
   const p = d.data, list = p.projects.filter((x) => !q || x.title.toLowerCase().includes(q.toLowerCase()));
   // without a creator license: only projects the account was invited to, picked by name (never "all")
   const invited = !!p.invited_only, sc = invited ? 'selected' : scope;
