@@ -13,7 +13,7 @@
 // ACCEPTED, 400 REJECTED, 410 stays TRANSMITTED, 414 ACCEPTEDWITHERRORS; a recipient TIN ending in 000 fails TIN matching.
 import handler from '../src/index';
 import type { Env } from '../src/env';
-import { errorCodes, forgetToken, recordEvent, statusRecords, summarize, taxbanditsMode, tb, tbCall, webhookSignature, type Fetcher, type InfoForm } from '../src/taxbandits';
+import { errorCodes, forgetToken, recordEvent, statusRecords, summarize, w9State, taxbanditsMode, tb, tbCall, webhookSignature, type Fetcher, type InfoForm } from '../src/taxbandits';
 
 type Step = { name: string; ok: boolean; expect: string; got: string };
 const RUNS = 'CREATE TABLE IF NOT EXISTS paytest_tb_runs (id TEXT PRIMARY KEY, at INTEGER NOT NULL, state TEXT NOT NULL)';
@@ -31,11 +31,12 @@ const CN_ADDR = { Address1: '88 Century Ave', Address2: 'Floor 12', City: 'Shang
 // would really use are for the 1042-S decision, not for this test.
 const WH_AGENT = { WHAgtCh3Cd: '11', WHAgtCh4Cd: '16', WHAgtGIIN: null, FTIN: null, Country: null };
 
-function business(tag: string, tin: string) {
+function business(tag: string, tin: string, isDefault = false) {
   return {
+    IsDefaultBusiness: isDefault,
     BusinessNm: `HC Test ${tag} LLC`, PayerRef: `hc-${tag}-${digits(5)}`, TradeNm: null, IsEIN: true, EINorSSN: tin,
     Email: 'tax-sandbox@example.com', ContactNm: 'Test Contact', Phone: '3075550100', PhoneExtn: null, Fax: null,
-    BusinessType: 'CORP', SigningAuthority: { Name: 'Test Contact', Phone: '3075550100', BusinessMemberType: 'MANAGINGMEMBER' },
+    BusinessType: 'CORP', SigningAuthority: { Name: 'Test Contact', Phone: '3075550100', BusinessMemberType: 'PRESIDENT' },
     KindOfEmployer: 'NONEAPPLY', KindOfPayer: 'REGULAR941', IsBusinessTerminated: false,
     Form1042SDetails: WH_AGENT, IsForeign: false, USAddress: US_ADDR, ForeignAddress: null,
   };
@@ -57,7 +58,7 @@ function f1042Body(taxYear: string, businessId: string, gross: number) {
         Form1042SDetails: { RecCh3Cd: '08', RecCh4Cd: '10', RecGIIN: null, FTIN: '310101199001011234', LOB: null, DOB: '01/15/1990', Country: 'CH' },
         IsForeign: true, USAddress: null, ForeignAddress: CN_ADDR, Email: 'foreign@example.com' },
       Form1042SData: { B1IncomeCd: '16', B2GrossIncome: gross, B3IsChapter3: true, Ch3Details: { B3aExemptionCd: '00', B3bTaxRate: '30' }, B3IsChapter4: false, Ch4Details: null,
-        B7aFedTaxWH: Math.round(gross * 30) / 100, B7bIsFedWHNotDep: false, B7cIsWHOccInSubYear: false, B7dIsQIWPWT: false, B10TotalWHCredit: Math.round(gross * 30) / 100, UniqueId: digits(10) } }] };
+        B5WHAllowance: 0, B6NetIncome: 0, B7aFedTaxWH: Math.round(gross * 30) / 100, B7bIsFedWHNotDep: false, B7cIsWHOccInSubYear: false, B7dIsQIWPWT: false, B8TaxWHByOtherAgents: 0, B9OverWHTaxRepaid: 0, B10TotalWHCredit: Math.round(gross * 30) / 100, B11TaxPaidByWHAgent: 0, B15IsProRataReporting: false, UniqueId: digits(10) } }] };
 }
 
 /** a fetcher that answers the API calls (not the sign-in) from plan first: a status, or 'drop' for no answer */
@@ -95,46 +96,48 @@ async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: s
     catch (e) { steps.push({ name, ok: false, expect, got: 'threw ' + short(String((e as any)?.code || '') + ' ' + String((e as Error).message)) }); return false; }
   };
 
+  // a read that answers 404 quickly: the status of an unknown submission (Business/Get of an unknown id answers 502)
+  const probe = (f: Fetcher) => tb.formStatus(env, 'Form1099NEC', { SubmissionId: crypto.randomUUID() }, f);
   // ---- sign-in, retries, failures -----------------------------------------------------------------------------------
   forgetToken(env);
   const seen0 = { auth: 0, api: 0 };
   await step('auth: JWS exchanged for an access token', 'a signed-in call answers (not 401)', async () => {
-    const r = await tb.getBusiness(env, '00000000-0000-0000-0000-000000000000', faulty([], seen0));
+    const r = await probe(faulty([], seen0));
     return [r.status !== 401 && seen0.auth === 1, { status: r.status, signIns: seen0.auth, errors: errorCodes(r.body) }];
   });
   await step('auth: token reused from the cache', 'no second sign-in', async () => {
-    const seen = { auth: 0, api: 0 }; const r = await tb.getBusiness(env, '00000000-0000-0000-0000-000000000000', faulty([], seen));
+    const seen = { auth: 0, api: 0 }; const r = await probe(faulty([], seen));
     return [seen.auth === 0 && r.status !== 401, { status: r.status, signIns: seen.auth }];
   });
   await step('auth: a 401 signs in again and repeats the call once', 'reauthed, then the real answer', async () => {
-    const seen = { auth: 0, api: 0 }; const r = await tb.getBusiness(env, '00000000-0000-0000-0000-000000000000', faulty([401], seen));
+    const seen = { auth: 0, api: 0 }; const r = await probe(faulty([401], seen));
     return [r.reauthed && seen.auth === 1 && r.status !== 401, { status: r.status, reauthed: r.reauthed, signIns: seen.auth, apiCalls: seen.api }];
   });
   await step('auth: two 401s in a row', 'stops with taxbandits_auth (no loop)', async () => {
     const seen = { auth: 0, api: 0 };
-    try { await tb.getBusiness(env, '00000000-0000-0000-0000-000000000000', faulty([401, 401, 401], seen)); return [false, 'no error']; }
+    try { await probe(faulty([401, 401, 401], seen)); return [false, 'no error']; }
     catch (e) { return [(e as any).code === 'taxbandits_auth' && seen.api === 2, { code: (e as any).code, apiCalls: seen.api }]; }
   });
   await step('auth: a wrong Client Secret', 'sign-in refused, taxbandits_auth', async () => {
     forgetToken(env);
-    try { await tbCall({ ...env, TAXBANDITS_CLIENT_SECRET: 'wrong-' + digits(20) } as Env, 'GET', 'Business/Get?BusinessId=00000000-0000-0000-0000-000000000000'); return [false, 'no error']; }
+    try { await tbCall({ ...env, TAXBANDITS_CLIENT_SECRET: 'wrong-' + digits(20) } as Env, 'GET', `Form1099NEC/Status?SubmissionId=${crypto.randomUUID()}`); return [false, 'no error']; }
     catch (e) { return [(e as any).code === 'taxbandits_auth', { code: (e as any).code }]; }
     finally { forgetToken(env); }
   });
   await step('retry: a 429 is asked again', '2 tries, then the real answer', async () => {
-    const seen = { auth: 0, api: 0 }; const r = await tb.getBusiness(env, '00000000-0000-0000-0000-000000000000', faulty([429], seen));
+    const seen = { auth: 0, api: 0 }; const r = await probe(faulty([429], seen));
     return [r.tries === 2 && r.status !== 429, { status: r.status, tries: r.tries }];
   });
   await step('retry: a 503 on a read is asked again', '2 tries, then the real answer', async () => {
-    const seen = { auth: 0, api: 0 }; const r = await tb.getBusiness(env, '00000000-0000-0000-0000-000000000000', faulty([503], seen));
+    const seen = { auth: 0, api: 0 }; const r = await probe(faulty([503], seen));
     return [r.tries === 2 && r.status !== 503, { status: r.status, tries: r.tries }];
   });
   await step('retry: a dropped connection on a read is asked again', '2 tries, then the real answer', async () => {
-    const seen = { auth: 0, api: 0 }; const r = await tb.getBusiness(env, '00000000-0000-0000-0000-000000000000', faulty(['drop'], seen));
+    const seen = { auth: 0, api: 0 }; const r = await probe(faulty(['drop'], seen));
     return [r.tries === 2, { status: r.status, tries: r.tries }];
   });
   await step('retry: reads give up after 3 tries of 5xx', 'status 503 returned after 3 tries', async () => {
-    const seen = { auth: 0, api: 0 }; const r = await tb.getBusiness(env, '00000000-0000-0000-0000-000000000000', faulty([503, 503, 503, 503], seen));
+    const seen = { auth: 0, api: 0 }; const r = await probe(faulty([503, 503, 503, 503], seen));
     return [r.status === 503 && r.tries === 3, { status: r.status, tries: r.tries }];
   });
   await step('no retry: a 503 on a create is not sent twice', 'status 503 after 1 try', async () => {
@@ -154,7 +157,7 @@ async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: s
   });
   for (const end of ['200', '400', '410', '414']) {
     await step(`Business/Create: payer TIN …${end}`, 'BusinessId returned', async () => {
-      const body = business('p' + end, ein(end)), r = await tb.createBusiness(env, body);
+      const body = business('p' + end, ein(end), end === '200'), r = await tb.createBusiness(env, body);
       if (r.body?.BusinessId) s.payers[end] = { id: r.body.BusinessId, ref: body.PayerRef, tin: body.EINorSSN };
       return [!!r.body?.BusinessId, { status: r.status, id: r.body?.BusinessId, errors: errorCodes(r.body) }];
     });
@@ -162,7 +165,7 @@ async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: s
   const payer = (end: string) => s.payers[end]?.id as string | undefined;
   await step('Business/Get', 'the created payer', async () => {
     const r = await tb.getBusiness(env, payer('200') || '');
-    return [r.status === 200 && r.body?.BusinessId === payer('200'), { status: r.status, id: r.body?.BusinessId, errors: errorCodes(r.body) }];
+    return [r.status === 200 && r.body?.Business?.BusinessId === payer('200'), { status: r.status, id: r.body?.Business?.BusinessId, errors: errorCodes(r.body) }];
   });
 
   // ---- W-9 by link -------------------------------------------------------------------------------------------------
@@ -178,8 +181,8 @@ async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: s
     return [r.status >= 400 && errorCodes(r.body).length > 0, { status: r.status, errors: errorCodes(r.body) }];
   });
   await step('FormW9/Status before it is filled in', 'not COMPLETED yet', async () => {
-    const r = await tb.w9Status(env, { PayeeRef: s.links.w9Payee, BusinessId: payer('200') });
-    return [r.status === 200 && r.body?.W9Status !== 'COMPLETED', { status: r.status, w9: r.body?.W9Status, errors: errorCodes(r.body) }];
+    const r = await tb.w9Status(env, { PayeeRef: s.links.w9Payee, BusinessId: payer('200') }), w = w9State(r.body);
+    return [r.status === 200 && !!w.status && w.status !== 'COMPLETED', { status: r.status, w9: w.status, errors: errorCodes(r.body) }];
   });
   await step('FormW9/Get before it is filled in', 'an error (no completed W-9)', async () => {
     const r = await tb.w9Get(env, { PayeeRef: s.links.w9Payee, BusinessId: payer('200') });
@@ -187,7 +190,7 @@ async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: s
   });
 
   // ---- W-8BEN / W-8BEN-E (WhCertificate: the recipient picks the form) --------------------------------------------
-  for (const [k, name, cls] of [['w8ben', 'Test Foreign Person', 'INDIVIDUAL'], ['w8bene', 'Test Foreign Studio Ltd', 'CCORPORATION']] as const) {
+  for (const [k, name, cls] of [['w8ben', 'Test Foreign Person', 'INDIVIDUAL'], ['w8bene', 'Test Foreign Studio Ltd', 'C_CORPORATION']] as const) {
     s.links[k + 'Payee'] = `${k}-${runTag}`;
     await step(`WhCertificate/RequestByUrl (${k === 'w8ben' ? 'W-8BEN, a foreign person' : 'W-8BEN-E, a foreign company'})`, 'a form link', async () => {
       const r = await tb.whUrl(env, { Requester: { BusinessId: payer('200') }, Recipient: { PayeeRef: s.links[k + 'Payee'], Name: name, FedTaxClass: cls, IsForeign: true, USAddress: null, ForeignAddress: CN_ADDR, IsTINMatching: false }, RedirectUrls: { ReturnUrl: back, CancelUrl: back, RedirectTime: 5 } });
@@ -224,6 +227,11 @@ async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: s
   // ---- information returns: create, validate, transmit -------------------------------------------------------------
   const file = async (form: InfoForm, label: string, end: string, body: unknown) => {
     const key = `${form}:${end}`;
+    if (form === 'Form1099NEC') await step(`${form}/ValidateForm before create (payer …${end})`, 'no validation errors', async () => {
+      const r = await tb.formValidate(env, form, body);
+      const errs = errorCodes(r.body).concat(statusRecords(r.body).flatMap((x) => x.errors));
+      return [r.status === 200 && errs.length === 0, { status: r.status, errors: errs.slice(0, 6) }];
+    });
     await step(`${form}/Create (${label}, payer …${end})`, 'a record CREATED', async () => {
       const r = await tb.formCreate(env, form, body);
       const recs = ids(r, form === 'Form1042S' ? 'Form1042SRecords' : 'Form1099Records');
@@ -232,10 +240,6 @@ async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: s
     });
     const f = s.forms[key];
     if (!f) return;
-    await step(`${form}/ValidateForm (payer …${end})`, 'no validation errors', async () => {
-      const r = await tb.formValidate(env, form, { SubmissionId: f.submission, RecordIds: f.records });
-      return [r.status === 200, { status: r.status, errors: errorCodes(r.body).concat(statusRecords(r.body).flatMap((x) => x.errors)).slice(0, 6) }];
-    });
     await step(`${form}/Transmit (payer …${end})`, 'transmitted', async () => {
       const r = await tb.formTransmit(env, form, { SubmissionId: f.submission, RecordIds: f.records });
       f.transmitted = r.status === 200;
@@ -254,7 +258,7 @@ async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: s
   });
   await step('Form1099NEC/Get', 'the record', async () => {
     const f = s.forms['Form1099NEC:200']; if (!f) return [false, 'no form'];
-    const r = await tb.formGet(env, 'Form1099NEC', { RecordId: f.records[0] });
+    const r = await tb.formGet(env, 'Form1099NEC', { SubmissionId: f.submission, RecordIds: f.records });
     return [r.status === 200, { status: r.status, errors: errorCodes(r.body) }];
   });
 
@@ -310,7 +314,7 @@ async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: s
   });
   await step('webhook: recordEvent reads a W-9 state back', 'confirmed W-9 status from the API', async () => {
     const r = await recordEvent(env, JSON.stringify({ SubmissionId: s.links.w9Submission, PayeeRef: s.links.w9Payee, W9Status: 'URL_GENERATED', TINMatching: null }));
-    return [!!r.confirmed && !(r.confirmed as any).error, r.confirmed];
+    return [!!(r.confirmed as any)?.w9, r.confirmed];
   });
 
   // events up to here were made by this suite; check counts only those that came after, from TaxBandits
@@ -347,8 +351,8 @@ async function check(env: Env, run: string) {
     });
   }
   await step('W-9 filled in through its link', 'COMPLETED', async () => {
-    const r = await tb.w9Status(env, { PayeeRef: s.links.w9Payee, BusinessId: s.payers['200']?.id });
-    return [r.body?.W9Status === 'COMPLETED', { status: r.status, w9: r.body?.W9Status, tin: r.body?.TINMatching?.Status ?? null }];
+    const r = await tb.w9Status(env, { PayeeRef: s.links.w9Payee, BusinessId: s.payers['200']?.id }), w = w9State(r.body);
+    return [w.status === 'COMPLETED', { status: r.status, w9: w.status, tin: w.tin }];
   });
   await step('FormW9/Get after it is filled in', 'a PDF link', async () => {
     const r = await tb.w9Get(env, { PayeeRef: s.links.w9Payee, BusinessId: s.payers['200']?.id });
