@@ -149,8 +149,10 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
     out = await reverseGame(env, creatorId, String(b.game || ''), String(b.typed || ''), note);
   } else if (action === 'answer_appeal') {
     const outcome = b.outcome === 'overturned' ? 'overturned' : 'upheld';
-    const r = await env.DB.prepare("UPDATE risk_appeals SET status = 'answered', answered_at = ?, outcome = ?, note = ? WHERE id = ? AND creator_id = ? AND status = 'open'").bind(at, outcome, note.slice(0, 1000), String(b.appeal || ''), creatorId).run();
-    if (!r.meta.changes) throw bad('That request for a review is not open.');
+    // The answer is written after its effects (retest 2026-12-14: a Worker stopped after the answer left the pause on,
+    // and the retry was refused as "not open"). An overturned answer already written may be sent again to finish them.
+    const ap = await env.DB.prepare('SELECT status, outcome FROM risk_appeals WHERE id = ? AND creator_id = ?').bind(String(b.appeal || ''), creatorId).first<{ status: string; outcome: string | null }>();
+    if (!ap || !(ap.status === 'open' || (ap.outcome === 'overturned' && outcome === 'overturned'))) throw bad('That request for a review is not open.');
     // overturned: every active or confirmed signal is cleared as legitimate and the reviewer's pause comes off (design §9;
     // a confirmed signal left behind put the creator straight back at its level, audit A-16); a level set by a confirmed
     // finding stays (its own column), because the appeal answers the signals and the pause, not the finding (audit R04)
@@ -161,7 +163,17 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
         await allowFor(env, sg, adminId, note, at);
         await releaseModelHolds(env, st, await signalSales(env, sg.id), `risk appeal: ${note}`);
       }
+      // sales held for two weak facts have no signal of their own: the appeal answers them too (retest 2026-12-14: £8.50
+      // stayed held after an overturned appeal)
+      for (const item of ['game', 'skill'] as const) {
+        const held = (await env.DB.prepare(`SELECT id FROM ${TABLE(item)} WHERE owner_id = ? AND risk_hold = 'risk model: two weak facts on one sale'`).bind(creatorId).all<{ id: string }>()).results;
+        for (const h of held) await releaseRiskHold(env, item, h.id, `risk appeal: ${note}`);
+      }
       await env.DB.prepare('UPDATE risk_cases SET manual_level = NULL WHERE creator_id = ?').bind(creatorId).run();
+    }
+    if (ap.status === 'open') {
+      const r = await env.DB.prepare("UPDATE risk_appeals SET status = 'answered', answered_at = ?, outcome = ?, note = ? WHERE id = ? AND creator_id = ? AND status = 'open'").bind(at, outcome, note.slice(0, 1000), String(b.appeal || ''), creatorId).run();
+      if (!r.meta.changes) throw bad('That request for a review is not open.');
     }
     out = { outcome };
   } else if (action !== 'note') throw bad('Unknown action.');

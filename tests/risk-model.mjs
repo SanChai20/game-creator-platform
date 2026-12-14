@@ -656,3 +656,24 @@ test('P2-07 (sanchai, 2026-12-14): a minor content finding takes the game offlin
   assert.equal(held(env), 0, 'nothing held for a minor category');
   assert.equal(env.DB.sql.prepare("SELECT takedown_category FROM projects WHERE id = 'g1'").get().takedown_category, 'minor');
 });
+
+test('retest 2026-12-14: an overturned appeal stopped after its answer is sent again and finishes; a sale held for two weak facts is released too', async () => {
+  const { env, st } = await fraudCase();
+  await A.riskAction(env, st, 'admin', 'maker', { action: 'pause', note: 'asked for documents' });
+  // a sale held for two weak facts (no signal of its own)
+  env.DB.sql.exec("UPDATE purchases SET risk_hold = 'risk model: two weak facts on one sale' WHERE payment_intent = 'pi_10'");
+  const a = await R.fileAppeal(env, st, 'maker', 'These were my real customers from a game jam.');
+  // the Worker stops before the reviewer's pause comes off
+  const real = env.DB.prepare.bind(env.DB);
+  let n = 0;
+  env.DB.prepare = (q) => { if (q.startsWith('UPDATE risk_cases SET manual_level = NULL') && n++ === 0) throw new Error('worker stopped'); return real(q); };
+  await assert.rejects(A.riskAction(env, st, 'admin', 'maker', { action: 'answer_appeal', appeal: a.id, outcome: 'overturned', note: 'a game jam' }));
+  env.DB.prepare = real;
+  const r = await A.riskAction(env, st, 'admin', 'maker', { action: 'answer_appeal', appeal: a.id, outcome: 'overturned', note: 'a game jam' });
+  assert.equal(r.outcome, 'overturned');
+  assert.equal(await R.withdrawalsPaused(env, st, 'maker'), false);
+  assert.equal(held(env), 0, 'every hold is off, the two-weak-facts one included');
+  // sent again once answered: finishes nothing new, still allowed for overturned
+  await A.riskAction(env, st, 'admin', 'maker', { action: 'answer_appeal', appeal: a.id, outcome: 'overturned', note: 'again' });
+  await assert.rejects(A.riskAction(env, st, 'admin', 'maker', { action: 'answer_appeal', appeal: a.id, outcome: 'upheld', note: 'changed my mind' }), /not open/);
+});

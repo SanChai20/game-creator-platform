@@ -3874,6 +3874,7 @@
   "You already own this game.": "このゲームはすでに持っています。",
   "You already own this game. Keep the key for someone else.": "このゲームはすでに持っています。キーは他の人に取っておきましょう。",
   "You already used this code.": "このコードはすでに使いました。",
+  "Your earlier payment with this code is still on its way. The code is yours once it arrives.": "このコードを使った前回のお支払いがまだ処理中です。着金し次第、このコードはあなたのものになります。",
   "You are a tester": "あなたはテスターです",
   "You are not following anyone yet": "まだ誰もフォローしていません",
   "You are signed in as {name}. Continuing signs this browser in to the account for {email} instead.": "現在 {name} としてログインしています。続けると、このブラウザーは {email} のアカウントにログインし直します。",

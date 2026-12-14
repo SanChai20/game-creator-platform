@@ -2521,7 +2521,7 @@ async function orderTerms(env: Env, session: any) {
 async function blockedRefund(env: Env, session: any, pi: string | null): Promise<'blocked_refunded' | 'blocked_refund_pending' | 'unavailable_refunded' | 'unavailable_refund_pending' | null> {
   const orderId = String(session?.metadata?.order_id || '');
   if (!orderId || !pi) return null;
-  const order = await env.DB.prepare('SELECT status, owner_id FROM orders WHERE id = ?').bind(orderId).first<{ status: string; owner_id: string | null }>();
+  const order = await env.DB.prepare('SELECT status, owner_id, project_id, created_at FROM orders WHERE id = ?').bind(orderId).first<{ status: string; owner_id: string | null; project_id: string | null; created_at: number }>();
   if (!order) return null;
   let seller = order.status === 'blocked_seller';
   if (order.status !== 'blocked' && order.status !== 'blocked_refunded' && !seller) {
@@ -2529,7 +2529,9 @@ async function blockedRefund(env: Env, session: any, pi: string | null): Promise
     const address = session?.customer_details?.address || null;
     // A seller confirmed as a sanctions match (or with an L4 finding) after this checkout opened (external review
     // 2026-12-13): nothing of theirs may be sold, so a payment that arrives late is given back like a prohibited place's.
-    seller = !prohibitedAddress(address) && !!order.owner_id && await sellerBarred(env, order.owner_id);
+    // So is one for a game taken down for a violation after the checkout opened (retest 2026-12-14: a payment that came
+    // after a fraud takedown was fulfilled and its £170 could be withdrawn); a minor takedown refunds nobody.
+    seller = !prohibitedAddress(address) && ((!!order.owner_id && await sellerBarred(env, order.owner_id)) || (!!order.project_id && await takenDownSince(env, order.project_id, order.created_at)));
     if (!seller && !prohibitedAddress(address)) return null;
     // held before the refund: whatever happens to the refund, this order is never fulfilled
     await env.DB.prepare("UPDATE orders SET status = ? WHERE id = ? AND status = 'open'").bind(seller ? 'blocked_seller' : 'blocked', orderId).run();
@@ -2557,6 +2559,11 @@ async function blockedRefund(env: Env, session: any, pi: string | null): Promise
   const back = total > 0 && done >= total;
   if (seller) return back ? 'unavailable_refunded' : 'unavailable_refund_pending';
   return back ? 'blocked_refunded' : 'blocked_refund_pending';
+}
+
+/** A game removed, or taken down for a serious or buyer-harming violation at or after `since` (src/takedown.ts). */
+async function takenDownSince(env: Env, projectId: string, since: number): Promise<boolean> {
+  return !!(await env.DB.prepare("SELECT 1 FROM projects WHERE id = ? AND (status = 'removed' OR (takedown_category IS NOT NULL AND takedown_category != 'minor' AND takedown_at >= ?))").bind(projectId, since).first());
 }
 
 /** A seller nothing may be sold for: a confirmed sanctions match, or an L4 risk finding (sanctions, minors). */

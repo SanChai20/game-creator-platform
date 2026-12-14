@@ -126,6 +126,16 @@ test('R15: a checkout whose payment is still on its way keeps the last use held 
   assert.equal((await checkDiscount(db, 'once2', game('g'), 'u_b', T + 1)).id, c2.id);
 });
 
+test('retest 2026-12-14: the same buyer reopening checkout while their slow payment is on its way cannot cut its hold; the code is used once', async () => {
+  const { db, game } = world();
+  const c = await createDiscount(db, game('g'), { code: 'ONLY', percent_off: 50, max_uses: 1, days: 30 }, T);
+  await checkDiscount(db, 'only', game('g'), 'u_a', T);
+  await holdForSlowPayment(db, c.id, 'u_a', T + 10 * 60_000, 'cs_slow');
+  await assert.rejects(checkDiscount(db, 'only', game('g'), 'u_a', T + 20 * 60_000), code('used'), 'the code waits for the payment on its way');
+  assert.ok(db.sql.prepare('SELECT expires_at FROM coupon_holds WHERE coupon_id = ? AND user_id = ?').get(c.id, 'u_a').expires_at > T + 86400000, 'the 14-day hold stands');
+  await assert.rejects(checkDiscount(db, 'only', game('g'), 'u_b', T + HOLD_MS + 6 * 60_000), code('bad_code'), 'nobody else takes it an hour later');
+});
+
 test('R15: the use and its count are one batch, and a replay repairs a count left behind', async () => {
   const { db, game } = world();
   const c = await createDiscount(db, game('g'), { code: 'COUNT', percent_off: 50, max_uses: 5, days: 30 }, T);

@@ -229,3 +229,28 @@ test('names are compared as sets of words', () => {
   assert.ok(!I.nameMatches('Zhang San', 'Zhang Sanfeng'));
   assert.ok(!I.nameMatches('', 'x'));
 });
+
+test('retest 2026-12-14: a decline at Didit after a pass changes the check and the profile together; a replay after an interruption repairs the profile', async () => {
+  const env = world(), dd = fakeDidit();
+  await payee(env, 'u_a');
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_status = 'approved' WHERE user_id = 'u_a'");
+  const { session_id } = await I.startCheck(env, 'u_a');
+  dd.decisions[session_id] = approved(session_id, 'u_a');
+  await I.refreshCheck(env, session_id);
+  assert.equal(prof(env, 'u_a').eligibility, 'approved');
+  // declined later at Didit; the Worker stops after the check's write: the profile write never runs
+  dd.decisions[session_id] = approved(session_id, 'u_a', { status: 'Declined' });
+  const real = env.DB.sql.prepare.bind(env.DB.sql);
+  let cut = true;
+  env.DB.sql.prepare = (q) => { if (cut && q.startsWith('UPDATE payout_profiles')) { cut = false; throw new Error('worker stopped'); } return real(q); };
+  await assert.rejects(I.refreshCheck(env, session_id));
+  env.DB.sql.prepare = real;
+  assert.equal(env.DB.sql.prepare('SELECT status FROM identity_checks WHERE session_id = ?').get(session_id).status, 'approved', 'one batch: nothing half-written');
+  await I.refreshCheck(env, session_id);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM identity_checks WHERE session_id = ?').get(session_id).status, 'declined');
+  assert.deepEqual([prof(env, 'u_a').tier2_status, prof(env, 'u_a').eligibility], ['rejected', 'rejected']);
+  // an older interruption left exactly that state behind: the replay repairs it
+  env.DB.sql.exec("UPDATE payout_profiles SET tier2_status = 'approved', identity_status = 'approved', eligibility = 'approved' WHERE user_id = 'u_a'");
+  await I.refreshCheck(env, session_id);
+  assert.deepEqual([prof(env, 'u_a').tier2_status, prof(env, 'u_a').eligibility], ['rejected', 'rejected']);
+});

@@ -61,7 +61,11 @@ export async function takeOffline(env: Env, p: Project, actor: string, note = 'T
 export async function takedownGame(env: Env, p: Project, category: Category, reason: string, actor: string, hold: (ownerId: string, gameId: string, why: string) => Promise<number>, at = now()) {
   const v = VIOLATIONS[category], why = `${v.label}: ${reason}`.slice(0, 300);
   if (v.severity === 'minor') {
-    await env.DB.prepare('UPDATE projects SET violation_version = MAX(COALESCE(violation_version, 0), COALESCE(live_version, 0)), takedown_category = ?, takedown_at = ? WHERE id = ?').bind(category, at, p.id).run();
+    // An earlier refunding takedown keeps its category and time: they bound its refund window, and moving takedown_at to
+    // now let the old refund job refund the buyers of the fixed version (retest 2026-12-14).
+    await env.DB.prepare(`UPDATE projects SET violation_version = MAX(COALESCE(violation_version, 0), COALESCE(live_version, 0)),
+        takedown_category = CASE WHEN removal_refunds = 1 AND takedown_category IS NOT NULL AND takedown_category != 'minor' THEN takedown_category ELSE ? END,
+        takedown_at = CASE WHEN removal_refunds = 1 AND takedown_category IS NOT NULL AND takedown_category != 'minor' THEN takedown_at ELSE ? END WHERE id = ?`).bind(category, at, p.id).run();
     if (p.status === 'live') await takeOffline(env, p, actor, `Taken offline until fixed (${why})`.slice(0, 300));
     else await logEvent(env, p.id, 'offline', `Held offline until fixed (${why})`.slice(0, 300), p.live_version, actor);
     return { category, severity: v.severity, refunded_from: null as number | null, held: 0, removed: false };

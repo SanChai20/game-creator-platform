@@ -580,6 +580,10 @@ const GATE_TEXT: Record<string, string> = {
 
 export async function requestPayout(env: Env, s: RequestSettings, userId: string, amountPence: number, api: WiseApi = wise(env), opts: { final?: boolean } = {}) {
   if (!s.payouts_enabled) throw new AppError(409, 'Withdrawals are not open yet.', 'payouts_off');
+  // A returned withdrawal no longer pays for the held sales it covered. That is set right after the return is booked;
+  // a Worker stopped in between left it undone (retest 2026-12-14: £100 of held sales was withdrawn again), so it is
+  // brought up to date before any amount is offered or reserved.
+  await refreshHoldFree(env, userId);
   const prof = await profileOf(env, userId), e = eligible(env, prof, opts);
   if (!e.ok) throw new AppError(409, 'Your payout checks are not complete yet.', e.reason);
   if ((prof as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
@@ -639,6 +643,7 @@ function quoteLimit(s: Partial<Pick<Settings, 'payout_fee_cap_percent'>>, p: { n
 export async function authorizePayout(env: Env, userId: string, payoutId: string, api: WiseApi = wise(env), s?: GateSettings & Partial<Pick<Settings, 'payout_fee_cap_percent'>>, seen?: { quote?: string | null; receive?: number | null }) {
   const p = await env.DB.prepare("SELECT * FROM payouts WHERE id = ? AND user_id = ? AND status IN ('quoted', 'reauth')").bind(payoutId, userId).first<PayoutRow & { rate: number }>();
   if (!p) throw new AppError(404, 'No withdrawal waits for your authorisation.', 'not_found');
+  await refreshHoldFree(env, userId);   // as in requestPayout: a return booked before a stop frees no held sale
   const t = now();
   // The creator authorises the amount they were shown (risk review v1, P0-07): a new, lower amount waits for its own
   // confirmation, and sending the earlier request again never authorises it. When the caller says what was shown (the
@@ -1377,7 +1382,7 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     // Already booked. A refund amount Wise reports after the booking (the whole net was given back while it had not said,
     // or it reports a smaller figure later) corrects the return by the difference, once per figure (external review
     // 2026-12-13: a return booked at the full amount was never brought down to what actually came back).
-    if (p.status === 'returned') { if (back != null) await correctReturn(env, p, back); return 'returned'; }
+    if (p.status === 'returned') { if (back != null) await correctReturn(env, p, back); await refreshHoldFree(env, p.user_id); return 'returned'; }
     // Wise sends transfers#state-change and transfers#refund together; when the state change is handled first the refund
     // amount is not stored yet. It is waited for up to an hour (the refund event follows the payout at once) before the
     // whole net amount is given back with an admin alert (2026-12-12 re-verification, N3).
