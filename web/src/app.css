@@ -1,13 +1,13 @@
 /* ==========================================================================
    HearthCade 2027 · Key Colour Software layout (app.css · prefix ap-)
    Shared by Creator (creator.hearthcade.com) AND Admin (admin.hearthcade.com).
-   Quiet software: 256px left sidebar, large page title, roomy 56px rows,
+   Quiet software: 312px left sidebar (drag to resize, folds to an icon rail), large page title, roomy 56px rows,
    borderless tone-step panels, single indigo accent, ⌘K command palette.
    Also preserves .pv-* and .fb-* utilities used by Workbench & Project preview.
    ========================================================================== */
 
 body.ap { min-height: 100svh; }
-.ap-shell { --ap-top-height: 76px; display: grid; grid-template-columns: var(--side-w, 256px) minmax(0, 1fr); min-height: 100svh; }
+.ap-shell { --ap-top-height: 76px; display: grid; grid-template-columns: var(--side-w, 312px) minmax(0, 1fr); min-height: 100svh; }
 
 /* Creator console primary actions, including buttons portaled from its panels. */
 :root[data-site="creator"]:not([data-workbench="1"]) :is(.hc-btn--primary, .btn-primary) {
@@ -76,6 +76,48 @@ body.ap { min-height: 100svh; }
 .ap-creator-shell .ap-me .who { box-sizing: border-box; }
 .ap-creator-shell .ap-me .hc-menu { grid-template-columns: minmax(0, 1fr); width: 100%; min-width: 0; overflow-wrap: anywhere; }
 .ap-creator-shell .ap-me .hc-menu a, .ap-creator-shell .ap-me .hc-menu button { padding-block: 8px; text-align: left; }
+
+/* every sidebar row stays on one line: a long label ends in an ellipsis (the row's title shows it whole) and a note
+   such as "Read only" keeps its place at the end */
+.ap-nav .cap { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ap-nav a { min-width: 0; white-space: nowrap; }
+.ap-nav a > span:not(.n) { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ap-nav a > :is(.note, .n, .ext) { flex: none; }
+.ap-mini-only, .ap-side-fold, .ap-side-drag { display: none; }
+/* a narrow sidebar drops the site label beside the brand so the fold button keeps its room */
+.ap-side { container: ap-side / inline-size; }
+@container ap-side (width < 264px) { .ap-side-head > .hc-mark small { display: none; } }
+
+/* wide screens: the sidebar's width is dragged on its edge, and it folds into an icon rail (main.tsx useSideLayout) */
+@media (width > 960px) {
+  .ap-shell { transition: grid-template-columns var(--dur-slow) var(--ease-drawer, ease); }
+  :root.ap-resizing .ap-shell { transition: none; }
+  :root.ap-resizing, :root.ap-resizing * { cursor: col-resize !important; user-select: none !important; }
+  .ap-side-fold { display: inline-flex; flex: none; color: var(--text-3); }
+  .ap-side-fold:hover { color: var(--text); }
+  .ap-side-drag {
+    display: block; position: fixed; z-index: 5; top: 0; bottom: 0; left: calc(var(--side-w, 312px) - 5px); width: 9px;
+    cursor: col-resize; touch-action: none; border-radius: var(--r-sm); background: transparent; transition: background-color var(--dur-fast);
+  }
+  .ap-side-drag:hover, .ap-side-drag:focus-visible, .ap-side-drag.on { background: rgb(var(--text-rgb) / .12); outline: none; }
+
+  .ap-shell.ap-mini { --side-w: 72px; }
+  .ap-mini .ap-side { padding-inline: 12px; }
+  .ap-mini .ap-side-head { flex-direction: column; gap: 6px; }
+  .ap-mini .ap-side-head > .hc-mark { flex: none; padding: 8px; justify-content: center; }
+  .ap-mini .ap-side-head > .hc-mark > :not(:first-child) { display: none; }
+  .ap-mini .ap-proj { justify-content: center; padding: 6px; }
+  .ap-mini .ap-proj > :not(.hc-thumb) { display: none; }
+  .ap-shell.ap-mini .ap-proj.match-h > .hc-thumb { width: 36px; height: 36px; aspect-ratio: 1; }
+  .ap-mini .ap-nav .cap { height: 1px; margin: 10px 8px; padding: 0; font-size: 0; background: var(--line); }
+  .ap-mini .ap-nav a { position: relative; justify-content: center; padding: 0; gap: 0; }
+  .ap-mini .ap-nav a > :not(:first-child) { display: none; }
+  .ap-mini .ap-nav a > .n { display: block; position: absolute; top: 1px; right: 1px; min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; line-height: 16px; }
+  .ap-mini .ap-me .who { justify-content: center; padding-inline: 0; }
+  .ap-mini .ap-me .who-info, .ap-mini .ap-me-tools, .ap-mini .ap-mini-hide { display: none; }
+  .ap-mini .ap-mini-only { display: inline-block; }
+  .ap-mini .ap-me > .hc-btn { padding-inline: 0; }
+}
 
 /* ---- Main workspace --------------------------------------------------------------------------- */
 .ap-main { min-width: 0; padding: 0 clamp(20px, 3.2vw, 56px) 96px; }
@@ -542,7 +584,7 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 /* ---- Mobile sidebar drawer -------------------------------------------------------------------- */
 @media (max-width: 960px) {
   .ap-shell { grid-template-columns: 1fr; }
-  .ap-side { position: fixed; z-index: var(--z-modal); left: 0; top: 0; bottom: 0; width: min(300px, 86vw); background: var(--paper); box-shadow: var(--shadow-3); transform: translateX(-105%); transition: transform var(--dur-slow) var(--ease-drawer); }
+  .ap-side { position: fixed; z-index: var(--z-modal); left: 0; top: 0; bottom: 0; width: min(320px, 88vw); background: var(--paper); box-shadow: var(--shadow-3); transform: translateX(-105%); transition: transform var(--dur-slow) var(--ease-drawer); }
   .ap-side.open { transform: none; }
   /* closed, it is out of the keyboard's reach too (it hides once it has slid away) */
   .ap-side:not(.open) { visibility: hidden; transition: transform var(--dur-slow) var(--ease-drawer), visibility 0s linear var(--dur-slow); }
@@ -809,7 +851,7 @@ html.app body::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
 .ap-perm-grid { display: grid; gap: 8px; }
 .ap-perm-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 /* sidebar: a "Read only" or "Not active" note at the end of a nav row, and the access label in the project switcher */
-.ap-nav a .note { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--text-3); white-space: nowrap; }
+.ap-nav a .note { margin-left: auto; margin-inline-start: -6px; font-size: 11.5px; font-weight: 500; color: var(--text-3); white-space: nowrap; }
 .ap-proj-menu .ap-proj-kind { margin-left: auto; flex: none; padding: 0 8px; border-radius: var(--r-pill); background: var(--fill); color: var(--text-2); font-size: 12px; line-height: 22px; white-space: nowrap; }
 /* the creator sidebar holds a project section and the account section: on a short desktop window its rows and gaps
    tighten so the whole list fits without scrolling the sidebar */

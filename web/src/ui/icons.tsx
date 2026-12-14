@@ -11,7 +11,7 @@ export type IconKind =
   | 'flag' | 'gear' | 'chart' | 'file' | 'folder' | 'send' | 'refresh' | 'phone'
   | 'tv' | 'gift' | 'film' | 'ticket' | 'download' | 'lock' | 'star' | 'thumb'
   | 'thumbDown' | 'chat' | 'menu' | 'trophy' | 'key' | 'copy' | 'globe' | 'expand'
-  | 'pause' | 'share' | 'cal' | 'volume' | 'logout' | 'bolt' | 'eye' | 'tag' | 'puzzle' | 'plug' | 'ask' | 'history' | 'trash' | 'stop' | 'inbox';
+  | 'pause' | 'share' | 'cal' | 'volume' | 'logout' | 'bolt' | 'eye' | 'tag' | 'puzzle' | 'plug' | 'ask' | 'history' | 'trash' | 'stop' | 'inbox' | 'sidebar';
 
 const HOME = <path d="M4 10.5 12 4l8 6.5V20h-5v-6H9v6H4z" />;
 
@@ -68,6 +68,8 @@ const PATHS: Record<IconKind, ReactNode> = {
   trash: <path d="M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13M10 11v5M14 11v5" />,
   stop: <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none" />,
   menu: <path d="M4 7h16M4 12h16M4 17h10" />,
+  // a window with its left column marked off: show or hide a sidebar
+  sidebar: <><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" /><path d="M9.5 4.5v15" /></>,
   trophy: <path d="M7 4h10v5a5 5 0 0 1-10 0zM7 6H4a3 3 0 0 0 3 4M17 6h3a3 3 0 0 1-3 4M9 20h6M12 14v6" />,
   key: <><circle cx="8" cy="15" r="4" /><path d="m11 12 9-9M16 7l3 3" /></>,
   copy: <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" /></>,

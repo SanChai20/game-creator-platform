@@ -1,4 +1,4 @@
-import { Component, lazy, StrictMode, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { Component, lazy, StrictMode, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { TOKENS_CSS } from './ui/tokens';
 import './ui/ui.css';
@@ -332,8 +332,68 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
   );
 }
 
+// The sidebar's width and its folded state (an icon rail) on wide screens, kept on this device. On phones and narrow
+// windows the sidebar is a drawer and neither applies.
+const SIDE_MIN = 240, SIDE_MAX = 440, SIDE_DEF = 312, SIDE_FOLD_AT = 150;
+const wideScreen = () => typeof matchMedia === 'function' && matchMedia('(width > 960px)').matches;
+function useSideLayout() {
+  const clamp = (v: number) => Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, v)));
+  const [w, setW] = useState(() => { try { const v = Number(localStorage.getItem('ap.side.w')); return v ? clamp(v) : SIDE_DEF; } catch { return SIDE_DEF; } });
+  const [mini, setMiniState] = useState(() => { try { return localStorage.getItem('ap.side.mini') === '1'; } catch { return false; } });
+  const keep = (k: string, v: string | null) => { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch { /* private mode */ } };
+  return {
+    w, mini, min: SIDE_MIN, max: SIDE_MAX,
+    setW: (v: number) => setW(clamp(v)),
+    saveW: (v: number) => keep('ap.side.w', String(clamp(v))),
+    setMini: (on: boolean) => { setMiniState(on); keep('ap.side.mini', on ? '1' : null); },
+    reset: () => { setW(SIDE_DEF); setMiniState(false); keep('ap.side.w', null); keep('ap.side.mini', null); },
+    /** the sidebar is showing as the folded icon rail right now (wide screen and folded) */
+    railShown: () => mini && wideScreen(),
+  };
+}
+/**
+ * The handle on the sidebar's inner edge: drag it to set the width, or drag it far enough left to fold the sidebar
+ * into the icon rail (and out again to unfold it). Focused, the arrow keys resize it (Shift for bigger steps) and Enter
+ * folds or unfolds it; a double click puts the default width back.
+ */
+function SideResizer({ side }: { side: ReturnType<typeof useSideLayout> }) {
+  const [on, setOn] = useState(false);
+  const down = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId);
+    const root = document.documentElement;
+    let w = side.w, mini = side.mini;
+    setOn(true); root.classList.add('ap-resizing');
+    const move = (ev: PointerEvent) => {
+      const x = ev.clientX;
+      if (x < SIDE_FOLD_AT) { if (!mini) { mini = true; side.setMini(true); } return; }
+      if (mini) { mini = false; side.setMini(false); }
+      w = Math.round(Math.min(SIDE_MAX, Math.max(SIDE_MIN, x))); side.setW(w);
+    };
+    const up = () => {
+      removeEventListener('pointermove', move); removeEventListener('pointerup', up); removeEventListener('pointercancel', up);
+      setOn(false); root.classList.remove('ap-resizing'); side.saveW(w);
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  };
+  const key = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); side.setMini(!side.mini); return; }
+    const step = e.shiftKey ? 48 : 16;
+    let v: number | null = null;
+    if (e.key === 'ArrowRight') v = side.w + step; else if (e.key === 'ArrowLeft') v = side.w - step;
+    else if (e.key === 'Home') v = side.min; else if (e.key === 'End') v = side.max;
+    if (v === null) return;
+    e.preventDefault();
+    if (side.mini) side.setMini(false);
+    side.setW(v); side.saveW(v);
+  };
+  return <div className={`ap-side-drag${on ? ' on' : ''}`} role="separator" aria-orientation="vertical" aria-controls="ap-side" aria-label={t('Resize the sidebar', '调整侧边栏宽度')}
+    aria-valuemin={side.min} aria-valuemax={side.max} aria-valuenow={side.mini ? side.min : side.w} tabIndex={0}
+    title={t('Drag to resize, double-click to reset', '拖动调整宽度，双击恢复默认')} onPointerDown={down} onKeyDown={key} onDoubleClick={side.reset} />;
+}
+
 // =================================================================================================
-// CREATOR & ADMIN APP SHELL (`.ap-shell`): 256px sticky sidebar + top breadcrumbs + ⌘K palette
+// CREATOR & ADMIN APP SHELL (`.ap-shell`): 312px sticky sidebar (resizable, folds to a rail) + top breadcrumbs + ⌘K palette
 // Admin explicitly reuses Creator's quiet-software style!
 // =================================================================================================
 function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
@@ -342,6 +402,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   const loc = useLocation(), path = loc.split('?')[0].replace(/\/+$/, '') || '/';
   const lang = useLang(); // labels below are memoized: a language picked after load (the account's own) must redo them
   const [sideOpen, setSideOpen] = useState(false);
+  const side = useSideLayout();
   const [palOpen, setPalOpen] = useState(false);
   const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [projectTotal, setProjectTotal] = useState(0);
@@ -532,7 +593,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   // the docs for a visitor (the license page would only ask them to sign in)
   const creatorHome = site === 'creator' ? (licensed || team ? '/console' : user ? '/license' : '/docs') : '/';
   return (
-    <div className={`ap-shell${site === 'creator' ? ' ap-creator-shell' : ''}`}>
+    <div className={`ap-shell${site === 'creator' ? ' ap-creator-shell' : ''}${side.mini ? ' ap-mini' : ''}`} style={side.mini ? undefined : { ['--side-w' as string]: `${side.w}px` }}>
       <a className="hc-skip" href="#main">{t('Skip to content', '跳到正文')}</a>
       <div className={sideOpen ? 'hc-scrim open' : 'hc-scrim'} onClick={() => setSideOpen(false)} aria-hidden="true" />
 
@@ -541,13 +602,16 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
           <Link to={creatorHome} className="hc-mark" aria-label={brand}>
             <BrandMark /><span>{brand}</span><small>{site === 'admin' ? t('Admin', '管理') : t('Creator', '创作者')}</small>
           </Link>
+          <button type="button" className="hc-btn hc-btn--sm hc-btn--icon ap-side-fold" onClick={() => side.setMini(!side.mini)} aria-expanded={!side.mini} aria-controls="ap-side"
+            aria-label={side.mini ? t('Expand sidebar', '展开侧边栏') : t('Collapse sidebar', '收起侧边栏')} title={side.mini ? t('Expand sidebar', '展开侧边栏') : t('Collapse sidebar', '收起侧边栏')}><Icon kind="sidebar" /></button>
           <button type="button" className="hc-btn hc-btn--sm hc-btn--icon ap-side-close" onClick={() => setSideOpen(false)} aria-label={t('Close menu', '关闭菜单')}><Icon kind="x" /></button>
         </div>
 
         {/* Project switcher (Creator with projects) */}
         {showProjects ? (
           <div className="ap-proj-wrap" ref={projMenu.ref}>
-            <button type="button" className="ap-proj match-h" onClick={() => (projState === 'failed' ? setProjTry((n) => n + 1) : projMenu.setOpen(!projMenu.open))} aria-haspopup="menu" aria-expanded={projMenu.open} aria-busy={projState === 'loading' && !switcherProject ? true : undefined}>
+            <button type="button" className="ap-proj match-h" onClick={() => { if (projState === 'failed') { setProjTry((n) => n + 1); return; } if (side.railShown()) side.setMini(false); projMenu.setOpen(!projMenu.open); }}
+              title={side.mini ? switcherProject?.title : undefined} aria-haspopup="menu" aria-expanded={projMenu.open} aria-busy={projState === 'loading' && !switcherProject ? true : undefined}>
               <span className={projState === 'loading' && !switcherProject ? 'hc-thumb sk' : 'hc-thumb'} style={projState === 'loading' && !switcherProject ? undefined : keyStyle(switcherProject?.slug || switcherProject?.id || 'console')}>
                 {switcherProject?.cover && <img src={switcherProject.cover} alt="" loading="lazy" />}
               </span>
@@ -606,7 +670,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
               {switcherProject && (() => {
                 const base = `/console/p/${switcherProject.id}`;
                 const item = (to: string, icon: IconKind, label: string, level = 2, extra?: ReactNode) => level > 0 && (
-                  <Link key={to} to={to} aria-current={path === to ? 'page' : undefined}>
+                  <Link key={to} to={to} aria-current={path === to ? 'page' : undefined} title={level === 1 ? `${label} · ${t('Read only', '只读')}` : label}>
                     <Icon kind={icon} /><span>{label}</span>
                     {extra}
                     {level === 1 && <small className="note">{t('Read only', '只读')}</small>}
@@ -628,28 +692,28 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
 
               {(licensed || team) && <>
                 <div className="cap">{t('My account', '我的账户')}</div>
-                <Link to="/console" aria-current={path === '/console' ? 'page' : undefined}>
+                <Link to="/console" aria-current={path === '/console' ? 'page' : undefined} title={t('All projects', '全部项目')}>
                   <Icon kind="grid" /><span>{t('All projects', '全部项目')}</span>{invites > 0 && <span className="n">{invites}</span>}
                 </Link>
-                {licensed && <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined}>
+                {licensed && <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined} title={t('Earnings and payouts', '收益与提现')}>
                   <Icon kind="coin" /><span>{t('Earnings and payouts', '收益与提现')}</span>
                 </Link>}
-                {licensed && !switcherProject && <Link to="/console/messages" aria-current={path === '/console/messages' ? 'page' : undefined}>
+                {licensed && !switcherProject && <Link to="/console/messages" aria-current={path === '/console/messages' ? 'page' : undefined} title={t('Buyer messages', '买家留言')}>
                   <Icon kind="inbox" /><span>{t('Buyer messages', '买家留言')}</span><Suspense fallback={null}><InboxNavCount /></Suspense>
                 </Link>}
               </>}
-              <Link to="/license" aria-current={path === '/license' ? 'page' : undefined}>
+              <Link to="/license" aria-current={path === '/license' ? 'page' : undefined} title={user && !licensed && !pending ? `${t('Creator license', '创作者许可证')} · ${t('Not active', '未开通')}` : t('Creator license', '创作者许可证')}>
                 <Icon kind="key" /><span>{t('Creator license', '创作者许可证')}</span>{user && !licensed && !pending && <small className="note">{t('Not active', '未开通')}</small>}
               </Link>
 
               <div className="cap">{t('Tools & resources', '工具与资源')}</div>
-              {(licensed || !!user?.team) && <Link to="/console/workbench">
+              {(licensed || !!user?.team) && <Link to="/console/workbench" title={t('Workbench', '工作台')}>
                 <Icon kind="wand" /><span>{t('Workbench', '工作台')}</span><Icon kind="ext" className="ext" />
               </Link>}
-              <Link to="/creator-store" aria-current={path.startsWith('/creator-store') ? 'page' : undefined}>
+              <Link to="/creator-store" aria-current={path.startsWith('/creator-store') ? 'page' : undefined} title={t('Creator Store', '技能商店')}>
                 <Icon kind="spark" /><span>{t('Creator Store', '技能商店')}</span>
               </Link>
-              <Link to="/docs" aria-current={path.startsWith('/docs') ? 'page' : undefined}>
+              <Link to="/docs" aria-current={path.startsWith('/docs') ? 'page' : undefined} title={t('Docs', '文档')}>
                 <Icon kind="book" /><span>{t('Docs', '文档')}</span>
               </Link>
             </>
@@ -657,18 +721,18 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
             <>
               <div className="cap">{t('Platform', '平台管理')}</div>
               {user?.role === 'admin' && adminTabs().map(([k, label]) => (
-                <Link key={k} to={k === 'overview' ? '/' : `/${k}`} aria-current={adminActiveTab === k && path !== '/account' && path !== '/support' && !path.startsWith('/legal') ? 'page' : undefined}>
+                <Link key={k} to={k === 'overview' ? '/' : `/${k}`} aria-current={adminActiveTab === k && path !== '/account' && path !== '/support' && !path.startsWith('/legal') ? 'page' : undefined} title={label}>
                   <Icon kind={adminIcons[k] || 'shield'} /><span>{label}</span>
                 </Link>
               ))}
               <div className="cap">{t('Sites', '站点切换')}</div>
-              <a href={siteUrl('play', '/')}>
+              <a href={siteUrl('play', '/')} title={t('Play', '游玩站')}>
                 <Icon kind="home" /><span>{t('Play', '游玩站')}</span><Icon kind="ext" className="ext" />
               </a>
-              <a href={siteUrl('creator', '/console')}>
+              <a href={siteUrl('creator', '/console')} title={t('Creator', '创作站')}>
                 <Icon kind="wand" /><span>{t('Creator', '创作站')}</span><Icon kind="ext" className="ext" />
               </a>
-              <a href={siteUrl('play', '/legal/terms')}>
+              <a href={siteUrl('play', '/legal/terms')} title={t('Legal', '法律条款')}>
                 <Icon kind="file" /><span>{t('Legal', '法律条款')}</span><Icon kind="ext" className="ext" />
               </a>
             </>
@@ -681,7 +745,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
             <div className="who"><Sk kind="dot" className="sk-round" w={36} h={36} /><Sk w={110} h={14} /></div>
           ) : user ? (
             <div className="hc-dd" ref={userMenu.ref}>
-              <button type="button" className="who" onClick={() => userMenu.setOpen(!userMenu.open)} aria-haspopup="menu" aria-expanded={userMenu.open}>
+              <button type="button" className="who" onClick={() => { if (side.railShown()) side.setMini(false); userMenu.setOpen(!userMenu.open); }} aria-haspopup="menu" aria-expanded={userMenu.open} title={side.mini ? user.name : undefined}>
                 <span className="hc-avatar sm" style={keyStyle(user.id || user.name)}>{initial}</span>
                 <span className="who-info">
                   <b title={site === 'creator' ? user.name : undefined}>{user.name}</b>
@@ -701,7 +765,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
               )}
             </div>
           ) : (
-            <Button to={loginUrl()} variant="primary" size="sm" block>{t('Sign in', '登录')}</Button>
+            <Button to={loginUrl()} variant="primary" size="sm" block><Icon kind="user" className="ap-mini-only" /><span className="ap-mini-hide">{t('Sign in', '登录')}</span></Button>
           )}
           <div className="ap-me-tools">
             <ThemeSwitch />
@@ -709,6 +773,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
           </div>
         </div>
       </aside>
+      <SideResizer side={side} />
 
       <div className="ap-main">
         <header className="ap-top">
