@@ -712,6 +712,11 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "payouts.unreachable": (p) => t("The payout service could not be reached. Try again.", "无法连接收款服务，请重试。", p),
   "api.checkout_unpaid": (p) => t("Your earlier payment is still being processed. Wait for it to finish before trying again.", "你之前的付款仍在处理中，请等待其完成后再试。", p),
   "gifts.undeliverable": (p) => t("This gift could not be delivered.", "这份礼物未能送达。", p),
+  "api.age_confirmed_required": (p) => t("Confirm you are at least 13 years old and agree to the Terms and Privacy Policy.", "请确认你已年满 13 周岁，并同意《服务条款》和《隐私政策》。", p),
+  "api.reviews_purchase_required": (p) => t("Buy this game before reviewing it.", "购买这款游戏后即可评价。", p),
+  "gifts.own_game": (p) => t("You cannot ask the creator of a game to gift it to you.", "你不能请游戏的创作者把游戏送给你。", p),
+  "trials.abuse_blocked": (p) => t("Free trials are not available on this account.", "此账户无法使用免费试玩。", p),
+  "trials.deleted_account_cooldown": (p) => t("Free trials are not available because an earlier account with your details was recently closed.", "由于使用相同信息的早期账户最近已关闭，无法使用免费试玩。", p),
 };
 
 /** The message for an error key in the current language, or null for a key this build does not know. */

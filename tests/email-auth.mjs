@@ -287,27 +287,27 @@ test('PR-0E: /api/auth/signup, /api/auth/login, and /api/account/email/send enfo
 
   // --- /api/auth/signup ---
   // 1) Cooldown (45s) & 3/h canonical limit across Gmail aliases
-  const s1 = await post('/auth/signup', { email: 'New.User+1@gmail.com', name: 'NewUser' }, '198.51.100.10');
+  const s1 = await post('/auth/signup', { email: 'New.User+1@gmail.com', name: 'NewUser', age_confirmed: true }, '198.51.100.10');
   assert.equal(s1.status, 200);
-  const sCool = await post('/auth/signup', { email: 'newuser+2@googlemail.com', name: 'NewUser' }, '198.51.100.11');
+  const sCool = await post('/auth/signup', { email: 'newuser+2@googlemail.com', name: 'NewUser', age_confirmed: true }, '198.51.100.11');
   assert.equal(sCool.status, 429, '45s canonical cooldown blocks Gmail alias');
 
   db.sql.prepare("DELETE FROM rate_limits WHERE k LIKE 'signupcool:%'").run();
-  assert.equal((await post('/auth/signup', { email: 'newuser+2@googlemail.com', name: 'NewUser' }, '198.51.100.12')).status, 200);
+  assert.equal((await post('/auth/signup', { email: 'newuser+2@googlemail.com', name: 'NewUser', age_confirmed: true }, '198.51.100.12')).status, 200);
   db.sql.prepare("DELETE FROM rate_limits WHERE k LIKE 'signupcool:%'").run();
-  assert.equal((await post('/auth/signup', { email: 'n.e.w.u.s.e.r+3@gmail.com', name: 'NewUser' }, '198.51.100.13')).status, 200);
+  assert.equal((await post('/auth/signup', { email: 'n.e.w.u.s.e.r+3@gmail.com', name: 'NewUser', age_confirmed: true }, '198.51.100.13')).status, 200);
   db.sql.prepare("DELETE FROM rate_limits WHERE k LIKE 'signupcool:%'").run();
-  assert.equal((await post('/auth/signup', { email: 'newuser+4@gmail.com', name: 'NewUser' }, '198.51.100.14')).status, 429, '3/h canonical signup cap');
+  assert.equal((await post('/auth/signup', { email: 'newuser+4@gmail.com', name: 'NewUser', age_confirmed: true }, '198.51.100.14')).status, 429, '3/h canonical signup cap');
 
   // 2) signup_exists 1/24h cap with uniform 200 response
   const sentBeforeTaken = sent.length;
-  const ex1 = await post('/auth/signup', { email: 'existing@gmail.com', name: 'Exist' }, '198.51.100.20');
+  const ex1 = await post('/auth/signup', { email: 'existing@gmail.com', name: 'Exist', age_confirmed: true }, '198.51.100.20');
   assert.equal(ex1.status, 200);
   assert.deepEqual(await ex1.json(), { ok: true, sent: true });
   assert.equal(sent.length, sentBeforeTaken + 1, 'first signup_exists email sent');
 
   db.sql.prepare("DELETE FROM rate_limits WHERE k LIKE 'signupcool:%'").run();
-  const ex2 = await post('/auth/signup', { email: 'existing@gmail.com', name: 'Exist' }, '198.51.100.21');
+  const ex2 = await post('/auth/signup', { email: 'existing@gmail.com', name: 'Exist', age_confirmed: true }, '198.51.100.21');
   assert.equal(ex2.status, 200);
   assert.deepEqual(await ex2.json(), { ok: true, sent: true }, 'uniform 200 response preserved');
   assert.equal(sent.length, sentBeforeTaken + 1, 'signup_exists capped at 1/24h');

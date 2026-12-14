@@ -32,7 +32,7 @@ export const CouponsCardSkeleton = ({ bare }: { bare?: boolean } = {}) => {
 
 /** The console card: discount codes and key batches for a paid game. */
 export function CouponsCard({ id, paid }: { id: string; paid: boolean }) {
-  const { toast } = useApp(), { busy, act } = useAct();
+  const { toast, config } = useApp(), { busy, act } = useAct();
   const { data, reload } = useData<CouponList>(paid ? `/console/projects/${id}/coupons` : null);
   const [form, setForm] = useState<{ code: string; pct: string; uses: string; days: string; note: string } | null>(null);
   const [keyForm, setKeyForm] = useState<{ count: string; note: string } | null>(null);
@@ -67,7 +67,11 @@ export function CouponsCard({ id, paid }: { id: string; paid: boolean }) {
               <label className="row fs-sm"><Label help={t('How many days the code works for, counted from today. Leave it empty for no end date.', '此码从今天起的有效天数。留空则不设截止日期。')}>{t('Days', '天数')}</Label> <Input mono inputMode="numeric" value={form.days} placeholder="∞" onChange={(e) => setForm({ ...form, days: e.target.value.replace(/[^0-9]/g, '') })} style={{ width: '4em' }} /></label>
             </div>
             <label className="stack s fs-sm"><Label help={t('A private reminder of who the code is for, such as a newsletter or a streamer. Buyers never see it.', '仅你可见的备注，记录此码发给了谁，例如邮件订阅者或某位主播。买家看不到。')}>{t('Note', '备注')}</Label><Input value={form.note} maxLength={80} onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder={t('Who it is for (only you see this)', '用途备注（仅你可见）')} /></label>
-            {Number(form.pct) >= 5 && Number(form.pct) <= 90 && <span className="dim fs-sm">{t('Buyers pay {price}.', '买家支付 {price}。', { price: price(Math.max(Math.min(50, data.price_cents), Math.round(data.price_cents * (100 - Number(form.pct)) / 100))) })}</span>}
+            {Number(form.pct) >= 5 && Number(form.pct) <= 90 && (() => {
+              const floor = Number(config.settings.min_paid_price_cents) || 0;
+              const minPrice = floor > 0 && data.price_cents >= floor ? floor : Math.min(30, data.price_cents);
+              return <span className="dim fs-sm">{t('Buyers pay {price}.', '买家支付 {price}。', { price: price(Math.max(minPrice, Math.round(data.price_cents * (100 - Number(form.pct)) / 100))) })}</span>;
+            })()}
             <div className="row"><Button size="sm" variant="primary" onClick={() => void create()} disabled={busy === 'cp' || !(Number(form.pct) >= 5 && Number(form.pct) <= 90)}>{t('Create', '创建')}</Button><Button size="sm" variant="ghost" onClick={() => setForm(null)}>{t('Cancel', '取消')}</Button></div>
           </div>
         )}

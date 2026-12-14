@@ -28,7 +28,7 @@ async function mail(to, re) {
 const codeIn = async (to, re) => (await mail(to, re)).text.match(/(\d{6})/)[1];
 
 const A = client(), email = `live-${run}@example.com`;
-must(await A.post('/api/auth/signup', { email, name: 'Live ' + run, next: '/g/some-game' }));
+must(await A.post('/api/auth/signup', { email, name: 'Live ' + run, next: '/g/some-game', age_confirmed: true }));
 assert.equal(must(await A.get('/api/me')).user, null);
 const token = (await mail(email, /verify\?token=/)).text.match(/verify\?token=([\w-]+)/)[1];
 const peek = must(await A.get('/api/auth/signup/link?token=' + token));
@@ -37,7 +37,7 @@ const made = must(await A.post('/api/auth/signup/confirm', { token }));
 assert.equal(made.created, true); assert.equal(made.next, '/g/some-game');
 assert.equal(must(await A.get('/api/me')).user.email, email);
 // a second sign-up for the same address gets an email saying so, and no new account
-must(await client().post('/api/auth/signup', { email, name: 'Again' }));
+must(await client().post('/api/auth/signup', { email, name: 'Again', age_confirmed: true }));
 assert.match((await mail(email, /already have one/)).subject, /already have an account/);
 ok('sign-up: nothing until the link is opened; the link names where to go next; a taken email is told so by email');
 
@@ -106,7 +106,7 @@ else {
   const right = { 'x-test-mail': SECRET }, wrong = { 'x-test-mail': SECRET.slice(0, -1) + (SECRET.endsWith('a') ? 'b' : 'a') };
   // real addresses: emailed, nothing comes back, even with the right secret
   for (const addr of [`real-${run}@example.org`, `real-${run}@sub.example.com`, `real-${run}@example.com.evil.io`]) {
-    const su = must(await raw('/api/auth/signup', { email: addr, name: 'Real ' + run }, right));
+    const su = must(await raw('/api/auth/signup', { email: addr, name: 'Real ' + run, age_confirmed: true }, right));
     assert.equal(su.test_token, undefined, addr); assert.equal(await outbox(addr), 1, `${addr}: the sign-up link is emailed`);
     const li = must(await raw('/api/auth/login', { email: addr }, right));
     assert.equal(li.test_code, undefined, addr); assert.equal(await outbox(addr), 2, `${addr}: the sign-in email is sent`);
@@ -114,14 +114,14 @@ else {
   // @example.com without the secret, or with a wrong one: emailed, nothing comes back
   for (const [h, tag] of [[{}, 'none'], [wrong, 'wrong']]) {
     const addr = `nokey-${tag}-${run}@example.com`;
-    const su = must(await raw('/api/auth/signup', { email: addr, name: 'No key ' + run }, h));
+    const su = must(await raw('/api/auth/signup', { email: addr, name: 'No key ' + run, age_confirmed: true }, h));
     assert.equal(su.test_token, undefined, tag); assert.equal(await outbox(addr), 1, `${tag}: emailed`);
     const li = must(await raw('/api/auth/login', { email: addr }, h));
     assert.equal(li.test_code, undefined, tag); assert.equal(await outbox(addr), 2, `${tag}: emailed`);
   }
   // @example.com with the secret: the link and code come back and nothing is sent
   const T = client(), addr = `key-${run}@example.com`;
-  const su = must(await raw('/api/auth/signup', { email: addr, name: 'Key ' + run }, right));
+  const su = must(await raw('/api/auth/signup', { email: addr, name: 'Key ' + run, age_confirmed: true }, right));
   assert.match(su.test_token, /^[\w-]{20,}$/); assert.equal(await outbox(addr), 0, 'not emailed');
   must(await T.post('/api/auth/signup/confirm', { token: su.test_token }));
   const li = must(await raw('/api/auth/login', { email: addr }, right));

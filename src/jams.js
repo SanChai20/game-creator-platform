@@ -180,7 +180,7 @@ export async function listJams(db, t = now(), who) {
     const entered = who.id && rows.some((j) => j.region) ? new Set((await db.prepare('SELECT DISTINCT jam_id FROM jam_entries WHERE user_id = ?').bind(who.id).all()).results.map((r) => r.jam_id)) : undefined;
     rows = rows.filter((j) => visibleTo(j, { ...who, entered }));
   }
-  const view = (j) => ({ ...publicView(j, null, t), entries: j.entries });
+  const view = (j) => ({ ...publicView(j, who?.id ?? null, t), entries: j.entries });
   const done = (j) => ['results', 'ended'].includes(phaseOf(j, t));
   return { current: rows.filter((j) => !done(j)).map(view), past: rows.filter(done).sort((a, b) => b.ends_at - a.ends_at).slice(0, 20).map(view) };
 }
@@ -213,10 +213,11 @@ export async function withdraw(db, j, uid, pid, t = now()) {
 export async function vote(db, j, uid, pid, scores, t = now()) {
   if (!uid) throw new JamError(401, 'Sign in to vote.', 'unauthenticated');
   if (j.kind !== 'jam' || phaseOf(j, t) !== 'voting') throw new JamError(409, 'Voting is not open.', 'closed');
-  const e = await db.prepare('SELECT e.user_id, p.owner_id FROM jam_entries e JOIN projects p ON p.id = e.project_id WHERE e.jam_id = ? AND e.project_id = ?').bind(j.id, pid).first();
-  if (!e) throw new JamError(404, 'No such entry.', 'not_found');
-  if (e.user_id === uid || e.owner_id === uid) throw new JamError(403, 'You cannot vote on your own entry.', 'own_entry');
-  if (!(await db.prepare("SELECT 1 AS x FROM plays WHERE user_id = ? AND project_id = ? AND env = 'live' LIMIT 1").bind(uid, pid).first())) throw new JamError(403, 'Play the game before you vote on it.', 'not_played');
+  const e = await db.prepare("SELECT e.user_id, p.owner_id, p.status, p.hidden_at, p.age, u.status AS owner_status FROM jam_entries e JOIN projects p ON p.id = e.project_id JOIN users u ON u.id = p.owner_id WHERE e.jam_id = ? AND e.project_id = ?").bind(j.id, pid).first();
+  if (!e || e.status === 'removed' || e.hidden_at || (Number(e.age) || 0) >= 18 || e.owner_status !== 'active') throw new JamError(404, 'No such entry.', 'not_found');
+  const isMember = !!(await db.prepare('SELECT 1 AS x FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1').bind(pid, uid).first());
+  if (e.user_id === uid || e.owner_id === uid || isMember) throw new JamError(403, 'You cannot vote on your own entry.', 'own_entry');
+  if (!(await db.prepare("SELECT 1 AS x FROM plays WHERE user_id = ? AND project_id = ? AND env = 'live' AND counted = 1 LIMIT 1").bind(uid, pid).first())) throw new JamError(403, 'Play the game before you vote on it.', 'not_played');
   if (!(await trustedVoter(db, uid, t))) throw new JamError(403, VOTER_WAIT, 'new_account');   // audit D8
   const criteria = parse(j.criteria, []), out = {};
   for (const c of criteria) {
@@ -236,14 +237,16 @@ export async function vote(db, j, uid, pid, scores, t = now()) {
 export async function entriesOf(db, j, viewer, t = now()) {
   const phase = phaseOf(j, t), criteria = parse(j.criteria, []);
   const rows = (await db.prepare(`SELECT p.*, u.name AS author, e.submitted_at, e.user_id AS entrant,
-        (SELECT COUNT(DISTINCT v.voter_id) FROM jam_votes v WHERE v.jam_id = e.jam_id AND v.project_id = e.project_id) AS voters
+        (SELECT COUNT(DISTINCT v.voter_id) FROM jam_votes v JOIN users vu ON vu.id = v.voter_id AND vu.status = 'active' WHERE v.jam_id = e.jam_id AND v.project_id = e.project_id) AS voters
       FROM jam_entries e JOIN projects p ON p.id = e.project_id JOIN users u ON u.id = p.owner_id
-      WHERE e.jam_id = ? AND p.status != 'removed' AND p.hidden_at IS NULL ORDER BY e.submitted_at`).bind(j.id).all()).results;
+      WHERE e.jam_id = ? AND p.status != 'removed' AND p.hidden_at IS NULL AND COALESCE(p.age, 0) < 18 AND u.status = 'active' ORDER BY e.submitted_at`).bind(j.id).all()).results;
   const mine = viewer && phase === 'voting' ? (await db.prepare('SELECT project_id, criterion, score FROM jam_votes WHERE jam_id = ? AND voter_id = ?').bind(j.id, viewer).all()).results : [];
-  const played = viewer && phase === 'voting' && rows.length ? new Set((await db.prepare(`SELECT DISTINCT project_id FROM plays WHERE user_id = ? AND env = 'live' AND project_id IN (${rows.map(() => '?').join(',')})`).bind(viewer, ...rows.map((r) => r.id)).all()).results.map((r) => r.project_id)) : new Set();
+  const played = viewer && phase === 'voting' && rows.length ? new Set((await db.prepare(`SELECT DISTINCT project_id FROM plays WHERE user_id = ? AND env = 'live' AND counted = 1 AND project_id IN (${rows.map(() => '?').join(',')})`).bind(viewer, ...rows.map((r) => r.id)).all()).results.map((r) => r.project_id)) : new Set();
   let avgs = new Map();
   if (phase === 'results') {
-    const a = (await db.prepare('SELECT project_id, criterion, AVG(score) AS avg FROM jam_votes WHERE jam_id = ? GROUP BY project_id, criterion').bind(j.id).all()).results;
+    const a = (await db.prepare(`SELECT jv.project_id, jv.criterion, AVG(jv.score) AS avg
+        FROM jam_votes jv JOIN users vu ON vu.id = jv.voter_id AND vu.status = 'active'
+        WHERE jv.jam_id = ? GROUP BY jv.project_id, jv.criterion`).bind(j.id).all()).results;
     for (const r of a) { const m = avgs.get(r.project_id) || {}; m[r.criterion] = Math.round(r.avg * 100) / 100; avgs.set(r.project_id, m); }
   }
   const list = rows.map((r) => {
@@ -277,7 +280,7 @@ export async function featuredNow(db, t = now(), limit = 12, lang = null) {
       AND COALESCE(j.voting_ends_at, j.ends_at) > ?1 AND (j.region = '' OR instr(',' || j.region || ',', ?2) > 0) ORDER BY j.starts_at DESC LIMIT 1`).bind(t, LANGS.includes(lang) ? `,${lang},` : '#').first();
   if (!j) return null;
   const games = (await db.prepare(`SELECT p.*, u.name AS author FROM jam_entries e JOIN projects p ON p.id = e.project_id JOIN users u ON u.id = p.owner_id
-      WHERE e.jam_id = ? AND p.status != 'removed' AND p.hidden_at IS NULL AND COALESCE(p.age, 0) < 18 ORDER BY p.plays DESC LIMIT ?`).bind(j.id, limit).all()).results;
+      WHERE e.jam_id = ? AND p.status != 'removed' AND p.hidden_at IS NULL AND COALESCE(p.age, 0) < 18 AND u.status = 'active' ORDER BY p.plays DESC LIMIT ?`).bind(j.id, limit).all()).results;
   return { jam: publicView(j, null, t), games };
 }
 

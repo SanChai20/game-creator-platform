@@ -9,8 +9,8 @@ import { useBuyConsent } from '../buy-consent';
 
 const PER = 10;
 
-interface Req { id: string; note: string | null; created_at: number; expires_at: number; friend: { id: string; name: string }; game: { id: string; slug: string; title: string; price_cents: number; sale_price_cents: number; sale_starts_at: number | null; sale_ends_at: number | null; live: boolean }; owned: boolean }
-interface Gift { id: string; price_cents: number; status: string; created_at: number; friend: { id: string; name: string }; game: { slug: string; title: string } }
+interface Req { id: string; note: string | null; created_at: number; expires_at: number; friend: { id: string; name: string }; game: { id: string; slug: string; title: string; price_cents: number; sale_price_cents: number; sale_starts_at: number | null; sale_ends_at: number | null; live: boolean; age?: number | null; mature?: string[] }; owned: boolean }
+interface Gift { id: string; order_id?: string | null; price_cents: number; status: string; dispute_open_at?: number | null; created_at: number; friend: { id: string; name: string }; game: { slug: string; title: string } }
 /** What the game sells for now: its sale price while a sale runs (src/sales.ts saleOf). */
 const priceNow = (g: Req['game']) => { const n = Date.now(); return g.sale_price_cents > 0 && g.sale_price_cents < g.price_cents && (g.sale_ends_at || 0) > n && (g.sale_starts_at || 0) <= n ? g.sale_price_cents : g.price_cents; };
 interface Totals { incoming: number; outgoing: number; received: number; sent: number }
@@ -81,7 +81,7 @@ export function Gifts() {
   const totals: Totals = d.totals || { incoming: d.incoming.length, outgoing: d.outgoing.length, received: d.received.length, sent: d.sent.length };
   const decline = (r: Req) => act('d' + r.id, async () => { await api(`/me/gifts/requests/${r.id}/decline`, { method: 'POST' }); await reload(); }, t('Declined. {name} was told.', '已拒绝，并已告知 {name}。', { name: r.friend.name }));
   const cancel = (r: Req) => act('c' + r.id, async () => { await api(`/me/gifts/requests/${r.id}`, { method: 'DELETE' }); await reload(); }, t('Request cancelled.', '请求已取消。'));
-  const gift = async (r: Req) => { if (await consent.ask('gift', r.game.title, price(priceNow(r.game)), r.friend.name)) void act('g' + r.id, () => giveGift(r.game.slug, r.friend.id, r.id)); };
+  const gift = async (r: Req) => { const isAdult = (r.game.age ?? 0) >= 18 || (r.game.mature?.length ?? 0) > 0; if (await consent.ask('gift', r.game.title, price(priceNow(r.game)), r.friend.name, isAdult)) void act('g' + r.id, () => giveGift(r.game.slug, r.friend.id, r.id)); };
   const empty = !totals.incoming && !totals.outgoing && !totals.received && !totals.sent;
   const activeList = tab === 'received' ? d.received : d.sent;
   const sel = activeList.find((x) => x.id === selId) || (tab === 'received' ? activeList[0] : null);
@@ -125,6 +125,11 @@ export function Gifts() {
                         <small>
                           <Link className="hc-link" to={`/g/${r.game.slug}`}>{r.game.title}</Link> · {price(priceNow(r.game))} · {ago(r.created_at)}
                         </small>
+                        {((r.game.age ?? 0) >= 18 || (r.game.mature?.length ?? 0) > 0) && (
+                          <div className="hc-row wrap" style={{ marginTop: 6 }}>
+                            <Badge tone="bad">{t('18+ · Adults only · Non-refundable', '18+ · 仅限成人 · 不可退款')}</Badge>
+                          </div>
+                        )}
                         {r.note && <p className="hc-small" style={{ marginTop: 6, color: 'var(--text-2)' }}>“{r.note}”</p>}
                       </div>
                       <div className="hc-row wrap">
@@ -214,14 +219,20 @@ export function Gifts() {
                   <div className="hc-col" style={{ gap: 20 }}>
                     <p className="hc-mute">{t('To {name}', '送给 {name}', { name: sel.friend.name })}</p>
                     <dl className="pl-facts">
+                      <div><dt>{t('Order ID', '订单号')}</dt><dd className="hc-mono">{sel.order_id || sel.id}</dd></div>
                       <div><dt>{t('Date', '日期')}</dt><dd>{date(sel.created_at)}</dd></div>
                       <div><dt>{t('Price', '金额')}</dt><dd>{price(sel.price_cents)}</dd></div>
                       <div><dt>{t('Refunds', '退款政策')}</dt><dd>{t('Non-refundable', '不可退款')}</dd></div>
                     </dl>
-                    <Button to={`/g/${sel.game.slug}`} variant="key" style={keyStyle(sel.game.slug)} onClick={() => setSelId(null)} block>
-                      <Icon kind="play" />
-                      {t('Open game page', '前往游戏详情')}
-                    </Button>
+                    <div className="hc-col" style={{ gap: 8 }}>
+                      <Button to={`/g/${sel.game.slug}`} variant="key" style={keyStyle(sel.game.slug)} onClick={() => setSelId(null)} block>
+                        <Icon kind="play" />
+                        {t('Open game page', '前往游戏详情')}
+                      </Button>
+                      <Button to={`/support?order=${encodeURIComponent(sel.order_id || sel.id)}`} variant="ghost" onClick={() => setSelId(null)} block>
+                        {t('Need help with this purchase?', '这笔购买遇到问题？联系平台')}
+                      </Button>
+                    </div>
                   </div>
                 </Modal>
               )}

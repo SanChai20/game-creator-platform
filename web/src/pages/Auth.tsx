@@ -241,15 +241,15 @@ function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
 
 function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
   const { config } = useApp(), site = currentSite();
-  const [email, setEmail] = useState(query().get('email') || ''), [name, setName] = useState(''), [sent, setSent] = useState(false);
+  const [email, setEmail] = useState(query().get('email') || ''), [name, setName] = useState(''), [ageOk, setAgeOk] = useState(false), [sent, setSent] = useState(false);
   const [err, setErr] = useState(''), [busy, setBusy] = useState(false), [wait, startWait] = useCooldown(), [again, setAgain] = useState(false);
   const primaryVariant = site === 'play' ? 'ink' : 'primary';
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (!validDisplayName(name)) return;
+    if (!validDisplayName(name) || !ageOk) return;
     setErr(''); setBusy(true);
-    try { await api('/auth/signup', { body: { email, name, next } }); setAgain(sent); setSent(true); startWait(); } catch (x) { setErr(authError(x)); }
+    try { await api('/auth/signup', { body: { email, name, next, age_confirmed: ageOk } }); setAgain(sent); setSent(true); startWait(); } catch (x) { setErr(authError(x)); }
     setBusy(false);
   };
   if (sent) return (
@@ -284,12 +284,15 @@ function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
       <div className="hc-col auth-fields">
         <DisplayNameField value={name} onChange={setName} autoFocus />
         <Field label={t('Email', '邮箱')} hint={t('We email you a link to confirm it. There are no passwords.', '我们会通过邮件发送确认链接，无需密码。')}><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" /></Field>
+        <label className="hc-row hc-small" style={{ alignItems: 'flex-start', gap: 10, cursor: 'pointer' }}>
+          <input className="hc-check" type="checkbox" checked={ageOk} onChange={(e) => setAgeOk(e.target.checked)} style={{ marginTop: 3 }} />
+          <span>
+            {t('I confirm I am at least 13 years old and agree to the {terms} and the {privacy}.', '我确认我已年满 13 岁，并同意{terms}和{privacy}。').split(/(\{terms\}|\{privacy\})/).map((part, i) => part === '{terms}' ? <a key={i} href="/legal/terms" target="_blank" rel="noopener" className="hc-link">{legalTitle('terms')}</a> : part === '{privacy}' ? <a key={i} href="/legal/privacy" target="_blank" rel="noopener" className="hc-link">{legalTitle('privacy')}</a> : part)}
+          </span>
+        </label>
         {err && <Notice tone="bad" role="alert">{err}</Notice>}
-        <Button type="submit" variant={primaryVariant} size="lg" block loading={busy} disabled={busy || !validDisplayName(name)}>{t('Email me a link', '通过邮件发送链接')}</Button>
+        <Button type="submit" variant={primaryVariant} size="lg" block loading={busy} disabled={busy || !validDisplayName(name) || !ageOk}>{t('Email me a link', '通过邮件发送链接')}</Button>
       </div>
-      <p className="hc-faint fs-xs center">
-        {t('By creating an account you agree to the {terms} and the {privacy}.', '创建账户即表示你同意{terms}和{privacy}。').split(/(\{terms\}|\{privacy\})/).map((part, i) => part === '{terms}' ? <a key={i} href="/legal/terms" target="_blank" rel="noopener" className="hc-link">{legalTitle('terms')}</a> : part === '{privacy}' ? <a key={i} href="/legal/privacy" target="_blank" rel="noopener" className="hc-link">{legalTitle('privacy')}</a> : part)}
-      </p>
       <p className="hc-mute center hc-small">
         {t('Already have an account?', '已有账户？')} <Link to={`/login?next=${encodeURIComponent(next)}${email ? `&email=${encodeURIComponent(email)}` : ''}`} className="hc-link">{t('Sign in', '登录')}</Link>
       </p>

@@ -96,10 +96,14 @@ test('voting: players of the game, never the owner, every criterion; ranked resu
   const { db, q } = world();
   const j = await bySlug(db, (await hostJam(db, 'u_admin', jamSetup, T - D)).slug);
   await submit(db, j, 'u_c1', await P(db, 'new1'), T + H); await submit(db, j, 'u_c2', await P(db, 'new2'), T + H);
-  const play = (u, g) => q("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES (?, ?, 1, 'live', ?, 'player', ?, ?)", `${u}-${g}`, g, u, T + 2 * D + H, T + 2 * D + H);
+  const play = (u, g, counted = 1) => q("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, counted) VALUES (?, ?, 1, 'live', ?, 'player', ?, ?, ?)", `${u}-${g}`, g, u, T + 2 * D + H, T + 2 * D + H, counted);
   const V = T + 3 * D;
   await assert.rejects(vote(db, j, 'u_p1', 'new1', { Fun: 5, Art: 5 }, T + H), /not open/);
   await assert.rejects(vote(db, j, 'u_p1', 'new1', { Fun: 5, Art: 5 }, V), /Play the game/);
+  // an uncounted play session cannot vote (PR-1D)
+  play('u_p1', 'new1', 0);
+  await assert.rejects(vote(db, j, 'u_p1', 'new1', { Fun: 5, Art: 5 }, V), /Play the game/);
+  q("DELETE FROM plays WHERE id = 'u_p1-new1'");
   play('u_c1', 'new1');
   await assert.rejects(vote(db, j, 'u_c1', 'new1', { Fun: 5, Art: 5 }, V), /own entry/);
   // an account made an hour ago has no vote yet (audit D8); confirmed accounts a few days old do

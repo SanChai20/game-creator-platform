@@ -222,18 +222,19 @@ const adminOnlyError = () => new AppError(403, 'Only administrator accounts can 
 
 api.post('/auth/signup', async (c) => {
   if (c.get('site') === 'admin' || await adminSiteGate(c)) throw adminOnlyError();
-  const b = await c.req.json<{ email?: string; name?: string; next?: string }>().catch(() => ({} as any)), s = await getSettings(c.env);
+  const b = await c.req.json<{ email?: string; name?: string; next?: string; age_confirmed?: unknown }>().catch(() => ({} as any)), s = await getSettings(c.env);
   if (!s.signups_open) throw forbidden('Sign-ups are closed right now.');
   // Per network, not per person: carriers in much of Asia, Africa and South America put thousands of phones behind one
   // IPv4 address (carrier-grade NAT), so the bar is set for a busy shared address, not one household.
   await rateLimit(c.env, 'signup:' + clientNet(c.req.raw), 30, 3600);
+  if (b.age_confirmed !== true) throw new AppError(400, 'Confirm you are at least 13 years old and agree to the Terms and Privacy Policy.', 'age_confirmed_required');
   const email = normEmail(b.email), next = safeNext(b.next);
   if (!validEmail(email)) throw bad('Enter a valid email address.');
   const name = publicDisplayName(b.name);
-  const canon = canonicalEmailKey(email);
+  const canon = canonicalEmailKey(email), ageConfirmedAt = now();
   const lang = pageLang(c.req.raw), reqOrigin = c.get('reqOrigin') || c.get('origin'), links = authLinks(reqOrigin, email, next);
   const taken = await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ? AND status != 'deleted'").bind(email).first();
-  if (testMailbox(c.env, c.req.raw, email)) return c.json({ ok: true, sent: true, test_token: taken ? null : await newSignupLink(c.env, email, name, next) });
+  if (testMailbox(c.env, c.req.raw, email)) return c.json({ ok: true, sent: true, test_token: taken ? null : await newSignupLink(c.env, email, name, next, ageConfirmedAt, ageConfirmedAt) });
   await rateLimit(c.env, 'signupcool:' + canon, 1, 45);
   await rateLimit(c.env, 'signupmail:' + canon, 3, 3600);
   await rateLimit(c.env, 'signupmail24:' + canon, 6, 86400);
@@ -242,7 +243,7 @@ api.post('/auth/signup', async (c) => {
     if (!(await sendAuthMail(c.env, email, lang, { kind: 'signup_exists', link: links.login }))) throw emailFailed();
     return c.json({ ok: true, sent: true });
   }
-  const sent = await sendAuthMail(c.env, email, lang, { kind: 'signup_link', name, link: `${reqOrigin}/verify?token=${await newSignupLink(c.env, email, name, next)}` });
+  const sent = await sendAuthMail(c.env, email, lang, { kind: 'signup_link', name, link: `${reqOrigin}/verify?token=${await newSignupLink(c.env, email, name, next, ageConfirmedAt, ageConfirmedAt)}` });
   if (!sent) throw emailFailed();
   return c.json({ ok: true, sent: true });
 });
@@ -266,20 +267,20 @@ api.post('/auth/signup/confirm', async (c) => {
   if (peek && !(await getSettings(c.env)).signups_open && !(await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ? AND status != 'deleted'").bind(peek.email).first())) throw forbidden('Sign-ups are closed right now. Your link keeps working until it expires, so try it again later.');
   const l = await takeSignupLink(c.env, String(b.token || ''));
   if (!l) throw new AppError(400, 'This link has expired or was already used. Create your account again to get a new link.', 'bad_token');
-  const t = now();
+  const t = now(), ageConfirmedAt = (l as { age_confirmed_at?: number | null }).age_confirmed_at ?? null;
   let u = await c.env.DB.prepare("SELECT id, status FROM users WHERE email = ? AND status != 'deleted'").bind(l.email).first<{ id: string; status: string }>();
   const created = !u;
   if (!u) {
     if (!(await getSettings(c.env)).signups_open) throw forbidden('Sign-ups are closed right now.');
     const id = newUserId();
     // pw_hash is a leftover NOT NULL column: no account has a password any more
-    await c.env.DB.prepare("INSERT INTO users (id, email, name, pw_hash, created_at, last_seen_at, email_verified_at) VALUES (?, ?, ?, '', ?, ?, ?)").bind(id, l.email, l.name, t, t, t).run();
+    await c.env.DB.prepare("INSERT INTO users (id, email, name, pw_hash, created_at, last_seen_at, email_verified_at, age_confirmed_at) VALUES (?, ?, ?, '', ?, ?, ?, ?)").bind(id, l.email, l.name, t, t, t, ageConfirmedAt).run();
     await ensureProfile(c.env.DB, { id, name: l.name }).catch(() => {});   // findable by friends from the start (src/social-rules.js)
     u = { id, status: 'active' };
   } else {
     // the link proves the email, so it signs in to the account that has it (two-factor still applies)
     if (u.status !== 'active') throw forbidden('This account is suspended.');
-    await c.env.DB.prepare('UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?').bind(t, u.id).run();
+    await c.env.DB.prepare('UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?), age_confirmed_at = COALESCE(age_confirmed_at, ?) WHERE id = ?').bind(t, ageConfirmedAt, u.id).run();
     if (await twoFactorOn(c.env, u.id)) return c.json({ ok: true, two_factor: true, challenge: await startChallenge(c.env, u.id), next: l.next });
   }
   await signIn(c, u.id, 'link');
@@ -973,11 +974,14 @@ api.get('/games/:slug', async (c) => {
     c.env.DB.prepare('SELECT COUNT(*) AS n FROM reviews r JOIN users u ON u.id = r.user_id WHERE r.project_id = ? AND r.hidden = 0').bind(p.id).first<{ n: number }>(),
     c.env.DB.prepare('SELECT rating, COUNT(*) AS n FROM reviews WHERE project_id = ? AND hidden = 0 GROUP BY rating').bind(p.id).all<{ rating: number; n: number }>(),
   ]);
-  let mine = null, played = false, owned = p.price_cents === 0, library: string | null = null, resume: { last_played: number; saved_at: number | null; resume: unknown } | null = null;
+  let mine = null, played = false, owned = p.price_cents === 0, purchased = p.price_cents === 0, isMember = false, library: string | null = null, resume: { last_played: number; saved_at: number | null; resume: unknown } | null = null;
   if (u) {
     mine = await c.env.DB.prepare('SELECT rating, body FROM reviews WHERE project_id = ? AND user_id = ?').bind(p.id, u.id).first();
     played = !!(await c.env.DB.prepare("SELECT 1 FROM plays WHERE project_id = ? AND user_id = ? AND env = 'live' AND counted = 1 LIMIT 1").bind(p.id, u.id).first());
     owned = owned || u.id === p.owner_id || u.role === 'admin' || await owns(c.env, u.id, p.id);
+    isMember = !!(await c.env.DB.prepare('SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?').bind(p.id, u.id).first());
+    const bought = p.price_cents === 0 ? true : !!(await c.env.DB.prepare("SELECT 1 FROM purchases WHERE project_id = ? AND user_id = ? AND status IN ('paid', 'refunded', 'dispute_won', 'won_duplicate') LIMIT 1").bind(p.id, u.id).first());
+    purchased = p.price_cents === 0 || bought;
     library = await libraryState(c.env.DB, u.id, p.id);
     // Played before: the page offers Continue (with where the game says the player is) instead of Play.
     const pg = await c.env.DB.prepare('SELECT last_at, resume, (SELECT MAX(updated_at) FROM saves s WHERE s.project_id = ?1 AND s.user_id = ?2) AS saved_at FROM player_games WHERE project_id = ?1 AND user_id = ?2').bind(p.id, u.id).first<{ last_at: number; resume: string | null; saved_at: number | null }>();
@@ -1019,7 +1023,9 @@ api.get('/games/:slug', async (c) => {
     clips_open: clipsOpen(p), clips_off: !!(p as any).clips_off,
     reviews_total: revTot?.n || 0,
     rating_dist: [1, 2, 3, 4, 5].map((n) => dist.results.find((d) => d.rating === n)?.n || 0),
-    my_review: mine, played, owned, is_owner: !!u && u.id === p.owner_id,
+    my_review: mine, played, owned, purchased,
+    can_review: !!u && u.id !== p.owner_id && !isMember && purchased && (p.price_cents > 0 ? played : (played || !s.review_requires_play)),
+    is_owner: !!u && u.id === p.owner_id,
     playable: (p.status === 'live' || (p.status === 'offline' && !!p.owners_only && !p.copyright_hold && owned)) && !!p.live_version,
     // a paid game can be bought only while its creator is active and has given their payout details
     for_sale: p.price_cents > 0 && p.status === 'live' ? (await sellerOf(c.env, p.id)).ready : false,
@@ -1770,7 +1776,16 @@ api.post('/redeem', async (c) => {
 
 // Playtests (src/playtests.js): the creator opens the preview to real players through an invite link and reads how
 // each tester played and what they answered. The console side is the owner's; the tester side is anyone with the link.
-const playtestErr = (e: unknown): never => { if (e instanceof PlaytestError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; };
+const playtestErr = (e: unknown): never => {
+  if (e instanceof PlaytestError) {
+    const code = (e as any).code === 'already_open' ? 'playtest_open_exists' : (e as any).code;
+    throw new AppError((e as any).status, e.message, code);
+  }
+  if (/UNIQUE.*playtests_one_open|playtests_one_open/i.test(String((e as Error)?.message || ''))) {
+    throw new AppError(409, 'This game already has an open playtest. Close it first.', 'playtest_open_exists');
+  }
+  throw e;
+};
 const inviteLink = (c: Ctx, code: string) => `${c.get('origin')}/playtest/${code}`;
 api.get('/console/projects/:id/playtests', async (c) => {
   const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'store_read');
@@ -1804,7 +1819,13 @@ async function playtestOf(c: Ctx) {
 }
 api.get('/playtests/:code', async (c) => {
   const pt = await playtestOf(c), u = c.get('user') as User | undefined;
-  return c.json({ ...(await inviteView(c.env.DB, pt, u?.id)), cover: media(c.get('origin'), pt.cover_key) });
+  const view = await inviteView(c.env.DB, pt, u?.id) as any;
+  const v = pt.preview_version ? await getVersion(c.env, pt.project_id, pt.preview_version) : null;
+  const vm = v ? await ensureVersionMeta(c.env, v).then(({ meta }) => ({ age: meta.rating?.age ?? null, mature: matureOf(meta.meta.content).categories }), () => null) : null;
+  const rawMature: string[] = vm?.mature?.length ? vm.mature : Array.isArray(view?.game?.mature) ? view.game.mature : matureList(pt);
+  const age: number | null = vm?.age ?? view?.game?.age ?? pt.age ?? null;
+  const mature = rawMature.length ? rawMature : ((age ?? 0) >= 18 ? ['other'] : []);
+  return c.json({ ...view, game: { ...view.game, age, mature }, cover: media(c.get('origin'), pt.cover_key) });
 });
 api.post('/playtests/:code/join', async (c) => {
   const u = requireUser(c), pt = await playtestOf(c);
@@ -1816,10 +1837,15 @@ api.post('/playtests/:code/play', async (c) => {
   if (!(await canPlay(c.env.DB, pt, u.id))) throw new AppError(403, 'Join the playtest first. It may also have closed.', 'not_joined');
   const p = await getProject(c.env, pt.project_id);
   if (!p || !p.preview_version) throw new AppError(409, 'The creator has no preview deployed right now.', 'no_preview');
+  const body = await c.req.json<{ confirm_mature?: boolean; confirm_adult?: boolean }>().catch(() => ({} as { confirm_mature?: boolean; confirm_adult?: boolean }));
   await ensurePreview(c.env, c.get('origin'), p);
   const v = await getVersion(c.env, p.id, p.preview_version);
-  const m = v ? await ensureVersionMeta(c.env, v).then(({ compat, controls }) => ({ orientation: compat.requirements?.orientation ?? 'any', controls }), () => ({ orientation: 'any', controls: null })) : { orientation: 'any', controls: null };
-  return c.json({ ...(await startPlay(c, p, 'preview', p.preview_version, u)), ...m });
+  const vm = v ? await ensureVersionMeta(c.env, v).then(({ compat, controls, meta }) => ({ orientation: compat.requirements?.orientation ?? 'any', controls, age: meta.rating?.age ?? null, mature: matureOf(meta.meta.content).categories }), () => ({ orientation: 'any', controls: null, age: null, mature: [] as string[] })) : { orientation: 'any', controls: null, age: null, mature: [] as string[] };
+  const isAdult = vm.mature.length > 0 || (vm.age ?? 0) >= 18 || ((p as any).age ?? 0) >= 18 || matureList(p).length > 0 || (Array.isArray(pt.mature) && pt.mature.length > 0) || ((pt.age ?? 0) >= 18);
+  if (isAdult && body.confirm_mature !== true && body.confirm_adult !== true) {
+    throw new AppError(428, 'This game is for adults only. Confirm that you are 18 or older and want to see its content.', 'mature_confirm');
+  }
+  return c.json({ ...(await startPlay(c, p, 'preview', p.preview_version, u)), orientation: vm.orientation, controls: vm.controls });
 });
 api.put('/playtests/:code/answers', async (c) => {
   const u = requireUser(c), pt = await playtestOf(c);
@@ -1983,7 +2009,16 @@ api.post('/games/:slug/reviews', async (c) => {
   if (!(rating >= 1 && rating <= 5)) throw bad('Rating must be 1 to 5.');
   if (u.id === p.owner_id) throw forbidden('You cannot review your own game.');
   if (await c.env.DB.prepare('SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?').bind(p.id, u.id).first()) throw forbidden('You cannot review a game you work on.');
-  if (s.review_requires_play && !(await c.env.DB.prepare("SELECT 1 FROM plays WHERE project_id = ? AND user_id = ? AND env = 'live' AND counted = 1 LIMIT 1").bind(p.id, u.id).first())) throw forbidden(`Play the game for at least ${s.play_min_seconds} seconds before reviewing it.`);
+  if (p.price_cents > 0) {
+    if (!(await c.env.DB.prepare("SELECT 1 FROM purchases WHERE project_id = ? AND user_id = ? AND status IN ('paid', 'refunded', 'dispute_won', 'won_duplicate') LIMIT 1").bind(p.id, u.id).first())) {
+      throw new AppError(403, 'Buy this game before reviewing it.', 'reviews_purchase_required');
+    }
+    if (!(await c.env.DB.prepare("SELECT 1 FROM plays WHERE project_id = ? AND user_id = ? AND env = 'live' AND counted = 1 LIMIT 1").bind(p.id, u.id).first())) {
+      throw forbidden(`Play the game for at least ${s.play_min_seconds} seconds before reviewing it.`);
+    }
+  } else if (s.review_requires_play && !(await c.env.DB.prepare("SELECT 1 FROM plays WHERE project_id = ? AND user_id = ? AND env = 'live' AND counted = 1 LIMIT 1").bind(p.id, u.id).first())) {
+    throw forbidden(`Play the game for at least ${s.play_min_seconds} seconds before reviewing it.`);
+  }
   if (!(await trustedVoter(c.env.DB, u.id))) throw forbidden(VOTER_WAIT);   // audit D8
   await rateLimit(c.env, 'review:' + u.id, 30, 3600);
   const problem = writingProblem(text, { adult: ((p as any).age || 0) >= 18 });   // audit D9
@@ -2074,6 +2109,8 @@ type CheckoutOpts = {
   owner?: string; beneficiary?: string;
   /** digital content delivered at once (a game, a gift, a build skill): the buyer must have asked for it right away */
   digitalGoods?: boolean; closeBy?: number; giftFor?: string; returnOrigin?: string;
+  /** runs only after acquiring the per-buyer checkout slot (e.g. placing a coupon hold) */
+  onSlot?: () => Promise<void>;
 };
 
 /**
@@ -2129,7 +2166,10 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   // when it is sent back to the first one's session.
   const slot = await acquire(c.env, `checkout:${u.id}:${saleKind}:${metadata.project_id || ''}:${o.beneficiary || u.id}`, 60_000);
   if (!slot) throw new AppError(409, 'Your checkout is already opening. Try again in a moment.', 'checkout_opening');
-  try { return await openCheckout(); }
+  try {
+    if (o.onSlot) await o.onSlot();
+    return await openCheckout();
+  }
   finally { await release(c.env, slot).catch(() => {}); }
   async function openCheckout() {
   const prevDiscount = discount ? JSON.stringify({ ...discount, funded_by: 'creator' }) : '';
@@ -2274,7 +2314,7 @@ api.post('/games/:slug/buy', async (c) => {
   // A player who owns another game of one of its bundles gets the bundle's discount (src/bundles.js). Discounts do not
   // stack: the buyer pays the lowest of them.
   const b = await c.req.json<{ coupon?: string }>().catch(() => ({} as { coupon?: string }));
-  const cp = b.coupon ? await checkDiscount(c.env.DB, b.coupon, p, u.id, now(), true, { secret: c.env.SESSION_SECRET }).catch(couponErr) : null;
+  const cp = b.coupon ? await checkDiscount(c.env.DB, b.coupon, p, u.id, now(), false, { secret: c.env.SESSION_SECRET }).catch(couponErr) : null;
   const floor = (await getSettings(c.env)).min_paid_price_cents;
   const sale = saleOf(p), base = atPaidFloor(sale ? sale.price_cents : p.price_cents, p.price_cents, floor);
   const withCode = cp ? atPaidFloor(discounted(p.price_cents, cp.percent_off, sale ? sale.price_cents : null), p.price_cents, floor) : base;
@@ -2283,15 +2323,18 @@ api.post('/games/:slug/buy', async (c) => {
   // a checkout with a code closes within the hour its use is held for (src/coupons.js HOLD_MS), so a code switched off
   // meanwhile is honoured for at most that hour
   const closeBy = Math.min(sale ? sale.ends_at : Infinity, cp && !useBundle ? now() + COUPON_HOLD_MS : Infinity);
-  // A code's use held for a checkout that is not opened (the bundle price is lower, the waiver was not ticked, any refusal)
-  // ends at once (review v1 P2-05: it stayed held for about 65 minutes). A request refused because another one is opening
-  // the same checkout leaves that one's hold alone.
+  // A code's use is held only after acquiring the per-buyer checkout lock (so a concurrent checkout_opening never leaves
+  // an orphan hold), and any failure before a Stripe session is persisted releases that hold at once (PLAYER-P3-5).
   const unhold = () => cp ? c.env.DB.prepare('DELETE FROM coupon_holds WHERE coupon_id = ? AND user_id = ? AND session_id IS NULL').bind(cp.id, u.id).run().catch(() => {}) : null;
-  if (useBundle) await unhold();
+  let heldInSlot = false;
+  const onSlot = cp && !useBundle ? async () => {
+    await checkDiscount(c.env.DB, b.coupon, p, u.id, now(), true, { secret: c.env.SESSION_SECRET }).catch(couponErr);
+    heldInSlot = true;
+  } : undefined;
   try {
-    return await checkout(c, u, p.title, amount, { kind: 'game', user_id: u.id, project_id: p.id, ...(sale ? { sale_regular_cents: String(sale.regular_cents), sale_ends_at: String(sale.ends_at) } : {}), ...(cp && !useBundle ? { coupon_id: cp.id } : {}), ...(useBundle ? { bundle_id: offer!.bundle_id } : {}) }, `/g/${p.slug}`, { open: freeSkillShared(p), listPence: p.price_cents, owner: p.owner_id, digitalGoods: true, closeBy: Number.isFinite(closeBy) ? closeBy : undefined });
+    return await checkout(c, u, p.title, amount, { kind: 'game', user_id: u.id, project_id: p.id, ...(sale ? { sale_regular_cents: String(sale.regular_cents), sale_ends_at: String(sale.ends_at) } : {}), ...(cp && !useBundle ? { coupon_id: cp.id } : {}), ...(useBundle ? { bundle_id: offer!.bundle_id } : {}) }, `/g/${p.slug}`, { open: freeSkillShared(p), listPence: p.price_cents, owner: p.owner_id, digitalGoods: true, closeBy: Number.isFinite(closeBy) ? closeBy : undefined, onSlot });
   } catch (e) {
-    if ((e as AppError)?.code !== 'checkout_opening') await unhold();
+    if (heldInSlot && (e as AppError)?.code !== 'checkout_opening') await unhold();
     throw e;
   }
 });

@@ -49,26 +49,31 @@ export const safeNext = (n: unknown) => { const s = String(n || ''); return s.st
 
 // ---- sign-up links ------------------------------------------------------------------------------------------------
 /** A new sign-up link token for this email (only its hash is kept). Earlier unused links for the email stop working. */
-export async function newSignupLink(env: Env, email: string, name: string, next: string | null, at = now()): Promise<string> {
+export async function newSignupLink(env: Env, email: string, name: string, next: string | null, at = now(), ageConfirmedAt: number | null = null): Promise<string> {
   const tk = token(32);
   await env.DB.batch([
     env.DB.prepare('DELETE FROM signup_links WHERE email = ? OR expires_at < ?').bind(email, at),
-    env.DB.prepare('INSERT INTO signup_links (id, email, name, next, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)').bind(await sha256(tk), email, name, next, at, at + LINK_TTL_MS),
+    env.DB.prepare('INSERT INTO signup_links (id, email, name, next, created_at, expires_at, age_confirmed_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(await sha256(tk), email, name, next, at, at + LINK_TTL_MS, ageConfirmedAt),
   ]);
   return tk;
 }
-export interface SignupLink { email: string; name: string; next: string | null }
+export interface SignupLink { email: string; name: string; next: string | null; age_confirmed_at?: number | null }
 // A link issued before the shorter name limit must show the same name it will save.
-const signupLinkName = (link: SignupLink | null) => link && { ...link, name: limitText(link.name, PROFILE_TEXT.nameMax) };
+const signupLinkName = (link: SignupLink | null) => link && {
+  email: link.email,
+  name: limitText(link.name, PROFILE_TEXT.nameMax),
+  next: link.next,
+  ...(link.age_confirmed_at != null ? { age_confirmed_at: link.age_confirmed_at } : {}),
+};
 /** What a link is for, without using it (the page it opens shows this before the person confirms). */
 export async function peekSignupLink(env: Env, tk: string, at = now()): Promise<SignupLink | null> {
   if (!tk || tk.length > 100) return null;
-  return signupLinkName(await env.DB.prepare('SELECT email, name, next FROM signup_links WHERE id = ? AND used_at IS NULL AND expires_at > ?').bind(await sha256(tk), at).first<SignupLink>());
+  return signupLinkName(await env.DB.prepare('SELECT email, name, next, age_confirmed_at FROM signup_links WHERE id = ? AND used_at IS NULL AND expires_at > ?').bind(await sha256(tk), at).first<SignupLink>());
 }
 /** Uses a link once. Null when it is unknown, used or expired. */
 export async function takeSignupLink(env: Env, tk: string, at = now()): Promise<SignupLink | null> {
   if (!tk || tk.length > 100) return null;
-  return signupLinkName(await env.DB.prepare('UPDATE signup_links SET used_at = ?1 WHERE id = ?2 AND used_at IS NULL AND expires_at > ?1 RETURNING email, name, next').bind(at, await sha256(tk)).first<SignupLink>());
+  return signupLinkName(await env.DB.prepare('UPDATE signup_links SET used_at = ?1 WHERE id = ?2 AND used_at IS NULL AND expires_at > ?1 RETURNING email, name, next, age_confirmed_at').bind(at, await sha256(tk)).first<SignupLink>());
 }
 
 // ---- one-time codes -----------------------------------------------------------------------------------------------

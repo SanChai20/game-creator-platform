@@ -436,7 +436,7 @@ function ProfileDialog({ profile, onClose, onSaved, project }: { profile: any; o
         <Field label={t('Paid as', '收款身份')}>
           <Segmented value={f.entity} onChange={(v) => set('entity', v)} options={[['individual', t('An individual', '个人')], ['company', t('A company', '公司')]]} />
         </Field>
-        <Field label={t('Full legal name', '法定全名')} hint={f.currency === 'CNY' ? t('For Alipay: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.', '支付宝收款：用拼音填写，与身份证一致，姓在前，例如 ZHANG Xiaoming。') : t('As on your bank account and tax form.', '与你的银行账户和税表上一致。')}>
+        <Field label={t('Full legal name', '法定全名')} hint={f.currency === 'CNY' ? t('Use Latin letters as on your passport or bank account. For Alipay: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.', '请使用护照或银行账户上的拉丁字母填写。支付宝收款：用拼音填写，与身份证一致，姓在前，例如 ZHANG Xiaoming。') : t('Use Latin letters as on your passport or bank account.', '请使用护照或银行账户上的拉丁字母填写。')}>
           <Input value={f.legal_name} maxLength={140} onChange={(e) => set('legal_name', e.target.value)} autoComplete="name" />
         </Field>
         <Field label={t('Country of tax residence', '税务居民所在国家/地区')}>
@@ -739,6 +739,15 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
               </div>
             </div>
             <IdentityCheck identity={data.identity} prof={prof} />
+            {prof?.verification_status === 'review' && (
+              <Notice tone="warn">
+                {prof.name_check_status === 'mismatch'
+                  ? t('The name returned by your payout account or ID check ({translit}) did not match your legal name ({name}). Our team is reviewing it before withdrawals are enabled.', '你的收款账户或证件核验返回的名称（{translit}）与你的法定姓名（{name}）不一致。我们的团队正在复核，复核完成前暂时无法提现。', { translit: prof.transliterated_name || prof.verification_resolved_name || '—', name: prof.legal_name })
+                  : prof.name_check_status === 'uncertain'
+                    ? t('We are verifying the transliterated name ({translit}) from your payout account or ID against your legal name ({name}). You do not need to do anything; the result appears here once reviewed.', '我们正在核对你的收款账户或证件音译名称（{translit}）与法定姓名（{name}）是否一致。你无需操作，审核完成后结果会显示在这里。', { translit: prof.transliterated_name || prof.verification_resolved_name || '—', name: prof.legal_name })
+                    : t('Your payout account name check is being reviewed by our team. You do not need to do anything; withdrawals open once the review finishes.', '你的收款账户户名核验正在由我们的团队复核。你无需操作，复核完成后即可提现。')}
+              </Notice>
+            )}
             {prof && String(prof.currency || '').toUpperCase() === 'CNY' && ['retry', 'blocked', 'fallback'].includes(prof.verification_status) && (
               <Notice tone="warn">{t('Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.', '支付宝未能确认你的姓名。重新填写支付宝信息前，请在支付宝 App 里确认账户上的姓名与 {name} 完全一致：拼音，姓与名之间有空格。姓名不一致的付款会被拒收并退回。', { name: prof.legal_name })}</Notice>
             )}

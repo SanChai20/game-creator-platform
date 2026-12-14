@@ -42,7 +42,7 @@ async function lastMail(to, kind) {
   throw new Error('no mail to ' + to);
 }
 async function signUp(cl, email, name) {
-  must(await cl.post('/api/auth/signup', { email, name }));
+  must(await cl.post('/api/auth/signup', { email, name, age_confirmed: true }));
   const token = (await lastMail(email, /\/verify\?token=/)).text.match(/\/verify\?token=([\w-]+)/)[1];
   return must(await cl.post('/api/auth/signup/confirm', { token }));
 }

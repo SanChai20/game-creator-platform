@@ -14,6 +14,7 @@ import { fillProcessingFees, fillPaymentFees, runPayouts } from './payouts';
 import { dailyRisk, runRiskQueue } from './risk';
 import { restoreDue } from './copyright';
 import { phaseNotices as jamNotices } from './jams.js';
+import { ensureDaily as ensureDailyChallenge, ensureWeekly as ensureWeeklyChallenge } from './challenges.js';
 import { translateDue as jamTranslateDue } from './jam-i18n.js';
 import { writeChecked } from './ai';
 import { AuthorizationError, CimdFetchError, OAuthProvider, type ConsentDescription } from '@cloudflare/workers-oauth-provider';
@@ -1066,6 +1067,7 @@ const handler = {
     job('trending', async () => {
       await runJob(env, 'engagement', async () => { const t = now(); await env.DB.batch([engagementStmt(env.DB, t), engagementClearStmt(env.DB, t)]); await env.DB.batch(tuneStmts(env.DB)); await graduate(env, await getSettings(env)); });
       await env.DB.batch([recentStmt(env.DB)]); await runJob(env, 'picks', () => ensurePicks(env));
+      await runJob(env, 'challenges', async () => { await ensureWeeklyChallenge(env.DB); await ensureDailyChallenge(env.DB); });
     });
     // jam entrants hear when voting opens and when the results are out (src/jams.js)
     job('jams', () => jamNotices(env.DB));
@@ -1163,6 +1165,8 @@ const handler = {
     // OFAC's SDN and consolidated lists: downloaded daily, stored when they changed, every creator screened again (src/sanctions.ts)
     job('sanctions list', () => refreshSanctions(env));
     job('final settlements', () => settlementRounds(env));
+    // expired trial launch bindings older than 7 days (src/trials.ts)
+    job('trials', () => env.DB.prepare('DELETE FROM trial_launches WHERE started_at < ? AND trial_until < ?').bind(t - 7 * 86400000, t).run());
   },
 } satisfies ExportedHandler<Env>;
 export default handler;

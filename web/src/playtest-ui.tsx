@@ -1,8 +1,9 @@
 // Playtests (src/playtests.js): tester invite page (/playtest/<code>) and Creator console playtest panel.
 import { PLAYTEST_TEXT as PLAYTEST_LIMITS } from '../../src/public-text.js';
 import { useEffect, useState } from 'react';
-import { api, coverProps, date, Fail, needsIsolation, Link, loginUrl, num, t, useAct, useApp, useData } from './lib';
-import { Badge, Button, EmptyState, Field, Icon, Input, Label, Table, Textarea, keyStyle, setDocumentKeyColor } from './ui';
+import { api, coverProps, date, Fail, matureName, needsIsolation, Link, loginUrl, num, t, useAct, useApp, useData } from './lib';
+import { AgeBadge } from './meta-ui';
+import { Badge, Button, EmptyState, Field, Icon, Input, Label, Notice, Table, Textarea, keyStyle, setDocumentKeyColor } from './ui';
 import { usePlayClock } from './play-clock';
 import { Stage, withPlayLang, type Orientation } from './player';
 import './follow.css';
@@ -10,7 +11,7 @@ import { Sk, SkBtn, Skeleton, SkLines, SkRows, SkT } from './ui/skeleton';
 
 interface Invite {
   title: string; note: string | null; questions: string[]; closes_at: number; open: boolean; full: boolean; owner: boolean;
-  game: { slug: string; title: string; tagline: string | null; author: string }; joined: boolean; answered: boolean; cover: string | null;
+  game: { slug: string; title: string; tagline: string | null; author: string; age?: number | null; mature?: string[] }; joined: boolean; answered: boolean; cover: string | null;
   mine: { fun: number; answers: string[] } | null;
 }
 
@@ -47,7 +48,9 @@ export function PlaytestPage({ code }: { code: string }) {
   const { user } = useApp(), { busy, act } = useAct();
   const { data, error, reload } = useData<Invite>(`/playtests/${encodeURIComponent(code)}`);
   const [play, setPlay] = useState<{ url: string; session: string; clock: string | null; orientation: Orientation; controls: unknown } | null>(null);
+  const [adultOk, setAdultOk] = useState(false), [adultGate, setAdultGate] = useState(false);
   usePlayClock(play ? play.session : null, play ? play.clock : null);
+  useEffect(() => { setAdultOk(false); setAdultGate(false); }, [code]);
   useEffect(() => {
     if (data) {
       document.title = t('Playtest · {game}', '试玩测试 · {game}', { game: data.game.title });
@@ -57,20 +60,25 @@ export function PlaytestPage({ code }: { code: string }) {
   if (error && !data) return <div className="pl-task">{error.status === 404 ? <EmptyState title={t('This playtest link does not work', '这个试玩测试链接无效')}>{t('Ask the creator for a new one.', '请向创作者索取新的链接。')}</EmptyState> : <Fail error={error} retry={reload} />}</div>;
   if (!data) return <PlaytestSkeleton />;
   const d = data;
+  const mature = d.game.mature || [], adult = mature.length > 0 || (d.game.age ?? 0) >= 18;
   const ks = keyStyle(d.game.slug);
   const joinIt = () => act('join', async () => { await api(`/playtests/${code}/join`, { method: 'POST' }); await reload(); });
-  const start = () => act('play', async () => {
-    const r = await api<{ url: string; isolated?: boolean; session: string; clock?: string; orientation?: Orientation; controls?: unknown }>(`/playtests/${code}/play`, { method: 'POST' });
-    if (needsIsolation(r.isolated)) return;
-    setPlay({ url: withPlayLang(r.url), session: r.session, clock: r.clock || null, orientation: r.orientation || 'any', controls: r.controls ?? null });
-  });
+  const start = (confirmed = adultOk) => {
+    if (adult && !confirmed) { setAdultGate(true); return; }
+    setAdultGate(false);
+    void act('play', async () => {
+      const r = await api<{ url: string; isolated?: boolean; session: string; clock?: string; orientation?: Orientation; controls?: unknown }>(`/playtests/${code}/play`, { method: 'POST', body: adult ? { confirm_mature: true } : {} });
+      if (needsIsolation(r.isolated)) return;
+      setPlay({ url: withPlayLang(r.url), session: r.session, clock: r.clock || null, orientation: r.orientation || 'any', controls: r.controls ?? null });
+    });
+  };
 
   let action;
   if (d.owner) action = <p className="hc-mute">{t('This is your own game. Share this link with your testers; you play the preview in the console.', '这是你自己的游戏。把这个链接分享给测试者；你可以在控制台里玩预览版。')}</p>;
   else if (!user) action = <Button variant="key" size="lg" style={ks} to={loginUrl()}>{t('Sign in to join', '登录后加入')}</Button>;
   else if (!d.joined) action = !d.open ? <p className="hc-mute">{t('This playtest has closed.', '这次试玩测试已结束。')}</p> : d.full ? <p className="hc-mute">{t('This playtest is full.', '这次试玩测试名额已满。')}</p>
     : <Button variant="key" size="lg" style={ks} onClick={() => void joinIt()} disabled={busy === 'join'}>{t('Join the playtest', '加入试玩测试')}</Button>;
-  else if (d.open) action = <Button variant="key" size="lg" style={ks} onClick={() => void start()} disabled={busy === 'play' || !!play}><Icon kind="play" />{play ? t('Playing', '游玩中') : t('Play the test version', '玩测试版')}</Button>;
+  else if (d.open) action = <Button variant="key" size="lg" style={ks} onClick={() => start()} disabled={busy === 'play' || !!play}><Icon kind="play" />{play ? t('Playing', '游玩中') : t('Play the test version', '玩测试版')}</Button>;
   else action = <p className="hc-mute">{t('This playtest has closed. Thank you for testing.', '这次试玩测试已结束，感谢参与。')}</p>;
 
   return (
@@ -84,18 +92,36 @@ export function PlaytestPage({ code }: { code: string }) {
       <h1 className="hc-display">{d.game.title}</h1>
       <p>{t('By {name} · {title}', '{name} 制作 · {title}', { name: d.game.author, title: d.title })}{d.game.tagline ? ` — ${d.game.tagline}` : ''}</p>
 
+      {adult && (
+        <Notice tone="bad" title={`${t('Adults only', '仅限成人')}${mature.length ? ` · ${mature.map(matureName).join(' · ')}` : ''}`}>
+          {t('Its creator declared that this preview contains content for adults only. You will be asked to confirm that you are 18 or older before it starts.', '作者声明这个预览版本包含仅限成人的内容。开始游玩前，你需要确认自己已年满 18 岁。')}
+        </Notice>
+      )}
+
       {play ? (
         <div style={{ width: '100%' }}>
           <Stage poster={d.cover} seed={d.game.slug} url={play.url} orientation={play.orientation} controls={play.controls as never} onQuit={() => setPlay(null)} onSessionEnded={() => setPlay(null)} />
         </div>
+      ) : adultGate ? (
+        <div className="hc-surface hc-pad hc-col" role="alertdialog" aria-modal="true" style={{ maxWidth: 420, textAlign: 'center', justifyItems: 'center', color: 'var(--text)' }}>
+          <AgeBadge age={18} />
+          <h3 className="hc-h3">{t('Adults only', '仅限成人')}</h3>
+          {mature.length > 0 && <div className="hc-row wrap" style={{ justifyContent: 'center', gap: 6 }}>{mature.map((c) => <Badge key={c} tone="bad">{matureName(c)}</Badge>)}</div>}
+          <p className="hc-mute hc-small">{t('Its creator declared that this game contains content for adults only. Continue only if you are 18 or older and want to see it.', '作者声明这款游戏包含仅限成人的内容。仅当你已年满 18 岁并希望观看这些内容时才继续。')}</p>
+          <div className="hc-row wrap" style={{ justifyContent: 'center' }}>
+            <Button size="sm" variant="ghost" onClick={() => setAdultGate(false)}>{t('Go back', '返回')}</Button>
+            <Button size="sm" variant="ink" onClick={() => { setAdultOk(true); start(true); }}>{t('I am 18 or older, continue', '我已年满 18 岁，继续')}</Button>
+          </div>
+        </div>
       ) : (
         <>
           <div className="pl-gift" style={ks}>
-            {d.cover && <img {...coverProps(d.cover)} alt="" loading="lazy" />}
+            {d.cover && <img {...coverProps(d.cover)} alt="" loading="lazy" className={adult && !adultOk ? 'mature-blur' : undefined} />}
             <b>{d.game.title}</b>
             <div className="hc-row wrap">
               <span className="hc-tag">{d.title}</span>
               <span className="hc-tag">{d.open ? t('Open until {date}', '开放至 {date}', { date: date(d.closes_at) }) : t('Closed', '已结束')}</span>
+              {adult && <AgeBadge age={18} sm />}
             </div>
           </div>
 

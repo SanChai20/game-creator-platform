@@ -20,7 +20,7 @@ export async function giveGift(slug: string, to: string, request?: string) {
 }
 
 /** The friend picker. mode 'give': pay for a friend. mode 'ask': ask a friend to gift it to you. */
-export function GiftDialog({ mode, slug, title, cents, gift, preselect, onClose, onDone }: { mode: 'give' | 'ask'; slug: string; title: string; cents: number; gift: GameGift | null; preselect?: string; onClose: () => void; onDone?: () => unknown }) {
+export function GiftDialog({ mode, slug, title, cents, gift, preselect, adult, onClose, onDone }: { mode: 'give' | 'ask'; slug: string; title: string; cents: number; gift: GameGift | null; preselect?: string; adult?: boolean; onClose: () => void; onDone?: () => unknown }) {
   const { toast } = useApp(), { busy, act } = useAct();
   const [friends, setFriends] = useState<GiftFriend[] | null>(null), [err, setErr] = useState('');
   const [pick, setPick] = useState(preselect || ''), [note, setNote] = useState(''), [q, setQ] = useState(''), [agreed, setAgreed] = useState(false);
@@ -69,6 +69,7 @@ export function GiftDialog({ mode, slug, title, cents, gift, preselect, onClose,
             <ListPager compact page={pg.page} total={pg.total} perPage={pg.perPage} onPage={pg.setPage} />
           </div>}
         {mode === 'ask' && !!friends?.length && <Textarea rows={2} maxLength={200} placeholder={t('Add a note (optional)', '附言（可选）')} value={note} onChange={(e) => setNote(e.target.value)} />}
+        {mode === 'give' && adult && <Notice tone="bad" title={t('Adults only (18+) · Non-refundable', '仅限成人（18+）· 不可退款')}>{t('This game is for adults only (18+). Gifts are non-refundable: confirm your friend is 18 or older before sending.', '这款游戏包含仅限成人（18+）的内容，且赠送的游戏不可退款：请在送出前确认你的好友已年满 18 岁。')}</Notice>}
         {mode === 'give' && <Notice tone="info" title={t('Non-refundable', '不可退款')}>{NON_REFUNDABLE()}</Notice>}
         {mode === 'give' && pick && <ConsentCheck kind="gift" giftFor={friends?.find((f) => f.id === pick)?.name} checked={agreed} onChange={setAgreed} />}
         <div className="row wrapx gift-actions">
