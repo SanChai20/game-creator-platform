@@ -152,17 +152,20 @@ export async function webhookValid(env: Env, signature: string | null, timestamp
   return safeEqual(await webhookSignature(env, timestamp), signature.trim());
 }
 
-export interface TbEvent { kind: string; form_type: string | null; submission_id: string | null; payee_ref: string | null; records: { id: string | null; status: string | null; code?: number | null; errors?: string[] }[]; status: string | null; tin_status: string | null }
+export interface TbEvent { kind: string; form_type: string | null; submission_id: string | null; payee_ref: string | null; business_id?: string | null; records: { id: string | null; status: string | null; code?: number | null; errors?: string[] }[]; status: string | null; tin_status: string | null }
 /** What is kept of an event: its kind, ids and statuses. Names, TINs, addresses and form data are dropped. */
 export function summarize(b: any): TbEvent {
   const s = (v: unknown) => (v === null || v === undefined || v === '' ? null : String(v).slice(0, 80));
   if (b?.FormType === 'FormW9' && b?.FormW9) {  // a W-9 requested through WhCertificate
     const w = b.FormW9;
-    return { kind: 'WHCERT_STATUS_CHANGE', form_type: 'FormW9', submission_id: s(w.SubmissionId), payee_ref: s(w.PayeeRef), records: [], status: s(w.W9Status), tin_status: s(w.TINMatching?.Status) };
+    return { kind: 'WHCERT_STATUS_CHANGE', form_type: 'FormW9', submission_id: s(w.SubmissionId), payee_ref: s(w.PayeeRef), business_id: s(w.Requester?.BusinessId), records: [], status: s(w.W9Status), tin_status: s(w.TINMatching?.Status) };
   }
   if (b?.FormType && /^FormW8/i.test(String(b.FormType))) {
-    const w = b[b.FormType] || b;
-    return { kind: 'WHCERT_STATUS_CHANGE', form_type: s(b.FormType), submission_id: s(w.SubmissionId), payee_ref: s(w.PayeeRef), records: [], status: s(w.W8Status || w.Status || w.FormStatus), tin_status: null };
+    // a W-8 through WhCertificate: its details sit under FormW8Ben, FormW8BenE, FormW8ECI, FormW8IMY or FormW8EXP (the
+    // docs show those keys but no W-8 sample), so the first one that is set is read, and its state is any …Status field
+    const w = ['FormW8Ben', 'FormW8BenE', 'FormW8ECI', 'FormW8IMY', 'FormW8EXP'].map((k) => b[k]).find((x) => x && typeof x === 'object') || b;
+    const st = Object.entries(w).find(([k, v]) => /Status$/.test(k) && typeof v === 'string')?.[1];
+    return { kind: 'WHCERT_STATUS_CHANGE', form_type: s(b.FormType), submission_id: s(w.SubmissionId), payee_ref: s(w.PayeeRef), business_id: s(w.Requester?.BusinessId), records: [], status: s(st), tin_status: null };
   }
   if (b?.W9Status !== undefined) {   // FormW9/RequestByUrl
     return { kind: 'W9_STATUS_CHANGE', form_type: 'FormW9', submission_id: s(b.SubmissionId), payee_ref: s(b.PayeeRef), records: [], status: s(b.W9Status), tin_status: s(b.TINMatching?.Status) };
@@ -179,30 +182,47 @@ export function summarize(b: any): TbEvent {
 
 const FORM_OF: Record<string, InfoForm> = { FORM1099NEC: 'Form1099NEC', FORM1099MISC: 'Form1099MISC', FORM1042S: 'Form1042S' };
 
-/** Keeps a verified event, then reads the state it names from the API (the body itself is not signed). */
-export async function recordEvent(env: Env, raw: string, f: Fetcher = fetch): Promise<{ id: number; event: TbEvent; confirmed: unknown }> {
+/** Keeps a verified event, then reads the state it names from the API (the body itself is not signed). TaxBandits wants
+ *  an answer within 5 seconds, so the webhook route passes later (waitUntil) and the read-back runs after the answer. */
+export async function recordEvent(env: Env, raw: string, f: Fetcher = fetch, later?: (p: Promise<unknown>) => void): Promise<{ id: number; event: TbEvent; confirmed: unknown }> {
   let body: any = null;
   try { body = JSON.parse(raw); } catch { body = {}; }   // kept as UNKNOWN
   const ev = summarize(body);
-  let confirmed: unknown = null;
+  const row = await env.DB.prepare('INSERT INTO taxbandits_events (received_at, kind, form_type, submission_id, payee_ref, status, summary) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id')
+    .bind(now(), ev.kind, ev.form_type, ev.submission_id, ev.payee_ref, ev.status || ev.records[0]?.status || null, JSON.stringify(ev)).first<{ id: number }>();
+  const id = row?.id ?? 0;
+  console.log(JSON.stringify({ event: 'taxbandits_webhook', kind: ev.kind, form: ev.form_type, submission: ev.submission_id }));
+  const confirm = async () => {
+    const confirmed = await readBack(env, ev, f);
+    if (confirmed) await env.DB.prepare('UPDATE taxbandits_events SET confirmed = ? WHERE id = ?').bind(JSON.stringify(confirmed), id).run();
+    return confirmed;
+  };
+  if (later) { later(confirm().catch((e) => console.error('taxbandits read-back failed', (e as Error).message))); return { id, event: ev, confirmed: 'later' }; }
+  return { id, event: ev, confirmed: await confirm() };
+}
+
+/** The state an event names, read from the API. */
+async function readBack(env: Env, ev: TbEvent, f: Fetcher): Promise<unknown> {
   try {
     const form = FORM_OF[String(ev.form_type || '').toUpperCase()];
     if (form && ev.submission_id) {
       const r = await tb.formStatus(env, form, { SubmissionId: ev.submission_id }, f);
-      confirmed = { status: r.status, records: statusRecords(r.body) };
-    } else if (ev.kind === 'W9_STATUS_CHANGE' && ev.submission_id) {
-      const r = await tb.w9Status(env, { SubmissionId: ev.submission_id }, f);
-      const w = w9State(r.body);
-      confirmed = { status: r.status, w9: w.status, tin: w.tin };
-    } else if (ev.kind === 'TIN_MATCHING_STATUS_CHANGE' && ev.submission_id) {
-      const r = await tb.tinMatchStatus(env, { SubmissionId: ev.submission_id, RecordId: ev.records[0]?.id || undefined }, f);
-      confirmed = { status: r.status, tin: r.body?.Status ?? null };
+      return { status: r.status, records: statusRecords(r.body) };
     }
-  } catch (e) { confirmed = { error: (e as AppError).code || String((e as Error).message).slice(0, 80) }; }
-  const row = await env.DB.prepare('INSERT INTO taxbandits_events (received_at, kind, form_type, submission_id, payee_ref, status, summary, confirmed) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id')
-    .bind(now(), ev.kind, ev.form_type, ev.submission_id, ev.payee_ref, ev.status || ev.records[0]?.status || null, JSON.stringify(ev), confirmed ? JSON.stringify(confirmed) : null).first<{ id: number }>();
-  console.log(JSON.stringify({ event: 'taxbandits_webhook', kind: ev.kind, form: ev.form_type, submission: ev.submission_id }));
-  return { id: row?.id ?? 0, event: ev, confirmed };
+    if (ev.kind === 'W9_STATUS_CHANGE' && ev.submission_id) {
+      const r = await tb.w9Status(env, { SubmissionId: ev.submission_id }, f), w = w9State(r.body);
+      return { status: r.status, w9: w.status, tin: w.tin };
+    }
+    if (ev.kind === 'WHCERT_STATUS_CHANGE' && ev.payee_ref && ev.business_id) {
+      const r = await tb.whStatus(env, { PayeeRef: ev.payee_ref, BusinessId: ev.business_id }, f);
+      return { status: r.status, forms: (Array.isArray(r.body?.Status) ? r.body.Status : []).map((x: any) => `${x?.FormType}:${x?.FormStatus}`) };
+    }
+    if (ev.kind === 'TIN_MATCHING_STATUS_CHANGE' && ev.submission_id) {
+      const r = await tb.tinMatchStatus(env, { SubmissionId: ev.submission_id, RecordId: ev.records[0]?.id || undefined }, f);
+      return { status: r.status, tin: r.body?.Status ?? null };
+    }
+    return null;
+  } catch (e) { return { error: (e as AppError).code || String((e as Error).message).slice(0, 80) }; }
 }
 
 /** Per-record e-file states from a Form…/Status answer (the record list sits under Form1099Records or Form1042SRecords). */

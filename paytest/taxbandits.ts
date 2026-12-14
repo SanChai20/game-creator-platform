@@ -295,7 +295,12 @@ async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: s
   const sample = { EventType: 'EFILE_STATUS_CHANGE', SubmissionId: nec?.submission || crypto.randomUUID(), FormType: 'FORM1099NEC', Records: [{ RecordId: nec?.records?.[0] || null, Status: 'ACCEPTED', StatusCode: 14, Errors: null }] };
   await step('webhook: valid signature', '200, kept, state read back from the API', async () => {
     const ts = String(Math.floor(Date.now() / 1000)), r = await hook({ Signature: await webhookSignature(env, ts), TimeStamp: ts }, sample);
-    const row = r.body?.id ? await env.DB.prepare('SELECT kind, form_type, status, confirmed FROM taxbandits_events WHERE id = ?').bind(r.body.id).first<any>() : null;
+    // the read-back runs after the answer (TaxBandits allows 5 seconds): wait for it up to 10 s
+    let row: any = null;
+    for (let i = 0; i < 20 && r.body?.id && !row?.confirmed; i++) {
+      row = await env.DB.prepare('SELECT kind, form_type, status, confirmed FROM taxbandits_events WHERE id = ?').bind(r.body.id).first<any>();
+      if (!row?.confirmed) await new Promise((res) => setTimeout(res, 500));
+    }
     return [r.status === 200 && !!row && !!row.confirmed, { status: r.status, row }];
   });
   await step('webhook: wrong signature', '401, nothing kept', async () => {
