@@ -50,7 +50,12 @@ export function untrustedSources(v: unknown, out = new Set<string>(), depth = 0)
 }
 
 /** Tools that cannot be undone, spend the owner's money or speak for the game in public. */
-export const SENSITIVE_TOOLS = new Set(['delete_project', 'unpublish', 'publish', 'rollback', 'update_project', 'coupons', 'bundles', 'community', 'devlog', 'game_data', 'collaborators', 'playtest', 'jam']);
+export const SENSITIVE_TOOLS = new Set([
+  'delete_project', 'unpublish', 'publish', 'rollback', 'update_project',
+  'upload_files', 'create_upload_url', 'deploy_preview', 'checkout_version', 'create_project',
+  'coupons', 'bundles', 'community', 'devlog', 'game_data', 'collaborators', 'branches', 'playtest', 'jam',
+  'change_requests', 'build_skill', 'game_metadata', 'compatibility', 'game_room', 'preview_bots',
+]);
 export const READ_WINDOW_MS = 60 * 60 * 1000;
 
 const who = (grant: string | null | undefined, userId: string) => (grant ? 'g:' + grant : 'u:' + userId);
@@ -72,14 +77,20 @@ export async function caution(env: Env, grant: string | null | undefined, userId
 // content the agent read cannot know the confirmation (it is signed with the platform's secret), so text that talks the
 // agent into a call cannot also make it go through without the agent seeing the caution first.
 export const ACK_ARG = 'after_untrusted';
-// actions of the sensitive tools that only read; a call without an action does what the tool does by default (a read)
-const READ_ACTIONS = new Set(['summary', 'list', 'get', 'leaderboard', 'reviews', 'threads', 'thread', 'invitations', 'results', 'status']);
-const NO_ACTION_WRITES = new Set(['delete_project', 'unpublish', 'publish', 'rollback', 'update_project']);
+// actions of the sensitive tools that only read, and sensitive tools whose omitted action defaults to a read
+const READ_ACTIONS = new Set(['summary', 'list', 'get', 'leaderboard', 'reviews', 'threads', 'thread', 'invitations', 'results', 'status', 'check', 'inspect', 'options']);
+const NO_ACTION_WRITES = new Set([
+  'delete_project', 'unpublish', 'publish', 'rollback', 'update_project',
+  'upload_files', 'create_upload_url', 'deploy_preview', 'checkout_version', 'create_project',
+]);
+const READ_DEFAULT_TOOLS = new Set(['collaborators', 'branches', 'change_requests', 'game_metadata', 'compatibility', 'game_room', 'preview_bots']);
 /** Whether this call of a sensitive tool changes something (and so waits for the confirmation after an untrusted read). */
 export function changes(tool: string, args: Record<string, unknown>): boolean {
-  if (!SENSITIVE_TOOLS.has(tool) || args.dry_run === true) return false;
+  if (!SENSITIVE_TOOLS.has(tool)) return false;
+  if (args.dry_run === true && (tool === 'publish' || (tool === 'deploy_preview' && (args.retry_version === undefined || args.retry_version === null)))) return false;
   if (NO_ACTION_WRITES.has(tool)) return true;
-  return args.action !== undefined && !READ_ACTIONS.has(String(args.action));
+  if (args.action === undefined || args.action === null || args.action === '') return !READ_DEFAULT_TOOLS.has(tool);
+  return !READ_ACTIONS.has(String(args.action));
 }
 const stable = (v: unknown): string => (Array.isArray(v) ? `[${v.map(stable).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v as object).sort().map((k) => JSON.stringify(k) + ':' + stable((v as Record<string, unknown>)[k])).join(',')}}` : JSON.stringify(v ?? null));
 /** null when the call may run; otherwise the answer that stops it, with the confirmation to send. */

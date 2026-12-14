@@ -94,7 +94,7 @@ export const GAME_COMPAT_DATE = '2026-10-01';
 // disallow_importable_env: the game's own server modules share the isolate with the runtime, and must not reach its
 // bindings (the whole games bucket, the play key) through `import { env } from 'cloudflare:workers'` or process.env.
 // They only ever get the narrow env the runtime hands them. User Workers in a dispatch namespace get the same flags.
-export const GAME_COMPAT_FLAGS = ['disallow_importable_env'];
+export const GAME_COMPAT_FLAGS = ['disallow_importable_env', 'global_fetch_strictly_public'];
 export const GAME_MAIN_MODULE = 'game-worker.js';
 
 /** Per-request limits for game Workers. 0 means the plan default. The same numbers are enforced on both hosts: in the
@@ -210,10 +210,53 @@ export function matchGameRequest(env: HostEnv, url: URL): GameMatch | null {
 
 // ----- outbound ----------------------------------------------------------------------------------------------------
 /** What the dispatch Worker tells the outbound Worker about each request (binding parameter "gcp"). */
-export interface OutboundParams { game: string; env: GameEnv; script: string; platform: string; blocked: string[] }
-export function outboundParams(m: { pid: string; env: GameEnv; script: string }, platform: string, blockedHosts: string): OutboundParams {
+export interface OutboundParams {
+  game: string;
+  env: GameEnv;
+  script: string;
+  platform: string;
+  blocked: string[];
+  creator?: string;
+  admin?: string;
+  www?: string;
+  gameHost?: string;
+}
+function derivePlatformHosts(platform: string, extra?: { creator?: string; admin?: string; www?: string; gameHost?: string }) {
+  let creator = extra?.creator || '';
+  let admin = extra?.admin || '';
+  let www = extra?.www || '';
+  let gameHost = String(extra?.gameHost || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^\*\./, '').replace(/\/+$/, '');
+  try {
+    const u = new URL(platform);
+    const rootHost = u.hostname.toLowerCase().replace(/^www\./, '');
+    const canSplit = !isLocalHost(rootHost) && !/^\d+(\.\d+){3}$/.test(rootHost) && rootHost.includes('.');
+    const port = u.port ? `:${u.port}` : '';
+    if (canSplit) {
+      if (!creator) creator = `${u.protocol}//creator.${rootHost}${port}`;
+      if (!admin) admin = `${u.protocol}//admin.${rootHost}${port}`;
+      if (!www) www = `${u.protocol}//www.${rootHost}${port}`;
+    } else if (rootHost === 'localhost') {
+      if (!creator) creator = `${u.protocol}//creator.localhost${port}`;
+      if (!admin) admin = `${u.protocol}//admin.localhost${port}`;
+      if (!www) www = `${u.protocol}//www.localhost${port}`;
+    }
+    if (!gameHost && rootHost === 'hearthcade.com') gameHost = 'hearthcade.app';
+  } catch { /* invalid or empty platform URL */ }
+  return {
+    ...(creator ? { creator } : {}),
+    ...(admin ? { admin } : {}),
+    ...(www ? { www } : {}),
+    ...(gameHost ? { gameHost } : {}),
+  };
+}
+export function outboundParams(
+  m: { pid: string; env: GameEnv; script: string },
+  platform: string,
+  blockedHosts: string,
+  extra?: { creator?: string; admin?: string; www?: string; gameHost?: string },
+): OutboundParams {
   const blocked = String(blockedHosts || '').split(/[\s,]+/).map((h) => h.trim().toLowerCase().replace(/^\*\./, '')).filter(Boolean).slice(0, 100);
-  return { game: m.pid, env: m.env, script: m.script, platform, blocked };
+  return { game: m.pid, env: m.env, script: m.script, platform, blocked, ...derivePlatformHosts(platform, extra) };
 }
 
 /** How long a replaced script is kept after the game moved to another host, so sessions started on it can finish

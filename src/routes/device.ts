@@ -5,8 +5,8 @@
 // inside a grant that expires and can be revoked from the console. No permanent key is ever created.
 import { Hono, type Context } from 'hono';
 import { AppError, bad, notFound, type Env, type User } from '../env';
-import { clientNet, loginIdOf, rateLimit, requireUser, userById, type AppVariables } from '../auth';
-import { confirmedUntil } from '../email-auth';
+import { clientNet, rateLimit, requireUser, userById, type AppVariables } from '../auth';
+import { requireConfirmed } from '../mfa';
 import { getSettings } from '../settings';
 import { b64u, now, sha256, token } from '../util';
 import { listSelectableProjects, parseStoredProjectIds, resolveAllowedProjects } from '../mcp/scope';
@@ -139,7 +139,7 @@ deviceApi.post('/:code', async (c) => {
   const b = await c.req.json<{ decision?: string; project_scope?: string; project_ids?: string[] }>().catch(() => ({} as { decision?: string; project_scope?: string; project_ids?: string[] }));
   const status = b.decision === 'approve' ? 'approved' : 'denied';
   // An approved agent gets the whole account, so a fresh proof that this is the owner comes first (audit D10).
-  if (status === 'approved' && !(await confirmedUntil(c.env, await loginIdOf(c.req.raw)))) throw new AppError(403, 'Confirm it is you first.', 'confirm_required');
+  if (status === 'approved') await requireConfirmed(c as any);
   let storedProjectIds: string | null = null;
   // every game only when asked for in so many words; anything else names the games (none named: refused, never "all")
   if (status === 'approved' && b.project_scope !== 'all') {

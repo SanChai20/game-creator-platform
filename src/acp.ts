@@ -19,7 +19,7 @@ import { Hono, type Context } from 'hono';
 import { getOAuthApi, type OAuthHelpers } from '@cloudflare/workers-oauth-provider';
 import { AppError, bad, notFound, type Env, type User } from './env';
 import { clientNet, loginIdOf, rateLimit, requireUser, userById, type AppVariables } from './auth';
-import { confirmedUntil } from './email-auth';
+import { requireConfirmed } from './mfa';
 import { dropGrantLinks } from './grant-links';
 import { linkFits, revokeAccountAccess, revokeLicensedAccess, workbenchProjects } from './acp-control';
 export { revokeAccountAccess, revokeLicensedAccess, workbenchProjects };
@@ -533,7 +533,7 @@ acpApi.post('/pair/:code', async (c) => {
   const status = b.decision === 'approve' ? 'approved' : 'denied';
   // A paired computer gets a 90-day link that starts agents with the creator's games unattended: as much as an MCP
   // grant, so approving it needs the same fresh proof that this is the owner (audit 2026-12-06 M-01). Declining does not.
-  if (status === 'approved' && !(await confirmedUntil(c.env, await loginIdOf(c.req.raw)))) throw new AppError(403, 'Confirm it is you first.', 'confirm_required');
+  if (status === 'approved') await requireConfirmed(c as any);
   let ids: string | null = null;
   // Every game only when asked for in so many words; anything else names the games (none named: refused, never "all").
   if (status === 'approved' && b.project_scope === 'all' && u.scope !== 'all') throw INVITED_ONLY();

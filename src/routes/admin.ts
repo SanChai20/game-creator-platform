@@ -68,7 +68,7 @@ admin.use('*', async (c, next) => {
     if (sensitive) await requireMfa(c as any);
     else {
       const id = await loginIdOf(c.req.raw, c.get('site'));
-      const r = id ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ?').bind(id).first<{ mfa_at: number | null }>() : null;
+      const r = id ? await c.env.DB.prepare("SELECT mfa_at FROM sessions WHERE id = ? AND site = 'admin'").bind(id).first<{ mfa_at: number | null }>() : null;
       if (!r?.mfa_at) throw new AppError(403, 'Confirm it is you with your authenticator app or a passkey.', 'mfa_required', me.totp_enabled_at ? 'totp' : 'passkey');
     }
   } else if (sensitive) await requireConfirmed(c as any);

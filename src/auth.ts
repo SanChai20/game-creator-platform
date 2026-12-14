@@ -55,13 +55,14 @@ export function sessionCookies(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN'
 
 /** A new sign-in for this browser. `method` is how it proved who it is (an email code, the sign-up link, a passkey); the
     proof counts as fresh for a few minutes, so sensitive changes right after signing in need no second proof. */
-async function insertSession(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email', ttlMs = SESSION_DAYS * 86400000): Promise<string> {
+async function insertSession(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email', ttlMs = SESSION_DAYS * 86400000, site: Site | 'app' = 'app'): Promise<string> {
   const t = token(32), at = now();
+  const sessionSite = site === 'admin' ? 'admin' : 'app';
   // a passkey, or a sign-in that passed the two-factor challenge (every sign-in of an account with it on does), is a
   // second factor: requireMfa accepts it for ten minutes (payments v7.5 §3.2)
   const mfa = method === 'passkey' || !!(await env.DB.prepare('SELECT totp_enabled_at FROM users WHERE id = ?').bind(userId).first<{ totp_enabled_at: number | null }>())?.totp_enabled_at;
-  await env.DB.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at, ua, confirmed_at, method, mfa_at, ip_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(await sha256(t), userId, at, at + ttlMs, (req.headers.get('user-agent') || '').slice(0, 200), at, method, mfa ? at : null, await ipHash(env, req)).run();
+  await env.DB.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at, ua, confirmed_at, method, mfa_at, ip_hash, site) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(await sha256(t), userId, at, at + ttlMs, (req.headers.get('user-agent') || '').slice(0, 200), at, method, mfa ? at : null, await ipHash(env, req), sessionSite).run();
   // where the sign-in came from, kept 180 days for the creator risk model (src/risk.ts); never blocks a sign-in
   await recordSignin(env, userId, requestPlace(req), await ipHash(env, req), req.headers.get('user-agent') || '').catch((e) => console.error('sign-in record failed', (e as Error).message));
   return t;
@@ -78,7 +79,7 @@ export async function createSession(env: Env, req: Request, userId: string, meth
 }
 export async function createSessionCookies(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email', site?: Site): Promise<string[]> {
   const ttlS = site === 'admin' ? ADMIN_SESSION_HOURS * 3600 : SESSION_DAYS * 86400;
-  return sessionCookies(env, req, await insertSession(env, req, userId, method, ttlS * 1000), ttlS, site);
+  return sessionCookies(env, req, await insertSession(env, req, userId, method, ttlS * 1000, site), ttlS, site);
 }
 
 const USER_COLS = 'u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_since, u.creator_plan, u.creator_until, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id) AS payout_ready, u.created_at, u.totp_enabled_at, u.step_up, u.lang, u.theme';
@@ -86,8 +87,9 @@ const USER_COLS = 'u.id, u.email, u.name, u.role, u.status, u.creator, u.creator
 export async function userFromRequest(env: Env, req: Request, site?: Site): Promise<User | null> {
   const t = sessionToken(req, site);
   if (!t) return null;
-  const u = await env.DB.prepare(`SELECT ${USER_COLS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ?`)
-    .bind(await sha256(t), now()).first<User>();
+  const sessionSite = site === 'admin' ? 'admin' : 'app';
+  const u = await env.DB.prepare(`SELECT ${USER_COLS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ? AND s.site = ?`)
+    .bind(await sha256(t), now(), sessionSite).first<User>();
   if (!u || u.status !== 'active') return null;
   if (site === 'admin' && u.role !== 'admin') {
     // Allow first-time bootstrap only on /api/claim-admin; all other Admin requests reject non-admin accounts.
@@ -140,7 +142,8 @@ export async function loginIdOf(req: Request, site?: Site): Promise<string | nul
 export async function endPreviousLogin(env: Env, req: Request, site?: Site): Promise<void> {
   const id = await loginIdOf(req, site);
   if (!id) return;
-  const row = await env.DB.prepare('DELETE FROM sessions WHERE id = ? RETURNING user_id').bind(id).first<{ user_id: string }>().catch(() => null);
+  const sessionSite = site === 'admin' ? 'admin' : 'app';
+  const row = await env.DB.prepare('DELETE FROM sessions WHERE id = ? AND site = ? RETURNING user_id').bind(id, sessionSite).first<{ user_id: string }>().catch(() => null);
   if (row?.user_id) await acpControl(env, row.user_id)?.closeLogin(id).catch(() => {});
 }
 

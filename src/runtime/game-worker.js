@@ -15,10 +15,12 @@
 // FILES binding of their own.
 // gcp-intrinsics.js must stay the FIRST import: modules are evaluated in import order, so it captures the built-ins
 // before the game's server modules (imported next) can replace them.
-import { I } from './gcp-intrinsics.js';
+import { I, hexOf, claimFetch } from './gcp-intrinsics.js';
 import { MatchCore, normalizeDef } from './match-core.js';
-import userServer from './server/index.js';
-import userMatch from './server/match.js';
+
+const ownFetch = claimFetch();
+const userServer = (await import('./server/index.js')).default;
+const userMatch = (await import('./server/match.js')).default;
 
 // The Content-Type of each logical extension: the same map as src/asset-path.js (tests/asset-path.mjs checks it), with
 // a charset on text. Kept here because this module runs on its own in a game's Worker.
@@ -139,8 +141,8 @@ export const WORKER_HELPER = `
 })();
 `;
 
-const b64u = (buf) => { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return I.btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
-const unb64u = (s) => { const b = I.atob(s.replace(/-/g, '+').replace(/_/g, '/')), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
+const b64u = (buf) => { const u = new I.Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return I.btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const unb64u = (s) => { const b = I.atob(s.replace(/-/g, '+').replace(/_/g, '/')), u = new I.Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /**
@@ -154,7 +156,9 @@ export async function verifyPlayToken(token, key, gameId, envName, graceS = 0) {
     if (!body || !sig) return null;
     const k = await I.importKey('raw', I.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
     if (!(await I.verify('HMAC', k, unb64u(sig), I.encode(body)))) return null;
-    const p = I.parse(I.decode(unb64u(body))), t = Date.now() / 1000;
+    const raw = I.parse(I.decode(unb64u(body)));
+    if (!raw || typeof raw !== 'object') return null;
+    const p = I.own(raw), t = Date.now() / 1000;
     if (p.g !== gameId || p.e !== envName || !(p.x > t - graceS)) return null;
     if (!(p.x > t)) p.stale = true;
     return p;
@@ -178,7 +182,9 @@ export function renewedToken(env, token, p) {
   if (hit && hit.until > t) return hit.answer;
   if (renewals.size > 5000) renewals.clear();
   const entry = { until: t + UNREACHED_MS, answer: null };
-  entry.answer = platformFetch(env)(`${env.PLATFORM}/api/rt/renew`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: I.stringify({ t: token }), signal: AbortSignal.timeout(4000) })
+  const h = new I.Headers();
+  I.hSet(h, 'content-type', 'text/plain');
+  entry.answer = platformFetch(env)(`${env.PLATFORM}/api/rt/renew`, I.nullObj({ method: 'POST', headers: h, body: I.stringify(I.nullObj({ t: token })), signal: AbortSignal.timeout(4000) }))
     .then(async (r) => {
       if (r.status === 401 || r.status === 402 || r.status === 409 || r.status === 404) { entry.until = Date.now() + REFUSED_MS; return null; }
       const j = r.ok ? await r.json() : null;
@@ -196,7 +202,7 @@ async function current(env, token, p) {
   return typeof (await renewedToken(env, token, p)) === 'string';
 }
 export async function signPlayToken(payload, key) {
-  const body = b64u(I.encode(I.stringify(payload)));
+  const body = b64u(I.encode(I.stringify(I.nullObj(payload))));
   const k = await I.importKey('raw', I.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return body + '.' + b64u(await I.sign('HMAC', k, I.encode(body)));
 }
@@ -204,7 +210,7 @@ export async function signPlayToken(payload, key) {
 // Calls to the platform use the fetch captured before the game's code ran. Tests hand in their own through env (the env
 // object belongs to the runtime; game code never receives it, so it cannot set this). Only an own property counts: a
 // getter the game's code put on Object.prototype must never run with `this` set to the runtime's env.
-const platformFetch = (env) => (I.hasOwn(env, '__testFetch') && typeof env.__testFetch === 'function' ? env.__testFetch : I.fetch);
+const platformFetch = (env) => (I.hasOwn(env, '__testFetch') && typeof env.__testFetch === 'function' ? env.__testFetch : ownFetch);
 
 // The request headers a file read passes on, so ranges and revalidation work the same through the platform.
 const READ_HEADERS = ['range', 'if-none-match', 'if-match', 'if-modified-since', 'if-unmodified-since'];
@@ -245,10 +251,10 @@ async function readFile(env, path, request, copy = false) {
     const key = (copy ? String(env.PREFIX).replace(/^v\//, 'pv/') : env.PREFIX) + path;
     return request ? env.FILES.get(key, { range: request.headers, onlyIf: request.headers }) : env.FILES.get(key);
   }
-  const headers = { 'x-gcp-game': env.GAME_ID, 'x-gcp-env': env.ENV, 'x-gcp-key': env.STORE_KEY || '' };
-  if (request) for (const h of READ_HEADERS) { const v = request.headers.get(h); if (v) headers[h] = v; }
+  const headers = I.own({ 'x-gcp-game': env.GAME_ID, 'x-gcp-env': env.ENV, 'x-gcp-key': env.STORE_KEY || '' });
+  if (request) for (const h of READ_HEADERS) { const v = I.hGet(request.headers, h); if (v) headers[h] = v; }
   const enc = path.split('/').map((s) => encodeURIComponent(s)).join('/');
-  const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/file/${encodeURIComponent(env.VERSION)}/${enc}${copy ? '?copy=player' : ''}`, { headers });
+  const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/file/${encodeURIComponent(env.VERSION)}/${enc}${copy ? '?copy=player' : ''}`, I.nullObj({ method: 'GET', headers }));
   if (r.status === 404) return null;
   const etag = r.headers.get('etag') || '', size = Number(r.headers.get('x-gcp-size')) || 0;
   const base = { size, httpEtag: etag, httpMetadata: { contentType: r.headers.get('x-gcp-type') || undefined } };
@@ -284,7 +290,9 @@ a{display:inline-block;background:#ffb347;color:#1b1203;font-weight:700;text-dec
  */
 async function stillBound(env, token) {
   try {
-    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/check`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ t: token }), signal: AbortSignal.timeout(2500) });
+    const h = new I.Headers();
+    I.hSet(h, 'content-type', 'text/plain');
+    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/check`, I.nullObj({ method: 'POST', headers: h, body: I.stringify(I.nullObj({ t: token })), signal: AbortSignal.timeout(2500) }));
     return r.status !== 401 && r.status !== 402;
   } catch { return true; }
 }
@@ -386,10 +394,19 @@ function inject(html, env, auth, token, base, page = '/') {
 // `caller` is the play token of the player whose request this is (or ''): the platform counts the store calls against that
 // session (audit 2026-12-06 M-03) and takes it as the default player of env.leaderboard, env.stats and env.achievements.
 // `ip` is the address the request came from: the platform also counts calls per network (audit 2026-12-06 F-02).
-const gameHeaders = (env, caller, ip = '') => ({ 'content-type': 'application/json', 'x-gcp-game': env.GAME_ID, 'x-gcp-env': env.ENV, 'x-gcp-key': env.STORE_KEY || '', ...(caller ? { 'x-gcp-play': caller } : {}), ...(ip ? { 'x-gcp-ip': ip } : {}) });
+const gameHeaders = (env, caller, ip = '') => {
+  const h = new I.Headers();
+  I.hSet(h, 'content-type', 'application/json');
+  I.hSet(h, 'x-gcp-game', env.GAME_ID);
+  I.hSet(h, 'x-gcp-env', env.ENV);
+  I.hSet(h, 'x-gcp-key', env.STORE_KEY || '');
+  if (caller) I.hSet(h, 'x-gcp-play', caller);
+  if (ip) I.hSet(h, 'x-gcp-ip', ip);
+  return h;
+};
 function storeClient(env, caller = '', ip = '') {
   const call = async (op, body) => {
-    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-store`, { method: 'POST', headers: gameHeaders(env, caller, ip), body: I.stringify({ op, ...body }) });
+    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-store`, I.nullObj({ method: 'POST', headers: gameHeaders(env, caller, ip), body: I.stringify(I.nullObj({ op, ...body })) }));
     if (!r.ok) throw new Error(`store ${op} failed: ${r.status}`);
     return r.json();
   };
@@ -414,7 +431,7 @@ class ServiceError extends Error {
 }
 function servicesClient(env, caller = '', ip = '') {
   const call = async (op, body) => {
-    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-services`, { method: 'POST', headers: gameHeaders(env, caller, ip), body: I.stringify({ op, ...body }) });
+    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-services`, I.nullObj({ method: 'POST', headers: gameHeaders(env, caller, ip), body: I.stringify(I.nullObj({ op, ...body })) }));
     const j = await r.json().catch(() => null);
     if (!r.ok) throw new ServiceError(r.status, j);
     return j;
@@ -437,7 +454,7 @@ function servicesClient(env, caller = '', ip = '') {
 async function serverCallCheck(env, caller, ip) {
   if (!env.STORE_KEY || !env.PLATFORM) return { limited: false, unbound: false };
   try {
-    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-call`, { method: 'POST', headers: gameHeaders(env, caller, ip), signal: AbortSignal.timeout(2500) });
+    const r = await platformFetch(env)(`${env.PLATFORM}/api/rt/server-call`, I.nullObj({ method: 'POST', headers: gameHeaders(env, caller, ip), signal: AbortSignal.timeout(2500) }));
     return { limited: r.status === 429, unbound: !!caller && r.headers.get('x-gcp-unbound') === '1' };
   } catch { return { limited: false, unbound: false }; }
 }
@@ -451,13 +468,13 @@ export function isServerPath(path) {
 
 export async function handle(request, env, ctx, base = '') {
   env = I.own(env);
-  const url = new URL(request.url);
+  const url = new I.URL(request.url);
   let path;
   // Files are stored under composed names (NFC, src/asset-path.js); a page written on a Mac may ask with the decomposed
   // spelling of the same name (é as e + accent, Hangul as its parts), which is the same file.
   try { path = (decodeURIComponent(url.pathname.slice(base.length)) || '/').normalize('NFC'); } catch { return new Response('Bad path', { status: 400 }); }
   if (path.includes('..') || path.includes('\0')) return new Response('Bad path', { status: 400 });
-  if (path === '/__gcp/health') return Response.json({ ok: true, game: env.GAME_ID, version: Number(env.VERSION), env: env.ENV });
+  if (path === '/__gcp/health' || path === '/__gcp/match/health') return Response.json({ ok: true, game: env.GAME_ID, version: Number(env.VERSION), env: env.ENV });
 
   // The play token also travels in the path: /~t/<token>/index.html, and so in every relative address the page, its
   // scripts, workers and stylesheets resolve from there. The game is framed by the platform's page on another site, and
@@ -470,9 +487,9 @@ export async function handle(request, env, ctx, base = '') {
   // (or one the player typed or bookmarked): another game on the games domain, or any other site, can make the browser
   // send it, and must never act or read as the player with it. Requests without the header come from outside a browser,
   // where nobody holds the player's cookie but the player.
-  const site = request.headers.get('sec-fetch-site');
+  const site = I.hGet(request.headers, 'sec-fetch-site');
   const ownSite = !site || site === 'same-origin' || site === 'none';
-  const fromUrl = url.searchParams.get('gcp_t'), fromCookie = ownSite ? cookie(request, url.protocol === 'https:' ? '__Host-gcp_t' : 'gcp_t') : null;
+  const fromUrl = I.spGet(url.searchParams, 'gcp_t'), fromCookie = ownSite ? cookie(request, url.protocol === 'https:' ? '__Host-gcp_t' : 'gcp_t') : null;
   // A path token stops working when it expires; a renewed one the SDK handed over may be in the cookie (where cookies work).
   const token = fromUrl || (pathToken && (fromCookie === pathToken || !fromCookie || await verifyPlayToken(pathToken, env.PLAY_KEY, env.GAME_ID, env.ENV)) ? pathToken : fromCookie || pathToken);
   // The SDK hands over a renewed token so a reload later in a long session still opens (POST, same origin, signed token only).
@@ -489,15 +506,15 @@ export async function handle(request, env, ctx, base = '') {
     if (!userServer || typeof userServer.fetch !== 'function') return Response.json({ error: 'This game has no server code.' }, { status: 404 });
     // The game's server code is only for the game's own page: a call another game or site made a player's browser send
     // is refused before the creator's code runs, whatever it carries.
-    const origin = request.headers.get('origin');
+    const origin = I.hGet(request.headers, 'origin');
     if (!ownSite || (origin && origin !== url.origin)) return Response.json({ error: 'Calls from other sites are refused.' }, { status: 403, headers: { 'cache-control': 'no-store' } });
     // Only a token the caller names (GCP.server's x-gcp-token header, or the address) says who the player is, never the
     // cookie: a cookie is sent by the browser whoever asked it to.
-    const asker = request.headers.get('x-gcp-token') || fromUrl || pathToken;
+    const asker = I.hGet(request.headers, 'x-gcp-token') || fromUrl || pathToken;
     let auth = await verifyPlayToken(asker, env.PLAY_KEY, env.GAME_ID, env.ENV, STALE_GRACE_S);
     if (auth && !(await current(env, asker, auth))) auth = null;
     let caller = auth ? asker : '';
-    const ip = request.headers.get('cf-connecting-ip') || '';
+    const ip = I.hGet(request.headers, 'cf-connecting-ip') || '';
     // limited per player before any of the creator's code runs: one player cannot use up the game's allowance
     const check = await serverCallCheck(env, caller, ip);
     if (check.limited) return Response.json({ error: 'Too many calls. Slow down and try again in a minute.', code: 'rate_limited' }, { status: 429, headers: { 'retry-after': '60', 'cache-control': 'no-store' } });
@@ -505,7 +522,21 @@ export async function handle(request, env, ctx, base = '') {
     if (check.unbound) { auth = null; caller = ''; }
     const services = servicesClient(env, caller, ip);
     const safeEnv = { GAME: { id: env.GAME_ID, slug: env.SLUG, version: Number(env.VERSION), env: env.ENV }, player: auth ? { id: auth.u, name: auth.n, guest: String(auth.u).startsWith('guest_') } : null, store: storeClient(env, caller, ip), leaderboard: services.leaderboard, stats: services.stats, achievements: services.achievements };
-    try { return await userServer.fetch(request, safeEnv, ctx); }
+    const cleanUrl = new I.URL(url.href);
+    if (tm) cleanUrl.pathname = (root || '') + path;
+    const sp = new I.URLSearchParams(cleanUrl.search);
+    I.spDel(sp, 'gcp_t');
+    const qs = I.spStr(sp);
+    cleanUrl.search = qs ? '?' + qs : '';
+    const cleanHeaders = new I.Headers();
+    I.hEach(request.headers, (v, k) => {
+      const lk = String(k).toLowerCase();
+      if (lk !== 'x-gcp-token' && lk !== 'cookie') I.hSet(cleanHeaders, k, v);
+    });
+    const hasBody = request.method !== 'GET' && request.method !== 'HEAD' && request.body != null;
+    const cleanInit = I.nullObj(hasBody ? { method: request.method, headers: cleanHeaders, body: request.body, duplex: 'half' } : { method: request.method, headers: cleanHeaders });
+    const cleanReq = new I.Request(cleanUrl.href, cleanInit);
+    try { return await userServer.fetch(cleanReq, safeEnv, ctx); }
     catch (e) {
       // Marked so the verifier reports it as the game's server code failing, not as a missing file. A preview also says where.
       const where = env.ENV === 'preview' ? String(e && e.stack || '').split('\n').slice(1, 4).map((l) => l.trim()).filter(Boolean) : [];
@@ -613,9 +644,9 @@ export async function handle(request, env, ctx, base = '') {
 
 /** The request without its Range header (a precompressed file is always sent whole). */
 function withoutRange(request) {
-  if (!request.headers.has('range')) return request;
-  const h = new Headers(request.headers); h.delete('range');
-  return new Request(request.url, { method: request.method, headers: h });
+  if (!I.hHas(request.headers, 'range')) return request;
+  const h = new I.Headers(request.headers); I.hDel(h, 'range');
+  return new I.Request(request.url, I.nullObj({ method: request.method, headers: h }));
 }
 
 /** Cross-origin isolation for a game that needs threads (env.ISOLATION = "require-corp", from the version's manifest).
@@ -642,7 +673,6 @@ export function isolationHeaders(env, page) {
 // token (different key) and a play token cannot be used as a ticket. Each match is one GameMatch Durable Object, named
 // by the match id and created in the players' region, running the creator's server/match.js through MatchCore.
 const REGIONS = new Set(['wnam', 'enam', 'sam', 'weur', 'eeur', 'apac', 'oc', 'afr', 'me']);
-const hexOf = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 /** The key match tickets are signed with: HMAC(play key, "match-ticket"), the same derivation as the platform's. */
 export async function matchKey(playKey) {
   const k = await I.importKey('raw', I.encode(playKey), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -656,10 +686,10 @@ export async function verifyTicket(ticket, env) {
 
 async function matchRoute(request, env, url) {
   const json = (status, error, code) => Response.json({ error, code }, { status, headers: { 'cache-control': 'no-store' } });
-  if (request.headers.get('upgrade') !== 'websocket') return json(426, 'Expected a WebSocket.', 'upgrade_required');
+  if (I.hGet(request.headers, 'upgrade') !== 'websocket') return json(426, 'Expected a WebSocket.', 'upgrade_required');
   if (!userMatch) return json(404, 'This game has no server/match.js.', 'no_match_code');
   if (!env.MATCH) return json(501, 'Server-run matches are not available for this deployment. Deploy the game again (deploy_preview) on a platform with matches enabled.', 'matches_unavailable');
-  const p = await verifyTicket(url.searchParams.get('t'), env);
+  const p = await verifyTicket(I.spGet(url.searchParams, 't'), env);
   if (!p) return json(401, 'The match ticket is not valid or has expired. Find a match again.', 'bad_ticket');
   const hint = REGIONS.has(p.h) ? { locationHint: p.h } : undefined;
   return env.MATCH.get(env.MATCH.idFromName(p.m), hint).fetch(request);
@@ -673,8 +703,8 @@ export class GameMatch {
   }
 
   async fetch(request) {
-    const url = new URL(request.url);
-    const p = await verifyTicket(url.searchParams.get('t'), this.env);
+    const url = new I.URL(request.url);
+    const p = await verifyTicket(I.spGet(url.searchParams, 't'), this.env);
     if (!p) return new Response('Bad ticket', { status: 401 });
     if (this.ended || (await this.state.storage.get('ended'))) return this.refuse(4004, 'This match is over.');
     // A play session that ended stays out. The same player with a new session (they opened the game again, and the
@@ -692,7 +722,7 @@ export class GameMatch {
         send: (id, text) => { const ws = this.sockets.get(id); if (ws) try { ws.send(text); } catch { /* closing */ } },
         close: (id, code, reason) => { const ws = this.sockets.get(id); if (ws) try { ws.close(code, reason); } catch { /* closed */ } },
         report: (result) => this.report(result),
-        log: (msg) => console.log(JSON.stringify({ match: p.m, log: msg })),
+        log: (msg) => console.log(I.stringify(I.nullObj({ match: p.m, log: msg }))),
       });
       this.sessions = new Map();
     } else if (this.core.id !== p.m) return this.refuse(4004, 'This match is over.');
@@ -745,16 +775,18 @@ export class GameMatch {
   async checkSessions() {
     if (!this.core || !this.sessions.size) return;
     try {
-      const r = await platformFetch(this.env)(`${this.env.PLATFORM}/api/rt/match-check`, {
-        method: 'POST', headers: { 'content-type': 'application/json', 'x-gcp-game': this.env.GAME_ID, 'x-gcp-env': this.env.ENV, 'x-gcp-key': this.env.STORE_KEY || '' },
-        body: I.stringify({ match: this.core.id, players: [...this.sessions.values()] }), signal: AbortSignal.timeout(5000),
-      });
+      const players = [];
+      for (const s of this.sessions.values()) players[players.length] = s;
+      const r = await platformFetch(this.env)(`${this.env.PLATFORM}/api/rt/match-check`, I.nullObj({
+        method: 'POST', headers: gameHeaders(this.env, '', ''),
+        body: I.stringify(I.nullObj({ match: this.core.id, players })), signal: AbortSignal.timeout(5000),
+      }));
       if (!r.ok) return;
       const j = await r.json();
       for (const u of Array.isArray(j.ended) ? j.ended : []) {
         this.banned.set(u, (this.sessions.get(u) || {}).s);
         const ws = this.sockets.get(u);
-        if (ws) { try { ws.send(I.stringify({ t: 'error', code: 'session_ended', message: 'Your play session ended.' })); ws.close(4001, 'Session ended'); } catch { /* closed */ } }
+        if (ws) { try { ws.send(I.stringify(I.nullObj({ t: 'error', code: 'session_ended', message: 'Your play session ended.' }))); ws.close(4001, 'Session ended'); } catch { /* closed */ } }
         this.sockets.delete(u); if (this.core) this.core.disconnect(u);
       }
     } catch { /* the platform is unreachable: try again next time */ }
@@ -762,11 +794,11 @@ export class GameMatch {
 
   async report(result) {
     try {
-      await platformFetch(this.env)(`${this.env.PLATFORM}/api/rt/match-result`, {
-        method: 'POST', headers: { 'content-type': 'application/json', 'x-gcp-game': this.env.GAME_ID, 'x-gcp-env': this.env.ENV, 'x-gcp-key': this.env.STORE_KEY || '' },
-        body: I.stringify({ match: this.core ? this.core.id : '', result }), signal: AbortSignal.timeout(10_000),
-      });
-    } catch (e) { console.log(JSON.stringify({ match: this.core && this.core.id, log: 'result report failed: ' + (e && e.message) })); }
+      await platformFetch(this.env)(`${this.env.PLATFORM}/api/rt/match-result`, I.nullObj({
+        method: 'POST', headers: gameHeaders(this.env, '', ''),
+        body: I.stringify(I.nullObj({ match: this.core ? this.core.id : '', result })), signal: AbortSignal.timeout(10_000),
+      }));
+    } catch (e) { console.log(I.stringify(I.nullObj({ match: this.core && this.core.id, log: 'result report failed: ' + (e && e.message) }))); }
   }
 }
 

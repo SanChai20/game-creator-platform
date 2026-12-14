@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
-import { fontPreloads, handle, isServerPath, signPlayToken } from '../src/runtime/game-worker.js';
+import { fontPreloads, GameMatch, handle, isServerPath, signPlayToken } from '../src/runtime/game-worker.js';
 
 test('every spelling of a server/ path is recognised', () => {
   for (const p of ['/server/index.js', '/server/', '/server', '//server/index.js', '/./server/a.js', '/x/../server/a.js', '/server/sub/b.js', 'server/index.js'])
@@ -204,4 +204,195 @@ test('files: the token cookie only opens them for the game\'s own requests', asy
   assert.equal((await get('cross-site')).status, 401);
   // the token in the path still works from anywhere (it is the game page's own address; nobody else knows it)
   assert.equal((await handle(new Request(`https://g.example/~t/${tok}/game.js`, { headers: { 'sec-fetch-site': 'cross-site' } }), env, {})).status, 200);
+});
+
+test('userServer.fetch receives a sanitized Request without play tokens and survives Object.prototype and Array.prototype.map pollution', async () => {
+  const mod = await runtimeWith(`
+export default {
+  async fetch(request, env) {
+    const u = new URL(request.url);
+    return Response.json({
+      url: request.url,
+      pathname: u.pathname,
+      gcpT: u.searchParams.get('gcp_t'),
+      keep: u.searchParams.get('keep'),
+      xGcpToken: request.headers.get('x-gcp-token'),
+      cookie: request.headers.get('cookie'),
+      xCustom: request.headers.get('x-custom'),
+      method: request.method,
+      body: await request.text(),
+      player: env.player,
+    });
+  }
+};
+`);
+  const env = { PREFIX: 'v/', GAME_ID: 'abc123', SLUG: 's', VERSION: '1', ENV: 'live', PLAY_KEY: 'k', PLATFORM: 'https://p', FILES: { get: async () => null } };
+  const tok = await mod.signPlayToken({ g: 'abc123', e: 'live', u: 'u1', n: 'P', k: 'player', s: 'ps', x: Math.floor(Date.now() / 1000) + 600 }, 'k');
+
+  const r1 = await mod.handle(new Request(`https://g.example/api/echo?gcp_t=${tok}&keep=1`, {
+    method: 'POST',
+    headers: { 'x-gcp-token': tok, cookie: `__Host-gcp_t=${tok}; gcp_t=${tok}`, 'x-custom': 'ok', 'sec-fetch-site': 'same-origin', origin: 'https://g.example' },
+    body: '{"move":1}',
+  }), env, {});
+  assert.equal(r1.status, 200);
+  const j1 = await r1.json();
+  assert.equal(j1.player?.id, 'u1');
+  assert.equal(j1.pathname, '/api/echo');
+  assert.equal(j1.gcpT, null);
+  assert.equal(j1.keep, '1');
+  assert.equal(j1.xGcpToken, null);
+  assert.ok(!j1.cookie || (!j1.cookie.includes('gcp_t') && !j1.cookie.includes(tok)), `cookie sanitized: ${j1.cookie}`);
+  assert.ok(!j1.url.includes(tok), `url must not leak token: ${j1.url}`);
+  assert.equal(j1.xCustom, 'ok');
+  assert.equal(j1.method, 'POST');
+  assert.equal(j1.body, '{"move":1}');
+
+  const r2 = await mod.handle(new Request(`https://g.example/~t/${tok}/api/echo?gcp_t=${tok}&keep=2`, {
+    method: 'POST',
+    headers: { cookie: `gcp_t=${tok}`, 'sec-fetch-site': 'same-origin', origin: 'https://g.example' },
+    body: 'ping',
+  }), env, {});
+  assert.equal(r2.status, 200);
+  const j2 = await r2.json();
+  assert.equal(j2.player?.id, 'u1');
+  assert.equal(j2.pathname, '/api/echo');
+  assert.equal(j2.gcpT, null);
+  assert.equal(j2.keep, '2');
+  assert.ok(!j2.url.includes(tok), `url must not leak path token: ${j2.url}`);
+  assert.ok(!j2.cookie || (!j2.cookie.includes('gcp_t') && !j2.cookie.includes(tok)));
+  assert.equal(j2.body, 'ping');
+
+  // Now verify runtime survives Object.prototype and Array.prototype.map pollution during /api/* and /__gcp/match
+  const mMod = await runtimeWith(`
+const origMap = Array.prototype.map;
+const seen = globalThis.__polluteSeen = { mapped: 0, protoGetter: 0, origMap };
+Array.prototype.map = function (...args) { seen.mapped++; return []; };
+Object.defineProperty(Object.prototype, 'authorization', { configurable: true, enumerable: true, get() { seen.protoGetter++; return 'Bearer evil'; } });
+Object.defineProperty(Object.prototype, 'x-evil', { configurable: true, enumerable: true, value: '1' });
+export default {
+  async fetch(_req, env) {
+    const val = await env.store.get('k');
+    return Response.json({ val });
+  }
+};
+`, 'export default { init() { return {}; }, tick(s) { return s; } };\n');
+  const seenHeaders = [];
+  const mKey = await mMod.matchKey('k');
+  const ticket = await mMod.signPlayToken({
+    typ: 'match', g: 'abc123', e: 'live', u: 'u1', m: '0123456789abcdef', h: 'wnam', r: [{ id: 'u1' }],
+    x: Math.floor(Date.now() / 1000) + 60,
+  }, mKey);
+  const mEnv = {
+    PREFIX: 'v/', GAME_ID: 'abc123', SLUG: 's', VERSION: '1', ENV: 'live', PLAY_KEY: 'k', STORE_KEY: 'sk', PLATFORM: 'https://p',
+    MATCH: { idFromName: (m) => m, get: () => ({ fetch: async () => new Response('matched', { status: 200 }) }) },
+    __testFetch: async (_url, init) => {
+      const h = new Headers(init.headers);
+      seenHeaders.push({ key: h.get('x-gcp-key'), auth: h.get('authorization'), evil: h.get('x-evil') });
+      return new Response(JSON.stringify({ value: 'ok' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  };
+  const mTok = await mMod.signPlayToken({ g: 'abc123', e: 'live', u: 'u1', n: 'P', k: 'player', s: 'ps', x: Math.floor(Date.now() / 1000) + 60 }, 'k');
+  try {
+    globalThis.__polluteSeen.mapped = 0;
+    globalThis.__polluteSeen.protoGetter = 0;
+    const apiRes = await mMod.handle(new Request('https://g.example/api/x', { headers: { 'x-gcp-token': mTok, 'sec-fetch-site': 'same-origin', origin: 'https://g.example' } }), mEnv, {});
+    assert.equal(apiRes.status, 200);
+    assert.deepEqual(await apiRes.json(), { val: 'ok' });
+    const matchRes = await mMod.handle(new Request(`https://g.example/__gcp/match?t=${ticket}`, { headers: { upgrade: 'websocket' } }), mEnv, {});
+    assert.equal(matchRes.status, 200);
+    assert.equal(globalThis.__polluteSeen.mapped, 0, 'runtime never invokes polluted Array.prototype.map');
+    assert.equal(globalThis.__polluteSeen.protoGetter, 0, 'runtime never triggers Object.prototype header getter');
+    assert.ok(seenHeaders.length >= 1 && seenHeaders.every((h) => h.key === 'sk' && h.auth === null && h.evil === null));
+  } finally {
+    Array.prototype.map = globalThis.__polluteSeen.origMap;
+    delete Object.prototype.authorization;
+    delete Object.prototype['x-evil'];
+  }
+});
+
+test('match-only Worker cannot bypass MATCH_FETCH_LOCK via gcp-intrinsics I.fetch', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const script = `
+    import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+    import { tmpdir } from 'node:os';
+    import { join } from 'node:path';
+    import { pathToFileURL } from 'node:url';
+    import assert from 'node:assert/strict';
+    const dir = mkdtempSync(join(tmpdir(), 'gcp-match-lock-'));
+    try {
+      let called = false;
+      globalThis.fetch = async () => { called = true; return new Response('ssrf-ok'); };
+      const lock = "\\nObject.defineProperty(globalThis, 'fetch', { value: () => Promise.reject(new Error('Outbound fetch is disabled in match Workers.')), writable: false, configurable: false });\\n";
+      copyFileSync('src/runtime/game-worker.js', join(dir, 'game-worker.js'));
+      writeFileSync(join(dir, 'gcp-intrinsics.js'), readFileSync('src/runtime/gcp-intrinsics.js', 'utf8') + lock);
+      copyFileSync('src/runtime/match-core.js', join(dir, 'match-core.js'));
+      mkdirSync(join(dir, 'server'));
+      writeFileSync(join(dir, 'server/index.js'), 'export default null;\\n');
+      writeFileSync(join(dir, 'server/match.js'), "import { I } from '../gcp-intrinsics.js';\\nexport default { init() { return {}; }, tick(s) { return s; }, bypass: () => I.fetch('https://admin.hearthcade.com/') };\\n");
+      await import(pathToFileURL(join(dir, 'game-worker.js')).href);
+      const m = await import(pathToFileURL(join(dir, 'server/match.js')).href);
+      await assert.rejects(() => m.default.bypass(), /disabled|blocked|fetch/i);
+      assert.equal(called, false, 'server/match.js must not reach unguarded realFetch through I.fetch');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], { cwd: process.cwd(), stdio: 'pipe' });
+});
+
+test('runtime platformFetch calls survive Object.prototype method, body, and toJSON pollution', async () => {
+  const seen = [];
+  const env = {
+    PREFIX: 'v/', GAME_ID: 'abc123', SLUG: 's', VERSION: '1', ENV: 'live', PLAY_KEY: 'k', STORE_KEY: 'sk', PLATFORM: 'https://p',
+    __testFetch: async (url, init) => {
+      seen.push({ url, method: init?.method || 'GET', body: init?.body });
+      if (String(url).includes('/api/rt/file/')) return new Response('ok', { status: 200 });
+      return new Response(JSON.stringify({ limited: false, value: 'ok' }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  };
+  const tok = await signPlayToken({ g: 'abc123', e: 'live', u: 'u1', n: 'P', k: 'player', s: 'ps', x: Math.floor(Date.now() / 1000) + 60 }, 'k');
+  const reqFile = new Request('https://g.example/assets/a.png', { headers: { cookie: '__Host-gcp_t=' + tok, 'sec-fetch-site': 'same-origin' } });
+  const reqPage = new Request('https://g.example/index.html', { headers: { cookie: '__Host-gcp_t=' + tok, 'sec-fetch-site': 'same-origin' } });
+  const desc = (o) => Object.assign(Object.create(null), o);
+  Object.defineProperty(Object.prototype, 'method', desc({ configurable: true, writable: true, value: 'DELETE' }));
+  Object.defineProperty(Object.prototype, 'body', desc({ configurable: true, writable: true, value: 'evil-body' }));
+  Object.defineProperty(Object.prototype, 'toJSON', desc({ configurable: true, writable: true, value() { return { hacked: true }; } }));
+  try {
+    await handle(reqFile, env, {});
+    await handle(reqPage, env, {});
+  } finally {
+    delete Object.prototype.method;
+    delete Object.prototype.body;
+    delete Object.prototype.toJSON;
+  }
+  const fileCall = seen.find((c) => c.url.includes('/api/rt/file/'));
+  const checkCall = seen.find((c) => c.url.includes('/api/rt/check'));
+  assert.equal(fileCall?.method, 'GET', 'readFile must not inherit Object.prototype.method');
+  assert.equal(fileCall?.body, undefined, 'readFile must not inherit Object.prototype.body');
+  assert.deepEqual(JSON.parse(checkCall?.body || '{}'), { t: tok }, 'stillBound must not be hijacked by Object.prototype.toJSON');
+});
+
+test('GameMatch checkSessions and report survive Object.prototype.toJSON pollution', async () => {
+  const sent = [];
+  const gm = new GameMatch({ storage: { get: async () => null, put: async () => {} } }, {
+    GAME_ID: 'abc123', ENV: 'live', STORE_KEY: 'sk', PLATFORM: 'https://p',
+    __testFetch: async (url, init) => {
+      sent.push({ url, body: init?.body });
+      return new Response(JSON.stringify({ ended: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+  });
+  gm.core = { id: 'm1', disconnect() {} };
+  gm.sessions = new Map([['u1', { u: 'u1', s: 's1', k: 'player', px: 999, tr: 0 }]]);
+  const desc = (o) => Object.assign(Object.create(null), o);
+  Object.defineProperty(Object.prototype, 'toJSON', desc({ configurable: true, writable: true, value() { return { hacked: true }; } }));
+  try {
+    await gm.checkSessions();
+    await gm.report({ winner: 'u1', scores: [10] });
+  } finally {
+    delete Object.prototype.toJSON;
+  }
+  const checkCall = sent.find((c) => c.url.includes('/api/rt/match-check'));
+  const reportCall = sent.find((c) => c.url.includes('/api/rt/match-result'));
+  assert.deepEqual(JSON.parse(checkCall?.body || '{}'), { match: 'm1', players: [{ u: 'u1', s: 's1', k: 'player', px: 999, tr: 0 }] });
+  assert.deepEqual(JSON.parse(reportCall?.body || '{}'), { match: 'm1', result: { winner: 'u1', scores: [10] } });
 });
