@@ -65,9 +65,9 @@ social.get('/ws', async (c) => {
   if (c.req.header('upgrade') !== 'websocket') throw new AppError(426, 'Expected a WebSocket.', 'upgrade_required');
   if (!c.env.SOCIAL) throw new AppError(501, 'Live updates are not available here.', 'unavailable');
   const hub = socialHub(c.env, u.id);
-  await hub.setProfile(await hubProfile(c.env, u));
+  const prof = await hubProfile(c.env, u);
   const url = new URL(c.req.url);
-  url.search = `?uid=${encodeURIComponent(u.id)}&login=${encodeURIComponent((await loginIdOf(c.req.raw)) || '')}&vis=${c.req.query('vis') === '0' ? '0' : '1'}`;
+  url.search = `?uid=${encodeURIComponent(u.id)}&login=${encodeURIComponent((await loginIdOf(c.req.raw)) || '')}&vis=${c.req.query('vis') === '0' ? '0' : '1'}&prof=${encodeURIComponent(JSON.stringify({ status: prof.status, show_game: prof.show_game, joinable: prof.joinable, invites_from: prof.invites_from }))}`;
   return hub.fetch(new Request(url, c.req.raw));
 });
 

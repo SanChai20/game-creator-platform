@@ -642,6 +642,10 @@ const CAPS = new Set(['images', 'audio', 'context', 'resume', 'terminal', 'edits
 const META_TEXT: Record<string, number> = { agent: 60, agentId: 64, host: 60, cwd: 300, os: 20, version: 20 };
 /** How often the hub checks that the sign-ins of its pages and the account itself are still good. */
 const CHECK_MS = 60_000;
+/** Minimum delay before any scheduled alarm fires, preventing tight alarm loops when a deadline is in the past. */
+const MIN_ALARM_DELAY_MS = 5_000;
+/** Minimum interval between recording task activity updates for a session in AcpHub storage. */
+const ACTIVITY_NOTE_MS = 15_000;
 /** The close codes a bridge and a page act on (acp-bridge/bin/hearthcade-acp.mjs, web/src/workbench/store.ts). */
 export const CLOSE = { replaced: 4009, newerRun: 4419, accountOff: 4430, signedOut: 4001, notAllowed: 4403 } as const;
 // where an agent is (its computer, by the server's link, and its folder), in src/acp-team.ts so the tests run them
@@ -653,6 +657,12 @@ type RecruitSend = { ws: WebSocket; msg: string; row: Recruit.RecruitRow };
 
 /** One per account: connects its bridges (agents on the creator's machines) with its console pages. */
 export class AcpHub extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    if (typeof ctx.setWebSocketAutoResponse === 'function' && typeof WebSocketRequestResponsePair === 'function') {
+      ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
+    }
+  }
   private all(): { ws: WebSocket; t: Tag }[] {
     return this.ctx.getWebSockets().map((ws) => ({ ws, t: ws.deserializeAttachment() as Tag })).filter((x) => x.t && x.t.kind);
   }
@@ -660,6 +670,7 @@ export class AcpHub extends DurableObject<Env> {
   /** Sockets closing in this turn, which getWebSockets still lists. */
   private closing = new WeakSet<WebSocket>();
   private teamLocks = new KeyedLock();
+  private lastActivityNote = new Map<string, number>();
   private purged = false;
   private bridges() { return this.all().filter((x) => x.t.kind === 'bridge' && !this.closing.has(x.ws)); }
   private put(ws: WebSocket, data: string): boolean {
@@ -668,7 +679,19 @@ export class AcpHub extends DurableObject<Env> {
   /** Closes a socket this turn: it leaves the lists at once (getWebSockets still has it until webSocketClose runs). */
   private retire(ws: WebSocket, code: number, reason: string) { this.closing.add(ws); try { ws.close(code, reason); } catch { /* closed */ } }
   private isStarter(t: Tag) { return t.starter ?? t.meta?.starter === true; }
-  private stale(t: Tag) { return Date.now() - Math.max(t.seen || 0, t.at) > STALE_MS; }
+  private lastSeen(ws: WebSocket, t: Tag): number {
+    const auto = typeof this.ctx.getWebSocketAutoResponseTimestamp === 'function'
+      ? (this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() || 0)
+      : 0;
+    return Math.max(t.seen || 0, t.at, auto);
+  }
+  private stale(ws: WebSocket, t: Tag) { return Date.now() - this.lastSeen(ws, t) > STALE_MS; }
+  private async armAlarm(at: number) {
+    if (!Number.isFinite(at)) return;
+    const safeAt = Math.max(at, Date.now() + MIN_ALARM_DELAY_MS);
+    const cur = await this.ctx.storage.getAlarm();
+    if (!cur || cur > safeAt) await this.ctx.storage.setAlarm(safeAt);
+  }
   /** The bridges connected now (their ids), for the grant clean-up in /acp/v1/bridges. */
   async connectedBridges(): Promise<string[]> { return this.bridges().map((b) => b.t.id); }
   /** The platform plugins' briefing switched on in a place (null: the account), for a starting agent's system prompt. */
@@ -696,10 +719,11 @@ export class AcpHub extends DurableObject<Env> {
       for (const b of was) this.retire(b.ws, 4009, 'Replaced');
       const starter = q.get('starter') === '1', max = starter ? MAX_STARTERS : MAX_AGENTS;
       const alike = () => this.bridges().filter((b) => b.t.id !== id && this.isStarter(b.t) === starter);
-      if (alike().length >= max) for (const b of alike()) if (this.stale(b.t)) this.retire(b.ws, 4008, 'Gone quiet');
+      if (alike().length >= max) for (const b of alike()) if (this.stale(b.ws, b.t)) this.retire(b.ws, 4008, 'Gone quiet');
       if (alike().length >= max) { pair[1].close(4029, starter ? `At most ${max} folders can be connected at once.` : `At most ${max} agents can be connected at once.`); return new Response(null, { status: 101, webSocket: pair[0] }); }
       const boundCwd = q.get('cwd') || undefined, boundAgentId = q.get('agentId') || undefined;
       pair[1].serializeAttachment({ kind, id, uid, link: q.get('link') || '', starter, ...(boundCwd ? { boundCwd } : {}), ...(boundAgentId ? { boundAgentId } : {}), meta: null, at: Date.now() } satisfies Tag);
+      await this.armAlarm(Date.now() + CHECK_MS);
       this.announce();
       for (const v of this.views()) this.put(pair[1], JSON.stringify({ type: 'view_open', from: v.t.id }));
     } else {
@@ -707,8 +731,7 @@ export class AcpHub extends DurableObject<Env> {
       if (views.length >= MAX_VIEWS) { const oldest = views.sort((a, b) => a.t.at - b.t.at)[0]; try { oldest.ws.close(4003, 'Too many pages open'); } catch { /* closed */ } }
       const login = (q.get('login') || '').slice(0, 64);
       pair[1].serializeAttachment({ kind, id, uid, ...(login ? { login } : {}), at: Date.now() } satisfies Tag);
-      const curAlarm = await this.ctx.storage.getAlarm();
-      if (!curAlarm || curAlarm > Date.now() + CHECK_MS) await this.ctx.storage.setAlarm(Date.now() + CHECK_MS);
+      await this.armAlarm(Date.now() + CHECK_MS);
       this.put(pair[1], JSON.stringify({ type: 'welcome', id, bridges: this.list() }));
       this.put(pair[1], JSON.stringify({ type: 'teams', teams: await this.teamViews() }));
       this.put(pair[1], JSON.stringify({ type: 'templates', templates: await this.templates.list() }));
@@ -736,7 +759,6 @@ export class AcpHub extends DurableObject<Env> {
     if (m.type === 'ping') {
       this.put(ws, '{"type":"pong"}');
       if (t.kind === 'bridge' && Date.now() - (t.seen || 0) > 20_000) { t.seen = Date.now(); ws.serializeAttachment(t); }
-      await this.maybeCheck(t.uid);
       return;
     }
 
@@ -753,7 +775,7 @@ export class AcpHub extends DurableObject<Env> {
       const target = String(m.b || '');
       const b = this.bridges().find((x) => x.t.id === target);
       // no room for one more agent: the page hears it now, rather than from an agent that starts and is turned away
-      if (b && m.type === 'launch' && this.bridges().filter((x) => !this.isStarter(x.t) && !this.stale(x.t)).length >= MAX_AGENTS) {
+      if (b && m.type === 'launch' && this.bridges().filter((x) => !this.isStarter(x.t) && !this.stale(x.ws, x.t)).length >= MAX_AGENTS) {
         this.put(ws, JSON.stringify({ type: 'launch_result', b: target, id: m.id ?? null, agentId: m.agentId ?? null, ok: false, error: `${MAX_AGENTS} agents are connected already, the most at once. Stop one you no longer need (its ⋯ menu, or Ctrl+C in its terminal), then add this one.` }));
         return;
       }
@@ -778,7 +800,7 @@ export class AcpHub extends DurableObject<Env> {
         const place = teamPlace(b.t.link, b.t.meta);
         const want = Team.canonicalAgent(m.agentId);
         m.taken = place && want ? this.bridges().filter((x) => Team.canonicalAgent(x.t.meta?.agentId) === want && teamPlace(x.t.link, x.t.meta) === place).map((x) => Number(x.t.meta?.instance) || 1) : [];
-        const open = b.ws.readyState === WebSocket.OPEN && !this.stale(b.t);
+        const open = b.ws.readyState === WebSocket.OPEN && !this.stale(b.ws, b.t);
         if (b.t.accepted && open && this.put(b.ws, JSON.stringify(m))) return;
         this.put(ws, JSON.stringify({ type: 'launch_result', b: target, id: m.id ?? null, agentId: m.agentId ?? null, ok: false,
           error: 'The connection to this folder dropped. Wait for it to reconnect and try again.' }));
@@ -788,7 +810,7 @@ export class AcpHub extends DurableObject<Env> {
         }
         return;
       }
-      const open = (b.ws.readyState === undefined || b.ws.readyState === WebSocket.OPEN) && !this.stale(b.t);
+      const open = (b.ws.readyState === undefined || b.ws.readyState === WebSocket.OPEN) && !this.stale(b.ws, b.t);
       if (open && this.put(b.ws, JSON.stringify(m))) return;
       const gone = 'The connection to this agent dropped. Wait for it to reconnect and try again.';
       const errReply = m.type === 'rpc' ? { type: 'rpc_result', b: target, id: m.id, error: { code: -32000, message: gone } }
@@ -851,7 +873,7 @@ export class AcpHub extends DurableObject<Env> {
       if (key) {
         for (const o of this.bridges()) {
           if (o.t.id === t.id || o.t.link !== t.link || agentPlaceKey(o.t.link, o.t.meta) !== key) continue;
-          if ((takeover && (o.t.meta?.child === true || o.t.meta?.starter === true)) || Date.now() - Math.max(o.t.seen || 0, o.t.at) > 75_000) {
+          if ((takeover && (o.t.meta?.child === true || o.t.meta?.starter === true)) || Date.now() - this.lastSeen(o.ws, o.t) > 75_000) {
             // a newer run took this folder's place: the old one ends for good (a final code, and its run is stopped, so a
             // process that wakes up later and reconnects is told the run ended instead of taking the place back)
             this.retire(o.ws, CLOSE.newerRun, 'Replaced by a newer run in this folder.'); gone.push(teamPlace(o.t.link, o.t.meta));
@@ -1010,7 +1032,7 @@ export class AcpHub extends DurableObject<Env> {
         } while (cursor);
       } catch { /* best-effort R2 cleanup */ }
     }
-    this.teamCache.clear(); this.teamLoads.clear(); this.teamStore.reset(); this.teamLocks.clear(); this.plgLock.clear(); this.plgCache = null;
+    this.teamCache.clear(); this.teamLoads.clear(); this.teamStore.reset(); this.teamLocks.clear(); this.lastActivityNote.clear(); this.plgLock.clear(); this.plgCache = null;
     await this.ctx.storage.deleteAlarm().catch(() => {});
     await this.ctx.storage.deleteAll();
   }
@@ -1068,22 +1090,31 @@ export class AcpHub extends DurableObject<Env> {
       await this.ctx.storage.deleteAlarm().catch(() => {});
       return;
     }
-    await this.scheduleAlarm(team);
+    await this.scheduleAlarm(place, team);
   }
   /** The alarm runs at a team's next deadline, and at least every minute while its members have tasks (so a member that
    *  went quiet is noticed even when nothing else happens). */
-  private async scheduleAlarm(team: Team.Team) {
-    const due = Team.nextDeadline(team), open = Team.hasActive(team);
+  private async scheduleAlarm(place: string, team: Team.Team) {
+    const due = Team.nextDeadline(team, this.live(place)), open = Team.hasActive(team);
     const at = Math.min(due ?? Infinity, open ? Date.now() + 60_000 : Infinity);
-    if (Number.isFinite(at)) { const cur = await this.ctx.storage.getAlarm(); if (!cur || cur > at) await this.ctx.storage.setAlarm(at); }
+    await this.armAlarm(at);
   }
   /** Output from an agent's session: a sign that the task it runs is moving. Written down every few minutes, not per
    *  message; a task with none for Team.STALL_MIN minutes ends as stuck (the sweep). */
   private async noteActivity(t: Tag, sessionId: unknown) {
     const place = teamPlace(t.link, t.meta), key = memberKey(t.meta);
-    if (!place || !key || !(await this.teamOn(place))) return;
+    if (!place || !key) return;
+    const actKey = `${place}|${key}|${typeof sessionId === 'string' ? sessionId : ''}`;
+    const nowMs = Date.now();
+    if (nowMs - (this.lastActivityNote.get(actKey) || 0) < ACTIVITY_NOTE_MS) return;
+    if (!(await this.teamOn(place))) return;
+    if (this.lastActivityNote.size >= 500) {
+      const oldest = this.lastActivityNote.keys().next().value;
+      if (oldest !== undefined) this.lastActivityNote.delete(oldest);
+    }
+    this.lastActivityNote.set(actKey, nowMs);
     const saved = await this.withTeam(place, async (team) => {
-      if (!Team.taskActivity(team, key, Date.now(), sessionId)) return false;
+      if (!Team.taskActivity(team, key, nowMs, sessionId)) return false;
       await this.saveTeam(place, team);
       return true;
     }).catch(() => false);
@@ -1092,7 +1123,7 @@ export class AcpHub extends DurableObject<Env> {
   /** The agents connected now in a place, as the rules see them. Sockets closing in this turn, and bridges that went quiet
    *  (a computer asleep leaves its socket behind for a while), are left out. */
   private live(place: string, without?: WebSocket): (Team.Live & { ws: WebSocket })[] {
-    return this.bridges().filter((b) => b.ws !== without && !this.stale(b.t) && b.t.meta && teamPlace(b.t.link, b.t.meta) === place && memberKey(b.t.meta)).map((b) => ({
+    return this.bridges().filter((b) => b.ws !== without && !this.stale(b.ws, b.t) && b.t.meta && teamPlace(b.t.link, b.t.meta) === place && memberKey(b.t.meta)).map((b) => ({
       ws: b.ws, bridge: b.t.id, key: memberKey(b.t.meta)!, agent: String(b.t.meta!.agent || 'Agent'), agentId: String(b.t.meta!.agentId || ''), caps: b.t.caps || [], team: b.t.meta!.team === true, at: b.t.at,
       ready: b.t.meta!.ready !== false, ...(b.t.meta!.child === true ? { child: true } : {}),
     }));
@@ -1197,9 +1228,9 @@ export class AcpHub extends DurableObject<Env> {
   }
   async alarm(): Promise<void> {
     const uid = await this.ctx.storage.get<string>('uid').catch(() => null);
-    if (uid) await this.maybeCheck(uid);
+    if (uid && (this.views().length > 0 || this.bridges().length > 0)) await this.maybeCheck(uid);
     // bridges that went quiet are let go: their teams see them away, and their tasks end after the grace period
-    const quiet = this.bridges().filter((b) => this.stale(b.t));
+    const quiet = this.bridges().filter((b) => this.stale(b.ws, b.t));
     for (const b of quiet) this.retire(b.ws, 4008, 'Gone quiet');
     if (quiet.length) { this.announce(); await this.syncTeams(quiet.map((b) => teamPlace(b.t.link, b.t.meta))); }
     const places = await this.teamStore.places();
@@ -1210,16 +1241,17 @@ export class AcpHub extends DurableObject<Env> {
       const fx = await this.withTeam(place, async (team) => {
         const live = this.live(place), now = Date.now();
         const before = waitingIds(team);
+        const joined = live.length ? Team.join(team, live, now) : false;
         const ended = Team.sweep(team, live, now);
         // a proposal that expired, or an agent it started that was not ready in time (the next one starts then)
         const recruited = Recruit.recruitSweep(team, live, now);
         const planned = recruited ? this.planRecruit(place, team, live, now) : { changed: false, sends: [] as RecruitSend[] };
-        if (ended.tasks.length || ended.turns.length || recruited || planned.changed) {
+        if (joined || ended.tasks.length || ended.turns.length || recruited || planned.changed) {
           await this.saveTeam(place, team);
         }
-        const dl = Math.min(Team.nextDeadline(team) ?? Infinity, Team.hasActive(team) ? Date.now() + 60_000 : Infinity);
+        const dl = Math.min(Team.nextDeadline(team, live) ?? Infinity, Team.hasActive(team) ? Date.now() + 60_000 : Infinity);
         return {
-          changed: !!(ended.tasks.length || ended.turns.length || recruited || planned.changed),
+          changed: !!(joined || ended.tasks.length || ended.turns.length || recruited || planned.changed),
           endedTasks: ended.tasks,
           endedTurns: ended.turns.map((x) => x.turn),
           readyTasks: [...team.tasks.filter((x) => before.has(x.id) && x.status === 'queued')],
@@ -1240,7 +1272,7 @@ export class AcpHub extends DurableObject<Env> {
     const nextUpload = await this.pruneUploads().catch(() => Infinity);
     next = Math.min(next, nextUpload);
     if (this.views().length > 0 || this.bridges().length > 0) next = Math.min(next, Date.now() + CHECK_MS);
-    if (Number.isFinite(next)) { const cur = await this.ctx.storage.getAlarm(); if (!cur || cur > next) await this.ctx.storage.setAlarm(next); }
+    await this.armAlarm(next);
     if (touched.length) await this.publish(touched);
   }
 
@@ -1464,7 +1496,7 @@ export class AcpHub extends DurableObject<Env> {
 
   // ----- recruiting: the lead proposes members, the creator approves, the hub starts them (src/acp-recruit.ts) ----------
   /** Agents connected on the account now (a folder's starter runs none). */
-  private agentCount() { return this.bridges().filter((x) => !this.isStarter(x.t) && !this.stale(x.t)).length; }
+  private agentCount() { return this.bridges().filter((x) => !this.isStarter(x.t) && !this.stale(x.ws, x.t)).length; }
   private regCache: { at: number; agents: Map<string, string> } | null = null;
   /** The agents a proposal may name: the registry's, as this site serves it (cached for an hour). In local development
    *  (DEV_MAIL), also the test catalog's agents the lead's bridge names, which the bridge itself checks again on launch. */
@@ -1480,7 +1512,7 @@ export class AcpHub extends DurableObject<Env> {
   }
   /** The folder's bridge that starts agents: its workbench (starter), else an agent started from a terminal there. */
   private launcherOf(place: string) {
-    const here = this.bridges().filter((b) => b.t.accepted && !this.stale(b.t) && teamPlace(b.t.link, b.t.meta) === place);
+    const here = this.bridges().filter((b) => b.t.accepted && !this.stale(b.ws, b.t) && teamPlace(b.t.link, b.t.meta) === place);
     return here.find((b) => this.isStarter(b.t)) || here.find((b) => b.t.meta?.launch === true) || null;
   }
   /**

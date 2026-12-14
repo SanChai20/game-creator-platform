@@ -74,7 +74,11 @@ export class BridgeCore {
     this.systemPrompt = o.systemPrompt || '';
     // how long an agent may take to open a conversation from an earlier run again before the message is given back
     this.loadTimeout = o.loadTimeout ?? 60_000;
-    this.send = o.send;                   // (msg) => void, to the relay
+    this.updateFlushMs = Number(o.updateFlushMs) > 0 ? Number(o.updateFlushMs) : 0;
+    this._sendRaw = o.send;
+    this._pendingUpdate = null;
+    this._updateTimer = null;
+    this.send = (msg) => { this.flushUpdate(); this._sendRaw(msg); };   // (msg) => void, to the relay
     this.log = o.log || (() => {});
     this.spawn = o.spawn || nodeSpawn;
     this.platform = o.platform || process.platform;
@@ -351,7 +355,7 @@ export class BridgeCore {
     if (this.platform === 'win32' && p.pid) { try { this.spawn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on?.('error', () => {}); } catch { /* gone */ } }
     try { p.kill(); } catch { /* gone */ }
   }
-  stop() { this.closed = true; clearInterval(this.devTimer); this.library?.close?.(); this.ext?.stop(); this.endWatch(); this.kill(); this.team?.onExit('The workbench stopped.'); this.persist(true); }
+  stop() { this.closed = true; this.flushUpdate(); clearInterval(this.devTimer); this.library?.close?.(); this.ext?.stop(); this.endWatch(); this.kill(); this.team?.onExit('The workbench stopped.'); this.persist(true); }
   /** Start again; with force, also when the agent is still running (a start that looks stuck). */
   async restart(force = false) {
     // two presses of Retry (or two pages) start it once (B-13)
@@ -522,6 +526,36 @@ export class BridgeCore {
     this.record(id, u);
   }
 
+  /** Flushes any buffered streaming transcript chunk before non-chunk messages or bridge shutdown. */
+  flushUpdate() {
+    if (this._updateTimer) { clearTimeout(this._updateTimer); this._updateTimer = null; }
+    const u = this._pendingUpdate;
+    if (!u) return;
+    this._pendingUpdate = null;
+    this._sendRaw(u);
+  }
+
+  /** Coalesces rapid consecutive text chunks into a single update frame when `updateFlushMs` > 0. */
+  _emitUpdate(msg) {
+    if (!this.updateFlushMs) { this._sendRaw(msg); return; }
+    const isStreamChunk = CHUNKS.has(msg.entry.sessionUpdate) && msg.entry.content?.type === 'text' && !msg.entry._final;
+    const p = this._pendingUpdate;
+    if (isStreamChunk && msg.merge && p && p.sessionId === msg.sessionId && p.entry._id === msg.entry._id && p.entry.sessionUpdate === msg.entry.sessionUpdate && p.entry.content?.type === 'text') {
+      p.entry.content.text += msg.entry.content.text;
+      p.seq = msg.seq;
+      p.entry._seq = msg.seq;
+      return;
+    }
+    this.flushUpdate();
+    if (isStreamChunk) {
+      this._pendingUpdate = { ...msg, entry: { ...msg.entry, content: { ...msg.entry.content } } };
+      this._updateTimer = setTimeout(() => this.flushUpdate(), this.updateFlushMs);
+      this._updateTimer.unref?.();
+    } else {
+      this._sendRaw(msg);
+    }
+  }
+
   /** Adds an entry to a session's transcript and sends it to every view. Text chunks of one message are merged. */
   record(sessionId, entry) {
     const s = this.session(sessionId);
@@ -548,7 +582,7 @@ export class BridgeCore {
       s.trimmedSeq = Math.max(s.trimmedSeq || 0, gone._seq || 0);
     }
     s.updatedAt = Date.now();
-    this.send({ type: 'update', sessionId, seq, entry: { ...entry, _id: id, _seq: seq }, ...(merge ? { merge: true } : {}) });
+    this._emitUpdate({ type: 'update', sessionId, seq, entry: { ...entry, _id: id, _seq: seq }, ...(merge ? { merge: true } : {}) });
     this.persist();
     this.team?.onRecord(sessionId, entry);
   }

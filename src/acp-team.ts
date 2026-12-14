@@ -972,8 +972,8 @@ export function sweep(team: Team, live: Live[], now: number): Swept {
   for (const k of Object.keys(team.offlineSince)) if (!hasOpenWork(team, k)) delete team.offlineSince[k];
   return { tasks, turns };
 }
-/** The next moment sweep() has something to do, or null. */
-export function nextDeadline(team: Team): number | null {
+/** The next moment sweep() or auto-lead rotation has something to do, or null. */
+export function nextDeadline(team: Team, live?: Live[]): number | null {
   let at = Infinity;
   const off = (k: string) => { const t = team.offlineSince[k]; if (t) at = Math.min(at, t + OFFLINE_GRACE_MS); };
   for (const x of team.tasks) if (ACTIVE.has(x.status)) {
@@ -983,8 +983,15 @@ export function nextDeadline(team: Team): number | null {
     off(x.to);
   }
   for (const { turn } of openTurns(team)) { at = Math.min(at, turn.deadline + 1); off(turn.to); }
-  if (team.lead && team.leadAuto && team.members[team.lead]?.offlineAt) {
-    at = Math.min(at, team.members[team.lead].offlineAt! + LEAD_GRACE_MS + 1);
+  const leadOff = team.lead && team.leadAuto && !team.tasks.some((x) => OPEN.has(x.status)) && !openTurns(team).length
+    ? team.members[team.lead]?.offlineAt
+    : undefined;
+  if (leadOff !== undefined) {
+    const canRotate = !live || (
+      !live.some((l) => l.key === team.lead && l.team && isReady(l))
+      && team.order.some((k) => k !== team.lead && live.some((l) => l.key === k && l.team && isReady(l)))
+    );
+    if (canRotate) at = Math.min(at, leadOff + LEAD_GRACE_MS + 1);
   }
   at = Math.min(at, recruitDeadline(team) ?? Infinity);
   return Number.isFinite(at) ? at : null;

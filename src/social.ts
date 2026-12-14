@@ -48,6 +48,13 @@ export class SocialHub extends DurableObject<Env> {
   private prof: Prof | null = null;
   private cache: Record<string, { p: Presence; at: number }> | null = null;
 
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    if (typeof ctx.setWebSocketAutoResponse === 'function' && typeof WebSocketRequestResponsePair === 'function') {
+      ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}'));
+    }
+  }
+
   private pages(): { ws: WebSocket; p: Page }[] {
     return this.ctx.getWebSockets().map((ws) => ({ ws, p: ws.deserializeAttachment() as Page })).filter((x) => x.p && x.p.uid);
   }
@@ -83,6 +90,22 @@ export class SocialHub extends DurableObject<Env> {
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
     if (!uid || (await this.me(uid)) !== uid) { pair[1].close(4000, 'Bad request'); return new Response(null, { status: 101, webSocket: pair[0] }); }
+    const rawProf = q.get('prof');
+    if (rawProf) {
+      try {
+        const p = JSON.parse(rawProf) as Partial<Prof>;
+        if (p && typeof p.status === 'string' && typeof p.invites_from === 'string') {
+          const nextProf: Prof = { status: p.status, show_game: Number(p.show_game) ? 1 : 0, joinable: Number(p.joinable) ? 1 : 0, invites_from: p.invites_from };
+          const cur = this.prof ?? (await this.ctx.storage.get<Prof>('prof')) ?? null;
+          if (!cur || cur.status !== nextProf.status || cur.show_game !== nextProf.show_game || cur.joinable !== nextProf.joinable || cur.invites_from !== nextProf.invites_from) {
+            this.prof = nextProf;
+            await this.ctx.storage.put('prof', nextProf);
+          } else {
+            this.prof = cur;
+          }
+        }
+      } catch { /* ignore malformed prof */ }
+    }
     if (this.pages().length >= 20) { const oldest = this.pages().sort((a, b) => a.p.at - b.p.at)[0]; try { oldest.ws.close(4003, 'Too many pages open'); } catch { /* closed */ } }
     const page: Page = { uid, login, vis: q.get('vis') !== '0', hidAt: q.get('vis') === '0' ? Date.now() : null, at: Date.now(), act: null, actAt: 0 };
     pair[1].serializeAttachment(page);

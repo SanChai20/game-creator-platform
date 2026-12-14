@@ -505,7 +505,7 @@ function subscribe(f: Listener) {
     window.addEventListener('online', onWake);
   }
   if (!ws && conn !== 'unavailable') { clearTimeout(timer); open(); }
-  if (!ping) ping = window.setInterval(sendPing, 25_000);
+  if (!ping) ping = window.setInterval(sendPing, 45_000);
   return () => {
     listeners.delete(f); users--;
     if (users) return;

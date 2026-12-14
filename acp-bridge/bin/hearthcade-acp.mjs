@@ -321,6 +321,8 @@ if (!starter) core = new BridgeCore({
   clientInfo: { name: 'hearthcade-workbench', title: 'HearthCade Workbench', version: PKG.version },
   store, storeKey: agent.id === 'custom' ? 'custom-' + agent.name : `${agent.id}#${instance}`,
   send: sendWs,
+  // updateFlushMs coalesces rapid streaming text chunks into ~75ms batches to reduce WebSocket DO relay requests.
+  updateFlushMs: 75,
   // recruiting: the lead's team_candidates reads the catalog, and each agent that starts is remembered as one that works here
   team: { catalog: () => CATALOG }, noteSeen: true,
   log: (who, line) => { if (who === 'agent' && !verbose) return; say(dim(`${who === 'agent' ? agent.name : 'bridge'} │ `) + line); },
@@ -345,7 +347,7 @@ let attempt = 0, stopping = false, accepted = false, full = false;
 /** The workbench let the current connection in (accepted is whether it ever did, for what the terminal says). */
 let admitted = false;
 let starterFeaturesOff = [];
-const PING_EVERY_MS = 25_000;
+const PING_EVERY_MS = 40_000;
 const NO_REPLY_MS = 3 * PING_EVERY_MS;
 function connect() {
   // Node's WebSocket fires only "error", never "close", when the connection cannot open (server down or restarting),
