@@ -6,6 +6,7 @@
   "account_id": "a659b71fbdcc5e9023f24bd247b76933",
   "main": "../src/runtime/outbound-worker.js",
   "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": false,
   "observability": { "enabled": true }
 }

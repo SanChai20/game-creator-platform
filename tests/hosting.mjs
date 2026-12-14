@@ -9,6 +9,18 @@ import {
 } from '../src/hosting.ts';
 import { dispatchGame, dispatchOptions } from '../src/dispatch.ts';
 import outbound, { outboundDecision } from '../src/runtime/outbound-worker.js';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { register } from 'node:module';
+
+const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }');
+register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
+export async function resolve(s, c, n) { return s === 'cloudflare:workers' ? { url: ${JSON.stringify(shim)}, shortCircuit: true } : n(s, c); }
+export async function load(u, c, n) { return u.startsWith('file:') && u.endsWith('.json') && !c.importAttributes?.type ? { format: 'module', source: 'export default ' + await readFile(new URL(u), 'utf8'), shortCircuit: true } : n(u, c); }`));
+register('./ts-hook.mjs', import.meta.url);
+globalThis.Cloudflare ??= { compatibilityFlags: { global_fetch_strictly_public: true } };
+const { deployGame } = await import('../src/deploy.ts');
+const { GameOutbound } = await import('../src/index.ts');
 
 const cfg = (o = {}) => ({ DEPLOY_DRIVER: 'cloudflare', ...o });
 
@@ -105,7 +117,7 @@ const S = { game_cpu_ms: 40, game_subrequests: 0, game_blocked_hosts: 'evil.test
 test('dispatch passes the limits, and outbound params only when an outbound Worker is bound', () => {
   assert.deepEqual(dispatchOptions({}, S, route, 'https://p.test'), { limits: { cpuMs: 40 } });
   assert.deepEqual(dispatchOptions({ GAME_OUTBOUND: '1' }, { ...S, game_cpu_ms: 0 }, route, 'https://p.test'), {
-    outbound: { gcp: { game: 'abc123', env: 'live', script: 'gcp-abc123-live', platform: 'https://p.test', blocked: ['evil.test', 'bad.test'] } },
+    outbound: { gcp: { game: 'abc123', env: 'live', script: 'gcp-abc123-live', platform: 'https://p.test', blocked: ['evil.test', 'bad.test'], creator: 'https://creator.p.test', admin: 'https://admin.p.test', www: 'https://www.p.test' } },
   });
   assert.deepEqual(outboundParams(route, 'https://p.test', '').blocked, []);
 });
@@ -149,5 +161,127 @@ test('outbound Worker: refuses blocked calls, stamps the real game on platform c
     assert.equal(sent[0].headers.get('x-gcp-game'), 'abc123');
     await outbound.fetch(new Request('https://api.example.com/'), env);
     assert.equal(sent.length, 2);
+  } finally { globalThis.fetch = real; }
+});
+
+test('outbound policy blocks non-public platform hosts (creator, admin, www) and sibling games (*.hearthcade.app)', () => {
+  const opts = dispatchOptions(
+    { GAME_OUTBOUND: '1', PUBLIC_ORIGIN: 'https://hearthcade.com', CREATOR_ORIGIN: 'https://creator.hearthcade.com', ADMIN_ORIGIN: 'https://admin.hearthcade.com', GAME_HOST: 'hearthcade.app' },
+    { ...S, game_cpu_ms: 0 },
+    route,
+    'https://hearthcade.com',
+  );
+  const p = opts.outbound.gcp;
+  for (const blocked of [
+    'https://creator.hearthcade.com/api/me',
+    'https://creator.hearthcade.com/api/rt/server-store',
+    'https://admin.hearthcade.com/',
+    'https://admin.hearthcade.com/api/admin/settings',
+    'https://admin.hearthcade.com/api/rt/server-store',
+    'https://www.hearthcade.com/',
+    'https://www.hearthcade.com/api/rt/server-store',
+    'https://gcp-other1-live.hearthcade.app/',
+    'https://gcp-other1-live.hearthcade.app/api/state',
+    'https://hearthcade.com/api/admin/settings',
+    'https://hearthcade.com/authorize',
+  ]) {
+    assert.equal(outboundDecision(blocked, p).allow, false, blocked);
+  }
+  assert.deepEqual(outboundDecision('https://hearthcade.com/api/rt/server-store', p), { allow: true, platform: true });
+  assert.equal(outboundDecision('https://api.example.com/v1/data', p).allow, true);
+});
+
+test('outbound Worker and GameOutbound block 302 redirects to blocked hosts or admin host, and strip auth on cross-origin redirects', async () => {
+  const real = globalThis.fetch;
+  const gcp = dispatchOptions(
+    { GAME_OUTBOUND: '1', PUBLIC_ORIGIN: 'https://hearthcade.com', CREATOR_ORIGIN: 'https://creator.hearthcade.com', ADMIN_ORIGIN: 'https://admin.hearthcade.com', GAME_HOST: 'hearthcade.app' },
+    { ...S, game_cpu_ms: 0 },
+    route,
+    'https://hearthcade.com',
+  ).outbound.gcp;
+  const gw = new GameOutbound({ props: gcp, waitUntil() {}, passThroughOnException() {} }, {});
+
+  try {
+    for (const target of ['https://evil.test/steal', 'https://admin.hearthcade.com/api/admin/settings', 'https://creator.hearthcade.com/api/me', 'https://www.hearthcade.com/', 'https://gcp-other1-live.hearthcade.app/api/x']) {
+      const seen = [];
+      globalThis.fetch = async (input) => {
+        const u = typeof input === 'string' ? input : input.url;
+        seen.push(u);
+        return new Response(null, { status: 302, headers: { location: target } });
+      };
+      for (const res of [
+        await outbound.fetch(new Request('https://api.example.com/hop'), { gcp }),
+        await gw.fetch(new Request('https://api.example.com/hop')),
+      ]) {
+        assert.equal(res.status, 403, target);
+        assert.equal((await res.json()).code, 'outbound_blocked', target);
+      }
+      assert.deepEqual(seen, ['https://api.example.com/hop', 'https://api.example.com/hop'], `never followed redirect to ${target}`);
+    }
+
+    // Legitimate cross-origin 302 succeeds and strips Authorization / Cookie headers
+    const hops = [];
+    globalThis.fetch = async (input, init) => {
+      const req = input instanceof Request ? input : new Request(input, init);
+      hops.push({ url: req.url, auth: req.headers.get('authorization'), cookie: req.headers.get('cookie') });
+      if (req.url === 'https://api.example.com/start') return new Response(null, { status: 302, headers: { location: 'https://cdn.example.com/next' } });
+      return new Response('ok', { status: 200 });
+    };
+    const ok = await gw.fetch(new Request('https://api.example.com/start', { headers: { authorization: 'Bearer secret', cookie: 's=1' } }));
+    assert.equal(ok.status, 200);
+    assert.equal(await ok.text(), 'ok');
+    assert.equal(hops.length, 2);
+    assert.equal(hops[1].auth, null);
+    assert.equal(hops[1].cookie, null);
+  } finally { globalThis.fetch = real; }
+});
+
+test('server/match.js under shared mode narrows route to /__gcp/match* and stubs server/index.js', async () => {
+  const sql = new DatabaseSync(':memory:');
+  const dir = new URL('../migrations/', import.meta.url);
+  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  const stmt = (q, args = []) => ({
+    bind: (...a) => stmt(q, a),
+    first: async () => sql.prepare(q).get(...args) ?? null,
+    all: async () => ({ results: sql.prepare(q).all(...args) }),
+    run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
+  });
+  const DB = { prepare: (q) => stmt(q), batch: async (l) => Promise.all(l.map((s) => s.run())), sql };
+  const t = Date.now();
+  sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u1', 'u@x', 'U', '', 'user', 'active', ?)").run(t);
+  sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, created_at, updated_at) VALUES ('abc123', 'u1', 'slug', 'Title', 'draft', ?, ?)").run(t, t);
+
+  const files = new Map([
+    ['v/abc123/1/server/index.js', 'export default { async fetch() { return new Response("leaked"); } };\n'],
+    ['v/abc123/1/server/match.js', 'export default { init() { return {}; } };\n'],
+  ]);
+  const env = {
+    DB, DEPLOY_DRIVER: 'shared', GAME_HOST: 'hearthcade.app', GAME_ZONE_ID: 'z1', CF_API_TOKEN: 'cf-tok', CF_ACCOUNT_ID: 'cf-acct', SESSION_SECRET: 'sec',
+    FILES: { get: async (k) => files.has(k) ? { arrayBuffer: async () => new TextEncoder().encode(files.get(k)).buffer } : null },
+  };
+  const calls = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    let body = init.body;
+    if (body instanceof FormData) {
+      const serverIndex = body.get('server/index.js');
+      const serverMatch = body.get('server/match.js');
+      body = { serverIndex: serverIndex ? await serverIndex.text() : null, serverMatch: serverMatch ? await serverMatch.text() : null };
+    }
+    calls.push({ method: init.method || 'GET', url: u, body });
+    if (u.includes('/workers/services/')) return Response.json({ success: true, result: null }, { status: 404 });
+    if ((init.method || 'GET') === 'GET' && u.endsWith('/workers/routes')) return Response.json({ success: true, result: [] });
+    return Response.json({ success: true, result: { id: 'ok' } });
+  };
+  try {
+    await deployGame(env, 'https://hearthcade.com', { id: 'abc123', owner_id: 'u1', slug: 'slug', title: 'Title' }, { project_id: 'abc123', n: 1, manifest: '{}', files: JSON.stringify([{ path: 'index.html' }, { path: 'server/index.js' }, { path: 'server/match.js' }]) }, 'live');
+    const put = calls.find((c) => c.method === 'PUT' && c.url.includes('/workers/scripts/gcp-abc123-live'));
+    assert.ok(put, 'match Worker uploaded');
+    assert.equal(put.body.serverIndex, 'export default null;\n');
+    assert.match(put.body.serverMatch, /init\(\)/);
+    const routeReq = calls.find((c) => c.method === 'POST' && c.url.endsWith('/zones/z1/workers/routes'));
+    assert.ok(routeReq, 'zone route created');
+    assert.equal(JSON.parse(routeReq.body).pattern, 'gcp-abc123-live.hearthcade.app/__gcp/match*');
   } finally { globalThis.fetch = real; }
 });

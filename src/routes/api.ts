@@ -21,7 +21,8 @@ import { CODE_TTL_MS, CONFIRM_WINDOW_MS, checkCode, confirmWindowFor, cleanName,
 import { ALGS, PASSKEY_CHALLENGE_TTL_MS, passkeyName, verifyAssertion, verifyRegistration, type AssertionJSON, type RegistrationJSON } from '../passkey';
 import { sendAuthMail } from '../auth-mail';
 import { handoffSite, issueHandoff, redeemHandoff, dropHandoff } from '../handoff';
-import { hasStrongFactor, requireMfa, requireMfaIfStrong } from '../mfa';
+import { mfaRequiredError, requireConfirmed, requireMfa, requireMfaIfStrong, stepUpByFactor } from '../mfa';
+export { requireConfirmed, stepUpByFactor };
 import { authFeature } from '../auth-feature';
 import { pageLang } from '../consent-text';
 import { CHECKOUT_LOCALE, sellerNote } from '../checkout-text';
@@ -431,8 +432,8 @@ api.post('/auth/passkey/login', async (c) => {
 });
 
 api.post('/auth/logout', async (c) => {
-  const site = c.get('site'), t = sessionToken(c.req.raw, site), u = c.get('user');
-  if (t) await c.env.DB.prepare('DELETE FROM sessions WHERE id = ?').bind(await sha256(t)).run();
+  const site = c.get('site'), sessionSite = site === 'admin' ? 'admin' : 'app', t = sessionToken(c.req.raw, site), u = c.get('user');
+  if (t) await c.env.DB.prepare('DELETE FROM sessions WHERE id = ? AND site = ?').bind(await sha256(t), sessionSite).run();
   // the friends connection of this sign-in closes now, so this browser goes offline at once (src/social.ts)
   if (t && u && c.env.SOCIAL) await socialHub(c.env, u.id).closeLogin(await sha256(t)).catch(() => {});
   // and so do its workbench pages (src/acp.ts)
@@ -497,28 +498,21 @@ api.post('/guest-progress', async (c) => {
 // owner chose the emailed code on the account page (users.step_up = 'email'; sanchai, 2026-12-14): its sign-in counts only
 // if it passed two-factor or used a passkey (sessions.mfa_at), and the web app answers mfa_required with the second-factor
 // dialog. The admin site keeps its own rules (src/routes/admin.ts).
-export async function stepUpByFactor(c: Ctx): Promise<boolean> {
-  const u = requireUser(c);
-  return c.get('site') !== 'admin' && u.step_up !== 'email' && (await hasStrongFactor(c.env, u));
-}
-export async function requireConfirmed(c: Ctx) {
-  if (await stepUpByFactor(c)) return requireMfa(c);
-  if (!(await confirmedUntil(c.env, await loginIdOf(c.req.raw, c.get('site')), now(), confirmWindowFor(c.get('site'))))) throw new AppError(403, 'Confirm it is you first.', 'confirm_required');
-}
 /** Ends every sign-in of this account except the one making the request. */
 async function endOtherSessions(c: Ctx, userId: string) {
-  const mine = await loginIdOf(c.req.raw, c.get('site'));
-  const ended = (await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND id != ?').bind(userId, mine || '').run()).meta.changes || 0;
+  const site = c.get('site'), sessionSite = site === 'admin' ? 'admin' : 'app';
+  const mine = await loginIdOf(c.req.raw, site);
+  const ended = (await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND site = ? AND id != ?').bind(userId, sessionSite, mine || '').run()).meta.changes || 0;
   // the workbench pages of those sign-ins close now too (src/acp.ts)
   await acpControl(c.env, userId)?.endOtherLogins(mine).catch(() => {});
   return ended;
 }
 
 api.get('/account', async (c) => {
-  const u = requireUser(c), mine = await loginIdOf(c.req.raw, c.get('site')), t = now();
+  const u = requireUser(c), site = c.get('site'), sessionSite = site === 'admin' ? 'admin' : 'app', mine = await loginIdOf(c.req.raw, site), t = now();
   const [rows, sessTot, keys, v] = await Promise.all([
-    c.env.DB.prepare('SELECT id, created_at, ua, method FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 50').bind(u.id, t).all<{ id: string; created_at: number; ua: string; method: string | null }>(),
-    c.env.DB.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND expires_at > ?').bind(u.id, t).first<{ n: number }>(),
+    c.env.DB.prepare('SELECT id, created_at, ua, method FROM sessions WHERE user_id = ? AND site = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 50').bind(u.id, sessionSite, t).all<{ id: string; created_at: number; ua: string; method: string | null }>(),
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND site = ? AND expires_at > ?').bind(u.id, sessionSite, t).first<{ n: number }>(),
     c.env.DB.prepare('SELECT id, name, created_at, last_used_at FROM passkeys WHERE user_id = ? ORDER BY created_at').bind(u.id).all<{ id: string; name: string; created_at: number; last_used_at: number | null }>(),
     c.env.DB.prepare('SELECT email_verified_at FROM users WHERE id = ?').bind(u.id).first<{ email_verified_at: number | null }>(),
   ]);
@@ -527,7 +521,7 @@ api.get('/account', async (c) => {
     sessions: rows.results.map((r) => ({ created_at: r.created_at, ua: r.ua || '', method: r.method || null, current: r.id === mine })),
     sessions_total: sessTot?.n || 0,
     passkeys: keys.results,
-    confirmed_until: await confirmedUntil(c.env, mine, t, confirmWindowFor(c.get('site'))),
+    confirmed_until: await confirmedUntil(c.env, mine, t, confirmWindowFor(site)),
     delete_blocker: await deleteBlocker(c.env, u),
     two_factor: await twoFactorState(c.env, u.id),
     step_up: u.step_up === 'email' ? 'email' : 'factor',
@@ -547,12 +541,12 @@ api.put('/account/step-up', async (c) => {
 });
 
 api.get('/account/sessions', async (c) => {
-  const u = requireUser(c), mine = await loginIdOf(c.req.raw, c.get('site')), t = now();
+  const u = requireUser(c), site = c.get('site'), sessionSite = site === 'admin' ? 'admin' : 'app', mine = await loginIdOf(c.req.raw, site), t = now();
   const pg = parsePage((k) => c.req.query(k), 10, 50);
   const [rows, tot] = await Promise.all([
-    c.env.DB.prepare('SELECT id, created_at, ua, method FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
-      .bind(u.id, t, pg.limit, pg.offset).all<{ id: string; created_at: number; ua: string; method: string | null }>(),
-    c.env.DB.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND expires_at > ?').bind(u.id, t).first<{ n: number }>(),
+    c.env.DB.prepare('SELECT id, created_at, ua, method FROM sessions WHERE user_id = ? AND site = ? AND expires_at > ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
+      .bind(u.id, sessionSite, t, pg.limit, pg.offset).all<{ id: string; created_at: number; ua: string; method: string | null }>(),
+    c.env.DB.prepare('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND site = ? AND expires_at > ?').bind(u.id, sessionSite, t).first<{ n: number }>(),
   ]);
   return c.json({
     sessions: rows.results.map((r) => ({ created_at: r.created_at, ua: r.ua || '', method: r.method || null, current: r.id === mine })),
@@ -563,6 +557,7 @@ api.get('/account/sessions', async (c) => {
 // Confirming it is you: a code to the account's email, or one of its passkeys. Either keeps this sign-in confirmed for ten minutes.
 api.post('/account/confirm/send', async (c) => {
   const u = requireUser(c);
+  if (await stepUpByFactor(c)) throw mfaRequiredError(u);
   await rateLimit(c.env, 'confirmmail:' + u.id, 5, 900);
   const { handle, code } = await startCode(c.env, 'confirm', u.email, u.id);
   if (!(await sendAuthMail(c.env, u.email, pageLang(c.req.raw), { kind: 'confirm_code', name: u.name, code: code! }))) throw emailFailed();
@@ -570,6 +565,7 @@ api.post('/account/confirm/send', async (c) => {
 });
 api.post('/account/confirm', async (c) => {
   const u = requireUser(c), b = await c.req.json<{ challenge?: string; code?: string }>().catch(() => ({} as any));
+  if (await stepUpByFactor(c)) throw mfaRequiredError(u);
   await rateLimit(c.env, 'confirmcheck:' + u.id, 20, 900);
   const r = await checkCode(c.env, 'confirm', String(b.challenge || ''), String(b.code || ''));
   if (!r.ok || r.userId !== u.id) throw r.ok || r.reason === 'bad_code'

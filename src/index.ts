@@ -856,17 +856,64 @@ function unlisted(path: string, res: Response): Response {
     does not reach itself over HTTP) and say which game made them, whatever the game's code put in the headers. */
 export class GameOutbound extends WorkerEntrypoint<Env, OutboundParams> {
   async fetch(request: Request): Promise<Response> {
-    const p = this.ctx.props;
+    const raw = this.ctx.props;
+    let sites: { creator?: string; admin?: string } = {};
+    try { sites = resolveSiteOrigins(this.env, new URL(raw.platform || this.env.PUBLIC_ORIGIN || 'https://hearthcade.com')); } catch { /* ignore */ }
+    const p: OutboundParams = {
+      ...raw,
+      creator: this.env.CREATOR_ORIGIN || raw.creator || sites.creator,
+      admin: this.env.ADMIN_ORIGIN || raw.admin || sites.admin,
+      gameHost: this.env.GAME_HOST ? gameHostName(this.env) : raw.gameHost,
+    };
+    const blocked = (url: string, reason?: string) => {
+      console.log(JSON.stringify({ outbound: 'blocked', game: p.game, env: p.env, url: String(url || '').split('?')[0], reason }));
+      return Response.json({ error: reason, code: 'outbound_blocked' }, { status: 403 });
+    };
     const d = outboundDecision(request.url, p);
-    if (!d.allow) {
-      console.log(JSON.stringify({ outbound: 'blocked', game: p.game, env: p.env, url: request.url.split('?')[0], reason: d.reason }));
-      return Response.json({ error: d.reason, code: 'outbound_blocked' }, { status: 403 });
+    if (!d.allow) return blocked(request.url, d.reason);
+    if (d.platform) {
+      const r = new Request(request);
+      r.headers.set('x-gcp-game', String(p.game || ''));
+      r.headers.set('x-gcp-env', String(p.env || ''));
+      return handler.fetch(r, this.env, this.ctx);
     }
-    if (!d.platform) return fetch(request);
-    const r = new Request(request);
-    r.headers.set('x-gcp-game', String(p.game || ''));
-    r.headers.set('x-gcp-env', String(p.env || ''));
-    return handler.fetch(r, this.env, this.ctx);
+    const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
+    let curUrl = request.url;
+    let method = request.method;
+    const headers = new Headers(request.headers);
+    let body: ArrayBuffer | undefined = method !== 'GET' && method !== 'HEAD' && request.body != null ? await request.arrayBuffer() : undefined;
+    for (let hop = 0; ; hop++) {
+      const init: RequestInit = { method, headers, redirect: 'manual' };
+      if (body !== undefined && method !== 'GET' && method !== 'HEAD') init.body = body;
+      const res = await fetch(new Request(curUrl, init));
+      if (!REDIRECT_STATUS.has(res.status)) return res;
+      const loc = res.headers.get('location');
+      if (!loc) return res;
+      try { await res.body?.cancel?.(); } catch { /* ignore */ }
+      if (hop >= 5) return blocked(curUrl, 'Too many redirects.');
+      let next: URL;
+      try { next = new URL(loc, curUrl); } catch { return blocked(loc, 'Bad redirect URL.'); }
+      const nd = outboundDecision(next.href, p);
+      if (!nd.allow || nd.platform) {
+        return blocked(next.href, nd.platform ? 'Redirects to the platform are blocked.' : nd.reason);
+      }
+      if (next.origin !== new URL(curUrl).origin) {
+        headers.delete('authorization');
+        headers.delete('cookie');
+        headers.delete('cookie2');
+        headers.delete('x-gcp-game');
+        headers.delete('x-gcp-env');
+        headers.delete('x-gcp-key');
+        headers.delete('x-gcp-play');
+      }
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === 'POST')) {
+        method = 'GET';
+        body = undefined;
+        headers.delete('content-length');
+        headers.delete('content-type');
+      }
+      curUrl = next.href;
+    }
   }
 }
 

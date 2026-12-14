@@ -43,7 +43,7 @@ function game() {
       if (String(url) === 'https://p/api/rt/server-call') return new Response(null, { status: 204 });   // under the per-player limit
       if (String(url) === 'https://p/api/rt/server-services') {
         // the platform's server-only leaderboard: the player is the one whose request it is (x-gcp-play)
-        const b = JSON.parse(init.body); boards.push({ ...b, caller: !!init.headers['x-gcp-play'] });
+        const b = JSON.parse(init.body); boards.push({ ...b, caller: !!(init.headers?.get ? init.headers.get('x-gcp-play') : init.headers?.['x-gcp-play']) });
         return Response.json({ ok: true, best: b.score, verified: true });
       }
       assert.equal(String(url), 'https://p/api/rt/server-store');

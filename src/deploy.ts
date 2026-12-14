@@ -52,17 +52,18 @@ interface Host extends HostRef { id: string; put(script: string, form: FormData)
 
 /** Standard Workers on per-script routes (<script>.<GAME_HOST>/*) instead of workers.dev, so the game addresses are
     already the ones the dispatch Worker will answer on after the move: players keep the same origin (and its storage). */
-async function ensureRoute(env: Env, routeHost: string, script: string): Promise<void> {
-  try { await cfFetch(env, 'POST', `/zones/${env.GAME_ZONE_ID}/workers/routes`, JSON.stringify({ pattern: `${script}.${routeHost}/*`, script }), JSON_HEADERS); }
+async function ensureRoute(env: Env, routeHost: string, script: string, suffix = '/*'): Promise<void> {
+  try { await cfFetch(env, 'POST', `/zones/${env.GAME_ZONE_ID}/workers/routes`, JSON.stringify({ pattern: `${script}.${routeHost}${suffix}`, script }), JSON_HEADERS); }
   catch (err) { if (!(err instanceof AppError && /already exists|duplicate|10020/i.test(err.message))) throw err; }
 }
-async function removeRoute(env: Env, routeHost: string, script: string): Promise<void> {
+async function removeRoute(env: Env, routeHost: string, script: string, onlySuffix?: string): Promise<void> {
   if (!env.GAME_ZONE_ID) return;
   const routes = await cfFetch(env, 'GET', `/zones/${env.GAME_ZONE_ID}/workers/routes`) as { id: string; pattern: string }[];
-  for (const r of routes || []) if (r.pattern === `${script}.${routeHost}/*`) await cfFetch(env, 'DELETE', `/zones/${env.GAME_ZONE_ID}/workers/routes/${r.id}`);
+  const targets = onlySuffix ? [`${script}.${routeHost}${onlySuffix}`] : [`${script}.${routeHost}/*`, `${script}.${routeHost}/__gcp/match*`];
+  for (const r of Array.isArray(routes) ? routes : []) if (targets.includes(r.pattern)) await cfFetch(env, 'DELETE', `/zones/${env.GAME_ZONE_ID}/workers/routes/${r.id}`);
 }
 
-function host(env: Env, id = hostId(env)): Host {
+function host(env: Env, id = hostId(env), routeSuffix = '/*'): Host {
   const h = parseHostId(id);
   // the shared game host has no script per game: deploying a version there is recording it (src/game-host.ts)
   if (h.kind === 'local' || h.kind === 'shared') return { ...h, id, put: async () => {}, remove: async () => {}, settings: async () => null, migrationTag: async () => null };
@@ -73,7 +74,10 @@ function host(env: Env, id = hostId(env)): Host {
       await cf(env, 'PUT', `${base}/${script}`, form);
       if (h.kind !== 'workers') return;   // a user Worker has no hostname of its own: the dispatch Worker reaches it
       // On GAME_HOST routes the game has no workers.dev address at all; otherwise workers.dev is its address.
-      if (h.routeHost) await ensureRoute(env, h.routeHost, script);
+      if (h.routeHost) {
+        await ensureRoute(env, h.routeHost, script, routeSuffix);
+        if (routeSuffix === '/__gcp/match*') await removeRoute(env, h.routeHost, script, '/*').catch((e) => console.error('legacy route removal failed', script, e));
+      }
       await cf(env, 'POST', `${base}/${script}/subdomain`, JSON.stringify({ enabled: !h.routeHost, previews_enabled: false }), JSON_HEADERS);
     },
     async remove(script) {
@@ -160,13 +164,15 @@ export async function deployGame(env: Env, origin: string, p: Project, v: Versio
   // use the same rules (movement, hit rules) for prediction
   const files = parseJson<{ path: string }[]>(v.files, []).filter((f) => (f.path.startsWith('server/') || f.path.startsWith('shared/')) && /\.m?js$/.test(f.path));
   const hasMatch = files.some((f) => f.path === 'server/match.js');
+  const matchOnly = hasMatch && kind === 'shared';
   // A server-run match is a Durable Object class of the game's own script, so with the shared host such a game still
-  // gets a standard Worker (on its own route under GAME_HOST, which wins over the shared host's wildcard).
-  const h = host(env, hasMatch ? matchHostId(env) : hostId(env));
+  // gets a standard Worker on /__gcp/match* under GAME_HOST (while /api/* goes through the shared host's LOADER + GameOutbound).
+  const h = host(env, hasMatch ? matchHostId(env) : hostId(env), matchOnly ? '/__gcp/match*' : '/*');
   if (h.kind === 'shared') return recordDeploy(env, origin, p, v, e, h, script, hasMatch);
   let tag: string | null = null;
   try { tag = await h.migrationTag(script); }
   catch (err) { if (hasMatch) console.error('reading the migration tag failed; trying with the migration', script, err); }
+  const MATCH_FETCH_LOCK = "\nObject.defineProperty(globalThis, 'fetch', { value: () => Promise.reject(new Error('Outbound fetch is disabled in match Workers.')), writable: false, configurable: false });\n";
   const build = async (setup: ReturnType<typeof matchSetup>) => {
     const form = new FormData();
     form.set('metadata', new Blob([JSON.stringify(scriptMetadata(kind, {
@@ -177,11 +183,12 @@ export async function deployGame(env: Env, origin: string, p: Project, v: Versio
     }))], { type: 'application/json' }));
     const mod = (name: string, src: string | ArrayBuffer) => form.set(name, new File([src], name, { type: 'application/javascript+module' }));
     mod(GAME_MAIN_MODULE, GAME_WORKER_SOURCE);
-    mod('gcp-intrinsics.js', GAME_INTRINSICS_SOURCE);
+    mod('gcp-intrinsics.js', matchOnly ? GAME_INTRINSICS_SOURCE + MATCH_FETCH_LOCK : GAME_INTRINSICS_SOURCE);
     mod('match-core.js', GAME_MATCH_CORE_SOURCE);
-    if (!files.some((f) => f.path === 'server/index.js')) mod('server/index.js', 'export default null;\n');
+    if (matchOnly || !files.some((f) => f.path === 'server/index.js')) mod('server/index.js', 'export default null;\n');
     if (!hasMatch) mod('server/match.js', 'export default null;\n');
     for (const f of files) {
+      if (matchOnly && f.path === 'server/index.js') continue;
       const obj = await env.FILES.get(verKey(p.id, v.n, f.path));
       if (obj) mod(f.path, await obj.arrayBuffer());
     }
@@ -310,11 +317,16 @@ async function fetchGame(env: Env, url: string, init?: RequestInit): Promise<Res
 /** Waits until the deployed Worker answers with the expected version (new hostnames take a little while). */
 export async function waitHealthy(env: Env, url: string, version: number, timeoutMs = 150000): Promise<{ ok: boolean; detail: string }> {
   if (hostKind(env) === 'local') return { ok: true, detail: 'local driver' };
+  let healthPath = '__gcp/health';
+  if (hostKind(env) === 'shared') {
+    const m = matchGameRequest(env, new URL(url));
+    if (m && m.script && parseHostId((await deployedRow(env, m.pid, m.env))?.host).kind === 'workers') healthPath = '__gcp/match/health';
+  }
   const start = Date.now();
   let last = '', good = 0;   // three answers in a row, so one lucky edge location is not mistaken for a finished rollout
   while (Date.now() - start < timeoutMs) {
     try {
-      const r = await fetchGame(env, url + '__gcp/health', { headers: { 'cache-control': 'no-cache' } });
+      const r = await fetchGame(env, url + healthPath, { headers: { 'cache-control': 'no-cache' } });
       if (r.ok) { const j = await r.json<{ version?: number }>().catch(() => ({} as { version?: number })); if (j.version === version) { if (++good >= 3) return { ok: true, detail: `healthy after ${Math.round((Date.now() - start) / 1000)}s` }; await new Promise((r) => setTimeout(r, 1200)); continue; } good = 0; last = `serving version ${j.version}`; }
       else { good = 0; last = `HTTP ${r.status}`; }
     } catch (e) { last = String((e as Error).message || e); }

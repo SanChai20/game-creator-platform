@@ -42,11 +42,11 @@ export async function redeemHandoff(env: Env, req: Request, site: Site, code: st
     .bind(await sha256(code)).first<{ user_id: string; session_id: string; to_site: string; expires_at: number }>();
   if (!h || h.expires_at <= at || h.to_site !== site || site === 'admin') return { ok: false, reason: 'invalid' };
   const src = await env.DB.prepare(`SELECT s.method, s.confirmed_at, s.mfa_at, s.expires_at, u.status FROM sessions s JOIN users u ON u.id = s.user_id
-    WHERE s.id = ? AND s.user_id = ? AND s.expires_at > ?`).bind(h.session_id, h.user_id, at)
+    WHERE s.id = ? AND s.user_id = ? AND s.expires_at > ? AND s.site = 'app'`).bind(h.session_id, h.user_id, at)
     .first<{ method: string | null; confirmed_at: number | null; mfa_at: number | null; expires_at: number; status: string }>();
   if (!src || src.status !== 'active') return { ok: false, reason: 'invalid' };
   const t = token(32), ttlMs = Math.min(SESSION_DAYS * 86400000, src.expires_at - at);
-  await env.DB.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at, ua, confirmed_at, method, mfa_at, ip_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+  await env.DB.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, ua, confirmed_at, method, mfa_at, ip_hash, site) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'app')")
     .bind(await sha256(t), h.user_id, at, at + ttlMs, (req.headers.get('user-agent') || '').slice(0, 200), src.confirmed_at, src.method, src.mfa_at, await ipHash(env, req)).run();
   return { ok: true, userId: h.user_id, cookies: sessionCookies(env, req, t, Math.floor(ttlMs / 1000), site) };
 }
