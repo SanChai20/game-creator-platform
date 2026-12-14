@@ -7,6 +7,7 @@
 //   support_draft   a reply for an admin to edit and send (never sent by itself)
 //   translate       a request or report into the admin's language
 import { decide, write, type Answer, type Question } from './ai';
+import { moneyAlertMail } from './mail';
 import type { Env } from './env';
 
 export const SUPPORT_CATEGORIES = {
@@ -95,15 +96,33 @@ export async function triageSocialReport(env: Env, id: string): Promise<void> {
   try { msgs = JSON.parse(r.context || '{}').messages || []; } catch { /* bad row */ }
   const content = msgs.slice(0, 20).map((m) => ({ by: m.from_id === r.target_id ? 'reported player' : 'reporter', text: String(m.body || '').slice(0, 500) }));
   const t = await triageReport(env, { kind: 'player', reason: r.reason, detail: r.detail, content: content.length ? content : 'no messages were attached' });
-  if (t) await env.DB.prepare('UPDATE social_reports SET ai_risk = ?, ai_severity = ? WHERE id = ?').bind(t.risk, t.severity, id).run();
+  if (t) {
+    const upd = await env.DB.prepare('UPDATE social_reports SET ai_risk = ?, ai_severity = ? WHERE id = ?').bind(t.risk, t.severity, id).run();
+    if (t.severity === 'critical' && upd?.meta?.changes) {
+      await moneyAlertMail(env, `Critical player report: ${id}`, [
+        `Social report ${id} (target user ${r.target_id}, reason: ${r.reason}) was rated critical by AI triage.`,
+        `Severity: ${t.severity}, risk score: ${t.risk} (model: ${t.model}).`,
+        'Review it in Admin (/reports).',
+      ]).catch(() => 0);
+    }
+  }
 }
 /** After a game report is kept: rates the reporter's words against the game's store page. */
 export async function triageGameReport(env: Env, projectId: string, userId: string): Promise<void> {
   const { getSettings } = await import('./settings');
   if (!(await getSettings(env)).support_ai_triage) return;
-  const r = await env.DB.prepare('SELECT r.reason, r.detail, r.created_at, p.title, p.tagline, p.description FROM game_reports r JOIN projects p ON p.id = r.project_id WHERE r.project_id = ? AND r.user_id = ?').bind(projectId, userId).first<Record<string, string> & { created_at: number }>();
+  const r = await env.DB.prepare('SELECT r.reason, r.detail, r.created_at, p.title, p.slug, p.tagline, p.description FROM game_reports r JOIN projects p ON p.id = r.project_id WHERE r.project_id = ? AND r.user_id = ?').bind(projectId, userId).first<Record<string, string> & { created_at: number }>();
   if (!r) return;
   const t = await triageReport(env, { kind: 'game', reason: r.reason, detail: r.detail, content: { title: r.title, tagline: r.tagline, description: String(r.description || '').slice(0, 3000) } });
   // written only onto the revision it rated: a rating of older words that arrives late is dropped (audit R19 re-review)
-  if (t) await env.DB.prepare('UPDATE game_reports SET ai_risk = ?, ai_severity = ? WHERE project_id = ? AND user_id = ? AND created_at = ?').bind(t.risk, t.severity, projectId, userId, r.created_at).run();
+  if (t) {
+    const upd = await env.DB.prepare('UPDATE game_reports SET ai_risk = ?, ai_severity = ? WHERE project_id = ? AND user_id = ? AND created_at = ?').bind(t.risk, t.severity, projectId, userId, r.created_at).run();
+    if (t.severity === 'critical' && upd?.meta?.changes !== 0) {
+      await moneyAlertMail(env, `Critical game report: ${r.title}`, [
+        `Game report for "${r.title}" (${projectId}, /g/${r.slug}, reason: ${r.reason}) was rated critical by AI triage.`,
+        `Severity: ${t.severity}, risk score: ${t.risk} (model: ${t.model}).`,
+        'Review it in Admin (/games).',
+      ]).catch(() => 0);
+    }
+  }
 }

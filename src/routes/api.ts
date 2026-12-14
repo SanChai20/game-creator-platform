@@ -12,12 +12,12 @@ import { AppError, bad, forbidden, notFound, type Env, type Project, type User }
 import { accessFor, accessProject, accessView } from '../collab';
 import { can, type Access, type Action } from '../collab-core';
 import { takeOffline } from '../takedown';
-import { guardCover } from '../originality-check';
+import { guardCover, moderateListingBeforeComingSoon } from '../originality-check';
 import { writingProblem } from '../text-rules.js';
 import { isLang } from '../../web/src/i18n/langs';
 import { trustedVoter, VOTER_WAIT } from '../voter-trust.js';
 import { clearGuestCookie, clientNet, createSessionCookies, ipHash, endPreviousLogin, existingGuestId, guestCookieId, guestIdentity, userById, userFromRequest, isGuestId, loginIdOf, newUserId, rateLimit, setMark, hasMark, underLimit, requireUser, sessionCookies, sessionToken, type AppVariables, type Ctx } from '../auth';
-import { CODE_TTL_MS, CONFIRM_WINDOW_MS, checkCode, confirmWindowFor, cleanName, confirmedUntil, markConfirmed, newSignupLink, normEmail, peekSignupLink, publicDisplayName, safeNext, startCode, takeSignupLink, validEmail } from '../email-auth';
+import { CODE_TTL_MS, CONFIRM_WINDOW_MS, canonicalEmailKey, checkCode, confirmWindowFor, cleanName, confirmedUntil, markConfirmed, newSignupLink, normEmail, peekSignupLink, publicDisplayName, safeNext, startCode, takeSignupLink, validEmail } from '../email-auth';
 import { ALGS, PASSKEY_CHALLENGE_TTL_MS, passkeyName, verifyAssertion, verifyRegistration, type AssertionJSON, type RegistrationJSON } from '../passkey';
 import { sendAuthMail } from '../auth-mail';
 import { handoffSite, issueHandoff, redeemHandoff, dropHandoff } from '../handoff';
@@ -228,13 +228,19 @@ api.post('/auth/signup', async (c) => {
   const email = normEmail(b.email), next = safeNext(b.next);
   if (!validEmail(email)) throw bad('Enter a valid email address.');
   const name = publicDisplayName(b.name);
-  await rateLimit(c.env, 'signupmail:' + email, 4, 3600);   // nobody's inbox is flooded with links
+  const canon = canonicalEmailKey(email);
   const lang = pageLang(c.req.raw), reqOrigin = c.get('reqOrigin') || c.get('origin'), links = authLinks(reqOrigin, email, next);
   const taken = await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ? AND status != 'deleted'").bind(email).first();
   if (testMailbox(c.env, c.req.raw, email)) return c.json({ ok: true, sent: true, test_token: taken ? null : await newSignupLink(c.env, email, name, next) });
-  const sent = taken
-    ? await sendAuthMail(c.env, email, lang, { kind: 'signup_exists', link: links.login })
-    : await sendAuthMail(c.env, email, lang, { kind: 'signup_link', name, link: `${reqOrigin}/verify?token=${await newSignupLink(c.env, email, name, next)}` });
+  await rateLimit(c.env, 'signupcool:' + canon, 1, 45);
+  await rateLimit(c.env, 'signupmail:' + canon, 3, 3600);
+  await rateLimit(c.env, 'signupmail24:' + canon, 6, 86400);
+  if (taken) {
+    if (!(await underLimit(c.env, 'signupexists:' + canon, 1, 86400))) return c.json({ ok: true, sent: true });
+    if (!(await sendAuthMail(c.env, email, lang, { kind: 'signup_exists', link: links.login }))) throw emailFailed();
+    return c.json({ ok: true, sent: true });
+  }
+  const sent = await sendAuthMail(c.env, email, lang, { kind: 'signup_link', name, link: `${reqOrigin}/verify?token=${await newSignupLink(c.env, email, name, next)}` });
   if (!sent) throw emailFailed();
   return c.json({ ok: true, sent: true });
 });
@@ -278,9 +284,9 @@ api.post('/auth/signup/confirm', async (c) => {
   return c.json({ ok: true, created, next: l.next });
 });
 
-/** Sign-in codes one email gets in 6 hours from networks it has never signed in from. */
-export const LOGIN_MAIL_PER_6H = 40;
-/** How long a network that signed in to an email stays known to it (it is still served past LOGIN_MAIL_PER_6H). */
+/** Sign-in codes one canonical email gets per hour (and per day) from networks it has never signed in from. */
+export const LOGIN_MAIL_PER_H = 6;
+/** How long a network that signed in to an email stays known to it. */
 const KNOWN_NET_S = 90 * 86400;
 // Signing in, step 1: a 6-digit code to the email. Every email gets a handle back; only an account's email gets a code
 // (others get an email saying no account uses them), so neither the answer nor its timing tells who has an account.
@@ -288,19 +294,23 @@ api.post('/auth/login', async (c) => {
   const b = await c.req.json<{ email?: string; next?: string }>().catch(() => ({} as any));
   const email = normEmail(b.email), net = clientNet(c.req.raw);
   if (!validEmail(email)) throw bad('Enter a valid email address.');
-  // Per network (many emails from one place), and per email from this network: a few codes per quarter hour. The limits
-  // per email are counted per asking network (audit H1), so a stranger asking for someone's codes uses up only their
-  // own allowance, never the owner's. Across all networks an email gets at most LOGIN_MAIL_PER_6H codes, so no inbox
-  // is flooded; past that only a network that has signed in to this email before is still served.
+  const canon = canonicalEmailKey(email);
+  // Per network (many emails from one place), and per canonical email from this network: a few codes per quarter hour.
   if (c.get('site') === 'admin') {
     await rateLimit(c.env, 'adminloginnet:' + net, 15, 900);
-    await rateLimit(c.env, 'adminlogincode:' + email + '|' + net, 3, 900);
+    await rateLimit(c.env, 'adminlogincode:' + canon + '|' + net, 3, 900);
   }
   await rateLimit(c.env, 'loginnet:' + net, 60, 900);
-  await rateLimit(c.env, 'logincode:' + email + '|' + net, 5, 900);
-  await rateLimit(c.env, 'loginall:' + email + '|' + net, 20, 86400 / 4);
-  try { await rateLimit(c.env, 'loginmail:' + email, LOGIN_MAIL_PER_6H, 86400 / 4); }
-  catch (e) { if (!(await hasMark(c.env, 'loginok:' + email + '|' + net))) throw e; }
+  await rateLimit(c.env, 'logincode:' + canon + '|' + net, 5, 900);
+  await rateLimit(c.env, 'loginall:' + canon + '|' + net, 20, 86400 / 4);
+  const isTest = c.get('site') !== 'admin' && testMailbox(c.env, c.req.raw, email);
+  if (!isTest) {
+    await rateLimit(c.env, 'logincool:' + canon + '|' + net, 1, 45);
+    if (!(await hasMark(c.env, 'loginok:' + email + '|' + net))) {
+      await rateLimit(c.env, 'loginmail:' + canon, LOGIN_MAIL_PER_H, 3600);
+      await rateLimit(c.env, 'loginmail24:' + canon, 15, 86400);
+    }
+  }
   const u = await c.env.DB.prepare("SELECT id, name, status, role FROM users WHERE email = ? AND status != 'deleted'").bind(email).first<{ id: string; name: string; status: string; role: string }>();
   if (await adminSiteGate(c) && (!u || u.role !== 'admin' || u.status !== 'active')) {
     // the address is masked in the log (audit R22): enough to spot a pattern, not a list of who tried
@@ -308,10 +318,16 @@ api.post('/auth/login', async (c) => {
     throw adminOnlyError();
   }
   const lang = pageLang(c.req.raw), { handle, code } = await startCode(c.env, 'login', email, u?.id || null);
-  if (c.get('site') !== 'admin' && testMailbox(c.env, c.req.raw, email)) return c.json({ ok: true, challenge: handle, expires_in: Math.round(CODE_TTL_MS / 1000), test_code: u ? code : null });
-  const sent = u && code
-    ? await sendAuthMail(c.env, email, lang, { kind: 'login_code', name: u.name, code })
-    : await sendAuthMail(c.env, email, lang, { kind: 'login_unknown', link: authLinks(c.get('reqOrigin') || c.get('origin'), email, safeNext(b.next)).signup });
+  if (isTest) return c.json({ ok: true, challenge: handle, expires_in: Math.round(CODE_TTL_MS / 1000), test_code: u ? code : null });
+  let sent: boolean;
+  if (u && code) {
+    sent = await sendAuthMail(c.env, email, lang, { kind: 'login_code', name: u.name, code });
+  } else {
+    if (!(await underLimit(c.env, 'loginunknown:' + canon, 1, 86400))) {
+      return c.json({ ok: true, challenge: handle, expires_in: Math.round(CODE_TTL_MS / 1000) });
+    }
+    sent = await sendAuthMail(c.env, email, lang, { kind: 'login_unknown', link: authLinks(c.get('reqOrigin') || c.get('origin'), email, safeNext(b.next)).signup });
+  }
   if (!sent) throw emailFailed();
   return c.json({ ok: true, challenge: handle, expires_in: Math.round(CODE_TTL_MS / 1000) });
 });
@@ -619,6 +635,10 @@ api.post('/account/email/send', async (c) => {
   await requireMfa(c);
   await rateLimit(c.env, 'emailchange:' + u.id, 5, 3600);
   if (await c.env.DB.prepare("SELECT 1 FROM users WHERE email = ? AND status != 'deleted'").bind(email).first()) throw new AppError(409, 'Another account uses this email.', 'email_taken');
+  const canon = canonicalEmailKey(email);
+  await rateLimit(c.env, 'emailchangecool:' + canon, 1, 45);
+  await rateLimit(c.env, 'emailchangeto:' + canon, 3, 3600);
+  await rateLimit(c.env, 'emailchangeto24:' + canon, 6, 86400);
   const { handle, code } = await startCode(c.env, 'email', email, u.id);
   if (!(await sendAuthMail(c.env, email, pageLang(c.req.raw), { kind: 'email_change_code', name: u.name, code: code! }))) throw emailFailed();
   return c.json({ ok: true, challenge: handle });
@@ -1235,6 +1255,7 @@ api.put('/console/projects/:id/coming-soon', async (c) => {
   const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'edit_listing');
   const b = await c.req.json<{ on?: boolean; release_note?: string | null }>().catch(() => ({} as { on?: boolean; release_note?: string | null }));
   const before = isComingSoon(p);
+  if (b.on === true && !p.coming_soon_at && !announceIssues(p).length) await moderateListingBeforeComingSoon(c.env, p);
   await setComingSoon(c.env.DB, p, { on: typeof b.on === 'boolean' ? b.on : undefined, release_note: b.release_note }).catch(wishErr);
   const v = await comingSoonView(c, p);
   if (v.coming_soon !== before) await logEvent(c.env, p.id, v.coming_soon ? 'coming_soon' : 'coming_soon_off', v.coming_soon ? `Coming soon page is up${v.release_note ? ` (${v.release_note})` : ''}` : 'Coming soon page taken down', null, 'console');
@@ -1902,8 +1923,20 @@ api.post('/games/:slug/report', async (c) => {
 api.post('/copyright/notices', async (c) => {
   const net = clientNet(c.req.raw);
   await rateLimit(c.env, 'copyright:' + net, 5, 3600);
-  await rateLimit(c.env, 'copyright:all', 200, 86400);   // a flood cannot bury the agent's queue or mailbox
-  const b = await c.req.json<NoticeInput>().catch(() => ({} as NoticeInput));
+  const b = await c.req.json<NoticeInput & { turnstile_token?: unknown; 'cf-turnstile-response'?: unknown }>().catch(() => ({} as NoticeInput & { turnstile_token?: unknown; 'cf-turnstile-response'?: unknown }));
+  const turnstileSecret = (c.env as any).TURNSTILE_SECRET_KEY;
+  if (turnstileSecret) {
+    const token = String(b.turnstile_token || b['cf-turnstile-response'] || c.req.header('cf-turnstile-response') || '').trim();
+    if (!token) throw new AppError(400, 'Please complete the human verification challenge.', 'turnstile_required');
+    const form = new URLSearchParams({ secret: String(turnstileSecret), response: token });
+    const ip = c.req.header('cf-connecting-ip');
+    if (ip) form.set('remoteip', ip);
+    const verify = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      body: form,
+    }).then((r) => r.json<{ success?: boolean }>()).catch(() => null);
+    if (!verify?.success) throw new AppError(403, 'Verification challenge failed. Please try again.', 'turnstile_failed');
+  }
   return c.json(await receiveNotice(c.env, b, { userId: c.get('user')?.id ?? null, net }));
 });
 api.get('/copyright/notices/:id', async (c) => c.json(await counterInfo(c.env, requireUser(c).id, c.req.param('id'))));
@@ -2828,6 +2861,33 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
     // The refund is tried again on every event while the inquiry is open (keyed by the dispute, so it is made once), so a
     // refund that failed after the hold was recorded is not lost when the event is retried.
     if ((r === 'held' || r === 'open') && d.status === 'warning_needs_response') await autoRefundSmall(env, pi, 'inquiry', d.id, (await getSettings(env)).dispute_fee_cents, r === 'held');
+    if (d.status === 'needs_response') {
+      const alertKey = `alert:dispute:${d.id}`;
+      if (!(await hasMark(env, alertKey))) {
+        const due = d.evidence_details?.due_by ? new Date(d.evidence_details.due_by * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'unknown';
+        const amt = d.amount != null ? `${d.amount} ${String(d.currency || 'gbp').toUpperCase()}` : 'unknown amount';
+        if (r === 'held' || r === 'open') {
+          const sale = await env.DB.prepare(
+            "SELECT 'game' AS item, id, (dispute_ref = ?2) AS ours, (status = 'paid') AS live FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT 'skill', id, (dispute_ref = ?2) AS ours, (status = 'paid') AS live FROM skill_purchases WHERE payment_intent = ?1 ORDER BY ours DESC, live DESC LIMIT 1"
+          ).bind(pi, d.id).first<{ item: string; id: string }>();
+          await setMark(env, alertKey, 30 * 86400);
+          await moneyAlertMail(env, `Stripe dispute needs response: ${d.id}`, [
+            `Dispute ${d.id} on ${sale ? `${sale.item} sale ${sale.id}` : 'sale'} (${pi}): ${amt}, reason: ${d.reason || 'unknown'}.`,
+            `Evidence due by: ${due}. Earnings are held until the dispute is decided.`,
+          ]).catch(() => 0);
+        } else if (r === 'none') {
+          const lic = await env.DB.prepare("SELECT id, user_id, amount_cents, currency FROM payments WHERE kind = 'creator_fee' AND payment_intent = ? LIMIT 1")
+            .bind(pi).first<{ id: string; user_id: string; amount_cents: number; currency: string }>();
+          if (lic) {
+            await setMark(env, alertKey, 30 * 86400);
+            await moneyAlertMail(env, `Stripe dispute on creator license: ${d.id}`, [
+              `Dispute ${d.id} on creator license payment ${lic.id} of account ${lic.user_id} (${pi}): ${amt} (order ${lic.amount_cents} ${String(lic.currency || 'gbp').toUpperCase()}), reason: ${d.reason || 'unknown'}.`,
+              `Evidence due by: ${due}. Decide whether to respond in the Stripe Dashboard.`,
+            ]).catch(() => 0);
+          }
+        }
+      }
+    }
     if (r === 'none') {
       // not a sale: a creator license payment
       if (d.status === 'won' || d.status === 'warning_closed') await restoreCreatorFee(env, pi, d.id);

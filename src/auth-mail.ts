@@ -98,5 +98,5 @@ export function renderAuthMail(lang: Lang, brand: string, m: AuthMail): { subjec
 /** Sends one of the sign-in emails. False when it could not be sent. */
 export async function sendAuthMail(env: Env, to: string, lang: Lang, m: AuthMail): Promise<boolean> {
   const brand = (await getSettings(env)).brand_name || 'HearthCade';
-  return sendMail(env, { to, ...renderAuthMail(lang, brand, m) });
+  return sendMail(env, { to, ...renderAuthMail(lang, brand, m) }, { priority: 'auth' });
 }

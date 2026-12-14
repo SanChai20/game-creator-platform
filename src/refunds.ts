@@ -15,7 +15,7 @@
 // pending, and rarely fail it: every refund's state is kept in stripe_refunds and only what has succeeded reverses a sale
 // (see "the refund lifecycle" below).
 import { AppError, notFound, type Env } from './env';
-import { chargeTotals } from './money';
+import { chargeTotals, gbp } from './money';
 export { chargeTotals } from './money';
 import { getSettings, type Settings } from './settings';
 import { applyDispute, journal, partialRefund, refundPurchase, restoreRefund, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
@@ -593,6 +593,10 @@ export async function requestRefund(env: Env, s: RefundSettings, userId: string,
       console.error('refund: Stripe refund failed', p.id, (e as Error).message);
       await env.DB.prepare("UPDATE refund_requests SET review_reason = 'refund_failed', decided_by = NULL WHERE id = ? AND status = 'pending'").bind(id).run();
       await refundReceivedMail(env, id, origin).catch(() => false);
+      await moneyAlertMail(env, `Refund failed & waiting for review: ${p.title || p.project_id}`, [
+        `Refund request ${id} for purchase ${p.id} (${p.title || p.project_id}, ${gbp(p.price_cents)}) could not be settled automatically and needs admin review.`,
+        `Reason: refund_failed (${(e as Error).message.slice(0, 200)})`,
+      ]).catch(() => 0);
       return { id, status: 'pending', review_reason: 'refund_failed' };
     }
     if (done === 'refunding') return { id, status: 'pending', review_reason: 'processing' };
@@ -600,6 +604,10 @@ export async function requestRefund(env: Env, s: RefundSettings, userId: string,
     return { id, status: 'refunded', review_reason: null };
   }
   await refundReceivedMail(env, id, origin).catch(() => false);
+  await moneyAlertMail(env, `Refund waiting for review: ${p.title || p.project_id}`, [
+    `Refund request ${id} for purchase ${p.id} (${p.title || p.project_id}, ${gbp(p.price_cents)}) requires manual review.`,
+    `Reason: ${review}`,
+  ]).catch(() => 0);
   return { id, status: 'pending', review_reason: review };
 }
 

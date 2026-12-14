@@ -24,6 +24,19 @@ export const confirmWindowFor = (site?: string | null): number => site === 'admi
 export type CodePurpose = 'login' | 'confirm' | 'email';
 
 export const normEmail = (raw: unknown) => String(raw || '').trim().toLowerCase().slice(0, 254);
+/** Canonical email key for rate limits (collapses +tags, googlemail.com -> gmail.com, and dots in gmail local parts). */
+export function canonicalEmailKey(raw: unknown): string {
+  const e = normEmail(raw);
+  const at = e.lastIndexOf('@');
+  if (at <= 0) return e;
+  let local = e.slice(0, at);
+  let domain = e.slice(at + 1);
+  if (domain === 'googlemail.com') domain = 'gmail.com';
+  const plus = local.indexOf('+');
+  if (plus >= 0) local = local.slice(0, plus);
+  if (domain === 'gmail.com') local = local.replace(/\./g, '');
+  return `${local}@${domain}`;
+}
 export const validEmail = (e: string) => e.length <= 200 && /^[^@\s]+@[^@\s.]+(\.[^@\s.]+)+$/.test(e);
 export const cleanName = (raw: unknown) => String(raw || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40);
 export function publicDisplayName(raw: unknown): string {

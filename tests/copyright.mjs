@@ -8,8 +8,14 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 
+const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}');
+register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
+export async function resolve(s, c, n) { return s === 'cloudflare:workers' ? { url: ${JSON.stringify(shim)}, shortCircuit: true } : n(s, c); }
+export async function load(u, c, n) { return u.startsWith('file:') && u.endsWith('.json') && !c.importAttributes?.type ? { format: 'module', source: 'export default ' + await readFile(new URL(u), 'utf8'), shortCircuit: true } : n(u, c); }`));
 register('./ts-hook.mjs', import.meta.url);
 const C = await import('../src/copyright.ts');
+const { api } = await import('../src/routes/api.ts');
+const { Hono } = await import('hono');
 const { releaseGate, RULES } = await import('../src/release-gate.ts');
 const { devOutbox } = await import('../src/mail.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
@@ -193,4 +199,174 @@ test('resolving one of two notices on a game leaves it held by the other, even o
   assert.equal(project(DB).copyright_hold, second);
   await C.decide(env, 'a', second, { action: 'withdraw' });
   assert.equal(project(DB).copyright_hold, first);
+});
+
+// ---- PR-0E: DMCA spam relay closure & DB-only degradation ----------------------------------------------------------
+
+test('PR-0E: receiveNotice strips attacker-supplied fields from sender acknowledgement (only ref IDs, timestamp, policy URL)', async () => {
+  const { env } = world();
+  devOutbox.length = 0;
+  const payload = {
+    name: 'UNIQUE_SENDER_NAME',
+    organization: 'UNIQUE_ORG_CO',
+    address: '999 ATTACKER STREET, NOWHERE',
+    phone: '+1 555 867 5309',
+    email: 'relay-victim@studio.test',
+    work: 'ATTACKER_SPAM_WORK_PAYLOAD https://evil.test/phish',
+    material: 'https://hearthcade.com/g/bloom ATTACKER_MATERIAL_TEXT',
+    explanation: 'ATTACKER_EXPLANATION_SPAM_LINK https://spam.invalid',
+    signature: 'UNIQUE_SENDER_NAME',
+    good_faith: true,
+    accurate: true,
+    authorized: true,
+  };
+  const r = await C.receiveNotice(env, payload, { net: 'n_strip' });
+  const ack = mailsTo('relay-victim@studio.test').at(-1);
+  assert.ok(ack, 'sender receives minimal acknowledgement');
+  assert.ok(ack.text.includes(r.id), 'acknowledgement includes reference ID');
+  assert.ok(ack.text.includes('https://hearthcade.com/legal/copyright'), 'acknowledgement includes policy URL');
+  assert.match(ack.text, /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/, 'acknowledgement includes timestamp');
+
+  for (const forbidden of [
+    'UNIQUE_SENDER_NAME',
+    'UNIQUE_ORG_CO',
+    '999 ATTACKER STREET',
+    '867 5309',
+    'ATTACKER_SPAM_WORK_PAYLOAD',
+    'https://evil.test/phish',
+    'ATTACKER_MATERIAL_TEXT',
+    'ATTACKER_EXPLANATION_SPAM_LINK',
+    'https://spam.invalid',
+  ]) {
+    assert.ok(!ack.text.includes(forbidden), `ack text must not echo ${forbidden}`);
+    assert.ok(!ack.html.includes(forbidden), `ack html must not echo ${forbidden}`);
+    assert.ok(!ack.subject.includes(forbidden), `ack subject must not echo ${forbidden}`);
+  }
+
+  // Legal agent email still keeps full notice details
+  const agentMail = mailsTo(OPERATOR.legalEmail).at(-1);
+  assert.ok(agentMail && agentMail.text.includes('ATTACKER_SPAM_WORK_PAYLOAD'), 'agent still gets full notice details');
+});
+
+test('PR-0E: receiveNotice degrades to DB-only intake on per-recipient canonical email limit (2/24h + 60s cooldown) and copyright:all cap', async () => {
+  const { env, DB } = world();
+  devOutbox.length = 0;
+
+  // 1st notice to User+1@gmail.com -> sender email sent
+  await C.receiveNotice(env, { ...NOTICE, email: 'User+1@gmail.com' }, { net: 'n1' });
+  assert.equal(mailsTo('user+1@gmail.com').length, 1);
+
+  // 2nd notice within 60s to u.s.e.r+2@googlemail.com (same canonical key) -> cooldown skips sender email, DB row still persisted
+  await C.receiveNotice(env, { ...NOTICE, email: 'u.s.e.r+2@googlemail.com' }, { net: 'n2' });
+  assert.equal(mailsTo('u.s.e.r+2@googlemail.com').length, 0, '60s cooldown skips sender email');
+  assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM copyright_notices WHERE kind = 'notice'").get().n, 2, 'notice persisted in DB');
+
+  // Simulate >60s elapsed by clearing only the cooldown key -> 2nd email in 24h succeeds
+  DB.sql.prepare("DELETE FROM rate_limits WHERE k LIKE 'copyrightcool:%'").run();
+  await C.receiveNotice(env, { ...NOTICE, email: 'u.s.e.r+3@gmail.com' }, { net: 'n3' });
+  assert.equal(mailsTo('u.s.e.r+3@gmail.com').length, 1, 'second notice after cooldown gets acknowledgement (2/24h)');
+  assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM copyright_notices WHERE kind = 'notice'").get().n, 3);
+
+  // 3rd notice within 24h after cooldown -> 2/24h canonical cap degrades to DB-only (skips sender email)
+  DB.sql.prepare("DELETE FROM rate_limits WHERE k LIKE 'copyrightcool:%'").run();
+  await C.receiveNotice(env, { ...NOTICE, email: 'U.Ser+4@googlemail.com' }, { net: 'n4' });
+  assert.equal(mailsTo('u.ser+4@googlemail.com').length, 0, '2/24h canonical limit skips sender email');
+  assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM copyright_notices WHERE kind = 'notice'").get().n, 4, '§512 notice not dropped');
+
+  // Exhaust copyright:all (200/24h) -> DB intake still succeeds for fresh recipient, sender email skipped & legalEmail coalesced
+  DB.sql.prepare("INSERT OR REPLACE INTO rate_limits (k, n, reset_at) VALUES ('copyright:all', 200, ?)").run(Date.now() + 86400_000);
+  const legalBefore = mailsTo(OPERATOR.legalEmail).length;
+  await C.receiveNotice(env, { ...NOTICE, email: 'fresh-sender@studio.test' }, { net: 'n5' });
+  assert.equal(mailsTo('fresh-sender@studio.test').length, 0, 'copyright:all cap skips sender ack');
+  assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM copyright_notices WHERE kind = 'notice'").get().n, 5, 'DB intake still persists');
+  assert.equal(mailsTo(OPERATOR.legalEmail).length, legalBefore + 1, 'first overflow coalesces one admin alert');
+
+  // Next notice under copyright:all cap skips both sender ack and coalesced admin alert, while still persisting DB row
+  await C.receiveNotice(env, { ...NOTICE, email: 'fresh-sender-2@studio.test' }, { net: 'n6' });
+  assert.equal(mailsTo('fresh-sender-2@studio.test').length, 0);
+  assert.equal(mailsTo(OPERATOR.legalEmail).length, legalBefore + 1, 'admin overflow alert coalesced once per hour');
+  assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM copyright_notices WHERE kind = 'notice'").get().n, 6);
+});
+
+test('PR-0E: POST /api/copyright/notices route accepts valid §512 notices into DB even when copyright:all is at 200', async () => {
+  const { env, DB } = world();
+  devOutbox.length = 0;
+  env.SESSION_SECRET = 'test-secret';
+  DB.sql.prepare("INSERT OR REPLACE INTO rate_limits (k, n, reset_at) VALUES ('copyright:all', 200, ?)").run(Date.now() + 86400_000);
+
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', null);
+    c.set('site', 'play');
+    c.set('sites', { play: 'https://hearthcade.com', creator: 'https://creator.hearthcade.com', admin: 'https://admin.hearthcade.com', split: true, rootDomain: '.hearthcade.com' });
+    c.set('origin', 'https://hearthcade.com');
+    c.set('reqOrigin', 'https://hearthcade.com');
+    await next();
+  });
+  app.route('/api', api);
+  app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
+
+  const res = await app.request('https://hearthcade.com/api/copyright/notices', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.10' },
+    body: JSON.stringify({ ...NOTICE, email: 'route-claimant@studio.test' }),
+  }, env);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.ok(body.id && body.id.startsWith('cn_'));
+  assert.equal(DB.sql.prepare('SELECT email FROM copyright_notices WHERE id = ?').get(body.id).email, 'route-claimant@studio.test');
+  assert.equal(mailsTo('route-claimant@studio.test').length, 0, 'sender email skipped at copyright:all cap');
+});
+
+test('PR-0E (Gate 2): POST /api/copyright/notices enforces TURNSTILE_SECRET_KEY (missing token 400, failed verification 403, valid 200)', async () => {
+  const { env, DB } = world();
+  devOutbox.length = 0;
+  env.SESSION_SECRET = 'test-secret';
+  env.TURNSTILE_SECRET_KEY = 'ts_test_secret';
+
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', null);
+    c.set('site', 'play');
+    c.set('sites', { play: 'https://hearthcade.com', creator: 'https://creator.hearthcade.com', admin: 'https://admin.hearthcade.com', split: true, rootDomain: '.hearthcade.com' });
+    c.set('origin', 'https://hearthcade.com');
+    c.set('reqOrigin', 'https://hearthcade.com');
+    await next();
+  });
+  app.route('/api', api);
+  app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
+
+  const sendNotice = (extra = {}, ip = '203.0.113.20') => app.request('https://hearthcade.com/api/copyright/notices', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'cf-connecting-ip': ip },
+    body: JSON.stringify({ ...NOTICE, email: 'ts-claimant@studio.test', ...extra }),
+  }, env);
+
+  // 1) Missing Turnstile token -> 400 turnstile_required
+  const rMissing = await sendNotice({}, '203.0.113.20');
+  assert.equal(rMissing.status, 400);
+  assert.equal((await rMissing.json()).code, 'turnstile_required');
+  assert.equal(DB.sql.prepare('SELECT COUNT(*) AS n FROM copyright_notices').get().n, 0);
+
+  // 2) Failed verification -> 403 turnstile_failed
+  let verifyOk = false;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('challenges.cloudflare.com/turnstile')) return Response.json({ success: verifyOk });
+    return new Response('unexpected', { status: 500 });
+  };
+  try {
+    const rFailed = await sendNotice({ turnstile_token: 'bad_tok' }, '203.0.113.21');
+    assert.equal(rFailed.status, 403);
+    assert.equal((await rFailed.json()).code, 'turnstile_failed');
+    assert.equal(DB.sql.prepare('SELECT COUNT(*) AS n FROM copyright_notices').get().n, 0);
+
+    // 3) Valid token -> 200 and notice persisted
+    verifyOk = true;
+    const rOk = await sendNotice({ turnstile_token: 'good_tok' }, '203.0.113.22');
+    assert.equal(rOk.status, 200);
+    assert.equal(DB.sql.prepare('SELECT COUNT(*) AS n FROM copyright_notices').get().n, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

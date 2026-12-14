@@ -3,10 +3,13 @@
 // skipped or fails quietly for courtesy emails (refunds). Signing up and signing in are emailed too
 // (src/auth-mail.ts), so there a failed send is reported to the person instead of passed over.
 import type { Env } from './env';
+import { canonicalEmailKey } from './email-auth';
 import { getSettings } from './settings';
 import { resolveSiteOrigins } from './sites';
+import { now } from './util';
 
 export interface Mail { to: string; subject: string; text: string; html: string }
+export type MailPriority = 'auth' | 'security' | 'txn' | 'admin' | 'bulk';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
 const gbp = (pence: number) => `£${(pence / 100).toFixed(2)}`;   // GBP (src/money.ts)
@@ -32,17 +35,71 @@ export function withMark(env: Env, html: string, brand: string): string {
   return `<div style="margin:0 0 18px"><img src="${esc(originOf(env))}/icons/mark-play.png" width="40" height="40" alt="${esc(brand)}" style="display:block;width:40px;height:40px;border:0"></div>${html}`;
 }
 
-export async function sendMail(env: Env, input: Mail): Promise<boolean> {
+const SUPPRESSED_TTL_S = 30 * 86400;
+const BAD_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function isBlockedAddress(to: string): boolean {
+  if (!to || to.length > 254 || !BAD_EMAIL_RE.test(to)) return true;
+  const domain = to.slice(to.lastIndexOf('@') + 1).toLowerCase();
+  return domain === 'invalid' || domain.endsWith('.invalid')
+    || domain === 'example' || domain.endsWith('.example')
+    || domain === 'localhost' || domain.endsWith('.localhost');
+}
+
+export async function sendMail(env: Env, input: Mail, opts?: { priority?: MailPriority }): Promise<boolean> {
+  const to = String(input.to || '').trim();
+  if (isBlockedAddress(to)) return false;
+  const priority: MailPriority = opts?.priority || 'txn';
+  const canon = canonicalEmailKey(to);
+  const t = now();
+  if (env.DB) {
+    const suppressed = await env.DB.prepare('SELECT 1 FROM rate_limits WHERE k = ? AND reset_at > ?')
+      .bind(`suppressed:${canon}`, t).first().catch(() => null);
+    if (suppressed) return false;
+  }
+  if (!devMailOn(env) && !env.EMAIL) return false;
+  const day = new Date(t).toISOString().slice(0, 10);
+  const dailyKey = `maildaily:${day}`;
+  const dailyLimit = Math.max(1, Number((env as any).MAIL_DAILY_LIMIT || 0) || 1000);
+  if (env.DB) {
+    const row = await env.DB.prepare('SELECT n FROM rate_limits WHERE k = ? AND reset_at > ?')
+      .bind(dailyKey, t).first<{ n: number }>().catch(() => null);
+    const cur = Number(row?.n || 0);
+    if (cur >= dailyLimit) return false;
+    if (priority === 'bulk' && cur >= dailyLimit * 0.7) return false;
+  }
+  const bumpDaily = async () => {
+    if (!env.DB) return;
+    const d = new Date(t);
+    const dayEnd = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+    await env.DB.prepare(
+      `INSERT INTO rate_limits (k, n, reset_at) VALUES (?1, 1, ?2)
+       ON CONFLICT(k) DO UPDATE SET n = CASE WHEN reset_at <= ?3 THEN 1 ELSE n + 1 END, reset_at = CASE WHEN reset_at <= ?3 THEN ?2 ELSE reset_at END`
+    ).bind(dailyKey, dayEnd, t).run().catch(() => null);
+  };
   const brand = (await getSettings(env).catch(() => null))?.brand_name || 'HearthCade';
-  const m = { ...input, html: withMark(env, input.html, brand) };
-  if (devMailOn(env)) { devOutbox.push({ ...m, at: Date.now() }); if (devOutbox.length > 200) devOutbox.shift(); console.log(`[dev mail] to ${m.to}: ${m.subject}`); return true; }
-  if (!env.EMAIL) return false;
+  const subject = String(input.subject || '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200);
+  const m = { ...input, to, subject, html: withMark(env, input.html, brand) };
+  if (devMailOn(env)) {
+    devOutbox.push({ ...m, at: Date.now() });
+    if (devOutbox.length > 200) devOutbox.shift();
+    await bumpDaily();
+    console.log(`[dev mail] to ${m.to}: ${m.subject}`);
+    return true;
+  }
   try {
     const host = new URL(originOf(env)).hostname.replace(/^www\./, '');
-    await env.EMAIL.send({ from: { email: `notifications@${host}`, name: brand }, to: m.to, subject: m.subject, text: m.text, html: m.html });
+    await env.EMAIL!.send({ from: { email: `notifications@${host}`, name: brand }, to: m.to, subject: m.subject, text: m.text, html: m.html });
+    await bumpDaily();
     return true;
   } catch (e) {
-    console.error('email not sent:', m.subject, (e as Error).message);
+    const msg = String((e as Error)?.message || e || '');
+    if (env.DB && /E_RECIPIENT_SUPPRESSED|permanent_bounce|suppressed/i.test(msg)) {
+      await env.DB.prepare(
+        `INSERT INTO rate_limits (k, n, reset_at) VALUES (?1, 0, ?2)
+         ON CONFLICT(k) DO UPDATE SET reset_at = ?2`
+      ).bind(`suppressed:${canon}`, now() + SUPPRESSED_TTL_S * 1000).run().catch(() => null);
+    }
+    console.error('email not sent:', m.subject, msg);
     return false;
   }
 }
@@ -57,13 +114,13 @@ async function refundRow(env: Env, id: string): Promise<RefundRow | null> {
 /** How long a refund takes to show up, said the same way everywhere (the confirmation, the emails, the policy). */
 export const REFUND_TIMELINE = 'It usually takes 5 to 10 business days to show up on your statement, depending on your bank.';
 
-async function simpleMail(env: Env, to: string, name: string, subject: string, lines: string[], link: { href: string; label: string }): Promise<boolean> {
-  const brand = (await getSettings(env)).brand_name || 'HearthCade';
+async function simpleMail(env: Env, to: string, name: string, subject: string, lines: string[], link: { href: string; label: string }, priority: MailPriority = 'txn'): Promise<boolean> {
+  const brand = (await getSettings(env).catch(() => null))?.brand_name || 'HearthCade';
   return sendMail(env, {
     to, subject: `${brand}: ${subject}`,
     text: [`Hi ${name},`, ...lines, `${link.label}: ${link.href}`, `— ${brand}`].join('\n\n'),
     html: `<p>Hi ${esc(name)},</p>${lines.map((l) => `<p>${esc(l)}</p>`).join('')}<p><a href="${esc(link.href)}">${esc(link.label)}</a></p><p>— ${esc(brand)}</p>`,
-  });
+  }, { priority });
 }
 
 /** Tells a buyer their refund request reached the platform and waits for a decision. */
@@ -118,7 +175,7 @@ export async function refundFailedMail(env: Env, origin?: string): Promise<numbe
   const lines = [`${rows.length} Stripe refund${rows.length > 1 ? 's' : ''} failed and need${rows.length > 1 ? '' : 's'} a look. The buyer keeps the game and the sale counts again until the money goes back.`,
     ...rows.map((r) => `${r.id} (${r.payment_intent}): ${gbp(r.amount)}, ${r.failure_reason || 'failed'}`)];
   let n = 0;
-  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', 'a refund failed', lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/money`, label: 'Open Admin, Money' })) n++;
+  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', 'a refund failed', lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/money`, label: 'Open Admin, Money' }, 'admin')) n++;
   return n;
 }
 
@@ -135,7 +192,7 @@ export async function commissionChangeMail(env: Env, origin?: string): Promise<n
     if (await simpleMail(env, r.email, r.name || '', `the platform commission changes on ${on}`, [
       `From ${on} (UTC), new orders for your games and build skills use a platform commission of ${s.platform_fee_percent_next}% (${s.platform_fee_open_percent_next}% for games that share their build skill for free, ${s.skill_fee_percent_next}% on paid build skill sales). Until then it stays ${s.platform_fee_percent}% (${s.platform_fee_open_percent}%, ${s.skill_fee_percent}% on skills).`,
       'Orders placed before that date, and the earnings you already have, keep their original rate. Payment and payout fees are still included in the commission. If you do not want to sell at the new rate, you can stop selling before it applies.',
-    ], { href: `${origin || originOf(env)}/console/earnings`, label: 'See your earnings' })) n++;
+    ], { href: `${origin || originOf(env)}/console/earnings`, label: 'See your earnings' }, 'bulk')) n++;
   }
   return n;
 }
@@ -177,7 +234,7 @@ export async function payoutWaitMail(env: Env, p: { id: string; amount_pence: nu
   const lines = [`The oldest withdrawal waiting to be funded (${p.id}, ${gbp(p.amount_pence)}) has waited ${p.days} business days for cash since ${new Date(p.since).toISOString().slice(0, 10)}.`,
     'Top up the Wise GBP balance above the reserve floor. Later withdrawals wait behind it; the queue is not reordered.'];
   let n = 0;
-  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', 'a withdrawal is waiting for cash', lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/money`, label: 'Open Admin, Money' })) n++;
+  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', 'a withdrawal is waiting for cash', lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/money`, label: 'Open Admin, Money' }, 'admin')) n++;
   return n;
 }
 
@@ -188,7 +245,7 @@ export async function moneyAlertMail(env: Env, subject: string, lines: string[],
   console.warn('money alert', subject, lines.join(' | '));
   const admins = (await env.DB.prepare("SELECT email, name FROM users WHERE role = 'admin' AND status = 'active' LIMIT 20").all<{ email: string; name: string | null }>()).results;
   let n = 0;
-  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', subject, lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/money`, label: 'Open Admin, Money' }).catch(() => false)) n++;
+  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', subject, lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/money`, label: 'Open Admin, Money' }, 'admin').catch(() => false)) n++;
   return n;
 }
 
@@ -220,7 +277,7 @@ export async function safetyCheckMail(env: Env, userId: string, earlier: string[
   let n = 0;
   for (const a of to) if (await simpleMail(env, a, u?.name || '', 'was this you?', ['Your account\'s sign-in details and payout account were changed from a new device. Was this you?',
     'Open your earnings and answer. Until you do, withdrawals not yet sent wait. If it was not you, choose "No, it wasn\'t me": we lock your payout details and sign out every other device.'],
-    { href: `${origin || originOf(env)}/console/earnings`, label: 'Open your earnings' }).catch(() => false)) n++;
+    { href: `${origin || originOf(env)}/console/earnings`, label: 'Open your earnings' }, 'security').catch(() => false)) n++;
   return n;
 }
 
@@ -230,7 +287,7 @@ export async function shelfRequestAdminMail(env: Env, r: { title: string; slug: 
   const admins = (await env.DB.prepare("SELECT email, name FROM users WHERE role = 'admin' AND status = 'active' LIMIT 20").all<{ email: string; name: string | null }>()).results;
   const lines = [`${r.author} asks for ${r.title} (/g/${r.slug}) to move from the New shelf to the main store.`, `Their note: ${r.note}`, 'Approve it to move the game now, or decline it with a reason the creator will see.'];
   let n = 0;
-  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', `${r.title} asks to join the main store`, lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/games`, label: 'Open Admin, Games' }).catch(() => false)) n++;
+  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', `${r.title} asks to join the main store`, lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/games`, label: 'Open Admin, Games' }, 'admin').catch(() => false)) n++;
   return n;
 }
 
@@ -241,7 +298,7 @@ export async function severeReportAdminMail(env: Env, r: { title: string; slug: 
   const what = r.reason === 'phishing' ? 'phishing (asking for passwords or payment details)' : 'malicious code';
   const lines = [`A player reported ${r.title} (/g/${r.slug}${r.version ? `, version ${r.version}` : ''}) for ${what}.`, 'One report is enough to look now: check the game, then hide it, take it offline, or dismiss the report.'];
   let n = 0;
-  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', `Urgent report: ${r.title}`, lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/games`, label: 'Open Admin, Games' }).catch(() => false)) n++;
+  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', `Urgent report: ${r.title}`, lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/games`, label: 'Open Admin, Games' }, 'admin').catch(() => false)) n++;
   return n;
 }
 
