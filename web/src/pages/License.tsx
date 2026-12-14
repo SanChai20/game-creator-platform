@@ -45,19 +45,38 @@ function PlanCard({ title, price, duration, features, action }: {
 
 export function License() {
   const { user, config, refresh, toast } = useApp(), offers = useOffers(), [busy, setBusy] = useState<Plan | 'confirm' | null>(null);
+  const [pendingPay, setPendingPay] = useState(false);
   const s = config.settings;
 
   useEffect(() => {
     const paid = query().get('paid');
     if (!paid) return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     setBusy('confirm');
-    api<{ result: string }>('/billing/confirm', { body: { session_id: paid } }).then(async (r) => {
+    const confirm = (tries: number): void => void api<{ result: string }>('/billing/confirm', { body: { session_id: paid } }).then(async (r) => {
+      if (!live) return;
+      if (r.result === 'unpaid') {
+        if (tries === 0) {
+          setBusy(null);
+          setPendingPay(true);
+          navigate('/license', true);
+          toast(t('Your payment is still being processed. Your creator license activates as soon as it goes through.', '你的付款仍在处理中，付款完成后创作者许可会立即生效。'));
+        }
+        if (tries < 12) timer = setTimeout(() => confirm(tries + 1), 10_000);
+        return;
+      }
+      setPendingPay(false);
       await refresh();
+      if (!live) return;
       if (r.result === 'blocked_refunded' || r.result === 'blocked_refund_pending') { toast(r.result === 'blocked_refunded' ? t('Paid purchases are not available in the country of your billing address, so your payment was refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款已全额退回。') : t('Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款正在全额退回。'), true); navigate('/license', true); return; }
+      if (r.result === 'unavailable_refunded' || r.result === 'unavailable_refund_pending') { toast(r.result === 'unavailable_refunded' ? t('This item stopped being for sale before your payment went through, so your payment was refunded in full.', '该商品在你付款完成前已停止销售，你的付款已全额退回。') : t('This item stopped being for sale before your payment went through, so your payment is being refunded in full.', '该商品在你付款完成前已停止销售，你的付款正在全额退回。'), true); navigate('/license', true); return; }
       if (r.result === 'duplicate_refunded') { toast(t('You already had a creator license, so this payment was refunded.', '你已拥有创作者许可，本次付款已退回。')); navigate('/console', true); return; }
       toast(t('Creator license active. Welcome to the console.', '创作者许可已生效，欢迎来到控制台。'));
       navigate('/console', true);
-    }, (e) => { setBusy(null); navigate('/license', true); toast((e as Error).message, true); });
+    }, (e) => { if (!live) return; setBusy(null); setPendingPay(false); navigate('/license', true); toast((e as Error).message, true); });
+    confirm(0);
+    return () => { live = false; if (timer) clearTimeout(timer); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (user?.creator && busy !== 'confirm') return <MyLicense />;
@@ -92,6 +111,12 @@ export function License() {
           <p>{t('Pay once. No subscription, nothing renews by itself.', '一次付清。不是订阅，不会自动续费。')}</p>
         </div>
       </div>
+
+      {pendingPay && (
+        <Notice tone="info">
+          {t('Your payment is still being processed. Your creator license activates as soon as it goes through.', '你的付款仍在处理中，付款完成后创作者许可会立即生效。')}
+        </Notice>
+      )}
 
       {user?.license.expired && (
         <Notice tone="info" title={t('Your license ended on {date}', '你的许可已于 {date} 到期', { date: date(user.license.until) })}>

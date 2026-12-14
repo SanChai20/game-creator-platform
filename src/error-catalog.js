@@ -710,6 +710,12 @@ export const ERRORS = {
   "risk.appeal_not_needed": "Your account has no open restriction to appeal.",
   "coupons.abuse_blocked": "You cannot use codes or keys on this account.",
   "coupons.deleted_account_cooldown": "This code cannot be used because an earlier account with your details was recently closed.",
+  "stripe.request_failed": "The payment service could not complete this request. Try again.",
+  "stripe.unreachable": "The payment service could not be reached. Try again.",
+  "payouts.request_failed": "The payout service could not complete this request. Try again.",
+  "payouts.unreachable": "The payout service could not be reached. Try again.",
+  "api.checkout_unpaid": "Your earlier payment is still being processed. Wait for it to finish before trying again.",
+  "gifts.undeliverable": "This gift could not be delivered.",
 };
 
 const esc = (s) => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');

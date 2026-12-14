@@ -618,10 +618,10 @@ admin.get('/money/sales', async (c) => {
   const pg = parsePage((k) => c.req.query(k), 20, 100);
   const [rows, tot] = await Promise.all([
     c.env.DB.prepare(`SELECT * FROM (
-        SELECT x.id, 'game' AS item, x.gifted_by, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.presentment_currency, x.presentment_amount, x.status, x.provider, x.created_at, p.title, p.slug, b.email AS buyer, o.email AS creator
+        SELECT x.id, 'game' AS item, x.gifted_by, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.presentment_currency, x.presentment_amount, x.status, x.provider, x.dispute_open_at, x.dispute_ref, x.created_at, p.title, p.slug, b.email AS buyer, o.email AS creator
         FROM purchases x JOIN projects p ON p.id = x.project_id JOIN users b ON b.id = x.user_id JOIN users o ON o.id = x.owner_id
         UNION ALL
-        SELECT x.id, 'skill' AS item, NULL AS gifted_by, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.presentment_currency, x.presentment_amount, x.status, x.provider, x.created_at, p.title, p.slug, b.email AS buyer, o.email AS creator
+        SELECT x.id, 'skill' AS item, NULL AS gifted_by, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.presentment_currency, x.presentment_amount, x.status, x.provider, x.dispute_open_at, x.dispute_ref, x.created_at, p.title, p.slug, b.email AS buyer, o.email AS creator
         FROM skill_purchases x JOIN projects p ON p.id = x.project_id JOIN users b ON b.id = x.user_id JOIN users o ON o.id = x.owner_id
       ) ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2`).bind(pg.limit, pg.offset).all(),
     c.env.DB.prepare('SELECT (SELECT COUNT(*) FROM purchases) + (SELECT COUNT(*) FROM skill_purchases) AS n').first<{ n: number }>(),
@@ -646,7 +646,7 @@ admin.post('/purchases/:id/refund', async (c) => {
   return c.json({ ok: true });
 });
 
-// Purchase help cases (src/purchase-help.ts): the ones a buyer asked the platform to step in on (all=1: every case).
+// Purchase help cases (src/purchase-help.ts): platform-first cases waiting for review (all=1: every case).
 admin.get('/money/cases', async (c) => {
   const pg = parsePage((k) => c.req.query(k), 20, 100);
   const r = await adminCases(c.env, { limit: pg.limit, offset: pg.offset, all: c.req.query('all') === '1' });
@@ -657,11 +657,12 @@ admin.get('/cases/:id', async (c) => {
   if (!k) throw notFound('No such case.');
   return c.json({ case: await caseView(c.env, k, 'admin') });
 });
-// Write to both sides, refund the purchase (from the creator's Stripe account, whatever the refund policy says), or close.
+// Write to both sides, ask the creator to step in for technical help, refund the purchase (whatever the refund policy says), or close.
+const CASE_ACTIONS = ['reply', 'refund', 'close', 'ask_creator'] as const;
 admin.post('/cases/:id', async (c) => {
   const me = requireAdmin(c as any), b = await c.req.json<{ action?: string; note?: string }>().catch(() => ({} as any));
-  if (b.action !== 'reply' && b.action !== 'refund' && b.action !== 'close') throw bad('action must be "reply", "refund" or "close".');
-  const k = await adminAct(c.env, await getSettings(c.env), me.id, c.req.param('id'), b.action, b.note, stripePay(c.env), c.get('origin'));
+  if (!CASE_ACTIONS.includes(b.action as any)) throw bad(`action must be one of: ${CASE_ACTIONS.join(', ')}.`);
+  const k = await adminAct(c.env, await getSettings(c.env), me.id, c.req.param('id'), b.action as (typeof CASE_ACTIONS)[number], b.note, stripePay(c.env), c.get('origin'));
   return c.json({ case: await caseView(c.env, k, 'admin') });
 });
 

@@ -101,7 +101,7 @@ import { addClip, ClipError, clipsOf, clipsOpen, countView, deleteClip, getClip,
 import { CommunityError, editPost, moderatePost, removePost, removeReviewReply, reply as boardReply, replyToReview, reportPost, setBoard, startThread, thread as boardThread, threads as boardThreads, withReplies } from '../community.js';
 import { CollectionError, addGame as addToList, browse as browseLists, createCollection, deleteCollection, follow as followList, listsFor, removeGame as removeFromList, reorder as reorderList, staffPicks, updateCollection, view as listView } from '../collections.js';
 import { BundleError, LIMITS as BUNDLE_LIMITS, bundleable, bundleDiscount, bundlesOf, bundleView, createBundle, myBundles, removeBundle, updateBundle } from '../bundles.js';
-import { CouponError, LIMITS as COUPON_LIMITS, HOLD_MS as COUPON_HOLD_MS, batchKeys, checkDiscount, countDiscountUse, createDiscount, holdForSlowPayment, holdFor, releaseHold, createKeys, disable as disableCoupon, discounted, listCoupons, redeemKey } from '../coupons.js';
+import { CouponError, LIMITS as COUPON_LIMITS, HOLD_MS as COUPON_HOLD_MS, SLOW_PAY_HOLD_MS, batchKeys, checkDiscount, countDiscountUse, createDiscount, holdForSlowPayment, holdFor, releaseHold, createKeys, disable as disableCoupon, discounted, listCoupons, redeemKey } from '../coupons.js';
 import { LIMITS as PLAYTEST_LIMITS, PlaytestError, answer, byCode, canPlay, closeExpired, closePlaytest, inviteView, join, listPlaytests, openPlaytest, results } from '../playtests.js';
 import { WishError, addWish, announceIssues, canWish, comingSoonGames, isComingSoon, isWished, removeWish, setComingSoon, wishCount, wishlistOf } from '../wishlist.js';
 // @ts-ignore plain JS module
@@ -111,7 +111,7 @@ import { acquire, release } from '../locks';
 import { claimGuest, guestProgress } from '../session-binding.js';
 import { pushTo, socialHub } from '../social';
 import { acpControl, revokeAccountAccess, revokeLicensedAccess } from '../acp-control';
-import { askForGift, cancelGiftRequest, checkGift, declineGift, gameGiftState, giftDelivered, giftableFriends, giftOverview, giftsOn } from '../gifts';
+import { askForGift, cancelGiftRequest, checkGift, declineGift, gameGiftState, giftBlocker, giftDelivered, giftableFriends, giftOverview, giftsOn } from '../gifts';
 // @ts-ignore plain JS module
 import { ensureProfile, relation, renameStmt } from '../social-rules.js';
 import { LibraryError, addToLibrary, libraryCounts, libraryList, libraryState, removeFromLibrary } from '../library.js';
@@ -2132,20 +2132,49 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   try { return await openCheckout(); }
   finally { await release(c.env, slot).catch(() => {}); }
   async function openCheckout() {
-  const prev = await c.env.DB.prepare(`SELECT id, session_id FROM orders WHERE user_id = ? AND kind = ? AND COALESCE(project_id, '') = ? AND COALESCE(beneficiary_id, '') = ? AND amount_pence = ? AND commission_bps = ? AND COALESCE(discount, '') = ?
-      AND status = 'open' AND session_id IS NOT NULL AND created_at > ? ORDER BY created_at DESC LIMIT 1`)
-    .bind(u.id, saleKind, metadata.project_id || '', o.beneficiary || u.id, amount, bps, discount ? JSON.stringify({ ...discount, funded_by: 'creator' }) : '', t0 - 23 * 3600000).first<{ id: string; session_id: string }>();
+  const prevDiscount = discount ? JSON.stringify({ ...discount, funded_by: 'creator' }) : '';
+  const openOrders = (await c.env.DB.prepare(`SELECT id, session_id, amount_pence, commission_bps, discount, created_at FROM orders
+      WHERE user_id = ? AND kind = ? AND COALESCE(project_id, '') = ? AND COALESCE(beneficiary_id, '') = ? AND status = 'open' AND session_id IS NOT NULL AND created_at > ?
+      ORDER BY created_at DESC LIMIT 5`)
+    .bind(u.id, saleKind, metadata.project_id || '', o.beneficiary || u.id, t0 - SLOW_PAY_HOLD_MS)
+    .all<{ id: string; session_id: string; amount_pence: number; commission_bps: number; discount: string | null; created_at: number }>()).results;
+  const prev = openOrders.find((r) => r.amount_pence === amount && r.commission_bps === bps && (r.discount || '') === prevDiscount && r.created_at > t0 - 23 * 3600000) || null;
   if (prev && (!o.digitalGoods || consentAt)) {
-    const old = await stripe<{ status: string; url: string | null }>(c.env, 'GET', `/checkout/sessions/${encodeURIComponent(prev.session_id)}`, {}).catch(() => null);
+    const old = await stripe<{ status: string; payment_status?: string; url: string | null }>(c.env, 'GET', `/checkout/sessions/${encodeURIComponent(prev.session_id)}`, {}).catch(() => null);
     if (old?.status === 'open' && old.url) {
       if (metadata.coupon_id) await holdFor(c.env.DB, metadata.coupon_id, u.id, prev.session_id).run();
       return c.json({ url: old.url, reused: true });
     }
-    if (old?.status === 'expired') await c.env.DB.prepare("UPDATE orders SET status = 'expired' WHERE id = ? AND status = 'open'").bind(prev.id).run();
+    if (old?.status === 'complete' && old.payment_status === 'unpaid') {
+      const prevCoupon = parseJson<{ coupon?: string }>(prev.discount, {}).coupon;
+      if (prevCoupon) await holdForSlowPayment(c.env.DB, prevCoupon, u.id, t0, prev.session_id as any);
+      throw new AppError(409, 'Your earlier payment is still being processed. Wait for it to finish before trying again.', 'checkout_unpaid');
+    }
+    if (old?.status === 'expired') {
+      await c.env.DB.prepare("UPDATE orders SET status = 'expired' WHERE id = ? AND status = 'open'").bind(prev.id).run();
+      const prevCoupon = parseJson<{ coupon?: string }>(prev.discount, {}).coupon;
+      if (prevCoupon && prevCoupon !== metadata.coupon_id) await releaseHold(c.env.DB, prevCoupon, u.id, prev.session_id);
+      else if (prevCoupon && prevCoupon === metadata.coupon_id) await c.env.DB.prepare('UPDATE coupon_holds SET session_id = NULL WHERE coupon_id = ? AND user_id = ? AND session_id = ?').bind(prevCoupon, u.id, prev.session_id).run();
+    }
     // The previous session could not be read (a timeout, Stripe down): it may still be open in another tab, so a second
     // order and session would let the buyer pay twice (review v1 P1-01). The buyer tries again once it can be read.
     if (!old) throw new AppError(503, 'Your earlier checkout could not be checked just now. Try again in a moment.', 'checkout_unknown');
-    // complete (paid or processing): it follows its own order; a new order is made for this request
+    // complete (paid): it follows its own order; a new order is made for this request unless an async unpaid session is in flight
+  }
+  for (const ord of openOrders) {
+    if (ord.id === prev?.id) continue;
+    const sOld = await stripe<{ status: string; payment_status?: string }>(c.env, 'GET', `/checkout/sessions/${encodeURIComponent(ord.session_id)}`, {}).catch(() => null);
+    if (sOld?.status === 'complete' && sOld.payment_status === 'unpaid') {
+      const ordCoupon = parseJson<{ coupon?: string }>(ord.discount, {}).coupon;
+      if (ordCoupon) await holdForSlowPayment(c.env.DB, ordCoupon, u.id, t0, ord.session_id as any);
+      throw new AppError(409, 'Your earlier payment is still being processed. Wait for it to finish before trying again.', 'checkout_unpaid');
+    }
+    if (sOld?.status === 'expired') {
+      await c.env.DB.prepare("UPDATE orders SET status = 'expired' WHERE id = ? AND status = 'open'").bind(ord.id).run();
+      const ordCoupon = parseJson<{ coupon?: string }>(ord.discount, {}).coupon;
+      if (ordCoupon && ordCoupon !== metadata.coupon_id) await releaseHold(c.env.DB, ordCoupon, u.id, ord.session_id);
+      else if (ordCoupon && ordCoupon === metadata.coupon_id) await c.env.DB.prepare('UPDATE coupon_holds SET session_id = NULL WHERE coupon_id = ? AND user_id = ? AND session_id = ?').bind(ordCoupon, u.id, ord.session_id).run();
+    }
   }
   await c.env.DB.prepare(`INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, discount, creator_discount_pence, platform_subsidy_pence, commission_bps, open_implementation, fee_policy, platform_pence, creator_pence, consent_at, created_at, buyer_ip_hash)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -2389,13 +2418,32 @@ api.get('/me/purchases', async (c) => {
   const q = (k: string) => c.req.query(k);
   const paged = ['page', 'per_page', 'limit', 'offset'].some((k) => q(k) != null && q(k) !== '');
   const pg = paged ? parsePage(q, 20, 100) : null;
-  const h = await purchaseHistory(c.env, s, u.id, c.get('origin'), pg ? { limit: pg.limit, offset: pg.offset } : undefined);
+  const rawStatus = String(q('status') || '').trim().toLowerCase();
+  const statusFilter = rawStatus && rawStatus !== 'all' ? rawStatus : null;
+  let h: Awaited<ReturnType<typeof purchaseHistory>>;
+  if (!statusFilter) {
+    h = await purchaseHistory(c.env, s, u.id, c.get('origin'), pg ? { limit: pg.limit, offset: pg.offset } : undefined);
+  } else {
+    const first = await purchaseHistory(c.env, s, u.id, c.get('origin'), { limit: 200, offset: 0 });
+    const allItems = [...first.purchases];
+    for (let off = 200; off < first.total; off += 200) {
+      const next = await purchaseHistory(c.env, s, u.id, c.get('origin'), { limit: 200, offset: off });
+      allItems.push(...next.purchases);
+    }
+    const matches = (st: string) => statusFilter === 'paid' ? (st === 'paid' || st === 'dispute_won' || st === 'won_duplicate') : st === statusFilter;
+    const filtered = allItems.filter((x) => matches(x.status));
+    const total = filtered.length;
+    const purchases = pg ? filtered.slice(pg.offset, pg.offset + pg.limit) : filtered;
+    const per_page = pg ? pg.per_page : first.per_page;
+    const page = pg ? pg.page : 1;
+    h = { ...first, purchases, total, page, per_page, pages: Math.max(1, Math.ceil(total / per_page)) };
+  }
   const cases = await casesOfPurchases(c.env, u.id, h.purchases.map((x) => x.id));
   return c.json({ ...h, purchases: h.purchases.map((x) => ({ ...x, help: cases.get(x.id) || null })), help_escalate_hours: s.purchase_help_escalate_hours });
 });
 
-// Purchase help (src/purchase-help.ts): the buyer writes to the creator about a purchase, on the site; the creator answers
-// from Sales and can refund the sale; when they cannot agree, the buyer asks the platform to step in (Admin, Money).
+// Purchase help (src/purchase-help.ts): platform-first support; cases open in 'escalated' for the platform and appear
+// in the creator's inbox when the platform asks for creator technical help ('ask_creator').
 api.get('/me/purchases/:id/help', async (c) => {
   const u = requireUser(c);
   c.header('cache-control', 'private, no-store');
@@ -2606,7 +2654,7 @@ async function orderTerms(env: Env, session: any) {
 async function blockedRefund(env: Env, session: any, pi: string | null): Promise<'blocked_refunded' | 'blocked_refund_pending' | 'unavailable_refunded' | 'unavailable_refund_pending' | null> {
   const orderId = String(session?.metadata?.order_id || '');
   if (!orderId || !pi) return null;
-  const order = await env.DB.prepare('SELECT status, owner_id, project_id, created_at FROM orders WHERE id = ?').bind(orderId).first<{ status: string; owner_id: string | null; project_id: string | null; created_at: number }>();
+  const order = await env.DB.prepare('SELECT kind, user_id, beneficiary_id, status, owner_id, project_id, created_at FROM orders WHERE id = ?').bind(orderId).first<{ kind: string; user_id: string; beneficiary_id: string | null; status: string; owner_id: string | null; project_id: string | null; created_at: number }>();
   if (!order) return null;
   let seller = order.status === 'blocked_seller';
   if (order.status !== 'blocked' && order.status !== 'blocked_refunded' && !seller) {
@@ -2614,12 +2662,15 @@ async function blockedRefund(env: Env, session: any, pi: string | null): Promise
     const address = session?.customer_details?.address || null;
     // A seller confirmed as a sanctions match (or with an L4 finding) after this checkout opened (external review
     // 2026-12-13): nothing of theirs may be sold, so a payment that arrives late is given back like a prohibited place's.
-    // So is one for a game taken down for a violation after the checkout opened (retest 2026-12-14: a payment that came
-    // after a fraud takedown was fulfilled and its £170 could be withdrawn); a minor takedown refunds nobody.
-    seller = !prohibitedAddress(address) && ((!!order.owner_id && await sellerBarred(env, order.owner_id)) || (!!order.project_id && await takenDownSince(env, order.project_id, order.created_at)));
+    // So is one for a game taken down for a violation, unpublished/offline, under DMCA hold, or violating gift pre-delivery
+    // invariants after the checkout opened.
+    seller = !prohibitedAddress(address) && ((!!order.owner_id && await sellerBarred(env, order.owner_id)) || (!!order.project_id && await takenDownSince(env, order.project_id, order.created_at)) || await orderUnavailable(env, order));
     if (!seller && !prohibitedAddress(address)) return null;
     // held before the refund: whatever happens to the refund, this order is never fulfilled
     await env.DB.prepare("UPDATE orders SET status = ? WHERE id = ? AND status = 'open'").bind(seller ? 'blocked_seller' : 'blocked', orderId).run();
+    if (session?.metadata?.coupon_id && session?.metadata?.user_id) {
+      await releaseHold(env.DB, session.metadata.coupon_id, session.metadata.user_id, session.id);
+    }
   }
   // refunds already on record for the payment (an earlier call, its webhook, or one made by hand) count towards the
   // whole amount; only what they leave is asked for, so the buyer always gets everything back
@@ -2644,6 +2695,23 @@ async function blockedRefund(env: Env, session: any, pi: string | null): Promise
   const back = total > 0 && done >= total;
   if (seller) return back ? 'unavailable_refunded' : 'unavailable_refund_pending';
   return back ? 'blocked_refunded' : 'blocked_refund_pending';
+}
+
+/** A game offline, unpublished, under DMCA hold, price-changed, or a gift whose pre-delivery invariants no longer hold. */
+async function orderUnavailable(env: Env, order: { kind: string; user_id: string; beneficiary_id: string | null; project_id: string | null }): Promise<boolean> {
+  if (order.project_id) {
+    const p = await env.DB.prepare('SELECT status, price_cents, open_implementation, skill_price_cents, copyright_hold, hidden_reason FROM projects WHERE id = ?')
+      .bind(order.project_id).first<{ status: string; price_cents: number; open_implementation: number; skill_price_cents: number; copyright_hold: string | null; hidden_reason: string | null }>();
+    if (!p || p.status !== 'live' || p.copyright_hold != null || saleStopped(p.hidden_reason, null)) return true;
+    if (order.kind === 'skill' && (!p.open_implementation || !(p.skill_price_cents > 0))) return true;
+    if ((order.kind === 'game' || order.kind === 'gift') && !(p.price_cents > 0)) return true;
+  }
+  if (order.kind === 'gift') {
+    if (!order.beneficiary_id) return true;
+    const why = await giftBlocker(env, order.user_id, order.beneficiary_id);
+    if (why === 'inactive' || why === 'blocked' || why === 'self') return true;
+  }
+  return false;
 }
 
 /** A game removed, or taken down for a serious or buyer-harming violation at or after `since` (src/takedown.ts). */
@@ -2680,7 +2748,12 @@ async function applySession(env: Env, session: any): Promise<string> {
 }
 
 async function recordSession(env: Env, session: any): Promise<string> {
-  if (!session || session.payment_status !== 'paid') return 'unpaid';
+  if (!session || session.payment_status !== 'paid') {
+    if (session?.status === 'complete' && session?.payment_status === 'unpaid' && session?.metadata?.coupon_id && session?.metadata?.user_id) {
+      await holdForSlowPayment(env.DB, session.metadata.coupon_id, session.metadata.user_id, undefined, session.id);
+    }
+    return 'unpaid';
+  }
   const m = session.metadata || {};
   const pi = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id || null;
   const blocked = await blockedRefund(env, session, pi);
@@ -2797,9 +2870,10 @@ async function recordSession(env: Env, session: any): Promise<string> {
 // one this platform opened for this user (checkout_sessions), read back from Stripe.
 api.post('/billing/confirm', async (c) => {
   const u = requireUser(c), b = await c.req.json<{ session_id?: string }>().catch(() => ({} as any));
+  await rateLimit(c.env, 'billingconfirm:' + u.id, 60, 3600);
   if (!/^cs_[A-Za-z0-9_]+$/.test(String(b.session_id || ''))) throw bad('Bad session id.');
   const row = await c.env.DB.prepare('SELECT user_id FROM checkout_sessions WHERE id = ?').bind(b.session_id).first<{ user_id: string }>();
-  if (row && row.user_id !== u.id) throw forbidden();
+  if (!row || row.user_id !== u.id) throw forbidden();
   const session = await stripe(c.env, 'GET', `/checkout/sessions/${b.session_id}`);
   if (session.client_reference_id !== u.id) throw forbidden();
   return c.json({ result: await applySession(c.env, session) });
@@ -2852,8 +2926,15 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
     // a checkout completed with its payment still on the way keeps its discount code's use held until it arrives (R15)
     if (event.type === 'checkout.session.completed' && o?.payment_status === 'unpaid' && o?.metadata?.coupon_id && o?.metadata?.user_id) await holdForSlowPayment(env.DB, o.metadata.coupon_id, o.metadata.user_id, undefined, o.id);
     await applySession(env, o);
-  } else if ((event.type === 'checkout.session.async_payment_failed' || event.type === 'checkout.session.expired') && o?.metadata?.coupon_id && o?.metadata?.user_id) {
-    await releaseHold(env.DB, o.metadata.coupon_id, o.metadata.user_id, o.id);
+  } else if (event.type === 'checkout.session.async_payment_failed' || event.type === 'checkout.session.expired') {
+    const newStatus = event.type === 'checkout.session.expired' ? 'expired' : 'failed';
+    const orderId = o?.metadata?.order_id ? String(o.metadata.order_id) : null;
+    if (orderId) {
+      await env.DB.prepare("UPDATE orders SET status = ? WHERE id = ? AND status = 'open'").bind(newStatus, orderId).run();
+    } else if (o?.id) {
+      await env.DB.prepare("UPDATE orders SET status = ? WHERE session_id = ? AND status = 'open'").bind(newStatus, String(o.id)).run();
+    }
+    if (o?.metadata?.coupon_id && o?.metadata?.user_id) await releaseHold(env.DB, o.metadata.coupon_id, o.metadata.user_id, o.id);
   } else if (event.type === 'charge.refunded' && o?.payment_intent) {
     const pi = piOf(o.payment_intent)!;
     await syncPayment(env, pi);
@@ -3361,12 +3442,12 @@ api.get('/console/projects/:id/implementation', async (c) => {
 // ?4 (orders) / ?2 (count): a project id to show one game's orders, or NULL for all of the creator's games
 // Every payment for the creator's games and skills is listed, a duplicate payment that was refunded at once included.
 const ORDERS_SQL = `SELECT * FROM (
-    SELECT x.id, 'game' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.status, x.created_at, x.refunded_at, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
+    SELECT x.id, 'game' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.status, x.created_at, x.refunded_at, x.dispute_open_at, x.dispute_ref, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
       (x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%') AS checking,
       COALESCE((SELECT q.stripe_refund_status FROM refund_requests q WHERE q.purchase_id = x.id), CASE WHEN x.duplicate = 1 THEN (SELECT r.status FROM stripe_refunds r WHERE r.payment_intent = x.payment_intent ORDER BY r.updated_at DESC LIMIT 1) END) AS refund_status
     FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND (?4 IS NULL OR x.project_id = ?4)
     UNION ALL
-    SELECT x.id, 'skill' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.status, x.created_at, x.refunded_at, 0 AS gift, 0 AS duplicate,
+    SELECT x.id, 'skill' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.status, x.created_at, x.refunded_at, x.dispute_open_at, x.dispute_ref, 0 AS gift, 0 AS duplicate,
       (x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%') AS checking, NULL AS refund_status
     FROM skill_purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.fee_cents + x.net_cents > 0 AND (?4 IS NULL OR x.project_id = ?4)
   ) ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3`;

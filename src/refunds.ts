@@ -21,10 +21,13 @@ import { getSettings, type Settings } from './settings';
 import { applyDispute, journal, partialRefund, refundPurchase, restoreRefund, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
 import { withLease } from './locks';
 import { returnTakedownFees } from './takedown';
-import { moneyAlertMail, refundDecidedMail, refundFailedMail, refundReceivedMail, saleRefundedMail } from './mail';
-import { stripe } from './stripe';
+import { moneyAlertMail, refundDecidedMail, refundFailedMail, refundReceivedMail, saleRefundedMail, sendMail } from './mail';
+import { stripe, stripeReady } from './stripe';
 import { now, rid } from './util';
 import { playSpan } from './play-clock';
+import { deletedAbuseMatch } from './account';
+import { followGiveBack } from './give-back';
+import { followLicenseRefunds } from './license';
 
 type RS = Pick<Settings, 'refund_window_hours' | 'refund_max_play_minutes'>;
 type Limits = Partial<Pick<Settings, 'refund_limit_count' | 'refund_limit_days'>>;
@@ -39,6 +42,7 @@ export type RefundReason =
   | 'gift'             // a friend bought it as a gift: gifts are non-refundable (src/gifts.ts)
   | 'off'              // refunds are switched off (refund_window_hours 0)
   | 'denied'           // a request for this purchase was declined
+  | 'disputed'         // a formal payment dispute is open
   | 'not_paid';        // refunded or disputed already
 
 export interface RefundRequestInfo { id: string; status: 'pending' | 'refunding' | 'refunded' | 'denied' | 'closed'; created_at: number; decided_at: number | null; decision_note: string | null }
@@ -60,11 +64,12 @@ export interface RefundState {
   request: RefundRequestInfo | null;
 }
 
-export interface PurchaseRow { id: string; user_id: string; project_id: string; owner_id: string; price_cents: number; fee_cents: number; net_cents: number; provider: string; payment_intent: string | null; status: string; created_at: number; title?: string; gifted_by?: string | null; currency?: string | null; presentment_currency?: string | null; presentment_amount?: number | null }
+export interface PurchaseRow { id: string; user_id: string; project_id: string; owner_id: string; price_cents: number; fee_cents: number; net_cents: number; provider: string; payment_intent: string | null; status: string; created_at: number; title?: string; gifted_by?: string | null; dispute_open_at?: number | null; currency?: string | null; presentment_currency?: string | null; presentment_amount?: number | null }
 
 /** The policy itself, without the database: every reason that applies, most important first. */
-export function refundReasons(s: RS, p: Pick<PurchaseRow, 'status' | 'provider' | 'payment_intent' | 'price_cents' | 'created_at'> & { gifted_by?: string | null }, playedS: number, at: number, o: { refundedBefore?: boolean; request?: Pick<RefundRequestInfo, 'status'> | null } = {}): RefundReason[] {
+export function refundReasons(s: RS, p: Pick<PurchaseRow, 'status' | 'provider' | 'payment_intent' | 'price_cents' | 'created_at'> & { gifted_by?: string | null; dispute_open_at?: number | null }, playedS: number, at: number, o: { refundedBefore?: boolean; request?: Pick<RefundRequestInfo, 'status'> | null } = {}): RefundReason[] {
   if (p.status !== 'paid') return ['not_paid'];
+  if (p.dispute_open_at != null) return ['disputed'];
   if (o.request?.status === 'denied') return ['denied'];
   if (p.gifted_by) return ['gift'];
   if (p.provider !== 'stripe' || !p.payment_intent || !(p.price_cents > 0)) return ['not_charged'];
@@ -85,6 +90,7 @@ export const overRefundLimit = (s: Limits, recentRefunds: number) => (s.refund_l
  *  SILENT_GRACE_MS is still waiting for its first check-in and does not count. */
 export const SILENT_SESSIONS = 1;
 export const SILENT_GRACE_MS = 2 * 60_000;
+export const TAIL_GRACE_MS = 90_000;
 
 /** Sessions started from this moment send a last check-in (final: true) when the page leaves the game (migration
  *  0114). Older sessions never could, so their end is not questioned. */
@@ -117,7 +123,7 @@ async function playTimes(env: Env, userId: string, projectIds: string[], limitS:
     // a page's last check-in (closed) is the end only if nothing shows the session went on after it: a token renewed
     // later means it did (list 3: a first check-in sent as the last one, then an hour of play)
     const ended = (x: Row) => !!x.closed && !(x.renewed_at && x.renewed_at > (x.seen_at ?? x.started_at));
-    const lostTail = low < limitMs && rows.some((x) => (x.closed && !ended(x)) || (!x.closed && x.seen_at !== null && x.started_at >= CLOSED_SINCE && Math.max(x.seen_at, x.last_beat_at) < at - SILENT_GRACE_MS));
+    const lostTail = low < limitMs && rows.some((x) => (x.closed && !ended(x)) || (!x.closed && x.started_at >= CLOSED_SINCE && Math.max(x.seen_at ?? x.started_at, x.last_beat_at) < at - TAIL_GRACE_MS));
     out.set(pid, { played: Math.floor(low / 1000), unconfirmed: silent >= SILENT_SESSIONS || gapsMatter || lostTail ? Number.MAX_SAFE_INTEGER : Math.round(unconfirmed) });
   }
   return out;
@@ -136,9 +142,13 @@ async function inParts<T>(ids: string[], q: (part: string[]) => Promise<{ result
 async function accountReview(env: Env, s: Limits, userId: string, at: number): Promise<'account' | 'frequent' | null> {
   const u = await env.DB.prepare('SELECT refund_review_at FROM users WHERE id = ?').bind(userId).first<{ refund_review_at: number | null }>();
   if (u?.refund_review_at) return 'account';
+  const abuse = await deletedAbuseMatch(env, { userId });
+  if (abuse?.ban_flag) return 'account';
   if (!((s.refund_limit_count || 0) > 0)) return null;
-  const r = await env.DB.prepare(`SELECT COUNT(*) AS n FROM purchases p WHERE p.user_id = ? AND p.status = 'refunded' AND p.gifted_by IS NULL AND p.duplicate = 0 AND p.refunded_at > ? AND NOT ${PLATFORM_REFUND}`).bind(userId, at - Math.max(1, s.refund_limit_days || 30) * 86400000).first<{ n: number }>();
-  return overRefundLimit(s, r?.n || 0) ? 'frequent' : null;
+  const since = at - Math.max(1, s.refund_limit_days || 30) * 86400000;
+  const r = await env.DB.prepare(`SELECT COUNT(*) AS n FROM purchases p WHERE p.user_id = ? AND p.status = 'refunded' AND p.gifted_by IS NULL AND p.duplicate = 0 AND p.refunded_at > ? AND NOT ${PLATFORM_REFUND}`).bind(userId, since).first<{ n: number }>();
+  const carried = abuse && abuse.deleted_at != null && abuse.deleted_at > Math.max(since, at - 30 * 86400000) ? abuse.refunds_30d : 0;
+  return overRefundLimit(s, (r?.n || 0) + carried) ? 'frequent' : null;
 }
 
 const REQ_COLS = 'id, purchase_id, status, created_at, decided_at, decision_note';
@@ -334,7 +344,13 @@ async function settleOnce(env: Env, pi: string, chargeAmount?: number, chargeCur
 export async function syncStripeRefunds(env: Env, pi: string, chargeAmount?: number, chargeCurrency?: string | null): Promise<string> {
   const list = await stripe<{ data?: StripeRefund[] }>(env, 'GET', '/refunds', { payment_intent: pi, limit: '100' });
   let failed = 0;
-  for (const r of list?.data || []) if ((await recordStripeRefund(env, { ...r, payment_intent: pi })).newlyFailed) failed++;
+  for (const r of list?.data || []) {
+    const rec = await recordStripeRefund(env, { ...r, payment_intent: pi });
+    if (rec.newlyFailed) failed++;
+    if (r.id && FAILED.has(String(r.status))) {
+      await env.DB.prepare("UPDATE refund_requests SET status = 'pending', review_reason = 'refund_failed', decided_by = NULL WHERE refund_ref = ? AND status = 'refunding'").bind(r.id).run();
+    }
+  }
   if (failed) await refundFailedAlert(env);
   return settleStripeRefunds(env, pi, chargeAmount, chargeCurrency);
 }
@@ -509,9 +525,12 @@ export async function syncRefund(env: Env, refund: StripeRefund): Promise<boolea
   if (pi) {
     const out = await settleStripeRefunds(env, pi);
     // a purchase-help case about this sale follows the refund's outcome (audit R16 re-review)
-    if (out === 'refunded' || FAILED.has(String(refund.status))) {
-      const sale = await env.DB.prepare('SELECT id FROM purchases WHERE payment_intent = ?').bind(pi).first<{ id: string }>();
-      if (sale) await (await import('./purchase-help')).caseRefundOutcome(env, sale.id, out === 'refunded' ? 'refunded' : 'failed').catch((e) => console.error('case update after a refund failed', sale.id, String(e)));
+    if (out === 'refunded' || refund.status === 'succeeded' || FAILED.has(String(refund.status))) {
+      const sale = await env.DB.prepare('SELECT id, status FROM purchases WHERE payment_intent = ?').bind(pi).first<{ id: string; status: string }>();
+      if (sale && (out === 'refunded' || (refund.status === 'succeeded' && sale.status === 'refunded') || FAILED.has(String(refund.status)))) {
+        const outcome = out === 'refunded' || (refund.status === 'succeeded' && sale.status === 'refunded') ? 'refunded' : 'failed';
+        await (await import('./purchase-help')).caseRefundOutcome(env, sale.id, outcome).catch((e) => console.error('case update after a refund failed', sale.id, String(e)));
+      }
     }
     // every delivery of a succeeded refund looks for its untold request, not only the one that settled it: a replay after
     // a stop between the settlement and the mails still tells both people, once (re-review 54b6312 §8)
@@ -533,6 +552,7 @@ export function reasonText(s: RS, r: RefundReason): string {
     gift: 'Gifted games are non-refundable.',
     off: 'Refunds are not available.',
     denied: 'A refund request for this purchase was declined.',
+    disputed: 'This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.',
     not_paid: 'This purchase was already refunded.',
   }[r];
 }
@@ -619,7 +639,7 @@ export async function requestRefund(env: Env, s: RefundSettings, userId: string,
  * refundNoticesDue, and only the missing mail is sent, up to NOTICE_TRIES times. A request whose refund failed and
  * succeeded again is told again. Returns whether this call sent anything.
  */
-export async function notifyRefundDecision(env: Env, id: string, origin?: string): Promise<boolean> {
+export async function notifyRefundDecision(env: Env, id: string, origin?: string, opts: { skipCreator?: boolean } = {}): Promise<boolean> {
   const t = now();
   const c = await env.DB.prepare(`UPDATE refund_requests SET notice_sent = CASE WHEN notified_at IS NULL THEN 0 ELSE notice_sent END, notified_at = ?1
       WHERE id = ?2 AND status IN ('refunded', 'denied') AND (notified_at IS NULL OR (notified_at < ?3 AND notice_sent < (CASE WHEN status = 'refunded' AND origin = 'removal' AND EXISTS (SELECT 1 FROM purchases p WHERE p.id = purchase_id AND p.gifted_by IS NOT NULL) THEN 7 ELSE 3 END) AND notice_attempts < ?4))`).bind(t, id, t - NOTICE_RETRY_MS, NOTICE_TRIES).run();
@@ -635,14 +655,15 @@ export async function notifyRefundDecision(env: Env, id: string, origin?: string
   const was = sent;
   const [b, o, p] = await Promise.all([
     !(sent & 1) ? refundDecidedMail(env, id, origin, 'buyer').catch(() => false) : false,
-    !(sent & 2) ? saleRefundedMail(env, id, origin).catch(() => false) : false,
+    !(sent & 2) && !opts.skipCreator ? saleRefundedMail(env, id, origin).catch(() => false) : false,
     hasPayer && !(sent & 4) ? refundDecidedMail(env, id, origin, 'payer').catch(() => false) : false,
   ]);
   if (b) sent |= 1;
   if (o) sent |= 2;
   if (p) sent |= 4;
   const allSent = hasPayer ? 7 : 3;
-  await env.DB.prepare('UPDATE refund_requests SET notice_sent = ?, notice_attempts = notice_attempts + ? WHERE id = ? AND notified_at = ?').bind(sent, sent === allSent ? 0 : 1, id, t).run();
+  const complete = sent === allSent || (!!opts.skipCreator && (sent | 2) === allSent);
+  await env.DB.prepare('UPDATE refund_requests SET notice_sent = ?, notice_attempts = notice_attempts + ? WHERE id = ? AND notified_at = ?').bind(sent, complete ? 0 : 1, id, t).run();
   return sent !== was;
 }
 const NOTICE_RETRY_MS = 10 * 60_000, NOTICE_TRIES = 8;
@@ -687,7 +708,7 @@ export async function decideRefund(env: Env, s: RefundSettings, adminId: string,
 
 /** An admin refunds a game purchase directly (support cases, or where the law requires it), with the same books. The
  *  creator who sold it can do the same for their own sale from a purchase-help case (`as: 'creator'`, src/purchase-help.ts). */
-export async function adminRefund(env: Env, s: RefundSettings, adminId: string, purchaseId: string, pay: RefundPay, origin?: string, opts: { as?: 'admin' | 'creator'; origin?: RefundOrigin; hold?: string } = {}): Promise<'held' | void> {
+export async function adminRefund(env: Env, s: RefundSettings, adminId: string, purchaseId: string, pay: RefundPay, origin?: string, opts: { as?: 'admin' | 'creator'; origin?: RefundOrigin; hold?: string; deferCreatorNotice?: boolean } = {}): Promise<'held' | void> {
   const as = opts.as || 'admin', source: RefundOrigin = opts.origin || (as === 'creator' ? 'creator' : adminId === 'removal' ? 'removal' : 'admin');
   const p = await env.DB.prepare('SELECT x.*, g.title FROM purchases x JOIN projects g ON g.id = x.project_id WHERE x.id = ?').bind(purchaseId).first<PurchaseRow>();
   if (!p) {
@@ -722,7 +743,7 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
     return 'held';
   }
   await env.DB.prepare('UPDATE refund_requests SET decided_by = ? WHERE id = ?').bind(as + ':' + adminId, id).run();
-  if (await settleRefund(env, s, p, id, 'admin', pay) === 'refunded' && p.provider === 'stripe') await notifyRefundDecision(env, id, origin);
+  if (await settleRefund(env, s, p, id, 'admin', pay) === 'refunded' && p.provider === 'stripe') await notifyRefundDecision(env, id, origin, { skipCreator: !!opts.deferCreatorNotice });
 }
 
 /** A buyer's purchase history: every game and build skill they bought, newest first, each game with its refund state. */
@@ -730,7 +751,7 @@ export async function purchaseHistory(env: Env, s: RS & Limits, userId: string, 
   const limit = Math.max(1, Math.min(200, Math.floor(opts?.limit ?? 200)));
   const offset = Math.max(0, Math.min(200_000, Math.floor(opts?.offset ?? 0)));
   const page = Math.floor(offset / limit) + 1;
-  const gameWhere = "x.user_id = ?1 AND NOT (x.gifted_by IS NOT NULL AND x.status = 'refunded')";
+  const gameWhere = "(x.user_id = ?1 AND NOT (x.gifted_by IS NOT NULL AND x.status = 'refunded')) OR (x.gifted_by = ?1 AND x.duplicate = 0 AND x.status = 'refunded' AND EXISTS (SELECT 1 FROM refund_requests qr WHERE qr.purchase_id = x.id AND qr.origin = 'removal'))";
   const skillWhere = 'x.user_id = ?1';
   const [slice, tot] = await Promise.all([
     env.DB.prepare(`SELECT id, item, created_at FROM (
@@ -754,11 +775,14 @@ export async function purchaseHistory(env: Env, s: RS & Limits, userId: string, 
   ]);
   const states = await refundStates(env, s, userId, games.results);
   const cover = (key: string | null) => (key ? `${origin}/api/media/${key}` : null);   // the game's cover, for the list's thumbnails
-  // gifts: who gave each one
-  const givers = [...new Set(games.results.map((g) => g.gifted_by).filter((x): x is string => !!x))];
+  // gifts: who gave each one (for recipients) or who received each refunded takedown gift (for payers)
+  const peerIds = [...new Set(games.results.flatMap((g) => g.gifted_by === userId ? [g.user_id] : g.gifted_by ? [g.gifted_by] : []))];
   const names = new Map<string, { id: string; name: string }>();
-  if (givers.length) for (const u of (await env.DB.prepare('SELECT id, name, status FROM users WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(givers)).all<{ id: string; name: string; status: string }>()).results) names.set(u.id, { id: u.id, name: u.status === 'active' ? u.name : 'Deleted account' });
-  const byGame = new Map(games.results.map((g) => [g.id, { id: g.id, item: 'game' as const, title: g.title, slug: g.slug, cover: cover(g.cover_key), price_cents: g.price_cents, status: g.status, gift: g.provider !== 'stripe' || !!g.gifted_by, gifted_by: g.gifted_by ? names.get(g.gifted_by) ?? null : null, created_at: g.created_at, refunded_at: g.refunded_at ?? null, refund: pub(states.get(g.id)!) }]));
+  if (peerIds.length) for (const u of (await env.DB.prepare('SELECT id, name, status FROM users WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(peerIds)).all<{ id: string; name: string; status: string }>()).results) names.set(u.id, { id: u.id, name: u.status === 'active' ? u.name : 'Deleted account' });
+  const removalReqs = gameIds.length
+    ? new Set((await env.DB.prepare("SELECT purchase_id FROM refund_requests WHERE origin = 'removal' AND status = 'refunded' AND purchase_id IN (SELECT value FROM json_each(?))").bind(JSON.stringify(gameIds)).all<{ purchase_id: string }>()).results.map((r) => r.purchase_id))
+    : new Set<string>();
+  const byGame = new Map(games.results.map((g) => [g.id, { id: g.id, item: 'game' as const, title: g.title, slug: g.slug, cover: cover(g.cover_key), price_cents: g.price_cents, status: g.status, gift: g.provider !== 'stripe' || !!g.gifted_by, gifted_by: g.user_id === userId && g.gifted_by ? names.get(g.gifted_by) ?? null : null, gifted_to: g.gifted_by === userId ? names.get(g.user_id) ?? null : null, takedown_refund: g.gifted_by === userId && removalReqs.has(g.id), created_at: g.created_at, refunded_at: g.refunded_at ?? null, refund: pub(states.get(g.id)!) }]));
   const bySkill = new Map(skills.results.map((k) => [k.id, { id: k.id, item: 'skill' as const, title: k.title, slug: k.slug, cover: cover(k.cover_key), price_cents: k.price_cents, status: k.status, gift: k.provider !== 'stripe', created_at: k.created_at, refunded_at: null, refund: null }]));
   const list = slice.results.map((r) => (r.item === 'game' ? byGame.get(r.id) : bySkill.get(r.id))).filter((x): x is NonNullable<typeof x> => !!x);
   const total = tot?.n || 0;
@@ -819,34 +843,67 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
     + " AND p.created_at <= COALESCE((SELECT g2.takedown_at FROM projects g2 WHERE g2.id = p.project_id), p.created_at)"
     // a takedown does not refund a buyer who broke the rules themselves (for a gift, the payer; a suspended account; src/takedown.ts)
     + " AND NOT (EXISTS (SELECT 1 FROM projects g3 WHERE g3.id = p.project_id AND g3.takedown_category IS NOT NULL) AND EXISTS (SELECT 1 FROM users bu WHERE bu.id = COALESCE(p.gifted_by, p.user_id) AND bu.status = 'suspended'))";
-  const due = `${open} AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.status = 'refunding' AND q.refund_ref IS NOT NULL)`;
+  const due = `${open} AND p.dispute_open_at IS NULL AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.status = 'refunding' AND q.refund_ref IS NOT NULL)`;
   // the payment fees of takedown refunds are the platform's: any charged before that rule are given back (src/takedown.ts)
   await returnTakedownFees(env).catch((e) => console.error('takedown fee give-back failed; tried again next run', String(e)));
   // a removed game, or one taken down for harming its buyers (src/takedown.ts), also once a fixed version is back
   const games = (await env.DB.prepare(`SELECT g.id FROM projects g WHERE (g.status = 'removed' OR g.takedown_category IS NOT NULL) AND g.removal_refunds = 1 AND (
       EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND ${due} AND (p.refund_job_retry_at IS NULL OR p.refund_job_retry_at <= ?1))
       OR NOT EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND ${open})) LIMIT 5`).bind(t, REFUND_JOB_TRIES).all<{ id: string }>()).results;
-  // A refund still on its way after a day is checked against Stripe once a day, in case an event was missed: Stripe's own
-  // list records its state and the sale follows (src/refunds.ts syncStripeRefunds).
-  const late = (await env.DB.prepare(`SELECT p.id, p.payment_intent FROM purchases p JOIN projects g ON g.id = p.project_id JOIN refund_requests q ON q.purchase_id = p.id
-      WHERE (g.status = 'removed' OR g.takedown_category IS NOT NULL) AND p.status = 'paid' AND p.payment_intent IS NOT NULL AND q.status = 'refunding' AND q.refund_ref IS NOT NULL AND COALESCE(q.refund_claimed_at, 0) < ?1
-        AND COALESCE(p.refund_job_retry_at, 0) <= ?2 LIMIT 5`).bind(t - 86400000, t).all<{ id: string; payment_intent: string }>()).results;
+  // Refunds still pending/refunding after a day are swept across all purchase types (live & removed games, skills,
+  // creator licenses, and give-backs), in case an event was missed: Stripe's own list settles or reverts them.
+  const syncedPis = new Set<string>();
+  const late = (await env.DB.prepare(`SELECT p.id, p.payment_intent FROM purchases p JOIN refund_requests q ON q.purchase_id = p.id
+      WHERE p.status = 'paid' AND p.payment_intent IS NOT NULL AND q.status = 'refunding' AND q.refund_ref IS NOT NULL AND COALESCE(q.refund_claimed_at, 0) < ?1
+        AND COALESCE(p.refund_job_retry_at, 0) <= ?2 LIMIT 10`).bind(t - 86400000, t).all<{ id: string; payment_intent: string }>()).results;
   for (const x of late) {
     await env.DB.prepare('UPDATE purchases SET refund_job_retry_at = ? WHERE id = ?').bind(t + 86400000, x.id).run();
-    await syncStripeRefunds(env, x.payment_intent).catch((e) => console.warn('removal refund check failed; tried again tomorrow', x.id, String(e)));
+    syncedPis.add(x.payment_intent);
+    await syncStripeRefunds(env, x.payment_intent).catch((e) => console.warn('refund check failed; tried again tomorrow', x.id, String(e)));
+  }
+  if (stripeReady(env)) {
+    const staleRefs = (await env.DB.prepare("SELECT id, payment_intent FROM stripe_refunds WHERE status IN ('pending', 'requires_action') AND updated_at < ?1 LIMIT 10").bind(t - 86400000).all<{ id: string; payment_intent: string }>()).results;
+    for (const r of staleRefs) {
+      await env.DB.prepare('UPDATE stripe_refunds SET updated_at = ? WHERE id = ?').bind(t, r.id).run();
+      if (syncedPis.has(r.payment_intent)) continue;
+      syncedPis.add(r.payment_intent);
+      await syncStripeRefunds(env, r.payment_intent).catch((e) => console.warn('pending refund sync failed', r.id, String(e)));
+    }
+    const stalePays = (await env.DB.prepare("SELECT id, user_id, kind, status, amount_cents, currency, payment_intent FROM payments WHERE kind IN ('creator_fee', 'give_back') AND status = 'refunding' AND payment_intent IS NOT NULL AND COALESCE((SELECT MAX(sr.updated_at) FROM stripe_refunds sr WHERE sr.payment_intent = payments.payment_intent), created_at) < ?1 LIMIT 10")
+      .bind(t - 86400000).all<{ id: string; user_id: string; kind: string; status: string; amount_cents: number; currency: string | null; payment_intent: string }>()).results;
+    for (const payRow of stalePays) {
+      try {
+        if (!syncedPis.has(payRow.payment_intent)) {
+          syncedPis.add(payRow.payment_intent);
+          await syncStripeRefunds(env, payRow.payment_intent);
+        }
+        if (payRow.kind === 'give_back') await followGiveBack(env, payRow.payment_intent);
+        else await followLicenseRefunds(env, payRow, payRow.payment_intent);
+      } catch (e) { console.warn('payment refunding sweep failed', payRow.id, String(e)); }
+    }
   }
   let n = 0;
+  const settledForCreator: { reqId: string; ownerId: string; title: string; priceCents: number }[] = [];
   for (const g of games) {
     const rows = (await env.DB.prepare(`SELECT p.id, p.refund_job_attempts AS attempts FROM purchases p WHERE p.project_id = ?3 AND ${due} AND (p.refund_job_retry_at IS NULL OR p.refund_job_retry_at <= ?1) ORDER BY p.refund_job_retry_at IS NOT NULL, p.refund_job_retry_at LIMIT ?4`)
       .bind(t, REFUND_JOB_TRIES, g.id, max - n).all<{ id: string; attempts: number }>()).results;
     for (const r of rows) {
-      try { await adminRefund(env, s, 'removal', r.id, pay, origin); n++; }
+      try {
+        await adminRefund(env, s, 'removal', r.id, pay, origin, { deferCreatorNotice: true });
+        n++;
+        const q = await env.DB.prepare("SELECT q.id AS req_id, q.owner_id, pr.title, p.price_cents FROM refund_requests q JOIN purchases p ON p.id = q.purchase_id JOIN projects pr ON pr.id = p.project_id WHERE q.purchase_id = ? AND q.status = 'refunded' AND (q.notice_sent & 2) = 0").bind(r.id).first<{ req_id: string; owner_id: string; title: string; price_cents: number }>();
+        if (q) settledForCreator.push({ reqId: q.req_id, ownerId: q.owner_id, title: q.title, priceCents: q.price_cents });
+      }
       catch (e) {
         // a formal dispute decides this payment: it waits a day and is asked again, without counting as a failure, so a
         // dispute that runs for weeks never sets it aside as broken (a lost dispute ends the sale; a won one is refunded)
         const code = (e as AppError)?.code;
         if (code === 'refund_disputed' || code === 'refund_in_progress') {
           await env.DB.prepare('UPDATE purchases SET refund_job_retry_at = ? WHERE id = ?').bind(now() + 86400000, r.id).run();
+          continue;
+        }
+        if (code === 'stripe_unknown') {
+          await env.DB.prepare('UPDATE purchases SET refund_job_retry_at = ? WHERE id = ?').bind(now() + refundJobWait(Math.max(1, r.attempts)), r.id).run();
           continue;
         }
         const tries = r.attempts + 1;
@@ -859,7 +916,51 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
     if (!left) await env.DB.prepare('UPDATE projects SET removal_refunds = 0 WHERE id = ?').bind(g.id).run();
     if (n >= max) break;
   }
+  await sendCoalescedCreatorRefundMails(env, settledForCreator, origin);
   return n;
+}
+
+const escHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
+
+async function sendCoalescedCreatorRefundMails(
+  env: Env,
+  items: { reqId: string; ownerId: string; title: string; priceCents: number }[],
+  origin?: string,
+): Promise<void> {
+  if (!items.length) return;
+  const byOwner = new Map<string, { reqId: string; ownerId: string; title: string; priceCents: number }[]>();
+  for (const item of items) {
+    const list = byOwner.get(item.ownerId);
+    if (list) list.push(item);
+    else byOwner.set(item.ownerId, [item]);
+  }
+  const creatorBase = (origin || env.CREATOR_ORIGIN || env.PUBLIC_ORIGIN || '').replace(/\/+$/, '');
+  const href = creatorBase ? `${creatorBase}/console/earnings` : '';
+  for (const [ownerId, group] of byOwner) {
+    if (group.length === 1) {
+      const ok = await saleRefundedMail(env, group[0].reqId, origin).catch(() => false);
+      if (ok) await env.DB.prepare('UPDATE refund_requests SET notice_sent = notice_sent | 2 WHERE id = ?').bind(group[0].reqId).run();
+      continue;
+    }
+    const owner = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(ownerId).first<{ email: string | null }>();
+    if (!owner?.email || owner.email.endsWith('.invalid')) {
+      for (const it of group) await env.DB.prepare('UPDATE refund_requests SET notice_sent = notice_sent | 2 WHERE id = ?').bind(it.reqId).run();
+      continue;
+    }
+    const totalPence = group.reduce((s, it) => s + it.priceCents, 0);
+    const titles = [...new Set(group.map((it) => it.title))];
+    const titleLabel = titles.length === 1 ? titles[0] : `${titles.length} games`;
+    const subject = `${group.length} sales of ${titleLabel} were refunded`;
+    const lines = [
+      `${group.length} sales of ${titleLabel} (${gbp(totalPence)} total) were refunded to their buyers through the original payments. Your share of those sales is taken back from your earnings; no payment fee is charged to you for the refunds.`,
+      ...(href ? [`See your Sales page: ${href}`] : ['The console\'s Sales page shows the details.']),
+    ];
+    const html = `<p style="margin:0 0 12px">${escHtml(lines[0])}</p>` + (href ? `<p style="margin:0"><a href="${escHtml(href)}">See your Sales page</a></p>` : `<p style="margin:0">${escHtml(lines[1])}</p>`);
+    const ok = await sendMail(env, { to: owner.email, subject, text: lines.join('\n\n'), html }).catch(() => false);
+    if (ok) {
+      await env.DB.prepare('UPDATE refund_requests SET notice_sent = notice_sent | 2 WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(group.map((it) => it.reqId))).run();
+    }
+  }
 }
 
 /**

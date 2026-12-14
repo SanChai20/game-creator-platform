@@ -17,8 +17,10 @@ const POLL_MS = 4000;
 export interface CaseMsg { id: string; author: 'buyer' | 'creator' | 'platform'; kind: string; body: string; created_at: number }
 export interface CaseData {
   id: string; item: 'game' | 'skill'; topic: string; status: 'open' | 'escalated' | 'resolved'; resolution: string | null;
-  escalated_at: number | null; escalation_note: string | null; created_at: number; updated_at: number; last_from: string;
+  escalated_at: number | null; escalation_note: string | null; creator_requested_at?: number | null;
+  created_at: number; updated_at: number; last_from: string;
   can_escalate: boolean; escalate_from: number | null;
+  ai_triage?: { category?: string; urgency?: number; human?: number } | null;
   purchase: { id: string; title: string; slug: string; price_cents: number; status: string; refundable: boolean; created_at: number } | null;
   buyer: { name: string; email?: string | null }; creator: { name: string; email?: string | null };
   messages: CaseMsg[];
@@ -43,6 +45,7 @@ export function CaseStatusBadge({ c }: { c: Pick<CaseData, 'status' | 'resolutio
 function eventText(m: CaseMsg, who: (a: CaseMsg['author']) => string) {
   switch (m.kind) {
     case 'escalated': return t('{name} asked the platform to step in.', '{name} 请平台介入。', { name: who(m.author) });
+    case 'creator_requested': return t('The platform asked the developer to step in for technical help.', '平台已请开发者协助处理技术问题。');
     case 'refund_agreed': return t('{name} agreed to a refund. The platform finishes it.', '{name} 已同意退款，由平台完成退款。', { name: who(m.author) });
     case 'refunded': return m.author === 'platform' && !m.body ? t('The purchase was refunded.', '该订单已退款。') : t('{name} refunded the purchase.', '{name} 已退款。', { name: who(m.author) });
     case 'resolved': return t('{name} marked this as sorted.', '{name} 标记为已解决。', { name: who(m.author) });
@@ -54,13 +57,13 @@ function eventText(m: CaseMsg, who: (a: CaseMsg['author']) => string) {
   }
 }
 
-const sig = (x: CaseData | null) => x ? `${x.status}|${x.resolution}|${x.updated_at}|${x.messages.length}|${x.purchase?.status}|${x.draft?.at ?? ''}` : 'none';
+const sig = (x: CaseData | null) => x ? `${x.status}|${x.resolution}|${x.updated_at}|${x.messages.length}|${x.purchase?.status}|${x.draft?.at ?? ''}|${x.creator_requested_at ?? ''}` : 'none';
 
 /**
  * The chat panel. The buyer passes purchaseId (the conversation may not exist yet: the first message starts it); the
  * creator and an admin pass caseId. onChanged runs after anything changes, so the list behind can refresh.
  */
-export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChanged, escalateHours }: {
+export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChanged }: {
   viewer: Viewer; purchaseId?: string; caseId?: string; title: string; onClose: () => void; onChanged?: (c: CaseData | null) => void; escalateHours?: number;
 }) {
   const { busy, act } = useAct(), { toast } = useApp();
@@ -175,16 +178,25 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
     if (!c || !(await ask({ title: t('Close this case without a refund?', '确定关闭此事项且不退款吗？'), body: t('Both sides are emailed, with your note. The buyer can open it again by writing.', '双方都会收到邮件和你的备注。买家再次留言即可重新打开。'), confirm: t('Close case', '关闭事项') }))) return;
     act('close', async () => { apply((await api<{ case: CaseData }>(`/admin/cases/${c.id}`, { body: { action: 'close', note: text } })).case); setText(''); }, t('Closed.', '已关闭。'));
   };
+  const askCreator = () => {
+    if (!c || busy) return;
+    act('ask_creator', async () => {
+      apply((await api<{ case: CaseData }>(`/admin/cases/${c.id}`, { body: { action: 'ask_creator', note: text } })).case);
+      setText('');
+    }, t('The developer was asked to step in.', '已通知开发者协助处理。'));
+  };
 
-  const other = viewer === 'buyer' ? (c?.creator.name ? t('{name} (creator)', '{name}（创作者）', { name: c.creator.name }) : t('The creator', '创作者'))
+  const hasCreator = !!c && (!!c.creator_requested_at || c.messages.some((m) => m.author === 'creator'));
+  const other = viewer === 'buyer'
+    ? (hasCreator && c?.creator.name ? t('Platform support · {name} (creator)', '平台支持 · {name}（创作者）', { name: c.creator.name }) : t('Platform support', '平台支持'))
     : viewer === 'creator' ? t('{name} (buyer)', '{name}（买家）', { name: c?.buyer.name || '—' })
     : c ? `${c.buyer.name} · ${c.creator.name}` : '';
 
   // the quiet line above the composer: what happens next
   const hint = !c ? null
-    : c.status === 'escalated' && viewer !== 'admin' ? t('The platform is reviewing this conversation and will write to you both, usually within 2 business days.', '平台正在查看此对话，通常会在 2 个工作日内给你们双方回复。')
-    : viewer === 'buyer' && c.status === 'open' && !c.can_escalate && c.escalate_from ? t('If the creator has not answered by {when}, you can ask the platform to step in.', '如果创作者在 {when} 前仍未回复，你可以请平台介入。', { when: dateTime(c.escalate_from) })
-    : viewer === 'creator' && c.status === 'open' && escalateHours != null && !c.messages.some((m) => m.author === 'creator') ? t('Answer within {h} hours, or the buyer can ask the platform to step in.', '请在 {h} 小时内回复，否则买家可以请平台介入。', { h: escalateHours })
+    : c.status === 'escalated' && viewer === 'buyer' ? t('Our support team is reviewing your request and will reply here, usually within 2 business days.', '我们的支持团队正在查看你的请求，通常会在 2 个工作日内在此回复。')
+    : c.status === 'escalated' && viewer === 'creator' ? t('The support team asked you to step in on this conversation for technical help.', '支持团队已请你介入此对话，协助处理技术问题。')
+    : viewer === 'admin' && open && c.creator_requested_at ? t('Developer help requested on {when}.', '已于 {when} 请求开发者协助。', { when: dateTime(c.creator_requested_at) })
     : !open && viewer === 'buyer' ? t('Write again to open the conversation again…', '再次留言即可重新打开对话…')
     : null;
 
@@ -215,8 +227,8 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
             </Skeleton>
           ) : !c ? (
               <div className="ph-empty">
-                <b>{t('Write to the creator', '给创作者留言')}</b>
-                <p className="hc-small hc-mute">{t('The creator sold you this and answers questions about it first. Your email address is not shown to them. If you cannot agree, you can then ask the platform to step in.', '这件商品由创作者出售，相关问题由创作者先行处理。你的邮箱地址不会展示给对方。如果无法达成一致，你之后可以请平台介入。')}</p>
+                <b>{t('Get help with your purchase', '获取购买帮助')}</b>
+                <p className="hc-small hc-mute">{t('Tell us what went wrong with your purchase. Our team handles support and refunds directly, and will bring in the developer if technical help is needed.', '请告诉我们这笔购买出了什么问题。我们的团队会直接处理支持和退款请求，如需要技术协助也会请开发者介入。')}</p>
                 <div className="ph-topics" role="group" aria-label={t('What is it about?', '是关于什么的？')}>
                   {(['not_working', 'refund', 'other'] as Topic[]).map((k) => (
                     <Chip key={k} active={topic === k} onClick={() => setTopic(k)}>{topicLabel(k)}</Chip>
@@ -248,6 +260,7 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
               {viewer === 'buyer' && open && mode === 'message' && <Button size="sm" variant="ghost" disabled={busy === 'res'} onClick={resolve}><Icon kind="check" />{t('It is sorted', '已解决')}</Button>}
               {viewer === 'creator' && open && p?.refundable && you.refund && <Button size="sm" disabled={busy === 'refund'} onClick={refund}>{t('Refund this sale', '退款此订单')}</Button>}
               {viewer === 'creator' && open && p?.refundable && !you.refund && you.reply && !c.refund_request && <Button size="sm" disabled={busy === 'askref'} onClick={askRefund}>{t('Ask for a refund', '申请退款')}</Button>}
+              {viewer === 'admin' && open && <Button size="sm" disabled={busy === 'ask_creator'} onClick={askCreator}>{t('Ask creator to help', '请创作者协助')}</Button>}
               {viewer === 'admin' && open && p?.refundable && <Button size="sm" variant="danger" disabled={busy === 'refund'} onClick={refund}>{t('Refund', '退款')}</Button>}
               {viewer === 'admin' && open && <Button size="sm" disabled={busy === 'close'} onClick={close}>{t('Close without refund', '关闭且不退款')}</Button>}
             </div>
@@ -272,7 +285,7 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
               <textarea ref={input} rows={1} maxLength={mode === 'escalate' ? 1000 : 2000} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
                 aria-label={t('Message', '消息')}
                 placeholder={mode === 'escalate' ? t('What went wrong, and what you would like', '出了什么问题，你希望怎样处理')
-                  : viewer === 'buyer' ? t('Write to the creator…', '给创作者留言…') : viewer === 'creator' ? t('Answer the buyer…', '回复买家…') : t('A note to both sides (sent with Reply, Refund or Close)…', '给双方的备注（随回复、退款或关闭一起发送）…')} />
+                  : viewer === 'buyer' ? t('Describe what went wrong…', '描述遇到的问题…') : viewer === 'creator' ? t('Answer the buyer…', '回复买家…') : t('A note for the reply, refund, close, or creator request…', '回复、退款、关闭或请创作者协助的备注…')} />
               <button type="button" className="hc-btn hc-btn--sm hc-btn--icon hc-btn--primary ph-send" onClick={send}
                 disabled={!!busy || (mode !== 'escalate' && trimmed.length < 2)} aria-label={mode === 'escalate' ? t('Send to the platform', '提交给平台') : viewer === 'admin' ? t('Reply to both', '回复双方') : t('Send', '发送')}><Icon kind="send" /></button>
             </div>

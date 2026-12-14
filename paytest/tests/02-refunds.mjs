@@ -87,7 +87,7 @@ const r10 = await a10.b.post(`/api/me/purchases/${a10.p.id}/refund`, {});
 check(S, `P2 a game played for ${maxPlay} minutes or more is not refundable`, r10.status === 409 && r10.json?.code === 'not_refundable' && /played/.test(JSON.stringify(r10.json)), [r10.status, r10.json?.code, r10.json?.error?.slice(0, 120)]);
 // P2b just under the limit is refundable
 const a10b = await paidSale(G.B);
-await sql("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, seen_at, seconds) VALUES (?, ?, 1, 'live', ?, 'play', ?, ?, ?, ?)", ['pl_' + a10b.p.id.slice(4, 16), G.B.id, a10b.b.id, t0, t0 + maxPlay * 60000 - 2000, t0 + maxPlay * 60000 - 2000, maxPlay * 60 - 2], true);
+await sql("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, seen_at, seconds, closed) VALUES (?, ?, 1, 'live', ?, 'play', ?, ?, ?, ?, 1)", ['pl_' + a10b.p.id.slice(4, 16), G.B.id, a10b.b.id, t0, t0 + maxPlay * 60000 - 2000, t0 + maxPlay * 60000 - 2000, maxPlay * 60 - 2], true);
 const r10b = await a10b.b.post(`/api/me/purchases/${a10b.p.id}/refund`, {});
 check(S, 'P2 one played just under the limit is refunded', r10b.status === 200 && r10b.json?.status === 'refunded', [r10b.status, r10b.text.slice(0, 140)]);
 // P3 a session that never reported in: the play time cannot be confirmed, so a person decides

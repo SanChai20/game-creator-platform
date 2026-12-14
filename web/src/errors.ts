@@ -706,6 +706,12 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "risk.appeal_not_needed": (p) => t("Your account has no open restriction to appeal.", "你的账户目前没有可申诉的未处理限制。", p),
   "coupons.abuse_blocked": (p) => t("You cannot use codes or keys on this account.", "此账户无法使用优惠码或激活码。", p),
   "coupons.deleted_account_cooldown": (p) => t("This code cannot be used because an earlier account with your details was recently closed.", "由于使用相同信息的早期账户最近已关闭，无法使用此优惠码。", p),
+  "stripe.request_failed": (p) => t("The payment service could not complete this request. Try again.", "支付服务未能完成此请求，请重试。", p),
+  "stripe.unreachable": (p) => t("The payment service could not be reached. Try again.", "无法连接支付服务，请重试。", p),
+  "payouts.request_failed": (p) => t("The payout service could not complete this request. Try again.", "收款服务未能完成此请求，请重试。", p),
+  "payouts.unreachable": (p) => t("The payout service could not be reached. Try again.", "无法连接收款服务，请重试。", p),
+  "api.checkout_unpaid": (p) => t("Your earlier payment is still being processed. Wait for it to finish before trying again.", "你之前的付款仍在处理中，请等待其完成后再试。", p),
+  "gifts.undeliverable": (p) => t("This gift could not be delivered.", "这份礼物未能送达。", p),
 };
 
 /** The message for an error key in the current language, or null for a key this build does not know. */

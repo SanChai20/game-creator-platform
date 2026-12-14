@@ -196,7 +196,8 @@ export async function decideChange(env: Env, s: Pick<Settings, 'payout_recipient
     // The change's write may have gone through with its answer lost (retest 2026-12-14: the change went back to pending,
     // the owner rejected it and saw "rejected", and 48 hours later the money went to the new account). What actually
     // happened decides: applied is confirmed.
-    if (await appliedNow(env, ownerId, c).catch(() => false)) { await end(env, c, 'confirmed', ownerId, null, 'applying'); return { status: 'confirmed' }; }
+    const clientErr = e instanceof AppError && e.status >= 400 && e.status < 500;
+    if (!clientErr && await appliedNow(env, ownerId, c).catch(() => false)) { await end(env, c, 'confirmed', ownerId, null, 'applying'); return { status: 'confirmed' }; }
     const code = (e as AppError).code;
     // a change that can never apply now is closed; one the owner can fix (their declarations) waits again
     if (code === 'payout_change_stale' || code === 'settlement_account_locked' || code === 'payout_details_locked' || code === 'payout_country' || code === 'payout_currency_closed') await close(env, c, 'void', null, (e as Error).message, api, 'applying');

@@ -25,10 +25,18 @@ export function gbp(pence: number): string {
 export function money(minor: number, currency: string): string {
   const c = String(currency || '').toUpperCase();
   if (c === 'GBP') return gbp(minor);
-  const exp = ZERO_DECIMAL.has(c) ? 0 : 2, v = (Number(minor) || 0) / 10 ** exp;
+  const exp = minorDecimals(c), v = (Number(minor) || 0) / 10 ** exp;
   return `${c} ${v.toFixed(exp)}`;
 }
-const ZERO_DECIMAL = new Set(['BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']);
+const ZERO_DECIMAL = new Set(['BIF', 'CLP', 'DJF', 'GNF', 'IDR', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']);
+const THREE_DECIMAL = new Set(['BHD', 'JOD', 'KWD', 'OMR', 'TND']);
+
+/** Number of decimal places (exponent) for a currency's minor units (0, 2, or 3). */
+export function minorDecimals(currency: string): number {
+  const c = String(currency || '').toUpperCase();
+  return ZERO_DECIMAL.has(c) ? 0 : THREE_DECIMAL.has(c) ? 3 : 2;
+}
+export const minorUnits = minorDecimals;
 
 /** What a sale is, for the commission schedule. A creator license is Horylo's own sale: no creator share. */
 export type SaleKind = 'game' | 'gift' | 'skill' | 'license';
