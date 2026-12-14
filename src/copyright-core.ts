@@ -60,14 +60,59 @@ export function slugsIn(text: string): string[] {
   return [...out];
 }
 
-/** Pure: the moment `days` business days (Monday to Friday, UTC) after t, at the same time of day. */
+const observedHoliday = (yr: number, month0: number, day: number): string => {
+  const dt = new Date(Date.UTC(yr, month0, day));
+  const dow = dt.getUTCDay();
+  if (dow === 6) dt.setUTCDate(dt.getUTCDate() - 1);
+  else if (dow === 0) dt.setUTCDate(dt.getUTCDate() + 1);
+  return dt.toISOString().slice(0, 10);
+};
+const nthWeekdayHoliday = (yr: number, month0: number, weekday0: number, n: number): string => {
+  const first = new Date(Date.UTC(yr, month0, 1)).getUTCDay();
+  const offset = (weekday0 - first + 7) % 7;
+  return new Date(Date.UTC(yr, month0, 1 + offset + (n - 1) * 7)).toISOString().slice(0, 10);
+};
+const lastWeekdayHoliday = (yr: number, month0: number, weekday0: number): string => {
+  const last = new Date(Date.UTC(yr, month0 + 1, 0));
+  const diff = (last.getUTCDay() - weekday0 + 7) % 7;
+  last.setUTCDate(last.getUTCDate() - diff);
+  return last.toISOString().slice(0, 10);
+};
+const holidayCache = new Map<number, Set<string>>();
+/** Pure: set of YYYY-MM-DD UTC dates for all 11 fixed & observed US federal holidays (5 U.S.C. § 6103) in `yr`. */
+export function usFederalHolidays(yr: number): Set<string> {
+  let set = holidayCache.get(yr);
+  if (set) return set;
+  set = new Set([
+    observedHoliday(yr, 0, 1),          // New Year's Day (Jan 1)
+    nthWeekdayHoliday(yr, 0, 1, 3),     // MLK Day (3rd Mon in Jan)
+    nthWeekdayHoliday(yr, 1, 1, 3),     // Presidents' Day (3rd Mon in Feb)
+    lastWeekdayHoliday(yr, 4, 1),       // Memorial Day (last Mon in May)
+    observedHoliday(yr, 5, 19),         // Juneteenth (Jun 19)
+    observedHoliday(yr, 6, 4),          // Independence Day (Jul 4)
+    nthWeekdayHoliday(yr, 8, 1, 1),     // Labor Day (1st Mon in Sep)
+    nthWeekdayHoliday(yr, 9, 1, 2),     // Columbus Day (2nd Mon in Oct)
+    observedHoliday(yr, 10, 11),        // Veterans Day (Nov 11)
+    nthWeekdayHoliday(yr, 10, 4, 4),    // Thanksgiving Day (4th Thu in Nov)
+    observedHoliday(yr, 11, 25),        // Christmas Day (Dec 25)
+  ]);
+  holidayCache.set(yr, set);
+  return set;
+}
+export function isUsFederalHoliday(d: Date): boolean {
+  const iso = d.toISOString().slice(0, 10);
+  const yr = d.getUTCFullYear();
+  return usFederalHolidays(yr).has(iso) || usFederalHolidays(yr + 1).has(iso);
+}
+
+/** Pure: the moment `days` business days (Monday to Friday excluding US federal holidays, UTC) after t, at the same time of day. */
 export function addBusinessDays(t: number, days: number): number {
   const d = new Date(t);
   let left = days;
   while (left > 0) {
     d.setUTCDate(d.getUTCDate() + 1);
     const w = d.getUTCDay();
-    if (w !== 0 && w !== 6) left--;
+    if (w !== 0 && w !== 6 && !isUsFederalHoliday(d)) left--;
   }
   return d.getTime();
 }

@@ -15,7 +15,7 @@ export class FollowError extends Error {
 const err = (status, code, message) => new FollowError(status, code, message);
 const now = () => Date.now();
 
-export const LIMITS = { following_max: 2000, live_push_max: 500, feed_max: 50 };
+export const LIMITS = { following_max: 2000, live_push_max: 20000, audience_max: 20000, feed_max: 50 };
 const ID_RE = /^[A-Za-z0-9_-]{2,64}$/;
 export const validId = (id) => typeof id === 'string' && ID_RE.test(id);
 const friendKinds = FRIEND_KINDS.map((k) => `'${k}'`).join(', ');
@@ -115,8 +115,9 @@ export async function announceNewGame(db, creatorId, projectId, limits = LIMITS,
       WHERE f.creator_id = ?1 AND f.follower_id != ?1
         AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.user_id = f.follower_id AND n.kind = 'new_game' AND n.actor_id = ?1 AND n.data = ?2)`)
     .bind(creatorId, data, t).run();
+  const pushLimit = limits.audience_max ?? limits.live_push_max ?? LIMITS.audience_max;
   const live = r.meta.changes ? await db.prepare(`SELECT f.follower_id AS id FROM follows f JOIN users u ON u.id = f.follower_id AND u.status = 'active'
-      WHERE f.creator_id = ? AND f.follower_id != ? ORDER BY f.created_at DESC LIMIT ?`).bind(creatorId, creatorId, limits.live_push_max).all() : { results: [] };
+      WHERE f.creator_id = ? AND f.follower_id != ? ORDER BY f.created_at DESC LIMIT ?`).bind(creatorId, creatorId, pushLimit).all() : { results: [] };
   return { notified: r.meta.changes, live: live.results.map((x) => x.id) };
 }
 

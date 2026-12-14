@@ -14,7 +14,8 @@ import { Hono } from 'hono';
 import { AppError, notFound, type Env } from './env';
 import { rateLimit, requireUser, type AppVariables } from './auth';
 import { getSettings } from './settings';
-import { sendMail } from './mail';
+import { notifyAdmins, sendMail } from './mail';
+import { resolveSiteOrigins } from './sites';
 import { now, rid } from './util';
 import { draftSupportReply, translateText, triageSupport, SUPPORT_CATEGORIES } from './ai-tasks';
 
@@ -106,26 +107,54 @@ export async function create(env: Env, userId: string, b: { subject?: unknown; b
 /** Sorts a new request (AI hints for the queue) and tells support. Runs after the answer has gone back. */
 export async function afterCreate(env: Env, t: Ticket, body: string, adminOrigin: string): Promise<void> {
   const s = await getSettings(env);
+  let tri: { category: string; urgency: number; human: number; model: string | null } | null = null;
   if (s.support_ai_triage) {
-    const tri = await triageSupport(env, { subject: t.subject, body, topic: t.topic, site: t.site }).catch(() => null);
+    tri = await triageSupport(env, { subject: t.subject, body, topic: t.topic, site: t.site }).catch(() => null);
     if (tri) await env.DB.prepare('UPDATE support_tickets SET ai_category = ?, ai_urgency = ?, ai_human = ?, ai_model = ? WHERE id = ?').bind(tri.category, tri.urgency, tri.human, tri.model, t.id).run();
   }
-  const to = String(s.support_email || '');
-  if (to) await sendMail(env, mail(to, `${s.brand_name || 'HearthCade'} support request: ${t.subject}`,
-    [`A ${t.site === 'creator' ? 'creator' : 'player'} wrote to support${t.source !== 'form' ? ' (handed over by the assistant)' : ''}.`, body.slice(0, 1200), `Answer it in Admin, Helpdesk: ${adminOrigin}/helpdesk?ticket=${t.id}`])).catch(() => false);
+  const lines = [
+    `A ${t.site === 'creator' ? 'creator' : 'player'} wrote to support${t.source !== 'form' ? ' (handed over by the assistant)' : ''}.`,
+    ...(tri ? [`Triage: category=${tri.category}, urgency=${tri.urgency}, needs_human=${tri.human}`] : []),
+    body.slice(0, 1200),
+  ];
+  await notifyAdmins(env, {
+    category: 'support',
+    kind: 'support_new',
+    subject: `${s.brand_name || 'HearthCade'} support request: ${t.subject}`,
+    lines,
+    link: { href: `${adminOrigin}/helpdesk?ticket=${t.id}`, label: 'Answer it in Admin, Helpdesk' },
+    dedupeKey: `support_new:${t.id}`,
+    cooldownMs: 15 * 60_000,
+  }).catch(() => 0);
 }
 
-export async function userWrite(env: Env, userId: string, id: string, body: unknown, at = now()): Promise<Ticket> {
+export async function userWrite(env: Env, userId: string, id: string, body: unknown, at = now(), adminOrigin?: string): Promise<Ticket> {
   const t = await ticketOf(env, id);
   if (!t || t.user_id !== userId) throw notFound('No such request.');
   const text = cleanText(body, MAX_BODY);
   if (text.length < 2) throw new AppError(400, 'Write a message first.', 'body');
   const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM support_messages WHERE ticket_id = ?').bind(id).first<{ n: number }>();
   if ((n?.n || 0) >= MAX_MESSAGES) throw new AppError(409, 'This request is full. Open a new one.', 'full');
+  const wasClosed = t.status === 'closed';
   await env.DB.batch([
     env.DB.prepare('INSERT INTO support_messages (id, ticket_id, author, user_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind('sm_' + rid(16), id, 'user', userId, text, at),
     env.DB.prepare("UPDATE support_tickets SET status = 'open', last_from = 'user', closed_at = NULL, updated_at = ? WHERE id = ?").bind(at, id),
   ]);
+  const s = await getSettings(env).catch(() => null);
+  const baseOrigin = env.PUBLIC_ORIGIN || 'https://hearthcade.com';
+  const adminBase = adminOrigin || env.ADMIN_ORIGIN || resolveSiteOrigins({ ...env, PUBLIC_ORIGIN: baseOrigin }, new URL(baseOrigin)).admin;
+  await notifyAdmins(env, {
+    category: 'support',
+    kind: 'support_reply',
+    subject: `${s?.brand_name || 'HearthCade'} support ${wasClosed ? 'reopened' : 'reply'}: ${t.subject}`,
+    lines: [
+      `A ${t.site === 'creator' ? 'creator' : 'player'} ${wasClosed ? 'reopened and replied to' : 'replied to'} support request ${t.id}.`,
+      text.slice(0, 1200),
+    ],
+    link: { href: `${adminBase}/helpdesk?ticket=${t.id}`, label: 'Answer it in Admin, Helpdesk' },
+    dedupeKey: `support_reply:${t.id}`,
+    cooldownMs: 15 * 60_000,
+  }).catch(() => 0);
   return (await ticketOf(env, id))!;
 }
 
@@ -229,7 +258,7 @@ supportApi.post('/tickets/:id/messages', async (c) => {
   const u = requireUser(c);
   await rateLimit(c.env, 'support-msg:' + u.id, 30, 3600);
   const b = await c.req.json<{ body?: string }>().catch(() => ({} as { body?: string }));
-  return c.json({ ticket: await userView(c.env, await userWrite(c.env, u.id, c.req.param('id'), b.body)) });
+  return c.json({ ticket: await userView(c.env, await userWrite(c.env, u.id, c.req.param('id'), b.body, undefined, c.get('sites')?.admin)) });
 });
 supportApi.post('/tickets/:id/close', async (c) => {
   const u = requireUser(c);

@@ -6,15 +6,42 @@ import type { Env } from './env';
 import { canonicalEmailKey } from './email-auth';
 import { getSettings } from './settings';
 import { resolveSiteOrigins } from './sites';
-import { now } from './util';
+import { hmacHex, now, parseJson, rid } from './util';
+import { money } from './money';
+import { OPERATOR } from '../web/src/operator';
 
-export interface Mail { to: string; subject: string; text: string; html: string }
+export interface Mail { to: string; subject: string; text: string; html: string; replyTo?: string; headers?: Record<string, string> }
 export type MailPriority = 'auth' | 'security' | 'txn' | 'admin' | 'bulk';
+export type OutboxPriority = 0 | 1 | 2 | 3;
+export interface EnqueueMailInput extends Mail {
+  kind: string;
+  priority?: OutboxPriority;
+  dedupeKey?: string;
+  cooldownMs?: number;
+}
+export type AdminAlertCategory = 'money' | 'security' | 'safety' | 'ai' | 'legal' | 'support';
+export interface NotifyAdminsOpts {
+  category: AdminAlertCategory;
+  subject: string;
+  lines: string[];
+  dedupeKey?: string;
+  cooldownMs?: number;
+  link?: string | { href: string; label: string };
+  kind?: string;
+  immediate?: boolean;
+}
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
+const oneLine = (s: unknown, max = 200) => String(s ?? '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max);
 const gbp = (pence: number) => `£${(pence / 100).toFixed(2)}`;   // GBP (src/money.ts)
 const originOf = (env: Env) => env.PUBLIC_ORIGIN || 'https://hearthcade.com';
 const creatorOriginOf = (env: Env) => resolveSiteOrigins({ ...env, PUBLIC_ORIGIN: originOf(env) }, new URL(originOf(env))).creator;
+const adminOriginOf = (env: Env, origin?: string) => origin || env.ADMIN_ORIGIN || resolveSiteOrigins({ ...env, PUBLIC_ORIGIN: originOf(env) }, new URL(originOf(env))).admin;
+
+/** Signed 1-click emergency-stop signature over safety_checks.id + user_id (verified in /api/safety/emergency). */
+export async function safetyEmergencySig(env: Pick<Env, 'SESSION_SECRET'>, checkId: string, userId: string): Promise<string> {
+  return hmacHex(String(env.SESSION_SECRET || ''), `safety-emergency:${checkId}:${userId}`);
+}
 
 /** Local development only (DEV_MAIL "1" with the local driver): the last emails, read back by tests through /api/dev/mail. */
 export const devOutbox: (Mail & { at: number })[] = [];
@@ -45,63 +72,388 @@ function isBlockedAddress(to: string): boolean {
     || domain === 'localhost' || domain.endsWith('.localhost');
 }
 
+function cleanReplyTo(raw: unknown): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = oneLine(raw, 254);
+  return BAD_EMAIL_RE.test(cleaned) ? cleaned : undefined;
+}
+
+function cleanHeaders(raw: Record<string, string> | undefined): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const key = oneLine(k, 80);
+    if (!key || !/^[A-Za-z0-9-]+$/.test(key)) continue;
+    const lower = key.toLowerCase();
+    if (lower === 'from' || lower === 'to' || lower === 'cc' || lower === 'bcc' || lower === 'subject' || lower === 'reply-to') continue;
+    const val = oneLine(v, 500);
+    if (val) out[key] = val;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+async function isSuppressed(env: Env, canon: string, t: number): Promise<boolean> {
+  if (!env.DB) return false;
+  const row = await env.DB.prepare('SELECT 1 FROM rate_limits WHERE k = ? AND reset_at > ?')
+    .bind(`suppressed:${canon}`, t).first().catch(() => null);
+  return !!row;
+}
+
+async function recordSuppressed(env: Env, canon: string, t: number): Promise<void> {
+  if (!env.DB) return;
+  await env.DB.prepare(
+    `INSERT INTO rate_limits (k, n, reset_at) VALUES (?1, 0, ?2)
+     ON CONFLICT(k) DO UPDATE SET reset_at = ?2`
+  ).bind(`suppressed:${canon}`, t + SUPPRESSED_TTL_S * 1000).run().catch(() => null);
+}
+
+function dailyQuotaInfo(env: Env, t: number) {
+  const day = new Date(t).toISOString().slice(0, 10);
+  const dailyKey = `maildaily:${day}`;
+  const dailyLimit = Math.max(1, Number((env as any).MAIL_DAILY_LIMIT || 0) || 1000);
+  const d = new Date(t);
+  const dayEnd = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+  return { dailyKey, dailyLimit, dayEnd };
+}
+
+async function readDailyCount(env: Env, dailyKey: string, t: number): Promise<number> {
+  if (!env.DB) return 0;
+  const row = await env.DB.prepare('SELECT n FROM rate_limits WHERE k = ? AND reset_at > ?')
+    .bind(dailyKey, t).first<{ n: number }>().catch(() => null);
+  return Number(row?.n || 0);
+}
+
+async function bumpDailyCount(env: Env, dailyKey: string, dayEnd: number, t: number): Promise<void> {
+  if (!env.DB) return;
+  await env.DB.prepare(
+    `INSERT INTO rate_limits (k, n, reset_at) VALUES (?1, 1, ?2)
+     ON CONFLICT(k) DO UPDATE SET n = CASE WHEN reset_at <= ?3 THEN 1 ELSE n + 1 END, reset_at = CASE WHEN reset_at <= ?3 THEN ?2 ELSE reset_at END`
+  ).bind(dailyKey, dayEnd, t).run().catch(() => null);
+}
+
+async function sendDirect(env: Env, m: Mail, brand: string): Promise<void> {
+  if (devMailOn(env)) {
+    devOutbox.push({ ...m, at: Date.now() });
+    if (devOutbox.length > 200) devOutbox.shift();
+    console.log(`[dev mail] to ${m.to}: ${m.subject}`);
+    return;
+  }
+  const host = new URL(originOf(env)).hostname.replace(/^www\./, '');
+  await env.EMAIL!.send({
+    from: { email: `notifications@${host}`, name: brand },
+    to: m.to,
+    subject: m.subject,
+    text: m.text,
+    html: m.html,
+    ...(m.replyTo ? { replyTo: m.replyTo } : {}),
+    ...(m.headers ? { headers: m.headers } : {}),
+  });
+}
+
 export async function sendMail(env: Env, input: Mail, opts?: { priority?: MailPriority }): Promise<boolean> {
   const to = String(input.to || '').trim();
   if (isBlockedAddress(to)) return false;
   const priority: MailPriority = opts?.priority || 'txn';
   const canon = canonicalEmailKey(to);
   const t = now();
-  if (env.DB) {
-    const suppressed = await env.DB.prepare('SELECT 1 FROM rate_limits WHERE k = ? AND reset_at > ?')
-      .bind(`suppressed:${canon}`, t).first().catch(() => null);
-    if (suppressed) return false;
-  }
+  if (await isSuppressed(env, canon, t)) return false;
   if (!devMailOn(env) && !env.EMAIL) return false;
-  const day = new Date(t).toISOString().slice(0, 10);
-  const dailyKey = `maildaily:${day}`;
-  const dailyLimit = Math.max(1, Number((env as any).MAIL_DAILY_LIMIT || 0) || 1000);
+  const { dailyKey, dailyLimit, dayEnd } = dailyQuotaInfo(env, t);
   if (env.DB) {
-    const row = await env.DB.prepare('SELECT n FROM rate_limits WHERE k = ? AND reset_at > ?')
-      .bind(dailyKey, t).first<{ n: number }>().catch(() => null);
-    const cur = Number(row?.n || 0);
+    const cur = await readDailyCount(env, dailyKey, t);
     if (cur >= dailyLimit) return false;
     if (priority === 'bulk' && cur >= dailyLimit * 0.7) return false;
   }
-  const bumpDaily = async () => {
-    if (!env.DB) return;
-    const d = new Date(t);
-    const dayEnd = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
-    await env.DB.prepare(
-      `INSERT INTO rate_limits (k, n, reset_at) VALUES (?1, 1, ?2)
-       ON CONFLICT(k) DO UPDATE SET n = CASE WHEN reset_at <= ?3 THEN 1 ELSE n + 1 END, reset_at = CASE WHEN reset_at <= ?3 THEN ?2 ELSE reset_at END`
-    ).bind(dailyKey, dayEnd, t).run().catch(() => null);
-  };
   const brand = (await getSettings(env).catch(() => null))?.brand_name || 'HearthCade';
-  const subject = String(input.subject || '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200);
-  const m = { ...input, to, subject, html: withMark(env, input.html, brand) };
-  if (devMailOn(env)) {
-    devOutbox.push({ ...m, at: Date.now() });
-    if (devOutbox.length > 200) devOutbox.shift();
-    await bumpDaily();
-    console.log(`[dev mail] to ${m.to}: ${m.subject}`);
-    return true;
-  }
+  const subject = oneLine(input.subject, 200);
+  const replyTo = cleanReplyTo(input.replyTo);
+  const headers = cleanHeaders(input.headers);
+  const m: Mail = {
+    to, subject, text: input.text, html: withMark(env, input.html, brand),
+    ...(replyTo ? { replyTo } : {}),
+    ...(headers ? { headers } : {}),
+  };
   try {
-    const host = new URL(originOf(env)).hostname.replace(/^www\./, '');
-    await env.EMAIL!.send({ from: { email: `notifications@${host}`, name: brand }, to: m.to, subject: m.subject, text: m.text, html: m.html });
-    await bumpDaily();
+    await sendDirect(env, m, brand);
+    await bumpDailyCount(env, dailyKey, dayEnd, t);
     return true;
   } catch (e) {
     const msg = String((e as Error)?.message || e || '');
-    if (env.DB && /E_RECIPIENT_SUPPRESSED|permanent_bounce|suppressed/i.test(msg)) {
-      await env.DB.prepare(
-        `INSERT INTO rate_limits (k, n, reset_at) VALUES (?1, 0, ?2)
-         ON CONFLICT(k) DO UPDATE SET reset_at = ?2`
-      ).bind(`suppressed:${canon}`, now() + SUPPRESSED_TTL_S * 1000).run().catch(() => null);
+    if (/E_RECIPIENT_SUPPRESSED|permanent_bounce|suppressed/i.test(msg)) {
+      await recordSuppressed(env, canon, now());
     }
     console.error('email not sent:', m.subject, msg);
     return false;
   }
+}
+
+interface OutboxRow {
+  id: string; kind: string; recipient: string; canon_email: string; priority: number;
+  dedupe_key: string | null; subject: string; text: string; html: string;
+  reply_to: string | null; headers_json: string | null;
+  status: string; attempts: number; next_at: number; created_at: number;
+}
+
+const MAX_OUTBOX_ATTEMPTS = 8;
+const MAX_BACKOFF_MS = 6 * 3600_000;
+
+async function enqueueMailRow(env: Env, input: EnqueueMailInput): Promise<{ status: 'queued' | 'deduped' | 'skipped'; id?: string }> {
+  const to = String(input.to || '').trim();
+  if (isBlockedAddress(to)) return { status: 'skipped' };
+  if (!env.DB) return { status: 'skipped' };
+  const canon = canonicalEmailKey(to);
+  const t = now();
+  if (await isSuppressed(env, canon, t)) return { status: 'skipped' };
+
+  if (input.dedupeKey) {
+    const cd = input.cooldownMs;
+    if (cd !== undefined && cd > 0) {
+      const dup = await env.DB.prepare('SELECT 1 FROM email_outbox WHERE dedupe_key = ? AND created_at > ? LIMIT 1')
+        .bind(input.dedupeKey, t - cd).first().catch(() => null);
+      if (dup) return { status: 'deduped' };
+    } else if (cd === undefined) {
+      const dup = await env.DB.prepare('SELECT 1 FROM email_outbox WHERE dedupe_key = ? LIMIT 1')
+        .bind(input.dedupeKey).first().catch(() => null);
+      if (dup) return { status: 'deduped' };
+    }
+  }
+
+  const brand = (await getSettings(env).catch(() => null))?.brand_name || 'HearthCade';
+  const subject = oneLine(input.subject, 200);
+  const replyTo = cleanReplyTo(input.replyTo);
+  const headers = cleanHeaders(input.headers);
+  const html = withMark(env, input.html, brand);
+  const priority: OutboxPriority = (input.priority === 0 || input.priority === 1 || input.priority === 2 || input.priority === 3) ? input.priority : 2;
+  const id = 'em_' + rid(16);
+
+  await env.DB.prepare(
+    `INSERT INTO email_outbox (id, kind, recipient, canon_email, priority, dedupe_key, subject, text, html, reply_to, headers_json, status, attempts, next_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)`
+  ).bind(
+    id, input.kind, to, canon, priority, input.dedupeKey || null,
+    subject, input.text, html, replyTo || null, headers ? JSON.stringify(headers) : null, t, t,
+  ).run();
+
+  return { status: 'queued', id };
+}
+
+/** Enqueues an email in email_outbox with .invalid/suppressed guards and optional dedupeKey coalescing. */
+export async function enqueueMail(env: Env, input: EnqueueMailInput): Promise<'queued' | 'deduped' | 'skipped'> {
+  return (await enqueueMailRow(env, input)).status;
+}
+
+async function processOutboxRows(env: Env, rows: OutboxRow[], t: number): Promise<{ sent: number; retried: number; dead: number }> {
+  const out = { sent: 0, retried: 0, dead: 0 };
+  if (!rows.length || !env.DB) return out;
+  if (!devMailOn(env) && !env.EMAIL) return out;
+
+  const { dailyKey, dailyLimit, dayEnd } = dailyQuotaInfo(env, t);
+  let curDaily = await readDailyCount(env, dailyKey, t);
+  const brand = (await getSettings(env).catch(() => null))?.brand_name || 'HearthCade';
+
+  for (const row of rows) {
+    if (curDaily >= dailyLimit) break;
+    const claimAt = now();
+    const rowAttempts = Number(row.attempts || 0);
+    if (row.priority === 3 && curDaily >= dailyLimit * 0.7) {
+      await env.DB.prepare("UPDATE email_outbox SET next_at = ? WHERE id = ? AND status = 'pending' AND next_at <= ? AND attempts = ?")
+        .bind(dayEnd, row.id, claimAt, rowAttempts).run();
+      continue;
+    }
+
+    const claimed = await env.DB.prepare("UPDATE email_outbox SET status = 'sending' WHERE id = ? AND status = 'pending' AND next_at <= ? AND attempts = ?")
+      .bind(row.id, claimAt, rowAttempts).run();
+    if (!claimed.meta.changes) continue;
+
+    const sendAt = now();
+    if (isBlockedAddress(row.recipient) || await isSuppressed(env, row.canon_email, sendAt)) {
+      await env.DB.prepare("UPDATE email_outbox SET status = 'dead', error = 'suppressed' WHERE id = ? AND status = 'sending'").bind(row.id).run();
+      out.dead++;
+      continue;
+    }
+
+    const replyTo = cleanReplyTo(row.reply_to);
+    const headers = cleanHeaders(parseJson<Record<string, string> | undefined>(row.headers_json, undefined));
+    const m: Mail = {
+      to: row.recipient,
+      subject: oneLine(row.subject, 200),
+      text: row.text,
+      html: row.html,
+      ...(replyTo ? { replyTo } : {}),
+      ...(headers ? { headers } : {}),
+    };
+
+    try {
+      await sendDirect(env, m, brand);
+      await env.DB.prepare("UPDATE email_outbox SET status = 'sent', sent_at = ?, error = NULL WHERE id = ? AND status = 'sending'").bind(sendAt, row.id).run();
+      await bumpDailyCount(env, dailyKey, dayEnd, sendAt);
+      curDaily++;
+      out.sent++;
+    } catch (e) {
+      const msg = String((e as Error)?.message || e || 'send failed').slice(0, 500);
+      const nextAttempts = rowAttempts + 1;
+      if (/E_RECIPIENT_SUPPRESSED|permanent_bounce|suppressed/i.test(msg)) {
+        await recordSuppressed(env, row.canon_email, sendAt);
+        await env.DB.prepare("UPDATE email_outbox SET status = 'dead', attempts = ?, error = ? WHERE id = ? AND status = 'sending'").bind(nextAttempts, msg, row.id).run();
+        out.dead++;
+        continue;
+      }
+      if (nextAttempts >= MAX_OUTBOX_ATTEMPTS) {
+        await env.DB.prepare("UPDATE email_outbox SET status = 'dead', attempts = ?, error = ? WHERE id = ? AND status = 'sending'").bind(nextAttempts, msg, row.id).run();
+        out.dead++;
+        if (row.kind !== 'outbox_dead_alert') {
+          await notifyAdmins(env, {
+            category: 'money',
+            kind: 'outbox_dead_alert',
+            subject: 'Email delivery dead-lettered',
+            lines: [
+              `Outbox item ${row.id} (${row.kind}) to ${row.recipient} failed after ${nextAttempts} attempts and was marked dead.`,
+              `Subject: ${row.subject}`,
+              `Last error: ${msg}`,
+            ],
+            link: { href: `${adminOriginOf(env)}/`, label: 'Open Admin' },
+            dedupeKey: `outbox_dead:${row.id}`,
+            cooldownMs: 24 * 3600_000,
+            immediate: false,
+          }).catch(() => 0);
+        }
+      } else {
+        const delay = Math.min(MAX_BACKOFF_MS, 60_000 * (2 ** rowAttempts));
+        await env.DB.prepare("UPDATE email_outbox SET status = 'pending', attempts = ?, next_at = ?, error = ? WHERE id = ? AND status = 'sending'")
+          .bind(nextAttempts, sendAt + delay, msg, row.id).run();
+        out.retried++;
+      }
+    }
+  }
+  return out;
+}
+
+/** Drains pending rows in email_outbox ordered by priority ASC, next_at ASC, created_at ASC. */
+export async function drainOutbox(env: Env, max = 30): Promise<{ sent: number; retried: number; dead: number }> {
+  if (!env.DB) return { sent: 0, retried: 0, dead: 0 };
+  if (!devMailOn(env) && !env.EMAIL) return { sent: 0, retried: 0, dead: 0 };
+  const t = now();
+  const limit = Math.max(1, Math.min(100, Math.floor(max)));
+  const rows = (await env.DB.prepare(
+    `SELECT id, kind, recipient, canon_email, priority, dedupe_key, subject, text, html, reply_to, headers_json, status, attempts, next_at, created_at
+     FROM email_outbox
+     WHERE status = 'pending' AND next_at <= ?
+     ORDER BY priority ASC, next_at ASC, created_at ASC
+     LIMIT ?`
+  ).bind(t, limit).all<OutboxRow>()).results;
+  return processOutboxRows(env, rows, t);
+}
+
+async function flushOutboxIds(env: Env, ids: string[]): Promise<void> {
+  if (!ids.length || !env.DB) return;
+  if (!devMailOn(env) && !env.EMAIL) return;
+  const placeholders = ids.map(() => '?').join(',');
+  const rows = (await env.DB.prepare(
+    `SELECT id, kind, recipient, canon_email, priority, dedupe_key, subject, text, html, reply_to, headers_json, status, attempts, next_at, created_at
+     FROM email_outbox WHERE id IN (${placeholders}) AND status = 'pending' ORDER BY priority ASC, created_at ASC`
+  ).bind(...ids).all<OutboxRow>()).results;
+  await processOutboxRows(env, rows, now());
+}
+
+function buildAdminBody(brand: string, lines: string[], link?: string | { href: string; label: string }) {
+  const linkObj = typeof link === 'string' ? { href: link, label: 'Open in Admin' } : link;
+  const text = [
+    ...lines,
+    ...(linkObj ? [`${linkObj.label}: ${linkObj.href}`] : []),
+    `— ${brand}`,
+  ].join('\n\n');
+  const html = `${lines.map((l) => `<p style="white-space:pre-wrap">${esc(l)}</p>`).join('')}${linkObj ? `<p><a href="${esc(linkObj.href)}">${esc(linkObj.label)}</a></p>` : ''}<p>— ${esc(brand)}</p>`;
+  return { text, html };
+}
+
+/** Sends an admin alert through email_outbox to deduplicated active admins, s.support_email, and (for 'legal') OPERATOR.legalEmail. */
+export async function notifyAdmins(env: Env, opts: NotifyAdminsOpts): Promise<number> {
+  const s = await getSettings(env).catch(() => null);
+  const brand = s?.brand_name || 'HearthCade';
+  const admins = env.DB
+    ? (await env.DB.prepare("SELECT email FROM users WHERE role = 'admin' AND status = 'active' LIMIT 50").all<{ email: string }>().catch(() => ({ results: [] }))).results
+    : [];
+  const rawList: string[] = [
+    ...(opts.category === 'legal' ? [OPERATOR.legalEmail] : []),
+    ...(s?.support_email ? [String(s.support_email)] : []),
+    ...admins.map((a) => a.email),
+  ];
+  const seen = new Set<string>();
+  const recipients: { email: string; canon: string }[] = [];
+  for (const raw of rawList) {
+    const email = String(raw || '').trim();
+    if (isBlockedAddress(email)) continue;
+    const canon = canonicalEmailKey(email);
+    if (!canon || seen.has(canon)) continue;
+    seen.add(canon);
+    recipients.push({ email, canon });
+  }
+  if (!recipients.length) return 0;
+
+  const priority: OutboxPriority = (opts.category === 'money' || opts.category === 'security') ? 0 : 1;
+  const kind = opts.kind || `admin_${opts.category}`;
+  const { text, html } = buildAdminBody(brand, opts.lines, opts.link);
+  const queuedIds: string[] = [];
+
+  if (!env.DB) {
+    let n = 0;
+    for (const r of recipients) {
+      if (await sendMail(env, { to: r.email, subject: opts.subject, text, html }, { priority: 'admin' }).catch(() => false)) n++;
+    }
+    return n;
+  }
+
+  for (const r of recipients) {
+    const res = await enqueueMailRow(env, {
+      kind,
+      to: r.email,
+      subject: opts.subject,
+      text,
+      html,
+      priority,
+      dedupeKey: opts.dedupeKey ? `${opts.dedupeKey}:${r.canon}` : undefined,
+      cooldownMs: opts.cooldownMs,
+    });
+    if (res.status === 'queued' && res.id) queuedIds.push(res.id);
+  }
+  if (queuedIds.length && opts.immediate !== false) {
+    await flushOutboxIds(env, queuedIds).catch(() => null);
+  }
+  return queuedIds.length;
+}
+
+async function alertActiveAdmins(env: Env, opts: { category: AdminAlertCategory; kind: string; subject: string; lines: string[]; link?: { href: string; label: string }; priority?: OutboxPriority }): Promise<number> {
+  const admins = env.DB
+    ? (await env.DB.prepare("SELECT email, name FROM users WHERE role = 'admin' AND status = 'active' LIMIT 20").all<{ email: string; name: string | null }>().catch(() => ({ results: [] }))).results
+    : [];
+  if (!admins.length) {
+    return notifyAdmins(env, { category: opts.category, kind: opts.kind, subject: opts.subject, lines: opts.lines, link: opts.link });
+  }
+  const s = await getSettings(env).catch(() => null);
+  const brand = s?.brand_name || 'HearthCade';
+  const priority: OutboxPriority = opts.priority ?? ((opts.category === 'money' || opts.category === 'security') ? 0 : 1);
+  const seen = new Set<string>();
+  const queuedIds: string[] = [];
+  for (const a of admins) {
+    const email = String(a.email || '').trim();
+    if (isBlockedAddress(email)) continue;
+    const canon = canonicalEmailKey(email);
+    if (!canon || seen.has(canon)) continue;
+    seen.add(canon);
+    const lines = [`Hi ${a.name || ''},`, ...opts.lines];
+    const { text, html } = buildAdminBody(brand, lines, opts.link);
+    const res = await enqueueMailRow(env, {
+      kind: opts.kind,
+      to: email,
+      subject: `${brand}: ${opts.subject}`,
+      text,
+      html,
+      priority,
+    });
+    if (res.status === 'queued' && res.id) queuedIds.push(res.id);
+  }
+  if (queuedIds.length) await flushOutboxIds(env, queuedIds).catch(() => null);
+  return queuedIds.length;
 }
 
 // ---- refunds (src/refunds.ts) ---------------------------------------------------------------------------------------
@@ -169,14 +521,14 @@ export async function saleRefundedMail(env: Env, id: string, origin?: string): P
 /** Tells the admins that a Stripe refund failed (payments v7.3 §6): the sale was given back to the buyer's library and
  *  the creator's earnings, and Admin, Money lists the failure until someone resolves it. */
 export async function refundFailedMail(env: Env, origin?: string): Promise<number> {
-  const rows = (await env.DB.prepare('SELECT r.id, r.amount, r.failure_reason, r.payment_intent FROM stripe_refunds r WHERE r.failed_at IS NOT NULL AND r.resolved_at IS NULL ORDER BY r.failed_at DESC LIMIT 20').all<{ id: string; amount: number; failure_reason: string | null; payment_intent: string }>()).results;
+  const rows = (await env.DB.prepare('SELECT r.id, r.amount, r.currency, r.failure_reason, r.payment_intent FROM stripe_refunds r WHERE r.failed_at IS NOT NULL AND r.resolved_at IS NULL ORDER BY r.failed_at DESC LIMIT 20').all<{ id: string; amount: number; currency: string | null; failure_reason: string | null; payment_intent: string }>()).results;
   if (!rows.length) return 0;
-  const admins = (await env.DB.prepare("SELECT email, name FROM users WHERE role = 'admin' AND status = 'active' LIMIT 20").all<{ email: string; name: string | null }>()).results;
   const lines = [`${rows.length} Stripe refund${rows.length > 1 ? 's' : ''} failed and need${rows.length > 1 ? '' : 's'} a look. The buyer keeps the game and the sale counts again until the money goes back.`,
-    ...rows.map((r) => `${r.id} (${r.payment_intent}): ${gbp(r.amount)}, ${r.failure_reason || 'failed'}`)];
-  let n = 0;
-  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', 'a refund failed', lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/money`, label: 'Open Admin, Money' }, 'admin')) n++;
-  return n;
+    ...rows.map((r) => `${r.id} (${r.payment_intent}): ${money(r.amount, r.currency || 'gbp')}, ${r.failure_reason || 'failed'}`)];
+  return alertActiveAdmins(env, {
+    category: 'money', kind: 'refund_failed', subject: 'a refund failed', lines,
+    link: { href: `${adminOriginOf(env, origin)}/money`, label: 'Open Admin, Money' }, priority: 0,
+  });
 }
 
 /** Tells each creator who sells, or has earnings, about a scheduled commission change (payments v7.3 §5: at least 30
@@ -184,15 +536,31 @@ export async function refundFailedMail(env: Env, origin?: string): Promise<numbe
 export async function commissionChangeMail(env: Env, origin?: string): Promise<number> {
   const s = await getSettings(env, true), on = String(s.commission_change_on || '');
   if (!on) return 0;
-  const rows = (await env.DB.prepare(`SELECT DISTINCT u.email, u.name FROM users u WHERE u.email IS NOT NULL AND (
+  const rows = (await env.DB.prepare(`SELECT DISTINCT u.email, u.name FROM users u WHERE u.status = 'active' AND u.email IS NOT NULL AND u.email NOT LIKE '%.invalid' AND (
       EXISTS (SELECT 1 FROM projects p WHERE p.owner_id = u.id AND (p.price_cents > 0 OR p.skill_price_cents > 0))
       OR EXISTS (SELECT 1 FROM creator_ledger l WHERE l.user_id = u.id))`).all<{ email: string; name: string }>()).results;
+  const brand = String(s.brand_name || 'HearthCade');
+  const href = `${origin || creatorOriginOf(env)}/console/earnings`;
   let n = 0;
   for (const r of rows) {
-    if (await simpleMail(env, r.email, r.name || '', `the platform commission changes on ${on}`, [
+    const lines = [
       `From ${on} (UTC), new orders for your games and build skills use a platform commission of ${s.platform_fee_percent_next}% (${s.platform_fee_open_percent_next}% for games that share their build skill for free, ${s.skill_fee_percent_next}% on paid build skill sales). Until then it stays ${s.platform_fee_percent}% (${s.platform_fee_open_percent}%, ${s.skill_fee_percent}% on skills).`,
       'Orders placed before that date, and the earnings you already have, keep their original rate. Payment and payout fees are still included in the commission. If you do not want to sell at the new rate, you can stop selling before it applies.',
-    ], { href: `${origin || originOf(env)}/console/earnings`, label: 'See your earnings' }, 'bulk')) n++;
+    ];
+    const subject = `${brand}: the platform commission changes on ${on}`;
+    const text = [`Hi ${r.name || ''},`, ...lines, `See your earnings: ${href}`, `— ${brand}`].join('\n\n');
+    const html = `<p>Hi ${esc(r.name || '')},</p>${lines.map((l) => `<p>${esc(l)}</p>`).join('')}<p><a href="${esc(href)}">See your earnings</a></p><p>— ${esc(brand)}</p>`;
+    const res = await enqueueMail(env, {
+      kind: 'commission_change',
+      to: r.email,
+      subject,
+      text,
+      html,
+      priority: 3,
+      dedupeKey: `commission:${on}:${canonicalEmailKey(r.email)}`,
+      cooldownMs: 7 * 86400_000,
+    });
+    if (res === 'queued') n++;
   }
   return n;
 }
@@ -224,18 +592,18 @@ export async function payoutActionMail(env: Env, userId: string, reason: string,
   if (!u?.email) return false;
   const until = new Date(v.until).toISOString().slice(0, 16).replace('T', ' ');
   return simpleMail(env, v.to || u.email, u.name || '', PAYOUT_SUBJECTS[reason] || 'your withdrawal needs a step from you',
-    [text.replace('{until}', until)], { href: `${origin || originOf(env)}/console/earnings`, label: 'Open your earnings' });
+    [text.replace('{until}', until)], { href: `${origin || creatorOriginOf(env)}/console/earnings`, label: 'Open your earnings' });
 }
 
 /** Tells the admins that the oldest eligible withdrawal has waited for cash longer than the alert threshold (v7.5 §7): the
  *  Wise GBP balance needs a top-up. The queue is never reordered. */
 export async function payoutWaitMail(env: Env, p: { id: string; amount_pence: number; since: number; days: number }, origin?: string): Promise<number> {
-  const admins = (await env.DB.prepare("SELECT email, name FROM users WHERE role = 'admin' AND status = 'active' LIMIT 20").all<{ email: string; name: string | null }>()).results;
   const lines = [`The oldest withdrawal waiting to be funded (${p.id}, ${gbp(p.amount_pence)}) has waited ${p.days} business days for cash since ${new Date(p.since).toISOString().slice(0, 10)}.`,
     'Top up the Wise GBP balance above the reserve floor. Later withdrawals wait behind it; the queue is not reordered.'];
-  let n = 0;
-  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', 'a withdrawal is waiting for cash', lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/money`, label: 'Open Admin, Money' }, 'admin')) n++;
-  return n;
+  return alertActiveAdmins(env, {
+    category: 'money', kind: 'payout_wait', subject: 'a withdrawal is waiting for cash', lines,
+    link: { href: `${adminOriginOf(env, origin)}/money`, label: 'Open Admin, Money' }, priority: 0,
+  });
 }
 
 /** Tells the admins about a money event that needs a person (2026-12-12 payments review): a second or partial dispute, a
@@ -243,10 +611,10 @@ export async function payoutWaitMail(env: Env, p: { id: string; amount_pence: nu
  *  admin backend may name vendors. Best effort: the event itself is already recorded. */
 export async function moneyAlertMail(env: Env, subject: string, lines: string[], origin?: string): Promise<number> {
   console.warn('money alert', subject, lines.join(' | '));
-  const admins = (await env.DB.prepare("SELECT email, name FROM users WHERE role = 'admin' AND status = 'active' LIMIT 20").all<{ email: string; name: string | null }>()).results;
-  let n = 0;
-  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', subject, lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/money`, label: 'Open Admin, Money' }, 'admin').catch(() => false)) n++;
-  return n;
+  return alertActiveAdmins(env, {
+    category: 'money', kind: 'money_alert', subject, lines,
+    link: { href: `${adminOriginOf(env, origin)}/money`, label: 'Open Admin, Money' }, priority: 0,
+  }).catch(() => 0);
 }
 
 // ---- creator risk model (src/risk.ts): what a creator is told. Never the detection details, never a vendor name ------
@@ -267,39 +635,57 @@ export async function riskCreatorMail(env: Env, userId: string, kind: 'paused' |
         RISK_REASONS[v.reason || 'review'] || RISK_REASONS.review, by ? `We'll finish by ${by}.` : "We'll finish as soon as we can.", 'If you can tell us more about these sales, open your earnings and send us a note.']]
     : kind === 'cleared' ? ['withdrawals are open again', ['Thanks for your patience. Everything is in order and withdrawals are open again.']]
     : ['we received your request for a review', ['Thanks. We received your request for a review and will answer within 5 business days.', 'Your games stay on sale while we look.']];
-  return simpleMail(env, u.email, u.name || '', subject, lines, { href: `${origin || originOf(env)}/console/earnings`, label: 'Open your earnings' }).catch(() => false);
+  return simpleMail(env, u.email, u.name || '', subject, lines, { href: `${origin || creatorOriginOf(env)}/console/earnings`, label: 'Open your earnings' }).catch(() => false);
 }
 
 /** "Was this you?" (account safety track, risk model §8.4): to the address on file and to any earlier one. */
-export async function safetyCheckMail(env: Env, userId: string, earlier: string[] = [], origin?: string): Promise<number> {
+export async function safetyCheckMail(env: Env, userId: string, earlier: string[] = [], origin?: string, checkId?: string): Promise<number> {
   const u = await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(userId).first<{ email: string | null; name: string | null }>();
   const to = [...new Set([u?.email, ...earlier].filter(Boolean) as string[])];
+  const base = origin || creatorOriginOf(env);
+  const cid = checkId || (await env.DB.prepare("SELECT id FROM safety_checks WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1").bind(userId).first<{ id: string }>().catch(() => null))?.id;
+  let emergencyUrl: string | null = null;
+  if (cid && env.SESSION_SECRET) {
+    const sig = await safetyEmergencySig(env, cid, userId);
+    emergencyUrl = `${base}/api/safety/emergency?id=${encodeURIComponent(cid)}&sig=${encodeURIComponent(sig)}`;
+  }
+  const brand = (await getSettings(env).catch(() => null))?.brand_name || 'HearthCade';
+  const lines = [
+    "Your account's sign-in details and payout account were changed from a new device. Was this you?",
+    'Open your earnings and answer. Until you do, withdrawals not yet sent wait. If it was not you, choose "No, it wasn\'t me": we lock your payout details and sign out every other device.',
+    ...(emergencyUrl ? [`Locked out and cannot sign in? Use this 1-click emergency stop to lock payout details and sign out every device: ${emergencyUrl}`] : []),
+  ];
+  const earningsUrl = `${base}/console/earnings`;
+  const text = [`Hi ${u?.name || ''},`, ...lines, `Open your earnings: ${earningsUrl}`, `— ${brand}`].join('\n\n');
+  const html = `<p>Hi ${esc(u?.name || '')},</p>${lines.slice(0, 2).map((l) => `<p>${esc(l)}</p>`).join('')}`
+    + (emergencyUrl ? `<p><a href="${esc(emergencyUrl)}">No, it wasn't me — emergency stop</a></p>` : '')
+    + `<p><a href="${esc(earningsUrl)}">Open your earnings</a></p><p>— ${esc(brand)}</p>`;
   let n = 0;
-  for (const a of to) if (await simpleMail(env, a, u?.name || '', 'was this you?', ['Your account\'s sign-in details and payout account were changed from a new device. Was this you?',
-    'Open your earnings and answer. Until you do, withdrawals not yet sent wait. If it was not you, choose "No, it wasn\'t me": we lock your payout details and sign out every other device.'],
-    { href: `${origin || originOf(env)}/console/earnings`, label: 'Open your earnings' }, 'security').catch(() => false)) n++;
+  for (const a of to) {
+    if (await sendMail(env, { to: a, subject: `${brand}: was this you?`, text, html }, { priority: 'security' }).catch(() => false)) n++;
+  }
   return n;
 }
 
 // ---- requests to move a game to the main store (src/shelf-requests.ts) ---------------------------------------------
 /** Tells the admins a creator asked for their game to move from the New shelf to the main store. */
 export async function shelfRequestAdminMail(env: Env, r: { title: string; slug: string; author: string; note: string }, origin?: string): Promise<number> {
-  const admins = (await env.DB.prepare("SELECT email, name FROM users WHERE role = 'admin' AND status = 'active' LIMIT 20").all<{ email: string; name: string | null }>()).results;
   const lines = [`${r.author} asks for ${r.title} (/g/${r.slug}) to move from the New shelf to the main store.`, `Their note: ${r.note}`, 'Approve it to move the game now, or decline it with a reason the creator will see.'];
-  let n = 0;
-  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', `${r.title} asks to join the main store`, lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/games`, label: 'Open Admin, Games' }, 'admin').catch(() => false)) n++;
-  return n;
+  return alertActiveAdmins(env, {
+    category: 'safety', kind: 'shelf_request', subject: `${r.title} asks to join the main store`, lines,
+    link: { href: `${adminOriginOf(env, origin)}/games`, label: 'Open Admin, Games' }, priority: 1,
+  }).catch(() => 0);
 }
 
 /** A player reported a game for phishing or malware (audit R19 re-review): the first such report on a version reaches the
  *  admins at once, for a quick protective review, instead of waiting for enough reports to hide it. */
 export async function severeReportAdminMail(env: Env, r: { title: string; slug: string; reason: string; version: number | null }, origin?: string): Promise<number> {
-  const admins = (await env.DB.prepare("SELECT email, name FROM users WHERE role = 'admin' AND status = 'active' LIMIT 20").all<{ email: string; name: string | null }>()).results;
   const what = r.reason === 'phishing' ? 'phishing (asking for passwords or payment details)' : 'malicious code';
   const lines = [`A player reported ${r.title} (/g/${r.slug}${r.version ? `, version ${r.version}` : ''}) for ${what}.`, 'One report is enough to look now: check the game, then hide it, take it offline, or dismiss the report.'];
-  let n = 0;
-  for (const a of admins) if (await simpleMail(env, a.email, a.name || '', `Urgent report: ${r.title}`, lines, { href: `${origin || env.ADMIN_ORIGIN || originOf(env).replace('://', '://admin.')}/games`, label: 'Open Admin, Games' }, 'admin').catch(() => false)) n++;
-  return n;
+  return alertActiveAdmins(env, {
+    category: 'safety', kind: 'severe_report', subject: `Urgent report: ${r.title}`, lines,
+    link: { href: `${adminOriginOf(env, origin)}/games`, label: 'Open Admin, Games' }, priority: 1,
+  }).catch(() => 0);
 }
 
 /** Tells the creator what the admins decided about their request. */

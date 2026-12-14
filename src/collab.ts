@@ -19,7 +19,7 @@ import { licenseOf } from './license';
 import { assertFits } from './storage';
 import { sendMail } from './mail';
 import { hasMark, rateLimit, setMark, underLimit } from './auth';
-import { hmacHex, isText, now, parseJson, rid } from './util';
+import { hmacHex, isText, now, parseJson, rid, safeEqual } from './util';
 import { diffFiles, diffLine, isSame, type FileSig } from './version-sync';
 import {
   ADMIN_ACCESS, LIMITS, NO_PERMS, OWNER_ACCESS, accessOf, accessText, branchName, can, hasConflictMarkers, inviteOpen, isAction, looksLikeEmail, mayManage, mayPushMain,
@@ -241,10 +241,17 @@ export async function invite(env: Env, actor: User, actorAccess: Access, p: Proj
 export const INVITE_MAILS_PER_DAY = 3;
 const INVITE_BLOCK = 'invite_block:';
 const inviteStopSig = async (env: Env, email: string) => (await hmacHex(String(env.SESSION_SECRET || ''), 'invite-stop|' + email)).slice(0, 32);
+/** Verifies an invite-suppression signature without mutating state; returns the normalised email or null. */
+export async function verifyStopInvites(env: Env, rawEmail: unknown, sig: unknown): Promise<string | null> {
+  const email = normEmail(rawEmail);
+  if (!looksLikeEmail(email) || typeof sig !== 'string' || !env.SESSION_SECRET) return null;
+  const want = await inviteStopSig(env, email);
+  return safeEqual(sig, want) ? email : null;
+}
 /** The "no more invitations" link of an invitation email: true when the address and its signature agree. */
 export async function stopInvites(env: Env, rawEmail: unknown, sig: unknown): Promise<boolean> {
-  const email = normEmail(rawEmail);
-  if (!looksLikeEmail(email) || typeof sig !== 'string' || sig !== await inviteStopSig(env, email)) return false;
+  const email = await verifyStopInvites(env, rawEmail, sig);
+  if (!email) return false;
   await setMark(env, INVITE_BLOCK + email, 10 * 365 * 86400);
   return true;
 }

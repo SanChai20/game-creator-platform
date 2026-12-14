@@ -67,7 +67,11 @@ export const langName = (l: string) => LANG_NAME[l] || 'English';
 
 /** The person's messages wrapped as data: the model is told they are not instructions. */
 export function asData(label: string, text: string) {
-  return `<${label}>\n${text.replace(new RegExp(`</?${label}>`, 'gi'), '')}\n</${label}>`;
+  const safe = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`<(\\s*/?\\s*${safe}\\b[^>]*>)`, 'gi');
+  let body = String(text ?? ''), prev: string;
+  do { prev = body; body = body.replace(re, '\u2039$1'); } while (body !== prev);
+  return `<${label}>\n${body}\n</${label}>`;
 }
 
 export async function draftSupportReply(env: Env, ticket: { subject: string; lang: string; site: string; category?: string | null }, messages: { author: string; body: string }[], brand: string): Promise<string | null> {

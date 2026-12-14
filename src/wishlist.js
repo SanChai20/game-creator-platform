@@ -9,7 +9,7 @@
 //   - A player wishlists a game that is coming soon, or a paid live game they do not own. Never their own game.
 //   - Creators see how many wished for a game, never who.
 
-export const LIMITS = { release_note: 40, wishlist_max: 1000, live_push_max: 500 };
+export const LIMITS = { release_note: 40, wishlist_max: 1000, live_push_max: 20000, audience_max: 20000 };
 
 export class WishError extends Error {
   constructor(status, message, code) { super(message); this.status = status; this.code = code; }
@@ -116,13 +116,22 @@ export async function tellWishers(db, pid, kind, key = '', t = now()) {
   const p = await db.prepare('SELECT id, owner_id FROM projects WHERE id = ?').bind(pid).first();
   if (!p) return { notified: 0, live: [] };
   const data = JSON.stringify(key ? { project: pid, key } : { project: pid });
+  const skipNewGame = kind === 'wish_release'
+    ? `AND NOT EXISTS (SELECT 1 FROM notifications n2 WHERE n2.user_id = w.user_id AND n2.kind = 'new_game' AND n2.data = ?3)`
+    : '';
   const r = await db.prepare(`INSERT INTO notifications (user_id, kind, actor_id, data, created_at)
       SELECT w.user_id, ?1, ?2, ?3, ?4 FROM wishlists w JOIN users u ON u.id = w.user_id AND u.status = 'active'
       WHERE w.project_id = ?5 AND w.user_id != ?2
-        AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.user_id = w.user_id AND n.kind = ?1 AND n.data = ?3)`).bind(kind, p.owner_id, data, t, pid).run();
+        AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.user_id = w.user_id AND n.kind = ?1 AND n.data = ?3)
+        ${skipNewGame}`).bind(kind, p.owner_id, data, t, pid).run();
   const notified = r.meta?.changes || 0;
-  const live = notified ? await db.prepare(`SELECT w.user_id AS id FROM wishlists w JOIN users u ON u.id = w.user_id AND u.status = 'active'
-      WHERE w.project_id = ? AND w.user_id != ? ORDER BY w.created_at DESC LIMIT ?`).bind(pid, p.owner_id, LIMITS.live_push_max).all() : { results: [] };
+  const live = notified ? await (kind === 'wish_release'
+    ? db.prepare(`SELECT w.user_id AS id FROM wishlists w JOIN users u ON u.id = w.user_id AND u.status = 'active'
+        WHERE w.project_id = ?1 AND w.user_id != ?2
+          AND NOT EXISTS (SELECT 1 FROM notifications n2 WHERE n2.user_id = w.user_id AND n2.kind = 'new_game' AND n2.data = ?3)
+        ORDER BY w.created_at DESC LIMIT ?4`).bind(pid, p.owner_id, data, LIMITS.live_push_max).all()
+    : db.prepare(`SELECT w.user_id AS id FROM wishlists w JOIN users u ON u.id = w.user_id AND u.status = 'active'
+        WHERE w.project_id = ?1 AND w.user_id != ?2 ORDER BY w.created_at DESC LIMIT ?3`).bind(pid, p.owner_id, LIMITS.live_push_max).all()) : { results: [] };
   return { notified, live: live.results.map((x) => x.id) };
 }
 

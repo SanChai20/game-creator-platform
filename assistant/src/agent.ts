@@ -285,9 +285,25 @@ export function hearthcadeExtension(env: AEnv, c: Caller, modelOrChain: string |
 
     // ----- the gate: only these tools, and a cap on calls per message ------------------------------------------
     let calls = 0;
+    const blockedCounts = new Map<string, number>();
+    let capWarned = false;
+    const blockTool = (toolName: string) => {
+      const count = (blockedCounts.get(toolName) || 0) + 1;
+      blockedCounts.set(toolName, count);
+      if (count >= 2) {
+        console.warn(JSON.stringify({ event: 'assistant_blocked_tool_repeat', tool: toolName, role: c.role, userId: c.userId, count }));
+      }
+      return `${toolName} is not available here.`;
+    };
     pi.on('tool_call', async (e: any) => {
-      if (!allowed.has(e.toolName)) return { block: true, reason: `${e.toolName} is not available here.` };
-      if (++calls > MAX_TOOL_CALLS) return { block: true, reason: 'That is enough lookups for one message: answer with what you have, and say what you could not check.' };
+      if (!allowed.has(e.toolName)) return { block: true, reason: blockTool(e.toolName) };
+      if (++calls > MAX_TOOL_CALLS) {
+        if (!capWarned) {
+          capWarned = true;
+          console.warn(JSON.stringify({ event: 'assistant_max_tool_calls', tool: e.toolName, role: c.role, userId: c.userId, calls, max: MAX_TOOL_CALLS }));
+        }
+        return { block: true, reason: 'That is enough lookups for one message: answer with what you have, and say what you could not check.' };
+      }
       onTool(e.toolName, 'start');
       return undefined;
     });

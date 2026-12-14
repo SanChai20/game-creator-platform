@@ -68,7 +68,36 @@ test('game addresses are found in the material, and business days skip weekends'
   assert.deepEqual(C.slugsIn('see https://hearthcade.com/g/Bloom and https://gcp-6xh9w4xf4a-live.hearthcade.app/ and /g/bloom again'), ['bloom', '6xh9w4xf4a']);
   const fri = Date.UTC(2026, 11, 11, 9);   // Friday 11 December 2026
   assert.equal(new Date(C.addBusinessDays(fri, 1)).getUTCDay(), 1);
-  assert.equal(new Date(C.addBusinessDays(fri, 10)).toISOString().slice(0, 10), '2026-12-25');
+  assert.equal(new Date(C.addBusinessDays(fri, 10)).toISOString().slice(0, 10), '2026-12-28');
+});
+
+test('17 U.S.C. §512(g) business days skip fixed, observed, and floating US federal holidays', () => {
+  // Dec 25, 2026 is Friday (Christmas Day): 2 business days from Wed Dec 23 lands on Mon Dec 28
+  assert.equal(new Date(C.addBusinessDays(Date.parse('2026-12-23T12:00:00Z'), 2)).toISOString().slice(0, 10), '2026-12-28');
+  // Jan 1, 2027 is Friday (New Year's Day): 1 business day from Thu Dec 31 lands on Mon Jan 4
+  assert.equal(new Date(C.addBusinessDays(Date.parse('2026-12-31T12:00:00Z'), 1)).toISOString().slice(0, 10), '2027-01-04');
+  // Jul 4, 2026 is Saturday -> observed Fri Jul 3, 2026: 1 business day from Thu Jul 2 lands on Mon Jul 6
+  assert.equal(new Date(C.addBusinessDays(Date.parse('2026-07-02T12:00:00Z'), 1)).toISOString().slice(0, 10), '2026-07-06');
+  // Thanksgiving 2026 is Thu Nov 26: 1 business day from Wed Nov 25 lands on Fri Nov 27
+  assert.equal(new Date(C.addBusinessDays(Date.parse('2026-11-25T12:00:00Z'), 1)).toISOString().slice(0, 10), '2026-11-27');
+  // All 11 US federal holidays in 2026 are recognized
+  const hols2026 = C.usFederalHolidays(2026);
+  for (const d of [
+    '2026-01-01', // New Year's Day
+    '2026-01-19', // MLK Day (3rd Mon Jan)
+    '2026-02-16', // Presidents' Day (3rd Mon Feb)
+    '2026-05-25', // Memorial Day (last Mon May)
+    '2026-06-19', // Juneteenth
+    '2026-07-03', // Independence Day (observed)
+    '2026-09-07', // Labor Day (1st Mon Sep)
+    '2026-10-12', // Columbus Day (2nd Mon Oct)
+    '2026-11-11', // Veterans Day
+    '2026-11-26', // Thanksgiving
+    '2026-12-25', // Christmas Day
+  ]) {
+    assert.ok(hols2026.has(d), `2026 holiday ${d}`);
+    assert.equal(C.isUsFederalHoliday(new Date(d + 'T12:00:00Z')), true, `isUsFederalHoliday(${d})`);
+  }
 });
 
 test('notice → disable → counter-notice → restored after 10 business days, with every step on record', async () => {

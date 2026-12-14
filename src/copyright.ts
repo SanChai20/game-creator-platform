@@ -17,7 +17,7 @@ import { AppError, bad, notFound, type Env, type Project } from './env';
 import { canonicalEmailKey } from './email-auth';
 import { getProject, logEvent } from './projects';
 import { undeployGame } from './deploy';
-import { sendMail, type MailPriority } from './mail';
+import { notifyAdmins, sendMail, type MailPriority } from './mail';
 import { OPERATOR } from '../web/src/operator';
 import { now, rid } from './util';
 import { addBusinessDays, cleanNotice, counterText, noticeText, slugsIn, str, RESTORE_BUSINESS_DAYS, STRIKE_DAYS, STRIKE_LIMIT, STRIKE_STATUSES, type NoticeInput, type NoticeKind, type NoticeRow } from './copyright-core';
@@ -79,14 +79,30 @@ export async function receiveNotice(env: Env, b: NoticeInput, who: { userId?: st
     await log(env, ids[0], games[0]?.id ?? null, 'email_skipped', !perRecipientOk ? `Sender acknowledgement skipped by rate limit (${n.email}).` : `Sender acknowledgement skipped by daily global cap (${n.email}).`, 'system');
   }
   if (globalOk) {
-    await mail(env, ids[0], games[0]?.id ?? null, OPERATOR.legalEmail, `New copyright notice ${ids[0]}${games.length ? `: ${games.map((g) => g.title).join(', ')}` : ''}`, [noticeText({ ...n, id: refs, created_at: t }), 'Decide it in the admin console under Reports, Copyright.'], 'note to the agent', 'admin');
-  } else if (await underLimit(env, 'copyright:admin_overflow', 1, 3600)) {
-    await mail(env, ids[0], games[0]?.id ?? null, OPERATOR.legalEmail, 'Copyright notice email cap reached — check Admin queue', [
-      `Daily copyright email cap was reached (latest notice: ${ids[0]}). New notices are still stored in the database.`,
-      'Review pending notices in the admin console under Reports, Copyright.',
-    ], 'coalesced overflow alert to the agent', 'admin');
+    const sent = await notifyAdmins(env, {
+      category: 'legal',
+      kind: 'copyright_notice',
+      subject: `New copyright notice ${ids[0]}${games.length ? `: ${games.map((g) => g.title).join(', ')}` : ''}`,
+      lines: [noticeText({ ...n, id: refs, created_at: t }), 'Decide it in the admin console under Reports, Copyright.'],
+    });
+    await log(env, ids[0], games[0]?.id ?? null, sent > 0 ? 'emailed' : 'email_failed', 'note to the agent (admins + legal)', 'system');
   } else {
-    await log(env, ids[0], games[0]?.id ?? null, 'email_skipped', 'Agent alert coalesced under daily global cap.', 'system');
+    const sent = await notifyAdmins(env, {
+      category: 'legal',
+      kind: 'copyright_overflow',
+      subject: 'Copyright notice email cap reached — check Admin queue',
+      lines: [
+        `Daily copyright email cap was reached (latest notice: ${ids[0]}). New notices are still stored in the database.`,
+        'Review pending notices in the admin console under Reports, Copyright.',
+      ],
+      dedupeKey: 'copyright:admin_overflow',
+      cooldownMs: 3600_000,
+    });
+    if (sent > 0) {
+      await log(env, ids[0], games[0]?.id ?? null, 'emailed', 'coalesced overflow alert to the agent (admins + legal)', 'system');
+    } else {
+      await log(env, ids[0], games[0]?.id ?? null, 'email_skipped', 'Agent alert coalesced under daily global cap.', 'system');
+    }
   }
   return { id: ids[0], ids, project: games[0]?.slug ?? null, projects: games.map((g) => g.slug) };
 }
@@ -108,7 +124,13 @@ export async function receiveCounter(env: Env, b: NoticeInput, who: { userId: st
   await log(env, n.id, p.id, 'counter_received', `Counter-notice ${id} from ${c.name}.`, 'creator');
   await log(env, id, p.id, 'received', `Answers notice ${n.id}.`, 'creator');
   await mail(env, id, p.id, c.email, `Counter-notice received (${id})`, [`Hi ${c.name},`, `We received your counter-notice to ${n.id} about "${p.title}". Our copyright agent reviews it and writes to you when it is decided.`, `— ${OPERATOR.name}, Copyright Agent`], 'acknowledgement to the creator');
-  await mail(env, id, p.id, OPERATOR.legalEmail, `New counter-notice ${id}: ${p.title}`, [counterText({ ...c, id, created_at: t }), 'Decide it in the admin console under Reports, Copyright.'], 'note to the agent');
+  const agentSent = await notifyAdmins(env, {
+    category: 'legal',
+    kind: 'copyright_counter',
+    subject: `New counter-notice ${id}: ${p.title}`,
+    lines: [counterText({ ...c, id, created_at: t }), 'Decide it in the admin console under Reports, Copyright.'],
+  });
+  await log(env, id, p.id, agentSent > 0 ? 'emailed' : 'email_failed', 'note to the agent (admins + legal)', 'system');
   return { id };
 }
 
@@ -125,11 +147,17 @@ async function disableGame(env: Env, p: Project, noticeId: string, actor: string
 /** Lifts the hold this notice put on the game, unless another notice holds it too. The creator puts it back online. */
 async function liftHold(env: Env, n: NoticeRow, actor: string): Promise<boolean> {
   if (!n.project_id) return false;
-  const r = await env.DB.prepare('UPDATE projects SET copyright_hold = NULL, updated_at = ? WHERE id = ? AND copyright_hold = ?').bind(now(), n.project_id, n.id).run();
-  if (!r.meta.changes) return false;
-  // another notice that disabled the same game keeps it held
-  const other = await env.DB.prepare("SELECT id FROM copyright_notices WHERE kind = 'notice' AND project_id = ? AND id != ? AND status IN ('disabled', 'countered', 'court') ORDER BY created_at LIMIT 1").bind(n.project_id, n.id).first<{ id: string }>();
-  if (other) { await env.DB.prepare('UPDATE projects SET copyright_hold = ? WHERE id = ?').bind(other.id, n.project_id).run(); return false; }
+  const r = await env.DB.prepare(
+    `UPDATE projects
+     SET copyright_hold = (
+       SELECT id FROM copyright_notices
+       WHERE kind = 'notice' AND project_id = ?1 AND id != ?2 AND status IN ('disabled', 'countered', 'court')
+       ORDER BY created_at LIMIT 1
+     ), updated_at = ?3
+     WHERE id = ?1 AND copyright_hold = ?2
+     RETURNING copyright_hold`
+  ).bind(n.project_id, n.id, now()).first<{ copyright_hold: string | null }>();
+  if (!r || r.copyright_hold !== null) return false;
   await logEvent(env, n.project_id, 'copyright_restored', `The hold from copyright notice ${n.id} was lifted: the game can be put back online.`, null, actor);
   return true;
 }

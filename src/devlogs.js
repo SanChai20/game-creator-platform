@@ -8,7 +8,7 @@
 // a post to be announced; a creator posts at most MAX_PER_DAY times a day per game, so the bell cannot be used to spam;
 // the same player hears about one game at most once per post and never about their own post.
 
-export const LIMITS = { title: 120, body: 5000, per_day: 3, audience_max: 20000, live_push_max: 500, played_days: 90, page: 10 };
+export const LIMITS = { title: 120, body: 5000, per_day: 3, audience_max: 20000, live_push_max: 20000, played_days: 90, page: 10 };
 
 export class DevlogError extends Error {
   constructor(status, message, code) { super(message); this.status = status; this.code = code; }
@@ -53,8 +53,14 @@ export async function postDevlog(db, game, author, raw, { kind = 'post', version
   if (!game) throw new DevlogError(404, 'No such game.', 'not_found');
   const { title, body } = cleanPost(raw);
   if (kind === 'post') {
-    const n = (await db.prepare('SELECT COUNT(*) AS n FROM devlogs WHERE project_id = ? AND created_at >= ?').bind(game.id, t - 86400_000).first())?.n || 0;
+    const dup = await db.prepare("SELECT id FROM devlogs WHERE project_id = ? AND kind = 'post' AND title = ? AND body = ? AND created_at >= ? LIMIT 1")
+      .bind(game.id, title, body, t - 600_000).first();
+    if (dup) return { id: dup.id, notified: 0, live: [], existing: true };
+    const n = (await db.prepare("SELECT COUNT(*) AS n FROM devlogs WHERE project_id = ? AND kind = 'post' AND created_at >= ?").bind(game.id, t - 86400_000).first())?.n || 0;
     if (n >= LIMITS.per_day) throw new DevlogError(429, `This game already has ${n} posts in the last 24 hours (at most ${LIMITS.per_day}).`, 'rate_limited');
+  } else if (kind === 'patch' && version != null) {
+    const prev = await db.prepare("SELECT id FROM devlogs WHERE project_id = ? AND version = ? AND kind = 'patch'").bind(game.id, version).first();
+    if (prev) return { id: prev.id, notified: 0, live: [], existing: true };
   }
   const id = rid();
   const ins = await db.prepare(`INSERT INTO devlogs (id, project_id, author_id, kind, version, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -66,11 +72,17 @@ export async function postDevlog(db, game, author, raw, { kind = 'post', version
   // announced while players can see the game: live, or on its coming soon page (src/wishlist.js)
   const visible = game.status === 'live' || (!!game.coming_soon_at && !game.published_at && game.status !== 'removed');
   if (!announce || !visible) return { id, notified: 0, live: [] };
+  if (kind === 'patch') {
+    const announced = (await db.prepare("SELECT COUNT(*) AS n FROM devlogs WHERE project_id = ? AND created_at >= ? AND (kind = 'post' OR notified > 0)").bind(game.id, t - 86400_000).first())?.n || 0;
+    if (announced >= LIMITS.per_day) return { id, notified: 0, live: [] };
+  }
   const data = JSON.stringify({ project: game.id, devlog: id });
   const since = t - LIMITS.played_days * 86400_000;
   const r = await db.prepare(`INSERT INTO notifications (user_id, kind, actor_id, data, created_at)
       SELECT a.uid, 'devlog', ?2, ?4, ?5 FROM (${AUDIENCE}) a JOIN users u ON u.id = a.uid AND u.status = 'active'
-      WHERE a.uid != ?2 AND a.uid != ?6 LIMIT ?7`).bind(game.id, game.owner_id, since, data, t, author, LIMITS.audience_max).run();
+      WHERE a.uid != ?2 AND a.uid != ?6
+        AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.user_id = a.uid AND n.kind = 'devlog' AND n.data = ?4)
+      LIMIT ?7`).bind(game.id, game.owner_id, since, data, t, author, LIMITS.audience_max).run();
   const notified = r.meta?.changes || 0;
   await db.prepare('UPDATE devlogs SET notified = ? WHERE id = ?').bind(notified, id).run();
   const live = notified ? await db.prepare(`SELECT a.uid AS id FROM (${AUDIENCE}) a JOIN users u ON u.id = a.uid AND u.status = 'active'

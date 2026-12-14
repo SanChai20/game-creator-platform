@@ -1,23 +1,15 @@
 // Wishlist news (src/wishlist.js): a wished-for game's first release, and a sale on one, under the bell and by push.
 import type { Env } from './env';
-import { pushTo } from './social';
+import { fanoutPush } from './social';
 import { gameRef } from './social-rules.js';
 // @ts-ignore plain JS module
 import { released, tellWishers } from './wishlist.js';
-
-const CHUNK = 50;
 
 async function push(env: Env, pid: string, kind: 'wish_release' | 'wish_sale', live: string[]): Promise<number> {
   if (!live.length) return 0;
   const p = await env.DB.prepare('SELECT id, slug, title, listing_i18n, listing_lang, langs FROM projects WHERE id = ?').bind(pid).first<Record<string, any>>();
   if (!p) return 0;
-  const ev = { kind, game: gameRef(p) };
-  let told = 0;
-  for (let i = 0; i < live.length; i += CHUNK) {
-    const got = await Promise.allSettled(live.slice(i, i + CHUNK).map((uid) => pushTo(env, uid, ev)));
-    told += got.filter((x) => x.status === 'fulfilled').length;
-  }
-  return told;
+  return fanoutPush(env, { kind, projectId: pid, payload: { kind, game: gameRef(p) }, userIds: live });
 }
 
 /** A game's first release: its coming soon page ends, and everyone who wished for it hears. Never throws. */

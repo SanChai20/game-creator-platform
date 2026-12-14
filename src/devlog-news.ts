@@ -1,13 +1,11 @@
 // Devlogs and patch notes on the Worker side (rules in src/devlogs.js): writes the post, then tells the most recent
 // part of its audience at once on their open pages and by push (src/social.ts pushTo). Never throws from the announce.
 import type { Env, Project } from './env';
-import { pushTo } from './social';
+import { fanoutPush } from './social';
 // @ts-ignore plain JS module
 import { cleanPatchNotes, postDevlog } from './devlogs.js';
 // @ts-ignore plain JS module
 import { gameRef } from './social-rules.js';
-
-const CHUNK = 25;
 
 export async function publishDevlog(env: Env, p: Project, author: string, raw: unknown, opts: { kind?: 'post' | 'patch'; version?: number | null; announce?: boolean } = {}): Promise<{ id: string | null; notified: number; told: number; existing?: boolean }> {
   const r = await postDevlog(env.DB, p, author, raw, opts) as { id: string | null; notified: number; live: string[]; existing?: boolean };
@@ -16,10 +14,7 @@ export async function publishDevlog(env: Env, p: Project, author: string, raw: u
     try {
       const row = await env.DB.prepare('SELECT id, slug, title, listing_i18n, listing_lang, langs FROM projects WHERE id = ?').bind(p.id).first<Record<string, any>>();
       const ev = { kind: 'devlog', game: gameRef(row), devlog: { id: r.id, title: String((raw as { title?: string })?.title || '').slice(0, 120) } };
-      for (let i = 0; i < r.live.length; i += CHUNK) {
-        const got = await Promise.allSettled(r.live.slice(i, i + CHUNK).map((uid) => pushTo(env, uid, ev)));
-        told += got.filter((x) => x.status === 'fulfilled').length;
-      }
+      told = await fanoutPush(env, { kind: 'devlog', projectId: p.id, payload: ev, userIds: r.live });
     } catch (e) { console.warn('devlog news', p.id, String((e as Error).message || e)); }
   }
   return { id: r.id, notified: r.notified, told, ...(r.existing ? { existing: true } : {}) };
