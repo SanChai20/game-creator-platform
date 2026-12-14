@@ -506,6 +506,8 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     if (activeProject && !projects.some((p) => p.id === activeProject.id)) return [activeProject, ...projects.slice(0, 7)];
     return projects.slice(0, 8);
   }, [activeProject, projects]);
+  // the switcher's "My projects" list leaves out projects someone else owns (they are under "Shared with me")
+  const ownMenuProjects = menuProjects.filter((p) => !shared.some((x) => x.id === p.id));
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test((navigator as any).userAgentData?.platform || navigator.platform || navigator.userAgent || '');
   const cmdHint = isMac ? '⌘K' : 'Ctrl+K';
 
@@ -634,8 +636,8 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
             </button>
             {projMenu.open && (
               <div className="hc-menu is-left ap-proj-menu" role="menu">
-                {menuProjects.length > 0 && <div className="cap">{t('My projects', '我的项目')}</div>}
-                {menuProjects.filter((p) => !shared.some((x) => x.id === p.id)).map((p) => (
+                {ownMenuProjects.length > 0 && <div className="cap">{t('My projects', '我的项目')}</div>}
+                {ownMenuProjects.map((p) => (
                   <Link key={p.id} role="menuitem" to={`/console/p/${p.id}`} aria-current={p.id === activeProjectId ? 'page' : undefined}>
                     <span className="hc-thumb" style={{ ...keyStyle(p.slug || p.id), width: 32, borderRadius: 6 }}>
                       {p.cover && <img src={p.cover} alt="" loading="lazy" />}
@@ -649,15 +651,14 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                     <span className="hc-thumb" style={{ ...keyStyle(p.slug || p.id), width: 32, borderRadius: 6 }}>
                       {p.cover && <img src={p.cover} alt="" loading="lazy" />}
                     </span>
-                    <span className="clip" title={p.title}>{p.title}</span>
-                    <span className="ap-proj-kind">{kindLabel(p.kind)}</span>
+                    <span className="ap-proj-two" title={p.title}><span>{p.title}</span><small>{kindLabel(p.kind)}</small></span>
                   </Link>
                 ))}
                 <hr />
                 <Link role="menuitem" to="/console"><Icon kind="grid" />{t('All projects', '查看全部项目')}</Link>
                 {licensed
                   ? <Link role="menuitem" to="/console/workbench"><Icon kind="plus" />{t('New in Workbench', '在工作台新建')}</Link>
-                  : <Link role="menuitem" to="/license"><Icon kind="plus" />{t('New project', '新建项目')}<span className="ap-proj-kind">{t('Needs a creator license', '需要创作者许可')}</span></Link>}
+                  : <Link role="menuitem" to="/license" className="ap-proj-new"><Icon kind="plus" /><span className="ap-proj-two"><span>{t('New project', '新建项目')}</span><small>{t('Needs a creator license', '需要创作者许可')}</small></span></Link>}
               </div>
             )}
           </div>
@@ -755,12 +756,12 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
               {userMenu.open && (
                 <div className="hc-menu is-left is-up" role="menu">
                   <div className="cap">{user.name}</div>
-                  <Link role="menuitem" to="/account"><Icon kind="gear" />{t('Account settings', '账户设置')}</Link>
-                  <Link role="menuitem" to="/support"><Icon kind="chat" />{t('Help and support', '帮助与客服')}</Link>
-                  <a role="menuitem" href={siteUrl('play', '/')}><Icon kind="home" />{t('Open HearthCade Play', '前往游玩站')}</a>
-                  {site === 'creator' && <a role="menuitem" href={siteUrl('play', '/jams')}><Icon kind="trophy" />{t('Events', '活动')}</a>}
+                  <Link role="menuitem" to="/account"><Icon kind="gear" /><span className="clip">{t('Account settings', '账户设置')}</span></Link>
+                  <Link role="menuitem" to="/support"><Icon kind="chat" /><span className="clip">{t('Help and support', '帮助与客服')}</span></Link>
+                  <a role="menuitem" href={siteUrl('play', '/')} title={t('Open HearthCade Play', '前往游玩站')}><Icon kind="home" /><span className="clip">{t('Open HearthCade Play', '前往游玩站')}</span></a>
+                  {site === 'creator' && <a role="menuitem" href={siteUrl('play', '/jams')}><Icon kind="trophy" /><span className="clip">{t('Events', '活动')}</span></a>}
                   <hr />
-                  <button role="menuitem" type="button" className="danger" onClick={onLogout}><Icon kind="logout" />{t('Sign out', '退出登录')}</button>
+                  <button role="menuitem" type="button" className="danger" onClick={onLogout}><Icon kind="logout" /><span className="clip">{t('Sign out', '退出登录')}</span></button>
                 </div>
               )}
             </div>
