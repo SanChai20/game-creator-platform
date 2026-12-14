@@ -7008,5 +7008,8 @@
   "method must be \"factor\" or \"email\".": "method 必須是 \"factor\" 或 \"email\"。",
   "Tax forms are not available yet.": "稅表功能尚未開放。",
   "Tax forms could not be reached. Try again later.": "暫時無法連線稅表服務，請稍後再試。",
-  "Tax forms refused our sign-in.": "稅表服務拒絕了我們的登入。"
+  "Tax forms refused our sign-in.": "稅表服務拒絕了我們的登入。",
+  "Payout record": "付款憑證",
+  "For Alipay, you can receive at most 300,000 CNY a year from us. About {max} is left this year; withdraw that much or less.": "支付寶每年最多從我們這裡收 300,000 元人民幣。今年還剩約 {max}，請提款這個金額或更少。",
+  "There is no record for this withdrawal yet. A record is available once it has been sent.": "這筆提款暫時沒有憑證，發出後才能下載。"
 }

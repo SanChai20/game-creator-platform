@@ -14,6 +14,7 @@ const P = await import('../src/payouts.ts');
 const { mockWise, redact, nest, parseRequirements } = await import('../src/wise.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
 const { devOutbox } = await import('../src/mail.ts');
+const R = await import('../src/payout-record.ts');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -208,6 +209,17 @@ test('CNY payout details: individual, mainland/HK/Macau resident, Pinyin name', 
   for (const [c, n] of [['CN', 'ZHANG San'], ['CN', 'OUYANG Xiao Ming'], ['HK', 'CHAN Tai Man'], ['MO', "LEI Ka-Wai"], ['CN', 'XI An'], ['CN', 'ZHANG Xiaoming'], ['CN', 'zhang xiaoming'], ['CN', 'LÜ Xiaoming']]) P.alipayPayee('individual', c, n);
 });
 
+test('with Alipay on, Hong Kong and Macao residents can be paid in CNY only, mainland residents always', () => {
+  const on = { payout_countries: 'GB', payout_alipay_enabled: true }, off = { payout_countries: 'GB', payout_alipay_enabled: false };
+  assert.equal(P.payoutCountryOpen(on, 'CN'), true);
+  assert.equal(P.payoutCountryOpen(on, 'HK', 'CNY'), true);
+  assert.equal(P.payoutCountryOpen(on, 'MO', 'cny'), true);
+  assert.equal(P.payoutCountryOpen(on, 'HK', 'HKD'), false);
+  assert.equal(P.payoutCountryOpen(on, 'MO'), false);
+  assert.equal(P.payoutCountryOpen(off, 'HK', 'CNY'), false);
+  assert.equal(P.payoutCountryOpen({ payout_countries: 'GB, HK', payout_alipay_enabled: false }, 'HK', 'HKD'), true);
+});
+
 test('an Alipay withdrawal above 50,000 CNY is refused with the most that fits', async () => {
   const env = world(), wise = mockWise(true), on = { ...S, payout_recipient_currencies: '', payout_alipay_enabled: true };
   await fixture(env, 'CNY');
@@ -221,6 +233,45 @@ test('an Alipay withdrawal above 50,000 CNY is refused with the most that fits',
   await assert.rejects(P.requestPayout(env, on, 'u_maker', 600000, wise), (e) => e.code === 'alipay_over_limit' && /at most 50,000 CNY, about £54\d\d\.00 now/.test(e.message));
   const q = await P.requestPayout(env, on, 'u_maker', 500000, wise);
   assert.equal(q.status, 'quoted');
+});
+
+test('Alipay payouts stop at 300,000 CNY a year per creator, counting only money paid or on its way', async () => {
+  const env = world(), wise = mockWise(true), on = { ...S, payout_recipient_currencies: '', payout_alipay_enabled: true };
+  await fixture(env, 'CNY');
+  env.DB.sql.exec("UPDATE payout_profiles SET country = 'CN', legal_name = 'ZHANG Xiaoming' WHERE user_id = 'u_maker'");
+  await sell(env, { priceCents: 1000000 });
+  clear(env);
+  await P.bindRecipient(env, on, 'u_maker', { type: 'chinese_alipay', details: { accountNumber: '13800138000' } }, wise);
+  await P.recordChecks(env, 'u_admin', 'u_maker', { tier2: { status: 'approved' }, first_payout: true });
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  const t = Date.now(), add = (id, status, fen, at = t) => env.DB.sql.exec(`INSERT INTO payouts (id, user_id, amount_pence, net_pence, status, recipient_id, target_currency, target_estimate, target_sent, requested_at, updated_at)
+      VALUES ('${id}', 'u_maker', 1, 1, '${status}', 'r', 'CNY', ${fen}, ${status === 'delivered' ? fen : 'NULL'}, ${at}, ${at})`);
+  add('po_a', 'delivered', 27_000_000);           // 270,000 CNY received this year
+  add('po_b', 'returned', 5_000_000);             // came back: not counted
+  add('po_c', 'delivered', 5_000_000, t - 400 * 86400_000);   // last year: not counted
+  assert.equal(await P.alipayYearFen(env, 'u_maker', t), 27_000_000);
+  // 4,000 pounds is 36,400 CNY: past the 30,000 left this year, refused with the most that fits (about 3,296 pounds)
+  await assert.rejects(P.requestPayout(env, on, 'u_maker', 400000, wise), (e) => e.code === 'alipay_year_limit' && /300,000 CNY a year.*About £32\d\d\.00 is left/.test(e.message));
+  const q = await P.requestPayout(env, on, 'u_maker', 300000, wise);
+  assert.equal(q.status, 'quoted');
+});
+
+test('a sent CNY withdrawal has a printable record naming both parties, the service, the period and the amount', async () => {
+  const env = world();
+  await fixture(env, 'CNY');
+  env.DB.sql.exec("UPDATE payout_profiles SET country = 'CN', legal_name = 'ZHANG <b>Xiaoming</b>', agreement_accepted_at = 1765000000000");
+  const add = (id, status, at) => env.DB.sql.exec(`INSERT INTO payouts (id, user_id, amount_pence, net_pence, status, recipient_id, target_currency, target_estimate, target_sent, requested_at, sent_at, updated_at)
+      VALUES ('${id}', 'u_maker', 100000, 100000, '${status}', 'r', 'CNY', 910000, 910000, ${at}, ${at}, ${at})`);
+  add('po_one', 'delivered', 1765500000000); add('po_two', 'sent', 1765900000000); add('po_wait', 'authorized', 1766000000000);
+  const html = await R.payoutRecordHtml(env, 'u_maker', 'po_two');
+  for (const want of ['Horylo LLC', 'ZHANG &lt;b&gt;Xiaoming&lt;/b&gt; (CN)', 'software development services', '软件开发服务报酬', 'section 6', 'CNY 9100.00', '£1000.00', '2025-12-12 – 2025-12-16'])
+    assert.ok(html.includes(want), want);
+  assert.ok(!html.includes('<b>Xiaoming'), 'the name is escaped');
+  // the first one's period starts at the agreement's acceptance
+  assert.ok((await R.payoutRecordHtml(env, 'u_maker', 'po_one')).includes('2025-12-06 – 2025-12-12'));
+  // nothing for a withdrawal not sent yet, or someone else's
+  await assert.rejects(R.payoutRecordHtml(env, 'u_maker', 'po_wait'), (e) => e.code === 'not_found');
+  await assert.rejects(R.payoutRecordHtml(env, 'u_other', 'po_two'), (e) => e.code === 'not_found');
 });
 
 test('allowed recipient currencies limit routes', async () => {

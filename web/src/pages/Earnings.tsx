@@ -325,12 +325,13 @@ function currencies(settings: Record<string, unknown>): string[] {
   const set = String(settings.payout_recipient_currencies ?? '').toUpperCase().split(/[\s,]+/).filter(Boolean);
   return (set.length ? set : ALL_CURRENCIES).filter((c) => c !== 'CNY' || !!settings.payout_alipay_enabled);
 }
-/** The countries creators can be paid in (setting payout_countries, src/payouts.ts payoutCountryOpen). */
+/** The countries creators can be paid in (setting payout_countries, src/payouts.ts payoutCountryOpen). With Alipay on,
+ *  Hong Kong and Macao are listed too: the server opens them for CNY payouts only. */
 function countries(settings: Record<string, unknown>): [string, string][] {
   let dn: Intl.DisplayNames | null = null;
   try { dn = new Intl.DisplayNames([locale()], { type: 'region' }); } catch { /* older browser: codes only */ }
   const open = String(settings.payout_countries ?? '').toUpperCase().split(/[\s,]+/).filter(Boolean);
-  const ok = (c: string) => !NO_PAYOUT.includes(c) && (!open.length || open.includes(c) || (c === 'CN' && !!settings.payout_alipay_enabled));
+  const ok = (c: string) => !NO_PAYOUT.includes(c) && (!open.length || open.includes(c) || (['CN', 'HK', 'MO'].includes(c) && !!settings.payout_alipay_enabled));
   return ISO.filter(ok).map((c): [string, string] => [c, dn?.of(c) || c]).sort((a, b) => a[1].localeCompare(b[1], locale()));
 }
 /** The tax form for a country and type (src/payouts.ts setProfile checks the same). */
@@ -754,7 +755,8 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
                   <td><Badge tone={PAYOUT_TONE[p.status]}>{payoutStatus(p.status)}</Badge>{p.final ? <span className="hc-mute"> · {t('Final settlement', '最终结算')}</span> : null}</td>
                   <td className="hc-mute">{p.target_sent != null ? money(p.target_sent, p.target_currency) : p.target_estimate != null ? `≈ ${money(p.target_estimate, p.target_currency)}` : '—'}</td>
                   <td className="n">{gbp(p.amount_pence)}</td>
-                  <td>{p.status === 'sent' && <Button size="sm" variant="ghost" onClick={() => act('recv', async () => { await api(`/console/payouts/${p.id}/received`, { body: {} }); onChanged(); })}>{t('Mark as received', '确认已到账')}</Button>}</td>
+                  <td>{p.status === 'sent' && <Button size="sm" variant="ghost" onClick={() => act('recv', async () => { await api(`/console/payouts/${p.id}/received`, { body: {} }); onChanged(); })}>{t('Mark as received', '确认已到账')}</Button>}
+                    {(p.status === 'sent' || p.status === 'delivered') && <a className="hc-link hc-small" href={`/api/console/earnings/withdrawals/${encodeURIComponent(p.id)}/record`} target="_blank" rel="noopener">{t('Payout record', '付款凭证')}</a>}</td>
                 </tr>)}</tbody>
               </Table>
             )}

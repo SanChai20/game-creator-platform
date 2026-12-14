@@ -526,6 +526,8 @@ export const ERRORS = {
   "payouts.alipay_pinyin_name": "For Alipay, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.",
   "payouts.quote_changed": "The amount you would receive changed. Check the new amount and confirm it.",
   "payouts.alipay_over_limit": "For Alipay, one withdrawal can be at most 50,000 CNY, about {max} now. Withdraw a smaller amount.",
+  "payouts.alipay_year_limit": "For Alipay, you can receive at most 300,000 CNY a year from us. About {max} is left this year; withdraw that much or less.",
+  "payouts.no_record": "There is no record for this withdrawal yet. A record is available once it has been sent.",
   "payouts.alipay_off": "Alipay payouts are not available yet.",
   "payouts.payouts_off": "Withdrawals are not open yet.",
   "payouts.checks_incomplete": "Your payout checks are not complete yet.",

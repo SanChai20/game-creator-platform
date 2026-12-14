@@ -6986,5 +6986,8 @@
   "method must be \"factor\" or \"email\".": "method debe ser \"factor\" o \"email\".",
   "Tax forms are not available yet.": "Los formularios fiscales aún no están disponibles.",
   "Tax forms could not be reached. Try again later.": "No se pudo conectar con los formularios fiscales. Inténtalo más tarde.",
-  "Tax forms refused our sign-in.": "El servicio de formularios fiscales rechazó nuestro inicio de sesión."
+  "Tax forms refused our sign-in.": "El servicio de formularios fiscales rechazó nuestro inicio de sesión.",
+  "Payout record": "Comprobante de pago",
+  "For Alipay, you can receive at most 300,000 CNY a year from us. About {max} is left this year; withdraw that much or less.": "Con Alipay puede recibir de nosotros como máximo 300,000 CNY al año. Este año le quedan unos {max}; retire esa cantidad o menos.",
+  "There is no record for this withdrawal yet. A record is available once it has been sent.": "Todavía no hay comprobante de este retiro. Estará disponible cuando se haya enviado."
 }

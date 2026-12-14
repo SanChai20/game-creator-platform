@@ -32,7 +32,7 @@ export const NO_PAYOUT_COUNTRIES = SANCTIONED;
 export const PAYOUT_CURRENCIES = ['GBP', 'EUR', 'USD', 'CAD', 'AUD', 'NZD', 'JPY', 'HKD', 'SGD', 'CNY', 'KRW', 'MXN', 'BRL', 'INR', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'RON', 'TRY', 'ZAR', 'IDR', 'MYR', 'PHP', 'THB', 'VND', 'AED', 'ILS'];
 /** The agreement version a creator accepts with their payout details (Creator Distribution Agreement + Earnings and
  *  Payout Policy). Bump it with a material change to either text. */
-export const AGREEMENT_VERSION = '2026-12-11.v7.5';
+export const AGREEMENT_VERSION = '2026-12-14.v7.5';
 
 export interface PayoutProfile {
   user_id: string;
@@ -141,7 +141,7 @@ export function checkProfile(b: Record<string, unknown>, s: ProfileSettings = {}
   if (!entity) throw bad('Choose whether you are paid as an individual or a company.');
   if (!/^[A-Z]{2}$/.test(country)) throw bad('Choose your country of tax residence.');
   if (NO_PAYOUT_COUNTRIES.includes(country)) throw new AppError(409, 'We cannot pay creators resident in this country.', 'payout_country');
-  if (!payoutCountryOpen(s, country)) throw new AppError(409, 'Payouts are not available in this country yet. The Creator Earnings and Payout Policy lists where we can pay.', 'payout_country');
+  if (!payoutCountryOpen(s, country, currency)) throw new AppError(409, 'Payouts are not available in this country yet. The Creator Earnings and Payout Policy lists where we can pay.', 'payout_country');
   if (!tax_form) throw bad('Choose your tax form: W-9, W-8BEN or W-8BEN-E.');
   const want: TaxForm = country === 'US' ? 'W-9' : entity === 'company' ? 'W-8BEN-E' : 'W-8BEN';
   if (tax_form !== want) throw new AppError(400, `For your country and type, the tax form is ${want}.`, 'tax_form');
@@ -252,6 +252,25 @@ export function verificationAction(v: WiseVerification[], type: string, legalNam
  *  (Wise help: Sending CNY via Alipay; account requirements GBP to CNY, checked 2026-12-13.) */
 export const ALIPAY_COUNTRIES = ['CN', 'HK', 'MO'];
 export const ALIPAY_MAX_FEN = 5_000_000;
+/** Alipay's yearly cap per recipient on the Services purpose, 300,000 CNY in fen (Wise help, Sending CNY via Alipay,
+ *  2026-12-14). It counts what the recipient gets from every sender; we stop our own payouts at it so a transfer is not
+ *  refused after it was funded. Counted per calendar year in China time (UTC+8). */
+export const ALIPAY_YEAR_FEN = 30_000_000;
+const CHINA_MS = 8 * 3600_000;
+/** The CNY (fen) already paid or on its way to this creator in the China calendar year of t, other than the payout
+ *  `except`: sent, delivered and every withdrawal still on its way count; returned, failed, cancelled and unauthorised
+ *  quotes do not. */
+export async function alipayYearFen(env: Env, userId: string, t: number, except?: string): Promise<number> {
+  const y = new Date(t + CHINA_MS).getUTCFullYear(), from = Date.UTC(y, 0, 1) - CHINA_MS;
+  const r = await env.DB.prepare(`SELECT COALESCE(SUM(COALESCE(target_sent, target_estimate, 0)), 0) AS fen FROM payouts WHERE user_id = ?1 AND target_currency = 'CNY'
+      AND requested_at >= ?2 AND status NOT IN ('returned', 'failed', 'canceled', 'quoted', 'reauth') AND id IS NOT ?3`).bind(userId, from, except ?? null).first<{ fen: number }>();
+  return Number(r?.fen || 0);
+}
+/** The refusal when a CNY quote would take this creator past the yearly cap: with the most that still fits, in GBP. */
+function alipayYearRefusal(used: number, q: { targetAmount: number }, gbpAmount: number): AppError {
+  const left = Math.max(0, ALIPAY_YEAR_FEN - used), most = q.targetAmount > 0 ? Math.floor(gbpAmount * left / q.targetAmount / 100) * 100 : 0;
+  return new AppError(409, `For Alipay, you can receive at most 300,000 CNY a year from us. About ${gbp(most)} is left this year; withdraw that much or less.`, 'alipay_year_limit', gbp(most));
+}
 export const PINYIN_NAME = /^[A-Za-zÜü]+(?:['.-]?[A-Za-zÜü]+)*(?: [A-Za-zÜü]+(?:['.-]?[A-Za-zÜü]+)*)+$/;
 export function alipayPayee(entity: string, country: string, legalName: string) {
   if (entity !== 'individual') throw new AppError(409, 'Alipay payouts (CNY) are for individuals only. Choose another payout currency for a company.', 'alipay_individual_only');
@@ -260,10 +279,15 @@ export function alipayPayee(entity: string, country: string, legalName: string) 
 }
 
 /** Whether the owner allows paying out in this currency (payout_recipient_currencies; empty allows every route). */
-/** Whether creators resident in a country can be paid: the open list, plus mainland China when Alipay payouts are on. */
-export function payoutCountryOpen(s: Partial<Pick<Settings, 'payout_countries' | 'payout_alipay_enabled'>>, country: string): boolean {
-  if (s.payout_countries === undefined) return !SANCTIONED.includes(country.toUpperCase());
-  return countryOpen(s.payout_countries, country) || (country.toUpperCase() === 'CN' && !!s.payout_alipay_enabled);
+/** Whether creators resident in a country can be paid: the open list, plus, when Alipay payouts are on, mainland China
+ *  and, for CNY payouts only, Hong Kong and Macao (their residents with a Mainland travel permit receive on the same
+ *  Alipay route, as country CN: Wise support, 2026-12-14). */
+export function payoutCountryOpen(s: Partial<Pick<Settings, 'payout_countries' | 'payout_alipay_enabled'>>, country: string, currency?: string | null): boolean {
+  const c = country.toUpperCase();
+  if (s.payout_countries === undefined) return !SANCTIONED.includes(c);
+  if (countryOpen(s.payout_countries, country)) return true;
+  if (!s.payout_alipay_enabled) return false;
+  return c === 'CN' || ((c === 'HK' || c === 'MO') && String(currency || '').toUpperCase() === 'CNY');
 }
 
 export function currencyAllowed(s: Partial<Pick<Settings, 'payout_recipient_currencies'>>, currency: string): boolean {
@@ -619,6 +643,10 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
     const most = Math.floor(amount * ALIPAY_MAX_FEN / q.targetAmount / 100) * 100;
     throw new AppError(409, `For Alipay, one withdrawal can be at most 50,000 CNY, about ${gbp(most)} now. Withdraw a smaller amount.`, 'alipay_over_limit', gbp(most));
   }
+  if (String(q.targetCurrency).toUpperCase() === 'CNY') {
+    const used = await alipayYearFen(env, userId, t);
+    if (used + q.targetAmount > ALIPAY_YEAR_FEN) throw alipayYearRefusal(used, q, amount);
+  }
   const id = 'po_' + rid(20);
   await env.DB.prepare(`INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, quote_id, quote_expires_at, rate, wise_fee_pence, source_debit_pence, target_estimate, final, requested_at, updated_at)
       VALUES (?, ?, ?, ?, ?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -658,6 +686,10 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
     const lim = s ? quoteLimit(s, p, q) : null;
     if (lim === 'route_cost') throw new AppError(409, 'This payout route costs more than HearthCade can cover for this amount. Try a larger amount or another payout account.', 'payout_route_cost');
     if (lim === 'alipay_over_limit') { const most = Math.floor(p.amount_pence * ALIPAY_MAX_FEN / q.targetAmount / 100) * 100; throw new AppError(409, `For Alipay, one withdrawal can be at most 50,000 CNY, about ${gbp(most)} now. Withdraw a smaller amount.`, 'alipay_over_limit', gbp(most)); }
+    if (String(q.targetCurrency || '').toUpperCase() === 'CNY') {
+      const used = await alipayYearFen(env, userId, t, p.id);
+      if (used + q.targetAmount > ALIPAY_YEAR_FEN) throw alipayYearRefusal(used, q, p.amount_pence);
+    }
     // only onto the quote that was read, on a withdrawal still waiting for the creator (audit R11): a cancel or another
     // refresh in between wins, and a cancelled withdrawal is never brought back by a late quote
     const r = await env.DB.prepare("UPDATE payouts SET quote_id = ?, quote_expires_at = ?, rate = ?, wise_fee_pence = ?, source_debit_pence = ?, target_estimate = ?, status = 'reauth', updated_at = ? WHERE id = ? AND status IN ('quoted', 'reauth') AND quote_id IS ?")
@@ -1009,7 +1041,7 @@ async function accountBlock(env: Env, s: Pick<Settings, 'payout_countries' | 'pa
   // still active (risk review v1, P0-08: an admin cancelled the settlement and the £170 final withdrawal was funded)
   if (p?.final && !settling) return 'settlement_closed';
   if (!u || (u.status !== 'active' && !settling)) return 'account_restricted';
-  if (prof.country && !payoutCountryOpen(s, prof.country)) return 'payout_country_closed';
+  if (prof.country && !payoutCountryOpen(s, prof.country, prof.currency)) return 'payout_country_closed';
   return null;
 }
 

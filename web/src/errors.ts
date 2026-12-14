@@ -521,6 +521,8 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "payouts.alipay_pinyin_name": (p) => t("For Alipay, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.", "支付宝收款请用拼音（拉丁字母）填写与身份证一致的姓名，姓和名之间空一格，例如 ZHANG San。", p),
   "payouts.quote_changed": (p) => t("The amount you would receive changed. Check the new amount and confirm it.", "到账金额已变化。请核对新金额后再确认。", p),
   "payouts.alipay_over_limit": (p) => t("For Alipay, one withdrawal can be at most 50,000 CNY, about {max} now. Withdraw a smaller amount.", "支付宝单笔最多收 50,000 元人民币，按当前汇率约合 {max}。请减少提现金额。", p),
+  "payouts.alipay_year_limit": (p) => t("For Alipay, you can receive at most 300,000 CNY a year from us. About {max} is left this year; withdraw that much or less.", "支付宝每年最多从我们这里收 300,000 元人民币。今年还剩约 {max}，请提现这个金额或更少。", p),
+  "payouts.no_record": (p) => t("There is no record for this withdrawal yet. A record is available once it has been sent.", "这笔提现暂时没有凭证，发出后才能下载。", p),
   "payouts.alipay_off": (p) => t("Alipay payouts are not available yet.", "支付宝收款暂未开放。", p),
   "payouts.payouts_off": (p) => t("Withdrawals are not open yet.", "提现尚未开放。", p),
   "payouts.checks_incomplete": (p) => t("Your payout checks are not complete yet.", "你的收款审核尚未完成。", p),
