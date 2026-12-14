@@ -72,12 +72,12 @@ const ENGINES = [
     id: 'laya', name: 'LayaAir',
     // the engine's own library, not a scene file alone: an empty .ls must not make a whole libs/ folder the engine's
     match: (P) => P.some((p) => /(^|\/)libs\/(min\/)?laya\.[^/]+\.js$/.test(p)),
-    vendor: (p) => /(^|\/)libs\//.test(p),
+    vendor: (p) => /(^|\/)libs\/(?:min\/)?laya\.[^/]+\.js$/i.test(p),
   },
   {
     id: 'egret', name: 'Egret',
     match: (P) => P.some((p) => /(^|\/)libs\/modules\/egret\//.test(p)),
-    vendor: (p) => /(^|\/)libs\/modules\//.test(p),
+    vendor: (p) => /(^|\/)libs\/modules\/egret\//.test(p),
   },
   {
     id: 'rpgmaker', name: 'RPG Maker',
@@ -88,7 +88,7 @@ const ENGINES = [
   {
     id: 'gdevelop', name: 'GDevelop',
     match: (P, T) => P.some((p) => /(^|\/)pixi-renderers\//.test(p)) || /gdjs\./.test(T.html),
-    vendor: (p) => p === 'gd.js' || /(^|\/)(pixi-renderers|Extensions|libs)\//.test(p) || /^(runtimegame|runtimescene|runtimeobject|[a-z]+-tools)[^/]*\.js$/i.test(p),
+    vendor: (p) => p === 'gd.js' || /(^|\/)(pixi-renderers|Extensions)\/[^/]+\.js$/i.test(p) || /^(runtimegame|runtimescene|runtimeobject|[a-z]+-tools)[^/]*\.js$/i.test(p),
   },
   {
     id: 'bevy', name: 'Bevy',

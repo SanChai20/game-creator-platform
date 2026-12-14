@@ -706,6 +706,10 @@ export const ERRORS = {
   "payouts.change_stale": "The payout details changed since this account was entered. Enter the account again.",
   "payouts.details_locked": "Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.",
   "safety.already_answered": "This check was already answered.",
+  "payouts.latin_legal_name": "Enter your full legal name (or your company's) in Latin letters, as on your payout account or passport.",
+  "risk.appeal_not_needed": "Your account has no open restriction to appeal.",
+  "coupons.abuse_blocked": "You cannot use codes or keys on this account.",
+  "coupons.deleted_account_cooldown": "This code cannot be used because an earlier account with your details was recently closed.",
 };
 
 const esc = (s) => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');

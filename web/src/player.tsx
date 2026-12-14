@@ -31,7 +31,7 @@ import { CoverMotion } from './cover-motion';
 // What a game may do inside the player. Never allow-top-navigation: a game must not be able to replace the platform's page
 // (with a lookalike sign-in, say). Games run on their own site (GAME_HOST), so allow-same-origin only gives a game its own
 // storage and cookies, never the platform's. Links a game opens go to a new tab, where the address bar shows where they lead.
-const GAME_SANDBOX = 'allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-modals allow-downloads allow-orientation-lock allow-popups allow-popups-to-escape-sandbox allow-storage-access-by-user-activation';
+const GAME_SANDBOX = 'allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-orientation-lock allow-popups allow-storage-access-by-user-activation';
 
 export type Orientation = 'any' | 'landscape' | 'portrait';
 type Corner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'none';

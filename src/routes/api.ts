@@ -80,7 +80,7 @@ import { FEEDBACK_LIMITS } from '../feedback-rules.js';
 import { stripe, stripeReady, verifyWebhook } from '../stripe';
 import { eventMatchesKey } from '../stripe-sandbox';
 import { beginTrial, emailConfirmed, trialMinutes, trialState } from '../trials';
-import { addDays, b64u, dayOf, now, parseJson, readCapped, rid, safeEqual, sha256, token, unb64 } from '../util';
+import { addDays, b64u, dayOf, esc, now, parseJson, readCapped, rid, safeEqual, sha256, token, unb64 } from '../util';
 // @ts-ignore plain JS module
 import { signPlayToken } from '../runtime/game-worker.js';
 // @ts-ignore plain JS module
@@ -121,7 +121,7 @@ import { normalizeProjectIds } from '../mcp/scope';
 import { addSeen, clearSeen, seenList, setPrefs } from '../account-prefs';
 import { counterInfo, receiveCounter, receiveNotice, type NoticeInput } from '../copyright';
 import { creatorRiskStatus, fileAppeal, saleStopped } from '../risk';
-import { answerSafety, openSafetyCheck, recordSecurity } from '../safety';
+import { answerSafety, emergencyStopSafety, openSafetyCheck, recordSecurity, verifySafetyEmergency } from '../safety';
 
 type App = { Bindings: Env; Variables: AppVariables };
 export const api = new Hono<App>();
@@ -1755,7 +1755,7 @@ api.get('/console/projects/:id/coupons/keys/:batch', async (c) => {
 api.get('/games/:slug/coupon', async (c) => {
   const u = requireUser(c), p = await liveGame(c, c.req.param('slug'));
   await rateLimit(c.env, 'couponpeek:' + u.id, 30, 600);
-  const cp = await checkDiscount(c.env.DB, c.req.query('code'), p, u.id, now(), false).catch(couponErr);
+  const cp = await checkDiscount(c.env.DB, c.req.query('code'), p, u.id, now(), false, { secret: c.env.SESSION_SECRET }).catch(couponErr);
   const sale = saleOf(p);
   return c.json({ code: cp.code, percent_off: cp.percent_off, regular_cents: p.price_cents, price_cents: atPaidFloor(discounted(p.price_cents, cp.percent_off, sale ? sale.price_cents : null), p.price_cents, (await getSettings(c.env)).min_paid_price_cents) });
 });
@@ -1763,7 +1763,7 @@ api.post('/redeem', async (c) => {
   const u = requireUser(c);
   await rateLimit(c.env, 'redeem:' + u.id, 20, 3600);
   const b = await c.req.json<{ key?: string }>().catch(() => ({} as { key?: string }));
-  const r = await redeemKey(c.env.DB, b.key, u.id).catch(couponErr);
+  const r = await redeemKey(c.env.DB, b.key, u.id, now(), { secret: c.env.SESSION_SECRET }).catch(couponErr);
   await logEvent(c.env, r.project_id, 'coupon', 'A key was redeemed', null, 'player');
   return c.json({ ok: true, slug: r.slug, title: r.title });
 });
@@ -2245,7 +2245,7 @@ api.post('/games/:slug/buy', async (c) => {
   // A player who owns another game of one of its bundles gets the bundle's discount (src/bundles.js). Discounts do not
   // stack: the buyer pays the lowest of them.
   const b = await c.req.json<{ coupon?: string }>().catch(() => ({} as { coupon?: string }));
-  const cp = b.coupon ? await checkDiscount(c.env.DB, b.coupon, p, u.id).catch(couponErr) : null;
+  const cp = b.coupon ? await checkDiscount(c.env.DB, b.coupon, p, u.id, now(), true, { secret: c.env.SESSION_SECRET }).catch(couponErr) : null;
   const floor = (await getSettings(c.env)).min_paid_price_cents;
   const sale = saleOf(p), base = atPaidFloor(sale ? sale.price_cents : p.price_cents, p.price_cents, floor);
   const withCode = cp ? atPaidFloor(discounted(p.price_cents, cp.percent_off, sale ? sale.price_cents : null), p.price_cents, floor) : base;
@@ -3430,6 +3430,52 @@ api.post('/console/safety/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+// 1-click emergency stop from safetyCheckMail (no active session/2FA required): GET verifies HMAC and renders a safe
+// confirmation page so link-scanner prefetches never mutate state; POST verifies HMAC, locks payouts, cancels unfunded
+// withdrawals, ends all sessions, and alerts admins.
+api.get('/safety/emergency', async (c) => {
+  const id = c.req.query('id') || '', sig = c.req.query('sig') || '';
+  const row = await verifySafetyEmergency(c.env, id, sig);
+  c.header('cache-control', 'no-store');
+  if (!row) {
+    return c.html('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Account safety</title><p style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em">This link is not valid.</p>', 400);
+  }
+  if (row.status === 'no') {
+    return c.html('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Account safety</title><p style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em">Your payout details are already locked and all sessions were signed out. Contact support when you are ready to unlock them.</p>', 200);
+  }
+  if (row.status !== 'pending') {
+    return c.html('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Account safety</title><p style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em">This safety check was already answered.</p>', 409);
+  }
+  return c.html(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Emergency stop</title><main style="font:16px/1.5 system-ui;max-width:32em;margin:3em auto;padding:0 1em"><h1 style="font-size:20px;margin:0 0 12px">Lock your payout details?</h1><p>Confirm to lock your payout details, cancel withdrawals not yet sent, and sign out every device on your HearthCade account.</p><form method="post" action="/api/safety/emergency"><input type="hidden" name="id" value="${esc(row.id)}"><input type="hidden" name="sig" value="${esc(sig)}"><button type="submit" style="font:inherit;padding:10px 18px;border-radius:6px;border:0;background:#b91c1c;color:#fff;cursor:pointer">No, it wasn't me — lock payouts now</button></form></main>`, 200);
+});
+api.post('/safety/emergency', async (c) => {
+  const ct = (c.req.header('content-type') || '').toLowerCase();
+  let id: unknown = c.req.query('id'), sig: unknown = c.req.query('sig');
+  if (ct.includes('application/json')) {
+    const b = await c.req.json<{ id?: unknown; sig?: unknown }>().catch(() => ({} as { id?: unknown; sig?: unknown }));
+    id = b.id ?? id; sig = b.sig ?? sig;
+  } else if (ct.includes('application/x-www-form-urlencoded') || ct.includes('multipart/form-data')) {
+    const f = await c.req.parseBody().catch(() => ({} as Record<string, any>));
+    id = f.id ?? id; sig = f.sig ?? sig;
+  }
+  const wantsJson = ct.includes('application/json') || (c.req.header('accept') || '').includes('application/json');
+  const res = await emergencyStopSafety(c.env, String(id || ''), String(sig || ''));
+  c.header('cache-control', 'no-store');
+  if (!res.ok) {
+    const status = res.reason === 'answered' ? 409 : 400;
+    const msg = res.reason === 'answered' ? 'This check was already answered.' : 'This link is not valid.';
+    if (wantsJson) return c.json({ ok: false, error: msg, code: res.reason }, status);
+    return c.html(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Account safety</title><p style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em">${esc(msg)}</p>`, status);
+  }
+  if (!res.already) {
+    await cancelUnfunded(c.env, res.userId, 'Cancelled: you told us recent changes to your account were not you')
+      .catch((e) => console.error('emergency cancelUnfunded failed', res.userId, (e as Error).message));
+  }
+  for (const sc of sessionCookies(c.env, c.req.raw, '', 0, c.get('site'))) c.header('set-cookie', sc, { append: true });
+  if (wantsJson) return c.json({ ok: true, already: res.already });
+  return c.html('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Payout details locked</title><p style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em">Done. Your payout details are locked, all sessions were signed out, and withdrawals not yet sent were cancelled. Contact support when you are ready to unlock them.</p>', 200);
+});
+
 // A final settlement opened from its emailed link (src/settlement.ts): the creator may no longer be able to sign in, so
 // holding the link sent to the account's email is the check. Rate-limited per network so a link cannot be guessed.
 const settleLimit = (c: Ctx) => rateLimit(c.env, 'settle:' + clientNet(c.req.raw), 60, 3600);
@@ -3474,6 +3520,7 @@ api.post('/console/identity', async (c) => {
 });
 // Didit webhook (status.updated). The body only names the session; its decision is read from Didit's API.
 api.post('/didit/webhook', async (c) => {
+  if (!c.env.DIDIT_WEBHOOK_SECRET) return c.json({ error: 'webhook not configured' }, 503);
   const raw = await c.req.text();
   const r = await webhookSession(c.env, raw, { signature: c.req.header('x-signature') || null, timestamp: c.req.header('x-timestamp') || null });
   if (!r.ok) return c.json({ error: 'bad signature' }, 400);

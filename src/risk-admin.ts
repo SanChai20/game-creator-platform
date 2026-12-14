@@ -188,15 +188,16 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
  * transfer of value. Keyed on the sale, so it is sent once; the sale ends through the usual refund records.
  */
 export async function refundAsFraud(env: Env, r: SaleRef, adminId: string): Promise<boolean> {
-  const p = await env.DB.prepare(`SELECT id, payment_intent, status, provider FROM ${TABLE(r.item)} WHERE id = ?`).bind(r.id).first<{ id: string; payment_intent: string | null; status: string; provider: string }>();
-  if (!p || p.status !== 'paid' || p.provider !== 'stripe' || !p.payment_intent) return false;
+  const p = await env.DB.prepare(`SELECT id, payment_intent, status, provider, dispute_open_at FROM ${TABLE(r.item)} WHERE id = ?`).bind(r.id).first<{ id: string; payment_intent: string | null; status: string; provider: string; dispute_open_at: number | null }>();
+  if (!p || p.status !== 'paid' || p.provider !== 'stripe' || !p.payment_intent || p.dispute_open_at != null) return false;
   // marked before Stripe is asked, so the refund's own events already see the reviewer's fraud finding; if Stripe refuses
   // or cannot be reached, nothing was refunded and the mark is taken off again (daily payment check, low item)
-  const marked = await env.DB.prepare(`UPDATE ${TABLE(r.item)} SET fraud_refund = 1 WHERE id = ? AND COALESCE(fraud_refund, 0) = 0`).bind(p.id).run();
+  const marked = await env.DB.prepare(`UPDATE ${TABLE(r.item)} SET fraud_refund = 1 WHERE id = ? AND COALESCE(fraud_refund, 0) = 0 AND status = 'paid' AND dispute_open_at IS NULL`).bind(p.id).run();
+  if (!marked.meta.changes) return false;
   let refund;
   try { refund = await stripe<StripeRefund>(env, 'POST', '/refunds', { payment_intent: p.payment_intent, reason: 'fraudulent', metadata: { purchase: p.id, risk: 'fraud', by: adminId } }, { idempotencyKey: `risk:fraud:${p.id}` }); }
   catch (e) {
-    if (marked.meta.changes) await env.DB.prepare(`UPDATE ${TABLE(r.item)} SET fraud_refund = 0 WHERE id = ?`).bind(p.id).run();
+    await env.DB.prepare(`UPDATE ${TABLE(r.item)} SET fraud_refund = 0 WHERE id = ?`).bind(p.id).run();
     throw e;
   }
   await recordStripeRefund(env, { ...refund, payment_intent: p.payment_intent }, 'admin');
@@ -217,8 +218,8 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
   const game = gameId ? await env.DB.prepare('SELECT * FROM projects WHERE id = ? AND owner_id = ?').bind(gameId, creatorId).first<Project>() : null;
   if ((CONTENT.includes(f) || f === 'offplatform') && !game) throw bad('Choose the game this finding is about.');
   // a content finding is taken down by its violation category (owner decision 2026-12-13, src/takedown.ts): sexualised
-  // minors is always illegal content; otherwise the reviewer says which category it is
-  const cat: Category | null = !CONTENT.includes(f) ? null : f === 'minors' ? 'illegal' : isCategory(category) ? category : null;
+  // minors is always illegal content; off-platform payments use offplatform_money; otherwise the reviewer says which category it is
+  const cat: Category | null = f === 'offplatform' ? 'offplatform_money' : !CONTENT.includes(f) ? null : f === 'minors' ? 'illegal' : isCategory(category) ? category : null;
   if (CONTENT.includes(f) && !cat) throw bad('Choose the violation category of this content finding.');
   // earlier confirmed findings of the same kind decide whether this is a second one
   const prior = (await env.DB.prepare("SELECT detail FROM risk_events WHERE creator_id = ? AND type = 'finding'").bind(creatorId).all<{ detail: string }>()).results
@@ -238,11 +239,6 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
     // category holds nothing, the same as a direct takedown (review v1 P2-07, sanchai 2026-12-14).
     const r = await takedownGame(env, game, cat, `risk finding: ${f}`, 'admin', (o, g, why) => holdGameEarnings(env, o, g, `risk finding: ${f} (${why})`), at);
     takedown = r; removed = r.removed; held = r.held;
-  } else if (game && f === 'offplatform' && game.status === 'live') {
-    // the link or mechanism must go before the game returns: off the store until then. A game already hidden for player
-    // reports takes this stronger reason, so dismissing the reports never brings it back (audit R04 re-review)
-    await env.DB.prepare("UPDATE projects SET hidden_at = COALESCE(hidden_at, ?), hidden_reason = 'risk_offplatform' WHERE id = ? AND (hidden_at IS NULL OR hidden_reason IN ('reports', 'admin'))").bind(at, game.id).run();
-    hidden = true;
   }
   if (f === 'sanctions') {
     await env.DB.prepare("UPDATE projects SET hidden_at = COALESCE(hidden_at, ?), hidden_reason = 'risk_sanctions' WHERE owner_id = ? AND (hidden_at IS NULL OR hidden_reason IN ('reports', 'admin', 'risk_offplatform')) AND status != 'removed'").bind(at, creatorId).run();
@@ -306,7 +302,14 @@ export async function banCreator(env: Env, creatorId: string, reason: string, at
   const put: [string, string][] = [...recs.map((r) => ['recipient', recipientKey(r)] as [string, string]), ...(prof?.tier2_ref ? [['identity', prof.tier2_ref] as [string, string]] : []), ...cards.map((c) => ['card', c.card_fp] as [string, string])];
   for (const [kind, value] of put) await env.DB.prepare('INSERT OR IGNORE INTO risk_bans (kind, value, creator_id, reason, at) VALUES (?, ?, ?, ?, ?)').bind(kind, value, creatorId, reason.slice(0, 200), at).run();
   // the same face or document on a new account is declined by the identity check itself (src/identity.ts)
-  await blocklistCreator(env, creatorId).catch((e) => console.error('identity blocklist failed', creatorId, (e as Error).message));
+  await blocklistCreator(env, creatorId).catch(async (e) => {
+    const msg = String((e as Error)?.message || e || 'unknown');
+    console.error('identity blocklist failed', creatorId, msg);
+    await moneyAlertMail(env, 'identity blocklist failed', [
+      `Could not add banned creator ${creatorId} to the identity blocklist: ${msg}`,
+      'Check identity provider settings or retry manually.',
+    ]).catch(() => 0);
+  });
   return put.length;
 }
 
@@ -361,7 +364,7 @@ export async function riskMetrics(env: Env, st: RiskSettings, at = now()) {
   const byFinding: Record<string, number> = {}, perCreator: Record<string, number> = {};
   for (const x of findings) { byFinding[x.f] = (byFinding[x.f] || 0) + 1; perCreator[x.c] = (perCreator[x.c] || 0) + 1; }
   // negative creator balances older than 90 days: what could not be recovered
-  const unrecovered = (await DB.prepare(`SELECT user_id, SUM(amount_cents) AS bal, MIN(created_at) AS since FROM creator_ledger GROUP BY user_id HAVING bal < 0`).all<{ user_id: string; bal: number; since: number }>()).results
+  const unrecovered = (await DB.prepare(`SELECT user_id, SUM(amount_cents) AS bal, MIN(created_at) AS since FROM creator_ledger WHERE COALESCE(currency, 'gbp') = 'gbp' GROUP BY user_id HAVING bal < 0`).all<{ user_id: string; bal: number; since: number }>()).results
     .filter((r) => (r.since || at) < at - 90 * DAY);
   const shadow = (await DB.prepare("SELECT code, COUNT(*) AS n, COUNT(DISTINCT creator_id) AS creators FROM risk_signals WHERE shadow = 1 AND status = 'active' GROUP BY code ORDER BY n DESC").all<{ code: string; n: number; creators: number }>()).results;
   const guard = safeJson((await DB.prepare("SELECT value FROM settings WHERE key = '_risk_platform_guard'").first<{ value: string }>())?.value);

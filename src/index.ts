@@ -6,7 +6,7 @@ import { auditRequest } from './project-audit';
 import { reconcileCash } from './cash';
 import { settlementRounds } from './settlement';
 import { bootstrapSanctions, refreshSanctions } from './sanctions';
-import { refreshStale } from './identity';
+import { drainBlocklistRetries, refreshStale } from './identity';
 import { fillRefundFx, refundNoticesDue, removalRefunds } from './refunds';
 import { finishTakedownHolds } from './risk-admin';
 import { retrySaleRisk } from './earnings';
@@ -1092,6 +1092,7 @@ const handler = {
     job('refund exchange', () => fillRefundFx(env));
     // identity checks with no outcome for 15 minutes: their decision is read from Didit, a few a run (src/identity.ts)
     job('identity checks', () => refreshStale(env));
+    job('blocklist retries', () => drainBlocklistRetries(env));
     // authorised creator withdrawals: funded from the Wise GBP balance and followed until sent or returned
     if (env.WISE_API_BASE) job('payouts', async () => runPayouts(env, await getSettings(env)));
     // recipients created for team members' account changes that were rejected or lapsed, whose deactivation is still owed

@@ -323,7 +323,7 @@ export async function putSettings(env: Env, patch: Record<string, unknown>): Pro
     else if (def.type === 'int' || def.type === 'cents' || def.type === 'bytes') { val = Math.round(Number(v)); if (v === '' || v === null || !Number.isFinite(val as number) || (val as number) < 0 || (val as number) > max) throw bad(`${def.label}: must be a whole number from 0 to ${max}.`); }
     else if (def.type === 'number') { val = Number(v); if (v === '' || v === null || !Number.isFinite(val as number) || (val as number) < 0 || (val as number) > max) throw bad(`${def.label}: must be a number from 0 to ${max}.`); }
     else if (def.type === 'select') { if (!def.options!.includes(String(v))) throw bad(`${def.label}: must be one of ${def.options!.join(', ')}.`); val = String(v); }
-    else val = String(v ?? '').slice(0, 300);
+    else val = String(v ?? '').slice(0, k === 'ai_models' ? 4000 : 300);
     // a creator license is free (0) or a real card payment: a price under the smallest charge Stripe takes could never be
     // paid (daily payment check). Game, gift and skill prices follow min_paid_price_cents at checkout instead.
     if ((k === 'license_term_cents' || k === 'license_lifetime_cents') && (val as number) > 0 && (val as number) < MIN_CHARGE_PENCE)

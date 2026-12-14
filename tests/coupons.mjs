@@ -150,3 +150,23 @@ test('R15: the use and its count are one batch, and a replay repairs a count lef
   db.batch = batch;
   assert.equal(db.sql.prepare('SELECT COUNT(*) AS n FROM coupon_uses WHERE coupon_id = ?').get(c.id).n, 1);
 });
+
+test('PR-1B: deleted_abuse_hashes blocks delete-recreate coupon and key abuse', async () => {
+  const { db, game } = world();
+  db.sql.exec(`CREATE TABLE IF NOT EXISTS deleted_abuse_hashes (kind TEXT NOT NULL, hash TEXT NOT NULL, deleted_at INTEGER NOT NULL, refunds_30d INTEGER NOT NULL DEFAULT 0, ban_flag INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (kind, hash))`);
+  const c = await createDiscount(db, game('g'), { code: 'FRESH50', percent_off: 50, max_uses: 5, days: 30 }, T);
+  const { codes } = await createKeys(db, game('g'), { count: 1 }, T);
+
+  // Hash u_a@x using the same HMAC helper
+  const enc = new TextEncoder();
+  const k = await crypto.subtle.importKey('raw', enc.encode('sec_coupon'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const h = [...new Uint8Array(await crypto.subtle.sign('HMAC', k, enc.encode('deleted-abuse:email:u_a@x')))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  db.sql.prepare('INSERT INTO deleted_abuse_hashes (kind, hash, deleted_at, refunds_30d, ban_flag) VALUES (?, ?, ?, 0, 0)').run('email', h, T - 86400000);
+
+  await assert.rejects(checkDiscount(db, 'FRESH50', game('g'), 'u_a', T, true, { secret: 'sec_coupon' }), code('deleted_account_cooldown'));
+  await assert.rejects(redeemKey(db, codes[0], 'u_a', T, { secret: 'sec_coupon' }), code('deleted_account_cooldown'));
+
+  db.sql.prepare('UPDATE deleted_abuse_hashes SET ban_flag = 1 WHERE hash = ?').run(h);
+  await assert.rejects(checkDiscount(db, 'FRESH50', game('g'), 'u_a', T, true, { secret: 'sec_coupon' }), code('abuse_blocked'));
+  await assert.rejects(redeemKey(db, codes[0], 'u_a', T, { secret: 'sec_coupon' }), code('abuse_blocked'));
+});

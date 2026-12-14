@@ -202,6 +202,22 @@ export class PlayClock extends DurableObject<Env> {
 
   /** For tests and the admin: how many sessions this clock holds and whether any is over. */
   async stats(t = Date.now()) { const b = await this.load(); return { sessions: Object.keys(b.sessions).length, idle: idleSessions(b, t).length }; }
+
+  /** Deletes all buffered play-clock state when the player's account is deleted. */
+  async purge(): Promise<void> {
+    this.book = null;
+    this.alarmSet = false;
+    await this.ctx.storage.deleteAlarm().catch(() => {});
+    await this.ctx.storage.deleteAll();
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    if (req.method === 'POST' && new URL(req.url).pathname === '/purge') {
+      await this.purge();
+      return Response.json({ ok: true });
+    }
+    return new Response('Not found', { status: 404 });
+  }
 }
 
 /** One game's tally: running totals from its players' clocks, written to the database every TALLY_WRITE_EVERY_MS. */

@@ -5,8 +5,9 @@
 // verification) ends the wait; no locks the payout details, ends other sessions and cancels the unfunded withdrawals; no
 // answer lets the usual step deadline cancel them. This never touches the risk level and is never called a risk matter.
 import type { Env } from './env';
-import { now } from './util';
-import { moneyAlertMail, safetyCheckMail } from './mail';
+import { now, safeEqual } from './util';
+import { moneyAlertMail, safetyCheckMail, safetyEmergencySig } from './mail';
+import { acpControl } from './acp-control';
 
 const H72 = 72 * 3600000;
 
@@ -81,4 +82,49 @@ export async function unlockPayouts(env: Env, userId: string, at = now()): Promi
     env.DB.prepare('UPDATE payout_profiles SET payout_locked_at = NULL WHERE user_id = ?').bind(userId),
     env.DB.prepare("UPDATE safety_checks SET status = 'unlocked', answered_at = COALESCE(answered_at, ?) WHERE user_id = ? AND status = 'no'").bind(at, userId),
   ]);
+}
+
+/** Verifies the 1-click emergency-stop HMAC signature for a safety check without mutating state. */
+export async function verifySafetyEmergency(env: Env, id: string, sig: string): Promise<{ id: string; user_id: string; status: string } | null> {
+  const cleanId = String(id || '').trim();
+  const cleanSig = String(sig || '').trim().toLowerCase();
+  if (!cleanId || !cleanSig || !env.SESSION_SECRET) return null;
+  const row = await env.DB.prepare('SELECT id, user_id, status FROM safety_checks WHERE id = ?').bind(cleanId).first<{ id: string; user_id: string; status: string }>();
+  if (!row) return null;
+  const want = await safetyEmergencySig(env, row.id, row.user_id);
+  if (!safeEqual(want, cleanSig)) return null;
+  return row;
+}
+
+/**
+ * 1-click emergency stop from safetyCheckMail (no session or 2FA required): verifies the HMAC signature, freezes
+ * payout details, ends all sessions and workbench logins, and alerts admins. Callers also cancel unfunded withdrawals.
+ */
+export async function emergencyStopSafety(
+  env: Env,
+  id: string,
+  sig: string,
+  at = now(),
+): Promise<{ ok: true; userId: string; already: boolean } | { ok: false; reason: 'invalid' | 'answered' }> {
+  const row = await verifySafetyEmergency(env, id, sig);
+  if (!row) return { ok: false, reason: 'invalid' };
+  if (row.status === 'no') return { ok: true, userId: row.user_id, already: true };
+  if (row.status !== 'pending') return { ok: false, reason: 'answered' };
+  const r = await env.DB.prepare("UPDATE safety_checks SET status = 'no', answered_at = ? WHERE id = ? AND user_id = ? AND status = 'pending'")
+    .bind(at, row.id, row.user_id).run();
+  if (!r.meta.changes) {
+    const cur = await env.DB.prepare('SELECT status FROM safety_checks WHERE id = ?').bind(row.id).first<{ status: string }>();
+    if (cur?.status === 'no') return { ok: true, userId: row.user_id, already: true };
+    return { ok: false, reason: 'answered' };
+  }
+  await env.DB.batch([
+    env.DB.prepare('UPDATE payout_profiles SET payout_locked_at = ? WHERE user_id = ?').bind(at, row.user_id),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(row.user_id),
+  ]);
+  await acpControl(env, row.user_id)?.endOtherLogins(null).catch(() => {});
+  await moneyAlertMail(env, 'a creator reported changes they did not make', [
+    `Creator ${row.user_id} used the 1-click emergency stop on "Was this you?" (${row.id}).`,
+    'Their payout details are locked, all sessions were ended and withdrawals not yet sent were cancelled. Check the account and unlock payout details in Admin, Money when it is safe.',
+  ]).catch(() => 0);
+  return { ok: true, userId: row.user_id, already: false };
 }

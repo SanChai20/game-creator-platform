@@ -26,6 +26,27 @@ const getUserMatch = () => (userMatchPromise ??= import('./server/match.js').the
 // The Content-Type of each logical extension: the same map as src/asset-path.js (tests/asset-path.mjs checks it), with
 // a charset on text. Kept here because this module runs on its own in a game's Worker.
 const TEXT_TYPE = (t) => t + '; charset=utf-8';
+function validExternalOrigin(o) {
+  try {
+    const u = new URL(String(o || '').trim());
+    return (u.protocol === 'https:' || u.protocol === 'wss:') ? u.origin : '';
+  } catch { return ''; }
+}
+
+function gameCsp(env) {
+  let manifest = {};
+  try { manifest = JSON.parse(env.MANIFEST || '{}'); } catch {}
+  const declared = [
+    ...(Array.isArray(manifest.externalOrigins) ? manifest.externalOrigins : []),
+    ...(Array.isArray(manifest.connectOrigins) ? manifest.connectOrigins : []),
+    ...(Array.isArray(manifest.network?.origins) ? manifest.network.origins : []),
+  ].map(validExternalOrigin).filter(Boolean);
+  const platform = String(env.PLATFORM || '').trim();
+  const wsPlatform = /^https?:\/\//i.test(platform) ? platform.replace(/^http/i, 'ws') : '';
+  const connectSrc = [...new Set(["'self'", platform, wsPlatform, 'blob:', 'data:', ...declared].filter(Boolean))];
+  return `frame-ancestors 'self' ${framers(env).join(' ')}; form-action 'self'; connect-src ${connectSrc.join(' ')}`;
+}
+
 const TYPES = {
   html: TEXT_TYPE('text/html'), htm: TEXT_TYPE('text/html'), js: TEXT_TYPE('text/javascript'), mjs: TEXT_TYPE('text/javascript'), cjs: TEXT_TYPE('text/javascript'), css: TEXT_TYPE('text/css'),
   json: TEXT_TYPE('application/json'), webmanifest: 'application/manifest+json', importmap: 'application/importmap+json', map: 'application/json',
@@ -362,9 +383,10 @@ function dirOf(path) { const p = String(path || '/'); return p.slice(0, p.lastIn
 function inject(html, env, auth, token, base, page = '/') {
   const manifest = JSON.parse(env.MANIFEST || '{}');
   if (manifest.imports) manifest.imports = rehome(manifest.imports, env.PLATFORM);
+  const isVerify = auth.k === 'verify';
   const cfg = {
     api: env.PLATFORM, sites: framers(env), token, gameId: env.GAME_ID, slug: env.SLUG, title: env.TITLE, version: Number(env.VERSION), env: env.ENV, base,
-    player: { id: auth.u, name: auth.n, guest: String(auth.u).startsWith('guest_') }, kind: auth.k, session: auth.s,
+    player: { id: auth.u, name: auth.n, guest: String(auth.u).startsWith('guest_') }, kind: isVerify ? 'player' : auth.k, session: auth.s,
   };
   // An engine export sees its address without the play token (the SDK's stable-url fix); the token path goes in <base>,
   // so every relative address still carries it. Only when the page has no <base> of its own (the first one wins).
@@ -376,8 +398,9 @@ function inject(html, env, auth, token, base, page = '/') {
   // font first and then again in the game's own once it arrives.
   const fonts = fontHrefs(env, base);
   if (fonts.length) cfg.fonts = fonts;
+  const vCap = isVerify ? Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('') : '';
   let head = (tokenBase ? `<base href="${esc(tokenBase)}">` : '') + fonts.map((h) => `<link rel="preload" as="font" href="${esc(h)}" crossorigin data-gcp-font>`).join('')
-    + `<script>window.__GCP_CONFIG=${JSON.stringify(cfg).replace(/</g, '\\u003c')}</script><script src="${env.PLATFORM}/sdk/gcp.js"></script>`
+    + `<script>window.__GCP_CONFIG=${JSON.stringify(cfg).replace(/</g, '\\u003c')}${vCap ? `;window.__GCP_V=${JSON.stringify(vCap)}` : ''}</script><script src="${env.PLATFORM}/sdk/gcp.js"${vCap ? ` data-v="${vCap}"` : ''}></script>`
     + adapterScripts(manifest.engine, env.PLATFORM);
   // One import map for the whole page. If the game wrote its own, leave it alone (browsers only honour the first).
   if (manifest.imports && Object.keys(manifest.imports).length && !/<script[^>]+type=["']importmap["']/i.test(html)) {
@@ -590,8 +613,8 @@ export async function handle(request, env, ctx, base = '') {
       // Its own agent cluster, so Chrome gives the game a process of its own even though the platform page that frames it
       // is on the same site (both on <account>.workers.dev): a game busy loading no longer freezes the page around it.
       'origin-agent-cluster': '?1',
-      // the platform's own sites may frame it: Play (the store) and Creator (the console's and the Workbench's preview)
-      'content-security-policy': `frame-ancestors 'self' ${framers(env).join(' ')}`,
+      // the platform's own sites may frame it, and network/form targets stay restricted to platform + declared origins
+      'content-security-policy': gameCsp(env),
       // The token lives only as long as it is valid; the address-bar copy is removed by the SDK and never sent on.
       'set-cookie': tokenCookie(token, root, secure, Math.max(60, Math.floor(auth.x - Date.now() / 1000))),
       'referrer-policy': 'strict-origin-when-cross-origin',

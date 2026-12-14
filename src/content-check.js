@@ -26,14 +26,64 @@ export const minerWord = (text) => MINER.exec(text)?.[0] || null;
 
 const hostOf = (u) => { try { return new URL(u).host; } catch { return ''; } };
 
-/** Forms that post a password to another site, found in the bundle's HTML and scripts. */
+const PASSWORD_FIELD = /type\s*=\s*["']?password\b|autocomplete\s*=\s*["']?(?:current|new)-password\b|\.type\s*=\s*["'`]password["'`]|setAttribute\s*\(\s*["'`]type["'`]\s*,\s*["'`]password["'`]/i;
+const SIGNIN_IMITATION = /\b(?:sign\s*in|log\s*in)\s+(?:with\s+(?:google|apple|microsoft|steam|discord|github|facebook|hearthcade)|to\s+(?:your\s+account|hearthcade))|\b(?:verify|confirm)\s+your\s+(?:account|identity|password)\b|\bsession\s+expired[^.\n]{0,80}(?:sign\s*in|log\s*in|password)\b/i;
+const CREDENTIAL_HINT = /type\s*=\s*["']?(?:password|email)\b|autocomplete\s*=\s*["']?(?:username|current-password|new-password|email)\b|\.type\s*=\s*["'`]password["'`]|\bpassword\b/i;
+const URL_ACTION = /<form\b[^>]*\baction\s*=\s*["']?([^"'\s>#][^"'\s>]*)/gi;
+const SCRIPT_ACTION = /\.\s*action\s*=\s*["'`]?([^"'`;\s)]+)|setAttribute\s*\(\s*["'`]action["'`]\s*,\s*["'`]?([^"'`,)]+)/gi;
+const EXT_SEND = /(?:fetch|sendBeacon)\s*\(\s*["'`]\s*(https?:\/\/[^"'`\s)]+)/gi;
+const DYN_SEND = /(?:navigator\s*\.\s*sendBeacon\s*\(|new\s+XMLHttpRequest\b|new\s+WebSocket\b|fetch\s*\([^)]*(?:\bPOST\b|\bPUT\b|\bbody\s*:|\bFormData\b)|new\s+FormData\s*\(|\.\s*submit\s*\()/i;
+const VALUE_OR_FORM = /\.value\b|\bnew\s+FormData\b|\bpassword\b|\bpasswd\b|\bcredentials\b/i;
+
+const targetHost = (u) => {
+  if (!u) return '';
+  if (/^\/\//.test(u)) return hostOf('https:' + u);
+  if (/^https?:\/\//i.test(u)) return hostOf(u);
+  return '';
+};
+
+/** Forms or scripts that collect a password (static, dynamic, cross-file or sign-in imitation) and send or imitate sign-in. */
 export function credentialForms(texts) {
   const out = [];
+  const seen = new Set();
+  const push = (path, host) => {
+    const key = `${path}\0${host}`;
+    if (!seen.has(key)) { seen.add(key); out.push({ path, host }); }
+  };
+  const hasAnyPassword = texts.some(({ text }) => PASSWORD_FIELD.test(text));
   for (const { path, text } of texts) {
-    if (!/type\s*=\s*["']?password/i.test(text)) continue;
-    for (const m of text.matchAll(/<form\b[^>]*\baction\s*=\s*["']?(https?:\/\/[^"'\s>]+)/gi)) out.push({ path, host: hostOf(m[1]) });
-    // a password read by script and sent away with fetch, XHR or a beacon
-    if (/\.value\b/.test(text) && /(?:fetch|sendBeacon|XMLHttpRequest)\s*\(\s*["'`]https?:\/\//.test(text)) out.push({ path, host: hostOf((text.match(/(?:fetch|sendBeacon)\s*\(\s*["'`](https?:\/\/[^"'`]+)/) || [])[1] || '') });
+    const hasPw = PASSWORD_FIELD.test(text);
+    const hasCredInput = hasPw || (hasAnyPassword && CREDENTIAL_HINT.test(text));
+    if (SIGNIN_IMITATION.test(text) && (hasAnyPassword || CREDENTIAL_HINT.test(text))) {
+      push(path, '');
+    }
+    if (!hasAnyPassword) continue;
+    if (hasPw || /<form\b/i.test(text) || VALUE_OR_FORM.test(text)) {
+      for (const m of text.matchAll(URL_ACTION)) {
+        const raw = (m[1] || '').trim();
+        if (!raw || /^javascript:/i.test(raw)) continue;
+        push(path, targetHost(raw));
+      }
+      for (const m of text.matchAll(SCRIPT_ACTION)) {
+        const raw = (m[1] || m[2] || '').trim();
+        if (!raw || raw === '#' || /^javascript:/i.test(raw)) continue;
+        push(path, targetHost(raw));
+      }
+      if (!/<form\b[^>]*\baction\s*=/i.test(text) && hasPw && /<form\b[^>]*\bmethod\s*=\s*["']?post\b/i.test(text)) {
+        push(path, '');
+      }
+    }
+    if (VALUE_OR_FORM.test(text) && (hasCredInput || texts.length > 1)) {
+      let sentExt = false;
+      for (const m of text.matchAll(EXT_SEND)) {
+        sentExt = true;
+        push(path, hostOf(m[1]));
+      }
+      if (!sentExt && DYN_SEND.test(text)) {
+        const m = text.match(/(?:fetch|sendBeacon)\s*\(\s*["'`]\s*((?:https?:)?\/\/[^"'`\s)]+)/i);
+        push(path, m ? targetHost(m[1]) : '');
+      }
+    }
   }
   return out;
 }

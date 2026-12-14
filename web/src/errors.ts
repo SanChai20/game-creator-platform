@@ -702,6 +702,10 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "payouts.change_stale": (p) => t("The payout details changed since this account was entered. Enter the account again.", "填写这个账户后收款资料已有变化，请重新填写账户。", p),
   "payouts.details_locked": (p) => t("Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.", "你告诉我们最近的更改不是你本人操作的，因此你的收款资料已锁定。请联系客服解锁。", p),
   "safety.already_answered": (p) => t("This check was already answered.", "这项确认已经回答过了。", p),
+  "payouts.latin_legal_name": (p) => t("Enter your full legal name (or your company's) in Latin letters, as on your payout account or passport.", "请使用拉丁字母填写你的法定全名（或公司名称），须与收款账户或护照一致。", p),
+  "risk.appeal_not_needed": (p) => t("Your account has no open restriction to appeal.", "你的账户目前没有可申诉的未处理限制。", p),
+  "coupons.abuse_blocked": (p) => t("You cannot use codes or keys on this account.", "此账户无法使用优惠码或激活码。", p),
+  "coupons.deleted_account_cooldown": (p) => t("This code cannot be used because an earlier account with your details was recently closed.", "由于使用相同信息的早期账户最近已关闭，无法使用此优惠码。", p),
 };
 
 /** The message for an error key in the current language, or null for a key this build does not know. */

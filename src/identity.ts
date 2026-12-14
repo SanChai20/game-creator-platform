@@ -14,8 +14,10 @@
 // identity, a name that differs from the legal payee name, a decision without a document number (live), or a payee
 // changed after the check started. Nothing here rejects automatically except Didit's own decline.
 import { AppError, type Env } from './env';
-import { hmacHex, now, safeEqual } from './util';
-import { moneyAlertMail } from './mail';
+import { hmacHex, now, rid, safeEqual } from './util';
+import { moneyAlertMail, notifyAdmins } from './mail';
+import { aiNameMatch, screenCreator } from './sanctions';
+import { hasNonLatin, transliterateToLatin, transliterationVariants } from './sanctions-core';
 
 export const DIDIT_API_DEFAULT = 'https://verification.didit.me';
 /** checks a creator may start in 30 days (each live check is billed) */
@@ -30,6 +32,7 @@ export interface IdentityCheck {
   session_id: string; user_id: string; status: CheckStatus; url: string | null; reason: string | null;
   doc_country: string | null; doc_type: string | null; name_match: number | null; identity_ref: string | null;
   duplicate_of: string | null; environment: string | null; payee: string | null;
+  transliterated_doc_name?: string | null;
   created_at: number; updated_at: number; decided_at: number | null;
 }
 
@@ -55,11 +58,21 @@ export async function didit<T = any>(env: Env, method: 'GET' | 'POST', path: str
 /** The payee an identity check is for: a check started for one payee never approves another (setProfile resets). */
 export const payeeKey = (p: { legal_name: string; entity: string; country: string }) => `${p.entity}|${p.country}|${p.legal_name}`;
 
-/** Names compared as sets of words, so "ZHANG San" on a document matches "San Zhang" as entered. */
+/** Names compared as words, handling swapped surname/given-name order and optional middle names. */
 export function nameMatches(doc: string | null | undefined, legal: string | null | undefined): boolean {
-  const words = (x: string | null | undefined) => String(x || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).sort().join(' ');
+  const words = (x: string | null | undefined) => String(x || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
   const a = words(doc), b = words(legal);
-  return !!a && a === b;
+  if (!a.length || !b.length) return false;
+  const [s, l] = a.length <= b.length ? [a, b] : [b, a];
+  if (s.length === 1) return l.length === 1 && s[0] === l[0];
+  if (s.length / l.length < 0.5) return false;
+  const used = new Set<number>();
+  for (const w of s) {
+    const idx = l.findIndex((x, j) => !used.has(j) && x === w);
+    if (idx < 0) return false;
+    used.add(idx);
+  }
+  return true;
 }
 
 /** Didit's session status as stored here. */
@@ -136,9 +149,31 @@ export async function applyDecision(env: Env, d: any): Promise<{ status: CheckSt
   const ref = (await documentRef(env, iv)) || (env_ === 'sandbox' ? `idv:sandbox:${sid}` : null);
   const prof = await env.DB.prepare('SELECT legal_name, entity, country, tier2_ref, tier2_status FROM payout_profiles WHERE user_id = ?').bind(row.user_id)
     .first<{ legal_name: string; entity: string; country: string; tier2_ref: string | null; tier2_status: string }>();
-  const docName = iv ? (iv.full_name || [iv.first_name, iv.last_name].filter(Boolean).join(' ')) : '';
-  // a company is paid under its own name: the document is its representative's, so names are not compared
-  const nameMatch = !prof || prof.entity === 'company' || !docName ? null : nameMatches(docName, prof.legal_name) ? 1 : 0;
+  const docName = iv ? String(iv.full_name || [iv.first_name, iv.last_name].filter(Boolean).join(' ')).trim() : '';
+  const rawDocCountry = iv?.issuing_state || iv?.issuing_country || iv?.document_country || null;
+  const docCountry = rawDocCountry ? String(rawDocCountry).toUpperCase().trim().slice(0, 3) : null;
+  let transliteratedDocName: string | null = null;
+  // a company is paid under its own name: the document is its representative's, so names are not compared.
+  // For individuals: missing docName on a live/document verification is never auto-passed (nameMatch = 0 -> review);
+  // non-Latin docName is transliterated + checked with Workers AI name_match.
+  let nameMatch: number | null = null;
+  if (prof && prof.entity !== 'company') {
+    if (!docName) {
+      nameMatch = env_ === 'sandbox' && !iv ? null : 0;
+    } else if (hasNonLatin(docName)) {
+      const tr = transliterateToLatin(docName);
+      transliteratedDocName = tr.text || null;
+      if (!tr.testable) {
+        nameMatch = 0;
+      } else {
+        const ai = await aiNameMatch(env, { legalName: prof.legal_name, localName: docName, transliteratedName: tr.text, entityType: 'individual' });
+        if (ai) nameMatch = ai.verdict === 'match' ? 1 : 0;
+        else nameMatch = transliterationVariants(docName).some((v) => nameMatches(v, prof.legal_name)) ? 1 : 0;
+      }
+    } else {
+      nameMatch = nameMatches(docName, prof.legal_name) ? 1 : 0;
+    }
+  }
 
   // the same person on another account: Didit's face search, the same document here, or a banned identity
   let duplicate: string | null = null;
@@ -184,13 +219,16 @@ export async function applyDecision(env: Env, d: any): Promise<{ status: CheckSt
   }
   await env.DB.batch([
     env.DB.prepare(`UPDATE identity_checks SET status = ?, reason = ?, doc_country = ?, doc_type = ?, name_match = ?, identity_ref = ?, duplicate_of = ?, environment = ?,
-        url = CASE WHEN ? THEN NULL ELSE url END, updated_at = ?, decided_at = CASE WHEN ? THEN ? ELSE decided_at END WHERE session_id = ?`)
-      .bind(status, reason, iv?.issuing_state ? String(iv.issuing_state).slice(0, 3) : null, iv?.document_type ? String(iv.document_type).slice(0, 40) : null, nameMatch,
-        ref, duplicate, env_, final || status === 'review' ? 1 : 0, t, final ? 1 : 0, t, sid),
+        transliterated_doc_name = ?, url = CASE WHEN ? THEN NULL ELSE url END, updated_at = ?, decided_at = CASE WHEN ? THEN ? ELSE decided_at END WHERE session_id = ?`)
+      .bind(status, reason, docCountry, iv?.document_type ? String(iv.document_type).slice(0, 40) : null, nameMatch,
+        ref, duplicate, env_, transliteratedDocName, final || status === 'review' ? 1 : 0, t, final ? 1 : 0, t, sid),
     ...(status === 'approved' ? [approveStmt(env, row.user_id, ref!, row.payee, t)] : []),
     // a check that had passed and was later declined at Didit (an admin's decision there) takes the pass back
     ...(status === 'declined' && ref ? [revokeStmt(env, row.user_id, ref, t)] : []),
   ]);
+  if (status === 'approved' && (transliteratedDocName || docCountry)) {
+    await screenCreator(env, row.user_id, 'bind').catch(() => 0);
+  }
   if (status === 'review' && row.status !== 'review') {
     await moneyAlertMail(env, 'An identity check needs a review', [`Creator ${row.user_id}: identity check ${sid} needs a look (${reason}).`, 'Open Admin > Payouts > Checks for this creator, or the session in the Didit console.']).catch(() => 0);
   }
@@ -243,47 +281,145 @@ export async function decideCheck(env: Env, adminId: string, userId: string, ses
     if (!row.identity_ref) throw new AppError(409, 'This check has no document reference. Decide it in the Didit console.', 'identity_no_ref');
     const banned = await env.DB.prepare("SELECT 1 FROM risk_bans WHERE kind = 'identity' AND value = ?").bind(row.identity_ref).first();
     if (banned) throw new AppError(409, 'This identity is on the ban list.', 'identity_banned');
-    await env.DB.batch([
-      env.DB.prepare("UPDATE identity_checks SET status = 'approved', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review'").bind(`approved by ${adminId} after review`, t, t, sessionId),
+    const [chkRes, profRes] = await env.DB.batch([
+      env.DB.prepare("UPDATE identity_checks SET status = 'approved', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review' AND EXISTS (SELECT 1 FROM payout_profiles WHERE user_id = ? AND (entity || '|' || country || '|' || legal_name) = ?)")
+        .bind(`approved by ${adminId} after review`, t, t, sessionId, userId, row.payee),
       approveStmt(env, userId, row.identity_ref, row.payee, t),
     ]);
+    if (!chkRes.meta.changes || !profRes.meta.changes) throw new AppError(409, 'This identity check is not waiting for review.', 'identity_state');
   } else {
     await env.DB.batch([
       env.DB.prepare("UPDATE identity_checks SET status = 'declined', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review'").bind(`declined by ${adminId} after review`, t, t, sessionId),
-      env.DB.prepare("UPDATE payout_profiles SET tier2_status = 'rejected', tier2_at = ?, updated_at = ? WHERE user_id = ?").bind(t, t, userId),
+      env.DB.prepare("UPDATE payout_profiles SET identity_status = 'rejected', tier2_status = 'rejected', tier2_at = ?, updated_at = ? WHERE user_id = ?").bind(t, t, userId),
     ]);
   }
   console.log(JSON.stringify({ event: 'identity_review', user: userId, session: sessionId, by: adminId, approve }));
   return (await env.DB.prepare('SELECT * FROM identity_checks WHERE session_id = ?').bind(sessionId).first<IdentityCheck>())!;
 }
 
+async function queueBlocklistRetry(env: Env, userId: string, kind: string, hash: string, error: string): Promise<void> {
+  const t = now();
+  const msg = String(error || 'blocklist write failed').slice(0, 300);
+  try {
+    const existing = await env.DB.prepare('SELECT id FROM blocklist_retries WHERE user_id = ? AND kind = ? AND hash = ? LIMIT 1')
+      .bind(userId, kind, hash).first<{ id: string }>();
+    if (!existing) {
+      await env.DB.prepare('INSERT INTO blocklist_retries (id, user_id, kind, hash, attempts, next_at, last_error, created_at) VALUES (?, ?, ?, ?, 0, ?, ?, ?)')
+        .bind('bl_' + rid(16), userId, kind, hash, t + 60_000, msg, t).run();
+    }
+  } catch (e) {
+    console.error('blocklist_retries insert failed', userId, kind, (e as Error).message);
+  }
+  await notifyAdmins(env, {
+    category: 'security',
+    kind: 'blocklist_retry',
+    subject: 'Identity blocklist write failed and was queued for retry',
+    lines: [
+      `Creator ${userId} (${kind}: ${hash}) could not be added to the identity blocklist.`,
+      `Error: ${msg}`,
+      'Queued in blocklist_retries for automatic 10-minute cron retry.',
+    ],
+    dedupeKey: `blocklist_retry:${userId}:${kind}:${hash}`,
+    cooldownMs: 3600_000,
+  }).catch(() => 0);
+}
+
+async function blocklistSession(env: Env, sessionId: string): Promise<{ ok: boolean; error?: string }> {
+  let lastError = 'blocklist add failed';
+  for (const items of [{ blocklist_face: true, blocklist_document: true }, { blocklist_face: true }, { blocklist_document: true }]) {
+    // Didit refuses the whole call if one item is missing (a session without a document), so fall back to each alone
+    try {
+      await didit(env, 'POST', '/v3/blocklist/add/', { session_id: sessionId, ...items }, `ban:${sessionId}:${Object.keys(items).join(',')}`);
+      return { ok: true };
+    } catch (e) {
+      lastError = (e as Error)?.message || String(e);
+    }
+  }
+  return { ok: false, error: lastError };
+}
+
 /** Puts the face and document of a banned creator's checks on Didit's blocklist, so a new account with them is declined. */
 export async function blocklistCreator(env: Env, creatorId: string): Promise<number> {
   if (!identityReady(env)) return 0;
-  const rows = (await env.DB.prepare("SELECT session_id FROM identity_checks WHERE user_id = ? AND status IN ('approved', 'review')").bind(creatorId).all<{ session_id: string }>()).results;
+  let rows: { session_id: string }[];
+  try {
+    rows = (await env.DB.prepare("SELECT session_id FROM identity_checks WHERE user_id = ? AND status IN ('approved', 'review')").bind(creatorId).all<{ session_id: string }>()).results;
+  } catch (e) {
+    await queueBlocklistRetry(env, creatorId, 'didit_creator', creatorId, (e as Error)?.message || String(e));
+    return 0;
+  }
   let n = 0;
   for (const r of rows) {
-    for (const items of [{ blocklist_face: true, blocklist_document: true }, { blocklist_face: true }, { blocklist_document: true }]) {
-      // Didit refuses the whole call if one item is missing (a session without a document), so fall back to each alone
-      const ok = await didit(env, 'POST', '/v3/blocklist/add/', { session_id: r.session_id, ...items }, `ban:${r.session_id}:${Object.keys(items).join(',')}`).then(() => true, () => false);
-      if (ok) { n++; break; }
-    }
+    const res = await blocklistSession(env, r.session_id);
+    if (res.ok) n++;
+    else await queueBlocklistRetry(env, creatorId, 'didit', r.session_id, res.error || 'blocklist add failed');
   }
   return n;
 }
 
+/** Drains failed identity blocklist writes from blocklist_retries (called by the 10-minute cron). */
+export async function drainBlocklistRetries(env: Env, max = 20): Promise<number> {
+  if (!env.DB || !identityReady(env)) return 0;
+  const t = now();
+  const rows = (await env.DB.prepare('SELECT id, user_id, kind, hash, attempts FROM blocklist_retries WHERE next_at <= ? ORDER BY next_at ASC, created_at ASC LIMIT ?')
+    .bind(t, Math.max(1, Math.min(100, max))).all<{ id: string; user_id: string; kind: string; hash: string; attempts: number }>()).results;
+  let done = 0;
+  for (const row of rows) {
+    let ok = false;
+    let errMsg = '';
+    try {
+      if (row.kind === 'didit') {
+        const res = await blocklistSession(env, row.hash);
+        ok = res.ok;
+        errMsg = res.error || '';
+      } else if (row.kind === 'didit_creator') {
+        const sessions = (await env.DB.prepare("SELECT session_id FROM identity_checks WHERE user_id = ? AND status IN ('approved', 'review')").bind(row.user_id).all<{ session_id: string }>()).results;
+        ok = true;
+        for (const s of sessions) {
+          const res = await blocklistSession(env, s.session_id);
+          if (!res.ok) { ok = false; errMsg = res.error || ''; }
+        }
+      }
+    } catch (e) {
+      ok = false;
+      errMsg = (e as Error)?.message || String(e);
+    }
+    if (ok) {
+      await env.DB.prepare('DELETE FROM blocklist_retries WHERE id = ?').bind(row.id).run();
+      done++;
+    } else {
+      const nextAttempts = (row.attempts || 0) + 1;
+      const delay = Math.min(6 * 3600_000, 60_000 * (2 ** Math.min(10, row.attempts || 0)));
+      await env.DB.prepare('UPDATE blocklist_retries SET attempts = ?, next_at = ?, last_error = ? WHERE id = ?')
+        .bind(nextAttempts, t + delay, errMsg.slice(0, 300), row.id).run();
+      if (nextAttempts === 8) {
+        await notifyAdmins(env, {
+          category: 'security',
+          kind: 'blocklist_retry_stuck',
+          subject: 'Identity blocklist retry still failing after 8 attempts',
+          lines: [`Retry ${row.id} for creator ${row.user_id} (${row.kind}: ${row.hash}) failed 8 times: ${errMsg.slice(0, 200)}`],
+          dedupeKey: `blocklist_stuck:${row.id}`,
+          cooldownMs: 24 * 3600_000,
+        }).catch(() => 0);
+      }
+    }
+  }
+  return done;
+}
+
 /**
  * A Didit webhook delivery. Signed deliveries are checked against DIDIT_WEBHOOK_SECRET (X-Signature: HMAC-SHA256 of the
- * raw body, and X-Timestamp within 5 minutes). The body only names the session: its decision is read from Didit's API,
- * so a forged or replayed delivery cannot change anything. Returns the session to follow, or null.
+ * raw body, and X-Timestamp within 5 minutes). Fails closed when DIDIT_WEBHOOK_SECRET is missing.
  */
 export async function webhookSession(env: Env, raw: string, headers: { signature?: string | null; timestamp?: string | null }): Promise<{ ok: boolean; session: string | null }> {
-  if (env.DIDIT_WEBHOOK_SECRET) {
-    const ts = Number(headers.timestamp || 0);
-    if (!ts || Math.abs(Date.now() / 1000 - ts) > 300) return { ok: false, session: null };
-    const want = await hmacHex(env.DIDIT_WEBHOOK_SECRET, raw);
-    if (!headers.signature || !safeEqual(want, headers.signature.toLowerCase())) return { ok: false, session: null };
+  if (!env.DIDIT_WEBHOOK_SECRET) {
+    console.error(JSON.stringify({ event: 'didit_webhook_secret_missing' }));
+    return { ok: false, session: null };
   }
+  const ts = Number(headers.timestamp || 0);
+  if (!ts || Math.abs(Date.now() / 1000 - ts) > 300) return { ok: false, session: null };
+  const want = await hmacHex(env.DIDIT_WEBHOOK_SECRET, raw);
+  if (!headers.signature || !safeEqual(want, headers.signature.toLowerCase())) return { ok: false, session: null };
   let e: any;
   try { e = JSON.parse(raw || '{}'); } catch { return { ok: false, session: null }; }
   const sid = String(e?.session_id || '');

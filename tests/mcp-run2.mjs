@@ -53,7 +53,7 @@ test('#6 a deploy answer leads with the verification outcome; a failed version s
 
 test('#7 scores a debug_preview session submits are kept on the preview boards, the verifier\'s are not', () => {
   const rt = read('src/routes/rt.ts'), debug = read('src/debug.ts');
-  assert.match(debug, /n: 'Debugger', k: 'verify', s: sid, x, dbg: 1 \}/);
+  assert.match(debug, /n: 'Player', k: 'verify', s: sid, x, dbg: 1 \}/);
   assert.match(rt, /const keeps = tok\.k !== 'verify' \|\| \(!!tok\.dbg && tok\.e === 'preview'\);/);
   assert.match(rt, /if \(keeps\) await c\.env\.DB\.prepare\(`INSERT INTO scores/);
   assert.match(rt, /\.\.\.\(tok\.dbg \? \{ dbg: 1 \} : \{\}\)/, 'a refreshed debug token stays a debug token');

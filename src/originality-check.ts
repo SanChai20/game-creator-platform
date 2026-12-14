@@ -19,7 +19,7 @@ import { JUDGE_QUESTIONS, PRINTS_VERSION, bundlePrints, compare, CLEF_COPY, FLAS
 // @ts-ignore plain JS module
 import { decodePng } from './craft-review.js';
 // @ts-ignore plain JS module
-import { contentCheck, contentRules, minerWord } from './content-check.js';
+import { contentCheck, contentRules, MAX_IMAGES, minerWord, spread } from './content-check.js';
 // @ts-ignore plain JS module
 import { inflateText } from './upload-check.js';
 // @ts-ignore plain JS module
@@ -54,17 +54,38 @@ function baseNamesOf(env: Env): Promise<Set<string>> {
     (`flagged`, with scanRuntime: the version being checked), without being kept.
     Code uploaded precompressed (game.js.br, game.js.gz) is read as the code it holds and listed under that name, so
     compressing a file takes it out of neither the copy check nor the conduct check. */
-/** What each engine's own small files say inside them (a loader, a worklet, a service worker). */
-const ENGINE_WORDS: Record<string, RegExp> = {
-  unity: /createUnityInstance|unityFramework|UnityLoader|UnityModule/, godot: /\bGodot|GODOT_|\bEngine\b/, cocos: /\bcc\.|\bcocos/i,
-  construct: /\bC3\b|C3_|\bconstruct/i, gamemaker: /GameMaker|\bYoYo|\bg_p[A-Z]/, defold: /Defold|dmloader|\bModule\b/, playcanvas: /\bpc\.|PlayCanvas/,
-  laya: /\bLaya\b/, egret: /\begret\b/, rpgmaker: /\bRPG|\bRpg|\brmmz|\bScene_|\bGame_/, gdevelop: /\bgdjs\b/,
+/** Verified stock engine runtime file SHA-256 allowlist + strict per-engine runtime path & signature checks. */
+const KNOWN_ENGINE_SHAS = new Set<string>();
+const ENGINE_RUNTIME_PATH: Record<string, RegExp> = {
+  unity: /(^|\/)Build\/(?:[^/]+\.(?:loader|framework)\.js|UnityLoader\.js)$/i,
+  godot: /^[^/]+(?:\.(?:worker|service\.worker|audio(?:\.position)?\.worklet))?\.js$/i,
+  cocos: /^(?:cocos-js\/cc(?:\.[^/]+)?\.js|src\/(?:system\.bundle|polyfills\.bundle)\.js|src\/chunks\/[^/]+\.js|physics-[^/]+\.js)$|(?:^|\/)cocos2d-js(?:-min)?\.js$/i,
+  construct: /(?:^|\/)(?:scripts\/(?:c3runtime|c3main|main|dispatchworker|jobworker|workermain|offlineclient|register-sw|supportcheck)\.js|c2runtime\.js)$|^sw\.js$|^workermain\.js$/i,
+  gamemaker: /^html5game\/sound\/worklets\/[^/]+\.js$|(?:^|\/)(?:runner|audio-worklet)\.js$/i,
+  defold: /(?:^|\/)dmloader\.js$|_(?:wasm|asmjs)\.js$/i,
+  playcanvas: /(?:^|\/)(?:playcanvas[^/]*|__start__|__modules__)\.js$/i,
+  laya: /(?:^|\/)libs\/(?:min\/)?laya\.[^/]+\.js$/i,
+  egret: /(?:^|\/)libs\/modules\/egret\/[^/]+\.js$/i,
+  rpgmaker: /^js\/(?:libs\/[^/]+\.js|(?:rmmz|rpg)_[a-z]+\.js)$/i,
+  gdevelop: /^(?:gd\.js|(?:runtimegame|runtimescene|runtimeobject|[a-z]+-tools)[^/]*\.js)$|(?:^|\/)(?:pixi-renderers|Extensions)\/[^/]+\.js$/i,
 };
-/** Whether a file named like the engine's is the engine's: a large built runtime (minified, long lines), or a small file
-    of the engine that names it. Anything else under such a name is the game's own code. */
-const engineFile = (engine: string, t: string) => (t.length >= 64 * 1024 && t.length / Math.max(1, t.split('\n').length) > 200) || !!ENGINE_WORDS[engine]?.test(t);
+const ENGINE_SIGNATURES: Record<string, RegExp> = {
+  unity: /createUnityInstance\s*\(|unityFramework\b|UnityLoader\b|UnityModule\b/,
+  godot: /GODOT_CONFIG|\$GODOT_|Engine\.prototype\.startGame|GodotRuntime|godot_/,
+  cocos: /\bcc\.(?:Class|director|game|Component|Node)\b|System\.register\s*\(\s*\[\s*["']cc|CocosCreator/i,
+  construct: /\bC3Runtime\b|C3_IsSupported|\bcr_createRuntime\b|Construct\s*3\s*Runtime/i,
+  gamemaker: /GameMaker_Init|\bYoYo_GetConfig\b|\bg_pBuiltIn\b|\bg_pObject\b/,
+  defold: /\bDMLoader\b|\bdmloader\b|\bModule\["locateFile"\]|\bDefold\b/,
+  playcanvas: /\bpc\.(?:Application|Entity|Component|AssetRegistry)\b|\bPlayCanvas\b/,
+  laya: /\bLaya\.(?:init|stage|loader)\b|\bLaya3D\b/,
+  egret: /\begret\.(?:registerClass|DisplayObject|runEgret|sys)\b/,
+  rpgmaker: /\b(?:SceneManager\.run|Graphics\.initialize|PluginManager\._commands|rmmz_core|RPG\s*Maker)\b/,
+  gdevelop: /\bgdjs\.(?:RuntimeGame|RuntimeScene|RuntimeObject|evtTools)\b/,
+};
+/** Whether a file named like the engine's is actually the engine's: requires verified runtime signature (never bare minification length). */
+const engineFile = (engine: string, t: string) => !!ENGINE_SIGNATURES[engine]?.test(t);
 
-async function readTexts(env: Env, pid: string, n: number, list: { path: string; size: number }[], scanRuntime = false) {
+async function readTexts(env: Env, pid: string, n: number, list: { path: string; size: number; sha?: string }[], scanRuntime = false) {
   const texts: { path: string; size: number; text: string | null }[] = [], flagged: { path: string; text: string }[] = [];
   const index = list.find((f) => f.path === 'index.html');
   const indexText = index && index.size <= 2 * 1024 * 1024 ? await env.FILES.get(verKey(pid, n, index.path)).then((o) => (o ? o.text() : null)) : null;
@@ -73,25 +94,38 @@ async function readTexts(env: Env, pid: string, n: number, list: { path: string;
     const o = await env.FILES.get(verKey(pid, n, path));
     return !o ? null : encoding ? inflateText(new Uint8Array(await o.arrayBuffer()), encoding, cap) : o.text();
   };
-  let budget = 4 * 1024 * 1024, scan = 32 * 1024 * 1024;
-  // the engine's files smallest first, so a large padding file cannot use up the reading budget before the small ones
+  let budget = 12 * 1024 * 1024, scan = 48 * 1024 * 1024;
+  // Prioritize HTML and JS/MJS code (smallest first) before CSS/JSON data files so large non-code blobs never starve code scanning;
+  // check the engine's files smallest first so large padding files cannot consume scan budget before smaller ones.
   const isEngine = (f: { path: string }) => engine.vendorPaths.has(f.path);
-  for (const f of [...list.filter((x) => !isEngine(x)), ...list.filter(isEngine).sort((x, y) => x.size - y.size)]) {
+  const priority = (f: { path: string; size: number }) => {
+    if (f.path === 'index.html') return 0;
+    const a = parseAssetPath(f.path) as { encoding: 'br' | 'gzip' | null };
+    const plain = a.encoding ? f.path.replace(/\.(br|gz)$/i, '') : f.path;
+    if (/\.html?$/i.test(plain)) return 1;
+    if (/\.(m?js|cjs)$/i.test(plain)) return 2;
+    if (/\.css$/i.test(plain)) return 3;
+    return 4;
+  };
+  const nonEngine = list.filter((x) => !isEngine(x)).sort((x, y) => priority(x) - priority(y) || x.size - y.size);
+  for (const f of [...nonEngine, ...list.filter(isEngine).sort((x, y) => x.size - y.size)]) {
     let text: string | null = null, path = f.path;
     const a = parseAssetPath(f.path) as { ext: string; encoding: 'br' | 'gzip' | null }, plain = a.encoding ? f.path.replace(/\.(br|gz)$/i, '') : f.path;
     if (f === index) text = indexText;
     else if (engine.vendorPaths.has(f.path) && /^(m?js|cjs|html?)$/.test(a.ext) && f.size <= 8 * 1024 * 1024 && Math.max(f.size, 8 * 1024) <= scan) {
-      // A file named like the engine's that is not (see engineFile), whatever its name, is the game's own code and is
-      // fingerprinted with it, so a copy cannot hide in a folder the engine uses next to an empty marker file. The
-      // engine's own files are looked at for miner code only, and nothing of them is kept.
+      // A file named like the engine's that does not match verified engine SHA or runtime path + signature is the game's
+      // own code and is fingerprinted with it, so a copy cannot hide in a folder the engine uses.
       const t = await read(f.path, a.encoding, 8 * 1024 * 1024).catch(() => null);
       scan -= Math.max(f.size, t ? t.length : 0, 8 * 1024);   // counted as read (a compressed runtime is many times its size), never as nothing
-      if (t && !engineFile(engine.id, t)) { engine.vendorPaths.delete(f.path); if (t.length <= 2 * 1024 * 1024 && t.length <= budget) { text = t; path = plain; budget -= t.length; } }
+      const shaOk = !!f.sha && KNOWN_ENGINE_SHAS.has(f.sha);
+      const pathOk = ENGINE_RUNTIME_PATH[engine.id]?.test(plain) ?? false;
+      if (t && !engineFile(engine.id, t)) { engine.vendorPaths.delete(f.path); if (t.length <= 4 * 1024 * 1024 && t.length <= budget) { text = t; path = plain; budget -= t.length; } }
+      else if (t && !shaOk && !pathOk) { engine.vendorPaths.delete(f.path); if (t.length <= 4 * 1024 * 1024 && t.length <= budget) { text = t; path = plain; budget -= t.length; } }
       else if (t && scanRuntime) { const word = minerWord(t); if (word) { const at = t.indexOf(word); flagged.push({ path: f.path, text: t.slice(Math.max(0, at - 200), at + 200) }); } }
     } else if (engine.vendorPaths.has(f.path)) {
       // not code, or past the reading budget: kept as the engine's
-    } else if (READABLE(plain) && f.size <= 2 * 1024 * 1024 && f.size <= budget) {
-      text = await read(f.path, a.encoding, 2 * 1024 * 1024).catch(() => null);
+    } else if (READABLE(plain) && f.size <= 4 * 1024 * 1024 && f.size <= budget) {
+      text = await read(f.path, a.encoding, 4 * 1024 * 1024).catch(() => null);
       if (text !== null) { budget -= Math.max(f.size, a.encoding ? text.length : 0); path = plain; }
     }
     texts.push({ path, size: f.size, text });
@@ -121,7 +155,7 @@ export async function printVersion(env: Env, p: Project, v: Version): Promise<Bu
   const readable = [...texts.filter((t) => t.text !== null && /\.(m?js|cjs|html?|json|css)$/i.test(t.path)) as { path: string; text: string }[], ...texts.flagged];
   // the frames the verification browser took while it played the game, for the content review
   const frames: Uint8Array[] = [];
-  for (const k of (parseJson<{ frames?: string[] }>(v.report, {}).frames || []).slice(0, 8)) { const o = await env.FILES.get(k); if (o) frames.push(new Uint8Array(await o.arrayBuffer())); }
+  for (const k of spread(parseJson<{ frames?: string[] }>(v.report, {}).frames || [], MAX_IMAGES)) { const o = await env.FILES.get(k); if (o) frames.push(new Uint8Array(await o.arrayBuffer())); }
   const facts = analyzeBundle(texts, parseJson(v.report, {}));
   const names = contentNames(own, await baseNamesOf(env));
   return { prints, files, assets, look, facts, names, traits: traitsOf(facts), html: texts.find((t) => t.path === 'index.html')?.text || '', texts: readable, shot, frames };
@@ -175,7 +209,7 @@ export async function matchesFor(env: Env, p: Project, v: Version, me: Print & P
   const keys = [...new Set([...sketchOf(me.prints), ...me.assets.slice(0, 30).map((s) => parseInt(s.slice(0, 8), 16) | 0)])].slice(0, 94);
   const ids = new Map<string, number>();
   if (keys.length) {
-    const rows = (await env.DB.prepare(`SELECT i.project_id, i.version, COUNT(*) AS n FROM fp_index i CROSS JOIN projects p ON p.id = i.project_id AND p.live_version = i.version AND p.status = 'live' AND p.owner_id != ? CROSS JOIN versions v ON v.project_id = i.project_id AND v.n = i.version AND v.created_at < ? WHERE i.h IN (${keys.map(() => '?').join(',')}) GROUP BY i.project_id, i.version ORDER BY n DESC LIMIT 8`).bind(p.owner_id, v.created_at, ...keys).all<{ project_id: string; version: number; n: number }>()).results;
+    const rows = (await env.DB.prepare(`SELECT i.project_id, i.version, COUNT(*) AS n FROM fp_index i CROSS JOIN projects p ON p.id = i.project_id AND (p.live_version = i.version OR (p.live_version IS NULL AND (p.status = 'removed' OR p.copyright_hold IS NOT NULL))) AND (p.status IN ('live', 'removed') OR p.copyright_hold IS NOT NULL) AND p.owner_id != ? CROSS JOIN versions v ON v.project_id = i.project_id AND v.n = i.version AND v.created_at < ? WHERE i.h IN (${keys.map(() => '?').join(',')}) GROUP BY i.project_id, i.version ORDER BY n DESC LIMIT 8`).bind(p.owner_id, v.created_at, ...keys).all<{ project_id: string; version: number; n: number }>()).results;
     for (const r of rows) if (r.n >= 3) ids.set(r.project_id, r.version);
   }
   // games that share no code but take its identity: the same or a near title, the same tagline, many of the same
@@ -193,7 +227,7 @@ export async function matchesFor(env: Env, p: Project, v: Version, me: Print & P
     }
     const top = [...score].filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([id]) => id);
     if (top.length) {
-      const ok = (await env.DB.prepare(`SELECT id, live_version FROM projects WHERE id IN (${top.map(() => '?').join(',')}) AND status = 'live' AND owner_id != ? AND created_at < ?`).bind(...top, p.owner_id, p.created_at).all<{ id: string; live_version: number }>()).results;
+      const ok = (await env.DB.prepare(`SELECT id, COALESCE(live_version, (SELECT MAX(n) FROM versions WHERE project_id = projects.id)) AS live_version FROM projects WHERE id IN (${top.map(() => '?').join(',')}) AND (status IN ('live', 'removed') OR copyright_hold IS NOT NULL) AND owner_id != ? AND created_at < ?`).bind(...top, p.owner_id, p.created_at).all<{ id: string; live_version: number }>()).results;
       ok.filter((r) => r.live_version === at.get(r.id)).sort((a, b) => (score.get(b.id) || 0) - (score.get(a.id) || 0)).slice(0, 3).forEach((r) => { if (!ids.has(r.id)) ids.set(r.id, r.live_version); });
     }
   }

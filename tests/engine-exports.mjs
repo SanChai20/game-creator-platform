@@ -1051,10 +1051,10 @@ test('a game page may be framed by the platform\'s Creator site too (the console
   const page = '<!doctype html><html><head></head><body></body></html>';
   const split = await served({ 'index.html': page }, { FRAMERS: 'https://creator.hearthcade.com javascript:alert(1) https://creator.hearthcade.com' });
   const r = await split.get('index.html');
-  assert.equal(r.headers.get('content-security-policy'), "frame-ancestors 'self' https://hearthcade.com https://creator.hearthcade.com");
+  assert.equal(r.headers.get('content-security-policy'), "frame-ancestors 'self' https://hearthcade.com https://creator.hearthcade.com; form-action 'self'; connect-src 'self' https://hearthcade.com wss://hearthcade.com blob: data:");
   assert.match(await r.text(), /"sites":\["https:\/\/hearthcade\.com","https:\/\/creator\.hearthcade\.com"\]/, 'the SDK takes the console\'s requests from there too');
   const one = await (await served({ 'index.html': page })).get('index.html');
-  assert.equal(one.headers.get('content-security-policy'), "frame-ancestors 'self' https://hearthcade.com");
+  assert.equal(one.headers.get('content-security-policy'), "frame-ancestors 'self' https://hearthcade.com; form-action 'self'; connect-src 'self' https://hearthcade.com wss://hearthcade.com blob: data:");
   // the bindings name the Creator site when the sites are split, nothing when they are not
   const { framerOrigins } = await import('../src/deploy.ts');
   assert.equal(framerOrigins({ PUBLIC_ORIGIN: 'https://hearthcade.com' }, 'https://hearthcade.com'), 'https://creator.hearthcade.com');

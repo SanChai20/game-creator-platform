@@ -198,16 +198,20 @@ test('a declined check lets the creator try again, a few times a month', async (
   await assert.rejects(I.startCheck(env, 'u_a'), (e) => e.code === 'identity_limit');
 });
 
-test('webhook: signed deliveries are checked, and only known sessions are followed', async () => {
+test('webhook: unsigned deliveries fail closed, signed deliveries are checked, and only known sessions are followed', async () => {
   const env = world(); fakeDidit();
   await payee(env, 'u_a');
   const a = await I.startCheck(env, 'u_a');
   const raw = JSON.stringify({ session_id: a.session_id, status: 'Approved', vendor_data: 'u_a' });
-  assert.deepEqual(await I.webhookSession(env, raw, {}), { ok: true, session: a.session_id });
-  assert.equal((await I.webhookSession(env, JSON.stringify({ session_id: '00000000-0000-4000-8000-999999999999' }), {})).session, null);
+  assert.deepEqual(await I.webhookSession(env, raw, {}), { ok: false, session: null });
+  assert.deepEqual(await I.webhookSession(env, JSON.stringify({ session_id: '00000000-0000-4000-8000-999999999999' }), {}), { ok: false, session: null });
   const signed = { ...env, DIDIT_WEBHOOK_SECRET: 'whsec_test' }, ts = String(Math.floor(Date.now() / 1000));
   const sig = createHmac('sha256', 'whsec_test').update(raw).digest('hex');
-  assert.equal((await I.webhookSession(signed, raw, { signature: sig, timestamp: ts })).ok, true);
+  assert.deepEqual(await I.webhookSession(signed, raw, { signature: sig, timestamp: ts }), { ok: true, session: a.session_id });
+  assert.deepEqual(await I.webhookSession(signed, JSON.stringify({ session_id: '00000000-0000-4000-8000-999999999999' }), {
+    signature: createHmac('sha256', 'whsec_test').update(JSON.stringify({ session_id: '00000000-0000-4000-8000-999999999999' })).digest('hex'),
+    timestamp: ts,
+  }), { ok: true, session: null });
   assert.equal((await I.webhookSession(signed, raw, { signature: sig.replace(/^./, '0'), timestamp: ts })).ok, false);
   assert.equal((await I.webhookSession(signed, raw, { signature: sig, timestamp: String(Number(ts) - 600) })).ok, false);
 });
