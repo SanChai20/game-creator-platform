@@ -15,7 +15,7 @@ function d1() {
   const sql = new DatabaseSync(':memory:');
   const dir = new URL('../migrations/', import.meta.url);
   for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
-  const stmt = (q, args = []) => ({ bind: (...a) => stmt(q, a), first: async () => sql.prepare(q).get(...args) ?? null, all: async () => ({ results: sql.prepare(q).all(...args) }), run: async () => ({ meta: {} }) });
+  const stmt = (q, args = []) => ({ bind: (...a) => stmt(q, a), first: async () => sql.prepare(q).get(...args) ?? null, all: async () => ({ results: sql.prepare(q).all(...args) }), run: async () => { sql.prepare(q).run(...args); return { meta: {} }; } });
   return { prepare: (q) => stmt(q) };
 }
 /** answers: a list of [status, body] for API calls, in order; sign-ins always succeed */
@@ -103,6 +103,19 @@ test('a webhook is kept as kinds, ids and statuses only, and its state is read b
   const e = T.summarize({ EventType: 'EFILE_STATUS_CHANGE', SubmissionId: 'x', FormType: 'FORM1099NEC', Records: [{ RecordId: 'r', Status: 'REJECTED', StatusCode: 15, Errors: [{ Id: 'E1', Message: 'TIN 123-45-6789 bad' }] }] });
   assert.deepEqual(e.records, [{ id: 'r', status: 'REJECTED', code: 15, errors: ['E1'] }]);
   assert.equal(T.summarize({ SubmissionId: 's', RecordId: 'r', Status: 'FAILED', NumOfAttemptsRmng: 2, TIN: '1' }).kind, 'TIN_MATCHING_STATUS_CHANGE');
+});
+
+test('a W-8 webhook is read from its FormW8… object, and later() defers the read-back', async () => {
+  const e = T.summarize({ FormType: 'FormW8BenE', WebhookRef: 'w', FormW9: null, FormW8Ben: null, FormW8BenE: { SubmissionId: 's', PayeeRef: 'p', Requester: { BusinessId: 'b', TIN: '1' }, W8BenEStatus: 'COMPLETED', FormData: { Name: 'Secret Co' } } });
+  assert.equal(e.kind, 'WHCERT_STATUS_CHANGE'); assert.equal(e.status, 'COMPLETED'); assert.equal(e.payee_ref, 'p'); assert.equal(e.business_id, 'b');
+  assert.doesNotMatch(JSON.stringify(e), /Secret Co/);
+  T.forgetToken(env);
+  const DB = d1(), s = stub([[200, { Status: [{ FormType: 'FormW8BENE', FormStatus: 'COMPLETED' }] }]]);
+  let pending;
+  const r = await T.recordEvent({ ...env, DB }, JSON.stringify({ FormType: 'FormW8BenE', FormW8BenE: { SubmissionId: 's', PayeeRef: 'p', Requester: { BusinessId: 'b' } } }), s.f, (p) => { pending = p; });
+  assert.equal(r.confirmed, 'later');
+  await pending;
+  assert.match((await DB.prepare('SELECT confirmed FROM taxbandits_events WHERE id = ?').bind(r.id).first()).confirmed, /FormW8BENE:COMPLETED/);
 });
 
 test('the webhook route is a machine path and answers 404 where TaxBandits is off', () => {

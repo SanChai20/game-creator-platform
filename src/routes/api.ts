@@ -3392,7 +3392,7 @@ api.post('/didit/webhook', async (c) => {
 api.post('/taxbandits/webhook', async (c) => {
   if (!taxbanditsMode(c.env)) return c.json({ error: 'not configured' }, 404);
   if (!(await webhookValid(c.env, c.req.header('signature') || null, c.req.header('timestamp') || null))) return c.json({ error: 'bad signature' }, 401);
-  const r = await recordEvent(c.env, await c.req.text());
+  const r = await recordEvent(c.env, await c.req.text(), fetch, (p) => { try { c.executionCtx.waitUntil(p); } catch { /* no context in tests */ } });
   return c.json({ received: true, id: r.id });
 });
 
