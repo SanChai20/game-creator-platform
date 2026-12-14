@@ -6972,5 +6972,8 @@
   "Confirm your identity before you link a payout account: a photo of your passport or ID card and a short selfie, about 3 minutes on your phone or a computer with a camera. We keep only the result; the images stay with our verification partner.": "受取口座を登録する前に本人確認をしてください：パスポートまたは身分証明書の写真と短い自撮りで、スマートフォンかカメラ付きのパソコンで約3分です。保存するのは結果だけで、画像は確認サービス側で保管されます。",
   "The amount you would receive changed. Check the new amount and confirm it.": "受け取る金額が変わりました。新しい金額を確認してから承認してください。",
   "Your earlier checkout could not be checked just now. Try again in a moment.": "先ほど開いたお支払い画面を今は確認できません。しばらくしてからもう一度お試しください。",
-  "Another change to these payout details is being prepared or applied. Try again in a moment.": "支払い先情報への別の変更が準備中または適用中です。しばらくしてからもう一度お試しください。"
+  "Another change to these payout details is being prepared or applied. Try again in a moment.": "支払い先情報への別の変更が準備中または適用中です。しばらくしてからもう一度お試しください。",
+  "Expand sidebar": "サイドバーを広げる",
+  "Collapse sidebar": "サイドバーをたたむ",
+  "Resize the sidebar": "サイドバーの幅を変える"
 }

@@ -6971,5 +6971,8 @@
   "Confirm your identity before you link a payout account: a photo of your passport or ID card and a short selfie, about 3 minutes on your phone or a computer with a camera. We keep only the result; the images stay with our verification partner.": "Confirma tu identidad antes de vincular una cuenta de cobro: una foto de tu pasaporte o documento de identidad y un breve selfie, unos 3 minutos en tu móvil o un ordenador con cámara. Solo guardamos el resultado; las imágenes las conserva nuestro proveedor de verificación.",
   "The amount you would receive changed. Check the new amount and confirm it.": "La cantidad que recibirías ha cambiado. Revisa la nueva cantidad y confírmala.",
   "Your earlier checkout could not be checked just now. Try again in a moment.": "No hemos podido comprobar tu pago anterior en este momento. Vuelve a intentarlo en un momento.",
-  "Another change to these payout details is being prepared or applied. Try again in a moment.": "Se está preparando o aplicando otro cambio en estos datos de pago. Inténtalo de nuevo en un momento."
+  "Another change to these payout details is being prepared or applied. Try again in a moment.": "Se está preparando o aplicando otro cambio en estos datos de pago. Inténtalo de nuevo en un momento.",
+  "Expand sidebar": "Mostrar la barra lateral",
+  "Collapse sidebar": "Contraer la barra lateral",
+  "Resize the sidebar": "Cambiar el ancho de la barra lateral"
 }
