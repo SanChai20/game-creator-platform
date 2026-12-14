@@ -22,6 +22,10 @@ const HOSTS = {
 } as const;
 export type TbMode = keyof typeof HOSTS;
 
+/** Domain whitelisting (1.7.3 docs, Whitelisting > Domain Whitelisting): the console gives a Domain Reference Id per
+ *  whitelisted domain, sent as the Referer header on both the OAuth and the API calls. Workers have no fixed outbound
+ *  IP, so production uses this rather than IP whitelisting. Unset: no header (the sandbox does not need one). */
+export const referer = (env: Env): Record<string, string> => (env.TAXBANDITS_REFERER ? { referer: env.TAXBANDITS_REFERER } : {});
 /** 'sandbox' unless TAXBANDITS_ENV says 'live'; null while the app's keys are not all set. */
 export function taxbanditsMode(env: Env): TbMode | null {
   if (!env.TAXBANDITS_CLIENT_ID || !env.TAXBANDITS_CLIENT_SECRET || !env.TAXBANDITS_USER_TOKEN) return null;
@@ -60,7 +64,7 @@ async function accessToken(env: Env, mode: TbMode, f: Fetcher, fresh = false): P
   let res: Response | null = null, text = '';
   for (let tries = 0; tries < 3; tries++) {
     try {
-      res = await f(HOSTS[mode].oauth, { method: 'GET', headers: { Authentication: await authJws(env), accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
+      res = await f(HOSTS[mode].oauth, { method: 'GET', headers: { Authentication: await authJws(env), accept: 'application/json', ...referer(env) }, signal: AbortSignal.timeout(20000) });
       text = await res.text();
       if (res.status !== 429 && res.status < 500) break;
     } catch (e) { res = null; text = String((e as Error).message); }
@@ -89,7 +93,7 @@ export async function tbCall<T = any>(env: Env, method: 'GET' | 'POST' | 'PUT' |
   for (; tries < 4; tries++) {
     const token = await accessToken(env, mode, f, reauthed && tries > 0 && res?.status === 401);
     try {
-      res = await f(url, { method, headers: { authorization: `Bearer ${token}`, accept: 'application/json', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) });
+      res = await f(url, { method, headers: { authorization: `Bearer ${token}`, accept: 'application/json', ...referer(env), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) });
       text = await res.text();
     } catch (e) {
       // no answer: a read is asked again; a write may have run, so the caller must look before trying again
