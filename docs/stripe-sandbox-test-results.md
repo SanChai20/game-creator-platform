@@ -975,3 +975,18 @@ Reported in PR bodies only; no output files were found. The platform then sold t
 | 2026-12-13, 00:31 to 00:52 | `4c8fd43` (#561) | Suites 10 and 12 after the fix for F16 and F17: 75 + 44 = 119 passed, 0 failed; F16 verified (LC5 to LC5e), F16 remainder found (LC5q: a partial license refund books nothing); F17 verified (RF2a, RF2b, RF2c, RV4b); 7 not testable as before | `paytest/out/10-purchase-kinds.out`, `12-risk-model.out`; `/tmp/sbx/10-run-4c8fd43.out`, `12-run-4c8fd43.out`; `/tmp/sbx/agent-notes-6.md` |
 | 2026-12-13, 01:20 to 01:41 | `9bab556` (#563), harness route `/t/license-book` added | Suite 10 after the fix for the F16 remainder: first run 80 passed, 4 failed (LC5b2, LC5f, LC5f2 test flaws; LC5g, now the finding LC5g2); final 84 passed, 0 failed, 1 finding (F18, LC5g2), 6 not testable; F16 remainder verified for the bookings (LC5q, LC5q2, LC5r, LC5t, LC6b, LC5b2, LC5f, LC5f2, LC5g), not through the webhook (LC5q-w, LC5g-w, LC6 not testable: the session lookup); hosted Checkout from the runner tried, `checkout.stripe.com` refused by its network settings | `paytest/out/10-purchase-kinds.out`; `/tmp/sbx/10-run1-563.out`, `10-run2-563.out`, `run10-563.log` |
 | 2026-12-13, 01:47 to 01:54 | `54b6312` (#566) | Suite 10 after the fix for F18, LC5g2 turned into a check of the fixed behaviour and LC5g3, LC5g4 added: 87 passed, 0 failed, 0 findings, 6 not testable, in one run; F18 verified (LC5g2, LC5g3, LC5g4) through `/t/license-book` | `paytest/out/10-purchase-kinds.out`; `/tmp/sbx/10-run-566.out`, `run10-566.log`, `deploy-566.log` |
+
+## Wave 0 run (`gcp-staging`, 2026-12-14, `d7c405bc`)
+
+Run on the `gcp-staging` test Worker on 2026-12-14 against `d7c405bc` (after fixing a Cloudflare D1 error caught during `03-disputes` in commit `e5aac89f`).
+
+| Suite | Passed | Failed | Not testable | Notes |
+| --- | --- | --- | --- | --- |
+| `01-purchases` | 41 | 0 | 0 | All checks passed. |
+| `02-refunds` | — | — | — | B1–B9b, H1–H2, E1–E2, P1, P3–P6, R1–R3 passed; P2 (`one played just under the limit`) hit `play_unconfirmed` because `paytest/tests/02-refunds.mjs:90` inserts `plays` without `closed = 1`, triggering `unclosedTail`; line 226 hit transient proxy `UND_ERR_SOCKET`. |
+| `03-disputes` | 20 | 3 | 0 | Caught and fixed `D1_ERROR: LIKE or GLOB pattern too complex: SQLITE_ERROR` on Cloudflare D1 (`SQLITE_MAX_LIKE_PATTERN_LENGTH` 50 bytes) in `src/earnings.ts` (`disputeWonOnce`/`disputeLostOnce`, commit `e5aac89f`). After deploying `d7c405bc` to `gcp-staging`, C1 (chargeback open/won), C2 (dispute lost), C3 (£1.99 inquiry auto-refund), C4–C5, C7–C9, and D2 passed; 3 failures were `D1` (EFW £1.99 webhook not delivered within 180s), `D3` (dependent on `D1`), and 3 pre-fix `stripe_events` error rows left in the staging DB from the prior run. |
+| `10-purchase-kinds` | 84 | 3 | 6 | Only `LC5b`/`LC5q`/`LC5b2` string assertions failed against per-refund `license_refund:<id>` kind and currency-tagged `evidence`; all accounting balanced cleanly. |
+| `11-stripe-payout` | 1 | 0 | 1 | P2 not testable (sandbox balance negative `-9858p`). |
+| `12-risk-model` | 44 | 0 | 3 | All runnable checks passed. |
+| `13-scheduled-jobs` | 13 | 0 | 0 | All checks passed. |
+| `14-load-purchases` | 4 | 0 | 0 | 30-purchase load run passed. |
