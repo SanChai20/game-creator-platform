@@ -10,10 +10,15 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 
+const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}');
+register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
+export async function resolve(s, c, n) { return s === 'cloudflare:workers' ? { url: ${JSON.stringify(shim)}, shortCircuit: true } : n(s, c); }
+export async function load(u, c, n) { return u.startsWith('file:') && u.endsWith('.json') && !c.importAttributes?.type ? { format: 'module', source: 'export default ' + await readFile(new URL(u), 'utf8'), shortCircuit: true } : n(u, c); }`));
 register('./ts-hook.mjs', import.meta.url);
 const { recordPurchase, owns, applyDispute } = await import('../src/earnings.ts');
 const { refundReasons, refundStates, gameRefundState, requestRefund, decideRefund, adminRefund, purchaseHistory, setRefundReview, overRefundLimit, syncRefund, settleStripeRefunds, stripePay } = await import('../src/refunds.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
+const { processStripeEvent } = await import('../src/routes/api.ts');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -529,5 +534,106 @@ test('PR-0C: gift takedown refunds still email the payer when recipient deleted 
     assert.equal(await refundNoticesDue(env), 1);
     assert.deepEqual(sent.map((m) => m.to).sort(), ['m@x.test', 'payer2@x.test', 'rcpt2@x.test']);
     assert.equal(await refundNoticesDue(env), 0, 'all 3 notices marked complete');
+  }
+});
+
+// ---- PR-0E: Admin escalation alerts for manual/failed refunds and formal Stripe disputes ----------------------------
+
+test('PR-0E: requestRefund sends moneyAlertMail to admins on manual, play_unconfirmed, frequent, and refund_failed', async () => {
+  const { env } = await world();
+  const sent = [];
+  env.EMAIL = { send: async (m) => { sent.push(m); return { messageId: 'm_' + sent.length }; } };
+  env.PUBLIC_ORIGIN = 'https://hearthcade.test';
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_adm', 'adm@x.test', 'Admin', '', 'admin', 'active', 0)").run();
+
+  const adminMails = () => sent.filter((m) => m.to === 'adm@x.test');
+
+  // 1) manual (refund_auto: false)
+  const p1 = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_1'").get();
+  const rManual = await requestRefund(env, { ...S, refund_auto: false }, 'u_buyer', p1.id, '', stubPay());
+  assert.deepEqual([rManual.status, rManual.review_reason], ['pending', 'manual']);
+  assert.equal(adminMails().length, 1, 'manual refund alerts admins');
+
+  // 2) play_unconfirmed
+  const p2 = await buy(env, 'g2', 'pi_unconf');
+  play(env, 'g2', 60, 600);
+  const rUnconf = await requestRefund(env, S, 'u_buyer', p2.id, '', stubPay());
+  assert.deepEqual([rUnconf.status, rUnconf.review_reason], ['pending', 'play_unconfirmed']);
+  assert.equal(adminMails().length, 2, 'play_unconfirmed alerts admins');
+
+  // 3) refund_failed
+  const p3 = await buy(env, 'g3', 'pi_fail');
+  const rFail = await requestRefund(env, S, 'u_buyer', p3.id, '', stubPay({ fail: true }));
+  assert.deepEqual([rFail.status, rFail.review_reason], ['pending', 'refund_failed']);
+  assert.equal(adminMails().length, 3, 'refund_failed alerts admins');
+
+  // 4) frequent
+  const lim = { ...S, refund_limit_count: 1, refund_limit_days: 30 };
+  const p4 = await buy(env, 'g4', 'pi_ok1');
+  assert.equal((await requestRefund(env, lim, 'u_buyer', p4.id, '', stubPay())).status, 'refunded');
+  assert.equal(adminMails().length, 3, 'automatic refund does not alert admins');
+  const p5 = await buy(env, 'g5', 'pi_freq');
+  const rFreq = await requestRefund(env, lim, 'u_buyer', p5.id, '', stubPay());
+  assert.deepEqual([rFreq.status, rFreq.review_reason], ['pending', 'frequent']);
+  assert.equal(adminMails().length, 4, 'frequent refund alerts admins');
+});
+
+test('PR-0E: Stripe charge.dispute.created (needs_response) sends deduped moneyAlertMail for game/skill sales and creator_fee licenses, not unmatched', async () => {
+  const { env } = await world();
+  const sent = [];
+  env.EMAIL = { send: async (m) => { sent.push(m); return { messageId: 'm_' + sent.length }; } };
+  env.PUBLIC_ORIGIN = 'https://hearthcade.test';
+  env.STRIPE_SECRET_KEY = 'sk_test_x';
+  env.STRIPE_API_BASE = 'https://stripe.invalid';
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_adm', 'adm@x.test', 'Admin', '', 'admin', 'active', 0)").run();
+
+  // Seed a skill purchase and a creator_fee license payment
+  await recordPurchase(env, SALE, { userId: 'u_buyer', projectId: 'g2', ownerId: 'u_maker', title: 'Skill G2', priceCents: 1500, currency: 'gbp', provider: 'stripe', providerRef: 'cs_skill_d', paymentIntent: 'pi_skill_d', item: 'skill' });
+  env.DB.sql.prepare("INSERT INTO payments (id, user_id, kind, plan, amount_cents, currency, provider, provider_ref, payment_intent, status, created_at) VALUES ('pay_lic_d', 'u_maker', 'creator_fee', 'term', 1000, 'gbp', 'stripe', 'cs_lic_d', 'pi_lic_d', 'paid', 1000)").run();
+
+  const disputes = new Map([
+    ['dp_game', { id: 'dp_game', status: 'needs_response', amount: 1000, currency: 'gbp', reason: 'fraudulent', payment_intent: 'pi_1', evidence_details: { due_by: 1790000000 }, balance_transactions: [] }],
+    ['dp_skill', { id: 'dp_skill', status: 'needs_response', amount: 1500, currency: 'gbp', reason: 'unrecognized', payment_intent: 'pi_skill_d', evidence_details: { due_by: 1790000000 }, balance_transactions: [] }],
+    ['dp_lic', { id: 'dp_lic', status: 'needs_response', amount: 1000, currency: 'gbp', reason: 'fraudulent', payment_intent: 'pi_lic_d', evidence_details: { due_by: 1790000000 }, balance_transactions: [] }],
+    ['dp_unknown', { id: 'dp_unknown', status: 'needs_response', amount: 500, currency: 'gbp', reason: 'fraudulent', payment_intent: 'pi_unknown', evidence_details: { due_by: 1790000000 }, balance_transactions: [] }],
+  ]);
+
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = new URL(String(url));
+    if (u.pathname === '/v1/checkout/sessions' || u.pathname === '/v1/refunds') return Response.json({ data: [] });
+    if (u.pathname.startsWith('/v1/disputes/')) {
+      const id = decodeURIComponent(u.pathname.slice('/v1/disputes/'.length));
+      return Response.json(disputes.get(id));
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const adminMails = () => sent.filter((m) => m.to === 'adm@x.test');
+  try {
+    // 1) Game sale dispute -> alerts once (deduped on replay)
+    await processStripeEvent(env, { id: 'evt_g1', type: 'charge.dispute.created', data: { object: { id: 'dp_game', payment_intent: 'pi_1' } } });
+    assert.equal(adminMails().length, 1, 'game sale dispute alerts admins');
+    assert.ok(adminMails().at(-1).text.includes('dp_game'));
+    await processStripeEvent(env, { id: 'evt_g2', type: 'charge.dispute.created', data: { object: { id: 'dp_game', payment_intent: 'pi_1' } } });
+    assert.equal(adminMails().length, 1, 'game sale dispute alert is deduped');
+
+    // 2) Skill sale dispute -> alerts once
+    await processStripeEvent(env, { id: 'evt_s1', type: 'charge.dispute.created', data: { object: { id: 'dp_skill', payment_intent: 'pi_skill_d' } } });
+    assert.equal(adminMails().length, 2, 'skill sale dispute alerts admins');
+    assert.ok(adminMails().at(-1).text.includes('dp_skill'));
+
+    // 3) Creator license dispute (r === 'none' with matching creator_fee payment) -> alerts once (deduped)
+    await processStripeEvent(env, { id: 'evt_l1', type: 'charge.dispute.created', data: { object: { id: 'dp_lic', payment_intent: 'pi_lic_d' } } });
+    assert.equal(adminMails().length, 3, 'creator_fee license dispute alerts admins');
+    assert.ok(adminMails().at(-1).text.includes('dp_lic'));
+    await processStripeEvent(env, { id: 'evt_l2', type: 'charge.dispute.created', data: { object: { id: 'dp_lic', payment_intent: 'pi_lic_d' } } });
+    assert.equal(adminMails().length, 3, 'license dispute alert is deduped');
+
+    // 4) Unmatched payment_intent (r === 'none' and no creator_fee payment) -> does NOT alert
+    await processStripeEvent(env, { id: 'evt_u1', type: 'charge.dispute.created', data: { object: { id: 'dp_unknown', payment_intent: 'pi_unknown' } } });
+    assert.equal(adminMails().length, 3, 'unmatched dispute does not alert admins');
+  } finally {
+    globalThis.fetch = realFetch;
   }
 });

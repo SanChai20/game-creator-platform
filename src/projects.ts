@@ -75,7 +75,7 @@ export async function ownedProject(env: Env, user: User, idOrSlug: string): Prom
 export async function createProject(env: Env, user: User, input: { title: string; slug?: string; tagline?: string; description?: string; tags?: string[] }, actor = 'console'): Promise<Project> {
   const s = await getSettings(env);
   if (s.creator_fee_for_projects && !user.creator) throw forbidden('A valid creator license is required before creating projects.', 'Call get_started to see the account status and where the user gets a license.');
-  const title = String(input.title || '').trim().slice(0, 80);
+  const title = String(input.title || '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 80);
   if (title.length < 2) throw bad('title must be at least 2 characters.');
   const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND status != 'removed'").bind(user.id).first<{ n: number }>();
   if ((count?.n || 0) >= s.projects_per_user) throw forbidden(`Project limit reached (${s.projects_per_user}).`);
@@ -130,7 +130,8 @@ export async function updateProjectMeta(env: Env, p: Project, input: Record<stri
 async function updateProjectMetaOnce(env: Env, p: Project, input: Record<string, unknown>): Promise<boolean> {
   const sets: string[] = [], vals: unknown[] = [];
   const put = (col: string, v: unknown) => { sets.push(`${col} = ?`); vals.push(v); };
-  if (typeof input.title === 'string' && input.title.trim().length >= 2) put('title', input.title.trim().slice(0, 80));
+  const cleanTitle = typeof input.title === 'string' ? input.title.replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 80) : undefined;
+  if (cleanTitle !== undefined && cleanTitle.length >= 2) put('title', cleanTitle);
   if (typeof input.tagline === 'string') put('tagline', input.tagline.slice(0, 140));
   if (typeof input.description === 'string') put('description', input.description.slice(0, 5000));
   if (typeof input.controls === 'string') put('controls', input.controls.slice(0, 1000));
@@ -204,12 +205,13 @@ async function updateProjectMetaOnce(env: Env, p: Project, input: Record<string,
   }
   if (!sets.length) return true;
   // a released game's listing is checked before it changes, as a release checks it (audit H5)
-  const title = typeof input.title === 'string' && input.title.trim().length >= 2 ? input.title.trim().slice(0, 80) : undefined;
+  const title = cleanTitle !== undefined && cleanTitle.length >= 2 ? cleanTitle : undefined;
   const tagline = typeof input.tagline === 'string' ? input.tagline.slice(0, 140) : undefined;
-  const description = typeof input.description === 'string' ? input.description.slice(0, 4000) : undefined;
+  const description = typeof input.description === 'string' ? input.description.slice(0, 5000) : undefined;
+  const controls = typeof input.controls === 'string' ? input.controls.slice(0, 1000) : undefined;
   const translations = input.listing_translations && typeof input.listing_translations === 'object'
     ? Object.values(input.listing_translations as Record<string, Record<string, unknown> | null>).flatMap((v) => (v ? Object.values(v).filter((x) => typeof x === 'string') : [])).join(' · ') : undefined;
-  await guardListing(env, p, { title, tagline, description, translations });
+  await guardListing(env, p, { title, tagline, description, controls, translations });
   put('updated_at', now());
   // listing_i18n is merged per language from what p held: written only while it still holds that
   const i18n = input.listing_translations !== undefined;

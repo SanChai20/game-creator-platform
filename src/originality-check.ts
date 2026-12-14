@@ -3,9 +3,11 @@
 // before this one). Code everyone starts from (templates, kits, libraries) is ignored. Clear copies and uploads
 // that are not games fail the check; Workers AI's decision models (Clef) are asked only about borderline cases, under a daily cap.
 import { recordContentEvent } from './risk';
+import { hasMark, setMark } from './auth';
 import { AppError, type Env, type Project, type Version } from './env';
 import { ensureVersionMeta, logEvent, verKey } from './projects';
 import { getSettings } from './settings';
+import { moneyAlertMail } from './mail';
 import { aiDecide, type Question } from './ai';
 import { dayOf, now, parseJson, sha256 } from './util';
 // @ts-ignore plain JS modules
@@ -276,7 +278,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
   if (!report.ok || (!s.dup_check && !s.content_check)) return;
   const t0 = Date.now();
   const me = await printVersion(env, p, { ...v, report: JSON.stringify(report) });
-  const listing = { title: p.title, tagline: p.tagline, description: p.description.slice(0, 400), tags: parseJson(p.tags, []) };
+  const listing = { title: p.title, tagline: p.tagline, description: p.description.slice(0, 400), controls: p.controls, tags: parseJson(p.tags, []) };
   const checks: { id: string; ok: boolean; label: string; detail: string; hint: string }[] = [];
   const flag = (c: typeof checks[number]) => checks.push(c);
 
@@ -309,6 +311,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
   // 3. content and conduct: content never allowed, undeclared adult content, miners, password forms, hidden servers.
   //    The review looks at frames taken while the game was played and compares what it saw with the declared content.
   let content: any = null;
+  let moderatedOk = !s.content_check;
   if (s.content_check) {
     const ai = (await aiBudget(env, 'content_review')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review') : null;
     const declared = await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null);
@@ -319,6 +322,9 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
       checks.push(s.content_block ? { id: 'content', ok: false, label: 'Content review', detail: content.reason, hint: 'Deploy the preview again in a few minutes.' }
         : { id: 'content', ok: true, label: 'Content review', detail: `Warning: ${content.reason}`, hint: '' });
       console.error('content review unavailable', p.id, v.n);
+      await alertAiUnavailable(env, 'alert:ai_unavail:version', 'AI content review unavailable for version check', [
+        `Version ${v.n} of "${p.title}" (${p.id}, /g/${p.slug}) could not be reviewed by AI: ${content.reason}`,
+      ]);
     } else if (!content.ok) {
       const c = { id: 'content', ok: false, label: content.undeclared ? 'Content is declared' : 'Safe for players', detail: content.reason, hint: content.undeclared
         ? 'Mature games are allowed, but what players see must be declared, and explicit sexual content is never allowed. Declare it with game_metadata (action "declare", content: sexual "suggestive" | "nudity" (non-sexual nudity only), violence "realistic" | "graphic", blood, adult_themes), then deploy a new preview: the game is listed as 18+, its cover is blurred and players confirm before it starts. If the review saw something the game does not show, change what the listing and screens show, then deploy again.'
@@ -327,7 +333,43 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
       checks.push(c);
       await logEvent(env, p.id, 'content_flagged', `${content.category}: ${content.reason}`.slice(0, 300), v.n, 'content');
       await recordContentEvent(env, p.id, v.n, 'refused', content.category).catch((e) => console.error('risk content event failed', (e as Error).message));
+      await moneyAlertMail(env, `Content flagged on version ${v.n}: ${p.title}`, [
+        `Version ${v.n} of "${p.title}" (${p.id}, /g/${p.slug}) was refused by content review.`,
+        `Category: ${content.category || 'unknown'}`,
+        `Reason: ${content.reason || ''}`,
+      ]).catch(() => 0);
     } else checks.push({ id: 'content', ok: true, label: 'Safe for players', detail: content.by === 'ai' ? `Reviewed from ${content.ai?.frames || 0} frame(s) of the game in play: nothing disallowed, and nothing beyond the declared content.` : 'Rule check: nothing disallowed found (the AI review was not available).', hint: '' });
+
+    const textRes = await moderateListingText(
+      env,
+      p,
+      s,
+      { title: p.title, tagline: p.tagline, description: p.description, controls: p.controls },
+      i18nTexts(p.listing_i18n),
+      declared,
+      v.n,
+      'alert:ai_unavail:version',
+    );
+    if (textRes.err) {
+      checks.push({
+        id: 'content',
+        ok: false,
+        label: textRes.err.code === 'listing_review_unavailable' ? 'Content review' : 'Safe for players',
+        detail: textRes.err.reason,
+        hint: textRes.err.code === 'listing_review_unavailable' ? 'Deploy the preview again in a few minutes.' : 'Update the game listing and translations, then deploy again.',
+      });
+    }
+    const mediaRes = await moderateStoredCovers(env, p, s, declared, v.n);
+    if (mediaRes.err) {
+      checks.push({
+        id: 'content',
+        ok: false,
+        label: mediaRes.err.code === 'cover_review_unavailable' ? 'Content review' : 'Safe for players',
+        detail: mediaRes.err.reason,
+        hint: mediaRes.err.code === 'cover_review_unavailable' ? 'Deploy the preview again in a few minutes.' : 'Replace the flagged cover or portrait, then deploy again.',
+      });
+    }
+    moderatedOk = contentAiConfigured(env, s) && s.content_block && !!content?.ok && content.category !== 'review_unavailable' && textRes.clean && mediaRes.clean;
   }
 
   const failed = checks.filter((c) => !c.ok && c.id !== 'content');
@@ -336,9 +378,212 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
     report.warnings = [...(report.warnings || []), ...failed.map((c) => `${c.label}: ${c.detail}`)];
   }
   report.checks = [...(report.checks || []), ...checks];
-  report.originality = { matches: matches.slice(0, 3).map(({ listing: _l, project_id: _p, ...m }) => m), game: g.verdict, ai: { judge: judged?.verdict || null, judge_p: judged?.probabilities || null, judge_model: judged?.model || null, judge_final: judged?.final ?? null, content: content?.ai?.probabilities || null }, ms: Date.now() - t0 };
+  const digest = await listingDigest(p);
+  report.originality = {
+    matches: matches.slice(0, 3).map(({ listing: _l, project_id: _p, ...m }) => m),
+    game: g.verdict,
+    ai: { judge: judged?.verdict || null, judge_p: judged?.probabilities || null, judge_model: judged?.model || null, judge_final: judged?.final ?? null, content: content?.ai?.probabilities || null },
+    listing_hash: digest,
+    ...(moderatedOk ? { moderated_listing_hash: digest } : {}),
+    ms: Date.now() - t0,
+  };
   report.content = content ? { ok: content.ok, category: content.category, undeclared: !!content.undeclared, by: content.by, sexual: content.ai?.sexual || null, violence: content.ai?.violence || null, frames: content.ai?.frames || 0 } : null;
   if (report.checks.some((c: any) => !c.ok)) { report.ok = false; report.summary = `Not publishable: ${report.checks.filter((c: any) => !c.ok).map((c: any) => c.label.toLowerCase()).join('; ')}.`; }
+}
+
+export async function listingDigest(p: Pick<Project, 'title' | 'tagline' | 'description' | 'controls' | 'listing_i18n' | 'cover_key' | 'portrait_key' | 'cover_video_key'>): Promise<string> {
+  return sha256(JSON.stringify({
+    title: p.title ?? '',
+    tagline: p.tagline ?? '',
+    description: p.description ?? '',
+    controls: p.controls ?? '',
+    listing_i18n: p.listing_i18n ?? '{}',
+    cover_key: p.cover_key ?? null,
+    portrait_key: p.portrait_key ?? null,
+    cover_video_key: p.cover_video_key ?? null,
+  }));
+}
+
+async function alertAiUnavailable(env: Env, key: string, subject: string, lines: string[]): Promise<void> {
+  try {
+    if (await hasMark(env, key)) return;
+    await setMark(env, key, 3600);
+  } catch { /* best effort dedupe */ }
+  await moneyAlertMail(env, subject, lines).catch(() => 0);
+}
+
+function i18nTexts(listingI18n: string | null | undefined): string {
+  const tr = parseJson<Record<string, Record<string, unknown>>>(listingI18n || '{}', {});
+  return Object.values(tr)
+    .flatMap((v) => (v && typeof v === 'object' ? (['title', 'tagline', 'description', 'controls'] as const).map((f) => typeof v[f] === 'string' ? v[f] : '').filter(Boolean) : []))
+    .join(' · ');
+}
+
+function listingMediaKeys(p: Pick<Project, 'cover_key' | 'portrait_key' | 'listing_i18n'>): { label: string; key: string }[] {
+  const out: { label: string; key: string }[] = [];
+  const seen = new Set<string>();
+  const add = (label: string, key: unknown) => {
+    if (typeof key === 'string' && key && !seen.has(key)) { seen.add(key); out.push({ label, key }); }
+  };
+  add('main', p.cover_key);
+  add('main portrait', p.portrait_key);
+  const tr = parseJson<Record<string, Record<string, unknown>>>(p.listing_i18n || '{}', {});
+  for (const [lang, v] of Object.entries(tr)) {
+    if (!v || typeof v !== 'object') continue;
+    add(lang, v.cover_key);
+    add(`${lang} portrait`, v.portrait_key);
+  }
+  return out;
+}
+
+function textChunks(text: string, size = 1400): string[] {
+  const s = text.trim();
+  if (!s) return [''];
+  const out: string[] = [];
+  for (let i = 0; i < s.length; i += size) out.push(s.slice(i, i + size));
+  return out;
+}
+
+type ModerationResult = { err: { status: number; code: string; reason: string } | null; clean: boolean };
+
+async function moderateListingText(
+  env: Env,
+  p: Project,
+  s: Awaited<ReturnType<typeof getSettings>>,
+  listing: { title: string; tagline: string; description: string; controls?: string },
+  translations: string,
+  declared: unknown,
+  version: number | null,
+  alertKey: string,
+): Promise<ModerationResult> {
+  let clean = true;
+  const fullText = [listing.title, listing.tagline, listing.description, listing.controls, translations].filter(Boolean).join(' · ');
+  const cr = contentRules(fullText, declared as any) as { reason?: string; category?: string } | null;
+  if (cr?.reason) {
+    await logEvent(env, p.id, 'content_flagged', `listing: ${cr.category}: ${cr.reason}`.slice(0, 300), version, 'content');
+    await recordContentEvent(env, p.id, version, p.status === 'live' ? 'live_refused' : 'refused', cr.category).catch((e) => console.error('risk content event failed', (e as Error).message));
+    await moneyAlertMail(env, `Content flagged on listing: ${p.title}`, [
+      `Listing for "${p.title}" (${p.id}, /g/${p.slug}) was refused by content rules.`,
+      `Category: ${cr.category || 'unknown'}`,
+      `Reason: ${cr.reason}`,
+    ]).catch(() => 0);
+    clean = false;
+    if (s.content_block) return { err: { status: 409, code: 'listing_refused', reason: cr.reason }, clean: false };
+  }
+  if (!contentAiConfigured(env, s)) return { err: null, clean };
+  const extraText = [listing.controls, translations].filter(Boolean).join(' · ');
+  for (const chunk of textChunks(extraText, 1400)) {
+    const ai = (await aiBudget(env, 'content_review'))
+      ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review')
+      : null;
+    const ar = await contentCheck({
+      listing,
+      pageText: chunk,
+      content: declared,
+      ai,
+      threshold: s.content_ai_threshold / 100,
+      matureAllowed: s.mature_allowed,
+      aiRequired: true,
+    });
+    if (!ar.ok && ar.category !== 'review_unavailable') {
+      await logEvent(env, p.id, 'content_flagged', `listing: ${ar.category}: ${ar.reason}`.slice(0, 300), version, 'content');
+      await recordContentEvent(env, p.id, version, p.status === 'live' ? 'live_refused' : 'refused', ar.category).catch((e) => console.error('risk content event failed', (e as Error).message));
+      await moneyAlertMail(env, `Content flagged on listing: ${p.title}`, [
+        `Listing for "${p.title}" (${p.id}, /g/${p.slug}) was refused by content review.`,
+        `Category: ${ar.category || 'unknown'}`,
+        `Reason: ${ar.reason || ''}`,
+      ]).catch(() => 0);
+      clean = false;
+      if (s.content_block) return { err: { status: 409, code: 'listing_refused', reason: ar.reason }, clean: false };
+      continue;
+    }
+    if (ar.category === 'review_unavailable' || !ai) {
+      await alertAiUnavailable(env, alertKey, 'AI content review unavailable for listing', [
+        `Listing for "${p.title}" (${p.id}, /g/${p.slug}) could not be reviewed: ${ar.reason || 'AI budget exhausted or unavailable'}.`,
+      ]);
+      clean = false;
+      if (s.content_block) return { err: { status: 503, code: 'listing_review_unavailable', reason: ar.reason || 'Content review unavailable.' }, clean: false };
+    }
+  }
+  return { err: null, clean };
+}
+
+async function moderateStoredCovers(
+  env: Env,
+  p: Project,
+  s: Awaited<ReturnType<typeof getSettings>>,
+  declared: unknown,
+  version: number | null,
+): Promise<ModerationResult> {
+  if (!env.FILES) return { err: null, clean: true };
+  const aiRequired = contentAiConfigured(env, s);
+  let clean = true;
+  for (const { label, key } of listingMediaKeys(p)) {
+    const obj = await env.FILES.get(key);
+    if (!obj) continue;
+    const objSize = (obj as { size?: unknown }).size;
+    if (typeof objSize === 'number' && objSize > 2 * 1024 * 1024) {
+      await logEvent(env, p.id, 'cover_unreviewed', `Cover (${label}) exceeds 2 MB limit and was not buffered`, version, 'content').catch(() => {});
+      await alertAiUnavailable(env, 'alert:ai_unavail:cover', 'AI content review unavailable for cover', [
+        `Cover (${label}) for "${p.title}" (${p.id}, /g/${p.slug}) exceeds 2 MB and could not be reviewed.`,
+      ]);
+      clean = false;
+      if (aiRequired && s.content_block) return { err: { status: 409, code: 'cover_refused', reason: `The ${label} cover exceeds 2 MB.` }, clean: false };
+      continue;
+    }
+    const bytes = new Uint8Array(await obj.arrayBuffer());
+    if (!bytes.length || bytes.length > 2 * 1024 * 1024) {
+      await logEvent(env, p.id, 'cover_unreviewed', `Cover (${label}) is empty or exceeds 2 MB`, version, 'content').catch(() => {});
+      await alertAiUnavailable(env, 'alert:ai_unavail:cover', 'AI content review unavailable for cover', [
+        `Cover (${label}) for "${p.title}" (${p.id}, /g/${p.slug}) is empty or exceeds 2 MB and could not be reviewed.`,
+      ]);
+      clean = false;
+      if (aiRequired && s.content_block) return { err: { status: 409, code: 'cover_refused', reason: `The ${label} cover is empty or exceeds 2 MB.` }, clean: false };
+      continue;
+    }
+    const ai = (await aiBudget(env, 'content_cover'))
+      ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_cover')
+      : null;
+    if (!ai) {
+      await logEvent(env, p.id, 'cover_unreviewed', `Cover (${label}) could not be reviewed with no content review available`, version, 'content').catch(() => {});
+      await alertAiUnavailable(env, 'alert:ai_unavail:cover', 'AI content review unavailable for cover', [
+        `Cover (${label}) for "${p.title}" (${p.id}, /g/${p.slug}) could not be reviewed: AI budget exhausted or unavailable.`,
+      ]);
+      clean = false;
+      if (aiRequired && s.content_block) return { err: { status: 503, code: 'cover_review_unavailable', reason: `The ${label} cover could not be reviewed right now. Try again tomorrow.` }, clean: false };
+      continue;
+    }
+    const r = await contentCheck({
+      listing: { title: p.title, tagline: p.tagline, description: p.description },
+      shot: bytes,
+      content: declared,
+      ai,
+      threshold: s.content_ai_threshold / 100,
+      matureAllowed: s.mature_allowed,
+      aiRequired,
+    });
+    if (r.category === 'review_unavailable') {
+      await logEvent(env, p.id, 'cover_unreviewed', `Cover (${label}) content review unavailable: ${r.reason}`.slice(0, 300), version, 'content').catch(() => {});
+      await alertAiUnavailable(env, 'alert:ai_unavail:cover', 'AI content review unavailable for cover', [
+        `Cover (${label}) for "${p.title}" (${p.id}, /g/${p.slug}) could not be reviewed: ${r.reason}`,
+      ]);
+      clean = false;
+      if (aiRequired && s.content_block) return { err: { status: 503, code: 'cover_review_unavailable', reason: r.reason }, clean: false };
+      continue;
+    }
+    if (!r.ok) {
+      await logEvent(env, p.id, 'content_flagged', `cover (${label}): ${r.category}: ${r.reason}`.slice(0, 300), version, 'content');
+      await recordContentEvent(env, p.id, version, p.status === 'live' ? 'live_refused' : 'refused', r.category).catch((e) => console.error('risk content event failed', (e as Error).message));
+      await moneyAlertMail(env, `Content flagged on cover: ${p.title}`, [
+        `Cover (${label}) for "${p.title}" (${p.id}, /g/${p.slug}) was refused by content review.`,
+        `Category: ${r.category || 'unknown'}`,
+        `Reason: ${r.reason || ''}`,
+      ]).catch(() => 0);
+      clean = false;
+      if (s.content_block) return { err: { status: 409, code: 'cover_refused', reason: `${label} cover: ${r.reason}` }, clean: false };
+    }
+  }
+  return { err: null, clean };
 }
 
 /**
@@ -349,12 +594,52 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
 export async function publishGate(env: Env, p: Project, v: Version): Promise<string | null> {
   const s = await getSettings(env);
   const report = parseJson<Record<string, any>>(v.report, {});
+  const declared = s.content_check ? await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null) : null;
+  const hash = await listingDigest(p);
   if (!report.originality && (s.dup_check || s.content_check)) {
-    const r = { ...report, ok: true, checks: [] as any[], notes: [...(report.notes || [])] };
+    const r: Record<string, any> = { ...report, ok: true, checks: [] as any[], notes: [...(report.notes || [])] };
     await originalityCheck(env, p, v, r);
     const bad = r.checks.filter((c: any) => !c.ok);
     if (bad.length) return `Version ${v.n} cannot be published: ${bad.map((c: any) => `${c.label.toLowerCase()}: ${c.detail}`).join(' ')}`;
+    if (s.content_check && r.originality?.moderated_listing_hash !== hash) {
+      const textRes = await moderateListingText(
+        env,
+        p,
+        s,
+        { title: p.title, tagline: p.tagline, description: p.description, controls: p.controls },
+        i18nTexts(p.listing_i18n),
+        declared,
+        v.n,
+        'alert:ai_unavail:listing',
+      );
+      if (textRes.err) return `Version ${v.n} cannot be published: ${textRes.err.reason}`;
+      const mediaRes = await moderateStoredCovers(env, p, s, declared, v.n);
+      if (mediaRes.err) return `Version ${v.n} cannot be published: ${mediaRes.err.reason}`;
+    }
     if (!s.dup_block) return null;
+  } else if (report.originality && (s.dup_check || s.content_check)) {
+    if (s.content_check && report.originality.moderated_listing_hash !== hash) {
+      const textRes = await moderateListingText(
+        env,
+        p,
+        s,
+        { title: p.title, tagline: p.tagline, description: p.description, controls: p.controls },
+        i18nTexts(p.listing_i18n),
+        declared,
+        v.n,
+        'alert:ai_unavail:listing',
+      );
+      if (textRes.err) return `Version ${v.n} cannot be published: ${textRes.err.reason}`;
+      const mediaRes = await moderateStoredCovers(env, p, s, declared, v.n);
+      if (mediaRes.err) return `Version ${v.n} cannot be published: ${mediaRes.err.reason}`;
+    }
+    if (report.originality.listing_hash !== hash && s.dup_check && s.dup_block) {
+      const keys = identityKeys({ title: p.title, tagline: '', names: [], look: null }).strong;
+      if (keys.length) {
+        const other = await env.DB.prepare(`SELECT p.title, p.slug FROM id_index i CROSS JOIN projects p ON p.id = i.project_id AND p.live_version = i.version AND p.status = 'live' AND p.owner_id != ? WHERE i.h IN (${keys.map(() => '?').join(',')}) LIMIT 1`).bind(p.owner_id, ...keys).first<{ title: string; slug: string }>();
+        if (other) return `Version ${v.n} cannot be published: another creator's live game is already called "${other.title}" (/g/${other.slug}). Give this game a title of its own.`;
+      }
+    }
   }
   if (!s.dup_check || !s.dup_block) return null;
   const row = await env.DB.prepare('SELECT * FROM fingerprints WHERE project_id = ? AND version = ? AND algo = ?').bind(p.id, v.n, PRINTS_VERSION).first<any>();
@@ -365,30 +650,59 @@ export async function publishGate(env: Env, p: Project, v: Version): Promise<str
   return top && top.verdict === 'copy' ? `Version ${v.n} matches "${top.title}" (/g/${top.slug}) by another creator: ${matchedText(top)}.${namesText(top)} Publishing copies of other creators' games is not allowed: give it its own title, tagline and names, and your own code and look.` : null;
 }
 
-// ---- a live game's listing, changed after release (audit H5) ----------------------------------------------------------
+// ---- a live or coming-soon game's listing, changed after release or announcement (audit H5) ----------------------------
 // The release gate checks a version's listing when it goes live. A listing changed later (title, tagline, description,
-// a cover) is checked here before it is stored: the content rules on the text, the title against other creators' live
-// games, and the cover by the content review when AI is available (otherwise it is logged for the admins to look at).
-const playedOnce = (p: Pick<Project, 'live_version' | 'published_at'>) => !!(p.live_version || (p as any).published_at);
+// a cover) is checked here before it is stored: the content rules and Clef AI on the text, the title against other
+// creators' live games, and the cover by the content review when AI is available (otherwise it is logged for the admins).
+export const shouldModerateListing = (p: Pick<Project, 'live_version' | 'published_at' | 'coming_soon_at'>) =>
+  !!(p.live_version || (p as any).published_at || (p as any).coming_soon_at);
 export async function liveDeclared(env: Env, p: Project) {
   const v = p.live_version ? await env.DB.prepare('SELECT * FROM versions WHERE project_id = ? AND n = ?').bind(p.id, p.live_version).first<Version>() : null;
   return v ? await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null) : null;
 }
-export interface ListingText { title?: string; tagline?: string; description?: string; translations?: string }
-/** Throws when the new listing text of a released game breaks the content rules or takes another live game's title. */
+export async function moderateListingBeforeComingSoon(env: Env, p: Project): Promise<void> {
+  const s = await getSettings(env);
+  if (!s.content_check) return;
+  const declared = await liveDeclared(env, p);
+  const textRes = await moderateListingText(
+    env,
+    p,
+    s,
+    { title: p.title, tagline: p.tagline, description: p.description, controls: p.controls },
+    i18nTexts(p.listing_i18n),
+    declared,
+    p.live_version ?? null,
+    'alert:ai_unavail:listing',
+  );
+  if (textRes.err) {
+    if (textRes.err.code === 'listing_review_unavailable') throw new AppError(503, 'This listing could not be reviewed right now, so the coming soon page was not put up. Try again later.', 'listing_review_unavailable');
+    throw new AppError(409, `This coming soon page could not go up: ${textRes.err.reason}`, 'listing_refused');
+  }
+  const mediaRes = await moderateStoredCovers(env, p, s, declared, p.live_version ?? null);
+  if (mediaRes.err) throw new AppError(mediaRes.err.status, mediaRes.err.code === 'cover_review_unavailable' ? mediaRes.err.reason : `This coming soon page could not go up: ${mediaRes.err.reason}`, mediaRes.err.code);
+}
+export interface ListingText { title?: string; tagline?: string; description?: string; controls?: string; translations?: string }
+/** Throws when the new listing text of a released or coming-soon game breaks content rules/AI or takes another live game's title. */
 export async function guardListing(env: Env, p: Project, next: ListingText): Promise<void> {
-  if (!playedOnce(p)) return;
-  const changed: string[] = (['title', 'tagline', 'description'] as const).filter((k) => next[k] !== undefined && next[k] !== (p as any)[k]);
+  if (!shouldModerateListing(p)) return;
+  const changed: string[] = (['title', 'tagline', 'description', 'controls'] as const).filter((k) => next[k] !== undefined && next[k] !== (p as any)[k]);
   if (next.translations) changed.push('listing_translations');
   if (!changed.length) return;
   const s = await getSettings(env);
-  const text = [next.title ?? p.title, next.tagline ?? p.tagline, next.description ?? p.description, next.translations].filter(Boolean).join(' · ');
   if (s.content_check) {
-    const r = contentRules(text, (await liveDeclared(env, p)) as any) as { reason?: string; category?: string } | null;
-    if (r?.reason) {
-      await logEvent(env, p.id, 'content_flagged', `listing: ${r.category}: ${r.reason}`.slice(0, 300), p.live_version ?? null, 'content');
-      await recordContentEvent(env, p.id, p.live_version ?? null, 'refused', r.category).catch((e) => console.error('risk content event failed', (e as Error).message));
-      throw new AppError(409, `This listing change was not saved: ${r.reason} A live game's listing follows the same content rules as a release.`, 'listing_refused');
+    const res = await moderateListingText(
+      env,
+      p,
+      s,
+      { title: next.title ?? p.title, tagline: next.tagline ?? p.tagline, description: next.description ?? p.description, controls: next.controls ?? p.controls },
+      next.translations || '',
+      await liveDeclared(env, p),
+      p.live_version ?? null,
+      'alert:ai_unavail:listing',
+    );
+    if (res.err) {
+      if (res.err.code === 'listing_review_unavailable') throw new AppError(503, 'This listing could not be reviewed right now, so it was not saved. Try again later.', 'listing_review_unavailable');
+      throw new AppError(409, `This listing change was not saved: ${res.err.reason} A live game's listing follows the same content rules as a release.`, 'listing_refused');
     }
   }
   if (next.title !== undefined && next.title !== p.title && s.dup_check) {
@@ -411,23 +725,40 @@ export async function reindexTitle(env: Env, before: Pick<Project, 'id' | 'title
   for (const h of add) st.push(env.DB.prepare('INSERT OR IGNORE INTO id_index (h, project_id, version) VALUES (?, ?, ?)').bind(h, before.id, before.live_version));
   if (st.length) await env.DB.batch(st).catch((e) => console.error('identity reindex failed', before.id, String(e)));
 }
-/** Throws when a released game's new cover is refused by the content review. Without AI it is logged for the admins. */
+/** Throws when a released or coming-soon game's new cover is refused by the content review. Without AI it is logged for the admins. */
 export async function guardCover(env: Env, p: Project, bytes: Uint8Array, lang = 'main'): Promise<void> {
-  if (!playedOnce(p)) return;
+  if (!shouldModerateListing(p)) return;
   const s = await getSettings(env);
   if (!s.content_check) return;
+  const aiRequired = contentAiConfigured(env, s);
   const ai = (await aiBudget(env, 'content_cover')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_cover') : null;
   if (!ai) {
     await logEvent(env, p.id, 'cover_unreviewed', `Cover (${lang}) changed after release with no content review available`, p.live_version ?? null, 'content').catch(() => {});
+    await alertAiUnavailable(env, 'alert:ai_unavail:cover', 'AI content review unavailable for cover', [
+      `Cover (${lang}) for "${p.title}" (${p.id}, /g/${p.slug}) could not be reviewed: AI budget exhausted or unavailable.`,
+    ]);
     // the review is meant to run but today's budget is used up: the cover of a released game waits (audit R19 re-review);
     // the live cover stays as it is
-    if (contentAiConfigured(env, s) && s.content_block) throw new AppError(503, 'This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again tomorrow.', 'cover_review_unavailable');
+    if (aiRequired && s.content_block) throw new AppError(503, 'This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again tomorrow.', 'cover_review_unavailable');
     return;
   }
-  const r = await contentCheck({ listing: { title: p.title, tagline: p.tagline, description: p.description }, shot: bytes, content: await liveDeclared(env, p), ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed });
-  if (!r.ok && s.content_block) {
+  const r = await contentCheck({ listing: { title: p.title, tagline: p.tagline, description: p.description }, shot: bytes, content: await liveDeclared(env, p), ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed, aiRequired });
+  if (r.category === 'review_unavailable') {
+    await logEvent(env, p.id, 'cover_unreviewed', `Cover (${lang}) changed with content review unavailable: ${r.reason}`.slice(0, 300), p.live_version ?? null, 'content').catch(() => {});
+    await alertAiUnavailable(env, 'alert:ai_unavail:cover', 'AI content review unavailable for cover', [
+      `Cover (${lang}) for "${p.title}" (${p.id}, /g/${p.slug}) could not be reviewed: ${r.reason}`,
+    ]);
+    if (aiRequired && s.content_block) throw new AppError(503, 'This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again later.', 'cover_review_unavailable');
+    return;
+  }
+  if (!r.ok) {
     await logEvent(env, p.id, 'content_flagged', `cover (${lang}): ${r.category}: ${r.reason}`.slice(0, 300), p.live_version ?? null, 'content');
-    await recordContentEvent(env, p.id, p.live_version ?? null, 'refused', r.category).catch((e) => console.error('risk content event failed', (e as Error).message));
-    throw new AppError(409, `This cover was not saved: ${r.reason}`, 'cover_refused');
+    await recordContentEvent(env, p.id, p.live_version ?? null, p.status === 'live' ? 'live_refused' : 'refused', r.category).catch((e) => console.error('risk content event failed', (e as Error).message));
+    await moneyAlertMail(env, `Content flagged on cover: ${p.title}`, [
+      `Cover (${lang}) for "${p.title}" (${p.id}, /g/${p.slug}) was refused by content review.`,
+      `Category: ${r.category || 'unknown'}`,
+      `Reason: ${r.reason || ''}`,
+    ]).catch(() => 0);
+    if (s.content_block) throw new AppError(409, `This cover was not saved: ${r.reason}`, 'cover_refused');
   }
 }

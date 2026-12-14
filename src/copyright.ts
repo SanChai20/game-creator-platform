@@ -12,10 +12,12 @@
 //                   account (Users, suspend) in appropriate circumstances.
 //
 // Every step is written to copyright_log, which is never edited, besides the admin log every admin request goes to.
+import { underLimit } from './auth';
 import { AppError, bad, notFound, type Env, type Project } from './env';
+import { canonicalEmailKey } from './email-auth';
 import { getProject, logEvent } from './projects';
 import { undeployGame } from './deploy';
-import { sendMail } from './mail';
+import { sendMail, type MailPriority } from './mail';
 import { OPERATOR } from '../web/src/operator';
 import { now, rid } from './util';
 import { addBusinessDays, cleanNotice, counterText, noticeText, slugsIn, str, RESTORE_BUSINESS_DAYS, STRIKE_DAYS, STRIKE_LIMIT, STRIKE_STATUSES, type NoticeInput, type NoticeKind, type NoticeRow } from './copyright-core';
@@ -29,8 +31,8 @@ async function log(env: Env, noticeId: string, projectId: string | null, action:
 const originOf = (env: Env) => env.PUBLIC_ORIGIN || 'https://hearthcade.com';
 const policyUrl = (env: Env) => `${originOf(env)}/legal/copyright`;
 const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
-async function mail(env: Env, noticeId: string, projectId: string | null, to: string, subject: string, paras: string[], what: string) {
-  const ok = await sendMail(env, { to, subject, text: paras.join('\n\n'), html: paras.map((p) => `<p style="white-space:pre-wrap">${esc(p)}</p>`).join('') });
+async function mail(env: Env, noticeId: string, projectId: string | null, to: string, subject: string, paras: string[], what: string, priority: MailPriority = 'txn') {
+  const ok = await sendMail(env, { to, subject, text: paras.join('\n\n'), html: paras.map((p) => `<p style="white-space:pre-wrap">${esc(p)}</p>`).join('') }, { priority });
   await log(env, noticeId, projectId, ok ? 'emailed' : 'email_failed', `${what} (${to})`, 'system');
   return ok;
 }
@@ -59,12 +61,33 @@ export async function receiveNotice(env: Env, b: NoticeInput, who: { userId?: st
     await log(env, id, p?.id ?? null, 'received', (p ? `About "${p.title}" (${p.slug}).` : 'No game on the platform matched the addresses given.') + (targets.length > 1 ? ` One of ${targets.length} records for one notice: ${ids.length === 1 ? 'the first' : `with ${ids[0]}`}.` : ''), who.actor || 'sender');
   }
   const refs = targets.map((p, i) => p ? `${ids[i]} (${p.title})` : ids[i]).join(', ');
-  await mail(env, ids[0], games[0]?.id ?? null, n.email, `Copyright notice received (${ids[0]})`, [
-    `Hi ${n.name},`, ids.length > 1 ? `We received your notice of claimed copyright infringement. It names ${ids.length} games, and each has its own reference: ${refs}. Our copyright agent reviews them and writes to you at this address when each is decided.`
-      : `We received your notice of claimed copyright infringement. Its reference is ${ids[0]}. Our copyright agent reviews it and writes to you at this address when it is decided.`,
-    noticeText({ ...n, id: ids.join(', '), created_at: t }), `How we handle notices: ${policyUrl(env)}`, `— ${OPERATOR.name}, Copyright Agent`,
-  ], 'acknowledgement to the sender');
-  await mail(env, ids[0], games[0]?.id ?? null, OPERATOR.legalEmail, `New copyright notice ${ids[0]}${games.length ? `: ${games.map((g) => g.title).join(', ')}` : ''}`, [noticeText({ ...n, id: refs, created_at: t }), 'Decide it in the admin console under Reports, Copyright.'], 'note to the agent');
+  const canon = canonicalEmailKey(n.email);
+  const coolOk = await underLimit(env, 'copyrightcool:' + canon, 1, 60);
+  const perRecipientOk = coolOk && await underLimit(env, 'copyrightto:' + canon, 2, 86400);
+  const globalOk = await underLimit(env, 'copyright:all', 200, 86400);
+  if (perRecipientOk && globalOk) {
+    await mail(env, ids[0], games[0]?.id ?? null, n.email, `Copyright notice received (${ids[0]})`, [
+      'Hi,',
+      ids.length > 1
+        ? `We received your notice of claimed copyright infringement. References: ${ids.join(', ')}. Our copyright agent reviews them and writes to you at this address when each is decided.`
+        : `We received your notice of claimed copyright infringement. Reference: ${ids[0]}. Our copyright agent reviews it and writes to you at this address when it is decided.`,
+      `Received: ${new Date(t).toISOString()}`,
+      `How we handle notices: ${policyUrl(env)}`,
+      `— ${OPERATOR.name}, Copyright Agent`,
+    ], 'acknowledgement to the sender');
+  } else {
+    await log(env, ids[0], games[0]?.id ?? null, 'email_skipped', !perRecipientOk ? `Sender acknowledgement skipped by rate limit (${n.email}).` : `Sender acknowledgement skipped by daily global cap (${n.email}).`, 'system');
+  }
+  if (globalOk) {
+    await mail(env, ids[0], games[0]?.id ?? null, OPERATOR.legalEmail, `New copyright notice ${ids[0]}${games.length ? `: ${games.map((g) => g.title).join(', ')}` : ''}`, [noticeText({ ...n, id: refs, created_at: t }), 'Decide it in the admin console under Reports, Copyright.'], 'note to the agent', 'admin');
+  } else if (await underLimit(env, 'copyright:admin_overflow', 1, 3600)) {
+    await mail(env, ids[0], games[0]?.id ?? null, OPERATOR.legalEmail, 'Copyright notice email cap reached — check Admin queue', [
+      `Daily copyright email cap was reached (latest notice: ${ids[0]}). New notices are still stored in the database.`,
+      'Review pending notices in the admin console under Reports, Copyright.',
+    ], 'coalesced overflow alert to the agent', 'admin');
+  } else {
+    await log(env, ids[0], games[0]?.id ?? null, 'email_skipped', 'Agent alert coalesced under daily global cap.', 'system');
+  }
   return { id: ids[0], ids, project: games[0]?.slug ?? null, projects: games.map((g) => g.slug) };
 }
 

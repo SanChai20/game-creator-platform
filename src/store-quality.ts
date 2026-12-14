@@ -27,7 +27,7 @@ import { logEvent } from './projects';
 import { now } from './util';
 import { PRIOR_MEAN, PRIOR_N } from './rankings';
 import { closeShelfRequestsStmt, shelfRequestView } from './shelf-requests';
-import { severeReportAdminMail } from './mail';
+import { moneyAlertMail, severeReportAdminMail } from './mail';
 
 const DAY = 86400000, WEEK = 7 * DAY;
 const bayes = (p = '') => `((${p}rating_sum + ${PRIOR_MEAN * PRIOR_N}) * 1.0 / (${p}rating_count + ${PRIOR_N}))`;
@@ -282,14 +282,24 @@ const REPORT_HIDING = "('reports', 'admin')";
 const SEVERE_REASONS = new Set<string>(['phishing', 'malicious']);
 
 /** Hides the game once enough different players reported it. Returns the open count and the threshold. */
-export async function autoHide(env: Env, s: R, p: Pick<Project, 'id' | 'owner_id' | 'live_version'> & { hidden_at?: number | null }, t = now()): Promise<{ open: number; threshold: number | null; hidden: boolean }> {
+export async function autoHide(env: Env, s: R, p: Pick<Project, 'id' | 'owner_id' | 'live_version'> & { hidden_at?: number | null; title?: string; slug?: string }, t = now()): Promise<{ open: number; threshold: number | null; hidden: boolean }> {
   const row = await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM game_reports WHERE project_id = ?1 AND status = 'open') AS open,
-      (SELECT COUNT(*) FROM player_games WHERE project_id = ?1 AND user_id != ?2) AS players, (SELECT hidden_at FROM projects WHERE id = ?1) AS hidden_at`).bind(p.id, p.owner_id).first<{ open: number; players: number; hidden_at: number | null }>();
+      (SELECT COUNT(*) FROM player_games WHERE project_id = ?1 AND user_id != ?2) AS players,
+      (SELECT hidden_at FROM projects WHERE id = ?1) AS hidden_at,
+      (SELECT title FROM projects WHERE id = ?1) AS title,
+      (SELECT slug FROM projects WHERE id = ?1) AS slug`).bind(p.id, p.owner_id).first<{ open: number; players: number; hidden_at: number | null; title: string | null; slug: string | null }>();
   const open = row?.open || 0, th = hideThreshold(s, row?.players || 0);
   if (row?.hidden_at) return { open, threshold: Number.isFinite(th) ? th : null, hidden: true };
   if (open < th) return { open, threshold: Number.isFinite(th) ? th : null, hidden: false };
   const r = await env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'reports' WHERE id = ? AND hidden_at IS NULL").bind(t, p.id).run();
-  if (r.meta.changes) await logEvent(env, p.id, 'auto_hidden', `Hidden from the store: ${open} players reported it. It stays playable by its link, and comes back by itself when a new version goes live (or when a platform admin reviews the reports).`, p.live_version ?? null, 'system');
+  if (r.meta.changes) {
+    await logEvent(env, p.id, 'auto_hidden', `Hidden from the store: ${open} players reported it. It stays playable by its link, and comes back by itself when a new version goes live (or when a platform admin reviews the reports).`, p.live_version ?? null, 'system');
+    const title = row?.title || p.title || p.id, slug = row?.slug || p.slug || p.id;
+    await moneyAlertMail(env, `Game auto-hidden by reports: ${title}`, [
+      `"${title}" (${p.id}, /g/${slug}) was automatically hidden from the store after reaching ${open} open player reports (threshold: ${th}).`,
+      'Review the reports in Admin (/games).',
+    ]).catch(() => 0);
+  }
   return { open, threshold: th, hidden: true };
 }
 

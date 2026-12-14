@@ -192,3 +192,26 @@ test('the creator and their agent are told where the game stands', async () => {
   const text = Q.storeText(st, false);
   assert.match(text, /Once live it starts on the New shelf/); assert.match(text, /0 of 3/);
 });
+
+test('PR-0E: autoHide sends immediate moneyAlertMail once when auto-hidden and does not spam when already hidden', async () => {
+  const { db, env } = world();
+  db.sql.prepare("UPDATE users SET email = 'adm@x.test' WHERE id = 'adm'").run();
+  const sent = [];
+  env.EMAIL = { send: async (m) => { sent.push(m); return { messageId: 'm_' + sent.length }; } };
+  env.PUBLIC_ORIGIN = 'https://hearthcade.test';
+  const id = game(db, { live: 1 });
+  const p = row(db, id);
+  players(db, id, Array.from({ length: 10 }, () => [100, 1, 0]));
+  for (let i = 0; i < 4; i++) await Q.fileReport(env, S, p, 'p' + i, 'broken', '', T);
+  assert.equal(sent.length, 0, 'not yet at threshold');
+
+  // 5th report triggers autoHide (r.meta.changes > 0)
+  const r = await Q.fileReport(env, S, p, 'p4', 'broken', '', T);
+  assert.equal(r.hidden, true);
+  assert.equal(sent.filter((m) => m.to === 'adm@x.test').length, 1, 'admins alerted immediately on auto-hide');
+
+  // Subsequent autoHide calls when already hidden must not spam admins
+  const r2 = await Q.autoHide(env, S, row(db, id), T + 1000);
+  assert.equal(r2.hidden, true);
+  assert.equal(sent.filter((m) => m.to === 'adm@x.test').length, 1, 'no duplicate alert when already hidden');
+});

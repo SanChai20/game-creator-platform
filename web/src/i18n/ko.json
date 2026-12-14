@@ -6992,5 +6992,11 @@
   "Payout record": "지급 기록",
   "For Alipay, you can receive at most 300,000 CNY a year from us. About {max} is left this year; withdraw that much or less.": "Alipay로는 당사로부터 연간 최대 300,000위안까지 받을 수 있습니다. 올해 남은 금액은 약 {max}이며, 그 이하로 출금하세요.",
   "There is no record for this withdrawal yet. A record is available once it has been sent.": "이 출금의 기록은 아직 없습니다. 송금된 후에 받을 수 있습니다.",
-  "This game is no longer sold, but you own it and can keep playing.": "이 게임은 더 이상 판매되지 않지만, 이미 보유하고 있어 계속 플레이할 수 있습니다."
+  "This game is no longer sold, but you own it and can keep playing.": "이 게임은 더 이상 판매되지 않지만, 이미 보유하고 있어 계속 플레이할 수 있습니다.",
+  "This listing could not be reviewed right now, so it was not saved. Try again later.": "지금은 이 스토어 페이지를 검토할 수 없어 저장하지 않았습니다. 나중에 다시 시도해 주세요.",
+  "This coming soon page could not go up: {reason}": "이 곧 출시 페이지를 올릴 수 없습니다: {reason}",
+  "This listing could not be reviewed right now, so the coming soon page was not put up. Try again later.": "지금은 이 스토어 페이지를 검토할 수 없어 곧 출시 페이지를 올리지 못했습니다. 나중에 다시 시도해 주세요.",
+  "This cover could not be reviewed right now, so it was not saved. The current cover stays. Try again later.": "지금은 이 커버를 검토할 수 없어 저장하지 않았습니다. 현재 커버는 그대로 유지됩니다. 나중에 다시 시도해 주세요.",
+  "Please complete the human verification challenge.": "자동 입력 방지 확인을 완료해 주세요.",
+  "Verification challenge failed. Please try again.": "확인에 실패했습니다. 다시 시도해 주세요."
 }

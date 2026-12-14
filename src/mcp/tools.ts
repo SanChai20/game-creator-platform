@@ -75,7 +75,7 @@ export { WEB_ONLY } from '../web-only.js';
 import { WEB_ONLY } from '../web-only.js';
 import { COVER, PORTRAIT, checkCover, checkPortrait, coverRules, portraitRules } from '../cover-spec.js';
 import { MOTION, motionRules, removeCoverVideo, storeCoverVideo } from '../cover-motion';
-import { guardCover } from '../originality-check';
+import { guardCover, moderateListingBeforeComingSoon } from '../originality-check';
 import { AREAS, STANDARDS, checkStandards, findingLine, renderStandards, standardById, standardsIndex } from '../standards.js';
 import { SPLIT, deviceProblems } from '../platform-requirements.js';
 import { storeStatus, storeText } from '../store-quality';
@@ -1001,6 +1001,7 @@ export const TOOLS: Tool[] = [
       let comingSoon: Record<string, unknown> | undefined;
       if (soonIn !== undefined || noteIn !== undefined) {
         const before = await fresh(c, p.id), was = isComingSoon(before);
+        if (soonIn === true && !before.coming_soon_at && !announceIssues(before).length) await moderateListingBeforeComingSoon(c.env, before);
         try { await setComingSoon(c.env.DB, before, { on: typeof soonIn === 'boolean' ? soonIn : undefined, release_note: noteIn }); }
         catch (e) { if (e instanceof WishError) throw bad(e.message, announceIssues(before).map((i: { message: string }) => i.message).join(' ') || undefined); throw e; }
         const after = await fresh(c, p.id), on = isComingSoon(after);
