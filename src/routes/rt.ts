@@ -197,8 +197,11 @@ rt.post('/renew', async (c) => {
   if (tok.k !== 'player' && tok.k !== 'owner') throw new AppError(409, 'This session is not renewed.', 'not_renewable');
   const left = tok.x - Math.floor(now() / 1000);
   if (left > RENEW_WITHIN_S) return c.json({ token: null, expires_in: left });
-  const p = await env.DB.prepare('SELECT price_cents, owner_id, status FROM projects WHERE id = ?').bind(tok.g).first<{ price_cents: number; owner_id: string; status: string }>();
-  if (!p || (tok.e === 'live' && p.status !== 'live')) throw new AppError(409, 'This game is offline.', 'offline');
+  const p = await env.DB.prepare('SELECT price_cents, owner_id, status, owners_only, copyright_hold FROM projects WHERE id = ?').bind(tok.g).first<{ price_cents: number; owner_id: string; status: string; owners_only: number | null; copyright_hold: string | null }>();
+  // a game taken offline for its buyers only (a creator's own unlisting, a fixable takedown) keeps its buyers' sessions
+  // going, as starting one does (api.ts ownersOnly; AGENTS.md: buyers keep playing); ownership is checked below
+  const buyersOnly = !!p && p.status === 'offline' && !!p.owners_only && !p.copyright_hold && p.price_cents > 0 && tok.k === 'player';
+  if (!p || (tok.e === 'live' && p.status !== 'live' && !buyersOnly)) throw new AppError(409, 'This game is offline.', 'offline');
   // A preview session of a paid game is a playtest tester's (audit L7): it is renewed while their playtest is open, not
   // on ownership of the live game, which a tester does not need.
   if (tok.k === 'player' && p.price_cents > 0) {
@@ -207,6 +210,8 @@ rt.post('/renew', async (c) => {
       : await owns(env, tok.u, tok.g);
     if (!ok) throw new AppError(402, tok.e === 'preview' ? 'This playtest has closed.' : 'Buy the game to keep playing.', 'not_owned');
   }
+  // a renewal is proof the session is still running: refunds then never take an earlier "page left" as its end (list 3)
+  if (tok.k === 'player' && tok.e === 'live') await env.DB.prepare('UPDATE plays SET renewed_at = ? WHERE id = ? AND user_id = ?').bind(now(), tok.s, tok.u).run().catch(() => null);
   const life = isGuestId(tok.u) ? GUEST_SESSION_S : PLAY_SESSION_S, x = Math.floor(now() / 1000) + life;
   const token = await signPlayToken({ g: tok.g, e: tok.e, u: tok.u, n: tok.n, k: tok.k, s: tok.s, x, ...(tok.dbg ? { dbg: 1 } : {}) }, await playKey(env, tok.g, tok.e));
   return c.json({ token, expires_in: life });

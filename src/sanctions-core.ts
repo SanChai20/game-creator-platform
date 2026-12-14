@@ -31,6 +31,15 @@ export function normalize(s: string): string {
     .toLowerCase().replace(/&/g, ' and ').replace(/['’`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
 }
 
+/**
+ * Names the list cannot be compared with: a name written partly or wholly in a script other than Latin (Chinese,
+ * Cyrillic, Arabic...). The lists are in Latin letters and normalize() keeps only those, so such a name used to come out
+ * empty, or as its Latin part only, and was recorded clear. It goes to a person instead (daily payment check, list 3).
+ */
+export function unscreenable(names: string[]): string[] {
+  return [...new Set(names.map((n) => String(n || '').trim()).filter((n) => n && /(?![\p{Script=Latin}])\p{L}/u.test(n.normalize('NFKD'))))];
+}
+
 /** The words of a name that identify it. */
 export function tokens(norm: string): string[] {
   return norm.split(' ').filter((w) => w && !NOISE.has(w));

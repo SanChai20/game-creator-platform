@@ -19,7 +19,7 @@ import { moneyAlertMail } from './mail';
 import { now, rid, sha256 } from './util';
 import { wiseMode } from './wise';
 import { acquire, release } from './locks';
-import { CslReader, CsvReader, cslNames, indexList, parseList, screen, type ListIndex, type ListedName, type Match } from './sanctions-core';
+import { CslReader, CsvReader, cslNames, indexList, parseList, screen, unscreenable, type ListIndex, type ListedName, type Match } from './sanctions-core';
 
 /** trade.gov's Consolidated Screening List file: OFAC's SDN and non-SDN lists merged with other agencies' lists, free and
  *  without a key, updated as the agencies publish. The Treasury's entries and the Commerce Entity List and Denied Persons List are used. First choice, because OFAC's own
@@ -39,6 +39,9 @@ const MIN_EL = 500, MIN_DPL = 100;
 const RESCREEN_PER_RUN = 300;
 /** Days without a successful refresh before the admins are told (once a day). */
 export const STALE_DAYS = 3;
+/** A list not refreshed for this long is too old to screen a withdrawal against: live funding waits (list 3). */
+export const MAX_LIST_AGE_DAYS = 7;
+const SCRIPT_NOTE = 'Name not in Latin letters: compare it by hand';
 const DAY = 86400000;
 
 export type Fetcher = (url: string) => Promise<{ ok: boolean; status: number; text: () => Promise<string>; body?: ReadableStream<Uint8Array> | null }>;
@@ -266,6 +269,18 @@ export async function screenCreator(env: Env, userId: string, trigger: 'bind' | 
       if (up.meta.changes) raised++;
     }
   }
+  // a name in another script than Latin cannot be compared with the lists: an admin compares it by hand (once per name;
+  // a cleared one stays cleared)
+  const byHand = unscreenable([p.legal_name, p.recipient_holder || '', p.verification_resolved_name || '']);
+  for (const n of byHand) {
+    const sig = (await sha256(['script', n].join('|'))).slice(0, 32);
+    const ins = await env.DB.prepare(`INSERT OR IGNORE INTO sanctions_hits (id, user_id, sig, uid, list, listed_name, primary_name, programs, entry_countries, screened_name, creator_countries, score, level, status, trigger, version, created_at)
+        VALUES (?, ?, ?, 'script', 'SCRIPT', ?, ?, '', '', ?, ?, 0, 'review', 'open', ?, ?, ?)`)
+      .bind('sx_' + rid(16), userId, sig, SCRIPT_NOTE, SCRIPT_NOTE, n, countries.join(','), trigger, list.version, t).run();
+    if (ins.meta.changes) await moneyAlertMail(env, 'a creator\'s name needs a sanctions check by hand', [
+      `Creator ${userId}: the name "${n}" is not in Latin letters, so it cannot be compared with the sanctions lists automatically.`,
+      'Their withdrawals wait until an admin compares it by hand (with its Latin spelling) in Admin, Money, Sanctions.']).catch(() => 0);
+  }
   const status = await statusFrom(env, userId);
   await env.DB.prepare('UPDATE payout_profiles SET sanctions_status = ?, sanctions_version = ?, sanctions_at = ? WHERE user_id = ?').bind(status, list.version, t, userId).run();
   if (raised) {
@@ -285,7 +300,22 @@ export async function screenCreator(env: Env, userId: string, trigger: 'bind' | 
 export async function sanctionsHold(env: Env, userId: string, trigger: 'payout' | 'settlement' = 'payout'): Promise<'sanctions_review' | 'sanctions_list_unavailable' | null> {
   const r = await screenCreator(env, userId, trigger);
   if (r.status === 'review' || r.status === 'blocked') return 'sanctions_review';
-  if (!r.screened && wiseMode(env) === 'live') return 'sanctions_list_unavailable';
+  if (wiseMode(env) === 'live' && (!r.screened || await listTooOld(env))) return 'sanctions_list_unavailable';
+  return null;
+}
+
+/** The stored list was last refreshed more than MAX_LIST_AGE_DAYS ago (refreshing kept failing). */
+export async function listTooOld(env: Env, at = now()): Promise<boolean> {
+  const s = await env.DB.prepare('SELECT last_ok_at FROM sanctions_state WHERE id = 1').first<{ last_ok_at: number | null }>();
+  return !s?.last_ok_at || s.last_ok_at < at - MAX_LIST_AGE_DAYS * DAY;
+}
+
+/** The same answer as sanctionsHold from what is on record, without screening again or writing anything: for pages
+ *  that only show a creator's state (the final settlement view). */
+export async function sanctionsHoldOnRecord(env: Env, userId: string): Promise<'sanctions_review' | 'sanctions_list_unavailable' | null> {
+  const p = await env.DB.prepare('SELECT sanctions_status FROM payout_profiles WHERE user_id = ?').bind(userId).first<{ sanctions_status: SanctionsStatus }>();
+  if (p?.sanctions_status === 'review' || p?.sanctions_status === 'blocked') return 'sanctions_review';
+  if (wiseMode(env) === 'live' && (!(await env.DB.prepare('SELECT 1 FROM sanctions_lists WHERE current = 1').first()) || await listTooOld(env))) return 'sanctions_list_unavailable';
   return null;
 }
 
