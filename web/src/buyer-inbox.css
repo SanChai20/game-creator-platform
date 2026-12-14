@@ -50,7 +50,8 @@
 .bi-list.is-compact .bi-row { grid-template-columns: minmax(0, 1fr); }
 .bi-list.is-compact .bi-badges { justify-content: flex-start; order: 2; }
 .bi-list.is-compact .bi-row small { order: 3; }
-.bi-skel { height: 64px; cursor: default; animation: hc-pulse 1.4s ease-in-out infinite; }
+.bi-skel { cursor: default; pointer-events: none; }
+.bi-skel:hover { background: var(--sunk); }
 .bi-empty { display: grid; justify-items: center; gap: 8px; padding: 40px 12px; text-align: center; }
 .bi-empty p { margin: 0; }
 .bi-empty-mark { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; background: var(--sunk); color: var(--text-3); }

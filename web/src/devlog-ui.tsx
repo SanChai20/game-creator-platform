@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { api, date, num, t, useAct, useData } from './lib';
 import { ask } from './ask';
 import { Badge, Button, Card, Field, Input, Textarea } from './ui';
+import { SkBtn, SkLines } from './ui/skeleton';
 import { SectionHead } from './store';
 
 export interface Devlog { id: string; kind: 'post' | 'patch'; version: number | null; title: string; body: string; author: string; notified: number; created_at: number; edited_at?: number }
@@ -46,6 +47,15 @@ export function DevlogSection({ slug }: { slug: string }) {
     </section>
   );
 }
+
+export const DevlogCardSkeleton = () => (
+  <Card title={t('News for players', '给玩家的动态')} pad>
+    <div className="row" aria-hidden="true">
+      <span className="mute fs-sm grow"><SkLines lines={2} w="90%" last="58%" /></span>
+      <SkBtn size="sm" w={106} />
+    </div>
+  </Card>
+);
 
 /** The console card: write a post to the game's players, and manage what is there. */
 export function DevlogCard({ id, slug, live }: { id: string; live: boolean; slug: string }) {

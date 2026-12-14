@@ -4,10 +4,10 @@
 // creator's payee details and payout account, GBP withdrawals through Wise (quote, then authorisation), and every sale.
 // Quiet software: .ap-head + earnings panel + .ap-stats + orders, with sales by game and by skill on the side.
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { api, date, dateTime, Fail, Link, locale, money, navigate, num, query, t, gbp, useAct, useApp, useData } from '../lib';
+import { api, date, dateTime, Fail, getLang, Link, locale, money, navigate, num, query, t, gbp, useAct, useApp, useData } from '../lib';
 import { ask } from '../ask';
 import { Badge, Button, Field, Fold, Help, Input, KeyValue, ListPager, Modal, Notice, Segmented, Select, Stat, StatusBadge, Table, Textarea } from '../ui';
-import { Skeleton, SkBtn, SkRows, SkT, SkTable } from '../ui/skeleton';
+import { Sk, Skeleton, SkBtn, SkLines, SkT, SkTable } from '../ui/skeleton';
 
 function orderStatus(o: any) {
   if (o.status === 'refunded' && o.refund_status === 'pending') return <Badge tone="warn">{t('Refund pending', '退款处理中')}</Badge>;
@@ -17,11 +17,12 @@ function orderStatus(o: any) {
 }
 
 /** Orders, newest first: all of the creator's games, or one game's (project) on its Sales data tab. */
-export function OrdersCard({ stamp, pending, project, actions }: { stamp: number; pending?: boolean; project?: string; actions?: ReactNode }) {
+export function OrdersCard({ stamp, pending, bare, project, actions }: { stamp: number; pending?: boolean; bare?: boolean; project?: string; actions?: ReactNode }) {
   const [page, setPage] = useState(1);
   const { data, error, loading, stale, reload } = useData<any>(pending ? null : `/console/earnings/orders?page=${page}&per_page=15${project ? `&project=${encodeURIComponent(project)}` : ''}`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   const head = [t('When', '时间'), t('Item', '商品'), t('Status', '状态'), t('Price', '售价'), t('Platform fee', '平台抽成'), t('To you', '归你所得')];
+  const tableSk = <SkTable rows={stale ? data.orders?.length || 3 : 3} head={head} num={[3, 4, 5]} />;
   return (
     <section className="ap-sec ap-earnings-history">
       <header>
@@ -30,7 +31,7 @@ export function OrdersCard({ stamp, pending, project, actions }: { stamp: number
         {actions && <><span className="hc-spacer" />{actions}</>}
       </header>
       {error && !data ? <Fail error={error} retry={reload} />
-        : pending || (loading && !data) || stale ? <Skeleton><SkTable rows={stale ? data.orders?.length || 3 : 3} head={head} num={[3, 4, 5]} /></Skeleton>
+        : pending || (loading && !data) || stale ? (bare ? tableSk : <Skeleton>{tableSk}</Skeleton>)
         : data?.orders?.length ? (
           <>
             <Table>
@@ -63,19 +64,34 @@ const LEDGER_KIND = (): Record<string, string> => ({
 });
 
 /** One project's own ledger (src/project-ledger.ts): its figures and lines, on its Finance page. Never the owner's total. */
-export function ProjectLedgerCard({ project }: { project: string }) {
+export function ProjectLedgerCard({ project, pending, bare }: { project: string; pending?: boolean; bare?: boolean }) {
   const [page, setPage] = useState(1);
-  const { data, error, reload } = useData<any>(`/console/projects/${encodeURIComponent(project)}/ledger?page=${page}&per_page=15`);
+  const { data, error, reload } = useData<any>(pending ? null : `/console/projects/${encodeURIComponent(project)}/ledger?page=${page}&per_page=15`);
   const head = [t('When', '时间'), t('What', '内容'), t('Status', '状态'), t('Amount', '金额')], kinds = LEDGER_KIND();
-  if (error && !data) return <section className="ap-sec"><header><h2>{t('This game\'s ledger', '本游戏账目')}</h2></header><Fail error={error} retry={reload} /></section>;
-  if (!data) return <section className="ap-sec"><header><h2>{t('This game\'s ledger', '本游戏账目')}</h2></header><Skeleton><SkTable rows={3} head={head} num={[3]} /></Skeleton></section>;
+  const header = (
+    <header>
+      <h2>{t('This game\'s ledger', '本游戏账目')}</h2>
+      <Help label={t('About this ledger', '关于本账目')} text={t('Every line of this game\'s sales in its owner\'s earnings: sales, payment fees, refunds and disputes. Cleared lines count towards the owner\'s balance; withdrawals are made by the owner from their whole balance and are not shown per game.', '这款游戏的销售在所有者收益中的每一笔：销售、支付手续费、退款和争议。已结清的部分计入所有者余额；提现由所有者从总余额中发起，不按游戏显示。')} />
+    </header>
+  );
+  if (error && !data) return <section className="ap-sec">{header}<Fail error={error} retry={reload} /></section>;
+  if (pending || !data) {
+    const sk = (
+      <>
+        <div className="ap-stats">
+          <Stat tone="accent" label={t('Earned', '已入账')} value={<SkT w={64} />} sub={<SkT w={136} />} />
+          <Stat label={t('Cleared', '已结清')} value={<SkT w={64} />} sub={t('Counts towards the balance', '计入余额')} />
+          <Stat label={t('Waiting', '待结清')} value={<SkT w={64} />} sub={t('In the review period', '在审核期内')} />
+        </div>
+        <SkTable rows={3} head={head} num={[3]} />
+      </>
+    );
+    return <section className="ap-sec">{header}{bare ? sk : <Skeleton className="hc-col" style={{ gap: 'var(--sec-inner, 16px)' }}>{sk}</Skeleton>}</section>;
+  }
   const f = data.figures;
   return (
     <section className="ap-sec">
-      <header>
-        <h2>{t('This game\'s ledger', '本游戏账目')}</h2>
-        <Help label={t('About this ledger', '关于本账目')} text={t('Every line of this game\'s sales in its owner\'s earnings: sales, payment fees, refunds and disputes. Cleared lines count towards the owner\'s balance; withdrawals are made by the owner from their whole balance and are not shown per game.', '这款游戏的销售在所有者收益中的每一笔：销售、支付手续费、退款和争议。已结清的部分计入所有者余额；提现由所有者从总余额中发起，不按游戏显示。')} />
-      </header>
+      {header}
       <div className="ap-stats">
         <Stat tone="accent" label={t('Earned', '已入账')} value={gbp(f.earned)} sub={t('{sales} sales · {back} refunds and disputes', '销售 {sales} · 退款与争议 {back}', { sales: gbp(f.sales), back: gbp(f.refunds + f.disputes) })} />
         <Stat label={t('Cleared', '已结清')} value={gbp(f.cleared)} sub={t('Counts towards the balance', '计入余额')} />
@@ -102,20 +118,26 @@ export function ProjectLedgerCard({ project }: { project: string }) {
 }
 
 /** The owner's balance split by game, with the account's own lines (withdrawals, adjustments). */
-function LedgerByProjectCard({ stamp }: { stamp: number }) {
-  const { data, error, reload } = useData<any>('/console/earnings/by-project');
+function LedgerByProjectCard({ stamp, pending, bare }: { stamp: number; pending?: boolean; bare?: boolean }) {
+  const { data, error, reload } = useData<any>(pending ? null : '/console/earnings/by-project');
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   const head = [t('Game', '游戏'), t('Earned', '已入账'), t('Cleared', '已结清'), t('Waiting', '待结清'), t('On hold', '审核中')];
-  if (error && !data) return <section className="ap-sec"><header><h2>{t('Balance by game', '按游戏分账')}</h2></header><Fail error={error} retry={reload} /></section>;
-  if (!data) return <section className="ap-sec"><header><h2>{t('Balance by game', '按游戏分账')}</h2></header><Skeleton><SkTable rows={3} head={head} num={[1, 2, 3, 4]} /></Skeleton></section>;
+  const header = (
+    <header>
+      <h2>{t('Balance by game', '按游戏分账')}</h2>
+      <Help label={t('About the balance by game', '关于按游戏分账')} text={t('Each game keeps its own ledger. A team member with finance access to a game sees only that game\'s figures, never this total or your withdrawals.', '每款游戏都有自己的账目。对某款游戏有财务权限的团队成员只能看到这款游戏的数字，看不到这里的总额和你的提现。')} />
+    </header>
+  );
+  if (error && !data) return <section className="ap-sec">{header}<Fail error={error} retry={reload} /></section>;
+  if (pending || !data) {
+    const sk = <SkTable rows={3} head={head} num={[1, 2, 3, 4]} />;
+    return <section className="ap-sec">{header}{bare ? sk : <Skeleton>{sk}</Skeleton>}</section>;
+  }
   if (!data.projects.length && !data.account.total) return null;
   const a = data.account;
   return (
     <section className="ap-sec">
-      <header>
-        <h2>{t('Balance by game', '按游戏分账')}</h2>
-        <Help label={t('About the balance by game', '关于按游戏分账')} text={t('Each game keeps its own ledger. A team member with finance access to a game sees only that game\'s figures, never this total or your withdrawals.', '每款游戏都有自己的账目。对某款游戏有财务权限的团队成员只能看到这款游戏的数字，看不到这里的总额和你的提现。')} />
-      </header>
+      {header}
       <Table>
         <thead><tr>{head.map((h, i) => <th key={i} className={i ? 'n' : undefined}>{h}</th>)}</tr></thead>
         <tbody>
@@ -239,16 +261,17 @@ function PayoutChangesCard({ onChanged }: { onChanged: () => void }) {
   );
 }
 
-function ByGameCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
+function ByGameCard({ stamp, pending, bare }: { stamp: number; pending?: boolean; bare?: boolean }) {
   const [page, setPage] = useState(1);
   const { data, error, loading, stale, reload } = useData<any>(pending ? null : `/console/earnings/by-game?page=${page}&per_page=10`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   const head = [t('Game', '游戏'), t('Sales', '销量'), t('Buyers paid', '买家支付'), t('Platform fees', '平台抽成'), t('To you', '归你所得')];
+  const tableSk = <SkTable rows={stale ? data.by_game?.length || 3 : 3} head={head} num={[1, 2, 3, 4]} />;
   return (
     <section className="ap-sec ap-earnings-sales">
       <header><h2>{t('Game sales by game', '按游戏统计游戏销售')}</h2></header>
       {error && !data ? <Fail error={error} retry={reload} />
-        : pending || (loading && !data) || stale ? <Skeleton><SkTable rows={stale ? data.by_game?.length || 3 : 3} head={head} num={[1, 2, 3, 4]} /></Skeleton>
+        : pending || (loading && !data) || stale ? (bare ? tableSk : <Skeleton>{tableSk}</Skeleton>)
         : data?.by_game?.length ? (
           <>
             <Table>
@@ -262,11 +285,12 @@ function ByGameCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
   );
 }
 
-function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
+function BySkillCard({ stamp, pending, bare }: { stamp: number; pending?: boolean; bare?: boolean }) {
   const [page, setPage] = useState(1);
   const { data, error, loading, stale, reload } = useData<any>(pending ? null : `/console/earnings/by-skill?page=${page}&per_page=10`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
   const head = [t('Skill of', '技能所属游戏'), t('Copies', '复制次数'), t('Sales', '销量'), t('Buyers paid', '买家支付'), t('Platform fees', '平台抽成'), t('To you', '归你所得')];
+  const tableSk = <SkTable rows={stale ? data.by_skill?.length || 3 : 3} head={head} num={[1, 2, 3, 4, 5]} />;
   return (
     <section className="ap-sec ap-earnings-sales">
       <header>
@@ -275,7 +299,7 @@ function BySkillCard({ stamp, pending }: { stamp: number; pending?: boolean }) {
         <Link className="hc-link hc-small" to="/creator-store">{t('Creator Store', '创作者商店')} →</Link>
       </header>
       {error && !data ? <Fail error={error} retry={reload} />
-        : pending || (loading && !data) || stale ? <Skeleton><SkTable rows={stale ? data.by_skill?.length || 3 : 3} head={head} num={[1, 2, 3, 4, 5]} /></Skeleton>
+        : pending || (loading && !data) || stale ? (bare ? tableSk : <Skeleton>{tableSk}</Skeleton>)
         : data?.by_skill?.length ? (
           <>
             <Table>
@@ -315,16 +339,51 @@ const taxFormFor = (country: string, entity: string) => (country === 'US' ? 'W-9
 export const EarningsSkeleton = () => (
   <Skeleton className="ap-flow">
     <div className="ap-head">
-      <div><h1>{t('Sales', '销售')}</h1><p><SkT w={360} /></p></div>
-      <div className="acts"><SkBtn w={170} /></div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <h1>{t('Sales', '销售')}</h1>
+        <p><SkLines lines={getLang() === 'en' || getLang() === 'es' ? 5 : 4} w="100%" last="44%" /></p>
+      </div>
     </div>
-    <section className="ap-sec"><header><h2>{t('Your earnings', '你的收益')}</h2></header><div className="ap-panel"><SkRows n={2} thumb={false} /></div></section>
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Your earnings', '你的收益')}</h2>
+        <span className="help-q" aria-hidden="true">?</span>
+        <span className="hc-spacer" />
+        <Sk kind="tag" className="sk-badge" w={92} />
+      </header>
+      <div className="ap-panel">
+        <div className="hc-col" style={{ gap: 16 }}>
+          <div className="ap-split even">
+            <KeyValue items={[
+              [t('Available', '可提现'), <SkT key="a" w={64} />],
+              [t('In review period', '审核期中'), <SkT key="p" w={56} />],
+              [t('Lowest withdrawal', '最低提现金额'), <SkT key="m" w={56} />],
+            ]} />
+            <KeyValue items={[
+              [t('Paid to', '收款人'), <SkT key="n" w={110} />],
+              [t('Payout account', '收款账户'), <SkT key="r" w={120} />],
+              [t('Currency', '币种'), <SkT key="c" w={40} />],
+              [t('Tax form', '税表'), <SkT key="t" w={56} />],
+            ]} />
+          </div>
+          <div className="hc-row wrap">
+            <SkBtn w={96} />
+            <SkBtn w={164} />
+            <SkBtn w={144} />
+          </div>
+        </div>
+      </div>
+    </section>
     <div className="ap-stats">
-      {[t('Game sales', '游戏销量'), t('Skill sales', '技能销量'), t('Buyers paid', '买家支付'), t('To you', '归你所得')].map((l, i) => <Stat key={i} label={l} value={<SkT w={72} />} sub={<SkT w={100} />} />)}
+      <Stat label={t('Game sales', '游戏销量')} value={<SkT w={56} />} sub={<SkT w={104} />} />
+      <Stat label={t('Skill sales', '技能销量')} value={<SkT w={56} />} sub={<SkT w={104} />} />
+      <Stat label={t('Platform commission', '平台抽成')} value={<SkT w={72} />} sub={t('covers payment fees', '已涵盖支付手续费')} />
+      <Stat label={t('To you', '归你所得')} value={<SkT w={72} />} sub={t('your share of sales', '你的销售分成')} />
     </div>
-    <OrdersCard stamp={0} pending />
-    <ByGameCard stamp={0} pending />
-    <BySkillCard stamp={0} pending />
+    <LedgerByProjectCard stamp={0} pending bare />
+    <OrdersCard stamp={0} pending bare />
+    <ByGameCard stamp={0} pending bare />
+    <BySkillCard stamp={0} pending bare />
   </Skeleton>
 );
 
@@ -456,7 +515,12 @@ function RecipientDialog({ profile, onClose, onSaved, project }: { profile: any;
       <div className="hc-col" style={{ gap: 14 }}>
         <p className="hc-small hc-mute">{t('The account must be in the name of {name}. It is paid in {cur}. Your details go straight to our payout partner: HearthCade keeps only the last four characters to show you.', '该账户必须属于 {name}，以 {cur} 收款。你的账户信息直接发送给我们的付款合作方，HearthCade 只保留最后四位用于显示。', { name: profile.legal_name, cur: profile.currency })}</p>
         {loadErr && <Notice tone="bad">{loadErr}</Notice>}
-        {!types && !loadErr && <p className="hc-small hc-mute">{t('Loading the account details needed…', '正在加载所需的账户信息…')}</p>}
+        {!types && !loadErr && (
+          <Skeleton className="hc-col" style={{ gap: 14 }}>
+            <Field label={<SkT w={96} />}><Input disabled /></Field>
+            <Field label={<SkT w={128} />}><Input disabled /></Field>
+          </Skeleton>
+        )}
         {types && !types.length && <Notice tone="warn">{t('We cannot pay {cur} to a new account right now. Choose another payout currency in your payout details.', '目前无法向新账户支付 {cur}。请在打款资料中选择其他收款币种。', { cur: profile.currency })}</Notice>}
         {types && types.length > 1 && <Field label={t('Account type', '账户类型')}>
           <Select value={type} onChange={(e) => { setType(e.target.value); setD({}); setErrs({}); }}>{types.map((x) => <option key={x.type} value={x.type}>{x.title}</option>)}</Select>

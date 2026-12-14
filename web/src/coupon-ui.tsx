@@ -15,6 +15,21 @@ const copyText = async (s: string, toast: (m: string, bad?: boolean) => void, do
   try { await navigator.clipboard.writeText(s); toast(done); } catch { toast(t('Copying is blocked here. Select the text and copy it.', '此处无法复制，请选中文本后手动复制。'), true); }
 };
 
+/** Skeleton matching CouponsCard while its coupons list loads or on ProjectSkeleton. */
+export const CouponsCardSkeleton = ({ bare }: { bare?: boolean } = {}) => {
+  const body = (
+    <div className="stack" aria-hidden="true">
+      <p className="mute fs-sm">{t('Make a discount code for your community, or free single-use keys for streamers, press and giveaways. A key is not a sale: you are not paid for it.', '为你的社区生成折扣码，或为主播、媒体和抽奖生成一次性免费激活码。激活码不算销售，你不会因此获得收入。')}</p>
+      <div className="row wrap-row">
+        <SkBtn size="sm" w={132} />
+        <SkBtn size="sm" w={92} />
+        <span className="dim fs-sm">{t('Players redeem keys at /redeem', '玩家在 /redeem 兑换激活码')}</span>
+      </div>
+    </div>
+  );
+  return <Card title={t('Discount codes and keys', '折扣码与激活码')} pad>{bare ? body : <Skeleton>{body}</Skeleton>}</Card>;
+};
+
 /** The console card: discount codes and key batches for a paid game. */
 export function CouponsCard({ id, paid }: { id: string; paid: boolean }) {
   const { toast } = useApp(), { busy, act } = useAct();
@@ -23,7 +38,7 @@ export function CouponsCard({ id, paid }: { id: string; paid: boolean }) {
   const [keyForm, setKeyForm] = useState<{ count: string; note: string } | null>(null);
   const [keys, setKeys] = useState<{ batch: string; list: { key: string; used: boolean; off: boolean }[] } | null>(null);
   if (!paid) return null;
-  if (!data) return null;
+  if (!data) return <CouponsCardSkeleton />;
   const create = () => form && act('cp', async () => {
     await api(`/console/projects/${id}/coupons`, { body: { code: form.code || undefined, percent_off: Number(form.pct), max_uses: Number(form.uses) || 100, days: form.days ? Number(form.days) : undefined, note: form.note } });
     setForm(null); await reload();

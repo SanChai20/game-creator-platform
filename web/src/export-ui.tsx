@@ -3,17 +3,29 @@
 import { useState } from 'react';
 import { bytes, t, useData } from './lib';
 import { Button, Card, Notice } from './ui';
+import { SkBtn } from './ui/skeleton';
 import './follow.css';
 
 type Item = { code: string; message: string };
 type Check = { version: number; live: boolean; status: string; blockers: Item[]; warnings: Item[]; bytes: number; platform_files: number };
+
+const PUBLISH_ELSEWHERE_NOTE = () => t('Export a verified version as a YouTube Playables package: a zip with your game, the files it loads from HearthCade, and YouTube\'s SDK wired to saves, pause, sound and scores. You submit it to YouTube yourself.', '将已验证的版本导出为 YouTube Playables 安装包：一个包含你的游戏、它从 HearthCade 加载的文件，以及已接好存档、暂停、声音和分数的 YouTube SDK 的 zip。你需要自己提交给 YouTube。');
+
+export const PublishElsewhereCardSkeleton = () => (
+  <Card title={t('Publish elsewhere', '发布到其他平台')} pad>
+    <div className="stack" aria-hidden="true">
+      <p className="mute fs-sm">{PUBLISH_ELSEWHERE_NOTE()}</p>
+      <div><SkBtn size="sm" w={210} /></div>
+    </div>
+  </Card>
+);
 
 export function PublishElsewhereCard({ id }: { id: string }) {
   const [open, setOpen] = useState(false);
   return (
     <Card title={t('Publish elsewhere', '发布到其他平台')} pad>
       <div className="stack">
-        <p className="mute fs-sm">{t('Export a verified version as a YouTube Playables package: a zip with your game, the files it loads from HearthCade, and YouTube\'s SDK wired to saves, pause, sound and scores. You submit it to YouTube yourself.', '将已验证的版本导出为 YouTube Playables 安装包：一个包含你的游戏、它从 HearthCade 加载的文件，以及已接好存档、暂停、声音和分数的 YouTube SDK 的 zip。你需要自己提交给 YouTube。')}</p>
+        <p className="mute fs-sm">{PUBLISH_ELSEWHERE_NOTE()}</p>
         {!open ? <div><Button size="sm" onClick={() => setOpen(true)}>{t('Check for YouTube Playables', '检查能否导出到 YouTube Playables')}</Button></div> : <YouTubeCheck id={id} />}
       </div>
     </Card>

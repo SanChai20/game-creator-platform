@@ -38,7 +38,8 @@ function importsOf(f) {
   edges.set(f, r);
   return r;
 }
-const owner = (f) => { const rel = relative(SRC, f).replace(/\.tsx?$/, ''); return SITES.find((s) => ONLY[s].includes(rel)) || null; };
+const norm = (p) => p.replace(/\\/g, '/');
+const owner = (f) => { const rel = norm(relative(SRC, f)).replace(/\.tsx?$/, ''); return SITES.find((s) => ONLY[s].includes(rel)) || null; };
 
 /** The files (relative to the repository) one site can load. */
 export function siteFiles(site) {
@@ -50,7 +51,7 @@ export function siteFiles(site) {
     const { static: st, dynamic: dy } = importsOf(f);
     queue.push(...st, ...dy.filter((d) => !ROUTERS.includes(f) || !owner(d) || owner(d) === site));
   }
-  return new Set([...seen].map((f) => relative(ROOT, f)));
+  return new Set([...seen].map((f) => norm(relative(ROOT, f))));
 }
 
 function webFiles(dir = SRC) {
@@ -60,7 +61,7 @@ let sources;
 /** The files whose text holds a string (as written, or quoted with escapes), for one the scanner does not see (passed
  *  through a helper of the file's own): the web app's files and the Worker's files the web app imports. */
 function filesHolding(en, reached) {
-  sources ||= [...new Set([...webFiles().map((f) => relative(ROOT, f)), ...reached])].filter((f) => /\.(tsx?|js)$/.test(f) && !f.startsWith('web/src/i18n/')).map((f) => [f, readFileSync(join(ROOT, f), 'utf8')]);
+  sources ||= [...new Set([...webFiles().map((f) => norm(relative(ROOT, f))), ...reached])].filter((f) => /\.(tsx?|js)$/.test(f) && !f.startsWith('web/src/i18n/')).map((f) => [f, readFileSync(join(ROOT, f), 'utf8')]);
   const forms = [en, en.replace(/'/g, "\\'"), en.replace(/"/g, '\\"'), en.replace(/\n/g, '\\n')];
   return sources.filter(([, src]) => forms.some((x) => src.includes(x))).map(([f]) => f);
 }
@@ -74,7 +75,7 @@ export function splitDict(dict, lang, { keys, server } = scan()) {
   const out = Object.fromEntries(SITES.map((s) => [s, {}]));
   for (const [k, v] of Object.entries(dict)) {
     const en = k.split('|')[0];
-    const files = keys.get(en)?.files ? [...keys.get(en).files] : filesHolding(en, all);
+    const files = keys.get(en)?.files ? [...keys.get(en).files].map(norm) : filesHolding(en, all);
     for (const site of SITES) {
       const want = lang === 'zh' ? site === 'admin'
         : server.has(en) ? site === 'admin' || files.some((f) => reach[site].has(f))

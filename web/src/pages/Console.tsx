@@ -9,6 +9,20 @@ const SharedWithYou = lazy(() => import('./Team').then((m) => ({ default: m.Shar
 
 const PER = 20;
 const AGENT_PER = 8;
+const PROJ_COUNT_KEY = 'gcp.proj.n';
+// Remember how many project cards the last visit showed so the skeleton keeps the same grid height.
+let lastProjectCount = (() => {
+  try {
+    const n = Number(sessionStorage.getItem(PROJ_COUNT_KEY));
+    return n >= 1 && n <= PER ? n : 2;
+  } catch {
+    return 2;
+  }
+})();
+function rememberProjectCount(n: number) {
+  lastProjectCount = Math.max(1, Math.min(PER, n));
+  try { sessionStorage.setItem(PROJ_COUNT_KEY, String(lastProjectCount)); } catch { /* private mode */ }
+}
 
 interface AgentProject { id: string; slug: string | null; title: string | null; status: string }
 interface AgentGrant {
@@ -31,29 +45,57 @@ function ConsoleHeading({ name }: { name?: string }) {
   );
 }
 
-const ProjectCardsSkeleton = () => (
-  <Skeleton className="ap-cards">
-    {[0, 1, 2, 3].map((i) => (
-      <div key={i} className="ap-pcard">
-        <span className="hc-cover sk" />
-        <span className="b">
-          <b><SkT w={140} /></b>
-          <span className="row"><Sk kind="tag" w={60} /><SkT w={100} /></span>
-        </span>
-      </div>
-    ))}
-  </Skeleton>
-);
+const ProjectCardsSkeleton = ({ n = lastProjectCount, bare }: { n?: number; bare?: boolean }) => {
+  const cards = (
+    <>
+      {Array.from({ length: Math.max(1, n) }, (_, i) => (
+        <div key={i} className="ap-pcard">
+          <span className="hc-cover sk" />
+          <span className="b">
+            <b><SkT w={140} /></b>
+            <span className="row"><Sk kind="tag" className="sk-badge" w={60} /><SkT w={100} /></span>
+          </span>
+        </div>
+      ))}
+      <Link to="/console/workbench" className="ap-pcard new">
+        <i><Icon kind="plus" /></i>
+        <span>{t('Open Workbench', '打开工作台')}</span>
+      </Link>
+    </>
+  );
+  return bare ? <div className="ap-cards" aria-hidden="true">{cards}</div> : <Skeleton className="ap-cards">{cards}</Skeleton>;
+};
 
-const ConsoleAgentRowsSkeleton = () => (
-  <Skeleton className="ap-list">
-    {[0, 1].map((i) => (
-      <div key={i}>
-        <Sk kind="box" className="ap-ic" w={40} h={40} />
-        <span><b><SkT w={90} /></b><small><SkT w={140} /></small></span>
-        <span className="r"><SkBtn size="sm" w={66} /></span>
+const ConsoleAgentRowsSkeleton = ({ bare }: { bare?: boolean }) => {
+  const rows = [0, 1].map((i) => (
+    <div key={i}>
+      <Sk kind="box" className="ap-ic" w={40} h={40} />
+      <span><b><SkT w={90} /></b><small><SkT w={140} /></small></span>
+      <span className="r"><SkBtn size="sm" w={66} /></span>
+    </div>
+  ));
+  return bare ? <div className="ap-list" aria-hidden="true">{rows}</div> : <Skeleton className="ap-list">{rows}</Skeleton>;
+};
+
+const MemberConsoleFallback = () => (
+  <Skeleton className="hc-col" style={{ gap: 28 }}>
+    <div className="ap-head">
+      <div>
+        <h1>{t('All projects', '全部项目')}</h1>
+        <p>{t('Games other creators shared with you, and invitations waiting for an answer.', '其他创作者与你共享的游戏，以及待回复的邀请。')}</p>
       </div>
-    ))}
+    </div>
+    <section className="ap-sec">
+      <header><h2>{t('Shared with you', '与你共享')}</h2></header>
+      <div className="ap-cards">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="ap-pcard">
+            <span className="hc-cover sk" />
+            <span className="b"><b><SkT w={140} /></b><span className="row"><Sk kind="tag" className="sk-badge" w={60} /><SkT w={100} /></span></span>
+          </div>
+        ))}
+      </div>
+    </section>
   </Skeleton>
 );
 
@@ -74,7 +116,7 @@ function ConsoleConnectPanel({ pending }: { pending?: boolean }) {
  * them and their invitations; a licensed creator sees their own games with those above them. */
 export function Console() {
   const { user: me } = useApp();
-  return me && !me.creator ? <Suspense fallback={null}><SharedWithYou alone /></Suspense> : <OwnerConsole />;
+  return me && !me.creator ? <Suspense fallback={<MemberConsoleFallback />}><SharedWithYou alone /></Suspense> : <OwnerConsole />;
 }
 
 function OwnerConsole() {
@@ -87,6 +129,11 @@ function OwnerConsole() {
 
   const projPath = `/console/projects?q=${encodeURIComponent(debouncedQ)}&status=${encodeURIComponent(st)}&sort=${encodeURIComponent(order)}&page=${page}&per_page=${PER}`;
   const proj = useData<{ projects: any[]; total: number; pages: number; counts: { all: number; live: number; draft: number; offline: number } }>(projPath);
+  useEffect(() => {
+    if (proj.data && !debouncedQ && st === 'all' && page === 1) {
+      rememberProjectCount(proj.data.projects.length);
+    }
+  }, [proj.data, debouncedQ, st, page]);
 
   const [agentPage, setAgentPage] = useState(1);
   const agents = useData<{ agents: AgentGrant[]; total: number; pages: number }>(`/console/agents?page=${agentPage}&per_page=${AGENT_PER}`);
@@ -158,7 +205,7 @@ function OwnerConsole() {
         </header>
 
         {proj.error && !proj.data && <Fail error={proj.error} retry={proj.reload} />}
-        {((proj.loading && !proj.data) || proj.stale) && <ProjectCardsSkeleton />}
+        {((proj.loading && !proj.data) || proj.stale) && <ProjectCardsSkeleton n={proj.stale && projects.length ? projects.length : lastProjectCount} />}
 
         {proj.data && !proj.stale && totalOwned > 0 && !projects.length && (
           <div className="ap-panel"><p className="hc-mute">{t('No game matches that.', '没有符合条件的游戏。')}</p></div>
@@ -328,13 +375,15 @@ export const ConsoleSkeleton = ({ nag, name }: { nag?: boolean; name?: string })
     <ConsoleHeading name={name} />
     {nag && <ProtectNotice />}
     <div className="ap-stats">
-      {[t('Games', '游戏'), t('Plays', '游玩次数'), t('Game sales', '游戏销量'), t('Skill sales', '技能销量'), t('Available', '可提现')].map((l, k) => (
-        <Stat key={k} label={l} value={<SkT w={[30, 56, 30, 30, 70][k]} />} sub={<SkT w={[50, 110, 90, 120, 90][k]} />} />
-      ))}
+      <Stat label={t('Games', '游戏')} value={<SkT w={30} />} sub={<><SkT w={20} /> {t('live', '款已上线')}</>} />
+      <Stat label={t('Plays', '游玩次数')} value={<SkT w={56} />} sub={<><SkT w={24} /> {t('minutes played', '分钟游玩时长')}</>} />
+      <Stat label={t('Game sales', '游戏销量')} value={<SkT w={30} />} sub={<><SkT w={48} /> {t('earned', '累计收益')}</>} />
+      <Stat label={t('Skill sales', '技能销量')} value={<SkT w={30} />} sub={<><SkT w={48} /> {t('earned', '累计收益')}</>} />
+      <Stat label={t('Selling', '销售')} value={<SkT w={70} />} sub={<SkT w={90} />} />
     </div>
     <section className="ap-sec">
       <header><h2>{t('Your games', '你的游戏')}</h2></header>
-      <ProjectCardsSkeleton />
+      <ProjectCardsSkeleton bare />
     </section>
     <div className="ap-split even">
       <div className="hc-col" style={{ gap: 16 }}>
@@ -342,7 +391,7 @@ export const ConsoleSkeleton = ({ nag, name }: { nag?: boolean; name?: string })
         <CreatorStoreCard shared={0} />
       </div>
       <div className="hc-col" style={{ gap: 16 }}>
-        <section className="ap-panel"><header><h3>{AGENTS()}</h3></header><ConsoleAgentRowsSkeleton /></section>
+        <section className="ap-panel"><header><h3>{AGENTS()}</h3></header><ConsoleAgentRowsSkeleton bare /></section>
       </div>
     </div>
   </Skeleton>

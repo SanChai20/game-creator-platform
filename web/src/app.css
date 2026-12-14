@@ -67,6 +67,7 @@ body.ap { min-height: 100svh; }
 }
 .ap-nav a svg { width: 19px; height: 19px; flex: none; }
 .ap-nav a:hover { background: var(--fill); color: var(--text); }
+.ap-nav a.ap-nav-sk { cursor: default; pointer-events: none; }
 .ap-nav a[aria-current="page"] { background: var(--surface); color: var(--text); font-weight: 650; box-shadow: var(--shadow-1); }
 .ap-nav a[aria-current="page"] svg { color: var(--accent); }
 .ap-nav a .n { margin-left: auto; min-width: 22px; height: 22px; padding: 0 7px; border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent); font: 700 12px/22px var(--font-sans); text-align: center; }

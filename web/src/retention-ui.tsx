@@ -2,6 +2,7 @@
 // how many store visitors become players who stay, and what the game counts with GCP.track.
 import { num, t } from './lib';
 import { Bars, Card, ChartBlock, Share, Stat, StatGrid, Table } from './ui';
+import { SkBars, SkShare, SkT, SkText } from './ui/skeleton';
 
 const pct = (v: number | null | undefined) => (v == null ? '–' : `${v}%`);
 type Rate = { eligible: number; returned: number; share: number | null };
@@ -65,6 +66,53 @@ export function StoreFunnelCard({ d }: { d: RetentionData }) {
         {!!d.shared_views && <p className="fs-sm">{t('{n} of the page views came from shared links and embeds on other sites.', '其中 {n} 次页面浏览来自分享链接和其他网站上的嵌入卡片。', { n: num(d.shared_views) })}</p>}
         <p className="dim fs-sm">{t('Store page views are counted from late November 2026 onward. The other steps count signed-in players only.', '商店页面浏览数从 2026 年 11 月下旬起统计。其余步骤只统计已登录玩家。')}</p>
       </div>
+    </Card>
+  );
+}
+
+export function RetentionCardSkeleton() {
+  return (
+    <Card title={t('Do players come back?', '玩家会回来吗？')} aside={t('players who first played in this window', '在此时间段内首次游玩的玩家')} pad>
+      <div className="stack l" aria-hidden="true">
+        <StatGrid>
+          <Stat label={t('Day 1', '第 1 天')} value={<SkT w={48} />} sub={<SkT w={92} />} />
+          <Stat label={t('Day 7', '第 7 天')} value={<SkT w={48} />} sub={<SkT w={92} />} />
+          <Stat label={t('Day 30', '第 30 天')} value={<SkT w={48} />} sub={<SkT w={92} />} />
+        </StatGrid>
+        <p className="dim fs-sm">{t('Day N is the share of new players who started another session N days or more after their first. Only players who first played at least N days ago count.', '第 N 天指新玩家中在首次游玩 N 天或更久之后再次开始游玩的比例。只统计至少 N 天前首次游玩的玩家。')}</p>
+      </div>
+    </Card>
+  );
+}
+
+export function FirstSessionCardSkeleton() {
+  return (
+    <Card title={t('First session', '首次游玩')} aside={t('new players still playing, by minute', '每分钟仍在玩的新玩家')} pad>
+      <div className="stack l" aria-hidden="true">
+        <ChartBlock label={t('Still playing', '仍在玩')} value={<SkT w={88} />}>
+          <SkBars n={16} height={96} />
+        </ChartBlock>
+        <SkText lines={2} className="dim fs-sm" />
+      </div>
+    </Card>
+  );
+}
+
+export function StoreFunnelCardSkeleton() {
+  return (
+    <Card title={t('From store page to regular', '从商店页面到常客')} pad>
+      <div className="stack" aria-hidden="true">
+        <SkShare names={[t('Page views', 'Page views'), t('Pressed Play', '点击开始'), t('Counted plays', '游玩达标'), t('Came back', '回来了')]} />
+        <p className="dim fs-sm">{t('Store page views are counted from late November 2026 onward. The other steps count signed-in players only.', '商店页面浏览数从 2026 年 11 月下旬起统计。其余步骤只统计已登录玩家。')}</p>
+      </div>
+    </Card>
+  );
+}
+
+export function EventsCardSkeleton() {
+  return (
+    <Card title={t('Game events', '游戏事件')} aside={t('counted with GCP.track', '通过 GCP.track 统计')} pad>
+      <SkText lines={2} className="mute fs-sm" />
     </Card>
   );
 }

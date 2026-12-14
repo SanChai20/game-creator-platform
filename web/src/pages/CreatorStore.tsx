@@ -29,13 +29,22 @@ const skillCopies = (copies: number) => {
   return copies === 1 ? t('{n} copy', '{n} 次复制', { n }) : t('{n} copies', '{n} 次复制', { n });
 };
 
-const SkillCardSkeleton = () => (
-  <div className="ap-skill">
-    <header><span className="hc-thumb sk" /><span><b><SkT w={130} /></b><small><SkT w={100} /></small></span></header>
-    <p><SkLines lines={2} /></p>
-    <footer><Sk kind="tag" w={48} /><Sk kind="tag" w={60} /><b className="p"><SkT w={42} /></b></footer>
-  </div>
-);
+const SkillCardSkeleton = () => {
+  const text = useTextHeight<HTMLSpanElement>();
+  return (
+    <div className="ap-skill">
+      <header className="match-h">
+        <span className="hc-thumb sk" />
+        <span style={{ minWidth: 0 }} ref={text}>
+          <b className="clip"><SkT w={130} /></b>
+          <small className="clip"><SkT w={100} /></small>
+        </span>
+      </header>
+      <p><SkLines lines={2} /></p>
+      <footer><Sk kind="tag" className="sk-badge" w={44} /><Sk kind="tag" className="sk-badge" w={68} /><span className="p"><SkT w={42} /></span></footer>
+    </div>
+  );
+};
 
 export function CreatorStore({ pending }: { pending?: boolean }) {
   const [q, setQ] = useState(query().get('q') || ''), [price, setPrice] = useState<'all' | 'free' | 'paid'>('all'), [sort, setSort] = useState('popular');
@@ -133,36 +142,62 @@ export function SkillCard({ e: raw }: { e: SkillEntry }) {
   );
 }
 
-export const SkillPageSkeleton = () => (
-  <Skeleton className="ap-flow ap-skill-detail">
-    <div className="ap-head">
-      <span className="id match-h">
-        <span className="hc-thumb sk" />
-        <span>
-          <span className="hc-row wrap" style={{ gap: 10 }}><h1><SkT w={280} /></h1><Sk kind="tag" w={50} /></span>
-          <p><SkT w={240} /></p>
+export const SkillPageSkeleton = () => {
+  const headText = useTextHeight<HTMLSpanElement>();
+  const [hBefore, hAfter] = t('Build a game like {title}', '做一款像 {title} 一样的游戏', { title: '\0' }).split('\0');
+  return (
+    <Skeleton className="ap-flow ap-skill-detail">
+      <div className="ap-head">
+        <span className="id match-h">
+          <span className="hc-thumb sk" />
+          <span ref={headText}>
+            <span className="hc-row wrap" style={{ gap: 10 }}><h1>{hBefore}<SkT w={240} />{hAfter}</h1><Sk kind="tag" className="sk-badge" w={52} /></span>
+            <p><SkT w={240} /></p>
+            <p className="ap-skill-by"><SkT w={96} /></p>
+          </span>
         </span>
-      </span>
-      <div className="acts ap-skill-acts-head"><SkBtn w={110} /><SkBtn w={130} /></div>
-    </div>
-    <div className="ap-split side">
-      <div className="hc-col" style={{ gap: 16 }}>
-        <section className="ap-panel ap-doc"><SkText lines={8} /></section>
+        <div className="acts ap-skill-acts-head"><SkBtn w={146} /><SkBtn w={116} /></div>
       </div>
-      <aside className="hc-col" style={{ gap: 16 }}>
-        <section className="ap-panel ap-skill-use"><header><h3>{t('Use it with your agent', '配合你的智能体使用')}</h3></header><div className="ap-skill-acts-side"><SkBtn w="100%" /><SkBtn w="100%" /></div><SkText lines={4} /></section>
-        <section className="ap-panel">
-          <dl className="ap-list ap-skill-facts">
-            {[t('Skill', '技能'), t('Price', '价格'), t('Matches', '对应版本'), t('Languages', '语言'), t('Updated', '更新于'), t('Used by', '使用次数')].map((label, i) => (
-              <div key={label}><dt>{label}</dt><dd><SkT w={[128, 45, 60, 82, 90, 70][i]} /></dd></div>
-            ))}
-          </dl>
-          <SkBtn w="100%" />
-        </section>
-      </aside>
-    </div>
-  </Skeleton>
-);
+      <div className="ap-split side">
+        <div className="hc-col" style={{ gap: 16 }}>
+          <section className="ap-panel ap-doc">
+            <div className="skill-md">
+              <h2><SkT w="44%" /></h2>
+              <SkText lines={4} />
+              <h2><SkT w="38%" /></h2>
+              <SkText lines={5} />
+              <h2><SkT w="48%" /></h2>
+              <SkText lines={3} />
+            </div>
+          </section>
+        </div>
+        <aside className="hc-col" style={{ gap: 16 }}>
+          <section className="ap-panel ap-skill-use">
+            <header><h3>{t('Use it with your agent', '配合你的智能体使用')}</h3></header>
+            <div className="ap-skill-acts-side"><SkBtn w="100%" /><SkBtn w="100%" /></div>
+            <Steps items={[
+              t('Copy the skill or download SKILL.md.', '复制技能或下载 SKILL.md。'),
+              <SkLines key="s2" lines={2} w="92%" last="68%" />,
+              t('Ask your agent to build your own game with it. Make it yours: the platform refuses copies of other creators\' games.', '让你的智能体用它来做你自己的游戏。请做出自己的特色：平台会拒绝抄袭其他创作者的游戏。'),
+            ]} />
+            <Ticks items={[t('A build skill holds a game\'s practices, never its code. The platform refuses code in skills and never shares source files or assets.', '构建技能只包含游戏的实践经验，从不包含代码。平台会拒绝技能中的代码，也从不分享源文件或素材。')]} />
+          </section>
+          <section className="ap-panel">
+            <dl className="ap-list ap-skill-facts">
+              <div><dt>{t('Skill', '技能')}</dt><dd><SkT w={128} /></dd></div>
+              <div><dt>{t('Price', '价格')}</dt><dd><SkT w={45} /></dd></div>
+              <div><dt>{t('Matches', '对应版本')}</dt><dd><SkT w={60} /></dd></div>
+              <div className="stack"><dt>{t('Languages', '语言')}</dt><dd className="langs"><Sk kind="tag" className="sk-badge" w={62} /><Sk kind="tag" className="sk-badge" w={56} /></dd></div>
+              <div><dt>{t('Updated', '更新于')}</dt><dd><SkT w={90} /></dd></div>
+              <div><dt>{t('Used by', '使用次数')}</dt><dd><SkT w={70} /></dd></div>
+            </dl>
+            <SkBtn w="100%" />
+          </section>
+        </aside>
+      </div>
+    </Skeleton>
+  );
+};
 
 export function SkillPage({ slug }: { slug: string }) {
   const lang = useLang();

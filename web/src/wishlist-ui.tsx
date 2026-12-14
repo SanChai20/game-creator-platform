@@ -3,6 +3,7 @@ import { CoverUpload } from './cover-ui';
 import { useState } from 'react';
 import { api, blurb, CoverImg, date, GameTile, Link, local, loginUrl, MatureTag, num, shown, t, useAct, useApp, useData, type GameCard } from './lib';
 import { Badge, Button, Icon, Input, Label, keyStyle } from './ui';
+import { Skeleton, SkBtn, SkT } from './ui/skeleton';
 import { SectionHead, Shelf } from './store';
 
 /** Add to or take off the wishlist. Signed-out visitors are sent to sign in first. */
@@ -119,10 +120,28 @@ const issueText = (i: { field: string; message: string }) => ({
   tagline: t('Write a tagline: one line that says what the game is.', '写一句简介：用一句话说明这是什么游戏。'),
 } as Record<string, string>)[i.field] || i.message;
 
+/** Skeleton matching ComingSoonCard while its state loads or on ProjectSkeleton. */
+export const ComingSoonCardSkeleton = ({ bare }: { bare?: boolean } = {}) => {
+  const body = (
+    <>
+      <header>
+        <h3>{t('Coming soon page', '即将推出页面')}</h3>
+      </header>
+      <p>{t('Announce the game before it is out. Its page goes public with no Play button, players wishlist it and read your devlogs, and everyone who wishlisted it is told when you publish.', '在游戏推出前先公布。游戏页面会公开但没有开始按钮，玩家可以加入愿望单、阅读你的开发日志；发布时会通知所有加入愿望单的玩家。')}</p>
+      <div className="hc-row wrap">
+        <span className="hc-small"><SkT w={86} /></span>
+        <Input style={{ flex: '1 1 200px' }} disabled />
+      </div>
+      <div><SkBtn size="sm" w={196} /></div>
+    </>
+  );
+  return bare ? <section className="ap-panel" aria-hidden="true">{body}</section> : <Skeleton className="ap-panel">{body}</Skeleton>;
+};
+
 export function ComingSoonCard({ id, onChange }: { id: string; onChange?: () => void }) {
   const { data, reload } = useData<SoonState>(`/console/projects/${id}/coming-soon`);
   const { busy, act } = useAct(), [note, setNote] = useState<string | null>(null);
-  if (!data) return null;
+  if (!data) return <ComingSoonCardSkeleton />;
   const save = (body: Record<string, unknown>, ok: string) => act('soon', async () => {
     await api(`/console/projects/${id}/coming-soon`, { method: 'PUT', body });
     setNote(null); await reload(); onChange?.();
