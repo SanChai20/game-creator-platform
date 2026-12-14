@@ -161,7 +161,7 @@ const cx7 = await buy(cb3, G.E, { coupon: c4?.code });
 check(S, 'CP8 each account uses a code once: after refunding the discounted purchase (899 refunded) the same buyer is refused the code again (409 used)', rf6.status === 200 && cx7.error === 'used', { refund: [rf6.status, rf6.json?.status], again: cx7, sale: c6S && c6S.price_cents });
 r = await cr.post(`/api/console/projects/${G.A.id}/coupons`, { percent_off: 90, max_uses: 5 });
 const cx8 = await buy(cb3, G.A, { coupon: r.json?.coupon?.code });
-check(S, 'CP9 a 90% code that takes £4.99 to 50p (below the minimum paid price 199p) is refused at checkout (409 price_below_minimum)', cx8.error === 'price_below_minimum', cx8);
+check(S, 'CP9 a 90% code that takes £4.99 to 50p (below the minimum paid price) is charged at the minimum paid price (sanchai, 2026-12-14)', !!cx8.order && cx8.order.amount_pence === Number(await settingNow('min_paid_price_cents') ?? 199) && cx8.order.list_pence === 499, cx8.error || cx8.order && { amount: cx8.order.amount_pence, list: cx8.order.list_pence });
 // coupon and sale together: the buyer pays the lower one (no stacking)
 r = await cr.post(`/api/console/projects/${G.D.id}/coupons`, { percent_off: 20, max_uses: 5 });
 const cb4 = await user('buyer'), cx9 = await buy(cb4, G.D, { coupon: r.json?.coupon?.code });

@@ -222,10 +222,10 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
   else if (f === 'sanctions') { level = 4; }
   let takedown: Record<string, unknown> | null = null;
   if (game && cat) {
-    // refunds and holds follow the category (buyers of the last 60 days refunded from the creator's earnings, except minor)
+    // refunds and holds follow the category (buyers of the last 60 days refunded from the creator's earnings). A minor
+    // category holds nothing, the same as a direct takedown (review v1 P2-07, sanchai 2026-12-14).
     const r = await takedownGame(env, game, cat, `risk finding: ${f}`, 'admin', (o, g, why) => holdGameEarnings(env, o, g, `risk finding: ${f} (${why})`), at);
     takedown = r; removed = r.removed; held = r.held;
-    if (r.severity === 'minor') held = await holdGameEarnings(env, creatorId, game.id, `risk finding: ${f}`);
   } else if (game && f === 'offplatform' && game.status === 'live') {
     // the link or mechanism must go before the game returns: off the store until then. A game already hidden for player
     // reports takes this stronger reason, so dismissing the reports never brings it back (audit R04 re-review)

@@ -123,3 +123,14 @@ export async function applySale(env: Env, p: Project, raw: unknown, actor: strin
   else if (before) await insert('Sale ended early');
   return sale;
 }
+
+/**
+ * What a discounted paid price is charged at: never below the store's lowest paid price (min_paid_price_cents), so a
+ * discount code, bundle or sale that would go lower is charged at that floor instead of refused (sanchai, 2026-12-14:
+ * whatever goes through Stripe costs at least the floor). A free key (src/coupons.js) never reaches Stripe and has no
+ * floor. A regular price below the floor is left alone: checkout refuses it.
+ */
+export function atPaidFloor(cents: number, regularCents: number, minPaidCents: number): number {
+  const floor = Number(minPaidCents) || 0;
+  return floor > 0 && cents < floor && regularCents >= floor ? floor : cents;
+}

@@ -646,3 +646,13 @@ test('re-verification F17: a case escalated from L2 to L3 is due by the L3 revie
   await R.updateCase(env, 'maker', null, { ...PAY, ...ON }, at);
   assert.equal(env.DB.sql.prepare('SELECT review_due_at FROM risk_cases').get().review_due_at, at + 1000);
 });
+
+test('P2-07 (sanchai, 2026-12-14): a minor content finding takes the game offline without holding its earnings, like a direct takedown', async () => {
+  const env = await world(4);
+  for (let i = 0; i < 3; i++) await buy(env, i);
+  DB2(env);
+  const r = await A.riskAction(env, PAY, 'admin', 'maker', { action: 'finding', finding: 'content_first', game: 'g1', category: 'minor', note: 'cover gap' });
+  assert.equal(r.level, 0);
+  assert.equal(held(env), 0, 'nothing held for a minor category');
+  assert.equal(env.DB.sql.prepare("SELECT takedown_category FROM projects WHERE id = 'g1'").get().takedown_category, 'minor');
+});

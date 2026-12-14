@@ -931,7 +931,8 @@ export async function sellerBlock(env: Env, ownerId: string): Promise<AppError |
   if (pp.eligibility === 'rejected') return new AppError(409, 'Your payee details were not approved, so your games and build skills cannot be sold. Contact the platform if you think this is wrong.', 'seller_ineligible');
   const w = wiseMode(env), fixture = pp.eligibility_source === 'fixture' && (w === 'sandbox' || w === 'mock') && stripeKeyMode(env) !== 'live';   // payouts.ts fixturesAllowed
   if (!fixture && (!pp.tax_form_ref || pp.tax_status === 'rejected')) return new AppError(409, 'Send your tax form, and wait for us to record it, before you sell a game. Free games need none.', 'tax_form_required');
-  if (pp.tier2_status === 'required' || pp.tier2_status === 'rejected') return new AppError(409, 'Finish the identity check (a document and a selfie) before you sell a game. Free games need none.', 'identity_check_required');
+  // An identity check asked for, or failed, holds withdrawals (src/payouts.ts holdReason 'identity_check'), never sales:
+  // buyers can still pay (sanchai, 2026-12-14).
   return null;
 }
 
