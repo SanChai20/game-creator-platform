@@ -23,6 +23,7 @@ import { requireConfirmed } from './mfa';
 import { dropGrantLinks } from './grant-links';
 import { linkFits, revokeAccountAccess, revokeLicensedAccess, workbenchProjects } from './acp-control';
 export { revokeAccountAccess, revokeLicensedAccess, workbenchProjects };
+import { withLicense } from './license';
 import { getSettings } from './settings';
 import { b64u, now, sha256, token } from './util';
 import { listSelectableProjects, parseStoredProjectIds, resolveAllowedProjects } from './mcp/scope';
@@ -171,9 +172,36 @@ async function dropLinkNow(env: Env, userId: string, linkId: string): Promise<bo
  *  of a disconnected machine counts as to be revoked even if it was never marked stopped. */
 export async function retryAcpRevokes(env: Env, max = 25, t = now()): Promise<{ grants: number; links: number; left: number }> {
   let grants = 0, links = 0, left = 0;
-  const bs = await env.DB.prepare(`SELECT id, user_id FROM acp_bridges WHERE grant_id IS NOT NULL AND grant_revoked_at IS NULL AND COALESCE(retry_at, 0) <= ?1
-    AND (stopped_at IS NOT NULL OR link_id IN (SELECT id FROM acp_links WHERE revoked_at IS NOT NULL) OR user_id IN (SELECT id FROM users WHERE status != 'active' OR creator = 0)) ORDER BY COALESCE(retry_at, 0), COALESCE(stopped_at, 0) LIMIT ?2`).bind(t, max).all<{ id: string; user_id: string }>();
-  for (const b of bs.results) if (await revokeBridgeGrant(env, b.id, b.user_id)) grants++; else left++;
+  type BridgeRevokeRow = { id: string; user_id: string; stopped_at: number | null; link_row_id: string | null; link_revoked_at: number | null; project_ids: string | null; status: User['status']; creator: number; creator_plan: string | null; creator_until: number | null };
+  const scopes = new Map<string, 'all' | string[] | null>(), kept: string[] = [];
+  let attempted = 0;
+  while (attempted < max) {
+    const need = max - attempted;
+    const bs = await env.DB.prepare(`SELECT b.id, b.user_id, b.stopped_at, l.id AS link_row_id, l.revoked_at AS link_revoked_at, l.project_ids, u.status, u.creator, u.creator_plan, u.creator_until
+      FROM acp_bridges b
+      JOIN users u ON u.id = b.user_id
+      LEFT JOIN acp_links l ON l.id = b.link_id
+      WHERE b.grant_id IS NOT NULL AND b.grant_revoked_at IS NULL AND COALESCE(b.retry_at, 0) <= ?1
+        AND (b.stopped_at IS NOT NULL OR l.id IS NULL OR l.revoked_at IS NOT NULL OR u.status != 'active' OR u.creator = 0 OR (u.creator_plan = 'term' AND COALESCE(u.creator_until, 0) <= ?1))
+        AND b.id NOT IN (SELECT value FROM json_each(?3))
+      ORDER BY CASE WHEN b.stopped_at IS NOT NULL OR l.id IS NULL OR l.revoked_at IS NOT NULL OR u.status != 'active' THEN 0 ELSE 1 END, COALESCE(b.retry_at, 0), COALESCE(b.stopped_at, 0)
+      LIMIT ?2`).bind(t, need, JSON.stringify(kept)).all<BridgeRevokeRow>();
+    for (const b of bs.results) {
+      let revoke = b.stopped_at != null || b.link_row_id == null || b.link_revoked_at != null || b.status !== 'active';
+      if (!revoke) {
+        let scope = scopes.get(b.user_id);
+        if (scope === undefined) {
+          scope = await workbenchProjects(env, withLicense({ id: b.user_id, status: b.status, creator: b.creator, creator_plan: b.creator_plan, creator_until: b.creator_until } as User, t));
+          scopes.set(b.user_id, scope);
+        }
+        revoke = !scope || !linkFits(scope, b.project_ids ?? null);
+      }
+      if (!revoke) { kept.push(b.id); continue; }
+      attempted++;
+      if (await revokeBridgeGrant(env, b.id, b.user_id)) grants++; else left++;
+    }
+    if (bs.results.length < need || kept.length >= 500) break;
+  }
   const ls = await env.DB.prepare('SELECT id, user_id FROM acp_links WHERE revoked_at IS NOT NULL AND dropped_at IS NULL AND COALESCE(retry_at, 0) <= ?1 ORDER BY COALESCE(retry_at, 0), revoked_at LIMIT ?2').bind(t, max).all<{ id: string; user_id: string }>();
   for (const l of ls.results) if (await dropLinkNow(env, l.user_id, l.id)) links++; else left++;
   // access whose registration did not finish in time

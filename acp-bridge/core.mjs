@@ -846,7 +846,12 @@ export class BridgeCore {
     const n = this.uiCalls.get(v.plugin) || 0;
     if (n >= 4) return reply(false, { error: 'Four calls of this plugin are running: wait for one to finish.' });
     const [server, name] = tool.split('.');
-    const spec = this.plugins.viewServer(v.plugin, server, this.pluginState);
+    let spec;
+    try {
+      spec = this.plugins.viewServer(v.plugin, server, { off: this.pluginState.off, remote: this.pluginState.remote, settings: this.pluginSettingsOf, folder: this.cwd });
+    } catch (e) {
+      return reply(false, { error: String(e?.message || e).slice(0, 300) });
+    }
     if (!spec) return reply(false, { error: `"${server}" is not a tool server of this plugin that is on and confirmed on this computer.` });
     this.uiCalls.set(v.plugin, n + 1);
     try {

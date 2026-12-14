@@ -10,7 +10,7 @@
 import { fork as nodeFork } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative } from 'node:path';
-import { EXTENSION_HOST, killProcessTree } from './plugins.mjs';
+import { EXTENSION_HOST, extensionPermissionArgs, killProcessTree, safeChildEnv } from './plugins.mjs';
 
 export const RESTARTS = 3, LOG_LINES = 200;
 /** How long each kind of call may take before it counts as not finished. */
@@ -70,9 +70,11 @@ export class Extensions {
     }
     let child;
     try {
+      const execArgv = extensionPermissionArgs({ read: [x.dir, this.folder], write: [x.dir, this.folder] });
       child = this.fork(EXTENSION_HOST, [x.module], {
         cwd: x.dir, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'json', windowsHide: true,
-        env: { ...process.env, HEARTHCADE_PLUGIN: x.plugin, HEARTHCADE_FOLDER: this.folder, HEARTHCADE_SETTINGS: x.settings || '{}' },
+        ...(execArgv.length ? { execArgv } : {}),
+        env: safeChildEnv({ HEARTHCADE_PLUGIN: x.plugin, HEARTHCADE_FOLDER: this.folder, HEARTHCADE_SETTINGS: x.settings || '{}' }),
       });
     } catch (e) { return this.failed(x, `It could not start: ${e?.message || e}`); }
     x.child = child;

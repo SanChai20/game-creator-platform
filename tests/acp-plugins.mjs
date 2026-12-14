@@ -1898,7 +1898,7 @@ test('plugin_scaffold page: a page plugin that validates, and hc.call / hc.state
   // the page side: a call names the view it comes from, the bridge looks the tool up in that view's plugin only
   const core = readFileSync(new URL('../acp-bridge/core.mjs', import.meta.url), 'utf8');
   assert.match(core, /pluginUiCall\(m, from\) \{[\s\S]{0,400}x\.plugin === m\.plugin && x\.id === m\.view && typeof x\.ui === 'string'/);
-  assert.match(core, /this\.plugins\.viewServer\(v\.plugin, server, this\.pluginState\)/);
+  assert.match(core, /this\.plugins\.viewServer\(v\.plugin, server, \{[^}]*settings: this\.pluginSettingsOf[^}]*\}\)/);
   const hub = readFileSync(new URL('../src/acp.ts', import.meta.url), 'utf8');
   assert.match(hub, /m\.op === 'ui_state'[\s\S]{0,700}p\.pending\.some\(\(x\) => x\.kind === 'ui'\)/);
   const fr = readFileSync(new URL('../web/src/workbench/plugin-frame.tsx', import.meta.url), 'utf8');

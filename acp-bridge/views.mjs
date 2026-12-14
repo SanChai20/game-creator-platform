@@ -4,7 +4,7 @@
 // back the card the tool returned. The page draws it with its own pieces (src/acp-plugin-core.ts cleanCard): no HTML,
 // no script, no style. A view never runs anything an agent could not run already.
 import { spawn as nodeSpawn } from 'node:child_process';
-import { killProcessTree, spawnCommand } from './plugins.mjs';
+import { killProcessTree, safeChildEnv, spawnCommand } from './plugins.mjs';
 
 export const VIEW_TIMEOUT_MS = 20_000, MAX_RESULT = 64 * 1024;
 const PROTOCOL = '2025-06-18';
@@ -26,7 +26,7 @@ export async function callTool(server, tool, args = {}, o = {}) {
 
 function callStdio(server, tool, args, o) {
   const spawn = o.spawn || nodeSpawn, ms = o.timeoutMs || VIEW_TIMEOUT_MS, plat = o.platform || process.platform;
-  const env = { ...process.env, ...Object.fromEntries((server.env || []).map((x) => [x.name, x.value])) };
+  const env = safeChildEnv(server.env);
   return new Promise((resolve, reject) => {
     let p, buf = '', done = false, size = 0;
     const finish = (err, val) => { if (done) return; done = true; clearTimeout(timer); killProcessTree(p, plat, spawn); err ? reject(err) : resolve(val); };

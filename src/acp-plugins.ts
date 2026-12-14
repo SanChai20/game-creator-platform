@@ -74,6 +74,14 @@ function httpsUrl(raw: unknown): string | null {
   if (typeof raw !== 'string' || raw.length > 500) return null;
   try { const u = new URL(raw); return u.protocol === 'https:' && !u.username && !u.password ? u.href : null; } catch { return null; }
 }
+/** A public https address safe for a remote MCP server (rejects loopback, private IPs, userinfo, and non-https). */
+export function isSafeRemoteUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 500) return null;
+  let u: URL;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.protocol !== 'https:' || u.username || u.password) return null;
+  return isSafeConnectOrigin(u.origin) ? u.href : null;
+}
 
 /** Entries of one kind, as a list: a manifest may write an object keyed by id instead (as mcpServers usually is). */
 function entries(raw: unknown): [string | null, any][] {
@@ -257,7 +265,7 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
         const e = need('mcp:local', 'tools that run on the computer (mcpServers with a command)'); if (e) return e;
         pending.push({ kind: 'mcpServers', name: eid, tier: 3, sig: sig([s.command, s.args, s.env, s.cwd]) });
       } else {
-        const url = httpsUrl(s.url);
+        const url = isSafeRemoteUrl(s.url);
         if (!url) { notes.push(`Tool server "${eid}" has neither a command nor an https address and was left out.`); continue; }
         const e = need('mcp:remote', 'remote tools (mcpServers with a url)'); if (e) return e;
         // the header names only: their values are the creator's to fill in, on their computer

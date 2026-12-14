@@ -82,15 +82,25 @@ export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: Plu
   useLayoutEffect(() => {
     const el = frame.current;
     if (!page || !el) return;
-    let port: MessagePort | null = null, last = '', unsub: (() => void) | null = null;
+    let port: MessagePort | null = null, started = false, loaded = false, last = '', unsub: (() => void) | null = null;
+    const closePort = () => {
+      const p = port; port = null; p?.close();
+      unsub?.(); unsub = null;
+    };
     const sendTheme = () => {
       if (!port) return;
       const th = themeOf(el), k = JSON.stringify(th);
       if (k !== last) { last = k; port.postMessage({ type: 'theme', theme: th }); }
     };
+    const onLoad = () => {
+      if (!loaded) { loaded = true; return; }
+      closePort();
+    };
     const onMsg = (e: MessageEvent) => {
-      // only the frame's first hello, from that frame itself, gets the page
-      if (port || e.source !== el.contentWindow || e.data?.type !== 'hc-ready') return;
+      // only the frame's first hello, from that frame itself (opaque sandbox origin 'null'), gets the page
+      if (e.origin !== 'null') return;
+      if (started || port || e.source !== el.contentWindow || e.data?.type !== 'hc-ready') return;
+      started = true;
       const ch = new MessageChannel();
       port = ch.port1;
       const cur = latest.current;
@@ -137,12 +147,13 @@ export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: Plu
       const th = themeOf(el); last = JSON.stringify(th);
       el.contentWindow!.postMessage({ type: 'hc-init', html: page.html, theme: th, context: { ...cur.context, plugin: cur.v.plugin, view: cur.v.id, lang: document.documentElement.lang || 'en', reads } }, '*', [ch.port2]);
     };
+    el.addEventListener('load', onLoad);
     addEventListener('message', onMsg);
     // the theme follows: day/night on the root, a plugin theme on the body
     const mo = new MutationObserver(() => sendTheme());
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] });
     mo.observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
-    return () => { removeEventListener('message', onMsg); mo.disconnect(); const p = port; port = null; p?.close(); unsub?.(); };
+    return () => { el.removeEventListener('load', onLoad); removeEventListener('message', onMsg); mo.disconnect(); closePort(); };
   }, [page]);
 
   if (error) return <p className="dim fs-sm">{error}</p>;
