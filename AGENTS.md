@@ -41,7 +41,7 @@ A violation is the creator breaking the platform's rules, so the creator bears i
 - Serious: the game is removed. Buyer harm: taken offline; only a fixed, newer version may go live. Both hold the game's
   earnings not yet withdrawn (exactly the unwithdrawn part of each sale) and refund buyers of the last 60 days, from the
   held earnings first, then the creator's other and future earnings (a shortfall is an offset). The payment fee Stripe
-  keeps on each refund is charged to the creator.
+  keeps on each refund is the platform's: it is never charged to the creator (sanchai, 2026-12-14; v7.5).
 - Minor: taken offline until a fixed version is published; no refund; buyers keep playing.
 - A buyer who broke the rules (a suspended account) is not refunded; a disputed payment is decided by its dispute.
 - A creator taking a game offline themselves only stops sales: buyers keep playing it.

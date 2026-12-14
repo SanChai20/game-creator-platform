@@ -1,7 +1,7 @@
 // Taking a game down, by what was wrong (owner decisions 2026-12-13). A violation is the creator breaking the platform's
 // rules, so the creator bears it: buyers of the last 60 days get their money back, the refunds come out of the game's held
-// earnings first and then the creator's other and future earnings (a shortfall is an offset), and the payment fees the
-// refunds do not get back are charged to the creator too. A buyer who broke the rules (a suspended account) is not
+// earnings first and then the creator's other and future earnings (a shortfall is an offset). The payment fees the
+// refunds do not get back are the platform's, never charged to the creator (sanchai, 2026-12-14, payments v7.5). A buyer who broke the rules (a suspended account) is not
 // refunded; a buyer who disputed the payment already has a dispute deciding it.
 //
 // Every category names the content-review answer (src/content-check.js, Clef) or other check that points to it, so an
@@ -89,38 +89,21 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
 }
 
 /**
- * Charges the creator the payment fee of each sale a takedown refunded: Stripe keeps its fee on a refund, and the
- * violation was the creator's. A debit of its own (not on the sale, which may stay held), once per purchase; a fee not
- * read from Stripe yet is charged once it is. Runs with the removal-refund job.
+ * The payment fee Stripe keeps on a takedown refund is the platform's (sanchai, 2026-12-14; payments v7.5 and the
+ * creator pages: no fees beyond the commission). Nothing is charged to the creator any more; a fee charged before this
+ * rule (a `takedown_fee:` debit) is given back once. Runs with the removal-refund job. Returns how many were given back.
  */
-export async function chargeTakedownFees(env: Env, max = 50): Promise<number> {
-  // Only sales the takedown's own refund job refunded (risk review v1, P0-03/D2): bought inside the takedown's window
-  // (before it, not after a fixed version came back) and refunded by a removal request. Each charge is keyed on the
-  // refund that made it (the sale's refund_token), so a refund that later fails gives the fee back (below) and a refund
-  // made again charges it again once.
-  const rows = (await env.DB.prepare(`SELECT p.id, p.owner_id, p.processing_cents AS fee, g.takedown_category AS cat, p.refund_token AS tok FROM purchases p JOIN projects g ON g.id = p.project_id
-      WHERE ${TAKEDOWN_PURCHASE} AND p.status = 'refunded' AND p.refunded_at >= g.takedown_at
-        AND EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.origin = 'removal' AND q.status = 'refunded')
-        AND p.processing_cents > 0 AND p.currency = ?1 AND NOT EXISTS (SELECT 1 FROM creator_ledger l WHERE l.event_key IN ('takedown_fee:' || p.id, 'takedown_fee:' || p.id || ':' || COALESCE(p.refund_token, ''))) LIMIT ?2`).bind(CURRENCY, max).all<{ id: string; owner_id: string; fee: number; cat: string; tok: string | null }>()).results;
-  let n = 0;
-  // a fee charged for a refund that did not stand (the sale is paid again, or refunded again by another refund) comes back
-  const back = (await env.DB.prepare(`SELECT l.user_id, l.amount_cents, l.event_key, l.ref FROM creator_ledger l JOIN purchases p ON l.event_key LIKE 'takedown_fee:' || p.id || ':%'
-      WHERE l.kind = 'adjustment' AND l.amount_cents < 0 AND (p.status != 'refunded' OR l.event_key != 'takedown_fee:' || p.id || ':' || COALESCE(p.refund_token, ''))
+export async function returnTakedownFees(env: Env, max = 50): Promise<number> {
+  const back = (await env.DB.prepare(`SELECT l.user_id, l.amount_cents, l.event_key, l.ref FROM creator_ledger l
+      WHERE l.event_key LIKE 'takedown_fee:%' AND l.kind = 'adjustment' AND l.amount_cents < 0
         AND NOT EXISTS (SELECT 1 FROM creator_ledger b WHERE b.event_key = 'back:' || l.event_key) LIMIT ?1`).bind(max).all<{ user_id: string; amount_cents: number; event_key: string; ref: string }>()).results;
+  let n = 0;
   for (const b of back) {
     const t = now();
-    await env.DB.batch([
-      env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES (?, 'adjustment', ?, ?, 'Takedown refund did not go through: payment fee given back', ?, ?, ?, ?)")
-        .bind(b.user_id, -b.amount_cents, b.ref, t, t, CURRENCY, `back:${b.event_key}`),
-      ...journal(env, `back:${b.ref}`, 'adjustment', [['creator_payable', b.amount_cents], ['platform_adjustment', -b.amount_cents]], { evidence: `refund of ${b.ref} did not stand`, at: t }),
-    ]);
-  }
-  for (const r of rows) {
-    const ref = `takedown_fee:${r.id}:${r.tok || ''}`, t = now();
     const [ins] = await env.DB.batch([
-      env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES (?, 'adjustment', ?, ?, ?, ?, ?, ?, ?)")
-        .bind(r.owner_id, -r.fee, ref, `Payment fee of a sale refunded after a takedown (${r.cat})`, t, t, CURRENCY, ref),
-      ...journal(env, ref, 'adjustment', [['creator_payable', r.fee], ['platform_adjustment', -r.fee]], { evidence: `takedown ${r.cat}: fee of ${r.id}`, at: t }),
+      env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES (?, 'adjustment', ?, ?, 'Payment fee of a takedown refund given back: the platform bears it', ?, ?, ?, ?)")
+        .bind(b.user_id, -b.amount_cents, b.ref, t, t, CURRENCY, `back:${b.event_key}`),
+      ...journal(env, `back:${b.ref}`, 'adjustment', [['creator_payable', b.amount_cents], ['platform_adjustment', -b.amount_cents]], { evidence: `takedown fee of ${b.ref} is the platform's`, at: t }),
     ]);
     if (ins.meta.changes) n++;
   }

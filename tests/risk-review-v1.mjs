@@ -175,17 +175,13 @@ test('P0-03: a takedown\'s refund job refunds the buyers from before it, not a b
   assert.equal(row(env, 'pi_a').status, 'refunded', 'the buyer from before the takedown is refunded');
   assert.equal(row(env, 'pi_b').status, 'paid', 'the new buyer keeps the game');
   assert.equal(pay.calls(), 1);
-  await TD.chargeTakedownFees(env);
-  const fees = env.DB.sql.prepare("SELECT amount_cents FROM creator_ledger WHERE event_key LIKE 'takedown_fee:%'").all().map((r) => r.amount_cents);
-  assert.deepEqual(fees, [-35], 'only the takedown\'s refund is charged its fee');
-  // D2: the new buyer's own normal refund is not charged to the creator as a takedown fee
-  env.DB.sql.exec("UPDATE purchases SET status = 'refunded', refunded_at = " + (t0) + " WHERE payment_intent = 'pi_b'");
-  await TD.chargeTakedownFees(env);
-  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE event_key LIKE 'takedown_fee:%'").get().n, 1);
+  // the payment fee of a takedown refund is the platform's (sanchai, 2026-12-14): nothing charged to the creator
+  await TD.returnTakedownFees(env);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE event_key LIKE 'takedown_fee:%'").get().n, 0);
   balanced(env);
 });
 
-test('P1-11: a game made free before a fraud takedown still refunds its paid buyers; a takedown refund that later fails gives its fee back', async () => {
+test('P1-11: a game made free before a fraud takedown still refunds its paid buyers; nothing of the payment fee is charged to the creator', async () => {
   const env = await sale();
   env.DB.sql.exec("DELETE FROM purchases; DELETE FROM creator_ledger; DELETE FROM finance_journal");
   const t0 = Date.now();
@@ -196,14 +192,12 @@ test('P1-11: a game made free before a fraud takedown still refunds its paid buy
   assert.equal(env.DB.sql.prepare("SELECT removal_refunds FROM projects WHERE id = 'g1'").get().removal_refunds, 1);
   await R.removalRefunds(env, refundPay(env), 40);
   assert.equal(row(env, 'pi_a').status, 'refunded');
-  await TD.chargeTakedownFees(env);
+  await TD.returnTakedownFees(env);
   const bal = () => env.DB.sql.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE event_key LIKE 'takedown_fee:%' OR event_key LIKE 'back:takedown_fee:%'").get().n;
-  assert.equal(bal(), -35);
-  // the refund failed after succeeding: the sale is paid again, and the fee comes back
-  const failed = await R.syncRefund(env, { id: 're_pi_a', object: 'refund', status: 'failed', amount: 1000, currency: 'gbp', payment_intent: 'pi_a', metadata: { purchase: row(env, 'pi_a').id } });
-  void failed;
+  assert.equal(bal(), 0, 'no takedown fee is charged (sanchai, 2026-12-14)');
+  // the refund failed after succeeding: the sale is paid again
+  await R.syncRefund(env, { id: 're_pi_a', object: 'refund', status: 'failed', amount: 1000, currency: 'gbp', payment_intent: 'pi_a', metadata: { purchase: row(env, 'pi_a').id } });
   assert.equal(row(env, 'pi_a').status, 'paid');
-  await TD.chargeTakedownFees(env); await TD.chargeTakedownFees(env);
   assert.equal(bal(), 0);
   balanced(env);
 });
@@ -1050,6 +1044,7 @@ test('List 3: the final settlement page reads the screening on record and writes
   await P.seedFixtureCreator(env, 'admin', 'u_maker');
   env.DB.sql.exec("UPDATE payout_profiles SET legal_name = 'Ivan Petrov', country = 'RU', wise_recipient_id = 'r1', recipient_verified_at = 1, verification_status = 'passed', sanctions_status = 'unscreened'");
   env.DB.sql.exec("INSERT INTO settings (key, value, updated_at) VALUES ('payouts_enabled', 'true', 0)");
+  await (await import('../src/settings.ts')).getSettings(env, true);   // the 15 s settings cache may hold an earlier test's values
   const v = await SE.settlementView(env, 'u_maker');
   assert.notEqual(v.allocation.hold, 'payouts_off');
   assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM sanctions_hits').get().n, 0, 'no screening from a page view');
