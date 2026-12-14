@@ -426,7 +426,7 @@ test('a paid game goes live only once its creator has a tax form on record (sanc
   g = await gate(w, 'restore');
   assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'tax_form_required', 'putting it back online is checked too');
   w.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tf_1', tier2_status = 'required'");
-  assert.equal((await gate(w)).failures.find((r) => r.id === 'seller')?.code, 'identity_check_required');
+  assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'an identity check holds withdrawals, not sales (sanchai, 2026-12-14)');
   w.DB.sql.exec("UPDATE payout_profiles SET tier2_status = 'approved'");
   assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'no payout account needed');
 });

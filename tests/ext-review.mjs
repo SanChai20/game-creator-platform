@@ -404,7 +404,7 @@ test('a quote refresh left waiting with nothing reserved (the Worker stopped bef
 });
 
 // ---- owner decisions, 2026-12-13: who can sell a paid game ----------------------------------------------------------
-test('selling needs a tax form on record and, when asked for, a passed identity check; a payout account is not needed', async () => {
+test('selling needs a tax form on record; an identity check and a payout account are not needed', async () => {
   const env = await sale();
   await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'seller_setup_required');
   // payee details given, no payout account linked, no tax form recorded yet
@@ -415,10 +415,11 @@ test('selling needs a tax form on record and, when asked for, a passed identity 
   assert.equal(env.DB.sql.prepare("SELECT wise_recipient_id FROM payout_profiles").get().wise_recipient_id, null, 'no payout account, and still a seller');
   env.DB.sql.exec("UPDATE payout_profiles SET tax_status = 'rejected'");
   await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'tax_form_required');
+  // an identity check asked for or failed holds withdrawals, not sales (sanchai, 2026-12-14)
   env.DB.sql.exec("UPDATE payout_profiles SET tax_status = 'approved', tier2_status = 'required'");
-  await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'identity_check_required');
+  await E.requireSeller(env, 'u_maker');
   env.DB.sql.exec("UPDATE payout_profiles SET tier2_status = 'rejected'");
-  await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'identity_check_required');
+  await E.requireSeller(env, 'u_maker');
   env.DB.sql.exec("UPDATE payout_profiles SET tier2_status = 'approved'");
   await E.requireSeller(env, 'u_maker');
   // the sandbox test creator has no form, only against the sandbox

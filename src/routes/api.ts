@@ -48,7 +48,7 @@ import { missingToPublish, normalizeStoredTags, tagGroup } from '../../web/src/t
 import { hasDesignedCover, listingCoverage, listingLangs, missingBaseListing } from '../listing';
 import { OPERATOR, DEFAULT_BRAND } from '../../web/src/operator';
 import { currentChecks, gateError, gateView, recordGate, releaseGate, storedGate } from '../release-gate';
-import { PRICE_NOW_SQL, applySale, checkoutExpiry, saleOf, saleView } from '../sales';
+import { PRICE_NOW_SQL, applySale, atPaidFloor, checkoutExpiry, saleOf, saleView } from '../sales';
 import { exportZip, planExport } from '../youtube-export';
 import { checkCover, COVER, imageSize } from '../cover-spec.js';
 import { MOTION, removeCoverVideo, reviewPassOk, storeCoverVideo } from '../cover-motion';
@@ -990,7 +990,7 @@ api.get('/games/:slug', async (c) => {
     gift,
     // Bundles the game is in (src/bundles.js), and the complete-the-set price this player gets when they own another game of one.
     bundles: p.price_cents > 0 && p.status === 'live' ? await bundlesOf(c.env.DB, p.id, u?.id || null, await bundleSettled(c.env)) : [],
-    bundle_offer: u && !owned && p.price_cents > 0 ? await bundleOffer(c.env.DB, p, u.id, await bundleSettled(c.env)) : null,
+    bundle_offer: u && !owned && p.price_cents > 0 ? await bundleOffer(c.env.DB, p, u.id, await bundleSettled(c.env), (await getSettings(c.env)).min_paid_price_cents) : null,
     // A paid game's free trial, for a player who has not bought it: minutes offered and the time this account has left.
     trial,
     // What the game needs from the player's browser; the page compares it with what this browser has before launch.
@@ -1614,18 +1614,19 @@ api.get('/me/lists', async (c) => {
 // Bundles (src/bundles.js): a creator groups their paid games; owning one lowers the price of the rest.
 const bundleErr = (e: unknown): never => { if (e instanceof BundleError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; };
 /** What a game costs with a percentage off its regular price: the lower of that and any sale, at least 30p. */
-const bundlePrice = (p: any, pct: number | null) => { const sale = saleOf(p); return pct ? discounted(p.price_cents, pct, sale ? sale.price_cents : null) : sale ? sale.price_cents : p.price_cents; };
+const bundlePrice = (p: any, pct: number | null, floor = 0) => { const sale = saleOf(p); return atPaidFloor(pct ? discounted(p.price_cents, pct, sale ? sale.price_cents : null) : sale ? sale.price_cents : p.price_cents, p.price_cents, floor); };
 /** Purchases made before this can no longer be refunded by their buyer, so they earn a bundle's discount (audit M13). */
 async function bundleSettled(env: Env) { return now() - Math.max(0, (await getSettings(env)).refund_window_hours) * 3600_000; }
-async function bundleOffer(db: D1Database, p: any, uid: string, settledBefore = Infinity) {
+async function bundleOffer(db: D1Database, p: any, uid: string, settledBefore = Infinity, floor = 0) {
   const d = await bundleDiscount(db, p.id, uid, settledBefore);
   if (!d) return null;
-  const price_cents = bundlePrice(p, d.percent_off), now_cents = bundlePrice(p, null);
+  const price_cents = bundlePrice(p, d.percent_off, floor), now_cents = bundlePrice(p, null, floor);
   return price_cents < now_cents ? { ...d, price_cents } : null;
 }
 api.get('/bundles/:slug', async (c) => {
   c.header('cache-control', 'private, no-store');
-  const u = c.get('user'), v = await bundleView(c.env.DB, c.req.param('slug'), u?.id || null, bundlePrice, await bundleSettled(c.env)).catch(bundleErr);
+  const floor = (await getSettings(c.env)).min_paid_price_cents;
+  const u = c.get('user'), v = await bundleView(c.env.DB, c.req.param('slug'), u?.id || null, (p: any, pct: number | null) => bundlePrice(p, pct, floor), await bundleSettled(c.env)).catch(bundleErr);
   return c.json({ ...v, games: v.games.map((x: any) => ({ ...x, game: card(c.get('origin'), x.game) })) });
 });
 api.get('/console/bundles', async (c) => {
@@ -1685,7 +1686,7 @@ api.get('/games/:slug/coupon', async (c) => {
   await rateLimit(c.env, 'couponpeek:' + u.id, 30, 600);
   const cp = await checkDiscount(c.env.DB, c.req.query('code'), p, u.id, now(), false).catch(couponErr);
   const sale = saleOf(p);
-  return c.json({ code: cp.code, percent_off: cp.percent_off, regular_cents: p.price_cents, price_cents: discounted(p.price_cents, cp.percent_off, sale ? sale.price_cents : null) });
+  return c.json({ code: cp.code, percent_off: cp.percent_off, regular_cents: p.price_cents, price_cents: atPaidFloor(discounted(p.price_cents, cp.percent_off, sale ? sale.price_cents : null), p.price_cents, (await getSettings(c.env)).min_paid_price_cents) });
 });
 api.post('/redeem', async (c) => {
   const u = requireUser(c);
@@ -2013,6 +2014,8 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
     if (!seller.ready) throw new AppError(409, 'This game is not for sale right now.', 'not_for_sale');
     // the owner-set minimum paid price, after every discount (v7.5 §4): unset keeps paid checkout closed
     if (!(settings.min_paid_price_cents > 0)) throw new AppError(409, 'Paid games open soon: the store is not taking payments for games yet.', 'paid_checkout_closed');
+    // a discount never takes a card payment below the floor: it is charged at the floor (sanchai, 2026-12-14)
+    amount = atPaidFloor(amount, o.listPence ?? amount, settings.min_paid_price_cents);
     if (amount < settings.min_paid_price_cents) throw new AppError(409, `This price is below the lowest price the store accepts (${gbp(settings.min_paid_price_cents)}).`, 'price_below_minimum', gbp(settings.min_paid_price_cents));
   }
   // EU and UK law gives buyers 14 days to cancel a purchase of digital content unless they ask for it right away and
@@ -2158,9 +2161,10 @@ api.post('/games/:slug/buy', async (c) => {
   // stack: the buyer pays the lowest of them.
   const b = await c.req.json<{ coupon?: string }>().catch(() => ({} as { coupon?: string }));
   const cp = b.coupon ? await checkDiscount(c.env.DB, b.coupon, p, u.id).catch(couponErr) : null;
-  const sale = saleOf(p), base = sale ? sale.price_cents : p.price_cents;
-  const withCode = cp ? discounted(p.price_cents, cp.percent_off, sale ? sale.price_cents : null) : base;
-  const offer = await bundleOffer(c.env.DB, p, u.id, await bundleSettled(c.env)), useBundle = !!offer && offer.price_cents < withCode;
+  const floor = (await getSettings(c.env)).min_paid_price_cents;
+  const sale = saleOf(p), base = atPaidFloor(sale ? sale.price_cents : p.price_cents, p.price_cents, floor);
+  const withCode = cp ? atPaidFloor(discounted(p.price_cents, cp.percent_off, sale ? sale.price_cents : null), p.price_cents, floor) : base;
+  const offer = await bundleOffer(c.env.DB, p, u.id, await bundleSettled(c.env), floor), useBundle = !!offer && offer.price_cents < withCode;
   const amount = useBundle ? offer!.price_cents : withCode;
   // a checkout with a code closes within the hour its use is held for (src/coupons.js HOLD_MS), so a code switched off
   // meanwhile is honoured for at most that hour

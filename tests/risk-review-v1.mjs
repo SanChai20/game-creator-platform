@@ -1062,3 +1062,16 @@ test('List 3: a buyer\'s session of a game taken offline for buyers only is rene
   assert.match(rt, /p\.status !== 'live' && !buyersOnly\)\) throw new AppError\(409, 'This game is offline\.'/);
   assert.match(rt, /UPDATE plays SET renewed_at = \? WHERE id = \? AND user_id = \?/);
 });
+
+test('D-6 (sanchai, 2026-12-14): a discount below the lowest paid price is charged at that price; a free key has no floor', async () => {
+  const { atPaidFloor } = await import('../src/sales.ts');
+  assert.equal(atPaidFloor(150, 500, 299), 299, 'a 70% code on £5 is charged £2.99');
+  assert.equal(atPaidFloor(350, 500, 299), 350, 'above the floor: unchanged');
+  assert.equal(atPaidFloor(150, 500, 0), 150, 'no floor set: unchanged (checkout stays closed)');
+  assert.equal(atPaidFloor(199, 199, 299), 199, 'a regular price below the floor is left for checkout to refuse');
+  const api = src('routes/api.ts');
+  assert.match(api, /amount = atPaidFloor\(amount, o\.listPence \?\? amount, settings\.min_paid_price_cents\);\n    if \(amount < settings\.min_paid_price_cents\)/);
+  assert.match(api, /const withCode = cp \? atPaidFloor\(discounted\(/);
+  assert.match(api, /price_cents: atPaidFloor\(discounted\(p\.price_cents, cp\.percent_off/, 'the code preview shows the price charged');
+  assert.match(src('coupons.js'), /Its purchase is recorded at\s*\n\/\/\s+no charge/, 'keys stay free and outside Stripe');
+});
