@@ -62,6 +62,8 @@ export interface Env {
   TAXBANDITS_CLIENT_SECRET?: string;
   TAXBANDITS_USER_TOKEN?: string;
   TAXBANDITS_ENV?: string;
+  /** the Domain Reference Id from the console's domain whitelisting, sent as Referer (optional in the sandbox) */
+  TAXBANDITS_REFERER?: string;
   TEST_MAIL_TOKEN?: string;         // secret, optional: lets the live test scripts read their own sign-up links and codes for @example.com addresses (src/mail.ts testMailbox)
   DEV_MAIL?: string;                // "1" only in wrangler dev: emails are kept in memory for the tests (GET /api/dev/mail) instead of sent
   PUBLIC_ORIGIN?: string;           // set to pin the public origin (custom domain); otherwise taken from the request

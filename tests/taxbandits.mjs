@@ -59,6 +59,19 @@ test('calls go to the 1.7.3 sandbox with the bearer token, which is cached', asy
   assert.equal(s.calls.filter((c) => c.url.includes('expressauth')).length, 1);
 });
 
+test('with domain whitelisting, the Domain Reference Id goes as Referer on the sign-in and on every call', async () => {
+  const e = { ...env, TAXBANDITS_REFERER: 'ref-123' };
+  T.forgetToken(e);
+  const s = stub([[200, {}]]);
+  await T.tb.getBusiness(e, 'b1', s.f);
+  assert.ok(s.calls.length >= 2);
+  for (const c of s.calls) assert.equal(c.headers.referer, 'ref-123');
+  T.forgetToken(env);
+  const n = stub([[200, {}]]);
+  await T.tb.getBusiness(env, 'b1', n.f);
+  for (const c of n.calls) assert.equal(c.headers.referer, undefined);
+});
+
 test('a 401 signs in again once; a second 401 stops', async () => {
   T.forgetToken(env);
   let s = stub([[401, {}], [200, { ok: 1 }]]);
