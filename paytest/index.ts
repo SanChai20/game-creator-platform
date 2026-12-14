@@ -30,6 +30,8 @@ import { dailyRisk, runRiskQueue } from '../src/risk';
 import { totpAt, unbase32 } from '../src/two-factor';
 import { now, rid } from '../src/util';
 import { CONSOLE_HTML } from './console';
+import { tbRoute } from './taxbandits';
+import { taxbanditsMode } from '../src/taxbandits';
 
 export * from '../src/index';
 
@@ -63,6 +65,7 @@ export function sandboxProblem(env: Env): string | null {
   if (wiseMode(env) !== 'sandbox' || !/^https:\/\/api\.wise-sandbox\.com\/?$/.test(String(env.WISE_API_BASE))) return 'WISE_API_BASE is not the Wise sandbox';
   if (!env.WISE_API_TOKEN || !env.WISE_PROFILE_ID) return 'the Wise sandbox token or profile is not set';
   if (/hearthcade\.com/i.test(`${env.PUBLIC_ORIGIN} ${env.CREATOR_ORIGIN} ${env.ADMIN_ORIGIN}`)) return 'this deployment is configured with the production hosts';
+  if (taxbanditsMode(env) === 'live') return 'TaxBandits points at its live hosts (TAXBANDITS_ENV=live)';
   if (key(env).length < 24) return 'PAYTEST_KEY is not set';
   return null;
 }
@@ -628,6 +631,8 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
   }
   if (p === 'wise-event' && m === 'POST') return J(await wiseEvent(env, ctx, origin, await body()));
   if (p.startsWith('wise/')) return J(await wiseCall(env, m, '/' + p.slice(5) + url.search, m === 'GET' ? undefined : await req.text()));
+  // the TaxBandits sandbox suite and raw calls (paytest/taxbandits.ts)
+  if (p.startsWith('tb/')) return J(await tbRoute(req, env, ctx, origin, p.slice(3)));
   if (p.startsWith('as/')) {
     // any platform route as a test account: /t/as/<user id>/api/...   (x-paytest-ip sets the network, x-paytest-fresh a new sign-in)
     const i = p.indexOf('/', 3), user = p.slice(3, i < 0 ? undefined : i), path = (i < 0 ? '/' : p.slice(i)) + url.search;

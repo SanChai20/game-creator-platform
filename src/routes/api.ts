@@ -35,6 +35,7 @@ import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRec
 import { applyDispute, journal, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, sellerBlock, splitSale, splitSkillSale } from '../earnings';
 import { linkAuthorize, linkQuote, linkView } from '../settlement';
 import { checkView, creatorCheck, identityReady, refreshCheck, startCheck, webhookSession } from '../identity';
+import { recordEvent, taxbanditsMode, webhookValid } from '../taxbandits';
 import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
@@ -3384,6 +3385,15 @@ api.post('/didit/webhook', async (c) => {
   const work = refreshCheck(c.env, r.session).catch((err) => console.error('identity webhook failed, left for the scheduled job', r.session, (err as Error).message));
   try { c.executionCtx.waitUntil(work); } catch { await work; }
   return c.json({ received: true });
+});
+
+// TaxBandits webhook (API 1.7.3): only the sender is signed (client id + timestamp), so each event is kept as a summary and
+// the state it names is read again from the API (src/taxbandits.ts). 401 on a bad signature, as TaxBandits' docs ask.
+api.post('/taxbandits/webhook', async (c) => {
+  if (!taxbanditsMode(c.env)) return c.json({ error: 'not configured' }, 404);
+  if (!(await webhookValid(c.env, c.req.header('signature') || null, c.req.header('timestamp') || null))) return c.json({ error: 'bad signature' }, 401);
+  const r = await recordEvent(c.env, await c.req.text());
+  return c.json({ received: true, id: r.id });
 });
 
 /** All creators together: Wise quote calls a minute from user actions (R2). Wise publishes no fixed limit for a business

@@ -56,6 +56,12 @@ export interface Env {
   DIDIT_WEBHOOK_SECRET?: string;
   DIDIT_API_BASE?: string;
   IDENTITY_REF_KEY?: string;
+  // Tax forms through TaxBandits, API 1.7.3 (src/taxbandits.ts): the app's Client ID, Client Secret and User Token, and
+  // TAXBANDITS_ENV ('live' for the live hosts; anything else is the sandbox). Unset: tax forms are collected by hand.
+  TAXBANDITS_CLIENT_ID?: string;
+  TAXBANDITS_CLIENT_SECRET?: string;
+  TAXBANDITS_USER_TOKEN?: string;
+  TAXBANDITS_ENV?: string;
   TEST_MAIL_TOKEN?: string;         // secret, optional: lets the live test scripts read their own sign-up links and codes for @example.com addresses (src/mail.ts testMailbox)
   DEV_MAIL?: string;                // "1" only in wrangler dev: emails are kept in memory for the tests (GET /api/dev/mail) instead of sent
   PUBLIC_ORIGIN?: string;           // set to pin the public origin (custom domain); otherwise taken from the request

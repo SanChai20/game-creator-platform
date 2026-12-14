@@ -6983,5 +6983,8 @@
   "Important actions are confirmed with a code we email you. Changing your payout or tax details, payout account or email, and authorising withdrawals still need your authenticator app or a passkey.": "Las acciones importantes se confirman con un código que te enviamos por correo. Cambiar tus datos de cobro o fiscales, tu cuenta de cobro o tu correo y autorizar retiros siguen necesitando tu app de autenticación o una llave de acceso.",
   "Confirm important changes with": "Confirmar acciones importantes con",
   "Two-factor (recommended)": "Segundo factor (recomendado)",
-  "method must be \"factor\" or \"email\".": "method debe ser \"factor\" o \"email\"."
+  "method must be \"factor\" or \"email\".": "method debe ser \"factor\" o \"email\".",
+  "Tax forms are not available yet.": "Los formularios fiscales aún no están disponibles.",
+  "Tax forms could not be reached. Try again later.": "No se pudo conectar con los formularios fiscales. Inténtalo más tarde.",
+  "Tax forms refused our sign-in.": "El servicio de formularios fiscales rechazó nuestro inicio de sesión."
 }

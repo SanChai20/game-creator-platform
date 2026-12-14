@@ -6984,5 +6984,8 @@
   "Important actions are confirmed with a code we email you. Changing your payout or tax details, payout account or email, and authorising withdrawals still need your authenticator app or a passkey.": "重要な操作はメールでお送りするコードで確認します。受取・税務情報、受取口座、メールアドレスの変更と出金の承認には、引き続き認証アプリまたはパスキーが必要です。",
   "Confirm important changes with": "重要な操作の確認方法",
   "Two-factor (recommended)": "2 段階認証（おすすめ）",
-  "method must be \"factor\" or \"email\".": "method は \"factor\" または \"email\" にしてください。"
+  "method must be \"factor\" or \"email\".": "method は \"factor\" または \"email\" にしてください。",
+  "Tax forms are not available yet.": "税務フォームはまだご利用いただけません。",
+  "Tax forms could not be reached. Try again later.": "税務フォームに接続できませんでした。しばらくしてからもう一度お試しください。",
+  "Tax forms refused our sign-in.": "税務フォームのサービスがログインを拒否しました。"
 }
