@@ -1085,7 +1085,7 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   // deadline (nothing for the creator to do); the admins were told when the match was found
   const sx = await sanctionsHold(env, p.user_id);
   if (sx) {
-    if (sx === 'sanctions_list_unavailable') await alertOnce(env, p, sx, 'a withdrawal waits: no sanctions list stored', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}) waits because no OFAC sanctions list has been stored yet. Refresh it in Admin, Money, Sanctions.`]);
+    if (sx === 'sanctions_list_unavailable') await alertOnce(env, p, sx, 'a withdrawal waits: no current sanctions list', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}) waits because no sanctions list is stored, or it has not been refreshed for 7 days. Refresh it in Admin, Money, Sanctions.`]);
     return hold(env, p, sx, s);
   }
   const gate = await payoutGate(env, s, (await profileOf(env, p.user_id))!);

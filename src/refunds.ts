@@ -110,8 +110,8 @@ export const CLOSED_SINCE = Date.parse('2026-12-13T04:30:00Z');
 async function playTimes(env: Env, userId: string, projectIds: string[], limitS: number, at = now()): Promise<Map<string, { played: number; unconfirmed: number }>> {
   const out = new Map<string, { played: number; unconfirmed: number }>();
   if (!projectIds.length) return out;
-  type Row = { project_id: string; started_at: number; seen_at: number | null; gap_ms: number; last_beat_at: number; closed: number };
-  const rows = (await inParts(projectIds, (part) => env.DB.prepare(`SELECT project_id, started_at, seen_at, gap_ms, last_beat_at, closed FROM plays WHERE user_id = ? AND env = 'live' AND project_id IN (${part.map(() => '?').join(',')})`)
+  type Row = { project_id: string; started_at: number; seen_at: number | null; gap_ms: number; last_beat_at: number; closed: number; renewed_at: number | null };
+  const rows = (await inParts(projectIds, (part) => env.DB.prepare(`SELECT project_id, started_at, seen_at, gap_ms, last_beat_at, closed, renewed_at FROM plays WHERE user_id = ? AND env = 'live' AND project_id IN (${part.map(() => '?').join(',')})`)
     .bind(userId, ...part).all<Row>())).flat();
   const by = new Map<string, Row[]>();
   for (const x of rows) { const l = by.get(x.project_id); if (l) l.push(x); else by.set(x.project_id, [x]); }
@@ -121,7 +121,10 @@ async function playTimes(env: Env, userId: string, projectIds: string[], limitS:
     const silent = rows.filter((x) => x.seen_at === null && x.last_beat_at <= x.started_at && x.started_at < at - SILENT_GRACE_MS).length;
     const { low, high } = playSpan(rows);
     const gapsMatter = low < limitMs && high >= limitMs;
-    const lostTail = low < limitMs && rows.some((x) => !x.closed && x.seen_at !== null && x.started_at >= CLOSED_SINCE && Math.max(x.seen_at, x.last_beat_at) < at - SILENT_GRACE_MS);
+    // a page's last check-in (closed) is the end only if nothing shows the session went on after it: a token renewed
+    // later means it did (list 3: a first check-in sent as the last one, then an hour of play)
+    const ended = (x: Row) => !!x.closed && !(x.renewed_at && x.renewed_at > (x.seen_at ?? x.started_at));
+    const lostTail = low < limitMs && rows.some((x) => (x.closed && !ended(x)) || (!x.closed && x.seen_at !== null && x.started_at >= CLOSED_SINCE && Math.max(x.seen_at, x.last_beat_at) < at - SILENT_GRACE_MS));
     out.set(pid, { played: Math.floor(low / 1000), unconfirmed: silent >= SILENT_SESSIONS || gapsMatter || lostTail ? Number.MAX_SAFE_INTEGER : Math.round(unconfirmed) });
   }
   return out;

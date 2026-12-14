@@ -16,7 +16,7 @@ import { AppError, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { CURRENCY } from './money';
 import { CLEARED, OPEN, authorizePayout, cancelFinalUnfunded, disclosure, eligible, newCreatorReserve, payoutGate, profileOf, requestPayout, withdrawable, type PayoutProfile } from './payouts';
-import { sanctionsHold } from './sanctions';
+import { sanctionsHold, sanctionsHoldOnRecord } from './sanctions';
 import { openSafetyCheck } from './safety';
 import { moneyAlertMail, settlementLinkMail } from './mail';
 import { wise, type WiseApi } from './wise';
@@ -50,14 +50,15 @@ export interface Allocation {
 type Row = { kind: string; amount: number; ref: string | null; available_at: number; created_at: number; cleared: number };
 
 /** Why nothing can be paid to this creator now, read without side effects (the payout run checks it all again). */
-async function holdReason(env: Env, s: Settings, userId: string, prof: PayoutProfile | null, recipientId: string | null, at: number): Promise<string | null> {
+async function holdReason(env: Env, s: Settings, userId: string, prof: PayoutProfile | null, recipientId: string | null, at: number, view = false): Promise<string | null> {
   if (!s.payouts_enabled) return 'payouts_off';
   const e = eligible(env, prof, { final: true });
   if (!e.ok) return e.reason || 'payout_review_pending';
   if (!prof!.wise_recipient_id || !prof!.recipient_verified_at) return 'recipient_required';
   if (recipientId && prof!.wise_recipient_id !== recipientId) return 'recipient_changed';
   if ((prof as PayoutProfile & { payout_locked_at?: number | null }).payout_locked_at) return 'safety_no';
-  const sx = await sanctionsHold(env, userId);
+  // a page that only shows the settlement reads the state on record: it never screens again or writes (list 3)
+  const sx = view ? await sanctionsHoldOnRecord(env, userId) : await sanctionsHold(env, userId);
   if (sx) return sx;
   const gate = await payoutGate(env, s, prof!, at);
   if (gate) return gate.reason;
@@ -73,7 +74,7 @@ async function holdReason(env: Env, s: Settings, userId: string, prof: PayoutPro
  * reserve period ending and the creator no longer counting as new. The total payable now is exactly what a withdrawal
  * may be asked for (src/payouts.ts withdrawable), so the breakdown never offers more than can be paid.
  */
-export async function allocation(env: Env, s: Settings, userId: string, recipientId: string | null = null, at = now()): Promise<Allocation> {
+export async function allocation(env: Env, s: Settings, userId: string, recipientId: string | null = null, at = now(), view = false): Promise<Allocation> {
   const rows = (await env.DB.prepare(`SELECT l.kind, l.amount_cents AS amount, l.ref, l.available_at, l.created_at, CASE WHEN ${CLEARED} THEN 1 ELSE 0 END AS cleared
       FROM creator_ledger l WHERE l.user_id = ?2 AND l.currency = ?3 ORDER BY l.created_at, l.id`).bind(at, userId, CURRENCY).all<Row>()).results;
   const items = new Map<string, { ref: string; kind: string; created_at: number; earned: number; cleared: number; uncleared: number; available_at: number; past: boolean }>();
@@ -137,7 +138,7 @@ export async function allocation(env: Env, s: Settings, userId: string, recipien
     sales[i].reserve_due = Math.max(sales[i].reserve_due || 0, sh.due);
   }
   const prof = await profileOf(env, userId);
-  const hold = await holdReason(env, s, userId, prof, recipientId, at);
+  const hold = await holdReason(env, s, userId, prof, recipientId, at, view);
   list.forEach((it, i) => {
     const a = sales[i];
     if (left[i].uncleared > 0) {
@@ -220,7 +221,7 @@ export async function settlementView(env: Env, userId: string) {
   const payouts = (await env.DB.prepare('SELECT id, status, amount_pence, net_pence, hold_reason, requested_at, authorized_at, closed_at FROM payouts WHERE user_id = ? AND final = 1 ORDER BY requested_at DESC LIMIT 20').bind(userId).all()).results;
   return {
     settlement: last ? { ...last, link_hash: undefined, link_active: !!(last.link_hash && (last.link_expires_at || 0) > now()) } : null,
-    allocation: await allocation(env, s, userId, row?.recipient_id ?? null), payouts,
+    allocation: await allocation(env, s, userId, row?.recipient_id ?? null, now(), true), payouts,
   };
 }
 
@@ -244,7 +245,7 @@ export async function linkView(env: Env, tok: string) {
   await env.DB.prepare('UPDATE final_settlements SET verified_at = ? WHERE id = ?').bind(now(), row.id).run();
   const quote = await waiting(env, row.user_id);
   const busy = !quote && !!(await env.DB.prepare(`SELECT 1 FROM payouts WHERE user_id = ? AND status IN ${OPEN}`).bind(row.user_id).first());
-  return { account: row.recipient_summary, until: row.link_expires_at, allocation: await allocation(env, s, row.user_id, row.recipient_id), quote: quote ? disclosure(quote) : null, in_progress: busy };
+  return { account: row.recipient_summary, until: row.link_expires_at, allocation: await allocation(env, s, row.user_id, row.recipient_id, now(), true), quote: quote ? disclosure(quote) : null, in_progress: busy };
 }
 
 /** The creator asks for what is payable now, to the locked account only. */

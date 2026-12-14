@@ -383,3 +383,16 @@ test('re-review §8: refund mails are sent from the committed outcome, once, eve
   assert.equal(sent() - base, 6);
   assert.equal(await refundNoticesDue(env), 0, 'nothing left');
 });
+
+test('List 3: a first check-in sent as the last one, then a renewed token, is not the end of the session', async () => {
+  const { env } = await world();
+  const T = Math.max(Date.now(), CLOSED_SINCE) + MIN;
+  // the page said it left after one minute; the session renewed its token 40 minutes in: it went on
+  const rows = [{ start: T, seen: T + MIN, closed: 1 }];
+  const before = await stateAt(env, rows, T + 61 * MIN);
+  assert.equal(before.unconfirmed, false, 'a real early exit stays automatic');
+  env.DB.sql.prepare('UPDATE plays SET renewed_at = ?').run(T + 40 * MIN);
+  const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE project_id = 'g1'").get();
+  const after = (await refundStates(env, S, 'u_buyer', [p], T + 61 * MIN)).get(p.id);
+  assert.equal(after.unconfirmed, true, 'a person decides');
+});

@@ -1015,3 +1015,50 @@ test('A-21: a sale under the lowest paid price is refused; a closed session is n
   assert.deepEqual(CC.dirtySessions(book), []);
   assert.match(src('index.ts'), /api\\\/wise\\\/webhook\$/);
 });
+
+// ----- daily payment check, list 3 -----
+async function listed(env, names = [['1', 'Ivan Petrov', 'ivan petrov', 'RU']]) {
+  env.DB.sql.exec(`INSERT INTO sanctions_lists (version, hash, entries, names, source, fetched_at, current) VALUES ('v1', 'h', ${names.length}, ${names.length}, 'csl', 0, 1)`);
+  for (const [uid, name, norm, cc] of names) env.DB.sql.prepare("INSERT INTO sanctions_names (version, uid, list, etype, name, norm, countries, programs, primary_name) VALUES ('v1', ?, 'SDN', 'individual', ?, ?, ?, 'X', ?)").run(uid, name, norm, cc, name);
+  env.DB.sql.exec(`INSERT OR REPLACE INTO sanctions_state (id, last_ok_at) VALUES (1, ${Date.now()})`);
+}
+test('List 3: a legal name in another script than Latin goes to a person, never clear', async () => {
+  const env = await sale();
+  await listed(env);
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES ('u_maker', 'Иван Петров', 'individual', 'GB', 'W-8BEN', 'GBP', 'v', 0, 0, 0)");
+  const r = await SX.screenCreator(env, 'u_maker', 'admin');
+  assert.equal(r.status, 'review');
+  assert.equal(await SX.sanctionsHold(env, 'u_maker'), 'sanctions_review');
+  // a Latin name is screened as before
+  env.DB.sql.exec("DELETE FROM sanctions_hits; UPDATE payout_profiles SET legal_name = 'Maker Person'");
+  assert.equal((await SX.screenCreator(env, 'u_maker', 'admin')).status, 'clear');
+});
+
+test('List 3: a sanctions list not refreshed for a week pauses live funding; a fresh one does not', async () => {
+  const env = { ...(await sale()), WISE_API_BASE: 'https://api.wise.com' };
+  await listed(env);
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES ('u_maker', 'Maker Person', 'individual', 'GB', 'W-8BEN', 'GBP', 'v', 0, 0, 0)");
+  assert.equal(await SX.sanctionsHold(env, 'u_maker'), null);
+  env.DB.sql.exec(`UPDATE sanctions_state SET last_ok_at = ${Date.now() - 8 * 86400000}`);
+  assert.equal(await SX.sanctionsHold(env, 'u_maker'), 'sanctions_list_unavailable');
+});
+
+test('List 3: the final settlement page reads the screening on record and writes nothing', async () => {
+  const SE = await import('../src/settlement.ts');
+  const env = await sale();
+  await listed(env);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  env.DB.sql.exec("UPDATE payout_profiles SET legal_name = 'Ivan Petrov', country = 'RU', wise_recipient_id = 'r1', recipient_verified_at = 1, verification_status = 'passed', sanctions_status = 'unscreened'");
+  env.DB.sql.exec("INSERT INTO settings (key, value, updated_at) VALUES ('payouts_enabled', 'true', 0)");
+  const v = await SE.settlementView(env, 'u_maker');
+  assert.notEqual(v.allocation.hold, 'payouts_off');
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM sanctions_hits').get().n, 0, 'no screening from a page view');
+  assert.equal(env.DB.sql.prepare("SELECT sanctions_status FROM payout_profiles").get().sanctions_status, 'unscreened');
+});
+
+test('List 3: a buyer\'s session of a game taken offline for buyers only is renewed', () => {
+  const rt = src('routes/rt.ts');
+  assert.match(rt, /const buyersOnly = !!p && p\.status === 'offline' && !!p\.owners_only/);
+  assert.match(rt, /p\.status !== 'live' && !buyersOnly\)\) throw new AppError\(409, 'This game is offline\.'/);
+  assert.match(rt, /UPDATE plays SET renewed_at = \? WHERE id = \? AND user_id = \?/);
+});
