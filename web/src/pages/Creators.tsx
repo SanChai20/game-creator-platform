@@ -1,7 +1,8 @@
 import { SkLines, SkT } from '../ui/skeleton';
 import { useState } from 'react';
 import { price, t, gbp, useApp } from '../lib';
-import { Button, Card, CelScene, Code, Eyebrow, Segmented, Steps } from '../ui';
+import { Button, Card, Code, Eyebrow, Segmented, Steps } from '../ui';
+import { CelScene } from '../ui/fx';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
 import { processingNote } from '../license-terms';
 import { guessOs, startCommand, type StartOs } from '../workbench/start-command';

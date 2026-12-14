@@ -11,14 +11,13 @@ function gl(): { webgl: boolean; webgl2: boolean; renderer: string; software: bo
   try {
     const c2 = document.createElement('canvas'), g2 = c2.getContext('webgl2');
     webgl2 = !!g2;
-    const c1 = document.createElement('canvas'), g1 = (c1.getContext('webgl') || c1.getContext('experimental-webgl')) as WebGLRenderingContext | null;
+    const g1 = g2 ? null : ((document.createElement('canvas').getContext('webgl') || document.createElement('canvas').getContext('experimental-webgl')) as WebGLRenderingContext | null);
     webgl = !!g1 || webgl2;
     const g = (g2 || g1) as WebGLRenderingContext | null;
     if (g) {
       const ext = g.getExtension('WEBGL_debug_renderer_info');
       renderer = String((ext ? g.getParameter(ext.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER)) || '');
       g.getExtension('WEBGL_lose_context')?.loseContext();
-      g2 && g1 && (g1.getExtension('WEBGL_lose_context')?.loseContext());
     }
   } catch { /* no WebGL */ }
   const software = !renderer ? null : /swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic|mesa offscreen/i.test(renderer) ? true : false;
@@ -33,10 +32,11 @@ async function webgpu(): Promise<Tri> {
 
 const device = (touch: boolean): Device => deviceKind(touch);
 
-let cached: Promise<Probe> | null = null;
-/** What this browser has. Resolves in well under a second; WebGPU's adapter request is the slow part and is capped. */
-export function probe(): Promise<Probe> {
-  return cached ??= (async () => {
+let baseCached: Promise<Probe> | null = null;
+let gpuCached: Promise<Tri> | null = null;
+/** What this browser has. WebGPU's adapter request runs only when a game asks for it. */
+export function probe(opts?: { needWebGpu?: boolean }): Promise<Probe> {
+  baseCached ??= Promise.resolve().then(() => {
     const g = gl(), touch = navigator.maxTouchPoints > 0 || 'ontouchstart' in window;
     const fine = matchMedia('(any-pointer: fine)').matches, dev = device(touch);
     const has = (v: unknown): Tri => !!v;
@@ -65,7 +65,7 @@ export function probe(): Promise<Probe> {
     const { browser, os } = parseUA(navigator.userAgent, navigator.maxTouchPoints);
     const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
     return {
-      graphics: { canvas: has(document.createElement('canvas').getContext('2d')), webgl: g.webgl, webgl2: g.webgl2, webgpu: await webgpu() },
+      graphics: { canvas: has(document.createElement('canvas').getContext('2d')), webgl: g.webgl, webgl2: g.webgl2, webgpu: false },
       gpu: g.software === null ? null : g.software ? 'software' : 'hardware', renderer: g.renderer,
       features,
       // A keyboard cannot be detected. On a computer assume one; on a phone or tablet it is unknown (one may be attached).
@@ -74,5 +74,8 @@ export function probe(): Promise<Probe> {
       memory_gb: typeof mem === 'number' ? mem : null,
       orientation: innerWidth >= innerHeight ? 'landscape' : 'portrait',
     };
-  })();
+  });
+  if (!opts?.needWebGpu) return baseCached;
+  gpuCached ??= webgpu();
+  return Promise.all([baseCached, gpuCached]).then(([base, gpu]) => ({ ...base, graphics: { ...base.graphics, webgpu: gpu } }));
 }

@@ -15,8 +15,18 @@ export function useCompat(c: GameCompat | null | undefined): Verdict | null {
   useEffect(() => {
     if (!c) { setV(null); return; }
     let live = true;
-    probe().then((p) => { if (live) setV(evaluate(c.requirements, p, c.download_bytes)); }, () => {});
-    return () => { live = false; };
+    const needWebGpu = c.requirements.graphics === 'webgpu' || c.requirements.features.includes('webgpu') || c.requirements.optional.includes('webgpu');
+    const run = () => {
+      probe({ needWebGpu }).then((p) => { if (live) setV(evaluate(c.requirements, p, c.download_bytes)); }, () => {});
+    };
+    const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void });
+    const idleId = typeof ric.requestIdleCallback === 'function' ? ric.requestIdleCallback(run, { timeout: 600 }) : 0;
+    const timerId = idleId ? 0 : window.setTimeout(run, 120);
+    return () => {
+      live = false;
+      if (idleId) ric.cancelIdleCallback?.(idleId);
+      if (timerId) clearTimeout(timerId);
+    };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   return v;
 }

@@ -67,11 +67,117 @@ const PanelIcon = ({ open }: { open: boolean }) => (
   </svg>
 );
 
+function useNarrow(mq = '(max-width: 1040px)'): boolean {
+  const [narrow, setNarrow] = useState(() => typeof matchMedia === 'function' && matchMedia(mq).matches);
+  useEffect(() => {
+    if (typeof matchMedia !== 'function') return;
+    const m = matchMedia(mq), f = () => setNarrow(m.matches);
+    f();
+    m.addEventListener?.('change', f);
+    return () => m.removeEventListener?.('change', f);
+  }, [mq]);
+  return narrow;
+}
+
+function NearView({ eager, rootMargin = '600px 0px', children }: { eager?: boolean; rootMargin?: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [shownView, setShownView] = useState(!!eager);
+  useEffect(() => { if (eager) setShownView(true); }, [eager]);
+  useEffect(() => {
+    if (shownView) return;
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === 'undefined') { setShownView(true); return; }
+    const io = new IntersectionObserver((es) => {
+      if (es.some((e) => e.isIntersecting)) { setShownView(true); io.disconnect(); }
+    }, { rootMargin });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [shownView, rootMargin]);
+  return shownView ? <>{children}</> : <div ref={ref} style={{ height: 1 }} aria-hidden="true" />;
+}
+
+type GameTab = 'about' | 'reviews' | 'community' | 'more';
+function hashTab(): GameTab {
+  const h = typeof location !== 'undefined' ? location.hash.slice(1) : '';
+  return h === 'reviews' || h === 'community' || h === 'more' ? h : 'about';
+}
+function GameTabs({ liveStatus, slug, onJump }: { liveStatus: boolean; slug: string; onJump: () => void }) {
+  const [activeTab, setActiveTab] = useState<GameTab>(hashTab);
+  const tabLockRef = useRef(0);
+  const onJumpRef = useRef(onJump);
+  onJumpRef.current = onJump;
+  const pickTab = (id: GameTab) => { onJump(); setActiveTab(id); tabLockRef.current = Date.now() + 800; };
+  useEffect(() => { setActiveTab(hashTab()); }, [slug]);
+
+  useEffect(() => {
+    const ids: GameTab[] = liveStatus ? ['about', 'reviews', 'community', 'more'] : ['about', 'reviews', 'more'];
+    const onHash = () => { onJumpRef.current(); setActiveTab(hashTab()); };
+    window.addEventListener('hashchange', onHash);
+    if (typeof IntersectionObserver === 'undefined') return () => window.removeEventListener('hashchange', onHash);
+
+    const seen = new Map<GameTab, boolean>();
+    const tops = new Map<GameTab, number>();
+    let atBottom = false;
+    const compute = () => {
+      if (Date.now() < tabLockRef.current) return;
+      if (atBottom) { setActiveTab(ids[ids.length - 1]); return; }
+      for (const id of ids) {
+        if (seen.get(id)) { setActiveTab(id); return; }
+      }
+      let cur = ids[0];
+      for (const id of ids) {
+        const top = tops.get(id);
+        if (top !== undefined && top <= 128) cur = id;
+      }
+      setActiveTab(cur);
+    };
+
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        const id = e.target.id as GameTab;
+        seen.set(id, e.isIntersecting);
+        tops.set(id, e.boundingClientRect.top);
+      }
+      compute();
+    }, { rootMargin: '-128px 0px -55% 0px', threshold: 0 });
+    for (const id of ids) {
+      const el = document.getElementById(id);
+      if (el) io.observe(el);
+    }
+
+    const endEl = document.querySelector('[data-game-end]');
+    const endIo = endEl ? new IntersectionObserver((entries) => {
+      atBottom = entries.some((e) => e.isIntersecting);
+      compute();
+    }, { threshold: 0 }) : null;
+    if (endEl && endIo) endIo.observe(endEl);
+
+    return () => {
+      io.disconnect();
+      endIo?.disconnect();
+      window.removeEventListener('hashchange', onHash);
+    };
+  }, [liveStatus, slug]);
+
+  return (
+    <nav className="pl-gtabs" aria-label={t('Game sections', '游戏页导航')}>
+      <a href="#about" aria-current={activeTab === 'about' ? 'true' : undefined} onClick={() => pickTab('about')}>{t('About', '介绍')}</a>
+      <a href="#reviews" aria-current={activeTab === 'reviews' ? 'true' : undefined} onClick={() => pickTab('reviews')}>{t('Reviews', '评价')}</a>
+      {liveStatus && <a href="#community" aria-current={activeTab === 'community' ? 'true' : undefined} onClick={() => pickTab('community')}>{t('Community', '社区')}</a>}
+      <a href="#more" aria-current={activeTab === 'more' ? 'true' : undefined} onClick={() => pickTab('more')}>{t('More', '更多')}</a>
+    </nav>
+  );
+}
+
 function MyProgress({ slug, playing }: { slug: string; playing: boolean }) {
   const { act, busy } = useAct();
   const { data, reload } = useData<any>(`/games/${encodeURIComponent(slug)}/progress`);
   const [sure, setSure] = useState(false);
-  useEffect(() => { if (!playing) void reload(); }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
+  const wasPlaying = useRef(playing);
+  useEffect(() => {
+    if (wasPlaying.current && !playing) void reload();
+    wasPlaying.current = playing;
+  }, [playing, reload]);
   if (!data || (!data.sessions && !data.saves.keys && !Object.keys(data.stats).length)) return null;
   const stats = Object.entries(data.stats as Record<string, number>).slice(0, 8), best = Object.entries(data.best as Record<string, number>).slice(0, 4);
   const reset = () => act('reset', async () => { await api(`/games/${encodeURIComponent(slug)}/progress`, { method: 'DELETE' }); setSure(false); await reload(); }, t('Your progress in this game was reset.', '你在这款游戏中的进度已重置。'));
@@ -96,7 +202,11 @@ interface Ach { id: string; name: string; description: string; hidden: boolean; 
 function Achievements({ slug, playing }: { slug: string; playing: boolean }) {
   const { data, reload } = useData<{ achievements: Ach[]; total: number; unlocked: number; players: number }>(`/games/${encodeURIComponent(slug)}/achievements?lang=${getLang()}`);
   const [all, setAll] = useState(false);
-  useEffect(() => { if (!playing) void reload(); }, [playing]); // eslint-disable-line react-hooks/exhaustive-deps
+  const wasPlaying = useRef(playing);
+  useEffect(() => {
+    if (wasPlaying.current && !playing) void reload();
+    wasPlaying.current = playing;
+  }, [playing, reload]);
   if (!data || !data.total) return null;
   const list = [...data.achievements].sort((a, b) => (b.unlocked_at || 0) - (a.unlocked_at || 0) || b.percent - a.percent);
   const shownList = all ? list : list.slice(0, 6);
@@ -156,44 +266,11 @@ export function Game({ slug }: { slug: string }) {
   useEffect(() => { setWished(!!data?.wished); }, [data?.wished]);
   useEffect(() => { if (data?.game?.title) document.title = `${data.game.title} · ${config.settings.brand_name}`; }, [data?.game?.title, config.settings.brand_name]);
 
-  type GameTab = 'about' | 'reviews' | 'community' | 'more';
-  const hashTab = (): GameTab => {
-    const h = typeof location !== 'undefined' ? location.hash.slice(1) : '';
-    return h === 'reviews' || h === 'community' || h === 'more' ? h : 'about';
-  };
-  const [activeTab, setActiveTab] = useState<GameTab>(hashTab);
-  const tabLockRef = useRef(0);
-  const pickTab = (id: GameTab) => { setActiveTab(id); tabLockRef.current = Date.now() + 800; };
-  useEffect(() => { setActiveTab(hashTab()); }, [slug]);
-
   const liveStatus = data?.game?.status === 'live';
-  useEffect(() => {
-    if (!data) return;
-    const ids: GameTab[] = liveStatus ? ['about', 'reviews', 'community', 'more'] : ['about', 'reviews', 'more'];
-    const update = () => {
-      if (Date.now() < tabLockRef.current) return;
-      const els = ids.map((id) => ({ id, el: document.getElementById(id) })).filter((x): x is { id: GameTab; el: HTMLElement } => !!x.el);
-      if (!els.length) return;
-      if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 24) {
-        setActiveTab(els[els.length - 1].id);
-        return;
-      }
-      let cur = els[0].id;
-      for (const { id, el } of els) {
-        if (el.getBoundingClientRect().top <= 128) cur = id;
-      }
-      setActiveTab(cur);
-    };
-    let raf = 0;
-    const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; update(); }); };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    window.addEventListener('hashchange', update);
-    return () => {
-      if (raf) cancelAnimationFrame(raf);
-      window.removeEventListener('scroll', onScroll);
-      window.removeEventListener('hashchange', update);
-    };
-  }, [data, liveStatus]);
+  const narrow = useNarrow();
+  const [eagerAll, setEagerAll] = useState(() => !!(typeof location !== 'undefined' && (location.hash || query().get('thread'))));
+  useEffect(() => { setEagerAll(!!(typeof location !== 'undefined' && (location.hash || query().get('thread')))); }, [slug]);
+  const revealAll = useCallback(() => setEagerAll(true), []);
 
   const [url, setUrl] = useState<string | null>(null), stage = useRef<StageCtl>(null), session = useRef<string | null>(null), ticket = useRef<string | null>(null);
   const pendingLaunch = useRef<{ slug: string; key: string; at: number } | null>(null);
@@ -606,12 +683,7 @@ export function Game({ slug }: { slug: string }) {
       )}
 
       {/* Sticky section pills (.pl-gtabs) */}
-      <nav className="pl-gtabs" aria-label={t('Game sections', '游戏页导航')}>
-        <a href="#about" aria-current={activeTab === 'about' ? 'true' : undefined} onClick={() => pickTab('about')}>{t('About', '介绍')}</a>
-        <a href="#reviews" aria-current={activeTab === 'reviews' ? 'true' : undefined} onClick={() => pickTab('reviews')}>{t('Reviews', '评价')}</a>
-        {live && <a href="#community" aria-current={activeTab === 'community' ? 'true' : undefined} onClick={() => pickTab('community')}>{t('Community', '社区')}</a>}
-        <a href="#more" aria-current={activeTab === 'more' ? 'true' : undefined} onClick={() => pickTab('more')}>{t('More', '更多')}</a>
-      </nav>
+      <GameTabs liveStatus={live} slug={slug} onJump={revealAll} />
 
       {/* Main 2-column split (.pl-cols) */}
       <div className="pl-cols">
@@ -629,11 +701,11 @@ export function Game({ slug }: { slug: string }) {
             </section>
           )}
 
-          {creatorCard('pl-creator-main')}
+          {narrow && creatorCard('pl-creator-main')}
           {meta && <Glance meta={meta} tags={g.tags} />}
           {data.compat && <CompatSection c={data.compat} v={cv} foldable />}
           {meta && <LanguagesSection l={meta.languages} declared={meta.languages_declared} listings={listings} foldable />}
-          {(live || soon) && <DevlogSection slug={slug} />}
+          {(live || soon) && <NearView eager={eagerAll}><DevlogSection slug={slug} /></NearView>}
 
           {/* Reviews section with fixed thumbs-up / rating alignment */}
           <section className="pl-sec" id="reviews" style={{ gap: 20 }}>
@@ -718,9 +790,21 @@ export function Game({ slug }: { slug: string }) {
           </section>
 
           <div id="community" className="hc-col" style={{ gap: 40 }}>
-            {live && <LevelsSection slug={slug} owner={!!data.is_owner || user?.role === 'admin'} settings={settingsTo} onPlay={(id) => { levelRef.current = id; joinRef.current = null; watchRef.current = null; if (url) { setUrl(null); setTimeout(() => startRef.current(), 50); } else startRef.current(); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />}
-            {live && <ClipsSection slug={slug} owner={!!data.is_owner} off={!!data.clips_off} settings={settingsTo} />}
-            {live && <CommunityBoard slug={slug} settings={settingsTo} />}
+            {live && (
+              <NearView eager={eagerAll}>
+                <LevelsSection slug={slug} owner={!!data.is_owner || user?.role === 'admin'} settings={settingsTo} onPlay={(id) => { levelRef.current = id; joinRef.current = null; watchRef.current = null; if (url) { setUrl(null); setTimeout(() => startRef.current(), 50); } else startRef.current(); window.scrollTo({ top: 0, behavior: 'smooth' }); }} />
+              </NearView>
+            )}
+            {live && (
+              <NearView eager={eagerAll}>
+                <ClipsSection slug={slug} owner={!!data.is_owner} off={!!data.clips_off} settings={settingsTo} poster={shown(g).cover || g.screenshot || null} />
+              </NearView>
+            )}
+            {live && (
+              <NearView eager={eagerAll}>
+                <CommunityBoard slug={slug} settings={settingsTo} />
+              </NearView>
+            )}
           </div>
 
           {take && <ClipSaveDialog slug={slug} game={title} take={take} onClose={() => setTake(null)} />}
@@ -730,7 +814,7 @@ export function Game({ slug }: { slug: string }) {
         {/* Sticky right sidebar */}
         <aside>
           {/* Creator card (on one column it sits under the description instead) */}
-          {creatorCard('pl-creator-side')}
+          {!narrow && creatorCard('pl-creator-side')}
 
           {/* Purchase extras: coupon, bundle offer, gift requests and refund */}
           {live && (locked || data.refund || data.gift || (data.bundles?.length > 0)) && (
@@ -766,8 +850,8 @@ export function Game({ slug }: { slug: string }) {
             </dl>
           </div>
 
-          {user && live && <MyProgress slug={slug} playing={!!url} />}
-          {live && <Achievements slug={slug} playing={!!url} />}
+          {user && live && <NearView eager={eagerAll}><MyProgress slug={slug} playing={!!url} /></NearView>}
+          {live && <NearView eager={eagerAll}><Achievements slug={slug} playing={!!url} /></NearView>}
           {live && <ShareCard slug={slug} title={title} />}
 
           {!soon && (
@@ -790,9 +874,12 @@ export function Game({ slug }: { slug: string }) {
       {giftMode && <GiftDialog mode={giftMode.mode} preselect={giftMode.to} slug={g.slug} title={title} cents={g.price_cents} gift={data.gift} onClose={() => setGiftMode(null)} onDone={reload} />}
 
       <div id="more" className="hc-col" style={{ gap: 'var(--section-gap)' }}>
-        <MoreFrom owner={g.owner_id} author={g.author} slug={g.slug} />
-        <MoreLike tag={genre} slug={g.slug} />
+        <NearView eager={eagerAll}>
+          <MoreFrom owner={g.owner_id} author={g.author} slug={g.slug} />
+          <MoreLike tag={genre} slug={g.slug} />
+        </NearView>
       </div>
+      <div data-game-end aria-hidden="true" style={{ height: 1 }} />
     </div>
   );
 }

@@ -37,36 +37,31 @@
 .pl-top .pl-coins i { width: 14px; height: 14px; border-radius: 50%; background: var(--c-gold); }
 .pl-top .pl-top-auth { flex: none; gap: 8px; }
 
-/* The bar sticks to the top of the window. Once the page scrolls it eases into a floating island (the shared
-   .surface-float look), like the dock at the bottom: it grows 16px past the content column on each side, so its
-   contents stay exactly where they were, and loses 24px of height that it gives back as margin, so the page below
-   never moves. Everything is one transition on the same element. */
+/* The bar sticks to the top of the window with constant layout geometry; once the page scrolls, its compositor-only
+   background pill (.pl-top-bg.surface-float) fades in without resizing or reflowing the header. On phones the island
+   steps aside while scrolling down via transform/opacity so it and the bottom dock never cover the page together. */
 .pl-top {
-  position: sticky; z-index: var(--z-nav); top: 0; margin-inline: 0; padding-inline: 0; border-radius: 999px;
-  transition: top var(--dur-slow) var(--ease), height var(--dur-slow) var(--ease), margin var(--dur-slow) var(--ease),
-    padding var(--dur-slow) var(--ease), background-color var(--dur-slow) var(--ease), box-shadow var(--dur-slow) var(--ease),
-    translate var(--dur-slow) var(--ease), opacity var(--dur-slow) var(--ease);
+  position: sticky; z-index: var(--z-nav);
+  top: env(safe-area-inset-top, 0px); margin-top: env(safe-area-inset-top, 0px);
+  margin-inline: 0; padding-inline: 0;
+  background-color: transparent; box-shadow: none;
 }
-.pl-top:not(.is-island) { background-color: transparent; box-shadow: none; }
-/* On a phone the page runs under the status bar (viewport-fit=cover), so the bar starts below it at the top of the
-   page too, never half under it. Both states keep the same margin-top, so switching never moves the page. */
-.pl-top { margin-top: env(safe-area-inset-top, 0px); }
-.pl-top:not(.is-island) { top: env(safe-area-inset-top, 0px); }
-.pl-top.is-island { top: 12px; height: 68px; margin-inline: -16px; margin-bottom: 24px; padding-inline: 16px; animation: none; transform-origin: 50% 0; }
-/* only the container changes: the logo, search, buttons and avatar keep their size, spacing and place. A phone held
-   sideways (a short window) hides it on the way down too, or the bar and the dock would leave little room between them. */
+.pl-top-bg {
+  position: absolute; inset: 12px -16px; z-index: -1; border-radius: 999px;
+  pointer-events: none; opacity: 0; animation: none;
+  transition: opacity var(--dur) var(--ease);
+}
+.pl-top.is-island > .pl-top-bg { opacity: 1; }
 @media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
-  .pl-top.is-island { top: max(10px, env(safe-area-inset-top, 0px)); margin-inline: -8px; padding-inline: 8px; }
+  .pl-top { transition: transform var(--dur) var(--ease), opacity var(--dur) var(--ease); }
+  .pl-top-bg { inset: 8px -8px; }
   /* Away means wholly off screen: it moves up by its own height plus its distance from the top plus its shadow, and
      turns invisible once there, so it is never left peeking out from under the status bar. */
   .pl-top.is-island.is-away {
-    translate: 0 calc(-100% - max(10px, env(safe-area-inset-top, 0px)) - 32px); opacity: 0; visibility: hidden; pointer-events: none;
-    transition: top var(--dur-slow) var(--ease), height var(--dur-slow) var(--ease), margin var(--dur-slow) var(--ease),
-      padding var(--dur-slow) var(--ease), background-color var(--dur-slow) var(--ease), box-shadow var(--dur-slow) var(--ease),
-      translate var(--dur-slow) var(--ease), opacity var(--dur-slow) var(--ease), visibility 0s linear var(--dur-slow);
+    transform: translate3d(0, calc(-100% - max(10px, env(safe-area-inset-top, 0px)) - 32px), 0); opacity: 0; visibility: hidden; pointer-events: none;
+    transition: transform var(--dur) var(--ease), opacity var(--dur) var(--ease), visibility 0s linear var(--dur);
   }
 }
-@media (max-width: 560px) { .pl-top.is-island { height: 60px; margin-bottom: 16px; } }
 
 /* ---- Floating bottom dock (inverse tone; key-coloured search orb) ----------------------------- */
 .pl-dock {
@@ -487,7 +482,7 @@
 .pl-facts b, .pl-facts dd { font-weight: 650; text-align: right; min-width: 0; overflow-wrap: anywhere; }
 
 /* Reviews & Score (FIXED: flex-wrap header + clean aligned thumbs-up/down controls) */
-.pl-review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: var(--card-pad, 28px); border-radius: var(--r-xl); background: var(--surface); }
+.pl-review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: var(--card-pad, 28px); border-radius: var(--r-xl); background: var(--surface); content-visibility: auto; contain-intrinsic-size: auto 160px; }
 .pl-review header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
 .pl-review header > .hc-avatar, .pl-review header > .pl-review-badge { flex: none; }
 .pl-review header .rv-who { flex: 1 1 160px; min-width: 0; }
@@ -601,6 +596,13 @@
 .pl-clip b { font-weight: 700; font-size: var(--fs-lg); line-height: 1.25; overflow-wrap: anywhere; }
 .pl-clip small { opacity: .84; font-weight: 600; overflow-wrap: anywhere; }
 .pl-clip .len { position: absolute; top: 14px; right: 14px; height: 30px; padding: 0 12px; border-radius: 999px; background: rgb(0 0 0 / .55); display: inline-flex; align-items: center; font: 700 13px/1 var(--font-sans); font-variant-numeric: tabular-nums; }
+.pl-clip-play { position: absolute; top: 14px; left: 14px; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: rgb(0 0 0 / .55); color: #fff; }
+.pl-clip-play svg { width: 15px; height: 15px; }
+@media (max-width: 560px) {
+  .pl-clips { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .pl-clip { aspect-ratio: 4 / 5; padding: 14px; }
+  .pl-clip b { font-size: var(--fs-md); }
+}
 .pl-watch { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: calc(var(--grid-gap, 24px) * 2); align-items: start; }
 .pl-watch.is-portrait { grid-template-columns: minmax(0, 420px) minmax(0, 1fr); }
 .pl-watch > * { min-width: 0; overflow-wrap: anywhere; }
@@ -896,7 +898,7 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 
 .hc-tabs.pl-tabs-wrap { flex-wrap: wrap; overflow: visible; }
 
-.pl-foot { display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: center; padding: 32px 0 0; margin-top: var(--section-gap); color: var(--text-3); font-size: var(--fs-sm); }
+.pl-foot { display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: center; padding-top: 32px; padding-bottom: 0; margin-top: var(--section-gap); color: var(--text-3); font-size: var(--fs-sm); }
 .pl-foot a { font-weight: 600; color: var(--text-2); }
 .pl-foot a:hover { color: var(--text); }
 .pl-foot .hc-spacer { min-width: 0; }
@@ -967,7 +969,7 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 .ach-card.locked .ach-ic { background: var(--fill-2); color: var(--text-3); }
 .devlog-card { display: grid; gap: 12px; padding: 24px; border-radius: var(--r-xl); background: var(--surface); }
 .devlog-card h4 { font: 700 var(--fs-lg)/1.3 var(--font-sans); }
-.devlog { display: grid; gap: 12px; padding: 24px; border-radius: var(--r-xl); background: var(--surface); }
+.devlog { display: grid; gap: 12px; padding: 24px; border-radius: var(--r-xl); background: var(--surface); content-visibility: auto; contain-intrinsic-size: auto 180px; }
 .devlog-body { white-space: pre-line; color: var(--text-2); line-height: 1.68; overflow-wrap: anywhere; }
 .devlog-body.clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .lib-tile { display: grid; gap: 8px; align-content: start; justify-items: start; min-width: 0; position: relative; }
@@ -996,12 +998,12 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 /* The footer is a band that reaches the bottom of every page; the floating dock sits over its lower padding, so the
    footer never floats above empty space. Short pages still push it down (the shell is a min-height column). */
 .pl-shell { padding-bottom: 0; }
+.pl-foot-band { margin-top: var(--section-gap); background: var(--sunk); }
 .pl-foot {
-  margin-top: var(--section-gap);
-  padding: 28px 0 calc(var(--dock-h) + 48px + env(safe-area-inset-bottom, 0px));
-  background: var(--sunk);
-  box-shadow: 0 0 0 100vmax var(--sunk);
-  clip-path: inset(0 -100vmax);
+  margin-top: 0;
+  padding-top: 28px;
+  padding-bottom: calc(var(--dock-h) + 48px + env(safe-area-inset-bottom, 0px));
+  background: transparent;
   border-top: 0;
 }
 
@@ -1085,22 +1087,37 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
     :root[data-site="play"]:not([data-fx-pref="off"]) .pl-jam > img { animation: pl-band-drift linear both; animation-timeline: view(); animation-range: cover; }
   }
 
-  /* Phones and tablets keep the stage, the section fades and the rising headings, but not the one-by-one entrance of
-     every card, chart row and plate or the drifting pictures: on a touch screen those are dozens of animations tied
-     to the scroll position, and Safari before iOS 26.4 works each one out again on the main thread for every frame
-     of a scroll, which made phones hot and laggy. The cards simply sit in place. */
+  /* Phones and tablets skip scroll-driven animations and pre-promoted layers: on a touch screen Safari resolves
+     scroll-driven timelines on the main thread per frame, which made scrolling hot and laggy. */
   @media (hover: none) and (pointer: coarse) {
-    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-main > .route > .pl-sec > :is(.pl-rail, .pl-rank, .pl-tiles) { view-timeline: none; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-stage,
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-stage .art > img:not(.art-bg),
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-stage .copy,
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-main > .route > :is(.pl-sec, .pl-jam),
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-main > .route > .pl-sec > .pl-head,
     :root[data-site="play"]:not([data-fx-pref="off"]) .pl-main > .route > .pl-sec > :is(.pl-rail, .pl-rank, .pl-tiles) > *,
     :root[data-site="play"]:not([data-fx-pref="off"]) .pl-tile img,
-    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-jam > img { animation: none; }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-jam > img {
+      view-timeline: none;
+      animation: none;
+      will-change: auto;
+    }
+    :root[data-site="play"]:not([data-fx-pref="off"]) .pl-main > .route > .pl-sec > :is(.pl-rail, .pl-rank, .pl-tiles) { view-timeline: none; }
   }
 }
 
 /* ---- Top island offsets ---- */
 /* Things that stick to the top of the window move down below the island while it shows */
-:root:has(.pl-top.is-island) { --island-h: 80px; }
-@media (max-width: 720px) { :root:has(.pl-top.is-island.is-away) { --island-h: 0px; } }
-.pl-gtabs { top: calc(12px + var(--island-h, 0px)); transition: top var(--dur) var(--ease); }
-.pl-cols > aside { top: max(88px, calc(16px + var(--island-h, 0px))); }
-.pl-settings nav, .pl-legal nav { top: calc(24px + var(--island-h, 0px)); }
+.pl-gtabs { top: calc(12px + env(safe-area-inset-top, 0px)); }
+.pl-shell.top-island .pl-gtabs { top: calc(88px + env(safe-area-inset-top, 0px)); }
+.pl-cols > aside { top: 88px; }
+.pl-shell.top-island .pl-cols > aside { top: calc(96px + env(safe-area-inset-top, 0px)); }
+.pl-settings nav, .pl-legal nav { top: 24px; }
+.pl-shell.top-island :is(.pl-settings nav, .pl-legal nav) { top: calc(96px + env(safe-area-inset-top, 0px)); }
+@media (max-width: 720px), (max-height: 500px) and (pointer: coarse) {
+  .pl-shell.top-island .pl-gtabs { top: calc(76px + env(safe-area-inset-top, 0px)); }
+  .pl-shell.top-island.top-away .pl-gtabs { top: calc(12px + env(safe-area-inset-top, 0px)); }
+}
+@media (hover: hover) and (pointer: fine) {
+  .pl-gtabs { transition: top var(--dur) var(--ease); }
+}

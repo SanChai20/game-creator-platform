@@ -3,7 +3,7 @@
 // big pill/12px actions, fixed segmented icon alignment, responsive non-overflowing code inputs, and ⌘K / `/` palette.
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type ButtonHTMLAttributes, type CSSProperties, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
-import { Link, api, navigate, num, t, type GameCard } from '../lib';
+import { Link, api, coverProps, navigate, num, t, type GameCard } from '../lib';
 import { CountUp } from './count';
 import { Icon, type IconKind } from './icons';
 import { keyStyle } from './keycolor';
@@ -853,7 +853,7 @@ export function CommandPalette({
                 >
                   {it.thumb !== undefined ? (
                     <span className="hc-thumb" style={it.keySeed ? keyStyle(it.keySeed) : undefined}>
-                      {it.thumb && <img src={it.thumb} alt="" loading="lazy" />}
+                      {it.thumb && <img {...coverProps(it.thumb, '96px')} alt="" loading="lazy" decoding="async" />}
                     </span>
                   ) : (
                     <span className="hc-palette-ic"><Icon kind={it.icon || 'search'} /></span>

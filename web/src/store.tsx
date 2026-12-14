@@ -139,20 +139,18 @@ function useFitTitle(box: RefObject<HTMLElement | null>, key: string) {
     const copy = box.current?.querySelector<HTMLElement>('.copy');
     const h1 = copy?.querySelector<HTMLElement>('h1');
     if (!copy || !h1) return;
-    const need = () => {
-      const kids = [...copy.children] as HTMLElement[];
-      const gap = parseFloat(getComputedStyle(copy).rowGap) || 0;
-      return kids.reduce((sum, k) => sum + k.offsetHeight, 0) + gap * Math.max(0, kids.length - 1);
-    };
     const fit = () => {
       h1.style.removeProperty('font-size');
+      const kids = [...copy.children] as HTMLElement[];
+      const gap = parseFloat(getComputedStyle(copy).rowGap) || 0;
+      const others = kids.reduce((sum, k) => (k === h1 ? sum : sum + k.offsetHeight), 0) + gap * Math.max(0, kids.length - 1);
       const room = copy.clientHeight + 1;
-      if (need() <= room) return;
+      if (others + h1.offsetHeight <= room) return;
       let hi = parseFloat(getComputedStyle(h1).fontSize), lo = Math.min(TITLE_FLOOR, hi);
       for (let n = 0; n < 9 && hi - lo > 0.5; n++) {
         const mid = (lo + hi) / 2;
         h1.style.fontSize = `${mid}px`;
-        if (need() <= room) lo = mid; else hi = mid;
+        if (others + h1.offsetHeight <= room) lo = mid; else hi = mid;
       }
       h1.style.fontSize = `${Math.floor(lo)}px`;
     };
@@ -172,6 +170,8 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
   const picks = useMemo(() => games.slice(0, 5).map(shown), [games, lang]);
   const [i, setI] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [inView, setInView] = useState(true);
+  const [visible, setVisible] = useState(() => typeof document === 'undefined' || !document.hidden);
   const calm = useMemo(still, []);
 
   const g = picks[Math.min(i, Math.max(0, picks.length - 1))];
@@ -188,10 +188,20 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
   }, [kc]);
 
   useEffect(() => {
-    if (calm || paused || picks.length < 2) return;
+    const el = stage.current;
+    const onVis = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', onVis);
+    if (!el || typeof IntersectionObserver === 'undefined') return () => document.removeEventListener('visibilitychange', onVis);
+    const io = new IntersectionObserver((es) => setInView(es.some((e) => e.isIntersecting)), { threshold: 0.05 });
+    io.observe(el);
+    return () => { io.disconnect(); document.removeEventListener('visibilitychange', onVis); };
+  }, []);
+
+  useEffect(() => {
+    if (calm || paused || !inView || !visible || picks.length < 2) return;
     const tm = setTimeout(() => setI((v) => (v + 1) % picks.length), 8500);
     return () => clearTimeout(tm);
-  }, [i, paused, calm, picks.length]);
+  }, [i, paused, inView, visible, calm, picks.length]);
 
   if (!g) return null;
   const to = `/g/${g.slug}`, trial = trialOf(g), genre = g.tags[0];
@@ -249,7 +259,7 @@ export function Spotlight({ games }: { games: GameCard[]; stats?: StoreStats }) 
               onClick={() => setI(idx)}
             >
               <span className="hc-thumb" style={keyStyle(p.slug)}>
-                {p.cover && <CoverImg g={p} src={p.cover} />}
+                {p.cover && <CoverImg g={p} src={p.cover} sizes="64px" />}
               </span>
               <span>
                 <b>{p.title}</b>
@@ -330,7 +340,7 @@ export function PosterRail({ title, games, to }: { title: ReactNode; games: Game
       <div className="pl-rail big" ref={rail}>
         {posters.map((g) => (
           <Link key={g.id} to={`/g/${g.slug}`} className="pl-poster" style={keyStyle(g.slug)}>
-            {g.cover && <CoverImg g={g} src={g.cover} />}
+            {g.cover && <CoverImg g={g} src={g.cover} sizes="(max-width: 560px) 86vw, (max-width: 1120px) 48vw, 34vw" />}
             <span className="row">
               <span className="pill">{g.tags[0] ? genreName(g.tags[0]) : price(g.price_cents)}</span>
             </span>
@@ -367,7 +377,7 @@ export function TabbedLists({ title, tabs }: { n?: string; title: ReactNode; tab
         {tab.games.slice(0, 6).map(shown).map((g) => (
           <Link key={g.id} to={`/g/${g.slug}`} style={keyStyle(g.slug)}>
             <span className="hc-thumb" style={keyStyle(g.slug)}>
-              {g.cover && <CoverImg g={g} src={g.cover} />}
+              {g.cover && <CoverImg g={g} src={g.cover} sizes="(max-width: 560px) 64px, 96px" />}
             </span>
             <span style={{ minWidth: 0 }}>
               <b>{g.title}</b>
@@ -388,7 +398,7 @@ export function GameRow({ g: raw, rank }: { g: GameCard; onFocus?: () => void; a
   return (
     <Link to={`/g/${g.slug}`} className="pl-lrow" style={keyStyle(g.slug)}>
       <span className="hc-thumb" style={keyStyle(g.slug)}>
-        {g.cover && <CoverImg g={g} src={g.cover} />}
+        {g.cover && <CoverImg g={g} src={g.cover} sizes="(max-width: 860px) 88px, 120px" />}
       </span>
       <div style={{ minWidth: 0 }}>
         <b>{rank != null ? `${rank}. ` : ''}{g.title}</b>
@@ -412,7 +422,7 @@ export function Cartridge({ g, large }: { g: Genre; large?: boolean }) {
     <Link to={`/c/${encodeURIComponent(g.tag)}`} className={'pl-tile' + (large ? ' lg' : '')} style={keyStyle(g.tag)}>
       <b>{genreName(g.tag)}</b>
       <span>{num(g.n)} {g.n === 1 ? t('game', '款') : t('games', '款')}</span>
-      {cover && <img {...coverProps(cover)} alt="" loading="lazy" decoding="async" />}
+      {cover && <img {...coverProps(cover, '(max-width: 560px) 36vw, 240px')} alt="" loading="lazy" decoding="async" />}
     </Link>
   );
 }

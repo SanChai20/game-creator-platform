@@ -29,7 +29,7 @@ import { InstallAppLink, InstallPrompt } from './install-tip';
 import { ClipUploads } from './clip-uploads';
 import { pushLanguage, startPwa } from './pwa';
 import { syncAccount } from './account-prefs';
-import { PadPrompt } from './bigscreen';
+import { PadPrompt } from './pad-prompt';
 import { startPadNav } from './gamepad';
 import { ConfirmHost } from './confirm';
 import { AskHost } from './ask';
@@ -195,26 +195,48 @@ function linkOperator(text: string) {
 // notifications and the account stay in reach. The change is a CSS transition on the same element (no swap, no jump).
 // On phones the island steps aside while you scroll down and comes back when you scroll up, so it and the bottom dock
 // never cover the page together.
-function useTopIsland() {
-  const [island, setIsland] = useState(false), [away, setAway] = useState(false);
+function useTopIsland(
+  shellRef: { current: HTMLDivElement | null },
+  topRef: { current: HTMLElement | null },
+  loc: string,
+) {
   useEffect(() => {
     let last = scrollY, raf = 0;
+    let curIsland: boolean | null = null, curAway: boolean | null = null;
+    const apply = (island: boolean, away: boolean) => {
+      if (island !== curIsland) {
+        curIsland = island;
+        topRef.current?.classList.toggle('is-island', island);
+        shellRef.current?.classList.toggle('top-island', island);
+      }
+      if (away !== curAway) {
+        curAway = away;
+        topRef.current?.classList.toggle('is-away', away);
+        shellRef.current?.classList.toggle('top-away', away);
+      }
+    };
     const tick = () => {
       raf = 0;
       const y = scrollY;
-      setIsland(y > 4);
-      if (y < 160) { setAway(false); last = y; return; }
+      const island = y > 4;
+      if (y < 160) {
+        apply(island, false);
+        last = y;
+        return;
+      }
       const d = y - last;
-      if (Math.abs(d) < 8) return; // ignore jitter and momentum tails
-      setAway(d > 0);
+      if (Math.abs(d) < 8) {
+        apply(island, curAway ?? false);
+        return; // ignore jitter and momentum tails
+      }
+      apply(island, d > 0);
       last = y;
     };
     const on = () => { if (!raf) raf = requestAnimationFrame(tick); };
     tick();
     addEventListener('scroll', on, { passive: true });
     return () => { removeEventListener('scroll', on); if (raf) cancelAnimationFrame(raf); };
-  }, []);
-  return { island, away };
+  }, [shellRef, topRef, loc]);
 }
 
 // =================================================================================================
@@ -228,7 +250,9 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
   const [palOpen, setPalOpen] = useState(false);
   const openPal = useCallback(() => setPalOpen(true), []);
   useGlobalPaletteHotkey(openPal, 'play');
-  const top = useTopIsland();
+  const shellRef = useRef<HTMLDivElement>(null);
+  const topRef = useRef<HTMLElement>(null);
+  useTopIsland(shellRef, topRef, loc);
 
   const onStore = path === '/' || path.startsWith('/g/') || path === '/browse' || path.startsWith('/creator/');
   const onDiscover = path === '/categories' || path.startsWith('/c/') || path === '/queue' || path.startsWith('/collections') || path.startsWith('/bundles');
@@ -253,10 +277,11 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
   const initial = Array.from(user?.name || user?.email || 'U')[0].toUpperCase();
 
   return (
-    <div className="pl-shell">
+    <div className="pl-shell" ref={shellRef}>
       <a className="hc-skip" href="#main">{t('Skip to content', '跳到正文')}</a>
       <div className="hc-wrap">
-        <header className={'pl-top' + (top.island ? ' is-island surface-float' : '') + (top.island && top.away ? ' is-away' : '')}>
+        <header className="pl-top" ref={topRef}>
+          <span className="pl-top-bg surface-float" aria-hidden="true" />
           <Link to="/" className="hc-mark" aria-label={brand}>
             <BrandMark /><span>{brand}</span>
           </Link>
@@ -314,8 +339,10 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
         </header>
 
         <main id="main" className="pl-main">{children}</main>
+      </div>
 
-        <footer className="pl-foot">
+      <div className="pl-foot-band">
+        <footer className="hc-wrap pl-foot">
           <Link to="/" className="hc-mark"><BrandMark /><span>{brand}</span></Link>
           <span className="hc-spacer" />
           <Link to="/download">{t('Get the app', '下载应用')}</Link>

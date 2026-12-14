@@ -45,7 +45,7 @@ export function CommunityBoard({ slug, settings }: { slug: string; settings?: st
   if (data.off && !data.moderator) return null;
   const start = () => form && act('th', async () => { const r = await api<{ id: string }>(base, { body: form }); setForm(null); await reload(); setOpen(r.id); }, t('Your thread is up.', '帖子已发布。'));
   return (
-    <section className="stack l" id="community">
+    <section className="stack l" id="board">
       <SectionHead title={t('Community', '社区')} note={data.off ? t('The board is switched off. Players cannot see it.', '讨论区已关闭，玩家看不到。') : t('Ask questions, share tips and talk with the creator.', '提问、分享技巧，并与创作者交流。')} />
       <div className="row wrap-row">
         {!data.off && (user ? !form && <Button size="sm" variant="primary" onClick={() => setForm({ title: '', body: '' })}>{t('New thread', '发新帖')}</Button> : <span className="mute fs-sm"><Link to={loginUrl(location.pathname + '#community')} className="sig">{t('Sign in', '登录')}</Link> {t('to post.', '后即可发帖。')}</span>)}

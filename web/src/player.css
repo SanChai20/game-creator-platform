@@ -1,6 +1,7 @@
 /* The play surface (player.tsx). */
 .stage { position: relative; width: 100%; aspect-ratio: 16 / 10; border-radius: var(--r-2xl, 24px); overflow: hidden; background: #000; display: grid; place-items: center; }
 .stage .poster { position: absolute; inset: 0; background-size: cover; background-position: center; background-repeat: no-repeat; }
+.stage .poster-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
 .stage .poster::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgb(0 0 0 / .16), rgb(0 0 0 / .46)); }
 .stage .over { position: relative; z-index: 2; width: 100%; height: 100%; display: grid; place-items: center; padding: 24px; }
 .stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; touch-action: manipulation; }
@@ -84,7 +85,7 @@ html.gcp-loose .modal, html.gcp-loose .modal > div { overflow: hidden !important
 
 /* In the player, swipes and pinches act on the game, never on the page around it. */
 .stage.filled { touch-action: none; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-html:has(.stage.filled), html:has(.stage.filled) body { overscroll-behavior: none; }
+html.gcp-stage-filled, html.gcp-stage-filled body { overscroll-behavior: none; }
 
 /* The platform's menu in fullscreen, and the not-responding card. */
 .stage-menu { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 24px; background: rgb(12 12 16 / .72); animation: stage-fade .16s ease; }
