@@ -7,7 +7,7 @@ import { rateLimit, requireUser } from '../auth';
 import {
   accessProject, branchView, changeDetail, createBranch, deleteBranch, dismissReview, getBranch, getChange, invite, listBranches, listChanges,
   listMembers, mergeChange, myInvites, openChange, removeMember, resolveConflict, respondInvite, review, revokeInvite,
-  setChangeStatus, setProtection, setAccess, sharedProjects, accessView, updateBranch, branchWs, targetState, stopInvites,
+  setChangeStatus, setProtection, setAccess, sharedProjects, accessView, updateBranch, branchWs, targetState, stopInvites, verifyStopInvites,
 } from '../collab';
 import { AREAS, LIMITS, PRESETS, can, type Action } from '../collab-core';
 import { getVersion } from '../projects';
@@ -27,9 +27,29 @@ async function body(c: any): Promise<Record<string, any>> { return c.req.json().
 const writeCap = (c: any, u: User) => rateLimit(c.env, 'collab_w:' + u.id, 240, 600);
 
 // The "no more invitations to this address" link of an invitation email (audit 2026-12-06 F-09): signed for that address,
-// so it works without signing in and stops only invitation emails to it.
+// so it works without signing in and stops only invitation emails to it. GET only verifies and renders a confirmation
+// form so link-scanner prefetches cannot silently suppress invites; POST performs the mutation.
+const escHtml = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
 collab.get('/stop-invites', async (c) => {
-  const ok = await stopInvites(c.env, c.req.query('e'), c.req.query('s'));
+  const e = c.req.query('e') || '', s = c.req.query('s') || '';
+  const email = await verifyStopInvites(c.env, e, s);
+  c.header('cache-control', 'no-store');
+  if (!email) {
+    return c.html('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Invitations</title><p style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em">This link is not valid.</p>', 400);
+  }
+  return c.html(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Invitations</title><main style="font:16px/1.5 system-ui;max-width:32em;margin:3em auto;padding:0 1em"><h1 style="font-size:20px;margin:0 0 12px">Stop invitation emails?</h1><p>Confirm to stop receiving project invitation emails at <b>${escHtml(email)}</b> from HearthCade.</p><form method="post" action="/api/collab/stop-invites"><input type="hidden" name="e" value="${escHtml(email)}"><input type="hidden" name="s" value="${escHtml(s)}"><button type="submit" style="font:inherit;padding:10px 18px;border-radius:6px;border:0;background:#17151c;color:#fff;cursor:pointer">Stop invitation emails</button></form></main>`, 200);
+});
+collab.post('/stop-invites', async (c) => {
+  const ct = (c.req.header('content-type') || '').toLowerCase();
+  let e: unknown = c.req.query('e'), s: unknown = c.req.query('s');
+  if (ct.includes('application/json')) {
+    const b = await body(c);
+    e = b.e ?? e; s = b.s ?? s;
+  } else if (ct.includes('application/x-www-form-urlencoded') || ct.includes('multipart/form-data')) {
+    const f = await c.req.parseBody().catch(() => ({} as Record<string, any>));
+    e = f.e ?? e; s = f.s ?? s;
+  }
+  const ok = await stopInvites(c.env, e, s);
   c.header('cache-control', 'no-store');
   return c.html(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Invitations</title><p style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em">${ok ? 'Done. This address gets no more invitation emails from HearthCade.' : 'This link is not valid.'}</p>`, ok ? 200 : 400);
 });

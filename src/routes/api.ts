@@ -67,7 +67,7 @@ import { currentPicks } from '../rankings';
 import { triageGameReport } from '../ai-tasks';
 import { translateReview } from '../review-translate';
 import { detectTextLang } from '../text-lang';
-import { writeChecked } from '../ai';
+import { hasBudget, writeChecked } from '../ai';
 import { REPORT_REASONS, fileReport, shelfWhere, storeStatus, type ReportReason } from '../store-quality';
 import { askShelf } from '../shelf-requests';
 import { checkIn, sessionStartStmt } from '../play-clock';
@@ -1081,6 +1081,9 @@ api.post('/games/:slug/reviews/:ref/translate', async (c) => {
   if (!row || !String(row.body || '').trim()) throw notFound('No such review.');
   const who = u?.id || clientNet(c.req.raw);
   const out = await translateReview(c.env, { projectId: p.id, userId: row.user_id, part, body: row.body, srcAt: row.updated_at }, to, async () => {
+    if (!c.env.AI || c.env.DEPLOY_DRIVER === 'local' || !(await hasBudget(c.env, 'review_translate'))) {
+      throw new AppError(503, 'Translation is not available right now. Try again later.', 'unavailable');
+    }
     await rateLimit(c.env, 'reviewtr:' + who, 60, 3600);
     await rateLimit(c.env, 'reviewtr:game:' + p.id, 600, 3600);   // one game's page cannot spend the whole day's budget
   });

@@ -12,7 +12,7 @@ import { adminAct, adminCases, caseById, caseView } from '../purchase-help';
 import { getProject, getVersion, logEvent } from '../projects';
 import { getSettings, putSettings, SETTING_DEFS } from '../settings';
 import { AI_TASKS, MAX_CHAIN, PRICES } from '../ai-models';
-import { commissionChangeMail } from '../mail';
+import { commissionChangeMail, devMailOn, drainOutbox } from '../mail';
 import { stripe, stripeReady } from '../stripe';
 import { clearSandbox, keyMode, sandboxSummary } from '../stripe-sandbox';
 import { stripeHealth } from '../stripe-health';
@@ -119,7 +119,7 @@ admin.post('/audit/files', async (c) => {
 
 admin.get('/overview', async (c) => {
   const db = c.env.DB, since = addDays(dayOf(now()), -29), t30 = now() - 30 * 86400000;
-  const [users, games, plays, sales, fees, daily, signups, salesDaily, flags, ai, runs, picks, skillSales] = await Promise.all([
+  const [users, games, plays, sales, fees, daily, signups, salesDaily, flags, ai, runs, picks, skillSales, outboxHealth] = await Promise.all([
     db.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN creator = 1 AND (creator_plan IS NOT 'term' OR creator_until > ?2) THEN 1 ELSE 0 END) AS creators, SUM(CASE WHEN created_at >= ?1 THEN 1 ELSE 0 END) AS new30 FROM users").bind(t30, now()).first<any>(),
     db.prepare("SELECT COUNT(*) AS n, SUM(status = 'live') AS live, SUM(status = 'live' AND price_cents > 0) AS paid, SUM(status = 'draft') AS draft, SUM(status = 'offline') AS offline, SUM(status = 'removed') AS removed FROM projects").first<any>(),
     db.prepare('SELECT COALESCE(SUM(plays), 0) AS plays, COALESCE(SUM(seconds), 0) AS seconds, COALESCE(SUM(sessions), 0) AS sessions FROM game_daily WHERE day >= ?').bind(since).first<any>(),
@@ -134,6 +134,7 @@ admin.get('/overview', async (c) => {
     currentPicks(db),
     // build skill sales (the Creator Store), counted apart from game sales
     db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1) ELSE 0 END), 0) AS gross30, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1) ELSE 0 END), 0) AS fees30, (SELECT COUNT(*) FROM projects WHERE status = 'live' AND open_implementation = 1) AS shared, (SELECT COUNT(*) FROM projects WHERE status = 'live' AND open_implementation = 1 AND skill_price_cents > 0) AS paid FROM skill_purchases WHERE status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp'").bind(t30).first<any>(),
+    db.prepare("SELECT SUM(CASE WHEN status IN ('pending', 'sending') THEN 1 ELSE 0 END) AS pending, SUM(CASE WHEN status = 'dead' THEN 1 ELSE 0 END) AS dead FROM email_outbox").first<{ pending: number | null; dead: number | null }>().catch(() => ({ pending: 0, dead: 0 })),
   ]);
   // the scheduled jobs (src/rankings.ts): each one's last run, so a stuck job shows without anyone having to watch it
   const ran = new Map(runs.results.map((r) => [r.job, r]));
@@ -141,8 +142,27 @@ admin.get('/overview', async (c) => {
   return c.json({
     users, games, plays, sales, skill_sales: skillSales, creator_fees: fees, daily: daily.results, signups: signups.results, sales_daily: salesDaily.results, flags: flags.results, ai_calls_30d: ai.results,
     jobs, picks: picks.map((p) => ({ id: p.id, slug: p.slug, title: p.title, reason: p.pick })),
-    health: { payments: stripeReady(c.env), stripe_mode: keyMode(c.env), webhook: !!c.env.STRIPE_WEBHOOK_SECRET, deploy: (!!(c.env.CF_API_TOKEN && c.env.CF_ACCOUNT_ID) && !hostingProblems(c.env).length) || c.env.DEPLOY_DRIVER === 'local', hosting: hostId(c.env), hosting_problems: hostingProblems(c.env), browser: !!c.env.BROWSER || !!(c.env as any).VERIFIER_URL, driver: c.env.DEPLOY_DRIVER, db_bytes: await dbSize(c.env) },
+    health: {
+      payments: stripeReady(c.env), stripe_mode: keyMode(c.env), webhook: !!c.env.STRIPE_WEBHOOK_SECRET,
+      deploy: (!!(c.env.CF_API_TOKEN && c.env.CF_ACCOUNT_ID) && !hostingProblems(c.env).length) || c.env.DEPLOY_DRIVER === 'local',
+      hosting: hostId(c.env), hosting_problems: hostingProblems(c.env), browser: !!c.env.BROWSER || !!(c.env as any).VERIFIER_URL,
+      driver: c.env.DEPLOY_DRIVER, db_bytes: await dbSize(c.env),
+      email_binding_ok: !!c.env.EMAIL,
+      outbox_pending: Number(outboxHealth?.pending || 0),
+      outbox_dead: Number(outboxHealth?.dead || 0),
+    },
   });
+});
+
+admin.post('/outbox/retry', async (c) => {
+  const b = await c.req.json<{ ids?: unknown; drain?: boolean }>().catch(() => ({} as { ids?: unknown; drain?: boolean }));
+  const t = now();
+  const ids = Array.isArray(b.ids) ? b.ids.map((x) => String(x || '')).filter(Boolean).slice(0, 100) : [];
+  const res = ids.length
+    ? await c.env.DB.prepare(`UPDATE email_outbox SET status = 'pending', attempts = 0, next_at = ?, error = NULL WHERE status = 'dead' AND id IN (${ids.map(() => '?').join(',')})`).bind(t, ...ids).run()
+    : await c.env.DB.prepare("UPDATE email_outbox SET status = 'pending', attempts = 0, next_at = ?, error = NULL WHERE status = 'dead'").bind(t).run();
+  const drained = b.drain !== false && (devMailOn(c.env) || !!c.env.EMAIL) ? await drainOutbox(c.env) : null;
+  return c.json({ ok: true, retried: res.meta.changes, ...(drained ? { drained } : {}) });
 });
 
 // Going live with Stripe (src/stripe-sandbox.ts): what a sandbox left behind, previewed, then cleared once. Both need the
@@ -183,7 +203,7 @@ admin.put('/settings', async (c) => {
   const values = await putSettings(c.env, patch);
   // a newly scheduled commission change is announced to creators by email (and shown in their console)
   if (values.commission_change_on && values.commission_change_on !== before.commission_change_on) {
-    const sent = commissionChangeMail(c.env, c.get('origin')).catch((e) => { console.error('commission notice failed', e); return 0; });
+    const sent = commissionChangeMail(c.env, c.get('sites')?.creator).catch((e) => { console.error('commission notice failed', e); return 0; });
     try { c.executionCtx.waitUntil(sent); } catch { await sent; }
   }
   return c.json({ values });

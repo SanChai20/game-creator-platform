@@ -89,30 +89,49 @@ async function logCall(env: Env, r: { task: string; model: string; provider: str
   await env.DB.prepare('INSERT INTO ai_calls (at, task, model, provider, attempt, ok, ms, tokens_in, tokens_out, cost_micro, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .bind(Date.now(), r.task, r.model, r.provider, r.attempt, r.ok ? 1 : 0, Math.round(r.ms), r.tokensIn, r.tokensOut, costMicro(r.model, r.tokensIn, r.tokensOut), r.error ? r.error.slice(0, 300) : null).run().catch(() => {});
 }
+/** True when the task still has daily AI budget remaining (non-consuming pre-check). */
+export async function hasBudget(env: Env, task: TaskId): Promise<boolean> {
+  const cap = AI_TASKS[task]?.daily;
+  if (!env.DB || !(cap > 0)) return false;
+  const r = await env.DB.prepare('SELECT calls FROM ai_usage WHERE day = ? AND purpose = ?')
+    .bind(day(), 'task:' + task).first<{ calls: number }>().catch(() => null);
+  return !r || Number(r.calls) < cap;
+}
 /** Counts one call of a task against its daily cap; false when the cap is reached. */
-async function takeBudget(env: Env, task: TaskId): Promise<boolean> {
-  const purpose = 'task:' + task, cap = AI_TASKS[task].daily;
+async function takeBudget(env: Env, task: TaskId, d = day()): Promise<boolean> {
+  const cap = AI_TASKS[task]?.daily;
+  if (!(cap > 0)) return false;
+  const purpose = 'task:' + task;
   const r = await env.DB.prepare(`INSERT INTO ai_usage (day, purpose, calls) VALUES (?1, ?2, 1)
-      ON CONFLICT(day, purpose) DO UPDATE SET calls = calls + 1 WHERE calls < ?3`).bind(day(), purpose, cap).run()
+      ON CONFLICT(day, purpose) DO UPDATE SET calls = calls + 1 WHERE calls < ?3`).bind(d, purpose, cap).run()
     .catch((e) => { console.error('ai budget could not be counted, no call made', task, String((e as Error)?.message || e).slice(0, 200)); return null; });
   // a budget that cannot be counted is not a budget: no call (audit R19/E14)
   return !!r?.meta?.changes;
+}
+async function refundBudget(env: Env, task: TaskId, d: string): Promise<void> {
+  await env.DB.prepare('UPDATE ai_usage SET calls = MAX(0, calls - 1) WHERE day = ? AND purpose = ?')
+    .bind(d, 'task:' + task).run().catch(() => {});
 }
 const busy = (msg: string) => /capacity|rate.?limit|too many|\b3040\b|\b429\b|overloaded|busy|timed out|timeout/i.test(msg);
 const race = <T>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error('timed out')), ms))]);
 
 /** Runs one task through its models in order; null when AI is off, the cap is reached or no model gave a usable answer. */
 async function runTask<T>(env: Env, task: TaskId, attempt: (p: Provider, model: string) => Promise<{ value: T | null; tokensIn: number; tokensOut: number }>, models?: string[]): Promise<{ value: T; model: string } | null> {
-  if (!env.DB) return null;
+  if (!env.DB || !AI_TASKS[task]) return null;
   const list = models || await modelsFor(env, task);
   if (!list.some((m) => providerOf(m)?.available(env))) return null;
-  if (!(await takeBudget(env, task))) { console.warn('ai task over its daily cap', task); return null; }
+  const d = day();
+  if (!(await takeBudget(env, task, d))) { console.warn('ai task over its daily cap', task); return null; }
+  let invoked = false;
+  let anySettled = false;
   for (let i = 0; i < list.length; i++) {
     const model = list[i], p = providerOf(model);
     if (!p || !p.available(env)) continue;
+    invoked = true;
     const t0 = Date.now();
     try {
       const r = await race(attempt(p, model), AI_TASKS[task].timeoutMs);
+      anySettled = true;
       await logCall(env, { task, model, provider: p.id, attempt: i, ok: r.value !== null, ms: Date.now() - t0, tokensIn: r.tokensIn, tokensOut: r.tokensOut, error: r.value === null ? 'unusable answer' : undefined });
       if (r.value !== null) return { value: r.value, model };
     } catch (e) {
@@ -121,6 +140,7 @@ async function runTask<T>(env: Env, task: TaskId, attempt: (p: Provider, model: 
       if (!busy(msg)) console.error('ai call failed', task, model, msg.slice(0, 200));
     }
   }
+  if (!invoked || !anySettled) await refundBudget(env, task, d);
   return null;
 }
 
@@ -157,6 +177,7 @@ export function validAnswers(questions: Record<string, Question>, answers: any):
 
 /** A decision task: the answers, and the model that gave them. */
 export async function decide(env: Env, task: TaskId, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown> = {}, models?: string[]): Promise<{ answers: Record<string, Answer>; model: string } | null> {
+  if (!questions || !Object.keys(questions).length) return null;
   const r = await runTask(env, task, async (p, model) => {
     const c = await p.decide(env, model, { state, questions, ...extra }, task);
     return { value: validAnswers(questions, c.out?.answers), tokensIn: c.tokensIn, tokensOut: c.tokensOut };
@@ -180,6 +201,7 @@ export const TEXT_MODEL = AI_TASKS.implementation_summary.models[0];
 
 /** A text task: the system prompt is ours; `data` is text from people and is sent marked as data, never as instructions. */
 export async function write(env: Env, task: TaskId, system: string, data: string, maxTokens?: number, models?: string[]): Promise<{ text: string; model: string } | null> {
+  if (!system?.trim() || !data?.trim()) return null;
   const messages = [{ role: 'system' as const, content: system }, { role: 'user' as const, content: data }];
   const r = await runTask(env, task, async (p, model) => {
     const c = await p.text(env, model, messages, maxTokens || (AI_TASKS[task] as AiTask).maxTokens || 700, task);
@@ -190,6 +212,7 @@ export async function write(env: Env, task: TaskId, system: string, data: string
 
 /** Like write, but an answer that check turns into null counts as unusable and the next model in the chain is tried. */
 export async function writeChecked<T>(env: Env, task: TaskId, system: string, data: string, check: (text: string) => T | null): Promise<{ value: T; model: string } | null> {
+  if (!system?.trim() || !data?.trim()) return null;
   const messages = [{ role: 'system' as const, content: system }, { role: 'user' as const, content: data }];
   return runTask(env, task, async (p, model) => {
     const c = await p.text(env, model, messages, (AI_TASKS[task] as AiTask).maxTokens || 700, task);

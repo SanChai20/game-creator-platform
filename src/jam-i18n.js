@@ -30,7 +30,7 @@ export function sourceOf(j) {
 export function promptFor(j, target) {
   return [
     `Translate the event inside <event> from ${NAME[j.lang || 'other']} into ${NAME[target]}.`,
-    'It is a game jam or festival on a games platform: title, theme, description (rules and prizes) and scoring criteria.',
+    'It is a game jam or festival on a games platform: title, theme, description (rules, schedule and non-cash recognition) and scoring criteria.',
     'Answer with one JSON object and nothing else: {"title": "...", "theme": "...", "description": "...", "criteria": ["..."]}.',
     'Keep every key; a key that is null stays null. Give the criteria in the same order and number.',
     'Write every number with digits as in the original, and keep names, line breaks and meaning. Add nothing, leave nothing out.',
@@ -93,7 +93,9 @@ export async function translateOne(db, j, lang, ai, t = Date.now()) {
   if (!row || row.status === 'ready' || j.status === 'cancelled') return row?.status || null;
   await db.prepare('UPDATE jam_i18n SET attempts = attempts + 1, updated_at = ? WHERE jam_id = ? AND lang = ?').bind(t, j.id, lang).run();
   const src = sourceOf(j);
-  const data = `<event>\n${JSON.stringify(src, null, 1).replace(/<\/?event>/gi, '')}\n</event>`;
+  let body = JSON.stringify(src, null, 1), prev;
+  do { prev = body; body = body.replace(/<(\s*\/?\s*event\b[^>]*>)/gi, '\u2039$1'); } while (body !== prev);
+  const data = `<event>\n${body}\n</event>`;
   const r = await ai(promptFor(j, lang), data, (answer) => checkTranslation(answer, src, lang)).catch(() => null);
   if (!r) {
     const failed = (row.attempts || 0) + 1 >= MAX.attempts;

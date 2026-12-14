@@ -11,6 +11,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 import { readLobby } from './lobby';
 import { notify } from './push';
+import { now, rid } from './util';
 // @ts-ignore plain JS module
 import { OFFLINE_GRACE_MS, nextChange, presenceOf, samePresence } from './presence.js';
 // @ts-ignore plain JS module
@@ -36,6 +37,94 @@ export async function pushTo(env: Env, uid: string, ev: Record<string, unknown>)
   try { r = await socialHub(env, uid).deliver(ev); } catch (e) { console.warn('social push', String((e as Error).message || e)); }
   if (!r.seen) await notify(env, uid, ev);
   return r.n;
+}
+
+export type PushOutboxKind = 'new_game' | 'devlog' | 'wish_release' | 'wish_sale';
+const PUSH_OUTBOX_CHUNK = 100, PUSH_OUTBOX_AUDIENCE_MAX = 20000, PUSH_SYNC_MAX = 50, PUSH_MAX_ATTEMPTS = 8;
+
+/** Queues push fanout in chunked batches (<= 100 user IDs per row, up to audience_max). */
+export async function enqueuePushOutbox(
+  env: Env,
+  opts: { kind: PushOutboxKind; projectId: string; payload: Record<string, unknown>; userIds: string[]; maxAudience?: number; nowMs?: number },
+): Promise<number> {
+  if (!env.DB) return 0;
+  const max = Math.max(1, Math.min(PUSH_OUTBOX_AUDIENCE_MAX, opts.maxAudience ?? PUSH_OUTBOX_AUDIENCE_MAX));
+  const unique = [...new Set(opts.userIds.filter((id) => typeof id === 'string' && id.length > 0))].slice(0, max);
+  if (!unique.length) return 0;
+  const t = opts.nowMs ?? now(), payloadJson = JSON.stringify(opts.payload);
+  const stmts: D1PreparedStatement[] = [];
+  for (let i = 0; i < unique.length; i += PUSH_OUTBOX_CHUNK) {
+    const chunk = unique.slice(i, i + PUSH_OUTBOX_CHUNK);
+    stmts.push(env.DB.prepare(
+      'INSERT INTO push_outbox (id, kind, project_id, payload_json, user_ids_json, status, attempts, next_at, created_at) VALUES (?, ?, ?, ?, ?, \'pending\', 0, ?, ?)',
+    ).bind('po_' + rid(16), opts.kind, opts.projectId, payloadJson, JSON.stringify(chunk), t, t));
+  }
+  for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+  return stmts.length;
+}
+
+/** Delivers small audiences synchronously; queues larger audiences into push_outbox for cron drain. */
+export async function fanoutPush(
+  env: Env,
+  opts: { kind: PushOutboxKind; projectId: string; payload: Record<string, unknown>; userIds: string[] },
+): Promise<number> {
+  const unique = [...new Set(opts.userIds.filter((id) => typeof id === 'string' && id.length > 0))].slice(0, PUSH_OUTBOX_AUDIENCE_MAX);
+  if (!unique.length) return 0;
+  if (unique.length <= PUSH_SYNC_MAX) {
+    let told = 0;
+    for (let i = 0; i < unique.length; i += FANOUT_CHUNK) {
+      const got = await Promise.allSettled(unique.slice(i, i + FANOUT_CHUNK).map((uid) => pushTo(env, uid, opts.payload)));
+      told += got.filter((x) => x.status === 'fulfilled').length;
+    }
+    return told;
+  }
+  await enqueuePushOutbox(env, { ...opts, userIds: unique });
+  return 0;
+}
+
+/** Drains due push_outbox batches via atomic CAS claims. Lives in social.ts to avoid circular import with push.ts. */
+export async function drainPushOutbox(env: Env, maxBatches = 10): Promise<{ batches: number; sent: number; retried: number; dead: number }> {
+  if (!env.DB) return { batches: 0, sent: 0, retried: 0, dead: 0 };
+  const t = now();
+  const rows = (await env.DB.prepare(
+    "SELECT id, payload_json, user_ids_json, attempts FROM push_outbox WHERE status = 'pending' AND next_at <= ? ORDER BY next_at ASC, created_at ASC LIMIT ?",
+  ).bind(t, Math.max(1, maxBatches)).all<{ id: string; payload_json: string; user_ids_json: string; attempts: number }>()).results;
+  let batches = 0, sent = 0, retried = 0, dead = 0;
+  for (const row of rows) {
+    const claimTime = now();
+    const claim = await env.DB.prepare(
+      "UPDATE push_outbox SET status = 'sending' WHERE id = ? AND status = 'pending' AND next_at <= ? AND attempts = ?",
+    ).bind(row.id, claimTime, row.attempts).run();
+    if (!claim.meta?.changes) continue;
+    try {
+      const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+      const userIds = JSON.parse(row.user_ids_json) as unknown[];
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload) || !Array.isArray(userIds)) {
+        await env.DB.prepare("UPDATE push_outbox SET status = 'dead', attempts = attempts + 1, error = 'invalid outbox payload' WHERE id = ?").bind(row.id).run();
+        dead++;
+        continue;
+      }
+      const ids = userIds.filter((id): id is string => typeof id === 'string' && id.length > 0);
+      for (let i = 0; i < ids.length; i += FANOUT_CHUNK) {
+        const got = await Promise.allSettled(ids.slice(i, i + FANOUT_CHUNK).map((uid) => pushTo(env, uid, payload)));
+        sent += got.filter((x) => x.status === 'fulfilled').length;
+      }
+      await env.DB.prepare("UPDATE push_outbox SET status = 'sent', error = NULL WHERE id = ?").bind(row.id).run();
+      batches++;
+    } catch (e) {
+      const attempts = (row.attempts || 0) + 1;
+      const msg = String((e as Error)?.message || e).slice(0, 300);
+      if (attempts >= PUSH_MAX_ATTEMPTS) {
+        await env.DB.prepare("UPDATE push_outbox SET status = 'dead', attempts = ?, error = ? WHERE id = ?").bind(attempts, msg, row.id).run();
+        dead++;
+      } else {
+        const backoff = Math.min(6 * 3600_000, 60_000 * (2 ** (attempts - 1)));
+        await env.DB.prepare("UPDATE push_outbox SET status = 'pending', attempts = ?, next_at = ?, error = ? WHERE id = ?").bind(attempts, t + backoff, msg, row.id).run();
+        retried++;
+      }
+    }
+  }
+  return { batches, sent, retried, dead };
 }
 /** What `viewer` sees of `uid` right now. Offline when unknown. */
 export async function presenceOfUser(env: Env, uid: string, viewer: string): Promise<Presence> {

@@ -26,6 +26,7 @@ import { loginIdOf, rateLimit, sessionToken, userFromRequest, type AppVariables 
 import { CONFIRM_WINDOW_MS, checkCode, confirmedUntil, markConfirmed, startCode } from './email-auth';
 import { useCode } from './two-factor';
 import { sendAuthMail } from './auth-mail';
+import { drainOutbox } from './mail';
 import { gameBindings, rolloutRuntime } from './deploy';
 import { pageIsolation, withIsolation } from './page-isolation';
 import { eachStmt, purgeOldVersions, purgeRemovedGameData, retireIdlePreviews } from './cleanup';
@@ -96,6 +97,7 @@ export { Matchmaker } from './matchmaker';
 export { BotFleet } from './bots';
 export { Pipeline } from './pipeline';
 import { reconcilePipelineJobs } from './pipeline';
+import { drainPushOutbox } from './social';
 export { SocialHub } from './social';
 export { PlayClock, GameTally } from './clock-do';
 export { AcpHub } from './acp';
@@ -475,8 +477,47 @@ ${scopeSection}
 <small class="consent-foot">${T.expires(days)}</small><script>${CONSENT_THEME_JS}${CONSENT_SCOPE_JS}</script>`, lang);
 }
 
+const SEND_CONFIRM_TEXT: Record<Lang, { prompt: (e: string) => string; sendBtn: string; resendBtn: string; badCode: string }> = {
+  en: {
+    prompt: (e) => `We will email a 6-digit code to <strong>${e}</strong> to confirm it is you before connecting this agent.`,
+    sendBtn: 'Send confirmation code',
+    resendBtn: 'Send a new code',
+    badCode: 'That code is not right or has expired.',
+  },
+  zh: {
+    prompt: (e) => `在连接此智能体之前，我们将向 <strong>${e}</strong> 发送 6 位验证码以确认是你本人。`,
+    sendBtn: '发送验证码',
+    resendBtn: '重新发送验证码',
+    badCode: '验证码不正确或已过期。',
+  },
+  'zh-TW': {
+    prompt: (e) => `在連接此 AI 代理前，我們將寄送 6 位數驗證碼到 <strong>${e}</strong> 以確認是你本人。`,
+    sendBtn: '寄送驗證碼',
+    resendBtn: '重新寄送驗證碼',
+    badCode: '驗證碼不正確或已過期。',
+  },
+  ja: {
+    prompt: (e) => `このエージェントを接続する前にご本人確認のため、<strong>${e}</strong> に 6 桁のコードをお送りします。`,
+    sendBtn: '確認コードを送信',
+    resendBtn: '新しいコードを送信',
+    badCode: 'コードが正しくないか期限切れです。',
+  },
+  ko: {
+    prompt: (e) => `이 에이전트를 연결하기 전에 본인 확인을 위해 <strong>${e}</strong>(으)로 6자리 코드를 보냅니다.`,
+    sendBtn: '확인 코드 보내기',
+    resendBtn: '새 코드 보내기',
+    badCode: '코드가 올바르지 않거나 만료되었습니다.',
+  },
+  es: {
+    prompt: (e) => `Enviaremos un código de 6 dígitos a <strong>${e}</strong> para confirmar que eres tú antes de conectar este agente.`,
+    sendBtn: 'Enviar código de confirmación',
+    resendBtn: 'Enviar un código nuevo',
+    badCode: 'Ese código no es correcto o ha caducado.',
+  },
+};
+
 app.all('/authorize', async (c) => {
-  const env = c.env, req = c.req.raw, oauth = env.OAUTH_PROVIDER, s = await getSettings(env), lang = pageLang(req), T = TEXT[lang];
+  const env = c.env, req = c.req.raw, oauth = env.OAUTH_PROVIDER, s = await getSettings(env), lang = pageLang(req), T = TEXT[lang], CT = SEND_CONFIRM_TEXT[lang];
   try {
     const user = await userFromRequest(env, req);
     // Approving an agent gives it the whole account, so the sign-in proves it is the owner first, as for any sensitive
@@ -495,18 +536,29 @@ ${user!.totp_enabled_at ? `<form method="post"><input type="hidden" name="decisi
 <div class="row"><button class="go">${T.confirmGo}</button></div></form>` : ''}
 ${hasPasskey ? `<div class="row"><button type="button" id="pk-go"${user!.totp_enabled_at ? '' : ' class="go"'}>${T.factorPasskey}</button></div><p class="err" id="pk-err" hidden>${T.factorNoPasskey}</p>
 <script>${CONSENT_PASSKEY_JS(back)}</script>` : ''}`, lang), bad ? 401 : 200);
-    const askCode = async (back: string, bad: boolean) => {
-      if (byFactor) return askFactor(back, bad);
+    const showSendConfirm = (back: string, errMsg = '', status = 200) => {
+      if (byFactor) return askFactor(back, !!errMsg);
+      return c.html(page(T.confirmTitle, `<h1>${T.confirmTitle}</h1>${errMsg ? `<p class="err">${errMsg}</p>` : ''}<p>${CT.prompt(esc(user!.email))}</p>
+<form method="post"><input type="hidden" name="decision" value="send_confirm"><input type="hidden" name="back" value="${esc(back)}">
+<div class="row"><button class="go">${CT.sendBtn}</button></div></form><p class="consent-foot">${T.setupTip('/account#acct-security')}</p>`, lang), status as any);
+    };
+    const showCodeForm = (back: string, challenge: string, bad: boolean) => c.html(page(T.confirmTitle, `<h1>${T.confirmTitle}</h1>${bad ? `<p class="err">${CT.badCode}</p>` : ''}<p>${T.confirmBody(esc(user!.email))}</p>
+<form method="post"><input type="hidden" name="decision" value="confirm"><input type="hidden" name="challenge" value="${esc(challenge)}"><input type="hidden" name="back" value="${esc(back)}">
+<label>${T.confirmCode} <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required autofocus></label>
+<div class="row"><button class="go">${T.confirmGo}</button></div></form>
+<form method="post"><input type="hidden" name="decision" value="send_confirm"><input type="hidden" name="back" value="${esc(back)}">
+<div class="row"><button>${CT.resendBtn}</button></div></form>
+<p class="consent-foot">${T.setupTip('/account#acct-security')}</p>`, lang), bad ? 401 : 200);
+    const sendAndAskCode = async (back: string) => {
+      if (byFactor) return askFactor(back, false);
       let challenge = '';
       try {
         await rateLimit(env, 'consentcode:' + user!.id, 5, 900);
         const r = await startCode(env, 'confirm', user!.email, user!.id);
         if (await sendAuthMail(env, user!.email, lang, { kind: 'confirm_code', name: user!.name, code: r.code! })) challenge = r.handle;
       } catch { /* too many codes: the form says to start again */ }
-      return c.html(page(T.confirmTitle, `<h1>${T.confirmTitle}</h1>${bad ? `<p class="err">${T.confirmBad}</p>` : ''}<p>${T.confirmBody(esc(user!.email))}</p>
-${challenge ? `<form method="post"><input type="hidden" name="decision" value="confirm"><input type="hidden" name="challenge" value="${esc(challenge)}"><input type="hidden" name="back" value="${esc(back)}">
-<label>${T.confirmCode} <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required autofocus></label>
-<div class="row"><button class="go">${T.confirmGo}</button></div></form><p class="consent-foot">${T.setupTip('/account#acct-security')}</p>` : `<p>${T.startAgain}</p>`}`, lang), challenge ? 200 : 429);
+      if (!challenge) return c.html(page(T.confirmTitle, `<h1>${T.confirmTitle}</h1><p>${T.startAgain}</p>`, lang), 429);
+      return showCodeForm(back, challenge, false);
     };
     if (req.method === 'POST') {
       if (!user) return c.html(page(T.signInAgain, `<h1>${T.sessionEnded}</h1><p>${T.sessionEndedBody}</p>`, lang), 401);
@@ -520,13 +572,23 @@ ${challenge ? `<form method="post"><input type="hidden" name="decision" value="c
         if (!safe) return c.html(page(T.cannotConnect, `<h1>${T.cannotContinue}</h1><p>${T.startAgain}</p>`, lang), 400);
         return c.redirect(safe, 303);
       }
+      if (form.get('decision') === 'send_confirm') {
+        const back = String(form.get('back') || '');
+        const safe = back.startsWith('/authorize?') && back.length <= 4000 ? back : null;
+        if (!safe) return c.html(page(T.cannotConnect, `<h1>${T.cannotContinue}</h1><p>${T.startAgain}</p>`, lang), 400);
+        return sendAndAskCode(safe);
+      }
       if (form.get('decision') === 'confirm') {
         const back = String(form.get('back') || '');
         const safe = back.startsWith('/authorize?') && back.length <= 4000 ? back : null;
         if (byFactor) return askFactor(safe || '/authorize', false);   // an emailed code does not confirm an account with a second factor
         await rateLimit(env, 'consentcheck:' + user.id, 20, 900);
-        const r = await checkCode(env, 'confirm', String(form.get('challenge') || ''), String(form.get('code') || ''));
-        if (!r.ok || r.userId !== user.id) return askCode(safe || '/authorize', true);
+        const challenge = String(form.get('challenge') || '');
+        const r = await checkCode(env, 'confirm', challenge, String(form.get('code') || ''));
+        if (!r.ok || r.userId !== user.id) {
+          if (!challenge || (!r.ok && r.reason === 'expired')) return showSendConfirm(safe || '/authorize', CT.badCode, 401);
+          return showCodeForm(safe || '/authorize', challenge, true);
+        }
         if (loginId) await markConfirmed(env, loginId);
         if (!safe) return c.html(page(T.cannotConnect, `<h1>${T.cannotContinue}</h1><p>${T.startAgain}</p>`, lang), 400);
         return c.redirect(safe, 303);
@@ -551,7 +613,7 @@ ${challenge ? `<form method="post"><input type="hidden" name="decision" value="c
     }
     const authReq = await oauth.parseAuthRequest(req);
     if (!user) { const u = new URL(req.url); return c.redirect(`/login?next=${encodeURIComponent(u.pathname + u.search)}`, 302); }
-    if (!confirmed) { const u = new URL(req.url); return askCode(u.pathname + u.search, false); }
+    if (!confirmed) { const u = new URL(req.url); return showSendConfirm(u.pathname + u.search); }
     const [details, consent, projects] = await Promise.all([
       oauth.describeConsent(authReq),
       oauth.beginConsent(authReq),
@@ -996,6 +1058,9 @@ const handler = {
     // every minute too: event translations that failed or were cut off, tried again at most 3 times (src/jam-i18n.js)
     job('jam translations', () => jamTranslateDue(env.DB, (system: string, data: string, check: (text: string) => unknown) => writeChecked(env, 'event_translate', system, data, check)));
     if (event.cron === MINUTE_CRON) return;
+    // queued transactional/bulk emails and chunked push notification fanout (src/mail.ts, src/social.ts)
+    job('email outbox', () => drainOutbox(env));
+    job('push outbox', () => drainPushOutbox(env));
     // every 10 minutes: how players stick with each game and New shelf graduation (src/store-quality.ts), then trending
     // scores (which weigh that engagement), then today's picks (chosen at the first run of each UTC day, from those scores)
     job('trending', async () => {
