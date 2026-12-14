@@ -7015,5 +7015,6 @@
   "Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.": "支付寶未能確認你的姓名。重新填寫支付寶資料前，請在支付寶 App 裡確認帳戶上的姓名與 {name} 完全一致：拼音，姓與名之間有空格。姓名不一致的付款會被拒收並退回。",
   "Translated from {lang} by AI": "由 AI 譯自{lang}",
   "Translated by AI": "由 AI 翻譯",
-  "Could not translate this right now. Try again later.": "暫時無法翻譯，請稍後再試。"
+  "Could not translate this right now. Try again later.": "暫時無法翻譯，請稍後再試。",
+  "Translation is not available right now. Try again later.": "暫時無法翻譯，請稍後再試。"
 }

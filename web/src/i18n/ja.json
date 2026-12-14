@@ -6994,5 +6994,6 @@
   "Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.": "Alipay でお名前を確認できませんでした。Alipay の情報を入力し直す前に、Alipay アプリでアカウントの氏名が {name} と完全に一致していることを確認してください（ピンイン、姓と名の間にスペース）。氏名が一致しない支払いは受け取りを拒否され、返金されます。",
   "Translated from {lang} by AI": "{lang}から AI が翻訳",
   "Translated by AI": "AI による翻訳",
-  "Could not translate this right now. Try again later.": "今は翻訳できませんでした。しばらくしてからもう一度お試しください。"
+  "Could not translate this right now. Try again later.": "今は翻訳できませんでした。しばらくしてからもう一度お試しください。",
+  "Translation is not available right now. Try again later.": "今は翻訳を利用できません。しばらくしてからもう一度お試しください。"
 }
