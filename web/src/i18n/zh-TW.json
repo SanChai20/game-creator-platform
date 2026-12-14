@@ -6996,5 +6996,14 @@
   "Another change to these payout details is being prepared or applied. Try again in a moment.": "另一項收款資料變更正在提交或生效，請稍後再試。",
   "Expand sidebar": "展開側邊欄",
   "Collapse sidebar": "收起側邊欄",
-  "Resize the sidebar": "調整側邊欄寬度"
+  "Resize the sidebar": "調整側邊欄寬度",
+  "Tip: turn on two-factor sign-in or add a passkey, and you can confirm with it instead of waiting for an email.": "建議：開啟兩步驟驗證或新增密碼金鑰，之後即可直接用它確認，無須等待郵件。",
+  "Set it up": "前往設定",
+  "Your account has a second factor, so important changes are confirmed with your authenticator app or a passkey.": "你的帳戶已開啟第二重驗證，重要操作會使用驗證器應用程式或密碼金鑰確認。",
+  "Confirming important changes": "重要操作驗證方式",
+  "Important actions (refunds, identity checks, withdrawal requests, connecting agents, deleting your account) are confirmed with your authenticator app or a passkey instead of an emailed code. Recommended.": "重要操作（退款、身分驗證、提領申請、連接 AI 代理、刪除帳戶）使用驗證器應用程式或密碼金鑰確認，不再寄送郵件驗證碼。建議使用。",
+  "Important actions are confirmed with a code we email you. Changing your payout or tax details, payout account or email, and authorising withdrawals still need your authenticator app or a passkey.": "重要操作使用我們寄送的郵件驗證碼確認。變更收款或稅務資料、收款帳戶、電子郵件以及授權提領，仍需驗證器應用程式或密碼金鑰。",
+  "Confirm important changes with": "重要操作驗證方式",
+  "Two-factor (recommended)": "二重驗證（建議）",
+  "method must be \"factor\" or \"email\".": "method 必須是 \"factor\" 或 \"email\"。"
 }

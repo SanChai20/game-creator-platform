@@ -6975,5 +6975,14 @@
   "Another change to these payout details is being prepared or applied. Try again in a moment.": "다른 지급 정보 변경이 준비 중이거나 적용 중입니다. 잠시 후 다시 시도하세요.",
   "Expand sidebar": "사이드바 펼치기",
   "Collapse sidebar": "사이드바 접기",
-  "Resize the sidebar": "사이드바 너비 조절"
+  "Resize the sidebar": "사이드바 너비 조절",
+  "Tip: turn on two-factor sign-in or add a passkey, and you can confirm with it instead of waiting for an email.": "팁: 2단계 인증을 켜거나 패스키를 추가하면 이메일을 기다리지 않고 그것으로 확인할 수 있습니다.",
+  "Set it up": "설정하기",
+  "Your account has a second factor, so important changes are confirmed with your authenticator app or a passkey.": "계정에 2단계 인증이 있으므로 중요한 작업은 인증 앱이나 패스키로 확인합니다.",
+  "Confirming important changes": "중요한 작업 확인 방법",
+  "Important actions (refunds, identity checks, withdrawal requests, connecting agents, deleting your account) are confirmed with your authenticator app or a passkey instead of an emailed code. Recommended.": "중요한 작업(환불, 신원 확인, 출금 요청, 에이전트 연결, 계정 삭제)은 이메일 코드 대신 인증 앱이나 패스키로 확인합니다. 권장합니다.",
+  "Important actions are confirmed with a code we email you. Changing your payout or tax details, payout account or email, and authorising withdrawals still need your authenticator app or a passkey.": "중요한 작업은 이메일로 보내는 코드로 확인합니다. 정산·세금 정보, 정산 계좌, 이메일 변경과 출금 승인에는 여전히 인증 앱이나 패스키가 필요합니다.",
+  "Confirm important changes with": "중요한 작업 확인 방법",
+  "Two-factor (recommended)": "2단계 인증(권장)",
+  "method must be \"factor\" or \"email\".": "method는 \"factor\" 또는 \"email\"이어야 합니다."
 }

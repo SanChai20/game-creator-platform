@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { api, setConfirmHandler, t, useApp } from './lib';
+import { api, navigate, setConfirmHandler, t, useApp } from './lib';
 import { Button, Field, Input, Modal, Notice } from './ui';
 import { authError } from './auth-error';
 import { getPasskey, passkeyCancelled, passkeysSupported } from './passkey';
@@ -9,7 +9,9 @@ import { currentSite } from './site';
 /**
  * Sensitive changes (two-factor, passkeys, deleting the account, payout details, approving an agent,
  * changing the email, an admin's money actions) need a fresh proof that the person at this sign-in is its owner: signing
- * in counts for ten minutes (four hours on the admin site), after that a passkey or a code we email. Any page asks for it the same way: when the server
+ * in counts for ten minutes (four hours on the admin site), after that a passkey or a code we email; an account with a
+ * second factor confirms with it (server answers mfa_required) unless its owner chose the emailed code on the account page.
+ * Any page asks for it the same way: when the server
  * answers confirm_required, api() (src/lib.tsx) waits for this dialog and tries the change again once it is given.
  * ConfirmHost is mounted once, at the root of the app.
  */
@@ -69,8 +71,24 @@ function ConfirmDialog({ hasPasskey, onClose, onConfirmed, title, text }: { hasP
             <Button variant="ghost" block onClick={onClose}>{t('Cancel', '取消')}</Button>
           </div>
         </>}
+        {!title && <SetupTip hasPasskey={hasPasskey} onClose={onClose} />}
       </div>
     </Modal>
+  );
+}
+
+/**
+ * Creators without a second factor confirm with an emailed code; the dialog suggests setting one up so important changes
+ * can be confirmed with it instead (sanchai, 2026-12-14). Accounts with one confirm with it by default (MfaDialog).
+ */
+function SetupTip({ hasPasskey, onClose }: { hasPasskey: boolean; onClose: () => void }) {
+  const { user } = useApp();
+  if (currentSite() !== 'creator' || hasPasskey || (user as { two_factor?: boolean } | null)?.two_factor) return null;
+  return (
+    <p className="hc-small mute">
+      {t('Tip: turn on two-factor sign-in or add a passkey, and you can confirm with it instead of waiting for an email.', '建议：开启两步验证或添加通行密钥，之后即可直接用它确认，无需等待邮件。')}{' '}
+      <a className="hc-link" href="/account#acct-security" onClick={(e) => { e.preventDefault(); onClose(); navigate('/account#acct-security'); }}>{t('Set it up', '去设置')}</a>
+    </p>
   );
 }
 
@@ -92,7 +110,7 @@ function MfaDialog({ hasPasskey, onClose, onConfirmed }: { hasPasskey: boolean; 
     <Modal onClose={onClose}>
       <div className="stack">
         <h2>{t('Confirm with your second factor', '用第二重验证确认')}</h2>
-        <p className="mute">{t('Changing your email or payout account and withdrawing earnings need your authenticator app or a passkey.', '更改邮箱或收款账户、提现收益，需要使用你的验证器应用或通行密钥。')}</p>
+        <p className="mute">{t('Your account has a second factor, so important changes are confirmed with your authenticator app or a passkey.', '你的账户已开启第二重验证，重要操作会使用验证器应用或通行密钥确认。')}</p>
         {totp && <form onSubmit={check} className="stack">
           <Field label={t('Code from your authenticator app', '验证器应用中的验证码')}><Input value={code} onChange={(e) => setCode(e.target.value.slice(0, 20))} required mono autoFocus inputMode="numeric" autoComplete="one-time-code" placeholder="123456" className="otp" /></Field>
           <Button type="submit" variant="primary" disabled={!!busy || code.trim().length < 6}>{t('Confirm', '确认')}</Button>

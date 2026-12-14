@@ -6975,5 +6975,14 @@
   "Another change to these payout details is being prepared or applied. Try again in a moment.": "支払い先情報への別の変更が準備中または適用中です。しばらくしてからもう一度お試しください。",
   "Expand sidebar": "サイドバーを広げる",
   "Collapse sidebar": "サイドバーをたたむ",
-  "Resize the sidebar": "サイドバーの幅を変える"
+  "Resize the sidebar": "サイドバーの幅を変える",
+  "Tip: turn on two-factor sign-in or add a passkey, and you can confirm with it instead of waiting for an email.": "ヒント：2 段階認証をオンにするかパスキーを追加すると、メールを待たずにそれで確認できます。",
+  "Set it up": "設定する",
+  "Your account has a second factor, so important changes are confirmed with your authenticator app or a passkey.": "アカウントに 2 段階目の認証があるため、重要な操作は認証アプリまたはパスキーで確認します。",
+  "Confirming important changes": "重要な操作の確認方法",
+  "Important actions (refunds, identity checks, withdrawal requests, connecting agents, deleting your account) are confirmed with your authenticator app or a passkey instead of an emailed code. Recommended.": "重要な操作（返金、本人確認、出金申請、エージェントの接続、アカウント削除）は、メールのコードではなく認証アプリまたはパスキーで確認します。おすすめです。",
+  "Important actions are confirmed with a code we email you. Changing your payout or tax details, payout account or email, and authorising withdrawals still need your authenticator app or a passkey.": "重要な操作はメールでお送りするコードで確認します。受取・税務情報、受取口座、メールアドレスの変更と出金の承認には、引き続き認証アプリまたはパスキーが必要です。",
+  "Confirm important changes with": "重要な操作の確認方法",
+  "Two-factor (recommended)": "2 段階認証（おすすめ）",
+  "method must be \"factor\" or \"email\".": "method は \"factor\" または \"email\" にしてください。"
 }
