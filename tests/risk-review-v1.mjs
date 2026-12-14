@@ -1070,3 +1070,44 @@ test('D-6 (sanchai, 2026-12-14): a discount below the lowest paid price is charg
   assert.match(api, /price_cents: atPaidFloor\(discounted\(p\.price_cents, cp\.percent_off/, 'the code preview shows the price charged');
   assert.match(src('coupons.js'), /Its purchase is recorded at\s*\n\/\/\s+no charge/, 'keys stay free and outside Stripe');
 });
+
+test('partial chargeback (sanchai, 2026-12-14, option B): the buyer keeps the game as a no-charge copy until an admin takes it back; a late win retires that copy', async () => {
+  const env = await sale();
+  const buyer = row(env).user_id, pid = row(env).project_id;
+  const owns = () => E.owns(env, buyer, pid);
+  const wd = [{ id: 'txn_w', amount: -200, fee: 0, currency: 'gbp' }];
+  await E.applyDispute(env, dispute('needs_response', { amount: 200, balance_transactions: wd }));
+  assert.equal(await E.applyDispute(env, dispute('lost', { amount: 200, balance_transactions: wd })), 'lost');
+  await E.applyDispute(env, dispute('lost', { amount: 200, balance_transactions: wd }));   // replay
+  assert.equal(row(env).status, 'dispute_lost');
+  const kept = env.DB.sql.prepare("SELECT * FROM purchases WHERE provider = 'chargeback_kept'").all();
+  assert.equal(kept.length, 1);
+  assert.deepEqual([kept[0].price_cents, kept[0].status, kept[0].provider_ref], [0, 'paid', `kept:${row(env).id}`]);
+  assert.equal(await owns(), true, 'access kept');
+  assert.equal(share(env), 680, 'the books are those of the loss');
+  balanced(env);
+  // a late win brings the sale back and retires the copy: one paid copy, no "paid twice" case
+  await E.applyDispute(env, dispute('won', { amount: 200, balance_transactions: [...wd, { id: 'txn_r', amount: 200, currency: 'gbp' }] }));
+  assert.equal(row(env).status, 'paid');
+  assert.equal(env.DB.sql.prepare("SELECT status FROM purchases WHERE provider = 'chargeback_kept'").get().status, 'refunded');
+  assert.equal(share(env), 850);
+  balanced(env);
+});
+
+test('partial chargeback option B: an admin taking the kept copy back ends access; a full chargeback still ends it at once', async () => {
+  let env = await sale();
+  const buyer = row(env).user_id, pid = row(env).project_id;
+  const wd = [{ id: 'txn_w', amount: -200, fee: 0, currency: 'gbp' }];
+  await E.applyDispute(env, dispute('needs_response', { amount: 200, balance_transactions: wd }));
+  await E.applyDispute(env, dispute('lost', { amount: 200, balance_transactions: wd }));
+  const kept = env.DB.sql.prepare("SELECT id FROM purchases WHERE provider = 'chargeback_kept'").get().id;
+  await R.adminRefund(env, S, 'admin', kept, refundPay(env));
+  assert.equal(await E.owns(env, buyer, pid), false);
+  balanced(env);
+  env = await sale();
+  const full = [{ id: 'txn_w', amount: -1000, fee: 0, currency: 'gbp' }];
+  await E.applyDispute(env, dispute('needs_response', { balance_transactions: full }));
+  await E.applyDispute(env, dispute('lost', { balance_transactions: full }));
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM purchases WHERE provider = 'chargeback_kept'").get().n, 0);
+  assert.equal(await E.owns(env, buyer, pid), false);
+});

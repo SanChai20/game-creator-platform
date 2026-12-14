@@ -436,7 +436,8 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
   // the one-paid-copy rule (a UNIQUE error, so the event failed for good and the creator never got the win back). The
   // money is restored as for any win; the sale stays apart as 'won_duplicate' (the buyer keeps the newer copy) and an
   // admin is told to refund one of the two payments.
-  const again = late ? await env.DB.prepare(`SELECT id FROM ${it.table} WHERE user_id = ? AND project_id = ? AND status = 'paid' AND id != ?`).bind(p.user_id, p.project_id, p.id).first<{ id: string }>() : null;
+  // (a no-charge copy kept after a partial chargeback is not a repurchase: it is retired when the sale comes back)
+  const again = late ? await env.DB.prepare(`SELECT id FROM ${it.table} WHERE user_id = ? AND project_id = ? AND status = 'paid' AND id != ?${item === 'game' ? " AND NOT (provider = 'chargeback_kept' AND provider_ref = 'kept:' || ?4)" : ''}`).bind(p.user_id, p.project_id, p.id, ...(item === 'game' ? [p.id] : [])).first<{ id: string }>() : null;
   const t = now(), tok = crypto.randomUUID(), dref = p.dispute_ref;
   // a late win also undoes what the loss booked (the part of a partial chargeback that was restored, refunds made while
   // it was open; those refunds are booked again below)
@@ -447,7 +448,12 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
   const a = refundParts(p, was), b = refundParts(p, is);
   const dc = b.creator - a.creator, dp = b.platform - a.platform, dt = b.tax - a.tax, ds = b.subsidy - a.subsidy;
   const gbpSale = p.currency === CURRENCY, cur = String(p.currency || CURRENCY).toLowerCase();
-  const [restored] = await env.DB.batch([
+  const [, restored] = await env.DB.batch([
+    // the kept copy goes first (one paid copy per buyer), only when the sale is about to come back as below
+    late && item === 'game' && !again
+      ? env.DB.prepare(`UPDATE purchases SET status = 'refunded', refunded_at = ? WHERE provider = 'chargeback_kept' AND provider_ref = ? AND status = 'paid'
+          AND EXISTS (SELECT 1 FROM purchases WHERE id = ? AND status = 'dispute_lost' AND dispute_ref = ? AND COALESCE(refunded_cents, 0) = ?)`).bind(t, `kept:${p.id}`, p.id, dref, is)
+      : env.DB.prepare('SELECT 1'),
     late
       ? env.DB.prepare(`UPDATE ${it.table} SET status = ?, refunded_at = NULL, dispute_open_at = NULL, refund_token = ? WHERE id = ? AND status = 'dispute_lost' AND dispute_ref = ? AND COALESCE(refunded_cents, 0) = ?`).bind(again ? 'won_duplicate' : 'paid', tok, p.id, dref, is)
       : env.DB.prepare(`UPDATE ${it.table} SET dispute_open_at = NULL, refund_token = ? WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL AND dispute_ref = ? AND COALESCE(refunded_cents, 0) = ?`).bind(tok, p.id, dref, is),
@@ -485,13 +491,15 @@ export async function disputeLost(env: Env, paymentIntent: string, disputeId?: s
     // Booked by what was actually lost (risk review v1, P0-02): the hold took back what was left of the sale; the share
     // of the part the buyer did not take back is restored, refunds made while it was open leave Stripe as refunds, and
     // the lost amount leaves Stripe as the chargeback (disputeFunds books it from Stripe's balance transactions, or here
-    // when Stripe reported none). The buyer's access still ends with a lost dispute (owner decision pending for partial
-    // chargebacks); an admin is told when the loss was partial.
+    // when Stripe reported none). A full loss ends the buyer's access. A partial one (the buyer took back only part of
+    // the price) keeps it (sanchai, 2026-12-14): the game stays with the buyer as a no-charge copy (provider
+    // 'chargeback_kept', like a key) until an admin decides; taking that copy back in Admin ends access.
     const was = p.dispute_refunded_cents ?? (p.refunded_cents || 0), is = p.refunded_cents || 0, left = Math.max(0, p.price_cents - is);
     const lost = p.currency === CURRENCY && loss != null ? Math.min(left, Math.max(0, Math.round(loss))) : left;
     const end = refundParts(p, Math.min(p.price_cents, is + lost)), full = refundParts(p, p.price_cents);
     const booked = !!(await env.DB.prepare('SELECT 1 FROM finance_journal WHERE ref = ? AND kind LIKE ?').bind(p.id, `dispute_funds:${dref}:%`).first());
     const keep = { creator: full.creator - end.creator, platform: full.platform - end.platform, tax: full.tax - end.tax, subsidy: full.subsidy - end.subsidy, gross: full.refunded - end.refunded };
+    const keepAccess = item === 'game' && keep.gross > 0, keptId = keepAccess ? 'pur_' + crypto.randomUUID().replace(/-/g, '').slice(0, 16) : '';
     const lines: JournalLine[] = p.currency === CURRENCY && dref ? [
       ['creator_payable', -keep.creator], ['platform_commission', -keep.platform], ['tax_payable', -keep.tax], ['platform_subsidy', keep.subsidy], ['dispute_suspense', keep.gross],
       ['dispute_suspense', is - was], ['stripe_clearing', -(is - was)],
@@ -502,13 +510,16 @@ export async function disputeLost(env: Env, paymentIntent: string, disputeId?: s
       ...(lines.length && !booked && lost > 0 ? journal(env, p.id, `dispute_funds:${dref}:final`, [['dispute_suspense', lost], ['stripe_clearing', -lost]], { guard, at: t, evidence: `no balance transaction reported for dispute ${dref}` }) : []),
       ...(keep.creator > 0 && p.currency === CURRENCY && dref ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?, 'dispute_lost', ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`)
         .bind(p.owner_id, keep.creator, p.id, 'Partial chargeback: the undisputed part of the sale', t, t, CURRENCY, `dispute_lost:${dref}:${p.id}`, ...guard.args)] : []),
-      ...(item === 'game' ? [endAccessStmt(env, p, t, tok)] : []),
+      ...(keepAccess ? [env.DB.prepare(`INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at)
+          SELECT ?, ?, ?, ?, 0, 0, 0, 'chargeback_kept', ?, 'paid', ? WHERE ${guard.sql}`).bind(keptId, p.user_id, p.project_id, p.owner_id, `kept:${p.id}`, t, ...guard.args)]
+        : item === 'game' ? [endAccessStmt(env, p, t, tok)] : []),
       env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok),
       env.DB.prepare(`UPDATE orders SET status = 'dispute_lost' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok),
     ]);
-    if (r.meta.changes && item === 'game') await endAccess(env, p, t);
+    if (r.meta.changes && item === 'game' && !keepAccess) await endAccess(env, p, t);
     if (r.meta.changes && keep.gross > 0)
-      await moneyAlertMail(env, 'a partial chargeback was lost', [`Dispute ${dref} on sale ${p.id} (${paymentIntent}) took ${lost} of the ${left} pence left on the charge.`, `The creator keeps the share of the other ${keep.gross} pence; the buyer's access ended. Decide by hand whether the buyer keeps the game.`]).catch(() => 0);
+      await moneyAlertMail(env, 'a partial chargeback was lost', [`Dispute ${dref} on sale ${p.id} (${paymentIntent}) took ${lost} of the ${left} pence left on the charge.`, `The creator keeps the share of the other ${keep.gross} pence.`,
+        keepAccess ? `The buyer keeps the game until you decide: a no-charge copy (purchase ${keptId}). To take it back, use Take back on that purchase in Admin > purchases.` : 'Decide by hand whether the buyer keeps the item.']).catch(() => 0);
     if (r.meta.changes) return true;
   }
   return false;
