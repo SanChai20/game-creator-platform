@@ -134,10 +134,11 @@ export const tb = {
   tinMatchStatus: (env: Env, by: { SubmissionId: string; RecordId?: string }, f?: Fetcher) => tbCall(env, 'GET', `TINMatchingRecipients/Status?${q(by)}`, undefined, f),
   // information returns: 1099-NEC, 1099-MISC, 1042-S
   formCreate: (env: Env, form: InfoForm, body: unknown, f?: Fetcher) => tbCall(env, 'POST', `${form}/Create`, body, f),
-  formValidate: (env: Env, form: InfoForm, by: { SubmissionId: string; RecordIds?: string[] }, f?: Fetcher) => tbCall(env, 'GET', `${form}/ValidateForm?${q(by)}`, undefined, f),
+  // checks a return's data against the IRS rules before it is created (same body as Create)
+  formValidate: (env: Env, form: InfoForm, body: unknown, f?: Fetcher) => tbCall(env, 'POST', `${form}/ValidateForm`, body, f),
   formTransmit: (env: Env, form: InfoForm, body: { SubmissionId: string; RecordIds?: string[] }, f?: Fetcher) => tbCall(env, 'POST', `${form}/Transmit`, body, f),
   formStatus: (env: Env, form: InfoForm, by: { SubmissionId: string; RecordIds?: string[] }, f?: Fetcher) => tbCall(env, 'GET', `${form}/Status?${q(by)}`, undefined, f),
-  formGet: (env: Env, form: InfoForm, by: { RecordId: string }, f?: Fetcher) => tbCall(env, 'GET', `${form}/Get?${q(by)}`, undefined, f),
+  formGet: (env: Env, form: InfoForm, by: { SubmissionId: string; RecordIds: string[] }, f?: Fetcher) => tbCall(env, 'GET', `${form}/Get?${q(by)}`, undefined, f),
 };
 
 // ---- webhooks ---------------------------------------------------------------------------------------------------------
@@ -191,7 +192,8 @@ export async function recordEvent(env: Env, raw: string, f: Fetcher = fetch): Pr
       confirmed = { status: r.status, records: statusRecords(r.body) };
     } else if (ev.kind === 'W9_STATUS_CHANGE' && ev.submission_id) {
       const r = await tb.w9Status(env, { SubmissionId: ev.submission_id }, f);
-      confirmed = { status: r.status, w9: r.body?.W9Status ?? null, tin: r.body?.TINMatching?.Status ?? null };
+      const w = w9State(r.body);
+      confirmed = { status: r.status, w9: w.status, tin: w.tin };
     } else if (ev.kind === 'TIN_MATCHING_STATUS_CHANGE' && ev.submission_id) {
       const r = await tb.tinMatchStatus(env, { SubmissionId: ev.submission_id, RecordId: ev.records[0]?.id || undefined }, f);
       confirmed = { status: r.status, tin: r.body?.Status ?? null };
@@ -208,4 +210,11 @@ export function statusRecords(b: any): { id: string | null; status: string | nul
   const list = b?.Form1099Records ?? b?.Form1042SRecords ?? b?.FormRecords ?? b?.Records ?? [];
   const recs = Array.isArray(list) ? list : [...(list?.SuccessRecords || []), ...(list?.ErrorRecords || [])];
   return recs.map((r: any) => ({ id: r?.RecordId ?? null, status: r?.FederalReturn?.Status ?? r?.Status ?? null, errors: errorCodes(r?.FederalReturn || r) }));
+}
+
+/** FormW9/Status answers a list (Status[]), newest last; its W-9 state and TIN matching result. */
+export function w9State(b: any): { status: string | null; tin: string | null } {
+  const list = Array.isArray(b?.Status) ? b.Status : b?.W9Status !== undefined ? [b] : [];
+  const last = list[list.length - 1];
+  return { status: last?.W9Status ?? null, tin: last?.TINMatching?.Status ?? null };
 }
