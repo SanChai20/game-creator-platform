@@ -11,6 +11,7 @@ import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
 const { licenseOf, withLicense, licenseFromGrants, grantLicense, bookLicenseChange, bookLicenseRefunds, followLicenseRefunds, revokeLicense, syncLicense, currentLicense, offers, offersText } = await import('../src/license.ts');
+const { fillPaymentFees } = await import('../src/payouts.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
 
 function d1(upTo) {
@@ -250,4 +251,34 @@ test('R03: every refund event (created, updated, failed) and charge.refunded set
   const dup = api.slice(api.indexOf("if (r === 'already_licensed')"), api.indexOf("return 'duplicate_refunded'"));
   assert.doesNotMatch(dup, /'refunded', \?/, 'the duplicate record is not written as refunded');
   assert.doesNotMatch(dup, /'license_refund', lines/, 'its refund is booked from Stripe, not up front');
+});
+
+test('PR-0A: bookLicenseChange for license_dispute after fillPaymentFees leaves stripe_fee (provider_expense) intact', async () => {
+  const e = env();
+  Object.assign(e, { STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test' });
+  await grantLicense(e, S, 'u1', 'lifetime', 'stripe', 'cs_fee_disp', 5000, false, { currency: 'gbp', taxCents: 833, paymentIntent: 'pi_lic_fee' });
+  const pay = e.DB.sql.prepare("SELECT id FROM payments WHERE provider_ref = 'cs_fee_disp'").get();
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ id: 'pi_lic_fee', latest_charge: { balance_transaction: { id: 'txn_lic_fee', amount: 5000, fee: 120, net: 4880, currency: 'gbp', available_on: 0 } } });
+  try {
+    assert.equal(await fillPaymentFees(e), 1);
+  } finally { globalThis.fetch = real; }
+  assert.equal(acct(e, 'provider_expense'), 120);
+  assert.equal(acct(e, 'stripe_clearing'), 5000 - 120);
+
+  await bookLicenseChange(e, pay.id, 'license_dispute', 'dp_lic1');
+  assert.equal(acct(e, 'provider_expense'), 120, 'non-refundable stripe_fee stays on provider_expense');
+  assert.equal(acct(e, 'tax_payable'), 0, 'tax reversed');
+  assert.equal(acct(e, 'platform_license'), 0, 'licence revenue reversed');
+  assert.equal(acct(e, 'stripe_clearing'), -120, 'only the fee remains out of clearing');
+  assert.equal(e.DB.sql.prepare("SELECT COUNT(*) AS n FROM finance_journal WHERE ref = ? AND kind LIKE 'license_dispute%' AND account = 'provider_expense'").get(pay.id).n, 0);
+  assert.equal(e.DB.sql.prepare('SELECT SUM(amount) AS s FROM finance_journal').get().s, 0, 'balanced');
+
+  // Winning the dispute later puts the sale back without touching provider_expense
+  await bookLicenseChange(e, pay.id, 'license_dispute_won', 'dp_lic1');
+  assert.equal(acct(e, 'provider_expense'), 120);
+  assert.equal(acct(e, 'stripe_clearing'), 5000 - 120);
+  assert.equal(acct(e, 'tax_payable'), -833);
+  assert.equal(acct(e, 'platform_license'), -4167);
+  assert.equal(e.DB.sql.prepare('SELECT SUM(amount) AS s FROM finance_journal').get().s, 0, 'balanced');
 });

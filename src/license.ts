@@ -138,7 +138,7 @@ export async function bookLicenseChange(env: Env, paymentId: string, kind: 'lice
   let won = disputeId ? `license_dispute_won:${disputeId}` : 'license_dispute_won', from = lost;
   if (kind === 'license_dispute_won' && disputeId && !(await env.DB.prepare('SELECT 1 FROM finance_journal WHERE entry = ?').bind(`${paymentId}:${lost}`).first())) { from = 'license_dispute'; won = 'license_dispute_won'; }
   const rows = kind === 'license_dispute'
-    ? (await env.DB.prepare('SELECT account, -SUM(amount) AS amount FROM finance_journal WHERE ref = ? GROUP BY account').bind(paymentId).all<{ account: string; amount: number }>()).results
+    ? (await env.DB.prepare("SELECT account, -SUM(amount) AS amount FROM finance_journal WHERE ref = ? AND kind != 'stripe_fee' GROUP BY account").bind(paymentId).all<{ account: string; amount: number }>()).results
     : (await env.DB.prepare('SELECT account, -amount AS amount FROM finance_journal WHERE entry = ?').bind(`${paymentId}:${from}`).all<{ account: string; amount: number }>()).results;
   // nothing left to book (a dispute on a sale already refunded in full, a won dispute never lost) is no statement at all:
   // D1 refuses an empty batch (re-verification F18)

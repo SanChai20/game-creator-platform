@@ -20,7 +20,7 @@ const ROWS = `(SELECT l.*, COALESCE(pu.project_id, sp.project_id, tf.project_id)
 /** SQL: per project, the part of its held sales already withdrawn when the hold began (HOLD_FREE in src/payouts.ts). */
 const FREE = ['purchases', 'skill_purchases'].map((t) => `SELECT x.project_id AS pid, MIN(x.hold_free_pence, MAX(0, (SELECT COALESCE(SUM(h.amount_cents), 0) FROM creator_ledger h
     WHERE h.ref = x.id AND h.user_id = ?2 AND h.currency = ?3 AND h.available_at <= ?1))) AS free FROM ${t} x
-    WHERE x.owner_id = ?2 AND x.hold_free_pence > 0 AND x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%'`).join(' UNION ALL ');
+    WHERE x.owner_id = ?2 AND x.hold_free_pence > 0 AND x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%' AND (x.settlement_issue IS NULL OR x.settlement_issue LIKE 'resolved:%')`).join(' UNION ALL ');
 
 /** In GBP pence. earned: the project's net (sales less fees, refunds, disputes); cleared: the part past its review period
  *  and not held, counting towards the owner's withdrawable balance; waiting: the rest; held: the part of waiting held

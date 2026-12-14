@@ -7,7 +7,7 @@
 // minor units of the row's currency: GBP pence for every sale since v7.3.
 import { AppError, type Env } from './env';
 import { getSettings, type Settings } from './settings';
-import { CURRENCY, FEE_POLICY, commissionBps, refundShare, split, type CommissionSettings } from './money';
+import { CURRENCY, FEE_POLICY, chargeTotals, commissionBps, refundShare, split, type CommissionSettings } from './money';
 import { now } from './util';
 import { wiseMode } from './wise';
 import { keyMode as stripeKeyMode } from './stripe-sandbox';
@@ -219,7 +219,7 @@ export async function setProcessingFee(env: Env, item: Item, purchaseId: string,
   return !!upd.meta.changes;
 }
 
-type SaleRow = { id: string; user_id: string; owner_id: string; project_id: string; price_cents: number; fee_cents: number; net_cents: number; tax_cents: number; refunded_cents: number; currency: string; status: string };
+type SaleRow = { id: string; user_id: string; owner_id: string; project_id: string; price_cents: number; fee_cents: number; net_cents: number; tax_cents: number; refunded_cents: number; currency: string; status: string; presentment_currency?: string | null; presentment_amount?: number | null };
 
 /** What a cumulative refund of `refunded` (of the order's own amount) takes back from each side of the original split. */
 function refundParts(p: SaleRow, refunded: number) {
@@ -267,10 +267,10 @@ async function reverseOnce(env: Env, item: Item, where: { paymentIntent?: string
   // A sale with a dispute open is not disputed again until that dispute is decided (a second dispute is reported to an
   // admin by applyDispute). A full refund can still succeed while an inquiry is open (Stripe: an inquiry stays refundable
   // and a full refund can resolve it), and that refund ends the sale: see refundDisputed.
-  const p = await env.DB.prepare(`SELECT * FROM ${it.table} WHERE ${where.id ? 'id = ?' : 'payment_intent = ?'} AND status = 'paid'${status === 'disputed' ? ' AND dispute_open_at IS NULL' : ''}`).bind(where.id || where.paymentIntent).first<SaleRow & { dispute_open_at: number | null }>();
+  const p = await env.DB.prepare(`SELECT * FROM ${it.table} WHERE ${where.id ? 'id = ?' : 'payment_intent = ?'} AND ${status === 'refunded' ? "status IN ('paid', 'won_duplicate')" : "status = 'paid' AND dispute_open_at IS NULL"}`).bind(where.id || where.paymentIntent).first<SaleRow & { dispute_open_at: number | null }>();
   if (!p) return false;
   if (status === 'refunded' && p.dispute_open_at) return refundDisputed(env, item, p);
-  const disputed = status === 'disputed';
+  const disputed = status === 'disputed', wonDup = p.status === 'won_duplicate';
   const t = now(), tok = crypto.randomUUID(), guard = { sql: `EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`, args: [p.id, tok] };
   const gbp = p.currency === CURRENCY;
   // each event keys its own entries: a full refund happens once per sale, each Stripe dispute once (a sale can be
@@ -287,7 +287,7 @@ async function reverseOnce(env: Env, item: Item, where: { paymentIntent?: string
   const [upd] = await env.DB.batch([
     disputed
       ? env.DB.prepare(`UPDATE ${it.table} SET dispute_open_at = ?, refund_token = ?, dispute_ref = ?, dispute_refunded_cents = refunded_cents WHERE id = ? AND status = 'paid' AND dispute_open_at IS NULL AND refunded_cents = ?`).bind(t, tok, dref, p.id, p.refunded_cents || 0)
-      : env.DB.prepare(`UPDATE ${it.table} SET status = ?, refunded_at = ?, refund_token = ?, refunded_cents = price_cents WHERE id = ? AND status = 'paid' AND dispute_open_at IS NULL AND refunded_cents = ?`).bind(status, t, tok, p.id, p.refunded_cents || 0),
+      : env.DB.prepare(`UPDATE ${it.table} SET status = ?, refunded_at = ?, refund_token = ?, refunded_cents = price_cents WHERE id = ? AND status IN ('paid', 'won_duplicate') AND dispute_open_at IS NULL AND COALESCE(refunded_cents, 0) = ?`).bind(status, t, tok, p.id, p.refunded_cents || 0),
     // what is still credited for the sale is taken back, on the sale's own review period (or now, once it has passed);
     // once paid out, it is carried as an offset against future earnings (the balance goes below zero)
     // in the currency the share was credited in (daily payment check: a sale from before the GBP switch is never taken
@@ -300,7 +300,7 @@ async function reverseOnce(env: Env, item: Item, where: { paymentIntent?: string
     // (disputeFunds), so the hold is booked against dispute_suspense (risk review v1, P0-02: an inquiry, which never
     // withdraws anything, and a £2 chargeback on a £10 sale took the whole £10 out of clearing)
     ...(gbp && rest.gross > 0 ? journal(env, p.id, ev, [['creator_payable', rest.creator], ['platform_commission', rest.platform], ['tax_payable', rest.tax], ['platform_subsidy', -rest.subsidy], [disputed ? 'dispute_suspense' : 'stripe_clearing', -(rest.creator + rest.platform + rest.tax - rest.subsidy)]], { guard, at: t }) : []),
-    ...(disputed ? [] : [env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)]),
+    ...(disputed || wonDup ? [] : [env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)]),
     ...(disputed || item !== 'game' ? [] : [endAccessStmt(env, p, t, tok)]),
     // an open refund request for this sale is settled by it: refunded (by the request, an admin or the Stripe Dashboard),
     // or closed when the buyer disputed the charge instead
@@ -312,7 +312,7 @@ async function reverseOnce(env: Env, item: Item, where: { paymentIntent?: string
   if (!upd.meta.changes) {
     // another change got there first: read again while the sale can still take this one
     const cur = await env.DB.prepare(`SELECT refunded_cents, status, dispute_open_at FROM ${it.table} WHERE id = ?`).bind(p.id).first<{ refunded_cents: number; status: string; dispute_open_at: number | null }>();
-    if (cur?.status === 'paid' && ((cur.refunded_cents || 0) !== (p.refunded_cents || 0) || (status === 'refunded' && cur.dispute_open_at))) return 'retry';
+    if ((cur?.status === 'paid' || (status === 'refunded' && cur?.status === 'won_duplicate')) && ((cur.refunded_cents || 0) !== (p.refunded_cents || 0) || (status === 'refunded' && cur.dispute_open_at))) return 'retry';
   }
   return !!upd.meta.changes;
 }
@@ -445,14 +445,25 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
   const again = late ? await env.DB.prepare(`SELECT id FROM ${it.table} WHERE user_id = ? AND project_id = ? AND status = 'paid' AND id != ?${item === 'game' ? " AND NOT (provider = 'chargeback_kept' AND provider_ref = 'kept:' || ?4)" : ''}`).bind(p.user_id, p.project_id, p.id, ...(item === 'game' ? [p.id] : [])).first<{ id: string }>() : null;
   const t = now(), tok = crypto.randomUUID(), dref = p.dispute_ref;
   // a late win also undoes what the loss booked (the part of a partial chargeback that was restored, refunds made while
-  // it was open; those refunds are booked again below)
-  const lines = (await env.DB.prepare('SELECT account, amount FROM finance_journal WHERE entry IN (?, ?)').bind(`${p.id}:dispute:${dref}`, `${p.id}:dispute_lost:${dref}`).all<{ account: string; amount: number }>()).results;
+  // it was open; those refunds are booked again below), and reverses :final when no positive reinstatement BT exists
+  const hasPositiveBt = !!(await env.DB.prepare("SELECT 1 FROM finance_journal WHERE ref = ? AND entry LIKE ? AND entry != ? AND account = 'stripe_clearing' AND amount > 0 LIMIT 1")
+    .bind(p.id, `${p.id}:dispute_funds:${dref}:%`, `${p.id}:dispute_funds:${dref}:final`).first());
+  const lines = (await env.DB.prepare(`SELECT account, amount FROM finance_journal WHERE entry IN (${!hasPositiveBt ? '?, ?, ?' : '?, ?'})`)
+    .bind(`${p.id}:dispute:${dref}`, `${p.id}:dispute_lost:${dref}`, ...(!hasPositiveBt ? [`${p.id}:dispute_funds:${dref}:final`] : [])).all<{ account: string; amount: number }>()).results;
   const guard = { sql: `EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`, args: [p.id, tok] };
   // refunds that succeeded while the dispute was open were only recorded (partialRefund): their share is taken now
   const was = p.dispute_refunded_cents ?? (p.refunded_cents || 0), is = p.refunded_cents || 0;
   const a = refundParts(p, was), b = refundParts(p, is);
   const dc = b.creator - a.creator, dp = b.platform - a.platform, dt = b.tax - a.tax, ds = b.subsidy - a.subsidy;
   const gbpSale = p.currency === CURRENCY, cur = String(p.currency || CURRENCY).toLowerCase();
+  const wonLines: JournalLine[] = lines.map((l) => [l.account, -l.amount]);
+  if (hasPositiveBt && gbpSale) {
+    const suspSum = (await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE ref = ? AND account = 'dispute_suspense' AND (entry IN (?, ?, ?) OR entry LIKE ?)")
+      .bind(p.id, `${p.id}:dispute:${dref}`, `${p.id}:dispute_lost:${dref}`, `${p.id}:dispute_fx:${dref}`, `${p.id}:dispute_funds:${dref}:%`).first<{ n: number }>())?.n || 0;
+    const wonSusp = wonLines.filter(([acct]) => acct === 'dispute_suspense').reduce((s, [, amt]) => s + amt, 0);
+    const residual = suspSum + wonSusp;
+    if (residual !== 0) wonLines.push(['dispute_suspense', -residual], ['provider_expense', residual]);
+  }
   const [, restored] = await env.DB.batch([
     // the kept copy goes first (one paid copy per buyer), only when the sale is about to come back as below
     late && item === 'game' && !again
@@ -463,13 +474,14 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
       ? env.DB.prepare(`UPDATE ${it.table} SET status = ?, refunded_at = NULL, dispute_open_at = NULL, refund_token = ? WHERE id = ? AND status = 'dispute_lost' AND dispute_ref = ? AND COALESCE(refunded_cents, 0) = ?`).bind(again ? 'won_duplicate' : 'paid', tok, p.id, dref, is)
       : env.DB.prepare(`UPDATE ${it.table} SET dispute_open_at = NULL, refund_token = ? WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL AND dispute_ref = ? AND COALESCE(refunded_cents, 0) = ?`).bind(tok, p.id, dref, is),
     env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'dispute_won', -SUM(amount_cents), ?2, 'Dispute won, sale restored', MAX(MAX(available_at), ?3), ?3, MIN(currency), ?5 FROM creator_ledger WHERE event_key IN (?4, ?7) AND EXISTS (SELECT 1 FROM " + it.table + " WHERE id = ?2 AND refund_token = ?6) HAVING COUNT(*) > 0 AND SUM(amount_cents) != 0").bind(p.owner_id, p.id, t, `dispute:${dref}:${p.id}`, `dispute_won:${dref}:${p.id}`, tok, `dispute_lost:${dref}:${p.id}`),
-    ...journal(env, p.id, `dispute_won:${dref}`, lines.map((l) => [l.account, -l.amount] as JournalLine), { guard, at: t }),
+    ...journal(env, p.id, `dispute_won:${dref}`, wonLines, { guard, at: t }),
     // both ways (daily payment check, low item): a partial refund made before the dispute that failed while it was open
     // lowers the total again, and its share comes back with the win
     // in the sale's own currency (risk review v1, P1-09): a legacy USD sale refunded in part while disputed keeps only
     // the unrefunded part of its share, as partialRefund does outside a dispute
     ...(dc !== 0 ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`).bind(p.owner_id, dc > 0 ? 'partial_refund' : 'refund_failed', -dc, p.id, dc > 0 ? 'Partly refunded sale' : 'Refund failed, share restored', t, t, cur, `partial_refund:${is}:${dref}:${p.id}`, ...guard.args)] : []),
+        SELECT ?, ?, ?, ?, ?, MAX(COALESCE((SELECT MAX(available_at) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), 0), ?), ?, ?, ? WHERE ${guard.sql}`)
+      .bind(p.owner_id, dc > 0 ? 'partial_refund' : 'refund_failed', -dc, p.id, dc > 0 ? 'Partly refunded sale' : 'Refund failed, share restored', p.id, t, t, cur, `partial_refund:${is}:${dref}:${p.id}`, ...guard.args)] : []),
     ...(gbpSale && is !== was ? journal(env, p.id, `partial_refund:${is}:${dref}`, [['creator_payable', dc], ['platform_commission', dp], ['tax_payable', dt], ['platform_subsidy', -ds], ['stripe_clearing', -(dc + dp + dt - ds)]], { guard, at: t }) : []),
     ...(late && !again ? [env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)] : []),
     env.DB.prepare(`UPDATE orders SET status = CASE WHEN ? > 0 THEN 'partially_refunded' ELSE 'paid' END WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(is, p.id, tok),
@@ -486,16 +498,16 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
  * A dispute was decided for the buyer (lost or accepted): the sale ends as 'dispute_lost', its earnings stay taken back,
  * it stops counting as a sale, and access from this purchase ends now (v7.5 §6). Idempotent.
  */
-export async function disputeLost(env: Env, paymentIntent: string, disputeId?: string, loss?: number): Promise<boolean> {
+export async function disputeLost(env: Env, paymentIntent: string, disputeId?: string, loss?: number, disputeCurrency?: string, disputeAmount?: number): Promise<boolean> {
   // A refund recorded between the read and the write (retest 2026-12-14: £6.80 instead of £2.55 depending on order)
   // misses the guard on refunded_cents below; the sale is then read again.
   for (let n = 0; n < 4; n++) {
-    const r = await disputeLostOnce(env, paymentIntent, disputeId, loss);
+    const r = await disputeLostOnce(env, paymentIntent, disputeId, loss, disputeCurrency, disputeAmount);
     if (r !== 'retry') return r;
   }
   return false;
 }
-async function disputeLostOnce(env: Env, paymentIntent: string, disputeId?: string, loss?: number): Promise<boolean | 'retry'> {
+async function disputeLostOnce(env: Env, paymentIntent: string, disputeId?: string, loss?: number, disputeCurrency?: string, disputeAmount?: number): Promise<boolean | 'retry'> {
   for (const item of ['game', 'skill'] as Item[]) {
     const it = ITEM[item];
     const p = await env.DB.prepare(`SELECT * FROM ${it.table} WHERE payment_intent = ? AND status = 'paid' AND dispute_open_at IS NOT NULL`).bind(paymentIntent).first<SaleRow & { dispute_ref: string | null; dispute_refunded_cents: number | null }>();
@@ -509,21 +521,47 @@ async function disputeLostOnce(env: Env, paymentIntent: string, disputeId?: stri
     // the price) keeps it (sanchai, 2026-12-14): the game stays with the buyer as a no-charge copy (provider
     // 'chargeback_kept', like a key) until an admin decides; taking that copy back in Admin ends access.
     const was = p.dispute_refunded_cents ?? (p.refunded_cents || 0), is = p.refunded_cents || 0, left = Math.max(0, p.price_cents - is);
-    const lost = p.currency === CURRENCY && loss != null ? Math.min(left, Math.max(0, Math.round(loss))) : left;
+    const dCur = String(disputeCurrency || CURRENCY).toLowerCase();
+    const dAmt = disputeAmount != null && Number.isFinite(disputeAmount) ? Math.round(disputeAmount) : null;
+    const totals = chargeTotals(p);
+    const rSum = is > 0 && dCur !== CURRENCY && totals.has(dCur)
+      ? ((await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM stripe_refunds WHERE purchase_id = ? AND status = 'succeeded' AND LOWER(currency) = ?")
+        .bind(p.id, dCur).first<{ s: number }>())?.s || 0)
+      : 0;
+    const remainingInDCur = dCur === CURRENCY
+      ? left
+      : totals.has(dCur)
+        ? Math.max(1, rSum > 0 ? totals.get(dCur)! - rSum : Math.floor(totals.get(dCur)! * left / Math.max(1, p.price_cents)))
+        : null;
+    const share = dAmt != null && dAmt > 0 && remainingInDCur != null && remainingInDCur > 0
+      ? Math.min(1, dAmt / remainingInDCur)
+      : p.currency === CURRENCY && loss != null
+        ? Math.min(1, Math.max(0, loss) / Math.max(1, left))
+        : 1;
+    const fullDispute = share >= 1 - 1e-9;
+    const lost = fullDispute ? left : Math.min(Math.max(0, left - 1), Math.max(0, Math.round(share * left)));
     const end = refundParts(p, Math.min(p.price_cents, is + lost)), full = refundParts(p, p.price_cents);
     const booked = !!(await env.DB.prepare('SELECT 1 FROM finance_journal WHERE ref = ? AND kind LIKE ?').bind(p.id, `dispute_funds:${dref}:%`).first());
-    const keep = { creator: full.creator - end.creator, platform: full.platform - end.platform, tax: full.tax - end.tax, subsidy: full.subsidy - end.subsidy, gross: full.refunded - end.refunded };
+    const keep = fullDispute
+      ? { creator: 0, platform: 0, tax: 0, subsidy: 0, gross: 0 }
+      : { creator: full.creator - end.creator, platform: full.platform - end.platform, tax: full.tax - end.tax, subsidy: full.subsidy - end.subsidy, gross: full.refunded - end.refunded };
     const keepAccess = item === 'game' && keep.gross > 0, keptId = keepAccess ? 'pur_' + crypto.randomUUID().replace(/-/g, '').slice(0, 16) : '';
     const lines: JournalLine[] = p.currency === CURRENCY && dref ? [
       ['creator_payable', -keep.creator], ['platform_commission', -keep.platform], ['tax_payable', -keep.tax], ['platform_subsidy', keep.subsidy], ['dispute_suspense', keep.gross],
       ['dispute_suspense', is - was], ['stripe_clearing', -(is - was)],
     ] : [];
+    const suspenseSum = p.currency === CURRENCY && dref
+      ? ((await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE ref = ? AND account = 'dispute_suspense' AND (entry = ? OR entry LIKE ?)")
+        .bind(p.id, `${p.id}:dispute:${dref}`, `${p.id}:dispute_funds:${dref}:%`).first<{ n: number }>())?.n || 0)
+      : 0;
+    const fx = p.currency === CURRENCY && dref ? -(suspenseSum + keep.gross + (is - was) + (!booked && lost > 0 ? lost : 0)) : 0;
     const [r] = await env.DB.batch([
       env.DB.prepare(`UPDATE ${it.table} SET status = 'dispute_lost', refunded_at = ?, refund_token = ? WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL AND COALESCE(refunded_cents, 0) = ?`).bind(t, tok, p.id, is),
       ...(lines.length ? journal(env, p.id, `dispute_lost:${dref}`, lines, { guard, at: t }) : []),
       ...(lines.length && !booked && lost > 0 ? journal(env, p.id, `dispute_funds:${dref}:final`, [['dispute_suspense', lost], ['stripe_clearing', -lost]], { guard, at: t, evidence: `no balance transaction reported for dispute ${dref}` }) : []),
-      ...(keep.creator > 0 && p.currency === CURRENCY && dref ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?, 'dispute_lost', ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`)
-        .bind(p.owner_id, keep.creator, p.id, 'Partial chargeback: the undisputed part of the sale', t, t, CURRENCY, `dispute_lost:${dref}:${p.id}`, ...guard.args)] : []),
+      ...(fx !== 0 ? journal(env, p.id, `dispute_fx:${dref}`, [['dispute_suspense', fx], ['provider_expense', -fx]], { guard, at: t }) : []),
+      ...(keep.creator > 0 && p.currency === CURRENCY && dref ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?, 'dispute_lost', ?, ?, ?, MAX(COALESCE((SELECT MAX(available_at) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), 0), ?), ?, ?, ? WHERE ${guard.sql}`)
+        .bind(p.owner_id, keep.creator, p.id, 'Partial chargeback: the undisputed part of the sale', p.id, t, t, CURRENCY, `dispute_lost:${dref}:${p.id}`, ...guard.args)] : []),
       ...(keepAccess ? [env.DB.prepare(`INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at)
           SELECT ?, ?, ?, ?, 0, 0, 0, 'chargeback_kept', ?, 'paid', ? WHERE ${guard.sql}`).bind(keptId, p.user_id, p.project_id, p.owner_id, `kept:${p.id}`, t, ...guard.args)]
         : item === 'game' ? [endAccessStmt(env, p, t, tok)] : []),
@@ -552,9 +590,11 @@ export async function disputeFunds(env: Env, d: StripeDispute): Promise<boolean>
   const sale = await env.DB.prepare("SELECT id, currency FROM purchases WHERE payment_intent = ?1 AND dispute_ref = ?2 UNION ALL SELECT id, currency FROM skill_purchases WHERE payment_intent = ?1 AND dispute_ref = ?2 LIMIT 1").bind(pi, d.id).first<{ id: string; currency: string }>();
   const bts = (d.balance_transactions || []).filter((b) => b?.id && String(b.currency || '').toLowerCase() === CURRENCY && Number(b.amount));
   if (!sale || sale.currency !== CURRENCY || !bts.length) return !!bts.length;
-  // a loss booked without balance transactions (disputeLost, when Stripe reported none) is not booked a second time
-  if (await env.DB.prepare('SELECT 1 FROM finance_journal WHERE entry = ?').bind(`${sale.id}:dispute_funds:${d.id}:final`).first()) return true;
-  const stmts = bts.flatMap((b) => journal(env, sale.id, `dispute_funds:${d.id}:${b.id}`, [['stripe_clearing', Math.round(Number(b.amount))], ['dispute_suspense', -Math.round(Number(b.amount))]], { evidence: `${b.id} ${b.amount} ${b.currency} on dispute ${d.id}` }));
+  // a loss booked without balance transactions (disputeLost, when Stripe reported none) skips only negative BTs so
+  // positive reinstatement BTs (e.g. an appeal win after :final) still book
+  const hasFinal = !!(await env.DB.prepare('SELECT 1 FROM finance_journal WHERE entry = ?').bind(`${sale.id}:dispute_funds:${d.id}:final`).first());
+  const useBts = hasFinal ? bts.filter((b) => Number(b.amount) > 0) : bts;
+  const stmts = useBts.flatMap((b) => journal(env, sale.id, `dispute_funds:${d.id}:${b.id}`, [['stripe_clearing', Math.round(Number(b.amount))], ['dispute_suspense', -Math.round(Number(b.amount))]], { evidence: `${b.id} ${b.amount} ${b.currency} on dispute ${d.id}` }));
   if (stmts.length) await env.DB.batch(stmts);
   return true;
 }
@@ -567,6 +607,7 @@ export interface StripeDispute {
   balance_transactions?: { id?: string; amount?: number; fee?: number; currency?: string }[];
   /** a prevented dispute's outcome: block (the seller keeps the payment) or resolution (the cardholder was refunded) */
   payment_method_details?: { card?: { case_type?: string | null } | null } | null;
+  evidence_details?: { due_by?: number | null };
 }
 /** Dispute statuses while it is undecided (inquiries are the warning_ ones; appeals follow a loss). */
 const DISPUTE_OPEN = new Set(['warning_needs_response', 'warning_under_review', 'needs_response', 'under_review', 'appeal_needs_response', 'appeal_under_review']);
@@ -586,8 +627,8 @@ export async function applyDispute(env: Env, d: StripeDispute): Promise<string> 
   const pi = (typeof d.payment_intent === 'string' ? d.payment_intent : d.payment_intent?.id) || null;
   if (!pi || !d.id) return 'none';
   const status = String(d.status || '');
-  const sale = await env.DB.prepare("SELECT 'game' AS item, id, status, dispute_ref, dispute_open_at, price_cents, refunded_cents, currency, status = 'paid' AS live FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT 'skill', id, status, dispute_ref, dispute_open_at, price_cents, refunded_cents, currency, status = 'paid' FROM skill_purchases WHERE payment_intent = ?1 ORDER BY live DESC LIMIT 1")
-    .bind(pi).first<{ item: Item; id: string; status: string; dispute_ref: string | null; dispute_open_at: number | null; price_cents: number; refunded_cents: number; currency: string }>();
+  const sale = await env.DB.prepare("SELECT 'game' AS item, id, status, dispute_ref, dispute_open_at, price_cents, refunded_cents, currency, presentment_currency, presentment_amount, status = 'paid' AS live FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT 'skill', id, status, dispute_ref, dispute_open_at, price_cents, refunded_cents, currency, presentment_currency, presentment_amount, status = 'paid' FROM skill_purchases WHERE payment_intent = ?1 ORDER BY live DESC LIMIT 1")
+    .bind(pi).first<{ item: Item; id: string; status: string; dispute_ref: string | null; dispute_open_at: number | null; price_cents: number; refunded_cents: number; currency: string; presentment_currency: string | null; presentment_amount: number | null }>();
   if (!sale) return 'none';
   const ours = sale.dispute_ref === d.id;
   if (sale.dispute_open_at && !ours) {
@@ -604,9 +645,15 @@ export async function applyDispute(env: Env, d: StripeDispute): Promise<string> 
     if (sale.status !== 'paid') { await disputeFunds(env, d); return sale.status; }   // an appeal on a lost dispute: nothing changes until it is decided
     const held = await disputePurchase(env, pi, d.id);
     await disputeFunds(env, d);
-    const left = sale.price_cents - (sale.refunded_cents || 0);
-    if (held && String(d.currency || '').toLowerCase() === CURRENCY && sale.currency === CURRENCY && Number(d.amount) > 0 && Number(d.amount) < left)
-      await moneyAlertMail(env, 'a partial dispute', [`Dispute ${d.id} on sale ${sale.id} (${pi}) is for ${d.amount} of the ${left} pence left on the charge.`, 'The whole of the creator\'s remaining share is held until it is decided. Adjust by hand if the outcome calls for it.']).catch(() => 0);
+    const left = Math.max(0, sale.price_cents - (sale.refunded_cents || 0));
+    const dCur = String(d.currency || CURRENCY).toLowerCase(), totals = chargeTotals(sale);
+    const rSum = (sale.refunded_cents || 0) > 0 && dCur !== CURRENCY && totals.has(dCur)
+      ? ((await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM stripe_refunds WHERE purchase_id = ? AND status = 'succeeded' AND LOWER(currency) = ?")
+        .bind(sale.id, dCur).first<{ s: number }>())?.s || 0)
+      : 0;
+    const remainingInDCur = dCur === CURRENCY ? left : totals.has(dCur) ? Math.max(1, rSum > 0 ? totals.get(dCur)! - rSum : Math.floor(totals.get(dCur)! * left / Math.max(1, sale.price_cents))) : null;
+    if (held && sale.currency === CURRENCY && remainingInDCur != null && Number(d.amount) > 0 && Number(d.amount) < remainingInDCur)
+      await moneyAlertMail(env, 'a partial dispute', [`Dispute ${d.id} on sale ${sale.id} (${pi}) is for ${d.amount} ${dCur.toUpperCase()} of the ${remainingInDCur} ${dCur.toUpperCase()} left on the charge.`, 'The whole of the creator\'s remaining share is held until it is decided. Adjust by hand if the outcome calls for it.']).catch(() => 0);
     return held ? 'held' : 'open';
   }
   // A prevented dispute says how it ended (docs.stripe.com/disputes/prevention, payment_method_details.card.case_type):
@@ -624,7 +671,7 @@ export async function applyDispute(env: Env, d: StripeDispute): Promise<string> 
     // what the buyer took back: the funds Stripe withdrew and did not reinstate, else the disputed amount in GBP; a
     // partial loss is told to an admin (disputeLost)
     const loss = bt ? Math.max(0, withdrawn) : String(d.currency || '').toLowerCase() === CURRENCY && Number(d.amount) > 0 ? Number(d.amount) : undefined;
-    const r = await disputeLost(env, pi, d.id, loss);
+    const r = await disputeLost(env, pi, d.id, loss, String(d.currency || CURRENCY).toLowerCase(), Number.isFinite(d.amount) ? Number(d.amount) : undefined);
     if (!r) { const was = await env.DB.prepare(`SELECT status FROM ${ITEM[sale.item].table} WHERE id = ?`).bind(sale.id).first<{ status: string }>(); return was?.status === 'dispute_lost' ? 'lost' : 'none'; }
     return 'lost';
   }
@@ -651,11 +698,14 @@ export async function earlyFraudWarning(env: Env, paymentIntent: string, warning
 /** Holds a sale's earnings for a risk reason until an admin releases it (the first reason is kept). `free` is the part of
  *  its share already withdrawn (src/risk-admin.ts holdGameEarnings): it stays counted as paid from this sale, so only
  *  the rest is held (src/payouts.ts HOLD_FREE). */
-export async function holdSale(env: Env, item: Item, id: string, reason: string, free = 0): Promise<void> {
+export async function holdSale(env: Env, item: Item, id: string, reason: string, free = 0, force = false): Promise<void> {
   const it = ITEM[item];
   console.warn('sale earnings held', item, id, reason, free ? `(${free}p already withdrawn stays paid)` : '');
+  const where = force
+    ? `(risk_hold IS NULL OR risk_hold NOT LIKE 'takedown:%')`
+    : `(risk_hold IS NULL OR risk_hold LIKE 'resolved:%' OR risk_hold = '${RISK_PENDING}' OR risk_hold = 'charge risk check pending')`;
   await env.DB.batch([
-    env.DB.prepare(`UPDATE ${it.table} SET risk_hold = ?, hold_free_pence = ? WHERE id = ? AND (risk_hold IS NULL OR risk_hold LIKE 'resolved:%' OR risk_hold = '${RISK_PENDING}' OR risk_hold = 'charge risk check pending')`).bind(reason.slice(0, 300), Math.max(0, Math.floor(free)), id),
+    env.DB.prepare(`UPDATE ${it.table} SET risk_hold = ?, hold_free_pence = ? WHERE id = ? AND ${where}`).bind(reason.slice(0, 300), Math.max(0, Math.floor(free)), id),
     env.DB.prepare('UPDATE creator_ledger SET evidence_hold = 1 WHERE ref = ? AND kind = ? AND amount_cents > 0').bind(id, it.kind),
   ]);
 }
@@ -663,13 +713,85 @@ export async function holdSale(env: Env, item: Item, id: string, reason: string,
 /** What the creator's withdrawals cover of each GBP sale's share, oldest sale first (games and build skills alike, risk
  *  review v1 / audit A-09), from the withdrawals funded and not given back. */
 export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ ref: string; item: Item; left: number; covered: number; project_id: string; status: string; risk_hold: string | null; hold_free_pence: number }[]> {
-  const paid = (await env.DB.prepare("SELECT COALESCE(SUM(amount_pence - CASE WHEN status = 'returned' THEN COALESCE(returned_pence, net_pence) + withholding_pence ELSE 0 END), 0) AS n FROM payouts WHERE user_id = ? AND funded_at IS NOT NULL AND status NOT IN ('failed', 'canceled')").bind(creatorId).first<{ n: number }>())?.n || 0;
-  const shares = (await env.DB.prepare(`SELECT l.ref, 'game' AS item, SUM(l.amount_cents) AS left_, MIN(l.created_at) AS at, x.project_id, x.status, x.risk_hold, COALESCE(x.hold_free_pence, 0) AS hold_free_pence FROM creator_ledger l JOIN purchases x ON x.id = l.ref
+  const payouts = (await env.DB.prepare("SELECT id, amount_pence, status, returned_pence, net_pence, withholding_pence, funded_at FROM payouts WHERE user_id = ? AND funded_at IS NOT NULL AND status NOT IN ('failed', 'canceled') ORDER BY funded_at, id")
+    .bind(creatorId).all<{ id: string; amount_pence: number; status: string; returned_pence: number | null; net_pence: number; withholding_pence: number; funded_at: number }>()).results;
+  const rows = (await env.DB.prepare(`SELECT l.ref, 'game' AS item, SUM(l.amount_cents) AS left_, MIN(l.available_at) AS avail, MIN(l.created_at) AS at, x.project_id, x.status, x.risk_hold, x.settlement_issue, COALESCE(x.hold_free_pence, 0) AS hold_free_pence
+      FROM creator_ledger l JOIN purchases x ON x.id = l.ref
       WHERE l.user_id = ?1 AND l.currency = 'gbp' GROUP BY l.ref
-    UNION ALL SELECT l.ref, 'skill', SUM(l.amount_cents), MIN(l.created_at), x.project_id, x.status, x.risk_hold, COALESCE(x.hold_free_pence, 0) FROM creator_ledger l JOIN skill_purchases x ON x.id = l.ref
-      WHERE l.user_id = ?1 AND l.currency = 'gbp' GROUP BY l.ref ORDER BY at, ref`).bind(creatorId).all<{ ref: string; item: Item; left_: number; at: number; project_id: string; status: string; risk_hold: string | null; hold_free_pence: number }>()).results;
-  let withdrawn = Math.max(0, paid);
-  return shares.map((r) => { const covered = Math.min(Math.max(0, r.left_), withdrawn); withdrawn -= covered; return { ref: r.ref, item: r.item, left: r.left_, covered, project_id: r.project_id, status: r.status, risk_hold: r.risk_hold, hold_free_pence: r.hold_free_pence }; });
+    UNION ALL SELECT l.ref, 'skill', SUM(l.amount_cents), MIN(l.available_at), MIN(l.created_at), x.project_id, x.status, x.risk_hold, x.settlement_issue, COALESCE(x.hold_free_pence, 0)
+      FROM creator_ledger l JOIN skill_purchases x ON x.id = l.ref
+      WHERE l.user_id = ?1 AND l.currency = 'gbp' GROUP BY l.ref
+    UNION ALL SELECT COALESCE(l.ref, 'adj_' || l.id), 'adjustment', SUM(l.amount_cents), MIN(l.available_at), MIN(l.created_at), '', 'paid', NULL, NULL, 0
+      FROM creator_ledger l
+      WHERE l.user_id = ?1 AND l.currency = 'gbp' AND l.kind = 'adjustment' AND l.amount_cents > 0
+        AND NOT EXISTS (SELECT 1 FROM purchases x WHERE x.id = l.ref)
+        AND NOT EXISTS (SELECT 1 FROM skill_purchases x WHERE x.id = l.ref)
+      GROUP BY COALESCE(l.ref, 'adj_' || l.id)`)
+    .bind(creatorId).all<{ ref: string; item: Item | 'adjustment'; left_: number; avail: number; at: number; project_id: string; status: string; risk_hold: string | null; settlement_issue: string | null; hold_free_pence: number }>()).results;
+  const negRows = (await env.DB.prepare(`SELECT l.id, -l.amount_cents AS amt, l.created_at AS at
+      FROM creator_ledger l
+      WHERE l.user_id = ?1 AND l.currency = 'gbp' AND l.kind = 'adjustment' AND l.amount_cents < 0
+        AND NOT EXISTS (SELECT 1 FROM purchases x WHERE x.id = l.ref)
+        AND NOT EXISTS (SELECT 1 FROM skill_purchases x WHERE x.id = l.ref)
+      ORDER BY l.created_at, l.id`).bind(creatorId).all<{ id: number; amt: number; at: number }>()).results;
+
+  const items = rows
+    .sort((a, b) => a.avail - b.avail || a.at - b.at || (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0))
+    .map((r) => ({ ...r, negConsumed: 0, covered: 0 }));
+
+  const itemCap = (it: typeof items[number]) => {
+    if (it.settlement_issue && !it.settlement_issue.startsWith('resolved:')) return 0;
+    const pos = Math.max(0, it.left_);
+    if (it.risk_hold && !it.risk_hold.startsWith('resolved:')) return Math.min(pos, it.hold_free_pence);
+    return pos;
+  };
+
+  type Ev = { at: number; kind: 'neg' | 'payout'; kindOrder: number; id: string; amount: number };
+  const events: Ev[] = [
+    ...negRows.filter((r) => r.amt > 0).map((r) => ({ at: r.at, kind: 'neg' as const, kindOrder: 0, id: String(r.id).padStart(12, '0'), amount: r.amt })),
+    ...payouts.map((w) => ({
+      at: w.funded_at,
+      kind: 'payout' as const,
+      kindOrder: 1,
+      id: w.id,
+      amount: Math.max(0, w.amount_pence - (w.status === 'returned' ? (w.returned_pence ?? w.net_pence) + w.withholding_pence : 0)),
+    })).filter((e) => e.amount > 0),
+  ].sort((a, b) => a.at - b.at || a.kindOrder - b.kindOrder || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+  const consumeNeg = (at: number, amt: number) => {
+    let rem = amt;
+    for (const it of items) {
+      if (rem <= 0) break;
+      if (it.avail > at) continue;
+      const room = Math.max(0, itemCap(it) - it.covered - it.negConsumed);
+      const take = Math.min(rem, room);
+      it.negConsumed += take;
+      rem -= take;
+    }
+    return rem;
+  };
+
+  let unabsorbedNeg = 0;
+  for (const ev of events) {
+    if (ev.kind === 'neg') {
+      unabsorbedNeg = consumeNeg(ev.at, unabsorbedNeg + ev.amount);
+    } else {
+      if (unabsorbedNeg > 0) unabsorbedNeg = consumeNeg(ev.at, unabsorbedNeg);
+      let rem = ev.amount;
+      for (const it of items) {
+        if (rem <= 0) break;
+        if (it.avail > ev.at) continue;
+        const room = Math.max(0, itemCap(it) - it.covered - it.negConsumed);
+        const take = Math.min(rem, room);
+        it.covered += take;
+        rem -= take;
+      }
+    }
+  }
+
+  return items
+    .filter((it): it is typeof it & { item: Item } => it.item === 'game' || it.item === 'skill')
+    .map((it) => ({ ref: it.ref, item: it.item, left: it.left_, covered: it.covered, project_id: it.project_id, status: it.status, risk_hold: it.risk_hold, hold_free_pence: it.hold_free_pence }));
 }
 
 /** After a withdrawal came back (risk review v1, P0-04): a held sale counts as paid only for what is still withdrawn

@@ -91,8 +91,8 @@ async function releaseModelHolds(env: Env, st: RiskSettings, sales: SaleRef[], n
   for (const r of sales) {
     const still = await env.DB.prepare(`SELECT s.code FROM risk_signal_sales l JOIN risk_signals s ON s.id = l.signal_id WHERE l.sale_id = ? AND s.status IN ('active', 'confirmed') AND s.shadow = 0 AND s.strength != 'weak'`).bind(r.id).all<{ code: string }>();
     if (still.results.some((x) => (st as Record<string, unknown>)[`risk_mode_${x.code}`] === 'hold')) continue;
-    const h = await env.DB.prepare(`SELECT risk_hold FROM ${TABLE(r.item)} WHERE id = ?`).bind(r.id).first<{ risk_hold: string | null }>();
-    if (h?.risk_hold?.startsWith('risk model:') && await releaseRiskHold(env, r.item, r.id, note)) n++;
+    const h = await env.DB.prepare(`SELECT x.risk_hold, EXISTS (SELECT 1 FROM projects g WHERE g.id = x.project_id AND g.takedown_category IS NOT NULL AND g.takedown_category != 'minor' AND x.created_at >= COALESCE(g.removal_refund_since, 0) AND x.created_at <= COALESCE(g.takedown_at, x.created_at)) AS takedown FROM ${TABLE(r.item)} x WHERE x.id = ?`).bind(r.id).first<{ risk_hold: string | null; takedown: number }>();
+    if (h && !(r.item === 'game' && h.takedown) && h.risk_hold?.startsWith('risk model:') && await releaseRiskHold(env, r.item, r.id, note, { onlyPrefix: 'risk model:' })) n++;
   }
   return n;
 }
@@ -167,7 +167,7 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
       // stayed held after an overturned appeal)
       for (const item of ['game', 'skill'] as const) {
         const held = (await env.DB.prepare(`SELECT id FROM ${TABLE(item)} WHERE owner_id = ? AND risk_hold = 'risk model: two weak facts on one sale'`).bind(creatorId).all<{ id: string }>()).results;
-        for (const h of held) await releaseRiskHold(env, item, h.id, `risk appeal: ${note}`);
+        for (const h of held) await releaseRiskHold(env, item, h.id, `risk appeal: ${note}`, { onlyPrefix: 'risk model:' });
       }
       await env.DB.prepare('UPDATE risk_cases SET manual_level = NULL WHERE creator_id = ?').bind(creatorId).run();
     }
@@ -288,11 +288,11 @@ export async function holdGameEarnings(env: Env, creatorId: string, gameId: stri
   // every sale's share still credited, oldest first, games and build skills alike (audit A-09: skill sales were left
   // out, so a withdrawal was counted against the game's sales and less of the game was held)
   for (const r of await withdrawnBySale(env, creatorId)) {
-    if (r.item !== 'game' || r.project_id !== gameId || r.status !== 'paid' || r.left <= 0 || (r.risk_hold && !r.risk_hold.startsWith('resolved:'))) continue;
+    if (r.item !== 'game' || r.project_id !== gameId || r.status !== 'paid' || r.left <= 0 || (r.risk_hold && r.risk_hold.startsWith('takedown:'))) continue;
     // exactly what is left of it (owner decision 2026-12-13): £70 of a £170 sale of which £100 was withdrawn. A sale
     // wholly withdrawn is held too, with nothing to take out now, so a withdrawal that comes back stays held with it
     // (risk review v1, P0-04)
-    await holdSale(env, 'game', r.ref, reason, r.covered);
+    await holdSale(env, 'game', r.ref, reason, r.covered, true);
     n++;
   }
   return n;

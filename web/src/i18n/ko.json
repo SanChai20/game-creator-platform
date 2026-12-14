@@ -531,6 +531,7 @@
   "Cancel request": "요청 취소",
   "Cancel task": "작업 취소",
   "Cancelled": "취소됨",
+  "Cannot clear sandbox ledger rows because an affected creator has an open or paid withdrawal.": "영향을 받는 크리에이터에게 진행 중이거나 지급 완료된 출금이 있어 샌드박스 원장 행을 지울 수 없습니다.",
   "Capture feedback": "피드백 캡처",
   "Card": "카드",
   "Card read by agents": "에이전트의 카드 조회",

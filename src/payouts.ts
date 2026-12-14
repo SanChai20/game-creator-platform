@@ -66,7 +66,7 @@ export interface Balance { total: number; available: number; pending: number; he
  *  other still stood, e.g. a risk re-check releasing a sale settled in USD). Read from the sale itself, so no release
  *  path can open a sale another reason still holds. */
 const SALE_HELD = (t: string) => `EXISTS (SELECT 1 FROM ${t} hx WHERE hx.id = l.ref AND ((hx.risk_hold IS NOT NULL AND hx.risk_hold NOT LIKE 'resolved:%') OR (hx.settlement_issue IS NOT NULL AND hx.settlement_issue NOT LIKE 'resolved:%')
-  OR EXISTS (SELECT 1 FROM projects tg WHERE tg.id = hx.project_id AND tg.takedown_category IS NOT NULL AND tg.takedown_category != 'minor' AND tg.takedown_held_at IS NULL)))`;
+  OR EXISTS (SELECT 1 FROM projects tg WHERE tg.id = hx.project_id AND tg.takedown_category IS NOT NULL AND tg.takedown_category != 'minor' AND (tg.takedown_held_at IS NULL${t === 'purchases' ? " OR (hx.status = 'paid' AND hx.created_at >= COALESCE(tg.removal_refund_since, 0) AND hx.created_at <= COALESCE(tg.takedown_at, hx.created_at) AND COALESCE(hx.risk_hold, '') NOT LIKE 'resolved:%')" : ''}))))`;
 
 export const OPEN = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held')";
 const OPEN_OR_SENT = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held', 'sent')";
@@ -90,7 +90,7 @@ export const CLEARED = `(l.available_at <= ?1 AND l.evidence_hold = 0 AND NOT (l
  *  out of the available balance (owner decision 2026-12-13: £70 held of a £170 sale with £100 withdrawn, not £170). */
 export const HOLD_FREE = ['purchases', 'skill_purchases'].map((t) => `(SELECT COALESCE(SUM(MIN(x.hold_free_pence, MAX(0, (SELECT COALESCE(SUM(h.amount_cents), 0) FROM creator_ledger h
     WHERE h.ref = x.id AND h.user_id = ?2 AND h.currency = ?3 AND h.available_at <= ?1)))), 0) FROM ${t} x
-    WHERE x.owner_id = ?2 AND x.hold_free_pence > 0 AND x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%')`).join(' + ');
+    WHERE x.owner_id = ?2 AND x.hold_free_pence > 0 AND x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%' AND (x.settlement_issue IS NULL OR x.settlement_issue LIKE 'resolved:%'))`).join(' + ');
 
 /** What the platform owes a creator in GBP. Never a negative available amount: a debit larger than what is there (a
  *  refund of a sale already paid out) is an offset that comes off future earnings. */
@@ -1866,11 +1866,17 @@ export async function releaseSettlementHold(env: Env, item: Item, id: string, no
 
 /** An admin has reviewed a sale held for a risk reason (v7.5 §3.1): its earnings follow their normal review period again,
  *  unless a settlement issue still holds them. */
-export async function releaseRiskHold(env: Env, item: Item, id: string, note: string): Promise<boolean> {
+export async function releaseRiskHold(env: Env, item: Item, id: string, note: string, opts?: { onlyPrefix?: string }): Promise<boolean> {
   const table = item === 'skill' ? 'skill_purchases' : 'purchases';
+  const tdGuard = item === 'game'
+    ? ` AND NOT EXISTS (SELECT 1 FROM projects tg WHERE tg.id = ${table}.project_id AND tg.takedown_category IS NOT NULL AND tg.takedown_category != 'minor' AND ${table}.created_at >= COALESCE(tg.removal_refund_since, 0) AND ${table}.created_at <= COALESCE(tg.takedown_at, ${table}.created_at))`
+    : '';
+  const prefix = opts?.onlyPrefix;
+  const prefixGuard = prefix ? ' AND substr(risk_hold, 1, ?) = ?' : '';
   const [u] = await env.DB.batch([
-    env.DB.prepare(`UPDATE ${table} SET risk_hold = 'resolved: ' || substr(?, 1, 200) WHERE id = ? AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%'`).bind(note, id),
-    env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 0 WHERE ref = ? AND evidence_hold = 1 AND NOT EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%')`).bind(id, id),
+    env.DB.prepare(`UPDATE ${table} SET risk_hold = 'resolved: ' || substr(?, 1, 200) WHERE id = ? AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' AND risk_hold NOT LIKE 'takedown:%'${tdGuard}${prefixGuard}`)
+      .bind(note, id, ...(prefix ? [prefix.length, prefix] : [])),
+    env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 0 WHERE ref = ? AND evidence_hold = 1 AND NOT EXISTS (SELECT 1 FROM ${table} WHERE id = ? AND ((risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%') OR (settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%')))`).bind(id, id),
   ]);
   return !!u.meta.changes;
 }
