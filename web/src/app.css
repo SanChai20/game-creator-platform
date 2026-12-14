@@ -304,6 +304,15 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 
 /* Sales tables share the standard row heights. The title column takes the room that is left and wraps (two lines at
    most, then an ellipsis); headings, dates, statuses and figures stay on one line so a table never scrolls. */
+/* "Your earnings" (sanchai 2026-12-14): balance and payee as two equal-height boxes, so a short list never leaves a gap */
+.ap-earn-boxes { align-items: stretch; }
+.ap-earn-box { display: grid; align-content: start; gap: 4px; padding: 16px 18px; }
+.ap-earn-box .kv > div { padding: 10px 0; }
+.ap-earn-box .kv > div:first-child { padding-top: 0; }
+.ap-earn-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.ap-earn-head + .kv > div:first-child { padding-top: 10px; border-top: 1px solid var(--line); }
+.ap-earn-head > span { color: var(--text-2); }
+.ap-earn-head > b { font-size: 26px; line-height: 1.1; color: var(--good); font-variant-numeric: tabular-nums; }
 .ap-earnings-sales .hc-table th, .ap-earnings-history .hc-table th { white-space: nowrap; }
 .ap-earnings-sales .hc-table td:first-child, .ap-earnings-history .hc-table td.note { white-space: normal; overflow-wrap: anywhere; width: 100%; max-width: 0; }
 .ap-earnings-history .hc-table td.note > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
@@ -860,8 +869,23 @@ html.app body::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
 .ap-guide-back { font-size: 15px; }
 
 /* members' permission grid (pages/TeamAccess.tsx): layout only, the pills are Segmented */
-.ap-perm-grid { display: grid; gap: 8px; }
-.ap-perm-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+/* the invite/edit permission grid (sanchai 2026-12-14): one row per setting, name on the left and its control in one
+   right-hand column of the same width, so switches, presets and level pickers line up; on phones the pickers go under
+   their name at full width */
+.ap-perm-grid { display: grid; --perm-ctl: 264px; }
+.ap-perm-row { display: grid; grid-template-columns: minmax(0, 1fr) var(--perm-ctl); align-items: center; gap: 12px; min-height: 48px; padding: 8px 0; border-top: 1px solid var(--line); }
+.ap-perm-row:first-child { border-top: 0; padding-top: 0; }
+.ap-perm-row:not(.ap-perm-stack) { grid-template-columns: minmax(0, 1fr) auto; }
+.ap-perm-row > .switch { justify-self: end; }
+.ap-perm-presets { display: flex; justify-content: flex-end; gap: 4px; flex-wrap: wrap; }
+.ap-perm-row.ap-perm-fill { grid-template-columns: auto minmax(0, 1fr); }
+.ap-perm-presets > * { flex: 0 0 auto; padding-inline: 8px; }
+.ap-perm-seg.hc-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+.ap-perm-seg.hc-seg button { padding: 0 6px; }
+@media (max-width: 560px) {
+  .ap-perm-row.ap-perm-stack { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .ap-perm-row.ap-perm-stack .ap-perm-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 /* sidebar: a "Read only" or "Not active" note at the end of a nav row */
 .ap-nav a .note { margin-left: auto; margin-inline-start: -6px; font-size: 11.5px; font-weight: 500; color: var(--text-3); white-space: nowrap; }
 /* the creator sidebar holds a project section and the account section: on a short desktop window its rows and gaps

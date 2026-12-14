@@ -7003,5 +7003,7 @@
   "Translated from {lang} by AI": "{lang}から AI が翻訳",
   "Translated by AI": "AI による翻訳",
   "Could not translate this right now. Try again later.": "今は翻訳できませんでした。しばらくしてからもう一度お試しください。",
-  "Translation is not available right now. Try again later.": "今は翻訳を利用できません。しばらくしてからもう一度お試しください。"
+  "Translation is not available right now. Try again later.": "今は翻訳を利用できません。しばらくしてからもう一度お試しください。",
+  "Data is read only: it never shows money.": "データは閲覧のみです。金額は一切含みません。",
+  "Only the owner gives finance edit.": "財務の編集権を与えられるのはオーナーだけです。"
 }

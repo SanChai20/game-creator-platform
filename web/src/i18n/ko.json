@@ -7003,5 +7003,7 @@
   "Translated from {lang} by AI": "AI가 {lang}에서 번역함",
   "Translated by AI": "AI 번역",
   "Could not translate this right now. Try again later.": "지금은 번역할 수 없습니다. 잠시 후 다시 시도하세요.",
-  "Translation is not available right now. Try again later.": "지금은 번역을 사용할 수 없습니다. 잠시 후 다시 시도하세요."
+  "Translation is not available right now. Try again later.": "지금은 번역을 사용할 수 없습니다. 잠시 후 다시 시도하세요.",
+  "Data is read only: it never shows money.": "데이터는 읽기 전용입니다. 금액은 전혀 포함하지 않습니다.",
+  "Only the owner gives finance edit.": "재무 편집 권한은 소유자만 줄 수 있습니다."
 }

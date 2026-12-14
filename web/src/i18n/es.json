@@ -7002,5 +7002,7 @@
   "Translated from {lang} by AI": "Traducido del {lang} por IA",
   "Translated by AI": "Traducido por IA",
   "Could not translate this right now. Try again later.": "No se ha podido traducir ahora. Inténtalo más tarde.",
-  "Translation is not available right now. Try again later.": "La traducción no está disponible ahora. Inténtalo más tarde."
+  "Translation is not available right now. Try again later.": "La traducción no está disponible ahora. Inténtalo más tarde.",
+  "Data is read only: it never shows money.": "Los datos son solo de lectura: nunca muestran dinero.",
+  "Only the owner gives finance edit.": "Solo el propietario da edición de finanzas."
 }
