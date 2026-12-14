@@ -330,7 +330,7 @@ async function refundDisputed(env: Env, item: Item, p: SaleRow & { dispute_ref?:
   const susp = p.currency === CURRENCY && p.dispute_ref ? -((await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE entry = ? AND account = 'dispute_suspense'").bind(`${p.id}:dispute:${p.dispute_ref}`).first<{ n: number }>())?.n || 0) : 0;
   const [upd] = await env.DB.batch([
     env.DB.prepare(`UPDATE ${it.table} SET status = 'refunded', refunded_at = ?, refund_token = ?, refunded_cents = price_cents, dispute_open_at = NULL WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL`).bind(t, tok, p.id),
-    ...(susp > 0 ? journal(env, p.id, `dispute_refunded:${p.dispute_ref}`, [['dispute_suspense', susp], ['stripe_clearing', -susp]], { guard, at: t }) : []),
+    ...(susp > 0 ? journal(env, p.id, `dispute_refunded:${p.dispute_ref}:${tok}`, [['dispute_suspense', susp], ['stripe_clearing', -susp]], { guard, at: t }) : []),
     ...(item === 'game' ? [endAccessStmt(env, p, t, tok)] : []),
     // anything still credited for the sale (there should be nothing) is taken back as for any full refund
     env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
@@ -392,6 +392,10 @@ export async function restoreRefund(env: Env, purchaseId: string): Promise<boole
     const disputeHeld = !lines.length && !!p.dispute_ref && !!(await env.DB.prepare('SELECT 1 FROM finance_journal WHERE entry = ?').bind(`${p.id}:dispute:${p.dispute_ref}`).first())
       && !(await env.DB.prepare('SELECT 1 FROM finance_journal WHERE entry = ?').bind(`${p.id}:dispute_won:${p.dispute_ref}`).first());
     if (disputeHeld) prior = p.dispute_refunded_cents || 0;
+    // that refund moved what the dispute held from suspense out of Stripe clearing: it failed, so the money is back in
+    // Stripe (retest 2026-12-14: £25 was left in dispute_suspense with clearing at 0). Keyed on the refund's token;
+    // entries from before the key are found by the dispute alone.
+    const moved = disputeHeld ? (await env.DB.prepare('SELECT account, amount FROM finance_journal WHERE entry IN (?, ?)').bind(`${p.id}:dispute_refunded:${p.dispute_ref}:${old}`, `${p.id}:dispute_refunded:${p.dispute_ref}`).all<{ account: string; amount: number }>()).results : [];
     const guard = { sql: `EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`, args: [p.id, tok] };
     const [upd] = await env.DB.batch([
       env.DB.prepare(`UPDATE ${it.table} SET status = 'paid', refunded_at = NULL, refunded_cents = ?, refund_token = ?, dispute_open_at = ? WHERE id = ? AND status = 'refunded' AND refund_token = ?`).bind(prior, tok, disputeHeld ? t : null, p.id, old),
@@ -399,6 +403,7 @@ export async function restoreRefund(env: Env, purchaseId: string): Promise<boole
           SELECT user_id, 'refund_failed', -amount_cents, ref, 'Refund failed, sale restored', MAX(available_at, ?1), ?1, currency, ?2 FROM creator_ledger WHERE event_key = ?3 AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ?4 AND refund_token = ?5)`)
         .bind(t, `refund_failed:${old}:${p.id}`, `refund:${old}:${p.id}`, p.id, tok),
       ...journal(env, p.id, `refund_failed:${old}`, lines.map((l) => [l.account, -l.amount] as JournalLine), { guard, at: t }),
+      ...(moved.length ? journal(env, p.id, `dispute_refund_failed:${old}`, moved.map((l) => [l.account, -l.amount] as JournalLine), { guard, at: t }) : []),
       env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok),
       env.DB.prepare(`UPDATE orders SET status = ? WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(disputeHeld ? 'disputed' : prior > 0 ? 'partially_refunded' : 'paid', p.id, tok),
     ]);
@@ -482,6 +487,15 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
  * it stops counting as a sale, and access from this purchase ends now (v7.5 §6). Idempotent.
  */
 export async function disputeLost(env: Env, paymentIntent: string, disputeId?: string, loss?: number): Promise<boolean> {
+  // A refund recorded between the read and the write (retest 2026-12-14: £6.80 instead of £2.55 depending on order)
+  // misses the guard on refunded_cents below; the sale is then read again.
+  for (let n = 0; n < 4; n++) {
+    const r = await disputeLostOnce(env, paymentIntent, disputeId, loss);
+    if (r !== 'retry') return r;
+  }
+  return false;
+}
+async function disputeLostOnce(env: Env, paymentIntent: string, disputeId?: string, loss?: number): Promise<boolean | 'retry'> {
   for (const item of ['game', 'skill'] as Item[]) {
     const it = ITEM[item];
     const p = await env.DB.prepare(`SELECT * FROM ${it.table} WHERE payment_intent = ? AND status = 'paid' AND dispute_open_at IS NOT NULL`).bind(paymentIntent).first<SaleRow & { dispute_ref: string | null; dispute_refunded_cents: number | null }>();
@@ -505,7 +519,7 @@ export async function disputeLost(env: Env, paymentIntent: string, disputeId?: s
       ['dispute_suspense', is - was], ['stripe_clearing', -(is - was)],
     ] : [];
     const [r] = await env.DB.batch([
-      env.DB.prepare(`UPDATE ${it.table} SET status = 'dispute_lost', refunded_at = ?, refund_token = ? WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL`).bind(t, tok, p.id),
+      env.DB.prepare(`UPDATE ${it.table} SET status = 'dispute_lost', refunded_at = ?, refund_token = ? WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL AND COALESCE(refunded_cents, 0) = ?`).bind(t, tok, p.id, is),
       ...(lines.length ? journal(env, p.id, `dispute_lost:${dref}`, lines, { guard, at: t }) : []),
       ...(lines.length && !booked && lost > 0 ? journal(env, p.id, `dispute_funds:${dref}:final`, [['dispute_suspense', lost], ['stripe_clearing', -lost]], { guard, at: t, evidence: `no balance transaction reported for dispute ${dref}` }) : []),
       ...(keep.creator > 0 && p.currency === CURRENCY && dref ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?, 'dispute_lost', ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`)
@@ -521,6 +535,8 @@ export async function disputeLost(env: Env, paymentIntent: string, disputeId?: s
       await moneyAlertMail(env, 'a partial chargeback was lost', [`Dispute ${dref} on sale ${p.id} (${paymentIntent}) took ${lost} of the ${left} pence left on the charge.`, `The creator keeps the share of the other ${keep.gross} pence.`,
         keepAccess ? `The buyer keeps the game until you decide: a no-charge copy (purchase ${keptId}). To take it back, use Take back on that purchase in Admin > purchases.` : 'Decide by hand whether the buyer keeps the item.']).catch(() => 0);
     if (r.meta.changes) return true;
+    // the refunded total changed meanwhile: read the sale again
+    if (await env.DB.prepare(`SELECT 1 FROM ${it.table} WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL`).bind(p.id).first()) return 'retry';
   }
   return false;
 }
@@ -858,8 +874,11 @@ export async function partialRefund(env: Env, paymentIntent: string, refundedCen
 async function partialOnce(env: Env, paymentIntent: string, refundedCents: number, chargeAmount?: number): Promise<boolean | 'retry'> {
   for (const item of ['game', 'skill'] as Item[]) {
     const it = ITEM[item];
-    const p = await env.DB.prepare(`SELECT * FROM ${it.table} WHERE payment_intent = ? AND status = 'paid'`).bind(paymentIntent).first<SaleRow & { dispute_open_at: number | null }>();
+    // a sale whose partial chargeback was lost can still be refunded in part: a refund made before the dispute whose
+    // event comes after the loss (retest 2026-12-14: it was dropped, leaving the creator the share of the refunded part)
+    const p = await env.DB.prepare(`SELECT * FROM ${it.table} WHERE payment_intent = ? AND status IN ('paid', 'dispute_lost') ORDER BY status = 'paid' DESC LIMIT 1`).bind(paymentIntent).first<SaleRow & { dispute_open_at: number | null }>();
     if (!p) continue;
+    const lost = p.status === 'dispute_lost';
     // Stripe's charge is in the order's own GBP integration amount; if a charge ever reports another total, its refunded
     // part is applied in proportion
     const scaled = chargeAmount && chargeAmount > 0 && chargeAmount !== p.price_cents ? refundedCents * p.price_cents / chargeAmount : refundedCents;
@@ -868,11 +887,11 @@ async function partialOnce(env: Env, paymentIntent: string, refundedCents: numbe
     // total again, and the creator's share comes back by the same proportional rule that took it.
     if (!(p.price_cents > 0) || want === (p.refunded_cents || 0)) return false;
     if (want > (p.refunded_cents || 0)) await enqueueRisk(env, p.owner_id, 'partial refund');
-    if (want >= p.price_cents) return refundPurchase(env, { id: p.id });
+    if (want >= p.price_cents && !lost) return refundPurchase(env, { id: p.id });
     // While a dispute or inquiry is open its hold already took back all of the creator's remaining share (2026-12-12
     // review, S1): the refund is only recorded on the sale. When the dispute closes in the seller's favour, disputeWon
     // gives back the share less what was refunded meanwhile; when it is lost, the share was taken back once, not twice.
-    if (p.dispute_open_at) {
+    if (p.dispute_open_at && !lost) {
       const tok = crypto.randomUUID();
       const [upd] = await env.DB.batch([
         env.DB.prepare(`UPDATE ${it.table} SET refunded_cents = ?, refund_token = ? WHERE id = ? AND refunded_cents = ? AND status = 'paid' AND dispute_open_at IS NOT NULL`).bind(want, tok, p.id, p.refunded_cents || 0),
@@ -887,7 +906,10 @@ async function partialOnce(env: Env, paymentIntent: string, refundedCents: numbe
     // → 400 books three changes; the guarded update on the total read lets only one caller make each change.
     const key = `${want}:${tok.slice(0, 8)}`, back = dc < 0;
     const [upd] = await env.DB.batch([
-      env.DB.prepare(`UPDATE ${it.table} SET refunded_cents = ?, refund_token = ? WHERE id = ? AND refunded_cents = ? AND status = 'paid' AND dispute_open_at IS NULL`).bind(want, tok, p.id, p.refunded_cents || 0),
+      lost
+        // (booked here, so a late win does not book it again: dispute_refunded_cents moves with it)
+        ? env.DB.prepare(`UPDATE ${it.table} SET refunded_cents = ?1, dispute_refunded_cents = ?1, refund_token = ?2 WHERE id = ?3 AND COALESCE(refunded_cents, 0) = ?4 AND status = 'dispute_lost'`).bind(want, tok, p.id, p.refunded_cents || 0)
+        : env.DB.prepare(`UPDATE ${it.table} SET refunded_cents = ?, refund_token = ? WHERE id = ? AND refunded_cents = ? AND status = 'paid' AND dispute_open_at IS NULL`).bind(want, tok, p.id, p.refunded_cents || 0),
       // in the currency the share was credited in (external review 2026-12-13): a sale from before the GBP switch is
       // reduced in its own currency, as its full refund already was, never left at its whole share
       ...(dc !== 0 ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
@@ -895,7 +917,7 @@ async function partialOnce(env: Env, paymentIntent: string, refundedCents: numbe
           AND (SELECT COUNT(DISTINCT currency) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})) = 1`)
         .bind(p.owner_id, back ? 'refund_failed' : 'partial_refund', -dc, p.id, back ? 'Refund failed, share restored' : 'Partly refunded sale', p.id, t, t, p.id, String(p.currency || CURRENCY).toLowerCase(), `partial_refund:${key}:${p.id}`, ...guard.args, p.id)] : []),
       ...(p.currency === CURRENCY ? journal(env, p.id, `partial_refund:${key}`, [['creator_payable', dc], ['platform_commission', dp], ['tax_payable', dt], ['platform_subsidy', -ds], ['stripe_clearing', -(dc + dp + dt - ds)]], { guard, at: t }) : []),
-      env.DB.prepare(`UPDATE orders SET status = 'partially_refunded' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok),
+      ...(lost ? [] : [env.DB.prepare(`UPDATE orders SET status = 'partially_refunded' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok)]),
     ]);
     if (!upd.meta.changes) return 'retry';   // another change or a dispute came in between: read again
     return !!upd.meta.changes;

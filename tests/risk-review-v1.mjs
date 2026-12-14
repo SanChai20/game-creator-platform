@@ -1111,3 +1111,100 @@ test('partial chargeback option B: an admin taking the kept copy back ends acces
   assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM purchases WHERE provider = 'chargeback_kept'").get().n, 0);
   assert.equal(await E.owns(env, buyer, pid), false);
 });
+
+test('retest 2026-12-14: raising the lowest paid price lifts a running sale to it, and ends one no longer below the regular price', async () => {
+  const ST = await import('../src/settings.ts');
+  const env = await sale();
+  const t = Date.now();
+  env.DB.sql.exec(`UPDATE projects SET sale_price_cents = 200, sale_starts_at = ${t - 1000}, sale_ends_at = ${t + 86400000} WHERE id = 'g1'`);
+  env.DB.sql.exec(`INSERT INTO projects (id, owner_id, slug, title, status, price_cents, sale_price_cents, sale_starts_at, sale_ends_at, created_at, updated_at) VALUES ('g2', 'u_maker', 'g2', 'G2', 'live', 250, 199, ${t - 1000}, ${t + 86400000}, 0, 0)`);
+  await ST.putSettings(env, { min_paid_price_cents: 299 });
+  const g = (id) => env.DB.sql.prepare('SELECT * FROM projects WHERE id = ?').get(id);
+  assert.equal(g('g1').sale_price_cents, 299, 'the page shows what checkout charges');
+  assert.ok(g('g2').sale_ends_at <= Date.now(), 'a £2.50 game cannot be on sale above its price');
+  await ST.putSettings(env, { min_paid_price_cents: 0 });
+  assert.equal(g('g1').sale_price_cents, 299, 'lowering the floor changes no sale');
+});
+
+test('retest 2026-12-14: a £5 refund and a £2 partial chargeback lost give the creator the share of £3 in every order, and a late win the share of £5', async () => {
+  const wd = [{ id: 'txn_w', amount: -200, fee: 0, currency: 'gbp' }];
+  const D = (s) => dispute(s, { amount: 200, balance_transactions: wd });
+  const runs = {
+    before: async (env) => { await E.partialRefund(env, 'pi_1', 500); await E.applyDispute(env, D('needs_response')); await E.applyDispute(env, D('lost')); },
+    during: async (env) => { await E.applyDispute(env, D('needs_response')); await E.partialRefund(env, 'pi_1', 500); await E.applyDispute(env, D('lost')); },
+    racing: async (env) => { await E.applyDispute(env, D('needs_response')); between(env, /SELECT \* FROM purchases WHERE payment_intent = \? AND status = 'paid' AND dispute_open_at/, async () => { await E.partialRefund(env, 'pi_1', 500); }); await E.applyDispute(env, D('lost')); },
+    after: async (env) => { await E.applyDispute(env, D('needs_response')); await E.applyDispute(env, D('lost')); await E.partialRefund(env, 'pi_1', 500); },
+  };
+  for (const [name, run] of Object.entries(runs)) {
+    const env = await sale();
+    await run(env);
+    await E.applyDispute(env, D('lost')); await E.partialRefund(env, 'pi_1', 500);   // replays
+    assert.equal(share(env), 255, name);
+    assert.equal(journalBy(env).stripe_clearing, 300, name);
+    balanced(env);
+    if (name === 'after') {
+      await E.applyDispute(env, dispute('won', { amount: 200, balance_transactions: [...wd, { id: 'txn_r', amount: 200, currency: 'gbp' }] }));
+      assert.equal(share(env), 425); assert.equal(journalBy(env).stripe_clearing, 500); balanced(env);
+    }
+  }
+});
+
+test('retest 2026-12-14: a £25 refund that ended an inquiry and then failed puts the money back in Stripe clearing, not dispute suspense', async () => {
+  const env = await sale(2500);
+  await E.applyDispute(env, dispute('warning_needs_response', { amount: 2500 }));
+  const ev = (status) => ({ id: 're_1', object: 'refund', status, amount: 2500, currency: 'gbp', payment_intent: 'pi_1', metadata: { purchase: row(env).id } });
+  await R.syncRefund(env, ev('succeeded'));
+  assert.equal(journalBy(env).stripe_clearing, 0);
+  await R.syncRefund(env, ev('failed'));
+  await R.syncRefund(env, ev('failed'));
+  assert.equal(journalBy(env).stripe_clearing, 2500);
+  assert.equal(await E.applyDispute(env, dispute('warning_closed', { amount: 2500 })), 'won');
+  const j = journalBy(env);
+  assert.deepEqual([j.stripe_clearing, j.dispute_suspense || 0, share(env)], [2500, 0, 2125]);
+  balanced(env);
+});
+
+test('retest 2026-12-14: the Wise HTTP client keeps what a created transfer delivers, and funding calls nothing but the funding after the balance read', async () => {
+  const env = { WISE_API_BASE: 'https://api.wise.test', WISE_API_TOKEN: 't', WISE_PROFILE_ID: '1' };
+  const was = globalThis.fetch, calls = [];
+  globalThis.fetch = async (u, init = {}) => {
+    const path = new URL(String(u)).pathname; calls.push(`${init.method} ${path}`);
+    if (path === '/v1/transfers') return Response.json({ id: 77, status: 'incoming_payment_waiting', customerTransactionId: 'ctx', targetValue: 112.0, targetCurrency: 'EUR' });
+    if (path.endsWith('/balances')) return Response.json([{ id: 9, currency: 'GBP', amount: { value: 500.5 } }]);
+    if (path.endsWith('/payments')) return Response.json({ status: 'COMPLETED' });
+    return Response.json({});
+  };
+  try {
+    const api = W.wise(env);
+    const tr = await api.createTransfer({ recipientId: '5', quoteId: 'q', customerTransactionId: 'ctx', reference: 'ref' });
+    assert.deepEqual([tr.targetValue, tr.targetCurrency], [11200, 'EUR'], 'EUR 112 delivered is compared with what was authorised');
+    assert.equal(await api.gbpBalance(), 50050);
+    calls.length = 0;
+    await api.fund('77');
+    assert.deepEqual(calls, ['POST /v3/profiles/1/transfers/77/payments'], 'no Wise call after the last checks but the funding itself');
+  } finally { globalThis.fetch = was; }
+});
+
+test('retest 2026-12-14: a payment for a checkout opened before a violation takedown is given back, not fulfilled', () => {
+  const api = src('routes/api.ts');
+  assert.match(api, /\(!!order\.project_id && await takenDownSince\(env, order\.project_id, order\.created_at\)\)/);
+  assert.match(api, /async function takenDownSince[\s\S]{0,200}status = 'removed' OR \(takedown_category IS NOT NULL AND takedown_category != 'minor' AND takedown_at >= \?\)/);
+});
+
+test('retest 2026-12-14: a minor takedown of the fixed version does not widen the earlier takedown\'s refund window to its new buyers', async () => {
+  const env = await sale();
+  env.DB.sql.exec("DELETE FROM purchases; DELETE FROM creator_ledger; DELETE FROM finance_journal");
+  const t0 = Date.now();
+  await buy(env, 'u_a', 'pi_a', t0 - 5000);
+  env.DB.sql.exec("UPDATE projects SET live_version = 1");
+  await TD.takedownGame(env, env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get(), 'broken', 'core feature broken', 'admin', async () => 0, t0 - 4000);
+  env.DB.sql.exec("UPDATE projects SET status = 'live', owners_only = 0, live_version = 2");
+  await buy(env, 'u_b', 'pi_b', t0 - 1000);
+  // the fixed version is taken offline for a minor issue before the old refund job has run
+  await TD.takedownGame(env, env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get(), 'minor', 'cover gap', 'admin', async () => 0, t0 - 500);
+  const pay = refundPay(env);
+  await R.removalRefunds(env, pay, 40);
+  assert.equal(row(env, 'pi_a').status, 'refunded');
+  assert.equal(row(env, 'pi_b').status, 'paid', 'the buyer of the fixed version is not refunded by the old takedown');
+  assert.equal(pay.calls(), 1);
+});

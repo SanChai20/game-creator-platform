@@ -158,6 +158,7 @@ export const ERRORS = {
   "coupons.nothing_switch_off": "Nothing to switch off.",
   "coupons.code_does_work_game": "That code does not work for this game. It may have run out or ended.",
   "coupons.already_used_code": "You already used this code.",
+  "coupons.slow_payment_pending": "Your earlier payment with this code is still on its way. The code is yours once it arrives.",
   "coupons.sign_redeem_key": "Sign in to redeem a key.",
   "coupons.key_does_work_may": "That key does not work. It may have been used already.",
   "coupons.own_game": "This is your own game.",

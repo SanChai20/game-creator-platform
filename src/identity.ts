@@ -173,18 +173,24 @@ export async function applyDecision(env: Env, d: any): Promise<{ status: CheckSt
   const final = status === 'approved' || status === 'declined';
   // a decided check only moves to declined (an admin's later decision in the Didit console): a resent Approved never
   // undoes an admin's review here, and a check declined here stays declined
-  if ((row.status === 'approved' || row.status === 'declined') && (status !== 'declined' || row.status === 'declined')) return { status: row.status, changed: false };
-  if (row.status === status && row.identity_ref === ref && row.reason === reason) return { status, changed: false };
-  await env.DB.prepare(`UPDATE identity_checks SET status = ?, reason = ?, doc_country = ?, doc_type = ?, name_match = ?, identity_ref = ?, duplicate_of = ?, environment = ?,
-      url = CASE WHEN ? THEN NULL ELSE url END, updated_at = ?, decided_at = CASE WHEN ? THEN ? ELSE decided_at END WHERE session_id = ?`)
-    .bind(status, reason, iv?.issuing_state ? String(iv.issuing_state).slice(0, 3) : null, iv?.document_type ? String(iv.document_type).slice(0, 40) : null, nameMatch,
-      ref, duplicate, env_, final || status === 'review' ? 1 : 0, t, final ? 1 : 0, t, sid).run();
-
-  if (status === 'approved') await approveProfile(env, row.user_id, ref!, row.payee, t);
-  // a check that had passed and was later declined at Didit (an admin's decision there) takes the pass back
-  if (status === 'declined' && prof && ref && prof.tier2_ref === ref && prof.tier2_status === 'approved') {
-    await env.DB.prepare("UPDATE payout_profiles SET identity_status = 'rejected', tier2_status = 'rejected', tier2_at = ?1, eligibility = 'rejected', updated_at = ?1 WHERE user_id = ?2").bind(t, row.user_id).run();
+  // The check and the payout profile change in one batch (retest 2026-12-14: a Worker stopped between them left the check
+  // declined and the profile still passed, and the replay below returned early). A replay also repairs a profile an
+  // older interruption left behind.
+  const decided = (row.status === 'approved' || row.status === 'declined') && (status !== 'declined' || row.status === 'declined');
+  if (decided || (row.status === status && row.identity_ref === ref && row.reason === reason)) {
+    if (row.status === 'declined' && row.identity_ref) await env.DB.batch([revokeStmt(env, row.user_id, row.identity_ref, t, row.decided_at)]);
+    if (row.status === 'approved' && row.identity_ref) await env.DB.batch([approveStmt(env, row.user_id, row.identity_ref, row.payee, t, true)]);
+    return { status: decided ? row.status : status, changed: false };
   }
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE identity_checks SET status = ?, reason = ?, doc_country = ?, doc_type = ?, name_match = ?, identity_ref = ?, duplicate_of = ?, environment = ?,
+        url = CASE WHEN ? THEN NULL ELSE url END, updated_at = ?, decided_at = CASE WHEN ? THEN ? ELSE decided_at END WHERE session_id = ?`)
+      .bind(status, reason, iv?.issuing_state ? String(iv.issuing_state).slice(0, 3) : null, iv?.document_type ? String(iv.document_type).slice(0, 40) : null, nameMatch,
+        ref, duplicate, env_, final || status === 'review' ? 1 : 0, t, final ? 1 : 0, t, sid),
+    ...(status === 'approved' ? [approveStmt(env, row.user_id, ref!, row.payee, t)] : []),
+    // a check that had passed and was later declined at Didit (an admin's decision there) takes the pass back
+    ...(status === 'declined' && ref ? [revokeStmt(env, row.user_id, ref, t)] : []),
+  ]);
   if (status === 'review' && row.status !== 'review') {
     await moneyAlertMail(env, 'An identity check needs a review', [`Creator ${row.user_id}: identity check ${sid} needs a look (${reason}).`, 'Open Admin > Payouts > Checks for this creator, or the session in the Didit console.']).catch(() => 0);
   }
@@ -192,12 +198,19 @@ export async function applyDecision(env: Env, d: any): Promise<{ status: CheckSt
   return { status, changed: true };
 }
 
-/** One approved check passes the identity check and the document and selfie check; eligibility follows the tax review. */
-async function approveProfile(env: Env, userId: string, ref: string, payee: string | null, t: number) {
-  await env.DB.prepare(`UPDATE payout_profiles SET identity_status = 'approved', tier2_status = 'approved', tier2_ref = ?1, tier2_at = ?2,
+/** One approved check passes the identity check and the document and selfie check; eligibility follows the tax review.
+ *  `repair`: only where the profile does not show this pass yet (a replay after an interruption). */
+function approveStmt(env: Env, userId: string, ref: string, payee: string | null, t: number, repair = false) {
+  return env.DB.prepare(`UPDATE payout_profiles SET identity_status = 'approved', tier2_status = 'approved', tier2_ref = ?1, tier2_at = ?2,
       eligibility = CASE WHEN tax_status = 'approved' THEN 'approved' ELSE eligibility END,
       eligibility_source = CASE WHEN tax_status = 'approved' THEN 'review' ELSE eligibility_source END, updated_at = ?2
-    WHERE user_id = ?3 AND (entity || '|' || country || '|' || legal_name) = ?4`).bind(ref, t, userId, payee).run();
+    WHERE user_id = ?3 AND (entity || '|' || country || '|' || legal_name) = ?4${repair ? " AND COALESCE(tier2_status, '') NOT IN ('approved', 'rejected')" : ''}`).bind(ref, t, userId, payee);
+}
+/** A pass from this document taken back (declined later at Didit): the profile is no longer eligible. */
+function revokeStmt(env: Env, userId: string, ref: string, t: number, decidedAt?: number | null) {
+  // a replay (decidedAt set) never takes back a pass from a later check of the same document
+  return env.DB.prepare(`UPDATE payout_profiles SET identity_status = 'rejected', tier2_status = 'rejected', tier2_at = ?1, eligibility = 'rejected', updated_at = ?1 WHERE user_id = ?2 AND tier2_ref = ?3 AND tier2_status = 'approved'
+      AND NOT EXISTS (SELECT 1 FROM identity_checks WHERE user_id = ?2 AND identity_ref = ?3 AND status = 'approved' AND decided_at > ?4)`).bind(t, userId, ref, decidedAt ?? t);
 }
 
 /** Reads the decision from Didit and applies it. */
@@ -230,11 +243,15 @@ export async function decideCheck(env: Env, adminId: string, userId: string, ses
     if (!row.identity_ref) throw new AppError(409, 'This check has no document reference. Decide it in the Didit console.', 'identity_no_ref');
     const banned = await env.DB.prepare("SELECT 1 FROM risk_bans WHERE kind = 'identity' AND value = ?").bind(row.identity_ref).first();
     if (banned) throw new AppError(409, 'This identity is on the ban list.', 'identity_banned');
-    await env.DB.prepare("UPDATE identity_checks SET status = 'approved', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review'").bind(`approved by ${adminId} after review`, t, t, sessionId).run();
-    await approveProfile(env, userId, row.identity_ref, row.payee, t);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE identity_checks SET status = 'approved', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review'").bind(`approved by ${adminId} after review`, t, t, sessionId),
+      approveStmt(env, userId, row.identity_ref, row.payee, t),
+    ]);
   } else {
-    await env.DB.prepare("UPDATE identity_checks SET status = 'declined', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review'").bind(`declined by ${adminId} after review`, t, t, sessionId).run();
-    await env.DB.prepare("UPDATE payout_profiles SET tier2_status = 'rejected', tier2_at = ?, updated_at = ? WHERE user_id = ?").bind(t, t, userId).run();
+    await env.DB.batch([
+      env.DB.prepare("UPDATE identity_checks SET status = 'declined', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review'").bind(`declined by ${adminId} after review`, t, t, sessionId),
+      env.DB.prepare("UPDATE payout_profiles SET tier2_status = 'rejected', tier2_at = ?, updated_at = ? WHERE user_id = ?").bind(t, t, userId),
+    ]);
   }
   console.log(JSON.stringify({ event: 'identity_review', user: userId, session: sessionId, by: adminId, approve }));
   return (await env.DB.prepare('SELECT * FROM identity_checks WHERE session_id = ?').bind(sessionId).first<IdentityCheck>())!;

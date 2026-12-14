@@ -331,6 +331,17 @@ export async function putSettings(env: Env, patch: Record<string, unknown>): Pro
     stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').bind(k, JSON.stringify(val), now()));
   }
   await checkCommissionChange(env, patch);
+  // A higher lowest price applies to sales already running too (retest 2026-12-14: a £2 sale went on showing £2 on the
+  // game page while checkout charged the new £2.99): a sale below it is raised to it, and one that would no longer take
+  // anything off the regular price ends now.
+  if ('min_paid_price_cents' in patch || 'sale_price_min_cents' in patch) {
+    const cur = await getSettings(env, true), num = (k: 'min_paid_price_cents' | 'sale_price_min_cents', v: unknown) => k in patch ? Math.round(Number(patch[k])) || 0 : Number(v) || 0;
+    const floor = Math.max(num('min_paid_price_cents', cur.min_paid_price_cents), num('sale_price_min_cents', cur.sale_price_min_cents)), t = now();
+    if (floor > 0) stmts.push(
+      env.DB.prepare('UPDATE projects SET sale_ends_at = ?1 WHERE sale_price_cents > 0 AND sale_price_cents < ?2 AND sale_ends_at > ?1 AND price_cents <= ?2').bind(t, floor),
+      env.DB.prepare('UPDATE projects SET sale_price_cents = ?2 WHERE sale_price_cents > 0 AND sale_price_cents < ?2 AND sale_ends_at > ?1 AND price_cents > ?2').bind(t, floor),
+    );
+  }
   if (stmts.length) await env.DB.batch(stmts);
   cache = null;
   return getSettings(env, true);

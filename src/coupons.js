@@ -124,9 +124,14 @@ export async function checkDiscount(db, raw, p, uid, t = now(), hold = true) {
     if (!((left?.n ?? 0) > 0)) throw new CouponError(409, 'Every use of this code is taken right now. Try again in an hour, or buy without it.', 'bad_code');
     return c;
   }
+  // A payment of this buyer with this code is still on its way (a slow method, held SLOW_PAY_HOLD_MS): a new checkout
+  // would cut that hold to an hour and move it to the new session, so a one-use code was paid twice (retest
+  // 2026-12-14: uses=2 of max_uses=1). The code waits for that payment.
+  if (await db.prepare('SELECT 1 AS x FROM coupon_holds WHERE coupon_id = ? AND user_id = ? AND expires_at > ?').bind(c.id, uid, t + HOLD_MS + 5 * 60_000).first())
+    throw new CouponError(409, 'Your earlier payment with this code is still on its way. The code is yours once it arrives.', 'used');
   const held = await db.prepare(`INSERT INTO coupon_holds (coupon_id, user_id, expires_at)
       SELECT ?1, ?2, ?3 WHERE (SELECT uses FROM coupons WHERE id = ?1) + (SELECT COUNT(*) FROM coupon_holds WHERE coupon_id = ?1 AND user_id != ?2 AND expires_at > ?4) < (SELECT max_uses FROM coupons WHERE id = ?1)
-      ON CONFLICT (coupon_id, user_id) DO UPDATE SET expires_at = excluded.expires_at`).bind(c.id, uid, t + HOLD_MS + 5 * 60_000, t).run();
+      ON CONFLICT (coupon_id, user_id) DO UPDATE SET expires_at = MAX(expires_at, excluded.expires_at)`).bind(c.id, uid, t + HOLD_MS + 5 * 60_000, t).run();
   if (!held.meta?.changes) throw new CouponError(409, 'Every use of this code is taken right now. Try again in an hour, or buy without it.', 'bad_code');
   return c;
 }

@@ -154,6 +154,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "coupons.nothing_switch_off": (p) => t("Nothing to switch off.", "没有可停用的内容。", p),
   "coupons.code_does_work_game": (p) => t("That code does not work for this game. It may have run out or ended.", "这个优惠码不适用于这款游戏，可能已用完或已结束。", p),
   "coupons.already_used_code": (p) => t("You already used this code.", "你已经用过这个优惠码了。", p),
+  "coupons.slow_payment_pending": (p) => t("Your earlier payment with this code is still on its way. The code is yours once it arrives.", "你之前用这个优惠码的付款还在处理中，到账后优惠码就归你使用。", p),
   "coupons.sign_redeem_key": (p) => t("Sign in to redeem a key.", "登录后才能兑换激活码。", p),
   "coupons.key_does_work_may": (p) => t("That key does not work. It may have been used already.", "这个激活码无效，可能已被使用。", p),
   "coupons.own_game": (p) => t("This is your own game.", "这是你自己的游戏。", p),

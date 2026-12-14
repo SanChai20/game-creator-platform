@@ -311,7 +311,9 @@ export function wise(env: Env): WiseApi {
     },
     async createTransfer(a) {
       const r = await call<any>('POST', '/v1/transfers', { targetAccount: Number(a.recipientId), quoteUuid: a.quoteId, customerTransactionId: a.customerTransactionId, details: { ...(a.details || {}), reference: a.reference } });
-      return { id: String(r.id), status: String(r.status), customerTransactionId: r.customerTransactionId };
+      // what the transfer delivers is kept (retest 2026-12-14: it was dropped here, so a transfer below what the creator
+      // authorised was funded; the in-memory Wise returned it, so the tests did not see it)
+      return { id: String(r.id), status: String(r.status), customerTransactionId: r.customerTransactionId, targetValue: r.targetValue != null ? toMinor(r.targetValue, String(r.targetCurrency)) : undefined, targetCurrency: r.targetCurrency };
     },
     async transferRequirements(a) {
       const list = await call<any[]>('POST', '/v1/transfer-requirements', { targetAccount: Number(a.recipientId), quoteUuid: a.quoteId, details: a.details });
@@ -362,6 +364,9 @@ export function wise(env: Env): WiseApi {
     async gbpBalance() {
       const list = await call<any[]>('GET', `/v4/profiles/${profile}/balances?types=STANDARD`);
       const b = (list || []).find((x) => x.currency === 'GBP');
+      // the balance id is kept from this read, so funding asks Wise nothing between the last checks and the funding call
+      // (retest 2026-12-14: the id was read after them, and an owner's pause meanwhile was missed)
+      if (list && balanceIdCache === undefined) balanceIdCache = b?.id ?? null;
       return b ? toMinor(b.amount?.value ?? 0, 'GBP') : 0;
     },
   };

@@ -114,3 +114,22 @@ test('no change during a final settlement or a payout lock', async () => {
   await assert.rejects(D.prepareAccountChange(env, S, 'u_maker', 'g1', 'u_fin', GB2, wise), (e) => e.code === 'payout_details_locked');
   assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM payout_changes').get().n, 0);
 });
+
+test('retest 2026-12-14: an owner\'s confirmation that went through with its answer lost is confirmed, never put back to pending and rejected', async () => {
+  const env = world(), wise = mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  await P.bindRecipient(env, S, 'u_maker', GB, wise);
+  const c = await D.prepareAccountChange(env, S, 'u_maker', 'g1', 'u_fin', GB2, wise);
+  const rid = JSON.parse(c.payload).r.id;
+  // the write linking the new account commits, and its answer is lost
+  const realBatch = env.DB.batch;
+  let once = true;
+  env.DB.batch = async (list) => { const out = await realBatch(list); if (once && prof(env).wise_recipient_id === rid) { once = false; throw new Error('network: answer lost'); } return out; };
+  const r = await D.decideChange(env, S, 'u_maker', c.id, true, {}, wise).catch((e) => e);
+  env.DB.batch = realBatch;
+  assert.equal(once, false, 'the answer was lost');
+  assert.equal(prof(env).wise_recipient_id, rid, 'the new account is linked');
+  assert.deepEqual(r, { status: 'confirmed' }, 'what happened decides');
+  assert.equal(change(env, c.id).status, 'confirmed');
+  await assert.rejects(D.decideChange(env, S, 'u_maker', c.id, false, {}, wise), (e) => e.code === 'not_found', 'it can no longer be shown as rejected');
+});

@@ -97,7 +97,7 @@ test('a full refund racing a 400p partial refund leaves no residue in the books 
 test('an inquiry opened while a £10 refund of a £25 sale is being booked: the creator ends with £12.75, not £4.25', async () => {
   const env = await sale();
   env.DB.sql.exec('UPDATE purchases SET price_cents = 2500, fee_cents = 375, net_cents = 2125'); env.DB.sql.exec('UPDATE creator_ledger SET amount_cents = 2125');
-  between(env, /SELECT \* FROM purchases WHERE payment_intent = \? AND status = 'paid'$/, async () => { assert.equal(await E.applyDispute(env, dispute('warning_needs_response', { amount: 2500 })), 'held'); });
+  between(env, /SELECT \* FROM purchases WHERE payment_intent = \? AND status IN \('paid', 'dispute_lost'\)/, async () => { assert.equal(await E.applyDispute(env, dispute('warning_needs_response', { amount: 2500 })), 'held'); });
   assert.equal(await E.partialRefund(env, 'pi_1', 1000), true);
   assert.equal(share(env), 0, 'the inquiry holds the whole share; the refund is only recorded');
   assert.equal(await E.applyDispute(env, dispute('warning_closed', { amount: 2500 })), 'won');
@@ -500,4 +500,21 @@ test('the payment fee of a takedown refund is the platform\'s: never charged, an
   assert.equal(fees(), 0);
   balanced(env);
   assert.match(src('refunds.ts'), /g3\.takedown_category IS NOT NULL\) AND EXISTS \(SELECT 1 FROM users bu WHERE bu\.id = p\.user_id AND bu\.status = 'suspended'\)/);
+});
+
+test('retest 2026-12-14: a return booked before a stop frees no held sale: the next withdrawal brings the freeze up to date first', async () => {
+  const env = await wiseWorld();
+  await E.recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 20000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_big', paymentIntent: 'pi_big' });
+  env.DB.sql.exec("UPDATE creator_ledger SET amount_cents = 17000, available_at = 0, created_at = 1"); env.DB.sql.exec("UPDATE purchases SET created_at = 1");
+  env.DB.sql.exec("INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, final, requested_at, updated_at, funded_at, sent_at) VALUES ('po_1', 'u_maker', 10000, 0, 10000, 'sent', 'r1', 'GBP', 0, 2, 3, 3, 3)");
+  env.DB.sql.exec("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'payout', -10000, 'po_1', 'Withdrawal', 2, 2, 'gbp', 'payout:po_1')");
+  await RA.riskAction(env, S, 'admin', 'u_maker', { action: 'finding', finding: 'content_first', game: 'g1', category: 'infringing', note: 'policy breach' });
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 0);
+  // the bank returns the £100; the Worker stops after the return is booked, before the freeze is recomputed
+  env.DB.sql.exec("UPDATE payouts SET status = 'returned', returned_pence = 10000, closed_at = 9 WHERE id = 'po_1'");
+  env.DB.sql.exec("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'payout_returned', 10000, 'po_1', 'Returned', 9, 9, 'gbp', 'payout_returned:po_1')");
+  // a withdrawal request brings it up to date before offering anything (it may then refuse for other reasons here)
+  await P.requestPayout(env, S, 'u_maker', 10000, W.mockWise()).catch(() => null);
+  assert.equal(env.DB.sql.prepare("SELECT hold_free_pence FROM purchases WHERE payment_intent = 'pi_big'").get().hold_free_pence, 0, 'the returned £100 is held again');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 0, 'nothing of the held sale can be withdrawn again');
 });

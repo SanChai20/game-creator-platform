@@ -129,13 +129,17 @@ export const APPLY_MS = 5 * 60000;
 async function settleApplying(env: Env, ownerId: string, api?: WiseApi) {
   const rows = (await env.DB.prepare("SELECT * FROM payout_changes WHERE owner_id = ? AND status = 'applying' AND decided_at < ?").bind(ownerId, now() - APPLY_MS).all<Change>()).results;
   if (!rows.length) return;
-  const p = await profileOf(env, ownerId) as Record<string, unknown> | null;
   for (const c of rows) {
-    const pl = JSON.parse(c.payload);
-    const applied = !!p && (c.kind === 'account' ? p.wise_recipient_id === pl.r?.id
-      : ['legal_name', 'entity', 'country', 'tax_form', 'currency'].every((k) => String(p[k] ?? '') === String(pl[k] ?? '')));
+    const applied = await appliedNow(env, ownerId, c);
     await close(env, c, applied ? 'confirmed' : 'void', null, applied ? null : 'The confirmation did not finish', api, 'applying');
   }
+}
+
+/** Whether the owner's details are now the change's (it was applied, whatever its own row says). */
+async function appliedNow(env: Env, ownerId: string, c: Change): Promise<boolean> {
+  const p = await profileOf(env, ownerId) as Record<string, unknown> | null, pl = JSON.parse(c.payload);
+  return !!p && (c.kind === 'account' ? p.wise_recipient_id === pl.r?.id
+    : ['legal_name', 'entity', 'country', 'tax_form', 'currency'].every((k) => String(p[k] ?? '') === String(pl[k] ?? '')));
 }
 
 /** Pending changes that can no longer be confirmed are closed: lapsed, preparer without finance edit, project gone. */
@@ -189,6 +193,10 @@ export async function decideChange(env: Env, s: Pick<Settings, 'payout_recipient
     if (c.kind === 'profile') await setProfile(env, ownerId, { ...(JSON.parse(c.payload) as ProfileFields), confirm: b.confirm, accept: b.accept }, s);
     else await applyRecipient(env, s, ownerId, JSON.parse(c.payload) as PreparedRecipient, api || wise(env));
   } catch (e) {
+    // The change's write may have gone through with its answer lost (retest 2026-12-14: the change went back to pending,
+    // the owner rejected it and saw "rejected", and 48 hours later the money went to the new account). What actually
+    // happened decides: applied is confirmed.
+    if (await appliedNow(env, ownerId, c).catch(() => false)) { await end(env, c, 'confirmed', ownerId, null, 'applying'); return { status: 'confirmed' }; }
     const code = (e as AppError).code;
     // a change that can never apply now is closed; one the owner can fix (their declarations) waits again
     if (code === 'payout_change_stale' || code === 'settlement_account_locked' || code === 'payout_details_locked' || code === 'payout_country' || code === 'payout_currency_closed') await close(env, c, 'void', null, (e as Error).message, api, 'applying');

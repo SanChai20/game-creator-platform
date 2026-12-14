@@ -3874,6 +3874,7 @@
   "You already own this game.": "이미 이 게임을 가지고 있습니다.",
   "You already own this game. Keep the key for someone else.": "이미 이 게임을 가지고 있습니다. 키는 다른 사람에게 주세요.",
   "You already used this code.": "이 코드는 이미 사용했습니다.",
+  "Your earlier payment with this code is still on its way. The code is yours once it arrives.": "이 코드로 결제한 이전 결제가 아직 처리 중입니다. 결제가 완료되면 이 코드는 회원님 것입니다.",
   "You are a tester": "테스터로 참여 중",
   "You are not following anyone yet": "아직 팔로우하는 사람이 없습니다",
   "You are signed in as {name}. Continuing signs this browser in to the account for {email} instead.": "현재 {name}(으)로 로그인되어 있습니다. 계속하면 이 브라우저는 {email} 계정으로 로그인됩니다.",
