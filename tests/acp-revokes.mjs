@@ -424,3 +424,108 @@ test('a finished recheck does not shield its record: a "none" record is cleaned 
   assert.ok(gone, 'cleaned up');
   assert.ok(gone - doneAt >= 30 * 86400_000 && gone - doneAt <= 31 * 86400_000 + 6 * 3600_000, 'about 30 days after it was marked none');
 });
+
+test('WB-P0-1: retryAcpRevokes keeps active invited members on invited projects and revokes out-of-scope, expired uninvited, or inactive accounts', async () => {
+  const e = env(), T0 = Date.now();
+  const q = (s, ...a) => e.env.DB.sql.prepare(s).run(...a);
+
+  // Active unlicensed invited member (u-inv), expired-term invited member (u-term-inv),
+  // expired-term uninvited member (u-term-out), and suspended invited member (u-susp).
+  q("INSERT INTO users (id, email, name, pw_hash, status, creator, creator_plan, creator_until, created_at) VALUES " +
+    "('u-inv', 'inv@x.io', 'Inv', 'h', 'active', 0, NULL, NULL, 0), " +
+    "('u-term-inv', 'ti@x.io', 'TI', 'h', 'active', 1, 'term', ?, 0), " +
+    "('u-term-out', 'to@x.io', 'TO', 'h', 'active', 1, 'term', ?, 0), " +
+    "('u-susp', 'su@x.io', 'Su', 'h', 'suspended', 0, NULL, NULL, 0)",
+    T0 - 10_000, T0 - 10_000);
+
+  q("INSERT INTO projects (id, owner_id, slug, title, status, created_at, updated_at) VALUES " +
+    "('P-inv', 'u1', 'p-inv', 'Invited', 'live', 0, 0), " +
+    "('P-other', 'u1', 'p-other', 'Other', 'live', 0, 0), " +
+    "('P-own', 'u-inv', 'p-own', 'Own', 'draft', 0, 0)");
+
+  q("INSERT INTO project_members (project_id, user_id, role, added_by, created_at, updated_at) VALUES " +
+    "('P-inv', 'u-inv', 'member', 'u1', 0, 0), " +
+    "('P-inv', 'u-term-inv', 'member', 'u1', 0, 0), " +
+    "('P-inv', 'u-susp', 'member', 'u1', 0, 0)");
+
+  q("INSERT INTO acp_links (id, user_id, secret_hash, host, project_ids, created_at, expires_at) VALUES " +
+    "('L-inv-ok', 'u-inv', 'si1', 'mac', '[\"P-inv\"]', 0, 9e15), " +
+    "('L-inv-null', 'u-inv', 'si2', 'pc', NULL, 0, 9e15), " +
+    "('L-inv-other', 'u-inv', 'si3', 'pi', '[\"P-inv\",\"P-other\"]', 0, 9e15), " +
+    "('L-inv-own', 'u-inv', 'si4', 'nuc', '[\"P-own\"]', 0, 9e15), " +
+    "('L-term-ok', 'u-term-inv', 'st1', 'mac', '[\"P-inv\"]', 0, 9e15), " +
+    "('L-term-wide', 'u-term-inv', 'st2', 'pc', NULL, 0, 9e15), " +
+    "('L-term-out', 'u-term-out', 'sto1', 'mac', '[\"P-inv\"]', 0, 9e15), " +
+    "('L-susp-ok', 'u-susp', 'ss1', 'mac', '[\"P-inv\"]', 0, 9e15)");
+
+  q("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at) VALUES " +
+    "('b-inv-ok', 'L-inv-ok', 'u-inv', 'g-inv-ok', 'Codex', 0), " +
+    "('b-inv-null', 'L-inv-null', 'u-inv', 'g-inv-null', 'Claude', 0), " +
+    "('b-inv-other', 'L-inv-other', 'u-inv', 'g-inv-other', 'Claude', 0), " +
+    "('b-inv-own', 'L-inv-own', 'u-inv', 'g-inv-own', 'Claude', 0), " +
+    "('b-term-ok', 'L-term-ok', 'u-term-inv', 'g-term-ok', 'Codex', 0), " +
+    "('b-term-wide', 'L-term-wide', 'u-term-inv', 'g-term-wide', 'Claude', 0), " +
+    "('b-term-out', 'L-term-out', 'u-term-out', 'g-term-out', 'Codex', 0), " +
+    "('b-susp-ok', 'L-susp-ok', 'u-susp', 'g-susp-ok', 'Codex', 0)");
+
+  // Even with a tight batch limit, kept bridges must not starve revocations.
+  const r1 = await retryAcpRevokes(e.env, 3, T0);
+  const r2 = await retryAcpRevokes(e.env, 25, T0);
+  assert.equal(r1.grants + r2.grants, 6, 'all 6 out-of-scope/uninvited/suspended bridges revoked');
+  assert.equal(r1.left + r2.left, 0);
+
+  // Kept active invited bridges & links
+  assert.equal(e.row('b-inv-ok').stopped_at, null, 'active creator=0 invited member keeps bridge');
+  assert.equal(e.row('b-inv-ok').grant_revoked_at, null);
+  assert.equal(e.link('L-inv-ok').revoked_at, null);
+
+  assert.equal(e.row('b-term-ok').stopped_at, null, 'active expired-term invited member keeps bridge');
+  assert.equal(e.row('b-term-ok').grant_revoked_at, null);
+  assert.equal(e.link('L-term-ok').revoked_at, null);
+
+  // Revoked out-of-scope / uninvited / suspended bridges
+  for (const [bid, gid, uid] of [
+    ['b-inv-null', 'g-inv-null', 'u-inv'],
+    ['b-inv-other', 'g-inv-other', 'u-inv'],
+    ['b-inv-own', 'g-inv-own', 'u-inv'],
+    ['b-term-wide', 'g-term-wide', 'u-term-inv'],
+    ['b-term-out', 'g-term-out', 'u-term-out'],
+    ['b-susp-ok', 'g-susp-ok', 'u-susp'],
+  ]) {
+    assert.ok(e.row(bid).stopped_at, `${bid} must be stopped`);
+    assert.ok(e.row(bid).grant_revoked_at, `${bid} grant must be revoked`);
+    assert.ok(e.revoked.includes(`${gid}:${uid}`), `${gid}:${uid} must be revoked in OAUTH_PROVIDER`);
+  }
+
+  // Subsequent pass does nothing to the kept bridges
+  assert.deepEqual(await retryAcpRevokes(e.env, 25, T0 + 60_000), { grants: 0, links: 0, left: 0 });
+});
+
+test('WB-P0-1 (Gate 2): stopped bridges with retry_at > 0 and orphan bridges (missing link) run ahead of >500 kept invited bridges', async () => {
+  const e = env(), T0 = Date.now();
+  const q = (s, ...a) => e.env.DB.sql.prepare(s).run(...a);
+
+  q("INSERT INTO users (id, email, name, pw_hash, status, creator, created_at) VALUES ('u-inv', 'inv@x.io', 'Inv', 'h', 'active', 0, 0)");
+  q("INSERT INTO projects (id, owner_id, slug, title, status, created_at, updated_at) VALUES ('P-inv', 'u1', 'p-inv', 'Invited', 'live', 0, 0)");
+  q("INSERT INTO project_members (project_id, user_id, role, added_by, created_at, updated_at) VALUES ('P-inv', 'u-inv', 'member', 'u1', 0, 0)");
+  q("INSERT INTO acp_links (id, user_id, secret_hash, host, project_ids, created_at, expires_at) VALUES ('L-inv', 'u-inv', 'si', 'mac', '[\"P-inv\"]', 0, 9e15)");
+
+  // Seed 505 kept creator=0 invited bridges with retry_at = NULL (would otherwise hit the 500 kept cap if ordered first)
+  const insKept = e.env.DB.sql.prepare("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at, retry_at) VALUES (?, 'L-inv', 'u-inv', ?, 'Codex', 0, NULL)");
+  e.env.DB.sql.exec('BEGIN');
+  for (let i = 0; i < 505; i++) insKept.run(`b-kept-${i}`, `g-kept-${i}`);
+  e.env.DB.sql.exec('COMMIT');
+
+  // Stopped bridge with retry_at > 0, and orphan bridge whose acp_links row is missing (l.id IS NULL)
+  q("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at, stopped_at, retry_at) VALUES ('b-stopped-retry', 'L-inv', 'u-inv', 'g-stopped-retry', 'Codex', 0, 100, ?)", T0 - 1000);
+  q("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at, stopped_at, retry_at) VALUES ('b-orphan', 'L-missing', 'u-inv', 'g-orphan', 'Codex', 0, NULL, ?)", T0 - 500);
+
+  const res = await retryAcpRevokes(e.env, 25, T0);
+  assert.equal(res.grants, 2, 'both stopped-with-retry_at and orphan bridge revoked in first batch despite >500 kept bridges');
+  assert.equal(res.left, 0);
+  assert.ok(e.row('b-stopped-retry').grant_revoked_at);
+  assert.ok(e.row('b-orphan').grant_revoked_at);
+  assert.deepEqual(e.revoked.sort(), ['g-orphan:u-inv', 'g-stopped-retry:u-inv']);
+  assert.equal(e.row('b-kept-0').grant_revoked_at, null);
+  assert.equal(e.row('b-kept-504').grant_revoked_at, null);
+});

@@ -49,14 +49,98 @@ hr{border:0;height:1px;background:var(--line,rgb(0 0 0 / .08));margin:12px 0}
 // The frame's own script. It waits for the page (its parent) to hand it a port with the plugin's HTML, then builds
 // the document from it and runs the plugin's scripts, in order, with `window.hc` in place. Only the first hand-over
 // counts. Everything the plugin asks for goes through the port; the page decides.
-const BOOT = `(() => {
-  let started = false, retry = 0;
+const BOOT = String.raw`(() => {
+  let started = false, retry = 0, activePort = null;
+  const HAS_NET = /*__HC_NET__*/ false;
   const MAX = 8000;
+  const curUrl = new URL(location.href);
+  const killPort = () => {
+    const p = activePort;
+    activePort = null;
+    if (p) { try { p.close(); } catch {} }
+  };
+  const noopNull = () => null;
+  try { Object.defineProperty(window, 'open', { value: noopNull, configurable: false }); } catch { try { window.open = noopNull; } catch {} }
+  try { Object.defineProperty(Window.prototype, 'open', { value: noopNull, configurable: false }); } catch {}
+  try {
+    const locProto = Object.getPrototypeOf(location);
+    if (locProto) {
+      for (const m of ['assign', 'replace']) {
+        try { Object.defineProperty(locProto, m, { value: () => { killPort(); }, configurable: false }); } catch {}
+      }
+    }
+  } catch {}
+  try {
+    const origClick = HTMLElement.prototype.click;
+    HTMLElement.prototype.click = function () {
+      const tag = typeof this?.tagName === 'string' ? this.tagName.toUpperCase() : '';
+      if (tag === 'A' || tag === 'AREA') {
+        const href = (this.getAttribute('href') ?? this.getAttribute('xlink:href') ?? '').trim();
+        const target = (this.getAttribute('target') || '').trim().toLowerCase();
+        if (href && (!href.startsWith('#') || (target && target !== '_self'))) {
+          if (!/^javascript:/i.test(href)) killPort();
+          return;
+        }
+      }
+      return origClick.apply(this, arguments);
+    };
+  } catch {}
+  try {
+    HTMLFormElement.prototype.submit = () => { killPort(); };
+    if (HTMLFormElement.prototype.requestSubmit) HTMLFormElement.prototype.requestSubmit = () => { killPort(); };
+  } catch {}
+  const isSameDoc = (raw) => {
+    try {
+      const u = new URL(String(raw || ''), curUrl);
+      return u.href.split('#')[0] === curUrl.href.split('#')[0];
+    } catch { return false; }
+  };
+  addEventListener('click', (ev) => {
+    const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [ev.target];
+    for (const el of path) {
+      if (!el || typeof el.tagName !== 'string') continue;
+      const tag = el.tagName.toUpperCase();
+      if (tag === 'A' || tag === 'AREA') {
+        if (typeof el.hasAttribute === 'function' && el.hasAttribute('ping')) el.removeAttribute('ping');
+        const hasHref = typeof el.hasAttribute === 'function' && (el.hasAttribute('href') || el.hasAttribute('xlink:href'));
+        if (!hasHref) return;
+        const href = (el.getAttribute('href') ?? el.getAttribute('xlink:href') ?? '').trim();
+        const target = (el.getAttribute('target') || '').trim().toLowerCase();
+        const hashOnly = href.startsWith('#');
+        if (!hashOnly || (target && target !== '_self')) {
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          if (!hashOnly && !/^javascript:/i.test(href)) killPort();
+        }
+        return;
+      }
+    }
+  }, true);
+  addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const action = f && typeof f.getAttribute === 'function' ? (f.getAttribute('action') || '').trim() : '';
+    const subAction = ev.submitter && typeof ev.submitter.getAttribute === 'function' ? (ev.submitter.getAttribute('formaction') || '').trim() : '';
+    const dest = subAction || action;
+    if (dest && !dest.startsWith('#') && !/^javascript:/i.test(dest)) killPort();
+  }, true);
+  window.navigation?.addEventListener('navigate', (ev) => {
+    if (ev.destination?.sameDocument) return;
+    const dest = ev.destination?.url || '';
+    if (ev.canIntercept || !isSameDoc(dest)) {
+      if (ev.cancelable) ev.preventDefault();
+      killPort();
+    }
+  });
+  addEventListener('pagehide', killPort);
+  addEventListener('beforeunload', killPort);
+  addEventListener('unload', killPort);
   addEventListener('message', (e) => {
     if (started || e.source !== parent || !e.data || e.data.type !== 'hc-init' || !e.ports || !e.ports[0]) return;
     started = true;
     clearInterval(retry);
     const port = e.ports[0], d = e.data, subs = { theme: new Set(), change: new Set() };
+    activePort = port;
     const root = document.documentElement;
     const apply = (th) => {
       if (!th || typeof th !== 'object') return;
@@ -99,13 +183,54 @@ const BOOT = `(() => {
     const doc = new DOMParser().parseFromString(String(d.html || ''), 'text/html');
     if (doc.documentElement.lang) root.lang = doc.documentElement.lang;
     const scripts = [];
+    const cleanCss = (css) => {
+      if (HAS_NET) return String(css || '');
+      const decoded = String(css || '')
+        .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, h) => {
+          const cp = parseInt(h, 16);
+          return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '\ufffd';
+        })
+        .replace(/\\([^\da-fA-F\r\n"'])/g, '$1')
+        .replace(/\/\*[\s\S]*?\*\//g, '');
+      return decoded
+        .replace(/@import\b(?:\s)*(?:url\s*\((?:"[^"]*"|'[^']*'|[^)]*)\)|"[^"]*"|'[^']*')[^;{}\r\n]*(?:;|\r?\n|(?=\{)|$)/gi, '')
+        .replace(/@import\b[^;{}\r\n]*(?:;|\r?\n|(?=\{)|$)/gi, '')
+        .replace(/\burl\s*\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi, (m, q1, q2, uq) => {
+          const u = String(q1 ?? q2 ?? uq ?? '').replace(/[\s\u0000-\u001f]+/g, '');
+          return /^(?:data:|blob:|#|$)/i.test(u) ? m : 'url(about:invalid)';
+        })
+        .replace(/\b(?:-webkit-)?image-set\s*\(([^)]*)\)/gi, (m, inner) =>
+          m.slice(0, m.indexOf('(') + 1) + inner.replace(/(url\s*\([^)]*\))|"([^"]*)"|'([^']*)'/gi, (seg, uFn, q1, q2) => {
+            if (uFn) return uFn;
+            const u = String(q1 ?? q2 ?? '').replace(/[\s\u0000-\u001f]+/g, '');
+            return /^(?:data:|blob:|#|$)/i.test(u) ? seg : '"about:invalid"';
+          }) + ')'
+        );
+    };
     const take = (n) => {
       for (const s of n.querySelectorAll('script')) { scripts.push(s); s.remove(); }
+      for (const m of n.querySelectorAll('meta,base,link')) m.remove();
       return n;
     };
-    for (const n of [...take(doc.head).childNodes]) if (n.nodeName === 'STYLE' || n.nodeName === 'META') document.head.appendChild(document.importNode(n, true));
-    for (const n of [...take(doc.body).childNodes]) document.body.appendChild(document.importNode(n, true));
-    for (const a of doc.body.attributes) if (a.name === 'class' || a.name === 'style' || a.name.startsWith('data-')) document.body.setAttribute(a.name, a.value);
+    for (const n of [...take(doc.head).childNodes]) {
+      if (n.nodeName === 'STYLE') {
+        const st = document.importNode(n, true);
+        if (!HAS_NET) st.textContent = cleanCss(st.textContent);
+        document.head.appendChild(st);
+      }
+    }
+    for (const n of [...take(doc.body).childNodes]) {
+      const imp = document.importNode(n, true);
+      if (!HAS_NET && imp.nodeType === 1) {
+        const el = imp;
+        if (el.nodeName === 'STYLE') el.textContent = cleanCss(el.textContent);
+        for (const st of el.querySelectorAll('style')) st.textContent = cleanCss(st.textContent);
+        if (el.hasAttribute('style')) el.setAttribute('style', cleanCss(el.getAttribute('style')));
+        for (const se of el.querySelectorAll('[style]')) se.setAttribute('style', cleanCss(se.getAttribute('style')));
+      }
+      document.body.appendChild(imp);
+    }
+    for (const a of doc.body.attributes) if (a.name === 'class' || a.name === 'style' || a.name.startsWith('data-')) document.body.setAttribute(a.name, a.name === 'style' && !HAS_NET ? cleanCss(a.value) : a.value);
     for (const s of scripts) {
       if (s.src) { console.warn('hc: a plugin page cannot load scripts from an address: put the script in the page.'); continue; }
       const t = (s.getAttribute('type') || '').trim().toLowerCase();
@@ -152,10 +277,10 @@ export function pluginUiFrame(ancestors: string[], connect: string[] = []): Resp
   const net = connectOrigins(connect.join(' ')).join(' ');
   const csp = [
     "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'", `img-src data: blob:${net ? ' ' + net : ''}`, 'font-src data:', 'media-src data: blob:',
-    net ? `connect-src ${net}` : "connect-src 'none'", "frame-src 'none'", "worker-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "manifest-src 'none'",
+    net ? `connect-src ${net}` : "connect-src 'none'", "frame-src 'none'", "worker-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'", "navigate-to 'none'", "manifest-src 'none'",
     `frame-ancestors ${anc.length ? anc.join(' ') : "'none'"}`,
   ].join('; ');
-  return new Response(FRAME, {
+  return new Response(FRAME.replace('/*__HC_NET__*/ false', net ? 'true' : 'false'), {
     headers: {
       'content-type': 'text/html; charset=utf-8', 'content-security-policy': csp, 'cache-control': 'public, max-age=300', 'vary': 'accept-encoding',
       'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cross-origin-resource-policy': 'cross-origin',

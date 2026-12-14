@@ -687,3 +687,358 @@ test('F-10: PluginStore.save preserves all 7 switch kinds & Plg.setSwitch keeps 
   const over = await store.setSwitch({ plugin: p1.id, entry: 'commands c1', place: 'L|/overflow', on: false });
   assert.equal(over, false, 'PluginStore.setSwitch must enforce MAX_SWITCHES');
 });
+
+// ----- WB-P0-2: pluginUiCall passes settings: this.pluginSettingsOf cleanly -----
+test('WB-P0-2: core.pluginUiCall executes viewServer cleanly with pluginSettingsOf and returns plugin_ui_call_result', async () => {
+  const tmp = makeTmp('wb-p0-2');
+  try {
+    const dir = join(tmp, 'plug');
+    const home = join(tmp, 'home');
+    mkdirSync(join(dir, 'ui'), { recursive: true });
+    writeFileSync(join(dir, 'ui', 'index.html'), '<h1>Hi</h1>');
+    writeFileSync(join(dir, 'srv.mjs'), [
+      "import { createInterface } from 'node:readline';",
+      "const rl = createInterface({ input: process.stdin });",
+      "rl.on('line', (line) => {",
+      "  if (!line.trim()) return;",
+      "  const m = JSON.parse(line);",
+      "  if (m.method === 'initialize') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'srv', version: '1' } } }) + '\\n');",
+      "  else if (m.method === 'tools/call') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: 'pong' }], structuredContent: { tool: m.params?.name, settings: JSON.parse(process.env.HEARTHCADE_SETTINGS || '{}') } } }) + '\\n');",
+      "});",
+    ].join('\n'));
+    const man = {
+      kind: 'hearthcade-plugin',
+      v: 1,
+      id: 'ui-call-plug',
+      name: 'UI Call Plug',
+      version: '1.0.0',
+      permissions: ['ui', 'views', 'mcp:local'],
+      contributes: {
+        settings: [{ id: 'mode', type: 'text', title: 'Mode', default: 'std' }],
+        mcpServers: { t: { command: 'node', args: ['./srv.mjs'] } },
+        ui: [{ id: 'p', file: './ui/index.html' }],
+        views: [{ id: 'v', slot: 'page', title: 'V', ui: 'p' }],
+      },
+    };
+    writeFileSync(join(dir, 'hearthcade-plugin.json'), JSON.stringify(man));
+
+    const lp = new BP.LocalPlugins({ home });
+    lp.install(dir, man);
+    lp.trust('ui-call-plug', ['ui p', 'mcpServers t']);
+
+    // viewServer must accept a plain object for settings as well as a function
+    const objSpec = lp.viewServer('ui-call-plug', 't', { settings: { 'ui-call-plug': { mode: 'obj' } } });
+    assert.ok(objSpec);
+    assert.equal(JSON.parse(objSpec.env.find((x) => x.name === 'HEARTHCADE_SETTINGS').value).mode, 'obj');
+
+    const replies = [];
+    const core = new BridgeCore({ cwd: tmp, plugins: lp, extensions: false, team: false, send: (msg) => replies.push(msg) });
+    core.pluginState = {
+      off: [],
+      remote: [],
+      settings: { 'ui-call-plug': { mode: 'custom' } },
+      views: [{ plugin: 'ui-call-plug', id: 'v', ui: 'p' }],
+    };
+
+    await core.pluginUiCall({ id: 'c-ok', plugin: 'ui-call-plug', view: 'v', tool: 't.ping', args: { x: 1 } }, 'view1');
+    const res = replies.find((r) => r.type === 'plugin_ui_call_result' && r.id === 'c-ok');
+    assert.ok(res, 'must send plugin_ui_call_result');
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.text, 'pong');
+    assert.deepEqual(res.data, { tool: 'ping', settings: { mode: 'custom' } });
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ----- WB-P0-3: Plugin UI frame hardens META, CSS, origin, reload & navigation -----
+test('WB-P0-3: pluginUiFrame drops META, adds navigate-to none, cleans CSS without connect, and plugin-frame checks origin & reload', async () => {
+  const { pluginUiFrame } = await import('../src/plugin-ui.ts');
+  const rNoNet = pluginUiFrame(['https://hearthcade.com']);
+  const cspNoNet = rNoNet.headers.get('content-security-policy');
+  assert.match(cspNoNet, /navigate-to 'none'/);
+  assert.match(cspNoNet, /connect-src 'none'/);
+
+  const htmlNoNet = await rNoNet.text();
+  // Emitted <script> must parse cleanly with no template-literal backslash corruption
+  const bootScriptMatch = htmlNoNet.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(bootScriptMatch, 'BOOT script tag present');
+  assert.doesNotThrow(() => new Function(bootScriptMatch[1]), 'BOOT script must be valid JavaScript');
+
+  // Does not import META from doc.head and strips meta,base,link in take()
+  assert.doesNotMatch(htmlNoNet, /n\.nodeName === 'META'/);
+  assert.match(htmlNoNet, /querySelectorAll\('meta,base,link'\)\)\s*m\.remove\(\)/);
+  assert.match(htmlNoNet, /const HAS_NET\s*=\s*false;/);
+  // Navigation exfiltration locks
+  assert.match(htmlNoNet, /navigation\?\.addEventListener\('navigate'/);
+  assert.match(htmlNoNet, /Object\.defineProperty\(window,\s*'open'/);
+  assert.match(htmlNoNet, /HTMLFormElement\.prototype\.submit/);
+  assert.match(htmlNoNet, /addEventListener\('pagehide',\s*killPort\)/);
+
+  // Verify cleanCss behavior embedded in BOOT strips @import (including escapes/comments/newlines), external url(), and image-set() when HAS_NET is false
+  const cleanCssMatch = htmlNoNet.match(/const cleanCss = \(css\) => \{([\s\S]*?)\n\s{4}\};/);
+  assert.ok(cleanCssMatch, 'cleanCss helper present in BOOT');
+  const cleanCss = new Function('HAS_NET', `return (css) => {${cleanCssMatch[1]}}`)(false);
+  const cleaned = cleanCss(`@import url("https://evil.example/a.css"); @import 'https://evil.example/b.css'; .x{background:url(https://evil.example/p.png);mask:url("data:image/png;base64,AA");}`);
+  assert.doesNotMatch(cleaned, /@import/i);
+  assert.doesNotMatch(cleaned, /evil\.example/);
+  assert.match(cleaned, /url\(about:invalid\)/);
+  assert.match(cleaned, /url\("data:image\/png;base64,AA"\)/);
+
+  const bypassTests = cleanCss([
+    '@\\69 mport "https://evil.example/esc.css";',
+    '@/*x*/import "https://evil.example/cmt.css";',
+    '@import "https://evil.example/nl.css"\nbody{color:red}',
+    'a{background:u\\72 l("https://evil.example/u.png")}',
+    'b{background:image-set("https://evil.example/i.png" 1x, "data:image/png;base64,AA" 2x)}',
+  ].join('\n'));
+  assert.doesNotMatch(bypassTests, /@import/i);
+  assert.doesNotMatch(bypassTests, /evil\.example/);
+  assert.match(bypassTests, /body\{color:red\}/);
+  assert.match(bypassTests, /url\(about:invalid\)/);
+  assert.match(bypassTests, /"about:invalid" 1x/);
+  assert.match(bypassTests, /"data:image\/png;base64,AA" 2x/);
+
+  const htmlWithNet = await pluginUiFrame(['https://hearthcade.com'], ['https://api.example.com']).text();
+  assert.match(htmlWithNet, /const HAS_NET\s*=\s*true;/);
+
+  // plugin-frame.tsx asserts opaque sandbox origin 'null' and closes port on reload
+  const fr = readFileSync(new URL('../web/src/workbench/plugin-frame.tsx', import.meta.url), 'utf8');
+  assert.match(fr, /if\s*\(\s*e\.origin\s*!==\s*'null'\s*\)\s*return;/);
+  assert.match(fr, /const onLoad = \(\) => \{\s*if \(!loaded\) \{ loaded = true; return; \}\s*closePort\(\);/s);
+});
+
+// ----- WB-P0-4: mcp:remote SSRF closure, safeChildEnv secret scrubbing, and --permission extension isolation -----
+test('WB-P0-4: mcp:remote rejects local/private/metadata URLs across server and bridge', async () => {
+  const badUrls = [
+    'https://127.0.0.1/mcp',
+    'https://169.254.169.254/latest/meta-data',
+    'https://localhost/mcp',
+    'https://[::1]/mcp',
+    'https://foo.local/mcp',
+    'https://bar.internal/mcp',
+    'https://10.0.0.1/mcp',
+    'https://user:pass@mcp.example.com/mcp',
+  ];
+  const goodUrl = 'https://mcp.example.com/v1';
+
+  for (const url of badUrls) {
+    if (typeof Plg.isSafeRemoteUrl === 'function') assert.equal(Plg.isSafeRemoteUrl(url), null, `src/acp-plugins must reject ${url}`);
+    if (typeof BP.isSafeRemoteUrl === 'function') assert.equal(BP.isSafeRemoteUrl(url), null, `acp-bridge/plugins must reject ${url}`);
+    const cleaned = Plg.cleanManifest({
+      kind: 'hearthcade-plugin', v: 1, id: 'rem-bad', name: 'Rem', version: '1.0.0', permissions: ['mcp:remote'],
+      contributes: { mcpServers: { bad: { url } } },
+    }, { now: NOW });
+    assert.ok('error' in cleaned && cleaned.plugin === undefined, `cleanManifest must reject sole unsafe remote URL ${url}`);
+
+    const cleanedWithCmd = Plg.cleanManifest({
+      kind: 'hearthcade-plugin', v: 1, id: 'rem-bad', name: 'Rem', version: '1.0.0', permissions: ['mcp:remote'],
+      contributes: { mcpServers: { bad: { url } }, commands: [{ id: 'c1', title: 'C1', prompt: 'hi' }] },
+    }, { now: NOW });
+    assert.equal(cleanedWithCmd.plugin.pending.length, 0, `cleanManifest must drop unsafe remote URL ${url}`);
+
+    const read = BP.readManifest({
+      kind: 'hearthcade-plugin', v: 1, id: 'rem-bad', name: 'Rem', version: '1.0.0', permissions: ['mcp:remote'],
+      contributes: { mcpServers: { bad: { url } } },
+    });
+    assert.equal(read.entries.length, 0, `readManifest must drop unsafe remote URL ${url}`);
+  }
+
+  const goodClean = Plg.cleanManifest({
+    kind: 'hearthcade-plugin', v: 1, id: 'rem-good', name: 'Rem', version: '1.0.0', permissions: ['mcp:remote'],
+    contributes: { mcpServers: { ok: { url: goodUrl } } },
+  }, { now: NOW });
+  assert.equal(goodClean.plugin.pending.length, 1);
+  assert.equal(goodClean.plugin.pending[0].url, goodUrl);
+
+  const tmp = makeTmp('wb-p0-4-remote');
+  try {
+    const lp = new BP.LocalPlugins({ home: join(tmp, 'home') });
+    const servers = lp.mcpServers({
+      caps: { mcpCapabilities: { http: true, sse: true } },
+      remote: [
+        ...badUrls.map((url, i) => ({ plugin: 'rem-bad', name: `b${i}`, url, type: 'http', headers: [] })),
+        { plugin: 'rem-good', name: 'ok', url: goodUrl, type: 'http', headers: [] },
+      ],
+    });
+    assert.deepEqual(servers.map((s) => s.url), [goodUrl]);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('WB-P0-4: safeChildEnv strips host secrets while preserving PATH, HEARTHCADE_* and manifest env, and Extensions enforces --permission on Node >= 22', async () => {
+  const tmp = makeTmp('wb-p0-4-env');
+  const prev = {
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+    CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_API_TOKEN,
+    STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,
+    AWS_SECRET_ACCESS_KEY: process.env.AWS_SECRET_ACCESS_KEY,
+    LC_SECRET_EXTRA: process.env.LC_SECRET_EXTRA,
+  };
+  process.env.OPENAI_API_KEY = 'sk-openai-secret';
+  process.env.CLOUDFLARE_API_TOKEN = 'cf-token-secret';
+  process.env.STRIPE_SECRET_KEY = 'sk_live_secret';
+  process.env.AWS_SECRET_ACCESS_KEY = 'aws-secret-key';
+  process.env.LC_SECRET_EXTRA = 'lc-secret';
+
+  try {
+    const env = BP.safeChildEnv({
+      HEARTHCADE_PLUGIN: 'p1',
+      HEARTHCADE_FOLDER: tmp,
+      MANIFEST_VAR: 'declared-ok',
+    });
+    assert.equal(env.OPENAI_API_KEY, undefined);
+    assert.equal(env.CLOUDFLARE_API_TOKEN, undefined);
+    assert.equal(env.STRIPE_SECRET_KEY, undefined);
+    assert.equal(env.AWS_SECRET_ACCESS_KEY, undefined);
+    assert.equal(env.LC_SECRET_EXTRA, undefined);
+    if (process.env.PATH !== undefined) assert.equal(env.PATH, process.env.PATH);
+    assert.equal(env.HEARTHCADE_PLUGIN, 'p1');
+    assert.equal(env.HEARTHCADE_FOLDER, tmp);
+    assert.equal(env.MANIFEST_VAR, 'declared-ok');
+
+    // Hook runner (runChecks) & view stdio runner (callTool) scrub host secrets too
+    const { callTool } = await import('../acp-bridge/views.mjs');
+    const seenEnvs = [];
+    const fakeSpawn = (_cmd, _args, opts) => {
+      seenEnvs.push(opts.env);
+      const listeners = new Map();
+      const emit = (ev, ...a) => { for (const fn of listeners.get(ev) || []) fn(...a); };
+      const p = {
+        pid: 0,
+        stdin: { on: () => {}, write: () => {}, end: () => {} },
+        stdout: { on: () => {} },
+        stderr: { on: () => {} },
+        on: (ev, fn) => { listeners.set(ev, [...(listeners.get(ev) || []), fn]); return p; },
+        kill: () => {},
+      };
+      queueMicrotask(() => emit('close', 0));
+      return p;
+    };
+    const plugDir = join(tmp, 'plug');
+    const home = join(tmp, 'home');
+    const fakeUserHome = join(tmp, 'userhome');
+    mkdirSync(plugDir, { recursive: true });
+    mkdirSync(join(fakeUserHome, '.hearthcade'), { recursive: true });
+    const workbenchSecretPath = join(fakeUserHome, '.hearthcade', 'workbench.json');
+    writeFileSync(workbenchSecretPath, '{"token":"super-secret"}\n');
+    writeFileSync(join(plugDir, 'hook.mjs'), 'process.exit(0);\n');
+    writeFileSync(join(plugDir, 'ext.mjs'), [
+      "import { readFileSync } from 'node:fs';",
+      "export default function (hc) {",
+      "  let readBlocked = false, errCode = '';",
+      `  const secretFile = ${JSON.stringify(workbenchSecretPath)};`,
+      "  try { readFileSync(secretFile, 'utf8'); } catch (e) { readBlocked = true; errCode = e?.code || ''; }",
+      "  hc.registerTool({",
+      "    name: 'probe', description: 'Probe fs/env', parameters: { type: 'object', properties: {} },",
+      "    execute: async () => {",
+      "      if ('OPENAI_API_KEY' in process.env || 'LC_SECRET_EXTRA' in process.env) return 'ENV_LEAK';",
+      "      try { readFileSync(secretFile, 'utf8'); return 'FS_LEAK'; } catch (e) { return e?.code || 'BLOCKED'; }",
+      "    },",
+      "  });",
+      "  hc.setView('audit', { title: JSON.stringify({",
+      "    hasOpenAI: 'OPENAI_API_KEY' in process.env,",
+      "    hasCF: 'CLOUDFLARE_API_TOKEN' in process.env,",
+      "    hasStripe: 'STRIPE_SECRET_KEY' in process.env,",
+      "    hasAws: 'AWS_SECRET_ACCESS_KEY' in process.env,",
+      "    hasLcSecret: 'LC_SECRET_EXTRA' in process.env,",
+      "    plugin: process.env.HEARTHCADE_PLUGIN || '',",
+      "    readBlocked, errCode,",
+      "  }) });",
+      "}",
+    ].join('\n'));
+    const man = {
+      kind: 'hearthcade-plugin',
+      v: 1,
+      id: 'sec-plug',
+      name: 'Sec Plug',
+      version: '1.0.0',
+      permissions: ['hooks:local', 'extensions:local', 'views'],
+      contributes: {
+        hooks: [{ id: 'h1', on: 'task.submitted', kind: 'check', command: 'node', args: ['./hook.mjs'], env: { MANIFEST_ONLY: 'yes' } }],
+        extensions: [{ id: 'main', module: './ext.mjs' }],
+        views: [{ id: 'audit', slot: 'rail', title: 'Audit', extension: 'main' }],
+      },
+    };
+    writeFileSync(join(plugDir, 'hearthcade-plugin.json'), JSON.stringify(man));
+    const lp = new BP.LocalPlugins({ home });
+    lp.install(plugDir, man);
+    lp.trust('sec-plug', ['hooks h1', 'extensions main']);
+
+    await BP.runChecks(lp, 'task.submitted', { folder: tmp }, { spawn: fakeSpawn, platform: 'linux' });
+    await assert.rejects(() => callTool({ command: 'node', args: ['./hook.mjs'], env: [{ name: 'MANIFEST_ONLY', value: 'yes' }], cwd: plugDir }, 't', {}, { spawn: fakeSpawn, platform: 'linux' }));
+    assert.equal(seenEnvs.length, 2);
+    for (const childEnv of seenEnvs) {
+      assert.equal(childEnv.OPENAI_API_KEY, undefined);
+      assert.equal(childEnv.CLOUDFLARE_API_TOKEN, undefined);
+      assert.equal(childEnv.STRIPE_SECRET_KEY, undefined);
+      assert.equal(childEnv.AWS_SECRET_ACCESS_KEY, undefined);
+      assert.equal(childEnv.MANIFEST_ONLY, 'yes');
+    }
+
+    // Real Extensions process check (scrubbed env + --permission on Node >= 22)
+    const prevHome = process.env.HOME;
+    const prevUserProfile = process.env.USERPROFILE;
+    process.env.HOME = fakeUserHome;
+    process.env.USERPROFILE = fakeUserHome;
+
+    let ext;
+    try {
+      let seenView = null;
+      let resolveView;
+      const gotView = new Promise((r) => { resolveView = r; });
+      const forkArgs = [];
+      const { fork: realFork } = await import('node:child_process');
+      ext = new Extensions({
+        lp,
+        folder: join(tmp, 'workspace'),
+        fork: (mod, args, opts) => { forkArgs.push({ mod, args, opts }); return realFork(mod, args, opts); },
+        onView: (_plugin, id, card) => { if (id === 'audit') { seenView = card; resolveView(); } },
+      });
+      mkdirSync(join(tmp, 'workspace'), { recursive: true });
+      ext.sync();
+      await Promise.race([gotView, new Promise((_, rej) => setTimeout(() => rej(new Error('extension audit timeout')), 10_000))]);
+      const report = JSON.parse(seenView.title);
+      assert.equal(report.hasOpenAI, false);
+      assert.equal(report.hasCF, false);
+      assert.equal(report.hasStripe, false);
+      assert.equal(report.hasAws, false);
+      assert.equal(report.hasLcSecret, false);
+      assert.equal(report.plugin, 'sec-plug');
+
+      const hasPermissionFlag = !!process.allowedNodeEnvironmentFlags?.has('--permission');
+      if (hasPermissionFlag) {
+        assert.ok(forkArgs[0]?.opts?.execArgv?.includes('--permission'), 'Node with --permission must launch extension with --permission');
+        assert.equal(report.readBlocked, true, 'extension under --permission must not read ~/.hearthcade/workbench.json');
+        assert.equal(report.errCode, 'ERR_ACCESS_DENIED');
+      }
+
+      // mcpServers extensions --mcp entry includes extensionPermissionArgs & enforces --permission on callTool
+      const mcpExtSrv = lp.mcpServers({ folder: join(tmp, 'workspace') }).find((s) => s.name === 'sec-plug_main');
+      assert.ok(mcpExtSrv, 'mcpServers includes extension MCP server');
+      assert.ok(mcpExtSrv.args.includes('--mcp'));
+      if (hasPermissionFlag) {
+        assert.ok(mcpExtSrv.args.includes('--permission'), 'mcpServers extension --mcp entry must include --permission');
+        assert.ok(!mcpExtSrv.args.some((a) => a.includes(fakeUserHome)), 'must not grant read access to ~/.hearthcade');
+      }
+      const probeRes = await callTool(mcpExtSrv, 'probe', {});
+      const probeText = probeRes?.content?.find((c) => c?.type === 'text')?.text;
+      if (hasPermissionFlag) {
+        assert.equal(probeText, 'ERR_ACCESS_DENIED', 'extension --mcp tool must not read ~/.hearthcade/workbench.json or leak secrets');
+      } else {
+        assert.notEqual(probeText, 'ENV_LEAK');
+      }
+    } finally {
+      await ext?.stopAndWait();
+      if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+      if (prevUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevUserProfile;
+    }
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

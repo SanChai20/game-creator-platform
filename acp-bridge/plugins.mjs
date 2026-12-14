@@ -74,6 +74,63 @@ export function isPublicConnectOrigin(raw) {
   if (!/^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)+(:\d{1,5})?$/i.test(u.origin)) return null;
   return u.origin.toLowerCase();
 }
+export function isSafeRemoteUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  let u = null;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.protocol !== 'https:' || u.username || u.password) return null;
+  return isPublicConnectOrigin(u.origin) ? u.href : null;
+}
+const BASELINE_CHILD_ENV = new Set([
+  'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
+  'TMPDIR', 'TEMP', 'TMP', 'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'OS',
+  'SYSTEMDRIVE', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'TERM',
+  'COLORTERM', 'NO_COLOR', 'FORCE_COLOR', 'NODE_ENV', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+]);
+export function safeChildEnv(extraEnv = [], baseEnv = process.env) {
+  const out = {};
+  if (isObj(baseEnv)) {
+    for (const [k, v] of Object.entries(baseEnv)) {
+      if (v === undefined) continue;
+      const u = k.toUpperCase();
+      if (BASELINE_CHILD_ENV.has(u) || (u.startsWith('LC_') && !/(?:KEY|TOKEN|SECRET|PASSWORD|AUTH|CREDENTIAL)/.test(u))) {
+        out[k] = String(v);
+      }
+    }
+  }
+  if (Array.isArray(extraEnv)) {
+    for (const item of extraEnv) {
+      if (!item || typeof item.name !== 'string' || item.value === undefined) continue;
+      if (!isDangerousEnvKey(item.name)) out[item.name] = String(item.value);
+    }
+  } else if (isObj(extraEnv)) {
+    for (const [k, v] of Object.entries(extraEnv)) {
+      if (v !== undefined && !isDangerousEnvKey(k)) out[k] = String(v);
+    }
+  }
+  return out;
+}
+export function extensionPermissionArgs(opts = []) {
+  if (!process.allowedNodeEnvironmentFlags?.has('--permission')) return [];
+  const add = (set, p) => {
+    if (!p || typeof p !== 'string') return;
+    const abs = resolve(p);
+    set.add(abs);
+    try { if (existsSync(abs)) set.add(realpathSync(abs)); } catch { /* ignore */ }
+  };
+  const readInput = Array.isArray(opts) ? opts : (opts?.read ?? opts?.readDirs ?? []);
+  const writeInput = Array.isArray(opts) ? opts : (opts?.write ?? opts?.writeDirs ?? []);
+  const fsRead = new Set();
+  add(fsRead, dirname(EXTENSION_HOST));
+  for (const d of Array.isArray(readInput) ? readInput : []) add(fsRead, d);
+  const fsWrite = new Set();
+  for (const d of Array.isArray(writeInput) ? writeInput : []) add(fsWrite, d);
+  return [
+    '--permission',
+    ...[...fsRead].map((d) => `--allow-fs-read=${d}`),
+    ...[...fsWrite].map((d) => `--allow-fs-write=${d}`),
+  ];
+}
 export function winCommandLine(command, args) {
   const q = (a) => {
     a = String(a);
@@ -208,7 +265,7 @@ export function readManifest(raw, dir) {
       seen.add(eid);
       if (++n > LIMITS[kind]) { problems.push(`Only the first ${LIMITS[kind]} ${kind} entries are used.`); break; }
       if (kind === 'mcpServers' && typeof x.command !== 'string') {
-        let url = null; try { const u = new URL(String(x.url)); if (u.protocol === 'https:' && !u.username && !u.password) url = u.href; } catch { /* not one */ }
+        const url = isSafeRemoteUrl(x.url);
         if (!url) { problems.push(`Tool server "${eid}" has neither a command nor an https address.`); continue; }
         if (!perms.has('mcp:remote')) return { error: 'The plugin brings remote tools but does not ask for the "mcp:remote" permission.' };
         entries.push({ kind, name: eid, tier: 2, url, type: x.type === 'sse' ? 'sse' : 'http', headers: isObj(x.headers) ? Object.keys(x.headers).filter((h) => /^[A-Za-z0-9-]{1,80}$/.test(h)).slice(0, 12) : [] });
@@ -566,7 +623,7 @@ export class LocalPlugins {
    */
   mcpServers({ off = [], remote = [], caps = {}, folder = '', hasTools = null, settings = null, limit = 16 } = {}) {
     const out = [], t = this.readTrust(), skip = new Set(off);
-    const withSettings = (id, env) => (settings ? [...env.filter((x) => x.name !== 'HEARTHCADE_SETTINGS'), { name: 'HEARTHCADE_SETTINGS', value: JSON.stringify(settings(id)) }] : env);
+    const withSettings = (id, env) => (settings ? [...env.filter((x) => x.name !== 'HEARTHCADE_SETTINGS'), { name: 'HEARTHCADE_SETTINGS', value: JSON.stringify((typeof settings === 'function' ? settings(id) : settings?.[id]) || {}) }] : env);
     const header = (plugin, name, hs) => { const v = t.secrets[plugin]?.[name] || {}; const got = hs.map((h) => ({ name: h, value: v[h] })); return got.every((h) => typeof h.value === 'string' && h.value) ? got : null; };
     const pushRemote = (plugin, e) => {
       if (skip.has(`${plugin} mcpServers ${e.name}`) || out.some((s) => s.name === prefixed(plugin, e.name))) return;
@@ -587,12 +644,13 @@ export class LocalPlugins {
       for (const e of m.entries) {
         if (e.kind !== 'extensions' || !e.trusted || skip.has(`${m.id} extensions ${e.name}`) || (hasTools && !hasTools(m.id, e.name))) continue;
         if (out.some((s) => s.name === prefixed(m.id, e.name))) continue;
-        out.push({ name: prefixed(m.id, e.name), command: process.execPath, args: [EXTENSION_HOST, '--mcp', e.module], env: withSettings(m.id, [{ name: 'HEARTHCADE_PLUGIN', value: m.id }, { name: 'HEARTHCADE_FOLDER', value: String(folder || '') }]) });
+        const permArgs = extensionPermissionArgs({ read: [e.run?.cwd, folder], write: [e.run?.cwd, folder] });
+        out.push({ name: prefixed(m.id, e.name), command: process.execPath, args: [...permArgs, EXTENSION_HOST, '--mcp', e.module], env: withSettings(m.id, [{ name: 'HEARTHCADE_PLUGIN', value: m.id }, { name: 'HEARTHCADE_FOLDER', value: String(folder || '') }]) });
       }
     }
     for (const r of Array.isArray(remote) ? remote : []) {
       if (!isObj(r) || !ID.test(String(r.plugin)) || !ENTRY.test(String(r.name))) continue;
-      let url = null; try { const u = new URL(String(r.url)); if (u.protocol === 'https:' && !u.username && !u.password) url = u.href; } catch { /* not one */ }
+      const url = isSafeRemoteUrl(r.url);
       if (url) pushRemote(r.plugin, { name: r.name, url, type: r.type, headers: strings(r.headers).filter((h) => /^[A-Za-z0-9-]{1,80}$/.test(h)) });
     }
     return Number.isFinite(limit) ? out.slice(0, limit) : out;
@@ -817,7 +875,12 @@ export async function runContext(lp, event, payload, o = {}) {
 }
 function runCheck(h, event, payload, o) {
   const spawn = o.spawn || nodeSpawn, began = Date.now(), win = (o.platform || process.platform) === 'win32';
-  const env = { ...process.env, ...Object.fromEntries(h.run.env.map((x) => [x.name, x.value])), HEARTHCADE_EVENT: event, HEARTHCADE_FOLDER: String(payload?.folder || ''), HEARTHCADE_SETTINGS: JSON.stringify(o.settings?.(h.plugin) || {}) };
+  const env = safeChildEnv([
+    ...(h.run.env || []),
+    { name: 'HEARTHCADE_EVENT', value: event },
+    { name: 'HEARTHCADE_FOLDER', value: String(payload?.folder || '') },
+    { name: 'HEARTHCADE_SETTINGS', value: JSON.stringify(o.settings?.(h.plugin) || {}) },
+  ]);
   const ms = Math.min(300, Math.max(1, h.timeoutSec || 60)) * 1000, max = o.max || CHECK_OUTPUT_MAX;
   return new Promise((done) => {
     let text = '', settled = false, timer = null, p, finished = false;
