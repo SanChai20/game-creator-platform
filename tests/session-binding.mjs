@@ -6,9 +6,22 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { register } from 'node:module';
+
+const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}');
+register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
+export async function resolve(s, c, n) { return s === 'cloudflare:workers' ? { url: ${JSON.stringify(shim)}, shortCircuit: true } : n(s, c); }
+export async function load(u, c, n) { return u.startsWith('file:') && u.endsWith('.json') && !c.importAttributes?.type ? { format: 'module', source: 'export default ' + await readFile(new URL(u), 'utf8'), shortCircuit: true } : n(u, c); }`));
+register('./ts-hook.mjs', import.meta.url);
+
 import { handle, signPlayToken, verifyPlayToken, STALE_GRACE_S, WORKER_HELPER } from '../src/runtime/game-worker.js';
 import { saveOp, statOp, scopeOf } from '../src/player-data.js';
 import { bindingProblem, claimGuest, claimedGuestCleanupStmts, guestProgress } from '../src/session-binding.js';
+const { GameRoom } = await import('../src/room.ts');
+const { Matchmaker } = await import('../src/matchmaker.ts');
+const { rt } = await import('../src/routes/rt.ts');
+const { storeKey, playKey } = await import('../src/deploy.ts');
+const { Hono } = await import('hono');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -325,4 +338,211 @@ test('a renewed token replaces the cookie only for the same player and session',
   assert.equal((await post('forged.token')).status, 400);
   const noCookie = await handle(new Request('https://g.example/__gcp/token', { method: 'POST', body: next }), env, {});
   assert.equal(noCookie.status, 400, 'nothing to renew without a current token');
+});
+
+// ---- PR-0C: trial multiplayer periodic re-check (GameRoom, Matchmaker, POST /api/rt/match-check) ----------------
+function makeDoCtx() {
+  const store = new Map();
+  let alarm = null;
+  const sockets = [];
+  return {
+    store,
+    sockets,
+    acceptWebSocket(ws) { sockets.push(ws); },
+    getWebSockets() { return sockets.filter((w) => !w.closed); },
+    storage: {
+      get: async (k) => store.get(k),
+      put: async (k, v) => { store.set(k, v); },
+      getAlarm: async () => alarm,
+      setAlarm: async (t) => { alarm = t; },
+      deleteAlarm: async () => { alarm = null; },
+      deleteAll: async () => { store.clear(); },
+    },
+  };
+}
+
+async function withDoGlobals(fn) {
+  const OrigPair = globalThis.WebSocketPair;
+  const OrigResponse = globalThis.Response;
+  class FakeWS {
+    constructor() { this.sent = []; this.closed = false; this.closeCode = null; this.closeReason = null; this._att = null; }
+    serializeAttachment(v) { this._att = v; }
+    deserializeAttachment() { return this._att; }
+    send(msg) { this.sent.push(typeof msg === 'string' ? JSON.parse(msg) : msg); }
+    close(code, reason) { if (this.closed) return; this.closed = true; this.closeCode = code; this.closeReason = reason; }
+  }
+  globalThis.WebSocketPair = function WebSocketPair() { return [new FakeWS(), new FakeWS()]; };
+  globalThis.Response = function Response(body, init) {
+    if (init && init.status === 101) return { status: 101, webSocket: init.webSocket };
+    return new OrigResponse(body, init);
+  };
+  Object.setPrototypeOf(globalThis.Response, OrigResponse);
+  globalThis.Response.json = OrigResponse.json.bind(OrigResponse);
+  try { return await fn(); }
+  finally { globalThis.WebSocketPair = OrigPair; globalThis.Response = OrigResponse; }
+}
+
+test('PR-0C: GameRoom, Matchmaker, and /api/rt/match-check keep active tr=1 trial sessions alive until trial_until/px expires', async () => {
+  const db = d1();
+  const baseMs = Date.now();
+  const futurePx = Math.floor(baseMs / 1000) + 300;
+  db.sql.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run('login_tr', 'u_trial', baseMs, baseMs + DAY);
+  db.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, trial, trial_until, started_at, last_beat_at, login_id) VALUES ('ps_tr', 'gamea1', 1, 'live', 'u_trial', 'player', 1, ?, ?, ?, 'login_tr')")
+    .run(futurePx * 1000, baseMs, baseMs);
+
+  // Direct bindingProblem check for tr=1 vs tr=0
+  assert.equal(await bindingProblem(db, { g: 'gamea1', e: 'live', u: 'u_trial', k: 'player', s: 'ps_tr', tr: 1 }, baseMs), null);
+  assert.equal((await bindingProblem(db, { g: 'gamea1', e: 'live', u: 'u_trial', k: 'player', s: 'ps_tr' }, baseMs))?.reason, 'unknown');
+
+  const rtEnv = { DB: db, SESSION_SECRET: 'test-secret' };
+  const app = new Hono().route('/api/rt', rt);
+  app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
+  const key = await storeKey(rtEnv, 'gamea1', 'live');
+  const matchCheck = async (players) => {
+    const r = await app.request('https://platform.example/api/rt/match-check', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-gcp-game': 'gamea1', 'x-gcp-env': 'live', 'x-gcp-key': key },
+      body: JSON.stringify({ match: 'm_tr', players }),
+    }, rtEnv);
+    assert.equal(r.status, 200);
+    return r.json();
+  };
+
+  // 1) /api/rt/match-check: valid trial_until/px passes; expired px or missing tr is ended
+  assert.deepEqual(await matchCheck([{ u: 'u_trial', s: 'ps_tr', k: 'player', tr: 1, px: futurePx }]), { ended: [] });
+  assert.deepEqual(await matchCheck([{ u: 'u_trial', s: 'ps_tr', k: 'player', tr: 1, px: Math.floor(baseMs / 1000) - 5 }]), { ended: ['u_trial'] });
+  assert.deepEqual(await matchCheck([{ u: 'u_trial', s: 'ps_tr', k: 'player', tr: 0, px: futurePx }]), { ended: ['u_trial'] });
+
+  // 2) GameRoom periodic re-check (alarm): stays open while px is valid, kicks when px expires
+  await withDoGlobals(async () => {
+    const ctx = makeDoCtx();
+    const room = new GameRoom(ctx, { DB: db });
+    const res = await room.fetch(new Request(`https://room.test/?uid=u_trial&name=Trial&cap=8&g=gamea1&e=live&r=r1&s=ps_tr&k=player&x=${futurePx}&tr=1`, {
+      headers: { upgrade: 'websocket' },
+    }));
+    assert.equal(res.status, 101);
+    const ws = ctx.sockets[0];
+
+    await room.alarm();
+    assert.equal(ws.closed, false, 'GameRoom keeps active tr=1 trial socket open');
+    assert.equal(ws.sent.some((m) => m.code === 'session_ended'), false);
+
+    // Advance clock past px -> GameRoom kicks with 4001 session_ended
+    const realNow = Date.now;
+    Date.now = () => (futurePx + 5) * 1000;
+    try { await room.alarm(); } finally { Date.now = realNow; }
+    assert.equal(ws.closed, true);
+    assert.equal(ws.closeCode, 4001);
+    assert.ok(ws.sent.some((m) => m.t === 'error' && m.code === 'session_ended'));
+  });
+
+  // 3) Matchmaker periodic re-check (alarm): stays open while px is valid, kicks when px expires
+  await withDoGlobals(async () => {
+    const ctx = makeDoCtx();
+    const mm = new Matchmaker(ctx, { DB: db, SESSION_SECRET: 'test-secret' });
+    const seat = { u: 'u_trial', n: 'Trial', s: 'ps_tr', k: 'player', px: futurePx, tr: true, g: 'gamea1', e: 'live', q: 'duel', size: 2, min: 2, teams: 1, mode: '', code: null, region: 'weur', rating: 1000, at: 0 };
+    const res = await mm.fetch(new Request(`https://mm.test/?seat=${encodeURIComponent(JSON.stringify(seat))}`, {
+      headers: { upgrade: 'websocket' },
+    }));
+    assert.equal(res.status, 101);
+    const ws = ctx.sockets[0];
+
+    // Force recheck window in storage and run alarm while px is still valid
+    await ctx.storage.put('recheck', 0);
+    await mm.alarm();
+    assert.equal(ws.closed, false, 'Matchmaker keeps active tr=1 trial seat queued');
+    assert.equal(ws.sent.some((m) => m.code === 'session_ended'), false);
+
+    // Advance clock past px and force recheck -> Matchmaker kicks with 4001 session_ended
+    const realNow = Date.now;
+    Date.now = () => (futurePx + 5) * 1000;
+    try {
+      await ctx.storage.put('recheck', 0);
+      await mm.alarm();
+    } finally { Date.now = realNow; }
+    assert.equal(ws.closed, true);
+    assert.equal(ws.closeCode, 4001);
+    assert.ok(ws.sent.some((m) => m.t === 'error' && m.code === 'session_ended'));
+  });
+});
+
+test('PR-0C Gate 2: paid (tr=0) stays alive, and mid-trial purchase keeps active tr=1 session bound until px expires', async () => {
+  const db = d1();
+  const baseMs = Date.now();
+  const futurePx = Math.floor(baseMs / 1000) + 300;
+  db.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_paid', 'p@x.test', 'Paid', '', 'user', 'active', 0), ('u_mid', 'm@x.test', 'Mid', '', 'user', 'active', 0)").run();
+  db.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, trial_minutes, created_at, updated_at) VALUES ('gamea1', 'u_maker', 'alpha', 'Alpha', 'live', 500, 10, 0, 0)").run();
+  db.sql.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?), (?, ?, ?, ?)').run('login_p', 'u_paid', baseMs, baseMs + DAY, 'login_m', 'u_mid', baseMs, baseMs + DAY);
+  db.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, trial, trial_until, started_at, last_beat_at, login_id) VALUES ('ps_paid', 'gamea1', 1, 'live', 'u_paid', 'player', 0, NULL, ?, ?, 'login_p'), ('ps_mid', 'gamea1', 1, 'live', 'u_mid', 'player', 1, ?, ?, ?, 'login_m')")
+    .run(baseMs, baseMs, futurePx * 1000, baseMs, baseMs);
+  // u_mid bought the game mid-trial; plays.trial remains 1 on the active trial row
+  db.sql.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at) VALUES ('pur_p', 'u_paid', 'gamea1', 'u_maker', 500, 50, 450, 'stripe', 'cs_p', 'paid', 0), ('pur_m', 'u_mid', 'gamea1', 'u_maker', 500, 50, 450, 'stripe', 'cs_m', 'paid', ?)").run(baseMs + 1000);
+
+  const rtEnv = { DB: db, SESSION_SECRET: 'test-secret' };
+  const app = new Hono().route('/api/rt', rt);
+  app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
+  const key = await storeKey(rtEnv, 'gamea1', 'live');
+  const matchCheck = async (players) => {
+    const r = await app.request('https://platform.example/api/rt/match-check', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-gcp-game': 'gamea1', 'x-gcp-env': 'live', 'x-gcp-key': key },
+      body: JSON.stringify({ match: 'm_mid', players }),
+    }, rtEnv);
+    assert.equal(r.status, 200);
+    return r.json();
+  };
+
+  assert.deepEqual(await matchCheck([
+    { u: 'u_paid', s: 'ps_paid', k: 'player', tr: 0, px: futurePx },
+    { u: 'u_mid', s: 'ps_mid', k: 'player', tr: 1, px: futurePx },
+  ]), { ended: [] });
+
+  await withDoGlobals(async () => {
+    const ctx = makeDoCtx();
+    const room = new GameRoom(ctx, { DB: db });
+    await room.fetch(new Request(`https://room.test/?uid=u_paid&name=Paid&cap=8&g=gamea1&e=live&r=r2&s=ps_paid&k=player&x=${futurePx}`, { headers: { upgrade: 'websocket' } }));
+    await room.fetch(new Request(`https://room.test/?uid=u_mid&name=Mid&cap=8&g=gamea1&e=live&r=r2&s=ps_mid&k=player&x=${futurePx}&tr=1`, { headers: { upgrade: 'websocket' } }));
+    await room.alarm();
+    assert.equal(ctx.sockets[0].closed, false, 'tr=0 paid player stays connected');
+    assert.equal(ctx.sockets[1].closed, false, 'tr=1 mid-trial purchaser stays connected while px is valid');
+  });
+});
+
+test('PR-0C Gate 2: POST /api/rt/renew allows owner and buyer on owners_only=1 offline game, and blocks non-owner & live_version IS NULL', async () => {
+  const db = d1();
+  const baseMs = Date.now(), exp = Math.floor(baseMs / 1000) + 60;
+  db.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_cre', 'c@x.test', 'Creator', '', 'user', 'active', 0), ('u_buy', 'b@x.test', 'Buyer', '', 'user', 'active', 0), ('u_other', 'o@x.test', 'Other', '', 'user', 'active', 0)").run();
+  db.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, owners_only, copyright_hold, live_version, created_at, updated_at) VALUES ('goffr001', 'u_cre', 'off-renew', 'Off Renew', 'offline', 500, 1, NULL, 1, 0, 0)").run();
+  db.sql.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?), (?, ?, ?, ?), (?, ?, ?, ?)').run('l_cre', 'u_cre', baseMs, baseMs + DAY, 'l_buy', 'u_buy', baseMs, baseMs + DAY, 'l_oth', 'u_other', baseMs, baseMs + DAY);
+  db.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, trial, started_at, last_beat_at, login_id) VALUES ('ps_cre', 'goffr001', 1, 'live', 'u_cre', 'owner', 0, ?, ?, 'l_cre'), ('ps_buy', 'goffr001', 1, 'live', 'u_buy', 'player', 0, ?, ?, 'l_buy'), ('ps_oth', 'goffr001', 1, 'live', 'u_other', 'player', 0, ?, ?, 'l_oth')").run(baseMs, baseMs, baseMs, baseMs, baseMs, baseMs);
+  db.sql.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at) VALUES ('pur_r', 'u_buy', 'goffr001', 'u_cre', 500, 50, 450, 'stripe', 'cs_r', 'paid', 0)").run();
+
+  const rtEnv = { DB: db, SESSION_SECRET: 'test-secret' };
+  const app = new Hono().route('/api/rt', rt);
+  app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
+  const pk = await playKey(rtEnv, 'goffr001', 'live');
+  const renew = async (u, k, s) => {
+    const t = await signPlayToken({ g: 'goffr001', e: 'live', u, n: u, k, s, x: exp }, pk);
+    return app.request('https://platform.example/api/rt/renew', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ t }),
+    }, rtEnv);
+  };
+
+  // Owner (k='owner') and buyer (k='player') renew successfully
+  const rCre = await renew('u_cre', 'owner', 'ps_cre');
+  assert.equal(rCre.status, 200);
+  assert.ok((await rCre.json()).token, 'creator receives renewed token for own owners_only=1 offline game');
+
+  const rBuy = await renew('u_buy', 'player', 'ps_buy');
+  assert.equal(rBuy.status, 200);
+  assert.ok((await rBuy.json()).token, 'buyer receives renewed token for owners_only=1 offline game');
+
+  // Non-owner is rejected (409 offline)
+  const rOth = await renew('u_other', 'player', 'ps_oth');
+  assert.equal(rOth.status, 409);
+
+  // When live_version IS NULL, both creator and buyer are rejected (409 offline)
+  db.sql.prepare("UPDATE projects SET live_version = NULL WHERE id = 'goffr001'").run();
+  assert.equal((await renew('u_cre', 'owner', 'ps_cre')).status, 409);
+  assert.equal((await renew('u_buy', 'player', 'ps_buy')).status, 409);
 });

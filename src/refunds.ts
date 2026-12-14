@@ -614,18 +614,27 @@ export async function requestRefund(env: Env, s: RefundSettings, userId: string,
 export async function notifyRefundDecision(env: Env, id: string, origin?: string): Promise<boolean> {
   const t = now();
   const c = await env.DB.prepare(`UPDATE refund_requests SET notice_sent = CASE WHEN notified_at IS NULL THEN 0 ELSE notice_sent END, notified_at = ?1
-      WHERE id = ?2 AND status IN ('refunded', 'denied') AND (notified_at IS NULL OR (notified_at < ?3 AND notice_sent < 3 AND notice_attempts < ?4))`).bind(t, id, t - NOTICE_RETRY_MS, NOTICE_TRIES).run();
+      WHERE id = ?2 AND status IN ('refunded', 'denied') AND (notified_at IS NULL OR (notified_at < ?3 AND notice_sent < (CASE WHEN status = 'refunded' AND origin = 'removal' AND EXISTS (SELECT 1 FROM purchases p WHERE p.id = purchase_id AND p.gifted_by IS NOT NULL) THEN 7 ELSE 3 END) AND notice_attempts < ?4))`).bind(t, id, t - NOTICE_RETRY_MS, NOTICE_TRIES).run();
   if (!c.meta.changes) return false;
-  const q = await env.DB.prepare(`SELECT q.status, q.notice_sent, b.email AS buyer, o.email AS creator FROM refund_requests q LEFT JOIN users b ON b.id = q.user_id LEFT JOIN users o ON o.id = q.owner_id WHERE q.id = ?`).bind(id)
-    .first<{ status: string; notice_sent: number; buyer: string | null; creator: string | null }>();
+  const q = await env.DB.prepare(`SELECT q.status, q.origin, q.notice_sent, p.gifted_by, b.email AS buyer, o.email AS creator, payer.email AS payer
+      FROM refund_requests q LEFT JOIN purchases p ON p.id = q.purchase_id LEFT JOIN users b ON b.id = q.user_id LEFT JOIN users o ON o.id = q.owner_id LEFT JOIN users payer ON payer.id = p.gifted_by WHERE q.id = ?`).bind(id)
+    .first<{ status: string; origin: string | null; notice_sent: number; gifted_by: string | null; buyer: string | null; creator: string | null; payer: string | null }>();
   if (!q) return false;
-  // a mail with no one to send it to counts as sent
-  let sent = (q.notice_sent || 0) | (q.buyer ? 0 : 1) | (q.status === 'refunded' && q.creator ? 0 : 2);
+  const hasPayer = !!(q.gifted_by && q.origin === 'removal' && q.status === 'refunded');
+  const mailable = (e: string | null) => !!e && !e.endsWith('.invalid');
+  // a mail with no one to send it to counts as sent (1 = buyer/recipient, 2 = creator, 4 = gift payer)
+  let sent = (q.notice_sent || 0) | (mailable(q.buyer) ? 0 : 1) | (q.status === 'refunded' && mailable(q.creator) ? 0 : 2) | (hasPayer ? (mailable(q.payer) ? 0 : 4) : 0);
   const was = sent;
-  const [b, o] = await Promise.all([!(sent & 1) ? refundDecidedMail(env, id, origin).catch(() => false) : false, !(sent & 2) ? saleRefundedMail(env, id, origin).catch(() => false) : false]);
+  const [b, o, p] = await Promise.all([
+    !(sent & 1) ? refundDecidedMail(env, id, origin, 'buyer').catch(() => false) : false,
+    !(sent & 2) ? saleRefundedMail(env, id, origin).catch(() => false) : false,
+    hasPayer && !(sent & 4) ? refundDecidedMail(env, id, origin, 'payer').catch(() => false) : false,
+  ]);
   if (b) sent |= 1;
   if (o) sent |= 2;
-  await env.DB.prepare('UPDATE refund_requests SET notice_sent = ?, notice_attempts = notice_attempts + ? WHERE id = ? AND notified_at = ?').bind(sent, sent === 3 ? 0 : 1, id, t).run();
+  if (p) sent |= 4;
+  const allSent = hasPayer ? 7 : 3;
+  await env.DB.prepare('UPDATE refund_requests SET notice_sent = ?, notice_attempts = notice_attempts + ? WHERE id = ? AND notified_at = ?').bind(sent, sent === allSent ? 0 : 1, id, t).run();
   return sent !== was;
 }
 const NOTICE_RETRY_MS = 10 * 60_000, NOTICE_TRIES = 8;
@@ -636,7 +645,7 @@ export async function refundNoticesDue(env: Env, max = 20): Promise<number> {
   const old = now() - NOTICE_RETRY_MS;
   const rows = (await env.DB.prepare(`SELECT q.id FROM refund_requests q JOIN purchases p ON p.id = q.purchase_id
       WHERE (q.status = 'denied' OR (q.status = 'refunded' AND p.provider = 'stripe'))
-        AND ((q.notified_at IS NULL AND COALESCE(q.decided_at, q.created_at) < ?1) OR (q.notified_at < ?1 AND q.notice_sent < 3 AND q.notice_attempts < ?3))
+        AND ((q.notified_at IS NULL AND COALESCE(q.decided_at, q.created_at) < ?1) OR (q.notified_at < ?1 AND q.notice_sent < (CASE WHEN q.status = 'refunded' AND q.origin = 'removal' AND p.gifted_by IS NOT NULL THEN 7 ELSE 3 END) AND q.notice_attempts < ?3))
       ORDER BY q.decided_at LIMIT ?2`).bind(old, max, NOTICE_TRIES).all<{ id: string }>()).results;
   let n = 0;
   for (const r of rows) if (await notifyRefundDecision(env, r.id)) n++;
@@ -678,10 +687,10 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
     throw notFound();
   }
   if (p.status !== 'paid' && p.status !== 'won_duplicate') throw new AppError(400, 'Already refunded.', 'bad_request');
-  // gifts are final for everyone; a refund that the law requires is made in the Stripe Dashboard, whose webhook takes the
-  // game back and the creator's credit like any refund
+  // gifts are final except on a violation takedown (source === 'removal', owner decision D4); a voluntary refund that
+  // the law requires is made in the Stripe Dashboard, whose webhook takes the game back and the creator's credit like any refund
   if (p.gifted_by && as === 'creator') throw new AppError(409, 'Gifted games are non-refundable.', 'gift_non_refundable');
-  if (p.gifted_by) throw new AppError(409, 'Gifted games are non-refundable. If a refund is required by law, refund the payment in the Stripe Dashboard: access and the creator\'s credit follow it.', 'gift_non_refundable');
+  if (p.gifted_by && source !== 'removal') throw new AppError(409, 'Gifted games are non-refundable. If a refund is required by law, refund the payment in the Stripe Dashboard: access and the creator\'s credit follow it.', 'gift_non_refundable');
   await refusedWhileDisputed(env, p);
   const open = await env.DB.prepare(`SELECT id FROM refund_requests WHERE purchase_id = ? AND ${claimable()}`).bind(p.id).first<{ id: string }>();
   let id = open?.id;
@@ -772,8 +781,9 @@ export async function setRefundReview(env: Env, userId: string, on: boolean): Pr
 }
 
 /**
- * Refunds the buyers of games the platform removed (audit H6), up to `max` purchases a run: every paid purchase that is
- * not a gift, as an admin refund (the buyer and the creator are emailed). A game is done once none is left.
+ * Refunds the buyers of games the platform removed (audit H6), up to `max` purchases a run: every paid purchase (including
+ * gifts, refunding the gift payer on violation takedowns per owner decision D4), as a removal refund (the buyer/payer
+ * and the creator are emailed). A game is done once none is left.
  */
 export async function removalRefunds(env: Env, pay: RefundPay = stripePay(env), max = 40, origin?: string): Promise<number> {
   // one run at a time (an overlapping cron run does nothing); each refund is also claimed on its own (settleRefund)
@@ -795,12 +805,12 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
   // The game stays on the list until those finish too (`open`), so a refund that fails later is sent again from here.
   // a removal for infringing, illegal or fraudulent content refunds the purchases of its last 60 days only (owner
   // decision 2026-12-13, projects.removal_refund_since); other removals every purchase
-  const open = "p.status = 'paid' AND p.gifted_by IS NULL AND p.provider = 'stripe' AND p.price_cents > 0 AND p.refund_job_attempts < ?2 AND p.created_at >= COALESCE((SELECT g2.removal_refund_since FROM projects g2 WHERE g2.id = p.project_id), 0)"
+  const open = "p.status = 'paid' AND p.provider = 'stripe' AND p.price_cents > 0 AND p.refund_job_attempts < ?2 AND p.created_at >= COALESCE((SELECT g2.removal_refund_since FROM projects g2 WHERE g2.id = p.project_id), 0)"
     // and made before the takedown (risk review v1, P0-03): a buyer of a fixed version that came back is never refunded
     // by the old takedown's job
     + " AND p.created_at <= COALESCE((SELECT g2.takedown_at FROM projects g2 WHERE g2.id = p.project_id), p.created_at)"
-    // a takedown does not refund a buyer who broke the rules themselves (a suspended account; src/takedown.ts)
-    + " AND NOT (EXISTS (SELECT 1 FROM projects g3 WHERE g3.id = p.project_id AND g3.takedown_category IS NOT NULL) AND EXISTS (SELECT 1 FROM users bu WHERE bu.id = p.user_id AND bu.status = 'suspended'))";
+    // a takedown does not refund a buyer who broke the rules themselves (for a gift, the payer; a suspended account; src/takedown.ts)
+    + " AND NOT (EXISTS (SELECT 1 FROM projects g3 WHERE g3.id = p.project_id AND g3.takedown_category IS NOT NULL) AND EXISTS (SELECT 1 FROM users bu WHERE bu.id = COALESCE(p.gifted_by, p.user_id) AND bu.status = 'suspended'))";
   const due = `${open} AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.status = 'refunding' AND q.refund_ref IS NOT NULL)`;
   // the payment fees of takedown refunds are the platform's: any charged before that rule are given back (src/takedown.ts)
   await returnTakedownFees(env).catch((e) => console.error('takedown fee give-back failed; tried again next run', String(e)));

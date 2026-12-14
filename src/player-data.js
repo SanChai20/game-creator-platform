@@ -201,7 +201,7 @@ export async function continueList(db, owner, { limit = 12, offset = 0, q = '' }
   const searchSql = like
     ? " AND (p.title LIKE ?4 ESCAPE '\\' OR p.slug LIKE ?4 ESCAPE '\\' OR p.tagline LIKE ?4 ESCAPE '\\' OR (p.listing_i18n != '{}' AND EXISTS (SELECT 1 FROM json_each(p.listing_i18n) j WHERE json_extract(j.value, '$.title') LIKE ?4 ESCAPE '\\' OR json_extract(j.value, '$.tagline') LIKE ?4 ESCAPE '\\')))"
     : '';
-  const where = "pg.user_id = ?1 AND p.status = 'live' AND (pg.continue_hidden_at IS NULL OR pg.last_at > pg.continue_hidden_at)";
+  const where = "pg.user_id = ?1 AND (p.status = 'live' OR (p.status = 'offline' AND p.owners_only = 1 AND p.live_version IS NOT NULL AND p.copyright_hold IS NULL AND (p.owner_id = pg.user_id OR EXISTS (SELECT 1 FROM purchases b WHERE b.user_id = pg.user_id AND b.project_id = p.id AND b.status = 'paid')))) AND (pg.continue_hidden_at IS NULL OR pg.last_at > pg.continue_hidden_at)";
   const listSql = `SELECT pg.project_id, pg.first_at, pg.last_at, pg.sessions, pg.seconds, pg.resume,
       (SELECT MAX(updated_at) FROM saves s WHERE s.project_id = pg.project_id AND s.user_id = pg.user_id) AS saved_at,
       (p.price_cents = 0 OR p.owner_id = pg.user_id OR EXISTS (SELECT 1 FROM purchases b WHERE b.user_id = pg.user_id AND b.project_id = p.id AND b.status = 'paid')) AS owned

@@ -96,7 +96,7 @@ export class Matchmaker extends DurableObject<Env> {
       for (const { ws, s } of this.seats()) {
         let reason: string | null = null;
         if (s.tr && s.px && now / 1000 > s.px) reason = 'The free trial is over.';
-        else { const p = await bindingProblem(this.env.DB, { g: s.g, e: s.e, u: s.u, k: s.k, s: s.s }, now).catch(() => null); if (p) reason = p.message; }
+        else { const p = await bindingProblem(this.env.DB, { g: s.g, e: s.e, u: s.u, k: s.k, s: s.s, tr: s.tr ? 1 : 0 }, now).catch(() => null); if (p) reason = p.message; }
         if (reason) { ws.serializeAttachment(null); this.send(ws, { t: 'error', code: 'session_ended', message: reason }); try { ws.close(4001, 'Session ended'); } catch { /* closed */ } }
       }
     }

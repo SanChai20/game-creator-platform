@@ -32,10 +32,10 @@ type Entry = { at: number; game: HostedGame | null };
 const cache = new Map<string, Entry>();
 const MAX_CACHED = 2000;
 
-/** The version a game environment serves now: the live version of a live game, or the preview version. */
-export function servedVersion(p: Pick<Project, 'status' | 'live_version' | 'preview_version'>, e: 'preview' | 'live'): number | null {
+/** The version a game environment serves now: the live version of a live (or owners-only offline) game, or the preview version. */
+export function servedVersion(p: Pick<Project, 'status' | 'live_version' | 'preview_version' | 'owners_only' | 'copyright_hold'>, e: 'preview' | 'live'): number | null {
   if (p.status === 'removed') return null;
-  return e === 'live' ? (p.status === 'live' ? p.live_version : null) : p.preview_version;
+  return e === 'live' ? ((p.status === 'live' || (p.status === 'offline' && !!p.owners_only && !p.copyright_hold)) ? p.live_version : null) : p.preview_version;
 }
 
 /** The server-side modules of a version (server/ and shared/ .js files): what a Dynamic Worker for it is built from. */

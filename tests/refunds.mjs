@@ -471,3 +471,63 @@ test('PR-0A: adminRefund succeeds on won_duplicate without decrementing projects
   assert.equal(env.DB.sql.prepare('SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE ref = ?').get(p1.id).n, 0);
   for (const x of env.DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(x.s, 0, x.entry);
 });
+
+// ---- PR-0C: gift takedown refunds & independent payer/recipient notification delivery -------------------------------
+test('PR-0C: gift takedown refunds still email the payer when recipient deleted their account, and retry missing notices independently', async () => {
+  const { removalRefunds, refundNoticesDue } = await import('../src/refunds.ts');
+  const { takedownGame } = await import('../src/takedown.ts');
+  const VENDOR = /\b(Stripe|Wise|Radar|Didit|TaxBandits)\b/i;
+
+  // 1) Recipient deleted account before removalRefunds: payer still gets refunded and emailed
+  {
+    const { env } = await world(), pay = stubPay();
+    const sent = [];
+    env.EMAIL = { send: async (m) => { sent.push(m); } };
+    env.PUBLIC_ORIGIN = 'https://hearthcade.test';
+    env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_payer', 'payer@x.test', 'Payer', '', 'user', 'active', 0), ('u_rcpt', 'rcpt@x.test', 'Rcpt', '', 'user', 'active', 0)").run();
+    await recordPurchase(env, SALE, { userId: 'u_rcpt', projectId: 'g2', ownerId: 'u_maker', title: 'Game h', priceCents: 1000, provider: 'stripe', providerRef: 'cs_gift_del', paymentIntent: 'pi_gift_del', giftedBy: 'u_payer' });
+    const pur = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_gift_del'").get();
+    await assert.rejects(requestRefund(env, S, 'u_rcpt', pur.id, '', pay), (e) => e.status === 409 && e.code === 'gift_non_refundable');
+
+    // Recipient deletes their account
+    env.DB.sql.prepare("DELETE FROM users WHERE id = 'u_rcpt'").run();
+    const g2 = env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g2'").get();
+    await takedownGame(env, g2, 'fraud', 'scam', 'admin', async () => 0);
+    assert.equal(await removalRefunds(env, pay, 40, 'https://hearthcade.test'), 1);
+    assert.deepEqual(pay.calls.refunds, [{ pi: 'pi_gift_del', purchaseId: pur.id }]);
+    assert.ok(sent.some((m) => m.to === 'payer@x.test' && /£10\.00/.test(m.subject)), 'payer still emailed when recipient deleted account');
+    assert.ok(sent.some((m) => m.to === 'm@x.test'), 'creator still emailed');
+    for (const m of sent) {
+      assert.doesNotMatch(m.subject, VENDOR);
+      assert.doesNotMatch(m.text, VENDOR);
+      assert.doesNotMatch(m.html, VENDOR);
+    }
+  }
+
+  // 2) Partial mail failure: recipient send fails first, payer & creator succeed -> retry sends ONLY recipient mail
+  {
+    const { env } = await world(), pay = stubPay();
+    const sent = [];
+    let failRcpt = true;
+    env.EMAIL = {
+      send: async (m) => {
+        if (failRcpt && m.to === 'rcpt2@x.test') throw new Error('transient smtp error');
+        sent.push(m);
+      },
+    };
+    env.PUBLIC_ORIGIN = 'https://hearthcade.test';
+    env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_payer2', 'payer2@x.test', 'Payer2', '', 'user', 'active', 0), ('u_rcpt2', 'rcpt2@x.test', 'Rcpt2', '', 'user', 'active', 0)").run();
+    await recordPurchase(env, SALE, { userId: 'u_rcpt2', projectId: 'g3', ownerId: 'u_maker', title: 'Game i', priceCents: 1000, provider: 'stripe', providerRef: 'cs_gift_retry', paymentIntent: 'pi_gift_retry', giftedBy: 'u_payer2' });
+    const g3 = env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g3'").get();
+    await takedownGame(env, g3, 'broken', 'broken', 'admin', async () => 0);
+    await removalRefunds(env, pay, 40, 'https://hearthcade.test');
+
+    assert.deepEqual(sent.map((m) => m.to).sort(), ['m@x.test', 'payer2@x.test']);
+    // Retry sweep after transient error clears: only rcpt2@x.test should be sent
+    failRcpt = false;
+    env.DB.sql.prepare('UPDATE refund_requests SET notified_at = ?').run(Date.now() - 3600_000);
+    assert.equal(await refundNoticesDue(env), 1);
+    assert.deepEqual(sent.map((m) => m.to).sort(), ['m@x.test', 'payer2@x.test', 'rcpt2@x.test']);
+    assert.equal(await refundNoticesDue(env), 0, 'all 3 notices marked complete');
+  }
+});

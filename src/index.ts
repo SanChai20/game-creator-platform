@@ -281,7 +281,7 @@ app.all('/__game/:pid/:env/*', async (c) => {
     get: () => ({
       fetch: async (req: Request) => {
         const p = await getProject(env, route.pid);
-        const n = p && (route.env === 'live' ? (p.status === 'live' ? p.live_version : null) : p.preview_version);
+        const n = p && p.status !== 'removed' ? (route.env === 'live' ? ((p.status === 'live' || (p.status === 'offline' && !!p.owners_only && !p.copyright_hold)) ? p.live_version : null) : p.preview_version) : null;
         const v = p && n ? await getVersion(env, p.id, n) : null;
         if (!p || !v) throw new Error(`Worker not found: ${route.script}`);
         const fake = { FILES: env.FILES, ...(await gameBindings(env, origin, p, v, route.env)) };

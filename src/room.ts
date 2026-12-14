@@ -103,7 +103,7 @@ export class GameRoom extends DurableObject<Env> {
       let reason: string | null = null;
       if (p.tr && p.x && t / 1000 > p.x) reason = 'The free trial is over.';
       else {
-        const problem = await bindingProblem(this.env.DB, { g: p.g, e: p.e, u: p.uid, k: p.k || 'player', s: p.s }, t).catch(() => null);
+        const problem = await bindingProblem(this.env.DB, { g: p.g, e: p.e, u: p.uid, k: p.k || 'player', s: p.s, tr: p.tr ? 1 : 0 }, t).catch(() => null);
         if (problem) reason = problem.message;
       }
       if (reason) { this.send(ws, { t: 'error', code: 'session_ended', message: reason }); try { ws.close(4001, 'Session ended'); } catch { /* closing */ } await this.left(ws); }
