@@ -18,7 +18,7 @@ import { AppError, notFound, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { applyDispute, journal, partialRefund, refundPurchase, restoreRefund, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
 import { withLease } from './locks';
-import { chargeTakedownFees } from './takedown';
+import { returnTakedownFees } from './takedown';
 import { moneyAlertMail, refundDecidedMail, refundFailedMail, refundReceivedMail, saleRefundedMail } from './mail';
 import { stripe } from './stripe';
 import { now, rid } from './util';
@@ -809,8 +809,8 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
     // a takedown does not refund a buyer who broke the rules themselves (a suspended account; src/takedown.ts)
     + " AND NOT (EXISTS (SELECT 1 FROM projects g3 WHERE g3.id = p.project_id AND g3.takedown_category IS NOT NULL) AND EXISTS (SELECT 1 FROM users bu WHERE bu.id = p.user_id AND bu.status = 'suspended'))";
   const due = `${open} AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.status = 'refunding' AND q.refund_ref IS NOT NULL)`;
-  // the payment fees of sales a takedown refunded are the creator's (src/takedown.ts)
-  await chargeTakedownFees(env).catch((e) => console.error('takedown fee charge failed; tried again next run', String(e)));
+  // the payment fees of takedown refunds are the platform's: any charged before that rule are given back (src/takedown.ts)
+  await returnTakedownFees(env).catch((e) => console.error('takedown fee give-back failed; tried again next run', String(e)));
   // a removed game, or one taken down for harming its buyers (src/takedown.ts), also once a fixed version is back
   const games = (await env.DB.prepare(`SELECT g.id FROM projects g WHERE (g.status = 'removed' OR g.takedown_category IS NOT NULL) AND g.removal_refunds = 1 AND (
       EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND ${due} AND (p.refund_job_retry_at IS NULL OR p.refund_job_retry_at <= ?1))

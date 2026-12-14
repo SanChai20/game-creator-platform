@@ -482,18 +482,22 @@ test('violation categories (owner decision 2026-12-13): serious removes, buyer h
   assert.match(ra, /f === 'minors' \? 'illegal' : isCategory\(category\) \? category : null/);
 });
 
-test('the payment fee of a sale a takedown refunded is charged to the creator once; a suspended buyer is not refunded', async () => {
+test('the payment fee of a takedown refund is the platform\'s: never charged, an old charge given back once; a suspended buyer is not refunded', async () => {
   const TD = await import('../src/takedown.ts');
   const env = await sale();
   env.DB.sql.exec("UPDATE purchases SET processing_cents = 35, status = 'refunded', refunded_at = 2000, created_at = 500, refund_token = 'tk1'");
   env.DB.sql.exec("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, played_seconds, bought_at, created_at, origin) SELECT 'rq_rm', id, user_id, project_id, owner_id, price_cents, 'refunded', 0, 0, 0, 'removal' FROM purchases");
   env.DB.sql.exec("UPDATE projects SET status = 'removed', takedown_category = 'fraud', takedown_at = 1000, removal_refund_since = 0");
-  assert.equal(await TD.chargeTakedownFees(env), 1);
-  assert.equal(await TD.chargeTakedownFees(env), 0, 'once');
-  assert.deepEqual(env.DB.sql.prepare("SELECT kind, amount_cents FROM creator_ledger WHERE ref LIKE 'takedown_fee:%'").all().map((r) => [r.kind, r.amount_cents]), [['adjustment', -35]]);
+  const fees = () => env.DB.sql.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE ref LIKE 'takedown_fee:%'").get().n;
+  assert.equal(await TD.returnTakedownFees(env), 0);
+  assert.equal(fees(), 0, 'nothing charged (sanchai, 2026-12-14; v7.5)');
+  // a fee charged before the rule changed comes back once, balanced in the books
+  const pid = env.DB.sql.prepare('SELECT id FROM purchases').get().id;
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'adjustment', -35, ?, 'old', 0, 0, 'gbp', ?)").run(`takedown_fee:${pid}:tk1`, `takedown_fee:${pid}:tk1`);
+  env.DB.sql.exec("INSERT INTO finance_journal (entry, ref, kind, account, amount, created_at) VALUES ('old:adjustment', 'old', 'adjustment', 'creator_payable', 35, 0), ('old:adjustment', 'old', 'adjustment', 'platform_adjustment', -35, 0)");
+  assert.equal(await TD.returnTakedownFees(env), 1);
+  assert.equal(await TD.returnTakedownFees(env), 0, 'once');
+  assert.equal(fees(), 0);
   balanced(env);
-  // a minor takedown charges nothing
-  env.DB.sql.exec("DELETE FROM creator_ledger WHERE ref LIKE 'takedown_fee:%'"); env.DB.sql.exec("UPDATE projects SET takedown_category = 'minor'");
-  assert.equal(await TD.chargeTakedownFees(env), 0);
   assert.match(src('refunds.ts'), /g3\.takedown_category IS NOT NULL\) AND EXISTS \(SELECT 1 FROM users bu WHERE bu\.id = p\.user_id AND bu\.status = 'suspended'\)/);
 });
