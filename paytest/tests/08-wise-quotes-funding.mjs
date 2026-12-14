@@ -133,7 +133,7 @@ async function creators(n, cur = 'GBP') {
 const spare = [];
 async function spareCreators(n) { const got = spare.splice(0, n); if (got.length < n) got.push(...await creators(n - got.length)); return got; }
 const request = (cr, amount = MIN) => cr.post('/api/console/payouts', { amount_pence: amount });
-const authorize = (cr, id) => cr.post(`/api/console/payouts/${id}/authorize`, {});
+const authorize = (cr, id, body = {}) => cr.post(`/api/console/payouts/${id}/authorize`, body);
 const cancel = (cr, id) => cr.post(`/api/console/payouts/${id}/cancel`, {});
 /** A quote and its authorisation through the real routes: the payout row. */
 async function authorised(cr, amount = MIN) {
@@ -211,7 +211,7 @@ try {
       check(S, 'QA3 authorising an expired EUR quote (SQL expiry) when the rate fell (new quote 3% lower): not authorised (quote_changed), waits as "reauth", nothing reserved, the lower estimate is what the creator sees',
         r.ok === true && r.result?.authorized === false && r.result?.reason === 'quote_changed' && p.status === 'reauth' && l.length === 0 && p.target_estimate < before.target_estimate && r.result?.quote?.estimated_receipt === p.target_estimate,
         { answer: r.result && { authorized: r.result.authorized, reason: r.result.reason, shown: r.result.quote?.estimated_receipt }, faults: r.faults, status: p.status, before: before.target_estimate, after: p.target_estimate, ledger: lf(l) });
-      const a = await authorize(e1, q.id), p2 = await payout(q.id), l2 = await ledger(q.id);
+      const a = await authorize(e1, q.id, { receive: p.target_estimate }), p2 = await payout(q.id), l2 = await ledger(q.id);
       check(S, 'QA3b authorising again (real route): reserved once, and the amount to receive is the lower figure the creator saw',
         a.status === 200 && p2.status === 'authorized' && l2.length === 1 && l2[0].amount_cents === -MIN && p2.min_receipt === p.target_estimate,
         { answer: a.status, status: p2.status, ledger: lf(l2), min_receipt: p2.min_receipt, lower: p.target_estimate });
@@ -236,7 +236,7 @@ try {
       check(S, `QA5a (#545) the "reauth" withdrawal carries a deadline (action_due_at, the action period of ${days} days from the run; the creator is emailed, not readable here)`,
         [xa, xb, xc].every((x) => x.action_due_at > Date.now() + 86400000 && x.action_due_at <= Date.now() + Math.max(1, days) * 86400000 + 60000),
         { due_in_hours: [xa, xb, xc].map((x) => x.action_due_at ? Math.round((x.action_due_at - Date.now()) / 3600000) : null), days });
-      const a2 = await authorize(q5a, pa.id), ya = await payout(pa.id), la2 = await ledger(pa.id), ja = await journal(pa.id);
+      const a2 = await authorize(q5a, pa.id, { receive: xa.target_estimate }), ya = await payout(pa.id), la2 = await ledger(pa.id), ja = await journal(pa.id);
       check(S, 'QA5b the creator authorises again: "authorized", still one ledger row and one reservation entry in the books; the hold and its deadline are cleared (#545)',
         a2.status === 200 && ya.status === 'authorized' && la2.length === 1 && ja.filter((x) => x.kind === 'payout_reserve').length === 2 && ya.hold_reason == null && ya.action_due_at == null,
         { answer: [a2.status, a2.json?.authorized], status: ya.status, hold: ya.hold_reason, due: ya.action_due_at, ledger: lf(la2), journal: jf(ja) });

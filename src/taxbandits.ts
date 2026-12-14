@@ -151,8 +151,22 @@ export const tb = {
 export async function webhookSignature(env: Env, timestamp: string): Promise<string> {
   return b64(await hmac(String(env.TAXBANDITS_CLIENT_SECRET), `${env.TAXBANDITS_CLIENT_ID}\n${timestamp}`));
 }
-export async function webhookValid(env: Env, signature: string | null, timestamp: string | null): Promise<boolean> {
+export function parseWebhookTimestamp(timestamp: string): number | null {
+  const raw = String(timestamp || '').trim();
+  if (!raw) return null;
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return n < 1e12 ? n * 1000 : n;
+  }
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+export async function webhookValid(env: Env, signature: string | null, timestamp: string | null, at = now()): Promise<boolean> {
   if (!taxbanditsMode(env) || !signature || !timestamp) return false;
+  const tsMs = parseWebhookTimestamp(timestamp);
+  if (tsMs == null || Math.abs(at - tsMs) > 300_000) return false;
   return safeEqual(await webhookSignature(env, timestamp), signature.trim());
 }
 

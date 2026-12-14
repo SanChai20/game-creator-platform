@@ -6,7 +6,7 @@ import { api, dateTime, t, useAct, useApp } from './lib';
 import { ask as askFirst } from './ask';
 import { Button } from './ui';
 
-export type RefundReason = 'window' | 'played' | 'refunded_before' | 'not_charged' | 'gift' | 'off' | 'denied' | 'not_paid';
+export type RefundReason = 'window' | 'played' | 'refunded_before' | 'not_charged' | 'gift' | 'off' | 'denied' | 'disputed' | 'not_paid';
 export interface RefundState {
   purchase_id: string; refundable: boolean; reasons: RefundReason[]; review: boolean; until: number;
   played_seconds: number; max_play_seconds: number; window_hours: number;
@@ -26,6 +26,7 @@ export function reasonLine(r: RefundReason, st: RefundState): string {
     case 'gift': return t('A friend gave you this game. Gifted games are non-refundable.', '这款游戏是好友赠送的。赠送的游戏不可退款。');
     case 'off': return t('Refunds are turned off on this platform right now.', '平台目前已关闭退款。');
     case 'denied': return st.request?.decision_note ? t('Your refund request was declined: {note}', '你的退款申请未获批准：{note}', { note: st.request.decision_note }) : t('Your refund request was declined.', '你的退款申请未获批准。');
+    case 'disputed': return t('This payment has an open dispute.', '这笔付款有未决争议。');
     case 'not_paid': return t('This purchase was already refunded.', '这笔购买已经退款。');
   }
 }

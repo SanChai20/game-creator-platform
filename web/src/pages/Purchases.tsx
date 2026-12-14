@@ -9,7 +9,7 @@ import { ChatDialog } from '../purchase-help-ui';
 
 const PER = 20;
 
-interface Purchase { id: string; item: 'game' | 'skill'; title: string; slug: string; price_cents: number; status: string; gift: boolean; gifted_by?: { id: string; name: string } | null; created_at: number; refunded_at: number | null; refund: RefundState | null; help?: { id: string; status: 'open' | 'escalated' | 'resolved'; last_from: string } | null }
+interface Purchase { id: string; item: 'game' | 'skill'; title: string; slug: string; price_cents: number; status: string; gift: boolean; gifted_by?: { id: string; name: string } | null; gifted_to?: { id: string; name: string } | null; takedown_refund?: boolean; created_at: number; refunded_at: number | null; refund: RefundState | null; help?: { id: string; status: 'open' | 'escalated' | 'resolved'; last_from: string } | null }
 interface Data { purchases: Purchase[]; total: number; page: number; per_page: number; pages: number; policy: { window_hours: number; max_play_minutes: number } }
 
 const PolicyRest = () => <>{t('Build skills are non-refundable.', '构建技能不可退款。')} {t('Gifts are non-refundable.', '赠送的游戏不可退款。')} <Link className="hc-link" to="/legal/refunds">{t('Refund policy', '退款政策')}</Link></>;
@@ -18,6 +18,11 @@ const filters = (): ['all' | 'paid' | 'refunded', string][] => [
   ['paid', t('Completed', '已完成')],
   ['refunded', t('Refunded', '已退款')],
 ];
+function purchaseBadge(status: string) {
+  if (status === 'dispute_won' || status === 'won_duplicate') return <StatusBadge status="paid" />;
+  if (status === 'dispute_lost') return <Badge tone="bad">{t('Payment reversed', '款项已退回')}</Badge>;
+  return <StatusBadge status={status} />;
+}
 
 function PurchasesHero({ policy }: { policy?: Parameters<typeof policyLine>[0] }) {
   // Use the default policy only as an invisible measuring line until this buyer's policy arrives.
@@ -58,21 +63,21 @@ export function Purchases() {
   const [statusF, setStatusF] = useState<'all' | 'paid' | 'refunded'>('all');
   // an email about a purchase conversation links here with ?case=<purchase id>: that purchase opens
   const [selId, setSelId] = useState<string | null>(null);
-  // the conversation with the creator about one purchase: an email about it links here with ?case=<purchase id>
+  // a purchase help link opens the conversation with ?case=<purchase id>
   const [chat, setChat] = useState<{ id: string; title: string } | null>(() => { const id = query().get('case'); return id ? { id, title: '' } : null; });
-  const { data, error, loading, reload } = useData<Data>(`/me/purchases?page=${page}&per_page=${PER}`);
+  const { data, error, loading, reload } = useData<Data>(`/me/purchases?page=${page}&per_page=${PER}${statusF !== 'all' ? `&status=${statusF}` : ''}`);
   useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
   if (error && !data) return <div className="pl-hero"><Fail error={error} retry={reload} /></div>;
   if (loading && !data) return <PurchasesSkeleton />;
   const d = data!, policy = { window_hours: d.policy.window_hours, max_play_seconds: d.policy.max_play_minutes * 60 };
-  const rows = d.purchases.filter((x) => statusF === 'all' ? true : statusF === 'refunded' ? x.status === 'refunded' : x.status !== 'refunded');
+  const rows = d.purchases.filter((x) => statusF === 'all' ? true : statusF === 'refunded' ? x.status === 'refunded' : (x.status === 'paid' || x.status === 'dispute_won' || x.status === 'won_duplicate'));
   const sel = d.purchases.find((x) => x.id === selId);
 
   return (
     <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
       <PurchasesHero policy={policy} />
 
-      {!d.total && !d.purchases.length ? (
+      {statusF === 'all' && !d.total && !d.purchases.length ? (
         <EmptyState icon={<Icon kind="ticket" />} title={t('No purchases yet', '还没有购买记录')} action={<Button to="/" variant="ink">{t('Find a game', '去找游戏')}</Button>}>
           {t('Games and build skills you buy are listed here, with their refunds.', '你购买的游戏和构建技能会列在这里，退款也在这里办理。')}
         </EmptyState>
@@ -83,7 +88,7 @@ export function Purchases() {
               wrap
               label={t('Filter transactions', '筛选交易')}
               value={statusF}
-              onChange={(v) => { setStatusF(v); setSelId(null); }}
+              onChange={(v) => { setStatusF(v); setPage(1); setSelId(null); }}
               options={filters()}
             />
           </div>
@@ -97,11 +102,11 @@ export function Purchases() {
                   <small>
                     {date(x.created_at)}
                     {x.item === 'skill' ? ` · ${t('Build skill', '构建技能')}` : ''}
-                    {x.gifted_by ? ` · ${t('Gift from {name}', '来自 {name} 的礼物', { name: x.gifted_by.name })}` : ''}
+                    {x.gifted_by ? ` · ${t('Gift from {name}', '来自 {name} 的礼物', { name: x.gifted_by.name })}` : x.gifted_to ? ` · ${t('To {name}', '送给 {name}', { name: x.gifted_to.name })}` : ''}
                   </small>
                 </div>
-                {x.help && x.help.status !== 'resolved' && x.help.last_from !== 'buyer' ? <Badge tone="info">{t('New reply', '新回复')}</Badge> : <StatusBadge status={x.status === 'dispute_won' ? 'paid' : x.status} />}
-                <span className="amt">{x.gift ? t('Gift', '礼物') : (x.status === 'refunded' ? `-${price(x.price_cents)}` : price(x.price_cents))}</span>
+                {x.help && x.help.status !== 'resolved' && x.help.last_from !== 'buyer' ? <Badge tone="info">{t('New reply', '新回复')}</Badge> : purchaseBadge(x.status)}
+                <span className="amt">{x.takedown_refund ? `-${price(x.price_cents)}` : x.gift ? t('Gift', '礼物') : (x.status === 'refunded' || x.status === 'dispute_lost' ? `-${price(x.price_cents)}` : price(x.price_cents))}</span>
               </button>
             ))}
           </div>
@@ -116,21 +121,23 @@ export function Purchases() {
             <Modal title={<span className="pl-dialog-title">{sel.title}</span>} onClose={() => setSelId(null)}>
               <div className="hc-col" style={{ gap: 20 }}>
                 {sel.gifted_by && <p className="hc-mute hc-small">{t('Gift from {name}', '来自 {name} 的礼物', { name: sel.gifted_by.name })}</p>}
+                {sel.gifted_to && <p className="hc-mute hc-small">{t('To {name}', '送给 {name}', { name: sel.gifted_to.name })}</p>}
                 <dl className="pl-facts">
                   <div><dt>{t('Order ID', '订单编号')}</dt><dd className="hc-code">{sel.id.slice(0, 14)}</dd></div>
-                  <div><dt>{t('Amount', '支付金额')}</dt><dd>{sel.gift ? t('Gift', '礼物') : price(sel.price_cents)}</dd></div>
-                  <div><dt>{t('Status', '状态')}</dt><dd><StatusBadge status={sel.status === 'dispute_won' ? 'paid' : sel.status} /></dd></div>
+                  <div><dt>{t('Amount', '支付金额')}</dt><dd>{sel.takedown_refund ? price(sel.price_cents) : sel.gift ? t('Gift', '礼物') : price(sel.price_cents)}</dd></div>
+                  <div><dt>{t('Status', '状态')}</dt><dd>{purchaseBadge(sel.status)}</dd></div>
                   <div><dt>{t('Date', '日期')}</dt><dd>{date(sel.created_at)}</dd></div>
                   {sel.refunded_at && <div><dt>{t('Refunded', '退款时间')}</dt><dd>{date(sel.refunded_at)}</dd></div>}
                 </dl>
                 {sel.item === 'skill' ? <span className="hc-small">{t('Non-refundable', '不可退款')}</span>
+                  : sel.status === 'dispute_lost' ? <span className="hc-small hc-mute">{t('This payment was reversed through your card issuer, so access was removed.', '该笔付款已通过发卡行退回，因此已移除访问权限。')}</span>
                   : sel.status === 'refunded' ? (sel.refunded_at && Date.now() - sel.refunded_at < 14 * 86400000 ? <span className="hc-small">{TIMELINE()}</span> : null)
                   : sel.refund ? <RefundBox st={sel.refund} title={sel.title} onDone={reload} compact /> : null}
-                {!sel.gifted_by && (
+                {!sel.gifted_by && !sel.gifted_to && (
                   <div className="hc-row wrapx" style={{ gap: 8 }}>
-                    <span className="hc-small hc-mute" style={{ flex: 1 }}>{sel.help ? t('Your conversation with the creator', '你与创作者的对话') : t('A problem with this purchase?', '这笔购买有问题？')}</span>
+                    <span className="hc-small hc-mute" style={{ flex: 1 }}>{sel.help ? t('Your purchase help', '订单帮助') : t('A problem with this purchase?', '这笔购买有问题？')}</span>
                     <Button size="sm" onClick={() => { setChat({ id: sel.id, title: sel.title }); setSelId(null); }}>
-                      <Icon kind="send" />{sel.help ? (sel.help.status !== 'resolved' && sel.help.last_from !== 'buyer' ? t('Open conversation · new reply', '打开对话 · 有新回复') : t('Open conversation', '打开对话')) : t('Contact the creator', '联系创作者')}
+                      <Icon kind="send" />{sel.help ? (sel.help.status !== 'resolved' && sel.help.last_from !== 'buyer' ? t('Open conversation · new reply', '打开对话 · 有新回复') : t('Open conversation', '打开对话')) : t('Get help', '获取帮助')}
                     </Button>
                   </div>
                 )}

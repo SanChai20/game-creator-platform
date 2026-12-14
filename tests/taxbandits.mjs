@@ -96,12 +96,15 @@ test('a read is asked again after a 5xx or a dropped connection; a create never 
 });
 
 test('webhook signature: base64 HMAC-SHA256 of Client ID + newline + TimeStamp, keyed by the Client Secret', async () => {
-  const want = createHmac('sha256', 'secret').update('cid\n1700000000').digest('base64');
-  assert.equal(await T.webhookSignature(env, '1700000000'), want);
-  assert.equal(await T.webhookValid(env, want, '1700000000'), true);
-  assert.equal(await T.webhookValid(env, want, '1700000001'), false);
-  assert.equal(await T.webhookValid(env, null, '1700000000'), false);
-  assert.equal(await T.webhookValid({}, want, '1700000000'), false);
+  const ts = String(Math.floor(Date.now() / 1000));
+  const want = createHmac('sha256', 'secret').update(`cid\n${ts}`).digest('base64');
+  assert.equal(await T.webhookSignature(env, ts), want);
+  assert.equal(await T.webhookValid(env, want, ts), true);
+  assert.equal(await T.webhookValid(env, want, String(Number(ts) + 1)), false);
+  assert.equal(await T.webhookValid(env, null, ts), false);
+  assert.equal(await T.webhookValid({}, want, ts), false);
+  const stale = createHmac('sha256', 'secret').update('cid\n1700000000').digest('base64');
+  assert.equal(await T.webhookValid(env, stale, '1700000000'), false);
 });
 
 test('a webhook is kept as kinds, ids and statuses only, and its state is read back', async () => {

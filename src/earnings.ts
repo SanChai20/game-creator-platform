@@ -118,6 +118,21 @@ export interface Sale {
 
 /** Records a paid purchase and credits the creator's GBP share to their ledger, held for the review period (src/payouts.ts
  *  pays it out). Idempotent on providerRef: returns false if it already existed. */
+export async function giftDeliveryIneligible(env: Env, giverId: string, recipientId: string, projectId: string): Promise<string | null> {
+  if (!giverId || !recipientId || giverId === recipientId) return 'invalid_recipient';
+  const r = await env.DB.prepare(`SELECT
+      (SELECT status FROM users WHERE id = ?1) AS recipient_status,
+      EXISTS(SELECT 1 FROM blocks WHERE (user_id = ?2 AND blocked_id = ?1) OR (user_id = ?1 AND blocked_id = ?2)) AS blocked,
+      (SELECT status FROM projects WHERE id = ?3) AS project_status,
+      (SELECT price_cents FROM projects WHERE id = ?3) AS price_cents`)
+    .bind(recipientId, giverId, projectId)
+    .first<{ recipient_status: string | null; blocked: number; project_status: string | null; price_cents: number | null }>();
+  if (!r || r.recipient_status !== 'active') return 'recipient_inactive';
+  if (r.blocked) return 'blocked';
+  if (r.project_status !== 'live' || !((r.price_cents || 0) > 0)) return 'project_unavailable';
+  return null;
+}
+
 export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<boolean> {
   const it = ITEM[a.item || 'game'];
   const known = await env.DB.prepare(`SELECT id, risk_hold FROM ${it.table} WHERE provider_ref = ?`).bind(a.providerRef).first<{ id: string; risk_hold: string | null }>();
@@ -125,6 +140,10 @@ export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<bo
     // recorded before, but its risk check never finished (audit R14/E06): a retry of the payment finishes it
     if (known.risk_hold === RISK_PENDING) await saleRisk(env, s, a.item || 'game', known.id);
     return false;
+  }
+  if (a.giftedBy && a.item !== 'skill') {
+    const reason = await giftDeliveryIneligible(env, a.giftedBy, a.userId, a.projectId);
+    if (reason) throw new AppError(409, 'This gift could not be delivered.', 'gift_delivery_ineligible');
   }
   const currency = String(a.currency || CURRENCY).toLowerCase(), gbp = currency === CURRENCY;
   const price = Math.max(0, Math.round(a.priceCents)), tax = Math.max(0, Math.min(price, Math.round(a.taxCents || 0)));
@@ -523,16 +542,7 @@ async function disputeLostOnce(env: Env, paymentIntent: string, disputeId?: stri
     const was = p.dispute_refunded_cents ?? (p.refunded_cents || 0), is = p.refunded_cents || 0, left = Math.max(0, p.price_cents - is);
     const dCur = String(disputeCurrency || CURRENCY).toLowerCase();
     const dAmt = disputeAmount != null && Number.isFinite(disputeAmount) ? Math.round(disputeAmount) : null;
-    const totals = chargeTotals(p);
-    const rSum = is > 0 && dCur !== CURRENCY && totals.has(dCur)
-      ? ((await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM stripe_refunds WHERE purchase_id = ? AND status = 'succeeded' AND LOWER(currency) = ?")
-        .bind(p.id, dCur).first<{ s: number }>())?.s || 0)
-      : 0;
-    const remainingInDCur = dCur === CURRENCY
-      ? left
-      : totals.has(dCur)
-        ? Math.max(1, rSum > 0 ? totals.get(dCur)! - rSum : Math.floor(totals.get(dCur)! * left / Math.max(1, p.price_cents)))
-        : null;
+    const remainingInDCur = await remainingDisputeCurrency(env, { id: p.id, payment_intent: paymentIntent, price_cents: p.price_cents, refunded_cents: is, currency: p.currency, presentment_currency: p.presentment_currency, presentment_amount: p.presentment_amount }, dCur, left);
     const share = dAmt != null && dAmt > 0 && remainingInDCur != null && remainingInDCur > 0
       ? Math.min(1, dAmt / remainingInDCur)
       : p.currency === CURRENCY && loss != null
@@ -577,6 +587,27 @@ async function disputeLostOnce(env: Env, paymentIntent: string, disputeId?: stri
     if (await env.DB.prepare(`SELECT 1 FROM ${it.table} WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL`).bind(p.id).first()) return 'retry';
   }
   return false;
+}
+
+async function remainingDisputeCurrency(
+  env: Env,
+  sale: { id: string; payment_intent?: string | null; price_cents: number; refunded_cents: number | null; currency: string; presentment_currency?: string | null; presentment_amount?: number | null },
+  dCur: string,
+  left: number,
+): Promise<number | null> {
+  if (dCur === CURRENCY) return left;
+  const totals = chargeTotals(sale);
+  const totalInDCur = totals.get(dCur);
+  if (totalInDCur == null) return null;
+  if ((sale.refunded_cents || 0) > 0) {
+    const r = await env.DB.prepare(
+      "SELECT COALESCE(SUM(CASE WHEN LOWER(currency) = ?3 THEN amount ELSE 0 END), 0) AS match_sum, COALESCE(SUM(CASE WHEN LOWER(currency) != ?3 THEN 1 ELSE 0 END), 0) AS other_count FROM stripe_refunds WHERE (purchase_id = ?1 OR (?2 IS NOT NULL AND payment_intent = ?2)) AND status = 'succeeded'",
+    ).bind(sale.id, sale.payment_intent || null, dCur).first<{ match_sum: number; other_count: number }>();
+    if ((r?.match_sum || 0) > 0 && (r?.other_count || 0) === 0) {
+      return Math.max(1, totalInDCur - r!.match_sum);
+    }
+  }
+  return Math.max(1, Math.floor(totalInDCur * left / Math.max(1, sale.price_cents)));
 }
 
 /**
@@ -627,8 +658,8 @@ export async function applyDispute(env: Env, d: StripeDispute): Promise<string> 
   const pi = (typeof d.payment_intent === 'string' ? d.payment_intent : d.payment_intent?.id) || null;
   if (!pi || !d.id) return 'none';
   const status = String(d.status || '');
-  const sale = await env.DB.prepare("SELECT 'game' AS item, id, status, dispute_ref, dispute_open_at, price_cents, refunded_cents, currency, presentment_currency, presentment_amount, status = 'paid' AS live FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT 'skill', id, status, dispute_ref, dispute_open_at, price_cents, refunded_cents, currency, presentment_currency, presentment_amount, status = 'paid' FROM skill_purchases WHERE payment_intent = ?1 ORDER BY live DESC LIMIT 1")
-    .bind(pi).first<{ item: Item; id: string; status: string; dispute_ref: string | null; dispute_open_at: number | null; price_cents: number; refunded_cents: number; currency: string; presentment_currency: string | null; presentment_amount: number | null }>();
+  const sale = await env.DB.prepare("SELECT 'game' AS item, id, payment_intent, status, dispute_ref, dispute_open_at, price_cents, refunded_cents, currency, presentment_currency, presentment_amount, status = 'paid' AS live FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT 'skill', id, payment_intent, status, dispute_ref, dispute_open_at, price_cents, refunded_cents, currency, presentment_currency, presentment_amount, status = 'paid' FROM skill_purchases WHERE payment_intent = ?1 ORDER BY live DESC LIMIT 1")
+    .bind(pi).first<{ item: Item; id: string; payment_intent: string | null; status: string; dispute_ref: string | null; dispute_open_at: number | null; price_cents: number; refunded_cents: number; currency: string; presentment_currency: string | null; presentment_amount: number | null }>();
   if (!sale) return 'none';
   const ours = sale.dispute_ref === d.id;
   if (sale.dispute_open_at && !ours) {
@@ -646,12 +677,8 @@ export async function applyDispute(env: Env, d: StripeDispute): Promise<string> 
     const held = await disputePurchase(env, pi, d.id);
     await disputeFunds(env, d);
     const left = Math.max(0, sale.price_cents - (sale.refunded_cents || 0));
-    const dCur = String(d.currency || CURRENCY).toLowerCase(), totals = chargeTotals(sale);
-    const rSum = (sale.refunded_cents || 0) > 0 && dCur !== CURRENCY && totals.has(dCur)
-      ? ((await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM stripe_refunds WHERE purchase_id = ? AND status = 'succeeded' AND LOWER(currency) = ?")
-        .bind(sale.id, dCur).first<{ s: number }>())?.s || 0)
-      : 0;
-    const remainingInDCur = dCur === CURRENCY ? left : totals.has(dCur) ? Math.max(1, rSum > 0 ? totals.get(dCur)! - rSum : Math.floor(totals.get(dCur)! * left / Math.max(1, sale.price_cents))) : null;
+    const dCur = String(d.currency || CURRENCY).toLowerCase();
+    const remainingInDCur = await remainingDisputeCurrency(env, sale, dCur, left);
     if (held && sale.currency === CURRENCY && remainingInDCur != null && Number(d.amount) > 0 && Number(d.amount) < remainingInDCur)
       await moneyAlertMail(env, 'a partial dispute', [`Dispute ${d.id} on sale ${sale.id} (${pi}) is for ${d.amount} ${dCur.toUpperCase()} of the ${remainingInDCur} ${dCur.toUpperCase()} left on the charge.`, 'The whole of the creator\'s remaining share is held until it is decided. Adjust by hand if the outcome calls for it.']).catch(() => 0);
     return held ? 'held' : 'open';
@@ -1002,9 +1029,12 @@ async function partialOnce(env: Env, paymentIntent: string, refundedCents: numbe
     if (!p) continue;
     const lost = p.status === 'dispute_lost';
     // Stripe's charge is in the order's own GBP integration amount; if a charge ever reports another total, its refunded
-    // part is applied in proportion
+    // part is applied in proportion without rounding a partial foreign refund up to full or down to zero.
     const scaled = chargeAmount && chargeAmount > 0 && chargeAmount !== p.price_cents ? refundedCents * p.price_cents / chargeAmount : refundedCents;
-    const want = Math.min(p.price_cents, Math.max(0, Math.round(scaled)));
+    let want = Math.min(p.price_cents, Math.max(0, Math.round(scaled)));
+    if (chargeAmount && chargeAmount > 0 && refundedCents > 0 && refundedCents < chargeAmount && p.price_cents > 1) {
+      want = Math.min(p.price_cents - 1, Math.max(1, want));
+    }
     // Both ways (audit R14/E04): a partial refund that succeeded and then failed or was cancelled lowers the refunded
     // total again, and the creator's share comes back by the same proportional rule that took it.
     if (!(p.price_cents > 0) || want === (p.refunded_cents || 0)) return false;

@@ -26,6 +26,15 @@ export interface StripeOpts { idempotencyKey?: string }
 /** The longest a request waits on a 429 before sending it again itself; longer waits go back to the caller. */
 const MAX_INLINE_WAIT_MS = 5000;
 
+/** Parses Stripe's Retry-After header (numeric seconds or HTTP-Date) into milliseconds, or 0 if absent/invalid. */
+export function retryAfterMs(h: string | null, at = Date.now()): number {
+  if (!h || !h.trim()) return 0;
+  const n = Number(h);
+  if (Number.isFinite(n)) return Math.max(0, n * 1000);
+  const d = Date.parse(h);
+  return Number.isFinite(d) ? Math.max(0, d - at) : 0;
+}
+
 export async function stripe<T = any>(env: Env, method: 'GET' | 'POST', path: string, params?: Record<string, unknown>, opts: StripeOpts | string = {}): Promise<T> {
   if (!env.STRIPE_SECRET_KEY) throw new AppError(503, 'Payments are not configured yet.', 'payments_unavailable');
   const o: StripeOpts = typeof opts === 'string' ? { idempotencyKey: opts } : opts;
@@ -46,13 +55,18 @@ export async function stripe<T = any>(env: Env, method: 'GET' | 'POST', path: st
         // no answer within 30 s is treated as unknown: the caller retries with the same idempotency key (S5)
         signal: AbortSignal.timeout(30000),
       });
-    } catch (e) { throw new AppError(502, `The payment service could not be reached: ${(e as Error).message}`, 'stripe_unknown'); }
+    } catch (e) {
+      console.error(JSON.stringify({ event: 'stripe_unreachable', method, path, detail: String((e as Error)?.message || e).slice(0, 200) }));
+      throw new AppError(502, 'The payment service could not be reached. Try again.', 'stripe_unknown');
+    }
     // Stripe-Should-Retry (docs.stripe.com/error-low-level): false means do not send it again, whatever the status
-    if (r.status !== 429 || attempt >= 2 || r.headers.get('stripe-should-retry') === 'false') break;
-    // Retry-After is honoured (review v1 P1-23: a 429 asking for 60 s was sent again after 0.6 s and 1.8 s): a wait
-    // longer than a request can hold is left to the caller's own retry, which sees stripe_unknown
-    const after = Number(r.headers.get('retry-after'));
-    const wait = Math.max(500 * 2 ** attempt + Math.random() * 250, Number.isFinite(after) && after > 0 ? after * 1000 : 0);
+    const shouldRetry = r.headers.get('stripe-should-retry');
+    const retryable = r.status === 429 || r.status === 409 || (r.status >= 500 && (method === 'GET' || !!idempotencyKey || shouldRetry === 'true'));
+    if (!retryable || attempt >= 2 || shouldRetry === 'false') break;
+    // Retry-After is honoured (both numeric seconds and HTTP-Date): a wait longer than a request can hold is left to
+    // the caller's own retry, which sees stripe_unknown
+    const afterMs = retryAfterMs(r.headers.get('retry-after'));
+    const wait = Math.max(500 * 2 ** attempt + Math.random() * 250, afterMs);
     if (wait > MAX_INLINE_WAIT_MS) break;
     await new Promise((ok) => setTimeout(ok, wait));
   }
@@ -60,7 +74,13 @@ export async function stripe<T = any>(env: Env, method: 'GET' | 'POST', path: st
   // Stripe-Should-Retry: false on a 409 or 429 is a final refusal (sending it again changes nothing); a 5xx stays unknown,
   // because the request may have run
   const final = r.headers.get('stripe-should-retry') === 'false' && r.status < 500;
-  if (!r.ok) throw Object.assign(new AppError(502, `Payment service: ${j?.error?.message || `HTTP ${r.status}`}`, r.status >= 500 || (!final && (r.status === 409 || r.status === 429)) ? 'stripe_unknown' : 'stripe_error'), { stripeCode: j?.error?.code as string | undefined });
+  if (!r.ok) {
+    console.error(JSON.stringify({ event: 'stripe_error', method, path, status: r.status, code: j?.error?.code ?? null, detail: String(j?.error?.message || `HTTP ${r.status}`).slice(0, 300) }));
+    throw Object.assign(
+      new AppError(502, 'The payment service could not complete this request. Try again.', r.status >= 500 || (!final && (r.status === 409 || r.status === 429)) ? 'stripe_unknown' : 'stripe_error'),
+      { stripeCode: j?.error?.code as string | undefined },
+    );
+  }
   return j as T;
 }
 

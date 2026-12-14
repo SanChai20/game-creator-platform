@@ -213,7 +213,20 @@ export function SkillPage({ slug }: { slug: string }) {
     const paid = query().get('paid'); if (!paid) return;
     navigate(`/creator-store/${slug}`, true);
     if (!user) return;
-    api<{ result: string }>('/billing/confirm', { body: { session_id: paid } }).then((r) => { toast(r.result === 'unavailable_refunded' || r.result === 'unavailable_refund_pending' ? (r.result === 'unavailable_refunded' ? t('This skill stopped being for sale before your payment went through, so your payment was refunded in full.', '这项技能在你付款完成前已停止销售，你的付款已全额退回。') : t('This skill stopped being for sale before your payment went through, so your payment is being refunded in full.', '这项技能在你付款完成前已停止销售，你的付款正在全额退回。')) : r.result === 'blocked_refunded' ? t('Paid purchases are not available in the country of your billing address, so your payment was refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款已全额退回。') : r.result === 'blocked_refund_pending' ? t('Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款正在全额退回。') : t('Purchase complete. The skill is yours.', '购买成功，技能已归你所有。'), r.result.startsWith('blocked_') || r.result.startsWith('unavailable_')); void reload(); }, (e) => toast((e as Error).message, true));
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const confirm = (tries: number): void => void api<{ result: string }>('/billing/confirm', { body: { session_id: paid } }).then((r) => {
+      if (!live) return;
+      if (r.result === 'unpaid') {
+        if (tries === 0) toast(t('Your payment is still being processed. The build skill unlocks as soon as it goes through.', '你的付款仍在处理中，付款完成后构建技能会立即解锁。'));
+        if (tries < 12) timer = setTimeout(() => confirm(tries + 1), 10_000);
+        return;
+      }
+      toast(r.result === 'unavailable_refunded' || r.result === 'unavailable_refund_pending' ? (r.result === 'unavailable_refunded' ? t('This skill stopped being for sale before your payment went through, so your payment was refunded in full.', '这项技能在你付款完成前已停止销售，你的付款已全额退回。') : t('This skill stopped being for sale before your payment went through, so your payment is being refunded in full.', '这项技能在你付款完成前已停止销售，你的付款正在全额退回。')) : r.result === 'blocked_refunded' ? t('Paid purchases are not available in the country of your billing address, so your payment was refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款已全额退回。') : r.result === 'blocked_refund_pending' ? t('Paid purchases are not available in the country of your billing address, so your payment is being refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款正在全额退回。') : r.result === 'duplicate_refunded' ? t('You already own this build skill, so this second payment was refunded in full.', '你已拥有这项构建技能，本次重复付款已全额退回。') : t('Purchase complete. The skill is yours.', '购买成功，技能已归你所有。'), r.result.startsWith('blocked_') || r.result.startsWith('unavailable_'));
+      void reload();
+    }, (e) => { if (live) toast((e as Error).message, true); });
+    confirm(0);
+    return () => { live = false; if (timer) clearTimeout(timer); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // the breadcrumb and the tab title name the game: "Creator Store › Bloomguard", "Bloomguard build skill | HearthCade"

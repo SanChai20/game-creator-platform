@@ -7,6 +7,7 @@
 // https://api.wise-sandbox.com (sandbox; the old api.sandbox.transferwise.tech was retired on 30 June 2026), or "mock"
 // for the in-memory Wise used by tests and local dev.
 import { AppError, type Env } from './env';
+import { minorDecimals } from './money';
 
 export interface WiseQuote {
   id: string;
@@ -81,7 +82,7 @@ const FIND_PAGES = 30;
 export class WiseUnknown extends AppError { constructor(m: string) { super(502, m, 'wise_unknown'); } }
 /** How long Wise asks us to wait, from a Retry-After header (seconds or an HTTP date); 2 s when it gives none. */
 export function retryAfterMs(h: string | null, at = Date.now()): number {
-  if (!h) return 2000;
+  if (!h || !h.trim()) return 2000;
   const n = Number(h);
   if (Number.isFinite(n)) return Math.max(0, n * 1000);
   const d = Date.parse(h);
@@ -96,6 +97,10 @@ export class WiseRateLimited extends WiseUnknown {
 /** Wise refused the recipient's details: each error names the field (path) it is about. Messages are redacted. */
 export class WiseFieldError extends AppError {
   constructor(public fields: { path: string; message: string }[]) { super(400, 'Check the payout account details marked below.', 'wise_fields'); }
+}
+
+export function stripVendor(text: unknown, replacement = 'the payout service'): string {
+  return String(text ?? '').replace(/transferwise|wise/gi, replacement);
 }
 
 /**
@@ -155,14 +160,13 @@ export function parseRequirements(list: any[]): WiseAccountType[] {
   })).filter((t) => t.type && t.type !== 'undefined');
 }
 
-const DECIMALS: Record<string, number> = { JPY: 0, KRW: 0, VND: 0, IDR: 0, HUF: 2 };
-const toMinor = (v: number, cur: string) => Math.round(Number(v || 0) * 10 ** (DECIMALS[cur.toUpperCase()] ?? 2));
-const fromMinor = (v: number, cur: string) => v / 10 ** (DECIMALS[cur.toUpperCase()] ?? 2);
+const toMinor = (v: number, cur: string) => Math.round(Number(v || 0) * 10 ** minorDecimals(cur));
+const fromMinor = (v: number, cur: string) => v / 10 ** minorDecimals(cur);
 
 /** Thrown when Wise's quote has no usable BALANCE pay-in option (missing, or disabled with a reason): the payout cannot be
  *  funded from the balance on this route now, so no quote is taken (2026-12-12 review, W1). */
 export class WiseNoBalanceOption extends AppError {
-  constructor(reason: string) { super(409, 'This payout route is not available right now. Try again later or use another payout account.', 'payout_route_unavailable', reason.slice(0, 120)); }
+  constructor(reason: string) { super(409, 'This payout route is not available right now. Try again later or use another payout account.', 'payout_route_unavailable', stripVendor(reason, 'provider').slice(0, 120)); }
 }
 
 /** Reads Wise's quote answer: the amounts and fee come only from the BALANCE pay-in option for the quote's payOut
@@ -258,7 +262,10 @@ export function wise(env: Env): WiseApi {
     for (let tries = 0; tries < 2; tries++) {
       try {
         r = await fetch(base + path, { method, headers: { authorization: `Bearer ${env.WISE_API_TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
-      } catch (e) { throw new WiseUnknown(`Wise could not be reached: ${redact((e as Error).message)}`); }
+      } catch (e) {
+        console.error(JSON.stringify({ event: 'wise_unreachable', method, path, detail: redact((e as Error).message).slice(0, 200) }));
+        throw new WiseUnknown('The payout service could not be reached. Try again.');
+      }
       if (r.status !== 429) break;
       // Wise: wait at least Retry-After before trying again (docs.wise.com, handle API errors, rate limiting). A wait
       // longer than 10 s is left to the next run instead of holding this one.
@@ -266,14 +273,26 @@ export function wise(env: Env): WiseApi {
       if (tries > 0 || wait > 10000) break;
       await new Promise((ok) => setTimeout(ok, wait));
     }
-    if (r!.status === 429) { api.rateLimited = true; throw new WiseRateLimited('Wise: HTTP 429'); }
+    if (r!.status === 429) { api.rateLimited = true; throw new WiseRateLimited('Rate limited. Try again in a moment.'); }
     r = r!;
     const j = await r.json<any>().catch(() => ({}));
-    if (r.status >= 500) throw new WiseUnknown(`Wise: HTTP ${r.status}`);
+    if (r.status >= 500) {
+      console.error(JSON.stringify({ event: 'wise_5xx', method, path, status: r.status }));
+      throw new WiseUnknown('The payout service could not be reached. Try again.');
+    }
     if (!r.ok) {
       const errs = Array.isArray(j?.errors) ? j.errors : [];
-      if (/accounts|account-requirements/.test(path) && errs.some((e: any) => e?.path)) throw new WiseFieldError(errs.map((e: any) => ({ path: String(e.path || ''), message: redact(e.message || e.code || 'Not valid') })));
-      throw Object.assign(new AppError(502, `Payout service: ${redact(errs[0]?.message || j?.message || j?.error || `HTTP ${r.status}`)}`, 'wise_error', String(errs[0]?.code || j?.errorCode || '')), { httpStatus: r.status, field: errs[0]?.field ? String(errs[0].field).slice(0, 60) : undefined });
+      if (/accounts|account-requirements/.test(path) && errs.some((e: any) => e?.path)) {
+        throw new WiseFieldError(errs.map((e: any) => ({ path: String(e.path || ''), message: stripVendor(redact(e.message || e.code || 'Not valid')) })));
+      }
+      const rawMsg = redact(errs[0]?.message || j?.message || j?.error || `HTTP ${r.status}`);
+      const rawCode = String(errs[0]?.code || j?.errorCode || '');
+      const code = stripVendor(rawCode, 'provider');
+      console.error(JSON.stringify({ event: 'wise_error', method, path, status: r.status, code: code || null, detail: rawMsg.slice(0, 200) }));
+      throw Object.assign(
+        new AppError(502, 'The payout service could not complete this request. Try again.', 'wise_error', /transferwise|wise/i.test(rawCode) ? undefined : (code || undefined)),
+        { httpStatus: r.status, field: errs[0]?.field ? String(errs[0].field).slice(0, 60) : undefined, detail: rawMsg.slice(0, 200) },
+      );
     }
     return j as T;
   };
@@ -582,15 +601,28 @@ export async function wiseWebhookSetup(env: Env, url: string, apply: boolean): P
     // a 429 is waited out once, as Retry-After asks (at most 10 s); still refused, the admin is told to try again later
     for (let tries = 0; tries < 2; tries++) {
       try { r = await fetch(base + path, { method, headers: { authorization: `Bearer ${env.WISE_API_TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) }); }
-      catch (e) { throw new WiseUnknown(`Wise could not be reached: ${redact((e as Error).message)}`); }
+      catch (e) {
+        console.error(JSON.stringify({ event: 'wise_unreachable', method, path, detail: redact((e as Error).message).slice(0, 200) }));
+        throw new WiseUnknown('The payout service could not be reached. Try again.');
+      }
       if (r.status !== 429) break;
       const wait = retryAfterMs(r.headers.get('retry-after'));
       if (tries > 0 || wait > 10000) break;
       await new Promise((ok) => setTimeout(ok, wait));
     }
-    if (r.status === 429) throw new WiseRateLimited('Wise: HTTP 429');
+    if (r.status === 429) throw new WiseRateLimited('Rate limited. Try again in a moment.');
     const j = await r.json<any>().catch(() => ({}));
-    if (!r.ok) throw new AppError(502, `Payout service: ${redact(j?.errors?.[0]?.message || j?.message || j?.error || `HTTP ${r.status}`)}`, 'wise_error', String(j?.errors?.[0]?.code || ''));
+    if (r.status >= 500) {
+      console.error(JSON.stringify({ event: 'wise_5xx', method, path, status: r.status }));
+      throw new WiseUnknown('The payout service could not be reached. Try again.');
+    }
+    if (!r.ok) {
+      const rawMsg = redact(j?.errors?.[0]?.message || j?.message || j?.error || `HTTP ${r.status}`);
+      const rawCode = String(j?.errors?.[0]?.code || '');
+      const code = stripVendor(rawCode, 'provider');
+      console.error(JSON.stringify({ event: 'wise_webhook_error', method, path, status: r.status, code: code || null, detail: rawMsg.slice(0, 200) }));
+      throw new AppError(502, `Payout service: ${stripVendor(rawMsg)}`, 'wise_error', /transferwise|wise/i.test(rawCode) ? undefined : (code || undefined));
+    }
     return j;
   };
   const list: any[] = await call('GET').then((j) => (Array.isArray(j) ? j : []));

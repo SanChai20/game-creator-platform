@@ -116,14 +116,14 @@ export function InboxList({ filter, onFilter, openId, onOpen, compact, onRefund,
         )}
       {data && <ListPager flush compact={compact} page={page} total={data.total || 0} perPage={data.per_page || per} onPage={setPage} />}
       {openId && (
-        <ChatDialog viewer="creator" caseId={openId} title={title || t('Buyer message', '买家留言')} escalateHours={data?.escalate_hours}
+        <ChatDialog viewer="creator" caseId={openId} title={title || t('Buyer message', '买家留言')}
           onClose={() => { onOpen(null); reloadAll(); }} onChanged={(x) => { reloadAll(); if (x?.resolution === 'refunded') onRefund?.(); }} />
       )}
     </div>
   );
 }
 
-const ABOUT = () => t('Buyers can write to you about a game or skill they bought. Neither side sees the other\'s email address. If you cannot agree, the buyer can ask the platform to step in, and the platform may refund the sale, which takes your share of it back.', '买家可以就购买的游戏或技能联系你。双方都看不到对方的邮箱地址。如果无法达成一致，买家可以请平台介入，平台可能会退款，并扣回你在该笔销售中的分成。');
+const ABOUT = () => t('HearthCade handles buyer purchase help and refunds first. Conversations appear here when our support team asks you to step in for technical help with a game or skill. Neither side sees the other\'s email address.', 'HearthCade 会先行处理买家的购买帮助和退款请求。当支持团队需要你就游戏或技能提供技术协助时，对话会显示在这里。双方都看不到对方的邮箱地址。');
 
 export function BuyerMessagesSkeleton() {
   const q = query();

@@ -336,9 +336,10 @@ check(S, `LC5 (F16, #561) the lifetime license sale (5000p, tax ${bigTax}p from 
 const ldup = (await sql("SELECT id, status, amount_cents, provider_ref FROM payments WHERE user_id = ? AND kind = 'creator_fee' AND status = 'refunded' AND provider_ref = ?", [lb.id, small.session_id || '']))[0];
 const smallTax = Number((await stripe('GET', '/checkout/sessions/' + small.session_id))?.total_details?.amount_tax || 0);
 const ldj = ldup ? await jOf(ldup.id) : [];
-check(S, 'LC5b (F16) the refunded duplicate (1000p) books its sale and its refund: license_sale (stripe_clearing +1000, platform_license -1000 less tax) and license_refund (the same lines reversed), stripe_clearing nets to zero, the journal balances',
-  !!ldup && ldup.amount_cents === 1000 && licLines(ldj, 'license_sale', 1000, smallTax) && licLines(ldj.map((x) => ({ ...x, amount: x.kind === 'license_refund' ? -x.amount : x.amount })), 'license_refund', 1000, smallTax)
-    && ldj.every((x) => x.kind === 'license_sale' || x.kind === 'license_refund') && acct(ldj, 'stripe_clearing') === 0 && sum(ldj, 'amount') === 0,
+const ldupRefKind = lr2[0]?.id ? `license_refund:${lr2[0].id}` : 'license_refund';
+check(S, 'LC5b (F16) the refunded duplicate (1000p) books its sale and its refund: license_sale (stripe_clearing +1000, platform_license -1000 less tax) and license_refund:<id> (the same lines reversed), stripe_clearing nets to zero, the journal balances',
+  !!ldup && ldup.amount_cents === 1000 && licLines(ldj, 'license_sale', 1000, smallTax) && licLines(ldj.map((x) => ({ ...x, amount: x.kind === ldupRefKind ? -x.amount : x.amount })), ldupRefKind, 1000, smallTax)
+    && ldj.every((x) => x.kind === 'license_sale' || x.kind === ldupRefKind) && acct(ldj, 'stripe_clearing') === 0 && sum(ldj, 'amount') === 0,
   { payment: ldup && [ldup.status, ldup.amount_cents], journal: ldj.map((x) => `${x.kind}/${x.account}:${x.amount}`).join(' '), stripe_clearing: acct(ldj, 'stripe_clearing') });
 // the duplicate's paid session delivered again, three times at once: the record is found, nothing is added
 const ldw = lp2.paid ? await Promise.all((await Promise.all(Array.from({ length: 3 }, () => lkev(small, lp2.payment_intent)))).map((e) => t('POST', 'event', e).then((x) => x.json))) : [];
@@ -423,8 +424,9 @@ const lq1 = lpayFull ? await lbook(lpayFull.id, lp1.payment_intent) : {};
 const lqj1 = lpayFull ? await jOf(lpayFull.id) : [];
 const lqLeft = await leftAtStripe(lp1.payment_intent);
 const lqEntry = lqj1.filter((x) => x.kind === `license_refund:${lpr?.id}`);
-check(S, `LC5q (F16 remainder, #563) the partial license refund is booked once under its own entry <payment>:license_refund:<refund id>: stripe_clearing -1000, tax_payable +round(${bigTax} x 1000 / 5000), platform_license +the rest, balanced, evidence "stripe refund <id>"; stripe_clearing for the sale now equals what remains at Stripe (4000); the license is kept`,
-  lq1.ok === true && lq1.statements > 0 && refundBooked(lqj1, lpayFull?.id, `license_refund:${lpr?.id}`, 1000, bigTax, 5000) && lqEntry.every((x) => x.evidence === `stripe refund ${lpr.id}`) && acct(lqj1, 'stripe_clearing') === 4000 && lqLeft === 4000 && sum(lqj1, 'amount') === 0
+const lqCur = String(lpr?.currency || 'gbp').toLowerCase();
+check(S, `LC5q (F16 remainder, #563) the partial license refund is booked once under its own entry <payment>:license_refund:<refund id>: stripe_clearing -1000, tax_payable +round(${bigTax} x 1000 / 5000), platform_license +the rest, balanced, evidence "stripe refund <id> <amount> <cur>"; stripe_clearing for the sale now equals what remains at Stripe (4000); the license is kept`,
+  lq1.ok === true && lq1.statements > 0 && refundBooked(lqj1, lpayFull?.id, `license_refund:${lpr?.id}`, 1000, bigTax, 5000) && lqEntry.every((x) => x.evidence === `stripe refund ${lpr.id} ${lprRow.amount} ${lqCur}`) && acct(lqj1, 'stripe_clearing') === 4000 && lqLeft === 4000 && sum(lqj1, 'amount') === 0
     && (await sql('SELECT status FROM payments WHERE id = ?', [lpayFull?.id || '']))[0]?.status === 'paid' && (await sql('SELECT creator FROM users WHERE id = ?', [lb.id]))[0]?.creator === 1,
   { answer: lq1, journal: ljline(lqj1), stripe_clearing: acct(lqj1, 'stripe_clearing'), left_at_stripe: lqLeft, evidence: [...new Set(lqEntry.map((x) => x.evidence))] });
 // the same charge.refunded delivered again (Stripe's charge as it is now, signed), then the booking run again
@@ -482,12 +484,12 @@ check(S, 'LC6b the refunds now add up to the whole 5000p (1000 + 1500 + 2500): t
     && acct(l6j, 'stripe_clearing') === 0 && l6Left === 0 && acct(l6j, 'platform_license') === 0 && acct(l6j, 'tax_payable') === 0 && sum(l6j, 'amount') === 0,
   { stripe: [lsr?.amount, lsr?.status], answers: [l6.statements, l6b.statements], journal: ljline(l6j), stripe_clearing: acct(l6j, 'stripe_clearing'), left_at_stripe: l6Left });
 
-// LC5b2 the refunded duplicate (booked with its plain license_refund when it was refunded): its own charge.refunded events
+// LC5b2 the refunded duplicate (booked with its per-refund license_refund:<id> when it was refunded): its own charge.refunded events
 // are processed, and running the booking for it adds nothing
 await evSettled();
 const lb2 = ldup ? await lbook(ldup.id, lp2.payment_intent) : {}, lb2j = ldup ? await jOf(ldup.id) : [];
-check(S, 'LC5b2 the refunded duplicate (1000p, booked with its plain license_refund) gains nothing from the per-refund booking: no statement, the journal still license_sale + license_refund only, stripe_clearing 0, balanced',
-  !!ldup && lb2.ok === true && lb2.statements === 0 && lb2j.length === ldj.length && lb2j.every((x) => x.kind === 'license_sale' || x.kind === 'license_refund') && acct(lb2j, 'stripe_clearing') === 0 && sum(lb2j, 'amount') === 0 && (await leftAtStripe(lp2.payment_intent)) === 0,
+check(S, 'LC5b2 the refunded duplicate (1000p, booked with its per-refund license_refund:<id>) gains nothing from the per-refund booking: no statement, the journal still license_sale + license_refund:<id> only, stripe_clearing 0, balanced',
+  !!ldup && lb2.ok === true && lb2.statements === 0 && lb2j.length === ldj.length && lb2j.every((x) => x.kind === 'license_sale' || x.kind === ldupRefKind) && acct(lb2j, 'stripe_clearing') === 0 && sum(lb2j, 'amount') === 0 && (await leftAtStripe(lp2.payment_intent)) === 0,
   { answer: lb2, journal: ljline(lb2j) });
 
 // LC5f a refund that succeeds and then fails (Stripe's refund-fail card): booked while succeeded, put back once when it fails
