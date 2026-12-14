@@ -33,7 +33,7 @@ export function ShareCard({ slug, title }: { slug: string; title: string }) {
         {embed && (
           <div className="stack s">
             <p className="dim fs-sm">{t('Put this game on your site, blog or wiki. The card shows the cover and how many are playing now; Play opens the game here.', '把这款游戏放到你的网站、博客或维基上。卡片显示封面和当前在玩人数，点击开始会在这里打开游戏。')}</p>
-            <div className="row">{(Object.keys(SIZES) as (keyof typeof SIZES)[]).map((k) => <Button key={k} size="sm" variant={k === size ? 'primary' : 'ghost'} onClick={() => setSize(k)}>{`${SIZES[k][0]}×${SIZES[k][1]}`}</Button>)}</div>
+            <div className="row wrap-row">{(Object.keys(SIZES) as (keyof typeof SIZES)[]).map((k) => <Button key={k} size="sm" variant={k === size ? 'primary' : 'ghost'} onClick={() => setSize(k)}>{`${SIZES[k][0]}×${SIZES[k][1]}`}</Button>)}</div>
             <Textarea readOnly value={code} rows={4} className="mono fs-sm" onFocus={(ev) => ev.currentTarget.select()} aria-label={t('Embed code', '嵌入代码')} />
             <div className="row"><Button size="sm" onClick={() => void copy(code, t('Embed code copied.', '嵌入代码已复制。'))}>{t('Copy embed code', '复制嵌入代码')}</Button><a className="sig fs-sm" href={`/embed/${encodeURIComponent(slug)}`} target="_blank" rel="noopener">{t('Preview', '预览')} ↗</a></div>
           </div>
