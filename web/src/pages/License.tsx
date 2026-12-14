@@ -208,19 +208,35 @@ function MyLicense() {
   );
 }
 
-const FeatureOutline = () => (
-  <div className="ap-feats">
-    {[0, 1, 2, 3].map((i) => (
-      <div className="ap-feat" key={i}>
-        <Sk kind="box" className="ap-ic" />
-        <h3><SkT w={130} /></h3>
-        <SkText lines={2} />
-      </div>
-    ))}
-  </div>
-);
+const FeatureOutline = () => {
+  const cards: [IconKind, string, ReactNode][] = [
+    ['desk', t('Creator console', '创作者控制台'), t('Follow your games, previews and players.', '管理你的游戏、预览与玩家。')],
+    ['wand', t('Workbench', '工作台'), <SkT key="wb" w="84%" />],
+    ['coin', t('Sell your games', '出售游戏'), t('Sell games and earn a share of each sale, withdrawn to your own payout account.', '出售游戏并从每笔销售中获得分成，可提现到你本人的收款账户。')],
+    ['tag', t('Creator Store', '创作者商店'), t('Share and sell the skills your agent builds.', '分享和出售你的智能体构建的技能。')],
+  ];
+  return (
+    <div className="ap-feats">
+      {cards.map(([icon, title, text]) => (
+        <div className="ap-feat" key={title}>
+          <span className="ap-ic accent"><Icon kind={icon} /></span>
+          <h3>{title}</h3>
+          <p>{text}</p>
+        </div>
+      ))}
+    </div>
+  );
+};
 
 export function LicenseSkeleton({ active }: { active?: boolean }) {
+  const staticFeatures: ReactNode[] = [
+    t('Workbench', '工作台'),
+    <SkT key="f1" w={195} />,
+    <SkT key="f2" w={206} />,
+    t('Team projects', '团队项目'),
+    t('Play time, retention, funnels, and versions.', '游玩时长、留存、漏斗与版本对比。'),
+    <SkT key="f5" w={210} />,
+  ];
   return (
     <Skeleton className={active ? 'ap-flow' : 'ap-flow lic-offers'}>
       <div className="ap-head">
@@ -233,7 +249,7 @@ export function LicenseSkeleton({ active }: { active?: boolean }) {
       {active ? (
         <div className="ap-license">
           <section className="ap-panel">
-            <header><h3>{t('Details', '详情')}</h3><span className="hc-spacer" /><Sk kind="tag" /></header>
+            <header><h3>{t('Details', '详情')}</h3><span className="hc-spacer" /><Sk kind="tag" className="sk-badge" /></header>
             <div className="ap-list">
               {[t('Holder', '持有人'), t('Plan', '类型'), t('Started', '开始于'), t('Ends', '到期'), t('Payment', '付款'), t('Renewal', '续期')].map((label) => (
                 <div key={label}><span><b>{label}</b></span><span className="r"><SkT w={100} /></span></div>
@@ -241,22 +257,37 @@ export function LicenseSkeleton({ active }: { active?: boolean }) {
             </div>
           </section>
           <div className="ap-price lic-card">
-            <div className="lc-top"><SkT w={110} /><Sk kind="tag" /></div>
-            <div className="lc-main"><small><SkT w={90} /></small><div className="v"><SkT w={150} /></div><SkText lines={1} /></div>
-            <dl className="lc-fields"><div className="wide"><dt><SkT w={60} /></dt><dd><SkT w={120} /></dd></div><div><dt><SkT w={50} /></dt><dd><SkT w={90} /></dd></div><div><dt><SkT w={50} /></dt><dd><SkT w={90} /></dd></div></dl>
+            <i className="lc-orb" aria-hidden="true" />
+            <div className="lc-top"><span className="hc-mark"><i aria-hidden="true" /><SkT w={96} /></span><Sk kind="tag" className="sk-badge" /></div>
+            <div className="lc-main">
+              <small>{t('Creator license', '创作者许可')}</small>
+              <div className="v"><SkT w={150} /></div>
+              <p><SkT w={190} /></p>
+              <span className="lc-meter" aria-hidden="true"><i className="sk" style={{ width: '100%' }} /></span>
+            </div>
+            <dl className="lc-fields">
+              <div className="wide"><dt>{t('Holder', '持有人')}</dt><dd><SkT w={120} /></dd></div>
+              <div><dt>{t('Since', '开始于')}</dt><dd><SkT w={90} /></dd></div>
+              <div><dt>{t('Ends', '到期')}</dt><dd><SkT w={90} /></dd></div>
+            </dl>
           </div>
         </div>
       ) : (
         <>
           <div className="lic-plans">
-            {['term', 'lifetime'].map((plan) => (
-              <PlanCard key={plan} title={<SkT w={100} />} price={<SkT w={135} />} duration={<SkT w={150} />}
-                features={[125, 195, 206, 130, 120, 210].map((width) => <SkT key={width} w={width} />)}
-                action={<SkBtn size="lg" w="100%" />}
-              />
-            ))}
+            <PlanCard title={t('Time-limited', '限时')} price={<SkT w={120} />} duration={<SkT w={150} />}
+              features={staticFeatures}
+              action={<SkBtn size="lg" w="100%" />}
+            />
+            <PlanCard title={t('Lifetime', '永久')} price={<SkT w={120} />} duration={t('one-time · never expires', '一次性 · 永不过期')}
+              features={staticFeatures}
+              action={<SkBtn size="lg" w="100%" />}
+            />
           </div>
-          <SkText lines={1} />
+          <p className="hc-small lic-terms">
+            {t('The two licenses cannot be converted into each other, and while one is valid you cannot buy the other.', '两种许可不能互相转换；在一种许可有效期内，不能购买另一种。')}{' '}
+            <Link to="/legal/refunds">{t('Refund policy', '退款政策')}</Link>
+          </p>
         </>
       )}
       {active && <section className="ap-sec"><header><h2>{t('What your license opens', '你的许可包含')}</h2></header><FeatureOutline /></section>}

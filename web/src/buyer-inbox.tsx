@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api, dateTime, Fail, navigate, query, t, useData, useLocation } from './lib';
 import { Badge, Button, Help, Icon, ListPager, Segmented } from './ui';
+import { Sk, Skeleton, SkT } from './ui/skeleton';
 import { CaseStatusBadge, ChatDialog, topicLabel } from './purchase-help-ui';
 import './buyer-inbox.css';
 
@@ -56,6 +57,17 @@ const emptyText = (f: InboxFilter) => ({
   closed: t('No closed conversations yet.', '还没有已关闭的对话。'),
 })[f];
 
+function InboxRowsSkeleton({ n = 3, bare }: { n?: number; bare?: boolean }) {
+  const rows = Array.from({ length: n }, (_, i) => (
+    <div key={i} className="surface-sub bi-row bi-skel" aria-hidden="true">
+      <span className="bi-what"><b><SkT w={`${34 + (i * 17) % 28}%`} /></b> <span className="mute"><SkT w={120} /></span></span>
+      <span className="bi-badges"><Sk kind="tag" className="sk-badge" w={68} /></span>
+      <small className="mute"><SkT w={`${54 + (i * 13) % 26}%`} /></small>
+    </div>
+  ));
+  return bare ? <div className="bi-rows">{rows}</div> : <Skeleton className="bi-rows">{rows}</Skeleton>;
+}
+
 /** The three views and their conversations. Opening one shows the conversation in the chat dialog; onRefund lets the
  *  page behind (Sales) read its totals again after a refund. */
 export function InboxList({ filter, onFilter, openId, onOpen, compact, onRefund, project, onCanReply }: {
@@ -80,7 +92,7 @@ export function InboxList({ filter, onFilter, openId, onOpen, compact, onRefund,
       <Segmented<InboxFilter> className="bi-tabs" label={t('Buyer messages', '买家留言')} value={filter} onChange={onFilter}
         options={(['pending', 'handled', 'closed'] as InboxFilter[]).map((f) => [f, <span key={f} className="bi-tab">{filterLabel(f)}{c && c[f] > 0 && <span className="bi-n num">{c[f]}</span>}</span>])} />
       {error && !data ? <Fail error={error} retry={reload} />
-        : (loading && !data) || stale ? <div className="bi-rows">{[0, 1, 2].map((i) => <div key={i} className="surface-sub bi-row bi-skel" aria-hidden="true" />)}</div>
+        : (loading && !data) || stale ? <InboxRowsSkeleton n={stale && data?.cases?.length ? Math.min(data.cases.length, 6) : 3} />
         : !data?.cases?.length ? (
           <div className="bi-empty">
             <span className="bi-empty-mark" aria-hidden="true"><Icon kind="inbox" /></span>
@@ -112,6 +124,28 @@ export function InboxList({ filter, onFilter, openId, onOpen, compact, onRefund,
 }
 
 const ABOUT = () => t('Buyers can write to you about a game or skill they bought. Neither side sees the other\'s email address. If you cannot agree, the buyer can ask the platform to step in, and the platform may refund the sale, which takes your share of it back.', '买家可以就购买的游戏或技能联系你。双方都看不到对方的邮箱地址。如果无法达成一致，买家可以请平台介入，平台可能会退款，并扣回你在该笔销售中的分成。');
+
+export function BuyerMessagesSkeleton() {
+  const q = query();
+  const filter: InboxFilter = isFilter(q.get('view')) ? q.get('view') as InboxFilter : 'pending';
+  return (
+    <Skeleton className="ap-flow">
+      <div className="ap-head">
+        <div>
+          <h1>{t('Buyer messages', '买家留言')}</h1>
+          <p>{ABOUT()}</p>
+        </div>
+      </div>
+      <section className="ap-sec bi-page">
+        <div className="bi-list">
+          <Segmented<InboxFilter> className="bi-tabs" label={t('Buyer messages', '买家留言')} value={filter} onChange={() => {}}
+            options={(['pending', 'handled', 'closed'] as InboxFilter[]).map((f) => [f, <span key={f} className="bi-tab">{filterLabel(f)}</span>])} />
+          <InboxRowsSkeleton n={3} bare />
+        </div>
+      </section>
+    </Skeleton>
+  );
+}
 
 // ---- the page --------------------------------------------------------------------------------------------------------
 /** /console/messages: the whole inbox; /console/p/:id/messages: one game's, for its owner or a team member with buyer

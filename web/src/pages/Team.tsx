@@ -117,11 +117,10 @@ const teamTabs = (protection: boolean, dev = true): [Tab, string][] => [
 const changeStatuses = (): [ChangeStatus, string][] => [
   ['open', t('Open', '进行中')], ['merged', t('Merged', '已合并')], ['closed', t('Closed', '已关闭')], ['all', t('All', '全部')],
 ];
-const ChangesTableSkeleton = () => (
-  <Skeleton>
-    <SkTable dense rows={3} sub head={['#', t('Title', '标题'), t('Branch', '分支'), t('By', '发起人'), t('Approvals', '批准'), t('Status', '状态')]} num={[4]} />
-  </Skeleton>
-);
+const ChangesTableSkeleton = ({ bare }: { bare?: boolean } = {}) => {
+  const table = <SkTable dense className="ap-team-data hc-table-cards" rows={3} sub={1} head={['#', t('Title', '标题'), t('Branch', '分支'), t('By', '发起人'), t('Approvals', '批准'), t('Status', '状态')]} num={[4]} />;
+  return bare ? table : <Skeleton>{table}</Skeleton>;
+};
 
 /** A project's Development page (/console/p/:id/dev: change requests, branches, protection) or its Team page
  * (/console/p/:id/team: the people and what each may do). */
@@ -179,8 +178,14 @@ function changeText(e: any): string {
 function Activity({ id }: { id: string }) {
   const [page, setPage] = useState(1);
   const { data, error, reload } = useData<any>(`/collab/projects/${id}/audit?page=${page}&per_page=25`);
+  const head = [t('When', '时间'), t('Who', '操作人'), t('What', '操作'), t('Change', '改动')];
   if (error && !data) return <Fail error={error} retry={reload} />;
-  if (!data) return <Skeleton><SkRows n={5} /></Skeleton>;
+  if (!data) return (
+    <section className="ap-sec">
+      <header><h2>{t('Activity', '操作记录')}</h2><span className="hc-spacer" /><span className="hc-small hc-mute">{t('Kept with the project. Nobody can delete entries.', '随项目保存，任何人都不能删除。')}</span></header>
+      <Skeleton><SkTable dense className="hc-table-cards" rows={5} sub={1} head={head} /></Skeleton>
+    </section>
+  );
   return (
     <section className="ap-sec">
       <header><h2>{t('Activity', '操作记录')}</h2><span className="hc-spacer" /><span className="hc-small hc-mute">{t('Kept with the project. Nobody can delete entries.', '随项目保存，任何人都不能删除。')}</span></header>
@@ -540,14 +545,14 @@ const TEAM_INTRO = () => t('Games other creators shared with you, and invitation
 
 export const TeamSkeleton = () => (
   <Skeleton className="hc-col" style={{ gap: 28 }}>
-    <div className="ap-head"><div><h1>{t('Working together', '协作开发')}</h1><p>{TEAM_INTRO()}</p></div></div>
+    <div className="ap-head"><div><h1>{t('All projects', '全部项目')}</h1><p>{TEAM_INTRO()}</p></div></div>
     <section className="ap-sec">
       <header><h2>{t('Shared with you', '与你共享')}</h2></header>
       <div className="ap-cards">
         {[0, 1, 2].map((i) => (
           <div key={i} className="ap-pcard">
             <span className="hc-cover sk" />
-            <span className="b"><b><SkT w={140} /></b><span className="row"><Sk kind="tag" w={60} /><SkT w={100} /></span></span>
+            <span className="b"><b><SkT w={140} /></b><span className="row"><Sk kind="tag" className="sk-badge" w={60} /><SkT w={100} /></span></span>
           </div>
         ))}
       </div>
@@ -558,13 +563,49 @@ export const TeamSkeleton = () => (
 
 export const TeamProjectSkeleton = ({ view = 'dev' }: { view?: 'dev' | 'team' }) => view === 'team' ? (
   <Skeleton className="hc-col" style={{ gap: 24 }}>
-    <div className="ap-head"><ProjectIdentity title={<SkT w={240} />} subtitle={<SkT w={220} />} /></div>
-    <section className="ap-sec"><SkRows n={3} /></section>
+    <div className="ap-head"><ProjectIdentity title={<SkT w={240} />} badge={<Sk kind="tag" className="sk-badge" w={64} />} subtitle={<SkT w={220} />} /></div>
+    <div><Segmented label={t('Section', '分区')} options={[['people', t('People', '成员')], ['activity', t('Activity', '操作记录')]]} value="people" onChange={() => {}} /></div>
+    <section className="ap-sec">
+      <header>
+        <h2>{t('People', '成员')}</h2>
+        <span className="hc-spacer" />
+        <span className="hc-small"><SkT w={96} /></span>
+      </header>
+      <div className="tbl-wrap hc-table-wrap dense ap-team-data">
+        <table className="tbl hc-table">
+          <thead><tr><th>{t('Name', '名称')}</th><th>{t('Access', '权限')}</th><th /></tr></thead>
+          <tbody>
+            {[0, 1, 2].map((i) => (
+              <tr key={i}>
+                <td>
+                  <div className="hc-cell">
+                    <span className="hc-avatar sm sk" aria-hidden="true" />
+                    <span><SkT w={84 + i * 18} /><small><SkT w={132 + i * 14} /></small></span>
+                  </div>
+                </td>
+                <td className="hc-small"><SkT w={160 - i * 18} /></td>
+                <td className="n"><div className="hc-row" style={{ justifyContent: 'flex-end', gap: 6 }}>{i > 0 && <SkBtn size="sm" w={64} />}</div></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <section className="ap-panel">
+        <header><h3>{t('Invite', '邀请')}</h3></header>
+        <div className="hc-col" style={{ gap: 12 }}>
+          <div className="hc-row wrap">
+            <Input style={{ flex: '1 1 240px' }} disabled />
+            <Input style={{ flex: '1 1 160px' }} disabled />
+          </div>
+          <div className="hc-row"><SkBtn w={86} /></div>
+        </div>
+      </section>
+    </section>
   </Skeleton>
 ) : (
   <Skeleton className="hc-col" style={{ gap: 24 }}>
-    <div className="ap-head"><ProjectIdentity title={<SkT w={240} />} subtitle={<SkT w={220} />} /></div>
-    <div><Segmented label={t('Section', '分区')} options={teamTabs(false).filter(([k]) => k !== 'people')} value="changes" onChange={() => {}} /></div>
+    <div className="ap-head"><ProjectIdentity title={<SkT w={240} />} badge={<Sk kind="tag" className="sk-badge" w={64} />} subtitle={<SkT w={220} />} /></div>
+    <div><Segmented label={t('Section', '分区')} options={teamTabs(true).filter(([k]) => k !== 'people')} value="changes" onChange={() => {}} /></div>
     <section className="ap-sec">
       <header>
         <h2>{t('Change requests', '变更请求')}</h2>
@@ -572,7 +613,7 @@ export const TeamProjectSkeleton = ({ view = 'dev' }: { view?: 'dev' | 'team' })
         <Segmented label={t('Status', '状态')} options={changeStatuses()} value="open" onChange={() => {}} />
         <SkBtn size="sm" w={165} />
       </header>
-      <ChangesTableSkeleton />
+      <ChangesTableSkeleton bare />
     </section>
   </Skeleton>
 );

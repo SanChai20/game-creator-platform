@@ -5,6 +5,7 @@
 import { useRef, useState } from 'react';
 import { api, bytes, errorMessage, Link, t, useApp } from './lib';
 import { Button, Notice } from './ui';
+import { SkBtn } from './ui/skeleton';
 import { ZIP_MAX_BYTES, byPlanPath, rootFiles, zipFilter } from './upload-files';
 
 type Picked = { path: string; size: number; blob: Blob };
@@ -29,6 +30,21 @@ async function fromZip(f: File): Promise<Picked[]> {
 }
 const unreachable = () => t('Could not reach the upload server. Check your connection, then try again.', '无法连接上传服务器。请检查网络连接后重试。');
 const fromFolder = (list: FileList): Picked[] => [...list].map((f) => ({ path: (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name, size: f.size, blob: f }));
+
+const UPLOAD_INTRO = () => t('Export the game to Web / HTML5 / WebGL in its engine (Unity, Godot, Cocos Creator, Construct, GameMaker, Defold and others) and pick the export folder or its zip as it is. Only the files that changed are sent, and a new preview version is deployed and verified.', '在引擎（Unity、Godot、Cocos Creator、Construct、GameMaker、Defold 等）中把游戏导出为 Web / HTML5 / WebGL，然后直接选择导出的文件夹或它的 zip。只会发送有改动的文件，并部署一个新的预览版本进行验证。');
+const UPLOAD_CLI_NOTE = () => t('From a terminal or a CI job (GitHub Actions and others), the hearthcade command line does the same in one command.', '在终端或 CI 任务（GitHub Actions 等）中，hearthcade 命令行工具一条命令即可完成同样的操作。');
+
+/** Skeleton matching UploadBuildCard 1:1 on ProjectSkeleton (all text is static). */
+export const UploadBuildCardSkeleton = () => (
+  <div className="stack s" aria-hidden="true">
+    <span className="dim fs-sm">{UPLOAD_INTRO()}</span>
+    <div className="row wrap-row">
+      <SkBtn size="sm" w={152} />
+      <SkBtn size="sm" w={104} />
+    </div>
+    <span className="dim fs-sm">{UPLOAD_CLI_NOTE()} {t('How to use it', '使用方法')}</span>
+  </div>
+);
 
 export function UploadBuildCard({ id, onDeployed }: { id: string; onDeployed?: () => void }) {
   const { toast } = useApp();
@@ -89,7 +105,7 @@ export function UploadBuildCard({ id, onDeployed }: { id: string; onDeployed?: (
 
   return (
     <div className="stack s">
-      <span className="dim fs-sm">{t('Export the game to Web / HTML5 / WebGL in its engine (Unity, Godot, Cocos Creator, Construct, GameMaker, Defold and others) and pick the export folder or its zip as it is. Only the files that changed are sent, and a new preview version is deployed and verified.', '在引擎（Unity、Godot、Cocos Creator、Construct、GameMaker、Defold 等）中把游戏导出为 Web / HTML5 / WebGL，然后直接选择导出的文件夹或它的 zip。只会发送有改动的文件，并部署一个新的预览版本进行验证。')}</span>
+      <span className="dim fs-sm">{UPLOAD_INTRO()}</span>
       <div className="row wrap-row">
         <Button size="sm" variant="primary" disabled={busy} onClick={() => folder.current?.click()}>{t('Choose export folder', '选择导出文件夹')}</Button>
         <Button size="sm" disabled={busy} onClick={() => zip.current?.click()}>{t('Choose a zip', '选择 zip')}</Button>
@@ -98,7 +114,7 @@ export function UploadBuildCard({ id, onDeployed }: { id: string; onDeployed?: (
         <input ref={zip} type="file" accept=".zip,application/zip" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void run(() => fromZip(f)); }} />
       </div>
       {step && <span className="fs-sm" aria-live="polite">{step}</span>}
-      <span className="dim fs-sm">{t('From a terminal or a CI job (GitHub Actions and others), the hearthcade command line does the same in one command.', '在终端或 CI 任务（GitHub Actions 等）中，hearthcade 命令行工具一条命令即可完成同样的操作。')} <Link to="/docs/guide/engines#without-an-agent">{t('How to use it', '使用方法')}</Link></span>
+      <span className="dim fs-sm">{UPLOAD_CLI_NOTE()} <Link to="/docs/guide/engines#without-an-agent">{t('How to use it', '使用方法')}</Link></span>
       {refused.length > 0 && <Notice tone="info">{t('Left out:', '未上传：')} {refused.slice(0, 5).map((r) => `${r.path} (${r.reason})`).join('; ')}</Notice>}
       {result && !result.deployed && <Notice tone="bad">
         <div className="stack s"><strong>{t('The build did not pass the checks, so nothing was deployed.', '构建没有通过检查，因此没有部署。')}</strong>

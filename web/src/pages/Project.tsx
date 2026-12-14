@@ -15,15 +15,15 @@ import { ProjectIdentity } from './ProjectIdentity';
 import { CompatSection, useCompat, type GameCompat } from '../compat-ui';
 import { AgeBadge, ageLabel } from '../meta-ui';
 import { TestPlayers } from '../test-bots';
-import { DevlogCard } from '../devlog-ui';
-import { ComingSoonCard } from '../wishlist-ui';
-import { PlaytestCard } from '../playtest-ui';
-import { CouponsCard } from '../coupon-ui';
-import { BundlesCard } from '../bundle-ui';
-import { PublishElsewhereCard } from '../export-ui';
+import { DevlogCard, DevlogCardSkeleton } from '../devlog-ui';
+import { ComingSoonCard, ComingSoonCardSkeleton } from '../wishlist-ui';
+import { PlaytestCard, PlaytestCardSkeleton } from '../playtest-ui';
+import { CouponsCard, CouponsCardSkeleton } from '../coupon-ui';
+import { BundlesCard, BundlesCardSkeleton } from '../bundle-ui';
+import { PublishElsewhereCard, PublishElsewhereCardSkeleton } from '../export-ui';
 import { CoverUpload } from '../cover-ui';
-import { UploadBuildCard } from '../upload-build';
-import { PlayerFeaturesCard } from '../player-features-ui';
+import { UploadBuildCard, UploadBuildCardSkeleton } from '../upload-build';
+import { PlayerFeaturesCard, PlayerFeaturesCardSkeleton } from '../player-features-ui';
 import { processingNote } from '../license-terms';
 // the game player, loaded when a preview opens: most visits to a project never open one
 const Stage = lazy(() => import('./Game').then((m) => ({ default: m.Stage })));
@@ -396,7 +396,29 @@ const VERSIONS_ASIDE = () => t('Your agent deploys, verifies and publishes', '�
 const SkVersion = ({ open }: { open?: boolean }) => (
   <div className={'ver' + (open ? ' open' : '')}>
     <button type="button" disabled tabIndex={-1}><span className="chev" aria-hidden="true" /><b className="hc-code"><SkT w={22} /></b><Sk kind="tag" className="sk-badge" /><span className="hc-mute clip" style={{ flex: 1 }}><SkT w="40%" /></span><span className="hc-small"><SkT w={70} /></span></button>
-    {open && <div className="body"><div className="hc-col"><SkLines lines={2} /></div><div className="hc-col"><Sk kind="box" className="sk-clip" /></div></div>}
+    {open && (
+      <div className="body">
+        <div className="hc-col" style={{ gap: 12 }}>
+          <div>
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="check">
+                <Sk kind="dot" w={24} h={24} />
+                <div style={{ flex: 1 }}><b style={{ display: 'block' }}><SkT w={`${46 + i * 11}%`} /></b><div className="mute fs-sm"><SkT w={`${64 + (i * 9) % 24}%`} /></div></div>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="hc-col" style={{ gap: 12 }}>
+          <Sk kind="box" className="sk-clip" />
+          <KeyValue items={[
+            [t('Files', '文件'), <SkT key="f" w={92} />],
+            [t('Load time', '加载耗时'), <SkT key="l" w={56} />],
+            [t('Frame rate in check', '检查帧率'), <SkT key="r" w={52} />],
+            [t('Created', '创建于'), <SkT key="c" w={118} />],
+          ]} />
+        </div>
+      </div>
+    )}
   </div>
 );
 
@@ -414,11 +436,16 @@ const SkActivityRows = ({ n = 3 }: { n?: number }) => (
   </div>
 );
 
-export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; section?: 'overview' | 'selling' | 'community' }) => (
+export const ProjectSkeleton = ({ id: _id, section = 'overview', member }: { id: string; section?: 'overview' | 'selling' | 'community'; member?: boolean }) => (
   <Skeleton className="ap-flow">
     <div className="ap-head">
-      <ProjectIdentity title={<SkT w={260} />} subtitle={<SkT w={220} />} compact={section !== 'overview'} />
-      <div className="acts"><SkBtn w={130} /><SkBtn w={100} /></div>
+      <ProjectIdentity
+        title={<SkT w={260} />}
+        badge={<><Sk kind="tag" className="sk-badge" />{member && section === 'overview' && <Sk kind="tag" className="sk-badge" w={52} />}</>}
+        subtitle={<SkT w={220} />}
+        compact={section !== 'overview'}
+      />
+      <div className="acts">{member ? <SkBtn w={138} /> : <><SkBtn w={138} /><SkBtn w={172} /><SkBtn w={186} /><SkBtn w={118} /></>}</div>
     </div>
     {section === 'selling' ? (
       <div className="hc-col" style={{ gap: 24 }}>
@@ -427,17 +454,65 @@ export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; sect
           {/* the same cards as the loaded tab, in the same columns */}
           <div className="hc-col" style={{ gap: 20 }}>
             <section className="ap-panel">
-              <header><h3>{t('Price', '价格')}</h3><span className="hc-spacer" /><SkBtn size="sm" w={76} /></header>
-              <b style={{ fontSize: 32 }}><SkT w={62} /></b><SkText lines={2} className="hc-small" />
+              <header>
+                <h3><span className="help-label">{t('Price', '价格')}<span className="help-q" aria-hidden="true">?</span></span></h3>
+                <span className="hc-spacer" />
+                <SkBtn size="sm" w={76} />
+              </header>
+              <b style={{ fontSize: 32 }}><SkT w={62} /></b>
+              <SkText lines={2} className="hc-small" />
             </section>
-            <section className="ap-panel"><header><h3>{t('Limited-time sale', '限时特价')}</h3></header><SkText lines={2} /><SkBtn size="sm" w={110} /></section>
-            <section className="ap-panel"><header><h3>{t('Free trial', '免费试玩')}</h3></header><SkText lines={2} /><SkBtn size="sm" w={90} /></section>
+            <section className="ap-panel">
+              <header>
+                <h3><span className="help-label">{t('Limited-time sale', '限时特价')}<span className="help-q" aria-hidden="true">?</span></span></h3>
+              </header>
+              <div className="hc-row wrap" style={{ justifyContent: 'space-between' }}>
+                <span><SkT w={120} /></span>
+                <SkBtn size="sm" w={110} />
+              </div>
+              <SkText lines={3} className="hc-small" />
+            </section>
+            <section className="ap-panel">
+              <header>
+                <h3><span className="help-label">{t('Free trial', '免费试玩')}<span className="help-q" aria-hidden="true">?</span></span></h3>
+                <span className="hc-spacer" />
+                <Switch disabled />
+              </header>
+              <p><SkT w={180} /></p>
+              <SkText lines={3} className="hc-small" />
+            </section>
           </div>
           <div className="hc-col" style={{ gap: 20 }}>
-            <Card title={t('Discount codes and keys', '折扣码与激活码')} pad><SkText lines={2} /><SkBtn size="sm" w={120} /></Card>
-            <section className="ap-panel"><header><h3>{t('Bundles', '合集')}</h3></header><SkText lines={2} /></section>
-            <section className="ap-panel"><header><h3>{t('Build skill', '构建技能')}</h3></header><SkText lines={3} /><SkBtn size="sm" w={124} /></section>
-            <Card title={t('Publish elsewhere', '发布到其他平台')} pad><SkText lines={2} /></Card>
+            <CouponsCardSkeleton bare />
+            {!member && <BundlesCardSkeleton bare />}
+            {!member && (
+              <section className="ap-panel">
+                <header>
+                  <h3>{t('Build skill', '构建技能')}</h3>
+                  <span className="hc-spacer" />
+                  <Sk kind="tag" className="sk-badge" w={72} />
+                </header>
+                <div className="hc-row" style={{ gap: 12 }}>
+                  <Switch disabled />
+                  <b><SkT w={120} /></b>
+                </div>
+                <p>{t('Your agent writes this game\'s build skill: how it is made, as an agent skill other developers\' agents can follow to build something similar. No source code is ever shared. Your agent updates it before each release, so it always matches the live game.', '你的智能体会为这款游戏编写构建技能：以智能体技能的形式说明它是如何做出来的，其他开发者的智能体可以按此做出类似的游戏。源代码永远不会被分享。智能体会在每次发布前更新它，使其始终与线上游戏一致。')}</p>
+                <KeyValue items={[
+                  [t('Live skill', '线上技能'), <SkT key="l" w={132} />],
+                  [t('Newest version', '最新版本'), <SkT key="n" w={118} />],
+                ]} />
+                <div className="hc-col" style={{ gap: 10 }}>
+                  <b className="hc-small">{t('Skill price', '技能价格')}</b>
+                  <div className="hc-row wrap">
+                    <b><SkT w={52} /></b>
+                    <span className="hc-spacer" />
+                    <SkBtn size="sm" w={76} />
+                  </div>
+                  <SkText lines={2} className="hc-small" />
+                </div>
+              </section>
+            )}
+            {!member && <PublishElsewhereCardSkeleton />}
           </div>
         </div>
       </div>
@@ -446,13 +521,32 @@ export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; sect
         <p className="hc-mute">{COMMUNITY_NOTE()}</p>
         <div className="ap-split even">
           <div className="hc-col" style={{ gap: 20 }}>
-            <Card title={t('News for players', '给玩家的动态')} pad><SkText lines={3} /><SkBtn size="sm" w={110} /></Card>
+            <DevlogCardSkeleton />
           </div>
           <div className="hc-col" style={{ gap: 20 }}>
-            <section className="ap-panel"><header><h3>{t('Wishlists', '愿望单')}</h3></header><SkText lines={2} /></section>
-            <section className="ap-panel"><header><h3>{t('Coming soon page', '即将推出页面')}</h3></header><SkText lines={3} /></section>
+            <ComingSoonCardSkeleton bare />
+            <PlaytestCardSkeleton bare />
+            <PlayerFeaturesCardSkeleton />
           </div>
         </div>
+      </div>
+    ) : member ? (
+      <div className="ap-flow">
+        <section className="ap-panel">
+          <header><h3>{t('Your access', '你的权限')}</h3><span className="hc-spacer" /><SkBtn size="sm" w={68} /></header>
+          <p><SkT w="64%" /></p>
+          <p className="hc-mute"><SkT w="52%" /></p>
+          <p className="hc-small hc-mute">{t('Sales income goes to the project\'s owner; the platform does not pay members. You can leave the project at any time on the Team page.', '销售收入归项目所有者，平台不向成员付款。你可以随时在「团队」页退出项目。')}</p>
+        </section>
+        <div className="ap-stats">
+          <Stat label={t('Plays, 30 days', '近 30 天游玩')} value={<SkT w={48} />} sub={<SkT w={104} />} />
+          <Stat label={t('Playing now', '正在游玩')} value={<SkT w={32} />} />
+          <Stat label={t('Game sales', '游戏销量')} value={<SkT w={48} />} sub={<SkT w={104} />} />
+        </div>
+        <section className="ap-sec">
+          <header><h2>{t('Versions', '版本')}</h2></header>
+          <SkTable dense className="hc-table-cards" rows={3} head={[t('Version', '版本'), t('Status', '状态'), t('Note', '说明'), t('Created', '创建时间')]} num={[3]} />
+        </section>
       </div>
     ) : (
       <div className="ap-flow">
@@ -463,7 +557,14 @@ export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; sect
         </div>
         <div className="ap-split side">
           <div className="hc-col" style={{ gap: 16 }}>
-            <section className="ap-panel"><header><h3>{t('Versions', '版本')}</h3></header><SkVersion open /><SkVersion /></section>
+            <section className="ap-panel" style={{ padding: 0, overflow: 'hidden', gap: 0 }}>
+              <header style={{ padding: '22px 24px 16px' }}>
+                <h3>{t('Versions', '版本')}</h3>
+                <span className="hc-spacer" />
+                <span className="hc-small">{VERSIONS_ASIDE()}</span>
+              </header>
+              <div><SkVersion open /><SkVersion /></div>
+            </section>
             <section className="ap-panel">
               <header><h3>{t('Last 30 days', '近 30 天')}</h3></header>
               <div className="hc-col" style={{ gap: 20 }}>
@@ -471,7 +572,7 @@ export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; sect
                 <ChartBlock label={t('Minutes played per day', '每日游玩分钟数')} value={<SkT w={50} />}><SkBars /></ChartBlock>
               </div>
             </section>
-            <FeedbackQueueSkeleton />
+            <FeedbackQueueSkeleton bare />
             <div className="hc-fold surface">
               <div className="hc-fold-head" style={{ cursor: 'default' }}>
                 <span className="hc-fold-t">{t('Look', '外观')}</span>
@@ -482,8 +583,17 @@ export const ProjectSkeleton = ({ id, section = 'overview' }: { id: string; sect
           </div>
           <aside className="hc-col" style={{ gap: 16 }}>
             <section className="ap-panel"><header><h3>{t('In the store', '在商店中')}</h3></header><SkText lines={2} /></section>
-            <section className="ap-panel"><header><h3>{t('Store page metadata', '商店页面元数据')}</h3></header><SkText lines={2} /></section>
-            <section className="ap-panel"><header><h3>{t('Upload build', '上传构建')}</h3></header><SkText lines={2} /><SkBtn w={135} /></section>
+            <section className="ap-panel">
+              <header>
+                <h3>{t('Store page metadata', '商店页面元数据')}</h3>
+                <span className="hc-spacer" />
+                <Sk kind="tag" className="sk-badge" w={36} />
+              </header>
+              <div className="ap-steps">
+                <div><Sk kind="dot" w={26} h={26} /><span><SkT w={180} /></span></div>
+              </div>
+            </section>
+            <section className="ap-panel"><header><h3>{t('Upload build', '上传构建')}</h3></header><UploadBuildCardSkeleton /></section>
             <div className="hc-fold surface">
               <div className="hc-fold-head" style={{ cursor: 'default' }}>
                 <span className="hc-fold-t">{t('Project settings', '项目设置')}</span>
@@ -512,7 +622,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
   useEffect(() => { if (data && open === null && data.versions?.[0]) setOpen(data.versions[0].version); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
-  if (loading && !data) return <ProjectSkeleton id={id} section={section} />;
+  if (loading && !data) return <ProjectSkeleton id={id} section={section} member={!!user && !user.creator} />;
   // a team member: the overview is their own page; the store and pricing pages show what their access opens, without
   // edit controls at read only (the server refuses anything else anyway; src/collab-core.ts NEEDS)
   if (data.member_view && section === 'overview') return <MemberOverview id={id} data={data} />;
@@ -854,7 +964,7 @@ function ProjectErrorsCard({ id, initial, total }: { id: string; initial: any[];
         <span className="hc-small">{t('Reported by the game', '游戏自己上报的')}</span>
       </header>
       <div>
-        {loading ? <Skeleton><SkTable rows={rows.length || 3} head={[t('Message', '信息'), t('Version', '版本'), t('Count', '次数'), t('Last seen', '最近出现')]} num={[2, 3]} /></Skeleton> : <Table className="ap-project-errors">
+        {loading ? <Skeleton><SkTable className="ap-project-errors" rows={rows.length || 3} head={[t('Message', '信息'), t('Version', '版本'), t('Count', '次数'), t('Last seen', '最近出现')]} num={[2, 3]} /></Skeleton> : <Table className="ap-project-errors">
           <thead><tr><th>{t('Message', '信息')}</th><th>{t('Version', '版本')}</th><th className="n">{t('Count', '次数')}</th><th className="n">{t('Last seen', '最近出现')}</th></tr></thead>
           <tbody>{rows.map((e: any, i: number) => <tr key={`${page}-${i}`}><td className="hc-code" style={{ color: 'var(--bad)' }}>{e.message}</td><td>v{e.version} · {e.env}</td><td className="n">{e.count}</td><td className="n">{ago(e.last_at)}</td></tr>)}</tbody>
         </Table>}

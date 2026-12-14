@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { ago, api, getLang, t, useData } from './lib';
 import { Badge, Button, Card, Field, Input, Select, Textarea } from './ui';
 import { Icon } from './ui/icons';
+import { Sk, Skeleton, SkBtn, SkLines, SkT } from './ui/skeleton';
 
 export interface Handoff { topic: string; subject: string; summary: string; at: number }
 interface TicketItem { id: string; subject: string; topic: string; status: 'open' | 'answered' | 'closed'; source: string; last_from: string; created_at: number; updated_at: number }
@@ -77,7 +78,17 @@ function Thread({ id, onBack, onChanged }: { id: string; onBack: () => void; onC
         <span className="hc-spacer" />
         {tk && tk.status !== 'closed' && <Button size="sm" variant="ghost" disabled={busy} onClick={close}>{t('Close request', '关闭请求')}</Button>}
       </div>
-      {error && !data ? <p className="as-error">{error.message}</p> : !tk ? <p className="hc-mute">{t('Loading', '加载中')}…</p> : (
+      {error && !data ? <p className="as-error">{error.message}</p> : !tk ? (
+        <Skeleton className="sp-thread">
+          <div className="hc-row" style={{ gap: 8, flexWrap: 'wrap' }}><b className="sp-subject"><SkT w={220} /></b><Sk kind="tag" className="sk-badge" w={96} /></div>
+          <div className="sp-msgs">
+            <div className="sp-msg is-me"><div className="surface-sub" style={{ minWidth: '54%' }}><small className="hc-mute"><SkT w={104} /></small><SkLines lines={2} /></div></div>
+            <div className="sp-msg is-support"><div className="surface-sub" style={{ minWidth: '62%' }}><small className="hc-mute"><SkT w={128} /></small><SkLines lines={2} /></div></div>
+          </div>
+          <Field label={t('Add a message', '补充留言')}><Textarea rows={3} disabled /></Field>
+          <div><SkBtn size="sm" w={84} /></div>
+        </Skeleton>
+      ) : (
         <>
           <div className="hc-row" style={{ gap: 8, flexWrap: 'wrap' }}><b className="sp-subject">{tk.subject}</b><StatusPill status={tk.status} /></div>
           <div className="sp-msgs">
@@ -127,6 +138,31 @@ function NewRequest({ onCreated, onCancel }: { onCreated: (id: string) => void; 
   );
 }
 
+function MyRequestsListSkeleton({ bare }: { bare?: boolean }) {
+  const inner = (
+    <ul className="sp-list" aria-hidden="true">
+      {[0, 1].map((i) => (
+        <li key={i}>
+          <div className="sp-item" style={{ cursor: 'default' }}>
+            <span className="sp-item-main"><b><SkT w={i ? '46%' : '58%'} /></b><small className="hc-mute"><SkT w={164} /></small></span>
+            <Sk kind="tag" className="sk-badge" w={92} />
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+  return bare ? inner : <Skeleton>{inner}</Skeleton>;
+}
+
+export function MyRequestsSkeleton({ bare }: { bare?: boolean }) {
+  const inner = (
+    <Card pad title={t('Your requests', '你的请求')} actions={<SkBtn size="sm" w={118} />}>
+      <MyRequestsListSkeleton bare />
+    </Card>
+  );
+  return bare ? inner : <Skeleton>{inner}</Skeleton>;
+}
+
 /** The signed-in person's requests: a list, one request's conversation, or a new request. ?request=<id> opens one. */
 export function MyRequests() {
   const { data, reload } = useData<{ tickets: TicketItem[] }>('/support/tickets');
@@ -140,7 +176,7 @@ export function MyRequests() {
     <Card pad title={t('Your requests', '你的请求')} actions={view.kind === 'list' ? <Button size="sm" variant="ink" onClick={() => setView({ kind: 'new' })}><Icon kind="plus" />{t('New request', '新建请求')}</Button> : undefined}>
       {view.kind === 'new' ? <NewRequest onCreated={(id) => setView({ kind: 'one', id })} onCancel={() => setView({ kind: 'list' })} />
         : view.kind === 'one' ? <Thread id={view.id} onBack={() => setView({ kind: 'list' })} onChanged={reload} />
-        : !data ? <p className="hc-mute">{t('Loading', '加载中')}…</p>
+        : !data ? <MyRequestsListSkeleton />
         : !list.length ? <p className="hc-mute">{t('No requests yet. Write to us here and a person will answer, by email and on this page.', '还没有请求。在这里给我们留言，会有专人通过邮件和本页面回复你。')}</p>
         : (
           <ul className="sp-list">

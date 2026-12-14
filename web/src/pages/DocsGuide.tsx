@@ -4,6 +4,7 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { getLang, Link, t } from '../lib';
 import { Code, Notice, Table } from '../ui';
+import { Skeleton, SkT, SkText } from '../ui/skeleton';
 
 /** The guides the docs link to by name, and the CLI's GitHub Actions template. */
 export const GUIDE_TEMPLATE = 'github-action';
@@ -130,6 +131,35 @@ export function GuideText({ text, origin }: { text: string; origin: string }) {
   return <>{blocks}</>;
 }
 
+export function DocsGuideSkeleton({ name }: { name?: string }) {
+  const template = name === GUIDE_TEMPLATE;
+  return (
+    <Skeleton className="ap-guide">
+      <article className="ap-doc">
+        <p className="ap-guide-back"><Link to="/docs" className="hc-link">← {t('Back to the docs', '返回文档')}</Link></p>
+        {template ? (
+          <>
+            <h1>{t('GitHub Actions template', 'GitHub Actions 模板')}</h1>
+            <p>{t('Copy this workflow to .github/workflows/hearthcade.yml in your game\'s repository and save the output of hearthcade login --ci as the repository secret HEARTHCADE_AUTH. Each push to main then deploys a preview and waits for the browser check. The comments at the top of the file explain the rest.', '把这个工作流复制到游戏仓库的 .github/workflows/hearthcade.yml，并把 hearthcade login --ci 的输出保存为仓库密钥 HEARTHCADE_AUTH。之后每次推送到 main 都会部署预览版并等待浏览器验证。文件开头的注释说明了其余设置。')}</p>
+            <div className="code ink"><span><SkText lines={8} /></span></div>
+            <p><SkT w={132} /></p>
+          </>
+        ) : (
+          <>
+            {getLang() !== 'en' && <p className="dim fs-sm">{t('This guide is in English.', '本指南为英文。')}</p>}
+            <h1><SkT w="min(360px, 78%)" /></h1>
+            <SkText lines={3} />
+            <h2><SkT w="min(260px, 60%)" /></h2>
+            <SkText lines={4} />
+            <h2><SkT w="min(240px, 56%)" /></h2>
+            <SkText lines={4} />
+          </>
+        )}
+      </article>
+    </Skeleton>
+  );
+}
+
 export function DocsGuide({ name }: { name: string }) {
   const template = name === GUIDE_TEMPLATE, src = template ? '/cli/github-action.yml' : `/guides/${name}.md`;
   const [text, setText] = useState<string | null>(null), [failed, setFailed] = useState(false);
@@ -162,13 +192,13 @@ export function DocsGuide({ name }: { name: string }) {
     return () => { stop(); clearTimeout(timer); removeEventListener('wheel', stop); removeEventListener('touchmove', stop); };
   }, [text]);
 
+  if (text == null && !failed) return <DocsGuideSkeleton name={name} />;
   const back = <p className="ap-guide-back"><Link to="/docs" className="hc-link">← {t('Back to the docs', '返回文档')}</Link></p>;
   return (
     <div className="ap-guide">
       <article className="ap-doc">
         {back}
-        {failed ? <Notice tone="bad">{t('This guide could not be loaded. Try again, or go back to the docs.', '无法加载这篇指南。请重试，或返回文档。')}</Notice>
-          : text == null ? <p className="dim">{t('Loading…', '加载中…')}</p>
+        {failed || text == null ? <Notice tone="bad">{t('This guide could not be loaded. Try again, or go back to the docs.', '无法加载这篇指南。请重试，或返回文档。')}</Notice>
           : template ? <>
               <h1>{t('GitHub Actions template', 'GitHub Actions 模板')}</h1>
               <p>{t('Copy this workflow to .github/workflows/hearthcade.yml in your game\'s repository and save the output of hearthcade login --ci as the repository secret HEARTHCADE_AUTH. Each push to main then deploys a preview and waits for the browser check. The comments at the top of the file explain the rest.', '把这个工作流复制到游戏仓库的 .github/workflows/hearthcade.yml，并把 hearthcade login --ci 的输出保存为仓库密钥 HEARTHCADE_AUTH。之后每次推送到 main 都会部署预览版并等待浏览器验证。文件开头的注释说明了其余设置。')}</p>

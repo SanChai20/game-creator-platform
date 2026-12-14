@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { api, Fail, num, t, gbp, useAct, useData } from '../lib';
 import { Bars, Button, ChartBlock, EmptyState, Icon, ListPager, Segmented, Stat, StatusBadge, Table, useClientPage } from '../ui';
-import { Skeleton, SkBars, SkT, SkTable } from '../ui/skeleton';
+import { Sk, Skeleton, SkBars, SkBtn, SkT, SkTable } from '../ui/skeleton';
 import { ProjectIdentity } from './ProjectIdentity';
 import { OrdersCard, PayoutSetupCard, ProjectLedgerCard } from './Earnings';
 
@@ -28,20 +28,75 @@ const pad = (n: number) => String(n).padStart(2, '0');
 const localStamp = (ms: number) => { const d = new Date(ms); return [`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`]; };
 const fileSlug = (s: string) => (s || 'game').replace(/[^a-z0-9-]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'game';
 
+const periodTitle = (by: By) => (by === 'day' ? t('By day', '按日明细') : by === 'month' ? t('By month', '按月明细') : t('By year', '按年明细'));
+const windowText = (by: By, days: Days) => (by === 'day' ? t('last {days} days', '最近 {days} 天', { days }) : by === 'month' ? t('last 12 months', '最近 12 个月') : t('all years', '全部年份'));
+
 function Header({ id, project, mine = true }: { id: string; project?: any; mine?: boolean }) {
   return (
+    <div className="ap-head">
+      {project ? <ProjectIdentity compact project={project} badge={<StatusBadge status={project.status} />} subtitle={t('Sales data', '销售数据')} />
+        : <ProjectIdentity compact title={<SkT w={240} />} badge={<Sk kind="tag" className="sk-badge" />} subtitle={t('Sales data', '销售数据')} />}
+      {project ? (
+        <div className="acts">
+          {project.status === 'live' && <Button to={`/g/${project.slug}`}><Icon kind="eye" />{t('Store page', '商店页面')}</Button>}
+          {mine && <Button to="/console/earnings">{t('All sales', '全部销售')}</Button>}
+        </div>
+      ) : (
+        <div className="acts"><SkBtn w={120} /><SkBtn w={100} /></div>
+      )}
+    </div>
+  );
+}
+
+function RevenueWindowSkeleton({ by = 'day', days = '30' }: { by?: By; days?: Days }) {
+  const windowName = windowText(by, days);
+  const [r0, r1, r2] = t('{amount} all time · {refunded} refunded', '累计 {amount} · {refunded} 笔已退款', { amount: '\0', refunded: '\0' }).split('\0');
+  return (
     <>
-      <div className="ap-head">
-        {project ? <ProjectIdentity compact project={project} badge={<StatusBadge status={project.status} />} subtitle={t('Sales data', '销售数据')} />
-          : <ProjectIdentity compact title={<SkT w={240} />} subtitle={<SkT w={100} />} />}
-        {project && (
-          <div className="acts">
-            {project.status === 'live' && <Button to={`/g/${project.slug}`}><Icon kind="eye" />{t('Store page', '商店页面')}</Button>}
-            {mine && <Button to="/console/earnings">{t('All sales', '全部销售')}</Button>}
-          </div>
-        )}
+      <div className="ap-stats">
+        <Stat label={t('Sales', '销量')} value={<SkT w={48} />} sub={<SkT w={100} />} />
+        <Stat label={t('Buyers paid', '买家支付')} value={<SkT w={64} />} sub={<SkT w={100} />} />
+        <Stat label={t('Platform fees', '平台抽成')} value={<SkT w={56} />} sub={windowName} />
+        <Stat tone="accent" label={t('To you', '归你所得')} value={<SkT w={64} />} sub={<>{r0}<SkT w={44} />{r1}<SkT w={14} />{r2}</>} />
       </div>
+      <section className="ap-sec">
+        <header>
+          <h2>{t('Sales over time', '销售趋势')}</h2>
+          <span className="hc-spacer" />
+          <span className="hc-small">{windowName}</span>
+        </header>
+        <div className="ap-panel">
+          <div className="hc-col" style={{ gap: 20 }}>
+            <ChartBlock label={t('To you', '归你所得')} value={<SkT w={56} />}><SkBars /></ChartBlock>
+            <ChartBlock label={t('Sales', '销量')} value={<SkT w={44} />}><SkBars height={140} /></ChartBlock>
+          </div>
+        </div>
+        <p className="hc-small">{NOTE()}</p>
+      </section>
+      <section className="ap-sec">
+        <header>
+          <h2>{periodTitle(by)}</h2>
+          <span className="hc-spacer" />
+          <SkBtn size="sm" w={116} />
+        </header>
+        <SkTable rows={5} head={HEAD()} num={[1, 2, 3, 4, 5]} />
+      </section>
     </>
+  );
+}
+
+export function RevenueSkeleton({ id, by = 'day', days = '30', project, mine = true }: { id: string; by?: By; days?: Days; project?: any; mine?: boolean }) {
+  return (
+    <Skeleton className="hc-col" style={{ gap: 24 }}>
+      <Header id={id} project={project} mine={mine} />
+      <div className="hc-row wrap">
+        <Segmented label={t('Group by', '统计方式')} value={by} onChange={() => {}} options={BY()} />
+        {by === 'day' && <Segmented label={t('Window', '时间范围')} value={days} onChange={() => {}} options={DAYS()} />}
+      </div>
+      <RevenueWindowSkeleton by={by} days={days} />
+      <ProjectLedgerCard project={id} pending bare />
+      <OrdersCard stamp={0} project={id} pending bare actions={<SkBtn size="sm" w={168} />} />
+    </Skeleton>
   );
 }
 
@@ -62,23 +117,13 @@ export function Revenue({ id }: { id: string }) {
   );
 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
-  if ((loading && !data) || stale) {
-    return (
-      <Skeleton className="hc-col" style={{ gap: 24 }}>
-        <Header id={id} project={data?.project} mine={data?.mine !== false} />
-        {controls}
-        <div className="ap-stats">{[t('Sales', '销量'), t('Buyers paid', '买家支付'), t('Platform fees', '平台抽成'), t('To you', '归你所得')].map((l, i) => <Stat key={i} label={l} value={<SkT w={48} />} sub={<SkT w={100} />} />)}</div>
-        <section className="ap-sec"><header><h2>{t('Sales over time', '销售趋势')}</h2></header><div className="ap-panel"><div className="hc-col" style={{ gap: 20 }}><ChartBlock label={t('To you', '归你所得')} value={<SkT w={44} />}><SkBars /></ChartBlock><ChartBlock label={t('Sales', '销量')} value={<SkT w={44} />}><SkBars height={140} /></ChartBlock></div></div></section>
-        <section className="ap-sec"><header><h2>{t('By period', '分时段明细')}</h2></header><SkTable rows={5} head={HEAD()} num={[1, 2, 3, 4, 5]} /></section>
-      </Skeleton>
-    );
-  }
+  if (loading && !data) return <RevenueSkeleton id={id} by={by} days={days} />;
 
   const p = data.project, g = data.game, s = data.skill;
   const all = data.rows as any[];
   const inWindow = all.reduce((a, r) => ({ n: a.n + r.games + r.skills, gross: a.gross + r.gross, fees: a.fees + r.fees, net: a.net + r.net }), { n: 0, gross: 0, fees: 0, net: 0 });
   const label = (period: string) => (by === 'day' ? period.slice(5) : period);
-  const windowName = by === 'day' ? t('last {days} days', '最近 {days} 天', { days }) : by === 'month' ? t('last 12 months', '最近 12 个月') : t('all years', '全部年份');
+  const windowName = windowText(by, days);
   const ever = g.n + s.n;
 
   const exportTable = () => saveCsv(`${fileSlug(p.slug)}-sales-${by}${by === 'day' ? `-${days}d` : ''}.csv`, [
@@ -98,62 +143,72 @@ export function Revenue({ id }: { id: string }) {
       <Header id={id} project={p} mine={data?.mine !== false} />
       {controls}
 
-      <div className="ap-stats">
-        <Stat label={t('Sales', '销量')} value={num(inWindow.n)} sub={t('{n} all time', '累计 {n}', { n: num(ever) })} />
-        <Stat label={t('Buyers paid', '买家支付')} value={gbp(inWindow.gross)} sub={t('{amount} all time', '累计 {amount}', { amount: gbp(g.gross + s.gross) })} />
-        <Stat label={t('Platform fees', '平台抽成')} value={gbp(inWindow.fees)} sub={windowName} />
-        <Stat tone="accent" label={t('To you', '归你所得')} value={gbp(inWindow.net)} sub={t('{amount} all time · {refunded} refunded', '累计 {amount} · {refunded} 笔已退款', { amount: gbp(g.net + s.net), refunded: num(g.refunded + s.refunded) })} />
-      </div>
-
-      {!ever && !g.refunded && !s.refunded ? (
-        <div className="ap-panel">
-          <EmptyState title={t('No sales yet', '还没有销售')}>
-            {p.price_cents > 0 || p.skill_price_cents > 0 ? t('Every sale of this game and its build skill shows up here by day, month and year.', '这款游戏及其构建技能的每笔销售都会按日、月、年显示在这里。') : t('This game is free. Set a price on its Sales and pricing tab to start selling.', '这款游戏是免费的。在“销售与定价”标签页设置价格即可开始销售。')}
-          </EmptyState>
-        </div>
+      {stale ? (
+        <Skeleton className="hc-col" style={{ gap: 24 }}><RevenueWindowSkeleton by={by} days={days} /></Skeleton>
       ) : (
         <>
-          <section className="ap-sec">
-            <header>
-              <h2>{t('Sales over time', '销售趋势')}</h2>
-              <span className="hc-spacer" />
-              <span className="hc-small">{windowName}</span>
-            </header>
+          <div className="ap-stats">
+            <Stat label={t('Sales', '销量')} value={num(inWindow.n)} sub={t('{n} all time', '累计 {n}', { n: num(ever) })} />
+            <Stat label={t('Buyers paid', '买家支付')} value={gbp(inWindow.gross)} sub={t('{amount} all time', '累计 {amount}', { amount: gbp(g.gross + s.gross) })} />
+            <Stat label={t('Platform fees', '平台抽成')} value={gbp(inWindow.fees)} sub={windowName} />
+            <Stat tone="accent" label={t('To you', '归你所得')} value={gbp(inWindow.net)} sub={t('{amount} all time · {refunded} refunded', '累计 {amount} · {refunded} 笔已退款', { amount: gbp(g.net + s.net), refunded: num(g.refunded + s.refunded) })} />
+          </div>
+
+          {!ever && !g.refunded && !s.refunded ? (
             <div className="ap-panel">
-              <div className="hc-col" style={{ gap: 20 }}>
-                <ChartBlock label={t('To you', '归你所得')} value={gbp(inWindow.net)}>
-                  <Bars data={all.map((r) => ({ label: label(r.period), value: r.net }))} tip={(d) => `${d.label} · ${gbp(d.value)}`} />
-                </ChartBlock>
-                <ChartBlock label={t('Sales', '销量')} value={num(inWindow.n)}>
-                  <Bars data={all.map((r) => ({ label: label(r.period), value: r.games + r.skills }))} tip={(d) => `${d.label} · ${d.value}`} height={140} />
-                </ChartBlock>
-              </div>
+              <EmptyState title={t('No sales yet', '还没有销售')}>
+                {p.price_cents > 0 || p.skill_price_cents > 0 ? t('Every sale of this game and its build skill shows up here by day, month and year.', '这款游戏及其构建技能的每笔销售都会按日、月、年显示在这里。') : t('This game is free. Set a price on its Sales and pricing tab to start selling.', '这款游戏是免费的。在“销售与定价”标签页设置价格即可开始销售。')}
+              </EmptyState>
             </div>
-            <p className="hc-small">{NOTE()}</p>
-          </section>
+          ) : (
+            <>
+              <section className="ap-sec">
+                <header>
+                  <h2>{t('Sales over time', '销售趋势')}</h2>
+                  <span className="hc-spacer" />
+                  <span className="hc-small">{windowName}</span>
+                </header>
+                <div className="ap-panel">
+                  <div className="hc-col" style={{ gap: 20 }}>
+                    <ChartBlock label={t('To you', '归你所得')} value={gbp(inWindow.net)}>
+                      <Bars data={all.map((r) => ({ label: label(r.period), value: r.net }))} tip={(d) => `${d.label} · ${gbp(d.value)}`} />
+                    </ChartBlock>
+                    <ChartBlock label={t('Sales', '销量')} value={num(inWindow.n)}>
+                      <Bars data={all.map((r) => ({ label: label(r.period), value: r.games + r.skills }))} tip={(d) => `${d.label} · ${d.value}`} height={140} />
+                    </ChartBlock>
+                  </div>
+                </div>
+                <p className="hc-small">{NOTE()}</p>
+              </section>
 
-          <section className="ap-sec">
-            <header>
-              <h2>{by === 'day' ? t('By day', '按日明细') : by === 'month' ? t('By month', '按月明细') : t('By year', '按年明细')}</h2>
-              <span className="hc-spacer" />
-              <Button size="sm" onClick={exportTable}><Icon kind="download" />{t('Export CSV', '导出 CSV')}</Button>
-            </header>
-            <Table>
-              <thead><tr>{HEAD().map((h, i) => <th key={i} className={i ? 'n' : undefined}>{h}</th>)}</tr></thead>
-              <tbody>{pg.slice.map((r: any) => (
-                <tr key={r.period} className={r.games + r.skills ? undefined : 'hc-mute'}>
-                  <td className="num">{r.period}</td>
-                  <td className="n">{r.games}</td>
-                  <td className="n">{r.skills}</td>
-                  <td className="n">{gbp(r.gross)}</td>
-                  <td className="n">{gbp(r.fees)}</td>
-                  <td className="n" style={r.net ? { fontWeight: 700 } : undefined}>{gbp(r.net)}</td>
-                </tr>
-              ))}</tbody>
-            </Table>
-            <ListPager flush page={pg.page} total={pg.total} perPage={pg.perPage} onPage={pg.setPage} />
-          </section>
+              <section className="ap-sec">
+                <header>
+                  <h2>{periodTitle(by)}</h2>
+                  <span className="hc-spacer" />
+                  <Button size="sm" onClick={exportTable}><Icon kind="download" />{t('Export CSV', '导出 CSV')}</Button>
+                </header>
+                <Table>
+                  <thead><tr>{HEAD().map((h, i) => <th key={i} className={i ? 'n' : undefined}>{h}</th>)}</tr></thead>
+                  <tbody>{pg.slice.map((r: any) => (
+                    <tr key={r.period} className={r.games + r.skills ? undefined : 'hc-mute'}>
+                      <td className="num">{r.period}</td>
+                      <td className="n">{r.games}</td>
+                      <td className="n">{r.skills}</td>
+                      <td className="n">{gbp(r.gross)}</td>
+                      <td className="n">{gbp(r.fees)}</td>
+                      <td className="n" style={r.net ? { fontWeight: 700 } : undefined}>{gbp(r.net)}</td>
+                    </tr>
+                  ))}</tbody>
+                </Table>
+                <ListPager flush page={pg.page} total={pg.total} perPage={pg.perPage} onPage={pg.setPage} />
+              </section>
+            </>
+          )}
+        </>
+      )}
 
+      {(ever > 0 || g.refunded > 0 || s.refunded > 0) && (
+        <>
           <ProjectLedgerCard project={id} />
           <OrdersCard stamp={0} project={id} actions={<Button size="sm" loading={busy === 'orders'} onClick={() => void exportOrders()}><Icon kind="download" />{t('Export all orders (CSV)', '导出全部订单 (CSV)')}</Button>} />
         </>

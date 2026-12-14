@@ -4,6 +4,7 @@
 import { useState } from 'react';
 import { api, date, dateTime, gbp, money, t, useAct, useData } from '../lib';
 import { Badge, Button, EmptyState, KeyValue, Notice, PageHeader, Stat, Table } from '../ui';
+import { Skeleton, SkBtn, SkT, SkTable } from '../ui/skeleton';
 
 const reasonText = (r?: string | null) => ({
   payouts_off: t('Payments are not open yet. We email you a new link when they are.', '付款尚未开放。开放后我们会给你发送新链接。'),
@@ -13,12 +14,29 @@ const reasonText = (r?: string | null) => ({
   recipient_changed: t('Your payout account changed after the settlement started. Contact support.', '结算开始后你的收款账户发生了变更，请联系客服。'),
 } as Record<string, string>)[r || ''] || t('This part waits for a check on our side. We email you a new link once it can be paid.', '这部分正在等待我们这边的审核。可以支付时我们会给你发送新链接。');
 
+export function SettleSkeleton() {
+  const [subBefore, subAfter] = t('Payments go only to {account}. It cannot be changed during the settlement.', '款项只会支付到 {account}，结算期间不可更改。', { account: '\0' }).split('\0');
+  return (
+    <Skeleton className="page stack">
+      <PageHeader title={t('Your final settlement', '你的最终结算')} sub={<>{subBefore}<SkT w={132} />{subAfter}</>} />
+      <div className="row wrap">
+        <Stat label={t('Payable now', '现在可支付')} value={<SkT w={64} />} tone="accent" />
+        <Stat label={t('Due later', '稍后到期')} value={<SkT w={64} />} sub={<SkT w={100} />} />
+        <Stat label={t('On hold', '暂扣中')} value={<SkT w={64} />} />
+      </div>
+      <div className="row"><SkBtn w={180} /></div>
+      <SkTable dense rows={3} head={[t('Sale', '销售'), t('Earned', '收益'), t('Already paid', '已支付'), t('Now', '现在'), t('Later', '稍后'), t('On hold', '暂扣')]} />
+      <p className="hc-small hc-mute"><SkT w={360} /></p>
+    </Skeleton>
+  );
+}
+
 export function Settle({ token }: { token: string }) {
   const { data, error, reload } = useData<any>(`/settlement/${encodeURIComponent(token)}`);
   const { busy, act } = useAct();
   const [done, setDone] = useState(false);
   if (error) return <div className="page"><EmptyState icon="shield" title={t('This link cannot be used', '此链接无法使用')}>{error.message}</EmptyState></div>;
-  if (!data) return <div className="page" />;
+  if (!data) return <SettleSkeleton />;
   const a = data.allocation, q = data.quote, base = `/settlement/${encodeURIComponent(token)}`;
   const quote = () => act('quote', async () => { await api(`${base}/quote`, { body: {} }); await reload(); });
   const authorize = () => act('auth', async () => {

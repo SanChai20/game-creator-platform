@@ -49,8 +49,10 @@ export function DocsSkeleton() {
         <p>{t('Everything you need to go from a connected agent to a live web game.', '从连接智能体到网页游戏上线，你需要知道的一切。')}</p>
         <section id="connect" className="hc-col gap-4">
           <h2>{t('Connect your agent', '连接你的智能体')}</h2>
-          <SkText lines={4} />
+          <p>{t('There are two ways to work with an agent, and we recommend the first. In the HearthCade workbench, your agents run on your computer and you work with them in the console, next to your games. The other way keeps you in the agent you already use: add HearthCade to Claude, ChatGPT, Codex or Cursor and it calls the platform\'s tools from there. Both reach the same tools, games and versions.', '与智能体协作有两种方式，推荐第一种。在 HearthCade 工作台中，智能体在你的电脑上运行，你在控制台里、在你的游戏旁边与它们协作。另一种方式让你留在已经在用的智能体里：把 HearthCade 添加到 Claude、ChatGPT、Codex 或 Cursor，由它在那里调用平台的工具。两种方式使用相同的工具、游戏和版本。')}</p>
           <div className="ap-panel"><ConnectChoice pending /></div>
+          <h3>{t('Agent teams in the workbench', '工作台中的智能体团队')}</h3>
+          <p>{t('The workbench is not just a line to one agent. It has its own orchestration layer: agents you start in the same game folder form a team, and the workbench coordinates them.', '工作台不只是连到一个智能体。它有自己的编排层：在同一个游戏文件夹中启动的智能体组成一个团队，由工作台协调。')}</p>
           <SkText lines={4} />
         </section>
       </article>
