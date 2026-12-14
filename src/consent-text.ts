@@ -30,6 +30,9 @@ type Text = {
   theme: [label: string, day: string, night: string];
   // Confirming it is the account's owner before an agent is approved (audit D10)
   confirmTitle: string; confirmBody: (email: string) => string; confirmCode: string; confirmGo: string; confirmBad: string;
+  // An account with a second factor confirms with it instead of an emailed code (sanchai, 2026-12-14); one without is
+  // pointed to setting one up
+  factorBody: string; factorCode: string; factorBad: string; factorPasskey: string; factorNoPasskey: string; setupTip: (href: string) => string;
 };
 
 // Strings take HTML-escaped arguments; the <strong> markup is part of each sentence so word order can change.
@@ -60,6 +63,7 @@ export const TEXT: Record<Lang, Text> = {
     statusLabels: { live: 'Live', draft: 'Draft', offline: 'Offline' },
     theme: ['Color theme', 'Day', 'Night'],
     confirmTitle: 'Confirm it is you', confirmBody: (e) => `We emailed a 6-digit code to <strong>${e}</strong>. Enter it to continue connecting the agent. Your account gives it full access, so we check first.`, confirmCode: 'Code', confirmGo: 'Continue', confirmBad: 'That code is not right or has expired. We sent a new one.',
+    factorBody: 'Your account gives the agent full access, so confirm it is you with your second factor first.', factorCode: 'Code from your authenticator app, or a recovery code', factorBad: 'That code is not right. Use the code your authenticator app shows now.', factorPasskey: 'Use a passkey', factorNoPasskey: 'This browser cannot use passkeys. Open this page in a browser that has your passkey.', setupTip: (h) => `Tip: <a href="${h}">turn on two-factor sign-in or add a passkey</a> and you can confirm with it instead of waiting for an email.`,
   },
   zh: {
     connect: (a) => `连接 ${a}`, heading: (a) => `允许 ${a} 为你发布网页游戏吗？`,
@@ -87,6 +91,7 @@ export const TEXT: Record<Lang, Text> = {
     statusLabels: { live: '已上线', draft: '草稿', offline: '已下线' },
     theme: ['日夜模式', '日间', '夜间'],
     confirmTitle: '确认是你本人', confirmBody: (e) => `我们已向 <strong>${e}</strong> 发送 6 位验证码。输入后即可继续连接智能体。连接会让它完全访问你的账户，所以需要先确认。`, confirmCode: '验证码', confirmGo: '继续', confirmBad: '验证码不正确或已过期。我们已发送新的验证码。',
+    factorBody: '连接会让智能体完全访问你的账户，所以请先用第二重验证确认是你本人。', factorCode: '验证器应用中的验证码，或一个恢复码', factorBad: '验证码不正确。请使用验证器应用当前显示的验证码。', factorPasskey: '使用通行密钥', factorNoPasskey: '此浏览器无法使用通行密钥。请在保存了通行密钥的浏览器中打开此页面。', setupTip: (h) => `建议：<a href="${h}">开启两步验证或添加通行密钥</a>，之后即可直接用它确认，无需等待邮件。`,
   },
   'zh-TW': {
     connect: (a) => `連接 ${a}`, heading: (a) => `允許 ${a} 為你發布網頁遊戲嗎？`,
@@ -114,6 +119,7 @@ export const TEXT: Record<Lang, Text> = {
     statusLabels: { live: '已上線', draft: '草稿', offline: '已下架' },
     theme: ['日夜模式', '日間', '夜間'],
     confirmTitle: '確認是你本人', confirmBody: (e) => `我們已寄送 6 位數驗證碼到 <strong>${e}</strong>。輸入後即可繼續連接 AI 代理。連接會讓它完整存取你的帳戶，所以需要先確認。`, confirmCode: '驗證碼', confirmGo: '繼續', confirmBad: '驗證碼不正確或已過期。我們已寄送新的驗證碼。',
+    factorBody: '連接會讓 AI 代理完整存取你的帳戶，所以請先用第二重驗證確認是你本人。', factorCode: '驗證器應用程式中的驗證碼，或一組復原碼', factorBad: '驗證碼不正確。請使用驗證器應用程式目前顯示的驗證碼。', factorPasskey: '使用密碼金鑰', factorNoPasskey: '此瀏覽器無法使用密碼金鑰。請在存有密碼金鑰的瀏覽器中開啟此頁面。', setupTip: (h) => `建議：<a href="${h}">開啟兩步驟驗證或新增密碼金鑰</a>，之後即可直接用它確認，無須等待郵件。`,
   },
   ja: {
     connect: (a) => `${a} を接続`, heading: (a) => `${a} にWebゲームの公開を許可しますか？`,
@@ -141,6 +147,7 @@ export const TEXT: Record<Lang, Text> = {
     statusLabels: { live: '公開中', draft: '下書き', offline: '非公開' },
     theme: ['配色モード', 'ライト', 'ダーク'],
     confirmTitle: 'ご本人確認', confirmBody: (e) => `<strong>${e}</strong> に 6 桁のコードをお送りしました。入力するとエージェントの接続を続けられます。接続するとアカウントへのフルアクセスが与えられるため、先に確認します。`, confirmCode: 'コード', confirmGo: '続ける', confirmBad: 'コードが正しくないか期限切れです。新しいコードをお送りしました。',
+    factorBody: '接続するとエージェントにアカウントへのフルアクセスが与えられるため、先に 2 段階目の認証でご本人確認をしてください。', factorCode: '認証アプリのコード、またはリカバリーコード', factorBad: 'コードが正しくありません。認証アプリに今表示されているコードを入力してください。', factorPasskey: 'パスキーを使う', factorNoPasskey: 'このブラウザではパスキーを使えません。パスキーのあるブラウザでこのページを開いてください。', setupTip: (h) => `ヒント：<a href="${h}">2 段階認証をオンにするかパスキーを追加</a>すると、メールを待たずにそれで確認できます。`,
   },
   ko: {
     connect: (a) => `${a} 연결`, heading: (a) => `${a}이(가) 웹 게임을 게시하도록 허용할까요?`,
@@ -168,6 +175,7 @@ export const TEXT: Record<Lang, Text> = {
     statusLabels: { live: '게시됨', draft: '초안', offline: '비공개' },
     theme: ['색상 모드', '라이트', '다크'],
     confirmTitle: '본인 확인', confirmBody: (e) => `<strong>${e}</strong>(으)로 6자리 코드를 보냈습니다. 입력하면 에이전트 연결을 계속할 수 있습니다. 연결하면 계정 전체에 접근할 수 있으므로 먼저 확인합니다.`, confirmCode: '코드', confirmGo: '계속', confirmBad: '코드가 올바르지 않거나 만료되었습니다. 새 코드를 보냈습니다.',
+    factorBody: '연결하면 에이전트가 계정 전체에 접근할 수 있으므로 먼저 2단계 인증으로 본인임을 확인하세요.', factorCode: '인증 앱의 코드 또는 복구 코드', factorBad: '코드가 올바르지 않습니다. 인증 앱에 지금 표시된 코드를 입력하세요.', factorPasskey: '패스키 사용', factorNoPasskey: '이 브라우저에서는 패스키를 사용할 수 없습니다. 패스키가 있는 브라우저에서 이 페이지를 여세요.', setupTip: (h) => `팁: <a href="${h}">2단계 인증을 켜거나 패스키를 추가</a>하면 이메일을 기다리지 않고 그것으로 확인할 수 있습니다.`,
   },
   es: {
     connect: (a) => `Conectar ${a}`, heading: (a) => `¿Permitir que ${a} publique juegos web por ti?`,
@@ -195,5 +203,6 @@ export const TEXT: Record<Lang, Text> = {
     statusLabels: { live: 'Publicado', draft: 'Borrador', offline: 'Desconectado' },
     theme: ['Tema de color', 'Claro', 'Oscuro'],
     confirmTitle: 'Confirma que eres tú', confirmBody: (e) => `Enviamos un código de 6 dígitos a <strong>${e}</strong>. Escríbelo para seguir conectando el agente. Le das acceso completo a tu cuenta, así que primero lo comprobamos.`, confirmCode: 'Código', confirmGo: 'Continuar', confirmBad: 'Ese código no es correcto o caducó. Te enviamos uno nuevo.',
+    factorBody: 'Le das al agente acceso completo a tu cuenta, así que primero confirma que eres tú con tu segundo factor.', factorCode: 'Código de tu app de autenticación, o un código de recuperación', factorBad: 'Ese código no es correcto. Usa el código que muestra ahora tu app de autenticación.', factorPasskey: 'Usar una llave de acceso', factorNoPasskey: 'Este navegador no puede usar llaves de acceso. Abre esta página en un navegador que tenga tu llave.', setupTip: (h) => `Consejo: <a href="${h}">activa la verificación en dos pasos o añade una llave de acceso</a> y podrás confirmar con ella sin esperar un correo.`,
   },
 };

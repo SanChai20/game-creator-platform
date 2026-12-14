@@ -23,7 +23,8 @@ import { AppError, type Env, type User } from './env';
 // @ts-ignore plain JS module
 import { describeError } from './error-catalog.js';
 import { loginIdOf, rateLimit, sessionToken, userFromRequest, type AppVariables } from './auth';
-import { checkCode, confirmedUntil, markConfirmed, startCode } from './email-auth';
+import { CONFIRM_WINDOW_MS, checkCode, confirmedUntil, markConfirmed, startCode } from './email-auth';
+import { useCode } from './two-factor';
 import { sendAuthMail } from './auth-mail';
 import { gameBindings, rolloutRuntime } from './deploy';
 import { pageIsolation, withIsolation } from './page-isolation';
@@ -399,6 +400,24 @@ const CONSENT_SCOPE_JS = `(function(){
   sync();
 })();`;
 
+// Confirming with a passkey on the consent page: the same calls as the web app's confirm dialog (web/src/confirm.tsx),
+// then back to the consent. `back` is a same-site /authorize path, embedded as a JSON string.
+const CONSENT_PASSKEY_JS = (back: string) => `(function(){
+var b=document.getElementById('pk-go'),e=document.getElementById('pk-err'),back=${JSON.stringify(back).replace(/</g, '\\u003c')};
+var tb=function(s){var x=atob(s.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((s.length+3)%4));return Uint8Array.from(x,function(c){return c.charCodeAt(0);});};
+var tu=function(a){if(!a)return null;var s='';new Uint8Array(a).forEach(function(c){s+=String.fromCharCode(c);});return btoa(s).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');};
+var post=function(p,body){return fetch('/api'+p,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json'},body:JSON.stringify(body)}).then(function(r){if(!r.ok)throw new Error('refused');return r.json();});};
+if(!window.PublicKeyCredential||!navigator.credentials){b.disabled=true;e.hidden=false;return;}
+b.addEventListener('click',function(){
+  b.disabled=true;
+  post('/auth/passkey/options',{purpose:'confirm'}).then(function(o){
+    return navigator.credentials.get({publicKey:{challenge:tb(o.challenge),rpId:o.rpId,timeout:o.timeout,userVerification:o.userVerification,allowCredentials:(o.allowCredentials||[]).map(function(d){return {type:'public-key',id:tb(d.id),transports:d.transports};})}});
+  }).then(function(c){
+    if(!c)throw new Error('cancelled');var r=c.response;
+    return post('/account/confirm/passkey',{credential:{id:c.id,type:c.type,response:{clientDataJSON:tu(r.clientDataJSON),authenticatorData:tu(r.authenticatorData),signature:tu(r.signature),userHandle:tu(r.userHandle)}}});
+  }).then(function(){location.href=back;},function(){b.disabled=false;});
+});
+})();`;
 const CONSENT_THEME_JS = `(function(){
   var root=document.documentElement,buttons=document.querySelectorAll('[data-set-theme]');
   function sync(){buttons.forEach(function(button){button.setAttribute('aria-pressed',String(button.dataset.setTheme===root.dataset.theme));});}
@@ -463,8 +482,21 @@ app.all('/authorize', async (c) => {
     // Approving an agent gives it the whole account, so the sign-in proves it is the owner first, as for any sensitive
     // change (audit D10): a code to the account's email, checked here on the Worker's own page.
     const loginId = user ? await loginIdOf(req) : null;
-    const confirmed = user ? (await confirmedUntil(env, loginId)) > 0 : false;
+    // An account with a second factor confirms with it, not an emailed code, unless its owner chose the emailed code
+    // (users.step_up; sanchai, 2026-12-14): the same rule as requireConfirmed in src/routes/api.ts.
+    const hasPasskey = user ? !!(await env.DB.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(user.id).first()) : false;
+    const strong = !!user && (!!user.totp_enabled_at || hasPasskey);
+    const byFactor = strong && user!.step_up !== 'email';
+    const mfaRow = byFactor && loginId ? await env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ?').bind(loginId).first<{ mfa_at: number | null }>() : null;
+    const confirmed = !user ? false : byFactor ? !!mfaRow?.mfa_at && mfaRow.mfa_at + CONFIRM_WINDOW_MS > now() : (await confirmedUntil(env, loginId)) > 0;
+    const askFactor = (back: string, bad: boolean) => c.html(page(T.confirmTitle, `<h1>${T.confirmTitle}</h1>${bad ? `<p class="err">${T.factorBad}</p>` : ''}<p>${T.factorBody}</p>
+${user!.totp_enabled_at ? `<form method="post"><input type="hidden" name="decision" value="totp"><input type="hidden" name="back" value="${esc(back)}">
+<label>${T.factorCode} <input name="code" autocomplete="one-time-code" maxlength="20" required autofocus></label>
+<div class="row"><button class="go">${T.confirmGo}</button></div></form>` : ''}
+${hasPasskey ? `<div class="row"><button type="button" id="pk-go"${user!.totp_enabled_at ? '' : ' class="go"'}>${T.factorPasskey}</button></div><p class="err" id="pk-err" hidden>${T.factorNoPasskey}</p>
+<script>${CONSENT_PASSKEY_JS(back)}</script>` : ''}`, lang), bad ? 401 : 200);
     const askCode = async (back: string, bad: boolean) => {
+      if (byFactor) return askFactor(back, bad);
       let challenge = '';
       try {
         await rateLimit(env, 'consentcode:' + user!.id, 5, 900);
@@ -474,14 +506,24 @@ app.all('/authorize', async (c) => {
       return c.html(page(T.confirmTitle, `<h1>${T.confirmTitle}</h1>${bad ? `<p class="err">${T.confirmBad}</p>` : ''}<p>${T.confirmBody(esc(user!.email))}</p>
 ${challenge ? `<form method="post"><input type="hidden" name="decision" value="confirm"><input type="hidden" name="challenge" value="${esc(challenge)}"><input type="hidden" name="back" value="${esc(back)}">
 <label>${T.confirmCode} <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required autofocus></label>
-<div class="row"><button class="go">${T.confirmGo}</button></div></form>` : `<p>${T.startAgain}</p>`}`, lang), challenge ? 200 : 429);
+<div class="row"><button class="go">${T.confirmGo}</button></div></form><p class="consent-foot">${T.setupTip('/account#acct-security')}</p>` : `<p>${T.startAgain}</p>`}`, lang), challenge ? 200 : 429);
     };
     if (req.method === 'POST') {
       if (!user) return c.html(page(T.signInAgain, `<h1>${T.sessionEnded}</h1><p>${T.sessionEndedBody}</p>`, lang), 401);
       const form = await req.formData(), handle = String(form.get('handle') || '');
+      if (form.get('decision') === 'totp') {
+        const back = String(form.get('back') || '');
+        const safe = back.startsWith('/authorize?') && back.length <= 4000 ? back : null;
+        await rateLimit(env, 'confirmtotp:' + user.id, 10, 900);
+        if (!(await useCode(env, user.id, String(form.get('code') || '')))) return askFactor(safe || '/authorize', true);
+        if (loginId) await markConfirmed(env, loginId, now(), true);
+        if (!safe) return c.html(page(T.cannotConnect, `<h1>${T.cannotContinue}</h1><p>${T.startAgain}</p>`, lang), 400);
+        return c.redirect(safe, 303);
+      }
       if (form.get('decision') === 'confirm') {
         const back = String(form.get('back') || '');
         const safe = back.startsWith('/authorize?') && back.length <= 4000 ? back : null;
+        if (byFactor) return askFactor(safe || '/authorize', false);   // an emailed code does not confirm an account with a second factor
         await rateLimit(env, 'consentcheck:' + user.id, 20, 900);
         const r = await checkCode(env, 'confirm', String(form.get('challenge') || ''), String(form.get('code') || ''));
         if (!r.ok || r.userId !== user.id) return askCode(safe || '/authorize', true);

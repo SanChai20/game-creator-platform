@@ -73,6 +73,7 @@ export interface User {
   created_at: number;
   lang?: string | null; theme?: string | null;   // preferences that follow the account (migrations/0079_account_prefs.sql)
   totp_enabled_at: number | null;               // two-factor sign-in on since then (src/two-factor.ts); null while off
+  step_up?: string | null;                       // 'email': confirms important changes with an emailed code although it has a second factor (src/routes/api.ts requireConfirmed)
 }
 
 export interface Project {

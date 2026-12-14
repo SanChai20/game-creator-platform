@@ -6974,5 +6974,14 @@
   "Another change to these payout details is being prepared or applied. Try again in a moment.": "Se está preparando o aplicando otro cambio en estos datos de pago. Inténtalo de nuevo en un momento.",
   "Expand sidebar": "Mostrar la barra lateral",
   "Collapse sidebar": "Contraer la barra lateral",
-  "Resize the sidebar": "Cambiar el ancho de la barra lateral"
+  "Resize the sidebar": "Cambiar el ancho de la barra lateral",
+  "Tip: turn on two-factor sign-in or add a passkey, and you can confirm with it instead of waiting for an email.": "Consejo: activa la verificación en dos pasos o añade una llave de acceso y podrás confirmar con ella sin esperar un correo.",
+  "Set it up": "Configurar",
+  "Your account has a second factor, so important changes are confirmed with your authenticator app or a passkey.": "Tu cuenta tiene un segundo factor, así que los cambios importantes se confirman con tu app de autenticación o una llave de acceso.",
+  "Confirming important changes": "Cómo confirmar acciones importantes",
+  "Important actions (refunds, identity checks, withdrawal requests, connecting agents, deleting your account) are confirmed with your authenticator app or a passkey instead of an emailed code. Recommended.": "Las acciones importantes (reembolsos, verificación de identidad, solicitudes de retiro, conectar agentes, eliminar tu cuenta) se confirman con tu app de autenticación o una llave de acceso en lugar de un código por correo. Recomendado.",
+  "Important actions are confirmed with a code we email you. Changing your payout or tax details, payout account or email, and authorising withdrawals still need your authenticator app or a passkey.": "Las acciones importantes se confirman con un código que te enviamos por correo. Cambiar tus datos de cobro o fiscales, tu cuenta de cobro o tu correo y autorizar retiros siguen necesitando tu app de autenticación o una llave de acceso.",
+  "Confirm important changes with": "Confirmar acciones importantes con",
+  "Two-factor (recommended)": "Segundo factor (recomendado)",
+  "method must be \"factor\" or \"email\".": "method debe ser \"factor\" o \"email\"."
 }

@@ -21,7 +21,7 @@ import { CODE_TTL_MS, CONFIRM_WINDOW_MS, checkCode, confirmWindowFor, cleanName,
 import { ALGS, PASSKEY_CHALLENGE_TTL_MS, passkeyName, verifyAssertion, verifyRegistration, type AssertionJSON, type RegistrationJSON } from '../passkey';
 import { sendAuthMail } from '../auth-mail';
 import { handoffSite, issueHandoff, redeemHandoff, dropHandoff } from '../handoff';
-import { requireMfa, requireMfaIfStrong } from '../mfa';
+import { hasStrongFactor, requireMfa, requireMfaIfStrong } from '../mfa';
 import { authFeature } from '../auth-feature';
 import { pageLang } from '../consent-text';
 import { CHECKOUT_LOCALE, sellerNote } from '../checkout-text';
@@ -491,7 +491,16 @@ api.post('/guest-progress', async (c) => {
 // Sensitive changes need a fresh proof that the person at this sign-in is its owner: signing in counts for ten minutes
 // (four hours on the admin site, confirmWindowFor),
 // and after that a code we email or one of the account's passkeys (src/email-auth.ts, confirmedUntil).
+// An account with a second factor (authenticator app or passkey) confirms with it instead of an emailed code, unless its
+// owner chose the emailed code on the account page (users.step_up = 'email'; sanchai, 2026-12-14): its sign-in counts only
+// if it passed two-factor or used a passkey (sessions.mfa_at), and the web app answers mfa_required with the second-factor
+// dialog. The admin site keeps its own rules (src/routes/admin.ts).
+export async function stepUpByFactor(c: Ctx): Promise<boolean> {
+  const u = requireUser(c);
+  return c.get('site') !== 'admin' && u.step_up !== 'email' && (await hasStrongFactor(c.env, u));
+}
 export async function requireConfirmed(c: Ctx) {
+  if (await stepUpByFactor(c)) return requireMfa(c);
   if (!(await confirmedUntil(c.env, await loginIdOf(c.req.raw, c.get('site')), now(), confirmWindowFor(c.get('site'))))) throw new AppError(403, 'Confirm it is you first.', 'confirm_required');
 }
 /** Ends every sign-in of this account except the one making the request. */
@@ -519,7 +528,20 @@ api.get('/account', async (c) => {
     confirmed_until: await confirmedUntil(c.env, mine, t, confirmWindowFor(c.get('site'))),
     delete_blocker: await deleteBlocker(c.env, u),
     two_factor: await twoFactorState(c.env, u.id),
+    step_up: u.step_up === 'email' ? 'email' : 'factor',
   });
+});
+
+// How important changes are confirmed when the account has a second factor: with it (the default), or with an emailed
+// code. Moving to the emailed code weakens the account, so it takes the second factor itself; moving back needs nothing.
+// Payout, withdrawal, email and factor changes need the second factor either way (requireMfa).
+api.put('/account/step-up', async (c) => {
+  const u = requireUser(c), b = await c.req.json<{ method?: string }>().catch(() => ({} as { method?: string }));
+  const method = b.method === 'email' ? 'email' : b.method === 'factor' ? 'factor' : null;
+  if (!method) throw bad('method must be "factor" or "email".');
+  if (method === 'email' && u.step_up !== 'email') await requireMfa(c);
+  await c.env.DB.prepare('UPDATE users SET step_up = ? WHERE id = ?').bind(method === 'email' ? 'email' : null, u.id).run();
+  return c.json({ ok: true, step_up: method });
 });
 
 api.get('/account/sessions', async (c) => {

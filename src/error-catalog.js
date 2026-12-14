@@ -589,6 +589,7 @@ export const ERRORS = {
   "account.mfa_setup_required": "Turn on two-factor sign-in or add a passkey on your account page first. Changing your email or payout account and withdrawing need one.",
   "account.mfa_required": "Confirm it is you with your authenticator app or a passkey.",
   "account.bad_totp": "That code is not right. Use the code your authenticator app shows now.",
+  "account.step_up_method": "method must be \"factor\" or \"email\".",
   "checkout.paid_closed": "Paid games open soon: the store is not taking payments for games yet.",
   "checkout.below_minimum": "This price is below the lowest price the store accepts ({min}).",
   "payouts.wise_fields": "Check the payout account details marked below.",

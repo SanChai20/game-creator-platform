@@ -3,7 +3,7 @@ import qrcode from 'qrcode-generator';
 import { announceAuth } from '../account-sync';
 import { ago, api, navigate, t, useApp, useData } from '../lib';
 import { ask } from '../ask';
-import { Badge, Button, Field, Icon, Input, ListPager, Notice, keyStyle, useClientPage, type IconKind } from '../ui';
+import { Badge, Button, Field, Icon, Input, ListPager, Notice, Segmented, keyStyle, useClientPage, type IconKind } from '../ui';
 import { Sk, Skeleton, SkBtn, SkT, SkText } from '../ui/skeleton';
 import { FriendsSettings } from '../social';
 import { ProfileSettings } from '../profile-ui';
@@ -18,7 +18,7 @@ import { currentSite, siteUrl } from '../site';
 interface TwoFactor { enabled: boolean; enabled_at: number | null; recovery_left: number }
 interface Passkey { id: string; name: string; created_at: number; last_used_at: number | null }
 interface Session { created_at: number; ua: string; method: string | null; current: boolean }
-interface AccountData { created_at: number; email_verified_at: number | null; sessions: Session[]; passkeys: Passkey[]; confirmed_until: number; delete_blocker: string | null; two_factor: TwoFactor }
+interface AccountData { created_at: number; email_verified_at: number | null; sessions: Session[]; passkeys: Passkey[]; confirmed_until: number; delete_blocker: string | null; two_factor: TwoFactor; step_up?: 'factor' | 'email' }
 
 /** A rough name for the browser a sign-in came from, from its user agent. */
 function deviceOf(ua: string) {
@@ -190,6 +190,7 @@ export function Account() {
             <NameEmailCard run={gate.run} />
             <PasskeysCard keys={data.passkeys} reload={reload} run={gate.run} />
             <TwoFactorCard state={data.two_factor} creator={user.creator} reload={reload} run={gate.run} />
+            {site !== 'admin' && (tfa || keys > 0) && <StepUpCard value={data.step_up === 'email' ? 'email' : 'factor'} reload={reload} />}
           </SettingsBlock>
 
           <SettingsBlock id="devices" title={t('Where you are signed in', '登录设备')}>
@@ -506,6 +507,34 @@ function TwoFactorCard({ state, creator, reload, run }: { state: TwoFactor; crea
           <div><Button variant={currentSite() === 'play' ? 'ink' : 'primary'} onClick={start} disabled={busy}>{t('Turn on two-factor sign-in', '开启两步验证登录')}</Button></div>
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * How important actions are confirmed once the account has a second factor (sanchai, 2026-12-14): with it by default, or
+ * with an emailed code for someone who prefers that. Moving to the emailed code asks for the second factor once. Payout,
+ * tax, withdrawal, email and factor changes always need the second factor (src/mfa.ts).
+ */
+function StepUpCard({ value, reload }: { value: 'factor' | 'email'; reload: () => Promise<void> }) {
+  const [err, setErr] = useState(''), [busy, setBusy] = useState(false);
+  const change = async (method: 'factor' | 'email') => {
+    if (method === value || busy) return;
+    setErr(''); setBusy(true);
+    try { await api('/account/step-up', { method: 'PUT', body: { method } }); await reload(); } catch (x) { setErr(authError(x)); }
+    setBusy(false);
+  };
+  return (
+    <div className="hc-col" style={{ gap: 12, paddingTop: 18, borderTop: '1px solid var(--line)' }}>
+      <b style={{ fontSize: 'var(--fs-lg)' }}>{t('Confirming important changes', '重要操作验证方式')}</b>
+      <p className="hc-mute">{value === 'factor'
+        ? t('Important actions (refunds, identity checks, withdrawal requests, connecting agents, deleting your account) are confirmed with your authenticator app or a passkey instead of an emailed code. Recommended.', '重要操作（退款、身份验证、提现申请、连接智能体、删除账户）使用验证器应用或通行密钥确认，不再发送邮箱验证码。推荐使用。')
+        : t('Important actions are confirmed with a code we email you. Changing your payout or tax details, payout account or email, and authorising withdrawals still need your authenticator app or a passkey.', '重要操作使用我们通过邮件发送的验证码确认。更改收款或税务信息、收款账户、邮箱以及授权提现，仍需验证器应用或通行密钥。')}</p>
+      <div>
+        <Segmented<'factor' | 'email'> label={t('Confirm important changes with', '重要操作验证方式')} value={value} onChange={(v) => void change(v)}
+          options={[['factor', t('Two-factor (recommended)', '二重验证（推荐）')], ['email', t('Email code', '邮箱验证码')]]} />
+      </div>
+      {err && <Notice tone="bad" role="alert">{err}</Notice>}
     </div>
   );
 }
