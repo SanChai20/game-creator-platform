@@ -1297,7 +1297,7 @@ async function bodyCapped(req: Request, max: number, tooBig: string): Promise<Ui
 /** Removes a cover that was replaced, unless something else still uses the same file (a screenshot, another language). */
 async function dropOldCover(env: Env, oldKey: string | null | undefined, newKey: string) {
   if (!oldKey || oldKey === newKey || !oldKey.startsWith('covers/')) return;
-  const used = await env.DB.prepare('SELECT 1 FROM projects WHERE cover_key = ? OR portrait_key = ? OR listing_i18n LIKE ? LIMIT 1').bind(oldKey, oldKey, `%${oldKey}%`).first();
+  const used = await env.DB.prepare('SELECT 1 FROM projects WHERE cover_key = ? OR portrait_key = ? OR instr(listing_i18n, ?) > 0 LIMIT 1').bind(oldKey, oldKey, oldKey).first();
   if (!used) await env.FILES.delete(oldKey).catch(() => {});
 }
 

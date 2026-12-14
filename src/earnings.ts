@@ -446,8 +446,8 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
   const t = now(), tok = crypto.randomUUID(), dref = p.dispute_ref;
   // a late win also undoes what the loss booked (the part of a partial chargeback that was restored, refunds made while
   // it was open; those refunds are booked again below), and reverses :final when no positive reinstatement BT exists
-  const hasPositiveBt = !!(await env.DB.prepare("SELECT 1 FROM finance_journal WHERE ref = ? AND entry LIKE ? AND entry != ? AND account = 'stripe_clearing' AND amount > 0 LIMIT 1")
-    .bind(p.id, `${p.id}:dispute_funds:${dref}:%`, `${p.id}:dispute_funds:${dref}:final`).first());
+  const hasPositiveBt = !!(await env.DB.prepare("SELECT 1 FROM finance_journal WHERE ref = ? AND instr(entry, ?) = 1 AND entry != ? AND account = 'stripe_clearing' AND amount > 0 LIMIT 1")
+    .bind(p.id, `${p.id}:dispute_funds:${dref}:`, `${p.id}:dispute_funds:${dref}:final`).first());
   const lines = (await env.DB.prepare(`SELECT account, amount FROM finance_journal WHERE entry IN (${!hasPositiveBt ? '?, ?, ?' : '?, ?'})`)
     .bind(`${p.id}:dispute:${dref}`, `${p.id}:dispute_lost:${dref}`, ...(!hasPositiveBt ? [`${p.id}:dispute_funds:${dref}:final`] : [])).all<{ account: string; amount: number }>()).results;
   const guard = { sql: `EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`, args: [p.id, tok] };
@@ -458,8 +458,8 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
   const gbpSale = p.currency === CURRENCY, cur = String(p.currency || CURRENCY).toLowerCase();
   const wonLines: JournalLine[] = lines.map((l) => [l.account, -l.amount]);
   if (hasPositiveBt && gbpSale) {
-    const suspSum = (await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE ref = ? AND account = 'dispute_suspense' AND (entry IN (?, ?, ?) OR entry LIKE ?)")
-      .bind(p.id, `${p.id}:dispute:${dref}`, `${p.id}:dispute_lost:${dref}`, `${p.id}:dispute_fx:${dref}`, `${p.id}:dispute_funds:${dref}:%`).first<{ n: number }>())?.n || 0;
+    const suspSum = (await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE ref = ? AND account = 'dispute_suspense' AND (entry IN (?, ?, ?) OR instr(entry, ?) = 1)")
+      .bind(p.id, `${p.id}:dispute:${dref}`, `${p.id}:dispute_lost:${dref}`, `${p.id}:dispute_fx:${dref}`, `${p.id}:dispute_funds:${dref}:`).first<{ n: number }>())?.n || 0;
     const wonSusp = wonLines.filter(([acct]) => acct === 'dispute_suspense').reduce((s, [, amt]) => s + amt, 0);
     const residual = suspSum + wonSusp;
     if (residual !== 0) wonLines.push(['dispute_suspense', -residual], ['provider_expense', residual]);
@@ -541,7 +541,7 @@ async function disputeLostOnce(env: Env, paymentIntent: string, disputeId?: stri
     const fullDispute = share >= 1 - 1e-9;
     const lost = fullDispute ? left : Math.min(Math.max(0, left - 1), Math.max(0, Math.round(share * left)));
     const end = refundParts(p, Math.min(p.price_cents, is + lost)), full = refundParts(p, p.price_cents);
-    const booked = !!(await env.DB.prepare('SELECT 1 FROM finance_journal WHERE ref = ? AND kind LIKE ?').bind(p.id, `dispute_funds:${dref}:%`).first());
+    const booked = !!(await env.DB.prepare('SELECT 1 FROM finance_journal WHERE ref = ? AND instr(kind, ?) = 1').bind(p.id, `dispute_funds:${dref}:`).first());
     const keep = fullDispute
       ? { creator: 0, platform: 0, tax: 0, subsidy: 0, gross: 0 }
       : { creator: full.creator - end.creator, platform: full.platform - end.platform, tax: full.tax - end.tax, subsidy: full.subsidy - end.subsidy, gross: full.refunded - end.refunded };
@@ -551,8 +551,8 @@ async function disputeLostOnce(env: Env, paymentIntent: string, disputeId?: stri
       ['dispute_suspense', is - was], ['stripe_clearing', -(is - was)],
     ] : [];
     const suspenseSum = p.currency === CURRENCY && dref
-      ? ((await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE ref = ? AND account = 'dispute_suspense' AND (entry = ? OR entry LIKE ?)")
-        .bind(p.id, `${p.id}:dispute:${dref}`, `${p.id}:dispute_funds:${dref}:%`).first<{ n: number }>())?.n || 0)
+      ? ((await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE ref = ? AND account = 'dispute_suspense' AND (entry = ? OR instr(entry, ?) = 1)")
+        .bind(p.id, `${p.id}:dispute:${dref}`, `${p.id}:dispute_funds:${dref}:`).first<{ n: number }>())?.n || 0)
       : 0;
     const fx = p.currency === CURRENCY && dref ? -(suspenseSum + keep.gross + (is - was) + (!booked && lost > 0 ? lost : 0)) : 0;
     const [r] = await env.DB.batch([

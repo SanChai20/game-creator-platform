@@ -565,7 +565,7 @@ const onlyReviewNeeded = (g: GateResult) => g.failures.length > 0 && g.failures.
 /** Deletes a replaced cover or portrait file unless the project (any language) or another one still points at it (audit L5). */
 async function dropUnusedCover(env: Env, key: string) {
   if (!key.startsWith('covers/')) return;
-  const used = await env.DB.prepare('SELECT 1 FROM projects WHERE cover_key = ? OR portrait_key = ? OR listing_i18n LIKE ? LIMIT 1').bind(key, key, `%${key}%`).first();
+  const used = await env.DB.prepare('SELECT 1 FROM projects WHERE cover_key = ? OR portrait_key = ? OR instr(listing_i18n, ?) > 0 LIMIT 1').bind(key, key, key).first();
   if (!used) await env.FILES.delete(key).catch(() => {});
 }
 

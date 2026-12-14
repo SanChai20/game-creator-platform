@@ -1320,3 +1320,71 @@ test('PR-0A Gate 2 regression: JPY 0-decimal and USD Adaptive Pricing full dispu
     assert.equal(await E.owns(env, 'u_buyer', 'g1'), false, `${c.cur}: buyer must lose access`);
   }
 });
+
+test('D1 regression: disputeWon / disputeLost with long real-format dref and pur_ id never trigger SQLITE_MAX_LIKE_PATTERN_LENGTH (50 bytes)', async () => {
+  const enforceD1LikeLimit = (db) => {
+    const origPrepare = db.prepare.bind(db);
+    const wrapStmt = (q, s) => ({
+      bind(...args) {
+        if (/\b(LIKE|GLOB)\b/i.test(q)) {
+          for (const a of args) {
+            if (typeof a === 'string' && Buffer.byteLength(a, 'utf8') > 50) {
+              throw new Error('D1_ERROR: LIKE or GLOB pattern too complex: SQLITE_ERROR');
+            }
+          }
+        }
+        return wrapStmt(q, s.bind(...args));
+      },
+      first: () => s.first(),
+      all: () => s.all(),
+      run: () => s.run(),
+    });
+    db.prepare = (q) => wrapStmt(q, origPrepare(q));
+    return db;
+  };
+
+  for (const dref of ['du_1UmZsIFQN3vs6qOuaFiw8sFZ', 'du_1UmZsIFQN3vs6qOuaFiw8sFZ_long_dispute_ref_over_50_bytes']) {
+    const env = await sale();
+    enforceD1LikeLimit(env.DB);
+    const p = row(env);
+    assert.match(p.id, /^pur_[a-f0-9]{20}$/);
+
+    // 1) Full lifecycle via applyDispute: open -> lost (with BT) -> late won (with reinstatement BT)
+    const wd = [{ id: 'txn_wd_long', amount: -1000, currency: 'gbp' }];
+    const reinst = [{ id: 'txn_reinst_long', amount: 1000, currency: 'gbp' }];
+    assert.equal(await E.applyDispute(env, dispute('needs_response', { id: dref, balance_transactions: wd })), 'held');
+    assert.equal(await E.applyDispute(env, dispute('lost', { id: dref, balance_transactions: wd })), 'lost');
+    assert.equal(row(env).status, 'dispute_lost');
+    assert.equal(await E.applyDispute(env, dispute('won', { id: dref, balance_transactions: [...wd, ...reinst] })), 'won');
+    assert.equal(row(env).status, 'paid');
+    assert.equal(share(env), 850);
+    assert.equal(acctSum(env, 'dispute_suspense'), 0);
+    assert.equal(acctSum(env, 'stripe_clearing'), 1000);
+    balanced(env);
+
+    // 2) Direct disputePurchase -> disputeLost -> disputeWon (without BTs, exercising :final path)
+    const env2 = await sale();
+    enforceD1LikeLimit(env2.DB);
+    assert.equal(await E.disputePurchase(env2, 'pi_1', dref), true);
+    assert.equal(await E.disputeLost(env2, 'pi_1', dref, 1000, 'gbp', 1000), true);
+    assert.equal(row(env2).status, 'dispute_lost');
+    assert.equal(await E.disputeWon(env2, 'pi_1', dref), true);
+    assert.equal(row(env2).status, 'paid');
+    assert.equal(share(env2), 850);
+    assert.equal(acctSum(env2, 'dispute_suspense'), 0);
+    assert.equal(acctSum(env2, 'stripe_clearing'), 1000);
+    balanced(env2);
+  }
+
+  // Verify static/source invariants across earnings.ts, mcp/tools.ts, and routes/api.ts
+  const earningsSrc = readFileSync(new URL('../src/earnings.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(earningsSrc, /dispute_funds:[^'"`]*%|\bLIKE\b[^\n]*dispute_funds:|dispute_funds:[^\n]*\bLIKE\b/);
+  assert.match(earningsSrc, /instr\(entry, \?\) = 1/);
+  assert.match(earningsSrc, /instr\(kind, \?\) = 1/);
+
+  for (const rel of ['../src/mcp/tools.ts', '../src/routes/api.ts']) {
+    const fileSrc = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.doesNotMatch(fileSrc, /listing_i18n\s+LIKE\b/i);
+    assert.match(fileSrc, /instr\(listing_i18n,\s*\?\)\s*>\s*0/);
+  }
+});
