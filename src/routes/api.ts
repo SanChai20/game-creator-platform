@@ -35,6 +35,7 @@ import { answerChallenge, beginSetup, confirmSetup, disableTwoFactor, replaceRec
 import { applyDispute, journal, earlyFraudWarning, type StripeDispute, freeSkillShared, owns, ownsSkill, partialRefund, recordPaymentFailure, revokeIfUnowned, recordPurchase, refundPurchase, sellerBlock, splitSale, splitSkillSale } from '../earnings';
 import { linkAuthorize, linkQuote, linkView } from '../settlement';
 import { checkView, creatorCheck, identityReady, refreshCheck, startCheck, webhookSession } from '../identity';
+import { payoutRecordHtml } from '../payout-record';
 import { recordEvent, taxbanditsMode, webhookValid } from '../taxbandits';
 import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
@@ -3321,6 +3322,13 @@ api.get('/console/earnings/ledger', async (c) => {
 api.get('/console/earnings/withdrawals', async (c) => {
   const u = requireUser(c), pv = await payoutView(c.env, u.id, await getSettings(c.env));
   return c.json({ withdrawals: pv.payouts, gate: pv.gate, currency: CURRENCY });
+});
+
+// A printable record of one sent withdrawal (payer, payee, agreement, what the payment is for, period and amount), for
+// creators to give the wallet provider when it asks for the contract behind a CNY payout.
+api.get('/console/earnings/withdrawals/:id/record', async (c) => {
+  const u = requireUser(c);
+  return c.html(await payoutRecordHtml(c.env, u.id, c.req.param('id')), 200, { 'cache-control': 'private, no-store' });
 });
 
 // "Was this you?" (account safety track, risk model §8.4). Yes needs two-step verification; no locks payout details,
