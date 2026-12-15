@@ -125,7 +125,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
   // Capture email, card fingerprints, 30d refund count, and ban flag BEFORE anonymizing user rows.
   const [userRow, refRow, banRow, cardRows] = await Promise.all([
     db.prepare('SELECT email, status, refund_review_at FROM users WHERE id = ?').bind(userId).first<{ email: string | null; status: string; refund_review_at: number | null }>(),
-    db.prepare("SELECT COUNT(*) AS n FROM purchases WHERE user_id = ? AND status = 'refunded' AND gifted_by IS NULL AND duplicate = 0 AND refunded_at > ? AND (risk_hold IS NULL OR risk_hold NOT LIKE 'takedown:%')").bind(userId, t - 30 * DAY_MS).first<{ n: number }>(),
+    db.prepare("SELECT COUNT(*) AS n FROM purchases p WHERE p.user_id = ? AND p.status = 'refunded' AND p.gifted_by IS NULL AND p.duplicate = 0 AND p.refunded_at > ? AND (p.risk_hold IS NULL OR p.risk_hold NOT LIKE 'takedown:%') AND EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND COALESCE(q.origin, 'buyer') = 'buyer')").bind(userId, t - 30 * DAY_MS).first<{ n: number }>(),
     db.prepare('SELECT 1 FROM risk_bans WHERE creator_id = ? LIMIT 1').bind(userId).first(),
     db.prepare(
       `SELECT DISTINCT card_fp FROM account_cards WHERE user_id = ?1

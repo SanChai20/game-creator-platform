@@ -7067,5 +7067,7 @@
   "Your payout account name check is being reviewed by our team. You do not need to do anything; withdrawals open once the review finishes.": "지급 계좌 예금주 확인을 당사 팀이 검토 중입니다. 별도로 조치할 필요는 없으며 검토가 완료되면 출금이 열립니다.",
   "18+ · Adults only · Non-refundable": "18+ · 성인 전용 · 환불 불가",
   "Need help with this purchase?": "이 구매에 도움이 필요하신가요?",
-  "Its creator declared that this preview contains content for adults only. You will be asked to confirm that you are 18 or older before it starts.": "크리에이터가 이 미리보기에 성인 전용 콘텐츠가 포함되어 있다고 신고했습니다. 시작하기 전에 만 18세 이상인지 확인하게 됩니다."
+  "Its creator declared that this preview contains content for adults only. You will be asked to confirm that you are 18 or older before it starts.": "크리에이터가 이 미리보기에 성인 전용 콘텐츠가 포함되어 있다고 신고했습니다. 시작하기 전에 만 18세 이상인지 확인하게 됩니다.",
+  "You wrote to this branch, so your own approval does not count. Ask another collaborator to review it, or comment instead.": "이 브랜치에 작성한 적이 있으므로 본인의 승인은 인정되지 않습니다. 다른 협업자에게 리뷰를 요청하거나 댓글을 남기세요.",
+  "#{number} cannot be merged yet: main asks for {required} approval(s) from people who did not write this branch, and it has {approvals}. Only the owner or an admin can merge it with fewer.": "#{number}은(는) 아직 병합할 수 없습니다: main은 이 브랜치를 작성하지 않은 사람의 승인 {required}개를 요구하지만 현재 {approvals}개입니다. 승인이 부족할 때는 소유자나 관리자만 병합할 수 있습니다."
 }

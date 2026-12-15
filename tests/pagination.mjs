@@ -59,6 +59,8 @@ test('parsePage and pageMeta handle page/per_page, offset/limit, clamping, and e
 
 test('Admin users, games and game sales return consecutive 15-row pages with exact totals', async () => {
   const DB = d1();
+  // admin reads need a two-factor sign-in (review 2026-12-15 Z10); this test is about what the page returns
+  DB.sql.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('admin_strong_auth', 'false', 0)").run();
   const app = new Hono();
   app.use('*', async (c, next) => {
     c.set('user', { id: 'admin', role: 'admin' });

@@ -10,6 +10,7 @@
 // sha-256 hashes. A code is accepted once: the step it belongs to is recorded, and an older or equal step is refused.
 import type { Env } from './env';
 import { b64u, now, sha256, token, unb64 } from './util';
+import { rateLimit } from './auth';
 
 const STEP_S = 30, DIGITS = 6, WINDOW = 1;               // a code from one step either side is accepted (clock drift)
 export const SETUP_TTL_MS = 15 * 60 * 1000;               // a started setup must be confirmed within 15 minutes
@@ -193,4 +194,24 @@ export async function answerChallenge(env: Env, tk: string, code: string, at = n
   if (!kind) return { ok: false, reason: 'bad_code' };
   await env.DB.prepare('DELETE FROM login_challenges WHERE id = ?').bind(id).run();
   return { ok: true, userId: c.user_id, kind };
+}
+
+/** Codes one account may try in all, from anywhere: ample for a person, too few to guess with. */
+export const TWO_FACTOR_CODES_PER_15_MIN = 10, TWO_FACTOR_CODES_PER_DAY = 30;
+/** Counts one code try against the account's limits, the same counters the sign-in's second step uses. */
+export async function countCodeTry(env: Env, userId: string): Promise<void> {
+  await rateLimit(env, '2falogin:' + userId, TWO_FACTOR_CODES_PER_15_MIN, 900);
+  await rateLimit(env, '2falogind:' + userId, TWO_FACTOR_CODES_PER_DAY, 86400);
+}
+/**
+ * A code from the authenticator, or a recovery code, checked while signed in (confirming an action, changing two-factor,
+ * the agent consent page). Every try counts against the account's limits first, so parallel guesses all count, and a
+ * good code gives its try back: only wrong codes use up the limits, the same 10 per 15 minutes and 30 a day as signing in
+ * (review 2026-12-15 Z12: each place had its own 10 per 15 minutes and no daily limit, so guesses added up).
+ */
+export async function checkFactorCode(env: Env, userId: string, raw: string, at = now(), use: (env: Env, userId: string, raw: string, at: number) => Promise<unknown> = useCode): Promise<boolean> {
+  await countCodeTry(env, userId);
+  const ok = !!(await use(env, userId, raw, at));
+  if (ok) await env.DB.prepare("UPDATE rate_limits SET n = n - 1 WHERE k IN (?, ?) AND n > 0").bind('2falogin:' + userId, '2falogind:' + userId).run().catch(() => {});
+  return ok;
 }

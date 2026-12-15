@@ -51,7 +51,7 @@ import { ZIP_MAX_BYTES } from '../upload-sync';
 import { ENGINE_KIT, engineKit, engineKitIndex, engineMarkdown } from '../engine-kit.js';
 import { addDays, clamp, cleanPath, dayOf, extOf, isText, now, parseJson, sha256, token as randomToken, unb64, gbp } from '../util';
 import { actDebug, closeDebug, openDebug, type DebugResult } from '../debug';
-import { userById } from '../auth';
+import { rateLimit, userById } from '../auth';
 import { feedbackProject, pendingFeedback, takeFeedback } from '../feedback';
 // @ts-ignore plain JS module
 import { DEBUG_LIMITS, VIEWPORTS } from '../debug-core.js';
@@ -287,7 +287,7 @@ async function fresh(c: ToolCtx, id: string): Promise<Project> { return (await g
 // the caller's access, recorded by scopedProject for this call; never assumed (a project not looked up has no access)
 const roleIn = (c: ToolCtx, p: Project): Access => { const a = c.access?.get(p.id); if (!a) throw forbidden('No access recorded for this project.'); return a; };
 /** The workspace a call names with its branch argument (main when omitted), checked for this caller's role. */
-const wsTarget = (c: ToolCtx, p: Project, branch: unknown, mode: 'read' | 'write'): Promise<Target> => target(c.env, p, roleIn(c, p), branch, mode);
+const wsTarget = (c: ToolCtx, p: Project, branch: unknown, mode: 'read' | 'write'): Promise<Target> => target(c.env, p, roleIn(c, p), branch, mode, c.user.id);
 /** The newest version on a target's line of history and the version its workspace is based on. */
 async function lineOf(c: ToolCtx, p: Project, t: Target) {
   const newest = t.branch ? (t.branch.head_version ?? 0) : await mainHead(c.env, p.id);
@@ -962,6 +962,9 @@ export const TOOLS: Tool[] = [
           if (typeof a.cover_video !== 'string') throw bad('cover_video must be a workspace path or null.');
           const path = cleanPath(a.cover_video) || '';
           if (!['mp4', 'webm', 'gif'].includes(extOf(path))) throw bad('cover_video must be an .mp4, .webm or .gif file.', motionRules(c.origin));
+          // the same counter as the web upload (12 an hour per account): each one runs a video probe and an AI review
+          // (review 2026-12-15 Z13)
+          await rateLimit(c.env, 'cover-video:' + c.user.id, 12, 3600);
           const { row, bytes } = await readFile(c.env, p.id, path);
           if (row.size > MOTION.max_bytes) throw bad(`A cover video must be under ${MOTION.max_bytes / 1024 / 1024} MB.`, motionRules(c.origin));
           const r = await storeCoverVideo(c.env, await fresh(c, p.id), bytes, c.origin, c.client || 'agent');

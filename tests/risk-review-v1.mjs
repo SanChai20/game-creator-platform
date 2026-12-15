@@ -444,6 +444,26 @@ test('A-04: a transfer made earlier that waits for cash keeps its place: a newer
   assert.ok(payout(env, id).wait_alerted_at, 'the long wait is reported');
 });
 
+test('review 2026-12-15: a funding retried out of order (after a refusal) leaves the cash an older waiting withdrawal needs', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true), id = await authorisedW(env, wise);
+  wise.fundAnswer = { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
+  await P.runPayouts(env, S, wise);
+  assert.ok(payout(env, id).wise_transfer_id);
+  // its funding was refused for another reason and is retried on its own, ahead of the cash queue
+  env.DB.sql.prepare("UPDATE payouts SET hold_reason = 'fund_refused:1' WHERE id = ?").run(id);
+  // an older withdrawal by another creator, its transfer made, waiting only for cash (£500)
+  env.DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_old', 'old@x.test', 'Old', '', 'user', 'active', 0)");
+  env.DB.sql.exec("INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, final, requested_at, updated_at, source_debit_pence, wise_transfer_id, hold_reason) VALUES ('po_old', 'u_old', 50000, 0, 50000, 'funding', 'r_old', 'GBP', 0, 1, 1, 50020, '777777', 'insufficient_cash')");
+  wise.cash = 100000 + 10220 + 100;   // the floor and the newer £102 only, not the older £500 as well
+  await P.runPayouts(env, S, wise);
+  assert.equal(payout(env, id).funded_at, null, 'the newer one does not take the cash first');
+  assert.equal(payout(env, id).hold_reason, 'insufficient_cash');
+  // with cash for both, it goes
+  env.DB.sql.exec("UPDATE payouts SET status = 'canceled' WHERE id = 'po_old'");
+  await P.runPayouts(env, S, wise);
+  assert.ok(payout(env, id).funded_at);
+});
+
 test('A-05: a funding whose answer was lost, then cancelled at Wise, is not given back as unfunded; the refund books what came back', async () => {
   const env = await wiseWorld(), wise = W.mockWise(true), id = await authorisedW(env, wise);
   wise.failNext.fund = 'unknown';
@@ -988,7 +1008,7 @@ test('P2-06: ¥1,999 refunded of ¥2,000 is a partial refund: the buyer keeps th
 });
 
 test('A-16: an overturned appeal clears confirmed signals too (the finding level stays apart)', () => {
-  assert.match(src('risk-admin.ts'), /outcome === 'overturned'\) \{\n\s+const live = \(await env\.DB\.prepare\("SELECT \* FROM risk_signals WHERE creator_id = \? AND status IN \('active', 'confirmed'\)"\)/);
+  assert.match(src('risk-admin.ts'), /outcome === 'overturned'\) \{\n\s+const live = \(await env\.DB\.prepare\(`SELECT \* FROM risk_signals WHERE creator_id = \? AND status IN \('active', 'confirmed'\)/);
 });
 
 test('A-19 / A-20: no "you are the seller" to creators; a fraud warning on a license reaches an admin', () => {
@@ -1106,8 +1126,13 @@ test('partial chargeback option B: an admin taking the kept copy back ends acces
   await E.applyDispute(env, dispute('needs_response', { amount: 200, balance_transactions: wd }));
   await E.applyDispute(env, dispute('lost', { amount: 200, balance_transactions: wd }));
   const kept = env.DB.sql.prepare("SELECT id FROM purchases WHERE provider = 'chargeback_kept'").get().id;
+  const sales = () => env.DB.sql.prepare('SELECT sales FROM projects WHERE id = ?').get(pid).sales;
+  const salesAfterLoss = sales();
+  assert.equal(env.DB.sql.prepare('SELECT currency FROM purchases WHERE id = ?').get(kept).currency, 'gbp', 'review 2026-12-15: the copy is in pounds');
   await R.adminRefund(env, S, 'admin', kept, refundPay(env));
   assert.equal(await E.owns(env, buyer, pid), false);
+  assert.equal(sales(), salesAfterLoss, 'review 2026-12-15: the copy never counted as a sale, so taking it back leaves the count');
+  assert.equal(env.DB.sql.prepare('SELECT currency FROM refund_requests WHERE purchase_id = ?').get(kept).currency, 'gbp');
   balanced(env);
   env = await sale();
   const full = [{ id: 'txn_w', amount: -1000, fee: 0, currency: 'gbp' }];

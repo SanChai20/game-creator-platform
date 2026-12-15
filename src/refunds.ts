@@ -18,7 +18,7 @@ import { AppError, notFound, type Env } from './env';
 import { chargeTotals, gbp } from './money';
 export { chargeTotals } from './money';
 import { getSettings, type Settings } from './settings';
-import { applyDispute, journal, partialRefund, refundPurchase, restoreRefund, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
+import { applyDispute, journal, partialRefund, refundPurchase, releaseTakedownHold, restoreRefund, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
 import { withLease } from './locks';
 import { returnTakedownFees } from './takedown';
 import { moneyAlertMail, refundDecidedMail, refundFailedMail, refundReceivedMail, saleRefundedMail, sendMail } from './mail';
@@ -121,8 +121,10 @@ async function playTimes(env: Env, userId: string, projectIds: string[], limitS:
     const { low, high } = playSpan(rows);
     const gapsMatter = low < limitMs && high >= limitMs;
     // a page's last check-in (closed) is the end only if nothing shows the session went on after it: a token renewed
-    // later means it did (list 3: a first check-in sent as the last one, then an hour of play)
-    const ended = (x: Row) => !!x.closed && !(x.renewed_at && x.renewed_at > (x.seen_at ?? x.started_at));
+    // later means it did (list 3: a first check-in sent as the last one, then an hour of play). A last check-in that was
+    // also the session's first (closed = 2) proves nothing either: a page can send it and then go silent while the game
+    // plays on with no request at all (review 2026-12-15 Z5), so such a refund goes to a person.
+    const ended = (x: Row) => x.closed === 1 && !(x.renewed_at && x.renewed_at > (x.seen_at ?? x.started_at));
     const lostTail = low < limitMs && rows.some((x) => (x.closed && !ended(x)) || (!x.closed && x.started_at >= CLOSED_SINCE && Math.max(x.seen_at ?? x.started_at, x.last_beat_at) < at - TAIL_GRACE_MS));
     out.set(pid, { played: Math.floor(low / 1000), unconfirmed: silent >= SILENT_SESSIONS || gapsMatter || lostTail ? Number.MAX_SAFE_INTEGER : Math.round(unconfirmed) });
   }
@@ -164,7 +166,7 @@ export async function refundStates(env: Env, s: RS & Limits, userId: string, pur
     // a gift that was given back (a friend's duplicate payment, a Stripe-side refund) is not this player's own refund, and
     // neither is a second payment given back at once (duplicate = 1, audit H3)
     // and neither is a refund the platform made on its own (an admin's correction, a game taken down: audit E05)
-    inParts(pids, (part) => env.DB.prepare(`SELECT p.id, p.project_id FROM purchases p WHERE p.user_id = ? AND p.status = 'refunded' AND p.gifted_by IS NULL AND p.duplicate = 0 AND NOT ${PLATFORM_REFUND} AND p.project_id IN (${part.map(() => '?').join(',')})`).bind(userId, ...part).all<{ id: string; project_id: string }>()).then((x) => ({ results: x.flat() })),
+    inParts(pids, (part) => env.DB.prepare(`SELECT p.id, p.project_id FROM purchases p WHERE p.user_id = ? AND p.status = 'refunded' AND p.gifted_by IS NULL AND p.duplicate = 0 AND NOT ${STAFF_REFUND} AND p.project_id IN (${part.map(() => '?').join(',')})`).bind(userId, ...part).all<{ id: string; project_id: string }>()).then((x) => ({ results: x.flat() })),
     accountReview(env, s, userId, at),
   ]);
   const reqOf = new Map(reqs.results.map(({ purchase_id, ...r }) => [purchase_id, r]));
@@ -561,7 +563,13 @@ export function reasonText(s: RS, r: RefundReason): string {
  *  correcting something (an admin) or taking a game down (removal). Only the buyer's own count towards their limits. */
 export type RefundOrigin = 'buyer' | 'creator' | 'admin' | 'removal';
 /** SQL: the purchase (alias `p`) was refunded on the platform's own initiative, so it is not the buyer's own refund. */
-const PLATFORM_REFUND = "EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.origin IN ('admin', 'removal'))";
+/** SQL (alias p): the refund was not the buyer's own request. Only a buyer's own refunds count towards "refunds often"
+ *  (review 2026-12-15 Z8): one the creator gave, one the platform made (an admin, a takedown, an automatic refund of a
+ *  small sale on a fraud warning or inquiry) and one made in the Stripe Dashboard (no request here) do not. */
+export const PLATFORM_REFUND = "NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND COALESCE(q.origin, 'buyer') = 'buyer')";
+/** SQL (alias p): an admin or a takedown refunded it. Such a refund does not make buying the game again final; any other
+ *  refund (the buyer's, the creator's, one made in the Dashboard) does. */
+const STAFF_REFUND = "EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.origin IN ('admin', 'removal'))";
 
 const insertRequest = (env: Env, a: { id: string; p: PurchaseRow; status: 'pending'; note: string | null; played: number; review: string | null; by: string | null; t: number; origin: RefundOrigin }) =>
   env.DB.prepare("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, note, played_seconds, bought_at, review_reason, decided_by, created_at, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (purchase_id) DO NOTHING")
@@ -882,6 +890,10 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
       } catch (e) { console.warn('payment refunding sweep failed', payRow.id, String(e)); }
     }
   }
+  // a release that did not run when a game's refunds finished (the Worker stopped) is made now (review 2026-12-15 Z7)
+  const unreleased = (await env.DB.prepare(`SELECT g.id FROM projects g WHERE g.takedown_category IS NOT NULL AND g.takedown_category != 'minor' AND g.removal_refunds = 0 AND g.takedown_held_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM purchases x WHERE x.project_id = g.id AND x.risk_hold LIKE 'takedown:%' AND (x.created_at < COALESCE(g.removal_refund_since, 0) OR x.created_at > COALESCE(g.takedown_at, 9e15))) LIMIT 5`).all<{ id: string }>()).results;
+  for (const g of unreleased) await releaseTakedownHold(env, g.id).catch((e) => console.error('takedown hold release failed', g.id, String(e)));
   let n = 0;
   const settledForCreator: { reqId: string; ownerId: string; title: string; priceCents: number }[] = [];
   for (const g of games) {
@@ -913,7 +925,11 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
       }
     }
     const left = await env.DB.prepare(`SELECT 1 FROM purchases p WHERE p.project_id = ?3 AND ${open} LIMIT 1`).bind(t, REFUND_JOB_TRIES, g.id).first();
-    if (!left) await env.DB.prepare('UPDATE projects SET removal_refunds = 0 WHERE id = ?').bind(g.id).run();
+    if (!left) {
+      await env.DB.prepare('UPDATE projects SET removal_refunds = 0 WHERE id = ?').bind(g.id).run();
+      // its refunds are done: the frozen earnings outside the refund window go back to the creator (review 2026-12-15 Z7)
+      await releaseTakedownHold(env, g.id).catch((e) => console.error('takedown hold release failed; tried again next run', g.id, String(e)));
+    }
     if (n >= max) break;
   }
   await sendCoalescedCreatorRefundMails(env, settledForCreator, origin);

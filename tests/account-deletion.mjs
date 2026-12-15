@@ -110,6 +110,8 @@ test('deleteAccount invokes PlayClock.purge(), cleans security/safety/trials/blo
   env.DB.sql.prepare("INSERT INTO game_reports (project_id, user_id, reason, detail, status, created_at) VALUES ('g1', 'u1', 'broken', 'broken ui', 'open', ?)").run(T);
   env.DB.sql.prepare("INSERT INTO account_cards (user_id, card_fp, source, first_seen) VALUES ('u1', 'card_fp_99', 'purchase', ?)").run(T);
   env.DB.sql.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, status, provider, provider_ref, card_fp, refunded_at, created_at) VALUES ('pur2', 'u1', 'g1', 'u2', 1000, 100, 900, 'refunded', 'stripe', 'cs2', 'card_fp_99', ?, ?)").run(T - 2 * DAY, T - 3 * DAY);
+  // the buyer's own refund (only those count towards refunding often, review 2026-12-15 Z8)
+  env.DB.sql.prepare("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, played_seconds, bought_at, created_at, origin) VALUES ('rfr2', 'pur2', 'u1', 'g1', 'u2', 1000, 'refunded', 0, 0, ?, 'buyer')").run(T - 2 * DAY);
 
   await deleteAccount(env, 'u1');
 
