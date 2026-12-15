@@ -146,7 +146,7 @@ admin.get('/overview', async (c) => {
     db.prepare("SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day, COUNT(*) AS n FROM users WHERE created_at >= ? GROUP BY day ORDER BY day").bind(t30).all(),
     db.prepare("SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day, COUNT(*) AS n, SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS gross, SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS fees FROM purchases WHERE status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp' AND provider != 'kept' AND created_at >= ? GROUP BY day ORDER BY day").bind(t30).all(),
     db.prepare("SELECT e.kind, e.detail, e.version, e.created_at, p.id, p.title, p.slug, u.email FROM events e JOIN projects p ON p.id = e.project_id JOIN users u ON u.id = p.owner_id WHERE e.kind IN ('copy_flagged', 'not_game_flagged', 'player_report', 'content_flagged', 'cover_unreviewed', 'listing_changed', 'auto_hidden') ORDER BY e.id DESC LIMIT 30").all(),
-    db.prepare("SELECT purpose, SUM(calls) AS calls FROM ai_usage WHERE day >= ? GROUP BY purpose").bind(since).all(),
+    db.prepare("SELECT purpose, SUM(calls) AS calls FROM ai_usage WHERE day >= ? AND purpose NOT LIKE 'acct:%' GROUP BY purpose").bind(since).all(),
     db.prepare('SELECT job, last_run_at, last_ok_at, last_error, last_error_at, runs FROM job_runs').all<Record<string, any>>(),
     currentPicks(db),
     // build skill sales (the Creator Store), counted apart from game sales

@@ -421,3 +421,20 @@ test('Z9: pushing to someone else\'s branch makes you one of its authors; your a
   const st2 = await CL.mergeStateOf(env, p, DB.sql.prepare("SELECT * FROM change_requests WHERE id = 'cr1'").get());
   assert.deepEqual(st2.m.approvals, ['u_o']);
 });
+
+test('Z11: one account takes at most its share of a day\'s AI review pool; the others keep theirs', async () => {
+  const O = await import('../src/originality-check.ts');
+  const DB = d1(), env = { DB, AI: {}, DEPLOY_DRIVER: 'cloudflare' }, day = new Date().toISOString().slice(0, 10);
+  const { getSettings } = await import('../src/settings.ts');
+  const s = await getSettings(env, true), cap = O.aiOwnerCap(s.content_ai_daily);
+  assert.ok(cap < s.content_ai_daily);
+  const got = await Promise.all(Array.from({ length: cap + 30 }, () => O.aiBudget(env, 'content_review', 'u_flood')));
+  assert.equal(got.filter(Boolean).length, cap, 'one account stops at its share');
+  assert.equal(await O.aiBudget(env, 'content_cover', 'u_flood'), false, 'every content kind shares the account\'s share');
+  assert.equal(await O.aiBudget(env, 'content_review', 'u_other'), true, 'another creator still gets the AI review');
+  assert.equal(await O.aiBudget(env, 'dup_judge', 'u_flood'), true, 'the copy check has its own share');
+  // when the pool itself is spent, the account's call is given back
+  DB.sql.prepare("INSERT INTO ai_usage (day, purpose, calls) VALUES (?, 'content_bulk', ?)").run(day, s.content_ai_daily);
+  assert.equal(await O.aiBudget(env, 'content_review', 'u_other'), false);
+  assert.equal(DB.sql.prepare("SELECT calls FROM ai_usage WHERE day = ? AND purpose = 'acct:content:u_other'").get(day).calls, 1);
+});
