@@ -235,7 +235,7 @@ test('an Alipay withdrawal above 50,000 CNY is refused with the most that fits',
   assert.equal(q.status, 'quoted');
 });
 
-test('Alipay payouts stop at 300,000 CNY a year per creator, counting only money paid or on its way', async () => {
+test('Alipay payouts stop at 300,000 CNY a year per payee, counting only money paid or on its way', async () => {
   const env = world(), wise = mockWise(true), on = { ...S, payout_recipient_currencies: '', payout_alipay_enabled: true };
   await fixture(env, 'CNY');
   env.DB.sql.exec("UPDATE payout_profiles SET country = 'CN', legal_name = 'ZHANG Xiaoming' WHERE user_id = 'u_maker'");
@@ -244,16 +244,27 @@ test('Alipay payouts stop at 300,000 CNY a year per creator, counting only money
   await P.bindRecipient(env, on, 'u_maker', { type: 'chinese_alipay', details: { accountNumber: '13800138000' } }, wise);
   await P.recordChecks(env, 'u_admin', 'u_maker', { tier2: { status: 'approved' }, first_payout: true });
   env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
-  const t = Date.now(), add = (id, status, fen, at = t) => env.DB.sql.exec(`INSERT INTO payouts (id, user_id, amount_pence, net_pence, status, recipient_id, target_currency, target_estimate, target_sent, requested_at, updated_at)
-      VALUES ('${id}', 'u_maker', 1, 1, '${status}', 'r', 'CNY', ${fen}, ${status === 'delivered' ? fen : 'NULL'}, ${at}, ${at})`);
-  add('po_a', 'delivered', 27_000_000);           // 270,000 CNY received this year
+  const rec = env.DB.sql.prepare("SELECT wise_recipient_id AS r FROM payout_profiles WHERE user_id = 'u_maker'").get().r;
+  const t = Date.now(), add = (id, status, fen, at = t, user = 'u_maker', r = rec, sentAt = null) => env.DB.sql.exec(`INSERT INTO payouts (id, user_id, amount_pence, net_pence, status, recipient_id, target_currency, target_estimate, target_sent, requested_at, sent_at, updated_at)
+      VALUES ('${id}', '${user}', 1, 1, '${status}', '${r}', 'CNY', ${fen}, ${status === 'delivered' ? fen : 'NULL'}, ${at}, ${sentAt ?? 'NULL'}, ${at})`);
+  add('po_a', 'delivered', 20_000_000);           // 200,000 CNY received this year
   add('po_b', 'returned', 5_000_000);             // came back: not counted
   add('po_c', 'delivered', 5_000_000, t - 400 * 86400_000);   // last year: not counted
-  assert.equal(await P.alipayYearFen(env, 'u_maker', t), 27_000_000);
+  add('po_o', 'delivered', 1_000_000, t, 'u_other');          // review 2026-12-15: another account, same Alipay payee: counted
+  add('po_x', 'delivered', 9_000_000, t, 'u_other', 'r_someone_else');   // someone else's payee: not counted
+  add('po_l', 'delivered', 6_000_000, t - 400 * 86400_000, 'u_maker', rec, t);   // asked for last year, sent this year: counted
+  assert.equal(await P.alipayYearFen(env, rec, t), 27_000_000);
   // 4,000 pounds is 36,400 CNY: past the 30,000 left this year, refused with the most that fits (about 3,296 pounds)
   await assert.rejects(P.requestPayout(env, on, 'u_maker', 400000, wise), (e) => e.code === 'alipay_year_limit' && /300,000 CNY a year.*About £32\d\d\.00 is left/.test(e.message));
   const q = await P.requestPayout(env, on, 'u_maker', 300000, wise);
   assert.equal(q.status, 'quoted');
+  // checked again right before the money goes: another withdrawal to the same payee went out after the quote
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  add('po_late', 'sent', 2_000_000, t, 'u_other', rec, t);
+  await P.runPayouts(env, on, wise);
+  const row = env.DB.sql.prepare('SELECT status, note FROM payouts WHERE id = ?').get(q.id);
+  assert.equal(row.status, 'canceled');
+  assert.match(row.note, /300,000 CNY a year/);
 });
 
 test('a sent CNY withdrawal has a printable record naming both parties, the service, the period and the amount', async () => {

@@ -264,13 +264,18 @@ export const ALIPAY_MAX_FEN = 5_000_000;
  *  refused after it was funded. Counted per calendar year in China time (UTC+8). */
 export const ALIPAY_YEAR_FEN = 30_000_000;
 const CHINA_MS = 8 * 3600_000;
-/** The CNY (fen) already paid or on its way to this creator in the China calendar year of t, other than the payout
- *  `except`: sent, delivered and every withdrawal still on its way count; returned, failed, cancelled and unauthorised
- *  quotes do not. */
-export async function alipayYearFen(env: Env, userId: string, t: number, except?: string): Promise<number> {
-  const y = new Date(t + CHINA_MS).getUTCFullYear(), from = Date.UTC(y, 0, 1) - CHINA_MS;
-  const r = await env.DB.prepare(`SELECT COALESCE(SUM(COALESCE(target_sent, target_estimate, 0)), 0) AS fen FROM payouts WHERE user_id = ?1 AND target_currency = 'CNY'
-      AND requested_at >= ?2 AND status NOT IN ('returned', 'failed', 'canceled', 'quoted', 'reauth') AND id IS NOT ?3`).bind(userId, from, except ?? null).first<{ fen: number }>();
+/** The CNY (fen) already paid or on its way to this Alipay payee in the China calendar year of t, other than the payout
+ *  `except`. The cap is the payee's, not the account's (review 2026-12-15): every payout to the same Alipay recipient
+ *  counts, from any creator account (Wise gives the same holder and account the same recipient id; a matching account
+ *  hash counts too). Sent and delivered payouts count in the year they went out; every withdrawal still on its way counts
+ *  now; returned, failed, cancelled and unauthorised quotes do not. */
+export async function alipayYearFen(env: Env, recipientId: string, t: number, except?: string): Promise<number> {
+  const y = new Date(t + CHINA_MS).getUTCFullYear(), from = Date.UTC(y, 0, 1) - CHINA_MS, to = Date.UTC(y + 1, 0, 1) - CHINA_MS;
+  const r = await env.DB.prepare(`SELECT COALESCE(SUM(COALESCE(target_sent, target_estimate, 0)), 0) AS fen FROM payouts WHERE target_currency = 'CNY'
+      AND (recipient_id = ?1 OR recipient_id IN (SELECT o.id FROM payout_recipients o WHERE o.recipient_hash IS NOT NULL AND o.recipient_hash IN (SELECT m.recipient_hash FROM payout_recipients m WHERE m.id = ?1)))
+      AND status NOT IN ('returned', 'failed', 'canceled', 'quoted', 'reauth') AND id IS NOT ?2
+      AND (status IN ('authorized', 'funding', 'unknown', 'held') OR COALESCE(delivered_at, sent_at, funded_at, requested_at) >= ?3 AND COALESCE(delivered_at, sent_at, funded_at, requested_at) < ?4)`)
+    .bind(recipientId, except ?? null, from, to).first<{ fen: number }>();
   return Number(r?.fen || 0);
 }
 /** The refusal when a CNY quote would take this creator past the yearly cap: with the most that still fits, in GBP. */
@@ -700,7 +705,7 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
     throw new AppError(409, `For Alipay, one withdrawal can be at most 50,000 CNY, about ${gbp(most)} now. Withdraw a smaller amount.`, 'alipay_over_limit', gbp(most));
   }
   if (String(q.targetCurrency).toUpperCase() === 'CNY') {
-    const used = await alipayYearFen(env, userId, t);
+    const used = await alipayYearFen(env, prof!.wise_recipient_id!, t);
     if (used + q.targetAmount > ALIPAY_YEAR_FEN) throw alipayYearRefusal(used, q, amount);
   }
   const id = 'po_' + rid(20);
@@ -743,7 +748,7 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
     if (lim === 'route_cost') throw new AppError(409, 'This payout route costs more than HearthCade can cover for this amount. Try a larger amount or another payout account.', 'payout_route_cost');
     if (lim === 'alipay_over_limit') { const most = Math.floor(p.amount_pence * ALIPAY_MAX_FEN / q.targetAmount / 100) * 100; throw new AppError(409, `For Alipay, one withdrawal can be at most 50,000 CNY, about ${gbp(most)} now. Withdraw a smaller amount.`, 'alipay_over_limit', gbp(most)); }
     if (String(q.targetCurrency || '').toUpperCase() === 'CNY') {
-      const used = await alipayYearFen(env, userId, t, p.id);
+      const used = await alipayYearFen(env, p.recipient_id, t, p.id);
       if (used + q.targetAmount > ALIPAY_YEAR_FEN) throw alipayYearRefusal(used, q, p.amount_pence);
     }
     // only onto the quote that was read, on a withdrawal still waiting for the creator (audit R11): a cancel or another
@@ -1146,8 +1151,16 @@ async function fundBlock(env: Env, s: RunSettings, p: PayoutRow): Promise<string
   if (await withdrawalsPaused(env, s, p.user_id)) return 'risk_review';
   const bal = await balanceOf(env, p.user_id);
   if (bal.total < 0 || bal.cleared < (await newCreatorReserve(env, s, p.user_id)).reserve) return 'earnings_reduced';
+  if (await overAlipayYear(env, p)) return 'alipay_year_limit';
   return null;
 }
+/** Whether funding this CNY payout now would take its Alipay payee past the yearly cap: checked again right before the
+ *  money is committed (review 2026-12-15), because another withdrawal to the same payee may have gone out since the quote. */
+async function overAlipayYear(env: Env, p: PayoutRow, target = p.target_estimate): Promise<boolean> {
+  if (String(p.target_currency).toUpperCase() !== 'CNY') return false;
+  return (await alipayYearFen(env, p.recipient_id, now(), p.id)) + (target || 0) > ALIPAY_YEAR_FEN;
+}
+const ALIPAY_YEAR_NOTE = 'Stopped before sending: for Alipay you can receive at most 300,000 CNY a year from us, and this withdrawal would go past it. Ask for a smaller withdrawal.';
 
 /** The withholding the creator's tax status calls for now differs from the one worked out at the request (external
  *  review 2026-12-13: a W-9 TIN that stopped matching after the authorisation was still funded with nothing withheld). */
@@ -1210,6 +1223,8 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     return hold(env, p, 'risk_review', s);
   }
   if (await needsFirstReview(env, s, prof!, p)) return hold(env, p, 'first_payout_review', s);
+  // Alipay's yearly cap for the payee, again now: another withdrawal to the same payee may have gone out since the quote
+  if (await overAlipayYear(env, p)) return (await restore(env, p, 'canceled', ALIPAY_YEAR_NOTE, { unfunded: true })) ? 'alipay_year_limit' : 'raced';
   // v7.5 §6: refunds and disputes since the authorisation are rechecked before funding. The withdrawal must still stand on
   // cleared earnings (2026-12-12 review, W7): what has cleared, with this withdrawal's own reservation already taken off,
   // may not be below zero. Earnings still in their review period never pay for it.
@@ -1247,6 +1262,7 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     // the limits checked at the request hold for the refreshed quote too (risk review v1, P0-07; audit A-11)
     const lim = quoteLimit(s as Partial<Pick<Settings, 'payout_fee_cap_percent'>>, p, q);
     if (lim) return (await restore(env, p, 'canceled', lim === 'route_cost' ? ROUTE_COST_NOTE : 'Stopped before sending: for Alipay one withdrawal can be at most 50,000 CNY at today\'s rate. Ask for a smaller withdrawal.', { unfunded: true })) ? lim : 'raced';
+    if (await overAlipayYear(env, p, q.targetAmount)) return (await restore(env, p, 'canceled', ALIPAY_YEAR_NOTE, { unfunded: true })) ? 'alipay_year_limit' : 'raced';
     if (q.targetAmount < (p.min_receipt || 0)) {
       // the creator would receive less than they authorised: it waits for them to confirm the new amount, with the action
       // period and an email (audit R12), and ends with the amount returned if they do not; nothing is at Wise yet. The new
@@ -1498,6 +1514,7 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
         below_authorized: [BELOW_AUTHORIZED_NOTE, 'below_authorized'],
         settlement_closed: ['Cancelled: the final settlement it belonged to was closed', 'settlement_closed'],
         route_cost: [ROUTE_COST_NOTE, 'route_cost'],
+        alipay_year_limit: [ALIPAY_YEAR_NOTE, 'alipay_year_limit'],
         safety_no: ['Cancelled: you told us recent changes to your account were not you', 'safety_canceled'],
       }[block as 'earnings_reduced'];
       if (stop) {
