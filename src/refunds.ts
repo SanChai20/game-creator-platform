@@ -166,7 +166,7 @@ export async function refundStates(env: Env, s: RS & Limits, userId: string, pur
     // a gift that was given back (a friend's duplicate payment, a Stripe-side refund) is not this player's own refund, and
     // neither is a second payment given back at once (duplicate = 1, audit H3)
     // and neither is a refund the platform made on its own (an admin's correction, a game taken down: audit E05)
-    inParts(pids, (part) => env.DB.prepare(`SELECT p.id, p.project_id FROM purchases p WHERE p.user_id = ? AND p.status = 'refunded' AND p.gifted_by IS NULL AND p.duplicate = 0 AND NOT ${PLATFORM_REFUND} AND p.project_id IN (${part.map(() => '?').join(',')})`).bind(userId, ...part).all<{ id: string; project_id: string }>()).then((x) => ({ results: x.flat() })),
+    inParts(pids, (part) => env.DB.prepare(`SELECT p.id, p.project_id FROM purchases p WHERE p.user_id = ? AND p.status = 'refunded' AND p.gifted_by IS NULL AND p.duplicate = 0 AND NOT ${STAFF_REFUND} AND p.project_id IN (${part.map(() => '?').join(',')})`).bind(userId, ...part).all<{ id: string; project_id: string }>()).then((x) => ({ results: x.flat() })),
     accountReview(env, s, userId, at),
   ]);
   const reqOf = new Map(reqs.results.map(({ purchase_id, ...r }) => [purchase_id, r]));
@@ -567,6 +567,9 @@ export type RefundOrigin = 'buyer' | 'creator' | 'admin' | 'removal';
  *  (review 2026-12-15 Z8): one the creator gave, one the platform made (an admin, a takedown, an automatic refund of a
  *  small sale on a fraud warning or inquiry) and one made in the Stripe Dashboard (no request here) do not. */
 export const PLATFORM_REFUND = "NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND COALESCE(q.origin, 'buyer') = 'buyer')";
+/** SQL (alias p): an admin or a takedown refunded it. Such a refund does not make buying the game again final; any other
+ *  refund (the buyer's, the creator's, one made in the Dashboard) does. */
+const STAFF_REFUND = "EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.origin IN ('admin', 'removal'))";
 
 const insertRequest = (env: Env, a: { id: string; p: PurchaseRow; status: 'pending'; note: string | null; played: number; review: string | null; by: string | null; t: number; origin: RefundOrigin }) =>
   env.DB.prepare("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, note, played_seconds, bought_at, review_reason, decided_by, created_at, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (purchase_id) DO NOTHING")
