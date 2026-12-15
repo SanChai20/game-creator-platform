@@ -5,7 +5,7 @@ import { Hono } from 'hono';
 import { AppError, bad, notFound, type Env, type User } from '../env';
 import { ChallengeError, clearDaily, schedule as dailySchedule, setDaily } from '../challenges.js';
 import { loginIdOf, requireAdmin, type AppVariables } from '../auth';
-import { requireMfa } from '../mfa';
+import { hasStrongFactor, requireMfa } from '../mfa';
 import { freeSkillShared, recordPurchase } from '../earnings';
 import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, resolveFailedRefund, setRefundReview, stripePay } from '../refunds';
 import { adminAct, adminCases, caseById, caseView } from '../purchase-help';
@@ -53,11 +53,28 @@ export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // money, grant access or change who can do what need a fresh proof it is the admin, as a sign-in from a new place does.
 // Also releases (publishing past a review or waiving a release rule), a game's status (removing or restoring it) and a
 // user's refund review (audit R01: every action that moves money, grants access or lifts a restriction).
+// Reads need the same sign-in as changes (review 2026-12-15 Z10): an admin signed in with only an emailed code sees no
+// user emails, payout details or risk cases, and every read is on record too (body: the query string).
 admin.use('*', async (c, next) => {
   const me = requireAdmin(c as any);
-  if (c.req.method === 'GET' || c.req.method === 'HEAD' || c.req.method === 'OPTIONS') return next();
-  const path = new URL(c.req.url).pathname.replace(/^\/api\/admin/, '') || '/';
+  if (c.req.method === 'OPTIONS') return next();
+  const url = new URL(c.req.url), path = url.pathname.replace(/^\/api\/admin/, '') || '/';
   const s = await getSettings(c.env);
+  if (c.req.method === 'GET' || c.req.method === 'HEAD') {
+    if (s.admin_strong_auth) {
+      if (!(await hasStrongFactor(c.env, me))) throw new AppError(403, 'Admin changes need two-factor sign-in or a passkey on your account. Add one on your account page, then try again.', 'admin_strong_auth');
+      const id = await loginIdOf(c.req.raw, c.get('site'));
+      const r = id ? await c.env.DB.prepare("SELECT mfa_at FROM sessions WHERE id = ? AND site = 'admin'").bind(id).first<{ mfa_at: number | null }>() : null;
+      if (!r?.mfa_at) throw new AppError(403, 'Confirm it is you with your authenticator app or a passkey.', 'mfa_required', me.totp_enabled_at ? 'totp' : 'passkey');
+    }
+    let status = 500;
+    try { await next(); status = c.res.status; }
+    finally {
+      await c.env.DB.prepare('INSERT INTO admin_log (admin_id, method, path, body, status, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(me.id, c.req.method, path.slice(0, 300), url.search.slice(0, 500), status, now()).run()
+        .catch((e) => console.error('admin log failed', String(e)));
+    }
+    return;
+  }
   if (s.admin_strong_auth && !me.totp_enabled_at && !(await c.env.DB.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(me.id).first()))
     throw new AppError(403, 'Admin changes need two-factor sign-in or a passkey on your account. Add one on your account page, then try again.', 'admin_strong_auth');
   const sensitive = adminSensitive(path);

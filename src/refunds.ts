@@ -18,7 +18,7 @@ import { AppError, notFound, type Env } from './env';
 import { chargeTotals, gbp } from './money';
 export { chargeTotals } from './money';
 import { getSettings, type Settings } from './settings';
-import { applyDispute, journal, partialRefund, refundPurchase, restoreRefund, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
+import { applyDispute, journal, partialRefund, refundPurchase, releaseTakedownHold, restoreRefund, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
 import { withLease } from './locks';
 import { returnTakedownFees } from './takedown';
 import { moneyAlertMail, refundDecidedMail, refundFailedMail, refundReceivedMail, saleRefundedMail, sendMail } from './mail';
@@ -882,6 +882,10 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
       } catch (e) { console.warn('payment refunding sweep failed', payRow.id, String(e)); }
     }
   }
+  // a release that did not run when a game's refunds finished (the Worker stopped) is made now (review 2026-12-15 Z7)
+  const unreleased = (await env.DB.prepare(`SELECT g.id FROM projects g WHERE g.takedown_category IS NOT NULL AND g.takedown_category != 'minor' AND g.removal_refunds = 0 AND g.takedown_held_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM purchases x WHERE x.project_id = g.id AND x.risk_hold LIKE 'takedown:%' AND (x.created_at < COALESCE(g.removal_refund_since, 0) OR x.created_at > COALESCE(g.takedown_at, 9e15))) LIMIT 5`).all<{ id: string }>()).results;
+  for (const g of unreleased) await releaseTakedownHold(env, g.id).catch((e) => console.error('takedown hold release failed', g.id, String(e)));
   let n = 0;
   const settledForCreator: { reqId: string; ownerId: string; title: string; priceCents: number }[] = [];
   for (const g of games) {
@@ -913,7 +917,11 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
       }
     }
     const left = await env.DB.prepare(`SELECT 1 FROM purchases p WHERE p.project_id = ?3 AND ${open} LIMIT 1`).bind(t, REFUND_JOB_TRIES, g.id).first();
-    if (!left) await env.DB.prepare('UPDATE projects SET removal_refunds = 0 WHERE id = ?').bind(g.id).run();
+    if (!left) {
+      await env.DB.prepare('UPDATE projects SET removal_refunds = 0 WHERE id = ?').bind(g.id).run();
+      // its refunds are done: the frozen earnings outside the refund window go back to the creator (review 2026-12-15 Z7)
+      await releaseTakedownHold(env, g.id).catch((e) => console.error('takedown hold release failed; tried again next run', g.id, String(e)));
+    }
     if (n >= max) break;
   }
   await sendCoalescedCreatorRefundMails(env, settledForCreator, origin);

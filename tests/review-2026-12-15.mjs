@@ -222,3 +222,122 @@ test('Z4: two refunds sent at once cannot both pass a balance that covers only o
   assert.ok(await bal(env) >= 0, 'the balance never goes below zero');
   assert.ok(out.some((o) => o.status === 'fulfilled'));
 });
+
+// ---- Z6: a refund landing after a partial chargeback was lost ----
+const E = await import('../src/earnings.ts');
+async function lostPartly() {
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@buyer.test', 'Buyer', '', 'user', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 0, 0)");
+  const env = { DB, WISE_API_BASE: 'mock' };
+  await E.recordPurchase(env, { ...DEFAULTS, platform_fee_percent: 15, refund_window_hours: 0 }, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
+  const wd = [{ id: 'txn_w', amount: -200, fee: 0, currency: 'gbp' }];
+  const d = (status) => ({ id: 'dp_1', status, amount: 200, currency: 'gbp', payment_intent: 'pi_1', balance_transactions: wd });
+  await E.applyDispute(env, d('needs_response'));
+  assert.equal(await E.applyDispute(env, d('lost')), 'lost');
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), true, 'a partial loss keeps the game as a no-charge copy');
+  return env;
+}
+async function alerts(fn) {
+  const seen = [], warn = console.warn;
+  console.warn = (...a) => { if (a[0] === 'money alert') seen.push(a.slice(1).join(' ')); };
+  try { await fn(); } finally { console.warn = warn; }
+  return seen;
+}
+const keptCopy = (env) => env.DB.sql.prepare("SELECT status FROM purchases WHERE provider = 'chargeback_kept'").get()?.status;
+
+test('Z6: a refund that gives the buyer the rest of the price after a partial loss takes the kept copy back and tells the admins', async () => {
+  const env = await lostPartly();
+  const seen = await alerts(() => E.partialRefund(env, 'pi_1', 800));
+  assert.equal(keptCopy(env), 'refunded');
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), false, 'the buyer has the whole price back, so the game goes');
+  assert.ok(seen.some((s) => /refund landed after a partial chargeback/.test(s)));
+});
+
+test('Z6: a smaller late refund keeps the copy but asks the admins to decide again', async () => {
+  const env = await lostPartly();
+  const seen = await alerts(() => E.partialRefund(env, 'pi_1', 300));
+  assert.equal(keptCopy(env), 'paid');
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), true);
+  assert.ok(seen.some((s) => /refund landed after a partial chargeback/.test(s) && /Decide again/.test(s)));
+});
+
+// ---- Z7: a takedown's hold is released once its refunds are done ----
+const R = await import('../src/refunds.ts');
+const TD = await import('../src/takedown.ts');
+const RA = await import('../src/risk-admin.ts');
+test('Z7: after a takedown\'s in-window refunds, the frozen earnings outside the window go back to the creator; the refunds came from them first', async () => {
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, live_version, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 1, 0, 0), ('g2', 'u_maker', 'g2', 'G2', 'live', 1000, 1, 0, 0)");
+  const env = { DB, WISE_API_BASE: 'mock' }, S = { ...DEFAULTS, platform_fee_percent: 15, refund_window_hours: 0 };
+  const DAY = 86400000, t0 = Date.now();
+  const buy = async (user, game, pi, at) => {
+    DB.sql.prepare("INSERT OR IGNORE INTO users (id, email, name, pw_hash, role, status, created_at) VALUES (?, ?, 'B', '', 'user', 'active', 0)").run(user, user + '@buyer.test');
+    await E.recordPurchase(env, S, { userId: user, projectId: game, ownerId: 'u_maker', title: game, priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_' + pi, paymentIntent: pi });
+    DB.sql.prepare('UPDATE purchases SET created_at = ? WHERE payment_intent = ?').run(at, pi);
+  };
+  await buy('u_old', 'g1', 'pi_old', t0 - 90 * DAY);      // outside the 60-day refund window
+  await buy('u_new', 'g1', 'pi_new', t0 - 10 * DAY);      // inside it: refunded
+  await buy('u_b2', 'g2', 'pi_b2', t0 - 10 * DAY);        // another game
+  DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
+  const share = DB.sql.prepare("SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE ref = (SELECT id FROM purchases WHERE payment_intent = 'pi_old')").get().n;
+  const avail = async () => (await P.balanceOf(env, 'u_maker')).available;
+  assert.equal(await avail(), 3 * share);
+  const g = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+  await TD.takedownGame(env, g, 'broken', 'core feature broken', 'admin', (o, id, why) => RA.holdGameEarnings(env, o, id, why), t0 - DAY);
+  assert.equal(await avail(), share, 'the game\'s earnings are frozen; the other game\'s stay available');
+  const pay = { refund: async (pi) => ({ id: 're_' + pi, status: 'succeeded', amount: 1000, currency: 'gbp' }) };
+  await R.removalRefunds(env, pay, 40);
+  const st = (pi) => DB.sql.prepare('SELECT status, risk_hold FROM purchases WHERE payment_intent = ?').get(pi);
+  assert.equal(st('pi_new').status, 'refunded');
+  assert.equal(st('pi_old').status, 'paid');
+  assert.match(st('pi_old').risk_hold, /^resolved:/, 'released once the refunds are done');
+  assert.equal(await avail(), 2 * share, 'the frozen sale outside the window is available again');
+  // released only once and never again held by a later run
+  await R.removalRefunds(env, pay, 40);
+  assert.equal(await avail(), 2 * share);
+});
+
+test('Z7: a takedown over an earlier risk hold gives that hold back when it is released', async () => {
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_old', 'o@b.test', 'B', '', 'user', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, live_version, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 1, 0, 0)");
+  const env = { DB, WISE_API_BASE: 'mock' }, t0 = Date.now();
+  await E.recordPurchase(env, { ...DEFAULTS, platform_fee_percent: 15 }, { userId: 'u_old', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_o', paymentIntent: 'pi_o' });
+  DB.sql.prepare('UPDATE purchases SET created_at = ? WHERE payment_intent = ?').run(t0 - 90 * 86400000, 'pi_o');
+  const id = DB.sql.prepare('SELECT id FROM purchases').get().id;
+  await E.holdSale(env, 'game', id, 'same card as the creator');
+  const g = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+  await TD.takedownGame(env, g, 'broken', 'x', 'admin', (o, gid, why) => RA.holdGameEarnings(env, o, gid, why), t0 - 86400000);
+  assert.match(DB.sql.prepare('SELECT risk_hold FROM purchases').get().risk_hold, /^takedown:.*same card as the creator$/);
+  await R.removalRefunds(env, { refund: async () => ({ id: 're', status: 'succeeded' }) }, 40);
+  assert.equal(DB.sql.prepare('SELECT risk_hold FROM purchases').get().risk_hold, 'same card as the creator', 'the earlier reason is back, not lost');
+});
+
+// ---- Z10: admin reads need the second factor and are logged ----
+test('Z10: an admin signed in with only an emailed code cannot read admin data; reads with the factor are logged', async () => {
+  const { admin } = await import('../src/routes/admin.ts');
+  const { Hono } = await import('hono');
+  const { createHash } = await import('node:crypto');
+  const DB = d1(), env = { DB, SESSION_SECRET: 'test-secret' }, t = Date.now();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at, totp_enabled_at) VALUES ('u_a', 'a@x', 'Admin', '', 'admin', 'active', 1, 1), ('u_b', 'secret@user.test', 'B', '', 'user', 'active', 1, NULL)");
+  const sess = (tok, mfa) => DB.sql.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at, mfa_at, confirmed_at, site) VALUES (?, ?, ?, ?, ?, ?, ?)').run(createHash('sha256').update(tok).digest('hex'), 'u_a', t, t + 86400000, mfa, t, 'admin');
+  sess('emailonly', null); sess('withfactor', t);
+  const SITES = { play: 'https://hearthcade.com', creator: 'https://creator.hearthcade.com', admin: 'https://admin.hearthcade.com', split: true, rootDomain: 'hearthcade.com' };
+  const app = new Hono();
+  app.use('*', async (c, next) => { c.set('user', { id: 'u_a', name: 'Admin', role: 'admin', totp_enabled_at: 1 }); c.set('sites', SITES); c.set('site', 'admin'); c.set('origin', SITES.admin); c.set('reqOrigin', new URL(c.req.url).origin); await next(); });
+  app.route('/api/admin', admin);
+  app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
+  const get = async (tok, path) => { const r = await app.request('https://admin.hearthcade.com/api/admin' + path, { headers: { cookie: '__Host-gcp_admin=' + tok } }, env); return { status: r.status, text: await r.text() }; };
+  for (const path of ['/users?q=secret', '/payouts', '/risk/cases']) {
+    const r = await get('emailonly', path);
+    assert.equal(r.status, 403, path);
+    assert.match(r.text, /mfa_required/);
+    assert.doesNotMatch(r.text, /secret@user\.test/);
+  }
+  const ok = await get('withfactor', '/users?q=secret');
+  assert.equal(ok.status, 200);
+  const log = DB.sql.prepare("SELECT admin_id, method, path, body FROM admin_log WHERE method = 'GET'").all();
+  assert.deepEqual(log.map((r) => [r.admin_id, r.path, r.body]), [['u_a', '/users', '?q=secret']], 'the read is on record');
+});
