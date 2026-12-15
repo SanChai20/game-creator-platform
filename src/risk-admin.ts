@@ -151,13 +151,17 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
     const outcome = b.outcome === 'overturned' ? 'overturned' : 'upheld';
     // The answer is written after its effects (retest 2026-12-14: a Worker stopped after the answer left the pause on,
     // and the retry was refused as "not open"). An overturned answer already written may be sent again to finish them.
-    const ap = await env.DB.prepare('SELECT status, outcome FROM risk_appeals WHERE id = ? AND creator_id = ?').bind(String(b.appeal || ''), creatorId).first<{ status: string; outcome: string | null }>();
+    const ap = await env.DB.prepare('SELECT status, outcome, answered_at FROM risk_appeals WHERE id = ? AND creator_id = ?').bind(String(b.appeal || ''), creatorId).first<{ status: string; outcome: string | null; answered_at: number | null }>();
     if (!ap || !(ap.status === 'open' || (ap.outcome === 'overturned' && outcome === 'overturned'))) throw bad('That request for a review is not open.');
+    // Sent again after the answer was written, it answers only what the appeal was about (review 2026-12-15): signals
+    // first seen and not decided after the answer. A later signal, a later reviewer pause and later holds stay; the
+    // answer is written after its effects, so the holds and the pause were already handled the first time.
+    const again = ap.status !== 'open', cutoff = ap.answered_at ?? at;
     // overturned: every active or confirmed signal is cleared as legitimate and the reviewer's pause comes off (design §9;
     // a confirmed signal left behind put the creator straight back at its level, audit A-16); a level set by a confirmed
     // finding stays (its own column), because the appeal answers the signals and the pause, not the finding (audit R04)
     if (outcome === 'overturned') {
-      const live = (await env.DB.prepare("SELECT * FROM risk_signals WHERE creator_id = ? AND status IN ('active', 'confirmed')").bind(creatorId).all<Record<string, any>>()).results;
+      const live = (await env.DB.prepare(`SELECT * FROM risk_signals WHERE creator_id = ? AND status IN ('active', 'confirmed')${again ? ' AND first_seen <= ? AND COALESCE(decided_at, 0) <= ?' : ''}`).bind(creatorId, ...(again ? [cutoff, cutoff] : [])).all<Record<string, any>>()).results;
       for (const sg of live) {
         await env.DB.prepare("UPDATE risk_signals SET status = 'cleared', decided_by = ?, decided_at = ?, note = ? WHERE id = ?").bind(adminId, at, `appeal: ${note}`.slice(0, 500), sg.id).run();
         await allowFor(env, sg, adminId, note, at);
@@ -165,11 +169,11 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
       }
       // sales held for two weak facts have no signal of their own: the appeal answers them too (retest 2026-12-14: £8.50
       // stayed held after an overturned appeal)
-      for (const item of ['game', 'skill'] as const) {
+      if (!again) for (const item of ['game', 'skill'] as const) {
         const held = (await env.DB.prepare(`SELECT id FROM ${TABLE(item)} WHERE owner_id = ? AND risk_hold = 'risk model: two weak facts on one sale'`).bind(creatorId).all<{ id: string }>()).results;
         for (const h of held) await releaseRiskHold(env, item, h.id, `risk appeal: ${note}`, { onlyPrefix: 'risk model:' });
       }
-      await env.DB.prepare('UPDATE risk_cases SET manual_level = NULL WHERE creator_id = ?').bind(creatorId).run();
+      if (!again) await env.DB.prepare('UPDATE risk_cases SET manual_level = NULL WHERE creator_id = ?').bind(creatorId).run();
     }
     if (ap.status === 'open') {
       const r = await env.DB.prepare("UPDATE risk_appeals SET status = 'answered', answered_at = ?, outcome = ?, note = ? WHERE id = ? AND creator_id = ? AND status = 'open'").bind(at, outcome, note.slice(0, 1000), String(b.appeal || ''), creatorId).run();

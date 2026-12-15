@@ -988,7 +988,7 @@ test('P2-06: ¥1,999 refunded of ¥2,000 is a partial refund: the buyer keeps th
 });
 
 test('A-16: an overturned appeal clears confirmed signals too (the finding level stays apart)', () => {
-  assert.match(src('risk-admin.ts'), /outcome === 'overturned'\) \{\n\s+const live = \(await env\.DB\.prepare\("SELECT \* FROM risk_signals WHERE creator_id = \? AND status IN \('active', 'confirmed'\)"\)/);
+  assert.match(src('risk-admin.ts'), /outcome === 'overturned'\) \{\n\s+const live = \(await env\.DB\.prepare\(`SELECT \* FROM risk_signals WHERE creator_id = \? AND status IN \('active', 'confirmed'\)/);
 });
 
 test('A-19 / A-20: no "you are the seller" to creators; a fraud warning on a license reaches an admin', () => {
@@ -1106,8 +1106,13 @@ test('partial chargeback option B: an admin taking the kept copy back ends acces
   await E.applyDispute(env, dispute('needs_response', { amount: 200, balance_transactions: wd }));
   await E.applyDispute(env, dispute('lost', { amount: 200, balance_transactions: wd }));
   const kept = env.DB.sql.prepare("SELECT id FROM purchases WHERE provider = 'chargeback_kept'").get().id;
+  const sales = () => env.DB.sql.prepare('SELECT sales FROM projects WHERE id = ?').get(pid).sales;
+  const salesAfterLoss = sales();
+  assert.equal(env.DB.sql.prepare('SELECT currency FROM purchases WHERE id = ?').get(kept).currency, 'gbp', 'review 2026-12-15: the copy is in pounds');
   await R.adminRefund(env, S, 'admin', kept, refundPay(env));
   assert.equal(await E.owns(env, buyer, pid), false);
+  assert.equal(sales(), salesAfterLoss, 'review 2026-12-15: the copy never counted as a sale, so taking it back leaves the count');
+  assert.equal(env.DB.sql.prepare('SELECT currency FROM refund_requests WHERE purchase_id = ?').get(kept).currency, 'gbp');
   balanced(env);
   env = await sale();
   const full = [{ id: 'txn_w', amount: -1000, fee: 0, currency: 'gbp' }];

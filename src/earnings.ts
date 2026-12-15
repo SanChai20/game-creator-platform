@@ -238,7 +238,7 @@ export async function setProcessingFee(env: Env, item: Item, purchaseId: string,
   return !!upd.meta.changes;
 }
 
-type SaleRow = { id: string; user_id: string; owner_id: string; project_id: string; price_cents: number; fee_cents: number; net_cents: number; tax_cents: number; refunded_cents: number; currency: string; status: string; presentment_currency?: string | null; presentment_amount?: number | null };
+type SaleRow = { id: string; user_id: string; owner_id: string; project_id: string; price_cents: number; fee_cents: number; net_cents: number; tax_cents: number; refunded_cents: number; currency: string; status: string; presentment_currency?: string | null; presentment_amount?: number | null; provider?: string | null };
 
 /** What a cumulative refund of `refunded` (of the order's own amount) takes back from each side of the original split. */
 function refundParts(p: SaleRow, refunded: number) {
@@ -319,7 +319,9 @@ async function reverseOnce(env: Env, item: Item, where: { paymentIntent?: string
     // (disputeFunds), so the hold is booked against dispute_suspense (risk review v1, P0-02: an inquiry, which never
     // withdraws anything, and a £2 chargeback on a £10 sale took the whole £10 out of clearing)
     ...(gbp && rest.gross > 0 ? journal(env, p.id, ev, [['creator_payable', rest.creator], ['platform_commission', rest.platform], ['tax_payable', rest.tax], ['platform_subsidy', -rest.subsidy], [disputed ? 'dispute_suspense' : 'stripe_clearing', -(rest.creator + rest.platform + rest.tax - rest.subsidy)]], { guard, at: t }) : []),
-    ...(disputed || wonDup ? [] : [env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)]),
+    // a chargeback's free copy never counted as a sale (the lost dispute already took the sale off): taking it back
+    // leaves the count alone (review 2026-12-15)
+    ...(disputed || wonDup || p.provider === 'chargeback_kept' ? [] : [env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)]),
     ...(disputed || item !== 'game' ? [] : [endAccessStmt(env, p, t, tok)]),
     // an open refund request for this sale is settled by it: refunded (by the request, an admin or the Stripe Dashboard),
     // or closed when the buyer disputed the charge instead
@@ -572,8 +574,8 @@ async function disputeLostOnce(env: Env, paymentIntent: string, disputeId?: stri
       ...(fx !== 0 ? journal(env, p.id, `dispute_fx:${dref}`, [['dispute_suspense', fx], ['provider_expense', -fx]], { guard, at: t }) : []),
       ...(keep.creator > 0 && p.currency === CURRENCY && dref ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?, 'dispute_lost', ?, ?, ?, MAX(COALESCE((SELECT MAX(available_at) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), 0), ?), ?, ?, ? WHERE ${guard.sql}`)
         .bind(p.owner_id, keep.creator, p.id, 'Partial chargeback: the undisputed part of the sale', p.id, t, t, CURRENCY, `dispute_lost:${dref}:${p.id}`, ...guard.args)] : []),
-      ...(keepAccess ? [env.DB.prepare(`INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at)
-          SELECT ?, ?, ?, ?, 0, 0, 0, 'chargeback_kept', ?, 'paid', ? WHERE ${guard.sql}`).bind(keptId, p.user_id, p.project_id, p.owner_id, `kept:${p.id}`, t, ...guard.args)]
+      ...(keepAccess ? [env.DB.prepare(`INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at, currency)
+          SELECT ?, ?, ?, ?, 0, 0, 0, 'chargeback_kept', ?, 'paid', ?, ? WHERE ${guard.sql}`).bind(keptId, p.user_id, p.project_id, p.owner_id, `kept:${p.id}`, t, CURRENCY, ...guard.args)]
         : item === 'game' ? [endAccessStmt(env, p, t, tok)] : []),
       env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok),
       env.DB.prepare(`UPDATE orders SET status = 'dispute_lost' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok),

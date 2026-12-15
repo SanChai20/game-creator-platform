@@ -134,7 +134,11 @@ test('a settlement locks the payout account, emails a one-time link, and pays th
   assert.equal(v.allocation.payable_now, s1.amount_cents);
   assert.equal(v.quote, null);
   const q = await F.linkQuote(env, link.token, wise);
+  const first = env.DB.sql.prepare('SELECT verified_at FROM final_settlements WHERE id = ?').get(row.id).verified_at;
+  assert.ok(first > 0);
+  env.DB.sql.prepare('UPDATE final_settlements SET verified_at = ? WHERE id = ?').run(first - 5000, row.id);
   assert.equal((await F.linkView(env, link.token)).quote.id, q.id, 'the quote waits on the page');
+  assert.equal(env.DB.sql.prepare('SELECT verified_at FROM final_settlements WHERE id = ?').get(row.id).verified_at, first - 5000, 'review 2026-12-15: a later visit keeps when the link was first opened');
   const r = await F.linkAuthorize(env, link.token, q.id, wise);
   assert.equal(r.authorized, true);
   await assert.rejects(F.linkView(env, link.token), (e) => e.code === 'settlement_link', 'the link is spent once authorised');

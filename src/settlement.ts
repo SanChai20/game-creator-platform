@@ -242,7 +242,8 @@ async function waiting(env: Env, userId: string) {
 /** The creator opens the link: the breakdown, the account it goes to, and the payment waiting for their authorisation. */
 export async function linkView(env: Env, tok: string) {
   const row = await byLink(env, tok), s = await getSettings(env);
-  await env.DB.prepare('UPDATE final_settlements SET verified_at = ? WHERE id = ?').bind(now(), row.id).run();
+  // when the creator first opened the link: later visits keep it (review 2026-12-15)
+  await env.DB.prepare('UPDATE final_settlements SET verified_at = COALESCE(verified_at, ?) WHERE id = ?').bind(now(), row.id).run();
   const quote = await waiting(env, row.user_id);
   const busy = !quote && !!(await env.DB.prepare(`SELECT 1 FROM payouts WHERE user_id = ? AND status IN ${OPEN}`).bind(row.user_id).first());
   return { account: row.recipient_summary, until: row.link_expires_at, allocation: await allocation(env, s, row.user_id, row.recipient_id, now(), true), quote: quote ? disclosure(quote) : null, in_progress: busy };

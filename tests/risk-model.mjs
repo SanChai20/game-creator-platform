@@ -676,6 +676,13 @@ test('retest 2026-12-14: an overturned appeal stopped after its answer is sent a
   // sent again once answered: finishes nothing new, still allowed for overturned
   await A.riskAction(env, st, 'admin', 'maker', { action: 'answer_appeal', appeal: a.id, outcome: 'overturned', note: 'again' });
   await assert.rejects(A.riskAction(env, st, 'admin', 'maker', { action: 'answer_appeal', appeal: a.id, outcome: 'upheld', note: 'changed my mind' }), /not open/);
+  // review 2026-12-15: sending it again later leaves alone what came after the answer (a new signal, a new pause)
+  const answeredAt = env.DB.sql.prepare('SELECT answered_at FROM risk_appeals WHERE id = ?').get(a.id).answered_at;
+  env.DB.sql.prepare("INSERT INTO risk_signals (id, creator_id, code, family, strength, status, first_seen, last_seen, episode) VALUES ('sg_later', 'maker', 'later_code', 'payer', 'strong', 'active', ?, ?, 9)").run(answeredAt + 1000, answeredAt + 1000);
+  await A.riskAction(env, st, 'admin', 'maker', { action: 'pause', note: 'new documents asked for' });
+  await A.riskAction(env, st, 'admin', 'maker', { action: 'answer_appeal', appeal: a.id, outcome: 'overturned', note: 'again, later' });
+  assert.equal(env.DB.sql.prepare("SELECT status FROM risk_signals WHERE id = 'sg_later'").get().status, 'active', 'a later signal stays');
+  assert.equal(env.DB.sql.prepare("SELECT manual_level FROM risk_cases WHERE creator_id = 'maker'").get().manual_level, 3, 'a later pause stays');
 });
 
 // ---- Wave 1 PR-1B Part 2: Risk FP Reduction, Anti-Bypass & Safety Emergency --------------------------------------
