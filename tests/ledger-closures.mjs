@@ -14,6 +14,7 @@
 // - src/stripe.ts & src/wise.ts: HTTP-Date Retry-After parsing, 429/5xx retries, sanitized error messages (no vendor leak)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
@@ -650,4 +651,244 @@ test('stripe.ts & wise.ts regression: network/5xx/429/field/code errors never le
       (e) => e instanceof WiseMod.WiseFieldError && !e.fields.some((f) => /\b(Wise|TransferWise)\b/i.test(f.message)),
     );
   } finally { globalThis.fetch = origFetch; }
+});
+
+async function postStripeWebhook(call, secret, event) {
+  const payload = JSON.stringify(event);
+  const t = Math.floor(Date.now() / 1000);
+  const sig = createHmac('sha256', secret).update(`${t}.${payload}`).digest('hex');
+  return call('POST', '/stripe/webhook', payload, { 'stripe-signature': `t=${t},v1=${sig}` });
+}
+
+test('out-of-order Stripe EFW & dispute events defer and replay on checkout.session.completed', async () => {
+  const secret = 'whsec_ooo_test_123';
+  const env = world({ STRIPE_WEBHOOK_SECRET: secret });
+  await putSettings(env, S);
+  const call = mountApi(env, null);
+  const recentSec = () => Math.floor(Date.now() / 1000) - 10;
+
+  // 1a) OOO radar.early_fraud_warning.created on a small sale (1000p <= 2000p dispute_fee_cents -> autoRefundSmall refunds)
+  {
+    const efwEv = {
+      id: 'evt_efw_small',
+      type: 'radar.early_fraud_warning.created',
+      created: recentSec(),
+      data: { object: { id: 'issfr_small', object: 'radar.early_fraud_warning', payment_intent: 'pi_efw_small' } },
+    };
+    const csEv = {
+      id: 'evt_cs_efw_small',
+      type: 'checkout.session.completed',
+      created: recentSec(),
+      data: { object: { id: 'cs_efw_small', payment_status: 'paid', payment_intent: 'pi_efw_small', amount_total: 1000, currency: 'gbp', metadata: { kind: 'game', user_id: 'u_buyer', project_id: 'g1' } } },
+    };
+    const refunds = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes('/v1/checkout/sessions')) return Response.json({ data: [] });
+      if (u.includes('/v1/events/evt_efw_small')) return Response.json(efwEv);
+      if (u.includes('/v1/refunds') && init?.method === 'POST') {
+        refunds.push(init.body?.toString() || '');
+        return Response.json({ id: 're_efw_small', status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_efw_small' });
+      }
+      if (u.includes('/v1/refunds')) return Response.json({ data: [{ id: 're_efw_small', status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_efw_small' }] });
+      return Response.json({});
+    };
+    try {
+      const res1 = await postStripeWebhook(call, secret, efwEv);
+      assert.equal(res1.status, 200);
+      const deferred = env.DB.sql.prepare("SELECT processed_at, attempts, error FROM stripe_events WHERE id = 'evt_efw_small'").get();
+      assert.equal(deferred.processed_at, null);
+      assert.equal(deferred.attempts, 0);
+      assert.ok(deferred.error);
+
+      const res2 = await postStripeWebhook(call, secret, csEv);
+      assert.equal(res2.status, 200);
+      const row = env.DB.sql.prepare("SELECT status, efw_ref, refunded_cents FROM purchases WHERE payment_intent = 'pi_efw_small'").get();
+      assert.equal(row.efw_ref, 'issfr_small');
+      assert.equal(row.status, 'refunded');
+      assert.equal(row.refunded_cents, 1000);
+      assert.equal(refunds.length, 1);
+      const replayed = env.DB.sql.prepare("SELECT processed_at, attempts, error FROM stripe_events WHERE id = 'evt_efw_small'").get();
+      assert.ok(replayed.processed_at != null);
+      assert.equal(replayed.attempts, 1);
+      assert.equal(replayed.error, null);
+    } finally { globalThis.fetch = origFetch; }
+  }
+
+  // 1b) OOO radar.early_fraud_warning.created on a larger sale (2500p > 2000p -> risk_hold + alert, no refund)
+  {
+    const efwEv = {
+      id: 'evt_efw_big',
+      type: 'radar.early_fraud_warning.created',
+      created: recentSec(),
+      data: { object: { id: 'issfr_big', object: 'radar.early_fraud_warning', payment_intent: 'pi_efw_big' } },
+    };
+    const csEv = {
+      id: 'evt_cs_efw_big',
+      type: 'checkout.session.completed',
+      created: recentSec(),
+      data: { object: { id: 'cs_efw_big', payment_status: 'paid', payment_intent: 'pi_efw_big', amount_total: 2500, currency: 'gbp', metadata: { kind: 'game', user_id: 'u_friend', project_id: 'g2' } } },
+    };
+    let refundCalls = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes('/v1/checkout/sessions')) return Response.json({ data: [] });
+      if (u.includes('/v1/events/evt_efw_big')) return Response.json(efwEv);
+      if (u.includes('/v1/refunds') && init?.method === 'POST') { refundCalls++; return Response.json({}); }
+      return Response.json({});
+    };
+    try {
+      await postStripeWebhook(call, secret, efwEv);
+      const deferred = env.DB.sql.prepare("SELECT processed_at, attempts FROM stripe_events WHERE id = 'evt_efw_big'").get();
+      assert.equal(deferred.processed_at, null);
+      assert.equal(deferred.attempts, 0);
+
+      devOutbox.length = 0;
+      await postStripeWebhook(call, secret, csEv);
+      const row = env.DB.sql.prepare("SELECT id, status, efw_ref, risk_hold FROM purchases WHERE payment_intent = 'pi_efw_big'").get();
+      assert.equal(row.efw_ref, 'issfr_big');
+      assert.equal(row.status, 'paid');
+      assert.match(row.risk_hold, /^early fraud warning issfr_big$/);
+      assert.equal(env.DB.sql.prepare("SELECT evidence_hold FROM creator_ledger WHERE ref = ? AND kind = 'sale'").get(row.id).evidence_hold, 1);
+      assert.equal(refundCalls, 0);
+      const replayed = env.DB.sql.prepare("SELECT processed_at, error FROM stripe_events WHERE id = 'evt_efw_big'").get();
+      assert.ok(replayed.processed_at != null);
+      assert.equal(replayed.error, null);
+    } finally { globalThis.fetch = origFetch; }
+  }
+
+  // 2) OOO charge.dispute.created (warning_needs_response inquiry) defers and replays on checkout.session.completed
+  {
+    const dpEv = {
+      id: 'evt_dp_ooo',
+      type: 'charge.dispute.created',
+      created: recentSec(),
+      data: { object: { id: 'dp_ooo_1', object: 'dispute', status: 'warning_needs_response', payment_intent: 'pi_dp_ooo' } },
+    };
+    const csEv = {
+      id: 'evt_cs_dp_ooo',
+      type: 'checkout.session.completed',
+      created: recentSec(),
+      data: { object: { id: 'cs_dp_ooo', payment_status: 'paid', payment_intent: 'pi_dp_ooo', amount_total: 1000, currency: 'gbp', metadata: { kind: 'game', user_id: 'u_friend', project_id: 'g1' } } },
+    };
+    let refundPosts = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes('/v1/checkout/sessions')) return Response.json({ data: [] });
+      if (u.includes('/v1/events/evt_dp_ooo')) return Response.json(dpEv);
+      if (u.includes('/v1/disputes/dp_ooo_1')) {
+        return Response.json({ id: 'dp_ooo_1', status: 'warning_needs_response', amount: 1000, currency: 'gbp', payment_intent: 'pi_dp_ooo', balance_transactions: [] });
+      }
+      if (u.includes('/v1/refunds') && init?.method === 'POST') {
+        refundPosts++;
+        return Response.json({ id: 're_dp_ooo', status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_dp_ooo' });
+      }
+      if (u.includes('/v1/refunds')) {
+        return Response.json({ data: refundPosts ? [{ id: 're_dp_ooo', status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_dp_ooo' }] : [] });
+      }
+      return Response.json({});
+    };
+    try {
+      const res1 = await postStripeWebhook(call, secret, dpEv);
+      assert.equal(res1.status, 200);
+      const deferred = env.DB.sql.prepare("SELECT processed_at, attempts FROM stripe_events WHERE id = 'evt_dp_ooo'").get();
+      assert.equal(deferred.processed_at, null);
+      assert.equal(deferred.attempts, 0);
+
+      const res2 = await postStripeWebhook(call, secret, csEv);
+      assert.equal(res2.status, 200);
+      const row = env.DB.sql.prepare("SELECT status, dispute_ref, refunded_cents FROM purchases WHERE payment_intent = 'pi_dp_ooo'").get();
+      assert.equal(row.dispute_ref, 'dp_ooo_1');
+      assert.equal(row.status, 'refunded');
+      assert.equal(row.refunded_cents, 1000);
+      assert.equal(refundPosts, 1);
+      const replayed = env.DB.sql.prepare("SELECT processed_at, error FROM stripe_events WHERE id = 'evt_dp_ooo'").get();
+      assert.ok(replayed.processed_at != null);
+      assert.equal(replayed.error, null);
+    } finally { globalThis.fetch = origFetch; }
+  }
+});
+
+test('out-of-order Stripe edge cases: syncPayment avoids replay recursion; unmatched old/omitted created settles cleanly', async () => {
+  const secret = 'whsec_ooo_edge_123';
+  const env = world({ STRIPE_WEBHOOK_SECRET: secret });
+  await putSettings(env, S);
+  const call = mountApi(env, null);
+  const recentSec = Math.floor(Date.now() / 1000) - 10;
+
+  // 1) Recent charge.dispute.created where syncPayment finds and applies the Checkout Session must NOT recurse on pending stripe_events
+  {
+    const paidSession = { id: 'cs_dp_norec', payment_status: 'paid', payment_intent: 'pi_dp_norec', amount_total: 1000, currency: 'gbp', metadata: { kind: 'game', user_id: 'u_buyer', project_id: 'g1' } };
+    const dpEv = {
+      id: 'evt_dp_norec',
+      type: 'charge.dispute.created',
+      created: recentSec,
+      data: { object: { id: 'dp_norec', object: 'dispute', status: 'warning_needs_response', payment_intent: 'pi_dp_norec' } },
+    };
+    let eventsReads = 0, disputeReads = 0, refundPosts = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const u = String(url);
+      if (u.includes('/v1/events/')) { eventsReads++; return Response.json(dpEv); }
+      if (u.includes('/v1/checkout/sessions')) return Response.json({ data: [paidSession] });
+      if (u.includes('/v1/disputes/dp_norec')) {
+        disputeReads++;
+        return Response.json({ id: 'dp_norec', status: 'warning_needs_response', amount: 1000, currency: 'gbp', payment_intent: 'pi_dp_norec', balance_transactions: [] });
+      }
+      if (u.includes('/v1/refunds') && init?.method === 'POST') {
+        refundPosts++;
+        return Response.json({ id: 're_dp_norec', status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_dp_norec' });
+      }
+      if (u.includes('/v1/refunds')) {
+        return Response.json({ data: refundPosts ? [{ id: 're_dp_norec', status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_dp_norec' }] : [] });
+      }
+      return Response.json({});
+    };
+    try {
+      const res = await postStripeWebhook(call, secret, dpEv);
+      assert.equal(res.status, 200);
+      assert.equal(eventsReads, 0, 'syncPayment passes replayPending=false so handleStripeEvent never recurses into /events');
+      assert.equal(disputeReads, 1);
+      const row = env.DB.sql.prepare("SELECT status, dispute_ref FROM purchases WHERE payment_intent = 'pi_dp_norec'").get();
+      assert.equal(row.dispute_ref, 'dp_norec');
+      assert.equal(row.status, 'refunded');
+      const evRow = env.DB.sql.prepare("SELECT processed_at, attempts, error FROM stripe_events WHERE id = 'evt_dp_norec'").get();
+      assert.ok(evRow.processed_at != null);
+      assert.equal(evRow.attempts, 1);
+      assert.equal(evRow.error, null);
+    } finally { globalThis.fetch = origFetch; }
+  }
+
+  // 2) Unmatched dispute/EFW with omitted or >10m-old event.created settles without throwing stripe_unknown
+  {
+    const staleSec = Math.floor((Date.now() - 601_000) / 1000);
+    const cases = [
+      { id: 'evt_unmatched_dp_omitted', type: 'charge.dispute.created', data: { object: { id: 'dp_um_1', object: 'dispute', status: 'needs_response', payment_intent: 'pi_um_1' } } },
+      { id: 'evt_unmatched_dp_stale', type: 'charge.dispute.created', created: staleSec, data: { object: { id: 'dp_um_2', object: 'dispute', status: 'needs_response', payment_intent: 'pi_um_2' } } },
+      { id: 'evt_unmatched_efw_omitted', type: 'radar.early_fraud_warning.created', data: { object: { id: 'issfr_um_1', object: 'radar.early_fraud_warning', payment_intent: 'pi_um_3' } } },
+      { id: 'evt_unmatched_efw_stale', type: 'radar.early_fraud_warning.created', created: staleSec, data: { object: { id: 'issfr_um_2', object: 'radar.early_fraud_warning', payment_intent: 'pi_um_4' } } },
+    ];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/v1/checkout/sessions')) return Response.json({ data: [] });
+      if (u.includes('/v1/refunds')) return Response.json({ data: [] });
+      if (u.includes('/v1/disputes/dp_um_1')) return Response.json({ id: 'dp_um_1', status: 'needs_response', amount: 1000, currency: 'gbp', payment_intent: 'pi_um_1', balance_transactions: [] });
+      if (u.includes('/v1/disputes/dp_um_2')) return Response.json({ id: 'dp_um_2', status: 'needs_response', amount: 1000, currency: 'gbp', payment_intent: 'pi_um_2', balance_transactions: [] });
+      return Response.json({});
+    };
+    try {
+      for (const ev of cases) {
+        env.DB.sql.prepare('INSERT INTO stripe_events (id, type, received_at) VALUES (?, ?, ?)').run(ev.id, ev.type, Date.now());
+        await processStripeEvent(env, ev);
+        const evRow = env.DB.sql.prepare('SELECT processed_at, attempts, error FROM stripe_events WHERE id = ?').get(ev.id);
+        assert.ok(evRow.processed_at != null, `${ev.id} settled`);
+        assert.equal(evRow.attempts, 1, `${ev.id} attempts=1`);
+        assert.equal(evRow.error, null, `${ev.id} error=null`);
+      }
+    } finally { globalThis.fetch = origFetch; }
+  }
 });
