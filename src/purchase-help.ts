@@ -10,6 +10,8 @@ import { AppError, notFound, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { adminRefund, type RefundPay, type RefundSettings } from './refunds';
 import { balanceOf } from './payouts';
+import { withdrawnBySale } from './earnings';
+import { acquire, release } from './locks';
 import { notifyAdmins, sendMail } from './mail';
 import { triageSupport } from './ai-tasks';
 import { resolveSiteOrigins } from './sites';
@@ -233,6 +235,16 @@ export async function creatorRefund(env: Env, s: RefundSettings, creatorId: stri
   if (p.status !== 'paid' || p.dispute_open_at != null) throw new AppError(409, 'This purchase was already refunded or disputed.', 'not_paid');
   if (p.gifted_by || p.provider !== 'stripe' || !(p.price_cents > 0)) throw new AppError(409, 'Nothing was paid for this copy, or it was a gift: ask the platform if it must be refunded.', 'not_charged');
   const text = cleanBody(note);
+  // One creator refund decision at a time per creator (review 2026-12-15 Z4): two refunds sent at once each saw the
+  // other's share still in the balance. The lease covers the check and the request's claim, so the second one sees the
+  // first as in flight; one that cannot take it is asked to try again, nothing is sent.
+  const lease = await acquire(env, `creator-refund:${creatorId}`, 60000);
+  if (!lease) throw new AppError(409, 'This refund is already being processed.', 'refund_in_progress');
+  try { return await creatorRefundLocked(env, s, creatorId, c, p, text, pay, origin, actorId); }
+  finally { await release(env, lease).catch(() => 0); }
+}
+
+async function creatorRefundLocked(env: Env, s: RefundSettings, creatorId: string, c: CaseRow, p: NonNullable<Awaited<ReturnType<typeof purchaseOf>>>, text: string, pay: RefundPay, origin: string | undefined, actorId: string): Promise<CaseRow> {
   if (await shortOfShare(env, creatorId, p.id)) {
     const pendingShort = await env.DB.prepare("SELECT 1 FROM refund_requests WHERE purchase_id = ? AND status = 'pending' AND review_reason = 'creator_short' LIMIT 1").bind(p.id).first();
     if (pendingShort) throw new AppError(409, 'This refund is already being processed.', 'refund_in_progress');
@@ -316,9 +328,21 @@ export async function caseRefundOutcome(env: Env, purchaseId: string, outcome: '
 
 /** Whether taking the creator's share of this sale back would leave their earnings below zero (the share was already
  *  paid out and nothing else covers it). */
+/**
+ * Whether the creator's earnings cannot carry this sale's share, so the platform checks the refund first (audit R16).
+ * A creator refunds directly only from this very sale's unpaid share (review 2026-12-15 Z4): part of it already paid
+ * out, or used to cover an offset, goes to the platform whatever else is in the balance, so a "cushion" sale bought by
+ * a second account can never pay for refunding one that was withdrawn. The balance must also still cover it after the
+ * shares of the creator's other refunds still in flight (not yet taken off their earnings).
+ */
 async function shortOfShare(env: Env, creatorId: string, purchaseId: string): Promise<boolean> {
   const share = (await env.DB.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE ref = ? AND user_id = ? AND COALESCE(currency, 'gbp') = 'gbp'").bind(purchaseId, creatorId).first<{ n: number }>())?.n || 0;
-  return share > 0 && (await balanceOf(env, creatorId)).total < share;
+  if (!(share > 0)) return false;
+  const sale = (await withdrawnBySale(env, creatorId)).find((r) => r.ref === purchaseId);
+  if (!sale || sale.covered > 0 || sale.offset > 0) return true;
+  const inFlight = (await env.DB.prepare(`SELECT COALESCE(SUM(l.amount_cents), 0) AS n FROM refund_requests q JOIN creator_ledger l ON l.ref = q.purchase_id AND l.user_id = q.owner_id AND COALESCE(l.currency, 'gbp') = 'gbp'
+      WHERE q.owner_id = ?1 AND q.purchase_id != ?2 AND q.status = 'refunding'`).bind(creatorId, purchaseId).first<{ n: number }>())?.n || 0;
+  return (await balanceOf(env, creatorId)).total - Math.max(0, inFlight) < share;
 }
 
 /** An admin acts on a case: writes to both sides, asks the creator to help, refunds the purchase (whatever the refund policy says), or closes it. */
