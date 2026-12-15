@@ -438,3 +438,33 @@ test('Z11: one account takes at most its share of a day\'s AI review pool; the o
   assert.equal(await O.aiBudget(env, 'content_review', 'u_other'), false);
   assert.equal(DB.sql.prepare("SELECT calls FROM ai_usage WHERE day = ? AND purpose = 'acct:content:u_other'").get(day).calls, 1);
 });
+
+test('Z12: codes checked while signed in share the sign-in limits (10 wrong per 15 minutes, 30 a day); good codes give their try back', async () => {
+  const tf = await import('../src/two-factor.ts');
+  const DB = d1(), env = { DB, SESSION_SECRET: 'x'.repeat(40) }, at = Date.now();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u1', 'a@x.test', 'A', '', 'user', 'active', 0)");
+  const s = await tf.beginSetup(env, { id: 'u1', email: 'a@x.test' }, 'HC');
+  const secret = tf.unbase32(s.secret);
+  assert.ok(await tf.confirmSetup(env, 'u1', await tf.totpAt(secret, tf.stepOf(at)), at));
+  // good codes, many of them (each a new 30-second step), never use the limit up
+  for (let i = 1; i <= 12; i++) assert.equal(await tf.checkFactorCode(env, 'u1', await tf.totpAt(secret, tf.stepOf(at) + i * 2), at + i * 60000), true);
+  // wrong ones: 10, then refused, whichever page the guesses come from, and the sign-in's second step is refused too
+  for (let i = 0; i < tf.TWO_FACTOR_CODES_PER_15_MIN; i++) assert.equal(await tf.checkFactorCode(env, 'u1', '000000'), false);
+  await assert.rejects(tf.checkFactorCode(env, 'u1', '000000'), (e) => e.code === 'rate_limited');
+  await assert.rejects(tf.countCodeTry(env, 'u1'), (e) => e.code === 'rate_limited');
+  // the daily count: past 30 wrong codes a new 15 minutes does not help
+  DB.sql.exec("UPDATE rate_limits SET n = 0 WHERE k = '2falogin:u1'");
+  DB.sql.exec("UPDATE rate_limits SET n = 30 WHERE k = '2falogind:u1'");
+  await assert.rejects(tf.checkFactorCode(env, 'u1', '000000'), (e) => e.code === 'rate_limited');
+  // the pages use it: no separate, looser counter is left
+  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8'), idx = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(api + idx, /'confirmtotp:'|'2facheck:'/);
+  assert.doesNotMatch(api + idx, /\buseCode\(/);
+});
+
+test('Z13: a cover video sent through update_project counts against the same hourly limit as the web upload', () => {
+  const tools = readFileSync(new URL('../src/mcp/tools.ts', import.meta.url), 'utf8'), api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const at = tools.indexOf("await rateLimit(c.env, 'cover-video:' + c.user.id, 12, 3600)"), store = tools.indexOf('await storeCoverVideo(');
+  assert.ok(at > 0 && at < store, 'limited before the video is probed and reviewed');
+  assert.match(api, /rateLimit\(c\.env, 'cover-video:' \+ u\.id, 12, 3600\)/);
+});

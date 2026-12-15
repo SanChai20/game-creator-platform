@@ -207,8 +207,10 @@ test('sign-in codes are limited per account, before the code is checked', async 
   assert.deepEqual(seen, ['u1']);
   assert.deepEqual(await tf.answerChallenge(e, ch, good, later, async () => {}), { ok: true, userId: 'u1', kind: 'totp' }, 'the code still works once the limit allows it');
   const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
-  assert.match(api, /rateLimit\(c\.env, '2falogin:' \+ userId, TWO_FACTOR_CODES_PER_15_MIN, 900\)/);
-  assert.match(api, /rateLimit\(c\.env, '2falogind:' \+ userId, TWO_FACTOR_CODES_PER_DAY, 86400\)/);
+  assert.match(api, /answerChallenge\([^\n]*\(userId\) => countCodeTry\(c\.env, userId\)\)/);
+  const tfs = readFileSync(new URL('../src/two-factor.ts', import.meta.url), 'utf8');
+  assert.match(tfs, /rateLimit\(env, '2falogin:' \+ userId, TWO_FACTOR_CODES_PER_15_MIN, 900\)/);
+  assert.match(tfs, /rateLimit\(env, '2falogind:' \+ userId, TWO_FACTOR_CODES_PER_DAY, 86400\)/);
 });
 
 test('public catalogue reads are answered from the edge cache', () => {
