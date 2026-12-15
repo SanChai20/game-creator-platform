@@ -990,3 +990,18 @@ Run on the `gcp-staging` test Worker on 2026-12-14 against `d7c405bc` (after fix
 | `12-risk-model` | 44 | 0 | 3 | All runnable checks passed. |
 | `13-scheduled-jobs` | 13 | 0 | 0 | All checks passed. |
 | `14-load-purchases` | 4 | 0 | 0 | 30-purchase load run passed. |
+
+## Wave 1 run (`gcp-staging`, 2026-12-15, Version `f60b048d`)
+
+Run on the `gcp-staging` test Worker against Wave 1 (`PR-1A`–`PR-1D` + `fix/wave1-stripe-ooo`, migrations `0139`–`0142` applied). Caught and fixed an out-of-order Stripe webhook race in `src/routes/api.ts` (`charge.dispute.*` and `radar.early_fraud_warning.created` arriving before `checkout.session.completed` / `recordSession` creates `purchases`, now deferred via `stripe_unknown` within 10 minutes and replayed on `applySession`), and fixed `02-refunds` `P2b` (`closed = 1`) and `10-purchase-kinds` `LC5b`/`LC5q`/`LC5b2` assertions.
+
+| Suite | Passed | Failed | Not testable | Notes |
+| --- | --- | --- | --- | --- |
+| `01-purchases` | 41 | 0 | 0 | All checks passed. |
+| `02-refunds` | 52 | 0 | 1 | All checks passed (`P2b`, `C1`–`C2d`, `D1`–`D4`, `0` Stripe event errors). |
+| `03-disputes` | 23 | 0 | 0 | All checks passed after `fix/wave1-stripe-ooo` (`C1`–`C9`, `D1`–`D3`, `0` Stripe event errors). |
+| `10-purchase-kinds` | 87 | 0 | 6 | All runnable checks passed (`CP8`, `BD2`–`BD5`, `LC5b`/`LC5q`/`LC5b2` all green). |
+| `11-stripe-payout` | 7 | 0 | 1 | All runnable checks passed. |
+| `12-risk-model` | 44 | 0 | 3 | All runnable checks passed. |
+| `13-scheduled-jobs` | 13 | 0 | 0 | All checks passed. |
+| `14-load-purchases` | 4 | 0 | 0 | 30-purchase load run passed. |
