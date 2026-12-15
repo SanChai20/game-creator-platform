@@ -7,9 +7,19 @@
   "author": "HearthCade",
   "homepage": "https://hearthcade.com",
   "description": "HearthCade's game tools for agents (create, deploy, preview, verify and publish games in your account) and the game examples to start from. Platform plugin.",
+  "engines": { "bridge": ">=2.0.0" },
   "contributes": {
     "features": [
       "games"
+    ],
+    "settings": [
+      {
+        "id": "show-starter-examples",
+        "type": "toggle",
+        "title": { "en": "Show starter examples", "zh": "显示起始游戏示例", "zh-TW": "顯示起始遊戲範例", "ja": "スターター例を表示", "ko": "스타터 예시 표시", "es": "Mostrar ejemplos iniciales" },
+        "description": { "en": "Offer quick starter prompts on new sessions.", "zh": "在新建会话中提供快速起始示例。", "zh-TW": "在新建工作階段中提供快速起始範例。", "ja": "新しいセッションでスターター例を表示します。", "ko": "새 세션에서 빠른 시작 예시를 제공합니다.", "es": "Muestra ejemplos iniciales rápidos en nuevas sesiones." },
+        "default": true
+      }
     ]
   }
 }

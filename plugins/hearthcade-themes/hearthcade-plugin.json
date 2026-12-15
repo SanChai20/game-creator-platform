@@ -7,6 +7,7 @@
   "author": "HearthCade",
   "homepage": "https://hearthcade.com",
   "description": "Extra colour themes for the workbench, each with day and night colours. They change colours only, on the browser where you pick one; the default look stays as it is. Platform plugin: copy it to make your own theme.",
+  "engines": { "bridge": ">=2.0.0" },
   "permissions": [],
   "contributes": {
     "themes": [

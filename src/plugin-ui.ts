@@ -11,6 +11,31 @@
 export const PLUGIN_UI_LABEL = 'plugin-ui';
 export const PLUGIN_UI_PATH = '/plugin-ui/frame';
 
+/** Valid UI state places for `(pluginId, place)` isolation: fixed shell surfaces or plugin-declared `views[].id`. */
+export const UI_STATE_PLACES = ['panel', 'modal', 'drawer', 'tab'] as const;
+export type UiStatePlace = typeof UI_STATE_PLACES[number];
+export const SLOT_TO_UI_PLACE: Record<string, UiStatePlace> = {
+  rail: 'panel', env: 'panel', board: 'panel', status: 'panel', bottom: 'panel',
+  side: 'drawer', page: 'tab', modal: 'modal',
+};
+const VIEW_ID_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+/** Validates and normalizes `place` for `ui_state` isolation against `UI_STATE_PLACES` or plugin-declared `views[].id`. */
+export function normalizeUiPlace(place: unknown, viewIds: readonly string[] = []): string | null {
+  if (place === undefined || place === null || place === '') return 'panel';
+  if (typeof place !== 'string') return null;
+  const p = place.trim();
+  if ((UI_STATE_PLACES as readonly string[]).includes(p)) return p;
+  if (VIEW_ID_RE.test(p) && viewIds.includes(p)) return p;
+  if (p in SLOT_TO_UI_PLACE) return SLOT_TO_UI_PLACE[p];
+  return null;
+}
+
+/** Canonical `(pluginId, place)` storage key for isolated `ui_state`. */
+export function uiStateScopeKey(pluginId: string, uiPlace: string): string {
+  return `plg-ui-state:${pluginId}:${uiPlace}`;
+}
+
 /** The styles every plugin page starts from: the workbench's compact look, in the theme's colours. */
 const HC_UI_CSS = `
 :root{color-scheme:light}
@@ -162,14 +187,14 @@ const BOOT = String.raw`(() => {
     const ask = (msg) => new Promise((resolve, reject) => { const rid = ++seq; waiting.set(rid, { resolve, reject }); port.postMessage({ ...msg, rid }); });
     const hc = Object.freeze({
       get theme() { return theme; },
-      context: Object.freeze({ ...(d.context || {}) }),
+      context: Object.freeze({ ...(d.context || {}), place: String((d.context && d.context.place) || 'panel'), slot: String((d.context && d.context.slot) || '') }),
       on(ev, f) { if (subs[ev] && typeof f === 'function') { subs[ev].add(f); return () => subs[ev].delete(f); } return () => {}; },
       compose(text) { say('compose', text); },
       toast(text) { say('toast', text); },
       close() { port.postMessage({ type: 'close' }); },
       openPage(view) { port.postMessage({ type: 'open', view: String(view || '').slice(0, 40) }); },
       call(tool, args) { return ask({ type: 'call', tool: String(tool || ''), args: args && typeof args === 'object' ? args : {} }); },
-      state: Object.freeze({ get() { return ask({ type: 'state-get' }); }, set(value) { return ask({ type: 'state-set', value: value === undefined ? null : value }); } }),
+      state: Object.freeze({ get() { return ask({ type: 'state-get', place: String((d.context && d.context.place) || 'panel') }); }, set(value) { return ask({ type: 'state-set', place: String((d.context && d.context.place) || 'panel'), value: value === undefined ? null : value }); } }),
       // what it may read, each with its own permission, confirmed on the computer (none: these refuse)
       reads: Object.freeze([...((d.context && Array.isArray(d.context.reads)) ? d.context.reads : [])]),
       team() { return ask({ type: 'read-team' }); },

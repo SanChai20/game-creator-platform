@@ -21,9 +21,9 @@ import { createServer } from 'node:http';
 import { readFileSync, writeFileSync, renameSync, mkdirSync, openSync, closeSync, unlinkSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { checkUrl } from './mcp.mjs';
-import { hcHome } from './store.mjs';
+import { accountDir, KeychainStore, normalizeServerOrigin } from './store.mjs';
 
-export const authFile = (home) => join(hcHome(home), 'mcp-auth.json');
+export const authFile = (opts) => join(accountDir(opts), 'mcp-auth.json');
 /** What every sign-in's `state` starts with, so the workbench page knows the code in its address is for a bridge. */
 export const STATE_PREFIX = 'hcmcp_';
 const PENDING_MS = 15 * 60_000, TIMEOUT_MS = 20_000, MAX_BODY = 32 * 1024 * 1024, MAX_PENDING = 8, LOCK_STALE_MS = 15_000;
@@ -52,9 +52,21 @@ function okEndpointUrl(raw, allowLoopbackOrigin, forbiddenOrigins) {
 }
 
 export class McpAuth {
-  /** `redirect`: the workbench page the browser comes back to. `file` and `fetch` are for tests. */
+  /** `redirect`: the workbench page the browser comes back to. `file`, `fetch`, `keychain` are for scoping/tests. */
   constructor(o = {}) {
-    this.file = o.file || authFile();
+    this.serverOrigin = normalizeServerOrigin(o.serverOrigin ?? o.server ?? '');
+    this.userId = String(o.userId || '').trim();
+    this.file = o.file || authFile({ home: o.home, serverOrigin: this.serverOrigin, userId: this.userId });
+    this.keychain = o.keychain || (o.useKeychain !== false && (o.keychainBackend || (this.serverOrigin && this.userId))
+      ? new KeychainStore({
+          service: 'hearthcade-mcp-oauth',
+          home: o.home,
+          serverOrigin: this.serverOrigin,
+          userId: this.userId,
+          fallbackFile: this.file + '.keys',
+          backend: o.keychainBackend,
+        })
+      : null);
     this.redirect = o.redirect || '';
     this.forbiddenOrigins = new Set();
     for (const raw of [o.platformOrigin, o.redirect]) {
@@ -72,12 +84,64 @@ export class McpAuth {
     this.renewing = new Map();  // url → the renewal under way
   }
 
+  _kcAccount(url) {
+    return `${this.serverOrigin || 'default'}|${this.userId || 'default'}|${url}`;
+  }
+
   // ----- what is kept: { [server url]: { as, client, tokens } } ----------------------------------------------------
-  load() { try { const d = JSON.parse(readFileSync(this.file, 'utf8')); return d && typeof d === 'object' && !Array.isArray(d) ? d : {}; } catch { return {}; } }
+  load() {
+    let raw;
+    try { const d = JSON.parse(readFileSync(this.file, 'utf8')); raw = d && typeof d === 'object' && !Array.isArray(d) ? d : {}; } catch { raw = {}; }
+    if (!this.keychain) return raw;
+    for (const [url, entry] of Object.entries(raw)) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (entry.tokens?.storedInKeychain) {
+        const secret = this.keychain.getSync(this._kcAccount(url));
+        if (secret) {
+          try {
+            const parsed = JSON.parse(secret);
+            if (parsed && typeof parsed === 'object' && typeof parsed.access_token === 'string') {
+              entry.tokens = parsed;
+              continue;
+            }
+          } catch { /* corrupt keychain entry */ }
+        }
+        delete entry.tokens;
+      }
+    }
+    return raw;
+  }
   save(all) {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
+    const toDisk = {};
+    const useKeychain = this.keychain && this.keychain.mode() === 'keychain';
+    for (const [url, entry] of Object.entries(all || {})) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (useKeychain && entry.tokens && typeof entry.tokens.access_token === 'string') {
+        const stored = this.keychain.setSync(this._kcAccount(url), JSON.stringify(entry.tokens));
+        if (stored) {
+          const copy = { ...entry, tokens: { storedInKeychain: true, ...(entry.tokens.expires_at ? { expires_at: entry.tokens.expires_at } : {}) } };
+          toDisk[url] = copy;
+          continue;
+        }
+      } else if (this.keychain && !entry.tokens) {
+        this.keychain.deleteSync(this._kcAccount(url));
+      }
+      toDisk[url] = entry;
+    }
+    if (this.keychain) {
+      // Remove any keychain entries whose URL was removed from `all`
+      try {
+        const prev = JSON.parse(readFileSync(this.file, 'utf8'));
+        if (prev && typeof prev === 'object') {
+          for (const oldUrl of Object.keys(prev)) {
+            if (!(oldUrl in toDisk)) this.keychain.deleteSync(this._kcAccount(oldUrl));
+          }
+        }
+      } catch { /* no previous file */ }
+    }
     const tmp = this.file + '.' + process.pid + '.' + Math.random().toString(36).slice(2, 8) + '.tmp';
-    writeFileSync(tmp, JSON.stringify(all, null, 1), { mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify(toDisk, null, 1), { mode: 0o600 });
     renameSync(tmp, this.file);
   }
   async withFileLock(fn) {

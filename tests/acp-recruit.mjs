@@ -399,3 +399,47 @@ test('the hub: restart and remove are sent to the member only after a page decid
   assert.equal(team.members['codex-acp'], undefined);
   assert.equal(team.recruit.status, 'done');
 });
+
+test('PR-2A: team_recruit accepts open preset strings and surfaces permission warnings', async () => {
+  const { cleanOpenPreset } = await import('../src/acp-plugin-core.ts');
+  assert.equal(cleanOpenPreset('  artist  '), 'hearthcade-studio.artist');
+  assert.equal(cleanOpenPreset('custom-studio.shader-tech\n'), 'custom-studio.shader-tech');
+  assert.equal(cleanOpenPreset(''), '');
+
+  const { h, socket } = hub();
+  const at = Date.now(), place = 'acl_1|/games/open-preset';
+  const meta = (agentId) => ({ agent: agentId, agentId, host: 'mac', cwd: '/games/open-preset', os: 'linux', team: true, ready: true });
+  const lead = socket({ kind: 'bridge', id: 'b-lead', uid: 'u1', link: 'acl_1', at, seen: at, accepted: true, caps: [], meta: meta('claude-acp') });
+  await h.syncTeams([place]);
+  await h.webSocketMessage(lead, JSON.stringify({
+    type: 'team', id: 'op1', op: 'recruit',
+    args: {
+      members: [
+        { agent: 'gemini', name: 'Shader Tech', role: 'Writes GLSL shaders', preset: 'indie-lab.shader-tech', permissions: ['dev', 'bogus_perm'] },
+      ],
+    },
+  }));
+  const reply = lead.sent.find((m) => m.type === 'team_reply' && m.id === 'op1');
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.equal(reply.recruit.rows[0].preset, 'indie-lab.shader-tech');
+  assert.ok(reply.recruit.warnings.some((w) => /bogus_perm/.test(w)), 'unknown permission keys must surface a warning');
+});
+
+test('PR-2A (Gate 2): team_recruit accepts valid NEEDS actions in permissions without false-positive warnings', async () => {
+  const { h, socket } = hub();
+  const at = Date.now(), place = 'acl_1|/games/needs-perm';
+  const meta = (agentId) => ({ agent: agentId, agentId, host: 'mac', cwd: '/games/needs-perm', os: 'linux', team: true, ready: true });
+  const lead = socket({ kind: 'bridge', id: 'b-lead', uid: 'u1', link: 'acl_1', at, seen: at, accepted: true, caps: [], meta: meta('claude-acp') });
+  await h.syncTeams([place]);
+  await h.webSocketMessage(lead, JSON.stringify({
+    type: 'team', id: 'np1', op: 'recruit',
+    args: {
+      members: [
+        { agent: 'gemini', name: 'StoreHelper', role: 'Updates store listing', preset: 'indie-lab.store', permissions: ['edit_listing', 'store'] },
+      ],
+    },
+  }));
+  const reply = lead.sent.find((m) => m.type === 'team_reply' && m.id === 'np1');
+  assert.equal(reply.ok, true, JSON.stringify(reply));
+  assert.equal((reply.recruit.warnings || []).some((w) => /edit_listing/.test(w)), false, `valid NEEDS action edit_listing must not trigger warning: ${JSON.stringify(reply.recruit.warnings)}`);
+});

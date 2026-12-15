@@ -991,7 +991,8 @@ const handler = {
     // (their per-script route is more specific than the wildcard).
     const gh = gameHostName(env);
     // plugins' own pages run in a frame of their own on the game site (src/plugin-ui.ts): never a game, never the platform
-    const uiAncestors = () => [env.PUBLIC_ORIGIN || origin, env.CREATOR_ORIGIN || '', origin];
+    const uiSites = resolveSiteOrigins(env, url);
+    const uiAncestors = () => Array.from(new Set([env.CREATOR_ORIGIN ? env.CREATOR_ORIGIN.replace(/\/+$/, '') : uiSites.creator].filter(Boolean)));
     if (gh && hostKind(env) !== 'local' && url.host.toLowerCase() === `${PLUGIN_UI_LABEL}.${gh}`) {
       return url.pathname === PLUGIN_UI_PATH && request.method === 'GET' ? pluginUiFrame(uiAncestors(), connectOrigins(url.searchParams.get('c'))) : new Response('Not found', { status: 404, headers: { 'x-robots-tag': 'noindex, nofollow' } });
     }

@@ -26,6 +26,10 @@ export async function callTool(server, tool, args = {}, o = {}) {
 
 function callStdio(server, tool, args, o) {
   const spawn = o.spawn || nodeSpawn, ms = o.timeoutMs || VIEW_TIMEOUT_MS, plat = o.platform || process.platform;
+  if (typeof server._verify === 'function') {
+    const integ = server._verify();
+    if (!integ?.ok) return Promise.reject(new Error(integ?.reason || 'Plugin integrity check failed.'));
+  }
   const env = safeChildEnv(server.env);
   return new Promise((resolve, reject) => {
     let p, buf = '', done = false, size = 0;

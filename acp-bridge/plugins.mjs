@@ -20,9 +20,15 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, readdirSync, rmSync, cpSync, statSync, lstatSync, realpathSync, openSync, closeSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawn as nodeSpawn } from 'node:child_process';
+import { lookup as dnsLookup } from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
 import { join, dirname, resolve, isAbsolute, relative, sep } from 'node:path';
-import { hcHome } from './store.mjs';
+import { accountDir, normalizeServerOrigin } from './store.mjs';
+
+export const BRIDGE_VERSION = (() => {
+  try { return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '0.0.0'; } catch { return '0.0.0'; }
+})();
+export const MAX_PLUGIN_ARCHIVE_BYTES = 16 * 1024 * 1024;
 
 export const PLUGIN_KIND = 'hearthcade-plugin', MANIFEST_FILE = 'hearthcade-plugin.json';
 export const MAX_MANIFEST = 256 * 1024;
@@ -132,17 +138,39 @@ export function extensionPermissionArgs(opts = []) {
   ];
 }
 export function winCommandLine(command, args) {
+  const cmdStr = String(command ?? '').trim();
+  if (!cmdStr || /[\0\r\n"%]/.test(cmdStr) || /![^!\s]+!/.test(cmdStr) || /[;&|<>^`$()]/.test(cmdStr)) {
+    throw new Error(`This command cannot be passed through cmd.exe safely: ${cmdStr.replace(/[\r\n]/g, ' ').slice(0, 80)}`);
+  }
   const q = (a) => {
     a = String(a);
-    if (/[\r\n"%]/.test(a) || /![^!\s]+!/.test(a)) throw new Error(`This argument cannot be passed through cmd.exe safely (it has a quote, a %, a !name! or a line break): ${a.replace(/[\r\n]/g, ' ').slice(0, 80)}`);
+    if (/[\0\r\n"%]/.test(a) || /![^!\s]+!/.test(a)) throw new Error(`This argument cannot be passed through cmd.exe safely (it has a quote, a %, a !name! or a line break): ${a.replace(/[\r\n]/g, ' ').slice(0, 80)}`);
     if (a && !/[\s"&|<>^!()=,;]/.test(a)) return a;
     return '"' + a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
   };
-  return [q(command), ...args.map(q)].join(' ');
+  return [q(cmdStr), ...(Array.isArray(args) ? args : []).map(q)].join(' ');
 }
 export function isDirectWinExe(command) {
   const c = String(command || '').trim();
-  return c === process.execPath || /(?:^|[\\/])node(?:\.exe)?$/i.test(c) || /\.exe$/i.test(c);
+  return c === process.execPath || /(?:^|[\\/])node(?:\.exe)?$/i.test(c) || /\.(?:exe|com)$/i.test(c);
+}
+export function resolveWindowsExe(command, { path = process.env.PATH || process.env.Path || '', exists = existsSync } = {}) {
+  const c = String(command || '').trim();
+  if (!c) return { direct: false, command: c };
+  if (isDirectWinExe(c)) return { direct: true, command: c };
+  if (/[\\/]/.test(c) || /\.(?:cmd|bat)$/i.test(c)) return { direct: false, command: c };
+  for (const dir of String(path).split(';')) {
+    if (!dir) continue;
+    for (const ext of ['.exe', '.EXE', '.com', '.COM']) {
+      const cand = join(dir, c + ext);
+      try { if (exists(cand)) return { direct: true, command: cand }; } catch { /* ignore */ }
+    }
+    for (const ext of ['.cmd', '.CMD', '.bat', '.BAT']) {
+      const cand = join(dir, c + ext);
+      try { if (exists(cand)) return { direct: false, command: c }; } catch { /* ignore */ }
+    }
+  }
+  return { direct: false, command: c };
 }
 export function killProcessTree(p, platform = process.platform, spawnFn = nodeSpawn) {
   if (!p) return;
@@ -152,8 +180,214 @@ export function killProcessTree(p, platform = process.platform, spawnFn = nodeSp
   try { p.kill(); } catch { /* gone */ }
 }
 
-export const pluginsDir = (home) => join(hcHome(home), 'plugins');
-export const trustFile = (home) => join(hcHome(home), 'plugins.json');
+export const pluginsDir = (opts) => join(accountDir(opts), 'plugins');
+export const trustFile = (opts) => join(accountDir(opts), 'plugins.json');
+
+/** Whether a plugin or entry is allowed under `enabled` allowlist (if given) and `off` denylist. */
+export function isEntryAllowed(pluginId, kind, name, { off = [], enabled = null } = {}) {
+  const key = `${pluginId} ${kind} ${name}`;
+  if (Array.isArray(off) && (off.includes(key) || off.includes(pluginId))) return false;
+  if (Array.isArray(enabled)) {
+    if (enabled.includes(key)) return true;
+    const hasPluginEntryKeys = enabled.some((x) => typeof x === 'string' && x.startsWith(`${pluginId} `));
+    if (!hasPluginEntryKeys && enabled.includes(pluginId)) return true;
+    return false;
+  }
+  return true;
+}
+
+// ----- semver check for engines.bridge -------------------------------------------------------------------------------
+function parseSemver(raw) {
+  const m = /^v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(raw || '').trim());
+  if (!m) return null;
+  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), pre: m[4] ? m[4].split('.') : [] };
+}
+function cmpSemver(a, b) {
+  if (a.major !== b.major) return a.major - b.major;
+  if (a.minor !== b.minor) return a.minor - b.minor;
+  if (a.patch !== b.patch) return a.patch - b.patch;
+  if (!a.pre.length && !b.pre.length) return 0;
+  if (!a.pre.length) return 1;
+  if (!b.pre.length) return -1;
+  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+    const x = a.pre[i], y = b.pre[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const nx = /^\d+$/.test(x) ? Number(x) : null, ny = /^\d+$/.test(y) ? Number(y) : null;
+    if (nx !== null && ny !== null) { if (nx !== ny) return nx - ny; }
+    else if (nx !== null) return -1;
+    else if (ny !== null) return 1;
+    else if (x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+function parsePartial(raw) {
+  const m = /^v?(\d{1,6}|x|\*)(?:\.(\d{1,6}|x|\*))?(?:\.(\d{1,6}|x|\*))?(?:-([0-9A-Za-z.-]+))?$/i.exec(String(raw || '').trim());
+  if (!m) return null;
+  const num = (v) => (v === undefined || v === 'x' || v === '*' ? null : Number(v));
+  return { major: num(m[1]), minor: num(m[2]), patch: num(m[3]), pre: m[4] ? m[4].split('.') : [] };
+}
+function matchComparator(ver, token) {
+  const t = token.trim();
+  if (!t || t === '*' || t === 'x') return true;
+  const m = /^(>=|<=|>|<|=|\^|~)?\s*(.+)$/.exec(t);
+  if (!m) return null;
+  const op = m[1] || '=', p = parsePartial(m[2]);
+  if (!p) return null;
+  if (p.major === null) return op === '=';
+  const low = { major: p.major, minor: p.minor ?? 0, patch: p.patch ?? 0, pre: p.pre };
+  if (op === '^') {
+    const hi = p.major > 0 ? { major: p.major + 1, minor: 0, patch: 0, pre: [] }
+      : p.minor !== null && p.minor > 0 ? { major: 0, minor: p.minor + 1, patch: 0, pre: [] }
+      : { major: 0, minor: 0, patch: (p.patch ?? 0) + 1, pre: [] };
+    return cmpSemver(ver, low) >= 0 && cmpSemver(ver, hi) < 0;
+  }
+  if (op === '~') {
+    const hi = p.minor === null ? { major: p.major + 1, minor: 0, patch: 0, pre: [] }
+      : { major: p.major, minor: p.minor + 1, patch: 0, pre: [] };
+    return cmpSemver(ver, low) >= 0 && cmpSemver(ver, hi) < 0;
+  }
+  if (op === '=' && (p.minor === null || p.patch === null)) {
+    const hi = p.minor === null ? { major: p.major + 1, minor: 0, patch: 0, pre: [] }
+      : { major: p.major, minor: p.minor + 1, patch: 0, pre: [] };
+    return cmpSemver(ver, low) >= 0 && cmpSemver(ver, hi) < 0;
+  }
+  const c = cmpSemver(ver, low);
+  if (op === '=') return c === 0;
+  if (op === '>=') return c >= 0;
+  if (op === '<=') return c <= 0;
+  if (op === '>') return c > 0;
+  if (op === '<') return c < 0;
+  return null;
+}
+export function satisfiesSemver(version, range) {
+  const v = parseSemver(version);
+  if (!v) return false;
+  const r = String(range || '').trim();
+  if (!r) return false;
+  const branches = r.split(/\s*\|\|\s*/);
+  let anyValidBranch = false;
+  for (const branch of branches) {
+    const b = branch.trim();
+    if (!b) continue;
+    const hy = /^(\S+)\s+-\s+(\S+)$/.exec(b);
+    if (hy) {
+      const okA = matchComparator(v, '>=' + hy[1]), okB = matchComparator(v, '<=' + hy[2]);
+      if (okA === null || okB === null) continue;
+      anyValidBranch = true;
+      if (okA && okB) return true;
+      continue;
+    }
+    const tokens = b.replace(/(>=|<=|>|<|=|\^|~)\s+/g, '$1').split(/\s+/).filter(Boolean);
+    if (!tokens.length) continue;
+    let valid = true, matched = true;
+    for (const tok of tokens) {
+      const ok = matchComparator(v, tok);
+      if (ok === null) { valid = false; break; }
+      if (!ok) matched = false;
+    }
+    if (valid) { anyValidBranch = true; if (matched) return true; }
+  }
+  return anyValidBranch ? false : false;
+}
+export function checkBridgeCompat(range, bridgeVersion = BRIDGE_VERSION) {
+  if (!range || typeof range !== 'string' || !range.trim()) return { ok: true };
+  if (satisfiesSemver(bridgeVersion, range)) return { ok: true };
+  return { ok: false, reason: `Requires bridge ${range.trim()}, running ${bridgeVersion}.` };
+}
+
+// ----- SSRF IP/DNS guards for remote plugin add -----------------------------------------------------------------------
+export function isPrivateIp(rawIp) {
+  const ip = String(rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!ip) return true;
+  if (ip === '::' || ip === '::1' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd') || ip.startsWith('ff')) return true;
+  const v4 = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(v4);
+  if (!m) return ip.includes(':');
+  const [a, b, c, d] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+  return a === 0
+    || a === 10
+    || (a === 100 && b >= 64 && b <= 127)
+    || a === 127
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 0 && c === 0)
+    || (a === 192 && b === 168)
+    || (a === 198 && (b === 18 || b === 19))
+    || a >= 224;
+}
+
+export async function assertSafeRemoteTarget(rawUrl, { lookup = dnsLookup, allowMissingDns = false } = {}) {
+  const safe = isSafeRemoteUrl(rawUrl);
+  if (!safe) throw new Error('That address cannot be used (only public https:// URLs are allowed).');
+  const u = new URL(safe);
+  try {
+    const addrs = await lookup(u.hostname, { all: true });
+    const list = Array.isArray(addrs) ? addrs : addrs ? [addrs] : [];
+    for (const item of list) {
+      const ip = typeof item === 'string' ? item : item?.address;
+      if (isPrivateIp(ip)) throw new Error(`Refusing private/loopback target address (${ip}) for ${u.hostname}.`);
+    }
+  } catch (e) {
+    if (e?.message?.startsWith('Refusing private/loopback')) throw e;
+    if (!allowMissingDns) throw new Error(`Could not verify public address for ${u.hostname}: ${e?.message || e}`);
+  }
+  return safe;
+}
+
+export async function fetchRemotePlugin(src, { fetchImpl = fetch, lookup = dnsLookup, maxBytes = MAX_PLUGIN_ARCHIVE_BYTES, timeoutMs = 20_000 } = {}) {
+  const allowMissingDns = fetchImpl !== fetch && lookup === dnsLookup;
+  let currentUrl = await assertSafeRemoteTarget(src, { lookup, allowMissingDns });
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(new Error('Download timed out.')), timeoutMs);
+  timer.unref?.();
+  try {
+    let resp = null;
+    for (let hop = 0; hop <= 5; hop++) {
+      resp = await fetchImpl(currentUrl, { redirect: 'manual', signal: ac.signal });
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers?.get?.('location');
+        try { await resp.body?.cancel?.(); } catch { /* ignore */ }
+        if (!loc || hop === 5) throw new Error('Too many or invalid redirects.');
+        const nextUrl = new URL(loc, currentUrl).href;
+        currentUrl = await assertSafeRemoteTarget(nextUrl, { lookup, allowMissingDns });
+        continue;
+      }
+      break;
+    }
+    if (!resp?.ok) throw new Error(`Could not download ${currentUrl} (${resp?.status ?? 'error'}).`);
+    const contentLen = Number(resp.headers?.get?.('content-length'));
+    if (Number.isFinite(contentLen) && contentLen > maxBytes) {
+      ac.abort(new Error('Oversized plugin download.'));
+      try { await resp.body?.cancel?.(); } catch { /* ignore */ }
+      throw new Error(`That plugin download exceeds ${Math.round(maxBytes / (1024 * 1024))} MiB.`);
+    }
+    if (!resp.body || typeof resp.body.getReader !== 'function') {
+      const buf = Buffer.from(await resp.arrayBuffer());
+      if (buf.byteLength > maxBytes) throw new Error(`That plugin download exceeds ${Math.round(maxBytes / (1024 * 1024))} MiB.`);
+      return buf.toString('utf8');
+    }
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const buf = Buffer.from(value);
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        ac.abort(new Error('Oversized plugin download.'));
+        try { await reader.cancel(); } catch { /* ignore */ }
+        throw new Error(`That plugin download exceeds ${Math.round(maxBytes / (1024 * 1024))} MiB.`);
+      }
+      chunks.push(buf);
+    }
+    return Buffer.concat(chunks, total).toString('utf8');
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 const strings = (x) => (Array.isArray(x) ? x.filter((s) => typeof s === 'string').map((s) => s.slice(0, 2000)).slice(0, 40) : []);
@@ -283,8 +517,11 @@ export function readManifest(raw, dir) {
       if (command === null || args.includes(null)) { problems.push(`"${eid}" points outside the plugin's folder and was left out.`); continue; }
       const run = { command, args, env: envOf(x.env), cwd: dir };
       // the files of the plugin's folder it names are part of what it runs: one edited is a new command to confirm
-      const files = [command, ...args].filter((a) => typeof a === 'string' && isAbsolute(a) && insideDir(a)).map((f) => { try { return contentHash(readFileSync(f)); } catch { return 'missing'; } });
-      const e = { kind, name: eid, tier: 3, run, hash: runHash(kind, eid, { ...run, cwd: '.', command: x.command.trim(), args: [...strings(x.args), ...files, folder] }) };
+      const fileDigests = {};
+      const files = [command, ...args].filter((a) => typeof a === 'string' && isAbsolute(a) && insideDir(a)).map((f) => {
+        try { const h = contentHash(readFileSync(f)); fileDigests[f] = h; return h; } catch { fileDigests[f] = 'missing'; return 'missing'; }
+      });
+      const e = { kind, name: eid, tier: 3, run, fileDigests, folderHash: folder, hash: runHash(kind, eid, { ...run, cwd: '.', command: x.command.trim(), args: [...strings(x.args), ...files, folder] }) };
       if (kind === 'hooks') { e.on = x.on; e.hook = x.kind ?? 'check'; e.timeoutSec = Math.min(300, Math.max(1, Math.round(Number(x.timeoutSec) || 60))); }
       if (kind === 'agents') e.title = typeof x.name === 'string' ? x.name.replace(/[\u0000-\u001f]/g, '').slice(0, 60) : eid;
       entries.push(e);
@@ -306,8 +543,17 @@ export function readManifest(raw, dir) {
       if (!ensureFolder()) return { error: folderErr };
       const abs = resolve(dir, ...mod.slice(2).split('/'));
       if (!insideDir(abs) || !noSymlinkEscape(abs)) { problems.push(`Extension "${eid}" points outside the plugin's folder and was left out.`); continue; }
+      const gates = [...new Set([
+        ...(Array.isArray(x.gates) ? x.gates : []),
+        ...(Array.isArray(x.events) ? x.events : []),
+      ].map((ev) => String(ev || '').trim().replace(/\s+gate$/, '')).filter((ev) => HOOK_KINDS[ev]?.includes('gate')))].slice(0, 10);
       let file = 'missing'; try { file = contentHash(readFileSync(abs)); } catch { /* not there */ }
-      entries.push({ kind: 'extensions', name: eid, tier: 3, module: abs, moduleRel: mod, run: { command: process.execPath, args: [EXTENSION_HOST, abs], env: [], cwd: dir }, hash: runHash('extensions', eid, { command: 'node', args: [mod, file, folder], env: [], cwd: '.' }) });
+      entries.push({
+        kind: 'extensions', name: eid, tier: 3, module: abs, moduleRel: mod, gates,
+        fileDigests: { [abs]: file }, folderHash: folder,
+        run: { command: process.execPath, args: [EXTENSION_HOST, abs], env: [], cwd: dir },
+        hash: runHash('extensions', eid, { command: 'node', args: [mod, file, folder, ...(gates.length ? ['gates', ...gates] : [])], env: [], cwd: '.' }),
+      });
     } }
   // pages of the plugin's own (design "plugin UI"): one HTML file of its folder, which the workbench page runs in an
   // isolated pane (a sandboxed frame on another site, no network, no account). It is code: what is confirmed is the
@@ -335,13 +581,47 @@ export function readManifest(raw, dir) {
         const org = isPublicConnectOrigin(o);
         if (org && !connect.includes(org) && connect.length < 8) connect.push(org);
       }
-      entries.push({ kind: 'ui', name: eid, tier: 3, file: abs, fileRel: rel, reads, ...(connect.length ? { connect } : {}), run: { command: 'page', args: [rel, ...reads.map((k) => `reads:${k}`), ...connect.map((o) => `connect:${o}`)], env: [], cwd: dir }, hash: runHash('ui', eid, { command: 'html', args: [rel, file, folder, ...(reads.length ? ['reads', ...reads] : []), ...(connect.length ? ['connect', ...connect] : [])], env: [], cwd: '.' }) });
+      entries.push({ kind: 'ui', name: eid, tier: 3, file: abs, fileRel: rel, reads, fileDigests: { [abs]: file }, folderHash: folder, ...(connect.length ? { connect } : {}), run: { command: 'page', args: [rel, ...reads.map((k) => `reads:${k}`), ...connect.map((o) => `connect:${o}`)], env: [], cwd: dir }, hash: runHash('ui', eid, { command: 'html', args: [rel, file, folder, ...(reads.length ? ['reads', ...reads] : []), ...(connect.length ? ['connect', ...connect] : [])], env: [], cwd: '.' }) });
     } }
   const name = typeof raw.name === 'string' ? raw.name.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60) : id;
   const version = typeof raw.version === 'string' ? raw.version.slice(0, 40) : '0.0.0';
+  const bridge = isObj(raw.engines) && typeof raw.engines.bridge === 'string' ? raw.engines.bridge.trim().slice(0, 40) : null;
   // settings marked secret (design 14.3): set on each computer (`plugin setting`), never sent anywhere
   const secretSettings = list(c.settings).filter(([sid, x]) => typeof sid === 'string' && ENTRY.test(sid) && isObj(x) && x.secret === true && x.type === 'text').map(([sid]) => sid).slice(0, 20);
-  return { id, name, version, entries, problems, raw, secretSettings };
+  return { id, name, version, bridge, entries, problems, raw, secretSettings };
+}
+
+/** Re-verifies plugin folder, symlinks, and exact file digests immediately before spawn/load (TOCTOU mitigation). */
+export function verifyEntryIntegrity(pluginDir, entry) {
+  if (!entry) return { ok: false, reason: 'Missing plugin entry.' };
+  const dir = pluginDir || entry.run?.cwd || entry.dir;
+  if (!dir) return { ok: true, fileDigests: {} };
+  try {
+    if (lstatSync(dir).isSymbolicLink()) return { ok: false, reason: 'Plugin folder is a symbolic link.' };
+    const realDir = realpathSync(dir);
+    const inside = (abs) => {
+      const r = relative(realDir, abs);
+      return r === '' || (!!r && !r.startsWith('..') && !isAbsolute(r));
+    };
+    const digests = {};
+    for (const [absPath, expected] of Object.entries(entry.fileDigests || {})) {
+      if (lstatSync(absPath).isSymbolicLink()) return { ok: false, reason: `Plugin file "${absPath}" is a symbolic link.` };
+      const realFile = realpathSync(absPath);
+      if (!inside(realFile)) return { ok: false, reason: `Plugin file "${absPath}" points outside its folder.` };
+      const actual = contentHash(readFileSync(realFile));
+      if (actual !== expected) return { ok: false, reason: `Plugin file changed after confirmation (${absPath}). Re-confirm before running.` };
+      digests[absPath] = actual;
+    }
+    if (entry.folderHash) {
+      const fh = folderHash(realDir);
+      if (fh.error || fh.hash !== entry.folderHash) {
+        return { ok: false, reason: fh.error || 'Plugin folder changed after confirmation. Re-confirm before running.' };
+      }
+    }
+    return { ok: true, fileDigests: digests };
+  } catch (e) {
+    return { ok: false, reason: `Plugin integrity check failed: ${String(e?.message || e)}` };
+  }
 }
 
 /**
@@ -363,9 +643,18 @@ export function publicManifest(m) {
   return raw;
 }
 
-/** The plugins installed on this computer and what was confirmed of them. `home` is for tests. */
+/** The plugins installed on this computer and what was confirmed of them. `home` / `(serverOrigin, userId)` are for scoping & tests. */
 export class LocalPlugins {
-  constructor(o = {}) { this.home = o.home; this.root = hcHome(o.home); this.dir = o.dir || pluginsDir(o.home); this.file = o.file || trustFile(o.home); this.console = []; }
+  constructor(o = {}) {
+    this.home = o.home;
+    this.serverOrigin = normalizeServerOrigin(o.serverOrigin ?? o.server ?? '');
+    this.userId = String(o.userId || '').trim();
+    this.root = accountDir({ home: o.home, serverOrigin: this.serverOrigin, userId: this.userId });
+    this.dir = o.dir || pluginsDir({ home: o.home, serverOrigin: this.serverOrigin, userId: this.userId });
+    this.file = o.file || trustFile({ home: o.home, serverOrigin: this.serverOrigin, userId: this.userId });
+    this.bridgeVersion = o.bridgeVersion || BRIDGE_VERSION;
+    this.console = [];
+  }
 
   /**
    * What the console confirmed for this computer of the plugins agents wrote (from the hub: plugin, folder hash, entry
@@ -425,7 +714,8 @@ export class LocalPlugins {
       const m = readManifest(JSON.parse(readFileSync(f, 'utf8')), dir);
       if (m.error) return { id, error: m.error };
       if (m.id !== id) return { id, error: `Its folder is "${id}" but its id is "${m.id}".` };
-      return m;
+      const compat = checkBridgeCompat(m.bridge, this.bridgeVersion);
+      return { ...m, compatible: compat.ok, ...(compat.ok ? {} : { incompatibleReason: compat.reason }) };
     } catch (e) { return existsSync(f) ? { id, error: `Its manifest cannot be read (${String(e?.message || e).slice(0, 100)}).` } : null; }
   }
   /** Every installed plugin, each entry with `trusted` (confirmed with this exact hash). */
@@ -471,7 +761,8 @@ export class LocalPlugins {
         const m = readManifest(JSON.parse(readFileSync(f, 'utf8')), join(dir, id));
         if (m.error) return { id, dev: true, error: m.error };
         if (m.id !== id) return { id, dev: true, error: `Its folder is "${id}" but its id is "${m.id}".` };
-        return { ...m, dev: true, entries: m.entries.map((e) => ({ ...e, trusted: true })) };
+        const compat = checkBridgeCompat(m.bridge, this.bridgeVersion);
+        return { ...m, dev: true, compatible: compat.ok, ...(compat.ok ? {} : { incompatibleReason: compat.reason }), entries: m.entries.map((e) => ({ ...e, trusted: true })) };
       } catch (e) { return existsSync(f) ? { id, dev: true, error: `Its manifest cannot be read (${String(e?.message || e).slice(0, 160)}).` } : null; }
     }).filter(Boolean);
   }
@@ -506,6 +797,7 @@ export class LocalPlugins {
     const m = this.all().find((x) => x.id === plugin && !x.error);
     const e = m?.entries.find((x) => x.kind === 'ui' && x.name === name);
     if (!e) return { error: 'This page is not in the plugin on this computer.' };
+    if (m.compatible === false) return { error: `This plugin is not compatible with this bridge (${m.incompatibleReason}).` };
     if (!e.trusted) return { error: 'This page is not confirmed on this computer yet: confirm the plugin there (its card in the workbench, or "plugin trust" in a terminal).' };
     try {
       const root = realpathSync(e.run.cwd);
@@ -514,7 +806,15 @@ export class LocalPlugins {
       if (relative(root, real).split(sep).includes('..')) return { error: 'The page is outside the plugin\'s folder.' };
       if (statSync(real).size > MAX_UI_BYTES) return { error: `The page is larger than ${MAX_UI_BYTES / 1024} KB. Keep it to one self-contained HTML file.` };
       const buf = readFileSync(real);
-      return { html: buf.toString('utf8'), hash: contentHash(buf), reads: e.reads || [], connect: e.connect || [] };
+      const digest = contentHash(buf);
+      if (e.fileDigests?.[e.file] && digest !== e.fileDigests[e.file]) {
+        return { error: 'The page changed after confirmation. Re-confirm the plugin before opening it.' };
+      }
+      if (e.folderHash) {
+        const fh = folderHash(root);
+        if (fh.error || fh.hash !== e.folderHash) return { error: fh.error || 'The plugin folder changed after confirmation.' };
+      }
+      return { html: buf.toString('utf8'), hash: digest, reads: e.reads || [], connect: e.connect || [] };
     } catch (x) { return { error: `The page cannot be read (${String(x?.code || x?.message || x).slice(0, 80)}).` }; }
   }
   /** Entries that run something and are not confirmed (new, or changed since). */
@@ -610,7 +910,7 @@ export class LocalPlugins {
   }
   remove(id) {
     if (!ID.test(String(id)) || !existsSync(join(this.dir, id))) return false;
-    rmSync(join(this.dir, id), { recursive: true, force: true });
+    rmSync(join(this.dir, id), { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
     this.updateTrust((t) => { delete t.trusted[id]; delete t.secrets[id]; delete t.settings[id]; delete t.agent[id]; });
     return true;
   }
@@ -621,31 +921,39 @@ export class LocalPlugins {
    * `off`: "<plugin> <kind> <name>" switched off for this agent on the page. A remote server whose headers have no value
    * set here is left out (its values are only ever kept on this computer).
    */
-  mcpServers({ off = [], remote = [], caps = {}, folder = '', hasTools = null, settings = null, limit = 16 } = {}) {
-    const out = [], t = this.readTrust(), skip = new Set(off);
+  mcpServers({ off = [], enabled = null, remote = [], caps = {}, folder = '', hasTools = null, settings = null, limit = 16 } = {}) {
+    const out = [], t = this.readTrust();
+    const allowed = (plugin, kind, name) => isEntryAllowed(plugin, kind, name, { off, enabled });
     const withSettings = (id, env) => (settings ? [...env.filter((x) => x.name !== 'HEARTHCADE_SETTINGS'), { name: 'HEARTHCADE_SETTINGS', value: JSON.stringify((typeof settings === 'function' ? settings(id) : settings?.[id]) || {}) }] : env);
     const header = (plugin, name, hs) => { const v = t.secrets[plugin]?.[name] || {}; const got = hs.map((h) => ({ name: h, value: v[h] })); return got.every((h) => typeof h.value === 'string' && h.value) ? got : null; };
     const pushRemote = (plugin, e) => {
-      if (skip.has(`${plugin} mcpServers ${e.name}`) || out.some((s) => s.name === prefixed(plugin, e.name))) return;
+      if (!allowed(plugin, 'mcpServers', e.name) || out.some((s) => s.name === prefixed(plugin, e.name))) return;
       if (!caps?.mcpCapabilities?.[e.type === 'sse' ? 'sse' : 'http']) return;
       const headers = header(plugin, e.name, e.headers || []);
       if (headers) out.push({ type: e.type === 'sse' ? 'sse' : 'http', name: prefixed(plugin, e.name), url: e.url, headers });
     };
     for (const m of this.all()) {
-      if (m.error) continue;
+      if (m.error || m.compatible === false) continue;
       for (const e of m.entries) {
         if (e.kind !== 'mcpServers') continue;
         if (e.tier === 2) { pushRemote(m.id, e); continue; }
-        if (!e.trusted || skip.has(`${m.id} mcpServers ${e.name}`)) continue;
-        out.push({ name: prefixed(m.id, e.name), command: e.run.command, args: e.run.args, env: withSettings(m.id, e.run.env) });
+        if (!e.trusted || !allowed(m.id, 'mcpServers', e.name)) continue;
+        out.push({ name: prefixed(m.id, e.name), command: e.run.command, args: e.run.args, env: withSettings(m.id, e.run.env), _verify: () => verifyEntryIntegrity(e.run.cwd, e) });
       }
       // an extension's tools (hc.registerTool): the module again, in a process the agent starts, serving them over MCP;
       // only one the bridge's own copy says registers tools (`hasTools`)
       for (const e of m.entries) {
-        if (e.kind !== 'extensions' || !e.trusted || skip.has(`${m.id} extensions ${e.name}`) || (hasTools && !hasTools(m.id, e.name))) continue;
+        if (e.kind !== 'extensions' || !e.trusted || !allowed(m.id, 'extensions', e.name) || (hasTools && !hasTools(m.id, e.name))) continue;
         if (out.some((s) => s.name === prefixed(m.id, e.name))) continue;
         const permArgs = extensionPermissionArgs({ read: [e.run?.cwd, folder], write: [e.run?.cwd, folder] });
-        out.push({ name: prefixed(m.id, e.name), command: process.execPath, args: [...permArgs, EXTENSION_HOST, '--mcp', e.module], env: withSettings(m.id, [{ name: 'HEARTHCADE_PLUGIN', value: m.id }, { name: 'HEARTHCADE_FOLDER', value: String(folder || '') }]) });
+        const extDigest = e.fileDigests?.[e.module] || '';
+        out.push({
+          name: prefixed(m.id, e.name),
+          command: process.execPath,
+          args: [...permArgs, EXTENSION_HOST, '--mcp', e.module],
+          env: withSettings(m.id, [{ name: 'HEARTHCADE_PLUGIN', value: m.id }, { name: 'HEARTHCADE_FOLDER', value: String(folder || '') }, ...(extDigest ? [{ name: 'HEARTHCADE_EXT_DIGEST', value: extDigest }] : [])]),
+          _verify: () => verifyEntryIntegrity(e.run?.cwd, e),
+        });
       }
     }
     for (const r of Array.isArray(remote) ? remote : []) {
@@ -656,30 +964,34 @@ export class LocalPlugins {
     return Number.isFinite(limit) ? out.slice(0, limit) : out;
   }
   /** One plugin tool server as a view calls it (views.mjs): as agents get it, with its folder for a command. */
-  viewServer(plugin, server, { off = [], remote = [], settings = null, folder = '' } = {}) {
+  viewServer(plugin, server, { off = [], enabled = null, remote = [], settings = null, folder = '' } = {}) {
     const name = prefixed(plugin, server);
-    const s = this.mcpServers({ off, remote, caps: { mcpCapabilities: { http: true, sse: true } }, folder, settings, limit: Infinity }).find((x) => x.name === name);
+    const s = this.mcpServers({ off, enabled, remote, caps: { mcpCapabilities: { http: true, sse: true } }, folder, settings, limit: Infinity }).find((x) => x.name === name);
     if (!s || s.url) return s || null;
     const e = this.all().find((m) => m.id === plugin)?.entries.find((x) => (x.kind === 'mcpServers' || x.kind === 'extensions') && x.name === server);
     return { ...s, cwd: e?.run?.cwd };
   }
   /** Confirmed extension modules not switched off: what extensions.mjs starts. */
-  extensions(off = []) {
-    const skip = new Set(off);
-    return this.all().flatMap((m) => (m.error ? [] : m.entries.filter((e) => e.kind === 'extensions' && e.trusted && !skip.has(`${m.id} extensions ${e.name}`)).map((e) => ({ plugin: m.id, pluginName: m.name, name: e.name, module: e.module, dir: e.run.cwd, hash: e.hash }))));
+  extensions(offOrOpts = []) {
+    const opts = Array.isArray(offOrOpts) ? { off: offOrOpts } : (offOrOpts || {});
+    return this.all().flatMap((m) => (m.error || m.compatible === false ? [] : m.entries.filter((e) => e.kind === 'extensions' && e.trusted && isEntryAllowed(m.id, 'extensions', e.name, opts)).map((e) => ({ plugin: m.id, pluginName: m.name, name: e.name, module: e.module, dir: e.run.cwd, hash: e.hash, gates: e.gates || [], fileDigests: e.fileDigests, folderHash: e.folderHash }))));
   }
   /** Confirmed agent commands, by id "plugin:<plugin>.<agent>". */
   agents() {
-    return this.all().flatMap((m) => (m.error ? [] : m.entries.filter((e) => e.kind === 'agents' && e.trusted).map((e) => ({ id: `plugin:${m.id}.${e.name}`, name: e.title || e.name, plugin: m.id, run: e.run }))));
+    return this.all().flatMap((m) => (m.error || m.compatible === false ? [] : m.entries.filter((e) => e.kind === 'agents' && e.trusted).map((e) => ({ id: `plugin:${m.id}.${e.name}`, name: e.title || e.name, plugin: m.id, run: e.run, entry: e, dir: e.run.cwd, hash: e.hash }))));
   }
   /** Confirmed hooks for an event. */
-  hooks(event, off = [], kind = 'check') {
-    const skip = new Set(off);
-    return this.all().flatMap((m) => (m.error ? [] : m.entries.filter((e) => e.kind === 'hooks' && e.trusted && e.on === event && (e.hook || 'check') === kind && !skip.has(`${m.id} hooks ${e.name}`)).map((e) => ({ plugin: m.id, pluginName: m.name, ...e }))));
+  hooks(event, offOrOpts = [], kind = 'check') {
+    const opts = Array.isArray(offOrOpts) ? { off: offOrOpts } : (offOrOpts || {});
+    return this.all().flatMap((m) => (m.error || m.compatible === false ? [] : m.entries.filter((e) => e.kind === 'hooks' && e.trusted && e.on === event && (e.hook || 'check') === kind && isEntryAllowed(m.id, 'hooks', e.name, opts)).map((e) => ({ plugin: m.id, pluginName: m.name, ...e }))));
   }
   /** What this computer tells the hub: each plugin's manifest without anything it runs, and which entries are confirmed. */
   report() {
-    return this.all().filter((m) => !m.error && !m.dev).slice(0, 30).map((m) => ({ manifest: publicManifest(m), confirmed: m.entries.filter((e) => e.tier === 3 && e.trusted).map((e) => `${e.kind} ${e.name}`) }));
+    return this.all().filter((m) => !m.error && !m.dev).slice(0, 30).map((m) => ({
+      manifest: publicManifest(m),
+      confirmed: m.entries.filter((e) => e.tier === 3 && e.trusted).map((e) => `${e.kind} ${e.name}`),
+      ...(m.compatible === false ? { compatible: false, incompatibleReason: m.incompatibleReason } : {}),
+    }));
   }
 }
 
@@ -725,18 +1037,22 @@ async function confirmEntries(lp, m, say) {
  * `hearthcade-acp plugin add <folder | manifest file | https link>`, `plugin list`, `plugin trust <id>`,
  * `plugin remove <id>`, `plugin secret <id> <server> <Header>`, `plugin setting <id> <setting>`. Returns the exit code.
  */
-export async function pluginCli(argv, { say = console.log, home, fetchImpl = fetch } = {}) {
-  const lp = new LocalPlugins(home ? { home } : {});
+export async function pluginCli(argv, { say = console.log, home, serverOrigin, userId, fetchImpl = fetch, lookup = dnsLookup } = {}) {
+  const lp = new LocalPlugins({ ...(home ? { home } : {}), ...(serverOrigin ? { serverOrigin } : {}), ...(userId ? { userId } : {}) });
   const [op, ...rest] = argv;
   if (op === 'add') {
     const src = rest[0];
     if (!src) { say('Usage: plugin add <folder | hearthcade-plugin.json | https://…>'); return 2; }
     let raw, folder = null;
-    if (/^https:\/\//i.test(src)) {
-      const r = await fetchImpl(src, { redirect: 'follow' });
-      if (!r.ok) { say(`Could not download ${src} (${r.status}).`); return 1; }
-      const text = await r.text();
-      if (text.length > MAX_MANIFEST) { say('That plugin file is larger than 256 KB.'); return 1; }
+    if (/^https?:\/\//i.test(src)) {
+      let text;
+      try {
+        text = await fetchRemotePlugin(src, { fetchImpl, lookup, maxBytes: MAX_PLUGIN_ARCHIVE_BYTES });
+      } catch (e) {
+        say(String(e?.message || e));
+        return 1;
+      }
+      if (Buffer.byteLength(text, 'utf8') > MAX_MANIFEST) { say('That plugin file is larger than 256 KB.'); return 1; }
       try { raw = JSON.parse(text); } catch { say('That link is not a plugin file.'); return 1; }
     } else {
       const p = resolve(src);
@@ -749,6 +1065,7 @@ export async function pluginCli(argv, { say = console.log, home, fetchImpl = fet
     let m;
     try { m = lp.install(folder, raw); } catch (e) { say(String(e.message || e)); return 1; }
     say(`  Installed ${m.name} ${m.version} in ${join(lp.dir, m.id)}`);
+    if (m.compatible === false) say(`  warning: ${m.incompatibleReason}`);
     for (const p of m.problems) say(`  note: ${p}`);
     const t = lp.all().find((x) => x.id === m.id);
     await confirmEntries(lp, t, say);
@@ -798,57 +1115,161 @@ export async function pluginCli(argv, { say = console.log, home, fetchImpl = fet
 
 // ----- check hooks (phase 4) --------------------------------------------------------------------------------------------
 export const CHECK_OUTPUT_MAX = 2000;
-/** Spawns a command without a shell on POSIX or for direct .exe/node on Windows; .cmd/.bat uses winCommandLine. */
-export function spawnCommand(command, args, opts, { platform = process.platform, spawn = nodeSpawn } = {}) {
+/** Spawns a command without a shell on POSIX or for direct/resolved .exe/node on Windows; .cmd/.bat uses winCommandLine. */
+export function spawnCommand(command, args, opts, { platform = process.platform, spawn = nodeSpawn, path = process.env.PATH || process.env.Path || '' } = {}) {
   const win = platform === 'win32';
-  if (!win || isDirectWinExe(command)) return spawn(command, args, { ...opts, windowsHide: true });
+  if (!win) return spawn(command, args, { ...opts, windowsHide: true });
+  const resolved = resolveWindowsExe(command, { path });
+  if (resolved.direct) return spawn(resolved.command, args, { ...opts, shell: false, windowsHide: true });
   return spawn(winCommandLine(command, args), [], { ...opts, shell: true, windowsHide: true });
 }
+
+/**
+ * Instance-scoped circuit breaker keyed by `(bridgeInstanceId, pluginId, hookSig)`.
+ * Trips after PAUSE_AFTER consecutive unfinished/timed-out/error runs and FAILS CLOSED until reset
+ * (via manifest update, manual re-enable, or bridge restart).
+ */
+export const PAUSE_AFTER = 3;
+export class HookCircuitBreaker {
+  constructor(bridgeInstanceId = 'default') {
+    this.bridgeInstanceId = String(bridgeInstanceId || 'default');
+    this.entries = new Map(); // `${bridgeInstanceId}|${pluginId}|${hookSig}` -> state
+  }
+  _key(pluginId, hookSig) {
+    return `${this.bridgeInstanceId}|${String(pluginId || '')}|${String(hookSig || '')}`;
+  }
+  isTripped(pluginId, hookSig) {
+    return !!this.entries.get(this._key(pluginId, hookSig))?.paused;
+  }
+  get(pluginId, hookSig) {
+    return this.entries.get(this._key(pluginId, hookSig)) || null;
+  }
+  record(meta, finished, errorReason = '') {
+    const plugin = String(meta.plugin || ''), hookSig = String(meta.hookSig || meta.hash || meta.name || '');
+    const k = this._key(plugin, hookSig);
+    if (finished) {
+      this.entries.delete(k);
+      return { tripped: false, note: null };
+    }
+    const prev = this.entries.get(k) || {
+      bridgeInstanceId: this.bridgeInstanceId,
+      plugin,
+      pluginName: meta.pluginName || plugin,
+      name: meta.name || '',
+      event: meta.event || meta.on || '',
+      kind: meta.kind || meta.hook || '',
+      hookSig,
+      misses: 0,
+      paused: false,
+      lastError: '',
+      trippedAt: null,
+    };
+    prev.misses += 1;
+    prev.lastError = String(errorReason || 'did not finish').slice(0, 300);
+    if (prev.misses >= PAUSE_AFTER && !prev.paused) {
+      prev.paused = true;
+      prev.trippedAt = Date.now();
+      this.entries.set(k, prev);
+      return {
+        tripped: true,
+        note: `The ${prev.kind || 'hook'} "${prev.name}" of the plugin "${prev.pluginName}" did not finish ${prev.misses} times in a row and is paused (fail-closed) until re-enabled or updated.`,
+      };
+    }
+    this.entries.set(k, prev);
+    return { tripped: prev.paused, note: null };
+  }
+  resetPlugin(pluginId) {
+    for (const [k, v] of this.entries) if (v.plugin === pluginId) this.entries.delete(k);
+  }
+  resetHook(pluginId, hookSig) {
+    this.entries.delete(this._key(pluginId, hookSig));
+  }
+  resetByName(pluginId, name) {
+    for (const [k, v] of this.entries) if (v.plugin === pluginId && v.name === name) this.entries.delete(k);
+  }
+  reset({ pluginId, name, sig } = {}) {
+    if (!pluginId) { this.resetAll(); return; }
+    if (sig && this.entries.has(this._key(pluginId, sig))) { this.entries.delete(this._key(pluginId, sig)); return; }
+    if (name) { this.resetByName(pluginId, name); return; }
+    this.resetPlugin(pluginId);
+  }
+  reconcile(validPairs) {
+    const valid = new Set(validPairs.map(([p, s]) => this._key(p, s)));
+    for (const k of this.entries.keys()) if (!valid.has(k)) this.entries.delete(k);
+  }
+  resetAll() {
+    this.entries.clear();
+  }
+  status() {
+    return [...this.entries.values()].map((v) => ({ ...v }));
+  }
+}
+
+const defaultBreakers = new Map();
+export function getHookBreaker(o = {}) {
+  if (o?.breaker instanceof HookCircuitBreaker) return o.breaker;
+  const id = String(o?.bridgeInstanceId || 'default');
+  let b = defaultBreakers.get(id);
+  if (!b) { b = new HookCircuitBreaker(id); defaultBreakers.set(id, b); }
+  return b;
+}
+export const resetHookPauses = (bridgeInstanceId = null) => {
+  if (bridgeInstanceId) defaultBreakers.get(String(bridgeInstanceId))?.resetAll();
+  else for (const b of defaultBreakers.values()) b.resetAll();
+};
+const hookSigOf = (h) => `${h.hash || h.name}:${h.on || ''}:${h.hook || 'check'}`;
+
 /**
  * Runs the confirmed check hooks of an event, one after the other, each with the event as JSON on its standard input.
- * A check reports and nothing else: exit code 0 passed, anything else (or no exit within its time) did not, with at
- * most CHECK_OUTPUT_MAX characters of what it printed. It runs in its plugin's folder; the game folder is in the event
- * (`folder`) and in HEARTHCADE_FOLDER. Never throws: a check that cannot start did not pass.
+ * Fail-closed when circuit breaker is tripped so broken check hooks never cause 5-minute hangs.
  */
 export async function runChecks(lp, event, payload, o = {}) {
   if (!lp) return [];
   let hooks;
-  try { hooks = lp.hooks(event, o.off || [], 'check'); } catch { return []; }
+  try { hooks = lp.hooks(event, { off: o.off || [], enabled: o.enabled ?? null }, 'check'); } catch { return []; }
+  const breaker = getHookBreaker(o);
   const out = [];
-  for (const h of hooks.slice(0, 10)) out.push(await runCheck(h, event, payload, o));
+  for (const h of hooks.slice(0, 10)) {
+    const sig = hookSigOf(h);
+    if (breaker.isTripped(h.plugin, sig)) {
+      const st = breaker.get(h.plugin, sig);
+      out.push({
+        plugin: h.plugin, pluginName: h.pluginName, name: h.name, event,
+        ok: false,
+        output: `Paused after ${PAUSE_AFTER} consecutive failures (${st?.lastError || 'did not finish'}). Re-enable or update the plugin to reset.`,
+        ms: 0, finished: false, circuitBroken: true,
+      });
+      continue;
+    }
+    const r = await runCheck(h, event, payload, o);
+    breaker.record({ plugin: h.plugin, pluginName: h.pluginName, name: h.name, event, kind: 'check', hookSig: sig }, r.finished, r.output);
+    out.push(r);
+  }
   return out;
 }
 
-/** A hook that did not finish (no exit in time, or could not start) this many times in a row is paused until the bridge
- *  starts again, and the creator is told: one broken hook never holds the team up for good. */
-export const PAUSE_AFTER = 3;
-const misses = new Map(), paused = new Set();
-const hookKey = (h) => `${h.plugin} hooks ${h.name}`;
-function tally(h, r) {
-  const k = hookKey(h);
-  if (r.finished) { misses.delete(k); return null; }
-  const n = (misses.get(k) || 0) + 1; misses.set(k, n);
-  if (n >= PAUSE_AFTER) { paused.add(k); return `The hook "${h.name}" of the plugin "${h.pluginName}" did not finish ${n} times in a row and is paused until this agent's bridge starts again.`; }
-  return null;
-}
-/** Paused hooks (tests). */
-export const resetHookPauses = () => { misses.clear(); paused.clear(); };
-
 /**
  * Runs the confirmed gate hooks of an event, in install order, until one stops the step. A gate passes with exit code
- * 0; anything else stops it, with what it printed as the reason (at most GATE_REASON_MAX characters). A gate that does
- * not finish in time or cannot start stops the step too, saying so: a gate that is down never waves work through.
- * { blocked: null | { plugin, pluginName, name, reason }, ran, notes }.
+ * 0; anything else stops it. Tripped circuit breakers FAIL CLOSED and block the step immediately.
  */
 export async function runGates(lp, event, payload, o = {}) {
   const out = { blocked: null, ran: [], notes: [] };
   if (!lp) return out;
   let hooks;
-  try { hooks = lp.hooks(event, o.off || [], 'gate'); } catch { return out; }
+  try { hooks = lp.hooks(event, { off: o.off || [], enabled: o.enabled ?? null }, 'gate'); } catch { return out; }
+  const breaker = getHookBreaker(o);
   for (const h of hooks.slice(0, 10)) {
-    if (paused.has(hookKey(h))) continue;
+    const sig = hookSigOf(h);
+    if (breaker.isTripped(h.plugin, sig)) {
+      const st = breaker.get(h.plugin, sig);
+      const reason = `The gate "${h.name}" of plugin "${h.pluginName}" is paused after ${PAUSE_AFTER} consecutive failures (${st?.lastError || 'did not finish'}). Re-enable or update the plugin to reset.`;
+      out.ran.push({ plugin: h.plugin, name: h.name, ok: false, circuitBroken: true });
+      out.blocked = { plugin: h.plugin, pluginName: h.pluginName, name: h.name, reason: reason.slice(0, GATE_REASON_MAX), circuitBroken: true };
+      break;
+    }
     const r = await runCheck(h, event, payload, o);
-    const note = tally(h, r); if (note) out.notes.push(note);
+    const rec = breaker.record({ plugin: h.plugin, pluginName: h.pluginName, name: h.name, event, kind: 'gate', hookSig: sig }, r.finished, r.output);
+    if (rec.note) out.notes.push(rec.note);
     out.ran.push({ plugin: h.plugin, name: h.name, ok: r.ok });
     if (!r.ok) { out.blocked = { plugin: h.plugin, pluginName: h.pluginName, name: h.name, reason: (r.output || 'It gave no reason.').slice(0, GATE_REASON_MAX) }; break; }
   }
@@ -858,23 +1279,29 @@ export async function runGates(lp, event, payload, o = {}) {
 /**
  * Runs the confirmed context hooks of an event: what each prints (exit code 0) is text for the agent, at most
  * CONTEXT_MAX characters, given in a block labelled with the plugin's name. One that fails adds nothing.
- * { blocks: [{ plugin, pluginName, name, text }], notes }.
  */
 export async function runContext(lp, event, payload, o = {}) {
   const out = { blocks: [], notes: [] };
   if (!lp) return out;
   let hooks;
-  try { hooks = lp.hooks(event, o.off || [], 'context'); } catch { return out; }
+  try { hooks = lp.hooks(event, { off: o.off || [], enabled: o.enabled ?? null }, 'context'); } catch { return out; }
+  const breaker = getHookBreaker(o);
   for (const h of hooks.slice(0, 10)) {
-    if (paused.has(hookKey(h))) continue;
+    const sig = hookSigOf(h);
+    if (breaker.isTripped(h.plugin, sig)) continue;
     const r = await runCheck(h, event, payload, { ...o, max: CONTEXT_MAX });
-    const note = tally(h, r); if (note) out.notes.push(note);
+    const rec = breaker.record({ plugin: h.plugin, pluginName: h.pluginName, name: h.name, event, kind: 'context', hookSig: sig }, r.finished, r.output);
+    if (rec.note) out.notes.push(rec.note);
     if (r.ok && r.output.trim()) out.blocks.push({ plugin: h.plugin, pluginName: h.pluginName, name: h.name, text: r.output.slice(0, CONTEXT_MAX) });
   }
   return out;
 }
 function runCheck(h, event, payload, o) {
-  const spawn = o.spawn || nodeSpawn, began = Date.now(), win = (o.platform || process.platform) === 'win32';
+  const spawn = o.spawn || nodeSpawn, began = Date.now();
+  const integ = verifyEntryIntegrity(h.run?.cwd, h);
+  if (!integ.ok) {
+    return Promise.resolve({ plugin: h.plugin, pluginName: h.pluginName, name: h.name, event, ok: false, output: integ.reason.slice(0, o.max || CHECK_OUTPUT_MAX), ms: Date.now() - began, finished: true });
+  }
   const env = safeChildEnv([
     ...(h.run.env || []),
     { name: 'HEARTHCADE_EVENT', value: event },

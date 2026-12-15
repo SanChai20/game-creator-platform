@@ -7,6 +7,7 @@
   "author": "HearthCade",
   "description": "The roles of a small game studio to start a team member from: a producer to lead, programmer, artist, game designer, sound designer, writer, and a tester and a code reviewer who start read-only. Platform plugin: switch it off for a folder or the account, or copy it to start your own.",
   "homepage": "https://hearthcade.com",
+  "engines": { "bridge": ">=2.0.0" },
   "permissions": [],
   "contributes": {
     "roles": [

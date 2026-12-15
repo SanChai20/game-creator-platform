@@ -22,9 +22,11 @@
 // What it may return is what hooks may do (design 12.6): report, stop a step with a reason, add text, draw a card, put
 // text in the message box. It runs with the creator's own rights on this computer, as every confirmed command does.
 import { pathToFileURL } from 'node:url';
-import { readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { readFileSync, writeFileSync, mkdirSync, renameSync, lstatSync } from 'node:fs';
+import { join, dirname, isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
+import { readFolderFile } from './files.mjs';
+import { contentHash } from './plugins.mjs';
 
 export const STATE_MAX = 64 * 1024, MAX_TOOLS = 20, MAX_COMMANDS = 20, MAX_VIEWS = 10;
 /** The events an extension may listen to and the kinds each takes (plugins.mjs HOOK_KINDS has the same). */
@@ -40,12 +42,29 @@ const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 export function readSettings(env = process.env) {
   try { const v = JSON.parse(env.HEARTHCADE_SETTINGS || '{}'); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
 }
+const stateQueues = new Map();
+function serializeStateOp(plugin, fn) {
+  const k = String(plugin || 'plugin');
+  const prev = stateQueues.get(k) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  stateQueues.set(k, next.catch(() => {}));
+  return next;
+}
+
 /** The `hc` a module gets. `send` reports to whoever started this process; `folder` is the game folder. */
 export function makeApi({ plugin, folder, send, settings = readSettings() }) {
   const handlers = new Map(), tools = new Map(), commands = new Map(), views = new Map();
   const stateFile = join(folder || process.cwd(), '.hearthcade', 'plugin-state', `${plugin}.json`);
   const readState = () => { try { return JSON.parse(readFileSync(stateFile, 'utf8')) || {}; } catch { return {}; } };
   const log = (level) => (...a) => send({ type: 'log', level, text: a.map((x) => (typeof x === 'string' ? x : (() => { try { return JSON.stringify(x); } catch { return String(x); } })())).join(' ').slice(0, 2000) });
+  const resolveWorkspaceRel = (relPath) => {
+    const p = String(relPath ?? '').trim();
+    if (p === '' || p === '.' || p === './') return '';
+    if (/[\0\r\n]/.test(p) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(p) || isAbsolute(p) || /^[a-z]:/i.test(p)) {
+      throw new Error('Only paths inside the project folder are allowed (no "..", NUL, or absolute paths).');
+    }
+    return p;
+  };
   const hc = {
     plugin, folder,
     /** The plugin's settings (design 14.3): the account's values, and its secret ones set on this computer. Read only;
@@ -77,15 +96,35 @@ export function makeApi({ plugin, folder, send, settings = readSettings() }) {
       views.set(id, card ?? null);
       send({ type: 'view', id, card: card ?? null });
     },
+    files: {
+      async read(relPath = '') {
+        const cleanPath = resolveWorkspaceRel(relPath);
+        return readFolderFile(folder || process.cwd(), cleanPath, { forPluginUi: true });
+      },
+      async list(relPath = '') {
+        const cleanPath = resolveWorkspaceRel(relPath);
+        const r = await readFolderFile(folder || process.cwd(), cleanPath, { forPluginUi: true });
+        if (r.kind !== 'dir') throw new Error('That path is not a folder.');
+        return r;
+      },
+    },
     state: {
-      async get(key) { const s = readState(); return key === undefined ? s : s[key]; },
+      async get(key) {
+        return serializeStateOp(plugin, async () => {
+          const s = readState();
+          return key === undefined ? s : s[key];
+        });
+      },
       async set(key, value) {
-        const s = readState(); if (value === undefined) delete s[key]; else s[key] = value;
-        const text = JSON.stringify(s);
-        if (text.length > STATE_MAX) throw new Error(`The plugin's state would pass ${STATE_MAX / 1024} KB.`);
-        mkdirSync(dirname(stateFile), { recursive: true });
-        const tmp = `${stateFile}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-        writeFileSync(tmp, text); renameSync(tmp, stateFile);
+        return serializeStateOp(plugin, async () => {
+          const s = readState();
+          if (value === undefined) delete s[key]; else s[key] = value;
+          const text = JSON.stringify(s);
+          if (text.length > STATE_MAX) throw new Error(`The plugin's state would pass ${STATE_MAX / 1024} KB.`);
+          mkdirSync(dirname(stateFile), { recursive: true, mode: 0o700 });
+          const tmp = `${stateFile}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+          writeFileSync(tmp, text, { mode: 0o600 }); renameSync(tmp, stateFile);
+        });
       },
     },
     log: log('info'),
@@ -111,6 +150,12 @@ export async function dispatch(handlers, event, kind, payload) {
 }
 
 async function load(module, api) {
+  if (lstatSync(module).isSymbolicLink()) throw new Error('Extension module is a symbolic link.');
+  const expectedDigest = String(process.env.HEARTHCADE_EXT_DIGEST || '').trim();
+  if (expectedDigest) {
+    const actual = contentHash(readFileSync(module));
+    if (actual !== expectedDigest) throw new Error('Extension module changed after verification (digest mismatch).');
+  }
   const m = await import(pathToFileURL(module).href);
   const activate = typeof m.default === 'function' ? m.default : typeof m.activate === 'function' ? m.activate : null;
   if (!activate) throw new Error('The module exports no function: export default function (hc) { … }.');
@@ -154,8 +199,18 @@ async function main(argv) {
   const send = (m) => { try { process.send?.(m); } catch { /* the bridge is gone */ } };
   const api = makeApi({ plugin, folder, send });
   for (const k of ['log', 'info', 'warn', 'error']) console[k] = api.log(k === 'log' ? 'info' : k);
-  process.on('uncaughtException', (e) => send({ type: 'log', level: 'error', text: String(e?.stack || e).slice(0, 2000) }));
-  process.on('unhandledRejection', (e) => send({ type: 'log', level: 'error', text: String(e?.stack || e).slice(0, 2000) }));
+  let crashing = false;
+  const onFatal = (kind, e) => {
+    const text = String(e?.stack || e?.message || e).slice(0, 2000);
+    send({ type: 'log', level: 'error', text: `[${kind}] ${text}` });
+    send({ type: 'crashed', error: text });
+    if (!crashing) {
+      crashing = true;
+      setTimeout(() => process.exit(1), 25).unref?.();
+    }
+  };
+  process.on('uncaughtException', (e) => onFatal('uncaughtException', e));
+  process.on('unhandledRejection', (e) => onFatal('unhandledRejection', e));
   process.on('disconnect', () => process.exit(0));
   process.on('message', async (m) => {
     if (!m || typeof m !== 'object' || m.id === undefined) return;
@@ -166,6 +221,14 @@ async function main(argv) {
         if (!c) throw new Error(`Unknown command ${m.params?.name}`);
         const r = await c.run(String(m.params?.input || ''));
         return send({ id: m.id, result: { text: typeof r === 'string' ? r.slice(0, 4000) : '' } });
+      }
+      if (m.method === 'tools/list') {
+        return send({ id: m.id, result: { tools: [...api.tools.values()].map(({ execute, ...t }) => t) } });
+      }
+      if (m.method === 'tools/call') {
+        const t = api.tools.get(m.params?.name);
+        if (!t) throw new Error(`Unknown tool ${m.params?.name}`);
+        return send({ id: m.id, result: toolResult(await t.execute(m.params?.arguments || {})) });
       }
       throw new Error(`Unknown method ${m.method}`);
     } catch (e) { send({ id: m.id, error: String(e?.message || e).slice(0, 2000) }); }

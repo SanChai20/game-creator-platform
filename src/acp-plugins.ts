@@ -25,8 +25,9 @@ import { cleanTemplate, type TeamTemplate } from './acp-templates';
 import { isSafeConnectOrigin } from './plugin-ui';
 import type { KeyStore } from './acp-store';
 import {
-  cleanSwitch, cleanColors, cleanSteps, cleanLayout, cleanSettingValue, FEATURES, THEME_COLORS, THEME_STEPS, HEX, RAIL_SECTIONS, SIDE_GROUPS, setSwitch, txt, PERMISSIONS, TXT_LANGS, BUILTIN_PREFIX, THEME_TOKENS, MAX_BRIEFING, MAX_SWITCHES, templateEntry, VIEW_SLOTS, MENU_SLOTS, VIEWS_PER_SLOT, VIEW_MIN_REFRESH, UI_SLOTS, cleanUiHeight,
-  type ViewSlot, type MenuSlot, type PluginLayout, type PluginSetting, type SettingType,
+  cleanSwitch, cleanColors, cleanSteps, cleanLayout, cleanSettingValue, FEATURES, THEME_COLORS, THEME_STEPS, HEX, RAIL_SECTIONS, SIDE_GROUPS, setSwitch, pruneSwitches, txt, PERMISSIONS, TXT_LANGS, BUILTIN_PREFIX, THEME_TOKENS, MAX_BRIEFING, MAX_SWITCHES, templateEntry, VIEW_SLOTS, MENU_SLOTS, VIEWS_PER_SLOT, VIEW_MIN_REFRESH, UI_SLOTS, cleanUiHeight,
+  isValidBridgeSemver, satisfiesBridgeSemver, trustTierOf,
+  type ViewSlot, type MenuSlot, type PluginLayout, type PluginSetting, type SettingType, type TrustTier,
   type Permission, type PendingEntry, type Plugin, type PluginBoard, type PluginBriefing, type PluginCommand, type PluginContributes, type PluginLimits, type PluginRole, type PluginTemplate, type Switch, type Txt, type Checked, type From, type ManifestDiff,
 } from './acp-plugin-core';
 export * from './acp-plugin-core';
@@ -36,6 +37,8 @@ export const PLUGIN_KIND = 'hearthcade-plugin';
 /** The manifest format this understands. Another number is refused whole. */
 export const MANIFEST_V = 1;
 export const MAX_MANIFEST_BYTES = 256 * 1024;
+/** Streaming download limit for remote plugin manifests / archives (16 MiB). */
+export const MAX_PLUGIN_ARCHIVE_BYTES = 16 * 1024 * 1024;
 /** Installed per account, and switched on at once in one folder. */
 export const MAX_PLUGINS = 30;
 /** Ids a plugin cannot take: the platform's own names. */
@@ -74,13 +77,84 @@ function httpsUrl(raw: unknown): string | null {
   if (typeof raw !== 'string' || raw.length > 500) return null;
   try { const u = new URL(raw); return u.protocol === 'https:' && !u.username && !u.password ? u.href : null; } catch { return null; }
 }
-/** A public https address safe for a remote MCP server (rejects loopback, private IPs, userinfo, and non-https). */
+/** A public https address safe for a remote MCP server or plugin source (rejects loopback, private IPs, userinfo, and non-https). */
 export function isSafeRemoteUrl(raw: unknown): string | null {
   if (typeof raw !== 'string' || raw.length > 500) return null;
   let u: URL;
   try { u = new URL(raw); } catch { return null; }
   if (u.protocol !== 'https:' || u.username || u.password) return null;
   return isSafeConnectOrigin(u.origin) ? u.href : null;
+}
+
+/** Reads a Fetch Response stream up to `maxBytes`, aborting immediately if exceeded. */
+export async function readResponseWithCap(res: Response, maxBytes = MAX_PLUGIN_ARCHIVE_BYTES): Promise<Uint8Array> {
+  const lenHeader = res.headers?.get?.('content-length');
+  if (lenHeader && Number(lenHeader) > maxBytes) {
+    try { await res.body?.cancel?.(); } catch { /* ignore */ }
+    throw new Error(`Plugin download exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
+  }
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.byteLength > maxBytes) throw new Error(`Plugin download exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value || !value.byteLength) continue;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      try { await reader.cancel('size_limit'); } catch { /* ignore */ }
+      throw new Error(`Plugin download exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const ch of chunks) { out.set(ch, off); off += ch.byteLength; }
+  return out;
+}
+
+/** Fetches a remote plugin manifest/archive enforcing `isSafeRemoteUrl` on every hop and `MAX_PLUGIN_ARCHIVE_BYTES` streaming cap. */
+export async function fetchRemotePluginSource(
+  rawUrl: unknown,
+  opts: { maxBytes?: number; fetchImpl?: typeof fetch; timeoutMs?: number; maxRedirects?: number } = {},
+): Promise<{ url: string; bytes: Uint8Array }> {
+  let current = isSafeRemoteUrl(rawUrl);
+  if (!current) throw new Error('Plugin source URL must be a public https address.');
+  const fetchFn = opts.fetchImpl || fetch;
+  const maxBytes = opts.maxBytes ?? MAX_PLUGIN_ARCHIVE_BYTES;
+  const maxRedirects = opts.maxRedirects ?? 3;
+  const ac = typeof AbortController !== 'undefined' && opts.timeoutMs ? new AbortController() : null;
+  const timer = ac && opts.timeoutMs ? setTimeout(() => ac.abort(new Error('Plugin download timed out.')), opts.timeoutMs) : null;
+  try {
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+      const res = await fetchFn(current, { redirect: 'manual', ...(ac ? { signal: ac.signal } : {}) });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers?.get?.('location');
+        try { await res.body?.cancel?.(); } catch { /* ignore */ }
+        if (!loc || hop === maxRedirects) throw new Error('Too many redirects fetching plugin source.');
+        let nextHref = '';
+        try { nextHref = new URL(loc, current).href; } catch { nextHref = ''; }
+        const safeNext = isSafeRemoteUrl(nextHref);
+        if (!safeNext) throw new Error('Plugin source redirected to an unsafe address.');
+        current = safeNext;
+        continue;
+      }
+      if (!res.ok) {
+        try { await res.body?.cancel?.(); } catch { /* ignore */ }
+        throw new Error(`Plugin download failed (${res.status}).`);
+      }
+      const bytes = await readResponseWithCap(res, maxBytes);
+      return { url: current, bytes };
+    }
+    throw new Error('Too many redirects fetching plugin source.');
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /** Entries of one kind, as a list: a manifest may write an object keyed by id instead (as mcpServers usually is). */
@@ -135,7 +209,7 @@ function cleanSetting(id: string, x: Record<string, any>): PluginSetting | strin
  * uses a kind it did not ask permission for. Otherwise each entry that is malformed is dropped with a note, and keys it
  * does not know are noted and ignored.
  */
-export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 'local' | 'builtin' | 'dev'; from?: string } = {}): Checked | Fail {
+export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 'local' | 'builtin' | 'dev'; from?: string; bridgeVersion?: string | null; trust?: TrustTier } = {}): Checked | Fail {
   if (!isObj(raw)) return fail('That is not a HearthCade plugin.');
   let size = 0;
   try { size = JSON.stringify(raw).length; } catch { return fail('That is not a HearthCade plugin.'); }
@@ -156,7 +230,7 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
     else notes.push(`Unknown permission "${cleanLine(p, 30)}" ignored.`);
   }
   const c = isObj(raw.contributes) ? raw.contributes : {};
-  for (const k of Object.keys(c)) if (!(KNOWN as readonly string[]).includes(k)) notes.push(`Unknown contribution "${cleanLine(k, 30)}" ignored.`);
+  for (const k of Object.keys(c)) if (!(KNOWN as readonly string[]).includes(k) && k !== 'settingsSchema') notes.push(`Unknown contribution "${cleanLine(k, 30)}" ignored.`);
   const need = (p: Permission, what: string) => (perms.includes(p) ? null : fail(`The plugin brings ${what} but does not ask for the "${p}" permission.`));
 
   const ids = (kind: string, max: number) => {
@@ -288,7 +362,8 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       // which kinds each event takes (acp-bridge/plugins.mjs HOOK_KINDS): a check reports, a gate stops, context adds
       const kind = h.kind ?? 'check';
       if (!HOOK_KINDS[h.on]?.includes(kind)) { notes.push(`Hook "${eid}": "${cleanLine(String(kind), 20)}" hooks do not run on ${typeof h.on === 'string' ? `"${cleanLine(h.on, 30)}"` : 'that event'} and it was left out.`); continue; }
-      pending.push({ kind: 'hooks', name: eid, tier: 3, on: h.on, hook: kind, sig: sig([h.on, h.kind, h.command, h.args, h.timeoutSec]) });
+      const sortedEnv = isObj(h.env) ? Object.entries(h.env).sort(([a], [b]) => a.localeCompare(b)) : [];
+      pending.push({ kind: 'hooks', name: eid, tier: 3, on: h.on, hook: kind, sig: sig([h.on, h.kind, h.command, h.args, h.timeoutSec, sortedEnv]) });
     } }
   { const take = ids('extensions', LIMITS.extensions);
     for (const [, x] of entries(c.extensions)) {
@@ -298,7 +373,30 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
       const mod = typeof x.module === 'string' ? x.module.trim() : '';
       if (!/^\.\/[A-Za-z0-9_./-]{1,200}\.(mjs|js)$/.test(mod) || mod.split('/').includes('..')) { notes.push(`Extension "${cleanLine(x.id, 40)}" must name a module of the plugin's folder, like "./extension.mjs", and was left out.`); continue; }
       const eid = take(x.id); if (!eid) continue;
-      pending.push({ kind: 'extensions', name: eid, tier: 3, sig: sig([mod]) });
+      // static gate & event declarations ([WB-P1-4]): validated against HOOK_KINDS
+      const gates: string[] = [];
+      for (const g of Array.isArray(x.gates) ? x.gates : []) {
+        const ev = typeof g === 'string' ? g.trim() : isObj(g) && typeof g.event === 'string' ? g.event.trim() : '';
+        if (!ev || !HOOK_KINDS[ev]?.includes('gate')) { notes.push(`Extension "${eid}": unknown or non-gate event "${cleanLine(String(ev || g), 40)}" in gates was left out.`); continue; }
+        if (!gates.includes(ev)) gates.push(ev);
+      }
+      const extEvents: string[] = [];
+      for (const evRaw of Array.isArray(x.events) ? x.events : []) {
+        const rawStr = typeof evRaw === 'string' ? evRaw.trim() : '';
+        const [evName, evKind] = rawStr.split(/\s+/);
+        if (!evName || !HOOK_KINDS[evName] || (evKind && !HOOK_KINDS[evName].includes(evKind as 'check' | 'gate' | 'context'))) {
+          notes.push(`Extension "${eid}": unknown event "${cleanLine(rawStr || String(evRaw), 40)}" was left out.`); continue;
+        }
+        const norm = evKind ? `${evName} ${evKind}` : evName;
+        if (!extEvents.includes(norm)) extEvents.push(norm);
+        if (evKind === 'gate' && !gates.includes(evName)) gates.push(evName);
+      }
+      pending.push({
+        kind: 'extensions', name: eid, tier: 3,
+        ...(gates.length ? { gates } : {}),
+        ...(extEvents.length ? { events: extEvents } : {}),
+        sig: sig(gates.length || extEvents.length ? [mod, gates, extEvents] : [mod]),
+      });
     } }
   // pages of the plugin's own (design "plugin UI"): one HTML file of its folder, run in an isolated pane of the page
   // (a sandboxed frame on another site, no network, no account), opened as one of its views. It is code, so each
@@ -376,7 +474,8 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
   }
   const settings: PluginSetting[] = [];
   { const take = ids('settings', LIMITS.settings);
-    for (const [, x] of entries(c.settings)) {
+    const rawSettings = c.settings !== undefined ? c.settings : c.settingsSchema;
+    for (const [, x] of entries(rawSettings)) {
       if (!isObj(x)) continue;
       const eid = take(x.id); if (!eid) continue;
       const s = cleanSetting(eid, x);
@@ -387,12 +486,23 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
   for (const r of roles) r.mcp = r.mcp.filter((m) => pending.some((p) => p.kind === 'mcpServers' && p.name === m));
 
   const now = o.now ?? Date.now();
-  const bridge = isObj(raw.engines) && typeof raw.engines.bridge === 'string' ? cleanLine(raw.engines.bridge, 30) : '';
+  const bridgeRaw = isObj(raw.engines) && typeof raw.engines.bridge === 'string' ? cleanLine(raw.engines.bridge, 30) : '';
+  const bridge = bridgeRaw && isValidBridgeSemver(bridgeRaw) ? bridgeRaw : '';
+  if (bridgeRaw && !bridge) notes.push(`Bridge engine constraint "${bridgeRaw}" is not valid semver and was ignored.`);
+  if (bridge && o.bridgeVersion && !satisfiesBridgeSemver(bridge, o.bridgeVersion)) {
+    return fail(`"${name}" requires bridge ${bridge} (current bridge is ${o.bridgeVersion}).`);
+  }
+  const safeFrom = isSafeRemoteUrl(o.from) || '';
+  if (typeof o.from === 'string' && o.from.trim() && !safeFrom) {
+    notes.push('Source URL was ignored because it is not a public https address.');
+  }
+  const source: Plugin['source'] = o.source === 'local' || o.source === 'builtin' || o.source === 'dev' ? o.source : 'web';
+  const trust: TrustTier = o.trust ?? trustTierOf({ source });
   const plugin: Plugin = {
     v: 1, id, name, description: cleanLine(raw.description, 300), version, author: cleanLine(raw.author, 60), homepage: httpsUrl(raw.homepage) || '',
     bridge: bridge || null, permissions: perms.filter((p) => used(p, { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing }, pending)),
     contributes: { roles, teamTemplates, boardTemplates, limitPresets, commands, briefing, ...(layout ? { layout } : {}), ...(settings.length ? { settings } : {}), ...(features.length ? { features } : {}), ...(menuBar.length ? { menuBar } : {}) }, pending,
-    source: o.source === 'local' || o.source === 'builtin' || o.source === 'dev' ? o.source : 'web', from: httpsUrl(o.from) || '', installedAt: now, updatedAt: now,
+    source, trust, from: safeFrom, installedAt: now, updatedAt: now,
   };
   for (const p of perms) if (!plugin.permissions.includes(p)) notes.push(`The permission "${p}" is not used by anything in the plugin and was dropped.`);
   if (!roles.length && !teamTemplates.length && !boardTemplates.length && !limitPresets.length && !commands.length && !briefing && !layout && !settings.length && !features.length && !pending.length) return fail('The plugin brings nothing the workbench can use.');
@@ -530,14 +640,34 @@ export class PluginStore {
       return true;
     });
   }
-  /** Sets one switch. False when the plugin is not installed, or past MAX_SWITCHES. */
-  setSwitch(s: Switch): Promise<boolean> {
+  /** Sets one switch. Automatically prunes stale switches when approaching MAX_SWITCHES. False when the plugin is not installed, or still past MAX_SWITCHES. */
+  setSwitch(s: Switch, activePlaces?: ReadonlySet<string> | null): Promise<boolean> {
     return this.run(async () => {
       if (!this.isBuiltin(s.plugin) && !(await this.ids()).includes(s.plugin)) return false;
-      const next = setSwitch(await this.sw(), s);
-      if (next.length > MAX_SWITCHES) return false;
+      const { plugins, switches } = await this.allNoLock();
+      let next = setSwitch(switches, s);
+      if (next.length > MAX_SWITCHES) {
+        next = pruneSwitches(next, plugins, activePlaces);
+        if (next.length > MAX_SWITCHES) return false;
+      }
       await this.storage.put('plg-on', next);
       return true;
     });
+  }
+  /** Prunes stale switches for uninstalled plugins, removed entries, or inactive places. Returns number of removed switches. */
+  pruneSwitches(activePlaces?: ReadonlySet<string> | null): Promise<number> {
+    return this.run(async () => {
+      const { plugins, switches } = await this.allNoLock();
+      const next = pruneSwitches(switches, plugins, activePlaces);
+      if (next.length === switches.length) return 0;
+      await this.storage.put('plg-on', next);
+      return switches.length - next.length;
+    });
+  }
+  private async allNoLock(): Promise<{ plugins: Plugin[]; switches: Switch[] }> {
+    const plugins: Plugin[] = [];
+    const own = new Set(this.builtin.map((p) => p.id));
+    for (const id of await this.ids()) { const p = own.has(id) ? null : loadPlugin(await this.storage.get('plg:' + id)); if (p) plugins.push(p); }
+    return { plugins: [...this.builtin, ...plugins], switches: await this.sw() };
   }
 }
