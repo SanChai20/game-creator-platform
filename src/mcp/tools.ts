@@ -2096,8 +2096,17 @@ export function zipBatches(names: string[], sizes: Record<string, number>, cap =
 export async function importZip(env: Env, p: Project, zip: Uint8Array, clean: boolean, ws: string = p.id) {
   const s = await getSettings(env);
   // First read only the zip's directory (nothing is unpacked), so a zip that would not fit is refused before it fills memory.
-  const sizes: Record<string, number> = {};
-  try { unzipSync(zip, { filter: (f) => { sizes[f.name] = f.originalSize; return false; } }); } catch (e) { throw bad(`Not a readable zip file: ${(e as Error).message}`); }
+  // Each directory entry is recorded on its own: two entries with the exact same raw name would otherwise share one size
+  // slot (the last one's), while unpacking allocates every one of them at its own stated size (review 2026-12-15 Z1).
+  const sizes: Record<string, number> = {}, dupes = new Set<string>();
+  try {
+    unzipSync(zip, { filter: (f) => {
+      if (Object.prototype.hasOwnProperty.call(sizes, f.name)) dupes.add(f.name);
+      sizes[f.name] = f.originalSize;
+      return false;
+    } });
+  } catch (e) { throw bad(`Not a readable zip file: ${(e as Error).message}`); }
+  if (dupes.size) throw bad(`The zip lists ${[...dupes].slice(0, 5).join(', ')} more than once. Keep one of each and zip it again.`);
   const { target, skipped, conflicts } = planZip(Object.keys(sizes));
   if (conflicts.length) throw bad(`The zip has more than one file for ${conflicts.slice(0, 5).join(', ')}${conflicts.length > 5 ? ` and ${conflicts.length - 5} more` : ''}. Keep one of each and zip it again.`);
   const existing = await listFiles(env, ws), incoming = new Set(target.values());
@@ -2113,7 +2122,17 @@ export async function importZip(env: Env, p: Project, zip: Uint8Array, clean: bo
   for (const batch of zipBatches([...target.keys()], sizes)) {
     const want = new Set(batch);
     let entries: Record<string, Uint8Array>;
-    try { entries = unzipSync(zip, { filter: (f) => want.has(f.name) }); } catch (e) { throw bad(`Not a readable zip file: ${(e as Error).message}`); }
+    // each planned entry is unpacked once, at the size the storage check counted: an entry seen twice, or with another
+    // stated size, stops the upload before it is allocated
+    const taken = new Set<string>();
+    try {
+      entries = unzipSync(zip, { filter: (f) => {
+        if (!want.has(f.name)) return false;
+        if (taken.has(f.name) || f.originalSize !== sizes[f.name]) throw new Error(`${f.name} is listed more than once`);
+        taken.add(f.name);
+        return true;
+      } });
+    } catch (e) { throw bad(`Not a readable zip file: ${(e as Error).message}`); }
     // the directory's sizes are the zip's own claim, which the storage check above relied on: each file must unpack to
     // exactly its stated size, or the upload stops there (what was written before it is listed)
     for (const n of batch) {
