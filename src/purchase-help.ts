@@ -239,7 +239,7 @@ export async function creatorRefund(env: Env, s: RefundSettings, creatorId: stri
   // other's share still in the balance. The lease covers the check and the request's claim, so the second one sees the
   // first as in flight; one that cannot take it is asked to try again, nothing is sent.
   const lease = await acquire(env, `creator-refund:${creatorId}`, 60000);
-  if (!lease) throw new AppError(409, 'Another refund is being processed. Try again in a moment.', 'refund_in_progress');
+  if (!lease) throw new AppError(409, 'This refund is already being processed.', 'refund_in_progress');
   try { return await creatorRefundLocked(env, s, creatorId, c, p, text, pay, origin, actorId); }
   finally { await release(env, lease).catch(() => 0); }
 }
