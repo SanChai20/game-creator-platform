@@ -390,3 +390,34 @@ test('Z8: creator refunds, platform refunds and Stripe Dashboard refunds do not 
   assert.equal(await run(['creator', 'admin', null]), null, 'a creator refund, a platform refund and a Dashboard refund (no request) are not the buyer\'s');
   assert.equal(await run(['buyer', 'buyer']), 'frequent', 'the buyer\'s own refunds still count');
 });
+
+// ---- Z9: a member who wrote to a branch cannot approve it, and a merge switch alone cannot skip review ----
+test('Z9: pushing to someone else\'s branch makes you one of its authors; your approval does not count, and fewer approvals need the owner', async () => {
+  const CL = await import('../src/collab.ts');
+  const { normPerms } = await import('../src/collab-core.ts');
+  const DB = d1(), env = { DB };
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_o', 'o@x.test', 'Owner', '', 'user', 'active', 0), ('u_x', 'x@x.test', 'X', '', 'user', 'active', 0), ('u_m', 'm@x.test', 'M', '', 'user', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, created_at, updated_at) VALUES ('g1', 'u_o', 'g', 'G', 'live', 0, 0)");
+  DB.sql.exec(`INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES ('g1', 'u_x', 'member', '{"dev":2}', 'u_o', 0, 0), ('g1', 'u_m', 'member', '{"dev":2,"merge":true}', 'u_o', 0, 0)`);
+  DB.sql.exec("INSERT INTO versions (project_id, n, manifest, status, created_at, branch) VALUES ('g1', 1, '{}', 'verified', 0, 'br1')");
+  DB.sql.exec("INSERT INTO branches (id, project_id, name, created_by, base_version, head_version, ws_base, status, created_at, updated_at) VALUES ('br1', 'g1', 'feat', 'u_x', NULL, 1, NULL, 'open', 0, 0)");
+  DB.sql.exec("INSERT INTO change_requests (id, project_id, number, branch_id, title, body, author_id, actor, status, created_at, updated_at) VALUES ('cr1', 'g1', 1, 'br1', 'Feat', '', 'u_x', 'console', 'open', 0, 0)");
+  const p = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+  const M = { kind: 'member', perms: normPerms({ dev: 2, merge: true }) }, userM = { id: 'u_m', name: 'M' };
+  // M writes X's branch, then tries to approve X's change request
+  await CL.target(env, p, M, 'feat', 'write', 'u_m');
+  assert.deepEqual(JSON.parse(DB.sql.prepare("SELECT pushers FROM branches WHERE id = 'br1'").get().pushers), ['u_m']);
+  await assert.rejects(CL.review(env, userM, M, p, 1, 'approve', ''), (e) => e.status === 403 && /wrote to this branch/.test(e.message));
+  // an approval already on record from M (made before this rule) counts for nothing
+  DB.sql.exec("INSERT INTO change_reviews (id, change_id, project_id, user_id, actor, verdict, body, version, created_at) VALUES ('rv1', 'cr1', 'g1', 'u_m', 'console', 'approve', '', 1, 1)");
+  const st = await CL.mergeStateOf(env, p, DB.sql.prepare("SELECT * FROM change_requests WHERE id = 'cr1'").get());
+  assert.deepEqual(st.m.approvals, [], 'a branch writer\'s approval does not count');
+  assert.equal(st.prot0.required_approvals, 1);
+  // only the owner could review now: M cannot merge on their own
+  await assert.rejects(CL.mergeChange(env, userM, M, p, 1, { origin: 'https://creator.hearthcade.test', enqueue: async () => 0 }), (e) => e.status === 409 && /not_mergeable/.test(e.code) && /approval/.test(e.message));
+  assert.equal(DB.sql.prepare("SELECT status FROM change_requests WHERE id = 'cr1'").get().status, 'open', 'the claim is given back');
+  // the owner's approval counts
+  await CL.review(env, { id: 'u_o', name: 'Owner' }, { kind: 'owner', perms: normPerms({ dev: 2, merge: true }) }, p, 1, 'approve', '');
+  const st2 = await CL.mergeStateOf(env, p, DB.sql.prepare("SELECT * FROM change_requests WHERE id = 'cr1'").get());
+  assert.deepEqual(st2.m.approvals, ['u_o']);
+});

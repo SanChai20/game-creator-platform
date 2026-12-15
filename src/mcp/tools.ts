@@ -287,7 +287,7 @@ async function fresh(c: ToolCtx, id: string): Promise<Project> { return (await g
 // the caller's access, recorded by scopedProject for this call; never assumed (a project not looked up has no access)
 const roleIn = (c: ToolCtx, p: Project): Access => { const a = c.access?.get(p.id); if (!a) throw forbidden('No access recorded for this project.'); return a; };
 /** The workspace a call names with its branch argument (main when omitted), checked for this caller's role. */
-const wsTarget = (c: ToolCtx, p: Project, branch: unknown, mode: 'read' | 'write'): Promise<Target> => target(c.env, p, roleIn(c, p), branch, mode);
+const wsTarget = (c: ToolCtx, p: Project, branch: unknown, mode: 'read' | 'write'): Promise<Target> => target(c.env, p, roleIn(c, p), branch, mode, c.user.id);
 /** The newest version on a target's line of history and the version its workspace is based on. */
 async function lineOf(c: ToolCtx, p: Project, t: Target) {
   const newest = t.branch ? (t.branch.head_version ?? 0) : await mainHead(c.env, p.id);
