@@ -2633,7 +2633,7 @@ async function restoreCreatorFee(env: Env, paymentIntent: string, disputeId?: st
  */
 async function syncPayment(env: Env, paymentIntent: string): Promise<void> {
   const list = await stripe<{ data: any[] }>(env, 'GET', '/checkout/sessions', { payment_intent: paymentIntent, limit: 1 });
-  if (list.data[0]) await applySession(env, list.data[0]);
+  if (list.data[0]) await applySession(env, list.data[0], false);
 }
 
 /**
@@ -2775,7 +2775,7 @@ async function sellerBarred(env: Env, ownerId: string): Promise<boolean> {
  * refund events can arrive before checkout.session.completed, and then found no sale to apply to. They are kept in
  * stripe_refunds, so the sale recorded now is brought in line with them without waiting for another event.
  */
-async function applySession(env: Env, session: any): Promise<string> {
+async function applySession(env: Env, session: any, replayPending = true): Promise<string> {
   const out = await recordSession(env, session);
   const pi = typeof session?.payment_intent === 'string' ? session.payment_intent : session?.payment_intent?.id || null;
   if (pi && ['game', 'gift', 'skill', 'creator_fee'].includes(out) && await env.DB.prepare('SELECT 1 FROM stripe_refunds WHERE payment_intent = ?').bind(pi).first()) {
@@ -2785,6 +2785,16 @@ async function applySession(env: Env, session: any): Promise<string> {
     } else {
       await env.DB.prepare('UPDATE stripe_refunds SET purchase_id = (SELECT id FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT id FROM skill_purchases WHERE payment_intent = ?1 LIMIT 1) WHERE payment_intent = ?1 AND purchase_id IS NULL').bind(pi).run();
       await settleStripeRefunds(env, pi);
+    }
+  }
+  if (replayPending && pi && ['game', 'gift', 'skill', 'creator_fee'].includes(out)) {
+    const pendingEvs = (await env.DB.prepare(
+      "SELECT id FROM stripe_events WHERE processed_at IS NULL AND failed_at IS NULL AND type IN ('charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed', 'charge.dispute.funds_withdrawn', 'charge.dispute.funds_reinstated', 'radar.early_fraud_warning.created') AND received_at > ? ORDER BY received_at LIMIT 10"
+    ).bind(now() - 600_000).all<{ id: string }>()).results;
+    for (const evRow of pendingEvs) {
+      const ev = await stripe<any>(env, 'GET', `/events/${encodeURIComponent(evRow.id)}`).catch(() => null);
+      const evPi = typeof ev?.data?.object?.payment_intent === 'string' ? ev.data.object.payment_intent : ev?.data?.object?.payment_intent?.id || null;
+      if (ev && evPi === pi) await processStripeEvent(env, ev).catch(() => {});
     }
   }
   return out;
@@ -3042,7 +3052,16 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
       }
     }
     if (r === 'none') {
-      // not a sale: a creator license payment
+      // not a sale: a creator license payment (or an out-of-order dispute before checkout.session.completed landed)
+      const known = await env.DB.prepare(
+        "SELECT 1 FROM payments WHERE kind = 'creator_fee' AND payment_intent = ?1 UNION ALL SELECT 1 FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT 1 FROM skill_purchases WHERE payment_intent = ?1 LIMIT 1"
+      ).bind(pi).first();
+      if (!known) {
+        const evAt = Number(event?.created || 0) * 1000;
+        if (evAt > 0 && now() - evAt < 600_000) {
+          throw new AppError(502, 'The payment service could not complete this request. Try again.', 'stripe_unknown');
+        }
+      }
       if (d.status === 'won' || d.status === 'warning_closed') await restoreCreatorFee(env, pi, d.id);
       else if (d.status === 'lost') await revokeCreatorFee(env, pi, 'disputed', d.id);
     }
@@ -3061,6 +3080,17 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
       // not a sale: a creator license paid with a card its bank now calls fraudulent goes to an admin (audit A-20)
       const lic = await env.DB.prepare("SELECT id, user_id, amount_cents FROM payments WHERE payment_intent = ? AND kind = 'creator_fee' AND status = 'paid'").bind(pi).first<{ id: string; user_id: string; amount_cents: number }>();
       if (lic) await moneyAlertMail(env, 'early fraud warning on a creator license', [`License payment ${lic.id} (${pi}) of account ${lic.user_id}, ${lic.amount_cents}p: the card's bank reported it as fraud (${String(o.id || 'efw')}).`, 'Decide whether to refund it and end the license before a dispute arrives.']).catch(() => 0);
+      else {
+        const known = await env.DB.prepare(
+          "SELECT 1 FROM payments WHERE kind = 'creator_fee' AND payment_intent = ?1 UNION ALL SELECT 1 FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT 1 FROM skill_purchases WHERE payment_intent = ?1 LIMIT 1"
+        ).bind(pi).first();
+        if (!known) {
+          const evAt = Number(event?.created || 0) * 1000;
+          if (evAt > 0 && now() - evAt < 600_000) {
+            throw new AppError(502, 'The payment service could not complete this request. Try again.', 'stripe_unknown');
+          }
+        }
+      }
     }
   } else if (event.type === 'payment_intent.payment_failed' && o?.object === 'payment_intent') {
     // a failed card attempt counts against its buyer for card testing (many cards or failures from one buyer)
