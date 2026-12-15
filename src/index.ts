@@ -95,6 +95,7 @@ import { acpApi, acpCleanupStmts, acpMachine, acpRegistry, BRIDGE_FILE, retryAcp
 import { serveInstaller } from '../acp-bridge/install/fill.mjs';
 export { GameRoom } from './room';
 export { Matchmaker } from './matchmaker';
+export { SharedMatch } from './shared-match';
 export { BotFleet } from './bots';
 export { Pipeline } from './pipeline';
 import { reconcilePipelineJobs } from './pipeline';

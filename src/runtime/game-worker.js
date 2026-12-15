@@ -712,8 +712,8 @@ export async function verifyTicket(ticket, env) {
 async function matchRoute(request, env, url) {
   const json = (status, error, code) => Response.json({ error, code }, { status, headers: { 'cache-control': 'no-store' } });
   if (I.hGet(request.headers, 'upgrade') !== 'websocket') return json(426, 'Expected a WebSocket.', 'upgrade_required');
-  const userMatch = await getUserMatch();
-  if (!userMatch) return json(404, 'This game has no server/match.js.', 'no_match_code');
+  // on the shared host the match code runs in the platform's match object (env.MATCH.remote), not in this isolate
+  if (!(env.MATCH && env.MATCH.remote) && !(await getUserMatch())) return json(404, 'This game has no server/match.js.', 'no_match_code');
   if (!env.MATCH) return json(501, 'Server-run matches are not available for this deployment. Deploy the game again (deploy_preview) on a platform with matches enabled.', 'matches_unavailable');
   const p = await verifyTicket(I.spGet(url.searchParams, 't'), env);
   if (!p) return json(401, 'The match ticket is not valid or has expired. Find a match again.', 'bad_ticket');

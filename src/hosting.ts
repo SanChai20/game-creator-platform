@@ -48,8 +48,9 @@ export function parseHostId(id: string | null | undefined): HostRef {
 
 /** Where a game with server-run matches lives while the configured host is "shared": a standard Worker on its own
     route under GAME_HOST (a Durable Object class per match needs a script of its own). Any other host keeps all games. */
-export function matchHostId(env: HostEnv): string {
-  if (hostKind(env) !== 'shared') return hostId(env);
+export function matchHostId(env: HostEnv & { SHARED_MATCH?: unknown }): string {
+  // with the platform's SharedMatch (src/shared-match.ts), matches run on the shared host like everything else
+  if (hostKind(env) !== 'shared' || env.SHARED_MATCH) return hostId(env);
   return gameHostName(env) && env.GAME_ZONE_ID ? `workers:${gameHostName(env)}` : 'workers';
 }
 
