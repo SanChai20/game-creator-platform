@@ -1813,7 +1813,7 @@ async function fundGate(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): P
     return 'prefund_hold';
   }
   if (!s.payout_reserve_floor_set) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'reserve_floor_unset' }); return 'reserve_floor_unset'; }
-  const claimed = await claimedCash(env, p.id);
+  const claimed = await claimedCash(env, p.id) + await olderWaiting(env, p);
   const floor = Math.max(0, s.payout_reserve_floor_cents) + await disputeExposure(env, s);
   if ((await api.gbpBalance()) - floor - claimed < (cur.source_debit_pence || p.source_debit_pence || p.net_pence)) {
     await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'insufficient_cash' });
@@ -1832,6 +1832,15 @@ async function fundGate(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): P
 async function claimedCash(env: Env, exceptId: string): Promise<number> {
   return (await env.DB.prepare(`SELECT COALESCE(SUM(source_debit_pence), 0) AS n FROM payouts WHERE status IN ('funding', 'unknown') AND funded_at IS NULL AND id != ?
       AND (hold_reason IS NULL OR hold_reason LIKE 'fund_created:%' OR hold_reason IN ('fund_unknown', 'create_unknown'))`).bind(exceptId).first<{ n: number }>())?.n || 0;
+}
+
+/** Cash kept for older withdrawals that wait only for cash (or are authorised and not yet tried): a funding reached out
+ *  of order (a webhook, a retry after a refused or unknown funding, an admin re-run) goes only if the cash also covers
+ *  every older one, so the oldest-first order holds however a funding is reached (review 2026-12-15). */
+async function olderWaiting(env: Env, p: PayoutRow): Promise<number> {
+  return (await env.DB.prepare(`SELECT COALESCE(SUM(COALESCE(source_debit_pence, net_pence)), 0) AS n FROM payouts WHERE id != ?1 AND funded_at IS NULL
+      AND (requested_at < ?2 OR (requested_at = ?2 AND id < ?1))
+      AND (status = 'authorized' OR (status IN ('funding', 'held') AND hold_reason IN ${CASH_WAITS}))`).bind(p.id, p.requested_at || 0).first<{ n: number }>())?.n || 0;
 }
 
 async function lastGate(env: Env, s: RunSettings, p: PayoutRow): Promise<string | null> {
