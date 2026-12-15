@@ -30,12 +30,30 @@ import { parseFunnel } from './events.js';
 import { apiFindings, deviceIssues, syntaxFindings } from './device-checks.js';
 import { inlineCode, resolveRef, scanHtml, scriptKind } from './html-scan.js';
 import { bytesOf, isDebugMap, isSourceMapText, MAX_SCAN_FILE, OTHER_MAP, planPlayerCopies, textKind, wantsMinify } from './player-build.js';
-import { buildCompat, type Compat, type CompatIssue } from '../web/src/compat';
-import { buildControls, type TouchControls } from '../web/src/touch-controls';
-import { buildMeta, genreTags, genresOf, normGenre, GENRES, type Genre, type MetaIssue, type MetaRecord } from '../web/src/gamemeta';
+import {
+  buildCompat,
+  buildControls,
+  buildMeta,
+  genreTags,
+  genresOf,
+  normGenre,
+  GENRES,
+  listingLangCode,
+  parseListings,
+  MAX_TAGS,
+  normalizeStoredTags,
+  parseTags,
+  TAG_GROUPS,
+  tagsOnly,
+  type Compat,
+  type CompatIssue,
+  type TouchControls,
+  type Genre,
+  type MetaIssue,
+  type MetaRecord,
+  type TagIssue,
+} from './contracts/game';
 import { hasDesignedCover, mergeListingText } from './listing';
-import { listingLangCode, parseListings } from '../web/src/languages';
-import { MAX_TAGS, normalizeStoredTags, parseTags, TAG_GROUPS, tagsOnly, type TagIssue } from '../web/src/tags';
 
 export const wsKey = (pid: string, path: string) => `ws/${pid}/${path}`;
 export const wsStageKey = (pid: string, path: string, token = rid(12)) => `ws/${pid}/.obj/${token}/${path}`;
@@ -890,10 +908,10 @@ export function publicVersion(v: Version, origin: string) {
  * A version's compatibility record. Versions deployed before requirements existed get theirs detected from their frozen
  * files the first time anyone asks, and stored, so every live game has a Compatibility section.
  */
-export async function ensureCompat(env: Env, v: Version): Promise<Compat> { return (await ensureVersionMeta(env, v)).compat; }
+export async function ensureCompat(env: Env, v: Version, opts: { persist?: boolean } = {}): Promise<Compat> { return (await ensureVersionMeta(env, v, opts)).compat; }
 
 /** A version's compatibility and metadata records, detected from its frozen files and stored the first time anyone asks. */
-export async function ensureVersionMeta(env: Env, v: Version): Promise<{ compat: Compat; meta: MetaRecord; controls: TouchControls }> {
+export async function ensureVersionMeta(env: Env, v: Version, opts: { persist?: boolean } = {}): Promise<{ compat: Compat; meta: MetaRecord; controls: TouchControls }> {
   const m = parseJson<Manifest>(v.manifest, {} as Manifest);
   if (m.compat?.v === 1 && m.meta?.v === 1 && m.controls?.v === 1) return { compat: m.compat, meta: m.meta, controls: m.controls };
   const files = parseJson<{ path: string; size: number }[]>(v.files, []), texts = new Map<string, string>();
@@ -909,6 +927,8 @@ export async function ensureVersionMeta(env: Env, v: Version): Promise<{ compat:
   const compat = m.compat?.v === 1 ? m.compat : buildCompat(raw.requirements, { texts, paths, bareImports, orientation: typeof m.orientation === 'string' ? m.orientation : undefined }, v.bytes).compat;
   const meta = m.meta?.v === 1 ? m.meta : buildMeta(raw, texts, paths).record;
   const controls = m.controls?.v === 1 ? m.controls : buildControls({ texts, declared: raw.controls, declaredInput: compat.declared ? compat.requirements.input : null }).controls;
-  await env.DB.prepare('UPDATE versions SET manifest = ? WHERE project_id = ? AND n = ?').bind(JSON.stringify({ ...m, compat, meta, controls }), v.project_id, v.n).run();
+  if (opts.persist !== false) {
+    await env.DB.prepare('UPDATE versions SET manifest = ? WHERE project_id = ? AND n = ?').bind(JSON.stringify({ ...m, compat, meta, controls }), v.project_id, v.n).run();
+  }
   return { compat, meta, controls };
 }

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const E = await import('../src/earnings.ts');
@@ -251,7 +252,7 @@ test('R18: migration numbers are unique from 0102 on (the three historic pairs s
 });
 
 test('R22: the refused admin sign-in log masks the address', () => {
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const api = readApiSources();
   const line = api.split('\n').find((l) => l.includes("event: 'admin_login_refused'"));
   assert.match(line, /email: email\.replace\(\/\^\(\.\)\[\^@\]\*\/, '\$1\*\*\*'\)/);
   assert.equal('alice@example.com'.replace(/^(.)[^@]*/, '$1***'), 'a***@example.com');

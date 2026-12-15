@@ -242,7 +242,7 @@ test('deleting an account deletes its conversations', () => {
 test('audit R19: every page the assistants read is a route the platform serves (no tool that can only 404)', async () => {
   const { readFileSync, readdirSync } = await import('node:fs');
   const files = (dir) => readdirSync(new URL(dir, import.meta.url)).filter((f) => f.endsWith('.ts')).map((f) => readFileSync(new URL(dir + f, import.meta.url), 'utf8'));
-  const src = [...files('../src/'), ...files('../src/routes/')].join('\n');
+  const src = [...files('../src/'), ...files('../src/routes/'), ...files('../src/routes/api/')].join('\n');
   const gets = new Set([...src.matchAll(/\.get\('([^']+)'/g)].map((m) => m[1]));
   const mounts = ['/api', ...[...src.matchAll(/app\.route\('([^']+)'/g)].map((m) => m[1])];
   const missing = [];

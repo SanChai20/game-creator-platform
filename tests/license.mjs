@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const { licenseOf, withLicense, licenseFromGrants, grantLicense, bookLicenseChange, bookLicenseRefunds, followLicenseRefunds, revokeLicense, syncLicense, currentLicense, offers, offersText } = await import('../src/license.ts');
@@ -243,11 +244,11 @@ test('R03: a grant refunded the old all-at-once way is never given back by a lat
 });
 
 test('R03: every refund event (created, updated, failed) and charge.refunded settle a license; a duplicate is not marked refunded up front', () => {
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
-  const branch = api.slice(api.indexOf("event.type === 'refund.created'"), api.indexOf("charge\\.dispute"));
+  const api = readApiSources();
+  const branch = api.slice(api.indexOf("event.type === 'refund.created'"), api.indexOf('charge\\.dispute'));
   assert.match(branch, /syncRefund\(env, o\)[\s\S]*settleLicenseRefunds\(env, pi\)/);
   const charge = api.slice(api.indexOf("event.type === 'charge.refunded'"), api.indexOf("event.type === 'refund.created'"));
-  assert.match(charge, /settleLicenseRefunds\(env, pi/);
+  assert.match(charge, /settleLicenseRefunds\(\s*env,\s*pi/);
   const dup = api.slice(api.indexOf("if (r === 'already_licensed')"), api.indexOf("return 'duplicate_refunded'"));
   assert.doesNotMatch(dup, /'refunded', \?/, 'the duplicate record is not written as refunded');
   assert.doesNotMatch(dup, /'license_refund', lines/, 'its refund is booked from Stripe, not up front');

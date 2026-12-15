@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const E = await import('../src/earnings.ts');
@@ -1144,12 +1145,12 @@ test('R14: an admin, a creator or a takedown cannot refund a sale in a formal di
 });
 
 test('R14: a checkout recorded after its refunds were reported applies them at once', () => {
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const api = readApiSources();
   const fn = api.slice(api.indexOf('async function applySession('), api.indexOf('async function recordSession('));
   assert.match(fn, /recordSession\(env, session\)/);
   assert.match(fn, /SELECT 1 FROM stripe_refunds WHERE payment_intent = \?/);
   assert.match(fn, /settleStripeRefunds\(env, pi\)/);
-  assert.match(fn, /followLicenseRefunds\(env, pay, pi/);
+  assert.match(fn, /followLicenseRefunds\(\s*env,\s*pay,\s*pi/);
 });
 
 test('R13: only a bank transfer credit (channel TRANSFER) can be a Stripe payout; a card top-up or a credit without a channel never is', async () => {
@@ -1382,8 +1383,8 @@ test('D1 regression: disputeWon / disputeLost with long real-format dref and pur
   assert.match(earningsSrc, /instr\(entry, \?\) = 1/);
   assert.match(earningsSrc, /instr\(kind, \?\) = 1/);
 
-  for (const rel of ['../src/mcp/tools.ts', '../src/routes/api.ts']) {
-    const fileSrc = readFileSync(new URL(rel, import.meta.url), 'utf8');
+  for (const rel of ['../src/mcp/tools.ts', 'api']) {
+    const fileSrc = rel === 'api' ? readApiSources() : readFileSync(new URL(rel, import.meta.url), 'utf8');
     assert.doesNotMatch(fileSrc, /listing_i18n\s+LIKE\b/i);
     assert.match(fileSrc, /instr\(listing_i18n,\s*\?\)\s*>\s*0/);
   }

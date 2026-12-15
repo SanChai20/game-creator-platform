@@ -3,8 +3,7 @@
 // cover without reading the version, and the play endpoint asks the player to confirm before signing a session.
 import type { Env, Project, Version } from './env';
 import { ensureVersionMeta, getVersion } from './projects';
-import { matureOf } from '../web/src/gamemeta';
-import { platformLangsOf } from '../web/src/languages';
+import { matureOf, platformLangsOf } from './contracts/game';
 
 /** The age rating and the adults-only categories of one version. */
 export async function matureOfVersion(env: Env, v: Version): Promise<{ age: number | null; mature: string; langs: string }> {

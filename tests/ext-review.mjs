@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const E = await import('../src/earnings.ts');
@@ -140,21 +141,21 @@ test('a duplicate payment given back is refunded only when Stripe says so; a pen
   assert.equal(env.DB.sql.prepare("SELECT refunded_at FROM purchases WHERE id = 'pur_dup'").get().refunded_at, null);
   await R.syncRefund(env, { id: 're_dup', object: 'refund', status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_2' });
   assert.ok(env.DB.sql.prepare("SELECT refunded_at FROM purchases WHERE id = 'pur_dup'").get().refunded_at > 0);
-  const api = src('routes/api.ts');
+  const api = readApiSources();
   assert.match(api, /const doneAt = pi \? await giveBackDuplicate\(env, pi, session, m\.user_id\) : null;/, 'every duplicate records its refund');
   assert.doesNotMatch(api, /await refundDuplicate\(env, pi, session\.id\);\n/, 'no duplicate is marked refunded without its refund recorded');
 });
 
 test('two checkouts for the same item at once: the second waits for the first instead of opening a second session', () => {
-  const api = src('routes/api.ts');
-  const body = api.slice(api.indexOf('async function checkout('), api.indexOf("api.get('/license'"));
+  const api = readApiSources();
+  const body = api.slice(api.indexOf('async function checkout('), api.indexOf('export async function blockedRefund('));
   assert.match(body, /await acquire\(c\.env, `checkout:\$\{u\.id\}:\$\{saleKind\}:/);
   assert.ok(body.indexOf('await acquire(') < body.indexOf('const prev ='), 'the lease is taken before the open session is looked up');
-  assert.match(body, /finally \{ await release\(c\.env, slot\)/);
+  assert.match(body, /finally\s*\{\s*await release\(c\.env, slot\)/);
 });
 
 test('a seller confirmed as a sanctions match: nothing more is sold, and a payment that arrives late is refunded, not fulfilled', () => {
-  const api = src('routes/api.ts');
+  const api = readApiSources();
   assert.match(api, /COALESCE\(pp\.sanctions_status, ''\) != 'blocked'\) AS payout_ready/, 'checkout refuses the seller');
   const b = api.slice(api.indexOf('async function blockedRefund('), api.indexOf('async function applySession('));
   assert.match(b, /await sellerBarred\(env, order\.owner_id\)/);
@@ -432,8 +433,8 @@ test('a paid game does not go live (or come back) without the tax form; checkout
   const gate = src('release-gate.ts');
   assert.match(gate, /id: 'seller'.*modes: \['publish', 'rollback', 'restore'\], waivable: false/);
   assert.match(gate, /p\.price_cents > 0 \? await sellerBlock\(env, p\.owner_id\) : null/);
-  const api = src('routes/api.ts');
-  assert.match(api, /o\.status === 'active' && !!o\.payout_ready && !saleStopped\(o\.hidden_reason, o\.finding_level\) && !\(await sellerBlock\(env, o\.owner_id\)\)/);
+  const api = readApiSources();
+  assert.match(api, /o\.status === 'active' &&\s*!!o\.payout_ready &&\s*!saleStopped\(o\.hidden_reason, o\.finding_level\) &&\s*!\(await sellerBlock\(env, o\.owner_id\)\)/);
   // a suspended creator: no new checkout opens (sellerOf), but a late payment of one already open is fulfilled; only a
   // sanctions match or an L4 finding gives it back
   assert.match(api, /async function sellerBarred[\s\S]{0,300}sanctions_status = 'blocked'[\s\S]{0,120}finding_level >= 4/);
@@ -448,10 +449,10 @@ test('a creator may take a bought game offline: it stops being sold, and its buy
   env.DB.sql.exec("UPDATE projects SET live_version = 1");
   await TD.takeOffline(env, game(), 'console');
   assert.deepEqual([game().status, game().owners_only], ['offline', 1], 'bought: buyers keep it');
-  const api = src('routes/api.ts');
+  const api = readApiSources();
   assert.match(api, /async function ownersOnly[\s\S]{0,200}p\.status === 'offline' && !!p\.owners_only && !!p\.live_version && !p\.copyright_hold && !!u && \(u\.id === p\.owner_id \|\| u\.role === 'admin' \|\| await owns\(env, u\.id, p\.id\)\)/);
-  assert.match(api, /if \(!p\.live_version \|\| \(p\.status !== 'live' && !\(await ownersOnly\(c\.env, p, c\.get\('user'\)\)\)\)\) throw new AppError\(409, 'This game is offline\.'/);
-  assert.match(api, /api\.post\('\/games\/:slug\/buy'[\s\S]{0,200}if \(p\.status !== 'live'\) throw new AppError\(409, 'This game is offline\.'/, 'buying stays closed');
+  assert.match(api, /if \(!p\.live_version \|\| \(p\.status !== 'live' && !\(await ownersOnly\(c\.env, p, c\.get\('user'\)\)\)\)\)[\s\S]{0,20}throw new AppError\(409, 'This game is offline\.'/);
+  assert.match(api, /api\.post\('\/games\/:slug\/buy'[\s\S]{0,250}if \(p\.status !== 'live'\) throw new AppError\(409, 'This game is offline\.'/, 'buying stays closed');
   assert.match(src('deploy.ts'), /\(p\.status = 'live' OR \(p\.status = 'offline' AND p\.owners_only = 1\)\)/);
   assert.match(src('copyright.ts'), /owners_only = 0[\s\S]{0,300}p\.status === 'offline' && p\.owners_only\)\) await undeployGame/);
   // nobody bought it: taken down

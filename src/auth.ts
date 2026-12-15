@@ -55,12 +55,10 @@ export function sessionCookies(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN'
 
 /** A new sign-in for this browser. `method` is how it proved who it is (an email code, the sign-up link, a passkey); the
     proof counts as fresh for a few minutes, so sensitive changes right after signing in need no second proof. */
-async function insertSession(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email', ttlMs = SESSION_DAYS * 86400000, site: Site | 'app' = 'app'): Promise<string> {
+async function insertSession(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email', ttlMs = SESSION_DAYS * 86400000, site: Site | 'app' = 'app', mfaUsed: boolean = (method === 'passkey')): Promise<string> {
   const t = token(32), at = now();
   const sessionSite = site === 'admin' ? 'admin' : 'app';
-  // a passkey, or a sign-in that passed the two-factor challenge (every sign-in of an account with it on does), is a
-  // second factor: requireMfa accepts it for ten minutes (payments v7.5 §3.2)
-  const mfa = method === 'passkey' || !!(await env.DB.prepare('SELECT totp_enabled_at FROM users WHERE id = ?').bind(userId).first<{ totp_enabled_at: number | null }>())?.totp_enabled_at;
+  const mfa = Boolean(mfaUsed) || method === 'passkey';
   await env.DB.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at, ua, confirmed_at, method, mfa_at, ip_hash, site) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .bind(await sha256(t), userId, at, at + ttlMs, (req.headers.get('user-agent') || '').slice(0, 200), at, method, mfa ? at : null, await ipHash(env, req), sessionSite).run();
   // where the sign-in came from, kept 180 days for the creator risk model (src/risk.ts); never blocks a sign-in
@@ -74,12 +72,12 @@ export async function ipHash(env: Pick<Env, 'SESSION_SECRET'>, req: Request): Pr
   const ip = req.headers.get('cf-connecting-ip')?.trim();
   return ip ? (await sha256(`ip:${env.SESSION_SECRET || ''}:${netOf(ip)}`)).slice(0, 32) : null;
 }
-export async function createSession(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email'): Promise<string> {
-  return sessionCookie(req, await insertSession(env, req, userId, method), SESSION_DAYS * 86400);
+export async function createSession(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email', mfaUsed: boolean = (method === 'passkey')): Promise<string> {
+  return sessionCookie(req, await insertSession(env, req, userId, method, SESSION_DAYS * 86400000, 'app', mfaUsed), SESSION_DAYS * 86400);
 }
-export async function createSessionCookies(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email', site?: Site): Promise<string[]> {
+export async function createSessionCookies(env: Env, req: Request, userId: string, method: 'email' | 'link' | 'passkey' = 'email', site?: Site, mfaUsed: boolean = (method === 'passkey')): Promise<string[]> {
   const ttlS = site === 'admin' ? ADMIN_SESSION_HOURS * 3600 : SESSION_DAYS * 86400;
-  return sessionCookies(env, req, await insertSession(env, req, userId, method, ttlS * 1000, site), ttlS, site);
+  return sessionCookies(env, req, await insertSession(env, req, userId, method, ttlS * 1000, site, mfaUsed), ttlS, site);
 }
 
 const USER_COLS = 'u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_since, u.creator_plan, u.creator_until, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id) AS payout_ready, u.created_at, u.totp_enabled_at, u.step_up, u.lang, u.theme';
@@ -92,8 +90,9 @@ export async function userFromRequest(env: Env, req: Request, site?: Site): Prom
     .bind(await sha256(t), now(), sessionSite).first<User>();
   if (!u || u.status !== 'active') return null;
   if (site === 'admin' && u.role !== 'admin') {
-    // Allow first-time bootstrap only on /api/claim-admin; all other Admin requests reject non-admin accounts.
-    if (new URL(req.url).pathname !== '/api/claim-admin') return null;
+    // Allow first-time bootstrap only on /api/claim-admin or /api/v1/claim-admin; all other Admin requests reject non-admin accounts.
+    const p = new URL(req.url).pathname;
+    if (p !== '/api/claim-admin' && p !== '/api/v1/claim-admin') return null;
   }
   return withLicense(u);
 }

@@ -49,7 +49,9 @@ import { listSelectableProjects, resolveAllowedProjects, type McpAuthProps, type
 import { THREE_VERSION } from './generated/runtime-source';
 import { getProject, getVersion } from './projects';
 import { admin } from './routes/admin';
-import { api, retryStripeEvents } from './routes/api';
+import { api, apiV1, retryStripeEvents, webhooks } from './routes/api';
+import { handleV1Error, v1EnvelopeMiddleware } from './routes/api/shared';
+import { toErrorEnvelope } from './contracts/errors';
 import { DEVICE_GRANT, deviceApi, deviceOAuth, type TokenExchange } from './routes/device';
 import { rt } from './routes/rt';
 import { social } from './routes/social';
@@ -65,16 +67,14 @@ import { GUIDES, adminRobotsTxt, creatorPage, creatorRobotsTxt, gamePage, homePa
 import { assistantApi } from './assistant';
 import { supportApi } from './support';
 import { resolveSiteOrigins, siteOfUrl, siteRedirectUrl, type Site, type SiteOrigins } from './sites';
-import { GENRES } from '../web/src/gamemeta';
+import { GENRES, OPERATOR, TAGS, normalizeStoredTags } from './contracts/game';
 import { embedHtml, embedLang, embedSize, oembed, shareDescription, slugFromUrl, type ShareGame } from './share';
 import { onlineNow } from './analytics';
-import { TAGS, normalizeStoredTags } from '../web/src/tags';
-import { OPERATOR } from '../web/src/operator';
 import { backfill, backfillIdentity } from './originality-check';
 import { backfillMature } from './mature';
-import { brandOrbGradient, TOKENS_CSS } from '../web/src/ui/tokens';
+import { brandOrbGradient, TOKENS_CSS } from './contracts/tokens';
 import { langTag, pageLang, TEXT } from './consent-text';
-import type { Lang } from '../web/src/i18n/langs';
+import type { Lang } from './contracts/langs';
 // @ts-ignore plain JS module
 import { handle as handleGame } from './runtime/game-worker.js';
 // @ts-ignore plain JS module
@@ -107,11 +107,22 @@ type App = { Bindings: Env; Variables: AppVariables };
 const app = new Hono<App>();
 const originOf = (env: Env, req: Request) => resolveSiteOrigins(env, new URL(req.url)).play;
 
+const WEBHOOK_PATHS = new Set([
+  '/webhooks/stripe',
+  '/webhooks/wise',
+  '/webhooks/didit',
+  '/webhooks/taxbandits',
+  '/api/stripe/webhook',
+  '/api/wise/webhook',
+  '/api/didit/webhook',
+  '/api/taxbandits/webhook',
+]);
+
 // Machine endpoints that keep answering on the Worker's other hosts (workers.dev, www): game Workers deployed before a
 // domain move call back to the address they were deployed with, and agents keep their configured MCP URL. None of them
 // sets a cookie. Everything else (pages, cookie-session API) moves to its canonical site origin.
-const MACHINE_PATHS = /^\/(acp\/|api\/rt\/|api\/upload\/|api\/download\/|api\/stripe\/webhook$|api\/wise\/webhook$|api\/didit\/webhook$|api\/taxbandits\/webhook$|mcp(\/|$)|oauth\/(token|register|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
-const NON_PAGE_PATHS = /^\/(?:api\/|assets\/|fonts\/|icons\/|acp-icons\/|download\/|embed\/|oembed$|authorize$|favicon\.(?:svg|ico)$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
+const MACHINE_PATHS = /^\/(acp\/|webhooks\/|api\/(?:v1\/)?(?:rt|upload|download)\/|api\/(?:stripe|wise|didit|taxbandits)\/webhook$|mcp(\/|$)|oauth\/(token|register|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
+const NON_PAGE_PATHS = /^\/(?:api\/|webhooks\/|assets\/|fonts\/|icons\/|acp-icons\/|download\/|embed\/|oembed$|authorize$|favicon\.(?:svg|ico)$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
 export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN' | 'ADMIN_ORIGIN' | 'DEPLOY_DRIVER'>, url: URL, method = 'GET'): Response | null {
   if (MACHINE_PATHS.test(url.pathname)) return null;
   const origins = resolveSiteOrigins(env, url);
@@ -123,18 +134,20 @@ export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIG
 }
 
 app.onError((e, c) => {
+  const path = new URL(c.req.url).pathname;
+  if (path.startsWith('/api/v1/')) return handleV1Error(e, c);
   // key and params: which message this is and the values in it (src/error-catalog.js), so the web app can show it in
   // the reader's language; error stays the English text that agents and older pages read
   if (e instanceof AppError) return c.json({ error: e.message, code: e.code, hint: e.hint, ...((e as AppError & { fields?: unknown }).fields ? { fields: (e as AppError & { fields?: unknown }).fields } : {}), ...describeError(e.message) }, e.status as any);
   // A burst the database cannot take right now (D1 refuses work over a 10-second window): the page retries in a moment
   // (web/src/lib.tsx api), so a rush of players turns into a short wait instead of an error.
   if (/D1 DB is overloaded|D1_ERROR: .*(overloaded|Too many requests)/i.test(String((e as Error)?.message || ''))) {
-    console.warn('busy', c.req.method, new URL(c.req.url).pathname);
+    console.warn('busy', c.req.method, path);
     c.header('retry-after', '1');
     return c.json({ error: 'The platform is very busy right now. Try again in a moment.', code: 'busy', key: 'platform.busy', params: {} }, 503);
   }
   // the message first: Workers Logs keep an Error's stack but not always its message
-  console.error('unhandled', c.req.method, new URL(c.req.url).pathname, String((e as Error)?.message || e), (e as Error)?.stack);
+  console.error('unhandled', c.req.method, path, String((e as Error)?.message || e), (e as Error)?.stack);
   return c.json({ error: 'Something went wrong on our side.', code: 'internal', key: 'platform.internal', params: {} }, 500);
 });
 
@@ -160,32 +173,42 @@ app.use('*', async (c, next) => {
   }
 });
 
+// Cryptographically verified provider webhooks (no session cookies, exempted from CSRF).
+app.route('/webhooks', webhooks);
+
 // In-game runtime API and curl uploads: token-authenticated, cross-origin, no cookies involved.
 app.route('/api/rt', rt);
+app.route('/api/v1/rt', rt);
 app.route('/api/upload', upload);
+app.route('/api/v1/upload', upload);
 app.route('/api/download', download);   // pull_version's curl downloads of a version or the workspace
+app.route('/api/v1/download', download);
 
-const ADMIN_ALLOWED_API = /^\/api\/(?:admin(?:\/|$)|config$|me$|claim-admin$|media\/|account(?:\/|$)|clips\/[^/]+(?:\/hidden)?$|levels\/[^/]+(?:\/hidden)?$|auth\/(?:login(?:\/(?:verify|code))?|passkey\/(?:options|login)|logout|sessions\/end-others)$)/;
+const ADMIN_ALLOWED_API = /^\/api(?:\/v1)?\/(?:admin(?:\/|$)|config$|me$|claim-admin$|media\/|account(?:\/|$)|clips\/[^/]+(?:\/(?:hidden|view))?$|levels\/[^/]+(?:\/hidden)?$|auth\/(?:login(?:\/(?:verify|code))?|passkey\/(?:options|login)|logout|sessions\/end-others)$)/;
+const apiNotFound = (c: Context<App>, path: string) =>
+  path.startsWith('/api/v1/')
+    ? c.json(toErrorEnvelope(new AppError(404, 'Not found', 'not_found'), { catalog: { key: 'platform.not_found_api', params: {} } }).body, 404)
+    : c.json({ error: 'Not found', code: 'not_found', key: 'platform.not_found_api', params: {} }, 404);
 
 // Everything else under /api uses the session cookie. Mutations must come from our own pages.
 app.use('/api/*', async (c, next) => {
   const m = c.req.method, path = new URL(c.req.url).pathname;
   const site = c.get('site'), sites = c.get('sites');
   if (sites.split) {
-    if (site !== 'admin' && (path === '/api/admin' || path.startsWith('/api/admin/'))) {
-      return c.json({ error: 'Not found', code: 'not_found', key: 'platform.not_found_api', params: {} }, 404);
+    if (site !== 'admin' && (path === '/api/admin' || path.startsWith('/api/admin/') || path === '/api/v1/admin' || path.startsWith('/api/v1/admin/'))) {
+      return apiNotFound(c, path);
     }
     if (site === 'admin' && !ADMIN_ALLOWED_API.test(path)) {
-      return c.json({ error: 'Not found', code: 'not_found', key: 'platform.not_found_api', params: {} }, 404);
+      return apiNotFound(c, path);
     }
   }
-  const strictAdmin = site === 'admin' || path === '/api/admin' || path.startsWith('/api/admin/');
-  if (m !== 'GET' && m !== 'HEAD' && path !== '/api/stripe/webhook') {
+  const strictAdmin = site === 'admin' || path === '/api/admin' || path.startsWith('/api/admin/') || path === '/api/v1/admin' || path.startsWith('/api/v1/admin/');
+  if (m !== 'GET' && m !== 'HEAD' && !WEBHOOK_PATHS.has(path)) {
     const o = c.req.header('origin'), fetchSite = c.req.header('sec-fetch-site');
     if (strictAdmin) {
       if (o && o !== c.get('reqOrigin')) throw new AppError(403, 'Cross-site request refused.', 'csrf');
       if (fetchSite && fetchSite !== 'same-origin') throw new AppError(403, 'Cross-site request refused.', 'csrf');
-      if (!o && fetchSite !== 'same-origin' && (path.startsWith('/api/admin') || sessionToken(c.req.raw, site))) {
+      if (!o && fetchSite !== 'same-origin' && (path.startsWith('/api/admin') || path.startsWith('/api/v1/admin') || sessionToken(c.req.raw, site))) {
         throw new AppError(403, 'Cross-site request refused.', 'csrf');
       }
     } else {
@@ -197,21 +220,37 @@ app.use('/api/*', async (c, next) => {
   }
   // The creator assistant reads as the person (assistant/src/agent.ts): it may GET, and keep a drafted reply to a buyer,
   // never anything else. The header only ever narrows what a request may do.
-  if (c.req.header('x-hearthcade-assistant') && m !== 'GET' && m !== 'HEAD' && !(m === 'PUT' && /^\/api\/console\/purchase-help\/[A-Za-z0-9_-]+\/draft$/.test(path))) {
+  if (c.req.header('x-hearthcade-assistant') && m !== 'GET' && m !== 'HEAD' && !(m === 'PUT' && /^\/api(?:\/v1)?\/console\/purchase-help\/[A-Za-z0-9_-]+\/draft$/.test(path))) {
     throw new AppError(403, 'The assistant can only read, and draft replies for you to send.', 'assistant_read_only');
   }
   // The player assistant reads only the player's side: never the Creator Console, never a draft. Any value but
   // "creator" counts as the player assistant, so a missing role narrows, never widens.
-  if (c.req.header('x-hearthcade-assistant') && c.req.header('x-hearthcade-assistant') !== 'creator' && /^\/api\/(?:console|admin|acp|collab)(?:\/|$)/.test(path)) {
+  if (c.req.header('x-hearthcade-assistant') && c.req.header('x-hearthcade-assistant') !== 'creator' && /^\/api(?:\/v1)?\/(?:console|admin|acp|collab)(?:\/|$)/.test(path)) {
     throw new AppError(403, 'The player assistant cannot read that.', 'assistant_scope');
   }
   // A ticketed play-clock check-in (every 30 s per open game) needs no sign-in lookup: the route reads its ticket instead.
-  const ticketed = m === 'POST' && c.req.header(CLOCK_HEADER) && /^\/api\/plays\/[^/]+\/seen$/.test(path);
-  c.set('user', path === '/api/stripe/webhook' || ticketed ? null : await userFromRequest(c.env, c.req.raw, site));
+  const ticketed = m === 'POST' && c.req.header(CLOCK_HEADER) && /^\/api(?:\/v1)?\/plays\/[^/]+\/seen$/.test(path);
+  c.set('user', WEBHOOK_PATHS.has(path) || ticketed ? null : await userFromRequest(c.env, c.req.raw, site));
   await next();
 });
 // the project activity log: console changes by a project's owner or members (src/project-audit.ts)
 app.use('/api/*', auditRequest);
+app.use('/api/v1/*', v1EnvelopeMiddleware);
+
+// Versioned REST API v1 (enveloped JSON + OpenAPI 3.1)
+app.route('/api/v1/admin', admin);
+app.route('/api/v1/device', deviceApi);
+app.route('/api/v1/social', social);
+app.route('/api/v1/push', push);
+app.route('/api/v1/acp', acpApi);
+app.route('/api/v1/collab', collab);
+app.route('/api/v1/assistant', assistantApi);
+app.route('/api/v1/support', supportApi);
+app.route('/api/v1', follows);
+app.route('/api/v1', apiV1);
+app.all('/api/v1/*', (c) => apiNotFound(c, new URL(c.req.url).pathname));
+
+// Legacy /api/* surface preserved without envelope changes
 app.route('/api/admin', admin);
 app.route('/api/device', deviceApi);
 app.route('/api/social', social);
@@ -223,7 +262,7 @@ app.route('/api/support', supportApi);   // support requests: written on the sit
 app.route('/api', follows);   // creator profiles, following, the notification bell (src/routes/follows.ts)
 app.route('/api', api);
 app.route('/download/desktop', desktop);   // the desktop app's installers and updater manifest (src/desktop.ts)
-app.all('/api/*', (c) => c.json({ error: 'Not found', code: 'not_found', key: 'platform.not_found_api', params: {} }, 404));
+app.all('/api/*', (c) => apiNotFound(c, new URL(c.req.url).pathname));
 
 // Device sign-in for agents that cannot open a browser. Tokens come from the provider's own token endpoint.
 const exchange: TokenExchange = async (env, ctx, origin, form) => {
@@ -665,30 +704,119 @@ app.get('/robots.txt', (c) => {
 app.get('/sitemap.xml', async (c) => {
   const site = c.get('site'), sites = c.get('sites');
   if (site === 'admin') return c.text('Not found', 404);
-  const games = await liveGames(c.env, 20000), t = now();
-  if (site === 'creator') {
-    const entries: SitemapEntry[] = [
-      { path: '/creator-store', changefreq: 'daily', priority: 0.9 },
-      { path: '/docs', changefreq: 'weekly', priority: 0.9 },
-      ...games.filter((g) => g.open_implementation).map((g) => ({ path: `/creator-store/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at, changefreq: 'weekly' as const, priority: 0.6 })),
-      ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
-    ];
-    return c.body(sitemapXml(sites.creator, entries), 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+  const cache = (globalThis as any).caches?.default as Cache | undefined;
+  const cacheKey = new Request(new URL(c.req.url).toString(), { method: 'GET' });
+  const hit = cache && (await cache.match(cacheKey).catch(() => undefined));
+  if (hit) return hit;
+
+  const baseOrigin = site === 'creator' ? sites.creator : sites.play;
+  const t = now();
+  const enc = new TextEncoder();
+  const seen = new Set<string>();
+  const xmlText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const formatEntry = (e: SitemapEntry): string => {
+    if (isPrivatePath(e.path) || seen.has(e.path)) return '';
+    seen.add(e.path);
+    const mod = e.lastmod ? `<lastmod>${new Date(e.lastmod).toISOString().slice(0, 10)}</lastmod>` : '';
+    const freq = e.changefreq ? `<changefreq>${e.changefreq}</changefreq>` : '';
+    const prio = e.priority != null ? `<priority>${e.priority.toFixed(1)}</priority>` : '';
+    return `<url><loc>${xmlText(baseOrigin + e.path)}</loc>${mod}${freq}${prio}</url>\n`;
+  };
+  const formatBatch = (list: SitemapEntry[]) => list.map(formatEntry).join('');
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        controller.enqueue(enc.encode('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'));
+        if (site === 'creator') {
+          controller.enqueue(enc.encode(formatBatch([
+            { path: '/creator-store', changefreq: 'daily', priority: 0.9 },
+            { path: '/docs', changefreq: 'weekly', priority: 0.9 },
+            ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
+          ])));
+          for (let offset = 0; offset < 20_000; offset += 1000) {
+            const batch = await c.env.DB.prepare("SELECT slug, updated_at FROM projects WHERE status = 'live' AND open_implementation = 1 ORDER BY plays DESC, id ASC LIMIT 1000 OFFSET ?")
+              .bind(offset)
+              .all<{ slug: string; updated_at: number | null }>();
+            if (!batch.results.length) break;
+            controller.enqueue(enc.encode(formatBatch(batch.results.map((g) => ({
+              path: `/creator-store/${encodeURIComponent(g.slug)}`,
+              lastmod: g.updated_at,
+              changefreq: 'weekly' as const,
+              priority: 0.6,
+            })))));
+            if (batch.results.length < 1000) break;
+          }
+        } else {
+          controller.enqueue(enc.encode(formatBatch([
+            { path: '/', changefreq: 'daily', priority: 1 },
+            { path: '/browse', changefreq: 'daily', priority: 0.8 },
+            { path: '/categories', changefreq: 'weekly', priority: 0.7 },
+            { path: '/download', changefreq: 'monthly', priority: 0.6 },
+            ...(sites.split ? [] : [
+              { path: '/create', changefreq: 'weekly' as const, priority: 0.9 },
+              { path: '/docs', changefreq: 'weekly' as const, priority: 0.9 },
+              { path: '/creator-store', changefreq: 'daily' as const, priority: 0.7 },
+            ]),
+            ...[...GENRES, ...TAGS].map((tag) => ({ path: `/c/${encodeURIComponent(tag)}`, changefreq: 'weekly' as const, priority: 0.5 })),
+            ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
+            { path: '/llms.txt', lastmod: t, priority: 0.6 },
+            { path: '/llms-full.txt', lastmod: t, priority: 0.4 },
+            { path: '/support', changefreq: 'monthly' as const, priority: 0.3 },
+            ...['terms', 'purchases', 'refunds', 'content', 'creators', 'payouts', 'privacy', 'cookies', 'copyright'].map((d) => ({
+              path: `/legal/${d}`,
+              changefreq: 'monthly' as const,
+              priority: 0.2,
+            })),
+          ])));
+          for (let offset = 0; offset < 20_000; offset += 1000) {
+            const batch = await c.env.DB.prepare("SELECT slug, updated_at, published_at, open_implementation FROM projects WHERE status = 'live' ORDER BY plays DESC, id ASC LIMIT 1000 OFFSET ?")
+              .bind(offset)
+              .all<{ slug: string; updated_at: number | null; published_at: number | null; open_implementation: number }>();
+            if (!batch.results.length) break;
+            const entries: SitemapEntry[] = [];
+            for (const g of batch.results) {
+              entries.push({ path: `/g/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at || g.published_at, changefreq: 'weekly', priority: 0.8 });
+              if (!sites.split && g.open_implementation) {
+                entries.push({ path: `/creator-store/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at, changefreq: 'weekly', priority: 0.5 });
+              }
+            }
+            controller.enqueue(enc.encode(formatBatch(entries)));
+            if (batch.results.length < 1000) break;
+          }
+          for (let offset = 0; offset < 20_000; offset += 1000) {
+            const creators = await c.env.DB.prepare("SELECT DISTINCT owner_id AS id FROM projects WHERE status = 'live' AND hidden_at IS NULL ORDER BY owner_id ASC LIMIT 1000 OFFSET ?")
+              .bind(offset)
+              .all<{ id: string }>()
+              .catch(() => ({ results: [] as { id: string }[] }));
+            if (!creators.results.length) break;
+            controller.enqueue(enc.encode(formatBatch(creators.results.map((cr) => ({
+              path: `/creator/${encodeURIComponent(cr.id)}`,
+              changefreq: 'weekly' as const,
+              priority: 0.5,
+            })))));
+            if (creators.results.length < 1000) break;
+          }
+        }
+        controller.enqueue(enc.encode('</urlset>\n'));
+        controller.close();
+      } catch (err) {
+        controller.error(err);
+      }
+    },
+  });
+
+  const headers = { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' };
+  if (cache) {
+    const [s1, s2] = stream.tee();
+    try {
+      c.executionCtx.waitUntil(cache.put(cacheKey, new Response(s2, { status: 200, headers })).catch(() => {}));
+    } catch {
+      void s2.cancel().catch(() => {});
+    }
+    return new Response(s1, { status: 200, headers });
   }
-  const entries: SitemapEntry[] = [
-    { path: '/', changefreq: 'daily', priority: 1 }, { path: '/browse', changefreq: 'daily', priority: 0.8 }, { path: '/categories', changefreq: 'weekly', priority: 0.7 },
-    { path: '/download', changefreq: 'monthly', priority: 0.6 },
-    ...(sites.split ? [] : [{ path: '/create', changefreq: 'weekly' as const, priority: 0.9 }, { path: '/docs', changefreq: 'weekly' as const, priority: 0.9 }, { path: '/creator-store', changefreq: 'daily' as const, priority: 0.7 }]),
-    ...games.map((g) => ({ path: `/g/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at || g.published_at, changefreq: 'weekly' as const, priority: 0.8 })),
-    ...(await creatorPaths(c.env)).map((id) => ({ path: `/creator/${encodeURIComponent(id)}`, changefreq: 'weekly' as const, priority: 0.5 })),
-    ...(sites.split ? [] : games.filter((g) => g.open_implementation).map((g) => ({ path: `/creator-store/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at, changefreq: 'weekly' as const, priority: 0.5 }))),
-    ...[...GENRES, ...TAGS].map((tag) => ({ path: `/c/${encodeURIComponent(tag)}`, changefreq: 'weekly' as const, priority: 0.5 })),
-    ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
-    { path: '/llms.txt', lastmod: t, priority: 0.6 }, { path: '/llms-full.txt', lastmod: t, priority: 0.4 },
-    { path: '/support', changefreq: 'monthly' as const, priority: 0.3 },
-    ...['terms', 'purchases', 'refunds', 'content', 'creators', 'payouts', 'privacy', 'cookies', 'copyright'].map((d) => ({ path: `/legal/${d}`, changefreq: 'monthly' as const, priority: 0.2 })),
-  ];
-  return c.body(sitemapXml(sites.play, entries), 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+  return new Response(stream, { status: 200, headers });
 });
 async function llmsBody(c: { env: Env; get: { (k: 'origin'): string; (k: 'sites'): SiteOrigins } }) {
   const s = await getSettings(c.env), games = await liveGames(c.env, 200), sites = c.get('sites');

@@ -80,6 +80,137 @@ export async function purgeOldVersions(env: Env, max = 20): Promise<string[]> {
 }
 
 export const REMOVED_DATA_DAYS = 30;
+
+/** Deletes every R2 object under `prefix` in batches of 1000. */
+export async function deletePrefix(env: Env, prefix: string): Promise<number> {
+  if (!env.FILES) return 0;
+  let removed = 0;
+  let cursor: string | undefined;
+  do {
+    const page = await env.FILES.list({ prefix, cursor, limit: 1000 });
+    if (page.objects.length) {
+      await env.FILES.delete(page.objects.map((o) => o.key));
+      removed += page.objects.length;
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return removed;
+}
+
+async function deleteGameR2(env: Env, gameId: string): Promise<void> {
+  if (!env.FILES) return;
+  try {
+    const clips = (await env.DB.prepare('SELECT r2_key FROM clips WHERE project_id = ?').bind(gameId).all<{ r2_key: string }>()).results;
+    const keys = clips.map((c) => c.r2_key).filter(Boolean);
+    for (let i = 0; i < keys.length; i += 1000) await env.FILES.delete(keys.slice(i, i + 1000)).catch(() => {});
+  } catch { /* clips table absent in minimal unit test schemas */ }
+  for (const prefix of [
+    `v/${gameId}/`,
+    `pv/${gameId}/`,
+    `ws/${gameId}/`,
+    `ws/${gameId}~`,
+    `covers/${gameId}-`,
+    `shots/${gameId}/`,
+    `feedback/${gameId}/`,
+  ]) {
+    await deletePrefix(env, prefix).catch((e) => console.error('R2 prefix delete failed', prefix, e));
+  }
+}
+
+/** Permanently deletes all R2 artifacts and non-financial D1 child rows for a deleted/removed game. */
+export async function forgetGame(env: Env, gameId: string): Promise<void> {
+  for (const e of ['live', 'preview'] as const) {
+    try { await undeployGame(env, gameId, e); } catch { /* already undeployed or unconfigured */ }
+  }
+  await deleteGameR2(env, gameId);
+  const db = env.DB;
+  const branchPat = `${gameId}~%`;
+  // FK-safe order (deepest child rows first); runs resiliently so optional/missing tables in partial test schemas never abort cleanup.
+  const stmts: D1PreparedStatement[] = [
+    db.prepare('DELETE FROM watch_tickets WHERE game_id = ?').bind(gameId),
+    db.prepare('DELETE FROM clip_reports WHERE clip_id IN (SELECT id FROM clips WHERE project_id = ?)').bind(gameId),
+    db.prepare('DELETE FROM clips WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM level_plays WHERE level_id IN (SELECT id FROM levels WHERE project_id = ?)').bind(gameId),
+    db.prepare('DELETE FROM level_reports WHERE level_id IN (SELECT id FROM levels WHERE project_id = ?)').bind(gameId),
+    db.prepare('DELETE FROM levels WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM board_reports WHERE post_id IN (SELECT id FROM board_posts WHERE project_id = ?)').bind(gameId),
+    db.prepare('DELETE FROM board_posts WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM review_translations WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM review_replies WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM reviews WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM change_reviews WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM change_requests WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM branches WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM ws_locks WHERE ws = ? OR ws LIKE ?').bind(gameId, branchPat),
+    db.prepare('DELETE FROM workspace_revs WHERE ws = ? OR ws LIKE ?').bind(gameId, branchPat),
+    db.prepare('DELETE FROM files WHERE project_id = ? OR project_id LIKE ?').bind(gameId, branchPat),
+    db.prepare('DELETE FROM release_waivers WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM pipeline_jobs WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM versions WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM uploads WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM debug_sessions WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM feedback WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM playtest_testers WHERE playtest_id IN (SELECT id FROM playtests WHERE project_id = ?)').bind(gameId),
+    db.prepare('DELETE FROM playtests WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM jam_votes WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM jam_entries WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM coupon_uses WHERE coupon_id IN (SELECT id FROM coupons WHERE project_id = ?)').bind(gameId),
+    db.prepare('DELETE FROM coupon_holds WHERE coupon_id IN (SELECT id FROM coupons WHERE project_id = ?)').bind(gameId),
+    db.prepare('DELETE FROM coupons WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM bundle_games WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM collection_games WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM devlogs WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM game_events_daily WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM event_players WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM event_names WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM plays WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM game_daily WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM client_errors WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM game_online WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM room_presence WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM game_workers WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM achievement_unlocks WHERE project_id = ?').bind(gameId),
+    db.prepare("DELETE FROM saves WHERE project_id IN (?1, ?1 || ':preview')").bind(gameId),
+    db.prepare("DELETE FROM player_stats WHERE project_id IN (?1, ?1 || ':preview')").bind(gameId),
+    db.prepare("DELETE FROM player_games WHERE project_id IN (?1, ?1 || ':preview')").bind(gameId),
+    db.prepare("DELETE FROM scores WHERE project_id IN (?1, ?1 || ':preview')").bind(gameId),
+    db.prepare("DELETE FROM match_ratings WHERE project_id IN (?1, ?1 || ':preview')").bind(gameId),
+    db.prepare("DELETE FROM boards WHERE project_id IN (?1, ?1 || ':preview')").bind(gameId),
+    db.prepare('DELETE FROM match_seats WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM matches WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM library_games WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM wishlists WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM rec_dismissed WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM push_outbox WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM game_invites WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM friend_shares WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM implementations WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM fp_index WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM id_index WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM fingerprints WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM downloads WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM gift_requests WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM challenge_scores WHERE day IN (SELECT day FROM daily_challenges WHERE project_id = ?)').bind(gameId),
+    db.prepare('DELETE FROM daily_challenges WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM weekly_goals WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM game_skill_i18n WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM game_skills WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM project_invites WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM project_members WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM storage_requests WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM shelf_requests WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM game_reports WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM refund_requests WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM trials WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM trial_launches WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM bot_fleets WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM daily_picks WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM events WHERE project_id = ?').bind(gameId),
+    db.prepare('DELETE FROM project_audit WHERE project_id = ?').bind(gameId),
+  ];
+  await eachStmt(stmts);
+}
+
 /** Players' data of games removed from the platform more than REMOVED_DATA_DAYS ago (security review, finding 12; the
  *  privacy policy says so). Until then an admin can still restore the game with its players' progress. Purchases stay. */
 export async function purgeRemovedGameData(env: Env, max = 20): Promise<string[]> {
@@ -93,6 +224,15 @@ export async function purgeRemovedGameData(env: Env, max = 20): Promise<string[]
       env.DB.prepare('DELETE FROM library_games WHERE project_id = ?').bind(id),
       env.DB.prepare('UPDATE projects SET data_purged_at = ? WHERE id = ?').bind(t, id),
     ]);
+    await deleteGameR2(env, id).catch(() => {});
+    for (const tb of ['watch_tickets', 'rec_dismissed', 'push_outbox', 'game_invites', 'debug_sessions', 'refund_requests', 'uploads', 'game_online', 'room_presence', 'project_invites', 'wishlists']) {
+      const col = tb === 'watch_tickets' ? 'game_id' : 'project_id';
+      await env.DB.prepare(`DELETE FROM ${tb} WHERE ${col} = ?`).bind(id).run().catch(() => {});
+    }
+    const branchPat = `${id}~%`;
+    await env.DB.prepare('DELETE FROM ws_locks WHERE ws = ? OR ws LIKE ?').bind(id, branchPat).run().catch(() => {});
+    await env.DB.prepare('DELETE FROM workspace_revs WHERE ws = ? OR ws LIKE ?').bind(id, branchPat).run().catch(() => {});
+    await env.DB.prepare('DELETE FROM files WHERE project_id = ? OR project_id LIKE ?').bind(id, branchPat).run().catch(() => {});
   }
   return rows.results.map((r) => r.id);
 }

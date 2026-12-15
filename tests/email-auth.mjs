@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 import { createHash } from 'node:crypto';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}');
 register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
@@ -151,7 +152,7 @@ test('the sign-in emails exist in every language and carry the code or link', ()
 });
 
 test('nothing reads or writes a password any more', () => {
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8'), auth = readFileSync(new URL('../src/auth.ts', import.meta.url), 'utf8');
+  const api = readApiSources(), auth = readFileSync(new URL('../src/auth.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(api + auth, /checkPassword|hashPassword|pw_hash = \?/);
   for (const f of ['Auth.tsx', 'Account.tsx']) assert.doesNotMatch(readFileSync(new URL(`../web/src/pages/${f}`, import.meta.url), 'utf8'), /type="password"/, f);
 });

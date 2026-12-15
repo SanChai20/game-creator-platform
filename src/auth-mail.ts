@@ -1,6 +1,6 @@
 // The sign-up and sign-in emails, in the six languages of the web app (the language the person was using on the page).
 // Each one says plainly what it is for and what to do if the person did not ask for it.
-import type { Lang } from '../web/src/i18n/langs';
+import type { Lang } from './contracts/langs';
 import type { Env } from './env';
 import { sendMail } from './mail';
 import { getSettings } from './settings';

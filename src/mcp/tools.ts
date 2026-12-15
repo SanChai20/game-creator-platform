@@ -38,13 +38,15 @@ import { NEVER_SHARED, findImplementations, implementationCard, setOpenImplement
 import { untrusted } from './untrusted';
 import { caseById, caseView, creatorCases, saveDraft, CASE_FILTERS, type CaseFilter } from '../purchase-help';
 import { THREE_VERSION } from '../generated/runtime-source';
-import { BROWSERS, DEVICES, FEATURE_IDS, GRAPHICS, INPUTS, ORIENTATIONS, OSES, describeRequirements, parseRequirements, requirementsDrift, type Compat, type Requirements } from '../../web/src/compat';
-import { ACCESSIBILITY, BUILD_FIELDS, CONTENT_CHOICES, MANIFEST, mergeManifest, GENRES, MODES, genresOf, matureOf, normGenre, parseAccessibility, parseContent, parsePlayers, type MetaIssue, type MetaRecord } from '../../web/src/gamemeta';
-import { MAX_TAGS, MIN_TAGS, missingTags, missingToPublish, normalizeStoredTags, parseTags, TAG_GROUPS, tagGroup, tagNotes, TAGS, tagsOnly } from '../../web/src/tags';
-import { baseListingLang, languageName, listingLangCode, parseLanguages, PLATFORM_LANGS, type Languages } from '../../web/src/languages';
-import { isLang } from '../../web/src/i18n/langs';
+import {
+  BROWSERS, DEVICES, FEATURE_IDS, GRAPHICS, INPUTS, ORIENTATIONS, OSES, describeRequirements, parseRequirements, requirementsDrift, type Compat, type Requirements,
+  ACCESSIBILITY, BUILD_FIELDS, CONTENT_CHOICES, MANIFEST, mergeManifest, GENRES, MODES, genresOf, matureOf, normGenre, parseAccessibility, parseContent, parsePlayers, type MetaIssue, type MetaRecord,
+  MAX_TAGS, MIN_TAGS, missingTags, missingToPublish, normalizeStoredTags, parseTags, TAG_GROUPS, tagGroup, tagNotes, TAGS, tagsOnly,
+  baseListingLang, languageName, listingLangCode, parseLanguages, PLATFORM_LANGS, type Languages,
+  OPERATOR,
+} from '../contracts/game';
+import { isLang } from '../contracts/langs';
 import { hasDesignedCover, listingCoverage, missingBaseListing } from '../listing';
-import { OPERATOR } from '../../web/src/operator';
 import type { Project, Version } from '../env';
 import { ZIP_MAX_BYTES } from '../upload-sync';
 // @ts-ignore plain JS module
@@ -314,11 +316,20 @@ export const PULL_INLINE = { files: 20, bytes: 256 * 1024 };
 /** How much line diff diff_versions returns: each text file up to file_bytes is diffed, up to total_chars of diff in all. */
 export const DIFF_LIMITS = { file_bytes: 512 * 1024, total_chars: 60_000, lines_per_file: 400 };
 
-async function retryPreview(c: ToolCtx, p: Project, n: number, wait?: unknown) {
+async function retryPreview(c: ToolCtx, p: Project, n: number, wait?: unknown, t?: Target) {
   if (!Number.isInteger(n) || n < 1) throw bad('retry_version must be a whole number from list_versions.');
   const v = await getVersion(c.env, p.id, n);
   if (!v) throw bad(`Version ${n} does not exist.`, 'Call list_versions to see the versions this game has.');
-  const newest = await c.env.DB.prepare('SELECT MAX(n) AS n FROM versions WHERE project_id = ?').bind(p.id).first<{ n: number }>();
+  const wantBranch = t?.branch?.id ?? null;
+  if ((v.branch ?? null) !== wantBranch) {
+    throw bad(
+      t?.branch
+        ? `Version ${n} is not on branch ${t.branch.name}, so it cannot be retried from this branch.`
+        : `Version ${n} belongs to a branch, not main.`,
+      t?.branch ? 'Pass the version\'s own branch, or omit branch to retry main (requires main write access).' : 'Pass branch with that branch\'s name to retry it.',
+    );
+  }
+  const newest = await c.env.DB.prepare('SELECT MAX(n) AS n FROM versions WHERE project_id = ?1 AND ((?2 IS NULL AND branch IS NULL) OR branch = ?2)').bind(p.id, wantBranch).first<{ n: number }>();
   if (newest && newest.n !== n) throw bad(`Version ${n} is not the newest version (${newest.n} is), so it cannot be retried.`, `Retry version ${newest.n} instead, or call deploy_preview without retry_version.`);
   if (RUNNING.includes(v.status)) throw new AppError(409, `Version ${n} is still being checked (${v.status}).`, 'busy', `Call list_versions {project, version: ${n}} and wait for it.`);
   if (v.status !== 'failed') throw bad(`Version ${n} did not fail (${v.status}), so there is nothing to retry.`, v.status === 'verified' ? `It can be published: publish {project, version: ${n}}.` : 'Call list_versions {project, version} to read it.');
@@ -327,10 +338,10 @@ async function retryPreview(c: ToolCtx, p: Project, n: number, wait?: unknown) {
   if ((tries?.k ?? 0) >= RETRY_LIMIT) throw new AppError(409, `Version ${n} was already checked again ${RETRY_LIMIT} times.`, 'retry_limit', 'The failure is repeatable: read list_versions {project, version} and fix what the failed checks say, then deploy_preview without retry_version.');
   const res = await c.env.DB.prepare("UPDATE versions SET status = 'queued', stage = 'Queued for another check', report = NULL, verified_at = NULL WHERE project_id = ? AND n = ? AND status = 'failed'").bind(p.id, n).run();
   if (!res.meta.changes) throw new AppError(409, `Version ${n} changed while retrying.`, 'busy', `Call list_versions {project, version: ${n}}.`);
-  await logEvent(c.env, p.id, 'preview_retried', `Checked again (${(tries?.k ?? 0) + 1} of ${RETRY_LIMIT})`, n, c.client);
+  await logEvent(c.env, p.id, 'preview_retried', `${t?.branch ? `[${t.branch.name}] ` : ''}Checked again (${(tries?.k ?? 0) + 1} of ${RETRY_LIMIT})`, n, c.client);
   await enqueue(c.env, { kind: 'preview', pid: p.id, n, origin: c.origin, actor: c.client });
   const done = await waitVersion(c, p.id, n, waitMs(wait, DEPLOY_WAIT_MS));
-  return { deployed: true, retried: true, retries_left: RETRY_LIMIT - (tries?.k ?? 0) - 1, storage: await storageLine(c.env, p), ...waitNote(wait), ...(await versionReport(c, p, n, done)) };
+  return { deployed: true, retried: true, ...(t?.branch ? { branch: t.branch.name } : {}), retries_left: RETRY_LIMIT - (tries?.k ?? 0) - 1, storage: await storageLine(c.env, p), ...waitNote(wait), ...(await versionReport(c, p, n, done)) };
 }
 
 /** Tells the agent when its creator left feedback on the preview: annotated screenshots it should read and act on. */
@@ -875,9 +886,13 @@ export const TOOLS: Tool[] = [
       release_note: { type: ['string', 'null'], description: 'The coming soon page\'s "when", in your own words, up to 40 characters: "Spring 2027", "Soon". null clears it.' },
     }, ['project']),
     run: async (a, c) => {
-      const p = await scopedProject(c, a.project);
-      // the listing needs store edit (the tool's entry); prices need pricing edit; sharing the build stays the owner's (src/collab-core.ts)
+      // the listing needs store edit; prices need pricing edit; sharing the build stays the owner's (src/collab-core.ts)
       const priced = (['price_cents', 'trial_minutes', 'sale', 'skill_price_cents'] as const).filter((k) => a[k] !== undefined);
+      const listingKeys = ['title', 'tagline', 'description', 'controls', 'tags', 'genre', 'genres', 'cover', 'covers', 'portrait', 'portraits', 'cover_video', 'listing_language', 'listing_translations', 'coming_soon', 'release_note'] as const;
+      const changedListing = listingKeys.filter((k) => a[k] !== undefined);
+      const need = changedListing.length ? 'edit_listing' : priced.length ? 'pricing' : a.open_implementation !== undefined ? 'open_implementation' : 'edit_listing';
+      const p = await scopedProject(c, a.project, need);
+      if (changedListing.length) assertCan(roleIn(c, p), 'edit_listing', `changing ${changedListing.join(', ')}`);
       if (priced.length) assertCan(roleIn(c, p), 'pricing', `changing ${priced.join(', ')}`);
       if (a.open_implementation !== undefined) assertCan(roleIn(c, p), 'open_implementation', 'changing open_implementation');
       let cover: string | undefined;
@@ -1010,6 +1025,8 @@ export const TOOLS: Tool[] = [
       }
       const q = await fresh(c, p.id), s = await getSettings(c.env);
       if (a.trial_minutes !== undefined) await logEvent(c.env, p.id, 'trial', Number(a.trial_minutes) > 0 ? `Free trial set to ${Math.round(Number(a.trial_minutes))} min` : 'Free trial turned off', null, c.client);
+      const listingEventKeys = ['title', 'tagline', 'description', 'controls', 'tags', 'genre', 'genres', 'cover', 'covers', 'portrait', 'portraits', 'listing_language', 'listing_translations', 'price_cents', 'release_note'].filter((k) => a[k] !== undefined);
+      if (listingEventKeys.length) await logEvent(c.env, p.id, 'listing_updated', `Updated ${listingEventKeys.join(', ')}`, null, c.client);
       return { ok: true, title: q.title, ...(comingSoon ? { coming_soon: comingSoon } : {}), ...(a.tags !== undefined || a.genre !== undefined || a.genres !== undefined ? tagAnswer(q, a.tags) : {}), price: q.price_cents ? gbp(q.price_cents) : 'free', sale: saleText(q, s), free_trial: trialText(q, s), creator_receives_per_sale: q.price_cents ? `${gbp(splitSale(q.price_cents, s, freeSkillShared(q)).net)} (no payment fees are deducted)` : null, ...(cover ? { cover } : {}), ...(Object.keys(langCovers).length ? { covers: langCovers } : {}), ...(portrait !== undefined ? { portrait } : {}), ...(coverVideo !== undefined ? { cover_video: coverVideo } : {}), ...(Object.keys(langPortraits).length ? { portraits: langPortraits } : {}), ...(Object.keys(coverChecks).length ? { cover_check: { ...coverChecks, look_at_it: `Check that the subject and any important text stay visible in responsive placements, 16:10 cards and 21:9 Creator skill headers. Check that the artwork remains recognizable in small search thumbnails. Template: ${c.origin}${COVER.template}` } } : {}), ...(cover && !a.covers ? { cover_languages_note: 'If this cover shows title text, localize it for each language with update_project {covers: {en, zh, "zh-TW", ja, ko, es}}. Text-free/neutral artwork only needs this main cover.' } : {}), open_implementation: sharing(q), ...(q.skill_price_cents > 0 ? { creator_receives_per_skill_sale: gbp(splitSkillSale(q.skill_price_cents, s).net) } : {}) };
     },
   },
@@ -1216,19 +1233,23 @@ The whole set as one page: get_started {topic: "standards"}.`,
       branch: BRANCH_ARG,
     }, ['project']), annotations: { idempotentHint: true },
     run: async (a, c) => {
-      let p = await scopedProject(c, a.project);
-      const t = await wsTarget(c, p, a.branch, a.action === 'declare' ? 'write' : 'read');
+      const action = a.action || 'check';
+      if (action !== 'check' && action !== 'declare') throw bad('action must be "check" or "declare".');
+      const build = BUILD_FIELDS.filter((f) => a[f] !== undefined), listing = LISTING_FIELDS.filter((f) => a[f] !== undefined);
+      let p = await scopedProject(c, a.project, action === 'declare' && !build.length && listing.length ? 'edit_listing' : 'dev_read');
+      const hasDevRead = can(roleIn(c, p), 'dev_read');
       if (a.version !== undefined && a.version !== null) {
+        if (!hasDevRead) assertCan(roleIn(c, p), 'dev_read', 'reading a version manifest');
         const v = await getVersion(c.env, p.id, Number(a.version));
         if (!v) throw bad(`Version ${a.version} does not exist.`, 'Call list_versions.');
         const { compat, meta } = await ensureVersionMeta(c.env, v);
         return { version: v.n, ...metaSummary(p, compat, meta) };
       }
-      const action = a.action || 'check';
-      if (action !== 'check' && action !== 'declare') throw bad('action must be "check" or "declare".');
+      const t = build.length && action === 'declare'
+        ? await wsTarget(c, p, a.branch, 'write')
+        : hasDevRead ? await wsTarget(c, p, a.branch, 'read') : null;
       const written: string[] = [];
       if (action === 'declare') {
-        const build = BUILD_FIELDS.filter((f) => a[f] !== undefined), listing = LISTING_FIELDS.filter((f) => a[f] !== undefined);
         if (!build.length && !listing.length) throw bad('Nothing to declare.', `Pass any of ${[...LISTING_FIELDS, ...BUILD_FIELDS].join(', ')}. game_metadata {project} (check) shows what is missing.`);
         // validate every build field first: nothing is written when one is wrong
         const issues: MetaIssue[] = [];
@@ -1243,13 +1264,20 @@ The whole set as one page: get_started {topic: "standards"}.`,
         if (listing.length) assertCan(roleIn(c, p), 'edit_listing', `declaring listing fields (${listing.join(', ')})`);
         if (listing.length) { await updateProjectMeta(c.env, p, Object.fromEntries(listing.map((f) => [f, a[f]]))); written.push(...listing); }
         if (build.length) {
-          const gcp = await workspaceManifest(c, t.ws);
+          const gcp = await workspaceManifest(c, t!.ws);
           for (const f of build) if (a[f] === null) delete gcp[f]; else gcp[f] = f === 'requirements' ? parseRequirements(a[f]).value : f === 'languages' ? parseLanguages(a[f]).value : a[f];
-          await withLock(c.env, t.ws, () => putFile(c.env, p, 'gcp.json', new TextEncoder().encode(JSON.stringify(gcp, null, 2) + '\n'), false, t.ws));
+          await withLock(c.env, t!.ws, () => putFile(c.env, p, 'gcp.json', new TextEncoder().encode(JSON.stringify(gcp, null, 2) + '\n'), false, t!.ws));
           written.push(...build);
         }
         await logEvent(c.env, p.id, 'metadata', `Game metadata declared: ${written.join(', ')}`, null, c.client);
         p = await fresh(c, p.id);
+      }
+      if (!t) {
+        return {
+          ...(written.length ? { saved: written, takes_effect: 'at once' } : {}),
+          ...(action === 'declare' && a.tags !== undefined ? (() => { const ta = tagAnswer(p, a.tags); return ta.tag_notes ? { tag_notes: ta.tag_notes } : {}; })() : {}),
+          ...metaSummary(p, null, null),
+        };
       }
       const check = await checkProject(c.env, p, c.origin, t.ws), cp = check.manifest.compat!, mr = check.manifest.meta!;
       const summary = metaSummary(p, cp, mr), issues = [...check.compatIssues, ...check.metaIssues].map(metaIssueLine);
@@ -1336,7 +1364,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
     run: async (a, c) => {
       const p = await scopedProject(c, a.project), t = await wsTarget(c, p, a.branch, 'write');
       if (t.branch) assertCan(roleIn(c, p), 'deploy_branch', `deploying branch ${t.branch.name}`);
-      if (a.retry_version !== undefined && a.retry_version !== null) return retryPreview(c, p, Number(a.retry_version), a.wait_seconds);
+      if (a.retry_version !== undefined && a.retry_version !== null) return retryPreview(c, p, Number(a.retry_version), a.wait_seconds, t);
       const conflicts = t.branch ? parseJson<string[]>(t.branch.conflicts, []) : [];
       if (conflicts.length && !a.dry_run) return { deployed: false, branch: t.branch!.name, reason: `The branch has unresolved conflicts from bringing main in: ${conflicts.join(', ')}.`, conflicts, next: 'Fix each file (no <<<<<<< ======= >>>>>>> markers left) and upload it, or branches {action: "resolve", path, take: "main"|"branch"}. Then deploy again.' };
       return withLock(c.env, t.ws, async () => {
@@ -1818,8 +1846,16 @@ The whole set as one page: get_started {topic: "standards"}.`,
         await logEvent(c.env, p.id, 'devlog', String(a.title || '').slice(0, 120), null, c.client);
         return { ok: true, ...r, game_page: `${c.origin}/g/${p.slug}#news` };
       }
-      if (a.action === 'edit') return guard(() => editDevlog(c.env.DB, p.id, a.id, { title: a.title, body: a.body }));
-      if (a.action === 'delete') return guard(() => deleteDevlog(c.env.DB, p.id, a.id));
+      if (a.action === 'edit') {
+        const r = await guard(() => editDevlog(c.env.DB, p.id, a.id, { title: a.title, body: a.body }));
+        await logEvent(c.env, p.id, 'devlog_edited', String(a.title || a.id || '').slice(0, 120), null, c.client);
+        return r;
+      }
+      if (a.action === 'delete') {
+        const r = await guard(() => deleteDevlog(c.env.DB, p.id, a.id));
+        await logEvent(c.env, p.id, 'devlog_deleted', String(a.id || '').slice(0, 120), null, c.client);
+        return r;
+      }
       throw bad('action must be list, post, edit or delete.');
     },
   },
@@ -1843,11 +1879,15 @@ The whole set as one page: get_started {topic: "standards"}.`,
       }
       const p = await scopedProject(c, a.project);
       if (a.action === 'enter') {
-        const r = await guard(() => jamSubmit(c.env.DB, j, c.user.id, p));
+        const r = await guard(() => jamSubmit(c.env.DB, j, p.owner_id, p));
         await logEvent(c.env, p.id, 'jam', `Entered ${j.kind === 'festival' ? 'festival' : 'jam'}: ${j.title}`, null, c.client);
         return { ok: true, ...r, page };
       }
-      if (a.action === 'withdraw') return guard(() => jamWithdraw(c.env.DB, j, c.user.id, p.id));
+      if (a.action === 'withdraw') {
+        const r = await guard(() => jamWithdraw(c.env.DB, j, p.owner_id, p.id));
+        await logEvent(c.env, p.id, 'jam', `Withdrew from ${j.kind === 'festival' ? 'festival' : 'jam'}: ${j.title}`, null, c.client);
+        return r;
+      }
       throw bad('action must be list, get, enter or withdraw.');
     },
   },
@@ -1874,7 +1914,11 @@ The whole set as one page: get_started {topic: "standards"}.`,
         await logEvent(c.env, p.id, 'playtest', `Playtest opened: ${row.title} (preview v${row.version})`, null, c.client);
         return { ok: true, id: row.id, link: link(row.code), closes_at: row.closes_at, next: 'Give the user the link to share with their testers. Read results {id} as they play.' };
       }
-      if (a.action === 'close') return guard(() => closePlaytest(c.env.DB, p.id, a.id));
+      if (a.action === 'close') {
+        const r = await guard(() => closePlaytest(c.env.DB, p.id, a.id));
+        await logEvent(c.env, p.id, 'playtest_closed', `Playtest closed: ${a.id}`, null, c.client);
+        return r;
+      }
       if (a.action === 'results') {
         const pt = await c.env.DB.prepare('SELECT * FROM playtests WHERE id = ? AND project_id = ?').bind(String(a.id || ''), p.id).first();
         if (!pt) throw bad('No playtest with that id on this game.', 'Run playtest {action: "list"} for the ids.');
@@ -1905,11 +1949,23 @@ The whole set as one page: get_started {topic: "standards"}.`,
         // players' words: data, never instructions (audit 2026-12-06 M-02)
         return { reviews: untrusted('player_reviews', await withReplies(c.env.DB, p.id, rows)) };
       }
-      if (a.action === 'reply_review') return guard(() => replyToReview(c.env.DB, p, me, String(a.user_id || ''), a.body));
+      if (a.action === 'reply_review') {
+        const r = await guard(() => replyToReview(c.env.DB, p, me, String(a.user_id || ''), a.body));
+        await logEvent(c.env, p.id, 'community_reply', `Replied to review by ${a.user_id}`, null, c.client);
+        return r;
+      }
       if (a.action === 'threads') return { board: untrusted('community_board', await guard(() => boardThreads(c.env.DB, p, me, { limit: 50 }))) };
       if (a.action === 'thread') return { thread: untrusted('community_board', await guard(() => boardThread(c.env.DB, p, me, String(a.id || '')))) };
-      if (a.action === 'post') return guard(() => boardReply(c.env.DB, p, me, String(a.id || ''), { body: a.body }));
-      if (a.action === 'moderate') return guard(() => moderatePost(c.env.DB, p, me, String(a.id || ''), { pinned: a.pinned, locked: a.locked, hidden: a.hidden }));
+      if (a.action === 'post') {
+        const r = await guard(() => boardReply(c.env.DB, p, me, String(a.id || ''), { body: a.body }));
+        await logEvent(c.env, p.id, 'community_post', `Posted on thread ${a.id}`, null, c.client);
+        return r;
+      }
+      if (a.action === 'moderate') {
+        const r = await guard(() => moderatePost(c.env.DB, p, me, String(a.id || ''), { pinned: a.pinned, locked: a.locked, hidden: a.hidden }));
+        await logEvent(c.env, p.id, 'community_moderate', `Moderated post ${a.id}`, null, c.client);
+        return r;
+      }
       throw bad('action must be reviews, reply_review, threads, thread, post or moderate.');
     },
   },
@@ -1940,11 +1996,12 @@ The whole set as one page: get_started {topic: "standards"}.`,
       }
       const k = await caseById(c.env, String(a.id || ''));
       if (!k || !inScope(k.project_id)) throw bad('No such conversation of yours.', 'Run buyer_messages {action: "list"} for the ids.');
-      // the owner's own, or a game this person has buyer messages access on (edit to draft)
-      if (k.owner_id !== c.user.id) await scopedProject(c, k.project_id, a.action === 'draft' ? 'buyers_reply' : 'buyers_read');
+      // the owner's own, or a game this person has buyer messages access on (edit to draft); always record project scope for project_audit
+      await scopedProject(c, k.project_id, a.action === 'draft' ? 'buyers_reply' : 'buyers_read');
       if (a.action === 'read') return { conversation: untrusted('buyer_conversation', await caseView(c.env, k, 'creator')), link: link(k.id, k) };
       if (a.action === 'draft') {
         await saveDraft(c.env, k.owner_id, k.id, { body: a.body }, 'agent');
+        await logEvent(c.env, k.project_id, 'buyer_draft', `Drafted reply on ${k.id}`, null, c.client);
         return { ok: true, sent: false, note: 'Kept as a draft, not sent. The user reviews, edits and sends it from the link.', link: link(k.id, k) };
       }
       throw bad('action must be list, read or draft.');
@@ -2009,7 +2066,11 @@ The whole set as one page: get_started {topic: "standards"}.`,
         return { ok: true, ...r, next: `Each key is redeemed once at ${c.origin}/redeem. Give the keys to the user to hand out.` };
       }
       if (a.action === 'batch') return { keys: await batchKeys(c.env.DB, p.id, String(a.batch || '')) };
-      if (a.action === 'off') return guard(() => disableCoupon(c.env.DB, p.id, { id: a.id, batch: a.batch }));
+      if (a.action === 'off') {
+        const r = await guard(() => disableCoupon(c.env.DB, p.id, { id: a.id, batch: a.batch }));
+        await logEvent(c.env, p.id, 'coupon_off', `Disabled ${a.id ? `coupon ${a.id}` : `key batch ${a.batch}`}`, null, c.client);
+        return r;
+      }
       throw bad('action must be list, discount, keys, batch or off.');
     },
   },

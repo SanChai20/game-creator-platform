@@ -64,21 +64,37 @@ const SELECT = `SELECT c.id, c.project_id, c.user_id, c.r2_key, c.type, c.bytes,
   p.slug, p.title AS game_title, p.owner_id, p.status, p.hidden_at AS game_hidden, p.age, p.clips_off, COALESCE(u.name, 'Player') AS by_name
   FROM clips c JOIN projects p ON p.id = c.project_id LEFT JOIN users u ON u.id = c.user_id`;
 
+/** Whether uid may moderate community content for a project (owner, admin, or member with store edit / NEEDS.community). */
+async function canModerate(db, projectId, ownerId, uid, admin = false) {
+  if (!uid) return false;
+  if (uid === ownerId || admin) return true;
+  try {
+    const m = await db.prepare('SELECT role, perms FROM project_members WHERE project_id = ? AND user_id = ?').bind(projectId, uid).first();
+    if (!m) return false;
+    if (m.role === 'admin') return true;
+    if (m.role !== 'member') return false;
+    const perms = typeof m.perms === 'string' ? JSON.parse(m.perms) : m.perms;
+    return Number(perms?.store) >= 2;
+  } catch {
+    return false;
+  }
+}
+
 /** A clip as its page shows it, or null when it is gone or hidden from this viewer (the maker, the creator and admins still see a hidden one).
  * @param {any} db @param {string} id @param {string|null} [me] @param {boolean} [admin] */
 export async function getClip(db, id, me = null, admin = false) {
   const c = await db.prepare(`${SELECT} WHERE c.id = ?`).bind(id).first();
   if (!c) return null;
-  const own = !!me && me === c.user_id, creator = !!me && me === c.owner_id;
+  const own = !!me && me === c.user_id, mod = await canModerate(db, c.project_id, c.owner_id, me, admin);
   const shown = !c.hidden_at && c.status === 'live' && !c.game_hidden && !((c.age || 0) >= 18);
-  if (!shown && !own && !creator && !admin) return null;
-  return view(c, me, admin);
+  if (!shown && !own && !mod) return null;
+  return view(c, me, admin, mod);
 }
-const view = (c, me, admin) => ({
+const view = (c, me, admin, mod = !!me && (me === c.owner_id || admin)) => ({
   id: c.id, title: c.title, ms: c.ms, type: c.type, bytes: c.bytes, views: c.views, created_at: c.created_at,
   by: { id: c.user_id, name: c.by_name }, game: { id: c.project_id, slug: c.slug, title: c.game_title },
   hidden: !!c.hidden_at, hidden_by: c.hidden_by || null,
-  mine: !!me && me === c.user_id, can_hide: !!me && (me === c.owner_id || admin), can_delete: !!me && (me === c.user_id || admin),
+  mine: !!me && me === c.user_id, can_hide: !!me && mod, can_delete: !!me && (me === c.user_id || admin),
   ...(admin ? { reports: c.reports } : {}),
 });
 
@@ -113,11 +129,11 @@ export async function deleteClip(db, id, uid, admin = false) {
   return c.r2_key;
 }
 
-/** Hides or shows a clip: the game's creator (hidden_by creator) or an admin. */
+/** Hides or shows a clip: the game's creator, an authorized store collaborator, or an admin. */
 export async function setHidden(db, id, uid, hidden, admin = false, t = now()) {
-  const c = await db.prepare('SELECT c.id, c.hidden_by, p.owner_id FROM clips c JOIN projects p ON p.id = c.project_id WHERE c.id = ?').bind(id).first();
+  const c = await db.prepare('SELECT c.id, c.project_id, c.hidden_by, p.owner_id FROM clips c JOIN projects p ON p.id = c.project_id WHERE c.id = ?').bind(id).first();
   if (!c) throw new ClipError(404, 'No such clip.', 'not_found');
-  if (c.owner_id !== uid && !admin) throw new ClipError(403, 'Only the game\'s creator can hide its clips.', 'forbidden');
+  if (!(await canModerate(db, c.project_id, c.owner_id, uid, admin))) throw new ClipError(403, 'Only the game\'s creator can hide its clips.', 'forbidden');
   if (!hidden && c.hidden_by === 'admin' && !admin) throw new ClipError(403, 'An admin hid this clip.', 'forbidden');
   if (!hidden && c.hidden_by === 'reports' && !admin) throw new ClipError(403, 'Players reported this clip. An admin will look at it.', 'forbidden');   // audit M4
   if (hidden) await db.prepare('UPDATE clips SET hidden_at = COALESCE(hidden_at, ?), hidden_by = ? WHERE id = ?').bind(t, admin && c.owner_id !== uid ? 'admin' : 'creator', id).run();

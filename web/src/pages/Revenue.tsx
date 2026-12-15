@@ -1,31 +1,57 @@
 // A game's sales over time (/console/p/:id/revenue): sales and money per day, month or year in the creator's own time zone,
 // the same periods as a table, the game's orders, and CSV exports of both. Linked from the Sales page's game rows.
 import { useState } from 'react';
-import { api, Fail, num, t, gbp, useAct, useData } from '../lib';
+import { errorMessage, Fail, num, t, gbp, useAct, useData } from '../lib';
 import { Bars, Button, ChartBlock, EmptyState, Icon, ListPager, Segmented, Stat, StatusBadge, Table, useClientPage } from '../ui';
 import { Sk, Skeleton, SkBars, SkBtn, SkT, SkTable } from '../ui/skeleton';
 import { ProjectIdentity } from './ProjectIdentity';
 import { OrdersCard, PayoutSetupCard, ProjectLedgerCard } from './Earnings';
+import { CURRENCY, minorDecimals } from '../../../src/contracts/commerce.ts';
 
 type By = 'day' | 'month' | 'year';
 type Days = '7' | '30' | '90' | '365';
+interface RevenueRow { period: string; games: number; skills: number; gross: number; fees: number; net: number }
+interface RevenueWindowTotals { n: number; gross: number; fees: number; net: number }
+interface RevenueAllTimeTotals { sales: number; gross: number; fees: number; net: number; refunded: number }
+interface RevenueTotals { n: number; gross: number; fees: number; net: number; refunded: number }
+interface RevenueData {
+  project: { id: string; title: string; slug: string; status: string; price_cents: number; skill_price_cents: number; cover: string | null };
+  mine?: boolean;
+  by: By;
+  days: number;
+  game: RevenueTotals;
+  skill: RevenueTotals;
+  rows: RevenueRow[];
+  summary?: {
+    in_window?: RevenueWindowTotals;
+    all_time?: RevenueAllTimeTotals;
+  };
+  currency?: string;
+}
 const BY = () => [['day', t('Daily', '按日')], ['month', t('Monthly', '按月')], ['year', t('Yearly', '按年')]] as [By, string][];
 const DAYS = () => [['7', t('7 days', '7 天')], ['30', t('30 days', '30 天')], ['90', t('90 days', '90 天')], ['365', t('365 days', '365 天')]] as [Days, string][];
 const HEAD = () => [t('Period', '时间'), t('Game sales', '游戏销量'), t('Skill sales', '技能销量'), t('Buyers paid', '买家支付'), t('Platform fees', '平台抽成'), t('To you', '归你所得')];
 const NOTE = () => t('Amounts are in pounds (GBP). Days, months and years follow your own time zone. Sales refunded or disputed since are not counted. “To you” is your share after the platform commission; no payment fee is deducted from it.', '金额以英镑（GBP）计。日、月、年按你所在的时区划分。已退款或有争议的销售不计入。“归你所得”是扣除平台抽成后的分成，不再扣除任何支付手续费。');
 
 // amounts in the CSV: major units of the row's own currency (GBP pence → pounds), never US dollars (audit R18)
-const major = (minor: number) => ((minor || 0) / 100).toFixed(2);
-const cell = (v: unknown) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-function saveCsv(name: string, rows: unknown[][]) {
-  // a BOM so spreadsheet apps read the titles as UTF-8
-  const blob = new Blob(['﻿' + rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+const major = (minor: number, currency = CURRENCY) => {
+  const exp = minorDecimals(currency);
+  return ((minor || 0) / 10 ** exp).toFixed(exp);
+};
+const cell = (v: unknown) => {
+  const raw = String(v ?? '');
+  const s = /^[=+\-@\t\r]/.test(raw) ? "'" + raw : raw;
+  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+function downloadCsvBlob(name: string, blob: Blob) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-const pad = (n: number) => String(n).padStart(2, '0');
-const localStamp = (ms: number) => { const d = new Date(ms); return [`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`]; };
+function saveCsv(name: string, rows: unknown[][]) {
+  // a BOM so spreadsheet apps read the titles as UTF-8
+  downloadCsvBlob(name, new Blob(['﻿' + rows.map((r) => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+}
 const fileSlug = (s: string) => (s || 'game').replace(/[^a-z0-9-]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'game';
 
 const periodTitle = (by: By) => (by === 'day' ? t('By day', '按日明细') : by === 'month' ? t('By month', '按月明细') : t('By year', '按年明细'));
@@ -104,9 +130,9 @@ export function Revenue({ id }: { id: string }) {
   const [by, setBy] = useState<By>('day');
   const [days, setDays] = useState<Days>('30');
   const tz = new Date().getTimezoneOffset();
-  const { data, error, loading, stale, reload } = useData<any>(`/console/projects/${id}/revenue?by=${by}&days=${days}&tz=${tz}`);
-  const rows = ((data?.rows || []) as any[]).slice().reverse(); // newest first in the table
-  const pg = useClientPage<any>(rows, 15, [id, by, days]);
+  const { data, error, loading, stale, reload } = useData<RevenueData>(`/console/projects/${id}/revenue?by=${by}&days=${days}&tz=${tz}`);
+  const rows = ((data?.rows || []) as RevenueRow[]).slice().reverse(); // newest first in the table
+  const pg = useClientPage<RevenueRow>(rows, 15, [id, by, days]);
   const { busy, act } = useAct();
 
   const controls = (
@@ -119,23 +145,33 @@ export function Revenue({ id }: { id: string }) {
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   if (loading && !data) return <RevenueSkeleton id={id} by={by} days={days} />;
 
-  const p = data.project, g = data.game, s = data.skill;
-  const all = data.rows as any[];
-  const inWindow = all.reduce((a, r) => ({ n: a.n + r.games + r.skills, gross: a.gross + r.gross, fees: a.fees + r.fees, net: a.net + r.net }), { n: 0, gross: 0, fees: 0, net: 0 });
+  const d = data!;
+  const p = d.project, g = d.game, s = d.skill;
+  const all = d.rows;
+  const inWindow: RevenueWindowTotals = d.summary?.in_window ?? all.reduce((a, r) => ({ n: a.n + r.games + r.skills, gross: a.gross + r.gross, fees: a.fees + r.fees, net: a.net + r.net }), { n: 0, gross: 0, fees: 0, net: 0 });
+  const allTime: RevenueAllTimeTotals = d.summary?.all_time ?? {
+    sales: g.n + s.n,
+    gross: g.gross + s.gross,
+    fees: (g.fees || 0) + (s.fees || 0),
+    net: g.net + s.net,
+    refunded: g.refunded + s.refunded,
+  };
   const label = (period: string) => (by === 'day' ? period.slice(5) : period);
   const windowName = windowText(by, days);
-  const ever = g.n + s.n;
+  const ever = allTime.sales;
 
   const exportTable = () => saveCsv(`${fileSlug(p.slug)}-sales-${by}${by === 'day' ? `-${days}d` : ''}.csv`, [
     ['period', 'game_sales', 'skill_sales', 'buyers_paid_gbp', 'platform_fees_gbp', 'to_you_gbp'],
     ...all.map((r) => [r.period, r.games, r.skills, major(r.gross), major(r.fees), major(r.net)]),
   ]);
+  // Stream full order export from server CSV endpoint (columns: 'order_id', 'project_id', 'title', 'item', 'gift', 'status', 'currency', 'price', 'platform_fee', 'to_you', 'created_at', 'refunded_at').
   const exportOrders = () => act('orders', async () => {
-    const { orders } = await api<{ orders: any[] }>(`/console/projects/${id}/revenue/orders`);
-    saveCsv(`${fileSlug(p.slug)}-orders.csv`, [
-      ['order_id', 'date', 'time', 'item', 'gift', 'status', 'currency', 'price', 'platform_fee', 'to_you', 'refunded_date'],
-      ...orders.slice().reverse().map((o) => [o.id, ...localStamp(o.created_at), o.item, o.gift ? 'yes' : 'no', o.duplicate ? 'duplicate_refunded' : o.status, String(o.currency || 'gbp').toUpperCase(), major(o.price_cents), major(o.fee_cents), major(o.net_cents), o.refunded_at ? localStamp(o.refunded_at)[0] : '']),
-    ]);
+    const res = await fetch(`/api/console/projects/${encodeURIComponent(id)}/revenue/orders.csv`, { credentials: 'same-origin' });
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({})) as { error?: string; key?: string; params?: Record<string, string> };
+      throw new Error(await errorMessage(j, res.status));
+    }
+    downloadCsvBlob(`${fileSlug(p.slug)}-orders.csv`, await res.blob());
   });
 
   return (
@@ -149,9 +185,9 @@ export function Revenue({ id }: { id: string }) {
         <>
           <div className="ap-stats">
             <Stat label={t('Sales', '销量')} value={num(inWindow.n)} sub={t('{n} all time', '累计 {n}', { n: num(ever) })} />
-            <Stat label={t('Buyers paid', '买家支付')} value={gbp(inWindow.gross)} sub={t('{amount} all time', '累计 {amount}', { amount: gbp(g.gross + s.gross) })} />
+            <Stat label={t('Buyers paid', '买家支付')} value={gbp(inWindow.gross)} sub={t('{amount} all time', '累计 {amount}', { amount: gbp(allTime.gross) })} />
             <Stat label={t('Platform fees', '平台抽成')} value={gbp(inWindow.fees)} sub={windowName} />
-            <Stat tone="accent" label={t('To you', '归你所得')} value={gbp(inWindow.net)} sub={t('{amount} all time · {refunded} refunded', '累计 {amount} · {refunded} 笔已退款', { amount: gbp(g.net + s.net), refunded: num(g.refunded + s.refunded) })} />
+            <Stat tone="accent" label={t('To you', '归你所得')} value={gbp(inWindow.net)} sub={t('{amount} all time · {refunded} refunded', '累计 {amount} · {refunded} 笔已退款', { amount: gbp(allTime.net), refunded: num(allTime.refunded) })} />
           </div>
 
           {!ever && !g.refunded && !s.refunded ? (

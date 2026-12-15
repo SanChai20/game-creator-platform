@@ -6,6 +6,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 import { createHash } from 'node:crypto';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}');
 register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
@@ -91,7 +92,7 @@ test('codes last two minutes and a browser already signed in just uses the code 
 });
 
 test('the routes: issuing needs a sign-in, redeeming keeps an existing sign-in, and links pick the code up from the fragment', () => {
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const api = readApiSources();
   assert.match(api, /api\.post\('\/auth\/handoff', async \(c\) => \{\n\s+const u = requireUser\(c\)/);
   assert.match(api, /if \(c\.get\('user'\)\) \{ if \(code\) await dropHandoff/);
   const web = readFileSync(new URL('../web/src/handoff.ts', import.meta.url), 'utf8');

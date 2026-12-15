@@ -5,6 +5,7 @@
 // This file imports no runtime value from ./tools (which lists these tools), so the two never load in a circle.
 import { bad, type Env, type User } from '../env';
 import { enqueue } from '../pipeline';
+import { logEvent } from '../projects';
 import {
   branchView, changeDetail, createBranch, deleteBranch, dismissReview, getBranch, invite, listBranches, listChanges, listMembers, mainHead,
   mergeChange, myInvites, openChange, protectionOf, removeMember, resolveConflict, respondInvite, review, revokeInvite, setChangeStatus,
@@ -73,7 +74,11 @@ export const COLLAB_TOOLS: Tool[] = [
       const input = () => ({ admin: a.admin, perms: a.preset !== undefined ? { ...(PRESETS as any)[a.preset] ?? (() => { throw bad(`preset is one of ${Object.keys(PRESETS).join(', ')}.`); })(), ...(a.perms || {}) } : a.perms, title: a.title });
       if (action === 'list') return { your_access: accessView(role), ...(await listMembers(c.env, p, role)), protection: protectionOf(p) };
       if (action === 'invite') return await invite(c.env, c.user, role, p, a.email, input(), c.origin, via(c));
-      if (action === 'revoke') return await revokeInvite(c.env, c.user, role, p, String(need(a.invite, 'invite')));
+      if (action === 'revoke') {
+        const r = await revokeInvite(c.env, c.user, role, p, String(need(a.invite, 'invite')));
+        await logEvent(c.env, p.id, 'invite_revoked', `${c.user.name} revoked invitation ${a.invite}`, null, via(c));
+        return r;
+      }
       if (action === 'set_access') return await setAccess(c.env, c.user, role, p, String(need(a.user_id, 'user_id')), input(), via(c));
       if (action === 'remove') return await removeMember(c.env, c.user, role, p, String(need(a.user_id, 'user_id')), via(c));
       if (action === 'leave') return await removeMember(c.env, c.user, role, p, c.user.id, via(c));
@@ -105,7 +110,11 @@ export const COLLAB_TOOLS: Tool[] = [
         return { ...r, next: `Work on it with {branch: "${r.branch.name}"} on upload_files, deploy_preview and the other workspace tools. When a version of it is verified, change_requests {action: "open", branch: "${r.branch.name}", title} proposes it for main.` };
       }
       if (action === 'update') return await updateBranch(c.env, c.user, role, p, String(need(a.name, 'name')), via(c));
-      if (action === 'resolve') return await resolveConflict(c.env, role, p, String(need(a.name, 'name')), String(need(a.path, 'path')), a.take);
+      if (action === 'resolve') {
+        const r = await resolveConflict(c.env, role, p, String(need(a.name, 'name')), String(need(a.path, 'path')), a.take);
+        await logEvent(c.env, p.id, 'conflict_resolved', `${c.user.name} resolved ${a.path} on ${a.name} (${a.take})`, null, via(c));
+        return r;
+      }
       if (action === 'delete') return await deleteBranch(c.env, c.user, role, p, String(need(a.name, 'name')), via(c));
       if (action === 'protection') {
         const input = Object.fromEntries(['required_approvals', 'require_verified', 'dismiss_stale', 'main_writers', 'allow_bypass'].filter((k) => a[k] !== undefined).map((k) => [k, a[k]]));
@@ -139,7 +148,11 @@ export const COLLAB_TOOLS: Tool[] = [
       if (action === 'open') return await openChange(c.env, c.user, role, p, String(need(a.branch, 'branch')), a.title, a.body, via(c));
       if (action === 'get') return await changeDetail(c.env, p, c.user, role, need(a.number, 'number'));
       if (action === 'review') return await review(c.env, c.user, role, p, need(a.number, 'number'), a.verdict, a.body, a.path, a.line, via(c));
-      if (action === 'dismiss_review') return await dismissReview(c.env, c.user, role, p, need(a.number, 'number'), need(a.review, 'review'));
+      if (action === 'dismiss_review') {
+        const r = await dismissReview(c.env, c.user, role, p, need(a.number, 'number'), need(a.review, 'review'));
+        await logEvent(c.env, p.id, 'review_dismissed', `#${a.number} review ${a.review} dismissed by ${c.user.name}`, null, via(c));
+        return r;
+      }
       if (action === 'close' || action === 'reopen') return await setChangeStatus(c.env, c.user, role, p, need(a.number, 'number'), action === 'close' ? 'closed' : 'open', via(c));
       if (action === 'merge') {
         return await mergeChange(c.env, c.user, role, p, need(a.number, 'number'), {
