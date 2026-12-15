@@ -15,20 +15,21 @@
 // console over an encrypted WebSocket to the site. The agent works on this machine with its own tools and asks you (in
 // the console) before it acts, the way it would in an editor. It also gets the HearthCade tools (MCP) for your account,
 // through a local proxy that holds the access token, so the token never reaches the agent or its logs.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, unlinkSync, statSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, unlinkSync, statSync, realpathSync, renameSync } from 'node:fs';
 import { hostname, platform, release } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { BridgeCore, FILES_OFF, splitCommand, systemFolder } from '../core.mjs';
-import { FolderStore, hcHome } from '../store.mjs';
+import { FolderStore, KeychainStore, hcHome, normalizeServerOrigin } from '../store.mjs';
 import { MCP_TOKEN_ENV, MCP_URL_ENV, localMcp, newLocalToken, startLocalServer } from '../local.mjs';
 import { findAgent, installBinary, launchPlan, loadRegistry } from '../registry.mjs';
 import { answerReadFile } from '../files.mjs';
 import { McpConfig, mcpAgentKey } from '../mcp.mjs';
 import { LocalPlugins, killProcessTree, pluginCli } from '../plugins.mjs';
 import { McpAuth } from '../oauth.mjs';
+import { ChunkReassembler, WsSender } from '../ws-chunk.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8'));
@@ -58,7 +59,8 @@ const opt = (name) => { const i = args.indexOf(name); if (i < 0) return null; co
 const flag = (name) => { const i = args.indexOf(name); if (i < 0) return false; args.splice(i, 1); return true; };
 if (flag('--help') || flag('-h')) { help(); process.exit(0); }
 if (flag('--version') || flag('-v')) { say(PKG.version); process.exit(0); }
-const server = (opt('--server') || process.env.HEARTHCADE_SERVER || DEFAULT_SERVER).replace(/\/+$/, '');
+const server = normalizeServerOrigin(opt('--server') || process.env.HEARTHCADE_SERVER || DEFAULT_SERVER) || DEFAULT_SERVER;
+const userArg = opt('--user');
 const cwdArg = opt('--cwd');
 const fresh = flag('--new') || /^(1|true|yes)$/i.test(String(process.env.HEARTHCADE_NEW || ''));
 const verbose = flag('--verbose');
@@ -75,15 +77,55 @@ const customCmd = custom && custom.length ? custom : !cmd && envCommand ? [envCo
 const starter = !cmd && !customCmd;
 
 // plugins installed on this computer: the only place a plugin's commands come from, each confirmed here (plugins.mjs)
-if (cmd === 'plugin') process.exit(await pluginCli(args.slice(1), { say }));
+if (cmd === 'plugin') process.exit(await pluginCli(args.slice(1), { say, ...(userArg ? { serverOrigin: server, userId: userArg } : {}) }));
 
 // the agents of the ACP Registry, as the site serves it now (HEARTHCADE_ACP_AGENTS: another file, for the tests)
 const CATALOG = await loadRegistry(server);
 if (cmd === 'list') { listAgents(); process.exit(0); }
+// ----- this machine's connection to the site (tokens stored in OS keychain with 0600 fallback) -------------------------
+const CRED_FILE = join(hcHome(), 'workbench.json');
+const credKeychain = new KeychainStore({ service: 'hearthcade-workbench', serverOrigin: server, fallbackFile: join(hcHome(), 'credentials.json') });
+function rawCreds() { try { return JSON.parse(readFileSync(CRED_FILE, 'utf8')); } catch { return {}; } }
+function writeCredFile(all) {
+  mkdirSync(dirname(CRED_FILE), { recursive: true, mode: 0o700 });
+  const tmp = CRED_FILE + '.' + process.pid + '.' + Math.random().toString(36).slice(2, 8) + '.tmp';
+  writeFileSync(tmp, JSON.stringify(all, null, 1), { mode: 0o600 });
+  renameSync(tmp, CRED_FILE);
+}
+function creds() {
+  const all = rawCreds();
+  const entry = all[server];
+  if (entry && !entry.secret) {
+    const k = credKeychain.getSync(`link:${server}`);
+    if (k) return { ...all, [server]: { ...entry, secret: k } };
+  }
+  return all;
+}
+function saveCred(v) {
+  const all = rawCreds();
+  const meta = { link: v.link, ...(v.userId ? { userId: v.userId } : {}) };
+  if (credKeychain.mode() !== 'file' && v.secret) {
+    try { credKeychain.setSync(`link:${server}`, v.secret); all[server] = meta; }
+    catch { all[server] = { ...meta, secret: v.secret }; }
+  } else {
+    if (v.secret) try { credKeychain.setSync(`link:${server}`, v.secret); } catch { /* ignore */ }
+    all[server] = { ...meta, ...(credKeychain.mode() === 'file' ? {} : { secret: v.secret }) };
+    if (!credKeychain.getSync(`link:${server}`) && v.secret) all[server].secret = v.secret;
+  }
+  writeCredFile(all);
+}
+function forget() {
+  try { credKeychain.deleteSync(`link:${server}`); } catch { /* ignore */ }
+  const all = rawCreds(); delete all[server];
+  try { if (Object.keys(all).length) writeCredFile(all); else if (existsSync(CRED_FILE)) unlinkSync(CRED_FILE); } catch { /* fine */ }
+}
 if (cmd === 'logout') { forget(); say(green('✓ ') + `This machine is no longer connected to ${server}.`); process.exit(0); }
 
-// the plugins installed on this computer (~/.hearthcade/plugins), with what this terminal confirmed of them
-const localPlugins = new LocalPlugins();
+// Preliminary plugin lookup for CLI validation before pairing/connect; refined once accountId is confirmed by the hub.
+const savedCred = creds()[server];
+const hintUserId = userArg || savedCred?.userId || '';
+const prePlugins = new LocalPlugins(hintUserId ? { serverOrigin: server, userId: hintUserId } : {});
+const fallbackPlugins = hintUserId ? new LocalPlugins() : prePlugins;
 let agent = null;
 if (customCmd) {
   const parts = (customCmd.length === 1 ? splitCommand(customCmd[0]) : customCmd).filter((x) => typeof x === 'string');
@@ -91,7 +133,7 @@ if (customCmd) {
   agent = { id: 'custom', name: (nameArg && nameArg.trim().slice(0, 60)) || (cmd && cmd !== 'custom' ? cmd : parts[0].split(/[\\/]/).pop()), command: parts[0], args: parts.slice(1) };
 } else if (!starter && cmd.startsWith('plugin:')) {
   // a plugin's agent (plugins.mjs): only one confirmed in this computer's terminal, as it was confirmed
-  const pa = localPlugins.agents().find((x) => x.id === cmd);
+  const pa = prePlugins.agents().find((x) => x.id === cmd) || fallbackPlugins.agents().find((x) => x.id === cmd);
   if (!pa) die(`"${cmd}" is not a confirmed plugin agent on this computer. Run "plugin list" to see the plugins here.`);
   agent = pluginAgent(pa);
 } else if (!starter) {
@@ -107,16 +149,6 @@ try { cwd = realpathSync(resolve(cwdArg || process.cwd())); if (!statSync(cwd).i
 // what this folder's workbench kept from its earlier runs on this computer (the agents started in it, their sessions and
 // settings): store.mjs, under ~/.hearthcade, never in the folder itself
 const store = new FolderStore({ server, cwd });
-
-// ----- this machine's connection to the site ----------------------------------------------------------------------------
-const CRED_FILE = join(hcHome(), 'workbench.json');
-function creds() { try { return JSON.parse(readFileSync(CRED_FILE, 'utf8')); } catch { return {}; } }
-function saveCred(v) {
-  const all = creds(); all[server] = v;
-  mkdirSync(dirname(CRED_FILE), { recursive: true, mode: 0o700 });
-  writeFileSync(CRED_FILE, JSON.stringify(all, null, 1), { mode: 0o600 });
-}
-function forget() { const all = creds(); delete all[server]; try { if (Object.keys(all).length) writeFileSync(CRED_FILE, JSON.stringify(all, null, 1), { mode: 0o600 }); else if (existsSync(CRED_FILE)) unlinkSync(CRED_FILE); } catch { /* fine */ } }
 
 const UA = `hearthcade-acp/${PKG.version} (${platform()} ${release()}; node ${process.versions.node})`;
 async function call(path, body, secret, { tries = 6, timeout = 90_000, soft = false } = {}) {
@@ -154,7 +186,7 @@ async function pair() {
     await sleep(every * 1000);
     const t = await call('/acp/v1/pair/token', { poll });
     if (t.json.error === 'slow_down' || t.status === 429) { every = Math.min(30, every + 2); continue; }
-    if (t.status === 200 && t.json.secret) { saveCred({ link: t.json.link, secret: t.json.secret }); say(green('✓ ') + `Connected as ${bold(t.json.user || 'you')}${t.json.email ? ` (${t.json.email})` : ''}. This machine stays connected until you remove it in the console or run "logout".`); return t.json.secret; }
+    if (t.status === 200 && t.json.secret) { saveCred({ link: t.json.link, secret: t.json.secret, userId: t.json.user_id || t.json.userId || t.json.email || t.json.user || t.json.link || '' }); say(green('✓ ') + `Connected as ${bold(t.json.user || 'you')}${t.json.email ? ` (${t.json.email})` : ''}. This machine stays connected until you remove it in the console or run "logout".`); return t.json.secret; }
     if (t.json.error === 'access_denied') die('The request was declined in the console.');
     if (t.json.error === 'expired_token') break;
   }
@@ -193,7 +225,9 @@ let started = await call('/acp/v1/bridges', startBody(), secret);
 for (let i = 0; started.status === 503 && i < 3; i++) { await new Promise((r) => setTimeout(r, 2000 * (i + 1))); started = await call('/acp/v1/bridges', startBody(), secret); }
 if (started.status === 401) { if (child) die('This computer was disconnected in the console.'); forget(); secret = await pair(); started = await call('/acp/v1/bridges', startBody(), secret); }
 if (started.status !== 200) die(started.json.error || `The site answered ${started.status}.`);
-const S = started.json;   // { ws, user, workbench, mcp: { url, access_token, refresh_token, client_id, token_endpoint, expires_in }, system_prompt, scope }
+const S = started.json;   // { ws, user, user_id, workbench, mcp: { url, access_token, refresh_token, client_id, token_endpoint, expires_in }, system_prompt, scope }
+const accountId = String(S.user_id || S.userId || S.email || S.user || savedCred?.userId || savedCred?.link || '');
+const localPlugins = accountId ? new LocalPlugins({ serverOrigin: server, userId: accountId }) : fallbackPlugins;
 
 // The local MCP proxy: the agent talks to 127.0.0.1, the proxy adds the access token and refreshes it when it expires.
 // The "workbench" tools (acp-bridge/team.mjs) for working with the other agents in this folder are served there too.
@@ -275,19 +309,21 @@ async function teamServer(req, res) {
 
 // ----- the agent and the relay ------------------------------------------------------------------------------------------
 let ws = null, wsOpen = false;
+const wsSender = new WsSender();
 // what must reach the hub even when the connection is down for a moment: kept and sent once it is back (a member's
 // task reports are kept by the team itself and sent again then, see TeamAgent.resync)
 const KEEP = new Set(['intervened', 'creator_turn']);
 let outbox = [];
+const queueKeep = (m) => { if (KEEP.has(m.type)) { outbox.push(m); if (outbox.length > 50) outbox.shift(); } };
 const sendWs = (m) => {
-  if (wsOpen && admitted) {
-    try { ws.send(JSON.stringify(m)); }
-    catch {
-      if (KEEP.has(m.type)) { outbox.push(m); if (outbox.length > 50) outbox.shift(); }
-    }
-  } else if (KEEP.has(m.type)) {
-    outbox.push(m);
-    if (outbox.length > 50) outbox.shift();
+  if (wsOpen && admitted && ws) {
+    const sock = ws;
+    wsSender.send(sock, m, {
+      canSend: () => wsOpen && admitted && ws === sock,
+      onDrop: () => queueKeep(m),
+    }).catch(() => queueKeep(m));
+  } else {
+    queueKeep(m);
   }
   // the hub lets the lead hand tasks only to an agent that has started: tell it when that changes, once this connection
   // was let in (before that, the meta sent when it opened is the one the hub is deciding on)
@@ -301,11 +337,14 @@ function sendMeta() {
   // site still lists here is one that ended without saying so (killed, or the computer restarted): it is let go
   try { ws.send(JSON.stringify({ type: 'meta', meta: starter ? { host, cwd, os: platform(), version: PKG.version, startedAt, launch: true, starter: true, takeover: true } : { agent: agent.name, agentId: agent.id, host, cwd, os: platform(), version: PKG.version, startedAt, launch: !child, child, team: true, ready: metaReady, ...(instance > 1 ? { instance } : {}), ...(child ? { takeover: true } : {}) } })); } catch { /* reconnecting */ }
 }
-// the creator's own MCP servers (~/.hearthcade/mcp.json); a second run of an agent shares the first one's. Those that
+// the creator's own MCP servers (~/.hearthcade/accounts/<origin>__<user>/mcp.json); a second run of an agent shares the first one's. Those that
 // sign in with OAuth are reached through the local server, and the browser comes back to the workbench page
 const userMcp = starter ? null : new McpConfig({
-  agentKey: mcpAgentKey(customCmd ? agent : { id: agent.id }), ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE } : {}),
-  auth: new McpAuth({ redirect: S.workbench, platformOrigin: server, userAgent: UA, onChange: () => core?.send({ type: 'mcp', mcpServers: core.mcpView() }), ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE.replace(/\.json$/, '') + '-auth.json' } : {}) }),
+  agentKey: mcpAgentKey(customCmd ? agent : { id: agent.id }),
+  serverOrigin: server,
+  userId: accountId,
+  ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE } : {}),
+  auth: new McpAuth({ redirect: S.workbench, platformOrigin: server, serverOrigin: server, userId: accountId, userAgent: UA, onChange: () => core?.send({ type: 'mcp', mcpServers: core.mcpView() }), ...(process.env.HEARTHCADE_MCP_FILE ? { file: process.env.HEARTHCADE_MCP_FILE.replace(/\.json$/, '') + '-auth.json' } : {}) }),
   local: (name) => localMcp(`${local}/u/${encodeURIComponent(name)}`, localToken, fileURLToPath(import.meta.url)),
 });
 if (!starter) {
@@ -392,6 +431,7 @@ function connect() {
     quiet = setTimeout(reconnect, NO_REPLY_MS).unref();
   };
   ws = sock;
+  const wsReassembler = new ChunkReassembler();
   const heartbeat = setInterval(() => {
     if (!active() || sock.readyState !== WebSocket.OPEN) return;
     try { sock.send('{"type":"ping"}'); } catch { reconnect(); }
@@ -407,6 +447,11 @@ function connect() {
   sock.onmessage = (ev) => {
     if (!active()) return;
     let m; try { m = JSON.parse(String(ev.data)); } catch { return; }
+    const chunked = wsReassembler.feed(m);
+    if (chunked.handled) {
+      if (!chunked.complete) return;
+      m = chunked.message;
+    }
     if (!m || typeof m.type !== 'string') return;
     heard();
     if (m.type === 'ping' || m.type === 'pong') return;
@@ -423,10 +468,12 @@ function connect() {
       accepted = true; admitted = true; full = false;
       // the agent started or stopped while the workbench was deciding: the hub hears it now
       if (core && readyOf() !== metaReady) sendMeta();
-      while (outbox.length && wsOpen && admitted) {
-        const k = outbox.shift();
-        try { ws.send(JSON.stringify(k)); }
-        catch { outbox.unshift(k); break; }
+      const pendingOutbox = outbox.splice(0, outbox.length);
+      for (const k of pendingOutbox) {
+        wsSender.send(sock, k, {
+          canSend: () => wsOpen && admitted && ws === sock,
+          onDrop: () => queueKeep(k),
+        }).catch(() => queueKeep(k));
       }
       if (core) { core.send({ ...core.state(), unsolicited: true }); core.team?.sendCaps(true); core.team?.resync(); core.sendPlugins(); }
       // a folder's starter tells which plugin agents it can start
@@ -537,7 +584,7 @@ function launch(m) {
   try {
     const plan = pa ? {} : launchPlan(e);
     if (plan.error) return reply(false, plan.error);
-    p = spawn(process.execPath, [fileURLToPath(import.meta.url), e.id, '--cwd', cwd, '--server', server, '--child', ...(n > 1 ? ['--instance', String(n)] : []), ...(verbose ? ['--verbose'] : [])], { cwd, env: { ...process.env, HEARTHCADE_NO_BROWSER: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    p = spawn(process.execPath, [fileURLToPath(import.meta.url), e.id, '--cwd', cwd, '--server', server, ...(accountId ? ['--user', accountId] : []), '--child', ...(n > 1 ? ['--instance', String(n)] : []), ...(verbose ? ['--verbose'] : [])], { cwd, env: { ...process.env, HEARTHCADE_NO_BROWSER: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   } catch (err) { rejectStart(err); return; }
   children.set(slot, p);
   let spawned = false;

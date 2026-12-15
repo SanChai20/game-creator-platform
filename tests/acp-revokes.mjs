@@ -529,3 +529,114 @@ test('WB-P0-1 (Gate 2): stopped bridges with retry_at > 0 and orphan bridges (mi
   assert.equal(e.row('b-kept-0').grant_revoked_at, null);
   assert.equal(e.row('b-kept-504').grant_revoked_at, null);
 });
+
+test('PR-2A: collab.removeMember revokes AcpHub access and closes out-of-project WS runs while keeping other invited projects', async () => {
+  const { removeMember } = await import('../src/collab.ts');
+  const { revokeAcpMemberProject } = await import('../src/acp-control.ts');
+  const e = env(), T0 = Date.now(), sockets = [], closedRuns = [];
+  const q = (s, ...a) => e.env.DB.sql.prepare(s).run(...a);
+
+  q("INSERT INTO users (id, email, name, pw_hash, status, creator, created_at) VALUES ('u-collab', 'c@x.io', 'Collab', 'h', 'active', 0, 0)");
+  q("INSERT INTO projects (id, owner_id, slug, title, status, created_at, updated_at) VALUES ('P1', 'u1', 'p1', 'Game 1', 'live', 0, 0), ('P2', 'u1', 'p2', 'Game 2', 'live', 0, 0)");
+  q("INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES ('P1', 'u-collab', 'member', '{}', 'u1', 0, 0), ('P2', 'u-collab', 'member', '{}', 'u1', 0, 0)");
+  q("INSERT INTO acp_links (id, user_id, secret_hash, host, project_ids, created_at, expires_at) VALUES ('L-p1', 'u-collab', 'sp1', 'mac', '[\"P1\"]', 0, 9e15), ('L-p2', 'u-collab', 'sp2', 'pc', '[\"P2\"]', 0, 9e15)");
+  q("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at) VALUES ('b-p1', 'L-p1', 'u-collab', 'g-p1', 'Codex', 0), ('b-p2', 'L-p2', 'u-collab', 'g-p2', 'Claude', 0)");
+
+  const storage = {
+    get: async () => undefined, put: async () => {}, delete: async () => false,
+    getAlarm: async () => null, setAlarm: async () => {}, deleteAlarm: async () => {}, deleteAll: async () => {},
+  };
+  const ctx = { storage, getWebSockets: () => sockets.filter((w) => !w.closed), acceptWebSocket: (w) => sockets.push(w), waitUntil: () => {} };
+  const hub = new AcpHub(ctx, e.env);
+  const mkSock = (id, link, projectId) => {
+    const w = {
+      sent: [], closed: null,
+      att: { kind: 'bridge', id, uid: 'u-collab', link, projectId, accepted: true, meta: null, at: T0, seen: T0 },
+      get readyState() { return this.closed ? 3 : 1; },
+      serializeAttachment(a) { this.att = structuredClone(a); },
+      deserializeAttachment() { return this.att; },
+      send(d) { this.sent.push(d); },
+      close(code, reason) { this.closed ??= { code, reason }; },
+    };
+    sockets.push(w);
+    return w;
+  };
+  const wsP1 = mkSock('b-p1', 'L-p1', 'P1');
+  const wsP2 = mkSock('b-p2', 'L-p2', 'P2');
+
+  const acpBinding = {
+    idFromName: (n) => n,
+    get: () => ({
+      dropLink: async (id) => { e.dropped.push(id); return 1; },
+      closeRunsOutside: async (scope, removedPid) => {
+        closedRuns.push({ scope, removedPid });
+        return hub.closeRunsOutside(scope, removedPid);
+      },
+      closeAccount: async () => hub.closeAccount(),
+    }),
+  };
+  const testEnv = { ...e.env, ACP: acpBinding };
+
+  // Removing member from P1 invokes revokeAcpMemberProject -> stops b-p1 grant, closes wsP1, keeps b-p2 & wsP2
+  const owner = { id: 'u1', name: 'Ann', email: 'a@x.io', role: 'user', status: 'active' };
+  const proj1 = e.env.DB.sql.prepare('SELECT * FROM projects WHERE id = ?').get('P1');
+  const res = await removeMember(testEnv, owner, { kind: 'owner', perms: {} }, proj1, 'u-collab');
+  assert.equal(res.removed, 'u-collab');
+  assert.ok(e.row('b-p1').stopped_at, 'P1 bridge must be stopped');
+  assert.ok(e.row('b-p1').grant_revoked_at, 'P1 grant must be revoked');
+  assert.equal(e.row('b-p2').stopped_at, null, 'P2 bridge must remain active');
+  assert.ok(wsP1.closed, 'wsP1 must be closed');
+  assert.equal(wsP2.closed, null, 'wsP2 must stay open');
+  assert.equal(closedRuns[0].removedPid, 'P1');
+
+  // Direct revokeAcpMemberProject when user has no remaining projects closes account access
+  q('DELETE FROM project_members WHERE user_id = ?', 'u-collab');
+  await revokeAcpMemberProject(testEnv, 'u-collab', 'P2');
+  assert.ok(e.row('b-p2').stopped_at, 'last project removed revokes remaining bridge');
+});
+
+test('PR-2A (Gate 2): collab.removeMember revokes bridge and closes WS when user has expired term creator license and NULL project_ids link', async () => {
+  const { removeMember } = await import('../src/collab.ts');
+  const e = env(), T0 = Date.now(), sockets = [];
+  const q = (s, ...a) => e.env.DB.sql.prepare(s).run(...a);
+
+  q("INSERT INTO users (id, email, name, pw_hash, status, creator, creator_plan, creator_until, created_at) VALUES ('u-term', 't@x.io', 'Term', 'h', 'active', 1, 'term', ?, 0)", T0 - 60_000);
+  q("INSERT INTO projects (id, owner_id, slug, title, status, created_at, updated_at) VALUES ('P1', 'u1', 'p1', 'Game 1', 'live', 0, 0)");
+  q("INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES ('P1', 'u-term', 'member', '{}', 'u1', 0, 0)");
+  q("INSERT INTO acp_links (id, user_id, secret_hash, host, project_ids, created_at, expires_at) VALUES ('L-all', 'u-term', 's-all', 'mac', NULL, 0, 9e15)");
+  q("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at) VALUES ('b-term', 'L-all', 'u-term', 'g-term', 'Claude', 0)");
+
+  const storage = {
+    get: async () => undefined, put: async () => {}, delete: async () => false,
+    getAlarm: async () => null, setAlarm: async () => {}, deleteAlarm: async () => {}, deleteAll: async () => {},
+  };
+  const ctx = { storage, getWebSockets: () => sockets.filter((w) => !w.closed), acceptWebSocket: (w) => sockets.push(w), waitUntil: () => {} };
+  const hub = new AcpHub(ctx, e.env);
+  const wsTerm = {
+    sent: [], closed: null,
+    att: { kind: 'bridge', id: 'b-term', uid: 'u-term', link: 'L-all', accepted: true, meta: null, at: T0, seen: T0 },
+    get readyState() { return this.closed ? 3 : 1; },
+    serializeAttachment(a) { this.att = structuredClone(a); },
+    deserializeAttachment() { return this.att; },
+    send(d) { this.sent.push(d); },
+    close(code, reason) { this.closed ??= { code, reason }; },
+  };
+  sockets.push(wsTerm);
+  const testEnv = {
+    ...e.env,
+    ACP: {
+      idFromName: (n) => n,
+      get: () => ({
+        closeRunsOutside: (scope, pid) => hub.closeRunsOutside(scope, pid),
+        closeAccount: () => hub.closeAccount(),
+      }),
+    },
+  };
+
+  const owner = { id: 'u1', name: 'Ann', email: 'a@x.io', role: 'user', status: 'active' };
+  const proj1 = e.env.DB.sql.prepare('SELECT * FROM projects WHERE id = ?').get('P1');
+  await removeMember(testEnv, owner, { kind: 'owner', perms: {} }, proj1, 'u-term');
+  assert.ok(e.row('b-term').stopped_at, 'bridge of expired-term user with NULL project_ids must be stopped');
+  assert.ok(e.row('b-term').grant_revoked_at, 'grant of expired-term user must be revoked');
+  assert.ok(wsTerm.closed, 'WS of expired-term user must be closed');
+});

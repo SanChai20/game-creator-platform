@@ -253,3 +253,84 @@ test('SocialHub configures auto-response and accepts inline prof on WebSocket co
   const stored = await storage.get('prof');
   assert.deepEqual(stored, { status: 'busy', show_game: 0, joinable: 0, invites_from: 'nobody' });
 });
+
+test('AcpHub: compact WS attachment stays <512B with 30 local plugins and reassembles chunked WS frames', async () => {
+  const { h, addSock } = makeAcpCtx();
+  const b = addSock({ kind: 'bridge', id: 'b1', uid: 'u1', link: 'L1', at: Date.now(), seen: Date.now(), meta: { agent: 'Claude', agentId: 'claude-acp', cwd: '/g', host: 'mac', os: 'linux', team: true, ready: true } });
+  const plugins = Array.from({ length: 30 }, (_, i) => ({
+    manifest: { kind: 'hearthcade-plugin', v: 1, id: `big-plg-${i}`, name: `Plugin ${i}`, version: '1.0.0', contributes: { commands: [{ id: 'c', prompt: 'hello' }] } },
+    confirmed: ['commands c'],
+  }));
+  await h.webSocketMessage(b, JSON.stringify({ type: 'plugins_local', plugins }));
+  const rawAtt = b.deserializeAttachment();
+  assert.ok(Buffer.byteLength(JSON.stringify(rawAtt), 'utf8') < 512, 'attachment must remain <512B');
+  assert.equal(rawAtt.meta, undefined, 'meta is stored out-of-band in AcpStore, not attachment');
+
+  // Chunked WS RPC reassembly on AcpHub
+  const view = addSock({ kind: 'view', id: 'v1', uid: 'u1', at: Date.now() });
+  const bigPrompt = 'p'.repeat(600_000);
+  const full = JSON.stringify({
+    type: 'plugin', op: 'check', rid: 'chk-chunk',
+    manifest: { kind: 'hearthcade-plugin', v: 1, id: 'chunked-ok', name: 'Chunked', version: '1.0.0', contributes: { commands: [{ id: 'c', prompt: 'ok' }] } },
+    extraPad: bigPrompt,
+  });
+  const half = Math.floor(full.length / 2);
+  const cid = 'c-hub-1';
+  await h.webSocketMessage(view, JSON.stringify({ type: 'chunk_start', chunkId: cid, totalChunks: 2, totalBytes: Buffer.byteLength(full, 'utf8') }));
+  await h.webSocketMessage(view, JSON.stringify({ type: 'chunk_part', chunkId: cid, index: 0, data: full.slice(0, half) }));
+  await h.webSocketMessage(view, JSON.stringify({ type: 'chunk_part', chunkId: cid, index: 1, data: full.slice(half) }));
+  await h.webSocketMessage(view, JSON.stringify({ type: 'chunk_end', chunkId: cid }));
+  const reply = view.sent.find((x) => x.type === 'plugin_reply' && x.rid === 'chk-chunk');
+  assert.equal(reply?.ok, true, 'reassembled chunked WS message must reach plugin handler');
+});
+
+test('AcpHub (Gate 2): accepts 24 MiB (<32 MiB) bridge frames from splitWsPayload', async () => {
+  const { h, addSock } = makeAcpCtx();
+  const { splitWsPayload } = await import('../acp-bridge/ws-chunk.mjs');
+
+  const b = addSock({ kind: 'bridge', id: 'b1', uid: 'u1', link: 'L1', accepted: true, at: Date.now(), seen: Date.now() });
+  const rawViewFrames = [];
+  const v = addSock({ kind: 'view', id: 'v1', uid: 'u1', at: Date.now() });
+  v.send = (d) => { rawViewFrames.push(d); };
+
+  const big24 = JSON.stringify({ type: 'rpc_result', id: '24m', result: { text: 'a'.repeat(24 * 1024 * 1024) } });
+  const packed24 = splitWsPayload(big24);
+  for (const frame of packed24.frames) await h.webSocketMessage(b, frame);
+  assert.equal(b.sent.find((x) => x.type === 'error'), undefined, '24 MiB bridge message must not fail with Invalid chunk metadata');
+  assert.ok(rawViewFrames.length > 0, '24 MiB bridge message must be forwarded to views');
+});
+
+test('AcpHub (Gate 2): outbound splitFrames keeps every serialized chunk_part frame <=512 KiB', async () => {
+  const { h, addSock } = makeAcpCtx();
+  const { MAX_CHUNK_BYTES } = await import('../src/acp.ts');
+
+  const b = addSock({ kind: 'bridge', id: 'b1', uid: 'u1', link: 'L1', accepted: true, at: Date.now(), seen: Date.now() });
+  const rawViewFrames = [];
+  const v = addSock({ kind: 'view', id: 'v1', uid: 'u1', at: Date.now() });
+  v.send = (d) => { rawViewFrames.push(d); };
+
+  const escaped = JSON.stringify({ type: 'rpc_result', id: 'esc', result: { text: '"'.repeat(600_000) } });
+  await h.webSocketMessage(b, escaped);
+  const maxFrameBytes = Math.max(...rawViewFrames.map((f) => Buffer.byteLength(f, 'utf8')));
+  assert.ok(maxFrameBytes <= MAX_CHUNK_BYTES, `outbound WS frame ${maxFrameBytes} bytes exceeds ${MAX_CHUNK_BYTES} byte limit`);
+});
+
+test('AcpHub (Gate 2): enforces MAX_VIEW_MSG (16 MiB) by UTF-8 bytes rather than UTF-16 length', async () => {
+  const { h, addSock } = makeAcpCtx();
+  const v2 = addSock({ kind: 'view', id: 'v2', uid: 'u1', at: Date.now() });
+  const bigCjk = JSON.stringify({
+    type: 'plugin', op: 'check', rid: 'cjk-over',
+    manifest: { kind: 'hearthcade-plugin', v: 1, id: 'p', name: 'P', version: '1.0.0', contributes: { commands: [{ id: 'c', prompt: 'ok' }] } },
+    pad: '游'.repeat(10_000_000),
+  });
+  await h.webSocketMessage(v2, bigCjk);
+  assert.equal(v2.sent.find((x) => x.type === 'plugin_reply' && x.rid === 'cjk-over'), undefined, 'view payload >16 MiB UTF-8 must be rejected');
+  assert.ok(v2.sent.some((x) => x.type === 'error'), 'oversize UTF-8 view payload must return error');
+});
+
+test('Workbench store (Gate 2): sendRaw measures UTF-8 bytes rather than UTF-16 length', async () => {
+  const { readFileSync } = await import('node:fs');
+  const storeSrc = readFileSync(new URL('../web/src/workbench/store.ts', import.meta.url), 'utf8');
+  const sendRawMatch = storeSrc.match(/function sendRaw\(msg: string\)[\s\S]*?\n\}/);
+  assert.ok(sendRawMatch && !/const totalBytes = msg\.length\b/.test(sendRawMatch[0]), 'store.ts sendRaw must compute UTF-8 byte length, not UTF-16 msg.length');
+});

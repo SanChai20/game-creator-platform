@@ -2,10 +2,10 @@
 // connected bridge (an agent on one of the creator's machines, acp-bridge/core.mjs) is reached. The bridge owns the
 // agent's state; this keeps a copy for the page: each bridge's status, its sessions, their transcripts and the permission
 // requests waiting for an answer.
-import { useMemo, useSyncExternalStore } from 'react';
-import { contributionsFor, featureOn, layoutFor, type Feature, type Contributions, type ManifestDiff, type Plugin, type PluginLayout, type PluginSetting, type Switch as PluginSwitch } from '../../../src/acp-plugin-core';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { builtinDefaults, contributionPointsFor, contributionsFor, enabledHere, featureOn, layoutFor, type ContributionPoints, type Feature, type Contributions, type ManifestDiff, type Plugin, type PluginLayout, type PluginSetting, type Switch as PluginSwitch } from '../../../src/acp-plugin-core';
 import { canonicalAgent } from '../../../src/acp-team';
-export type { Contributions, ManifestDiff, Plugin, PluginSwitch, PluginLayout, PluginSetting };
+export type { ContributionPoints, Contributions, ManifestDiff, Plugin, PluginSwitch, PluginLayout, PluginSetting };
 import { applyBatch, applyUpdate } from './sync';
 
 export interface BridgeInfo { id: string; link?: string; at: number; agent?: string; agentId?: string; host?: string; cwd?: string; os?: string; version?: string; startedAt?: number; launch?: boolean; child?: boolean; starter?: boolean; plugins?: { id: string; entries: string[] }[] }
@@ -189,7 +189,52 @@ function changed() {
   // a fast stream sends hundreds of chunks a second: the page draws them once a frame
   frame = requestAnimationFrame(() => { frame = 0; ver++; snapshot = { ver, conn, bridges, teams, teamError, teamsKnown, templates, starts }; listeners.forEach((f) => f()); });
 }
-const send = (m: unknown) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); };
+/** Max WS frame size for RPC/control chunking (512 KiB). */
+export const MAX_CHUNK_BYTES = 512 * 1024;
+const MAX_RX_CHUNKS = 8;
+const MAX_RX_CHUNK_COUNT = 256;
+const MAX_RX_TOTAL_BYTES = 32 * 1024 * 1024;
+const utf8Encoder = new TextEncoder();
+const utf8ByteLen = (s: string) => utf8Encoder.encode(s).byteLength;
+const rxChunks = new Map<string, { totalChunks: number; totalBytes: number; parts: string[]; receivedBytes: number; at: number }>();
+let chunkSeq = 0;
+
+function sendRaw(msg: string) {
+  if (!ws || ws.readyState !== 1) return;
+  const totalBytes = utf8ByteLen(msg);
+  if (totalBytes <= MAX_CHUNK_BYTES) { ws.send(msg); return; }
+  const chunkId = 'c' + ++chunkSeq;
+  const targetChars = Math.max(1024, Math.floor(MAX_CHUNK_BYTES * 0.65));
+  const parts: string[] = [];
+  let pos = 0;
+  while (pos < msg.length) {
+    let end = Math.min(msg.length, pos + targetChars);
+    if (end < msg.length) {
+      const code = msg.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) end--;
+      if (end <= pos) end = Math.min(msg.length, pos + 2);
+    }
+    const minLen = pos + 1 < msg.length && msg.charCodeAt(pos) >= 0xd800 && msg.charCodeAt(pos) <= 0xdbff ? 2 : 1;
+    let slice = msg.slice(pos, end);
+    while (slice.length > minLen && utf8ByteLen(JSON.stringify({ type: 'chunk_part', chunkId, index: parts.length, data: slice })) > MAX_CHUNK_BYTES) {
+      end = pos + Math.max(minLen, Math.floor((end - pos) / 2));
+      if (end < msg.length) {
+        const c = msg.charCodeAt(end - 1);
+        if (c >= 0xd800 && c <= 0xdbff && end > pos + 1) end--;
+      }
+      slice = msg.slice(pos, end);
+    }
+    parts.push(slice);
+    pos = end;
+  }
+  const totalChunks = parts.length;
+  ws.send(JSON.stringify({ type: 'chunk_start', chunkId, totalChunks, totalBytes }));
+  for (let i = 0; i < totalChunks; i++) {
+    ws.send(JSON.stringify({ type: 'chunk_part', chunkId, index: i, data: parts[i] }));
+  }
+  ws.send(JSON.stringify({ type: 'chunk_end', chunkId }));
+}
+const send = (m: unknown) => { if (ws && ws.readyState === 1) sendRaw(JSON.stringify(m)); };
 
 /** What a bridge said of its MCP servers, kept only in the shape the page draws. */
 function mcpView(x: any): McpView | null {
@@ -252,6 +297,31 @@ function resync(b: BridgeState, sid: string) {
 
 function onMessage(m: any) {
   if (m.type === 'pong') return;
+  if (m.type === 'chunk_start' && typeof m.chunkId === 'string') {
+    const now = Date.now();
+    for (const [k, v] of rxChunks) if (now - v.at > 60_000) rxChunks.delete(k);
+    if (rxChunks.size >= MAX_RX_CHUNKS) rxChunks.delete(rxChunks.keys().next().value!);
+    const totalChunks = Math.max(1, Math.min(MAX_RX_CHUNK_COUNT, Math.floor(Number(m.totalChunks) || 0)));
+    const totalBytes = Math.max(0, Math.min(MAX_RX_TOTAL_BYTES, Math.floor(Number(m.totalBytes) || 0)));
+    rxChunks.set(m.chunkId, { totalChunks, totalBytes, parts: new Array(totalChunks).fill(''), receivedBytes: 0, at: now });
+    return;
+  }
+  if (m.type === 'chunk_part' && typeof m.chunkId === 'string' && typeof m.data === 'string') {
+    const c = rxChunks.get(m.chunkId);
+    const idx = Number(m.index);
+    if (!c || !Number.isInteger(idx) || idx < 0 || idx >= c.totalChunks) return;
+    c.receivedBytes += utf8ByteLen(m.data);
+    if (c.receivedBytes > MAX_RX_TOTAL_BYTES) { rxChunks.delete(m.chunkId); return; }
+    c.parts[idx] = m.data;
+    return;
+  }
+  if (m.type === 'chunk_end' && typeof m.chunkId === 'string') {
+    const c = rxChunks.get(m.chunkId);
+    rxChunks.delete(m.chunkId);
+    if (!c || c.parts.some((p) => p === '')) return;
+    try { onMessage(JSON.parse(c.parts.join(''))); } catch { /* ignore malformed reassembled frame */ }
+    return;
+  }
   // hub-only control frames must never carry a bridge id (`m.b`)
   if (m.b !== undefined && (m.type === 'welcome' || m.type === 'bridges' || m.type === 'teams' || m.type === 'templates' || m.type === 'plugins' || m.type === 'plugin_reply' || m.type === 'template_reply' || m.type === 'team_op_reply' || m.type === 'team_error')) return;
   if (m.type === 'welcome' || m.type === 'bridges') return onList(m.bridges || []);
@@ -260,7 +330,23 @@ function onMessage(m: any) {
   if (m.type === 'offline') { if (typeof m.b === 'string') { failPending(m.b, 'This agent is not connected any more.'); send({ type: 'list' }); } return; }
   if (m.type === 'teams') { teams = Array.isArray(m.teams) ? m.teams : []; teamsKnown = true; changed(); return; }
   if (m.type === 'templates') { templates = Array.isArray(m.templates) ? m.templates : []; changed(); return; }
-  if (m.type === 'plugins') { setPlugins({ plugins: Array.isArray(m.plugins) ? m.plugins : [], switches: Array.isArray(m.switches) ? m.switches : [], proposals: Array.isArray(m.proposals) ? m.proposals : [], bundles: Array.isArray(m.bundles) ? m.bundles : [], prefs: m.prefs && typeof m.prefs === 'object' ? m.prefs : {}, settings: m.settings && typeof m.settings === 'object' ? m.settings : {}, known: true }); return; }
+  if (m.type === 'plugins') {
+    const plugins: Plugin[] = Array.isArray(m.plugins) ? m.plugins : [];
+    const switches: PluginSwitch[] = Array.isArray(m.switches) ? m.switches : [];
+    const available = Array.isArray(m.available) ? m.available.filter((x: unknown): x is string => typeof x === 'string') : plugins.map((p) => p.id);
+    const defaults = Array.isArray(m.builtinDefaults) ? m.builtinDefaults.filter((x: unknown): x is string => typeof x === 'string') : builtinDefaults(plugins);
+    const enabled = Array.isArray(m.enabled) ? m.enabled.filter((x: unknown): x is string => typeof x === 'string') : enabledHere(plugins, switches, null).map((p) => p.id);
+    setPlugins({
+      plugins, switches,
+      enabled, available, builtinDefaults: defaults,
+      proposals: Array.isArray(m.proposals) ? m.proposals : [],
+      bundles: Array.isArray(m.bundles) ? m.bundles : [],
+      prefs: m.prefs && typeof m.prefs === 'object' ? m.prefs : {},
+      settings: m.settings && typeof m.settings === 'object' ? m.settings : {},
+      known: true,
+    });
+    return;
+  }
   if (m.type === 'plugin_reply') {
     const p = settlePending('@plg|' + m.rid);
     if (p) m.ok ? p.resolve(m) : p.reject(new Error(m.error || 'That did not work.'));
@@ -462,6 +548,7 @@ function open() {
   sock.onclose = (e) => {
     if (ws !== sock) return;
     clearPongTimer();
+    rxChunks.clear();
     ws = null;
     rejectAllPending('The connection to the workbench dropped.');
     for (const b of bridges.values()) b.ready = false;
@@ -581,7 +668,7 @@ export function rpc<T = any>(b: string, method: string, params: Record<string, u
       }
     }, timeoutMs) : undefined;
     pending.set(key, { resolve, reject, timer: t });
-    ws.send(msg);
+    sendRaw(msg);
   });
 }
 
@@ -634,7 +721,7 @@ export function sendPrompt(b: string, sessionId: string, params: Record<string, 
   arm(PROMPT_ACK_MS);
 
   try {
-    ws.send(msg);
+    sendRaw(msg);
   } catch (e) {
     const ack = promptAcks.get(key);
     if (ack) ack.fail(e);
@@ -712,9 +799,11 @@ export function pluginUiCall(b: string, plugin: string, view: string, tool: stri
     send({ b, type: 'plugin_ui_call', id, plugin, view, tool, args });
   });
 }
-/** A plugin page's small store in the account (hc.state): read, or write (null clears it). */
-export const uiStateGet = (plugin: string) => pluginCall<{ value: unknown }>('ui_state', { plugin }).then((r) => r.value ?? null);
-export const uiStateSet = (plugin: string, value: unknown) => pluginCall<unknown>('ui_state', { plugin, value });
+/** A plugin page's small store in the account (hc.state), isolated by `(pluginId, place)`: read, or write (null clears it). */
+export const uiStateGet = (plugin: string, uiPlace = 'panel', devPlace?: string | null) =>
+  pluginCall<{ value: unknown }>('ui_state', { plugin, uiPlace, place: devPlace || uiPlace, ...(devPlace ? { devPlace } : {}) }).then((r) => r.value ?? null);
+export const uiStateSet = (plugin: string, value: unknown, uiPlace = 'panel', devPlace?: string | null) =>
+  pluginCall<unknown>('ui_state', { plugin, uiPlace, place: devPlace || uiPlace, ...(devPlace ? { devPlace } : {}), value });
 /** Views an extension redrew ("<bridge>|<plugin>.<view>"): a view on screen fetches itself again. */
 const viewPushes = new Set<(key: string) => void>();
 export function onViewPush(f: (key: string) => void): () => void { viewPushes.add(f); return () => { viewPushes.delete(f); }; }
@@ -764,8 +853,8 @@ export interface PluginBundle { plugin: string; version: string; hash: string; s
 export interface PluginPrefs { theme?: string; layout?: PluginLayout }
 /** The account's values for plugin settings, by plugin and setting (never a secret one). */
 export type PluginSettingValues = Record<string, Record<string, boolean | number | string>>;
-export interface PluginsState { plugins: Plugin[]; switches: PluginSwitch[]; proposals: PluginProposal[]; bundles: PluginBundle[]; prefs: PluginPrefs; settings: PluginSettingValues; known: boolean }
-const NO_PLUGINS: PluginsState = { plugins: [], switches: [], proposals: [], bundles: [], prefs: {}, settings: {}, known: false };
+export interface PluginsState { plugins: Plugin[]; switches: PluginSwitch[]; enabled: string[]; available: string[]; builtinDefaults: string[]; proposals: PluginProposal[]; bundles: PluginBundle[]; prefs: PluginPrefs; settings: PluginSettingValues; known: boolean }
+const NO_PLUGINS: PluginsState = { plugins: [], switches: [], enabled: [], available: [], builtinDefaults: [], proposals: [], bundles: [], prefs: {}, settings: {}, known: false };
 export type { Proposal as PluginProposal } from '../../../src/acp-plugin-proposals';
 import type { Proposal as PluginProposal } from '../../../src/acp-plugin-proposals';
 let pluginsNow: PluginsState = NO_PLUGINS;
@@ -777,6 +866,11 @@ export function usePlugins(): PluginsState { return useSyncExternalStore(subPlug
 export function usePluginContributions(place: string | null): Contributions {
   const p = usePlugins();
   return useMemo(() => contributionsFor(p.plugins, p.switches, place), [p, place]);
+}
+/** Formal ContributionPoints registry for a folder (panels, modals, railItems, commands, agents, mcpTools, hooks, settingsSchema, statusItems). */
+export function useContributionPoints(place: string | null): ContributionPoints {
+  const p = usePlugins();
+  return useMemo(() => contributionPointsFor(p.plugins, p.switches, place), [p, place]);
 }
 function pluginCall<T>(op: string, args: Record<string, unknown>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -810,9 +904,52 @@ export const setAccountLayout = (layout: PluginLayout | null) => pluginCall<unkn
 export const setPluginSetting = (plugin: string, id: string, value: boolean | number | string | null) => pluginCall<unknown>('setting', { plugin, id, value });
 /** The panels' arrangement in a folder: the creator's own, else the first plugin's on here, else the site's. */
 export function usePanelLayout(place: string | null): PluginLayout {
-  // the plugins' layout only (sanchai, 2026-12-07): to change it, the creator asks an agent to change the plugin
+  const { prefs } = usePlugins();
   const from = usePluginContributions(place).layout;
-  return useMemo(() => layoutFor(from, null), [from]);
+  return useMemo(() => layoutFor(from, prefs.layout ?? null), [from, prefs.layout]);
+}
+
+/** Per-project workspace layout persistence (panel dock, sizes, open/active tabs, folds). */
+export interface WorkspaceLayout {
+  dock?: 'right' | 'bottom' | 'left';
+  sideW?: number;
+  railW?: number;
+  previewW?: number;
+  bottomHeight?: number;
+  bottomCollapsed?: boolean;
+  bottomTab?: string;
+  openTabs?: string[];
+  activeTab?: string | null;
+  railFolds?: Record<string, boolean>;
+}
+const WS_LAYOUT_PREFIX = 'wb.workspace-layout:';
+const wsLayoutSubs = new Set<() => void>();
+const wsLayoutKey = (place: string | null) => WS_LAYOUT_PREFIX + (place || 'default');
+export function readWorkspaceLayout(place: string | null): WorkspaceLayout {
+  try {
+    const raw = localStorage.getItem(wsLayoutKey(place));
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch { return {}; }
+}
+export function writeWorkspaceLayout(place: string | null, patch: Partial<WorkspaceLayout>): WorkspaceLayout {
+  const next = { ...readWorkspaceLayout(place), ...patch };
+  try { localStorage.setItem(wsLayoutKey(place), JSON.stringify(next)); } catch { /* private mode */ }
+  wsLayoutSubs.forEach((f) => f());
+  return next;
+}
+export function useWorkspaceLayout(place: string | null): [WorkspaceLayout, (patch: Partial<WorkspaceLayout>) => WorkspaceLayout] {
+  const key = wsLayoutKey(place);
+  const raw = useSyncExternalStore(
+    (f) => { wsLayoutSubs.add(f); return () => { wsLayoutSubs.delete(f); }; },
+    () => { try { return localStorage.getItem(key) || ''; } catch { return ''; } },
+    () => '',
+  );
+  const layout = useMemo(() => {
+    try { const x = raw ? JSON.parse(raw) : null; return x && typeof x === 'object' && !Array.isArray(x) ? x as WorkspaceLayout : {}; } catch { return {}; }
+  }, [raw]);
+  const update = useCallback((patch: Partial<WorkspaceLayout>) => writeWorkspaceLayout(place, patch), [place]);
+  return [layout, update];
 }
 /** The creator's answer to the library's card on one computer (acp-bridge/library.mjs; bridge 2.21.0): install the
  *  plugin it downloaded, with the hash they were shown, or not. */

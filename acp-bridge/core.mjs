@@ -31,16 +31,29 @@
 //                   { type: 'status', status, detail }          starting | ready | exited | failed
 // Every message from a view carries `from` (its connection id, set by the relay, never by the page).
 import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { watchNpxDownload } from './download.mjs';
 import { TeamAgent, TEAM_SERVER, TEAM_TOOL_NAMES } from './team.mjs';
 import { RESERVED as MCP_RESERVED } from './mcp.mjs';
 import { noteSeen } from './available.mjs';
-import { readDraft, runChecks, runGates, runContext } from './plugins.mjs';
+import { HookCircuitBreaker, isEntryAllowed, readDraft, runChecks, runGates, runContext, spawnCommand, verifyEntryIntegrity, winCommandLine } from './plugins.mjs';
 import { Extensions } from './extensions.mjs';
 import { Library } from './library.mjs';
 import { callTool, cardOfResult } from './views.mjs';
 import { contextBlocks } from './team.mjs';
+
+export { winCommandLine };
+
+const PUBLISHING_DEFAULT_BRIEFING = (() => {
+  try {
+    const raw = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'plugin-example.json'), 'utf8'));
+    return String(raw?.contributes?.briefing?.text?.en || '').trim();
+  } catch { return ''; }
+})();
+const PUBLISHING_LINE_PREFIXES = ['Before publishing,', 'HearthCade hosts web games only'];
 
 export const INIT_TIMEOUT = 60 * 60_000;
 /** While starting, no new bytes and no output for this long: the console says it looks stuck and offers Retry. */
@@ -69,7 +82,14 @@ export class BridgeCore {
     this.teamMcp = o.teamMcp || null;     // the same shape: the "workbench" tools this bridge serves (team.mjs)
     this.plugins = o.plugins || null;     // the plugins of this computer (plugins.mjs, LocalPlugins)
     this.noExtensions = o.extensions === false;   // tests: no extension module is started
-    this.pluginState = { off: [], remote: [] };   // from the hub: entries switched off for this agent, the account's remote tools
+    this.bridgeInstanceId = o.bridgeInstanceId || randomUUID();
+    this.hookBreaker = o.hookBreaker || new HookCircuitBreaker(this.bridgeInstanceId);
+    this.lazyStart = o.lazyStart ?? (typeof o.agent?.id === 'string' && o.agent.id.startsWith('plugin:'));
+    this.readyTimeoutMs = o.readyTimeoutMs ?? 15_000;
+    this.deferred = false;
+    this.publishingEnabled = o.publishingEnabled ?? true;
+    this.platformBriefing = o.platformBriefing || PUBLISHING_DEFAULT_BRIEFING;
+    this.pluginState = { off: [], enabled: null, remote: [], views: [], settings: {}, featuresOff: [] };   // from the hub: entries switched off/enabled for this agent, the account's remote tools
     this.userMcp = o.userMcp || null;     // the creator's own MCP servers on this computer (mcp.mjs, McpConfig)
     this.systemPrompt = o.systemPrompt || '';
     // how long an agent may take to open a conversation from an earlier run again before the message is given back
@@ -189,6 +209,23 @@ export class BridgeCore {
 
   // ----- the agent process -------------------------------------------------------------------------
   async start() {
+    if (this.lazyStart && !this.proc && !this._startingNow) {
+      this.deferred = true;
+      this.startedAt = Date.now();
+      this.progress = null;
+      this.setStatus('ready', 'Ready (starts on first use)');
+      return;
+    }
+    return this.startNow();
+  }
+  async ensureStarted() {
+    if (this.proc && this.init) return;
+    if (this._startingNow) return this._startingNow;
+    this.deferred = false;
+    this._startingNow = this.startNow({ waitReady: true }).finally(() => { this._startingNow = null; });
+    return this._startingNow;
+  }
+  async startNow({ waitReady = false } = {}) {
     this.startedAt = Date.now();
     this.progress = { phase: 'starting', bytes: 0, total: null, line: '', stalled: false };
     // an agent the registry ships as a binary: download, check and unpack it first (once per version)
@@ -205,16 +242,29 @@ export class BridgeCore {
       } finally { if (this.preparing === gen) this.preparing = null; }
       this.progress = { phase: 'starting', bytes: 0, total: null, line: '', stalled: false };
     }
+    if (typeof this.agent?.id === 'string' && this.agent.id.startsWith('plugin:') && this.plugins?.agents) {
+      const pa = this.plugins.agents().find((x) => x.id === this.agent.id);
+      if (!pa) {
+        const err = new Error(`"${this.agent.id}" is not a confirmed plugin agent on this computer.`);
+        this.failAll(err); this.setStatus('failed', err.message);
+        if (waitReady) throw err;
+        return;
+      }
+      const integ = verifyEntryIntegrity(pa.dir, pa.entry);
+      if (!integ.ok) {
+        const err = new Error(`Plugin agent integrity check failed: ${integ.reason}`);
+        this.failAll(err); this.setStatus('failed', err.message);
+        if (waitReady) throw err;
+        return;
+      }
+    }
     this.setStatus('starting', `${this.agent.command} ${(this.agent.args || []).join(' ')}`.trim());
     let proc;
     try {
       const env = { ...process.env, ...(this.agent.env || {}) };
-      // Windows runs npx, uvx and most agents as .cmd scripts, which only start through the shell (cmd.exe). Node
-      // joins arguments for the shell without quoting them, so the command line is built here, quoted for cmd.
-      proc = this.platform === 'win32'
-        ? this.spawn(winCommandLine(this.agent.command, this.agent.args || []), [], { cwd: this.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: true, windowsHide: true })
-        : this.spawn(this.agent.command, this.agent.args || [], { cwd: this.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-    } catch (e) { this.failAll(e); this.setStatus('failed', String(e?.message || e)); return; }
+      // Windows: avoid cmd.exe shell when resolving a direct .exe/Node binary; only fall back to hardened winCommandLine for .cmd/.bat shims.
+      proc = spawnCommand(this.agent.command, this.agent.args || [], { cwd: this.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }, { platform: this.platform, spawn: this.spawn });
+    } catch (e) { this.failAll(e); this.setStatus('failed', String(e?.message || e)); if (waitReady) throw e; return; }
     this.proc = proc; this.buf = '';
     const gen = proc;
     this.watchStart(gen);
@@ -247,6 +297,7 @@ export class BridgeCore {
       if (this.stderr.length > 200) this.stderr.splice(0, this.stderr.length - 200);
     });
     proc.stdin.on('error', () => {});
+    const initTimeout = waitReady ? this.readyTimeoutMs : INIT_TIMEOUT;
     try {
       const r = await this.request('initialize', {
         protocolVersion: PROTOCOL_VERSION,
@@ -256,10 +307,13 @@ export class BridgeCore {
         clientInfo: this.clientInfo,
         // No short limit: the first run of an npx or uvx agent downloads it before it can answer, and some are large
         // (Codex brings a ~550 MB binary on Windows). While the process lives, it is still starting.
-      }, INIT_TIMEOUT);
+      }, initTimeout);
       if (r?.protocolVersion !== PROTOCOL_VERSION) {
-        this.setStatus('failed', `The agent speaks ACP version ${r?.protocolVersion}; the workbench speaks version ${PROTOCOL_VERSION}.`);
-        this.kill(); return;
+        const err = new Error(`The agent speaks ACP version ${r?.protocolVersion}; the workbench speaks version ${PROTOCOL_VERSION}.`);
+        this.setStatus('failed', err.message);
+        this.kill();
+        if (waitReady) throw err;
+        return;
       }
       this.init = r;
       this.setStatus('ready', '');
@@ -268,7 +322,11 @@ export class BridgeCore {
       this.team?.sendCaps();
       this.team?.onReady();
     } catch (e) {
-      if (this.proc === gen) { this.setStatus('failed', `The agent did not start: ${e?.message || e}`); this.kill(); }
+      const msg = /timed out/i.test(String(e?.message || e)) && waitReady
+        ? `The agent did not finish its readiness handshake within ${Math.round(initTimeout / 1000)}s.`
+        : `The agent did not start: ${e?.message || e}`;
+      if (this.proc === gen) { this.setStatus('failed', msg); this.kill(); }
+      if (waitReady) throw new Error(msg);
     }
   }
 
@@ -376,10 +434,10 @@ export class BridgeCore {
       this.dropAsks();
       this.team?.onProcessRestarted?.(stopped);
     }
-    this.init = null; this.stderr = [];
+    this.init = null; this.stderr = []; this.deferred = false;
     // the sessions stay listed: an agent that can load sessions picks them up again (session/load)
     for (const s of this.sessions.values()) { s.attached = false; s.running = false; this.emitSession(s); }
-    await this.start();
+    await this.startNow({ waitReady: this.lazyStart });
   }
 
   onStdout(d, gen) {
@@ -593,8 +651,13 @@ export class BridgeCore {
       type: 'state', status: this.status, detail: this.statusDetail, since: this.startedAt || null, progress: this.progress,
       agent: { id: this.agent.id, name: this.agent.name, command: [this.agent.command, ...(this.agent.args || [])].join(' ') },
       cwd: this.cwd, init: this.init, stderr: this.stderr.slice(-40), mcp: !!this.mcp,
+      deferred: !!this.deferred,
+      publishing: !!this.publishingEnabled,
+      featuresOff: this.pluginState.featuresOff || [],
       ...(this.userMcp ? { mcpServers: this.mcpView() } : {}),
-      ...(this.ext ? { extensions: this.ext.list() } : {}), devMode: !!this.devMode, ...(this.library ? { library: this.library.pending() } : {}),
+      ...(this.ext ? { extensions: this.ext.list() } : {}),
+      circuitBreakers: this.hookBreaker.status(),
+      devMode: !!this.devMode, ...(this.library ? { library: this.library.pending() } : {}),
       sessions: [...this.sessions.values()].map((s) => this.summary(s)),
       asks: [...this.asks].map(([key, a]) => ({ key, sessionId: a.sessionId, params: a.params })),
     };
@@ -639,7 +702,7 @@ export class BridgeCore {
       case 'team_state': case 'team_reply': case 'task': case 'task_cancel': case 'consult': case 'consult_cancel': case 'clarification_reply': case 'plugin_result':
         // only the hub sends these (it never forwards them from a page, and a page's message always carries `from`)
         if (!from) {
-          if (m.type === 'team_state') this.setPluginState(m.plugins);
+          if (m.type === 'team_state') this.setPluginState(m.plugins, m.platformBriefing);
           this.team?.onHub(m);
         }
         return;
@@ -653,6 +716,7 @@ export class BridgeCore {
       case 'transcript_since': return this.sendTranscriptSince(from, String(m.sessionId || ''), Number(m.afterSeq) || 0);
       case 'restart': return this.restart(!!m.force);
       case 'cancel': return this.cancel(String(m.sessionId || ''));
+      case 'abort_run': return this.abortRun(m.reason);
       case 'answer': return this.answer(String(m.key || ''), m.optionId ?? null, from);
       case 'rpc': return this.rpc(m, from);
       // the creator is looking at this session: as the lead, reports wake it there (Task 1.4)
@@ -671,20 +735,66 @@ export class BridgeCore {
 
   // ----- plugins (plugins.mjs) ------------------------------------------------------------------------------------------
   /** What the hub says of plugins for this agent: names switched off, and the account's remote tools (addresses only). */
-  setPluginState(x) {
-    const off = Array.isArray(x?.off) ? x.off.filter((k) => typeof k === 'string' && k.length < 200).slice(0, 200) : [];
+  setPluginState(x, topPlatformBriefing) {
+    const off = Array.isArray(x?.off) ? x.off.filter((k) => typeof k === 'string' && k.length < 200) : [];
+    const enabled = Array.isArray(x?.enabled) ? x.enabled.filter((k) => typeof k === 'string' && k.length < 200) : null;
     const remote = Array.isArray(x?.remote) ? x.remote.filter((r) => r && typeof r === 'object').slice(0, 16) : [];
     const views = Array.isArray(x?.views) ? x.views.filter((v) => v && typeof v.plugin === 'string' && typeof v.id === 'string' && (typeof v.tool === 'string' || typeof v.extension === 'string' || typeof v.ui === 'string')).slice(0, 40) : [];
     // the account's values for the settings of the plugins on here (never a secret one: those are this computer's)
     const settings = {};
     if (x?.settings && typeof x.settings === 'object') for (const [id, v] of Object.entries(x.settings).slice(0, 60)) if (v && typeof v === 'object' && !Array.isArray(v)) settings[id] = Object.fromEntries(Object.entries(v).filter(([, y]) => ['boolean', 'number', 'string'].includes(typeof y)).slice(0, 20));
-    const changed = !this.pluginStateSeen || JSON.stringify(off) !== JSON.stringify(this.pluginState.off) || JSON.stringify(settings) !== JSON.stringify(this.pluginState.settings || {});
-    // the workbench's features switched off here (their official plugins), by name
-    const featuresOff = Array.isArray(x?.featuresOff) ? x.featuresOff.filter((f) => typeof f === 'string' && /^[a-z]{1,20}$/.test(f)).slice(0, 20) : [];
-    this.pluginState = { off, remote, views, settings, featuresOff };
+    const featuresOff = Array.isArray(x?.featuresOff) ? x.featuresOff.filter((f) => typeof f === 'string' && /^[a-z-]{1,32}$/.test(f)).slice(0, 32) : [];
+    const rawBriefing = topPlatformBriefing !== undefined ? topPlatformBriefing : x?.platformBriefing;
+    const prevBriefing = this.platformBriefing;
+    if (Array.isArray(rawBriefing)) {
+      this.platformBriefing = rawBriefing.filter((s) => typeof s === 'string' && s.trim()).map((s) => s.trim()).join('\n');
+    } else if (typeof rawBriefing === 'string') {
+      this.platformBriefing = rawBriefing;
+    }
+    if (this.platformBriefing) {
+      this._seenBriefingLines ??= new Set();
+      for (const line of this.platformBriefing.split('\n')) if (line) this._seenBriefingLines.add(line);
+    }
+    const prevOff = new Set(this.pluginState.off || []);
+    const prevEnabled = Array.isArray(this.pluginState.enabled) ? new Set(this.pluginState.enabled) : null;
+    const nextPublishing = typeof x?.publishing === 'boolean'
+      ? x.publishing
+      : !featuresOff.includes('publishing') && !off.includes('hearthcade-publishing') && (enabled === null || enabled.includes('hearthcade-publishing') || enabled.some((k) => k.startsWith('hearthcade-publishing ')));
+    const pubChanged = nextPublishing !== this.publishingEnabled || this.platformBriefing !== prevBriefing || JSON.stringify(featuresOff) !== JSON.stringify(this.pluginState.featuresOff || []);
+    const changed = !this.pluginStateSeen
+      || JSON.stringify(off) !== JSON.stringify(this.pluginState.off)
+      || JSON.stringify(enabled) !== JSON.stringify(this.pluginState.enabled ?? null)
+      || JSON.stringify(settings) !== JSON.stringify(this.pluginState.settings || {})
+      || pubChanged;
+    // Manual re-enable: only clear circuit breaker pause when an entry transitions from disabled -> enabled.
+    if (this.pluginStateSeen) {
+      const resetSwitch = (k) => {
+        const parts = String(k || '').split(' ');
+        const pluginId = parts[0];
+        if (!pluginId) return;
+        const name = parts.length >= 3 ? parts.slice(2).join(' ') : undefined;
+        this.hookBreaker.reset({ pluginId, ...(name ? { name } : {}) });
+      };
+      for (const k of prevOff) {
+        if (!off.includes(k) && (!enabled || enabled.includes(k))) resetSwitch(k);
+      }
+      if (enabled) {
+        for (const k of enabled) {
+          if (!off.includes(k) && (prevOff.has(k) || (prevEnabled && !prevEnabled.has(k)))) resetSwitch(k);
+        }
+      }
+    }
+    this.pluginState = { off, enabled, remote, views, settings, featuresOff };
+    this.publishingEnabled = nextPublishing;
     this.pluginStateSeen = true;
-    // the extension modules start once the hub said what is switched off here, and follow each change of it
-    if (changed) this.extHost()?.sync(off);
+    // the extension modules start once the hub said what is switched off/enabled here, and follow each change of it
+    if (changed) {
+      this.extHost()?.sync({ off, enabled });
+      if (pubChanged) {
+        this.send({ type: 'plugin_capabilities', publishing: this.publishingEnabled, featuresOff, off, enabled });
+        this.team?.sendCaps?.(true);
+      }
+    }
   }
   /**
    * Development mode (design 13.4), for this folder and this session only: the plugins in <folder>/.hearthcade/plugins/
@@ -706,7 +816,7 @@ export class BridgeCore {
   }
   /** Loads the development plugins again: the extensions follow, the hub and the pages hear. Returns how each is. */
   async reloadDev() {
-    this.extHost()?.sync(this.pluginState.off);
+    this.extHost()?.sync({ off: this.pluginState.off, enabled: this.pluginState.enabled });
     this.sendDevState();
     const ext = this.ext;
     // give a changed extension a moment to start, so the answer says whether it runs
@@ -747,7 +857,9 @@ export class BridgeCore {
     if (!this.plugins || this.closed || this.noExtensions) return null;
     this.ext ??= new Extensions({
       lp: this.plugins, folder: this.cwd, log: (t) => this.log('bridge', t), settings: this.pluginSettingsOf,
-      onChange: () => this.send({ type: 'extensions', extensions: this.ext.list() }),
+      bridgeInstanceId: this.bridgeInstanceId, breaker: this.hookBreaker,
+      onChange: () => this.send({ type: 'extensions', extensions: this.ext.list(), circuitBreakers: this.hookBreaker.status() }),
+      onBreakerChange: (breakers) => this.send({ type: 'plugin_circuit_breakers', breakers }),
       onView: (plugin, view, card) => { this.viewCache?.delete(`${plugin}.${view}`); this.send({ type: 'plugin_view_push', plugin, view }); },
     });
     return this.ext;
@@ -779,20 +891,21 @@ export class BridgeCore {
   /** Tells the hub which plugins this computer has and which of their commands were confirmed here: no command leaves. */
   /** The plugins' check hooks for an event, with what is switched off for this agent (plugins.mjs runChecks). */
   async runChecks(event, payload) {
-    const a = await runChecks(this.plugins, event, payload, { off: this.pluginState.off, settings: this.pluginSettingsOf });
+    const a = await runChecks(this.plugins, event, payload, { off: this.pluginState.off, enabled: this.pluginState.enabled, settings: this.pluginSettingsOf, breaker: this.hookBreaker, bridgeInstanceId: this.bridgeInstanceId });
     return this.ext ? [...a, ...(await this.ext.checks(event, { folder: this.cwd, ...payload }))] : a;
   }
   /** Its gate and context hooks (design 12.5): a gate may stop a step, context adds labelled text. A paused hook is said
    *  in the bridge's log, which the console shows. */
   async runGates(event, payload) {
-    const r = await runGates(this.plugins, event, { folder: this.cwd, ...payload }, { off: this.pluginState.off, settings: this.pluginSettingsOf });
+    const r = await runGates(this.plugins, event, { folder: this.cwd, ...payload }, { off: this.pluginState.off, enabled: this.pluginState.enabled, settings: this.pluginSettingsOf, breaker: this.hookBreaker, bridgeInstanceId: this.bridgeInstanceId });
     // then the extensions' gates (extensions.mjs), unless a hook stopped the step already
     if (!r.blocked && this.ext) { const x = await this.ext.gates(event, { folder: this.cwd, ...payload }); r.blocked = x.blocked; r.ran.push(...x.ran); }
     for (const n of r.notes) this.log('bridge', n);
+    if (this.hookBreaker.status().some((b) => b.paused)) this.send({ type: 'plugin_circuit_breakers', breakers: this.hookBreaker.status() });
     return r;
   }
   async runContext(event, payload) {
-    const r = await runContext(this.plugins, event, { folder: this.cwd, ...payload }, { off: this.pluginState.off, settings: this.pluginSettingsOf });
+    const r = await runContext(this.plugins, event, { folder: this.cwd, ...payload }, { off: this.pluginState.off, enabled: this.pluginState.enabled, settings: this.pluginSettingsOf, breaker: this.hookBreaker, bridgeInstanceId: this.bridgeInstanceId });
     if (this.ext) r.blocks.push(...(await this.ext.context(event, { folder: this.cwd, ...payload })).blocks);
     for (const n of r.notes) this.log('bridge', n);
     return r;
@@ -831,9 +944,25 @@ export class BridgeCore {
     }
     if (hit && !m.force && now - hit.at < 10_000) return reply(true, { card: hit.card });
     const [server, tool] = v.tool.split('.');
-    const spec = this.plugins.viewServer(v.plugin, server, { off: this.pluginState.off, remote: this.pluginState.remote, settings: this.pluginSettingsOf, folder: this.cwd });
-    if (!spec) return reply(false, { error: 'Its tool server is not on this computer, or not confirmed here yet.' });
-    const pending = callTool(spec.url ? spec : { ...spec, env: [...(spec.env || []), { name: 'HEARTHCADE_FOLDER', value: String(this.cwd || '') }] }, tool, {}).then((r) => cardOfResult(r, ''));
+    if (!isEntryAllowed(v.plugin, 'mcpServers', server, { off: this.pluginState.off, enabled: this.pluginState.enabled })) {
+      return reply(false, { error: 'Its tool server is switched off here.' });
+    }
+    let spec;
+    try {
+      spec = this.plugins.viewServer(v.plugin, server, { off: this.pluginState.off, enabled: this.pluginState.enabled, remote: this.pluginState.remote, settings: this.pluginSettingsOf, folder: this.cwd });
+    } catch (e) {
+      return reply(false, { error: String(e?.message || e).slice(0, 300) });
+    }
+    const callView = async () => {
+      if (!spec && this.ext?.hasTools?.(v.plugin, server)) {
+        const res = await this.ext.callTool(v.plugin, server, tool, {});
+        return cardOfResult(res, '');
+      }
+      if (!spec) throw new Error('Its tool server is not on this computer, or not confirmed here yet.');
+      const res = await callTool(spec.url ? spec : { ...spec, env: [...(spec.env || []), { name: 'HEARTHCADE_FOLDER', value: String(this.cwd || '') }] }, tool, {});
+      return cardOfResult(res, '');
+    };
+    const pending = callView();
     this.viewCache.set(key, { pending, at: now });
     try {
       const card = await pending;
@@ -854,7 +983,7 @@ export class BridgeCore {
     const reply = (ok, more) => this.send({ type: 'plugin_ui_result', to: from, id: m.id ?? null, ok, ...more });
     const v = (this.pluginState.views || []).find((x) => x.plugin === m.plugin && x.id === m.view && typeof x.ui === 'string');
     if (!v || !this.plugins) return reply(false, { error: 'This page is not on here.' });
-    if ((this.pluginState.off || []).includes(`${v.plugin} ui ${v.ui}`)) return reply(false, { error: 'This page is switched off here.' });
+    if (!isEntryAllowed(v.plugin, 'ui', v.ui, { off: this.pluginState.off, enabled: this.pluginState.enabled })) return reply(false, { error: 'This page is switched off here.' });
     const r = this.plugins.uiPage(v.plugin, v.ui);
     return r.error ? reply(false, { error: r.error }) : reply(true, { html: r.html, hash: r.hash, reads: r.reads, connect: r.connect || [] });
   }
@@ -869,7 +998,7 @@ export class BridgeCore {
     const reply = (ok, more) => this.send({ type: 'plugin_ui_call_result', to: from, id: m.id ?? null, ok, ...more });
     const v = (this.pluginState.views || []).find((x) => x.plugin === m.plugin && x.id === m.view && typeof x.ui === 'string');
     if (!v || !this.plugins) return reply(false, { error: 'This page is not on here.' });
-    if ((this.pluginState.off || []).includes(`${v.plugin} ui ${v.ui}`)) return reply(false, { error: 'This page is switched off here.' });
+    if (!isEntryAllowed(v.plugin, 'ui', v.ui, { off: this.pluginState.off, enabled: this.pluginState.enabled })) return reply(false, { error: 'This page is switched off here.' });
     const uiCheck = this.plugins.uiPage(v.plugin, v.ui);
     if (uiCheck.error) return reply(false, { error: uiCheck.error });
     const tool = String(m.tool || '');
@@ -880,16 +1009,21 @@ export class BridgeCore {
     const n = this.uiCalls.get(v.plugin) || 0;
     if (n >= 4) return reply(false, { error: 'Four calls of this plugin are running: wait for one to finish.' });
     const [server, name] = tool.split('.');
-    let spec;
-    try {
-      spec = this.plugins.viewServer(v.plugin, server, { off: this.pluginState.off, remote: this.pluginState.remote, settings: this.pluginSettingsOf, folder: this.cwd });
-    } catch (e) {
-      return reply(false, { error: String(e?.message || e).slice(0, 300) });
+    const useExtTool = this.ext?.hasTools?.(v.plugin, server) && isEntryAllowed(v.plugin, 'extensions', server, { off: this.pluginState.off, enabled: this.pluginState.enabled });
+    let spec = null;
+    if (!useExtTool) {
+      try {
+        spec = this.plugins.viewServer(v.plugin, server, { off: this.pluginState.off, enabled: this.pluginState.enabled, remote: this.pluginState.remote, settings: this.pluginSettingsOf, folder: this.cwd });
+      } catch (e) {
+        return reply(false, { error: String(e?.message || e).slice(0, 300) });
+      }
+      if (!spec) return reply(false, { error: `"${server}" is not a tool server of this plugin that is on and confirmed on this computer.` });
     }
-    if (!spec) return reply(false, { error: `"${server}" is not a tool server of this plugin that is on and confirmed on this computer.` });
     this.uiCalls.set(v.plugin, n + 1);
     try {
-      const r = await callTool(spec.url ? spec : { ...spec, env: [...(spec.env || []), { name: 'HEARTHCADE_FOLDER', value: String(this.cwd || '') }] }, name, args);
+      const r = useExtTool
+        ? await this.ext.callTool(v.plugin, server, name, args)
+        : await callTool(spec.url ? spec : { ...spec, env: [...(spec.env || []), { name: 'HEARTHCADE_FOLDER', value: String(this.cwd || '') }] }, name, args);
       const text = (Array.isArray(r?.content) ? r.content : []).filter((c) => c?.type === 'text').map((c) => String(c.text)).join('\n').slice(0, 65_536);
       let data = r?.structuredContent ?? null;
       if (data !== null && JSON.stringify(data).length > 65_536) data = null;
@@ -940,10 +1074,30 @@ export class BridgeCore {
 
   cancel(sessionId) {
     if (!sessionId) return;
+    if (sessionId === '*') {
+      const sids = new Set([...this.activePrompts.keys()]);
+      for (const s of this.sessions.values()) if (s.running) sids.add(s.sessionId);
+      for (const a of this.asks.values()) if (a.sessionId) sids.add(a.sessionId);
+      for (const sid of sids) {
+        this.stopAsked.set(sid, Date.now());
+        try { this.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: sid } }); } catch { /* not running */ }
+        this.dropAsks(sid);
+      }
+      for (const key of [...this.asks.keys()]) this.answer(key, null, null);
+      return;
+    }
     this.stopAsked.set(sessionId, Date.now());
     try { this.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }); } catch { /* not running */ }
     // the protocol: every open permission request of the turn is answered "cancelled"
     for (const [key, a] of this.asks) if (a.sessionId === sessionId) this.answer(key, null, null);
+  }
+  abortRun(reason = 'Run aborted by workbench') {
+    const why = String(reason || 'Run aborted by workbench').slice(0, 300);
+    this.cancel('*');
+    for (const [, p] of [...this.activePrompts.entries()]) {
+      try { p.abandon(why); } catch { /* ignore */ }
+    }
+    this.send({ type: 'run_aborted', reason: why });
   }
 
   withPlatform(params) {
@@ -966,13 +1120,21 @@ export class BridgeCore {
     // the plugins' tools: confirmed commands of this computer and the account's remote servers, under their plugin's
     // prefix; never a name taken already, and never past the most an agent gets
     if (this.plugins) try {
-      for (const x of this.plugins.mcpServers({ off: this.pluginState.off, remote: this.pluginState.remote, caps, folder: this.cwd, hasTools: (p, n) => !!this.ext?.hasTools(p, n), settings: this.pluginSettingsOf })) {
+      for (const x of this.plugins.mcpServers({ off: this.pluginState.off, enabled: this.pluginState.enabled, remote: this.pluginState.remote, caps, folder: this.cwd, hasTools: (p, n) => !!this.ext?.hasTools(p, n), settings: this.pluginSettingsOf })) {
         if (servers.length >= 24) break;
         if (!MCP_RESERVED.has(x.name.toLowerCase()) && !servers.some((y) => y.name.toLowerCase() === x.name.toLowerCase())) servers.push(x);
       }
     } catch (e) { this.log('bridge', `The plugins' tools were left out: ${e?.message || e}`); }
     p.mcpServers = servers;
-    const sp = this.featureOff('games') ? this.systemPrompt.split('\n').filter((l) => !l.startsWith(GAMES_LINE)).join('\n') : this.systemPrompt;
+    let lines = (this.systemPrompt || '').split('\n');
+    if (this.featureOff('games')) lines = lines.filter((l) => !l.startsWith(GAMES_LINE));
+    if (!this.publishingEnabled) {
+      lines = lines.filter((l) => !PUBLISHING_LINE_PREFIXES.some((pre) => l.startsWith(pre)) && (!this.platformBriefing || !this.platformBriefing.split('\n').includes(l)) && !this._seenBriefingLines?.has(l));
+    } else if (this.platformBriefing) {
+      const joined = lines.join('\n');
+      if (!joined.includes(this.platformBriefing.split('\n')[0])) lines.push(this.platformBriefing);
+    }
+    const sp = lines.filter((l, i, arr) => l !== '' || (i > 0 && i < arr.length - 1)).join('\n');
     if (sp && caps.sessionCapabilities?.systemPrompt) p.systemPrompt = { mode: 'append', content: [{ type: 'text', text: sp }] };
     else delete p.systemPrompt;
     delete p.additionalDirectories;
@@ -991,6 +1153,10 @@ export class BridgeCore {
     const id = m.id, method = String(m.method || '');
     const done = (result, error) => this.send({ type: 'rpc_result', to: from, id, ...(error ? { error } : { result }) });
     if (!VIEW_METHODS.has(method)) return done(undefined, { code: -32601, message: `Not allowed from the workbench: ${method}` });
+    if (this.deferred && (!this.proc || !this.init)) {
+      try { await this.ensureStarted(); }
+      catch (e) { return done(undefined, { code: -32603, message: String(e?.message || e) }); }
+    }
     if (!this.proc || !this.init) return done(undefined, { code: -32603, message: 'The agent is not running.' });
     let params = m.params && typeof m.params === 'object' ? m.params : {};
     const sid = typeof params.sessionId === 'string' ? params.sessionId : '';
@@ -1189,19 +1355,6 @@ export function agentError(e, log = []) {
 export function systemFolder(cwd) {
   const p = String(cwd || '').replace(/[\\/]+$/, '');
   return /^[a-z]:\\windows(\\|$)/i.test(p) || /^[a-z]:\\program files/i.test(p) || /^[a-z]:$/i.test(p) || p === '' || /^\/(bin|sbin|usr|etc|System|Library|private\/var|proc|dev)(\/|$)/.test(p);
-}
-
-/** One command line for cmd.exe: arguments with spaces or cmd's special characters are quoted. cmd expands %VAR% even
-    inside quotes, ends the command at a line break, and reads an inner quote as the end of the quoted part, so an
-    argument with any of those is refused rather than passed on changed. */
-export function winCommandLine(command, args) {
-  const q = (a) => {
-    a = String(a);
-    if (/[\r\n"%]/.test(a) || /![^!\s]+!/.test(a)) throw new Error(`This argument cannot be passed through cmd.exe safely (it has a quote, a %, a !name! or a line break): ${a.replace(/[\r\n]/g, ' ').slice(0, 80)}`);
-    if (a && !/[\s"&|<>^!()=,;]/.test(a)) return a;
-    return '"' + a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
-  };
-  return [q(command), ...args.map(q)].join(' ');
 }
 
 function isMissingWinCommand(command) {

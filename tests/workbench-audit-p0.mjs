@@ -733,21 +733,25 @@ test('WB-P0-2: core.pluginUiCall executes viewServer cleanly with pluginSettings
 
     const replies = [];
     const core = new BridgeCore({ cwd: tmp, plugins: lp, extensions: false, team: false, send: (msg) => replies.push(msg) });
-    core.pluginState = {
-      off: [],
-      remote: [],
-      settings: { 'ui-call-plug': { mode: 'custom' } },
-      views: [{ plugin: 'ui-call-plug', id: 'v', ui: 'p' }],
-    };
+    try {
+      core.pluginState = {
+        off: [],
+        remote: [],
+        settings: { 'ui-call-plug': { mode: 'custom' } },
+        views: [{ plugin: 'ui-call-plug', id: 'v', ui: 'p' }],
+      };
 
-    await core.pluginUiCall({ id: 'c-ok', plugin: 'ui-call-plug', view: 'v', tool: 't.ping', args: { x: 1 } }, 'view1');
-    const res = replies.find((r) => r.type === 'plugin_ui_call_result' && r.id === 'c-ok');
-    assert.ok(res, 'must send plugin_ui_call_result');
-    assert.equal(res.ok, true, res.error);
-    assert.equal(res.text, 'pong');
-    assert.deepEqual(res.data, { tool: 'ping', settings: { mode: 'custom' } });
+      await core.pluginUiCall({ id: 'c-ok', plugin: 'ui-call-plug', view: 'v', tool: 't.ping', args: { x: 1 } }, 'view1');
+      const res = replies.find((r) => r.type === 'plugin_ui_call_result' && r.id === 'c-ok');
+      assert.ok(res, 'must send plugin_ui_call_result');
+      assert.equal(res.ok, true, res.error);
+      assert.equal(res.text, 'pong');
+      assert.deepEqual(res.data, { tool: 'ping', settings: { mode: 'custom' } });
+    } finally {
+      core.stop?.();
+    }
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 

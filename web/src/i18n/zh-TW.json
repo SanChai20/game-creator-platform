@@ -7088,5 +7088,9 @@
   "Your payout account name check is being reviewed by our team. You do not need to do anything; withdrawals open once the review finishes.": "你的收款帳戶戶名核驗正在由我們的團隊覆核。你無需操作，覆核完成後即可提領。",
   "18+ · Adults only · Non-refundable": "18+ · 僅限成人 · 不可退款",
   "Need help with this purchase?": "這筆購買遇到問題？聯繫平台",
-  "Its creator declared that this preview contains content for adults only. You will be asked to confirm that you are 18 or older before it starts.": "作者聲明這個預覽版本包含僅限成人的內容。開始遊玩前，你需要確認自己已年滿 18 歲。"
+  "Its creator declared that this preview contains content for adults only. You will be asked to confirm that you are 18 or older before it starts.": "作者聲明這個預覽版本包含僅限成人的內容。開始遊玩前，你需要確認自己已年滿 18 歲。",
+  "Requires bridge {req} (running {cur}).": "需要橋接程式 {req}（目前 {cur}）。",
+  "Incompatible bridge": "橋接版本不相容",
+  "Plugins view": "外掛視圖",
+  "Incompatible bridge version": "橋接程式版本不相容"
 }
