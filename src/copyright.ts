@@ -18,7 +18,7 @@ import { canonicalEmailKey } from './email-auth';
 import { getProject, logEvent } from './projects';
 import { undeployGame } from './deploy';
 import { notifyAdmins, sendMail, type MailPriority } from './mail';
-import { OPERATOR } from '../web/src/operator';
+import { OPERATOR } from './contracts/game';
 import { now, rid } from './util';
 import { addBusinessDays, cleanNotice, counterText, noticeText, slugsIn, str, RESTORE_BUSINESS_DAYS, STRIKE_DAYS, STRIKE_LIMIT, STRIKE_STATUSES, type NoticeInput, type NoticeKind, type NoticeRow } from './copyright-core';
 export * from './copyright-core';

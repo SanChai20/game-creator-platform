@@ -6,6 +6,8 @@ import { loginIdOf, rateLimit, requireUser, type AppVariables } from '../auth';
 import { getSettings, type Settings } from '../settings';
 import { readLobby } from '../lobby';
 import { presenceOfUser, pushTo, socialHub, type Presence } from '../social';
+import { mintWatchTicket } from '../services/orders';
+import { hmacHex } from '../util';
 // @ts-ignore plain JS module
 import * as R from '../social-rules.js';
 import { triageSocialReport } from '../ai-tasks';
@@ -66,8 +68,11 @@ social.get('/ws', async (c) => {
   if (!c.env.SOCIAL) throw new AppError(501, 'Live updates are not available here.', 'unavailable');
   const hub = socialHub(c.env, u.id);
   const prof = await hubProfile(c.env, u);
+  const login = (await loginIdOf(c.req.raw)) || '';
+  const ts = Date.now();
+  const ticket = c.env.SESSION_SECRET ? await hmacHex(c.env.SESSION_SECRET, `social-ws|${u.id}|${login}|${ts}|${o}`) : '';
   const url = new URL(c.req.url);
-  url.search = `?uid=${encodeURIComponent(u.id)}&login=${encodeURIComponent((await loginIdOf(c.req.raw)) || '')}&vis=${c.req.query('vis') === '0' ? '0' : '1'}&prof=${encodeURIComponent(JSON.stringify({ status: prof.status, show_game: prof.show_game, joinable: prof.joinable, invites_from: prof.invites_from }))}`;
+  url.search = `?uid=${encodeURIComponent(u.id)}&login=${encodeURIComponent(login)}&vis=${c.req.query('vis') === '0' ? '0' : '1'}&prof=${encodeURIComponent(JSON.stringify({ status: prof.status, show_game: prof.show_game, joinable: prof.joinable, invites_from: prof.invites_from }))}${ticket ? `&ts=${ts}&ticket=${ticket}` : ''}`;
   return hub.fetch(new Request(url, c.req.raw));
 });
 
@@ -243,7 +248,8 @@ social.post('/friends/:id/watch', async (c) => {
   if (!(await R.areFriends(c.env.DB, u.id, friend))) throw new AppError(404, 'Only friends can watch.', 'not_friends');
   const info = c.env.SOCIAL ? await socialHub(c.env, friend).watchInfo(u.id).catch(() => null) : null;
   if (!info) throw new AppError(409, 'There is nothing to watch right now.', 'not_watchable');
-  return c.json({ game: info.game, room: info.room });
+  const wt = await mintWatchTicket(c.env, { gameId: info.game.id, userId: u.id, scope: `watch:${info.room}` });
+  return c.json({ game: info.game, room: info.room, ticket: wt.ticket, expires_at: wt.expires_at });
 });
 
 // ---- my profile: status and privacy -------------------------------------------------------------------------------

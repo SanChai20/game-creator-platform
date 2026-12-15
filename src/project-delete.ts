@@ -7,7 +7,8 @@
 import { bad, forbidden, type Env, type Project, type User } from './env';
 import { undeployGame } from './deploy';
 import { logEvent } from './projects';
-import { REMOVED_DATA_DAYS } from './cleanup';
+import { REMOVED_DATA_DAYS, eachStmt } from './cleanup';
+import { cleanupProjectStorage } from './storage';
 import { now } from './util';
 
 export interface DeleteFacts { status: string; slug: string; id: string; purchases: number; skillPurchases: number; otherPlayers: number; priceCents: number;
@@ -66,6 +67,16 @@ export async function deleteProject(env: Env, user: User, p: Project, confirm: u
   const r = await env.DB.prepare("UPDATE projects SET status = 'removed', removed_reason = 'Deleted by the creator', deleted_at = ?, updated_at = ? WHERE id = ? AND status NOT IN ('live', 'removed')").bind(t, t, p.id).run();
   if (!r.meta.changes) throw bad('The project changed while it was being deleted (it went live, or was already deleted).', 'Call list_projects and try again.');
   for (const e of ['live', 'preview'] as const) { try { await undeployGame(env, p.id, e); } catch (err) { console.error('undeploy on delete failed', p.id, e, err); } }
+  await cleanupProjectStorage(env, p.id).catch((err) => console.error('storage cleanup on delete failed', p.id, err));
+  await eachStmt([
+    env.DB.prepare('DELETE FROM watch_tickets WHERE game_id = ?').bind(p.id),
+    env.DB.prepare('DELETE FROM ws_locks WHERE ws = ? OR ws LIKE ?').bind(p.id, `${p.id}~%`),
+    env.DB.prepare('DELETE FROM uploads WHERE project_id = ?').bind(p.id),
+    env.DB.prepare('DELETE FROM debug_sessions WHERE project_id = ?').bind(p.id),
+    env.DB.prepare('DELETE FROM game_online WHERE project_id = ?').bind(p.id),
+    env.DB.prepare('DELETE FROM room_presence WHERE project_id = ?').bind(p.id),
+    env.DB.prepare('DELETE FROM project_invites WHERE project_id = ?').bind(p.id),
+  ]).catch((err) => console.error('ephemeral cleanup on delete failed', p.id, err));
   await logEvent(env, p.id, 'deleted', `Deleted by the creator: ${p.title}`, null, actor);
   return { deleted: true, project: p.id, title: p.title, ...(v.warnings.length ? { warnings: v.warnings } : {}),
     note: `The project no longer counts toward the project limit and is gone from list_projects. Players' data is deleted after ${REMOVED_DATA_DAYS} days; until then a platform admin can restore it.` };

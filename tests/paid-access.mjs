@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const { recordPurchase, refundPurchase, revokeIfUnowned, owns } = await import('../src/earnings.ts');
@@ -71,8 +72,8 @@ test('a session written just after a refund ended the open ones is closed too', 
 });
 
 test('POST /play re-checks ownership after writing the session', () => {
-  const src = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
-  assert.match(src, /const started = await startPlay\(c, p, 'live', p\.live_version, u\);\n[^\n]*\n\s*if \([^\n]*revokeIfUnowned\(c\.env, u\.id, p\.id, started\.session\)\)/);
+  const src = readApiSources();
+  assert.match(src, /const started = await startPlay\(c, p, 'live', p\.live_version, u\);\s+if \([^\n]*revokeIfUnowned\(c\.env, u\.id, p\.id, started\.session\)/);
 });
 
 test('the game page does not call an unsettled payment a completed purchase', () => {
@@ -98,6 +99,6 @@ test('the page asks for the email code before a trial, and a confirm code proves
   const page = readFileSync(new URL('../web/src/pages/Game.tsx', import.meta.url), 'utf8');
   assert.match(page, /if \(needsEmail\) \{ setVerifyEmail\(true\); return; \}/);
   assert.match(page, /e\.code === 'email_unverified'/);
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
-  assert.match(api, /markConfirmed\(c\.env, id\);\n[^\n]*\n\s*await c\.env\.DB\.prepare\('UPDATE users SET email_verified_at = COALESCE\(email_verified_at, \?\) WHERE id = \? AND email = \?'\)/);
+  const api = readApiSources();
+  assert.match(api, /markConfirmed\(c\.env, id\);\s+await c\.env\.DB\.prepare\('UPDATE users SET email_verified_at = COALESCE\(email_verified_at, \?\) WHERE id = \? AND email = \?'\)/);
 });

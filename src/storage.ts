@@ -81,6 +81,7 @@ export const STORAGE_GUIDE = { keep_small: KEEP_SMALL, runtime_loading: RUNTIME_
 
 /** A creator asks for more storage for one game. Approved at once under the automatic limit; otherwise an admin decides. */
 export async function requestStorage(env: Env, user: User, p: Project, megabytes: unknown, reason: unknown, actor: string) {
+  if (p.status === 'removed') throw forbidden('This project is already deleted or was removed by the platform.');
   const s = await getSettings(env), b = budgetOf(p, s);
   if (!s.storage_requests_open) throw forbidden('Storage requests are turned off on this platform.', storageHint(false));
   const want = Math.round(Number(megabytes) * MB), why = String(reason ?? '').trim();
@@ -129,4 +130,18 @@ export async function decideRequest(env: Env, admin: User, id: string, approve: 
     await env.DB.prepare("UPDATE storage_requests SET status = 'denied', note = ?, decided_by = ?, decided_at = ? WHERE id = ?").bind(text, admin.id, t, id).run();
     await logEvent(env, p.id, 'storage', `Storage request denied${text ? `: ${text}` : ''}`, null, 'admin');
   }
+}
+
+/** Withdraws pending storage requests and removes staged R2 uploads when a project is deleted or purged. */
+export async function cleanupProjectStorage(env: Env, projectId: string): Promise<void> {
+  const t = now();
+  await env.DB.prepare("UPDATE storage_requests SET status = 'withdrawn', decided_at = ? WHERE project_id = ? AND status = 'pending'")
+    .bind(t, projectId).run().catch(() => {});
+  if (!env.FILES) return;
+  let cursor: string | undefined;
+  do {
+    const page = await env.FILES.list({ prefix: `ws/${projectId}/.obj/`, cursor, limit: 1000 });
+    if (page.objects.length) await env.FILES.delete(page.objects.map((o) => o.key));
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
 }

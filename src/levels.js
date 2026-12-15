@@ -92,12 +92,28 @@ const COLS = `l.id, l.project_id, l.env, l.user_id, l.title, l.description, l.by
 const FROM = 'FROM levels l JOIN projects p ON p.id = l.project_id LEFT JOIN users u ON u.id = l.user_id';
 const SCORE = `(l.rating_sum + ${LIMITS.prior}.0 * ${LIMITS.prior}) / (l.ratings + ${LIMITS.prior})`;
 
-const view = (l, me, admin, stars) => ({
+/** Whether uid may moderate community content for a project (owner, admin, or member with store edit / NEEDS.community). */
+async function canModerate(db, projectId, ownerId, uid, admin = false) {
+  if (!uid) return false;
+  if (uid === ownerId || admin) return true;
+  try {
+    const m = await db.prepare('SELECT role, perms FROM project_members WHERE project_id = ? AND user_id = ?').bind(projectId, uid).first();
+    if (!m) return false;
+    if (m.role === 'admin') return true;
+    if (m.role !== 'member') return false;
+    const perms = typeof m.perms === 'string' ? JSON.parse(m.perms) : m.perms;
+    return Number(perms?.store) >= 2;
+  } catch {
+    return false;
+  }
+}
+
+const view = (l, me, admin, stars, mod = !!me && (me === l.owner_id || admin)) => ({
   id: l.id, title: l.title, description: l.description || null, by: { id: l.user_id, name: l.by_name },
   plays: l.plays, ratings: l.ratings, rating: l.ratings ? Math.round((l.rating_sum / l.ratings) * 10) / 10 : null,
   my_stars: stars ?? null, bytes: l.bytes, game_version: l.game_version ?? null, created_at: l.created_at, updated_at: l.updated_at,
   hidden: !!l.hidden_at, hidden_by: l.hidden_by || null,
-  mine: !!me && me === l.user_id, can_hide: !!me && (me === l.owner_id || admin), can_delete: !!me && (me === l.user_id || admin),
+  mine: !!me && me === l.user_id, can_hide: !!me && mod, can_delete: !!me && (me === l.user_id || admin),
   ...(admin ? { reports: l.reports } : {}),
 });
 async function starsOf(db, ids, me) {
@@ -132,10 +148,10 @@ export async function list(db, projectId, env, o = {}) {
 export async function get(db, id, o = {}) {
   const l = await db.prepare(`SELECT ${COLS}${o.withData ? ', l.data' : ''} ${FROM} WHERE l.id = ?`).bind(String(id || '')).first();
   if (!l || (o.projectId && l.project_id !== o.projectId) || (o.env && l.env !== o.env)) return null;
-  const me = o.me || null, admin = !!o.admin;
-  if (l.hidden_at && me !== l.user_id && me !== l.owner_id && !admin) return null;
+  const me = o.me || null, admin = !!o.admin, mod = await canModerate(db, l.project_id, l.owner_id, me, admin);
+  if (l.hidden_at && me !== l.user_id && !mod) return null;
   const stars = await starsOf(db, [l.id], me);
-  const v = view(l, me, admin, stars.get(l.id));
+  const v = view(l, me, admin, stars.get(l.id), mod);
   if (o.withData) { try { v.data = JSON.parse(l.data); } catch { v.data = null; } }
   return { ...v, game: { id: l.project_id, slug: l.slug } };
 }
@@ -185,11 +201,11 @@ export async function report(db, id, uid, reason, t = now()) {
   return { reported: true };
 }
 
-/** Hides or shows a level: the game's creator or an admin. A level an admin hid stays hidden for the creator. */
+/** Hides or shows a level: the game's creator, an authorized store collaborator, or an admin. A level an admin hid stays hidden for the creator. */
 export async function setHidden(db, id, uid, hidden, admin = false, t = now()) {
-  const l = await db.prepare('SELECT l.id, l.hidden_by, p.owner_id FROM levels l JOIN projects p ON p.id = l.project_id WHERE l.id = ?').bind(id).first();
+  const l = await db.prepare('SELECT l.id, l.project_id, l.hidden_by, p.owner_id FROM levels l JOIN projects p ON p.id = l.project_id WHERE l.id = ?').bind(id).first();
   if (!l) throw new LevelError(404, 'No such level.', 'not_found');
-  if (l.owner_id !== uid && !admin) throw new LevelError(403, 'Only the game\'s creator can hide its levels.', 'forbidden');
+  if (!(await canModerate(db, l.project_id, l.owner_id, uid, admin))) throw new LevelError(403, 'Only the game\'s creator can hide its levels.', 'forbidden');
   if (!hidden && l.hidden_by === 'admin' && !admin) throw new LevelError(403, 'An admin hid this level.', 'forbidden');
   // players' reports hid it: an admin looks at it, the creator cannot clear the reports themselves (audit M4)
   if (!hidden && l.hidden_by === 'reports' && !admin) throw new LevelError(403, 'Players reported this level. An admin will look at it.', 'forbidden');

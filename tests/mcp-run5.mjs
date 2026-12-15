@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const { respondsBy } = await import('../src/verify-core.js');
@@ -73,7 +74,7 @@ test('#1 delete_project is a soft delete in the MCP and the console, and frees t
   assert.match(read('src/projects.ts'), /COUNT\(\*\) AS n FROM projects WHERE owner_id = \? AND status != 'removed'/);
   assert.match(entry('list_projects'), /status != 'removed'/);
   assert.ok(existsSync(new URL('../migrations/0045_project_delete.sql', import.meta.url)));
-  const api = read('src/routes/api.ts');
+  const api = readApiSources();
   assert.match(api, /api\.post\('\/console\/projects\/:id\/delete'/);
   assert.match(read('web/src/pages/Project.tsx'), /\/console\/projects\/\$\{id\}\/delete/);
   assert.match(read('src/routes/admin.ts'), /removed_reason = NULL, deleted_at = NULL/);

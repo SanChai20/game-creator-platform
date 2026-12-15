@@ -16,7 +16,7 @@ import { ensureVersionMeta, logEvent, versionEligible } from './projects';
 import { overBudget } from './storage';
 import { skillGate } from './skills';
 import { publishGate } from './originality-check';
-import { missingToPublish } from '../web/src/tags';
+import { missingToPublish } from './contracts/game';
 import { now, parseJson } from './util';
 import { hasDesignedCover, LANG_NAMES_EN, listingCoverage, missingBaseListing } from './listing';
 import { deviceProblems } from './platform-requirements.js';
@@ -80,6 +80,8 @@ interface Report { ok?: boolean; checks?: Check[]; gpuLimited?: boolean; browser
 
 export interface GateInput {
   mode: GateMode;
+  /** When true, evaluate the gate without writing lazy manifest backfills to D1. */
+  readOnly?: boolean;
   /** Open Implementation as it will be once this release goes live (the publish tool may change it in the same call). */
   openImplementation?: boolean;
   /** Stand-ins for tests; production uses the real checks. */
@@ -198,7 +200,7 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
   rule('copyright', hold ? { code: 'copyright_hold', http: 403, reason: hold, fix: 'Answer the notice with a counter-notice at /legal/copyright if you believe it is a mistake, or remove the material and write to the platform\'s copyright agent.' } : null);
 
   // explicit sexual content is never allowed (/legal/content): this also stops a rollback to a version verified before the rule
-  const declared = await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null);
+  const declared = await ensureVersionMeta(env, v, { persist: !input.readOnly }).then((m) => m.meta.meta.content).catch(() => null);
   rule('allowed_content', declared?.sexual === 'explicit' ? { code: 'content_not_allowed', http: 409, reason: `Version ${v.n} declares explicit sexual content, which is never allowed on the platform: pornography and explicit sexual activity are not hosted or sold, declared or not.`, fix: 'Remove the explicit content from the game, declare content.sexual as what remains ("none", "suggestive", or "nudity" for non-sexual nudity), deploy_preview again and publish the new version.' } : null);
 
   const owner = await env.DB.prepare('SELECT id, role, status, creator, creator_plan, creator_until, creator_since FROM users WHERE id = ?').bind(p.owner_id).first<Pick<User, 'id' | 'role' | 'status' | 'creator' | 'creator_plan' | 'creator_until' | 'creator_since'>>();
@@ -254,7 +256,7 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
   } else rule('every_device', null);
 
   if (has('metadata') && s.metadata_required) {
-    const { compat, meta } = await ensureVersionMeta(env, v);
+    const { compat, meta } = await ensureVersionMeta(env, v, { persist: !input.readOnly });
     const missing = [...missingToPublish(meta, compat.declared, JSON.parse(p.tags || '[]')), ...missingBaseListing(p)];
     rule('metadata', missing.length ? { code: 'metadata_incomplete', http: 409, missing, reason: `Version ${v.n} cannot be published until its store metadata is complete. Missing or invalid: ${missing.join('; ')}.`, fix: 'game_metadata {project} shows the checklist; declare each field with game_metadata {action: "declare", …}. Build fields (requirements, languages, players, content) are frozen with a version, so deploy_preview again after declaring them; base listing fields (title, tagline, description, controls, listing_language, genre, tags) apply immediately without redeploying.' } : null);
   } else rule('metadata', null);
@@ -332,7 +334,16 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
   // (a version waiting to be asked for review still gets it, so the review only ever sees a version that is otherwise ready)
   const blocked = out.some((r) => r.status === 'fail' && !(r.id === 'verified' && r.review === 'needed'));
   if (blocked) out.push({ id: 'original', title: RULE.get('original')!.title, status: 'skipped', waivable: false, reason: 'Runs once the rules above pass.' });
-  else {
+  else if (input.readOnly && !input.deps?.originality) {
+    const prev = storedGate(v)?.rules.find((r) => r.id === 'original');
+    if (prev && prev.status === 'fail') {
+      rule('original', { code: prev.code || 'not_original', http: prev.http || 409, reason: prev.reason, fix: prev.fix });
+    } else if (prev && prev.status === 'pass') {
+      rule('original', null);
+    } else {
+      out.push({ id: 'original', title: RULE.get('original')!.title, status: 'skipped', waivable: false, reason: 'Runs on publish or explicit check (read-only preview).' });
+    }
+  } else {
     const copy = await (input.deps?.originality || publishGate)(env, p, v);
     rule('original', copy ? { code: 'not_original', http: 409, reason: copy, fix: 'Make the game your own (your own code, rules and look; platform templates and kits are fine to start from), then deploy_preview again.' } : null);
   }

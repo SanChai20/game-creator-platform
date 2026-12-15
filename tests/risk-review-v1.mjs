@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const E = await import('../src/earnings.ts');
@@ -467,12 +468,12 @@ const LC = await import('../src/license.ts');
 const G = await import('../src/give-back.ts');
 const CP = await import('../src/coupons.js');
 const { orderMismatch } = await import('../src/checkout-checks.ts');
-const api = () => src('routes/api.ts');
+const api = () => readApiSources();
 const LS = { ...S, license_term_cents: 1000, license_lifetime_cents: 5000, license_term_days: 365 };
 
 test('P1-01: a previous checkout that cannot be read is not followed by a second order and session', () => {
-  const a = api(), body = a.slice(a.indexOf('async function openCheckout()'), a.indexOf("api.get('/license'"));
-  assert.match(body, /if \(!old\) throw new AppError\(503, [^)]*'checkout_unknown'\)/);
+  const a = api(), body = a.slice(a.indexOf('async function openCheckout()'), a.indexOf('export async function blockedRefund('));
+  assert.match(body, /if \(!old\) \{\s+throw new AppError\(503, [^)]*'checkout_unknown'\)/);
   assert.ok(body.indexOf("'checkout_unknown'") < body.indexOf('INSERT INTO orders'), 'refused before a new order is written');
 });
 
@@ -486,7 +487,7 @@ test('P1-02: a session paid at another total, or for another buyer or item, does
   const lic = { ...order, kind: 'license', project_id: null, amount_pence: 5000 };
   assert.match(orderMismatch({ id: 'cs_l', amount_subtotal: 1000, amount_total: 1000, metadata: { kind: 'creator_fee', user_id: 'u_b', plan: 'lifetime' } }, lic, 'ord_l', 'gbp'), /differs/, 'a £50 lifetime order paid £10');
   // a license payment that does not match is refunded, not granted
-  assert.match(api(), /const r = off \? 'already_licensed' : await grantLicense\(/);
+  assert.match(api(), /const r = off\s*\?\s*'already_licensed'\s*:\s*await grantLicense\(/);
 });
 
 test('P1-03 / A-13: a duplicate payment given back is in the books until its refund succeeds; a refund that fails puts it back', async () => {
@@ -904,7 +905,7 @@ test('P1-27 / A-02: sanctions and copyright decisions need a fresh second factor
 });
 
 test('A-02: adding or removing a factor, and the payee form, need the factor once the account has one', () => {
-  const api = src('routes/api.ts');
+  const api = readApiSources();
   const route = (m) => { const i = api.indexOf(m); assert.ok(i >= 0, m); return api.slice(i, api.indexOf('\napi.', i + 10)); };
   for (const m of ["api.post('/account/passkeys/options'", "api.post('/account/passkeys', ", "api.post('/account/2fa/setup'", "api.post('/account/2fa/enable'", "api.put('/console/payout-profile'"]) assert.match(route(m), /requireMfaIfStrong\(c\)/, m);
   assert.match(route("api.post('/account/passkeys/:id/delete'"), /requireMfa\(c\)/);
@@ -943,7 +944,7 @@ test('P2-01 / A-18: sales summaries count what is left after partial refunds and
   const r = await SK.skillSalesOf({ DB }, 'u_maker');
   assert.deepEqual([r.total.n, r.total.gross, r.total.net], [1, 500, 425], 'half of £10 left; the old USD sale is not added as pence');
   assert.equal(r.by_game[0].net, 425);
-  const api = src('routes/api.ts');
+  const api = readApiSources();
   for (const q of ["/console/earnings/by-game'", "/console/earnings/by-skill'"]) {
     const i = api.indexOf(q); const body = api.slice(i, api.indexOf('\napi.', i + 10));
     assert.match(body, /MAX\(0, x\.price_cents - x\.refunded_cents\)/, q); assert.match(body, /COALESCE\(x\.currency, 'gbp'\) = 'gbp'/, q);
@@ -988,12 +989,12 @@ test('P2-06: ¥1,999 refunded of ¥2,000 is a partial refund: the buyer keeps th
 });
 
 test('A-16: an overturned appeal clears confirmed signals too (the finding level stays apart)', () => {
-  assert.match(src('risk-admin.ts'), /outcome === 'overturned'\) \{\n\s+const live = \(await env\.DB\.prepare\("SELECT \* FROM risk_signals WHERE creator_id = \? AND status IN \('active', 'confirmed'\)"\)/);
+  assert.match(src('risk-admin.ts'), /outcome === 'overturned'\) \{\s+const live = \(await env\.DB\.prepare\("SELECT \* FROM risk_signals WHERE creator_id = \? AND status IN \('active', 'confirmed'\)"\)/);
 });
 
 test('A-19 / A-20: no "you are the seller" to creators; a fraud warning on a license reaches an admin', () => {
   assert.ok(!/You are the seller/.test(src('purchase-help.ts')));
-  assert.match(src('routes/api.ts'), /early fraud warning on a creator license/);
+  assert.match(readApiSources(), /early fraud warning on a creator license/);
 });
 
 test('A-21: a sale under the lowest paid price is refused; a closed session is not written again; webhooks are machine paths', async () => {
@@ -1007,7 +1008,7 @@ test('A-21: a sale under the lowest paid price is refused; a closed session is n
   s.closed = 1;
   CC.markFlushed(book, CC.dirtySessions(book), t);
   assert.deepEqual(CC.dirtySessions(book), []);
-  assert.match(src('index.ts'), /api\\\/wise\\\/webhook\$/);
+  assert.match(src('index.ts'), /(?:api\\\/wise\\\/webhook\$|api\\\/\(\?:[^)]*wise[^)]*\)\\\/webhook\$)/);
 });
 
 // ----- daily payment check, list 3 -----
@@ -1069,10 +1070,10 @@ test('D-6 (sanchai, 2026-12-14): a discount below the lowest paid price is charg
   assert.equal(atPaidFloor(350, 500, 299), 350, 'above the floor: unchanged');
   assert.equal(atPaidFloor(150, 500, 0), 150, 'no floor set: unchanged (checkout stays closed)');
   assert.equal(atPaidFloor(199, 199, 299), 199, 'a regular price below the floor is left for checkout to refuse');
-  const api = src('routes/api.ts');
-  assert.match(api, /amount = atPaidFloor\(amount, o\.listPence \?\? amount, settings\.min_paid_price_cents\);\n    if \(amount < settings\.min_paid_price_cents\)/);
+  const api = readApiSources();
+  assert.match(api, /amount = atPaidFloor\(amount, o\.listPence \?\? amount, settings\.min_paid_price_cents\);\s+if \(amount < settings\.min_paid_price_cents\)/);
   assert.match(api, /const withCode = cp \? atPaidFloor\(discounted\(/);
-  assert.match(api, /price_cents: atPaidFloor\(discounted\(p\.price_cents, cp\.percent_off/, 'the code preview shows the price charged');
+  assert.match(api, /price_cents: atPaidFloor\(\s*discounted\(p\.price_cents, cp\.percent_off/, 'the code preview shows the price charged');
   assert.match(src('coupons.js'), /Its purchase is recorded at\s*\n\/\/\s+no charge/, 'keys stay free and outside Stripe');
 });
 
@@ -1191,8 +1192,8 @@ test('retest 2026-12-14: the Wise HTTP client keeps what a created transfer deli
 });
 
 test('retest 2026-12-14: a payment for a checkout opened before a violation takedown is given back, not fulfilled', () => {
-  const api = src('routes/api.ts');
-  assert.match(api, /\(!!order\.project_id && await takenDownSince\(env, order\.project_id, order\.created_at\)\)/);
+  const api = readApiSources();
+  assert.match(api, /\(!!order\.project_id && \(await takenDownSince\(env, order\.project_id, order\.created_at\)\)\)/);
   assert.match(api, /async function takenDownSince[\s\S]{0,200}status = 'removed' OR \(takedown_category IS NOT NULL AND takedown_category != 'minor' AND takedown_at >= \?\)/);
 });
 
