@@ -121,8 +121,10 @@ async function playTimes(env: Env, userId: string, projectIds: string[], limitS:
     const { low, high } = playSpan(rows);
     const gapsMatter = low < limitMs && high >= limitMs;
     // a page's last check-in (closed) is the end only if nothing shows the session went on after it: a token renewed
-    // later means it did (list 3: a first check-in sent as the last one, then an hour of play)
-    const ended = (x: Row) => !!x.closed && !(x.renewed_at && x.renewed_at > (x.seen_at ?? x.started_at));
+    // later means it did (list 3: a first check-in sent as the last one, then an hour of play). A last check-in that was
+    // also the session's first (closed = 2) proves nothing either: a page can send it and then go silent while the game
+    // plays on with no request at all (review 2026-12-15 Z5), so such a refund goes to a person.
+    const ended = (x: Row) => x.closed === 1 && !(x.renewed_at && x.renewed_at > (x.seen_at ?? x.started_at));
     const lostTail = low < limitMs && rows.some((x) => (x.closed && !ended(x)) || (!x.closed && x.started_at >= CLOSED_SINCE && Math.max(x.seen_at ?? x.started_at, x.last_beat_at) < at - TAIL_GRACE_MS));
     out.set(pid, { played: Math.floor(low / 1000), unconfirmed: silent >= SILENT_SESSIONS || gapsMatter || lostTail ? Number.MAX_SAFE_INTEGER : Math.round(unconfirmed) });
   }
@@ -561,7 +563,10 @@ export function reasonText(s: RS, r: RefundReason): string {
  *  correcting something (an admin) or taking a game down (removal). Only the buyer's own count towards their limits. */
 export type RefundOrigin = 'buyer' | 'creator' | 'admin' | 'removal';
 /** SQL: the purchase (alias `p`) was refunded on the platform's own initiative, so it is not the buyer's own refund. */
-const PLATFORM_REFUND = "EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.origin IN ('admin', 'removal'))";
+/** SQL (alias p): the refund was not the buyer's own request. Only a buyer's own refunds count towards "refunds often"
+ *  (review 2026-12-15 Z8): one the creator gave, one the platform made (an admin, a takedown, an automatic refund of a
+ *  small sale on a fraud warning or inquiry) and one made in the Stripe Dashboard (no request here) do not. */
+export const PLATFORM_REFUND = "NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND COALESCE(q.origin, 'buyer') = 'buyer')";
 
 const insertRequest = (env: Env, a: { id: string; p: PurchaseRow; status: 'pending'; note: string | null; played: number; review: string | null; by: string | null; t: number; origin: RefundOrigin }) =>
   env.DB.prepare("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, note, played_seconds, bought_at, review_reason, decided_by, created_at, origin) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (purchase_id) DO NOTHING")

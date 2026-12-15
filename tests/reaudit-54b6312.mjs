@@ -438,6 +438,8 @@ test('PR-0E: /admin/overview and /admin/flags include content_flagged, cover_unr
   }
   const tokHash = createHash('sha256').update('adm_tok').digest('hex');
   env.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, mfa_at, confirmed_at, site) VALUES (?, 'u_adm', ?, ?, ?, ?, 'admin')").run(tokHash, t, t + 86400_000, t, t);
+  // admin reads need an account with a second factor whose sign-in used it (review 2026-12-15 Z10)
+  env.DB.sql.prepare("UPDATE users SET totp_enabled_at = 1 WHERE id = 'u_adm'").run();
 
   const app = new Hono();
   app.use('*', async (c, next) => {

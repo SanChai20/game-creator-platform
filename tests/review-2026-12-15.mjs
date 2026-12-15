@@ -341,3 +341,52 @@ test('Z10: an admin signed in with only an emailed code cannot read admin data; 
   const log = DB.sql.prepare("SELECT admin_id, method, path, body FROM admin_log WHERE method = 'GET'").all();
   assert.deepEqual(log.map((r) => [r.admin_id, r.path, r.body]), [['u_a', '/users', '?q=secret']], 'the read is on record');
 });
+
+// ---- Z5: a "last" check-in sent first, then silence ----
+test('Z5: a session whose first check-in says it ended, then goes silent, sends the refund to a person', async () => {
+  const { checkIn } = await import('../src/play-clock.ts');
+  const { refundStates, CLOSED_SINCE } = await import('../src/refunds.ts');
+  const MIN = 60000, T = Math.max(Date.now(), CLOSED_SINCE) + MIN;
+  const state = async (final) => {
+    const DB = d1();
+    DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'M', '', 'user', 'active', 0), ('u_buyer', 'b@x.test', 'B', '', 'user', 'active', 0)");
+    DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, live_version, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 1, 0, 0)");
+    const env = { DB };
+    await E.recordPurchase(env, DEFAULTS, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
+    DB.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, seen_at, closed, seconds) VALUES ('pl1', 'g1', 1, 'live', 'u_buyer', 'player', ?, ?, NULL, 0, 0)").run(T, T);
+    await final(env);
+    const p = DB.sql.prepare('SELECT * FROM purchases').get();
+    return (await refundStates(env, DEFAULTS, 'u_buyer', [p], T + 61 * MIN)).get(p.id);
+  };
+  // the crafted client: its very first check-in says the game ended, and nothing more is ever sent
+  const crafted = await state((env) => checkIn(env, { play_min_seconds: 60 }, 'pl1', 'u_buyer', 5000, T + 5000, true));
+  assert.equal(crafted.unconfirmed, true, 'a person decides');
+  // the page as it is: a first check-in at once, then the last one when the player leaves a minute later
+  const normal = await state(async (env) => {
+    await checkIn(env, { play_min_seconds: 60 }, 'pl1', 'u_buyer', 0, T + 1000, false);
+    await checkIn(env, { play_min_seconds: 60 }, 'pl1', 'u_buyer', 60000, T + MIN, true);
+  });
+  assert.equal(normal.unconfirmed, false, 'a real early exit stays automatic');
+});
+
+// ---- Z8: only the buyer's own refunds count towards "refunds often" ----
+test('Z8: creator refunds, platform refunds and Stripe Dashboard refunds do not count towards a buyer\'s frequent refunds', async () => {
+  const { refundStates } = await import('../src/refunds.ts');
+  const S = { ...DEFAULTS, refund_limit_count: 2, refund_limit_days: 30 };
+  const run = async (origins) => {
+    const DB = d1();
+    DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'M', '', 'user', 'active', 0), ('u_buyer', 'b@x.test', 'B', '', 'user', 'active', 0)");
+    const t = Date.now();
+    origins.forEach((o, i) => {
+      DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES (?, 'u_maker', ?, 'G', 'live', 1000, 0, 0)").run('r' + i, 'r' + i);
+      DB.sql.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, status, provider, provider_ref, refunded_at, created_at) VALUES (?, 'u_buyer', ?, 'u_maker', 1000, 150, 850, 'refunded', 'stripe', ?, ?, ?)").run('p' + i, 'r' + i, 'cs' + i, t - 1000, t - 86400000);
+      if (o) DB.sql.prepare("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, played_seconds, bought_at, created_at, origin) VALUES (?, ?, 'u_buyer', ?, 'u_maker', 1000, 'refunded', 0, 0, ?, ?)").run('q' + i, 'p' + i, 'r' + i, t - 1000, o);
+    });
+    DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g1', 'G', 'live', 1000, 0, 0)");
+    DB.sql.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, status, provider, provider_ref, created_at) VALUES ('now', 'u_buyer', 'g1', 'u_maker', 1000, 150, 850, 'paid', 'stripe', 'csn', ?)").run(t);
+    const p = DB.sql.prepare("SELECT * FROM purchases WHERE id = 'now'").get();
+    return (await refundStates({ DB }, S, 'u_buyer', [p])).get('now').review_reason;
+  };
+  assert.equal(await run(['creator', 'admin', null]), null, 'a creator refund, a platform refund and a Dashboard refund (no request) are not the buyer\'s');
+  assert.equal(await run(['buyer', 'buyer']), 'frequent', 'the buyer\'s own refunds still count');
+});

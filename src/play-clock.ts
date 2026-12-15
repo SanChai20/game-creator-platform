@@ -113,7 +113,8 @@ export async function checkIn(env: Env, s: Pick<Settings, 'play_min_seconds'>, s
     && !(await db.prepare("SELECT 1 FROM plays WHERE user_id = ? AND project_id = ? AND env = 'live' AND counted_at > ? LIMIT 1").bind(player, play.project_id, t - COUNT_EVERY_MS).first());
   // Moved only from the clock value read above, so two check-ins of one session racing each other credit the time once.
   const moved = await db.prepare('UPDATE plays SET seen_at = ?1, seconds = seconds + ?2, counted = CASE WHEN ?3 THEN 1 ELSE counted END, counted_at = CASE WHEN ?3 THEN ?1 ELSE counted_at END, gap_ms = gap_ms + ?6, closed = MAX(closed, ?7) WHERE id = ?4 AND COALESCE(seen_at, -1) = ?5 RETURNING id')
-    .bind(t, add, becameCounted ? 1 : 0, play.id, play.seen_at ?? -1, gapAfter(prev, t), final ? 1 : 0).first<{ id: string }>();
+    // a last check-in that is also the session's first (review 2026-12-15 Z5) is stored as 2: no proof the game ended
+    .bind(t, add, becameCounted ? 1 : 0, play.id, play.seen_at ?? -1, gapAfter(prev, t), final ? (play.seen_at === null ? 2 : 1) : 0).first<{ id: string }>();
   if (!moved) return { ok: false, reason: 'too_soon' };
   const first = play.seen_at === null, stmts: D1PreparedStatement[] = [];
   if (counts && (add || becameCounted)) {

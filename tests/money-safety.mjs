@@ -578,7 +578,7 @@ test('PR-0A: holdGameEarnings overwrites pending/model/resolved holds; releaseMo
   assert.equal(heldCount, 4, 'all 4 sales (pending, charge pending, risk model, resolved) are overwritten');
   for (const sid of saleIds) {
     const r = env.DB.sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(sid);
-    assert.equal(r.risk_hold, 'takedown: fraud');
+    assert.match(r.risk_hold, /^takedown: fraud( \|\| was: .*)?$/, 'the takedown first; an earlier unresolved reason is kept after it (review 2026-12-15)');
     assert.equal(env.DB.sql.prepare('SELECT evidence_hold FROM creator_ledger WHERE ref = ?').get(sid).evidence_hold, 1);
   }
   assert.equal((await P.balanceOf(env, 'u_maker', t0)).available, 0);
@@ -605,7 +605,7 @@ test('PR-0A: holdGameEarnings overwrites pending/model/resolved holds; releaseMo
 
   for (const sid of saleIds) {
     const r = env.DB.sql.prepare('SELECT risk_hold, processing_cents FROM purchases WHERE id = ?').get(sid);
-    assert.equal(r.risk_hold, 'takedown: fraud', `${sid}: takedown hold survives clear, appeal, retrySaleRisk, and fillProcessingFees`);
+    assert.match(r.risk_hold, /^takedown: fraud( \|\| was: .*)?$/, `${sid}: takedown hold survives clear, appeal, retrySaleRisk, and fillProcessingFees`);
     assert.equal(r.processing_cents, 35);
     assert.equal(env.DB.sql.prepare('SELECT evidence_hold FROM creator_ledger WHERE ref = ?').get(sid).evidence_hold, 1);
   }
