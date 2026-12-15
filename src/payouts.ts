@@ -1081,6 +1081,25 @@ const ACTION_REASONS = new Set(['safety_hold', 'payout_review_pending', 'agreeme
 const ENDING_REASONS = new Set(['transfer_details_required', 'route_unavailable', 'transfer_refused', 'payout_country_closed']);
 /** Holds from a transfer Wise refused to create: asked again hourly, not every run (F12). */
 const REFUSED_REASONS = new Set(['transfer_refused', 'recipient_invalid']);
+/** Hold reasons that only wait for the platform's cash: never an action period, never cancelled for it. */
+const CASH_REASONS = new Set(['insufficient_cash', 'reserve_floor_unset']);
+/** A stored hold reason without its decorations ('prefund:identity_check' -> 'identity_check', 'fund_refused:<t>' -> 'fund_refused'). */
+export function reasonKey(r: string | null | undefined): string {
+  return String(r || '').replace(/^prefund:/, '').replace(/:\d+$/, '');
+}
+/**
+ * The action period for a payout moving to `reason` (review 2026-12-15 Z2/Z3). A deadline belongs to the reason it was
+ * given for: a reason that only waits (cash, a review) has none; the same reason keeps its deadline; any other reason
+ * that ends starts a new one (fresh), and the creator is emailed again when it is theirs to act on. A deadline read
+ * before a claim is never carried onto another reason, so a payout whose step was done is not cancelled under it.
+ */
+export function nextDue(p: { action_due_at?: number | null; hold_reason?: string | null }, reason: string, days: number, ends?: boolean): { due: number | null; fresh: boolean } {
+  const key = reasonKey(reason);
+  if (!(ends ?? (ACTION_REASONS.has(key) || ENDING_REASONS.has(key)))) return { due: null, fresh: false };
+  if (p.action_due_at && reasonKey(p.hold_reason) === key) return { due: p.action_due_at, fresh: false };
+  return { due: now() + Math.max(1, days) * 86400000, fresh: true };
+}
+const heldReason = (p: PayoutRow) => (p as PayoutRow & { hold_reason?: string | null }).hold_reason ?? null;
 
 /** Tells the admins about a payout once per reason: a payout held or waiting on every run is not reported every run. */
 async function alertOnce(env: Env, p: PayoutRow, reason: string, subject: string, lines: string[]): Promise<void> {
@@ -1147,11 +1166,8 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     return (await restore(env, p, 'canceled', 'Cancelled: the new amount was not confirmed in time', { unfunded: true })) ? 'action_expired' : 'raced';
   if (p.status !== 'authorized' && p.status !== 'held') return 'skipped';
   if (!s.payouts_enabled) return 'paused';
-  // A step the creator had to take and did not: the unfunded attempt is cancelled and its amount returned once.
-  if (p.status === 'held' && p.action_due_at && p.action_due_at < now()) {
-    const why = ENDING_REASONS.has(String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || '')) ? 'Cancelled: this payout route could not be used in time' : 'Cancelled: the required step was not completed in time';
-    return (await restore(env, p, 'canceled', why, { unfunded: true })) ? 'action_expired' : 'raced';
-  }
+  // A step the creator had to take and did not is cancelled in hold(), once the checks below show that the reason its
+  // deadline was given for still applies (review 2026-12-15 Z2): a step done late but before this run lets it go on.
   // A currency the owner closed after the withdrawal was authorised: nothing goes to Wise; the amount returns and the
   // creator is asked to choose another payout currency (re-verification, 09 AC6).
   if (!currencyAllowed(s, p.target_currency)) {
@@ -1302,13 +1318,17 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
 async function hold(env: Env, p: PayoutRow, reason: string, s: Pick<Settings, 'payout_action_days'>): Promise<string> {
   // A deadline belongs to the reasons that end (someone has to act, or the route cannot be used); a payout that moves on
   // to a reason that only waits (cash, a first-payout review) loses it, so it is never cancelled for a step nobody was
-  // asked to take (re-verification F1).
-  const ends = ACTION_REASONS.has(reason) || ENDING_REASONS.has(reason);
-  const due = ends ? (p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000) : null;
+  // asked to take (re-verification F1). A new reason that ends gets its own deadline and email (review 2026-12-15 Z3).
+  const { due, fresh } = nextDue({ action_due_at: p.action_due_at, hold_reason: heldReason(p) }, reason, s.payout_action_days);
   // only a payout that has nothing at Wise is held; one being funded is never moved back
   if (p.status !== 'authorized' && p.status !== 'held') return 'raced';
+  // the same reason is still there after its deadline: the unfunded attempt is cancelled and its amount returned once
+  if (due && !fresh && due < now()) {
+    const why = ENDING_REASONS.has(reasonKey(reason)) ? 'Cancelled: this payout route could not be used in time' : 'Cancelled: the required step was not completed in time';
+    return (await restore(env, p, 'canceled', why, { unfunded: true })) ? 'action_expired' : 'raced';
+  }
   if (!(await setStatus(env, p.id, [p.status], { status: 'held', hold_reason: reason, action_due_at: due }, true))) return 'raced';
-  if (ACTION_REASONS.has(reason) && !p.action_due_at) await payoutActionMail(env, p.user_id, reason, { until: due! }).catch((e) => console.error('payout action mail failed', e));
+  if (ACTION_REASONS.has(reason) && fresh) await payoutActionMail(env, p.user_id, reason, { until: due! }).catch((e) => console.error('payout action mail failed', e));
   return 'held';
 }
 
@@ -1331,7 +1351,7 @@ async function fund(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): Promi
     if (!/invalid-state|payment\.exists|already/i.test(why)) {
       await alertOnce(env, p, 'fund_refused', 'Wise refused to fund a withdrawal', [`Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): the funding call was refused: ${why}.`,
         `It is tried again hourly; if it is still refused after ${Math.max(1, s.payout_action_days)} days the transfer is cancelled and the amount returns to the creator's available earnings. Check the Wise profile (permissions, verification, Business Payment Approvals).`]);
-      await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `fund_refused:${now()}`, action_due_at: p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000 });
+      await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `fund_refused:${now()}`, action_due_at: nextDue({ action_due_at: p.action_due_at, hold_reason: heldReason(p) }, 'fund_refused', s.payout_action_days, true).due });
       return 'fund_refused';
     }
     return follow(env, api, { ...p, status: p.status === 'unknown' ? 'unknown' : 'funding' }, s, { noFund: String((err as AppError).hint || (err as Error).message).slice(0, 80) });
@@ -1349,9 +1369,12 @@ async function fund(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): Promi
     if (/invalid-state|payment\.exists|already/i.test(r.errorCode)) return follow(env, api, { ...p, status: p.status === 'unknown' ? 'unknown' : 'funding' }, s, { noFund: r.errorCode.slice(0, 80) });
     // Not funded. Short of cash: it is funded on a later run. Anything else (a security step on Horylo's Wise profile)
     // starts the action period; the transfer stays reserved until it is funded or Wise confirms it cancelled.
+    // short of cash is stored as insufficient_cash, the reason the funding order and the wait alert look for (review
+    // 2026-12-15); a cash wait has no deadline, whatever an earlier reason had (Z2)
     const cash = /insufficient/i.test(r.errorCode);
-    const due = cash ? p.action_due_at ?? null : p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000;
-    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: r.errorCode.slice(0, 80), action_due_at: due });
+    const reason = cash ? 'insufficient_cash' : r.errorCode.slice(0, 80);
+    const due = nextDue({ action_due_at: p.action_due_at, hold_reason: heldReason(p) }, reason, s.payout_action_days, !cash).due;
+    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: reason, action_due_at: due });
     if (!cash) await alertOnce(env, p, 'fund_rejected', 'Wise did not fund a withdrawal', [`Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): the funding was answered REJECTED (${r.errorCode.slice(0, 80)}).`,
       `It is tried again; if it is still not funded after ${Math.max(1, s.payout_action_days)} days the transfer is cancelled and the amount returns to the creator's available earnings. Check the Wise profile (security steps, Business Payment Approvals).`]);
     return cash ? 'insufficient_cash' : 'fund_rejected';
@@ -1428,11 +1451,19 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
   await setStatus(env, p.id, [p.status], { wise_status: tr.status });
   if (tr.status === 'incoming_payment_waiting') {
     if (p.funded_at) return 'waiting';
-    // the action period ran out on an unfunded transfer: cancel it at Wise, and return the amount once Wise confirms
+    // the action period ran out on an unfunded transfer: cancel it at Wise, and return the amount once Wise confirms.
+    // Only while the reason it was given for still applies (review 2026-12-15 Z2): a cash wait never ends, and a check
+    // the creator has since completed (or one that became another reason) does not cancel it under the old deadline.
     if (p.action_due_at && p.action_due_at < now()) {
-      const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown) return null; throw err; });
-      if (c?.status === WISE_CANCELLED) { await restore(env, p, 'canceled', 'Cancelled: the required step was not completed in time'); return 'action_expired'; }
-      return 'cancel_pending';
+      const was = heldReason(p), key = reasonKey(was);
+      const still = CASH_REASONS.has(key) ? false : String(was || '').startsWith('prefund:') && key !== 'below_authorized' ? (await fundBlock(env, s, p)) === key : true;
+      if (still) {
+        const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown) return null; throw err; });
+        if (c?.status === WISE_CANCELLED) { await restore(env, p, 'canceled', 'Cancelled: the required step was not completed in time'); return 'action_expired'; }
+        return 'cancel_pending';
+      }
+      await setStatus(env, p.id, ['funding', 'unknown'], { action_due_at: null });
+      p = { ...p, action_due_at: null };
     }
     // Wise refused the funding but the transfer still waits: kept as it is for the next run (never funded twice in a
     // row, never given back); a security step or a lack of cash shows as the hold reason
@@ -1480,7 +1511,9 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
       // (re-verification F15, 08 PF3); the owner's own pause is not
       if (!ends && block !== 'payouts_paused') await alertOnce(env, p, `prefund:${block}`, 'a withdrawal waits before funding', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}, Wise transfer ${p.wise_transfer_id}) by ${p.user_id} was not funded: ${block}.`,
         'The transfer stays unfunded at Wise. Lift the condition and the next run funds it, or cancel it in Admin, Payouts.']);
-      await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: ends ? p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000 : p.action_due_at ?? null });
+      const nd = nextDue({ action_due_at: p.action_due_at, hold_reason: heldReason(p) }, block, s.payout_action_days, ends);
+      if (await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: nd.due }) && nd.fresh && ACTION_REASONS.has(block))
+        await payoutActionMail(env, p.user_id, block, { until: nd.due! }).catch((e) => console.error('payout action mail failed', e));
       return 'prefund_hold';
     }
     // not funded: safe to fund now (Wise refuses a second funding of the same transfer)
@@ -1757,7 +1790,9 @@ async function fundGate(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): P
     || ((cur.min_receipt || 0) > 0 && (cur.target_estimate ?? 0) < (cur.min_receipt || 0) ? 'below_authorized' : null)
     || await fundBlock(env, s, p);
   if (block) {
-    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: p.action_due_at ?? null });
+    const nd = nextDue({ action_due_at: p.action_due_at, hold_reason: heldReason(p) }, block, s.payout_action_days);
+    if (await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: nd.due }) && nd.fresh && ACTION_REASONS.has(block))
+      await payoutActionMail(env, p.user_id, block, { until: nd.due! }).catch((e) => console.error('payout action mail failed', e));
     return 'prefund_hold';
   }
   if (!s.payout_reserve_floor_set) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'reserve_floor_unset' }); return 'reserve_floor_unset'; }

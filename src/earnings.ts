@@ -739,7 +739,7 @@ export async function holdSale(env: Env, item: Item, id: string, reason: string,
 
 /** What the creator's withdrawals cover of each GBP sale's share, oldest sale first (games and build skills alike, risk
  *  review v1 / audit A-09), from the withdrawals funded and not given back. */
-export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ ref: string; item: Item; left: number; covered: number; project_id: string; status: string; risk_hold: string | null; hold_free_pence: number }[]> {
+export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ ref: string; item: Item; left: number; covered: number; offset: number; project_id: string; status: string; risk_hold: string | null; hold_free_pence: number }[]> {
   const payouts = (await env.DB.prepare("SELECT id, amount_pence, status, returned_pence, net_pence, withholding_pence, funded_at FROM payouts WHERE user_id = ? AND funded_at IS NOT NULL AND status NOT IN ('failed', 'canceled') ORDER BY funded_at, id")
     .bind(creatorId).all<{ id: string; amount_pence: number; status: string; returned_pence: number | null; net_pence: number; withholding_pence: number; funded_at: number }>()).results;
   const rows = (await env.DB.prepare(`SELECT l.ref, 'game' AS item, SUM(l.amount_cents) AS left_, MIN(l.available_at) AS avail, MIN(l.created_at) AS at, x.project_id, x.status, x.risk_hold, x.settlement_issue, COALESCE(x.hold_free_pence, 0) AS hold_free_pence
@@ -818,7 +818,7 @@ export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ re
 
   return items
     .filter((it): it is typeof it & { item: Item } => it.item === 'game' || it.item === 'skill')
-    .map((it) => ({ ref: it.ref, item: it.item, left: it.left_, covered: it.covered, project_id: it.project_id, status: it.status, risk_hold: it.risk_hold, hold_free_pence: it.hold_free_pence }));
+    .map((it) => ({ ref: it.ref, item: it.item, left: it.left_, covered: it.covered, offset: it.negConsumed, project_id: it.project_id, status: it.status, risk_hold: it.risk_hold, hold_free_pence: it.hold_free_pence }));
 }
 
 /** After a withdrawal came back (risk review v1, P0-04): a held sale counts as paid only for what is still withdrawn
