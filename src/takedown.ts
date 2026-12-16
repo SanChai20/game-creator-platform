@@ -99,15 +99,15 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
  * rule (a `takedown_fee:` debit) is given back once. Runs with the removal-refund job. Returns how many were given back.
  */
 export async function returnTakedownFees(env: Env, max = 50): Promise<number> {
-  const back = (await env.DB.prepare(`SELECT l.user_id, l.amount_cents, l.event_key, l.ref FROM creator_ledger l
+  const back = (await env.DB.prepare(`SELECT l.user_id, l.amount_cents, l.event_key, l.ref, l.buyer_country FROM creator_ledger l
       WHERE l.event_key LIKE 'takedown_fee:%' AND l.kind = 'adjustment' AND l.amount_cents < 0
-        AND NOT EXISTS (SELECT 1 FROM creator_ledger b WHERE b.event_key = 'back:' || l.event_key) LIMIT ?1`).bind(max).all<{ user_id: string; amount_cents: number; event_key: string; ref: string }>()).results;
+        AND NOT EXISTS (SELECT 1 FROM creator_ledger b WHERE b.event_key = 'back:' || l.event_key) LIMIT ?1`).bind(max).all<{ user_id: string; amount_cents: number; event_key: string; ref: string; buyer_country: string | null }>()).results;
   let n = 0;
   for (const b of back) {
     const t = now();
     const [ins] = await env.DB.batch([
-      env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES (?, 'adjustment', ?, ?, 'Payment fee of a takedown refund given back: the platform bears it', ?, ?, ?, ?)")
-        .bind(b.user_id, -b.amount_cents, b.ref, t, t, CURRENCY, `back:${b.event_key}`),
+      env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country) VALUES (?, 'adjustment', ?, ?, 'Payment fee of a takedown refund given back: the platform bears it', ?, ?, ?, ?, ?)")
+        .bind(b.user_id, -b.amount_cents, b.ref, t, t, CURRENCY, `back:${b.event_key}`, b.buyer_country || null),
       ...journal(env, `back:${b.ref}`, 'adjustment', [['creator_payable', b.amount_cents], ['platform_adjustment', -b.amount_cents]], { evidence: `takedown fee of ${b.ref} is the platform's`, at: t }),
     ]);
     if (ins.meta.changes) n++;

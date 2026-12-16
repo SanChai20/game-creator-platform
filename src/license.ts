@@ -12,7 +12,7 @@
 import type { Env, User } from './env';
 import type { Settings } from './settings';
 import { now, rid } from './util';
-import { journal } from './earnings';
+import { journal, normalizeCountry } from './earnings';
 import { CURRENCY } from './money';
 
 export const PLANS = ['term', 'lifetime'] as const;
@@ -86,7 +86,7 @@ export type GrantResult = 'granted' | 'exists' | 'already_licensed';
  * Grants a license for a payment (or a free or admin grant). Idempotent on `ref`. A paid grant for an account that already
  * holds a valid license (two checkouts open at once) is not applied: the caller refunds it. Admin grants always apply.
  */
-export async function grantLicense(env: Env, s: Settings, userId: string, plan: Plan, provider: string, ref: string, amount: number, force = false, money: { currency?: string; taxCents?: number; orderId?: string | null; presentment?: { currency: string; amount: number } | null; paymentIntent?: string | null } = {}): Promise<GrantResult> {
+export async function grantLicense(env: Env, s: Settings, userId: string, plan: Plan, provider: string, ref: string, amount: number, force = false, money: { currency?: string; taxCents?: number; orderId?: string | null; presentment?: { currency: string; amount: number } | null; paymentIntent?: string | null; buyerCountry?: string | null } = {}): Promise<GrantResult> {
   const recorded = async () => !!(await env.DB.prepare('SELECT 1 FROM payments WHERE provider_ref = ?').bind(ref).first());
   // 'already_licensed' makes the caller refund this payment, so it is only ever answered after reading the payment's own
   // ref again: the license that is already valid may be this very payment, recorded a moment ago by the webhook or the
@@ -110,7 +110,8 @@ export async function grantLicense(env: Env, s: Settings, userId: string, plan: 
         WHERE ?9 = 1 OR NOT EXISTS (SELECT 1 FROM payments WHERE user_id = ?2 AND kind = 'creator_fee' AND status = 'paid' AND (plan IS NOT 'term' OR expires_at > ?8))`)
       .bind(id, userId, amount, provider, ref, plan, expires, at, force ? 1 : 0, currency, money.orderId || null, money.presentment?.currency?.toLowerCase() || null, money.presentment?.amount ?? null, money.paymentIntent || null);
     const book = provider === 'stripe' && amount > 0 && currency === CURRENCY ? licenseSaleLines(amount, money.taxCents || 0) : null;
-    [r] = await env.DB.batch([ins, ...(book ? journal(env, id, 'license_sale', book, { evidence: `stripe checkout ${ref}`, at, guard: { sql: 'EXISTS (SELECT 1 FROM payments WHERE id = ?)', args: [id] } }) : []), syncLicenseStmt(env, userId)]);
+    const buyerCountry = normalizeCountry(money.buyerCountry);
+    [r] = await env.DB.batch([ins, ...(book ? journal(env, id, 'license_sale', book, { evidence: `stripe checkout ${ref}`, at, guard: { sql: 'EXISTS (SELECT 1 FROM payments WHERE id = ?)', args: [id] } }) : []), ...(money.orderId && buyerCountry ? [env.DB.prepare('UPDATE orders SET buyer_country = COALESCE(?, buyer_country) WHERE id = ?').bind(buyerCountry, money.orderId)] : []), syncLicenseStmt(env, userId)]);
   } catch (e) {
     // the same payment applied twice at once (webhook and return page): the other call recorded it
     if (/UNIQUE/i.test(String((e as Error).message))) return 'exists';

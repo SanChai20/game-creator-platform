@@ -28,6 +28,7 @@ import {
   earlyFraudWarning,
   freeSkillShared,
   journal,
+  normalizeCountry,
   owns,
   recordPaymentFailure,
   recordPurchase,
@@ -895,6 +896,7 @@ async function orderTerms(env: Env, session: any) {
       pd?.presentment_currency && String(pd.presentment_currency).toLowerCase() !== currency
         ? { currency: String(pd.presentment_currency), amount: Number(pd.presentment_amount) }
         : null,
+    buyerCountry: normalizeCountry(session?.customer_details?.address?.country),
   };
 }
 
@@ -929,8 +931,8 @@ export async function blockedRefund(
         (!!order.project_id && (await takenDownSince(env, order.project_id, order.created_at))) ||
         (await orderUnavailable(env, order)));
     if (!seller && !prohibitedAddress(address)) return null;
-    await env.DB.prepare("UPDATE orders SET status = ? WHERE id = ? AND status = 'open'")
-      .bind(seller ? 'blocked_seller' : 'blocked', orderId)
+    await env.DB.prepare("UPDATE orders SET status = ?, buyer_country = COALESCE(?, buyer_country) WHERE id = ? AND status = 'open'")
+      .bind(seller ? 'blocked_seller' : 'blocked', normalizeCountry(address?.country), orderId)
       .run();
     if (session?.metadata?.coupon_id && session?.metadata?.user_id) {
       await releaseHold(env.DB, session.metadata.coupon_id, session.metadata.user_id, session.id);
@@ -1148,6 +1150,9 @@ async function recordSession(env: Env, session: any): Promise<string> {
         ...(lines
           ? journal(env, id, 'license_sale', lines, { evidence: `stripe checkout ${session.id} (duplicate)`, guard })
           : []),
+        ...(terms.orderId && terms.buyerCountry
+          ? [env.DB.prepare('UPDATE orders SET buyer_country = COALESCE(?, buyer_country) WHERE id = ?').bind(terms.buyerCountry, terms.orderId)]
+          : []),
       ]);
       if (!pi) console.error('duplicate license payment without a payment intent, not refunded', session.id);
       if (refund?.id && pi) {
@@ -1190,9 +1195,9 @@ async function recordSession(env: Env, session: any): Promise<string> {
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'game';
       const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
       await env.DB.prepare(
-        "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?)",
+        "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?)",
       )
-        .bind('pur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, sale.currency, sale.orderId)
+        .bind('pur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, sale.currency, sale.orderId, sale.buyerCountry)
         .run();
       return 'duplicate_refunded';
     }
@@ -1218,7 +1223,7 @@ async function recordSession(env: Env, session: any): Promise<string> {
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
       const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
       await env.DB.prepare(
-        "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?)",
+        "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?, ?)",
       )
         .bind(
           'pur_' + rid(20),
@@ -1233,6 +1238,7 @@ async function recordSession(env: Env, session: any): Promise<string> {
           m.user_id,
           sale.currency,
           sale.orderId,
+          sale.buyerCountry,
         )
         .run();
       return 'duplicate_refunded';
@@ -1244,7 +1250,7 @@ async function recordSession(env: Env, session: any): Promise<string> {
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
       const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
       await env.DB.prepare(
-        "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?)",
+        "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?, ?)",
       )
         .bind(
           'pur_' + rid(20),
@@ -1259,6 +1265,7 @@ async function recordSession(env: Env, session: any): Promise<string> {
           m.user_id,
           sale.currency,
           sale.orderId,
+          sale.buyerCountry,
         )
         .run();
       return 'duplicate_refunded';
@@ -1311,9 +1318,9 @@ async function recordSession(env: Env, session: any): Promise<string> {
       if (await env.DB.prepare('SELECT 1 FROM skill_purchases WHERE provider_ref = ?').bind(session.id).first()) return 'skill';
       const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
       await env.DB.prepare(
-        "INSERT OR IGNORE INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, ?, ?, ?)",
       )
-        .bind('spur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, sale.currency, sale.orderId)
+        .bind('spur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, sale.currency, sale.orderId, sale.buyerCountry)
         .run();
       return 'duplicate_refunded';
     }
