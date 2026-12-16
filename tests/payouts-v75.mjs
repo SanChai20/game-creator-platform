@@ -548,7 +548,10 @@ test('tax: a W-9 waits for TIN matching; a missing or mismatched TIN withholds 2
 
   const env = world(), wise = mockWise(true);
   await P.setProfile(env, 'u_maker', { legal_name: 'Sandbox Test Creator', entity: 'individual', country: 'US', tax_form: 'W-9', currency: 'GBP', confirm: true, accept: true });
-  await P.reviewProfile(env, 'u_admin', 'u_maker', { identity: 'approved', tax: 'approved' });
+  await P.recordChecks(env, 'u_admin', 'u_maker', { tax: { form_ref: 'tb_123', signed_on: '2026-01-05' } });
+  env.DB.sql.exec("INSERT INTO identity_checks (session_id, user_id, status, identity_ref, payee, created_at, updated_at, decided_at) VALUES ('sid_w9', 'u_maker', 'approved', 'idv:w9test', 'individual|US|Sandbox Test Creator', 1, 1, 1)");
+  env.DB.sql.exec("UPDATE payout_profiles SET identity_status = 'approved', tier2_status = 'approved', tier2_ref = 'idv:w9test', tier2_at = 1 WHERE user_id = 'u_maker'");
+  await P.reviewProfile(env, 'u_admin', 'u_maker', { tax: 'approved' });
   await P.bindRecipient(env, S, 'u_maker', GB, wise);
   env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
   for (let i = 0; i < 15; i++) await sell(env);

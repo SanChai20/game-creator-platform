@@ -842,16 +842,16 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
   const { busy, act } = useAct();
   const { data, error, loading, reload } = useData<any>('/admin/payouts');
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
-  const review = (f: any, on: boolean) => act('v' + f.user_id, async () => { await api(`/admin/payouts/profiles/${f.user_id}/review`, { body: on ? { identity: 'approved', tax: 'approved' } : { identity: 'rejected', tax: 'rejected' } }); await reload(); }, on ? t('Identity and tax checks recorded as passed.', '已记录身份与税务审核通过。') : t('Recorded as not eligible.', '已记录为不符合条件。'));
+  const review = (f: any, on: boolean) => act('v' + f.user_id, async () => { await api(`/admin/payouts/profiles/${f.user_id}/review`, { body: on ? { tax: 'approved' } : { identity: 'rejected', tax: 'rejected' } }); await reload(); }, on ? t('Tax review recorded as passed.', '已记录税务审核通过。') : t('Recorded as not eligible.', '已记录为不符合条件。'));
   const run = () => act('run', async () => { await api('/admin/payouts/run', { body: {} }); await reload(); }, t('Withdrawals checked.', '已检查提现。'));
   // a final settlement when a creator's account or agreement ends (src/settlement.ts)
   const [fin, setFin] = useState<any>(null);
   const [note, setNote] = useState('');
   const release = (h: any) => act('h' + h.id, async () => { await api(`/admin/payouts/${h.hold === 'risk' ? 'risk' : 'settlement'}-holds/${h.item}/${h.id}/release`, { body: { note } }); setNote(''); await reload(); }, t('Hold released.', '已解除暂扣。'));
   // v7.5 review results on a creator's payout profile: references and results only
-  const [chk, setChk] = useState<{ f: any; form_ref: string; signed_on: string; treaty: string; tin_match: string; tier2: string; tier2_ref: string } | null>(null);
+  const [chk, setChk] = useState<{ f: any; form_ref: string; signed_on: string; treaty: string; tin_match: string } | null>(null);
   const checks = (body: Record<string, unknown>, msg: string) => chk && act('c' + chk.f.user_id, async () => { const r = await api<{ profile: any }>(`/admin/payouts/profiles/${chk.f.user_id}/checks`, { body }); setChk({ ...chk, f: { ...chk.f, ...r.profile } }); await reload(); }, msg);
-  const openChecks = (f: any) => setChk({ f, form_ref: f.tax_form_ref || '', signed_on: f.tax_signed_at ? new Date(f.tax_signed_at).toISOString().slice(0, 10) : '', treaty: f.tax_treaty || '', tin_match: f.tin_match || 'unchecked', tier2: f.tier2_status || 'none', tier2_ref: f.tier2_ref || '' });
+  const openChecks = (f: any) => setChk({ f, form_ref: f.tax_form_ref || '', signed_on: f.tax_signed_at ? new Date(f.tax_signed_at).toISOString().slice(0, 10) : '', treaty: f.tax_treaty || '', tin_match: f.tin_match || 'unchecked' });
   // a correction to a creator's earnings (signed pounds, with the reason), and a failed refund followed up
   const [adj, setAdj] = useState<{ user: string; name: string; amount: string; note: string; key: string } | null>(null);
   const adjust = () => adj && act('adj', async () => { await api(`/admin/payouts/adjust/${adj.user}`, { body: { amount: adj.amount, note: adj.note, key: adj.key } }); setAdj(null); await reload(); }, t('Earnings adjusted.', '已调整收益。'));
@@ -905,10 +905,10 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
                   <td>{f.name || '—'}<div className="hc-small hc-mute">{f.email}</div></td>
                   <td className="hc-small">{f.legal_name} · {f.entity === 'company' ? t('company', '公司') : t('individual', '个人')} · {f.country}<div className="hc-mute">{f.currency}{f.recipient_summary ? ` · ${f.recipient_summary}` : ''}{f.verification_status ? ` · ${f.verification_status}` : ''}</div></td>
                   <td>{f.tax_form}</td>
-                  <td>{f.eligibility === 'approved' ? <Badge tone="good">{f.eligibility_source === 'fixture' ? t('Sandbox test creator', '沙盒测试创作者') : t('Checked', '已核对')}</Badge> : f.eligibility === 'rejected' ? <Badge tone="bad">{t('Not eligible', '不符合条件')}</Badge> : <Badge tone="warn">{t('To check', '待核对')}</Badge>}<div className="hc-small hc-mute">{dateTime(f.updated_at)}</div></td>
+                  <td>{f.eligibility === 'approved' ? <Badge tone="good">{f.eligibility_source === 'fixture' ? t('Sandbox test creator', '沙盒测试创作者') : t('Checked', '已核对')}</Badge> : f.eligibility === 'rejected' ? <Badge tone="bad">{t('Not eligible', '不符合条件')}</Badge> : <Badge tone="warn">{t('To check', '待核对')}</Badge>}<div className="hc-small hc-mute">{t('Tax: {tax} · ID: {id}', '税务：{tax} · 身份：{id}', { tax: f.tax_status || 'pending', id: f.tier2_status === 'approved' ? 'approved' : f.identity_status || 'pending' })}</div><div className="hc-small hc-mute">{dateTime(f.updated_at)}</div></td>
                   <td className="n"><div className="hc-row" style={{ justifyContent: 'flex-end' }}>
                     {f.payout_locked_at && <Button size="sm" disabled={busy === 'u' + f.user_id} onClick={() => act('u' + f.user_id, async () => { await api(`/admin/payouts/profiles/${f.user_id}/unlock`, { body: {} }); await reload(); }, t('Payout details unlocked.', '收款资料已解锁。'))}>{t('Unlock payout details', '解锁收款资料')}</Button>}
-                    {f.eligibility !== 'approved' && <Button size="sm" variant="primary" disabled={busy === 'v' + f.user_id} onClick={() => review(f, true)}>{t('Mark checked', '标记已核对')}</Button>}
+                    {f.tax_status !== 'approved' && <Button size="sm" variant="primary" disabled={busy === 'v' + f.user_id} onClick={() => review(f, true)}>{t('Approve tax', '通过税务')}</Button>}
                     {f.eligibility !== 'rejected' && <Button size="sm" disabled={busy === 'v' + f.user_id} onClick={() => review(f, false)}>{t('Not eligible', '不符合条件')}</Button>}
                     {f.recipient_verified_at && <Button size="sm" variant="ghost" onClick={() => setFin(f)}>{t('Final settlement', '最终结算')}</Button>}
                     <Button size="sm" variant="ghost" onClick={() => openChecks(f)}>{t('Checks', '审核')}</Button>
@@ -929,9 +929,9 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
                   {chk.f.verification_status === 'fallback' && <Button size="sm" variant="primary" onClick={() => checks({ fallback_doc: true }, t('Fallback check complete.', '备用核验已完成。'))}>{t('Bank document reviewed (holder name and last four {l4} match)', '银行证明已审核（户名和末四位 {l4} 一致）', { l4: chk.f.recipient_last4 || '—' })}</Button>}
                   <IdentityChecks userId={chk.f.user_id} onChanged={reload} />
                   <div className="hc-row wrap" style={{ gap: 8 }}>
-                    <Select value={chk.tier2} onChange={(e) => setChk({ ...chk, tier2: e.target.value })}>{['none', 'required', 'approved', 'rejected'].map((v) => <option key={v} value={v}>{t('Document and selfie check', '证件和自拍核验')}: {v}</option>)}</Select>
-                    <Input value={chk.tier2_ref} onChange={(e) => setChk({ ...chk, tier2_ref: e.target.value })} placeholder={t('Provider reference', '服务商参考号')} />
-                    <Button size="sm" onClick={() => checks({ tier2: { status: chk.tier2, ref: chk.tier2_ref } }, t('Identity check recorded.', '已记录身份核验。'))}>{t('Save', '保存')}</Button>
+                    <span className="hc-small hc-mute">{t('Document and selfie check: {status}', '证件和自拍核验：{status}', { status: chk.f.tier2_status || 'none' })}{chk.f.tier2_ref ? ` · ${chk.f.tier2_ref}` : ''}</span>
+                    <Button size="sm" onClick={() => checks({ tier2: { status: 'required', ref: chk.f.tier2_ref || '' } }, t('Identity re-check requested.', '已要求重新进行身份核验。'))}>{t('Require re-check', '要求重新核验')}</Button>
+                    <Button size="sm" onClick={() => checks({ tier2: { status: 'rejected', ref: chk.f.tier2_ref || '' } }, t('Identity check rejected.', '已拒绝身份核验。'))}>{t('Reject identity', '拒绝身份')}</Button>
                   </div>
                   <div className="hc-row wrap" style={{ gap: 8 }}>
                     <Input value={chk.form_ref} onChange={(e) => setChk({ ...chk, form_ref: e.target.value })} placeholder={t('Tax form id at the provider', '税表在服务商处的编号')} />
@@ -1525,26 +1525,40 @@ function Helpdesk() {
   );
 }
 
-/** A creator's Didit identity checks (src/identity.ts): the outcome, why one waits for review, and the review itself. */
+/** A creator's Didit identity checks (src/identity.ts): the outcome, why one waits for review, the review itself, and
+ *  allowing an extra attempt when the creator hit the 30-day self-service cap. */
 function IdentityChecks({ userId, onChanged }: { userId: string; onChanged: () => void }) {
   const { data, reload } = useData<{ checks: any[] }>(`/admin/payouts/profiles/${userId}/identity`);
   const { busy, act } = useAct();
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [retryNote, setRetryNote] = useState('');
   const list = data?.checks || [];
-  if (!list.length) return <p className="hc-small hc-mute">{t('Didit identity checks: none started yet.', 'Didit 身份核验：尚未开始。')}</p>;
   const tone = (s: string) => s === 'approved' ? 'good' : s === 'declined' ? 'bad' : s === 'review' ? 'warn' : undefined;
+  const grantRetry = () => act('retry' + userId, async () => {
+    await api(`/admin/payouts/profiles/${userId}/identity/retry`, { body: { note: retryNote } });
+    setRetryNote('');
+    onChanged();
+  }, t('Allowed one extra identity check attempt.', '已额外允许一次身份核验。'));
   return (
     <div className="hc-col" style={{ gap: 6 }}>
-      {list.map((c) => <div key={c.session_id} className="hc-row wrap" style={{ gap: 8 }}>
+      {!list.length ? <p className="hc-small hc-mute">{t('Didit identity checks: none started yet.', 'Didit 身份核验：尚未开始。')}</p> : list.map((c) => <div key={c.session_id} className="hc-row wrap" style={{ gap: 8 }}>
         <Badge tone={tone(c.status) as any}>Didit · {c.status}</Badge>
         <span className="hc-small hc-mute">{dateTime(c.created_at)}{c.doc_country ? ` · ${c.doc_country}` : ''}{c.doc_type ? ` · ${c.doc_type}` : ''}{c.transliterated_doc_name ? ` · ${c.transliterated_doc_name}` : ''}{c.name_match === 0 ? ' · ' + t('name differs', '姓名不一致') : ''}{c.duplicate_of ? ' · ' + t('also on {u}', '另一账号 {u}', { u: c.duplicate_of }) : ''}{c.environment === 'sandbox' ? ' · sandbox' : ''}</span>
         {c.reason && <span className="hc-small">{c.reason}</span>}
         <span className="hc-small hc-mute" title={c.session_id}>{String(c.session_id).slice(0, 8)}</span>
         <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => act('r' + c.session_id, async () => { await api(`/admin/payouts/profiles/${userId}/identity/${c.session_id}/refresh`, { body: {} }); await reload(); onChanged(); })}>{t('Read again', '重新读取')}</Button>
         {c.status === 'review' && <>
-          <Button size="sm" variant="primary" disabled={!!busy} onClick={() => act('a' + c.session_id, async () => { await api(`/admin/payouts/profiles/${userId}/identity/${c.session_id}/decide`, { body: { approve: true } }); await reload(); onChanged(); }, t('Identity approved.', '已通过身份核验。'))}>{t('Approve', '通过')}</Button>
-          <Button size="sm" disabled={!!busy} onClick={() => act('d' + c.session_id, async () => { await api(`/admin/payouts/profiles/${userId}/identity/${c.session_id}/decide`, { body: { approve: false } }); await reload(); onChanged(); }, t('Identity check declined.', '已拒绝身份核验。'))}>{t('Decline', '拒绝')}</Button>
+          <Input value={notes[c.session_id] || ''} onChange={(e) => setNotes({ ...notes, [c.session_id]: e.target.value })} placeholder={t('Review note', '审核备注')} />
+          <Button size="sm" variant="primary" disabled={!!busy || !(notes[c.session_id] || '').trim()} onClick={() => act('a' + c.session_id, async () => { await api(`/admin/payouts/profiles/${userId}/identity/${c.session_id}/decide`, { body: { approve: true, note: notes[c.session_id] || '' } }); setNotes({ ...notes, [c.session_id]: '' }); await reload(); onChanged(); }, t('Identity approved.', '已通过身份核验。'))}>{t('Approve', '通过')}</Button>
+          <Button size="sm" disabled={!!busy || !(notes[c.session_id] || '').trim()} onClick={() => act('d' + c.session_id, async () => { await api(`/admin/payouts/profiles/${userId}/identity/${c.session_id}/decide`, { body: { approve: false, note: notes[c.session_id] || '' } }); setNotes({ ...notes, [c.session_id]: '' }); await reload(); onChanged(); }, t('Identity check declined.', '已拒绝身份核验。'))}>{t('Decline', '拒绝')}</Button>
         </>}
       </div>)}
+      {list.length >= 5 && (
+        <div className="hc-row wrap" style={{ gap: 8 }}>
+          <Input value={retryNote} onChange={(e) => setRetryNote(e.target.value)} placeholder={t('Why another attempt is allowed', '允许额外核验的原因')} />
+          <Button size="sm" variant="ghost" disabled={!!busy || !retryNote.trim()} onClick={grantRetry}>{t('Allow another attempt', '允许再核验一次')}</Button>
+        </div>
+      )}
     </div>
   );
 }
