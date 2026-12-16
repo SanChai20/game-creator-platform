@@ -22,6 +22,11 @@ import { OPERATOR } from './contracts/game';
 import { now, rid } from './util';
 import { addBusinessDays, cleanNotice, counterText, noticeText, slugsIn, str, RESTORE_BUSINESS_DAYS, STRIKE_DAYS, STRIKE_LIMIT, STRIKE_STATUSES, type NoticeInput, type NoticeKind, type NoticeRow } from './copyright-core';
 export * from './copyright-core';
+import { triageCopyrightNoticeById, validateDmcaChecklist } from './ai-triage';
+export { validateDmcaChecklist };
+export function triageCopyrightNotice(env: Env, noticeId: string) {
+  return triageCopyrightNoticeById(env, noticeId);
+}
 
 async function log(env: Env, noticeId: string, projectId: string | null, action: string, detail: string, actor: string) {
   await env.DB.prepare('INSERT INTO copyright_log (notice_id, project_id, action, detail, actor, created_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -104,6 +109,7 @@ export async function receiveNotice(env: Env, b: NoticeInput, who: { userId?: st
       await log(env, ids[0], games[0]?.id ?? null, 'email_skipped', 'Agent alert coalesced under daily global cap.', 'system');
     }
   }
+  for (const nid of ids) { try { await triageCopyrightNoticeById(env, nid).catch(() => null); } catch { /* best-effort */ } }
   return { id: ids[0], ids, project: games[0]?.slug ?? null, projects: games.map((g) => g.slug) };
 }
 
@@ -131,6 +137,7 @@ export async function receiveCounter(env: Env, b: NoticeInput, who: { userId: st
     lines: [counterText({ ...c, id, created_at: t }), 'Decide it in the admin console under Reports, Copyright.'],
   });
   await log(env, id, p.id, agentSent > 0 ? 'emailed' : 'email_failed', 'note to the agent (admins + legal)', 'system');
+  try { await triageCopyrightNoticeById(env, id).catch(() => null); } catch { /* best-effort */ }
   return { id };
 }
 
@@ -293,7 +300,9 @@ export async function adminList(env: Env, open: boolean, limit: number, offset: 
   const out = [];
   for (const r of rows.results) {
     const history = await env.DB.prepare('SELECT action, detail, actor, created_at FROM copyright_log WHERE notice_id = ? ORDER BY id').bind(r.id).all();
-    out.push({ ...r, statements: JSON.parse(r.statements || '{}'), strikes: r.owner_id ? await strikesOf(env, r.owner_id) : 0, history: history.results });
+    let ai_triage_parsed: unknown = null;
+    if (typeof r.ai_triage === 'string' && r.ai_triage) { try { ai_triage_parsed = JSON.parse(r.ai_triage); } catch { /* ignore */ } }
+    out.push({ ...r, statements: JSON.parse(r.statements || '{}'), strikes: r.owner_id ? await strikesOf(env, r.owner_id) : 0, history: history.results, ...(ai_triage_parsed ? { ai_triage_data: ai_triage_parsed } : {}) });
   }
   return { notices: out, total: tot?.n || 0 };
 }

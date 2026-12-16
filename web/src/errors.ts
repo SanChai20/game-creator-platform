@@ -64,6 +64,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "clips.admin_hid_clip": (p) => t("An admin hid this clip.", "管理员隐藏了这个片段。", p),
   "clips.sign_report": (p) => t("Sign in to report.", "登录后才能举报。", p),
   "clips.cannot_report_own_clip": (p) => t("You cannot report your own clip.", "你不能举报自己的片段。", p),
+  "clips.clip_refused": (p) => t("This clip was not saved: {reason}", "此片段未保存：{reason}", p),
   "console.version_still_being_deployed": (p) => t("Version {n} is still being deployed. Wait for it to finish first.", "版本 {n} 仍在部署中，请等它完成。", p),
   "console.someone_deployed_newer_version": (p) => t("Someone deployed a newer version meanwhile. Reload and upload again.", "在此期间有人部署了更新的版本。请刷新后重新上传。", p),
   "collab.no_permission": (p) => t("You don't have this permission on this project: {what} needs {need}. Your access: {access}.", "你在此项目中没有这项权限：{what}需要{need}。你的权限：{access}。", p),

@@ -16,6 +16,11 @@ import { holdSale, type Item } from './earnings';
 import { SANCTIONED, prohibitedPlace } from './regions';
 import { withLease } from './locks';
 import { moneyAlertMail, riskCreatorMail } from './mail';
+import { triageRiskCasesAndAppeals } from './ai-triage';
+
+export function triageRiskQueue(env: Env, limit = 10) {
+  return triageRiskCasesAndAppeals(env, limit);
+}
 
 export type Family = 'FRAUD' | 'SHAPE' | 'ABUSE' | 'MOVE' | 'LINK' | 'ACCOUNT' | 'CONTENT';
 export type Strength = 'weak' | 'strong' | 'conclusive';

@@ -2,7 +2,7 @@
 // Worker's service binding (src/assistant.ts), which has already checked the sign-in, the creator license and the
 // setting, and passes the account and the person's own cookie along. pi and its dependencies live here, not in the
 // platform Worker, so the platform starts as fast as before.
-import { runTurn, type Caller } from './agent';
+import { runTurn, TURN_TIMEOUT_MS, type Caller } from './agent';
 import { renderMissing } from './docs';
 import * as store from './store';
 import type { AEnv, Origins } from './env';
@@ -68,7 +68,17 @@ async function handle(req: Request, env: AEnv, ctx: ExecutionContext): Promise<R
   if (!(await store.lock(db, c.userId, id))) return err(409, 'busy', 'This conversation is still answering the last message.');
   const limit = Number(req.headers.get('x-hc-daily-limit')) || 0;
   if (!(limit > 0)) { await store.unlock(db, c.userId, id); return err(429, 'assistant_paused', 'The assistant is not taking messages right now. Try again later.'); }
-  if (!(await store.spend(db, store.usageKey(c.userId, c.role), limit))) { await store.unlock(db, c.userId, id); return err(429, 'daily_limit', 'You reached today\'s limit of assistant messages. It resets at midnight UTC.'); }
+  const turnAt = Date.now();
+  const turnId = crypto.randomUUID();
+  const uKey = store.usageKey(c.userId, c.role);
+  if (!(await store.spend(db, uKey, limit, turnAt))) { await store.unlock(db, c.userId, id); return err(429, 'daily_limit', 'You reached today\'s limit of assistant messages. It resets at midnight UTC.'); }
+
+  let refunded = false;
+  const refundOnce = async () => {
+    if (refunded) return;
+    refunded = true;
+    await store.refundSpend(db, uKey, turnAt, turnId).catch(() => {});
+  };
 
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const w = writable.getWriter(), enc = new TextEncoder();
@@ -76,6 +86,8 @@ async function handle(req: Request, env: AEnv, ctx: ExecutionContext): Promise<R
   const send = (event: string, data: unknown) => { if (!open) return; w.write(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)).catch(() => { open = false; }); };
   const work = (async () => {
     let compacted = false;
+    const turnTimeoutMs = Math.max(50, Number((env as { ASSISTANT_TURN_TIMEOUT_MS?: string }).ASSISTANT_TURN_TIMEOUT_MS) || TURN_TIMEOUT_MS);
+    const turnSignal = AbortSignal.timeout(turnTimeoutMs);
     try {
       const entries = await loadEntries(env, c.userId, id);
       const before = store.shown(entries).length;
@@ -84,17 +96,24 @@ async function handle(req: Request, env: AEnv, ctx: ExecutionContext): Promise<R
         onTool: (name, phase, ok) => send('tool', { name, phase, ok }),
         onCompact: () => { compacted = true; send('compact', {}); },
         onHandoff: async (h) => { await store.setHandoff(db, c.userId, id, h); send('handoff', h); },
-      });
+        onMaxToolCalls: (note) => send('note', { code: 'max_tool_calls', note }),
+      }, turnSignal, turnTimeoutMs);
       await env.FILES.put(store.entriesKey(c.userId, id), JSON.stringify({ v: 1, entries: out.entries }), { httpMetadata: { contentType: 'application/json' } });
       const after = store.shown(out.entries);
       await store.save(db, c.userId, id, { title: store.titleOf(prompt), added: Math.max(0, after.length - before), tokensIn: out.usage.input, tokensOut: out.usage.output, compacted });
       const last = [...after].reverse().find((m) => m.role === 'assistant');
-      if (out.failed) { console.error('assistant model failed', String(out.failed).slice(0, 300)); send('error', { code: 'model', error: 'The assistant could not answer just now. Try again in a moment.' }); }
+      if (out.failed || out.httpStatus === 502 || turnSignal.aborted) {
+        await refundOnce();
+        console.error('assistant model failed', String(out.failed || (turnSignal.aborted ? 'timed out' : `HTTP ${out.httpStatus}`)).slice(0, 300));
+        send('error', { code: 'model', error: 'The assistant could not answer just now. Try again in a moment.' });
+      }
       send('done', { message: last || null, session: sessionView((await store.get(db, c.userId, id, c.role))!) });
     } catch (e) {
       console.error('assistant turn failed', String((e as Error)?.stack || e).slice(0, 800));
+      await refundOnce();
       await store.unlock(db, c.userId, id).catch(() => {});
-      send('error', { code: 'internal', error: 'Something went wrong on our side. Try again.' });
+      const isTimeout = turnSignal.aborted || (e as Error)?.name === 'TimeoutError' || (e as Error)?.name === 'AbortError';
+      send('error', { code: isTimeout ? 'model' : 'internal', error: isTimeout ? 'The assistant timed out before finishing. Try again in a moment.' : 'Something went wrong on our side. Try again.' });
     } finally {
       open = false;
       await w.close().catch(() => {});

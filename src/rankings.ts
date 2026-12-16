@@ -17,6 +17,7 @@ import { addDays, dayOf, now } from './util';
 import { freeTrendingOrder } from './catalog';
 import { getSettings } from './settings';
 import { engagementFactor, outcomeFactor } from './store-quality';
+import { notifyAdmins, type AdminAlertCategory } from './mail';
 
 /** Days of activity the trending score looks at. */
 export const TREND_DAYS = 14;
@@ -161,60 +162,160 @@ export async function currentPicks(db: D1Database, t = now()) {
 }
 
 // ---- job bookkeeping -----------------------------------------------------------------------------
-/** Runs one scheduled job and records when it last ran and whether it worked (shown in the admin overview). Never throws. */
-export async function runJob(env: Env, job: string, fn: () => Promise<unknown>): Promise<void> {
-  const t = now();
-  let error: string | null = null;
-  try { await fn(); } catch (e) { error = String((e as Error)?.message || e).slice(0, 300); console.error(`${job} failed`, e); }
-  await env.DB.prepare(`INSERT INTO job_runs (job, last_run_at, last_ok_at, last_error, last_error_at, runs) VALUES (?1, ?2, ?3, ?4, ?5, 1)
-    ON CONFLICT(job) DO UPDATE SET last_run_at = ?2, last_ok_at = COALESCE(?3, last_ok_at), last_error = COALESCE(?4, last_error), last_error_at = COALESCE(?5, last_error_at), runs = runs + 1`)
-    .bind(job, t, error ? null : t, error, error ? t : null).run().catch((e) => console.error('job bookkeeping failed', e));
+export type CronLane = 'minute' | 'money' | 'ai' | 'analytics' | 'daily';
+
+export const CRON_MINUTE = '* * * * *';
+export const CRON_MONEY = '*/10 * * * *';
+export const CRON_AI = '4,14,24,34,44,54 * * * *';
+export const CRON_ANALYTICS = '7,17,27,37,47,57 * * * *';
+export const CRON_DAILY = '17 3 * * *';
+
+export interface JobDefinition {
+  job: string;
+  every: number;
+  what: string;
+  lane: CronLane;
+  cron: string;
+  timeoutMs: number;
 }
 
-/** Every job the schedule runs, with how often (minutes) and what it does, for the admin overview. */
-export const JOBS: { job: string; every: number; what: string }[] = [
-  { job: 'playing', every: 1, what: 'Playing now counts' },
-  { job: 'pipeline reconcile', every: 1, what: 'Stuck or orphaned build/publish jobs' },
-  { job: 'workbench revokes', every: 1, what: 'Workbench agent access revokes' },
-  { job: 'jam translations', every: 1, what: 'Retried event translations' },
-  { job: 'email outbox', every: 10, what: 'Queued email delivery' },
-  { job: 'push outbox', every: 10, what: 'Queued push notification fanout' },
-  { job: 'engagement', every: 10, what: 'Engagement numbers and New shelf graduation' },
-  { job: 'trending', every: 10, what: 'Trending scores' },
-  { job: 'picks', every: 10, what: 'Today\'s picks (chosen once a day)' },
-  { job: 'jams', every: 10, what: 'Jam voting and results notices' },
-  { job: 'copyright restores', every: 10, what: 'Games restored after a copyright counter-notice' },
-  { job: 'takedown holds', every: 10, what: 'Takedown earnings holds completion' },
-  { job: 'removal refunds', every: 10, what: 'Refunds for removed games' },
-  { job: 'refund notices', every: 10, what: 'Pending refund outcome emails' },
-  { job: 'stripe events', every: 10, what: 'Stripe webhook event retries' },
-  { job: 'cash in transit', every: 10, what: 'Stripe-to-Wise cash reconciliation' },
-  { job: 'processing fees', every: 10, what: 'Stripe processing fees on new sales' },
-  { job: 'payment fees', every: 10, what: 'Stripe processing fees on creator license payments' },
-  { job: 'risk model', every: 10, what: 'Creator risk queue evaluation' },
-  { job: 'sale risk retry', every: 10, what: 'Sale risk check retries' },
-  { job: 'refund exchange', every: 10, what: 'Refund exchange difference backfill' },
-  { job: 'identity checks', every: 10, what: 'Stale identity verification refresh' },
-  { job: 'payouts', every: 10, what: 'Authorised creator withdrawals' },
-  { job: 'change recipients', every: 10, what: 'Deactivation of lapsed team payout recipients' },
-  { job: 'sanctions bootstrap', every: 10, what: 'Initial US sanctions lists download' },
-  { job: 'commission change', every: 10, what: 'Scheduled commission rate activation' },
-  { job: 'rollout', every: 10, what: 'Game runtime rollout' },
-  { job: 'mature', every: 10, what: 'Age rating backfill' },
-  { job: 'debug sessions', every: 10, what: 'Expired debug browser cleanup' },
-  { job: 'identity index', every: 10, what: 'Originality identity index backfill' },
-  { job: 'blocklist retries', every: 10, what: 'Failed blocklist write retries' },
-  { job: 'cleanup', every: 1440, what: 'Expired data cleanup' },
-  { job: 'fingerprints', every: 1440, what: 'Originality fingerprint backfill' },
-  { job: 'idle previews', every: 1440, what: 'Idle preview Worker retirement' },
-  { job: 'old versions', every: 1440, what: 'Old version file cleanup' },
-  { job: 'removed game data', every: 1440, what: 'Removed game data cleanup' },
-  { job: 'old feedback', every: 1440, what: 'Expired feedback cleanup' },
-  { job: 'old chat', every: 1440, what: 'Old chat, invite and notification cleanup' },
-  { job: 'risk daily', every: 1440, what: 'Daily creator risk pass' },
-  { job: 'gift requests', every: 1440, what: 'Lapsed gift request cleanup' },
-  { job: 'sanctions list', every: 1440, what: 'Daily sanctions list refresh and rescreening' },
-  { job: 'final settlements', every: 1440, what: 'Final earnings settlement rounds' },
-  { job: 'challenges', every: 1440, what: 'Daily and weekly challenge selection' },
-  { job: 'trials', every: 1440, what: 'Expired trial launch cleanup' },
+/** Every job the schedule runs, with its lane, cron expression, timeout guard and description, for the admin overview. */
+export const JOBS: JobDefinition[] = [
+  // Minute lane (* * * * *)
+  { job: 'playing', every: 1, lane: 'minute', cron: CRON_MINUTE, timeoutMs: 15_000, what: 'Playing now counts' },
+  { job: 'pipeline reconcile', every: 1, lane: 'minute', cron: CRON_MINUTE, timeoutMs: 25_000, what: 'Stuck or orphaned build/publish jobs' },
+  { job: 'workbench revokes', every: 1, lane: 'minute', cron: CRON_MINUTE, timeoutMs: 15_000, what: 'Workbench agent access revokes' },
+  { job: 'jam translations', every: 1, lane: 'minute', cron: CRON_MINUTE, timeoutMs: 25_000, what: 'Retried event translations' },
+
+  // Lane A — Money & Outbox (*/10 * * * *, strictly serialized)
+  { job: 'stripe events', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 30_000, what: 'Stripe webhook event retries' },
+  { job: 'cash in transit', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 25_000, what: 'Stripe-to-Wise cash reconciliation' },
+  { job: 'processing fees', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 25_000, what: 'Stripe processing fees on new sales' },
+  { job: 'payment fees', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 25_000, what: 'Stripe processing fees on creator license payments' },
+  { job: 'refund exchange', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 25_000, what: 'Refund exchange difference backfill' },
+  { job: 'takedown holds', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 25_000, what: 'Takedown earnings holds completion' },
+  { job: 'removal refunds', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 30_000, what: 'Refunds for removed games' },
+  { job: 'refund notices', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 25_000, what: 'Pending refund outcome emails' },
+  { job: 'payouts', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 45_000, what: 'Authorised creator withdrawals' },
+  { job: 'change recipients', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 25_000, what: 'Deactivation of lapsed team payout recipients' },
+  { job: 'commission change', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 20_000, what: 'Scheduled commission rate activation' },
+  { job: 'email outbox', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 30_000, what: 'Queued email delivery' },
+  { job: 'push outbox', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 20_000, what: 'Queued push notification fanout' },
+
+  // Lane B — AI Triage & Moderation Queues (4,14,24,34,44,54 * * * *)
+  { job: 'risk model', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 45_000, what: 'Creator risk queue evaluation' },
+  { job: 'sale risk retry', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 25_000, what: 'Sale risk check retries' },
+  { job: 'identity checks', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 30_000, what: 'Stale identity verification refresh' },
+  { job: 'jams', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 20_000, what: 'Jam voting and results notices' },
+  { job: 'copyright restores', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 20_000, what: 'Games restored after a copyright counter-notice' },
+  { job: 'blocklist retries', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 25_000, what: 'Failed blocklist write retries' },
+  { job: 'sanctions bootstrap', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 45_000, what: 'Initial US sanctions lists download' },
+  { job: 'ai triage', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 60_000, what: 'AI frontline triage and moderation queues' },
+
+  // Lane C — Analytics, Rankings & Housekeeping (7,17,27,37,47,57 * * * *)
+  { job: 'engagement', every: 10, lane: 'analytics', cron: CRON_ANALYTICS, timeoutMs: 30_000, what: 'Engagement numbers and New shelf graduation' },
+  { job: 'trending', every: 10, lane: 'analytics', cron: CRON_ANALYTICS, timeoutMs: 30_000, what: 'Trending scores' },
+  { job: 'picks', every: 10, lane: 'analytics', cron: CRON_ANALYTICS, timeoutMs: 20_000, what: 'Today\'s picks (chosen once a day)' },
+  { job: 'challenges', every: 10, lane: 'analytics', cron: CRON_ANALYTICS, timeoutMs: 20_000, what: 'Daily and weekly challenge selection' },
+  { job: 'rollout', every: 10, lane: 'analytics', cron: CRON_ANALYTICS, timeoutMs: 45_000, what: 'Game runtime rollout' },
+  { job: 'mature', every: 10, lane: 'analytics', cron: CRON_ANALYTICS, timeoutMs: 30_000, what: 'Age rating backfill' },
+  { job: 'debug sessions', every: 10, lane: 'analytics', cron: CRON_ANALYTICS, timeoutMs: 20_000, what: 'Expired debug browser cleanup' },
+  { job: 'identity index', every: 10, lane: 'analytics', cron: CRON_ANALYTICS, timeoutMs: 30_000, what: 'Originality identity index backfill' },
+
+  // Daily Lane (17 3 * * *)
+  { job: 'cleanup', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 60_000, what: 'Expired data cleanup' },
+  { job: 'fingerprints', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 45_000, what: 'Originality fingerprint backfill' },
+  { job: 'idle previews', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 30_000, what: 'Idle preview Worker retirement' },
+  { job: 'old versions', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 45_000, what: 'Old version file cleanup' },
+  { job: 'removed game data', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 45_000, what: 'Removed game data cleanup' },
+  { job: 'old feedback', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 25_000, what: 'Expired feedback cleanup' },
+  { job: 'old chat', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 30_000, what: 'Old chat, invite and notification cleanup' },
+  { job: 'risk daily', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 45_000, what: 'Daily creator risk pass' },
+  { job: 'gift requests', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 25_000, what: 'Lapsed gift request cleanup' },
+  { job: 'sanctions list', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 60_000, what: 'Daily sanctions list refresh and rescreening' },
+  { job: 'final settlements', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 45_000, what: 'Final earnings settlement rounds' },
+  { job: 'trials', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 20_000, what: 'Expired trial launch cleanup' },
 ];
+
+const JOBS_BY_NAME = new Map<string, JobDefinition>(JOBS.map((j) => [j.job, j]));
+const DEFAULT_JOB_TIMEOUT_MS = 30_000;
+const JOB_ALERT_COOLDOWN_MS = 60 * 60 * 1000;
+const LANE_ALERT_CATEGORY: Record<CronLane, AdminAlertCategory> = {
+  minute: 'safety',
+  money: 'money',
+  ai: 'ai',
+  analytics: 'safety',
+  daily: 'safety',
+};
+
+function classifyJobError(e: unknown): string {
+  const msg = String((e as Error)?.message || e || '');
+  if (/timed out/i.test(msg)) return 'timeout';
+  const code = (e as { code?: unknown })?.code;
+  if (typeof code === 'string' && code.trim()) {
+    return code.trim().toLowerCase().replace(/[^a-z0-9_.-]+/g, '_').slice(0, 40) || 'error';
+  }
+  const name = (e as Error)?.name;
+  if (name && name !== 'Error') {
+    return name.toLowerCase().replace(/[^a-z0-9_.-]+/g, '_').slice(0, 40) || 'error';
+  }
+  if (/sqlite|d1_|database|no such table|constraint/i.test(msg)) return 'db_error';
+  if (/429|rate.?limit|too many requests/i.test(msg)) return 'rate_limit';
+  if (/fetch|network|econn|socket|502|503|504/i.test(msg)) return 'network';
+  return 'error';
+}
+
+function scrubAlertLine(msg: string): string {
+  return msg.replace(/\b(Stripe|Wise|Didit|TaxBandits|Resend|Cloudflare|Radar)\b/gi, 'provider');
+}
+
+/** Runs one scheduled job with a per-job timeout guard, records status in job_runs, and sends coalesced admin alerts on error. Never throws. */
+export async function runJob(env: Env, job: string, fn: () => Promise<unknown>, timeoutOverrideMs?: number): Promise<void> {
+  const t = now();
+  const meta = JOBS_BY_NAME.get(job);
+  const timeoutMs = Math.max(1, Number(timeoutOverrideMs ?? meta?.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS));
+  let error: string | null = null;
+  let errorClass = 'error';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const work = Promise.resolve().then(fn);
+    work.catch(() => undefined);
+    const guard = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`job "${job}" timed out after ${timeoutMs}ms`)), timeoutMs);
+    });
+    await Promise.race([work, guard]);
+  } catch (e) {
+    error = String((e as Error)?.message || e).slice(0, 300);
+    errorClass = classifyJobError(e);
+    console.error(`${job} failed`, e);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+  if (env.DB) {
+    await env.DB.prepare(`INSERT INTO job_runs (job, last_run_at, last_ok_at, last_error, last_error_at, runs) VALUES (?1, ?2, ?3, ?4, ?5, 1)
+      ON CONFLICT(job) DO UPDATE SET last_run_at = ?2, last_ok_at = COALESCE(?3, last_ok_at), last_error = COALESCE(?4, last_error), last_error_at = COALESCE(?5, last_error_at), runs = runs + 1`)
+      .bind(job, t, error ? null : t, error, error ? t : null).run().catch((e) => console.error('job bookkeeping failed', e));
+  }
+  if (error !== null) {
+    const adminBase = (env.ADMIN_ORIGIN || 'https://admin.hearthcade.com').replace(/\/+$/, '');
+    const category: AdminAlertCategory = meta ? LANE_ALERT_CATEGORY[meta.lane] : 'safety';
+    const dedupeKey = `cron:${job}:${errorClass}`;
+    if (job === 'email outbox') {
+      console.error(`cron failure alert deferred for email outbox (${errorClass}):`, scrubAlertLine(error));
+    }
+    await notifyAdmins(env, {
+      category,
+      kind: 'cron_job_failure',
+      subject: `Scheduled job "${job}" failed (${errorClass})`,
+      lines: [
+        `Scheduled job "${job}" (${meta ? `${meta.lane} lane, ${meta.cron}` : 'unregistered'}) failed.`,
+        `Error class: ${errorClass}`,
+        `Detail: ${scrubAlertLine(error)}`,
+      ],
+      link: { href: `${adminBase}/overview`, label: 'Open Admin Overview' },
+      dedupeKey,
+      cooldownMs: JOB_ALERT_COOLDOWN_MS,
+      immediate: job !== 'email outbox',
+    }).catch((alertErr) => console.error('cron failure alert failed', job, alertErr));
+  }
+}

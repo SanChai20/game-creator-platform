@@ -101,6 +101,7 @@ import {
 } from '../../collections.js';
 import { card, logProjectEvent, media } from '../../services/games';
 import { canModerateCommunity } from '../../services/team';
+import { screenUploadedClip, triageReportedClipById, triageReportedLevelById } from '../../ai-triage';
 import { bodyCapped, createRouter, edgeCached } from './shared';
 
 const api = createRouter();
@@ -405,8 +406,18 @@ api.post('/games/:slug/clips', async (c) => {
     ms: c.req.query('ms'),
     title: c.req.query('title'),
   }).catch(clipErr);
+  // Queue #9: Clef AI moderation directly on newly uploaded player clips (never expose unscreened/flagged clips)
+  const screen = await screenUploadedClip(c.env, p, row, body);
+  if (screen.verdict === 'refused') {
+    throw new AppError(409, `This clip was not saved: ${screen.reason}`, 'clip_refused');
+  }
   await c.env.FILES.put(row.r2_key, body, { httpMetadata: { contentType: row.type } });
-  await addClip(c.env.DB, row);
+  await addClip(c.env.DB, {
+    ...row,
+    ai_verdict: screen.verdict,
+    ai_moderated_at: Date.now(),
+    ...(screen.holdHidden ? { hidden_at: Date.now(), hidden_by: 'moderation_pending' } : {}),
+  });
   return c.json({ clip: clipView(c.get('origin'), (await getClip(c.env.DB, row.id, v.id))!) });
 });
 
@@ -501,7 +512,11 @@ api.post('/clips/:id/report', async (c) => {
   if (isGuestId(u.id)) throw new AppError(401, 'Sign in to report.', 'unauthenticated');
   const b = await c.req.json<{ reason?: string }>().catch(() => ({} as { reason?: string }));
   await rateLimit(c.env, 'clipreport:' + u.id, 30, 3600);
-  return c.json(await reportClip(c.env.DB, c.req.param('id'), u.id, String(b.reason || '')).catch(clipErr));
+  const clipId = c.req.param('id');
+  const out = await reportClip(c.env.DB, clipId, u.id, String(b.reason || '')).catch(clipErr);
+  const work = triageReportedClipById(c.env, clipId).catch(() => {});
+  try { c.executionCtx.waitUntil(work); } catch { /* best-effort background pre-triage */ }
+  return c.json(out);
 });
 
 // Player-made levels (src/levels.js)
@@ -557,7 +572,11 @@ api.post('/levels/:id/report', async (c) => {
   if (isGuestId(u.id)) throw new AppError(401, 'Sign in to report.', 'unauthenticated');
   const b = await c.req.json<{ reason?: string }>().catch(() => ({} as { reason?: string }));
   await rateLimit(c.env, 'levelreport:' + u.id, 30, 3600);
-  return c.json(await reportLevel(c.env.DB, c.req.param('id'), u.id, String(b.reason || '')).catch(levelErr));
+  const levelId = c.req.param('id');
+  const out = await reportLevel(c.env.DB, levelId, u.id, String(b.reason || '')).catch(levelErr);
+  const work = triageReportedLevelById(c.env, levelId).catch(() => {});
+  try { c.executionCtx.waitUntil(work); } catch { /* best-effort background pre-triage */ }
+  return c.json(out);
 });
 
 api.put('/levels/:id/hidden', async (c) => {

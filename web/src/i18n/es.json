@@ -7070,5 +7070,6 @@
   "Requires bridge {req} (running {cur}).": "Requiere el puente {req} (actual: {cur}).",
   "Incompatible bridge": "Puente incompatible",
   "Plugins view": "Vista de plugins",
-  "Incompatible bridge version": "Versión de puente incompatible"
+  "Incompatible bridge version": "Versión de puente incompatible",
+  "This clip was not saved: {reason}": "No se guardó este clip: {reason}"
 }

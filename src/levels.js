@@ -88,7 +88,7 @@ export async function publish(db, who, game, env, raw = {}, t = now()) {
 }
 
 const COLS = `l.id, l.project_id, l.env, l.user_id, l.title, l.description, l.bytes, l.game_version, l.plays, l.rating_sum, l.ratings, l.reports,
-  l.hidden_at, l.hidden_by, l.created_at, l.updated_at, p.owner_id, p.slug, COALESCE(u.name, 'Player') AS by_name`;
+  l.hidden_at, l.hidden_by, l.ai_triage, l.created_at, l.updated_at, p.owner_id, p.slug, COALESCE(u.name, 'Player') AS by_name`;
 const FROM = 'FROM levels l JOIN projects p ON p.id = l.project_id LEFT JOIN users u ON u.id = l.user_id';
 const SCORE = `(l.rating_sum + ${LIMITS.prior}.0 * ${LIMITS.prior}) / (l.ratings + ${LIMITS.prior})`;
 
@@ -114,7 +114,7 @@ const view = (l, me, admin, stars, mod = !!me && (me === l.owner_id || admin)) =
   my_stars: stars ?? null, bytes: l.bytes, game_version: l.game_version ?? null, created_at: l.created_at, updated_at: l.updated_at,
   hidden: !!l.hidden_at, hidden_by: l.hidden_by || null,
   mine: !!me && me === l.user_id, can_hide: !!me && mod, can_delete: !!me && (me === l.user_id || admin),
-  ...(admin ? { reports: l.reports } : {}),
+  ...(admin ? { reports: l.reports, ai_triage: l.ai_triage || null } : {}),
 });
 async function starsOf(db, ids, me) {
   if (!me || !ids.length) return new Map();

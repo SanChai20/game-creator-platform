@@ -7071,5 +7071,6 @@
   "Requires bridge {req} (running {cur}).": "브리지 {req} 버전이 필요합니다(현재 {cur}).",
   "Incompatible bridge": "호환되지 않는 브리지",
   "Plugins view": "플러그인 보기",
-  "Incompatible bridge version": "호환되지 않는 브리지 버전"
+  "Incompatible bridge version": "호환되지 않는 브리지 버전",
+  "This clip was not saved: {reason}": "이 클립이 저장되지 않았습니다: {reason}"
 }

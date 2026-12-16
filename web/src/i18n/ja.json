@@ -7071,5 +7071,6 @@
   "Requires bridge {req} (running {cur}).": "ブリッジ {req} が必要です（現在 {cur}）。",
   "Incompatible bridge": "非対応のブリッジ",
   "Plugins view": "プラグインビュー",
-  "Incompatible bridge version": "非対応のブリッジバージョン"
+  "Incompatible bridge version": "非対応のブリッジバージョン",
+  "This clip was not saved: {reason}": "このクリップは保存されませんでした：{reason}"
 }

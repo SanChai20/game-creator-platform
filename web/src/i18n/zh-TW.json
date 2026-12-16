@@ -7092,5 +7092,6 @@
   "Requires bridge {req} (running {cur}).": "需要橋接程式 {req}（目前 {cur}）。",
   "Incompatible bridge": "橋接版本不相容",
   "Plugins view": "外掛視圖",
-  "Incompatible bridge version": "橋接程式版本不相容"
+  "Incompatible bridge version": "橋接程式版本不相容",
+  "This clip was not saved: {reason}": "此片段未儲存：{reason}"
 }

@@ -53,7 +53,8 @@ import { ZIP_MAX_BYTES } from '../upload-sync';
 import { ENGINE_KIT, engineKit, engineKitIndex, engineMarkdown } from '../engine-kit.js';
 import { addDays, clamp, cleanPath, dayOf, extOf, isText, now, parseJson, sha256, token as randomToken, unb64, gbp } from '../util';
 import { actDebug, closeDebug, openDebug, type DebugResult } from '../debug';
-import { userById } from '../auth';
+import { rateLimit, userById } from '../auth';
+import { takeBudget } from '../ai';
 import { feedbackProject, pendingFeedback, takeFeedback } from '../feedback';
 // @ts-ignore plain JS module
 import { DEBUG_LIMITS, VIEWPORTS } from '../debug-core.js';
@@ -77,7 +78,7 @@ export { WEB_ONLY } from '../web-only.js';
 import { WEB_ONLY } from '../web-only.js';
 import { COVER, PORTRAIT, checkCover, checkPortrait, coverRules, portraitRules } from '../cover-spec.js';
 import { MOTION, motionRules, removeCoverVideo, storeCoverVideo } from '../cover-motion';
-import { guardCover, moderateListingBeforeComingSoon } from '../originality-check';
+import { guardCover, moderateListingBeforeComingSoon, shouldModerateListing } from '../originality-check';
 import { AREAS, STANDARDS, checkStandards, findingLine, renderStandards, standardById, standardsIndex } from '../standards.js';
 import { SPLIT, deviceProblems } from '../platform-requirements.js';
 import { storeStatus, storeText } from '../store-quality';
@@ -895,6 +896,19 @@ export const TOOLS: Tool[] = [
       if (changedListing.length) assertCan(roleIn(c, p), 'edit_listing', `changing ${changedListing.join(', ')}`);
       if (priced.length) assertCan(roleIn(c, p), 'pricing', `changing ${priced.join(', ')}`);
       if (a.open_implementation !== undefined) assertCan(roleIn(c, p), 'open_implementation', 'changing open_implementation');
+      // AI-P1-3: rate-limit & daily-budget guard on update_project AI generation / enrichment / moderation flows
+      const invokesAi = a.open_implementation === true || a.cover_video != null || a.coming_soon === true || (shouldModerateListing(p) && changedListing.length > 0);
+      if (invokesAi) {
+        await rateLimit(c.env, `update_project_ai:p:${p.id}`, 30, 3600);
+        await rateLimit(c.env, `update_project_ai:u:${c.user.id}`, 80, 3600);
+        const [projOk, userOk] = await Promise.all([
+          takeBudget(c.env, 'mcp_update_ai', { scope: `proj:${p.id}`, cap: 60 }),
+          takeBudget(c.env, 'mcp_update_ai', { scope: `user:${c.user.id}`, cap: 150 }),
+        ]);
+        if (!projOk || !userOk) {
+          throw new AppError(429, 'Daily AI update limit reached for this project or account. Try again tomorrow.', 'rate_limited');
+        }
+      }
       let cover: string | undefined;
       const coverChecks: Record<string, unknown> = {};
       const storeCover = async (raw: unknown, tag: string) => {

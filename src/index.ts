@@ -42,8 +42,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 // @ts-ignore plain JS module
 import { outboundDecision } from './runtime/outbound-worker.js';
 
-const DAILY_CRON = '17 3 * * *';   // must match the first cron in wrangler.jsonc
-const MINUTE_CRON = '* * * * *';
+import { runAiTriageQueues } from './ai-triage';
 import { handleMcp } from './mcp/server';
 import { listSelectableProjects, resolveAllowedProjects, type McpAuthProps, type SelectableProject } from './mcp/scope';
 import { THREE_VERSION } from './generated/runtime-source';
@@ -88,7 +87,7 @@ import { cleanupStmts as socialCleanupStmts } from './social-rules.js';
 
 import { recentStmt, refreshCatalog } from './catalog';
 import { giftCleanupStmts } from './gifts';
-import { ensurePicks, oldPicksStmt, runJob } from './rankings';
+import { CRON_AI, CRON_ANALYTICS, CRON_DAILY, CRON_MINUTE, CRON_MONEY, ensurePicks, oldPicksStmt, runJob } from './rankings';
 import { engagementClearStmt, engagementStmt, graduate, tuneStmts } from './store-quality';
 import { desktop } from './desktop';
 import { acpApi, acpCleanupStmts, acpMachine, acpRegistry, BRIDGE_FILE, retryAcpRevokes } from './acp';
@@ -1108,6 +1107,114 @@ export class GameOutbound extends WorkerEntrypoint<Env, OutboundParams> {
   }
 }
 
+/** Positive event.cron dispatcher across the 5 staggered lanes (wrangler.jsonc, src/rankings.ts). */
+export async function dispatchScheduledCron(cron: string, env: Env): Promise<void> {
+  const job = (name: string, fn: () => Promise<unknown>) => runJob(env, name, fn);
+  switch (cron) {
+    case CRON_MINUTE: {
+      // * * * * * — fast 1-minute lane (sequential/lightweight)
+      await job('playing', () => refreshCatalog(env, false));
+      await job('pipeline reconcile', () => reconcilePipelineJobs(env, env.PUBLIC_ORIGIN || 'https://hearthcade.com'));
+      await job('workbench revokes', () => retryAcpRevokes(env));
+      await job('jam translations', () => jamTranslateDue(env.DB, (system: string, data: string, check: (text: string) => unknown) => writeChecked(env, 'event_translate', system, data, check)));
+      break;
+    }
+    case CRON_MONEY: {
+      // */10 * * * * — Lane A: Money & Outbox STRICTLY SERIALIZED
+      await job('stripe events', () => retryStripeEvents(env));
+      await job('cash in transit', () => reconcileCash(env));
+      await job('processing fees', () => fillProcessingFees(env));
+      await job('payment fees', () => fillPaymentFees(env));
+      await job('refund exchange', () => fillRefundFx(env));
+      await job('takedown holds', () => finishTakedownHolds(env));
+      await job('removal refunds', () => removalRefunds(env));
+      await job('refund notices', () => refundNoticesDue(env));
+      if (env.WISE_API_BASE) await job('payouts', async () => runPayouts(env, await getSettings(env)));
+      if (env.WISE_API_BASE) await job('change recipients', () => retireChangeRecipients(env));
+      await job('commission change', () => applyCommissionChange(env));
+      await job('email outbox', () => drainOutbox(env));
+      await job('push outbox', () => drainPushOutbox(env));
+      break;
+    }
+    case CRON_AI: {
+      // 4,14,24,34,44,54 * * * * — Lane B: AI Triage & Moderation Queues
+      await job('risk model', async () => runRiskQueue(env, await getSettings(env)));
+      await job('sale risk retry', () => retrySaleRisk(env));
+      await job('identity checks', () => refreshStale(env));
+      await job('jams', () => jamNotices(env.DB));
+      await job('copyright restores', () => restoreDue(env));
+      await job('blocklist retries', () => drainBlocklistRetries(env));
+      await job('sanctions bootstrap', () => bootstrapSanctions(env));
+      await job('ai triage', () => runAiTriageQueues(env));
+      break;
+    }
+    case CRON_ANALYTICS: {
+      // 7,17,27,37,47,57 * * * * — Lane C: Analytics, Rankings & Housekeeping
+      await job('engagement', async () => { const t = now(); await env.DB.batch([engagementStmt(env.DB, t), engagementClearStmt(env.DB, t)]); await env.DB.batch(tuneStmts(env.DB)); await graduate(env, await getSettings(env)); });
+      await job('trending', async () => { await env.DB.batch([recentStmt(env.DB)]); });
+      await job('picks', () => ensurePicks(env));
+      await job('challenges', async () => { await ensureWeeklyChallenge(env.DB); await ensureDailyChallenge(env.DB); });
+      await job('rollout', () => rolloutRuntime(env));
+      await job('mature', () => backfillMature(env, 20));
+      await job('debug sessions', () => reapDebugSessions(env));
+      await job('identity index', () => backfillIdentity(env, 10));
+      break;
+    }
+    case CRON_DAILY: {
+      // 17 3 * * * — Daily Lane: deterministic sequential execution
+      const t = now();
+      await job('cleanup', () => eachStmt([
+        env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM uploads WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM downloads WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM device_codes WHERE expires_at < ?').bind(t - 86400000),
+        ...acpCleanupStmts(env, t),
+        env.DB.prepare('DELETE FROM rate_limits WHERE reset_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM mcp_reads WHERE at < ?').bind(t - 86400_000),
+        env.DB.prepare('DELETE FROM login_challenges WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM signup_links WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM sign_in_handoffs WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM coupon_holds WHERE expires_at < ?').bind(t),
+        // which creator's Stripe account a Checkout Session ran on: only needed until it is paid or expires
+        env.DB.prepare('DELETE FROM checkout_sessions WHERE created_at < ?').bind(t - 30 * 86400000),
+        env.DB.prepare("DELETE FROM plays WHERE kind = 'verify' AND started_at < ?").bind(t - 7 * 86400000),
+        // preview test bots (src/bots.ts): a fleet removes its bots' sessions when it stops; these catch one that never did
+        env.DB.prepare("DELETE FROM plays WHERE kind = 'bot' AND started_at < ?").bind(t - 86400000),
+        env.DB.prepare("UPDATE bot_fleets SET ended_at = ends_at, summary = COALESCE(summary, '{\"why\":\"closed by the daily cleanup\"}') WHERE ended_at IS NULL AND ends_at < ?").bind(t - 3600000),
+        env.DB.prepare('DELETE FROM bot_fleets WHERE started_at < ?').bind(t - 90 * 86400000),
+        env.DB.prepare('DELETE FROM ai_usage WHERE day < ?').bind(dayOf(t - 60 * 86400000)),
+        env.DB.prepare('DELETE FROM dup_judgments WHERE created_at < ?').bind(t - 30 * 86400000),
+        // the AI layer's call log (src/ai.ts): a month is enough to compare models and costs
+        env.DB.prepare('DELETE FROM ai_calls WHERE at < ?').bind(t - 30 * 86400000),
+        // kept review translations (src/review-translate.ts): one asked for again after this is simply made again
+        env.DB.prepare('DELETE FROM review_translations WHERE created_at < ?').bind(t - 90 * 86400000),
+        env.DB.prepare('DELETE FROM matches WHERE created_at < ?').bind(t - 30 * 86400000),   // ratings stay; the match log is a month
+        oldSeatsStmt(env.DB, t - 86400000),   // a match lasts an hour: older seats lead nowhere
+        oldPicksStmt(env.DB, t),
+        ...verifierCleanupStmts(env.DB, t - 86400000),
+        ...claimedGuestCleanupStmts(env.DB, t - 30 * 86400000),
+        ...idleGuestCleanupStmts(env.DB, t - 180 * 86400000),   // guests who never came back keep nothing forever
+      ]));
+      await job('fingerprints', () => backfill(env, 20));
+      await job('idle previews', () => retireIdlePreviews(env));
+      await job('old versions', () => purgeOldVersions(env));
+      await job('removed game data', () => purgeRemovedGameData(env));
+      await job('old feedback', () => purgeOldFeedback(env));
+      await job('old chat', async () => eachStmt(socialCleanupStmts(env.DB, t, Math.max(7, Number((await getSettings(env)).dm_keep_days) || 365))));
+      await job('risk daily', async () => dailyRisk(env, await getSettings(env)));
+      await job('gift requests', () => eachStmt(giftCleanupStmts(env, t)));
+      await job('sanctions list', () => refreshSanctions(env));
+      await job('final settlements', () => settlementRounds(env));
+      await job('trials', () => env.DB.prepare('DELETE FROM trial_launches WHERE started_at < ? AND trial_until < ?').bind(t - 7 * 86400000, t).run());
+      break;
+    }
+    default:
+      console.warn('unknown cron trigger', cron);
+  }
+}
+
 const handler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (!env.SESSION_SECRET) return new Response('Server is missing the SESSION_SECRET secret.', { status: 500 });
@@ -1177,125 +1284,9 @@ const handler = {
     return isolated(unlisted(url.pathname, res));
   },
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    // Everything the store keeps in order runs from here, so no admin has to look after it (src/rankings.ts lists it);
+    // Everything the store keeps in order runs in staggered serialized lanes (src/rankings.ts lists them);
     // each job records its last run for the admin overview.
-    const job = (name: string, fn: () => Promise<unknown>) => ctx.waitUntil(runJob(env, name, fn));
-    // every minute: who is playing what, plus stuck/orphaned pipeline jobs reconciliation
-    job('playing', () => refreshCatalog(env, false));
-    job('pipeline reconcile', () => reconcilePipelineJobs(env, env.PUBLIC_ORIGIN || 'https://hearthcade.com'));
-    // every minute too: Workbench agents' access that failed to end when their run stopped or their machine was disconnected (src/acp.ts)
-    job('workbench revokes', () => retryAcpRevokes(env));
-    // every minute too: event translations that failed or were cut off, tried again at most 3 times (src/jam-i18n.js)
-    job('jam translations', () => jamTranslateDue(env.DB, (system: string, data: string, check: (text: string) => unknown) => writeChecked(env, 'event_translate', system, data, check)));
-    if (event.cron === MINUTE_CRON) return;
-    // queued transactional/bulk emails and chunked push notification fanout (src/mail.ts, src/social.ts)
-    job('email outbox', () => drainOutbox(env));
-    job('push outbox', () => drainPushOutbox(env));
-    // every 10 minutes: how players stick with each game and New shelf graduation (src/store-quality.ts), then trending
-    // scores (which weigh that engagement), then today's picks (chosen at the first run of each UTC day, from those scores)
-    job('trending', async () => {
-      await runJob(env, 'engagement', async () => { const t = now(); await env.DB.batch([engagementStmt(env.DB, t), engagementClearStmt(env.DB, t)]); await env.DB.batch(tuneStmts(env.DB)); await graduate(env, await getSettings(env)); });
-      await env.DB.batch([recentStmt(env.DB)]); await runJob(env, 'picks', () => ensurePicks(env));
-      await runJob(env, 'challenges', async () => { await ensureWeeklyChallenge(env.DB); await ensureDailyChallenge(env.DB); });
-    });
-    // jam entrants hear when voting opens and when the results are out (src/jams.js)
-    job('jams', () => jamNotices(env.DB));
-    // games a copyright notice disabled come back 10 business days after an accepted counter-notice (src/copyright.ts)
-    job('copyright restores', () => restoreDue(env));
-    // buyers of games the platform removed get their money back, a few at a time (src/refunds.ts, audit H6)
-    // a violation takedown whose hold of the game's earnings did not finish (src/risk-admin.ts)
-    job('takedown holds', () => finishTakedownHolds(env));
-    job('removal refunds', () => removalRefunds(env));
-    // refund outcomes whose mails a stopped Worker never sent: each request is mailed once (src/refunds.ts)
-    job('refund notices', () => refundNoticesDue(env));
-    // Stripe events stored but not processed (a failure, or a Worker stopped after answering): retried, one at a time
-    job('stripe events', () => retryStripeEvents(env));
-    // Stripe payouts that have not reached the Wise balance a few days after their arrival date are sent to an admin (src/cash.ts)
-    job('cash in transit', () => reconcileCash(env));
-    // Stripe's processing fee on GBP sales, recorded as a platform expense (src/payouts.ts)
-    job('processing fees', () => fillProcessingFees(env));
-    job('payment fees', () => fillPaymentFees(env));
-    // the creator risk model: creators queued by sales, payments, disputes and payout changes are evaluated one at a time (src/risk.ts)
-    job('risk model', async () => runRiskQueue(env, await getSettings(env)));
-    // sales whose own risk check failed (an outage) are checked again, so their earnings are not held for good (src/earnings.ts)
-    job('sale risk retry', () => retrySaleRisk(env));
-    // the exchange difference on refunds paid in the buyer's own currency, booked as a platform expense (src/refunds.ts)
-    job('refund exchange', () => fillRefundFx(env));
-    // identity checks with no outcome for 15 minutes: their decision is read from Didit, a few a run (src/identity.ts)
-    job('identity checks', () => refreshStale(env));
-    job('blocklist retries', () => drainBlocklistRetries(env));
-    // authorised creator withdrawals: funded from the Wise GBP balance and followed until sent or returned
-    if (env.WISE_API_BASE) job('payouts', async () => runPayouts(env, await getSettings(env)));
-    // recipients created for team members' account changes that were rejected or lapsed, whose deactivation is still owed
-    if (env.WISE_API_BASE) job('change recipients', () => retireChangeRecipients(env));
-    // US sanctions lists (src/sanctions.ts): until a first copy is stored, one try an hour; then the daily refresh below
-    job('sanctions bootstrap', () => bootstrapSanctions(env));
-    // a scheduled commission change becomes the current rate once its date has come (orders lock their own rate)
-    job('commission change', () => applyCommissionChange(env));
-    // bring game Workers deployed with an older runtime up to this build's (a no-op once all are current)
-    job('rollout', () => rolloutRuntime(env));
-    // live games published before adult games were labelled get their age rating on the project (a no-op once all have one)
-    job('mature', () => backfillMature(env, 20));
-    // debug browsers past their lifetime are closed (src/debug.ts)
-    job('debug sessions', () => reapDebugSessions(env));
-    // live games published before the identity index get their keys (a no-op once all have them; src/originality-check.ts)
-    job('identity index', () => backfillIdentity(env, 10));
-    if (event.cron !== DAILY_CRON) return;
-    const t = now();
-    // Each statement runs on its own: they are independent, and one that runs out of time on a big table must not roll
-    // back the others (a single batch is one transaction), or nothing would ever be cleaned up again.
-    job('cleanup', () => eachStmt([
-      env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM uploads WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM downloads WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM device_codes WHERE expires_at < ?').bind(t - 86400000),
-      ...acpCleanupStmts(env, t),
-      env.DB.prepare('DELETE FROM rate_limits WHERE reset_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM mcp_reads WHERE at < ?').bind(t - 86400_000),
-      env.DB.prepare('DELETE FROM login_challenges WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM signup_links WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM sign_in_handoffs WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM coupon_holds WHERE expires_at < ?').bind(t),
-      // which creator's Stripe account a Checkout Session ran on: only needed until it is paid or expires
-      env.DB.prepare('DELETE FROM checkout_sessions WHERE created_at < ?').bind(t - 30 * 86400000),
-      env.DB.prepare("DELETE FROM plays WHERE kind = 'verify' AND started_at < ?").bind(t - 7 * 86400000),
-      // preview test bots (src/bots.ts): a fleet removes its bots' sessions when it stops; these catch one that never did
-      env.DB.prepare("DELETE FROM plays WHERE kind = 'bot' AND started_at < ?").bind(t - 86400000),
-      env.DB.prepare("UPDATE bot_fleets SET ended_at = ends_at, summary = COALESCE(summary, '{\"why\":\"closed by the daily cleanup\"}') WHERE ended_at IS NULL AND ends_at < ?").bind(t - 3600000),
-      env.DB.prepare('DELETE FROM bot_fleets WHERE started_at < ?').bind(t - 90 * 86400000),
-      env.DB.prepare('DELETE FROM ai_usage WHERE day < ?').bind(dayOf(t - 60 * 86400000)),
-      env.DB.prepare('DELETE FROM dup_judgments WHERE created_at < ?').bind(t - 30 * 86400000),
-      // the AI layer's call log (src/ai.ts): a month is enough to compare models and costs
-      env.DB.prepare('DELETE FROM ai_calls WHERE at < ?').bind(t - 30 * 86400000),
-      // kept review translations (src/review-translate.ts): one asked for again after this is simply made again
-      env.DB.prepare('DELETE FROM review_translations WHERE created_at < ?').bind(t - 90 * 86400000),
-      env.DB.prepare('DELETE FROM matches WHERE created_at < ?').bind(t - 30 * 86400000),   // ratings stay; the match log is a month
-      oldSeatsStmt(env.DB, t - 86400000),   // a match lasts an hour: older seats lead nowhere
-      oldPicksStmt(env.DB, t),
-      ...verifierCleanupStmts(env.DB, t - 86400000),
-      ...claimedGuestCleanupStmts(env.DB, t - 30 * 86400000),
-      ...idleGuestCleanupStmts(env.DB, t - 180 * 86400000),   // guests who never came back keep nothing forever
-    ]));
-    // games published before the duplication check existed get their fingerprints a few at a time
-    job('fingerprints', () => backfill(env, 20));
-    // hosting within its limits: idle preview Workers and old versions' files; removed games' player data (src/cleanup.ts)
-    job('idle previews', () => retireIdlePreviews(env));
-    job('old versions', () => purgeOldVersions(env));
-    job('removed game data', () => purgeRemovedGameData(env));
-    job('old feedback', () => purgeOldFeedback(env));
-    // chat older than the setting, answered invites after a week, seen notifications after 90 days (src/social-rules.js)
-    job('old chat', async () => eachStmt(socialCleanupStmts(env.DB, t, Math.max(7, Number((await getSettings(env)).dm_keep_days) || 365))));
-    // the risk model's daily pass: the platform ghost-buyer share, creators whose sales reach the ghost decision, expiry (src/risk.ts)
-    job('risk daily', async () => dailyRisk(env, await getSettings(env)));
-    // gift requests that lapsed are closed; answered ones go after a year (src/gifts.ts)
-    job('gift requests', () => eachStmt(giftCleanupStmts(env, t)));
-    // OFAC's SDN and consolidated lists: downloaded daily, stored when they changed, every creator screened again (src/sanctions.ts)
-    job('sanctions list', () => refreshSanctions(env));
-    job('final settlements', () => settlementRounds(env));
-    // expired trial launch bindings older than 7 days (src/trials.ts)
-    job('trials', () => env.DB.prepare('DELETE FROM trial_launches WHERE started_at < ? AND trial_until < ?').bind(t - 7 * 86400000, t).run());
+    ctx.waitUntil(dispatchScheduledCron(event.cron, env));
   },
 } satisfies ExportedHandler<Env>;
 export default handler;

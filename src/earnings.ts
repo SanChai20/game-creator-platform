@@ -14,6 +14,7 @@ import { keyMode as stripeKeyMode } from './stripe-sandbox';
 import { moneyAlertMail } from './mail';
 import { enqueueRisk, flagSale, recordAccountCard } from './risk';
 import { verifiedSeconds } from './play-clock';
+import { buildDisputeEvidencePack } from './ai-triage';
 
 type FeeSettings = Pick<Settings, 'platform_fee_percent' | 'platform_fee_open_percent'>;
 
@@ -39,6 +40,11 @@ export function splitSkillSale(basePence: number, s: Pick<Settings, 'skill_fee_p
 }
 
 export type Item = 'game' | 'skill';
+
+/** Admin helper (Queue #6): assembles a fact-grounded dispute evidence draft from verified D1 records. */
+export function disputeEvidencePack(env: Env, item: Item, purchaseId: string) {
+  return buildDisputeEvidencePack(env, item, purchaseId);
+}
 const ITEM = {
   game: { table: 'purchases', counter: 'sales', kind: 'sale', note: 'Sale of' },
   skill: { table: 'skill_purchases', counter: 'skill_sales', kind: 'skill_sale', note: 'Skill sale of' },
@@ -669,6 +675,11 @@ export async function applyDispute(env: Env, d: StripeDispute): Promise<string> 
   if (Number.isFinite(d.amount)) await env.DB.prepare(`UPDATE ${ITEM[sale.item].table} SET dispute_amount = ? WHERE id = ?`).bind(Math.round(d.amount!), sale.id).run();
   // the dispute's reason, for the risk model: only `fraudulent` disputes count as fraud (src/risk.ts)
   if (d.reason) await env.DB.prepare(`UPDATE ${ITEM[sale.item].table} SET dispute_reason = ? WHERE id = ?`).bind(String(d.reason).slice(0, 40), sale.id).run();
+  const rawDue = d.evidence_details?.due_by;
+  if (typeof rawDue === 'number' && Number.isFinite(rawDue) && rawDue > 0) {
+    const dueMs = rawDue > 1e12 ? Math.round(rawDue) : Math.round(rawDue * 1000);
+    await env.DB.prepare(`UPDATE ${ITEM[sale.item].table} SET dispute_due_by = ? WHERE id = ?`).bind(dueMs, sale.id).run().catch(() => {});
+  }
   await enqueueRisk(env, (await env.DB.prepare(`SELECT owner_id FROM ${ITEM[sale.item].table} WHERE id = ?`).bind(sale.id).first<{ owner_id: string }>())?.owner_id, 'dispute');
   // what the dispute has taken from the balance and not given back (in the balance currency)
   const withdrawn = -(d.balance_transactions || []).reduce((a, b) => a + (Number(b?.amount) || 0), 0);

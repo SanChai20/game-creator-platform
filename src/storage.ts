@@ -5,8 +5,12 @@ import { getSettings, type Settings } from './settings';
 import { logEvent, listFiles, type FileRow } from './projects';
 import { KEEP_SMALL, MB, RUNTIME_LOADING, breakdown, budgetOf, checkChange, mb, storageHint, storageStatus, totalOf, type FileSize } from './storage-rules';
 import { now, rid } from './util';
+import { triageStorageRequestById } from './ai-triage';
 
 export { budgetOf, mb, MB } from './storage-rules';
+export function triageStorageRequest(env: Env, requestId: string) {
+  return triageStorageRequestById(env, requestId);
+}
 
 /** The storage line for tool answers: used, storage, free, and a warning from 80% used. */
 export async function storageLine(env: Env, p: Project, files?: FileSize[]) {
@@ -97,6 +101,7 @@ export async function requestStorage(env: Env, user: User, p: Project, megabytes
   await env.DB.prepare('INSERT INTO storage_requests (id, project_id, user_id, bytes, quota_bytes, used_bytes, reason, status, granted_bytes, note, decided_by, decided_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .bind(id, p.id, user.id, want, b.bytes, used, why.slice(0, 1000), auto ? 'approved' : 'pending', auto ? want : null, auto ? 'Approved automatically.' : null, auto ? 'auto' : null, auto ? t : null, t).run();
   if (auto) await env.DB.prepare('UPDATE projects SET storage_bytes = ? WHERE id = ?').bind(want, p.id).run();
+  else { try { await triageStorageRequestById(env, id).catch(() => null); } catch { /* best-effort */ } }
   await logEvent(env, p.id, 'storage', auto ? `Storage raised to ${mb(want)} (automatic)` : `Asked for ${mb(want)} of storage`, null, actor);
   return auto
     ? { status: 'approved', storage: mb(want), next: 'The game can hold the new amount now. Upload the files, then deploy_preview.' }
