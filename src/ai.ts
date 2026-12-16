@@ -90,7 +90,7 @@ async function logCall(env: Env, r: { task: string; model: string; provider: str
     .bind(Date.now(), r.task, r.model, r.provider, r.attempt, r.ok ? 1 : 0, Math.round(r.ms), r.tokensIn, r.tokensOut, costMicro(r.model, r.tokensIn, r.tokensOut), r.error ? r.error.slice(0, 300) : null).run().catch(() => {});
 }
 
-export interface BudgetOpts { day?: string; scope?: string; cap?: number; requireAi?: boolean }
+export interface BudgetOpts { day?: string; scope?: string; cap?: number; requireAi?: boolean; owner?: string | null }
 interface BudgetSpec {
   enabled: boolean;
   purpose: string;
@@ -139,35 +139,54 @@ export async function hasBudget(env: Env, task: TaskId | string, opts: BudgetOpt
   return !r || Number(r.calls) < spec.cap;
 }
 
+/** The most AI calls of one kind one account takes from a day's shared pool: a tenth of it, at least 20 (review 2026-12-15 Z11). */
+export const aiOwnerCap = (pool: number) => Math.max(20, Math.ceil(pool * 0.1));
+
 /**
  * Unified atomic budget check/ledger over `ai_usage`: handles both shared moderation pools (`content*`, `dup*`)
- * and per-task / per-scope caps (`task:*`, `task:*:proj:<id>`, `task:*:user:<id>`). Returns false when exhausted or uncountable.
+ * with per-account caps (`acct:content:<owner>`, `acct:dup:<owner>`), and per-task / per-scope caps
+ * (`task:*`, `task:*:proj:<id>`, `task:*:user:<id>`). Returns false when exhausted or uncountable.
  */
 export async function takeBudget(env: Env, task: TaskId | string, opts: BudgetOpts | string = {}): Promise<boolean> {
   const o: BudgetOpts = typeof opts === 'string' ? { day: opts } : opts;
   const spec = await resolveBudgetSpec(env, task, o);
   if (!spec.enabled || !(spec.cap > 0)) return false;
   const d = o.day || day();
+  const fail = (e: unknown) => {
+    console.error('ai budget could not be counted, no call made', task, String((e as Error)?.message || e).slice(0, 200));
+    return null;
+  };
+  const mine = spec.poolLike && o.owner ? `acct:${spec.poolLike === 'content%' ? 'content' : 'dup'}:${o.owner}` : null;
+  if (mine) {
+    const ownRes = await env.DB.prepare(
+      `INSERT INTO ai_usage (day, purpose, calls) SELECT ?1, ?2, 1 WHERE ?3 > 0
+       ON CONFLICT(day, purpose) DO UPDATE SET calls = calls + 1 WHERE calls < ?3`,
+    ).bind(d, mine, aiOwnerCap(spec.cap)).run().catch(fail);
+    if (!ownRes?.meta?.changes) return false;
+  }
   const r = spec.poolLike
     ? await env.DB.prepare(
         `INSERT INTO ai_usage (day, purpose, calls)
          SELECT ?1, ?2, 1 WHERE (SELECT COALESCE(SUM(calls), 0) FROM ai_usage WHERE day = ?1 AND purpose LIKE ?3) < ?4
          ON CONFLICT(day, purpose) DO UPDATE SET calls = calls + 1
          WHERE (SELECT COALESCE(SUM(calls), 0) FROM ai_usage WHERE day = ?1 AND purpose LIKE ?3) < ?4`,
-      ).bind(d, spec.purpose, spec.poolLike, spec.cap).run()
-        .catch((e) => { console.error('ai budget could not be counted, no call made', task, String((e as Error)?.message || e).slice(0, 200)); return null; })
+      ).bind(d, spec.purpose, spec.poolLike, spec.cap).run().catch(fail)
     : await env.DB.prepare(
         `INSERT INTO ai_usage (day, purpose, calls) VALUES (?1, ?2, 1)
          ON CONFLICT(day, purpose) DO UPDATE SET calls = calls + 1 WHERE calls < ?3`,
-      ).bind(d, spec.purpose, spec.cap).run()
-        .catch((e) => { console.error('ai budget could not be counted, no call made', task, String((e as Error)?.message || e).slice(0, 200)); return null; });
+      ).bind(d, spec.purpose, spec.cap).run().catch(fail);
+  if (r?.meta?.changes) return true;
+  if (mine) {
+    await env.DB.prepare('UPDATE ai_usage SET calls = calls - 1 WHERE day = ? AND purpose = ? AND calls > 0')
+      .bind(d, mine).run().catch(() => {});
+  }
   // a budget that cannot be counted is not a budget: no call (audit R19/E14)
-  return !!r?.meta?.changes;
+  return false;
 }
 
 /** Unified budget entry point for originality / content checks (delegates directly to `takeBudget`). */
-export async function aiBudget(env: Env, purpose: string): Promise<boolean> {
-  return takeBudget(env, purpose);
+export async function aiBudget(env: Env, purpose: string, owner?: string | null): Promise<boolean> {
+  return takeBudget(env, purpose, owner ? { owner } : {});
 }
 
 export async function refundBudget(env: Env, task: TaskId | string, d = day(), opts: BudgetOpts = {}): Promise<void> {

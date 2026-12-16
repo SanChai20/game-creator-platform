@@ -8,9 +8,9 @@ import { AppError, type Env, type Project, type Version } from './env';
 import { ensureVersionMeta, logEvent, verKey } from './projects';
 import { getSettings } from './settings';
 import { moneyAlertMail } from './mail';
-import { aiBudget, aiDecide, type Question } from './ai';
+import { aiBudget, aiDecide, aiOwnerCap, type Question } from './ai';
 import { copyJudgeHold } from './ai-tasks';
-export { aiBudget };
+export { aiBudget, aiOwnerCap };
 import { dayOf, now, parseJson, sha256 } from './util';
 // @ts-ignore plain JS modules
 import { READABLE, analyzeBundle, isVendor } from './implementation.js';
@@ -270,13 +270,13 @@ const JUDGE_CACHE_MS = 30 * 86400000;
  * own) goes to stage 3, clef ($0.24 per M), which refuses from CLEF_COPY chance of "copy". Both read judgeState(state). An answer for the same pair and
  * measurements is reused for 30 days. Each model call counts against the unified daily cap. Null when no model could answer.
  */
-async function judgeCopy(env: Env, state: Record<string, unknown>, clefOnly = false): Promise<{ verdict: string; p: number; probabilities: Record<string, number>; model: string; final: boolean } | null> {
+async function judgeCopy(env: Env, state: Record<string, unknown>, clefOnly = false, owner: string | null = null): Promise<{ verdict: string; p: number; probabilities: Record<string, number>; model: string; final: boolean } | null> {
   // the key names the question's version, so answers to an older wording are never reused
   const key = await sha256(JSON.stringify({ q: 3, clefOnly, state }));
   const hit = await env.DB.prepare('SELECT answer, created_at FROM dup_judgments WHERE key = ?').bind(key).first<{ answer: string; created_at: number }>().catch(() => null);
   if (hit && now() - hit.created_at < JUDGE_CACHE_MS) { const a = parseJson<any>(hit.answer, null); if (a?.final) return a; }
   const ask = async (model: 'clef' | 'clef-flash') => {
-    if (!(await aiBudget(env, model === 'clef' ? 'dup_judge' : 'dup_judge_flash'))) return null;
+    if (!(await aiBudget(env, model === 'clef' ? 'dup_judge' : 'dup_judge_flash', owner))) return null;
     const a = (await aiDecide(env, model, judgeState(state), JUDGE_QUESTIONS as Record<string, Question>, 15000, {}, model === 'clef' ? 'copy_judge' : 'copy_judge_flash', { precharged: true }))?.verdict;
     return a?.type === 'choice' ? { verdict: a.choice, p: a.probabilities[a.choice] ?? a.confidence, probabilities: a.probabilities, model } : null;
   };
@@ -316,7 +316,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
     const otherFacts = other ? analyzeBundle(await readTexts(env, other.project_id, other.n, parseJson<any[]>(other.files, [])), parseJson(other.report, {})) : null;
     const { listing: theirs, project_id: _p, version: _v, slug: _s, title: _t, verdict: _x, why: _w, identity: _i, kin, ...code } = top as any;
     const measures = { ...code, title_sim: kin.title_sim, tagline_sim: kin.tagline_sim, same_genre: kin.same_genre, tags_overlap: kin.tags_overlap, shared_names: kin.shared_names, names_share: kin.names_share, name_examples: kin.name_examples, traits_overlap: kin.traits_overlap };
-    judged = await judgeCopy(env, { new_game: { listing, facts: facts4ai(me.facts) }, existing_game: { listing: theirs, facts: otherFacts && facts4ai(otherFacts) }, measurements: measures }, !!kin.clef_only);
+    judged = await judgeCopy(env, { new_game: { listing, facts: facts4ai(me.facts) }, existing_game: { listing: theirs, facts: otherFacts && facts4ai(otherFacts) }, measurements: measures }, !!kin.clef_only, p.owner_id);
     if (judged?.final && judged.verdict === 'copy') top = { ...top, verdict: 'copy' };
     else if ((!judged || !judged.final) && dupAiConfigured(env, s) && v.review !== 'approved') {
       // Fail closed (AI-P2-1): unscreened borderline similarity is never auto-approved; put version into manual review hold.
@@ -346,7 +346,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
   let content: any = null;
   let moderatedOk = !s.content_check;
   if (s.content_check) {
-    const ai = (await aiBudget(env, 'content_review')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review', { precharged: true }) : null;
+    const ai = (await aiBudget(env, 'content_review', p.owner_id)) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review', { precharged: true }) : null;
     const declared = await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null);
     content = await contentCheck({ listing, html: me.html, pageText: report.page?.text || '', texts: me.texts, report, shot: me.shot, frames: me.frames, content: declared, ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed, aiRequired: contentAiConfigured(env, s) });
     if (content.notes?.length) report.notes = [...(report.notes || []), ...content.notes];
@@ -507,7 +507,7 @@ async function moderateListingText(
   if (!contentAiConfigured(env, s)) return { err: null, clean };
   const extraText = [listing.controls, translations].filter(Boolean).join(' · ');
   for (const chunk of textChunks(extraText, 1400)) {
-    const ai = (await aiBudget(env, 'content_review'))
+    const ai = (await aiBudget(env, 'content_review', p.owner_id))
       ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review', { precharged: true })
       : null;
     const ar = await contentCheck({
@@ -575,7 +575,7 @@ async function moderateStoredCovers(
       if (aiRequired && s.content_block) return { err: { status: 409, code: 'cover_refused', reason: `The ${label} cover is empty or exceeds 2 MB.` }, clean: false };
       continue;
     }
-    const ai = (await aiBudget(env, 'content_cover'))
+    const ai = (await aiBudget(env, 'content_cover', p.owner_id))
       ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_cover', { precharged: true })
       : null;
     if (!ai) {
@@ -685,7 +685,7 @@ export async function publishGate(env: Env, p: Project, v: Version): Promise<str
     const otherFacts = other ? analyzeBundle(await readTexts(env, other.project_id, other.n, parseJson<any[]>(other.files, [])), parseJson(other.report, {})) : null;
     const { listing: theirs, project_id: _p, version: _v, slug: _s, title: _t, verdict: _x, why: _w, identity: _i, kin, ...code } = top as any;
     const measures = { ...code, title_sim: kin.title_sim, tagline_sim: kin.tagline_sim, same_genre: kin.same_genre, tags_overlap: kin.tags_overlap, shared_names: kin.shared_names, names_share: kin.names_share, name_examples: kin.name_examples, traits_overlap: kin.traits_overlap };
-    const judged = await judgeCopy(env, { new_game: { listing, facts: facts4ai(analyzeBundle(await readTexts(env, p.id, v.n, parseJson<any[]>(v.files, [])), report)) }, existing_game: { listing: theirs, facts: otherFacts && facts4ai(otherFacts) }, measurements: measures }, !!kin.clef_only);
+    const judged = await judgeCopy(env, { new_game: { listing, facts: facts4ai(analyzeBundle(await readTexts(env, p.id, v.n, parseJson<any[]>(v.files, [])), report)) }, existing_game: { listing: theirs, facts: otherFacts && facts4ai(otherFacts) }, measurements: measures }, !!kin.clef_only, p.owner_id);
     if (judged?.final && judged.verdict === 'copy') {
       return `Version ${v.n} matches "${top.title}" (/g/${top.slug}) by another creator: ${matchedText(top)}.${namesText(top)} Publishing copies of other creators' games is not allowed: give it its own title, tagline and names, and your own code and look.`;
     }
@@ -780,7 +780,7 @@ export async function guardCover(env: Env, p: Project, bytes: Uint8Array, lang =
   const s = await getSettings(env);
   if (!s.content_check) return;
   const aiRequired = contentAiConfigured(env, s);
-  const ai = (await aiBudget(env, 'content_cover')) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_cover', { precharged: true }) : null;
+  const ai = (await aiBudget(env, 'content_cover', p.owner_id)) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_cover', { precharged: true }) : null;
   if (!ai) {
     await logEvent(env, p.id, 'cover_unreviewed', `Cover (${lang}) changed after release with no content review available`, p.live_version ?? null, 'content').catch(() => {});
     await alertAiUnavailable(env, 'alert:ai_unavail:cover', 'AI content review unavailable for cover', [

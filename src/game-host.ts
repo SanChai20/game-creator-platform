@@ -22,12 +22,15 @@ import { parseJson, sha256 } from './util';
 import { GAME_INTRINSICS_SOURCE, GAME_MATCH_CORE_SOURCE, GAME_WORKER_SOURCE } from './generated/runtime-source';
 // @ts-ignore plain JS module
 import { handle as handleGame } from './runtime/game-worker.js';
+import { sharedMatchNamespace } from './shared-match-source';
 
 /** How long one isolate trusts what it read about a game (its current version and that version's bindings). A deploy
     or a rollback reaches players within this time; the health check after a deploy waits for it. */
 export const GAME_CACHE_MS = 10_000;
 
-export interface HostedGame { p: Project; v: Version; vars: Record<string, string>; server: string[]; matches: boolean }
+/** `server`: the modules a request's server code runs with (none without server/index.js); `modules`: every server/ and
+    shared/ module of the version, which a match is built from (src/shared-match.ts). */
+export interface HostedGame { p: Project; v: Version; vars: Record<string, string>; server: string[]; modules: string[]; matches: boolean }
 type Entry = { at: number; game: HostedGame | null };
 const cache = new Map<string, Entry>();
 const MAX_CACHED = 2000;
@@ -54,7 +57,7 @@ export async function hostedGame(env: Env, origin: string, route: GameRoute, t =
   let game: HostedGame | null = null;
   if (p && v) {
     const m = serverModules(v.files);
-    game = { p, v, vars: await gameBindings(env, origin, p, v, route.env), server: m.hasServer ? m.server : [], matches: m.matches };
+    game = { p, v, vars: await gameBindings(env, origin, p, v, route.env), server: m.hasServer ? m.server : [], modules: m.server, matches: m.matches };
   }
   if (cache.size >= MAX_CACHED) cache.clear();
   cache.set(route.script, { at: t, game });
@@ -81,12 +84,12 @@ export async function dynamicWorkerId(script: string, version: number, runtime: 
 
 /** What a game's Dynamic Worker is made of: the runtime, the game's server/ and shared/ modules, and placeholders for
     the modules it did not ship, exactly as a game Worker's upload (src/deploy.ts). */
-export async function dynamicWorkerCode(env: Env, g: HostedGame): Promise<Record<string, string>> {
+export async function dynamicWorkerCode(env: Env, g: HostedGame, paths = g.server): Promise<Record<string, string>> {
   const modules: Record<string, string> = {
     [GAME_MAIN_MODULE]: GAME_WORKER_SOURCE, 'gcp-intrinsics.js': GAME_INTRINSICS_SOURCE, 'match-core.js': GAME_MATCH_CORE_SOURCE,
     'server/index.js': 'export default null;\n', 'server/match.js': 'export default null;\n',
   };
-  for (const path of g.server) {
+  for (const path of paths) {
     const obj = await env.FILES.get(verKey(g.p.id, g.v.n, path));
     if (obj) modules[path] = await obj.text();
   }
@@ -119,7 +122,9 @@ export function sharedNamespace(env: Env, ctx: ExecutionContext, origin: string,
           return worker.getEntrypoint(undefined, limits && (limits.cpuMs || limits.subRequests) ? { limits } : undefined).fetch(req);
         }
         // pages and files: the runtime in-process, reading this version's files straight from the bucket
-        return handleGame(req, { FILES: env.FILES, ...g.vars }, ctx, route.base);
+        // a game with server-run matches: its /__gcp/match connections go to the platform's SharedMatch (src/shared-match.ts)
+        const match = g.matches && env.SHARED_MATCH ? { MATCH: sharedMatchNamespace(env.SHARED_MATCH, route, origin) } : {};
+        return handleGame(req, { FILES: env.FILES, ...g.vars, ...match }, ctx, route.base);
       },
     }),
   };

@@ -7072,5 +7072,7 @@
   "Incompatible bridge": "호환되지 않는 브리지",
   "Plugins view": "플러그인 보기",
   "Incompatible bridge version": "호환되지 않는 브리지 버전",
-  "This clip was not saved: {reason}": "이 클립이 저장되지 않았습니다: {reason}"
+  "This clip was not saved: {reason}": "이 클립이 저장되지 않았습니다: {reason}",
+  "You wrote to this branch, so your own approval does not count. Ask another collaborator to review it, or comment instead.": "이 브랜치에 작성한 적이 있으므로 본인의 승인은 인정되지 않습니다. 다른 협업자에게 리뷰를 요청하거나 댓글을 남기세요.",
+  "#{number} cannot be merged yet: main asks for {required} approval(s) from people who did not write this branch, and it has {approvals}. Only the owner or an admin can merge it with fewer.": "#{number}은(는) 아직 병합할 수 없습니다: main은 이 브랜치를 작성하지 않은 사람의 승인 {required}개를 요구하지만 현재 {approvals}개입니다. 승인이 부족할 때는 소유자나 관리자만 병합할 수 있습니다."
 }

@@ -106,6 +106,8 @@ export const ERRORS = {
   "collab.branch_already_has_open": "Branch {name} already has an open change request (#{number}).",
   "collab.verdict_approve_request_changes": "verdict is \"approve\", \"request_changes\" or \"comment\".",
   "collab.opened_change_request_so": "You opened this change request, so your own approval or request for changes does not count. Ask another collaborator to review it, or comment instead.",
+  "collab.wrote_branch_approval": "You wrote to this branch, so your own approval does not count. Ask another collaborator to review it, or comment instead.",
+  "collab.fewer_approvals_owner_only": "#{number} cannot be merged yet: main asks for {required} approval(s) from people who did not write this branch, and it has {approvals}. Only the owner or an admin can merge it with fewer.",
   "collab.branch_has_deployed_version": "The branch has no deployed version to approve yet.",
   "collab.change_request_has_as": "This change request has as many reviews and comments as it can hold.",
   "collab.such_review_change_request": "No such review on this change request (or it was already dismissed).",

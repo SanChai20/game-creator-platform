@@ -787,7 +787,9 @@ test('[ARCH-P2-1] NEEDS.community, collaborator media access, retryPreview branc
 test('[ARCH-P2-6] GET /admin/games/:id/release, GET /api/v1/games/:slug, GET /api/v1/clips/:id do zero DB writes; POST /view is idempotent', async () => {
   const env = makeEnv();
   seedUser(env.DB, 'u_owner');
-  seedUser(env.DB, 'u_admin', 'admin');
+  seedUser(env.DB, 'u_admin', 'admin', { totp_enabled_at: 1 });
+  const adminCookies = await createSessionCookies(env, new Request('https://admin.hearthcade.test/'), 'u_admin', 'email', 'admin', true);
+  const adminCookieHeader = adminCookies.map((c) => c.split(';')[0]).join('; ');
   seedProject(env.DB, 'g_ro', 'u_owner', { slug: 'ro-game' });
   env.DB.sql.prepare("INSERT INTO versions (project_id, n, status, created_at) VALUES ('g_ro', 1, 'verified', 1)").run();
   env.DB.sql.prepare(
@@ -801,7 +803,7 @@ test('[ARCH-P2-6] GET /admin/games/:id/release, GET /api/v1/games/:slug, GET /ap
     DB: {
       ...env.DB,
       prepare(q) {
-        if (/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(q)) {
+        if (/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(q) && !/^\s*INSERT\s+INTO\s+admin_log\b/i.test(q)) {
           const base = origPrepare(q);
           return {
             bind: (...a) => {
@@ -816,10 +818,10 @@ test('[ARCH-P2-6] GET /admin/games/:id/release, GET /api/v1/games/:slug, GET /ap
     },
   };
 
-  const userRef = { current: { id: 'u_admin', email: 'a@example.test', name: 'Admin', role: 'admin', status: 'active' } };
+  const userRef = { current: { id: 'u_admin', email: 'u_admin@example.test', name: 'Admin', role: 'admin', status: 'active', totp_enabled_at: 1 } };
   const host = mountApiApp(spyingEnv, userRef, 'admin');
 
-  assert.equal((await host.request('https://admin.hearthcade.test/api/v1/admin/games/g_ro/release')).status, 200);
+  assert.equal((await host.request('https://admin.hearthcade.test/api/v1/admin/games/g_ro/release', { headers: { cookie: adminCookieHeader } })).status, 200);
   assert.deepEqual(writeQueries, [], 'GET /admin/games/:id/release executes zero DB writes');
 
   // Reviewer 3 [ARCH-P2-6]: clean publishable/live version (files != null, valid manifest) also executes 0 DB writes
@@ -828,7 +830,7 @@ test('[ARCH-P2-6] GET /admin/games/:id/release, GET /api/v1/games/:slug, GET /ap
   env.DB.sql.prepare(
     "INSERT INTO versions (project_id, n, status, files, manifest, bytes, created_at) VALUES ('g_pub_ro', 1, 'verified', '[{\"path\":\"index.html\",\"size\":13}]', '{}', 13, 1)",
   ).run();
-  assert.equal((await host.request('https://admin.hearthcade.test/api/v1/admin/games/g_pub_ro/release')).status, 200);
+  assert.equal((await host.request('https://admin.hearthcade.test/api/v1/admin/games/g_pub_ro/release', { headers: { cookie: adminCookieHeader } })).status, 200);
   assert.deepEqual(writeQueries, [], 'GET /admin/games/:id/release on clean live/publishable version executes zero DB writes');
 
   userRef.current = null;
@@ -1328,7 +1330,9 @@ test('Gate 2 regression (Bug #3) & [ARCH-P2-6] / analytics differential: cold-ma
   // 1. [ARCH-P2-6] cold manifest '{}' on GET /api/playtests/:code & /api/games/:slug & /api/admin/games/:id/release
   const env = makeEnv();
   seedUser(env.DB, 'u_g2o');
-  seedUser(env.DB, 'u_g2a', 'admin');
+  seedUser(env.DB, 'u_g2a', 'admin', { totp_enabled_at: 1 });
+  const admCookies = await createSessionCookies(env, new Request('https://admin.hearthcade.test/'), 'u_g2a', 'email', 'admin', true);
+  const admCookieHeader = admCookies.map((c) => c.split(';')[0]).join('; ');
   seedProject(env.DB, 'g_cold', 'u_g2o', { slug: 'cold-game', price_cents: 500, live_version: 1 });
   env.DB.sql.prepare("INSERT INTO versions (project_id, n, status, manifest, files, created_at) VALUES ('g_cold', 1, 'verified', '{}', '[]', 1)").run();
   env.DB.sql.prepare("UPDATE projects SET preview_version = 1 WHERE id = 'g_cold'").run();
@@ -1341,7 +1345,7 @@ test('Gate 2 regression (Bug #3) & [ARCH-P2-6] / analytics differential: cold-ma
     DB: {
       ...env.DB,
       prepare(q) {
-        if (/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(q)) {
+        if (/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(q) && !/^\s*INSERT\s+INTO\s+admin_log\b/i.test(q)) {
           const base = origPrepare(q);
           return {
             bind: (...a) => {
@@ -1356,11 +1360,11 @@ test('Gate 2 regression (Bug #3) & [ARCH-P2-6] / analytics differential: cold-ma
     },
   };
   const ptHost = mountApiApp(spyingEnv, { current: null }, 'play');
-  const admHost = mountApiApp(spyingEnv, { current: { id: 'u_g2a', email: 'a@example.test', name: 'A', role: 'admin', status: 'active' } }, 'admin');
+  const admHost = mountApiApp(spyingEnv, { current: { id: 'u_g2a', email: 'u_g2a@example.test', name: 'A', role: 'admin', status: 'active', totp_enabled_at: 1 } }, 'admin');
   assert.equal((await ptHost.request('https://hearthcade.test/api/playtests/cold01')).status, 200);
   assert.equal((await ptHost.request('https://hearthcade.test/api/v1/playtests/cold01')).status, 200);
   assert.equal((await ptHost.request('https://hearthcade.test/api/games/cold-game')).status, 200);
-  assert.equal((await admHost.request('https://admin.hearthcade.test/api/admin/games/g_cold/release')).status, 200);
+  assert.equal((await admHost.request('https://admin.hearthcade.test/api/admin/games/g_cold/release', { headers: { cookie: admCookieHeader } })).status, 200);
   assert.deepEqual(writes, [], 'cold-manifest GET endpoints must execute zero D1 writes');
 
   // 2. forgetGame() zero FK errors and zero non-financial D1/R2 orphans across 146 migrations

@@ -165,8 +165,9 @@ export async function deployGame(env: Env, origin: string, p: Project, v: Versio
   const files = parseJson<{ path: string }[]>(v.files, []).filter((f) => (f.path.startsWith('server/') || f.path.startsWith('shared/')) && /\.m?js$/.test(f.path));
   const hasMatch = files.some((f) => f.path === 'server/match.js');
   const matchOnly = hasMatch && kind === 'shared';
-  // A server-run match is a Durable Object class of the game's own script, so with the shared host such a game still
-  // gets a standard Worker on /__gcp/match* under GAME_HOST (while /api/* goes through the shared host's LOADER + GameOutbound).
+  // With the platform's SharedMatch bound (src/shared-match.ts), a game with server-run matches is served by the shared
+  // host like any other (matchHostId). Without it, a match is a Durable Object class of the game's own script, so such a
+  // game still gets a standard Worker on /__gcp/match* under GAME_HOST (while /api/* goes through the shared host).
   const h = host(env, hasMatch ? matchHostId(env) : hostId(env), matchOnly ? '/__gcp/match*' : '/*');
   if (h.kind === 'shared') return recordDeploy(env, origin, p, v, e, h, script, hasMatch);
   let tag: string | null = null;

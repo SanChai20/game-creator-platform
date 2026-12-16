@@ -264,13 +264,18 @@ export const ALIPAY_MAX_FEN = 5_000_000;
  *  refused after it was funded. Counted per calendar year in China time (UTC+8). */
 export const ALIPAY_YEAR_FEN = 30_000_000;
 const CHINA_MS = 8 * 3600_000;
-/** The CNY (fen) already paid or on its way to this creator in the China calendar year of t, other than the payout
- *  `except`: sent, delivered and every withdrawal still on its way count; returned, failed, cancelled and unauthorised
- *  quotes do not. */
-export async function alipayYearFen(env: Env, userId: string, t: number, except?: string): Promise<number> {
-  const y = new Date(t + CHINA_MS).getUTCFullYear(), from = Date.UTC(y, 0, 1) - CHINA_MS;
-  const r = await env.DB.prepare(`SELECT COALESCE(SUM(COALESCE(target_sent, target_estimate, 0)), 0) AS fen FROM payouts WHERE user_id = ?1 AND target_currency = 'CNY'
-      AND requested_at >= ?2 AND status NOT IN ('returned', 'failed', 'canceled', 'quoted', 'reauth') AND id IS NOT ?3`).bind(userId, from, except ?? null).first<{ fen: number }>();
+/** The CNY (fen) already paid or on its way to this Alipay payee in the China calendar year of t, other than the payout
+ *  `except`. The cap is the payee's, not the account's (review 2026-12-15): every payout to the same Alipay recipient
+ *  counts, from any creator account (Wise gives the same holder and account the same recipient id; a matching account
+ *  hash counts too). Sent and delivered payouts count in the year they went out; every withdrawal still on its way counts
+ *  now; returned, failed, cancelled and unauthorised quotes do not. */
+export async function alipayYearFen(env: Env, recipientId: string, t: number, except?: string): Promise<number> {
+  const y = new Date(t + CHINA_MS).getUTCFullYear(), from = Date.UTC(y, 0, 1) - CHINA_MS, to = Date.UTC(y + 1, 0, 1) - CHINA_MS;
+  const r = await env.DB.prepare(`SELECT COALESCE(SUM(COALESCE(target_sent, target_estimate, 0)), 0) AS fen FROM payouts WHERE target_currency = 'CNY'
+      AND (recipient_id = ?1 OR recipient_id IN (SELECT o.id FROM payout_recipients o WHERE o.recipient_hash IS NOT NULL AND o.recipient_hash IN (SELECT m.recipient_hash FROM payout_recipients m WHERE m.id = ?1)))
+      AND status NOT IN ('returned', 'failed', 'canceled', 'quoted', 'reauth') AND id IS NOT ?2
+      AND (status IN ('authorized', 'funding', 'unknown', 'held') OR COALESCE(delivered_at, sent_at, funded_at, requested_at) >= ?3 AND COALESCE(delivered_at, sent_at, funded_at, requested_at) < ?4)`)
+    .bind(recipientId, except ?? null, from, to).first<{ fen: number }>();
   return Number(r?.fen || 0);
 }
 /** The refusal when a CNY quote would take this creator past the yearly cap: with the most that still fits, in GBP. */
@@ -700,7 +705,7 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
     throw new AppError(409, `For Alipay, one withdrawal can be at most 50,000 CNY, about ${gbp(most)} now. Withdraw a smaller amount.`, 'alipay_over_limit', gbp(most));
   }
   if (String(q.targetCurrency).toUpperCase() === 'CNY') {
-    const used = await alipayYearFen(env, userId, t);
+    const used = await alipayYearFen(env, prof!.wise_recipient_id!, t);
     if (used + q.targetAmount > ALIPAY_YEAR_FEN) throw alipayYearRefusal(used, q, amount);
   }
   const id = 'po_' + rid(20);
@@ -743,7 +748,7 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
     if (lim === 'route_cost') throw new AppError(409, 'This payout route costs more than HearthCade can cover for this amount. Try a larger amount or another payout account.', 'payout_route_cost');
     if (lim === 'alipay_over_limit') { const most = Math.floor(p.amount_pence * ALIPAY_MAX_FEN / q.targetAmount / 100) * 100; throw new AppError(409, `For Alipay, one withdrawal can be at most 50,000 CNY, about ${gbp(most)} now. Withdraw a smaller amount.`, 'alipay_over_limit', gbp(most)); }
     if (String(q.targetCurrency || '').toUpperCase() === 'CNY') {
-      const used = await alipayYearFen(env, userId, t, p.id);
+      const used = await alipayYearFen(env, p.recipient_id, t, p.id);
       if (used + q.targetAmount > ALIPAY_YEAR_FEN) throw alipayYearRefusal(used, q, p.amount_pence);
     }
     // only onto the quote that was read, on a withdrawal still waiting for the creator (audit R11): a cancel or another
@@ -1081,6 +1086,25 @@ const ACTION_REASONS = new Set(['safety_hold', 'payout_review_pending', 'agreeme
 const ENDING_REASONS = new Set(['transfer_details_required', 'route_unavailable', 'transfer_refused', 'payout_country_closed']);
 /** Holds from a transfer Wise refused to create: asked again hourly, not every run (F12). */
 const REFUSED_REASONS = new Set(['transfer_refused', 'recipient_invalid']);
+/** Hold reasons that only wait for the platform's cash: never an action period, never cancelled for it. */
+const CASH_REASONS = new Set(['insufficient_cash', 'reserve_floor_unset']);
+/** A stored hold reason without its decorations ('prefund:identity_check' -> 'identity_check', 'fund_refused:<t>' -> 'fund_refused'). */
+export function reasonKey(r: string | null | undefined): string {
+  return String(r || '').replace(/^prefund:/, '').replace(/:\d+$/, '');
+}
+/**
+ * The action period for a payout moving to `reason` (review 2026-12-15 Z2/Z3). A deadline belongs to the reason it was
+ * given for: a reason that only waits (cash, a review) has none; the same reason keeps its deadline; any other reason
+ * that ends starts a new one (fresh), and the creator is emailed again when it is theirs to act on. A deadline read
+ * before a claim is never carried onto another reason, so a payout whose step was done is not cancelled under it.
+ */
+export function nextDue(p: { action_due_at?: number | null; hold_reason?: string | null }, reason: string, days: number, ends?: boolean): { due: number | null; fresh: boolean } {
+  const key = reasonKey(reason);
+  if (!(ends ?? (ACTION_REASONS.has(key) || ENDING_REASONS.has(key)))) return { due: null, fresh: false };
+  if (p.action_due_at && reasonKey(p.hold_reason) === key) return { due: p.action_due_at, fresh: false };
+  return { due: now() + Math.max(1, days) * 86400000, fresh: true };
+}
+const heldReason = (p: PayoutRow) => (p as PayoutRow & { hold_reason?: string | null }).hold_reason ?? null;
 
 /** Tells the admins about a payout once per reason: a payout held or waiting on every run is not reported every run. */
 async function alertOnce(env: Env, p: PayoutRow, reason: string, subject: string, lines: string[]): Promise<void> {
@@ -1127,8 +1151,16 @@ async function fundBlock(env: Env, s: RunSettings, p: PayoutRow): Promise<string
   if (await withdrawalsPaused(env, s, p.user_id)) return 'risk_review';
   const bal = await balanceOf(env, p.user_id);
   if (bal.total < 0 || bal.cleared < (await newCreatorReserve(env, s, p.user_id)).reserve) return 'earnings_reduced';
+  if (await overAlipayYear(env, p)) return 'alipay_year_limit';
   return null;
 }
+/** Whether funding this CNY payout now would take its Alipay payee past the yearly cap: checked again right before the
+ *  money is committed (review 2026-12-15), because another withdrawal to the same payee may have gone out since the quote. */
+async function overAlipayYear(env: Env, p: PayoutRow, target = p.target_estimate): Promise<boolean> {
+  if (String(p.target_currency).toUpperCase() !== 'CNY') return false;
+  return (await alipayYearFen(env, p.recipient_id, now(), p.id)) + (target || 0) > ALIPAY_YEAR_FEN;
+}
+const ALIPAY_YEAR_NOTE = 'Stopped before sending: for Alipay you can receive at most 300,000 CNY a year from us, and this withdrawal would go past it. Ask for a smaller withdrawal.';
 
 /** The withholding the creator's tax status calls for now differs from the one worked out at the request (external
  *  review 2026-12-13: a W-9 TIN that stopped matching after the authorisation was still funded with nothing withheld). */
@@ -1147,11 +1179,8 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     return (await restore(env, p, 'canceled', 'Cancelled: the new amount was not confirmed in time', { unfunded: true })) ? 'action_expired' : 'raced';
   if (p.status !== 'authorized' && p.status !== 'held') return 'skipped';
   if (!s.payouts_enabled) return 'paused';
-  // A step the creator had to take and did not: the unfunded attempt is cancelled and its amount returned once.
-  if (p.status === 'held' && p.action_due_at && p.action_due_at < now()) {
-    const why = ENDING_REASONS.has(String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || '')) ? 'Cancelled: this payout route could not be used in time' : 'Cancelled: the required step was not completed in time';
-    return (await restore(env, p, 'canceled', why, { unfunded: true })) ? 'action_expired' : 'raced';
-  }
+  // A step the creator had to take and did not is cancelled in hold(), once the checks below show that the reason its
+  // deadline was given for still applies (review 2026-12-15 Z2): a step done late but before this run lets it go on.
   // A currency the owner closed after the withdrawal was authorised: nothing goes to Wise; the amount returns and the
   // creator is asked to choose another payout currency (re-verification, 09 AC6).
   if (!currencyAllowed(s, p.target_currency)) {
@@ -1194,6 +1223,8 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     return hold(env, p, 'risk_review', s);
   }
   if (await needsFirstReview(env, s, prof!, p)) return hold(env, p, 'first_payout_review', s);
+  // Alipay's yearly cap for the payee, again now: another withdrawal to the same payee may have gone out since the quote
+  if (await overAlipayYear(env, p)) return (await restore(env, p, 'canceled', ALIPAY_YEAR_NOTE, { unfunded: true })) ? 'alipay_year_limit' : 'raced';
   // v7.5 §6: refunds and disputes since the authorisation are rechecked before funding. The withdrawal must still stand on
   // cleared earnings (2026-12-12 review, W7): what has cleared, with this withdrawal's own reservation already taken off,
   // may not be below zero. Earnings still in their review period never pay for it.
@@ -1231,6 +1262,7 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     // the limits checked at the request hold for the refreshed quote too (risk review v1, P0-07; audit A-11)
     const lim = quoteLimit(s as Partial<Pick<Settings, 'payout_fee_cap_percent'>>, p, q);
     if (lim) return (await restore(env, p, 'canceled', lim === 'route_cost' ? ROUTE_COST_NOTE : 'Stopped before sending: for Alipay one withdrawal can be at most 50,000 CNY at today\'s rate. Ask for a smaller withdrawal.', { unfunded: true })) ? lim : 'raced';
+    if (await overAlipayYear(env, p, q.targetAmount)) return (await restore(env, p, 'canceled', ALIPAY_YEAR_NOTE, { unfunded: true })) ? 'alipay_year_limit' : 'raced';
     if (q.targetAmount < (p.min_receipt || 0)) {
       // the creator would receive less than they authorised: it waits for them to confirm the new amount, with the action
       // period and an email (audit R12), and ends with the amount returned if they do not; nothing is at Wise yet. The new
@@ -1302,13 +1334,17 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
 async function hold(env: Env, p: PayoutRow, reason: string, s: Pick<Settings, 'payout_action_days'>): Promise<string> {
   // A deadline belongs to the reasons that end (someone has to act, or the route cannot be used); a payout that moves on
   // to a reason that only waits (cash, a first-payout review) loses it, so it is never cancelled for a step nobody was
-  // asked to take (re-verification F1).
-  const ends = ACTION_REASONS.has(reason) || ENDING_REASONS.has(reason);
-  const due = ends ? (p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000) : null;
+  // asked to take (re-verification F1). A new reason that ends gets its own deadline and email (review 2026-12-15 Z3).
+  const { due, fresh } = nextDue({ action_due_at: p.action_due_at, hold_reason: heldReason(p) }, reason, s.payout_action_days);
   // only a payout that has nothing at Wise is held; one being funded is never moved back
   if (p.status !== 'authorized' && p.status !== 'held') return 'raced';
+  // the same reason is still there after its deadline: the unfunded attempt is cancelled and its amount returned once
+  if (due && !fresh && due < now()) {
+    const why = ENDING_REASONS.has(reasonKey(reason)) ? 'Cancelled: this payout route could not be used in time' : 'Cancelled: the required step was not completed in time';
+    return (await restore(env, p, 'canceled', why, { unfunded: true })) ? 'action_expired' : 'raced';
+  }
   if (!(await setStatus(env, p.id, [p.status], { status: 'held', hold_reason: reason, action_due_at: due }, true))) return 'raced';
-  if (ACTION_REASONS.has(reason) && !p.action_due_at) await payoutActionMail(env, p.user_id, reason, { until: due! }).catch((e) => console.error('payout action mail failed', e));
+  if (ACTION_REASONS.has(reason) && fresh) await payoutActionMail(env, p.user_id, reason, { until: due! }).catch((e) => console.error('payout action mail failed', e));
   return 'held';
 }
 
@@ -1331,7 +1367,7 @@ async function fund(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): Promi
     if (!/invalid-state|payment\.exists|already/i.test(why)) {
       await alertOnce(env, p, 'fund_refused', 'Wise refused to fund a withdrawal', [`Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): the funding call was refused: ${why}.`,
         `It is tried again hourly; if it is still refused after ${Math.max(1, s.payout_action_days)} days the transfer is cancelled and the amount returns to the creator's available earnings. Check the Wise profile (permissions, verification, Business Payment Approvals).`]);
-      await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `fund_refused:${now()}`, action_due_at: p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000 });
+      await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `fund_refused:${now()}`, action_due_at: nextDue({ action_due_at: p.action_due_at, hold_reason: heldReason(p) }, 'fund_refused', s.payout_action_days, true).due });
       return 'fund_refused';
     }
     return follow(env, api, { ...p, status: p.status === 'unknown' ? 'unknown' : 'funding' }, s, { noFund: String((err as AppError).hint || (err as Error).message).slice(0, 80) });
@@ -1349,9 +1385,12 @@ async function fund(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): Promi
     if (/invalid-state|payment\.exists|already/i.test(r.errorCode)) return follow(env, api, { ...p, status: p.status === 'unknown' ? 'unknown' : 'funding' }, s, { noFund: r.errorCode.slice(0, 80) });
     // Not funded. Short of cash: it is funded on a later run. Anything else (a security step on Horylo's Wise profile)
     // starts the action period; the transfer stays reserved until it is funded or Wise confirms it cancelled.
+    // short of cash is stored as insufficient_cash, the reason the funding order and the wait alert look for (review
+    // 2026-12-15); a cash wait has no deadline, whatever an earlier reason had (Z2)
     const cash = /insufficient/i.test(r.errorCode);
-    const due = cash ? p.action_due_at ?? null : p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000;
-    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: r.errorCode.slice(0, 80), action_due_at: due });
+    const reason = cash ? 'insufficient_cash' : r.errorCode.slice(0, 80);
+    const due = nextDue({ action_due_at: p.action_due_at, hold_reason: heldReason(p) }, reason, s.payout_action_days, !cash).due;
+    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: reason, action_due_at: due });
     if (!cash) await alertOnce(env, p, 'fund_rejected', 'Wise did not fund a withdrawal', [`Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): the funding was answered REJECTED (${r.errorCode.slice(0, 80)}).`,
       `It is tried again; if it is still not funded after ${Math.max(1, s.payout_action_days)} days the transfer is cancelled and the amount returns to the creator's available earnings. Check the Wise profile (security steps, Business Payment Approvals).`]);
     return cash ? 'insufficient_cash' : 'fund_rejected';
@@ -1428,11 +1467,19 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
   await setStatus(env, p.id, [p.status], { wise_status: tr.status });
   if (tr.status === 'incoming_payment_waiting') {
     if (p.funded_at) return 'waiting';
-    // the action period ran out on an unfunded transfer: cancel it at Wise, and return the amount once Wise confirms
+    // the action period ran out on an unfunded transfer: cancel it at Wise, and return the amount once Wise confirms.
+    // Only while the reason it was given for still applies (review 2026-12-15 Z2): a cash wait never ends, and a check
+    // the creator has since completed (or one that became another reason) does not cancel it under the old deadline.
     if (p.action_due_at && p.action_due_at < now()) {
-      const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown) return null; throw err; });
-      if (c?.status === WISE_CANCELLED) { await restore(env, p, 'canceled', 'Cancelled: the required step was not completed in time'); return 'action_expired'; }
-      return 'cancel_pending';
+      const was = heldReason(p), key = reasonKey(was);
+      const still = CASH_REASONS.has(key) ? false : String(was || '').startsWith('prefund:') && key !== 'below_authorized' ? (await fundBlock(env, s, p)) === key : true;
+      if (still) {
+        const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown) return null; throw err; });
+        if (c?.status === WISE_CANCELLED) { await restore(env, p, 'canceled', 'Cancelled: the required step was not completed in time'); return 'action_expired'; }
+        return 'cancel_pending';
+      }
+      await setStatus(env, p.id, ['funding', 'unknown'], { action_due_at: null });
+      p = { ...p, action_due_at: null };
     }
     // Wise refused the funding but the transfer still waits: kept as it is for the next run (never funded twice in a
     // row, never given back); a security step or a lack of cash shows as the hold reason
@@ -1467,6 +1514,7 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
         below_authorized: [BELOW_AUTHORIZED_NOTE, 'below_authorized'],
         settlement_closed: ['Cancelled: the final settlement it belonged to was closed', 'settlement_closed'],
         route_cost: [ROUTE_COST_NOTE, 'route_cost'],
+        alipay_year_limit: [ALIPAY_YEAR_NOTE, 'alipay_year_limit'],
         safety_no: ['Cancelled: you told us recent changes to your account were not you', 'safety_canceled'],
       }[block as 'earnings_reduced'];
       if (stop) {
@@ -1480,7 +1528,9 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
       // (re-verification F15, 08 PF3); the owner's own pause is not
       if (!ends && block !== 'payouts_paused') await alertOnce(env, p, `prefund:${block}`, 'a withdrawal waits before funding', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}, Wise transfer ${p.wise_transfer_id}) by ${p.user_id} was not funded: ${block}.`,
         'The transfer stays unfunded at Wise. Lift the condition and the next run funds it, or cancel it in Admin, Payouts.']);
-      await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: ends ? p.action_due_at || now() + Math.max(1, s.payout_action_days) * 86400000 : p.action_due_at ?? null });
+      const nd = nextDue({ action_due_at: p.action_due_at, hold_reason: heldReason(p) }, block, s.payout_action_days, ends);
+      if (await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: nd.due }) && nd.fresh && ACTION_REASONS.has(block))
+        await payoutActionMail(env, p.user_id, block, { until: nd.due! }).catch((e) => console.error('payout action mail failed', e));
       return 'prefund_hold';
     }
     // not funded: safe to fund now (Wise refuses a second funding of the same transfer)
@@ -1757,11 +1807,13 @@ async function fundGate(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): P
     || ((cur.min_receipt || 0) > 0 && (cur.target_estimate ?? 0) < (cur.min_receipt || 0) ? 'below_authorized' : null)
     || await fundBlock(env, s, p);
   if (block) {
-    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: p.action_due_at ?? null });
+    const nd = nextDue({ action_due_at: p.action_due_at, hold_reason: heldReason(p) }, block, s.payout_action_days);
+    if (await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: nd.due }) && nd.fresh && ACTION_REASONS.has(block))
+      await payoutActionMail(env, p.user_id, block, { until: nd.due! }).catch((e) => console.error('payout action mail failed', e));
     return 'prefund_hold';
   }
   if (!s.payout_reserve_floor_set) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'reserve_floor_unset' }); return 'reserve_floor_unset'; }
-  const claimed = await claimedCash(env, p.id);
+  const claimed = await claimedCash(env, p.id) + await olderWaiting(env, p);
   const floor = Math.max(0, s.payout_reserve_floor_cents) + await disputeExposure(env, s);
   if ((await api.gbpBalance()) - floor - claimed < (cur.source_debit_pence || p.source_debit_pence || p.net_pence)) {
     await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'insufficient_cash' });
@@ -1780,6 +1832,15 @@ async function fundGate(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): P
 async function claimedCash(env: Env, exceptId: string): Promise<number> {
   return (await env.DB.prepare(`SELECT COALESCE(SUM(source_debit_pence), 0) AS n FROM payouts WHERE status IN ('funding', 'unknown') AND funded_at IS NULL AND id != ?
       AND (hold_reason IS NULL OR hold_reason LIKE 'fund_created:%' OR hold_reason IN ('fund_unknown', 'create_unknown'))`).bind(exceptId).first<{ n: number }>())?.n || 0;
+}
+
+/** Cash kept for older withdrawals that wait only for cash (or are authorised and not yet tried): a funding reached out
+ *  of order (a webhook, a retry after a refused or unknown funding, an admin re-run) goes only if the cash also covers
+ *  every older one, so the oldest-first order holds however a funding is reached (review 2026-12-15). */
+async function olderWaiting(env: Env, p: PayoutRow): Promise<number> {
+  return (await env.DB.prepare(`SELECT COALESCE(SUM(COALESCE(source_debit_pence, net_pence)), 0) AS n FROM payouts WHERE id != ?1 AND funded_at IS NULL
+      AND (requested_at < ?2 OR (requested_at = ?2 AND id < ?1))
+      AND (status = 'authorized' OR (status IN ('funding', 'held') AND hold_reason IN ${CASH_WAITS}))`).bind(p.id, p.requested_at || 0).first<{ n: number }>())?.n || 0;
 }
 
 async function lastGate(env: Env, s: RunSettings, p: PayoutRow): Promise<string | null> {

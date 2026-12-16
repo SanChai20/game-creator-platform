@@ -89,7 +89,7 @@ export async function storeCoverVideo(env: Env, p: Project, bytes: Uint8Array, o
     if (review) {
       // a moving cover is seen before anyone presses Play, so it is always reviewed, released game or not, and is
       // never stored unreviewed: with no review available it is refused rather than shown
-      const ai = (await aiBudget(env, 'content_cover_video'))
+      const ai = (await aiBudget(env, 'content_cover_video', p.owner_id))
         ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 25000, extra, 'content_cover_video')
         : null;
       if (!ai || !frames.length) throw new AppError(503, 'The cover video could not be reviewed right now. Try again later.', 'cover_video_unreviewed');

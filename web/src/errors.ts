@@ -102,6 +102,8 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "collab.branch_already_has_open": (p) => t("Branch {name} already has an open change request (#{number}).", "分支 {name} 已有一个未关闭的变更请求（#{number}）。", p),
   "collab.verdict_approve_request_changes": (p) => t("verdict is \"approve\", \"request_changes\" or \"comment\".", "verdict 只能是“approve”、“request_changes”或“comment”。", p),
   "collab.opened_change_request_so": (p) => t("You opened this change request, so your own approval or request for changes does not count. Ask another collaborator to review it, or comment instead.", "这个变更请求是你发起的，所以你自己的批准或修改要求不算数。请让其他协作者审查，或改为评论。", p),
+  "collab.wrote_branch_approval": (p) => t("You wrote to this branch, so your own approval does not count. Ask another collaborator to review it, or comment instead.", "你向这个分支写入过内容，所以你自己的批准不算数。请让其他协作者审查，或改为评论。", p),
+  "collab.fewer_approvals_owner_only": (p) => t("#{number} cannot be merged yet: main asks for {required} approval(s) from people who did not write this branch, and it has {approvals}. Only the owner or an admin can merge it with fewer.", "#{number} 还不能合并：main 要求 {required} 个来自未参与编写该分支的人的批准，目前只有 {approvals} 个。只有所有者或管理员可以在批准不足时合并。", p),
   "collab.branch_has_deployed_version": (p) => t("The branch has no deployed version to approve yet.", "该分支还没有可批准的已部署版本。", p),
   "collab.change_request_has_as": (p) => t("This change request has as many reviews and comments as it can hold.", "这个变更请求的审查和评论已达上限。", p),
   "collab.such_review_change_request": (p) => t("No such review on this change request (or it was already dismissed).", "此变更请求上没有这个审查（或已被撤销）。", p),

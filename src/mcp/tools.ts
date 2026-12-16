@@ -290,7 +290,7 @@ async function fresh(c: ToolCtx, id: string): Promise<Project> { return (await g
 // the caller's access, recorded by scopedProject for this call; never assumed (a project not looked up has no access)
 const roleIn = (c: ToolCtx, p: Project): Access => { const a = c.access?.get(p.id); if (!a) throw forbidden('No access recorded for this project.'); return a; };
 /** The workspace a call names with its branch argument (main when omitted), checked for this caller's role. */
-const wsTarget = (c: ToolCtx, p: Project, branch: unknown, mode: 'read' | 'write'): Promise<Target> => target(c.env, p, roleIn(c, p), branch, mode);
+const wsTarget = (c: ToolCtx, p: Project, branch: unknown, mode: 'read' | 'write'): Promise<Target> => target(c.env, p, roleIn(c, p), branch, mode, c.user.id);
 /** The newest version on a target's line of history and the version its workspace is based on. */
 async function lineOf(c: ToolCtx, p: Project, t: Target) {
   const newest = t.branch ? (t.branch.head_version ?? 0) : await mainHead(c.env, p.id);
@@ -991,6 +991,9 @@ export const TOOLS: Tool[] = [
           if (typeof a.cover_video !== 'string') throw bad('cover_video must be a workspace path or null.');
           const path = cleanPath(a.cover_video) || '';
           if (!['mp4', 'webm', 'gif'].includes(extOf(path))) throw bad('cover_video must be an .mp4, .webm or .gif file.', motionRules(c.origin));
+          // the same counter as the web upload (12 an hour per account): each one runs a video probe and an AI review
+          // (review 2026-12-15 Z13)
+          await rateLimit(c.env, 'cover-video:' + c.user.id, 12, 3600);
           const { row, bytes } = await readFile(c.env, p.id, path);
           if (row.size > MOTION.max_bytes) throw bad(`A cover video must be under ${MOTION.max_bytes / 1024 / 1024} MB.`, motionRules(c.origin));
           const r = await storeCoverVideo(c.env, await fresh(c, p.id), bytes, c.origin, c.client || 'agent');
@@ -2171,8 +2174,17 @@ export function zipBatches(names: string[], sizes: Record<string, number>, cap =
 export async function importZip(env: Env, p: Project, zip: Uint8Array, clean: boolean, ws: string = p.id) {
   const s = await getSettings(env);
   // First read only the zip's directory (nothing is unpacked), so a zip that would not fit is refused before it fills memory.
-  const sizes: Record<string, number> = {};
-  try { unzipSync(zip, { filter: (f) => { sizes[f.name] = f.originalSize; return false; } }); } catch (e) { throw bad(`Not a readable zip file: ${(e as Error).message}`); }
+  // Each directory entry is recorded on its own: two entries with the exact same raw name would otherwise share one size
+  // slot (the last one's), while unpacking allocates every one of them at its own stated size (review 2026-12-15 Z1).
+  const sizes: Record<string, number> = {}, dupes = new Set<string>();
+  try {
+    unzipSync(zip, { filter: (f) => {
+      if (Object.prototype.hasOwnProperty.call(sizes, f.name)) dupes.add(f.name);
+      sizes[f.name] = f.originalSize;
+      return false;
+    } });
+  } catch (e) { throw bad(`Not a readable zip file: ${(e as Error).message}`); }
+  if (dupes.size) throw bad(`The zip lists ${[...dupes].slice(0, 5).join(', ')} more than once. Keep one of each and zip it again.`);
   const { target, skipped, conflicts } = planZip(Object.keys(sizes));
   if (conflicts.length) throw bad(`The zip has more than one file for ${conflicts.slice(0, 5).join(', ')}${conflicts.length > 5 ? ` and ${conflicts.length - 5} more` : ''}. Keep one of each and zip it again.`);
   const existing = await listFiles(env, ws), incoming = new Set(target.values());
@@ -2188,7 +2200,17 @@ export async function importZip(env: Env, p: Project, zip: Uint8Array, clean: bo
   for (const batch of zipBatches([...target.keys()], sizes)) {
     const want = new Set(batch);
     let entries: Record<string, Uint8Array>;
-    try { entries = unzipSync(zip, { filter: (f) => want.has(f.name) }); } catch (e) { throw bad(`Not a readable zip file: ${(e as Error).message}`); }
+    // each planned entry is unpacked once, at the size the storage check counted: an entry seen twice, or with another
+    // stated size, stops the upload before it is allocated
+    const taken = new Set<string>();
+    try {
+      entries = unzipSync(zip, { filter: (f) => {
+        if (!want.has(f.name)) return false;
+        if (taken.has(f.name) || f.originalSize !== sizes[f.name]) throw new Error(`${f.name} is listed more than once`);
+        taken.add(f.name);
+        return true;
+      } });
+    } catch (e) { throw bad(`Not a readable zip file: ${(e as Error).message}`); }
     // the directory's sizes are the zip's own claim, which the storage check above relied on: each file must unpack to
     // exactly its stated size, or the upload stops there (what was written before it is listed)
     for (const n of batch) {

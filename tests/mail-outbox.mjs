@@ -688,6 +688,8 @@ test('ai.ts budget preserved when !provider.available, untrusted/ai-tasks/jam-i1
   assert.equal(sent.length, 0, 'wrong-code POST must NOT re-send email code');
 
   // 7) /admin/overview reports health.email_binding_ok, outbox_pending, outbox_dead
+  // admin reads need a sign-in that used the second factor (review 2026-12-15 Z10)
+  { const t = Date.now(); DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, mfa_at, confirmed_at, site) VALUES (?, 'adm1', ?, ?, ?, ?, 'admin')").run(createHash('sha256').update('adm_ov').digest('hex'), t, t + 86400_000, t, t); }
   DB.sql.exec('DELETE FROM email_outbox');
   await MailMod.enqueueMail(env, { kind: 't', to: 'pend1@real.test', priority: 2, subject: 'P', text: 't', html: '<p>t</p>' });
   await MailMod.enqueueMail(env, { kind: 't', to: 'dead1@real.test', priority: 2, subject: 'D', text: 't', html: '<p>t</p>' });
@@ -700,14 +702,14 @@ test('ai.ts budget preserved when !provider.available, untrusted/ai-tasks/jam-i1
     await next();
   });
   admApp.route('/api/admin', admin);
-  const ovRes = await admApp.request('https://admin.hearthcade.com/api/admin/overview', { method: 'GET' }, env);
+  const ovRes = await admApp.request('https://admin.hearthcade.com/api/admin/overview', { method: 'GET', headers: { cookie: '__Host-gcp_admin=adm_ov' } }, env);
   assert.equal(ovRes.status, 200);
   const ov = await ovRes.json();
   assert.equal(ov.health.email_binding_ok, true);
   assert.equal(ov.health.outbox_pending, 1);
   assert.equal(ov.health.outbox_dead, 1);
 
-  const ovNoEmail = await (await admApp.request('https://admin.hearthcade.com/api/admin/overview', { method: 'GET' }, makeEnv({ DB, EMAIL: null }).env)).json();
+  const ovNoEmail = await (await admApp.request('https://admin.hearthcade.com/api/admin/overview', { method: 'GET', headers: { cookie: '__Host-gcp_admin=adm_ov' } }, makeEnv({ DB, EMAIL: null }).env)).json();
   assert.equal(ovNoEmail.health.email_binding_ok, false);
 });
 

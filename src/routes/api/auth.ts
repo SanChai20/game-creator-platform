@@ -48,14 +48,17 @@ import { pageLang } from '../../consent-text';
 import { deleteAccount, deleteBlocker } from '../../account';
 import { devMailOn, devOutbox, payoutActionMail, testMailbox } from '../../mail';
 import {
+  TWO_FACTOR_CODES_PER_15_MIN,
+  TWO_FACTOR_CODES_PER_DAY,
   answerChallenge,
   beginSetup,
+  checkFactorCode,
   confirmSetup,
+  countCodeTry,
   replaceRecoveryCodes,
   startChallenge,
   twoFactorOn,
   twoFactorState,
-  useCode,
 } from '../../two-factor';
 import { addSeen, clearSeen, seenList, setPrefs } from '../../account-prefs';
 import { grantLicense } from '../../license';
@@ -82,7 +85,7 @@ import {
 } from '../../services/users';
 import { createRouter } from './shared';
 
-export { requireConfirmed, stepUpByFactor };
+export { TWO_FACTOR_CODES_PER_15_MIN, TWO_FACTOR_CODES_PER_DAY, requireConfirmed, stepUpByFactor };
 
 const api = createRouter();
 
@@ -333,16 +336,10 @@ async function signIn(c: Ctx, userId: string, method: 'email' | 'link' | 'passke
   return { ok: true as const };
 }
 
-export const TWO_FACTOR_CODES_PER_15_MIN = 10;
-export const TWO_FACTOR_CODES_PER_DAY = 30;
-
 api.post('/auth/login/code', async (c) => {
   const b = await c.req.json<{ challenge?: string; code?: string }>().catch(() => ({} as any));
   await rateLimit(c.env, 'login2fa:' + clientNet(c.req.raw), 30, 900);
-  const r = await answerChallenge(c.env, String(b.challenge || ''), String(b.code || ''), now(), async (userId) => {
-    await rateLimit(c.env, '2falogin:' + userId, TWO_FACTOR_CODES_PER_15_MIN, 900);
-    await rateLimit(c.env, '2falogind:' + userId, TWO_FACTOR_CODES_PER_DAY, 86400);
-  });
+  const r = await answerChallenge(c.env, String(b.challenge || ''), String(b.code || ''), now(), (userId) => countCodeTry(c.env, userId));
   if (!r.ok) {
     throw r.reason === 'expired'
       ? new AppError(401, 'This sign-in timed out or had too many wrong codes. Start again with your email.', 'challenge_expired')
@@ -663,8 +660,7 @@ api.post('/account/confirm/passkey', async (c) => {
 api.post('/account/confirm/two-factor', async (c) => {
   const u = requireUser(c);
   const b = await c.req.json<{ code?: string }>().catch(() => ({} as { code?: string }));
-  await rateLimit(c.env, 'confirmtotp:' + u.id, 10, 900);
-  if (!(await useCode(c.env, u.id, String(b.code || '')))) {
+  if (!(await checkFactorCode(c.env, u.id, String(b.code || '')))) {
     throw new AppError(401, 'That code is not right. Use the code your authenticator app shows now.', 'bad_totp');
   }
   const id = await loginIdOf(c.req.raw, c.get('site'));
@@ -822,8 +818,7 @@ api.post('/account/passkeys/:id/delete', async (c) => {
 
 // ----- two-factor --------------------------------------------------------------------------------
 async function requireCode(c: Ctx, u: User, code: unknown) {
-  await rateLimit(c.env, '2facheck:' + u.id, 10, 900);
-  if (!(await useCode(c.env, u.id, String(code || '')))) {
+  if (!(await checkFactorCode(c.env, u.id, String(code || '')))) {
     throw new AppError(401, 'That code is not right. Check the time on your phone, or use a recovery code.', 'bad_code');
   }
 }
@@ -842,8 +837,8 @@ api.post('/account/2fa/enable', async (c) => {
   if (u.totp_enabled_at) throw new AppError(409, 'Two-factor sign-in is already on.', 'already_on');
   await requireConfirmed(c);
   await requireMfaIfStrong(c);
-  await rateLimit(c.env, '2facheck:' + u.id, 10, 900);
-  const codes = await confirmSetup(c.env, u.id, String(b.code || '').replace(/\s/g, ''));
+  let codes: string[] | null = null;
+  await checkFactorCode(c.env, u.id, String(b.code || '').replace(/\s/g, ''), now(), async (env, id, code, at) => (codes = await confirmSetup(env, id, code, at)));
   if (!codes) {
     throw new AppError(400, 'That code is not right, or the setup expired. Check the time on your phone, or start again.', 'bad_code');
   }

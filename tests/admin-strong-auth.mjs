@@ -54,8 +54,9 @@ test('R01: an email-code sign-in of a passkey admin cannot make admin changes un
   const w = world({ totp: false, mfaAt: null, confirmedAt: Date.now() });
   const r = await w.call('PUT', '/admin/collections/x', { staff_pick: true });
   assert.deepEqual([r.status, r.body.code], [403, 'mfa_required']);
-  // reads still work
-  assert.notEqual((await w.call('GET', '/admin/log')).status, 403);
+  // reads need it too (review 2026-12-15 Z10): user emails, payout details and risk cases are not shown to an email-code sign-in
+  const g = await w.call('GET', '/admin/log');
+  assert.deepEqual([g.status, g.body.code], [403, 'mfa_required']);
 });
 
 test('R01: a sensitive change needs a fresh second factor; an emailed confirmation is not one', async () => {

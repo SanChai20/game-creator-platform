@@ -46,7 +46,7 @@ async function grant(env: Env, token: string) {
   const branchId = g.ws && g.ws.startsWith(p.id + '~') ? g.ws.slice(p.id.length + 1) : null;
   const name = branchId ? (await env.DB.prepare("SELECT name FROM branches WHERE id = ? AND status = 'open'").bind(branchId).first<{ name: string }>())?.name : null;
   if (branchId && !name) throw new AppError(410, 'The branch this upload URL was made for was deleted.', 'branch_gone');
-  const t = await target(env, p, role, name || null, 'write');
+  const t = await target(env, p, role, name || null, 'write', user.id);
   // what the last plan's commit will delete: the sync's PUTs may fill that room before the commit frees it
   const pending = { bytes: g.plan_bytes || 0, files: g.plan_files || 0 };
   // only for the files that plan asked for, at the size it named (no list kept: a plan too long to store, any file)

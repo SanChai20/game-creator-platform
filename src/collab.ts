@@ -33,8 +33,11 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface Branch {
   id: string; project_id: string; name: string; created_by: string; base_version: number | null; head_version: number | null; ws_base: number | null;
-  conflicts: string; status: 'open' | 'deleted'; created_at: number; updated_at: number;
+  conflicts: string; status: 'open' | 'deleted'; created_at: number; updated_at: number; pushers?: string;
 }
+/** Everyone who wrote to a branch: its creator and each account that wrote its workspace (review 2026-12-15 Z9). */
+export const branchWriters = (b: Pick<Branch, 'created_by' | 'pushers'> | null | undefined): Set<string> =>
+  new Set(b ? [b.created_by, ...parseJson<string[]>(b.pushers || '[]', [])] : []);
 export interface Change {
   id: string; project_id: string; number: number; branch_id: string; title: string; body: string; author_id: string; actor: string;
   status: 'open' | 'merging' | 'merged' | 'closed'; merged_version: number | null; merged_head: number | null; merged_by: string | null; closed_by: string | null;
@@ -124,7 +127,7 @@ export interface Target { ws: string; branch: Branch | null; label: string }
  * The workspace a call names: main (no branch, or "main") or an open branch. Writing main needs the role main's
  * protection allows; writing a branch needs write. Reading needs read.
  */
-export async function target(env: Env, p: Project, role: Access, raw: unknown, mode: 'read' | 'write'): Promise<Target> {
+export async function target(env: Env, p: Project, role: Access, raw: unknown, mode: 'read' | 'write', userId?: string): Promise<Target> {
   const name = raw === undefined || raw === null || raw === '' ? 'main' : String(raw).trim().toLowerCase();
   assertCan(role, 'dev_read', 'reading the game\'s files');
   if (name === 'main') {
@@ -139,7 +142,11 @@ export async function target(env: Env, p: Project, role: Access, raw: unknown, m
     return { ws: p.id, branch: null, label: 'main' };
   }
   const b = await getBranch(env, p, name);
-  if (mode === 'write') assertCan(role, 'push_branch', `changing branch ${b.name}`);
+  if (mode === 'write') {
+    assertCan(role, 'push_branch', `changing branch ${b.name}`);
+    // whoever writes a branch is one of its authors: their own approval of it never counts (review 2026-12-15 Z9)
+    if (userId) await env.DB.prepare("UPDATE branches SET pushers = json_insert(pushers, '$[#]', ?1) WHERE id = ?2 AND NOT EXISTS (SELECT 1 FROM json_each(branches.pushers) WHERE value = ?1)").bind(userId, b.id).run();
+  }
   return { ws: branchWs(p.id, b.id), branch: b, label: `branch ${b.name}` };
 }
 
@@ -605,9 +612,10 @@ async function reviewerIds(env: Env, p: Project): Promise<Set<string>> {
   const rows = (await env.DB.prepare('SELECT user_id, role, perms FROM project_members WHERE project_id = ?').bind(p.id).all<{ user_id: string; role: string; perms: string }>()).results;
   return new Set([p.owner_id, ...rows.filter((r) => can(accessOf(r), 'review')).map((r) => r.user_id)]);
 }
-async function reviewersFor(env: Env, p: Project, authorId: string): Promise<number> {
+async function reviewersFor(env: Env, p: Project, authorId: string, writers: Set<string> = new Set()): Promise<number> {
   const ids = await reviewerIds(env, p);
   ids.delete(authorId);
+  for (const w of writers) ids.delete(w);
   return ids.size;
 }
 
@@ -623,8 +631,10 @@ export async function mergeStateOf(env: Env, p: Project, c: Change) {
     const files = (await listFiles(env, branchWs(p.id, b.id))).map((f) => ({ path: f.path, size: f.size, sha: f.sha }));
     wsAhead = !isSame(diffFiles(versionFiles(headV), files));
   }
-  const canReview = await reviewerIds(env, p);
-  const prot0 = protectionOf(p), reviewers = await reviewersFor(env, p, c.author_id);
+  // someone who wrote to the branch reviews their own work: their verdicts count no more than the author's (Z9)
+  const writers = branchWriters(b);
+  const canReview = new Set([...(await reviewerIds(env, p))].filter((id) => !writers.has(id) || id === c.author_id));
+  const prot0 = protectionOf(p), reviewers = await reviewersFor(env, p, c.author_id, writers);
   const prot = { ...prot0, required_approvals: Math.min(prot0.required_approvals, reviewers) };
   const state = {
     status: (c.status === 'merging' ? 'open' : c.status) as 'open' | 'merged' | 'closed', author_id: c.author_id,
@@ -636,7 +646,7 @@ export async function mergeStateOf(env: Env, p: Project, c: Change) {
   const m = mergeability(state, prot);
   if (b?.status !== 'open' && c.status === 'open') m.blockers.unshift({ id: 'branch_gone', text: 'The branch was deleted.', bypass: false }), m.mergeable = false, m.bypassable = false;
   if (prot.required_approvals < prot0.required_approvals) m.warnings.push(`main asks for ${prot0.required_approvals} approval(s), but only ${reviewers} person(s) besides the author can review, so ${prot.required_approvals} ${prot.required_approvals === 1 ? 'is' : 'are'} needed.`);
-  return { b, headV, reviews, head, m, prot };
+  return { b, headV, reviews, head, m, prot, prot0 };
 }
 
 export async function changeDetail(env: Env, p: Project, viewer: User, role: Access, number: unknown) {
@@ -697,6 +707,10 @@ export async function review(env: Env, user: User, role: Access, p: Project, num
   const c = await getChange(env, p, number);
   if (c.status !== 'open') throw new AppError(409, `#${c.number} is ${c.status}.`, 'change_closed');
   if (v !== 'comment' && c.author_id === user.id) throw forbidden('You opened this change request, so your own approval or request for changes does not count. Ask another collaborator to review it, or comment instead.');
+  if (v === 'approve') {
+    const wb = await env.DB.prepare('SELECT created_by, pushers FROM branches WHERE id = ?').bind(c.branch_id).first<Pick<Branch, 'created_by' | 'pushers'>>();
+    if (branchWriters(wb).has(user.id)) throw forbidden('You wrote to this branch, so your own approval does not count. Ask another collaborator to review it, or comment instead.');
+  }
   const text = String(body ?? '').slice(0, v === 'comment' ? LIMITS.comment : LIMITS.body);
   if (v !== 'approve' && !text.trim()) throw bad(v === 'comment' ? 'A comment needs text.' : 'Say what needs to change.');
   const b = await env.DB.prepare('SELECT head_version FROM branches WHERE id = ?').bind(c.branch_id).first<{ head_version: number | null }>();
@@ -765,7 +779,12 @@ export async function mergeChange(env: Env, user: User, role: Access, p: Project
   const scratch = branchWs(p.id, 'merge-' + rid(8));
   try {
     const c = { ...c0, status: 'open' as const };
-    const { b, headV, head, m } = await mergeStateOf(env, p, c);
+    const { b, headV, head, m, prot, prot0 } = await mergeStateOf(env, p, c);
+    // Fewer approvals than main asks for, because nobody else could review (everyone else wrote the branch, or there is
+    // nobody else): only the owner or an admin decides that, never a member with the merge switch alone (review
+    // 2026-12-15 Z9).
+    if (prot.required_approvals < prot0.required_approvals && m.approvals.length < prot0.required_approvals && !can(role, 'manage_members'))
+      throw new AppError(409, `#${c.number} cannot be merged yet: main asks for ${prot0.required_approvals} approval(s) from people who did not write this branch, and it has ${m.approvals.length}. Only the owner or an admin can merge it with fewer.`, 'not_mergeable', 'Ask the owner or an admin to review or merge it.');
     let bypassed: string[] = [];
     if (!m.mergeable) {
       const canBypass = opts.bypass === true && m.bypassable && can(role, 'manage_members');

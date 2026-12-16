@@ -25,7 +25,7 @@ import { AppError, type Env, type User } from './env';
 import { describeError } from './error-catalog.js';
 import { loginIdOf, rateLimit, sessionToken, userFromRequest, type AppVariables } from './auth';
 import { CONFIRM_WINDOW_MS, checkCode, confirmedUntil, markConfirmed, startCode } from './email-auth';
-import { useCode } from './two-factor';
+import { checkFactorCode } from './two-factor';
 import { sendAuthMail } from './auth-mail';
 import { drainOutbox } from './mail';
 import { gameBindings, rolloutRuntime } from './deploy';
@@ -94,6 +94,7 @@ import { acpApi, acpCleanupStmts, acpMachine, acpRegistry, BRIDGE_FILE, retryAcp
 import { serveInstaller } from '../acp-bridge/install/fill.mjs';
 export { GameRoom } from './room';
 export { Matchmaker } from './matchmaker';
+export { SharedMatch } from './shared-match';
 export { BotFleet } from './bots';
 export { Pipeline } from './pipeline';
 import { reconcilePipelineJobs } from './pipeline';
@@ -605,8 +606,7 @@ ${hasPasskey ? `<div class="row"><button type="button" id="pk-go"${user!.totp_en
       if (form.get('decision') === 'totp') {
         const back = String(form.get('back') || '');
         const safe = back.startsWith('/authorize?') && back.length <= 4000 ? back : null;
-        await rateLimit(env, 'confirmtotp:' + user.id, 10, 900);
-        if (!(await useCode(env, user.id, String(form.get('code') || '')))) return askFactor(safe || '/authorize', true);
+        if (!(await checkFactorCode(env, user.id, String(form.get('code') || '')))) return askFactor(safe || '/authorize', true);
         if (loginId) await markConfirmed(env, loginId, now(), true);
         if (!safe) return c.html(page(T.cannotConnect, `<h1>${T.cannotContinue}</h1><p>${T.startAgain}</p>`, lang), 400);
         return c.redirect(safe, 303);

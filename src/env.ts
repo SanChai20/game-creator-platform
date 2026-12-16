@@ -30,6 +30,7 @@ export interface Env {
   DEPLOY_DRIVER: string;            // cloudflare | dispatch | shared | local (src/hosting.ts)
   DISPATCHER?: DispatchNamespace;   // Workers for Platforms: the dispatch namespace games are deployed to (driver "dispatch")
   DISPATCH_NAMESPACE?: string;      // its name, for the upload API
+  SHARED_MATCH?: DurableObjectNamespace;   // server-run matches on the shared host (src/shared-match.ts)
   LOADER?: WorkerLoader;            // Worker Loader: games' server code runs as Dynamic Workers (driver "shared", src/game-host.ts)
   GAME_HOST?: string;               // games are served at <script>.<GAME_HOST> (needed for "dispatch"; optional otherwise)
   GAME_OUTBOUND?: string;           // set when the DISPATCHER binding has the outbound Worker (outbound/wrangler.jsonc)

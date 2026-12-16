@@ -87,7 +87,8 @@ export function checkInBook(book: Book, sid: string, player: string, visibleMs: 
   const counts = s.kind === 'player' && s.env === 'live';
   const becameCounted = counts && !s.counted && total >= minSeconds && !(sc.last_counted_at > t - COUNT_EVERY_MS);
   s.gap_ms = (s.gap_ms || 0) + gapAfter(prev, t);   // a book saved before gap_ms existed has none
-  if (final) s.closed = 1;
+  // a last check-in that is also the first (review 2026-12-15 Z5) is no proof the game ended: closed = 2
+  if (final) s.closed = Math.max(s.closed || 0, s.seen_at === null ? 2 : 1);
   s.seen_at = t; s.seconds = total; s.record_add += add;
   if (becameCounted) { s.counted = 1; s.counted_at = t; sc.last_counted_at = t; }
   owe(book, s, t, counts ? add : 0, becameCounted);
