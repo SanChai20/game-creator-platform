@@ -1020,7 +1020,7 @@ api.get('/games/:slug', async (c) => {
     can_review: !!u && u.id !== p.owner_id && !isMember && purchased && (p.price_cents > 0 ? played : (played || !s.review_requires_play)),
     is_owner: !!u && u.id === p.owner_id,
     playable: (p.status === 'live' || (p.status === 'offline' && !!p.owners_only && !p.copyright_hold && owned)) && !!p.live_version,
-    // a paid game can be bought only while its creator is active and has given their payout details
+    // a paid game can be bought while its creator is active and not barred by sanctions or a serious risk finding
     for_sale: p.price_cents > 0 && p.status === 'live' ? (await sellerOf(c.env, p.id)).ready : false,
     // the live version needs threads: the page must be cross-origin isolated to play it (web/src/lib.tsx useIsolation)
     isolated: p.live_isolation === 'require-corp',
@@ -2076,19 +2076,20 @@ api.get('/media/*', async (c) => {
 });
 
 // ----- purchases + billing ---------------------------------------------------------------------
-/** Who sells a project, and whether it can be sold now: an active creator who has given their payout details. */
+/** Who sells a project, and whether it can be sold now: an active creator not barred by sanctions or a serious risk finding. */
 async function sellerOf(env: Env, projectId: string): Promise<{ name: string; ready: boolean }> {
-  // Payments v5: the platform sells every game on its own account; a creator's game is for sale once the creator is active
-  // and has given their payout details (/legal/creators §1), unless the payee review turned them down (audit E07) or a sanctions match was confirmed (external review 2026-12-13).
-  const o = await env.DB.prepare(`SELECT u.status, u.name, p.owner_id, p.hidden_reason, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id AND COALESCE(pp.eligibility, '') != 'rejected' AND COALESCE(pp.sanctions_status, '') != 'blocked') AS payout_ready,
+  // The platform sells every game on its own account; selling needs no payout profile or tax form (those are required
+  // only for withdrawals). Only hard account, legal and safety stops prevent sales: suspended account, confirmed
+  // sanctions (sanctions_status = 'blocked', external review 2026-12-13), or a hiding / L4 risk finding that stops sales.
+  const o = await env.DB.prepare(`SELECT u.status, u.name, p.owner_id, p.hidden_reason,
+      EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id AND pp.sanctions_status = 'blocked') AS sanctions_blocked,
       (SELECT finding_level FROM risk_cases rc WHERE rc.creator_id = u.id) AS finding_level FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?`).bind(projectId)
-    .first<{ status: string; name: string; owner_id: string; hidden_reason: string | null; payout_ready: number; finding_level: number | null }>();
+    .first<{ status: string; name: string; owner_id: string; hidden_reason: string | null; sanctions_blocked: number; finding_level: number | null }>();
   // nothing of a suspended creator is sold (audit H6): their games stay with the players who own them, unlisted
   // Audit R04: hiding a game from the store's lists (reports, an admin) leaves its own page and sale alone, but a hiding
   // that stops the sale does stop it, also through a direct link: a confirmed sanctions or off-platform finding. A
   // creator with an L4 finding (sanctions, minors) is paid nothing in any form, so nothing of theirs is sold either.
-  // a tax form on record and the identity check when asked for (sanchai, 2026-12-13); a payout account is not needed
-  const ready = !!o && o.status === 'active' && !!o.payout_ready && !saleStopped(o.hidden_reason, o.finding_level) && !(await sellerBlock(env, o.owner_id));
+  const ready = !!o && o.status === 'active' && !o.sanctions_blocked && !saleStopped(o.hidden_reason, o.finding_level) && !(await sellerBlock(env, o.owner_id));
   return { name: o?.name || '', ready };
 }
 
@@ -3531,12 +3532,12 @@ api.get('/console/earnings', async (c) => {
       ? db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp'").bind(u.id).first().then((total) => ({ total, by_game: [] }))
       : skillSalesOf(c.env, u.id),
   ]);
-  // games of this creator with a price: they can only be bought once the creator has given their payout details
+  // games or skills of this creator with a price
   const priced = await db.prepare("SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND status != 'removed' AND (price_cents > 0 OR skill_price_cents > 0)").bind(u.id).first<{ n: number }>();
-  const pv = await payoutView(c.env, u.id, s);
+  const [pv, sb] = await Promise.all([payoutView(c.env, u.id, s), sellerBlock(c.env, u.id)]);
   return c.json({
     gate: pv.gate, recipients: pv.recipients, mfa_ready: !!u.totp_enabled_at || !!(await db.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(u.id).first()),
-    seller: { has_account: !!pv.profile, ready: !!pv.profile, verified: pv.eligibility.ok, priced_items: priced?.n || 0 },
+    seller: { has_account: !!pv.profile, ready: !sb, verified: pv.eligibility.ok, priced_items: priced?.n || 0 },
     balance: pv.balance, profile: pv.profile, eligibility: pv.eligibility, payouts: pv.payouts, ledger: pv.ledger, payouts_enabled: !!s.payouts_enabled, currency: CURRENCY,
     commission_change: s.commission_change_on ? { on: s.commission_change_on, cut: s.platform_fee_percent_next, open: s.platform_fee_open_percent_next, skill: s.skill_fee_percent_next } : null,
     payout_min_cents: s.payout_min_cents, hold_days: s.earnings_hold_days,
