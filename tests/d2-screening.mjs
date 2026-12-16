@@ -179,7 +179,7 @@ test('non-Latin Wise resolved_name auto-passes via transliteration + Workers AI 
   for (const [legal, resolved, country, currency] of locals) {
     const env = world({ verdict: 'match', reason: 'same person across script/order' });
     await Sx.refreshSanctions(env, { fetcher: ofacFetcher() });
-    await seedCreator(env, 'u1', { legal, country, currency, tier2Status: 'pending' });
+    await seedCreator(env, 'u1', { legal, country, currency, tier2Status: 'approved' });
     // Pure verificationAction stays synchronous and marks non-Latin resolved name as 'review'
     const recType = currency === 'CNY' ? 'chinese_alipay' : 'local';
     const syncVerdict = P.verificationAction([{ type: 'NAME_MATCHING', outcome: 'SUCCESS', resolvedName: resolved, requiresAcceptance: false }], recType, legal);
@@ -200,7 +200,7 @@ test('non-Latin Wise resolved_name auto-passes via transliteration + Workers AI 
     assert.equal(prof.sanctions_status, 'clear');
     assert.equal(prof.name_check_status, 'matched');
     assert.ok(prof.transliterated_name);
-    assert.equal(prof.tier2_status, 'pending', 'screenCreator & applyRecipient never mutate tier2_status');
+    assert.equal(prof.tier2_status, 'approved', 'screenCreator & applyRecipient never mutate tier2_status');
     assert.ok(env.aiCalls.some((c) => c.input.messages?.[1]?.content?.includes(resolved)));
   }
 });

@@ -678,7 +678,7 @@ const verifyText = (v?: string | null) => ({
   retry: [t('Could not check it: enter it again later', '暂时无法核验：请稍后重新填写'), 'warn'],
   blocked: [t('Name does not match: enter new details', '户名不符：请重新填写'), 'bad'],
 } as Record<string, [string, 'good' | 'warn' | 'bad']>)[v || ''] || null;
-const checkText = (r?: string) => ({ payout_review_pending: t('Identity and tax checks pending', '身份和税务审核中'), agreement_required: t('Accept the agreement', '请接受协议'), payout_ineligible: t('Not eligible for payouts', '不符合收款条件') } as Record<string, string>)[r || ''] || t('Checks pending', '审核中');
+const checkText = (r?: string) => ({ payout_review_pending: t('Identity and tax checks pending', '身份和税务审核中'), identity_check: t('Identity check required', '需要完成身份核验'), agreement_required: t('Accept the agreement', '请接受协议'), payout_ineligible: t('Not eligible for payouts', '不符合收款条件') } as Record<string, string>)[r || ''] || t('Checks pending', '审核中');
 
 /** The identity check (a document and a selfie) on the creator's own phone or computer: started here, finished on the
  *  check's own page, which sends them back to Earnings. Shown until both the identity and the document checks passed. */
@@ -688,6 +688,10 @@ function IdentityCheck({ identity, prof }: { identity: any; prof: any }) {
   const done = prof.identity_status === 'approved' && prof.tier2_status === 'approved';
   const c = identity.check, st = c?.status as string | undefined;
   if (done && st !== 'review') return null;
+  const taxReady = (!!prof.tax_form_ref || prof.tax_status === 'approved') && prof.tax_status !== 'rejected';
+  if (!taxReady && st !== 'review') {
+    return <Notice tone="warn">{t('Complete your tax form first. Once it is on file, you can confirm your identity here before linking a payout account.', '请先完成税务表。税务表登记完成后，你即可在此进行身份核验，然后绑定收款账户。')}</Notice>;
+  }
   const go = () => act('idv', async () => { const r = await api<{ url: string }>('/console/identity', { body: {} }); window.location.assign(r.url); });
   const btn = (label: string) => <Button size="sm" variant="primary" disabled={busy === 'idv'} onClick={go}>{label}</Button>;
   if (st === 'review') return <Notice>{t('Your identity check is being reviewed by our team. The result appears here.', '你的身份核验正在由我们的团队复核，结果会显示在这里。')}</Notice>;
