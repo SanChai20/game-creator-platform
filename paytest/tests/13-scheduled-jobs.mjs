@@ -11,8 +11,17 @@ const MONEY_JOBS = ['removal refunds', 'stripe events', 'cash in transit', 'proc
 const AI_RISK_JOBS = ['risk model', 'identity checks', 'ai triage'];
 const DAILY_PAYMENT_JOBS = ['risk daily', 'gift requests', 'cleanup'];
 // The Worker's own scheduled runs write job_runs too: one that starts just before ours and ends after it puts its own
-// (earlier) start time over ours. Every /t/cron call runs in minutes 5 to 8 of each ten (the scheduled run at minute 0 can take up to its 5-minute leases).
-const quiet = async () => { while (![5, 6, 7, 8].includes(new Date().getUTCMinutes() % 10)) await sleep(10000); };
+// (earlier) start time over ours. Every /t/cron call runs in quiet minutes ([2, 3, 6, 9] mod 10, avoiding :00/:04/:07)
+// once no active job_locks row is held.
+const quiet = async () => {
+  for (;;) {
+    if ([2, 3, 6, 9].includes(new Date().getUTCMinutes() % 10)) {
+      const locks = await sql('SELECT 1 FROM job_locks WHERE expires_at > ? LIMIT 1', [Date.now()]);
+      if (!locks.length) return;
+    }
+    await sleep(10000);
+  }
+};
 const cron = async (line) => { await quiet(); return cron0(line); };
 const names = (r) => (r?.ran || []).map((x) => x.job);
 const errs = (r) => (r?.ran || []).filter((x) => x.last_error && x.last_error_at >= x.last_run_at).map((x) => `${x.job}: ${String(x.last_error).slice(0, 120)}`);

@@ -293,7 +293,7 @@ export async function runJob(env: Env, job: string, fn: () => Promise<unknown>, 
   }
   if (env.DB) {
     await env.DB.prepare(`INSERT INTO job_runs (job, last_run_at, last_ok_at, last_error, last_error_at, runs) VALUES (?1, ?2, ?3, ?4, ?5, 1)
-      ON CONFLICT(job) DO UPDATE SET last_run_at = ?2, last_ok_at = COALESCE(?3, last_ok_at), last_error = COALESCE(?4, last_error), last_error_at = COALESCE(?5, last_error_at), runs = runs + 1`)
+      ON CONFLICT(job) DO UPDATE SET last_run_at = MAX(last_run_at, ?2), last_ok_at = COALESCE(?3, last_ok_at), last_error = COALESCE(?4, last_error), last_error_at = COALESCE(?5, last_error_at), runs = runs + 1`)
       .bind(job, t, error ? null : t, error, error ? t : null).run().catch((e) => console.error('job bookkeeping failed', e));
   }
   if (error !== null) {

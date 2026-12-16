@@ -10,9 +10,22 @@ export const rid = (n = 4) => randomBytes(n).toString('hex');
 
 /** One call to a /t/ route. Returns { status, json, text }. */
 export async function t(method, path, body, headers = {}) {
+  const cleanPath = path.replace(/^\//, '');
+  const canRetryNet = String(method).toUpperCase() === 'GET' || (cleanPath === 'sql' && /^\s*select\b/i.test(body?.sql || ''));
   for (let tries = 0; ; tries++) {
-    const r = await fetch(BASE + '/t/' + path.replace(/^\//, ''), { method, redirect: 'manual', headers: { 'x-paytest-key': KEY, ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers }, body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined });
-    const text = await r.text(); let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
+    let r, text;
+    try {
+      r = await fetch(BASE + '/t/' + cleanPath, { method, redirect: 'manual', headers: { 'x-paytest-key': KEY, ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers }, body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined });
+      text = await r.text();
+    } catch (err) {
+      const code = err?.code || err?.cause?.code;
+      if (canRetryNet && tries < 3 && (err instanceof TypeError || err?.cause instanceof TypeError || code === 'UND_ERR_SOCKET' || code === 'ECONNRESET')) {
+        await sleep(1000);
+        continue;
+      }
+      throw err;
+    }
+    let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
     // Cloudflare's own 5xx pages (not the platform's JSON) are retried: they are the edge, not the code under test
     if (r.status >= 520 && tries < 2) { await sleep(1500); continue; }
     return { status: r.status, json, text, headers: r.headers };

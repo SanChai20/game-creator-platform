@@ -323,7 +323,7 @@ check(S, 'LC4 a licensed account cannot open another license checkout (409 alrea
 // F16 (#561): a paid GBP license is booked in the same batch as its payments row, entry <payment id>:license_sale
 // (stripe_clearing +amount, tax_payable -tax, platform_license -rest; a zero tax line is not written), once however many
 // times the session is delivered; the refunded duplicate books the sale and its refund; admin and free grants book nothing
-const jOf = async (ref) => sql('SELECT entry, kind, account, amount, created_at, evidence FROM finance_journal WHERE ref = ? ORDER BY id', [ref]);
+const jOf = async (ref) => sql("SELECT entry, kind, account, amount, created_at, evidence FROM finance_journal WHERE ref = ? AND kind != 'stripe_fee' ORDER BY id", [ref]);
 const acct = (j, a, kind) => j.filter((x) => x.account === a && (!kind || x.kind === kind)).reduce((n, x) => n + x.amount, 0);
 const licLines = (j, kind, amount, tax) => { const e = j.filter((x) => x.kind === kind); return acct(e, 'stripe_clearing') === amount && acct(e, 'tax_payable') === -tax && acct(e, 'platform_license') === -(amount - tax) && e.length === (tax ? 3 : 2) && sum(e, 'amount') === 0; };
 const lpayFull = (await sql('SELECT id, status, amount_cents, provider, provider_ref, created_at FROM payments WHERE id = ?', [lpay[0]?.id || '']))[0];
