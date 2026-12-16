@@ -64,7 +64,8 @@ admin.use('*', async (c, next) => {
     if (s.admin_strong_auth) {
       if (!(await hasStrongFactor(c.env, me))) throw new AppError(403, 'Admin changes need two-factor sign-in or a passkey on your account. Add one on your account page, then try again.', 'admin_strong_auth');
       const id = await loginIdOf(c.req.raw, c.get('site'));
-      const r = id ? await c.env.DB.prepare("SELECT mfa_at FROM sessions WHERE id = ? AND site = 'admin'").bind(id).first<{ mfa_at: number | null }>() : null;
+      const sessionSite = c.get('site') === 'admin' ? 'admin' : 'app';
+      const r = id ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ? AND site = ?').bind(id, sessionSite).first<{ mfa_at: number | null }>() : null;
       if (!r?.mfa_at) throw new AppError(403, 'Confirm it is you with your authenticator app or a passkey.', 'mfa_required', me.totp_enabled_at ? 'totp' : 'passkey');
     }
     let status = 500;
@@ -85,7 +86,8 @@ admin.use('*', async (c, next) => {
     if (sensitive) await requireMfa(c as any);
     else {
       const id = await loginIdOf(c.req.raw, c.get('site'));
-      const r = id ? await c.env.DB.prepare("SELECT mfa_at FROM sessions WHERE id = ? AND site = 'admin'").bind(id).first<{ mfa_at: number | null }>() : null;
+      const sessionSite = c.get('site') === 'admin' ? 'admin' : 'app';
+      const r = id ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ? AND site = ?').bind(id, sessionSite).first<{ mfa_at: number | null }>() : null;
       if (!r?.mfa_at) throw new AppError(403, 'Confirm it is you with your authenticator app or a passkey.', 'mfa_required', me.totp_enabled_at ? 'totp' : 'passkey');
     }
   } else if (sensitive) await requireConfirmed(c as any);
