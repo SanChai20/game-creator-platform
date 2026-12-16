@@ -169,7 +169,7 @@ function OwnerConsole() {
         <Stat label={t('Plays', '游玩次数')} value={num(stats.total_plays)} sub={`${num(stats.total_minutes)} ${t('minutes played', '分钟游玩时长')}`} />
         <Stat label={t('Game sales', '游戏销量')} value={num(data.sales.n)} sub={`${gbp(data.sales.net)} ${t('earned', '累计收益')}`} />
         <Stat to="/creator-store" label={t('Skill sales', '技能销量')} value={num(data.skill_sales?.n || 0)} sub={`${gbp(data.skill_sales?.net || 0)} ${t('earned', '累计收益')}`} />
-        <Stat to="/console/earnings" label={t('Selling', '销售')} value={data.user?.seller_ready ? t('Ready', '已就绪') : t('Not set up', '未开通')} sub={data.user?.seller_ready ? t('Payout details', '打款资料') : t('Add your payout details first.', '请先填写打款资料。')} />
+        <Stat to="/console/earnings" label={t('Payouts', '提现')} value={data.user?.seller_ready ? t('Profile added', '已填写资料') : t('Not set up', '未设置')} sub={data.user?.seller_ready ? t('Manage under Sales', '前往销售页管理') : t('Needed to withdraw earnings', '提现收益时需要')} />
       </div>
 
       {/* Projects grid */}
@@ -379,7 +379,7 @@ export const ConsoleSkeleton = ({ nag, name }: { nag?: boolean; name?: string })
       <Stat label={t('Plays', '游玩次数')} value={<SkT w={56} />} sub={<><SkT w={24} /> {t('minutes played', '分钟游玩时长')}</>} />
       <Stat label={t('Game sales', '游戏销量')} value={<SkT w={30} />} sub={<><SkT w={48} /> {t('earned', '累计收益')}</>} />
       <Stat label={t('Skill sales', '技能销量')} value={<SkT w={30} />} sub={<><SkT w={48} /> {t('earned', '累计收益')}</>} />
-      <Stat label={t('Selling', '销售')} value={<SkT w={70} />} sub={<SkT w={90} />} />
+      <Stat label={t('Payouts', '提现')} value={<SkT w={70} />} sub={<SkT w={90} />} />
     </div>
     <section className="ap-sec">
       <header><h2>{t('Your games', '你的游戏')}</h2></header>

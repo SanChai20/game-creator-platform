@@ -7087,5 +7087,14 @@
   "Why another attempt is allowed": "追加試行を許可する理由",
   "Allow another attempt": "追加試行を許可",
   "Identity check required": "本人確認が必要です",
-  "Complete your tax form first. Once it is on file, you can confirm your identity here before linking a payout account.": "まず税務書類を完了してください。登録が完了すると、受取口座を紐づける前にここで本人確認を行えます。"
+  "Complete your tax form first. Once it is on file, you can confirm your identity here before linking a payout account.": "まず税務書類を完了してください。登録が完了すると、受取口座を紐づける前にここで本人確認を行えます。",
+  "This account is suspended, so its games and build skills cannot be sold.": "このアカウントは停止されているため、ゲームとビルドスキルは販売できません。",
+  "Your games and build skills cannot be sold on this platform. Contact the platform if you think this is wrong.": "あなたのゲームとビルドスキルはこのプラットフォームで販売できません。誤りだと思われる場合はプラットフォームにご連絡ください。",
+  "Your payout account changed. Ask for a new withdrawal.": "受取口座が変更されました。新しい出金を申請してください。",
+  "Profile added": "情報登録済み",
+  "Manage under Sales": "「販売」で管理",
+  "Needed to withdraw earnings": "収益の出金時に必要",
+  "Publish free, or set a price and sell right away. Players buy from the platform, your earnings accumulate under Sales, and you add your payout details, tax form, identity check and payout account when you are ready to withdraw.": "無料で公開することも、価格を設定してすぐに販売することもできます。プレイヤーはプラットフォームから購入し、収益は「販売」に積み上がります。出金の準備ができたときに支払い情報、税務書類、本人確認、受取口座を登録してください。",
+  "You can price and sell games right away; your earnings accumulate here. Add your payout details, complete your tax form and identity check, and link a payout account when you are ready to withdraw.": "ゲームに価格を設定してすぐに販売でき、収益はここに積み上がります。出金の準備ができたら、支払い情報を登録し、税務書類と本人確認を完了して受取口座を紐づけてください。",
+  "You can set a price and sell right away. Your earnings accumulate under Sales; add your payout details, tax form, identity check and payout account when you are ready to withdraw.": "価格を設定してすぐに販売できます。収益は「販売」に積み上がります。出金の準備ができたら、支払い情報、税務書類、本人確認、受取口座を登録してください。"
 }

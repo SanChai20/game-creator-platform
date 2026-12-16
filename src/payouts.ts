@@ -260,8 +260,8 @@ export async function reviewProfile(
     if (!passed) throw new AppError(409, 'Identity can only be approved by a passed identity check.', 'identity_check_required');
   }
   const identityPassed = nextIdentity === 'approved' && (isFixture || cur.tier2_status === 'approved');
-  // Rejecting tax (including marking a payee ineligible) sets eligibility='rejected', stopping sales (audit R04/E07);
-  // rejecting only identity holds payouts/binding without stopping sales (sanchai, 2026-12-14).
+  // Rejecting tax (or marking a payee ineligible) sets eligibility='rejected', blocking payouts and payout-account binding
+  // without stopping sales; rejecting only identity likewise holds payouts/binding without stopping sales.
   const decision = identityPassed && r.tax === 'approved' ? 'approved' : r.tax === 'rejected' ? 'rejected' : 'pending';
   const nextTier2 = r.identity === 'rejected' ? 'rejected' : cur.tier2_status;
   await env.DB.prepare("UPDATE payout_profiles SET identity_status = ?1, tier2_status = ?2, tax_status = ?3, eligibility = ?4, eligibility_source = 'review', reviewed_by = ?5, reviewed_at = ?6, updated_at = ?6 WHERE user_id = ?7")
@@ -774,12 +774,24 @@ function quoteLimit(s: Partial<Pick<Settings, 'payout_fee_cap_percent'>>, p: { n
 }
 
 /** Step 2: the creator authorises the quote they saw. The amount is reserved at once (a 'payout' debit), guarded on it
- *  still being available. An expired quote is refreshed; one that now gives less than they saw waits for them again. */
-export async function authorizePayout(env: Env, userId: string, payoutId: string, api: WiseApi = wise(env), s?: GateSettings & Partial<Pick<Settings, 'payout_fee_cap_percent'>>, seen?: { quote?: string | null; receive?: number | null }) {
+ *  still being available and the creator still passing eligibility and payout gates. An expired quote is refreshed; one
+ *  that now gives less than they saw waits for them again. */
+export async function authorizePayout(env: Env, userId: string, payoutId: string, api: WiseApi = wise(env), s?: GateSettings & Partial<Pick<Settings, 'payout_fee_cap_percent' | 'payouts_enabled'>>, seen?: { quote?: string | null; receive?: number | null }) {
   const p = await env.DB.prepare("SELECT * FROM payouts WHERE id = ? AND user_id = ? AND status IN ('quoted', 'reauth')").bind(payoutId, userId).first<PayoutRow & { rate: number }>();
   if (!p) throw new AppError(404, 'No withdrawal waits for your authorisation.', 'not_found');
+  if (s?.payouts_enabled === false) throw new AppError(409, 'Withdrawals are not open yet.', 'payouts_off');
   await refreshHoldFree(env, userId);   // as in requestPayout: a return booked before a stop frees no held sale
   const t = now();
+  const prof = await profileOf(env, userId), e = eligible(env, prof, { final: !!p.final });
+  if (!e.ok) throw new AppError(409, 'Your payout checks are not complete yet.', e.reason);
+  if ((prof as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
+  if (!prof!.wise_recipient_id || !prof!.recipient_verified_at) throw new AppError(409, 'Link your payout account first.', 'recipient_required');
+  if (prof!.wise_recipient_id !== p.recipient_id) throw new AppError(409, 'Your payout account changed. Ask for a new withdrawal.', 'recipient_changed');
+  if (prof!.sanctions_status === 'review' || prof!.sanctions_status === 'blocked') throw new AppError(409, GATE_TEXT.sanctions_review, 'sanctions_review');
+  if (s) {
+    const gate = await payoutGate(env, s, prof!, t);
+    if (gate) throw new AppError(409, GATE_TEXT[gate.reason] || 'Your payout checks are not complete yet.', gate.reason);
+  }
   // The creator authorises the amount they were shown (risk review v1, P0-07): a new, lower amount waits for its own
   // confirmation, and sending the earlier request again never authorises it. When the caller says what was shown (the
   // quote's reference or the amount to receive), it must be the quote stored now; a refreshed quote ('reauth') always

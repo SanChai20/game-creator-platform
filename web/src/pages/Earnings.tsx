@@ -755,7 +755,7 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
             {prof && String(prof.currency || '').toUpperCase() === 'CNY' && ['retry', 'blocked', 'fallback'].includes(prof.verification_status) && (
               <Notice tone="warn">{t('Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.', '支付宝未能确认你的姓名。重新填写支付宝信息前，请在支付宝 App 里确认账户上的姓名与 {name} 完全一致：拼音，姓与名之间有空格。姓名不一致的付款会被拒收并退回。', { name: prof.legal_name })}</Notice>
             )}
-            {!prof && <Notice tone="warn">{t('Add your payout details before you set a price. Players pay the platform, and you withdraw your share to your own payout account.', '设置价格前，请先填写打款资料。玩家向平台付款，你的分成可提现到你本人的收款账户。')}</Notice>}
+            {!prof && <Notice tone="info">{t('You can price and sell games right away; your earnings accumulate here. Add your payout details, complete your tax form and identity check, and link a payout account when you are ready to withdraw.', '你可以立即为游戏定价并出售，收益会累积在这里。准备提现时，再填写收款资料、完成税表和身份核验，并绑定收款账户即可。')}</Notice>}
             {data.commission_change && <Notice>{t('From {date}, new orders use a platform commission of {cut}% ({open}% for games that share their build skill for free, {skill}% on build skill sales). Orders before then, and the earnings you have, keep their rate.', '自 {date} 起，新订单的平台抽成为 {cut}%（免费分享构建技能的游戏为 {open}%，构建技能销售为 {skill}%）。此前的订单及你已有的收益保持原费率。', { date: data.commission_change.on, cut: data.commission_change.cut, open: data.commission_change.open, skill: data.commission_change.skill })}</Notice>}
             {prof?.recipient_usable_at > Date.now() && <Notice tone="warn">{t('Your payout account was changed. For your safety, withdrawals use it from {time}.', '你的收款账户已变更。为了你的安全，自 {time} 起才会用于提现。', { time: dateTime(prof.recipient_usable_at) })}</Notice>}
             {open?.status === 'reauth' && open.action_due_at ? <Notice tone="warn">{t('The exchange rate moved, so this withdrawal would now arrive as less than you authorised. Authorise the new amount by {time}, or it is cancelled and its amount returns to your available earnings.', '汇率变动后，这笔提现的到账金额将低于你授权的金额。请在 {time} 前授权新金额，否则提现将被取消，金额退回你的可提现收益。', { time: dateTime(open.action_due_at) })}</Notice> : null}
@@ -826,7 +826,6 @@ export function Earnings() {
 
       <PayoutChangesCard onChanged={changed} />
       <EarningsPanel data={data} onChanged={changed} />
-      {!data.profile && data.seller?.priced_items > 0 && <Notice tone="warn">{t('You have priced games or skills. Players cannot buy them until you add your payout details.', '你有已定价的游戏或技能。在你填写打款资料之前，玩家无法购买。')}</Notice>}
 
       <div className="ap-stats">
         <Stat label={t('Game sales', '游戏销量')} value={num(g.n || 0)} sub={`${gbp(g.gross || 0)} ${t('paid by buyers', '买家支付')}`} />

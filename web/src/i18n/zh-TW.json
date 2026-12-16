@@ -7108,5 +7108,14 @@
   "Why another attempt is allowed": "允許額外驗證的原因",
   "Allow another attempt": "允許再驗證一次",
   "Identity check required": "需要完成身分驗證",
-  "Complete your tax form first. Once it is on file, you can confirm your identity here before linking a payout account.": "請先完成稅務表。稅務表登記完成後，你即可在此進行身分驗證，然後綁定收款帳戶。"
+  "Complete your tax form first. Once it is on file, you can confirm your identity here before linking a payout account.": "請先完成稅務表。稅務表登記完成後，你即可在此進行身分驗證，然後綁定收款帳戶。",
+  "This account is suspended, so its games and build skills cannot be sold.": "此帳戶已停用，其遊戲和建構技能無法出售。",
+  "Your games and build skills cannot be sold on this platform. Contact the platform if you think this is wrong.": "你的遊戲和建構技能無法在此平台出售。如認為有誤，請聯絡平台。",
+  "Your payout account changed. Ask for a new withdrawal.": "你的收款帳戶已變更，請重新申請提現。",
+  "Profile added": "已填寫資料",
+  "Manage under Sales": "前往銷售頁管理",
+  "Needed to withdraw earnings": "提現收益時需要",
+  "Publish free, or set a price and sell right away. Players buy from the platform, your earnings accumulate under Sales, and you add your payout details, tax form, identity check and payout account when you are ready to withdraw.": "可以免費發布，也可以立即定價並出售。玩家向平台購買，收益會累積在「銷售」頁；準備提現時，再填寫收款資料、完成稅表與身分驗證並綁定收款帳戶即可。",
+  "You can price and sell games right away; your earnings accumulate here. Add your payout details, complete your tax form and identity check, and link a payout account when you are ready to withdraw.": "你可以立即為遊戲定價並出售，收益會累積在這裡。準備提現時，再填寫收款資料、完成稅表和身分驗證，並綁定收款帳戶即可。",
+  "You can set a price and sell right away. Your earnings accumulate under Sales; add your payout details, tax form, identity check and payout account when you are ready to withdraw.": "你可以立即定價並出售。你的收益會累積在「銷售」頁；準備提現時再填寫收款資料、完成稅表與身分驗證並綁定收款帳戶即可。"
 }

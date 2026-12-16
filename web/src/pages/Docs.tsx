@@ -258,7 +258,7 @@ export function Docs() {
             t('The console and Workbench use a one-time license. Choose {term} for {len} or {life} for lifetime access.', '控制台和工作台使用一次性许可。{term} 有效 {len}，{life} 永久有效。', { term: price(s.license_term_cents), len: termLength(s.license_term_days), life: price(s.license_lifetime_cents) }),
             releaseTerms(s),
             ...(s.paid_games_enabled ? [
-              t('Publish free, or set a price. To sell, add your payout details under Sales: players buy from the platform, and you withdraw your share of each sale to your own payout account.', '可以免费发布，也可以自行定价。要出售游戏，请在“销售”页填写打款资料：玩家向平台购买，你在每笔销售中的分成可提现到你本人的收款账户。'),
+              t('Publish free, or set a price and sell right away. Players buy from the platform, your earnings accumulate under Sales, and you add your payout details, tax form, identity check and payout account when you are ready to withdraw.', '可以免费发布，也可以立即定价并出售。玩家向平台购买，收益会累积在“销售”页；准备提现时，再填写收款资料、完成税表与身份核验并绑定收款账户即可。'),
               gameCommission(s),
               ...(s.sales_enabled ? [t('Run a limited-time sale for up to {days} days, at least {pct}% off. The store shows the regular price struck through.', '可举办最长 {days} 天、至少 {pct}% 折扣的限时特价。商店会显示被划掉的原价。', { days: Number(s.sale_max_days ?? 30), pct: Number(s.sale_min_percent_off ?? 10) })] : []),
               ...(Number(s.refund_window_hours ?? 24) > 0 ? [t('Buyers can refund a game themselves within {hours} hours if they played it for less than {minutes} minutes. A refund takes back your share of that sale.', '买家在 {hours} 小时内且游玩不足 {minutes} 分钟时，可自行为游戏退款。退款会扣回你在该笔销售中的分成。', { hours: Number(s.refund_window_hours ?? 24), minutes: Number(s.refund_max_play_minutes ?? 15) })] : []),
