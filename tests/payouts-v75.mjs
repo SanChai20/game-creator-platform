@@ -1363,7 +1363,7 @@ test('free-game & individual payout gating: creators without payout profile can 
   env.DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_free', 'free@indie.test', 'Free Indie', '', 'user', 'active', 0)");
   env.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, skill_price_cents, created_at, updated_at) VALUES ('g_free', 'u_free', 'free-game', 'Free Game', 'draft', 0, 0, 0, 0)");
 
-  // Zero payout profile: free game updates (price_cents = 0) and pricing (> 0) both work without payout/KYC/tax details (#655)
+  // Zero payout profile and no creator license: free game updates (price_cents = 0) work; setting a paid price requires a creator license (#658)
   assert.equal(prof(env, 'u_free'), undefined);
   await updateProjectMeta(env, await getProject(env, 'g_free'), { title: 'Free Indie Game', price_cents: 0 });
   const freeProj = await getProject(env, 'g_free');
@@ -1371,6 +1371,10 @@ test('free-game & individual payout gating: creators without payout profile can 
   assert.equal(freeProj.price_cents, 0);
   assert.equal(freeProj.skill_price_cents, 0);
   assert.equal(await sellerBlock(env, 'u_free'), null);
+  await assert.rejects(updateProjectMeta(env, freeProj, { price_cents: 499 }), (e) => e.code === 'license_required');
+
+  // With a creator license and still zero payout profile: setting a paid price (> 0) works without payout/KYC/tax details (#655)
+  env.DB.sql.exec("UPDATE users SET creator = 1 WHERE id = 'u_free'");
   await updateProjectMeta(env, freeProj, { price_cents: 499 });
   assert.equal((await getProject(env, 'g_free')).price_cents, 499);
 

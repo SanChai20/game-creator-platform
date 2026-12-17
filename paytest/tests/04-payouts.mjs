@@ -202,17 +202,17 @@ check(S, 'H1 a sale refunded after the authorisation: the withdrawal no longer s
 
 // payouts switched off
 const c3 = await creator(2); await linked(c3, 2);
-const q5 = (await request(c3, MIN)).json?.quote; await authorize(c3, q5.id);
 // From here to H11 the suite holds the payouts lease and hands it to each of its own runs (as 08 does), so the scheduled
-// run (every minute) cannot fund the staged withdrawal between two steps (it did once, between H2 and H3)
+// run (every minute) cannot fund or create a transfer for the staged withdrawal between steps (or during H2's 16s settings wait)
 const HL = 'paytest-04-h-' + rid(4);
 const takeLease = async () => { for (let i = 0; i < 90; i++) { if ((await t('POST', 'lease', { action: 'take', holder: HL, ms: 300000 })).json?.held) return; await sleep(2000); } throw new Error('could not take the payouts lease in 3 minutes'); };
 const hrun = async () => { await takeLease(); return (await t('POST', 'job', { job: 'payouts', unhold: HL, rehold: { holder: HL, ms: 300000 } })).json?.result; };
+await takeLease();
+const q5 = (await request(c3, MIN)).json?.quote; await authorize(c3, q5.id);
 await setting({ payouts_enabled: false });
 try {
-  const off = await request(c0, MIN), r5 = await run(), p5 = await payout(q5.id);
+  const off = await request(c0, MIN), r5 = await hrun(), p5 = await payout(q5.id);
   check(S, 'H2 with payouts switched off, new requests are refused and the run sends nothing', off.status === 409 && off.json?.code === 'payouts_off' && p5.status === 'authorized' && !p5.wise_transfer_id, { request: [off.status, off.json?.code], run: r5, status: p5.status });
-  await takeLease();
 } finally {
   await setting({ payouts_enabled: true });
 }

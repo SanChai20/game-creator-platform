@@ -1295,10 +1295,12 @@ function withholdingChanged(prof: PayoutProfile, p: PayoutRow, s: Partial<Pick<S
 /**
  * Checks whether an unfunded Wise transfer would deliver less than the creator authorised. On an unfunded sourceAmount
  * quote, Wise's POST /v1/transfers provisionally computes targetValue using BANK_TRANSFER's higher fee until BALANCE
- * payment funds it; reading the quote's BALANCE paymentOption via getQuote checks the real delivery amount while also
- * refusing cross-currency quotes whose rate is FLOATING or past rateExpirationTime (docs.wise.com: after
- * rateExpirationTime the rate floats, so min_receipt is no longer guaranteed). Falls back to tr.targetValue when
- * getQuote is absent (mockWise) or returns a non-transient error.
+ * payment funds it; reading the quote's BALANCE paymentOption via getQuote checks Wise's live delivery amount (Wise
+ * sandbox verified: Wise live-reprices GET /v3/profiles/{id}/quotes/{id} both for natively-FLOATING corridors like TRY
+ * and for FIXED quotes that degraded to FLOATING after rateExpirationTime). Also refuses EXPIRED/CANCELLED quotes,
+ * cross-currency FIXED quotes whose rateExpirationTime has already passed, and aged (>12h past quote_expires_at)
+ * cross-currency quotes that have degraded to FLOATING. Falls back to tr.targetValue when getQuote is absent
+ * (mockWise) or returns a non-transient error.
  */
 async function transferBelowAuthorized(api: WiseApi, p: PayoutRow, tr: WiseTransfer): Promise<boolean> {
   const min = p.min_receipt || 0;
@@ -1307,10 +1309,14 @@ async function transferBelowAuthorized(api: WiseApi, p: PayoutRow, tr: WiseTrans
     const q = await api.getQuote(p.quote_id).catch((err) => { if (err instanceof WiseUnknown) throw err; return null; });
     if (q) {
       if (q.targetAmount < min) return true;
+      const st = q.status ? q.status.toUpperCase() : '';
+      if (st === 'EXPIRED' || st === 'CANCELLED') return true;
       const cross = String(q.sourceCurrency || CURRENCY).toUpperCase() !== String(q.targetCurrency || p.target_currency || CURRENCY).toUpperCase();
       if (cross) {
-        if (q.rateType && q.rateType.toUpperCase() === 'FLOATING') return true;
-        if (q.rateExpiresAt != null && Number.isFinite(q.rateExpiresAt) && q.rateExpiresAt <= now()) return true;
+        const rt = q.rateType ? q.rateType.toUpperCase() : '';
+        if (rt !== 'FLOATING' && q.rateExpiresAt != null && Number.isFinite(q.rateExpiresAt) && q.rateExpiresAt <= now()) return true;
+        const ref = p.quote_expires_at || p.authorized_at || 0;
+        if (rt === 'FLOATING' && ref > 0 && now() > ref + 12 * 3600000) return true;
       }
       return false;
     }

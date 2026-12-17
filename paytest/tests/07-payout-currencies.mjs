@@ -148,11 +148,14 @@ async function prepare(cur) {
   const opt = (wq?.paymentOptions || []).find((o) => o.payIn === 'BALANCE' && (!wq.payOut || o.payOut === wq.payOut) && !o.disabled) || (wq?.paymentOptions || []).find((o) => o.payIn === 'BALANCE');
   const feeCap = Math.ceil(MIN * CAP / 100) + 100;
   x.quote = quote; x.po = po;
+  const rateOk = wq?.rateType === 'FLOATING'
+    ? Number(wq.rate) > 0 && Math.abs(Number(wq.rate) - po.rate) / po.rate < 0.02
+    : Number(wq.rate) === po.rate;
   check(S, `${cur} 3 quote: the creator's whole ${MIN}p is converted to ${cur}, Wise's fee is added on top of what leaves the GBP balance, and the numbers are Wise's own`,
     q.status === 200 && quote.status === 'quoted' && quote.receive_currency === cur && quote.amount_pence === MIN && quote.net_pence === MIN && quote.estimated_receipt > 0 && !!po
       && po.source_debit_pence - po.wise_fee_pence >= MIN && po.source_debit_pence - po.wise_fee_pence <= MIN + 2 && po.wise_fee_pence <= feeCap
-      && !!opt && Math.round(opt.sourceAmount * 100) === po.source_debit_pence && Math.round(opt.fee.total * 100) === po.wise_fee_pence && Number(wq.rate) === po.rate,
-    q.status === 200 ? { debit: po?.source_debit_pence, wise_fee: po?.wise_fee_pence, converted: po ? po.source_debit_pence - po.wise_fee_pence : null, rate: po?.rate, receives: quote.estimated_receipt, wise_target: opt?.targetAmount, pay_out: wq?.payOut, fee_cap: feeCap } : { status: q.status, code: q.json?.code, error: q.text.slice(0, 200) });
+      && !!opt && Math.round(opt.sourceAmount * 100) === po.source_debit_pence && Math.round(opt.fee.total * 100) === po.wise_fee_pence && rateOk,
+    q.status === 200 ? { debit: po?.source_debit_pence, wise_fee: po?.wise_fee_pence, converted: po ? po.source_debit_pence - po.wise_fee_pence : null, rate: po?.rate, wise_rate: Number(wq?.rate), rate_type: wq?.rateType, receives: quote.estimated_receipt, wise_target: opt?.targetAmount, pay_out: wq?.payOut, fee_cap: feeCap } : { status: q.status, code: q.json?.code, error: q.text.slice(0, 200) });
   if (q.status !== 200 || !po) return x;
   // 4. the authorisation
   const a = await cr.post(`/api/console/payouts/${quote.id}/authorize`, {});
@@ -188,7 +191,8 @@ let debits = 0; const early = [];
 for (const r of ready) {
   const S = r.cur, cur = r.cur, p = await payout(r.po.id);
   r.po = p;
-  const tr = p.wise_transfer_id ? (await wise('GET', '/v1/transfers/' + p.wise_transfer_id)).json : null;
+  let tr = p.wise_transfer_id ? (await wise('GET', '/v1/transfers/' + p.wise_transfer_id)).json : null;
+  for (let i = 0; p.funded_at && tr?.status === 'incoming_payment_waiting' && i < 6; i++) { await sleep(1000); tr = (await wise('GET', '/v1/transfers/' + p.wise_transfer_id)).json; }
   const j = (await journal(p.id)).filter((y) => y.kind === 'payout_funded');
   const fee = p.source_debit_pence - p.net_pence;
   const ok = p.status === 'funding' && !!p.funded_at && !!tr && tr.targetCurrency === cur && tr.sourceCurrency === 'GBP' && Math.round(tr.sourceValue * 100) === p.source_debit_pence - p.wise_fee_pence
@@ -222,7 +226,7 @@ for (let i = 0; i < 14; i++) {
   let open = 0;
   for (const r of funded) {
     const tr = await wiseOf(r), p = await payout(r.po.id);
-    if (tr.status === 'bounced_back' && !r.sim_refund) r.sim_refund = (await wise('GET', `/v1/simulation/transfers/${r.po.wise_transfer_id}/funds_refunded`)).status;
+    if (tr.status === 'bounced_back' && r.sim_refund !== 200) r.sim_refund = (await wise('GET', `/v1/simulation/transfers/${r.po.wise_transfer_id}/funds_refunded`)).status;
     const settled = (p.status === 'sent' && tr.status === 'outgoing_payment_sent' && i >= 3) || p.status === 'returned' || (tr.status === 'processing' && r.sim_funds_converted !== 200);
     if (!settled) open++;
   }

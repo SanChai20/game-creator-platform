@@ -48,8 +48,8 @@ export interface WiseApi {
   readonly mode: 'live' | 'sandbox' | 'mock';
   /** an authenticated quote funded from the GBP balance; exactly one of sourcePence / targetMinor */
   quote(a: { target: string; sourcePence?: number; targetMinor?: number; recipientId?: string }): Promise<WiseQuote>;
-  /** reads an existing quote back (its BALANCE paymentOption delivery, rateType and rateExpirationTime), if supported */
-  getQuote?(quoteId: string): Promise<WiseQuote & { rateType?: string; rateExpiresAt?: number | null }>;
+  /** reads an existing quote back (its BALANCE paymentOption delivery, status, rateType and rateExpirationTime), if supported */
+  getQuote?(quoteId: string): Promise<WiseQuote & { rateType?: string; rateExpiresAt?: number | null; status?: string }>;
   /** the account types and fields Wise needs to pay this quote; with values, asked again after a refreshing field changed */
   requirements(quoteId: string, current?: { type: string; holder: string; details: Record<string, unknown> }): Promise<WiseAccountType[]>;
   /** creates the recipient; the details pass straight through and are never kept. Field errors throw WiseFieldError. */
@@ -374,6 +374,7 @@ export function wise(env: Env): WiseApi {
       const rateExp = q?.rateExpirationTime ? Date.parse(String(q.rateExpirationTime)) : NaN;
       return {
         ...toQuote(q),
+        status: q?.status ? String(q.status) : undefined,
         rateType: q?.rateType ? String(q.rateType) : undefined,
         rateExpiresAt: Number.isFinite(rateExp) ? rateExp : null,
       };
