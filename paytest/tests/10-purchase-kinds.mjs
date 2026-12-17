@@ -314,7 +314,7 @@ check(S, 'LC2 the lifetime license paid, its paid session delivered five times a
   { answers: lw.map((x) => x.status), payments: lpay.map((x) => [x.status, x.plan, x.amount_cents]), user: lu });
 const lp2 = await pay(small);
 const lr2 = await waitFor(async () => { const l = await refundsOf(lp2.payment_intent); return l.length ? l : null; }, 30000, 2000) || [];
-const lpay2 = await sql("SELECT status, plan, amount_cents FROM payments WHERE user_id = ? AND kind = 'creator_fee' ORDER BY created_at", [lb.id]);
+const lpay2 = await waitFor(async () => { const rows = await sql("SELECT status, plan, amount_cents FROM payments WHERE user_id = ? AND kind = 'creator_fee' ORDER BY created_at", [lb.id]); return rows.some((x) => x.status === 'refunded') ? rows : null; }, 30000, 2000) || await sql("SELECT status, plan, amount_cents FROM payments WHERE user_id = ? AND kind = 'creator_fee' ORDER BY created_at", [lb.id]);
 check(S, 'LC3 the term checkout paid afterwards: the account already holds a license, so the payment is refunded in full (1000, reason duplicate) and kept as a refunded payment; the lifetime license stands',
   lp2.paid && lr2.length === 1 && lr2[0].amount === 1000 && lr2[0].reason === 'duplicate' && lpay2.filter((x) => x.status === 'paid').length === 1 && lpay2.some((x) => x.status === 'refunded' && x.amount_cents === 1000) && (await sql('SELECT creator_plan FROM users WHERE id = ?', [lb.id]))[0].creator_plan === 'lifetime',
   { stripe: lr2.map((x) => [x.amount, x.status, x.reason]), payments: lpay2.map((x) => [x.status, x.plan, x.amount_cents]) });

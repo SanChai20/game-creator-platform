@@ -90,9 +90,15 @@ async function prepare(cur) {
   if (req.status === 200) check(S, `${cur} 1b (F9) the form for ${cur} offers no "email" recipient type`, !types.some((y) => String(y.type).toLowerCase() === 'email'), { types: types.map((y) => y.type) });
   if (!ty) return x;
   if (cur === 'CNY') {
-    // Wise refuses Chinese characters in the holder name; the platform asks for Pinyin before anything reaches Wise
+    // Wise refuses Chinese characters in the holder name; non-Latin is refused first (409 latin_legal_name) and a
+    // single-word Latin name without surname/given-name space is refused with the Pinyin hint (400 alipay_pinyin_name)
+    const beforeName = (await sql('SELECT legal_name FROM payout_profiles WHERE user_id = ?', [cr.id]))[0]?.legal_name;
     const zh = await cr.put('/api/console/payout-profile', { legal_name: '张三', entity: 'individual', country: 'CN', tax_form: 'W-8BEN', currency: 'CNY', confirm: true, accept: true });
-    check(S, 'CNY 1c a payee name in Chinese characters is refused with the Pinyin hint; the profile keeps its Pinyin name', zh.status === 400 && zh.json?.code === 'alipay_pinyin_name', { status: zh.status, code: zh.json?.code });
+    const one = await cr.put('/api/console/payout-profile', { legal_name: 'Zhangsan', entity: 'individual', country: 'CN', tax_form: 'W-8BEN', currency: 'CNY', confirm: true, accept: true });
+    const afterName = (await sql('SELECT legal_name FROM payout_profiles WHERE user_id = ?', [cr.id]))[0]?.legal_name;
+    check(S, 'CNY 1c a payee name in Chinese characters is refused (409 latin_legal_name) and a single-word Latin name is refused with the Pinyin hint (400 alipay_pinyin_name); the profile keeps its Pinyin name',
+      zh.status === 409 && zh.json?.code === 'latin_legal_name' && one.status === 400 && one.json?.code === 'alipay_pinyin_name' && !!beforeName && afterName === beforeName,
+      { zh: [zh.status, zh.json?.code], one: [one.status, one.json?.code], beforeName, afterName });
   }
   // Filled in the way the form is: only the fields Wise asks for are typed; after a field that changes the form (the
   // recipient type, a country, a bank) the requirements are asked again with the values so far, and any field that
@@ -135,7 +141,8 @@ async function prepare(cur) {
   // 3. the quote
   const q = await cr.post('/api/console/payouts', { amount_pence: MIN });
   const quote = q.json?.quote || {}, po = quote.id ? await payout(quote.id) : null;
-  const wq = po ? (await wise('GET', `/v3/profiles/${PROFILE}/quotes/${po.quote_id}`)).json : null;
+  let wq = po ? (await wise('GET', `/v3/profiles/${PROFILE}/quotes/${po.quote_id}`)).json : null;
+  if (po && !Array.isArray(wq?.paymentOptions)) { await sleep(1000); wq = (await wise('GET', `/v3/profiles/${PROFILE}/quotes/${po.quote_id}`)).json; }
   const opt = (wq?.paymentOptions || []).find((o) => o.payIn === 'BALANCE' && (!wq.payOut || o.payOut === wq.payOut) && !o.disabled) || (wq?.paymentOptions || []).find((o) => o.payIn === 'BALANCE');
   const feeCap = Math.ceil(MIN * CAP / 100) + 100;
   x.quote = quote; x.po = po;
@@ -168,11 +175,11 @@ note('Currencies', `prepared ${rows.length} currencies, ${ready.length} authoris
 // only those funded after the balance is read count against its fall
 const tBefore = Date.now(), before = await gbpAtWise();
 const runs = [];
-for (let i = 0; i < 12; i++) {
+for (let i = 0; i < 24; i++) {
   runs.push(await run());
   const open = (await Promise.all(ready.map((r) => payout(r.po.id)))).filter((p) => p.status === 'authorized' || (p.status === 'funding' && !p.funded_at));
   if (!open.length) break;
-  await sleep(3000);
+  await sleep(4000);
 }
 note('Currencies', 'runs: ' + JSON.stringify(runs).slice(0, 900));
 let debits = 0; const early = [];

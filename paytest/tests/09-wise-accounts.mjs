@@ -220,12 +220,17 @@ try {
       const c = await creator(0); made.push(c);
       const b1 = await bindv(c, 'verify:ACCOUNT_EXISTENCE:SUCCESS'), p1 = await prof(c.id);
       check(S, 'NA6 ACCOUNT_EXISTENCE SUCCESS (an existence check alone, on a bank account): the fallback check', b1.ok && p1.verification_status === 'fallback' && p1.verification_type === 'ACCOUNT_EXISTENCE', vs(p1));
-      // #525 (F14): the same account linked again in "fallback" is not checked again; NA6b now runs on a second creator's
-      // first account (the first run staged it on the same account, and accepted payout_account_hold only because of F14)
-      const bs = await bindv(c, 'verify:ACCOUNT_EXISTENCE:FAILURE'), ps = await prof(c.id);
-      check(S, 'NA6c (F14) the same account linked again while it waits for the fallback check: nothing changes (still fallback, the type, the link time and the wait kept)',
+      // #525 (F14): the same account linked again in "fallback" with the same outcome is not checked again; NA6b runs on a
+      // second creator's first account.
+      const bs = await bindv(c, 'verify:ACCOUNT_EXISTENCE:SUCCESS'), ps = await prof(c.id);
+      check(S, 'NA6c (F14) the same account linked again with the same outcome while it waits for the fallback check: nothing changes (still fallback, the type, the link time and the wait kept)',
         bs.ok && ps.wise_recipient_id === p1.wise_recipient_id && ps.verification_status === 'fallback' && ps.verification_type === 'ACCOUNT_EXISTENCE' && ps.recipient_verified_at === p1.recipient_verified_at && ps.recipient_usable_at === p1.recipient_usable_at,
         { before: vs(p1), after: vs(ps) });
+      // #574 (R09 re-review): when Wise reports a changed outcome (SUCCESS -> FAILURE) for the same recipient, recheck runs
+      const bd = await bindv(c, 'verify:ACCOUNT_EXISTENCE:FAILURE'), pd = await prof(c.id), rd = await request(c), gd = await gateOf(c);
+      check(S, 'NA6d (R09) the same account linked again with a changed outcome (SUCCESS -> FAILURE): rechecked and transitioned to blocked (outcome FAILURE, recipient_invalid)',
+        bd.ok && pd.wise_recipient_id === p1.wise_recipient_id && pd.verification_status === 'blocked' && pd.verification_type === 'ACCOUNT_EXISTENCE' && pd.verification_outcome === 'FAILURE' && gd === 'recipient_invalid' && rd.status === 409 && rd.json?.code === 'recipient_invalid',
+        { before: vs(p1), after: vs(pd), gate: gd, request: [rd.status, rd.json?.code] });
       const c2 = await creator(0); made.push(c2);
       const b2 = await bindv(c2, 'verify:ACCOUNT_EXISTENCE:FAILURE'), p2 = await prof(c2.id), r = await request(c2), g = await gateOf(c2);
       check(S, 'NA6b ACCOUNT_EXISTENCE FAILURE (a second creator\'s first account): blocked, the account cannot be paid (recipient_invalid), a withdrawal is refused recipient_invalid', b2.ok && p2.verification_status === 'blocked' && g === 'recipient_invalid' && r.status === 409 && r.json?.code === 'recipient_invalid', { profile: vs(p2), gate: g, request: [r.status, r.json?.code] });

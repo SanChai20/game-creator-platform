@@ -1194,11 +1194,14 @@ async function recordSession(env: Env, session: any): Promise<string> {
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'game';
       const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
-      await env.DB.prepare(
-        "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?)",
-      )
-        .bind('pur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, sale.currency, sale.orderId, sale.buyerCountry)
-        .run();
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?)",
+        ).bind('pur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, sale.currency, sale.orderId, sale.buyerCountry),
+        ...(sale.orderId && sale.buyerCountry
+          ? [env.DB.prepare('UPDATE orders SET buyer_country = COALESCE(?, buyer_country) WHERE id = ?').bind(sale.buyerCountry, sale.orderId)]
+          : []),
+      ]);
       return 'duplicate_refunded';
     }
     if (m.coupon_id) await countDiscountUse(env.DB, m.coupon_id, m.user_id, session.id);
@@ -1222,10 +1225,10 @@ async function recordSession(env: Env, session: any): Promise<string> {
     if (m.recipient_id === p.owner_id) {
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
       const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
-      await env.DB.prepare(
-        "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?, ?)",
-      )
-        .bind(
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?, ?)",
+        ).bind(
           'pur_' + rid(20),
           m.recipient_id,
           p.id,
@@ -1239,8 +1242,11 @@ async function recordSession(env: Env, session: any): Promise<string> {
           sale.currency,
           sale.orderId,
           sale.buyerCountry,
-        )
-        .run();
+        ),
+        ...(sale.orderId && sale.buyerCountry
+          ? [env.DB.prepare('UPDATE orders SET buyer_country = COALESCE(?, buyer_country) WHERE id = ?').bind(sale.buyerCountry, sale.orderId)]
+          : []),
+      ]);
       return 'duplicate_refunded';
     }
     try {
@@ -1249,10 +1255,10 @@ async function recordSession(env: Env, session: any): Promise<string> {
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
       const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
-      await env.DB.prepare(
-        "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?, ?)",
-      )
-        .bind(
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?, ?)",
+        ).bind(
           'pur_' + rid(20),
           m.recipient_id,
           p.id,
@@ -1266,8 +1272,11 @@ async function recordSession(env: Env, session: any): Promise<string> {
           sale.currency,
           sale.orderId,
           sale.buyerCountry,
-        )
-        .run();
+        ),
+        ...(sale.orderId && sale.buyerCountry
+          ? [env.DB.prepare('UPDATE orders SET buyer_country = COALESCE(?, buyer_country) WHERE id = ?').bind(sale.buyerCountry, sale.orderId)]
+          : []),
+      ]);
       return 'duplicate_refunded';
     }
     const row = await env.DB.prepare('SELECT id, status FROM purchases WHERE provider_ref = ?')
@@ -1317,11 +1326,14 @@ async function recordSession(env: Env, session: any): Promise<string> {
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM skill_purchases WHERE provider_ref = ?').bind(session.id).first()) return 'skill';
       const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
-      await env.DB.prepare(
-        "INSERT OR IGNORE INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, ?, ?, ?)",
-      )
-        .bind('spur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, sale.currency, sale.orderId, sale.buyerCountry)
-        .run();
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT OR IGNORE INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, ?, ?, ?)",
+        ).bind('spur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, sale.currency, sale.orderId, sale.buyerCountry),
+        ...(sale.orderId && sale.buyerCountry
+          ? [env.DB.prepare('UPDATE orders SET buyer_country = COALESCE(?, buyer_country) WHERE id = ?').bind(sale.buyerCountry, sale.orderId)]
+          : []),
+      ]);
       return 'duplicate_refunded';
     }
     return 'skill';

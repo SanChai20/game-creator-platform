@@ -265,6 +265,7 @@ function faultyWise(env: Env, plan: Record<string, string>, log: string[], hooks
       const q = await real.quote(a);
       return f.startsWith('lower:') ? { ...q, targetAmount: Math.floor(q.targetAmount * (100 - Number(f.slice(6))) / 100) } : q;
     },
+    ...(real.getQuote ? { getQuote: (id) => real.getQuote!(id) } : {}),
     requirements: (q, c) => real.requirements(q, c),
     async createRecipient(a) {
       const f = take('createRecipient'), r = await real.createRecipient(a);
