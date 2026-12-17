@@ -262,6 +262,8 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
   const onLibrary = path === '/library' || path === '/purchases' || path === '/gifts' || path === '/clips';
   const playerAssistantOn = useApp()?.config?.settings?.player_assistant_enabled !== false;
 
+  const isCreator = !!(user?.makes_games || user?.creator || user?.team);
+
   const paletteItems = useMemo<PaletteItem[]>(() => [
     { id: 'p-browse', label: t('Browse all games', '浏览全部游戏'), meta: t('Page', '页面'), to: '/browse', icon: 'search', group: t('Go to', '前往') },
     { id: 'p-cats', label: t('Categories', '全部分类'), meta: t('Page', '页面'), to: '/categories', icon: 'grid', group: t('Go to', '前往') },
@@ -273,8 +275,8 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
     { id: 'p-tv', label: t('Big screen', '大屏模式'), meta: t('Page', '页面'), to: '/tv', icon: 'tv', group: t('Go to', '前往') },
     { id: 'p-dl', label: t('Get the app', '下载应用'), meta: t('Page', '页面'), to: '/download', icon: 'download', group: t('Go to', '前往') },
     { id: 'p-support', label: t('Help and support', '帮助与客服'), meta: t('Page', '页面'), to: '/support', icon: 'chat', group: t('Go to', '前往') },
-    { id: 'p-creator', label: t('Open HearthCade Creator', '前往创作站'), meta: t('Creator', '创作'), href: siteUrl('creator', user?.makes_games || user?.creator || user?.team ? '/console' : '/'), icon: 'wand', group: t('Go to', '前往') },
-  ], [user]);
+    { id: 'p-creator', label: t('Open HearthCade Creator', '前往创作站'), meta: t('Creator', '创作'), href: siteUrl('creator', !user ? '/' : isCreator ? '/console' : '/create'), icon: 'wand', group: t('Go to', '前往') },
+  ], [user, isCreator]);
 
   const initial = Array.from(user?.name || user?.email || 'U')[0].toUpperCase();
 
@@ -324,7 +326,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
                   <Link role="menuitem" to="/download"><Icon kind="download" />{t('Get the app', '下载应用')}</Link>
                   <Link role="menuitem" to="/tv"><Icon kind="tv" />{t('Big screen', '大屏模式')}</Link>
                   <hr />
-                  <a role="menuitem" href={siteUrl('creator', user.makes_games || user.creator || user.team ? '/console' : '/')}><Icon kind="wand" />{user.makes_games ? t('Creator Console', '创作者控制台') : t('Become a creator', '成为创作者')}</a>
+                  <a role="menuitem" href={siteUrl('creator', isCreator ? '/console' : '/create')}><Icon kind="wand" />{isCreator ? t('Creator Console', '创作者控制台') : t('Become a creator', '成为创作者')}</a>
                   <Link role="menuitem" to="/account"><Icon kind="gear" />{t('Account settings', '账户设置')}</Link>
                   <Link role="menuitem" to="/support"><Icon kind="chat" />{t('Help and support', '帮助与客服')}</Link>
                   <hr />
@@ -352,7 +354,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
           <Link to="/redeem">{t('Redeem a key', '兑换码')}</Link>
           <Link to="/support">{t('Help and support', '帮助与客服')}</Link>
           <Link to="/legal/terms">{t('Terms and privacy', '条款与隐私')}</Link>
-          <a href={siteUrl('creator', '/')}>{t('Become a creator', '成为创作者')}</a>
+          <a href={siteUrl('creator', user ? '/create' : '/')}>{t('Become a creator', '成为创作者')}</a>
           <InstallAppLink />
           <span>{linkOperator(t('© {year} {op}', '© {year} {op}', { year: new Date().getFullYear(), op: OPERATOR.name }))}</span>
         </footer>

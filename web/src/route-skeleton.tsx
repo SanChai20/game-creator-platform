@@ -95,7 +95,7 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
   }
   if (site === 'creator') {
     if (path === '/device') return null;
-    if (path === '/create' || (path === '/' && !(user?.creator || user?.team))) return <L from={Creators} to={(x) => <x.CreatorsSkeleton />} />;
+    if (path === '/create' || (path === '/' && !user)) return <L from={Creators} to={(x) => <x.CreatorsSkeleton />} />;
     if (path === '/docs') return <L from={DocsSkeleton} to={(x) => <x.DocsSkeleton />} />;
     if ((m = path.match(/^\/docs\/guide\/([a-z0-9-]{1,60})$/))) return <L from={DocsGuide} to={(x) => <x.DocsGuideSkeleton name={m![1]} />} />;
     if (/^\/settle\/[A-Za-z0-9_-]{20,100}$/.test(path)) return <L from={Settle} to={(x) => <x.SettleSkeleton />} />;

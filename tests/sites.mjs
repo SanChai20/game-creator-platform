@@ -442,6 +442,7 @@ describe('worker asset passthrough and SPA route completeness', () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const indexTs = readFileSync(resolve(root, 'src/index.ts'), 'utf8');
   const mainTsx = readFileSync(resolve(root, 'web/src/main.tsx'), 'utf8');
+  const routeSkeletonTsx = readFileSync(resolve(root, 'web/src/route-skeleton.tsx'), 'utf8');
 
   const extractRegex = (name) => {
     const m = indexTs.match(new RegExp(`const ${name}\\s*=\\s*(\\/[^;]+\\/[a-z]*);`));
@@ -519,6 +520,34 @@ describe('worker asset passthrough and SPA route completeness', () => {
       assert.ok(ADMIN_PATHS.test(r), `Expected ADMIN_PATHS to match ${r}`);
     }
     assert.equal(ADMIN_PATHS.test('/device'), false);
+  });
+
+  it('aligns creator root skeleton and PlayShell creator links with signed-in free-game routing', () => {
+    // Signed-in users on creator / redirect straight to /console (toConsole = isCreatorHome && !!user),
+    // so RouteSkeleton must only render CreatorsSkeleton on / for logged-out visitors (!user) and on /create.
+    assert.match(
+      routeSkeletonTsx,
+      /if \(path === '\/create' \|\| \(path === '\/' && !user\)\) return <L from=\{Creators\} to=\{\(x\) => <x\.CreatorsSkeleton \/>\} \/>;/,
+    );
+    assert.doesNotMatch(routeSkeletonTsx, /path === '\/' && !\(user\?\.creator \|\| user\?\.team\)/);
+
+    // PlayShell links must not send signed-in non-makers to creator '/' (which redirects to /console).
+    assert.doesNotMatch(
+      mainTsx,
+      /siteUrl\('creator',\s*user\??\.makes_games \|\| user\??\.creator \|\| user\??\.team \? '\/console' : '\/'\)/,
+    );
+    assert.match(
+      mainTsx,
+      /id:\s*'p-creator'[^}]*href:\s*siteUrl\('creator',\s*!user \? '\/' : isCreator \? '\/console' : '\/create'\)/,
+    );
+    assert.match(
+      mainTsx,
+      /href=\{siteUrl\('creator',\s*isCreator \? '\/console' : '\/create'\)\}/,
+    );
+    assert.match(
+      mainTsx,
+      /href=\{siteUrl\('creator',\s*user \? '\/create' : '\/'\)\}/,
+    );
   });
 });
 
