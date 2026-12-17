@@ -13,7 +13,8 @@ import { listingLangs } from './listing';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User } from './env';
 import { getProject, logEvent } from './projects';
 import { getSettings, type Settings } from './settings';
-import { ownsSkill, requireSeller, splitSkillSale } from './earnings';
+import { ownsSkill, requireSeller, sellerBlock, splitSkillSale } from './earnings';
+import { saleStopped } from './risk';
 import { buildImplementation } from './implementations';
 import { now, parseJson } from './util';
 import { resolveSiteOrigins } from './sites';
@@ -405,11 +406,10 @@ export async function storeList(env: Env, origin: string, user: User | null, q: 
   };
 }
 
-/** Whether a creator's paid items can be sold now: an active creator who has given their payout details (payments v5:
- *  the platform sells, and owes the creator their share). */
-async function sellerReady(env: Env, ownerId: string): Promise<boolean> {
-  const o = await env.DB.prepare('SELECT status, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = users.id) AS ready FROM users WHERE id = ?').bind(ownerId).first<{ status: string; ready: number }>();
-  return !!o && o.status === 'active' && !!o.ready;
+/** Whether a creator's paid items can be sold now: an active creator not barred by sanctions or a serious risk finding. */
+async function sellerReady(env: Env, p: Pick<Project, 'owner_id' | 'hidden_reason'>): Promise<boolean> {
+  if (saleStopped(p.hidden_reason, null)) return false;
+  return !(await sellerBlock(env, p.owner_id));
 }
 
 /** One game's skill: its listing, and its full content and SKILL.md in the requested platform language (default English). */
@@ -439,8 +439,8 @@ export async function storeItem(env: Env, origin: string, user: User | null, slu
     access: a.why, locked: !a.can,
     active_lang: activeLang,
     content: a.can ? activeBody : null, skill_md: md,
-    // for_sale: the creator's selling account takes payments now (a skill sale is charged on it, as a direct charge)
-    buy: a.can ? null : { price_cents: p.skill_price_cents, sign_in: !user, note: 'The full skill shows after purchase.', for_sale: await sellerReady(env, p.owner_id) },
+    // for_sale: whether the creator is allowed to sell now
+    buy: a.can ? null : { price_cents: p.skill_price_cents, sign_in: !user, note: 'The full skill shows after purchase.', for_sale: await sellerReady(env, p) },
     ...(user?.id === p.owner_id ? { yours: { sales: p.skill_sales, copies: p.skill_copies, views: p.skill_views, creator_receives_per_sale: p.skill_price_cents > 0 ? splitSkillSale(p.skill_price_cents, s).net : null } } : {}),
     never_shared: NO_CODE,
   };

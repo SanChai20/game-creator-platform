@@ -603,13 +603,37 @@ export async function sanctionsHits(env: Env, which: 'open' | 'all' = 'open') {
   return (await env.DB.prepare(`SELECT h.*, u.email, u.name AS user_name FROM sanctions_hits h LEFT JOIN users u ON u.id = h.user_id ${where} ORDER BY h.status = 'open' DESC, h.created_at DESC LIMIT 200`).all()).results;
 }
 
+/** Closes any open synthetic NAME/SCRIPT review hits once the payout account name check was decided in Admin > Payouts. */
+export async function clearNameReviewHits(env: Env, adminId: string, userId: string, note: string): Promise<void> {
+  const upd = await env.DB.prepare(
+    "UPDATE sanctions_hits SET status = 'cleared', reviewed_by = ?, reviewed_at = ?, note = ? WHERE user_id = ? AND list IN ('NAME', 'SCRIPT') AND status = 'open'"
+  ).bind(adminId, now(), String(note || 'Resolved in Payouts').slice(0, 500), userId).run();
+  if (upd.meta.changes) {
+    const status = await statusFrom(env, userId);
+    await env.DB.prepare('UPDATE payout_profiles SET sanctions_status = ? WHERE user_id = ?').bind(status, userId).run();
+  }
+}
+
 /** An admin's decision on a match: cleared (a different person: withdrawals go on) or confirmed (they stay held). */
 export async function reviewSanctionsHit(env: Env, adminId: string, hitId: string, decision: 'clear' | 'confirm', note: string): Promise<SanctionsStatus> {
-  if (!String(note || '').trim()) throw new AppError(400, 'Say what you checked.', 'note_required');
-  const h = await env.DB.prepare("SELECT user_id FROM sanctions_hits WHERE id = ? AND status IN ('open', 'logged', 'confirmed', 'cleared')").bind(hitId).first<{ user_id: string }>();
+  const cleanNote = String(note || '').trim();
+  if (!cleanNote) throw new AppError(400, 'Say what you checked.', 'note_required');
+  const h = await env.DB.prepare("SELECT user_id, list FROM sanctions_hits WHERE id = ? AND status IN ('open', 'logged', 'confirmed', 'cleared')").bind(hitId).first<{ user_id: string; list: string }>();
   if (!h) throw new AppError(404, 'No such match.', 'not_found');
-  await env.DB.prepare('UPDATE sanctions_hits SET status = ?, reviewed_by = ?, reviewed_at = ?, note = ? WHERE id = ?').bind(decision === 'clear' ? 'cleared' : 'confirmed', adminId, now(), String(note).slice(0, 500), hitId).run();
+  await env.DB.prepare('UPDATE sanctions_hits SET status = ?, reviewed_by = ?, reviewed_at = ?, note = ? WHERE id = ?').bind(decision === 'clear' ? 'cleared' : 'confirmed', adminId, now(), cleanNote.slice(0, 500), hitId).run();
   const status = await statusFrom(env, h.user_id);
-  await env.DB.prepare('UPDATE payout_profiles SET sanctions_status = ? WHERE user_id = ?').bind(status, h.user_id).run();
+  if (h.list === 'NAME' || h.list === 'SCRIPT') {
+    if (decision === 'clear') {
+      await env.DB.prepare(
+        "UPDATE payout_profiles SET sanctions_status = ?, name_check_status = CASE WHEN name_check_status IN ('mismatch', 'uncertain') THEN 'matched' ELSE name_check_status END, name_check_note = CASE WHEN name_check_status IN ('mismatch', 'uncertain') THEN ? ELSE name_check_note END WHERE user_id = ?"
+      ).bind(status, `Cleared by ${adminId}: ${cleanNote}`.slice(0, 200), h.user_id).run();
+    } else {
+      await env.DB.prepare(
+        "UPDATE payout_profiles SET sanctions_status = ?, name_check_status = 'mismatch', name_check_note = ?, verification_status = CASE WHEN verification_status = 'review' THEN 'blocked' ELSE verification_status END WHERE user_id = ?"
+      ).bind(status, `Confirmed mismatch by ${adminId}: ${cleanNote}`.slice(0, 200), h.user_id).run();
+    }
+  } else {
+    await env.DB.prepare('UPDATE payout_profiles SET sanctions_status = ? WHERE user_id = ?').bind(status, h.user_id).run();
+  }
   return status;
 }

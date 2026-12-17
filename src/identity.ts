@@ -99,15 +99,19 @@ export function checkView(c: IdentityCheck | null) {
 /** Starts a check for the creator (or offers again the one they started and have not finished). */
 export async function startCheck(env: Env, userId: string, o: { lang?: string; returnTo?: string } = {}): Promise<{ url: string; session_id: string; reused: boolean }> {
   if (!identityReady(env)) throw new AppError(503, 'Identity checks are not available yet.', 'identity_unavailable');
-  const p = await env.DB.prepare('SELECT legal_name, country, identity_status, tier2_status FROM payout_profiles WHERE user_id = ?').bind(userId)
-    .first<{ legal_name: string; country: string; identity_status: string; tier2_status: string }>();
+  const p = await env.DB.prepare('SELECT legal_name, country, identity_status, tier2_status, tax_status, tax_form_ref FROM payout_profiles WHERE user_id = ?').bind(userId)
+    .first<{ legal_name: string; country: string; identity_status: string; tier2_status: string; tax_status: string; tax_form_ref: string | null }>();
   if (!p) throw new AppError(409, 'Add your payout details first.', 'payout_profile_required');
+  if ((!p.tax_form_ref && p.tax_status !== 'approved') || p.tax_status === 'rejected') {
+    throw new AppError(409, 'Complete your tax form before verifying your identity.', 'tax_form_required');
+  }
   if (p.identity_status === 'approved' && p.tier2_status === 'approved') throw new AppError(409, 'Your identity is already confirmed.', 'identity_done');
   const last = await latestCheck(env, userId), t = now(), payee = payeeKey(p);
   if (last?.status === 'review' && last.payee === payee) throw new AppError(409, 'Your identity check is being reviewed. The result appears on your Earnings page.', 'identity_in_review');
   if (last?.status === 'started' && last.url && last.payee === payee && t - last.created_at < REUSE_MS) return { url: last.url, session_id: last.session_id, reused: true };
   const n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM identity_checks WHERE user_id = ? AND created_at > ?').bind(userId, t - 30 * 86400000).first<{ n: number }>())?.n || 0;
-  if (n >= CHECKS_PER_30_DAYS) throw new AppError(429, 'You have started several identity checks recently. Contact support and we will help.', 'identity_limit');
+  const bonus = (await env.DB.prepare('SELECT n FROM rate_limits WHERE k = ? AND reset_at > ?').bind('idv_retry:' + userId, t).first<{ n: number }>())?.n || 0;
+  if (n >= CHECKS_PER_30_DAYS + bonus) throw new AppError(429, 'You have started several identity checks recently. Contact support and we will help.', 'identity_limit');
   const s = await didit<{ session_id: string; url: string }>(env, 'POST', '/v3/session/', {
     workflow_id: env.DIDIT_WORKFLOW_ID,
     vendor_data: userId,
@@ -119,6 +123,22 @@ export async function startCheck(env: Env, userId: string, o: { lang?: string; r
     .bind(s.session_id, userId, s.url, payee, t, t).run();
   console.log(JSON.stringify({ event: 'identity_started', user: userId, session: s.session_id }));
   return { url: s.url, session_id: s.session_id, reused: false };
+}
+
+/** Grants one extra identity check attempt (valid for 30 days) for a creator who hit the self-service limit. */
+export async function grantIdentityRetry(env: Env, adminId: string, userId: string, note: string): Promise<{ extra_attempts: number }> {
+  const cleanNote = String(note || '').trim().slice(0, 300);
+  if (!cleanNote) throw new AppError(400, 'Add a short note explaining why another identity check is allowed.', 'note_required');
+  const exists = await env.DB.prepare('SELECT 1 FROM payout_profiles WHERE user_id = ?').bind(userId).first();
+  if (!exists) throw new AppError(404, 'This creator has no payout details.', 'not_found');
+  const t = now(), exp = t + 30 * 86400000;
+  const r = await env.DB.prepare(
+    `INSERT INTO rate_limits (k, n, reset_at) VALUES (?1, 1, ?2)
+     ON CONFLICT(k) DO UPDATE SET n = CASE WHEN reset_at < ?3 THEN 1 ELSE n + 1 END, reset_at = ?2
+     RETURNING n`
+  ).bind('idv_retry:' + userId, exp, t).first<{ n: number }>();
+  console.log(JSON.stringify({ event: 'identity_retry_granted', user: userId, by: adminId, extra: r?.n || 1, note: cleanNote }));
+  return { extra_attempts: r?.n || 1 };
 }
 
 /** The document's identity key: its issuing country and the person's national number, else the document number. */
@@ -186,6 +206,17 @@ export async function applyDecision(env: Env, d: any): Promise<{ status: CheckSt
     if (o) duplicate = o.user_id;
   }
   const banned = ref ? await env.DB.prepare("SELECT creator_id FROM risk_bans WHERE kind = 'identity' AND value = ?").bind(ref).first<{ creator_id: string }>() : null;
+  // anti-takeover guard: an account previously verified under another payee or another identity never auto-approves
+  const prior = await env.DB.prepare(
+    "SELECT payee, identity_ref FROM identity_checks WHERE user_id = ? AND status = 'approved' AND session_id != ? ORDER BY COALESCE(decided_at, updated_at) DESC, created_at DESC LIMIT 1"
+  ).bind(row.user_id, sid).first<{ payee: string | null; identity_ref: string | null }>();
+  const changedAfterApproval = prior && (
+    (prior.identity_ref && ref && prior.identity_ref !== ref)
+      ? 'a different identity was previously verified on this account'
+      : (prior.payee && prior.payee !== row.payee)
+        ? 'payee details changed after a previous identity verification'
+        : null
+  );
 
   if (status === 'approved') {
     reason = !prof ? 'no payout details'
@@ -193,6 +224,7 @@ export async function applyDecision(env: Env, d: any): Promise<{ status: CheckSt
       : banned ? 'this identity is on the ban list'
       : duplicate ? 'verified on another account'
       : !ref ? 'no document number in the result'
+      : changedAfterApproval ? changedAfterApproval
       : nameMatch === 0 ? 'the name on the document differs from the legal payee name'
       : null;
     if (reason) status = 'review';
@@ -242,10 +274,13 @@ function approveStmt(env: Env, userId: string, ref: string, payee: string | null
       eligibility_source = CASE WHEN tax_status = 'approved' THEN 'review' ELSE eligibility_source END, updated_at = ?2
     WHERE user_id = ?3 AND (country || '|' || legal_name) = ?4${repair ? " AND COALESCE(tier2_status, '') NOT IN ('approved', 'rejected')" : ''}`).bind(ref, t, userId, payee);
 }
-/** A pass from this document taken back (declined later at Didit): the profile is no longer eligible. */
+/** A pass from this document taken back (declined later at Didit): holds payouts and payout-account linking without
+ *  stopping paid game sales (eligibility drops from approved to pending, never rejected; sanchai, 2026-12-14). */
 function revokeStmt(env: Env, userId: string, ref: string, t: number, decidedAt?: number | null) {
   // a replay (decidedAt set) never takes back a pass from a later check of the same document
-  return env.DB.prepare(`UPDATE payout_profiles SET identity_status = 'rejected', tier2_status = 'rejected', tier2_at = ?1, eligibility = 'rejected', updated_at = ?1 WHERE user_id = ?2 AND tier2_ref = ?3 AND tier2_status = 'approved'
+  return env.DB.prepare(`UPDATE payout_profiles SET identity_status = 'rejected', tier2_status = 'rejected', tier2_at = ?1,
+      eligibility = CASE WHEN eligibility = 'approved' THEN 'pending' ELSE eligibility END, updated_at = ?1
+    WHERE user_id = ?2 AND tier2_ref = ?3 AND tier2_status = 'approved'
       AND NOT EXISTS (SELECT 1 FROM identity_checks WHERE user_id = ?2 AND identity_ref = ?3 AND status = 'approved' AND decided_at > ?4)`).bind(t, userId, ref, decidedAt ?? t);
 }
 
@@ -268,30 +303,33 @@ export async function creatorCheck(env: Env, userId: string) {
 
 /**
  * An admin's decision on a check sent to review here (a duplicate, a name difference, a ban list hit). Approving uses the
- * document reference the check produced; a check without one is decided in the Didit console instead.
+ * document reference the check produced; a check without one is decided in the Didit console instead. Preserves the
+ * original review reason alongside the admin decision and note for auditability.
  */
-export async function decideCheck(env: Env, adminId: string, userId: string, sessionId: string, approve: boolean): Promise<IdentityCheck> {
+export async function decideCheck(env: Env, adminId: string, userId: string, sessionId: string, approve: boolean, note = ''): Promise<IdentityCheck> {
   const row = await env.DB.prepare('SELECT * FROM identity_checks WHERE session_id = ? AND user_id = ?').bind(sessionId, userId).first<IdentityCheck>();
   if (!row) throw new AppError(404, 'No such identity check for this creator.', 'not_found');
   if (row.status !== 'review') throw new AppError(409, 'This identity check is not waiting for review.', 'identity_state');
-  const t = now();
+  const t = now(), cleanNote = String(note || '').trim().slice(0, 200);
+  const verdict = `${approve ? 'approved' : 'declined'} by ${adminId}${cleanNote ? `: ${cleanNote}` : ' after review'}`;
+  const combinedReason = (row.reason ? `${row.reason} | ${verdict}` : verdict).slice(0, 400);
   if (approve) {
     if (!row.identity_ref) throw new AppError(409, 'This check has no document reference. Decide it in the Didit console.', 'identity_no_ref');
     const banned = await env.DB.prepare("SELECT 1 FROM risk_bans WHERE kind = 'identity' AND value = ?").bind(row.identity_ref).first();
     if (banned) throw new AppError(409, 'This identity is on the ban list.', 'identity_banned');
     const [chkRes, profRes] = await env.DB.batch([
       env.DB.prepare("UPDATE identity_checks SET status = 'approved', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review' AND EXISTS (SELECT 1 FROM payout_profiles WHERE user_id = ? AND (country || '|' || legal_name) = ?)")
-        .bind(`approved by ${adminId} after review`, t, t, sessionId, userId, row.payee),
+        .bind(combinedReason, t, t, sessionId, userId, row.payee),
       approveStmt(env, userId, row.identity_ref, row.payee, t),
     ]);
     if (!chkRes.meta.changes || !profRes.meta.changes) throw new AppError(409, 'This identity check is not waiting for review.', 'identity_state');
   } else {
     await env.DB.batch([
-      env.DB.prepare("UPDATE identity_checks SET status = 'declined', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review'").bind(`declined by ${adminId} after review`, t, t, sessionId),
-      env.DB.prepare("UPDATE payout_profiles SET identity_status = 'rejected', tier2_status = 'rejected', tier2_at = ?, updated_at = ? WHERE user_id = ? AND (country || '|' || legal_name) = ?").bind(t, t, userId, row.payee),
+      env.DB.prepare("UPDATE identity_checks SET status = 'declined', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review'").bind(combinedReason, t, t, sessionId),
+      env.DB.prepare("UPDATE payout_profiles SET identity_status = 'rejected', tier2_status = 'rejected', tier2_at = ?, eligibility = CASE WHEN eligibility = 'approved' THEN 'pending' ELSE eligibility END, updated_at = ? WHERE user_id = ? AND (country || '|' || legal_name) = ?").bind(t, t, userId, row.payee),
     ]);
   }
-  console.log(JSON.stringify({ event: 'identity_review', user: userId, session: sessionId, by: adminId, approve }));
+  console.log(JSON.stringify({ event: 'identity_review', user: userId, session: sessionId, by: adminId, approve, ...(cleanNote ? { note: cleanNote } : {}) }));
   return (await env.DB.prepare('SELECT * FROM identity_checks WHERE session_id = ?').bind(sessionId).first<IdentityCheck>())!;
 }
 

@@ -547,7 +547,10 @@ test('tax: a W-9 waits for TIN matching; a missing or mismatched TIN withholds 2
 
   const env = world(), wise = mockWise(true);
   await P.setProfile(env, 'u_maker', { legal_name: 'Sandbox Test Creator', country: 'US', tax_form: 'W-9', currency: 'GBP', confirm: true, accept: true });
-  await P.reviewProfile(env, 'u_admin', 'u_maker', { identity: 'approved', tax: 'approved' });
+  await P.recordChecks(env, 'u_admin', 'u_maker', { tax: { form_ref: 'tb_123', signed_on: '2026-01-05' } });
+  env.DB.sql.exec("INSERT INTO identity_checks (session_id, user_id, status, identity_ref, payee, created_at, updated_at, decided_at) VALUES ('sid_w9', 'u_maker', 'approved', 'idv:w9test', 'US|Sandbox Test Creator', 1, 1, 1)");
+  env.DB.sql.exec("UPDATE payout_profiles SET identity_status = 'approved', tier2_status = 'approved', tier2_ref = 'idv:w9test', tier2_at = 1 WHERE user_id = 'u_maker'");
+  await P.reviewProfile(env, 'u_admin', 'u_maker', { tax: 'approved' });
   await P.bindRecipient(env, S, 'u_maker', GB, wise);
   env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
   for (let i = 0; i < 15; i++) await sell(env);
@@ -1353,36 +1356,35 @@ test('payoutRequirements and prepareRecipient reject business types & non-PRIVAT
   await assert.rejects(wise.createRecipient({ currency: 'KRW', type: 'south_korean_paygate_business', holder: 'Kim', details: { bankCode: '001', accountNumber: '12345678' } }), (e) => e.code === 'wise_error');
 });
 
-test('free-game bypass: individual creators without any payout profile, KYC or tax form can manage free games (price_cents = 0), while pricing > 0 requires an individual profile and recorded tax form', async () => {
+test('free-game & individual payout gating: creators without payout profile can manage free or priced games (#655), W-8BEN-E is rejected, and payouts require an individual profile + tax + KYC', async () => {
   const { updateProjectMeta, getProject } = await import('../src/projects.ts');
   const { sellerBlock } = await import('../src/earnings.ts');
-  const env = world();
+  const env = world(), wise = mockWise(true);
   env.DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_free', 'free@indie.test', 'Free Indie', '', 'user', 'active', 0)");
   env.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, skill_price_cents, created_at, updated_at) VALUES ('g_free', 'u_free', 'free-game', 'Free Game', 'draft', 0, 0, 0, 0)");
 
-  // Zero payout profile: free game updates (price_cents = 0) work without payout, KYC or tax details
+  // Zero payout profile: free game updates (price_cents = 0) and pricing (> 0) both work without payout/KYC/tax details (#655)
   assert.equal(prof(env, 'u_free'), undefined);
   await updateProjectMeta(env, await getProject(env, 'g_free'), { title: 'Free Indie Game', price_cents: 0 });
   const freeProj = await getProject(env, 'g_free');
   assert.equal(freeProj.title, 'Free Indie Game');
   assert.equal(freeProj.price_cents, 0);
   assert.equal(freeProj.skill_price_cents, 0);
+  assert.equal(await sellerBlock(env, 'u_free'), null);
+  await updateProjectMeta(env, freeProj, { price_cents: 499 });
+  assert.equal((await getProject(env, 'g_free')).price_cents, 499);
 
-  // Attempting to price > 0 without a payout profile is blocked by sellerBlock
-  assert.equal((await sellerBlock(env, 'u_free'))?.code, 'seller_setup_required');
-  await assert.rejects(updateProjectMeta(env, freeProj, { price_cents: 499 }), (e) => e.code === 'seller_setup_required');
+  // Payout setup / withdrawals still fail closed without an individual payout profile
+  await assert.rejects(P.requestPayout(env, S, 'u_free', 10000, wise), (e) => e.code === 'payout_profile_required');
 
   // Attempting to submit W-8BEN-E is rejected and leaves no payout profile
   await assert.rejects(P.setProfile(env, 'u_free', { legal_name: 'Acme Ltd', country: 'GB', tax_form: 'W-8BEN-E', currency: 'GBP', confirm: true, accept: true }, S), (e) => e.status === 400);
   assert.equal(prof(env, 'u_free'), undefined);
 
-  // An individual creator with a valid profile + recorded tax form can set a price
+  // An individual creator submits a valid W-8BEN profile; payouts still wait for tax + KYC approval
   await P.setProfile(env, 'u_free', { legal_name: 'Jane Doe', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true }, S);
-  assert.equal((await sellerBlock(env, 'u_free'))?.code, 'tax_form_required');
-  env.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'w8_ref_1' WHERE user_id = 'u_free'");
-  assert.equal(await sellerBlock(env, 'u_free'), null);
-  await updateProjectMeta(env, await getProject(env, 'g_free'), { price_cents: 499 });
-  assert.equal((await getProject(env, 'g_free')).price_cents, 499);
+  assert.equal(P.eligible(env, await P.profileOf(env, 'u_free')).reason, 'payout_review_pending');
+  await assert.rejects(P.requestPayout(env, S, 'u_free', 10000, wise), (e) => e.code === 'payout_review_pending');
 });
 
 test('migration 0145 full cleanup: unbinds business recipients, retires orphaned/business payout_recipients, abandons company identity_checks, voids all open account changes, preserves FK & DB integrity', async () => {

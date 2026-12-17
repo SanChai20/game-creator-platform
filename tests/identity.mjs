@@ -11,6 +11,8 @@ import { createHmac } from 'node:crypto';
 register('./ts-hook.mjs', import.meta.url);
 const I = await import('../src/identity.ts');
 const P = await import('../src/payouts.ts');
+const E = await import('../src/earnings.ts');
+const Sx = await import('../src/sanctions.ts');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -52,7 +54,9 @@ function world() {
   return ENV(DB);
 }
 async function payee(env, user, name = 'San Zhang', extra = {}) {
-  await P.setProfile(env, user, { legal_name: name, country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true, ...extra });
+  const { taxFormRef = 'tf_test', ...rest } = extra;
+  await P.setProfile(env, user, { legal_name: name, country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true, ...rest });
+  if (taxFormRef) env.DB.sql.prepare('UPDATE payout_profiles SET tax_form_ref = ? WHERE user_id = ?').run(taxFormRef, user);
 }
 const prof = (env, u) => env.DB.sql.prepare('SELECT * FROM payout_profiles WHERE user_id = ?').get(u);
 const approved = (sid, user, o = {}) => ({
@@ -65,7 +69,11 @@ const dump = (env) => env.DB.sql.prepare("SELECT name FROM sqlite_master WHERE t
 test('a check is started once for the payee and its link offered again until it is used', async () => {
   const env = world(), dd = fakeDidit();
   await assert.rejects(I.startCheck(env, 'u_a'), (e) => e.code === 'payout_profile_required');
-  await payee(env, 'u_a');
+  await payee(env, 'u_a', 'San Zhang', { taxFormRef: null });
+  await assert.rejects(I.startCheck(env, 'u_a'), (e) => e.code === 'tax_form_required', 'tax form must be on file before starting KYC');
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tf_1', tax_status = 'rejected' WHERE user_id = 'u_a'");
+  await assert.rejects(I.startCheck(env, 'u_a'), (e) => e.code === 'tax_form_required', 'rejected tax form blocks KYC');
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_status = 'pending' WHERE user_id = 'u_a'");
   const a = await I.startCheck(env, 'u_a', { lang: 'zh', returnTo: 'https://creator.test/console/earnings?identity=1' });
   const b = await I.startCheck(env, 'u_a');
   assert.equal(b.session_id, a.session_id);
@@ -120,8 +128,13 @@ test('the same document on a second account, a banned identity and a different n
   // an admin's approval after review is refused for a banned identity
   env.DB.sql.prepare("INSERT INTO risk_bans (kind, value, creator_id, reason, at) VALUES ('identity', ?, 'u_a', 'test', 0)").run(prof(env, 'u_a').tier2_ref);
   await assert.rejects(I.decideCheck(env, 'admin', 'u_b', b.session_id, true), (e) => e.code === 'identity_banned');
-  await I.decideCheck(env, 'admin', 'u_b', b.session_id, false);
+  await I.decideCheck(env, 'admin', 'u_b', b.session_id, false, 'duplicate of banned account');
   assert.equal(prof(env, 'u_b').tier2_status, 'rejected');
+  // original review reason is preserved alongside admin decision and note
+  row = env.DB.sql.prepare('SELECT status, reason FROM identity_checks WHERE session_id = ?').get(b.session_id);
+  assert.equal(row.status, 'declined');
+  assert.match(row.reason, /verified on another account/);
+  assert.match(row.reason, /declined by admin: duplicate of banned account/);
   // a resent Approved from Didit never undoes the decline here
   assert.equal((await I.refreshCheck(env, b.session_id)).changed, false);
   assert.equal(env.DB.sql.prepare('SELECT status FROM identity_checks WHERE session_id = ?').get(b.session_id).status, 'declined');
@@ -134,9 +147,12 @@ test('the same document on a second account, a banned identity and a different n
   assert.equal((await I.refreshCheck(env2, c.session_id)).status, 'review');
   row = env2.DB.sql.prepare('SELECT * FROM identity_checks WHERE session_id = ?').get(c.session_id);
   assert.equal(row.name_match, 0);
-  await I.decideCheck(env2, 'admin', 'u_a', c.session_id, true);
+  await I.decideCheck(env2, 'admin', 'u_a', c.session_id, true, 'verified marriage certificate');
   assert.equal(prof(env2, 'u_a').tier2_status, 'approved');
   assert.equal(prof(env2, 'u_a').identity_status, 'approved');
+  const after = env2.DB.sql.prepare('SELECT reason FROM identity_checks WHERE session_id = ?').get(c.session_id);
+  assert.match(after.reason, /differs from the legal payee name/);
+  assert.match(after.reason, /approved by admin: verified marriage certificate/);
 });
 
 test('the same face on another account, found by Didit, goes to review', async () => {
@@ -186,7 +202,7 @@ test('a live approval without a document number waits for review; a sandbox one 
   assert.equal(prof(env2, 'u_a').identity_status, 'rejected');
 });
 
-test('a declined check lets the creator try again, a few times a month', async () => {
+test('a declined check lets the creator try again, a few times a month, and an admin can grant an extra attempt', async () => {
   const env = world(), dd = fakeDidit();
   await payee(env, 'u_a');
   for (let i = 0; i < I.CHECKS_PER_30_DAYS; i++) {
@@ -196,6 +212,14 @@ test('a declined check lets the creator try again, a few times a month', async (
   }
   assert.equal(prof(env, 'u_a').identity_status, 'pending');
   await assert.rejects(I.startCheck(env, 'u_a'), (e) => e.code === 'identity_limit');
+  await assert.rejects(I.grantIdentityRetry(env, 'admin', 'u_a', '   '), (e) => e.code === 'note_required');
+  const granted = await I.grantIdentityRetry(env, 'admin', 'u_a', 'camera glare on prior attempts');
+  assert.equal(granted.extra_attempts, 1);
+  const s6 = await I.startCheck(env, 'u_a');
+  assert.ok(s6.session_id);
+  dd.decisions[s6.session_id] = { session_id: s6.session_id, vendor_data: 'u_a', status: 'Declined', environment: 'live' };
+  await I.refreshCheck(env, s6.session_id);
+  await assert.rejects(I.startCheck(env, 'u_a'), (e) => e.code === 'identity_limit', 'only one extra attempt was granted');
 });
 
 test('webhook: unsigned deliveries fail closed, signed deliveries are checked, and only known sessions are followed', async () => {
@@ -234,10 +258,10 @@ test('names are compared as sets of words', () => {
   assert.ok(!I.nameMatches('', 'x'));
 });
 
-test('retest 2026-12-14: a decline at Didit after a pass changes the check and the profile together; a replay after an interruption repairs the profile', async () => {
+test('retest 2026-12-14: a decline at Didit after a pass changes the check and the profile together; revoking holds payouts without stopping paid game sales', async () => {
   const env = world(), dd = fakeDidit();
   await payee(env, 'u_a');
-  env.DB.sql.exec("UPDATE payout_profiles SET tax_status = 'approved' WHERE user_id = 'u_a'");
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_status = 'approved', tax_signed_at = 1, tax_expires_at = 9e15 WHERE user_id = 'u_a'");
   const { session_id } = await I.startCheck(env, 'u_a');
   dd.decisions[session_id] = approved(session_id, 'u_a');
   await I.refreshCheck(env, session_id);
@@ -252,17 +276,94 @@ test('retest 2026-12-14: a decline at Didit after a pass changes the check and t
   assert.equal(env.DB.sql.prepare('SELECT status FROM identity_checks WHERE session_id = ?').get(session_id).status, 'approved', 'one batch: nothing half-written');
   await I.refreshCheck(env, session_id);
   assert.equal(env.DB.sql.prepare('SELECT status FROM identity_checks WHERE session_id = ?').get(session_id).status, 'declined');
-  assert.deepEqual([prof(env, 'u_a').tier2_status, prof(env, 'u_a').eligibility], ['rejected', 'rejected']);
+  assert.deepEqual([prof(env, 'u_a').tier2_status, prof(env, 'u_a').eligibility], ['rejected', 'pending']);
+  assert.equal(P.eligible(env, prof(env, 'u_a')).ok, false, 'payouts and linking are blocked');
+  assert.equal(await E.sellerBlock(env, 'u_a'), null, 'paid games keep selling after KYC revocation');
   // an older interruption left exactly that state behind: the replay repairs it
   env.DB.sql.exec("UPDATE payout_profiles SET tier2_status = 'approved', identity_status = 'approved', eligibility = 'approved' WHERE user_id = 'u_a'");
   await I.refreshCheck(env, session_id);
-  assert.deepEqual([prof(env, 'u_a').tier2_status, prof(env, 'u_a').eligibility], ['rejected', 'rejected']);
+  assert.deepEqual([prof(env, 'u_a').tier2_status, prof(env, 'u_a').eligibility], ['rejected', 'pending']);
+});
+
+test('security hardening: legal_name change resets tax_status, post-approval payee/identity change forces manual review, and manual KYC bypasses fail closed', async () => {
+  const env = world(), dd = fakeDidit();
+  await payee(env, 'u_a', 'San Zhang');
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_signed_at = 1, tax_expires_at = 9e15 WHERE user_id = 'u_a'");
+  // Manual bypasses fail closed before Didit passes
+  await assert.rejects(P.reviewProfile(env, 'admin', 'u_a', { identity: 'approved', tax: 'approved' }), (e) => e.code === 'identity_check_required');
+  await assert.rejects(P.recordChecks(env, 'admin', 'u_a', { tier2: { status: 'approved', ref: 'fake_ref' } }), (e) => e.code === 'identity_check_required');
+  // Admin approves tax only -> eligibility stays pending until Didit passes
+  await P.reviewProfile(env, 'admin', 'u_a', { tax: 'approved' });
+  assert.equal(prof(env, 'u_a').tax_status, 'approved');
+  assert.equal(prof(env, 'u_a').eligibility, 'pending');
+  // Didit passes -> now eligible
+  const s1 = await I.startCheck(env, 'u_a');
+  dd.decisions[s1.session_id] = approved(s1.session_id, 'u_a');
+  assert.equal((await I.refreshCheck(env, s1.session_id)).status, 'approved');
+  assert.equal(prof(env, 'u_a').eligibility, 'approved');
+  assert.equal(P.eligible(env, prof(env, 'u_a')).ok, true);
+
+  // Changing ONLY legal_name resets tax_status (as well as eligibility, tax_form_ref, identity_status, tier2_status)
+  await P.setProfile(env, 'u_a', { legal_name: 'Li Si', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true });
+  const afterEdit = prof(env, 'u_a');
+  assert.equal(afterEdit.tax_status, 'pending');
+  assert.equal(afterEdit.tax_form_ref, null);
+  assert.equal(afterEdit.identity_status, 'pending');
+  assert.equal(afterEdit.tier2_status, 'none');
+  assert.equal(afterEdit.eligibility, 'pending');
+
+  // Cannot start KYC until new tax form is on file
+  await assert.rejects(I.startCheck(env, 'u_a'), (e) => e.code === 'tax_form_required');
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tf_new', tax_signed_at = 2, tax_expires_at = 9e15 WHERE user_id = 'u_a'");
+  // Next Didit check under new payee/different document NEVER auto-approves (anti-takeover guard)
+  const s2 = await I.startCheck(env, 'u_a');
+  dd.decisions[s2.session_id] = approved(s2.session_id, 'u_a', {
+    id_verifications: [{ status: 'Approved', issuing_state: 'GBR', document_type: 'Passport', document_number: 'P99999999', first_name: 'LI', last_name: 'SI' }],
+  });
+  assert.equal((await I.refreshCheck(env, s2.session_id)).status, 'review');
+  const r2 = env.DB.sql.prepare('SELECT reason FROM identity_checks WHERE session_id = ?').get(s2.session_id);
+  assert.match(r2.reason, /different identity was previously verified/);
+  assert.equal(prof(env, 'u_a').eligibility, 'pending');
+
+  // Same identity document under a new legal_name ALSO goes to manual review
+  await I.decideCheck(env, 'admin', 'u_a', s2.session_id, false, 'suspected takeover');
+  const s3 = await I.startCheck(env, 'u_a');
+  dd.decisions[s3.session_id] = approved(s3.session_id, 'u_a', {
+    id_verifications: [{ status: 'Approved', issuing_state: 'CHN', document_type: 'Identity Card', document_number: 'E12345678', personal_number: '11010519491231002X', first_name: 'LI', last_name: 'SI' }],
+  });
+  assert.equal((await I.refreshCheck(env, s3.session_id)).status, 'review');
+  const r3 = env.DB.sql.prepare('SELECT reason FROM identity_checks WHERE session_id = ?').get(s3.session_id);
+  assert.match(r3.reason, /payee details changed after a previous identity verification/);
+});
+
+test('non-Latin name review queues stay synchronized between Payouts Checks and Sanctions', async () => {
+  const env = world();
+  await payee(env, 'u_a', 'San Zhang');
+  env.DB.sql.exec("UPDATE payout_profiles SET wise_recipient_id = 'r_1', verification_status = 'review', name_check_status = 'mismatch', name_check_note = 'diff', sanctions_status = 'review' WHERE user_id = 'u_a'");
+  env.DB.sql.exec("INSERT INTO sanctions_hits (id, user_id, sig, uid, list, listed_name, primary_name, programs, entry_countries, screened_name, creator_countries, score, level, status, trigger, version, created_at) VALUES ('sx_n1', 'u_a', 'sig1', 'name_mismatch', 'NAME', 'San Zhang', 'San Zhang', 'Non-Latin account name mismatch', '', '张三', 'GB', 0, 'review', 'open', 'bind', 'v1', 1)");
+  // Approving in Payouts > Checks clears both name_check_status and the open synthetic NAME hit
+  await P.recordChecks(env, 'admin', 'u_a', { recipient: 'approve', note: 'confirmed match' });
+  let p = prof(env, 'u_a');
+  assert.equal(p.verification_status, 'passed');
+  assert.equal(p.name_check_status, 'matched');
+  assert.equal(p.sanctions_status, 'clear');
+  assert.equal(env.DB.sql.prepare("SELECT status FROM sanctions_hits WHERE id = 'sx_n1'").get().status, 'cleared');
+
+  // Clearing a synthetic NAME hit in Sanctions also clears name_check_status so no ghost row remains
+  await payee(env, 'u_b', 'Bo Chen');
+  env.DB.sql.exec("UPDATE payout_profiles SET wise_recipient_id = 'r_2', verification_status = 'review', name_check_status = 'uncertain', sanctions_status = 'review' WHERE user_id = 'u_b'");
+  env.DB.sql.exec("INSERT INTO sanctions_hits (id, user_id, sig, uid, list, listed_name, primary_name, programs, entry_countries, screened_name, creator_countries, score, level, status, trigger, version, created_at) VALUES ('sx_n2', 'u_b', 'sig2', 'name_uncertain', 'NAME', 'Bo Chen', 'Bo Chen', 'Uncertain non-Latin name match', '', '陈博', 'GB', 0, 'review', 'open', 'bind', 'v1', 1)");
+  assert.equal(await Sx.reviewSanctionsHit(env, 'admin', 'sx_n2', 'clear', 'passport matches bank statement'), 'clear');
+  p = prof(env, 'u_b');
+  assert.equal(p.name_check_status, 'matched');
+  assert.equal(p.sanctions_status, 'clear');
 });
 
 test('individual-only KYC: payeeKey has no entity prefix, Didit receives no payee_entity metadata, and ID name is always compared', async () => {
   const env = world(), dd = fakeDidit();
   // Even if a caller passes a stray entity: 'company' or company-like name, setProfile ignores entity and KYC compares names unconditionally
   await P.setProfile(env, 'u_a', { legal_name: 'Acme Studio', entity: 'company', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true });
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tf_ind_1' WHERE user_id = 'u_a'");
   assert.equal(I.payeeKey({ legal_name: 'Acme Studio', country: 'GB' }), 'GB|Acme Studio');
   const started = await I.startCheck(env, 'u_a');
   const reqBody = dd.calls.find((c) => c.path === '/v3/session/')?.body;
@@ -285,6 +386,7 @@ test('individual-only KYC: payeeKey has no entity prefix, Didit receives no paye
 test('decideCheck decline guards payout_profiles by payee so declining a stale company or prior-name review never clobbers an approved individual KYC profile', async () => {
   const env = world(), dd = fakeDidit();
   await P.setProfile(env, 'u_a', { legal_name: 'Jane Personal', country: 'US', tax_form: 'W-9', currency: 'USD', confirm: true, accept: true });
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tf_ind_2' WHERE user_id = 'u_a'");
 
   // Jane Personal completes and passes a fresh individual KYC check
   const fresh = await I.startCheck(env, 'u_a');
@@ -349,8 +451,10 @@ test('migration 0145 abandons open company|% identity_checks so former company u
   assert.equal(await I.refreshStale(env), 0);
   assert.equal(dd.calls.length, 0);
 
-  // User re-onboards as an individual and can immediately start and pass a new identity check
+  // User re-onboards as an individual, records a tax form (#654 tax-first KYC), and can then start and pass a new identity check
   await P.setProfile(env, 'u_corp', { legal_name: 'Jane Personal', country: 'US', tax_form: 'W-9', currency: 'USD', confirm: true, accept: true });
+  await assert.rejects(I.startCheck(env, 'u_corp'), (e) => e.code === 'tax_form_required');
+  sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tf_ind_3' WHERE user_id = 'u_corp'");
   const next = await I.startCheck(env, 'u_corp');
   assert.equal(next.reused, false);
   assert.equal(dd.calls.filter((x) => x.path === '/v3/session/').length, 1);

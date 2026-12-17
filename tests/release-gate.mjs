@@ -416,19 +416,28 @@ test('R19: a report whose phone and tablet pass is an empty list, or that has no
   assert.equal(currentChecks(noContent.v, { ...S, content_check: false }).ok, true, 'not while the platform has the content review off');
 });
 
-test('a paid game goes live only once its creator has a tax form on record (sanchai, 2026-12-13); a free game needs none', async () => {
+test('a paid game goes live without a payout profile or tax form; confirmed sanctions, L4 findings and suspended accounts still stop it', async () => {
   const w = world();
   assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'free: nothing asked');
   w.DB.sql.exec("UPDATE projects SET price_cents = 499"); w.p.price_cents = 499;
+  assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'no payout profile or tax form needed to publish a paid game');
+  assert.equal(statusOf(await gate(w, 'restore'), 'seller'), 'pass', 'putting it back online needs no payout profile either');
+  w.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, tax_status, eligibility, tier2_status, sanctions_status, submitted_at, updated_at) VALUES ('u1', 'Maker', 'GB', 'W-8BEN', 'GBP', 'rejected', 'rejected', 'rejected', 'review', 1, 1)");
+  assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'rejected tax/eligibility/KYC or sanctions review holds withdrawals, not publishing or sales');
+  w.DB.sql.exec("UPDATE payout_profiles SET sanctions_status = 'blocked' WHERE user_id = 'u1'");
   let g = await gate(w);
-  assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'seller_setup_required');
-  w.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, submitted_at, updated_at) VALUES ('u1', 'Maker', 'GB', 'W-8BEN', 'GBP', 1, 1)");
+  assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'seller_barred', 'confirmed sanctions stops publishing a paid game');
   g = await gate(w, 'restore');
-  assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'tax_form_required', 'putting it back online is checked too');
-  w.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tf_1', tier2_status = 'required'");
-  assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'an identity check holds withdrawals, not sales (sanchai, 2026-12-14)');
-  w.DB.sql.exec("UPDATE payout_profiles SET tier2_status = 'approved'");
-  assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'no payout account needed');
+  assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'seller_barred', 'confirmed sanctions stops restoring a paid game');
+  w.DB.sql.exec("UPDATE payout_profiles SET sanctions_status = 'clear' WHERE user_id = 'u1'");
+  w.DB.sql.exec("INSERT INTO risk_cases (creator_id, level_since, finding_level, updated_at) VALUES ('u1', 1, 4, 1)");
+  g = await gate(w);
+  assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'seller_barred', 'L4 finding stops publishing a paid game');
+  w.DB.sql.exec("UPDATE risk_cases SET finding_level = 3 WHERE creator_id = 'u1'");
+  assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'L3 finding only pauses withdrawals');
+  w.DB.sql.exec("UPDATE users SET status = 'suspended' WHERE id = 'u1'");
+  g = await gate(w);
+  assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'account_suspended', 'suspended account stops publishing');
 });
 
 test('a game taken offline until fixed comes back only with a newer version (owner decision 2026-12-13)', async () => {

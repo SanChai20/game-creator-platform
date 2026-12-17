@@ -258,15 +258,23 @@ test('phase 2: payee details need the agreement; checks are recorded by review; 
   await assert.rejects(P.setProfile(env, 'u_maker', { ...ok, country: 'IR', accept: true }), (e) => e.code === 'payout_country');
   let p = await P.setProfile(env, 'u_maker', { ...ok, accept: true });
   assert.deepEqual(P.eligible(env, p), { ok: false, reason: 'payout_review_pending' });
-  // a W-8 is approved only with its signing date on record (daily payment check: an undated W-8 never expired)
-  await assert.rejects(P.reviewProfile(env, 'admin', 'u_maker', { identity: 'approved', tax: 'approved' }), (e) => e.code === 'tax_date_required');
-  assert.equal((await P.payoutGate(env, S, { ...p, verification_status: 'passed', tax_status: 'approved', tax_expires_at: null, eligibility_source: 'review' }))?.reason, 'payout_review_pending', 'an undated W-8 waits');
+  // tax approval needs the form ref and (for W-8) its signing date; identity approval needs a passed Didit check
+  await assert.rejects(P.reviewProfile(env, 'admin', 'u_maker', { tax: 'approved' }), (e) => e.code === 'tax_form_required');
+  env.DB.sql.prepare("UPDATE payout_profiles SET tax_form_ref = 'tf_1' WHERE user_id = 'u_maker'").run();
+  await assert.rejects(P.reviewProfile(env, 'admin', 'u_maker', { tax: 'approved' }), (e) => e.code === 'tax_date_required');
+  assert.equal((await P.payoutGate(env, S, { ...p, verification_status: 'passed', tax_status: 'approved', tax_expires_at: null, eligibility_source: 'review', tier2_status: 'approved' }))?.reason, 'payout_review_pending', 'an undated W-8 waits');
   env.DB.sql.prepare("UPDATE payout_profiles SET tax_signed_at = ?, tax_expires_at = ? WHERE user_id = 'u_maker'").run(Date.now() - 86400000, Date.now() + 365 * 86400000);
+  await assert.rejects(P.reviewProfile(env, 'admin', 'u_maker', { identity: 'approved', tax: 'approved' }), (e) => e.code === 'identity_check_required');
+  env.DB.sql.exec("INSERT INTO identity_checks (session_id, user_id, status, identity_ref, payee, created_at, updated_at, decided_at) VALUES ('sid_p2', 'u_maker', 'approved', 'idv:p2test', 'GB|Maker Person', 1, 1, 1)");
+  env.DB.sql.exec("UPDATE payout_profiles SET identity_status = 'approved', tier2_status = 'approved', tier2_ref = 'idv:p2test', tier2_at = 1 WHERE user_id = 'u_maker'");
   await P.reviewProfile(env, 'admin', 'u_maker', { identity: 'approved', tax: 'approved' });
   p = await P.profileOf(env, 'u_maker');
-  assert.equal(P.eligible({ ...env, STRIPE_SECRET_KEY: 'sk_live_x', WISE_API_BASE: 'https://api.wise.com' }, p).ok, true, 'a recorded review counts live');
+  assert.equal(P.eligible({ ...env, STRIPE_SECRET_KEY: 'sk_live_x', WISE_API_BASE: 'https://api.wise.com' }, p).ok, true, 'a recorded review with passed identity check counts live');
   p = await P.setProfile(env, 'u_maker', { ...ok, legal_name: 'Someone Else', accept: true });
   assert.equal(p.eligibility, 'pending');
+  assert.equal(p.tax_status, 'pending', 'changing legal_name resets tax_status too');
+  assert.equal(p.identity_status, 'pending');
+  assert.equal(p.tier2_status, 'none');
 });
 
 test('£100 minimum and the available balance bound a withdrawal; the quote keeps Wise\'s fee off the creator', async () => {

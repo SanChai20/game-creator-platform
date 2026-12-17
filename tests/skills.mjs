@@ -244,15 +244,18 @@ test('a skill price stays within the platform range, and cannot be set before a 
   const env = await world();
   env.DB.sql.exec("UPDATE projects SET skill_price_cents = 0");
   await assert.rejects(setSkillPrice(env, S, project(env), 999, 'c'), /no build skill to sell/);
-  await writeSkill(env, project(env), { content: GOOD }, 'agent');
+  await writeSkill(env, project(env), { version: 2, content: GOOD }, 'agent');
   await assert.rejects(setSkillPrice(env, S, project(env), 50, 'c'), /from £1\.99/);
   await assert.rejects(setSkillPrice(env, { ...S, paid_skills_enabled: false }, project(env), 999, 'c'), /turned off/);
-  // a price needs the creator's payout details (payments v5: the platform sells it and pays their share); free needs none
-  await assert.rejects(setSkillPrice(env, S, project(env), 999, 'c'), (e) => e.code === 'seller_setup_required');
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'US', 'W-9', 'tf_1', 'USD', 0, 0)");
+  // active creators need no payout profile or tax form to price or sell a build skill; confirmed sanctions still blocks it
   await setSkillPrice(env, S, project(env), 999, 'c');
   assert.equal(project(env).skill_price_cents, 999);
-  env.DB.sql.exec("DELETE FROM payout_profiles WHERE user_id = 'u_maker'");
+  const item = await storeItem(env, 'https://h.test', { id: 'u_buyer', role: 'user' }, 'bloom', false);
+  assert.equal(item.buy.for_sale, true, 'paid skill is for_sale without payout profile');
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, sanctions_status, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'US', 'W-9', 'USD', 'blocked', 0, 0)");
+  await assert.rejects(setSkillPrice(env, S, project(env), 1200, 'c'), (e) => e.code === 'seller_barred');
+  const blocked = await storeItem(env, 'https://h.test', { id: 'u_buyer', role: 'user' }, 'bloom', false);
+  assert.equal(blocked.buy.for_sale, false, 'confirmed sanctions stops skill sales');
   await setSkillPrice(env, S, project(env), 0, 'c');
   assert.equal(project(env).skill_price_cents, 0);
 });

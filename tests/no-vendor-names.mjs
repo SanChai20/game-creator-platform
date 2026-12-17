@@ -7,11 +7,11 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { scan } from '../scripts/i18n-scan.mjs';
 import { ERRORS } from '../src/error-catalog.js';
 
-const VENDOR = /\b(Stripe|Wise|Radar)\b/;
+const VENDOR = /\b(Stripe|Wise|Radar|Didit|TaxBandits|Nextform|TIN Comply)\b/;
 const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 const ADMIN_OR_LEGAL = /^web\/src\/(pages\/Admin\.tsx|legal\/|legal-text\.ts|errors\.ts)/;   // errors.ts: checked against the catalog below
-// error keys only admins can meet (admin refunds, live-key setup, test fixtures)
-const ADMIN_ERRORS = new Set(['refunds.gifted_games_non_refundable_2', 'purchase_help.skill_refund_in_stripe', 'stripe.stripe_not_running_live', 'payouts.fixture_live']);
+// error keys only admins can meet (admin refunds, live-key setup, test fixtures, Didit admin console)
+const ADMIN_ERRORS = new Set(['refunds.gifted_games_non_refundable_2', 'purchase_help.skill_refund_in_stripe', 'stripe.stripe_not_running_live', 'payouts.fixture_live', 'identity.no_reference']);
 /** String literals of a source file, comments left out. */
 const literals = (src) => [...src.replace(/^\s*(\/\/|\*|\/\*).*$/gm, '').matchAll(/'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`|"((?:[^"\\\n]|\\.)*)"/g)].map((m) => m[1] ?? m[2] ?? m[3]);
 

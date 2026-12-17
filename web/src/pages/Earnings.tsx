@@ -675,7 +675,7 @@ const verifyText = (v?: string | null) => ({
   retry: [t('Could not check it: enter it again later', '暂时无法核验：请稍后重新填写'), 'warn'],
   blocked: [t('Name does not match: enter new details', '户名不符：请重新填写'), 'bad'],
 } as Record<string, [string, 'good' | 'warn' | 'bad']>)[v || ''] || null;
-const checkText = (r?: string) => ({ payout_review_pending: t('Identity and tax checks pending', '身份和税务审核中'), agreement_required: t('Accept the agreement', '请接受协议'), payout_ineligible: t('Not eligible for payouts', '不符合收款条件') } as Record<string, string>)[r || ''] || t('Checks pending', '审核中');
+const checkText = (r?: string) => ({ payout_review_pending: t('Identity and tax checks pending', '身份和税务审核中'), identity_check: t('Identity check required', '需要完成身份核验'), agreement_required: t('Accept the agreement', '请接受协议'), payout_ineligible: t('Not eligible for payouts', '不符合收款条件') } as Record<string, string>)[r || ''] || t('Checks pending', '审核中');
 
 /** The identity check (a document and a selfie) on the creator's own phone or computer: started here, finished on the
  *  check's own page, which sends them back to Earnings. Shown until both the identity and the document checks passed. */
@@ -685,6 +685,10 @@ function IdentityCheck({ identity, prof }: { identity: any; prof: any }) {
   const done = prof.identity_status === 'approved' && prof.tier2_status === 'approved';
   const c = identity.check, st = c?.status as string | undefined;
   if (done && st !== 'review') return null;
+  const taxReady = (!!prof.tax_form_ref || prof.tax_status === 'approved') && prof.tax_status !== 'rejected';
+  if (!taxReady && st !== 'review') {
+    return <Notice tone="warn">{t('Complete your tax form first. Once it is on file, you can confirm your identity here before linking a payout account.', '请先完成税务表。税务表登记完成后，你即可在此进行身份核验，然后绑定收款账户。')}</Notice>;
+  }
   const go = () => act('idv', async () => { const r = await api<{ url: string }>('/console/identity', { body: {} }); window.location.assign(r.url); });
   const btn = (label: string) => <Button size="sm" variant="primary" disabled={busy === 'idv'} onClick={go}>{label}</Button>;
   if (st === 'review') return <Notice>{t('Your identity check is being reviewed by our team. The result appears here.', '你的身份核验正在由我们的团队复核，结果会显示在这里。')}</Notice>;
@@ -748,7 +752,7 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
             {prof && String(prof.currency || '').toUpperCase() === 'CNY' && ['retry', 'blocked', 'fallback'].includes(prof.verification_status) && (
               <Notice tone="warn">{t('Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.', '支付宝未能确认你的姓名。重新填写支付宝信息前，请在支付宝 App 里确认账户上的姓名与 {name} 完全一致：拼音，姓与名之间有空格。姓名不一致的付款会被拒收并退回。', { name: prof.legal_name })}</Notice>
             )}
-            {!prof && <Notice tone="warn">{t('HearthCade is for individual creators only (companies and organisations are not supported). Add your personal payout details before you set a price; free games need none. Players pay the platform, and you withdraw your share to your own personal payout account.', 'HearthCade 仅面向个人创作者（不支持企业或组织）。设置价格前请先填写个人打款资料；免费游戏无需填写。玩家向平台付款，你的分成可提现到你本人的个人收款账户。')}</Notice>}
+            {!prof && <Notice tone="info">{t('You can price and sell games right away; your earnings accumulate here. HearthCade is for individual creators only (companies and organisations are not supported). Add your personal payout details, complete your tax form and identity check, and link your own personal payout account when you are ready to withdraw.', '你可以立即为游戏定价并出售，收益会累积在这里。HearthCade 仅面向个人创作者（不支持企业或组织）。准备提现时，再填写个人打款资料、完成税表和身份核验，并绑定本人个人收款账户即可。')}</Notice>}
             {data.commission_change && <Notice>{t('From {date}, new orders use a platform commission of {cut}% ({open}% for games that share their build skill for free, {skill}% on build skill sales). Orders before then, and the earnings you have, keep their rate.', '自 {date} 起，新订单的平台抽成为 {cut}%（免费分享构建技能的游戏为 {open}%，构建技能销售为 {skill}%）。此前的订单及你已有的收益保持原费率。', { date: data.commission_change.on, cut: data.commission_change.cut, open: data.commission_change.open, skill: data.commission_change.skill })}</Notice>}
             {prof?.recipient_usable_at > Date.now() && <Notice tone="warn">{t('Your payout account was changed. For your safety, withdrawals use it from {time}.', '你的收款账户已变更。为了你的安全，自 {time} 起才会用于提现。', { time: dateTime(prof.recipient_usable_at) })}</Notice>}
             {open?.status === 'reauth' && open.action_due_at ? <Notice tone="warn">{t('The exchange rate moved, so this withdrawal would now arrive as less than you authorised. Authorise the new amount by {time}, or it is cancelled and its amount returns to your available earnings.', '汇率变动后，这笔提现的到账金额将低于你授权的金额。请在 {time} 前授权新金额，否则提现将被取消，金额退回你的可提现收益。', { time: dateTime(open.action_due_at) })}</Notice> : null}
@@ -819,7 +823,6 @@ export function Earnings() {
 
       <PayoutChangesCard onChanged={changed} />
       <EarningsPanel data={data} onChanged={changed} />
-      {!data.profile && data.seller?.priced_items > 0 && <Notice tone="warn">{t('You have priced games or skills. Players cannot buy them until you add your payout details.', '你有已定价的游戏或技能。在你填写打款资料之前，玩家无法购买。')}</Notice>}
 
       <div className="ap-stats">
         <Stat label={t('Game sales', '游戏销量')} value={num(g.n || 0)} sub={`${gbp(g.gross || 0)} ${t('paid by buyers', '买家支付')}`} />

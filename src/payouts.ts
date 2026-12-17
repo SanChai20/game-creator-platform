@@ -22,8 +22,9 @@ import { now, rid } from './util';
 import { moneyAlertMail, notifyAdmins, payoutActionMail, payoutWaitMail } from './mail';
 import { keyMode as stripeKeyMode } from './stripe-sandbox';
 import { acquire, release, renew, type Lease } from './locks';
-import { aiNameMatch, sanctionsHold, screenCreator, type SanctionsStatus } from './sanctions';
+import { aiNameMatch, clearNameReviewHits, sanctionsHold, screenCreator, type SanctionsStatus } from './sanctions';
 import { hasNonLatin, transliterateToLatin } from './sanctions-core';
+import { payeeKey } from './identity';
 
 export const TAX_FORMS = ['W-9', 'W-8BEN'] as const;
 export type TaxForm = typeof TAX_FORMS[number];
@@ -53,6 +54,7 @@ export interface PayoutProfile {
   tin_match: 'unchecked' | 'matched' | 'mismatch' | 'missing'; tax_renewal_noticed_at: number | null;
   /** US sanctions screening (src/sanctions.ts): review or blocked holds every withdrawal */
   sanctions_status?: SanctionsStatus;
+  transliterated_name?: string | null; name_check_status?: string | null; name_check_note?: string | null;
   submitted_at: number; updated_at: number;
 }
 /** In GBP pence. available: free to withdraw; pending: in review or held by an open refund; reserved: in a withdrawal on
@@ -123,6 +125,8 @@ export function eligible(env: Env, p: PayoutProfile | null, o: { final?: boolean
   // a final settlement pays what is owed under the agreement the creator accepted: a newer version is not asked for
   if ((!o.final && p.agreement_version !== AGREEMENT_VERSION) || !p.agreement_accepted_at) return { ok: false, reason: 'agreement_required' };
   if (p.identity_status !== 'approved' || p.tax_status !== 'approved') return { ok: false, reason: 'payout_review_pending' };
+  // every real creator must pass the live document and selfie identity check before linking a payout account or withdrawing
+  if (p.eligibility_source !== 'fixture' && p.tier2_status !== 'approved') return { ok: false, reason: 'identity_check' };
   return { ok: true };
 }
 
@@ -158,12 +162,14 @@ export async function setProfile(env: Env, userId: string, b: Record<string, unk
   const { legal_name, country, tax_form, currency } = checkProfile(b, s);
   if (b.confirm !== true) throw bad('Confirm that the details are yours and true.');
   if (b.accept !== true) throw new AppError(400, 'Accept the Creator Distribution Agreement and the Earnings and Payout Policy.', 'agreement_required');
+  const prev = await env.DB.prepare('SELECT legal_name, country, eligibility, tier2_status FROM payout_profiles WHERE user_id = ?')
+    .bind(userId).first<{ legal_name: string; country: string; eligibility: string; tier2_status: string }>();
   const t = now();
   await env.DB.prepare(`INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7)
       ON CONFLICT(user_id) DO UPDATE SET
         eligibility = CASE WHEN legal_name = ?2 AND country = ?3 AND tax_form = ?4 THEN eligibility ELSE 'pending' END,
         identity_status = CASE WHEN legal_name = ?2 AND country = ?3 THEN identity_status ELSE 'pending' END,
-        tax_status = CASE WHEN country = ?3 AND tax_form = ?4 THEN tax_status ELSE 'pending' END,
+        tax_status = CASE WHEN legal_name = ?2 AND country = ?3 AND tax_form = ?4 THEN tax_status ELSE 'pending' END,
         wise_recipient_id = CASE WHEN legal_name = ?2 AND currency = ?5 THEN wise_recipient_id ELSE NULL END,
         recipient_verified_at = CASE WHEN legal_name = ?2 AND currency = ?5 THEN recipient_verified_at ELSE NULL END,
         verification_status = CASE WHEN legal_name = ?2 AND currency = ?5 THEN verification_status ELSE NULL END,
@@ -191,6 +197,21 @@ export async function setProfile(env: Env, userId: string, b: Record<string, unk
   }
   // a recipient unbound by the change is kept for history and deactivated at Wise by the scheduled job
   await env.DB.prepare("UPDATE payout_recipients SET replaced_at = ?1 WHERE user_id = ?2 AND replaced_at IS NULL AND id != COALESCE((SELECT wise_recipient_id FROM payout_profiles WHERE user_id = ?2), '')").bind(t, userId).run();
+  if (prev && (prev.eligibility === 'approved' || prev.tier2_status === 'approved') && (prev.legal_name !== legal_name || prev.country !== country)) {
+    console.log(JSON.stringify({ event: 'payee_changed_after_approval', user: userId, from: payeeKey(prev), to: payeeKey({ legal_name, country }) }));
+    await notifyAdmins(env, {
+      category: 'security',
+      kind: 'payee_changed_after_approval',
+      subject: 'Approved creator changed core payout details',
+      lines: [
+        `Creator ${userId} changed core payee details after prior approval.`,
+        `Previous: ${prev.legal_name} (${prev.country}) -> New: ${legal_name} (${country}).`,
+        'Tax and identity checks were reset, and the next identity check will require manual review.',
+      ],
+      dedupeKey: `payee_change:${userId}:${t}`,
+      cooldownMs: 0,
+    }).catch(() => 0);
+  }
   return (await profileOf(env, userId))!;
 }
 
@@ -206,19 +227,44 @@ export async function seedFixtureCreator(env: Env, adminId: string, userId: stri
   return (await profileOf(env, userId))!;
 }
 
-/** Phase 2: an admin records the outcome of a creator's identity and tax review. Approving needs both to pass. */
-export async function reviewProfile(env: Env, adminId: string, userId: string, r: { identity: 'approved' | 'rejected' | 'pending'; tax: 'approved' | 'rejected' | 'pending' }): Promise<void> {
+/** Phase 2: an admin records the outcome of a creator's tax review (or marks a payee ineligible). Identity approval
+ *  comes only from a passed live identity check for the current payee, never by hand. */
+export async function reviewProfile(
+  env: Env,
+  adminId: string,
+  userId: string,
+  r: { identity?: 'approved' | 'rejected' | 'pending'; tax: 'approved' | 'rejected' | 'pending'; note?: string },
+): Promise<void> {
   const ok = ['approved', 'rejected', 'pending'];
-  if (!ok.includes(r.identity) || !ok.includes(r.tax)) throw bad('identity and tax are approved, rejected or pending.');
-  // a W-8 is approved only with the date it was signed on record: that date is what makes it expire (daily payment check)
+  if (!ok.includes(r.tax) || (r.identity !== undefined && !ok.includes(r.identity))) throw bad('identity and tax are approved, rejected or pending.');
+  const cur = await env.DB.prepare(
+    'SELECT legal_name, country, tax_form, tax_form_ref, tax_signed_at, identity_status, tier2_status, eligibility_source FROM payout_profiles WHERE user_id = ?'
+  ).bind(userId).first<{
+    legal_name: string; country: string; tax_form: string; tax_form_ref: string | null;
+    tax_signed_at: number | null; identity_status: string; tier2_status: string; eligibility_source: string | null;
+  }>();
+  if (!cur) throw new AppError(404, 'This creator has no payout details.', 'not_found');
   if (r.tax === 'approved') {
-    const cur = await env.DB.prepare('SELECT tax_form, tax_signed_at FROM payout_profiles WHERE user_id = ?').bind(userId).first<{ tax_form: string; tax_signed_at: number | null }>();
-    if (cur && cur.tax_form !== 'W-9' && !cur.tax_signed_at) throw new AppError(409, 'Record the date the W-8 was signed before approving the tax review.', 'tax_date_required');
+    if (!cur.tax_form_ref) throw new AppError(409, 'Record the tax form reference before approving the tax review.', 'tax_form_required');
+    // a W-8 is approved only with the date it was signed on record: that date is what makes it expire (daily payment check)
+    if (cur.tax_form !== 'W-9' && !cur.tax_signed_at) throw new AppError(409, 'Record the date the W-8 was signed before approving the tax review.', 'tax_date_required');
   }
-  const decision = r.identity === 'approved' && r.tax === 'approved' ? 'approved' : r.identity === 'rejected' || r.tax === 'rejected' ? 'rejected' : 'pending';
-  const u = await env.DB.prepare("UPDATE payout_profiles SET identity_status = ?1, tax_status = ?2, eligibility = ?3, eligibility_source = 'review', reviewed_by = ?4, reviewed_at = ?5, updated_at = ?5 WHERE user_id = ?6")
-    .bind(r.identity, r.tax, decision, adminId, now(), userId).run();
-  if (!u.meta.changes) throw new AppError(404, 'This creator has no payout details.', 'not_found');
+  const nextIdentity = r.identity ?? (cur.identity_status as 'approved' | 'rejected' | 'pending');
+  const isFixture = cur.eligibility_source === 'fixture' && fixturesAllowed(env);
+  if (r.identity === 'approved' && !isFixture) {
+    const passed = cur.tier2_status === 'approved' && !!(await env.DB.prepare(
+      "SELECT 1 FROM identity_checks WHERE user_id = ? AND status = 'approved' AND payee = ? AND identity_ref IS NOT NULL LIMIT 1"
+    ).bind(userId, payeeKey(cur)).first());
+    if (!passed) throw new AppError(409, 'Identity can only be approved by a passed identity check.', 'identity_check_required');
+  }
+  const identityPassed = nextIdentity === 'approved' && (isFixture || cur.tier2_status === 'approved');
+  // Rejecting tax (or marking a payee ineligible) sets eligibility='rejected', blocking payouts and payout-account binding
+  // without stopping sales; rejecting only identity likewise holds payouts/binding without stopping sales.
+  const decision = identityPassed && r.tax === 'approved' ? 'approved' : r.tax === 'rejected' ? 'rejected' : 'pending';
+  const nextTier2 = r.identity === 'rejected' ? 'rejected' : cur.tier2_status;
+  await env.DB.prepare("UPDATE payout_profiles SET identity_status = ?1, tier2_status = ?2, tax_status = ?3, eligibility = ?4, eligibility_source = 'review', reviewed_by = ?5, reviewed_at = ?6, updated_at = ?6 WHERE user_id = ?7")
+    .bind(nextIdentity, nextTier2, r.tax, decision, adminId, now(), userId).run();
+  console.log(JSON.stringify({ event: 'payout_profile_review', user: userId, by: adminId, identity: nextIdentity, tax: r.tax, eligibility: decision, ...(r.note ? { note: String(r.note).slice(0, 300) } : {}) }));
 }
 
 export type VerificationStatus = 'passed' | 'review' | 'blocked' | 'retry' | 'fallback' | 'fallback_passed';
@@ -670,7 +716,7 @@ export async function payoutGate(env: Env, s: GateSettings, p: PayoutProfile, at
   // record the date, as a review still pending (the sandbox fixture creator has no form)
   if (p.tax_form !== 'W-9' && !p.tax_expires_at && p.eligibility_source !== 'fixture') return { reason: 'payout_review_pending' };
   if (p.tax_form === 'W-9' && p.tin_match === 'unchecked' && p.eligibility_source !== 'fixture') return { reason: 'tin_match_pending' };
-  if (p.tier2_status === 'required' || p.tier2_status === 'rejected') return { reason: 'identity_check' };
+  if (p.tier2_status === 'required' || p.tier2_status === 'rejected' || (p.eligibility_source !== 'fixture' && p.tier2_status !== 'approved')) return { reason: 'identity_check' };
   if (s.tier2_threshold_cents > 0 && p.tier2_status !== 'approved') {
     const earned = (await env.DB.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = ? AND kind IN ('sale', 'skill_sale', 'adjustment') AND amount_cents > 0 AND COALESCE(currency, 'gbp') = 'gbp'").bind(p.user_id).first<{ n: number }>())?.n || 0;
     if (earned > s.tier2_threshold_cents) return { reason: 'identity_check' };
@@ -795,12 +841,24 @@ function quoteLimit(s: Partial<Pick<Settings, 'payout_fee_cap_percent'>>, p: { n
 }
 
 /** Step 2: the creator authorises the quote they saw. The amount is reserved at once (a 'payout' debit), guarded on it
- *  still being available. An expired quote is refreshed; one that now gives less than they saw waits for them again. */
-export async function authorizePayout(env: Env, userId: string, payoutId: string, api: WiseApi = wise(env), s?: GateSettings & Partial<Pick<Settings, 'payout_fee_cap_percent'>>, seen?: { quote?: string | null; receive?: number | null }) {
+ *  still being available and the creator still passing eligibility and payout gates. An expired quote is refreshed; one
+ *  that now gives less than they saw waits for them again. */
+export async function authorizePayout(env: Env, userId: string, payoutId: string, api: WiseApi = wise(env), s?: GateSettings & Partial<Pick<Settings, 'payout_fee_cap_percent' | 'payouts_enabled'>>, seen?: { quote?: string | null; receive?: number | null }) {
   const p = await env.DB.prepare("SELECT * FROM payouts WHERE id = ? AND user_id = ? AND status IN ('quoted', 'reauth')").bind(payoutId, userId).first<PayoutRow & { rate: number }>();
   if (!p) throw new AppError(404, 'No withdrawal waits for your authorisation.', 'not_found');
+  if (s?.payouts_enabled === false) throw new AppError(409, 'Withdrawals are not open yet.', 'payouts_off');
   await refreshHoldFree(env, userId);   // as in requestPayout: a return booked before a stop frees no held sale
   const t = now();
+  const prof = await profileOf(env, userId), e = eligible(env, prof, { final: !!p.final });
+  if (!e.ok) throw new AppError(409, 'Your payout checks are not complete yet.', e.reason);
+  if ((prof as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
+  if (!prof!.wise_recipient_id || !prof!.recipient_verified_at) throw new AppError(409, 'Link your payout account first.', 'recipient_required');
+  if (prof!.wise_recipient_id !== p.recipient_id) throw new AppError(409, 'Your payout account changed. Ask for a new withdrawal.', 'recipient_changed');
+  if (prof!.sanctions_status === 'review' || prof!.sanctions_status === 'blocked') throw new AppError(409, GATE_TEXT.sanctions_review, 'sanctions_review');
+  if (s) {
+    const gate = await payoutGate(env, s, prof!, t);
+    if (gate) throw new AppError(409, GATE_TEXT[gate.reason] || 'Your payout checks are not complete yet.', gate.reason);
+  }
   // The creator authorises the amount they were shown (risk review v1, P0-07): a new, lower amount waits for its own
   // confirmation, and sending the earlier request again never authorises it. When the caller says what was shown (the
   // quote's reference or the amount to receive), it must be the quote stored now; a refreshed quote ('reauth') always
@@ -1704,6 +1762,7 @@ export async function recordChecks(env: Env, adminId: string, userId: string, b:
   if (!p) throw new AppError(404, 'This creator has no payout details.', 'not_found');
   const t = now(), set: string[] = [], args: unknown[] = [];
   const put = (col: string, v: unknown) => { set.push(`${col} = ?`); args.push(v); };
+  const noteText = String(b.note || '').trim().slice(0, 200);
   if (b.recipient === 'approve' || b.recipient === 'reject') {
     if (p.verification_status !== 'review') throw new AppError(409, 'This payout account is not waiting for review.', 'payout_state');
     // Wise pays a recipient whose check result needs acceptance only once it is accepted (F10): accepted at Wise first;
@@ -1714,12 +1773,27 @@ export async function recordChecks(env: Env, adminId: string, userId: string, b:
       put('recipient_accept_required', 0);
     }
     put('verification_status', b.recipient === 'approve' ? 'passed' : 'blocked');
+    if (b.recipient === 'approve' && (p.name_check_status === 'mismatch' || p.name_check_status === 'uncertain')) {
+      put('name_check_status', 'matched');
+      put('name_check_note', noteText ? `Approved by ${adminId}: ${noteText}` : `Approved by ${adminId}`);
+    } else if (b.recipient === 'reject' && p.name_check_status) {
+      put('name_check_status', null);
+      put('name_check_note', null);
+    }
   }
+  const isFixture = p.eligibility_source === 'fixture' && fixturesAllowed(env);
   let tier2 = p.tier2_status;
   if (b.tier2 && typeof b.tier2 === 'object') {
     if (!['required', 'approved', 'rejected', 'none'].includes(b.tier2.status)) throw bad('tier2.status is required, approved, rejected or none.');
+    if (b.tier2.status === 'approved' && !isFixture) {
+      throw new AppError(409, 'Identity can only be approved by a passed identity check.', 'identity_check_required');
+    }
     tier2 = b.tier2.status;
     put('tier2_status', tier2); put('tier2_ref', String(b.tier2.ref || '').slice(0, 120) || null); put('tier2_at', t);
+    if (tier2 === 'rejected') {
+      put('identity_status', 'rejected');
+      if (p.eligibility === 'approved') put('eligibility', 'pending');
+    }
   }
   if (b.fallback_doc === true) {
     if (p.verification_status !== 'fallback') throw new AppError(409, 'This payout account does not use the fallback check.', 'payout_state');
@@ -1761,7 +1835,11 @@ export async function recordChecks(env: Env, adminId: string, userId: string, b:
     ...(set.some((x) => x.startsWith('verification_status')) && p.wise_recipient_id ? [env.DB.prepare('UPDATE payout_recipients SET verification_status = (SELECT verification_status FROM payout_profiles WHERE user_id = ?1) WHERE id = ?2 AND user_id = ?1 AND EXISTS (SELECT 1 FROM payout_profiles WHERE user_id = ?1 AND wise_recipient_id = ?2 AND updated_at = ?3)').bind(userId, p.wise_recipient_id, t)] : []),
   ]);
   if ((decided || docs) && !upd.meta.changes) throw new AppError(409, 'This payout account is not waiting for review.', 'payout_state');
-  console.log(JSON.stringify({ event: 'payout_checks', user: userId, by: adminId, keys: set.map((x) => x.split(' ')[0]) }));
+  if (decided) {
+    const syncNote = noteText || (b.recipient === 'approve' ? 'Recipient name approved in Payouts' : 'Recipient blocked in Payouts; creator must link a matching account');
+    await clearNameReviewHits(env, adminId, userId, syncNote);
+  }
+  console.log(JSON.stringify({ event: 'payout_checks', user: userId, by: adminId, keys: set.map((x) => x.split(' ')[0]), ...(noteText ? { note: noteText } : {}) }));
   return (await profileOf(env, userId))!;
 }
 

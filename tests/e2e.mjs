@@ -528,12 +528,7 @@ GCP.ready();
   assert.equal((await svc('save', { op: 'set', key: 'acct', value: 1 })).ok, true);   // accounts are not affected
   ok('require login to play: on refuses visitors; off lets guests play free games with their own saves, short sessions, no reviews; back on ends every guest service at once');
 
-  // paid game: a price needs payout details first (payments v5); then purchase required, checkout, webhook, split, refund path
-  assert.equal((await A.patch(`/api/console/projects/${pid}`, { price_cents: 499 })).json.code, 'seller_setup_required');
-  must(await A.put('/api/console/payout-profile', { legal_name: 'E2E Maker', country: 'US', tax_form: 'W-9', currency: 'GBP', confirm: true, accept: true }));
-  // and a tax form on record (sanchai, 2026-12-13): recorded by the review
-  assert.equal((await A.patch(`/api/console/projects/${pid}`, { price_cents: 499 })).json.code, 'tax_form_required');
-  must(await ADM.post(`/api/admin/payouts/profiles/${must(await A.get('/api/me')).user.id}/checks`, { tax: { form_ref: 'e2e-form' } }));
+  // paid game: no payout profile or tax form needed to price or sell; purchase required, checkout, webhook, split, refund path
   const priced = await tool('update_project', { project: pid, price_cents: 499 });
   assert.match(priced.creator_receives_per_sale, /^£4\.24 \(no payment fees/);   // £4.99 less one 15% commission (75p)
   await tool('update_project', { project: pid, price_cents: 50 }, true);
@@ -597,8 +592,8 @@ GCP.ready();
   assert.equal(bought.trial, undefined); assert.equal(must(await B.get(`/api/games/${slug}`)).trial, null);
   assert.equal(must(await A.get(`/api/console/projects/${pid}`)).trial.bought, 1);
   const earn = must(await A.get('/api/console/earnings'));
-  assert.deepEqual([earn.seller.ready, earn.game_sales.n, earn.game_sales.net, earn.by_game[0].fees], [true, 1, 424, 75]);
-  ok('paid game: payout details first, consent, GBP checkout for £4.99 on the platform account (no application fee), webhook (another account or a bad signature refused, replay harmless), creator earns £4.24 at 15%');
+  assert.deepEqual([earn.seller.ready, earn.seller.has_account, earn.game_sales.n, earn.game_sales.net, earn.by_game[0].fees], [true, false, 1, 424, 75]);
+  ok('paid game: no payout profile needed to sell, consent, GBP checkout for £4.99 on the platform account (no application fee), webhook (another account or a bad signature refused, replay harmless), creator earns £4.24 at 15%');
 
   // refund: made on the platform's account
   const money = must(await ADM.get('/api/admin/money'));

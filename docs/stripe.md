@@ -12,8 +12,9 @@ payments and to refund them.
 `POST /api/games/:slug/buy`, `…/gift` and the skill buy route create a Checkout Session on the platform account with
 `currency=gbp`, Adaptive Pricing on and Alipay excluded. Each order (`orders`) is written first, with the commission
 locked on it (15% standard, 8% Open Implementation, in basis points), and one open session per order is reused instead
-of opening a second one. A price above zero can be set only once the creator has given their **payout details**
-(`seller_setup_required`).
+of opening a second one. Any active creator not barred by confirmed sanctions or a serious risk finding can set a price
+and sell immediately without a payout profile or tax form; earnings accumulate in `creator_ledger` and become withdrawable
+once payout setup, tax form, identity verification and payout-account linking are complete.
 
 The EU/UK waiver of the 14-day right to cancel is a checkbox on the site (`web/src/buy-consent.tsx`); the request must
 carry `consent: true` and the time is written to the session's metadata and to `checkout_sessions.consent_at`.
