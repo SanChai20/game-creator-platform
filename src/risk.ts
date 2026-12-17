@@ -793,9 +793,12 @@ export async function dailyRisk(env: Env, st: RiskSettings, at = now()): Promise
       FROM purchases x WHERE x.status = 'paid' AND x.price_cents > 0 AND x.gifted_by IS NULL AND x.dispute_open_at IS NULL AND COALESCE(x.currency, 'gbp') = 'gbp' AND x.created_at > ?1 AND x.created_at <= ?2`).bind(at - 2 * d * DAY, at - d * DAY, st.risk_ghost_account_age_hours).first<{ n: number; ghosts: number | null }>();
   await env.DB.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('_risk_platform_ghost', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
     .bind(JSON.stringify(g && g.n >= 20 ? Math.round(pct(g.ghosts || 0, g.n) * 10) / 10 : null), at).run();
-  const due = (await env.DB.prepare(`SELECT DISTINCT owner_id AS c FROM purchases WHERE created_at > ?1 AND created_at <= ?2
-      UNION SELECT DISTINCT creator_id FROM risk_signals WHERE status = 'active'`).bind(at - (d + 1) * DAY, at - (d - 1) * DAY).all<{ c: string }>()).results;
-  for (const r of due) await enqueueRisk(env, r.c, 'daily');
+  await env.DB.prepare(`INSERT INTO risk_jobs (creator_id, cause, queued_at)
+      SELECT DISTINCT c, 'daily', ?3 FROM (
+        SELECT owner_id AS c FROM purchases WHERE created_at > ?1 AND created_at <= ?2
+        UNION SELECT creator_id AS c FROM risk_signals WHERE status = 'active'
+      ) WHERE c IS NOT NULL
+      ON CONFLICT(creator_id) DO UPDATE SET queued_at = MIN(queued_at, excluded.queued_at)`).bind(at - (d + 1) * DAY, at - (d - 1) * DAY, at).run();
   // cases past their review deadline: the admins are emailed every day until someone decides
   const overdue = (await env.DB.prepare('SELECT creator_id, level, review_due_at FROM risk_cases WHERE review_due_at IS NOT NULL AND review_due_at < ? ORDER BY review_due_at LIMIT 50').bind(at).all<{ creator_id: string; level: number; review_due_at: number }>()).results;
   if (overdue.length) await moneyAlertMail(env, `${overdue.length} risk case${overdue.length > 1 ? 's are' : ' is'} past the review deadline`, [...overdue.map((c) => `Creator ${c.creator_id}: L${c.level}, due ${new Date(c.review_due_at).toISOString().slice(0, 16).replace('T', ' ')} UTC.`), 'Held sales and paused withdrawals stay as they are until a decision.']).catch((e) => console.error('risk overdue mail failed', (e as Error).message));

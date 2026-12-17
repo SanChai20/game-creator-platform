@@ -11,13 +11,13 @@ const MONEY_JOBS = ['removal refunds', 'stripe events', 'cash in transit', 'proc
 const AI_RISK_JOBS = ['risk model', 'identity checks', 'ai triage'];
 const DAILY_PAYMENT_JOBS = ['risk daily', 'gift requests', 'cleanup'];
 // The Worker's own scheduled runs write job_runs too: one that starts just before ours and ends after it puts its own
-// (earlier) start time over ours. Every /t/cron call runs in quiet windows ([2, 5, 8] mod 10, seconds 10..25, avoiding
-// :00/:04/:07/:10) once no active job_locks row is held.
+// (earlier) start time over ours. Every /t/cron call runs in quiet windows ([2, 3, 5, 6, 8, 9] mod 10, seconds 10..30,
+// avoiding :00/:01/:04/:07) once no active job_locks row is held.
 const quiet = async () => {
   for (;;) {
     const d = new Date();
     const m = d.getUTCMinutes() % 10, s = d.getUTCSeconds();
-    if ([2, 5, 8].includes(m) && s >= 10 && s <= 25) {
+    if ([2, 3, 5, 6, 8, 9].includes(m) && s >= 10 && s <= 30) {
       const locks = await sql('SELECT 1 FROM job_locks WHERE expires_at > ? LIMIT 1', [Date.now()]);
       if (!locks.length) return;
     }

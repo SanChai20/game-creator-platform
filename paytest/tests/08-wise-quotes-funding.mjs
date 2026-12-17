@@ -21,7 +21,6 @@ const MAX = 40;   // run size for the suite's own runs (production default 20): 
 
 // ---- helpers --------------------------------------------------------------------------------------------------------
 const legal = () => 'Paytest ' + rid(5).replace(/\d/g, (d) => 'abcdefghij'[d]).replace(/^./, (c) => c.toUpperCase());
-const ACCOUNTS = [['231470', '28821822'], ['200000', '55779911'], ['404784', '70872490']];
 const FX = {
   EUR: { country: 'DE', type: 'iban', d: { legalType: 'PRIVATE', IBAN: 'DE89370400440532013000' } },
   USD: { country: 'US', type: 'aba', d: { legalType: 'PRIVATE', abartn: '111000025', accountNumber: '12345678', accountType: 'CHECKING', 'address.country': 'US', 'address.state': 'NY', 'address.city': 'New York', 'address.firstLine': '1 Test Street', 'address.postCode': '10001' } },
@@ -102,7 +101,6 @@ async function sweep(keep = []) {
 }
 
 // ---- creators -------------------------------------------------------------------------------------------------------
-let acct = 0;
 /** A creator with two-factor sign-in, an approved payout profile, two matured £80 sales (13600p), a linked account whose
  *  checks (and the first-withdrawal review) are done. cur: GBP (sort code) or a key of FX. */
 async function creator(cur = 'GBP', o = {}) {
@@ -111,7 +109,9 @@ async function creator(cur = 'GBP', o = {}) {
   const xs = await Promise.all([sale(cr.games.H), sale(cr.games.H)]);
   for (const x of xs) if (!x.paid || !(await waitFor(async () => { const p = await purchaseOf(x.order.id); return p && p.risk_hold !== 'risk check pending' ? p : null; }, 30000, 1000))) throw new Error('fixture sale failed: ' + JSON.stringify(x.pay).slice(0, 200));
   await t('POST', 'mature', { creator: cr.id });
-  const a = ACCOUNTS[acct++ % ACCOUNTS.length];
+  // Fresh 8-digit account number at Wise's sandbox sort code 231470 (same as 12-risk-model.mjs) so the :x4 risk cron
+  // does not link this test creator to hundreds of historical staging creators on fixed UK accounts (shared_recipient L3).
+  const a = ['231470', String(10000000 + Math.floor(Math.random() * 89999999))];
   const b = await cr.put('/api/console/payout-recipient', fx ? { type: fx.type, details: fx.d } : { type: 'sort_code', details: { legalType: 'PRIVATE', sortCode: a[0], accountNumber: a[1] } });
   if (b.status !== 200) throw new Error(`bind ${cur} failed: ` + b.text.slice(0, 300));
   await admin.post(`/api/admin/payouts/profiles/${cr.id}/checks`, { tier2: { status: 'approved', ref: 'paytest' } });
@@ -147,8 +147,10 @@ async function authorised(cr, amount = MIN) {
 async function tidy(...crs) { for (const cr of crs) if (cr) for (const p of await openOf(cr.id)) await cancel(cr, p.id).catch(() => {}); }
 const funded = [];   // GBP payouts funded by the cases, for the webhook cases (C)
 const REFUSED_REASONS_SEEN = new Set(['recipient_invalid', 'transfer_refused']);   // src/payouts.ts REFUSED_REASONS (#518)
+const CASES = (process.env.PAYTEST_CASE || '').toUpperCase().split(/[\s,]+/).filter(Boolean);
 /** Runs one case; an exception is a failed check, never a silent stop. */
 async function cse(S, id, fn, ...crs) {
+  if (CASES.length && !CASES.includes(String(id).toUpperCase())) return;
   try { await hold(); await fn(); }
   catch (e) { check(S, `${id} ran to the end`, false, String(e?.stack || e).slice(0, 400)); await tidy(...crs).catch(() => {}); }
 }
