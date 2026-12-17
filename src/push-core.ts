@@ -100,11 +100,26 @@ const TEXT: Record<string, Record<Lang, string>> = {
   giftRequest: { en: '{name} would like {game} as a gift', zh: '{name} 想请你赠送 {game}', 'zh-TW': '{name} 想請你贈送 {game}', ja: '{name} さんが {game} のギフトをリクエストしました', ko: '{name}님이 {game} 선물을 요청했습니다', es: '{name} quiere que le regales {game}' },
   giftReceived: { en: '{name} gave you {game}', zh: '{name} 送给你 {game}', 'zh-TW': '{name} 送給你 {game}', ja: '{name} さんから {game} が贈られました', ko: '{name}님이 {game}을(를) 선물했습니다', es: '{name} te ha regalado {game}' },
   giftDeclined: { en: '{name} won\'t gift you {game} this time', zh: '{name} 这次不会赠送你 {game}', 'zh-TW': '{name} 這次不會贈送你 {game}', ja: '{name} さんは今回 {game} のギフトを見送りました', ko: '{name}님이 이번에는 {game} 선물을 거절했습니다', es: '{name} no te regalará {game} esta vez' },
+  jamVoting: { en: 'Voting is open for {jam}', zh: '「{jam}」投票已开启', 'zh-TW': '「{jam}」投票已開啟', ja: '「{jam}」の投票が始まりました', ko: '「{jam}」 투표가 시작되었습니다', es: 'Se ha abierto la votación de {jam}' },
+  jamResultsFrozen: { en: 'Results are in for {jam}', zh: '「{jam}」评选结果已公布', 'zh-TW': '「{jam}」評選結果已公布', ja: '「{jam}」の結果が発表されました', ko: '「{jam}」 결과가 발표되었습니다', es: 'Ya están disponibles los resultados de {jam}' },
+  jamAwardWonGame: { en: '{game} won an award in {jam}', zh: '《{game}》在「{jam}」中获奖了', 'zh-TW': '《{game}》在「{jam}」中獲獎了', ja: '『{game}』が「{jam}」で受賞しました', ko: '「{game}」이(가) 「{jam}」에서 수상했습니다', es: '{game} ha ganado un premio en {jam}' },
+  jamAwardWon: { en: 'You won an award in {jam}', zh: '你在「{jam}」中获得了奖励', 'zh-TW': '你在「{jam}」中獲得了獎勵', ja: '「{jam}」で賞を獲得しました', ko: '「{jam}」에서 상을 받았습니다', es: 'Has ganado un premio en {jam}' },
+  jamPrizeClaimReady: { en: 'Your prize from {jam} is ready to claim', zh: '你在「{jam}」的奖品已可领取', 'zh-TW': '你在「{jam}」的獎品已可領取', ja: '「{jam}」の賞品を受け取る準備ができました', ko: '「{jam}」 상금을 수령할 준비가 되었습니다', es: 'Tu premio de {jam} está listo para reclamar' },
+  jamPrizeClaimBody: { en: 'Open Earnings to confirm your details and claim your prize at no cost.', zh: '前往「收益与结算」免费确认信息并领取奖品。', 'zh-TW': '前往「收益與結算」免費確認資訊並領取獎品。', ja: '収益ページで詳細を確認し、無料で賞品を受け取ってください。', ko: '수익 페이지에서 정보를 확인하고 무료로 상금을 수령하세요.', es: 'Abre Ingresos para confirmar tus datos y reclamar tu premio sin coste.' },
   test: { en: 'Notifications are on', zh: '通知已开启', 'zh-TW': '通知已開啟', ja: '通知がオンになりました', ko: '알림이 켜졌습니다', es: 'Las notificaciones están activadas' },
   testBody: { en: 'HearthCade will tell you here when friends write or invite you.', zh: '好友给你发消息或邀请你时，HearthCade 会在这里通知你。', 'zh-TW': '好友傳訊息或邀請你時，HearthCade 會在這裡通知你。', ja: 'フレンドからのメッセージや招待をここでお知らせします。', ko: '친구가 메시지를 보내거나 초대하면 여기에서 알려 드립니다.', es: 'HearthCade te avisará aquí cuando tus amigos te escriban o te inviten.' },
 };
 const fill = (s: string, v: Record<string, string>) => s.replace(/\{(\w+)\}/g, (_, k) => v[k] ?? '');
 const short = (s: unknown, n: number) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '…' : t; };
+
+function jamRef(ev: Record<string, any>, lang: Lang): { slug: string; title: string } {
+  const j = typeof ev.jam === 'object' && ev.jam ? ev.jam : null;
+  const slug = String(j?.slug ?? (typeof ev.jam === 'string' ? ev.jam : ev.jam_slug ?? '')).trim();
+  const titles = j?.titles || j?.i18n || ev.jam_titles || {};
+  const loc = typeof titles?.[lang] === 'string' ? titles[lang] : titles?.[lang]?.title;
+  const title = short(loc || j?.title || ev.jam_title, 60);
+  return { slug, title };
+}
 
 export interface Note { kind: PushKind | 'test'; title: string; body: string; url: string; tag: string }
 type GameLike = { slug?: string; title?: string; i18n?: Record<string, { title?: string }> };
@@ -142,6 +157,34 @@ export function noteFor(ev: Record<string, any>, lang: Lang): Note | null {
       if (!name || !game || !g.slug) return null;
       const key = ev.kind === 'gift_request' ? 'giftRequest' : ev.kind === 'gift_received' ? 'giftReceived' : 'giftDeclined';
       return { kind: 'gifts', title: fill(TEXT[key][lang], { name, game }), body: '', url: ev.kind === 'gift_request' ? '/gifts' : `/g/${encodeURIComponent(g.slug)}`, tag: `${ev.kind}:${ev.request || g.slug}` };
+    }
+    case 'jam_voting': {
+      const { slug, title } = jamRef(ev, lang);
+      return slug && title ? { kind: 'creators', title: fill(TEXT.jamVoting[lang], { jam: title }), body: '', url: `/jams/${encodeURIComponent(slug)}`, tag: `jam_voting:${slug}` } : null;
+    }
+    case 'jam_results': case 'jam_results_frozen': {
+      const { slug, title } = jamRef(ev, lang);
+      return slug && title ? { kind: 'creators', title: fill(TEXT.jamResultsFrozen[lang], { jam: title }), body: short(ev.body, 120), url: `/jams/${encodeURIComponent(slug)}`, tag: `${ev.kind}:${slug}` } : null;
+    }
+    case 'jam_award_won': {
+      const { slug, title } = jamRef(ev, lang);
+      if (!title) return null;
+      const g: GameLike = ev.game || {}, game = short(g.i18n?.[lang]?.title || g.title || ev.game_title, 60);
+      const awardLabel = short(ev.award?.label_i18n?.[lang] || ev.award?.label_i18n?.en || ev.award?.label || ev.label || ev.body, 120);
+      const heading = game ? fill(TEXT.jamAwardWonGame[lang], { game, jam: title }) : fill(TEXT.jamAwardWon[lang], { jam: title });
+      const url = ev.award?.kind === 'cash_gbp' ? '/console/earnings' : (slug ? `/jams/${encodeURIComponent(slug)}` : '/console/earnings');
+      return { kind: 'creators', title: heading, body: awardLabel, url, tag: 'jam_award_won:' + (ev.award?.id || ev.award_id || slug || title) };
+    }
+    case 'jam_prize_claim_ready': {
+      const { slug, title } = jamRef(ev, lang);
+      if (!title) return null;
+      return {
+        kind: 'creators',
+        title: fill(TEXT.jamPrizeClaimReady[lang], { jam: title }),
+        body: short(ev.body, 120) || TEXT.jamPrizeClaimBody[lang],
+        url: '/console/earnings',
+        tag: 'jam_prize_claim_ready:' + (ev.award?.id || ev.award_id || slug || title),
+      };
     }
     case 'message': {
       if (!ev.from || !ev.msg) return null;

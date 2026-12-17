@@ -14,6 +14,7 @@ import { fillProcessingFees, fillPaymentFees, runPayouts } from './payouts';
 import { dailyRisk, runRiskQueue } from './risk';
 import { restoreDue } from './copyright';
 import { phaseNotices as jamNotices } from './jams.js';
+import { runJamAwardsTick, runJamJudgeTick } from './jam-prizes';
 import { ensureDaily as ensureDailyChallenge, ensureWeekly as ensureWeeklyChallenge } from './challenges.js';
 import { translateDue as jamTranslateDue } from './jam-i18n.js';
 import { writeChecked } from './ai';
@@ -1069,8 +1070,12 @@ const handler = {
       await env.DB.batch([recentStmt(env.DB)]); await runJob(env, 'picks', () => ensurePicks(env));
       await runJob(env, 'challenges', async () => { await ensureWeeklyChallenge(env.DB); await ensureDailyChallenge(env.DB); });
     });
-    // jam entrants hear when voting opens and when the results are out (src/jams.js)
-    job('jams', () => jamNotices(env.DB));
+    // jams: lock entries & revoke unused passes at close, advance auditing/auto-freeze, fulfill awards & expire promos/holds, then send phase notices
+    job('jams', async () => {
+      await runJob(env, 'jam judge', () => runJamJudgeTick(env));
+      await runJob(env, 'jam awards', () => runJamAwardsTick(env));
+      return jamNotices(env.DB);
+    });
     // games a copyright notice disabled come back 10 business days after an accepted counter-notice (src/copyright.ts)
     job('copyright restores', () => restoreDue(env));
     // buyers of games the platform removed get their money back, a few at a time (src/refunds.ts, audit H6)
@@ -1129,6 +1134,7 @@ const handler = {
       env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(t),
       env.DB.prepare('DELETE FROM sign_in_handoffs WHERE expires_at < ?').bind(t),
       env.DB.prepare('DELETE FROM coupon_holds WHERE expires_at < ?').bind(t),
+      env.DB.prepare('DELETE FROM promo_holds WHERE expires_at < ?').bind(t),
       // which creator's Stripe account a Checkout Session ran on: only needed until it is paid or expires
       env.DB.prepare('DELETE FROM checkout_sessions WHERE created_at < ?').bind(t - 30 * 86400000),
       env.DB.prepare("DELETE FROM plays WHERE kind = 'verify' AND started_at < ?").bind(t - 7 * 86400000),

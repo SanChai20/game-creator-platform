@@ -2,7 +2,8 @@
 // reviewer can do. Every action needs a note and is written to risk_events (on top of the admin log every admin request
 // gets). Vendor names are fine here: this is the admin backend.
 import { AppError, bad, type Env, type Project } from './env';
-import { isCategory, takedownGame, type Category } from './takedown';
+import { isCategory, takedownGame, VIOLATIONS, type Category } from './takedown';
+import { clawbackProjectJamAwards, holdProjectJamAwards } from './jam-prizes';
 import type { Item } from './earnings';
 import { blocklistCreator } from './identity';
 import { now } from './util';
@@ -277,6 +278,12 @@ export async function finishTakedownHolds(env: Env, max = 10): Promise<number> {
   let n = 0;
   for (const r of rows) {
     await holdGameEarnings(env, r.owner_id, r.id, `takedown: ${r.takedown_category}`);
+    const v = isCategory(r.takedown_category) ? VIOLATIONS[r.takedown_category] : null;
+    if (v?.severity === 'serious') {
+      await clawbackProjectJamAwards(env, r.id, `takedown: ${r.takedown_category}`, r.takedown_at || now());
+    } else {
+      await holdProjectJamAwards(env, r.id, r.takedown_at || now());
+    }
     const u = await env.DB.prepare('UPDATE projects SET takedown_held_at = ? WHERE id = ? AND takedown_held_at IS NULL AND takedown_at = ?').bind(now(), r.id, r.takedown_at).run();
     if (u.meta.changes) n++;
   }

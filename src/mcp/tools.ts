@@ -20,7 +20,7 @@ import { actBots, botOptions, botStatus, inviteBotFor, startBots, stopBots } fro
 import { getSettings } from '../settings';
 import { applySale, saleView } from '../sales';
 // @ts-ignore plain JS module
-import { JamError, bySlug as jamBySlug, eligibleGames as jamEligible, entriesOf as jamEntries, listJams, publicView as jamView, submit as jamSubmit, withdraw as jamWithdraw } from '../jams.js';
+import { JamError, bySlug as jamBySlug, eligibleGames as jamEligible, entriesOf as jamEntries, isOfficialPrizeEvent, listJams, prizesOf as jamPrizes, publicView as jamView, submit as jamSubmit, withdraw as jamWithdraw } from '../jams.js';
 import { CommunityError, moderatePost, reply as boardReply, replyToReview, thread as boardThread, threads as boardThreads, withReplies } from '../community.js';
 import { BundleError, createBundle, myBundles, removeBundle, updateBundle } from '../bundles.js';
 import { CouponError, batchKeys, createDiscount, createKeys, disable as disableCoupon, listCoupons } from '../coupons.js';
@@ -57,7 +57,7 @@ import { feedbackProject, pendingFeedback, takeFeedback } from '../feedback';
 import { DEBUG_LIMITS, VIEWPORTS } from '../debug-core.js';
 // @ts-ignore plain JS module
 import { FEEDBACK_LIMITS } from '../feedback-rules.js';
-import { assertCanCreateProject, isProjectAllowed, scopedProject } from './scope';
+import { assertCanCreateProject, assertMcpJamActionAllowed, isProjectAllowed, scopedProject } from './scope';
 import { assertCan, autoResolve, branchWs, mainHead, target, withLock, type Target } from '../collab';
 import { accessOf, accessText, can, type Access } from '../collab-core';
 import { COLLAB_TOOLS } from './collab-tools';
@@ -599,7 +599,16 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   // the license is the owner's: an admin collaborator publishes the owner's game under the owner's license
   const licensee = p.owner_id === c.user.id ? c.user : ((await userById(c.env, p.owner_id)) || c.user);
   // Input is checked before the license, so a wrong version number is reported as such for any account.
-  if (s.creator_fee_required && !licensee.creator && !a.dry_run) throw forbidden(`Publishing needs a valid creator license (${licenseText(licensee)} on ${licensee.id === c.user.id ? 'this account' : 'the owner\'s account'}).`, `Ask the user to get one at ${c.origin}/license: ${offersText(s)}. Then call publish again. Preview stays available meanwhile.`);
+  // An active free official-jam entry pass lets an unlicensed owner publish a FREE game (price_cents === 0) into
+  // releaseGate(), which atomically binds the pass and still enforces every content/verification/upload-lock rule.
+  const hasFreeJamPass = !licensee.creator && (Number(p.price_cents) || 0) === 0 && !!(await c.env.DB.prepare(
+    `SELECT 1 AS x FROM jam_publish_passes jp JOIN jams j ON j.id = jp.jam_id
+     WHERE jp.user_id = ?1 AND jp.status IN ('issued', 'bound') AND jp.expires_at > ?2
+       AND (jp.project_id IS NULL OR jp.project_id = ?3)
+       AND j.status = 'active' AND j.featured = 1 AND j.allow_free_entry = 1 AND j.ends_at > ?2
+     LIMIT 1`,
+  ).bind(licensee.id, now(), p.id).first());
+  if (s.creator_fee_required && !licensee.creator && !hasFreeJamPass && !a.dry_run) throw forbidden(`Publishing needs a valid creator license (${licenseText(licensee)} on ${licensee.id === c.user.id ? 'this account' : 'the owner\'s account'}).`, `Ask the user to get one at ${c.origin}/license: ${offersText(s)}. Then call publish again. Preview stays available meanwhile.`);
   // Every platform requirement, checked on the server (src/release-gate.ts). The pipeline checks them again right before
   // the switch, so this answer is for the agent: every rule that fails, with what to do.
   // Sharing how the game is built changes what is disclosed and the commission, so it is the owner's call like a price,
@@ -1828,29 +1837,47 @@ The whole set as one page: get_started {topic: "standards"}.`,
   },
   {
     name: 'jam', title: 'Game jams and festivals',
-    description: 'Game jams and festivals on HearthCade (the /jams page). A jam has a theme (hidden until it starts), a window for entries, then a window in which players who played an entry score it on the host\'s criteria; a festival shows live and coming soon games together for a few days. Actions: list (what is on, coming and recently ended), get (slug: the event, its entries, and which of your games could enter), enter (slug, project: one of your live games; a festival also takes a coming soon game; a jam that says new_only takes only games created after it started; at most 3 per creator) and withdraw (slug, project; only while entries are open). Ask the user before entering: the entry shows on a public page under their name. Hosting is done on the /jams page.',
+    description: 'Game jams and festivals on HearthCade (the /jams page). A jam has a theme (hidden until it starts), a window for entries, then a window in which players who played an entry score it on the host\'s criteria; a festival shows live and coming soon games together for a few days. Actions: list (what is on, coming and recently ended), get (slug: the event, its prizes, its entries, and which of your games could enter), enter (slug, project: ONLY for non-prize community jams and festivals; one of your live games, or a coming soon game for a festival; at most 3 per creator) and withdraw (slug, project: ONLY for non-prize community jams and festivals while entries are open). Official prize jams cannot be entered or withdrawn through MCP (the project owner must accept the Official Rules directly on the web). Hosting, prize configuration, judging, freezing results, claiming awards, and payout/tax actions are never available through MCP.',
     inputSchema: obj({
       action: { type: 'string', enum: ['list', 'get', 'enter', 'withdraw'] },
       slug: { type: 'string', description: 'get, enter and withdraw: the event\'s slug from list (its /jams/<slug> address).' },
-      project: { type: 'string', description: 'enter and withdraw: your game\'s project id or slug.' },
+      project: { type: 'string', description: 'enter and withdraw: your game\'s project id or slug (non-prize community jams and festivals only).' },
     }, ['action']),
     run: async (a, c) => {
+      const action = String(a.action || '');
       const guard = async <T>(fn: () => Promise<T>): Promise<T> => { try { return await fn(); } catch (e) { if (e instanceof JamError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; } };
-      if (a.action === 'list') return listJams(c.env.DB, undefined, { lang: c.user.lang || null, id: c.user.id, role: c.user.role });   // a region's events only for its language
+      if (action === 'list') return listJams(c.env.DB, undefined, { lang: c.user.lang || null, id: c.user.id, role: c.user.role });   // a region's events only for its language
+      // Reject any disallowed prize/judging/freezing/claim/payout/tax action immediately before touching event or project state
+      if (action !== 'get' && action !== 'enter' && action !== 'withdraw') assertMcpJamActionAllowed(action, true);
       const j = await jamBySlug(c.env.DB, String(a.slug || '')) as any;
       if (!j || j.status === 'cancelled') throw bad('No such jam or festival.', 'Run jam {action: "list"} for the slugs.');
       const page = `${c.origin}/jams/${j.slug}`;
-      if (a.action === 'get') {
-        const entries = (await jamEntries(c.env.DB, j, c.user.id) as any[]).map((e) => ({ game: { id: e.game.id, slug: e.game.slug, title: e.game.title, author: e.game.author }, voters: e.voters, mine: e.mine, ...(e.rank !== undefined ? { rank: e.rank, overall: e.overall, scores: e.scores } : {}) }));
-        return { jam: jamView(j, c.user.id), entries, your_eligible_games: (await jamEligible(c.env.DB, j, c.user.id)).filter((g: { id: string }) => isProjectAllowed(c.allowedProjects, g.id)), page };
+      const officialPrize = await isOfficialPrizeEvent(c.env.DB, j);
+      if (action === 'get') {
+        const entries = (await jamEntries(c.env.DB, j, c.user.id) as any[]).map((e) => ({
+          game: { id: e.game.id, slug: e.game.slug, title: e.game.title, author: e.game.author },
+          voters: e.voters, mine: e.mine,
+          ...(e.rank !== undefined ? { rank: e.rank, overall: e.overall, scores: e.scores, track_ranks: e.track_ranks, badges: e.badges } : {}),
+        }));
+        const prizes = await jamPrizes(c.env.DB, j.id, c.user.lang || null);
+        return {
+          jam: jamView(j, c.user.id),
+          prizes,
+          official_prize_event: officialPrize,
+          mcp_entry_allowed: !officialPrize,
+          entries,
+          your_eligible_games: (await jamEligible(c.env.DB, j, c.user.id)).filter((g: { id: string }) => isProjectAllowed(c.allowedProjects, g.id)),
+          page,
+        };
       }
+      assertMcpJamActionAllowed(action, officialPrize, page);
       const p = await scopedProject(c, a.project);
-      if (a.action === 'enter') {
+      if (action === 'enter') {
         const r = await guard(() => jamSubmit(c.env.DB, j, c.user.id, p));
         await logEvent(c.env, p.id, 'jam', `Entered ${j.kind === 'festival' ? 'festival' : 'jam'}: ${j.title}`, null, c.client);
         return { ok: true, ...r, page };
       }
-      if (a.action === 'withdraw') return guard(() => jamWithdraw(c.env.DB, j, c.user.id, p.id));
+      if (action === 'withdraw') return guard(() => jamWithdraw(c.env.DB, j, c.user.id, p.id));
       throw bad('action must be list, get, enter or withdraw.');
     },
   },

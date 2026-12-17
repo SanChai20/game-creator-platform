@@ -38,7 +38,7 @@ import { linkAuthorize, linkQuote, linkView } from '../settlement';
 import { checkView, creatorCheck, identityReady, refreshCheck, startCheck, webhookSession } from '../identity';
 import { payoutRecordHtml } from '../payout-record';
 import { recordEvent, taxbanditsMode, webhookValid } from '../taxbandits';
-import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
+import { authorizePayout, bindRecipient, cancelPayout, cancelUnfunded, confirmReceipt, PRIZE_MIN_PENCE, payoutRequirements, payoutView, requestPayout, setProfile, processWiseEvent, storeWiseEvent } from '../payouts';
 import { verifyWiseSignature } from '../wise';
 import { CURRENCY, FEE_POLICY, MIN_CHARGE_PENCE, commissionBps, gbp, parsePounds, split } from '../money';
 import { autoRefundSmall, gameRefundState, purchaseHistory, recordStripeRefund, refundFailedAlert, requestRefund, settleStripeRefunds, stripePay, syncRefund, syncStripeRefunds, type StripeRefund } from '../refunds';
@@ -50,7 +50,7 @@ import { liveMature, matureList } from '../mature';
 import { missingToPublish, normalizeStoredTags, tagGroup } from '../../web/src/tags';
 import { hasDesignedCover, listingCoverage, listingLangs, missingBaseListing } from '../listing';
 import { OPERATOR, DEFAULT_BRAND } from '../../web/src/operator';
-import { currentChecks, gateError, gateView, recordGate, releaseGate, storedGate } from '../release-gate';
+import { activeJamPass, currentChecks, gateError, gateView, recordGate, releaseGate, storedGate } from '../release-gate';
 import { PRICE_NOW_SQL, applySale, atPaidFloor, checkoutExpiry, saleOf, saleView } from '../sales';
 import { exportZip, planExport } from '../youtube-export';
 import { checkCover, COVER, imageSize } from '../cover-spec.js';
@@ -60,7 +60,7 @@ import { budgetOf, latestRequest } from '../storage';
 import { getSettings, SETTING_DEFS } from '../settings';
 import { followGiveBack, recordGiveBack } from '../give-back';
 import { orderMismatch } from '../checkout-checks';
-import { bookLicenseChange, bookLicenseRefunds, followLicenseRefunds, grantLicense, isPlan, licenseOf, licenseSaleLines, licenseView, offerOf, planName, syncLicense, syncLicenseStmt } from '../license';
+import { bookLicenseChange, bookLicenseRefunds, currentLicense, followLicenseRefunds, grantLicense, isPlan, licenseOf, licenseSaleLines, licenseView, offerOf, planName, syncLicense, syncLicenseStmt } from '../license';
 import { freeTrendingArgs, freeTrendingOrder, freeTrendingQuery } from '../catalog';
 import { gameAnalytics, ONLINE_WINDOW_MS, onlineNow } from '../analytics';
 import { currentPicks } from '../rankings';
@@ -95,13 +95,19 @@ import { dismiss, forYou } from '../recommend.js';
 // @ts-ignore plain JS module
 import { challengesView, recordPlay as recordDailyPlay } from '../challenges.js';
 import { I18nError, hostView as jamI18nView, localize as jamLocalize, queueTranslations as jamQueue, resetTranslation as jamResetTranslation, translateOne as jamTranslateOne, saveTranslation as jamSaveTranslation, translateJam, translationsOf as jamTranslations } from '../jam-i18n.js';
-import { JamError, LIMITS as JAM_LIMITS, bySlug as jamBySlug, cancelJam, entryOptions, entriesOf, featuredNow, hostJam, listJams, publicView, submit, vote, withdraw } from '../jams.js';
+import { JamError, LIMITS as JAM_LIMITS, badgesForJam as _badgesForJam, badgesForProject as _badgesForProject, badgesForProjects as _badgesForProjects, badgesForUser as _badgesForUser, bySlug as jamBySlug, cancelJam, entryOptions, entriesOf, featuredNow, frozenSnapshotOf, hostJam, isOfficialPrizeEvent, listJams, prizesOf as _prizesOf, publicView, reportJam, submit, updateJam, vote, warmUpQueue, withdraw } from '../jams.js';
+import { activateProjectPromo, claimCashAward, consumePassForSubmission, evaluatePlayerPlayClockBadges, issueFreeEntryPass, maxCashbackImmuneSubsidyPercent, MIN_COMMISSION_BPS, switchAwardToFallback } from '../jam-prizes';
+const prizesOf = _prizesOf as (db: D1Database, jamId: string, lang?: string | null) => Promise<any[]>;
+const badgesForJam = _badgesForJam as (db: D1Database, jamId: string, lang?: string | null) => Promise<any[]>;
+const badgesForProject = _badgesForProject as (db: D1Database, projectId: string, lang?: string | null) => Promise<any[]>;
+const badgesForProjects = _badgesForProjects as (db: D1Database, projectIds: string[], lang?: string | null) => Promise<Map<string, any[]>>;
+const badgesForUser = _badgesForUser as (db: D1Database, userId: string, lang?: string | null) => Promise<any[]>;
 import { get as getLevel, LevelError, levelsOpen, list as listLevels, rate as rateLevel, remove as removeLevel, report as reportLevel, setHidden as setLevelHidden, setLevelsOff, supportsLevels } from '../levels.js';
 import { addClip, ClipError, clipsOf, clipsOpen, countView, deleteClip, getClip, LIMITS as CLIP_LIMITS, myClips, prepareClip, reportClip, setClipsOff, setHidden as setClipHidden } from '../clips.js';
 import { CommunityError, editPost, moderatePost, removePost, removeReviewReply, reply as boardReply, replyToReview, reportPost, setBoard, startThread, thread as boardThread, threads as boardThreads, withReplies } from '../community.js';
 import { CollectionError, addGame as addToList, browse as browseLists, createCollection, deleteCollection, follow as followList, listsFor, removeGame as removeFromList, reorder as reorderList, staffPicks, updateCollection, view as listView } from '../collections.js';
 import { BundleError, LIMITS as BUNDLE_LIMITS, bundleable, bundleDiscount, bundlesOf, bundleView, createBundle, myBundles, removeBundle, updateBundle } from '../bundles.js';
-import { CouponError, LIMITS as COUPON_LIMITS, HOLD_MS as COUPON_HOLD_MS, SLOW_PAY_HOLD_MS, batchKeys, checkDiscount, countDiscountUse, createDiscount, holdForSlowPayment, holdFor, releaseHold, createKeys, disable as disableCoupon, discounted, listCoupons, redeemKey } from '../coupons.js';
+import { CouponError, LIMITS as COUPON_LIMITS, HOLD_MS as COUPON_HOLD_MS, SLOW_PAY_HOLD_MS, batchKeys, checkDeletedAbuse, checkDiscount, countDiscountUse, createDiscount, holdForSlowPayment, holdFor, releaseHold, createKeys, disable as disableCoupon, discounted, listCoupons, redeemKey } from '../coupons.js';
 import { LIMITS as PLAYTEST_LIMITS, PlaytestError, answer, byCode, canPlay, closeExpired, closePlaytest, inviteView, join, listPlaytests, openPlaytest, results } from '../playtests.js';
 import { WishError, addWish, announceIssues, canWish, comingSoonGames, isComingSoon, isWished, removeWish, setComingSoon, wishCount, wishlistOf } from '../wishlist.js';
 // @ts-ignore plain JS module
@@ -180,13 +186,30 @@ api.get('/me', async (c) => {
   if (!u) return c.json({ user: null });
   // team: a member of someone else's project, or invited to one. Such an account opens the console for those projects
   // only, with or without a licence of its own (docs/collaboration.md "Who may do what").
-  const [own, team] = await Promise.all([
+  // has_earnings: true when the account has ledger/payout history or a cash_gbp jam award, so expired-license creators
+  // and contest prize winners (and identity-check callbacks to /console/earnings?identity=1) are never redirected away.
+  const t = now();
+  const [own, team, hasEarn, hasPass] = await Promise.all([
     u.creator || u.creator_licensed ? null : c.env.DB.prepare("SELECT 1 FROM projects WHERE owner_id = ? AND status != 'removed' LIMIT 1").bind(u.id).first(),
     c.env.DB.prepare(`SELECT 1 FROM project_members m JOIN projects p ON p.id = m.project_id WHERE m.user_id = ? AND p.status != 'removed'
-      UNION ALL SELECT 1 FROM project_invites WHERE email = ? AND status = 'pending' AND expires_at > ? LIMIT 1`).bind(u.id, normEmail(u.email), now()).first(),
+      UNION ALL SELECT 1 FROM project_invites WHERE email = ? AND status = 'pending' AND expires_at > ? LIMIT 1`).bind(u.id, normEmail(u.email), t).first(),
+    c.env.DB.prepare(`SELECT 1 FROM creator_ledger WHERE user_id = ?1
+      UNION ALL SELECT 1 FROM payouts WHERE user_id = ?1
+      UNION ALL SELECT 1 FROM jam_awards WHERE user_id = ?1 AND kind = 'cash_gbp'
+      LIMIT 1`).bind(u.id).first(),
+    u.creator ? null : c.env.DB.prepare(
+      `SELECT 1 FROM jam_publish_passes p
+       WHERE p.user_id = ?1 AND (
+         (p.status IN ('issued', 'bound') AND p.expires_at > ?2)
+         OR (p.status = 'consumed' AND EXISTS (
+           SELECT 1 FROM jams j WHERE j.id = p.jam_id AND j.featured = 1 AND j.status = 'active' AND j.results_status != 'frozen'
+         ))
+       )
+       LIMIT 1`,
+    ).bind(u.id, t).first(),
   ]);
-  const makes = !!u.creator || !!u.creator_licensed || !!own;
-  return c.json({ user: { ...pubUser(u), makes_games: makes, team: !!team } });
+  const makes = !!u.creator || !!u.creator_licensed || !!own || !!hasPass;
+  return c.json({ user: { ...pubUser(u), makes_games: makes, team: !!team, has_earnings: !!hasEarn, has_jam_pass: !!hasPass } });
 });
 
 // Preferences that follow the account across devices (src/account-prefs.ts): language, day/night, and the games the
@@ -824,7 +847,10 @@ async function listGames(c: Ctx, o: ListOpts) {
     merged ? c.env.DB.prepare(merged).bind(...freeTrendingArgs(args, limit, offset)).all() : pageOf(c, sort, w, order, args, limit, offset),
     c.env.DB.prepare(`SELECT COUNT(*) AS n FROM projects p WHERE ${w}`).bind(...args).first<{ n: number }>(),
   ]);
-  const games = rows.results.map((r) => card(c.get('origin'), r)), n = total?.n || 0;
+  const lang = c.req.query('lang');
+  const badgeLang = lang && isLang(lang) ? lang : null;
+  const badgeMap = await badgesForProjects(c.env.DB, rows.results.map((r: any) => r.id), badgeLang) as Map<string, any[]>;
+  const games = rows.results.map((r: any) => ({ ...card(c.get('origin'), r), jam_badges: badgeMap.get(r.id) || [] })), n = total?.n || 0;
   return { games, total: n, next_offset: offset + games.length < n ? offset + games.length : null };
 }
 /**
@@ -918,12 +944,14 @@ async function homeData(c: Ctx): Promise<Response> {
         ${(await getSettings(c.env)).play_clock_do ? `(SELECT COALESCE(SUM(live_players), 0) FROM game_online WHERE updated_at > ${t - CLOCK_ONLINE_FRESH_MS} AND ? > 0)` : "(SELECT COUNT(DISTINCT user_id) FROM plays WHERE env = 'live' AND seen_at > ? AND kind != 'verify')"} AS playing,
         (SELECT COUNT(DISTINCT owner_id) FROM projects WHERE status = 'live') AS creators`).bind(weekAgo, t - ONLINE_WINDOW_MS).first<{ games: number; new_week: number; playing: number; creators: number }>(),
   ]);
+  const pickLang = c.req.query('lang');
+  const pickBadges = await badgesForProjects(c.env.DB, picks.map((r: any) => r.id), pickLang && isLang(pickLang) ? pickLang : null) as Map<string, any[]>;
   c.header('cache-control', 'public, max-age=20');
   return c.json({
     stats: { games: stats?.games || 0, new_week: stats?.new_week || 0, playing: stats?.playing || 0, creators: stats?.creators || 0 },
     shelves: {
       // today's picks lead the page (chosen each day by the schedule, src/rankings.ts)
-      picks: picks.map((r) => card(c.get('origin'), r)),
+      picks: picks.map((r: any) => ({ ...card(c.get('origin'), r), jam_badges: pickBadges.get(r.id) || [] })),
       trending: trending.games, playing: playing.games.filter((g) => g.playing > 0), new: fresh.games, new_shelf: newShelf.games, top: top.games.filter((g) => g.rating_count > 0), free: free.games,
       // games on a limited-time sale right now (src/sales.ts)
       sale: sale.games,
@@ -1001,13 +1029,15 @@ api.get('/games/:slug', async (c) => {
   const refund = u && p.price_cents > 0 && u.id !== p.owner_id ? await gameRefundState(c.env, s, u.id, p.id) : null;
   // gifts (src/gifts.ts): the friends this player asked for this game, and the friends who asked this player for it
   const gift = u && !isGuestId(u.id) ? await gameGiftState(c.env, s, u.id, p) : null;
-  const [v, on] = await Promise.all([
+  const [v, on, jamBadges] = await Promise.all([
     p.live_version ? getVersion(c.env, p.id, p.live_version) : null,
     s.play_clock_do ? c.env.DB.prepare('SELECT live_players AS n FROM game_online WHERE project_id = ? AND updated_at > ?').bind(p.id, now() - CLOCK_ONLINE_FRESH_MS).first<{ n: number }>()
       : c.env.DB.prepare("SELECT COUNT(DISTINCT user_id) AS n FROM plays WHERE project_id = ? AND env = 'live' AND seen_at > ? AND kind != 'verify'").bind(p.id, now() - ONLINE_WINDOW_MS).first<{ n: number }>(),
+    badgesForProject(c.env.DB, p.id, jamLang(c)),
   ]);
   return c.json({
-    game: { ...card(origin, { ...p, playing: on?.n || 0 }), description: p.description, controls: p.controls, listing_i18n: listingLangs(p, ['title', 'tagline', 'description', 'controls'], (k) => media(origin, k)).i18n || {}, version: p.live_version, updated_at: v?.published_at || p.updated_at, screenshot: media(origin, v?.screenshot_key || null), owner_id: p.owner_id },
+    game: { ...card(origin, { ...p, playing: on?.n || 0 }), jam_badges: jamBadges, description: p.description, controls: p.controls, listing_i18n: listingLangs(p, ['title', 'tagline', 'description', 'controls'], (k) => media(origin, k)).i18n || {}, version: p.live_version, updated_at: v?.published_at || p.updated_at, screenshot: media(origin, v?.screenshot_key || null), owner_id: p.owner_id },
+    jam_badges: jamBadges,
     reviews: await withProfiles(c.env.DB, await withReplies(c.env.DB, p.id, reviews.results), u?.id, !!u && (u.id === p.owner_id || u.role === 'admin')),
     can_collect: p.status === 'live' && !p.hidden_at,
     // the game's discussion board (src/community.js): off when the creator switched it off
@@ -1205,10 +1235,20 @@ api.get('/players/:id', async (c) => {
   // a private profile shows the name, and whether a friend request can be sent (src/social-rules.js relation)
   const rel = u && a.state !== 'self' ? await relation(c.env.DB, u.id, id) : null;
   if (a.state === 'private') return c.json({ ...head, private: true, relation: rel });
-  const pr = await profileOf(c.env.DB, id, { self: a.state === 'self', lang: c.req.query('lang') || pageLang(c.req.raw) }) as any;
-  return c.json({ ...head, private: false, relation: rel, ...pr,
+  const lang = jamLang(c);
+  const [pr, jamBadges] = await Promise.all([
+    profileOf(c.env.DB, id, { self: a.state === 'self', lang }) as Promise<any>,
+    badgesForUser(c.env.DB, id, lang),
+  ]);
+  return c.json({ ...head, private: false, relation: rel, ...pr, jam_badges: jamBadges,
     showcase: pr.showcase.map((g: any) => ({ ...listingLangs(g, ['title', 'tagline'], (k) => media(origin, k)), id: g.id, slug: g.slug, title: g.title, tagline: g.tagline, cover: media(origin, g.cover_key), minutes: g.minutes, achievements: g.achievements, last_played: g.last_at || null, age: g.age || null })),
     reviews: pr.reviews.map((r: any) => ({ ...r, game: { slug: r.game.slug, title: r.game.title, cover: media(origin, r.game.cover_key) } })) });
+});
+api.get('/creators/:id/badges', async (c) => {
+  const id = c.req.param('id');
+  const exists = await c.env.DB.prepare("SELECT 1 FROM users WHERE id = ? AND status != 'deleted' LIMIT 1").bind(id).first();
+  if (!exists) throw notFound('No such creator.');
+  return c.json({ badges: await badgesForUser(c.env.DB, id, jamLang(c)) });
 });
 api.get('/me/profile', async (c) => {
   const u = requireUser(c);
@@ -1382,8 +1422,19 @@ api.get('/jams', async (c) => {
 });
 // edge-cached per address, so it reads only ?lang= (a cookie would hand one language's copy to everyone)
 api.get('/jams/featured', (c) => edgeCached(c, 60, async () => {
-  const lang = c.req.query('lang') || null, f = await featuredNow(c.env.DB, undefined, undefined, lang) as any;
-  return c.json(f ? { jam: (await localJams(c, [f.jam], lang && isLang(lang) ? lang : null))[0], games: f.games.map((r: any) => card(c.get('origin'), r)) } : { jam: null, games: [] });
+  const lang = c.req.query('lang') || null, validLang = lang && isLang(lang) ? lang : null;
+  const f = await featuredNow(c.env.DB, undefined, undefined, lang) as any;
+  if (!f) return c.json({ jam: null, games: [], prizes: [] });
+  const [jamArr, prizes, badgeMap] = await Promise.all([
+    localJams(c, [f.jam], validLang),
+    prizesOf(c.env.DB, f.jam.id, validLang),
+    badgesForProjects(c.env.DB, f.games.map((r: any) => r.id), validLang) as Promise<Map<string, any[]>>,
+  ]);
+  return c.json({
+    jam: jamArr[0],
+    games: f.games.map((r: any) => ({ ...card(c.get('origin'), r), jam_badges: badgeMap.get(r.id) || [] })),
+    prizes,
+  });
 }));
 api.post('/jams', async (c) => {
   const u = requireUser(c);
@@ -1392,17 +1443,83 @@ api.post('/jams', async (c) => {
   const j = await hostJam(c.env.DB, u.id, b).catch(jamErr);
   // translated in the background; a language that fails is retried by the scheduled job, and shows the original meanwhile
   if (await jamQueue(c.env.DB, j)) { const work = translateJam(c.env.DB, j, jamTranslator(c.env)).catch(() => {}); try { c.executionCtx.waitUntil(work); } catch { await work; } }
-  return c.json({ ok: true, slug: j.slug, url: `${c.get('origin')}/jams/${j.slug}` });
+  return c.json({ ok: true, id: j.id, slug: j.slug, url: `${c.get('origin')}/jams/${j.slug}` });
+});
+api.patch('/jams/:slug', async (c) => {
+  const u = requireUser(c), j = await jamOf(c);
+  await rateLimit(c.env, 'jamupdate:' + u.id, 60, 3600);
+  const b = await c.req.json<Record<string, unknown>>().catch(() => ({}));
+  const updated = await updateJam(c.env.DB, j, u, b).catch(jamErr);
+  return c.json({ ok: true, jam: (await localJams(c, [publicView(updated, u.id)], jamLang(c)))[0] });
 });
 api.get('/jams/:slug', async (c) => {
-  const j = await jamOf(c), u = c.get('user') as User | undefined, origin = c.get('origin');
-  const list = await entriesOf(c.env.DB, j, u?.id) as any[];
+  const j = await jamOf(c), u = c.get('user') as User | undefined, origin = c.get('origin'), lang = jamLang(c);
+  if (u && j.featured && j.kind === 'festival') {
+    await evaluatePlayerPlayClockBadges(c.env, j.id, u.id).catch(() => null);
+  }
+  const view = (await localJams(c, [publicView(j, u?.id)], lang))[0] as any;
+  const [list, prizes, badges, frozenSnapshot, myPass, opts, rawWarmUp] = await Promise.all([
+    entriesOf(c.env.DB, j, u?.id, undefined, { lang }) as Promise<any[]>,
+    prizesOf(c.env.DB, j.id, lang),
+    badgesForJam(c.env.DB, j.id, lang),
+    frozenSnapshotOf(c.env.DB, j),
+    u
+      ? c.env.DB.prepare('SELECT id, jam_id, user_id, project_id, status, issued_at, expires_at FROM jam_publish_passes WHERE jam_id = ? AND user_id = ? LIMIT 1')
+          .bind(j.id, u.id).first()
+      : Promise.resolve(null),
+    u ? entryOptions(c.env.DB, j, u.id) : Promise.resolve(null),
+    u && view.phase === 'voting' ? warmUpQueue(c.env.DB, j, u.id) : Promise.resolve(null),
+  ]);
+  const entryBadgeMap = await badgesForProjects(c.env.DB, list.map((e: any) => e.game.id), lang) as Map<string, any[]>;
+  let warmUp: any = null;
+  if (rawWarmUp) {
+    const playedSet = new Set(list.filter((e: any) => e.played).map((e: any) => e.game.id));
+    const votedSet = new Set(list.filter((e: any) => e.my_scores).map((e: any) => e.game.id));
+    warmUp = {
+      ...(rawWarmUp as any),
+      queue: ((rawWarmUp as any).queue || []).map((q: any) => ({
+        ...q,
+        cover: media(origin, q.cover_key ?? null),
+        played: playedSet.has(q.project_id),
+        voted: votedSet.has(q.project_id),
+      })),
+    };
+  }
   return c.json({
-    jam: (await localJams(c, [publicView(j, u?.id)], jamLang(c)))[0],
-    entries: list.map((e) => ({ ...e, game: card(origin, e.game) })),
-    ...(u ? await (async () => { const o = await entryOptions(c.env.DB, j, u.id); return { eligible: o.eligible, blocked: o.blocked, my_entries: o.entered }; })() : {}),
+    jam: view,
+    entries: list.map((e: any) => ({ ...e, game: { ...card(origin, e.game), jam_badges: e.badges || entryBadgeMap.get(e.game.id) || [] } })),
+    prizes,
+    badges,
+    frozen_snapshot: frozenSnapshot,
+    warm_up: warmUp,
+    my_pass: myPass || null,
+    ...(opts ? { eligible: opts.eligible, blocked: opts.blocked, my_entries: opts.entered, owner_only: opts.owner_only, free_entry_only: opts.free_entry_only } : {}),
     limits: { min_votes: JAM_LIMITS.min_votes, entries_per_creator: JAM_LIMITS.entries_per_creator },
   });
+});
+api.post('/jams/:slug/pass', async (c) => {
+  const u = requireUser(c), j = await jamOf(c);
+  await rateLimit(c.env, 'jampass:' + u.id, 10, 86400);
+  await rateLimit(c.env, 'jampassnet:' + clientNet(c.req.raw), 30, 86400);
+  const b = await c.req.json<{ age_18_confirmed?: unknown }>().catch(() => ({} as { age_18_confirmed?: unknown }));
+  await checkDeletedAbuse(c.env.DB, u.id, now(), { secret: c.env.SESSION_SECRET }).catch((e: unknown) => {
+    if (e instanceof CouponError) {
+      const code = (e as any).code;
+      const msg = code === 'abuse_blocked'
+        ? 'This account is not eligible for a free event entry pass.'
+        : 'A free event pass cannot be issued because an earlier account with your details was recently closed.';
+      throw new AppError((e as any).status, msg, code);
+    }
+    throw e;
+  });
+  const pass = await issueFreeEntryPass(c.env, j.id, u.id, { age18Confirmed: b.age_18_confirmed === true });
+  return c.json({ ok: true, pass });
+});
+api.post('/jams/:slug/report', async (c) => {
+  const u = requireUser(c), j = await jamOf(c);
+  await rateLimit(c.env, 'jamreport:' + u.id, 20, 86400);
+  const b = await c.req.json<{ reason?: unknown; detail?: unknown }>().catch(() => ({} as { reason?: unknown; detail?: unknown }));
+  return c.json(await reportJam(c.env.DB, j, u.id, String(b.reason || ''), String(b.detail || '')).catch(jamErr));
 });
 // the host's review of the translations (src/jam-i18n.js): the host or an admin reads, rewrites or retranslates
 async function jamHostOf(c: Ctx) {
@@ -1436,19 +1553,36 @@ api.post('/jams/:slug/entries', async (c) => {
   const u = requireUser(c), j = await jamOf(c);
   const b = await c.req.json<{ project?: string }>().catch(() => ({} as { project?: string }));
   const p = b.project ? await c.env.DB.prepare('SELECT * FROM projects WHERE id = ?').bind(String(b.project)).first<Project>() : null;
+  if (p && p.owner_id !== u.id) {
+    // Align collaboration permissions with jams.js entryOptions/submit: official prize events are strictly owner-only;
+    // community/non-prize events allow collaborators with the publish switch (src/collab-core.ts).
+    const acc = await accessFor(c.env, u, p);
+    if (!acc) throw new AppError(404, 'Enter one of your own games.', 'not_found');
+    if (await isOfficialPrizeEvent(c.env.DB, j)) throw new AppError(403, 'Only the project owner can enter an official prize event.', 'owner_only');
+    if (!can(acc, 'publish')) throw new AppError(403, 'Entering this game needs the publish permission on the project.', 'forbidden');
+  }
   const r = await submit(c.env.DB, j, u.id, p, undefined).catch(jamErr);
-  if (p) await logEvent(c.env, p.id, 'jam', `Entered ${j.kind === 'festival' ? 'festival' : 'jam'}: ${j.title}`, null, 'console');
+  if (p && j.featured && j.allow_free_entry) {
+    await consumePassForSubmission(c.env, j.id, p.owner_id, p.id).catch(() => false);
+  }
+  if (p) await logEvent(c.env, p.id, 'jam', `Entered ${j.kind === 'festival' ? 'festival' : 'jam'}: ${j.title}`, null, u.id === p.owner_id ? 'console' : (u.name || u.id));
   return c.json({ ok: true, ...r });
 });
 api.delete('/jams/:slug/entries/:pid', async (c) => {
-  const u = requireUser(c), j = await jamOf(c);
-  return c.json(await withdraw(c.env.DB, j, u.id, c.req.param('pid')).catch(jamErr));
+  const u = requireUser(c), j = await jamOf(c), pid = c.req.param('pid');
+  const r = await withdraw(c.env.DB, j, u.id, pid).catch(jamErr) as { entered: boolean; unpublished?: boolean; pass_revoked?: string };
+  if (r.unpublished) await undeployGame(c.env, pid, 'live').catch(() => 0);
+  return c.json(r);
 });
 api.put('/jams/:slug/votes/:pid', async (c) => {
-  const u = requireUser(c), j = await jamOf(c);
+  const u = requireUser(c), j = await jamOf(c), pid = c.req.param('pid');
   await rateLimit(c.env, 'jamvote:' + u.id, 300, 3600);
   const b = await c.req.json<{ scores?: Record<string, number> }>().catch(() => ({} as { scores?: Record<string, number> }));
-  return c.json(await vote(c.env.DB, j, u.id, c.req.param('pid'), b.scores).catch(jamErr));
+  const ip = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || '';
+  const ua = c.req.header('user-agent') || '';
+  const r = await vote(c.env.DB, j, u.id, pid, b.scores, undefined, { ip, ua, enforceWarmUp: !!j.featured }).catch(jamErr);
+  const br = j.featured ? await evaluatePlayerPlayClockBadges(c.env, j.id, u.id).catch(() => ({ awarded: [] as string[] })) : { awarded: [] as string[] };
+  return c.json({ ...r, ...(br.awarded.length ? { badges_awarded: br.awarded } : {}) });
 });
 
 // Creator replies to reviews and each game's community board (src/community.js).
@@ -2111,6 +2245,26 @@ type CheckoutOpts = {
  * build skills alike, and owes the creator their share of a sale (src/earnings.ts). checkout_sessions keeps each session,
  * which is how the return from Checkout finds it again.
  */
+const PROMO_HOLD_MS = COUPON_HOLD_MS;
+
+async function holdPromoForSlowPayment(db: D1Database, orderId: string | null | undefined, sessionId: string | null | undefined, t = now()): Promise<void> {
+  if (orderId) {
+    await db.prepare('UPDATE promo_holds SET expires_at = MAX(expires_at, ?1), session_id = COALESCE(?2, session_id) WHERE order_id = ?3')
+      .bind(t + SLOW_PAY_HOLD_MS, sessionId || null, orderId).run();
+  } else if (sessionId) {
+    await db.prepare('UPDATE promo_holds SET expires_at = MAX(expires_at, ?1) WHERE session_id = ?2')
+      .bind(t + SLOW_PAY_HOLD_MS, sessionId).run();
+  }
+}
+
+async function releasePromoHold(db: D1Database, orderId: string | null | undefined, sessionId: string | null | undefined): Promise<void> {
+  if (orderId) {
+    await db.prepare('DELETE FROM promo_holds WHERE order_id = ?').bind(orderId).run();
+  } else if (sessionId) {
+    await db.prepare('DELETE FROM promo_holds WHERE session_id = ?').bind(sessionId).run();
+  }
+}
+
 async function checkout(c: Ctx, u: User, name: string, amount: number, metadata: Record<string, string>, back: string, o: CheckoutOpts = {}) {
   const kind = metadata.kind, skill = kind === 'skill', gift = kind === 'gift', platformSale = kind === 'creator_fee';
   const settings = await getSettings(c.env);
@@ -2147,11 +2301,11 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   // The order is written before Stripe is called, with everything its books depend on: the GBP amounts, the discount, the
   // beneficiary, and the commission and policy in force now. Fulfilment and every refund use these, never later settings.
   const saleKind = platformSale ? 'license' as const : skill ? 'skill' as const : gift ? 'gift' as const : 'game' as const;
-  const bps = commissionBps(settings, saleKind, !!o.open), orderId = 'ord_' + rid(20), t0 = now();
-  // Every discount on sale today (a sale, a coupon, a bundle) is the creator's own, so it lowers the split base. A
-  // HearthCade-funded discount would keep the creator's base and be recorded as platform_subsidy_pence (v7.3 §5).
-  const discount = metadata.coupon_id ? { coupon: metadata.coupon_id } : metadata.bundle_id ? { bundle: metadata.bundle_id } : metadata.sale_regular_cents ? { sale: true } : null;
-  const creatorDiscount = discount ? Math.max(0, (o.listPence ?? amount) - amount) : 0, subsidy = 0, sp = split(amount + subsidy, bps);
+  const baseBps = commissionBps(settings, saleKind, !!o.open), orderId = 'ord_' + rid(20), t0 = now();
+  // Creator-funded discounts (a sale, a coupon, a bundle) lower the split base. Platform-funded commercial jam promos
+  // (commission_bps >= 500 or subsidy_pool) keep the creator's share whole and reserve budget via promo_holds until paid.
+  const baseDiscount = metadata.coupon_id ? { coupon: metadata.coupon_id } : metadata.bundle_id ? { bundle: metadata.bundle_id } : metadata.sale_regular_cents ? { sale: true } : null;
+  const creatorDiscount = baseDiscount ? Math.max(0, (o.listPence ?? amount) - amount) : 0;
   // One active Checkout per order (v7.3 §4): the same buyer asking again for the same thing at the same terms is sent back
   // to their open session instead of a second one. A session that has expired closes its order. Two requests at once
   // (a double click, two tabs) both found no session yet and each opened one (external review 2026-12-13): the look-up and
@@ -2165,22 +2319,83 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
   }
   finally { await release(c.env, slot).catch(() => {}); }
   async function openCheckout() {
-  const prevDiscount = discount ? JSON.stringify({ ...discount, funded_by: 'creator' }) : '';
-  const openOrders = (await c.env.DB.prepare(`SELECT id, session_id, amount_pence, commission_bps, discount, created_at FROM orders
+  type ActivePromoRow = { id: string; kind: 'commission_bps' | 'subsidy_pool'; value_int: number; cap_pence: number; spent_pence: number; starts_at: number; ends_at: number };
+  let activePromo: ActivePromoRow | null = null;
+  let promoId: string | null = null;
+  let effAmount = amount;
+  let effBps = baseBps;
+  let subsidy = 0;
+  let promoHoldPence = 0;
+  let discountObj: Record<string, unknown> | null = baseDiscount ? { ...baseDiscount, funded_by: 'creator' } : null;
+
+  // Phase 1B commercial promos apply ONLY to direct paid game purchases (never gifts, skills, or licenses) when enabled.
+  if (saleKind === 'game' && settings.jam_commercial_promos_enabled && settings.gbp_prices_confirmed && metadata.project_id) {
+    activePromo = await c.env.DB.prepare(
+      `SELECT id, kind, value_int, cap_pence, spent_pence, starts_at, ends_at
+       FROM project_promos
+       WHERE project_id = ?1 AND kind IN ('commission_bps', 'subsidy_pool')
+         AND status = 'active' AND revoked_at IS NULL AND starts_at <= ?2 AND ends_at > ?2
+       LIMIT 1`,
+    ).bind(metadata.project_id, t0).first<ActivePromoRow>();
+    if (activePromo) {
+      const otherHeldRow = await c.env.DB.prepare(
+        `SELECT COALESCE(SUM(h.held_pence), 0) AS n
+         FROM promo_holds h LEFT JOIN orders o ON o.id = h.order_id
+         WHERE h.promo_id = ?1 AND h.expires_at > ?2
+           AND NOT (h.user_id = ?3 AND o.status = 'open' AND o.project_id = ?4 AND o.kind = 'game')`,
+      ).bind(activePromo.id, t0, u.id, metadata.project_id).first<{ n: number }>();
+      const otherHeld = Number(otherHeldRow?.n || 0);
+      if (activePromo.kind === 'commission_bps') {
+        const candBps = Math.max(MIN_COMMISSION_BPS, Math.min(baseBps, Math.round(activePromo.value_int)));
+        if (candBps >= MIN_COMMISSION_BPS && candBps < baseBps) {
+          const saved = Math.max(0, split(amount, baseBps).platform - split(amount, candBps).platform);
+          const fits = activePromo.cap_pence === 0 || (activePromo.spent_pence + otherHeld + saved <= activePromo.cap_pence);
+          if (fits) {
+            promoId = activePromo.id;
+            effBps = candBps;
+            promoHoldPence = saved;
+            discountObj = { ...(baseDiscount || {}), promo: activePromo.id, promo_kind: 'commission_bps', base_bps: baseBps, funded_by: 'platform' };
+          }
+        }
+      } else if (activePromo.kind === 'subsidy_pool' && activePromo.cap_pence > 0) {
+        const alreadyPaidSub = await c.env.DB.prepare(
+          "SELECT 1 FROM orders WHERE user_id = ?1 AND promo_id = ?2 AND status = 'paid' AND platform_subsidy_pence > 0 LIMIT 1",
+        ).bind(u.id, activePromo.id).first();
+        if (!alreadyPaidSub) {
+          const maxPct = maxCashbackImmuneSubsidyPercent(baseBps);
+          const pct = Math.min(Math.max(0, Math.round(activePromo.value_int)), maxPct);
+          const floorPence = Math.max(MIN_CHARGE_PENCE, settings.min_paid_price_cents || 0);
+          const candSub = pct > 0 && amount > floorPence ? Math.min(Math.floor(amount * pct / 100), amount - floorPence) : 0;
+          if (candSub > 0 && activePromo.spent_pence + otherHeld + candSub <= activePromo.cap_pence) {
+            promoId = activePromo.id;
+            subsidy = candSub;
+            effAmount = amount - candSub;
+            promoHoldPence = candSub;
+            discountObj = { ...(baseDiscount || {}), promo: activePromo.id, promo_kind: 'subsidy_pool', funded_by: 'platform' };
+          }
+        }
+      }
+    }
+  }
+
+  const prevDiscount = discountObj ? JSON.stringify(discountObj) : '';
+  const openOrders = (await c.env.DB.prepare(`SELECT id, session_id, amount_pence, commission_bps, discount, promo_id, platform_subsidy_pence, created_at FROM orders
       WHERE user_id = ? AND kind = ? AND COALESCE(project_id, '') = ? AND COALESCE(beneficiary_id, '') = ? AND status = 'open' AND session_id IS NOT NULL AND created_at > ?
       ORDER BY created_at DESC LIMIT 5`)
     .bind(u.id, saleKind, metadata.project_id || '', o.beneficiary || u.id, t0 - SLOW_PAY_HOLD_MS)
-    .all<{ id: string; session_id: string; amount_pence: number; commission_bps: number; discount: string | null; created_at: number }>()).results;
-  const prev = openOrders.find((r) => r.amount_pence === amount && r.commission_bps === bps && (r.discount || '') === prevDiscount && r.created_at > t0 - 23 * 3600000) || null;
+    .all<{ id: string; session_id: string; amount_pence: number; commission_bps: number; discount: string | null; promo_id: string | null; platform_subsidy_pence: number | null; created_at: number }>()).results;
+  const prev = openOrders.find((r) => r.amount_pence === effAmount && r.commission_bps === effBps && (r.discount || '') === prevDiscount && (r.promo_id || '') === (promoId || '') && (r.platform_subsidy_pence || 0) === subsidy && r.created_at > t0 - 23 * 3600000) || null;
   if (prev && (!o.digitalGoods || consentAt)) {
     const old = await stripe<{ status: string; payment_status?: string; url: string | null }>(c.env, 'GET', `/checkout/sessions/${encodeURIComponent(prev.session_id)}`, {}).catch(() => null);
     if (old?.status === 'open' && old.url) {
       if (metadata.coupon_id) await holdFor(c.env.DB, metadata.coupon_id, u.id, prev.session_id).run();
+      if (prev.promo_id) await c.env.DB.prepare('UPDATE promo_holds SET session_id = ? WHERE order_id = ?').bind(prev.session_id, prev.id).run();
       return c.json({ url: old.url, reused: true });
     }
     if (old?.status === 'complete' && old.payment_status === 'unpaid') {
       const prevCoupon = parseJson<{ coupon?: string }>(prev.discount, {}).coupon;
       if (prevCoupon) await holdForSlowPayment(c.env.DB, prevCoupon, u.id, t0, prev.session_id as any);
+      if (prev.promo_id) await holdPromoForSlowPayment(c.env.DB, prev.id, prev.session_id, t0);
       throw new AppError(409, 'Your earlier payment is still being processed. Wait for it to finish before trying again.', 'checkout_unpaid');
     }
     if (old?.status === 'expired') {
@@ -2188,6 +2403,7 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
       const prevCoupon = parseJson<{ coupon?: string }>(prev.discount, {}).coupon;
       if (prevCoupon && prevCoupon !== metadata.coupon_id) await releaseHold(c.env.DB, prevCoupon, u.id, prev.session_id);
       else if (prevCoupon && prevCoupon === metadata.coupon_id) await c.env.DB.prepare('UPDATE coupon_holds SET session_id = NULL WHERE coupon_id = ? AND user_id = ? AND session_id = ?').bind(prevCoupon, u.id, prev.session_id).run();
+      if (prev.promo_id) await releasePromoHold(c.env.DB, prev.id, prev.session_id);
     }
     // The previous session could not be read (a timeout, Stripe down): it may still be open in another tab, so a second
     // order and session would let the buyer pay twice (review v1 P1-01). The buyer tries again once it can be read.
@@ -2200,6 +2416,7 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
     if (sOld?.status === 'complete' && sOld.payment_status === 'unpaid') {
       const ordCoupon = parseJson<{ coupon?: string }>(ord.discount, {}).coupon;
       if (ordCoupon) await holdForSlowPayment(c.env.DB, ordCoupon, u.id, t0, ord.session_id as any);
+      if (ord.promo_id) await holdPromoForSlowPayment(c.env.DB, ord.id, ord.session_id, t0);
       throw new AppError(409, 'Your earlier payment is still being processed. Wait for it to finish before trying again.', 'checkout_unpaid');
     }
     if (sOld?.status === 'expired') {
@@ -2207,48 +2424,97 @@ async function checkout(c: Ctx, u: User, name: string, amount: number, metadata:
       const ordCoupon = parseJson<{ coupon?: string }>(ord.discount, {}).coupon;
       if (ordCoupon && ordCoupon !== metadata.coupon_id) await releaseHold(c.env.DB, ordCoupon, u.id, ord.session_id);
       else if (ordCoupon && ordCoupon === metadata.coupon_id) await c.env.DB.prepare('UPDATE coupon_holds SET session_id = NULL WHERE coupon_id = ? AND user_id = ? AND session_id = ?').bind(ordCoupon, u.id, ord.session_id).run();
+      if (ord.promo_id) await releasePromoHold(c.env.DB, ord.id, ord.session_id);
     }
   }
-  await c.env.DB.prepare(`INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, discount, creator_discount_pence, platform_subsidy_pence, commission_bps, open_implementation, fee_policy, platform_pence, creator_pence, consent_at, created_at, buyer_ip_hash)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(orderId, u.id, saleKind, metadata.project_id || null, o.beneficiary || u.id, platformSale ? null : o.owner || null, CURRENCY, o.listPence ?? amount, amount, discount ? JSON.stringify({ ...discount, funded_by: 'creator' }) : null, creatorDiscount, subsidy, bps, o.open ? 1 : 0, FEE_POLICY, sp.platform, sp.creator, consentAt, t0, await ipHash(c.env, c.req.raw)).run();
+
+  let sp = split(effAmount + subsidy, effBps);
+  await c.env.DB.prepare(`INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, discount, creator_discount_pence, platform_subsidy_pence, commission_bps, open_implementation, fee_policy, platform_pence, creator_pence, consent_at, created_at, buyer_ip_hash, promo_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(orderId, u.id, saleKind, metadata.project_id || null, o.beneficiary || u.id, platformSale ? null : o.owner || null, CURRENCY, o.listPence ?? amount, effAmount, discountObj ? JSON.stringify(discountObj) : null, creatorDiscount, subsidy, effBps, o.open ? 1 : 0, FEE_POLICY, sp.platform, sp.creator, consentAt, t0, await ipHash(c.env, c.req.raw), promoId).run();
+
+  let stripeExpSec: number | undefined = o.closeBy ? checkoutExpiry(o.closeBy, t0) : undefined;
+  if (promoId && activePromo) {
+    const rawCloseBy = Math.min(o.closeBy ?? Infinity, t0 + PROMO_HOLD_MS, activePromo.ends_at);
+    const promoStripeExpSec = checkoutExpiry(rawCloseBy, t0);
+    const promoHoldExp = promoStripeExpSec * 1000 + 5 * 60_000;
+    const holdId = 'ph_' + rid(16);
+    const held = await c.env.DB.prepare(
+      `INSERT INTO promo_holds (id, promo_id, order_id, user_id, held_pence, expires_at, session_id, created_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7
+       WHERE EXISTS (
+         SELECT 1 FROM project_promos pr
+         WHERE pr.id = ?2 AND pr.status = 'active' AND pr.revoked_at IS NULL AND pr.starts_at <= ?7 AND pr.ends_at > ?7
+           AND (
+             (pr.kind = 'commission_bps' AND pr.cap_pence = 0)
+             OR (pr.cap_pence > 0 AND pr.spent_pence + COALESCE((SELECT SUM(h.held_pence) FROM promo_holds h WHERE h.promo_id = ?2 AND h.expires_at > ?7), 0) + ?5 <= pr.cap_pence)
+           )
+       )
+       AND (?8 != 'subsidy_pool' OR (
+         NOT EXISTS (SELECT 1 FROM promo_holds uh WHERE uh.promo_id = ?2 AND uh.user_id = ?4 AND uh.expires_at > ?7)
+         AND NOT EXISTS (SELECT 1 FROM orders uo WHERE uo.user_id = ?4 AND uo.promo_id = ?2 AND uo.status = 'paid' AND uo.platform_subsidy_pence > 0)
+       ))`,
+    ).bind(holdId, promoId, orderId, u.id, promoHoldPence, promoHoldExp, t0, activePromo.kind).run();
+    if (!held.meta.changes) {
+      // Budget exhausted or buyer already holds a subsidized order: fall back cleanly to standard terms on this order
+      promoId = null;
+      effAmount = amount;
+      effBps = baseBps;
+      subsidy = 0;
+      discountObj = baseDiscount ? { ...baseDiscount, funded_by: 'creator' } : null;
+      sp = split(effAmount, effBps);
+      await c.env.DB.prepare('UPDATE orders SET amount_pence = ?, discount = ?, platform_subsidy_pence = 0, commission_bps = ?, platform_pence = ?, creator_pence = ?, promo_id = NULL WHERE id = ?')
+        .bind(effAmount, discountObj ? JSON.stringify(discountObj) : null, effBps, sp.platform, sp.creator, orderId).run();
+    } else {
+      stripeExpSec = promoStripeExpSec;
+    }
+  }
+
   const taxOn = !!settings.stripe_tax_enabled;
   const taxCode = String((saleKind === 'license' ? settings.tax_code_license : saleKind === 'skill' ? settings.tax_code_skill : settings.tax_code_game) || '').trim();
-  const meta = { ...metadata, order_id: orderId, ...(consentAt ? { immediate_access_consent_at: new Date(consentAt).toISOString() } : {}) };
-  const session = await stripe<{ id: string; url: string }>(c.env, 'POST', '/checkout/sessions', {
-    // Horylo LLC is the merchant of record itself, so Stripe's Managed Payments (Stripe as merchant of record), which new
-    // Stripe accounts turn on by default, is turned off per session.
-    managed_payments: { enabled: false },
-    // the page in the same language as the note under its Pay button
-    locale: CHECKOUT_LOCALE[lang],
-    mode: 'payment', integration_identifier: 'hearthcade_checkout_kqzvmrtd', client_reference_id: u.id, customer_email: u.email, metadata: meta,
-    payment_intent_data: { metadata: meta },
-    line_items: { 0: { quantity: 1, price_data: { currency: CURRENCY, unit_amount: amount, ...(taxOn ? { tax_behavior: 'inclusive' } : {}), product_data: { name, description: `Sold by ${OPERATOR.name} on ${brand}`, ...(taxOn && taxCode ? { tax_code: taxCode } : {}) } } } },
-    // The billing address is always asked for: Stripe Tax uses it, and a payment billed to a place Stripe prohibits is
-    // refunded (blockedRefund). Stripe Tax (setting stripe_tax_enabled): the listed price includes any tax.
-    billing_address_collection: 'required',
-    ...(taxOn ? { automatic_tax: { enabled: true } } : {}),
-    // GBP is the integration currency; Adaptive Pricing may show an eligible buyer their own currency (kept as evidence
-    // on the sale), and buyer Alipay is outside the launch payment methods.
-    adaptive_pricing: { enabled: true },
-    excluded_payment_method_types: { 0: 'alipay' },
-    // The seller, next to the Pay button, with the terms the purchase falls under, in the buyer's language (src/checkout-text.ts).
-    custom_text: { submit: { message: sellerNote(lang, { brand, operator: OPERATOR.name, origin, waiver: !!consentAt, skill, giftFor: gift ? o.giftFor : undefined }) } },
-    success_url: `${backOrigin}${back}${back.includes('?') ? '&' : '?'}paid={CHECKOUT_SESSION_ID}`, cancel_url: `${backOrigin}${back}`,
-    ...(o.closeBy ? { expires_at: checkoutExpiry(o.closeBy) } : {}),
-  }, { idempotencyKey: orderId });
+  const meta = { ...metadata, order_id: orderId, ...(promoId ? { promo_id: promoId } : {}), ...(consentAt ? { immediate_access_consent_at: new Date(consentAt).toISOString() } : {}) };
+  let session: { id: string; url: string };
+  try {
+    session = await stripe<{ id: string; url: string }>(c.env, 'POST', '/checkout/sessions', {
+      // Horylo LLC is the merchant of record itself, so Stripe's Managed Payments (Stripe as merchant of record), which new
+      // Stripe accounts turn on by default, is turned off per session.
+      managed_payments: { enabled: false },
+      // the page in the same language as the note under its Pay button
+      locale: CHECKOUT_LOCALE[lang],
+      mode: 'payment', integration_identifier: 'hearthcade_checkout_kqzvmrtd', client_reference_id: u.id, customer_email: u.email, metadata: meta,
+      payment_intent_data: { metadata: meta },
+      line_items: { 0: { quantity: 1, price_data: { currency: CURRENCY, unit_amount: effAmount, ...(taxOn ? { tax_behavior: 'inclusive' } : {}), product_data: { name, description: `Sold by ${OPERATOR.name} on ${brand}`, ...(taxOn && taxCode ? { tax_code: taxCode } : {}) } } } },
+      // The billing address is always asked for: Stripe Tax uses it, and a payment billed to a place Stripe prohibits is
+      // refunded (blockedRefund). Stripe Tax (setting stripe_tax_enabled): the listed price includes any tax.
+      billing_address_collection: 'required',
+      ...(taxOn ? { automatic_tax: { enabled: true } } : {}),
+      // GBP is the integration currency; Adaptive Pricing may show an eligible buyer their own currency (kept as evidence
+      // on the sale), and buyer Alipay is outside the launch payment methods.
+      adaptive_pricing: { enabled: true },
+      excluded_payment_method_types: { 0: 'alipay' },
+      // The seller, next to the Pay button, with the terms the purchase falls under, in the buyer's language (src/checkout-text.ts).
+      custom_text: { submit: { message: sellerNote(lang, { brand, operator: OPERATOR.name, origin, waiver: !!consentAt, skill, giftFor: gift ? o.giftFor : undefined }) } },
+      success_url: `${backOrigin}${back}${back.includes('?') ? '&' : '?'}paid={CHECKOUT_SESSION_ID}`, cancel_url: `${backOrigin}${back}`,
+      ...(stripeExpSec ? { expires_at: stripeExpSec } : {}),
+    }, { idempotencyKey: orderId });
+  } catch (err) {
+    if (promoId) await releasePromoHold(c.env.DB, orderId, null).catch(() => {});
+    await c.env.DB.prepare("UPDATE orders SET status = 'failed' WHERE id = ? AND status = 'open'").bind(orderId).run().catch(() => {});
+    throw err;
+  }
   await c.env.DB.batch([
     c.env.DB.prepare('INSERT OR IGNORE INTO checkout_sessions (id, user_id, kind, consent_at, created_at, order_id, currency) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .bind(session.id, u.id, kind, consentAt, now(), orderId, CURRENCY),
     c.env.DB.prepare('UPDATE orders SET session_id = ? WHERE id = ?').bind(session.id, orderId),
     ...(metadata.coupon_id ? [holdFor(c.env.DB, metadata.coupon_id, u.id, session.id)] : []),
+    ...(promoId ? [c.env.DB.prepare('UPDATE promo_holds SET session_id = ? WHERE order_id = ?').bind(session.id, orderId)] : []),
   ]);
   return c.json({ url: session.url });
   }
 }
 
 // Creator licenses (src/license.ts). The web app's license page lists what can be bought; choosing one opens Stripe
-// Checkout, or grants it at once when that license is free. An account with a valid license cannot buy either kind.
+// Checkout, or grants it at once when that license is free. Active term holders may upgrade to lifetime.
 api.get('/license', async (c) => {
   const u = requireUser(c), s = await getSettings(c.env);
   c.header('cache-control', 'private, no-store');
@@ -2258,7 +2524,10 @@ api.get('/license', async (c) => {
 api.post('/billing/license', async (c) => {
   const u = requireUser(c), s = await getSettings(c.env), b = await c.req.json<{ plan?: string }>().catch(() => ({} as { plan?: string }));
   if (!isPlan(b.plan)) throw bad('Choose a license: "term" or "lifetime".');
-  if (u.creator) throw new AppError(409, 'You already have a valid creator license.', 'already');
+  const lic = await currentLicense(c.env, u.id);
+  if (lic.active && !(lic.plan === 'term' && b.plan === 'lifetime')) {
+    throw new AppError(409, 'You already have a valid creator license.', 'already');
+  }
   const o = offerOf(s, b.plan);
   if (o.cents === 0) { await grantLicense(c.env, s, u.id, o.plan, 'admin', `free:${o.plan}:${u.id}:${now()}`, 0); return c.json({ ok: true, granted: o.plan }); }
   return checkout(c, u, `${s.brand_name} ${planName(o.plan, o.days)}`, o.cents, { kind: 'creator_fee', user_id: u.id, plan: o.plan }, '/license', { returnOrigin: c.get('sites')?.creator });
@@ -2707,6 +2976,7 @@ async function blockedRefund(env: Env, session: any, pi: string | null): Promise
     if (session?.metadata?.coupon_id && session?.metadata?.user_id) {
       await releaseHold(env.DB, session.metadata.coupon_id, session.metadata.user_id, session.id);
     }
+    await releasePromoHold(env.DB, orderId, session?.id || null);
   }
   // refunds already on record for the payment (an earlier call, its webhook, or one made by hand) count towards the
   // whole amount; only what they leave is asked for, so the buyer always gets everything back
@@ -2795,8 +3065,13 @@ async function applySession(env: Env, session: any, replayPending = true): Promi
 
 async function recordSession(env: Env, session: any): Promise<string> {
   if (!session || session.payment_status !== 'paid') {
-    if (session?.status === 'complete' && session?.payment_status === 'unpaid' && session?.metadata?.coupon_id && session?.metadata?.user_id) {
-      await holdForSlowPayment(env.DB, session.metadata.coupon_id, session.metadata.user_id, undefined, session.id);
+    if (session?.status === 'complete' && session?.payment_status === 'unpaid') {
+      if (session?.metadata?.coupon_id && session?.metadata?.user_id) {
+        await holdForSlowPayment(env.DB, session.metadata.coupon_id, session.metadata.user_id, undefined, session.id);
+      }
+      if (session?.metadata?.promo_id || session?.metadata?.order_id) {
+        await holdPromoForSlowPayment(env.DB, session?.metadata?.order_id || null, session.id);
+      }
     }
     return 'unpaid';
   }
@@ -2850,6 +3125,7 @@ async function recordSession(env: Env, session: any): Promise<string> {
       // back at once and kept on record as refunded, instead of failing and leaving the money taken.
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'game';
+      await releasePromoHold(env.DB, sale.orderId, session.id);
       const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
       await env.DB.prepare("INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, currency, order_id) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?)")
         .bind('pur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, sale.currency, sale.orderId).run();
@@ -2969,8 +3245,11 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
   const o = event.data?.object;
   const piOf = (x: any): string | null => (typeof x === 'string' ? x : x?.id) || null;
   if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
-    // a checkout completed with its payment still on the way keeps its discount code's use held until it arrives (R15)
-    if (event.type === 'checkout.session.completed' && o?.payment_status === 'unpaid' && o?.metadata?.coupon_id && o?.metadata?.user_id) await holdForSlowPayment(env.DB, o.metadata.coupon_id, o.metadata.user_id, undefined, o.id);
+    // a checkout completed with its payment still on the way keeps its discount code's and promo's holds until it arrives (R15)
+    if (event.type === 'checkout.session.completed' && o?.payment_status === 'unpaid') {
+      if (o?.metadata?.coupon_id && o?.metadata?.user_id) await holdForSlowPayment(env.DB, o.metadata.coupon_id, o.metadata.user_id, undefined, o.id);
+      if (o?.metadata?.promo_id || o?.metadata?.order_id) await holdPromoForSlowPayment(env.DB, o?.metadata?.order_id ? String(o.metadata.order_id) : null, o?.id ? String(o.id) : null);
+    }
     await applySession(env, o);
   } else if (event.type === 'checkout.session.async_payment_failed' || event.type === 'checkout.session.expired') {
     const newStatus = event.type === 'checkout.session.expired' ? 'expired' : 'failed';
@@ -2981,6 +3260,7 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
       await env.DB.prepare("UPDATE orders SET status = ? WHERE session_id = ? AND status = 'open'").bind(newStatus, String(o.id)).run();
     }
     if (o?.metadata?.coupon_id && o?.metadata?.user_id) await releaseHold(env.DB, o.metadata.coupon_id, o.metadata.user_id, o.id);
+    await releasePromoHold(env.DB, orderId, o?.id ? String(o.id) : null);
   } else if (event.type === 'charge.refunded' && o?.payment_intent) {
     const pi = piOf(o.payment_intent)!;
     await syncPayment(env, pi);
@@ -3460,8 +3740,12 @@ api.get('/console/projects/:id/delete', async (c) => {
 api.post('/console/projects/:id/online', async (c) => {
   const u = requireUser(c), { p } = await accessProject(c.env, u, c.req.param('id'), 'publish'), s = await getSettings(c.env);
   if (p.status !== 'offline' || !p.live_version) throw bad('Only a game that was taken offline can be put back online.');
-  // the owner's licence, whoever presses the button (a member with the publish switch needs none of their own)
-  if (s.creator_fee_required && !(p.owner_id === u.id ? u.creator : (await c.env.DB.prepare('SELECT creator FROM users WHERE id = ?').bind(p.owner_id).first<{ creator: number }>())?.creator)) throw forbidden('A creator license is required to publish.');
+  // the owner's licence (or active official jam pass for a free game), whoever presses the button
+  if (s.creator_fee_required) {
+    const lic = await currentLicense(c.env, p.owner_id);
+    const passOk = !lic.active && p.price_cents === 0 && !!(await activeJamPass(c.env, p.owner_id, p.id));
+    if (!lic.active && !passOk) throw forbidden('A creator license is required to publish.');
+  }
   // checked here so the console can say why at once; the pipeline checks again before the game goes back live
   const v = await getVersion(c.env, p.id, p.live_version);
   if (!v) throw bad('The version that was live no longer exists.');
@@ -3520,32 +3804,132 @@ const ORDERS_SQL = `SELECT * FROM (
 const ORDERS_COUNT = `SELECT (SELECT COUNT(*) FROM purchases WHERE owner_id = ?1 AND provider = 'stripe' AND (?2 IS NULL OR project_id = ?2))
   + (SELECT COUNT(*) FROM skill_purchases WHERE owner_id = ?1 AND provider = 'stripe' AND fee_cents + net_cents > 0 AND (?2 IS NULL OR project_id = ?2)) AS n`;
 
+async function listUserPromos(db: D1Database, userId: string) {
+  const rows = (await db.prepare(
+    `SELECT pr.id, pr.project_id, p.slug AS project_slug, p.title AS project_title,
+            pr.award_id, pr.kind, pr.status, pr.value_int, pr.cap_pence, pr.spent_pence,
+            pr.activate_by, pr.duration_days, pr.starts_at, pr.ends_at, pr.revoked_at
+     FROM project_promos pr
+     JOIN projects p ON p.id = pr.project_id
+     WHERE p.owner_id = ?
+     ORDER BY CASE pr.status WHEN 'pending_activation' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, COALESCE(pr.ends_at, pr.activate_by, 0) DESC, pr.id DESC
+     LIMIT 100`,
+  ).bind(userId).all<Record<string, any>>()).results;
+  return rows.map((r) => ({
+    id: r.id, project_id: r.project_id, project_slug: r.project_slug, project_title: r.project_title,
+    award_id: r.award_id ?? null, kind: r.kind, status: r.status,
+    value_int: Number(r.value_int) || 0, cap_pence: Number(r.cap_pence) || 0, spent_pence: Number(r.spent_pence) || 0,
+    activate_by: r.activate_by ?? null, duration_days: r.duration_days ?? null,
+    starts_at: r.starts_at ?? null, ends_at: r.ends_at ?? null, revoked_at: r.revoked_at ?? null,
+  }));
+}
+
+async function listUserAwards(db: D1Database, userId: string, lang: string | null) {
+  const rows = (await db.prepare(
+    `SELECT a.id, a.jam_id, j.slug AS jam_slug, j.title AS jam_title, a.prize_id,
+            pr.slot_key, pr.track, pr.label_i18n, a.project_id,
+            p.slug AS project_slug, p.title AS project_title,
+            a.recipient_role, a.rank, a.kind, a.amount_pence, a.config_json,
+            a.status, a.claim_due_at, a.claimed_at, a.fulfilled_at,
+            a.revoked_at, a.revoked_reason, a.created_at, a.updated_at
+     FROM jam_awards a
+     JOIN jams j ON j.id = a.jam_id
+     JOIN jam_prizes pr ON pr.id = a.prize_id
+     LEFT JOIN projects p ON p.id = a.project_id
+     WHERE a.user_id = ?
+     ORDER BY a.created_at DESC
+     LIMIT 100`,
+  ).bind(userId).all<Record<string, any>>()).results;
+  return rows.map((r) => {
+    const labels = parseJson<Record<string, string>>(r.label_i18n, {});
+    const label = (lang && labels?.[lang]) || labels?.en || Object.values(labels || {}).find((v) => typeof v === 'string' && v) || r.slot_key;
+    return {
+      id: r.id, jam_id: r.jam_id, jam_slug: r.jam_slug, jam_title: r.jam_title, prize_id: r.prize_id,
+      slot_key: r.slot_key, track: r.track, label, label_i18n: labels,
+      project_id: r.project_id ?? null, project_slug: r.project_slug ?? null, project_title: r.project_title ?? null,
+      recipient_role: r.recipient_role, rank: r.rank ?? null, kind: r.kind,
+      amount_pence: Number(r.amount_pence) || 0, config: parseJson<Record<string, unknown>>(r.config_json, {}),
+      status: r.status, claim_due_at: r.claim_due_at ?? null, claimed_at: r.claimed_at ?? null,
+      fulfilled_at: r.fulfilled_at ?? null, revoked_at: r.revoked_at ?? null, revoked_reason: r.revoked_reason ?? null,
+      created_at: r.created_at, updated_at: r.updated_at,
+    };
+  });
+}
+
 api.get('/console/earnings', async (c) => {
   const u = requireUser(c), s = await getSettings(c.env), db = c.env.DB;
   const summaryOnly = c.req.query('summary') === '1';
-  const [orders, byGame, gameTotal, skills] = await Promise.all([
+  const lang = jamLang(c);
+  const [orders, byGame, gameTotal, skills, jamAwards, promos] = await Promise.all([
     summaryOnly ? Promise.resolve({ results: [] }) : db.prepare(ORDERS_SQL).bind(u.id, 10, 0, null).all(),
     summaryOnly ? Promise.resolve({ results: [] }) : db.prepare("SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS gross, SUM(x.fee_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS fees, SUM(x.net_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND COALESCE(x.currency, 'gbp') = 'gbp' AND x.provider != 'kept' GROUP BY x.project_id ORDER BY net DESC LIMIT 10").bind(u.id).all(),
     db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp' AND provider != 'kept'").bind(u.id).first(),
     summaryOnly
       ? db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp'").bind(u.id).first().then((total) => ({ total, by_game: [] }))
       : skillSalesOf(c.env, u.id),
+    listUserAwards(db, u.id, lang),
+    listUserPromos(db, u.id),
   ]);
   // games of this creator with a price: they can only be bought once the creator has given their payout details
   const priced = await db.prepare("SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND status != 'removed' AND (price_cents > 0 OR skill_price_cents > 0)").bind(u.id).first<{ n: number }>();
   const pv = await payoutView(c.env, u.id, s);
   return c.json({
-    gate: pv.gate, recipients: pv.recipients, mfa_ready: !!u.totp_enabled_at || !!(await db.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(u.id).first()),
+    gate: pv.gate, prize_gate: pv.prize_gate, recipients: pv.recipients, mfa_ready: !!u.totp_enabled_at || !!(await db.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(u.id).first()),
     seller: { has_account: !!pv.profile, ready: !!pv.profile, verified: pv.eligibility.ok, priced_items: priced?.n || 0 },
-    balance: pv.balance, profile: pv.profile, eligibility: pv.eligibility, payouts: pv.payouts, ledger: pv.ledger, payouts_enabled: !!s.payouts_enabled, currency: CURRENCY,
+    balance: pv.balance, pools: pv.pools, profile: pv.profile, eligibility: pv.eligibility, payouts: pv.payouts, ledger: pv.ledger, payouts_enabled: !!s.payouts_enabled, currency: CURRENCY,
     commission_change: s.commission_change_on ? { on: s.commission_change_on, cut: s.platform_fee_percent_next, open: s.platform_fee_open_percent_next, skill: s.skill_fee_percent_next } : null,
-    payout_min_cents: s.payout_min_cents, hold_days: s.earnings_hold_days,
+    payout_min_cents: s.payout_min_cents, prize_min_cents: Math.max(PRIZE_MIN_PENCE, s.payout_min_cents || 0), hold_days: s.earnings_hold_days,
+    jam_cash_prizes_enabled: !!s.jam_cash_prizes_enabled,
+    jam_commercial_promos_enabled: !!(s.jam_commercial_promos_enabled && s.gbp_prices_confirmed),
+    jam_awards: jamAwards,
+    promos,
     fee_percent: s.platform_fee_percent, fee_open_percent: s.platform_fee_open_percent, skill_fee_percent: s.skill_fee_percent,
     game_sales: gameTotal, skill_sales: skills.total, by_skill: skills.by_game, by_game: byGame.results, orders: orders.results,
     payments: stripeReady(c.env), paid_games: !!s.paid_games_enabled, alipay: !!s.payout_alipay_enabled, user: pubUser(u),
     risk: await creatorRiskStatus(c.env, u.id), safety: await openSafetyCheck(c.env, u.id),
     identity: { available: identityReady(c.env), check: pv.profile && identityReady(c.env) ? checkView(await creatorCheck(c.env, u.id)) : null },
   });
+});
+
+// Commercial promo vouchers (Phase 1B): list & activate pending_activation vouchers on live paid games.
+const getPromos = async (c: Ctx) => {
+  const u = requireUser(c), s = await getSettings(c.env);
+  c.header('cache-control', 'private, no-store');
+  return c.json({ promos: await listUserPromos(c.env.DB, u.id), enabled: !!(s.jam_commercial_promos_enabled && s.gbp_prices_confirmed) });
+};
+const activatePromo = async (c: Ctx) => {
+  const u = requireUser(c);
+  await rateLimit(c.env, 'promoact:' + u.id, 30, 3600);
+  const promo = await activateProjectPromo(c.env, u.id, String(c.req.param('id') || ''));
+  return c.json({ ok: true, promo });
+};
+api.get('/console/promos', getPromos);
+api.get('/me/promos', getPromos);
+api.post('/console/promos/:id/activate', activatePromo);
+api.post('/me/promos/:id/activate', activatePromo);
+
+// Cash contest award claim & closed-country non-cash fallback (Phase 2): NEVER gated on a creator license.
+api.post('/console/awards/:id/claim', async (c) => {
+  const u = requireUser(c);
+  await requireMfa(c);
+  await rateLimit(c.env, 'awardclaim:' + u.id, 20, 3600);
+  const b = await c.req.json<{ rules_accepted?: unknown; age_18_confirmed?: unknown }>().catch(() => ({} as { rules_accepted?: unknown; age_18_confirmed?: unknown }));
+  const awardId = c.req.param('id');
+  const res = await claimCashAward(c.env, u.id, awardId, {
+    rulesAccepted: b.rules_accepted === true,
+    age18Confirmed: b.age_18_confirmed === true,
+    mfaVerified: true,
+  });
+  return c.json({ ok: true, award_id: awardId, ...res });
+});
+api.post('/console/awards/:id/fallback', async (c) => {
+  const u = requireUser(c);
+  await rateLimit(c.env, 'awardfallback:' + u.id, 20, 3600);
+  const b = await c.req.json<{ country?: unknown }>().catch(() => ({} as { country?: unknown }));
+  const res = await switchAwardToFallback(c.env, u.id, c.req.param('id'), {
+    country: typeof b.country === 'string' ? b.country : undefined,
+  });
+  return c.json({ ok: true, ...res });
 });
 
 // The creator's own ledger and withdrawals on their own, read-only (the creator assistant's earnings_ledger and
@@ -3769,11 +4153,17 @@ api.post('/console/payouts', async (c) => {
   await requireConfirmed(c);
   await rateLimit(c.env, 'payoutreq:' + u.id, 10, 3600);
   await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);   // every route below asks Wise for a quote (R2)
-  const b = await c.req.json<{ amount_pence?: unknown; amount?: unknown }>().catch(() => ({} as { amount_pence?: unknown; amount?: unknown }));
+  const b = await c.req.json<{ amount_pence?: unknown; amount?: unknown; payout_kind?: unknown; award_id?: unknown }>().catch(() => ({} as { amount_pence?: unknown; amount?: unknown; payout_kind?: unknown; award_id?: unknown }));
+  const rawKind = b.payout_kind === undefined || b.payout_kind === null || b.payout_kind === '' ? 'royalty' : String(b.payout_kind);
+  if (rawKind !== 'royalty' && rawKind !== 'prize') {
+    throw new AppError(400, 'Withdrawals must be requested separately for sales earnings or contest prizes.', 'payout_kind_invalid');
+  }
+  const awardId = b.award_id != null && String(b.award_id).trim() ? String(b.award_id).trim() : null;
   const amount = b.amount_pence != null ? Number(b.amount_pence) : parsePounds(b.amount);
   if (amount == null || !Number.isFinite(amount)) throw bad('Enter the amount to withdraw, in pounds.');
-  const quote = await requestPayout(c.env, await getSettings(c.env), u.id, amount);
-  return c.json({ ok: true, quote, ...(await payoutView(c.env, u.id, await getSettings(c.env))) });
+  const s = await getSettings(c.env);
+  const quote = await requestPayout(c.env, s, u.id, amount, undefined, { payoutKind: rawKind, awardId });
+  return c.json({ ok: true, quote, ...(await payoutView(c.env, u.id, s)) });
 });
 api.post('/console/payouts/:id/authorize', async (c) => {
   const u = requireUser(c);

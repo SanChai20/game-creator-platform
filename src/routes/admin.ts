@@ -23,7 +23,7 @@ import { dbSize } from '../db-guard';
 import { enqueue } from '../pipeline';
 import { hostId, hostingProblems } from '../hosting';
 import { decideRequest, setGameStorage, MB } from '../storage';
-import { addDays, dayOf, now, rid } from '../util';
+import { addDays, dayOf, now, parseJson, rid } from '../util';
 import { currentPicks, JOBS } from '../rankings';
 import { requireConfirmed } from './api';
 import { isCategory, takedownGame, takeOffline, VIOLATIONS } from '../takedown';
@@ -34,7 +34,7 @@ import { reportQueuePage, reviewReports, suspendedRatingsStmts, type ReviewActio
 import { closeShelfRequestsStmt, decideShelf } from '../shelf-requests';
 import { pageMeta, parsePage } from '../paging';
 import { adminDraft as supportDraft, adminList as supportAdminList, adminReply as supportReply, adminSetStatus as supportSetStatus, adminTranslate as supportTranslate, adminView as supportAdminView, ticketOf as supportTicket } from '../support';
-import { usageSummary as aiUsageSummary } from '../ai';
+import { usageSummary as aiUsageSummary, writeChecked } from '../ai';
 import { parsePounds } from '../money';
 import { requestSanctionsRefresh, reviewSanctionsHit, sanctionsHits, sanctionsState, screenCreator } from '../sanctions';
 import { cancelSettlement, resendSettlement, settlementView, startSettlement } from '../settlement';
@@ -46,6 +46,9 @@ import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, t
 import { holdGameEarnings, riskAction, riskCase, riskMetrics, riskQueue } from '../risk-admin';
 import { recordSecurity, unlockPayouts } from '../safety';
 import { adminSensitive } from '../admin-confirm';
+import { JamError, frozenSnapshotOf, hostJam, jamReportsOf, prizesOf, publicView, updateJam } from '../jams.js';
+import { queueTranslations as jamQueue, translateJam } from '../jam-i18n.js';
+import { createJamPrize, freezeJamResults, holdSingleJamAward, reinstateJamAward, revokePassOnWithdraw, revokeSingleJamAward, type CreateJamPrizeInput } from '../jam-prizes';
 
 export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
@@ -815,4 +818,389 @@ admin.post('/support/:id/translate', async (c) => {
 admin.get('/ai-usage', async (c) => {
   const days = Math.max(1, Math.min(30, Number(c.req.query('days')) || 7));
   return c.json(await aiUsageSummary(c.env, days));
+});
+
+// ----- official jams, prizes, judging & awards (src/jam-prizes.ts, src/jams.js) -------------------------------------
+const adminJamErr = (e: unknown): never => { if (e instanceof JamError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; };
+const adminJamTranslator = (env: Env) => (system: string, data: string, check: (text: string) => unknown) => writeChecked(env, 'event_translate', system, data, check);
+
+async function adminJamById(db: D1Database, idOrSlug: string) {
+  const key = String(idOrSlug || '').trim();
+  if (!key) throw notFound('Jam not found.');
+  const j = await db.prepare('SELECT j.*, u.name AS host_name, u.email AS host_email FROM jams j LEFT JOIN users u ON u.id = j.host_id WHERE j.id = ?1 OR j.slug = ?1 LIMIT 1').bind(key).first<Record<string, any>>();
+  if (!j) throw notFound('Jam not found.');
+  return j;
+}
+
+function shapeAdminAward(r: Record<string, any>) {
+  const labels = parseJson<Record<string, string>>(r.label_i18n, {});
+  const label = labels?.en || Object.values(labels || {}).find((v) => typeof v === 'string' && v) || r.slot_key || '';
+  return {
+    id: r.id, jam_id: r.jam_id, jam_slug: r.jam_slug ?? null, jam_title: r.jam_title ?? null,
+    prize_id: r.prize_id, slot_key: r.slot_key ?? null, track: r.track ?? null,
+    label, label_i18n: labels,
+    project_id: r.project_id ?? null, project_slug: r.project_slug ?? null, project_title: r.project_title ?? null,
+    user_id: r.user_id, recipient_name: r.recipient_name ?? null, recipient_email: r.recipient_email ?? null,
+    recipient_role: r.recipient_role, rank: r.rank ?? null, kind: r.kind,
+    amount_pence: Number(r.amount_pence) || 0, hold_free_pence: Number(r.hold_free_pence) || 0,
+    config: parseJson<Record<string, unknown>>(r.config_json, {}),
+    evidence: parseJson<Record<string, unknown> | null>(r.evidence_json, null),
+    status: r.status, claim_due_at: r.claim_due_at ?? null, claimed_at: r.claimed_at ?? null,
+    fulfilled_at: r.fulfilled_at ?? null, revoked_at: r.revoked_at ?? null, revoked_reason: r.revoked_reason ?? null,
+    ledger_event_key: r.ledger_event_key ?? null, clawback_event_key: r.clawback_event_key ?? null,
+    created_at: r.created_at, updated_at: r.updated_at,
+  };
+}
+
+admin.get('/jams', async (c) => {
+  const me = requireAdmin(c as any);
+  const rows = (await c.env.DB.prepare(
+    `SELECT j.*, u.name AS host_name, u.email AS host_email,
+            (SELECT COUNT(*) FROM jam_entries e WHERE e.jam_id = j.id AND e.disqualified_at IS NULL) AS entries,
+            (SELECT COUNT(*) FROM jam_prizes pr WHERE pr.jam_id = j.id) AS prize_count,
+            (SELECT COUNT(*) FROM jam_judges jg WHERE jg.jam_id = j.id) AS judge_count,
+            (SELECT COUNT(*) FROM jam_awards aw WHERE aw.jam_id = j.id) AS award_count
+     FROM jams j LEFT JOIN users u ON u.id = j.host_id
+     ORDER BY j.featured DESC, j.created_at DESC
+     LIMIT 100`,
+  ).all<Record<string, any>>()).results;
+  return c.json({
+    jams: rows.map((j) => ({
+      ...publicView(j, me.id),
+      status: j.status,
+      host_email: j.host_email ?? null,
+      entries: Number(j.entries) || 0,
+      prize_count: Number(j.prize_count) || 0,
+      judge_count: Number(j.judge_count) || 0,
+      award_count: Number(j.award_count) || 0,
+      results_frozen_by: j.results_frozen_by ?? null,
+      created_at: j.created_at,
+    })),
+  });
+});
+
+admin.post('/jams', async (c) => {
+  const me = requireAdmin(c as any);
+  const b = await c.req.json<Record<string, unknown>>().catch(() => ({}));
+  const j = await hostJam(c.env.DB, me.id, b).catch(adminJamErr) as Record<string, any>;
+  if (await jamQueue(c.env.DB, j)) {
+    const work = translateJam(c.env.DB, j, adminJamTranslator(c.env)).catch(() => {});
+    try { c.executionCtx.waitUntil(work); } catch { await work; }
+  }
+  return c.json({ ok: true, id: j.id, slug: j.slug, jam: publicView(j, me.id) });
+});
+
+admin.patch('/jams/:id', async (c) => {
+  const me = requireAdmin(c as any), j = await adminJamById(c.env.DB, c.req.param('id'));
+  const b = await c.req.json<Record<string, unknown>>().catch(() => ({}));
+  const updated = await updateJam(c.env.DB, j, me, b).catch(adminJamErr) as Record<string, any>;
+  return c.json({ ok: true, jam: publicView(updated, me.id) });
+});
+
+admin.get('/jams/:id', async (c) => {
+  const me = requireAdmin(c as any), j = await adminJamById(c.env.DB, c.req.param('id'));
+  const [prizes, judgesRes, entriesRes, scoresRes, rankingsRes, awardsRes, reports, frozenSnapshot] = await Promise.all([
+    prizesOf(c.env.DB, j.id),
+    c.env.DB.prepare(
+      `SELECT g.jam_id, g.user_id, g.is_independent, g.added_by, g.added_at, u.name, u.email
+       FROM jam_judges g LEFT JOIN users u ON u.id = g.user_id
+       WHERE g.jam_id = ? ORDER BY g.is_independent DESC, g.added_at ASC`,
+    ).bind(j.id).all<Record<string, any>>(),
+    c.env.DB.prepare(
+      `SELECT e.jam_id, e.project_id, e.user_id, e.version, e.locked_version, e.submitted_at,
+              e.disqualified_at, e.disqualified_reason, p.slug, p.title, p.price_cents, p.status,
+              u.name AS author, u.email AS author_email,
+              (SELECT COUNT(DISTINCT v.voter_id) FROM jam_votes v WHERE v.jam_id = e.jam_id AND v.project_id = e.project_id) AS voters
+       FROM jam_entries e JOIN projects p ON p.id = e.project_id LEFT JOIN users u ON u.id = p.owner_id
+       WHERE e.jam_id = ? ORDER BY (e.disqualified_at IS NOT NULL) ASC, e.submitted_at ASC`,
+    ).bind(j.id).all<Record<string, any>>(),
+    c.env.DB.prepare(
+      `SELECT s.jam_id, s.project_id, s.judge_id, s.criterion, s.score, s.note, s.at,
+              u.name AS judge_name, p.title AS project_title, p.slug AS project_slug
+       FROM jam_jury_scores s LEFT JOIN users u ON u.id = s.judge_id LEFT JOIN projects p ON p.id = s.project_id
+       WHERE s.jam_id = ? ORDER BY s.at DESC LIMIT 1000`,
+    ).bind(j.id).all<Record<string, any>>(),
+    c.env.DB.prepare(
+      `SELECT r.jam_id, r.batch_id, r.judge_id, r.project_id, r.rank_pos, r.note, r.at,
+              u.name AS judge_name, p.title AS project_title, p.slug AS project_slug
+       FROM jam_jury_rankings r LEFT JOIN users u ON u.id = r.judge_id LEFT JOIN projects p ON p.id = r.project_id
+       WHERE r.jam_id = ? ORDER BY r.batch_id ASC, r.judge_id ASC, r.rank_pos ASC LIMIT 1000`,
+    ).bind(j.id).all<Record<string, any>>(),
+    c.env.DB.prepare(
+      `SELECT a.*, j2.slug AS jam_slug, j2.title AS jam_title, pr.slot_key, pr.track, pr.label_i18n,
+              p.slug AS project_slug, p.title AS project_title, u.name AS recipient_name, u.email AS recipient_email
+       FROM jam_awards a JOIN jams j2 ON j2.id = a.jam_id JOIN jam_prizes pr ON pr.id = a.prize_id
+       LEFT JOIN projects p ON p.id = a.project_id LEFT JOIN users u ON u.id = a.user_id
+       WHERE a.jam_id = ? ORDER BY (a.rank IS NULL) ASC, a.rank ASC, a.created_at DESC`,
+    ).bind(j.id).all<Record<string, any>>(),
+    jamReportsOf(c.env.DB, j.id),
+    frozenSnapshotOf(c.env.DB, j),
+  ]);
+  return c.json({
+    jam: { ...publicView(j, me.id), status: j.status, host_email: j.host_email ?? null, results_frozen_by: j.results_frozen_by ?? null },
+    prizes,
+    judges: judgesRes.results.map((r) => ({ ...r, is_independent: !!r.is_independent })),
+    entries: entriesRes.results,
+    jury_scores: scoresRes.results.map((r) => ({ ...r, comment: r.note ?? null })),
+    jury_rankings: rankingsRes.results.map((r) => ({ ...r, comment: r.note ?? null })),
+    awards: awardsRes.results.map(shapeAdminAward),
+    reports,
+    frozen_snapshot: frozenSnapshot,
+  });
+});
+
+admin.get('/jams/:id/prizes', async (c) => {
+  const j = await adminJamById(c.env.DB, c.req.param('id'));
+  return c.json({ prizes: await prizesOf(c.env.DB, j.id) });
+});
+
+admin.post('/jams/:id/prizes', async (c) => {
+  const j = await adminJamById(c.env.DB, c.req.param('id'));
+  const b = await c.req.json<Record<string, unknown>>().catch(() => ({}));
+  const row = await createJamPrize(c.env, j.id, b as unknown as CreateJamPrizeInput);
+  const labels = parseJson<Record<string, string>>(row.label_i18n, {});
+  const label = labels?.en || Object.values(labels || {}).find((v) => typeof v === 'string' && v) || row.slot_key;
+  return c.json({
+    ok: true,
+    prize: {
+      id: row.id, jam_id: row.jam_id, slot_key: row.slot_key, track: row.track,
+      recipient_role: row.recipient_role, rank_from: row.rank_from, rank_to: row.rank_to,
+      kind: row.kind, label, label_i18n: labels, amount_pence: Number(row.amount_pence) || 0,
+      config: parseJson<Record<string, unknown>>(row.config_json, {}), created_at: row.created_at,
+    },
+  });
+});
+
+admin.delete('/jams/:id/prizes/:prizeId', async (c) => {
+  const j = await adminJamById(c.env.DB, c.req.param('id')), prizeId = c.req.param('prizeId');
+  if (j.results_status === 'frozen') throw new AppError(409, 'Cannot delete prizes after results are frozen.', 'results_frozen');
+  const used = await c.env.DB.prepare('SELECT 1 FROM jam_awards WHERE prize_id = ? LIMIT 1').bind(prizeId).first();
+  if (used) throw new AppError(409, 'This prize already has issued awards and cannot be deleted.', 'prize_has_awards');
+  const r = await c.env.DB.prepare('DELETE FROM jam_prizes WHERE id = ? AND jam_id = ?').bind(prizeId, j.id).run();
+  if (!r.meta.changes) throw notFound('Prize not found.');
+  return c.json({ ok: true });
+});
+
+admin.get('/jams/:id/judges', async (c) => {
+  const j = await adminJamById(c.env.DB, c.req.param('id'));
+  const rows = (await c.env.DB.prepare(
+    `SELECT g.jam_id, g.user_id, g.is_independent, g.added_by, g.added_at, u.name, u.email
+     FROM jam_judges g LEFT JOIN users u ON u.id = g.user_id
+     WHERE g.jam_id = ? ORDER BY g.is_independent DESC, g.added_at ASC`,
+  ).bind(j.id).all<Record<string, any>>()).results;
+  return c.json({ judges: rows.map((r) => ({ ...r, is_independent: !!r.is_independent })) });
+});
+
+admin.post('/jams/:id/judges', async (c) => {
+  const me = requireAdmin(c as any), j = await adminJamById(c.env.DB, c.req.param('id'));
+  if (j.results_status === 'frozen') throw new AppError(409, 'Cannot modify judges after results are frozen.', 'results_frozen');
+  const b = await c.req.json<{ user_id?: unknown; email?: unknown; is_independent?: unknown }>().catch(() => ({} as any));
+  const uid = typeof b.user_id === 'string' && b.user_id.trim() ? b.user_id.trim() : null;
+  const email = typeof b.email === 'string' && b.email.trim() ? b.email.trim().toLowerCase() : null;
+  if (!uid && !email) throw bad('Provide user_id or email for the judge.');
+  const target = uid
+    ? await c.env.DB.prepare("SELECT id, name, email FROM users WHERE id = ? AND status = 'active'").bind(uid).first<{ id: string; name: string; email: string }>()
+    : await c.env.DB.prepare("SELECT id, name, email FROM users WHERE lower(email) = ? AND status = 'active'").bind(email).first<{ id: string; name: string; email: string }>();
+  if (!target) throw notFound('Active user account not found.');
+  const indep = b.is_independent === true || b.is_independent === 1 ? 1 : 0;
+  const t = now();
+  await c.env.DB.prepare(
+    `INSERT INTO jam_judges (jam_id, user_id, is_independent, added_by, added_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (jam_id, user_id) DO UPDATE SET is_independent = excluded.is_independent, added_by = excluded.added_by, added_at = excluded.added_at`,
+  ).bind(j.id, target.id, indep, me.id, t).run();
+  return c.json({
+    ok: true,
+    judge: { jam_id: j.id, user_id: target.id, name: target.name, email: target.email, is_independent: !!indep, added_by: me.id, added_at: t },
+  });
+});
+
+admin.delete('/jams/:id/judges/:userId', async (c) => {
+  const j = await adminJamById(c.env.DB, c.req.param('id'));
+  if (j.results_status === 'frozen') throw new AppError(409, 'Cannot remove judges after results are frozen.', 'results_frozen');
+  const r = await c.env.DB.prepare('DELETE FROM jam_judges WHERE jam_id = ? AND user_id = ?').bind(j.id, c.req.param('userId')).run();
+  if (!r.meta.changes) throw notFound('Judge not found.');
+  return c.json({ ok: true });
+});
+
+admin.post('/jams/:id/jury-scores', async (c) => {
+  const me = requireAdmin(c as any), j = await adminJamById(c.env.DB, c.req.param('id'));
+  if (j.results_status === 'frozen') throw new AppError(409, 'Cannot submit jury scores after results are frozen.', 'results_frozen');
+  const b = await c.req.json<{ judge_id?: unknown; project_id?: unknown; scores?: Record<string, unknown>; note?: unknown; comment?: unknown }>().catch(() => ({} as any));
+  const judgeId = String(b.judge_id || me.id).trim();
+  const projectId = String(b.project_id || '').trim();
+  if (!projectId) throw bad('project_id is required.');
+  const isJudge = await c.env.DB.prepare('SELECT 1 FROM jam_judges WHERE jam_id = ? AND user_id = ?').bind(j.id, judgeId).first();
+  if (!isJudge) throw new AppError(403, 'Judge must be on this jam\'s official judge roster.', 'not_a_judge');
+  const entry = await c.env.DB.prepare(
+    `SELECT e.user_id, e.locked_members_json, p.owner_id FROM jam_entries e JOIN projects p ON p.id = e.project_id
+     WHERE e.jam_id = ? AND e.project_id = ? AND e.disqualified_at IS NULL`,
+  ).bind(j.id, projectId).first<{ user_id: string; locked_members_json: string | null; owner_id: string }>();
+  if (!entry) throw notFound('Active jam entry not found.');
+  const locked = parseJson<string[]>(entry.locked_members_json, []);
+  const isMember = !!(await c.env.DB.prepare('SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ? LIMIT 1').bind(projectId, judgeId).first());
+  if (entry.owner_id === judgeId || entry.user_id === judgeId || isMember || (Array.isArray(locked) && locked.includes(judgeId))) {
+    throw new AppError(403, 'A judge cannot score a project they own or collaborate on.', 'conflict_of_interest');
+  }
+  const scoresObj = b.scores && typeof b.scores === 'object' && !Array.isArray(b.scores) ? b.scores : null;
+  if (!scoresObj) throw bad('scores object is required.');
+  const pairs: [string, number][] = [];
+  for (const [k, raw] of Object.entries(scoresObj)) {
+    const crit = String(k || '').trim().slice(0, 60);
+    const val = Math.round(Number(raw));
+    if (!crit || !Number.isInteger(val) || val < 1 || val > 5) {
+      throw bad(`Each criterion score must be an integer from 1 to 5 (invalid: ${crit || 'empty'}).`);
+    }
+    pairs.push([crit, val]);
+  }
+  if (!pairs.length) throw bad('Provide at least one criterion score.');
+  const note = String(b.note ?? b.comment ?? '').trim().slice(0, 1000) || null;
+  const t = now();
+  await c.env.DB.batch(
+    pairs.map(([crit, val]) =>
+      c.env.DB.prepare(
+        `INSERT INTO jam_jury_scores (jam_id, project_id, judge_id, criterion, score, note, at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (jam_id, project_id, judge_id, criterion) DO UPDATE SET score = excluded.score, note = excluded.note, at = excluded.at`,
+      ).bind(j.id, projectId, judgeId, crit, val, note, t),
+    ),
+  );
+  return c.json({ ok: true });
+});
+
+admin.post('/jams/:id/jury-rankings', async (c) => {
+  const me = requireAdmin(c as any), j = await adminJamById(c.env.DB, c.req.param('id'));
+  if (j.results_status === 'frozen') throw new AppError(409, 'Cannot submit jury rankings after results are frozen.', 'results_frozen');
+  const b = await c.req.json<{ judge_id?: unknown; batch_id?: unknown; round?: unknown; order?: unknown; note?: unknown; comment?: unknown }>().catch(() => ({} as any));
+  const judgeId = String(b.judge_id || me.id).trim();
+  const rawBatch = String(b.batch_id || '').trim().slice(0, 64);
+  if (!rawBatch) throw bad('batch_id is required.');
+  const roundNum = b.round != null ? Number(b.round) : null;
+  if (roundNum !== null && roundNum !== 1 && roundNum !== 2) throw bad('round must be 1 or 2.');
+  const batchId = roundNum === 2 && !/^(r2|round2|final)[:_-]/i.test(rawBatch) ? `r2:${rawBatch}`.slice(0, 64) : rawBatch;
+  const isJudge = await c.env.DB.prepare('SELECT 1 FROM jam_judges WHERE jam_id = ? AND user_id = ?').bind(j.id, judgeId).first();
+  if (!isJudge) throw new AppError(403, 'Judge must be on this jam\'s official judge roster.', 'not_a_judge');
+  if (!Array.isArray(b.order)) throw bad('order must be an array of project IDs.');
+  const order: string[] = b.order.map((x: unknown) => String(x || '').trim()).filter(Boolean);
+  if (order.length < 2 || new Set(order).size !== order.length) throw bad('order must list at least 2 distinct project IDs.');
+  const validRows = (await c.env.DB.prepare(
+    `SELECT project_id FROM jam_entries WHERE jam_id = ? AND disqualified_at IS NULL AND project_id IN (${order.map(() => '?').join(',')})`,
+  ).bind(j.id, ...order).all<{ project_id: string }>()).results;
+  const validSet = new Set(validRows.map((r) => r.project_id));
+  const missing = order.filter((pid: string) => !validSet.has(pid));
+  if (missing.length) throw bad(`Unknown or disqualified jam entries in order: ${missing.join(', ')}.`);
+  const note = String(b.note ?? b.comment ?? '').trim().slice(0, 1000) || null;
+  const t = now();
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM jam_jury_rankings WHERE jam_id = ? AND batch_id = ? AND judge_id = ?').bind(j.id, batchId, judgeId),
+    ...order.map((pid: string, idx: number) =>
+      c.env.DB.prepare(
+        'INSERT INTO jam_jury_rankings (jam_id, batch_id, judge_id, project_id, rank_pos, note, at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ).bind(j.id, batchId, judgeId, pid, idx + 1, note, t),
+    ),
+  ]);
+  return c.json({ ok: true, batch_id: batchId, count: order.length });
+});
+
+admin.post('/jams/:id/entries/:projectId/disqualify', async (c) => {
+  const j = await adminJamById(c.env.DB, c.req.param('id')), projectId = c.req.param('projectId');
+  if (j.results_status === 'frozen') throw new AppError(409, 'Cannot change entry disqualification after results are frozen.', 'results_frozen');
+  const b = await c.req.json<{ disqualified?: unknown; reason?: unknown }>().catch(() => ({} as any));
+  const entry = await c.env.DB.prepare('SELECT project_id, user_id FROM jam_entries WHERE jam_id = ? AND project_id = ?')
+    .bind(j.id, projectId).first<{ project_id: string; user_id: string }>();
+  if (!entry) throw notFound('Jam entry not found.');
+  const dq = b.disqualified !== false;
+  const reason = String(b.reason || '').trim().slice(0, 300) || null;
+  const t = now();
+  await c.env.DB.prepare('UPDATE jam_entries SET disqualified_at = ?, disqualified_reason = ? WHERE jam_id = ? AND project_id = ?')
+    .bind(dq ? t : null, dq ? reason : null, j.id, projectId).run();
+  if (dq && j.allow_free_entry) {
+    await revokePassOnWithdraw(c.env, j.id, entry.user_id, projectId, t).catch(() => null);
+  }
+  return c.json({ ok: true, disqualified: dq });
+});
+
+admin.post('/jams/:id/freeze', async (c) => {
+  const me = requireAdmin(c as any), j = await adminJamById(c.env.DB, c.req.param('id'));
+  if ((await getSettings(c.env)).admin_strong_auth) await requireMfa(c as any);
+  const b = await c.req.json<{ primary_criterion?: string | null; tiebreak_votes?: Record<string, number>; jury_scale_mode?: string; player_winners?: Record<string, string[]>; force?: boolean }>().catch(() => ({} as any));
+  const result = await freezeJamResults(c.env, j.id, {
+    actorId: me.id,
+    primaryCriterion: b.primary_criterion ?? null,
+    tiebreakVotes: b.tiebreak_votes,
+    juryScaleMode: b.jury_scale_mode === 'std' ? 'std' : 'fixed',
+    playerWinners: b.player_winners,
+    force: b.force === true,
+  });
+  return c.json({ ok: true, result });
+});
+
+admin.get('/jams/:id/awards', async (c) => {
+  const j = await adminJamById(c.env.DB, c.req.param('id'));
+  const rows = (await c.env.DB.prepare(
+    `SELECT a.*, j2.slug AS jam_slug, j2.title AS jam_title, pr.slot_key, pr.track, pr.label_i18n,
+            p.slug AS project_slug, p.title AS project_title, u.name AS recipient_name, u.email AS recipient_email
+     FROM jam_awards a JOIN jams j2 ON j2.id = a.jam_id JOIN jam_prizes pr ON pr.id = a.prize_id
+     LEFT JOIN projects p ON p.id = a.project_id LEFT JOIN users u ON u.id = a.user_id
+     WHERE a.jam_id = ? ORDER BY (a.rank IS NULL) ASC, a.rank ASC, a.created_at DESC`,
+  ).bind(j.id).all<Record<string, any>>()).results;
+  return c.json({ awards: rows.map(shapeAdminAward) });
+});
+
+admin.get('/jam-awards', async (c) => {
+  const jamId = (c.req.query('jam_id') || '').trim();
+  const status = (c.req.query('status') || '').trim();
+  const where: string[] = [];
+  const args: unknown[] = [];
+  if (jamId) { where.push('a.jam_id = ?'); args.push(jamId); }
+  if (status) { where.push('a.status = ?'); args.push(status); }
+  const sqlWhere = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const rows = (await c.env.DB.prepare(
+    `SELECT a.*, j2.slug AS jam_slug, j2.title AS jam_title, pr.slot_key, pr.track, pr.label_i18n,
+            p.slug AS project_slug, p.title AS project_title, u.name AS recipient_name, u.email AS recipient_email
+     FROM jam_awards a JOIN jams j2 ON j2.id = a.jam_id JOIN jam_prizes pr ON pr.id = a.prize_id
+     LEFT JOIN projects p ON p.id = a.project_id LEFT JOIN users u ON u.id = a.user_id
+     ${sqlWhere} ORDER BY a.updated_at DESC, a.created_at DESC LIMIT 200`,
+  ).bind(...args).all<Record<string, any>>()).results;
+  return c.json({ awards: rows.map(shapeAdminAward) });
+});
+
+admin.post('/jam-awards/:id/action', async (c) => {
+  requireAdmin(c as any);
+  if ((await getSettings(c.env)).admin_strong_auth) await requireMfa(c as any);
+  const awardId = c.req.param('id');
+  const b = await c.req.json<{ action?: unknown; reason?: unknown }>().catch(() => ({} as any));
+  const action = String(b.action || '');
+  if (action !== 'hold' && action !== 'revoke' && action !== 'reinstate') {
+    throw bad('action must be "hold", "revoke", or "reinstate".');
+  }
+  const t = now();
+  if (action === 'reinstate') {
+    return c.json({ ok: true, result: await reinstateJamAward(c.env, awardId, t) });
+  }
+  if (action === 'hold') {
+    return c.json({ ok: true, result: await holdSingleJamAward(c.env, awardId, String(b.reason || ''), t) });
+  }
+  return c.json({ ok: true, result: await revokeSingleJamAward(c.env, awardId, String(b.reason || 'admin_revoked'), t) });
+});
+
+admin.get('/jams/:id/reports', async (c) => {
+  const j = await adminJamById(c.env.DB, c.req.param('id'));
+  return c.json({ reports: await jamReportsOf(c.env.DB, j.id) });
+});
+
+admin.get('/jam-reports', async (c) => {
+  const rows = (await c.env.DB.prepare(
+    `SELECT r.id, r.reporter_id, r.target_id, r.reason, r.detail, r.context, r.status, r.created_at, r.handled_by, r.handled_at,
+            a.name AS reporter_name, a.email AS reporter_email, b.name AS target_name, b.email AS target_email
+     FROM social_reports r
+     LEFT JOIN users a ON a.id = r.reporter_id
+     LEFT JOIN users b ON b.id = r.target_id
+     WHERE r.context LIKE '%"kind":"jam_report"%'
+     ORDER BY r.status = 'open' DESC, r.created_at DESC
+     LIMIT 100`,
+  ).all<Record<string, any>>()).results;
+  return c.json({
+    reports: rows.map((r) => ({ ...r, context: parseJson<Record<string, unknown>>(r.context, {}) })),
+  });
 });

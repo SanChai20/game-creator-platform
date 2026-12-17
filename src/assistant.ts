@@ -30,6 +30,27 @@ export function assistantRole(site: string): 'creator' | 'player' | null {
   return site === 'creator' ? 'creator' : site === 'play' ? 'player' : null;
 }
 
+/** Extra daily creator assistant messages granted by active user_perks (kind = 'assistant_boost'). */
+export async function assistantBoostFor(env: Pick<Env, 'DB'>, userId: string, at = Date.now()): Promise<number> {
+  const row = await env.DB.prepare(
+    "SELECT COALESCE(SUM(value_int), 0) AS boost FROM user_perks WHERE user_id = ?1 AND kind = 'assistant_boost' AND revoked_at IS NULL AND starts_at <= ?2 AND ends_at > ?2"
+  ).bind(userId, at).first<{ boost: number }>();
+  return Math.max(0, Number(row?.boost) || 0);
+}
+
+/** Total daily assistant message allowance for a user and role (base setting + active creator perks). */
+export async function assistantDailyLimit(
+  env: Pick<Env, 'DB'>,
+  userId: string,
+  role: 'creator' | 'player',
+  s: { assistant_daily_messages: number; player_assistant_daily_messages: number },
+  at = Date.now(),
+): Promise<number> {
+  const base = Math.max(0, Number(role === 'creator' ? s.assistant_daily_messages : s.player_assistant_daily_messages) || 0);
+  if (role !== 'creator') return base;
+  return base + await assistantBoostFor(env, userId, at);
+}
+
 const PATH = /^\/api\/assistant\/(sessions(?:\/as_[0-9a-f]{24}(?:\/messages|\/handoff)?)?)$/;
 
 assistantApi.all('/*', async (c) => {
@@ -45,7 +66,7 @@ assistantApi.all('/*', async (c) => {
   if (!['GET', 'POST', 'DELETE'].includes(method)) throw new AppError(405, 'Method not allowed.', 'method');
   if (method === 'POST' && m[1].endsWith('/messages')) await rateLimit(c.env, 'assistant:' + u.id, 12, 60);
   else if (method !== 'GET') await rateLimit(c.env, 'assistant-edit:' + u.id, 60, 60);
-  const daily = role === 'creator' ? s.assistant_daily_messages : s.player_assistant_daily_messages;
+  const daily = await assistantDailyLimit(c.env, u.id, role, s);
   const sites = c.get('sites');
   const headers = new Headers({
     'content-type': 'application/json',
@@ -56,7 +77,7 @@ assistantApi.all('/*', async (c) => {
     'x-hc-creator': sites.creator,
     'x-hc-host': c.get('reqOrigin'),
     'x-hc-role': role,
-    'x-hc-daily-limit': String(Math.max(0, Number(daily) || 0)),
+    'x-hc-daily-limit': String(daily),
     cookie: c.req.header('cookie') || '',
   });
   const res = await c.env.ASSISTANT.fetch(new Request('https://assistant.internal/' + m[1], { method, headers, body: method === 'POST' ? await c.req.text() : undefined }));

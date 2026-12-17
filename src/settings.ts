@@ -79,6 +79,10 @@ export const SETTING_DEFS = {
   tax_code_license: { v: 'txcd_10103001', type: 'text', group: 'Paid games', label: 'Stripe tax code for creator licenses (default: Software as a service - business use)' },
   payout_countries: { v: PAYOUT_COUNTRIES_DEFAULT, type: 'text', group: 'Payouts', label: 'Countries where creators can be paid, comma-separated ISO codes (local-currency routes Wise sends to); empty opens every country except sanctioned ones', public: true },
   payout_alipay_enabled: { v: false, type: 'bool', group: 'Payouts', label: 'Offer Alipay (mainland China, GBP to CNY) as a payout method; only after Wise has confirmed the purpose and recipient type', public: true },
+  // Official jam commercial promos (Phase 1B) and cash prizes (Phase 2): gated off until legal, tax and Wise sign-offs complete.
+  jam_commercial_promos_enabled: { v: false, type: 'bool', group: 'Payouts', label: 'Allow activating official jam commercial promos (commission discounts and platform-funded sales subsidies; also requires GBP prices confirmed)', public: true },
+  jam_cash_prizes_enabled: { v: false, type: 'bool', group: 'Payouts', label: 'Enable official jam cash prizes (Phase 2; keep off until legal, tax and Wise sign-offs are complete)', public: true },
+  wise_prize_purpose: { v: '', type: 'text', group: 'Payouts', label: 'Wise transferPurpose value confirmed in writing by Wise for official skill-contest cash prizes (leave empty until confirmed; never reuse royalties or services)' },
   // Payments v7.5 §7.1, §3.1, §3.2 and §3. A value of 0 below means the owner has not set it yet ("Pending"): the feature it
   // guards stays off, or (where the spec says so) the payouts it protects stay closed.
   // Launch default (2026-12-12, from the live Wise docs): every payout currency except BRL (needs transferNature on the

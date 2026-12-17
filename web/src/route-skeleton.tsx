@@ -90,7 +90,7 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
   let m: RegExpMatchArray | null;
   if (site === 'admin') {
     if (path === '/' || path === '/overview' || path === '/admin' || path === '/admin/overview') return <L from={Admin} to={(x) => <x.AdminSkeleton tab="overview" />} />;
-    if ((m = path.match(/^\/(?:admin\/)?(overview|settings|users|games|money|risk|reports)$/))) return <L from={Admin} to={(x) => <x.AdminSkeleton tab={m![1]} />} />;
+    if ((m = path.match(/^\/(?:admin\/)?(overview|settings|users|games|jams|money|risk|reports|helpdesk)$/))) return <L from={Admin} to={(x) => <x.AdminSkeleton tab={m![1]} />} />;
   }
   if (site === 'creator') {
     if (path === '/device') return null;
@@ -101,8 +101,12 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
     const consolePath = path === '/' || path === '/create' || path === '/team' || path === '/projects'
       ? '/console'
       : (m = path.match(/^\/team\/([^/]+)$/)) ? `/console/p/${m[1]}/dev` : path;
+    const identityReturn = consolePath === '/console/earnings' && typeof location !== 'undefined' && new URLSearchParams(location.search).get('identity') === '1';
+    const allowEarnings = consolePath === '/console/earnings' && (!!user?.has_earnings || identityReturn);
+    const jamPassOnly = !!user && !user.creator && !!user.has_jam_pass;
     const memberOnly = !!user && !user.creator && !!user.team;
-    if (!user?.creator && (!memberOnly || /^\/console\/(earnings|messages)$/.test(consolePath)) && /^\/(console|workbench)(\/|$)/.test(consolePath)) {
+    const consoleAccessOnly = jamPassOnly || memberOnly;
+    if (!user?.creator && !allowEarnings && (!consoleAccessOnly || /^\/console\/(earnings|messages)$/.test(consolePath)) && /^\/(console|workbench)(\/|$)/.test(consolePath)) {
       return user ? <L from={License} to={(x) => <x.LicenseSkeleton />} /> : null;
     }
     if (consolePath === '/console') {

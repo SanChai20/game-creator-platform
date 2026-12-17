@@ -3,6 +3,7 @@ import { guardListing, reindexTitle } from './originality-check';
 import { parse } from 'acorn';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User, type Version } from './env';
 import { requireSeller } from './earnings';
+import { currentLicense } from './license';
 import { getSettings } from './settings';
 import { saleOf } from './sales';
 import { assertFits, overBudget } from './storage';
@@ -72,9 +73,34 @@ export async function ownedProject(env: Env, user: User, idOrSlug: string): Prom
   return p;
 }
 
+/** Active non-disqualified official jam entry whose results are not yet frozen (null if none). */
+export async function activeOfficialJamEntry(env: Env, projectId: string): Promise<{ jam_id: string; slug: string; title: string; ends_at: number; voting_ends_at: number | null; results_status: string } | null> {
+  return env.DB.prepare(
+    `SELECT j.id AS jam_id, j.slug, j.title, j.ends_at, j.voting_ends_at, j.results_status
+     FROM jam_entries e
+     JOIN jams j ON j.id = e.jam_id
+     WHERE e.project_id = ?1
+       AND e.disqualified_at IS NULL
+       AND j.status = 'active'
+       AND j.kind = 'jam'
+       AND j.featured = 1
+       AND j.results_status != 'frozen'
+     ORDER BY j.ends_at DESC
+     LIMIT 1`
+  ).bind(projectId).first();
+}
+
 export async function createProject(env: Env, user: User, input: { title: string; slug?: string; tagline?: string; description?: string; tags?: string[] }, actor = 'console'): Promise<Project> {
   const s = await getSettings(env);
-  if (s.creator_fee_for_projects && !user.creator) throw forbidden('A valid creator license is required before creating projects.', 'Call get_started to see the account status and where the user gets a license.');
+  if (s.creator_fee_for_projects && !user.creator) {
+    const hasPass = await env.DB.prepare(
+      `SELECT 1 FROM jam_publish_passes jp JOIN jams j ON j.id = jp.jam_id
+       WHERE jp.user_id = ?1 AND jp.status = 'issued' AND jp.project_id IS NULL AND jp.expires_at > ?2
+         AND j.featured = 1 AND j.allow_free_entry = 1 AND j.status = 'active' AND j.ends_at > ?2
+       LIMIT 1`
+    ).bind(user.id, now()).first();
+    if (!hasPass) throw forbidden('A valid creator license is required before creating projects.', 'Call get_started to see the account status and where the user gets a license.');
+  }
   const title = String(input.title || '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 80);
   if (title.length < 2) throw bad('title must be at least 2 characters.');
   const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND status != 'removed'").bind(user.id).first<{ n: number }>();
@@ -179,6 +205,13 @@ async function updateProjectMetaOnce(env: Env, p: Project, input: Record<string,
     if (!Number.isFinite(price) || price < 0) throw bad('price_cents must be 0 (free) or a positive number of pence (GBP, e.g. 499 = £4.99).');
     if (price > 0) {
       if (!s.paid_games_enabled) throw forbidden('Paid games are turned off on this platform. Set price_cents to 0.');
+      if (s.creator_fee_required && !(await currentLicense(env, p.owner_id)).active) {
+        throw new AppError(403, 'Setting a price requires a valid creator license.', 'license_required', 'Get a creator license at /license before setting a price.');
+      }
+      const jam = await activeOfficialJamEntry(env, p.id);
+      if (jam) {
+        throw new AppError(409, `This game is entered in the official jam "${jam.title}" and must stay free until the jam results are frozen.`, 'jam_free_entry');
+      }
       if (price < s.game_price_min_cents || price > s.game_price_max_cents) throw bad(`A paid game must cost between ${s.game_price_min_cents} and ${s.game_price_max_cents} pence (GBP). Use 0 for a free game.`);
       // players pay the creator directly (Stripe direct charges), so a price needs the creator's selling account
       if (price !== p.price_cents) await requireSeller(env, p.owner_id);

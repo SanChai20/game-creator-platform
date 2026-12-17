@@ -5,6 +5,7 @@ import { Button, coverFit, EmptyState, Icon, keyColorFor, keyStyle, wordFit, set
 import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
 import { SkGrid } from '../skeletons';
 import { creatorPath } from '../follow';
+import { JamBadgesList, type JamBadge } from '../jam-badges';
 import { limitText, textLength } from '../../../src/public-text.js';
 import '../follow.css';
 
@@ -16,6 +17,7 @@ interface ProfileData {
   showcase?: ShowGame[];
   achievements?: { id: string; name: string; description: string; unlocked_at: number; game: { slug: string; title: string } }[];
   reviews?: { rating: number; body: string; at: number; game: { slug: string; title: string; cover: string | null } }[];
+  jam_badges?: JamBadge[];
 }
 
 const PANELS = ['recent', 'achievements', 'reviews'] as const;
@@ -61,6 +63,9 @@ export function Profile({ id }: { id: string }) {
   if (loading || !data) return <ProfileSkeleton />;
   const p = data, s = p.stats, ks = keyStyle(p.id || p.name);
   const longBio = !!p.bio && textLength(p.bio) > 64;
+  const jamBadges = p.jam_badges || [];
+  const playerBadges = jamBadges.filter((b) => b.recipient_role === 'player');
+  const creatorBadges = jamBadges.filter((b) => b.recipient_role !== 'player');
 
   return (
     <>
@@ -101,6 +106,27 @@ export function Profile({ id }: { id: string }) {
         </div>
       ) : (
         <>
+          {jamBadges.length > 0 && (
+            <section className="hc-surface hc-pad hc-col" style={{ gap: 14 }}>
+              <div className="hc-row" style={{ justifyContent: 'space-between' }}>
+                <h2 style={{ fontSize: 'var(--fs-xl)' }}>{t('Event badges & awards', '活动徽章与荣誉')}</h2>
+                <span className="hc-small hc-mute">{num(jamBadges.length)}</span>
+              </div>
+              {playerBadges.length > 0 && (
+                <div className="hc-col" style={{ gap: 8 }}>
+                  {creatorBadges.length > 0 && <span className="hc-small hc-mute">{t('Player exploration & judging badges', '玩家探索与鉴赏徽章')}</span>}
+                  <JamBadgesList badges={playerBadges} />
+                </div>
+              )}
+              {creatorBadges.length > 0 && (
+                <div className="hc-col" style={{ gap: 8 }}>
+                  {playerBadges.length > 0 && <span className="hc-small hc-mute">{t('Creator event awards', '创作者活动奖项')}</span>}
+                  <JamBadgesList badges={creatorBadges} />
+                </div>
+              )}
+            </section>
+          )}
+
           <div className="hc-tabs pl-tabs-wrap" role="tablist" aria-label={t('Profile content', '主页内容')} onKeyDown={(e) => {
             const index = PANELS.indexOf(tab);
             const next = e.key === 'ArrowRight' ? (index + 1) % PANELS.length
@@ -142,15 +168,25 @@ export function Profile({ id }: { id: string }) {
           </section>
 
           <section id={`${tabsId}-panel-achievements`} role="tabpanel" aria-labelledby={`${tabsId}-tab-achievements`} hidden={tab !== 'achievements'}>
-            {p.achievements?.length ? (
-              <div className="pl-badges">
-                {p.achievements.map((a) => (
-                  <div key={a.game.slug + a.id} style={keyStyle(a.game.slug)}>
-                    <i aria-hidden="true">★</i>
-                    <span>{a.name}</span>
-                    <small className="hc-mute"><Link to={`/g/${a.game.slug}`}>{a.game.title}</Link></small>
+            {p.achievements?.length || jamBadges.length ? (
+              <div className="hc-col" style={{ gap: 16 }}>
+                {p.achievements?.length ? (
+                  <div className="pl-badges">
+                    {p.achievements.map((a) => (
+                      <div key={a.game.slug + a.id} style={keyStyle(a.game.slug)}>
+                        <i aria-hidden="true">★</i>
+                        <span>{a.name}</span>
+                        <small className="hc-mute"><Link to={`/g/${a.game.slug}`}>{a.game.title}</Link></small>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                ) : null}
+                {jamBadges.length > 0 && (
+                  <div className="hc-surface hc-pad hc-col" style={{ gap: 10 }}>
+                    <h3 className="hc-h3">{t('Event badges & awards', '活动徽章与荣誉')}</h3>
+                    <JamBadgesList badges={jamBadges} />
+                  </div>
+                )}
               </div>
             ) : <EmptyState icon="trophy" title={t('No public achievements yet', '还没有公开的成就')} />}
           </section>

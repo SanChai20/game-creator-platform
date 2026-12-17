@@ -203,3 +203,104 @@ test('a buyer can refund within the window, under the play limit, and once per g
   await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_2', paymentIntent: 'pi_2' });
   assert.deepEqual((await gameRefundState(env, R, 'u_buyer', 'g1')).reasons, ['refunded_before']);
 });
+
+test('project_promos subsidy_pool: recordPurchase commits post-tax spend and deletes promo_holds; partial, failed, and full refunds roll back and restore without cap crash', async () => {
+  const { partialRefund, restoreRefund } = await import('../src/earnings.ts');
+  const DB = d1(), env = { DB }, t = Date.now();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@x.test', 'Buyer', '', 'user', 'active', 0), ('u_buyer2', 'b2@x.test', 'Buyer2', '', 'user', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 0, 0)");
+  DB.sql.prepare("INSERT INTO project_promos (id, project_id, kind, status, value_int, cap_pence, spent_pence, starts_at, ends_at) VALUES ('pr_sub', 'g1', 'subsidy_pool', 'active', 10, 150, 0, ?, ?)").run(t - 1000, t + 86400000);
+  DB.sql.prepare("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, platform_subsidy_pence, commission_bps, fee_policy, platform_pence, creator_pence, status, promo_id, created_at) VALUES ('ord_sub1', 'u_buyer', 'game', 'g1', 'u_buyer', 'u_maker', 'gbp', 1000, 900, 100, 1500, 'v7.3', 150, 850, 'open', 'pr_sub', ?)").run(t);
+  DB.sql.prepare("INSERT INTO promo_holds (id, promo_id, order_id, user_id, held_pence, expires_at, created_at) VALUES ('ph_1', 'pr_sub', 'ord_sub1', 'u_buyer', 100, ?, ?)").run(t + 3600000, t);
+
+  const spent = () => DB.sql.prepare("SELECT spent_pence FROM project_promos WHERE id = 'pr_sub'").get().spent_pence;
+  const holds = () => DB.sql.prepare("SELECT COUNT(*) AS n FROM promo_holds WHERE order_id = 'ord_sub1'").get().n;
+
+  assert.equal(await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 900, subsidyPence: 100, commissionBps: 1500, orderId: 'ord_sub1', provider: 'stripe', providerRef: 'cs_sub1', paymentIntent: 'pi_sub1' }), true);
+  assert.equal(spent(), 100, 'subsidy_pool spent_pence committed atomically');
+  assert.equal(holds(), 0, 'promo_holds row deleted in same atomic batch');
+
+  // Partial refund of 50% (450 of 900) rolls back 50p of subsidy
+  assert.equal(await partialRefund(env, 'pi_sub1', 450), true);
+  assert.equal(spent(), 50);
+
+  // Another sale fills the remaining cap (100p -> spent_pence = 150 == cap_pence)
+  DB.sql.prepare("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, platform_subsidy_pence, commission_bps, fee_policy, platform_pence, creator_pence, status, promo_id, created_at) VALUES ('ord_sub2', 'u_buyer2', 'game', 'g1', 'u_buyer2', 'u_maker', 'gbp', 1000, 900, 100, 1500, 'v7.3', 150, 850, 'open', 'pr_sub', ?)").run(t);
+  await recordPurchase(env, S, { userId: 'u_buyer2', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 900, subsidyPence: 100, commissionBps: 1500, orderId: 'ord_sub2', provider: 'stripe', providerRef: 'cs_sub2', paymentIntent: 'pi_sub2' });
+  assert.equal(spent(), 150);
+
+  // Failed partial refund (back = dc < 0, refunded total drops 450 -> 0): restores 50p cleanly even past cap_pence (200 > 150, NO SQLITE_CONSTRAINT!)
+  assert.equal(await partialRefund(env, 'pi_sub1', 0), true);
+  assert.equal(spent(), 200, 'failed partial refund restores spent_pence cleanly without crashing on cap_pence');
+
+  // Full refund rolls back full 100p, and restoreRefund restores it cleanly
+  const p1 = DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_sub1'").get().id;
+  assert.equal(await refundPurchase(env, { paymentIntent: 'pi_sub1' }), true);
+  assert.equal(spent(), 100);
+  assert.equal(await restoreRefund(env, p1), true);
+  assert.equal(spent(), 200);
+  for (const r of DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(r.s, 0, r.entry);
+});
+
+test('project_promos commission_bps: commits post-tax saved commission, deletes promo_holds, and proportionally rolls back & restores on refunds', async () => {
+  const { partialRefund } = await import('../src/earnings.ts');
+  const DB = d1(), env = { DB }, t = Date.now();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@x.test', 'Buyer', '', 'user', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1200, 0, 0)");
+  // 500 bps promo (5% instead of 15% standard); cap 100p
+  DB.sql.prepare("INSERT INTO project_promos (id, project_id, kind, status, value_int, cap_pence, spent_pence, starts_at, ends_at) VALUES ('pr_com', 'g1', 'commission_bps', 'active', 500, 100, 0, ?, ?)").run(t - 1000, t + 86400000);
+  // £12.00 tax-inclusive order (£2.00 VAT -> £10.00 post-tax base): standard 15% = 150p, promo 5% = 50p -> actual post-tax saved commission = 100p
+  DB.sql.prepare("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, commission_bps, fee_policy, platform_pence, creator_pence, status, promo_id, created_at) VALUES ('ord_com1', 'u_buyer', 'game', 'g1', 'u_buyer', 'u_maker', 'gbp', 1200, 1200, 500, 'v7.3', 60, 1140, 'open', 'pr_com', ?)").run(t);
+  DB.sql.prepare("INSERT INTO promo_holds (id, promo_id, order_id, user_id, held_pence, expires_at, created_at) VALUES ('ph_com', 'pr_com', 'ord_com1', 'u_buyer', 120, ?, ?)").run(t + 3600000, t);
+
+  const spent = () => DB.sql.prepare("SELECT spent_pence FROM project_promos WHERE id = 'pr_com'").get().spent_pence;
+  assert.equal(await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1200, taxCents: 200, commissionBps: 500, orderId: 'ord_com1', provider: 'stripe', providerRef: 'cs_com1', paymentIntent: 'pi_com1' }), true);
+  assert.equal(spent(), 100, 'commits exact post-tax saved commission (150p - 50p = 100p), not pre-tax 120p');
+  assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM promo_holds WHERE order_id = 'ord_com1'").get().n, 0);
+
+  // 50% partial refund (600 of 1200) -> rolls back 50p of saved commission
+  assert.equal(await partialRefund(env, 'pi_com1', 600), true);
+  assert.equal(spent(), 50);
+
+  // Failed partial refund restores saved commission back to 100p
+  assert.equal(await partialRefund(env, 'pi_com1', 0), true);
+  assert.equal(spent(), 100);
+
+  // Full refund rolls saved commission down to 0 (and never negative)
+  assert.equal(await refundPurchase(env, { paymentIntent: 'pi_com1' }), true);
+  assert.equal(spent(), 0);
+  for (const r of DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(r.s, 0, r.entry);
+});
+
+test('withdrawnBySale strictly partitions royalty vs prize pools with award_id priority, and refreshHoldFree updates jam_awards.hold_free_pence', async () => {
+  const { withdrawnBySale, refreshHoldFree } = await import('../src/earnings.ts');
+  const DB = d1(), env = { DB }, t = 1_700_000_000_000;
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@x.test', 'Buyer', '', 'user', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g_sale', 'u_maker', 'gs', 'Sale Game', 'live', 20000, 0, 0), ('g_jam', 'u_maker', 'gj', 'Jam Game', 'live', 0, 0, 0)");
+  DB.sql.prepare("INSERT INTO jams (id, slug, host_id, title, starts_at, ends_at, voting_ends_at, featured, status, created_at) VALUES ('jam_1', 'j1', 'admin', 'Official Jam', 0, 100, 200, 1, 'active', 0)").run();
+  DB.sql.prepare("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, created_at) VALUES ('jp_1', 'jam_1', 'rank1', 'overall', 'creator', 1, 1, 'cash_gbp', '{}', 25000, 0), ('jp_2', 'jam_1', 'rank2', 'overall', 'creator', 2, 2, 'cash_gbp', '{}', 15000, 0)").run();
+  DB.sql.prepare("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, hold_free_pence, status, created_at, updated_at) VALUES ('aw_1', 'jam_1', 'jp_1', 'g_jam', 'u_maker', 'creator', 1, 'cash_gbp', 25000, 0, 'fulfilled', ?, ?), ('aw_2', 'jam_1', 'jp_2', 'g_jam', 'u_maker', 'creator', 2, 'cash_gbp', 15000, 0, 'fulfilled', ?, ?)").run(t, t, t + 10, t + 10);
+
+  // Older royalty sale (£170 share) + two newer prizes (aw_1 £250, aw_2 £150)
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g_sale', ownerId: 'u_maker', title: 'Sale Game', priceCents: 20000, provider: 'stripe', providerRef: 'cs_s1', paymentIntent: 'pi_s1' });
+  DB.sql.exec("UPDATE creator_ledger SET available_at = 1000, created_at = 1000");
+  DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'jam_prize', 25000, 'aw_1', 'Prize 1', 2000, 2000, 'gbp', 'jam_prize:aw_1'), ('u_maker', 'jam_prize', 15000, 'aw_2', 'Prize 2', 3000, 3000, 'gbp', 'jam_prize:aw_2')").run();
+
+  // Prize payout targeting aw_2 specifically (even though aw_1 and g_sale are older!)
+  DB.sql.prepare("INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, payout_kind, award_id, recipient_id, target_currency, requested_at, funded_at, updated_at) VALUES ('po_p1', 'u_maker', 15000, 0, 15000, 'sent', 'prize', 'aw_2', 'r1', 'GBP', 4000, 5000, 5000)").run();
+  // Royalty payout (£100) — must ONLY consume g_sale, NEVER aw_1
+  DB.sql.prepare("INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, payout_kind, award_id, recipient_id, target_currency, requested_at, funded_at, updated_at) VALUES ('po_r1', 'u_maker', 10000, 0, 10000, 'sent', 'royalty', NULL, 'r1', 'GBP', 4500, 5500, 5500)").run();
+
+  const by = Object.fromEntries((await withdrawnBySale(env, 'u_maker')).map((r) => [r.ref, r]));
+  const saleId = DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_s1'").get().id;
+  assert.equal(by[saleId].covered, 10000, 'royalty payout only consumed royalty sale');
+  assert.equal(by.aw_2.covered, 15000, 'prize payout prioritized exact award_id match aw_2 over older aw_1');
+  assert.equal(by.aw_1.covered, 0, 'aw_1 untouched by both royalty payout and aw_2 prize payout');
+
+  // Hold aw_2 with hold_free_pence = 15000, then mark po_p1 returned -> refreshHoldFree lowers jam_awards.hold_free_pence to 0
+  DB.sql.exec("UPDATE jam_awards SET status = 'held', hold_free_pence = 15000 WHERE id = 'aw_2'");
+  DB.sql.exec("UPDATE payouts SET status = 'returned', returned_pence = 15000 WHERE id = 'po_p1'");
+  assert.equal(await refreshHoldFree(env, 'u_maker'), 1);
+  assert.equal(DB.sql.prepare("SELECT hold_free_pence FROM jam_awards WHERE id = 'aw_2'").get().hold_free_pence, 0);
+});
+

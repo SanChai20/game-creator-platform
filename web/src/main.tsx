@@ -123,7 +123,7 @@ firstSession.catch(() => {});
 const isBare = (path: string, site: Site) =>
   /^\/(login|signup)\/?$/.test(path) || (site === 'play' && /^\/tv\/?$/.test(path));
 
-type ShellCache = { brand: string; signed: boolean; maker: boolean; admin: boolean; creator?: boolean; team?: boolean; twoFactor?: boolean; hasProject?: boolean };
+type ShellCache = { brand: string; signed: boolean; maker: boolean; admin: boolean; creator?: boolean; team?: boolean; hasEarnings?: boolean; hasJamPass?: boolean; twoFactor?: boolean; hasProject?: boolean };
 const SHELL_KEY = 'gcp.shell';
 function readShell(): ShellCache {
   const none: ShellCache = { brand: 'HearthCade', signed: false, maker: false, admin: false };
@@ -139,6 +139,8 @@ function saveShell(brand: string, user: Me | null) {
       admin: user?.role === 'admin',
       creator: user?.creator,
       team: user?.team,
+      hasEarnings: !!user?.has_earnings,
+      hasJamPass: !!user?.has_jam_pass,
       twoFactor: user?.two_factor,
       hasProject: user && prev.signed ? prev.hasProject : undefined,
     } satisfies ShellCache));
@@ -151,7 +153,7 @@ function saveShellHasProject(hasProject: boolean) {
     localStorage.setItem(SHELL_KEY, JSON.stringify({ ...prev, hasProject } satisfies ShellCache));
   } catch { /* private mode */ }
 }
-const shellUser = (s: ShellCache) => (s.signed ? { id: '', email: '', name: '', role: s.admin ? 'admin' : 'user', makes_games: s.maker, creator: s.creator, team: s.team, two_factor: s.twoFactor } as Me : null);
+const shellUser = (s: ShellCache) => (s.signed ? { id: '', email: '', name: '', role: s.admin ? 'admin' : 'user', makes_games: s.maker, creator: s.creator, team: s.team, has_earnings: s.hasEarnings, has_jam_pass: s.hasJamPass, two_factor: s.twoFactor } as Me : null);
 
 function useGlobalPaletteHotkey(onOpen: () => void, mode: 'play' | 'app') {
   useEffect(() => {
@@ -323,6 +325,9 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
                   <Link role="menuitem" to="/tv"><Icon kind="tv" />{t('Big screen', '大屏模式')}</Link>
                   <hr />
                   <a role="menuitem" href={siteUrl('creator', '/console')}><Icon kind="wand" />{user.makes_games ? t('Creator Console', '创作者控制台') : t('Become a creator', '成为创作者')}</a>
+                  {user.has_earnings && !user.creator && (
+                    <a role="menuitem" href={siteUrl('creator', '/console/earnings')}><Icon kind="coin" />{t('Earnings and awards', '收益与奖项')}</a>
+                  )}
                   <Link role="menuitem" to="/account"><Icon kind="gear" />{t('Account settings', '账户设置')}</Link>
                   <Link role="menuitem" to="/support"><Icon kind="chat" />{t('Help and support', '帮助与客服')}</Link>
                   <hr />
@@ -462,11 +467,15 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   const assistantOn = app?.config?.settings?.assistant_enabled !== false;   // the shell is also drawn before the app has its state
   const projectLimit = Number(app?.config?.settings?.projects_per_user) || 0;
   const licensedHint = !!user?.creator;
-  const ownsProjectsHint = site === 'creator' && licensedHint && !!user?.makes_games;
+  const jamPassHint = site === 'creator' && !!user?.has_jam_pass;
+  const earningsHint = site === 'creator' && !!user?.has_earnings;
+  const ownsProjectsHint = site === 'creator' && (licensedHint || jamPassHint) && (!!user?.makes_games || jamPassHint);
   // a member of someone else's project (or invited to one) gets the switcher too, licence or not
   const teamHint = site === 'creator' && !!user?.team;
   const showProjectsLayout = ownsProjectsHint || teamHint;
   const licensed = !pending && licensedHint;
+  const hasJamPass = !pending && jamPassHint;
+  const hasEarnings = !pending && earningsHint;
   const ownsProjects = !pending && ownsProjectsHint;
   const team = !pending && teamHint;
   const showProjects = ownsProjects || team;
@@ -579,7 +588,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         label,
       ];
     }
-    const list: ({ to: string; label: ReactNode } | ReactNode)[] = licensedHint || teamHint ? [{ to: '/console', label: t('Console', '控制台') }] : [];
+    const list: ({ to: string; label: ReactNode } | ReactNode)[] = licensedHint || jamPassHint || teamHint ? [{ to: '/console', label: t('Console', '控制台') }] : [];
     if (path === '/console') list.push(t('All projects', '全部项目'));
     else if (path === '/console/earnings') list.push(t('Earnings and payouts', '收益与提现'));
     else if (path === '/console/messages') list.push(t('Buyer messages', '买家留言'));
@@ -601,16 +610,17 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     else if (path.startsWith('/legal')) list.push(t('Legal', '法律信息'));
     else if (path === '/support') list.push(t('Help and support', '帮助与客服'));
     return list;
-  }, [site, path, licensedHint, teamHint, activeProjectId, activeProject?.title, lang, skillCrumb]);
+  }, [site, path, licensedHint, jamPassHint, teamHint, activeProjectId, activeProject?.title, lang, skillCrumb]);
 
   const adminActiveTab = path === '/' || path === '/admin' ? 'overview' : (path.match(/^\/(?:admin\/)?([a-z]+)/)?.[1] || 'overview');
-  const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', money: 'coin', risk: 'shield', reports: 'flag' };
+  const adminTabPath = (k: string) => (k === 'overview' ? '/' : k === 'jams' ? '/admin/jams' : `/${k}`);
+  const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', jams: 'trophy', money: 'coin', risk: 'shield', reports: 'flag', helpdesk: 'inbox' };
 
   const paletteItems = useMemo<PaletteItem[]>(() => {
     if (site === 'admin') {
       return [
         ...adminTabs().map(([k, label]) => ({
-          id: `adm-${k}`, label, meta: t('Admin', '管理'), to: k === 'overview' ? '/' : `/${k}`,
+          id: `adm-${k}`, label, meta: t('Admin', '管理'), to: adminTabPath(k),
           icon: adminIcons[k] || 'shield', group: t('Admin pages', '管理页面'),
         })),
         { id: 'adm-acct', label: t('Account settings', '账户设置'), meta: t('Page', '页面'), to: '/account', icon: 'gear', group: t('More', '其他') },
@@ -624,9 +634,11 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       { id: 'c-earn', label: t('Earnings and payouts', '收益与提现'), meta: t('Page', '页面'), to: '/console/earnings', icon: 'coin', group: t('Work', '工作') },
       { id: 'c-msgs', label: t('Buyer messages', '买家留言'), meta: t('Page', '页面'), to: '/console/messages', icon: 'inbox', group: t('Work', '工作') },
       { id: 'c-store', label: t('Creator Store', '技能商店'), meta: t('Page', '页面'), to: '/creator-store', icon: 'spark', group: t('Resources', '资源') },
-    ] : team ? [
-      { id: 'c-con', label: t('All projects', '全部项目'), meta: t('Page', '页面'), to: '/console', icon: 'grid', group: t('Work', '工作') },
-    ] : [];
+    ] : [
+      ...(team || hasJamPass ? [{ id: 'c-con', label: t('All projects', '全部项目'), meta: t('Page', '页面'), to: '/console', icon: 'grid' as IconKind, group: t('Work', '工作') }] : []),
+      ...(hasJamPass ? [{ id: 'c-wb', label: t('Workbench', '工作台'), meta: t('Tool', '工具'), to: '/console/workbench', icon: 'wand' as IconKind, group: t('Work', '工作') }] : []),
+      ...(hasEarnings ? [{ id: 'c-earn', label: t('Earnings and payouts', '收益与提现'), meta: t('Page', '页面'), to: '/console/earnings', icon: 'coin' as IconKind, group: t('Work', '工作') }] : []),
+    ];
     const palProjects = showProjects
       ? [...(activeProject && !projects.some((p) => p.id === activeProject.id) && !shared.some((p) => p.id === activeProject.id) ? [activeProject] : []), ...projects, ...shared]
       : [];
@@ -641,13 +653,12 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       { id: 'c-lic', label: t('Creator license', '创作者许可证'), meta: t('Page', '页面'), to: '/license', icon: 'key', group: t('Resources', '资源') },
       { id: 'c-acct', label: t('Account settings', '账户设置'), meta: t('Page', '页面'), to: '/account', icon: 'gear', group: t('Resources', '资源') },
     ];
-  }, [site, projects, shared, licensed, team, showProjects, lang]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [site, projects, shared, licensed, team, hasJamPass, hasEarnings, showProjects, lang]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const initial = Array.from(user?.name || user?.email || 'U')[0].toUpperCase();
 
-  // where the brand mark goes: the console with a license, the license page for a signed-in creator without one, and
-  // the docs for a visitor (the license page would only ask them to sign in)
-  const creatorHome = site === 'creator' ? (licensedHint || teamHint ? '/console' : user ? '/license' : '/docs') : '/';
+  // where the brand mark goes: the console with a license, jam pass, or team membership; else license or docs
+  const creatorHome = site === 'creator' ? (licensedHint || jamPassHint || teamHint ? '/console' : user ? '/license' : '/docs') : '/';
   const projLoading = (pending || projState === 'loading') && !switcherProject;
   const expectProject = showProjectsLayout && projLoading && (!!activeProjectId || hasProjectHint);
   const activeSection = !activeProjectId ? ''
@@ -721,7 +732,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                 ))}
                 <hr />
                 <Link role="menuitem" to="/console"><Icon kind="grid" />{t('All projects', '查看全部项目')}</Link>
-                {licensed
+                {licensed || hasJamPass
                   ? <Link role="menuitem" to="/console/workbench"><Icon kind="plus" />{t('New in Workbench', '在工作台新建')}</Link>
                   : <Link role="menuitem" to="/license" className="ap-proj-new"><Icon kind="plus" /><span className="ap-proj-two"><span>{t('New project', '新建项目')}</span><small>{t('Needs a creator license', '需要创作者许可')}</small></span></Link>}
               </div>
@@ -765,7 +776,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                   ['/revenue', 'coin', t('Finance', '财务')],
                   ['/team', 'users', t('Team', '团队')],
                 ];
-                const shown = licensedHint ? rows : rows.filter(([s]) => s === '' || s === '/team' || (activeProjectId && s === activeSection));
+                const shown = licensedHint || jamPassHint ? rows : rows.filter(([s]) => s === '' || s === '/team' || (activeProjectId && s === activeSection));
                 return <>
                   <div className="cap">{t('This project', '本项目')}</div>
                   {shown.map(([s, icon, label]) => (
@@ -776,12 +787,12 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                 </>;
               })()}
 
-              {(licensedHint || teamHint) && <>
+              {(licensedHint || jamPassHint || teamHint || earningsHint) && <>
                 <div className="cap">{t('My account', '我的账户')}</div>
-                <Link to="/console" aria-current={path === '/console' ? 'page' : undefined} title={t('All projects', '全部项目')}>
+                {(licensedHint || jamPassHint || teamHint) && <Link to="/console" aria-current={path === '/console' ? 'page' : undefined} title={t('All projects', '全部项目')}>
                   <Icon kind="grid" /><span>{t('All projects', '全部项目')}</span>{invites > 0 && <span className="n">{invites}</span>}
-                </Link>
-                {licensedHint && <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined} title={t('Earnings and payouts', '收益与提现')}>
+                </Link>}
+                {(licensedHint || earningsHint) && <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined} title={t('Earnings and payouts', '收益与提现')}>
                   <Icon kind="coin" /><span>{t('Earnings and payouts', '收益与提现')}</span>
                 </Link>}
                 {licensedHint && !switcherProject && !expectProject && <Link to="/console/messages" aria-current={path === '/console/messages' ? 'page' : undefined} title={t('Buyer messages', '买家留言')}>
@@ -793,7 +804,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
               </Link>
 
               <div className="cap">{t('Tools & resources', '工具与资源')}</div>
-              {(licensedHint || teamHint) && <Link to="/console/workbench" title={t('Workbench', '工作台')}>
+              {(licensedHint || jamPassHint || teamHint) && <Link to="/console/workbench" title={t('Workbench', '工作台')}>
                 <Icon kind="wand" /><span>{t('Workbench', '工作台')}</span><Icon kind="ext" className="ext" />
               </Link>}
               <Link to="/creator-store" aria-current={path.startsWith('/creator-store') ? 'page' : undefined} title={t('Creator Store', '技能商店')}>
@@ -807,7 +818,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
             <>
               <div className="cap">{t('Platform', '平台管理')}</div>
               {user?.role === 'admin' && adminTabs().map(([k, label]) => (
-                <Link key={k} to={k === 'overview' ? '/' : `/${k}`} aria-current={adminActiveTab === k && path !== '/account' && path !== '/support' && !path.startsWith('/legal') ? 'page' : undefined} title={label}>
+                <Link key={k} to={adminTabPath(k)} aria-current={adminActiveTab === k && path !== '/account' && path !== '/support' && !path.startsWith('/legal') ? 'page' : undefined} title={label}>
                   <Icon kind={adminIcons[k] || 'shield'} /><span>{label}</span>
                 </Link>
               ))}
@@ -1049,10 +1060,16 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   const consoleEntry = path === '/' || path === '/create';
   const legacyDevice = path === '/device';
   // A member of someone else's project (or someone invited to one) opens the console and those projects without a
-  // licence; their own earnings and the account-wide buyer inbox still need one. The workbench is open to them, only
-  // for the projects they were invited to (src/acp-control.ts workbenchProjects).
+  // licence; their own earnings and the account-wide buyer inbox still need one, EXCEPT anyone who already has
+  // earnings, payouts, or official event awards (`has_earnings`), or is returning from an identity check (`?identity=1`),
+  // can ALWAYS open `/console/earnings` without purchasing a creator license.
+  const isEarnings = path === '/console/earnings';
+  const identityReturn = isEarnings && new URLSearchParams(loc.includes('?') ? loc.slice(loc.indexOf('?') + 1) : '').get('identity') === '1';
+  const allowEarnings = isEarnings && (!!user?.has_earnings || identityReturn);
+  const jamPassOnly = !!user && !user.creator && !!user.has_jam_pass;
   const memberOnly = !!user && !user.creator && !!user.team;
-  const needsLicense = !!user && !user.creator && (memberOnly
+  const consoleAccessOnly = jamPassOnly || memberOnly;
+  const needsLicense = !!user && !user.creator && !allowEarnings && (consoleAccessOnly
     ? path === '/console/earnings' || path === '/console/messages'
     : consoleEntry || path === '/console' || path.startsWith('/console/') || path === '/workbench');
   // old addresses: /team was the list of shared projects (now on All projects), /team/:id a project's development
@@ -1121,7 +1138,7 @@ function AdminRoutes({ user, onLogout }: { user: Me | null; onLogout: () => void
   if (path === '/account') return <Account />;
   let m: RegExpMatchArray | null;
   if (path === '/' || path === '/overview' || path === '/admin' || path === '/admin/overview') return <Admin tab="overview" />;
-  if ((m = path.match(/^\/(?:admin\/)?(settings|users|games|money|risk|reports|helpdesk)$/))) return <Admin tab={m[1]} />;
+  if ((m = path.match(/^\/(?:admin\/)?(settings|users|games|jams|money|risk|reports|helpdesk)$/))) return <Admin tab={m[1]} />;
   return <NotFound />;
 }
 

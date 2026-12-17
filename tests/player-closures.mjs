@@ -334,7 +334,7 @@ test('jams.js: listJams passes who?.id ?? null, vote rejects project_members & u
   addGame('g_delowner', 'u_c2');
   DB.sql.prepare("INSERT INTO project_members (project_id, user_id, role, added_by, created_at, updated_at) VALUES ('g_ok', 'u_mem', 'write', 'u_c1', 1, 1)").run();
 
-  const created = await hostJam(DB, 'u_host', { title: 'Spring Jam', theme: 'Secret Theme', starts_at: T, ends_at: T + 2 * D, voting_ends_at: T + 4 * D, criteria: ['Fun'] }, T - D);
+  const created = await hostJam(DB, 'u_host', { title: 'Spring Jam', theme: 'Secret Theme', starts_at: T, ends_at: T + 2 * D, voting_ends_at: T + 4 * D, criteria: ['Fun'], non_monetary_pledge: true }, T - D);
   const j = await bySlug(DB, created.slug);
 
   // listJams passes who?.id ?? null so host sees hidden theme before starts_at, others see null
@@ -368,8 +368,10 @@ test('jams.js: listJams passes who?.id ?? null, vote rejects project_members & u
   assert.deepEqual(entries.map((e) => e.game.id), ['g_ok']);
   assert.equal(entries[0].voters, 1);
 
-  // Results phase also excludes suspended voter from AVG(score) (scores & overall), matching active voters = 1
-  const results = await entriesOf(DB, j, null, T + 5 * D);
+  // Frozen results phase also excludes suspended voter from AVG(score) (scores & overall), matching active voters = 1
+  DB.sql.prepare("UPDATE jams SET results_status = 'frozen', results_frozen_at = ? WHERE id = ?").run(T + 4 * D, j.id);
+  const jFrozen = await bySlug(DB, created.slug);
+  const results = await entriesOf(DB, jFrozen, null, T + 5 * D);
   assert.equal(results.length, 1);
   assert.equal(results[0].voters, 1);
   assert.deepEqual(results[0].scores, { Fun: 5 });
