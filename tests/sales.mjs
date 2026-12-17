@@ -37,7 +37,7 @@ function world(price = 1000) {
   // the creator's selling account takes payments, so they can set prices (src/earnings.ts requireSeller)
   DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@x.test', 'Buyer', '', 'user', 'active', 0)").run();
   // payments v5: a creator can set a price once they have given their payout details
-  DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker Person', 'individual', 'GB', 'W-8BEN', 'tf_1', 'GBP', 0, 0)").run();
+  DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker Person', 'GB', 'W-8BEN', 'tf_1', 'GBP', 0, 0)").run();
   DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'Game', 'live', ?, 0, 0)").run(price);
   return { DB };
 }

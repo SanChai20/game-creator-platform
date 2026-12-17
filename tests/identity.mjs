@@ -52,7 +52,7 @@ function world() {
   return ENV(DB);
 }
 async function payee(env, user, name = 'San Zhang', extra = {}) {
-  await P.setProfile(env, user, { legal_name: name, entity: 'individual', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true, ...extra });
+  await P.setProfile(env, user, { legal_name: name, country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true, ...extra });
 }
 const prof = (env, u) => env.DB.sql.prepare('SELECT * FROM payout_profiles WHERE user_id = ?').get(u);
 const approved = (sid, user, o = {}) => ({
@@ -258,3 +258,108 @@ test('retest 2026-12-14: a decline at Didit after a pass changes the check and t
   await I.refreshCheck(env, session_id);
   assert.deepEqual([prof(env, 'u_a').tier2_status, prof(env, 'u_a').eligibility], ['rejected', 'rejected']);
 });
+
+test('individual-only KYC: payeeKey has no entity prefix, Didit receives no payee_entity metadata, and ID name is always compared', async () => {
+  const env = world(), dd = fakeDidit();
+  // Even if a caller passes a stray entity: 'company' or company-like name, setProfile ignores entity and KYC compares names unconditionally
+  await P.setProfile(env, 'u_a', { legal_name: 'Acme Studio', entity: 'company', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true });
+  assert.equal(I.payeeKey({ legal_name: 'Acme Studio', country: 'GB' }), 'GB|Acme Studio');
+  const started = await I.startCheck(env, 'u_a');
+  const reqBody = dd.calls.find((c) => c.path === '/v3/session/')?.body;
+  assert.equal(reqBody.metadata, undefined, 'no payee_entity metadata sent to Didit');
+  const stored = env.DB.sql.prepare('SELECT payee FROM identity_checks WHERE session_id = ?').get(started.session_id);
+  assert.equal(stored.payee, 'GB|Acme Studio');
+  // Didit document shows a different personal name: must NEVER bypass name comparison (goes to review with name_match = 0)
+  dd.decisions[started.session_id] = approved(started.session_id, 'u_a', {
+    id_verifications: [{ status: 'Approved', issuing_state: 'GBR', document_type: 'Passport', document_number: 'P99887766', first_name: 'JANE', last_name: 'SMITH' }],
+  });
+  const res = await I.refreshCheck(env, started.session_id);
+  assert.equal(res.status, 'review');
+  const row = env.DB.sql.prepare('SELECT status, name_match, reason FROM identity_checks WHERE session_id = ?').get(started.session_id);
+  assert.equal(row.status, 'review');
+  assert.equal(row.name_match, 0);
+  assert.match(row.reason, /differs from the legal payee name/);
+  assert.equal(prof(env, 'u_a').identity_status, 'pending');
+});
+
+test('decideCheck decline guards payout_profiles by payee so declining a stale company or prior-name review never clobbers an approved individual KYC profile', async () => {
+  const env = world(), dd = fakeDidit();
+  await P.setProfile(env, 'u_a', { legal_name: 'Jane Personal', country: 'US', tax_form: 'W-9', currency: 'USD', confirm: true, accept: true });
+
+  // Jane Personal completes and passes a fresh individual KYC check
+  const fresh = await I.startCheck(env, 'u_a');
+  dd.decisions[fresh.session_id] = approved(fresh.session_id, 'u_a', {
+    id_verifications: [{ status: 'Approved', issuing_state: 'USA', document_type: 'Passport', document_number: 'P55443322', first_name: 'JANE', last_name: 'PERSONAL' }],
+  });
+  assert.equal((await I.refreshCheck(env, fresh.session_id)).status, 'approved');
+  assert.equal(prof(env, 'u_a').identity_status, 'approved');
+  assert.equal(prof(env, 'u_a').tier2_status, 'approved');
+
+  // Insert two stale review rows with mismatched payees: a legacy company|... check and an older individual legal name
+  env.DB.sql.prepare(`INSERT INTO identity_checks (session_id, user_id, status, payee, created_at, updated_at) VALUES
+    ('sid_legacy_co', 'u_a', 'review', 'company|US|Beta Corp', 100, 100),
+    ('sid_old_name', 'u_a', 'review', 'US|Old Jane Name', 200, 200)`).run();
+
+  // Admin declining either stale review row closes the check as 'declined' without touching Jane Personal's approved profile
+  const d1 = await I.decideCheck(env, 'admin_1', 'u_a', 'sid_legacy_co', false);
+  assert.equal(d1.status, 'declined');
+  assert.equal(prof(env, 'u_a').identity_status, 'approved');
+  assert.equal(prof(env, 'u_a').tier2_status, 'approved');
+
+  const d2 = await I.decideCheck(env, 'admin_1', 'u_a', 'sid_old_name', false);
+  assert.equal(d2.status, 'declined');
+  assert.equal(prof(env, 'u_a').identity_status, 'approved');
+  assert.equal(prof(env, 'u_a').tier2_status, 'approved');
+
+  // Contrast: declining a review row whose payee matches the current profile still rejects the profile
+  env.DB.sql.prepare(`INSERT INTO identity_checks (session_id, user_id, status, payee, created_at, updated_at) VALUES
+    ('sid_match', 'u_a', 'review', 'US|Jane Personal', 300, 300)`).run();
+  const d3 = await I.decideCheck(env, 'admin_1', 'u_a', 'sid_match', false);
+  assert.equal(d3.status, 'declined');
+  assert.equal(prof(env, 'u_a').identity_status, 'rejected');
+  assert.equal(prof(env, 'u_a').tier2_status, 'rejected');
+});
+
+test('migration 0145 abandons open company|% identity_checks so former company users are never trapped in review or polled by refreshStale', async () => {
+  const sql = new DatabaseSync(':memory:');
+  const dir = new URL('../migrations/', import.meta.url);
+  const allMigs = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+  for (const f of allMigs.filter((x) => x < '0145_')) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_corp', 'corp@x.test', 'Corp', '', 'user', 'active', 0)");
+  sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, submitted_at, updated_at) VALUES ('u_corp', 'Beta Corp', 'company', 'US', 'W-9', 'USD', 1, 1)");
+  const old = Date.now() - 3600_000;
+  sql.prepare(`INSERT INTO identity_checks (session_id, user_id, status, url, payee, created_at, updated_at) VALUES
+    ('sid_co_started', 'u_corp', 'started', 'https://didit.example/s1', 'company|US|Beta Corp', ?, ?),
+    ('sid_co_review', 'u_corp', 'review', 'https://didit.example/s2', 'company|US|Beta Corp', ?, ?)`).run(old - 1000, old - 1000, old, old);
+  for (const f of allMigs.filter((x) => x >= '0145_')) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+
+  const stmt = (q, args = []) => ({
+    bind: (...a) => stmt(q, a),
+    first: async () => sql.prepare(q).get(...args) ?? null,
+    all: async () => ({ results: sql.prepare(q).all(...args) }),
+    run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
+  });
+  const batch = async (list) => { sql.exec('BEGIN'); try { const out = []; for (const s of list) out.push(await s.run()); sql.exec('COMMIT'); return out; } catch (e) { sql.exec('ROLLBACK'); throw e; } };
+  const env = ENV({ prepare: (q) => stmt(q), batch, sql }), dd = fakeDidit();
+
+  // Open company checks are abandoned with url cleared; creatorCheck does not return review/started; refreshStale makes 0 Didit calls
+  const c = await I.creatorCheck(env, 'u_corp');
+  assert.equal(c.status, 'abandoned');
+  assert.equal(c.url, null);
+  assert.equal(await I.refreshStale(env), 0);
+  assert.equal(dd.calls.length, 0);
+
+  // User re-onboards as an individual and can immediately start and pass a new identity check
+  await P.setProfile(env, 'u_corp', { legal_name: 'Jane Personal', country: 'US', tax_form: 'W-9', currency: 'USD', confirm: true, accept: true });
+  const next = await I.startCheck(env, 'u_corp');
+  assert.equal(next.reused, false);
+  assert.equal(dd.calls.filter((x) => x.path === '/v3/session/').length, 1);
+  dd.decisions[next.session_id] = approved(next.session_id, 'u_corp', {
+    id_verifications: [{ status: 'Approved', issuing_state: 'USA', document_type: 'Passport', document_number: 'P99112233', first_name: 'JANE', last_name: 'PERSONAL' }],
+  });
+  assert.equal((await I.refreshCheck(env, next.session_id)).status, 'approved');
+  assert.equal(prof(env, 'u_corp').identity_status, 'approved');
+  assert.equal(prof(env, 'u_corp').tier2_status, 'approved');
+});
+
+

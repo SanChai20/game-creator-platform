@@ -42,7 +42,12 @@ test('llms.txt follows the format and states the facts', () => {
   assert.match(t, /^## Docs$/m); assert.match(t, /^## Games$/m); assert.match(t, /^## Optional$/m);
   assert.match(t, /\[Star Run\]\(https:\/\/hearthcade\.test\/g\/star-run\): Run between stars \(action, free, by Ann\)/);
   assert.match(t, /£10 for 365 days or £50 for life/);
+  assert.match(t, /Individual creators only/);
+  assert.match(t, /Free games require no payout or tax details/);
+  assert.match(t, /rapid iteration/);
+  assert.match(t, /personal payout account/);
   assert.match(t, /https:\/\/hearthcade\.test\/mcp/);
+  assert.doesNotMatch(t, /open to anyone \(including teams and organisations\)/i);
   for (const [f] of S.GUIDES) assert.ok(existsSync(new URL(`../web/public/guides/${f}`, import.meta.url)), `guide ${f} exists`);
 });
 
@@ -73,11 +78,18 @@ test('a private page is marked noindex and carries nothing else', () => {
   assert.doesNotMatch(out, /canonical|ld\+json|secret|og:/);
 });
 
-test('the site JSON-LD names the site, its search and its operator', () => {
+test('the site JSON-LD names the site, its search and its operator (split Play and Creator)', () => {
   const [site, org] = S.siteJsonLd(O, 'HearthCade', { name: 'Horylo LLC', url: 'https://horylo.com' });
   assert.equal(site['@type'], 'WebSite'); assert.equal(site.potentialAction.target.urlTemplate, `${O}/browse?q={search_term_string}`);
   assert.equal(org.parentOrganization.name, 'Horylo LLC');
   assert.ok(existsSync(new URL('../web/public/icons/icon-512.png', import.meta.url)));
+  const [csite] = S.siteJsonLd('https://creator.hearthcade.test', 'HearthCade', { name: 'Horylo LLC', url: 'https://horylo.com' }, 'creator');
+  assert.equal(csite.name, 'HearthCade Creator');
+  assert.equal(csite.potentialAction, undefined);
+  const cm = S.creatorHomePage('https://creator.hearthcade.test', 'HearthCade', '/');
+  assert.equal(cm.path, '/');
+  assert.match(cm.description, /lightweight/i);
+  assert.match(cm.noscript, /Company and business accounts are not supported/);
 });
 
 test('the service worker never keeps the crawler files or the sign-up link page', () => {

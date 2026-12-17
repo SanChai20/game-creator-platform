@@ -695,8 +695,8 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
           {s.paid_games_enabled && !acc && !user?.seller_ready && (
             <Notice tone={p.price_cents > 0 || p.skill_price_cents > 0 ? 'warn' : 'info'} actions={<Button size="sm" variant="primary" to="/console/earnings">{t('Add payout details', '填写打款资料')}</Button>}>
               {p.price_cents > 0 || p.skill_price_cents > 0
-                ? t('Players cannot buy this game or its skill until you add your payout details under Sales. You withdraw your share of each sale to your own payout account.', '在你于“销售”页填写打款资料之前，玩家无法购买这款游戏或其技能。你在每笔销售中的分成可提现到你本人的收款账户。')
-                : t('To set a price, first add your payout details under Sales. Players buy from the platform, and you withdraw your share of each sale to your own payout account.', '要设置价格，请先在“销售”页填写打款资料。玩家向平台购买，你在每笔销售中的分成可提现到你本人的收款账户。')}
+                ? t('Players cannot buy this game or its skill until you add your payout details under Sales. HearthCade is for individual creators only; earnings are withdrawn to your own personal payout account.', '在你于“销售”页填写打款资料之前，玩家无法购买这款游戏或其技能。HearthCade 仅面向个人创作者，收益提现到你本人的个人收款账户。')
+                : t('To set a price, first add your payout details under Sales (free games need no payout or tax details). HearthCade is for individual creators only; players buy from the platform, and you withdraw your share of each sale to your own personal payout account.', '要设置价格，请先在“销售”页填写打款资料（免费游戏无需打款或税务资料）。HearthCade 仅面向个人创作者；玩家向平台购买，你在每笔销售中的分成可提现到你本人的个人收款账户。')}
             </Notice>
           )}
           <div className="ap-split even">

@@ -125,13 +125,21 @@ export function last4Of(details: Record<string, unknown>): string | null {
   return null;
 }
 
+const FORBIDDEN_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const isSafePath = (parts: string[]) => parts.length > 0 && parts.every((p) => p.length > 0 && !FORBIDDEN_PATH_KEYS.has(p.toLowerCase()));
+const hasLegalTypeSegment = (k: string) => k.split('.').some((seg) => seg.trim().toLowerCase() === 'legaltype');
+
 /** Wise field keys are dotted paths (address.country); the account request nests them. */
 export function nest(flat: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, any> = {};
-  for (const [k, v] of Object.entries(flat)) {
+  for (const [k, v] of Object.entries(flat || {})) {
     const parts = k.split('.');
+    if (!isSafePath(parts)) continue;
     let o = out;
-    for (const p of parts.slice(0, -1)) o = o[p] = o[p] && typeof o[p] === 'object' ? o[p] : {};
+    for (const p of parts.slice(0, -1)) {
+      if (!Object.hasOwn(o, p) || !o[p] || typeof o[p] !== 'object' || Array.isArray(o[p])) o[p] = {};
+      o = o[p];
+    }
     o[parts[parts.length - 1]] = v;
   }
   return out;
@@ -145,19 +153,74 @@ export function flatten(o: Record<string, unknown>, pre = ''): Record<string, un
   return out;
 }
 
-/** Wise's account requirements, as the form needs them. The holder name is HearthCade's to fill (the legal payee name).
- *  Wise's `email` type (a payout to an email address the receiver claims later) is dropped here, for every currency, so
- *  it never reaches the cache, the API or the form: the platform does not support it (owner's decision, 2026-12-12). */
+/** Whether a Wise recipient account type is for businesses/companies only (e.g. south_korean_paygate_business, chinese_local_business). */
+export const isBusinessAccountType = (type: string): boolean => /business/i.test(String(type || ''));
+
+function rawLegalTypeField(t: any): any | null {
+  for (const f of Array.isArray(t?.fields) ? t.fields : []) {
+    for (const g of Array.isArray(f?.group) ? f.group : []) {
+      if (String(g?.key || '').toLowerCase() === 'legaltype') return g;
+    }
+  }
+  return null;
+}
+
+function allowsPrivate(t: any): boolean {
+  if (isBusinessAccountType(String(t?.type || ''))) return false;
+  const lt = rawLegalTypeField(t);
+  if (lt && Array.isArray(lt.valuesAllowed) && lt.valuesAllowed.length > 0) {
+    return lt.valuesAllowed.some((v: any) => String(v?.key ?? '').toUpperCase() === 'PRIVATE');
+  }
+  return true;
+}
+
+function hasNonPrivateLegalType(d: unknown): boolean {
+  if (!d || typeof d !== 'object') return false;
+  if (Array.isArray(d)) return d.some((x) => hasNonPrivateLegalType(x));
+  for (const [k, v] of Object.entries(d as Record<string, unknown>)) {
+    if (hasLegalTypeSegment(k)) {
+      if (v !== undefined && v !== null && ((typeof v === 'object' && !Array.isArray(v)) || (String(v).trim() !== '' && String(v).trim().toUpperCase() !== 'PRIVATE'))) return true;
+    } else if (v && typeof v === 'object' && hasNonPrivateLegalType(v)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripLegalTypeDeep(v: unknown): unknown {
+  if (!v || typeof v !== 'object') return v;
+  if (Array.isArray(v)) return v.map((x) => stripLegalTypeDeep(x));
+  const out: Record<string, unknown> = {};
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    const segs = k.split('.');
+    if (segs.some((seg) => FORBIDDEN_PATH_KEYS.has(seg.toLowerCase()) || seg.trim().toLowerCase() === 'legaltype')) continue;
+    out[k] = stripLegalTypeDeep(val);
+  }
+  return out;
+}
+
+function withPrivateLegalType(details: Record<string, unknown>): Record<string, unknown> {
+  const out = (details && typeof details === 'object' && !Array.isArray(details) ? stripLegalTypeDeep(details) : {}) as Record<string, unknown>;
+  out.legalType = 'PRIVATE';
+  return out;
+}
+
+/** Wise's account requirements, as the form needs them. The holder name is HearthCade's to fill (the legal payee name),
+ *  and legalType is forced to PRIVATE server-side (individual creators only, owner decision 2026-12-16). Wise's `email`
+ *  type (owner decision 2026-12-12) and business-only account types are dropped here for every currency so they never
+ *  reach the cache, the API or the form. */
 export function parseRequirements(list: any[]): WiseAccountType[] {
-  return (Array.isArray(list) ? list : []).filter((t) => String(t?.type).toLowerCase() !== 'email').map((t) => ({
-    type: String(t.type), title: String(t.title || t.type),
-    fields: (t.fields || []).flatMap((f: any) => (f.group || []).map((g: any): WiseField => ({
-      key: String(g.key), name: String(f.name || g.name || g.key), type: String(g.type || 'text'), required: !!g.required, refresh: !!g.refreshRequirementsOnChange,
-      ...(g.example ? { example: String(g.example) } : {}), ...(g.minLength != null ? { minLength: Number(g.minLength) } : {}), ...(g.maxLength != null ? { maxLength: Number(g.maxLength) } : {}),
-      ...(g.validationRegexp ? { pattern: String(g.validationRegexp) } : {}),
-      ...(Array.isArray(g.valuesAllowed) ? { values: g.valuesAllowed.map((v: any) => ({ key: String(v.key), name: String(v.name ?? v.key) })) } : {}),
-    }))).filter((f: WiseField) => f.key !== 'accountHolderName'),
-  })).filter((t) => t.type && t.type !== 'undefined');
+  return (Array.isArray(list) ? list : [])
+    .filter((t) => String(t?.type).toLowerCase() !== 'email' && allowsPrivate(t))
+    .map((t) => ({
+      type: String(t.type), title: String(t.title || t.type),
+      fields: (t.fields || []).flatMap((f: any) => (f.group || []).map((g: any): WiseField => ({
+        key: String(g.key), name: String(f.name || g.name || g.key), type: String(g.type || 'text'), required: !!g.required, refresh: !!g.refreshRequirementsOnChange,
+        ...(g.example ? { example: String(g.example) } : {}), ...(g.minLength != null ? { minLength: Number(g.minLength) } : {}), ...(g.maxLength != null ? { maxLength: Number(g.maxLength) } : {}),
+        ...(g.validationRegexp ? { pattern: String(g.validationRegexp) } : {}),
+        ...(Array.isArray(g.valuesAllowed) ? { values: g.valuesAllowed.map((v: any) => ({ key: String(v.key), name: String(v.name ?? v.key) })) } : {}),
+      }))).filter((f: WiseField) => f.key !== 'accountHolderName' && f.key.toLowerCase() !== 'legaltype'),
+    })).filter((t) => t.type && t.type !== 'undefined');
 }
 
 const toMinor = (v: number, cur: string) => Math.round(Number(v || 0) * 10 ** minorDecimals(cur));
@@ -307,13 +370,31 @@ export function wise(env: Env): WiseApi {
     async requirements(quoteId, current) {
       const path = `/v1/quotes/${encodeURIComponent(quoteId)}/account-requirements`;
       // minor version 1 includes the recipient name and email fields some currencies need
-      const list = current
-        ? await call<any[]>('POST', path, { type: current.type, accountHolderName: current.holder, details: nest(current.details) }, { 'Accept-Minor-Version': '1' })
-        : await call<any[]>('GET', path, undefined, { 'Accept-Minor-Version': '1' });
+      if (current) {
+        if (current.type && isBusinessAccountType(current.type)) throw new AppError(400, 'Payout service: this account type is not available for the currency', 'wise_error');
+        if (current.details && hasNonPrivateLegalType(current.details)) throw new WiseFieldError([{ path: 'legalType', message: 'Only personal payout accounts are supported.' }]);
+        const list = await call<any[]>('POST', path, { type: current.type, accountHolderName: current.holder, details: nest(withPrivateLegalType(current.details)) }, { 'Accept-Minor-Version': '1' });
+        return parseRequirements(list);
+      }
+      const raw = await call<any[]>('GET', path, undefined, { 'Accept-Minor-Version': '1' });
+      const list = Array.isArray(raw) ? [...raw] : [];
+      // Some corridors (e.g. KRW, ZAR) add PRIVATE-only required fields such as dateOfBirth only once legalType=PRIVATE
+      // is submitted. Refresh those allowed types before stripping legalType so the cached form is complete.
+      for (let i = 0; i < list.length; i++) {
+        const t = list[i];
+        if (!t || String(t.type).toLowerCase() === 'email' || !allowsPrivate(t)) continue;
+        const lt = rawLegalTypeField(t);
+        if (!lt?.refreshRequirementsOnChange) continue;
+        const refreshed = await call<any[]>('POST', path, { type: String(t.type), details: { legalType: 'PRIVATE' } }, { 'Accept-Minor-Version': '1' });
+        const hit = Array.isArray(refreshed) ? refreshed.find((x) => String(x?.type) === String(t.type)) : null;
+        if (hit) list[i] = hit;
+      }
       return parseRequirements(list);
     },
     async createRecipient(a) {
-      const r = await call<any>('POST', '/v1/accounts', { profile: Number(profile), currency: a.currency.toUpperCase(), type: a.type, accountHolderName: a.holder, ownedByCustomer: false, details: nest(a.details) });
+      if (isBusinessAccountType(a.type)) throw new AppError(400, 'Payout service: this account type is not available for the currency', 'wise_error');
+      if (hasNonPrivateLegalType(a.details)) throw new WiseFieldError([{ path: 'legalType', message: 'Only personal payout accounts are supported.' }]);
+      const r = await call<any>('POST', '/v1/accounts', { profile: Number(profile), currency: a.currency.toUpperCase(), type: a.type, accountHolderName: a.holder, ownedByCustomer: false, details: nest(withPrivateLegalType(a.details)) });
       const outcomes = Array.isArray(r?.confirmations?.outcomes) ? r.confirmations.outcomes : [];
       return {
         id: String(r.id), currency: String(r.currency), type: String(r.type), country: r.country ? String(r.country) : null,
@@ -419,7 +500,7 @@ export interface MockWise extends WiseApi {
   /** recipients whose confirmation was accepted, with the quote named */
   accepted: { id: string; quoteId: string | null }[];
   /** recipients created (masked: id, type, currency) and deactivated */
-  recipients: Map<string, { type: string; currency: string; active: boolean }>;
+  recipients: Map<string, { type: string; currency: string; active: boolean; legalType?: string }>;
   rate: Record<string, number>;
   /** extra transfer requirements by target currency (a route that needs a transfer purpose, say) */
   transferFields: Record<string, (WiseTransferField & { when?: string })[]>;
@@ -446,20 +527,25 @@ export function mockWise(fresh = false): MockWise {
     async requirements(quoteId, current) {
       const q = m.quotes.get(quoteId);
       if (!q) throw new AppError(400, 'Payout service: quote not found', 'wise_error');
-      return mockRequirements(q.targetCurrency, current?.details || {});
+      if (current?.type && isBusinessAccountType(current.type)) throw new AppError(400, 'Payout service: this account type is not available for the currency', 'wise_error');
+      if (current?.details && hasNonPrivateLegalType(current.details)) throw new WiseFieldError([{ path: 'legalType', message: 'Only personal payout accounts are supported.' }]);
+      return mockRequirements(q.targetCurrency, withPrivateLegalType(current?.details || {}));
     },
     async createRecipient(a) {
-      const cur = a.currency.toUpperCase(), types = mockRequirements(cur, a.details), t = types.find((x) => x.type === a.type);
+      if (isBusinessAccountType(a.type)) throw new AppError(400, 'Payout service: this account type is not available for the currency', 'wise_error');
+      if (hasNonPrivateLegalType(a.details)) throw new WiseFieldError([{ path: 'legalType', message: 'Only personal payout accounts are supported.' }]);
+      const details = withPrivateLegalType(a.details);
+      const cur = a.currency.toUpperCase(), types = mockRequirements(cur, details), t = types.find((x) => x.type === a.type);
       if (!t) throw new AppError(400, 'Payout service: this account type is not available for the currency', 'wise_error');
       const errs: { path: string; message: string }[] = [];
       for (const f of t.fields) {
-        const v = String(a.details[f.key] ?? '');
+        const v = String(details[f.key] ?? '');
         if (f.required && !v) errs.push({ path: f.key, message: `${f.name} is required` });
         else if (v && f.pattern && !new RegExp(f.pattern).test(v)) errs.push({ path: f.key, message: redact(`${f.name} ${v} is not valid`) });
       }
       if (errs.length) throw new WiseFieldError(errs);
       const id = String(++seq), name = a.holder;
-      m.recipients.set(id, { type: a.type, currency: cur, active: true });
+      m.recipients.set(id, { type: a.type, currency: cur, active: true, legalType: 'PRIVATE' });
       const pair = a.type === 'chinese_alipay', existence = a.type === 'south_korean_paygate';
       const named = ['sort_code', 'iban', 'australian', 'brazil', 'indian', 'thailand', 'turkish_earthport', 'vietname_earthport', 'indonesian'].includes(a.type);
       const resolving = ['japanese', 'malaysian'].includes(a.type);
@@ -468,10 +554,10 @@ export function mockWise(fresh = false): MockWise {
         : resolving ? [{ type: 'NAME_RESOLUTION', outcome: m.verify.outcome, resolvedName: m.verify.resolvedName ?? name }]
         : [];
       if (m.verify.requiresAcceptance) for (const v of verifications) v.requiresAcceptance = true;
-      // like Wise's loose hash: the account details only, never the holder name
-      const loose = Object.entries(a.details).filter(([k]) => !k.startsWith('address.')).sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => `${k}=${String(v).replace(/[\s-]/g, '').toUpperCase()}`).join('&');
+      // like Wise's loose hash: the account details only, never the holder name or legalType
+      const loose = Object.entries(details).filter(([k]) => k !== 'legalType' && !k.startsWith('address.')).sort(([x], [y]) => x.localeCompare(y)).map(([k, v]) => `${k}=${String(v).replace(/[\s-]/g, '').toUpperCase()}`).join('&');
       const accountHash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${cur}|${a.type}|${loose}`)))].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
-      return { id, currency: cur, type: a.type, country: String(a.details['address.country'] || '') || null, verifications, accountHash, confirmationQuoteId: m.verify.quoteId ?? null };
+      return { id, currency: cur, type: a.type, country: String(details['address.country'] || '') || null, verifications, accountHash, confirmationQuoteId: m.verify.quoteId ?? null };
     },
     async deactivateRecipient(id) {
       const r = m.recipients.get(id);
@@ -542,29 +628,45 @@ export function mockWise(fresh = false): MockWise {
   return m;
 }
 
-/** The mock's account requirements: a few routes, with a US address state that appears once the country is US. */
+/** The mock's account requirements: Wise-shaped raw types (including legalType and business-only types) run through
+ *  parseRequirements so tests exercise the same PRIVATE-only filtering as live Wise, with a US address state that
+ *  appears once the country is US. */
 function mockRequirements(currency: string, values: Record<string, unknown>): WiseAccountType[] {
-  const f = (key: string, name: string, o: Partial<WiseField> = {}): WiseField => ({ key, name, type: 'text', required: true, refresh: false, ...o });
+  const g = (key: string, name: string, o: Record<string, unknown> = {}) => ({
+    name,
+    group: [{ key, name, type: 'text', required: true, refreshRequirementsOnChange: false, ...o }],
+  });
+  const legalBoth = g('legalType', 'Recipient type', { type: 'radio', refreshRequirementsOnChange: true, valuesAllowed: [{ key: 'PRIVATE', name: 'Person' }, { key: 'BUSINESS', name: 'Business' }] });
+  const legalPrivate = g('legalType', 'Recipient type', { type: 'radio', refreshRequirementsOnChange: false, valuesAllowed: [{ key: 'PRIVATE', name: 'Person' }] });
+  const legalBiz = g('legalType', 'Recipient type', { type: 'radio', refreshRequirementsOnChange: false, valuesAllowed: [{ key: 'BUSINESS', name: 'Business' }] });
   const address = [
-    f('address.country', 'Country', { type: 'select', refresh: true, values: [{ key: 'GB', name: 'United Kingdom' }, { key: 'US', name: 'United States' }] }),
-    ...(String(values['address.country'] || '') === 'US' ? [f('address.state', 'State', { type: 'select', values: [{ key: 'CA', name: 'California' }, { key: 'NY', name: 'New York' }] })] : []),
-    f('address.city', 'City'), f('address.firstLine', 'Address'), f('address.postCode', 'Postcode'),
+    g('address.country', 'Country', { type: 'select', refreshRequirementsOnChange: true, valuesAllowed: [{ key: 'GB', name: 'United Kingdom' }, { key: 'US', name: 'United States' }] }),
+    ...(String(values['address.country'] || '') === 'US' ? [g('address.state', 'State', { type: 'select', valuesAllowed: [{ key: 'CA', name: 'California' }, { key: 'NY', name: 'New York' }] })] : []),
+    g('address.city', 'City'), g('address.firstLine', 'Address'), g('address.postCode', 'Postcode'),
   ];
-  const byCur: Record<string, WiseAccountType[]> = {
+  const byCur: Record<string, any[]> = {
     GBP: [
-      { type: 'sort_code', title: 'Local bank account', fields: [f('sortCode', 'Sort code', { pattern: '^\\d{6}$', example: '040075' }), f('accountNumber', 'Account number', { pattern: '^\\d{8}$', example: '12345678' })] },
-      { type: 'iban', title: 'IBAN', fields: [f('IBAN', 'IBAN', { pattern: '^GB\\d{2}[A-Z0-9]{18}$' })] },
+      { type: 'sort_code', title: 'Local bank account', fields: [legalBoth, g('sortCode', 'Sort code', { validationRegexp: '^\\d{6}$', example: '040075' }), g('accountNumber', 'Account number', { validationRegexp: '^\\d{8}$', example: '12345678' })] },
+      { type: 'iban', title: 'IBAN', fields: [legalBoth, g('IBAN', 'IBAN', { validationRegexp: '^GB\\d{2}[A-Z0-9]{18}$' })] },
     ],
-    EUR: [{ type: 'iban', title: 'IBAN', fields: [f('IBAN', 'IBAN', { pattern: '^[A-Z]{2}\\d{2}[A-Z0-9]{10,30}$' })] }],
+    EUR: [{ type: 'iban', title: 'IBAN', fields: [legalBoth, g('IBAN', 'IBAN', { validationRegexp: '^[A-Z]{2}\\d{2}[A-Z0-9]{10,30}$' })] }],
     USD: [
-      { type: 'aba', title: 'Local bank account', fields: [f('abaCode', 'Routing number', { pattern: '^\\d{9}$' }), f('accountNumber', 'Account number', { pattern: '^\\d{4,17}$' }), f('accountType', 'Account type', { type: 'radio', values: [{ key: 'CHECKING', name: 'Checking' }, { key: 'SAVINGS', name: 'Savings' }] }), ...address] },
-      { type: 'swift_code', title: 'SWIFT', fields: [f('swiftCode', 'SWIFT / BIC', { pattern: '^[A-Z0-9]{8,11}$' }), f('accountNumber', 'Account number'), ...address] },
+      { type: 'aba', title: 'Local bank account', fields: [legalBoth, g('abaCode', 'Routing number', { validationRegexp: '^\\d{9}$' }), g('accountNumber', 'Account number', { validationRegexp: '^\\d{4,17}$' }), g('accountType', 'Account type', { type: 'radio', valuesAllowed: [{ key: 'CHECKING', name: 'Checking' }, { key: 'SAVINGS', name: 'Savings' }] }), ...address] },
+      { type: 'swift_code', title: 'SWIFT', fields: [legalBoth, g('swiftCode', 'SWIFT / BIC', { validationRegexp: '^[A-Z0-9]{8,11}$' }), g('accountNumber', 'Account number'), ...address] },
     ],
-    CNY: [{ type: 'chinese_alipay', title: 'Alipay', fields: [f('accountNumber', 'Alipay ID')] }, { type: 'chinese_wechatpay', title: 'WeChat Pay', fields: [f('accountNumber', 'WeChat ID')] }, { type: 'hongkong', title: 'Hong Kong bank account', fields: [f('bankCode', 'Bank'), f('accountNumber', 'Account number')] }],
-    KRW: [{ type: 'south_korean_paygate', title: 'Bank account', fields: [f('bankCode', 'Bank'), f('accountNumber', 'Account number', { pattern: '^\\d{6,20}$' })] }],
-    JPY: [{ type: 'japanese', title: 'Bank account', fields: [f('bankCode', 'Bank'), f('branchCode', 'Branch'), f('accountNumber', 'Account number', { pattern: '^\\d{6,8}$' })] }],
+    CNY: [
+      { type: 'chinese_alipay', title: 'Alipay', fields: [legalPrivate, g('accountNumber', 'Alipay ID')] },
+      { type: 'chinese_wechatpay', title: 'WeChat Pay', fields: [legalPrivate, g('accountNumber', 'WeChat ID')] },
+      { type: 'hongkong', title: 'Hong Kong bank account', fields: [legalBoth, g('bankCode', 'Bank'), g('accountNumber', 'Account number')] },
+      { type: 'chinese_local_business', title: 'Chinese business bank account', fields: [legalBiz, g('accountNumber', 'Account number')] },
+    ],
+    KRW: [
+      { type: 'south_korean_paygate', title: 'Bank account', fields: [legalPrivate, g('bankCode', 'Bank'), g('accountNumber', 'Account number', { validationRegexp: '^\\d{6,20}$' })] },
+      { type: 'south_korean_paygate_business', title: 'Business bank account', fields: [legalBiz, g('bankCode', 'Bank'), g('accountNumber', 'Account number', { validationRegexp: '^\\d{6,20}$' })] },
+    ],
+    JPY: [{ type: 'japanese', title: 'Bank account', fields: [legalBoth, g('bankCode', 'Bank'), g('branchCode', 'Branch'), g('accountNumber', 'Account number', { validationRegexp: '^\\d{6,8}$' })] }],
   };
-  return byCur[currency.toUpperCase()] || [];
+  return parseRequirements(byCur[currency.toUpperCase()] || []);
 }
 
 /** Wise statuses that settle a payout, and what they mean for the creator's money. */

@@ -823,7 +823,7 @@ test('PR-1B: ipHash normalizes IPv6 /128, settings allows 4000 chars for ai_mode
   assert.equal(saved.ai_models, longModels);
 
   env.SESSION_SECRET = 'sec_emergency_test';
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, entity, country, legal_name, tax_form, currency, submitted_at, updated_at) VALUES ('maker', 'individual', 'GB', 'Maker Name', 'W-8BEN', 'GBP', 0, 0)");
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, country, legal_name, tax_form, currency, submitted_at, updated_at) VALUES ('maker', 'GB', 'Maker Name', 'W-8BEN', 'GBP', 0, 0)");
   env.DB.sql.exec("INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES ('s_maker', 'maker', 0, 9999999999999)");
   env.DB.sql.exec("INSERT INTO safety_checks (id, user_id, created_at, status) VALUES ('sc_1', 'maker', 0, 'pending')");
   const sig = await safetyEmergencySig(env, 'sc_1', 'maker');

@@ -56,6 +56,8 @@ const types0 = (req0.json?.types || []).map((x) => x.type);
 check(S, 'K2 the payout account form comes from Wise\'s live requirements for the creator\'s currency', req0.status === 200 && req0.json.currency === 'GBP' && types0.includes('sort_code') && !types0.some((x) => /alipay/i.test(x)), { currency: req0.json?.currency, holder_is_legal_name: req0.json?.holder === c0.name || !!req0.json?.holder, types: types0 });
 // F9 (owner's decision 2026-12-12): Wise's email recipient type is removed completely
 check(S, 'K2b (F9) the form offers no "email" recipient type (Wise offers one for every currency; the platform drops it)', req0.status === 200 && !types0.some((x) => String(x).toLowerCase() === 'email'), { types: types0 });
+// Individual-only lockdown (owner's decision 2026-12-16): hide legalType and drop business-only types
+check(S, 'K2d the form hides legalType and offers no business-only recipient type', req0.status === 200 && !types0.some((x) => /business/i.test(String(x))) && !(req0.json?.types || []).some((y) => (y.fields || []).some((f) => String(f.key).toLowerCase() === 'legaltype')), { types: types0 });
 const nb = await c0.put('/api/console/payout-recipient', { type: 'sort_code', details: details(0) });
 check(S, 'K3 linking a payout account without two-factor sign-in is refused', nb.status === 403 && nb.json?.code === 'mfa_setup_required', [nb.status, nb.json?.code]);
 const nr = await request(c0, MIN);
@@ -66,6 +68,8 @@ check(S, 'K5 a creator whose identity and tax review is not approved cannot link
 
 // ---- linking ------------------------------------------------------------------------------------------------------
 const c1 = await creator(2);
+const biz = await c1.put('/api/console/payout-recipient', { type: 'sort_code', details: { legalType: 'BUSINESS', sortCode: ACCOUNTS[0][0], accountNumber: ACCOUNTS[0][1] } });
+check(S, 'K2e linking a BUSINESS legalType account is refused (400 personal_account_only) before any Wise call', biz.status === 400 && biz.json?.code === 'personal_account_only', [biz.status, biz.json?.code]);
 const bad = await c1.put('/api/console/payout-recipient', { type: 'sort_code', details: { legalType: 'PRIVATE', sortCode: '000000', accountNumber: '1' } });
 const pBad = (await sql('SELECT wise_recipient_id FROM payout_profiles WHERE user_id = ?', [c1.id]))[0];
 check(S, 'K6 account details Wise rejects are refused with Wise\'s field errors and nothing is saved', bad.status >= 400 && bad.status < 500 && !pBad.wise_recipient_id, [bad.status, bad.json?.code, JSON.stringify(bad.json?.fields || bad.json?.error).slice(0, 200)]);

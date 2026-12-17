@@ -174,7 +174,7 @@ test('payout-delegation: decideChange skips appliedNow() on 4xx AppError and res
 
   // Owner already has matching profile fields (so appliedNow() would be true if consulted),
   // but owner omits { confirm: true, accept: true } -> 400 AppError MUST reset status to 'pending' instead of confirming.
-  const cur = env.DB.sql.prepare("SELECT legal_name, entity, country, tax_form, currency FROM payout_profiles WHERE user_id = 'u_maker'").get();
+  const cur = env.DB.sql.prepare("SELECT legal_name, country, tax_form, currency FROM payout_profiles WHERE user_id = 'u_maker'").get();
   const c = await D.prepareProfileChange(env, S, 'u_maker', 'g1', 'u_fin', cur, wise);
   await assert.rejects(D.decideChange(env, S, 'u_maker', c.id, true, {}, wise), (e) => e instanceof AppError && e.status === 400);
   assert.equal(env.DB.sql.prepare('SELECT status FROM payout_changes WHERE id = ?').get(c.id).status, 'pending', '4xx AppError skips appliedNow() and never stays applying');

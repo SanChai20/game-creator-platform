@@ -88,10 +88,12 @@ async function prepare(cur) {
   check(S, `${cur} 1 requirements: the form for ${cur} comes from Wise and offers the local account type "${p.type}"`, req.status === 200 && req.json.currency === cur && !!ty && (cur === 'CNY' ? types.every((y) => y.type === 'chinese_alipay') : !types.some((y) => /alipay/i.test(y.type))), { status: req.status, types: types.map((y) => y.type), fields: ty?.fields.map((f) => f.key + (f.required ? '*' : '')) });
   // F9 (owner's decision 2026-12-12): Wise offers an email type for every currency; the platform never offers it
   if (req.status === 200) check(S, `${cur} 1b (F9) the form for ${cur} offers no "email" recipient type`, !types.some((y) => String(y.type).toLowerCase() === 'email'), { types: types.map((y) => y.type) });
+  // Individual creators only (owner's decision 2026-12-16): never expose legalType or business-only recipient types
+  if (req.status === 200) check(S, `${cur} 1d the form for ${cur} offers no business-only recipient type and hides legalType`, !types.some((y) => /business/i.test(String(y.type))) && !types.some((y) => (y.fields || []).some((f) => String(f.key).toLowerCase() === 'legaltype')), { types: types.map((y) => y.type) });
   if (!ty) return x;
   if (cur === 'CNY') {
     // Wise refuses Chinese characters in the holder name; the platform asks for Pinyin before anything reaches Wise
-    const zh = await cr.put('/api/console/payout-profile', { legal_name: '张三', entity: 'individual', country: 'CN', tax_form: 'W-8BEN', currency: 'CNY', confirm: true, accept: true });
+    const zh = await cr.put('/api/console/payout-profile', { legal_name: '张三', country: 'CN', tax_form: 'W-8BEN', currency: 'CNY', confirm: true, accept: true });
     check(S, 'CNY 1c a payee name in Chinese characters is refused with the Pinyin hint; the profile keeps its Pinyin name', zh.status === 400 && zh.json?.code === 'alipay_pinyin_name', { status: zh.status, code: zh.json?.code });
   }
   // Filled in the way the form is: only the fields Wise asks for are typed; after a field that changes the form (the

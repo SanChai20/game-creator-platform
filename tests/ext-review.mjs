@@ -408,7 +408,7 @@ test('selling needs a tax form on record; an identity check and a payout account
   const env = await sale();
   await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'seller_setup_required');
   // payee details given, no payout account linked, no tax form recorded yet
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 1, 1)");
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'GB', 'W-8BEN', 'GBP', 1, 1)");
   await assert.rejects(E.requireSeller(env, 'u_maker'), (e) => e.code === 'tax_form_required');
   env.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tf_1'");
   await E.requireSeller(env, 'u_maker');

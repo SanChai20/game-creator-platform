@@ -61,7 +61,7 @@ import { collab } from './routes/collab';
 import { download, upload } from './routes/upload';
 import { getSettings, applyCommissionChange } from './settings';
 import { dayOf, esc, now, parseJson } from './util';
-import { GUIDES, adminRobotsTxt, creatorPage, creatorRobotsTxt, gamePage, homePage, injectMeta, isPrivatePath, llmsTxt, robotsTxt, siteJsonLd, sitemapXml, staticPage, type PageMeta, type SitemapEntry } from './seo';
+import { GUIDES, adminRobotsTxt, creatorHomePage, creatorPage, creatorRobotsTxt, gamePage, homePage, injectMeta, isPrivatePath, llmsTxt, robotsTxt, siteJsonLd, sitemapXml, staticPage, type PageMeta, type SitemapEntry } from './seo';
 import { assistantApi } from './assistant';
 import { supportApi } from './support';
 import { resolveSiteOrigins, siteOfUrl, siteRedirectUrl, type Site, type SiteOrigins } from './sites';
@@ -668,6 +668,8 @@ app.get('/sitemap.xml', async (c) => {
   const games = await liveGames(c.env, 20000), t = now();
   if (site === 'creator') {
     const entries: SitemapEntry[] = [
+      { path: '/', changefreq: 'weekly', priority: 1 },
+      { path: '/create', changefreq: 'weekly', priority: 0.9 },
       { path: '/creator-store', changefreq: 'daily', priority: 0.9 },
       { path: '/docs', changefreq: 'weekly', priority: 0.9 },
       ...games.filter((g) => g.open_implementation).map((g) => ({ path: `/creator-store/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at, changefreq: 'weekly' as const, priority: 0.6 })),
@@ -744,8 +746,9 @@ async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: stri
   if (siteKind === 'admin') return { title: `${brand} Admin`, description: brand, path, noindex: true };
   if (isPrivatePath(path)) return { title: brand, description: brand, path, noindex: true };
   const origin = siteKind === 'creator' ? sites.creator : sites.play;
-  const site = siteJsonLd(origin, brand, OPERATOR);
+  const site = siteJsonLd(origin, brand, OPERATOR, siteKind === 'creator' ? 'creator' : 'play');
   if (siteKind === 'creator') {
+    if (path === '/' || path === '/create') return { ...creatorHomePage(origin, brand, path), jsonld: site };
     const st = staticPage(origin, brand, path);
     return st ? { ...st, jsonld: site } : null;
   }

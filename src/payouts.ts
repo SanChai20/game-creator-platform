@@ -17,7 +17,7 @@ import { chargeRiskCheck, journal, refreshHoldFree, setProcessingFee, type Item 
 import { enqueueRisk, firstPayoutAutoPass, withdrawalsPaused, type RiskSettings } from './risk';
 import { safetyGate } from './safety';
 import { CURRENCY, gbp } from './money';
-import { TRANSFER_REFERENCE, transferDetails, WiseNoBalanceOption, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseRecipient, type WiseVerification } from './wise';
+import { TRANSFER_REFERENCE, isBusinessAccountType, transferDetails, WiseNoBalanceOption, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseRecipient, type WiseVerification } from './wise';
 import { now, rid } from './util';
 import { moneyAlertMail, notifyAdmins, payoutActionMail, payoutWaitMail } from './mail';
 import { keyMode as stripeKeyMode } from './stripe-sandbox';
@@ -25,7 +25,7 @@ import { acquire, release, renew, type Lease } from './locks';
 import { aiNameMatch, sanctionsHold, screenCreator, type SanctionsStatus } from './sanctions';
 import { hasNonLatin, transliterateToLatin } from './sanctions-core';
 
-export const TAX_FORMS = ['W-9', 'W-8BEN', 'W-8BEN-E'] as const;
+export const TAX_FORMS = ['W-9', 'W-8BEN'] as const;
 export type TaxForm = typeof TAX_FORMS[number];
 /** Countries a US business cannot pay (OFAC comprehensive sanctions) or Wise does not send to. */
 export const NO_PAYOUT_COUNTRIES = SANCTIONED;
@@ -33,11 +33,11 @@ export const NO_PAYOUT_COUNTRIES = SANCTIONED;
 export const PAYOUT_CURRENCIES = ['GBP', 'EUR', 'USD', 'CAD', 'AUD', 'NZD', 'JPY', 'HKD', 'SGD', 'CNY', 'KRW', 'MXN', 'BRL', 'INR', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'RON', 'TRY', 'ZAR', 'IDR', 'MYR', 'PHP', 'THB', 'VND', 'AED', 'ILS'];
 /** The agreement version a creator accepts with their payout details (Creator Distribution Agreement + Earnings and
  *  Payout Policy). Bump it with a material change to either text. */
-export const AGREEMENT_VERSION = '2026-12-14.v7.5';
+export const AGREEMENT_VERSION = '2026-12-16.v7.6';
 
 export interface PayoutProfile {
   user_id: string;
-  legal_name: string; entity: 'individual' | 'company'; country: string; tax_form: TaxForm; currency: string;
+  legal_name: string; country: string; tax_form: TaxForm; currency: string;
   agreement_version: string | null; agreement_accepted_at: number | null;
   eligibility: 'pending' | 'approved' | 'rejected'; eligibility_source: 'fixture' | 'review' | null; identity_status: string; tax_status: string;
   wise_recipient_id: string | null; recipient_currency: string | null; recipient_type: string | null; recipient_summary: string | null; recipient_verified_at: number | null;
@@ -129,62 +129,60 @@ export function eligible(env: Env, p: PayoutProfile | null, o: { final?: boolean
 /** Checks and saves a creator's payee details and their acceptance of the agreement. Changing who is paid sends the
  *  profile back to review and unbinds the recipient; a withdrawal already authorised keeps its recipient. */
 export type ProfileSettings = Partial<Pick<Settings, 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled'>>;
-export type ProfileFields = { legal_name: string; entity: 'individual' | 'company'; country: string; tax_form: TaxForm; currency: string };
+export type ProfileFields = { legal_name: string; country: string; tax_form: TaxForm; currency: string };
 /** The payee details checked and tidied, as setProfile saves them; the creator's own declarations are not part of it. A
  *  team member preparing a change for the owner (src/payout-delegation.ts) is checked by the same rules. */
 export function checkProfile(b: Record<string, unknown>, s: ProfileSettings = {}): ProfileFields {
   const legal_name = String(b.legal_name || '').trim().replace(/\s+/g, ' ');
-  const entity = b.entity === 'company' ? 'company' : b.entity === 'individual' ? 'individual' : null;
   const country = String(b.country || '').trim().toUpperCase();
   const tax_form = TAX_FORMS.find((f) => f === b.tax_form);
   const currency = String(b.currency || '').trim().toUpperCase();
-  if (legal_name.length < 2 || legal_name.length > 140) throw bad('Enter your full legal name (or your company\'s), as on your bank account.');
+  if (legal_name.length < 2 || legal_name.length > 140) throw bad('Enter your full legal name, as on your personal bank account.');
   if (!/\p{Script=Latin}/u.test(legal_name.normalize('NFKD')) || hasNonLatin(legal_name)) {
-    throw new AppError(409, "Enter your full legal name (or your company's) in Latin letters, as on your payout account or passport.", 'latin_legal_name');
+    throw new AppError(409, 'Enter your full legal name in Latin letters, as on your personal payout account or passport.', 'latin_legal_name');
   }
-  if (!entity) throw bad('Choose whether you are paid as an individual or a company.');
   if (!/^[A-Z]{2}$/.test(country)) throw bad('Choose your country of tax residence.');
   if (NO_PAYOUT_COUNTRIES.includes(country)) throw new AppError(409, 'We cannot pay creators resident in this country.', 'payout_country');
   if (!payoutCountryOpen(s, country, currency)) throw new AppError(409, 'Payouts are not available in this country yet. The Creator Earnings and Payout Policy lists where we can pay.', 'payout_country');
-  if (!tax_form) throw bad('Choose your tax form: W-9, W-8BEN or W-8BEN-E.');
-  const want: TaxForm = country === 'US' ? 'W-9' : entity === 'company' ? 'W-8BEN-E' : 'W-8BEN';
-  if (tax_form !== want) throw new AppError(400, `For your country and type, the tax form is ${want}.`, 'tax_form');
+  if (!tax_form) throw new AppError(400, 'Choose your tax form: W-9 or W-8BEN.', 'tax_form');
+  const want: TaxForm = country === 'US' ? 'W-9' : 'W-8BEN';
+  if (tax_form !== want) throw new AppError(400, `For your country, the tax form is ${want}.`, 'tax_form');
   if (!PAYOUT_CURRENCIES.includes(currency)) throw bad('Choose a payout currency.');
   if (!currencyAllowed(s, currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
-  if (currency === 'CNY') alipayPayee(entity, country, legal_name);
-  return { legal_name, entity, country, tax_form, currency };
+  if (currency === 'CNY') alipayPayee(country, legal_name);
+  return { legal_name, country, tax_form, currency };
 }
 
 export async function setProfile(env: Env, userId: string, b: Record<string, unknown>, s: ProfileSettings = {}): Promise<PayoutProfile> {
   if (await env.DB.prepare("SELECT 1 FROM final_settlements WHERE user_id = ? AND status = 'open'").bind(userId).first()) throw new AppError(409, 'Your payout account cannot be changed while your final settlement is paid.', 'settlement_account_locked');
-  const { legal_name, entity, country, tax_form, currency } = checkProfile(b, s);
+  const { legal_name, country, tax_form, currency } = checkProfile(b, s);
   if (b.confirm !== true) throw bad('Confirm that the details are yours and true.');
   if (b.accept !== true) throw new AppError(400, 'Accept the Creator Distribution Agreement and the Earnings and Payout Policy.', 'agreement_required');
   const t = now();
-  await env.DB.prepare(`INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?8)
+  await env.DB.prepare(`INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?7)
       ON CONFLICT(user_id) DO UPDATE SET
-        eligibility = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 AND tax_form = ?5 THEN eligibility ELSE 'pending' END,
-        identity_status = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 THEN identity_status ELSE 'pending' END,
-        tax_status = CASE WHEN country = ?4 AND tax_form = ?5 AND entity = ?3 THEN tax_status ELSE 'pending' END,
-        wise_recipient_id = CASE WHEN legal_name = ?2 AND currency = ?6 AND entity = ?3 THEN wise_recipient_id ELSE NULL END,
-        recipient_verified_at = CASE WHEN legal_name = ?2 AND currency = ?6 AND entity = ?3 THEN recipient_verified_at ELSE NULL END,
-        verification_status = CASE WHEN legal_name = ?2 AND currency = ?6 AND entity = ?3 THEN verification_status ELSE NULL END,
-        -- another payee (R09 re-review: an individual who becomes a company, a new name or country) keeps none of the old
+        eligibility = CASE WHEN legal_name = ?2 AND country = ?3 AND tax_form = ?4 THEN eligibility ELSE 'pending' END,
+        identity_status = CASE WHEN legal_name = ?2 AND country = ?3 THEN identity_status ELSE 'pending' END,
+        tax_status = CASE WHEN country = ?3 AND tax_form = ?4 THEN tax_status ELSE 'pending' END,
+        wise_recipient_id = CASE WHEN legal_name = ?2 AND currency = ?5 THEN wise_recipient_id ELSE NULL END,
+        recipient_verified_at = CASE WHEN legal_name = ?2 AND currency = ?5 THEN recipient_verified_at ELSE NULL END,
+        verification_status = CASE WHEN legal_name = ?2 AND currency = ?5 THEN verification_status ELSE NULL END,
+        -- another payee (R09 re-review: a new name, country or tax form) keeps none of the old
         -- payee's tax form, TIN match or document check: each is done again for the new one
-        tax_form_ref = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 AND tax_form = ?5 THEN tax_form_ref ELSE NULL END,
-        tax_signed_at = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 AND tax_form = ?5 THEN tax_signed_at ELSE NULL END,
-        tax_expires_at = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 AND tax_form = ?5 THEN tax_expires_at ELSE NULL END,
-        tax_treaty = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 AND tax_form = ?5 THEN tax_treaty ELSE NULL END,
-        tin_match = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 AND tax_form = ?5 THEN tin_match ELSE 'unchecked' END,
-        tier2_status = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 THEN tier2_status ELSE 'none' END,
-        tier2_ref = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 THEN tier2_ref ELSE NULL END,
-        tier2_at = CASE WHEN legal_name = ?2 AND entity = ?3 AND country = ?4 THEN tier2_at ELSE NULL END,
+        tax_form_ref = CASE WHEN legal_name = ?2 AND country = ?3 AND tax_form = ?4 THEN tax_form_ref ELSE NULL END,
+        tax_signed_at = CASE WHEN legal_name = ?2 AND country = ?3 AND tax_form = ?4 THEN tax_signed_at ELSE NULL END,
+        tax_expires_at = CASE WHEN legal_name = ?2 AND country = ?3 AND tax_form = ?4 THEN tax_expires_at ELSE NULL END,
+        tax_treaty = CASE WHEN legal_name = ?2 AND country = ?3 AND tax_form = ?4 THEN tax_treaty ELSE NULL END,
+        tin_match = CASE WHEN legal_name = ?2 AND country = ?3 AND tax_form = ?4 THEN tin_match ELSE 'unchecked' END,
+        tier2_status = CASE WHEN legal_name = ?2 AND country = ?3 THEN tier2_status ELSE 'none' END,
+        tier2_ref = CASE WHEN legal_name = ?2 AND country = ?3 THEN tier2_ref ELSE NULL END,
+        tier2_at = CASE WHEN legal_name = ?2 AND country = ?3 THEN tier2_at ELSE NULL END,
         transliterated_name = CASE WHEN legal_name = ?2 THEN transliterated_name ELSE NULL END,
         name_check_status = CASE WHEN legal_name = ?2 THEN name_check_status ELSE NULL END,
         name_check_note = CASE WHEN legal_name = ?2 THEN name_check_note ELSE NULL END,
-        legal_name = ?2, entity = ?3, country = ?4, tax_form = ?5, currency = ?6, agreement_version = ?7, agreement_accepted_at = ?8, updated_at = ?8
+        legal_name = ?2, country = ?3, tax_form = ?4, currency = ?5, agreement_version = ?6, agreement_accepted_at = ?7, updated_at = ?7
       WHERE payout_profiles.payout_locked_at IS NULL AND NOT EXISTS (SELECT 1 FROM final_settlements s WHERE s.user_id = ?1 AND s.status = 'open')`)
-    .bind(userId, legal_name, entity, country, tax_form, currency, AGREEMENT_VERSION, t).run();
+    .bind(userId, legal_name, country, tax_form, currency, AGREEMENT_VERSION, t).run();
   // checked again at the write itself: a final settlement or a lock that began after the checks above wins (P1-26)
   const wrote = await env.DB.prepare('SELECT 1 FROM payout_profiles WHERE user_id = ? AND updated_at = ? AND legal_name = ? AND currency = ?').bind(userId, t, legal_name, currency).first();
   if (!wrote) {
@@ -201,8 +199,8 @@ export async function setProfile(env: Env, userId: string, b: Record<string, unk
 export async function seedFixtureCreator(env: Env, adminId: string, userId: string): Promise<PayoutProfile> {
   if (!fixturesAllowed(env)) throw new AppError(403, 'Test creators can only be set up against the Wise sandbox and a Stripe test key.', 'fixture_live');
   const t = now();
-  await env.DB.prepare(`INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at, eligibility, eligibility_source, identity_status, tax_status, reviewed_by, reviewed_at, submitted_at, updated_at)
-      VALUES (?1, 'Sandbox Test Creator', 'individual', 'GB', 'W-8BEN', 'GBP', ?2, ?3, 'approved', 'fixture', 'approved', 'approved', ?4, ?3, ?3, ?3)
+  await env.DB.prepare(`INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, eligibility, eligibility_source, identity_status, tax_status, reviewed_by, reviewed_at, submitted_at, updated_at)
+      VALUES (?1, 'Sandbox Test Creator', 'GB', 'W-8BEN', 'GBP', ?2, ?3, 'approved', 'fixture', 'approved', 'approved', ?4, ?3, ?3, ?3)
       ON CONFLICT(user_id) DO UPDATE SET agreement_version = ?2, agreement_accepted_at = ?3, eligibility = 'approved', eligibility_source = 'fixture', identity_status = 'approved', tax_status = 'approved', reviewed_by = ?4, reviewed_at = ?3, updated_at = ?3`)
     .bind(userId, AGREEMENT_VERSION, t, adminId).run();
   return (await profileOf(env, userId))!;
@@ -284,8 +282,7 @@ function alipayYearRefusal(used: number, q: { targetAmount: number }, gbpAmount:
   return new AppError(409, `For Alipay, you can receive at most 300,000 CNY a year from us. About ${gbp(most)} is left this year; withdraw that much or less.`, 'alipay_year_limit', gbp(most));
 }
 export const PINYIN_NAME = /^[A-Za-zÜü]+(?:['.-]?[A-Za-zÜü]+)*(?: [A-Za-zÜü]+(?:['.-]?[A-Za-zÜü]+)*)+$/;
-export function alipayPayee(entity: string, country: string, legalName: string) {
-  if (entity !== 'individual') throw new AppError(409, 'Alipay payouts (CNY) are for individuals only. Choose another payout currency for a company.', 'alipay_individual_only');
+export function alipayPayee(country: string, legalName: string) {
   if (!ALIPAY_COUNTRIES.includes(String(country).toUpperCase())) throw new AppError(409, 'Alipay payouts (CNY) are for residents of mainland China, Hong Kong or Macau.', 'alipay_country');
   if (!PINYIN_NAME.test(String(legalName).trim())) throw new AppError(400, 'For Alipay, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.', 'alipay_pinyin_name');
 }
@@ -309,12 +306,55 @@ export function currencyAllowed(s: Partial<Pick<Settings, 'payout_recipient_curr
 
 type RecipientSettings = Pick<Settings, 'payout_alipay_enabled' | 'payout_account_hold_hours' | 'payout_recipient_currencies' | 'payout_requirements_cache_hours' | 'payout_verification_retries' | 'payout_min_cents'>;
 
-/** Account types a creator may use: Alipay only once its separate release checks passed. (Wise's email type never gets
- *  this far: parseRequirements drops it, and bindRecipient refuses it.) */
-const typeAllowed = (s: Pick<Settings, 'payout_alipay_enabled'>, type: string, currency = '') => !/wechat/i.test(type) && (!/alipay/i.test(type) || !!s.payout_alipay_enabled)
+const personalAccountOnly = () => new AppError(400, 'Only personal payout accounts in your own legal name are supported. Business or company accounts are not accepted.', 'personal_account_only');
+
+/** Refuses any explicit non-PRIVATE legalType (flat, dotted, padded, or nested) before anything goes to Wise. */
+function assertPersonalDetails(d: unknown): void {
+  if (!d || typeof d !== 'object') return;
+  if (Array.isArray(d)) { for (const x of d) assertPersonalDetails(x); return; }
+  for (const [k, v] of Object.entries(d as Record<string, unknown>)) {
+    if (k.split('.').some((seg) => seg.trim().toLowerCase() === 'legaltype')) {
+      if (v !== undefined && v !== null && ((typeof v === 'object' && !Array.isArray(v)) || (String(v).trim() !== '' && String(v).trim().toUpperCase() !== 'PRIVATE'))) {
+        throw personalAccountOnly();
+      }
+    } else if (v && typeof v === 'object') {
+      assertPersonalDetails(v);
+    }
+  }
+}
+
+/** Account types a creator may use: personal routes only (never business-only types); Alipay only once its separate
+ *  release checks passed. (Wise's email type never gets this far: parseRequirements drops it, and bindRecipient refuses it.) */
+const typeAllowed = (s: Pick<Settings, 'payout_alipay_enabled'>, type: string, currency = '') => !isBusinessAccountType(type)
+  && !/wechat/i.test(type) && (!/alipay/i.test(type) || !!s.payout_alipay_enabled)
   // CNY is paid to Alipay only. Wise also offers a business profile CNY to Hong Kong accounts (hongkong, hong_kong_fps)
   // and to mainland company accounts (chinese_local_business); none of these has been tested or approved (sandbox, 2026-12-13).
   && (currency.toUpperCase() !== 'CNY' || type === 'chinese_alipay');
+
+/** Matches parseRequirements / allowsPrivate on stale cached rows: drops any type whose cached legalType field
+ *  has a non-empty values/valuesAllowed list omitting 'PRIVATE'. */
+function cachedTypeAllowsPrivate(x: WiseAccountType): boolean {
+  const fields = Array.isArray(x?.fields) ? x.fields : [];
+  for (const f of fields) {
+    if (!f || String(f.key || '').trim().toLowerCase() !== 'legaltype') continue;
+    const rawVals = (f as WiseAccountType['fields'][number] & { valuesAllowed?: { key?: unknown }[] }).values
+      ?? (f as WiseAccountType['fields'][number] & { valuesAllowed?: { key?: unknown }[] }).valuesAllowed;
+    if (Array.isArray(rawVals) && rawVals.length > 0) {
+      if (!rawVals.some((v) => String(v?.key ?? '').trim().toUpperCase() === 'PRIVATE')) return false;
+    }
+  }
+  return true;
+}
+
+/** Defense-in-depth filter applied on read (including cached wise_requirements rows): drops email/disallowed/business
+ *  types (including non-PRIVATE cached legalType value lists) and strips accountHolderName and legalType from fields. */
+const sanitizeRequirementTypes = (list: WiseAccountType[], s: Pick<Settings, 'payout_alipay_enabled'>, currency: string): WiseAccountType[] =>
+  (Array.isArray(list) ? list : [])
+    .filter((x) => x && String(x.type).toLowerCase() !== 'email' && typeAllowed(s, x.type, currency) && cachedTypeAllowsPrivate(x))
+    .map((x) => ({
+      ...x,
+      fields: (Array.isArray(x.fields) ? x.fields : []).filter((f) => f && f.key !== 'accountHolderName' && String(f.key || '').trim().toLowerCase() !== 'legaltype'),
+    }));
 
 /** A quote to ask Wise's account requirements against (the requirements depend on it); nothing is reserved. */
 async function requirementsQuote(env: Env, s: Pick<Settings, 'payout_min_cents'>, userId: string, currency: string, api: WiseApi) {
@@ -335,6 +375,16 @@ export async function payoutRequirements(env: Env, s: RecipientSettings, userId:
   if ((p as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
   const currency = p!.currency.toUpperCase();
   if (!currencyAllowed(s, currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
+  if (current) {
+    if (current.type != null) {
+      if (typeof current.type !== 'string') {
+        if (isBusinessAccountType(String(current.type))) throw personalAccountOnly();
+        throw bad('Choose how you are paid.');
+      }
+      if (isBusinessAccountType(current.type)) throw personalAccountOnly();
+    }
+    assertPersonalDetails(current.details);
+  }
   const t = now(), keep = Math.max(0, s.payout_requirements_cache_hours) * 3600000;
   let types: WiseAccountType[] | null = null;
   if (!current) {
@@ -343,17 +393,21 @@ export async function payoutRequirements(env: Env, s: RecipientSettings, userId:
   }
   if (!types) {
     const q = await requirementsQuote(env, s, userId, currency, api);
-    const cur = current && typeof current.type === 'string' ? { type: current.type, holder: p!.legal_name, details: cleanDetails(current.details) } : undefined;
+    const cur = current && typeof current.type === 'string' && current.type.trim() ? { type: current.type, holder: p!.legal_name, details: { ...cleanDetails(current.details), legalType: 'PRIVATE' } } : undefined;
     types = await api.requirements(q.id, cur);
     if (!cur) await env.DB.prepare('INSERT INTO wise_requirements (currency, body, fetched_at) VALUES (?, ?, ?) ON CONFLICT(currency) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at').bind(currency, JSON.stringify(types), t).run();
   }
-  return { currency, holder: p!.legal_name, types: types.filter((x) => typeAllowed(s, x.type, currency)) };
+  return { currency, holder: p!.legal_name, types: sanitizeRequirementTypes(types, s, currency) };
 }
 
-/** Values the creator typed, as plain strings; anything else is dropped. Never logged or stored. */
+const FORBIDDEN_DETAIL_KEYS = /^(__proto__|constructor|prototype)$/i;
+
+/** Values the creator typed, as plain strings; anything else (and any legalType or prototype key) is dropped. Never logged or stored. */
 function cleanDetails(d: unknown): Record<string, string> {
   const out: Record<string, string> = {};
-  if (d && typeof d === 'object') for (const [k, v] of Object.entries(d as Record<string, unknown>)) {
+  if (d && typeof d === 'object' && !Array.isArray(d)) for (const [k, v] of Object.entries(d as Record<string, unknown>)) {
+    const segs = k.split('.');
+    if (segs.some((seg) => !seg || FORBIDDEN_DETAIL_KEYS.test(seg) || seg.trim().toLowerCase() === 'legaltype')) continue;
     if (/^[\w.]{1,80}$/.test(k) && (typeof v === 'string' || typeof v === 'number')) out[k] = String(v).trim().slice(0, 200);
   }
   return out;
@@ -383,20 +437,24 @@ export async function prepareRecipient(env: Env, s: RecipientSettings, userId: s
   const type = String(b.type || ''), currency = p!.currency.toUpperCase();
   if (!currencyAllowed(s, currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
   if (!type) throw bad('Choose how you are paid.');
+  // Personal accounts only (owner's decision, 2026-12-16): refuse business-only types and non-PRIVATE legalType before any Wise call
+  if (isBusinessAccountType(type)) throw personalAccountOnly();
+  assertPersonalDetails(b.details);
   // Wise's email type is not supported at all (owner's decision, 2026-12-12): refused before anything goes to Wise
   if (type.toLowerCase() === 'email') throw new AppError(409, 'This payout account cannot be paid automatically yet. Choose another payout account or currency.', 'payout_route_unsupported');
   // WeChat Pay takes personal senders only; HearthCade pays from a business account (Wise help, 2026-12-13)
   if (/wechat/i.test(type)) throw new AppError(409, 'This payout account cannot be paid automatically yet. Choose another payout account or currency.', 'payout_route_unsupported');
   if (!typeAllowed(s, type)) throw new AppError(409, 'Alipay payouts are not available yet.', 'alipay_off');
   if (!typeAllowed(s, type, currency)) throw new AppError(409, 'This payout account cannot be paid automatically yet. Choose another payout account or currency.', 'payout_route_unsupported');
-  if (/alipay/i.test(type)) alipayPayee(p!.entity, p!.country, p!.legal_name);
+  if (/alipay/i.test(type)) alipayPayee(p!.country, p!.legal_name);
   const typed = cleanDetails(b.details);
   const q = await requirementsQuote(env, s, userId, currency, api);
-  const req = (await api.requirements(q.id, { type, holder: p!.legal_name, details: typed })).find((x) => x.type === type);
+  const req = (await api.requirements(q.id, { type, holder: p!.legal_name, details: { ...typed, legalType: 'PRIVATE' } })).find((x) => x.type === type);
   if (!req) throw bad('Choose how you are paid.');
   // only the fields Wise asks for now: a value for a field that disappeared after a refresh is not sent
   const details: Record<string, string> = {};
   for (const f of req.fields) if (typed[f.key] !== undefined && typed[f.key] !== '') details[f.key] = typed[f.key];
+  details.legalType = 'PRIVATE';
   const r = await api.createRecipient({ currency, type, holder: p!.legal_name, details });
   return { r, type, last4: last4Of(details) || null, holder: p!.legal_name, currency, quoteId: q.id, at: now() };
 }
@@ -413,6 +471,14 @@ export async function applyRecipient(env: Env, s: RecipientSettings, userId: str
   if ((p as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
   if (prep.holder !== p!.legal_name || prep.currency !== p!.currency.toUpperCase()) throw new AppError(409, 'The payout details changed since this account was entered. Enter the account again.', 'payout_change_stale');
   const { r, type, currency } = prep;
+  if (!type) throw bad('Choose how you are paid.');
+  if (isBusinessAccountType(type) || isBusinessAccountType(r?.type || '')) throw personalAccountOnly();
+  if (
+    String(type).toLowerCase() === 'email' || /wechat/i.test(type) || !typeAllowed(s, type, currency)
+    || (r?.type && (String(r.type).toLowerCase() === 'email' || /wechat/i.test(r.type) || !typeAllowed(s, r.type, currency)))
+  ) {
+    throw new AppError(409, 'This payout account cannot be paid automatically yet. Choose another payout account or currency.', 'payout_route_unsupported');
+  }
   // a recipient confirmed later (a team member's prepared change) is checked against a fresh quote: Wise's quotes expire
   const q = now() - prep.at > 10 * 60000 ? await requirementsQuote(env, s, userId, currency, api) : { id: prep.quoteId };
   // The same account linked again (F14): Wise answers with the recipient already on file, for the same route and account.
@@ -490,7 +556,7 @@ export async function applyRecipient(env: Env, s: RecipientSettings, userId: str
         nameCheckStatus = 'uncertain';
         nameCheckNote = `Untestable script (${tr.script})`;
       } else {
-        const ai = await aiNameMatch(env, { legalName: p!.legal_name, localName: v.resolved!, transliteratedName: tr.text, entityType: p!.entity === 'company' ? 'entity' : 'individual' });
+        const ai = await aiNameMatch(env, { legalName: p!.legal_name, localName: v.resolved!, transliteratedName: tr.text });
         if (ai) {
           nameCheckStatus = ai.verdict === 'match' ? 'matched' : ai.verdict;
           nameCheckNote = ai.note || null;
@@ -551,6 +617,7 @@ export const recipientCleared = (p: Pick<PayoutProfile, 'verification_status'>) 
 
 /** The reason the recipient cannot be paid yet: one the creator fixes, or one an operator reviews. */
 function recipientBlock(p: PayoutProfile): string | null {
+  if (p.recipient_type && isBusinessAccountType(p.recipient_type)) return 'recipient_invalid';
   // a Wise check result that still needs acceptance is never paid, whatever the platform's own review says (R09/E11)
   if ((p as PayoutProfile & { recipient_accept_required?: number }).recipient_accept_required) return 'recipient_review';
   if (recipientCleared(p)) return null;

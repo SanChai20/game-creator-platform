@@ -24,9 +24,10 @@ Creators who will be paid confirm their identity with a document and a selfie. T
 - the same document (identity reference) is on another account, or Didit's face search matched another account
   (`linked_records.same_face`); the sandbox workflow also sends duplicates to review itself;
 - the identity reference is on the risk ban list;
-- the name on the document is not the legal payee name (compared as sets of words; companies are not compared);
+- the name on the document is not the legal payee name (compared as sets of words; all payees are individual creators,
+  so the ID name is always compared against `legal_name`);
 - a live decision without a document number;
-- the payee (name, individual/company, country) changed after the check started.
+- the payee (name or country) changed after the check started.
 
 Admins see each creator's checks in Admin > Payouts > Checks: outcome, document country and type, why it waits, and
 **Approve** / **Decline** for a check waiting here. A check Didit itself put in review is decided in the Didit console;

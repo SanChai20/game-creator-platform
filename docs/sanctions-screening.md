@@ -7,7 +7,7 @@ matching), migration `0118_sanctions.sql`, tests `tests/sanctions.mjs`. Admin: M
 
 OFAC's SDN list and its non-SDN (consolidated) lists, and the Commerce Department's (BIS) Entity List and Denied Persons
 List (added 2026-12-13 on the owner's decision; the same matching rule applies, and a Commerce entry that does not say
-whether it is a person or an organisation is screened against both kinds of creator). First choice: trade.gov's
+whether it is a person or an organisation is stored as `any` and screened against individual creators). First choice: trade.gov's
 Consolidated Screening List file (`https://data.trade.gov/downloadable_consolidated_screening_list/v1/consolidated.csv`,
 free, no key), of which those four lists are kept (a file with fewer than 500 Entity List or 100 Denied Persons List
 entries is taken for a broken one); it is read as a stream, so the whole file is never in memory. Fallback: OFAC's own
@@ -35,7 +35,8 @@ A name alone never holds anyone. A match needs both:
    (Jaro-Winkler at least 0.92 per word, 0.95 together; words of three letters or fewer must be equal; a word may differ
    by at most a letter or two in length), and the shorter name covers at least half of the listed one. Order, accents,
    punctuation, titles, particles (al, bin, van ...) and company forms (Ltd, LLC ...) are ignored. One-word names must be
-   identical. People are screened against individuals, companies against entities.
+   identical. All payees are individual creators and are screened against `individual` and unspecified (`any`) sanctions
+   entries (preserving external OFAC/BIS entity parsing without matching corporate-only entries against individuals).
 2. **A country**: one of the creator's countries is a country the entry is tied to (address, nationality, citizenship,
    place of birth or registration in OFAC's remarks).
 

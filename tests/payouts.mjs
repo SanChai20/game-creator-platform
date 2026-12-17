@@ -252,7 +252,7 @@ test('phase 1 fixtures: a pre-approved test creator only against the Wise sandbo
 });
 
 test('phase 2: payee details need the agreement; checks are recorded by review; changing the payee needs a new check', async () => {
-  const env = world(), ok = { legal_name: 'Maker Person', entity: 'individual', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true };
+  const env = world(), ok = { legal_name: 'Maker Person', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true };
   await assert.rejects(P.setProfile(env, 'u_maker', ok), (e) => e.code === 'agreement_required');
   await assert.rejects(P.setProfile(env, 'u_maker', { ...ok, tax_form: 'W-9', accept: true }), /W-8BEN/);
   await assert.rejects(P.setProfile(env, 'u_maker', { ...ok, country: 'IR', accept: true }), (e) => e.code === 'payout_country');

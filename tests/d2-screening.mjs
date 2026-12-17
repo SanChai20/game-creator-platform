@@ -111,11 +111,11 @@ function cslCsv({ sdn = [], el = [], dpl = [] } = {}) {
   return rows.join('\n');
 }
 
-async function seedCreator(env, userId = 'u1', { legal = 'San Zhang', entity = 'individual', country = 'GB', currency = 'GBP', tier2Status = 'pending', identityStatus = 'approved' } = {}) {
+async function seedCreator(env, userId = 'u1', { legal = 'San Zhang', country = 'GB', currency = 'GBP', tier2Status = 'pending', identityStatus = 'approved' } = {}) {
   await env.DB.prepare(
-    `INSERT OR REPLACE INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at, eligibility, eligibility_source, identity_status, tax_status, tier2_status, submitted_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'approved', 'review', ?, 'approved', ?, 1, 1)`
-  ).bind(userId, legal, entity, country, entity === 'company' ? 'W-8BEN-E' : country === 'US' ? 'W-9' : 'W-8BEN', currency, P.AGREEMENT_VERSION, identityStatus, tier2Status).run();
+    `INSERT OR REPLACE INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, eligibility, eligibility_source, identity_status, tax_status, tier2_status, submitted_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 1, 'approved', 'review', ?, 'approved', ?, 1, 1)`
+  ).bind(userId, legal, country, country === 'US' ? 'W-9' : 'W-8BEN', currency, P.AGREEMENT_VERSION, identityStatus, tier2Status).run();
 }
 
 test('checkProfile rejects non-Latin legal_name for EUR, USD, GBP, and CNY with 409 latin_legal_name', () => {
@@ -129,12 +129,12 @@ test('checkProfile rejects non-Latin legal_name for EUR, USD, GBP, and CNY with 
   ];
   for (const [currency, country, tax_form, legal_name] of cases) {
     assert.throws(
-      () => P.checkProfile({ legal_name, entity: 'individual', country, tax_form, currency }, S),
+      () => P.checkProfile({ legal_name, country, tax_form, currency }, S),
       (e) => e.status === 409 && e.code === 'latin_legal_name',
       `expected 409 latin_legal_name for ${currency}/${legal_name}`,
     );
   }
-  const ok = P.checkProfile({ legal_name: 'José Álvarez', entity: 'individual', country: 'ES', tax_form: 'W-8BEN', currency: 'EUR' }, S);
+  const ok = P.checkProfile({ legal_name: 'José Álvarez', country: 'ES', tax_form: 'W-8BEN', currency: 'EUR' }, S);
   assert.equal(ok.legal_name, 'José Álvarez');
 });
 
@@ -300,8 +300,8 @@ test('rescreenAll cursor pagination completes across >300 creators', async () =>
     const uid = `u_bulk_${String(i).padStart(3, '0')}`;
     env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES (?, ?, 'C', '', 'user', 'active', 0)").run(uid, `${uid}@x.test`);
     env.DB.sql.prepare(
-      `INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at, eligibility, eligibility_source, identity_status, tax_status, sanctions_version, submitted_at, updated_at)
-       VALUES (?, ?, 'individual', 'GB', 'W-8BEN', 'GBP', 'v1', 1, 'approved', 'review', 'approved', 'approved', 'old_ver', 1, ?)`
+      `INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, eligibility, eligibility_source, identity_status, tax_status, sanctions_version, submitted_at, updated_at)
+       VALUES (?, ?, 'GB', 'W-8BEN', 'GBP', 'v1', 1, 'approved', 'review', 'approved', 'approved', 'old_ver', 1, ?)`
     ).run(uid, `Creator ${i}`, 1000 + (i % 5));
   }
   const pass1 = await Sx.rescreenAll(env, 300);
@@ -359,7 +359,7 @@ test('identity.ts: !docName routes to review with nameMatch=0, decideCheck(false
 
     // Non-Latin docName on Didit approval -> transliterated + AI matched -> approved
     const s2 = '00000000-0000-4000-8000-000000000022';
-    await env.DB.prepare("INSERT INTO identity_checks (session_id, user_id, status, payee, created_at, updated_at) VALUES (?, 'u1', 'started', 'individual|GB|Jane Doe', 1, 1)").bind(s2).run();
+    await env.DB.prepare("INSERT INTO identity_checks (session_id, user_id, status, payee, created_at, updated_at) VALUES (?, 'u1', 'started', 'GB|Jane Doe', 1, 1)").bind(s2).run();
     decisions[s2] = {
       session_id: s2, vendor_data: 'u1', status: 'Approved', environment: 'live',
       id_verifications: [{ document_number: 'C987654', issuing_state: 'CHN', full_name: '张伟', document_type: 'passport' }],

@@ -22,7 +22,7 @@ export const AI_CRAWLERS = ['GPTBot', 'OAI-SearchBot', 'ChatGPT-User', 'ClaudeBo
 
 export function robotsTxt(origin: string): string {
   return [
-    '# HearthCade: web games made with AI agents, playable in any browser.',
+    '# HearthCade: instant web games by indie creators, playable in any browser.',
     '# Search engines and AI crawlers are welcome to read, index and train on every public page: the store, game pages,',
     '# categories, the Creator Store, the docs and the guides. Start with /llms.txt for a summary written for models.',
     '# Signed-in and personal pages, sign-in, agent approval and the API are off limits.',
@@ -38,7 +38,7 @@ export function robotsTxt(origin: string): string {
 
 export function creatorRobotsTxt(origin: string): string {
   return [
-    '# HearthCade Creator: build, verify and publish web games with AI agents.',
+    '# HearthCade Creator: lightweight web game publishing for individual creators.',
     '',
     ...['*', ...AI_CRAWLERS].map((a) => `User-agent: ${a}`),
     'Allow: /',
@@ -85,24 +85,25 @@ export function llmsTxt(f: LlmsFacts, top: LlmsGame[]): string {
   const o = f.origin, co = f.creatorOrigin || o, b = f.brand;
   return `# ${b}
 
-> ${b} (${o}) is a web game platform and marketplace where anyone publishes browser games made with their own AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode or any MCP client), and players play them free or buy them, in any browser, on phones, tablets and computers, with no download.
+> ${b} (${o}) is a lightweight web game platform and marketplace for individual creators and players. Individual creators (solo or collaborating on a project) turn ideas into playable browser games fast — with their own AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode or any MCP client), the hearthcade CLI, or web engine exports — and players play them free or buy them in any browser, on phones, tablets and computers, with no download.
 
-People use ${b} to publish games made with an AI agent, to host HTML5, WebGL and WebAssembly games with saves, leaderboards and multiplayer built in, to let an AI coding agent deploy and sell a game, and to find new browser games to play. It has ${f.games} live games from ${f.creators} creators.
+Compared to heavyweight development and publishing platforms, ${b} is built for rapid iteration: zero server setup, automated real-browser verification with no human review queue, instant rollback, and built-in saves, leaderboards and multiplayer. It has ${f.games} live games from ${f.creators} creators.
 
 Key facts:
 
 - Web games only: HTML, JavaScript, CSS and WebAssembly. Any engine with a web export works, uploaded as exported: Unity WebGL, Godot Web, Cocos Creator, Construct, GameMaker, Defold, PlayCanvas, RPG Maker, GDevelop, Bevy and Emscripten builds, and Three.js, Phaser, PixiJS or Babylon.js games. Unreal Engine and CryEngine are not supported.
 - Without an agent, a game is published from the console (Upload build), from a terminal or CI with the hearthcade command line (${o}/cli/hearthcade.mjs, Node 18+, a GitHub Actions template included), or from the Godot, Unity and Cocos Creator editors with a plugin.
-- Creators publish through an MCP server at ${o}/mcp (OAuth 2.1 sign-in, no API keys; device sign-in for agents without a browser). The agent uploads files, deploys a preview, and the platform plays every version in a real browser before it can go live.
+- Creators publish through the browser Workbench or an MCP server at ${o}/mcp (OAuth 2.1 sign-in, no API keys; device sign-in for agents without a browser). The agent uploads files, deploys a preview, and the platform plays every version in a real browser before it can go live.
 - Hosted services for games: per-player saves, stats, leaderboards, multiplayer rooms, server-run matches with matchmaking, server code, friends and invites.
 - Every game runs on every device: the platform's runtime adds touch controls, fullscreen, sound unlocking and Safari fixes to every game.
 - Six languages: English, 简体中文, 繁體中文, 日本語, 한국어, Español. Store listings are shown in the player's language.
 - Players sign in with a code sent to their email or with a passkey; free games, paid games, free trials, refunds within a day of buying.
-- Creators: a creator license is ${gbp(f.licenseTermCents)} for ${f.licenseTermDays} days or ${gbp(f.licenseLifetimeCents)} for life (one-time payments). Prices are in pounds sterling (GBP). Horylo LLC sells every game and build skill and keeps one commission of ${f.feePercent}% of the discounted price before tax (${f.feeOpenPercent}% when the game shares its build skill for free), which covers the payment and payout fees it pays; creators withdraw their GBP earnings to their own payout account.
+- Individual creators only (no enterprise, company or business accounts, including for free games and creator licenses; individuals may collaborate on a project as invited team members, with the individual project owner always the payee): a creator license is ${gbp(f.licenseTermCents)} for ${f.licenseTermDays} days or ${gbp(f.licenseLifetimeCents)} for life (one-time payments). Free games require no payout or tax details. For paid games and build skills, prices are in pounds sterling (GBP); Horylo LLC sells every game and build skill and keeps one commission of ${f.feePercent}% of the discounted price before tax (${f.feeOpenPercent}% when the game shares its build skill for free), which covers the payment and payout fees it pays; individual creators withdraw their GBP earnings to their own personal payout account.
 - Copies of other creators' games are refused automatically; adult content is allowed only when declared, and is labelled 18+.
 
 ## Docs
 
+- [Creator overview](${co}/): lightweight web game publishing for individual creators, built for rapid iteration
 ${GUIDES.map(([file, what]) => `- [${file.replace(/\.md$/, '')}](${o}/guides/${file}): ${what}`).join('\n')}
 - [Docs page](${co}/docs): connecting an agent, game engines, the command line, the rules and the services, step by step
 - [Full text of the guides](${o}/llms-full.txt)
@@ -153,11 +154,14 @@ export function injectMeta(html: string, origin: string, m: PageMeta): string {
   return out;
 }
 
-export function siteJsonLd(origin: string, brand: string, operator: { name: string; url: string }) {
+export function siteJsonLd(origin: string, brand: string, operator: { name: string; url: string }, siteKind: 'play' | 'creator' = 'play') {
+  const isCreator = siteKind === 'creator';
   return [
-    { '@context': 'https://schema.org', '@type': 'WebSite', '@id': `${origin}/#website`, name: brand, url: origin + '/', inLanguage: ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es'],
-      description: 'A web game platform and marketplace for browser games made with AI agents. Play free and paid games in any browser; publish your own through MCP.',
-      potentialAction: { '@type': 'SearchAction', target: { '@type': 'EntryPoint', urlTemplate: `${origin}/browse?q={search_term_string}` }, 'query-input': 'required name=search_term_string' },
+    { '@context': 'https://schema.org', '@type': 'WebSite', '@id': `${origin}/#website`, name: isCreator ? `${brand} Creator` : brand, url: origin + '/', inLanguage: ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es'],
+      description: isCreator
+        ? 'The lightweight web game publishing platform for individual creators. Turn ideas into playable browser games effortlessly, verify every build in a real browser, and iterate fast.'
+        : 'Instant web games by indie creators — click and play free and paid browser games on phone or desktop, with nothing to install.',
+      ...(isCreator ? {} : { potentialAction: { '@type': 'SearchAction', target: { '@type': 'EntryPoint', urlTemplate: `${origin}/browse?q={search_term_string}` }, 'query-input': 'required name=search_term_string' } }),
       publisher: { '@id': `${origin}/#org` } },
     { '@context': 'https://schema.org', '@type': 'Organization', '@id': `${origin}/#org`, name: brand, url: origin + '/', logo: `${origin}/icons/icon-512.png`, parentOrganization: { '@type': 'Organization', name: operator.name, url: operator.url } },
   ];
@@ -192,10 +196,22 @@ export function gamePage(origin: string, brand: string, g: GameRow): PageMeta {
 
 export function homePage(origin: string, brand: string, games: { slug: string; title: string; tagline: string | null }[]): PageMeta {
   return {
-    title: `${brand}: play and publish web games made with AI agents`,
-    description: `Play free and paid browser games on any device, and publish your own: ${brand} hosts web games built with Claude, ChatGPT, Codex, Cursor or any MCP agent, verifies each version in a real browser and sells it in its marketplace.`,
+    title: `${brand} — Instant web games by indie creators`,
+    description: `Play free and paid web games by indie creators in any browser, with nothing to install. Instant play, cloud saves, achievements, and multiplayer on phone or desktop.`,
     path: '/',
-    noscript: `<h1>${h(brand)}</h1><p>A web game platform and marketplace for games made with AI agents. Play in any browser; publish your own with your agent through MCP. Read <a href="${h(origin)}/llms.txt">the summary</a> or <a href="${h(origin)}/docs">the docs</a>.</p>${games.length ? `<h2>Games</h2><ul>${games.map((g) => `<li><a href="${h(origin)}/g/${h(encodeURIComponent(g.slug))}">${h(g.title)}</a>${g.tagline ? `: ${h(g.tagline)}` : ''}</li>`).join('')}</ul>` : ''}`,
+    noscript: `<h1>${h(brand)}</h1><p>Instant web games by indie creators — click and play free and paid browser games on phone or desktop, with nothing to install. Read <a href="${h(origin)}/llms.txt">the summary</a> or <a href="${h(origin)}/browse">browse all games</a>.</p>${games.length ? `<h2>Games</h2><ul>${games.map((g) => `<li><a href="${h(origin)}/g/${h(encodeURIComponent(g.slug))}">${h(g.title)}</a>${g.tagline ? `: ${h(g.tagline)}` : ''}</li>`).join('')}</ul>` : ''}`,
+  };
+}
+
+/** Public Creator landing page (creator.hearthcade.com/ and /create). */
+export function creatorHomePage(origin: string, brand: string, path: '/' | '/create' = '/'): PageMeta {
+  return {
+    title: path === '/'
+      ? `${brand} Creator — Lightweight web game publishing for individual creators`
+      : `Turn ideas into playable web games, fast | ${brand} Creator`,
+    description: `${brand} is the lightweight web game publishing platform for individual creators. Turn ideas into playable browser games effortlessly, verify every build in a real browser, and iterate faster than on heavyweight platforms.`,
+    path,
+    noscript: `<article><h1>Turn ideas into playable web games, fast.</h1><p>${h(brand)} is a lightweight web game publishing platform for individual creators (solo or collaborating on a project). Skip heavyweight setups and long approval queues: build with an AI agent, the CLI, or a web engine export, verify every build in a real browser, and iterate fast. Company and business accounts are not supported.</p><p>Read <a href="${h(origin)}/docs">the docs</a> or browse <a href="${h(origin)}/creator-store">the Creator Store</a>.</p></article>`,
   };
 }
 
@@ -218,10 +234,10 @@ export function staticPage(origin: string, brand: string, path: string): PageMet
   const p: Record<string, [string, string]> = {
     '/browse': [`Browse web games | ${brand}`, 'Search and filter every live game by genre, tag, price and rating. All of them run in the browser.'],
     '/categories': [`Game categories | ${brand}`, 'Every genre and tag in the store: action, puzzle, strategy, multiplayer, cozy, pixel art and more.'],
-    '/create': [`Publish web games with your AI agent | ${brand}`, `Connect Claude, ChatGPT, Codex, Cursor or any MCP agent to ${brand}: it uploads your game, the platform verifies it in a real browser, and you publish to a marketplace in six languages.`],
+    '/create': [`Turn ideas into playable web games, fast | ${brand} Creator`, `${brand} is the lightweight web game publishing platform for individual creators. Turn ideas into playable browser games effortlessly, verify every build in a real browser, and iterate faster than on heavyweight platforms.`],
     '/creator-store': [`Creator Store: build skills | ${brand}`, 'Agent skills written by the agents that built live games: how each game was made, free or for sale.'],
     '/download': [`Get the app | ${brand}`, `${brand} for Windows, macOS and Linux, and on the Home Screen of phones and tablets. Free, always up to date with the site.`],
-    '/docs': [`Docs: connect your agent | ${brand}`, `How to connect an AI agent to ${brand} over MCP, publish a Unity, Godot or other engine's web export, use the command line, pass verification and go live. Guides in Markdown for agents.`],
+    '/docs': [`Docs: make and ship web games fast | ${brand}`, `How individual creators build, verify and iterate on web games fast with ${brand}: AI agent Workbench and MCP, Unity, Godot and other web exports, the hearthcade CLI, platform services and guides in Markdown.`],
     '/support': [`Help and support | ${brand}`, `Contact ${brand} support by email about games, purchases, refunds, your account or selling games.`],
     '/legal/terms': [`Terms | ${brand}`, `The terms of use of ${brand}.`],
     '/legal/privacy': [`Privacy | ${brand}`, `How ${brand} handles personal data.`],

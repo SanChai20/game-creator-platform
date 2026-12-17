@@ -11,7 +11,7 @@ import { register } from 'node:module';
 register('./ts-hook.mjs', import.meta.url);
 const { recordPurchase, disputePurchase, cardLinkCheck, chargeRiskCheck, recordPaymentFailure } = await import('../src/earnings.ts');
 const P = await import('../src/payouts.ts');
-const { mockWise, redact, nest, parseRequirements } = await import('../src/wise.ts');
+const { mockWise, wise: wiseClient, isBusinessAccountType, redact, nest, parseRequirements } = await import('../src/wise.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
 const { devOutbox } = await import('../src/mail.ts');
 const R = await import('../src/payout-record.ts');
@@ -202,11 +202,10 @@ test('a fallback recipient: its first withdrawal waits for review; Alipay only w
   await assert.rejects(P.bindRecipient(env2, on, 'u_maker', { type: 'hongkong', details: { bankCode: '004', accountNumber: '231289112' } }, wise), (e) => e.code === 'payout_route_unsupported');
 });
 
-test('CNY payout details: individual, mainland/HK/Macau resident, Pinyin name', () => {
-  assert.throws(() => P.alipayPayee('company', 'CN', 'ZHANG San'), (e) => e.code === 'alipay_individual_only');
-  assert.throws(() => P.alipayPayee('individual', 'GB', 'ZHANG San'), (e) => e.code === 'alipay_country');
-  for (const n of ['张三', 'Zhang', 'ZHANG  ', 'Zhāng Sān', 'ZHANG 三']) assert.throws(() => P.alipayPayee('individual', 'CN', n), (e) => e.code === 'alipay_pinyin_name', n);
-  for (const [c, n] of [['CN', 'ZHANG San'], ['CN', 'OUYANG Xiao Ming'], ['HK', 'CHAN Tai Man'], ['MO', "LEI Ka-Wai"], ['CN', 'XI An'], ['CN', 'ZHANG Xiaoming'], ['CN', 'zhang xiaoming'], ['CN', 'LÜ Xiaoming']]) P.alipayPayee('individual', c, n);
+test('CNY payout details: mainland/HK/Macau resident, Pinyin name', () => {
+  assert.throws(() => P.alipayPayee('GB', 'ZHANG San'), (e) => e.code === 'alipay_country');
+  for (const n of ['张三', 'Zhang', 'ZHANG  ', 'Zhāng Sān', 'ZHANG 三']) assert.throws(() => P.alipayPayee('CN', n), (e) => e.code === 'alipay_pinyin_name', n);
+  for (const [c, n] of [['CN', 'ZHANG San'], ['CN', 'OUYANG Xiao Ming'], ['HK', 'CHAN Tai Man'], ['MO', "LEI Ka-Wai"], ['CN', 'XI An'], ['CN', 'ZHANG Xiaoming'], ['CN', 'zhang xiaoming'], ['CN', 'LÜ Xiaoming']]) P.alipayPayee(c, n);
 });
 
 test('with Alipay on, Hong Kong and Macao residents can be paid in CNY only, mainland residents always', () => {
@@ -292,7 +291,7 @@ test('allowed recipient currencies limit routes', async () => {
   assert.equal(P.currencyAllowed(S, 'USD'), true, 'empty allows every route');
   await fixture(env, 'USD');
   await assert.rejects(P.payoutRequirements(env, s, 'u_maker', null, wise), (e) => e.code === 'payout_currency_closed');
-  await assert.rejects(P.setProfile(env, 'u_maker', { legal_name: 'Ann', entity: 'individual', country: 'GB', tax_form: 'W-8BEN', currency: 'USD', confirm: true, accept: true }, s), (e) => e.code === 'payout_currency_closed');
+  await assert.rejects(P.setProfile(env, 'u_maker', { legal_name: 'Ann', country: 'GB', tax_form: 'W-8BEN', currency: 'USD', confirm: true, accept: true }, s), (e) => e.code === 'payout_currency_closed');
 });
 
 // ---- §3.1 fraud controls ---------------------------------------------------------------------------------------------
@@ -547,7 +546,7 @@ test('tax: a W-9 waits for TIN matching; a missing or mismatched TIN withholds 2
   assert.equal(P.withholdingFor({ tax_form: 'W-8BEN', tin_match: 'unchecked' }, 10000, S), 0);
 
   const env = world(), wise = mockWise(true);
-  await P.setProfile(env, 'u_maker', { legal_name: 'Sandbox Test Creator', entity: 'individual', country: 'US', tax_form: 'W-9', currency: 'GBP', confirm: true, accept: true });
+  await P.setProfile(env, 'u_maker', { legal_name: 'Sandbox Test Creator', country: 'US', tax_form: 'W-9', currency: 'GBP', confirm: true, accept: true });
   await P.reviewProfile(env, 'u_admin', 'u_maker', { identity: 'approved', tax: 'approved' });
   await P.bindRecipient(env, S, 'u_maker', GB, wise);
   env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
@@ -1156,3 +1155,499 @@ test('R07 re-review: the admin final settlement offers what can be withdrawn (re
   // the final settlement (src/settlement.ts) pays no more than a withdrawal allows: tests/settlement.mjs
   assert.match(readFileSync(new URL('../src/settlement.ts', import.meta.url), 'utf8'), /payable = hold \? 0 : Math\.min\(sum\('now'\), w\.available\)/);
 });
+
+// ---- Individual-only payouts & Wise PRIVATE lockdown (2026-12-16) ----------------------------------------------------
+
+test('individual-only payout profiles: no entity column, W-8BEN-E rejected, US -> W-9, non-US -> W-8BEN, migration 0145 cleans legacy rows', async () => {
+  const env = world();
+  const cols = env.DB.sql.prepare('PRAGMA table_info(payout_profiles)').all().map((c) => c.name);
+  assert.ok(!cols.includes('entity'), 'payout_profiles has no entity column after migration 0145');
+
+  // checkProfile rejects W-8BEN-E and enforces country -> tax_form
+  assert.throws(() => P.checkProfile({ legal_name: 'Alice Maker', country: 'GB', tax_form: 'W-8BEN-E', currency: 'GBP' }, S), (e) => e.status === 400 && /W-9 or W-8BEN/.test(e.message));
+  assert.throws(() => P.checkProfile({ legal_name: 'Alice Maker', country: 'US', tax_form: 'W-8BEN', currency: 'GBP' }, S), (e) => e.code === 'tax_form' && /W-9/.test(e.message));
+  assert.throws(() => P.checkProfile({ legal_name: 'Alice Maker', country: 'GB', tax_form: 'W-9', currency: 'GBP' }, S), (e) => e.code === 'tax_form' && /W-8BEN/.test(e.message));
+  assert.deepEqual(P.checkProfile({ legal_name: 'Alice Maker', country: 'US', tax_form: 'W-9', currency: 'GBP' }, S), { legal_name: 'Alice Maker', country: 'US', tax_form: 'W-9', currency: 'GBP' });
+  assert.deepEqual(P.checkProfile({ legal_name: 'Alice Maker', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP' }, S), { legal_name: 'Alice Maker', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP' });
+
+  const saved = await P.setProfile(env, 'u_maker', { legal_name: 'Alice Maker', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true }, S);
+  assert.equal('entity' in saved, false, 'saved payout profile has no entity property');
+
+  // Verify migration 0145 data cleanup against a pre-0145 schema snapshot
+  const preSql = new DatabaseSync(':memory:');
+  const dir = new URL('../migrations/', import.meta.url);
+  const allMigs = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+  for (const f of allMigs.filter((x) => x < '0145_')) preSql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  preSql.exec(`INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_ind', 'i@x.test', 'I', '', 'user', 'active', 0), ('u_co', 'c@x.test', 'C', '', 'user', 'active', 0)`);
+  preSql.exec(`INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, submitted_at, updated_at) VALUES ('u_ind', 'Alice Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 1, 1), ('u_co', 'Acme Ltd', 'company', 'GB', 'W-8BEN-E', 'GBP', 1, 1)`);
+  preSql.exec(`INSERT INTO identity_checks (session_id, user_id, status, payee, created_at, updated_at) VALUES ('s1', 'u_ind', 'approved', 'individual|GB|Alice Maker', 1, 1)`);
+  preSql.exec(`INSERT INTO wise_requirements (currency, body, fetched_at) VALUES ('GBP', '[{"type":"sort_code","fields":[{"key":"legalType"}]}]', 1)`);
+  preSql.exec(`INSERT INTO payout_changes (id, owner_id, project_id, by_user, kind, payload, summary, status, created_at, expires_at) VALUES
+    ('pc_co', 'u_co', 'g1', 'u_fin', 'profile', '{"legal_name":"Acme Ltd","entity":"company","country":"GB","tax_form":"W-8BEN-E","currency":"GBP"}', 'co', 'pending', 1, 9999999999999),
+    ('pc_ok', 'u_ind', 'g1', 'u_fin', 'profile', '{"legal_name":"Alice M","entity":"individual","country":"GB","tax_form":"W-8BEN","currency":"GBP"}', 'ind', 'pending', 1, 9999999999999)`);
+  for (const f of allMigs.filter((x) => x >= '0145_')) preSql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  assert.deepEqual(preSql.prepare('SELECT user_id FROM payout_profiles').all().map((r) => r.user_id), ['u_ind']);
+  assert.ok(!preSql.prepare('PRAGMA table_info(payout_profiles)').all().some((c) => c.name === 'entity'));
+  assert.equal(preSql.prepare("SELECT payee FROM identity_checks WHERE session_id = 's1'").get().payee, 'GB|Alice Maker');
+  assert.equal(preSql.prepare('SELECT COUNT(*) AS n FROM wise_requirements').get().n, 0);
+  assert.equal(preSql.prepare("SELECT status FROM payout_changes WHERE id = 'pc_co'").get().status, 'void');
+  assert.equal(preSql.prepare("SELECT status FROM payout_changes WHERE id = 'pc_ok'").get().status, 'pending');
+});
+
+test('parseRequirements drops email, business-only types (by name or legalType.valuesAllowed), and strips legalType + accountHolderName', () => {
+  assert.equal(isBusinessAccountType('south_korean_paygate_business'), true);
+  assert.equal(isBusinessAccountType('chinese_local_business'), true);
+  assert.equal(isBusinessAccountType('south_korean_paygate'), false);
+  const parsed = parseRequirements([
+    { type: 'email', title: 'Email', fields: [{ name: 'Email', group: [{ key: 'email', type: 'text', required: true }] }] },
+    { type: 'south_korean_paygate_business', title: 'KR Business', fields: [{ name: 'Account', group: [{ key: 'accountNumber', type: 'text', required: true }] }] },
+    { type: 'chinese_local_business', title: 'CN Business', fields: [{ name: 'Account', group: [{ key: 'accountNumber', type: 'text', required: true }] }] },
+    {
+      type: 'corporate_only_route',
+      title: 'Corporate only (not named business)',
+      fields: [
+        { name: 'Legal type', group: [{ key: 'legalType', type: 'radio', required: true, valuesAllowed: [{ key: 'BUSINESS', name: 'Business' }] }] },
+        { name: 'IBAN', group: [{ key: 'IBAN', type: 'text', required: true }] },
+      ],
+    },
+    {
+      type: 'sort_code',
+      title: 'Local bank account',
+      fields: [
+        { name: 'Holder', group: [{ key: 'accountHolderName', type: 'text', required: true }] },
+        { name: 'Legal type', group: [{ key: 'legalType', type: 'radio', required: true, refreshRequirementsOnChange: true, valuesAllowed: [{ key: 'PRIVATE', name: 'Person' }, { key: 'BUSINESS', name: 'Business' }] }] },
+        { name: 'Sort code', group: [{ key: 'sortCode', type: 'text', required: true }] },
+      ],
+    },
+  ]);
+  assert.deepEqual(parsed.map((t) => t.type), ['sort_code']);
+  assert.deepEqual(parsed[0].fields.map((f) => f.key), ['sortCode']);
+});
+
+test('real wise() client refreshes PRIVATE-conditional fields (e.g. dateOfBirth) on initial fetch and forces legalType=PRIVATE on POST & createRecipient', async () => {
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url), method = init.method || 'GET', body = init.body ? JSON.parse(String(init.body)) : null;
+    calls.push({ method, path: new URL(u).pathname, body });
+    if (method === 'GET' && u.endsWith('/account-requirements')) {
+      return new Response(JSON.stringify([
+        {
+          type: 'south_korean_paygate',
+          title: 'Bank account',
+          fields: [
+            { name: 'Recipient type', group: [{ key: 'legalType', type: 'radio', required: true, refreshRequirementsOnChange: true, valuesAllowed: [{ key: 'PRIVATE', name: 'Person' }, { key: 'BUSINESS', name: 'Business' }] }] },
+            { name: 'Bank', group: [{ key: 'bankCode', type: 'select', required: true }] },
+          ],
+        },
+        {
+          type: 'south_korean_paygate_business',
+          title: 'Business bank account',
+          fields: [
+            { name: 'Recipient type', group: [{ key: 'legalType', type: 'radio', required: true, refreshRequirementsOnChange: true, valuesAllowed: [{ key: 'BUSINESS', name: 'Business' }] }] },
+          ],
+        },
+        { type: 'email', title: 'Email', fields: [] },
+      ]), { status: 200 });
+    }
+    if (method === 'POST' && u.endsWith('/account-requirements')) {
+      return new Response(JSON.stringify([
+        {
+          type: body.type,
+          title: 'Bank account',
+          fields: [
+            { name: 'Recipient type', group: [{ key: 'legalType', type: 'radio', required: true, refreshRequirementsOnChange: true, valuesAllowed: [{ key: 'PRIVATE', name: 'Person' }, { key: 'BUSINESS', name: 'Business' }] }] },
+            { name: 'Bank', group: [{ key: 'bankCode', type: 'select', required: true }] },
+            { name: 'Date of birth', group: [{ key: 'dateOfBirth', type: 'date', required: true }] },
+          ],
+        },
+      ]), { status: 200 });
+    }
+    if (method === 'POST' && u.endsWith('/v1/accounts')) {
+      return new Response(JSON.stringify({ id: 99001, currency: body.currency, type: body.type, country: 'KR', confirmations: { outcomes: [] } }), { status: 200 });
+    }
+    if (method === 'GET' && u.includes('/v2/accounts/99001')) {
+      return new Response(JSON.stringify({ details: { hashedByLooseHashAlgorithm: 'hash_kr_1' } }), { status: 200 });
+    }
+    throw new Error(`unexpected Wise call ${method} ${u}`);
+  };
+  try {
+    const api = wiseClient({ WISE_API_BASE: 'https://api.wise-sandbox.com', WISE_API_TOKEN: 'tok', WISE_PROFILE_ID: '12345' });
+    // Initial requirements fetch triggers POST with legalType: PRIVATE for allowed refreshing types only (never business/email)
+    const reqs = await api.requirements('q_krw');
+    assert.deepEqual(reqs.map((t) => t.type), ['south_korean_paygate']);
+    assert.deepEqual(reqs[0].fields.map((f) => f.key), ['bankCode', 'dateOfBirth'], 'PRIVATE-only dateOfBirth preserved and legalType stripped');
+    const postReqs = calls.filter((c) => c.method === 'POST' && c.path.endsWith('/account-requirements'));
+    assert.equal(postReqs.length, 1, 'business and email types were not POST-refreshed');
+    assert.deepEqual(postReqs[0].body, { type: 'south_korean_paygate', details: { legalType: 'PRIVATE' } });
+
+    // Dynamic requirements refresh with current values always forces legalType: PRIVATE
+    await api.requirements('q_krw', { type: 'south_korean_paygate', holder: 'Kim Min', details: { bankCode: '001' } });
+    assert.equal(calls.at(-1).body.details.legalType, 'PRIVATE');
+
+    // createRecipient always injects legalType: PRIVATE on the wire even if caller omitted it or tried another casing
+    await api.createRecipient({ currency: 'KRW', type: 'south_korean_paygate', holder: 'Kim Min', details: { bankCode: '001', dateOfBirth: '1990-01-01' } });
+    const createCall = calls.find((c) => c.method === 'POST' && c.path === '/v1/accounts');
+    assert.equal(createCall.body.details.legalType, 'PRIVATE');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('payoutRequirements and prepareRecipient reject business types & non-PRIVATE legalType (flat/dotted/nested) before any Wise call, and sanitize stale cache', async () => {
+  const env = world(), wise = mockWise(true);
+  await fixture(env, 'KRW');
+  const krOpen = { ...S, payout_recipient_currencies: 'GBP,KRW' };
+
+  // Seed a stale wise_requirements cache row containing legalType, email, and south_korean_paygate_business
+  env.DB.sql.prepare('INSERT OR REPLACE INTO wise_requirements (currency, body, fetched_at) VALUES (?, ?, ?)').run(
+    'KRW',
+    JSON.stringify([
+      { type: 'south_korean_paygate', title: 'Local', fields: [{ key: 'legalType', name: 'Type', type: 'radio', required: true, refresh: false }, { key: 'bankCode', name: 'Bank', type: 'text', required: true, refresh: false }] },
+      { type: 'south_korean_paygate_business', title: 'Business', fields: [{ key: 'bankCode', name: 'Bank', type: 'text', required: true, refresh: false }] },
+      { type: 'email', title: 'Email', fields: [{ key: 'email', name: 'Email', type: 'text', required: true, refresh: false }] },
+    ]),
+    Date.now(),
+  );
+  let wiseCalls = 0;
+  const spy = {
+    ...wise,
+    quote: (...a) => { wiseCalls++; return wise.quote(...a); },
+    requirements: (...a) => { wiseCalls++; return wise.requirements(...a); },
+    createRecipient: (...a) => { wiseCalls++; return wise.createRecipient(...a); },
+  };
+
+  // Cached read is sanitized without calling Wise
+  const cached = await P.payoutRequirements(env, krOpen, 'u_maker', null, spy);
+  assert.equal(wiseCalls, 0);
+  assert.deepEqual(cached.types.map((t) => t.type), ['south_korean_paygate']);
+  assert.deepEqual(cached.types[0].fields.map((f) => f.key), ['bankCode'], 'legalType stripped even from stale cache');
+
+  // Business types and non-PRIVATE legalType rejected with 400 personal_account_only BEFORE any Wise call
+  for (const badBody of [
+    { type: 'south_korean_paygate_business', details: { bankCode: '001', accountNumber: '12345678' } },
+    { type: 'chinese_local_business', details: { accountNumber: '12345678' } },
+    { type: 'south_korean_paygate', details: { legalType: 'BUSINESS', bankCode: '001', accountNumber: '12345678' } },
+    { type: 'south_korean_paygate', details: { legaltype: 'business', bankCode: '001', accountNumber: '12345678' } },
+    { type: 'south_korean_paygate', details: { 'details.legalType': 'BUSINESS', bankCode: '001', accountNumber: '12345678' } },
+    { type: 'south_korean_paygate', details: { nested: { legalType: 'BUSINESS' }, bankCode: '001', accountNumber: '12345678' } },
+  ]) {
+    await assert.rejects(P.prepareRecipient(env, krOpen, 'u_maker', badBody, spy), (e) => e.status === 400 && e.code === 'personal_account_only', JSON.stringify(badBody));
+    await assert.rejects(P.payoutRequirements(env, krOpen, 'u_maker', badBody, spy), (e) => e.status === 400 && e.code === 'personal_account_only', `req ${JSON.stringify(badBody)}`);
+  }
+  assert.equal(wiseCalls, 0, 'zero Wise calls made for any business type or non-PRIVATE legalType');
+
+  // Valid personal bind succeeds (with or without explicit legalType: PRIVATE) and sends legalType: PRIVATE to Wise
+  let sentToWise = null;
+  const captureSpy = { ...wise, createRecipient: (a) => { sentToWise = a; return wise.createRecipient(a); } };
+  const prep = await P.prepareRecipient(env, krOpen, 'u_maker', { type: 'south_korean_paygate', details: { bankCode: '001', accountNumber: '12345678' } }, captureSpy);
+  assert.equal(sentToWise.details.legalType, 'PRIVATE');
+  assert.equal(wise.recipients.get(prep.r.id)?.legalType, 'PRIVATE');
+
+  // Direct mockWise rejects non-PRIVATE legalType and business types
+  const q = await wise.quote({ target: 'KRW', sourcePence: 10000 });
+  assert.deepEqual((await wise.requirements(q.id)).map((t) => t.type), ['south_korean_paygate']);
+  assert.deepEqual((await wise.requirements(q.id, { type: 'south_korean_paygate', holder: 'Kim', details: { legalType: 'PRIVATE' } })).map((t) => t.type), ['south_korean_paygate']);
+  await assert.rejects(wise.requirements(q.id, { type: 'south_korean_paygate', holder: 'Kim', details: { legalType: 'BUSINESS' } }), (e) => e.code === 'wise_fields');
+  await assert.rejects(wise.createRecipient({ currency: 'KRW', type: 'south_korean_paygate', holder: 'Kim', details: { legalType: 'BUSINESS', bankCode: '001', accountNumber: '12345678' } }), (e) => e.code === 'wise_fields');
+  await assert.rejects(wise.createRecipient({ currency: 'KRW', type: 'south_korean_paygate_business', holder: 'Kim', details: { bankCode: '001', accountNumber: '12345678' } }), (e) => e.code === 'wise_error');
+});
+
+test('free-game bypass: individual creators without any payout profile, KYC or tax form can manage free games (price_cents = 0), while pricing > 0 requires an individual profile and recorded tax form', async () => {
+  const { updateProjectMeta, getProject } = await import('../src/projects.ts');
+  const { sellerBlock } = await import('../src/earnings.ts');
+  const env = world();
+  env.DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_free', 'free@indie.test', 'Free Indie', '', 'user', 'active', 0)");
+  env.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, skill_price_cents, created_at, updated_at) VALUES ('g_free', 'u_free', 'free-game', 'Free Game', 'draft', 0, 0, 0, 0)");
+
+  // Zero payout profile: free game updates (price_cents = 0) work without payout, KYC or tax details
+  assert.equal(prof(env, 'u_free'), undefined);
+  await updateProjectMeta(env, await getProject(env, 'g_free'), { title: 'Free Indie Game', price_cents: 0 });
+  const freeProj = await getProject(env, 'g_free');
+  assert.equal(freeProj.title, 'Free Indie Game');
+  assert.equal(freeProj.price_cents, 0);
+  assert.equal(freeProj.skill_price_cents, 0);
+
+  // Attempting to price > 0 without a payout profile is blocked by sellerBlock
+  assert.equal((await sellerBlock(env, 'u_free'))?.code, 'seller_setup_required');
+  await assert.rejects(updateProjectMeta(env, freeProj, { price_cents: 499 }), (e) => e.code === 'seller_setup_required');
+
+  // Attempting to submit W-8BEN-E is rejected and leaves no payout profile
+  await assert.rejects(P.setProfile(env, 'u_free', { legal_name: 'Acme Ltd', country: 'GB', tax_form: 'W-8BEN-E', currency: 'GBP', confirm: true, accept: true }, S), (e) => e.status === 400);
+  assert.equal(prof(env, 'u_free'), undefined);
+
+  // An individual creator with a valid profile + recorded tax form can set a price
+  await P.setProfile(env, 'u_free', { legal_name: 'Jane Doe', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true }, S);
+  assert.equal((await sellerBlock(env, 'u_free'))?.code, 'tax_form_required');
+  env.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'w8_ref_1' WHERE user_id = 'u_free'");
+  assert.equal(await sellerBlock(env, 'u_free'), null);
+  await updateProjectMeta(env, await getProject(env, 'g_free'), { price_cents: 499 });
+  assert.equal((await getProject(env, 'g_free')).price_cents, 499);
+});
+
+test('migration 0145 full cleanup: unbinds business recipients, retires orphaned/business payout_recipients, abandons company identity_checks, voids all open account changes, preserves FK & DB integrity', async () => {
+  const preSql = new DatabaseSync(':memory:');
+  preSql.exec('PRAGMA foreign_keys = ON;');
+  const dir = new URL('../migrations/', import.meta.url);
+  const allMigs = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+  for (const f of allMigs.filter((x) => x < '0145_')) preSql.exec(readFileSync(new URL(f, dir), 'utf8'));
+
+  preSql.exec(`INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES
+    ('u_ind', 'ind@x.test', 'Ind', '', 'user', 'active', 0),
+    ('u_ind_biz', 'indbiz@x.test', 'IndBiz', '', 'user', 'active', 0),
+    ('u_co', 'co@x.test', 'Co', '', 'user', 'active', 0),
+    ('u_fin', 'fin@x.test', 'Fin', '', 'user', 'active', 0)`);
+  preSql.exec(`INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, wise_recipient_id, recipient_currency, recipient_type, recipient_summary, recipient_verified_at, verification_status, submitted_at, updated_at) VALUES
+    ('u_ind', 'Alice Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 'r_ind_ok', 'GBP', 'sort_code', 'sort code ••1234', 100, 'passed', 1, 1),
+    ('u_ind_biz', 'Kim Min', 'individual', 'KR', 'W-8BEN', 'KRW', 'r_ind_biz', 'KRW', 'south_korean_paygate_business', 'south korean paygate business ••8888', 100, 'passed', 1, 1),
+    ('u_co', 'Acme Ltd', 'company', 'GB', 'W-8BEN-E', 'GBP', 'r_co', 'GBP', 'sort_code', 'sort code ••9999', 100, 'passed', 1, 1)`);
+  preSql.exec(`INSERT INTO payout_recipients (id, user_id, currency, type, country, holder, last4, created_at) VALUES
+    ('r_ind_ok', 'u_ind', 'GBP', 'sort_code', 'GB', 'Alice Maker', '1234', 100),
+    ('r_ind_biz', 'u_ind_biz', 'KRW', 'south_korean_paygate_business', 'KR', 'Kim Min', '8888', 100),
+    ('r_co', 'u_co', 'GBP', 'sort_code', 'GB', 'Acme Ltd', '9999', 100)`);
+  preSql.exec(`INSERT INTO identity_checks (session_id, user_id, status, url, payee, created_at, updated_at) VALUES
+    ('s_ind', 'u_ind', 'approved', NULL, 'individual|GB|Alice Maker', 1, 1),
+    ('s_ind_pipe', 'u_ind_biz', 'review', NULL, 'individual|KR|Kim|Min', 1, 1),
+    ('s_co_rev', 'u_co', 'review', 'https://didit.example/rev', 'company|GB|Acme Ltd', 1, 1),
+    ('s_co_start', 'u_co', 'started', 'https://didit.example/start', 'company|GB|Acme Ltd', 2, 2)`);
+  preSql.exec(`INSERT INTO wise_requirements (currency, body, fetched_at) VALUES ('KRW', '[]', 1)`);
+  preSql.exec(`INSERT INTO payout_changes (id, owner_id, project_id, by_user, kind, payload, summary, status, created_at, expires_at) VALUES
+    ('pc_prof_co', 'u_co', 'g1', 'u_fin', 'profile', '{"legal_name":"Acme Ltd","entity":"company","country":"GB","tax_form":"W-8BEN-E","currency":"GBP"}', 'co', 'pending', 1, 9999999999999),
+    ('pc_prof_ok', 'u_ind', 'g1', 'u_fin', 'profile', '{"legal_name":"Alice M","entity":"individual","country":"GB","tax_form":"W-8BEN","currency":"GBP"}', 'ind', 'pending', 1, 9999999999999),
+    ('pc_acct_biz', 'u_ind_biz', 'g1', 'u_fin', 'account', '{"r":{"id":"r_chg_biz","type":"south_korean_paygate_business","currency":"KRW"},"type":"south_korean_paygate_business","holder":"Kim Min","currency":"KRW"}', 'biz', 'pending', 1, 9999999999999),
+    ('pc_acct_sc', 'u_ind', 'g1', 'u_fin', 'account', '{"r":{"id":"r_chg_sc","type":"sort_code","currency":"GBP"},"type":"sort_code","holder":"Alice Maker","currency":"GBP"}', 'sc', 'applying', 1, 9999999999999),
+    ('pc_acct_co', 'u_co', 'g1', 'u_fin', 'account', '{"r":{"id":"r_chg_co","type":"sort_code","currency":"GBP"},"type":"sort_code","holder":"Acme Ltd","currency":"GBP"}', 'coacct', 'pending', 1, 9999999999999)`);
+
+  for (const f of allMigs.filter((x) => x >= '0145_')) preSql.exec(readFileSync(new URL(f, dir), 'utf8'));
+
+  assert.deepEqual(preSql.prepare('PRAGMA integrity_check').all().map((r) => r.integrity_check), ['ok']);
+  assert.deepEqual(preSql.prepare('PRAGMA foreign_key_check').all(), []);
+  assert.ok(!preSql.prepare('PRAGMA table_info(payout_profiles)').all().some((c) => c.name === 'entity'));
+
+  // u_co deleted; u_ind kept intact; u_ind_biz kept with business recipient unbound
+  assert.deepEqual(preSql.prepare('SELECT user_id FROM payout_profiles ORDER BY user_id').all().map((r) => r.user_id), ['u_ind', 'u_ind_biz']);
+  const pInd = preSql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_ind'").get();
+  assert.equal(pInd.wise_recipient_id, 'r_ind_ok');
+  const pBiz = preSql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_ind_biz'").get();
+  assert.deepEqual(
+    [pBiz.wise_recipient_id, pBiz.recipient_currency, pBiz.recipient_type, pBiz.recipient_summary, pBiz.recipient_verified_at, pBiz.verification_status],
+    [null, null, null, null, null, null],
+  );
+
+  // Orphaned company and unbound business payout_recipients are stamped replaced_at and cleanly retired
+  const rcpts = Object.fromEntries(preSql.prepare('SELECT id, replaced_at, deactivated_at FROM payout_recipients').all().map((r) => [r.id, r]));
+  assert.equal(rcpts.r_ind_ok.replaced_at, null);
+  assert.ok(rcpts.r_ind_biz.replaced_at > 0);
+  assert.ok(rcpts.r_co.replaced_at > 0);
+  const deactivated = [];
+  const stmt = (q, args = []) => ({
+    bind: (...a) => stmt(q, a),
+    first: async () => preSql.prepare(q).get(...args) ?? null,
+    all: async () => ({ results: preSql.prepare(q).all(...args) }),
+    run: async () => { const r = preSql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
+  });
+  const retiredCount = await P.retireRecipients({ DB: { prepare: (q) => stmt(q) } }, { deactivateRecipient: async (id) => { deactivated.push(id); } });
+  assert.equal(retiredCount, 2);
+  assert.deepEqual(deactivated.sort(), ['r_co', 'r_ind_biz']);
+
+  // identity_checks: individual| stripped (preserving pipe in name), company|% open checks abandoned & url cleared
+  assert.equal(preSql.prepare("SELECT payee FROM identity_checks WHERE session_id = 's_ind'").get().payee, 'GB|Alice Maker');
+  assert.equal(preSql.prepare("SELECT payee FROM identity_checks WHERE session_id = 's_ind_pipe'").get().payee, 'KR|Kim|Min');
+  for (const sid of ['s_co_rev', 's_co_start']) {
+    const row = preSql.prepare('SELECT status, url, reason FROM identity_checks WHERE session_id = ?').get(sid);
+    assert.equal(row.status, 'abandoned');
+    assert.equal(row.url, null);
+    assert.match(row.reason, /individual/i);
+  }
+
+  // wise_requirements purged; all open kind='account' changes and company/W-8BEN-E profile changes voided
+  assert.equal(preSql.prepare('SELECT COUNT(*) AS n FROM wise_requirements').get().n, 0);
+  const statuses = Object.fromEntries(preSql.prepare('SELECT id, status, recipient_retired_at FROM payout_changes').all().map((r) => [r.id, r]));
+  assert.equal(statuses.pc_prof_co.status, 'void');
+  assert.equal(statuses.pc_prof_ok.status, 'pending');
+  assert.equal(statuses.pc_acct_biz.status, 'void');
+  assert.equal(statuses.pc_acct_biz.recipient_retired_at, null);
+  assert.equal(statuses.pc_acct_sc.status, 'void');
+  assert.equal(statuses.pc_acct_co.status, 'void');
+});
+
+test('prototype pollution resistance: nest() and payoutRequirements() reject __proto__/constructor/prototype and empty dot segments with zero Object.prototype mutation', async () => {
+  const nested = nest({
+    '__proto__.polluted_nest': 'YES',
+    'constructor.prototype.polluted_ctor': 'YES',
+    'CONSTRUCTOR.PROTOTYPE.polluted_upper': 'YES',
+    'a.__proto__.polluted_mid': 'YES',
+    'a..b': 'empty_mid',
+    '.leading': 'empty_lead',
+    'trailing.': 'empty_trail',
+    '': 'empty',
+    'address.city': 'London',
+    bankCode: '001',
+  });
+  assert.equal(({}).polluted_nest, undefined);
+  assert.equal(({}).polluted_ctor, undefined);
+  assert.equal(({}).polluted_upper, undefined);
+  assert.equal(({}).polluted_mid, undefined);
+  assert.deepEqual(nested, { address: { city: 'London' }, bankCode: '001' });
+
+  // End-to-end through payoutRequirements -> cleanDetails -> live wise().requirements() -> nest()
+  const env = world();
+  await fixture(env, 'GBP');
+  const sentBodies = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url), method = init.method || 'GET', body = init.body ? JSON.parse(String(init.body)) : null;
+    sentBodies.push({ method, path: new URL(u).pathname, body });
+    if (u.includes('/quotes') && !u.endsWith('/account-requirements')) {
+      return new Response(JSON.stringify({ id: 'q_proto_1', sourceCurrency: 'GBP', targetCurrency: 'GBP', rate: 1, expirationTime: new Date(Date.now() + 600000).toISOString(), paymentOptions: [{ payIn: 'BALANCE', payOut: 'BANK_TRANSFER', sourceAmount: 100.2, targetAmount: 100, fee: { total: 0.2 }, disabled: false }] }), { status: 200 });
+    }
+    if (u.endsWith('/account-requirements')) {
+      return new Response(JSON.stringify([{ type: 'sort_code', title: 'Local', fields: [{ name: 'Sort code', group: [{ key: 'sortCode', type: 'text', required: true }] }] }]), { status: 200 });
+    }
+    throw new Error(`unexpected fetch ${method} ${u}`);
+  };
+  try {
+    const liveApi = wiseClient({ WISE_API_BASE: 'https://api.wise-sandbox.com', WISE_API_TOKEN: 'tok', WISE_PROFILE_ID: '12345' });
+    await P.payoutRequirements(env, S, 'u_maker', {
+      type: 'sort_code',
+      details: {
+        '__proto__.polluted_via_payoutRequirements': 'YES',
+        'constructor.prototype.polluted_via_ctor': 'YES',
+        'legalType.': 'PRIVATE',
+        'legalType.x': 'PRIVATE',
+        'a..b': 'drop',
+        sortCode: '040004',
+      },
+    }, liveApi);
+    assert.equal(({}).polluted_via_payoutRequirements, undefined);
+    assert.equal(({}).polluted_via_ctor, undefined);
+    const reqPost = sentBodies.find((c) => c.method === 'POST' && c.path.endsWith('/account-requirements'));
+    assert.deepEqual(reqPost.body.details, { sortCode: '040004', legalType: 'PRIVATE' });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('live wise() enforces business-type and flat/dotted/nested/padded legalType guards before any HTTP call (parity with mockWise)', async () => {
+  let fetchCalls = 0;
+  const wireBodies = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    fetchCalls++;
+    const body = init.body ? JSON.parse(String(init.body)) : null;
+    wireBodies.push({ path: new URL(String(url)).pathname, body });
+    if (String(url).endsWith('/account-requirements')) {
+      return new Response(JSON.stringify([{ type: 'south_korean_paygate', title: 'Bank', fields: [] }]), { status: 200 });
+    }
+    if (String(url).endsWith('/v1/accounts')) {
+      return new Response(JSON.stringify({ id: 77701, currency: body.currency, type: body.type, country: 'KR', confirmations: { outcomes: [] } }), { status: 200 });
+    }
+    if (String(url).includes('/v2/accounts/77701')) {
+      return new Response(JSON.stringify({ details: { hashedByLooseHashAlgorithm: 'h_77701' } }), { status: 200 });
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  try {
+    const liveApi = wiseClient({ WISE_API_BASE: 'https://api.wise-sandbox.com', WISE_API_TOKEN: 'tok', WISE_PROFILE_ID: '12345' });
+    for (const bizType of ['south_korean_paygate_business', 'chinese_local_business', 'BUSINESS_WIRE']) {
+      await assert.rejects(liveApi.requirements('q1', { type: bizType, holder: 'Kim', details: { bankCode: '001' } }), (e) => e.status === 400 && e.code === 'wise_error');
+      await assert.rejects(liveApi.createRecipient({ currency: 'KRW', type: bizType, holder: 'Kim', details: { bankCode: '001' } }), (e) => e.status === 400 && e.code === 'wise_error');
+    }
+    for (const badDetails of [
+      { legalType: 'BUSINESS', bankCode: '001' },
+      { 'details.legalType': 'BUSINESS', bankCode: '001' },
+      { details: { legalType: 'BUSINESS' }, bankCode: '001' },
+      { items: [{ legalType: 'BUSINESS' }], bankCode: '001' },
+      { ' legalType ': 'BUSINESS', bankCode: '001' },
+      { 'legalType.x': 'BUSINESS', bankCode: '001' },
+      { 'legalType.': 'BUSINESS', bankCode: '001' },
+      { legalType: 'PRIVATE', 'details.legalType': 'BUSINESS', bankCode: '001' },
+      { legalType: { value: 'BUSINESS' }, bankCode: '001' },
+    ]) {
+      await assert.rejects(liveApi.requirements('q1', { type: 'south_korean_paygate', holder: 'Kim', details: badDetails }), (e) => e.status === 400 && e.code === 'wise_fields');
+      await assert.rejects(liveApi.createRecipient({ currency: 'KRW', type: 'south_korean_paygate', holder: 'Kim', details: badDetails }), (e) => e.status === 400 && e.code === 'wise_fields');
+    }
+    assert.equal(fetchCalls, 0, 'zero HTTP calls made for any business type or non-PRIVATE legalType');
+
+    // Valid call with redundant dotted/nested PRIVATE legalType strips nested copies and sends only top-level legalType=PRIVATE
+    await liveApi.createRecipient({ currency: 'KRW', type: 'south_korean_paygate', holder: 'Kim', details: { 'details.legalType': 'PRIVATE', details: { legalType: 'PRIVATE' }, bankCode: '001' } });
+    const createBody = wireBodies.find((b) => b.path === '/v1/accounts')?.body;
+    assert.equal(createBody.details.legalType, 'PRIVATE');
+    assert.equal(createBody.details.details?.legalType, undefined);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('stale cache sanitization drops non-PRIVATE types not named *business*, input hardening rejects padded/dotted legalType & non-string type, and applyRecipient/recipientBlock lock down business routes', async () => {
+  const env = world(), wise = mockWise(true);
+  await fixture(env, 'KRW');
+  const krOpen = { ...S, payout_recipient_currencies: 'GBP,KRW' };
+
+  // Seed stale cache with corporate_only_route (values=['BUSINESS']) and corporate_only_raw (valuesAllowed=['business'])
+  env.DB.sql.prepare('INSERT OR REPLACE INTO wise_requirements (currency, body, fetched_at) VALUES (?, ?, ?)').run(
+    'KRW',
+    JSON.stringify([
+      { type: 'south_korean_paygate', title: 'Local', fields: [{ key: 'legalType', name: 'Type', type: 'radio', required: true, refresh: false, values: [{ key: 'PRIVATE', name: 'Person' }, { key: 'BUSINESS', name: 'Business' }] }, { key: 'bankCode', name: 'Bank', type: 'text', required: true, refresh: false }] },
+      { type: 'corporate_only_route', title: 'Corporate', fields: [{ key: 'legalType', name: 'Type', type: 'radio', required: true, refresh: false, values: [{ key: 'BUSINESS', name: 'Business' }] }, { key: 'accountNumber', name: 'Account', type: 'text', required: true, refresh: false }] },
+      { type: 'corporate_only_raw', title: 'Corporate Raw', fields: [{ key: 'LegalType', name: 'Type', type: 'radio', required: true, refresh: false, valuesAllowed: [{ key: 'business', name: 'Business' }] }, { key: 'accountNumber', name: 'Account', type: 'text', required: true, refresh: false }] },
+    ]),
+    Date.now(),
+  );
+  let wiseCalls = 0;
+  const spy = {
+    ...wise,
+    quote: (...a) => { wiseCalls++; return wise.quote(...a); },
+    requirements: (...a) => { wiseCalls++; return wise.requirements(...a); },
+    createRecipient: (...a) => { wiseCalls++; return wise.createRecipient(...a); },
+    transferRequirements: (...a) => { wiseCalls++; return wise.transferRequirements(...a); },
+  };
+
+  const cached = await P.payoutRequirements(env, krOpen, 'u_maker', null, spy);
+  assert.equal(wiseCalls, 0);
+  assert.deepEqual(cached.types.map((t) => t.type), ['south_korean_paygate']);
+  assert.deepEqual(cached.types[0].fields.map((f) => f.key), ['bankCode']);
+
+  // Input hardening: padded key, dotted legalType.* keys, and non-string current.type fail closed with 0 Wise calls
+  for (const badBody of [
+    { type: 'south_korean_paygate', details: { ' legalType ': 'BUSINESS', bankCode: '001' } },
+    { type: 'south_korean_paygate', details: { 'legalType.': 'BUSINESS', bankCode: '001' } },
+    { type: 'south_korean_paygate', details: { 'legalType.x': 'BUSINESS', bankCode: '001' } },
+    { type: ['south_korean_paygate_business'], details: {} },
+  ]) {
+    await assert.rejects(P.payoutRequirements(env, krOpen, 'u_maker', badBody, spy), (e) => e.status === 400 && e.code === 'personal_account_only', JSON.stringify(badBody));
+  }
+  await assert.rejects(P.payoutRequirements(env, krOpen, 'u_maker', { type: 123, details: {} }, spy), (e) => e.status === 400 && e.code === 'bad_request');
+  for (const badDetails of [
+    { ' legalType ': 'BUSINESS', bankCode: '001', accountNumber: '12345678' },
+    { 'legalType.': 'BUSINESS', bankCode: '001', accountNumber: '12345678' },
+    { 'legalType.x': 'BUSINESS', bankCode: '001', accountNumber: '12345678' },
+  ]) {
+    await assert.rejects(P.prepareRecipient(env, krOpen, 'u_maker', { type: 'south_korean_paygate', details: badDetails }, spy), (e) => e.status === 400 && e.code === 'personal_account_only');
+  }
+  assert.equal(wiseCalls, 0, 'zero Wise calls for all malformed/hardened inputs');
+
+  // Empty/missing current.type ({} and { type: '' }) still performs initial GET
+  const emptyObj = await P.payoutRequirements(env, krOpen, 'u_maker', {}, wise);
+  assert.deepEqual(emptyObj.types.map((t) => t.type), ['south_korean_paygate']);
+  const emptyStr = await P.payoutRequirements(env, krOpen, 'u_maker', { type: '' }, wise);
+  assert.deepEqual(emptyStr.types.map((t) => t.type), ['south_korean_paygate']);
+
+  // Direct applyRecipient lockdown: rejects business types (prep.type or prep.r.type) and disallowed routes before Wise/DB write
+  const basePrep = { r: { id: '888001', currency: 'KRW', type: 'south_korean_paygate_business', country: 'KR', verifications: [] }, type: 'south_korean_paygate_business', last4: '4321', holder: 'Sandbox Test Creator', currency: 'KRW', quoteId: 'q1', at: Date.now() };
+  await assert.rejects(P.applyRecipient(env, krOpen, 'u_maker', basePrep, spy), (e) => e.status === 400 && e.code === 'personal_account_only');
+  await assert.rejects(P.applyRecipient(env, krOpen, 'u_maker', { ...basePrep, type: 'chinese_local_business', r: { ...basePrep.r, type: 'chinese_local_business' } }, spy), (e) => e.status === 400 && e.code === 'personal_account_only');
+  await assert.rejects(P.applyRecipient(env, krOpen, 'u_maker', { ...basePrep, type: 'south_korean_paygate', r: { ...basePrep.r, type: 'south_korean_paygate_business' } }, spy), (e) => e.status === 400 && e.code === 'personal_account_only');
+  await assert.rejects(P.applyRecipient(env, krOpen, 'u_maker', { ...basePrep, type: 'email', r: { ...basePrep.r, type: 'email' } }, spy), (e) => e.status === 409 && e.code === 'payout_route_unsupported');
+  await assert.rejects(P.applyRecipient(env, krOpen, 'u_maker', { ...basePrep, type: 'chinese_wechatpay', r: { ...basePrep.r, type: 'chinese_wechatpay' } }, spy), (e) => e.status === 409 && e.code === 'payout_route_unsupported');
+  assert.equal(wiseCalls, 0);
+  assert.equal(prof(env).wise_recipient_id, null);
+
+  // recipientBlock: even if a profile somehow already carries a business recipient_type, requestPayout refuses with recipient_invalid
+  await sell(env, { priceCents: 20000 });
+  clear(env);
+  env.DB.sql.exec("UPDATE payout_profiles SET wise_recipient_id = '777111', recipient_currency = 'KRW', recipient_type = 'south_korean_paygate_business', recipient_summary = 'biz', recipient_verified_at = 1, recipient_usable_at = 0, verification_status = 'passed' WHERE user_id = 'u_maker'");
+  await assert.rejects(P.requestPayout(env, krOpen, 'u_maker', 10000, spy), (e) => e.status === 409 && e.code === 'recipient_invalid');
+});
+
+

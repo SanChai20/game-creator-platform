@@ -422,7 +422,7 @@ test('a paid game goes live only once its creator has a tax form on record (sanc
   w.DB.sql.exec("UPDATE projects SET price_cents = 499"); w.p.price_cents = 499;
   let g = await gate(w);
   assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'seller_setup_required');
-  w.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, submitted_at, updated_at) VALUES ('u1', 'Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 1, 1)");
+  w.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, submitted_at, updated_at) VALUES ('u1', 'Maker', 'GB', 'W-8BEN', 'GBP', 1, 1)");
   g = await gate(w, 'restore');
   assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'tax_form_required', 'putting it back online is checked too');
   w.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tf_1', tier2_status = 'required'");

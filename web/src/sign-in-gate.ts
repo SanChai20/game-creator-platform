@@ -16,7 +16,7 @@ export function needsSignIn(site: GateSite, rawPath: string, search = '', guestP
   const path = rawPath.replace(/\/+$/, '') || '/';
   if (site === 'admin') return !ADMIN_PUBLIC.test(path);
   if (site === 'creator') {
-    return path === '/' || path === '/create' || path === '/license' || path === '/workbench' || path === '/account'
+    return path === '/license' || path === '/workbench' || path === '/account'
       || path === '/console' || path.startsWith('/console/') || path === '/team' || path.startsWith('/team/');
   }
   if (PLAY_PRIVATE.has(path)) return true;

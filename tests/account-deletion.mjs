@@ -159,7 +159,7 @@ test('deleteAccount invokes PlayClock.purge(), cleans security/safety/trials/blo
 
 test('GET/POST /api/safety/emergency verifies HMAC, keeps GET read-only, and locks payouts + alerts admins on POST', async () => {
   const env = world();
-  env.DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES ('u1', 'Ann One', 'individual', 'GB', 'W-8BEN', 'GBP', 'v1', 1, 1, 1)").run();
+  env.DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES ('u1', 'Ann One', 'GB', 'W-8BEN', 'GBP', 'v1', 1, 1, 1)").run();
   env.DB.sql.prepare("INSERT INTO safety_checks (id, user_id, created_at, status) VALUES ('sc_em1', 'u1', ?, 'pending')").run(T);
   env.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, site) VALUES ('sess_1', 'u1', ?, ?, 'app')").run(T, T + DAY);
 
