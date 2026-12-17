@@ -10,6 +10,7 @@ import { type Env, type Project } from './env';
 import { undeployGame } from './deploy';
 import { logEvent } from './projects';
 import { journal } from './earnings';
+import { clawbackProjectJamAwards, holdProjectJamAwards } from './jam-prizes';
 import { CURRENCY } from './money';
 import { now } from './util';
 
@@ -85,12 +86,15 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
     if (p.status === 'live') await takeOffline(env, p, actor, `Taken offline until fixed (${why})`.slice(0, 300));
   }
   const effectiveSince = (await env.DB.prepare('SELECT removal_refund_since FROM projects WHERE id = ?').bind(p.id).first<{ removal_refund_since: number | null }>())?.removal_refund_since ?? since;
-  // Until the hold has run, the game's sales count towards no withdrawal (takedown_held_at is NULL, src/payouts.ts
-  // CLEARED); a hold that fails here is run again by the scheduled job (review v1 P1-19).
+  // Until the hold has run, the game's sales and jam prizes count towards no withdrawal (takedown_held_at is NULL,
+  // src/payouts.ts CLEARED / PRIZE_HELD); a hold or clawback that fails here is run again by finishTakedownHolds.
   const held = await hold(p.owner_id, p.id, `takedown: ${category}`);
+  const jamAwards = v.severity === 'serious'
+    ? await clawbackProjectJamAwards(env, p.id, why, at)
+    : await holdProjectJamAwards(env, p.id, at);
   await env.DB.prepare('UPDATE projects SET takedown_held_at = ? WHERE id = ? AND takedown_at = ?').bind(now(), p.id, at).run();
   await logEvent(env, p.id, v.severity === 'serious' ? 'removed' : 'offline', `${why}; purchases since ${new Date(effectiveSince).toISOString().slice(0, 10)} refunded`.slice(0, 300), null, actor);
-  return { category, severity: v.severity, refunded_from: effectiveSince, held, removed: v.severity === 'serious' };
+  return { category, severity: v.severity, refunded_from: effectiveSince, held, removed: v.severity === 'serious', jam_awards: jamAwards };
 }
 
 /**

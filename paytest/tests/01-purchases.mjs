@@ -109,11 +109,12 @@ check(S, 'A13 the genuine test-mode event for that payment records the sale, not
 const FEE_WAITING = "processing_cents IS NULL AND settlement_issue IS NULL AND currency = 'gbp' AND provider = 'stripe' AND payment_intent IS NOT NULL AND (created_at > ?1 OR fee_released_at IS NOT NULL) AND fee_attempts < 20 AND created_at < ?2";
 const older = (await sql(`SELECT (SELECT COUNT(*) FROM purchases WHERE duplicate = 0 AND ${FEE_WAITING}) + (SELECT COUNT(*) FROM skill_purchases WHERE ${FEE_WAITING}) AS n`, [Date.now() - 30 * 86400000, p.created_at]))[0].n;
 const runsNeeded = Math.ceil((older + 1) / 50);
+const jobErr = (r) => (r?.last_error && (!r.last_ok_at || (r.last_error_at || 0) >= r.last_ok_at) ? r.last_error : null);
 let jr = null, runs = 0;
-for (let i = 0; i < Math.max(6, runsNeeded + 1); i++) { jr = (await t('POST', 'job', { job: 'processing fees' })).json; runs++; p = await purchaseOf(a.order.id); if (p.processing_cents != null || jr.run?.last_error) break; }
+for (let i = 0; i < Math.max(6, runsNeeded + 1); i++) { jr = (await t('POST', 'job', { job: 'processing fees' })).json; runs++; p = await purchaseOf(a.order.id); if (p.processing_cents != null || jobErr(jr.run)) break; }
 check(S, `A14b (F5) oldest first, 50 a run: with ${older} older sales waiting for their fee, the new sale is reached within ${runsNeeded} run(s)`, p.processing_cents != null && runs <= runsNeeded, { older_waiting: older, runs, runs_allowed: runsNeeded, last_run: jr.result });
 const bt = await stripe('GET', '/payment_intents/' + a.pi, { 'expand[0]': 'latest_charge.balance_transaction' });
-check(S, 'A14 the "processing fees" job records Stripe\'s fee, the card fingerprint and the Radar level', !jr.run?.last_error && p.processing_cents === bt.latest_charge?.balance_transaction?.fee && p.processing_cents > 0 && !!p.card_fp && p.radar_level === 'normal', { job: jr.result, processing_cents: p.processing_cents, stripe_fee: bt.latest_charge?.balance_transaction?.fee, card_fp: !!p.card_fp, radar: p.radar_level });
+check(S, 'A14 the "processing fees" job records Stripe\'s fee, the card fingerprint and the Radar level', !jobErr(jr.run) && p.processing_cents === bt.latest_charge?.balance_transaction?.fee && p.processing_cents > 0 && !!p.card_fp && p.radar_level === 'normal', { job: jr.result, processing_cents: p.processing_cents, stripe_fee: bt.latest_charge?.balance_transaction?.fee, card_fp: !!p.card_fp, radar: p.radar_level, run_err: jobErr(jr.run) });
 const j14 = await journalOf(p.id);
 check(S, 'A14 the fee is booked as a provider expense and the journal still balances', sum(j14, 'amount') === 0 && j14.some((x) => x.account === 'provider_expense' && x.amount === p.processing_cents), j14.map((x) => `${x.kind}/${x.account}:${x.amount}`).join(' '));
 

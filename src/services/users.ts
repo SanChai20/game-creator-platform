@@ -165,8 +165,15 @@ export async function getUserAccountMembershipFlags(
   env: Env,
   user: User,
   normEmailFn: (e: string) => string,
-): Promise<{ makes_games: boolean; team: boolean; earnings_access: boolean }> {
-  const [own, team, earnings_access] = await Promise.all([
+): Promise<{
+  makes_games: boolean;
+  team: boolean;
+  earnings_access: boolean;
+  has_earnings: boolean;
+  has_jam_pass: boolean;
+}> {
+  const t = now();
+  const [own, team, earnings_access, hasPass] = await Promise.all([
     user.creator || user.creator_licensed
       ? null
       : env.DB.prepare("SELECT 1 FROM projects WHERE owner_id = ? AND status != 'removed' LIMIT 1")
@@ -176,14 +183,30 @@ export async function getUserAccountMembershipFlags(
       `SELECT 1 FROM project_members m JOIN projects p ON p.id = m.project_id WHERE m.user_id = ? AND p.status != 'removed'
        UNION ALL SELECT 1 FROM project_invites WHERE email = ? AND status = 'pending' AND expires_at > ? LIMIT 1`,
     )
-      .bind(user.id, normEmailFn(user.email), now())
+      .bind(user.id, normEmailFn(user.email), t)
       .first(),
     hasEarningsAccess(env, user),
+    user.creator
+      ? null
+      : env.DB.prepare(
+          `SELECT 1 FROM jam_publish_passes p
+           WHERE p.user_id = ?1 AND (
+             (p.status IN ('issued', 'bound') AND p.expires_at > ?2)
+             OR (p.status = 'consumed' AND EXISTS (
+               SELECT 1 FROM jams j WHERE j.id = p.jam_id AND j.featured = 1 AND j.status = 'active' AND j.results_status != 'frozen'
+             ))
+           )
+           LIMIT 1`,
+        )
+          .bind(user.id, t)
+          .first(),
   ]);
   return {
-    makes_games: !!user.creator || !!user.creator_licensed || !!own,
+    makes_games: !!user.creator || !!user.creator_licensed || !!own || !!hasPass,
     team: !!team,
     earnings_access,
+    has_earnings: earnings_access,
+    has_jam_pass: !!hasPass,
   };
 }
 

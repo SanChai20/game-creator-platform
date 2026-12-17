@@ -93,7 +93,7 @@ test('commission: a free skill lowers the game cut to 8%; a sold skill keeps 15%
 
 async function world() {
   const DB = d1(), env = { DB };
-  DB.sql.exec(`INSERT INTO users (id, email, name, pw_hash, created_at) VALUES ('u_maker', 'm@x', 'Maker', '', 0), ('u_buyer', 'b@x', 'Buyer', '', 0), ('u_other', 'o@x', 'Other', '', 0);
+  DB.sql.exec(`INSERT INTO users (id, email, name, pw_hash, creator, creator_plan, created_at) VALUES ('u_maker', 'm@x', 'Maker', '', 1, 'lifetime', 0), ('u_buyer', 'b@x', 'Buyer', '', 0, NULL, 0), ('u_other', 'o@x', 'Other', '', 0, NULL, 0);
     INSERT INTO projects (id, owner_id, slug, title, status, price_cents, live_version, preview_version, next_version, open_implementation, skill_price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'bloom', 'Bloom', 'live', 1000, 2, 3, 4, 1, 1500, 0, 0);
     INSERT INTO versions (project_id, n, note, manifest, file_count, bytes, files, status, stage, created_at) VALUES ('g1', 2, '', '{}', 1, 1, '[]', 'verified', '', 0), ('g1', 3, '', '{}', 1, 1, '[]', 'verified', '', 0);`);
   return env;

@@ -39,6 +39,8 @@ export interface WiseRecipient { id: string; currency: string; type: string; cou
 export interface WiseTransferField { key: string; required: boolean; maxLength?: number; refresh?: boolean; values?: { key: string; name: string }[] }
 /** The reference on every payout transfer: short enough for the strictest route (ACH allows 10 characters). */
 export const TRANSFER_REFERENCE = 'HearthCade';
+/** The payout pool a Wise transfer pays from: game/skill royalties or an official contest cash prize (never mixed). */
+export type WisePayoutKind = 'royalty' | 'prize';
 export interface WiseTransfer { id: string; status: string; customerTransactionId?: string; targetValue?: number; targetCurrency?: string }
 /** Wise's answer to a funding call (POST /v3/profiles/{profileId}/transfers/{transferId}/payments): COMPLETED, CREATED (a
  *  payment exists and is being processed: not a refusal) or REJECTED with an errorCode. */
@@ -60,7 +62,7 @@ export interface WiseApi {
    *  when it carried one): needed before Wise pays a recipient whose outcome has requiresCustomerAcceptance (F10). */
   acceptConfirmation(id: string, quoteId?: string | null): Promise<void>;
   /** idempotent on customerTransactionId: a retry with the same id returns the transfer already made */
-  createTransfer(a: { recipientId: string; quoteId: string; customerTransactionId: string; reference: string; details?: Record<string, string> }): Promise<WiseTransfer>;
+  createTransfer(a: { recipientId: string; quoteId: string; customerTransactionId: string; reference: string; details?: Record<string, string>; payoutKind?: WisePayoutKind; prizePurpose?: string | null }): Promise<WiseTransfer>;
   fund(transferId: string): Promise<FundResult>;
   /** The transfer-specific requirements for this quote and recipient (POST /v1/transfer-requirements): which details a
    *  transfer must carry on this route (a transfer purpose, a source of funds) and the reference's maximum length. */
@@ -267,13 +269,42 @@ export const PURPOSE_ACCEPTED = [
 const norm = (x: string) => String(x || '').trim().toLowerCase().replace(/[\s.\-/]+/g, '_');
 /** Wise's documented key prefixes for a transfer purpose and a source of funds; what follows is the value itself. */
 const PURPOSE_PREFIXES = ['verification.transfers.purpose.', 'verification.source.of.funds.'];
-/** the accepted answer for one select field, or null: the whole key, the whole key after a known prefix, or the whole
- *  name must be one of PURPOSE_ACCEPTED ("...purpose.financial.services" or "Paying for goods or services" never match) */
-export function pickPurpose(values: { key: string; name: string }[]): { key: string; name: string } | null {
+/** True when a transfer-purpose key or label represents royalties or services (valid for royalty payouts, never allowed for contest prizes). */
+export function isRoyaltyOrServicePurpose(value: string | null | undefined): boolean {
+  const raw = String(value || '').trim();
+  if (!raw) return false;
+  const pre = PURPOSE_PREFIXES.find((x) => raw.toLowerCase().startsWith(x));
+  return [norm(raw), pre ? norm(raw.slice(pre.length)) : null].some((f) => !!f && PURPOSE_ACCEPTED.includes(f));
+}
+/** Enforces that prize transfers carry an explicitly configured, Wise-confirmed non-royalty/non-service purpose. */
+function assertTransferPurpose(a: { details?: Record<string, string>; payoutKind?: WisePayoutKind; prizePurpose?: string | null }): void {
+  if (a.payoutKind !== 'prize') return;
+  const pp = String(a.prizePurpose || '').trim();
+  if (!pp) throw new AppError(409, 'Contest prize transfer purpose is not configured.', 'prize_purpose_required');
+  if (isRoyaltyOrServicePurpose(pp)) throw new AppError(409, 'Contest prizes cannot use a royalties or services transfer purpose.', 'prize_purpose_invalid');
+  for (const [k, v] of Object.entries(a.details || {})) {
+    if (k === 'reference') continue;
+    if (isRoyaltyOrServicePurpose(v)) throw new AppError(409, 'Contest prizes cannot use a royalties or services transfer purpose.', 'prize_purpose_invalid');
+  }
+}
+/** the accepted answer for one select field, or null: for royalties, the whole key, the whole key after a known prefix,
+ *  or the whole name must be one of PURPOSE_ACCEPTED ("...purpose.financial.services" or "Paying for goods or services"
+ *  never match). For prizes, only the explicitly configured Wise-confirmed prizePurpose may match (never royalties/services). */
+export function pickPurpose(values: { key: string; name: string }[], opts?: { payoutKind?: WisePayoutKind; prizePurpose?: string | null }): { key: string; name: string } | null {
   const forms = (v: { key: string; name: string }) => {
     const k = String(v.key || ''), pre = PURPOSE_PREFIXES.find((x) => k.toLowerCase().startsWith(x));
     return [norm(k), pre ? norm(k.slice(pre.length)) : null, norm(v.name)];
   };
+  if (opts?.payoutKind === 'prize') {
+    const wantRaw = String(opts.prizePurpose || '').trim();
+    if (!wantRaw || isRoyaltyOrServicePurpose(wantRaw)) return null;
+    const pre = PURPOSE_PREFIXES.find((x) => wantRaw.toLowerCase().startsWith(x));
+    const wantNorms = new Set([norm(wantRaw), ...(pre ? [norm(wantRaw.slice(pre.length))] : [])]);
+    return values.find((v) => {
+      if (isRoyaltyOrServicePurpose(v.key) || isRoyaltyOrServicePurpose(v.name)) return false;
+      return String(v.key) === wantRaw || forms(v).some((f) => !!f && wantNorms.has(f));
+    }) || null;
+  }
   for (const want of PURPOSE_ACCEPTED) {
     const hit = values.find((v) => forms(v).includes(want));
     if (hit) return hit;
@@ -283,18 +314,21 @@ export function pickPurpose(values: { key: string; name: string }[]): { key: str
 
 /**
  * Wise: always call the transfer requirements before creating a transfer (2026-12-12 review, W3). Fills each required
- * select field from PURPOSE_ACCEPTED and asks again when a field refreshes the requirements (at most 3 rounds). Returns
- * the details to send, the reference's maximum length on this route, and any required field it could not fill.
+ * select field from PURPOSE_ACCEPTED (or, for payoutKind === 'prize', strictly from the configured prizePurpose) and
+ * asks again when a field refreshes the requirements (at most 3 rounds). Returns the details to send, the reference's
+ * maximum length on this route, and any required field it could not fill.
  */
-export async function transferDetails(api: WiseApi, a: { recipientId: string; quoteId: string; reference: string }): Promise<{ details: Record<string, string>; missing: string[]; referenceMax: number | null }> {
+export async function transferDetails(api: WiseApi, a: { recipientId: string; quoteId: string; reference: string; payoutKind?: WisePayoutKind; prizePurpose?: string | null }): Promise<{ details: Record<string, string>; missing: string[]; referenceMax: number | null }> {
   const details: Record<string, string> = { reference: a.reference };
+  const isPrize = a.payoutKind === 'prize';
+  const prizePurpose = String(a.prizePurpose || '').trim();
   let fields: WiseTransferField[] = [];
   for (let round = 0; round < 3; round++) {
     fields = await api.transferRequirements({ recipientId: a.recipientId, quoteId: a.quoteId, details });
     let refresh = false;
     for (const f of fields) {
       if (!f.required || f.key === 'reference' || details[f.key] || !f.values?.length) continue;
-      const pick = pickPurpose(f.values!);
+      const pick = pickPurpose(f.values!, isPrize ? { payoutKind: 'prize', prizePurpose } : undefined);
       if (!pick) continue;
       details[f.key] = pick.key;
       if (f.refresh) refresh = true;
@@ -302,6 +336,9 @@ export async function transferDetails(api: WiseApi, a: { recipientId: string; qu
     if (!refresh) break;
   }
   const missing = fields.filter((f) => f.required && f.key !== 'reference' && !details[f.key]).map((f) => f.key);
+  if (isPrize && (!prizePurpose || isRoyaltyOrServicePurpose(prizePurpose)) && !missing.includes('transferPurpose')) {
+    missing.push('transferPurpose');
+  }
   const ref = fields.find((f) => f.key === 'reference');
   const { reference: _r, ...rest } = details;
   return { details: rest, missing, referenceMax: ref?.maxLength ?? null };
@@ -422,6 +459,7 @@ export function wise(env: Env): WiseApi {
       await call('PATCH', `/v1/accounts/${encodeURIComponent(id)}/confirmations${quoteId ? `?quoteId=${encodeURIComponent(quoteId)}` : ''}`, { acceptedOutcomes: true });
     },
     async createTransfer(a) {
+      assertTransferPurpose(a);
       const r = await call<any>('POST', '/v1/transfers', { targetAccount: Number(a.recipientId), quoteUuid: a.quoteId, customerTransactionId: a.customerTransactionId, details: { ...(a.details || {}), reference: a.reference } });
       // what the transfer delivers is kept (retest 2026-12-14: it was dropped here, so a transfer below what the creator
       // authorised was funded; the in-memory Wise returned it, so the tests did not see it)
@@ -499,7 +537,7 @@ export function wise(env: Env): WiseApi {
 const RATES: Record<string, number> = { GBP: 1, EUR: 1.17, USD: 1.27, CNY: 9.1, JPY: 190, HKD: 9.9 };
 export interface MockWise extends WiseApi {
   cash: number;
-  transfers: Map<string, WiseTransfer & { funded: boolean; quoteId: string; source: number }>;
+  transfers: Map<string, WiseTransfer & { funded: boolean; quoteId: string; source: number; details?: Record<string, string>; payoutKind?: WisePayoutKind }>;
   quotes: Map<string, WiseQuote>;
   /** the next call to this method fails this way (once) */
   failNext: Partial<Record<'quote' | 'createTransfer' | 'fund' | 'getTransfer', 'unknown' | 'error'>>;
@@ -580,11 +618,12 @@ export function mockWise(fresh = false): MockWise {
       m.accepted.push({ id, quoteId: quoteId ?? null });
     },
     async createTransfer(a) {
+      assertTransferPurpose(a);
       for (const t of m.transfers.values()) if (t.customerTransactionId === a.customerTransactionId) return t;   // Wise's idempotency
       const q = m.quotes.get(a.quoteId);
       if (!q) throw new AppError(400, 'Payout service: quote not found', 'wise_error');
       if (q.expiresAt < Date.now()) throw new AppError(400, 'Payout service: quote expired', 'wise_error', 'quote.expired');
-      const t = { id: String(++seq), status: 'incoming_payment_waiting', customerTransactionId: a.customerTransactionId, funded: false, quoteId: q.id, source: q.sourceAmount, targetValue: q.targetAmount, targetCurrency: q.targetCurrency };
+      const t = { id: String(++seq), status: 'incoming_payment_waiting', customerTransactionId: a.customerTransactionId, funded: false, quoteId: q.id, source: q.sourceAmount, targetValue: q.targetAmount, targetCurrency: q.targetCurrency, details: { ...(a.details || {}), reference: a.reference }, payoutKind: a.payoutKind || 'royalty' };
       m.transfers.set(t.id, t);
       if (m.failNext.createTransfer === 'unknown') { delete m.failNext.createTransfer; throw new WiseUnknown('Wise: timeout'); }   // created, answer lost
       return t;

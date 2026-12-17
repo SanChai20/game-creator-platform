@@ -14,6 +14,7 @@ import { fillProcessingFees, fillPaymentFees, runPayouts } from './payouts';
 import { dailyRisk, runRiskQueue } from './risk';
 import { restoreDue } from './copyright';
 import { phaseNotices as jamNotices } from './jams.js';
+import { runJamAwardsTick, runJamJudgeTick } from './jam-prizes';
 import { ensureDaily as ensureDailyChallenge, ensureWeekly as ensureWeeklyChallenge } from './challenges.js';
 import { translateDue as jamTranslateDue } from './jam-i18n.js';
 import { writeChecked } from './ai';
@@ -1144,7 +1145,14 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       await job('risk model', async () => runRiskQueue(env, await getSettings(env)));
       await job('sale risk retry', () => retrySaleRisk(env));
       await job('identity checks', () => refreshStale(env));
-      await job('jams', () => jamNotices(env.DB));
+      // jams: lock entries & revoke unused passes at close, advance auditing/auto-freeze, fulfill awards & expire promos/holds, then send phase notices
+      await job('jams', async () => {
+        const errs: string[] = [];
+        try { await runJamJudgeTick(env); } catch (e) { errs.push(`judge: ${(e as Error).message}`); }
+        try { await runJamAwardsTick(env); } catch (e) { errs.push(`awards: ${(e as Error).message}`); }
+        try { await jamNotices(env.DB); } catch (e) { errs.push(`notices: ${(e as Error).message}`); }
+        if (errs.length) throw new Error(errs.join('; '));
+      });
       await job('copyright restores', () => restoreDue(env));
       await job('blocklist retries', () => drainBlocklistRetries(env));
       await job('sanctions bootstrap', () => bootstrapSanctions(env));
@@ -1180,6 +1188,7 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
         env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(t),
         env.DB.prepare('DELETE FROM sign_in_handoffs WHERE expires_at < ?').bind(t),
         env.DB.prepare('DELETE FROM coupon_holds WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM promo_holds WHERE expires_at < ?').bind(t),
         // which creator's Stripe account a Checkout Session ran on: only needed until it is paid or expires
         env.DB.prepare('DELETE FROM checkout_sessions WHERE created_at < ?').bind(t - 30 * 86400000),
         env.DB.prepare("DELETE FROM plays WHERE kind = 'verify' AND started_at < ?").bind(t - 7 * 86400000),

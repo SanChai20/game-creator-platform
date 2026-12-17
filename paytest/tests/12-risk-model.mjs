@@ -13,8 +13,21 @@ await t('POST', 'unblock', {});   // a refund as fraud below blocks its card; st
 let changedAt = 0;   // the last settings change: an evaluation must run on settings read after it
 const setting = async (patchObj) => { const r = await admin.put('/api/admin/settings', patchObj); if (r.status !== 200) throw new Error('settings: ' + r.text.slice(0, 200)); changedAt = Date.now(); await sleep(16000); };
 const settingNow = async (k) => { const r = (await sql('SELECT value FROM settings WHERE key = ?', [k]))[0]; return r ? JSON.parse(r.value) : undefined; };
-/** Puts a setting back as it was: the stored value, or no row (the default) when there was none. */
-const restore = async (k, v) => { if (v === undefined) { await sql('DELETE FROM settings WHERE key = ?', [k], true); changedAt = Date.now(); await sleep(16000); } else await setting({ [k]: v }); };
+/** Puts settings back as they were: stored values, or no row (the default) when there was none, waiting one cache window. */
+const restoreAll = async (pairs) => {
+  const patch = {};
+  for (const [k, v] of pairs) {
+    if (v === undefined) await sql('DELETE FROM settings WHERE key = ?', [k], true);
+    else patch[k] = v;
+  }
+  if (Object.keys(patch).length) {
+    const r = await admin.put('/api/admin/settings', patch);
+    if (r.status !== 200) throw new Error('settings restore: ' + r.text.slice(0, 200));
+  }
+  changedAt = Date.now();
+  await sleep(16000);
+};
+const restore = (k, v) => restoreAll([[k, v]]);
 const friends = async (a, b) => {
   for (let i = 0; ; i++) {
     try {
@@ -56,9 +69,8 @@ async function evaluate(creatorId, enqueue = true) {
   await waitRiskLeaseFree(changedAt + 16000);
   if (enqueue) await sql("INSERT INTO risk_jobs (creator_id, cause, queued_at) VALUES (?, 'paytest', 0) ON CONFLICT(creator_id) DO UPDATE SET queued_at = 0", [creatorId], true);
   else await sql('UPDATE risk_jobs SET queued_at = 0 WHERE creator_id = ?', [creatorId], true);
-  // a small run (max 2, see /t/job) so the request finishes; a scheduled run holding the queue's lease (up to 5 minutes)
-  // makes ours return at once, and then takes the row itself
-  for (let i = 0; i < 80; i++) { await t('POST', 'job', { job: 'risk model', max: 2 }); if (!(await sql('SELECT 1 FROM risk_jobs WHERE creator_id = ?', [creatorId])).length) return true; await sleep(5000); }
+  // max: 1 evaluates the front-queued creator under test without spending time draining unrelated historical backlog rows
+  for (let i = 0; i < 80; i++) { await t('POST', 'job', { job: 'risk model', max: 1 }); if (!(await sql('SELECT 1 FROM risk_jobs WHERE creator_id = ?', [creatorId])).length) return true; await sleep(5000); }
   note('Risk queue', `the risk queue did not reach ${creatorId} in 80 runs over about 7 minutes`);
   return false;
 }
@@ -115,7 +127,7 @@ try {
   check(S, `RL1 hold mode: the three sales the signal names are held (their credit on hold), the creator's other sale is not (${src('A strong signal in `hold` mode holds the sales it names and nothing else. The creator\'s other earnings keep clearing on time.')})`,
     after.slice(0, 3).every((x) => /risk model: linked_strong/.test(x.risk_hold || '')) && !after[3].risk_hold && l3.every((l) => l[0]?.evidence_hold === 1) && lm[0]?.evidence_hold === 0,
     { held: after.map((x) => x.risk_hold || null), ledger: [...l3.map((l) => l[0]?.evidence_hold), lm[0]?.evidence_hold] });
-} finally { await restore('risk_mode_linked_strong', modeBefore); await restore('risk_model_enabled', enabledBefore); }
+} finally { await restoreAll([['risk_mode_linked_strong', modeBefore], ['risk_model_enabled', enabledBefore]]); }
 const cL = await caseOf(L.id);
 check(S, `RL2 one strong attribution signal and no behaviour signal: L2 Review, not L3, withdrawals not paused (${src('A restriction needs both kinds of evidence.')}; table: "L2 Review | a strong signal")`, cL?.level === 2 && !cL.restricted_at && (await status(L))?.paused === false, cL && { level: cL.level, restricted_at: cL.restricted_at, index: cL.risk_index });
 check(S, `RL3 the risk index orders the queue: one strong family is 35 (${src('The risk index (weak 10, strong 35, conclusive 100 per family) only orders the queue.')})`, cL?.risk_index === 35, cL?.risk_index);
@@ -187,7 +199,7 @@ try {
   check(S, 'RA4 A/B risk_review_sla_hours_appeal 4: the answer is due 4 business hours on (RA1: 120 by default)', ap.status === 200 && ap.json.due >= tC + bh(tC, 4) && ap.json.due <= tD + bh(tD, 4), ap.json);
   r = await action(P1, { action: 'resume' }); await evaluate(P1.id);
   check(S, 'RP3 resumed: back to L0 and not paused', r.status === 200 && (await caseOf(P1.id))?.level === 0 && (await status(P1))?.paused === false, (await caseOf(P1.id))?.level);
-} finally { await restore('risk_review_sla_hours_l3', slaL3); await restore('risk_review_sla_hours_appeal', slaAp); }
+} finally { await restoreAll([['risk_review_sla_hours_l3', slaL3], ['risk_review_sla_hours_appeal', slaAp]]); }
 note(S, 'RP4 a withdrawal of a paused creator waiting as risk_review at the payout run is 08-wise-quotes-funding PF4 (the same reviewer pause, through the real payout run and Wise)');
 // risk_review_sla_hours_l2 A/B on a second linked_strong creator (RL4 had the default 120)
 try {
@@ -309,7 +321,7 @@ try {
   if (!(ratio > 0)) notTestable(S, `RG3 A/B/C warn/alert levels: the platform's ratio of early fraud warnings plus disputes to card payments is ${ratio}% on the test Worker, so no threshold can sit below it`);
   else check(S, `RG3 A/B/C risk_platform_ratio_warn_percent and _alert_percent around the ratio (${ratio}%): above both "ok", warning below it "warn", alert below it "alert" (${src('The owner is emailed at `risk_platform_ratio_warn_percent` and `risk_platform_ratio_alert_percent`.')})`, ratio > 0 && gA?.level === 'ok' && gB?.level === 'warn' && gC?.level === 'alert', { ratio, levels: [gA?.level, gB?.level, gC?.level] });
   note(S, 'RG3 the owner\'s email at warn and alert (once a day, with 20 or more payments) is not recorded anywhere the suite can read');
-} finally { await restore('risk_platform_ratio_warn_percent', warn); await restore('risk_platform_ratio_alert_percent', alert); }
+} finally { await restoreAll([['risk_platform_ratio_warn_percent', warn], ['risk_platform_ratio_alert_percent', alert]]); }
 
 // ======================================================================================================================
 S = 'Not covered';

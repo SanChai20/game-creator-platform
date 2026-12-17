@@ -7,7 +7,10 @@ import { can } from '../../collab-core';
 import { getSettings } from '../../settings';
 import { requireEarningsAccess, requireEarningsAccessById } from '../../license';
 import { CURRENCY, parsePounds } from '../../contracts/commerce';
+import { isLang } from '../../contracts/langs';
+import { pageLang } from '../../consent-text';
 import { checkView, creatorCheck, identityReady, startCheck } from '../../identity';
+import { activateProjectPromo, claimCashAward, switchAwardToFallback } from '../../jam-prizes';
 import { payoutRecordHtml } from '../../payout-record';
 import {
   authorizePayout,
@@ -38,6 +41,7 @@ import {
   getOwnerLedgerSummary,
   getProjectLedgerPage,
   getProjectRevenue,
+  listUserPromos,
   streamOrdersCsv,
 } from '../../services/earnings';
 import { endOtherSessionsForUser } from '../../services/users';
@@ -45,13 +49,65 @@ import { createRouter } from './shared';
 
 const api = createRouter();
 const WISE_QUOTE_PER_MIN = 120;
+const reqLang = (c: Ctx) => {
+  const q = c.req.query('lang');
+  return q && isLang(q) ? q : pageLang(c.req.raw);
+};
 
 api.get('/console/earnings', async (c) => {
   const u = requireUser(c);
   await requireEarningsAccess(c.env, u);
   const summaryOnly = c.req.query('summary') === '1';
   c.header('cache-control', 'private, no-store');
-  return c.json(await getEarningsSummary(c.env, u, summaryOnly));
+  return c.json(await getEarningsSummary(c.env, u, summaryOnly, reqLang(c)));
+});
+
+// Commercial promo vouchers (Phase 1B): list & activate pending_activation vouchers on live paid games.
+const getPromos = async (c: Ctx) => {
+  const u = requireUser(c);
+  const s = await getSettings(c.env);
+  c.header('cache-control', 'private, no-store');
+  return c.json({
+    promos: await listUserPromos(c.env.DB, u.id),
+    enabled: !!(s.jam_commercial_promos_enabled && s.gbp_prices_confirmed),
+  });
+};
+const activatePromo = async (c: Ctx) => {
+  const u = requireUser(c);
+  await rateLimit(c.env, 'promoact:' + u.id, 30, 3600);
+  const promo = await activateProjectPromo(c.env, u.id, String(c.req.param('id') || ''));
+  return c.json({ ok: true, promo });
+};
+api.get('/console/promos', getPromos);
+api.get('/me/promos', getPromos);
+api.post('/console/promos/:id/activate', activatePromo);
+api.post('/me/promos/:id/activate', activatePromo);
+
+// Cash contest award claim & closed-country non-cash fallback (Phase 2): NEVER gated on a creator license.
+api.post('/console/awards/:id/claim', async (c) => {
+  const u = requireUser(c);
+  await requireMfa(c);
+  await rateLimit(c.env, 'awardclaim:' + u.id, 20, 3600);
+  const b = await c.req
+    .json<{ rules_accepted?: unknown; age_18_confirmed?: unknown }>()
+    .catch(() => ({} as { rules_accepted?: unknown; age_18_confirmed?: unknown }));
+  const awardId = c.req.param('id');
+  const res = await claimCashAward(c.env, u.id, awardId, {
+    rulesAccepted: b.rules_accepted === true,
+    age18Confirmed: b.age_18_confirmed === true,
+    mfaVerified: true,
+  });
+  return c.json({ ok: true, award_id: awardId, ...res });
+});
+
+api.post('/console/awards/:id/fallback', async (c) => {
+  const u = requireUser(c);
+  await rateLimit(c.env, 'awardfallback:' + u.id, 20, 3600);
+  const b = await c.req.json<{ country?: unknown }>().catch(() => ({} as { country?: unknown }));
+  const res = await switchAwardToFallback(c.env, u.id, c.req.param('id'), {
+    country: typeof b.country === 'string' ? b.country : undefined,
+  });
+  return c.json({ ok: true, ...res });
 });
 
 api.get('/console/earnings/ledger', async (c) => {
@@ -317,11 +373,19 @@ api.post('/console/payouts', async (c) => {
   await requireConfirmed(c);
   await rateLimit(c.env, 'payoutreq:' + u.id, 10, 3600);
   await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);
-  const b = await c.req.json<{ amount_pence?: unknown; amount?: unknown }>().catch(() => ({} as { amount_pence?: unknown; amount?: unknown }));
+  const b = await c.req
+    .json<{ amount_pence?: unknown; amount?: unknown; payout_kind?: unknown; award_id?: unknown }>()
+    .catch(() => ({} as { amount_pence?: unknown; amount?: unknown; payout_kind?: unknown; award_id?: unknown }));
+  const rawKind = b.payout_kind === undefined || b.payout_kind === null || b.payout_kind === '' ? 'royalty' : String(b.payout_kind);
+  if (rawKind !== 'royalty' && rawKind !== 'prize') {
+    throw new AppError(400, 'Withdrawals must be requested separately for sales earnings or contest prizes.', 'payout_kind_invalid');
+  }
+  const awardId = b.award_id != null && String(b.award_id).trim() ? String(b.award_id).trim() : null;
   const amount = b.amount_pence != null ? Number(b.amount_pence) : parsePounds(b.amount);
   if (amount == null || !Number.isFinite(amount)) throw bad('Enter the amount to withdraw, in pounds.');
-  const quote = await requestPayout(c.env, await getSettings(c.env), u.id, amount);
-  return c.json({ ok: true, quote, ...(await payoutView(c.env, u.id, await getSettings(c.env))) });
+  const s = await getSettings(c.env);
+  const quote = await requestPayout(c.env, s, u.id, amount, undefined, { payoutKind: rawKind, awardId });
+  return c.json({ ok: true, quote, ...(await payoutView(c.env, u.id, s)) });
 });
 
 api.post('/console/payouts/:id/authorize', async (c) => {

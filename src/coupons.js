@@ -41,8 +41,8 @@ async function abuseHashHex(secret, kind, value) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** Prevents delete-recreate coupon/key and ban evasion using deleted_abuse_hashes. */
-async function checkDeletedAbuse(db, uid, t, opts = {}) {
+/** Prevents delete-recreate coupon/key, free jam pass, and ban evasion using deleted_abuse_hashes. */
+export async function checkDeletedAbuse(db, uid, t = now(), opts = {}) {
   if (!uid) return;
   const secret = opts?.secret ?? '';
   const u = await db.prepare('SELECT email FROM users WHERE id = ?').bind(uid).first();

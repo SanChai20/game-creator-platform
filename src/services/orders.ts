@@ -60,11 +60,14 @@ import {
 } from '../license';
 import { followGiveBack, recordGiveBack } from '../give-back';
 import {
+  HOLD_MS as COUPON_HOLD_MS,
+  SLOW_PAY_HOLD_MS,
   countDiscountUse,
   holdFor,
   holdForSlowPayment,
   releaseHold,
 } from '../coupons.js';
+import { MIN_COMMISSION_BPS, maxCashbackImmuneSubsidyPercent } from '../jam-prizes';
 import { giftBlocker, giftDelivered } from '../gifts';
 import { saleStopped } from '../risk';
 import { disputeFees, stripePayoutFailed, stripePayoutPaid } from '../cash';
@@ -483,7 +486,38 @@ export type CheckoutOpts = {
   onSlot?: () => Promise<void>;
 };
 
-const SLOW_PAY_HOLD_MS = 14 * 86400 * 1000;
+const PROMO_HOLD_MS = COUPON_HOLD_MS;
+
+async function holdPromoForSlowPayment(
+  db: D1Database,
+  orderId: string | null | undefined,
+  sessionId: string | null | undefined,
+  t = now(),
+): Promise<void> {
+  if (orderId) {
+    await db
+      .prepare('UPDATE promo_holds SET expires_at = MAX(expires_at, ?1), session_id = COALESCE(?2, session_id) WHERE order_id = ?3')
+      .bind(t + SLOW_PAY_HOLD_MS, sessionId || null, orderId)
+      .run();
+  } else if (sessionId) {
+    await db
+      .prepare('UPDATE promo_holds SET expires_at = MAX(expires_at, ?1) WHERE session_id = ?2')
+      .bind(t + SLOW_PAY_HOLD_MS, sessionId)
+      .run();
+  }
+}
+
+async function releasePromoHold(
+  db: D1Database,
+  orderId: string | null | undefined,
+  sessionId: string | null | undefined,
+): Promise<void> {
+  if (orderId) {
+    await db.prepare('DELETE FROM promo_holds WHERE order_id = ?').bind(orderId).run();
+  } else if (sessionId) {
+    await db.prepare('DELETE FROM promo_holds WHERE session_id = ?').bind(sessionId).run();
+  }
+}
 
 export async function checkout(
   c: Ctx,
@@ -547,19 +581,17 @@ export async function checkout(
       : gift
         ? ('gift' as const)
         : ('game' as const);
-  const bps = commissionBps(settings, saleKind, !!o.open);
+  const baseBps = commissionBps(settings, saleKind, !!o.open);
   const orderId = 'ord_' + rid(20);
   const t0 = now();
-  const discount = metadata.coupon_id
+  const baseDiscount = metadata.coupon_id
     ? { coupon: metadata.coupon_id }
     : metadata.bundle_id
       ? { bundle: metadata.bundle_id }
       : metadata.sale_regular_cents
         ? { sale: true }
         : null;
-  const creatorDiscount = discount ? Math.max(0, (o.listPence ?? amount) - amount) : 0;
-  const subsidy = 0;
-  const sp = split(amount + subsidy, bps);
+  const creatorDiscount = baseDiscount ? Math.max(0, (o.listPence ?? amount) - amount) : 0;
 
   const slot = await acquire(c.env, `checkout:${u.id}:${saleKind}:${metadata.project_id || ''}:${o.beneficiary || u.id}`, 60_000);
   if (!slot) throw new AppError(409, 'Your checkout is already opening. Try again in a moment.', 'checkout_opening');
@@ -571,22 +603,117 @@ export async function checkout(
   }
 
   async function openCheckout() {
-    const prevDiscount = discount ? JSON.stringify({ ...discount, funded_by: 'creator' }) : '';
+    type ActivePromoRow = {
+      id: string;
+      kind: 'commission_bps' | 'subsidy_pool';
+      value_int: number;
+      cap_pence: number;
+      spent_pence: number;
+      starts_at: number;
+      ends_at: number;
+    };
+    let activePromo: ActivePromoRow | null = null;
+    let promoId: string | null = null;
+    let effAmount = amount;
+    let effBps = baseBps;
+    let subsidy = 0;
+    let promoHoldPence = 0;
+    let discountObj: Record<string, unknown> | null = baseDiscount ? { ...baseDiscount, funded_by: 'creator' } : null;
+
+    // Phase 1B commercial promos apply ONLY to direct paid game purchases (never gifts, skills, or licenses) when enabled.
+    if (saleKind === 'game' && settings.jam_commercial_promos_enabled && settings.gbp_prices_confirmed && metadata.project_id) {
+      activePromo = await c.env.DB.prepare(
+        `SELECT id, kind, value_int, cap_pence, spent_pence, starts_at, ends_at
+         FROM project_promos
+         WHERE project_id = ?1 AND kind IN ('commission_bps', 'subsidy_pool')
+           AND status = 'active' AND revoked_at IS NULL AND starts_at <= ?2 AND ends_at > ?2
+         LIMIT 1`,
+      )
+        .bind(metadata.project_id, t0)
+        .first<ActivePromoRow>();
+      if (activePromo) {
+        const otherHeldRow = await c.env.DB.prepare(
+          `SELECT COALESCE(SUM(h.held_pence), 0) AS n
+           FROM promo_holds h LEFT JOIN orders o ON o.id = h.order_id
+           WHERE h.promo_id = ?1 AND h.expires_at > ?2
+             AND NOT (h.user_id = ?3 AND o.status = 'open' AND o.project_id = ?4 AND o.kind = 'game')`,
+        )
+          .bind(activePromo.id, t0, u.id, metadata.project_id)
+          .first<{ n: number }>();
+        const otherHeld = Number(otherHeldRow?.n || 0);
+        if (activePromo.kind === 'commission_bps') {
+          const candBps = Math.max(MIN_COMMISSION_BPS, Math.min(baseBps, Math.round(activePromo.value_int)));
+          if (candBps >= MIN_COMMISSION_BPS && candBps < baseBps) {
+            const saved = Math.max(0, split(amount, baseBps).platform - split(amount, candBps).platform);
+            const fits = activePromo.cap_pence === 0 || activePromo.spent_pence + otherHeld + saved <= activePromo.cap_pence;
+            if (fits) {
+              promoId = activePromo.id;
+              effBps = candBps;
+              promoHoldPence = saved;
+              discountObj = {
+                ...(baseDiscount || {}),
+                promo: activePromo.id,
+                promo_kind: 'commission_bps',
+                base_bps: baseBps,
+                funded_by: 'platform',
+              };
+            }
+          }
+        } else if (activePromo.kind === 'subsidy_pool' && activePromo.cap_pence > 0) {
+          const alreadyPaidSub = await c.env.DB.prepare(
+            "SELECT 1 FROM orders WHERE user_id = ?1 AND promo_id = ?2 AND status = 'paid' AND platform_subsidy_pence > 0 LIMIT 1",
+          )
+            .bind(u.id, activePromo.id)
+            .first();
+          if (!alreadyPaidSub) {
+            const maxPct = maxCashbackImmuneSubsidyPercent(baseBps);
+            const pct = Math.min(Math.max(0, Math.round(activePromo.value_int)), maxPct);
+            const floorPence = Math.max(MIN_CHARGE_PENCE, settings.min_paid_price_cents || 0);
+            const candSub = pct > 0 && amount > floorPence ? Math.min(Math.floor((amount * pct) / 100), amount - floorPence) : 0;
+            if (candSub > 0 && activePromo.spent_pence + otherHeld + candSub <= activePromo.cap_pence) {
+              promoId = activePromo.id;
+              subsidy = candSub;
+              effAmount = amount - candSub;
+              promoHoldPence = candSub;
+              discountObj = {
+                ...(baseDiscount || {}),
+                promo: activePromo.id,
+                promo_kind: 'subsidy_pool',
+                funded_by: 'platform',
+              };
+            }
+          }
+        }
+      }
+    }
+
+    const prevDiscount = discountObj ? JSON.stringify(discountObj) : '';
     const openOrders = (
       await c.env.DB.prepare(
-        `SELECT id, session_id, amount_pence, commission_bps, discount, created_at FROM orders
+        `SELECT id, session_id, amount_pence, commission_bps, discount, promo_id, platform_subsidy_pence, created_at FROM orders
          WHERE user_id = ? AND kind = ? AND COALESCE(project_id, '') = ? AND COALESCE(beneficiary_id, '') = ? AND status = 'open' AND session_id IS NOT NULL AND created_at > ?
          ORDER BY created_at DESC LIMIT 5`,
       )
         .bind(u.id, saleKind, metadata.project_id || '', o.beneficiary || u.id, t0 - SLOW_PAY_HOLD_MS)
-        .all<{ id: string; session_id: string; amount_pence: number; commission_bps: number; discount: string | null; created_at: number }>()
+        .all<{
+          id: string;
+          session_id: string;
+          amount_pence: number;
+          commission_bps: number;
+          discount: string | null;
+          promo_id: string | null;
+          platform_subsidy_pence: number | null;
+          created_at: number;
+        }>()
     ).results;
     const prev =
       openOrders.find(
         (r) =>
-          r.amount_pence === amount &&
-          r.commission_bps === bps &&
+          r.amount_pence === effAmount &&
+          r.commission_bps === effBps &&
           (r.discount || '') === prevDiscount &&
+          (r.promo_id || '') === (promoId || '') &&
+          (r.platform_subsidy_pence || 0) === subsidy &&
           r.created_at > t0 - 23 * 3600000,
       ) || null;
     if (prev && (!o.digitalGoods || consentAt)) {
@@ -598,11 +725,13 @@ export async function checkout(
       ).catch(() => null);
       if (old?.status === 'open' && old.url) {
         if (metadata.coupon_id) await holdFor(c.env.DB, metadata.coupon_id, u.id, prev.session_id).run();
+        if (prev.promo_id) await c.env.DB.prepare('UPDATE promo_holds SET session_id = ? WHERE order_id = ?').bind(prev.session_id, prev.id).run();
         return c.json({ url: old.url, reused: true });
       }
       if (old?.status === 'complete' && old.payment_status === 'unpaid') {
         const prevCoupon = parseJson<{ coupon?: string }>(prev.discount, {}).coupon;
         if (prevCoupon) await holdForSlowPayment(c.env.DB, prevCoupon, u.id, t0, prev.session_id as any);
+        if (prev.promo_id) await holdPromoForSlowPayment(c.env.DB, prev.id, prev.session_id, t0);
         throw new AppError(409, 'Your earlier payment is still being processed. Wait for it to finish before trying again.', 'checkout_unpaid');
       }
       if (old?.status === 'expired') {
@@ -614,6 +743,7 @@ export async function checkout(
             .bind(prevCoupon, u.id, prev.session_id)
             .run();
         }
+        if (prev.promo_id) await releasePromoHold(c.env.DB, prev.id, prev.session_id);
       }
       if (!old) {
         throw new AppError(503, 'Your earlier checkout could not be checked just now. Try again in a moment.', 'checkout_unknown');
@@ -630,6 +760,7 @@ export async function checkout(
       if (sOld?.status === 'complete' && sOld.payment_status === 'unpaid') {
         const ordCoupon = parseJson<{ coupon?: string }>(ord.discount, {}).coupon;
         if (ordCoupon) await holdForSlowPayment(c.env.DB, ordCoupon, u.id, t0, ord.session_id as any);
+        if (ord.promo_id) await holdPromoForSlowPayment(c.env.DB, ord.id, ord.session_id, t0);
         throw new AppError(409, 'Your earlier payment is still being processed. Wait for it to finish before trying again.', 'checkout_unpaid');
       }
       if (sOld?.status === 'expired') {
@@ -641,12 +772,14 @@ export async function checkout(
             .bind(ordCoupon, u.id, ord.session_id)
             .run();
         }
+        if (ord.promo_id) await releasePromoHold(c.env.DB, ord.id, ord.session_id);
       }
     }
 
+    let sp = split(effAmount + subsidy, effBps);
     await c.env.DB.prepare(
-      `INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, discount, creator_discount_pence, platform_subsidy_pence, commission_bps, open_implementation, fee_policy, platform_pence, creator_pence, consent_at, created_at, buyer_ip_hash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, discount, creator_discount_pence, platform_subsidy_pence, commission_bps, open_implementation, fee_policy, platform_pence, creator_pence, consent_at, created_at, buyer_ip_hash, promo_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         orderId,
@@ -657,11 +790,11 @@ export async function checkout(
         platformSale ? null : o.owner || null,
         CURRENCY,
         o.listPence ?? amount,
-        amount,
-        discount ? JSON.stringify({ ...discount, funded_by: 'creator' }) : null,
+        effAmount,
+        discountObj ? JSON.stringify(discountObj) : null,
         creatorDiscount,
         subsidy,
-        bps,
+        effBps,
         o.open ? 1 : 0,
         FEE_POLICY,
         sp.platform,
@@ -669,8 +802,51 @@ export async function checkout(
         consentAt,
         t0,
         await ipHash(c.env, c.req.raw),
+        promoId,
       )
       .run();
+
+    let stripeExpSec: number | undefined = o.closeBy ? checkoutExpiry(o.closeBy, t0) : undefined;
+    if (promoId && activePromo) {
+      const rawCloseBy = Math.min(o.closeBy ?? Infinity, t0 + PROMO_HOLD_MS, activePromo.ends_at);
+      const promoStripeExpSec = checkoutExpiry(rawCloseBy, t0);
+      const promoHoldExp = promoStripeExpSec * 1000 + 5 * 60_000;
+      const holdId = 'ph_' + rid(16);
+      const held = await c.env.DB.prepare(
+        `INSERT INTO promo_holds (id, promo_id, order_id, user_id, held_pence, expires_at, session_id, created_at)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7
+         WHERE EXISTS (
+           SELECT 1 FROM project_promos pr
+           WHERE pr.id = ?2 AND pr.status = 'active' AND pr.revoked_at IS NULL AND pr.starts_at <= ?7 AND pr.ends_at > ?7
+             AND (
+               (pr.kind = 'commission_bps' AND pr.cap_pence = 0)
+               OR (pr.cap_pence > 0 AND pr.spent_pence + COALESCE((SELECT SUM(h.held_pence) FROM promo_holds h WHERE h.promo_id = ?2 AND h.expires_at > ?7), 0) + ?5 <= pr.cap_pence)
+             )
+         )
+         AND (?8 != 'subsidy_pool' OR (
+           NOT EXISTS (SELECT 1 FROM promo_holds uh WHERE uh.promo_id = ?2 AND uh.user_id = ?4 AND uh.expires_at > ?7)
+           AND NOT EXISTS (SELECT 1 FROM orders uo WHERE uo.user_id = ?4 AND uo.promo_id = ?2 AND uo.status = 'paid' AND uo.platform_subsidy_pence > 0)
+         ))`,
+      )
+        .bind(holdId, promoId, orderId, u.id, promoHoldPence, promoHoldExp, t0, activePromo.kind)
+        .run();
+      if (!held.meta.changes) {
+        // Budget exhausted or buyer already holds a subsidized order: fall back cleanly to standard terms on this order
+        promoId = null;
+        effAmount = amount;
+        effBps = baseBps;
+        subsidy = 0;
+        discountObj = baseDiscount ? { ...baseDiscount, funded_by: 'creator' } : null;
+        sp = split(effAmount, effBps);
+        await c.env.DB.prepare(
+          'UPDATE orders SET amount_pence = ?, discount = ?, platform_subsidy_pence = 0, commission_bps = ?, platform_pence = ?, creator_pence = ?, promo_id = NULL WHERE id = ?',
+        )
+          .bind(effAmount, discountObj ? JSON.stringify(discountObj) : null, effBps, sp.platform, sp.creator, orderId)
+          .run();
+      } else {
+        stripeExpSec = promoStripeExpSec;
+      }
+    }
 
     const taxOn = !!settings.stripe_tax_enabled;
     const taxCode = String(
@@ -679,58 +855,66 @@ export async function checkout(
     const meta = {
       ...metadata,
       order_id: orderId,
+      ...(promoId ? { promo_id: promoId } : {}),
       ...(consentAt ? { immediate_access_consent_at: new Date(consentAt).toISOString() } : {}),
     };
-    const session = await stripe<{ id: string; url: string }>(
-      c.env,
-      'POST',
-      '/checkout/sessions',
-      {
-        managed_payments: { enabled: false },
-        locale: CHECKOUT_LOCALE[lang],
-        mode: 'payment',
-        integration_identifier: 'hearthcade_checkout_kqzvmrtd',
-        client_reference_id: u.id,
-        customer_email: u.email,
-        metadata: meta,
-        payment_intent_data: { metadata: meta },
-        line_items: {
-          0: {
-            quantity: 1,
-            price_data: {
-              currency: CURRENCY,
-              unit_amount: amount,
-              ...(taxOn ? { tax_behavior: 'inclusive' } : {}),
-              product_data: {
-                name,
-                description: `Sold by ${OPERATOR.name} on ${brand}`,
-                ...(taxOn && taxCode ? { tax_code: taxCode } : {}),
+    let session: { id: string; url: string };
+    try {
+      session = await stripe<{ id: string; url: string }>(
+        c.env,
+        'POST',
+        '/checkout/sessions',
+        {
+          managed_payments: { enabled: false },
+          locale: CHECKOUT_LOCALE[lang],
+          mode: 'payment',
+          integration_identifier: 'hearthcade_checkout_kqzvmrtd',
+          client_reference_id: u.id,
+          customer_email: u.email,
+          metadata: meta,
+          payment_intent_data: { metadata: meta },
+          line_items: {
+            0: {
+              quantity: 1,
+              price_data: {
+                currency: CURRENCY,
+                unit_amount: effAmount,
+                ...(taxOn ? { tax_behavior: 'inclusive' } : {}),
+                product_data: {
+                  name,
+                  description: `Sold by ${OPERATOR.name} on ${brand}`,
+                  ...(taxOn && taxCode ? { tax_code: taxCode } : {}),
+                },
               },
             },
           },
-        },
-        billing_address_collection: 'required',
-        ...(taxOn ? { automatic_tax: { enabled: true } } : {}),
-        adaptive_pricing: { enabled: true },
-        excluded_payment_method_types: { 0: 'alipay' },
-        custom_text: {
-          submit: {
-            message: sellerNote(lang, {
-              brand,
-              operator: OPERATOR.name,
-              origin,
-              waiver: !!consentAt,
-              skill,
-              giftFor: gift ? o.giftFor : undefined,
-            }),
+          billing_address_collection: 'required',
+          ...(taxOn ? { automatic_tax: { enabled: true } } : {}),
+          adaptive_pricing: { enabled: true },
+          excluded_payment_method_types: { 0: 'alipay' },
+          custom_text: {
+            submit: {
+              message: sellerNote(lang, {
+                brand,
+                operator: OPERATOR.name,
+                origin,
+                waiver: !!consentAt,
+                skill,
+                giftFor: gift ? o.giftFor : undefined,
+              }),
+            },
           },
+          success_url: `${backOrigin}${back}${back.includes('?') ? '&' : '?'}paid={CHECKOUT_SESSION_ID}`,
+          cancel_url: `${backOrigin}${back}`,
+          ...(stripeExpSec ? { expires_at: stripeExpSec } : {}),
         },
-        success_url: `${backOrigin}${back}${back.includes('?') ? '&' : '?'}paid={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${backOrigin}${back}`,
-        ...(o.closeBy ? { expires_at: checkoutExpiry(o.closeBy) } : {}),
-      },
-      { idempotencyKey: orderId },
-    );
+        { idempotencyKey: orderId },
+      );
+    } catch (err) {
+      if (promoId) await releasePromoHold(c.env.DB, orderId, null).catch(() => {});
+      await c.env.DB.prepare("UPDATE orders SET status = 'failed' WHERE id = ? AND status = 'open'").bind(orderId).run().catch(() => {});
+      throw err;
+    }
 
     await c.env.DB.batch([
       c.env.DB.prepare(
@@ -738,6 +922,7 @@ export async function checkout(
       ).bind(session.id, u.id, kind, consentAt, now(), orderId, CURRENCY),
       c.env.DB.prepare('UPDATE orders SET session_id = ? WHERE id = ?').bind(session.id, orderId),
       ...(metadata.coupon_id ? [holdFor(c.env.DB, metadata.coupon_id, u.id, session.id)] : []),
+      ...(promoId ? [c.env.DB.prepare('UPDATE promo_holds SET session_id = ? WHERE order_id = ?').bind(session.id, orderId)] : []),
     ]);
     return c.json({ url: session.url });
   }
@@ -941,6 +1126,7 @@ export async function blockedRefund(
     if (session?.metadata?.coupon_id && session?.metadata?.user_id) {
       await releaseHold(env.DB, session.metadata.coupon_id, session.metadata.user_id, session.id);
     }
+    await releasePromoHold(env.DB, orderId, session?.id || null);
   }
   const pd = session?.presentment_details;
   const own = String(session?.currency || 'gbp').toLowerCase();
@@ -1093,13 +1279,13 @@ export async function applySession(env: Env, session: any, replayPending = true)
 
 async function recordSession(env: Env, session: any): Promise<string> {
   if (!session || session.payment_status !== 'paid') {
-    if (
-      session?.status === 'complete' &&
-      session?.payment_status === 'unpaid' &&
-      session?.metadata?.coupon_id &&
-      session?.metadata?.user_id
-    ) {
-      await holdForSlowPayment(env.DB, session.metadata.coupon_id, session.metadata.user_id, undefined, session.id);
+    if (session?.status === 'complete' && session?.payment_status === 'unpaid') {
+      if (session?.metadata?.coupon_id && session?.metadata?.user_id) {
+        await holdForSlowPayment(env.DB, session.metadata.coupon_id, session.metadata.user_id, undefined, session.id);
+      }
+      if (session?.metadata?.promo_id || session?.metadata?.order_id) {
+        await holdPromoForSlowPayment(env.DB, session?.metadata?.order_id || null, session.id);
+      }
     }
     return 'unpaid';
   }
@@ -1197,6 +1383,7 @@ async function recordSession(env: Env, session: any): Promise<string> {
     } catch (e) {
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'game';
+      await releasePromoHold(env.DB, sale.orderId, session.id);
       const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
       await env.DB.batch([
         env.DB.prepare(
@@ -1381,13 +1568,13 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
   const o = event.data?.object;
   const piOf = (x: any): string | null => (typeof x === 'string' ? x : x?.id) || null;
   if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
-    if (
-      event.type === 'checkout.session.completed' &&
-      o?.payment_status === 'unpaid' &&
-      o?.metadata?.coupon_id &&
-      o?.metadata?.user_id
-    ) {
-      await holdForSlowPayment(env.DB, o.metadata.coupon_id, o.metadata.user_id, undefined, o.id);
+    if (event.type === 'checkout.session.completed' && o?.payment_status === 'unpaid') {
+      if (o?.metadata?.coupon_id && o?.metadata?.user_id) {
+        await holdForSlowPayment(env.DB, o.metadata.coupon_id, o.metadata.user_id, undefined, o.id);
+      }
+      if (o?.metadata?.promo_id || o?.metadata?.order_id) {
+        await holdPromoForSlowPayment(env.DB, o?.metadata?.order_id ? String(o.metadata.order_id) : null, o?.id ? String(o.id) : null);
+      }
     }
     await applySession(env, o);
   } else if (event.type === 'checkout.session.async_payment_failed' || event.type === 'checkout.session.expired') {
@@ -1401,6 +1588,7 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
     if (o?.metadata?.coupon_id && o?.metadata?.user_id) {
       await releaseHold(env.DB, o.metadata.coupon_id, o.metadata.user_id, o.id);
     }
+    await releasePromoHold(env.DB, orderId, o?.id ? String(o.id) : null);
   } else if (event.type === 'charge.refunded' && o?.payment_intent) {
     const pi = piOf(o.payment_intent)!;
     await syncPayment(env, pi);

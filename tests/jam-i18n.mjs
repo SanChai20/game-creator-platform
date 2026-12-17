@@ -27,7 +27,7 @@ function world() {
   q(`INSERT INTO projects (id, owner_id, slug, title, status, live_version, published_at, created_at, updated_at) VALUES ('g2', 'u_c2', 'g2', 'G2', 'live', 1, ?, ?, ?)`, T + H, T + H, T + H);
   return { db, q };
 }
-const zhJam = { title: '冬季创作节', theme: '冰冻', description: '奖品：前 100 名获得徽章。', starts_at: T, ends_at: T + 2 * D, voting_ends_at: T + 4 * D, criteria: ['Fun', '画面'], lang: 'zh' };
+const zhJam = { title: '冬季创作节', theme: '冰冻', description: '奖品：前 100 名获得徽章。', starts_at: T, ends_at: T + 2 * D, voting_ends_at: T + 4 * D, criteria: ['Fun', '画面'], lang: 'zh', non_monetary_pledge: true };
 const enAnswer = JSON.stringify({ title: 'Winter Jam', theme: 'Frozen', description: 'Prizes: badges for the top 100.', criteria: ['Art'] });
 const fake = (answers) => { const calls = []; const ai = async (system, data, check) => { for (const [i, a] of answers.entries()) { calls.push({ system, data, i }); const v = check(a); if (v) return { value: v, model: 'm' + i }; } return null; }; ai.calls = calls; return ai; };
 
@@ -111,10 +111,20 @@ test('notifications carry the title in each language', async () => {
   await translateJam(db, j, fake([enAnswer]), T - D);
   await submit(db, await bySlug(db, j.slug), 'u_c2', await db.prepare("SELECT * FROM projects WHERE id = 'g2'").first(), T + 2 * H);
   assert.equal(await phaseNotices(db, T + 3 * D), 1);
-  const n = JSON.parse((await db.prepare('SELECT data FROM notifications').first()).data);
-  assert.equal(n.jam_title, '冬季创作节');
-  assert.equal(n.jam_titles.zh, '冬季创作节');
-  assert.equal(n.jam_titles.en, 'Winter Jam');
+  // after voting ends but before freeze: auditing emits no notice
+  assert.equal(await phaseNotices(db, T + 4 * D + H), 0);
+  // once frozen (even >48h after voting_ends_at), localized jam_results fires
+  const frozenAt = T + 8 * D;
+  db.sql.prepare("UPDATE jams SET results_status = 'frozen', results_frozen_at = ? WHERE id = ?").run(frozenAt, j.id);
+  assert.equal(await phaseNotices(db, frozenAt + H), 1);
+  const rows = (await db.prepare('SELECT kind, data FROM notifications ORDER BY id').all()).results;
+  assert.deepEqual(rows.map((r) => r.kind), ['jam_voting', 'jam_results']);
+  for (const r of rows) {
+    const n = JSON.parse(r.data);
+    assert.equal(n.jam_title, '冬季创作节');
+    assert.equal(n.jam_titles.zh, '冬季创作节');
+    assert.equal(n.jam_titles.en, 'Winter Jam');
+  }
 });
 
 test('the host reviews: edits stick through automatic translation, show as the host\'s, pass the rules; retranslating drops them', async () => {

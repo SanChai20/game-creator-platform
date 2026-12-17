@@ -91,7 +91,7 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
   let m: RegExpMatchArray | null;
   if (site === 'admin') {
     if (path === '/' || path === '/overview' || path === '/admin' || path === '/admin/overview') return <L from={Admin} to={(x) => <x.AdminSkeleton tab="overview" />} />;
-    if ((m = path.match(/^\/(?:admin\/)?(overview|settings|users|games|money|risk|reports)$/))) return <L from={Admin} to={(x) => <x.AdminSkeleton tab={m![1]} />} />;
+    if ((m = path.match(/^\/(?:admin\/)?(overview|settings|users|games|jams|money|risk|reports|helpdesk)$/))) return <L from={Admin} to={(x) => <x.AdminSkeleton tab={m![1]} />} />;
   }
   if (site === 'creator') {
     if (path === '/device') return null;
@@ -103,12 +103,14 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
     const consolePath = path === '/' || path === '/team' || path === '/projects'
       ? '/console'
       : (m = path.match(/^\/team\/([^/]+)$/)) ? `/console/p/${m[1]}/dev` : path;
-    const noEarnings = !!user && !user.creator && !user.earnings_access;
-    if (noEarnings && /^\/console\/(earnings|messages)$/.test(consolePath)) {
+    const identityReturn = consolePath === '/console/earnings' && typeof location !== 'undefined' && new URLSearchParams(location.search).get('identity') === '1';
+    const hasEarn = !!(user?.creator || user?.earnings_access || user?.has_earnings);
+    const allowEarnings = consolePath === '/console/earnings' && (hasEarn || identityReturn);
+    if (!!user && !hasEarn && !allowEarnings && /^\/console\/(earnings|messages)$/.test(consolePath)) {
       return <L from={License} to={(x) => <x.LicenseSkeleton />} />;
     }
     if (consolePath === '/console') {
-      return <L from={Console} to={(x) => <x.ConsoleSkeleton nag={!!user?.creator && user.two_factor === false} name={user?.name} earningsAccess={!!(user?.creator || user?.earnings_access)} />} />;
+      return <L from={Console} to={(x) => <x.ConsoleSkeleton nag={!!user?.creator && user.two_factor === false} name={user?.name} earningsAccess={hasEarn} />} />;
     }
     if (consolePath === '/console/earnings') return <L from={Earnings} to={(x) => <x.EarningsSkeleton />} />;
     if (consolePath === '/console/messages') return <L from={BuyerInbox} to={(x) => <x.BuyerMessagesSkeleton />} />;

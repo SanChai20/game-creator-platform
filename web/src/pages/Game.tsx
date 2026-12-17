@@ -36,6 +36,7 @@ import { TranslatableText } from '../translate-ui';
 import { ClipSaveDialog, ClipsSection } from '../clip-ui';
 import { ClipRings } from '../clip-uploads';
 import { LevelsSection } from '../level-ui';
+import { JamBadgesList, localizedLabel, type JamBadge } from '../jam-badges';
 import type { ClipTake } from '../player';
 import { canReviewPaidGame, effectivePayPence } from '../../../src/contracts/commerce.ts';
 
@@ -579,6 +580,12 @@ export function Game({ slug }: { slug: string }) {
               ))}
               {meta?.rating && <AgeBadge age={meta.rating.age} />}
               {paid && data.owned && !data.is_owner && <span className="hc-badge" style={{ background: 'rgb(0 0 0 / .22)', color: 'inherit' }}>✓ {t('Owned', '已拥有')}</span>}
+              {((data.jam_badges || g.jam_badges || []) as JamBadge[]).slice(0, 2).map((b) => (
+                <Link key={b.award_id} to={`/jams/${encodeURIComponent(b.jam_slug)}`} className="hc-badge" style={{ background: 'rgb(0 0 0 / .24)', color: 'inherit', textDecoration: 'none' }} title={b.jam_title}>
+                  <Icon kind={b.official ? 'trophy' : 'spark'} size={13} />
+                  <span>{b.rank != null ? `#${b.rank} ` : ''}{localizedLabel(b.label || b.badge_key, b.label_i18n)}</span>
+                </Link>
+              ))}
             </div>
             <h1 className="hc-display" data-long-title={title.length + (title.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length || 0) > 44 || undefined} style={wordFit(title)}>{title}</h1>
             <p>{tagline ? `${tagline} · ${g.author}` : g.author}</p>
@@ -868,6 +875,13 @@ export function Game({ slug }: { slug: string }) {
               {meta && <div><dt>{t('Languages', '语言')}</dt><b><a href="#languages"><LangPill l={meta.languages} /></a></b></div>}
             </dl>
           </div>
+
+          {((data.jam_badges || g.jam_badges || []) as JamBadge[]).length > 0 && (
+            <div className="hc-surface hc-pad hc-col" style={{ gap: 10 }}>
+              <b>{t('Event awards', '活动奖项')}</b>
+              <JamBadgesList badges={(data.jam_badges || g.jam_badges) as JamBadge[]} />
+            </div>
+          )}
 
           {user && (playable || data.refund) && <NearView eager={eagerAll}><MyProgress slug={slug} playing={!!url} /></NearView>}
           {(playable || data.refund) && <NearView eager={eagerAll}><Achievements slug={slug} playing={!!url} /></NearView>}

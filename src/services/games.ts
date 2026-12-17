@@ -38,6 +38,9 @@ import { sessionStartStmt } from '../play-clock';
 import { signPlayToken } from '../runtime/game-worker.js';
 // @ts-ignore plain JS module
 import { publicIds } from '../profiles.js';
+// @ts-ignore plain JS module
+import { badgesForProjects as _badgesForProjects } from '../jams.js';
+import { isLang } from '../contracts/langs';
 import { detectTextLang } from '../text-lang';
 import { isComingSoon } from '../wishlist.js';
 import { supportsLevels } from '../levels.js';
@@ -45,6 +48,12 @@ import { parsePage } from '../paging';
 import { addDays, dayOf, now, parseJson, rid } from '../util';
 import { PLAY_SESSION_S } from '../routes/rt';
 import { pubUser } from './users';
+
+const badgesForProjects = _badgesForProjects as (
+  db: D1Database,
+  projectIds: string[],
+  lang?: string | null,
+) => Promise<Map<string, any[]>>;
 
 export { REPORT_REASONS, takeOffline };
 
@@ -179,7 +188,14 @@ export async function listGames(c: Ctx, o: ListOpts) {
       : pageOf(c, sort, w, order, args, limit, offset),
     c.env.DB.prepare(`SELECT COUNT(*) AS n FROM projects p WHERE ${w}`).bind(...args).first<{ n: number }>(),
   ]);
-  const games = rows.results.map((r) => card(c.get('origin'), r));
+  const lang = c.req.query('lang');
+  const badgeLang = lang && isLang(lang) ? lang : null;
+  const badgeMap = await badgesForProjects(
+    c.env.DB,
+    rows.results.map((r: any) => r.id),
+    badgeLang,
+  );
+  const games = rows.results.map((r: any) => ({ ...card(c.get('origin'), r), jam_badges: badgeMap.get(r.id) || [] }));
   const n = total?.n || 0;
   return { games, total: n, next_offset: offset + games.length < n ? offset + games.length : null };
 }
@@ -248,6 +264,12 @@ export async function homeData(c: Ctx): Promise<Response> {
       .bind(weekAgo, t - ONLINE_WINDOW_MS)
       .first<{ games: number; new_week: number; playing: number; creators: number }>(),
   ]);
+  const pickLang = c.req.query('lang');
+  const pickBadges = await badgesForProjects(
+    c.env.DB,
+    picks.map((r: any) => r.id),
+    pickLang && isLang(pickLang) ? pickLang : null,
+  );
   c.header('cache-control', 'public, max-age=20');
   return c.json({
     stats: {
@@ -257,7 +279,7 @@ export async function homeData(c: Ctx): Promise<Response> {
       creators: stats?.creators || 0,
     },
     shelves: {
-      picks: picks.map((r) => card(c.get('origin'), r)),
+      picks: picks.map((r: any) => ({ ...card(c.get('origin'), r), jam_badges: pickBadges.get(r.id) || [] })),
       trending: trending.games,
       playing: playing.games.filter((g) => g.playing > 0),
       new: fresh.games,

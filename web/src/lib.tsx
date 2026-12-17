@@ -259,8 +259,8 @@ export function Link({ to, className, children, onClick, title, scroll, ref, ...
 // ---- session ----------------------------------------------------------------------------------
 /** A creator license (src/license.ts). `creator` on Me is true only while it is valid. */
 export interface License { active: boolean; plan: 'term' | 'lifetime' | null; until: number | null; since: number | null; expired: boolean }
-/** makes_games: also a creator (a creator license or games of their own). earnings_access: active creator license or prior earnings/payout history. */
-export interface Me { id: string; email: string; name: string; role: string; creator: boolean; license: License; makes_games?: boolean; earnings_access?: boolean; team?: boolean; seller_ready: boolean; two_factor?: boolean; prefs?: { lang: string | null; theme: string | null } }
+/** makes_games: also a creator (a creator license or games of their own). earnings_access: active creator license, prior earnings/payout history, or an official cash prize award. */
+export interface Me { id: string; email: string; name: string; role: string; creator: boolean; license: License; makes_games?: boolean; earnings_access?: boolean; has_earnings?: boolean; has_jam_pass?: boolean; team?: boolean; seller_ready: boolean; two_factor?: boolean; prefs?: { lang: string | null; theme: string | null } }
 export interface Config { settings: Record<string, any>; payments: boolean; mcp_url: string; origin: string; site?: Site; sites?: RuntimeSites }
 export interface AppState { user: Me | null; config: Config; refresh: () => Promise<void>; toast: (msg: string, bad?: boolean) => void }
 export const AppCtx = createContext<AppState>(null as unknown as AppState);
@@ -288,7 +288,8 @@ export function artStyle(seed: string): CSSProperties {
   const a = h % 360, b = (a + 28 + ((h >> 9) % 40)) % 360, x = 18 + ((h >> 4) % 64), y = 22 + ((h >> 13) % 40), cut = 38 + ((h >> 17) % 30), tilt = 100 + ((h >> 21) % 50);
   return { background: `radial-gradient(circle at ${x}% ${y}%, hsl(${a} 95% 88%) 0 11%, transparent 11.4%), linear-gradient(${tilt}deg, hsl(${a} 78% 62%) 0 ${cut}%, hsl(${b} 62% 44%) ${cut}.3% ${cut + 22}%, hsl(${b} 52% 26%) ${cut + 22}.3%)` };
 }
-export interface GameCard { id: string; slug: string; title: string; tagline: string; tags: string[]; cover: string | null; portrait?: string | null; cover_video?: string | null; lang?: string; i18n?: ListingI18n; price_cents: number; sale?: SaleInfo | null; trial_minutes?: number; plays: number; minutes: number; rating: number | null; rating_count: number; author: string; author_id?: string; featured: boolean; published_at: number | null; status: string; playing?: number; age?: number | null; mature?: string[]; pick?: 'featured' | 'trending' | 'rising' | 'new' | 'gem' | 'free' | 'more'; coming_soon?: { release_note: string | null; wishlists?: number } | null }
+export interface GameJamBadge { award_id: string; jam_slug: string; jam_title: string; official: boolean; rank: number | null; badge_key: string; label: string; label_i18n?: Record<string, string> }
+export interface GameCard { id: string; slug: string; title: string; tagline: string; tags: string[]; cover: string | null; portrait?: string | null; cover_video?: string | null; lang?: string; i18n?: ListingI18n; price_cents: number; sale?: SaleInfo | null; trial_minutes?: number; plays: number; minutes: number; rating: number | null; rating_count: number; author: string; author_id?: string; featured: boolean; published_at: number | null; status: string; playing?: number; age?: number | null; mature?: string[]; pick?: 'featured' | 'trending' | 'rising' | 'new' | 'gem' | 'free' | 'more'; coming_soon?: { release_note: string | null; wishlists?: number } | null; jam_badges?: GameJamBadge[] }
 /** How rare a game is as a collectible: earned from ratings and plays (featured games are Legendary). */
 export type Rarity = 'common' | 'rare' | 'epic' | 'legendary';
 export function rarity(g: Pick<GameCard, 'rating' | 'rating_count' | 'plays' | 'featured'>): Rarity {
@@ -473,6 +474,12 @@ export function GameTile({ g: raw, to, fresh }: { g: GameCard; to?: string; fres
           ? <span>{t('★ {r}', '★ {r}', { r: g.rating.toFixed(1) })}</span>
           : <span>{g.coming_soon ? count(g.coming_soon.wishlists || 0, 'wishlist', 'wishlists', '人想玩') : count(g.plays, 'play', 'plays', '次游玩')}</span>}
         {g.coming_soon?.release_note && <span className="release-note">{g.coming_soon.release_note}</span>}
+        {g.jam_badges?.[0] && (
+          <span title={g.jam_badges[0].jam_title}>
+            {g.jam_badges[0].official ? '🏆 ' : '✦ '}
+            {g.jam_badges[0].label_i18n?.[lang] || (lang === 'zh-TW' ? g.jam_badges[0].label_i18n?.zh : undefined) || g.jam_badges[0].label}
+          </span>
+        )}
       </span>
     </Link>
   );

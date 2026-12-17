@@ -80,6 +80,9 @@ import { WishError, addWish, announceIssues, canWish, comingSoonGames, isComingS
 import { declaredFor, rarityOf, unlocksOf, viewOf } from '../../achievements.js';
 // @ts-ignore plain JS module
 import { LibraryError, addToLibrary, libraryCounts, libraryList, libraryState, removeFromLibrary } from '../../library.js';
+// @ts-ignore plain JS module
+import { badgesForProject as _badgesForProject } from '../../jams.js';
+const badgesForProject = _badgesForProject as (db: D1Database, projectId: string, lang?: string | null) => Promise<any[]>;
 import {
   GUEST_COUNTED_PER_DAY,
   PREVIEW_COLS,
@@ -223,7 +226,9 @@ api.get('/games/:slug', async (c) => {
   const trial = st && u ? { ...st, email_confirmed: await emailConfirmed(c.env, u.id) } : st;
   const refund = u && p.price_cents > 0 && u.id !== p.owner_id ? await gameRefundState(c.env, s, u.id, p.id) : null;
   const gift = u && !isGuestId(u.id) ? await gameGiftState(c.env, s, u.id, p) : null;
-  const [v, on, canMod] = await Promise.all([
+  const qLang = c.req.query('lang');
+  const badgeLang = qLang && isLang(qLang) ? qLang : pageLang(c.req.raw);
+  const [v, on, canMod, jamBadges] = await Promise.all([
     p.live_version ? getVersion(c.env, p.id, p.live_version) : null,
     s.play_clock_do
       ? c.env.DB.prepare('SELECT live_players AS n FROM game_online WHERE project_id = ? AND updated_at > ?')
@@ -233,6 +238,7 @@ api.get('/games/:slug', async (c) => {
           .bind(p.id, now() - ONLINE_WINDOW_MS)
           .first<{ n: number }>(),
     canModerateCommunity(c.env, u, p),
+    badgesForProject(c.env.DB, p.id, badgeLang),
   ]);
 
   const gameCard = card(origin, { ...p, playing: on?.n || 0 });
@@ -250,6 +256,7 @@ api.get('/games/:slug', async (c) => {
   return c.json({
     game: {
       ...gameCard,
+      jam_badges: jamBadges,
       description: p.description,
       controls: p.controls,
       listing_i18n: listingLangs(p, ['title', 'tagline', 'description', 'controls'], (k) => media(origin, k)).i18n || {},
@@ -258,6 +265,7 @@ api.get('/games/:slug', async (c) => {
       screenshot: media(origin, v?.screenshot_key || null),
       owner_id: p.owner_id,
     },
+    jam_badges: jamBadges,
     reviews: await withProfiles(c.env.DB, await withReplies(c.env.DB, p.id, reviews.results), u?.id, canMod),
     can_collect: p.status === 'live' && !p.hidden_at,
     board_off: !!(p as any).board_off,

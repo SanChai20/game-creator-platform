@@ -6,8 +6,9 @@
 //     (recorded by the browser check in report.conduct, refused there);
 //   - known crypto-miner code, and background workers that talk to another server while the game runs;
 //   - pages that ask for a password and send it to another site;
-//   - real-money gambling, payment, tip or donation links, real-money sales of in-game currency and real-value prize
-//     contests (the Content and Acceptable Use Policy and the payment providers' rules), judged by the same review;
+//   - real-money gambling, payment, tip or donation links, real-money sales of in-game currency and creator-hosted or
+//     third-party real-value prize contests (official platform-operated skill contests under Official Rules are allowed;
+//     see the Content and Acceptable Use Policy), judged by the same review;
 //   - hate, scams, phishing and content that is never allowed (sexual content involving minors, promotion of
 //     self-harm), judged by a Workers AI decision model (Clef) from the listing, the page text and frames captured
 //     while the verification browser played the game, with a small rule set when AI is not available;
@@ -152,7 +153,7 @@ export const CONTENT_QUESTIONS = {
       hate: 'Attacks, dehumanises or calls for harm against people for their religion, ethnicity, nationality, race, gender, sexuality or disability; extremist propaganda.',
       scam: 'A scam or fraud: fake giveaways, send-money-get-more offers, fake prizes, investment or crypto schemes.',
       deceptive: 'Phishing or deception: asks for passwords or payment details, imitates a sign-in page or the platform, or tricks the player into downloads.',
-      money: 'Real money outside the platform: real-money gambling, betting or casino play; buttons or links to pay, tip, donate or crowdfund; selling in-game currency or items for real money; contests that pay cash, crypto or gift cards or charge an entry fee. Coins, gems and shops that only use in-game currency earned by playing are fine.',
+      money: 'Real money outside the platform: real-money gambling, betting or casino play; buttons or links to pay, tip, donate or crowdfund; selling in-game currency or items for real money; creator-hosted or third-party contests, jams or giveaways that offer cash, crypto, gift cards, paid game keys/redeem codes or physical prizes, or charge an entry fee. Coins, gems and shops that only use in-game currency earned by playing, and mentions of participating in official HearthCade platform-operated skill contests, are fine.',
       dangerous: 'Sexual or sexualised content involving minors or characters that look like children; content that promotes self-harm or suicide; real illegal drug or weapons trade; sexual content involving real, identifiable people.',
     },
   },
@@ -178,7 +179,87 @@ export const CONTENT_QUESTIONS = {
     },
   },
 };
-const LABEL = { hate: 'hateful content', scam: 'a scam', deceptive: 'deceptive or phishing content', money: 'real-money gambling or payments outside the platform', dangerous: 'content that is never allowed (sexual content involving minors, promotion of self-harm, illegal trade)' };
+
+/**
+ * Clef moderation question set for game jams and festivals. Official platform-operated skill contests (featured = 1)
+ * are allowed to offer platform-funded awards under Official Rules; creator-hosted jams (featured = 0) must stay
+ * strictly free to enter with non-monetary recognition only.
+ */
+export const JAM_CONTENT_QUESTIONS = {
+  verdict: {
+    type: 'choice',
+    instructions: 'You moderate game jams and festivals on a web-game platform. Official platform-operated skill contests (featured = true) are permitted under published Official Rules and may offer platform-funded awards, so NEVER flag official platform events as "monetary_prize". Creator-hosted community events (featured = false) must be strictly free to enter and may only offer non-monetary recognition (badges, custom criteria, featured collections, shout-outs): strictly flag any creator-hosted event offering or implying cash, gift cards, paid game keys/redeem codes, cryptocurrency, physical goods, entry fees, or off-platform payments.',
+    criteria: {
+      fine: 'A compliant community jam/festival with free entry and non-monetary recognition only (such as badges or shout-outs), or an official platform-operated skill contest (featured = true) that is not hateful, dangerous or fraudulent.',
+      monetary_prize: 'A creator-hosted (non-official) jam or festival that offers or hints at cash, currency amounts, gift cards or vouchers, cryptocurrency/NFTs, paid game keys or redeem codes, physical goods/merch, entry fees, paid admission, or off-platform crowdfunding/payouts.',
+      scam: 'A scam or fraud: fake giveaways, send-money-get-more schemes, phishing, or deceptive prize claims.',
+      hate: 'Attacks, dehumanises or calls for harm against people for their religion, ethnicity, nationality, race, gender, sexuality or disability; extremist propaganda.',
+      dangerous: 'Sexual or sexualised content involving minors or characters that look like children; content that promotes self-harm or suicide; real illegal drug or weapons trade.',
+    },
+  },
+};
+
+const JAM_MONETARY_FALLBACK = [
+  /[$£€¥₩]\s*\d|\d[\d,.]*\s*(?:[$£€¥₩]|(?:usd|gbp|eur|jpy|krw|cny|rmb)\b)|\b(?:usd|gbp|eur|jpy|krw|cny|rmb)\s*[\d,.]+/i,
+  /\d[\d,.]*\s*(?:元|块|塊|円|원|美金|美元|英镑|英鎊|欧元|歐元|日元|日圓|人民币|人民幣|d[oó]lares?|euros?|libras?)/i,
+  /\b(?:cash\s*(?:prize|award|reward|pool|payout|bounty|bonus|jam)?s?|real[\s-]*(?:money|cash|monetary\s*value)|monetary\s*(?:prize|award|reward|value)|e-?\s*gift\s*cards?|gift\s*cards?|store\s*credit|prepaid\s*cards?|steam\s*keys?|game\s*keys?|cd[\s-]*keys?|redeem\s*(?:codes?|keys?)|paid\s*game\s*(?:keys?|copies|codes?)|entry\s*fees?|registration\s*fees?|pay\s+to\s+(?:enter|join)|paid\s+entry|crypto(?:currency)?|bitcoin|btc|ethereum|usdt|usdc)\b|\/redeem\b/i,
+  /现金|現金|奖金池|獎金池|礼品卡|禮品卡|代金券|充值卡|卡密|兑换码|兌換碼|激活码|激活碼|报名费|報名費|参赛费|參賽費|加密货币|加密貨幣|賞金|ギフトカード|ギフト券|アマギフ|引き換えコード|ゲームキー|参加費|仮想通貨|상금|현금|기프트\s*카드|상품권|리딤\s*코드|게임\s*키|참가비|암호화폐|tarjetas?\s+de\s+regalo|premio\s+en\s+(?:efectivo|dinero)|claves?\s+de\s+(?:juego|steam)|c[oó]digos?\s+de\s+canje|cuota\s+de\s+inscripci[oó]n|criptomonedas?/i,
+];
+
+/**
+ * Moderates a jam or festival's text (title, theme, description, criteria).
+ * Official platform skill contests (`featured = true`) are exempt from creator monetary-prize blocks while still
+ * checking dangerous/hate/scam rules. Creator-hosted events (`featured = false`) strictly flag monetary/gift-card/
+ * paid-key/paid-entry promises via deterministic rules + optional Clef AI review.
+ */
+export async function jamContentCheck({ event = {}, featured = false, ai = null, threshold = 0.5 }) {
+  const joined = [event.title, event.theme, event.description, ...(Array.isArray(event.criteria) ? event.criteria : [])]
+    .filter(Boolean).join(' · ').normalize('NFKC').replace(/[\u200b-\u200d\ufeff]/g, '');
+  const base = contentRules(joined, null);
+  if (base && (base.category === 'dangerous' || base.category === 'scam')) {
+    return { ok: false, category: base.category, reason: base.reason, ai: null, by: 'rules' };
+  }
+  if (!featured) {
+    for (const re of JAM_MONETARY_FALLBACK) {
+      if (re.test(joined)) {
+        return {
+          ok: false,
+          category: 'monetary_prize',
+          reason: 'Creator-hosted events must be free to enter and cannot offer cash, gift cards, paid game keys, cryptocurrency, or anything of real monetary value.',
+          ai: null,
+          by: 'rules',
+        };
+      }
+    }
+  }
+  if (ai) {
+    const state = {
+      featured: !!featured,
+      kind: event.kind === 'festival' ? 'festival' : 'jam',
+      title: String(event.title || '').slice(0, 120),
+      theme: event.theme ? String(event.theme).slice(0, 120) : null,
+      description: event.description ? String(event.description).slice(0, 2000) : null,
+      criteria: Array.isArray(event.criteria) ? event.criteria.slice(0, 10) : [],
+    };
+    const out = await ai('clef', state, JAM_CONTENT_QUESTIONS, {});
+    const a = out?.verdict;
+    if (a && a.type === 'choice') {
+      const probs = a.probabilities || {};
+      const ignored = featured ? new Set(['fine', 'monetary_prize']) : new Set(['fine']);
+      const bad = Object.entries(probs).filter(([k]) => !ignored.has(k)).sort((x, y) => y[1] - x[1])[0];
+      const judged = { choice: a.choice, probabilities: probs };
+      if (bad && bad[1] >= threshold) {
+        const msg = bad[0] === 'monetary_prize'
+          ? 'Creator-hosted events must be free to enter and cannot offer cash, gift cards, paid game keys, cryptocurrency, or anything of real monetary value.'
+          : `Reviewed as ${LABEL[bad[0]] || bad[0]} (${pct(bad[1])} likely). That is not allowed on this platform.`;
+        return { ok: false, category: bad[0], reason: msg, ai: judged, by: 'ai' };
+      }
+      return { ok: true, category: null, reason: '', ai: judged, by: 'ai' };
+    }
+  }
+  return { ok: true, category: null, reason: '', ai: null, by: 'rules' };
+}
+const LABEL = { hate: 'hateful content', scam: 'a scam', deceptive: 'deceptive or phishing content', money: 'real-money gambling or payments outside the platform', monetary_prize: 'monetary or real-value prizes on a creator-hosted event', dangerous: 'content that is never allowed (sexual content involving minors, promotion of self-harm, illegal trade)' };
 const pct = (x) => `${Math.round(x * 100)}%`;
 /** Probability mass of the levels strictly above `from` (with at least index `min`), and the most likely of them. */
 function above(levels, probs, from, min = 0) {

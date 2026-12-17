@@ -78,20 +78,21 @@ export async function allocation(env: Env, s: Settings, userId: string, recipien
   const rows = (await env.DB.prepare(`SELECT l.kind, l.amount_cents AS amount, l.ref, l.available_at, l.created_at, CASE WHEN ${CLEARED} THEN 1 ELSE 0 END AS cleared
       FROM creator_ledger l WHERE l.user_id = ?2 AND l.currency = ?3 ORDER BY l.created_at, l.id`).bind(at, userId, CURRENCY).all<Row>()).results;
   const items = new Map<string, { ref: string; kind: string; created_at: number; earned: number; cleared: number; uncleared: number; available_at: number; past: boolean }>();
-  // a sale and everything booked against it (refund, dispute, restoration) share its ref; a positive adjustment stands alone
-  const heads = new Set(rows.filter((r) => r.ref && (r.kind === 'sale' || r.kind === 'skill_sale' || (r.kind === 'adjustment' && r.amount > 0))).map((r) => r.ref!));
+  // a sale and everything booked against it (refund, dispute, restoration), or a jam prize and its clawback, share one ref; a positive adjustment stands alone
+  const heads = new Set(rows.filter((r) => r.ref && (r.kind === 'sale' || r.kind === 'skill_sale' || r.kind === 'jam_prize' || (r.kind === 'adjustment' && r.amount > 0))).map((r) => r.ref!));
   let pool = 0;
   for (const r of rows) {
     if (!r.ref || !heads.has(r.ref)) { pool += r.amount; continue; }
     let it = items.get(r.ref);
     if (!it) items.set(r.ref, it = { ref: r.ref, kind: r.kind, created_at: r.created_at, earned: 0, cleared: 0, uncleared: 0, available_at: 0, past: true });
-    if (r.kind === 'sale' || r.kind === 'skill_sale') it.kind = r.kind;
+    if (r.kind === 'sale' || r.kind === 'skill_sale' || r.kind === 'jam_prize') it.kind = r.kind;
     it.earned += r.amount;
     if (r.cleared) it.cleared += r.amount; else { it.uncleared += r.amount; it.available_at = Math.max(it.available_at, r.available_at); if (r.available_at > at) it.past = false; }
   }
-  // a held sale's part already withdrawn when the hold began counts as cleared (src/payouts.ts HOLD_FREE), as in balanceOf
+  // a held sale's or held prize's part already withdrawn when the hold began counts as cleared (src/payouts.ts HOLD_FREE), as in balanceOf
   const free = (await env.DB.prepare(`SELECT id, hold_free_pence AS n FROM purchases WHERE owner_id = ?1 AND hold_free_pence > 0 AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%'
-      UNION ALL SELECT id, hold_free_pence FROM skill_purchases WHERE owner_id = ?1 AND hold_free_pence > 0 AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%'`).bind(userId).all<{ id: string; n: number }>()).results;
+      UNION ALL SELECT id, hold_free_pence FROM skill_purchases WHERE owner_id = ?1 AND hold_free_pence > 0 AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%'
+      UNION ALL SELECT id, hold_free_pence FROM jam_awards WHERE user_id = ?1 AND status = 'held' AND hold_free_pence > 0`).bind(userId).all<{ id: string; n: number }>()).results;
   for (const f of free) {
     const it = items.get(f.id);
     if (!it) continue;
@@ -143,7 +144,7 @@ export async function allocation(env: Env, s: Settings, userId: string, recipien
     const a = sales[i];
     if (left[i].uncleared > 0) {
       // still in its review period: due when it ends; past it and still not cleared: under review (refund, dispute, hold)
-      if (it.past) { a.held += left[i].uncleared; a.held_reason = 'sale_review'; } else { a.clearing = left[i].uncleared; a.clearing_due = it.available_at; }
+      if (it.past) { a.held += left[i].uncleared; a.held_reason = it.kind === 'jam_prize' ? 'prize_review' : 'sale_review'; } else { a.clearing = left[i].uncleared; a.clearing_due = it.available_at; }
     }
     if (left[i].cleared > 0) { if (hold) { a.held += left[i].cleared; a.held_reason = a.held_reason || hold; } else a.now = left[i].cleared; }
   });
@@ -311,7 +312,8 @@ export async function settlementRounds(env: Env, s?: Settings, at = now()): Prom
     const pending = !!(await env.DB.prepare(`SELECT 1 FROM purchases WHERE owner_id = ?1 AND status = 'paid' AND dispute_open_at IS NOT NULL
         UNION ALL SELECT 1 FROM skill_purchases WHERE owner_id = ?1 AND status = 'paid' AND dispute_open_at IS NOT NULL
         UNION ALL SELECT 1 FROM stripe_refunds r JOIN purchases p ON p.id = r.purchase_id WHERE p.owner_id = ?1 AND r.status IN ('pending', 'requires_action')
-        UNION ALL SELECT 1 FROM stripe_refunds r JOIN skill_purchases p ON p.id = r.purchase_id WHERE p.owner_id = ?1 AND r.status IN ('pending', 'requires_action') LIMIT 1`).bind(row.user_id).first());
+        UNION ALL SELECT 1 FROM stripe_refunds r JOIN skill_purchases p ON p.id = r.purchase_id WHERE p.owner_id = ?1 AND r.status IN ('pending', 'requires_action')
+        UNION ALL SELECT 1 FROM jam_awards WHERE user_id = ?1 AND status = 'held' LIMIT 1`).bind(row.user_id).first());
     if (!open && bal <= 0 && !pending) {
       const r = await env.DB.prepare("UPDATE final_settlements SET status = 'done', closed_at = ?, link_hash = NULL WHERE id = ? AND status = 'open'").bind(at, row.id).run();
       if (r.meta.changes) out.done++;

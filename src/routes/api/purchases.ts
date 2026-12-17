@@ -7,7 +7,7 @@ import { can, type Action } from '../../collab-core';
 import { logEvent } from '../../projects';
 import { getSettings } from '../../settings';
 import { freeSkillShared, owns } from '../../earnings';
-import { grantLicense, isPlan, licenseView, offerOf, planName } from '../../license';
+import { currentLicense, grantLicense, isPlan, licenseView, offerOf, planName } from '../../license';
 import { atPaidFloor, saleOf } from '../../sales';
 // @ts-ignore plain JS module
 import { bundleDiscount } from '../../bundles.js';
@@ -73,7 +73,10 @@ api.post('/billing/license', async (c) => {
   const s = await getSettings(c.env);
   const b = await c.req.json<{ plan?: string }>().catch(() => ({} as { plan?: string }));
   if (!isPlan(b.plan)) throw bad('Choose a license: "term" or "lifetime".');
-  if (u.creator) throw new AppError(409, 'You already have a valid creator license.', 'already');
+  const lic = await currentLicense(c.env, u.id);
+  if (lic.active && !(lic.plan === 'term' && b.plan === 'lifetime')) {
+    throw new AppError(409, 'You already have a valid creator license.', 'already');
+  }
   const o = offerOf(s, b.plan);
   if (o.cents === 0) {
     await grantLicense(c.env, s, u.id, o.plan, 'admin', `free:${o.plan}:${u.id}:${now()}`, 0);

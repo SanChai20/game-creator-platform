@@ -836,3 +836,49 @@ test('PR-1B: ipHash normalizes IPv6 /128, settings allows 4000 chars for ai_mode
   assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM sessions WHERE user_id = 'maker'").get().n, 0);
   assert.equal(env.DB.sql.prepare("SELECT status FROM safety_checks WHERE id = 'sc_1'").get().status, 'no');
 });
+
+test('jam promos: subsidy_extraction detects crowded-network abuse, gifted subsidized orders, and low-play (< 300s) subsidized orders without false positives on genuine players', () => {
+  // 1) Crowded VPN + low play (< 300s) on subsidized orders -> triggers subsidy_extraction even within 1 hour of purchase
+  const vpnLowPlay = [
+    sale({ payer: 'v1', net: 'vpn_ip', ua: 'ua1', at: T - 3600_000, subsidy: 500, playS: 35 }),
+    sale({ payer: 'v2', net: 'vpn_ip', ua: 'ua2', at: T - 3600_000, subsidy: 500, playS: 40 }),
+    sale({ payer: 'v3', net: 'vpn_ip', ua: 'ua3', at: T - 3600_000, subsidy: 500, playS: 20 }),
+    sale({ payer: 'v4', net: 'vpn_ip', ua: 'ua4', at: T - 3600_000, subsidy: 500, playS: 0 }),
+  ];
+  assert.ok(codes(facts({ sales: vpnLowPlay })).includes('subsidy_extraction'), 'crowded + low play fires subsidy_extraction');
+
+  // 2) Crowded VPN + shared UA even with playS >= 300 -> triggers subsidy_extraction
+  const vpnSharedUa = [
+    sale({ payer: 'u1', net: 'vpn_ua', ua: 'same_bot_ua', at: T - DAY, subsidy: 500, playS: 600 }),
+    sale({ payer: 'u2', net: 'vpn_ua', ua: 'same_bot_ua', at: T - 2 * DAY, subsidy: 500, playS: 600 }),
+    sale({ payer: 'u3', net: 'vpn_ua', ua: 'same_bot_ua', at: T - 3 * DAY, subsidy: 500, playS: 600 }),
+    sale({ payer: 'u4', net: 'vpn_ua', ua: 'same_bot_ua', at: T - 4 * DAY, subsidy: 500, playS: 600 }),
+  ];
+  assert.ok(codes(facts({ sales: vpnSharedUa })).includes('subsidy_extraction'), 'crowded + shared UA fires subsidy_extraction');
+
+  // 3) Gifted subsidized orders (0s play, distinct IPs & cards) -> triggers subsidy_extraction immediately
+  const gifted = many(4, { subsidy: 500, gifted: true, playS: 0, at: T - 3600_000 });
+  assert.ok(codes(facts({ sales: gifted })).includes('subsidy_extraction'), 'gifted subsidized orders fire subsidy_extraction');
+
+  // 4) Low-play (< 300s) subsidized game orders across distinct IPs/cards, 25h-old accounts, 35s play (Report §2.2.5) -> triggers subsidy_extraction
+  const lowPlayWash = many(4, { subsidy: 500, payerAgeH: 25, playS: 35, at: T - DAY });
+  assert.ok(codes(facts({ sales: lowPlayWash })).includes('subsidy_extraction'), 'distinct-IP low-play subsidized orders fire subsidy_extraction');
+
+  // 5) Genuine buyers who played >= 300s OR just bought within < 24h on distinct IPs do NOT trigger subsidy_extraction
+  assert.ok(!codes(facts({ sales: many(4, { subsidy: 500, playS: 300, at: T - DAY }) })).includes('subsidy_extraction'), '300s play does not trigger');
+  assert.ok(!codes(facts({ sales: many(4, { subsidy: 500, playS: 0, at: T - 3600_000 }) })).includes('subsidy_extraction'), 'fresh < 24h non-crowded non-gifted launch buyers do not false-positive');
+});
+
+test('jam prizes: linked_creators_threshold includes jam_prize credits in loadFacts', async () => {
+  const env = await world(1);
+  env.DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('maker2', 'm2@x.test', 'Maker2', '', 'user', 'active', 0)");
+  // Shared payout recipient between maker and maker2
+  env.DB.sql.exec("INSERT INTO payout_recipients (id, user_id, currency, type, country, holder, last4, verification_status, recipient_hash, created_at) VALUES ('rc_1', 'maker', 'GBP', 'sort_code', 'GB', 'M', '1111', 'passed', 'hash_shared', 0), ('rc_2', 'maker2', 'GBP', 'sort_code', 'GB', 'M', '1111', 'passed', 'hash_shared', 0)");
+  // Each creator is below £2,000 alone, but combined jam_prize credits (£1,500 + £1,500 = £3,000) exceed tier2_threshold_cents (£2,000)
+  env.DB.sql.exec("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('maker', 'jam_prize', 150000, 'aw_l1', 'Prize', 0, 0, 'gbp', 'jam_prize:aw_l1'), ('maker2', 'jam_prize', 150000, 'aw_l2', 'Prize', 0, 0, 'gbp', 'jam_prize:aw_l2')");
+  const f = await R.loadFacts(env, 'maker', T);
+  assert.equal(f.earned.maker, 150000);
+  assert.equal(f.earned.maker2, 150000);
+  assert.ok(codes(f, undefined, { ...S, tier2_threshold_cents: 200000 }).includes('linked_creators_threshold'));
+});
+

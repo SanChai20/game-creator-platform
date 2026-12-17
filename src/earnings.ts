@@ -157,14 +157,37 @@ export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<bo
     const reason = await giftDeliveryIneligible(env, a.giftedBy, a.userId, a.projectId);
     if (reason) throw new AppError(409, 'This gift could not be delivered.', 'gift_delivery_ineligible');
   }
+  const ordPromo = a.orderId
+    ? await env.DB.prepare(
+        `SELECT o.promo_id, pr.kind AS promo_kind, o.discount, o.open_implementation, o.kind AS order_kind, o.created_at, o.platform_subsidy_pence
+         FROM orders o LEFT JOIN project_promos pr ON pr.id = o.promo_id WHERE o.id = ?`,
+      ).bind(a.orderId).first<{ promo_id: string | null; promo_kind: string | null; discount: string | null; open_implementation: number | null; order_kind: string | null; created_at: number | null; platform_subsidy_pence: number | null }>()
+    : null;
   const currency = String(a.currency || CURRENCY).toLowerCase(), gbp = currency === CURRENCY;
   const price = Math.max(0, Math.round(a.priceCents)), tax = Math.max(0, Math.min(price, Math.round(a.taxCents || 0)));
-  const subsidy = gbp ? Math.max(0, Math.round(a.subsidyPence || 0)) : 0, base = price - tax + subsidy;
+  const subsidy = gbp ? Math.max(0, Math.round(a.subsidyPence ?? ordPromo?.platform_subsidy_pence ?? 0)) : 0, base = price - tax + subsidy;
   const bps = a.commissionBps ?? commissionBps(s as CommissionSettings, a.item === 'skill' ? 'skill' : a.giftedBy ? 'gift' : 'game', !!a.openImplementation);
   // a record in another currency (a Checkout opened before the switch to GBP) keeps its money as evidence; its creator
   // share is settled by hand under the cutover plan, never relabelled as pence
   const { platform, creator } = gbp ? split(base, bps) : { platform: base, creator: 0 };
   const t = now(), id = (a.item === 'skill' ? 'spur_' : 'pur_') + crypto.randomUUID().replace(/-/g, '').slice(0, 20), until = t + holdMs(s);
+  let promoSpend = 0, nextDiscount: string | null = ordPromo?.discount ?? null;
+  if (gbp && a.orderId && ordPromo?.promo_id) {
+    let disc: Record<string, unknown> = {};
+    try { const parsed = JSON.parse(ordPromo.discount || '{}'); if (parsed && typeof parsed === 'object') disc = parsed; } catch { /* ignore */ }
+    if (ordPromo.promo_kind === 'subsidy_pool') {
+      promoSpend = subsidy;
+      nextDiscount = JSON.stringify({ ...disc, promo_spend_pence: promoSpend });
+    } else if (ordPromo.promo_kind === 'commission_bps') {
+      const saleKind = (ordPromo.order_kind === 'skill' ? 'skill' : ordPromo.order_kind === 'gift' ? 'gift' : a.item === 'skill' ? 'skill' : a.giftedBy ? 'gift' : 'game') as 'game' | 'gift' | 'skill';
+      const openImpl = ordPromo.open_implementation != null ? !!ordPromo.open_implementation : !!a.openImplementation;
+      const baseBps = typeof disc.base_bps === 'number' && Number.isFinite(disc.base_bps)
+        ? Math.round(disc.base_bps)
+        : commissionBps(s as CommissionSettings, saleKind, openImpl, ordPromo.created_at ?? t);
+      promoSpend = Math.max(0, split(base, baseBps).platform - platform);
+      nextDiscount = JSON.stringify({ ...disc, base_bps: baseBps, promo_spend_pence: promoSpend });
+    }
+  }
   const buyerCountry = normalizeCountry(a.buyerCountry);
   const note = `${a.giftedBy && a.item !== 'skill' ? 'Gift sale of' : it.note} ${a.title}`.slice(0, 200);
   const cols = 'id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, processing_cents, provider, provider_ref, payment_intent, status, created_at, currency, order_id, commission_bps, fee_policy, tax_cents, presentment_currency, presentment_amount, buyer_country';
@@ -182,8 +205,15 @@ export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<bo
     // the order keeps what the sale actually was (review v1 P2-02): the tax Stripe charged moves the split, so the
     // commission and creator share quoted when it opened are replaced by the ones booked
     ...(a.orderId ? [gbp
-      ? env.DB.prepare("UPDATE orders SET status = 'paid', paid_at = ?, tax_pence = ?, platform_pence = ?, creator_pence = ?, buyer_country = COALESCE(?, buyer_country) WHERE id = ? AND status = 'open'").bind(t, tax, platform, creator, buyerCountry, a.orderId)
+      ? (ordPromo?.promo_id
+        ? env.DB.prepare("UPDATE orders SET status = 'paid', paid_at = ?, tax_pence = ?, platform_pence = ?, creator_pence = ?, discount = ?, buyer_country = COALESCE(?, buyer_country) WHERE id = ? AND status = 'open'").bind(t, tax, platform, creator, nextDiscount, buyerCountry, a.orderId)
+        : env.DB.prepare("UPDATE orders SET status = 'paid', paid_at = ?, tax_pence = ?, platform_pence = ?, creator_pence = ?, buyer_country = COALESCE(?, buyer_country) WHERE id = ? AND status = 'open'").bind(t, tax, platform, creator, buyerCountry, a.orderId))
       : env.DB.prepare("UPDATE orders SET status = 'paid', paid_at = ?, buyer_country = COALESCE(?, buyer_country) WHERE id = ? AND status = 'open'").bind(t, buyerCountry, a.orderId)] : []),
+    // commit actual post-tax promo spend and release the checkout hold in the same atomic transaction (no spent<=cap CHECK)
+    ...(gbp && a.orderId && ordPromo?.promo_id ? [
+      ...(promoSpend > 0 ? [env.DB.prepare('UPDATE project_promos SET spent_pence = spent_pence + ? WHERE id = ?').bind(promoSpend, ordPromo.promo_id)] : []),
+      env.DB.prepare('DELETE FROM promo_holds WHERE order_id = ?').bind(a.orderId),
+    ] : []),
     // Held in the same transaction as the sale (audit R14/E06): an amount that differs from the order is held for an
     // admin, and every other sale with a creator share waits until its risk check has run, so a check that fails half
     // way never leaves the earnings payable unchecked.
@@ -251,17 +281,57 @@ export async function setProcessingFee(env: Env, item: Item, purchaseId: string,
   return !!upd.meta.changes;
 }
 
-type SaleRow = { id: string; user_id: string; owner_id: string; project_id: string; price_cents: number; fee_cents: number; net_cents: number; tax_cents: number; refunded_cents: number; currency: string; status: string; presentment_currency?: string | null; presentment_amount?: number | null; provider?: string | null; buyer_country?: string | null };
+type SaleRow = { id: string; user_id: string; owner_id: string; project_id: string; price_cents: number; fee_cents: number; net_cents: number; tax_cents: number; refunded_cents: number; currency: string; status: string; order_id?: string | null; commission_bps?: number | null; presentment_currency?: string | null; presentment_amount?: number | null; provider?: string | null; buyer_country?: string | null };
 
 /** What a cumulative refund of `refunded` (of the order's own amount) takes back from each side of the original split. */
-function refundParts(p: SaleRow, refunded: number) {
+function refundParts(p: SaleRow, refunded: number, promoSaved = 0) {
   const charged = p.price_cents, r = Math.min(charged, Math.max(0, refunded));
   // Cumulative and deterministic (v7.3 §5): the creator's part and the tax are rounded down in proportion, a
   // HearthCade-funded discount (the shares add up to more than the buyer paid) is given back in proportion too, and the
   // platform's commission takes the rounding, so a complete refund reverses exactly the original entries.
   const creator = refundShare(p.net_cents, charged, r, 0), tax = refundShare(p.tax_cents || 0, charged, r, 0);
   const subsidy = refundShare(Math.max(0, p.net_cents + p.fee_cents + (p.tax_cents || 0) - p.price_cents), charged, r, 0);
-  return { refunded: r, creator, tax, subsidy, platform: r - creator - tax + subsidy };
+  const saved = refundShare(Math.max(0, promoSaved), charged, r, 0);
+  return { refunded: r, creator, tax, subsidy, saved, platform: r - creator - tax + subsidy };
+}
+
+type SalePromo = { promoId: string; kind: 'subsidy_pool' | 'commission_bps'; savedTotal: number };
+
+async function loadSalePromo(env: Env, p: SaleRow): Promise<SalePromo | null> {
+  if (!p.order_id || p.currency !== CURRENCY) return null;
+  const row = await env.DB.prepare(
+    `SELECT o.promo_id, pr.kind, o.discount, o.open_implementation, o.kind AS order_kind, o.created_at
+     FROM orders o JOIN project_promos pr ON pr.id = o.promo_id WHERE o.id = ? AND o.promo_id IS NOT NULL`,
+  ).bind(p.order_id).first<{ promo_id: string; kind: string; discount: string | null; open_implementation: number | null; order_kind: string | null; created_at: number | null }>();
+  if (!row || (row.kind !== 'subsidy_pool' && row.kind !== 'commission_bps')) return null;
+  if (row.kind === 'subsidy_pool') return { promoId: row.promo_id, kind: 'subsidy_pool', savedTotal: 0 };
+  let disc: Record<string, unknown> = {};
+  try { const parsed = JSON.parse(row.discount || '{}'); if (parsed && typeof parsed === 'object') disc = parsed; } catch { /* ignore */ }
+  if (typeof disc.promo_spend_pence === 'number' && Number.isFinite(disc.promo_spend_pence) && disc.promo_spend_pence >= 0) {
+    return { promoId: row.promo_id, kind: 'commission_bps', savedTotal: Math.round(disc.promo_spend_pence) };
+  }
+  const base = Math.max(0, p.net_cents + p.fee_cents);
+  let baseBps: number;
+  if (typeof disc.base_bps === 'number' && Number.isFinite(disc.base_bps)) {
+    baseBps = Math.round(disc.base_bps);
+  } else {
+    const st = await getSettings(env);
+    const saleKind = (row.order_kind === 'skill' ? 'skill' : row.order_kind === 'gift' ? 'gift' : 'game') as 'game' | 'gift' | 'skill';
+    baseBps = commissionBps(st as CommissionSettings, saleKind, !!row.open_implementation, row.created_at ?? now());
+  }
+  return { promoId: row.promo_id, kind: 'commission_bps', savedTotal: Math.max(0, split(base, baseBps).platform - p.fee_cents) };
+}
+
+function promoDelta(promo: SalePromo | null, from: { subsidy: number; saved: number }, to: { subsidy: number; saved: number }): number {
+  if (!promo) return 0;
+  return promo.kind === 'subsidy_pool' ? to.subsidy - from.subsidy : to.saved - from.saved;
+}
+
+/** Guarded update to project_promos.spent_pence: positive delta rolls back spend on refund (clamped >= 0), negative
+ *  delta restores spend on failed-refund restoration cleanly (no spent_pence <= cap_pence CHECK constraint). */
+function promoRollbackStmt(env: Env, promo: SalePromo | null, delta: number, guard: { sql: string; args: unknown[] }) {
+  if (!promo || delta === 0) return [];
+  return [env.DB.prepare(`UPDATE project_promos SET spent_pence = MAX(0, spent_pence - ?) WHERE id = ? AND ${guard.sql}`).bind(delta, promo.promoId, ...guard.args)];
 }
 
 /** Reverses a purchase (a game or a build skill) after a refund succeeded in full: access goes and what remains of both
@@ -305,14 +375,16 @@ async function reverseOnce(env: Env, item: Item, where: { paymentIntent?: string
   const disputed = status === 'disputed', wonDup = p.status === 'won_duplicate';
   const t = now(), tok = crypto.randomUUID(), guard = { sql: `EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`, args: [p.id, tok] };
   const gbp = p.currency === CURRENCY;
+  const promo = !disputed ? await loadSalePromo(env, p) : null;
   // each event keys its own entries: a full refund happens once per sale, each Stripe dispute once (a sale can be
   // disputed again after a won dispute, and that second dispute takes the shares back again)
   const dref = status === 'disputed' ? String(disputeId || `${p.id}.${tok}`).slice(0, 80) : null;
   const ev = dref ? `dispute:${dref}` : `refund:${tok}`;
   // what is left of each share after earlier partial refunds; a dispute does not change refunded_cents
-  const before = refundParts(p, p.refunded_cents || 0);
-  const full = refundParts(p, p.price_cents);
+  const before = refundParts(p, p.refunded_cents || 0, promo?.savedTotal || 0);
+  const full = refundParts(p, p.price_cents, promo?.savedTotal || 0);
   const rest = { creator: full.creator - before.creator, platform: full.platform - before.platform, tax: full.tax - before.tax, subsidy: full.subsidy - before.subsidy, gross: p.price_cents - before.refunded };
+  const dPromo = promoDelta(promo, before, full);
   // One transaction, guarded on the purchase still being paid: a webhook and an admin refunding at once count it once.
   // A dispute (v7.5 §6) keeps the sale 'paid' and the buyer's access while it is open; its earnings are taken back (held)
   // until it is decided: lost ends access (disputeLost), won gives the earnings back once (disputeWon).
@@ -332,6 +404,7 @@ async function reverseOnce(env: Env, item: Item, where: { paymentIntent?: string
     // (disputeFunds), so the hold is booked against dispute_suspense (risk review v1, P0-02: an inquiry, which never
     // withdraws anything, and a £2 chargeback on a £10 sale took the whole £10 out of clearing)
     ...(gbp && rest.gross > 0 ? journal(env, p.id, ev, [['creator_payable', rest.creator], ['platform_commission', rest.platform], ['tax_payable', rest.tax], ['platform_subsidy', -rest.subsidy], [disputed ? 'dispute_suspense' : 'stripe_clearing', -(rest.creator + rest.platform + rest.tax - rest.subsidy)]], { guard, at: t }) : []),
+    ...promoRollbackStmt(env, promo, dPromo, guard),
     // a chargeback's free copy never counted as a sale (the lost dispute already took the sale off): taking it back
     // leaves the count alone (review 2026-12-15)
     ...(disputed || wonDup || p.provider === 'chargeback_kept' ? [] : [env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)]),
@@ -360,11 +433,15 @@ async function reverseOnce(env: Env, item: Item, where: { paymentIntent?: string
 async function refundDisputed(env: Env, item: Item, p: SaleRow & { dispute_ref?: string | null; dispute_refunded_cents?: number | null }): Promise<boolean> {
   const it = ITEM[item], t = now(), tok = crypto.randomUUID();
   const guard = { sql: `EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`, args: [p.id, tok] };
+  const promo = await loadSalePromo(env, p);
+  const was = p.dispute_refunded_cents ?? (p.refunded_cents || 0);
+  const dPromo = promoDelta(promo, refundParts(p, was, promo?.savedTotal || 0), refundParts(p, p.price_cents, promo?.savedTotal || 0));
   // what the dispute held in suspense (booked as dispute_suspense since P0-02) is what the refunds took from Stripe
   const susp = p.currency === CURRENCY && p.dispute_ref ? -((await env.DB.prepare("SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal WHERE entry = ? AND account = 'dispute_suspense'").bind(`${p.id}:dispute:${p.dispute_ref}`).first<{ n: number }>())?.n || 0) : 0;
   const [upd] = await env.DB.batch([
     env.DB.prepare(`UPDATE ${it.table} SET status = 'refunded', refunded_at = ?, refund_token = ?, refunded_cents = price_cents, dispute_open_at = NULL WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL`).bind(t, tok, p.id),
     ...(susp > 0 ? journal(env, p.id, `dispute_refunded:${p.dispute_ref}:${tok}`, [['dispute_suspense', susp], ['stripe_clearing', -susp]], { guard, at: t }) : []),
+    ...promoRollbackStmt(env, promo, dPromo, guard),
     ...(item === 'game' ? [endAccessStmt(env, p, t, tok)] : []),
     // anything still credited for the sale (there should be nothing) is taken back as for any full refund
     env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country)
@@ -430,6 +507,8 @@ export async function restoreRefund(env: Env, purchaseId: string): Promise<boole
     // Stripe (retest 2026-12-14: £25 was left in dispute_suspense with clearing at 0). Keyed on the refund's token;
     // entries from before the key are found by the dispute alone.
     const moved = disputeHeld ? (await env.DB.prepare('SELECT account, amount FROM finance_journal WHERE entry IN (?, ?)').bind(`${p.id}:dispute_refunded:${p.dispute_ref}:${old}`, `${p.id}:dispute_refunded:${p.dispute_ref}`).all<{ account: string; amount: number }>()).results : [];
+    const promo = await loadSalePromo(env, p);
+    const dPromo = promoDelta(promo, refundParts(p, p.price_cents, promo?.savedTotal || 0), refundParts(p, prior, promo?.savedTotal || 0));
     const guard = { sql: `EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`, args: [p.id, tok] };
     const [upd] = await env.DB.batch([
       env.DB.prepare(`UPDATE ${it.table} SET status = 'paid', refunded_at = NULL, refunded_cents = ?, refund_token = ?, dispute_open_at = ? WHERE id = ? AND status = 'refunded' AND refund_token = ?`).bind(prior, tok, disputeHeld ? t : null, p.id, old),
@@ -438,6 +517,7 @@ export async function restoreRefund(env: Env, purchaseId: string): Promise<boole
         .bind(t, `refund_failed:${old}:${p.id}`, `refund:${old}:${p.id}`, p.id, tok, normalizeCountry(p.buyer_country)),
       ...journal(env, p.id, `refund_failed:${old}`, lines.map((l) => [l.account, -l.amount] as JournalLine), { guard, at: t }),
       ...(moved.length ? journal(env, p.id, `dispute_refund_failed:${old}`, moved.map((l) => [l.account, -l.amount] as JournalLine), { guard, at: t }) : []),
+      ...promoRollbackStmt(env, promo, dPromo, guard),
       env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok),
       env.DB.prepare(`UPDATE orders SET status = ? WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(disputeHeld ? 'disputed' : prior > 0 ? 'partially_refunded' : 'paid', p.id, tok),
     ]);
@@ -487,8 +567,10 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
   const guard = { sql: `EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`, args: [p.id, tok] };
   // refunds that succeeded while the dispute was open were only recorded (partialRefund): their share is taken now
   const was = p.dispute_refunded_cents ?? (p.refunded_cents || 0), is = p.refunded_cents || 0;
-  const a = refundParts(p, was), b = refundParts(p, is);
+  const promo = is !== was ? await loadSalePromo(env, p) : null;
+  const a = refundParts(p, was, promo?.savedTotal || 0), b = refundParts(p, is, promo?.savedTotal || 0);
   const dc = b.creator - a.creator, dp = b.platform - a.platform, dt = b.tax - a.tax, ds = b.subsidy - a.subsidy;
+  const dPromo = promoDelta(promo, a, b);
   const gbpSale = p.currency === CURRENCY, cur = String(p.currency || CURRENCY).toLowerCase();
   const wonLines: JournalLine[] = lines.map((l) => [l.account, -l.amount]);
   if (hasPositiveBt && gbpSale) {
@@ -517,6 +599,7 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
         SELECT ?, ?, ?, ?, ?, MAX(COALESCE((SELECT MAX(available_at) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), 0), ?), ?, ?, ?, COALESCE(?, (SELECT MIN(buyer_country) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS}))) WHERE ${guard.sql}`)
       .bind(p.owner_id, dc > 0 ? 'partial_refund' : 'refund_failed', -dc, p.id, dc > 0 ? 'Partly refunded sale' : 'Refund failed, share restored', p.id, t, t, cur, `partial_refund:${is}:${dref}:${p.id}`, normalizeCountry(p.buyer_country), p.id, ...guard.args)] : []),
     ...(gbpSale && is !== was ? journal(env, p.id, `partial_refund:${is}:${dref}`, [['creator_payable', dc], ['platform_commission', dp], ['tax_payable', dt], ['platform_subsidy', -ds], ['stripe_clearing', -(dc + dp + dt - ds)]], { guard, at: t }) : []),
+    ...promoRollbackStmt(env, promo, dPromo, guard),
     ...(late && !again ? [env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)] : []),
     env.DB.prepare(`UPDATE orders SET status = CASE WHEN ? > 0 THEN 'partially_refunded' ELSE 'paid' END WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(is, p.id, tok),
   ]);
@@ -787,11 +870,14 @@ export async function releaseTakedownHold(env: Env, gameId: string): Promise<num
   return n;
 }
 
-/** What the creator's withdrawals cover of each GBP sale's share, oldest sale first (games and build skills alike, risk
- *  review v1 / audit A-09), from the withdrawals funded and not given back. */
-export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ ref: string; item: Item; left: number; covered: number; offset: number; project_id: string; status: string; risk_hold: string | null; hold_free_pence: number }[]> {
-  const payouts = (await env.DB.prepare("SELECT id, amount_pence, status, returned_pence, net_pence, withholding_pence, funded_at FROM payouts WHERE user_id = ? AND funded_at IS NOT NULL AND status NOT IN ('failed', 'canceled') ORDER BY funded_at, id")
-    .bind(creatorId).all<{ id: string; amount_pence: number; status: string; returned_pence: number | null; net_pence: number; withholding_pence: number; funded_at: number }>()).results;
+export type WithdrawnItem = Item | 'prize';
+
+/** What the creator's withdrawals cover of each GBP sale's or prize's share, oldest first and strictly partitioned by
+ *  payout_kind ('royalty' vs 'prize'): 'prize' withdrawals only consume 'prize' entries (prioritizing exact award_id
+ *  match, then FIFO across cleared prizes), and 'royalty' withdrawals only consume game/skill/adjustment entries. */
+export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ ref: string; item: WithdrawnItem; left: number; covered: number; offset: number; project_id: string; status: string; risk_hold: string | null; hold_free_pence: number }[]> {
+  const payouts = (await env.DB.prepare("SELECT id, amount_pence, status, returned_pence, net_pence, withholding_pence, funded_at, COALESCE(payout_kind, 'royalty') AS payout_kind, award_id FROM payouts WHERE user_id = ? AND funded_at IS NOT NULL AND status NOT IN ('failed', 'canceled') ORDER BY funded_at, id")
+    .bind(creatorId).all<{ id: string; amount_pence: number; status: string; returned_pence: number | null; net_pence: number; withholding_pence: number; funded_at: number; payout_kind: string; award_id: string | null }>()).results;
   const rows = (await env.DB.prepare(`SELECT l.ref, 'game' AS item, SUM(l.amount_cents) AS left_, MIN(l.available_at) AS avail, MIN(l.created_at) AS at, x.project_id, x.status, x.risk_hold, x.settlement_issue, COALESCE(x.hold_free_pence, 0) AS hold_free_pence
       FROM creator_ledger l JOIN purchases x ON x.id = l.ref
       WHERE l.user_id = ?1 AND l.currency = 'gbp' GROUP BY l.ref
@@ -803,8 +889,12 @@ export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ re
       WHERE l.user_id = ?1 AND l.currency = 'gbp' AND l.kind = 'adjustment' AND l.amount_cents > 0
         AND NOT EXISTS (SELECT 1 FROM purchases x WHERE x.id = l.ref)
         AND NOT EXISTS (SELECT 1 FROM skill_purchases x WHERE x.id = l.ref)
-      GROUP BY COALESCE(l.ref, 'adj_' || l.id)`)
-    .bind(creatorId).all<{ ref: string; item: Item | 'adjustment'; left_: number; avail: number; at: number; project_id: string; status: string; risk_hold: string | null; settlement_issue: string | null; hold_free_pence: number }>()).results;
+      GROUP BY COALESCE(l.ref, 'adj_' || l.id)
+    UNION ALL SELECT l.ref, 'prize', SUM(l.amount_cents), MIN(l.available_at), MIN(l.created_at), COALESCE(a.project_id, ''), a.status, CASE WHEN a.status = 'held' THEN 'held' ELSE NULL END, NULL, COALESCE(a.hold_free_pence, 0)
+      FROM creator_ledger l JOIN jam_awards a ON a.id = l.ref
+      WHERE l.user_id = ?1 AND l.currency = 'gbp' AND l.kind IN ('jam_prize', 'jam_prize_clawback')
+      GROUP BY l.ref`)
+    .bind(creatorId).all<{ ref: string; item: WithdrawnItem | 'adjustment'; left_: number; avail: number; at: number; project_id: string; status: string; risk_hold: string | null; settlement_issue: string | null; hold_free_pence: number }>()).results;
   const negRows = (await env.DB.prepare(`SELECT l.id, -l.amount_cents AS amt, l.created_at AS at
       FROM creator_ledger l
       WHERE l.user_id = ?1 AND l.currency = 'gbp' AND l.kind = 'adjustment' AND l.amount_cents < 0
@@ -815,6 +905,8 @@ export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ re
   const items = rows
     .sort((a, b) => a.avail - b.avail || a.at - b.at || (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0))
     .map((r) => ({ ...r, negConsumed: 0, covered: 0 }));
+  const royaltyItems = items.filter((it) => it.item !== 'prize');
+  const prizeItems = items.filter((it) => it.item === 'prize');
 
   const itemCap = (it: typeof items[number]) => {
     if (it.settlement_issue && !it.settlement_issue.startsWith('resolved:')) return 0;
@@ -823,7 +915,7 @@ export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ re
     return pos;
   };
 
-  type Ev = { at: number; kind: 'neg' | 'payout'; kindOrder: number; id: string; amount: number };
+  type Ev = { at: number; kind: 'neg' | 'payout'; kindOrder: number; id: string; amount: number; payoutKind?: 'royalty' | 'prize'; awardId?: string | null };
   const events: Ev[] = [
     ...negRows.filter((r) => r.amt > 0).map((r) => ({ at: r.at, kind: 'neg' as const, kindOrder: 0, id: String(r.id).padStart(12, '0'), amount: r.amt })),
     ...payouts.map((w) => ({
@@ -831,13 +923,15 @@ export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ re
       kind: 'payout' as const,
       kindOrder: 1,
       id: w.id,
+      payoutKind: (w.payout_kind === 'prize' ? 'prize' : 'royalty') as 'royalty' | 'prize',
+      awardId: w.award_id ?? null,
       amount: Math.max(0, w.amount_pence - (w.status === 'returned' ? (w.returned_pence ?? w.net_pence) + w.withholding_pence : 0)),
     })).filter((e) => e.amount > 0),
   ].sort((a, b) => a.at - b.at || a.kindOrder - b.kindOrder || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   const consumeNeg = (at: number, amt: number) => {
     let rem = amt;
-    for (const it of items) {
+    for (const it of royaltyItems) {
       if (rem <= 0) break;
       if (it.avail > at) continue;
       const room = Math.max(0, itemCap(it) - it.covered - it.negConsumed);
@@ -852,10 +946,31 @@ export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ re
   for (const ev of events) {
     if (ev.kind === 'neg') {
       unabsorbedNeg = consumeNeg(ev.at, unabsorbedNeg + ev.amount);
+    } else if (ev.payoutKind === 'prize') {
+      // Strictly partitioned: prize withdrawals ONLY consume cleared 'prize' entries (prioritizing exact award_id).
+      let rem = ev.amount;
+      if (ev.awardId) {
+        const target = prizeItems.find((it) => it.ref === ev.awardId && it.avail <= ev.at);
+        if (target) {
+          const room = Math.max(0, itemCap(target) - target.covered - target.negConsumed);
+          const take = Math.min(rem, room);
+          target.covered += take;
+          rem -= take;
+        }
+      }
+      for (const it of prizeItems) {
+        if (rem <= 0) break;
+        if (it.avail > ev.at) continue;
+        const room = Math.max(0, itemCap(it) - it.covered - it.negConsumed);
+        const take = Math.min(rem, room);
+        it.covered += take;
+        rem -= take;
+      }
     } else {
+      // Strictly partitioned: royalty withdrawals ONLY consume game/skill/adjustment entries.
       if (unabsorbedNeg > 0) unabsorbedNeg = consumeNeg(ev.at, unabsorbedNeg);
       let rem = ev.amount;
-      for (const it of items) {
+      for (const it of royaltyItems) {
         if (rem <= 0) break;
         if (it.avail > ev.at) continue;
         const room = Math.max(0, itemCap(it) - it.covered - it.negConsumed);
@@ -867,18 +982,18 @@ export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ re
   }
 
   return items
-    .filter((it): it is typeof it & { item: Item } => it.item === 'game' || it.item === 'skill')
+    .filter((it): it is typeof it & { item: WithdrawnItem } => it.item === 'game' || it.item === 'skill' || it.item === 'prize')
     .map((it) => ({ ref: it.ref, item: it.item, left: it.left_, covered: it.covered, offset: it.negConsumed, project_id: it.project_id, status: it.status, risk_hold: it.risk_hold, hold_free_pence: it.hold_free_pence }));
 }
 
-/** After a withdrawal came back (risk review v1, P0-04): a held sale counts as paid only for what is still withdrawn
- *  from it, so the money a bank returned stays held with the sale instead of becoming available again. Never raises
- *  a sale's paid part. Returns how many sales changed. */
+/** After a withdrawal came back (risk review v1, P0-04): a held sale or held prize counts as paid only for what is still
+ *  withdrawn from it, so the money a bank returned stays held instead of becoming available again. Never raises a sale's
+ *  or prize's paid part. Returns how many items changed. */
 export async function refreshHoldFree(env: Env, creatorId: string): Promise<number> {
   let n = 0;
   for (const r of await withdrawnBySale(env, creatorId)) {
     if (!(r.hold_free_pence > 0) || r.covered >= r.hold_free_pence) continue;
-    const table = r.item === 'skill' ? 'skill_purchases' : 'purchases';
+    const table = r.item === 'prize' ? 'jam_awards' : r.item === 'skill' ? 'skill_purchases' : 'purchases';
     const u = await env.DB.prepare(`UPDATE ${table} SET hold_free_pence = ? WHERE id = ? AND hold_free_pence = ?`).bind(r.covered, r.ref, r.hold_free_pence).run();
     if (u.meta.changes) n++;
   }
@@ -1101,8 +1216,10 @@ async function partialOnce(env: Env, paymentIntent: string, refundedCents: numbe
       if (!upd.meta.changes) return 'retry';   // another change or a dispute came in between: read again
       return !!upd.meta.changes;
     }
-    const a = refundParts(p, p.refunded_cents || 0), b = refundParts(p, want), t = now(), tok = crypto.randomUUID();
+    const promo = await loadSalePromo(env, p);
+    const a = refundParts(p, p.refunded_cents || 0, promo?.savedTotal || 0), b = refundParts(p, want, promo?.savedTotal || 0), t = now(), tok = crypto.randomUUID();
     const dc = b.creator - a.creator, dp = b.platform - a.platform, dt = b.tax - a.tax, ds = b.subsidy - a.subsidy;
+    const dPromo = promoDelta(promo, a, b);
     const guard = { sql: `EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`, args: [p.id, tok] };
     // Each change of the refunded total is its own event (keyed on the change's token), so a total that goes 0 → 400 → 0
     // → 400 books three changes; the guarded update on the total read lets only one caller make each change.
@@ -1119,6 +1236,7 @@ async function partialOnce(env: Env, paymentIntent: string, refundedCents: numbe
           AND (SELECT COUNT(DISTINCT currency) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})) = 1`)
         .bind(p.owner_id, back ? 'refund_failed' : 'partial_refund', -dc, p.id, back ? 'Refund failed, share restored' : 'Partly refunded sale', p.id, t, t, p.id, String(p.currency || CURRENCY).toLowerCase(), `partial_refund:${key}:${p.id}`, normalizeCountry(p.buyer_country), p.id, ...guard.args, p.id)] : []),
       ...(p.currency === CURRENCY ? journal(env, p.id, `partial_refund:${key}`, [['creator_payable', dc], ['platform_commission', dp], ['tax_payable', dt], ['platform_subsidy', -ds], ['stripe_clearing', -(dc + dp + dt - ds)]], { guard, at: t }) : []),
+      ...promoRollbackStmt(env, promo, dPromo, guard),
       ...(lost ? [] : [env.DB.prepare(`UPDATE orders SET status = 'partially_refunded' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok)]),
     ]);
     if (!upd.meta.changes) return 'retry';   // another change or a dispute came in between: read again

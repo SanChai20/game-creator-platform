@@ -1,6 +1,9 @@
 // Layer 3 HTTP Adapter: Profiles, Jams, Review Replies, Board, Clips, Levels, Collections & Copyright.
 import { AppError, notFound, type Env, type Project, type User } from '../../env';
 import { clientNet, isGuestId, rateLimit, requireUser, type Ctx } from '../../auth';
+import { accessFor } from '../../collab';
+import { can } from '../../collab-core';
+import { undeployGame } from '../../deploy';
 import { getProject } from '../../projects';
 import { isLang } from '../../contracts/langs';
 import { listingLangs } from '../../listing';
@@ -8,6 +11,14 @@ import { pageLang } from '../../consent-text';
 import { writeChecked } from '../../ai';
 import { counterInfo, receiveCounter, receiveNotice, type NoticeInput } from '../../copyright';
 import { parsePage } from '../../paging';
+import { now } from '../../util';
+import {
+  consumePassForSubmission,
+  evaluatePlayerPlayClockBadges,
+  issueFreeEntryPass,
+} from '../../jam-prizes';
+// @ts-ignore plain JS module
+import { CouponError, checkDeletedAbuse } from '../../coupons.js';
 // @ts-ignore plain JS module
 import { ProfileError, access, profileOf, setSettings, settingsOf, showcaseChoices } from '../../profiles.js';
 // @ts-ignore plain JS module
@@ -28,18 +39,31 @@ import {
 import {
   JamError,
   LIMITS as JAM_LIMITS,
+  badgesForJam as _badgesForJam,
+  badgesForProjects as _badgesForProjects,
+  badgesForUser as _badgesForUser,
   bySlug as jamBySlug,
   cancelJam,
   entriesOf,
   entryOptions,
   featuredNow,
+  frozenSnapshotOf,
   hostJam,
+  isOfficialPrizeEvent,
   listJams,
+  prizesOf as _prizesOf,
   publicView,
+  reportJam,
   submit,
+  updateJam,
   vote,
+  warmUpQueue,
   withdraw,
 } from '../../jams.js';
+const prizesOf = _prizesOf as (db: D1Database, jamId: string, lang?: string | null) => Promise<any[]>;
+const badgesForJam = _badgesForJam as (db: D1Database, jamId: string, lang?: string | null) => Promise<any[]>;
+const badgesForProjects = _badgesForProjects as (db: D1Database, projectIds: string[], lang?: string | null) => Promise<Map<string, any[]>>;
+const badgesForUser = _badgesForUser as (db: D1Database, userId: string, lang?: string | null) => Promise<any[]>;
 // @ts-ignore plain JS module
 import {
   CommunityError,
@@ -112,6 +136,11 @@ const profileErr = (e: unknown): never => {
   throw e;
 };
 
+const jamLang = (c: Ctx) => {
+  const q = c.req.query('lang');
+  return q && isLang(q) ? q : pageLang(c.req.raw);
+};
+
 api.get('/players/:id', async (c) => {
   const u = c.get('user');
   const id = c.req.param('id');
@@ -121,12 +150,17 @@ api.get('/players/:id', async (c) => {
   const head = { id: a.user.id, name: a.user.name, joined_at: a.user.created_at, self: a.state === 'self' };
   const rel = u && a.state !== 'self' ? await relation(c.env.DB, u.id, id) : null;
   if (a.state === 'private') return c.json({ ...head, private: true, relation: rel });
-  const pr = (await profileOf(c.env.DB, id, { self: a.state === 'self', lang: c.req.query('lang') || pageLang(c.req.raw) })) as any;
+  const lang = jamLang(c);
+  const [pr, jamBadges] = await Promise.all([
+    profileOf(c.env.DB, id, { self: a.state === 'self', lang }) as Promise<any>,
+    badgesForUser(c.env.DB, id, lang),
+  ]);
   return c.json({
     ...head,
     private: false,
     relation: rel,
     ...pr,
+    jam_badges: jamBadges,
     showcase: pr.showcase.map((g: any) => ({
       ...listingLangs(g, ['title', 'tagline'], (k) => media(origin, k)),
       id: g.id,
@@ -141,6 +175,13 @@ api.get('/players/:id', async (c) => {
     })),
     reviews: pr.reviews.map((r: any) => ({ ...r, game: { slug: r.game.slug, title: r.game.title, cover: media(origin, r.game.cover_key) } })),
   });
+});
+
+api.get('/creators/:id/badges', async (c) => {
+  const id = c.req.param('id');
+  const exists = await c.env.DB.prepare("SELECT 1 FROM users WHERE id = ? AND status != 'deleted' LIMIT 1").bind(id).first();
+  if (!exists) throw notFound('No such creator.');
+  return c.json({ badges: await badgesForUser(c.env.DB, id, jamLang(c)) });
 });
 
 api.get('/me/profile', async (c) => {
@@ -170,10 +211,6 @@ async function jamOf(c: Ctx) {
   }
   return j;
 }
-const jamLang = (c: Ctx) => {
-  const q = c.req.query('lang');
-  return q && isLang(q) ? q : pageLang(c.req.raw);
-};
 const jamTranslator = (env: Env) => (system: string, data: string, check: (text: string) => unknown) =>
   writeChecked(env, 'event_translate', system, data, check);
 async function localJams<T extends { id: string }>(c: Ctx, views: T[], lang: string | null): Promise<T[]> {
@@ -192,12 +229,23 @@ api.get('/jams', async (c) => {
 api.get('/jams/featured', (c) =>
   edgeCached(c, 60, async () => {
     const lang = c.req.query('lang') || null;
+    const validLang = lang && isLang(lang) ? lang : null;
     const f = (await featuredNow(c.env.DB, undefined, undefined, lang)) as any;
-    return c.json(
-      f
-        ? { jam: (await localJams(c, [f.jam], lang && isLang(lang) ? lang : null))[0], games: f.games.map((r: any) => card(c.get('origin'), r)) }
-        : { jam: null, games: [] },
-    );
+    if (!f) return c.json({ jam: null, games: [], prizes: [] });
+    const [jamArr, prizes, badgeMap] = await Promise.all([
+      localJams(c, [f.jam], validLang),
+      prizesOf(c.env.DB, f.jam.id, validLang),
+      badgesForProjects(
+        c.env.DB,
+        f.games.map((r: any) => r.id),
+        validLang,
+      ),
+    ]);
+    return c.json({
+      jam: jamArr[0],
+      games: f.games.map((r: any) => ({ ...card(c.get('origin'), r), jam_badges: badgeMap.get(r.id) || [] })),
+      prizes,
+    });
   }),
 );
 
@@ -214,25 +262,110 @@ api.post('/jams', async (c) => {
       await work;
     }
   }
-  return c.json({ ok: true, slug: j.slug, url: `${c.get('origin')}/jams/${j.slug}` });
+  return c.json({ ok: true, id: j.id, slug: j.slug, url: `${c.get('origin')}/jams/${j.slug}` });
+});
+
+api.patch('/jams/:slug', async (c) => {
+  const u = requireUser(c);
+  const j = await jamOf(c);
+  await rateLimit(c.env, 'jamupdate:' + u.id, 60, 3600);
+  const b = await c.req.json<Record<string, unknown>>().catch(() => ({}));
+  const updated = await updateJam(c.env.DB, j, u, b).catch(jamErr);
+  return c.json({ ok: true, jam: (await localJams(c, [publicView(updated, u.id)], jamLang(c)))[0] });
 });
 
 api.get('/jams/:slug', async (c) => {
   const j = await jamOf(c);
   const u = c.get('user') as User | undefined;
   const origin = c.get('origin');
-  const list = (await entriesOf(c.env.DB, j, u?.id)) as any[];
+  const lang = jamLang(c);
+  if (u && j.featured && j.kind === 'festival') {
+    await evaluatePlayerPlayClockBadges(c.env, j.id, u.id).catch(() => null);
+  }
+  const view = (await localJams(c, [publicView(j, u?.id)], lang))[0] as any;
+  const [list, prizes, badges, frozenSnapshot, myPass, opts, rawWarmUp] = await Promise.all([
+    entriesOf(c.env.DB, j, u?.id, undefined, { lang }) as Promise<any[]>,
+    prizesOf(c.env.DB, j.id, lang),
+    badgesForJam(c.env.DB, j.id, lang),
+    frozenSnapshotOf(c.env.DB, j),
+    u
+      ? c.env.DB.prepare('SELECT id, jam_id, user_id, project_id, status, issued_at, expires_at FROM jam_publish_passes WHERE jam_id = ? AND user_id = ? LIMIT 1')
+          .bind(j.id, u.id)
+          .first()
+      : Promise.resolve(null),
+    u ? entryOptions(c.env.DB, j, u.id) : Promise.resolve(null),
+    u && view.phase === 'voting' ? warmUpQueue(c.env.DB, j, u.id) : Promise.resolve(null),
+  ]);
+  const entryBadgeMap = await badgesForProjects(
+    c.env.DB,
+    list.map((e: any) => e.game.id),
+    lang,
+  );
+  let warmUp: any = null;
+  if (rawWarmUp) {
+    const playedSet = new Set(list.filter((e: any) => e.played).map((e: any) => e.game.id));
+    const votedSet = new Set(list.filter((e: any) => e.my_scores).map((e: any) => e.game.id));
+    warmUp = {
+      ...(rawWarmUp as any),
+      queue: ((rawWarmUp as any).queue || []).map((q: any) => ({
+        ...q,
+        cover: media(origin, q.cover_key ?? null),
+        played: playedSet.has(q.project_id),
+        voted: votedSet.has(q.project_id),
+      })),
+    };
+  }
   return c.json({
-    jam: (await localJams(c, [publicView(j, u?.id)], jamLang(c)))[0],
-    entries: list.map((e) => ({ ...e, game: card(origin, e.game) })),
-    ...(u
-      ? await (async () => {
-          const o = await entryOptions(c.env.DB, j, u.id);
-          return { eligible: o.eligible, blocked: o.blocked, my_entries: o.entered };
-        })()
+    jam: view,
+    entries: list.map((e: any) => ({
+      ...e,
+      game: { ...card(origin, e.game), jam_badges: e.badges || entryBadgeMap.get(e.game.id) || [] },
+    })),
+    prizes,
+    badges,
+    frozen_snapshot: frozenSnapshot,
+    warm_up: warmUp,
+    my_pass: myPass || null,
+    ...(opts
+      ? {
+          eligible: opts.eligible,
+          blocked: opts.blocked,
+          my_entries: opts.entered,
+          owner_only: opts.owner_only,
+          free_entry_only: opts.free_entry_only,
+        }
       : {}),
     limits: { min_votes: JAM_LIMITS.min_votes, entries_per_creator: JAM_LIMITS.entries_per_creator },
   });
+});
+
+api.post('/jams/:slug/pass', async (c) => {
+  const u = requireUser(c);
+  const j = await jamOf(c);
+  await rateLimit(c.env, 'jampass:' + u.id, 10, 86400);
+  await rateLimit(c.env, 'jampassnet:' + clientNet(c.req.raw), 30, 86400);
+  const b = await c.req.json<{ age_18_confirmed?: unknown }>().catch(() => ({} as { age_18_confirmed?: unknown }));
+  await checkDeletedAbuse(c.env.DB, u.id, now(), { secret: c.env.SESSION_SECRET }).catch((e: unknown) => {
+    if (e instanceof CouponError) {
+      const code = (e as any).code;
+      const msg =
+        code === 'abuse_blocked'
+          ? 'This account is not eligible for a free event entry pass.'
+          : 'A free event pass cannot be issued because an earlier account with your details was recently closed.';
+      throw new AppError((e as any).status, msg, code);
+    }
+    throw e;
+  });
+  const pass = await issueFreeEntryPass(c.env, j.id, u.id, { age18Confirmed: b.age_18_confirmed === true });
+  return c.json({ ok: true, pass });
+});
+
+api.post('/jams/:slug/report', async (c) => {
+  const u = requireUser(c);
+  const j = await jamOf(c);
+  await rateLimit(c.env, 'jamreport:' + u.id, 20, 86400);
+  const b = await c.req.json<{ reason?: unknown; detail?: unknown }>().catch(() => ({} as { reason?: unknown; detail?: unknown }));
+  return c.json(await reportJam(c.env.DB, j, u.id, String(b.reason || ''), String(b.detail || '')).catch(jamErr));
 });
 
 async function jamHostOf(c: Ctx) {
@@ -279,21 +412,57 @@ api.post('/jams/:slug/entries', async (c) => {
   const j = await jamOf(c);
   const b = await c.req.json<{ project?: string }>().catch(() => ({} as { project?: string }));
   const p = b.project ? await c.env.DB.prepare('SELECT * FROM projects WHERE id = ?').bind(String(b.project)).first<Project>() : null;
+  if (p && p.owner_id !== u.id) {
+    // Align collaboration permissions with jams.js entryOptions/submit: official prize events are strictly owner-only;
+    // community/non-prize events allow collaborators with the publish switch (src/collab-core.ts).
+    const acc = await accessFor(c.env, u, p);
+    if (!acc) throw new AppError(404, 'Enter one of your own games.', 'not_found');
+    if (await isOfficialPrizeEvent(c.env.DB, j)) {
+      throw new AppError(403, 'Only the project owner can enter an official prize event.', 'owner_only');
+    }
+    if (!can(acc, 'publish')) throw new AppError(403, 'Entering this game needs the publish permission on the project.', 'forbidden');
+  }
   const r = await submit(c.env.DB, j, u.id, p, undefined).catch(jamErr);
-  if (p) await logProjectEvent(c.env, p.id, 'jam', `Entered ${j.kind === 'festival' ? 'festival' : 'jam'}: ${j.title}`, null, 'console');
+  if (p && j.featured && j.allow_free_entry) {
+    await consumePassForSubmission(c.env, j.id, p.owner_id, p.id).catch(() => false);
+  }
+  if (p) {
+    await logProjectEvent(
+      c.env,
+      p.id,
+      'jam',
+      `Entered ${j.kind === 'festival' ? 'festival' : 'jam'}: ${j.title}`,
+      null,
+      u.id === p.owner_id ? 'console' : u.name || u.id,
+    );
+  }
   return c.json({ ok: true, ...r });
 });
 api.delete('/jams/:slug/entries/:pid', async (c) => {
   const u = requireUser(c);
   const j = await jamOf(c);
-  return c.json(await withdraw(c.env.DB, j, u.id, c.req.param('pid')).catch(jamErr));
+  const pid = c.req.param('pid');
+  const r = (await withdraw(c.env.DB, j, u.id, pid).catch(jamErr)) as {
+    entered: boolean;
+    unpublished?: boolean;
+    pass_revoked?: string;
+  };
+  if (r.unpublished) await undeployGame(c.env, pid, 'live').catch(() => 0);
+  return c.json(r);
 });
 api.put('/jams/:slug/votes/:pid', async (c) => {
   const u = requireUser(c);
   const j = await jamOf(c);
+  const pid = c.req.param('pid');
   await rateLimit(c.env, 'jamvote:' + u.id, 300, 3600);
   const b = await c.req.json<{ scores?: Record<string, number> }>().catch(() => ({} as { scores?: Record<string, number> }));
-  return c.json(await vote(c.env.DB, j, u.id, c.req.param('pid'), b.scores).catch(jamErr));
+  const ip = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || '';
+  const ua = c.req.header('user-agent') || '';
+  const r = await vote(c.env.DB, j, u.id, pid, b.scores, undefined, { ip, ua, enforceWarmUp: !!j.featured }).catch(jamErr);
+  const br = j.featured
+    ? await evaluatePlayerPlayClockBadges(c.env, j.id, u.id).catch(() => ({ awarded: [] as string[] }))
+    : { awarded: [] as string[] };
+  return c.json({ ...r, ...(br.awarded.length ? { badges_awarded: br.awarded } : {}) });
 });
 
 // Creator replies to reviews and game community board ([ARCH-P2-1]: NEEDS.community)

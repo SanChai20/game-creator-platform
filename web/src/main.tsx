@@ -124,7 +124,7 @@ firstSession.catch(() => {});
 const isBare = (path: string, site: Site) =>
   /^\/(login|signup)\/?$/.test(path) || (site === 'play' && /^\/tv\/?$/.test(path));
 
-type ShellCache = { brand: string; signed: boolean; maker: boolean; admin: boolean; creator?: boolean; earnings?: boolean; team?: boolean; twoFactor?: boolean; hasProject?: boolean };
+type ShellCache = { brand: string; signed: boolean; maker: boolean; admin: boolean; creator?: boolean; earnings?: boolean; hasEarnings?: boolean; hasJamPass?: boolean; team?: boolean; twoFactor?: boolean; hasProject?: boolean };
 const SHELL_KEY = 'gcp.shell';
 function readShell(): ShellCache {
   const none: ShellCache = { brand: 'HearthCade', signed: false, maker: false, admin: false };
@@ -141,6 +141,8 @@ function saveShell(brand: string, user: Me | null) {
       creator: user?.creator,
       earnings: user?.earnings_access,
       team: user?.team,
+      hasEarnings: !!user?.has_earnings,
+      hasJamPass: !!user?.has_jam_pass,
       twoFactor: user?.two_factor,
       hasProject: user && prev.signed ? prev.hasProject : undefined,
     } satisfies ShellCache));
@@ -153,7 +155,7 @@ function saveShellHasProject(hasProject: boolean) {
     localStorage.setItem(SHELL_KEY, JSON.stringify({ ...prev, hasProject } satisfies ShellCache));
   } catch { /* private mode */ }
 }
-const shellUser = (s: ShellCache) => (s.signed ? { id: '', email: '', name: '', role: s.admin ? 'admin' : 'user', makes_games: s.maker, creator: s.creator, earnings_access: s.earnings, team: s.team, two_factor: s.twoFactor } as Me : null);
+const shellUser = (s: ShellCache) => (s.signed ? { id: '', email: '', name: '', role: s.admin ? 'admin' : 'user', makes_games: s.maker, creator: s.creator, earnings_access: s.earnings, has_earnings: s.hasEarnings, has_jam_pass: s.hasJamPass, team: s.team, two_factor: s.twoFactor } as Me : null);
 
 function useGlobalPaletteHotkey(onOpen: () => void, mode: 'play' | 'app') {
   useEffect(() => {
@@ -327,6 +329,9 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
                   <Link role="menuitem" to="/tv"><Icon kind="tv" />{t('Big screen', '大屏模式')}</Link>
                   <hr />
                   <a role="menuitem" href={siteUrl('creator', isCreator ? '/console' : '/create')}><Icon kind="wand" />{isCreator ? t('Creator Console', '创作者控制台') : t('Become a creator', '成为创作者')}</a>
+                  {(user.earnings_access || user.has_earnings) && !user.creator && (
+                    <a role="menuitem" href={siteUrl('creator', '/console/earnings')}><Icon kind="coin" />{t('Earnings and awards', '收益与奖项')}</a>
+                  )}
                   <Link role="menuitem" to="/account"><Icon kind="gear" />{t('Account settings', '账户设置')}</Link>
                   <Link role="menuitem" to="/support"><Icon kind="chat" />{t('Help and support', '帮助与客服')}</Link>
                   <hr />
@@ -466,7 +471,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   const assistantOn = app?.config?.settings?.assistant_enabled !== false;   // the shell is also drawn before the app has its state
   const projectLimit = Number(app?.config?.settings?.projects_per_user) || 0;
   const licensedHint = !!user?.creator;
-  const earningsHint = !!(user?.creator || user?.earnings_access);
+  const earningsHint = !!(user?.creator || user?.earnings_access || user?.has_earnings);
   const ownsProjectsHint = site === 'creator' && !!user;
   // a member of someone else's project (or invited to one) gets the switcher too, licence or not
   const teamHint = site === 'creator' && !!user?.team;
@@ -611,13 +616,14 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
   }, [site, path, user, activeProjectId, activeProject?.title, lang, skillCrumb]);
 
   const adminActiveTab = path === '/' || path === '/admin' ? 'overview' : (path.match(/^\/(?:admin\/)?([a-z]+)/)?.[1] || 'overview');
-  const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', money: 'coin', risk: 'shield', reports: 'flag' };
+  const adminTabPath = (k: string) => (k === 'overview' ? '/' : k === 'jams' ? '/admin/jams' : `/${k}`);
+  const adminIcons: Record<string, IconKind> = { overview: 'chart', settings: 'gear', users: 'users', games: 'grid', jams: 'trophy', money: 'coin', risk: 'shield', reports: 'flag', helpdesk: 'inbox' };
 
   const paletteItems = useMemo<PaletteItem[]>(() => {
     if (site === 'admin') {
       return [
         ...adminTabs().map(([k, label]) => ({
-          id: `adm-${k}`, label, meta: t('Admin', '管理'), to: k === 'overview' ? '/' : `/${k}`,
+          id: `adm-${k}`, label, meta: t('Admin', '管理'), to: adminTabPath(k),
           icon: adminIcons[k] || 'shield', group: t('Admin pages', '管理页面'),
         })),
         { id: 'adm-acct', label: t('Account settings', '账户设置'), meta: t('Page', '页面'), to: '/account', icon: 'gear', group: t('More', '其他') },
@@ -817,7 +823,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
             <>
               <div className="cap">{t('Platform', '平台管理')}</div>
               {user?.role === 'admin' && adminTabs().map(([k, label]) => (
-                <Link key={k} to={k === 'overview' ? '/' : `/${k}`} aria-current={adminActiveTab === k && path !== '/account' && path !== '/support' && !path.startsWith('/legal') ? 'page' : undefined} title={label}>
+                <Link key={k} to={adminTabPath(k)} aria-current={adminActiveTab === k && path !== '/account' && path !== '/support' && !path.startsWith('/legal') ? 'page' : undefined} title={label}>
                   <Icon kind={adminIcons[k] || 'shield'} /><span>{label}</span>
                 </Link>
               ))}
@@ -1062,8 +1068,13 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   // Every signed-in account opening creator.hearthcade.com/ goes straight to /console (free games, invited projects and
   // Workbench need no creator license); logged-out visitors see the public Creator landing page. /create stays open to everyone.
   const toConsole = isCreatorHome && !!user;
-  // Only account-wide earnings and buyer messages require a creator license or prior earnings_access.
-  const needsLicense = !!user && !user.creator && !user.earnings_access && (path === '/console/earnings' || path === '/console/messages');
+  // Only account-wide earnings and buyer messages require a creator license or prior earnings_access/has_earnings,
+  // and anyone returning from an identity check (`?identity=1`) can always open `/console/earnings`.
+  const isEarnings = path === '/console/earnings';
+  const identityReturn = isEarnings && new URLSearchParams(loc.includes('?') ? loc.slice(loc.indexOf('?') + 1) : '').get('identity') === '1';
+  const hasEarn = !!(user?.creator || user?.earnings_access || user?.has_earnings);
+  const allowEarnings = isEarnings && (hasEarn || identityReturn);
+  const needsLicense = !!user && !hasEarn && !allowEarnings && (path === '/console/earnings' || path === '/console/messages');
   // old addresses: /team was the list of shared projects (now on All projects), /team/:id a project's development
   // page, and invitation emails sent before stage 2 link to /projects
   const moved = path === '/team' || path === '/projects' ? '/console' : path.match(/^\/team\/([^/]+)$/) ? `/console/p/${path.slice(6)}/dev` : null;
@@ -1131,7 +1142,7 @@ function AdminRoutes({ user, onLogout }: { user: Me | null; onLogout: () => void
   if (path === '/account') return <Account />;
   let m: RegExpMatchArray | null;
   if (path === '/' || path === '/overview' || path === '/admin' || path === '/admin/overview') return <Admin tab="overview" />;
-  if ((m = path.match(/^\/(?:admin\/)?(settings|users|games|money|risk|reports|helpdesk)$/))) return <Admin tab={m[1]} />;
+  if ((m = path.match(/^\/(?:admin\/)?(settings|users|games|jams|money|risk|reports|helpdesk)$/))) return <Admin tab={m[1]} />;
   return <NotFound />;
 }
 

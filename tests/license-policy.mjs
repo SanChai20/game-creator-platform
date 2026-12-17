@@ -517,6 +517,7 @@ test('Game Jam free-only lock: locked during entries and voting even for license
     ends_at: jamStart + 2 * DAY,
     voting_ends_at: jamStart + 4 * DAY,
     criteria: ['Fun', 'Art'],
+    non_monetary_pledge: true,
   }, jamStart - HOUR)).slug);
 
   const gLic = seedGame(w, 'g_jam_lic', uLic.id, { status: 'live', price_cents: 0, created_at: nowMs - 10_000 });
@@ -584,6 +585,7 @@ test('Game Jam free-only lock: locked during entries and voting even for license
     ends_at: jamStart + 2 * DAY,
     voting_ends_at: jamStart + 4 * DAY,
     criteria: ['Fun'],
+    non_monetary_pledge: true,
   }, jamStart - HOUR)).slug);
   const gCancel = seedGame(w, 'g_jam_cancel', uLic.id, { status: 'live', price_cents: 0, created_at: nowMs - 10_000 });
   await submit(w.DB, jamCancel, uLic.id, gCancel, nowMs);
@@ -600,6 +602,7 @@ test('Game Jam free-only lock: locked during entries and voting even for license
     ends_at: jamStart + 2 * DAY,
     voting_ends_at: jamStart + 4 * DAY,
     criteria: ['Fun'],
+    non_monetary_pledge: true,
   }, jamStart - HOUR)).slug);
   const gWd = seedGame(w, 'g_jam_wd', uLic.id, { status: 'live', price_cents: 0, created_at: nowMs - 10_000 });
   await submit(w.DB, jamWithdraw, uLic.id, gWd, nowMs);
@@ -614,6 +617,7 @@ test('Game Jam free-only lock: locked during entries and voting even for license
     title: 'Winter Showcase',
     starts_at: jamStart,
     ends_at: jamStart + 5 * DAY,
+    non_monetary_pledge: true,
   }, jamStart - HOUR)).slug);
   const gFest = seedGame(w, 'g_fest_free', uLic.id, { status: 'live', price_cents: 0, created_at: nowMs - 10_000 });
   await submit(w.DB, fest, uLic.id, gFest, nowMs);
@@ -844,6 +848,7 @@ test('Creator AI Assistant, team invitations, and hosting jams stay license-only
     ends_at: nowMs + 3 * DAY,
     voting_ends_at: nowMs + 5 * DAY,
     criteria: ['Fun'],
+    non_monetary_pledge: true,
   };
   await assert.rejects(
     hostJam(w.DB, uFree.id, jamSetup, nowMs),
@@ -857,4 +862,13 @@ test('Creator AI Assistant, team invitations, and hosting jams stay license-only
   );
   assert.ok((await hostJam(w.DB, uLic.id, jamSetup, nowMs)).id, 'active licensed creator can host a jam');
   assert.ok((await hostJam(w.DB, uAdmin.id, { ...jamSetup, title: 'Admin Jam' }, nowMs)).id, 'admin can host a jam');
+
+  // 5d. Cash jam prize winner without a creator license gets earnings access (no license purchase required to claim/withdraw)
+  const uWinner = seedUser(w.DB, 'u_cash_winner', { creator: 0 });
+  assert.equal(await hasEarningsAccess(w.env, uWinner), false);
+  w.DB.sql.prepare("INSERT INTO jams (id, slug, host_id, kind, title, theme, criteria, starts_at, ends_at, voting_ends_at, featured, status, created_at) VALUES ('j_cash', 'cash-jam', 'u_admin', 'jam', 'Cash Jam', 'Gold', '[\"Fun\"]', 1, 2, 3, 1, 'active', 0)").run();
+  w.DB.sql.prepare("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, created_at) VALUES ('pr_cash', 'j_cash', 'first', 'overall', 'creator', 1, 1, 'cash_gbp', '{\"en\":\"1st\"}', 25000, 0)").run();
+  w.DB.sql.prepare("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, status, created_at, updated_at) VALUES ('aw_cash', 'j_cash', 'pr_cash', 'g_inv_free', 'u_cash_winner', 'creator', 1, 'cash_gbp', 25000, 'awaiting_claim', 0, 0)").run();
+  assert.equal(await hasEarningsAccess(w.env, uWinner), true, 'cash_gbp jam_awards grants earnings access without a creator license');
+  assert.equal(await hasEarningsAccessById(w.env, 'u_cash_winner'), true);
 });

@@ -25,7 +25,7 @@ import { holdReason } from './copyright-core';
 import { checkCover, coverRules } from './cover-spec.js';
 
 /** The ruleset's version. Bump it whenever a rule is added or tightened; each stored outcome names the one it used. */
-export const RULESET = '2026-12-13.2';
+export const RULESET = '2026-12-16.1';
 
 export type GateMode = 'publish' | 'rollback' | 'restore';
 export type RuleStatus = 'pass' | 'fail' | 'waived' | 'skipped';
@@ -51,6 +51,7 @@ export const RULES: { id: string; title: string; modes: GateMode[]; waivable: bo
   { id: 'violation_fixed', title: 'A problem the platform found is fixed', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A game the platform took offline for a fixable problem goes live again only with a newer version that fixes it; the version that had the problem, and older ones, stay offline. Its buyers keep playing meanwhile.' },
   { id: 'seller', title: 'A paid game\'s creator can sell', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A game with a price goes live only when its creator is allowed to sell (an active account not barred by sanctions or a serious risk finding). Payout details, tax forms and identity verification are not needed to publish or sell; they are required later to withdraw earnings. Free games need none of this.' },
   { id: 'license', title: 'A paid game\'s creator has a valid creator license', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Publishing a paid game needs a valid creator license while the platform requires one. Free games need no creator license.' },
+  { id: 'jam_lock', title: 'Not locked for official jam judging', modes: ['publish', 'rollback'], waivable: false, what: 'An active entry in an official game jam cannot switch to a different version after submissions close until the jam\'s results are frozen.' },
   { id: 'release_kind', title: 'The release is what it says it is', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A rollback only goes back to a version that was live before, and putting a game back online only brings back its last live version. Anything else is a new release and meets every rule.' },
   { id: 'main_line', title: 'It is a version of the game, not of a branch', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A version deployed from a collaborator\'s branch never goes live by any path: the change is merged into the game first, and the merged version is what goes live.' },
   { id: 'files_kept', title: 'The version\'s files are still kept', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Versions older than the platform keeps files for cannot go live.' },
@@ -84,6 +85,10 @@ export interface GateInput {
   readOnly?: boolean;
   /** Open Implementation as it will be once this release goes live (the publish tool may change it in the same call). */
   openImplementation?: boolean;
+  /** When true, checks eligibility without mutating/binding an issued jam publish pass. */
+  dryRun?: boolean;
+  /** Optional wall-clock override (unix ms) for deterministic tests. */
+  at?: number;
   /** Stand-ins for tests; production uses the real checks. */
   deps?: { originality?: (env: Env, p: Project, v: Version) => Promise<string | null>; settings?: Settings; cap?: typeof capGate };
 }
@@ -179,11 +184,105 @@ export async function activeWaivers(env: Env, pid: string, n: number): Promise<M
   return new Map(rows.results.map((w) => [w.rule, w]));
 }
 
+export interface JamPublishPass {
+  id: string;
+  jam_id: string;
+  status: string;
+  project_id: string | null;
+  expires_at: number;
+}
+
+/**
+ * Finds an active official-jam free entry pass (`jam_publish_passes`) for `userId`.
+ * When `projectId` is given, prefers a pass already bound/consumed for that project, then falls back to an
+ * unbound `issued` pass for an official jam with `allow_free_entry = 1` whose entries are still open.
+ */
+export async function activeJamPass(env: Env, userId: string, projectId?: string | null, at = now()): Promise<JamPublishPass | null> {
+  if (projectId) {
+    const bound = await env.DB.prepare(
+      `SELECT jp.id, jp.jam_id, jp.status, jp.project_id, jp.expires_at
+       FROM jam_publish_passes jp
+       JOIN jams j ON j.id = jp.jam_id
+       WHERE jp.user_id = ?1
+         AND jp.project_id = ?2
+         AND jp.status IN ('bound', 'consumed')
+         AND jp.expires_at > ?3
+         AND j.featured = 1
+         AND j.allow_free_entry = 1
+         AND j.status = 'active'
+       ORDER BY jp.expires_at DESC
+       LIMIT 1`
+    ).bind(userId, projectId, at).first<JamPublishPass>();
+    if (bound) return bound;
+  }
+  return env.DB.prepare(
+    `SELECT jp.id, jp.jam_id, jp.status, jp.project_id, jp.expires_at
+     FROM jam_publish_passes jp
+     JOIN jams j ON j.id = jp.jam_id
+     WHERE jp.user_id = ?1
+       AND jp.project_id IS NULL
+       AND jp.status = 'issued'
+       AND jp.expires_at > ?2
+       AND j.featured = 1
+       AND j.allow_free_entry = 1
+       AND j.status = 'active'
+       AND j.ends_at > ?2
+     ORDER BY jp.issued_at ASC
+     LIMIT 1`
+  ).bind(userId, at).first<JamPublishPass>();
+}
+
+/**
+ * Atomically binds an issued free official jam entry pass to a single `projectId` (`issued` -> `bound`),
+ * or confirms it is already bound/consumed for the exact same `projectId`.
+ */
+export async function bindJamPass(env: Env, passId: string, userId: string, projectId: string, at = now()): Promise<boolean> {
+  try {
+    const r = await env.DB.prepare(
+      `UPDATE jam_publish_passes
+       SET project_id = ?2, status = 'bound'
+       WHERE id = ?1
+         AND user_id = ?3
+         AND status IN ('issued', 'bound')
+         AND (project_id IS NULL OR project_id = ?2)
+         AND expires_at > ?4`
+    ).bind(passId, projectId, userId, at).run();
+    if (r.meta?.changes) return true;
+  } catch (e) {
+    if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
+  }
+  const same = await env.DB.prepare(
+    `SELECT 1 FROM jam_publish_passes
+     WHERE id = ?1 AND user_id = ?2 AND project_id = ?3 AND status IN ('bound', 'consumed') AND expires_at > ?4`
+  ).bind(passId, userId, projectId, at).first();
+  return !!same;
+}
+
+/**
+ * Returns the active official jam locking new releases for `projectId` (non-disqualified entry in an official jam
+ * past `ends_at` and before `results_status = 'frozen'`, or explicitly in `auditing`/`jury_review`), or null.
+ */
+export async function jamUploadLock(env: Env, projectId: string, at = now()): Promise<{ jam_id: string; slug: string; title: string; results_status: string } | null> {
+  return env.DB.prepare(
+    `SELECT j.id AS jam_id, j.slug, j.title, j.results_status
+     FROM jam_entries e
+     JOIN jams j ON j.id = e.jam_id
+     WHERE e.project_id = ?1
+       AND e.disqualified_at IS NULL
+       AND j.status = 'active'
+       AND j.kind = 'jam'
+       AND j.featured = 1
+       AND ((j.ends_at <= ?2 AND j.results_status != 'frozen') OR j.results_status IN ('auditing', 'jury_review'))
+     ORDER BY j.ends_at DESC
+     LIMIT 1`
+  ).bind(projectId, at).first<{ jam_id: string; slug: string; title: string; results_status: string }>();
+}
+
 const statusOfRule = (out: RuleOutcome[], id: string) => out.find((r) => r.id === id)?.status;
 
 /** Runs every rule for this release and returns each outcome. Never throws for a failed rule; see assertReleasable. */
 export async function releaseGate(env: Env, p: Project, v: Version, input: GateInput): Promise<GateResult> {
-  const s = input.deps?.settings || await getSettings(env), mode = input.mode, out: RuleOutcome[] = [];
+  const s = input.deps?.settings || await getSettings(env), mode = input.mode, at = input.at ?? now(), out: RuleOutcome[] = [];
   const waivers = await activeWaivers(env, p.id, v.n);
   const rule = (id: string, fail: Omit<RuleOutcome, 'id' | 'title' | 'status' | 'waivable'> | null, waivable = RULE.get(id)!.waivable) => {
     const def = RULE.get(id)!;
@@ -210,7 +309,20 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
   // paid games require only an active creator not barred by sanctions or an L4 finding (no payout profile or tax form gate)
   const sb = p.price_cents > 0 ? await sellerBlock(env, p.owner_id) : null;
   rule('seller', sb ? { code: sb.code, http: sb.status, reason: sb.message, fix: 'Contact the platform, or make the game free, then publish again.' } : null);
-  rule('license', p.price_cents > 0 && s.creator_fee_required && !(owner && licenseOf(owner).active) ? { code: 'license_required', http: 403, reason: 'Publishing a paid game needs a valid creator license, and this account has none.', fix: 'Get a creator license at /license, or set the game price to 0 (free), then publish again.' } : null);
+  rule('license', p.price_cents > 0 && s.creator_fee_required && !(owner && licenseOf(owner, at).active) ? {
+    code: 'license_required', http: 403,
+    reason: 'Publishing a paid game needs a valid creator license, and this account has none.',
+    fix: 'Get a creator license at /license, or set the game price to 0 (free), then publish again.',
+  } : null);
+
+  if (has('jam_lock')) {
+    const locked = await jamUploadLock(env, p.id, at);
+    rule('jam_lock', locked ? {
+      code: 'jam_upload_locked', http: 409,
+      reason: `This game is an active entry in the official jam "${locked.title}" and cannot publish a different version while judging is underway.`,
+      fix: 'Wait until the jam results are frozen before publishing a new release.',
+    } : null);
+  } else rule('jam_lock', null);
 
   const kind = mode === 'rollback' && !v.published_at ? `Version ${v.n} was never live, so it cannot be rolled back to.`
     : mode === 'restore' && !(p.status === 'offline' && p.live_version === v.n) ? `Only the version that was live when the game went offline can be brought back this way (version ${p.live_version ?? 'none'}${p.status === 'offline' ? '' : `; the game is ${p.status}`}).`
@@ -348,9 +460,8 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
     rule('original', copy ? { code: 'not_original', http: 409, reason: copy, fix: 'Make the game your own (your own code, rules and look; platform templates and kits are fine to start from), then deploy_preview again.' } : null);
   }
 
-
   const failures = out.filter((r) => r.status === 'fail');
-  return { ok: !failures.length, ruleset: RULESET, mode, project: p.id, version: v.n, checked_at: now(), rules: out, failures, waived: out.filter((r) => r.status === 'waived').map((r) => r.id) };
+  return { ok: !failures.length, ruleset: RULESET, mode, project: p.id, version: v.n, checked_at: at, rules: out, failures, waived: out.filter((r) => r.status === 'waived').map((r) => r.id) };
 }
 
 /** Keeps the latest outcome on the version, so the console, admins and agents see why it can or cannot go live. */

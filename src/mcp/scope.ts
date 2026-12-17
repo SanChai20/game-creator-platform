@@ -44,7 +44,7 @@ export const TOOL_NEEDS: Record<string, Action> = {
   debug_preview: 'debug',
   update_project: 'edit_listing', game_data: 'game_data', game_room: 'game_data', build_skill: 'pricing',
   publish: 'publish', rollback: 'publish', unpublish: 'publish',
-  jam: 'publish', // enters the game in a public event under the owner's name
+  jam: 'publish', // non-prize community jams and festivals only; official prize events are blocked from MCP
   playtest: 'playtest', // opens the preview to outside players
   coupons: 'pricing', // discounts and free copies of a paid game
   bundles: 'bundles', // sets prices across the owner's games: the owner's account, not one project
@@ -144,4 +144,35 @@ export function assertCanCreateProject(allowedProjects: string[] | null): void {
       'Ask the creator to reconnect this agent with "All projects" access if you need to create a new project.',
     );
   }
+}
+
+export const MCP_JAM_READ_ACTIONS = ['list', 'get'] as const;
+export const MCP_JAM_MUTATE_ACTIONS = ['enter', 'withdraw'] as const;
+export const MCP_BLOCKED_JAM_ACTIONS = ['configure_prizes', 'set_prizes', 'judge', 'score_jury', 'freeze', 'freeze_results', 'claim_award', 'claim_prize', 'payout', 'tax'] as const;
+
+/**
+ * Enforces the MCP boundary for jams and festivals (AGENTS.md):
+ * - Read-only queries (`list`, `get`) are allowed for all jams and festivals.
+ * - `enter` and `withdraw` are allowed ONLY for non-prize community jams and festivals.
+ * - Entering or withdrawing from official prize events, configuring prizes, judging, freezing results,
+ *   claiming awards, or touching any money, payout or tax data is strictly forbidden via MCP.
+ */
+export function assertMcpJamActionAllowed(action: string, isOfficialPrize: boolean, page?: string): void {
+  if ((MCP_JAM_READ_ACTIONS as readonly string[]).includes(action)) return;
+  if ((MCP_JAM_MUTATE_ACTIONS as readonly string[]).includes(action)) {
+    if (isOfficialPrize) {
+      const msg = action === 'enter'
+        ? 'Official prize jams cannot be entered through MCP because entering requires accepting the Official Rules and eligibility terms directly.'
+        : 'Official prize jam entries cannot be withdrawn through MCP.';
+      const hint = page
+        ? `Ask the project owner to manage this official entry directly on the web at ${page}.`
+        : 'Ask the project owner to manage this official entry directly on the web.';
+      throw forbidden(msg, hint);
+    }
+    return;
+  }
+  throw forbidden(
+    'Prize configuration, judging, freezing results, claiming awards, and payout or tax actions are never available through MCP.',
+    'Perform official prize, judging, award claim, and payout or tax actions directly on the web.',
+  );
 }

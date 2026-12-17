@@ -93,11 +93,16 @@ test('stress: 300 attempts at once against a limit of 100 let exactly 100 throug
 test('stress: 20 license checkouts completing at once grant one license; the rest are reported for a refund', async () => {
   const DB = d1({ racy: true }), env = { DB };
   user(DB, 'u_c');
-  const out = await Promise.all(Array.from({ length: 20 }, (_, i) => grantLicense(env, S, 'u_c', i % 2 ? 'term' : 'lifetime', 'stripe', 'cs_' + i, 1000)));
+  const out = await Promise.all(Array.from({ length: 20 }, (_, i) => grantLicense(env, S, 'u_c', 'term', 'stripe', 'cs_' + i, 1000)));
   assert.equal(out.filter((r) => r === 'granted').length, 1, out.join());
   assert.equal(out.filter((r) => r === 'already_licensed').length, 19);
   assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM payments WHERE status = 'paid'").get().n, 1);
   assert.equal((await currentLicense(env, 'u_c')).active, true);
+  // Active term license may be upgraded to lifetime once; concurrent lifetime checkouts grant exactly once
+  const up = await Promise.all(Array.from({ length: 10 }, (_, i) => grantLicense(env, S, 'u_c', 'lifetime', 'stripe', 'cs_up_' + i, 5000)));
+  assert.equal(up.filter((r) => r === 'granted').length, 1, up.join());
+  assert.equal(up.filter((r) => r === 'already_licensed').length, 9);
+  assert.equal((await currentLicense(env, 'u_c')).plan, 'lifetime');
 });
 
 test('the same checkout applied twice at once (webhook and return page) is one grant, never an error', async () => {
@@ -301,7 +306,8 @@ test('boundary: jam windows at their exact limits', () => {
   assert.throws(() => cleanSetup({ ...ok, theme: '   ' }, t), /theme/);
   assert.throws(() => cleanSetup({ ...ok, criteria: ['a', 'b', 'c', 'd', 'e', 'f'] }, t), /criteria/);
   assert.deepEqual(cleanSetup({ ...ok, criteria: ['Fun', 'fun ', 'Fun'] }, t).criteria, ['Fun', 'fun']);
-  // the phase at each boundary instant
-  const j = { kind: 'jam', status: 'active', starts_at: t, ends_at: t + HOUR, voting_ends_at: t + 2 * HOUR };
-  assert.deepEqual([t - 1, t, t + HOUR - 1, t + HOUR, t + 2 * HOUR - 1, t + 2 * HOUR].map((x) => phaseOf(j, x)), ['upcoming', 'entries', 'entries', 'voting', 'voting', 'results']);
+  // the phase at each boundary instant (post-voting stays in auditing until results_status === 'frozen')
+  const j = { kind: 'jam', status: 'active', starts_at: t, ends_at: t + HOUR, voting_ends_at: t + 2 * HOUR, results_status: 'open' };
+  assert.deepEqual([t - 1, t, t + HOUR - 1, t + HOUR, t + 2 * HOUR - 1, t + 2 * HOUR].map((x) => phaseOf(j, x)), ['upcoming', 'entries', 'entries', 'voting', 'voting', 'auditing']);
+  assert.equal(phaseOf({ ...j, results_status: 'frozen' }, t + 2 * HOUR), 'results');
 });

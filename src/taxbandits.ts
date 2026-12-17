@@ -256,3 +256,86 @@ export function w9State(b: any): { status: string | null; tin: string | null } {
   const last = list[list.length - 1];
   return { status: last?.W9Status ?? null, tin: last?.TINMatching?.Status ?? null };
 }
+
+// ---- IRS information-return bucketing (royalties vs official contest prizes) ------------------------------------------
+export type TaxBucketId = '1099_misc_box2' | '1099_misc_box3' | '1042_s_prize' | 'non_us_royalty';
+export interface TaxBucket {
+  bucket: TaxBucketId;
+  form: InfoForm | null;
+  box: string | null;
+  /** IRS reporting threshold in USD cents for the tax year (null when not US-reportable). */
+  threshold_usd_cents: number | null;
+  /** True when the annual USD-equivalent gross amount meets the threshold, or any tax was withheld. */
+  reportable: boolean;
+}
+
+/** IRS reporting thresholds in USD cents:
+ *  - 1099-MISC Box 2 (Royalties): $10
+ *  - 1099-MISC Box 3 (Prizes & Awards): $2,000 starting tax year 2026 (P.L. 119-21 OBBBA; $600 for <= 2025)
+ *  - Form 1042-S (Non-US U.S.-source prizes, 26 CFR § 1.863-1(d)): no minimum threshold (any amount >= $0.01) */
+export const TAX_THRESHOLDS_USD_CENTS = {
+  royalty_1099_misc_box2: 1000,
+  prize_1099_misc_box3_2026: 200000,
+  prize_1099_misc_box3_pre2026: 60000,
+  prize_1042_s: 1,
+} as const;
+
+/** Classifies a payout pool into its IRS information-return bucket without mixing royalties and contest prizes. */
+export function taxBucketFor(a: {
+  taxForm: string;
+  payoutKind: 'royalty' | 'prize';
+  taxYear?: number;
+  annualUsdCents?: number;
+  withheldUsdCents?: number;
+}): TaxBucket {
+  const us = a.taxForm === 'W-9';
+  const year = a.taxYear ?? new Date().getUTCFullYear();
+  const amt = Math.max(0, Math.round(a.annualUsdCents ?? 0));
+  const wh = Math.max(0, Math.round(a.withheldUsdCents ?? 0));
+  if (a.payoutKind === 'prize') {
+    if (us) {
+      const threshold = year >= 2026 ? TAX_THRESHOLDS_USD_CENTS.prize_1099_misc_box3_2026 : TAX_THRESHOLDS_USD_CENTS.prize_1099_misc_box3_pre2026;
+      return { bucket: '1099_misc_box3', form: 'Form1099MISC', box: 'Box 3', threshold_usd_cents: threshold, reportable: amt >= threshold || wh > 0 };
+    }
+    return { bucket: '1042_s_prize', form: 'Form1042S', box: 'Income Code 54', threshold_usd_cents: TAX_THRESHOLDS_USD_CENTS.prize_1042_s, reportable: amt >= TAX_THRESHOLDS_USD_CENTS.prize_1042_s || wh > 0 };
+  }
+  if (us) {
+    const threshold = TAX_THRESHOLDS_USD_CENTS.royalty_1099_misc_box2;
+    return { bucket: '1099_misc_box2', form: 'Form1099MISC', box: 'Box 2', threshold_usd_cents: threshold, reportable: amt >= threshold || wh > 0 };
+  }
+  return { bucket: 'non_us_royalty', form: null, box: null, threshold_usd_cents: null, reportable: wh > 0 };
+}
+
+export interface TaxBucketSummary extends TaxBucket {
+  gbp_pence: number;
+  usd_cents: number;
+  withheld_gbp_pence: number;
+  withheld_usd_cents: number;
+}
+
+/** Summarizes a payee's sent/delivered payouts for a calendar tax year, strictly partitioned into royalty vs prize buckets. */
+export function summarizeTaxBuckets(
+  taxForm: string,
+  payouts: { payout_kind?: string | null; amount_pence: number; withholding_pence?: number | null; gbp_usd_rate?: string | number | null }[],
+  taxYear = new Date().getUTCFullYear(),
+): { royalty: TaxBucketSummary; prize: TaxBucketSummary } {
+  const acc = { royalty: { gbp: 0, usd: 0, whGbp: 0, whUsd: 0 }, prize: { gbp: 0, usd: 0, whGbp: 0, whUsd: 0 } };
+  for (const p of payouts) {
+    const k: 'royalty' | 'prize' = p.payout_kind === 'prize' ? 'prize' : 'royalty';
+    const r = Number(p.gbp_usd_rate);
+    const rate = Number.isFinite(r) && r > 0 ? r : 0;
+    const amt = Math.max(0, Math.round(p.amount_pence || 0));
+    const wh = Math.max(0, Math.round(p.withholding_pence || 0));
+    acc[k].gbp += amt;
+    acc[k].whGbp += wh;
+    if (rate > 0) {
+      acc[k].usd += Math.round(amt * rate);
+      acc[k].whUsd += Math.round(wh * rate);
+    }
+  }
+  return {
+    royalty: { ...taxBucketFor({ taxForm, payoutKind: 'royalty', taxYear, annualUsdCents: acc.royalty.usd, withheldUsdCents: acc.royalty.whUsd }), gbp_pence: acc.royalty.gbp, usd_cents: acc.royalty.usd, withheld_gbp_pence: acc.royalty.whGbp, withheld_usd_cents: acc.royalty.whUsd },
+    prize: { ...taxBucketFor({ taxForm, payoutKind: 'prize', taxYear, annualUsdCents: acc.prize.usd, withheldUsdCents: acc.prize.whUsd }), gbp_pence: acc.prize.gbp, usd_cents: acc.prize.usd, withheld_gbp_pence: acc.prize.whGbp, withheld_usd_cents: acc.prize.whUsd },
+  };
+}
+

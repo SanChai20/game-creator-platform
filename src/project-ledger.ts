@@ -11,13 +11,15 @@ import { now } from './util';
 const CURRENCY = 'gbp';
 
 /** SQL: creator_ledger rows of one owner (?2, currency ?3), each with the project its sale belongs to (pid; null for
- *  withdrawals and adjustments). Aliased l so CLEARED applies unchanged. */
-const ROWS = `(SELECT l.*, COALESCE(pu.project_id, sp.project_id, tf.project_id) AS pid FROM creator_ledger l
+ *  withdrawals, adjustments, and official contest prizes). Aliased l so CLEARED applies unchanged. */
+const ROWS = `(SELECT l.*, CASE WHEN l.kind IN ('jam_prize', 'jam_prize_clawback') THEN NULL ELSE COALESCE(pu.project_id, sp.project_id, tf.project_id) END AS pid FROM creator_ledger l
     LEFT JOIN purchases pu ON pu.id = l.ref LEFT JOIN skill_purchases sp ON sp.id = l.ref
     LEFT JOIN purchases tf ON l.ref LIKE 'takedown_fee:%' AND tf.id = substr(l.ref, 14)
     WHERE l.user_id = ?2 AND l.currency = ?3)`;
 
-/** SQL: per project, the part of its held sales already withdrawn when the hold began (HOLD_FREE in src/payouts.ts). */
+/** SQL: per project, the part of its held sales already withdrawn when the hold began (HOLD_FREE in src/payouts.ts).
+ *  Strictly excludes jam_awards.hold_free_pence: contest prizes belong only to the owner's account, never to a project's
+ *  finance view (AGENTS.md team finance isolation). */
 const FREE = ['purchases', 'skill_purchases'].map((t) => `SELECT x.project_id AS pid, MIN(x.hold_free_pence, MAX(0, (SELECT COALESCE(SUM(h.amount_cents), 0) FROM creator_ledger h
     WHERE h.ref = x.id AND h.user_id = ?2 AND h.currency = ?3 AND h.available_at <= ?1))) AS free FROM ${t} x
     WHERE x.owner_id = ?2 AND x.hold_free_pence > 0 AND x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%' AND (x.settlement_issue IS NULL OR x.settlement_issue LIKE 'resolved:%')`).join(' UNION ALL ');
@@ -67,15 +69,16 @@ export async function projectFigures(env: Env, ownerId: string, projectId: strin
 }
 
 /** The owner's ledger split by project, and the lines of the account itself (withdrawals, returned withdrawals,
- *  adjustments). total = the projects' earned + account's lines = balanceOf(...).total. */
+ *  adjustments, contest prizes). total = the projects' earned + account's lines = balanceOf(...).total. */
 export async function ownerLedger(env: Env, ownerId: string, at = now()) {
   const { rows, free } = await raw(env, ownerId, at);
-  const by = new Map<string, Raw[]>(), account = { withdrawn: 0, adjustments: 0, other: 0, total: 0 };
+  const by = new Map<string, Raw[]>(), account = { withdrawn: 0, adjustments: 0, prizes: 0, other: 0, total: 0 };
   for (const r of rows) {
     if (r.pid) { by.set(r.pid, [...(by.get(r.pid) || []), r]); continue; }
     account.total += r.total;
     if (r.kind === 'payout' || r.kind === 'payout_returned') account.withdrawn += r.total;
     else if (r.kind === 'adjustment') account.adjustments += r.total;
+    else if (r.kind === 'jam_prize' || r.kind === 'jam_prize_clawback') account.prizes += r.total;
     else account.other += r.total;
   }
   const ids = [...by.keys()];

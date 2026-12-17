@@ -1,12 +1,13 @@
 // Admin Console (admin.hearthcade.com): intentionally follows Creator's quiet-software design (.ap-head, .ap-stats, .ap-panel, .ap-split, .hc-table-wrap, .ap-savebar).
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ago, api, money, bytes, date, dateTime, Fail, Link, num, playTime, query, series, t, tr, gbp, useAct, useApp, useData, count, getLang } from '../lib';
-import { Badge, Bars, Button, ChartBlock, CheckRow, Help, Modal, Notice, Input, ListPager, SearchInput, Segmented, Stat, StatusBadge, Switch, RowMenu, Select, Table, keyStyle, useClientPage } from '../ui';
+import { Badge, Bars, Button, ChartBlock, CheckRow, Field, Help, Modal, Notice, Input, ListPager, SearchInput, Segmented, Stat, StatusBadge, Switch, RowMenu, Select, Table, Textarea, keyStyle, useClientPage } from '../ui';
 import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
 import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { siteUrl } from '../site';
 import { AdminRisk } from './AdminRisk';
 import { VIOLATION_CATEGORIES, violationEffect } from './violations';
+import { awardStatusLabel, localizedLabel, PRIZE_KINDS, prizeKindLabel, rankRangeLabel, trackLabel } from '../jam-badges';
 
 const MB = 1024 * 1024;
 const ADMIN_PAGE_SIZE = 15;
@@ -24,7 +25,7 @@ export function Admin({ tab }: { tab: string }) {
           <p>{t('Platform administration, moderation, payments, and system settings.', '平台运营管理、内容审核、支付与全局参数配置。')}</p>
         </div>
       </div>
-      {tab === 'overview' ? <Overview /> : tab === 'settings' ? <Settings /> : tab === 'users' ? <Users /> : tab === 'games' ? <Games /> : tab === 'money' ? <Money /> : tab === 'risk' ? <AdminRisk /> : tab === 'reports' ? <Reports /> : tab === 'helpdesk' ? <Helpdesk /> : null}
+      {tab === 'overview' ? <Overview /> : tab === 'settings' ? <Settings /> : tab === 'users' ? <Users /> : tab === 'games' ? <Games /> : tab === 'jams' ? <AdminJams /> : tab === 'money' ? <Money /> : tab === 'risk' ? <AdminRisk /> : tab === 'reports' ? <Reports /> : tab === 'helpdesk' ? <Helpdesk /> : null}
     </div>
   );
 }
@@ -83,6 +84,7 @@ export function AdminSkeleton({ tab }: { tab: string }) {
       {tab === 'overview' ? <OverviewSkeleton /> : tab === 'settings' ? <SettingsSkeleton />
         : tab === 'users' ? <div className="ap-flow"><SearchSk placeholder={USERS_SEARCH()} /><UsersTableSkeleton /></div>
         : tab === 'games' ? <div className="ap-flow"><DailyChallengesSkeleton /><SearchSk placeholder={GAMES_SEARCH()} /><GamesTableSkeleton /></div>
+        : tab === 'jams' ? <div className="ap-flow"><ReportListSkeleton /><TableSk h={HEADS.flags} rows={4} /></div>
         : tab === 'money' ? <div className="ap-flow"><TableSk h={HEADS.refunds} /><TableSk h={HEADS.sales} /></div>
         : tab === 'risk' ? <TableSk h={HEADS.flags} rows={4} />
         : tab === 'reports' ? <div className="ap-flow"><ReportListSkeleton /><PlayerReportsSkeleton /></div>
@@ -1320,6 +1322,7 @@ function Reports() {
     <div className="ap-flow">
       <CopyrightNotices />
       <GameReports />
+      <AdminJamReportsSection />
       <ContentReports />
       <section className="ap-sec">
         <header>
@@ -1562,3 +1565,874 @@ function IdentityChecks({ userId, onChanged }: { userId: string; onChanged: () =
     </div>
   );
 }
+
+// ---- Official Jams, Prizes, Judging, Freeze & Awards Management (src/jam-prizes.ts, src/routes/admin.ts) -----------
+
+const toLocalInput = (ms: number) => {
+  const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000);
+  return d.toISOString().slice(0, 16);
+};
+const fromLocalInput = (s: string) => new Date(s).getTime();
+
+const RESULTS_STATUS_TONE: Record<string, 'good' | 'warn' | 'info' | undefined> = {
+  open: undefined,
+  auditing: 'warn',
+  jury_review: 'info',
+  frozen: 'good',
+};
+
+function AdminJamSettings() {
+  const { refresh } = useApp(), { busy, act } = useAct();
+  const { data, error, reload } = useData<{ values: Record<string, any> }>('/admin/settings');
+  const [promos, setPromos] = useState(false);
+  const [cash, setCash] = useState(false);
+  const [purpose, setPurpose] = useState('');
+  const [dirty, setDirty] = useState(false);
+
+  useEffect(() => {
+    if (!data?.values) return;
+    setPromos(!!data.values.jam_commercial_promos_enabled);
+    setCash(!!data.values.jam_cash_prizes_enabled);
+    setPurpose(String(data.values.wise_prize_purpose || ''));
+    setDirty(false);
+  }, [data]);
+
+  const save = () => act('jam-settings', async () => {
+    await api('/admin/settings', {
+      method: 'PUT',
+      body: {
+        jam_commercial_promos_enabled: promos,
+        jam_cash_prizes_enabled: cash,
+        wise_prize_purpose: purpose.trim(),
+      },
+    });
+    await reload();
+    await refresh();
+  }, t('Jam prize settings saved.', '活动奖品设置已保存。'));
+
+  if (error && !data) return <Fail error={error} retry={reload} />;
+  if (!data) return <ReportListSkeleton />;
+
+  return (
+    <section className="ap-panel hc-col" style={{ gap: 14 }}>
+      <header>
+        <h3>{t('Official jam prize gates & Wise purpose', '官方活动奖品开关与 Wise 用途配置')}</h3>
+        <span className="hc-spacer" />
+        <Badge tone={cash ? 'good' : 'neutral'} dot={false}>{cash ? t('Phase 2 cash ON', 'Phase 2 现金已开启') : t('Phase 2 cash OFF', 'Phase 2 现金关闭')}</Badge>
+        <Badge tone={promos ? 'good' : 'neutral'} dot={false}>{promos ? t('Phase 1B promos ON', 'Phase 1B 商业凭证已开启') : t('Phase 1B promos OFF', 'Phase 1B 商业凭证关闭')}</Badge>
+      </header>
+      <div className="hc-col" style={{ gap: 10 }}>
+        <label className="hc-row hc-small" style={{ gap: 10 }}>
+          <Switch checked={promos} onChange={(e) => { setPromos(e.target.checked); setDirty(true); }} />
+          <span>{t('Allow activating official jam commercial promos (Phase 1B; also requires GBP prices confirmed)', '允许激活官方活动商业加速凭证（Phase 1B；还需已确认 GBP 价格）')}</span>
+        </label>
+        <label className="hc-row hc-small" style={{ gap: 10 }}>
+          <Switch checked={cash} onChange={(e) => { setCash(e.target.checked); setDirty(true); }} />
+          <span>{t('Enable official jam cash prizes (Phase 2; keep off until legal, tax, and Wise sign-offs complete)', '启用官方活动现金奖金（Phase 2；法务、税务与 Wise 书面确认前请保持关闭）')}</span>
+        </label>
+        <Field label={t('Wise transferPurpose for skill-contest cash prizes', 'Wise 纯技巧竞赛奖金 transferPurpose 枚举值')} hint={t('Leave empty until confirmed in writing by Wise Business. Never reuse royalties or services.', '在 Wise Business 书面确认前请留空，严禁借用 royalties 或 services。')}>
+          <Input value={purpose} maxLength={120} onChange={(e) => { setPurpose(e.target.value); setDirty(true); }} placeholder="e.g. PRIZE_CONTEST" />
+        </Field>
+      </div>
+      <div className="hc-row">
+        <Button size="sm" variant="primary" disabled={!dirty || busy === 'jam-settings'} loading={busy === 'jam-settings'} onClick={() => void save()}>
+          {t('Save prize settings', '保存奖品设置')}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+function AdminCreateJamForm({ onCreated, onCancel }: { onCreated: (id: string) => void; onCancel: () => void }) {
+  const { busy, act } = useAct();
+  const day = 86400000, start = Math.ceil(Date.now() / 3600000) * 3600000 + day;
+  const [f, setF] = useState({
+    kind: 'jam' as 'jam' | 'festival',
+    title: '',
+    theme: '',
+    description: '',
+    criteria: 'Fun\nOriginality\nPresentation\nTheme',
+    starts: toLocalInput(start),
+    ends: toLocalInput(start + 7 * day),
+    voting: toLocalInput(start + 14 * day),
+    new_only: true,
+    allow_free_entry: true,
+    judging_mode: 'jury' as 'community' | 'hybrid' | 'jury' | 'telemetry',
+    audit_hours: '48',
+    min_play_seconds: '120',
+    official_rules_url: '',
+  });
+  const submit = () => act('create-jam', async () => {
+    const criteria = f.criteria.split('\n').map((s) => s.trim()).filter(Boolean);
+    const r = await api<{ ok: boolean; id: string }>('/admin/jams', {
+      body: {
+        kind: f.kind,
+        title: f.title,
+        theme: f.kind === 'jam' ? f.theme : undefined,
+        description: f.description,
+        criteria: f.kind === 'jam' ? criteria : [],
+        starts_at: fromLocalInput(f.starts),
+        ends_at: fromLocalInput(f.ends),
+        voting_ends_at: f.kind === 'jam' ? fromLocalInput(f.voting) : undefined,
+        new_only: f.new_only,
+        featured: true,
+        allow_free_entry: f.allow_free_entry,
+        judging_mode: f.judging_mode,
+        audit_hours: Math.max(0, Math.round(Number(f.audit_hours) || 0)),
+        min_play_seconds: Math.max(0, Math.round(Number(f.min_play_seconds) || 0)),
+        official_rules_url: f.official_rules_url.trim() || null,
+      },
+    });
+    onCreated(r.id);
+  }, t('Official event created.', '官方活动已创建。'));
+
+  return (
+    <section className="ap-panel hc-col" style={{ gap: 14 }}>
+      <header>
+        <h3>{t('Create official event', '创建官方活动')}</h3>
+        <span className="hc-spacer" />
+        <Button size="sm" variant="ghost" onClick={onCancel}>{t('Cancel', '取消')}</Button>
+      </header>
+      <Segmented value={f.kind} onChange={(k) => setF({ ...f, kind: k })} options={[['jam', t('Official Jam', '官方创作节')], ['festival', t('Official Festival', '官方游戏节')]]} />
+      <div className="ap-split even">
+        <Field label={t('Title', '标题')}><Input value={f.title} maxLength={80} onChange={(e) => setF({ ...f, title: e.target.value })} /></Field>
+        {f.kind === 'jam' && <Field label={t('Theme (hidden until start)', '主题（开赛前隐藏）')}><Input value={f.theme} maxLength={80} onChange={(e) => setF({ ...f, theme: e.target.value })} /></Field>}
+      </div>
+      <Field label={t('Description', '活动说明')}><Textarea rows={3} maxLength={2000} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
+      <div className="hc-row wrap" style={{ gap: 12 }}>
+        <Field label={t('Starts', '开始时间')}><Input type="datetime-local" value={f.starts} onChange={(e) => setF({ ...f, starts: e.target.value })} /></Field>
+        <Field label={f.kind === 'jam' ? t('Entries close', '投稿截止') : t('Ends', '结束时间')}><Input type="datetime-local" value={f.ends} onChange={(e) => setF({ ...f, ends: e.target.value })} /></Field>
+        {f.kind === 'jam' && <Field label={t('Voting closes', '投票截止')}><Input type="datetime-local" value={f.voting} onChange={(e) => setF({ ...f, voting: e.target.value })} /></Field>}
+      </div>
+      <div className="ap-split even">
+        <Field label={t('Judging mode', '评选模式')}>
+          <Select value={f.judging_mode} onChange={(e) => setF({ ...f, judging_mode: e.target.value as any })}>
+            <option value="community">{t('Community (trimmed Bayes)', '社区评选（加权截尾贝叶斯）')}</option>
+            <option value="hybrid">{t('Hybrid (community + jury, non-cash)', '混合评选（社区+评审团，非现金）')}</option>
+            <option value="jury">{t('Official Jury (required for cash)', '官方独立评审团（现金赛必选）')}</option>
+            <option value="telemetry">{t('Telemetry (PlayClock)', '试玩活跃度（PlayClock）')}</option>
+          </Select>
+        </Field>
+        <Field label={t('Official rules URL', '官方规则链接')}><Input value={f.official_rules_url} maxLength={500} onChange={(e) => setF({ ...f, official_rules_url: e.target.value })} placeholder="https://hearthcade.com/legal/terms" /></Field>
+        <Field label={t('Audit window (hours)', '冷却审计窗（小时）')}><Input type="number" min={0} max={336} value={f.audit_hours} onChange={(e) => setF({ ...f, audit_hours: e.target.value })} /></Field>
+        <Field label={t('Min PlayClock seconds to vote', '投票最低 PlayClock 时长（秒）')}><Input type="number" min={0} max={3600} value={f.min_play_seconds} onChange={(e) => setF({ ...f, min_play_seconds: e.target.value })} /></Field>
+      </div>
+      {f.kind === 'jam' && (
+        <Field label={t('Criteria (one per line)', '评分项（每行一个）')}>
+          <Textarea rows={3} value={f.criteria} onChange={(e) => setF({ ...f, criteria: e.target.value })} />
+        </Field>
+      )}
+      <div className="hc-row wrap" style={{ gap: 18 }}>
+        <label className="hc-row hc-small" style={{ gap: 8 }}>
+          <Switch checked={f.allow_free_entry} onChange={(e) => setF({ ...f, allow_free_entry: e.target.checked })} />
+          <span>{t('Allow free entry pass (No Purchase Necessary)', '开放免费参赛通行证（无需付费）')}</span>
+        </label>
+        {f.kind === 'jam' && (
+          <label className="hc-row hc-small" style={{ gap: 8 }}>
+            <Switch checked={f.new_only} onChange={(e) => setF({ ...f, new_only: e.target.checked })} />
+            <span>{t('Only new games created after start', '仅接受开赛后创建的新作品')}</span>
+          </label>
+        )}
+      </div>
+      <div>
+        <Button variant="primary" disabled={busy === 'create-jam' || !f.title.trim() || (f.kind === 'jam' && !f.theme.trim())} loading={busy === 'create-jam'} onClick={() => void submit()}>
+          {t('Create official event', '创建官方活动')}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+function AdminJamDetail({ jamId, onClose, onListChanged }: { jamId: string; onClose: () => void; onListChanged: () => void }) {
+  const { busy, act } = useAct();
+  const { data, error, loading, reload } = useData<any>(`/admin/jams/${encodeURIComponent(jamId)}`);
+  const [sub, setSub] = useState<'overview' | 'prizes' | 'judges' | 'entries' | 'awards' | 'reports'>('overview');
+
+  // Overview edit form
+  const [edit, setEdit] = useState<any>(null);
+  useEffect(() => {
+    if (!data?.jam) return;
+    const j = data.jam;
+    setEdit({
+      title: j.title || '',
+      theme: j.theme || '',
+      description: j.description || '',
+      official_rules_url: j.official_rules_url || '',
+      allow_free_entry: !!j.allow_free_entry,
+      judging_mode: j.judging_mode || 'community',
+      audit_hours: String(j.audit_hours ?? 0),
+      min_play_seconds: String(j.min_play_seconds ?? 30),
+    });
+  }, [data?.jam]);
+
+  // Add Prize form
+  const [pf, setPf] = useState({
+    slot_key: '',
+    track: 'overall',
+    recipient_role: 'creator' as 'creator' | 'player',
+    rank_from: '1',
+    rank_to: '1',
+    kind: 'badge',
+    label_en: '',
+    label_zh: '',
+    amount_gbp: '',
+    config_json: '{}',
+  });
+
+  // Add Judge form
+  const [jf, setJf] = useState({ email: '', user_id: '', is_independent: true });
+
+  // Jury Rubric score form
+  const [sf, setSf] = useState<{ project_id: string; judge_id: string; scores: Record<string, string>; comment: string }>({ project_id: '', judge_id: '', scores: {}, comment: '' });
+
+  // Jury Batch ranking form
+  const [rf, setRf] = useState<{ batch_id: string; round: '1' | '2'; judge_id: string; order: string }>({ batch_id: 'r1-b1', round: '1', judge_id: '', order: '' });
+
+  // Freeze form
+  const [fz, setFz] = useState({ primary_criterion: '', jury_scale_mode: 'fixed' as 'fixed' | 'std', force: false, player_winners: '' });
+
+  // Award action reason
+  const [awardReason, setAwardReason] = useState<Record<string, string>>({});
+
+  // Disqualify reason
+  const [dqReason, setDqReason] = useState<Record<string, string>>({});
+
+  if (error && !data) return <Fail error={error} retry={reload} />;
+  if (loading && !data) return <section className="ap-panel"><SkLines lines={6} /></section>;
+  if (!data?.jam) return null;
+
+  const j = data.jam;
+  const criteria: string[] = Array.isArray(j.criteria) ? j.criteria : (() => { try { return JSON.parse(j.criteria || '[]'); } catch { return []; } })();
+  const prizes: any[] = data.prizes || [];
+  const judges: any[] = data.judges || [];
+  const entries: any[] = data.entries || [];
+  const juryScores: any[] = data.jury_scores || [];
+  const juryRankings: any[] = data.jury_rankings || [];
+  const awards: any[] = data.awards || [];
+  const reports: any[] = data.reports || [];
+  const snapshot: any[] | null = data.frozen_snapshot || null;
+  const hasIndependentJudge = judges.some((x) => !!x.is_independent);
+  const hasCashPrize = prizes.some((p) => p.kind === 'cash_gbp');
+
+  const saveEdit = () => edit && act('patch-jam', async () => {
+    await api(`/admin/jams/${encodeURIComponent(jamId)}`, {
+      method: 'PATCH',
+      body: {
+        title: edit.title,
+        theme: j.kind === 'jam' ? edit.theme : undefined,
+        description: edit.description,
+        official_rules_url: edit.official_rules_url.trim() || null,
+        allow_free_entry: edit.allow_free_entry,
+        judging_mode: edit.judging_mode,
+        audit_hours: Math.max(0, Math.round(Number(edit.audit_hours) || 0)),
+        min_play_seconds: Math.max(0, Math.round(Number(edit.min_play_seconds) || 0)),
+      },
+    });
+    await reload();
+    onListChanged();
+  }, t('Event settings updated.', '活动配置已更新。'));
+
+  const addPrize = () => act('add-prize', async () => {
+    let config: Record<string, unknown> = {};
+    if (pf.config_json.trim()) {
+      try { config = JSON.parse(pf.config_json); } catch { throw new Error(t('Config must be valid JSON.', '附加配置必须是合法的 JSON。')); }
+    }
+    const amountPence = pf.kind === 'cash_gbp' || pf.kind === 'commission_promo' || pf.kind === 'subsidy_pool'
+      ? Math.round((Number(pf.amount_gbp) || 0) * 100)
+      : 0;
+    await api(`/admin/jams/${encodeURIComponent(jamId)}/prizes`, {
+      body: {
+        slot_key: pf.slot_key.trim(),
+        track: pf.track.trim() || 'overall',
+        recipient_role: pf.recipient_role,
+        rank_from: Math.max(1, Math.round(Number(pf.rank_from) || 1)),
+        rank_to: Math.max(1, Math.round(Number(pf.rank_to) || 1)),
+        kind: pf.kind,
+        label_i18n: { en: pf.label_en.trim() || pf.slot_key.trim(), ...(pf.label_zh.trim() ? { zh: pf.label_zh.trim() } : {}) },
+        amount_pence: amountPence,
+        config,
+      },
+    });
+    setPf({ ...pf, slot_key: '', label_en: '', label_zh: '', amount_gbp: '' });
+    await reload();
+    onListChanged();
+  }, t('Prize slot added.', '奖品槽位已添加。'));
+
+  const delPrize = (prizeId: string) => act('dp:' + prizeId, async () => {
+    await api(`/admin/jams/${encodeURIComponent(jamId)}/prizes/${encodeURIComponent(prizeId)}`, { method: 'DELETE' });
+    await reload();
+    onListChanged();
+  }, t('Prize slot deleted.', '奖品槽位已删除。'));
+
+  const addJudge = () => act('add-judge', async () => {
+    await api(`/admin/jams/${encodeURIComponent(jamId)}/judges`, {
+      body: {
+        ...(jf.email.trim() ? { email: jf.email.trim() } : {}),
+        ...(jf.user_id.trim() ? { user_id: jf.user_id.trim() } : {}),
+        is_independent: jf.is_independent,
+      },
+    });
+    setJf({ email: '', user_id: '', is_independent: true });
+    await reload();
+    onListChanged();
+  }, t('Judge added to panel.', '已添加评委。'));
+
+  const delJudge = (uid: string) => act('dj:' + uid, async () => {
+    await api(`/admin/jams/${encodeURIComponent(jamId)}/judges/${encodeURIComponent(uid)}`, { method: 'DELETE' });
+    await reload();
+    onListChanged();
+  }, t('Judge removed.', '已移除评委。'));
+
+  const submitJuryScore = () => act('jury-score', async () => {
+    const scores: Record<string, number> = {};
+    for (const c of criteria) {
+      const n = Math.round(Number(sf.scores[c]));
+      if (!(n >= 1 && n <= 5)) throw new Error(t('Score every criterion from 1 to 5.', '每个评分维度须填写 1 到 5 的整数。'));
+      scores[c] = n;
+    }
+    await api(`/admin/jams/${encodeURIComponent(jamId)}/jury-scores`, {
+      body: {
+        project_id: sf.project_id,
+        ...(sf.judge_id ? { judge_id: sf.judge_id } : {}),
+        scores,
+        ...(sf.comment.trim() ? { comment: sf.comment.trim() } : {}),
+      },
+    });
+    setSf({ ...sf, comment: '' });
+    await reload();
+  }, t('Jury rubric score saved.', '评委维度评分已保存。'));
+
+  const submitJuryRanking = () => act('jury-rank', async () => {
+    const order = rf.order.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+    if (order.length < 2) throw new Error(t('Enter at least 2 project IDs in rank order.', '请按名次顺序至少输入 2 个项目 ID。'));
+    await api(`/admin/jams/${encodeURIComponent(jamId)}/jury-rankings`, {
+      body: {
+        batch_id: rf.batch_id.trim(),
+        round: Number(rf.round) === 2 ? 2 : 1,
+        ...(rf.judge_id ? { judge_id: rf.judge_id } : {}),
+        order,
+      },
+    });
+    setRf({ ...rf, order: '' });
+    await reload();
+  }, t('Jury batch ranking saved.', '评委批次排序已保存。'));
+
+  const toggleDisqualify = (projectId: string, disqualified: boolean) => act('dq:' + projectId, async () => {
+    await api(`/admin/jams/${encodeURIComponent(jamId)}/entries/${encodeURIComponent(projectId)}/disqualify`, {
+      body: { disqualified, reason: dqReason[projectId] || '' },
+    });
+    await reload();
+  }, disqualified ? t('Entry disqualified.', '已取消该作品参赛资格。') : t('Entry reinstated.', '已恢复该作品参赛资格。'));
+
+  const freezeResults = () => act('freeze', async () => {
+    let playerWinners: unknown = undefined;
+    if (fz.player_winners.trim()) {
+      try { playerWinners = JSON.parse(fz.player_winners); } catch { throw new Error(t('player_winners must be valid JSON.', 'player_winners 必须是合法 JSON。')); }
+    }
+    await api(`/admin/jams/${encodeURIComponent(jamId)}/freeze`, {
+      body: {
+        ...(fz.primary_criterion ? { primary_criterion: fz.primary_criterion } : {}),
+        jury_scale_mode: fz.jury_scale_mode,
+        force: fz.force,
+        ...(playerWinners !== undefined ? { player_winners: playerWinners } : {}),
+      },
+    });
+    await reload();
+    onListChanged();
+  }, t('Results frozen and awards queued.', '榜单已冻结，奖项已生成并排队发放。'));
+
+  const actAward = (awardId: string, action: 'hold' | 'revoke' | 'reinstate') => act('aw:' + awardId + action, async () => {
+    await api(`/admin/jam-awards/${encodeURIComponent(awardId)}/action`, {
+      body: { action, reason: awardReason[awardId] || '' },
+    });
+    await reload();
+  }, action === 'hold' ? t('Award placed on hold.', '奖项已暂缓。') : action === 'revoke' ? t('Award revoked.', '奖项已撤销。') : t('Award reinstated.', '奖项已恢复。'));
+
+  return (
+    <section className="ap-panel hc-col" style={{ gap: 16 }}>
+      <header>
+        <div className="hc-row wrap" style={{ gap: 8 }}>
+          <h3>{j.title}</h3>
+          {!!j.featured && <Badge tone="accent" dot={false}>{t('Official', '官方')}</Badge>}
+          <Badge tone={RESULTS_STATUS_TONE[j.results_status || 'open']} dot={false}>{j.results_status || 'open'}</Badge>
+          <a className="hc-link hc-small" href={siteUrl('play', `/jams/${encodeURIComponent(j.slug)}`)} target="_blank" rel="noreferrer">{t('Open public page', '打开公开页')}</a>
+        </div>
+        <span className="hc-spacer" />
+        <Button size="sm" variant="ghost" onClick={onClose}>{t('Close', '关闭')}</Button>
+      </header>
+
+      <Segmented
+        wrap
+        value={sub}
+        onChange={setSub}
+        options={[
+          ['overview', t('Overview', '配置')],
+          ['prizes', t('Prizes ({n})', '奖品（{n}）', { n: prizes.length })],
+          ['judges', t('Judges ({n})', '评审团（{n}）', { n: judges.length })],
+          ['entries', t('Entries & freeze ({n})', '作品与冻结（{n}）', { n: entries.length })],
+          ['awards', t('Awards ({n})', '发奖（{n}）', { n: awards.length })],
+          ['reports', t('Reports ({n})', '举报（{n}）', { n: reports.length })],
+        ]}
+      />
+
+      {sub === 'overview' && edit && (
+        <div className="hc-col" style={{ gap: 12 }}>
+          <div className="ap-split even">
+            <Field label={t('Title', '标题')}><Input value={edit.title} maxLength={80} onChange={(e) => setEdit({ ...edit, title: e.target.value })} /></Field>
+            {j.kind === 'jam' && <Field label={t('Theme', '主题')}><Input value={edit.theme} maxLength={80} onChange={(e) => setEdit({ ...edit, theme: e.target.value })} /></Field>}
+          </div>
+          <Field label={t('Description', '说明')}><Textarea rows={3} value={edit.description} onChange={(e) => setEdit({ ...edit, description: e.target.value })} /></Field>
+          <div className="ap-split even">
+            <Field label={t('Judging mode', '评选模式')}>
+              <Select value={edit.judging_mode} onChange={(e) => setEdit({ ...edit, judging_mode: e.target.value })}>
+                <option value="community">community</option>
+                <option value="hybrid">hybrid</option>
+                <option value="jury">jury</option>
+                <option value="telemetry">telemetry</option>
+              </Select>
+            </Field>
+            <Field label={t('Official rules URL', '官方规则链接')}><Input value={edit.official_rules_url} onChange={(e) => setEdit({ ...edit, official_rules_url: e.target.value })} /></Field>
+            <Field label={t('Audit window (hours)', '冷却审计窗（小时）')}><Input type="number" min={0} max={336} value={edit.audit_hours} onChange={(e) => setEdit({ ...edit, audit_hours: e.target.value })} /></Field>
+            <Field label={t('Min PlayClock seconds', '最低游玩时长（秒）')}><Input type="number" min={0} max={3600} value={edit.min_play_seconds} onChange={(e) => setEdit({ ...edit, min_play_seconds: e.target.value })} /></Field>
+          </div>
+          <label className="hc-row hc-small" style={{ gap: 8 }}>
+            <Switch checked={edit.allow_free_entry} onChange={(e) => setEdit({ ...edit, allow_free_entry: e.target.checked })} />
+            <span>{t('Allow free entry pass', '开放免费参赛通行证')}</span>
+          </label>
+          <div>
+            <Button size="sm" variant="primary" disabled={busy === 'patch-jam'} loading={busy === 'patch-jam'} onClick={() => void saveEdit()}>{t('Save changes', '保存修改')}</Button>
+          </div>
+        </div>
+      )}
+
+      {sub === 'prizes' && (
+        <div className="hc-col" style={{ gap: 14 }}>
+          {prizes.length > 0 ? (
+            <Table dense>
+              <thead><tr><th>{t('Slot', '槽位')}</th><th>{t('Track', '赛道')}</th><th>{t('Ranks', '名次')}</th><th>{t('Role', '对象')}</th><th>{t('Kind', '类型')}</th><th className="n">{t('Amount', '金额')}</th><th /></tr></thead>
+              <tbody>{prizes.map((p) => (
+                <tr key={p.id}>
+                  <td><b>{localizedLabel(p.label || p.slot_key, p.label_i18n)}</b><div className="hc-code hc-small">{p.slot_key}</div></td>
+                  <td>{trackLabel(p.track)}</td>
+                  <td>{rankRangeLabel(p.rank_from, p.rank_to)}</td>
+                  <td><Badge dot={false}>{p.recipient_role}</Badge></td>
+                  <td>{prizeKindLabel(p.kind)}</td>
+                  <td className="n">{p.amount_pence > 0 ? gbp(p.amount_pence) : '—'}</td>
+                  <td className="n"><Button size="sm" variant="danger" disabled={busy === 'dp:' + p.id} onClick={() => void delPrize(p.id)}>{t('Delete', '删除')}</Button></td>
+                </tr>
+              ))}</tbody>
+            </Table>
+          ) : <p className="hc-mute hc-small">{t('No prize slots configured yet.', '尚未配置奖品槽位。')}</p>}
+
+          <div className="surface-sub hc-col" style={{ gap: 12, padding: 14, borderRadius: 'var(--r-ctrl, 12px)' }}>
+            <b>{t('Add prize slot', '新增奖品槽位')}</b>
+            <div className="ap-split even">
+              <Field label={t('Slot key', '槽位键名')}><Input value={pf.slot_key} onChange={(e) => setPf({ ...pf, slot_key: e.target.value })} placeholder="grand_1st" /></Field>
+              <Field label={t('Track', '赛道')}><Input value={pf.track} onChange={(e) => setPf({ ...pf, track: e.target.value })} placeholder="overall / players_choice / best_open_impl / criterion:Fun" /></Field>
+              <Field label={t('Kind', '奖品类型')}>
+                <Select value={pf.kind} onChange={(e) => setPf({ ...pf, kind: e.target.value })}>
+                  {PRIZE_KINDS.map((k) => <option key={k} value={k}>{k} · {prizeKindLabel(k)}</option>)}
+                </Select>
+              </Field>
+              <Field label={t('Recipient role', '获奖对象')}>
+                <Select value={pf.recipient_role} onChange={(e) => setPf({ ...pf, recipient_role: e.target.value as 'creator' | 'player' })}>
+                  <option value="creator">{t('Creator (project owner)', '创作者（项目所有者）')}</option>
+                  <option value="player">{t('Player (13+)', '玩家（13+）')}</option>
+                </Select>
+              </Field>
+              <Field label={t('Rank from', '起始名次')}><Input type="number" min={1} value={pf.rank_from} onChange={(e) => setPf({ ...pf, rank_from: e.target.value })} /></Field>
+              <Field label={t('Rank to', '截止名次')}><Input type="number" min={1} value={pf.rank_to} onChange={(e) => setPf({ ...pf, rank_to: e.target.value })} /></Field>
+              <Field label={t('Label (English)', '奖项名称（英文）')}><Input value={pf.label_en} onChange={(e) => setPf({ ...pf, label_en: e.target.value })} placeholder="Grand Prize Winner" /></Field>
+              <Field label={t('Label (Chinese)', '奖项名称（中文）')}><Input value={pf.label_zh} onChange={(e) => setPf({ ...pf, label_zh: e.target.value })} placeholder="旗舰大奖冠军" /></Field>
+            </div>
+            {(pf.kind === 'cash_gbp' || pf.kind === 'commission_promo' || pf.kind === 'subsidy_pool') && (
+              <Field
+                label={pf.kind === 'cash_gbp' ? t('Cash amount in GBP (minimum £150)', '现金金额（GBP，最低 £150）') : t('Cap in GBP', '补贴/减免上限（GBP）')}
+                hint={pf.kind === 'cash_gbp' ? t('Cash prizes must be >= £150 (15000 pence) and require jury mode + >= 1 independent judge.', '现金奖金必须 >= £150（15000 便士），且需官方评审团模式 + >= 1 名独立外部评委。') : undefined}
+              >
+                <Input type="number" step="0.01" min={pf.kind === 'cash_gbp' ? 150 : 0} value={pf.amount_gbp} onChange={(e) => setPf({ ...pf, amount_gbp: e.target.value })} placeholder={pf.kind === 'cash_gbp' ? '250.00' : '500.00'} />
+              </Field>
+            )}
+            <Field label={t('Config JSON (optional)', '附加配置 JSON（选填）')} hint={t('e.g. {"duration_days":90,"commission_bps":500} or {"storage_mb":500}', '例如 {"duration_days":90,"commission_bps":500} 或 {"storage_mb":500}')}>
+              <Input mono value={pf.config_json} onChange={(e) => setPf({ ...pf, config_json: e.target.value })} />
+            </Field>
+            <div>
+              <Button size="sm" variant="primary" disabled={busy === 'add-prize' || !pf.slot_key.trim()} loading={busy === 'add-prize'} onClick={() => void addPrize()}>
+                {t('Add prize slot', '添加奖品槽位')}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {sub === 'judges' && (
+        <div className="hc-col" style={{ gap: 16 }}>
+          {hasCashPrize && !hasIndependentJudge && (
+            <Notice tone="warn" title={t('Independent judge required (UK ASA Rule 8.26)', '缺少独立外部评委（英国 ASA Rule 8.26）')}>
+              {t('This event includes cash prizes. Add at least one independent judge (not affiliated with Horylo LLC) before freezing results.', '本活动包含现金大奖。冻结结果前请至少添加一名独立外部评委。')}
+            </Notice>
+          )}
+          {judges.length > 0 ? (
+            <Table dense>
+              <thead><tr><th>{t('Judge', '评委')}</th><th>{t('Independent', '独立外部评委')}</th><th>{t('Added', '添加时间')}</th><th /></tr></thead>
+              <tbody>{judges.map((g) => (
+                <tr key={g.user_id}>
+                  <td><b>{g.name || g.user_id}</b><div className="hc-small hc-mute">{g.email || g.user_id}</div></td>
+                  <td>{g.is_independent ? <Badge tone="good" dot={false}>{t('Independent', '独立评委')}</Badge> : <Badge dot={false}>{t('Internal', '内部评委')}</Badge>}</td>
+                  <td className="hc-small hc-mute">{dateTime(g.added_at)}</td>
+                  <td className="n"><Button size="sm" variant="danger" disabled={busy === 'dj:' + g.user_id} onClick={() => void delJudge(g.user_id)}>{t('Remove', '移除')}</Button></td>
+                </tr>
+              ))}</tbody>
+            </Table>
+          ) : <p className="hc-mute hc-small">{t('No judges assigned yet.', '尚未添加评审团成员。')}</p>}
+
+          <div className="surface-sub hc-col" style={{ gap: 10, padding: 14, borderRadius: 'var(--r-ctrl, 12px)' }}>
+            <b>{t('Add judge to roster', '添加评委')}</b>
+            <div className="ap-split even">
+              <Field label={t('User email', '用户邮箱')}><Input value={jf.email} onChange={(e) => setJf({ ...jf, email: e.target.value })} placeholder="judge@example.com" /></Field>
+              <Field label={t('Or user ID', '或用户 ID')}><Input value={jf.user_id} onChange={(e) => setJf({ ...jf, user_id: e.target.value })} placeholder="u_..." /></Field>
+            </div>
+            <label className="hc-row hc-small" style={{ gap: 8 }}>
+              <Switch checked={jf.is_independent} onChange={(e) => setJf({ ...jf, is_independent: e.target.checked })} />
+              <span>{t('Independent external judge (UK ASA CAP Code Rule 8.26)', '独立外部评委（满足英国 ASA Rule 8.26）')}</span>
+            </label>
+            <div>
+              <Button size="sm" variant="primary" disabled={busy === 'add-judge' || (!jf.email.trim() && !jf.user_id.trim())} loading={busy === 'add-judge'} onClick={() => void addJudge()}>{t('Add judge', '添加评委')}</Button>
+            </div>
+          </div>
+
+          <div className="ap-split even">
+            <div className="surface-sub hc-col" style={{ gap: 10, padding: 14, borderRadius: 'var(--r-ctrl, 12px)' }}>
+              <b>{t('Submit jury rubric score (Olympic trimmed mean)', '录入评审团维度评分（奥林匹克截尾）')}</b>
+              <Field label={t('Entry', '参赛作品')}>
+                <Select value={sf.project_id} onChange={(e) => setSf({ ...sf, project_id: e.target.value })}>
+                  <option value="">{t('Choose entry…', '选择参赛作品…')}</option>
+                  {entries.filter((e) => !e.disqualified_at).map((e) => <option key={e.project_id} value={e.project_id}>{e.title} ({e.project_id})</option>)}
+                </Select>
+              </Field>
+              {judges.length > 0 && (
+                <Field label={t('Judge (optional; defaults to you)', '评委（可选，默认当前管理员）')}>
+                  <Select value={sf.judge_id} onChange={(e) => setSf({ ...sf, judge_id: e.target.value })}>
+                    <option value="">{t('Current admin', '当前管理员')}</option>
+                    {judges.map((g) => <option key={g.user_id} value={g.user_id}>{g.name || g.email || g.user_id}</option>)}
+                  </Select>
+                </Field>
+              )}
+              {criteria.map((c) => (
+                <Field key={c} label={`${c} (1–5)`}>
+                  <Input type="number" min={1} max={5} value={sf.scores[c] || ''} onChange={(e) => setSf({ ...sf, scores: { ...sf.scores, [c]: e.target.value } })} />
+                </Field>
+              ))}
+              <Field label={t('Judge note (optional)', '评审备注（选填）')}><Input value={sf.comment} onChange={(e) => setSf({ ...sf, comment: e.target.value })} /></Field>
+              <div>
+                <Button size="sm" variant="primary" disabled={busy === 'jury-score' || !sf.project_id} loading={busy === 'jury-score'} onClick={() => void submitJuryScore()}>{t('Save rubric score', '保存维度评分')}</Button>
+              </div>
+              {juryScores.length > 0 && (
+                <p className="hc-small hc-mute">{t('{n} rubric scores recorded.', '已录入 {n} 条维度评分记录。', { n: juryScores.length })}</p>
+              )}
+            </div>
+
+            <div className="surface-sub hc-col" style={{ gap: 10, padding: 14, borderRadius: 'var(--r-ctrl, 12px)' }}>
+              <b>{t('Submit jury batch ranking (Plackett-Luce)', '录入评审团批次排序（Plackett-Luce）')}</b>
+              <div className="ap-split even">
+                <Field label={t('Batch ID', '批次 ID')}><Input value={rf.batch_id} onChange={(e) => setRf({ ...rf, batch_id: e.target.value })} placeholder="r1-b1" /></Field>
+                <Field label={t('Round', '轮次')}>
+                  <Select value={rf.round} onChange={(e) => setRf({ ...rf, round: e.target.value as '1' | '2' })}>
+                    <option value="1">{t('Round 1 (qualifying)', '第 1 轮（分组初筛）')}</option>
+                    <option value="2">{t('Round 2 (finalists)', '第 2 轮（决赛排位）')}</option>
+                  </Select>
+                </Field>
+              </div>
+              {judges.length > 0 && (
+                <Field label={t('Judge (optional)', '评委（可选）')}>
+                  <Select value={rf.judge_id} onChange={(e) => setRf({ ...rf, judge_id: e.target.value })}>
+                    <option value="">{t('Current admin', '当前管理员')}</option>
+                    {judges.map((g) => <option key={g.user_id} value={g.user_id}>{g.name || g.email || g.user_id}</option>)}
+                  </Select>
+                </Field>
+              )}
+              <Field label={t('Project IDs in rank order (1st first, comma or newline separated)', '按名次排序的项目 ID（第 1 名在前，逗号或换行分隔）')}>
+                <Textarea rows={3} value={rf.order} onChange={(e) => setRf({ ...rf, order: e.target.value })} placeholder="proj_1, proj_2, proj_3" />
+              </Field>
+              <div>
+                <Button size="sm" variant="primary" disabled={busy === 'jury-rank' || !rf.batch_id.trim()} loading={busy === 'jury-rank'} onClick={() => void submitJuryRanking()}>{t('Save batch ranking', '保存批次排序')}</Button>
+              </div>
+              {juryRankings.length > 0 && (
+                <p className="hc-small hc-mute">{t('{n} ranking positions recorded.', '已录入 {n} 条批次排序记录。', { n: juryRankings.length })}</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {sub === 'entries' && (
+        <div className="hc-col" style={{ gap: 16 }}>
+          {entries.length > 0 ? (
+            <Table dense stickyEnd>
+              <thead><tr><th>{t('Entry', '参赛作品')}</th><th>{t('Owner', '所有者')}</th><th className="n">{t('Version', '锁定版本')}</th><th className="n">{t('Voters', '投票者')}</th><th>{t('Status', '状态')}</th><th /></tr></thead>
+              <tbody>{entries.map((e) => (
+                <tr key={e.project_id}>
+                  <td><b>{e.title || e.project_id}</b><div className="hc-code hc-small">{e.project_id}</div></td>
+                  <td className="hc-small">{e.author || e.user_id}</td>
+                  <td className="n hc-code">{e.locked_version ? `v${e.locked_version}` : '—'}</td>
+                  <td className="n">{num(e.voters || 0)}</td>
+                  <td>{e.disqualified_at ? <Badge tone="bad" dot={false}>{t('Disqualified', '已取消资格')}</Badge> : <Badge tone="good" dot={false}>{t('Active', '正常')}</Badge>}{e.disqualified_reason && <div className="hc-small hc-mute">{e.disqualified_reason}</div>}</td>
+                  <td className="n">
+                    <div className="hc-row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+                      {!e.disqualified_at && <Input style={{ maxWidth: 160 }} value={dqReason[e.project_id] || ''} onChange={(ev) => setDqReason((x) => ({ ...x, [e.project_id]: ev.target.value }))} placeholder={t('Reason', '原因')} />}
+                      <Button size="sm" variant={e.disqualified_at ? 'secondary' : 'danger'} disabled={busy === 'dq:' + e.project_id} onClick={() => void toggleDisqualify(e.project_id, !e.disqualified_at)}>
+                        {e.disqualified_at ? t('Reinstate', '恢复资格') : t('Disqualify', '取消资格')}
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}</tbody>
+            </Table>
+          ) : <p className="hc-mute hc-small">{t('No entries in this event yet.', '本活动暂无参赛作品。')}</p>}
+
+          <div className="surface-sub hc-col" style={{ gap: 12, padding: 14, borderRadius: 'var(--r-ctrl, 12px)' }}>
+            <div className="hc-row wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+              <b>{t('Freeze final results & generate awards', '冻结最终榜单并生成奖项')}</b>
+              <Badge tone={RESULTS_STATUS_TONE[j.results_status || 'open']} dot={false}>{j.results_status || 'open'}</Badge>
+            </div>
+            {j.results_status === 'frozen' ? (
+              <Notice tone="good">{t('Results were frozen on {date}. Snapshot is immutable.', '榜单已于 {date} 冻结，快照不可篡改。', { date: dateTime(j.results_frozen_at) })}</Notice>
+            ) : (
+              <>
+                <div className="ap-split even">
+                  <Field label={t('Primary tiebreak criterion', '首席破平局维度')}>
+                    <Select value={fz.primary_criterion} onChange={(e) => setFz({ ...fz, primary_criterion: e.target.value })}>
+                      <option value="">{t('First criterion (default)', '默认首个维度')}</option>
+                      {criteria.map((c) => <option key={c} value={c}>{c}</option>)}
+                    </Select>
+                  </Field>
+                  <Field label={t('Jury Plackett-Luce scale mode', 'Plackett-Luce 归一化尺度')}>
+                    <Select value={fz.jury_scale_mode} onChange={(e) => setFz({ ...fz, jury_scale_mode: e.target.value as 'fixed' | 'std' })}>
+                      <option value="fixed">fixed (s = 1.0)</option>
+                      <option value="std">std (sample std dev)</option>
+                    </Select>
+                  </Field>
+                </div>
+                <Field label={t('Player winners JSON (optional, e.g. {"best_voter":["u_1"]})', '玩家奖项名单 JSON（选填，例如 {"best_voter":["u_1"]}）')}>
+                  <Input mono value={fz.player_winners} onChange={(e) => setFz({ ...fz, player_winners: e.target.value })} placeholder='{}' />
+                </Field>
+                <label className="hc-row hc-small" style={{ gap: 8 }}>
+                  <Switch checked={fz.force} onChange={(e) => setFz({ ...fz, force: e.target.checked })} />
+                  <span>{t('Force freeze even before audit window completes', '忽略审计冷却期强制冻结')}</span>
+                </label>
+                <div>
+                  <Button variant="primary" disabled={busy === 'freeze'} loading={busy === 'freeze'} onClick={() => { if (confirm(t('Freeze final results for "{title}" and instantiate all awards? This snapshot cannot be modified later.', '确认冻结《{title}》的最终榜单并生成所有奖项？冻结后的快照不可篡改。', { title: j.title }))) void freezeResults(); }}>
+                    {t('Freeze results & issue awards', '冻结榜单并生成奖项')}
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+
+          {snapshot && snapshot.length > 0 && (
+            <div className="hc-col" style={{ gap: 8 }}>
+              <b>{t('Immutable frozen snapshot', '不可变冻结快照')}</b>
+              <Table dense>
+                <thead><tr><th>{t('Rank', '名次')}</th><th>{t('Game', '作品')}</th><th className="n">{t('Valid voters', '有效票')}</th><th className="n">{t('Community', '社区分')}</th><th className="n">{t('Jury', '评审分')}</th><th className="n">{t('Final', '总分')}</th></tr></thead>
+                <tbody>{snapshot.map((s) => (
+                  <tr key={s.project_id}>
+                    <td>{s.rank != null ? `#${s.rank}` : '—'}</td>
+                    <td><b>{s.title || s.project_id}</b> <span className="hc-small hc-mute">{s.author}</span></td>
+                    <td className="n">{s.valid_voters}</td>
+                    <td className="n">{s.community_bayes != null ? Number(s.community_bayes).toFixed(2) : '—'}</td>
+                    <td className="n">{s.jury_score != null ? Number(s.jury_score).toFixed(2) : '—'}</td>
+                    <td className="n"><b>{s.final_score != null ? Number(s.final_score).toFixed(2) : '—'}</b></td>
+                  </tr>
+                ))}</tbody>
+              </Table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {sub === 'awards' && (
+        <div className="hc-col" style={{ gap: 12 }}>
+          {awards.length > 0 ? (
+            <Table dense stickyEnd>
+              <thead><tr><th>{t('Award', '奖项')}</th><th>{t('Recipient', '获奖人')}</th><th>{t('Status', '状态')}</th><th className="n">{t('Amount', '金额')}</th><th /></tr></thead>
+              <tbody>{awards.map((a) => {
+                const [stLabel, stTone] = awardStatusLabel(a.status);
+                return (
+                  <tr key={a.id}>
+                    <td><b>{localizedLabel(a.label || a.slot_key || a.kind, a.label_i18n)}</b><div className="hc-small hc-mute">{prizeKindLabel(a.kind)}{a.rank != null ? ` · #${a.rank}` : ''}</div></td>
+                    <td className="hc-small">{a.recipient_name || a.recipient_email || a.user_id}{a.project_title ? <div className="hc-mute">{a.project_title}</div> : null}</td>
+                    <td><Badge tone={stTone} dot={false}>{stLabel}</Badge>{a.revoked_reason && <div className="hc-small hc-mute">{a.revoked_reason}</div>}</td>
+                    <td className="n">{a.amount_pence > 0 ? gbp(a.amount_pence) : '—'}</td>
+                    <td className="n">
+                      <div className="hc-row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+                        <Input style={{ maxWidth: 140 }} value={awardReason[a.id] || ''} onChange={(e) => setAwardReason((x) => ({ ...x, [a.id]: e.target.value }))} placeholder={t('Reason', '原因')} />
+                        {a.status === 'fulfilled' && a.kind === 'cash_gbp' && <Button size="sm" disabled={busy === 'aw:' + a.id + 'hold'} onClick={() => void actAward(a.id, 'hold')}>{t('Hold', '冻结')}</Button>}
+                        {a.status !== 'revoked' && <Button size="sm" variant="danger" disabled={busy === 'aw:' + a.id + 'revoke'} onClick={() => void actAward(a.id, 'revoke')}>{t('Revoke', '撤销')}</Button>}
+                        {(a.status === 'held' || a.status === 'revoked') && <Button size="sm" variant="primary" disabled={busy === 'aw:' + a.id + 'reinstate'} onClick={() => void actAward(a.id, 'reinstate')}>{t('Reinstate', '恢复')}</Button>}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}</tbody>
+            </Table>
+          ) : <p className="hc-mute hc-small">{t('No awards instantiated yet.', '尚未生成任何奖项实例。')}</p>}
+        </div>
+      )}
+
+      {sub === 'reports' && (
+        <div className="hc-col" style={{ gap: 10 }}>
+          {reports.length > 0 ? reports.map((r) => (
+            <div key={r.id} className="surface-sub hc-col" style={{ gap: 6, padding: 12, borderRadius: 'var(--r-ctrl, 12px)' }}>
+              <div className="hc-row wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+                <span className="hc-row wrap" style={{ gap: 6 }}>
+                  <Badge tone="bad" dot={false}>{r.reason}</Badge>
+                  <StatusBadge status={r.status || 'open'} />
+                </span>
+                <span className="hc-small hc-mute">{dateTime(r.created_at)}</span>
+              </div>
+              {r.detail && <p className="hc-small" style={{ whiteSpace: 'pre-wrap' }}>{r.detail}</p>}
+            </div>
+          )) : <p className="hc-mute hc-small">{t('No reports filed against this event.', '该活动暂无举报记录。')}</p>}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function AdminJamAwardsInspector() {
+  const { busy, act } = useAct();
+  const [status, setStatus] = useState('');
+  const [reasons, setReasons] = useState<Record<string, string>>({});
+  const { data, error, loading, reload } = useData<{ awards: any[] }>(`/admin/jam-awards${status ? `?status=${encodeURIComponent(status)}` : ''}`);
+
+  const actAward = (id: string, action: 'hold' | 'revoke' | 'reinstate') => act('gaw:' + id + action, async () => {
+    await api(`/admin/jam-awards/${encodeURIComponent(id)}/action`, { body: { action, reason: reasons[id] || '' } });
+    await reload();
+  }, action === 'hold' ? t('Award placed on hold.', '奖项已暂缓。') : action === 'revoke' ? t('Award revoked.', '奖项已撤销。') : t('Award reinstated.', '奖项已恢复。'));
+
+  return (
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Jam awards inspector', '活动发奖总览')}</h2>
+        <span className="hc-spacer" />
+        <Select style={{ width: 'auto' }} value={status} onChange={(e) => setStatus(e.target.value)} aria-label={t('Filter by status', '按状态筛选')}>
+          <option value="">{t('All statuses', '全部状态')}</option>
+          {['pending', 'awaiting_claim', 'checking', 'held', 'fulfilled', 'fallback_fulfilled', 'expired', 'revoked'].map((s) => <option key={s} value={s}>{s}</option>)}
+        </Select>
+      </header>
+      {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <TableSk h={HEADS.pay} /> : !(data?.awards || []).length ? (
+        <div className="ap-panel"><p className="hc-mute">{t('No jam awards match.', '暂无符合条件的活动奖项。')}</p></div>
+      ) : (
+        <Table dense stickyEnd>
+          <thead><tr><th>{t('Event / Award', '活动 / 奖项')}</th><th>{t('Recipient', '获奖人')}</th><th>{t('Status', '状态')}</th><th className="n">{t('Amount', '金额')}</th><th>{t('Updated', '更新时间')}</th><th /></tr></thead>
+          <tbody>{data!.awards.map((a) => {
+            const [stLabel, stTone] = awardStatusLabel(a.status);
+            return (
+              <tr key={a.id}>
+                <td><b>{a.jam_title || a.jam_id}</b><div className="hc-small hc-mute">{prizeKindLabel(a.kind)}{a.rank != null ? ` · #${a.rank}` : ''}</div></td>
+                <td className="hc-small">{a.recipient_name || a.recipient_email || a.user_id}{a.project_title ? <div className="hc-mute">{a.project_title}</div> : null}</td>
+                <td><Badge tone={stTone} dot={false}>{stLabel}</Badge></td>
+                <td className="n">{a.amount_pence > 0 ? gbp(a.amount_pence) : '—'}</td>
+                <td className="hc-small hc-mute">{dateTime(a.updated_at)}</td>
+                <td className="n">
+                  <div className="hc-row" style={{ gap: 6, justifyContent: 'flex-end' }}>
+                    <Input style={{ maxWidth: 140 }} value={reasons[a.id] || ''} onChange={(e) => setReasons((x) => ({ ...x, [a.id]: e.target.value }))} placeholder={t('Reason', '原因')} />
+                    {a.status === 'fulfilled' && a.kind === 'cash_gbp' && <Button size="sm" disabled={busy === 'gaw:' + a.id + 'hold'} onClick={() => void actAward(a.id, 'hold')}>{t('Hold', '冻结')}</Button>}
+                    {a.status !== 'revoked' && <Button size="sm" variant="danger" disabled={busy === 'gaw:' + a.id + 'revoke'} onClick={() => void actAward(a.id, 'revoke')}>{t('Revoke', '撤销')}</Button>}
+                    {(a.status === 'held' || a.status === 'revoked') && <Button size="sm" variant="primary" disabled={busy === 'gaw:' + a.id + 'reinstate'} onClick={() => void actAward(a.id, 'reinstate')}>{t('Reinstate', '恢复')}</Button>}
+                  </div>
+                </td>
+              </tr>
+            );
+          })}</tbody>
+        </Table>
+      )}
+    </section>
+  );
+}
+
+function AdminJamReportsSection() {
+  const { data, error, loading, reload } = useData<{ reports: any[] }>('/admin/jam-reports');
+  const list = data?.reports || [];
+  return (
+    <section className="ap-sec">
+      <header>
+        <h2>{t('Reported events', '被举报的活动')}</h2>
+        <span className="hc-spacer" />
+        {list.length > 0 && <Badge tone="warn" dot={false}>{t('{n} reports', '{n} 条举报', { n: list.length })}</Badge>}
+      </header>
+      {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <ReportListSkeleton /> : !list.length ? (
+        <div className="ap-panel"><p className="hc-mute">{t('No reported events.', '暂无被举报的活动。')}</p></div>
+      ) : (
+        <div className="hc-col" style={{ gap: 10 }}>
+          {list.map((r) => (
+            <article key={r.id} className="ap-thread">
+              <div className="hc-row wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+                <span className="hc-row wrap" style={{ gap: 8 }}>
+                  <Badge tone="bad" dot={false}>{r.reason}</Badge>
+                  <b>{r.context?.jam_title || r.context?.jam_slug || r.id}</b>
+                  {r.context?.jam_slug && <a className="hc-link hc-small" href={siteUrl('play', `/jams/${encodeURIComponent(r.context.jam_slug)}`)} target="_blank" rel="noreferrer">{t('Open event', '打开活动')}</a>}
+                  <StatusBadge status={r.status || 'open'} />
+                </span>
+                <span className="hc-small hc-mute">{dateTime(r.created_at)}</span>
+              </div>
+              {r.detail && <p className="hc-small" style={{ whiteSpace: 'pre-wrap' }}>{r.detail}</p>}
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function AdminJams() {
+  const { data, error, loading, reload } = useData<{ jams: any[] }>('/admin/jams');
+  const [selected, setSelected] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  return (
+    <div className="ap-flow">
+      <AdminJamSettings />
+
+      <section className="ap-sec">
+        <header>
+          <h2>{t('Jams & festivals', '创作节与游戏节')}</h2>
+          <span className="hc-spacer" />
+          <Button size="sm" variant="primary" onClick={() => setCreating((v) => !v)}>{creating ? t('Close form', '收起表单') : t('Create official event', '创建官方活动')}</Button>
+        </header>
+
+        {creating && <AdminCreateJamForm onCreated={(id) => { setCreating(false); setSelected(id); void reload(); }} onCancel={() => setCreating(false)} />}
+        {selected && <AdminJamDetail key={selected} jamId={selected} onClose={() => setSelected(null)} onListChanged={() => void reload()} />}
+
+        {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <TableSk h={HEADS.flags} rows={4} /> : !(data?.jams || []).length ? (
+          <div className="ap-panel"><p className="hc-mute">{t('No jams or festivals yet.', '暂无活动。')}</p></div>
+        ) : (
+          <Table dense stickyEnd>
+            <thead><tr><th>{t('Event', '活动')}</th><th>{t('Kind', '类型')}</th><th>{t('Results', '榜单状态')}</th><th>{t('Dates', '时间')}</th><th className="n">{t('Entries', '作品')}</th><th /></tr></thead>
+            <tbody>{data!.jams.map((j) => (
+              <tr key={j.id}>
+                <td>
+                  <b>{j.title}</b> {j.featured ? <Badge tone="accent" dot={false}>{t('Official', '官方')}</Badge> : null}
+                  <div className="hc-code hc-small">{j.slug}</div>
+                </td>
+                <td><Badge dot={false}>{j.kind}</Badge> <span className="hc-small hc-mute">{j.judging_mode || 'community'}</span></td>
+                <td><Badge tone={RESULTS_STATUS_TONE[j.results_status || 'open']} dot={false}>{j.results_status || 'open'}</Badge></td>
+                <td className="hc-small hc-mute">{date(j.starts_at)} – {date(j.voting_ends_at || j.ends_at)}</td>
+                <td className="n">{num(j.entry_count ?? j.entries ?? 0)}</td>
+                <td className="n">
+                  <Button size="sm" variant={selected === j.id ? 'primary' : 'secondary'} onClick={() => setSelected(selected === j.id ? null : j.id)}>
+                    {selected === j.id ? t('Selected', '已展开') : t('Manage', '管理')}
+                  </Button>
+                </td>
+              </tr>
+            ))}</tbody>
+          </Table>
+        )}
+      </section>
+
+      <AdminJamAwardsInspector />
+      <AdminJamReportsSection />
+    </div>
+  );
+}
+

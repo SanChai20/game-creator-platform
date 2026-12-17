@@ -35,10 +35,52 @@ type Entry = { at: number; game: HostedGame | null };
 const cache = new Map<string, Entry>();
 const MAX_CACHED = 2000;
 
-/** The version a game environment serves now: the live version of a live (or owners-only offline) game, or the preview version. */
-export function servedVersion(p: Pick<Project, 'status' | 'live_version' | 'preview_version' | 'owners_only' | 'copyright_hold'>, e: 'preview' | 'live'): number | null {
+/** The version a game environment serves now: the live version (or locked official jam submission version when active) of a live (or owners-only offline) game, or the preview version. */
+export function servedVersion(p: Pick<Project, 'status' | 'live_version' | 'preview_version' | 'owners_only' | 'copyright_hold'>, e: 'preview' | 'live', lockedVersion?: number | null): number | null {
   if (p.status === 'removed') return null;
-  return e === 'live' ? ((p.status === 'live' || (p.status === 'offline' && !!p.owners_only && !p.copyright_hold)) ? p.live_version : null) : p.preview_version;
+  if (e !== 'live') return p.preview_version;
+  if (!(p.status === 'live' || (p.status === 'offline' && !!p.owners_only && !p.copyright_hold))) return null;
+  return lockedVersion != null && lockedVersion > 0 ? lockedVersion : p.live_version;
+}
+
+/**
+ * Returns the frozen submission version (`jam_entries.locked_version`) when `projectId` is an active non-disqualified
+ * entry in an official jam currently in voting/auditing/jury_review, or when explicitly requested via `jamContext`
+ * (jam id or slug) after submissions closed.
+ */
+export async function lockedJamVersion(env: Env, projectId: string, jamContext?: string | null, t = Date.now()): Promise<number | null> {
+  if (jamContext) {
+    const row = await env.DB.prepare(
+      `SELECT e.locked_version
+       FROM jam_entries e
+       JOIN jams j ON j.id = e.jam_id
+       WHERE e.project_id = ?1
+         AND (j.id = ?2 OR j.slug = ?2)
+         AND e.disqualified_at IS NULL
+         AND e.locked_version IS NOT NULL
+         AND j.status = 'active'
+         AND j.kind = 'jam'
+         AND j.featured = 1
+         AND (j.ends_at <= ?3 OR j.results_status IN ('auditing', 'jury_review', 'frozen'))
+       LIMIT 1`
+    ).bind(projectId, jamContext, t).first<{ locked_version: number | null }>();
+    return row?.locked_version ?? null;
+  }
+  const row = await env.DB.prepare(
+    `SELECT e.locked_version
+     FROM jam_entries e
+     JOIN jams j ON j.id = e.jam_id
+     WHERE e.project_id = ?1
+       AND e.disqualified_at IS NULL
+       AND e.locked_version IS NOT NULL
+       AND j.status = 'active'
+       AND j.kind = 'jam'
+       AND j.featured = 1
+       AND ((j.ends_at <= ?2 AND j.results_status != 'frozen') OR j.results_status IN ('auditing', 'jury_review'))
+     ORDER BY j.ends_at DESC
+     LIMIT 1`
+  ).bind(projectId, t).first<{ locked_version: number | null }>();
+  return row?.locked_version ?? null;
 }
 
 /** The server-side modules of a version (server/ and shared/ .js files): what a Dynamic Worker for it is built from. */
@@ -48,11 +90,13 @@ export function serverModules(files: string | null | undefined): { server: strin
   return { server, hasServer: server.includes('server/index.js'), matches: server.includes('server/match.js') };
 }
 
-export async function hostedGame(env: Env, origin: string, route: GameRoute, t = Date.now()): Promise<HostedGame | null> {
-  const hit = cache.get(route.script);
+export async function hostedGame(env: Env, origin: string, route: GameRoute, t = Date.now(), jamContext?: string | null): Promise<HostedGame | null> {
+  const cacheKey = jamContext ? `${route.script}:jam:${jamContext}` : route.script;
+  const hit = cache.get(cacheKey);
   if (hit && t - hit.at < GAME_CACHE_MS) return hit.game;
   const p = await getProject(env, route.pid);
-  const n = p ? servedVersion(p, route.env) : null;
+  const locked = p && route.env === 'live' ? await lockedJamVersion(env, p.id, jamContext, t) : null;
+  const n = p ? servedVersion(p, route.env, locked) : null;
   const v = p && n ? await getVersion(env, p.id, n) : null;
   let game: HostedGame | null = null;
   if (p && v) {
@@ -60,11 +104,15 @@ export async function hostedGame(env: Env, origin: string, route: GameRoute, t =
     game = { p, v, vars: await gameBindings(env, origin, p, v, route.env), server: m.hasServer ? m.server : [], modules: m.server, matches: m.matches };
   }
   if (cache.size >= MAX_CACHED) cache.clear();
-  cache.set(route.script, { at: t, game });
+  cache.set(cacheKey, { at: t, game });
   return game;
 }
 /** Forgets what this isolate knows about a game, so the next request reads it again (a deploy in this isolate). */
-export function forgetGame(script: string): void { cache.delete(script); }
+export function forgetGame(script: string): void {
+  cache.delete(script);
+  const prefix = `${script}:jam:`;
+  for (const k of cache.keys()) if (k.startsWith(prefix)) cache.delete(k);
+}
 
 /** True for a request the game's server code answers: /api/… under the game, with or without the /~t/<token>/ prefix. */
 export function isServerRequest(pathname: string): boolean {
@@ -108,9 +156,12 @@ export function sharedNamespace(env: Env, ctx: ExecutionContext, origin: string,
   return {
     get: (name, _args, options) => ({
       fetch: async (req: Request) => {
-        const g = await hostedGame(env, origin, route);
+        const u = new URL(req.url);
+        const rawJam = u.searchParams.get('jam');
+        const jam = rawJam && /^[a-zA-Z0-9_-]{2,80}$/.test(rawJam) ? rawJam : null;
+        const g = await hostedGame(env, origin, route, Date.now(), jam);
         if (!g) throw new Error(`Worker not found: ${name}`);
-        if (g.server.length && isServerRequest(new URL(req.url).pathname)) {
+        if (g.server.length && isServerRequest(u.pathname)) {
           if (!lc) throw new Error('Game server code is not available: the LOADER binding is missing.');
           const out = outboundParams(route, origin, s.game_blocked_hosts);
           const id = await dynamicWorkerId(route.script, g.v.n, await runtimeHash(), out);

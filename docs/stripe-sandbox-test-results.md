@@ -1020,3 +1020,19 @@ Run on the `gcp-staging` test Worker against Wave 2 (`PR-2A`, `PR-2B`, `PR-2C`, 
 | `12-risk-model` | 44 | 0 | 3 | All runnable checks passed (`RF7`, email assertions, single-UA safety track not testable). |
 | `13-scheduled-jobs` | 14 | 0 | 0 | All checks passed, including Wave 2 5-lane cron verification (`CR1`, `CR2`, `CR2b`, `CR3`). |
 | `14-load-purchases` | 4 | 0 | 0 | 30-purchase load run passed. |
+
+## Jam prizes + AI triage guard run (PR #656 + #659, `gcp-staging`, 2026-12-17, `f6be37a` / `d68b448` Version `935e93be-cb71-4014-a931-58366a0e54f9`)
+
+Run on the `gcp-staging` test Worker against `feat/jam-prizes-system` (`migrations/0149_jam_prizes.sql` applied, `support_ai_triage = 'false'`). Suites `01`–`03`, `10`, `11`, and `14` ran on `f6be37a` (merged `#657` / `#658`); suites `12` and `13` ran on `d68b448` (Version `935e93be-cb71-4014-a931-58366a0e54f9`, merging `#659` `da84608` staging `CRON_AI` guard + a `dailyRisk` bulk SQL enqueue fix in `src/risk.ts`). Caught and fixed a D1 scalability timeout in `src/risk.ts` (`dailyRisk` looped `for (const r of due) await enqueueRisk(...)` over 2,330 active `risk_signals` creators and hit the 120s job timeout: `job "risk daily" timed out after 120000ms`; replaced with a single atomic `INSERT INTO risk_jobs ... SELECT DISTINCT ... ON CONFLICT` upsert). Harness fixes in the same round: `01` A14 now compares `job_runs.last_error_at >= last_ok_at` (matching `src/routes/admin.ts`) instead of treating historical cleared `last_error` text as a current error; `12` batches `finally` restores into a single 16s cache wait (`restoreAll`) and uses `max: 1` in `evaluate()`; `13` widens `quiet()` to all non-cron minutes `[2, 3, 5, 6, 8, 9] mod 10` (`10..30s`, avoiding `:00/:01/:04/:07`) while still requiring empty `job_locks`. Total across all 8 Stripe/platform suites: **272 passed, 0 failed, 11 not testable**.
+
+| Suite | Passed | Failed | Not testable | Notes |
+| --- | --- | --- | --- | --- |
+| `01-purchases` | 41 | 0 | 0 | All checks passed (`A14`/`A14b` green after ignoring stale cleared `job_runs.last_error`). |
+| `02-refunds` | 52 | 0 | 1 | All runnable checks passed (`D5` settled-btx path not testable; 0 Stripe event errors). |
+| `03-disputes` | 23 | 0 | 0 | All checks passed (0 Stripe event errors). |
+| `10-purchase-kinds` | 87 | 0 | 6 | All runnable checks passed (`CP11`, `BD0`, `LC5q-w`, `LC6`, `LC5g-w`, `TX1` not testable). |
+| `11-stripe-payout` | 7 | 0 | 1 | All runnable checks passed (`P8` Wise settlement matching not testable). |
+| `12-risk-model` | 44 | 0 | 3 | All runnable checks passed (`RF1` also confirmed `jam_awards` takedown hook returns cleanly; `RG1`–`RG3` fast after `dailyRisk` bulk upsert; `RF7`, emails, single-UA safety track not testable). |
+| `13-scheduled-jobs` | 14 | 0 | 0 | All checks passed (`CR1`, `CR2`, `CR2b`, `CR3` with `[]` errors on all lanes; `SE1`–`SE3`, `CC0`–`CC4`, `GR1`–`GR2`). |
+| `14-load-purchases` | 4 | 0 | 0 | 30/30 paid & granted once, 0 platform 5xx, 0 Stripe 429s, 0 event errors (wall `16813ms`, total sold `9970p`). |
+

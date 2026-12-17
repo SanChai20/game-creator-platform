@@ -68,6 +68,8 @@ export type PickReason = 'featured' | 'trending' | 'rising' | 'new' | 'gem' | 'f
 export interface PickCandidate {
   id: string; featured: number; price_cents: number; recent: number; plays: number; rating_sum: number; rating_count: number; published_at: number | null;
   last3?: number; prior7?: number;   // activity (plays * 4 + minutes) in the last 3 days and in the 7 days before them
+  spotlight?: number;                // 1 when an active project_promos (kind='spotlight') is running
+  manual_featured?: number;          // 1 when manually featured by an admin (not solely via spotlight promo)
 }
 export interface PickLists { featured: PickCandidate[]; trending: PickCandidate[]; fresh: PickCandidate[]; rated: PickCandidate[]; free: PickCandidate[] }
 
@@ -77,11 +79,13 @@ export const growth = (g: PickCandidate) => ((g.last3 || 0) / 3 + 1) / ((g.prior
 function hash(s: string): number { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; }
 
 /**
- * Pure: the day's picks from the candidate lists, in page order. Up to two admin-featured games lead (an optional
- * override; nothing needs featuring). Then one slot each for: trending, rising (played much more these last 3 days),
- * new (published in the last 14 days), a hidden gem (rated well, played little) and a free game; the rest is filled
- * from trending. Each slot takes one of its top three that was not picked in the last few days, varied by the day, so
- * the lead changes every day without anyone touching it.
+ * Pure: the day's picks from the candidate lists, in page order. Up to two featured games lead: manually featured games
+ * keep priority (never clobbered by promos), and any remaining slots within the 2-slot featured cap rotate fairly
+ * day-by-day across active spotlight promos (`project_promos`, kind = 'spotlight') so ranks 3–10 are never starved.
+ * Then one slot each for: trending, rising (played much more these last 3 days), new (published in the last 14 days),
+ * a hidden gem (rated well, played little) and a free game; the rest is filled from trending. Each slot takes one of
+ * its top three that was not picked in the last few days, varied by the day, so the lead changes every day without
+ * anyone touching it.
  */
 export function choosePicks(lists: PickLists, recentlyPicked: Set<string>, day: string, slots = PICK_SLOTS): { id: string; reason: PickReason }[] {
   const out: { id: string; reason: PickReason }[] = [], used = new Set<string>();
@@ -94,7 +98,24 @@ export function choosePicks(lists: PickLists, recentlyPicked: Set<string>, day: 
     used.add(g.id); out.push({ id: g.id, reason });
     return true;
   };
-  for (const g of lists.featured.slice(0, 2)) if (out.length < slots && !used.has(g.id)) { used.add(g.id); out.push({ id: g.id, reason: 'featured' }); }
+  const isManual = (g: PickCandidate) => (g.manual_featured !== undefined ? !!g.manual_featured : !g.spotlight);
+  const manual = lists.featured.filter(isManual);
+  // Stable sort by id (never by changing `recent`) so daily round-robin gives every active spotlight winner equal days
+  const spotlights = lists.featured.filter((g) => !isManual(g)).sort((a, b) => a.id.localeCompare(b.id));
+  const featCap = Math.min(2, slots);
+  for (const g of manual.slice(0, featCap)) {
+    if (out.length < featCap && !used.has(g.id)) { used.add(g.id); out.push({ id: g.id, reason: 'featured' }); }
+  }
+  const wantSpot = Math.min(featCap - out.length, spotlights.length);
+  if (wantSpot > 0) {
+    const parsed = Date.parse(`${day}T00:00:00Z`);
+    const dayIdx = Number.isFinite(parsed) ? Math.floor(parsed / 86400000) : hash(day);
+    const start = (((dayIdx * wantSpot) % spotlights.length) + spotlights.length) % spotlights.length;
+    for (let i = 0; i < spotlights.length && out.length < featCap; i++) {
+      const g = spotlights[(start + i) % spotlights.length];
+      if (!used.has(g.id)) { used.add(g.id); out.push({ id: g.id, reason: 'featured' }); }
+    }
+  }
   take(lists.trending, 'trending');
   take([...lists.trending, ...lists.fresh].sort((a, b) => growth(b) - growth(a)), 'rising', (g) => (g.last3 || 0) >= 8 && growth(g) >= 1.5);
   take(lists.fresh, 'new');
@@ -109,13 +130,23 @@ const COLS = 'p.id, p.featured, p.price_cents, p.recent, p.plays, p.rating_sum, 
 // Adults-only games never lead the store front, and neither do games on the New shelf or hidden by player reports
 // (with the New shelf turned off, every visible live game can be picked).
 const liveWhere = (newShelf = true) => `p.status = 'live' AND p.mature = '' AND p.hidden_at IS NULL${newShelf ? " AND p.shelf = 'main'" : ''}`;
+const activeSpotlightSql = (tParam: string) =>
+  `EXISTS (SELECT 1 FROM project_promos pp WHERE pp.project_id = p.id AND pp.kind = 'spotlight' AND pp.status = 'active' AND pp.revoked_at IS NULL AND pp.starts_at <= ${tParam} AND pp.ends_at > ${tParam})`;
+const manualFeaturedSql = (tParam: string) =>
+  `p.featured = 1 AND (NOT ${activeSpotlightSql(tParam)} OR EXISTS (SELECT 1 FROM project_promos pp WHERE pp.project_id = p.id AND pp.kind = 'spotlight' AND pp.status = 'active' AND pp.revoked_at IS NULL AND pp.starts_at <= ${tParam} AND pp.ends_at > ${tParam} AND pp.previous_featured = 1))`;
 
 /** The candidate lists for choosePicks, read from the catalogue. */
 export async function pickLists(db: D1Database, t = now(), freeOrder = 'p.recent DESC, p.plays DESC', newShelf = true): Promise<PickLists> {
   const today = dayOf(t), LIVE = liveWhere(newShelf);
   const q = (sql: string, ...a: unknown[]) => db.prepare(sql).bind(...a).all<PickCandidate>().then((r) => r.results);
   const [featured, trending, fresh, rated, free] = await Promise.all([
-    q(`SELECT ${COLS} FROM projects p WHERE ${LIVE} AND p.featured = 1 ORDER BY p.recent DESC LIMIT 6`),
+    q(`SELECT ${COLS},
+         CASE WHEN ${activeSpotlightSql('?1')} THEN 1 ELSE 0 END AS spotlight,
+         CASE WHEN ${manualFeaturedSql('?1')} THEN 1 ELSE 0 END AS manual_featured
+       FROM projects p
+       WHERE ${LIVE} AND (p.featured = 1 OR ${activeSpotlightSql('?1')})
+       ORDER BY manual_featured DESC, p.recent DESC, p.id ASC
+       LIMIT 40`, t),
     q(`SELECT ${COLS} FROM projects p WHERE ${LIVE} ORDER BY p.recent DESC, p.plays DESC LIMIT 60`),
     q(`SELECT ${COLS} FROM projects p WHERE ${LIVE} AND p.published_at > ? ORDER BY p.recent DESC, p.published_at DESC LIMIT 20`, t - 14 * 86400000),
     q(`SELECT ${COLS} FROM projects p WHERE ${LIVE} AND p.rating_count >= 3 ORDER BY ${BAYES('p.')} DESC, p.rating_count DESC LIMIT 30`),

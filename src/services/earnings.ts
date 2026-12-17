@@ -20,12 +20,12 @@ import {
 } from '../contracts/commerce';
 import { freeSkillShared, sellerBlock, splitSale, splitSkillSale } from '../earnings';
 import { creatorCheck, checkView, identityReady } from '../identity';
-import { payoutView } from '../payouts';
+import { PRIZE_MIN_PENCE, payoutView } from '../payouts';
 import { ownerLedger, projectEntries, projectFigures } from '../project-ledger';
 import { creatorRiskStatus } from '../risk';
 import { openSafetyCheck } from '../safety';
 import { skillSalesOf } from '../skills';
-import { now } from '../util';
+import { now, parseJson } from '../util';
 import { pubUser } from './users';
 
 export const ORDERS_SQL = `SELECT * FROM (
@@ -165,10 +165,99 @@ export function streamOrdersCsv(env: Env, ownerId: string, projectId: string | n
   });
 }
 
-export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean) {
+export async function listUserPromos(db: D1Database, userId: string) {
+  const rows = (
+    await db
+      .prepare(
+        `SELECT pr.id, pr.project_id, p.slug AS project_slug, p.title AS project_title,
+                pr.award_id, pr.kind, pr.status, pr.value_int, pr.cap_pence, pr.spent_pence,
+                pr.activate_by, pr.duration_days, pr.starts_at, pr.ends_at, pr.revoked_at
+         FROM project_promos pr
+         JOIN projects p ON p.id = pr.project_id
+         WHERE p.owner_id = ?
+         ORDER BY CASE pr.status WHEN 'pending_activation' THEN 0 WHEN 'active' THEN 1 ELSE 2 END, COALESCE(pr.ends_at, pr.activate_by, 0) DESC, pr.id DESC
+         LIMIT 100`,
+      )
+      .bind(userId)
+      .all<Record<string, any>>()
+  ).results;
+  return rows.map((r) => ({
+    id: r.id,
+    project_id: r.project_id,
+    project_slug: r.project_slug,
+    project_title: r.project_title,
+    award_id: r.award_id ?? null,
+    kind: r.kind,
+    status: r.status,
+    value_int: Number(r.value_int) || 0,
+    cap_pence: Number(r.cap_pence) || 0,
+    spent_pence: Number(r.spent_pence) || 0,
+    activate_by: r.activate_by ?? null,
+    duration_days: r.duration_days ?? null,
+    starts_at: r.starts_at ?? null,
+    ends_at: r.ends_at ?? null,
+    revoked_at: r.revoked_at ?? null,
+  }));
+}
+
+export async function listUserAwards(db: D1Database, userId: string, lang: string | null) {
+  const rows = (
+    await db
+      .prepare(
+        `SELECT a.id, a.jam_id, j.slug AS jam_slug, j.title AS jam_title, a.prize_id,
+                pr.slot_key, pr.track, pr.label_i18n, a.project_id,
+                p.slug AS project_slug, p.title AS project_title,
+                a.recipient_role, a.rank, a.kind, a.amount_pence, a.config_json,
+                a.status, a.claim_due_at, a.claimed_at, a.fulfilled_at,
+                a.revoked_at, a.revoked_reason, a.created_at, a.updated_at
+         FROM jam_awards a
+         JOIN jams j ON j.id = a.jam_id
+         JOIN jam_prizes pr ON pr.id = a.prize_id
+         LEFT JOIN projects p ON p.id = a.project_id
+         WHERE a.user_id = ?
+         ORDER BY a.created_at DESC
+         LIMIT 100`,
+      )
+      .bind(userId)
+      .all<Record<string, any>>()
+  ).results;
+  return rows.map((r) => {
+    const labels = parseJson<Record<string, string>>(r.label_i18n, {});
+    const label = (lang && labels?.[lang]) || labels?.en || Object.values(labels || {}).find((v) => typeof v === 'string' && v) || r.slot_key;
+    return {
+      id: r.id,
+      jam_id: r.jam_id,
+      jam_slug: r.jam_slug,
+      jam_title: r.jam_title,
+      prize_id: r.prize_id,
+      slot_key: r.slot_key,
+      track: r.track,
+      label,
+      label_i18n: labels,
+      project_id: r.project_id ?? null,
+      project_slug: r.project_slug ?? null,
+      project_title: r.project_title ?? null,
+      recipient_role: r.recipient_role,
+      rank: r.rank ?? null,
+      kind: r.kind,
+      amount_pence: Number(r.amount_pence) || 0,
+      config: parseJson<Record<string, unknown>>(r.config_json, {}),
+      status: r.status,
+      claim_due_at: r.claim_due_at ?? null,
+      claimed_at: r.claimed_at ?? null,
+      fulfilled_at: r.fulfilled_at ?? null,
+      revoked_at: r.revoked_at ?? null,
+      revoked_reason: r.revoked_reason ?? null,
+      created_at: r.created_at,
+      updated_at: r.updated_at,
+    };
+  });
+}
+
+export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean, lang: string | null = null) {
   const s = await getSettings(env);
   const db = env.DB;
-  const [orders, byGame, gameTotal, skills] = await Promise.all([
+  const [orders, byGame, gameTotal, skills, jamAwards, promos] = await Promise.all([
     summaryOnly ? Promise.resolve({ results: [] as Record<string, any>[] }) : db.prepare(ORDERS_SQL).bind(u.id, 10, 0, null).all<Record<string, any>>(),
     summaryOnly
       ? Promise.resolve({ results: [] as Record<string, any>[] })
@@ -193,6 +282,8 @@ export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean
           .first()
           .then((total) => ({ total, by_game: [] }))
       : skillSalesOf(env, u.id),
+    listUserAwards(db, u.id, lang),
+    listUserPromos(db, u.id),
   ]);
   const priced = await db
     .prepare("SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND status != 'removed' AND (price_cents > 0 OR skill_price_cents > 0)")
@@ -220,10 +311,12 @@ export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean
 
   return {
     gate: pv.gate,
+    prize_gate: pv.prize_gate,
     recipients: pv.recipients,
     mfa_ready: !!u.totp_enabled_at || !!(await db.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(u.id).first()),
     seller: { has_account: !!pv.profile, ready: !sb, verified: pv.eligibility.ok, priced_items: priced?.n || 0 },
     balance: pv.balance,
+    pools: pv.pools,
     profile: pv.profile,
     eligibility: pv.eligibility,
     payouts: pv.payouts,
@@ -234,7 +327,12 @@ export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean
       ? { on: s.commission_change_on, cut: s.platform_fee_percent_next, open: s.platform_fee_open_percent_next, skill: s.skill_fee_percent_next }
       : null,
     payout_min_cents: s.payout_min_cents,
+    prize_min_cents: Math.max(PRIZE_MIN_PENCE, s.payout_min_cents || 0),
     hold_days: s.earnings_hold_days,
+    jam_cash_prizes_enabled: !!s.jam_cash_prizes_enabled,
+    jam_commercial_promos_enabled: !!(s.jam_commercial_promos_enabled && s.gbp_prices_confirmed),
+    jam_awards: jamAwards,
+    promos,
     fee_percent: s.platform_fee_percent,
     fee_open_percent: s.platform_fee_open_percent,
     skill_fee_percent: s.skill_fee_percent,

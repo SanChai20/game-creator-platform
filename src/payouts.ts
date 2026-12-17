@@ -17,7 +17,7 @@ import { chargeRiskCheck, journal, refreshHoldFree, setProcessingFee, type Item 
 import { enqueueRisk, firstPayoutAutoPass, withdrawalsPaused, type RiskSettings } from './risk';
 import { safetyGate } from './safety';
 import { CURRENCY, gbp } from './money';
-import { TRANSFER_REFERENCE, isBusinessAccountType, transferDetails, WiseNoBalanceOption, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseRecipient, type WiseTransfer, type WiseVerification } from './wise';
+import { TRANSFER_REFERENCE, isBusinessAccountType, isRoyaltyOrServicePurpose, transferDetails, WiseNoBalanceOption, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseRecipient, type WiseTransfer, type WiseVerification } from './wise';
 import { now, rid } from './util';
 import { moneyAlertMail, notifyAdmins, payoutActionMail, payoutWaitMail } from './mail';
 import { keyMode as stripeKeyMode } from './stripe-sandbox';
@@ -28,6 +28,13 @@ import { payeeKey } from './identity';
 
 export const TAX_FORMS = ['W-9', 'W-8BEN'] as const;
 export type TaxForm = typeof TAX_FORMS[number];
+/** Strict withdrawal pool separation: sales royalties vs official contest cash prizes (never 'mixed'). */
+export type PayoutKind = 'royalty' | 'prize';
+export type BalancePool = 'all' | PayoutKind;
+/** Hard floor for cash prize withdrawals (£150 = 15,000p), ensuring net after 30% withholding still clears the 5% + £1 fee cap. */
+export const PRIZE_MIN_PENCE = 15000;
+/** Default IRS Chapter 3 withholding percent on U.S.-source contest prizes paid to non-US payees without a verified treaty rate. */
+export const PRIZE_WITHHOLDING_DEFAULT_PERCENT = 30;
 /** Countries a US business cannot pay (OFAC comprehensive sanctions) or Wise does not send to. */
 export const NO_PAYOUT_COUNTRIES = SANCTIONED;
 /** Currencies a creator can ask to receive; Wise converts from GBP. */
@@ -71,6 +78,11 @@ export interface Balance { total: number; available: number; pending: number; he
 const SALE_HELD = (t: string) => `EXISTS (SELECT 1 FROM ${t} hx WHERE hx.id = l.ref AND ((hx.risk_hold IS NOT NULL AND hx.risk_hold NOT LIKE 'resolved:%') OR (hx.settlement_issue IS NOT NULL AND hx.settlement_issue NOT LIKE 'resolved:%')
   OR EXISTS (SELECT 1 FROM projects tg WHERE tg.id = hx.project_id AND tg.takedown_category IS NOT NULL AND tg.takedown_category != 'minor' AND (tg.takedown_held_at IS NULL${t === 'purchases' ? " OR (hx.status = 'paid' AND hx.created_at >= COALESCE(tg.removal_refund_since, 0) AND hx.created_at <= COALESCE(tg.takedown_at, hx.created_at) AND COALESCE(hx.risk_hold, '') NOT LIKE 'resolved:%')" : ''}))))`;
 
+/** SQL: a jam_prize ledger row is held while its jam_awards row is 'held', OR while its linked project has an incomplete
+ *  non-minor violation takedown (takedown_held_at IS NULL, closing the Worker crash window). */
+const PRIZE_HELD = `EXISTS (SELECT 1 FROM jam_awards ha WHERE ha.id = l.ref AND (ha.status = 'held'
+  OR (ha.project_id IS NOT NULL AND EXISTS (SELECT 1 FROM projects tg WHERE tg.id = ha.project_id AND tg.takedown_category IS NOT NULL AND tg.takedown_category != 'minor' AND tg.takedown_held_at IS NULL))))`;
+
 export const OPEN = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held')";
 const OPEN_OR_SENT = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held', 'sent')";
 
@@ -86,27 +98,56 @@ const OPEN_OR_SENT = "('quoted', 'reauth', 'authorized', 'funding', 'unknown', '
 export const CLEARED = `(l.available_at <= ?1 AND l.evidence_hold = 0 AND NOT (l.ref IS NOT NULL AND EXISTS (SELECT 1 FROM refund_requests rr WHERE rr.purchase_id = l.ref AND rr.status IN ('pending', 'refunding')))
   AND NOT (l.ref IS NOT NULL AND EXISTS (SELECT 1 FROM stripe_refunds sr WHERE sr.purchase_id = l.ref AND sr.status IN ('pending', 'requires_action')))
   AND NOT (l.ref IS NOT NULL AND EXISTS (SELECT 1 FROM creator_ledger h WHERE h.ref = l.ref AND h.user_id = l.user_id AND h.amount_cents > 0 AND h.evidence_hold = 1))
-  AND NOT (l.ref IS NOT NULL AND ${SALE_HELD('purchases')}) AND NOT (l.ref IS NOT NULL AND ${SALE_HELD('skill_purchases')}))`;
+  AND NOT (l.ref IS NOT NULL AND ${SALE_HELD('purchases')}) AND NOT (l.ref IS NOT NULL AND ${SALE_HELD('skill_purchases')}) AND NOT (l.ref IS NOT NULL AND ${PRIZE_HELD}))`;
 
 /** SQL: the part of the creator's (?2) held sales that was already withdrawn when the hold began (hold_free_pence), at
  *  most what is left of each sale's cleared share at ?1: it counts as paid from that sale, so a hold takes only the rest
  *  out of the available balance (owner decision 2026-12-13: £70 held of a £170 sale with £100 withdrawn, not £170). */
-export const HOLD_FREE = ['purchases', 'skill_purchases'].map((t) => `(SELECT COALESCE(SUM(MIN(x.hold_free_pence, MAX(0, (SELECT COALESCE(SUM(h.amount_cents), 0) FROM creator_ledger h
+const HOLD_FREE_ROYALTY = ['purchases', 'skill_purchases'].map((t) => `(SELECT COALESCE(SUM(MIN(x.hold_free_pence, MAX(0, (SELECT COALESCE(SUM(h.amount_cents), 0) FROM creator_ledger h
     WHERE h.ref = x.id AND h.user_id = ?2 AND h.currency = ?3 AND h.available_at <= ?1)))), 0) FROM ${t} x
     WHERE x.owner_id = ?2 AND x.hold_free_pence > 0 AND x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%' AND (x.settlement_issue IS NULL OR x.settlement_issue LIKE 'resolved:%'))`).join(' + ');
 
-/** What the platform owes a creator in GBP. Never a negative available amount: a debit larger than what is there (a
- *  refund of a sale already paid out) is an offset that comes off future earnings. */
-export async function balanceOf(env: Env, userId: string, at = now()): Promise<Balance> {
+/** SQL: owner-level hold_free_pence for held jam_awards (never exposed in project-ledger.ts FREE). */
+const HOLD_FREE_PRIZE = `(SELECT COALESCE(SUM(MIN(a.hold_free_pence, MAX(0, (SELECT COALESCE(SUM(h.amount_cents), 0) FROM creator_ledger h
+    WHERE h.ref = a.id AND h.user_id = ?2 AND h.currency = ?3 AND h.available_at <= ?1)))), 0) FROM jam_awards a
+    WHERE a.user_id = ?2 AND a.status = 'held' AND a.hold_free_pence > 0)`;
+
+export const HOLD_FREE = `${HOLD_FREE_ROYALTY} + ${HOLD_FREE_PRIZE}`;
+
+/** SQL predicate identifying ledger rows belonging to the dedicated 'prize' withdrawal pool. */
+const POOL_PRIZE = `(l.kind IN ('jam_prize', 'jam_prize_clawback') OR (l.kind IN ('payout', 'payout_returned') AND EXISTS (SELECT 1 FROM payouts po WHERE po.id = l.ref AND po.payout_kind = 'prize')))`;
+
+async function rawBalance(env: Env, userId: string, at: number, pool: BalancePool): Promise<Balance> {
+  const poolWhere = pool === 'prize' ? ` AND ${POOL_PRIZE}` : pool === 'royalty' ? ` AND NOT ${POOL_PRIZE}` : '';
+  const holdFreeExpr = pool === 'prize' ? HOLD_FREE_PRIZE : pool === 'royalty' ? HOLD_FREE_ROYALTY : HOLD_FREE;
+  const resWhere = pool === 'prize' ? " AND payout_kind = 'prize'" : pool === 'royalty' ? " AND COALESCE(payout_kind, 'royalty') = 'royalty'" : '';
   const r = await env.DB.prepare(`SELECT COALESCE(SUM(l.amount_cents), 0) AS total, COALESCE(SUM(CASE WHEN ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS available,
       COALESCE(SUM(CASE WHEN (l.amount_cents > 0 OR l.ref IS NOT NULL) AND l.available_at <= ?1 AND NOT ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS held,
       COALESCE(-SUM(CASE WHEN l.kind = 'payout' THEN l.amount_cents WHEN l.kind = 'payout_returned' THEN l.amount_cents ELSE 0 END), 0) AS out
-    , ${HOLD_FREE} AS free
-    FROM creator_ledger l WHERE l.user_id = ?2 AND l.currency = ?3`).bind(at, userId, CURRENCY).first<{ total: number; available: number; held: number; out: number; free: number }>();
-  const reserved = (await env.DB.prepare(`SELECT COALESCE(SUM(amount_pence), 0) AS n FROM payouts WHERE user_id = ? AND status IN ('authorized', 'reauth', 'funding', 'unknown', 'held')`).bind(userId).first<{ n: number }>())?.n || 0;
+    , ${holdFreeExpr} AS free
+    FROM creator_ledger l WHERE l.user_id = ?2 AND l.currency = ?3${poolWhere}`).bind(at, userId, CURRENCY).first<{ total: number; available: number; held: number; out: number; free: number }>();
+  const reserved = (await env.DB.prepare(`SELECT COALESCE(SUM(amount_pence), 0) AS n FROM payouts WHERE user_id = ? AND status IN ('authorized', 'reauth', 'funding', 'unknown', 'held')${resWhere}`).bind(userId).first<{ n: number }>())?.n || 0;
   const free = r?.free || 0, cleared = (r?.available || 0) + free;
   const total = r?.total || 0, available = Math.max(0, Math.min(total, cleared));
   return { total, available, pending: Math.max(0, total - available), held: Math.max(0, (r?.held || 0) - free), reserved, offset: Math.max(0, -total), currency: 'gbp', cleared };
+}
+
+/** What the platform owes a creator in GBP. Never a negative available amount: a debit larger than what is there (a
+ *  refund or prize clawback of earnings already paid out) is an offset that comes off future earnings. When `pool` is
+ *  'royalty' or 'prize', available is strictly capped at Math.min(poolAvailable, globalBalance.available) so any
+ *  post-payout clawback or refund offset blocks BOTH withdrawal pools. */
+export async function balanceOf(env: Env, userId: string, at = now(), pool: BalancePool = 'all'): Promise<Balance> {
+  if (pool === 'all') return rawBalance(env, userId, at, 'all');
+  const [poolBal, globalBal] = await Promise.all([rawBalance(env, userId, at, pool), rawBalance(env, userId, at, 'all')]);
+  const available = Math.max(0, Math.min(poolBal.available, globalBal.available));
+  const cleared = Math.min(poolBal.cleared, globalBal.cleared);
+  return {
+    ...poolBal,
+    available,
+    pending: Math.max(0, poolBal.total - available),
+    offset: Math.max(poolBal.offset, globalBal.offset),
+    cleared,
+  };
 }
 
 export async function profileOf(env: Env, userId: string): Promise<PayoutProfile | null> {
@@ -670,10 +711,45 @@ function recipientBlock(p: PayoutProfile): string | null {
   return p.verification_status === 'blocked' || p.verification_status === 'retry' ? 'recipient_invalid' : 'recipient_review';
 }
 
-/** Statutory withholding from a withdrawal, in pence, recorded as tax and shown apart (v7.5 §3): US backup withholding
- *  on a W-9 payee whose TIN is missing or did not match. Other withholding follows the tax adviser's schedule. */
-export function withholdingFor(p: Pick<PayoutProfile, 'tax_form' | 'tin_match'>, amount: number, s: Pick<Settings, 'backup_withholding_percent'> = { backup_withholding_percent: 24 }): number {
-  if (p.tax_form === 'W-9' && (p.tin_match === 'mismatch' || p.tin_match === 'missing')) return Math.round(amount * Math.max(0, Math.min(100, s.backup_withholding_percent)) / 100);
+/** Parses a verified Chapter 3 treaty rate for contest prizes from payout_profiles.tax_treaty, if recorded by review.
+ *  Recognizes explicit prize/other-income treaty claims (e.g. "prize:0%", "other_income:15%", or JSON {"prize_percent":0});
+ *  generic royalty treaty strings never zero out Chapter 3 prize withholding (26 CFR § 1.863-1(d)). */
+export function prizeTreatyPercent(treaty: string | null | undefined): number | null {
+  const raw = String(treaty || '').trim();
+  if (!raw) return null;
+  if (raw.startsWith('{')) {
+    try {
+      const o = JSON.parse(raw) as Record<string, unknown>;
+      const v = o.prize_percent ?? o.prize ?? o.other_income_percent ?? o.other_income;
+      if (v != null && Number.isFinite(Number(v))) return Math.max(0, Math.min(PRIZE_WITHHOLDING_DEFAULT_PERCENT, Number(v)));
+    } catch { /* fall through */ }
+  }
+  const m = /(?:^|[\s;,|])(?:prize|prizes|other[_\s-]?income)\s*[:=]\s*(\d+(?:\.\d+)?)\s*%?/i.exec(raw);
+  if (m) {
+    const n = Number(m[1]);
+    if (Number.isFinite(n)) return Math.max(0, Math.min(PRIZE_WITHHOLDING_DEFAULT_PERCENT, n));
+  }
+  return null;
+}
+
+/** Statutory withholding from a withdrawal, in pence, recorded as tax and shown apart (v7.5 §3):
+ *  - US W-9 payee whose TIN is missing or mismatched: backup withholding (default 24%).
+ *  - Non-US W-8BEN payee receiving a contest cash prize (`payoutKind === 'prize'`): IRS Chapter 3
+ *    withholding (default 30% under 26 CFR § 1.863-1(d), unless a verified treaty rate is recorded on `tax_treaty`). */
+export function withholdingFor(
+  p: Pick<PayoutProfile, 'tax_form' | 'tin_match'> & Partial<Pick<PayoutProfile, 'tax_treaty' | 'country'>>,
+  amount: number,
+  s: Pick<Settings, 'backup_withholding_percent'> = { backup_withholding_percent: 24 },
+  payoutKind: PayoutKind = 'royalty',
+): number {
+  if (p.tax_form === 'W-9') {
+    if (p.tin_match === 'mismatch' || p.tin_match === 'missing') return Math.round(amount * Math.max(0, Math.min(100, s.backup_withholding_percent)) / 100);
+    return 0;
+  }
+  if (payoutKind === 'prize') {
+    const rate = prizeTreatyPercent(p.tax_treaty) ?? PRIZE_WITHHOLDING_DEFAULT_PERCENT;
+    return Math.round(amount * rate / 100);
+  }
   return 0;
 }
 
@@ -700,10 +776,11 @@ export type GateSettings = Pick<Settings, 'email_change_hold_hours' | 'tier2_thr
 /**
  * Every check a withdrawal must pass beyond eligibility before it is requested or funded (v7.5 §3, §3.1, §3.2, §7.1):
  * the payout name check, a 48-hour wait after the sign-in email changed, the tax form (an expired W-8, a W-9 whose TIN has
- * not been matched yet), the Tier 2 identity check when it is required, and new creators while their reserve is not set.
- * Returns the reason it waits, or null.
+ * not been matched yet), the Tier 2 identity check when it is required, and new creators while their reserve is not set
+ * (bypassed for `payoutKind === 'prize'`, since official contest prizes have no chargeback reserve; `payout_first_review`
+ * still applies). Returns the reason it waits, or null.
  */
-export async function payoutGate(env: Env, s: GateSettings, p: PayoutProfile, at = now()): Promise<{ reason: string; until?: number } | null> {
+export async function payoutGate(env: Env, s: GateSettings, p: PayoutProfile, at = now(), payoutKind: PayoutKind = 'royalty'): Promise<{ reason: string; until?: number } | null> {
   const rb = recipientBlock(p);
   if (rb) return { reason: rb };
   // a close sanctions match with a matching country, waiting for an admin (or confirmed): src/sanctions.ts
@@ -718,21 +795,27 @@ export async function payoutGate(env: Env, s: GateSettings, p: PayoutProfile, at
   if (p.tax_form === 'W-9' && p.tin_match === 'unchecked' && p.eligibility_source !== 'fixture') return { reason: 'tin_match_pending' };
   if (p.tier2_status === 'required' || p.tier2_status === 'rejected' || (p.eligibility_source !== 'fixture' && p.tier2_status !== 'approved')) return { reason: 'identity_check' };
   if (s.tier2_threshold_cents > 0 && p.tier2_status !== 'approved') {
-    const earned = (await env.DB.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = ? AND kind IN ('sale', 'skill_sale', 'adjustment') AND amount_cents > 0 AND COALESCE(currency, 'gbp') = 'gbp'").bind(p.user_id).first<{ n: number }>())?.n || 0;
+    const earned = (await env.DB.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = ? AND kind IN ('sale', 'skill_sale', 'adjustment', 'jam_prize') AND amount_cents > 0 AND COALESCE(currency, 'gbp') = 'gbp'").bind(p.user_id).first<{ n: number }>())?.n || 0;
     if (earned > s.tier2_threshold_cents) return { reason: 'identity_check' };
   }
   if (p.verification_status === 'fallback_passed' && p.tier2_status !== 'approved') return { reason: 'identity_check' };
-  if (!s.new_creator_reserve_set && (await newCreatorReserve(env, s, p.user_id, at)).isNew) return { reason: 'new_creator_reserve_unset' };
+  if (payoutKind !== 'prize' && !s.new_creator_reserve_set && (await newCreatorReserve(env, s, p.user_id, at)).isNew) return { reason: 'new_creator_reserve_unset' };
   return null;
 }
 
-/** What a creator can withdraw now: available earnings less the new-creator reserve. */
-export async function withdrawable(env: Env, s: GateSettings, userId: string, at = now()): Promise<{ balance: Balance; reserve: number; available: number }> {
-  const [balance, r] = await Promise.all([balanceOf(env, userId, at), newCreatorReserve(env, s, userId, at)]);
+/** What a creator can withdraw now: available earnings less the new-creator reserve (zero reserve for the 'prize' pool). */
+export async function withdrawable(env: Env, s: GateSettings, userId: string, at = now(), pool: BalancePool = 'all'): Promise<{ balance: Balance; reserve: number; available: number }> {
+  if (pool === 'prize') {
+    const balance = await balanceOf(env, userId, at, 'prize');
+    return { balance, reserve: 0, available: balance.available };
+  }
+  const [balance, r] = await Promise.all([balanceOf(env, userId, at, pool), newCreatorReserve(env, s, userId, at)]);
   return { balance, reserve: r.reserve, available: Math.max(0, balance.available - r.reserve) };
 }
 
-type PayoutRow = { id: string; user_id: string; final?: number; action_due_at?: number | null; requested_at?: number; authorized_at?: number | null; wait_alerted_at?: number | null; amount_pence: number; withholding_pence: number; net_pence: number; status: string; recipient_id: string; target_currency: string; quote_id: string | null; quote_expires_at: number | null; wise_fee_pence: number | null; source_debit_pence: number | null; target_estimate: number | null; min_receipt: number | null; customer_transaction_id: string | null; wise_transfer_id: string | null; wise_status: string | null; funded_at: number | null; attempts: number };
+type PayoutRow = { id: string; user_id: string; final?: number; payout_kind?: string | null; award_id?: string | null; action_due_at?: number | null; requested_at?: number; authorized_at?: number | null; wait_alerted_at?: number | null; amount_pence: number; withholding_pence: number; net_pence: number; status: string; recipient_id: string; target_currency: string; quote_id: string | null; quote_expires_at: number | null; wise_fee_pence: number | null; source_debit_pence: number | null; target_estimate: number | null; min_receipt: number | null; customer_transaction_id: string | null; wise_transfer_id: string | null; wise_status: string | null; funded_at: number | null; attempts: number };
+
+const payoutKindOf = (p: Pick<PayoutRow, 'payout_kind'>): PayoutKind => (p.payout_kind === 'prize' ? 'prize' : 'royalty');
 
 /** A quote with Wise's fee kept off the creator's principal: same currency, the creator receives exactly the GBP asked
  *  for; another currency, the whole net GBP is converted and Wise's fee is added on top of Horylo's debit. */
@@ -752,7 +835,7 @@ export const quoteRef = (p: Pick<PayoutRow, 'id' | 'quote_id'>) => p.quote_id ? 
 /** Disclosure shown before the creator authorises. */
 export function disclosure(p: PayoutRow & { rate?: number | null }) {
   return {
-    id: p.id, status: p.status, quote_ref: quoteRef(p), amount_pence: p.amount_pence, withholding_pence: p.withholding_pence, net_pence: p.net_pence,
+    id: p.id, status: p.status, payout_kind: payoutKindOf(p), award_id: p.award_id ?? null, quote_ref: quoteRef(p), amount_pence: p.amount_pence, withholding_pence: p.withholding_pence, net_pence: p.net_pence,
     receive_currency: p.target_currency, estimated_receipt: p.target_estimate, rate: p.rate ?? null, quote_expires_at: p.quote_expires_at,
     fee_paid_by_hearthcade_pence: p.wise_fee_pence, timing: 'Usually within 1 to 2 business days once sent',
     note: 'HearthCade pays the transfer fee. Your bank or receiving institution may apply its own charges.',
@@ -761,7 +844,7 @@ export function disclosure(p: PayoutRow & { rate?: number | null }) {
 
 /** Step 1: the creator asks for a GBP amount. Checks eligibility, the minimum and what is available, and gets a quote.
  *  Nothing is reserved yet. */
-export type RequestSettings = Pick<Settings, 'payout_min_cents' | 'payouts_enabled' | 'payout_fee_cap_percent' | 'backup_withholding_percent' | 'payout_recipient_currencies'> & GateSettings;
+export type RequestSettings = Pick<Settings, 'payout_min_cents' | 'payouts_enabled' | 'payout_fee_cap_percent' | 'backup_withholding_percent' | 'payout_recipient_currencies'> & Partial<Pick<Settings, 'jam_cash_prizes_enabled' | 'wise_prize_purpose'>> & GateSettings;
 
 /** Why a withdrawal cannot be requested now, as the creator reads it. */
 const GATE_TEXT: Record<string, string> = {
@@ -776,9 +859,15 @@ const GATE_TEXT: Record<string, string> = {
   sanctions_list_unavailable: 'Withdrawals are paused for a routine check. Try again later.',
 };
 
-export async function requestPayout(env: Env, s: RequestSettings, userId: string, amountPence: number, api: WiseApi = wise(env), opts: { final?: boolean } = {}) {
+export async function requestPayout(env: Env, s: RequestSettings, userId: string, amountPence: number, api: WiseApi = wise(env), opts: { final?: boolean; payoutKind?: PayoutKind | string; awardId?: string | null } = {}) {
   if (!s.payouts_enabled) throw new AppError(409, 'Withdrawals are not open yet.', 'payouts_off');
-  // A returned withdrawal no longer pays for the held sales it covered. That is set right after the return is booked;
+  const rawKind = opts.payoutKind ?? 'royalty';
+  if (rawKind !== 'royalty' && rawKind !== 'prize') throw new AppError(400, 'Withdrawals must be requested separately for sales earnings or contest prizes.', 'payout_kind_invalid');
+  const payoutKind: PayoutKind = rawKind;
+  const awardId = opts.awardId ? String(opts.awardId).trim() : null;
+  if (payoutKind === 'royalty' && awardId) throw new AppError(400, 'Award references apply only to contest prize withdrawals.', 'payout_kind_invalid');
+  if (payoutKind === 'prize' && !s.jam_cash_prizes_enabled) throw new AppError(409, 'Contest prize withdrawals are not open yet.', 'prize_payouts_off');
+  // A returned withdrawal no longer pays for the held sales/prizes it covered. That is set right after the return is booked;
   // a Worker stopped in between left it undone (retest 2026-12-14: £100 of held sales was withdrawn again), so it is
   // brought up to date before any amount is offered or reserved.
   await refreshHoldFree(env, userId);
@@ -786,16 +875,25 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
   if (!e.ok) throw new AppError(409, 'Your payout checks are not complete yet.', e.reason);
   if ((prof as PayoutProfile & { payout_locked_at?: number | null })?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
   if (!prof!.wise_recipient_id || !prof!.recipient_verified_at) throw new AppError(409, 'Link your payout account first.', 'recipient_required');
-  if (!currencyAllowed(s, prof!.recipient_currency || prof!.currency)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
+  const targetCur = String(prof!.recipient_currency || prof!.currency).toUpperCase();
+  if (!currencyAllowed(s, targetCur)) throw new AppError(409, 'Payouts in this currency are not available yet. Choose another payout currency.', 'payout_currency_closed');
+  if (payoutKind === 'prize' && targetCur === 'CNY') throw new AppError(409, 'Contest prizes cannot be paid to this payout route. Choose another payout account or currency.', 'payout_route_unsupported');
   const t = now();
   if ((prof!.recipient_usable_at || 0) > t) throw new AppError(409, `Your new payout account can be used from ${new Date(prof!.recipient_usable_at!).toISOString().slice(0, 16).replace('T', ' ')} UTC.`, 'payout_account_hold');
   const sx = await sanctionsHold(env, userId);
   if (sx) throw new AppError(409, GATE_TEXT[sx], sx);
-  const gate = await payoutGate(env, s, (await profileOf(env, userId))!, t);
+  const gate = await payoutGate(env, s, (await profileOf(env, userId))!, t, payoutKind);
   if (gate) throw new AppError(409, GATE_TEXT[gate.reason] || 'Your payout checks are not complete yet.', gate.reason);
-  // a final settlement (the account or agreement ends) pays what is left, even below the usual minimum
-  const amount = Math.round(Number(amountPence)), min = opts.final ? 1 : Math.max(1, s.payout_min_cents || 0);
+  // a final settlement (the account or agreement ends) pays what is left, even below the usual minimum;
+  // cash prizes carry a £150 minimum floor so net after 30% withholding clears the transfer fee cap
+  const amount = Math.round(Number(amountPence));
+  const min = opts.final ? 1 : payoutKind === 'prize' ? Math.max(PRIZE_MIN_PENCE, s.payout_min_cents || 0) : Math.max(1, s.payout_min_cents || 0);
   if (!Number.isInteger(amount) || amount <= 0) throw bad('Enter the amount to withdraw, in pounds.');
+  if (payoutKind === 'prize' && awardId) {
+    const aw = await env.DB.prepare("SELECT id, amount_pence, status, kind FROM jam_awards WHERE id = ? AND user_id = ?").bind(awardId, userId).first<{ id: string; amount_pence: number; status: string; kind: string }>();
+    if (!aw || aw.kind !== 'cash_gbp' || aw.status !== 'fulfilled') throw new AppError(409, 'This contest prize is not available to withdraw.', 'award_not_withdrawable');
+    if (amount > aw.amount_pence) throw new AppError(400, `Withdraw at most ${gbp(aw.amount_pence)} for this prize.`, 'payout_amount');
+  }
   // a quote nobody authorised within its life is dropped, so it never blocks a new request
   await env.DB.prepare("UPDATE payouts SET status = 'canceled', closed_at = ?1, updated_at = ?1, note = 'Quote not authorised' WHERE user_id = ?2 AND status = 'quoted' AND quote_expires_at < ?1").bind(t, userId).run();
   // so is a refreshed quote left waiting with nothing reserved (external review 2026-12-13: a Worker stopped between the
@@ -805,11 +903,12 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
       AND wise_transfer_id IS NULL AND funded_at IS NULL AND NOT EXISTS (SELECT 1 FROM creator_ledger WHERE event_key = 'payout:' || payouts.id)`).bind(t, userId).run();
   if (await env.DB.prepare(`SELECT 1 FROM payouts WHERE user_id = ? AND status IN ${OPEN}`).bind(userId).first())
     throw new AppError(409, 'A withdrawal is already in progress. You can ask for the next one when it has been sent.', 'payout_open');
-  const bal = await withdrawable(env, s, userId, t);
+  const bal = await withdrawable(env, s, userId, t, payoutKind);
   if (bal.available < min) throw new AppError(409, `You can withdraw once at least ${gbp(min)} is available.`, 'payout_below_minimum', gbp(min));
   if (amount < min || amount > bal.available) throw new AppError(400, `Withdraw from ${gbp(min)} to ${gbp(bal.available)}.`, 'payout_amount', `${gbp(min)}..${gbp(bal.available)}`);
-  const withholding = withholdingFor(prof!, amount, s), net = amount - withholding;
-  const q = await quoteFor(api, net, prof!.recipient_currency || prof!.currency, prof!.wise_recipient_id);
+  const withholding = withholdingFor(prof!, amount, s, payoutKind), net = amount - withholding;
+  if (net <= 0) throw new AppError(400, 'The net payout amount must be above zero.', 'payout_amount');
+  const q = await quoteFor(api, net, targetCur, prof!.wise_recipient_id);
   if (!opts.final && q.fee > Math.ceil(net * Math.max(0, s.payout_fee_cap_percent) / 100) + 100) throw new AppError(409, 'This payout route costs more than HearthCade can cover for this amount. Try a larger amount or another payout account.', 'payout_route_cost');
   // Alipay takes at most 50,000 CNY per transfer (Wise help, Sending CNY via Alipay, 2026-12-13): refused here with the
   // most that fits at this quote's rate, rather than funded and refused later
@@ -822,9 +921,9 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
     if (used + q.targetAmount > ALIPAY_YEAR_FEN) throw alipayYearRefusal(used, q, amount);
   }
   const id = 'po_' + rid(20);
-  await env.DB.prepare(`INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, quote_id, quote_expires_at, rate, wise_fee_pence, source_debit_pence, target_estimate, final, requested_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(id, userId, amount, withholding, net, prof!.wise_recipient_id, q.targetCurrency, q.id, q.expiresAt, q.rate, q.fee, q.sourceAmount, q.targetAmount, opts.final ? 1 : 0, t, t).run()
+  await env.DB.prepare(`INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, quote_id, quote_expires_at, rate, wise_fee_pence, source_debit_pence, target_estimate, final, payout_kind, award_id, requested_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'quoted', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(id, userId, amount, withholding, net, prof!.wise_recipient_id, q.targetCurrency, q.id, q.expiresAt, q.rate, q.fee, q.sourceAmount, q.targetAmount, opts.final ? 1 : 0, payoutKind, awardId, t, t).run()
     .catch((err) => { if (/UNIQUE/i.test(String(err))) throw new AppError(409, 'A withdrawal is already in progress.', 'payout_open'); throw err; });
   await enqueueRisk(env, userId, 'withdrawal requested');
   return disclosure((await env.DB.prepare('SELECT * FROM payouts WHERE id = ?').bind(id).first<PayoutRow & { rate: number }>())!);
@@ -843,11 +942,13 @@ function quoteLimit(s: Partial<Pick<Settings, 'payout_fee_cap_percent'>>, p: { n
 /** Step 2: the creator authorises the quote they saw. The amount is reserved at once (a 'payout' debit), guarded on it
  *  still being available and the creator still passing eligibility and payout gates. An expired quote is refreshed; one
  *  that now gives less than they saw waits for them again. */
-export async function authorizePayout(env: Env, userId: string, payoutId: string, api: WiseApi = wise(env), s?: GateSettings & Partial<Pick<Settings, 'payout_fee_cap_percent' | 'payouts_enabled'>>, seen?: { quote?: string | null; receive?: number | null }) {
+export async function authorizePayout(env: Env, userId: string, payoutId: string, api: WiseApi = wise(env), s?: GateSettings & Partial<Pick<Settings, 'payout_fee_cap_percent' | 'payouts_enabled' | 'jam_cash_prizes_enabled'>>, seen?: { quote?: string | null; receive?: number | null }) {
   const p = await env.DB.prepare("SELECT * FROM payouts WHERE id = ? AND user_id = ? AND status IN ('quoted', 'reauth')").bind(payoutId, userId).first<PayoutRow & { rate: number }>();
   if (!p) throw new AppError(404, 'No withdrawal waits for your authorisation.', 'not_found');
   if (s?.payouts_enabled === false) throw new AppError(409, 'Withdrawals are not open yet.', 'payouts_off');
-  await refreshHoldFree(env, userId);   // as in requestPayout: a return booked before a stop frees no held sale
+  const kind = payoutKindOf(p);
+  if (kind === 'prize' && s && s.jam_cash_prizes_enabled === false) throw new AppError(409, 'Contest prize withdrawals are not open yet.', 'prize_payouts_off');
+  await refreshHoldFree(env, userId);   // as in requestPayout: a return booked before a stop frees no held sale or prize
   const t = now();
   const prof = await profileOf(env, userId), e = eligible(env, prof, { final: !!p.final });
   if (!e.ok) throw new AppError(409, 'Your payout checks are not complete yet.', e.reason);
@@ -856,7 +957,7 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
   if (prof!.wise_recipient_id !== p.recipient_id) throw new AppError(409, 'Your payout account changed. Ask for a new withdrawal.', 'recipient_changed');
   if (prof!.sanctions_status === 'review' || prof!.sanctions_status === 'blocked') throw new AppError(409, GATE_TEXT.sanctions_review, 'sanctions_review');
   if (s) {
-    const gate = await payoutGate(env, s, prof!, t);
+    const gate = await payoutGate(env, s, prof!, t, kind);
     if (gate) throw new AppError(409, GATE_TEXT[gate.reason] || 'Your payout checks are not complete yet.', gate.reason);
   }
   // The creator authorises the amount they were shown (risk review v1, P0-07): a new, lower amount waits for its own
@@ -889,17 +990,16 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
   // 'reauth' whose refreshed quote came back before anything was reserved. A reauth that already holds its reservation
   // (the run refreshed an authorised quote) is not checked against itself.
   if (!(await env.DB.prepare("SELECT 1 FROM creator_ledger WHERE event_key = 'payout:' || ?").bind(p.id).first())) {
-    // what can be withdrawn now, the new-creator reserve kept back as at the request (audit R07/E10): a refund since the
-    // quote that lowered it is never paid out of the reserve
-    const bal = s ? await withdrawable(env, s, userId, t) : { available: (await balanceOf(env, userId, t)).available };
+    // what can be withdrawn now, strictly within this withdrawal's own pool (and capped by global available)
+    const bal = s ? await withdrawable(env, s, userId, t, kind) : { available: (await balanceOf(env, userId, t, kind)).available };
     if (p.amount_pence > bal.available) throw new AppError(409, 'Your available earnings changed. Ask for a new withdrawal.', 'payout_amount');
   }
   const ctid = p.customer_transaction_id || crypto.randomUUID();
   const [upd] = await env.DB.batch([
     // the quote the creator saw is the one authorised: a refresh in between makes this write miss (audit R11)
     env.DB.prepare("UPDATE payouts SET status = 'authorized', authorized_at = ?1, min_receipt = ?2, customer_transaction_id = ?3, hold_reason = NULL, action_due_at = NULL, updated_at = ?1 WHERE id = ?4 AND status IN ('quoted', 'reauth') AND quote_id IS ?5").bind(t, p.target_estimate, ctid, p.id, p.quote_id),
-    env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout', ?2, ?3, 'Withdrawal', ?4, ?4, ?5, 'payout:' || ?3 WHERE EXISTS (SELECT 1 FROM payouts WHERE id = ?3 AND status = 'authorized' AND authorized_at = ?4)")
-      .bind(userId, -p.amount_pence, p.id, t, CURRENCY),
+    env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'payout', ?2, ?3, ?6, ?4, ?4, ?5, 'payout:' || ?3 WHERE EXISTS (SELECT 1 FROM payouts WHERE id = ?3 AND status = 'authorized' AND authorized_at = ?4)")
+      .bind(userId, -p.amount_pence, p.id, t, CURRENCY, kind === 'prize' ? 'Contest prize withdrawal' : 'Withdrawal'),
     ...journal(env, p.id, 'payout_reserve', [['creator_payable', p.amount_pence], ['payout_payable', -p.net_pence], ['withholding', -p.withholding_pence]], { guard: { sql: 'EXISTS (SELECT 1 FROM payouts WHERE id = ? AND authorized_at = ?)', args: [p.id, t] }, at: t }),
   ]);
   if (!upd.meta.changes) throw new AppError(409, 'This withdrawal was already authorised.', 'payout_open');
@@ -1030,7 +1130,7 @@ async function saveTransfer(env: Env, id: string, tr: { id: string; status: stri
  */
 /** The run's settings; `lease` is the payouts lease the caller holds: every funding call first checks it is still held
  *  (daily payment check 2026-12-13 item 1). */
-export type RunSettings = { lease?: Lease } & Pick<Settings, 'payouts_enabled' | 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & Partial<Pick<Settings, 'backup_withholding_percent'>> & GateSettings & RiskSettings;
+export type RunSettings = { lease?: Lease } & Pick<Settings, 'payouts_enabled' | 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled' | 'payout_reserve_floor_cents' | 'payout_reserve_floor_set' | 'payout_action_days' | 'payout_first_review' | 'dispute_fee_cents' | 'payout_wait_alert_days' | 'tax_renewal_notice_days'> & Partial<Pick<Settings, 'backup_withholding_percent' | 'jam_cash_prizes_enabled' | 'wise_prize_purpose'>> & GateSettings & RiskSettings;
 
 /** The lease every payout run and Wise webhook takes (src/locks.ts): one consumer works the payout queue at a time. */
 export const PAYOUT_LEASE = 'payouts';
@@ -1250,6 +1350,11 @@ async function accountBlock(env: Env, s: Pick<Settings, 'payout_countries' | 'pa
   return null;
 }
 
+function prizePurposeMissing(s: Partial<Pick<Settings, 'wise_prize_purpose'>>): boolean {
+  const pp = String(s.wise_prize_purpose || '').trim();
+  return !pp || isRoyaltyOrServicePurpose(pp);
+}
+
 /**
  * Every check that must still hold the moment money is committed (audit R06, P0-02), for a transfer that already exists
  * at Wise but was never funded: a retry after a refused or lost funding, a webhook, an admin re-run. step() runs the same
@@ -1259,7 +1364,11 @@ async function accountBlock(env: Env, s: Pick<Settings, 'payout_countries' | 'pa
  */
 async function fundBlock(env: Env, s: RunSettings, p: PayoutRow): Promise<string | null> {
   if (!s.payouts_enabled) return 'payouts_paused';
+  const kind = payoutKindOf(p);
+  if (kind === 'prize' && !s.jam_cash_prizes_enabled) return 'prize_payouts_off';
+  if (kind === 'prize' && prizePurposeMissing(s)) return 'transfer_details_required';
   if (!currencyAllowed(s, p.target_currency)) return 'currency_closed';
+  if (kind === 'prize' && String(p.target_currency || '').toUpperCase() === 'CNY') return 'currency_closed';
   const prof = await profileOf(env, p.user_id), e = eligible(env, prof, { final: !!p.final });
   if (!e.ok) return e.reason || 'payout_review_pending';
   if (prof!.wise_recipient_id !== p.recipient_id) return 'recipient_changed';
@@ -1269,13 +1378,14 @@ async function fundBlock(env: Env, s: RunSettings, p: PayoutRow): Promise<string
   // screened again right before the money is committed (src/sanctions.ts)
   const sx = await sanctionsHold(env, p.user_id);
   if (sx) return sx;
-  const gate = await payoutGate(env, s, (await profileOf(env, p.user_id))!);
+  const gate = await payoutGate(env, s, (await profileOf(env, p.user_id))!, now(), kind);
   if (gate) return gate.reason;
   const safe = await safetyGate(env, p.user_id);
   if (safe) return safe;
   if (await withdrawalsPaused(env, s, p.user_id)) return 'risk_review';
-  const bal = await balanceOf(env, p.user_id);
-  if (bal.total < 0 || bal.cleared < (await newCreatorReserve(env, s, p.user_id)).reserve) return 'earnings_reduced';
+  const [poolBal, globalBal] = await Promise.all([balanceOf(env, p.user_id, now(), kind), balanceOf(env, p.user_id)]);
+  const reserve = kind === 'prize' ? 0 : (await newCreatorReserve(env, s, p.user_id)).reserve;
+  if (poolBal.total < 0 || poolBal.cleared < reserve || globalBal.total < 0 || globalBal.cleared < reserve) return 'earnings_reduced';
   if (await overAlipayYear(env, p)) return 'alipay_year_limit';
   return null;
 }
@@ -1290,7 +1400,7 @@ const ALIPAY_YEAR_NOTE = 'Stopped before sending: for Alipay you can receive at 
 /** The withholding the creator's tax status calls for now differs from the one worked out at the request (external
  *  review 2026-12-13: a W-9 TIN that stopped matching after the authorisation was still funded with nothing withheld). */
 function withholdingChanged(prof: PayoutProfile, p: PayoutRow, s: Partial<Pick<Settings, 'backup_withholding_percent'>>): boolean {
-  return withholdingFor(prof, p.amount_pence, s.backup_withholding_percent != null ? { backup_withholding_percent: s.backup_withholding_percent } : undefined) !== (p.withholding_pence || 0);
+  return withholdingFor(prof, p.amount_pence, s.backup_withholding_percent != null ? { backup_withholding_percent: s.backup_withholding_percent } : undefined, payoutKindOf(p)) !== (p.withholding_pence || 0);
 }
 /**
  * Checks whether an unfunded Wise transfer would deliver less than the creator authorised. On an unfunded sourceAmount
@@ -1336,6 +1446,8 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     return (await restore(env, p, 'canceled', 'Cancelled: the new amount was not confirmed in time', { unfunded: true })) ? 'action_expired' : 'raced';
   if (p.status !== 'authorized' && p.status !== 'held') return 'skipped';
   if (!s.payouts_enabled) return 'paused';
+  const kind = payoutKindOf(p);
+  if (kind === 'prize' && !s.jam_cash_prizes_enabled) return hold(env, p, 'prize_payouts_off', s);
   // A step the creator had to take and did not is cancelled in hold(), once the checks below show that the reason its
   // deadline was given for still applies (review 2026-12-15 Z2): a step done late but before this run lets it go on.
   // A currency the owner closed after the withdrawal was authorised: nothing goes to Wise; the amount returns and the
@@ -1343,6 +1455,10 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   if (!currencyAllowed(s, p.target_currency)) {
     if (!(await restore(env, p, 'canceled', 'Cancelled: payouts in this currency are no longer available', { unfunded: true }))) return 'raced';
     await payoutActionMail(env, p.user_id, 'currency_closed', { until: now() }).catch((e) => console.error('payout currency mail failed', e));
+    return 'currency_closed';
+  }
+  if (kind === 'prize' && String(p.target_currency || '').toUpperCase() === 'CNY') {
+    if (!(await restore(env, p, 'canceled', 'Cancelled: contest prizes cannot be paid to this payout route', { unfunded: true }))) return 'raced';
     return 'currency_closed';
   }
   // Before funding: the creator is still eligible, the recipient is still the one authorised, and later refunds or
@@ -1368,7 +1484,7 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     if (sx === 'sanctions_list_unavailable') await alertOnce(env, p, sx, 'a withdrawal waits: no current sanctions list', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}) waits because no sanctions list is stored, or it has not been refreshed for 7 days. Refresh it in Admin, Money, Sanctions.`]);
     return hold(env, p, sx, s);
   }
-  const gate = await payoutGate(env, s, (await profileOf(env, p.user_id))!);
+  const gate = await payoutGate(env, s, (await profileOf(env, p.user_id))!, now(), kind);
   if (gate) return hold(env, p, gate.reason, s);
   // account safety track (risk model §8.4): a likely takeover waits for the creator's answer; "not me" cancels
   const safe = await safetyGate(env, p.user_id);
@@ -1382,13 +1498,12 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   if (await needsFirstReview(env, s, prof!, p)) return hold(env, p, 'first_payout_review', s);
   // Alipay's yearly cap for the payee, again now: another withdrawal to the same payee may have gone out since the quote
   if (await overAlipayYear(env, p)) return (await restore(env, p, 'canceled', ALIPAY_YEAR_NOTE, { unfunded: true })) ? 'alipay_year_limit' : 'raced';
-  // v7.5 §6: refunds and disputes since the authorisation are rechecked before funding. The withdrawal must still stand on
-  // cleared earnings (2026-12-12 review, W7): what has cleared, with this withdrawal's own reservation already taken off,
-  // may not be below zero. Earnings still in their review period never pay for it.
-  // The new-creator reserve is kept as well (audit R07/E10): with this withdrawal's reservation taken off, what has cleared
-  // must still cover the reserve, as it had to when the withdrawal was asked for.
-  const bal = await balanceOf(env, p.user_id), reserve = (await newCreatorReserve(env, s, p.user_id)).reserve;
-  if (bal.total < 0 || bal.cleared < reserve) return (await restore(env, p, 'canceled', 'Stopped before sending: your cleared earnings went down (a refund, a dispute, or sales placed under review)', { unfunded: true })) ? 'canceled_refund' : 'raced';
+  // v7.5 §6: refunds, disputes and prize holds/clawbacks since authorisation are rechecked before funding within the
+  // withdrawal's own pool AND globally (so a held prize cannot drain royalties, a refunded sale cannot drain prizes,
+  // and any post-payout clawback offset blocks both pools).
+  const [poolBal, globalBal] = await Promise.all([balanceOf(env, p.user_id, now(), kind), balanceOf(env, p.user_id)]);
+  const reserve = kind === 'prize' ? 0 : (await newCreatorReserve(env, s, p.user_id)).reserve;
+  if (poolBal.total < 0 || poolBal.cleared < reserve || globalBal.total < 0 || globalBal.cleared < reserve) return (await restore(env, p, 'canceled', 'Stopped before sending: your cleared earnings went down (a refund, a dispute, or sales placed under review)', { unfunded: true })) ? 'canceled_refund' : 'raced';
   // A transfer Wise refused to create is asked again only hourly, not every run (F12); a new payout account from the
   // creator moves it on at once (the recipient check above).
   const held = String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || '');
@@ -1439,11 +1554,20 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   const claimed = await claimedCash(env, p.id);
   const floor = Math.max(0, s.payout_reserve_floor_cents) + await disputeExposure(env, s);
   if ((await api.gbpBalance()) - floor - claimed < debit) { await hold(env, p, 'insufficient_cash', s); return 'insufficient_cash'; }
+  // Contest prizes require an explicitly configured, Wise-confirmed non-royalty/non-service purpose before any Wise call.
+  const prizePurpose = kind === 'prize' ? String(s.wise_prize_purpose || '').trim() : undefined;
+  if (kind === 'prize' && prizePurposeMissing(s)) {
+    await alertOnce(env, p, 'transfer_details_required', 'a contest prize withdrawal needs a confirmed Wise transfer purpose', [
+      `Withdrawal ${p.id} (${p.target_currency}) waits: wise_prize_purpose is not set to a Wise-confirmed contest prize purpose (royalties/services are never reused for prizes).`,
+      `If nothing changes it is cancelled after ${Math.max(1, s.payout_action_days)} days and the amount returns to the creator's available earnings.`,
+    ]);
+    return hold(env, p, 'transfer_details_required', s);
+  }
   // Wise: always call the transfer requirements before creating a transfer (W3). The reference already fits the
   // strictest route; a route that needs details HearthCade cannot fill on its own (a transfer purpose, a source of funds)
   // waits with a clear reason instead of being refused by Wise. No answer: tried again on the next run.
   let need;
-  try { need = await transferDetails(api, { recipientId: p.recipient_id, quoteId, reference: TRANSFER_REFERENCE }); }
+  try { need = await transferDetails(api, { recipientId: p.recipient_id, quoteId, reference: TRANSFER_REFERENCE, payoutKind: kind, prizePurpose }); }
   catch (err) { if (err instanceof WiseUnknown) return 'requirements_unknown'; throw err; }
   if (need.missing.length || (need.referenceMax != null && need.referenceMax < TRANSFER_REFERENCE.length)) {
     console.warn('payout route needs transfer details', p.id, need.missing.join(','), need.referenceMax);
@@ -1458,7 +1582,7 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   // the details declared to Wise (a transfer purpose, a source of funds) are kept on the payout for audit (N2)
   if (!(await setStatus(env, p.id, [p.status], { status: 'funding', hold_reason: null, action_due_at: null, attempts: p.attempts + 1, transfer_details: Object.keys(details).length ? JSON.stringify(details) : null }, true))) return 'raced';
   let tr;
-  try { tr = await api.createTransfer({ recipientId: p.recipient_id, quoteId, customerTransactionId: p.customer_transaction_id!, reference: TRANSFER_REFERENCE, details }); }
+  try { tr = await api.createTransfer({ recipientId: p.recipient_id, quoteId, customerTransactionId: p.customer_transaction_id!, reference: TRANSFER_REFERENCE, details, payoutKind: kind, prizePurpose }); }
   catch (err) {
     // Only Wise's own refusal (an answer with an error, code wise_error) proves no transfer was made; anything else may
     // have made one, so it is looked up by its customerTransactionId on the next run.
@@ -1607,9 +1731,18 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     try { tr = await api.findTransfer({ customerTransactionId: p.customer_transaction_id!, quoteId: p.quote_id, since: p.authorized_at || p.requested_at || now() - 30 * 86400000 }); }
     catch (err) { if (err instanceof WiseUnknown) return 'unknown'; throw err; }
     if (!tr) {
+      const kind = payoutKindOf(p), prizePurpose = kind === 'prize' ? String(s.wise_prize_purpose || '').trim() : undefined;
+      if (kind === 'prize' && (!s.jam_cash_prizes_enabled || prizePurposeMissing(s))) {
+        await setStatus(env, p.id, ['unknown', 'funding'], { status: 'funding', hold_reason: !s.jam_cash_prizes_enabled ? 'prefund:prize_payouts_off' : 'prefund:transfer_details_required' });
+        return 'prefund_hold';
+      }
       try {
-        const need = await transferDetails(api, { recipientId: p.recipient_id, quoteId: p.quote_id!, reference: TRANSFER_REFERENCE });
-        tr = await api.createTransfer({ recipientId: p.recipient_id, quoteId: p.quote_id!, customerTransactionId: p.customer_transaction_id!, reference: TRANSFER_REFERENCE, details: need.details });
+        const need = await transferDetails(api, { recipientId: p.recipient_id, quoteId: p.quote_id!, reference: TRANSFER_REFERENCE, payoutKind: kind, prizePurpose });
+        if (need.missing.length) {
+          await setStatus(env, p.id, ['unknown', 'funding'], { status: 'funding', hold_reason: 'prefund:transfer_details_required' });
+          return 'prefund_hold';
+        }
+        tr = await api.createTransfer({ recipientId: p.recipient_id, quoteId: p.quote_id!, customerTransactionId: p.customer_transaction_id!, reference: TRANSFER_REFERENCE, details: need.details, payoutKind: kind, prizePurpose });
       }
       catch (err) {
         if (err instanceof WiseUnknown || (err as AppError).code !== 'wise_error') return 'unknown';
@@ -2031,6 +2164,10 @@ async function lastGate(env: Env, s: RunSettings, p: PayoutRow): Promise<string 
   // the stored switch as it is now (the run's settings were read when it started)
   const sw = await env.DB.prepare("SELECT value FROM settings WHERE key = 'payouts_enabled'").first<{ value: string }>();
   if (!s.payouts_enabled || (sw && !JSON.parse(sw.value))) return 'paused';
+  if (payoutKindOf(p) === 'prize') {
+    const psw = await env.DB.prepare("SELECT value FROM settings WHERE key = 'jam_cash_prizes_enabled'").first<{ value: string }>();
+    if (!s.jam_cash_prizes_enabled || (psw && !JSON.parse(psw.value))) return 'paused';
+  }
   const row = await env.DB.prepare(`SELECT p.status, p.funded_at, p.recipient_id, u.status AS account, f.wise_recipient_id, f.eligibility,
       (SELECT 1 FROM final_settlements fs WHERE fs.user_id = p.user_id AND fs.status = 'open' AND fs.recipient_id = p.recipient_id) AS settling
       FROM payouts p JOIN users u ON u.id = p.user_id LEFT JOIN payout_profiles f ON f.user_id = p.user_id WHERE p.id = ?`).bind(p.id)
@@ -2046,15 +2183,25 @@ async function lastGate(env: Env, s: RunSettings, p: PayoutRow): Promise<string 
 
 /** The creator's own withdrawals and ledger, newest first. */
 export async function payoutView(env: Env, userId: string, s?: GateSettings) {
-  const [balance, profile, payouts, ledger, recipients] = await Promise.all([
-    balanceOf(env, userId), profileOf(env, userId),
-    env.DB.prepare('SELECT id, amount_pence, withholding_pence, net_pence, status, target_currency, target_estimate, target_sent, rate, quote_expires_at, wise_fee_pence, hold_reason, action_due_at, final, note, requested_at, authorized_at, sent_at, delivered_at, closed_at FROM payouts WHERE user_id = ? ORDER BY requested_at DESC LIMIT 50').bind(userId).all(),
+  const [balance, royalty, prize, profile, payouts, ledger, recipients] = await Promise.all([
+    balanceOf(env, userId), balanceOf(env, userId, now(), 'royalty'), balanceOf(env, userId, now(), 'prize'), profileOf(env, userId),
+    env.DB.prepare("SELECT id, amount_pence, withholding_pence, net_pence, status, COALESCE(payout_kind, 'royalty') AS payout_kind, award_id, target_currency, target_estimate, target_sent, rate, quote_expires_at, wise_fee_pence, hold_reason, action_due_at, final, note, requested_at, authorized_at, sent_at, delivered_at, closed_at FROM payouts WHERE user_id = ? ORDER BY requested_at DESC LIMIT 50").bind(userId).all(),
     env.DB.prepare('SELECT kind, amount_cents, currency, ref, note, available_at, created_at FROM creator_ledger WHERE user_id = ? ORDER BY id DESC LIMIT 50').bind(userId).all(),
     env.DB.prepare('SELECT id, currency, type, country, last4, verification_status, created_at, replaced_at, deactivated_at FROM payout_recipients WHERE user_id = ? ORDER BY created_at DESC LIMIT 20').bind(userId).all(),
   ]);
   const extra = s ? await withdrawable(env, s, userId) : null;
+  const royaltyExtra = s ? await withdrawable(env, s, userId, now(), 'royalty') : null;
   const gate = s && profile && eligible(env, profile).ok && profile.wise_recipient_id ? await payoutGate(env, s, profile) : null;
-  return { balance: extra ? { ...balance, reserve: extra.reserve, withdrawable: extra.available } : balance, profile, eligibility: eligible(env, profile), gate, payouts: payouts.results, ledger: ledger.results, recipients: recipients.results };
+  const prizeGate = s && profile && eligible(env, profile).ok && profile.wise_recipient_id ? await payoutGate(env, s, profile, now(), 'prize') : null;
+  return {
+    balance: extra ? { ...balance, reserve: extra.reserve, withdrawable: extra.available } : balance,
+    pools: {
+      royalty: royaltyExtra ? { ...royalty, reserve: royaltyExtra.reserve, withdrawable: royaltyExtra.available } : royalty,
+      prize: { ...prize, reserve: 0, withdrawable: prize.available },
+    },
+    profile, eligibility: eligible(env, profile), gate, prize_gate: prizeGate,
+    payouts: payouts.results, ledger: ledger.results, recipients: recipients.results,
+  };
 }
 
 /** Withdrawals that need a look (held, unknown, returned), recent ones, and creators waiting for review. */

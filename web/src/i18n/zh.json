@@ -335,5 +335,8 @@
   "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "每项显示当前实际使用的模型。改过的用途保存为 \"use=model,model\"；没改的继续跟随平台默认。",
   "Deprecated: purchase help goes to the platform first with no creator wait (0: immediate)": "已弃用：购买帮助优先由平台直接处理，无需等待创作者（0：立即）",
   "Stripe tax code for creator licenses (default: Software as a service - personal use)": "创作者许可的 Stripe 税码（默认：Software as a service - personal use）",
-  "Require a valid creator license to sell paid games or build skills, use earnings and payouts, or invite team members (free games stay free)": "出售付费游戏或构建技能、使用收益与提现，或邀请团队成员时须持有有效的创作者许可（免费游戏仍免费）"
+  "Require a valid creator license to sell paid games or build skills, use earnings and payouts, or invite team members (free games stay free)": "出售付费游戏或构建技能、使用收益与提现，或邀请团队成员时须持有有效的创作者许可（免费游戏仍免费）",
+  "Allow activating official jam commercial promos (commission discounts and platform-funded sales subsidies; also requires GBP prices confirmed)": "允许激活官方创作节商业加速凭证（限时抽成减免与平台出资销售补贴；同时需已确认 GBP 价格）",
+  "Enable official jam cash prizes (Phase 2; keep off until legal, tax and Wise sign-offs are complete)": "启用官方创作节现金奖金（Phase 2；法务、税务与 Wise 书面确认完成前请保持关闭）",
+  "Wise transferPurpose value confirmed in writing by Wise for official skill-contest cash prizes (leave empty until confirmed; never reuse royalties or services)": "Wise 书面确认用于官方纯技巧竞赛现金奖金的 transferPurpose 值（确认前请留空；严禁借用 royalties 或 services）"
 }

@@ -1,11 +1,12 @@
 // HearthCade 2027 · Key Colour Creator public profile (`/creator/:id`)
 import { useEffect, useRef, useState } from 'react';
-import { api, Fail, GameTile, num, t, useData, Verdict, type GameCard } from '../lib';
+import { api, Fail, GameTile, getLang, num, t, useData, Verdict, type GameCard } from '../lib';
 import { Button, EmptyState, Icon, keyColorFor, keyStyle, wordFit, ListPager, Notice, Segmented, setDocumentKeyColor } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
 import { SkGrid, SkSectionHead } from '../skeletons';
 import { SectionHead } from '../store';
 import { creatorPath, FollowButton } from '../follow';
+import { JamBadgesList, type JamBadge } from '../jam-badges';
 import { siteUrl } from '../site';
 import '../follow.css';
 
@@ -19,6 +20,7 @@ const monthYear = (ms: number | null) => (ms ? new Intl.DateTimeFormat(undefined
 
 export function Creator({ id }: { id: string }) {
   const { data, error, loading, reload } = useData<Profile>(`/creators/${encodeURIComponent(id)}`);
+  const badgesRes = useData<{ badges: JamBadge[] }>(`/creators/${encodeURIComponent(id)}/badges?lang=${encodeURIComponent(getLang())}`);
   const [followers, setFollowers] = useState<number | null>(null), [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -35,6 +37,7 @@ export function Creator({ id }: { id: string }) {
   }
   if (loading && !data) return <CreatorPageSkeleton />;
   const { creator: c, viewer } = data!, fans = followers ?? c.followers;
+  const jamBadges = badgesRes.data?.badges || [];
 
   const share = async () => {
     const url = location.origin + creatorPath(c.id);
@@ -75,6 +78,16 @@ export function Creator({ id }: { id: string }) {
         <Notice tone="info" title={t('This is your public profile', '这是你的公开主页')}>
           {t('Players see this page when they tap your name on a game or in the store. Your email is never shown.', '玩家在游戏页或商店中点击你的名字时会看到这个页面。你的邮箱永远不会显示。')}
         </Notice>
+      )}
+
+      {jamBadges.length > 0 && (
+        <section className="hc-surface hc-pad hc-col" style={{ gap: 14 }}>
+          <div className="hc-row" style={{ justifyContent: 'space-between' }}>
+            <h2 style={{ fontSize: 'var(--fs-2xl)' }}>{t('Event awards & honors', '活动奖项与荣誉')}</h2>
+            <span className="hc-small hc-mute">{num(jamBadges.length)}</span>
+          </div>
+          <JamBadgesList badges={jamBadges} />
+        </section>
       )}
 
       {!c.games ? (
