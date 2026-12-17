@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 
 register('./ts-hook.mjs', import.meta.url);
-const { saleOf, priceNow, planSale, setSale, saleView, nextSaleAt, checkoutExpiry, percentOff, PRICE_NOW_SQL, DAY_MS } = await import('../src/sales.ts');
+const { saleOf, priceNow, planSale, setSale, applySale, saleView, nextSaleAt, checkoutExpiry, percentOff, PRICE_NOW_SQL, DAY_MS } = await import('../src/sales.ts');
 const { recordPurchase, splitSale } = await import('../src/earnings.ts');
 const { requestRefund } = await import('../src/refunds.ts');
 const { updateProjectMeta } = await import('../src/projects.ts');
@@ -34,8 +34,8 @@ const T = Date.UTC(2026, 10, 22, 12);
 
 function world(price = 1000) {
   const DB = d1();
-  // the creator's selling account takes payments, so they can set prices (src/earnings.ts requireSeller)
-  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@x.test', 'Buyer', '', 'user', 'active', 0)").run();
+  // the creator holds an active creator license so they can set prices and run sales (src/license.ts, src/earnings.ts)
+  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, creator, creator_plan, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 1, 'lifetime', 0), ('u_buyer', 'b@x.test', 'Buyer', '', 'user', 'active', 0, NULL, 0)").run();
   // payments v5: a creator can set a price once they have given their payout details
   DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker Person', 'GB', 'W-8BEN', 'tf_1', 'GBP', 0, 0)").run();
   DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'Game', 'live', ?, 0, 0)").run(price);
@@ -155,4 +155,33 @@ test('bought on sale: the purchase records the sale price, and a refund gives ba
   assert.deepEqual(calls, ['pi_sale'], 'Stripe refunds the whole charge, which was the sale price');
   const books = env.DB.sql.prepare('SELECT * FROM refund_requests WHERE id = ?').get(r.id);
   assert.deepEqual([books.price_cents, books.platform_fee_cents, books.creator_net_cents], [600, split.fee, split.net]);
+});
+
+test('starting or editing a sale requires a valid creator license, while ending a running sale stays allowed', async () => {
+  const env = world();
+  // Unlicensed creator cannot start a sale
+  env.DB.sql.prepare("UPDATE users SET creator = 0, creator_plan = NULL, creator_until = NULL WHERE id = 'u_maker'").run();
+  await assert.rejects(
+    applySale(env, row(env), { price_cents: 700, days: 5 }, 'console'),
+    (e) => e.status === 403 && e.code === 'license_required',
+  );
+
+  // Start a sale while licensed, then expire the term license: editing fails, ending (null) succeeds
+  env.DB.sql.prepare("UPDATE users SET creator = 1, creator_plan = 'term', creator_until = ? WHERE id = 'u_maker'").run(Date.now() + 10 * DAY_MS);
+  const started = await applySale(env, row(env), { price_cents: 700, days: 5 }, 'console');
+  assert.equal(started.price_cents, 700);
+  env.DB.sql.prepare("UPDATE users SET creator_until = 1 WHERE id = 'u_maker'").run();
+  await assert.rejects(
+    applySale(env, row(env), { price_cents: 600, days: 7 }, 'console'),
+    (e) => e.status === 403 && e.code === 'license_required',
+    'expired term creator cannot edit a running sale',
+  );
+  assert.equal(await applySale(env, row(env), null, 'console'), null, 'ending a running sale succeeds when expired');
+  assert.equal(saleOf(row(env)), null);
+
+  // Ending a running sale also succeeds when completely unlicensed (creator = 0)
+  env.DB.sql.prepare("UPDATE projects SET sale_price_cents = 700, sale_starts_at = ?, sale_ends_at = ? WHERE id = 'g1'").run(Date.now() - 1000, Date.now() + DAY_MS);
+  env.DB.sql.prepare("UPDATE users SET creator = 0, creator_plan = NULL, creator_until = NULL WHERE id = 'u_maker'").run();
+  assert.equal(await applySale(env, row(env), null, 'console'), null, 'ending a running sale succeeds when unlicensed');
+  assert.equal(saleOf(row(env)), null);
 });

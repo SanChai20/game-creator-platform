@@ -9,7 +9,7 @@ import {
 } from '../auth';
 import type { Site } from '../sites';
 import { acpControl } from '../acp-control';
-import { licenseOf } from '../license';
+import { hasEarningsAccess, licenseOf } from '../license';
 import { disableTwoFactor } from '../two-factor';
 import { recordSecurity } from '../safety';
 import * as socialMod from '../social';
@@ -165,8 +165,8 @@ export async function getUserAccountMembershipFlags(
   env: Env,
   user: User,
   normEmailFn: (e: string) => string,
-): Promise<{ makes_games: boolean; team: boolean }> {
-  const [own, team] = await Promise.all([
+): Promise<{ makes_games: boolean; team: boolean; earnings_access: boolean }> {
+  const [own, team, earnings_access] = await Promise.all([
     user.creator || user.creator_licensed
       ? null
       : env.DB.prepare("SELECT 1 FROM projects WHERE owner_id = ? AND status != 'removed' LIMIT 1")
@@ -178,10 +178,12 @@ export async function getUserAccountMembershipFlags(
     )
       .bind(user.id, normEmailFn(user.email), now())
       .first(),
+    hasEarningsAccess(env, user),
   ]);
   return {
     makes_games: !!user.creator || !!user.creator_licensed || !!own,
     team: !!team,
+    earnings_access,
   };
 }
 

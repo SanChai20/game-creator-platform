@@ -5,6 +5,7 @@ import { requireConfirmed, requireMfa, requireMfaIfStrong } from '../../mfa';
 import { accessProject } from '../../collab';
 import { can } from '../../collab-core';
 import { getSettings } from '../../settings';
+import { requireEarningsAccess, requireEarningsAccessById } from '../../license';
 import { CURRENCY, parsePounds } from '../../contracts/commerce';
 import { checkView, creatorCheck, identityReady, startCheck } from '../../identity';
 import { payoutRecordHtml } from '../../payout-record';
@@ -47,6 +48,7 @@ const WISE_QUOTE_PER_MIN = 120;
 
 api.get('/console/earnings', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   const summaryOnly = c.req.query('summary') === '1';
   c.header('cache-control', 'private, no-store');
   return c.json(await getEarningsSummary(c.env, u, summaryOnly));
@@ -54,6 +56,7 @@ api.get('/console/earnings', async (c) => {
 
 api.get('/console/earnings/ledger', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   const pv = await payoutView(c.env, u.id, await getSettings(c.env));
   c.header('cache-control', 'private, no-store');
   return c.json({ balance: pv.balance, ledger: pv.ledger, currency: CURRENCY });
@@ -61,6 +64,7 @@ api.get('/console/earnings/ledger', async (c) => {
 
 api.get('/console/earnings/withdrawals', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   const pv = await payoutView(c.env, u.id, await getSettings(c.env));
   c.header('cache-control', 'private, no-store');
   return c.json({ withdrawals: pv.payouts, gate: pv.gate, currency: CURRENCY });
@@ -68,6 +72,7 @@ api.get('/console/earnings/withdrawals', async (c) => {
 
 api.get('/console/earnings/withdrawals/:id/record', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   return c.html(await payoutRecordHtml(c.env, u.id, c.req.param('id')), 200, { 'cache-control': 'private, no-store' });
 });
 
@@ -183,6 +188,7 @@ api.post('/console/earnings/risk/appeal', async (c) => {
 // Payout profile, identity & requirements
 api.put('/console/payout-profile', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   await requireConfirmed(c);
   await requireMfaIfStrong(c);
   await rateLimit(c.env, 'payoutprof:' + u.id, 10, 3600);
@@ -192,12 +198,14 @@ api.put('/console/payout-profile', async (c) => {
 
 api.get('/console/identity', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   c.header('cache-control', 'private, no-store');
   return c.json({ available: identityReady(c.env), check: checkView(await creatorCheck(c.env, u.id)) });
 });
 
 api.post('/console/identity', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   await requireConfirmed(c);
   await rateLimit(c.env, 'identity:' + u.id, 10, 3600);
   const back = `${String(c.get('sites')?.creator || c.get('origin') || '').replace(/\/+$/, '')}/console/earnings?identity=1`;
@@ -206,6 +214,7 @@ api.post('/console/identity', async (c) => {
 
 api.get('/console/payout-requirements', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   await rateLimit(c.env, 'payoutreqs:' + u.id, 30, 3600);
   await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);
   c.header('cache-control', 'private, no-store');
@@ -214,6 +223,7 @@ api.get('/console/payout-requirements', async (c) => {
 
 api.post('/console/payout-requirements', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   await rateLimit(c.env, 'payoutreqs:' + u.id, 60, 3600);
   await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);
   const b = await c.req.json<{ type?: unknown; details?: unknown }>().catch(() => ({} as { type?: unknown; details?: unknown }));
@@ -223,6 +233,7 @@ api.post('/console/payout-requirements', async (c) => {
 
 api.put('/console/payout-recipient', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   await requireMfa(c);
   await rateLimit(c.env, 'payoutrcpt:' + u.id, 10, 3600);
   await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);
@@ -241,6 +252,7 @@ api.get('/console/projects/:id/payout', async (c) => {
 const delegateReqs = async (c: Ctx) => {
   const u = requireUser(c);
   const { p } = await accessProject(c.env, u, c.req.param('id') || '', 'finance');
+  await requireEarningsAccessById(c.env, p.owner_id);
   await rateLimit(c.env, 'payoutreqs:' + u.id, 60, 3600);
   await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);
   const b =
@@ -256,6 +268,7 @@ api.post('/console/projects/:id/payout/requirements', delegateReqs);
 api.put('/console/projects/:id/payout/profile', async (c) => {
   const u = requireUser(c);
   const { p } = await accessProject(c.env, u, c.req.param('id'), 'finance');
+  await requireEarningsAccessById(c.env, p.owner_id);
   await requireMfa(c);
   await requireConfirmed(c);
   await rateLimit(c.env, 'payoutprof:' + u.id, 10, 3600);
@@ -266,6 +279,7 @@ api.put('/console/projects/:id/payout/profile', async (c) => {
 api.put('/console/projects/:id/payout/account', async (c) => {
   const u = requireUser(c);
   const { p } = await accessProject(c.env, u, c.req.param('id'), 'finance');
+  await requireEarningsAccessById(c.env, p.owner_id);
   await requireMfa(c);
   await requireConfirmed(c);
   await rateLimit(c.env, 'payoutrcpt:' + u.id, 10, 3600);
@@ -276,12 +290,14 @@ api.put('/console/projects/:id/payout/account', async (c) => {
 
 api.get('/console/payout-changes', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   c.header('cache-control', 'private, no-store');
   return c.json({ changes: await ownerChanges(c.env, u.id) });
 });
 
 api.post('/console/payout-changes/:id/confirm', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   await requireMfa(c);
   await rateLimit(c.env, 'payoutrcpt:' + u.id, 10, 3600);
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
@@ -290,12 +306,14 @@ api.post('/console/payout-changes/:id/confirm', async (c) => {
 
 api.post('/console/payout-changes/:id/reject', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   return c.json(await decideChange(c.env, await getSettings(c.env), u.id, c.req.param('id'), false, {}));
 });
 
 // Payout requests & confirmations
 api.post('/console/payouts', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   await requireConfirmed(c);
   await rateLimit(c.env, 'payoutreq:' + u.id, 10, 3600);
   await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);
@@ -308,6 +326,7 @@ api.post('/console/payouts', async (c) => {
 
 api.post('/console/payouts/:id/authorize', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   await requireMfa(c);
   await rateLimit(c.env, 'payoutauth:' + u.id, 20, 3600);
   await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);
@@ -321,12 +340,14 @@ api.post('/console/payouts/:id/authorize', async (c) => {
 
 api.post('/console/payouts/:id/cancel', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   await cancelPayout(c.env, u.id, c.req.param('id'));
   return c.json({ ok: true, ...(await payoutView(c.env, u.id)) });
 });
 
 api.post('/console/payouts/:id/received', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   await confirmReceipt(c.env, u.id, c.req.param('id'));
   return c.json({ ok: true, ...(await payoutView(c.env, u.id)) });
 });
@@ -336,6 +357,8 @@ api.get('/console/earnings/orders', async (c) => {
   const u = requireUser(c);
   const pg = parsePage((k) => c.req.query(k), 10, 100);
   const proj = c.req.query('project') ? (await accessProject(c.env, u, String(c.req.query('project')), 'finance_read')).p : null;
+  if (proj) await requireEarningsAccessById(c.env, proj.owner_id);
+  else await requireEarningsAccess(c.env, u);
   const owner = proj ? proj.owner_id : u.id;
   const project = proj ? proj.id : null;
   const res = await getOrdersPage(c.env, owner, project, pg.limit, pg.offset);
@@ -345,8 +368,10 @@ api.get('/console/earnings/orders', async (c) => {
 
 api.get('/console/earnings/orders.csv', async (c) => {
   const u = requireUser(c);
-  await rateLimit(c.env, 'revexport:' + u.id, 30, 3600);
   const proj = c.req.query('project') ? (await accessProject(c.env, u, String(c.req.query('project')), 'finance_read')).p : null;
+  if (proj) await requireEarningsAccessById(c.env, proj.owner_id);
+  else await requireEarningsAccess(c.env, u);
+  await rateLimit(c.env, 'revexport:' + u.id, 30, 3600);
   const owner = proj ? proj.owner_id : u.id;
   const project = proj ? proj.id : null;
   const filename = proj ? `${proj.slug}-orders.csv` : 'earnings-orders.csv';
@@ -408,12 +433,14 @@ api.get('/console/projects/:id/ledger', async (c) => {
 
 api.get('/console/earnings/by-project', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   c.header('cache-control', 'private, no-store');
   return c.json(await getOwnerLedgerSummary(c.env, u.id));
 });
 
 api.get('/console/earnings/by-game', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   const db = c.env.DB;
   const pg = parsePage((k) => c.req.query(k), 10, 100);
   const [rows, tot] = await Promise.all([
@@ -435,6 +462,7 @@ api.get('/console/earnings/by-game', async (c) => {
 
 api.get('/console/earnings/by-skill', async (c) => {
   const u = requireUser(c);
+  await requireEarningsAccess(c.env, u);
   const db = c.env.DB;
   const pg = parsePage((k) => c.req.query(k), 10, 100);
   const [rows, tot] = await Promise.all([

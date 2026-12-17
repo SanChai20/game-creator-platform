@@ -72,13 +72,34 @@ both check it, and the creator assistant reads the guide.
   Project figures are read from `creator_ledger` (`src/project-ledger.ts`), never booked separately. Only the owner
   requests withdrawals.
 - Direct refunds only by the owner, admins, and members with both buyers edit and finance edit; others only request.
-- Only creating a project needs a creator license. Members without one may use the workbench, only for projects they
-  are invited to; the creator assistant stays licence-only.
-  (`workbenchProjects` and `revokeLicensedAccess` in `src/acp-control.ts`: a lapsed licence stops only machines paired beyond
-  the invited projects.)
+- Creating and publishing free games and using the Workbench are open to every active account without a creator license
+  (superseded 2026-12-17; see below). Members need no license; inviting new members requires the project owner's valid
+  creator license, paid publishing and monetization check the owner's license, and the creator assistant stays
+  license-only.
 - Invitees must already have an account; invitation is by email, and a joined project stays in the member's project
   list. Projects are never transferred.
 - No MCP tool moves money or touches payout or tax details.
+
+## Creator license, free games and Game Jams (owner decisions, 2026-12-17)
+
+- **Free for every active account (no creator license):** Creator Console, Workbench (`workbenchProjects` in
+  `src/acp-control.ts` returns `'all'` for every active account; license expiry never stops the Workbench), MCP,
+  previews, verification, creating and publishing free games (`price_cents === 0`), sharing free build skills
+  (`skill_price_cents === 0`), and participating in Game Jams (`kind = 'jam'`) with free games.
+- **Game Jam free-only rule:** Game Jam entries (`kind = 'jam'`) must be free games; paid games cannot enter. A game
+  entered in an active Game Jam must stay free until voting ends (`voting_ends_at`); after voting ends (`results`
+  phase), the creator may convert it to paid if they hold an active creator license (existing players keep it free).
+  Store showcase festivals (`kind = 'festival'`) still accept both free and paid games (including coming soon).
+- **Included in a Creator License (one-time payment, term or lifetime):** setting a price (`price_cents > 0`),
+  publishing/updating/rolling back/restoring paid games (`releaseGate` enforces `license` only when `price_cents > 0`),
+  paid promotions (limited-time sales, free trials, coupons/keys, bundles), selling paid build skills
+  (`skill_price_cents > 0`), Creator AI Assistant on the Creator site, earnings and payouts (dashboard, payout profile,
+  identity verification, tax form, bank linking, withdrawals), inviting new team members, and hosting Game Jams and
+  festivals (admin or active creator license).
+- **Lapsed term license:** live games stay live, free games and the Workbench keep working, and if the creator already
+  has earned balance or payout history (`creator_ledger` / `payouts`), they keep access to view earnings and withdraw
+  what they already earned (`hasEarningsAccess` in `src/license.ts`). New paid pricing, paid game publishing/updates,
+  paid build skills, promotions, Creator AI Assistant, new team invites, and hosting jams pause until renewed.
 
 ## Money-moving flows
 

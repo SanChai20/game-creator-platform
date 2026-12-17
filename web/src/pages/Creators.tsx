@@ -231,13 +231,10 @@ export function Creators() {
   const termCents = Number(s.license_term_cents) || 0;
   const lifeCents = Number(s.license_lifetime_cents) || 0;
   const termDays = Math.max(1, Number(s.license_term_days) || 365);
-  const canConsole = !!user && (!!user.creator || !!user.team);
-  const primaryTo = !user ? '/signup?next=%2Fconsole' : canConsole ? '/console' : '/license';
+  const primaryTo = !user ? '/signup?next=%2Fconsole' : '/console';
   const primaryLabel = !user
-    ? t('Start creating', '开始创作')
-    : canConsole
-      ? t('Open your console', '打开控制台')
-      : t('Get a creator license', '获取创作者许可');
+    ? t('Start creating free', '免费开始创作')
+    : t('Open your console', '打开控制台');
 
   return (
     <div className="ap-flow">
@@ -301,6 +298,7 @@ export function Creators() {
             <Button to="/license" size="sm">{t('View licenses', '查看许可')} →</Button>
           </header>
           <Ticks items={[
+            t('Free games, the console and the Workbench are free for everyone — no creator license required.', '免费游戏、控制台和工作台对所有人免费开放——无需创作者许可。'),
             t(
               'Choose {term} for {len} or {life} for lifetime access — one-time payments, never auto-renewed.',
               '{term} 有效 {len}，或 {life} 永久有效——一次性付清，绝不自动续费。',

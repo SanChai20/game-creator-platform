@@ -269,7 +269,7 @@ function PairApproval({ code, onDone }: { code: string; onDone: () => void }) {
     </Card>
   );
   const p = d.data, list = p.projects.filter((x) => !q || x.title.toLowerCase().includes(q.toLowerCase()));
-  // without a creator license: only projects the account was invited to, picked by name (never "all")
+  // Workbench is open to all active accounts; keep invited_only fallback if the server narrows scope to invited projects.
   const invited = !!p.invited_only, sc = invited ? 'selected' : scope;
   const decide = (decision: 'approve' | 'deny') => act('pair', async () => {
     await api(`/acp/pair/${encodeURIComponent(code)}`, { method: 'POST', body: { decision, project_scope: sc, project_ids: picked } });

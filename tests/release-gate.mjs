@@ -60,9 +60,12 @@ const MANIFEST = { compat: { requirements: { input: ['keyboard', 'mouse', 'touch
 
 function world({ report = FULL, status = 'verified', project = {}, user = {}, version = {} } = {}) {
   const DB = d1(), FILESB = bucket();
-  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, creator, creator_plan, status, created_at) VALUES ('u1', 'm@x', 'Maker', '', ?, 'lifetime', ?, 0)").run(user.creator ?? 1, user.status ?? 'active');
-  const p = { id: 'g1', owner_id: 'u1', slug: 'bloom', title: 'Bloom', status: 'draft', live_version: null, open_implementation: 0, tags: '["fantasy","cozy"]', ...project };
-  DB.sql.prepare('INSERT INTO projects (id, owner_id, slug, title, status, live_version, open_implementation, tags, removed_reason, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)').run(p.id, p.owner_id, p.slug, p.title, p.status, p.live_version, p.open_implementation, p.tags, p.removed_reason ?? null);
+  const creator = user.creator ?? 1;
+  const plan = user.creator_plan !== undefined ? user.creator_plan : (creator ? 'lifetime' : null);
+  const until = user.creator_until ?? null;
+  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, creator, creator_plan, creator_until, status, created_at) VALUES ('u1', 'm@x', 'Maker', '', ?, ?, ?, ?, 0)").run(creator, plan, until, user.status ?? 'active');
+  const p = { id: 'g1', owner_id: 'u1', slug: 'bloom', title: 'Bloom', status: 'draft', price_cents: 0, live_version: null, open_implementation: 0, tags: '["fantasy","cozy"]', ...project };
+  DB.sql.prepare('INSERT INTO projects (id, owner_id, slug, title, status, price_cents, live_version, open_implementation, tags, removed_reason, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)').run(p.id, p.owner_id, p.slug, p.title, p.status, p.price_cents, p.live_version, p.open_implementation, p.tags, p.removed_reason ?? null);
   const v = { project_id: 'g1', n: 3, manifest: JSON.stringify(MANIFEST), files: JSON.stringify(FILES), file_count: 1, bytes: 5, status, report: JSON.stringify(report), human_ok: 0, created_at: 2000, published_at: null, ...version };
   DB.sql.prepare('INSERT INTO versions (project_id, n, manifest, files, file_count, bytes, status, report, human_ok, created_at, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(v.project_id, v.n, v.manifest, v.files, v.file_count, v.bytes, v.status, v.report, v.human_ok, v.created_at, v.published_at);
   FILESB.put('v/g1/3/index.html', '<p>x</p>'.slice(0, 5));
@@ -201,8 +204,11 @@ test('account, license, removal, storage, build skill and metadata are each enfo
   const codes = async (w, extra) => (await gate(w, 'publish', extra)).failures.map((f) => f.code);
   assert.deepEqual(await codes(world({ project: { status: 'removed', removed_reason: 'spam' } })), ['removed']);
   assert.deepEqual(await codes(world({ user: { status: 'suspended' } })), ['account_suspended']);
-  assert.deepEqual(await codes(world({ user: { creator: 0 } })), ['license_required']);
-  assert.deepEqual(await codes(world({ user: { creator: 0 } }), { s: { creator_fee_required: false } }), []);
+  assert.deepEqual(await codes(world({ user: { creator: 0 }, project: { price_cents: 0 } })), [], 'free game publishes without a creator license');
+  assert.deepEqual(await codes(world({ user: { creator: 1, creator_plan: 'term', creator_until: 1 }, project: { price_cents: 0 } })), [], 'free game publishes with an expired term license');
+  assert.deepEqual(await codes(world({ user: { creator: 0 }, project: { price_cents: 499 } })), ['license_required'], 'paid game without license fails license rule');
+  assert.deepEqual(await codes(world({ user: { creator: 1, creator_plan: 'term', creator_until: 1 }, project: { price_cents: 499 } })), ['license_required'], 'paid game with expired term license fails license rule');
+  assert.deepEqual(await codes(world({ user: { creator: 0 }, project: { price_cents: 499 } }), { s: { creator_fee_required: false } }), [], 'paid game passes when creator_fee_required is false');
   assert.deepEqual(await codes(world({ version: { bytes: 900 * 1024 * 1024 } })), ['storage_full']);
   assert.deepEqual(await codes(world({ project: { open_implementation: 1 } })), ['skill_missing']);
   assert.deepEqual(await codes(world(), { openImplementation: true }), ['skill_missing'], 'turning sharing on in the same call');

@@ -727,6 +727,15 @@ export const ERRORS = {
   "gifts.own_game": "You cannot ask the creator of a game to gift it to you.",
   "trials.abuse_blocked": "Free trials are not available on this account.",
   "trials.deleted_account_cooldown": "Free trials are not available because an earlier account with your details was recently closed.",
+  "license.paid_games_required": "A valid creator license is required to sell paid games.",
+  "license.paid_skills_required": "A valid creator license is required to sell build skills.",
+  "license.sales_required": "A valid creator license is required to run sales on paid games.",
+  "license.bundles_required": "A valid creator license is required to create or edit bundles.",
+  "license.coupons_required": "A valid creator license is required to create discount codes or keys.",
+  "license.publish_paid_required": "A valid creator license is required to publish a paid game.",
+  "license.earnings_required": "Earnings and payouts come with a creator license.",
+  "projects.jam_free_only": "This game is entered in an active game jam and must stay free until voting ends.",
+  "jams.entries_must_be_free": "Game jam entries must be free games.",
 };
 
 const esc = (s) => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');

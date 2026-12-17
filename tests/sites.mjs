@@ -508,7 +508,7 @@ describe('worker asset passthrough and SPA route completeness', () => {
       assert.ok(CREATOR_PATHS.test(r), `Expected CREATOR_PATHS to match ${r}`);
     }
     assert.equal(CREATOR_PATHS.test('/admin'), false);
-    assert.match(mainTsx, /const toConsole = isCreatorHome && !!user && \(!!user\.creator \|\| !!user\.team\);/);
+    assert.match(mainTsx, /const toConsole = isCreatorHome && !!user;/);
     assert.match(mainTsx, /if \(isLanding\) return <Creators \/>;/);
 
     for (const r of [

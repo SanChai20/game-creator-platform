@@ -103,14 +103,12 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
     const consolePath = path === '/' || path === '/team' || path === '/projects'
       ? '/console'
       : (m = path.match(/^\/team\/([^/]+)$/)) ? `/console/p/${m[1]}/dev` : path;
-    const memberOnly = !!user && !user.creator && !!user.team;
-    if (!user?.creator && (!memberOnly || /^\/console\/(earnings|messages)$/.test(consolePath)) && /^\/(console|workbench)(\/|$)/.test(consolePath)) {
-      return user ? <L from={License} to={(x) => <x.LicenseSkeleton />} /> : null;
+    const noEarnings = !!user && !user.creator && !user.earnings_access;
+    if (noEarnings && /^\/console\/(earnings|messages)$/.test(consolePath)) {
+      return <L from={License} to={(x) => <x.LicenseSkeleton />} />;
     }
     if (consolePath === '/console') {
-      return memberOnly
-        ? <L from={Team} to={(x) => <x.TeamSkeleton />} />
-        : <L from={Console} to={(x) => <x.ConsoleSkeleton nag={!!user?.creator && user.two_factor === false} name={user?.name} />} />;
+      return <L from={Console} to={(x) => <x.ConsoleSkeleton nag={!!user?.creator && user.two_factor === false} name={user?.name} earningsAccess={!!(user?.creator || user?.earnings_access)} />} />;
     }
     if (consolePath === '/console/earnings') return <L from={Earnings} to={(x) => <x.EarningsSkeleton />} />;
     if (consolePath === '/console/messages') return <L from={BuyerInbox} to={(x) => <x.BuyerMessagesSkeleton />} />;
@@ -119,8 +117,8 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
     if ((m = consolePath.match(/^\/console\/p\/([^/]+)\/revenue$/))) return <L from={Revenue} to={(x) => <x.RevenueSkeleton id={m![1]} />} />;
     if ((m = consolePath.match(/^\/console\/p\/([^/]+)\/messages$/))) return <L from={BuyerInbox} to={(x) => <x.BuyerMessagesSkeleton />} />;
     if ((m = consolePath.match(/^\/console\/p\/([^/]+)\/(dev|team)$/))) return <L from={Team} to={(x) => <x.TeamProjectSkeleton view={m![2] as 'dev' | 'team'} />} />;
-    if ((m = consolePath.match(/^\/console\/p\/([^/]+)\/(selling|community)$/))) return <L from={Project} to={(x) => <x.ProjectSkeleton id={m![1]} section={m![2] as 'selling' | 'community'} member={memberOnly} />} />;
-    if ((m = consolePath.match(/^\/console\/(?:p|projects)\/([^/]+)$/))) return <L from={Project} to={(x) => <x.ProjectSkeleton id={m![1]} member={memberOnly} />} />;
+    if ((m = consolePath.match(/^\/console\/p\/([^/]+)\/(selling|community)$/))) return <L from={Project} to={(x) => <x.ProjectSkeleton id={m![1]} section={m![2] as 'selling' | 'community'} />} />;
+    if ((m = consolePath.match(/^\/console\/(?:p|projects)\/([^/]+)$/))) return <L from={Project} to={(x) => <x.ProjectSkeleton id={m![1]} />} />;
     if (path === '/creator-store') return <L from={CreatorStore} to={(x) => <x.CreatorStore pending />} />;
     if (/^\/creator-store\/[^/]+$/.test(path)) return <L from={CreatorStore} to={(x) => <x.SkillPageSkeleton />} />;
   }

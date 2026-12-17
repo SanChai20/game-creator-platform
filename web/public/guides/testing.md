@@ -114,7 +114,7 @@ Read it at the start of every session and whenever an answer carries `creator_fe
 
 - `game_standards {project, action: "check"}`: findings against the platform's own surfaces (the cover and its crops, the listing text, the menu button, safe areas, the loading hand-off). Advice: weigh each against the game's design; no finding ever stops a version.
 - `game_metadata {project}`: the store-page checklist, with what the code shows and what is still missing.
-- `publish {project, version, dry_run: true}`: every release requirement (verified against today's checks, playable on every device, store metadata, listing languages, storage, originality, license…) with its status and the exact fix, without publishing.
+- `publish {project, version, dry_run: true}`: every release requirement (verified against today's checks, playable on every device, store metadata, listing languages, storage, originality, and creator license for paid games — free games need no license…) with its status and the exact fix, without publishing.
 
 ## 7. After release
 

@@ -10,6 +10,7 @@
 // What a buyer paid is recorded from Stripe (purchases.price_cents is the session's amount_total), so a refund, the
 // platform cut and the creator's credit all follow the price actually paid, sale or not.
 import { bad, forbidden, type Env, type Project } from './env';
+import { requireMonetizationLicense } from './license';
 import { getSettings, type Settings } from './settings';
 import { now } from './util';
 
@@ -114,6 +115,7 @@ const gbp = (c: number) => '£' + (c / 100).toFixed(2);   // GBP pence (src/mone
 export async function applySale(env: Env, p: Project, raw: unknown, actor: string): Promise<Sale | null> {
   const s = await getSettings(env), at = now();
   if (raw !== null && (typeof raw !== 'object' || Array.isArray(raw))) throw bad('sale must be {price_cents, days} to start or change a sale, or null to end it.');
+  if (raw !== null) await requireMonetizationLicense(env, p.owner_id, 'A valid creator license is required to run sales on paid games.');
   const before = saleOf(p, at), sale = await setSale(env, s, p, raw as SaleInput | null, at);
   const insert = (detail: string) => env.DB.prepare('INSERT INTO events (project_id, kind, detail, version, actor, created_at) VALUES (?, ?, ?, NULL, ?, ?)').bind(p.id, 'sale', detail, actor.slice(0, 80), at).run();
   // a new sale is news for the players who wished for the game (src/wishlist-news.ts)
