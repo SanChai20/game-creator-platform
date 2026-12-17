@@ -1161,10 +1161,10 @@ test('R07 re-review: the admin final settlement offers what can be withdrawn (re
 
 // ---- Individual-only payouts & Wise PRIVATE lockdown (2026-12-16) ----------------------------------------------------
 
-test('individual-only payout profiles: no entity column, W-8BEN-E rejected, US -> W-9, non-US -> W-8BEN, migration 0145 cleans legacy rows', async () => {
+test('individual-only payout profiles: no entity column, W-8BEN-E rejected, US -> W-9, non-US -> W-8BEN, migration 0148 cleans legacy rows', async () => {
   const env = world();
   const cols = env.DB.sql.prepare('PRAGMA table_info(payout_profiles)').all().map((c) => c.name);
-  assert.ok(!cols.includes('entity'), 'payout_profiles has no entity column after migration 0145');
+  assert.ok(!cols.includes('entity'), 'payout_profiles has no entity column after migration 0148');
 
   // checkProfile rejects W-8BEN-E and enforces country -> tax_form
   assert.throws(() => P.checkProfile({ legal_name: 'Alice Maker', country: 'GB', tax_form: 'W-8BEN-E', currency: 'GBP' }, S), (e) => e.status === 400 && /W-9 or W-8BEN/.test(e.message));
@@ -1176,11 +1176,11 @@ test('individual-only payout profiles: no entity column, W-8BEN-E rejected, US -
   const saved = await P.setProfile(env, 'u_maker', { legal_name: 'Alice Maker', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true }, S);
   assert.equal('entity' in saved, false, 'saved payout profile has no entity property');
 
-  // Verify migration 0145 data cleanup against a pre-0145 schema snapshot
+  // Verify migration 0148 data cleanup against a pre-0148 schema snapshot
   const preSql = new DatabaseSync(':memory:');
   const dir = new URL('../migrations/', import.meta.url);
   const allMigs = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
-  for (const f of allMigs.filter((x) => x < '0145_')) preSql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  for (const f of allMigs.filter((x) => x < '0148_')) preSql.exec(readFileSync(new URL(f, dir), 'utf8'));
   preSql.exec(`INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_ind', 'i@x.test', 'I', '', 'user', 'active', 0), ('u_co', 'c@x.test', 'C', '', 'user', 'active', 0)`);
   preSql.exec(`INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, submitted_at, updated_at) VALUES ('u_ind', 'Alice Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 1, 1), ('u_co', 'Acme Ltd', 'company', 'GB', 'W-8BEN-E', 'GBP', 1, 1)`);
   preSql.exec(`INSERT INTO identity_checks (session_id, user_id, status, payee, created_at, updated_at) VALUES ('s1', 'u_ind', 'approved', 'individual|GB|Alice Maker', 1, 1)`);
@@ -1188,7 +1188,7 @@ test('individual-only payout profiles: no entity column, W-8BEN-E rejected, US -
   preSql.exec(`INSERT INTO payout_changes (id, owner_id, project_id, by_user, kind, payload, summary, status, created_at, expires_at) VALUES
     ('pc_co', 'u_co', 'g1', 'u_fin', 'profile', '{"legal_name":"Acme Ltd","entity":"company","country":"GB","tax_form":"W-8BEN-E","currency":"GBP"}', 'co', 'pending', 1, 9999999999999),
     ('pc_ok', 'u_ind', 'g1', 'u_fin', 'profile', '{"legal_name":"Alice M","entity":"individual","country":"GB","tax_form":"W-8BEN","currency":"GBP"}', 'ind', 'pending', 1, 9999999999999)`);
-  for (const f of allMigs.filter((x) => x >= '0145_')) preSql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  for (const f of allMigs.filter((x) => x >= '0148_')) preSql.exec(readFileSync(new URL(f, dir), 'utf8'));
   assert.deepEqual(preSql.prepare('SELECT user_id FROM payout_profiles').all().map((r) => r.user_id), ['u_ind']);
   assert.ok(!preSql.prepare('PRAGMA table_info(payout_profiles)').all().some((c) => c.name === 'entity'));
   assert.equal(preSql.prepare("SELECT payee FROM identity_checks WHERE session_id = 's1'").get().payee, 'GB|Alice Maker');
@@ -1387,12 +1387,12 @@ test('free-game & individual payout gating: creators without payout profile can 
   await assert.rejects(P.requestPayout(env, S, 'u_free', 10000, wise), (e) => e.code === 'payout_review_pending');
 });
 
-test('migration 0145 full cleanup: unbinds business recipients, retires orphaned/business payout_recipients, abandons company identity_checks, voids all open account changes, preserves FK & DB integrity', async () => {
+test('migration 0148 full cleanup: unbinds business recipients, retires orphaned/business payout_recipients, abandons company identity_checks, voids all open account changes, preserves FK & DB integrity', async () => {
   const preSql = new DatabaseSync(':memory:');
   preSql.exec('PRAGMA foreign_keys = ON;');
   const dir = new URL('../migrations/', import.meta.url);
   const allMigs = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
-  for (const f of allMigs.filter((x) => x < '0145_')) preSql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  for (const f of allMigs.filter((x) => x < '0148_')) preSql.exec(readFileSync(new URL(f, dir), 'utf8'));
 
   preSql.exec(`INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES
     ('u_ind', 'ind@x.test', 'Ind', '', 'user', 'active', 0),
@@ -1420,7 +1420,7 @@ test('migration 0145 full cleanup: unbinds business recipients, retires orphaned
     ('pc_acct_sc', 'u_ind', 'g1', 'u_fin', 'account', '{"r":{"id":"r_chg_sc","type":"sort_code","currency":"GBP"},"type":"sort_code","holder":"Alice Maker","currency":"GBP"}', 'sc', 'applying', 1, 9999999999999),
     ('pc_acct_co', 'u_co', 'g1', 'u_fin', 'account', '{"r":{"id":"r_chg_co","type":"sort_code","currency":"GBP"},"type":"sort_code","holder":"Acme Ltd","currency":"GBP"}', 'coacct', 'pending', 1, 9999999999999)`);
 
-  for (const f of allMigs.filter((x) => x >= '0145_')) preSql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  for (const f of allMigs.filter((x) => x >= '0148_')) preSql.exec(readFileSync(new URL(f, dir), 'utf8'));
 
   assert.deepEqual(preSql.prepare('PRAGMA integrity_check').all().map((r) => r.integrity_check), ['ok']);
   assert.deepEqual(preSql.prepare('PRAGMA foreign_key_check').all(), []);

@@ -5,6 +5,8 @@ import type { Limits } from './acp-team';
 import type { TeamTemplate } from './acp-templates';
 
 export const MAX_ENABLED_PER_PLACE = 12, MAX_BRIEFING = 2000;
+export const TRUST_TIERS = ['builtin', 'verified', 'local'] as const;
+export type TrustTier = typeof TRUST_TIERS[number];
 export const PERMISSIONS = ['briefing', 'limits', 'mcp:remote', 'mcp:local', 'agents:local', 'hooks:local', 'cards', 'views', 'extensions:local', 'ui', 'ui:team', 'ui:transcript', 'ui:files'] as const;
 /** What a plugin's own pages may read, each with a permission of its own ("ui:<what>"): the plan and the team's tasks,
  *  the conversation's messages, the workspace's files. Read only; once a page has it, it counts as able to leave (the page
@@ -77,13 +79,17 @@ export interface PendingEntry {
   height?: number;
   /** A "ui" entry: the https origins its page may reach (none: no network at all). */
   connect?: string[];
+  /** Static gate declarations for an extension (event names, e.g. ["task.submitted"]). */
+  gates?: string[];
+  /** Static event declarations for an extension (e.g. ["task.submitted gate", "session.started context"]). */
+  events?: string[];
 }
 
 export interface PluginContributes {
   roles: PluginRole[]; teamTemplates: PluginTemplate[]; boardTemplates: PluginBoard[]; limitPresets: PluginLimits[];
   commands: PluginCommand[]; briefing: PluginBriefing | null;
   /** How it arranges the panels (design 14.3), and its settings. */
-  layout?: PluginLayout | null; settings?: PluginSetting[];
+  layout?: PluginLayout | null; settings?: PluginSetting[]; settingsSchema?: PluginSetting[];
   /** The parts of the workbench itself an official plugin switches (FEATURES); never a developer's. */
   features?: string[];
   /** Its entries in the menu bar (menus with slot "menubar"): under a menu of its own named `menu`, a command (put in
@@ -97,12 +103,21 @@ export interface Plugin {
   /** Where it was installed from: the page (a file or a link), a computer's terminal, or an agent's proposal; or
    *  "builtin", a platform plugin (plugins/<id>/ in the repo) every account has, which can be switched off, not removed. */
   source: 'web' | 'local' | 'agent' | 'builtin' | 'dev'; from: string; installedAt: number; updatedAt: number;
+  /** Explicit trust tier: builtin (core platform), verified (curated directory), local (computer/workspace/agent). */
+  trust?: TrustTier;
   /** A plugin in development (source "dev"): the folder it is on in, and only there, while development mode is on. */
   devPlace?: string;
   /** The agent that wrote it (source "agent"). */
   by?: string;
   /** The paired computer link that reported a local plugin, so another machine cannot silently overwrite it. */
   fromLink?: string;
+}
+/** Explicit trust tier for a plugin. */
+export function trustTierOf(p: Pick<Plugin, 'source'> & { trust?: TrustTier }): TrustTier {
+  if (p.trust && (TRUST_TIERS as readonly string[]).includes(p.trust)) return p.trust;
+  if (p.source === 'builtin') return 'builtin';
+  if (p.source === 'web') return 'verified';
+  return 'local';
 }
 /** What cleanManifest found that the creator should know before installing: keys it ignored, entries it dropped. */
 export interface Checked { plugin: Plugin; notes: string[] }
@@ -136,6 +151,22 @@ export function teamOnIn(plugins: Plugin[], switches: Switch[], place: string | 
 }
 const LEGACY_PRESETS = new Set(['producer', 'programmer', 'artist', 'designer', 'sound', 'writer', 'tester', 'reviewer']);
 export const presetKey = (id: string) => (LEGACY_PRESETS.has(id) ? `${STUDIO}.${id}` : id);
+/** Cleans an open preset string for team_recruit (presets only pre-fill the grid, never stored as roles). */
+export function cleanOpenPreset(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 90) : '';
+  return s ? presetKey(s) : '';
+}
+/** Built-in plugin IDs enabled by default in the allowlist protocol. */
+export function builtinDefaults(plugins: Pick<Plugin, 'id' | 'source'>[]): string[] {
+  return plugins.filter(isBuiltin).map((p) => p.id);
+}
+/** Resolves whether an entry is enabled under allowlist (`enabled`) with legacy `off` fallback. */
+export function resolveEnabledEntries(state: { enabled?: string[]; off?: string[]; available?: string[] }, allEntries: string[] = []): Set<string> {
+  if (Array.isArray(state.enabled)) return new Set(state.enabled);
+  const off = new Set(Array.isArray(state.off) ? state.off : []);
+  const pool = Array.isArray(state.available) && state.available.length ? state.available : allEntries;
+  return new Set(pool.filter((k) => !off.has(k)));
+}
 /** The plugins switched on in a place, in install order: the platform's own, then up to MAX_ENABLED_PER_PLACE others. */
 export function enabledHere(plugins: Plugin[], switches: Switch[], place: string | null, member: string | null = null): Plugin[] {
   // a plugin in development is on in its folder only, whatever the switches say, and takes the place of the plugin
@@ -206,6 +237,34 @@ export function setSwitch(switches: Switch[], s: Switch): Switch[] {
   if (keep) out.push(s);
   return out;
 }
+/** Entry keys valid for a plugin's switches. */
+export function validEntryKeys(p: Plugin): Set<string> {
+  return new Set([
+    ...p.contributes.roles.map((x) => 'roles ' + x.id),
+    ...p.contributes.teamTemplates.map((x) => 'teamTemplates ' + templateEntry(x.id)),
+    ...p.contributes.boardTemplates.map((x) => 'boardTemplates ' + x.id),
+    ...p.contributes.limitPresets.map((x) => 'limitPresets ' + x.id),
+    ...p.contributes.commands.map((x) => 'commands ' + x.id),
+    ...(p.contributes.briefing ? ['briefing'] : []),
+    ...(p.contributes.layout ? ['layout'] : []),
+    ...(p.contributes.menuBar || []).map((_, i) => 'menubar ' + i),
+    ...(p.contributes.settings || []).map((x) => 'settings ' + x.id),
+    ...(p.contributes.features || []).map((f) => 'features ' + f),
+    ...p.pending.map((x) => x.kind + ' ' + x.name),
+  ]);
+}
+/** Prunes switches for uninstalled plugins, removed entries, and (when `activePlaces` is provided) deleted/inactive places. */
+export function pruneSwitches(switches: Switch[], plugins: Plugin[], activePlaces?: ReadonlySet<string> | null): Switch[] {
+  const byId = new Map<string, Set<string>>();
+  for (const p of plugins) byId.set(p.id, validEntryKeys(p));
+  return switches.filter((s) => {
+    const entries = byId.get(s.plugin);
+    if (!entries) return false;
+    if (s.entry !== null && !entries.has(s.entry)) return false;
+    if (activePlaces && s.place !== null && !activePlaces.has(s.place)) return false;
+    return true;
+  });
+}
 
 /**
  * What one agent's computer is told of the plugins (with the team state): the entries that run or reach something that
@@ -213,8 +272,8 @@ export function setSwitch(switches: Switch[], s: Switch): Switch[] {
  * on for it (address, transport, header names). A tool server one of a plugin's roles names (`mcp`) goes only to the
  * members started from such a role, unless a switch says otherwise. Never a command: the hub has none.
  */
-export function agentPlugins(plugins: Plugin[], switches: Switch[], place: string, member: string | null, preset = '', values: Record<string, Record<string, unknown>> = {}): { off: string[]; remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[]; views: { plugin: string; id: string; tool: string; extension?: string; ui?: string }[]; settings: Record<string, Record<string, boolean | number | string>>; featuresOff: Feature[] } {
-  const off: string[] = [], remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[] = [];
+export function agentPlugins(plugins: Plugin[], switches: Switch[], place: string, member: string | null, preset = '', values: Record<string, Record<string, unknown>> = {}): { enabled: string[]; available: string[]; builtinDefaults: string[]; off: string[]; remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[]; views: { plugin: string; id: string; tool: string; extension?: string; ui?: string }[]; settings: Record<string, Record<string, boolean | number | string>>; featuresOff: Feature[] } {
+  const off: string[] = [], enabled: string[] = [], available: string[] = [], remote: { plugin: string; name: string; url: string; type: 'http' | 'sse'; headers: string[] }[] = [];
   const hereAll = enabledHere(plugins, switches, place);
   // the views a page may ask this agent's computer to fetch: plugin, view and the tool it calls (never a command)
   const views = contributionsFor(plugins, switches, place).views.map((v) => {
@@ -229,12 +288,20 @@ export function agentPlugins(plugins: Plugin[], switches: Switch[], place: strin
     for (const e of p.pending) {
       if (e.kind === 'themes' || e.kind === 'cards' || e.kind === 'views') continue;
       const key = `${e.kind} ${e.name}`;
+      const fullKey = `${p.id} ${key}`;
+      available.push(fullKey);
       const set = switches.some((s) => s.plugin === p.id && s.entry === key && (s.place === null || s.place === place) && (!s.member || s.member === member));
       const roleOff = e.kind === 'mcpServers' && byRole.has(e.name) && !mine.has(e.name) && !set;
       const isOnHere = on.has(p.id) && !roleOff && isOn(switches, p.id, key, place, member);
-      if (!isOnHere) { off.push(`${p.id} ${key}`); continue; }
+      if (!isOnHere) { off.push(fullKey); continue; }
+      enabled.push(fullKey);
       if (e.kind === 'mcpServers' && e.tier === 2 && e.url && (p.source === 'web' || p.source === 'agent')) remote.push({ plugin: p.id, name: e.name, url: e.url, type: e.type === 'sse' ? 'sse' : 'http', headers: e.headers || [] });
     }
+  }
+  // include enabled plugin IDs and builtin feature defaults in allowlist
+  for (const p of here) {
+    available.push(p.id);
+    enabled.push(p.id);
   }
   // the settings of the plugins on here (not the secret ones: those are set on each computer)
   const settings: Record<string, Record<string, boolean | number | string>> = {};
@@ -246,7 +313,7 @@ export function agentPlugins(plugins: Plugin[], switches: Switch[], place: strin
   }
   // the workbench's own features switched off here (their official plugins): the agent's computer leaves out its part
   const featuresOff = FEATURES.filter((f) => !featureOn(plugins, switches, place, f));
-  return { off: off.slice(0, 200), remote: remote.slice(0, 16), views, settings, featuresOff };
+  return { enabled, available: [...new Set(available)], builtinDefaults: builtinDefaults(plugins), off, remote: remote.slice(0, 16), views, settings, featuresOff };
 }
 
 /** Something a plugin brings, with which plugin brought it (for "from Pixel Studio"). */
@@ -415,6 +482,176 @@ export function settingValues(p: Plugin, values: Record<string, unknown> | undef
   const out: Record<string, boolean | number | string> = {};
   for (const s of p.contributes.settings || []) if (!s.secret) { const v = values && s.id in values ? cleanSettingValue(s, values[s.id]) : null; out[s.id] = v ?? s.default; }
   return out;
+}
+
+// ----- formal ContributionPoints microkernel contract -----------------------------------------------------------------
+export interface PanelContribution { id: string; title: Txt; slot: ViewSlot; plugin: string; pluginName: string; key: string; server?: string; tool?: string; extension?: string; ui?: string; connect?: string[]; height?: number; reads?: UiRead[]; refresh?: 'manual' | 'task' | number; feature?: Feature }
+export interface ModalContribution { id: string; title: Txt; plugin: string; pluginName: string; key: string; ui?: string; connect?: string[]; reads?: UiRead[]; page?: string }
+export interface RailItemContribution { id: string; section: string; feature: Feature | null; plugin: string; pluginName: string; key: string; title?: Txt; slot?: ViewSlot }
+export type CommandContribution = From<PluginCommand>;
+export interface AgentContribution { id: string; title: string; plugin: string; pluginName: string; key: string; sig: string }
+export interface McpToolContribution { id: string; plugin: string; pluginName: string; key: string; server: string; tier: 2 | 3; url?: string; type?: 'http' | 'sse'; headers?: string[]; sig: string }
+export interface HookContribution { id: string; plugin: string; pluginName: string; key: string; on: string; hook: 'check' | 'gate' | 'context'; gates?: string[]; events?: string[]; sig: string }
+export interface StatusItemContribution { id: string; title: Txt; plugin: string; pluginName: string; key: string; server?: string; tool?: string; extension?: string; refresh?: 'manual' | 'task' | number }
+export interface ContributionPoints {
+  panels: PanelContribution[];
+  modals: ModalContribution[];
+  railItems: RailItemContribution[];
+  commands: CommandContribution[];
+  agents: AgentContribution[];
+  mcpTools: McpToolContribution[];
+  hooks: HookContribution[];
+  settingsSchema: From<PluginSetting>[];
+  statusItems: StatusItemContribution[];
+}
+
+const FEATURE_SHELL_PANELS: Record<string, { id: string; slot: ViewSlot; feature: Feature; title: Txt }[]> = {
+  team: [{ id: 'board', slot: 'board', feature: 'team', title: { en: 'Studio board', zh: '工作室看板' } }, { id: 'team', slot: 'rail', feature: 'team', title: { en: 'Team', zh: '团队' } }],
+  plan: [{ id: 'plan', slot: 'rail', feature: 'plan', title: { en: 'Plan', zh: '计划' } }],
+  preview: [{ id: 'preview', slot: 'side', feature: 'preview', title: { en: 'Game preview', zh: '游戏预览' } }],
+  files: [{ id: 'files', slot: 'side', feature: 'files', title: { en: 'Files', zh: '文件' } }],
+};
+const FEATURE_SHELL_MODALS: Record<string, { id: string; page: string; title: Txt }[]> = {
+  mcp: [{ id: 'mcp', page: 'mcp', title: { en: 'MCP servers', zh: 'MCP 服务器' } }],
+};
+
+/** Computes the unified ContributionPoints registry for a place from enabled plugins & builtins. */
+export function contributionPointsFor(plugins: Plugin[], switches: Switch[], place: string | null): ContributionPoints {
+  const c = contributionsFor(plugins, switches, place);
+  const on = enabledHere(plugins, switches, place);
+  const out: ContributionPoints = {
+    panels: [], modals: [], railItems: [], commands: c.commands, agents: [], mcpTools: [], hooks: [], settingsSchema: [], statusItems: [],
+  };
+  // Builtin shell rail sections driven by ContributionPoints instead of hardcoded plugin IDs
+  for (const sec of RAIL_SECTIONS) {
+    const owner = RAIL_OWNER[sec] ?? null;
+    if (owner && !featureOn(plugins, switches, place, owner)) continue;
+    const carrier = owner ? on.find((p) => p.contributes.features?.includes(owner)) : undefined;
+    out.railItems.push({
+      id: sec, section: sec, feature: owner,
+      plugin: carrier?.id || 'hearthcade-panel', pluginName: carrier?.name || 'HearthCade',
+      key: `${carrier?.id || 'hearthcade-panel'}.${sec}`,
+    });
+  }
+  for (const p of on) {
+    const tag = <T extends object>(x: T, eid: string): From<T> => ({ ...x, plugin: p.id, pluginName: p.name, key: `${p.id}.${eid}` });
+    for (const f of p.contributes.features || []) {
+      for (const sp of FEATURE_SHELL_PANELS[f] || []) {
+        out.panels.push({ id: sp.id, title: sp.title, slot: sp.slot, plugin: p.id, pluginName: p.name, key: `${p.id}.${sp.id}`, feature: sp.feature });
+      }
+      for (const sm of FEATURE_SHELL_MODALS[f] || []) {
+        out.modals.push({ id: sm.id, title: sm.title, plugin: p.id, pluginName: p.name, key: `${p.id}.${sm.id}`, page: sm.page });
+      }
+    }
+    for (const s of p.contributes.settings || []) {
+      if (isOn(switches, p.id, 'settings ' + s.id, place)) out.settingsSchema.push(tag(s, s.id));
+    }
+    for (const e of p.pending) {
+      if (e.kind === 'agents' && isOn(switches, p.id, 'agents ' + e.name, place)) {
+        out.agents.push({ id: e.name, title: e.title || e.name, plugin: p.id, pluginName: p.name, key: `${p.id}.${e.name}`, sig: e.sig });
+      }
+      if (e.kind === 'mcpServers' && isOn(switches, p.id, 'mcpServers ' + e.name, place)) {
+        out.mcpTools.push({ id: e.name, plugin: p.id, pluginName: p.name, key: `${p.id}.${e.name}`, server: pluginServerName(p.id, e.name), tier: e.tier === 2 ? 2 : 3, ...(e.url ? { url: e.url } : {}), ...(e.type ? { type: e.type } : {}), ...(e.headers ? { headers: e.headers } : {}), sig: e.sig });
+      }
+      if (e.kind === 'hooks' && isOn(switches, p.id, 'hooks ' + e.name, place)) {
+        out.hooks.push({ id: e.name, plugin: p.id, pluginName: p.name, key: `${p.id}.${e.name}`, on: e.on || '', hook: e.hook || 'check', sig: e.sig });
+      }
+      if (e.kind === 'extensions' && isOn(switches, p.id, 'extensions ' + e.name, place) && (e.gates?.length || e.events?.length)) {
+        for (const g of e.gates || []) {
+          out.hooks.push({ id: `${e.name}:${g}`, plugin: p.id, pluginName: p.name, key: `${p.id}.${e.name}.${g}`, on: g, hook: 'gate', gates: e.gates, events: e.events, sig: e.sig });
+        }
+      }
+    }
+  }
+  for (const v of c.views) {
+    const title: Txt = v.names || { en: v.title };
+    if (v.slot === 'status') {
+      out.statusItems.push({ id: v.id, title, plugin: v.plugin, pluginName: v.pluginName, key: v.key, ...(v.server ? { server: v.server } : {}), ...(v.tool ? { tool: v.tool } : {}), ...(v.extension ? { extension: v.extension } : {}), refresh: v.refresh });
+    } else if (v.slot === 'page') {
+      out.modals.push({ id: v.id, title, plugin: v.plugin, pluginName: v.pluginName, key: v.key, ...(v.ui ? { ui: v.ui } : {}), ...(v.connect ? { connect: v.connect } : {}), ...(v.reads ? { reads: v.reads } : {}), page: `view:${v.key}` });
+    } else {
+      out.panels.push({ id: v.id, title, slot: v.slot, plugin: v.plugin, pluginName: v.pluginName, key: v.key, ...(v.server ? { server: v.server } : {}), ...(v.tool ? { tool: v.tool } : {}), ...(v.extension ? { extension: v.extension } : {}), ...(v.ui ? { ui: v.ui } : {}), ...(v.connect ? { connect: v.connect } : {}), ...(v.height ? { height: v.height } : {}), ...(v.reads ? { reads: v.reads } : {}), refresh: v.refresh });
+      if (v.slot === 'rail' || v.slot === 'side') {
+        out.railItems.push({ id: v.id, section: v.slot === 'rail' ? 'views' : 'sidelinks', feature: null, plugin: v.plugin, pluginName: v.pluginName, key: v.key, title, slot: v.slot });
+      }
+    }
+  }
+  return out;
+}
+
+// ----- bridge semver compatibility ----------------------------------------------------------------------------------
+const SEMVER_CORE = /^(\d+)\.(\d+)\.(\d+)/;
+function parseVer(v: string): [number, number, number] | null {
+  const m = SEMVER_CORE.exec(v.trim());
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+function cmpVer(a: [number, number, number], b: [number, number, number]): number {
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return 0;
+}
+function matchToken(tok: string, actual: [number, number, number]): boolean {
+  const t = tok.trim();
+  if (!t || t === '*' || t === 'x' || t === 'X') return true;
+  if (t.startsWith('^')) {
+    const base = parseVer(t.slice(1)); if (!base) return false;
+    if (cmpVer(actual, base) < 0) return false;
+    const upper: [number, number, number] = base[0] > 0 ? [base[0] + 1, 0, 0] : base[1] > 0 ? [0, base[1] + 1, 0] : [0, 0, base[2] + 1];
+    return cmpVer(actual, upper) < 0;
+  }
+  if (t.startsWith('~')) {
+    const base = parseVer(t.slice(1)); if (!base) return false;
+    if (cmpVer(actual, base) < 0) return false;
+    return cmpVer(actual, [base[0], base[1] + 1, 0]) < 0;
+  }
+  const op = /^(>=|<=|>|<|=)?\s*(.+)$/.exec(t);
+  if (!op) return false;
+  const cmp = op[1] || '=', raw = op[2].trim();
+  const wild = /^(\d+)(?:\.(\d+|x|X|\*))?(?:\.(\d+|x|X|\*))?$/.exec(raw);
+  if (wild && (wild[2] === undefined || wild[2] === 'x' || wild[2] === 'X' || wild[2] === '*' || wild[3] === undefined || wild[3] === 'x' || wild[3] === 'X' || wild[3] === '*')) {
+    const maj = Number(wild[1]);
+    if (wild[2] === undefined || wild[2] === 'x' || wild[2] === 'X' || wild[2] === '*') return cmp === '>=' ? actual[0] >= maj : actual[0] === maj;
+    const min = Number(wild[2]);
+    return cmp === '>=' ? (actual[0] > maj || (actual[0] === maj && actual[1] >= min)) : (actual[0] === maj && actual[1] === min);
+  }
+  const target = parseVer(raw); if (!target) return false;
+  const d = cmpVer(actual, target);
+  if (cmp === '>=') return d >= 0;
+  if (cmp === '<=') return d <= 0;
+  if (cmp === '>') return d > 0;
+  if (cmp === '<') return d < 0;
+  return d === 0;
+}
+/** Validates that `constraint` is a well-formed semver range expression. */
+export function isValidBridgeSemver(constraint: string): boolean {
+  const s = constraint.trim();
+  if (!s || s.length > 64) return false;
+  return s.split('||').every((part) => {
+    const toks = part.trim().split(/\s+/).filter(Boolean);
+    return toks.length > 0 && toks.every((t) => /^(?:[*xX]|[~^]?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?|(?:>=|<=|>|<|=)\s*\d+(?:\.(?:\d+|[xX*]))?(?:\.(?:\d+|[xX*]))?(?:-[0-9A-Za-z.-]+)?)$/.test(t));
+  });
+}
+/** Checks whether `version` satisfies a semver `constraint` (supports >=, <=, >, <, =, ^, ~, ||, x). */
+export function satisfiesBridgeSemver(constraint: string, version: string): boolean {
+  const actual = parseVer(version);
+  if (!actual) return false;
+  return constraint.split('||').some((part) => {
+    const toks = part.trim().split(/\s+/).filter(Boolean);
+    return toks.length > 0 && toks.every((tok) => matchToken(tok, actual));
+  });
+}
+/** Checks whether a plugin's `engines.bridge` requirement is satisfied by the connected or packaged bridge version. */
+export function checkBridgeCompatibility(plugin: Pick<Plugin, 'id' | 'name' | 'bridge'>, bridgeVersion?: string | null): { ok: true } | { ok: false; reason: string; required: string; actual: string } {
+  if (!plugin.bridge) return { ok: true };
+  const actual = String(bridgeVersion || '').trim();
+  if (!actual) return { ok: true };
+  if (!isValidBridgeSemver(plugin.bridge)) {
+    return { ok: false, reason: `Plugin "${plugin.name}" declares an invalid bridge requirement "${plugin.bridge}".`, required: plugin.bridge, actual };
+  }
+  if (!satisfiesBridgeSemver(plugin.bridge, actual)) {
+    return { ok: false, reason: `Plugin "${plugin.name}" requires bridge ${plugin.bridge} (running ${actual}).`, required: plugin.bridge, actual };
+  }
+  return { ok: true };
 }
 
 // ----- cards ------------------------------------------------------------------------------------------------------------

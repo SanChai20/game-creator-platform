@@ -12,8 +12,9 @@ import { Badge, Button, Code, Icon, Notice, RowMenu, SearchInput, Segmented, Swi
 import { onTheme, setTheme as setDayNight, theme as dayNight } from '../ui/theme';
 import { ThemeSwitch } from '../prefs-ui';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
-import { useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, usePanelLayout, useFeature, promotePlugin, decideProposal, switchPlugin, uninstallPlugin, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type Plugin } from './store';
-import { cleanCard, HEX, isOn, templateEntry, txt as txtOf, type Card as PluginCardData, type Contributions, type Permission, type Txt } from '../../../src/acp-plugin-core';
+import DIRECTORY from '../../../plugins/directory.json';
+import { useWorkbench, pluginView, onViewPush, setAccountTheme, answerBundle, type LibraryPending, setDevMode, devModeIn, placeOf, usePanelLayout, useFeature, promotePlugin, decideProposal, switchPlugin, uninstallPlugin, checkPlugin, installPlugin, setPluginSetting, useContributionPoints, useWorkspaceLayout, type PluginProposal, usePluginContributions, usePlugins, type BridgeState, type ExtensionInfo, type Plugin } from './store';
+import { checkBridgeCompatibility, cleanCard, HEX, isOn, templateEntry, trustTierOf, txt as txtOf, type Card as PluginCardData, type ContributionPoints, type Contributions, type Permission, type PluginSetting, type Txt } from '../../../src/acp-plugin-core';
 import { FileOpen } from './files';
 import { PluginFrame } from './plugin-frame';
 import type { ToolCall } from './store';
@@ -118,13 +119,20 @@ function summaryOf(p: Plugin): string {
   for (const r of rowsOf(p)) counts.set(r.kind, (counts.get(r.kind) || 0) + 1);
   return [...counts].map(([k, n]) => `${KIND_TEXT()[k]} ${n}`).join(' · ');
 }
-/** Where a plugin's source is said beside its name: official, installed on a computer, written by an agent. */
+/** Where a plugin's source and explicit trust tier are said beside its name: builtin, verified, or local. */
 function SourceBadge({ p }: { p: Plugin }) {
-  if (p.source === 'builtin') return <Badge tone="neutral" dot={false}>{t('Official', '官方')}</Badge>;
+  const tier = trustTierOf(p);
+  if (tier === 'builtin' || p.source === 'builtin') return <Badge tone="neutral" dot={false}>{t('Official', '官方')}</Badge>;
   if (p.source === 'local') return <Badge tone="neutral" dot={false}>{t('This computer', '本机')}</Badge>;
   if (p.source === 'agent') return <Badge tone="warn" dot={false}>{t('Written by an agent', '智能体编写')}</Badge>;
   if (p.source === 'dev') return <Badge tone="warn" dot={false}>{t('Temporary', '临时')}</Badge>;
+  if (tier === 'verified') return <Badge tone="good" dot={false}>{t('Verified', '已验证')}</Badge>;
   return null;
+}
+
+/** Checks `engines.bridge` compatibility against the connected bridge (or packaged bridge version). */
+function bridgeCompat(p: Pick<Plugin, 'id' | 'name' | 'bridge'>, b?: BridgeState) {
+  return checkBridgeCompatibility(p, b?.info.version || BRIDGE_PKG.version);
 }
 /** Where each kind shows in the workbench (design 12.3), and the place "Go there" opens, when there is one. */
 const WHERE = (): Record<string, [string, GoTo?]> => ({
@@ -247,6 +255,7 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
   const { toast } = useApp();
   const { plugins: every, switches, proposals, known } = usePlugins(), plugins = forPlace(every, place);
   const [q, setQ] = useState('');
+  const [viewMode, setViewMode] = useState<'installed' | 'catalog'>('installed');
   const [detail, setDetail] = useState<string | null>(null), [shut, setShut] = useState<Set<string>>(() => new Set());
   const [busy, setBusy] = useState('');
 
@@ -257,6 +266,25 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
   /** The row's switch is the account's: plugins belong to the account, on or off everywhere. A folder of its own is set
    *  in the plugin's detail (sanchai, 2026-12-07). */
   const toggle = (p: Plugin, on: boolean) => flip(p.id, null, on);
+
+  const installFromDirectory = async (entry: { id: string; manifest?: unknown }) => {
+    if (!entry.manifest) return;
+    setBusy(`dir|${entry.id}`);
+    try {
+      const checked = await checkPlugin(entry.manifest, 'https://hearthcade.com/plugins/directory.json');
+      const compat = bridgeCompat(checked.plugin, b);
+      if (!compat.ok) {
+        toast(t('Requires bridge {req} (running {cur}).', '需要桥接程序 {req}（当前 {cur}）。', { req: compat.required, cur: compat.actual }), true);
+        return;
+      }
+      await installPlugin(entry.manifest, 'https://hearthcade.com/plugins/directory.json');
+      toast(t('Installed {name}.', '已安装 {name}。', { name: checked.plugin.name }));
+    } catch (e: any) {
+      toast(e.message, true);
+    } finally {
+      setBusy('');
+    }
+  };
 
   const prop = detail?.startsWith('prop:') ? proposals.find((x) => x.id === detail.slice(5)) : undefined;
   if (prop) return <div className="wb-plg"><BackLine onBack={() => setDetail(null)} /><ProposalCard p={prop} /></div>;
@@ -276,38 +304,77 @@ export function PluginManager({ place, folder, b }: { place: string | null; fold
       {!shut.has(id) && body}
     </section>
   );
-  const row = (p: Plugin, isOnHere: boolean) => (
-    <div key={p.id} className={`wb-plg-row${isOnHere ? '' : ' off'}`}>
-      <button type="button" className="wb-plg-row-main" onClick={() => setDetail(p.id)} title={summaryOf(p) || undefined}>
-        <span className="wb-plg-row-t"><b className="clip">{p.name}</b>{p.version && <span className="wb-plg-ver">v{p.version}</span>}<SourceBadge p={p} />{apart(p) && <Badge tone="neutral" dot={false}>{isOn(switches, p.id, null, place) ? t('On in {folder}', '在 {folder} 中开启', { folder }) : t('Off in {folder}', '在 {folder} 中关闭', { folder })}</Badge>}</span>
-        <span className="wb-plg-row-s clip">{descOf(p) || summaryOf(p)}</span>
-      </button>
-      {p.source !== 'dev' && <Switch checked={isOnHere} disabled={busy.startsWith(p.id + '|')} onChange={(e) => void toggle(p, e.target.checked)} aria-label={t('{name} on', '启用 {name}', { name: p.name })} />}
-    </div>
-  );
+  const row = (p: Plugin, isOnHere: boolean) => {
+    const compat = bridgeCompat(p, b);
+    return (
+      <div key={p.id} className={`wb-plg-row${isOnHere ? '' : ' off'}`}>
+        <button type="button" className="wb-plg-row-main" onClick={() => setDetail(p.id)} title={summaryOf(p) || undefined}>
+          <span className="wb-plg-row-t"><b className="clip">{p.name}</b>{p.version && <span className="wb-plg-ver">v{p.version}</span>}<SourceBadge p={p} />{!compat.ok && <Badge tone="warn" dot={false}>{t('Incompatible bridge', '桥接版本不兼容')}</Badge>}{apart(p) && <Badge tone="neutral" dot={false}>{isOn(switches, p.id, null, place) ? t('On in {folder}', '在 {folder} 中开启', { folder }) : t('Off in {folder}', '在 {folder} 中关闭', { folder })}</Badge>}</span>
+          <span className="wb-plg-row-s clip">{!compat.ok ? t('Requires bridge {req} (running {cur}).', '需要桥接程序 {req}（当前 {cur}）。', { req: compat.required, cur: compat.actual }) : (descOf(p) || summaryOf(p))}</span>
+        </button>
+        {p.source !== 'dev' && <Switch checked={isOnHere} disabled={busy.startsWith(p.id + '|')} onChange={(e) => void toggle(p, e.target.checked)} aria-label={t('{name} on', '启用 {name}', { name: p.name })} />}
+      </div>
+    );
+  };
+
+  const dirEntries = ((DIRECTORY as { plugins?: { id: string; link?: string; manifest?: any }[] }).plugins || []).filter((d) => {
+    if (!q.trim()) return true;
+    const term = q.trim().toLowerCase();
+    const nm = String(d.manifest?.name || d.id), ds = String(d.manifest?.description || '');
+    return `${d.id} ${nm} ${ds}`.toLowerCase().includes(term);
+  });
 
   return (
     <div className="wb-plg wb-plg-list">
       <div className="wb-plg-top">
         <SearchInput className="grow" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('Search plugins', '搜索插件')} aria-label={t('Search plugins', '搜索插件')} />
+        <Segmented value={viewMode} onChange={setViewMode} label={t('Plugins view', '插件视图')} options={[['installed', t('Installed', '已安装')], ['catalog', t('Directory', '插件目录')]]} />
       </div>
-      {<>
-        {place && b && <DevModeRow place={place} folder={folder} />}
-        <LibraryCards />
-        {group('wait', t('To confirm', '待确认'), waiting.length, waiting.map((p) => (
-          <div key={p.id} className="wb-plg-row">
-            <button type="button" className="wb-plg-row-main" onClick={() => setDetail('prop:' + p.id)}>
-              <span className="wb-plg-row-t"><b className="clip">{p.plugin.name}</b><Badge tone="warn" dot={false}>{t('Written by an agent', '智能体编写')}</Badge></span>
-              <span className="wb-plg-row-s clip">{p.status === 'installing' ? t('Installing on the computer…', '正在电脑上安装…') : p.commands.length ? t('Brings {n} commands for this computer: confirm them to turn it on', '带 {n} 条本机命令，需要你确认后才能启用', { n: p.commands.length }) : summaryOf(p.plugin)}</span>
-            </button>
-            <Button size="sm" onClick={() => setDetail('prop:' + p.id)}>{t('Review', '查看')}</Button>
-          </div>
-        )))}
-        {group('on', t('On', '已启用'), on.length, on.map((p) => row(p, true)))}
-        {group('off', t('Off', '已禁用'), off.length, off.map((p) => row(p, false)))}
-        {known && !shown.length && !waiting.length && <p className="dim fs-sm wb-plg-empty">{q.trim() ? t('No plugin matches.', '没有匹配的插件。') : t('No plugins yet.', '还没有插件。')}</p>}
-        <p className="dim fs-xs wb-plg-foot">{t('Plugins belong to your account: a switch turns one on or off everywhere. To set one workspace apart, open the plugin.', '插件属于账户：开关对所有地方生效。要让某个工作区单独开启或关闭，请打开插件详情。')}</p>
-      </>}
+      {viewMode === 'catalog' ? (
+        <>
+          {dirEntries.map((d) => {
+            const m = d.manifest as { id: string; name?: string; version?: string; description?: string; engines?: { bridge?: string } } | undefined;
+            const cur = plugins.find((x) => x.id === d.id);
+            const compat = m?.engines?.bridge ? checkBridgeCompatibility({ id: d.id, name: m.name || d.id, bridge: m.engines.bridge }, b?.info.version || BRIDGE_PKG.version) : { ok: true as const };
+            return (
+              <div key={d.id} className="wb-plg-lib surface-sub">
+                <div className="wb-plg-line">
+                  <div className="wb-plg-title">
+                    <span className="wb-plg-row-t"><b className="clip">{m?.name || d.id}</b>{m?.version && <span className="wb-plg-ver">v{m.version}</span>}<Badge tone="good" dot={false}>{t('Verified', '已验证')}</Badge></span>
+                    {m?.description && <span className="wb-plg-row-s">{m.description}</span>}
+                  </div>
+                  {m ? (
+                    <Button size="sm" variant={cur ? 'ghost' : 'primary'} disabled={!compat.ok || busy === `dir|${d.id}` || (!!cur && cur.version === m.version)} onClick={() => void installFromDirectory(d)}>
+                      {cur ? (cur.version === m.version ? t('Installed', '已安装') : t('Update', '更新')) : t('Install', '安装')}
+                    </Button>
+                  ) : null}
+                </div>
+                {!compat.ok && <p className="wb-mcp-warn fs-xs">{t('Requires bridge {req} (running {cur}).', '需要桥接程序 {req}（当前 {cur}）。', { req: compat.required, cur: compat.actual })}</p>}
+                {!m && d.link && <Code text={addCommand(d.link)} />}
+              </div>
+            );
+          })}
+          {!dirEntries.length && <p className="dim fs-sm wb-plg-empty">{t('No plugin matches.', '没有匹配的插件。')}</p>}
+        </>
+      ) : (
+        <>
+          {place && b && <DevModeRow place={place} folder={folder} />}
+          <LibraryCards />
+          {group('wait', t('To confirm', '待确认'), waiting.length, waiting.map((p) => (
+            <div key={p.id} className="wb-plg-row">
+              <button type="button" className="wb-plg-row-main" onClick={() => setDetail('prop:' + p.id)}>
+                <span className="wb-plg-row-t"><b className="clip">{p.plugin.name}</b><Badge tone="warn" dot={false}>{t('Written by an agent', '智能体编写')}</Badge></span>
+                <span className="wb-plg-row-s clip">{p.status === 'installing' ? t('Installing on the computer…', '正在电脑上安装…') : p.commands.length ? t('Brings {n} commands for this computer: confirm them to turn it on', '带 {n} 条本机命令，需要你确认后才能启用', { n: p.commands.length }) : summaryOf(p.plugin)}</span>
+              </button>
+              <Button size="sm" onClick={() => setDetail('prop:' + p.id)}>{t('Review', '查看')}</Button>
+            </div>
+          )))}
+          {group('on', t('On', '已启用'), on.length, on.map((p) => row(p, true)))}
+          {group('off', t('Off', '已禁用'), off.length, off.map((p) => row(p, false)))}
+          {known && !shown.length && !waiting.length && <p className="dim fs-sm wb-plg-empty">{q.trim() ? t('No plugin matches.', '没有匹配的插件。') : t('No plugins yet.', '还没有插件。')}</p>}
+          <p className="dim fs-xs wb-plg-foot">{t('Plugins belong to your account: a switch turns one on or off everywhere. To set one workspace apart, open the plugin.', '插件属于账户：开关对所有地方生效。要让某个工作区单独开启或关闭，请打开插件详情。')}</p>
+        </>
+      )}
     </div>
   );
 }
@@ -391,11 +458,14 @@ function ExtStatus({ x }: { x?: ExtensionInfo }) {
 /** One plugin, read-only: what it brings and where each shows ("Features"), and what it may do ("Permissions"). */
 function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }: { p: Plugin; place: string | null; folder: string; b?: BridgeState; busy: string; onBack: () => void; onToggle: (on: boolean) => void; onFolder: (on: boolean | null) => void }) {
   const { toast } = useApp();
-  const { switches, bundles } = usePlugins(), kept = bundles.find((x) => x.plugin === p.id);
-  const [tab, setTab] = useState<'features' | 'permissions'>('features'), [del, setDel] = useState(false), [removing, setRemoving] = useState(false);
+  const { switches, bundles, settings: acctSettings } = usePlugins(), kept = bundles.find((x) => x.plugin === p.id);
+  const schema: PluginSetting[] = p.contributes.settings || p.contributes.settingsSchema || [];
+  const [tab, setTab] = useState<'features' | 'permissions' | 'settings'>('features'), [del, setDel] = useState(false), [removing, setRemoving] = useState(false);
+  const [savingSetting, setSavingSetting] = useState('');
   const rows = rowsOf(p), kinds = [...new Set(rows.map((r) => r.kind))], where = WHERE();
   const here = isOn(switches, p.id, null, place), acct = isOn(switches, p.id, null, null);
   const panelOn = useFeature(place, 'panel');
+  const compat = bridgeCompat(p, b);
   // this folder's own switch, if it has one (null: it follows the account)
   const folderSet = place ? (switches.find((x) => x.plugin === p.id && x.entry === null && x.place === place && !x.member)?.on ?? null) : null;
   const host = b?.info.host || t('this computer', '这台电脑');
@@ -414,7 +484,12 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
     catch (e: any) { toast(e.message, true); }
     finally { setPromoting(false); }
   };
+  const saveSetting = async (id: string, value: boolean | number | string | null) => {
+    setSavingSetting(id);
+    try { await setPluginSetting(p.id, id, value); } catch (e: any) { toast(e.message, true); } finally { setSavingSetting(''); }
+  };
   const perms = PERMISSION_TEXT(), urls = p.pending.filter((x) => x.url), local = p.pending.filter((x) => x.tier === 3);
+  const savedMine = acctSettings[p.id] || {};
   return (
     <div className="wb-plg wb-plg-detail">
       <BackLine onBack={onBack} />
@@ -429,6 +504,11 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
         ]} />}
       </div>
       {desc && <p className="wb-plg-desc">{desc}</p>}
+      {!compat.ok && (
+        <Notice tone="warn" title={t('Incompatible bridge version', '桥接程序版本不兼容')}>
+          <span className="fs-sm">{t('Requires bridge {req} (running {cur}).', '需要桥接程序 {req}（当前 {cur}）。', { req: compat.required, cur: compat.actual })}</span>
+        </Notice>
+      )}
       {/* the account's switch is above; one folder may be set apart from it, or follow it again */}
       {place && p.source !== 'dev' && (
         <div className="surface-sub row s wb-plg-scope">
@@ -453,8 +533,62 @@ function PluginDetail({ p, place, folder, b, busy, onBack, onToggle, onFolder }:
           <Button size="sm" variant="ghost" onClick={() => setDel(false)}>{t('Cancel', '取消')}</Button>
         </div>
       )}
-      <Segmented value={tab} onChange={setTab} label={t('Plugin detail', '插件详情')} options={[['features', t('Features', '功能')], ['permissions', t('Permissions', '权限')]]} />
-      {tab === 'features' ? (
+      <Segmented value={tab} onChange={setTab} label={t('Plugin detail', '插件详情')} options={[
+        ['features', t('Features', '功能')],
+        ['permissions', t('Permissions', '权限')],
+        ...(schema.length ? [['settings', t('Settings', '设置')] as ['settings', string]] : []),
+      ]} />
+      {tab === 'settings' ? (
+        <div className="wb-plg-feats">
+          {schema.map((s) => {
+            const val = s.id in savedMine ? savedMine[s.id] : s.default;
+            const label = tx(s.title) || s.id;
+            const descText = tx(s.description);
+            if (s.secret) {
+              return (
+                <div key={s.id} className="wb-plg-entry surface-sub">
+                  <div className="wb-plg-entry-main">
+                    <span className="fs-sm wb-plg-name">{label}</span>
+                    {descText && <small className="dim">{descText}</small>}
+                    <small className="dim">{t('Set on each computer', '在每台电脑上设置')}</small>
+                  </div>
+                </div>
+              );
+            }
+            if (s.type === 'toggle') {
+              return (
+                <label key={s.id} className="wb-plg-entry">
+                  <div className="wb-plg-entry-main">
+                    <span className="fs-sm wb-plg-name">{label}</span>
+                    {descText && <small className="dim">{descText}</small>}
+                  </div>
+                  <Switch checked={Boolean(val)} disabled={savingSetting === s.id} onChange={(e) => void saveSetting(s.id, e.target.checked)} aria-label={label} />
+                </label>
+              );
+            }
+            return (
+              <div key={s.id} className="wb-plg-entry">
+                <div className="wb-plg-entry-main">
+                  <label className="fs-sm wb-plg-name" htmlFor={`plg-set-${p.id}-${s.id}`}>{label}</label>
+                  {descText && <small className="dim">{descText}</small>}
+                  {s.type === 'select' ? (
+                    <select id={`plg-set-${p.id}-${s.id}`} className="hc-select" value={String(val)} disabled={savingSetting === s.id} onChange={(e) => void saveSetting(s.id, e.target.value)}>
+                      {(s.options || []).map((o) => <option key={o.value} value={o.value}>{tx(o.label) || o.value}</option>)}
+                    </select>
+                  ) : s.type === 'number' ? (
+                    <input id={`plg-set-${p.id}-${s.id}`} className="hc-input" type="number" min={s.min} max={s.max} defaultValue={Number(val)} disabled={savingSetting === s.id}
+                      onBlur={(e) => { const n = Number(e.target.value); if (Number.isFinite(n) && n !== val) void saveSetting(s.id, n); }} />
+                  ) : (
+                    <input id={`plg-set-${p.id}-${s.id}`} className="hc-input" type="text" maxLength={200} defaultValue={String(val)} disabled={savingSetting === s.id}
+                      onBlur={(e) => { if (e.target.value !== val) void saveSetting(s.id, e.target.value); }} />
+                  )}
+                </div>
+                {s.id in savedMine && <Button size="sm" variant="ghost" disabled={savingSetting === s.id} onClick={() => void saveSetting(s.id, null)}>{t('Reset', '重置')}</Button>}
+              </div>
+            );
+          })}
+        </div>
+      ) : tab === 'features' ? (
         <div className="wb-plg-feats">
           {!kinds.length && <p className="dim fs-sm">{t('It brings nothing the workbench shows.', '它没有在工作台里显示的内容。')}</p>}
           {kinds.map((k) => {
@@ -618,7 +752,23 @@ export function PluginCard({ card, plugin, onAction, bare }: { card: PluginCardD
 export type PluginViewDecl = Contributions['views'][number];
 /** The views on here for one place of the panels (design 12.4). */
 export function usePluginViews(place: string | null, slot: PluginViewDecl['slot']): PluginViewDecl[] {
-  return usePluginContributions(place).views.filter((v) => v.slot === slot);
+  const pts = useContributionPoints(place);
+  const views = usePluginContributions(place).views;
+  // Derive active slot views from registered ContributionPoints so shell slots are driven by ContributionPoints
+  const allowedKeys = new Set([
+    ...pts.panels.filter((p) => p.slot === slot).map((p) => p.key),
+    ...pts.modals.map((m) => m.key),
+    ...pts.statusItems.map((s) => s.key),
+  ]);
+  return views.filter((v) => v.slot === slot && allowedKeys.has(v.key));
+}
+/** Shell contribution hook exposing registered ContributionPoints slots (panels, modals, railItems, statusItems, commands, settingsSchema). */
+export function useShellSlots(place: string | null): ContributionPoints {
+  return useContributionPoints(place);
+}
+/** Ordered rail sections active in `place`, derived from registered ContributionPoints rather than hardcoded plugin-ID switches. */
+export function useRailSlots(place: string | null) {
+  return useContributionPoints(place).railItems;
 }
 /** A card in one line, for a line of Environment or the status bar: its title, else its first field, else its progress. */
 export const cardLine = (c: PluginCardData | null) => !c ? '' : c.title || (c.fields[0] ? [c.fields[0].label, c.fields[0].value].filter(Boolean).join(': ') : '') || (c.progress !== null ? `${Math.round(c.progress * 100)}%` : '');
@@ -753,16 +903,27 @@ function BottomCard({ b, v, rev, onAction }: { b?: string; v: PluginViewDecl; re
  */
 export function BottomViews({ b, place, rev, onAction, context }: { b?: string; place: string | null; rev: string; onAction?: (text: string) => void; context?: FrameContext }) {
   const list = usePluginViews(place, 'bottom'), lay = usePanelLayout(place);
+  const [wsLayout, saveWsLayout] = useWorkspaceLayout(place);
   const [st, setSt] = useState<BottomState>(readBottom);
-  const save = (x: BottomState) => { const n = { ...st, ...x }; setSt(n); try { localStorage.setItem(BOTTOM_KEY, JSON.stringify(n)); } catch { /* private mode */ } };
+  const save = (x: BottomState) => {
+    const n = { ...st, ...x };
+    setSt(n);
+    try { localStorage.setItem(BOTTOM_KEY, JSON.stringify(n)); } catch { /* private mode */ }
+    saveWsLayout({
+      ...(x.h !== undefined ? { bottomHeight: x.h } : {}),
+      ...(x.folded !== undefined ? { bottomCollapsed: x.folded } : {}),
+      ...(x.tab !== undefined ? { bottomTab: x.tab } : {}),
+    });
+  };
   const [drag, setDrag] = useState<number | null>(null);
   const dragCleanup = useRef<(() => void) | null>(null);
   useEffect(() => () => dragCleanup.current?.(), []);
   if (!list.length) return null;
-  const cur = list.find((v) => v.key === st.tab) || list[0], name = viewTitle(cur);
-  const folded = st.folded ?? lay.bottom?.collapsed ?? false;
+  const activeTab = wsLayout.bottomTab ?? st.tab;
+  const cur = list.find((v) => v.key === activeTab) || list[0], name = viewTitle(cur);
+  const folded = wsLayout.bottomCollapsed ?? st.folded ?? lay.bottom?.collapsed ?? false;
   const max = Math.max(120, Math.round(innerHeight * 0.6));
-  const h = Math.min(max, Math.max(80, drag ?? st.h ?? cur.height ?? lay.bottom?.height ?? 200));
+  const h = Math.min(max, Math.max(80, drag ?? wsLayout.bottomHeight ?? st.h ?? cur.height ?? lay.bottom?.height ?? 200));
   const grip = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     dragCleanup.current?.();

@@ -4,8 +4,8 @@
 // written in (listing_lang, or worked out from the text), and listing_i18n holds it in other platform languages, each
 // with an optional cover of its own. Only the languages the live version is played in are sent (projects.langs), and
 // the web app picks one for the viewer with pickListing (web/src/languages.ts): theirs, else English, else the game's own.
-import { baseListingLang, missingListings, offeredListings, PLATFORM_LANGS, type LanguagesRecord } from '../web/src/languages';
-import type { Lang } from '../web/src/i18n/langs';
+import { baseListingLang, missingListings, offeredListings, PLATFORM_LANGS, type LanguagesRecord } from './contracts/game';
+import type { Lang } from './contracts/langs';
 import { markdownIn, normText } from './standards.js';
 import { parseJson } from './util';
 

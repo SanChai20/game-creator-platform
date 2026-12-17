@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 
@@ -525,7 +526,7 @@ describe('console upload link on the creator site', () => {
   // console-deploy.ts imports cloudflare: modules, so this reads the source.
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const deploy = readFileSync(resolve(root, 'src/console-deploy.ts'), 'utf8');
-  const api = readFileSync(resolve(root, 'src/routes/api.ts'), 'utf8');
+  const api = readApiSources(root);
   it('points the page at its own origin and the CLI at the play origin', () => {
     assert.match(deploy, /consoleUploadUrl\(env: Env, origin: string, u: User, p: Project, pageOrigin: string = origin\)/);
     assert.match(deploy, /base = `\$\{pageOrigin\}\/api\/upload\/\$\{t\}`/);

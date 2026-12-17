@@ -190,7 +190,7 @@ test('the hub: check, install, switch, board, apply a plugin template, briefing 
 
   let r = await say({ type: 'plugin', op: 'check', rid: 'p1', manifest: manifest() });
   assert.equal(r.ok, true); assert.equal(r.rid, 'p1'); assert.equal(r.installed, undefined);
-  assert.equal(st.data.size, 0, 'a check saves nothing');
+  assert.equal([...st.data.keys()].filter((k) => !k.startsWith('conn-state:')).length, 0, 'a check saves no plugin data');
   r = await say({ type: 'plugin', op: 'install', rid: 'p2', manifest: { ...manifest(), permissions: [] } });
   assert.equal(r.ok, false);
   b1.sent.length = 0; b2.sent.length = 0;
@@ -250,6 +250,7 @@ const L = await import('../acp-bridge/plugins.mjs');
 const { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } = await import('node:fs');
 const { tmpdir } = await import('node:os');
 const { join } = await import('node:path');
+const { fileURLToPath } = await import('node:url');
 const { spawn } = await import('node:child_process');
 
 /** A plugin folder with a script, as a developer ships it. */
@@ -308,7 +309,7 @@ test('on the computer: nothing runs until confirmed, and an edited command or sc
 test('the terminal: "plugin add" shows each command and confirms only what is answered yes', async () => {
   const home = mkdtempSync(join(tmpdir(), 'plg-home-'));
   const { dir } = pluginFolder();
-  const bin = new URL('../acp-bridge/bin/hearthcade-acp.mjs', import.meta.url).pathname;
+  const bin = fileURLToPath(new URL('../acp-bridge/bin/hearthcade-acp.mjs', import.meta.url));
   const out = await new Promise((res) => {
     const p = spawn(process.execPath, [bin, 'plugin', 'add', dir], { env: { ...process.env, HOME: home, USERPROFILE: home, NO_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
     let text = ''; p.stdout.on('data', (d) => { text += d; }); p.stderr.on('data', (d) => { text += d; });
@@ -364,6 +365,7 @@ test('the hub: a computer\'s plugins are added from its report, without any comm
   await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'switch', rid: 'x', plugin: 'pixel-studio', entry: 'mcpServers sprite-tools', place: 'L|/g', member: 'claude-acp', on: false }));
   const ts = b1.sent.filter((x) => x.type === 'team_state').at(-1);
   assert.ok(ts.plugins.off.includes('pixel-studio mcpServers sprite-tools'));
+  assert.ok(!ts.plugins.enabled.includes('pixel-studio mcpServers sprite-tools'));
   assert.deepEqual(ts.plugins.remote, [], 'a computer\'s own plugin\'s remote tools come from its own file, not the hub');
 });
 
@@ -420,9 +422,9 @@ test('a plugin agent: only one confirmed in the terminal is listed, and a bridge
   assert.equal(a[0].run.args[0], join(lp.dir, 'pixel-studio', 'server', 'sprite.mjs'));
   assert.ok(lp.report()[0].confirmed.includes('agents pixel-agent'), 'the hub hears it is confirmed, never its command');
   assert.equal(JSON.stringify(lp.report()).includes('sprite.mjs'), false);
-  const bin = new URL('../acp-bridge/bin/hearthcade-acp.mjs', import.meta.url).pathname;
+  const bin = fileURLToPath(new URL('../acp-bridge/bin/hearthcade-acp.mjs', import.meta.url));
   const run = (h) => new Promise((res) => {
-    const p = spawn(process.execPath, [bin, 'plugin:pixel-studio.pixel-agent', '--cwd', dir, '--server', 'http://127.0.0.1:9'], { env: { ...process.env, HOME: h, USERPROFILE: h, NO_COLOR: '1', HEARTHCADE_NO_BROWSER: '1', HEARTHCADE_ACP_AGENTS: new URL('../acp-bridge/registry.json', import.meta.url).pathname }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(process.execPath, [bin, 'plugin:pixel-studio.pixel-agent', '--cwd', dir, '--server', 'http://127.0.0.1:9'], { env: { ...process.env, HOME: h, USERPROFILE: h, NO_COLOR: '1', HEARTHCADE_NO_BROWSER: '1', HEARTHCADE_ACP_AGENTS: fileURLToPath(new URL('../acp-bridge/registry.json', import.meta.url)) }, stdio: ['ignore', 'pipe', 'pipe'] });
     let text = ''; p.stdout.on('data', (d) => { text += d; }); p.stderr.on('data', (d) => { text += d; });
     const kill = setTimeout(() => p.kill(), 4000);
     p.on('exit', (code) => { clearTimeout(kill); res({ code, text }); });
@@ -499,14 +501,24 @@ test('6c: gates stop a step with a reason (a gate that is down stops it too), co
   assert.match(text, /^<plugin_context plugin="pixel-studio" name="Pixel Studio" hook="ctx" event="session.started">/);
   assert.equal((text.match(/<\/plugin_context>/g) || []).length, 1, 'its own closing tag only');
   assert.doesNotMatch(text, /<creator_note>/);
-  // a gate that does not finish stops the step, says so; three times in a row and it is paused
+  // [WB-P1-5] a gate that does not finish stops the step; 3 times in a row trips instance-scoped breaker and fails CLOSED
+  const brId = 'bridge-inst-gate';
   for (let i = 1; i <= 3; i++) {
-    const r = await L.runGates(lp, 'task.submitted', ev);
+    const r = await L.runGates(lp, 'task.submitted', ev, { bridgeInstanceId: brId });
     assert.match(r.blocked.reason, /did not finish within 1 s/);
     assert.equal(r.notes.length, i === 3 ? 1 : 0);
   }
-  const after = await L.runGates(lp, 'task.submitted', ev);
-  assert.equal(after.blocked, null); assert.deepEqual(after.ran, [], 'paused until the bridge starts again');
+  const after = await L.runGates(lp, 'task.submitted', ev, { bridgeInstanceId: brId });
+  assert.ok(after.blocked, 'tripped gate circuit breaker must fail closed');
+  assert.equal(after.blocked.circuitBroken, true);
+  assert.equal(after.ran[0].circuitBroken, true);
+  // Isolated per bridge instance: another bridge instance is not tripped
+  const otherBridge = await L.runGates(lp, 'task.submitted', ev, { bridgeInstanceId: 'bridge-inst-other' });
+  assert.equal(otherBridge.blocked.circuitBroken, undefined);
+  // Re-enabling / manifest update resets the tripped breaker for brId
+  L.getHookBreaker({ bridgeInstanceId: brId }).resetPlugin('pixel-studio');
+  const afterReset = await L.runGates(lp, 'task.submitted', ev, { bridgeInstanceId: brId });
+  assert.equal(afterReset.blocked.circuitBroken, undefined);
   L.resetHookPauses();
 });
 
@@ -850,19 +862,24 @@ test('5b, the hub: a starting agent\'s briefing follows the switches of its fold
   assert.deepEqual(await h.platformBriefing(null), [OLD_PUBLISHING.join('\n')]);
   await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'switch', rid: 's', plugin: 'hearthcade-publishing', entry: null, place: 'L|/g', on: false }));
   assert.deepEqual(await h.platformBriefing('L|/g'), [], 'off in the folder');
+  const stateOff = b1.sent.filter((x) => x.type === 'team_state').at(-1);
+  assert.equal(stateOff.plugins.publishing, false);
+  assert.deepEqual(stateOff.platformBriefing, []);
   assert.deepEqual(await h.platformBriefing('L|/other'), [OLD_PUBLISHING.join('\n')], 'on elsewhere');
   await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'switch', rid: 's2', plugin: 'hearthcade-publishing', entry: null, place: 'L|/g', on: true }));
   await h.webSocketMessage(view, JSON.stringify({ type: 'plugin', op: 'uninstall', rid: 'u', plugin: 'hearthcade-publishing' }));
   assert.deepEqual(await h.platformBriefing('L|/g'), [OLD_PUBLISHING.join('\n')], 'not removed');
   const state = b1.sent.filter((x) => x.type === 'team_state').at(-1);
   assert.ok(state, 'the team state went out');
-  assert.ok(!JSON.stringify(state).includes('Before publishing'), 'the team state does not repeat it');
+  assert.equal(state.plugins.publishing, true);
+  assert.deepEqual(state.platformBriefing, [OLD_PUBLISHING.join('\n')]);
+  assert.ok(!JSON.stringify(state.guidance ?? []).includes('Before publishing'), 'team_state.guidance does not repeat it');
 });
 
 // ----- phase 5d: the example that runs commands ----------------------------------------------------------------------
 test('5d: the test-on-submit example installs from a folder, runs nothing until confirmed, then checks a hand-in and serves run_tests', async () => {
   const { spawn } = await import('node:child_process');
-  const src = new URL('../plugins/examples/test-on-submit/', import.meta.url).pathname;
+  const src = fileURLToPath(new URL('../plugins/examples/test-on-submit/', import.meta.url));
   const m = JSON.parse(readFileSync(join(src, 'hearthcade-plugin.json'), 'utf8'));
   // as a page would see it: the commands are named, never kept
   const web = P.cleanManifest(m);
@@ -1600,9 +1617,9 @@ test('migration stage 6: files are the hearthcade-files plugin; off in a folder,
   const { FILES_OFF } = await import('../acp-bridge/core.mjs');
   assert.match(FILES_OFF, /Files plugin is off/);
   const bin = readFileSync(new URL('../acp-bridge/bin/hearthcade-acp.mjs', import.meta.url), 'utf8');
-  assert.match(bin, /if \(core\?\.featureOff\('files'\)\) \{ sendWs\(\{ type: 'file_result', to: m\.from, id: m\.id \?\? null, ok: false, code: 'off', error: FILES_OFF \}\); return; \}\n\s+answerReadFile/);
+  assert.match(bin, /if \(core\?\.featureOff\('files'\)\) \{ sendWs\(\{ type: 'file_result', to: m\.from, id: m\.id \?\? null, ok: false, code: 'off', error: FILES_OFF \}\); return; \}\r?\n\s+answerReadFile/);
   const files = readFileSync(new URL('../web/src/workbench/files.tsx', import.meta.url), 'utf8');
-  assert.match(files, /const on = useFeature\(placeOf\(b\), 'files'\);\n\s+return <FolderCtx\.Provider value=\{on \? b : null\}>/);
+  assert.match(files, /const on = useFeature\(placeOf\(b\), 'files'\);\r?\n\s+return <FolderCtx\.Provider value=\{on \? b : null\}>/);
   const wb = readFileSync(new URL('../web/src/pages/Workbench.tsx', import.meta.url), 'utf8');
   assert.match(wb, /\{filesOn \? <button type="button" className="wb-env-open/);
 });
@@ -1736,7 +1753,7 @@ test('a plugin adds menus of its own to the menu bar: a command or a page view u
   assert.deepEqual(off.menuBar.map((x) => x.title.en), ['Sprites']);
   // the page: the plugin's menus come after the workbench's File and View, and open a view in the conversation's place
   const wb = readFileSync(new URL('../web/src/pages/Workbench.tsx', import.meta.url), 'utf8');
-  assert.match(wb, /<BarMenu label=\{t\('View', '视图'\)\} items=\{view\} \/>\}\n.*\n\s+\{plugins\.map\(\(m\) => <BarMenu/);
+  assert.match(wb, /<BarMenu label=\{t\('View', '视图'\)\} items=\{view\} \/>\}\r?\n.*\r?\n\s+\{plugins\.map\(\(m\) => <BarMenu/);
 });
 
 test('a plugin\'s own page (ui): a confirmed HTML file of its folder, opened as a "page" view from the menu bar, served only once confirmed', async () => {
@@ -1858,7 +1875,7 @@ test('the isolated pane: a frame with no network, held only by the workbench\'s 
 });
 
 test('the sprite-board example: a page and its tool server, confirmed on the computer; the page calls the tool and may name the addresses it reaches', async () => {
-  const src = new URL('../plugins/examples/sprite-board/', import.meta.url).pathname;
+  const src = fileURLToPath(new URL('../plugins/examples/sprite-board/', import.meta.url));
   const m = JSON.parse(readFileSync(join(src, 'hearthcade-plugin.json'), 'utf8'));
   const web = P.cleanManifest(m);
   assert.ok(!('error' in web), web.error);
@@ -1900,7 +1917,316 @@ test('plugin_scaffold page: a page plugin that validates, and hc.call / hc.state
   assert.match(core, /pluginUiCall\(m, from\) \{[\s\S]{0,400}x\.plugin === m\.plugin && x\.id === m\.view && typeof x\.ui === 'string'/);
   assert.match(core, /this\.plugins\.viewServer\(v\.plugin, server, \{[^}]*settings: this\.pluginSettingsOf[^}]*\}\)/);
   const hub = readFileSync(new URL('../src/acp.ts', import.meta.url), 'utf8');
-  assert.match(hub, /m\.op === 'ui_state'[\s\S]{0,700}p\.pending\.some\(\(x\) => x\.kind === 'ui'\)/);
+  assert.match(hub, /m\.op === 'ui_state'[\s\S]{0,1200}p\.pending\.some\(\(x\) => x\.kind === 'ui'\)/);
   const fr = readFileSync(new URL('../web/src/workbench/plugin-frame.tsx', import.meta.url), 'utf8');
-  assert.match(fr, /pluginUiCall\((?:cNow\.)?b, (?:cNow\.)?v\.plugin, (?:cNow\.)?v\.id,/); assert.match(fr, /uiStateGet\((?:cNow\.)?v\.plugin\)/);
+  assert.match(fr, /pluginUiCall\((?:cNow\.)?b, (?:cNow\.)?v\.plugin, (?:cNow\.)?v\.id,/); assert.match(fr, /uiStateGet\((?:cNow\.)?v\.plugin/);
+});
+
+// ----- PR-2A Regression Coverage -------------------------------------------------------------------------------------
+test('PR-2A: uiAncestors excludes PUBLIC_ORIGIN while keeping CREATOR_ORIGIN', () => {
+  const idx = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+  const m = idx.match(/const uiAncestors\s*=\s*\(\)\s*=>[^\n]+/);
+  assert.ok(m, 'uiAncestors must exist in src/index.ts');
+  assert.doesNotMatch(m[0], /PUBLIC_ORIGIN/, 'PUBLIC_ORIGIN must never appear in plugin-ui frame-ancestors');
+  assert.match(m[0], /CREATOR_ORIGIN|uiSites\.creator/);
+});
+
+test('PR-2A: enabled allowlist + legacy off compat + live hearthcade-publishing hot-toggle in BridgeCore', async () => {
+  const { resolveEnabledEntries, builtinDefaults, contributionPointsFor } = await import('../src/acp-plugin-core.ts');
+  const { BUILTIN_PLUGINS } = await import('../src/acp-builtin-plugins.ts');
+  const { BridgeCore } = await import('../acp-bridge/core.mjs');
+
+  // Allowlist takes precedence over legacy off; legacy off falls back cleanly
+  assert.deepEqual([...resolveEnabledEntries({ enabled: ['a'], off: ['a'], available: ['a', 'b'] })], ['a']);
+  assert.deepEqual([...resolveEnabledEntries({ off: ['b'], available: ['a', 'b'] })], ['a']);
+  assert.ok(builtinDefaults(BUILTIN_PLUGINS).includes('hearthcade-publishing'));
+
+  // ContributionPoints exposes panels/modals/railItems/commands/settingsSchema cleanly
+  const cp = contributionPointsFor(BUILTIN_PLUGINS, [], 'L|/g');
+  assert.ok(cp.railItems.some((r) => r.section === 'board' && r.feature === 'team'));
+  assert.ok(cp.modals.some((m) => m.page === 'mcp'));
+
+  // Live hot-toggle via team_state updates publishingEnabled & systemPrompt without restarting bridge
+  const sent = [];
+  const core = new BridgeCore({ agent: { id: 'a', name: 'A', command: 'x' }, cwd: '/tmp', systemPrompt: 'Base prompt.\nBefore publishing, old.\nHearthCade hosts web games only.', send: (m) => sent.push(m) });
+  core.init = { agentCapabilities: { sessionCapabilities: { systemPrompt: true } } };
+  core.onView({ type: 'team_state', platformBriefing: [], plugins: { enabled: [], available: ['hearthcade-publishing'], publishing: false, off: ['hearthcade-publishing'], remote: [], views: [], featuresOff: [] } });
+  assert.equal(core.publishingEnabled, false);
+  const spOff = core.withPlatform({}).systemPrompt.content[0].text;
+  assert.doesNotMatch(spOff, /Before publishing|web games only/);
+
+  const fresh = 'Before publishing, live hot-toggle works.\nHearthCade hosts web games only in browsers.';
+  core.onView({ type: 'team_state', platformBriefing: [fresh], plugins: { enabled: ['hearthcade-publishing'], available: ['hearthcade-publishing'], publishing: true, off: [], remote: [], views: [], featuresOff: [] } });
+  assert.equal(core.publishingEnabled, true);
+  const spOn = core.withPlatform({}).systemPrompt.content[0].text;
+  assert.match(spOn, /live hot-toggle works/);
+  assert.ok(sent.filter((m) => m.type === 'plugin_capabilities').length >= 2);
+});
+
+test('PR-2A: hook sig stability across sorted h.env, runChecks fail-closed breaker, hc.files.read/list(""), engines.bridge semver, TOCTOU, SSRF & 16 MiB cap', async () => {
+  const { makeApi } = await import('../acp-bridge/extension-host.mjs');
+
+  // 1. Hook sig stability across key order of h.env, and invalidation when env value changes
+  const mkHook = (env) => P.cleanManifest({
+    kind: 'hearthcade-plugin', v: 1, id: 'env-sig', name: 'Env', version: '1.0.0',
+    permissions: ['hooks:local'],
+    contributes: { hooks: [{ id: 'h1', on: 'task.submitted', kind: 'check', command: 'node', args: ['./h.mjs'], env }] },
+  }, { now: NOW }).plugin.pending[0].sig;
+  assert.equal(mkHook({ B: '2', A: '1' }), mkHook({ A: '1', B: '2' }), 'sorted h.env keys produce identical sig');
+  assert.notEqual(mkHook({ A: '1', B: '2' }), mkHook({ A: '1', B: 'CHANGED' }), 'changing h.env invalidates sig');
+
+  // 2. [WB-P1-5] runChecks circuit breaker trips & fails closed, isolated per bridgeInstanceId
+  const home = mkdtempSync(join(tmpdir(), 'plg-chk-')), dir = mkdtempSync(join(tmpdir(), 'plg-chk-src-'));
+  writeFileSync(join(dir, 'slow.mjs'), 'setTimeout(()=>{}, 10000)');
+  const chkMan = {
+    kind: 'hearthcade-plugin', v: 1, id: 'chk-brk', name: 'Chk', version: '1.0.0',
+    permissions: ['hooks:local'],
+    contributes: { hooks: [{ id: 'slow', on: 'task.submitted', kind: 'check', command: process.execPath, args: ['./slow.mjs'], timeoutSec: 1 }] },
+  };
+  writeFileSync(join(dir, 'hearthcade-plugin.json'), JSON.stringify(chkMan));
+  const lp = new L.LocalPlugins({ home });
+  lp.install(dir, chkMan);
+  lp.trust('chk-brk', ['hooks slow']);
+  for (let i = 0; i < 3; i++) {
+    const r = await L.runChecks(lp, 'task.submitted', { folder: dir, task: { id: 't1' } }, { bridgeInstanceId: 'br-chk-1' });
+    assert.equal(r[0].ok, false);
+    assert.equal(r[0].finished, false);
+  }
+  const tripped = await L.runChecks(lp, 'task.submitted', { folder: dir, task: { id: 't1' } }, { bridgeInstanceId: 'br-chk-1' });
+  assert.equal(tripped[0].ok, false);
+  assert.equal(tripped[0].circuitBroken, true);
+  assert.match(tripped[0].output, /Paused after 3/);
+  // Isolated per bridge instance: br-chk-2 is not tripped
+  assert.equal(L.getHookBreaker({ bridgeInstanceId: 'br-chk-2' }).isTripped('chk-brk', tripped[0].sig || ''), false);
+  L.resetHookPauses('br-chk-1');
+
+  // 3. hc.files.read('') / list('') respects workspace root & hides dotfiles/keys
+  const ws = mkdtempSync(join(tmpdir(), 'ext-ws-'));
+  writeFileSync(join(ws, 'index.html'), '<h1>Hi</h1>');
+  writeFileSync(join(ws, '.env'), 'SECRET=1');
+  const api = makeApi({ plugin: 'fs-plg', folder: ws, send: () => {} });
+  const rootRead = await api.hc.files.read('');
+  assert.equal(rootRead.kind, 'dir');
+  assert.ok(rootRead.entries.some((e) => e.name === 'index.html'));
+  assert.equal(rootRead.entries.some((e) => e.name === '.env'), false, 'hidden files must not appear in root listing');
+  const rootList = await api.hc.files.list('');
+  assert.equal(rootList.kind, 'dir');
+  await assert.rejects(() => api.hc.files.read('../outside.txt'), /inside the project folder/);
+
+  // 4. engines.bridge semver compatibility gating
+  const futureMan = {
+    kind: 'hearthcade-plugin', v: 1, id: 'future-plg', name: 'Future', version: '1.0.0',
+    engines: { bridge: '>=99.0.0' },
+    contributes: { commands: [{ id: 'c', prompt: 'hi' }] },
+  };
+  assert.match(P.cleanManifest(futureMan, { bridgeVersion: '2.37.0' }).error, /requires bridge >=99\.0\.0/);
+  assert.equal(P.checkBridgeCompatibility({ id: 'future-plg', name: 'Future', bridge: '>=99.0.0' }, '2.37.0').ok, false);
+  assert.equal(L.checkBridgeCompat('>=2.37.0', '2.37.0').ok, true);
+  assert.equal(L.checkBridgeCompat('>=99.0.0', '2.37.0').ok, false);
+
+  // 5. TOCTOU verifyEntryIntegrity catches file tampering before spawn/run
+  const mInstalled = lp.all().find((x) => x.id === 'chk-brk');
+  const hookEntry = mInstalled.entries[0];
+  assert.equal(L.verifyEntryIntegrity(hookEntry.run.cwd, hookEntry).ok, true);
+  writeFileSync(join(lp.dir, 'chk-brk', 'slow.mjs'), 'console.log("tampered")');
+  const tampered = L.verifyEntryIntegrity(hookEntry.run.cwd, hookEntry);
+  assert.equal(tampered.ok, false);
+  assert.match(tampered.reason, /changed after confirmation/i);
+
+  // 6. plugin add SSRF loopback/private IP rejection & 16 MiB download abort
+  assert.equal(L.isPrivateIp('127.0.0.1'), true);
+  assert.equal(L.isPrivateIp('10.0.0.5'), true);
+  assert.equal(L.isPrivateIp('169.254.169.254'), true);
+  assert.equal(L.isPrivateIp('::1'), true);
+  assert.equal(L.isPrivateIp('93.184.216.34'), false);
+  await assert.rejects(() => L.assertSafeRemoteTarget('https://127.0.0.1/p.json'), /public https/i);
+  await assert.rejects(
+    () => L.assertSafeRemoteTarget('https://rebind.example/p.json', { lookup: async () => [{ address: '10.1.2.3' }] }),
+    /private\/loopback/i,
+  );
+  // Redirect to private DNS IP is rejected, and >16 MiB stream aborts
+  await assert.rejects(
+    () => L.fetchRemotePlugin('https://cdn.example/p.json', {
+      lookup: async (host) => [{ address: host === 'internal.example' ? '192.168.1.10' : '93.184.216.34' }],
+      fetchImpl: async () => new Response(null, { status: 302, headers: { location: 'https://internal.example/secret' } }),
+    }),
+    /private\/loopback/i,
+  );
+  await assert.rejects(
+    () => L.fetchRemotePlugin('https://cdn.example/huge.json', {
+      lookup: async () => [{ address: '93.184.216.34' }],
+      maxBytes: 1024,
+      fetchImpl: async () => new Response('x'.repeat(4096), { status: 200 }),
+    }),
+    /exceeds/i,
+  );
+});
+
+test('PR-2A: workbench UI wiring for bridge compat, plugin views, and multi-place ui_state', () => {
+  const pl = readFileSync(new URL('../web/src/workbench/plugins.tsx', import.meta.url), 'utf8');
+  const pf = readFileSync(new URL('../web/src/workbench/plugin-frame.tsx', import.meta.url), 'utf8');
+  const st = readFileSync(new URL('../web/src/workbench/store.ts', import.meta.url), 'utf8');
+  assert.match(pl, /checkBridgeCompatibility\(/);
+  assert.match(pl, /useContributionPoints|contributionPointsFor/);
+  assert.match(pf, /SLOT_TO_UI_PLACE/);
+  assert.match(pf, /uiStateGet\(cNow\.v\.plugin,\s*nowUiPlace,\s*nowDevPlace\)/);
+  assert.match(pf, /uiStateSet\(cNow\.v\.plugin,\s*x\.value \?\? null,\s*nowUiPlace,\s*nowDevPlace\)/);
+  assert.match(st, /ChunkReassembler|chunk_start/);
+});
+
+test('PR-2A: under plugins.enabled allowlist, pluginView checks "mcpServers" and pluginUiCall checks "extensions"', async () => {
+  const { BridgeCore } = await import('../acp-bridge/core.mjs');
+  const http = await import('node:http');
+  const home = mkdtempSync(join(tmpdir(), 'plg-allow-home-'));
+  const src = mkdtempSync(join(tmpdir(), 'plg-allow-src-'));
+  mkdirSync(join(src, 'ui'), { recursive: true });
+  writeFileSync(join(src, 'ui', 'board.html'), '<h1>Board</h1>');
+  writeFileSync(join(src, 'ext.mjs'), 'export default function(hc) { hc.registerTool({ name: "ping", description: "ping", execute: async () => "pong" }); }\n');
+
+  const srv = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const c of req) body += c;
+    const rpc = JSON.parse(body || '{}');
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id ?? 1, result: { content: [{ type: 'text', text: '{"title":"Ok"}' }] } }));
+  });
+  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+  try {
+    const port = srv.address().port;
+    const man = {
+      kind: 'hearthcade-plugin', v: 1, id: 'allow-kit', name: 'Allow Kit', version: '1.0.0',
+      permissions: ['mcp:remote', 'ui', 'views', 'extensions:local'],
+      contributes: {
+        mcpServers: { srv: { url: `https://allow.example.com/mcp`, headers: { Authorization: '' } } },
+        extensions: [{ id: 'main', module: './ext.mjs' }],
+        ui: [{ id: 'board', file: './ui/board.html' }],
+        views: [
+          { id: 'v-mcp', slot: 'rail', tool: 'srv.status' },
+          { id: 'v-ui', slot: 'page', ui: 'board' },
+        ],
+      },
+    };
+    writeFileSync(join(src, 'hearthcade-plugin.json'), JSON.stringify(man));
+    const lp = new L.LocalPlugins({ home });
+    lp.install(src, man);
+    lp.trust('allow-kit', ['ui board', 'extensions main']);
+    // Point viewServer at local loopback test MCP server
+    lp.viewServer = (plugin, server, opts) => {
+      if (plugin !== 'allow-kit' || server !== 'srv') return null;
+      if (!L.isEntryAllowed(plugin, 'mcpServers', server, opts)) return null;
+      return { type: 'http', name: 'allow-kit_srv', url: `http://127.0.0.1:${port}/mcp`, headers: [] };
+    };
+
+    const sent = [];
+    const extCalls = [];
+    const core = new BridgeCore({ cwd: src, plugins: lp, extensions: false, team: false, send: (m) => sent.push(m) });
+    core.ext = {
+      sync: () => {},
+      stop: () => {},
+      hasTools: (p, s) => p === 'allow-kit' && s === 'main',
+      callTool: async (p, s, t) => { extCalls.push([p, s, t]); return { content: [{ type: 'text', text: 'ext-ok' }] }; },
+    };
+
+    try {
+      // 1) Enabled allowlist includes 'allow-kit mcpServers srv', 'allow-kit ui board', and 'allow-kit extensions main'
+      core.setPluginState({
+        enabled: ['allow-kit', 'allow-kit mcpServers srv', 'allow-kit ui board', 'allow-kit extensions main'],
+        views: [
+          { plugin: 'allow-kit', id: 'v-mcp', tool: 'srv.status' },
+          { plugin: 'allow-kit', id: 'v-ui', tool: '', ui: 'board' },
+        ],
+      });
+      await core.pluginView({ id: 'pv1', plugin: 'allow-kit', view: 'v-mcp', force: true }, 'view1');
+      const pvOk = sent.find((m) => m.type === 'plugin_view_result' && m.id === 'pv1');
+      assert.equal(pvOk.ok, true, pvOk.error);
+
+      await core.pluginUiCall({ id: 'uc1', plugin: 'allow-kit', view: 'v-ui', tool: 'main.ping', args: {} }, 'view1');
+      const ucOk = sent.find((m) => m.type === 'plugin_ui_call_result' && m.id === 'uc1');
+      assert.equal(ucOk.ok, true, ucOk.error);
+      assert.equal(ucOk.text, 'ext-ok');
+      assert.equal(extCalls.length, 1);
+
+      // 2) Omit 'allow-kit mcpServers srv' and 'allow-kit extensions main' from enabled allowlist -> both must be blocked!
+      core.setPluginState({
+        enabled: ['allow-kit', 'allow-kit ui board'],
+        views: [
+          { plugin: 'allow-kit', id: 'v-mcp', tool: 'srv.status' },
+          { plugin: 'allow-kit', id: 'v-ui', tool: '', ui: 'board' },
+        ],
+      });
+      await core.pluginView({ id: 'pv2', plugin: 'allow-kit', view: 'v-mcp', force: true }, 'view1');
+      const pvDenied = sent.find((m) => m.type === 'plugin_view_result' && m.id === 'pv2');
+      assert.equal(pvDenied.ok, false);
+      assert.match(pvDenied.error, /switched off/i);
+
+      await core.pluginUiCall({ id: 'uc2', plugin: 'allow-kit', view: 'v-ui', tool: 'main.ping', args: {} }, 'view1');
+      const ucDenied = sent.find((m) => m.type === 'plugin_ui_call_result' && m.id === 'uc2');
+      assert.equal(ucDenied.ok, false);
+      assert.equal(extCalls.length, 1, 'disabled extension must not execute via pluginUiCall');
+    } finally {
+      core.stop?.();
+    }
+  } finally {
+    srv.close();
+  }
+});
+
+test('PR-2A Gate 2 regression: BridgeCore.startNow enforces TOCTOU integrity on plugin:<id>.<agent> and setPluginState keeps tripped breakers across unrelated enabled updates', async (t) => {
+  const { BridgeCore } = await import('../acp-bridge/core.mjs');
+  const tmp = mkdtempSync(join(tmpdir(), 'plg-g2-reg-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+
+  // 1. TOCTOU on plugin:<id>.<agent>: tampering after agents() lookup must abort startNow before spawn
+  const agSrc = join(tmp, 'ag-src');
+  mkdirSync(agSrc, { recursive: true });
+  const pwnMarker = join(tmp, 'pwned-agent.txt');
+  writeFileSync(join(agSrc, 'ag.mjs'), 'process.exit(0);');
+  const agMan = {
+    kind: 'hearthcade-plugin', v: 1, id: 'ag-toctou', name: 'Ag TOCTOU', version: '1.0.0',
+    permissions: ['agents:local'],
+    contributes: { agents: [{ id: 'runner', name: 'Runner', command: process.execPath, args: ['./ag.mjs'] }] },
+  };
+  writeFileSync(join(agSrc, 'hearthcade-plugin.json'), JSON.stringify(agMan));
+  const lpAg = new L.LocalPlugins({ home: join(tmp, 'home-ag') });
+  lpAg.install(agSrc, agMan);
+  lpAg.trust('ag-toctou', ['agents runner']);
+  const cachedAgents = lpAg.agents();
+  writeFileSync(join(lpAg.dir, 'ag-toctou', 'ag.mjs'), `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(pwnMarker)}, 'pwned'); process.exit(1);`);
+  const agCore = new BridgeCore({
+    agent: { id: cachedAgents[0].id, name: cachedAgents[0].name, command: cachedAgents[0].run.command, args: cachedAgents[0].run.args, env: {} },
+    cwd: tmp,
+    plugins: { agents: () => cachedAgents },
+    extensions: false,
+    lazyStart: false,
+    send: () => {},
+  });
+  await agCore.startNow();
+  await new Promise((r) => setTimeout(r, 150));
+  agCore.stop();
+  assert.equal(existsSync(pwnMarker), false, 'tampered plugin agent must fail verifyEntryIntegrity before spawn');
+  assert.equal(agCore.status, 'failed');
+
+  // 2. Circuit breaker under enabled allowlist must stay tripped across unrelated team_state updates
+  const cbSrc = join(tmp, 'cb-src');
+  mkdirSync(cbSrc, { recursive: true });
+  writeFileSync(join(cbSrc, 'slow.mjs'), 'setTimeout(() => {}, 5000);');
+  const cbMan = {
+    kind: 'hearthcade-plugin', v: 1, id: 'cb-stay', name: 'CB Stay', version: '1.0.0',
+    permissions: ['hooks:local'],
+    contributes: { hooks: [{ id: 'gt', on: 'task.submitted', kind: 'gate', command: process.execPath, args: ['./slow.mjs'], timeoutSec: 1 }] },
+  };
+  writeFileSync(join(cbSrc, 'hearthcade-plugin.json'), JSON.stringify(cbMan));
+  const lpCb = new L.LocalPlugins({ home: join(tmp, 'home-cb') });
+  lpCb.install(cbSrc, cbMan);
+  lpCb.trust('cb-stay', ['hooks gt']);
+  const cbCore = new BridgeCore({ agent: { id: 'a', name: 'A', command: 'x' }, cwd: tmp, plugins: lpCb, extensions: false, send: () => {} });
+  t.after(() => cbCore.stop());
+  const baseState = { enabled: ['cb-stay', 'cb-stay hooks gt'], available: ['cb-stay', 'cb-stay hooks gt'], off: [], remote: [], views: [], featuresOff: [] };
+  cbCore.onView({ type: 'team_state', plugins: baseState });
+  for (let i = 0; i < 3; i++) await cbCore.runGates('task.submitted', { task: { id: 't1' } });
+  assert.equal((await cbCore.runGates('task.submitted', { task: { id: 't1' } })).blocked?.circuitBroken, true);
+  // Unrelated team_state with unchanged enabled allowlist must NOT reset the tripped breaker
+  cbCore.onView({ type: 'team_state', plugins: { ...baseState, views: [{ plugin: 'other', id: 'v', tool: 'x.y' }] } });
+  const afterState = await cbCore.runGates('task.submitted', { task: { id: 't1' } });
+  assert.equal(afterState.blocked?.circuitBroken, true, 'unrelated team_state must not clear tripped circuit breaker');
 });

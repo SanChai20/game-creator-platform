@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const { detectTextLang, cleanTranslation, needsTranslation } = await import('../src/text-lang.ts');
@@ -149,7 +150,7 @@ test('the page gets a public handle per review, never the reviewer\'s id, and th
   const db = d1();
   db.sql.exec(`INSERT INTO reviews (project_id, user_id, rating, body, created_at, updated_at) VALUES ('g', 'u_a', 5, 'x', 1, 1)`);
   // the insert the API uses gives every review a ref and keeps it across edits
-  const api = src('src/routes/api.ts');
+  const api = readApiSources();
   const ins = api.match(/'INSERT INTO reviews \(project_id, user_id, rating, body, created_at, updated_at, ref\)[^']+'/)?.[0];
   assert.ok(ins, 'the review insert sets ref');
   const run = (body, t) => db.sql.prepare(ins.slice(1, -1)).run('g', 'u_b', 4, body, t, t);
@@ -160,7 +161,7 @@ test('the page gets a public handle per review, never the reviewer\'s id, and th
   // the translate route finds a review by its ref within the game, and only a visible one
   assert.match(api, /api\.post\('\/games\/:slug\/reviews\/:ref\/translate'/);
   assert.match(api, /FROM reviews WHERE ref = \? AND project_id = \? AND hidden = 0/);
-  assert.match(api, /ref: r\.ref \?\? null, lang: detectTextLang\(r\.body \|\| ''\)/);
+  assert.match(api, /ref: r\.ref \?\? null,\s+lang: detectTextLang\(r\.body \|\| ''\)/);
   // a deleted account takes its kept translations with it; old ones are pruned daily
   assert.match(src('src/account.ts'), /DELETE FROM review_translations WHERE user_id = \?/);
   assert.match(src('src/index.ts'), /DELETE FROM review_translations WHERE created_at < \?/);

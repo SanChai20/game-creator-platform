@@ -422,18 +422,18 @@ test('decideCheck decline guards payout_profiles by payee so declining a stale c
   assert.equal(prof(env, 'u_a').tier2_status, 'rejected');
 });
 
-test('migration 0145 abandons open company|% identity_checks so former company users are never trapped in review or polled by refreshStale', async () => {
+test('migration 0148 abandons open company|% identity_checks so former company users are never trapped in review or polled by refreshStale', async () => {
   const sql = new DatabaseSync(':memory:');
   const dir = new URL('../migrations/', import.meta.url);
   const allMigs = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
-  for (const f of allMigs.filter((x) => x < '0145_')) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  for (const f of allMigs.filter((x) => x < '0148_')) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
   sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_corp', 'corp@x.test', 'Corp', '', 'user', 'active', 0)");
   sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, submitted_at, updated_at) VALUES ('u_corp', 'Beta Corp', 'company', 'US', 'W-9', 'USD', 1, 1)");
   const old = Date.now() - 3600_000;
   sql.prepare(`INSERT INTO identity_checks (session_id, user_id, status, url, payee, created_at, updated_at) VALUES
     ('sid_co_started', 'u_corp', 'started', 'https://didit.example/s1', 'company|US|Beta Corp', ?, ?),
     ('sid_co_review', 'u_corp', 'review', 'https://didit.example/s2', 'company|US|Beta Corp', ?, ?)`).run(old - 1000, old - 1000, old, old);
-  for (const f of allMigs.filter((x) => x >= '0145_')) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  for (const f of allMigs.filter((x) => x >= '0148_')) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
 
   const stmt = (q, args = []) => ({
     bind: (...a) => stmt(q, a),

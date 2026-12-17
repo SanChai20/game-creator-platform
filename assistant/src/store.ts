@@ -68,6 +68,9 @@ export async function unlock(db: DB, userId: string, id: string): Promise<void> 
 export const day = (at = Date.now()) => new Date(at).toISOString().slice(0, 10);
 /** Each assistant has its own daily limit: the player assistant's count is kept under "p:" + the account id. */
 export const usageKey = (userId: string, role: Role = 'creator') => role === 'player' ? 'p:' + userId : userId;
+const refundedTurnsByDb = new WeakMap<object, Set<string>>();
+const MAX_REFUNDED_TURNS = 4096;
+
 /** Counts one message against the account's daily limit; false when the limit is reached (nothing counted). A limit of 0
  *  (or none sent) pauses the assistant: there is always a limit (audit R19/E13). */
 export async function spend(db: DB, userId: string, limit: number, at = Date.now()): Promise<boolean> {
@@ -75,6 +78,34 @@ export async function spend(db: DB, userId: string, limit: number, at = Date.now
   const r = await db.prepare(`INSERT INTO assistant_usage (user_id, day, messages) VALUES (?1, ?2, 1)
       ON CONFLICT(user_id, day) DO UPDATE SET messages = messages + 1 WHERE messages < ?3`).bind(userId, day(at), limit).run();
   return !!r.meta.changes;
+}
+/** Refunds one spent daily message quota unit for the given UTC day, idempotently per turnId when supplied. */
+export async function refundSpend(db: DB, userId: string, at = Date.now(), turnId?: string): Promise<boolean> {
+  const d = day(at);
+  let seen: Set<string> | undefined;
+  let token = '';
+  if (turnId) {
+    seen = refundedTurnsByDb.get(db);
+    if (!seen) {
+      seen = new Set<string>();
+      refundedTurnsByDb.set(db, seen);
+    }
+    token = `${userId}:${d}:${turnId}`;
+    if (seen.has(token)) return false;
+    if (seen.size >= MAX_REFUNDED_TURNS) {
+      const oldest = seen.values().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
+    seen.add(token);
+  }
+  try {
+    const r = await db.prepare('UPDATE assistant_usage SET messages = MAX(0, messages - 1) WHERE user_id = ? AND day = ? AND messages > 0')
+      .bind(userId, d).run();
+    return !!r.meta.changes;
+  } catch (e) {
+    if (seen && token) seen.delete(token);
+    throw e;
+  }
 }
 export async function used(db: DB, userId: string, at = Date.now()): Promise<number> {
   return (await db.prepare('SELECT messages FROM assistant_usage WHERE user_id = ? AND day = ?').bind(userId, day(at)).first<{ messages: number }>())?.messages ?? 0;

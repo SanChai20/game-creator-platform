@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const { trendStmt } = await import('../src/rankings.ts');
@@ -181,7 +182,7 @@ test('request bodies are never read past their cap', async () => {
 test('the runtime, upload and feedback routes read bodies through the cap', () => {
   const rt = readFileSync(new URL('../src/routes/rt.ts', import.meta.url), 'utf8');
   const up = readFileSync(new URL('../src/routes/upload.ts', import.meta.url), 'utf8');
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const api = readApiSources();
   assert.match(rt, /readCapped\(c\.req\.raw, RT_BODY_MAX\)/);
   assert.doesNotMatch(rt, /c\.req\.text\(\)/, 'no runtime call reads its whole body unchecked');
   assert.doesNotMatch(up, /arrayBuffer\(\)/, 'no upload reads its whole body unchecked');
@@ -206,7 +207,7 @@ test('sign-in codes are limited per account, before the code is checked', async 
   await assert.rejects(tf.answerChallenge(e, ch, good, later, async (id) => { seen.push(id); throw new Error('limited'); }), /limited/);
   assert.deepEqual(seen, ['u1']);
   assert.deepEqual(await tf.answerChallenge(e, ch, good, later, async () => {}), { ok: true, userId: 'u1', kind: 'totp' }, 'the code still works once the limit allows it');
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const api = readApiSources();
   assert.match(api, /answerChallenge\([^\n]*\(userId\) => countCodeTry\(c\.env, userId\)\)/);
   const tfs = readFileSync(new URL('../src/two-factor.ts', import.meta.url), 'utf8');
   assert.match(tfs, /rateLimit\(env, '2falogin:' \+ userId, TWO_FACTOR_CODES_PER_15_MIN, 900\)/);
@@ -214,7 +215,7 @@ test('sign-in codes are limited per account, before the code is checked', async 
 });
 
 test('public catalogue reads are answered from the edge cache', () => {
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const api = readApiSources();
   for (const route of ["api.get('/games', (c) => edgeCached(c, 30,", "api.get('/categories/:tag', (c) => edgeCached(c, 30,", "api.get('/categories', (c) => edgeCached(c, 60,", "api.get('/home', (c) => edgeCached(c, 20,"])
     assert.ok(api.includes(route), route);
   // nothing in a catalogue answer depends on who asks
@@ -262,7 +263,7 @@ test('verification waits for a browser when the platform is at its browser limit
 });
 
 test('the Top sort still works before migration 0030 has run', () => {
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const api = readApiSources();
   assert.match(api, /q\(' INDEXED BY projects_top'\)/);
   assert.match(api, /no such index\|no query solution/);
   const db = d1();

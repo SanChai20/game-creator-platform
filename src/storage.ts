@@ -5,8 +5,12 @@ import { getSettings, type Settings } from './settings';
 import { logEvent, listFiles, type FileRow } from './projects';
 import { KEEP_SMALL, MB, RUNTIME_LOADING, breakdown, budgetOf, checkChange, mb, storageHint, storageStatus, totalOf, type FileSize } from './storage-rules';
 import { now, rid } from './util';
+import { triageStorageRequestById } from './ai-triage';
 
 export { budgetOf, mb, MB } from './storage-rules';
+export function triageStorageRequest(env: Env, requestId: string) {
+  return triageStorageRequestById(env, requestId);
+}
 
 /** The storage line for tool answers: used, storage, free, and a warning from 80% used. */
 export async function storageLine(env: Env, p: Project, files?: FileSize[]) {
@@ -81,6 +85,7 @@ export const STORAGE_GUIDE = { keep_small: KEEP_SMALL, runtime_loading: RUNTIME_
 
 /** A creator asks for more storage for one game. Approved at once under the automatic limit; otherwise an admin decides. */
 export async function requestStorage(env: Env, user: User, p: Project, megabytes: unknown, reason: unknown, actor: string) {
+  if (p.status === 'removed') throw forbidden('This project is already deleted or was removed by the platform.');
   const s = await getSettings(env), b = budgetOf(p, s);
   if (!s.storage_requests_open) throw forbidden('Storage requests are turned off on this platform.', storageHint(false));
   const want = Math.round(Number(megabytes) * MB), why = String(reason ?? '').trim();
@@ -96,6 +101,7 @@ export async function requestStorage(env: Env, user: User, p: Project, megabytes
   await env.DB.prepare('INSERT INTO storage_requests (id, project_id, user_id, bytes, quota_bytes, used_bytes, reason, status, granted_bytes, note, decided_by, decided_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .bind(id, p.id, user.id, want, b.bytes, used, why.slice(0, 1000), auto ? 'approved' : 'pending', auto ? want : null, auto ? 'Approved automatically.' : null, auto ? 'auto' : null, auto ? t : null, t).run();
   if (auto) await env.DB.prepare('UPDATE projects SET storage_bytes = ? WHERE id = ?').bind(want, p.id).run();
+  else { try { await triageStorageRequestById(env, id).catch(() => null); } catch { /* best-effort */ } }
   await logEvent(env, p.id, 'storage', auto ? `Storage raised to ${mb(want)} (automatic)` : `Asked for ${mb(want)} of storage`, null, actor);
   return auto
     ? { status: 'approved', storage: mb(want), next: 'The game can hold the new amount now. Upload the files, then deploy_preview.' }
@@ -129,4 +135,18 @@ export async function decideRequest(env: Env, admin: User, id: string, approve: 
     await env.DB.prepare("UPDATE storage_requests SET status = 'denied', note = ?, decided_by = ?, decided_at = ? WHERE id = ?").bind(text, admin.id, t, id).run();
     await logEvent(env, p.id, 'storage', `Storage request denied${text ? `: ${text}` : ''}`, null, 'admin');
   }
+}
+
+/** Withdraws pending storage requests and removes staged R2 uploads when a project is deleted or purged. */
+export async function cleanupProjectStorage(env: Env, projectId: string): Promise<void> {
+  const t = now();
+  await env.DB.prepare("UPDATE storage_requests SET status = 'withdrawn', decided_at = ? WHERE project_id = ? AND status = 'pending'")
+    .bind(t, projectId).run().catch(() => {});
+  if (!env.FILES) return;
+  let cursor: string | undefined;
+  do {
+    const page = await env.FILES.list({ prefix: `ws/${projectId}/.obj/`, cursor, limit: 1000 });
+    if (page.objects.length) await env.FILES.delete(page.objects.map((o) => o.key));
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
 }

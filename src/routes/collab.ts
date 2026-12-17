@@ -10,7 +10,7 @@ import {
   setChangeStatus, setProtection, setAccess, sharedProjects, accessView, updateBranch, branchWs, targetState, stopInvites, verifyStopInvites,
 } from '../collab';
 import { AREAS, LIMITS, PRESETS, can, type Action } from '../collab-core';
-import { getVersion } from '../projects';
+import { getVersion, logEvent } from '../projects';
 import { auditList } from '../project-audit';
 import { enqueue } from '../pipeline';
 import { readSourceFile } from '../version-store';
@@ -105,7 +105,9 @@ collab.post('/projects/:id/invites', async (c) => {
 });
 collab.delete('/projects/:id/invites/:inv', async (c) => {
   const { u, p, role } = await proj(c, 'view'); await writeCap(c, u);
-  return c.json(await revokeInvite(c.env, u, role, p, c.req.param('inv')));
+  const r = await revokeInvite(c.env, u, role, p, c.req.param('inv'));
+  await logEvent(c.env, p.id, 'invite_revoked', `${u.name} revoked invitation ${c.req.param('inv')}`, null, VIA);
+  return c.json(r);
 });
 collab.post('/projects/:id/members/:uid', async (c) => {
   const { u, p, role } = await proj(c, 'view'), b = await body(c); await writeCap(c, u);
@@ -135,7 +137,11 @@ collab.post('/projects/:id/branches/:op{update|delete|resolve}', async (c) => {
   const name = String(b.name || ''), op = c.req.param('op');
   if (!name) throw bad('name is needed.');
   if (op === 'update') return c.json(await updateBranch(c.env, u, role, p, name, VIA));
-  if (op === 'resolve') return c.json(await resolveConflict(c.env, role, p, name, String(b.path || ''), b.take));
+  if (op === 'resolve') {
+    const r = await resolveConflict(c.env, role, p, name, String(b.path || ''), b.take);
+    await logEvent(c.env, p.id, 'conflict_resolved', `${u.name} resolved ${b.path} on ${name} (${b.take})`, null, VIA);
+    return c.json(r);
+  }
   return c.json(await deleteBranch(c.env, u, role, p, name, VIA));
 });
 
@@ -178,7 +184,9 @@ collab.post('/projects/:id/changes/:n/review', async (c) => {
 });
 collab.post('/projects/:id/changes/:n/reviews/:rid/dismiss', async (c) => {
   const { u, p, role } = await proj(c); await writeCap(c, u);
-  return c.json(await dismissReview(c.env, u, role, p, c.req.param('n'), c.req.param('rid')));
+  const r = await dismissReview(c.env, u, role, p, c.req.param('n'), c.req.param('rid'));
+  await logEvent(c.env, p.id, 'review_dismissed', `#${c.req.param('n')} review ${c.req.param('rid')} dismissed by ${u.name}`, null, VIA);
+  return c.json(r);
 });
 collab.post('/projects/:id/changes/:n/:op{close|reopen}', async (c) => {
   const { u, p, role } = await proj(c); await writeCap(c, u);

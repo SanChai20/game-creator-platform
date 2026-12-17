@@ -10,9 +10,10 @@
 // the game's folder: nothing here belongs in the game's files or in its repository, and the sign-in stays in
 // ~/.hearthcade/workbench.json as before. The team itself (names, roles, the lead, the board) is kept by the site.
 import { createHash } from 'node:crypto';
+import { spawnSync as nodeSpawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 
 const KEEP_SESSIONS = 40;              // an agent's sessions kept, newest first
 const KEEP_ENTRIES = 3000;             // a session's transcript entries kept (the newest)
@@ -25,6 +26,237 @@ export function hcHome(home) {
   if (home) return join(home, '.hearthcade');
   const env = String(process.env.HEARTHCADE_HOME || '').trim();
   return env || join(homedir(), '.hearthcade');
+}
+
+/** Canonicalizes a server origin string for per-account storage scoping. */
+export function normalizeServerOrigin(server) {
+  const s = String(server || '').trim();
+  if (!s) return '';
+  try { return new URL(s).origin.toLowerCase(); } catch { return s.replace(/\/+$/, '').toLowerCase(); }
+}
+
+/** Deterministic per-(serverOrigin, userId) directory key under `~/.hearthcade/accounts/`. */
+export function accountKey(serverOrigin, userId) {
+  const origin = normalizeServerOrigin(serverOrigin);
+  const uid = String(userId || '').trim();
+  if (!origin || !uid) return '';
+  return createHash('sha256').update(`${origin}\n${uid}`).digest('hex').slice(0, 24);
+}
+
+/** Root directory for a store: scoped by `(serverOrigin, userId)` when both are known, else global `hcHome(home)`. */
+export function accountDir(opts = {}) {
+  const home = typeof opts === 'string' ? opts : opts?.home;
+  const serverOrigin = typeof opts === 'object' ? (opts.serverOrigin ?? opts.server) : '';
+  const userId = typeof opts === 'object' ? opts.userId : '';
+  const key = accountKey(serverOrigin, userId);
+  return key ? join(hcHome(home), 'accounts', key) : hcHome(home);
+}
+
+/**
+ * OS keychain abstraction for auth/refresh tokens and link credentials, with explicit `0600` restricted file
+ * fallback when headless or when no OS keychain daemon is available. Injectable `backend` / `spawnSync` for tests.
+ */
+export class KeychainStore {
+  constructor(o = {}) {
+    this.service = String(o.service || 'hearthcade-workbench');
+    this.platform = o.platform || process.platform;
+    this.spawnSync = o.spawnSync || nodeSpawnSync;
+    this.env = o.env || process.env;
+    this.home = o.home;
+    this.fallbackFile = o.fallbackFile || join(accountDir(o), 'credentials.json');
+    this.backend = o.backend || null;
+    this._detected = null;
+  }
+
+  _probeNative() {
+    if (this.backend) return 'custom';
+    if (/^(1|true|yes)$/i.test(String(this.env?.HEARTHCADE_NO_KEYCHAIN || ''))) return 'file';
+    if (this.platform === 'darwin') {
+      try {
+        const r = this.spawnSync('security', ['help'], { stdio: 'ignore', timeout: 2000, windowsHide: true });
+        return r.error ? 'file' : 'darwin';
+      } catch { return 'file'; }
+    }
+    if (this.platform === 'linux') {
+      if (!this.env?.DBUS_SESSION_BUS_ADDRESS) return 'file';
+      try {
+        const r = this.spawnSync('secret-tool', ['--version'], { stdio: 'ignore', timeout: 2000, windowsHide: true });
+        return r.error ? 'file' : 'linux';
+      } catch { return 'file'; }
+    }
+    if (this.platform === 'win32') {
+      try {
+        const r = this.spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '[void][System.Reflection.Assembly]::LoadWithPartialName("System.Security")'], { stdio: 'ignore', timeout: 4000, windowsHide: true });
+        return r.error || r.status !== 0 ? 'file' : 'win32-dpapi';
+      } catch { return 'file'; }
+    }
+    return 'file';
+  }
+
+  driver() {
+    if (!this._detected) this._detected = this._probeNative();
+    return this._detected;
+  }
+
+  mode() { return this.driver() === 'file' ? 'file' : 'keychain'; }
+  get usingFallback() { return this.mode() === 'file'; }
+
+  _readFallback() {
+    try {
+      const d = JSON.parse(readFileSync(this.fallbackFile, 'utf8'));
+      return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+    } catch { return {}; }
+  }
+  _writeFallback(data) {
+    mkdirSync(dirname(this.fallbackFile), { recursive: true, mode: 0o700 });
+    const tmp = this.fallbackFile + '.' + process.pid + '.' + Math.random().toString(36).slice(2, 8) + '.tmp';
+    writeFileSync(tmp, JSON.stringify(data, null, 1), { mode: 0o600 });
+    renameSync(tmp, this.fallbackFile);
+  }
+  _dpapiFile(account) {
+    const h = createHash('sha256').update(`${this.service}\n${account}`).digest('hex').slice(0, 32);
+    return join(dirname(this.fallbackFile), 'dpapi', `${h}.bin`);
+  }
+
+  getSync(account) {
+    const acct = String(account || '');
+    if (!acct) return null;
+    const d = this.driver();
+    if (d === 'custom') {
+      try { const v = this.backend.get(this.service, acct); return typeof v === 'string' ? v : null; } catch { return null; }
+    }
+    if (d === 'darwin') {
+      try {
+        const r = this.spawnSync('security', ['find-generic-password', '-s', this.service, '-a', acct, '-w'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000 });
+        if (r.status === 0 && typeof r.stdout === 'string') return r.stdout.replace(/\r?\n$/, '');
+      } catch { /* fall through */ }
+      return this._readFallback()[acct] ?? null;
+    }
+    if (d === 'linux') {
+      try {
+        const r = this.spawnSync('secret-tool', ['lookup', 'service', this.service, 'account', acct], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 4000 });
+        if (r.status === 0 && typeof r.stdout === 'string' && r.stdout.length > 0) return r.stdout.replace(/\r?\n$/, '');
+      } catch { /* fall through */ }
+      return this._readFallback()[acct] ?? null;
+    }
+    if (d === 'win32-dpapi') {
+      const f = this._dpapiFile(acct);
+      if (existsSync(f)) {
+        try {
+          const b64 = readFileSync(f, 'utf8').trim();
+          const ps = `$b=[Convert]::FromBase64String([Console]::In.ReadToEnd().Trim());$p=[System.Security.Cryptography.ProtectedData]::Unprotect($b,$null,'CurrentUser');[Console]::Out.Write([Text.Encoding]::UTF8.GetString($p))`;
+          const r = this.spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Add-Type -AssemblyName System.Security;${ps}`], { input: b64, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 5000, windowsHide: true });
+          if (r.status === 0 && typeof r.stdout === 'string') return r.stdout;
+        } catch { /* fall through */ }
+      }
+      return this._readFallback()[acct] ?? null;
+    }
+    return this._readFallback()[acct] ?? null;
+  }
+
+  setSync(account, value) {
+    const acct = String(account || ''), val = String(value ?? '');
+    if (!acct) return false;
+    const d = this.driver();
+    if (d === 'custom') {
+      try { this.backend.set(this.service, acct, val); return true; } catch { /* fallback below */ }
+    } else if (d === 'darwin') {
+      try {
+        // Use `security -i` so secret is passed via stdin and never exposed in argv
+        const esc = (s) => JSON.stringify(String(s));
+        const cmd = `add-generic-password -U -s ${esc(this.service)} -a ${esc(acct)} -w ${esc(val)}\n`;
+        const r = this.spawnSync('security', ['-i'], { input: cmd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 4000 });
+        if (r.status === 0) return true;
+      } catch { /* fallback below */ }
+    } else if (d === 'linux') {
+      try {
+        const r = this.spawnSync('secret-tool', ['store', `--label=${this.service}`, 'service', this.service, 'account', acct], { input: val, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 4000 });
+        if (r.status === 0) return true;
+      } catch { /* fallback below */ }
+    } else if (d === 'win32-dpapi') {
+      try {
+        const ps = `$raw=[Text.Encoding]::UTF8.GetBytes([Console]::In.ReadToEnd());$c=[System.Security.Cryptography.ProtectedData]::Protect($raw,$null,'CurrentUser');[Console]::Out.Write([Convert]::ToBase64String($c))`;
+        const r = this.spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Add-Type -AssemblyName System.Security;${ps}`], { input: val, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 5000, windowsHide: true });
+        if (r.status === 0 && r.stdout.trim()) {
+          const f = this._dpapiFile(acct);
+          mkdirSync(dirname(f), { recursive: true, mode: 0o700 });
+          writeFileSync(f, r.stdout.trim(), { mode: 0o600 });
+          return true;
+        }
+      } catch { /* fallback below */ }
+    }
+    this._detected = 'file';
+    const all = this._readFallback();
+    all[acct] = val;
+    this._writeFallback(all);
+    return false;
+  }
+
+  deleteSync(account) {
+    const acct = String(account || '');
+    if (!acct) return;
+    const d = this.driver();
+    if (d === 'custom') {
+      try { this.backend.delete(this.service, acct); } catch { /* ignore */ }
+    } else if (d === 'darwin') {
+      try { this.spawnSync('security', ['delete-generic-password', '-s', this.service, '-a', acct], { stdio: 'ignore', timeout: 4000 }); } catch { /* ignore */ }
+    } else if (d === 'linux') {
+      try { this.spawnSync('secret-tool', ['clear', 'service', this.service, 'account', acct], { stdio: 'ignore', timeout: 4000 }); } catch { /* ignore */ }
+    } else if (d === 'win32-dpapi') {
+      try { unlinkSync(this._dpapiFile(acct)); } catch { /* ignore */ }
+    }
+    const all = this._readFallback();
+    if (acct in all) {
+      delete all[acct];
+      if (Object.keys(all).length) this._writeFallback(all);
+      else try { unlinkSync(this.fallbackFile); } catch { /* gone */ }
+    }
+  }
+
+  async get(account) {
+    const acct = String(account || '');
+    if (!acct) return null;
+    if (this.driver() === 'custom' && this.backend?.get) {
+      try {
+        const v = await this.backend.get(this.service, acct);
+        if (typeof v === 'string') return v;
+      } catch { /* fall through */ }
+      return this._readFallback()[acct] ?? null;
+    }
+    return this.getSync(acct);
+  }
+  async set(account, value) {
+    const acct = String(account || ''), val = String(value ?? '');
+    if (!acct) return false;
+    if (this.driver() === 'custom' && this.backend?.set) {
+      try {
+        await this.backend.set(this.service, acct, val);
+        return true;
+      } catch {
+        this._detected = 'file';
+        const all = this._readFallback();
+        all[acct] = val;
+        this._writeFallback(all);
+        return false;
+      }
+    }
+    return this.setSync(acct, val);
+  }
+  async delete(account) {
+    const acct = String(account || '');
+    if (!acct) return;
+    if (this.driver() === 'custom' && this.backend?.delete) {
+      try { await this.backend.delete(this.service, acct); } catch { /* ignore */ }
+      const all = this._readFallback();
+      if (acct in all) {
+        delete all[acct];
+        if (Object.keys(all).length) this._writeFallback(all);
+        else try { unlinkSync(this.fallbackFile); } catch { /* gone */ }
+      }
+      return;
+    }
+    this.deleteSync(acct);
+  }
 }
 
 /** Normalizes a workspace path the same way as `src/acp-team.ts` `folderKey`. */

@@ -2,7 +2,7 @@
 // seller of record for every purchase on the platform (games, gifts, build skills and creator licenses, Purchase Terms §1).
 // Stripe renders Markdown links in custom text (docs.stripe.com/payments/checkout/custom-components "Customize text"), so
 // the terms and the refund policy show as two labelled links instead of raw URLs.
-import type { Lang } from '../web/src/i18n/langs';
+import type { Lang } from './contracts/langs';
 
 type Note = {
   platform: (brand: string, op: string) => string;

@@ -12,6 +12,7 @@ import { now } from './util';
 import { moneyAlertMail } from './mail';
 import { enqueueRisk, flagSale, recordAccountCard } from './risk';
 import { verifiedSeconds } from './play-clock';
+import { buildDisputeEvidencePack } from './ai-triage';
 
 type FeeSettings = Pick<Settings, 'platform_fee_percent' | 'platform_fee_open_percent'>;
 
@@ -37,6 +38,17 @@ export function splitSkillSale(basePence: number, s: Pick<Settings, 'skill_fee_p
 }
 
 export type Item = 'game' | 'skill';
+
+/** Two-letter uppercase ISO 3166-1 alpha-2 country code (e.g. 'US', 'GB'), or null when absent or invalid. */
+export function normalizeCountry(v: unknown): string | null {
+  const c = String(v ?? '').trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(c) ? c : null;
+}
+
+/** Admin helper (Queue #6): assembles a fact-grounded dispute evidence draft from verified D1 records. */
+export function disputeEvidencePack(env: Env, item: Item, purchaseId: string) {
+  return buildDisputeEvidencePack(env, item, purchaseId);
+}
 const ITEM = {
   game: { table: 'purchases', counter: 'sales', kind: 'sale', note: 'Sale of' },
   skill: { table: 'skill_purchases', counter: 'skill_sales', kind: 'skill_sale', note: 'Skill sale of' },
@@ -110,6 +122,8 @@ export interface Sale {
   giftedBy?: string | null;
   /** what Stripe actually charged the buyer (Adaptive Pricing): evidence only */
   presentment?: { currency: string; amount: number } | null;
+  /** buyer billing country (ISO 3166-1 alpha-2, from Stripe customer_details.address.country) for tax sourcing */
+  buyerCountry?: string | null;
   /** the paid amount differs from the stored order (v7.5 §4): the sale is recorded and its earnings held for an admin */
   amountMismatch?: string | null;
 }
@@ -151,9 +165,10 @@ export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<bo
   // share is settled by hand under the cutover plan, never relabelled as pence
   const { platform, creator } = gbp ? split(base, bps) : { platform: base, creator: 0 };
   const t = now(), id = (a.item === 'skill' ? 'spur_' : 'pur_') + crypto.randomUUID().replace(/-/g, '').slice(0, 20), until = t + holdMs(s);
+  const buyerCountry = normalizeCountry(a.buyerCountry);
   const note = `${a.giftedBy && a.item !== 'skill' ? 'Gift sale of' : it.note} ${a.title}`.slice(0, 200);
-  const cols = 'id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, processing_cents, provider, provider_ref, payment_intent, status, created_at, currency, order_id, commission_bps, fee_policy, tax_cents, presentment_currency, presentment_amount';
-  const vals = [id, a.userId, a.projectId, a.ownerId, price, platform, creator, null, a.provider, a.providerRef, a.paymentIntent || null, 'paid', t, currency, a.orderId || null, bps, gbp ? (a.feePolicy || FEE_POLICY) : 'legacy', tax, a.presentment?.currency?.toLowerCase() || null, a.presentment?.amount ?? null];
+  const cols = 'id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, processing_cents, provider, provider_ref, payment_intent, status, created_at, currency, order_id, commission_bps, fee_policy, tax_cents, presentment_currency, presentment_amount, buyer_country';
+  const vals = [id, a.userId, a.projectId, a.ownerId, price, platform, creator, null, a.provider, a.providerRef, a.paymentIntent || null, 'paid', t, currency, a.orderId || null, bps, gbp ? (a.feePolicy || FEE_POLICY) : 'legacy', tax, a.presentment?.currency?.toLowerCase() || null, a.presentment?.amount ?? null, buyerCountry];
   const ev = [a.paymentIntent, a.presentment ? `presentment ${a.presentment.amount} ${a.presentment.currency}` : null].filter(Boolean).join(' ') || null;
   const hold = a.amountMismatch || (gbp && creator > 0 ? RISK_PENDING : null);
   try { await env.DB.batch([
@@ -161,14 +176,14 @@ export async function recordPurchase(env: Env, s: Settings, a: Sale): Promise<bo
     a.giftedBy && a.item !== 'skill'
       ? env.DB.prepare(`INSERT INTO purchases (${cols}, gifted_by) VALUES (${vals.map(() => '?').join(', ')}, ?)`).bind(...vals, a.giftedBy)
       : env.DB.prepare(`INSERT INTO ${it.table} (${cols}) VALUES (${vals.map(() => '?').join(', ')})`).bind(...vals),
-    ...(gbp && creator > 0 ? [env.DB.prepare('INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(a.ownerId, it.kind, creator, id, note, until, t, CURRENCY, `${it.kind}:${id}`)] : []),
+    ...(gbp && creator > 0 ? [env.DB.prepare('INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(a.ownerId, it.kind, creator, id, note, until, t, CURRENCY, `${it.kind}:${id}`, buyerCountry)] : []),
     ...(gbp && price > 0 ? journal(env, id, 'sale', [['stripe_clearing', price], ['platform_subsidy', subsidy], ['creator_payable', -creator], ['platform_commission', -platform], ['tax_payable', -tax]], { evidence: ev, at: t }) : []),
     env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ?`).bind(a.projectId),
     // the order keeps what the sale actually was (review v1 P2-02): the tax Stripe charged moves the split, so the
     // commission and creator share quoted when it opened are replaced by the ones booked
     ...(a.orderId ? [gbp
-      ? env.DB.prepare("UPDATE orders SET status = 'paid', paid_at = ?, tax_pence = ?, platform_pence = ?, creator_pence = ? WHERE id = ? AND status = 'open'").bind(t, tax, platform, creator, a.orderId)
-      : env.DB.prepare("UPDATE orders SET status = 'paid', paid_at = ? WHERE id = ? AND status = 'open'").bind(t, a.orderId)] : []),
+      ? env.DB.prepare("UPDATE orders SET status = 'paid', paid_at = ?, tax_pence = ?, platform_pence = ?, creator_pence = ?, buyer_country = COALESCE(?, buyer_country) WHERE id = ? AND status = 'open'").bind(t, tax, platform, creator, buyerCountry, a.orderId)
+      : env.DB.prepare("UPDATE orders SET status = 'paid', paid_at = ?, buyer_country = COALESCE(?, buyer_country) WHERE id = ? AND status = 'open'").bind(t, buyerCountry, a.orderId)] : []),
     // Held in the same transaction as the sale (audit R14/E06): an amount that differs from the order is held for an
     // admin, and every other sale with a creator share waits until its risk check has run, so a check that fails half
     // way never leaves the earnings payable unchecked.
@@ -236,7 +251,7 @@ export async function setProcessingFee(env: Env, item: Item, purchaseId: string,
   return !!upd.meta.changes;
 }
 
-type SaleRow = { id: string; user_id: string; owner_id: string; project_id: string; price_cents: number; fee_cents: number; net_cents: number; tax_cents: number; refunded_cents: number; currency: string; status: string; presentment_currency?: string | null; presentment_amount?: number | null; provider?: string | null };
+type SaleRow = { id: string; user_id: string; owner_id: string; project_id: string; price_cents: number; fee_cents: number; net_cents: number; tax_cents: number; refunded_cents: number; currency: string; status: string; presentment_currency?: string | null; presentment_amount?: number | null; provider?: string | null; buyer_country?: string | null };
 
 /** What a cumulative refund of `refunded` (of the order's own amount) takes back from each side of the original split. */
 function refundParts(p: SaleRow, refunded: number) {
@@ -309,10 +324,10 @@ async function reverseOnce(env: Env, item: Item, where: { paymentIntent?: string
     // once paid out, it is carried as an offset against future earnings (the balance goes below zero)
     // in the currency the share was credited in (daily payment check: a sale from before the GBP switch is never taken
     // back as pence); a share credited in more than one currency is left for an admin rather than summed across them
-    env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
-        SELECT ?1, ?2, -SUM(amount_cents), ?3, ?4, MAX(MAX(available_at), ?5), ?5, COALESCE(MIN(currency), ?6), ?8 FROM creator_ledger WHERE ref = ?3
+    env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country)
+        SELECT ?1, ?2, -SUM(amount_cents), ?3, ?4, MAX(MAX(available_at), ?5), ?5, COALESCE(MIN(currency), ?6), ?8, COALESCE(MIN(buyer_country), ?9) FROM creator_ledger WHERE ref = ?3
         HAVING SUM(amount_cents) > 0 AND COUNT(DISTINCT COALESCE(currency, ?6)) = 1 AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ?3 AND refund_token = ?7)`)
-      .bind(p.owner_id, kind, p.id, status === 'refunded' ? 'Refunded sale' : 'Disputed sale (chargeback)', t, CURRENCY, tok, `${ev}:${p.id}`),
+      .bind(p.owner_id, kind, p.id, status === 'refunded' ? 'Refunded sale' : 'Disputed sale (chargeback)', t, CURRENCY, tok, `${ev}:${p.id}`, normalizeCountry(p.buyer_country)),
     // a dispute only holds: the money it takes from Stripe's balance moves stripe_clearing when Stripe withdraws it
     // (disputeFunds), so the hold is booked against dispute_suspense (risk review v1, P0-02: an inquiry, which never
     // withdraws anything, and a £2 chargeback on a £10 sale took the whole £10 out of clearing)
@@ -352,10 +367,10 @@ async function refundDisputed(env: Env, item: Item, p: SaleRow & { dispute_ref?:
     ...(susp > 0 ? journal(env, p.id, `dispute_refunded:${p.dispute_ref}:${tok}`, [['dispute_suspense', susp], ['stripe_clearing', -susp]], { guard, at: t }) : []),
     ...(item === 'game' ? [endAccessStmt(env, p, t, tok)] : []),
     // anything still credited for the sale (there should be nothing) is taken back as for any full refund
-    env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
-        SELECT ?1, 'refund', -SUM(amount_cents), ?2, 'Refunded sale', MAX(MAX(available_at), ?3), ?3, COALESCE(MIN(currency), ?4), ?6 FROM creator_ledger WHERE ref = ?2
+    env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country)
+        SELECT ?1, 'refund', -SUM(amount_cents), ?2, 'Refunded sale', MAX(MAX(available_at), ?3), ?3, COALESCE(MIN(currency), ?4), ?6, COALESCE(MIN(buyer_country), ?7) FROM creator_ledger WHERE ref = ?2
         HAVING SUM(amount_cents) > 0 AND COUNT(DISTINCT COALESCE(currency, ?4)) = 1 AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ?2 AND refund_token = ?5)`)
-      .bind(p.owner_id, p.id, t, CURRENCY, tok, `refund:${tok}:${p.id}`),
+      .bind(p.owner_id, p.id, t, CURRENCY, tok, `refund:${tok}:${p.id}`, normalizeCountry(p.buyer_country)),
     env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok),
     env.DB.prepare("UPDATE refund_requests SET status = 'refunded', decided_at = COALESCE(decided_at, ?), decided_by = COALESCE(decided_by, 'payment') WHERE purchase_id = ? AND status IN ('pending', 'refunding') AND EXISTS (SELECT 1 FROM purchases WHERE id = ? AND refund_token = ?)").bind(t, p.id, p.id, tok),
     env.DB.prepare(`UPDATE orders SET status = 'refunded' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok),
@@ -418,9 +433,9 @@ export async function restoreRefund(env: Env, purchaseId: string): Promise<boole
     const guard = { sql: `EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`, args: [p.id, tok] };
     const [upd] = await env.DB.batch([
       env.DB.prepare(`UPDATE ${it.table} SET status = 'paid', refunded_at = NULL, refunded_cents = ?, refund_token = ?, dispute_open_at = ? WHERE id = ? AND status = 'refunded' AND refund_token = ?`).bind(prior, tok, disputeHeld ? t : null, p.id, old),
-      env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
-          SELECT user_id, 'refund_failed', -amount_cents, ref, 'Refund failed, sale restored', MAX(available_at, ?1), ?1, currency, ?2 FROM creator_ledger WHERE event_key = ?3 AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ?4 AND refund_token = ?5)`)
-        .bind(t, `refund_failed:${old}:${p.id}`, `refund:${old}:${p.id}`, p.id, tok),
+      env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country)
+          SELECT user_id, 'refund_failed', -amount_cents, ref, 'Refund failed, sale restored', MAX(available_at, ?1), ?1, currency, ?2, COALESCE(buyer_country, ?6) FROM creator_ledger WHERE event_key = ?3 AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ?4 AND refund_token = ?5)`)
+        .bind(t, `refund_failed:${old}:${p.id}`, `refund:${old}:${p.id}`, p.id, tok, normalizeCountry(p.buyer_country)),
       ...journal(env, p.id, `refund_failed:${old}`, lines.map((l) => [l.account, -l.amount] as JournalLine), { guard, at: t }),
       ...(moved.length ? journal(env, p.id, `dispute_refund_failed:${old}`, moved.map((l) => [l.account, -l.amount] as JournalLine), { guard, at: t }) : []),
       env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok),
@@ -492,15 +507,15 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
     late
       ? env.DB.prepare(`UPDATE ${it.table} SET status = ?, refunded_at = NULL, dispute_open_at = NULL, refund_token = ? WHERE id = ? AND status = 'dispute_lost' AND dispute_ref = ? AND COALESCE(refunded_cents, 0) = ?`).bind(again ? 'won_duplicate' : 'paid', tok, p.id, dref, is)
       : env.DB.prepare(`UPDATE ${it.table} SET dispute_open_at = NULL, refund_token = ? WHERE id = ? AND status = 'paid' AND dispute_open_at IS NOT NULL AND dispute_ref = ? AND COALESCE(refunded_cents, 0) = ?`).bind(tok, p.id, dref, is),
-    env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?1, 'dispute_won', -SUM(amount_cents), ?2, 'Dispute won, sale restored', MAX(MAX(available_at), ?3), ?3, MIN(currency), ?5 FROM creator_ledger WHERE event_key IN (?4, ?7) AND EXISTS (SELECT 1 FROM " + it.table + " WHERE id = ?2 AND refund_token = ?6) HAVING COUNT(*) > 0 AND SUM(amount_cents) != 0").bind(p.owner_id, p.id, t, `dispute:${dref}:${p.id}`, `dispute_won:${dref}:${p.id}`, tok, `dispute_lost:${dref}:${p.id}`),
+    env.DB.prepare("INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country) SELECT ?1, 'dispute_won', -SUM(amount_cents), ?2, 'Dispute won, sale restored', MAX(MAX(available_at), ?3), ?3, MIN(currency), ?5, COALESCE(MIN(buyer_country), ?8) FROM creator_ledger WHERE event_key IN (?4, ?7) AND EXISTS (SELECT 1 FROM " + it.table + " WHERE id = ?2 AND refund_token = ?6) HAVING COUNT(*) > 0 AND SUM(amount_cents) != 0").bind(p.owner_id, p.id, t, `dispute:${dref}:${p.id}`, `dispute_won:${dref}:${p.id}`, tok, `dispute_lost:${dref}:${p.id}`, normalizeCountry(p.buyer_country)),
     ...journal(env, p.id, `dispute_won:${dref}`, wonLines, { guard, at: t }),
     // both ways (daily payment check, low item): a partial refund made before the dispute that failed while it was open
     // lowers the total again, and its share comes back with the win
     // in the sale's own currency (risk review v1, P1-09): a legacy USD sale refunded in part while disputed keeps only
     // the unrefunded part of its share, as partialRefund does outside a dispute
-    ...(dc !== 0 ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
-        SELECT ?, ?, ?, ?, ?, MAX(COALESCE((SELECT MAX(available_at) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), 0), ?), ?, ?, ? WHERE ${guard.sql}`)
-      .bind(p.owner_id, dc > 0 ? 'partial_refund' : 'refund_failed', -dc, p.id, dc > 0 ? 'Partly refunded sale' : 'Refund failed, share restored', p.id, t, t, cur, `partial_refund:${is}:${dref}:${p.id}`, ...guard.args)] : []),
+    ...(dc !== 0 ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country)
+        SELECT ?, ?, ?, ?, ?, MAX(COALESCE((SELECT MAX(available_at) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), 0), ?), ?, ?, ?, COALESCE(?, (SELECT MIN(buyer_country) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS}))) WHERE ${guard.sql}`)
+      .bind(p.owner_id, dc > 0 ? 'partial_refund' : 'refund_failed', -dc, p.id, dc > 0 ? 'Partly refunded sale' : 'Refund failed, share restored', p.id, t, t, cur, `partial_refund:${is}:${dref}:${p.id}`, normalizeCountry(p.buyer_country), p.id, ...guard.args)] : []),
     ...(gbpSale && is !== was ? journal(env, p.id, `partial_refund:${is}:${dref}`, [['creator_payable', dc], ['platform_commission', dp], ['tax_payable', dt], ['platform_subsidy', -ds], ['stripe_clearing', -(dc + dp + dt - ds)]], { guard, at: t }) : []),
     ...(late && !again ? [env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)] : []),
     env.DB.prepare(`UPDATE orders SET status = CASE WHEN ? > 0 THEN 'partially_refunded' ELSE 'paid' END WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(is, p.id, tok),
@@ -570,10 +585,10 @@ async function disputeLostOnce(env: Env, paymentIntent: string, disputeId?: stri
       ...(lines.length ? journal(env, p.id, `dispute_lost:${dref}`, lines, { guard, at: t }) : []),
       ...(lines.length && !booked && lost > 0 ? journal(env, p.id, `dispute_funds:${dref}:final`, [['dispute_suspense', lost], ['stripe_clearing', -lost]], { guard, at: t, evidence: `no balance transaction reported for dispute ${dref}` }) : []),
       ...(fx !== 0 ? journal(env, p.id, `dispute_fx:${dref}`, [['dispute_suspense', fx], ['provider_expense', -fx]], { guard, at: t }) : []),
-      ...(keep.creator > 0 && p.currency === CURRENCY && dref ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) SELECT ?, 'dispute_lost', ?, ?, ?, MAX(COALESCE((SELECT MAX(available_at) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), 0), ?), ?, ?, ? WHERE ${guard.sql}`)
-        .bind(p.owner_id, keep.creator, p.id, 'Partial chargeback: the undisputed part of the sale', p.id, t, t, CURRENCY, `dispute_lost:${dref}:${p.id}`, ...guard.args)] : []),
-      ...(keepAccess ? [env.DB.prepare(`INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at, currency)
-          SELECT ?, ?, ?, ?, 0, 0, 0, 'chargeback_kept', ?, 'paid', ?, ? WHERE ${guard.sql}`).bind(keptId, p.user_id, p.project_id, p.owner_id, `kept:${p.id}`, t, CURRENCY, ...guard.args)]
+      ...(keep.creator > 0 && p.currency === CURRENCY && dref ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country) SELECT ?, 'dispute_lost', ?, ?, ?, MAX(COALESCE((SELECT MAX(available_at) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), 0), ?), ?, ?, ?, COALESCE(?, (SELECT MIN(buyer_country) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS}))) WHERE ${guard.sql}`)
+        .bind(p.owner_id, keep.creator, p.id, 'Partial chargeback: the undisputed part of the sale', p.id, t, t, CURRENCY, `dispute_lost:${dref}:${p.id}`, normalizeCountry(p.buyer_country), p.id, ...guard.args)] : []),
+      ...(keepAccess ? [env.DB.prepare(`INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at, currency, buyer_country)
+          SELECT ?, ?, ?, ?, 0, 0, 0, 'chargeback_kept', ?, 'paid', ?, ?, ? WHERE ${guard.sql}`).bind(keptId, p.user_id, p.project_id, p.owner_id, `kept:${p.id}`, t, CURRENCY, normalizeCountry(p.buyer_country), ...guard.args)]
         : item === 'game' ? [endAccessStmt(env, p, t, tok)] : []),
       env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok),
       env.DB.prepare(`UPDATE orders SET status = 'dispute_lost' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok),
@@ -669,6 +684,11 @@ export async function applyDispute(env: Env, d: StripeDispute): Promise<string> 
   if (Number.isFinite(d.amount)) await env.DB.prepare(`UPDATE ${ITEM[sale.item].table} SET dispute_amount = ? WHERE id = ?`).bind(Math.round(d.amount!), sale.id).run();
   // the dispute's reason, for the risk model: only `fraudulent` disputes count as fraud (src/risk.ts)
   if (d.reason) await env.DB.prepare(`UPDATE ${ITEM[sale.item].table} SET dispute_reason = ? WHERE id = ?`).bind(String(d.reason).slice(0, 40), sale.id).run();
+  const rawDue = d.evidence_details?.due_by;
+  if (typeof rawDue === 'number' && Number.isFinite(rawDue) && rawDue > 0) {
+    const dueMs = rawDue > 1e12 ? Math.round(rawDue) : Math.round(rawDue * 1000);
+    await env.DB.prepare(`UPDATE ${ITEM[sale.item].table} SET dispute_due_by = ? WHERE id = ?`).bind(dueMs, sale.id).run().catch(() => {});
+  }
   await enqueueRisk(env, (await env.DB.prepare(`SELECT owner_id FROM ${ITEM[sale.item].table} WHERE id = ?`).bind(sale.id).first<{ owner_id: string }>())?.owner_id, 'dispute');
   // what the dispute has taken from the balance and not given back (in the balance currency)
   const withdrawn = -(d.balance_transactions || []).reduce((a, b) => a + (Number(b?.amount) || 0), 0);
@@ -1094,10 +1114,10 @@ async function partialOnce(env: Env, paymentIntent: string, refundedCents: numbe
         : env.DB.prepare(`UPDATE ${it.table} SET refunded_cents = ?, refund_token = ? WHERE id = ? AND refunded_cents = ? AND status = 'paid' AND dispute_open_at IS NULL`).bind(want, tok, p.id, p.refunded_cents || 0),
       // in the currency the share was credited in (external review 2026-12-13): a sale from before the GBP switch is
       // reduced in its own currency, as its full refund already was, never left at its whole share
-      ...(dc !== 0 ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
-          SELECT ?, ?, ?, ?, ?, MAX(COALESCE((SELECT MAX(available_at) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), 0), ?), ?, COALESCE((SELECT MIN(currency) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), ?), ? WHERE ${guard.sql}
+      ...(dc !== 0 ? [env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country)
+          SELECT ?, ?, ?, ?, ?, MAX(COALESCE((SELECT MAX(available_at) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), 0), ?), ?, COALESCE((SELECT MIN(currency) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})), ?), ?, COALESCE(?, (SELECT MIN(buyer_country) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS}))) WHERE ${guard.sql}
           AND (SELECT COUNT(DISTINCT currency) FROM creator_ledger WHERE ref = ? AND kind IN (${SHARE_KINDS})) = 1`)
-        .bind(p.owner_id, back ? 'refund_failed' : 'partial_refund', -dc, p.id, back ? 'Refund failed, share restored' : 'Partly refunded sale', p.id, t, t, p.id, String(p.currency || CURRENCY).toLowerCase(), `partial_refund:${key}:${p.id}`, ...guard.args, p.id)] : []),
+        .bind(p.owner_id, back ? 'refund_failed' : 'partial_refund', -dc, p.id, back ? 'Refund failed, share restored' : 'Partly refunded sale', p.id, t, t, p.id, String(p.currency || CURRENCY).toLowerCase(), `partial_refund:${key}:${p.id}`, normalizeCountry(p.buyer_country), p.id, ...guard.args, p.id)] : []),
       ...(p.currency === CURRENCY ? journal(env, p.id, `partial_refund:${key}`, [['creator_payable', dc], ['platform_commission', dp], ['tax_payable', dt], ['platform_subsidy', -ds], ['stripe_clearing', -(dc + dp + dt - ds)]], { guard, at: t }) : []),
       ...(lost ? [] : [env.DB.prepare(`UPDATE orders SET status = 'partially_refunded' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok)]),
     ]);

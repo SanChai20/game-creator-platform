@@ -89,7 +89,8 @@ async function cookieOf(env: Env, origin: string, userId: string, ip: string, fr
   const old = fresh ? null : await env.DB.prepare('SELECT cookie, at FROM paytest_sessions WHERE user_id = ? AND ip = ?').bind(userId, ip).first<{ cookie: string; at: number }>();
   if (old && old.at > now() - 4 * 60000) return old.cookie;
   const req = new Request(origin + '/t/session', { headers: { 'cf-connecting-ip': ip, 'user-agent': 'paytest' } });
-  const cookie = (await createSession(env, req, userId)).split(';')[0]!;
+  const hasTotp = !!(await env.DB.prepare('SELECT 1 FROM users WHERE id = ? AND totp_enabled_at IS NOT NULL').bind(userId).first());
+  const cookie = (await createSession(env, req, userId, 'email', hasTotp)).split(';')[0]!;
   await env.DB.prepare('INSERT INTO paytest_sessions (user_id, ip, cookie, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(user_id, ip) DO UPDATE SET cookie = ?3, at = ?4').bind(userId, ip, cookie, now()).run();
   return cookie;
 }
@@ -264,6 +265,7 @@ function faultyWise(env: Env, plan: Record<string, string>, log: string[], hooks
       const q = await real.quote(a);
       return f.startsWith('lower:') ? { ...q, targetAmount: Math.floor(q.targetAmount * (100 - Number(f.slice(6))) / 100) } : q;
     },
+    ...(real.getQuote ? { getQuote: (id) => real.getQuote!(id) } : {}),
     requirements: (q, c) => real.requirements(q, c),
     async createRecipient(a) {
       const f = take('createRecipient'), r = await real.createRecipient(a);
@@ -459,7 +461,7 @@ async function envReport(env: Env) {
     variables_set: Object.fromEntries(names.map((n) => [n, !!e[n]])),
     origins: { play: env.PUBLIC_ORIGIN, creator: env.CREATOR_ORIGIN, admin: env.ADMIN_ORIGIN },
     settings: { payouts_enabled: s.payouts_enabled, paid_games_enabled: s.paid_games_enabled, earnings_hold_days: s.earnings_hold_days, platform_fee_percent: s.platform_fee_percent, payout_min_cents: s.payout_min_cents, dispute_fee_cents: s.dispute_fee_cents },
-    crons: ['* * * * *', '*/10 * * * *', '17 3 * * *'], jobs_on_demand: Object.keys(JOBS),
+    crons: ['* * * * *', '*/10 * * * *', '4,14,24,34,44,54 * * * *', '7,17,27,37,47,57 * * * *', '17 3 * * *'], jobs_on_demand: Object.keys(JOBS),
   };
 }
 

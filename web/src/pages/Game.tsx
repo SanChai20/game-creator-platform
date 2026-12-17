@@ -37,6 +37,7 @@ import { ClipSaveDialog, ClipsSection } from '../clip-ui';
 import { ClipRings } from '../clip-uploads';
 import { LevelsSection } from '../level-ui';
 import type { ClipTake } from '../player';
+import { canReviewPaidGame, effectivePayPence } from '../../../src/contracts/commerce.ts';
 
 export { Stage } from '../player';
 
@@ -448,7 +449,14 @@ export function Game({ slug }: { slug: string }) {
 
   const totalRatings = data.rating_dist.reduce((a: number, b: number) => a + b, 0);
   const posPct = totalRatings ? Math.round(((data.rating_dist[3] + data.rating_dist[4]) / totalRatings) * 100) : null;
-  const canReview = data.can_review ?? (!!user && !data.is_owner && (data.purchased ?? true) && (data.played || !config.settings.review_requires_play));
+  const canReview = data.can_review ?? canReviewPaidGame({
+    signedIn: !!user,
+    isOwner: !!data.is_owner,
+    priceCents: g.price_cents,
+    purchased: data.purchased ?? g.price_cents <= 0,
+    played: !!data.played,
+    reviewRequiresPlay: !!config.settings.review_requires_play,
+  });
 
   const meta = data.meta as GameMeta | null | undefined, listings = offeredListings(g.lang || 'en', Object.keys(g.listing_i18n || {}), null) as Lang[];
   const title = local(g, 'title'), tagline = blurb({ title, tagline: local(g, 'tagline') }), description = local(g, 'description'), controls = local(g, 'controls');
@@ -458,7 +466,9 @@ export function Game({ slug }: { slug: string }) {
   const toStage = (c = true) => { wantCont.current = c; play(); document.querySelector('.stage')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); };
   const canGift = !!user && !!data.gift && !data.is_owner && !!config.payments;
   const offer = data.bundle_offer as { title: string; slug: string; percent_off: number; price_cents: number } | null;
-  const payCents = Math.min(g.price_cents, coupon ? coupon.price_cents : Infinity, offer ? offer.price_cents : Infinity);
+  const payCents = coupon
+    ? effectivePayPence(g.price_cents, coupon.price_cents, offer?.price_cents)
+    : (data.pay_cents ?? effectivePayPence(g.price_cents, null, offer?.price_cents));
   // a paid game is for sale while its creator is active and not barred
   const canBuy = !!config.payments && data.for_sale !== false;
   const sale = saleOn(g);

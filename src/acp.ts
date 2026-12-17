@@ -21,8 +21,8 @@ import { AppError, bad, notFound, type Env, type User } from './env';
 import { clientNet, loginIdOf, rateLimit, requireUser, userById, type AppVariables } from './auth';
 import { requireConfirmed } from './mfa';
 import { dropGrantLinks } from './grant-links';
-import { linkFits, revokeAccountAccess, revokeLicensedAccess, workbenchProjects } from './acp-control';
-export { revokeAccountAccess, revokeLicensedAccess, workbenchProjects };
+import { linkFits, linkIncludesProject, revokeAccountAccess, revokeAcpMemberProject, revokeLicensedAccess, workbenchProjects } from './acp-control';
+export { revokeAccountAccess, revokeAcpMemberProject, revokeLicensedAccess, workbenchProjects };
 import { withLicense } from './license';
 import { getSettings } from './settings';
 import { b64u, now, sha256, token } from './util';
@@ -32,8 +32,9 @@ import BRIDGE_PKG from '../acp-bridge/package.json';
 import REGISTRY_SNAPSHOT from '../acp-bridge/registry.json';
 import { BUILTIN_PLUGINS } from './acp-builtin-plugins';
 import { TOOLS } from './mcp/tools';
+import { AREAS, parsePerms } from './collab-core';
 import * as Team from './acp-team';
-import { KeyedLock, TeamStore } from './acp-store';
+import { createAcpStore, KeyedLock, PENDING_UPLOAD_TTL_MS, TeamStore, type AcpConnState, type AcpStorageLike, type AcpStore, type PendingUpload } from './acp-store';
 import * as Tpl from './acp-templates';
 import * as Recruit from './acp-recruit';
 import * as Plg from './acp-plugins';
@@ -52,7 +53,14 @@ const PAIR_TTL_S = 900, PAIR_INTERVAL_S = 3, LINK_TTL_DAYS = 90;
 // holds no place either, and is let go when room is needed.
 const MAX_VIEWS = 24, MAX_AGENTS = 24, MAX_STARTERS = 12, STALE_MS = 90_000;
 const MAX_VIEW_MSG = 16 * 1024 * 1024, MAX_BRIDGE_MSG = 32 * 1024 * 1024;
+export const MAX_CHUNK_BYTES = 512 * 1024;
+export const MAX_BUFFERED_AMOUNT = 2 * 1024 * 1024;
+export const UI_STATE_PLACES = ['panel', 'modal', 'drawer', 'tab'] as const;
+const MAX_OUT_QUEUE_BYTES = 32 * 1024 * 1024, MAX_OUT_QUEUE_FRAMES = 1024;
+const MAX_CHUNKS_INFLIGHT = 8, CHUNK_IDLE_TTL_MS = 60_000;
 const ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
+const utf8 = new TextEncoder();
+const utf8Bytes = (s: string) => utf8.encode(s).byteLength;
 
 type App = { Bindings: Env; Variables: AppVariables };
 type LinkRow = { id: string; user_id: string; host: string; os: string | null; project_ids: string | null; created_at: number; last_used_at: number | null; expires_at: number; revoked_at: number | null };
@@ -380,7 +388,7 @@ export function acpMachine(exchange: TokenExchange) {
     const secret = 'hcw_' + token(32), linkId = 'acl_' + token(12);
     await c.env.DB.prepare('INSERT INTO acp_links (id, user_id, secret_hash, host, os, project_ids, created_at, last_used_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .bind(linkId, user.id, await sha256(secret), row.host, row.os, row.project_ids, t, t, t + LINK_TTL_DAYS * 86400_000).run();
-    return c.json({ link: linkId, secret, user: user.name, email: user.email }, 200, noStore);
+    return c.json({ link: linkId, secret, user_id: user.id, user: user.name, email: user.email }, 200, noStore);
   });
 
   // 3. A bridge starts: it gets the relay address and an MCP grant of its own for the account.
@@ -417,7 +425,7 @@ export function acpMachine(exchange: TokenExchange) {
       // a starter only starts agents (each asks for its own access when it starts), so it gets no access of its own
       const [cl] = await c.env.DB.batch([claim('Workbench'), c.env.DB.prepare('UPDATE acp_links SET last_used_at = ?, host = ? WHERE id = ?').bind(now(), host, link.id)]);
       if (!cl?.meta.changes) throw inUse();
-      return c.json({ ws: `${origin.replace(/^http/, 'ws')}/acp/v1/ws?bridge=${encodeURIComponent(bridgeId)}`, workbench: `${creatorOrigin}/console/workbench`, user: user.name, email: user.email, starter: true }, 200, noStore);
+      return c.json({ ws: `${origin.replace(/^http/, 'ws')}/acp/v1/ws?bridge=${encodeURIComponent(bridgeId)}`, workbench: `${creatorOrigin}/console/workbench`, user_id: user.id, user: user.name, email: user.email, starter: true }, 200, noStore);
     }
     const reg = await beginGrantIssue(c.env, { userId: user.id, bridgeId });
     const cl = await claim(agent, reg).run();
@@ -473,6 +481,7 @@ export function acpMachine(exchange: TokenExchange) {
     return c.json({
       ws: `${wsOrigin}/acp/v1/ws?bridge=${encodeURIComponent(bridgeId)}`,
       workbench: `${creatorOrigin}/console/workbench`,
+      user_id: user.id,
       user: user.name,
       email: user.email,
       scope: allowed === null ? 'all projects' : allowed.length === 1 ? allowed[0].title : `${allowed.length} projects`,
@@ -628,7 +637,70 @@ export const acpCleanupStmts = (env: Env, t: number) => [
 ];
 
 // ----- the relay ---------------------------------------------------------------------------------------------------------
-type Tag = { kind: 'view' | 'bridge'; id: string; uid: string; link?: string; login?: string; starter?: boolean; accepted?: boolean; boundCwd?: string; boundAgentId?: string; meta?: Record<string, unknown> | null; at: number; seen?: number; caps?: string[]; plugins?: { id: string; entries: string[] }[] };
+type Tag = {
+  connId?: string;
+  role?: 'view' | 'bridge';
+  kind: 'view' | 'bridge';
+  id: string;
+  uid: string;
+  projectId?: string;
+  bridgeId?: string;
+  link?: string;
+  login?: string;
+  starter?: boolean;
+  accepted?: boolean;
+  at: number;
+  seen?: number;
+  seq?: number;
+  capsHash?: string;
+  // Optional legacy mock fields (never written by AcpHub.saveAttachment)
+  boundCwd?: string;
+  boundAgentId?: string;
+  meta?: Record<string, unknown> | null;
+  caps?: string[];
+  plugins?: { id: string; entries: string[] }[];
+};
+function shortHash(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(16).padStart(8, '0');
+}
+function splitFrames(data: string): string[] {
+  const totalBytes = utf8Bytes(data);
+  if (totalBytes <= MAX_CHUNK_BYTES) return [data];
+  const chunkId = 'chk_' + token(8);
+  const partFrames: string[] = [];
+  const targetChars = Math.max(1024, Math.floor(MAX_CHUNK_BYTES * 0.7));
+  let offset = 0;
+  while (offset < data.length) {
+    let end = Math.min(data.length, offset + targetChars);
+    if (end < data.length) {
+      const code = data.charCodeAt(end - 1);
+      if (code >= 0xd800 && code <= 0xdbff) end--;
+      if (end <= offset) end = Math.min(data.length, offset + 2);
+    }
+    const index = partFrames.length;
+    let frame = JSON.stringify({ type: 'chunk_part', chunkId, index, data: data.slice(offset, end) });
+    let frameBytes = utf8Bytes(frame);
+    while (frameBytes > MAX_CHUNK_BYTES && end > offset + 1) {
+      const shrink = Math.max(1, Math.floor((end - offset) * (MAX_CHUNK_BYTES / frameBytes) * 0.9));
+      end = offset + Math.min(shrink, end - offset - 1);
+      if (end < data.length) {
+        const code = data.charCodeAt(end - 1);
+        if (code >= 0xd800 && code <= 0xdbff && end > offset + 1) end--;
+      }
+      frame = JSON.stringify({ type: 'chunk_part', chunkId, index, data: data.slice(offset, end) });
+      frameBytes = utf8Bytes(frame);
+    }
+    partFrames.push(frame);
+    offset = end;
+  }
+  return [
+    JSON.stringify({ type: 'chunk_start', chunkId, totalChunks: partFrames.length, totalBytes }),
+    ...partFrames,
+    JSON.stringify({ type: 'chunk_end', chunkId }),
+  ];
+}
 /** What a page may send to an agent's bridge. Everything else from a page (a task, a team's state) is the hub's to send. */
 const VIEW_TO_BRIDGE = new Set(['hello', 'transcript_since', 'rpc', 'cancel', 'answer', 'restart', 'launch', 'quit', 'focus_session', 'read_file', 'mcp', 'plugin_view', 'plugin_command', 'dev_mode', 'bundle_confirm', 'bundle_decline', 'plugin_promote', 'plugin_ui', 'plugin_ui_call']);
 /** What a bridge may send to the pages (strict allowlist; never control-plane types like plugins, plugin_reply, templates, welcome, or error). */
@@ -663,8 +735,132 @@ export class AcpHub extends DurableObject<Env> {
       ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
     }
   }
+  private store: AcpStore = createAcpStore(this.ctx.storage as unknown as AcpStorageLike);
+  private connState = new Map<string, AcpConnState>();
+  private connHydrated = new Set<string>();
+  private outQueues = new Map<WebSocket, { frames: string[]; bytes: number; draining: boolean }>();
+  private chunkAssemblies = new WeakMap<WebSocket, Map<string, { totalChunks: number; totalBytes: number; parts: string[]; nextIndex: number; receivedBytes: number; updatedAt: number }>>();
+
+  private connKeyOf(t: Pick<Tag, 'connId' | 'kind' | 'id'>): string {
+    return t.connId || `${t.kind}:${t.id}`;
+  }
+  private readTag(ws: WebSocket): Tag | null {
+    const raw = ws.deserializeAttachment() as Tag | null;
+    if (!raw || !raw.kind) return null;
+    const k = this.connKeyOf(raw);
+    const st = this.connState.get(k);
+    const meta = raw.meta ?? st?.meta ?? null;
+    const caps = raw.caps ?? st?.caps;
+    const boundCwd = raw.boundCwd ?? st?.boundCwd;
+    const boundAgentId = raw.boundAgentId ?? st?.boundAgentId;
+    const plugins = raw.plugins ?? st?.plugins;
+    return {
+      ...raw,
+      connId: k,
+      role: raw.role || raw.kind,
+      meta,
+      ...(caps ? { caps } : {}),
+      ...(boundCwd ? { boundCwd } : {}),
+      ...(boundAgentId ? { boundAgentId } : {}),
+      ...(plugins ? { plugins } : {}),
+    };
+  }
+  private async hydrateSockets(): Promise<void> {
+    await this.store.ensureReady();
+    for (const ws of this.ctx.getWebSockets()) {
+      const raw = ws.deserializeAttachment() as Tag | null;
+      if (!raw || !raw.kind) continue;
+      const k = this.connKeyOf(raw);
+      const hasRawRuntime = raw.meta != null
+        || raw.caps !== undefined
+        || raw.boundCwd !== undefined
+        || raw.boundAgentId !== undefined
+        || raw.plugins !== undefined;
+      if (this.connHydrated.has(k) && !hasRawRuntime) continue;
+      this.connHydrated.add(k);
+      const saved = this.connState.get(k) || await this.store.getConnState(k).catch(() => null);
+      const seeded: AcpConnState = { ...(saved || {}) };
+      let changed = false;
+      if (raw.meta != null && seeded.meta == null) { seeded.meta = raw.meta; changed = true; }
+      if (raw.caps !== undefined && seeded.caps === undefined) { seeded.caps = raw.caps; changed = true; }
+      if (raw.boundCwd !== undefined && seeded.boundCwd === undefined) { seeded.boundCwd = raw.boundCwd; changed = true; }
+      if (raw.boundAgentId !== undefined && seeded.boundAgentId === undefined) { seeded.boundAgentId = raw.boundAgentId; changed = true; }
+      if (raw.plugins !== undefined && seeded.plugins === undefined) { seeded.plugins = raw.plugins; changed = true; }
+      if (changed || saved) this.connState.set(k, seeded);
+      if (changed) await this.store.setConnState(k, seeded).catch(() => {});
+    }
+  }
+  private saveAttachment(ws: WebSocket, t: Tag): void {
+    const k = this.connKeyOf(t);
+    const prev = this.connState.get(k);
+    if (
+      (t.meta != null && prev?.meta == null)
+      || (t.caps !== undefined && prev?.caps === undefined)
+      || (t.boundCwd !== undefined && prev?.boundCwd === undefined)
+      || (t.boundAgentId !== undefined && prev?.boundAgentId === undefined)
+      || (t.plugins !== undefined && prev?.plugins === undefined)
+    ) {
+      this.connState.set(k, {
+        ...(prev || {}),
+        ...(prev?.meta == null && t.meta != null ? { meta: t.meta } : {}),
+        ...(prev?.caps === undefined && t.caps !== undefined ? { caps: t.caps } : {}),
+        ...(prev?.boundCwd === undefined && t.boundCwd !== undefined ? { boundCwd: t.boundCwd } : {}),
+        ...(prev?.boundAgentId === undefined && t.boundAgentId !== undefined ? { boundAgentId: t.boundAgentId } : {}),
+        ...(prev?.plugins === undefined && t.plugins !== undefined ? { plugins: t.plugins } : {}),
+      });
+    }
+    const seq = (t.seq || 0) + 1;
+    const caps = t.caps ?? this.connState.get(k)?.caps ?? [];
+    const capsHash = caps.length ? shortHash(caps.join(',')) : undefined;
+    const compact: Tag = {
+      connId: k,
+      role: t.kind,
+      kind: t.kind,
+      id: t.id,
+      uid: t.uid,
+      ...(t.projectId ? { projectId: t.projectId.slice(0, 40) } : {}),
+      ...(t.kind === 'bridge' ? { bridgeId: t.id } : {}),
+      ...(t.link ? { link: t.link } : {}),
+      ...(t.login ? { login: t.login.slice(0, 64) } : {}),
+      ...(t.starter ? { starter: true } : {}),
+      ...(t.accepted ? { accepted: true } : {}),
+      at: t.at,
+      ...(t.seen ? { seen: t.seen } : {}),
+      seq,
+      ...(capsHash ? { capsHash } : {}),
+    };
+    if (utf8Bytes(JSON.stringify(compact)) > 512) {
+      delete compact.login;
+      delete compact.projectId;
+    }
+    t.connId = k;
+    t.role = t.kind;
+    t.seq = seq;
+    if (capsHash) t.capsHash = capsHash; else delete t.capsHash;
+    ws.serializeAttachment(compact);
+  }
+  private async setConnRuntime(ws: WebSocket, t: Tag, patch: Partial<AcpConnState>): Promise<void> {
+    const k = this.connKeyOf(t);
+    const prev: AcpConnState = {
+      ...(t.meta != null ? { meta: t.meta } : {}),
+      ...(t.caps !== undefined ? { caps: t.caps } : {}),
+      ...(t.boundCwd !== undefined ? { boundCwd: t.boundCwd } : {}),
+      ...(t.boundAgentId !== undefined ? { boundAgentId: t.boundAgentId } : {}),
+      ...(t.plugins !== undefined ? { plugins: t.plugins } : {}),
+      ...(this.connState.get(k) || {}),
+    };
+    const next: AcpConnState = { ...prev, ...patch };
+    this.connState.set(k, next);
+    this.connHydrated.add(k);
+    if (patch.meta !== undefined) t.meta = patch.meta;
+    if (patch.caps !== undefined) t.caps = patch.caps;
+    if (patch.boundCwd !== undefined) t.boundCwd = patch.boundCwd;
+    if (patch.boundAgentId !== undefined) t.boundAgentId = patch.boundAgentId;
+    if (patch.plugins !== undefined) t.plugins = patch.plugins;
+    await this.store.setConnState(k, next).catch(() => {});
+  }
   private all(): { ws: WebSocket; t: Tag }[] {
-    return this.ctx.getWebSockets().map((ws) => ({ ws, t: ws.deserializeAttachment() as Tag })).filter((x) => x.t && x.t.kind);
+    return this.ctx.getWebSockets().map((ws) => ({ ws, t: this.readTag(ws)! })).filter((x) => x.t && x.t.kind);
   }
   private views() { return this.all().filter((x) => x.t.kind === 'view' && !this.closing.has(x.ws)); }
   /** Sockets closing in this turn, which getWebSockets still lists. */
@@ -673,11 +869,68 @@ export class AcpHub extends DurableObject<Env> {
   private lastActivityNote = new Map<string, number>();
   private purged = false;
   private bridges() { return this.all().filter((x) => x.t.kind === 'bridge' && !this.closing.has(x.ws)); }
+  private drainSocket(ws: WebSocket): void {
+    const q = this.outQueues.get(ws);
+    if (!q || q.draining) return;
+    q.draining = true;
+    const task = (async () => {
+      const started = Date.now();
+      try {
+        while (q.frames.length && !this.closing.has(ws)) {
+          if (ws.readyState !== undefined && ws.readyState !== WebSocket.OPEN) break;
+          const buffered = (ws as unknown as { bufferedAmount?: number }).bufferedAmount ?? 0;
+          if (buffered > MAX_BUFFERED_AMOUNT) {
+            if (Date.now() - started > 30_000) { this.retire(ws, 4008, 'Slow consumer'); break; }
+            await new Promise((r) => setTimeout(r, 15));
+            continue;
+          }
+          const frame = q.frames.shift()!;
+          q.bytes -= utf8Bytes(frame);
+          try { ws.send(frame); } catch { this.retire(ws, 4008, 'Gone quiet'); break; }
+        }
+      } finally {
+        q.draining = false;
+        if (!q.frames.length || this.closing.has(ws)) this.outQueues.delete(ws);
+      }
+    })();
+    this.ctx.waitUntil?.(task);
+  }
   private put(ws: WebSocket, data: string): boolean {
-    try { ws.send(data); return true; } catch { return false; }
+    if (this.closing.has(ws)) return false;
+    if (ws.readyState !== undefined && ws.readyState !== WebSocket.OPEN) return false;
+    const frames = splitFrames(data);
+    let q = this.outQueues.get(ws);
+    if (!q && ((ws as unknown as { bufferedAmount?: number }).bufferedAmount ?? 0) <= MAX_BUFFERED_AMOUNT) {
+      for (let i = 0; i < frames.length; i++) {
+        if (i > 0 && ((ws as unknown as { bufferedAmount?: number }).bufferedAmount ?? 0) > MAX_BUFFERED_AMOUNT) {
+          const rest = frames.slice(i);
+          const restBytes = rest.reduce((n, f) => n + utf8Bytes(f), 0);
+          this.outQueues.set(ws, { frames: rest, bytes: restBytes, draining: false });
+          this.drainSocket(ws);
+          return true;
+        }
+        try { ws.send(frames[i]); } catch { return false; }
+      }
+      return true;
+    }
+    if (!q) { q = { frames: [], bytes: 0, draining: false }; this.outQueues.set(ws, q); }
+    const addBytes = frames.reduce((n, f) => n + utf8Bytes(f), 0);
+    if (q.frames.length + frames.length > MAX_OUT_QUEUE_FRAMES || q.bytes + addBytes > MAX_OUT_QUEUE_BYTES) {
+      this.retire(ws, 4008, 'Slow consumer');
+      return false;
+    }
+    q.frames.push(...frames);
+    q.bytes += addBytes;
+    this.drainSocket(ws);
+    return true;
   }
   /** Closes a socket this turn: it leaves the lists at once (getWebSockets still has it until webSocketClose runs). */
-  private retire(ws: WebSocket, code: number, reason: string) { this.closing.add(ws); try { ws.close(code, reason); } catch { /* closed */ } }
+  private retire(ws: WebSocket, code: number, reason: string) {
+    this.closing.add(ws);
+    this.outQueues.delete(ws);
+    this.chunkAssemblies.delete(ws);
+    try { ws.close(code, reason); } catch { /* closed */ }
+  }
   private isStarter(t: Tag) { return t.starter ?? t.meta?.starter === true; }
   private lastSeen(ws: WebSocket, t: Tag): number {
     const auto = typeof this.ctx.getWebSocketAutoResponseTimestamp === 'function'
@@ -706,12 +959,13 @@ export class AcpHub extends DurableObject<Env> {
 
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get('upgrade') !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
+    await this.hydrateSockets();
     const q = new URL(request.url).searchParams;
     const kind = q.get('kind') === 'bridge' ? 'bridge' : 'view', id = q.get('id') || '', uid = q.get('uid') || '';
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
-    const stored = await this.ctx.storage.get<string>('uid');
-    if (!stored && uid) await this.ctx.storage.put('uid', uid);
+    const stored = await this.store.getMeta<string>('uid');
+    if (!stored && uid) await this.store.setMeta('uid', uid);
     if (!id || !uid || (stored && stored !== uid)) { pair[1].close(4000, 'Bad request'); return new Response(null, { status: 101, webSocket: pair[0] }); }
     if (kind === 'bridge') {
       // the same run reconnecting replaces its old socket
@@ -721,8 +975,11 @@ export class AcpHub extends DurableObject<Env> {
       const alike = () => this.bridges().filter((b) => b.t.id !== id && this.isStarter(b.t) === starter);
       if (alike().length >= max) for (const b of alike()) if (this.stale(b.ws, b.t)) this.retire(b.ws, 4008, 'Gone quiet');
       if (alike().length >= max) { pair[1].close(4029, starter ? `At most ${max} folders can be connected at once.` : `At most ${max} agents can be connected at once.`); return new Response(null, { status: 101, webSocket: pair[0] }); }
-      const boundCwd = q.get('cwd') || undefined, boundAgentId = q.get('agentId') || undefined;
-      pair[1].serializeAttachment({ kind, id, uid, link: q.get('link') || '', starter, ...(boundCwd ? { boundCwd } : {}), ...(boundAgentId ? { boundAgentId } : {}), meta: null, at: Date.now() } satisfies Tag);
+      const boundCwd = q.get('cwd') || undefined, boundAgentId = q.get('agentId') || undefined, projectId = (q.get('projectId') || '').slice(0, 40) || undefined;
+      const connId = 'c_' + token(8);
+      const tag: Tag = { connId, role: kind, kind, id, uid, ...(projectId ? { projectId } : {}), bridgeId: id, link: q.get('link') || '', starter, at: Date.now() };
+      if (boundCwd || boundAgentId) await this.setConnRuntime(pair[1], tag, { ...(boundCwd ? { boundCwd } : {}), ...(boundAgentId ? { boundAgentId } : {}), meta: null });
+      this.saveAttachment(pair[1], tag);
       await this.armAlarm(Date.now() + CHECK_MS);
       this.announce();
       for (const v of this.views()) this.put(pair[1], JSON.stringify({ type: 'view_open', from: v.t.id }));
@@ -730,7 +987,8 @@ export class AcpHub extends DurableObject<Env> {
       const views = this.views();
       if (views.length >= MAX_VIEWS) { const oldest = views.sort((a, b) => a.t.at - b.t.at)[0]; try { oldest.ws.close(4003, 'Too many pages open'); } catch { /* closed */ } }
       const login = (q.get('login') || '').slice(0, 64);
-      pair[1].serializeAttachment({ kind, id, uid, ...(login ? { login } : {}), at: Date.now() } satisfies Tag);
+      const connId = 'c_' + token(8);
+      this.saveAttachment(pair[1], { connId, role: kind, kind, id, uid, ...(login ? { login } : {}), at: Date.now() });
       await this.armAlarm(Date.now() + CHECK_MS);
       this.put(pair[1], JSON.stringify({ type: 'welcome', id, bridges: this.list() }));
       this.put(pair[1], JSON.stringify({ type: 'teams', teams: await this.teamViews() }));
@@ -741,10 +999,69 @@ export class AcpHub extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
+  private reassembleChunk(ws: WebSocket, t: Tag, m: Record<string, unknown>): string | null | undefined {
+    const type = m.type;
+    if (type !== 'chunk_start' && type !== 'chunk_part' && type !== 'chunk_end') return undefined;
+    const chunkId = typeof m.chunkId === 'string' && m.chunkId.length > 0 && m.chunkId.length <= 80 ? m.chunkId : null;
+    if (!chunkId) return null;
+    const maxMsg = t.kind === 'view' ? MAX_VIEW_MSG : MAX_BRIDGE_MSG;
+    let map = this.chunkAssemblies.get(ws);
+    if (!map) { map = new Map(); this.chunkAssemblies.set(ws, map); }
+    const nowMs = Date.now();
+    for (const [k, v] of map) if (nowMs - v.updatedAt > CHUNK_IDLE_TTL_MS) map.delete(k);
+
+    if (type === 'chunk_start') {
+      const totalChunks = Number(m.totalChunks), totalBytes = Number(m.totalBytes);
+      const maxChunks = Math.max(256, Math.ceil(maxMsg / Math.floor(MAX_CHUNK_BYTES * 0.45)));
+      if (!Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > maxChunks || !Number.isInteger(totalBytes) || totalBytes < 0 || totalBytes > maxMsg) {
+        this.put(ws, JSON.stringify({ type: 'error', message: 'Invalid chunk metadata.' }));
+        return null;
+      }
+      if (!map.has(chunkId) && map.size >= MAX_CHUNKS_INFLIGHT) {
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined) map.delete(oldest);
+      }
+      map.set(chunkId, { totalChunks, totalBytes, parts: new Array(totalChunks), nextIndex: 0, receivedBytes: 0, updatedAt: nowMs });
+      return null;
+    }
+
+    const cur = map.get(chunkId);
+    if (!cur) return null;
+    if (type === 'chunk_part') {
+      const idx = Number(m.index);
+      if (!Number.isInteger(idx) || idx !== cur.nextIndex || idx < 0 || idx >= cur.totalChunks || typeof m.data !== 'string') {
+        map.delete(chunkId);
+        this.put(ws, JSON.stringify({ type: 'error', message: 'Invalid chunk sequence.' }));
+        return null;
+      }
+      const partBytes = utf8Bytes(m.data);
+      if (partBytes > MAX_CHUNK_BYTES || cur.receivedBytes + partBytes > cur.totalBytes || cur.receivedBytes + partBytes > maxMsg) {
+        map.delete(chunkId);
+        this.put(ws, JSON.stringify({ type: 'error', message: 'Chunk exceeds frame size limit.' }));
+        return null;
+      }
+      cur.parts[idx] = m.data;
+      cur.nextIndex++;
+      cur.receivedBytes += partBytes;
+      cur.updatedAt = nowMs;
+      return null;
+    }
+
+    // chunk_end
+    map.delete(chunkId);
+    if (cur.nextIndex !== cur.totalChunks || cur.receivedBytes !== cur.totalBytes) {
+      this.put(ws, JSON.stringify({ type: 'error', message: 'Incomplete chunked message.' }));
+      return null;
+    }
+    return cur.parts.join('');
+  }
+
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
-    const t = ws.deserializeAttachment() as Tag | null;
+    await this.hydrateSockets();
+    const t = this.readTag(ws);
     if (!t || typeof raw !== 'string') return;
-    if (raw.length > (t.kind === 'view' ? MAX_VIEW_MSG : MAX_BRIDGE_MSG)) {
+    const maxMsg = t.kind === 'view' ? MAX_VIEW_MSG : MAX_BRIDGE_MSG;
+    if (utf8Bytes(raw) > maxMsg) {
       // the call it was (its type, agent and id are at the start of the message) hears why, so the page does not wait
       const head = raw.slice(0, 400);
       const type = /"type":"([a-z_]{1,20})"/.exec(head)?.[1], b = /"b":"([\w-]{1,64})"/.exec(head)?.[1], id = /"id":(\d{1,15}|"[\w-]{1,64}")/.exec(head)?.[1];
@@ -756,9 +1073,15 @@ export class AcpHub extends DurableObject<Env> {
     let m: Record<string, unknown>;
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== 'object' || typeof m.type !== 'string') return;
+    const reassembled = this.reassembleChunk(ws, t, m);
+    if (reassembled !== undefined) {
+      if (reassembled === null || utf8Bytes(reassembled) > maxMsg) return;
+      try { m = JSON.parse(reassembled); } catch { return; }
+      if (!m || typeof m !== 'object' || typeof m.type !== 'string') return;
+    }
     if (m.type === 'ping') {
       this.put(ws, '{"type":"pong"}');
-      if (t.kind === 'bridge' && Date.now() - (t.seen || 0) > 20_000) { t.seen = Date.now(); ws.serializeAttachment(t); }
+      if (t.kind === 'bridge' && Date.now() - (t.seen || 0) > 20_000) { t.seen = Date.now(); this.saveAttachment(ws, t); }
       return;
     }
 
@@ -887,8 +1210,13 @@ export class AcpHub extends DurableObject<Env> {
       }
       const before = teamPlace(t.link, t.meta);
       const first = !t.accepted;
-      t.meta = safe; t.seen = Date.now(); t.accepted = true;
-      try { ws.serializeAttachment(t); } catch { try { ws.close(4000, 'Bad request'); } catch { /* closed */ } return; }
+      t.seen = Date.now(); t.accepted = true;
+      await this.setConnRuntime(ws, t, {
+        meta: safe,
+        ...(typeof safe.cwd === 'string' ? { boundCwd: t.boundCwd || safe.cwd } : {}),
+        ...(typeof safe.agentId === 'string' ? { boundAgentId: t.boundAgentId || safe.agentId } : {}),
+      });
+      try { this.saveAttachment(ws, t); } catch { try { ws.close(4000, 'Bad request'); } catch { /* closed */ } return; }
       // let in: there was room, and it is the only one of its kind in the folder. Only now does a bridge start its agent,
       // or the agents a folder had last time
       if (first) this.put(ws, JSON.stringify({ type: 'accepted' }));
@@ -897,8 +1225,9 @@ export class AcpHub extends DurableObject<Env> {
       return;
     }
     if (m.type === 'caps') {
-      t.caps = (Array.isArray(m.caps) ? m.caps : []).filter((x): x is string => typeof x === 'string' && CAPS.has(x)).slice(0, 12);
-      ws.serializeAttachment(t);
+      const caps = (Array.isArray(m.caps) ? m.caps : []).filter((x): x is string => typeof x === 'string' && CAPS.has(x)).slice(0, 12);
+      await this.setConnRuntime(ws, t, { caps });
+      this.saveAttachment(ws, t);
       await this.syncTeams([teamPlace(t.link, t.meta)], false);
       return;
     }
@@ -927,10 +1256,17 @@ export class AcpHub extends DurableObject<Env> {
   }
 
   async webSocketClose(ws: WebSocket, code: number): Promise<void> {
-    const t = ws.deserializeAttachment() as Tag | null;
+    await this.hydrateSockets();
+    const t = this.readTag(ws);
+    this.outQueues.delete(ws);
+    this.chunkAssemblies.delete(ws);
     try { ws.close(code === 1005 || code === 1006 ? 1000 : code, 'closed'); } catch { /* already */ }
     if (!t) return;
     this.closing.add(ws);
+    const ck = this.connKeyOf(t);
+    this.connState.delete(ck);
+    this.connHydrated.delete(ck);
+    await this.store.deleteConnState(ck).catch(() => {});
     try {
       if (t.kind === 'bridge') {
         const stillLive = this.bridges().some((b) => b.ws !== ws && b.t.id === t.id);
@@ -976,24 +1312,94 @@ export class AcpHub extends DurableObject<Env> {
   /** Each agent's run and its machine's pairing, checked again: a run that was stopped, or a machine disconnected in the
    *  console, closes here even if closing it at the time failed. Returns how many closed. */
   async checkRuns(): Promise<number> {
+    await this.hydrateSockets();
     const runs = this.bridges();
     if (!runs.length) return 0;
     const ids = runs.map((b) => b.t.id);
     const gone = new Set((await this.env.DB.prepare('SELECT b.id FROM acp_bridges b LEFT JOIN acp_links l ON l.id = b.link_id WHERE b.id IN (SELECT value FROM json_each(?)) AND (b.stopped_at IS NOT NULL OR l.id IS NULL OR l.revoked_at IS NOT NULL)').bind(JSON.stringify(ids)).all<{ id: string }>()).results.map((r) => r.id));
     const drop = runs.filter((b) => gone.has(b.t.id));
-    for (const b of drop) this.retire(b.ws, 4401, 'This machine was disconnected.');
-    if (drop.length) { this.announce(); await this.syncTeams(drop.map((b) => teamPlace(b.t.link, b.t.meta))).catch(() => {}); }
+    if (drop.length) await this.abortBridgeRuns(drop, 4401, 'This machine was disconnected.');
     return drop.length;
   }
-  /** Runs of machines paired for more than the projects the account may use now (its license lapsed) close; the rest go on. */
-  async closeRunsOutside(scope: string[]): Promise<number> {
+  /** Aborts in-flight ACP agent runs, cancels active team tasks/consults, and closes bridge WebSockets. */
+  private async abortBridgeRuns(drop: { ws: WebSocket; t: Tag }[], code: number, reason: string): Promise<void> {
+    if (!drop.length) return;
+    const byPlace = new Map<string, Set<string>>();
+    for (const b of drop) {
+      if (b.ws.readyState === undefined || b.ws.readyState === WebSocket.OPEN) {
+        try { b.ws.send(JSON.stringify({ type: 'cancel', sessionId: '*', reason })); } catch { /* closing */ }
+        try { b.ws.send(JSON.stringify({ type: 'abort_run', reason })); } catch { /* closing */ }
+      }
+      this.retire(b.ws, code, reason);
+      for (const v of this.views()) this.put(v.ws, JSON.stringify({ type: 'offline', b: b.t.id }));
+      const place = teamPlace(b.t.link, b.t.meta), mk = memberKey(b.t.meta);
+      if (place && mk) {
+        let s = byPlace.get(place);
+        if (!s) { s = new Set(); byPlace.set(place, s); }
+        s.add(mk);
+      }
+    }
+    const dropIds = drop.map((b) => b.t.id);
+    if (this.env.DB && dropIds.length) {
+      await this.env.DB.prepare('UPDATE acp_bridges SET stopped_at = COALESCE(stopped_at, ?1) WHERE id IN (SELECT value FROM json_each(?2)) AND stopped_at IS NULL')
+        .bind(now(), JSON.stringify(dropIds)).run().catch(() => {});
+    }
+    const tNow = Date.now();
+    for (const [place, keys] of byPlace) {
+      const fx = await this.withTeam(place, async (team) => {
+        const endedTasks: Team.Task[] = [];
+        const endedTurns: Team.ConsultTurn[] = [];
+        for (const task of team.tasks) {
+          if (keys.has(task.to) && Team.ACTIVE.has(task.status)) {
+            task.status = 'cancelled';
+            task.endedAt = tNow;
+            task.note = reason;
+            endedTasks.push(task);
+          }
+        }
+        for (const c of team.consults) {
+          for (const turn of c.turns) {
+            if (keys.has(turn.to) && Team.CONSULT_OPEN.has(turn.status)) {
+              turn.status = 'cancelled';
+              turn.endedAt = tNow;
+              turn.note = reason;
+              endedTurns.push(turn);
+            }
+          }
+        }
+        if (endedTasks.length || endedTurns.length) await this.saveTeam(place, team);
+        return { endedTasks, endedTurns };
+      }).catch(() => ({ endedTasks: [] as Team.Task[], endedTurns: [] as Team.ConsultTurn[] }));
+      if (fx.endedTasks.length) this.tellEnded(place, fx.endedTasks);
+      if (fx.endedTurns.length) this.tellTurnsEnded(place, fx.endedTurns);
+    }
+    this.announce();
+    await this.syncTeams(drop.map((b) => teamPlace(b.t.link, b.t.meta))).catch(() => {});
+  }
+  /** Runs of machines paired for more than the projects the account may use now (or for `removedProjectId`) close and abort in-flight runs; the rest go on. */
+  async closeRunsOutside(scope: string[] | null, removedProjectId?: string): Promise<number> {
+    await this.hydrateSockets();
     const runs = this.bridges();
     if (!runs.length) return 0;
-    const links = new Map((await this.env.DB.prepare('SELECT id, project_ids FROM acp_links WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify([...new Set(runs.map((b) => b.t.link).filter(Boolean))])).all<{ id: string; project_ids: string | null }>()).results.map((l) => [l.id, l.project_ids]));
-    const drop = runs.filter((b) => !linkFits(scope, links.get(b.t.link || '') ?? null));
-    for (const b of drop) this.retire(b.ws, CLOSE.accountOff, 'Without a creator license, the workbench works only on the projects you were invited to.');
-    if (drop.length) { this.announce(); await this.syncTeams(drop.map((b) => teamPlace(b.t.link, b.t.meta))).catch(() => {}); }
+    const linkIds = [...new Set(runs.map((b) => b.t.link).filter(Boolean))];
+    const links = linkIds.length
+      ? new Map((await this.env.DB.prepare('SELECT id, project_ids FROM acp_links WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(linkIds)).all<{ id: string; project_ids: string | null }>()).results.map((l) => [l.id, l.project_ids]))
+      : new Map<string, string | null>();
+    const drop = runs.filter((b) => {
+      const pIds = links.get(b.t.link || '') ?? null;
+      if (scope !== null && !linkFits(scope, pIds)) return true;
+      if (removedProjectId && linkIncludesProject(pIds, removedProjectId)) return true;
+      if (removedProjectId && b.t.projectId === removedProjectId) return true;
+      return false;
+    });
+    const reason = removedProjectId
+      ? 'You no longer have access to this project.'
+      : 'Without a creator license, the workbench works only on the projects you were invited to.';
+    if (drop.length) await this.abortBridgeRuns(drop, CLOSE.accountOff, reason);
     return drop.length;
+  }
+  async revokeProject(projectId: string): Promise<number> {
+    return this.closeRunsOutside(null, projectId);
   }
   /** Signing out in a browser closes that sign-in's pages at once. */
   async closeLogin(login: string): Promise<number> {
@@ -1010,10 +1416,10 @@ export class AcpHub extends DurableObject<Env> {
   /** The account may no longer use the workbench (suspended, its license taken back): pages and agents stop now. The
    *  agents keep their machine's connection, so they come back when the account can use the workbench again. */
   async closeAccount(): Promise<void> {
+    await this.hydrateSockets();
     for (const v of this.views()) this.retire(v.ws, CLOSE.notAllowed, 'This account cannot use the workbench now.');
     const drop = this.bridges();
-    for (const b of drop) this.retire(b.ws, CLOSE.accountOff, 'This account cannot use the workbench now.');
-    if (drop.length) await this.syncTeams(drop.map((b) => teamPlace(b.t.link, b.t.meta))).catch(() => {});
+    if (drop.length) await this.abortBridgeRuns(drop, CLOSE.accountOff, 'This account cannot use the workbench now.');
   }
   /** The account was deleted: everything closes, R2 bundles are deleted, and the hub forgets its teams. */
   async purge(): Promise<void> {
@@ -1021,7 +1427,7 @@ export class AcpHub extends DurableObject<Env> {
     await this.pruneUploads({ all: true }).catch(() => {});
     for (const v of this.views()) this.retire(v.ws, CLOSE.signedOut, 'Signed out');
     for (const b of this.bridges()) this.retire(b.ws, 4401, 'This machine was disconnected.');
-    const uid = await this.ctx.storage.get<string>('uid').catch(() => null);
+    const uid = await this.store.getMeta<string>('uid').catch(() => null);
     if (uid && this.env.FILES?.list) {
       try {
         let cursor: string | undefined;
@@ -1032,17 +1438,16 @@ export class AcpHub extends DurableObject<Env> {
         } while (cursor);
       } catch { /* best-effort R2 cleanup */ }
     }
-    this.teamCache.clear(); this.teamLoads.clear(); this.teamStore.reset(); this.teamLocks.clear(); this.lastActivityNote.clear(); this.plgLock.clear(); this.plgCache = null;
+    this.teamCache.clear(); this.teamLoads.clear(); this.teamStore.reset(); this.teamLocks.clear(); this.lastActivityNote.clear(); this.plgLock.clear(); this.plgCache = null; this.connState.clear(); this.connHydrated.clear(); this.outQueues.clear();
     await this.ctx.storage.deleteAlarm().catch(() => {});
-    await this.ctx.storage.deleteAll();
+    await this.store.deleteAll();
   }
 
   /** A machine was disconnected in the console: its bridges stop at once. */
   async dropLink(linkId: string): Promise<number> {
+    await this.hydrateSockets();
     const drop = this.bridges().filter((b) => b.t.link === linkId);
-    for (const b of drop) this.retire(b.ws, 4401, 'This machine was disconnected.');
-    this.announce();
-    if (drop.length) await this.syncTeams(drop.map((b) => teamPlace(b.t.link, b.t.meta)));
+    if (drop.length) await this.abortBridgeRuns(drop, 4401, 'This machine was disconnected.');
     return drop.length;
   }
 
@@ -1056,7 +1461,7 @@ export class AcpHub extends DurableObject<Env> {
     if (x) return x;
     let p = this.teamLoads.get(place);
     if (!p) {
-      p = this.ctx.storage.get('team:' + place).then((raw) => {
+      p = this.store.kv.get('team:' + place).then((raw) => {
         const got = this.teamCache.get(place) || Team.loadTeam(raw);
         this.teamCache.set(place, got);
         return got;
@@ -1067,9 +1472,9 @@ export class AcpHub extends DurableObject<Env> {
   }
   /** The records: written one at a time per place, the list of places changed under its own lock (src/acp-store.ts).
    *  At most 200 teams are remembered: the oldest without open tasks are forgotten, their records with them. */
-  private teamStore = new TeamStore<Team.Team>(this.ctx.storage, {
+  private teamStore = new TeamStore<Team.Team>(this.store.kv, {
     max: 200,
-    busy: async (p) => Team.hasOpen(this.teamCache.get(p) || Team.loadTeam(await this.ctx.storage.get('team:' + p))),
+    busy: async (p) => Team.hasOpen(this.teamCache.get(p) || Team.loadTeam(await this.store.kv.get('team:' + p))),
     forget: (p) => { this.teamCache.delete(p); },
   });
   private withTeam<T>(place: string, fn: (team: Team.Team) => Promise<T>): Promise<T> {
@@ -1086,7 +1491,7 @@ export class AcpHub extends DurableObject<Env> {
     if (this.purged) {
       this.teamCache.delete(place);
       this.teamStore.reset();
-      await this.ctx.storage.deleteAll().catch(() => {});
+      await this.store.deleteAll().catch(() => {});
       await this.ctx.storage.deleteAlarm().catch(() => {});
       return;
     }
@@ -1141,6 +1546,36 @@ export class AcpHub extends DurableObject<Env> {
     for (const p of places) if (await this.teamOn(p)) out.push(Team.view(p, await this.team(p), this.live(p)));
     return out;
   }
+  private buildAgentPlugins(
+    plugins: Plg.Plugin[],
+    switches: Plg.Switch[],
+    place: string,
+    member: string | null,
+    preset: string,
+    values: Record<string, Record<string, unknown>>,
+  ) {
+    const res = Plg.agentPlugins(plugins, switches, place, member, preset, values) as Record<string, unknown>;
+    const offSet = new Set(Array.isArray(res.off) ? (res.off as string[]) : []);
+    const available: string[] = Array.isArray(res.available) ? [...(res.available as string[])] : [];
+    const enabled: string[] = Array.isArray(res.enabled) ? [...(res.enabled as string[])] : [];
+    if (!Array.isArray(res.enabled)) {
+      const here = Plg.enabledHere(plugins, switches, place, member);
+      const devIds = new Set(here.filter((d) => d.source === 'dev').map((d) => d.id));
+      for (const p of plugins.filter((x) => (x.source === 'dev' ? x.devPlace === place : !devIds.has(x.id)))) {
+        for (const e of p.pending) {
+          if (e.kind === 'themes' || e.kind === 'cards' || e.kind === 'views') continue;
+          const k = `${p.id} ${e.kind} ${e.name}`;
+          available.push(k);
+          if (!offSet.has(k)) enabled.push(k);
+        }
+      }
+    }
+    const builtinDefaults = Array.isArray(res.builtinDefaults)
+      ? (res.builtinDefaults as string[])
+      : plugins.filter((p) => p.source === 'builtin').map((p) => p.id);
+    const publishing = Plg.isOn(switches, 'hearthcade-publishing', null, place, member);
+    return { ...res, enabled, available, builtinDefaults, publishing };
+  }
   /** Tells the views and every agent of these places where the team stands. */
   private async publish(places: (string | null)[]) {
     for (const place of new Set(places.filter((p): p is string => !!p))) {
@@ -1151,11 +1586,12 @@ export class AcpHub extends DurableObject<Env> {
         // the Team plugin is off here: each agent works on its own (no team, no team tools), with its plugins as ever
         const c = await this.contributions(place), ps = await this.pluginState(), values = await this.plgSettings();
         const featuresOff = Plg.FEATURES.filter((f) => !Plg.featureOn(ps.plugins, ps.switches, place, f));
+        const platformBriefing = Plg.platformBriefing(c);
         for (const s of starters) this.put(s.ws, JSON.stringify({ type: 'starter_plugins', featuresOff }));
         for (const l of live) {
           const guidance = Plg.guidanceFor(c, 'lead');
-          const plugins = Plg.agentPlugins(ps.plugins, ps.switches, place, l.key, '', values);
-          this.put(l.ws, JSON.stringify({ type: 'team_state', you: l.key, role: 'solo', team: null, teamOff: true, now: tNow, ...(guidance.length ? { guidance } : {}), plugins }));
+          const plugins = this.buildAgentPlugins(ps.plugins, ps.switches, place, l.key, '', values);
+          this.put(l.ws, JSON.stringify({ type: 'team_state', you: l.key, role: 'solo', team: null, teamOff: true, now: tNow, ...(guidance.length ? { guidance } : {}), platformBriefing, plugins }));
         }
         continue;
       }
@@ -1163,13 +1599,14 @@ export class AcpHub extends DurableObject<Env> {
       // from the creator's words, labelled as the plugin's (<plugin_guidance>)
       const c = await this.contributions(place), ps = await this.pluginState(), values = await this.plgSettings();
       const featuresOff = Plg.FEATURES.filter((f) => !Plg.featureOn(ps.plugins, ps.switches, place, f));
+      const platformBriefing = Plg.platformBriefing(c);
       for (const s of starters) this.put(s.ws, JSON.stringify({ type: 'starter_plugins', featuresOff }));
       for (const l of live) {
         const role = !v.active ? 'solo' : l.key === team.lead ? 'lead' : 'member';
         const guidance = Plg.guidanceFor(c, role === 'member' ? 'member' : 'lead');
-        // which plugin entries are off for this agent, and the account's remote tools on for it: names and addresses only
-        const plugins = Plg.agentPlugins(ps.plugins, ps.switches, place, l.key, team.members[l.key]?.preset || '', values);
-        this.put(l.ws, JSON.stringify({ type: 'team_state', you: l.key, role, team: v, now: tNow, ...(guidance.length ? { guidance } : {}), plugins }));
+        // which plugin entries are on/off for this agent, and the account's remote tools on for it: names and addresses only
+        const plugins = this.buildAgentPlugins(ps.plugins, ps.switches, place, l.key, team.members[l.key]?.preset || '', values);
+        this.put(l.ws, JSON.stringify({ type: 'team_state', you: l.key, role, team: v, now: tNow, ...(guidance.length ? { guidance } : {}), platformBriefing, plugins }));
       }
     }
     const msg = JSON.stringify({ type: 'teams', teams: await this.teamViews() });
@@ -1227,7 +1664,8 @@ export class AcpHub extends DurableObject<Env> {
     this.put(ws, JSON.stringify({ type: 'consult', threadId: thread.id, topic: thread.topic, by: thread.by, turn, now: Date.now() }));
   }
   async alarm(): Promise<void> {
-    const uid = await this.ctx.storage.get<string>('uid').catch(() => null);
+    await this.hydrateSockets();
+    const uid = await this.store.getMeta<string>('uid').catch(() => null);
     if (uid && (this.views().length > 0 || this.bridges().length > 0)) await this.maybeCheck(uid);
     // bridges that went quiet are let go: their teams see them away, and their tasks end after the grace period
     const quiet = this.bridges().filter((b) => this.stale(b.ws, b.t));
@@ -1301,7 +1739,7 @@ export class AcpHub extends DurableObject<Env> {
           const old = await this.plugins.get(man.id);
           if (old && old.source === 'local') return reply(false, { error: `"${String(man.id)}" is installed on a computer from its terminal. Use another id.` });
           const now = Date.now();
-          const rejects = (await this.ctx.storage.get<Record<string, number>>('plg-prop-rejects')) || {};
+          const rejects = (await this.store.kv.get<Record<string, number>>('plg-prop-rejects')) || {};
           const out = await this.withProposals<Prop.Proposal | { error: string; code?: string }>(async (list) => {
             const p = Prop.cleanProposal(args, { now, id: 'pp' + crypto.randomUUID().slice(0, 8), place, by: me, byName: team.members[me]?.name || (typeof t.meta?.agent === 'string' ? t.meta.agent : '') || me, bridge: t.id, installed: old?.version ?? null });
             if ('error' in p) return { out: p };
@@ -1320,9 +1758,35 @@ export class AcpHub extends DurableObject<Env> {
         }
       }
     }
-    const recruitMeta = m.type === 'team' && m.op === 'recruit'
-      ? { roles: (await this.contributions(place)).roles.map((x) => ({ key: x.key, readonly: x.readonly, ...(x.lead ? { lead: true } : {}) })), agents: await this.recruitAgents(args) }
-      : null;
+    let recruitMeta: { roles: Recruit.RecruitRole[]; agents: Map<string, string>; permWarnings: string[] } | null = null;
+    if (m.type === 'team' && m.op === 'recruit') {
+      const roles = (await this.contributions(place)).roles.map((x) => ({ key: x.key, readonly: x.readonly, ...(x.lead ? { lead: true } : {}) }));
+      const permWarnings: string[] = [];
+      for (const rawRow of Array.isArray(args.members) ? args.members : []) {
+        if (!rawRow || typeof rawRow !== 'object') continue;
+        const row = rawRow as Record<string, unknown>;
+        if (typeof row.preset === 'string') {
+          const k = Plg.presetKey(Team.cleanLine(row.preset, 90));
+          if (k && k !== `${Plg.STUDIO}.producer` && !roles.some((x) => x.key === k)) {
+            roles.push({ key: k, readonly: row.readonly === true });
+          }
+        }
+        const permsObj = row.perms ?? row.permissions;
+        if (permsObj !== undefined && permsObj !== null) {
+          const v = Prop.validateRecruitPermissions(permsObj);
+          if (v.warnings.length) permWarnings.push(...v.warnings);
+          if (typeof permsObj === 'object' && !Array.isArray(permsObj)) {
+            const gridKeys = new Set<string>([...AREAS, 'merge', 'publish']);
+            const gridEntries = Object.entries(permsObj as Record<string, unknown>).filter(([k]) => gridKeys.has(k));
+            if (gridEntries.length) {
+              const check = parsePerms(Object.fromEntries(gridEntries));
+              if (!check.ok) permWarnings.push(check.error);
+            }
+          }
+        }
+      }
+      recruitMeta = { roles, agents: await this.recruitAgents(args), permWarnings };
+    }
 
     type TxResult = {
       needPublish?: boolean;
@@ -1413,6 +1877,9 @@ export class AcpHub extends DurableObject<Env> {
         case 'recruit': {
           const r = Recruit.proposeRecruit(team, live, me, args, { agents: recruitMeta!.agents, accountAgents: this.agentCount(), roles: recruitMeta!.roles }, now);
           if ('error' in r) return { replyOk: false, replyBody: r };
+          if (recruitMeta!.permWarnings.length) {
+            r.warnings = [...(r.warnings || []), ...recruitMeta!.permWarnings].slice(0, Recruit.MAX_WARNINGS);
+          }
           await this.saveTeam(place, team);
           return { needPublish: true, replyOk: true, replyBody: { recruit: r } };
         }
@@ -1621,7 +2088,7 @@ export class AcpHub extends DurableObject<Env> {
   }
 
   // ----- team templates: a team's setup saved on the account, to set another folder up with (src/acp-templates.ts) -----
-  private templates = new Tpl.TemplateStore(this.ctx.storage);
+  private templates = new Tpl.TemplateStore(this.store.kv);
   /** Every page hears the list after it changed. */
   private async announceTemplates() {
     const msg = JSON.stringify({ type: 'templates', templates: await this.templates.list() });
@@ -1686,7 +2153,7 @@ export class AcpHub extends DurableObject<Env> {
   }
 
   // ----- plugins: what developers bring to the workbench, data only from a page (src/acp-plugins.ts) ------------------
-  private plugins = new Plg.PluginStore(this.ctx.storage, BUILTIN_PLUGINS);
+  private plugins = new Plg.PluginStore(this.store.pluginKv, BUILTIN_PLUGINS);
   /** What the plugins switched on in a place bring there. */
   private async contributions(place: string | null): Promise<Plg.Contributions> {
     const { plugins, switches } = await this.pluginState();
@@ -1697,41 +2164,78 @@ export class AcpHub extends DurableObject<Env> {
   private pluginState() {
     return (this.plgCache ??= Promise.all([this.plugins.all(), this.devList()]).then(([a, dev]) => (dev.length ? { ...a, plugins: [...a.plugins, ...dev] } : a)).catch((e) => { this.plgCache = null; throw e; }));
   }
+  private activePlacesSet(): Set<string> {
+    return new Set(this.bridges().map((b) => teamPlace(b.t.link, b.t.meta)).filter((p): p is string => !!p));
+  }
+  private async pruneStaleSwitches(): Promise<void> {
+    const active = this.activePlacesSet();
+    const ps = this.plugins as unknown as { pruneSwitches?: (places: Set<string>) => Promise<number> };
+    if (typeof ps.pruneSwitches === 'function') {
+      await ps.pruneSwitches(active);
+      return;
+    }
+    const raw = await this.store.pluginKv.get<unknown[]>('plg-on');
+    if (!Array.isArray(raw)) return;
+    const { plugins } = await this.plugins.all();
+    const validIds = new Set(plugins.map((p) => p.id));
+    const sw = raw.map(Plg.cleanSwitch).filter((x): x is Plg.Switch => !!x);
+    const pruned = sw.filter((s) => validIds.has(s.plugin) && (s.place === null || active.has(s.place)));
+    if (pruned.length < sw.length) await this.store.pluginKv.put('plg-on', pruned);
+  }
   // ----- the account's plugin library (design 14.2; acp-bridge/library.mjs) ---------------------------------------------
   // A bridge uploads a plugin folder it installed and confirmed, as text in pieces, under the folder's hash. The hub keeps
   // the pieces in R2 and a short record per plugin; it never reads, runs or sends them anywhere unasked. Another
   // computer's bridge asks for them, checks the hash itself and asks the creator before anything runs.
   private plgLock = new KeyedLock();
-  private uploads = new Map<string, { plugin: string; version: string; size: number; chunks: number; got: Set<number>; writes: Promise<void>[]; from: string; by: string; hash: string; startedAt: number }>();
+  private uploadWrites = new Map<string, Promise<void>[]>();
+  private parseUploadMeta(u: PendingUpload): { plugin: string; version: string; chunks: number; from: string; hash: string; got: number[] } | null {
+    try {
+      const j = JSON.parse(u.chunks_json) as Record<string, unknown>;
+      if (!j || typeof j.plugin !== 'string' || typeof j.hash !== 'string' || !Number.isInteger(j.chunks)) return null;
+      return {
+        plugin: j.plugin,
+        version: typeof j.version === 'string' ? j.version : '',
+        chunks: Number(j.chunks),
+        from: typeof j.from === 'string' ? j.from : '',
+        hash: j.hash,
+        got: Array.isArray(j.got) ? j.got.filter((x): x is number => Number.isInteger(x)) : [],
+      };
+    } catch {
+      return null;
+    }
+  }
   private async pruneUploads(opts?: { bridge?: string; all?: boolean }): Promise<number> {
     const nowMs = Date.now();
-    const expired: { key: string; u: { got: Set<number>; writes: Promise<void>[]; hash: string } }[] = [];
+    const all = await this.store.listPendingUploads();
+    const expired: { u: PendingUpload; meta: ReturnType<AcpHub['parseUploadMeta']> }[] = [];
     let earliest = Infinity;
-    for (const [k, u] of this.uploads) {
-      const hit = opts?.all || (opts?.bridge && u.by === opts.bridge) || (!opts?.bridge && !opts?.all && nowMs - u.startedAt > 120_000);
-      if (hit) expired.push({ key: k, u });
-      else earliest = Math.min(earliest, u.startedAt + 120_000);
+    for (const u of all) {
+      const hit = opts?.all || (opts?.bridge && u.session_id === opts.bridge) || (!opts?.bridge && !opts?.all && nowMs >= u.expires_at);
+      if (hit) expired.push({ u, meta: this.parseUploadMeta(u) });
+      else earliest = Math.min(earliest, u.expires_at);
     }
     if (!expired.length) return earliest;
-    for (const { key } of expired) this.uploads.delete(key);
-    for (const { u } of expired) {
-      await Promise.all(u.writes).catch(() => {});
+    for (const { u, meta } of expired) {
+      await this.store.deletePendingUpload(u.upload_id);
+      const writes = this.uploadWrites.get(u.upload_id);
+      if (writes?.length) { await Promise.all(writes).catch(() => {}); this.uploadWrites.delete(u.upload_id); }
+      if (!meta) continue;
       let keep = false;
       if (!this.purged && !opts?.all) {
         const cur = await this.plgLock.run('plg-bundles', () => this.bundles()).catch(() => ({}));
-        keep = Object.values(cur).some((b) => b.hash === u.hash);
+        keep = Object.values(cur).some((b) => b.hash === meta.hash);
       }
       if (!keep && this.env.FILES) {
-        for (const i of u.got) await this.env.FILES.delete(await this.bundleKey(u.hash, i)).catch(() => {});
+        for (const i of meta.got) await this.env.FILES.delete(await this.bundleKey(meta.hash, i)).catch(() => {});
       }
     }
     return earliest;
   }
-  private async plgPrefs(): Promise<{ theme?: string; layout?: Plg.PluginLayout }> { return (await this.ctx.storage.get<{ theme?: string; layout?: Plg.PluginLayout }>('plg-prefs')) || {}; }
+  private async plgPrefs(): Promise<{ theme?: string; layout?: Plg.PluginLayout }> { return (await this.store.kv.get<{ theme?: string; layout?: Plg.PluginLayout }>('plg-prefs')) || {}; }
   /** The account's values for plugin settings (design 14.3), by plugin and setting. Never a secret one. */
-  private async plgSettings(): Promise<Record<string, Record<string, boolean | number | string>>> { return (await this.ctx.storage.get<Record<string, Record<string, boolean | number | string>>>('plg-settings')) || {}; }
-  private async bundleKey(hash: string, i: number) { return `acp-bundles/${(await this.ctx.storage.get<string>('uid')) || 'x'}/${hash}/${i}`; }
-  private async bundles(): Promise<Record<string, BundleMeta>> { return (await this.ctx.storage.get<Record<string, BundleMeta>>('plg-bundles')) || {}; }
+  private async plgSettings(): Promise<Record<string, Record<string, boolean | number | string>>> { return this.store.getAllPluginSettings(); }
+  private async bundleKey(hash: string, i: number) { return `acp-bundles/${(await this.store.getMeta<string>('uid')) || 'x'}/${hash}/${i}`; }
+  private async bundles(): Promise<Record<string, BundleMeta>> { return (await this.store.kv.get<Record<string, BundleMeta>>('plg-bundles')) || {}; }
   private async bundleList(): Promise<BundleMeta[]> { return Object.values(await this.bundles()); }
   private async sendBundles() {
     const msg = JSON.stringify({ type: 'bundles', list: await this.bundleList() });
@@ -1743,7 +2247,7 @@ export class AcpHub extends DurableObject<Env> {
       const all = await this.bundles(), b = all[plugin];
       if (!b) return false;
       delete all[plugin];
-      await this.ctx.storage.put('plg-bundles', all);
+      await this.store.kv.put('plg-bundles', all);
       for (let i = 0; i < b.chunks; i++) await this.env.FILES.delete(await this.bundleKey(b.hash, i)).catch(() => {});
       return true;
     });
@@ -1757,41 +2261,75 @@ export class AcpHub extends DurableObject<Env> {
       const plugin = typeof m.plugin === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(m.plugin) ? m.plugin : null;
       const chunks = Number(m.chunks), size = Number(m.size);
       if (!plugin || Plg.RESERVED_IDS.has(plugin) || plugin.startsWith('hearthcade-') || this.plugins.isBuiltin(plugin) || !(chunks >= 1 && chunks <= BUNDLE_CHUNKS) || !(size >= 0 && size <= BUNDLE_MAX)) return;
-      if (!this.uploads.has(uKey)) {
-        const byBridge = [...this.uploads.values()].filter((x) => x.by === t.id).length;
-        if (byBridge >= 1 || this.uploads.size >= 4) return;
+      const all = await this.store.listPendingUploads();
+      const existing = all.find((x) => x.upload_id === uKey);
+      if (!existing) {
+        const byBridge = all.filter((x) => x.session_id === t.id).length;
+        if (byBridge >= 1 || all.length >= 4) return;
       }
-      const startedAt = Date.now();
-      // set before any await: the pieces that follow are handled while this one waits
-      this.uploads.set(uKey, { plugin, version: clean(m.version, 40), size, chunks, got: new Set(), writes: [], from: clean(t.meta?.host, 60) || '', by: t.id, hash, startedAt });
-      const exp = startedAt + 120_000;
-      const cur = await this.ctx.storage.getAlarm().catch(() => null);
-      if (!cur || cur > exp) await this.ctx.storage.setAlarm(exp).catch(() => {});
+      const startedAt = Date.now(), version = clean(m.version, 40), from = clean(t.meta?.host, 60) || '';
+      const expiresAt = startedAt + PENDING_UPLOAD_TTL_MS;
+      await this.plgLock.run('upload:' + uKey, () => this.store.upsertPendingUpload({
+        upload_id: uKey,
+        session_id: t.id,
+        project_id: plugin,
+        path: `${plugin}@${version}`,
+        total_bytes: size,
+        received_bytes: 0,
+        chunks_json: JSON.stringify({ plugin, version, chunks, from, hash, got: [] }),
+        created_at: startedAt,
+        expires_at: expiresAt,
+      }));
+      await this.armAlarm(expiresAt);
       return;
     }
     if (m.type === 'bundle_chunk') {
-      const u = this.uploads.get(uKey), i = Number(m.i);
-      if (!u || u.by !== t.id || !(Number.isInteger(i) && i >= 0 && i < u.chunks) || typeof m.data !== 'string' || m.data.length > BUNDLE_CHUNK_CHARS) return;
-      const w = this.bundleKey(hash, i).then((k) => this.env.FILES.put(k, m.data as string)).then(() => { u.got.add(i); });
-      u.writes.push(w.catch(() => {}));
+      const i = Number(m.i);
+      const cur0 = await this.store.getPendingUpload(uKey);
+      const meta0 = cur0 ? this.parseUploadMeta(cur0) : null;
+      if (!cur0 || !meta0 || cur0.session_id !== t.id || !(Number.isInteger(i) && i >= 0 && i < meta0.chunks) || typeof m.data !== 'string' || m.data.length > BUNDLE_CHUNK_CHARS) return;
+      const w = this.bundleKey(hash, i).then((k) => this.env.FILES.put(k, m.data as string)).then(() => this.plgLock.run('upload:' + uKey, async () => {
+        const cur = await this.store.getPendingUpload(uKey);
+        const meta = cur ? this.parseUploadMeta(cur) : null;
+        if (!cur || !meta) return;
+        const got = new Set(meta.got);
+        const added = got.has(i) ? 0 : utf8Bytes(m.data as string);
+        got.add(i);
+        await this.store.upsertPendingUpload({
+          ...cur,
+          received_bytes: cur.received_bytes + added,
+          chunks_json: JSON.stringify({ ...meta, got: [...got] }),
+        });
+      }));
+      const list = this.uploadWrites.get(uKey) || [];
+      list.push(w.catch(() => {}));
+      this.uploadWrites.set(uKey, list);
       await w;
       return;
     }
     if (m.type === 'bundle_put_end') {
-      const u = this.uploads.get(uKey);
-      if (!u || u.by !== t.id) return;
-      this.uploads.delete(uKey);
-      await Promise.all(u.writes);
+      const writes = this.uploadWrites.get(uKey) || [];
+      this.uploadWrites.delete(uKey);
+      await Promise.all(writes).catch(() => {});
+      const done = await this.plgLock.run('upload:' + uKey, async () => {
+        const u = await this.store.getPendingUpload(uKey);
+        const meta = u ? this.parseUploadMeta(u) : null;
+        if (!u || !meta || u.session_id !== t.id) return null;
+        await this.store.deletePendingUpload(uKey);
+        return { u, meta };
+      });
+      if (!done) return;
+      const { u, meta } = done;
       const saved = await this.plgLock.run('plg-bundles', async () => {
         if (this.purged) {
-          for (const i of u.got) await this.env.FILES.delete(await this.bundleKey(hash, i)).catch(() => {});
+          for (const i of meta.got) await this.env.FILES.delete(await this.bundleKey(hash, i)).catch(() => {});
           return false;
         }
-        const all = await this.bundles(), old = all[u.plugin];
-        if (u.got.size !== u.chunks || (!old && Object.keys(all).length >= Plg.MAX_PLUGINS)) { if (old?.hash !== hash) for (const i of u.got) await this.env.FILES.delete(await this.bundleKey(hash, i)).catch(() => {}); return false; }
+        const all = await this.bundles(), old = all[meta.plugin];
+        if (meta.got.length !== meta.chunks || (!old && Object.keys(all).length >= Plg.MAX_PLUGINS)) { if (old?.hash !== hash) for (const i of meta.got) await this.env.FILES.delete(await this.bundleKey(hash, i)).catch(() => {}); return false; }
         if (old && old.hash !== hash) for (let i = 0; i < old.chunks; i++) await this.env.FILES.delete(await this.bundleKey(old.hash, i)).catch(() => {});
-        all[u.plugin] = { plugin: u.plugin, version: u.version, hash, size: u.size, chunks: u.chunks, from: u.from, at: Date.now() };
-        await this.ctx.storage.put('plg-bundles', all);
+        all[meta.plugin] = { plugin: meta.plugin, version: meta.version, hash, size: u.total_bytes, chunks: meta.chunks, from: meta.from, at: Date.now() };
+        await this.store.kv.put('plg-bundles', all);
         this.plgCache = null;
         return true;
       });
@@ -1810,7 +2348,7 @@ export class AcpHub extends DurableObject<Env> {
 
   /** The plugins in development of the agents here (by bridge): source "dev", each on in its own folder only. */
   private async devList(): Promise<Plg.Plugin[]> {
-    const all = (await this.ctx.storage.get<Record<string, Plg.Plugin[]>>('plg-dev')) || {};
+    const all = (await this.store.kv.get<Record<string, Plg.Plugin[]>>('plg-dev')) || {};
     const live = new Set(this.bridges().map((b) => b.t.id));
     // every agent of a folder reports the same folder: each plugin once per folder
     const seen = new Set<string>();
@@ -1825,10 +2363,10 @@ export class AcpHub extends DurableObject<Env> {
       if (!('error' in r)) list.push({ ...r.plugin, devPlace: place });
     }
     const changed = await this.plgLock.run('plg-dev', async () => {
-      const all = (await this.ctx.storage.get<Record<string, Plg.Plugin[]>>('plg-dev')) || {};
+      const all = (await this.store.kv.get<Record<string, Plg.Plugin[]>>('plg-dev')) || {};
       if (JSON.stringify(all[t.id] || []) === JSON.stringify(list)) return false;
       if (list.length) all[t.id] = list; else delete all[t.id];
-      await this.ctx.storage.put('plg-dev', all);
+      await this.store.kv.put('plg-dev', all);
       this.plgCache = null;
       return true;
     });
@@ -1836,34 +2374,40 @@ export class AcpHub extends DurableObject<Env> {
   }
   private async dropDev(id: string): Promise<boolean> {
     return this.plgLock.run('plg-dev', async () => {
-      const all = (await this.ctx.storage.get<Record<string, Plg.Plugin[]>>('plg-dev')) || {};
+      const all = (await this.store.kv.get<Record<string, Plg.Plugin[]>>('plg-dev')) || {};
       const dropped = all[id];
       if (!dropped) return false;
       delete all[id];
-      await this.ctx.storage.put('plg-dev', all);
+      await this.store.kv.put('plg-dev', all);
       this.plgCache = null;
       for (const p of dropped) {
         const stillDev = Object.values(all).some((list) => list.some((x) => x.id === p.id));
         if (!stillDev && !(await this.plugins.get(p.id))) {
-          await this.ctx.storage.delete('plg-ui-state:' + p.id).catch(() => {});
+          await this.store.deleteUiState(p.id).catch(() => {});
         }
       }
       return true;
     });
   }
   /** What a page hears about plugins: every plugin, the switches, and the proposals agents made (pending and decided). */
-  private async pluginsMsg() { return JSON.stringify({ type: 'plugins', ...(await this.pluginState()), proposals: await this.proposals(), prefs: await this.plgPrefs(), settings: await this.plgSettings(), bundles: (await this.bundleList()).map(({ chunks, ...b }) => b) }); }
+  private async pluginsMsg() {
+    const ps = await this.pluginState();
+    const available = ps.plugins.map((p) => p.id);
+    const enabled = ps.plugins.filter((p) => Plg.isOn(ps.switches, p.id, null, null)).map((p) => p.id);
+    const builtinDefaults = ps.plugins.filter((p) => p.source === 'builtin').map((p) => p.id);
+    return JSON.stringify({ type: 'plugins', ...ps, enabled, available, builtinDefaults, proposals: await this.proposals(), prefs: await this.plgPrefs(), settings: await this.plgSettings(), bundles: (await this.bundleList()).map(({ chunks, ...b }) => b) });
+  }
   /** The proposals agents made (src/acp-plugin-proposals.ts); pending ones past their time expire as they are read. */
   private async proposals(): Promise<Prop.Proposal[]> {
-    const v = await this.ctx.storage.get<Prop.Proposal[]>('plg-props');
+    const v = await this.store.kv.get<Prop.Proposal[]>('plg-props');
     const list = Array.isArray(v) ? v : [];
-    if (Prop.expire(list, Date.now())) await this.ctx.storage.put('plg-props', list);
+    if (Prop.expire(list, Date.now())) await this.store.kv.put('plg-props', list);
     return list;
   }
   private propChain: Promise<unknown> = Promise.resolve();
   /** One change to the proposals at a time. */
   private withProposals<T>(fn: (list: Prop.Proposal[]) => Promise<{ list?: Prop.Proposal[]; out: T }>): Promise<T> {
-    const next = this.propChain.catch(() => {}).then(async () => { const r = await fn(await this.proposals()); if (r.list) await this.ctx.storage.put('plg-props', r.list); return r.out; });
+    const next = this.propChain.catch(() => {}).then(async () => { const r = await fn(await this.proposals()); if (r.list) await this.store.kv.put('plg-props', r.list); return r.out; });
     this.propChain = next.catch(() => {});
     return next;
   }
@@ -1877,7 +2421,11 @@ export class AcpHub extends DurableObject<Env> {
     const isNew = !(await this.plugins.get(out.plugin.id));
     const needSwitches = (isNew ? 2 : 0) + out.dropped.length * 2;
     if (needSwitches > 0) {
-      const { switches } = await this.plugins.all();
+      let { switches } = await this.plugins.all();
+      if (switches.length + needSwitches > Plg.MAX_SWITCHES) {
+        await this.pruneStaleSwitches();
+        ({ switches } = await this.plugins.all());
+      }
       if (switches.length + needSwitches > Plg.MAX_SWITCHES) return `Too many plugin switches (${Plg.MAX_SWITCHES} max). Remove an unused plugin first.`;
     }
     const saved = await this.plugins.save({ ...out.plugin, installedAt: now, updatedAt: now });
@@ -1897,7 +2445,7 @@ export class AcpHub extends DurableObject<Env> {
       const entries = Prop.keptCommands(out);
       const list = await this.plgLock.run('plg-confirm', async () => {
         const next = Prop.confirm(await this.confirmations(), { plugin: out.plugin.id, link, hash: out.hash, entries, by: out.by, at: now });
-        await this.ctx.storage.put('plg-confirm', next);
+        await this.store.kv.put('plg-confirm', next);
         return next;
       });
       this.sendConfirmations(link, list);
@@ -1905,7 +2453,7 @@ export class AcpHub extends DurableObject<Env> {
     return null;
   }
   /** The commands confirmed in the console (src/acp-plugin-proposals.ts Confirmation). */
-  private async confirmations(): Promise<Prop.Confirmation[]> { const v = await this.ctx.storage.get<Prop.Confirmation[]>('plg-confirm'); return Array.isArray(v) ? v : []; }
+  private async confirmations(): Promise<Prop.Confirmation[]> { const v = await this.store.kv.get<Prop.Confirmation[]>('plg-confirm'); return Array.isArray(v) ? v : []; }
   /** A computer's bridges hear what they may run: plugin, hash, entry names; never a command. */
   private sendConfirmations(link: string | undefined, list: Prop.Confirmation[]) {
     const msg = JSON.stringify({ type: 'plugin_confirmed', list: Prop.confirmationsFor(list, link) });
@@ -1973,8 +2521,8 @@ export class AcpHub extends DurableObject<Env> {
     }
     // what this computer may run of the plugins agents wrote: confirmed in the console, by hash
     this.put(ws, JSON.stringify({ type: 'plugin_confirmed', list: Prop.confirmationsFor(await this.confirmations(), t.link) }));
-    t.plugins = confirmed.slice(0, 30);
-    try { ws.serializeAttachment(t); } catch { t.plugins = []; ws.serializeAttachment(t); }
+    await this.setConnRuntime(ws, t, { plugins: confirmed.slice(0, 30) });
+    this.saveAttachment(ws, t);
     this.announce();
     if (changed) await this.announcePlugins();
   }
@@ -2013,14 +2561,13 @@ export class AcpHub extends DurableObject<Env> {
       // its copy in the account's library goes too: each computer that took it from there removes it
       if (await this.dropBundle(String(m.plugin))) await this.sendBundles();
       await this.plgLock.run('plg-settings', async () => {
-        const all = await this.plgSettings();
-        if (all[String(m.plugin)]) { delete all[String(m.plugin)]; await this.ctx.storage.put('plg-settings', all); }
+        await this.store.setPluginSettings(String(m.plugin), null);
       });
-      await this.ctx.storage.delete('plg-ui-state:' + String(m.plugin));
+      await this.store.deleteUiState(String(m.plugin));
       const removedConf = await this.plgLock.run('plg-confirm', async () => {
         const conf = await this.confirmations(), keep = conf.filter((x) => x.plugin !== m.plugin);
         if (keep.length === conf.length) return null;
-        await this.ctx.storage.put('plg-confirm', keep);
+        await this.store.kv.put('plg-confirm', keep);
         return { keep, links: new Set(conf.filter((x) => x.plugin === m.plugin).map((x) => x.link)) };
       });
       if (removedConf) for (const l of removedConf.links) this.sendConfirmations(l, removedConf.keep);
@@ -2045,26 +2592,38 @@ export class AcpHub extends DurableObject<Env> {
           const layout = m.layout === null ? null : Plg.cleanLayout(m.layout);
           if (layout) next.layout = layout; else delete next.layout;
         }
-        await this.ctx.storage.put('plg-prefs', next);
+        await this.store.kv.put('plg-prefs', next);
       });
       await this.announcePlugins();
       return reply(true);
     }
     if (m.op === 'ui_state') {
-      // a plugin page's own small store (hc.state), kept in the account: one JSON value per plugin, at most 64 KB.
+      // a plugin page's own small store (hc.state), kept in the account scoped by (pluginId, place), at most 64 KB.
       // Only a plugin that brings a page has one; the page reads or writes it for that plugin's frame only.
       const matches = (await this.pluginState()).plugins.filter((x) => x.id === m.plugin);
-      const p = typeof m.place === 'string' && m.place
-        ? (matches.find((x) => x.source === 'dev' && x.devPlace === m.place) ?? matches.find((x) => x.source !== 'dev'))
+      const folderPlace = typeof m.devPlace === 'string' && m.devPlace
+        ? m.devPlace
+        : (typeof m.place === 'string' && m.place.includes('|') ? m.place : '');
+      const p = folderPlace
+        ? (matches.find((x) => x.source === 'dev' && x.devPlace === folderPlace) ?? matches.find((x) => x.source !== 'dev'))
         : (matches.find((x) => x.pending.some((e) => e.kind === 'ui')) ?? matches[0]);
       if (!p || !p.pending.some((x) => x.kind === 'ui')) return reply(false, { error: 'That plugin has no page.' });
-      const key = 'plg-ui-state:' + p.id;
-      if (!('value' in m)) return reply(true, { value: (await this.ctx.storage.get(key)) ?? null });
-      if (m.value === null) { await this.ctx.storage.delete(key); return reply(true); }
+      const rawUiPlace = typeof m.uiPlace === 'string' && m.uiPlace
+        ? m.uiPlace
+        : typeof m.view === 'string' && m.view
+          ? m.view
+          : typeof m.place === 'string' && m.place && !m.place.includes('|')
+            ? m.place
+            : 'panel';
+      const declaredViews = p.pending.filter((x) => x.kind === 'views').map((x) => x.name);
+      const validPlace = (UI_STATE_PLACES as readonly string[]).includes(rawUiPlace) || declaredViews.includes(rawUiPlace);
+      if (!validPlace) return reply(false, { error: 'Unknown UI place.' });
+      if (!('value' in m)) return reply(true, { value: (await this.store.getUiState(p.id, rawUiPlace)) ?? null });
+      if (m.value === null) { await this.store.setUiState(p.id, rawUiPlace, null); return reply(true); }
       let text = '';
       try { text = JSON.stringify(m.value); } catch { /* not JSON */ }
       if (!text || text.length > 65_536) return reply(false, { error: 'A page keeps at most 64 KB of JSON.' });
-      await this.ctx.storage.put(key, JSON.parse(text));
+      await this.store.setUiState(p.id, rawUiPlace, JSON.parse(text));
       return reply(true);
     }
     if (m.op === 'setting') {
@@ -2082,10 +2641,9 @@ export class AcpHub extends DurableObject<Env> {
       const v = m.value === null ? null : Plg.cleanSettingValue(def, m.value);
       if (m.value !== null && v === null) return reply(false, { error: 'That value does not fit the setting.' });
       await this.plgLock.run('plg-settings', async () => {
-        const all = await this.plgSettings(), mine = { ...(all[p.id] || {}) };
+        const mine = { ...(await this.store.getPluginSettings(p.id)) };
         if (v === null) delete mine[def.id]; else mine[def.id] = v;
-        if (Object.keys(mine).length) all[p.id] = mine; else delete all[p.id];
-        await this.ctx.storage.put('plg-settings', all);
+        await this.store.setPluginSettings(p.id, Object.keys(mine).length ? mine : null);
       });
       await this.announcePlugins();
       return reply(true);
@@ -2094,7 +2652,12 @@ export class AcpHub extends DurableObject<Env> {
       const s = Plg.cleanSwitch(m);
       if (!s) return reply(false, { error: 'Unknown switch.' });
       if (s.place && !this.bridges().some((b) => teamPlace(b.t.link, b.t.meta) === s.place)) return reply(false, { error: 'No agent is connected in that folder.' });
-      if (!(await this.plugins.setSwitch(s))) return reply(false, { error: 'That plugin is not installed, or it has too many switches.' });
+      let ok = await this.plugins.setSwitch(s);
+      if (!ok) {
+        await this.pruneStaleSwitches();
+        ok = await this.plugins.setSwitch(s);
+      }
+      if (!ok) return reply(false, { error: 'That plugin is not installed, or it has too many switches.' });
       await this.announcePlugins();
       return reply(true);
     }
@@ -2125,12 +2688,12 @@ export class AcpHub extends DurableObject<Env> {
         if (!p) return { out: { error: 'That proposal is gone.' } };
         const r = Prop.decide(p, { decision: m.decision, drop: m.drop, comment: m.comment }, now);
         if (!('error' in r) && r.status === 'rejected') {
-          const rejects = (await this.ctx.storage.get<Record<string, number>>('plg-prop-rejects')) || {};
+          const rejects = (await this.store.kv.get<Record<string, number>>('plg-prop-rejects')) || {};
           const k = `${r.place}|${r.plugin.id}`;
           rejects[k] = (rejects[k] || 0) + 1;
           const keys = Object.keys(rejects);
           if (keys.length > 200) for (const oldKey of keys.slice(0, keys.length - 200)) delete rejects[oldKey];
-          await this.ctx.storage.put('plg-prop-rejects', rejects);
+          await this.store.kv.put('plg-prop-rejects', rejects);
         }
         return { list, out: r };
       });
@@ -2144,8 +2707,12 @@ export class AcpHub extends DurableObject<Env> {
         }
         const needSwitches = (isNew ? 2 : 0) + out.dropped.length * 2;
         if (curState.switches.length + needSwitches > Plg.MAX_SWITCHES) {
-          await this.withProposals(async (list) => { const p = list.find((x) => x.id === out.id); if (p) { p.status = 'pending'; p.decidedAt = null; p.dropped = []; p.comment = ''; } return { list, out: null }; });
-          return reply(false, { error: `Too many plugin switches (${Plg.MAX_SWITCHES} max). Remove an unused plugin first.` });
+          await this.pruneStaleSwitches();
+          const refreshed = await this.plugins.all();
+          if (refreshed.switches.length + needSwitches > Plg.MAX_SWITCHES) {
+            await this.withProposals(async (list) => { const p = list.find((x) => x.id === out.id); if (p) { p.status = 'pending'; p.decidedAt = null; p.dropped = []; p.comment = ''; } return { list, out: null }; });
+            return reply(false, { error: `Too many plugin switches (${Plg.MAX_SWITCHES} max). Remove an unused plugin first.` });
+          }
         }
         // it brings commands: the agent's computer copies the draft, checks the hash the creator saw, and says so
         const b = this.bridges().find((x) => x.t.id === out.bridge && x.t.accepted);

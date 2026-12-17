@@ -7,9 +7,19 @@
   "author": "HearthCade",
   "homepage": "https://hearthcade.com",
   "description": "Opens the files agents name from their folder: pictures under messages, file chips and links, and the folder browser. Platform plugin.",
+  "engines": { "bridge": ">=2.0.0" },
   "contributes": {
     "features": [
       "files"
+    ],
+    "settings": [
+      {
+        "id": "inline-thumbnails",
+        "type": "toggle",
+        "title": { "en": "Inline image thumbnails", "zh": "内联图片缩略图", "zh-TW": "內嵌圖片縮圖", "ja": "インライン画像サムネイル", "ko": "인라인 이미지 썸네일", "es": "Miniaturas de imagen en línea" },
+        "description": { "en": "Show image thumbnails below messages that reference workspace files.", "zh": "在引用工作区文件的消息下方显示图片缩略图。", "zh-TW": "在引用工作區檔案的訊息下方顯示圖片縮圖。", "ja": "ワークスペースのファイルを参照するメッセージの下に画像サムネイルを表示します。", "ko": "작업 공간 파일을 참조하는 메시지 아래에 이미지 썸네일을 표시합니다.", "es": "Muestra miniaturas debajo de los mensajes que mencionan archivos." },
+        "default": true
+      }
     ]
   }
 }

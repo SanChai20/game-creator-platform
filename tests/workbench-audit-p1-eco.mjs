@@ -305,14 +305,21 @@ test('F-26: readManifest blocks hearthcade-*, viewServer handles >16/sse/setting
     assert.equal(vs?.type, 'sse');
     assert.equal(vs?.url, 'https://s16.example.com/mcp');
 
-    // Extensions.gates fails-closed when an extension is 'failed'
+    // [WB-P1-4] Extensions.gates: non-gate failed extension does NOT deadlock gates(), while gate-declaring failed/starting extension blocks its declared event only
     const ext = new Extensions({ lp: { extensions: () => [] }, folder: tmp, readyWaitMs: 10 });
-    ext.running.set('p e', {
-      plugin: 'p', pluginName: 'P', name: 'e', status: 'failed', error: 'Crashed at boot', events: [], calls: new Map(), views: new Map(), logs: [],
+    ext.running.set('p non-gate', {
+      plugin: 'p', pluginName: 'P', name: 'non-gate', status: 'failed', error: 'Crashed at boot', events: [], gates: [], calls: new Map(), views: new Map(), logs: [],
     });
-    const g = await ext.gates('task.submitted', { task: { id: 'tk1' } });
-    assert.ok(g.blocked, 'failed extension must fail-closed in gates()');
-    assert.match(g.blocked.reason, /Crashed at boot/);
+    const gNonGate = await ext.gates('task.submitted', { task: { id: 'tk1' } });
+    assert.equal(gNonGate.blocked, null, 'non-gate failed extension must NOT deadlock gates()');
+    ext.running.set('p gate-ext', {
+      plugin: 'p', pluginName: 'P', name: 'gate-ext', status: 'failed', error: 'Gate crashed at boot', events: ['task.submitted gate'], gates: ['task.submitted'], calls: new Map(), views: new Map(), logs: [],
+    });
+    const gGate = await ext.gates('task.submitted', { task: { id: 'tk1' } });
+    assert.ok(gGate.blocked, 'gate-declaring failed extension must fail-closed in gates()');
+    assert.match(gGate.blocked.reason, /Gate crashed at boot/);
+    const gOtherEv = await ext.gates('task.dispatching', { task: { id: 'tk1' } });
+    assert.equal(gOtherEv.blocked, null, 'gate declared only for task.submitted must not block task.dispatching');
 
     // extension-host.mjs --mcp exits cleanly when stdin closes
     const extMod = join(tmp, 'mod.mjs');
@@ -330,6 +337,77 @@ test('F-26: readManifest blocks hearthcade-*, viewServer handles >16/sse/setting
     const code = await Promise.race([exited, sleep(3000).then(() => 'TIMEOUT')]);
     if (code === 'TIMEOUT') { try { child.kill(); } catch {} }
     assert.notEqual(code, 'TIMEOUT', 'extension-host --mcp must exit on stdin close instead of leaking');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('PR-2A Extension host supervision: --max-old-space-size=256, bounded restarts (3/60s -> degraded), serialized hc.state, static gates/events', async () => {
+  const tmp = makeTmp('pr2a-ext-sup');
+  const { EventEmitter } = await import('node:events');
+  const { makeApi } = await import('../acp-bridge/extension-host.mjs');
+  try {
+    const extDir = join(tmp, 'sup-ext');
+    mkdirSync(extDir, { recursive: true });
+    writeFileSync(join(extDir, 'ext.mjs'), 'export default function() {}\n');
+    const man = {
+      kind: 'hearthcade-plugin', v: 1, id: 'sup-ext', name: 'Sup Ext', version: '1.0.0',
+      permissions: ['extensions:local'],
+      contributes: {
+        extensions: [{ id: 'main', module: './ext.mjs', gates: ['task.submitted'], events: ['task.submitted gate', 'session.started context'] }],
+      },
+    };
+    writeFileSync(join(extDir, 'hearthcade-plugin.json'), JSON.stringify(man));
+
+    // Static gates/events discovery on both server cleanManifest and bridge readManifest
+    const webMan = Plg.cleanManifest(man, { now: NOW });
+    assert.ok(!('error' in webMan), webMan.error);
+    const webExt = webMan.plugin.pending.find((x) => x.kind === 'extensions');
+    assert.deepEqual(webExt.gates, ['task.submitted']);
+    assert.deepEqual(webExt.events, ['task.submitted gate', 'session.started context']);
+    const localMan = BP.readManifest(man, extDir);
+    assert.ok(!localMan.error);
+    assert.deepEqual(localMan.entries[0].gates, ['task.submitted']);
+
+    // Fork execArgv includes --max-old-space-size=256 & bounded restarts (3 in 60s -> degraded)
+    const forks = [];
+    const fakeFork = (_mod, _args, opts) => {
+      const ee = new EventEmitter();
+      ee.stdout = new EventEmitter();
+      ee.stderr = new EventEmitter();
+      ee.kill = () => {};
+      ee.disconnect = () => {};
+      forks.push({ opts, ee });
+      return ee;
+    };
+    const lp = new BP.LocalPlugins({ home: join(tmp, 'home') });
+    lp.install(extDir, man);
+    lp.trust('sup-ext', ['extensions main']);
+    const ext = new Extensions({ lp, folder: tmp, fork: fakeFork, backoff: 5 });
+    try {
+      ext.sync([]);
+      assert.equal(forks.length, 1);
+      assert.ok(forks[0].opts.execArgv.includes('--max-old-space-size=256'), 'extension host must enforce 256MB heap cap');
+
+      for (let i = 0; i < 4; i++) {
+        const curFork = forks[i].ee;
+        curFork.emit('exit', 1, null);
+        if (i < 3) await sleep(50);
+      }
+      const listed = ext.list()[0];
+      assert.equal(listed.status, 'failed');
+      assert.equal(listed.degraded, true, 'more than 3 restarts within 60s must mark extension degraded');
+      assert.match(listed.error, /degraded/i);
+      assert.equal(forks.length, 4, 'must stop restarting once degraded');
+    } finally {
+      ext.stop();
+    }
+
+    // Serialized per-plugin hc.state writes never clobber concurrent updates
+    const api = makeApi({ plugin: 'sup-ext', folder: tmp, send: () => {} });
+    await Promise.all(Array.from({ length: 12 }, (_, i) => api.hc.state.set(`k${i}`, i)));
+    const allState = await api.hc.state.get();
+    for (let i = 0; i < 12; i++) assert.equal(allState[`k${i}`], i, `key k${i} must survive concurrent state.set`);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

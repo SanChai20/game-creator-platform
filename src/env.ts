@@ -1,4 +1,6 @@
 import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
+import { AppError } from './contracts/errors';
+export { AppError } from './contracts/errors';
 
 export interface Env {
   DB: D1Database;
@@ -125,10 +127,6 @@ export interface Version {
   actor?: string;                               // who deployed it
 }
 
-/** Thrown anywhere in a request; turned into a JSON error (HTTP) or a tool error (MCP). */
-export class AppError extends Error {
-  constructor(public status: number, message: string, public code = 'error', public hint?: string) { super(message); }
-}
 export const bad = (msg: string, hint?: string) => new AppError(400, msg, 'bad_request', hint);
 export const notFound = (msg = 'Not found', hint?: string) => new AppError(404, msg, 'not_found', hint);
 export const forbidden = (msg = 'Forbidden', hint?: string) => new AppError(403, msg, 'forbidden', hint);

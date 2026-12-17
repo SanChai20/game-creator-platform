@@ -2,7 +2,7 @@
 -- Drop the individual/company distinction from payout_profiles, unbind any legacy business recipient types,
 -- strip the entity prefix from individual identity_checks.payee, abandon open company identity checks,
 -- purge cached Wise requirements (which carried legalType and business-only account types), void incompatible
--- delegated profile changes and all pre-0145 open delegated account changes (so retireChangeRecipients cleans
+-- delegated profile changes and all pre-0148 open delegated account changes (so retireChangeRecipients cleans
 -- them up), and mark orphaned or business payout_recipients for retirement.
 DELETE FROM payout_profiles WHERE entity != 'individual' OR tax_form = 'W-8BEN-E';
 ALTER TABLE payout_profiles DROP COLUMN entity;

@@ -68,6 +68,7 @@ export const ERRORS = {
   "clips.admin_hid_clip": "An admin hid this clip.",
   "clips.sign_report": "Sign in to report.",
   "clips.cannot_report_own_clip": "You cannot report your own clip.",
+  "clips.clip_refused": "This clip was not saved: {reason}",
   "console.version_still_being_deployed": "Version {n} is still being deployed. Wait for it to finish first.",
   "console.someone_deployed_newer_version": "Someone deployed a newer version meanwhile. Reload and upload again.",
   "collab.no_permission": "You don't have this permission on this project: {what} needs {need}. Your access: {access}.",

@@ -1005,3 +1005,18 @@ Run on the `gcp-staging` test Worker against Wave 1 (`PR-1A`–`PR-1D` + `fix/wa
 | `12-risk-model` | 44 | 0 | 3 | All runnable checks passed. |
 | `13-scheduled-jobs` | 13 | 0 | 0 | All checks passed. |
 | `14-load-purchases` | 4 | 0 | 0 | 30-purchase load run passed. |
+
+## Wave 2 run (`gcp-staging`, 2026-12-17, `5c2ae447` / Version `ac65a6e0-7383-4980-85dd-f400cbacaf98`)
+
+Run on the `gcp-staging` test Worker against Wave 2 (`PR-2A`, `PR-2B`, `PR-2C`, migrations `0143`–`0147`, `eb6efe21` `orders.buyer_country` duplicate-path consistency fix, `#654`/`#655` merge `5c2ae447`, and `paytest` proxy/cron-window stabilization). Total across the 8 Stripe/platform suites: **272 passed, 0 failed, 11 not testable**.
+
+| Suite | Passed | Failed | Not testable | Notes |
+| --- | --- | --- | --- | --- |
+| `01-purchases` | 41 | 0 | 0 | All checks passed. |
+| `02-refunds` | 52 | 0 | 1 | All runnable checks passed (`D5` settled-btx path not testable). |
+| `03-disputes` | 23 | 0 | 0 | All checks passed. |
+| `10-purchase-kinds` | 87 | 0 | 6 | All runnable checks passed (`CP11`, `BD0`, `LC5q-w`, `LC6`, `LC5g-w`, `TX1` not testable). |
+| `11-stripe-payout` | 7 | 0 | 1 | All runnable checks passed (`P8` Wise settlement matching not testable). |
+| `12-risk-model` | 44 | 0 | 3 | All runnable checks passed (`RF7`, email assertions, single-UA safety track not testable). |
+| `13-scheduled-jobs` | 14 | 0 | 0 | All checks passed, including Wave 2 5-lane cron verification (`CR1`, `CR2`, `CR2b`, `CR3`). |
+| `14-load-purchases` | 4 | 0 | 0 | 30-purchase load run passed. |

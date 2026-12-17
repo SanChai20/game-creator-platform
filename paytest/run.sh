@@ -7,6 +7,9 @@
 # Needs PAYTEST_KEY (or paytest/out/key, written by `PAYTEST_ROTATE_KEY=1 bash paytest/deploy.sh`). PAYTEST_URL defaults
 # to the test Worker. Suites run one after another: they share the payout queue, the settings and Wise's rate limits.
 cd "$(dirname "$0")/.."
+if [ -z "${NODE_USE_ENV_PROXY:-}" ] && [ -n "${HTTP_PROXY:-}${HTTPS_PROXY:-}${http_proxy:-}${https_proxy:-}" ]; then
+  export NODE_USE_ENV_PROXY=1
+fi
 export PAYTEST_URL="${PAYTEST_URL:-https://gcp-staging.sanchai-a65.workers.dev}"
 [ -n "$PAYTEST_KEY" ] || { [ -f paytest/out/key ] && PAYTEST_KEY="$(cat paytest/out/key)"; }
 [ -n "$PAYTEST_KEY" ] || { echo "Set PAYTEST_KEY, or run: PAYTEST_ROTATE_KEY=1 bash paytest/deploy.sh"; exit 2; }

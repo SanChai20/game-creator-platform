@@ -1,5 +1,5 @@
 // The scheduled handler (src/index.ts scheduled) on the test Worker, for the payment jobs: which cron line runs which
-// job (wrangler.jsonc triggers: "* * * * *", "*/10 * * * *", "17 3 * * *"), run through the platform's own handler with
+// job (wrangler.jsonc triggers: "* * * * *", "*/10 * * * *", "4,14,24,34,44,54 * * * *", "7,17,27,37,47,57 * * * *", "17 3 * * *"), run through the platform's own handler with
 // /t/cron, and a case for each payment job no other suite exercises: the Stripe event inbox retry ("stripe events"), the
 // scheduled commission change ("commission change") and lapsed gift requests ("gift requests", daily). The other payment
 // jobs have their cases in their own suites (listed in the note at the end).
@@ -7,26 +7,56 @@
 // answering Stripe), a commission change dated yesterday (the admin route asks for 30 days' notice), a request's expiry.
 import { user, buy, pay, sql, stripe, ledgerOf, journalOf, sum, cron as cron0, job, waitFor, sleep, rid, check, note, done } from './lib.mjs';
 
-const PAYMENT_JOBS = ['removal refunds', 'stripe events', 'cash in transit', 'processing fees', 'risk model', 'refund exchange', 'payouts', 'commission change'];
+const MONEY_JOBS = ['removal refunds', 'stripe events', 'cash in transit', 'processing fees', 'refund exchange', 'payouts', 'commission change', 'payment fees', 'email outbox', 'push outbox'];
+const AI_RISK_JOBS = ['risk model', 'identity checks', 'ai triage'];
 const DAILY_PAYMENT_JOBS = ['risk daily', 'gift requests', 'cleanup'];
 // The Worker's own scheduled runs write job_runs too: one that starts just before ours and ends after it puts its own
-// (earlier) start time over ours. Every /t/cron call runs in minutes 5 to 8 of each ten (the scheduled run at minute 0 can take up to its 5-minute leases).
-const quiet = async () => { while (![5, 6, 7, 8].includes(new Date().getUTCMinutes() % 10)) await sleep(10000); };
+// (earlier) start time over ours. Every /t/cron call runs in quiet windows ([2, 5, 8] mod 10, seconds 10..25, avoiding
+// :00/:04/:07/:10) once no active job_locks row is held.
+const quiet = async () => {
+  for (;;) {
+    const d = new Date();
+    const m = d.getUTCMinutes() % 10, s = d.getUTCSeconds();
+    if ([2, 5, 8].includes(m) && s >= 10 && s <= 25) {
+      const locks = await sql('SELECT 1 FROM job_locks WHERE expires_at > ? LIMIT 1', [Date.now()]);
+      if (!locks.length) return;
+    }
+    await sleep(5000);
+  }
+};
 const cron = async (line) => { await quiet(); return cron0(line); };
 const names = (r) => (r?.ran || []).map((x) => x.job);
 const errs = (r) => (r?.ran || []).filter((x) => x.last_error && x.last_error_at >= x.last_run_at).map((x) => `${x.job}: ${String(x.last_error).slice(0, 120)}`);
-const friends = async (a, b) => { await a.post('/api/social/requests', { to: b.id }); return (await b.post(`/api/social/requests/${a.id}/accept`, {})).status === 200; };
+const friends = async (a, b) => {
+  for (let i = 0; ; i++) {
+    try {
+      await a.post('/api/social/requests', { to: b.id });
+      return (await b.post(`/api/social/requests/${a.id}/accept`, {})).status === 200;
+    } catch (err) {
+      const code = err?.code || err?.cause?.code;
+      if (i < 3 && (err instanceof TypeError || err?.cause instanceof TypeError || code === 'UND_ERR_SOCKET' || code === 'ECONNRESET')) {
+        await sleep(1500);
+        continue;
+      }
+      throw err;
+    }
+  }
+};
 const split = (base, bps) => { const platform = Math.min(base, Math.floor((base * bps + 5000) / 10000)); return { platform, creator: base - platform }; };
 
 // ======================================================================================================================
 let S = 'Cron lines';
 const m = await cron('* * * * *');
-check(S, 'CR1 the every-minute line runs playing, pipeline reconcile and workbench revokes and no payment job (the handler returns before them)',
-  ['playing', 'pipeline reconcile', 'workbench revokes'].every((j) => names(m).includes(j)) && !PAYMENT_JOBS.concat(DAILY_PAYMENT_JOBS).some((j) => names(m).includes(j)), names(m));
+check(S, 'CR1 the every-minute line runs playing, pipeline reconcile and workbench revokes and no money, AI/risk, or daily job (the handler uses disjoint lanes)',
+  ['playing', 'pipeline reconcile', 'workbench revokes'].every((j) => names(m).includes(j)) && !MONEY_JOBS.concat(AI_RISK_JOBS, DAILY_PAYMENT_JOBS).some((j) => names(m).includes(j)), names(m));
 const ten = await cron('*/10 * * * *');
-check(S, `CR2 the ten-minute line runs every payment job: ${PAYMENT_JOBS.join(', ')}; none of the daily ones`,
-  PAYMENT_JOBS.every((j) => names(ten).includes(j)) && !['risk daily', 'gift requests'].some((j) => names(ten).includes(j)), { ran: names(ten) });
-note(S, `CR2 errors recorded by this ten-minute run: ${JSON.stringify(errs(ten))}`);
+check(S, `CR2 the ten-minute money line (Lane A) runs every money job: ${MONEY_JOBS.join(', ')}; none of Lane B or the daily ones`,
+  MONEY_JOBS.every((j) => names(ten).includes(j)) && !AI_RISK_JOBS.concat(DAILY_PAYMENT_JOBS).some((j) => names(ten).includes(j)), { ran: names(ten) });
+note(S, `CR2 errors recorded by this ten-minute money run: ${JSON.stringify(errs(ten))}`);
+const aiLane = await cron('4,14,24,34,44,54 * * * *');
+check(S, `CR2b the ten-minute AI/risk line (Lane B) runs ${AI_RISK_JOBS.join(', ')}; none of Lane A money or daily jobs`,
+  AI_RISK_JOBS.every((j) => names(aiLane).includes(j)) && !MONEY_JOBS.concat(DAILY_PAYMENT_JOBS).some((j) => names(aiLane).includes(j)), { ran: names(aiLane) });
+note(S, `CR2b errors recorded by this AI/risk run: ${JSON.stringify(errs(aiLane))}`);
 
 // ======================================================================================================================
 S = 'Stripe events retry';
@@ -109,7 +139,8 @@ await sql('UPDATE gift_requests SET expires_at = ? WHERE id = ?', [Date.now() - 
 const daily = await cron('17 3 * * *');
 const gr = (await sql('SELECT status, answered_at FROM gift_requests WHERE id = ?', [rid1]))[0];
 check(S, 'GR2 the daily line closes a request past its expiry (status closed, answered)', names(daily).includes('gift requests') && gr?.status === 'closed' && !!gr.answered_at, gr);
-check(S, `CR3 the daily line runs the daily payment jobs (${DAILY_PAYMENT_JOBS.join(', ')}) and every ten-minute payment job too`, DAILY_PAYMENT_JOBS.every((x) => names(daily).includes(x)) && PAYMENT_JOBS.every((x) => names(daily).includes(x)), { ran: names(daily) });
+check(S, `CR3 the daily line runs the daily jobs (${DAILY_PAYMENT_JOBS.join(', ')}) and does not re-run Lane A/B ten-minute jobs`,
+  DAILY_PAYMENT_JOBS.every((x) => names(daily).includes(x)) && !MONEY_JOBS.concat(AI_RISK_JOBS).some((x) => names(daily).includes(x)), { ran: names(daily) });
 note(S, `CR3 errors recorded by this daily run: ${JSON.stringify(errs(daily))}`);
 const go = await payer.post(`/api/games/${gc.games.A.slug}/gift`, { to: asker.id, consent: true, request: rid1 });
 note(S, `GR3 paying for a closed request: ${go.status} ${go.json?.code || ''} (a gift can still be bought; the closed request is not reopened: ${(await sql('SELECT status FROM gift_requests WHERE id = ?', [rid1]))[0]?.status})`);

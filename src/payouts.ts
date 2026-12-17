@@ -17,7 +17,7 @@ import { chargeRiskCheck, journal, refreshHoldFree, setProcessingFee, type Item 
 import { enqueueRisk, firstPayoutAutoPass, withdrawalsPaused, type RiskSettings } from './risk';
 import { safetyGate } from './safety';
 import { CURRENCY, gbp } from './money';
-import { TRANSFER_REFERENCE, isBusinessAccountType, transferDetails, WiseNoBalanceOption, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseRecipient, type WiseVerification } from './wise';
+import { TRANSFER_REFERENCE, isBusinessAccountType, transferDetails, WiseNoBalanceOption, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseRecipient, type WiseTransfer, type WiseVerification } from './wise';
 import { now, rid } from './util';
 import { moneyAlertMail, notifyAdmins, payoutActionMail, payoutWaitMail } from './mail';
 import { keyMode as stripeKeyMode } from './stripe-sandbox';
@@ -743,7 +743,7 @@ async function quoteFor(api: WiseApi, net: number, target: string, recipientId: 
   const first = await api.quote({ target, sourcePence: net, recipientId });
   const q = await api.quote({ target, sourcePence: net + first.fee, recipientId });
   if (q.sourceAmount - q.fee >= net) return q;
-  return api.quote({ target, sourcePence: net + q.fee + Math.max(0, q.fee - first.fee), recipientId });
+  return api.quote({ target, sourcePence: net + q.fee + Math.max(1, Math.ceil(Math.max(0, q.fee - first.fee) * 0.1)), recipientId });
 }
 
 /** A reference to the quote a creator was shown, sent back when they authorise it (not the Wise quote id itself). */
@@ -1292,6 +1292,32 @@ const ALIPAY_YEAR_NOTE = 'Stopped before sending: for Alipay you can receive at 
 function withholdingChanged(prof: PayoutProfile, p: PayoutRow, s: Partial<Pick<Settings, 'backup_withholding_percent'>>): boolean {
   return withholdingFor(prof, p.amount_pence, s.backup_withholding_percent != null ? { backup_withholding_percent: s.backup_withholding_percent } : undefined) !== (p.withholding_pence || 0);
 }
+/**
+ * Checks whether an unfunded Wise transfer would deliver less than the creator authorised. On an unfunded sourceAmount
+ * quote, Wise's POST /v1/transfers provisionally computes targetValue using BANK_TRANSFER's higher fee until BALANCE
+ * payment funds it; reading the quote's BALANCE paymentOption via getQuote checks the real delivery amount while also
+ * refusing cross-currency quotes whose rate is FLOATING or past rateExpirationTime (docs.wise.com: after
+ * rateExpirationTime the rate floats, so min_receipt is no longer guaranteed). Falls back to tr.targetValue when
+ * getQuote is absent (mockWise) or returns a non-transient error.
+ */
+async function transferBelowAuthorized(api: WiseApi, p: PayoutRow, tr: WiseTransfer): Promise<boolean> {
+  const min = p.min_receipt || 0;
+  if (min <= 0) return false;
+  if (api.getQuote && p.quote_id) {
+    const q = await api.getQuote(p.quote_id).catch((err) => { if (err instanceof WiseUnknown) throw err; return null; });
+    if (q) {
+      if (q.targetAmount < min) return true;
+      const cross = String(q.sourceCurrency || CURRENCY).toUpperCase() !== String(q.targetCurrency || p.target_currency || CURRENCY).toUpperCase();
+      if (cross) {
+        if (q.rateType && q.rateType.toUpperCase() === 'FLOATING') return true;
+        if (q.rateExpiresAt != null && Number.isFinite(q.rateExpiresAt) && q.rateExpiresAt <= now()) return true;
+      }
+      return false;
+    }
+  }
+  return tr.targetValue != null && tr.targetValue < min;
+}
+
 const TAX_CHANGED_NOTE = 'Stopped before sending: your tax details changed, so the amount withheld is different. Ask for a new withdrawal.';
 const BELOW_AUTHORIZED_NOTE = 'Stopped before sending: the amount you would receive fell below the amount you authorised. Ask for a new withdrawal.';
 
@@ -1446,7 +1472,10 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   if (!(await saveTransfer(env, p.id, tr))) return 'raced';
   // What Wise's transfer delivers, not the quote (risk review v1, P0-07: EUR 117 authorised, the transfer said 112, and
   // its first funding went ahead): below what the creator authorised, it is cancelled at Wise and the amount returned.
-  if ((p.min_receipt || 0) > 0 && tr.targetValue != null && tr.targetValue < (p.min_receipt || 0)) {
+  let isBelow = false;
+  try { isBelow = await transferBelowAuthorized(api, p, tr); }
+  catch (err) { if (err instanceof WiseUnknown) return 'unknown'; throw err; }
+  if (isBelow) {
     const c = await api.cancelTransfer(tr.id).catch((err) => { if (err instanceof WiseUnknown) return null; throw err; });
     if (c?.status === WISE_CANCELLED) return (await restore(env, { ...p, wise_transfer_id: tr.id }, 'canceled', BELOW_AUTHORIZED_NOTE)) ? 'below_authorized' : 'raced';
     await setStatus(env, p.id, ['funding'], { status: 'funding', hold_reason: 'prefund:below_authorized' });
@@ -1626,7 +1655,10 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     // What Wise's own transfer would deliver now, not the quote stored here (external review 2026-12-13): a transfer
     // that waited for cash past its rate guarantee can deliver less (EUR 117 authorised, 112 at Wise) and is never funded
     // below what the creator authorised.
-    const below = (p.min_receipt || 0) > 0 && tr.targetValue != null && tr.targetValue < (p.min_receipt || 0) ? 'below_authorized' : null;
+    let isBelow = false;
+    try { isBelow = await transferBelowAuthorized(api, p, tr); }
+    catch (err) { if (err instanceof WiseUnknown) return 'unknown'; throw err; }
+    const below = isBelow ? 'below_authorized' : null;
     const block = below || await fundBlock(env, s, p);
     if (block) {
       // Earnings that no longer cover it (a refund, a dispute, an adjustment): stopped like step() stops one with no

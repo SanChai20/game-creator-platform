@@ -180,11 +180,11 @@ test('confirm-path lockdown: decideChange rejects and voids business/unsupported
   assert.equal(wise.recipients.get('999003').active, false);
 });
 
-test('migration 0145 voids all pre-0145 open kind=account changes (business, sort_code, orphaned) so ownerChanges omits them and retireChangeRecipients deactivates them', async () => {
+test('migration 0148 voids all pre-0148 open kind=account changes (business, sort_code, orphaned) so ownerChanges omits them and retireChangeRecipients deactivates them', async () => {
   const sql = new DatabaseSync(':memory:');
   const dir = new URL('../migrations/', import.meta.url);
   const allMigs = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
-  for (const f of allMigs.filter((x) => x < '0145_')) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  for (const f of allMigs.filter((x) => x < '0148_')) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
   sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_ind', 'i@t.test', 'Ind', '', 'user', 'active', 0), ('u_co', 'c@t.test', 'Co', '', 'user', 'active', 0), ('u_fin', 'f@t.test', 'Fin', '', 'user', 'active', 0)");
   sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g_ind', 'u_ind', 'gi', 'G1', 'live', 1000, 0, 0), ('g_co', 'u_co', 'gc', 'G2', 'live', 1000, 0, 0)");
   sql.prepare("INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES ('g_ind', 'u_fin', 'member', ?, 'u_ind', 0, 0), ('g_co', 'u_fin', 'member', ?, 'u_co', 0, 0)").run(FIN, FIN);
@@ -193,7 +193,7 @@ test('migration 0145 voids all pre-0145 open kind=account changes (business, sor
   sql.prepare(`INSERT INTO payout_changes (id, owner_id, project_id, by_user, kind, payload, summary, status, created_at, expires_at) VALUES
     ('pc_sc', 'u_ind', 'g_ind', 'u_fin', 'account', '{"r":{"id":"r_sc_old","type":"sort_code","currency":"GBP"},"type":"sort_code","holder":"Alice Maker","currency":"GBP"}', 'sc', 'pending', 1, ?),
     ('pc_co', 'u_co', 'g_co', 'u_fin', 'account', '{"r":{"id":"r_co_old","type":"sort_code","currency":"GBP"},"type":"sort_code","holder":"Acme Ltd","currency":"GBP"}', 'co', 'pending', 1, ?)`).run(exp, exp);
-  for (const f of allMigs.filter((x) => x >= '0145_')) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  for (const f of allMigs.filter((x) => x >= '0148_')) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
 
   const stmt = (q, args = []) => ({
     bind: (...a) => stmt(q, a),

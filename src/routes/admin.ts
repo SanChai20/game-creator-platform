@@ -58,13 +58,14 @@ export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 admin.use('*', async (c, next) => {
   const me = requireAdmin(c as any);
   if (c.req.method === 'OPTIONS') return next();
-  const url = new URL(c.req.url), path = url.pathname.replace(/^\/api\/admin/, '') || '/';
+  const url = new URL(c.req.url), path = url.pathname.replace(/^\/api(?:\/v1)?\/admin/, '') || '/';
   const s = await getSettings(c.env);
   if (c.req.method === 'GET' || c.req.method === 'HEAD') {
     if (s.admin_strong_auth) {
       if (!(await hasStrongFactor(c.env, me))) throw new AppError(403, 'Admin changes need two-factor sign-in or a passkey on your account. Add one on your account page, then try again.', 'admin_strong_auth');
       const id = await loginIdOf(c.req.raw, c.get('site'));
-      const r = id ? await c.env.DB.prepare("SELECT mfa_at FROM sessions WHERE id = ? AND site = 'admin'").bind(id).first<{ mfa_at: number | null }>() : null;
+      const sessionSite = c.get('site') === 'admin' ? 'admin' : 'app';
+      const r = id ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ? AND site = ?').bind(id, sessionSite).first<{ mfa_at: number | null }>() : null;
       if (!r?.mfa_at) throw new AppError(403, 'Confirm it is you with your authenticator app or a passkey.', 'mfa_required', me.totp_enabled_at ? 'totp' : 'passkey');
     }
     let status = 500;
@@ -85,7 +86,8 @@ admin.use('*', async (c, next) => {
     if (sensitive) await requireMfa(c as any);
     else {
       const id = await loginIdOf(c.req.raw, c.get('site'));
-      const r = id ? await c.env.DB.prepare("SELECT mfa_at FROM sessions WHERE id = ? AND site = 'admin'").bind(id).first<{ mfa_at: number | null }>() : null;
+      const sessionSite = c.get('site') === 'admin' ? 'admin' : 'app';
+      const r = id ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ? AND site = ?').bind(id, sessionSite).first<{ mfa_at: number | null }>() : null;
       if (!r?.mfa_at) throw new AppError(403, 'Confirm it is you with your authenticator app or a passkey.', 'mfa_required', me.totp_enabled_at ? 'totp' : 'passkey');
     }
   } else if (sensitive) await requireConfirmed(c as any);
@@ -353,13 +355,23 @@ admin.get('/games/:id/release', async (c) => {
   const want = Number(c.req.query('version') || 0);
   const vrow = want > 0 ? await getVersion(c.env, p.id, want) : await c.env.DB.prepare('SELECT * FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT 1').bind(p.id).first<any>();
   if (!vrow) return c.json({ ruleset: RULESET, version: null, requirements: null, waivers: [], versions: [] });
-  const g = await releaseGate(c.env, p, vrow, { mode: 'publish' });
-  await recordGate(c.env, g);
+  // [ARCH-P2-6] Strictly read-only GET: compute requirements without mutating version gate or manifest state
+  const g = await releaseGate(c.env, p, vrow, { mode: 'publish', readOnly: true } as Parameters<typeof releaseGate>[3] & { readOnly?: boolean });
   const [waivers, versions] = await Promise.all([
     c.env.DB.prepare('SELECT w.*, u.email AS admin_email FROM release_waivers w LEFT JOIN users u ON u.id = w.created_by WHERE w.project_id = ? ORDER BY w.created_at DESC LIMIT 200').bind(p.id).all(),
     c.env.DB.prepare('SELECT n, status, published_at, created_at FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT 100').bind(p.id).all(),
   ]);
   return c.json({ ruleset: RULESET, game: { id: p.id, title: p.title, status: p.status, live_version: p.live_version }, version: vrow.n, requirements: gateView(g), waivable: RULES.filter((r) => r.waivable).map((r) => r.id), waivers: waivers.results, versions: versions.results });
+});
+
+admin.post('/games/:id/release/:n/check', async (c) => {
+  const p = await getProject(c.env, c.req.param('id')), n = Number(c.req.param('n'));
+  if (!p) throw notFound();
+  const v = await getVersion(c.env, p.id, n);
+  if (!v) throw notFound(`Version ${n} does not exist.`);
+  const g = await releaseGate(c.env, p, v, { mode: 'publish', readOnly: false } as Parameters<typeof releaseGate>[3] & { readOnly?: boolean });
+  await recordGate(c.env, g);
+  return c.json({ ok: g.ok, requirements: gateView(g) });
 });
 
 admin.post('/games/:id/release/:n/waivers', async (c) => {

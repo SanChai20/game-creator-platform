@@ -5,8 +5,39 @@
 //
 // Pure functions over the proposals the hub keeps for the account (one list in its storage): what a proposal keeps,
 // the limits on proposing, what deciding does, and when one expires.
-import { cleanManifest, templateEntry, type Plugin } from './acp-plugins';
+import { cleanManifest, cleanOpenPreset, PERMISSIONS, templateEntry, type Plugin } from './acp-plugins';
 import { cleanLine, cleanText } from './acp-team';
+import { AREAS, isAction, NEEDS } from './collab-core';
+export { cleanOpenPreset };
+
+const COLLAB_GRID_KEYS = new Set<string>([...AREAS, 'merge', 'publish']);
+
+/** Validates permission keys against `NEEDS` / `AREAS` in `src/collab-core.ts` and plugin `PERMISSIONS`, warning on unknown keys while allowing open preset names. */
+export function validateRecruitPermissions(raw: unknown): { ok: true; valid: string[]; unknown: string[]; warnings: string[] } {
+  const valid: string[] = [], unknown: string[] = [], warnings: string[] = [];
+  if (raw === undefined || raw === null) return { ok: true, valid, unknown, warnings };
+  const keys = Array.isArray(raw)
+    ? raw.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean)
+    : typeof raw === 'object'
+      ? Object.keys(raw as Record<string, unknown>)
+      : [];
+  for (const k of keys) {
+    if (COLLAB_GRID_KEYS.has(k) || isAction(k) || Object.prototype.hasOwnProperty.call(NEEDS, k) || (PERMISSIONS as readonly string[]).includes(k)) {
+      if (!valid.includes(k)) valid.push(k);
+    } else if (!unknown.includes(k)) {
+      unknown.push(k);
+      warnings.push(`Unknown permission key "${cleanLine(k, 40)}" ignored (valid keys: ${[...COLLAB_GRID_KEYS].join(', ')}, or NEEDS actions).`);
+    }
+  }
+  return { ok: true, valid, unknown, warnings };
+}
+
+/** Normalizes an open `team_recruit` preset string while validating/warning on unknown permission keys (`NEEDS` in `src/collab-core.ts`). */
+export function cleanTeamRecruitPreset(raw: { preset?: unknown; permissions?: unknown }): { preset: string; valid: string[]; unknown: string[]; warnings: string[] } {
+  const preset = cleanOpenPreset(raw?.preset);
+  const permCheck = validateRecruitPermissions(raw?.permissions);
+  return { preset, ...permCheck };
+}
 
 export const PROPOSAL_TTL_MS = 24 * 60 * 60 * 1000, INSTALL_WAIT_MS = 10 * 60 * 1000;
 /** Waiting for the creator at once: per agent, per folder. Turned down this many times, an id waits for the creator. */
@@ -77,10 +108,12 @@ export function cleanProposal(raw: unknown, o: { now: number; id: string; place:
     });
   const sourceDir: 'dev' | 'draft' = r.from === 'dev' || (typeof r.at === 'string' && r.at === `.hearthcade/plugins/${c.plugin.id}`) ? 'dev' : 'draft';
   const at = `${sourceDir === 'dev' ? '.hearthcade/plugins' : '.hearthcade/plugin-drafts'}/${c.plugin.id}`;
+  const permCheck = validateRecruitPermissions(r.permissions);
+  const notes = [...c.notes, ...permCheck.warnings].slice(0, 30);
   return {
     id: o.id, place: o.place, by: o.by, byName: cleanLine(o.byName, 60), bridge: o.bridge,
     plugin: { ...c.plugin, source: 'agent', by: o.byName ? cleanLine(o.byName, 60) : o.by },
-    notes: c.notes, note: cleanText(r.note, 300), hash: r.hash, files, commands, at, sourceDir, installed: o.installed,
+    notes, note: cleanText(r.note, 300), hash: r.hash, files, commands, at, sourceDir, installed: o.installed,
     status: 'pending', dropped: [], comment: '', createdAt: o.now, expiresAt: o.now + PROPOSAL_TTL_MS, decidedAt: null,
   };
 }

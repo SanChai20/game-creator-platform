@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const Q = await import('../src/store-quality.ts');
@@ -127,9 +128,9 @@ test('a suspended account\'s ratings leave the totals, and come back when the su
 });
 
 test('a collaborator cannot rate a game they work on', () => {
-  const src = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const src = readApiSources();
   const route = src.slice(src.indexOf("api.post('/games/:slug/reviews'"));
-  assert.match(route.slice(0, 1500), /FROM project_members WHERE project_id = \? AND user_id = \?.*cannot review a game you work on/);
+  assert.match(route.slice(0, 1500), /FROM project_members WHERE project_id = \? AND user_id = \?[\s\S]*cannot review a game you work on/);
 });
 
 test('shelves: the main store, the New shelf, search shows both, hidden games never', () => {

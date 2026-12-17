@@ -7,6 +7,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 import { createHash } from 'node:crypto';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const { releaseGate, gateError, gateText, currentChecks, waive, unwaive, noteWaivers, recordGate, storedGate, RULES, RULESET, REQUIRED_CHECKS, PLAYABILITY_CHECKS } = await import('../src/release-gate.ts');
@@ -228,7 +229,7 @@ test('a version the browser could not run: everything else is checked before the
 });
 
 test('every way to go live passes through the gate, and the pipeline checks it last', () => {
-  const pipeline = read('src/pipeline.ts'), tools = read('src/mcp/tools.ts'), admin = read('src/routes/admin.ts'), api = read('src/routes/api.ts');
+  const pipeline = read('src/pipeline.ts'), tools = read('src/mcp/tools.ts'), admin = read('src/routes/admin.ts'), api = readApiSources();
   const run = pipeline.slice(pipeline.indexOf('async function runPublish'));
   assert.ok(run.indexOf('releaseGate(') > 0 && run.indexOf('releaseGate(') < run.indexOf('deployGame('), 'the pipeline checks before it deploys or switches');
   assert.match(run, /if \(!gate\.ok\) \{[^}]*publish_failed[^}]*return; \}/);

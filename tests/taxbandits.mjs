@@ -135,5 +135,5 @@ test('a W-8 webhook is read from its FormW8… object, and later() defers the re
 });
 
 test('the webhook route is a machine path and answers 404 where TaxBandits is off', () => {
-  assert.match(readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8'), /api\\\/taxbandits\\\/webhook\$/);
+  assert.match(readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8'), /(?:api\\\/taxbandits\\\/webhook\$|api\\\/\(\?:[^)]*taxbandits[^)]*\)\\\/webhook\$)/);
 });

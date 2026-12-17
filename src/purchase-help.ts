@@ -14,6 +14,7 @@ import { withdrawnBySale } from './earnings';
 import { acquire, release } from './locks';
 import { notifyAdmins, sendMail } from './mail';
 import { triageSupport } from './ai-tasks';
+import { triagePurchaseCaseById } from './ai-triage';
 import { resolveSiteOrigins } from './sites';
 import { now, rid } from './util';
 
@@ -141,6 +142,7 @@ export async function buyerWrite(env: Env, buyerId: string, purchaseId: string, 
           const tri = await triageSupport(env, { subject: `Purchase help: ${p.title} (${topic})`, body, topic, site: 'play' });
           if (tri) await env.DB.prepare('UPDATE purchase_cases SET ai_triage = ? WHERE id = ?').bind(JSON.stringify(tri), c.id).run();
         }
+        await triagePurchaseCaseById(env, c.id).catch(() => null);
       } catch { /* AI triage is best-effort */ }
       const fresh = (await caseById(env, c.id))!;
       await notify(env, fresh, 'buyer', 'opened', body, origin);

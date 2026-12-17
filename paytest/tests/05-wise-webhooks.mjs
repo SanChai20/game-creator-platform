@@ -23,7 +23,7 @@ await admin.post(`/api/admin/payouts/profiles/${cr.id}/checks`, { tier2: { statu
 await admin.post(`/api/admin/payouts/profiles/${cr.id}/checks`, { fallback_doc: true, first_payout: true });
 const q = (await cr.post('/api/console/payouts', { amount_pence: 10000 })).json?.quote;
 await cr.post(`/api/console/payouts/${q.id}/authorize`, {});
-await job('payouts');
+for (let i = 0; ; i++) { const r = (await job('payouts')).result; if (!r?.locked || i >= 15) break; await sleep(4000); }
 let p = await payout(q.id);
 if (!p.wise_transfer_id) throw new Error('no Wise transfer was created: ' + JSON.stringify({ status: p.status, hold: p.hold_reason }));
 const T = p.wise_transfer_id, real = (await wise('GET', '/v1/transfers/' + T)).json?.status;

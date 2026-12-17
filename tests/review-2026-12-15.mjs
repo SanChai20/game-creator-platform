@@ -6,6 +6,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 import { zipSync, strToU8 } from 'fflate';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}');
 register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
@@ -463,7 +464,7 @@ test('Z12: codes checked while signed in share the sign-in limits (10 wrong per 
 });
 
 test('Z13: a cover video sent through update_project counts against the same hourly limit as the web upload', () => {
-  const tools = readFileSync(new URL('../src/mcp/tools.ts', import.meta.url), 'utf8'), api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const tools = readFileSync(new URL('../src/mcp/tools.ts', import.meta.url), 'utf8'), api = readApiSources();
   const at = tools.indexOf("await rateLimit(c.env, 'cover-video:' + c.user.id, 12, 3600)"), store = tools.indexOf('await storeCoverVideo(');
   assert.ok(at > 0 && at < store, 'limited before the video is probed and reviewed');
   assert.match(api, /rateLimit\(c\.env, 'cover-video:' \+ u\.id, 12, 3600\)/);

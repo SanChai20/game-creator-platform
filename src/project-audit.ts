@@ -57,20 +57,20 @@ export function auditTarget(method: string, path: string): Target | null {
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return null;
   let m: RegExpMatchArray | null;
   const name = (rest: string) => `${method} ${rest.replace(/\/[A-Za-z0-9_-]{8,}(?=\/|$)/g, '/:id') || 'project'}`;
-  if ((m = path.match(/^\/api\/console\/projects\/([^/]+)(?:\/(.*))?$/))) {
+  if ((m = path.match(/^\/api(?:\/v1)?\/console\/projects\/([^/]+)(?:\/(.*))?$/))) {
     const rest = m[2] || '';
     // playing the preview, test bots, the feedback queue and upload addresses are not changes to the project
     // (and looking up the payout account form: a lookup, not a change)
     if (/^(preview|bots|feedback|upload-url|export|payout\/requirements)(\/|$)/.test(rest)) return null;
     return { pid: decodeURIComponent(m[1]), action: name(rest), object: rest.match(/\/([A-Za-z0-9_-]{8,})(?:\/|$)/)?.[1] || null };
   }
-  if ((m = path.match(/^\/api\/collab\/projects\/([^/]+)\/(.+)$/))) return { pid: decodeURIComponent(m[1]), action: name(m[2]), object: m[2].split('/')[1] || null };
-  if ((m = path.match(/^\/api\/collab\/invites\/([^/]+)\/(accept|decline)$/))) return { inviteId: m[1], action: `invite ${m[2]}`, object: m[1] };
-  if ((m = path.match(/^\/api\/console\/purchase-help\/([^/]+)\/(reply|refund|refund-request)$/))) return { caseId: m[1], action: `buyer conversation ${m[2]}`, object: m[1] };
-  if ((m = path.match(/^\/api\/console\/payout-changes\/([^/]+)\/(confirm|reject)$/))) return { changeId: m[1], action: `payout change ${m[2]}`, object: m[1] };
-  if ((m = path.match(/^\/api\/games\/([^/]+)\/(board|clips|levels)$/))) return { slug: decodeURIComponent(m[1]), action: `${method} ${m[2]}` };
-  if ((m = path.match(/^\/api\/games\/([^/]+)\/board\/posts\/([^/]+)(?:\/(moderate|hide))?$/)) && method !== 'POST') return { slug: decodeURIComponent(m[1]), action: `${method} board post`, object: m[2] };
-  if ((m = path.match(/^\/api\/games\/([^/]+)\/reviews\/([^/]+)\/reply$/))) return { slug: decodeURIComponent(m[1]), action: `${method} review reply`, object: m[2] };
+  if ((m = path.match(/^\/api(?:\/v1)?\/collab\/projects\/([^/]+)\/(.+)$/))) return { pid: decodeURIComponent(m[1]), action: name(m[2]), object: m[2].split('/')[1] || null };
+  if ((m = path.match(/^\/api(?:\/v1)?\/collab\/invites\/([^/]+)\/(accept|decline)$/))) return { inviteId: m[1], action: `invite ${m[2]}`, object: m[1] };
+  if ((m = path.match(/^\/api(?:\/v1)?\/console\/purchase-help\/([^/]+)\/(reply|refund|refund-request)$/))) return { caseId: m[1], action: `buyer conversation ${m[2]}`, object: m[1] };
+  if ((m = path.match(/^\/api(?:\/v1)?\/console\/payout-changes\/([^/]+)\/(confirm|reject)$/))) return { changeId: m[1], action: `payout change ${m[2]}`, object: m[1] };
+  if ((m = path.match(/^\/api(?:\/v1)?\/games\/([^/]+)\/(board|clips|levels)$/))) return { slug: decodeURIComponent(m[1]), action: `${method} ${m[2]}` };
+  if ((m = path.match(/^\/api(?:\/v1)?\/games\/([^/]+)\/board\/posts\/([^/]+)(?:\/(moderate|hide))?$/)) && method !== 'POST') return { slug: decodeURIComponent(m[1]), action: `${method} board post`, object: m[2] };
+  if ((m = path.match(/^\/api(?:\/v1)?\/games\/([^/]+)\/reviews\/([^/]+)\/reply$/))) return { slug: decodeURIComponent(m[1]), action: `${method} review reply`, object: m[2] };
   return null;
 }
 

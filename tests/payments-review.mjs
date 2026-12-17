@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const E = await import('../src/earnings.ts');
@@ -1144,12 +1145,12 @@ test('R14: an admin, a creator or a takedown cannot refund a sale in a formal di
 });
 
 test('R14: a checkout recorded after its refunds were reported applies them at once', () => {
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const api = readApiSources();
   const fn = api.slice(api.indexOf('async function applySession('), api.indexOf('async function recordSession('));
   assert.match(fn, /recordSession\(env, session\)/);
   assert.match(fn, /SELECT 1 FROM stripe_refunds WHERE payment_intent = \?/);
   assert.match(fn, /settleStripeRefunds\(env, pi\)/);
-  assert.match(fn, /followLicenseRefunds\(env, pay, pi/);
+  assert.match(fn, /followLicenseRefunds\(\s*env,\s*pay,\s*pi/);
 });
 
 test('R13: only a bank transfer credit (channel TRANSFER) can be a Stripe payout; a card top-up or a credit without a channel never is', async () => {
@@ -1382,9 +1383,175 @@ test('D1 regression: disputeWon / disputeLost with long real-format dref and pur
   assert.match(earningsSrc, /instr\(entry, \?\) = 1/);
   assert.match(earningsSrc, /instr\(kind, \?\) = 1/);
 
-  for (const rel of ['../src/mcp/tools.ts', '../src/routes/api.ts']) {
-    const fileSrc = readFileSync(new URL(rel, import.meta.url), 'utf8');
+  for (const rel of ['../src/mcp/tools.ts', 'api']) {
+    const fileSrc = rel === 'api' ? readApiSources() : readFileSync(new URL(rel, import.meta.url), 'utf8');
     assert.doesNotMatch(fileSrc, /listing_i18n\s+LIKE\b/i);
     assert.match(fileSrc, /instr\(listing_i18n,\s*\?\)\s*>\s*0/);
   }
 });
+
+test('transferBelowAuthorized (getQuote): provisional lower BANK_TRANSFER targetValue on unfunded transfer does not falsely cancel when BALANCE quote >= min_receipt', async () => {
+  // 1) step() path (initial createTransfer + fund)
+  const env1 = await wiseWorld(), wise1 = W.mockWise(true), id1 = await authorised(env1, wise1);
+  let quoteReads1 = 0;
+  const api1 = Object.assign(Object.create(wise1), {
+    async createTransfer(a) {
+      const tr = await wise1.createTransfer(a);
+      return { ...tr, targetValue: tr.targetValue - 500 };
+    },
+    async getQuote(qid) {
+      quoteReads1++;
+      return wise1.quotes.get(qid);
+    },
+  });
+  const res1 = await P.runPayouts(env1, S, api1);
+  assert.equal(res1.funded, 1);
+  assert.equal(quoteReads1, 1);
+  assert.equal(payout(env1, id1).status, 'funding');
+  assert.ok(payout(env1, id1).funded_at != null);
+  balanced(env1);
+
+  // 2) follow() path (transfer waited for cash, then getTransfer reports provisional lower BANK_TRANSFER targetValue)
+  const env2 = await wiseWorld(), wise2 = W.mockWise(true), id2 = await authorised(env2, wise2);
+  wise2.fundAnswer = { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
+  await P.runPayouts(env2, S, wise2);
+  const tid2 = payout(env2, id2).wise_transfer_id;
+  assert.ok(tid2);
+  wise2.transfers.get(tid2).targetValue = payout(env2, id2).min_receipt - 500;
+  let quoteReads2 = 0;
+  const api2 = Object.assign(Object.create(wise2), {
+    async getQuote(qid) {
+      quoteReads2++;
+      return wise2.quotes.get(qid);
+    },
+  });
+  const res2 = await P.runPayouts(env2, S, api2);
+  assert.equal(res2.funded, 1);
+  assert.equal(quoteReads2, 1);
+  assert.equal(payout(env2, id2).status, 'funding');
+  assert.ok(payout(env2, id2).funded_at != null);
+  balanced(env2);
+});
+
+test('transferBelowAuthorized (getQuote): BALANCE targetAmount below min_receipt cancels as below_authorized without funding', async () => {
+  // 1) step() path
+  const env1 = await wiseWorld(), wise1 = W.mockWise(true), id1 = await authorised(env1, wise1), cash1 = wise1.cash;
+  const api1 = Object.assign(Object.create(wise1), {
+    async getQuote(qid) {
+      const q = wise1.quotes.get(qid);
+      return { ...q, targetAmount: q.targetAmount - 500 };
+    },
+  });
+  const res1 = await P.runPayouts(env1, S, api1);
+  assert.equal(res1.below_authorized, 1);
+  assert.equal(payout(env1, id1).status, 'canceled');
+  assert.equal(payout(env1, id1).funded_at, null);
+  assert.equal(wise1.cash, cash1);
+  assert.equal(wise1.transfers.get(payout(env1, id1).wise_transfer_id).status, 'cancelled');
+  assert.equal((await P.balanceOf(env1, 'u_maker')).available, 10200);
+  balanced(env1);
+
+  // 2) follow() path (rate dropped while waiting for cash)
+  const env2 = await wiseWorld(), wise2 = W.mockWise(true), id2 = await authorised(env2, wise2), cash2 = wise2.cash;
+  wise2.fundAnswer = { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
+  await P.runPayouts(env2, S, wise2);
+  const tid2 = payout(env2, id2).wise_transfer_id;
+  const api2 = Object.assign(Object.create(wise2), {
+    async getQuote(qid) {
+      const q = wise2.quotes.get(qid);
+      return { ...q, targetAmount: q.targetAmount - 500 };
+    },
+  });
+  const res2 = await P.runPayouts(env2, S, api2);
+  assert.equal(res2.below_authorized, 1);
+  assert.equal(payout(env2, id2).status, 'canceled');
+  assert.equal(payout(env2, id2).funded_at, null);
+  assert.equal(wise2.cash, cash2);
+  assert.equal(wise2.transfers.get(tid2).status, 'cancelled');
+  assert.equal((await P.balanceOf(env2, 'u_maker')).available, 10200);
+  balanced(env2);
+});
+
+test('transferBelowAuthorized (getQuote): cross-currency FLOATING or expired rateExpirationTime cancels as below_authorized, while FIXED + unexpired funds cleanly', async () => {
+  const authorisedEur = async (env, wise) => {
+    await P.seedFixtureCreator(env, 'admin', 'u_maker');
+    env.DB.sql.exec("UPDATE payout_profiles SET currency = 'EUR' WHERE user_id = 'u_maker'");
+    await P.bindRecipient(env, S, 'u_maker', { type: 'iban', details: { IBAN: 'DE89370400440532013000' } }, wise);
+    for (let i = 0; i < 12; i++) await sell(env);
+    env.DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
+    const q = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+    await P.authorizePayout(env, 'u_maker', q.id, wise);
+    return q.id;
+  };
+
+  // 1) step() path: FIXED + future rateExpiresAt + BALANCE targetAmount >= min_receipt funds even if provisional BANK_TRANSFER tr.targetValue < min_receipt
+  const envOk = await wiseWorld(), wiseOk = W.mockWise(true), idOk = await authorisedEur(envOk, wiseOk);
+  const apiOk = Object.assign(Object.create(wiseOk), {
+    async createTransfer(a) {
+      const tr = await wiseOk.createTransfer(a);
+      return { ...tr, targetValue: tr.targetValue - 500 };
+    },
+    async getQuote(qid) {
+      const q = wiseOk.quotes.get(qid);
+      return { ...q, rateType: 'FIXED', rateExpiresAt: Date.now() + 24 * 3600_000 };
+    },
+  });
+  const resOk = await P.runPayouts(envOk, S, apiOk);
+  assert.equal(resOk.funded, 1);
+  assert.equal(payout(envOk, idOk).status, 'funding');
+  assert.ok(payout(envOk, idOk).funded_at != null);
+  balanced(envOk);
+
+  // 2) step() path: FLOATING rate on cross-currency cancels without funding even if targetAmount >= min_receipt
+  const envFloat = await wiseWorld(), wiseFloat = W.mockWise(true), idFloat = await authorisedEur(envFloat, wiseFloat), cashFloat = wiseFloat.cash;
+  const apiFloat = Object.assign(Object.create(wiseFloat), {
+    async getQuote(qid) {
+      const q = wiseFloat.quotes.get(qid);
+      return { ...q, rateType: 'FLOATING', rateExpiresAt: null };
+    },
+  });
+  const resFloat = await P.runPayouts(envFloat, S, apiFloat);
+  assert.equal(resFloat.below_authorized, 1);
+  assert.equal(payout(envFloat, idFloat).status, 'canceled');
+  assert.equal(payout(envFloat, idFloat).funded_at, null);
+  assert.equal(wiseFloat.cash, cashFloat);
+  assert.equal(wiseFloat.transfers.get(payout(envFloat, idFloat).wise_transfer_id).status, 'cancelled');
+  assert.equal((await P.balanceOf(envFloat, 'u_maker')).available, 10200);
+  balanced(envFloat);
+
+  // 3) follow() path: transfer waited for cash past rateExpirationTime -> expired lock cancels without funding
+  const envExp = await wiseWorld(), wiseExp = W.mockWise(true), idExp = await authorisedEur(envExp, wiseExp), cashExp = wiseExp.cash;
+  wiseExp.fundAnswer = { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
+  await P.runPayouts(envExp, S, wiseExp);
+  const tidExp = payout(envExp, idExp).wise_transfer_id;
+  assert.ok(tidExp);
+  const apiExp = Object.assign(Object.create(wiseExp), {
+    async getQuote(qid) {
+      const q = wiseExp.quotes.get(qid);
+      return { ...q, rateType: 'FIXED', rateExpiresAt: Date.now() - 1000 };
+    },
+  });
+  const resExp = await P.runPayouts(envExp, S, apiExp);
+  assert.equal(resExp.below_authorized, 1);
+  assert.equal(payout(envExp, idExp).status, 'canceled');
+  assert.equal(payout(envExp, idExp).funded_at, null);
+  assert.equal(wiseExp.cash, cashExp);
+  assert.equal(wiseExp.transfers.get(tidExp).status, 'cancelled');
+  assert.equal((await P.balanceOf(envExp, 'u_maker')).available, 10200);
+  balanced(envExp);
+
+  // 4) same-currency GBP -> GBP: rateExpiresAt=null / non-FX quote still funds when targetAmount >= min_receipt
+  const envGbp = await wiseWorld(), wiseGbp = W.mockWise(true), idGbp = await authorised(envGbp, wiseGbp);
+  const apiGbp = Object.assign(Object.create(wiseGbp), {
+    async getQuote(qid) {
+      const q = wiseGbp.quotes.get(qid);
+      return { ...q, rateType: 'FLOATING', rateExpiresAt: Date.now() - 1000 };
+    },
+  });
+  const resGbp = await P.runPayouts(envGbp, S, apiGbp);
+  assert.equal(resGbp.funded, 1);
+  assert.equal(payout(envGbp, idGbp).status, 'funding');
+  assert.ok(payout(envGbp, idGbp).funded_at != null);
+  balanced(envGbp);
+});
+

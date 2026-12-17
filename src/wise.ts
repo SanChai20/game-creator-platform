@@ -48,6 +48,8 @@ export interface WiseApi {
   readonly mode: 'live' | 'sandbox' | 'mock';
   /** an authenticated quote funded from the GBP balance; exactly one of sourcePence / targetMinor */
   quote(a: { target: string; sourcePence?: number; targetMinor?: number; recipientId?: string }): Promise<WiseQuote>;
+  /** reads an existing quote back (its BALANCE paymentOption delivery, rateType and rateExpirationTime), if supported */
+  getQuote?(quoteId: string): Promise<WiseQuote & { rateType?: string; rateExpiresAt?: number | null }>;
   /** the account types and fields Wise needs to pay this quote; with values, asked again after a refreshing field changed */
   requirements(quoteId: string, current?: { type: string; holder: string; details: Record<string, unknown> }): Promise<WiseAccountType[]>;
   /** creates the recipient; the details pass straight through and are never kept. Field errors throw WiseFieldError. */
@@ -366,6 +368,15 @@ export function wise(env: Env): WiseApi {
       const body: Record<string, unknown> = { sourceCurrency: 'GBP', targetCurrency: a.target.toUpperCase(), payIn: 'BALANCE', preferredPayIn: 'BALANCE', ...(a.recipientId ? { targetAccount: Number(a.recipientId) } : {}) };
       if (a.targetMinor != null) body.targetAmount = fromMinor(a.targetMinor, a.target); else body.sourceAmount = fromMinor(a.sourcePence || 0, 'GBP');
       return toQuote(await call('POST', `/v3/profiles/${profile}/quotes`, body));
+    },
+    async getQuote(quoteId) {
+      const q = await call<any>('GET', `/v3/profiles/${profile}/quotes/${encodeURIComponent(quoteId)}`);
+      const rateExp = q?.rateExpirationTime ? Date.parse(String(q.rateExpirationTime)) : NaN;
+      return {
+        ...toQuote(q),
+        rateType: q?.rateType ? String(q.rateType) : undefined,
+        rateExpiresAt: Number.isFinite(rateExp) ? rateExp : null,
+      };
     },
     async requirements(quoteId, current) {
       const path = `/v1/quotes/${encodeURIComponent(quoteId)}/account-requirements`;

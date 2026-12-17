@@ -16,7 +16,7 @@ import { streamSimple as openaiStream } from '@earendil-works/pi-ai/api/openai-c
 import { Type } from 'typebox';
 import { cleanDeep, UNTRUSTED_NOTE } from '../../src/mcp/untrusted';
 import { runAi } from '../../src/ai-gateway';
-import { AI_TASKS, parseModelOverrides } from '../../src/ai-models';
+import { AI_TASKS, costMicro, parseModelOverrides } from '../../src/ai-models';
 import { ID_RE, READS, ROLE_TOOLS, readPath, readText, QUERY_KEYS, type Role } from './reads';
 import type { Handoff } from './store';
 import { allDocs, listDocs, pageUrl, readDoc } from './docs';
@@ -28,6 +28,8 @@ export const DEFAULT_MODEL = AI_TASKS.assistant.models[0];
 /** What pi is told the window is. The model takes 256K; compacting well before that keeps each message cheap. */
 export const CONTEXT_WINDOW = 64000;
 export const MAX_TOOL_CALLS = 12;
+export const TURN_TIMEOUT_MS = AI_TASKS.assistant.timeoutMs;
+export const MAX_TOOL_CALLS_NOTE = 'I reached the lookup limit for this message, so this answer is based on what I could check so far. Ask a follow-up if you need me to check more details.';
 // Workers' file system is writable only under /tmp; pi keeps nothing there that outlives the request.
 const CWD = '/tmp/assistant', AGENT_DIR = '/tmp/assistant/.pi';
 
@@ -77,16 +79,90 @@ export function completionAsStream(out: any): ReadableStream<Uint8Array> {
   return new ReadableStream({ start(c) { for (const x of chunks) c.enqueue(enc.encode(`data: ${JSON.stringify(x)}\n\n`)); c.enqueue(enc.encode('data: [DONE]\n\n')); c.close(); } });
 }
 
+export interface AiCallRecord {
+  task?: string;
+  model: string;
+  provider?: string;
+  attempt: number;
+  ok: boolean;
+  ms: number;
+  tokensIn: number;
+  tokensOut: number;
+  error?: string | null;
+}
+
+/** Records one assistant LLM turn in D1 `ai_calls`; telemetry errors never break a turn. */
+export async function recordAiCall(env: Pick<AEnv, 'DB'>, r: AiCallRecord): Promise<void> {
+  if (!env?.DB) return;
+  try {
+    await env.DB.prepare(
+      'INSERT INTO ai_calls (at, task, model, provider, attempt, ok, ms, tokens_in, tokens_out, cost_micro, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).bind(
+      Date.now(),
+      r.task || 'creator_assistant',
+      r.model,
+      r.provider || 'workers-ai',
+      r.attempt,
+      r.ok ? 1 : 0,
+      Math.max(0, Math.round(r.ms)),
+      Math.max(0, r.tokensIn),
+      Math.max(0, r.tokensOut),
+      costMicro(r.model, r.tokensIn, r.tokensOut),
+      r.error ? String(r.error).slice(0, 300) : null,
+    ).run().catch(() => {});
+  } catch { /* telemetry must never break an assistant turn */ }
+}
+
+export function shapeModelRequest(model: string, base: Record<string, unknown>, thinking = 'off'): Record<string, unknown> {
+  const t = String(thinking || 'off').toLowerCase();
+  // gpt-oss always reasons and has no switch for it: the least it does is "low" (matching src/ai.ts)
+  if (/gpt-oss/.test(model)) {
+    const effort = t === 'medium' || t === 'high' ? t : 'low';
+    return { ...base, reasoning: { effort } };
+  }
+  return t === 'off' ? { ...base, chat_template_kwargs: { enable_thinking: false } } : { ...base, reasoning_effort: t };
+}
+
+interface TurnTelemetry {
+  model: string;
+  attempt: number;
+  httpStatus: number;
+  lastError: string;
+}
+
+const abortReason = (signal?: AbortSignal | null) => signal?.reason ?? new DOMException('Aborted', 'AbortError');
+
+function abortableSleep(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortReason(signal));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => { clearTimeout(timer); reject(abortReason(signal)); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function raceSignal<T>(p: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+  if (!signal) return p;
+  if (signal.aborted) { p.catch(() => {}); return Promise.reject(abortReason(signal)); }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal));
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then(
+      (v) => { signal.removeEventListener('abort', onAbort); resolve(v); },
+      (e) => { signal.removeEventListener('abort', onAbort); reject(e); },
+    );
+  });
+}
+
 /** Workers AI through the binding, shaped as the OpenAI Chat Completions endpoint pi's implementation talks to. */
-function aiFetch(env: AEnv, models: string[], roleTag = ''): typeof fetch {
+function aiFetch(env: AEnv, models: string[], roleTag = '', telemetry?: TurnTelemetry, turnSignal?: AbortSignal): typeof fetch {
   return (async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const signal = init?.signal || turnSignal;
     const body = JSON.parse(String(init?.body || '{}'));
     const { model: _m, store: _s, stream_options: _o, max_completion_tokens, ...rest } = body;
     const base: Record<string, unknown> = { ...rest, stream: true, max_tokens: max_completion_tokens ?? body.max_tokens ?? 2048 };
     const thinking = (env.ASSISTANT_THINKING || 'off').toLowerCase();
-    // gpt-oss always reasons and has no switch for it: the least it does is "low"
-    const shape = (model: string): Record<string, unknown> => /gpt-oss/.test(model) ? { ...base, reasoning_effort: thinking === 'off' ? 'low' : thinking }
-      : thinking === 'off' ? { ...base, chat_template_kwargs: { enable_thinking: false } } : { ...base, reasoning_effort: thinking };
+    const shape = (model: string): Record<string, unknown> => shapeModelRequest(model, base, thinking);
     let last = '';
     const rpm = Number(env.ASSISTANT_MODEL_RPM) || MODEL_RPM;
     // up to about 40 seconds of waiting for room in the next minute before saying the assistant is busy
@@ -95,24 +171,31 @@ function aiFetch(env: AEnv, models: string[], roleTag = ''): typeof fetch {
       // every model failed (not busy) in the last round: say so instead of waiting
       if (round && failed >= models.length) break;
       failed = 0;
-      if (round) await new Promise((r) => setTimeout(r, Math.min(12000, 1500 * 2 ** (round - 1)) * (0.75 + Math.random() * 0.5)));
-      for (const model of models) {
+      if (round) await abortableSleep(Math.min(12000, 1500 * 2 ** (round - 1)) * (0.75 + Math.random() * 0.5), signal);
+      for (let attempt = 0; attempt < models.length; attempt++) {
+        const model = models[attempt];
         const req = shape(model);
-        if (init?.signal?.aborted) break;
+        if (signal?.aborted) throw abortReason(signal);
+        if (telemetry) { telemetry.model = model; telemetry.attempt = attempt; }
         if (!(await takeCall(env.DB, model, rpm).catch(() => true))) { last = 'platform budget for ' + model + ' spent this minute'; continue; }
         try {
           // through the HearthCade AI Gateway when AI_GATEWAY_ID names one (src/ai-gateway.ts)
           const meta = { app: 'assistant', role: roleTag };
-          const out = await runAi(env, model, req, meta).catch(async (e: unknown) => {
+          const out = await raceSignal(runAi(env, model, req, meta).catch(async (e: unknown) => {
+            if (signal?.aborted) throw abortReason(signal);
             // some paths (local development among them) cannot stream: ask once more for the whole answer
             if (busy(0, String((e as Error)?.message || e))) throw e;
             return completionAsStream(await runAi(env, model, { ...req, stream: false }, meta));
-          }) as unknown;
+          }), signal) as unknown;
+          if (telemetry) { telemetry.httpStatus = 200; telemetry.lastError = ''; }
           if (out instanceof ReadableStream) return new Response(out, { headers: { 'content-type': 'text/event-stream' } });
           return new Response(completionAsStream(out), { headers: { 'content-type': 'text/event-stream' } });
         } catch (e) {
+          if (signal?.aborted) throw abortReason(signal);
           last = String((e as Error)?.message || e);
+          if (telemetry) telemetry.lastError = last;
           if (/context|too long|maximum.*tokens/i.test(last)) {
+            if (telemetry) telemetry.httpStatus = 400;
             return new Response(JSON.stringify({ error: { message: last.slice(0, 500), code: 'context_length_exceeded' } }), { status: 400, headers: { 'content-type': 'application/json' } });
           }
           // busy: the next model, and round again; any other failure: the next model
@@ -121,7 +204,11 @@ function aiFetch(env: AEnv, models: string[], roleTag = ''): typeof fetch {
         }
       }
     }
-    if (failed >= models.length) return new Response(JSON.stringify({ error: { message: last.slice(0, 500), code: 'upstream' } }), { status: 502, headers: { 'content-type': 'application/json' } });
+    if (failed >= models.length) {
+      if (telemetry) { telemetry.httpStatus = 502; telemetry.lastError = last; }
+      return new Response(JSON.stringify({ error: { message: last.slice(0, 500), code: 'upstream' } }), { status: 502, headers: { 'content-type': 'application/json' } });
+    }
+    if (telemetry) { telemetry.httpStatus = 429; telemetry.lastError = last; }
     return new Response(JSON.stringify({ error: { message: 'All assistant models are busy: ' + last.slice(0, 300), code: 'rate_limited' } }), { status: 429, headers: { 'content-type': 'application/json' } });
   }) as typeof fetch;
 }
@@ -162,8 +249,11 @@ export function handoffAllowed(reason: unknown, userTurns: number): { ok: true }
 export interface ExtensionHooks {
   onTool: (name: string, phase: 'start' | 'end', ok?: boolean) => void;
   onHandoff?: (h: Handoff) => Promise<void> | void;
+  onMaxToolCalls?: (note: string) => void;
   /** The person's messages in the conversation before this one. */
   priorUserTurns?: number;
+  telemetry?: TurnTelemetry;
+  turnSignal?: AbortSignal;
 }
 
 export function hearthcadeExtension(env: AEnv, c: Caller, modelOrChain: string | string[], hooksOrOnTool: ExtensionHooks | ExtensionHooks['onTool']) {
@@ -175,7 +265,7 @@ export function hearthcadeExtension(env: AEnv, c: Caller, modelOrChain: string |
     pi.registerProvider('workers-ai', {
       name: 'Workers AI', baseUrl: 'https://workers-ai.binding/v1', apiKey: 'binding', api: 'openai-completions',
       models: [{ id: model, name: model, reasoning: false, input: ['text'], cost: { input: 0.1, output: 0.3, cacheRead: 0, cacheWrite: 0 }, contextWindow: CONTEXT_WINDOW, maxTokens: 4096 }],
-      streamSimple: (m: any, ctx: any, opts: any) => openaiStream(m, ctx, { ...opts, fetch: aiFetch(env, [...new Set(chain)], c.role) }),
+      streamSimple: (m: any, ctx: any, opts: any) => openaiStream(m, ctx, { ...opts, fetch: aiFetch(env, [...new Set(chain)], c.role, hooks.telemetry, hooks.turnSignal) }),
     } as any);
 
     const allowed = new Set<string>();
@@ -301,8 +391,9 @@ export function hearthcadeExtension(env: AEnv, c: Caller, modelOrChain: string |
         if (!capWarned) {
           capWarned = true;
           console.warn(JSON.stringify({ event: 'assistant_max_tool_calls', tool: e.toolName, role: c.role, userId: c.userId, calls, max: MAX_TOOL_CALLS }));
+          hooks.onMaxToolCalls?.(MAX_TOOL_CALLS_NOTE);
         }
-        return { block: true, reason: 'That is enough lookups for one message: answer with what you have, and say what you could not check.' };
+        return { block: true, reason: 'That is enough lookups for one message: answer with what you have, and mention what you could not check yet.' };
       }
       onTool(e.toolName, 'start');
       return undefined;
@@ -408,18 +499,43 @@ export interface RunHooks {
   onTool: (name: string, phase: 'start' | 'end', ok?: boolean) => void;
   onCompact: () => void;
   onHandoff?: (h: Handoff) => Promise<void> | void;
+  onMaxToolCalls?: (note: string) => void;
 }
 /** The person's messages in pi's entries (a compaction keeps its count in the summary, so this can undercount: safe). */
 export const userTurns = (entries: any[] | null) => (entries || []).filter((e) => e?.type === 'message' && e.message?.role === 'user').length;
 
 /** One message from the person, answered with the conversation so far (`entries`: pi's session file, or none). */
-export async function runTurn(env: AEnv, c: Caller, entries: any[] | null, prompt: string, hooks: RunHooks, signal?: AbortSignal) {
+export async function runTurn(env: AEnv, c: Caller, entries: any[] | null, prompt: string, hooks: RunHooks, signal?: AbortSignal, timeoutMs = TURN_TIMEOUT_MS) {
+  const t0 = Date.now();
   const chain = await assistantModels(env), model = chain[0];
+  const telemetry: TurnTelemetry = { model, attempt: 0, httpStatus: 0, lastError: '' };
+  const turnTimeoutMs = Math.max(50, Number((env as { ASSISTANT_TURN_TIMEOUT_MS?: string }).ASSISTANT_TURN_TIMEOUT_MS) || timeoutMs);
+  const timeoutSignal = AbortSignal.timeout(turnTimeoutMs);
+  const ctl = new AbortController();
+  const onParentAbort = () => ctl.abort(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+  const onTimeoutAbort = () => ctl.abort(timeoutSignal.reason ?? new DOMException('Timed out', 'TimeoutError'));
+  if (signal?.aborted) onParentAbort();
+  else if (timeoutSignal.aborted) onTimeoutAbort();
+  else {
+    signal?.addEventListener('abort', onParentAbort, { once: true });
+    timeoutSignal.addEventListener('abort', onTimeoutAbort, { once: true });
+  }
+  let maxToolCallsReached = false;
   const settingsManager = SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 12000, keepRecentTokens: 16000 }, retry: { enabled: true, maxRetries: 2 } } as any);
   const resourceLoader = new DefaultResourceLoader({
     cwd: CWD, agentDir: AGENT_DIR, settingsManager, noExtensions: false, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
     disabledBuiltinExtensions: ['mcp', 'codemode', 'tool_search'],
-    extensionFactories: [{ name: 'hearthcade-assistant', factory: hearthcadeExtension(env, c, chain, { onTool: hooks.onTool, onHandoff: hooks.onHandoff, priorUserTurns: userTurns(entries) }) }],
+    extensionFactories: [{
+      name: 'hearthcade-assistant',
+      factory: hearthcadeExtension(env, c, chain, {
+        onTool: hooks.onTool,
+        onHandoff: hooks.onHandoff,
+        onMaxToolCalls: (note) => { maxToolCallsReached = true; hooks.onMaxToolCalls?.(note); },
+        priorUserTurns: userTurns(entries),
+        telemetry,
+        turnSignal: ctl.signal,
+      }),
+    }],
     systemPrompt: systemPrompt(c),
   });
   await resourceLoader.reload();
@@ -427,12 +543,16 @@ export async function runTurn(env: AEnv, c: Caller, entries: any[] | null, promp
   const sessionManager = entries?.length ? SessionManager.inMemory(CWD, undefined, entries) : SessionManager.inMemory(CWD);
   const { session } = await createAgentSession({ cwd: CWD, agentDir: AGENT_DIR, resourceLoader, settingsManager, modelRuntime, sessionManager, noTools: 'builtin', thinkingLevel: 'off' });
   const m = (await session.modelRuntime.getAvailable('workers-ai')).find((x: any) => x.id === model);
-  if (!m) throw new Error('assistant model not registered');
+  if (!m) { session.dispose(); throw new Error('assistant model not registered'); }
   if (session.model?.id !== model) await session.setModel(m);
   const usage = { input: 0, output: 0 };
   let failed: string | null = null;
+  let streamedText = '';
   const off = session.subscribe((ev: any) => {
-    if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') hooks.onDelta(ev.assistantMessageEvent.delta);
+    if (ev.type === 'message_update' && ev.assistantMessageEvent?.type === 'text_delta') {
+      streamedText += String(ev.assistantMessageEvent.delta || '');
+      hooks.onDelta(ev.assistantMessageEvent.delta);
+    }
     if (ev.type === 'message_end' && ev.message?.role === 'assistant') {
       usage.input += ev.message.usage?.input || 0; usage.output += ev.message.usage?.output || 0;
       if (ev.message.stopReason === 'error') failed = ev.message.errorMessage || 'error';
@@ -440,15 +560,50 @@ export async function runTurn(env: AEnv, c: Caller, entries: any[] | null, promp
     if (ev.type === 'compaction_start' || ev.type === 'auto_compaction_start') hooks.onCompact();
   });
   const abort = () => { session.abort().catch(() => {}); };
-  signal?.addEventListener('abort', abort);
+  ctl.signal.addEventListener('abort', abort, { once: true });
+  let thrownError: string | null = null;
   try {
-    await session.prompt(prompt, { expandPromptTemplates: false });
+    const promptRun = session.prompt(prompt, { expandPromptTemplates: false });
+    promptRun.catch(() => {});
+    await raceSignal(promptRun, ctl.signal);
+    if (timeoutSignal.aborted) throw abortReason(timeoutSignal);
+  } catch (e) {
+    thrownError = String((e as Error)?.message || e);
+    throw e;
   } finally {
-    signal?.removeEventListener('abort', abort);
+    signal?.removeEventListener('abort', onParentAbort);
+    timeoutSignal.removeEventListener('abort', onTimeoutAbort);
+    ctl.signal.removeEventListener('abort', abort);
     off();
+    const errText = thrownError || (timeoutSignal.aborted ? 'timed out' : null) || failed || (telemetry.httpStatus >= 400 ? (telemetry.lastError || `HTTP ${telemetry.httpStatus}`) : null);
+    const ok = !thrownError && !timeoutSignal.aborted && !failed && telemetry.httpStatus < 400;
+    await recordAiCall(env, {
+      task: 'creator_assistant',
+      model: telemetry.model,
+      provider: 'workers-ai',
+      attempt: telemetry.attempt,
+      ok,
+      ms: Date.now() - t0,
+      tokensIn: usage.input,
+      tokensOut: usage.output,
+      error: ok ? null : (errText || 'error'),
+    });
+    session.dispose();
   }
   const header = sessionManager.getHeader();
-  const out = { entries: [header, ...sessionManager.getEntries()].filter(Boolean), usage, failed };
-  session.dispose();
-  return out;
+  const outEntries = [header, ...sessionManager.getEntries()].filter(Boolean) as any[];
+  if (maxToolCallsReached && !failed) {
+    const suffix = (streamedText.trim() ? '\n\n' : '') + MAX_TOOL_CALLS_NOTE;
+    hooks.onDelta(suffix);
+    const lastEntry = [...outEntries].reverse().find((e) => e?.type === 'message' && e.message?.role === 'assistant');
+    if (lastEntry && Array.isArray(lastEntry.message.content)) {
+      lastEntry.message.content = [...lastEntry.message.content, { type: 'text', text: suffix }];
+    } else if (lastEntry && typeof lastEntry.message.content === 'string') {
+      lastEntry.message.content = lastEntry.message.content + suffix;
+    } else {
+      outEntries.push({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: MAX_TOOL_CALLS_NOTE }], timestamp: Date.now() } });
+    }
+  }
+  if (!failed && telemetry.httpStatus === 502) failed = telemetry.lastError || 'HTTP 502';
+  return { entries: outEntries, usage, failed, httpStatus: telemetry.httpStatus, maxToolCallsReached };
 }

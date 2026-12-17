@@ -225,6 +225,13 @@ export class GameTally extends DurableObject<Env> {
   private tally: Tally | null = null;
   private project = '';
   private alarmAt: number | null | undefined;
+  private queue: Promise<void> = Promise.resolve();
+
+  private runSerial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
 
   private async load(): Promise<Tally> {
     return (this.tally ??= (await this.ctx.storage.get<Tally>('tally')) || emptyTally());
@@ -233,12 +240,20 @@ export class GameTally extends DurableObject<Env> {
   // Each player's clock adds here about once a minute. The object can be shut down between two adds, so each add is
   // saved before it is acknowledged (the clock that sent it has already forgotten it), and the alarm writes it out.
   async add(a: TallyAdd): Promise<void> {
-    const tl = await this.load(), t = Date.now();
-    this.project ||= (await this.ctx.storage.get<string>('project')) || '';
-    if (this.project !== a.project) { this.project = a.project; await this.ctx.storage.put('project', a.project); }
-    addToTally(tl, a);
-    if (t - tl.written_at >= TALLY_WRITE_EVERY_MS) await this.write(tl, t);
-    else { await this.ctx.storage.put('tally', tl); await this.alarmBy(tl.written_at + TALLY_WRITE_EVERY_MS); }
+    return this.runSerial(async () => {
+      const tl = await this.load(), t = Date.now();
+      this.project ||= (await this.ctx.storage.get<string>('project')) || '';
+      if (this.project !== a.project) { this.project = a.project; await this.ctx.storage.put('project', a.project); }
+      const staged = structuredClone(tl);
+      addToTally(staged, a);
+      if (t - staged.written_at >= TALLY_WRITE_EVERY_MS) {
+        await this.write(staged, t);
+      } else {
+        await this.ctx.storage.put('tally', staged);
+        this.tally = staged;
+        await this.alarmBy(staged.written_at + TALLY_WRITE_EVERY_MS);
+      }
+    });
   }
 
   private async alarmBy(at: number) {
@@ -246,33 +261,34 @@ export class GameTally extends DurableObject<Env> {
     if (this.alarmAt == null) { await this.ctx.storage.setAlarm(at); this.alarmAt = at; }
   }
 
-  private async write(tl: Tally, t: number) {
+  private async write(staged: Tally, t: number) {
     const pid = this.project || (await this.ctx.storage.get<string>('project')) || '';
     if (!pid) return;
     const db = this.env.DB, stmts: D1PreparedStatement[] = [];
     let seconds = 0, plays = 0;
-    for (const [day, d] of Object.entries(tl.days)) {
+    for (const [day, d] of Object.entries(staged.days)) {
       if (!d.seconds && !d.plays && !d.sessions) continue;
       seconds += d.seconds; plays += d.plays;
       stmts.push(db.prepare('INSERT INTO game_daily (project_id, day, sessions, plays, seconds) VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id, day) DO UPDATE SET sessions = sessions + excluded.sessions, plays = plays + excluded.plays, seconds = seconds + excluded.seconds')
         .bind(pid, day, d.sessions || 0, d.plays, d.seconds));
     }
     if (seconds || plays) stmts.push(db.prepare('UPDATE projects SET seconds = seconds + ?, plays = plays + ? WHERE id = ?').bind(seconds, plays, pid));
-    const on = onlineOf(tl, t), key = `${on.live}/${on.preview}/${on.live_sessions}`;
+    const on = onlineOf(staged, t), key = `${on.live}/${on.preview}/${on.live_sessions}`;
     // who is online changes the database only when the numbers change (and is refreshed now and then, so it never looks stale)
-    if (key !== tl.online_written || t - (tl.online_at || 0) >= TALLY_ONLINE_REFRESH_MS) {
+    if (key !== staged.online_written || t - (staged.online_at || 0) >= TALLY_ONLINE_REFRESH_MS) {
       stmts.push(db.prepare(`INSERT INTO game_online (project_id, live_players, preview_players, live_sessions, updated_at) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(project_id) DO UPDATE SET live_players = excluded.live_players, preview_players = excluded.preview_players, live_sessions = excluded.live_sessions, updated_at = excluded.updated_at`)
         .bind(pid, on.live, on.preview, on.live_sessions, t));
       stmts.push(db.prepare('UPDATE projects SET playing = ? WHERE id = ? AND playing != ?').bind(on.live, pid, on.live));
-      tl.online_at = t;
+      staged.online_at = t;
     }
     if (stmts.length) await db.batch(stmts);
-    tl.days = {}; tl.written_at = t; tl.online_written = key;
-    await this.ctx.storage.put('tally', tl);
+    staged.days = {}; staged.written_at = t; staged.online_written = key;
+    await this.ctx.storage.put('tally', staged);
+    this.tally = staged;
     // keep counting players down to zero, then stop
-    if (Object.keys(tl.seen).length || on.live || on.preview) { await this.ctx.storage.setAlarm(t + TALLY_WRITE_EVERY_MS); this.alarmAt = t + TALLY_WRITE_EVERY_MS; }
+    if (Object.keys(staged.seen).length || on.live || on.preview) { await this.ctx.storage.setAlarm(t + TALLY_WRITE_EVERY_MS); this.alarmAt = t + TALLY_WRITE_EVERY_MS; }
   }
 
-  async alarm(): Promise<void> { this.alarmAt = null; await this.write(await this.load(), Date.now()); }
+  async alarm(): Promise<void> { return this.runSerial(async () => { this.alarmAt = null; await this.write(structuredClone(await this.load()), Date.now()); }); }
 }
