@@ -19,7 +19,7 @@ import { keyMode } from '../src/stripe-sandbox';
 import { wise, wiseMode, WiseNoBalanceOption, WiseRateLimited, WiseUnknown, type WiseApi } from '../src/wise';
 import { getSettings } from '../src/settings';
 import { write as aiWrite, decide as aiDecideTask, AI_TASKS, type TaskId } from '../src/ai';
-import { runJob } from '../src/rankings';
+import { CRON_AI, runJob } from '../src/rankings';
 import { authorizePayout, balanceOf, bindRecipient, disputeExposure, fillProcessingFees, PAYOUT_LEASE, recordChecks, requestPayout, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
 import { acquire, release } from '../src/locks';
 import { retryStripeEvents } from '../src/routes/api';
@@ -53,6 +53,8 @@ const testMail = (db: D1Database): NonNullable<Env['EMAIL']> => ({
   },
 });
 const withOutbox = (env: Env): Env => ({ ...env, EMAIL: testMail(env.DB) });
+/** Strips the Workers AI binding so background/on-demand cron runs on synthetic paytest data cannot bill real AI. */
+export const withoutAi = (env: Env): Env => ({ ...env, AI: undefined });
 
 const J = (body: unknown, status = 200) => new Response(JSON.stringify(body, null, 1), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const key = (env: Env) => String((env as unknown as { PAYTEST_KEY?: string }).PAYTEST_KEY || '');
@@ -360,12 +362,14 @@ const JOBS: Record<string, (env: Env) => Promise<unknown>> = {
   'removal refunds': (env) => removalRefunds(env),
   'risk daily': async (env) => dailyRisk(env, await getSettings(env)),
 };
-/** Runs the platform's own scheduled handler for one cron line and waits for every job it started. */
-async function cron(env: Env, line: string) {
+/** Runs the platform's own scheduled handler for one cron line and waits for every job it started.
+ *  Strips env.AI by default so paytest cron verification (e.g. 13-scheduled-jobs) spends $0 on Workers AI
+ *  unless explicitly opted in with `{ ai: true }`. */
+async function cron(env: Env, line: string, allowAi = false) {
   const waits: Promise<unknown>[] = [];
   const ctx = { waitUntil: (p: Promise<unknown>) => { waits.push(p); }, passThroughOnException: () => {}, props: {} } as unknown as Ctx;
   const t = now();
-  await handler.scheduled!({ cron: line, scheduledTime: t, noRetry: () => {} } as any, env, ctx);
+  await handler.scheduled!({ cron: line, scheduledTime: t, noRetry: () => {} } as any, allowAi ? env : withoutAi(env), ctx);
   await Promise.allSettled(waits);
   return (await env.DB.prepare('SELECT job, last_run_at, last_ok_at, last_error, last_error_at FROM job_runs WHERE last_run_at >= ? ORDER BY job').bind(t).all()).results;
 }
@@ -461,7 +465,7 @@ async function envReport(env: Env) {
     variables_set: Object.fromEntries(names.map((n) => [n, !!e[n]])),
     origins: { play: env.PUBLIC_ORIGIN, creator: env.CREATOR_ORIGIN, admin: env.ADMIN_ORIGIN },
     settings: { payouts_enabled: s.payouts_enabled, paid_games_enabled: s.paid_games_enabled, earnings_hold_days: s.earnings_hold_days, platform_fee_percent: s.platform_fee_percent, payout_min_cents: s.payout_min_cents, dispute_fee_cents: s.dispute_fee_cents },
-    crons: ['* * * * *', '*/10 * * * *', '4,14,24,34,44,54 * * * *', '7,17,27,37,47,57 * * * *', '17 3 * * *'], jobs_on_demand: Object.keys(JOBS),
+    crons: ['* * * * *', '*/10 * * * *', '7,17,27,37,47,57 * * * *', '17 3 * * *'], background_ai_guarded: true, jobs_on_demand: Object.keys(JOBS),
   };
 }
 
@@ -498,7 +502,7 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
   if (p === 'two-factor' && m === 'POST') return J(await twoFactor(env, ctx, origin, String((await body()).user || '')));
   if (p === 'pay' && m === 'POST') return J(await pay(env, ctx, origin, await body()));
   if (p === 'event' && m === 'POST') { const b = await body(); return J(await deliver(env, ctx, origin, b.event || b, b.event ? b : {})); }
-  if (p === 'cron' && m === 'POST') return J({ ran: await cron(env, String((await body()).cron || '*/10 * * * *')) });
+  if (p === 'cron' && m === 'POST') { const b = await body(); return J({ ran: await cron(env, String(b.cron || '*/10 * * * *'), b.ai === true) }); }
   if (p === 'job' && m === 'POST') {
     const b = await body(), name = String(b.job || ''), fn = JOBS[name];
     if (!fn) return J({ error: 'unknown job', jobs: Object.keys(JOBS) }, 400);
@@ -664,6 +668,12 @@ export default {
   async scheduled(event: ScheduledController, rawEnv: Env, ctx: Ctx): Promise<void> {
     const env = withOutbox(rawEnv);
     if (sandboxProblem(env)) { console.error('paytest: scheduled run refused,', sandboxProblem(env)); return; }
-    return handler.scheduled!(event, env, ctx);
+    // Staging guard: never run background Lane B (CRON_AI) or bill real Workers AI on automatic scheduled triggers.
+    // On-demand testing uses POST /t/cron or POST /t/ai.
+    if (event.cron === CRON_AI) {
+      console.warn('paytest: skipping background CRON_AI trigger to prevent staging Workers AI spend');
+      return;
+    }
+    return handler.scheduled!(event, withoutAi(env), ctx);
   },
 } satisfies ExportedHandler<Env>;
