@@ -11,21 +11,37 @@ const MONEY_JOBS = ['removal refunds', 'stripe events', 'cash in transit', 'proc
 const AI_RISK_JOBS = ['risk model', 'identity checks', 'ai triage'];
 const DAILY_PAYMENT_JOBS = ['risk daily', 'gift requests', 'cleanup'];
 // The Worker's own scheduled runs write job_runs too: one that starts just before ours and ends after it puts its own
-// (earlier) start time over ours. Every /t/cron call runs in quiet minutes ([2, 3, 6, 9] mod 10, avoiding :00/:04/:07)
-// once no active job_locks row is held.
+// (earlier) start time over ours. Every /t/cron call runs in quiet windows ([2, 5, 8] mod 10, seconds 10..25, avoiding
+// :00/:04/:07/:10) once no active job_locks row is held.
 const quiet = async () => {
   for (;;) {
-    if ([2, 3, 6, 9].includes(new Date().getUTCMinutes() % 10)) {
+    const d = new Date();
+    const m = d.getUTCMinutes() % 10, s = d.getUTCSeconds();
+    if ([2, 5, 8].includes(m) && s >= 10 && s <= 25) {
       const locks = await sql('SELECT 1 FROM job_locks WHERE expires_at > ? LIMIT 1', [Date.now()]);
       if (!locks.length) return;
     }
-    await sleep(10000);
+    await sleep(5000);
   }
 };
 const cron = async (line) => { await quiet(); return cron0(line); };
 const names = (r) => (r?.ran || []).map((x) => x.job);
 const errs = (r) => (r?.ran || []).filter((x) => x.last_error && x.last_error_at >= x.last_run_at).map((x) => `${x.job}: ${String(x.last_error).slice(0, 120)}`);
-const friends = async (a, b) => { await a.post('/api/social/requests', { to: b.id }); return (await b.post(`/api/social/requests/${a.id}/accept`, {})).status === 200; };
+const friends = async (a, b) => {
+  for (let i = 0; ; i++) {
+    try {
+      await a.post('/api/social/requests', { to: b.id });
+      return (await b.post(`/api/social/requests/${a.id}/accept`, {})).status === 200;
+    } catch (err) {
+      const code = err?.code || err?.cause?.code;
+      if (i < 3 && (err instanceof TypeError || err?.cause instanceof TypeError || code === 'UND_ERR_SOCKET' || code === 'ECONNRESET')) {
+        await sleep(1500);
+        continue;
+      }
+      throw err;
+    }
+  }
+};
 const split = (base, bps) => { const platform = Math.min(base, Math.floor((base * bps + 5000) / 10000)); return { platform, creator: base - platform }; };
 
 // ======================================================================================================================

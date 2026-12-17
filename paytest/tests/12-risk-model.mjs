@@ -15,7 +15,21 @@ const setting = async (patchObj) => { const r = await admin.put('/api/admin/sett
 const settingNow = async (k) => { const r = (await sql('SELECT value FROM settings WHERE key = ?', [k]))[0]; return r ? JSON.parse(r.value) : undefined; };
 /** Puts a setting back as it was: the stored value, or no row (the default) when there was none. */
 const restore = async (k, v) => { if (v === undefined) { await sql('DELETE FROM settings WHERE key = ?', [k], true); changedAt = Date.now(); await sleep(16000); } else await setting({ [k]: v }); };
-const friends = async (a, b) => { await a.post('/api/social/requests', { to: b.id }); return (await b.post(`/api/social/requests/${a.id}/accept`, {})).status === 200; };
+const friends = async (a, b) => {
+  for (let i = 0; ; i++) {
+    try {
+      await a.post('/api/social/requests', { to: b.id });
+      return (await b.post(`/api/social/requests/${a.id}/accept`, {})).status === 200;
+    } catch (err) {
+      const code = err?.code || err?.cause?.code;
+      if (i < 3 && (err instanceof TypeError || err?.cause instanceof TypeError || code === 'UND_ERR_SOCKET' || code === 'ECONNRESET')) {
+        await sleep(1500);
+        continue;
+      }
+      throw err;
+    }
+  }
+};
 /** A paid sale through the buy route: buyer b, game g, Stripe test method pm, optional network (x-paytest-ip). */
 async function buyPaid(b, g, pm = 'pm_card_visa', ip = null) {
   const r = await b.post(`/api/games/${g.slug}/buy`, { consent: true }, ip ? { 'x-paytest-ip': ip } : {});

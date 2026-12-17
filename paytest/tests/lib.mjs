@@ -32,11 +32,12 @@ export async function t(method, path, body, headers = {}) {
   const cleanPath = path.replace(/^\//, '');
   const m = String(method).toUpperCase();
   const canRetryNet = m === 'GET'
-    || (cleanPath === 'sql' && /^\s*(?:select\b|delete\s+from\s+wise_events\b)/i.test(body?.sql || ''))
+    || (cleanPath === 'sql' && /^\s*(?:select\b|delete\s+from\s+(?:wise_events|settings)\b|insert\s+into\s+settings\b[\s\S]*\bon\s+conflict\b)/i.test(body?.sql || ''))
     || (m === 'PUT' && /^as\/[^/]+\/api\/(?:admin\/settings|console\/payout-profile|console\/payout-recipient)$/.test(cleanPath))
     || (m === 'POST' && (
       cleanPath === 'lease'
       || cleanPath === 'job'
+      || cleanPath === 'cron'
       || cleanPath === 'mature'
       || /^as\/[^/]+\/api\/(?:admin\/payouts\/.+\/checks|console\/projects\/[^/]+\/coupons)$/.test(cleanPath)
     ));

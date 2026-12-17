@@ -19,7 +19,21 @@ const saleOf = (orderId, table = 'purchases') => waitFor(async () => { const p =
 const split = (base, bps) => { const platform = Math.min(base, Math.floor((base * bps + 5000) / 10000)); return { platform, creator: base - platform }; };
 const setting = async (patchObj) => { const r = await admin.put('/api/admin/settings', patchObj); if (r.status !== 200) throw new Error('settings: ' + r.text.slice(0, 200)); await sleep(16000); };
 const settingNow = async (k) => { const r = (await sql('SELECT value FROM settings WHERE key = ?', [k]))[0]; return r ? JSON.parse(r.value) : undefined; };
-const friends = async (a, b) => { await a.post('/api/social/requests', { to: b.id }); return (await b.post(`/api/social/requests/${a.id}/accept`, {})).status === 200; };
+const friends = async (a, b) => {
+  for (let i = 0; ; i++) {
+    try {
+      await a.post('/api/social/requests', { to: b.id });
+      return (await b.post(`/api/social/requests/${a.id}/accept`, {})).status === 200;
+    } catch (err) {
+      const code = err?.code || err?.cause?.code;
+      if (i < 3 && (err instanceof TypeError || err?.cause instanceof TypeError || code === 'UND_ERR_SOCKET' || code === 'ECONNRESET')) {
+        await sleep(1500);
+        continue;
+      }
+      throw err;
+    }
+  }
+};
 /** The sale's three amounts and its journal, in one line of evidence. */
 const pence = async (p) => { const l = await ledgerOf(p.id), j = await journalOf(p.id); return { charged: p.price_cents, tax: p.tax_cents, commission: p.fee_cents, creator: p.net_cents, bps: p.commission_bps, ledger: fmt(l), journal: jrow(j), journal_sum: sum(j, 'amount') }; };
 const sale1 = async (p, price, bps) => { const s = split(price, bps); const l = await ledgerOf(p.id), j = await journalOf(p.id);
