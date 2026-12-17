@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { api, date, Link, navigate, query, t, gbp, useApp, type License as Lic } from '../lib';
 import { Badge, Button, Icon, Notice, Ticks, type IconKind } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT, SkText } from '../ui/skeleton';
-import { gameCommission, releaseTerms } from '../license-terms';
+import { gameCommission } from '../license-terms';
 import '../license.css';
 
 const DAY = 86400000;
@@ -91,12 +91,14 @@ export function License() {
   const len = termLength(offers.term.days);
   const noPay = (cents: number) => cents > 0 && !offers.payments;
   const features = [
-    t('Workbench', '工作台'),
-    ...(s.projects_per_user != null ? [t('Own up to {n} projects at once.', '同时最多可拥有 {n} 个项目。', { n: s.projects_per_user })] : []),
-    releaseTerms(s),
-    t('Team projects', '团队项目'),
-    t('Play time, retention, funnels, and versions.', '游玩时长、留存、漏斗与版本对比。'),
-    ...(s.paid_games_enabled && config.payments ? [gameCommission(s)] : []),
+    s.paid_games_enabled && config.payments
+      ? t('Paid games and promotions (sales, free trials, coupons and bundles). {commission}', '付费游戏与促销（限时特价、免费试玩、折扣码与合集）。{commission}', { commission: gameCommission(s) })
+      : t('Paid games and promotions (sales, free trials, coupons and bundles).', '付费游戏与促销（限时特价、免费试玩、折扣码与合集）。'),
+    t('Creator AI assistant in the console.', '控制台中的创作者 AI 助手。'),
+    t('Earnings dashboard, payout setup and withdrawals.', '收益看板、收款设置与提现。'),
+    t('Sell build skills in the Creator Store.', '在创作者商店出售构建技能。'),
+    t('Invite team members to collaborate on your projects.', '邀请团队成员协作开发你的项目。'),
+    t('Host Game Jams and festivals.', '主办游戏创作节与游戏节。'),
   ];
   const choices = [
     { plan: 'term', title: t('Time-limited', '限时'), duration: t('one-time · valid {len}', '一次性 · 有效期 {len}', { len }), choose: t('Choose {len}', '选择 {len}', { len }) },
@@ -108,9 +110,13 @@ export function License() {
       <div className="ap-head">
         <div>
           <h1>{t('Creator license', '创作者许可')}</h1>
-          <p>{t('Pay once. No subscription, nothing renews by itself.', '一次付清。不是订阅，不会自动续费。')}</p>
+          <p>{t('Free games and the Workbench are free for everyone. Pay once to unlock paid games, the creator AI assistant, earnings and payouts, team invitations and hosting jams — no subscription, never auto-renews.', '免费游戏与工作台对所有人免费开放。一次付清即可解锁付费游戏、创作者 AI 助手、收益与提现、团队邀请以及主办活动——非订阅，永不自动续费。')}</p>
         </div>
       </div>
+
+      <Notice tone="info">
+        {t('Creating and publishing free games and using the Workbench are free for everyone — no creator license required.', '创作和发布免费游戏以及使用工作台对所有人免费开放——无需创作者许可。')}
+      </Notice>
 
       {pendingPay && (
         <Notice tone="info">
@@ -120,7 +126,7 @@ export function License() {
 
       {user?.license.expired && (
         <Notice tone="info" title={t('Your license ended on {date}', '你的许可已于 {date} 到期', { date: date(user.license.until) })}>
-          {t('Choose a license to open the console again. Your live games stay live.', '选择一种许可即可重新打开控制台。已上线的游戏会继续上线。')}
+          {t('You can still manage and publish free games, use the Workbench, and withdraw any earnings you already made. Choose a license to publish paid game updates, set prices, use the creator assistant, invite team members or host jams again. Your live games stay live.', '你仍可管理和发布免费游戏、使用工作台，并提现已有收益。选择一种许可即可重新发布付费游戏更新、设置价格、使用创作者助手、邀请团队成员或主办活动。已上线的游戏会继续保持在线。')}
         </Notice>
       )}
 
@@ -162,10 +168,10 @@ function MyLicense() {
   const { life, left, share } = standing(lic, termDays);
   const brand = String(config.settings.brand_name || 'HearthCade');
   const opens: [IconKind, string, string, string][] = [
-    ['desk', '/console', t('Creator console', '创作者控制台'), t('Follow your games, previews and players.', '管理你的游戏、预览与玩家。')],
-    ['wand', '/console/workbench', t('Workbench', '工作台'), releaseTerms(config.settings)],
-    ['coin', '/console/earnings', t('Sell your games', '出售游戏'), t('Sell games and earn a share of each sale, withdrawn to your own payout account.', '出售游戏并从每笔销售中获得分成，可提现到你本人的收款账户。')],
-    ['tag', '/creator-store', t('Creator Store', '创作者商店'), t('Share and sell the skills your agent builds.', '分享和出售你的智能体构建的技能。')],
+    ['coin', '/console/earnings', t('Sell your games', '出售游戏'), t('Paid games, promotions, earnings and withdrawals to your own payout account.', '付费游戏、促销活动、收益看板以及提现到你本人的收款账户。')],
+    ['ask', '/console', t('Creator AI assistant', '创作者 AI 助手'), t('Ask the AI assistant anywhere across the creator console.', '在创作者控制台的各个页面随时使用 AI 助手。')],
+    ['tag', '/creator-store', t('Creator Store', '创作者商店'), t('Sell the build skills your agent builds.', '出售你的智能体构建的构建技能。')],
+    ['users', '/console', t('Team projects and jams', '团队项目与活动'), t('Invite team members to collaborate and host Game Jams on Events.', '邀请团队成员协作开发，并在活动页主办游戏创作节与游戏节。')],
   ];
 
   return (
@@ -180,7 +186,7 @@ function MyLicense() {
 
       {!life && left <= 30 && (
         <Notice tone="info" title={t('Your license ends in {n} days', '你的许可将在 {n} 天后到期', { n: left })}>
-          {t('Once it ends, come back here to get a new one. Your live games stay live in the meantime.', '到期后回到这里即可获取新许可。在此期间，已上线的游戏会继续上线。')}
+          {t('After it ends, you can still manage and publish free games and withdraw existing earnings, while paid-game updates, pricing, the creator assistant, team invitations and hosting jams pause until you get a new license. Your live games stay live.', '到期后你仍可管理和发布免费游戏并提现已有收益，而付费游戏更新、定价、创作者助手、团队邀请和主办活动会暂停，直到获取新许可。已上线的游戏会继续保持在线。')}
         </Notice>
       )}
 
@@ -221,7 +227,7 @@ function MyLicense() {
         <header><h2>{t('What your license opens', '你的许可包含')}</h2></header>
         <div className="ap-feats">
           {opens.map(([icon, to, title, text]) => (
-            <Link key={to} to={to} className="ap-feat">
+            <Link key={title} to={to} className="ap-feat">
               <span className="ap-ic accent"><Icon kind={icon} /></span>
               <h3>{title}</h3>
               <p>{text}</p>
@@ -235,10 +241,10 @@ function MyLicense() {
 
 const FeatureOutline = () => {
   const cards: [IconKind, string, ReactNode][] = [
-    ['desk', t('Creator console', '创作者控制台'), t('Follow your games, previews and players.', '管理你的游戏、预览与玩家。')],
-    ['wand', t('Workbench', '工作台'), <SkT key="wb" w="84%" />],
-    ['coin', t('Sell your games', '出售游戏'), t('Sell games and earn a share of each sale, withdrawn to your own payout account.', '出售游戏并从每笔销售中获得分成，可提现到你本人的收款账户。')],
-    ['tag', t('Creator Store', '创作者商店'), t('Share and sell the skills your agent builds.', '分享和出售你的智能体构建的技能。')],
+    ['coin', t('Sell your games', '出售游戏'), t('Paid games, promotions, earnings and withdrawals to your own payout account.', '付费游戏、促销活动、收益看板以及提现到你本人的收款账户。')],
+    ['ask', t('Creator AI assistant', '创作者 AI 助手'), t('Ask the AI assistant anywhere across the creator console.', '在创作者控制台的各个页面随时使用 AI 助手。')],
+    ['tag', t('Creator Store', '创作者商店'), t('Sell the build skills your agent builds.', '出售你的智能体构建的构建技能。')],
+    ['users', t('Team projects and jams', '团队项目与活动'), t('Invite team members to collaborate and host Game Jams on Events.', '邀请团队成员协作开发，并在活动页主办游戏创作节与游戏节。')],
   ];
   return (
     <div className="ap-feats">
@@ -255,22 +261,27 @@ const FeatureOutline = () => {
 
 export function LicenseSkeleton({ active }: { active?: boolean }) {
   const staticFeatures: ReactNode[] = [
-    t('Workbench', '工作台'),
-    <SkT key="f1" w={195} />,
-    <SkT key="f2" w={206} />,
-    t('Team projects', '团队项目'),
-    t('Play time, retention, funnels, and versions.', '游玩时长、留存、漏斗与版本对比。'),
-    <SkT key="f5" w={210} />,
+    <SkT key="f0" w={220} />,
+    t('Creator AI assistant in the console.', '控制台中的创作者 AI 助手。'),
+    t('Earnings dashboard, payout setup and withdrawals.', '收益看板、收款设置与提现。'),
+    t('Sell build skills in the Creator Store.', '在创作者商店出售构建技能。'),
+    t('Invite team members to collaborate on your projects.', '邀请团队成员协作开发你的项目。'),
+    t('Host Game Jams and festivals.', '主办游戏创作节与游戏节。'),
   ];
   return (
     <Skeleton className={active ? 'ap-flow' : 'ap-flow lic-offers'}>
       <div className="ap-head">
         <div>
           <h1>{active ? t('Your license', '你的许可') : t('Creator license', '创作者许可')}</h1>
-          <p>{active ? <SkT w="min(340px, 72vw)" /> : t('Pay once. No subscription, nothing renews by itself.', '一次付清。不是订阅，不会自动续费。')}</p>
+          <p>{active ? <SkT w="min(340px, 72vw)" /> : t('Free games and the Workbench are free for everyone. Pay once to unlock paid games, the creator AI assistant, earnings and payouts, team invitations and hosting jams — no subscription, never auto-renews.', '免费游戏与工作台对所有人免费开放。一次付清即可解锁付费游戏、创作者 AI 助手、收益与提现、团队邀请以及主办活动——非订阅，永不自动续费。')}</p>
         </div>
         {active && <div className="acts"><SkBtn w={142} /></div>}
       </div>
+      {!active && (
+        <Notice tone="info">
+          {t('Creating and publishing free games and using the Workbench are free for everyone — no creator license required.', '创作和发布免费游戏以及使用工作台对所有人免费开放——无需创作者许可。')}
+        </Notice>
+      )}
       {active ? (
         <div className="ap-license">
           <section className="ap-panel">

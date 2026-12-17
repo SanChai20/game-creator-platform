@@ -40,6 +40,6 @@ test('declaring answers say what to do next, and words are defined', () => {
   assert.match(t, /call deploy_preview \{project\} next and publish the version it makes/);
   assert.match(t, /flashing_lights is true when the game flashes or strobes/);
   assert.match(t, /landscape' : ' portrait'/);
-  for (const f of ['web/src/compat.ts', 'web/src/languages.ts']) assert.match(read(f), /you never need to create it/, f);
+  assert.ok((read('src/contracts/game.ts').match(/you never need to create it/g) || []).length >= 2, 'src/contracts/game.ts');
   assert.match(read('src/cover-spec.js'), /gcp:\/\/templates\/cover/);
 });

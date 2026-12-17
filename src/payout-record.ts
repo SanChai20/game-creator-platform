@@ -7,7 +7,7 @@ import { AppError } from './env';
 import { gbp, money } from './money';
 import { profileOf } from './payouts';
 import { getSettings } from './settings';
-import { OPERATOR } from '../web/src/operator';
+import { OPERATOR } from './contracts/game';
 
 const SENT = ['sent', 'delivered'];
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);

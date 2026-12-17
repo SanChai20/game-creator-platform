@@ -9,11 +9,111 @@ import { ask } from '../ask';
 import { Badge, Button, Field, Fold, Help, Input, KeyValue, ListPager, Modal, Notice, Segmented, Select, Stat, StatusBadge, Switch, Table, Textarea } from '../ui';
 import { awardStatusLabel, localizedLabel, prizeKindLabel, trackLabel } from '../jam-badges';
 import { Sk, Skeleton, SkBtn, SkLines, SkT, SkTable } from '../ui/skeleton';
+import {
+  CURRENCY,
+  DEFAULT_EARNINGS_HOLD_DAYS,
+  DEFAULT_PAYOUT_MIN_PENCE,
+  DEFAULT_PLATFORM_FEE_OPEN_PERCENT,
+  DEFAULT_PLATFORM_FEE_PERCENT,
+  DEFAULT_SKILL_FEE_PERCENT,
+  OPEN_PAYOUT_STATUSES,
+  PAYOUT_STATUS_TONES,
+  SALE_CHECKING_NOTICE_DAYS,
+  canRequestWithdrawal,
+  formatSaleBreakdown,
+  isPayoutCountryOpen,
+  openPayoutCurrencies,
+  orderStatusKey,
+  taxFormFor,
+  type BalanceSummary,
+  type SaleBreakdown,
+} from '../../../src/contracts/commerce.ts';
 
-function orderStatus(o: any) {
-  if (o.status === 'refunded' && o.refund_status === 'pending') return <Badge tone="warn">{t('Refund pending', '退款处理中')}</Badge>;
-  if (o.status === 'refunded' && o.refund_status === 'failed') return <Badge tone="bad">{t('Refund failed', '退款失败')}</Badge>;
-  if (o.duplicate) return <Badge>{t('Duplicate, refunded', '重复付款·已退款')}</Badge>;
+interface EarningsOrder {
+  id: string;
+  item: 'game' | 'skill';
+  project_id: string;
+  title: string;
+  slug: string;
+  price_cents: number;
+  fee_cents: number;
+  net_cents: number;
+  currency?: string;
+  status: string;
+  created_at: number;
+  refunded_at?: number | null;
+  gift?: number | boolean;
+  duplicate?: number | boolean;
+  checking?: number | boolean;
+  checking_notice?: boolean;
+  refund_status?: string | null;
+  breakdown?: SaleBreakdown;
+}
+
+interface EarningsPolicyDto {
+  currency?: string;
+  payout_min_pence?: number;
+  hold_days?: number;
+  fee_percent?: number;
+  fee_open_percent?: number;
+  skill_fee_percent?: number;
+}
+
+interface WithdrawalEligibilityDto {
+  can_request?: boolean;
+  has_open_payout?: boolean;
+  open_payout_id?: string | null;
+  recipient_linked?: boolean;
+  withdrawable_pence?: number;
+  min_pence?: number;
+}
+
+interface EarningsSummaryDto {
+  total_sales?: number;
+  total_gross_pence?: number;
+  total_fees_pence?: number;
+  total_net_pence?: number;
+}
+
+interface EarningsData {
+  gate?: { reason?: string } | null;
+  mfa_ready?: boolean;
+  seller?: { priced_items?: number };
+  balance?: BalanceSummary;
+  profile?: any;
+  eligibility?: { ok?: boolean; reason?: string };
+  payouts?: any[];
+  ledger?: any[];
+  payouts_enabled?: boolean;
+  commission_change?: { on: string; cut?: number; open?: number; skill?: number } | null;
+  payout_min_cents?: number;
+  hold_days?: number;
+  fee_percent?: number;
+  fee_open_percent?: number;
+  skill_fee_percent?: number;
+  game_sales?: { n?: number; gross?: number; fees?: number; net?: number };
+  skill_sales?: { n?: number; gross?: number; fees?: number; net?: number };
+  payments?: boolean;
+  risk?: any;
+  safety?: any;
+  identity?: any;
+  policy?: EarningsPolicyDto;
+  withdrawal_eligibility?: WithdrawalEligibilityDto;
+  summary?: EarningsSummaryDto;
+  pools?: { royalty?: BalanceSummary; prize?: BalanceSummary };
+  prize_gate?: { reason?: string } | null;
+  prize_min_cents?: number;
+  jam_cash_prizes_enabled?: boolean;
+  jam_commercial_promos_enabled?: boolean;
+  jam_awards?: any[];
+  promos?: any[];
+}
+
+function orderStatus(o: EarningsOrder) {
+  const k = orderStatusKey(o);
+  if (k === 'refund_pending') return <Badge tone="warn">{t('Refund pending', '退款处理中')}</Badge>;
+  if (k === 'refund_failed') return <Badge tone="bad">{t('Refund failed', '退款失败')}</Badge>;
+  if (k === 'duplicate_refunded') return <Badge>{t('Duplicate, refunded', '重复付款·已退款')}</Badge>;
   return <StatusBadge status={o.status} />;
 }
 
@@ -37,19 +137,23 @@ export function OrdersCard({ stamp, pending, bare, project, actions }: { stamp: 
           <>
             <Table>
               <thead><tr>{head.map((h, i) => <th key={i} className={i >= 3 ? 'n' : undefined}>{h}</th>)}</tr></thead>
-              <tbody>{data.orders.map((o: any) => (
+              <tbody>{data.orders.map((o: any) => {
+                const bd: SaleBreakdown = o.breakdown ?? formatSaleBreakdown(o);
+                const checkingNotice = o.checking_notice ?? (!!o.checking && o.created_at <= Date.now() - SALE_CHECKING_NOTICE_DAYS * 86400000);
+                return (
                 <tr key={o.item + o.id}>
                   <td className="hc-mute when">{dateTime(o.created_at)}</td>
                   <td className="note"><span title={o.title}>
                     {project ? <span>{o.title}</span> : <Link className="hc-link" to={`/console/p/${o.project_id}/revenue`}>{o.title}</Link>}
                     <span className="hc-mute"> · {o.item === 'skill' ? t('Build skill', '构建技能') : o.gift ? t('Gift', '礼物') : t('Game', '游戏')}</span>
                   </span></td>
-                  <td className="what">{orderStatus(o)}{o.checking && o.created_at <= Date.now() - 14 * 86400000 ? <> <Badge tone="info">{t('Being checked', '核查中')}</Badge></> : null}</td>
-                  <td className="n">{gbp(o.price_cents)}</td>
-                  <td className="n hc-mute">{gbp(o.fee_cents)}</td>
-                  <td className="n amt" style={o.status === 'paid' || o.status === 'dispute_won' ? { color: 'var(--good)', fontWeight: 700 } : { fontWeight: 700, textDecoration: 'line-through' }}>{gbp(o.net_cents)}</td>
+                  <td className="what">{orderStatus(o)}{checkingNotice ? <> <Badge tone="info">{t('Being checked', '核查中')}</Badge></> : null}</td>
+                  <td className="n">{gbp(bd.grossPence)}</td>
+                  <td className="n hc-mute">{gbp(bd.feePence)}</td>
+                  <td className="n amt" style={bd.isSettled ? { color: 'var(--good)', fontWeight: 700 } : { fontWeight: 700, textDecoration: 'line-through' }}>{gbp(bd.netPence)}</td>
                 </tr>
-              ))}</tbody>
+                );
+              })}</tbody>
             </Table>
             <ListPager flush page={page} total={data.total} perPage={data.per_page || 15} onPage={setPage} />
           </>
@@ -95,7 +199,7 @@ export function ProjectLedgerCard({ project, pending, bare }: { project: string;
     <section className="ap-sec">
       {header}
       <div className="ap-stats">
-        <Stat tone="accent" label={t('Earned', '已入账')} value={gbp(f.earned)} sub={t('{sales} sales · {back} refunds and disputes', '销售 {sales} · 退款与争议 {back}', { sales: gbp(f.sales), back: gbp(f.refunds + f.disputes) })} />
+        <Stat tone="accent" label={t('Earned', '已入账')} value={gbp(f.earned)} sub={t('{sales} sales · {back} refunds and disputes', '销售 {sales} · 退款与争议 {back}', { sales: gbp(f.sales), back: gbp(f.reversed ?? (f.refunds + f.disputes)) })} />
         <Stat label={t('Cleared', '已结清')} value={gbp(f.cleared)} sub={t('Counts towards the balance', '计入余额')} />
         <Stat label={t('Waiting', '待结清')} value={gbp(f.waiting)} sub={f.held ? t('{amount} on hold for review', '{amount} 审核中', { amount: gbp(f.held) }) : t('In the review period', '在审核期内')} />
       </div>
@@ -151,7 +255,7 @@ function LedgerByProjectCard({ stamp, pending, bare }: { stamp: number; pending?
           ))}
           {a.prizes ? <tr><td className="hc-mute">{t('Official event prizes', '官方活动奖金')}</td><td className="n">{gbp(a.prizes)}</td><td /><td /><td /></tr> : null}
           {a.withdrawn ? <tr><td className="hc-mute">{t('Withdrawals', '提现')}</td><td className="n">{gbp(a.withdrawn)}</td><td /><td /><td /></tr> : null}
-          {a.adjustments || a.other ? <tr><td className="hc-mute">{t('Adjustments', '调整')}</td><td className="n">{gbp(a.adjustments + a.other)}</td><td /><td /><td /></tr> : null}
+          {a.adjustments || a.other ? <tr><td className="hc-mute">{t('Adjustments', '调整')}</td><td className="n">{gbp(a.other_total ?? (a.adjustments + a.other))}</td><td /><td /><td /></tr> : null}
           <tr><td style={{ fontWeight: 700 }}>{t('Total', '合计')}</td><td className="n" style={{ fontWeight: 700 }}>{gbp(data.total)}</td><td /><td /><td /></tr>
         </tbody>
       </Table>
@@ -318,27 +422,19 @@ function BySkillCard({ stamp, pending, bare }: { stamp: number; pending?: boolea
 
 /** Every ISO 3166 country code; names come from the browser in the reader's language. */
 const ISO = 'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW'.split(' ');
-/** Where a US business cannot send money (src/regions.ts SANCTIONED). */
-const NO_PAYOUT = ['CU', 'IR', 'KP', 'SY', 'RU', 'BY'];
-/** Every payout currency the platform can ask Wise for; an empty setting opens them all (src/payouts.ts currencyAllowed). */
-const ALL_CURRENCIES = ['GBP', 'EUR', 'USD', 'CAD', 'AUD', 'NZD', 'JPY', 'HKD', 'SGD', 'CNY', 'KRW', 'MXN', 'BRL', 'INR', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'RON', 'TRY', 'ZAR', 'IDR', 'MYR', 'PHP', 'THB', 'VND', 'AED', 'ILS'];
-/** The currencies creators can be paid in (setting payout_recipient_currencies, src/payouts.ts currencyAllowed); CNY only
- *  with Alipay switched on. */
+/** The currencies creators can be paid in (setting payout_recipient_currencies, src/contracts/commerce.ts openPayoutCurrencies). */
 function currencies(settings: Record<string, unknown>): string[] {
-  const set = String(settings.payout_recipient_currencies ?? '').toUpperCase().split(/[\s,]+/).filter(Boolean);
-  return (set.length ? set : ALL_CURRENCIES).filter((c) => c !== 'CNY' || !!settings.payout_alipay_enabled);
+  return openPayoutCurrencies(settings.payout_recipient_currencies, !!settings.payout_alipay_enabled);
 }
-/** The countries creators can be paid in (setting payout_countries, src/payouts.ts payoutCountryOpen). With Alipay on,
- *  Hong Kong and Macao are listed too: the server opens them for CNY payouts only. */
+/** The countries creators can be paid in (setting payout_countries, src/contracts/commerce.ts isPayoutCountryOpen). */
 function countries(settings: Record<string, unknown>): [string, string][] {
   let dn: Intl.DisplayNames | null = null;
   try { dn = new Intl.DisplayNames([locale()], { type: 'region' }); } catch { /* older browser: codes only */ }
-  const open = String(settings.payout_countries ?? '').toUpperCase().split(/[\s,]+/).filter(Boolean);
-  const ok = (c: string) => !NO_PAYOUT.includes(c) && (!open.length || open.includes(c) || (['CN', 'HK', 'MO'].includes(c) && !!settings.payout_alipay_enabled));
-  return ISO.filter(ok).map((c): [string, string] => [c, dn?.of(c) || c]).sort((a, b) => a[1].localeCompare(b[1], locale()));
+  return ISO
+    .filter((c) => isPayoutCountryOpen(settings.payout_countries, c, !!settings.payout_alipay_enabled))
+    .map((c): [string, string] => [c, dn?.of(c) || c])
+    .sort((a, b) => a[1].localeCompare(b[1], locale()));
 }
-/** The tax form for a country and type (src/payouts.ts setProfile checks the same). */
-const taxFormFor = (country: string, entity: string) => (country === 'US' ? 'W-9' : entity === 'company' ? 'W-8BEN-E' : 'W-8BEN');
 
 export const EarningsSkeleton = () => (
   <Skeleton className="ap-flow">
@@ -593,7 +689,6 @@ function WithdrawDialog({ available, min, payoutKind, onClose, onDone }: { avail
   );
 }
 
-const PAYOUT_TONE: Record<string, 'good' | 'warn' | 'bad' | undefined> = { sent: 'good', delivered: 'good', authorized: 'warn', funding: 'warn', quoted: 'warn', reauth: 'warn', held: 'warn', unknown: 'warn', returned: 'bad', failed: 'bad' };
 const payoutStatus = (s: string) => ({
   quoted: t('Waiting for your authorisation', '待你授权'), reauth: t('Quote changed: authorise again', '报价已变：请重新授权'), authorized: t('Authorised', '已授权'),
   funding: t('Processing', '处理中'), unknown: t('Processing', '处理中'), held: t('On hold', '暂缓'), sent: t('Sent', '已发送'), delivered: t('Delivered', '已到账'),
@@ -695,7 +790,7 @@ const verifyText = (v?: string | null) => ({
   retry: [t('Could not check it: enter it again later', '暂时无法核验：请稍后重新填写'), 'warn'],
   blocked: [t('Name does not match: enter new details', '户名不符：请重新填写'), 'bad'],
 } as Record<string, [string, 'good' | 'warn' | 'bad']>)[v || ''] || null;
-const checkText = (r?: string) => ({ payout_review_pending: t('Identity and tax checks pending', '身份和税务审核中'), agreement_required: t('Accept the agreement', '请接受协议'), payout_ineligible: t('Not eligible for payouts', '不符合收款条件') } as Record<string, string>)[r || ''] || t('Checks pending', '审核中');
+const checkText = (r?: string) => ({ payout_review_pending: t('Identity and tax checks pending', '身份和税务审核中'), identity_check: t('Identity check required', '需要完成身份核验'), agreement_required: t('Accept the agreement', '请接受协议'), payout_ineligible: t('Not eligible for payouts', '不符合收款条件') } as Record<string, string>)[r || ''] || t('Checks pending', '审核中');
 
 /** The identity check (a document and a selfie) on the creator's own phone or computer: started here, finished on the
  *  check's own page, which sends them back to Earnings. Shown until both the identity and the document checks passed. */
@@ -705,6 +800,10 @@ function IdentityCheck({ identity, prof }: { identity: any; prof: any }) {
   const done = prof.identity_status === 'approved' && prof.tier2_status === 'approved';
   const c = identity.check, st = c?.status as string | undefined;
   if (done && st !== 'review') return null;
+  const taxReady = (!!prof.tax_form_ref || prof.tax_status === 'approved') && prof.tax_status !== 'rejected';
+  if (!taxReady && st !== 'review') {
+    return <Notice tone="warn">{t('Complete your tax form first. Once it is on file, you can confirm your identity here before linking a payout account.', '请先完成税务表。税务表登记完成后，你即可在此进行身份核验，然后绑定收款账户。')}</Notice>;
+  }
   const go = () => act('idv', async () => { const r = await api<{ url: string }>('/console/identity', { body: {} }); window.location.assign(r.url); });
   const btn = (label: string) => <Button size="sm" variant="primary" disabled={busy === 'idv'} onClick={go}>{label}</Button>;
   if (st === 'review') return <Notice>{t('Your identity check is being reviewed by our team. The result appears here.', '你的身份核验正在由我们的团队复核，结果会显示在这里。')}</Notice>;
@@ -714,7 +813,7 @@ function IdentityCheck({ identity, prof }: { identity: any; prof: any }) {
 }
 
 /** Official Jam Awards panel: claim cash prizes (license-free, rules + 18+ + fresh MFA) or switch to equivalent platform benefits. */
-function JamAwardsCard({ data, onChanged }: { data: any; onChanged: () => void }) {
+function JamAwardsCard({ data, onChanged }: { data: EarningsData; onChanged: () => void }) {
   const { toast } = useApp(), { busy, act } = useAct();
   const awards: any[] = data.jam_awards || [];
   const [claimAward, setClaimAward] = useState<any | null>(null);
@@ -960,13 +1059,14 @@ function PromosCard({ data, onChanged }: { data: any; onChanged: () => void }) {
 }
 
 /** What the platform owes the creator in GBP, their payee details and payout account, and separate royalty/prize withdrawals. */
-function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }) {
+function EarningsPanel({ data, onChanged }: { data: EarningsData; onChanged: () => void }) {
   const { act } = useAct();
   const [dialog, setDialog] = useState<'' | 'profile' | 'recipient' | 'withdraw-royalty' | 'withdraw-prize'>('');
-  const b = data.balance || { available: 0, pending: 0, held: 0, total: 0, reserved: 0, offset: 0 };
-  const royaltyPool = data.pools?.royalty || b;
-  const prizePool = data.pools?.prize || { available: 0, pending: 0, held: 0, total: 0, reserved: 0, reserve: 0, offset: 0, withdrawable: 0 };
-  const prof = data.profile, min = data.payout_min_cents || 0;
+  const b: BalanceSummary = data.balance || { available: 0, pending: 0, held: 0, total: 0, reserved: 0, offset: 0, currency: CURRENCY };
+  const royaltyPool: BalanceSummary = data.pools?.royalty || b;
+  const prizePool: BalanceSummary = data.pools?.prize || { available: 0, pending: 0, held: 0, total: 0, reserved: 0, reserve: 0, offset: 0, withdrawable: 0, currency: CURRENCY };
+  const prof = data.profile, pol = data.policy, we = data.withdrawal_eligibility;
+  const min = we?.min_pence ?? pol?.payout_min_pence ?? data.payout_min_cents ?? DEFAULT_PAYOUT_MIN_PENCE;
   const prizeMin = Math.max(15000, Number(data.prize_min_cents) || 15000);
   const prizeEnabled = !!data.jam_cash_prizes_enabled;
   const hasPrizeBalance = (prizePool.total || 0) > 0 || (prizePool.available || 0) > 0 || (prizePool.pending || 0) > 0 || (prizePool.reserved || 0) > 0 || (prizePool.held || 0) > 0
@@ -974,19 +1074,37 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
     || (data.payouts || []).some((p: any) => p.payout_kind === 'prize');
   const showPrizePool = prizeEnabled || hasPrizeBalance;
 
-  const ok = !!data.eligibility?.ok, linked = !!prof?.recipient_verified_at;
-  const open = (data.payouts || []).find((p: any) => ['quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held'].includes(p.status));
+  const ok = !!data.eligibility?.ok, linked = we?.recipient_linked ?? !!prof?.recipient_verified_at;
+  const open = (we?.open_payout_id ? (data.payouts || []).find((p: any) => p.id === we.open_payout_id) : undefined)
+    ?? (data.payouts || []).find((p: any) => (OPEN_PAYOUT_STATUSES as readonly string[]).includes(p.status));
+  const hasOpen = we?.has_open_payout ?? !!open;
   const canRoyalty = royaltyPool.withdrawable ?? royaltyPool.available ?? 0;
   const canPrize = prizePool.withdrawable ?? prizePool.available ?? 0;
-  const canAskRoyalty = !!data.payouts_enabled && ok && linked && !open && !data.gate && canRoyalty >= min;
-  const canAskPrize = !!data.payouts_enabled && prizeEnabled && ok && linked && !open && !data.prize_gate && canPrize >= prizeMin;
+  const canAskRoyalty = canRequestWithdrawal({
+    payoutsEnabled: !!data.payouts_enabled,
+    eligible: ok,
+    recipientLinked: linked,
+    hasOpenPayout: hasOpen,
+    gateBlocked: !!data.gate,
+    withdrawablePence: canRoyalty,
+    minPence: min,
+  });
+  const canAskPrize = prizeEnabled && canRequestWithdrawal({
+    payoutsEnabled: !!data.payouts_enabled,
+    eligible: ok,
+    recipientLinked: linked,
+    hasOpenPayout: hasOpen,
+    gateBlocked: !!data.prize_gate,
+    withdrawablePence: canPrize,
+    minPence: prizeMin,
+  });
   const showBalances = !!data.payments || showPrizePool;
 
   return (
     <section className="ap-sec">
       <header>
         <h2>{t('Your earnings', '你的收益')}</h2>
-        <Help label={t('About earnings', '关于收益')} text={t('Your share of each sale in pounds (GBP): the discounted price before tax, less one platform commission, which already includes payment and payout fees. Nothing else is deducted. A sale’s share becomes available after a review period of {days} days. Refunds and disputes take the share of that sale back.', '你在每笔销售中的分成，以英镑（GBP）计：折后不含税售价扣除一次平台抽成，支付和提现手续费已包含在平台抽成里，不再另行扣除。每笔销售的分成需经过 {days} 天审核期后才可提现。退款和争议会扣回该笔销售的分成。', { days: data.hold_days ?? 0 })} />
+        <Help label={t('About earnings', '关于收益')} text={t('Your share of each sale in pounds (GBP): the discounted price before tax, less one platform commission, which already includes payment and payout fees. Nothing else is deducted. A sale’s share becomes available after a review period of {days} days. Refunds and disputes take the share of that sale back.', '你在每笔销售中的分成，以英镑（GBP）计：折后不含税售价扣除一次平台抽成，支付和提现手续费已包含在平台抽成里，不再另行扣除。每笔销售的分成需经过 {days} 天审核期后才可提现。退款和争议会扣回该笔销售的分成。', { days: pol?.hold_days ?? data.hold_days ?? DEFAULT_EARNINGS_HOLD_DAYS })} />
         <span className="hc-spacer" />
         {!prof ? <Badge>{t('No payout details', '未填写打款资料')}</Badge> : ok ? <Badge tone="good">{t('Checks passed', '审核已通过')}</Badge> : <Badge tone="warn">{checkText(data.eligibility?.reason)}</Badge>}
       </header>
@@ -1004,7 +1122,7 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
                 <KeyValue items={[
                   [t('In review period', '审核期中'), gbp(royaltyPool.pending || 0)],
                   (royaltyPool.reserved || 0) > 0 && [t('Being withdrawn', '提现中'), gbp(royaltyPool.reserved)],
-                  (royaltyPool.reserve || 0) > 0 && [t('New-creator reserve', '新创作者储备'), gbp(royaltyPool.reserve)],
+                  (royaltyPool.reserve ?? 0) > 0 && [t('New-creator reserve', '新创作者储备'), gbp(royaltyPool.reserve!)],
                   (royaltyPool.offset || 0) > 0 && [t('Offset against future earnings', '将从未来收益中扣回'), gbp(royaltyPool.offset)],
                   [t('Lowest withdrawal', '最低提现金额'), gbp(min)],
                 ]} />
@@ -1029,7 +1147,7 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
                   <p className="hc-small hc-mute" style={{ marginTop: 6 }}>
                     {t('Kept separate from game sales. No creator license required.', '与游戏销售分成严格分池提现，无需创作者许可证。')}
                   </p>
-                  {data.prize_gate && !open && <p className="hc-small" style={{ color: 'var(--warn)', marginTop: 4 }}>{holdText(data.prize_gate.reason)}</p>}
+                  {data.prize_gate && !hasOpen && <p className="hc-small" style={{ color: 'var(--warn)', marginTop: 4 }}>{holdText(data.prize_gate.reason)}</p>}
                   {prof && (
                     <div className="hc-row wrap" style={{ marginTop: 8 }}>
                       <Button size="sm" variant="primary" onClick={() => setDialog('withdraw-prize')} disabled={!canAskPrize}>{t('Withdraw prize', '提现官方奖金')}</Button>
@@ -1060,13 +1178,13 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
             {prof && String(prof.currency || '').toUpperCase() === 'CNY' && ['retry', 'blocked', 'fallback'].includes(prof.verification_status) && (
               <Notice tone="warn">{t('Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.', '支付宝未能确认你的姓名。重新填写支付宝信息前，请在支付宝 App 里确认账户上的姓名与 {name} 完全一致：拼音，姓与名之间有空格。姓名不一致的付款会被拒收并退回。', { name: prof.legal_name })}</Notice>
             )}
-            {!prof && <Notice tone="warn">{t('Add your payout details before you set a price. Players pay the platform, and you withdraw your share to your own payout account.', '设置价格前，请先填写打款资料。玩家向平台付款，你的分成可提现到你本人的收款账户。')}</Notice>}
-            {data.commission_change && <Notice>{t('From {date}, new orders use a platform commission of {cut}% ({open}% for games that share their build skill for free, {skill}% on build skill sales). Orders before then, and the earnings you have, keep their rate.', '自 {date} 起，新订单的平台抽成为 {cut}%（免费分享构建技能的游戏为 {open}%，构建技能销售为 {skill}%）。此前的订单及你已有的收益保持原费率。', { date: data.commission_change.on, cut: data.commission_change.cut, open: data.commission_change.open, skill: data.commission_change.skill })}</Notice>}
+            {!prof && <Notice tone="info">{t('You can price and sell games right away; your earnings accumulate here. Add your payout details, complete your tax form and identity check, and link a payout account when you are ready to withdraw.', '你可以立即为游戏定价并出售，收益会累积在这里。准备提现时，再填写收款资料、完成税表和身份核验，并绑定收款账户即可。')}</Notice>}
+            {data.commission_change && <Notice>{t('From {date}, new orders use a platform commission of {cut}% ({open}% for games that share their build skill for free, {skill}% on build skill sales). Orders before then, and the earnings you have, keep their rate.', '自 {date} 起，新订单的平台抽成为 {cut}%（免费分享构建技能的游戏为 {open}%，构建技能销售为 {skill}%）。此前的订单及你已有的收益保持原费率。', { date: data.commission_change.on, cut: data.commission_change.cut ?? DEFAULT_PLATFORM_FEE_PERCENT, open: data.commission_change.open ?? DEFAULT_PLATFORM_FEE_OPEN_PERCENT, skill: data.commission_change.skill ?? DEFAULT_SKILL_FEE_PERCENT })}</Notice>}
             {prof?.recipient_usable_at > Date.now() && <Notice tone="warn">{t('Your payout account was changed. For your safety, withdrawals use it from {time}.', '你的收款账户已变更。为了你的安全，自 {time} 起才会用于提现。', { time: dateTime(prof.recipient_usable_at) })}</Notice>}
             {open?.status === 'reauth' && open.action_due_at ? <Notice tone="warn">{t('The exchange rate moved, so this withdrawal would now arrive as less than you authorised. Authorise the new amount by {time}, or it is cancelled and its amount returns to your available earnings.', '汇率变动后，这笔提现的到账金额将低于你授权的金额。请在 {time} 前授权新金额，否则提现将被取消，金额退回你的可提现收益。', { time: dateTime(open.action_due_at) })}</Notice> : null}
             {(open?.status === 'held' || String(open?.hold_reason || '').startsWith('prefund:')) && <Notice tone="warn">{holdText(String(open!.hold_reason || '').replace(/^prefund:/, ''))}{open.action_due_at ? ' ' + t('If nothing changes by {time}, the withdrawal is cancelled and its amount returns to your available earnings.', '如果到 {time} 仍未处理，这笔提现将被取消，金额退回你的可提现收益。', { time: dateTime(open.action_due_at) }) : ''}</Notice>}
             {prof?.verification_status === 'fallback' && <Notice tone="warn">{t('We cannot confirm account names automatically for this payout route. Send support a recent bank statement or your bank\'s confirmation showing {name} and the last four characters {last4}; we also check your identity with a document and a selfie, and review your first withdrawal to this account.', '这种收款方式无法自动核验户名。请向客服发送一份近期银行对账单或银行出具的证明，显示户名 {name} 和账号末四位 {last4}；我们还会通过证件和自拍核验你的身份，并审核你向此账户的首笔提现。', { name: prof.legal_name, last4: prof.recipient_last4 || '—' })}</Notice>}
-            {data.gate && !open && data.gate.reason !== 'recipient_invalid' && <Notice tone="warn">{holdText(data.gate.reason)}</Notice>}
+            {data.gate && !hasOpen && data.gate.reason !== 'recipient_invalid' && <Notice tone="warn">{holdText(data.gate.reason)}</Notice>}
             {prof && ok && data.mfa_ready === false && <Notice>{t('Changing your payout account and withdrawing need two-factor sign-in or a passkey. Add one on your account page.', '更换收款账户和提现需要两步验证或通行密钥。请在账户页面添加。')} <Link to="/account">{t('Account', '账户')}</Link></Notice>}
             {!data.payouts_enabled && prof && <p className="hc-small hc-mute">{t('Withdrawals are not open yet. Your earnings keep adding up meanwhile.', '提现尚未开放。在此期间你的收益会继续累积。')}</p>}
             <div className="hc-row wrap">
@@ -1074,30 +1192,30 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
               {prof && ok && <Button variant="ghost" onClick={() => setDialog('recipient')}>{linked ? t('Change payout account', '更换收款账户') : t('Link payout account', '绑定收款账户')}</Button>}
               <Button variant={prof ? 'ghost' : 'primary'} onClick={() => setDialog('profile')}>{prof ? t('Edit payout details', '修改打款资料') : t('Add payout details', '填写打款资料')}</Button>
               {open?.status === 'quoted' || open?.status === 'reauth' ? <Button variant="ghost" onClick={() => act('auth', async () => { await api(`/console/payouts/${open.id}/authorize`, { body: { receive: open.target_estimate } }); onChanged(); })}>{t('Authorise withdrawal', '授权提现')}</Button> : null}
-              {!open && ok && linked && !showPrizePool && (royaltyPool.available || 0) < min && <span className="hc-small hc-mute">{t('You can withdraw once {min} is available.', '可提现金额达到 {min} 后即可提现。', { min: gbp(min) })}</span>}
+              {!hasOpen && ok && linked && !showPrizePool && canRoyalty < min && <span className="hc-small hc-mute">{t('You can withdraw once {min} is available.', '可提现金额达到 {min} 后即可提现。', { min: gbp(min) })}</span>}
             </div>
-            {(data.payouts || []).length > 0 && (
+            {data.payouts?.length ? (
               <Table dense>
                 <thead><tr><th>{t('Requested', '申请时间')}</th><th>{t('Pool', '资金池')}</th><th>{t('Status', '状态')}</th><th>{t('You receive', '到账')}</th><th className="n">{t('Amount', '金额')}</th><th /></tr></thead>
                 <tbody>{data.payouts.map((p: any) => <tr key={p.id}>
                   <td className="hc-mute">{dateTime(p.requested_at)}</td>
                   <td><Badge tone={p.payout_kind === 'prize' ? 'accent' : 'neutral'} dot={false}>{p.payout_kind === 'prize' ? t('Prize', '奖金') : t('Royalties', '版税')}</Badge></td>
-                  <td><Badge tone={PAYOUT_TONE[p.status]}>{payoutStatus(p.status)}</Badge>{p.final ? <span className="hc-mute"> · {t('Final settlement', '最终结算')}</span> : null}</td>
+                  <td><Badge tone={PAYOUT_STATUS_TONES[p.status]}>{payoutStatus(p.status)}</Badge>{p.final ? <span className="hc-mute"> · {t('Final settlement', '最终结算')}</span> : null}</td>
                   <td className="hc-mute">{p.target_sent != null ? money(p.target_sent, p.target_currency) : p.target_estimate != null ? `≈ ${money(p.target_estimate, p.target_currency)}` : '—'}</td>
                   <td className="n">{gbp(p.amount_pence)}</td>
                   <td>{p.status === 'sent' && <Button size="sm" variant="ghost" onClick={() => act('recv', async () => { await api(`/console/payouts/${p.id}/received`, { body: {} }); onChanged(); })}>{t('Mark as received', '确认已到账')}</Button>}
                     {(p.status === 'sent' || p.status === 'delivered') && <a className="hc-link hc-small" href={`/api/console/earnings/withdrawals/${encodeURIComponent(p.id)}/record`} target="_blank" rel="noopener">{t('Payout record', '付款凭证')}</a>}</td>
                 </tr>)}</tbody>
               </Table>
-            )}
-            {(data.ledger || []).length > 0 && (
+            ) : null}
+            {data.ledger?.length ? (
               <Fold title={t('Earnings history', '收益明细')}>
                 <Table dense>
                   <thead><tr><th>{t('When', '时间')}</th><th>{t('What', '内容')}</th><th>{t('Available from', '可提现时间')}</th><th className="n">{t('Amount', '金额')}</th></tr></thead>
                   <tbody>{data.ledger.map((l: any, i: number) => <tr key={i}><td className="hc-mute">{dateTime(l.created_at)}</td><td>{ledgerKind(l.kind)}{l.kind === 'sale' || l.kind === 'skill_sale' ? <span className="hc-mute"> · {String(l.note || '').replace(/^(Gift sale|Skill sale|Sale) of /, '')}</span> : l.kind === 'jam_prize' && l.note ? <span className="hc-mute"> · {l.note}</span> : null}</td><td className="hc-mute">{l.amount_cents > 0 ? date(l.available_at) : '—'}</td><td className="n" style={{ color: l.amount_cents < 0 ? 'var(--bad)' : undefined }}>{money(l.amount_cents, l.currency)}</td></tr>)}</tbody>
                 </Table>
               </Fold>
-            )}
+            ) : null}
           </div>
         )}
       </div>
@@ -1111,7 +1229,7 @@ function EarningsPanel({ data, onChanged }: { data: any; onChanged: () => void }
 
 export function Earnings() {
   const { refresh } = useApp();
-  const { data, error, loading, reload } = useData<any>('/console/earnings?summary=1');
+  const { data, error, loading, reload } = useData<EarningsData>('/console/earnings?summary=1');
   const [stamp, setStamp] = useState(0);
   // old links back from selling-account setup land here: drop their query; an older email
   // about a buyer's message (?case=) opens it in the buyer messages inbox
@@ -1119,7 +1237,9 @@ export function Earnings() {
 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   if (loading && !data) return <EarningsSkeleton />;
-  const g = data.game_sales || { n: 0, gross: 0, net: 0 }, k = data.skill_sales || { n: 0, gross: 0, net: 0 };
+  const d = data!;
+  const g = d.game_sales || { n: 0, gross: 0, fees: 0, net: 0 }, k = d.skill_sales || { n: 0, gross: 0, fees: 0, net: 0 };
+  const pol = d.policy, sum = d.summary;
   const changed = () => { void refresh(); void reload(); setStamp((n) => n + 1); };
 
   return (
@@ -1127,21 +1247,20 @@ export function Earnings() {
       <div className="ap-head">
         <div>
           <h1>{t('Sales', '销售')}</h1>
-          <p>{t('Players buy from the platform in pounds (GBP), and you earn a share of each sale. The platform keeps one commission of {cut}% of the discounted price before tax ({open}% while a game shares its build skill for free, {skill}% of a skill sale). Payment and payout fees are already included in the commission, so nothing else is deducted. You withdraw your share to your own payout account.', '玩家以英镑（GBP）向平台购买，你从每笔销售中获得分成。平台对折后不含税售价收取一次抽成：{cut}%（免费分享构建技能的游戏为 {open}%，技能销售为 {skill}%）。支付和提现手续费已包含在平台抽成里，不再另行扣除。你的分成可提现到你本人的收款账户。', { cut: data.fee_percent, open: data.fee_open_percent ?? data.fee_percent, skill: data.skill_fee_percent })}</p>
+          <p>{t('Players buy from the platform in pounds (GBP), and you earn a share of each sale. The platform keeps one commission of {cut}% of the discounted price before tax ({open}% while a game shares its build skill for free, {skill}% of a skill sale). Payment and payout fees are already included in the commission, so nothing else is deducted. You withdraw your share to your own payout account.', '玩家以英镑（GBP）向平台购买，你从每笔销售中获得分成。平台对折后不含税售价收取一次抽成：{cut}%（免费分享构建技能的游戏为 {open}%，技能销售为 {skill}%）。支付和提现手续费已包含在平台抽成里，不再另行扣除。你的分成可提现到你本人的收款账户。', { cut: pol?.fee_percent ?? d.fee_percent ?? DEFAULT_PLATFORM_FEE_PERCENT, open: pol?.fee_open_percent ?? d.fee_open_percent ?? pol?.fee_percent ?? d.fee_percent ?? DEFAULT_PLATFORM_FEE_OPEN_PERCENT, skill: pol?.skill_fee_percent ?? d.skill_fee_percent ?? DEFAULT_SKILL_FEE_PERCENT })}</p>
         </div>
       </div>
 
       <PayoutChangesCard onChanged={changed} />
-      <JamAwardsCard data={data} onChanged={changed} />
-      <PromosCard data={data} onChanged={changed} />
-      <EarningsPanel data={data} onChanged={changed} />
-      {!data.profile && data.seller?.priced_items > 0 && <Notice tone="warn">{t('You have priced games or skills. Players cannot buy them until you add your payout details.', '你有已定价的游戏或技能。在你填写打款资料之前，玩家无法购买。')}</Notice>}
+      <JamAwardsCard data={d} onChanged={changed} />
+      <PromosCard data={d} onChanged={changed} />
+      <EarningsPanel data={d} onChanged={changed} />
 
       <div className="ap-stats">
         <Stat label={t('Game sales', '游戏销量')} value={num(g.n || 0)} sub={`${gbp(g.gross || 0)} ${t('paid by buyers', '买家支付')}`} />
         <Stat label={t('Skill sales', '技能销量')} value={num(k.n || 0)} sub={`${gbp(k.gross || 0)} ${t('paid by buyers', '买家支付')}`} />
-        <Stat label={t('Platform commission', '平台抽成')} value={gbp((g.fees || 0) + (k.fees || 0))} sub={t('covers payment fees', '已涵盖支付手续费')} />
-        <Stat label={t('To you', '归你所得')} value={gbp((g.net || 0) + (k.net || 0))} sub={t('your share of sales', '你的销售分成')} />
+        <Stat label={t('Platform commission', '平台抽成')} value={gbp(sum?.total_fees_pence ?? ((g.fees || 0) + (k.fees || 0)))} sub={t('covers payment fees', '已涵盖支付手续费')} />
+        <Stat label={t('To you', '归你所得')} value={gbp(sum?.total_net_pence ?? ((g.net || 0) + (k.net || 0)))} sub={t('your share of sales', '你的销售分成')} />
       </div>
 
       <LedgerByProjectCard stamp={stamp} />

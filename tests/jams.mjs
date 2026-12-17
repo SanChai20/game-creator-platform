@@ -203,7 +203,7 @@ test('licensed creators and admins host; theme hidden until start; frozen phase 
   assert.equal(phaseOf(await bySlug(db, j2.slug), T), 'cancelled');
 });
 
-test('entries: official free-entry rule, owner vs collaborator permissions, entryOptions, and pass-backed withdraw unpublish', async () => {
+test('entries: jam free-only rule, owner vs collaborator permissions, entryOptions, and pass-backed withdraw', async () => {
   const { db, q, game } = world();
   // Official jam (featured = 1, kind = 'jam'): free-entry only (price_cents === 0), owner-only
   const official = await bySlug(db, (await hostJam(db, 'u_admin', { ...jamSetup, allow_free_entry: true }, T - D)).slug);
@@ -215,7 +215,7 @@ test('entries: official free-entry rule, owner vs collaborator permissions, entr
   await assert.rejects(submit(db, official, 'u_c1', await P(db, 'new2'), T + 3 * H), /your own/);
   await assert.rejects(submit(db, official, 'u_c2', await P(db, 'soon'), T + 3 * H), /Publish the game/);
   // Paid game blocked on official jam
-  await assert.rejects(submit(db, official, 'u_c1', await P(db, 'paid1'), T + 3 * H), (e) => e.status === 409 && e.code === 'paid_entry');
+  await assert.rejects(submit(db, official, 'u_c1', await P(db, 'paid1'), T + 3 * H), (e) => e.status === 409 && e.code === 'paid');
 
   // Collaborator with publish permission
   q("INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES ('new1', 'u_p1', 'member', '{\"dev\":1,\"publish\":true}', 'u_c1', 1, 1)");
@@ -226,13 +226,13 @@ test('entries: official free-entry rule, owner vs collaborator permissions, entr
   assert.equal(collabOptsOfficial.eligible.length, 0);
   assert.equal(collabOptsOfficial.blocked.find((g) => g.id === 'new1')?.reason, 'owner_only');
 
-  // Owner entryOptions reflects paid_entry, too_old, mature
+  // Owner entryOptions reflects paid, too_old, mature
   const o = await entryOptions(db, official, 'u_c1');
   assert.deepEqual(o.eligible.map((g) => g.id), ['new1']);
   const why = Object.fromEntries(o.blocked.map((g) => [g.id, g.reason]));
   assert.equal(why.old, 'too_old');
   assert.equal(why.adult, 'mature');
-  assert.equal(why.paid1, 'paid_entry');
+  assert.equal(why.paid1, 'paid');
   assert.equal((await entryOptions(db, official, 'u_c2')).blocked.find((g) => g.id === 'soon')?.reason, 'not_live');
   assert.equal(o.entered, 0); assert.equal(o.max, LIMITS.entries_per_creator);
 
@@ -246,7 +246,7 @@ test('entries: official free-entry rule, owner vs collaborator permissions, entr
   await assert.rejects(withdraw(db, official, 'u_c2', 'new2', T + 3 * D), /only while/);
   assert.equal((await entriesOf(db, official, null, T + 5 * H)).length, 2);
 
-  // Community jam (featured = 0): allows paid games AND allows team member with publish permission (not dev-only member)
+  // Community jam (featured = 0): also free-only (owner decision 2026-12-17) AND allows team member with publish permission (not dev-only member)
   const comm = await bySlug(db, (await hostJam(db, 'u_c2', creatorJamSetup, T - D)).slug);
   assert.equal(await isOfficialPrizeEvent(db, comm), false);
   assert.deepEqual((await entryOptions(db, comm, 'u_p1')).eligible.map((g) => g.id), ['new1']);
@@ -259,31 +259,30 @@ test('entries: official free-entry rule, owner vs collaborator permissions, entr
   assert.deepEqual(JSON.parse(commEntry.locked_members_json), ['u_c1', 'u_p1', 'u_p2']);
   // Collaborator with publish can also withdraw from community jam
   await withdraw(db, comm, 'u_p1', 'new1', T + 4 * H);
-  // Paid game IS allowed in community jam
-  await submit(db, comm, 'u_c1', await P(db, 'paid1'), T + 4 * H);
+  // Paid game is rejected in community jam too (all kind='jam' entries must be free)
+  await assert.rejects(submit(db, comm, 'u_c1', await P(db, 'paid1'), T + 4 * H), (e) => e.status === 409 && e.code === 'paid');
 
-  // Official non-prize festival allows coming soon, older games, and publish collaborator
+  // Official non-prize festival allows coming soon, older games, paid games, and publish collaborator
   const fest = await bySlug(db, (await hostJam(db, 'u_admin', { kind: 'festival', title: 'Fest', starts_at: T, ends_at: T + 3 * D }, T - D)).slug);
   assert.equal(await isOfficialPrizeEvent(db, fest), false);
   await submit(db, fest, 'u_c2', await P(db, 'soon'), T - H);
   await submit(db, fest, 'u_p1', await P(db, 'new1'), T + H);
-  assert.equal((await entriesOf(db, fest, null, T + H)).length, 2);
+  await submit(db, fest, 'u_c1', await P(db, 'paid1'), T + H);
+  assert.equal((await entriesOf(db, fest, null, T + H)).length, 3);
 
-  // Pass-backed withdraw: unlicensed owner withdraws game published solely via jam_publish_passes -> auto-unpublished + pass revoked
+  // Pass-backed withdraw: revokes the pass while keeping free games live (free games need no creator license per 2026-12-17)
   game('pass_game', 'u_p3', T + H, { status: 'live', price: 0 });
   q("INSERT INTO jam_publish_passes (id, jam_id, user_id, project_id, status, issued_at, expires_at) VALUES ('pass_1', ?, 'u_p3', 'pass_game', 'bound', ?, ?)", official.id, T, T + 10 * D);
   await submit(db, official, 'u_p3', await P(db, 'pass_game'), T + 5 * H);
   const wr = await withdraw(db, official, 'u_p3', 'pass_game', T + 6 * H);
-  assert.deepEqual(wr, { entered: false, unpublished: true, pass_revoked: 'pass_1' });
+  assert.deepEqual(wr, { entered: false, unpublished: false, pass_revoked: 'pass_1' });
   const pgAfter = await P(db, 'pass_game');
-  assert.equal(pgAfter.status, 'offline');
+  assert.equal(pgAfter.status, 'live');
   const passAfter = await db.prepare("SELECT status, project_id FROM jam_publish_passes WHERE id = 'pass_1'").first();
   assert.equal(passAfter.status, 'revoked');
   assert.equal(passAfter.project_id, null);
-  const offlineEv = await db.prepare("SELECT kind FROM events WHERE project_id = 'pass_game' AND kind = 'offline'").first();
-  assert.ok(offlineEv);
 
-  // Licensed owner who also had a pass does NOT get unpublished on withdraw
+  // Licensed owner who also had a pass also keeps their game live on withdraw
   game('lic_pass_game', 'u_c2', T + H, { status: 'live', price: 0 });
   q("INSERT INTO jam_publish_passes (id, jam_id, user_id, project_id, status, issued_at, expires_at) VALUES ('pass_2', ?, 'u_c2', 'lic_pass_game', 'bound', ?, ?)", official.id, T, T + 10 * D);
   await submit(db, official, 'u_c2', await P(db, 'lic_pass_game'), T + 5 * H);
@@ -752,4 +751,36 @@ test('MCP jam tool allows read-only & non-prize community/festival enter/withdra
     const r = await mcpCall('u_c1', 'jam', { action: act, slug: offJam.slug });
     assert.equal(r.isError, true, act);
   }
+});
+
+test('game jam entries must be free games (no license needed to enter); festivals accept paid games; hosting requires active creator license or admin', async () => {
+  const { db, q } = world();
+  // Seed a paid live game owned by u_c1 (world() already seeds paid1, add paid_extra), a free live game owned by unlicensed u_p1, and an expired-term user u_exp
+  q("INSERT INTO users (id, email, name, pw_hash, status, role, creator, creator_plan, creator_until, created_at) VALUES ('u_exp', 'exp@x', 'Exp', '', 'active', 'user', 1, 'term', ?, 1)", T - 2 * D);
+  q("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, live_version, published_at, created_at, updated_at) VALUES ('paid_extra', 'u_c1', 'paid-extra', 'Paid Extra', 'live', 499, 1, ?, ?, ?)", T + H, T + H, T + H);
+  q("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, live_version, published_at, created_at, updated_at) VALUES ('free_unlic', 'u_p1', 'free-unlic', 'Free Indie', 'live', 0, 1, ?, ?, ?)", T + H, T + H, T + H);
+
+  // Hosting still requires active creator license or admin (unlicensed & expired-term rejected)
+  await assert.rejects(hostJam(db, 'u_p1', creatorJamSetup, T - D), (e) => e.status === 403 && e.code === 'not_creator');
+  await assert.rejects(hostJam(db, 'u_exp', creatorJamSetup, T - D), (e) => e.status === 403 && e.code === 'not_creator');
+  const j = await bySlug(db, (await hostJam(db, 'u_c1', creatorJamSetup, T - D)).slug);
+  const f = await bySlug(db, (await hostJam(db, 'u_admin', { kind: 'festival', title: 'Paid Showcase', starts_at: T, ends_at: T + 3 * D }, T - D)).slug);
+
+  // Paid game rejected from kind = 'jam' with 409 paid and shown in entryOptions().blocked with reason 'paid'
+  await assert.rejects(submit(db, j, 'u_c1', await P(db, 'paid_extra'), T + 2 * H), (e) => e.status === 409 && e.code === 'paid');
+  const optsJam = await entryOptions(db, j, 'u_c1');
+  assert.equal(optsJam.blocked.find((g) => g.id === 'paid_extra')?.reason, 'paid');
+  assert.ok(!optsJam.eligible.some((g) => g.id === 'paid_extra'));
+  assert.ok(!(await eligibleGames(db, j, 'u_c1')).some((g) => g.id === 'paid_extra'));
+
+  // Paid game IS allowed in kind = 'festival'
+  const optsFest = await entryOptions(db, f, 'u_c1');
+  assert.ok(optsFest.eligible.some((g) => g.id === 'paid_extra'), 'paid game is eligible for a festival');
+  assert.deepEqual(await submit(db, f, 'u_c1', await P(db, 'paid_extra'), T + 2 * H), { entered: true });
+
+  // Free game by unlicensed user enters kind = 'jam' cleanly
+  const optsUnlic = await entryOptions(db, j, 'u_p1');
+  assert.deepEqual(optsUnlic.eligible.map((g) => g.id), ['free_unlic']);
+  assert.deepEqual(await submit(db, j, 'u_p1', await P(db, 'free_unlic'), T + 2 * H), { entered: true });
+  assert.deepEqual((await entriesOf(db, j, null, T + 3 * H)).map((e) => e.game.id), ['free_unlic']);
 });

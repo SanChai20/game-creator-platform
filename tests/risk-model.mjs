@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const R = await import('../src/risk.ts');
@@ -570,7 +571,7 @@ test('R04: a sale-stopping hiding or an L4 finding stops new sales; a store-list
   env.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g3', 'maker', 'g3', 'G3', 'live', 1000, 0, 0)");
   const g3 = env.DB.sql.prepare("SELECT p.hidden_reason, c.finding_level FROM projects p JOIN risk_cases c ON c.creator_id = p.owner_id WHERE p.id = 'g3'").get();
   assert.equal(R.saleStopped(g3.hidden_reason, g3.finding_level), true);
-  assert.match(readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8'), /!saleStopped\(o\.hidden_reason, o\.finding_level\)/, 'checkout asks it through sellerOf');
+  assert.match(readApiSources(), /!saleStopped\(o\.hidden_reason, o\.finding_level\)/, 'checkout asks it through sellerOf');
 });
 
 test('D7: reversing a game\'s sales needs the game removed and its title typed', async () => {

@@ -26,7 +26,7 @@ import { BundleError, createBundle, myBundles, removeBundle, updateBundle } from
 import { CouponError, batchKeys, createDiscount, createKeys, disable as disableCoupon, listCoupons } from '../coupons.js';
 import { PlaytestError, closePlaytest, listPlaytests, openPlaytest, results as playtestResults } from '../playtests.js';
 import { WishError, announceIssues, isComingSoon, setComingSoon, wishCount } from '../wishlist.js';
-import { licenseText, offersText } from '../license';
+import { licenseText, offersText, requireMonetizationLicense } from '../license';
 import { STORAGE_GUIDE, budgetOf, mb, overBudget, assertFits, requestStorage, storageLine, storageReport } from '../storage';
 import { gameAnalytics, onlineNow } from '../analytics';
 // @ts-ignore plain JS module
@@ -38,13 +38,15 @@ import { NEVER_SHARED, findImplementations, implementationCard, setOpenImplement
 import { untrusted } from './untrusted';
 import { caseById, caseView, creatorCases, saveDraft, CASE_FILTERS, type CaseFilter } from '../purchase-help';
 import { THREE_VERSION } from '../generated/runtime-source';
-import { BROWSERS, DEVICES, FEATURE_IDS, GRAPHICS, INPUTS, ORIENTATIONS, OSES, describeRequirements, parseRequirements, requirementsDrift, type Compat, type Requirements } from '../../web/src/compat';
-import { ACCESSIBILITY, BUILD_FIELDS, CONTENT_CHOICES, MANIFEST, mergeManifest, GENRES, MODES, genresOf, matureOf, normGenre, parseAccessibility, parseContent, parsePlayers, type MetaIssue, type MetaRecord } from '../../web/src/gamemeta';
-import { MAX_TAGS, MIN_TAGS, missingTags, missingToPublish, normalizeStoredTags, parseTags, TAG_GROUPS, tagGroup, tagNotes, TAGS, tagsOnly } from '../../web/src/tags';
-import { baseListingLang, languageName, listingLangCode, parseLanguages, PLATFORM_LANGS, type Languages } from '../../web/src/languages';
-import { isLang } from '../../web/src/i18n/langs';
+import {
+  BROWSERS, DEVICES, FEATURE_IDS, GRAPHICS, INPUTS, ORIENTATIONS, OSES, describeRequirements, parseRequirements, requirementsDrift, type Compat, type Requirements,
+  ACCESSIBILITY, BUILD_FIELDS, CONTENT_CHOICES, MANIFEST, mergeManifest, GENRES, MODES, genresOf, matureOf, normGenre, parseAccessibility, parseContent, parsePlayers, type MetaIssue, type MetaRecord,
+  MAX_TAGS, MIN_TAGS, missingTags, missingToPublish, normalizeStoredTags, parseTags, TAG_GROUPS, tagGroup, tagNotes, TAGS, tagsOnly,
+  baseListingLang, languageName, listingLangCode, parseLanguages, PLATFORM_LANGS, type Languages,
+  OPERATOR,
+} from '../contracts/game';
+import { isLang } from '../contracts/langs';
 import { hasDesignedCover, listingCoverage, missingBaseListing } from '../listing';
-import { OPERATOR } from '../../web/src/operator';
 import type { Project, Version } from '../env';
 import { ZIP_MAX_BYTES } from '../upload-sync';
 // @ts-ignore plain JS module
@@ -52,6 +54,7 @@ import { ENGINE_KIT, engineKit, engineKitIndex, engineMarkdown } from '../engine
 import { addDays, clamp, cleanPath, dayOf, extOf, isText, now, parseJson, sha256, token as randomToken, unb64, gbp } from '../util';
 import { actDebug, closeDebug, openDebug, type DebugResult } from '../debug';
 import { rateLimit, userById } from '../auth';
+import { takeBudget } from '../ai';
 import { feedbackProject, pendingFeedback, takeFeedback } from '../feedback';
 // @ts-ignore plain JS module
 import { DEBUG_LIMITS, VIEWPORTS } from '../debug-core.js';
@@ -75,7 +78,7 @@ export { WEB_ONLY } from '../web-only.js';
 import { WEB_ONLY } from '../web-only.js';
 import { COVER, PORTRAIT, checkCover, checkPortrait, coverRules, portraitRules } from '../cover-spec.js';
 import { MOTION, motionRules, removeCoverVideo, storeCoverVideo } from '../cover-motion';
-import { guardCover, moderateListingBeforeComingSoon } from '../originality-check';
+import { guardCover, moderateListingBeforeComingSoon, shouldModerateListing } from '../originality-check';
 import { AREAS, STANDARDS, checkStandards, findingLine, renderStandards, standardById, standardsIndex } from '../standards.js';
 import { SPLIT, deviceProblems } from '../platform-requirements.js';
 import { storeStatus, storeText } from '../store-quality';
@@ -173,13 +176,16 @@ async function account(c: ToolCtx) {
   const s = await getSettings(c.env), u = c.user, scoped = c.allowedProjects !== null;
   return {
     name: u.name, creator_license: !!u.creator,
-    can_publish: !!u.creator || !s.creator_fee_required,
-    license: u.creator ? licenseText(u) : `${licenseText(u) === 'none' ? 'Not purchased' : 'Expired (' + licenseText(u) + ')'}. Publishing and the console need ${offersText(s)}. Uploading, previewing and verifying are free. The account owner gets it at ${c.origin}/license`,
+    can_publish: true,
+    can_publish_paid: !!u.creator || !s.creator_fee_required,
+    license: u.creator
+      ? licenseText(u)
+      : `${licenseText(u) === 'none' ? 'Not purchased' : 'Expired (' + licenseText(u) + ')'}. Creating and publishing free games and using the console and Workbench are free for everyone. Selling paid games or paid build skills, promotions, earnings and payouts, the creator assistant, team invitations, and hosting jams need ${offersText(s)}. The account owner gets it at ${c.origin}/license`,
     console_url: `${c.origin}/console`,
     project_access: scoped
       ? { scope: 'selected', project_ids: c.allowedProjects, can_create_projects: false, note: 'This connection is limited to selected projects. Call list_projects to see them.' }
       : { scope: 'all', can_create_projects: true },
-    ...(scoped ? {} : { payout_details: u.payout_ready ? 'given: paid games and skills can be sold; earnings are paid out to their own payout account once the details are checked' : `not given: needed before setting a price; the account owner adds them at ${c.origin}/console/earnings`}),
+    ...(scoped ? {} : { payout_details: u.payout_ready ? 'given: earnings accumulate from sales and can be withdrawn once tax, identity and payout account checks pass' : `not given yet: not needed to set prices or sell (earnings accumulate automatically); needed before withdrawing, added by the account owner at ${c.origin}/console/earnings` }),
     build_skills: { free_skill: `a game that shares its build skill for free pays a ${s.platform_fee_open_percent}% cut on its own sales instead of ${s.platform_fee_percent}%`, paid_skill: s.paid_skills_enabled ? `a skill can be sold for ${gbp(s.skill_price_min_cents)} to ${gbp(s.skill_price_max_cents)}; the platform keeps ${s.skill_fee_percent}% of each skill sale; skill sales are final, build skills are non-refundable` : 'disabled', store: `${c.origin}/creator-store` },
     paid_games: s.paid_games_enabled ? { platform_cut_percent: s.platform_fee_percent, platform_cut_percent_with_free_build_skill: s.platform_fee_open_percent, payment_processing_fee: PROCESSING_FEE, min_price_cents: s.game_price_min_cents, max_price_cents: s.game_price_max_cents, free_trial: s.trials_enabled ? { max_minutes: s.trial_max_minutes, how: 'update_project trial_minutes' } : 'disabled', sales: s.sales_enabled ? { max_days: s.sale_max_days, min_percent_off: s.sale_min_percent_off, min_sale_price_cents: s.sale_price_min_cents, days_between_sales: s.sale_gap_days, how: 'update_project sale {price_cents, days}; null ends it' } : 'disabled' } : 'disabled',
     limits: { storage_per_game: mb(s.bundle_max_bytes), storage_per_game_bytes: s.bundle_max_bytes, largest_file: mb(s.file_max_bytes), files_per_game: s.bundle_max_files, more_storage: s.storage_requests_open ? `ask with game_storage, up to ${mb(s.storage_max_bytes)} per game` : 'closed', server_code: s.allow_server_code },
@@ -217,7 +223,6 @@ async function versionReport(c: ToolCtx, p: Project, n: number, v: Awaited<Retur
     ...(cur.ok ? {} : { not_current: `Publishing this version would be refused: ${cur.problems.join('; ')}. deploy_preview again (retry_version: ${n} when it is the newest version) and publish the version that makes.` }),
     ...(last ? { last_release_check: { ok: last.ok, ruleset: last.ruleset, checked_at: new Date(last.checked_at).toISOString(), failed: last.failures.map((f) => `${f.id}: ${f.reason}`) } } : {}),
     preview_page: `${c.origin}/console/projects/${p.id}`,
-    ...(s.creator_fee_required && !c.user.creator ? { preview_page_note: `The console, where a person plays the preview and leaves feedback, opens only with a creator license (${c.origin}/license). Without one, debug_preview is how to see the game.` } : {}),
     ...(await feedbackHint(c, p)),
     next: running ? `Still ${v.status} (${v.stage}); the deploy goes on without this call. Call list_versions {project, version: ${n}, wait_seconds: ${MAX_WAIT_S}} until it is done.`
       : !el.ok ? 'Fix every failed check in report.checks (each has a hint), upload the changed files, then deploy_preview again. get_started {topic: "versions"} explains each check.'
@@ -314,11 +319,20 @@ export const PULL_INLINE = { files: 20, bytes: 256 * 1024 };
 /** How much line diff diff_versions returns: each text file up to file_bytes is diffed, up to total_chars of diff in all. */
 export const DIFF_LIMITS = { file_bytes: 512 * 1024, total_chars: 60_000, lines_per_file: 400 };
 
-async function retryPreview(c: ToolCtx, p: Project, n: number, wait?: unknown) {
+async function retryPreview(c: ToolCtx, p: Project, n: number, wait?: unknown, t?: Target) {
   if (!Number.isInteger(n) || n < 1) throw bad('retry_version must be a whole number from list_versions.');
   const v = await getVersion(c.env, p.id, n);
   if (!v) throw bad(`Version ${n} does not exist.`, 'Call list_versions to see the versions this game has.');
-  const newest = await c.env.DB.prepare('SELECT MAX(n) AS n FROM versions WHERE project_id = ?').bind(p.id).first<{ n: number }>();
+  const wantBranch = t?.branch?.id ?? null;
+  if ((v.branch ?? null) !== wantBranch) {
+    throw bad(
+      t?.branch
+        ? `Version ${n} is not on branch ${t.branch.name}, so it cannot be retried from this branch.`
+        : `Version ${n} belongs to a branch, not main.`,
+      t?.branch ? 'Pass the version\'s own branch, or omit branch to retry main (requires main write access).' : 'Pass branch with that branch\'s name to retry it.',
+    );
+  }
+  const newest = await c.env.DB.prepare('SELECT MAX(n) AS n FROM versions WHERE project_id = ?1 AND ((?2 IS NULL AND branch IS NULL) OR branch = ?2)').bind(p.id, wantBranch).first<{ n: number }>();
   if (newest && newest.n !== n) throw bad(`Version ${n} is not the newest version (${newest.n} is), so it cannot be retried.`, `Retry version ${newest.n} instead, or call deploy_preview without retry_version.`);
   if (RUNNING.includes(v.status)) throw new AppError(409, `Version ${n} is still being checked (${v.status}).`, 'busy', `Call list_versions {project, version: ${n}} and wait for it.`);
   if (v.status !== 'failed') throw bad(`Version ${n} did not fail (${v.status}), so there is nothing to retry.`, v.status === 'verified' ? `It can be published: publish {project, version: ${n}}.` : 'Call list_versions {project, version} to read it.');
@@ -327,10 +341,10 @@ async function retryPreview(c: ToolCtx, p: Project, n: number, wait?: unknown) {
   if ((tries?.k ?? 0) >= RETRY_LIMIT) throw new AppError(409, `Version ${n} was already checked again ${RETRY_LIMIT} times.`, 'retry_limit', 'The failure is repeatable: read list_versions {project, version} and fix what the failed checks say, then deploy_preview without retry_version.');
   const res = await c.env.DB.prepare("UPDATE versions SET status = 'queued', stage = 'Queued for another check', report = NULL, verified_at = NULL WHERE project_id = ? AND n = ? AND status = 'failed'").bind(p.id, n).run();
   if (!res.meta.changes) throw new AppError(409, `Version ${n} changed while retrying.`, 'busy', `Call list_versions {project, version: ${n}}.`);
-  await logEvent(c.env, p.id, 'preview_retried', `Checked again (${(tries?.k ?? 0) + 1} of ${RETRY_LIMIT})`, n, c.client);
+  await logEvent(c.env, p.id, 'preview_retried', `${t?.branch ? `[${t.branch.name}] ` : ''}Checked again (${(tries?.k ?? 0) + 1} of ${RETRY_LIMIT})`, n, c.client);
   await enqueue(c.env, { kind: 'preview', pid: p.id, n, origin: c.origin, actor: c.client });
   const done = await waitVersion(c, p.id, n, waitMs(wait, DEPLOY_WAIT_MS));
-  return { deployed: true, retried: true, retries_left: RETRY_LIMIT - (tries?.k ?? 0) - 1, storage: await storageLine(c.env, p), ...waitNote(wait), ...(await versionReport(c, p, n, done)) };
+  return { deployed: true, retried: true, ...(t?.branch ? { branch: t.branch.name } : {}), retries_left: RETRY_LIMIT - (tries?.k ?? 0) - 1, storage: await storageLine(c.env, p), ...waitNote(wait), ...(await versionReport(c, p, n, done)) };
 }
 
 /** Tells the agent when its creator left feedback on the preview: annotated screenshots it should read and act on. */
@@ -596,19 +610,10 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   if (!v) throw bad('There is no version to publish.', 'Call deploy_preview first.');
   // only main goes live: a branch's version reaches players through a change request merged into main (src/collab.ts)
   if (v.branch && !rollback) throw bad(`Version ${v.n} was deployed from a branch, and only main's versions go live.`, 'Open a change request for the branch (change_requests {action: "open"}), merge it, and publish the merged version.');
-  // the license is the owner's: an admin collaborator publishes the owner's game under the owner's license
+  // the license is the owner's: an admin collaborator publishes the owner's paid game under the owner's license
   const licensee = p.owner_id === c.user.id ? c.user : ((await userById(c.env, p.owner_id)) || c.user);
-  // Input is checked before the license, so a wrong version number is reported as such for any account.
-  // An active free official-jam entry pass lets an unlicensed owner publish a FREE game (price_cents === 0) into
-  // releaseGate(), which atomically binds the pass and still enforces every content/verification/upload-lock rule.
-  const hasFreeJamPass = !licensee.creator && (Number(p.price_cents) || 0) === 0 && !!(await c.env.DB.prepare(
-    `SELECT 1 AS x FROM jam_publish_passes jp JOIN jams j ON j.id = jp.jam_id
-     WHERE jp.user_id = ?1 AND jp.status IN ('issued', 'bound') AND jp.expires_at > ?2
-       AND (jp.project_id IS NULL OR jp.project_id = ?3)
-       AND j.status = 'active' AND j.featured = 1 AND j.allow_free_entry = 1 AND j.ends_at > ?2
-     LIMIT 1`,
-  ).bind(licensee.id, now(), p.id).first());
-  if (s.creator_fee_required && !licensee.creator && !hasFreeJamPass && !a.dry_run) throw forbidden(`Publishing needs a valid creator license (${licenseText(licensee)} on ${licensee.id === c.user.id ? 'this account' : 'the owner\'s account'}).`, `Ask the user to get one at ${c.origin}/license: ${offersText(s)}. Then call publish again. Preview stays available meanwhile.`);
+  // Input is checked before the license, so a wrong version number is reported as such for any account. Free games need no license.
+  if (p.price_cents > 0 && s.creator_fee_required && !licensee.creator && !a.dry_run) throw forbidden(`Publishing a paid game needs a valid creator license (${licenseText(licensee)} on ${licensee.id === c.user.id ? 'this account' : 'the owner\'s account'}).`, `Ask the user to get one at ${c.origin}/license (${offersText(s)}), or set price_cents: 0 with update_project to publish it for free. Then call publish again. Preview stays available meanwhile.`);
   // Every platform requirement, checked on the server (src/release-gate.ts). The pipeline checks them again right before
   // the switch, so this answer is for the agent: every rule that fails, with what to do.
   // Sharing how the game is built changes what is disclosed and the commission, so it is the owner's call like a price,
@@ -752,8 +757,8 @@ export const TOOLS: Tool[] = [
           '4b. Look at the game and listen to the creator: debug_preview opens the preview in a browser you drive (screenshots, clicks, keys, the game\'s state), and creator_feedback returns the annotated screenshots and notes the creator left while playing the preview. Read creator_feedback at the start of every session and whenever an answer carries creator_feedback; each item is removed once you read it.',
           '4c. If the game shares its build skill (Open Implementation on), update it before every release: build_skill {project, action: "get"}, revise it for what changed, then build_skill {project, action: "write", version, content}. publish refuses a version without one while sharing is on.',
           '4d. Working from another machine or agent on the same account, as with git: pull_version downloads any version\'s complete files (or the workspace) and gives its base_version; checkout_version puts a version back into the workspace; diff_versions shows what changed between versions. Deploy with deploy_preview {base_version}: it is refused, and says what came in between, when someone deployed a newer version since. list_versions says who deployed each version and what it was built on.',
-          '4e. Working with other people and other agents: the owner (or an admin) invites people who already have an account (collaborators {action: "invite"}) with a level per area (dev, store, buyers, data, pricing, finance: none / read only / edit) plus the merge and publish switches; there are no roles, presets only fill the grid in. Members need no creator license; the owner is always the payee; there is no project transfer. Each developer or agent works on a branch of its own (branches {action: "create", name}; then upload_files, deploy_preview, list_files, diff_versions and pull_version take {branch}), proposes it for main with change_requests {action: "open", branch, title}, others review it (approve, request_changes, comment), and someone with the merge switch merges it: a three-way merge into a new main version that is verified like any deploy. A conflict refuses the merge with the files; branches {action: "update"} brings main in and marks conflicts with <<<<<<< ======= >>>>>>>. main is protected for collaborators (required approvals, verification); list_projects shows projects shared with you.',
-          '5. publish: the verified version goes live in the marketplace. rollback, unpublish and get_stats afterwards. update_project sets the listing, price and cover (and a cover per language); game_data and game_room manage the game\'s data and multiplayer rooms.',
+          '4e. Working with other people and other agents: the owner (or an admin) invites people who already have an account (collaborators {action: "invite"}; sending new invitations needs a valid creator license on the owner\'s account) with a level per area (dev, store, buyers, data, pricing, finance: none / read only / edit) plus the merge and publish switches; there are no roles, presets only fill the grid in. Members need no creator license, and the console and Workbench are open to everyone for their own and invited projects; the owner is always the payee; there is no project transfer. Each developer or agent works on a branch of its own (branches {action: "create", name}; then upload_files, deploy_preview, list_files, diff_versions and pull_version take {branch}), proposes it for main with change_requests {action: "open", branch, title}, others review it (approve, request_changes, comment), and someone with the merge switch merges it: a three-way merge into a new main version that is verified like any deploy. A conflict refuses the merge with the files; branches {action: "update"} brings main in and marks conflicts with <<<<<<< ======= >>>>>>>. main is protected for collaborators (required approvals, verification); list_projects shows projects shared with you.',
+          '5. publish: the verified version goes live in the marketplace (free games and the Workbench are open to everyone with no creator license; selling paid games or paid build skills, promotions, earnings and payouts, the creator assistant, team invitations, and hosting jams need a creator license). rollback, unpublish and get_stats afterwards. update_project sets the listing, price and cover (and a cover per language); game_data and game_room manage the game\'s data and multiplayer rooms.',
         ],
         services: {
           catalog: 'platform_services lists every service (what it is, how it works, SDK calls, MCP tools, limits, guidelines) and what the platform does not provide. Read it before planning a game that needs more than hosting. get_started {topic: "services"} is the long form.',
@@ -863,12 +868,12 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'update_project', title: 'Update listing, price, sale, cover or sharing',
-    description: 'Updates the marketplace listing: title, tagline, description, genre and secondary genres, tags (both from the platform lists; see game_metadata), controls text, the listing translated into platform languages, price, free trial, cover image, the optional portrait cover for tall frames and the optional cover video. price_cents 0 means free; a positive value makes it a paid game (one-time purchase in GBP pence: 499 = £4.99; the store sells in pounds only), and the platform keeps its cut of each sale. trial_minutes lets players who have not bought a paid game play it for that many minutes in total (counted per account on the server, across reloads and devices) before they are asked to buy; 0 turns the trial off. Only set a price or a trial when the user has chosen them. sale puts a paid game on a limited-time sale: {price_cents, days}; the store shows the sale price with the regular price struck through and when it ends, and buyers pay the sale price until it ends (then the regular price is back by itself). Sending sale again while one runs changes it; null ends it early. The regular price cannot change during a sale. Only start a sale when the user has chosen one. cover is the workspace path of the store cover; without one, the verification screenshot is used, which rarely survives the store\'s crops, so design one. ' + coverRules() + ' The answer carries cover_check: the image size and anything wrong with it. open_implementation true lets other developers\' agents learn how the live game is built through get_implementation (engine, rendering, input, techniques, a summary; never code or files); false stops sharing at once. Only set it when the user has chosen to share. Sharing puts the game\'s build skill (written with build_skill) in the Creator Store; skill_price_cents 0 shares it for free, a price sells it (the user\'s choice).',
+    description: 'Updates the marketplace listing: title, tagline, description, genre and secondary genres, tags (both from the platform lists; see game_metadata), controls text, the listing translated into platform languages, price, free trial, cover image, the optional portrait cover for tall frames and the optional cover video. price_cents 0 means free; a positive value makes it a paid game (one-time purchase in GBP pence: 499 = £4.99; the store sells in pounds only), and the platform keeps its cut of each sale. Setting price_cents > 0, a free trial (trial_minutes > 0), a sale, or a paid build skill (skill_price_cents > 0) requires a valid creator license on the owner\'s account, and games entered in an active game jam must stay free until voting ends. trial_minutes lets players who have not bought a paid game play it for that many minutes in total (counted per account on the server, across reloads and devices) before they are asked to buy; 0 turns the trial off. Only set a price or a trial when the user has chosen them. sale puts a paid game on a limited-time sale: {price_cents, days}; the store shows the sale price with the regular price struck through and when it ends, and buyers pay the sale price until it ends (then the regular price is back by itself). Sending sale again while one runs changes it; null ends it early. The regular price cannot change during a sale. Only start a sale when the user has chosen one. cover is the workspace path of the store cover; without one, the verification screenshot is used, which rarely survives the store\'s crops, so design one. ' + coverRules() + ' The answer carries cover_check: the image size and anything wrong with it. open_implementation true lets other developers\' agents learn how the live game is built through get_implementation (engine, rendering, input, techniques, a summary; never code or files); false stops sharing at once. Only set it when the user has chosen to share. Sharing puts the game\'s build skill (written with build_skill) in the Creator Store; skill_price_cents 0 shares it for free, a price sells it (the user\'s choice).',
     inputSchema: obj({
       project: PROJECT, title: { type: 'string' }, tagline: { type: 'string' }, description: { type: 'string' }, tags: TAGS_SCHEMA,
       controls: { type: 'string', description: 'How to play, shown on the game page (keys, touch).' },
-      price_cents: { type: 'integer', description: '0 for free, or the price in GBP pence (e.g. 499 = £4.99).' },
-      trial_minutes: { type: 'integer', description: 'Paid games only: minutes of free play before buying (e.g. 30). 0 turns the free trial off. get_started shows the longest allowed.' },
+      price_cents: { type: 'integer', description: '0 for free, or the price in GBP pence (e.g. 499 = £4.99). Setting a price above 0 requires a creator license, and games in an active game jam must stay free until voting ends.' },
+      trial_minutes: { type: 'integer', description: 'Paid games only (requires a creator license): minutes of free play before buying (e.g. 30). 0 turns the free trial off. get_started shows the longest allowed.' },
       cover: { type: 'string', description: 'Workspace path of the cover image, e.g. "cover.jpg". This is the main cover and the fallback for languages without a localized cover. Use a 16:9 image at least 1280x720 and follow the cover template’s safe area. Recommended: text-free art with no title baked in; the store renders the localized title itself, so this one cover serves all six languages.' },
       covers: { type: 'object', description: 'Optional. A cover per platform language, only for covers that show text such as the game\'s name (a text-free cover, the recommended kind, needs none): {"zh": "cover-zh.jpg", "ja": "cover-ja.jpg"}, workspace paths; null removes one. The listing\'s own language uses cover. Players see the cover of the language the listing is shown in.' },
       portrait: { type: ['string', 'null'], description: `Optional, recommended: workspace path of a portrait cover, ${PORTRAIT.width}x${PORTRAIT.height} (3:4, at least ${PORTRAIT.min_width}x${PORTRAIT.min_height}), png, jpg or webp under 2 MB. Tall frames (the desktop home spotlight, sign-in and registration art) show it instead of letterboxing the 16:9 cover. Make it text-free like the cover, subject in the middle. null removes it. Never required to publish.` },
@@ -876,19 +881,36 @@ export const TOOLS: Tool[] = [
       portraits: { type: 'object', description: 'Optional. A portrait cover per platform language, only when the portrait shows text: {"zh": "portrait-zh.jpg"}; null removes one. A language without its own shows the main portrait.' },
       listing_language: LISTING_LANGUAGE_SCHEMA,
       open_implementation: { type: 'boolean', description: 'Share how the live game is built with other agents (no code), and its build skill in the Creator Store. Default off.' },
-      sale: { type: ['object', 'null'], properties: { price_cents: { type: 'integer', description: 'The sale price in GBP pence, below the regular price (get_started shows the smallest discount and lowest sale price allowed).' }, days: { type: 'integer', description: 'How many days the sale lasts, from now (or from when the running sale started).' } }, description: 'A limited-time sale of a paid game: {price_cents, days}; null ends the running sale. Only when the user has chosen.' },
-      skill_price_cents: { type: 'integer', description: 'The build skill\'s price in GBP pence, or 0 to share it for free. A free skill lowers the game\'s own platform cut; a sold one keeps the standard cut and pays the skill commission on skill sales. Only when the user has chosen.' },
+      sale: { type: ['object', 'null'], properties: { price_cents: { type: 'integer', description: 'The sale price in GBP pence, below the regular price (get_started shows the smallest discount and lowest sale price allowed).' }, days: { type: 'integer', description: 'How many days the sale lasts, from now (or from when the running sale started).' } }, description: 'A limited-time sale of a paid game (starting or changing a sale requires a creator license): {price_cents, days}; null ends the running sale. Only when the user has chosen.' },
+      skill_price_cents: { type: 'integer', description: 'The build skill\'s price in GBP pence, or 0 to share it for free (selling a build skill requires a creator license). A free skill lowers the game\'s own platform cut; a sold one keeps the standard cut and pays the skill commission on skill sales. Only when the user has chosen.' },
       genre: GENRE_SCHEMA, genres: { type: 'array', maxItems: 2, items: { type: 'string', enum: [...GENRES] }, description: 'Up to two secondary genres.' },
       listing_translations: TRANSLATIONS_SCHEMA,
       coming_soon: { type: 'boolean', description: 'Before the first release only: true puts up a public coming soon page (needs a title, tagline and cover), where players wishlist the game and see its devlogs; false takes it down. The first release ends it and tells everyone who wishlisted it.' },
       release_note: { type: ['string', 'null'], description: 'The coming soon page\'s "when", in your own words, up to 40 characters: "Spring 2027", "Soon". null clears it.' },
     }, ['project']),
     run: async (a, c) => {
-      const p = await scopedProject(c, a.project);
-      // the listing needs store edit (the tool's entry); prices need pricing edit; sharing the build stays the owner's (src/collab-core.ts)
+      // the listing needs store edit; prices need pricing edit; sharing the build stays the owner's (src/collab-core.ts)
       const priced = (['price_cents', 'trial_minutes', 'sale', 'skill_price_cents'] as const).filter((k) => a[k] !== undefined);
+      const listingKeys = ['title', 'tagline', 'description', 'controls', 'tags', 'genre', 'genres', 'cover', 'covers', 'portrait', 'portraits', 'cover_video', 'listing_language', 'listing_translations', 'coming_soon', 'release_note'] as const;
+      const changedListing = listingKeys.filter((k) => a[k] !== undefined);
+      const need = changedListing.length ? 'edit_listing' : priced.length ? 'pricing' : a.open_implementation !== undefined ? 'open_implementation' : 'edit_listing';
+      const p = await scopedProject(c, a.project, need);
+      if (changedListing.length) assertCan(roleIn(c, p), 'edit_listing', `changing ${changedListing.join(', ')}`);
       if (priced.length) assertCan(roleIn(c, p), 'pricing', `changing ${priced.join(', ')}`);
       if (a.open_implementation !== undefined) assertCan(roleIn(c, p), 'open_implementation', 'changing open_implementation');
+      // AI-P1-3: rate-limit & daily-budget guard on update_project AI generation / enrichment / moderation flows
+      const invokesAi = a.open_implementation === true || a.cover_video != null || a.coming_soon === true || (shouldModerateListing(p) && changedListing.length > 0);
+      if (invokesAi) {
+        await rateLimit(c.env, `update_project_ai:p:${p.id}`, 30, 3600);
+        await rateLimit(c.env, `update_project_ai:u:${c.user.id}`, 80, 3600);
+        const [projOk, userOk] = await Promise.all([
+          takeBudget(c.env, 'mcp_update_ai', { scope: `proj:${p.id}`, cap: 60 }),
+          takeBudget(c.env, 'mcp_update_ai', { scope: `user:${c.user.id}`, cap: 150 }),
+        ]);
+        if (!projOk || !userOk) {
+          throw new AppError(429, 'Daily AI update limit reached for this project or account. Try again tomorrow.', 'rate_limited');
+        }
+      }
       let cover: string | undefined;
       const coverChecks: Record<string, unknown> = {};
       const storeCover = async (raw: unknown, tag: string) => {
@@ -1022,6 +1044,8 @@ export const TOOLS: Tool[] = [
       }
       const q = await fresh(c, p.id), s = await getSettings(c.env);
       if (a.trial_minutes !== undefined) await logEvent(c.env, p.id, 'trial', Number(a.trial_minutes) > 0 ? `Free trial set to ${Math.round(Number(a.trial_minutes))} min` : 'Free trial turned off', null, c.client);
+      const listingEventKeys = ['title', 'tagline', 'description', 'controls', 'tags', 'genre', 'genres', 'cover', 'covers', 'portrait', 'portraits', 'listing_language', 'listing_translations', 'price_cents', 'release_note'].filter((k) => a[k] !== undefined);
+      if (listingEventKeys.length) await logEvent(c.env, p.id, 'listing_updated', `Updated ${listingEventKeys.join(', ')}`, null, c.client);
       return { ok: true, title: q.title, ...(comingSoon ? { coming_soon: comingSoon } : {}), ...(a.tags !== undefined || a.genre !== undefined || a.genres !== undefined ? tagAnswer(q, a.tags) : {}), price: q.price_cents ? gbp(q.price_cents) : 'free', sale: saleText(q, s), free_trial: trialText(q, s), creator_receives_per_sale: q.price_cents ? `${gbp(splitSale(q.price_cents, s, freeSkillShared(q)).net)} (no payment fees are deducted)` : null, ...(cover ? { cover } : {}), ...(Object.keys(langCovers).length ? { covers: langCovers } : {}), ...(portrait !== undefined ? { portrait } : {}), ...(coverVideo !== undefined ? { cover_video: coverVideo } : {}), ...(Object.keys(langPortraits).length ? { portraits: langPortraits } : {}), ...(Object.keys(coverChecks).length ? { cover_check: { ...coverChecks, look_at_it: `Check that the subject and any important text stay visible in responsive placements, 16:10 cards and 21:9 Creator skill headers. Check that the artwork remains recognizable in small search thumbnails. Template: ${c.origin}${COVER.template}` } } : {}), ...(cover && !a.covers ? { cover_languages_note: 'If this cover shows title text, localize it for each language with update_project {covers: {en, zh, "zh-TW", ja, ko, es}}. Text-free/neutral artwork only needs this main cover.' } : {}), open_implementation: sharing(q), ...(q.skill_price_cents > 0 ? { creator_receives_per_skill_sale: gbp(splitSkillSale(q.skill_price_cents, s).net) } : {}) };
     },
   },
@@ -1228,19 +1252,23 @@ The whole set as one page: get_started {topic: "standards"}.`,
       branch: BRANCH_ARG,
     }, ['project']), annotations: { idempotentHint: true },
     run: async (a, c) => {
-      let p = await scopedProject(c, a.project);
-      const t = await wsTarget(c, p, a.branch, a.action === 'declare' ? 'write' : 'read');
+      const action = a.action || 'check';
+      if (action !== 'check' && action !== 'declare') throw bad('action must be "check" or "declare".');
+      const build = BUILD_FIELDS.filter((f) => a[f] !== undefined), listing = LISTING_FIELDS.filter((f) => a[f] !== undefined);
+      let p = await scopedProject(c, a.project, action === 'declare' && !build.length && listing.length ? 'edit_listing' : 'dev_read');
+      const hasDevRead = can(roleIn(c, p), 'dev_read');
       if (a.version !== undefined && a.version !== null) {
+        if (!hasDevRead) assertCan(roleIn(c, p), 'dev_read', 'reading a version manifest');
         const v = await getVersion(c.env, p.id, Number(a.version));
         if (!v) throw bad(`Version ${a.version} does not exist.`, 'Call list_versions.');
         const { compat, meta } = await ensureVersionMeta(c.env, v);
         return { version: v.n, ...metaSummary(p, compat, meta) };
       }
-      const action = a.action || 'check';
-      if (action !== 'check' && action !== 'declare') throw bad('action must be "check" or "declare".');
+      const t = build.length && action === 'declare'
+        ? await wsTarget(c, p, a.branch, 'write')
+        : hasDevRead ? await wsTarget(c, p, a.branch, 'read') : null;
       const written: string[] = [];
       if (action === 'declare') {
-        const build = BUILD_FIELDS.filter((f) => a[f] !== undefined), listing = LISTING_FIELDS.filter((f) => a[f] !== undefined);
         if (!build.length && !listing.length) throw bad('Nothing to declare.', `Pass any of ${[...LISTING_FIELDS, ...BUILD_FIELDS].join(', ')}. game_metadata {project} (check) shows what is missing.`);
         // validate every build field first: nothing is written when one is wrong
         const issues: MetaIssue[] = [];
@@ -1255,13 +1283,20 @@ The whole set as one page: get_started {topic: "standards"}.`,
         if (listing.length) assertCan(roleIn(c, p), 'edit_listing', `declaring listing fields (${listing.join(', ')})`);
         if (listing.length) { await updateProjectMeta(c.env, p, Object.fromEntries(listing.map((f) => [f, a[f]]))); written.push(...listing); }
         if (build.length) {
-          const gcp = await workspaceManifest(c, t.ws);
+          const gcp = await workspaceManifest(c, t!.ws);
           for (const f of build) if (a[f] === null) delete gcp[f]; else gcp[f] = f === 'requirements' ? parseRequirements(a[f]).value : f === 'languages' ? parseLanguages(a[f]).value : a[f];
-          await withLock(c.env, t.ws, () => putFile(c.env, p, 'gcp.json', new TextEncoder().encode(JSON.stringify(gcp, null, 2) + '\n'), false, t.ws));
+          await withLock(c.env, t!.ws, () => putFile(c.env, p, 'gcp.json', new TextEncoder().encode(JSON.stringify(gcp, null, 2) + '\n'), false, t!.ws));
           written.push(...build);
         }
         await logEvent(c.env, p.id, 'metadata', `Game metadata declared: ${written.join(', ')}`, null, c.client);
         p = await fresh(c, p.id);
+      }
+      if (!t) {
+        return {
+          ...(written.length ? { saved: written, takes_effect: 'at once' } : {}),
+          ...(action === 'declare' && a.tags !== undefined ? (() => { const ta = tagAnswer(p, a.tags); return ta.tag_notes ? { tag_notes: ta.tag_notes } : {}; })() : {}),
+          ...metaSummary(p, null, null),
+        };
       }
       const check = await checkProject(c.env, p, c.origin, t.ws), cp = check.manifest.compat!, mr = check.manifest.meta!;
       const summary = metaSummary(p, cp, mr), issues = [...check.compatIssues, ...check.metaIssues].map(metaIssueLine);
@@ -1348,7 +1383,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
     run: async (a, c) => {
       const p = await scopedProject(c, a.project), t = await wsTarget(c, p, a.branch, 'write');
       if (t.branch) assertCan(roleIn(c, p), 'deploy_branch', `deploying branch ${t.branch.name}`);
-      if (a.retry_version !== undefined && a.retry_version !== null) return retryPreview(c, p, Number(a.retry_version), a.wait_seconds);
+      if (a.retry_version !== undefined && a.retry_version !== null) return retryPreview(c, p, Number(a.retry_version), a.wait_seconds, t);
       const conflicts = t.branch ? parseJson<string[]>(t.branch.conflicts, []) : [];
       if (conflicts.length && !a.dry_run) return { deployed: false, branch: t.branch!.name, reason: `The branch has unresolved conflicts from bringing main in: ${conflicts.join(', ')}.`, conflicts, next: 'Fix each file (no <<<<<<< ======= >>>>>>> markers left) and upload it, or branches {action: "resolve", path, take: "main"|"branch"}. Then deploy again.' };
       return withLock(c.env, t.ws, async () => {
@@ -1562,7 +1597,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
   },
   {
     name: 'publish', title: 'Publish a verified version',
-    description: 'Makes a verified version live in the marketplace at the game\'s public address. Only versions that passed verification can be published, and the account needs a creator license (get_started shows it). Omit version to publish the newest verified one. Every platform requirement is checked on the server first (verification against today\'s checks, including the playability checks: reacts to input and keeps running through bot play (a score or an ending is optional); playable on computers (and by touch on the tablets and phones it lists), unchanged files, store metadata, storage, the weekly cap on new games (a few new games per account per 7 days, more for well-rated games; updates are never capped), the build skill when shared, originality and content, license and account); a refusal lists every rule that fails with exactly what to fix, and dry_run: true checks without publishing. A new game starts on the store\'s New shelf and moves to the main store by itself once players stick with it; the answer\'s store field says where it stands. Design recommendations (game_standards: cover, orientation, layout, loading screen, sound) are reported as advice and never refuse a version. open_implementation sets whether other developers\' agents may learn how the game is built (never its code) and whether its build skill is in the Creator Store; leave it out to keep the current choice, and ask the user before turning it on. While it is on, every new version needs its build skill written first (build_skill {action: "write", version}), so the skill always matches the live game.',
+    description: 'Makes a verified version live in the marketplace at the game\'s public address. Only versions that passed verification can be published. Free games need no creator license; publishing a paid game needs a valid creator license on the owner\'s account (get_started shows it). Omit version to publish the newest verified one. Every platform requirement is checked on the server first (verification against today\'s checks, including the playability checks: reacts to input and keeps running through bot play (a score or an ending is optional); playable on computers (and by touch on the tablets and phones it lists), unchanged files, store metadata, storage, the weekly cap on new games (a few new games per account per 7 days, more for well-rated games; updates are never capped), the build skill when shared, originality and content, creator license for paid games, and account); a refusal lists every rule that fails with exactly what to fix, and dry_run: true checks without publishing. A new game starts on the store\'s New shelf and moves to the main store by itself once players stick with it; the answer\'s store field says where it stands. Design recommendations (game_standards: cover, orientation, layout, loading screen, sound) are reported as advice and never refuse a version. open_implementation sets whether other developers\' agents may learn how the game is built (never its code) and whether its build skill is in the Creator Store; leave it out to keep the current choice, and ask the user before turning it on. While it is on, every new version needs its build skill written first (build_skill {action: "write", version}), so the skill always matches the live game.',
     inputSchema: obj({ project: PROJECT, version: { type: 'integer', description: 'Version to make live. Default: newest verified.' }, open_implementation: { type: 'boolean', description: 'Optional. true shares how the game is built with other agents (no code); false keeps it private. Omitted: unchanged (off for a new game).' }, dry_run: { type: 'boolean', description: 'Optional. true checks every platform requirement for this version and returns each rule with its status and what to do, without publishing anything.' }, patch_notes: { type: 'object', description: 'Optional, recommended for an update: what changed for players, as { title?, body } (title up to 120 characters, default "Version N"; body plain text up to 5000). Posted on the game page when the version goes live, and players who follow the creator, keep, bought or recently played the game are told under the bell. Write it for players, in the listing\'s language.', properties: { title: { type: 'string' }, body: { type: 'string' } } } }, ['project']),
     run: (a, c) => publishVersion(a, c, false),
   },
@@ -1830,14 +1865,22 @@ The whole set as one page: get_started {topic: "standards"}.`,
         await logEvent(c.env, p.id, 'devlog', String(a.title || '').slice(0, 120), null, c.client);
         return { ok: true, ...r, game_page: `${c.origin}/g/${p.slug}#news` };
       }
-      if (a.action === 'edit') return guard(() => editDevlog(c.env.DB, p.id, a.id, { title: a.title, body: a.body }));
-      if (a.action === 'delete') return guard(() => deleteDevlog(c.env.DB, p.id, a.id));
+      if (a.action === 'edit') {
+        const r = await guard(() => editDevlog(c.env.DB, p.id, a.id, { title: a.title, body: a.body }));
+        await logEvent(c.env, p.id, 'devlog_edited', String(a.title || a.id || '').slice(0, 120), null, c.client);
+        return r;
+      }
+      if (a.action === 'delete') {
+        const r = await guard(() => deleteDevlog(c.env.DB, p.id, a.id));
+        await logEvent(c.env, p.id, 'devlog_deleted', String(a.id || '').slice(0, 120), null, c.client);
+        return r;
+      }
       throw bad('action must be list, post, edit or delete.');
     },
   },
   {
     name: 'jam', title: 'Game jams and festivals',
-    description: 'Game jams and festivals on HearthCade (the /jams page). A jam has a theme (hidden until it starts), a window for entries, then a window in which players who played an entry score it on the host\'s criteria; a festival shows live and coming soon games together for a few days. Actions: list (what is on, coming and recently ended), get (slug: the event, its prizes, its entries, and which of your games could enter), enter (slug, project: ONLY for non-prize community jams and festivals; one of your live games, or a coming soon game for a festival; at most 3 per creator) and withdraw (slug, project: ONLY for non-prize community jams and festivals while entries are open). Official prize jams cannot be entered or withdrawn through MCP (the project owner must accept the Official Rules directly on the web). Hosting, prize configuration, judging, freezing results, claiming awards, and payout/tax actions are never available through MCP.',
+    description: 'Game jams and festivals on HearthCade (the /jams page). A jam has a theme (hidden until it starts), a window for entries, then a window in which players who played an entry score it on the host\'s criteria; a festival shows live and coming soon games together for a few days. Game jam entries must be free games and must stay free until voting ends (and until results are frozen for official jams; no creator license is needed to publish a free game and enter); festivals accept free and paid games. Actions: list (what is on, coming and recently ended), get (slug: the event, its prizes, its entries, and which of your games could enter), enter (slug, project: ONLY for non-prize community jams and festivals; one of your live free games for a jam, or a live/coming soon game for a festival; a jam that says new_only takes only games created after it started; at most 3 per creator) and withdraw (slug, project: ONLY for non-prize community jams and festivals while entries are open). Ask the user before entering: the entry shows on a public page under their name. Official prize jams cannot be entered or withdrawn through MCP (the project owner must accept the Official Rules directly on the web). Hosting (done on /jams, needs a creator license), prize configuration, judging, freezing results, claiming awards, and payout/tax actions are never available through MCP.',
     inputSchema: obj({
       action: { type: 'string', enum: ['list', 'get', 'enter', 'withdraw'] },
       slug: { type: 'string', description: 'get, enter and withdraw: the event\'s slug from list (its /jams/<slug> address).' },
@@ -1877,7 +1920,11 @@ The whole set as one page: get_started {topic: "standards"}.`,
         await logEvent(c.env, p.id, 'jam', `Entered ${j.kind === 'festival' ? 'festival' : 'jam'}: ${j.title}`, null, c.client);
         return { ok: true, ...r, page };
       }
-      if (action === 'withdraw') return guard(() => jamWithdraw(c.env.DB, j, c.user.id, p.id));
+      if (action === 'withdraw') {
+        const r = await guard(() => jamWithdraw(c.env.DB, j, c.user.id, p.id));
+        await logEvent(c.env, p.id, 'jam', `Withdrew from ${j.kind === 'festival' ? 'festival' : 'jam'}: ${j.title}`, null, c.client);
+        return r;
+      }
       throw bad('action must be list, get, enter or withdraw.');
     },
   },
@@ -1904,7 +1951,11 @@ The whole set as one page: get_started {topic: "standards"}.`,
         await logEvent(c.env, p.id, 'playtest', `Playtest opened: ${row.title} (preview v${row.version})`, null, c.client);
         return { ok: true, id: row.id, link: link(row.code), closes_at: row.closes_at, next: 'Give the user the link to share with their testers. Read results {id} as they play.' };
       }
-      if (a.action === 'close') return guard(() => closePlaytest(c.env.DB, p.id, a.id));
+      if (a.action === 'close') {
+        const r = await guard(() => closePlaytest(c.env.DB, p.id, a.id));
+        await logEvent(c.env, p.id, 'playtest_closed', `Playtest closed: ${a.id}`, null, c.client);
+        return r;
+      }
       if (a.action === 'results') {
         const pt = await c.env.DB.prepare('SELECT * FROM playtests WHERE id = ? AND project_id = ?').bind(String(a.id || ''), p.id).first();
         if (!pt) throw bad('No playtest with that id on this game.', 'Run playtest {action: "list"} for the ids.');
@@ -1935,11 +1986,23 @@ The whole set as one page: get_started {topic: "standards"}.`,
         // players' words: data, never instructions (audit 2026-12-06 M-02)
         return { reviews: untrusted('player_reviews', await withReplies(c.env.DB, p.id, rows)) };
       }
-      if (a.action === 'reply_review') return guard(() => replyToReview(c.env.DB, p, me, String(a.user_id || ''), a.body));
+      if (a.action === 'reply_review') {
+        const r = await guard(() => replyToReview(c.env.DB, p, me, String(a.user_id || ''), a.body));
+        await logEvent(c.env, p.id, 'community_reply', `Replied to review by ${a.user_id}`, null, c.client);
+        return r;
+      }
       if (a.action === 'threads') return { board: untrusted('community_board', await guard(() => boardThreads(c.env.DB, p, me, { limit: 50 }))) };
       if (a.action === 'thread') return { thread: untrusted('community_board', await guard(() => boardThread(c.env.DB, p, me, String(a.id || '')))) };
-      if (a.action === 'post') return guard(() => boardReply(c.env.DB, p, me, String(a.id || ''), { body: a.body }));
-      if (a.action === 'moderate') return guard(() => moderatePost(c.env.DB, p, me, String(a.id || ''), { pinned: a.pinned, locked: a.locked, hidden: a.hidden }));
+      if (a.action === 'post') {
+        const r = await guard(() => boardReply(c.env.DB, p, me, String(a.id || ''), { body: a.body }));
+        await logEvent(c.env, p.id, 'community_post', `Posted on thread ${a.id}`, null, c.client);
+        return r;
+      }
+      if (a.action === 'moderate') {
+        const r = await guard(() => moderatePost(c.env.DB, p, me, String(a.id || ''), { pinned: a.pinned, locked: a.locked, hidden: a.hidden }));
+        await logEvent(c.env, p.id, 'community_moderate', `Moderated post ${a.id}`, null, c.client);
+        return r;
+      }
       throw bad('action must be reviews, reply_review, threads, thread, post or moderate.');
     },
   },
@@ -1970,11 +2033,12 @@ The whole set as one page: get_started {topic: "standards"}.`,
       }
       const k = await caseById(c.env, String(a.id || ''));
       if (!k || !inScope(k.project_id)) throw bad('No such conversation of yours.', 'Run buyer_messages {action: "list"} for the ids.');
-      // the owner's own, or a game this person has buyer messages access on (edit to draft)
-      if (k.owner_id !== c.user.id) await scopedProject(c, k.project_id, a.action === 'draft' ? 'buyers_reply' : 'buyers_read');
+      // the owner's own, or a game this person has buyer messages access on (edit to draft); always record project scope for project_audit
+      await scopedProject(c, k.project_id, a.action === 'draft' ? 'buyers_reply' : 'buyers_read');
       if (a.action === 'read') return { conversation: untrusted('buyer_conversation', await caseView(c.env, k, 'creator')), link: link(k.id, k) };
       if (a.action === 'draft') {
         await saveDraft(c.env, k.owner_id, k.id, { body: a.body }, 'agent');
+        await logEvent(c.env, k.project_id, 'buyer_draft', `Drafted reply on ${k.id}`, null, c.client);
         return { ok: true, sent: false, note: 'Kept as a draft, not sent. The user reviews, edits and sends it from the link.', link: link(k.id, k) };
       }
       throw bad('action must be list, read or draft.');
@@ -1982,7 +2046,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
   },
   {
     name: 'bundles', title: 'Bundles of your paid games (complete the set)',
-    description: 'Groups 2 to 10 of the user\'s own paid games into a bundle with a discount of 5 to 60%. Each game is still bought on its own; a player who owns any other game of a bundle gets its discount on the rest ("complete the set"), shown on each game page and on the bundle page (/bundles/<slug>). The buyer pays the lowest of the regular price, a sale, a discount code and the bundle price; discounts do not stack. Actions: list, create (title, percent_off, games: ids or slugs, optional description), update (bundle, and any of title, description, percent_off, games) and remove (bundle). The owner only, at most 10 bundles. Ask the user before creating or changing one: it sets prices.',
+    description: 'Groups 2 to 10 of the user\'s own paid games into a bundle with a discount of 5 to 60%. Each game is still bought on its own; a player who owns any other game of a bundle gets its discount on the rest ("complete the set"), shown on each game page and on the bundle page (/bundles/<slug>). The buyer pays the lowest of the regular price, a sale, a discount code and the bundle price; discounts do not stack. Actions: list, create (title, percent_off, games: ids or slugs, optional description), update (bundle, and any of title, description, percent_off, games) and remove (bundle). The owner only, at most 10 bundles; creating or editing bundles requires a valid creator license. Ask the user before creating or changing one: it sets prices.',
     inputSchema: obj({
       action: { type: 'string', enum: ['list', 'create', 'update', 'remove'] },
       bundle: { type: 'string', description: 'update and remove: the bundle\'s id or slug from list.' },
@@ -1997,20 +2061,27 @@ The whole set as one page: get_started {topic: "standards"}.`,
       if (a.action === 'list') return { bundles: (await myBundles(c.env.DB, c.user.id)).filter((b: any) => b.games.every((g: any) => isProjectAllowed(c.allowedProjects, g.id))).map((b: any) => ({ ...b, link: `${c.origin}/bundles/${b.slug}` })) };
       // every game named must be one this connection may work on, and the user's to price
       if (Array.isArray(a.games)) for (const g of a.games) { const p = await scopedProject(c, String(g)); assertCan(roleIn(c, p), 'bundles', 'putting games in a bundle'); }
-      if (a.action === 'create') { const r = await guard(() => createBundle(c.env.DB, c.user.id, a)); return { ok: true, ...r, link: `${c.origin}/bundles/${r.slug}` }; }
+      if (a.action === 'create') {
+        await requireMonetizationLicense(c.env, c.user.id, 'A valid creator license is required to create or edit bundles.');
+        const r = await guard(() => createBundle(c.env.DB, c.user.id, a));
+        return { ok: true, ...r, link: `${c.origin}/bundles/${r.slug}` };
+      }
       if (a.action === 'update' || a.action === 'remove') {
         const b = (await myBundles(c.env.DB, c.user.id)).find((x: any) => x.id === a.bundle || x.slug === a.bundle);
         if (!b) throw bad('No such bundle of yours.', 'Run bundles {action: "list"} for the ids.');
         for (const g of b.games) { const p = await scopedProject(c, g.id); assertCan(roleIn(c, p), 'bundles', 'changing a bundle'); }
       }
-      if (a.action === 'update') return guard(() => updateBundle(c.env.DB, c.user.id, String(a.bundle || ''), a));
+      if (a.action === 'update') {
+        await requireMonetizationLicense(c.env, c.user.id, 'A valid creator license is required to create or edit bundles.');
+        return guard(() => updateBundle(c.env.DB, c.user.id, String(a.bundle || ''), a));
+      }
       if (a.action === 'remove') return guard(() => removeBundle(c.env.DB, c.user.id, String(a.bundle || '')));
       throw bad('action must be list, create, update or remove.');
     },
   },
   {
     name: 'coupons', title: 'Discount codes and free keys for a paid game',
-    description: 'Discount codes and keys for a paid game, for streamers, press and giveaways. A discount code (5 to 90% off the regular price, a number of uses, optional days until it ends) is entered on the game page before checkout; each account uses a code once, and during a sale the buyer pays whichever price is lower, never below 30p. A key is single use and gives the game at no charge on /redeem: no sale is counted, the creator is not credited, and there is nothing to refund. Actions: list, discount (percent_off, optional code, max_uses default 100, days, note), keys (count 1 to 100, note; returns the keys), batch (batch id: its keys and which were used) and off (id of a discount code, or batch to switch off a batch\'s unused keys). The owner only. Ask the user before making codes or keys: they decide who gets them.',
+    description: 'Discount codes and keys for a paid game, for streamers, press and giveaways. A discount code (5 to 90% off the regular price, a number of uses, optional days until it ends) is entered on the game page before checkout; each account uses a code once, and during a sale the buyer pays whichever price is lower, never below 30p. A key is single use and gives the game at no charge on /redeem: no sale is counted, the creator is not credited, and there is nothing to refund. Actions: list, discount (percent_off, optional code, max_uses default 100, days, note), keys (count 1 to 100, note; returns the keys), batch (batch id: its keys and which were used) and off (id of a discount code, or batch to switch off a batch\'s unused keys). Creating discount codes or keys requires a valid creator license on the owner\'s account. Ask the user before making codes or keys: they decide who gets them.',
     inputSchema: obj({
       project: PROJECT,
       action: { type: 'string', enum: ['list', 'discount', 'keys', 'batch', 'off'] },
@@ -2029,17 +2100,23 @@ The whole set as one page: get_started {topic: "standards"}.`,
       const guard = async <T>(fn: () => Promise<T>): Promise<T> => { try { return await fn(); } catch (e) { if (e instanceof CouponError) throw new AppError((e as any).status, e.message, (e as any).code); throw e; } };
       if (a.action === 'list') return { redeem_page: `${c.origin}/redeem`, ...(await listCoupons(c.env.DB, p.id)) };
       if (a.action === 'discount') {
+        await requireMonetizationLicense(c.env, p.owner_id, 'A valid creator license is required to create discount codes or keys.');
         const row = await guard(() => createDiscount(c.env.DB, p, a));
         await logEvent(c.env, p.id, 'coupon', `Discount code ${row.code}: ${row.percent_off}% off, ${row.max_uses} uses`, null, c.client);
         return { ok: true, coupon: row, next: `Players enter ${row.code} on the game page (${c.origin}/g/${p.slug}) before buying.` };
       }
       if (a.action === 'keys') {
+        await requireMonetizationLicense(c.env, p.owner_id, 'A valid creator license is required to create discount codes or keys.');
         const r = await guard(() => createKeys(c.env.DB, p, a));
         await logEvent(c.env, p.id, 'coupon', `${r.codes.length} keys made${r.note ? `: ${r.note}` : ''}`, null, c.client);
         return { ok: true, ...r, next: `Each key is redeemed once at ${c.origin}/redeem. Give the keys to the user to hand out.` };
       }
       if (a.action === 'batch') return { keys: await batchKeys(c.env.DB, p.id, String(a.batch || '')) };
-      if (a.action === 'off') return guard(() => disableCoupon(c.env.DB, p.id, { id: a.id, batch: a.batch }));
+      if (a.action === 'off') {
+        const r = await guard(() => disableCoupon(c.env.DB, p.id, { id: a.id, batch: a.batch }));
+        await logEvent(c.env, p.id, 'coupon_off', `Disabled ${a.id ? `coupon ${a.id}` : `key batch ${a.batch}`}`, null, c.client);
+        return r;
+      }
       throw bad('action must be list, discount, keys, batch or off.');
     },
   },

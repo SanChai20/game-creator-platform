@@ -11,7 +11,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 import { readLobby } from './lobby';
 import { notify } from './push';
-import { now, rid } from './util';
+import { hmacHex, now, rid, safeEqual } from './util';
 // @ts-ignore plain JS module
 import { OFFLINE_GRACE_MS, nextChange, presenceOf, samePresence } from './presence.js';
 // @ts-ignore plain JS module
@@ -28,6 +28,11 @@ const FRESH_MS = 10 * 60 * 1000, CHECK_MS = 5 * 60 * 1000, FANOUT_CHUNK = 25;
 const DETAIL_MAX = 60;
 
 export const socialHub = (env: Env, uid: string) => env.SOCIAL!.get(env.SOCIAL!.idFromName(uid)) as unknown as DurableObjectStub<SocialHub>;
+/** Closes all active SocialHub WebSockets for a user (on sign-out, end-others, or 2FA disable). */
+export async function closeUserSocialSockets(env: Env, userId: string): Promise<void> {
+  if (!env.SOCIAL || !userId) return;
+  await socialHub(env, userId).closeAll().catch(() => {});
+}
 /** Delivers an event to an account's open pages. Never fails the caller: a hub that cannot be reached misses it, and the
     page catches up from the database when it next opens its friends. Returns how many pages got it. When no page has it
     in front of the player, it also becomes a push notification on the browsers that turned them on (src/push.ts). */
@@ -136,6 +141,7 @@ export class SocialHub extends DurableObject<Env> {
   private uid: string | null = null;
   private prof: Prof | null = null;
   private cache: Record<string, { p: Presence; at: number }> | null = null;
+  private msgCounts = new Map<WebSocket, { n: number; resetAt: number }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -179,6 +185,21 @@ export class SocialHub extends DurableObject<Env> {
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1]);
     if (!uid || (await this.me(uid)) !== uid) { pair[1].close(4000, 'Bad request'); return new Response(null, { status: 101, webSocket: pair[0] }); }
+    const origin = request.headers.get('origin') || '';
+    if (this.env.SESSION_SECRET) {
+      const ts = Number(q.get('ts') || 0), ticket = q.get('ticket') || '';
+      const fresh = Number.isFinite(ts) && Math.abs(Date.now() - ts) <= 60_000;
+      const expected = origin && fresh ? await hmacHex(this.env.SESSION_SECRET, `social-ws|${uid}|${login}|${ts}|${origin}`) : '';
+      if (!expected || !ticket || !safeEqual(ticket, expected)) { pair[1].close(4003, 'Unauthorized'); return new Response(null, { status: 101, webSocket: pair[0] }); }
+    }
+    if (this.env.DB) {
+      const uRow = await this.env.DB.prepare('SELECT status FROM users WHERE id = ?').bind(uid).first<{ status: string }>().catch(() => null);
+      if ((uRow && uRow.status !== 'active') || (this.env.SESSION_SECRET && !uRow)) { pair[1].close(4003, 'Account unavailable'); return new Response(null, { status: 101, webSocket: pair[0] }); }
+      if (this.env.SESSION_SECRET && login) {
+        const sess = await this.env.DB.prepare('SELECT expires_at FROM sessions WHERE id = ? AND user_id = ?').bind(login, uid).first<{ expires_at: number }>().catch(() => null);
+        if (!sess || sess.expires_at <= Date.now()) { pair[1].close(4001, 'Session ended'); return new Response(null, { status: 101, webSocket: pair[0] }); }
+      }
+    }
     const rawProf = q.get('prof');
     if (rawProf) {
       try {
@@ -208,19 +229,30 @@ export class SocialHub extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
     const page = ws.deserializeAttachment() as Page | null;
     if (!page || typeof raw !== 'string' || raw.length > 2000) return;
-    let m: { t?: string; vis?: boolean; slug?: string | null; detail?: string; lobby?: string; label?: string; watch?: string | null };
+    const nowMs = Date.now();
+    let mc = this.msgCounts.get(ws);
+    if (!mc || nowMs >= mc.resetAt) { mc = { n: 0, resetAt: nowMs + 10_000 }; this.msgCounts.set(ws, mc); }
+    if (++mc.n > 40) { try { ws.close(4008, 'Too many messages'); } catch { /* closed */ } return; }
+    let m: { t?: unknown; vis?: unknown; slug?: unknown; detail?: unknown; lobby?: unknown; label?: unknown; watch?: unknown };
     try { m = JSON.parse(raw); } catch { return; }
+    if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.t !== 'string') return;
     if (m.t === 'ping') { this.send(ws, { t: 'pong' }); return; }
     if (m.t === 'vis') {
-      const vis = !!m.vis;
+      if (typeof m.vis !== 'boolean') return;
+      const vis = m.vis;
       if (vis === page.vis) return;
       page.vis = vis; page.hidAt = vis ? null : Date.now(); ws.serializeAttachment(page);
       await this.changed(); await this.schedule(); return;
     }
     if (m.t === 'act') {
+      if (this.env.SESSION_SECRET && this.env.DB) {
+        const uRow = await this.env.DB.prepare('SELECT status FROM users WHERE id = ?').bind(page.uid).first<{ status: string }>().catch(() => null);
+        if (uRow && uRow.status !== 'active') { ws.serializeAttachment(null); try { ws.close(4003, 'Account unavailable'); } catch { /* closed */ } return; }
+      }
       // what this page is playing: a live game by its slug (null when it closed the game), and what the game says
       if (!m.slug) { if (!page.act) return; page.act = null; page.actAt = Date.now(); ws.serializeAttachment(page); await this.changed(); return; }
-      const slug = String(m.slug).slice(0, 80);
+      if (typeof m.slug !== 'string') return;
+      const slug = m.slug.slice(0, 80);
       let g = page.act?.g.slug === slug ? page.act.g : null;
       if (!g) {
         const r = await this.env.DB.prepare("SELECT id, slug, title, listing_i18n, listing_lang, langs FROM projects WHERE slug = ? AND status = 'live'").bind(slug).first<{ id: string; slug: string; title: string }>().catch(() => null);
@@ -239,8 +271,8 @@ export class SocialHub extends DurableObject<Env> {
       await this.changed();
     }
   }
-  async webSocketClose(ws: WebSocket): Promise<void> { try { ws.serializeAttachment(null); } catch { /* closed */ } await this.later(OFFLINE_GRACE_MS); }
-  async webSocketError(ws: WebSocket): Promise<void> { try { ws.serializeAttachment(null); } catch { /* closed */ } await this.later(OFFLINE_GRACE_MS); }
+  async webSocketClose(ws: WebSocket): Promise<void> { this.msgCounts.delete(ws); try { ws.serializeAttachment(null); } catch { /* closed */ } await this.later(OFFLINE_GRACE_MS); }
+  async webSocketError(ws: WebSocket): Promise<void> { this.msgCounts.delete(ws); try { ws.serializeAttachment(null); } catch { /* closed */ } await this.later(OFFLINE_GRACE_MS); }
 
   private async later(ms: number) {
     const at = Date.now() + ms, cur = await this.ctx.storage.getAlarm();
@@ -362,7 +394,13 @@ export class SocialHub extends DurableObject<Env> {
   }
   /** Signing out in this browser closes that sign-in's pages at once. */
   async closeLogin(login: string): Promise<void> {
-    for (const { ws, p } of this.pages()) if (p.login === login) { ws.serializeAttachment(null); try { ws.close(4001, 'Signed out'); } catch { /* closed */ } }
+    if (login === '*') return this.closeAll();
+    for (const { ws, p } of this.pages()) if (p.login === login) { this.msgCounts.delete(ws); ws.serializeAttachment(null); try { ws.close(4001, 'Signed out'); } catch { /* closed */ } }
+    await this.later(1000);
+  }
+  /** Closes every open SocialHub WebSocket for this user (on sign-out all, end-others, or 2FA disable). */
+  async closeAll(): Promise<void> {
+    for (const { ws } of this.pages()) { this.msgCounts.delete(ws); ws.serializeAttachment(null); try { ws.close(4001, 'Signed out'); } catch { /* closed */ } }
     await this.later(1000);
   }
 }

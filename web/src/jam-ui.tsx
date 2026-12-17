@@ -18,7 +18,7 @@ interface Jam {
   // in the reader's language (src/jam-i18n.js): criteria stay the keys votes are filed under, criteria_labels are shown
   criteria_labels?: string[]; shown?: { lang: string | null; source: 'ai' | 'host' | 'original' };
   original?: { title: string; theme: string | null; description: string | null; criteria_labels: string[] };
-  // official event & judging extensions (migrations/0145_jam_prizes.sql)
+  // official event & judging extensions (migrations/0149_jam_prizes.sql)
   allow_free_entry?: boolean;
   judging_mode?: 'community' | 'hybrid' | 'jury' | 'telemetry';
   audit_hours?: number;
@@ -539,7 +539,7 @@ function ReportJamDialog({ slug, title, onClose }: { slug: string; title: string
   );
 }
 
-interface Pick { id: string; slug?: string; title: string; reason?: 'not_live' | 'too_old' | 'mature' | 'hidden' | 'owner_only' | 'paid_entry' }
+interface Pick { id: string; slug?: string; title: string; reason?: 'not_live' | 'too_old' | 'mature' | 'hidden' | 'owner_only' | 'paid_entry' | 'paid' }
 interface JamData {
   jam: Jam;
   entries: Entry[];
@@ -563,6 +563,7 @@ const whyNot = (j: Jam, r: Pick['reason']) => ({
   hidden: t('Hidden from the store, so it cannot be entered.', '已从商店隐藏，不能参加。'),
   owner_only: t('Only the project owner can enter this game into an official prize event.', '官方有奖活动只能由项目所有者亲自提交该游戏。'),
   paid_entry: t('Official jam entries must be free to play during submission and voting.', '官方创作节的参赛作品在投稿与投票期间必须设为免费。'),
+  paid: t('Paid games cannot enter a game jam. Only free games can take part.', '付费游戏不能参加 Game Jam，仅免费游戏可参赛。'),
 }[r || 'not_live']);
 
 const passStatusLabel = (status: JamPass['status']): [string, 'good' | 'warn' | 'bad' | 'info' | undefined] => ({
@@ -631,16 +632,21 @@ function EnterCard({ slug, data, open, reload }: { slug: string; data: JamData; 
   if (j.phase === 'cancelled' || j.phase === 'ended' || j.phase === 'results' || j.phase === 'voting' || j.phase === 'auditing' || j.phase === 'jury_review') return null;
   const title = j.kind === 'festival' ? t('Show your game in this festival', '让你的游戏参加本游戏节') : t('Take part in this jam', '参加本次游戏创作节');
   const canUsePass = !!j.featured && !!j.allow_free_entry;
+  const showPassBox = !!user && !user.creator && (!!data.my_pass || (canUsePass && j.kind !== 'jam'));
 
   if (!open) return (
     <section className="hc-surface hc-pad hc-col" style={{ gap: 12 }}>
       <h2 style={{ fontSize: 'var(--fs-2xl)' }}>{title}</h2>
       <p className="hc-mute">{t('Entries open {date}. The theme is revealed then: make a new game for it and enter it here.', '{date} 开放投稿，届时公布主题：为它做一款新游戏，然后在这里参加。', { date: date(j.starts_at) })}</p>
-      {user && canUsePass && !user.creator ? (
-        <FreeEntryPassBox slug={slug} pass={data.my_pass} onClaimed={reload} />
-      ) : !user?.makes_games && !canUsePass ? (
-        <div className="hc-row wrap"><Button to="/license" variant="ink">{t('Get a creator license', '获取创作者许可证')}</Button><span className="hc-small">{t('You need one to publish a game.', '发布游戏需要许可证。')}</span></div>
-      ) : !user && canUsePass ? (
+      {j.kind === 'jam' && (
+        <p className="hc-small">{t('Game jam entries must be free games — anyone can create and publish a free game without a creator license.', 'Game Jam 参赛作品必须是免费游戏——任何人都无需创作者许可即可创作并发布免费游戏。')}</p>
+      )}
+      {showPassBox && <FreeEntryPassBox slug={slug} pass={data.my_pass} onClaimed={reload} />}
+      {user ? (
+        <div className="hc-row wrap">
+          <Button to="/console" variant="ink">{t('Open creator console', '打开创作者控制台')}</Button>
+        </div>
+      ) : canUsePass && j.kind !== 'jam' ? (
         <div className="hc-row wrap"><Button to={loginUrl()} variant="ink">{t('Sign in to claim a free entry pass', '登录领取免费参赛通行证')}</Button></div>
       ) : null}
     </section>
@@ -661,13 +667,17 @@ function EnterCard({ slug, data, open, reload }: { slug: string; data: JamData; 
         <p className="hc-mute hc-small" style={{ marginTop: 4 }}>{mine ? t('You have {n} of {max} entries in.', '你已提交 {n} 个参赛作品（最多 {max} 个）。', { n: mine, max }) : t('Each creator can enter up to {max} games.', '每位创作者最多可提交 {max} 款游戏。', { max })}</p>
         {(data.free_entry_only || data.owner_only) && (
           <p className="hc-small hc-mute" style={{ marginTop: 4 }}>
-            {data.free_entry_only ? t('All entries in this official jam must be free to play during submission and voting.', '本次官方创作节的所有参赛作品在投稿与投票期间必须设为免费。') : ''}
+            {data.free_entry_only
+              ? (j.featured
+                ? t('All entries in this official jam must be free to play during submission and voting.', '本次官方创作节的所有参赛作品在投稿与投票期间必须设为免费。')
+                : t('Only free games can enter a game jam, and entries stay free until voting ends.', '仅免费游戏可参加游戏创作节，且参赛作品在投票结束前需保持免费。'))
+              : ''}
             {data.free_entry_only && data.owner_only ? ' ' : ''}
             {data.owner_only ? t('Only the project owner may enter or withdraw a game; awards always belong to the project owner.', '仅项目所有者可提交或撤回参赛作品；所有奖项与奖金均归项目所有者所有。') : ''}
           </p>
         )}
       </div>
-      {canUsePass && !user.creator && <FreeEntryPassBox slug={slug} pass={data.my_pass} onClaimed={reload} />}
+      {showPassBox && <FreeEntryPassBox slug={slug} pass={data.my_pass} onClaimed={reload} />}
       {mine >= max ? null : eligible.length ? (
         <div className="hc-row wrap">
           <select className="hc-select" style={{ flex: '1 1 240px' }} value={pick} onChange={(e) => setPick(e.target.value)} aria-label={t('Your game', '你的游戏')}><option value="">{t('Choose one of your games', '选择你的一款游戏')}</option>{eligible.map((g) => <option key={g.id} value={g.id}>{g.title}</option>)}</select>
@@ -675,9 +685,14 @@ function EnterCard({ slug, data, open, reload }: { slug: string; data: JamData; 
         </div>
       ) : (
         <div className="pl-steps">
-          {!user.makes_games && !canUsePass && <div><b>{t('Get a creator license.', '获取创作者许可证。')}</b><p><Link className="hc-link" to="/license">{t('See the licenses', '查看许可证')}</Link></p></div>}
-          <div><b>{j.kind === 'jam' && j.new_only ? t('Make a new game for the jam.', '为本次活动做一款新游戏。') : t('Make a game.', '做一款游戏。')}</b><p>{t('Your agent builds it; it appears in Your games.', '由你的智能体制作，完成后会出现在「我的游戏」里。')} <Link className="hc-link" to={user.makes_games ? '/console' : '/create'}>{user.makes_games ? t('Open Your games', '打开我的游戏') : t('How creating works', '了解如何创作')}</Link></p></div>
-          <div><b>{j.kind === 'festival' ? t('Publish it, or put up its coming soon page.', '发布它，或开启它的即将推出页面。') : t('Publish it.', '发布它。')}</b><p>{t('Then come back here: it shows in the picker.', '然后回到这里，它就会出现在选择列表中。')}</p></div>
+          <div>
+            <b>{j.kind === 'jam' && j.new_only ? t('Make a new free game for the jam.', '为本次活动做一款新的免费游戏。') : j.kind === 'jam' ? t('Make a free game.', '做一款免费游戏。') : t('Make a game.', '做一款游戏。')}</b>
+            <p>{t('Your agent builds it; it appears in Your games.', '由你的智能体制作，完成后会出现在「我的游戏」里。')} <Link className="hc-link" to="/console">{t('Open console', '打开控制台')}</Link></p>
+          </div>
+          <div>
+            <b>{j.kind === 'festival' ? t('Publish it, or put up its coming soon page.', '发布它，或开启它的即将推出页面。') : t('Publish it for free (no creator license needed).', '免费发布（无需创作者许可）。')}</b>
+            <p>{t('Then come back here: it shows in the picker.', '然后回到这里，它就会出现在选择列表中。')}</p>
+          </div>
         </div>
       )}
       {mine < max && !!blocked.length && (
@@ -815,6 +830,7 @@ export function JamPage({ slug }: { slug: string }) {
         {j.kind === 'jam' && (
           <p className="hc-small">
             {j.new_only ? `${t('Only games created after the jam starts can enter.', '只有活动开始后创建的游戏才能参加。')} ` : ''}
+            {t('Only free games can enter a game jam, and entries stay free until voting ends.', '仅免费游戏可参加游戏创作节，且参赛作品在投票结束前需保持免费。')}{' '}
             {minPlaySec > 30
               ? t('Players must play a game for at least {sec} seconds to vote on it. An entry needs {n} voters to be ranked.', '玩家至少需游玩 {sec} 秒才能为该作品投票。参赛作品需要 {n} 位有效投票者才会进入排名。', { sec: minPlaySec, n: data.limits.min_votes })
               : t('Only players who played a game can vote on it. An entry needs {n} voters to be ranked.', '只有玩过游戏的玩家才能为它投票。参赛作品需要 {n} 位投票者才会进入排名。', { n: data.limits.min_votes })}

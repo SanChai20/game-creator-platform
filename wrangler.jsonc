@@ -65,7 +65,7 @@
   // Cloudflare Email Service: payout emails to creators (src/mail.ts). Sends nothing until the domain is onboarded under
   // Compute > Email Service > Email Sending; sending to any address needs the Workers Paid plan.
   "send_email": [{ "name": "EMAIL" }],
-  "triggers": { "crons": ["17 3 * * *", "*/10 * * * *", "* * * * *"] },   // daily cleanup; every 10 min trending scores, today's picks and the runtime rollout; every minute playing now (src/rankings.ts lists them all)
+  "triggers": { "crons": ["* * * * *", "*/10 * * * *", "4,14,24,34,44,54 * * * *", "7,17,27,37,47,57 * * * *", "17 3 * * *"] },   // 5 staggered lanes: minute; Lane A money/outbox; Lane B AI triage/moderation; Lane C analytics/rankings; daily cleanup (src/rankings.ts lists them all)
   "rules": [{ "type": "Text", "globs": ["**/*.txt"], "fallthrough": true }],
   "observability": { "enabled": true },
   // Workers for Platforms (docs/workers-for-platforms.md): with DEPLOY_DRIVER "dispatch", games are user Workers in this

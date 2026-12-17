@@ -43,14 +43,15 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 // @ts-ignore plain JS module
 import { outboundDecision } from './runtime/outbound-worker.js';
 
-const DAILY_CRON = '17 3 * * *';   // must match the first cron in wrangler.jsonc
-const MINUTE_CRON = '* * * * *';
+import { runAiTriageQueues } from './ai-triage';
 import { handleMcp } from './mcp/server';
 import { listSelectableProjects, resolveAllowedProjects, type McpAuthProps, type SelectableProject } from './mcp/scope';
 import { THREE_VERSION } from './generated/runtime-source';
 import { getProject, getVersion } from './projects';
 import { admin } from './routes/admin';
-import { api, retryStripeEvents } from './routes/api';
+import { api, apiV1, retryStripeEvents, webhooks } from './routes/api';
+import { handleV1Error, v1EnvelopeMiddleware } from './routes/api/shared';
+import { toErrorEnvelope } from './contracts/errors';
 import { DEVICE_GRANT, deviceApi, deviceOAuth, type TokenExchange } from './routes/device';
 import { rt } from './routes/rt';
 import { social } from './routes/social';
@@ -66,16 +67,14 @@ import { GUIDES, adminRobotsTxt, creatorPage, creatorRobotsTxt, gamePage, homePa
 import { assistantApi } from './assistant';
 import { supportApi } from './support';
 import { resolveSiteOrigins, siteOfUrl, siteRedirectUrl, type Site, type SiteOrigins } from './sites';
-import { GENRES } from '../web/src/gamemeta';
+import { GENRES, OPERATOR, TAGS, normalizeStoredTags } from './contracts/game';
 import { embedHtml, embedLang, embedSize, oembed, shareDescription, slugFromUrl, type ShareGame } from './share';
 import { onlineNow } from './analytics';
-import { TAGS, normalizeStoredTags } from '../web/src/tags';
-import { OPERATOR } from '../web/src/operator';
 import { backfill, backfillIdentity } from './originality-check';
 import { backfillMature } from './mature';
-import { brandOrbGradient, TOKENS_CSS } from '../web/src/ui/tokens';
+import { brandOrbGradient, TOKENS_CSS } from './contracts/tokens';
 import { langTag, pageLang, TEXT } from './consent-text';
-import type { Lang } from '../web/src/i18n/langs';
+import type { Lang } from './contracts/langs';
 // @ts-ignore plain JS module
 import { handle as handleGame } from './runtime/game-worker.js';
 // @ts-ignore plain JS module
@@ -89,7 +88,7 @@ import { cleanupStmts as socialCleanupStmts } from './social-rules.js';
 
 import { recentStmt, refreshCatalog } from './catalog';
 import { giftCleanupStmts } from './gifts';
-import { ensurePicks, oldPicksStmt, runJob } from './rankings';
+import { CRON_AI, CRON_ANALYTICS, CRON_DAILY, CRON_MINUTE, CRON_MONEY, ensurePicks, oldPicksStmt, runJob } from './rankings';
 import { engagementClearStmt, engagementStmt, graduate, tuneStmts } from './store-quality';
 import { desktop } from './desktop';
 import { acpApi, acpCleanupStmts, acpMachine, acpRegistry, BRIDGE_FILE, retryAcpRevokes } from './acp';
@@ -109,11 +108,22 @@ type App = { Bindings: Env; Variables: AppVariables };
 const app = new Hono<App>();
 const originOf = (env: Env, req: Request) => resolveSiteOrigins(env, new URL(req.url)).play;
 
+const WEBHOOK_PATHS = new Set([
+  '/webhooks/stripe',
+  '/webhooks/wise',
+  '/webhooks/didit',
+  '/webhooks/taxbandits',
+  '/api/stripe/webhook',
+  '/api/wise/webhook',
+  '/api/didit/webhook',
+  '/api/taxbandits/webhook',
+]);
+
 // Machine endpoints that keep answering on the Worker's other hosts (workers.dev, www): game Workers deployed before a
 // domain move call back to the address they were deployed with, and agents keep their configured MCP URL. None of them
 // sets a cookie. Everything else (pages, cookie-session API) moves to its canonical site origin.
-const MACHINE_PATHS = /^\/(acp\/|api\/rt\/|api\/upload\/|api\/download\/|api\/stripe\/webhook$|api\/wise\/webhook$|api\/didit\/webhook$|api\/taxbandits\/webhook$|mcp(\/|$)|oauth\/(token|register|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
-const NON_PAGE_PATHS = /^\/(?:api\/|assets\/|fonts\/|icons\/|acp-icons\/|download\/|embed\/|oembed$|authorize$|favicon\.(?:svg|ico)$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
+const MACHINE_PATHS = /^\/(acp\/|webhooks\/|api\/(?:v1\/)?(?:rt|upload|download)\/|api\/(?:stripe|wise|didit|taxbandits)\/webhook$|mcp(\/|$)|oauth\/(token|register|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
+const NON_PAGE_PATHS = /^\/(?:api\/|webhooks\/|assets\/|fonts\/|icons\/|acp-icons\/|download\/|embed\/|oembed$|authorize$|favicon\.(?:svg|ico)$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
 export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN' | 'ADMIN_ORIGIN' | 'DEPLOY_DRIVER'>, url: URL, method = 'GET'): Response | null {
   if (MACHINE_PATHS.test(url.pathname)) return null;
   const origins = resolveSiteOrigins(env, url);
@@ -125,18 +135,20 @@ export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIG
 }
 
 app.onError((e, c) => {
+  const path = new URL(c.req.url).pathname;
+  if (path.startsWith('/api/v1/')) return handleV1Error(e, c);
   // key and params: which message this is and the values in it (src/error-catalog.js), so the web app can show it in
   // the reader's language; error stays the English text that agents and older pages read
   if (e instanceof AppError) return c.json({ error: e.message, code: e.code, hint: e.hint, ...((e as AppError & { fields?: unknown }).fields ? { fields: (e as AppError & { fields?: unknown }).fields } : {}), ...describeError(e.message) }, e.status as any);
   // A burst the database cannot take right now (D1 refuses work over a 10-second window): the page retries in a moment
   // (web/src/lib.tsx api), so a rush of players turns into a short wait instead of an error.
   if (/D1 DB is overloaded|D1_ERROR: .*(overloaded|Too many requests)/i.test(String((e as Error)?.message || ''))) {
-    console.warn('busy', c.req.method, new URL(c.req.url).pathname);
+    console.warn('busy', c.req.method, path);
     c.header('retry-after', '1');
     return c.json({ error: 'The platform is very busy right now. Try again in a moment.', code: 'busy', key: 'platform.busy', params: {} }, 503);
   }
   // the message first: Workers Logs keep an Error's stack but not always its message
-  console.error('unhandled', c.req.method, new URL(c.req.url).pathname, String((e as Error)?.message || e), (e as Error)?.stack);
+  console.error('unhandled', c.req.method, path, String((e as Error)?.message || e), (e as Error)?.stack);
   return c.json({ error: 'Something went wrong on our side.', code: 'internal', key: 'platform.internal', params: {} }, 500);
 });
 
@@ -162,32 +174,42 @@ app.use('*', async (c, next) => {
   }
 });
 
+// Cryptographically verified provider webhooks (no session cookies, exempted from CSRF).
+app.route('/webhooks', webhooks);
+
 // In-game runtime API and curl uploads: token-authenticated, cross-origin, no cookies involved.
 app.route('/api/rt', rt);
+app.route('/api/v1/rt', rt);
 app.route('/api/upload', upload);
+app.route('/api/v1/upload', upload);
 app.route('/api/download', download);   // pull_version's curl downloads of a version or the workspace
+app.route('/api/v1/download', download);
 
-const ADMIN_ALLOWED_API = /^\/api\/(?:admin(?:\/|$)|config$|me$|claim-admin$|media\/|account(?:\/|$)|clips\/[^/]+(?:\/hidden)?$|levels\/[^/]+(?:\/hidden)?$|auth\/(?:login(?:\/(?:verify|code))?|passkey\/(?:options|login)|logout|sessions\/end-others)$)/;
+const ADMIN_ALLOWED_API = /^\/api(?:\/v1)?\/(?:admin(?:\/|$)|config$|me$|claim-admin$|media\/|account(?:\/|$)|clips\/[^/]+(?:\/(?:hidden|view))?$|levels\/[^/]+(?:\/hidden)?$|auth\/(?:login(?:\/(?:verify|code))?|passkey\/(?:options|login)|logout|sessions\/end-others)$)/;
+const apiNotFound = (c: Context<App>, path: string) =>
+  path.startsWith('/api/v1/')
+    ? c.json(toErrorEnvelope(new AppError(404, 'Not found', 'not_found'), { catalog: { key: 'platform.not_found_api', params: {} } }).body, 404)
+    : c.json({ error: 'Not found', code: 'not_found', key: 'platform.not_found_api', params: {} }, 404);
 
 // Everything else under /api uses the session cookie. Mutations must come from our own pages.
 app.use('/api/*', async (c, next) => {
   const m = c.req.method, path = new URL(c.req.url).pathname;
   const site = c.get('site'), sites = c.get('sites');
   if (sites.split) {
-    if (site !== 'admin' && (path === '/api/admin' || path.startsWith('/api/admin/'))) {
-      return c.json({ error: 'Not found', code: 'not_found', key: 'platform.not_found_api', params: {} }, 404);
+    if (site !== 'admin' && (path === '/api/admin' || path.startsWith('/api/admin/') || path === '/api/v1/admin' || path.startsWith('/api/v1/admin/'))) {
+      return apiNotFound(c, path);
     }
     if (site === 'admin' && !ADMIN_ALLOWED_API.test(path)) {
-      return c.json({ error: 'Not found', code: 'not_found', key: 'platform.not_found_api', params: {} }, 404);
+      return apiNotFound(c, path);
     }
   }
-  const strictAdmin = site === 'admin' || path === '/api/admin' || path.startsWith('/api/admin/');
-  if (m !== 'GET' && m !== 'HEAD' && path !== '/api/stripe/webhook') {
+  const strictAdmin = site === 'admin' || path === '/api/admin' || path.startsWith('/api/admin/') || path === '/api/v1/admin' || path.startsWith('/api/v1/admin/');
+  if (m !== 'GET' && m !== 'HEAD' && !WEBHOOK_PATHS.has(path)) {
     const o = c.req.header('origin'), fetchSite = c.req.header('sec-fetch-site');
     if (strictAdmin) {
       if (o && o !== c.get('reqOrigin')) throw new AppError(403, 'Cross-site request refused.', 'csrf');
       if (fetchSite && fetchSite !== 'same-origin') throw new AppError(403, 'Cross-site request refused.', 'csrf');
-      if (!o && fetchSite !== 'same-origin' && (path.startsWith('/api/admin') || sessionToken(c.req.raw, site))) {
+      if (!o && fetchSite !== 'same-origin' && (path.startsWith('/api/admin') || path.startsWith('/api/v1/admin') || sessionToken(c.req.raw, site))) {
         throw new AppError(403, 'Cross-site request refused.', 'csrf');
       }
     } else {
@@ -199,21 +221,37 @@ app.use('/api/*', async (c, next) => {
   }
   // The creator assistant reads as the person (assistant/src/agent.ts): it may GET, and keep a drafted reply to a buyer,
   // never anything else. The header only ever narrows what a request may do.
-  if (c.req.header('x-hearthcade-assistant') && m !== 'GET' && m !== 'HEAD' && !(m === 'PUT' && /^\/api\/console\/purchase-help\/[A-Za-z0-9_-]+\/draft$/.test(path))) {
+  if (c.req.header('x-hearthcade-assistant') && m !== 'GET' && m !== 'HEAD' && !(m === 'PUT' && /^\/api(?:\/v1)?\/console\/purchase-help\/[A-Za-z0-9_-]+\/draft$/.test(path))) {
     throw new AppError(403, 'The assistant can only read, and draft replies for you to send.', 'assistant_read_only');
   }
   // The player assistant reads only the player's side: never the Creator Console, never a draft. Any value but
   // "creator" counts as the player assistant, so a missing role narrows, never widens.
-  if (c.req.header('x-hearthcade-assistant') && c.req.header('x-hearthcade-assistant') !== 'creator' && /^\/api\/(?:console|admin|acp|collab)(?:\/|$)/.test(path)) {
+  if (c.req.header('x-hearthcade-assistant') && c.req.header('x-hearthcade-assistant') !== 'creator' && /^\/api(?:\/v1)?\/(?:console|admin|acp|collab)(?:\/|$)/.test(path)) {
     throw new AppError(403, 'The player assistant cannot read that.', 'assistant_scope');
   }
   // A ticketed play-clock check-in (every 30 s per open game) needs no sign-in lookup: the route reads its ticket instead.
-  const ticketed = m === 'POST' && c.req.header(CLOCK_HEADER) && /^\/api\/plays\/[^/]+\/seen$/.test(path);
-  c.set('user', path === '/api/stripe/webhook' || ticketed ? null : await userFromRequest(c.env, c.req.raw, site));
+  const ticketed = m === 'POST' && c.req.header(CLOCK_HEADER) && /^\/api(?:\/v1)?\/plays\/[^/]+\/seen$/.test(path);
+  c.set('user', WEBHOOK_PATHS.has(path) || ticketed ? null : await userFromRequest(c.env, c.req.raw, site));
   await next();
 });
 // the project activity log: console changes by a project's owner or members (src/project-audit.ts)
 app.use('/api/*', auditRequest);
+app.use('/api/v1/*', v1EnvelopeMiddleware);
+
+// Versioned REST API v1 (enveloped JSON + OpenAPI 3.1)
+app.route('/api/v1/admin', admin);
+app.route('/api/v1/device', deviceApi);
+app.route('/api/v1/social', social);
+app.route('/api/v1/push', push);
+app.route('/api/v1/acp', acpApi);
+app.route('/api/v1/collab', collab);
+app.route('/api/v1/assistant', assistantApi);
+app.route('/api/v1/support', supportApi);
+app.route('/api/v1', follows);
+app.route('/api/v1', apiV1);
+app.all('/api/v1/*', (c) => apiNotFound(c, new URL(c.req.url).pathname));
+
+// Legacy /api/* surface preserved without envelope changes
 app.route('/api/admin', admin);
 app.route('/api/device', deviceApi);
 app.route('/api/social', social);
@@ -225,7 +263,7 @@ app.route('/api/support', supportApi);   // support requests: written on the sit
 app.route('/api', follows);   // creator profiles, following, the notification bell (src/routes/follows.ts)
 app.route('/api', api);
 app.route('/download/desktop', desktop);   // the desktop app's installers and updater manifest (src/desktop.ts)
-app.all('/api/*', (c) => c.json({ error: 'Not found', code: 'not_found', key: 'platform.not_found_api', params: {} }, 404));
+app.all('/api/*', (c) => apiNotFound(c, new URL(c.req.url).pathname));
 
 // Device sign-in for agents that cannot open a browser. Tokens come from the provider's own token endpoint.
 const exchange: TokenExchange = async (env, ctx, origin, form) => {
@@ -666,30 +704,119 @@ app.get('/robots.txt', (c) => {
 app.get('/sitemap.xml', async (c) => {
   const site = c.get('site'), sites = c.get('sites');
   if (site === 'admin') return c.text('Not found', 404);
-  const games = await liveGames(c.env, 20000), t = now();
-  if (site === 'creator') {
-    const entries: SitemapEntry[] = [
-      { path: '/creator-store', changefreq: 'daily', priority: 0.9 },
-      { path: '/docs', changefreq: 'weekly', priority: 0.9 },
-      ...games.filter((g) => g.open_implementation).map((g) => ({ path: `/creator-store/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at, changefreq: 'weekly' as const, priority: 0.6 })),
-      ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
-    ];
-    return c.body(sitemapXml(sites.creator, entries), 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+  const cache = (globalThis as any).caches?.default as Cache | undefined;
+  const cacheKey = new Request(new URL(c.req.url).toString(), { method: 'GET' });
+  const hit = cache && (await cache.match(cacheKey).catch(() => undefined));
+  if (hit) return hit;
+
+  const baseOrigin = site === 'creator' ? sites.creator : sites.play;
+  const t = now();
+  const enc = new TextEncoder();
+  const seen = new Set<string>();
+  const xmlText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const formatEntry = (e: SitemapEntry): string => {
+    if (isPrivatePath(e.path) || seen.has(e.path)) return '';
+    seen.add(e.path);
+    const mod = e.lastmod ? `<lastmod>${new Date(e.lastmod).toISOString().slice(0, 10)}</lastmod>` : '';
+    const freq = e.changefreq ? `<changefreq>${e.changefreq}</changefreq>` : '';
+    const prio = e.priority != null ? `<priority>${e.priority.toFixed(1)}</priority>` : '';
+    return `<url><loc>${xmlText(baseOrigin + e.path)}</loc>${mod}${freq}${prio}</url>\n`;
+  };
+  const formatBatch = (list: SitemapEntry[]) => list.map(formatEntry).join('');
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      try {
+        controller.enqueue(enc.encode('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'));
+        if (site === 'creator') {
+          controller.enqueue(enc.encode(formatBatch([
+            { path: '/creator-store', changefreq: 'daily', priority: 0.9 },
+            { path: '/docs', changefreq: 'weekly', priority: 0.9 },
+            ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
+          ])));
+          for (let offset = 0; offset < 20_000; offset += 1000) {
+            const batch = await c.env.DB.prepare("SELECT slug, updated_at FROM projects WHERE status = 'live' AND open_implementation = 1 ORDER BY plays DESC, id ASC LIMIT 1000 OFFSET ?")
+              .bind(offset)
+              .all<{ slug: string; updated_at: number | null }>();
+            if (!batch.results.length) break;
+            controller.enqueue(enc.encode(formatBatch(batch.results.map((g) => ({
+              path: `/creator-store/${encodeURIComponent(g.slug)}`,
+              lastmod: g.updated_at,
+              changefreq: 'weekly' as const,
+              priority: 0.6,
+            })))));
+            if (batch.results.length < 1000) break;
+          }
+        } else {
+          controller.enqueue(enc.encode(formatBatch([
+            { path: '/', changefreq: 'daily', priority: 1 },
+            { path: '/browse', changefreq: 'daily', priority: 0.8 },
+            { path: '/categories', changefreq: 'weekly', priority: 0.7 },
+            { path: '/download', changefreq: 'monthly', priority: 0.6 },
+            ...(sites.split ? [] : [
+              { path: '/create', changefreq: 'weekly' as const, priority: 0.9 },
+              { path: '/docs', changefreq: 'weekly' as const, priority: 0.9 },
+              { path: '/creator-store', changefreq: 'daily' as const, priority: 0.7 },
+            ]),
+            ...[...GENRES, ...TAGS].map((tag) => ({ path: `/c/${encodeURIComponent(tag)}`, changefreq: 'weekly' as const, priority: 0.5 })),
+            ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
+            { path: '/llms.txt', lastmod: t, priority: 0.6 },
+            { path: '/llms-full.txt', lastmod: t, priority: 0.4 },
+            { path: '/support', changefreq: 'monthly' as const, priority: 0.3 },
+            ...['terms', 'purchases', 'refunds', 'content', 'creators', 'payouts', 'privacy', 'cookies', 'copyright'].map((d) => ({
+              path: `/legal/${d}`,
+              changefreq: 'monthly' as const,
+              priority: 0.2,
+            })),
+          ])));
+          for (let offset = 0; offset < 20_000; offset += 1000) {
+            const batch = await c.env.DB.prepare("SELECT slug, updated_at, published_at, open_implementation FROM projects WHERE status = 'live' ORDER BY plays DESC, id ASC LIMIT 1000 OFFSET ?")
+              .bind(offset)
+              .all<{ slug: string; updated_at: number | null; published_at: number | null; open_implementation: number }>();
+            if (!batch.results.length) break;
+            const entries: SitemapEntry[] = [];
+            for (const g of batch.results) {
+              entries.push({ path: `/g/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at || g.published_at, changefreq: 'weekly', priority: 0.8 });
+              if (!sites.split && g.open_implementation) {
+                entries.push({ path: `/creator-store/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at, changefreq: 'weekly', priority: 0.5 });
+              }
+            }
+            controller.enqueue(enc.encode(formatBatch(entries)));
+            if (batch.results.length < 1000) break;
+          }
+          for (let offset = 0; offset < 20_000; offset += 1000) {
+            const creators = await c.env.DB.prepare("SELECT DISTINCT owner_id AS id FROM projects WHERE status = 'live' AND hidden_at IS NULL ORDER BY owner_id ASC LIMIT 1000 OFFSET ?")
+              .bind(offset)
+              .all<{ id: string }>()
+              .catch(() => ({ results: [] as { id: string }[] }));
+            if (!creators.results.length) break;
+            controller.enqueue(enc.encode(formatBatch(creators.results.map((cr) => ({
+              path: `/creator/${encodeURIComponent(cr.id)}`,
+              changefreq: 'weekly' as const,
+              priority: 0.5,
+            })))));
+            if (creators.results.length < 1000) break;
+          }
+        }
+        controller.enqueue(enc.encode('</urlset>\n'));
+        controller.close();
+      } catch (err) {
+        controller.error(err);
+      }
+    },
+  });
+
+  const headers = { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' };
+  if (cache) {
+    const [s1, s2] = stream.tee();
+    try {
+      c.executionCtx.waitUntil(cache.put(cacheKey, new Response(s2, { status: 200, headers })).catch(() => {}));
+    } catch {
+      void s2.cancel().catch(() => {});
+    }
+    return new Response(s1, { status: 200, headers });
   }
-  const entries: SitemapEntry[] = [
-    { path: '/', changefreq: 'daily', priority: 1 }, { path: '/browse', changefreq: 'daily', priority: 0.8 }, { path: '/categories', changefreq: 'weekly', priority: 0.7 },
-    { path: '/download', changefreq: 'monthly', priority: 0.6 },
-    ...(sites.split ? [] : [{ path: '/create', changefreq: 'weekly' as const, priority: 0.9 }, { path: '/docs', changefreq: 'weekly' as const, priority: 0.9 }, { path: '/creator-store', changefreq: 'daily' as const, priority: 0.7 }]),
-    ...games.map((g) => ({ path: `/g/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at || g.published_at, changefreq: 'weekly' as const, priority: 0.8 })),
-    ...(await creatorPaths(c.env)).map((id) => ({ path: `/creator/${encodeURIComponent(id)}`, changefreq: 'weekly' as const, priority: 0.5 })),
-    ...(sites.split ? [] : games.filter((g) => g.open_implementation).map((g) => ({ path: `/creator-store/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at, changefreq: 'weekly' as const, priority: 0.5 }))),
-    ...[...GENRES, ...TAGS].map((tag) => ({ path: `/c/${encodeURIComponent(tag)}`, changefreq: 'weekly' as const, priority: 0.5 })),
-    ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
-    { path: '/llms.txt', lastmod: t, priority: 0.6 }, { path: '/llms-full.txt', lastmod: t, priority: 0.4 },
-    { path: '/support', changefreq: 'monthly' as const, priority: 0.3 },
-    ...['terms', 'purchases', 'refunds', 'content', 'creators', 'payouts', 'privacy', 'cookies', 'copyright'].map((d) => ({ path: `/legal/${d}`, changefreq: 'monthly' as const, priority: 0.2 })),
-  ];
-  return c.body(sitemapXml(sites.play, entries), 200, { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+  return new Response(stream, { status: 200, headers });
 });
 async function llmsBody(c: { env: Env; get: { (k: 'origin'): string; (k: 'sites'): SiteOrigins } }) {
   const s = await getSettings(c.env), games = await liveGames(c.env, 200), sites = c.get('sites');
@@ -981,6 +1108,122 @@ export class GameOutbound extends WorkerEntrypoint<Env, OutboundParams> {
   }
 }
 
+/** Positive event.cron dispatcher across the 5 staggered lanes (wrangler.jsonc, src/rankings.ts). */
+export async function dispatchScheduledCron(cron: string, env: Env): Promise<void> {
+  const job = (name: string, fn: () => Promise<unknown>) => runJob(env, name, fn);
+  switch (cron) {
+    case CRON_MINUTE: {
+      // * * * * * — fast 1-minute lane (sequential/lightweight)
+      await job('playing', () => refreshCatalog(env, false));
+      await job('pipeline reconcile', () => reconcilePipelineJobs(env, env.PUBLIC_ORIGIN || 'https://hearthcade.com'));
+      await job('workbench revokes', () => retryAcpRevokes(env));
+      await job('jam translations', () => jamTranslateDue(env.DB, (system: string, data: string, check: (text: string) => unknown) => writeChecked(env, 'event_translate', system, data, check)));
+      break;
+    }
+    case CRON_MONEY: {
+      // */10 * * * * — Lane A: Money & Outbox STRICTLY SERIALIZED
+      await job('stripe events', () => retryStripeEvents(env));
+      await job('cash in transit', () => reconcileCash(env));
+      await job('processing fees', () => fillProcessingFees(env));
+      await job('payment fees', () => fillPaymentFees(env));
+      await job('refund exchange', () => fillRefundFx(env));
+      await job('takedown holds', () => finishTakedownHolds(env));
+      await job('removal refunds', () => removalRefunds(env));
+      await job('refund notices', () => refundNoticesDue(env));
+      if (env.WISE_API_BASE) await job('payouts', async () => runPayouts(env, await getSettings(env)));
+      if (env.WISE_API_BASE) await job('change recipients', () => retireChangeRecipients(env));
+      await job('commission change', () => applyCommissionChange(env));
+      await job('email outbox', () => drainOutbox(env));
+      await job('push outbox', () => drainPushOutbox(env));
+      break;
+    }
+    case CRON_AI: {
+      // 4,14,24,34,44,54 * * * * — Lane B: AI Triage & Moderation Queues
+      await job('risk model', async () => runRiskQueue(env, await getSettings(env)));
+      await job('sale risk retry', () => retrySaleRisk(env));
+      await job('identity checks', () => refreshStale(env));
+      // jams: lock entries & revoke unused passes at close, advance auditing/auto-freeze, fulfill awards & expire promos/holds, then send phase notices
+      await job('jams', async () => {
+        const errs: string[] = [];
+        try { await runJamJudgeTick(env); } catch (e) { errs.push(`judge: ${(e as Error).message}`); }
+        try { await runJamAwardsTick(env); } catch (e) { errs.push(`awards: ${(e as Error).message}`); }
+        try { await jamNotices(env.DB); } catch (e) { errs.push(`notices: ${(e as Error).message}`); }
+        if (errs.length) throw new Error(errs.join('; '));
+      });
+      await job('copyright restores', () => restoreDue(env));
+      await job('blocklist retries', () => drainBlocklistRetries(env));
+      await job('sanctions bootstrap', () => bootstrapSanctions(env));
+      await job('ai triage', () => runAiTriageQueues(env));
+      break;
+    }
+    case CRON_ANALYTICS: {
+      // 7,17,27,37,47,57 * * * * — Lane C: Analytics, Rankings & Housekeeping
+      await job('engagement', async () => { const t = now(); await env.DB.batch([engagementStmt(env.DB, t), engagementClearStmt(env.DB, t)]); await env.DB.batch(tuneStmts(env.DB)); await graduate(env, await getSettings(env)); });
+      await job('trending', async () => { await env.DB.batch([recentStmt(env.DB)]); });
+      await job('picks', () => ensurePicks(env));
+      await job('challenges', async () => { await ensureWeeklyChallenge(env.DB); await ensureDailyChallenge(env.DB); });
+      await job('rollout', () => rolloutRuntime(env));
+      await job('mature', () => backfillMature(env, 20));
+      await job('debug sessions', () => reapDebugSessions(env));
+      await job('identity index', () => backfillIdentity(env, 10));
+      break;
+    }
+    case CRON_DAILY: {
+      // 17 3 * * * — Daily Lane: deterministic sequential execution
+      const t = now();
+      await job('cleanup', () => eachStmt([
+        env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM uploads WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM downloads WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM device_codes WHERE expires_at < ?').bind(t - 86400000),
+        ...acpCleanupStmts(env, t),
+        env.DB.prepare('DELETE FROM rate_limits WHERE reset_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM mcp_reads WHERE at < ?').bind(t - 86400_000),
+        env.DB.prepare('DELETE FROM login_challenges WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM signup_links WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM sign_in_handoffs WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM coupon_holds WHERE expires_at < ?').bind(t),
+        env.DB.prepare('DELETE FROM promo_holds WHERE expires_at < ?').bind(t),
+        // which creator's Stripe account a Checkout Session ran on: only needed until it is paid or expires
+        env.DB.prepare('DELETE FROM checkout_sessions WHERE created_at < ?').bind(t - 30 * 86400000),
+        env.DB.prepare("DELETE FROM plays WHERE kind = 'verify' AND started_at < ?").bind(t - 7 * 86400000),
+        // preview test bots (src/bots.ts): a fleet removes its bots' sessions when it stops; these catch one that never did
+        env.DB.prepare("DELETE FROM plays WHERE kind = 'bot' AND started_at < ?").bind(t - 86400000),
+        env.DB.prepare("UPDATE bot_fleets SET ended_at = ends_at, summary = COALESCE(summary, '{\"why\":\"closed by the daily cleanup\"}') WHERE ended_at IS NULL AND ends_at < ?").bind(t - 3600000),
+        env.DB.prepare('DELETE FROM bot_fleets WHERE started_at < ?').bind(t - 90 * 86400000),
+        env.DB.prepare('DELETE FROM ai_usage WHERE day < ?').bind(dayOf(t - 60 * 86400000)),
+        env.DB.prepare('DELETE FROM dup_judgments WHERE created_at < ?').bind(t - 30 * 86400000),
+        // the AI layer's call log (src/ai.ts): a month is enough to compare models and costs
+        env.DB.prepare('DELETE FROM ai_calls WHERE at < ?').bind(t - 30 * 86400000),
+        // kept review translations (src/review-translate.ts): one asked for again after this is simply made again
+        env.DB.prepare('DELETE FROM review_translations WHERE created_at < ?').bind(t - 90 * 86400000),
+        env.DB.prepare('DELETE FROM matches WHERE created_at < ?').bind(t - 30 * 86400000),   // ratings stay; the match log is a month
+        oldSeatsStmt(env.DB, t - 86400000),   // a match lasts an hour: older seats lead nowhere
+        oldPicksStmt(env.DB, t),
+        ...verifierCleanupStmts(env.DB, t - 86400000),
+        ...claimedGuestCleanupStmts(env.DB, t - 30 * 86400000),
+        ...idleGuestCleanupStmts(env.DB, t - 180 * 86400000),   // guests who never came back keep nothing forever
+      ]));
+      await job('fingerprints', () => backfill(env, 20));
+      await job('idle previews', () => retireIdlePreviews(env));
+      await job('old versions', () => purgeOldVersions(env));
+      await job('removed game data', () => purgeRemovedGameData(env));
+      await job('old feedback', () => purgeOldFeedback(env));
+      await job('old chat', async () => eachStmt(socialCleanupStmts(env.DB, t, Math.max(7, Number((await getSettings(env)).dm_keep_days) || 365))));
+      await job('risk daily', async () => dailyRisk(env, await getSettings(env)));
+      await job('gift requests', () => eachStmt(giftCleanupStmts(env, t)));
+      await job('sanctions list', () => refreshSanctions(env));
+      await job('final settlements', () => settlementRounds(env));
+      await job('trials', () => env.DB.prepare('DELETE FROM trial_launches WHERE started_at < ? AND trial_until < ?').bind(t - 7 * 86400000, t).run());
+      break;
+    }
+    default:
+      console.warn('unknown cron trigger', cron);
+  }
+}
+
 const handler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (!env.SESSION_SECRET) return new Response('Server is missing the SESSION_SECRET secret.', { status: 500 });
@@ -992,7 +1235,8 @@ const handler = {
     // (their per-script route is more specific than the wildcard).
     const gh = gameHostName(env);
     // plugins' own pages run in a frame of their own on the game site (src/plugin-ui.ts): never a game, never the platform
-    const uiAncestors = () => [env.PUBLIC_ORIGIN || origin, env.CREATOR_ORIGIN || '', origin];
+    const uiSites = resolveSiteOrigins(env, url);
+    const uiAncestors = () => Array.from(new Set([env.CREATOR_ORIGIN ? env.CREATOR_ORIGIN.replace(/\/+$/, '') : uiSites.creator].filter(Boolean)));
     if (gh && hostKind(env) !== 'local' && url.host.toLowerCase() === `${PLUGIN_UI_LABEL}.${gh}`) {
       return url.pathname === PLUGIN_UI_PATH && request.method === 'GET' ? pluginUiFrame(uiAncestors(), connectOrigins(url.searchParams.get('c'))) : new Response('Not found', { status: 404, headers: { 'x-robots-tag': 'noindex, nofollow' } });
     }
@@ -1049,130 +1293,9 @@ const handler = {
     return isolated(unlisted(url.pathname, res));
   },
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    // Everything the store keeps in order runs from here, so no admin has to look after it (src/rankings.ts lists it);
+    // Everything the store keeps in order runs in staggered serialized lanes (src/rankings.ts lists them);
     // each job records its last run for the admin overview.
-    const job = (name: string, fn: () => Promise<unknown>) => ctx.waitUntil(runJob(env, name, fn));
-    // every minute: who is playing what, plus stuck/orphaned pipeline jobs reconciliation
-    job('playing', () => refreshCatalog(env, false));
-    job('pipeline reconcile', () => reconcilePipelineJobs(env, env.PUBLIC_ORIGIN || 'https://hearthcade.com'));
-    // every minute too: Workbench agents' access that failed to end when their run stopped or their machine was disconnected (src/acp.ts)
-    job('workbench revokes', () => retryAcpRevokes(env));
-    // every minute too: event translations that failed or were cut off, tried again at most 3 times (src/jam-i18n.js)
-    job('jam translations', () => jamTranslateDue(env.DB, (system: string, data: string, check: (text: string) => unknown) => writeChecked(env, 'event_translate', system, data, check)));
-    if (event.cron === MINUTE_CRON) return;
-    // queued transactional/bulk emails and chunked push notification fanout (src/mail.ts, src/social.ts)
-    job('email outbox', () => drainOutbox(env));
-    job('push outbox', () => drainPushOutbox(env));
-    // every 10 minutes: how players stick with each game and New shelf graduation (src/store-quality.ts), then trending
-    // scores (which weigh that engagement), then today's picks (chosen at the first run of each UTC day, from those scores)
-    job('trending', async () => {
-      await runJob(env, 'engagement', async () => { const t = now(); await env.DB.batch([engagementStmt(env.DB, t), engagementClearStmt(env.DB, t)]); await env.DB.batch(tuneStmts(env.DB)); await graduate(env, await getSettings(env)); });
-      await env.DB.batch([recentStmt(env.DB)]); await runJob(env, 'picks', () => ensurePicks(env));
-      await runJob(env, 'challenges', async () => { await ensureWeeklyChallenge(env.DB); await ensureDailyChallenge(env.DB); });
-    });
-    // jams: lock entries & revoke unused passes at close, advance auditing/auto-freeze, fulfill awards & expire promos/holds, then send phase notices
-    job('jams', async () => {
-      await runJob(env, 'jam judge', () => runJamJudgeTick(env));
-      await runJob(env, 'jam awards', () => runJamAwardsTick(env));
-      return jamNotices(env.DB);
-    });
-    // games a copyright notice disabled come back 10 business days after an accepted counter-notice (src/copyright.ts)
-    job('copyright restores', () => restoreDue(env));
-    // buyers of games the platform removed get their money back, a few at a time (src/refunds.ts, audit H6)
-    // a violation takedown whose hold of the game's earnings did not finish (src/risk-admin.ts)
-    job('takedown holds', () => finishTakedownHolds(env));
-    job('removal refunds', () => removalRefunds(env));
-    // refund outcomes whose mails a stopped Worker never sent: each request is mailed once (src/refunds.ts)
-    job('refund notices', () => refundNoticesDue(env));
-    // Stripe events stored but not processed (a failure, or a Worker stopped after answering): retried, one at a time
-    job('stripe events', () => retryStripeEvents(env));
-    // Stripe payouts that have not reached the Wise balance a few days after their arrival date are sent to an admin (src/cash.ts)
-    job('cash in transit', () => reconcileCash(env));
-    // Stripe's processing fee on GBP sales, recorded as a platform expense (src/payouts.ts)
-    job('processing fees', () => fillProcessingFees(env));
-    job('payment fees', () => fillPaymentFees(env));
-    // the creator risk model: creators queued by sales, payments, disputes and payout changes are evaluated one at a time (src/risk.ts)
-    job('risk model', async () => runRiskQueue(env, await getSettings(env)));
-    // sales whose own risk check failed (an outage) are checked again, so their earnings are not held for good (src/earnings.ts)
-    job('sale risk retry', () => retrySaleRisk(env));
-    // the exchange difference on refunds paid in the buyer's own currency, booked as a platform expense (src/refunds.ts)
-    job('refund exchange', () => fillRefundFx(env));
-    // identity checks with no outcome for 15 minutes: their decision is read from Didit, a few a run (src/identity.ts)
-    job('identity checks', () => refreshStale(env));
-    job('blocklist retries', () => drainBlocklistRetries(env));
-    // authorised creator withdrawals: funded from the Wise GBP balance and followed until sent or returned
-    if (env.WISE_API_BASE) job('payouts', async () => runPayouts(env, await getSettings(env)));
-    // recipients created for team members' account changes that were rejected or lapsed, whose deactivation is still owed
-    if (env.WISE_API_BASE) job('change recipients', () => retireChangeRecipients(env));
-    // US sanctions lists (src/sanctions.ts): until a first copy is stored, one try an hour; then the daily refresh below
-    job('sanctions bootstrap', () => bootstrapSanctions(env));
-    // a scheduled commission change becomes the current rate once its date has come (orders lock their own rate)
-    job('commission change', () => applyCommissionChange(env));
-    // bring game Workers deployed with an older runtime up to this build's (a no-op once all are current)
-    job('rollout', () => rolloutRuntime(env));
-    // live games published before adult games were labelled get their age rating on the project (a no-op once all have one)
-    job('mature', () => backfillMature(env, 20));
-    // debug browsers past their lifetime are closed (src/debug.ts)
-    job('debug sessions', () => reapDebugSessions(env));
-    // live games published before the identity index get their keys (a no-op once all have them; src/originality-check.ts)
-    job('identity index', () => backfillIdentity(env, 10));
-    if (event.cron !== DAILY_CRON) return;
-    const t = now();
-    // Each statement runs on its own: they are independent, and one that runs out of time on a big table must not roll
-    // back the others (a single batch is one transaction), or nothing would ever be cleaned up again.
-    job('cleanup', () => eachStmt([
-      env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM uploads WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM downloads WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM device_codes WHERE expires_at < ?').bind(t - 86400000),
-      ...acpCleanupStmts(env, t),
-      env.DB.prepare('DELETE FROM rate_limits WHERE reset_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM mcp_reads WHERE at < ?').bind(t - 86400_000),
-      env.DB.prepare('DELETE FROM login_challenges WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM signup_links WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM sign_in_handoffs WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM coupon_holds WHERE expires_at < ?').bind(t),
-      env.DB.prepare('DELETE FROM promo_holds WHERE expires_at < ?').bind(t),
-      // which creator's Stripe account a Checkout Session ran on: only needed until it is paid or expires
-      env.DB.prepare('DELETE FROM checkout_sessions WHERE created_at < ?').bind(t - 30 * 86400000),
-      env.DB.prepare("DELETE FROM plays WHERE kind = 'verify' AND started_at < ?").bind(t - 7 * 86400000),
-      // preview test bots (src/bots.ts): a fleet removes its bots' sessions when it stops; these catch one that never did
-      env.DB.prepare("DELETE FROM plays WHERE kind = 'bot' AND started_at < ?").bind(t - 86400000),
-      env.DB.prepare("UPDATE bot_fleets SET ended_at = ends_at, summary = COALESCE(summary, '{\"why\":\"closed by the daily cleanup\"}') WHERE ended_at IS NULL AND ends_at < ?").bind(t - 3600000),
-      env.DB.prepare('DELETE FROM bot_fleets WHERE started_at < ?').bind(t - 90 * 86400000),
-      env.DB.prepare('DELETE FROM ai_usage WHERE day < ?').bind(dayOf(t - 60 * 86400000)),
-      env.DB.prepare('DELETE FROM dup_judgments WHERE created_at < ?').bind(t - 30 * 86400000),
-      // the AI layer's call log (src/ai.ts): a month is enough to compare models and costs
-      env.DB.prepare('DELETE FROM ai_calls WHERE at < ?').bind(t - 30 * 86400000),
-      // kept review translations (src/review-translate.ts): one asked for again after this is simply made again
-      env.DB.prepare('DELETE FROM review_translations WHERE created_at < ?').bind(t - 90 * 86400000),
-      env.DB.prepare('DELETE FROM matches WHERE created_at < ?').bind(t - 30 * 86400000),   // ratings stay; the match log is a month
-      oldSeatsStmt(env.DB, t - 86400000),   // a match lasts an hour: older seats lead nowhere
-      oldPicksStmt(env.DB, t),
-      ...verifierCleanupStmts(env.DB, t - 86400000),
-      ...claimedGuestCleanupStmts(env.DB, t - 30 * 86400000),
-      ...idleGuestCleanupStmts(env.DB, t - 180 * 86400000),   // guests who never came back keep nothing forever
-    ]));
-    // games published before the duplication check existed get their fingerprints a few at a time
-    job('fingerprints', () => backfill(env, 20));
-    // hosting within its limits: idle preview Workers and old versions' files; removed games' player data (src/cleanup.ts)
-    job('idle previews', () => retireIdlePreviews(env));
-    job('old versions', () => purgeOldVersions(env));
-    job('removed game data', () => purgeRemovedGameData(env));
-    job('old feedback', () => purgeOldFeedback(env));
-    // chat older than the setting, answered invites after a week, seen notifications after 90 days (src/social-rules.js)
-    job('old chat', async () => eachStmt(socialCleanupStmts(env.DB, t, Math.max(7, Number((await getSettings(env)).dm_keep_days) || 365))));
-    // the risk model's daily pass: the platform ghost-buyer share, creators whose sales reach the ghost decision, expiry (src/risk.ts)
-    job('risk daily', async () => dailyRisk(env, await getSettings(env)));
-    // gift requests that lapsed are closed; answered ones go after a year (src/gifts.ts)
-    job('gift requests', () => eachStmt(giftCleanupStmts(env, t)));
-    // OFAC's SDN and consolidated lists: downloaded daily, stored when they changed, every creator screened again (src/sanctions.ts)
-    job('sanctions list', () => refreshSanctions(env));
-    job('final settlements', () => settlementRounds(env));
-    // expired trial launch bindings older than 7 days (src/trials.ts)
-    job('trials', () => env.DB.prepare('DELETE FROM trial_launches WHERE started_at < ? AND trial_until < ?').bind(t - 7 * 86400000, t).run());
+    ctx.waitUntil(dispatchScheduledCron(event.cron, env));
   },
 } satisfies ExportedHandler<Env>;
 export default handler;

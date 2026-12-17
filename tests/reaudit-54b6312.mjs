@@ -8,6 +8,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 import { createHash } from 'node:crypto';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}');
 register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
@@ -111,22 +112,22 @@ test('R04: dismissing reports never lifts a hiding for a confirmed finding or a 
   assert.match(src, /hidden_reason = 'risk_sanctions' WHERE owner_id = \? AND \(hidden_at IS NULL OR hidden_reason IN/);
 });
 
-test('R04/E07: a payee the review turned down cannot set a price or sell; a review still pending is the owner\'s launch decision', async () => {
+test('R04/E07: selling needs no payout profile or tax approval; confirmed sanctions and L4 findings still bar setting prices and selling', async () => {
   const env = world();
-  await assert.rejects(requireSeller(env, 'u_maker'), (e) => e.code === 'seller_setup_required');
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, tax_form_ref, currency, eligibility, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'GB', 'W-8BEN', 'tf_1', 'GBP', 'pending', 1, 1)");
   await requireSeller(env, 'u_maker');
-  env.DB.sql.exec("UPDATE payout_profiles SET eligibility = 'rejected'");
-  await assert.rejects(requireSeller(env, 'u_maker'), (e) => e.code === 'seller_ineligible');
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
-  assert.match(api, /payout_profiles pp WHERE pp\.user_id = u\.id AND COALESCE\(pp\.eligibility, ''\) != 'rejected'(?: AND COALESCE\(pp\.sanctions_status, ''\) != 'blocked')?\) AS payout_ready/);
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, tax_form_ref, currency, eligibility, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'GB', 'W-8BEN', 'tf_1', 'GBP', 'rejected', 1, 1)");
+  await requireSeller(env, 'u_maker');
+  env.DB.sql.exec("UPDATE payout_profiles SET sanctions_status = 'blocked' WHERE user_id = 'u_maker'");
+  await assert.rejects(requireSeller(env, 'u_maker'), (e) => e.code === 'seller_barred');
+  const api = readApiSources();
+  assert.match(api, /payout_profiles pp WHERE pp\.user_id = u\.id AND pp\.sanctions_status = 'blocked'\) AS sanctions_blocked/);
 });
 
 // ---- daily payment check (baseline 63dac673), low items --------------------------------------------------------------
 
 const E = await import('../src/earnings.ts');
 const RA = await import('../src/risk-admin.ts');
-const apiSrc = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+const apiSrc = readApiSources();
 
 test('daily check: a fraud refund Stripe refuses takes the fraud mark off again', async () => {
   const env = { ...world(), STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.invalid' };
@@ -159,7 +160,7 @@ test('daily check: the blocked-country refund reads the whole and what was refun
 });
 
 test('daily check: the Wise webhook ignores test notifications and events of another profile', () => {
-  const fn = apiSrc.slice(apiSrc.indexOf("api.post('/wise/webhook'"), apiSrc.indexOf("api.post('/wise/webhook'") + 3000);
+  const fn = apiSrc.slice(apiSrc.indexOf('async function handleWiseWebhook('), apiSrc.indexOf('async function handleWiseWebhook(') + 3000);
   assert.match(fn, /x-test-notification/);
   assert.match(fn, /WISE_PROFILE_ID && profile != null && String\(profile\) !== String\(c\.env\.WISE_PROFILE_ID\)/);
   assert.ok(fn.indexOf('x-test-notification') < fn.indexOf("'balances#update'"), 'checked before any event is acted on');

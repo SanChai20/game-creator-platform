@@ -6,7 +6,7 @@ This page is written for people and for language models: it states what the plat
 
 ## In one paragraph
 
-A creator connects their AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode or any client that speaks the Model Context Protocol) to HearthCade's MCP server. The agent uploads the game's files, deploys a preview, and the platform plays every version in a real browser to check that it starts, keeps rendering and survives input. A version that passes can be published to the store, free or for a price, in six languages. Players sign in, play, rate, review and buy games. Hosting, saves, leaderboards, multiplayer and checkout are the platform's job; a creator who sells adds their payout details and earns a share of each sale.
+A creator connects their AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode or any client that speaks the Model Context Protocol) to HearthCade's MCP server. The agent uploads the game's files, deploys a preview, and the platform plays every version in a real browser to check that it starts, keeps rendering and survives input. A version that passes can be published to the store, free or for a price, in six languages. Players sign in, play, rate, review and buy games. Hosting, saves, leaderboards, multiplayer and checkout are the platform's job; a creator who sells earns a share of each sale automatically and adds their payout details when ready to withdraw.
 
 ## Who it is for
 
@@ -28,8 +28,10 @@ A creator connects their AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, 
 ## What it costs
 
 - Playing free games costs nothing. Paid games cost what their creator sets.
-- Publishing needs a creator license: a one-time payment for a year, or a one-time payment for life (prices are on {{ORIGIN}}/license). Previews and verification are free.
-- On each sale the platform keeps a percentage (10% by default, 5% for a game that shares its build skill for free); the rest goes to the creator.
+- Creating and publishing free games, sharing free build skills, participating in Game Jams with free games, and using the Creator Console, Workbench, MCP, previews and verification are free for every active account — no creator license required.
+- A creator license (a one-time payment for a year, or a one-time payment for life; prices are on {{ORIGIN}}/license) is needed to sell paid games (setting a price, publishing, updating, rolling back or restoring paid games, and running sales, free trials, discount codes, keys or bundles), sell paid build skills in the Creator Store, use the Creator AI Assistant, access earnings and payouts, invite team members, and host Game Jams or festivals. If a time-limited license ends, live games stay live, free games and the Workbench keep working, and creators with existing earnings or payout history keep access to view and withdraw what they already earned.
+- Game Jam entries must be free games and must stay free until voting ends; after voting ends, a creator with an active creator license may set a paid price (existing players keep it free). Store showcase festivals accept both free and paid games.
+- On each sale the platform keeps one commission (15% by default, 8% for a game that shares its build skill for free, and 15% on paid build skills), which already includes payment and payout fees; the rest goes to the creator.
 
 ## What it is not
 

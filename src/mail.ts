@@ -8,7 +8,7 @@ import { getSettings } from './settings';
 import { resolveSiteOrigins } from './sites';
 import { hmacHex, now, parseJson, rid } from './util';
 import { money } from './money';
-import { OPERATOR } from '../web/src/operator';
+import { OPERATOR } from './contracts/game';
 
 export interface Mail { to: string; subject: string; text: string; html: string; replyTo?: string; headers?: Record<string, string> }
 export type MailPriority = 'auth' | 'security' | 'txn' | 'admin' | 'bulk';

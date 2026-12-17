@@ -6,14 +6,15 @@ import { Badge, Button, EmptyState, Icon, ListPager, Modal, Segmented, StatusBad
 import { Sk, Skeleton, SkT } from '../ui/skeleton';
 import { RefundBox, TIMELINE, policyLine, type RefundState } from '../refund-ui';
 import { ChatDialog } from '../purchase-help-ui';
+import { DEFAULT_REFUND_MAX_PLAY_MINUTES, DEFAULT_REFUND_WINDOW_HOURS, REFUND_SETTLEMENT_WAIT_DAYS, type PurchaseFilterStatus } from '../../../src/contracts/commerce.ts';
 
 const PER = 20;
 
-interface Purchase { id: string; item: 'game' | 'skill'; title: string; slug: string; price_cents: number; status: string; gift: boolean; gifted_by?: { id: string; name: string } | null; gifted_to?: { id: string; name: string } | null; takedown_refund?: boolean; created_at: number; refunded_at: number | null; refund: RefundState | null; help?: { id: string; status: 'open' | 'escalated' | 'resolved'; last_from: string } | null }
+interface Purchase { id: string; item: 'game' | 'skill'; title: string; slug: string; price_cents: number; status: string; gift: boolean; gifted_by?: { id: string; name: string } | null; gifted_to?: { id: string; name: string } | null; takedown_refund?: boolean; created_at: number; refunded_at: number | null; refund_timeline_active?: boolean; refund: RefundState | null; help?: { id: string; status: 'open' | 'escalated' | 'resolved'; last_from: string } | null }
 interface Data { purchases: Purchase[]; total: number; page: number; per_page: number; pages: number; policy: { window_hours: number; max_play_minutes: number } }
 
 const PolicyRest = () => <>{t('Build skills are non-refundable.', '构建技能不可退款。')} {t('Gifts are non-refundable.', '赠送的游戏不可退款。')} <Link className="hc-link" to="/legal/refunds">{t('Refund policy', '退款政策')}</Link></>;
-const filters = (): ['all' | 'paid' | 'refunded', string][] => [
+const filters = (): [PurchaseFilterStatus, string][] => [
   ['all', t('All transactions', '全部交易')],
   ['paid', t('Completed', '已完成')],
   ['refunded', t('Refunded', '已退款')],
@@ -26,7 +27,7 @@ function purchaseBadge(status: string) {
 
 function PurchasesHero({ policy }: { policy?: Parameters<typeof policyLine>[0] }) {
   // Use the default policy only as an invisible measuring line until this buyer's policy arrives.
-  const summary = policyLine(policy ?? { window_hours: 24, max_play_seconds: 600 });
+  const summary = policyLine(policy ?? { window_hours: DEFAULT_REFUND_WINDOW_HOURS, max_play_seconds: DEFAULT_REFUND_MAX_PLAY_MINUTES * 60 });
   return (
     <section className="pl-hero">
       <div className="hc-row"><Button to="/library" variant="ghost" size="sm">← {t('Library', '游戏库')}</Button></div>
@@ -60,7 +61,7 @@ export const PurchasesSkeleton = () => (
 
 export function Purchases() {
   const [page, setPage] = useState(1);
-  const [statusF, setStatusF] = useState<'all' | 'paid' | 'refunded'>('all');
+  const [statusF, setStatusF] = useState<PurchaseFilterStatus>('all');
   // an email about a purchase conversation links here with ?case=<purchase id>: that purchase opens
   const [selId, setSelId] = useState<string | null>(null);
   // a purchase help link opens the conversation with ?case=<purchase id>
@@ -69,8 +70,8 @@ export function Purchases() {
   useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
   if (error && !data) return <div className="pl-hero"><Fail error={error} retry={reload} /></div>;
   if (loading && !data) return <PurchasesSkeleton />;
-  const d = data!, policy = { window_hours: d.policy.window_hours, max_play_seconds: d.policy.max_play_minutes * 60 };
-  const rows = d.purchases.filter((x) => statusF === 'all' ? true : statusF === 'refunded' ? x.status === 'refunded' : (x.status === 'paid' || x.status === 'dispute_won' || x.status === 'won_duplicate'));
+  const d = data!, policy = { window_hours: d.policy?.window_hours ?? DEFAULT_REFUND_WINDOW_HOURS, max_play_seconds: (d.policy?.max_play_minutes ?? DEFAULT_REFUND_MAX_PLAY_MINUTES) * 60 };
+  const rows = d.purchases;
   const sel = d.purchases.find((x) => x.id === selId);
 
   return (
@@ -131,7 +132,7 @@ export function Purchases() {
                 </dl>
                 {sel.item === 'skill' ? <span className="hc-small">{t('Non-refundable', '不可退款')}</span>
                   : sel.status === 'dispute_lost' ? <span className="hc-small hc-mute">{t('This payment was reversed through your card issuer, so access was removed.', '该笔付款已通过发卡行退回，因此已移除访问权限。')}</span>
-                  : sel.status === 'refunded' ? (sel.refunded_at && Date.now() - sel.refunded_at < 14 * 86400000 ? <span className="hc-small">{TIMELINE()}</span> : null)
+                  : sel.status === 'refunded' ? ((sel.refund_timeline_active ?? (!!sel.refunded_at && Date.now() - sel.refunded_at < REFUND_SETTLEMENT_WAIT_DAYS * 86400000)) ? <span className="hc-small">{TIMELINE()}</span> : null)
                   : sel.refund ? <RefundBox st={sel.refund} title={sel.title} onDone={reload} compact /> : null}
                 {!sel.gifted_by && !sel.gifted_to && (
                   <div className="hc-row wrapx" style={{ gap: 8 }}>

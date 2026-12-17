@@ -24,7 +24,7 @@
 // gets a secret back either: it sees the names of a server's headers, never their values or a command's environment.
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { hcHome } from './store.mjs';
+import { accountDir, normalizeServerOrigin } from './store.mjs';
 
 /** The names of the servers the bridge itself gives every agent. */
 export const RESERVED = new Set(['hearthcade', 'workbench']);
@@ -33,7 +33,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 const HEADER = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,80}$/;
 const MAX_VALUE = 4000, MAX_URL = 2000;
 
-export const mcpFile = (home) => join(hcHome(home), 'mcp.json');
+export const mcpFile = (opts) => join(accountDir(opts), 'mcp.json');
 /** The name an agent goes by in the file: its registry id, or "custom-<name>" for one started by its command. */
 export const mcpAgentKey = (agent) => (agent?.id === 'custom' ? 'custom-' + String(agent.name || '').trim().replace(/\s+/g, '-').slice(0, 60) : String(agent?.id || 'agent'));
 
@@ -85,7 +85,9 @@ const uses = (s, key) => s.enabled && (s.agents ? s.agents.includes(key) : !s.ex
 /** The file, and what one agent gets of it. `file` is for tests. */
 export class McpConfig {
   constructor(o = {}) {
-    this.file = o.file || mcpFile();
+    this.serverOrigin = normalizeServerOrigin(o.serverOrigin ?? o.server ?? '');
+    this.userId = String(o.userId || '').trim();
+    this.file = o.file || mcpFile({ home: o.home, serverOrigin: this.serverOrigin, userId: this.userId });
     this.key = o.agentKey || 'agent';
     this.auth = o.auth || null;      // McpAuth (oauth.mjs): the sign-ins of the servers with "auth": "oauth"
     this.local = o.local || null;    // (name) => { http, headers, stdio }: how an agent reaches such a server here (local.mjs)

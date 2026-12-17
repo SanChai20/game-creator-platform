@@ -242,19 +242,55 @@ test('a paid skill shows its content only to buyers, the creator and admins; a f
 
 test('a skill price stays within the platform range, and cannot be set before a skill exists', async () => {
   const env = await world();
+  env.DB.sql.exec("UPDATE users SET creator = 1, creator_plan = 'lifetime' WHERE id = 'u_maker'");
   env.DB.sql.exec("UPDATE projects SET skill_price_cents = 0");
   await assert.rejects(setSkillPrice(env, S, project(env), 999, 'c'), /no build skill to sell/);
-  await writeSkill(env, project(env), { content: GOOD }, 'agent');
+  await writeSkill(env, project(env), { version: 2, content: GOOD }, 'agent');
   await assert.rejects(setSkillPrice(env, S, project(env), 50, 'c'), /from £1\.99/);
   await assert.rejects(setSkillPrice(env, { ...S, paid_skills_enabled: false }, project(env), 999, 'c'), /turned off/);
-  // a price needs the creator's payout details (payments v5: the platform sells it and pays their share); free needs none
-  await assert.rejects(setSkillPrice(env, S, project(env), 999, 'c'), (e) => e.code === 'seller_setup_required');
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'US', 'W-9', 'tf_1', 'USD', 0, 0)");
+  // active creators need no payout profile or tax form to price or sell a build skill; confirmed sanctions still blocks it
   await setSkillPrice(env, S, project(env), 999, 'c');
   assert.equal(project(env).skill_price_cents, 999);
-  env.DB.sql.exec("DELETE FROM payout_profiles WHERE user_id = 'u_maker'");
+  const item = await storeItem(env, 'https://h.test', { id: 'u_buyer', role: 'user' }, 'bloom', false);
+  assert.equal(item.buy.for_sale, true, 'paid skill is for_sale without payout profile');
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, sanctions_status, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'US', 'W-9', 'USD', 'blocked', 0, 0)");
+  await assert.rejects(setSkillPrice(env, S, project(env), 1200, 'c'), (e) => e.code === 'seller_barred');
+  const blocked = await storeItem(env, 'https://h.test', { id: 'u_buyer', role: 'user' }, 'bloom', false);
+  assert.equal(blocked.buy.for_sale, false, 'confirmed sanctions stops skill sales');
   await setSkillPrice(env, S, project(env), 0, 'c');
   assert.equal(project(env).skill_price_cents, 0);
+});
+
+test('free build skills need no creator license; selling a paid build skill requires one, and switching back to free stays allowed', async () => {
+  const env = await world();
+  env.DB.sql.exec("UPDATE users SET creator = 0, creator_plan = NULL, creator_until = NULL WHERE id = 'u_maker'");
+  env.DB.sql.exec("UPDATE projects SET skill_price_cents = 0");
+  await writeSkill(env, project(env), { version: 2, content: GOOD }, 'agent');
+
+  // Unlicensed creator can share a free build skill (0) and readers can view it
+  await setSkillPrice(env, S, project(env), 0, 'c');
+  assert.equal(project(env).skill_price_cents, 0);
+  const freeItem = await storeItem(env, 'https://h.test', null, 'bloom');
+  assert.equal(freeItem.locked, false);
+  assert.equal(freeItem.skill.free, true);
+
+  // Unlicensed creator cannot set a paid build skill price
+  await assert.rejects(
+    setSkillPrice(env, S, project(env), 999, 'c'),
+    (e) => e.status === 403 && e.code === 'license_required',
+  );
+
+  // Licensed creator sets a paid price, then term license expires: cannot raise/change paid price, CAN switch back to free (0)
+  env.DB.sql.prepare("UPDATE users SET creator = 1, creator_plan = 'term', creator_until = ? WHERE id = 'u_maker'").run(Date.now() + 86400_000);
+  await setSkillPrice(env, S, project(env), 999, 'c');
+  assert.equal(project(env).skill_price_cents, 999);
+  env.DB.sql.exec("UPDATE users SET creator_until = 1 WHERE id = 'u_maker'");
+  await assert.rejects(
+    setSkillPrice(env, S, project(env), 1499, 'c'),
+    (e) => e.status === 403 && e.code === 'license_required',
+  );
+  await setSkillPrice(env, S, project(env), 0, 'c');
+  assert.equal(project(env).skill_price_cents, 0, 'expired creator can switch a paid skill back to free');
 });
 
 test('build skills are non-refundable: no self-serve refund, the admin refund refuses them, checkout says so', async () => {

@@ -15,7 +15,21 @@ const setting = async (patchObj) => { const r = await admin.put('/api/admin/sett
 const settingNow = async (k) => { const r = (await sql('SELECT value FROM settings WHERE key = ?', [k]))[0]; return r ? JSON.parse(r.value) : undefined; };
 /** Puts a setting back as it was: the stored value, or no row (the default) when there was none. */
 const restore = async (k, v) => { if (v === undefined) { await sql('DELETE FROM settings WHERE key = ?', [k], true); changedAt = Date.now(); await sleep(16000); } else await setting({ [k]: v }); };
-const friends = async (a, b) => { await a.post('/api/social/requests', { to: b.id }); return (await b.post(`/api/social/requests/${a.id}/accept`, {})).status === 200; };
+const friends = async (a, b) => {
+  for (let i = 0; ; i++) {
+    try {
+      await a.post('/api/social/requests', { to: b.id });
+      return (await b.post(`/api/social/requests/${a.id}/accept`, {})).status === 200;
+    } catch (err) {
+      const code = err?.code || err?.cause?.code;
+      if (i < 3 && (err instanceof TypeError || err?.cause instanceof TypeError || code === 'UND_ERR_SOCKET' || code === 'ECONNRESET')) {
+        await sleep(1500);
+        continue;
+      }
+      throw err;
+    }
+  }
+};
 /** A paid sale through the buy route: buyer b, game g, Stripe test method pm, optional network (x-paytest-ip). */
 async function buyPaid(b, g, pm = 'pm_card_visa', ip = null) {
   const r = await b.post(`/api/games/${g.slug}/buy`, { consent: true }, ip ? { 'x-paytest-ip': ip } : {});
@@ -28,14 +42,18 @@ async function buyPaid(b, g, pm = 'pm_card_visa', ip = null) {
 const sale = async (id) => (await sql('SELECT id, status, risk_hold, risk_flags, card_fp, radar_level, created_at FROM purchases WHERE id = ?', [id]))[0];
 /** Runs the processing fees job until every sale has its card read (the job takes the 50 oldest each run). */
 async function fees(ids) { for (let i = 0; i < 8; i++) { await job('processing fees'); const r = await sql(`SELECT COUNT(*) AS n FROM purchases WHERE id IN (${ids.map(() => '?').join(',')}) AND card_fp IS NOT NULL`, ids); if (r[0].n === ids.length) return true; await sleep(2000); } return false; }
+const LEASE_MS = 5 * 60000;
+const waitRiskLeaseFree = (afterMs = null) => waitFor(async () => {
+  const l = (await sql("SELECT expires_at FROM job_locks WHERE name = 'risk-evaluate'"))[0];
+  return !l || l.expires_at < Date.now() || (afterMs !== null && l.expires_at - LEASE_MS > afterMs) ? true : null;
+}, LEASE_MS + 30000, 5000);
 /** The creator evaluated next: its queue row (the one enqueueRisk writes, or the one a sale already wrote) is put at
  *  the front with SQL, because the daily pass can queue hundreds of creators ahead of it; then the queue runs until the
  *  row is gone (a scheduled run holding the queue's lease takes it next as well). */
 async function evaluate(creatorId, enqueue = true) {
   // a scheduled run reads the settings once when it starts and holds the queue's lease for up to 5 minutes: one that
   // started before the last settings change would evaluate this creator on the old values, so wait for it to end
-  const LEASE_MS = 5 * 60000;
-  await waitFor(async () => { const l = (await sql("SELECT expires_at FROM job_locks WHERE name = 'risk-evaluate'"))[0]; return !l || l.expires_at < Date.now() || l.expires_at - LEASE_MS > changedAt + 16000 ? true : null; }, LEASE_MS + 30000, 5000);
+  await waitRiskLeaseFree(changedAt + 16000);
   if (enqueue) await sql("INSERT INTO risk_jobs (creator_id, cause, queued_at) VALUES (?, 'paytest', 0) ON CONFLICT(creator_id) DO UPDATE SET queued_at = 0", [creatorId], true);
   else await sql('UPDATE risk_jobs SET queued_at = 0 WHERE creator_id = ?', [creatorId], true);
   // a small run (max 2, see /t/job) so the request finishes; a scheduled run holding the queue's lease (up to 5 minutes)
@@ -72,12 +90,23 @@ const ac = await sql('SELECT card_fp FROM account_cards WHERE user_id = ?', [L.i
 check(S, 'RL0 the processing fees job records the creator\'s own card (account_cards) and each sale\'s card; the three visa sales share it, the mastercard sale does not', ac.length === 1 && (await Promise.all(Ls.map((x) => sale(x.id)))).every((x) => x.card_fp === ac[0].card_fp) && (await sale(Lm.id)).card_fp !== ac[0].card_fp, { own_cards: ac.length });
 const modeBefore = await settingNow('risk_mode_linked_strong'), enabledBefore = await settingNow('risk_model_enabled');
 try {
+  await waitRiskLeaseFree();
   await setting({ risk_model_enabled: false });
+  await waitRiskLeaseFree(changedAt + 16000);
+  const L_off = await user('creator', { games: { A: 199 } });
+  await buyPaid(await user('buyer'), L_off.games.A, 'pm_card_visa');
   await job('risk model');
-  check(S, `RM1 A/B risk_model_enabled off: the queue is not drained and no signal is raised (${src('`risk_model_enabled` turns the whole model off.')})`, (await sql('SELECT 1 FROM risk_jobs WHERE creator_id = ?', [L.id])).length === 1 && (await signals(L.id)).length === 0, { queued: true, signals: (await signals(L.id)).length });
+  check(S, `RM1 A/B risk_model_enabled off: the queue is not drained and no signal is raised (${src('`risk_model_enabled` turns the whole model off.')})`, (await sql('SELECT 1 FROM risk_jobs WHERE creator_id = ?', [L_off.id])).length === 1 && (await signals(L_off.id)).length === 0, { queued: true, signals: (await signals(L_off.id)).length });
   await setting({ risk_model_enabled: true, risk_mode_linked_strong: 'flag' });
-  await evaluate(L.id, false);
-  const s1 = await signals(L.id), h1 = held(await Promise.all([...Ls, Lm].map((x) => sale(x.id))));
+  await waitRiskLeaseFree(changedAt + 16000);
+  const L_flag = await user('creator', { games: { A: 199, B: 199, C: 199, M: 199 } });
+  const ownFlag = await buyPaid(L_flag, other.games.O, 'pm_card_visa');
+  const LfSales = [];
+  for (const g of ['A', 'B', 'C']) LfSales.push(await buyPaid(await user('buyer'), L_flag.games[g], 'pm_card_visa'));
+  const LfM = await buyPaid(await user('buyer'), L_flag.games.M, 'pm_card_mastercard');
+  await fees([ownFlag.id, ...LfSales.map((x) => x.id), LfM.id]);
+  await evaluate(L_flag.id);
+  const s1 = await signals(L_flag.id), h1 = held(await Promise.all([...LfSales, LfM].map((x) => sale(x.id))));
   check(S, `RM2 A/B risk_mode_linked_strong flag: the signal is raised (strong, LINK) but no sale is held (${src('every signal has `risk_mode_<code>`, one of `off`, `shadow`, `flag` or `hold`')})`, s1.some((x) => x.code === 'linked_strong' && x.status === 'active' && x.strength === 'strong' && x.family === 'LINK') && h1.length === 0, { signals: s1.map((x) => `${x.code}/${x.strength}/${x.status}`), held: h1.length });
   await setting({ risk_mode_linked_strong: 'hold' });
   await evaluate(L.id);

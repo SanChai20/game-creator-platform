@@ -425,12 +425,11 @@ test('a finished recheck does not shield its record: a "none" record is cleaned 
   assert.ok(gone - doneAt >= 30 * 86400_000 && gone - doneAt <= 31 * 86400_000 + 6 * 3600_000, 'about 30 days after it was marked none');
 });
 
-test('WB-P0-1: retryAcpRevokes keeps active invited members on invited projects and revokes out-of-scope, expired uninvited, or inactive accounts', async () => {
+test('WB-P0-1: retryAcpRevokes keeps active unlicensed & expired-term Workbench bridges while revoking suspended accounts, stopped bridges, and missing/revoked links', async () => {
   const e = env(), T0 = Date.now();
   const q = (s, ...a) => e.env.DB.sql.prepare(s).run(...a);
 
-  // Active unlicensed invited member (u-inv), expired-term invited member (u-term-inv),
-  // expired-term uninvited member (u-term-out), and suspended invited member (u-susp).
+  // Active unlicensed account (u-inv), active expired-term accounts (u-term-inv, u-term-out), and suspended account (u-susp).
   q("INSERT INTO users (id, email, name, pw_hash, status, creator, creator_plan, creator_until, created_at) VALUES " +
     "('u-inv', 'inv@x.io', 'Inv', 'h', 'active', 0, NULL, NULL, 0), " +
     "('u-term-inv', 'ti@x.io', 'TI', 'h', 'active', 1, 'term', ?, 0), " +
@@ -448,49 +447,46 @@ test('WB-P0-1: retryAcpRevokes keeps active invited members on invited projects 
     "('P-inv', 'u-term-inv', 'member', 'u1', 0, 0), " +
     "('P-inv', 'u-susp', 'member', 'u1', 0, 0)");
 
-  q("INSERT INTO acp_links (id, user_id, secret_hash, host, project_ids, created_at, expires_at) VALUES " +
-    "('L-inv-ok', 'u-inv', 'si1', 'mac', '[\"P-inv\"]', 0, 9e15), " +
-    "('L-inv-null', 'u-inv', 'si2', 'pc', NULL, 0, 9e15), " +
-    "('L-inv-other', 'u-inv', 'si3', 'pi', '[\"P-inv\",\"P-other\"]', 0, 9e15), " +
-    "('L-inv-own', 'u-inv', 'si4', 'nuc', '[\"P-own\"]', 0, 9e15), " +
-    "('L-term-ok', 'u-term-inv', 'st1', 'mac', '[\"P-inv\"]', 0, 9e15), " +
-    "('L-term-wide', 'u-term-inv', 'st2', 'pc', NULL, 0, 9e15), " +
-    "('L-term-out', 'u-term-out', 'sto1', 'mac', '[\"P-inv\"]', 0, 9e15), " +
-    "('L-susp-ok', 'u-susp', 'ss1', 'mac', '[\"P-inv\"]', 0, 9e15)");
+  q("INSERT INTO acp_links (id, user_id, secret_hash, host, project_ids, created_at, expires_at, revoked_at) VALUES " +
+    "('L-inv-ok', 'u-inv', 'si1', 'mac', '[\"P-inv\"]', 0, 9e15, NULL), " +
+    "('L-inv-null', 'u-inv', 'si2', 'pc', NULL, 0, 9e15, NULL), " +
+    "('L-inv-own', 'u-inv', 'si4', 'nuc', '[\"P-own\"]', 0, 9e15, NULL), " +
+    "('L-inv-rev', 'u-inv', 'si5', 'old', NULL, 0, 9e15, 50), " +
+    "('L-term-ok', 'u-term-inv', 'st1', 'mac', '[\"P-inv\"]', 0, 9e15, NULL), " +
+    "('L-term-wide', 'u-term-inv', 'st2', 'pc', NULL, 0, 9e15, NULL), " +
+    "('L-term-out', 'u-term-out', 'sto1', 'mac', NULL, 0, 9e15, NULL), " +
+    "('L-susp-ok', 'u-susp', 'ss1', 'mac', '[\"P-inv\"]', 0, 9e15, NULL)");
 
-  q("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at) VALUES " +
-    "('b-inv-ok', 'L-inv-ok', 'u-inv', 'g-inv-ok', 'Codex', 0), " +
-    "('b-inv-null', 'L-inv-null', 'u-inv', 'g-inv-null', 'Claude', 0), " +
-    "('b-inv-other', 'L-inv-other', 'u-inv', 'g-inv-other', 'Claude', 0), " +
-    "('b-inv-own', 'L-inv-own', 'u-inv', 'g-inv-own', 'Claude', 0), " +
-    "('b-term-ok', 'L-term-ok', 'u-term-inv', 'g-term-ok', 'Codex', 0), " +
-    "('b-term-wide', 'L-term-wide', 'u-term-inv', 'g-term-wide', 'Claude', 0), " +
-    "('b-term-out', 'L-term-out', 'u-term-out', 'g-term-out', 'Codex', 0), " +
-    "('b-susp-ok', 'L-susp-ok', 'u-susp', 'g-susp-ok', 'Codex', 0)");
+  q("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at, stopped_at) VALUES " +
+    "('b-inv-ok', 'L-inv-ok', 'u-inv', 'g-inv-ok', 'Codex', 0, NULL), " +
+    "('b-inv-null', 'L-inv-null', 'u-inv', 'g-inv-null', 'Claude', 0, NULL), " +
+    "('b-inv-own', 'L-inv-own', 'u-inv', 'g-inv-own', 'Claude', 0, NULL), " +
+    "('b-term-ok', 'L-term-ok', 'u-term-inv', 'g-term-ok', 'Codex', 0, NULL), " +
+    "('b-term-wide', 'L-term-wide', 'u-term-inv', 'g-term-wide', 'Claude', 0, NULL), " +
+    "('b-term-out', 'L-term-out', 'u-term-out', 'g-term-out', 'Codex', 0, NULL), " +
+    "('b-susp-ok', 'L-susp-ok', 'u-susp', 'g-susp-ok', 'Codex', 0, NULL), " +
+    "('b-stopped', 'L-inv-ok', 'u-inv', 'g-stopped', 'Codex', 0, 100), " +
+    "('b-orphan', 'L-missing', 'u-inv', 'g-orphan', 'Codex', 0, NULL), " +
+    "('b-revoked-link', 'L-inv-rev', 'u-inv', 'g-revoked-link', 'Claude', 0, NULL)");
 
-  // Even with a tight batch limit, kept bridges must not starve revocations.
-  const r1 = await retryAcpRevokes(e.env, 3, T0);
+  // Even with a tight batch limit, active unlicensed/expired bridges do not starve revocations.
+  const r1 = await retryAcpRevokes(e.env, 2, T0);
   const r2 = await retryAcpRevokes(e.env, 25, T0);
-  assert.equal(r1.grants + r2.grants, 6, 'all 6 out-of-scope/uninvited/suspended bridges revoked');
+  assert.equal(r1.grants + r2.grants, 4, 'suspended, stopped, orphan, and revoked-link bridges revoked');
   assert.equal(r1.left + r2.left, 0);
 
-  // Kept active invited bridges & links
-  assert.equal(e.row('b-inv-ok').stopped_at, null, 'active creator=0 invited member keeps bridge');
-  assert.equal(e.row('b-inv-ok').grant_revoked_at, null);
-  assert.equal(e.link('L-inv-ok').revoked_at, null);
+  // Kept active unlicensed & expired-term bridges
+  for (const bid of ['b-inv-ok', 'b-inv-null', 'b-inv-own', 'b-term-ok', 'b-term-wide', 'b-term-out']) {
+    assert.equal(e.row(bid).stopped_at, null, `${bid} must stay active without a creator license`);
+    assert.equal(e.row(bid).grant_revoked_at, null, `${bid} grant must stay active`);
+  }
 
-  assert.equal(e.row('b-term-ok').stopped_at, null, 'active expired-term invited member keeps bridge');
-  assert.equal(e.row('b-term-ok').grant_revoked_at, null);
-  assert.equal(e.link('L-term-ok').revoked_at, null);
-
-  // Revoked out-of-scope / uninvited / suspended bridges
+  // Revoked bridges: suspended account, stopped bridge, missing link, revoked link
   for (const [bid, gid, uid] of [
-    ['b-inv-null', 'g-inv-null', 'u-inv'],
-    ['b-inv-other', 'g-inv-other', 'u-inv'],
-    ['b-inv-own', 'g-inv-own', 'u-inv'],
-    ['b-term-wide', 'g-term-wide', 'u-term-inv'],
-    ['b-term-out', 'g-term-out', 'u-term-out'],
     ['b-susp-ok', 'g-susp-ok', 'u-susp'],
+    ['b-stopped', 'g-stopped', 'u-inv'],
+    ['b-orphan', 'g-orphan', 'u-inv'],
+    ['b-revoked-link', 'g-revoked-link', 'u-inv'],
   ]) {
     assert.ok(e.row(bid).stopped_at, `${bid} must be stopped`);
     assert.ok(e.row(bid).grant_revoked_at, `${bid} grant must be revoked`);
@@ -528,4 +524,128 @@ test('WB-P0-1 (Gate 2): stopped bridges with retry_at > 0 and orphan bridges (mi
   assert.deepEqual(e.revoked.sort(), ['g-orphan:u-inv', 'g-stopped-retry:u-inv']);
   assert.equal(e.row('b-kept-0').grant_revoked_at, null);
   assert.equal(e.row('b-kept-504').grant_revoked_at, null);
+});
+
+test('PR-2A: collab.removeMember revokes AcpHub access and closes out-of-project WS runs while keeping other invited projects', async () => {
+  const { removeMember } = await import('../src/collab.ts');
+  const { revokeAcpMemberProject } = await import('../src/acp-control.ts');
+  const e = env(), T0 = Date.now(), sockets = [], closedRuns = [];
+  const q = (s, ...a) => e.env.DB.sql.prepare(s).run(...a);
+
+  q("INSERT INTO users (id, email, name, pw_hash, status, creator, created_at) VALUES ('u-collab', 'c@x.io', 'Collab', 'h', 'active', 0, 0)");
+  q("INSERT INTO projects (id, owner_id, slug, title, status, created_at, updated_at) VALUES ('P1', 'u1', 'p1', 'Game 1', 'live', 0, 0), ('P2', 'u1', 'p2', 'Game 2', 'live', 0, 0)");
+  q("INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES ('P1', 'u-collab', 'member', '{}', 'u1', 0, 0), ('P2', 'u-collab', 'member', '{}', 'u1', 0, 0)");
+  q("INSERT INTO acp_links (id, user_id, secret_hash, host, project_ids, created_at, expires_at) VALUES ('L-p1', 'u-collab', 'sp1', 'mac', '[\"P1\"]', 0, 9e15), ('L-p2', 'u-collab', 'sp2', 'pc', '[\"P2\"]', 0, 9e15)");
+  q("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at) VALUES ('b-p1', 'L-p1', 'u-collab', 'g-p1', 'Codex', 0), ('b-p2', 'L-p2', 'u-collab', 'g-p2', 'Claude', 0)");
+
+  const storage = {
+    get: async () => undefined, put: async () => {}, delete: async () => false,
+    getAlarm: async () => null, setAlarm: async () => {}, deleteAlarm: async () => {}, deleteAll: async () => {},
+  };
+  const ctx = { storage, getWebSockets: () => sockets.filter((w) => !w.closed), acceptWebSocket: (w) => sockets.push(w), waitUntil: () => {} };
+  const hub = new AcpHub(ctx, e.env);
+  const mkSock = (id, link, projectId) => {
+    const w = {
+      sent: [], closed: null,
+      att: { kind: 'bridge', id, uid: 'u-collab', link, projectId, accepted: true, meta: null, at: T0, seen: T0 },
+      get readyState() { return this.closed ? 3 : 1; },
+      serializeAttachment(a) { this.att = structuredClone(a); },
+      deserializeAttachment() { return this.att; },
+      send(d) { this.sent.push(d); },
+      close(code, reason) { this.closed ??= { code, reason }; },
+    };
+    sockets.push(w);
+    return w;
+  };
+  const wsP1 = mkSock('b-p1', 'L-p1', 'P1');
+  const wsP2 = mkSock('b-p2', 'L-p2', 'P2');
+
+  const acpBinding = {
+    idFromName: (n) => n,
+    get: () => ({
+      dropLink: async (id) => { e.dropped.push(id); return 1; },
+      closeRunsOutside: async (scope, removedPid) => {
+        closedRuns.push({ scope, removedPid });
+        return hub.closeRunsOutside(scope, removedPid);
+      },
+      closeAccount: async () => hub.closeAccount(),
+    }),
+  };
+  const testEnv = { ...e.env, ACP: acpBinding };
+
+  // Removing member from P1 invokes revokeAcpMemberProject -> stops b-p1 grant, closes wsP1, keeps b-p2 & wsP2
+  const owner = { id: 'u1', name: 'Ann', email: 'a@x.io', role: 'user', status: 'active' };
+  const proj1 = e.env.DB.sql.prepare('SELECT * FROM projects WHERE id = ?').get('P1');
+  const res = await removeMember(testEnv, owner, { kind: 'owner', perms: {} }, proj1, 'u-collab');
+  assert.equal(res.removed, 'u-collab');
+  assert.ok(e.row('b-p1').stopped_at, 'P1 bridge must be stopped');
+  assert.ok(e.row('b-p1').grant_revoked_at, 'P1 grant must be revoked');
+  assert.equal(e.row('b-p2').stopped_at, null, 'P2 bridge must remain active');
+  assert.ok(wsP1.closed, 'wsP1 must be closed');
+  assert.equal(wsP2.closed, null, 'wsP2 must stay open');
+  assert.equal(closedRuns[0].removedPid, 'P1');
+
+  // Direct revokeAcpMemberProject when user has no remaining projects closes account access
+  q('DELETE FROM project_members WHERE user_id = ?', 'u-collab');
+  await revokeAcpMemberProject(testEnv, 'u-collab', 'P2');
+  assert.ok(e.row('b-p2').stopped_at, 'last project removed revokes remaining bridge');
+});
+
+test('PR-2A (Gate 2): collab.removeMember revokes removed-project-scoped links & P1 WS runs while expired-term user keeps all-projects Workbench access', async () => {
+  const { removeMember } = await import('../src/collab.ts');
+  const e = env(), T0 = Date.now(), sockets = [];
+  const q = (s, ...a) => e.env.DB.sql.prepare(s).run(...a);
+
+  q("INSERT INTO users (id, email, name, pw_hash, status, creator, creator_plan, creator_until, created_at) VALUES ('u-term', 't@x.io', 'Term', 'h', 'active', 1, 'term', ?, 0)", T0 - 60_000);
+  q("INSERT INTO projects (id, owner_id, slug, title, status, created_at, updated_at) VALUES ('P1', 'u1', 'p1', 'Game 1', 'live', 0, 0), ('P-own', 'u-term', 'p-own', 'Own', 'draft', 0, 0)");
+  q("INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES ('P1', 'u-term', 'member', '{}', 'u1', 0, 0)");
+  q("INSERT INTO acp_links (id, user_id, secret_hash, host, project_ids, created_at, expires_at) VALUES ('L-p1', 'u-term', 's-p1', 'mac', '[\"P1\"]', 0, 9e15), ('L-all', 'u-term', 's-all', 'pc', NULL, 0, 9e15)");
+  q("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at) VALUES ('b-p1', 'L-p1', 'u-term', 'g-p1', 'Claude', 0), ('b-all-p1', 'L-all', 'u-term', 'g-all-p1', 'Codex', 0), ('b-all-own', 'L-all', 'u-term', 'g-all-own', 'Codex', 0)");
+
+  const storage = {
+    get: async () => undefined, put: async () => {}, delete: async () => false,
+    getAlarm: async () => null, setAlarm: async () => {}, deleteAlarm: async () => {}, deleteAll: async () => {},
+  };
+  const ctx = { storage, getWebSockets: () => sockets.filter((w) => !w.closed), acceptWebSocket: (w) => sockets.push(w), waitUntil: () => {} };
+  const hub = new AcpHub(ctx, e.env);
+  const mkSock = (id, link, projectId) => {
+    const w = {
+      sent: [], closed: null,
+      att: { kind: 'bridge', id, uid: 'u-term', link, projectId, accepted: true, meta: null, at: T0, seen: T0 },
+      get readyState() { return this.closed ? 3 : 1; },
+      serializeAttachment(a) { this.att = structuredClone(a); },
+      deserializeAttachment() { return this.att; },
+      send(d) { this.sent.push(d); },
+      close(code, reason) { this.closed ??= { code, reason }; },
+    };
+    sockets.push(w);
+    return w;
+  };
+  const wsP1Scoped = mkSock('b-p1', 'L-p1', 'P1');
+  const wsAllOnP1 = mkSock('b-all-p1', 'L-all', 'P1');
+  const wsAllOwn = mkSock('b-all-own', 'L-all', 'P-own');
+  const testEnv = {
+    ...e.env,
+    ACP: {
+      idFromName: (n) => n,
+      get: () => ({
+        closeRunsOutside: (scope, pid) => hub.closeRunsOutside(scope, pid),
+        closeAccount: () => hub.closeAccount(),
+      }),
+    },
+  };
+
+  const owner = { id: 'u1', name: 'Ann', email: 'a@x.io', role: 'user', status: 'active' };
+  const proj1 = e.env.DB.sql.prepare('SELECT * FROM projects WHERE id = ?').get('P1');
+  await removeMember(testEnv, owner, { kind: 'owner', perms: {} }, proj1, 'u-term');
+  // Link scoped to removed project P1 is stopped & grant revoked, and all WS runs on P1 are closed
+  assert.ok(e.row('b-p1').stopped_at, 'bridge scoped to removed project P1 must be stopped');
+  assert.ok(e.row('b-p1').grant_revoked_at, 'grant scoped to removed project P1 must be revoked');
+  assert.ok(wsP1Scoped.closed, 'WS on P1-scoped link must be closed');
+  assert.ok(wsAllOnP1.closed, 'WS actively running on removed project P1 must be closed');
+  assert.ok(e.row('b-all-p1').stopped_at, 'bridge run actively on removed project P1 must be marked stopped');
+  // Active expired-term user keeps their all-projects Workbench bridge & own-project WS
+  assert.equal(e.row('b-all-own').stopped_at, null, 'own-project bridge of active expired-term user stays active');
+  assert.equal(e.row('b-all-own').grant_revoked_at, null, 'own-project grant stays active');
+  assert.equal(wsAllOwn.closed, null, 'WS running on own project stays open');
 });

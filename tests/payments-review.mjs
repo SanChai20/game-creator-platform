@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const E = await import('../src/earnings.ts');
@@ -1144,12 +1145,12 @@ test('R14: an admin, a creator or a takedown cannot refund a sale in a formal di
 });
 
 test('R14: a checkout recorded after its refunds were reported applies them at once', () => {
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const api = readApiSources();
   const fn = api.slice(api.indexOf('async function applySession('), api.indexOf('async function recordSession('));
   assert.match(fn, /recordSession\(env, session\)/);
   assert.match(fn, /SELECT 1 FROM stripe_refunds WHERE payment_intent = \?/);
   assert.match(fn, /settleStripeRefunds\(env, pi\)/);
-  assert.match(fn, /followLicenseRefunds\(env, pay, pi/);
+  assert.match(fn, /followLicenseRefunds\(\s*env,\s*pay,\s*pi/);
 });
 
 test('R13: only a bank transfer credit (channel TRANSFER) can be a Stripe payout; a card top-up or a credit without a channel never is', async () => {
@@ -1382,9 +1383,91 @@ test('D1 regression: disputeWon / disputeLost with long real-format dref and pur
   assert.match(earningsSrc, /instr\(entry, \?\) = 1/);
   assert.match(earningsSrc, /instr\(kind, \?\) = 1/);
 
-  for (const rel of ['../src/mcp/tools.ts', '../src/routes/api.ts']) {
-    const fileSrc = readFileSync(new URL(rel, import.meta.url), 'utf8');
+  for (const rel of ['../src/mcp/tools.ts', 'api']) {
+    const fileSrc = rel === 'api' ? readApiSources() : readFileSync(new URL(rel, import.meta.url), 'utf8');
     assert.doesNotMatch(fileSrc, /listing_i18n\s+LIKE\b/i);
     assert.match(fileSrc, /instr\(listing_i18n,\s*\?\)\s*>\s*0/);
   }
+});
+
+test('transferBelowAuthorized (getQuote): provisional lower BANK_TRANSFER targetValue on unfunded transfer does not falsely cancel when BALANCE quote >= min_receipt', async () => {
+  // 1) step() path (initial createTransfer + fund)
+  const env1 = await wiseWorld(), wise1 = W.mockWise(true), id1 = await authorised(env1, wise1);
+  let quoteReads1 = 0;
+  const api1 = Object.assign(Object.create(wise1), {
+    async createTransfer(a) {
+      const tr = await wise1.createTransfer(a);
+      return { ...tr, targetValue: tr.targetValue - 500 };
+    },
+    async getQuote(qid) {
+      quoteReads1++;
+      return wise1.quotes.get(qid);
+    },
+  });
+  const res1 = await P.runPayouts(env1, S, api1);
+  assert.equal(res1.funded, 1);
+  assert.equal(quoteReads1, 1);
+  assert.equal(payout(env1, id1).status, 'funding');
+  assert.ok(payout(env1, id1).funded_at != null);
+  balanced(env1);
+
+  // 2) follow() path (transfer waited for cash, then getTransfer reports provisional lower BANK_TRANSFER targetValue)
+  const env2 = await wiseWorld(), wise2 = W.mockWise(true), id2 = await authorised(env2, wise2);
+  wise2.fundAnswer = { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
+  await P.runPayouts(env2, S, wise2);
+  const tid2 = payout(env2, id2).wise_transfer_id;
+  assert.ok(tid2);
+  wise2.transfers.get(tid2).targetValue = payout(env2, id2).min_receipt - 500;
+  let quoteReads2 = 0;
+  const api2 = Object.assign(Object.create(wise2), {
+    async getQuote(qid) {
+      quoteReads2++;
+      return wise2.quotes.get(qid);
+    },
+  });
+  const res2 = await P.runPayouts(env2, S, api2);
+  assert.equal(res2.funded, 1);
+  assert.equal(quoteReads2, 1);
+  assert.equal(payout(env2, id2).status, 'funding');
+  assert.ok(payout(env2, id2).funded_at != null);
+  balanced(env2);
+});
+
+test('transferBelowAuthorized (getQuote): BALANCE targetAmount below min_receipt cancels as below_authorized without funding', async () => {
+  // 1) step() path
+  const env1 = await wiseWorld(), wise1 = W.mockWise(true), id1 = await authorised(env1, wise1), cash1 = wise1.cash;
+  const api1 = Object.assign(Object.create(wise1), {
+    async getQuote(qid) {
+      const q = wise1.quotes.get(qid);
+      return { ...q, targetAmount: q.targetAmount - 500 };
+    },
+  });
+  const res1 = await P.runPayouts(env1, S, api1);
+  assert.equal(res1.below_authorized, 1);
+  assert.equal(payout(env1, id1).status, 'canceled');
+  assert.equal(payout(env1, id1).funded_at, null);
+  assert.equal(wise1.cash, cash1);
+  assert.equal(wise1.transfers.get(payout(env1, id1).wise_transfer_id).status, 'cancelled');
+  assert.equal((await P.balanceOf(env1, 'u_maker')).available, 10200);
+  balanced(env1);
+
+  // 2) follow() path (rate dropped while waiting for cash)
+  const env2 = await wiseWorld(), wise2 = W.mockWise(true), id2 = await authorised(env2, wise2), cash2 = wise2.cash;
+  wise2.fundAnswer = { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
+  await P.runPayouts(env2, S, wise2);
+  const tid2 = payout(env2, id2).wise_transfer_id;
+  const api2 = Object.assign(Object.create(wise2), {
+    async getQuote(qid) {
+      const q = wise2.quotes.get(qid);
+      return { ...q, targetAmount: q.targetAmount - 500 };
+    },
+  });
+  const res2 = await P.runPayouts(env2, S, api2);
+  assert.equal(res2.below_authorized, 1);
+  assert.equal(payout(env2, id2).status, 'canceled');
+  assert.equal(payout(env2, id2).funded_at, null);
+  assert.equal(wise2.cash, cash2);
+  assert.equal(wise2.transfers.get(tid2).status, 'cancelled');
+  assert.equal((await P.balanceOf(env2, 'u_maker')).available, 10200);
+  balanced(env2);
 });

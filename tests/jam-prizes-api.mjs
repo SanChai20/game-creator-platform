@@ -260,19 +260,26 @@ test('GET /api/me returns has_earnings for ledger/payout/cash_gbp award & has_ja
   assert.equal((await h.call('GET', '/me', { user: 'u_pass' })).body.user.has_jam_pass, false);
 });
 
-test('POST /api/console/projects/:id/online uses currentLicense (not raw users.creator) & allows active jam pass', async () => {
+test('POST /api/console/projects/:id/online uses currentLicense (not raw users.creator) for paid games & allows free games', async () => {
   const h = await createHarness();
   const past = Date.now() - 86400_000;
   await h.setSettings({ creator_fee_required: true });
   // Owner has expired term license (raw users.creator = 1, creator_until in the past!)
   h.addUser('u_owner', { creator: 1, creator_plan: 'term', creator_until: past });
   h.addUser('u_collab', { creator: 0 });
-  h.addGame('g_off', 'u_owner', { status: 'offline', price_cents: 0 });
-  h.q("INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES ('g_off', 'u_collab', 'member', '{\"publish\":true}', 'u_owner', 1, 1)");
+  h.addGame('g_off_paid', 'u_owner', { status: 'offline', price_cents: 499 });
+  h.addGame('g_off_free', 'u_owner', { status: 'offline', price_cents: 0 });
+  h.q("INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES ('g_off_paid', 'u_collab', 'member', '{\"publish\":true}', 'u_owner', 1, 1)");
+  h.q("INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES ('g_off_free', 'u_collab', 'member', '{\"publish\":true}', 'u_owner', 1, 1)");
 
-  const r1 = await h.call('POST', '/console/projects/g_off/online', { user: 'u_collab' });
+  const r1 = await h.call('POST', '/console/projects/g_off_paid/online', { user: 'u_collab' });
   assert.equal(r1.status, 403);
+  assert.equal(r1.body.code, 'license_required');
   assert.match(r1.body.error, /creator license/i);
+
+  // Free games are open without a creator license (#658)
+  const rFree = await h.call('POST', '/console/projects/g_off_free/online', { user: 'u_collab' });
+  assert.notEqual(rFree.body?.code, 'license_required');
 });
 
 test('POST /api/billing/license permits active term -> lifetime upgrade while blocking duplicate term or lifetime', async () => {
@@ -433,13 +440,14 @@ test('Public Jam API: pledge, PATCH, free pass + deleted-abuse check, collab vs 
   assert.equal(crBadges.status, 200);
   assert.ok(crBadges.body.badges.some((b) => b.badge_key === 'critic_1'));
 
-  // Test withdraw auto-unpublish for pass-published unlicensed owner (re-open entries window briefly)
+  // Test withdraw revokes the pass while keeping free games live under #658 (re-open entries window briefly)
   h.q('UPDATE jams SET ends_at = ? WHERE id = ?', nowMs + D, jid);
   const wd = await h.call('DELETE', `/jams/${slug}/entries/g_free`, { user: 'u_owner' });
   assert.equal(wd.status, 200);
   assert.equal(wd.body.entered, false);
-  assert.equal(wd.body.unpublished, true);
-  assert.equal(h.DB.sql.prepare("SELECT status FROM projects WHERE id = 'g_free'").get().status, 'offline');
+  assert.equal(wd.body.unpublished, false);
+  assert.equal(h.DB.sql.prepare('SELECT status FROM jam_publish_passes WHERE id = ?').get(passRes.body.pass.id).status, 'revoked');
+  assert.equal(h.DB.sql.prepare("SELECT status FROM projects WHERE id = 'g_free'").get().status, 'live');
 });
 
 test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/expiry/slow-pay/blocked-refund, commission_bps, gift exclusion & 1-per-account cap', async () => {

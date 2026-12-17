@@ -1,7 +1,7 @@
 // Project workspace (/console/p/:id, /selling, /community): Creator .ap-head + .ap-split + Key Colour picker.
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { usePlayClock } from '../play-clock';
-import { ago, api, bytes, needsIsolation, dateTime, Fail, genreName, navigate, num, playTime, series, Stars, t, gbp, useAct, useApp, useData, count } from '../lib';
+import { ago, api, bytes, date, needsIsolation, dateTime, Fail, genreName, Link, navigate, num, playTime, series, Stars, t, gbp, useAct, useApp, useData, count } from '../lib';
 import { withPlayLang, type Orientation, type StageCtl } from '../player';
 import { Badge, Bars, Button, Card, ChartBlock, CheckRow, EmptyState, Fold, Help, Icon, Input, KEY_COLORS, KeyValue, Label, ListPager, Modal, Notice, Stat, StatusBadge, Switch, Table, Textarea, keyColorFor, setChosenKeyColor, setStoredProjectKeyColor } from '../ui';
 import { Sk, Skeleton, SkBars, SkBtn, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
@@ -211,7 +211,7 @@ function Report({ v }: { v: any }) {
   );
 }
 
-function BuildSkill({ id, p, skill, reload }: { id: string; p: any; skill: any; reload: () => Promise<unknown> }) {
+function BuildSkill({ id, p, skill, canMonetize, reload }: { id: string; p: any; skill: any; canMonetize: boolean; reload: () => Promise<unknown> }) {
   const { busy, act } = useAct(), [priceText, setPriceText] = useState<string | null>(null), s = useApp().config.settings;
   const cut = Number(s.platform_fee_percent), openCut = Number(s.platform_fee_open_percent ?? cut), skillCut = Number(s.skill_fee_percent ?? 5);
   const on = !!p.open_implementation, paidSkill = skill.price_cents > 0;
@@ -264,7 +264,7 @@ function BuildSkill({ id, p, skill, reload }: { id: string; p: any; skill: any; 
           <div className="hc-row wrap">
             <b>{paidSkill ? gbp(skill.price_cents) : t('Free', '免费')}</b>
             <span className="hc-spacer" />
-            {s.paid_skills_enabled !== false && <Button size="sm" onClick={() => setPriceText(paidSkill ? (skill.price_cents / 100).toFixed(2) : '')}>{t('Change', '修改')}</Button>}
+            {canMonetize && s.paid_skills_enabled !== false && <Button size="sm" onClick={() => setPriceText(paidSkill ? (skill.price_cents / 100).toFixed(2) : '')}>{t('Change', '修改')}</Button>}
             {paidSkill && <Button size="sm" variant="ghost" onClick={() => void savePrice(0)} disabled={busy === 'sprice'}>{t('Make free', '改为免费')}</Button>}
           </div>
         ) : (
@@ -274,6 +274,12 @@ function BuildSkill({ id, p, skill, reload }: { id: string; p: any; skill: any; 
             <Button size="sm" variant="primary" onClick={submitPrice} disabled={busy === 'sprice'}>{t('Save', '保存')}</Button>
             <Button size="sm" variant="ghost" onClick={() => setPriceText(null)}>{t('Cancel', '取消')}</Button>
           </div>
+        )}
+        {!canMonetize && s.paid_skills_enabled !== false && (
+          <p className="hc-small">
+            {t('Selling build skills requires a creator license.', '出售构建技能需要创作者许可。')}{' '}
+            <Link className="hc-link" to="/license">{t('Get a creator license', '获取创作者许可')}</Link>
+          </p>
         )}
         {skill.split ? <KeyValue items={[[t('Platform fee', '平台抽成'), gbp(skill.split.cut ?? skill.split.fee)], ...(skill.split.processing > 0 ? [[t('Payment processing fee', '支付手续费'), gbp(skill.split.processing)] as [string, string]] : []), [t('You receive per skill sale', '每笔技能销售你获得'), gbp(skill.split.net), 'good']]} />
           : <p className="hc-small">{s.paid_skills_enabled !== false ? t('Free skills show in full to everyone. To sell it, set a price from {min} to {max}; the platform keeps {skill}% of each skill sale, apart from game sales.', '免费技能对所有人完整展示。如需出售，可定价 {min} 至 {max}；平台从每笔技能销售中收取 {skill}%，与游戏销售分开计算。', { min: gbp(s.skill_price_min_cents), max: gbp(s.skill_price_max_cents), skill: skillCut }) : t('Selling skills is turned off on this platform.', '平台暂未开放技能销售。')}</p>}
@@ -327,7 +333,7 @@ type SaleView = {
   rules: { max_days: number; min_percent_off: number; min_price_cents: number; gap_days: number }; split: { fee: number; net: number } | null;
 };
 
-function SaleCard({ id, regular, sale, reload }: { id: string; regular: number; sale: SaleView; reload: () => Promise<unknown> }) {
+function SaleCard({ id, regular, sale, canMonetize = true, reload }: { id: string; regular: number; sale: SaleView; canMonetize?: boolean; reload: () => Promise<unknown> }) {
   const { busy, act } = useAct(), [form, setForm] = useState<{ price: string; days: string } | null>(null);
   const r = sale.rules, run = sale.running, most = Math.floor((regular * (100 - r.min_percent_off)) / 100);
   const daysSoFar = run ? Math.ceil((Date.now() - run.starts_at) / 86_400_000) : 0;
@@ -360,13 +366,13 @@ function SaleCard({ id, regular, sale, reload }: { id: string; regular: number; 
                   <s className="hc-mute">{gbp(run.regular_cents)}</s>
                 </div>
                 <KeyValue items={[[t('Ends', '结束时间'), dateTime(run.ends_at)], ...(sale.split ? [[t('You receive per sale', '每笔销售你获得'), gbp(sale.split.net), 'good'] as [string, string, string]] : [])]} />
-                <div className="hc-row"><Button size="sm" onClick={open}>{t('Change', '修改')}</Button><Button size="sm" variant="danger" onClick={end} disabled={busy === 'sale'}>{t('End sale', '结束特价')}</Button></div>
+                <div className="hc-row"><Button size="sm" onClick={open} disabled={!canMonetize}>{t('Change', '修改')}</Button><Button size="sm" variant="danger" onClick={end} disabled={busy === 'sale'}>{t('End sale', '结束特价')}</Button></div>
               </>
             )}
             {!run && form === null && (
               <div className="hc-row wrap" style={{ justifyContent: 'space-between' }}>
                 <span>{waiting ? t('The next sale can start {date}.', '下一次特价可于 {date} 开始。', { date: dateTime(waiting) }) : t('Not on sale.', '目前没有特价。')}</span>
-                <Button size="sm" variant="primary" onClick={open} disabled={!!waiting}>{t('Start a sale', '开始特价')}</Button>
+                <Button size="sm" variant="primary" onClick={open} disabled={!canMonetize || !!waiting}>{t('Start a sale', '开始特价')}</Button>
               </div>
             )}
             {form !== null && (
@@ -622,7 +628,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
   useEffect(() => { if (data && open === null && data.versions?.[0]) setOpen(data.versions[0].version); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
-  if (loading && !data) return <ProjectSkeleton id={id} section={section} member={!!user && !user.creator} />;
+  if (loading && !data) return <ProjectSkeleton id={id} section={section} />;
   // a team member: the overview is their own page; the store and pricing pages show what their access opens, without
   // edit controls at read only (the server refuses anything else anyway; src/collab-core.ts NEEDS)
   if (data.member_view && section === 'overview') return <MemberOverview id={id} data={data} />;
@@ -633,6 +639,10 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
   }
   const readOnly = !!acc && !canDo(section === 'selling' ? 'pricing' : 'edit_listing');
   const p = data.project, versions = (data.versions || []) as any[], reg: number = p.regular_price_cents ?? p.price_cents;
+  const ownerLicensed = data.owner_licensed ?? (!acc ? !!user?.creator : true);
+  const activeJam = data.active_jam as { slug: string; title: string; voting_ends_at: number } | null | undefined;
+  const licRequired = s.creator_fee_required !== false;
+  const canMonetize = !licRequired || ownerLicensed;
 
   // the preview window opens at once on the game's start screen; the game loads into it when the platform answers,
   // and a failure is said inside it
@@ -665,6 +675,9 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
     if (!Number.isFinite(cents) || cents < 0) throw new Error(t('Enter a price like 4.99, or 0 for free.', '请输入类似 4.99 的价格，免费请填 0。'));
     await api(`/console/projects/${id}`, { method: 'PATCH', body: { price_cents: cents } }); setPriceText(null); await reload();
   }, t('Price saved.', '价格已保存。'));
+  const saveFree = () => act('price', async () => {
+    await api(`/console/projects/${id}`, { method: 'PATCH', body: { price_cents: 0 } }); setPriceText(null); await reload();
+  }, t('The game is now free.', '游戏现已改为免费。'));
   const daily: any[] = data.daily || [];
   const plays = series<any>(daily, 30, (r) => r.plays), mins = series<any>(daily, 30, (r) => Math.round(r.seconds / 60));
   const sum30 = (k: string) => daily.reduce((a: number, r: any) => a + r[k], 0);
@@ -692,11 +705,16 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
       {section === 'selling' ? (
         <div className="hc-col" style={{ gap: 24 }}>
           <p className="hc-mute">{SELLING_NOTE()}</p>
-          {s.paid_games_enabled && !acc && !user?.seller_ready && (
-            <Notice tone={p.price_cents > 0 || p.skill_price_cents > 0 ? 'warn' : 'info'} actions={<Button size="sm" variant="primary" to="/console/earnings">{t('Add payout details', '填写打款资料')}</Button>}>
-              {p.price_cents > 0 || p.skill_price_cents > 0
-                ? t('Players cannot buy this game or its skill until you add your payout details under Sales. You withdraw your share of each sale to your own payout account.', '在你于“销售”页填写打款资料之前，玩家无法购买这款游戏或其技能。你在每笔销售中的分成可提现到你本人的收款账户。')
-                : t('To set a price, first add your payout details under Sales. Players buy from the platform, and you withdraw your share of each sale to your own payout account.', '要设置价格，请先在“销售”页填写打款资料。玩家向平台购买，你在每笔销售中的分成可提现到你本人的收款账户。')}
+          {!canMonetize && (
+            <Notice tone="info" actions={!acc ? <Button size="sm" variant="primary" to="/license">{t('Get a creator license', '获取创作者许可')}</Button> : undefined}>
+              {!acc
+                ? t('Free games publish with no creator license. Get a creator license to sell paid games, run promotions, sell build skills, and access earnings and payouts.', '免费游戏无需创作者许可即可发布。获取创作者许可后即可出售付费游戏、开展促销、出售构建技能并访问收益与提现。')
+                : t('The project owner needs a valid creator license to sell paid games or run promotions.', '项目所有者需要有效的创作者许可才能出售付费游戏或开展促销。')}
+            </Notice>
+          )}
+          {canMonetize && s.paid_games_enabled && !acc && !user?.seller_ready && (
+            <Notice tone="info" actions={<Button size="sm" to="/console/earnings">{t('Add payout details', '填写打款资料')}</Button>}>
+              {t('You can set a price and sell right away. Your earnings accumulate under Sales; add your payout details, tax form, identity check and payout account when you are ready to withdraw.', '你可以立即定价并出售。你的收益会累积在“销售”页；准备提现时再填写收款资料、完成税表与身份核验并绑定收款账户即可。')}
             </Notice>
           )}
           <div className="ap-split even">
@@ -706,11 +724,32 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                   <h3><Label help={t('The regular price players pay to own the game, in pounds (GBP). Free games can be played by anyone. One platform commission is taken from each sale and covers payment fees.', '玩家购买这款游戏的原价（英镑）。免费游戏任何人都能玩。每笔销售只收取一次平台抽成，已涵盖支付手续费。')}>{t('Price', '价格')}</Label></h3>
                   <span className="hc-spacer" />
                   {priceText === null && s.paid_games_enabled && canDo('pricing') && (
-                    <Button size="sm" onClick={() => setPriceText((reg / 100).toFixed(2))} disabled={!!data.sale?.running} title={data.sale?.running ? t('End the sale to change the regular price.', '结束特价后才能修改原价。') : undefined}>
-                      {t('Change', '修改')}
-                    </Button>
+                    activeJam ? (
+                      <Button size="sm" disabled title={t('This game is in an active Game Jam and must stay free until voting ends.', '这款游戏正在参加进行中的游戏创作节，在投票结束前必须保持免费。')}>
+                        {t('Change', '修改')}
+                      </Button>
+                    ) : !canMonetize ? (
+                      reg > 0 ? (
+                        <Button size="sm" onClick={() => void saveFree()} disabled={busy === 'price' || !!data.sale?.running} title={data.sale?.running ? t('End the sale before changing the price.', '请先结束特价再修改价格。') : undefined}>
+                          {t('Make free', '改为免费')}
+                        </Button>
+                      ) : !acc ? (
+                        <Button size="sm" to="/license">{t('Get a creator license', '获取创作者许可')}</Button>
+                      ) : (
+                        <Button size="sm" disabled>{t('Change', '修改')}</Button>
+                      )
+                    ) : (
+                      <Button size="sm" onClick={() => setPriceText((reg / 100).toFixed(2))} disabled={!!data.sale?.running} title={data.sale?.running ? t('End the sale to change the regular price.', '结束特价后才能修改原价。') : undefined}>
+                        {t('Change', '修改')}
+                      </Button>
+                    )
                   )}
                 </header>
+                {activeJam && (
+                  <Notice tone="info">
+                    {t('This game is entered in an active Game Jam ({title}) and must stay free until voting ends on {date}.', '这款游戏已参加进行中的游戏创作节（{title}），在 {date} 投票结束前必须保持免费。', { title: activeJam.title, date: date(activeJam.voting_ends_at) })}
+                  </Notice>
+                )}
                 {priceText === null ? (
                   <b style={{ fontSize: 32, fontVariantNumeric: 'tabular-nums' }}>{reg > 0 ? gbp(reg) : t('Free', '免费')}</b>
                 ) : (
@@ -724,18 +763,24 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                 {data.split ? <KeyValue items={[[t('Platform fee', '平台抽成'), gbp(data.split.cut ?? data.split.fee)], [t('You receive per sale', '每笔销售你获得'), gbp(data.split.net), 'good']]} />
                   : <p className="hc-small">{s.paid_games_enabled ? t('Free to play. Set a price between {min} and {max} to sell it; the platform keeps {cut}% of each sale.', '目前免费。可在 {min} 至 {max} 之间定价销售，平台从每笔销售中收取 {cut}%。', { min: gbp(s.game_price_min_cents), max: gbp(s.game_price_max_cents), cut: s.platform_fee_percent }) + processingNote(s) : t('Paid games are turned off on this platform.', '平台暂未开放付费游戏。')}</p>}
               </section>
-              <fieldset className="ap-readonly" disabled={readOnly}>
-                {s.paid_games_enabled && data.sale && <SaleCard id={id} regular={reg} sale={data.sale as SaleView} reload={reload} />}
+              <fieldset className="ap-readonly" disabled={readOnly || (!canMonetize && !data.sale?.running)}>
+                {s.paid_games_enabled && data.sale && <SaleCard id={id} regular={reg} sale={data.sale as SaleView} canMonetize={canMonetize} reload={reload} />}
+              </fieldset>
+              <fieldset className="ap-readonly" disabled={readOnly || !canMonetize}>
                 {s.paid_games_enabled && s.trials_enabled !== false && <FreeTrial id={id} paid={p.price_cents > 0} trial={data.trial} max={Number(s.trial_max_minutes) || 120} reload={reload} />}
               </fieldset>
             </div>
             <div className="hc-col" style={{ gap: 20 }}>
-              <fieldset className="ap-readonly" disabled={readOnly}>
+              <fieldset className="ap-readonly" disabled={readOnly || !canMonetize}>
                 {s.paid_games_enabled && p.status !== 'removed' && <CouponsCard id={id} paid={p.price_cents > 0} />}
               </fieldset>
               {/* bundles span the owner's games, and the build skill and other stores are the owner's: not a member's */}
-              {!acc && s.paid_games_enabled && p.status !== 'removed' && <BundlesCard id={p.id} paid={p.price_cents > 0} />}
-              {!acc && <BuildSkill id={id} p={p} skill={data.skill} reload={reload} />}
+              {!acc && s.paid_games_enabled && p.status !== 'removed' && (
+                <fieldset className="ap-readonly" disabled={!canMonetize}>
+                  <BundlesCard id={p.id} paid={p.price_cents > 0} />
+                </fieldset>
+              )}
+              {!acc && <BuildSkill id={id} p={p} skill={data.skill} canMonetize={canMonetize} reload={reload} />}
               {!acc && p.status !== 'removed' && (p.live_version || versions.some((v) => v.status === 'verified')) && <PublishElsewhereCard id={p.id} />}
             </div>
           </div>

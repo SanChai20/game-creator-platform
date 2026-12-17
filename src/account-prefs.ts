@@ -1,7 +1,7 @@
 // Preferences that follow the account across devices: the site language, day/night theme, and the games the
 // discovery queue has already shown (web/src/account-prefs.ts keeps the browser's copy in step).
 import { bad } from './env';
-import { isLang } from '../web/src/i18n/langs';
+import { isLang } from './contracts/langs';
 
 type DB = D1Database;
 

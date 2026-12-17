@@ -8,18 +8,19 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 import { createHash } from 'node:crypto';
 register('./ts-hook.mjs', import.meta.url);
-const { licenseOf, withLicense, licenseFromGrants, grantLicense, grantPrizeLicense, revokePrizeLicense, bookLicenseChange, bookLicenseRefunds, followLicenseRefunds, revokeLicense, syncLicense, currentLicense, licenseView, offers, offersText } = await import('../src/license.ts');
-const { releaseGate, activeJamPass, jamUploadLock, REQUIRED_CHECKS, PLAYABILITY_CHECKS } = await import('../src/release-gate.ts');
+const { licenseOf, withLicense, licenseFromGrants, grantLicense, grantPrizeLicense, revokePrizeLicense, hasEarningsAccess, bookLicenseChange, bookLicenseRefunds, followLicenseRefunds, revokeLicense, syncLicense, currentLicense, licenseView, offers, offersText } = await import('../src/license.ts');
+const { releaseGate, activeJamPass, bindJamPass, jamUploadLock, REQUIRED_CHECKS, PLAYABILITY_CHECKS } = await import('../src/release-gate.ts');
 const { createProject, updateProjectMeta } = await import('../src/projects.ts');
 const { writeSkill, setSkillPrice } = await import('../src/skills.ts');
 const { servedVersion, lockedJamVersion, hostedGame, forgetGame } = await import('../src/game-host.ts');
 const { assistantBoostFor, assistantDailyLimit } = await import('../src/assistant.ts');
 const { pickLists, choosePicks, ensurePicks } = await import('../src/rankings.ts');
 const { fillPaymentFees } = await import('../src/payouts.ts');
-const { SETTING_DEFS } = await import('../src/settings.ts');
+const { SETTING_DEFS, getSettings } = await import('../src/settings.ts');
 import { GOOD } from './fixtures/build-skill.mjs';
 
 function d1(upTo) {
@@ -255,11 +256,11 @@ test('R03: a grant refunded the old all-at-once way is never given back by a lat
 });
 
 test('R03: every refund event (created, updated, failed) and charge.refunded settle a license; a duplicate is not marked refunded up front', () => {
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
-  const branch = api.slice(api.indexOf("event.type === 'refund.created'"), api.indexOf("charge\\.dispute"));
+  const api = readApiSources();
+  const branch = api.slice(api.indexOf("event.type === 'refund.created'"), api.indexOf('charge\\.dispute'));
   assert.match(branch, /syncRefund\(env, o\)[\s\S]*settleLicenseRefunds\(env, pi\)/);
   const charge = api.slice(api.indexOf("event.type === 'charge.refunded'"), api.indexOf("event.type === 'refund.created'"));
-  assert.match(charge, /settleLicenseRefunds\(env, pi/);
+  assert.match(charge, /settleLicenseRefunds\(\s*env,\s*pi/);
   const dup = api.slice(api.indexOf("if (r === 'already_licensed')"), api.indexOf("return 'duplicate_refunded'"));
   assert.doesNotMatch(dup, /'refunded', \?/, 'the duplicate record is not written as refunded');
   assert.doesNotMatch(dup, /'license_refund', lines/, 'its refund is booked from Stripe, not up front');
@@ -334,7 +335,7 @@ test('interval folding: stacking paid + prize term licenses, refunding paid stea
   // Stored expires_at on remaining duration_days row is also updated to the folded end
   assert.equal(e.DB.sql.prepare("SELECT expires_at FROM payments WHERE provider_ref = 'jam_award:aw_2'").get().expires_at, T0 + 200 * DAY);
 
-  // Seed an active workbench bridge, then revoke aw_2 -> user loses license and revokeLicensedAccess stops the bridge!
+  // Seed an active workbench bridge, then revoke aw_2 -> user loses license, while Workbench stays open (owner decision 2026-12-17)
   e.DB.sql.prepare("INSERT INTO acp_bridges (id, link_id, user_id, agent, created_at) VALUES ('br_1', 'lnk_1', 'u1', 'Agent', 1)").run();
   const rev2 = await revokePrizeLicense(e, { userId: 'u1', awardId: 'aw_2', now: T0 + 35 * DAY });
   assert.equal(rev2.revoked, true);
@@ -342,7 +343,7 @@ test('interval folding: stacking paid + prize term licenses, refunding paid stea
   assert.equal(rev2.license.active, false);
   assert.equal(rev2.accessRevoked, true);
   assert.equal(row(e).creator, 0);
-  assert.ok(e.DB.sql.prepare("SELECT stopped_at FROM acp_bridges WHERE id = 'br_1'").get().stopped_at > 0, 'workbench access stopped when license ends');
+  assert.equal(e.DB.sql.prepare("SELECT stopped_at FROM acp_bridges WHERE id = 'br_1'").get().stopped_at, null, 'workbench stays open when license ends');
 });
 
 test('interval folding handles legacy term rows where duration_days IS NULL (default 365 when expires_at IS NULL)', async () => {
@@ -467,13 +468,13 @@ function gateWorld() {
   return { env: { DB, FILES }, DB, FILES, settings, addGame };
 }
 
-test('pass-based free publish: atomic CAS binds to one free project, blocks second project & paid games, respects upload lock', async () => {
+test('free publish needs no license; paid games require license even with jam pass; bindJamPass CAS, jamUploadLock, and cash_gbp hasEarningsAccess', async () => {
   const w = gateWorld();
   const T = Date.UTC(2026, 6, 10, 12);
   // Create official free-entry jam (entries open until T + 7d, voting until T + 14d)
   w.DB.sql.prepare("INSERT INTO jams (id, slug, host_id, kind, title, theme, criteria, starts_at, ends_at, voting_ends_at, featured, status, allow_free_entry, results_status, created_at) VALUES ('j1', 'summer-jam', 'u_adm', 'jam', 'Summer Official Jam', 'Sun', '[\"Fun\"]', ?, ?, ?, 1, 'active', 1, 'open', 0)")
     .run(T - DAY, T + 7 * DAY, T + 14 * DAY);
-  // Also create a community jam (featured = 0) with allow_free_entry = 1 -> must NOT authorize unlicensed publish
+  // Also create a community jam (featured = 0) with allow_free_entry = 1 -> activeJamPass ignores it
   w.DB.sql.prepare("INSERT INTO jams (id, slug, host_id, kind, title, theme, criteria, starts_at, ends_at, voting_ends_at, featured, status, allow_free_entry, results_status, created_at) VALUES ('j_comm', 'comm-jam', 'u_lic', 'jam', 'Comm Jam', 'Moon', '[\"Fun\"]', ?, ?, ?, 0, 'active', 1, 'open', 0)")
     .run(T - DAY, T + 7 * DAY, T + 14 * DAY);
 
@@ -481,12 +482,12 @@ test('pass-based free publish: atomic CAS binds to one free project, blocks seco
   const g1 = w.addGame('g_free1', 'u_free', 0);
   const g2 = w.addGame('g_free2', 'u_free', 0);
 
-  // Without a pass, unlicensed creator fails license_required
+  // Free games publish without a creator license or jam pass (owner decision 2026-12-17)
   let res = await releaseGate(w.env, g1.p(), g1.v(), { mode: 'publish', at: T, deps: { settings: w.settings, originality: async () => null } });
-  assert.equal(res.ok, false);
-  assert.equal(res.failures[0].code, 'license_required');
+  assert.equal(res.ok, true);
+  assert.equal(res.rules.find((r) => r.id === 'license')?.status, 'pass');
 
-  // Pass on community jam (featured = 0) does NOT work
+  // Pass on community jam (featured = 0) is ignored by activeJamPass
   w.DB.sql.prepare("INSERT INTO jam_publish_passes (id, jam_id, user_id, project_id, status, issued_at, expires_at) VALUES ('pass_c', 'j_comm', 'u_free', NULL, 'issued', ?, ?)")
     .run(T, T + 7 * DAY);
   assert.equal(await activeJamPass(w.env, 'u_free', 'g_free1', T), null);
@@ -494,6 +495,7 @@ test('pass-based free publish: atomic CAS binds to one free project, blocks seco
   // Issue official jam pass for u_free
   w.DB.sql.prepare("INSERT INTO jam_publish_passes (id, jam_id, user_id, project_id, status, issued_at, expires_at) VALUES ('pass_1', 'j1', 'u_free', NULL, 'issued', ?, ?)")
     .run(T, T + 7 * DAY);
+  assert.equal((await activeJamPass(w.env, 'u_free', 'g_free1', T))?.id, 'pass_1');
 
   // Paid game NEVER passes on a jam pass!
   res = await releaseGate(w.env, gPaid.p(), gPaid.v(), { mode: 'publish', at: T, deps: { settings: w.settings, originality: async () => null } });
@@ -501,25 +503,27 @@ test('pass-based free publish: atomic CAS binds to one free project, blocks seco
   assert.equal(res.failures.find((f) => f.id === 'license')?.code, 'license_required');
   assert.equal(w.DB.sql.prepare("SELECT status FROM jam_publish_passes WHERE id = 'pass_1'").get().status, 'issued', 'pass not consumed by failed paid publish');
 
-  // dryRun checks pass eligibility without binding
-  res = await releaseGate(w.env, g1.p(), g1.v(), { mode: 'publish', dryRun: true, at: T, deps: { settings: w.settings, originality: async () => null } });
-  assert.equal(res.ok, true);
-  assert.equal(w.DB.sql.prepare("SELECT status, project_id FROM jam_publish_passes WHERE id = 'pass_1'").get().project_id, null);
-
-  // Concurrent publish race across g_free1 & g_free2 with 1 pass -> EXACTLY ONE binds and succeeds!
-  const [r1, r2] = await Promise.all([
-    releaseGate(w.env, g1.p(), g1.v(), { mode: 'publish', at: T, deps: { settings: w.settings, originality: async () => null } }),
-    releaseGate(w.env, g2.p(), g2.v(), { mode: 'publish', at: T, deps: { settings: w.settings, originality: async () => null } }),
+  // Concurrent bindJamPass CAS across g_free1 & g_free2 with 1 pass -> EXACTLY ONE binds!
+  const [b1, b2] = await Promise.all([
+    bindJamPass(w.env, 'pass_1', 'u_free', 'g_free1', T),
+    bindJamPass(w.env, 'pass_1', 'u_free', 'g_free2', T),
   ]);
-  assert.deepEqual([r1.ok, r2.ok].sort(), [false, true], 'single pass binds atomically to exactly one project');
+  assert.deepEqual([b1, b2].sort(), [false, true], 'single pass binds atomically to exactly one project');
   const passRow = w.DB.sql.prepare("SELECT status, project_id FROM jam_publish_passes WHERE id = 'pass_1'").get();
   assert.equal(passRow.status, 'bound');
   const winner = passRow.project_id === 'g_free1' ? g1 : g2;
   const loser = passRow.project_id === 'g_free1' ? g2 : g1;
 
-  // Re-publishing the SAME bound project succeeds; publishing the OTHER fails
-  assert.equal((await releaseGate(w.env, winner.p(), winner.v(), { mode: 'publish', at: T + 1000, deps: { settings: w.settings, originality: async () => null } })).ok, true);
-  assert.equal((await releaseGate(w.env, loser.p(), loser.v(), { mode: 'publish', at: T + 1000, deps: { settings: w.settings, originality: async () => null } })).ok, false);
+  // Re-binding the SAME project succeeds; binding the OTHER fails (while free publish itself stays open for both)
+  assert.equal(await bindJamPass(w.env, 'pass_1', 'u_free', winner.p().id, T + 1000), true);
+  assert.equal(await bindJamPass(w.env, 'pass_1', 'u_free', loser.p().id, T + 1000), false);
+  assert.equal((await releaseGate(w.env, loser.p(), loser.v(), { mode: 'publish', at: T + 1000, deps: { settings: w.settings, originality: async () => null } })).ok, true);
+
+  // hasEarningsAccess returns true for an unlicensed cash_gbp jam award winner
+  assert.equal(await hasEarningsAccess(w.env, { id: 'u_free', creator: 0, creator_plan: null, creator_until: null, creator_since: null }, T), false);
+  w.DB.sql.prepare("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, created_at) VALUES ('p_cash1', 'j1', 'first', 'overall', 'creator', 1, 1, 'cash_gbp', '{\"en\":\"1st\"}', 25000, ?)").run(T);
+  w.DB.sql.prepare("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, status, created_at, updated_at) VALUES ('aw_cash1', 'j1', 'p_cash1', ?, 'u_free', 'creator', 1, 'cash_gbp', 25000, 'awaiting_claim', ?, ?)").run(winner.p().id, T, T);
+  assert.equal(await hasEarningsAccess(w.env, { id: 'u_free', creator: 0, creator_plan: null, creator_until: null, creator_since: null }, T), true);
 
   // Upload lock during voting / auditing / jury_review
   w.DB.sql.prepare("INSERT INTO jam_entries (jam_id, project_id, user_id, version, locked_version, submitted_at) VALUES ('j1', ?, 'u_free', 1, 1, ?)")
@@ -549,6 +553,7 @@ test('pricing gates (updateProjectMeta & setSkillPrice) and pass-aware createPro
   const T = Date.now();
   const s = { ...w.settings, paid_games_enabled: true, paid_skills_enabled: true, creator_fee_required: true, creator_fee_for_projects: true };
   w.DB.sql.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('creator_fee_for_projects', 'true', 0)").run();
+  await getSettings(w.env, true);
 
   // Unlicensed user without pass cannot createProject when creator_fee_for_projects = true
   await assert.rejects(createProject(w.env, { id: 'u_free', creator: 0 }, { title: 'No Pass Game' }), /valid creator license/);

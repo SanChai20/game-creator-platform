@@ -8,6 +8,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { t, useApp } from '../lib';
+import { SLOT_TO_UI_PLACE } from '../../../src/plugin-ui';
 import { pluginUi, pluginUiCall, readFile, uiStateGet, uiStateSet } from './store';
 import { openPage, putInComposer, type PluginViewDecl } from './plugins';
 
@@ -104,12 +105,15 @@ export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: Plu
       const ch = new MessageChannel();
       port = ch.port1;
       const cur = latest.current;
+      const uiPlace = SLOT_TO_UI_PLACE[cur.v.slot] || 'panel';
       // what it may read: asked for in the account (the view) and confirmed with the page on the computer
       const reads: string[] = (cur.v.reads || []).filter((k) => page.reads.includes(k));
       port.onmessage = (m) => {
         const x = m.data;
         if (!x || typeof x !== 'object') return;
         const cNow = latest.current;
+        const nowUiPlace = SLOT_TO_UI_PLACE[cNow.v.slot] || 'panel';
+        const nowDevPlace = typeof cNow.context?.devPlace === 'string' ? cNow.context.devPlace : null;
         const text = typeof x.text === 'string' ? x.text.slice(0, 8000) : '';
         const answer = (p: Promise<unknown>) => { const rid = x.rid; if (typeof rid !== 'number') return; p.then((value) => port?.postMessage({ type: 'reply', rid, ok: true, value }), (e) => port?.postMessage({ type: 'reply', rid, ok: false, error: String(e?.message || e).slice(0, 300) })); };
         if (x.type === 'compose' && text.trim()) { close.current?.(); putInComposer(text); }
@@ -117,10 +121,10 @@ export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: Plu
         else if (x.type === 'close') close.current?.();
         // another page of the same plugin: by its view id
         else if (x.type === 'open' && typeof x.view === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(x.view)) openPage(`view:${cNow.v.plugin}.${x.view}`);
-        // its own plugin's tools, and its own small store in the account: nothing of anyone else's
+        // its own plugin's tools, and its own small store in the account (isolated by pluginId + place): nothing of anyone else's
         else if (x.type === 'call' && typeof x.tool === 'string') answer(pluginUiCall(cNow.b, cNow.v.plugin, cNow.v.id, x.tool.slice(0, 110), x.args && typeof x.args === 'object' && !Array.isArray(x.args) ? x.args : {}));
-        else if (x.type === 'state-get') answer(uiStateGet(cNow.v.plugin));
-        else if (x.type === 'state-set') answer(uiStateSet(cNow.v.plugin, x.value ?? null).then(() => undefined));
+        else if (x.type === 'state-get') answer(uiStateGet(cNow.v.plugin, nowUiPlace, nowDevPlace));
+        else if (x.type === 'state-set') answer(uiStateSet(cNow.v.plugin, x.value ?? null, nowUiPlace, nowDevPlace).then(() => undefined));
         // the creator's data: only what the plugin asks for in the account and this computer confirmed with the page
         else if (x.type === 'read-team' || x.type === 'read-transcript' || x.type === 'read-file') {
           const what = x.type === 'read-team' ? 'team' : x.type === 'read-transcript' ? 'transcript' : 'files';
@@ -145,7 +149,7 @@ export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: Plu
       const off = reads.length ? (() => { const f = (what: string) => { if (reads.includes(what)) port?.postMessage({ type: 'changed', what }); }; changeSubs.add(f); return () => { changeSubs.delete(f); }; })() : null;
       unsub = off;
       const th = themeOf(el); last = JSON.stringify(th);
-      el.contentWindow!.postMessage({ type: 'hc-init', html: page.html, theme: th, context: { ...cur.context, plugin: cur.v.plugin, view: cur.v.id, lang: document.documentElement.lang || 'en', reads } }, '*', [ch.port2]);
+      el.contentWindow!.postMessage({ type: 'hc-init', html: page.html, theme: th, context: { ...cur.context, plugin: cur.v.plugin, view: cur.v.id, slot: cur.v.slot, place: uiPlace, lang: document.documentElement.lang || 'en', reads } }, '*', [ch.port2]);
     };
     el.addEventListener('load', onLoad);
     addEventListener('message', onMsg);

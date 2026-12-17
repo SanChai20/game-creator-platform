@@ -1,8 +1,9 @@
 // What the rest of the site asks of an account's workbench relay (AcpHub in src/acp.ts) when the account changes: a
-// sign-in ended, the account was suspended or lost its license, or was deleted. Kept apart from src/acp.ts so the
-// account and admin routes do not load the workbench itself.
+// sign-in ended, the account was suspended or deleted, or a collaborator was removed from a project. Kept apart from
+// src/acp.ts so the account and admin routes do not load the workbench itself.
 import type { Env, User } from './env';
 import { dropGrantLinks } from './grant-links';
+import { withLicense } from './license';
 import { now } from './util';
 
 export interface AcpHubControl {
@@ -10,6 +11,10 @@ export interface AcpHubControl {
   closeLogin(login: string): Promise<number>;
   /** Closes every workbench page but those of this sign-in. */
   endOtherLogins(keep: string | null): Promise<number>;
+  /** Closes bridges outside `scope` (or referencing `removedProjectId`) and aborts their in-flight runs. */
+  closeRunsOutside(scope: string[] | null, removedProjectId?: string): Promise<number>;
+  /** Closes bridges scoped to `projectId` and aborts their in-flight runs. */
+  revokeProject(projectId: string): Promise<number>;
   /** The account may not use the workbench now: its pages and agents stop. */
   closeAccount(): Promise<void>;
   /** The account was deleted: everything closes and the relay forgets its teams. */
@@ -28,7 +33,7 @@ async function oauthApiFor(env: Env) {
 }
 
 /**
- * Authoritative server-side revocation when an account is suspended, loses its creator license, or is deleted:
+ * Authoritative server-side revocation when an account is suspended or deleted:
  * stops all active bridges, accelerates pending grant issues, revokes every bridge grant and presigned upload/download
  * link, and closes live workbench sockets. Any transient revocation failure remains queued for `retryAcpRevokes`.
  */
@@ -82,13 +87,13 @@ export async function revokeAccountAccess(env: Env, userId: string): Promise<boo
 }
 
 /**
- * The projects an account may use the workbench on (owner's decision, 2026-12-13): every one with a creator license;
- * without one, only the live projects it was invited to (never its own, which need a license). null: none.
+ * The projects an account may use the workbench on (owner's decision, 2026-12-17): the Workbench is open to every
+ * active account for its own projects and projects it is invited to, without a creator license. Callers verify the
+ * account is active before calling; signature kept compatible with `'all' | string[] | null`.
  */
-export async function workbenchProjects(env: Env, user: Pick<User, 'id' | 'creator'>): Promise<'all' | string[] | null> {
-  if (user.creator) return 'all';
-  const r = await env.DB.prepare("SELECT p.id FROM project_members m JOIN projects p ON p.id = m.project_id WHERE m.user_id = ?1 AND p.owner_id != ?1 AND p.status != 'removed'").bind(user.id).all<{ id: string }>();
-  return r.results.length ? r.results.map((x) => x.id) : null;
+export async function workbenchProjects(_env: Env, user: Pick<User, 'id' | 'creator'>): Promise<'all' | string[] | null> {
+  if ('status' in user && (user as Partial<User>).status && (user as Partial<User>).status !== 'active') return null;
+  return 'all';
 }
 /** A paired machine's projects (acp_links.project_ids) fit what the account may use: all, or only invited projects. */
 export function linkFits(scope: 'all' | string[], projectIds: string | null): boolean {
@@ -98,19 +103,27 @@ export function linkFits(scope: 'all' | string[], projectIds: string | null): bo
   return Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === 'string' && scope.includes(id));
 }
 
-/**
- * A creator license ended (expired, refunded, taken back): with no projects it was invited to, everything stops
- * (revokeAccountAccess). Otherwise only the runs of machines paired for more than those projects stop and their access
- * ends; work on other people's projects goes on (owner's decision, 2026-12-13). What fails is retried by
- * retryAcpRevokes, as for any stopped run.
- */
-export async function revokeLicensedAccess(env: Env, userId: string): Promise<boolean> {
-  const scope = await workbenchProjects(env, { id: userId, creator: 0 });
-  if (!scope || scope === 'all') return revokeAccountAccess(env, userId);
-  const rows = (await env.DB.prepare('SELECT b.id, b.grant_id, b.grant_revoked_at, l.project_ids FROM acp_bridges b LEFT JOIN acp_links l ON l.id = b.link_id WHERE b.user_id = ? AND (b.stopped_at IS NULL OR (b.grant_id IS NOT NULL AND b.grant_revoked_at IS NULL))').bind(userId).all<{ id: string; grant_id: string | null; grant_revoked_at: number | null; project_ids: string | null }>()).results
-    .filter((r) => !linkFits(scope, r.project_ids));
+export function linkIncludesProject(projectIds: string | null, projectId: string): boolean {
+  if (!projectIds || !projectId) return false;
+  try {
+    const ids = JSON.parse(projectIds);
+    return Array.isArray(ids) && ids.includes(projectId);
+  } catch {
+    return false;
+  }
+}
+
+async function revokeSelectedBridges(
+  env: Env,
+  userId: string,
+  rows: { id: string; grant_id: string | null; grant_revoked_at: number | null }[],
+): Promise<boolean> {
   if (!rows.length) return true;
-  await env.DB.prepare('UPDATE acp_bridges SET stopped_at = COALESCE(stopped_at, ?1) WHERE id IN (SELECT value FROM json_each(?2))').bind(now(), JSON.stringify(rows.map((r) => r.id))).run();
+  const idsJson = JSON.stringify(rows.map((r) => r.id));
+  await env.DB.batch([
+    env.DB.prepare('UPDATE acp_bridges SET stopped_at = COALESCE(stopped_at, ?1) WHERE id IN (SELECT value FROM json_each(?2))').bind(now(), idsJson),
+    env.DB.prepare("UPDATE acp_grant_issues SET next_at = 0 WHERE user_id = ?1 AND bridge_id IN (SELECT value FROM json_each(?2)) AND state IN ('issuing', 'revoking')").bind(userId, idsJson),
+  ]);
   const api = await oauthApiFor(env).catch(() => null);
   let ok = !!api;
   for (const r of rows) {
@@ -124,5 +137,31 @@ export async function revokeLicensedAccess(env: Env, userId: string): Promise<bo
       await env.DB.prepare(`UPDATE acp_bridges SET retry_n = retry_n + 1, retry_at = ?1 + ${BACKOFF_SQL} WHERE id = ?2`).bind(now(), r.id).run().catch(() => {});
     }
   }
+  return ok;
+}
+
+/**
+ * A creator license ended (expired, refunded, taken back): per owner decision 2026-12-17, the Workbench no longer
+ * requires a creator license, so losing a license does not stop active Workbench sessions or revoke their grants.
+ * Kept as a documented no-op returning `true` for existing callers (`src/routes/admin.ts`, `src/services/orders.ts`).
+ */
+export async function revokeLicensedAccess(_env: Env, _userId: string): Promise<boolean> {
+  return true;
+}
+
+/**
+ * A collaborator was removed from `projectId` (or left): immediately revokes bridges/grants outside their remaining
+ * `workbenchProjects` scope (or paired explicitly for `projectId`), closes active WS connections, and aborts
+ * in-flight ACP runs on the hub.
+ */
+export async function revokeAcpMemberProject(env: Env, userId: string, projectId: string): Promise<boolean> {
+  const user = await env.DB.prepare('SELECT id, status, creator, creator_plan, creator_until FROM users WHERE id = ?').bind(userId).first<User>();
+  if (!user || user.status !== 'active') return revokeAccountAccess(env, userId);
+  const scope = await workbenchProjects(env, withLicense(user));
+  if (!scope) return revokeAccountAccess(env, userId);
+  const allBridges = (await env.DB.prepare('SELECT b.id, b.grant_id, b.grant_revoked_at, l.project_ids FROM acp_bridges b LEFT JOIN acp_links l ON l.id = b.link_id WHERE b.user_id = ? AND (b.stopped_at IS NULL OR (b.grant_id IS NOT NULL AND b.grant_revoked_at IS NULL))').bind(userId).all<{ id: string; grant_id: string | null; grant_revoked_at: number | null; project_ids: string | null }>()).results;
+  const rows = allBridges.filter((r) => !linkFits(scope, r.project_ids) || linkIncludesProject(r.project_ids, projectId));
+  const ok = await revokeSelectedBridges(env, userId, rows);
+  await acpControl(env, userId)?.closeRunsOutside(scope === 'all' ? null : scope, projectId).catch(() => 0);
   return ok;
 }

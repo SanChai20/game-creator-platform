@@ -125,7 +125,7 @@ test('the player assistant reads only the player side; the creator assistant kee
   assert.ok('error' in readPath('my_purchase_help', { section: 'conversation', id: 'pur_1' }, 'creator'), 'only the player assistant reads the buyer side');
   // and the platform refuses the player assistant the Console even if a read slipped through
   const index = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
-  assert.match(index, /x-hearthcade-assistant'\) !== 'creator' && \/\^\\\/api\\\/\(\?:console\|admin\|acp\|collab\)/);
+  assert.match(index, /x-hearthcade-assistant'\) !== 'creator' && \/\^\\\/api\(\?:\\\/v1\)\?\\\/\(\?:console\|admin\|acp\|collab\)/);
   // the assistant Worker takes the role from the platform's header, and anything else is the narrower player role
   const idx = readFileSync(new URL('../assistant/src/index.ts', import.meta.url), 'utf8');
   assert.match(idx, /h\('x-hc-role'\) === 'creator' \? 'creator' : 'player'/);

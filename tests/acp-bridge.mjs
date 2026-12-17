@@ -5,7 +5,7 @@ import { readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { mkdtempSync, readFileSync, mkdirSync, writeFileSync, statSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, mkdirSync, writeFileSync, statSync, existsSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { deflateRawSync, crc32 } from 'node:zlib';
 import { bundledRegistry, findAgent, installBinary, launchPlan, platformKey, unzip } from '../acp-bridge/registry.mjs';
@@ -297,26 +297,36 @@ test('an agent that is not installed fails clearly', async () => {
   assert.match(core.statusDetail, /not found|ENOENT|did not start/i);
 });
 
-test('Windows: one quoted command line through the shell, a slow first start, and the whole tree stopped', async () => {
+test('Windows: direct exe avoids shell, .cmd wrapper quotes one command line, a slow first start, and the whole tree stopped', async () => {
+  const { spawnCommand } = await import('../acp-bridge/plugins.mjs');
   assert.equal(winCommandLine('npx', ['-y', '@agentclientprotocol/codex-acp']), 'npx -y @agentclientprotocol/codex-acp');
   assert.equal(winCommandLine('C:\\Program Files\\nodejs\\node.exe', ['a b', 'a&b', '']), '"C:\\Program Files\\nodejs\\node.exe" "a b" "a&b" ""');
   // what cmd.exe would read differently (an inner quote ends the quoting, %VAR% expands, a line break ends the command)
   for (const bad of ['x"y & calc', '%PATH%', 'a\nb']) assert.throws(() => winCommandLine('agent', [bad]), /cannot be passed through cmd\.exe/);
-  // the Windows branch, run here through /bin/sh: the agent sits in a folder with a space and answers initialize late
+  // .cmd wrapper uses shell: true + winCommandLine quoting
+  const cmdCalls = [];
+  spawnCommand('C:\\Tools\\agent.cmd', ['arg one', 'a&b'], { cwd: tmpdir() }, { platform: 'win32', spawn: (cmd, args, opts) => { cmdCalls.push({ cmd, args, opts }); return {}; } });
+  assert.equal(cmdCalls[0].opts.shell, true);
+  assert.deepEqual(cmdCalls[0].args, []);
+  assert.equal(cmdCalls[0].cmd, 'C:\\Tools\\agent.cmd "arg one" "a&b"');
+  // direct .exe (node.exe) spawns with shell: false and unflattened args
   const calls = [];
   const spy = (cmd, args, opts) => { calls.push({ cmd, args, opts }); return spawn(cmd, args, opts); };
   const dir = mkdtempSync(join(tmpdir(), 'acp win '));
   const { core, until } = harness({ MOCK_INIT_DELAY: '1500' }, { platform: 'win32', spawn: spy, cwd: dir });
-  const t0 = Date.now();
-  await core.start();
-  assert.equal(core.status, 'ready');
-  assert.ok(Date.now() - t0 >= 1400, 'it waited for the late answer');
-  assert.equal(calls[0].opts.shell, true);
-  assert.deepEqual(calls[0].args, []);
-  assert.match(calls[0].cmd, /acp-mock-agent\.mjs/);
-  await until((m) => m.type === 'status' && m.status === 'starting' && typeof m.since === 'number');
-  core.stop();
-  await sleep(50);
+  try {
+    const t0 = Date.now();
+    await core.start();
+    assert.equal(core.status, 'ready');
+    assert.ok(Date.now() - t0 >= 1400, 'it waited for the late answer');
+    assert.equal(calls[0].opts.shell, false);
+    assert.ok(calls[0].args.some((a) => /acp-mock-agent\.mjs/.test(a)));
+    await until((m) => m.type === 'status' && m.status === 'starting' && typeof m.since === 'number');
+  } finally {
+    core.stop?.();
+    await sleep(100);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+  }
   assert.ok(calls.some((c) => c.cmd === 'taskkill' && c.args.includes('/T')), 'stops the process tree');
 });
 
@@ -1088,4 +1098,140 @@ test('OAuth: a server that takes a sign-in back only on the computer itself gets
     assert.match(await bad.text(), /did not work/);
     assert.equal(heard, 2);
   } finally { m.close(); }
+});
+
+test('WB-P1-1: 4 per-account stores isolate (serverOrigin, userId) and KeychainStore falls back to 0600 file when unavailable', async () => {
+  const { accountDir, KeychainStore } = await import('../acp-bridge/store.mjs');
+  const { authFile } = await import('../acp-bridge/oauth.mjs');
+  const { mcpFile, McpConfig } = await import('../acp-bridge/mcp.mjs');
+  const { LocalPlugins } = await import('../acp-bridge/plugins.mjs');
+  const { Library } = await import('../acp-bridge/library.mjs');
+
+  const home = mkdtempSync(join(tmpdir(), 'hc-wb-p1-1-'));
+  try {
+    const acctA = { home, serverOrigin: 'https://creator.hearthcade.com', userId: 'u-alice' };
+    const acctB = { home, serverOrigin: 'https://creator.hearthcade.com', userId: 'u-bob' };
+    const acctStaging = { home, serverOrigin: 'https://staging.hearthcade.com', userId: 'u-alice' };
+
+    // All 4 per-account store paths differ across users and server origins
+    const dirA = accountDir(acctA), dirB = accountDir(acctB), dirStg = accountDir(acctStaging);
+    assert.notEqual(dirA, dirB);
+    assert.notEqual(dirA, dirStg);
+    assert.notEqual(authFile(acctA), authFile(acctB));
+    assert.notEqual(mcpFile(acctA), mcpFile(acctB));
+
+    const lpA = new LocalPlugins(acctA), lpB = new LocalPlugins(acctB);
+    assert.notEqual(lpA.dir, lpB.dir);
+    assert.notEqual(lpA.file, lpB.file);
+    lpA.install(null, { kind: 'hearthcade-plugin', v: 1, id: 'p-alice', name: 'A', version: '1.0.0', permissions: ['mcp:remote'], contributes: { mcpServers: { s: { url: 'https://a.example/mcp' } } } });
+    lpB.install(null, { kind: 'hearthcade-plugin', v: 1, id: 'p-bob', name: 'B', version: '1.0.0', permissions: ['mcp:remote'], contributes: { mcpServers: { s: { url: 'https://b.example/mcp' } } } });
+
+    // Switching accounts / Library on acctB never deletes acctA's bundles or plugins
+    const libB = new Library({ lp: lpB, ...acctB, send: () => {} });
+    libB.onList([]);
+    libB.close();
+    assert.equal(lpA.all().some((p) => p.id === 'p-alice'), true, 'account B library sync must not touch account A plugins');
+
+    const mcpA = new McpConfig({ ...acctA, agentKey: 'claude-acp' });
+    const mcpB = new McpConfig({ ...acctB, agentKey: 'claude-acp' });
+    mcpA.apply({ op: 'save', server: { name: 'srvA', type: 'http', url: 'https://a.example/mcp', headers: [], scope: 'all' } });
+    assert.equal(mcpB.view({ mcpCapabilities: { http: true } }).servers.length, 0);
+
+    // KeychainStore uses native/custom backend when available and falls back to restricted file when unavailable
+    const memBackend = new Map();
+    const kcNative = new KeychainStore({
+      ...acctA,
+      backend: {
+        get: (s, a) => memBackend.get(`${s}|${a}`) ?? null,
+        set: (s, a, v) => memBackend.set(`${s}|${a}`, v),
+        delete: (s, a) => memBackend.delete(`${s}|${a}`),
+      },
+    });
+    assert.equal(kcNative.mode(), 'keychain');
+    kcNative.setSync('refresh', 'tok-secret-1');
+    assert.equal(kcNative.getSync('refresh'), 'tok-secret-1');
+    assert.equal(existsSync(kcNative.fallbackFile), false, 'native keychain keeps secret off disk');
+
+    const kcFallback = new KeychainStore({ ...acctA, env: { HEARTHCADE_NO_KEYCHAIN: '1' } });
+    assert.equal(kcFallback.mode(), 'file');
+    kcFallback.setSync('refresh', 'tok-fallback-1');
+    assert.equal(kcFallback.getSync('refresh'), 'tok-fallback-1');
+    assert.equal(existsSync(kcFallback.fallbackFile), true);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(kcFallback.fallbackFile).mode & 0o077, 0);
+    }
+
+    // McpAuth token persistence with KeychainStore keeps tokens out of mcp-auth.json when keychain active
+    const authKc = new McpAuth({ ...acctA, keychain: kcNative });
+    authKc.save({ 'https://a.example/mcp': { as: {}, client: { client_id: 'c1' }, tokens: { access_token: 'at-kc', refresh_token: 'rt-kc' } } });
+    const rawDisk = JSON.parse(readFileSync(authKc.file, 'utf8'));
+    assert.equal(rawDisk['https://a.example/mcp'].tokens.storedInKeychain, true);
+    assert.equal(rawDisk['https://a.example/mcp'].tokens.access_token, undefined);
+    assert.equal(authKc.load()['https://a.example/mcp'].tokens.access_token, 'at-kc');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('WS chunking & backpressure: 512 KiB chunk split/reassemble, 2 MiB bufferedAmount wait, and 32 MiB cap', async () => {
+  const { splitWsPayload, WsSender, ChunkReassembler, MAX_CHUNK_BYTES, BACKPRESSURE_BYTES, MAX_WS_MSG_BYTES } = await import('../acp-bridge/ws-chunk.mjs');
+
+  // > 512 KiB payload splits into frames <= 512 KiB and reassembles cleanly
+  const big = JSON.stringify({ type: 'rpc_result', data: 'z'.repeat(1_200_000) });
+  const packed = splitWsPayload(big);
+  assert.equal(packed.chunked, true);
+  assert.ok(packed.frames.length >= 4);
+  for (const f of packed.frames) assert.ok(Buffer.byteLength(f, 'utf8') <= MAX_CHUNK_BYTES);
+
+  const reasm = new ChunkReassembler();
+  let finalMsg = null;
+  for (const f of packed.frames) {
+    const r = reasm.feed(JSON.parse(f));
+    assert.equal(r.handled, true);
+    if (r.complete) finalMsg = r.message;
+  }
+  assert.equal(finalMsg.data.length, 1_200_000);
+
+  // > 32 MiB cap rejected
+  assert.throws(() => splitWsPayload('x'.repeat(MAX_WS_MSG_BYTES + 1)), /32 MiB cap/);
+
+  // WsSender waits when ws.bufferedAmount > 2 MiB
+  const sender = new WsSender({ pollMs: 5, backpressureTimeoutMs: 1000 });
+  const framesSent = [];
+  const fakeWs = {
+    readyState: 1,
+    bufferedAmount: BACKPRESSURE_BYTES + 100,
+    send(f) { framesSent.push(f); },
+  };
+  setTimeout(() => { fakeWs.bufferedAmount = 0; }, 35);
+  const ok = await sender.send(fakeWs, JSON.stringify({ ok: true }));
+  assert.equal(ok, true);
+  assert.ok(sender.backpressureWaits >= 1, 'sender waited for bufferedAmount to drain below 2 MiB');
+  assert.equal(framesSent.length, 1);
+});
+
+test('PR-2A Gate 2 regression: KeychainStore async set fallback parity and bin/hearthcade-acp origin/home handling', async () => {
+  const { KeychainStore } = await import('../acp-bridge/store.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'hc-kc-async-'));
+  try {
+    const kc = new KeychainStore({
+      home,
+      serverOrigin: 'https://app.example',
+      userId: 'u1',
+      backend: {
+        get: async () => { throw new Error('locked'); },
+        set: async () => { throw new Error('locked'); },
+        delete: async () => {},
+      },
+    });
+    const stored = await kc.set('acct', 'secret-val');
+    assert.equal(stored, false, 'failing custom backend must fall back to file like setSync');
+    assert.equal(kc.getSync('acct'), 'secret-val');
+
+    const binSrc = readFileSync(new URL('../acp-bridge/bin/hearthcade-acp.mjs', import.meta.url), 'utf8');
+    assert.doesNotMatch(binSrc, /new KeychainStore\(\{[^}]*home:\s*hcHome\(\)/, 'must not pass hcHome() as home (causes double .hearthcade/.hearthcade path)');
+    assert.match(binSrc, /normalizeServerOrigin\(/, 'must normalize server origin for workbench.json and link keychain keys');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

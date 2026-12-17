@@ -1,4 +1,7 @@
-// Creator licenses. The console, publishing and (when the admin asks for it) creating projects need one.
+// Creator licenses. Creating and publishing free games, using the Console, and using the Workbench need no creator
+// license. A creator license covers paid games (price_cents > 0), paid build skills (skill_price_cents > 0), paid
+// promotions (sales, free trials, discount codes/keys, bundles), earnings & payouts, the Creator AI Assistant, inviting
+// team members, and hosting Game Jams/festivals.
 //
 // Two kinds, both one-time payments (never a subscription):
 //   term      valid for `license_term_days` days from the moment it is granted (365 by default), `license_term_cents`
@@ -11,10 +14,10 @@
 // Each grant is a `payments` row (kind creator_fee) with its plan, end and duration_days. The account's license
 // (users.creator_plan, users.creator_until) is recomputed from the rows still paid under a per-user lease, so a refund,
 // dispute or prize revocation of one grant leaves any other intact.
-import type { Env, User } from './env';
-import type { Settings } from './settings';
+import { AppError, type Env, type User } from './env';
+import { getSettings, type Settings } from './settings';
 import { now, rid } from './util';
-import { journal } from './earnings';
+import { journal, normalizeCountry } from './earnings';
 import { CURRENCY } from './money';
 import { withLease } from './locks';
 import { revokeLicensedAccess } from './acp-control';
@@ -165,6 +168,58 @@ export async function currentLicense(env: Env, userId: string, at = now()): Prom
   return licenseOf(u || {}, at);
 }
 
+/** Refuses paid monetization actions when the platform requires a creator license and the owner has no active one. */
+export async function requireMonetizationLicense(
+  env: Env,
+  ownerId: string,
+  message = 'A valid creator license is required to sell paid games.',
+): Promise<void> {
+  const s = await getSettings(env);
+  if (!s.creator_fee_required) return;
+  if (!(await currentLicense(env, ownerId)).active) {
+    throw new AppError(403, message, 'license_required');
+  }
+}
+
+/** Whether an account can access earnings and payout controls: active license, license not required, prior earnings/payout history, or any cash jam award. */
+export async function hasEarningsAccess(
+  env: Env,
+  user: Pick<User, 'id' | 'creator' | 'creator_plan' | 'creator_until' | 'creator_since'> & { creator_licensed?: number | boolean | null },
+  at = now(),
+): Promise<boolean> {
+  if (licenseOf({ ...user, creator: user.creator_licensed ?? user.creator }, at).active) return true;
+  if (!(await getSettings(env)).creator_fee_required) return true;
+  // Lapsed term-license holders with previously earned balance/history, and any official jam cash prize winner,
+  // keep/get earnings and withdrawal access without needing a creator license (owner decision 2026-12-17).
+  const row = await env.DB.prepare(
+    "SELECT 1 FROM creator_ledger WHERE user_id = ?1 UNION ALL SELECT 1 FROM payouts WHERE user_id = ?1 UNION ALL SELECT 1 FROM jam_awards WHERE user_id = ?1 AND kind = 'cash_gbp' LIMIT 1",
+  ).bind(user.id).first();
+  return !!row;
+}
+
+/** Same as hasEarningsAccess, loading the account's license columns from D1 by user id. */
+export async function hasEarningsAccessById(env: Env, userId: string, at = now()): Promise<boolean> {
+  const u = await env.DB.prepare('SELECT id, creator, creator_plan, creator_until, creator_since FROM users WHERE id = ?')
+    .bind(userId)
+    .first<Pick<User, 'id' | 'creator' | 'creator_plan' | 'creator_until' | 'creator_since'>>();
+  if (!u) return false;
+  return hasEarningsAccess(env, u, at);
+}
+
+/** Enforces earnings and payouts access for the signed-in user. */
+export async function requireEarningsAccess(env: Env, user: User): Promise<void> {
+  if (!(await hasEarningsAccess(env, user))) {
+    throw new AppError(403, 'Earnings and payouts come with a creator license.', 'license_required');
+  }
+}
+
+/** Enforces earnings and payouts access for an owner id (e.g. delegated project finance actions). */
+export async function requireEarningsAccessById(env: Env, userId: string): Promise<void> {
+  if (!(await hasEarningsAccessById(env, userId))) {
+    throw new AppError(403, 'Earnings and payouts come with a creator license.', 'license_required');
+  }
+}
+
 export type GrantResult = 'granted' | 'exists' | 'already_licensed';
 
 /**
@@ -173,7 +228,7 @@ export type GrantResult = 'granted' | 'exists' | 'already_licensed';
  * may upgrade to `lifetime`. Evaluates active status from chronologically folded `users.creator_until > now` so stale
  * `payments.expires_at` never blocks a post-expiry renewal. Admin grants (`force = true`) always apply.
  */
-export async function grantLicense(env: Env, s: Settings, userId: string, plan: Plan, provider: string, ref: string, amount: number, force = false, money: { currency?: string; taxCents?: number; orderId?: string | null; presentment?: { currency: string; amount: number } | null; paymentIntent?: string | null } = {}): Promise<GrantResult> {
+export async function grantLicense(env: Env, s: Settings, userId: string, plan: Plan, provider: string, ref: string, amount: number, force = false, money: { currency?: string; taxCents?: number; orderId?: string | null; presentment?: { currency: string; amount: number } | null; paymentIntent?: string | null; buyerCountry?: string | null } = {}): Promise<GrantResult> {
   return withLicenseLease(env, userId, async () => {
     const at = now();
     const recorded = async () => !!(await env.DB.prepare('SELECT 1 FROM payments WHERE provider_ref = ?').bind(ref).first());
@@ -207,7 +262,8 @@ export async function grantLicense(env: Env, s: Settings, userId: string, plan: 
           )`)
         .bind(id, userId, amount, provider, ref, plan, expires, at, force ? 1 : 0, currency, money.orderId || null, money.presentment?.currency?.toLowerCase() || null, money.presentment?.amount ?? null, money.paymentIntent || null, days);
       const book = provider === 'stripe' && amount > 0 && currency === CURRENCY ? licenseSaleLines(amount, money.taxCents || 0) : null;
-      [r] = await env.DB.batch([ins, ...(book ? journal(env, id, 'license_sale', book, { evidence: `stripe checkout ${ref}`, at, guard: { sql: 'EXISTS (SELECT 1 FROM payments WHERE id = ?)', args: [id] } }) : []), syncLicenseStmt(env, userId)]);
+      const buyerCountry = normalizeCountry(money.buyerCountry);
+      [r] = await env.DB.batch([ins, ...(book ? journal(env, id, 'license_sale', book, { evidence: `stripe checkout ${ref}`, at, guard: { sql: 'EXISTS (SELECT 1 FROM payments WHERE id = ?)', args: [id] } }) : []), ...(money.orderId && buyerCountry ? [env.DB.prepare('UPDATE orders SET buyer_country = COALESCE(?, buyer_country) WHERE id = ?').bind(buyerCountry, money.orderId)] : []), syncLicenseStmt(env, userId)]);
     } catch (e) {
       // the same payment applied twice at once (webhook and return page): the other call recorded it
       if (/UNIQUE/i.test(String((e as Error).message))) { await syncLicenseUnlocked(env, userId, at); return 'exists'; }

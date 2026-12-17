@@ -12,7 +12,7 @@ import { cleanPath, now, readCapped, sha256 } from './util';
 import { UPLOAD_HEAD, nonWebUpload } from './upload-check.js';
 // @ts-ignore plain JS module
 import { nonWebTail } from './web-only.js';
-import { MANIFEST } from '../web/src/gamemeta';
+import { MANIFEST } from './contracts/game';
 
 export interface PlanFile { path: string; size: number; sha?: string }
 export interface TempSpace {

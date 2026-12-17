@@ -10,12 +10,14 @@
 //     most 3 that have not ended, must confirm the non-monetary pledge, and may never promise cash, gift cards, crypto,
 //     paid game keys/redeem codes, physical goods or entry fees.
 //   - A jam's theme stays hidden from everyone but its host until the jam starts.
-//   - An entry is a live game (a festival also takes a coming soon game), never an adults-only one. In an official jam
-//     (featured = 1, kind = 'jam') every entry must be free to play (price_cents === 0) and only the project owner may
-//     enter or withdraw it; in community/non-prize jams and festivals, team members with `publish` permission may also
-//     enter and withdraw on the owner's behalf. At most 3 entries per creator per event.
-//   - Entries can be added and withdrawn only while entries are open. Withdrawing a game published solely via a free
-//     official jam entry pass (with no active Creator License) takes the game offline and revokes the pass.
+//   - An entry is a live game (a festival also takes a coming soon game), never an adults-only one. All game jam
+//     entries (kind = 'jam') must be free games (no creator license is needed to publish free games or enter jams;
+//     hosting a jam or festival still requires a creator license or admin); festivals accept both free and paid games.
+//     In an official prize event only the project owner may enter or withdraw; in non-prize community jams and
+//     festivals, team members with `publish` permission may also enter and withdraw on the owner's behalf. In a jam
+//     that says so, only a game created after the jam started. At most 3 entries per creator per event.
+//   - Entries can be added and withdrawn only while entries are open. Withdrawing revokes any bound free-entry pass
+//     (free games stay live since publishing free games needs no creator license).
 //   - Only a trusted player who played the live game for at least `min_play_seconds` may vote on it, never its owner or
 //     any current or submission-locked team member, never on a disqualified entry, and only while voting is open.
 //   - Results and ranks never leak before `results_status = 'frozen'` (voting end transitions into auditing/jury_review
@@ -311,7 +313,7 @@ export function cleanSetup(raw = {}, t = now(), opts = {}) {
 }
 
 async function hostOf(db, uid, t) {
-  return db.prepare("SELECT id, name, role FROM users WHERE id = ? AND status = 'active' AND (role = 'admin' OR (creator = 1 AND (creator_until IS NULL OR creator_until > ?)))").bind(uid, t).first();
+  return db.prepare("SELECT id, name, role FROM users WHERE id = ? AND status = 'active' AND (role = 'admin' OR (creator = 1 AND (creator_plan IS NOT 'term' OR COALESCE(creator_until, 0) > ?)))").bind(uid, t).first();
 }
 
 /** Hosts a jam or festival. Returns the event row. */
@@ -458,8 +460,8 @@ export async function submit(db, j, uid, p, t = now()) {
   }
   if (p.hidden_at) throw new JamError(409, 'This game is hidden from the store.', 'hidden');
   if ((Number(p.age) || 0) >= 18) throw new JamError(409, 'Adults-only games cannot be entered.', 'mature');
-  if (j.featured && j.kind === 'jam' && (Number(p.price_cents) || 0) > 0) {
-    throw new JamError(409, 'Official game jam entries must be free to play while the jam is running.', 'paid_entry');
+  if (j.kind === 'jam' && (Number(p.price_cents) || 0) > 0) {
+    throw new JamError(409, 'Game jam entries must be free games.', 'paid');
   }
   const soon = !!p.coming_soon_at && !p.published_at && p.status !== 'live';
   if (!(p.status === 'live' && p.live_version) && !(j.kind === 'festival' && soon)) {
@@ -513,13 +515,13 @@ export async function lockEntriesAtClose(db, jOrId, t = now(), opts = {}) {
 
 /**
  * Withdraws an entry while entries are open. Matches submit() permissions (owner-only for official prize events,
- * owner or publish collaborator for community/non-prize events). If the withdrawn game was published solely via a
- * jam_publish_passes pass (owner has no active Creator License), automatically unpublishes it and revokes the pass.
+ * owner or publish collaborator for community/non-prize events). Revokes any bound jam_publish_passes row; free games
+ * (price_cents === 0) stay live since publishing free games needs no creator license (owner decision 2026-12-17).
  */
 export async function withdraw(db, j, uid, pid, t = now()) {
   if (!uid) throw new JamError(401, 'Sign in first.', 'unauthenticated');
   if (!entriesOpen(j, t)) throw new JamError(409, 'Entries can be withdrawn only while they are open.', 'closed');
-  const entry = await db.prepare(`SELECT e.user_id AS entrant_id, p.id, p.owner_id, p.status, p.live_version
+  const entry = await db.prepare(`SELECT e.user_id AS entrant_id, p.id, p.owner_id, p.status, p.live_version, p.price_cents
       FROM jam_entries e JOIN projects p ON p.id = e.project_id
       WHERE e.jam_id = ? AND e.project_id = ?`).bind(j.id, pid).first();
   if (!entry) throw new JamError(404, 'No such entry of yours.', 'not_found');
@@ -535,7 +537,7 @@ export async function withdraw(db, j, uid, pid, t = now()) {
   if (pass) {
     const owner = await db.prepare('SELECT role, creator, creator_plan, creator_until FROM users WHERE id = ?').bind(entry.owner_id).first();
     const hasLicense = !!owner && (owner.role === 'admin' || (owner.creator === 1 && (owner.creator_plan !== 'term' || (Number(owner.creator_until) || 0) > t)));
-    if (!hasLicense) {
+    if ((Number(entry.price_cents) || 0) > 0 && !hasLicense) {
       const stmts = [
         db.prepare('DELETE FROM jam_entries WHERE jam_id = ? AND project_id = ?').bind(j.id, pid),
         db.prepare("UPDATE projects SET status = 'offline', owners_only = 0, updated_at = ? WHERE id = ? AND status = 'live'").bind(t, pid),
@@ -1011,12 +1013,12 @@ export async function phaseNotices(db, t = now()) {
 
 /**
  * The viewer's games for the entry picker: the ones that can enter, and the rest with the reason they cannot yet
- * (reason codes: owner_only, hidden, mature, paid_entry, too_old, not_live). Reflects collaboration `publish`
- * permissions for non-prize events, owner-only rules for official prize events, and free-entry rules for official jams.
+ * (reason codes: owner_only, hidden, mature, paid, too_old, not_live). Reflects collaboration `publish`
+ * permissions for non-prize events, owner-only rules for official prize events, and free-only rules for all jams.
  */
 export async function entryOptions(db, j, uid) {
   const officialPrize = await isOfficialPrizeEvent(db, j);
-  const freeEntryOnly = !!(j.featured && j.kind === 'jam');
+  const freeEntryOnly = j.kind === 'jam';
   const rows = (await db.prepare(`SELECT p.id, p.owner_id, p.slug, p.title, p.status, p.live_version, p.coming_soon_at,
         p.published_at, p.created_at, p.age, p.hidden_at, p.price_cents,
         m.role AS member_role, m.perms AS member_perms
@@ -1034,7 +1036,7 @@ export async function entryOptions(db, j, uid) {
     const reason = (officialPrize && !isOwner) ? 'owner_only'
       : p.hidden_at ? 'hidden'
       : (Number(p.age) || 0) >= 18 ? 'mature'
-      : (freeEntryOnly && (Number(p.price_cents) || 0) > 0) ? 'paid_entry'
+      : (freeEntryOnly && (Number(p.price_cents) || 0) > 0) ? 'paid'
       : (j.kind === 'jam' && j.new_only && p.created_at < j.starts_at) ? 'too_old'
       : !((p.status === 'live' && p.live_version) || (j.kind === 'festival' && p.coming_soon_at && !p.published_at)) ? 'not_live' : null;
     (reason ? blocked : eligible).push({ id: p.id, slug: p.slug, title: p.title, ...(reason ? { reason } : {}) });

@@ -19,7 +19,21 @@ const saleOf = (orderId, table = 'purchases') => waitFor(async () => { const p =
 const split = (base, bps) => { const platform = Math.min(base, Math.floor((base * bps + 5000) / 10000)); return { platform, creator: base - platform }; };
 const setting = async (patchObj) => { const r = await admin.put('/api/admin/settings', patchObj); if (r.status !== 200) throw new Error('settings: ' + r.text.slice(0, 200)); await sleep(16000); };
 const settingNow = async (k) => { const r = (await sql('SELECT value FROM settings WHERE key = ?', [k]))[0]; return r ? JSON.parse(r.value) : undefined; };
-const friends = async (a, b) => { await a.post('/api/social/requests', { to: b.id }); return (await b.post(`/api/social/requests/${a.id}/accept`, {})).status === 200; };
+const friends = async (a, b) => {
+  for (let i = 0; ; i++) {
+    try {
+      await a.post('/api/social/requests', { to: b.id });
+      return (await b.post(`/api/social/requests/${a.id}/accept`, {})).status === 200;
+    } catch (err) {
+      const code = err?.code || err?.cause?.code;
+      if (i < 3 && (err instanceof TypeError || err?.cause instanceof TypeError || code === 'UND_ERR_SOCKET' || code === 'ECONNRESET')) {
+        await sleep(1500);
+        continue;
+      }
+      throw err;
+    }
+  }
+};
 /** The sale's three amounts and its journal, in one line of evidence. */
 const pence = async (p) => { const l = await ledgerOf(p.id), j = await journalOf(p.id); return { charged: p.price_cents, tax: p.tax_cents, commission: p.fee_cents, creator: p.net_cents, bps: p.commission_bps, ledger: fmt(l), journal: jrow(j), journal_sum: sum(j, 'amount') }; };
 const sale1 = async (p, price, bps) => { const s = split(price, bps); const l = await ledgerOf(p.id), j = await journalOf(p.id);
@@ -314,7 +328,7 @@ check(S, 'LC2 the lifetime license paid, its paid session delivered five times a
   { answers: lw.map((x) => x.status), payments: lpay.map((x) => [x.status, x.plan, x.amount_cents]), user: lu });
 const lp2 = await pay(small);
 const lr2 = await waitFor(async () => { const l = await refundsOf(lp2.payment_intent); return l.length ? l : null; }, 30000, 2000) || [];
-const lpay2 = await sql("SELECT status, plan, amount_cents FROM payments WHERE user_id = ? AND kind = 'creator_fee' ORDER BY created_at", [lb.id]);
+const lpay2 = await waitFor(async () => { const rows = await sql("SELECT status, plan, amount_cents FROM payments WHERE user_id = ? AND kind = 'creator_fee' ORDER BY created_at", [lb.id]); return rows.some((x) => x.status === 'refunded') ? rows : null; }, 30000, 2000) || await sql("SELECT status, plan, amount_cents FROM payments WHERE user_id = ? AND kind = 'creator_fee' ORDER BY created_at", [lb.id]);
 check(S, 'LC3 the term checkout paid afterwards: the account already holds a license, so the payment is refunded in full (1000, reason duplicate) and kept as a refunded payment; the lifetime license stands',
   lp2.paid && lr2.length === 1 && lr2[0].amount === 1000 && lr2[0].reason === 'duplicate' && lpay2.filter((x) => x.status === 'paid').length === 1 && lpay2.some((x) => x.status === 'refunded' && x.amount_cents === 1000) && (await sql('SELECT creator_plan FROM users WHERE id = ?', [lb.id]))[0].creator_plan === 'lifetime',
   { stripe: lr2.map((x) => [x.amount, x.status, x.reason]), payments: lpay2.map((x) => [x.status, x.plan, x.amount_cents]) });
@@ -323,7 +337,7 @@ check(S, 'LC4 a licensed account cannot open another license checkout (409 alrea
 // F16 (#561): a paid GBP license is booked in the same batch as its payments row, entry <payment id>:license_sale
 // (stripe_clearing +amount, tax_payable -tax, platform_license -rest; a zero tax line is not written), once however many
 // times the session is delivered; the refunded duplicate books the sale and its refund; admin and free grants book nothing
-const jOf = async (ref) => sql('SELECT entry, kind, account, amount, created_at, evidence FROM finance_journal WHERE ref = ? ORDER BY id', [ref]);
+const jOf = async (ref) => sql("SELECT entry, kind, account, amount, created_at, evidence FROM finance_journal WHERE ref = ? AND kind != 'stripe_fee' ORDER BY id", [ref]);
 const acct = (j, a, kind) => j.filter((x) => x.account === a && (!kind || x.kind === kind)).reduce((n, x) => n + x.amount, 0);
 const licLines = (j, kind, amount, tax) => { const e = j.filter((x) => x.kind === kind); return acct(e, 'stripe_clearing') === amount && acct(e, 'tax_payable') === -tax && acct(e, 'platform_license') === -(amount - tax) && e.length === (tax ? 3 : 2) && sum(e, 'amount') === 0; };
 const lpayFull = (await sql('SELECT id, status, amount_cents, provider, provider_ref, created_at FROM payments WHERE id = ?', [lpay[0]?.id || '']))[0];

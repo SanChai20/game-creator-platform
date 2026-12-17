@@ -16,7 +16,7 @@ import { ensureVersionMeta, logEvent, versionEligible } from './projects';
 import { overBudget } from './storage';
 import { skillGate } from './skills';
 import { publishGate } from './originality-check';
-import { missingToPublish } from '../web/src/tags';
+import { missingToPublish } from './contracts/game';
 import { now, parseJson } from './util';
 import { hasDesignedCover, LANG_NAMES_EN, listingCoverage, missingBaseListing } from './listing';
 import { deviceProblems } from './platform-requirements.js';
@@ -49,8 +49,8 @@ export const RULES: { id: string; title: string; modes: GateMode[]; waivable: bo
   { id: 'allowed_content', title: 'Its content is allowed on the platform', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Explicit sexual content is never sold or hosted, declared or not (the Content and Acceptable Use Policy, and the rules of the platform\'s payment providers). A version that declares content.sexual "explicit" cannot go live.' },
   { id: 'account', title: 'The creator\'s account is in good standing', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A suspended account cannot put games live.' },
   { id: 'violation_fixed', title: 'A problem the platform found is fixed', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A game the platform took offline for a fixable problem goes live again only with a newer version that fixes it; the version that had the problem, and older ones, stay offline. Its buyers keep playing meanwhile.' },
-  { id: 'seller', title: 'A paid game\'s creator can sell', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A game with a price goes live only when its creator has given their payee details, has a tax form on record and, when the platform asked for it, passed the identity check. A payout account is not needed to sell. Free games need none of this.' },
-  { id: 'license', title: 'The creator has a valid creator license', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Publishing needs a creator license while the platform requires one (or a valid free official jam entry pass for a free jam entry).' },
+  { id: 'seller', title: 'A paid game\'s creator can sell', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A game with a price goes live only when its creator is allowed to sell (an active account not barred by sanctions or a serious risk finding). Payout details, tax forms and identity verification are not needed to publish or sell; they are required later to withdraw earnings. Free games need none of this.' },
+  { id: 'license', title: 'A paid game\'s creator has a valid creator license', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Publishing a paid game needs a valid creator license while the platform requires one. Free games need no creator license.' },
   { id: 'jam_lock', title: 'Not locked for official jam judging', modes: ['publish', 'rollback'], waivable: false, what: 'An active entry in an official game jam cannot switch to a different version after submissions close until the jam\'s results are frozen.' },
   { id: 'release_kind', title: 'The release is what it says it is', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A rollback only goes back to a version that was live before, and putting a game back online only brings back its last live version. Anything else is a new release and meets every rule.' },
   { id: 'main_line', title: 'It is a version of the game, not of a branch', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'A version deployed from a collaborator\'s branch never goes live by any path: the change is merged into the game first, and the merged version is what goes live.' },
@@ -81,6 +81,8 @@ interface Report { ok?: boolean; checks?: Check[]; gpuLimited?: boolean; browser
 
 export interface GateInput {
   mode: GateMode;
+  /** When true, evaluate the gate without writing lazy manifest backfills to D1. */
+  readOnly?: boolean;
   /** Open Implementation as it will be once this release goes live (the publish tool may change it in the same call). */
   openImplementation?: boolean;
   /** When true, checks eligibility without mutating/binding an issued jam publish pass. */
@@ -297,38 +299,20 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
   rule('copyright', hold ? { code: 'copyright_hold', http: 403, reason: hold, fix: 'Answer the notice with a counter-notice at /legal/copyright if you believe it is a mistake, or remove the material and write to the platform\'s copyright agent.' } : null);
 
   // explicit sexual content is never allowed (/legal/content): this also stops a rollback to a version verified before the rule
-  const declared = await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null);
+  const declared = await ensureVersionMeta(env, v, { persist: !input.readOnly }).then((m) => m.meta.meta.content).catch(() => null);
   rule('allowed_content', declared?.sexual === 'explicit' ? { code: 'content_not_allowed', http: 409, reason: `Version ${v.n} declares explicit sexual content, which is never allowed on the platform: pornography and explicit sexual activity are not hosted or sold, declared or not.`, fix: 'Remove the explicit content from the game, declare content.sexual as what remains ("none", "suggestive", or "nudity" for non-sexual nudity), deploy_preview again and publish the new version.' } : null);
 
   const owner = await env.DB.prepare('SELECT id, role, status, creator, creator_plan, creator_until, creator_since FROM users WHERE id = ?').bind(p.owner_id).first<Pick<User, 'id' | 'role' | 'status' | 'creator' | 'creator_plan' | 'creator_until' | 'creator_since'>>();
   rule('account', !owner || owner.status !== 'active' ? { code: 'account_suspended', http: 403, reason: 'The creator\'s account is suspended, so its games cannot go live.', fix: 'Contact the platform.' } : null);
   // a game taken offline until fixed (owner decision 2026-12-13): only a newer version comes back
   rule('violation_fixed', p.violation_version != null && v.n <= p.violation_version ? { code: 'violation_not_fixed', http: 409, reason: `The platform took this game offline for a problem in version ${p.violation_version}, so that version and older ones cannot go live again.`, fix: 'Fix the problem, deploy_preview a new version and publish it.' } : null);
-  // sanchai, 2026-12-13: no tax form, or an identity check asked for and not passed, and a paid game does not go live
+  // paid games require only an active creator not barred by sanctions or an L4 finding (no payout profile or tax form gate)
   const sb = p.price_cents > 0 ? await sellerBlock(env, p.owner_id) : null;
-  rule('seller', sb ? { code: sb.code, http: 409, reason: sb.message, fix: 'Finish these under Sales, or make the game free, then publish again.' } : null);
-  // An unlicensed creator may publish a FREE (price_cents === 0) game into an official jam with allow_free_entry = 1
-  // using a jam_publish_passes pass bound atomically to this project. Paid games ALWAYS require a real creator license.
-  const hasLicense = !!(owner && licenseOf(owner, at).active);
-  let passToBind: JamPublishPass | null = null;
-  let passOk = false;
-  if (s.creator_fee_required && !hasLicense && !(Number(p.price_cents) > 0)) {
-    const pass = await activeJamPass(env, p.owner_id, p.id, at);
-    if (pass) {
-      if (pass.project_id === p.id && (pass.status === 'bound' || pass.status === 'consumed')) {
-        passOk = true;
-      } else if (mode === 'publish' && pass.status === 'issued' && pass.project_id === null) {
-        passOk = true;
-        passToBind = pass;
-      }
-    }
-  }
-  rule('license', s.creator_fee_required && !hasLicense && !passOk ? {
+  rule('seller', sb ? { code: sb.code, http: sb.status, reason: sb.message, fix: 'Contact the platform, or make the game free, then publish again.' } : null);
+  rule('license', p.price_cents > 0 && s.creator_fee_required && !(owner && licenseOf(owner, at).active) ? {
     code: 'license_required', http: 403,
-    reason: Number(p.price_cents) > 0
-      ? 'Publishing a paid game needs a valid creator license, and this account has none.'
-      : 'Publishing needs a valid creator license, and this account has none.',
-    fix: 'Get a creator license at /license, then publish again. Preview stays available meanwhile.',
+    reason: 'Publishing a paid game needs a valid creator license, and this account has none.',
+    fix: 'Get a creator license at /license, or set the game price to 0 (free), then publish again.',
   } : null);
 
   if (has('jam_lock')) {
@@ -384,7 +368,7 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
   } else rule('every_device', null);
 
   if (has('metadata') && s.metadata_required) {
-    const { compat, meta } = await ensureVersionMeta(env, v);
+    const { compat, meta } = await ensureVersionMeta(env, v, { persist: !input.readOnly });
     const missing = [...missingToPublish(meta, compat.declared, JSON.parse(p.tags || '[]')), ...missingBaseListing(p)];
     rule('metadata', missing.length ? { code: 'metadata_incomplete', http: 409, missing, reason: `Version ${v.n} cannot be published until its store metadata is complete. Missing or invalid: ${missing.join('; ')}.`, fix: 'game_metadata {project} shows the checklist; declare each field with game_metadata {action: "declare", …}. Build fields (requirements, languages, players, content) are frozen with a version, so deploy_preview again after declaring them; base listing fields (title, tagline, description, controls, listing_language, genre, tags) apply immediately without redeploying.' } : null);
   } else rule('metadata', null);
@@ -462,33 +446,18 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
   // (a version waiting to be asked for review still gets it, so the review only ever sees a version that is otherwise ready)
   const blocked = out.some((r) => r.status === 'fail' && !(r.id === 'verified' && r.review === 'needed'));
   if (blocked) out.push({ id: 'original', title: RULE.get('original')!.title, status: 'skipped', waivable: false, reason: 'Runs once the rules above pass.' });
-  else {
+  else if (input.readOnly && !input.deps?.originality) {
+    const prev = storedGate(v)?.rules.find((r) => r.id === 'original');
+    if (prev && prev.status === 'fail') {
+      rule('original', { code: prev.code || 'not_original', http: prev.http || 409, reason: prev.reason, fix: prev.fix });
+    } else if (prev && prev.status === 'pass') {
+      rule('original', null);
+    } else {
+      out.push({ id: 'original', title: RULE.get('original')!.title, status: 'skipped', waivable: false, reason: 'Runs on publish or explicit check (read-only preview).' });
+    }
+  } else {
     const copy = await (input.deps?.originality || publishGate)(env, p, v);
     rule('original', copy ? { code: 'not_original', http: 409, reason: copy, fix: 'Make the game your own (your own code, rules and look; platform templates and kits are fine to start from), then deploy_preview again.' } : null);
-  }
-
-  // Atomically bind an issued free official jam entry pass to this single project once every rule passes.
-  if (passToBind && !input.dryRun && !out.some((r) => r.status === 'fail')) {
-    let bound = await bindJamPass(env, passToBind.id, p.owner_id, p.id, at);
-    if (!bound) {
-      // Lost a concurrent bind race: check if another unused official jam pass is available for this user
-      const alt = await activeJamPass(env, p.owner_id, p.id, at);
-      if (alt && (alt.project_id === p.id || (alt.status === 'issued' && alt.project_id === null && await bindJamPass(env, alt.id, p.owner_id, p.id, at)))) {
-        bound = true;
-      }
-    }
-    if (!bound) {
-      const idx = out.findIndex((r) => r.id === 'license');
-      const def = RULE.get('license')!;
-      if (idx >= 0) {
-        out[idx] = {
-          id: 'license', title: def.title, status: 'fail', waivable: false,
-          code: 'license_required', http: 403,
-          reason: 'Publishing needs a valid creator license, and this account\'s free jam entry pass is already bound to another project.',
-          fix: 'Get a creator license at /license, or publish the project already bound to your jam pass.',
-        };
-      }
-    }
   }
 
   const failures = out.filter((r) => r.status === 'fail');

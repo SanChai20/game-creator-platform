@@ -28,6 +28,11 @@ import { playSpan } from './play-clock';
 import { deletedAbuseMatch } from './account';
 import { followGiveBack } from './give-back';
 import { followLicenseRefunds } from './license';
+import { triageManualRefundById } from './ai-triage';
+
+export function briefManualRefund(env: Env, requestId: string) {
+  return triageManualRefundById(env, requestId);
+}
 
 type RS = Pick<Settings, 'refund_window_hours' | 'refund_max_play_minutes'>;
 type Limits = Partial<Pick<Settings, 'refund_limit_count' | 'refund_limit_days'>>;
@@ -807,7 +812,12 @@ export async function adminRefundRequestsPage(env: Env, opts?: { limit?: number;
       ORDER BY (q.status = 'pending') DESC, q.created_at DESC LIMIT ?1 OFFSET ?2`).bind(limit, offset).all<Record<string, unknown>>(),
     env.DB.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS waiting FROM refund_requests").first<{ n: number; waiting: number | null }>(),
   ]);
-  return { refunds: rows.results, total: tot?.n || 0, waiting: tot?.waiting || 0 };
+  const refunds = rows.results.map((r) => {
+    let ai_brief_parsed: unknown = null;
+    if (typeof r.ai_brief === 'string' && r.ai_brief) { try { ai_brief_parsed = JSON.parse(r.ai_brief); } catch { /* ignore */ } }
+    return ai_brief_parsed ? { ...r, ai_brief_data: ai_brief_parsed } : r;
+  });
+  return { refunds, total: tot?.n || 0, waiting: tot?.waiting || 0 };
 }
 
 /** Every refund and request for the admin console: open ones first, with what the admin needs to decide. */

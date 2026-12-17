@@ -8,7 +8,9 @@ import { AppError, type Env, type Project, type Version } from './env';
 import { ensureVersionMeta, logEvent, verKey } from './projects';
 import { getSettings } from './settings';
 import { moneyAlertMail } from './mail';
-import { aiDecide, type Question } from './ai';
+import { aiBudget, aiDecide, aiOwnerCap, type Question } from './ai';
+import { copyJudgeHold } from './ai-tasks';
+export { aiBudget, aiOwnerCap };
 import { dayOf, now, parseJson, sha256 } from './util';
 // @ts-ignore plain JS modules
 import { READABLE, analyzeBundle, isVendor } from './implementation.js';
@@ -255,33 +257,7 @@ export const matchedText = (m: { why: string[] }) => m.why.join('; ') || 'parts 
 /** The named things two games share, for the creator to rename. */
 const namesText = (m: any) => m.kin?.name_examples?.length ? ` Names found in both: ${m.kin.name_examples.join(', ')}${m.kin.shared_names > m.kin.name_examples.length ? ` and ${m.kin.shared_names - m.kin.name_examples.length} more` : ''}.` : '';
 
-/** The most AI calls of one kind one account takes from a day's shared pool: a tenth of it, at least 20 (review 2026-12-15
- *  Z11). Ordinary creators use a handful; only an account flooding the checks reaches it, and then its own checks fall
- *  back to the rules while everyone else keeps the AI review. */
-export const aiOwnerCap = (pool: number) => Math.max(20, Math.ceil(pool * 0.1));
-
-export async function aiBudget(env: Env, purpose: string, owner?: string | null): Promise<boolean> {
-  const s = await getSettings(env), content = purpose.startsWith('content');
-  if (!(content ? s.content_check : s.dup_ai) || !env.AI || env.DEPLOY_DRIVER === 'local') return false;
-  const day = dayOf(now()), pool = content ? s.content_ai_daily : s.dup_ai_daily;
-  const fail = (e: unknown) => { console.error('ai budget could not be counted, no call made', purpose, String((e as Error)?.message || e).slice(0, 200)); return null; };
-  // the account's own share first, in one statement like the pool below ('acct:' rows never match the pool's LIKE)
-  const mine = owner ? `acct:${content ? 'content' : 'dup'}:${owner}` : null;
-  if (mine) {
-    const o = await env.DB.prepare(`INSERT INTO ai_usage (day, purpose, calls) SELECT ?1, ?2, 1 WHERE ?3 > 0
-        ON CONFLICT(day, purpose) DO UPDATE SET calls = calls + 1 WHERE calls < ?3`).bind(day, mine, aiOwnerCap(pool)).run().catch(fail);
-    if (!o?.meta?.changes) return false;
-  }
-  // One statement reads the shared pool and takes a call from it (audit R19 re-review): read-then-add let 100 checks at
-  // once all pass a pool with one call left. D1 runs a statement on its own, so the last call goes to one check only.
-  const r = await env.DB.prepare(`INSERT INTO ai_usage (day, purpose, calls) SELECT ?1, ?2, 1 WHERE (SELECT COALESCE(SUM(calls), 0) FROM ai_usage WHERE day = ?1 AND purpose LIKE ?3) < ?4
-      ON CONFLICT(day, purpose) DO UPDATE SET calls = calls + 1 WHERE (SELECT COALESCE(SUM(calls), 0) FROM ai_usage WHERE day = ?1 AND purpose LIKE ?3) < ?4`)
-    .bind(day, purpose, content ? 'content%' : 'dup%', pool).run().catch(fail);
-  if (r?.meta?.changes) return true;
-  // the pool said no: the account's call was not used
-  if (mine) await env.DB.prepare('UPDATE ai_usage SET calls = calls - 1 WHERE day = ? AND purpose = ? AND calls > 0').bind(day, mine).run().catch(() => {});
-  return false;
-}
+const dupAiConfigured = (env: Env, s: { dup_ai: boolean }) => !!s.dup_ai && env.DEPLOY_DRIVER !== 'local';
 /** Whether the content review is meant to run with AI here (it is on and a model is bound), whatever today's budget says. */
 const contentAiConfigured = (env: Env, s: { content_check: boolean }) => !!s.content_check && !!env.AI && env.DEPLOY_DRIVER !== 'local';
 /** How long an AI answer about one pair of games is reused. */
@@ -292,7 +268,7 @@ const JUDGE_CACHE_MS = 30 * 86400000;
  * at FLASH_SURE or more is final, except for a pair with the same tagline or 3+ shared names (clefOnly), which skips
  * straight to clef. Anything else (unsure, or "copy", since the cheap model never blocks a publish on its
  * own) goes to stage 3, clef ($0.24 per M), which refuses from CLEF_COPY chance of "copy". Both read judgeState(state). An answer for the same pair and
- * measurements is reused for 30 days. Each model call counts against the daily cap. Null when no model could answer.
+ * measurements is reused for 30 days. Each model call counts against the unified daily cap. Null when no model could answer.
  */
 async function judgeCopy(env: Env, state: Record<string, unknown>, clefOnly = false, owner: string | null = null): Promise<{ verdict: string; p: number; probabilities: Record<string, number>; model: string; final: boolean } | null> {
   // the key names the question's version, so answers to an older wording are never reused
@@ -301,7 +277,7 @@ async function judgeCopy(env: Env, state: Record<string, unknown>, clefOnly = fa
   if (hit && now() - hit.created_at < JUDGE_CACHE_MS) { const a = parseJson<any>(hit.answer, null); if (a?.final) return a; }
   const ask = async (model: 'clef' | 'clef-flash') => {
     if (!(await aiBudget(env, model === 'clef' ? 'dup_judge' : 'dup_judge_flash', owner))) return null;
-    const a = (await aiDecide(env, model, judgeState(state), JUDGE_QUESTIONS as Record<string, Question>, 15000, {}, model === 'clef' ? 'copy_judge' : 'copy_judge_flash'))?.verdict;
+    const a = (await aiDecide(env, model, judgeState(state), JUDGE_QUESTIONS as Record<string, Question>, 15000, {}, model === 'clef' ? 'copy_judge' : 'copy_judge_flash', { precharged: true }))?.verdict;
     return a?.type === 'choice' ? { verdict: a.choice, p: a.probabilities[a.choice] ?? a.confidence, probabilities: a.probabilities, model } : null;
   };
   // clefOnly (the same tagline, or 3+ shared names): the cheap model could only wave it through, so clef decides alone
@@ -334,18 +310,25 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
 
   // 1. a copy of someone else's live game?
   const matches = s.dup_check ? await matchesFor(env, p, v, me) : [];
-  let top = matches[0], judged: any = null;
-  if (top && top.verdict === 'similar' && (await getSettings(env)).dup_ai) {
+  let top = matches[0], judged: any = null, copyJudgeHeld = false;
+  if (top && top.verdict === 'similar' && s.dup_ai) {
     const other = await env.DB.prepare('SELECT * FROM versions WHERE project_id = ? AND n = ?').bind(top.project_id, top.version).first<Version>();
     const otherFacts = other ? analyzeBundle(await readTexts(env, other.project_id, other.n, parseJson<any[]>(other.files, [])), parseJson(other.report, {})) : null;
     const { listing: theirs, project_id: _p, version: _v, slug: _s, title: _t, verdict: _x, why: _w, identity: _i, kin, ...code } = top as any;
     const measures = { ...code, title_sim: kin.title_sim, tagline_sim: kin.tagline_sim, same_genre: kin.same_genre, tags_overlap: kin.tags_overlap, shared_names: kin.shared_names, names_share: kin.names_share, name_examples: kin.name_examples, traits_overlap: kin.traits_overlap };
     judged = await judgeCopy(env, { new_game: { listing, facts: facts4ai(me.facts) }, existing_game: { listing: theirs, facts: otherFacts && facts4ai(otherFacts) }, measurements: measures }, !!kin.clef_only, p.owner_id);
-    // the final model's "copy" refuses; anything else, or no final answer (AI down, cap reached), lets the rules stand
     if (judged?.final && judged.verdict === 'copy') top = { ...top, verdict: 'copy' };
+    else if ((!judged || !judged.final) && dupAiConfigured(env, s) && v.review !== 'approved') {
+      // Fail closed (AI-P2-1): unscreened borderline similarity is never auto-approved; put version into manual review hold.
+      copyJudgeHeld = true;
+      await copyJudgeHold(env, p.id, v.n, `similar to ${top.slug}; copy_judge unavailable or budget exhausted`);
+    }
   }
   const measured = top ? matchedText(top) : '';
-  if (top && top.verdict === 'copy') {
+  if (copyJudgeHeld) {
+    flag({ id: 'original', ok: false, label: 'Original work review', detail: `Shares similarities with "${top.title}" (/g/${top.slug}), and the automated originality judge could not finish right now. Version ${v.n} has been placed into manual review hold.`, hint: 'Wait for platform staff to complete the manual review, or deploy_preview again later.' });
+    await logEvent(env, p.id, 'copy_review_hold', `Held for manual originality review (vs ${top.slug}): copy_judge unavailable`, v.n, 'originality').catch(() => {});
+  } else if (top && top.verdict === 'copy') {
     flag({ id: 'original', ok: false, label: 'Original work', detail: `Matches "${top.title}" (/g/${top.slug}) by another creator: ${measured}.${namesText(top)}${judged ? ` The AI review (${judged.model}) judged it a copy (${pct(judged.p)} likely).` : ''}`, hint: 'Publishing a copy of another creator\'s game is not allowed. Building a game like another one (its genre, mechanics, structure or style, for example from its build skill) is fine; taking its identity is not. Give the game its own title and tagline, rename the characters, cards, enemies, places and items listed above, and use your own code and look (platform templates and kits are fine to start from). Then deploy_preview again. If the other game is yours under another account, contact the platform.' });
     await logEvent(env, p.id, 'copy_flagged', `Matches ${top.slug}: ${measured}`, v.n, 'originality');
   } else {
@@ -363,7 +346,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
   let content: any = null;
   let moderatedOk = !s.content_check;
   if (s.content_check) {
-    const ai = (await aiBudget(env, 'content_review', p.owner_id)) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review') : null;
+    const ai = (await aiBudget(env, 'content_review', p.owner_id)) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review', { precharged: true }) : null;
     const declared = await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null);
     content = await contentCheck({ listing, html: me.html, pageText: report.page?.text || '', texts: me.texts, report, shot: me.shot, frames: me.frames, content: declared, ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed, aiRequired: contentAiConfigured(env, s) });
     if (content.notes?.length) report.notes = [...(report.notes || []), ...content.notes];
@@ -433,6 +416,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
     matches: matches.slice(0, 3).map(({ listing: _l, project_id: _p, ...m }) => m),
     game: g.verdict,
     ai: { judge: judged?.verdict || null, judge_p: judged?.probabilities || null, judge_model: judged?.model || null, judge_final: judged?.final ?? null, content: content?.ai?.probabilities || null },
+    ...(copyJudgeHeld ? { copy_judge_hold: true } : {}),
     listing_hash: digest,
     ...(moderatedOk ? { moderated_listing_hash: digest } : {}),
     ms: Date.now() - t0,
@@ -524,7 +508,7 @@ async function moderateListingText(
   const extraText = [listing.controls, translations].filter(Boolean).join(' · ');
   for (const chunk of textChunks(extraText, 1400)) {
     const ai = (await aiBudget(env, 'content_review', p.owner_id))
-      ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review')
+      ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review', { precharged: true })
       : null;
     const ar = await contentCheck({
       listing,
@@ -592,7 +576,7 @@ async function moderateStoredCovers(
       continue;
     }
     const ai = (await aiBudget(env, 'content_cover', p.owner_id))
-      ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_cover')
+      ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_cover', { precharged: true })
       : null;
     if (!ai) {
       await logEvent(env, p.id, 'cover_unreviewed', `Cover (${label}) could not be reviewed with no content review available`, version, 'content').catch(() => {});
@@ -695,6 +679,21 @@ export async function publishGate(env: Env, p: Project, v: Version): Promise<str
   const row = await env.DB.prepare('SELECT * FROM fingerprints WHERE project_id = ? AND version = ? AND algo = ?').bind(p.id, v.n, PRINTS_VERSION).first<any>();
   const me: Print & Partial<Identity> = row ? { ...rowPrint(row), ...(await identityOf(env, p.id, v.n, v.files, v.report).catch(() => ({ names: [], traits: [] }))) } : await printVersion(env, p, v);
   const top = (await matchesFor(env, p, v, me))[0];
+  if (top && top.verdict === 'similar' && s.dup_ai && v.review !== 'approved') {
+    const listing = { title: p.title, tagline: p.tagline, description: p.description.slice(0, 400), controls: p.controls, tags: parseJson(p.tags, []) };
+    const other = await env.DB.prepare('SELECT * FROM versions WHERE project_id = ? AND n = ?').bind(top.project_id, top.version).first<Version>();
+    const otherFacts = other ? analyzeBundle(await readTexts(env, other.project_id, other.n, parseJson<any[]>(other.files, [])), parseJson(other.report, {})) : null;
+    const { listing: theirs, project_id: _p, version: _v, slug: _s, title: _t, verdict: _x, why: _w, identity: _i, kin, ...code } = top as any;
+    const measures = { ...code, title_sim: kin.title_sim, tagline_sim: kin.tagline_sim, same_genre: kin.same_genre, tags_overlap: kin.tags_overlap, shared_names: kin.shared_names, names_share: kin.names_share, name_examples: kin.name_examples, traits_overlap: kin.traits_overlap };
+    const judged = await judgeCopy(env, { new_game: { listing, facts: facts4ai(analyzeBundle(await readTexts(env, p.id, v.n, parseJson<any[]>(v.files, [])), report)) }, existing_game: { listing: theirs, facts: otherFacts && facts4ai(otherFacts) }, measurements: measures }, !!kin.clef_only, p.owner_id);
+    if (judged?.final && judged.verdict === 'copy') {
+      return `Version ${v.n} matches "${top.title}" (/g/${top.slug}) by another creator: ${matchedText(top)}.${namesText(top)} Publishing copies of other creators' games is not allowed: give it its own title, tagline and names, and your own code and look.`;
+    }
+    if ((!judged || !judged.final) && dupAiConfigured(env, s)) {
+      await copyJudgeHold(env, p.id, v.n, `similar to ${top.slug}; copy_judge unavailable during publish gate`);
+      return `Version ${v.n} could not complete originality AI review and has been placed into manual review hold.`;
+    }
+  }
   // the version going live is indexed under the title and tagline it goes live with (a refused one is not)
   if (!(top && top.verdict === 'copy')) await indexIdentity(env, p, v.n, me.names || [], me.look);
   return top && top.verdict === 'copy' ? `Version ${v.n} matches "${top.title}" (/g/${top.slug}) by another creator: ${matchedText(top)}.${namesText(top)} Publishing copies of other creators' games is not allowed: give it its own title, tagline and names, and your own code and look.` : null;
@@ -781,7 +780,7 @@ export async function guardCover(env: Env, p: Project, bytes: Uint8Array, lang =
   const s = await getSettings(env);
   if (!s.content_check) return;
   const aiRequired = contentAiConfigured(env, s);
-  const ai = (await aiBudget(env, 'content_cover', p.owner_id)) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_cover') : null;
+  const ai = (await aiBudget(env, 'content_cover', p.owner_id)) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_cover', { precharged: true }) : null;
   if (!ai) {
     await logEvent(env, p.id, 'cover_unreviewed', `Cover (${lang}) changed after release with no content review available`, p.live_version ?? null, 'content').catch(() => {});
     await alertAiUnavailable(env, 'alert:ai_unavail:cover', 'AI content review unavailable for cover', [

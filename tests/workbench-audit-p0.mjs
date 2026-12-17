@@ -588,7 +588,7 @@ test('F-09: revokeAccountAccess stops bridges, clears grants/links, retryAcpRevo
     run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
   });
   const DB = { prepare: (q) => stmt(q), batch: async (l) => { for (const s of l) await s.run(); return []; } };
-  sql.prepare("INSERT INTO users (id, email, name, pw_hash, status, creator, created_at) VALUES ('u1', 'a@x.io', 'Ann', 'h', 'suspended', 1, 0), ('u2', 'b@x.io', 'Bo', 'h', 'active', 0, 0)").run();
+  sql.prepare("INSERT INTO users (id, email, name, pw_hash, status, creator, created_at) VALUES ('u1', 'a@x.io', 'Ann', 'h', 'suspended', 1, 0), ('u2', 'b@x.io', 'Bo', 'h', 'active', 0, 0), ('u3', 'c@x.io', 'Cy', 'h', 'suspended', 1, 0)").run();
   sql.prepare("INSERT INTO acp_links (id, user_id, secret_hash, host, created_at, expires_at) VALUES ('L1', 'u1', 's1', 'mac', 0, 9e15)").run();
   sql.prepare("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at) VALUES ('b1', 'L1', 'u1', 'g1', 'Codex', 0)").run();
   sql.prepare("INSERT INTO acp_grant_issues (id, user_id, bridge_id, state, next_at, created_at) VALUES ('gi1', 'u1', 'b1', 'issuing', 9e15, 0)").run();
@@ -618,11 +618,12 @@ test('F-09: revokeAccountAccess stops bridges, clears grants/links, retryAcpRevo
   assert.equal(giRow.state, 'revoking');
   assert.ok(giRow.next_at < 9e15, 'accelerated grant issue must no longer sit far in future');
 
-  // retryAcpRevokes catches suspended/unlicensed user links/bridges even if stopped_at wasn't stamped
-  sql.prepare("INSERT INTO acp_links (id, user_id, secret_hash, host, created_at, expires_at) VALUES ('L2', 'u2', 's2', 'pc', 0, 9e15)").run();
-  sql.prepare("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at) VALUES ('b2', 'L2', 'u2', 'g2', 'Claude', 0)").run();
+  // retryAcpRevokes catches suspended user bridges even if stopped_at wasn't stamped, while active unlicensed users keep Workbench access (2026-12-17)
+  sql.prepare("INSERT INTO acp_links (id, user_id, secret_hash, host, created_at, expires_at) VALUES ('L2', 'u2', 's2', 'pc', 0, 9e15), ('L3', 'u3', 's3', 'pi', 0, 9e15)").run();
+  sql.prepare("INSERT INTO acp_bridges (id, link_id, user_id, grant_id, agent, created_at) VALUES ('b2', 'L2', 'u2', 'g2', 'Claude', 0), ('b3', 'L3', 'u3', 'g3', 'Claude', 0)").run();
   await retryAcpRevokes(env, 25, Date.now() + 10_000);
-  assert.ok(revoked.includes('g2:u2'));
+  assert.ok(!revoked.includes('g2:u2'), 'active unlicensed user keeps Workbench bridge');
+  assert.ok(revoked.includes('g3:u3'), 'suspended user bridge is revoked even if stopped_at was not stamped');
 
   // AcpHub.purge paginates and deletes R2 bundles
   const st = memStorage();
@@ -733,21 +734,25 @@ test('WB-P0-2: core.pluginUiCall executes viewServer cleanly with pluginSettings
 
     const replies = [];
     const core = new BridgeCore({ cwd: tmp, plugins: lp, extensions: false, team: false, send: (msg) => replies.push(msg) });
-    core.pluginState = {
-      off: [],
-      remote: [],
-      settings: { 'ui-call-plug': { mode: 'custom' } },
-      views: [{ plugin: 'ui-call-plug', id: 'v', ui: 'p' }],
-    };
+    try {
+      core.pluginState = {
+        off: [],
+        remote: [],
+        settings: { 'ui-call-plug': { mode: 'custom' } },
+        views: [{ plugin: 'ui-call-plug', id: 'v', ui: 'p' }],
+      };
 
-    await core.pluginUiCall({ id: 'c-ok', plugin: 'ui-call-plug', view: 'v', tool: 't.ping', args: { x: 1 } }, 'view1');
-    const res = replies.find((r) => r.type === 'plugin_ui_call_result' && r.id === 'c-ok');
-    assert.ok(res, 'must send plugin_ui_call_result');
-    assert.equal(res.ok, true, res.error);
-    assert.equal(res.text, 'pong');
-    assert.deepEqual(res.data, { tool: 'ping', settings: { mode: 'custom' } });
+      await core.pluginUiCall({ id: 'c-ok', plugin: 'ui-call-plug', view: 'v', tool: 't.ping', args: { x: 1 } }, 'view1');
+      const res = replies.find((r) => r.type === 'plugin_ui_call_result' && r.id === 'c-ok');
+      assert.ok(res, 'must send plugin_ui_call_result');
+      assert.equal(res.ok, true, res.error);
+      assert.equal(res.text, 'pong');
+      assert.deepEqual(res.data, { tool: 'ping', settings: { mode: 'custom' } });
+    } finally {
+      core.stop?.();
+    }
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
   }
 });
 

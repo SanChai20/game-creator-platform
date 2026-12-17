@@ -9,6 +9,7 @@ import { Icon } from './ui/icons';
 import { deviceKind } from './device-kind';
 import { currentSite, resolveAppTarget, sharedCookieAttr, siteOrigins, type RuntimeSites, type Site } from './site';
 import { CoverMotion } from './cover-motion';
+import { CURRENCY, DEFAULT_TRIAL_MAX_MINUTES, effectiveTrialMinutes, isSaleActive, type SaleInfo } from '../../src/contracts/commerce.ts';
 // Components that used to live here; kept as re-exports so existing imports keep working. New code imports from './ui'.
 export { Bars, Code, Modal, Spinner, StatusBadge } from './ui/components';
 
@@ -73,19 +74,19 @@ export const useLang = () => useSyncExternalStore((f) => { langSubs.add(f); retu
  *  share, balance and withdrawal is whole pence, so `gbp(1000)` is £10.00. `money` formats provider evidence and old
  *  records in their own currency (a buyer's local charge, a Wise receipt, a USD sale from before the switch). */
 const fmts = new Map<string, Intl.NumberFormat>();
-export function money(minor: number, currency = 'gbp'): string {
-  const c = String(currency || 'gbp').toUpperCase(), key = `${locale()}|${c}`;
+export function money(minor: number, currency = CURRENCY): string {
+  const c = String(currency || CURRENCY).toUpperCase(), key = `${locale()}|${c}`;
   let f = fmts.get(key);
   if (!f) { try { f = new Intl.NumberFormat(locale(), { style: 'currency', currency: c }); } catch { f = new Intl.NumberFormat(locale(), { style: 'currency', currency: 'GBP' }); } fmts.set(key, f); }
   const exp = f.resolvedOptions().maximumFractionDigits ?? 2, v = Math.round(Number(minor) || 0);
   return `${v < 0 ? '−' : ''}${f.format(Math.abs(v) / 10 ** exp)}`;
 }
-export const gbp = (pence: number) => money(pence, 'gbp');
+export const gbp = (pence: number) => money(pence, CURRENCY);
 export const price = (pence: number) => (pence > 0 ? gbp(pence) : t('Free', '免费'));
 /** A limited-time sale on a game card: the regular price (struck through), the percent off and when it ends. */
-export interface SaleInfo { regular_cents: number; percent_off: number; ends_at: number }
+export type { SaleInfo };
 /** A sale still running in this browser's clock (a cached card can outlive its sale by a few seconds). */
-export const saleOn = (g: { sale?: SaleInfo | null }) => (g.sale && g.sale.ends_at > Date.now() ? g.sale : null);
+export const saleOn = (g: { sale?: SaleInfo | null }) => isSaleActive(g);
 /** What a buyer pays now: during a sale, the regular price struck through, then the sale price. */
 export function PriceTag({ g, className }: { g: { price_cents: number; sale?: SaleInfo | null }; className?: string }) {
   const sale = saleOn(g);
@@ -109,10 +110,10 @@ export function saleEnds(endsAt: number) {
   return t('Sale ends {date}', '特价截至 {date}', { date: dateTime(endsAt) });
 }
 // Free trials of paid games. The platform can switch them off or cap their length; the app learns that from /config.
-let trialRules = { on: true, max: 120 };
-export function setTrialRules(s: Record<string, unknown>) { trialRules = { on: s.trials_enabled !== false, max: Number(s.trial_max_minutes) || 120 }; }
+let trialRules = { on: true, max: DEFAULT_TRIAL_MAX_MINUTES };
+export function setTrialRules(s: Record<string, unknown>) { trialRules = { on: s.trials_enabled !== false, max: Number(s.trial_max_minutes) || DEFAULT_TRIAL_MAX_MINUTES }; }
 /** Minutes of free trial a game offers (0 for none, and always 0 for a free game). */
-export const trialOf = (g: { price_cents: number; trial_minutes?: number }) => (trialRules.on && g.price_cents > 0 ? Math.min(g.trial_minutes || 0, trialRules.max) : 0);
+export const trialOf = (g: { price_cents: number; trial_minutes?: number }) => effectiveTrialMinutes(g, { enabled: trialRules.on, max_minutes: trialRules.max });
 /** "Free trial · 30 min", or the short form "30 min trial" for tight spots. */
 export const trialLabel = (mins: number, short = false) => (short ? t('{n} min trial', '试玩 {n} 分钟', { n: mins }) : t('Free trial · {n} min', '免费试玩 · {n} 分钟', { n: mins }));
 /** m:ss for a countdown. */
@@ -258,8 +259,8 @@ export function Link({ to, className, children, onClick, title, scroll, ref, ...
 // ---- session ----------------------------------------------------------------------------------
 /** A creator license (src/license.ts). `creator` on Me is true only while it is valid. */
 export interface License { active: boolean; plan: 'term' | 'lifetime' | null; until: number | null; since: number | null; expired: boolean }
-/** makes_games: also a creator (a creator license or games of their own). Every account is a player; only creators see the console in the main navigation. */
-export interface Me { id: string; email: string; name: string; role: string; creator: boolean; license: License; makes_games?: boolean; team?: boolean; has_earnings?: boolean; has_jam_pass?: boolean; seller_ready: boolean; two_factor?: boolean; prefs?: { lang: string | null; theme: string | null } }
+/** makes_games: also a creator (a creator license or games of their own). earnings_access: active creator license, prior earnings/payout history, or an official cash prize award. */
+export interface Me { id: string; email: string; name: string; role: string; creator: boolean; license: License; makes_games?: boolean; earnings_access?: boolean; has_earnings?: boolean; has_jam_pass?: boolean; team?: boolean; seller_ready: boolean; two_factor?: boolean; prefs?: { lang: string | null; theme: string | null } }
 export interface Config { settings: Record<string, any>; payments: boolean; mcp_url: string; origin: string; site?: Site; sites?: RuntimeSites }
 export interface AppState { user: Me | null; config: Config; refresh: () => Promise<void>; toast: (msg: string, bad?: boolean) => void }
 export const AppCtx = createContext<AppState>(null as unknown as AppState);

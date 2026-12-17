@@ -2220,8 +2220,9 @@ export async function consumePassForSubmission(env: Env, jamId: string, userId: 
 }
 
 /**
- * Revokes unused/unsubmitted/withdrawn passes for a jam after entries close (or on withdrawal),
- * automatically unpublishing any live project whose owner holds no active creator license.
+ * Revokes unused/unsubmitted/withdrawn passes for a jam after entries close (or on withdrawal).
+ * Free games (price_cents === 0) are open to every active account without a creator license (owner decision 2026-12-17),
+ * so only a live paid project (price_cents > 0) whose owner holds no active creator license would be taken offline.
  */
 export async function revokeUnusedPassesForJam(
   env: Env,
@@ -2275,14 +2276,14 @@ export async function revokeUnusedPassesForJam(
     const lic = await currentLicense(env, pass.user_id);
     if (!lic.active) {
       const off = await env.DB.prepare(
-        "UPDATE projects SET status = 'offline', owners_only = 0, updated_at = ?1 WHERE id = ?2 AND owner_id = ?3 AND status = 'live'",
+        "UPDATE projects SET status = 'offline', owners_only = 0, updated_at = ?1 WHERE id = ?2 AND owner_id = ?3 AND status = 'live' AND price_cents > 0",
       )
         .bind(at, pass.project_id, pass.user_id)
         .run();
       if (off.meta.changes) {
         unpublishedProjects++;
         await undeployGame(env, pass.project_id, 'live').catch(() => 0);
-        await logEvent(env, pass.project_id, 'offline', 'Unpublished: official event entry pass ended without an active entry.', null, 'system').catch(() => 0);
+        await logEvent(env, pass.project_id, 'offline', 'Unpublished: official event entry pass ended without an active creator license.', null, 'system').catch(() => 0);
       }
     }
   }
@@ -2290,7 +2291,7 @@ export async function revokeUnusedPassesForJam(
   return { expiredUnbound, revokedBound, unpublishedProjects };
 }
 
-/** Immediate cleanup when a pass-published game is withdrawn from an official jam. */
+/** Immediate cleanup when a pass-backed entry is withdrawn or disqualified from an official jam (free games stay live). */
 export async function revokePassOnWithdraw(
   env: Env,
   jamId: string,
@@ -2307,13 +2308,13 @@ export async function revokePassOnWithdraw(
   const lic = await currentLicense(env, userId);
   if (lic.active) return { revoked: true, unpublished: false };
   const off = await env.DB.prepare(
-    "UPDATE projects SET status = 'offline', owners_only = 0, updated_at = ?1 WHERE id = ?2 AND owner_id = ?3 AND status = 'live'",
+    "UPDATE projects SET status = 'offline', owners_only = 0, updated_at = ?1 WHERE id = ?2 AND owner_id = ?3 AND status = 'live' AND price_cents > 0",
   )
     .bind(at, projectId, userId)
     .run();
   if (off.meta.changes) {
     await undeployGame(env, projectId, 'live').catch(() => 0);
-    await logEvent(env, projectId, 'offline', 'Unpublished after withdrawing an entry published with a free event pass.', null, 'system').catch(() => 0);
+    await logEvent(env, projectId, 'offline', 'Unpublished after withdrawing an entry without an active creator license.', null, 'system').catch(() => 0);
     return { revoked: true, unpublished: true };
   }
   return { revoked: true, unpublished: false };

@@ -1,4 +1,6 @@
 import type { OAuthHelpers } from '@cloudflare/workers-oauth-provider';
+import { AppError } from './contracts/errors';
+export { AppError } from './contracts/errors';
 
 export interface Env {
   DB: D1Database;
@@ -78,7 +80,7 @@ export interface User {
   creator: number; creator_since: number | null;
   // creator is 1 only while the license is valid (src/license.ts); creator_licensed is the stored flag, set once granted
   creator_plan: string | null; creator_until: number | null; creator_licensed?: number;
-  payout_ready?: number;   // the creator has given their payout details (payout_profiles), so they can set prices
+  payout_ready?: number;   // the creator has given their payout details (payout_profiles), needed to withdraw earnings
   created_at: number;
   lang?: string | null; theme?: string | null;   // preferences that follow the account (migrations/0079_account_prefs.sql)
   totp_enabled_at: number | null;               // two-factor sign-in on since then (src/two-factor.ts); null while off
@@ -110,6 +112,7 @@ export interface Project {
   removal_refund_since?: number | null;         // a removal refunds purchases made from this time (src/refunds.ts)
   violation_version?: number | null;            // taken offline for a fixable violation in this version (src/release-gate.ts)
   copyright_hold?: string | null;               // the copyright notice that disabled access to the game (src/copyright.ts)
+  hidden_reason?: string | null;                // why the game is hidden from store lists (reports, admin, risk_sanctions, risk_offplatform, owner_suspended)
 }
 
 export interface Version {
@@ -124,10 +127,6 @@ export interface Version {
   actor?: string;                               // who deployed it
 }
 
-/** Thrown anywhere in a request; turned into a JSON error (HTTP) or a tool error (MCP). */
-export class AppError extends Error {
-  constructor(public status: number, message: string, public code = 'error', public hint?: string) { super(message); }
-}
 export const bad = (msg: string, hint?: string) => new AppError(400, msg, 'bad_request', hint);
 export const notFound = (msg = 'Not found', hint?: string) => new AppError(404, msg, 'not_found', hint);
 export const forbidden = (msg = 'Forbidden', hint?: string) => new AppError(403, msg, 'forbidden', hint);

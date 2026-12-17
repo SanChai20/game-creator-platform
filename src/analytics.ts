@@ -52,24 +52,30 @@ export async function gameAnalytics(env: Env, pid: string, daysIn = 30, funnelSt
   const days = Math.max(1, Math.min(90, Math.round(daysIn) || 30)), t = now(), today = dayOf(t), firstDay = addDays(today, -(days - 1));
   const since = Date.parse(firstDay + 'T00:00:00Z'), db = env.DB;
   const base = "FROM plays WHERE project_id = ?1 AND env = 'live' AND kind = 'player' AND started_at >= ?2";
-  const [live, totals, daily, firsts, hourly, lengths, versions, agents, errors, errorTotals] = await Promise.all([
+  const firstSessionCte = "WITH first_sess AS (SELECT seconds FROM (SELECT seconds, started_at, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY started_at) AS rn FROM plays WHERE project_id = ?1 AND env = 'live' AND kind = 'player') WHERE rn = 1 AND started_at >= ?2)";
+  const cohortCte = "WITH cohort AS (SELECT MIN(started_at) AS first_at, MAX(started_at) AS last_at FROM plays WHERE project_id = ?1 AND env = 'live' AND kind = 'player' GROUP BY user_id HAVING MIN(started_at) >= ?2)";
+  const quitCols = Array.from({ length: 16 }, (_, m) => `COALESCE(SUM(CASE WHEN seconds >= ${m * 60} THEN 1 ELSE 0 END), 0) AS m${m}`).join(', ');
+  const [live, totals, daily, firstTotals, newDaily, hourly, lengthStats, medianRow, versions, agents, errors, errorTotals] = await Promise.all([
     onlineNow(env, pid),
     db.prepare(`SELECT COUNT(*) AS sessions, COUNT(DISTINCT user_id) AS players, COALESCE(SUM(seconds), 0) AS seconds, COALESCE(SUM(counted), 0) AS plays, COALESCE(SUM(CASE WHEN errors > 0 THEN 1 ELSE 0 END), 0) AS error_sessions, COALESCE(SUM(CASE WHEN ready = 0 THEN 1 ELSE 0 END), 0) AS never_started ${base}`).bind(pid, since).first<{ sessions: number; players: number; seconds: number; plays: number; error_sessions: number; never_started: number }>(),
     db.prepare(`SELECT strftime('%Y-%m-%d', started_at / 1000, 'unixepoch') AS day, COUNT(*) AS sessions, COUNT(DISTINCT user_id) AS players, COALESCE(SUM(seconds), 0) AS seconds, COALESCE(SUM(counted), 0) AS plays ${base} GROUP BY day ORDER BY day`).bind(pid, since).all<{ day: string; sessions: number; players: number; seconds: number; plays: number }>(),
-    // each player's first live session ever, to tell new players from returning ones
-    db.prepare("SELECT user_id, MIN(started_at) AS first_at, COUNT(DISTINCT strftime('%Y-%m-%d', started_at / 1000, 'unixepoch')) AS active_days FROM plays WHERE project_id = ?1 AND env = 'live' AND kind = 'player' GROUP BY user_id HAVING MAX(started_at) >= ?2").bind(pid, since).all<{ user_id: string; first_at: number; active_days: number }>(),
+    // each player's first live session ever, aggregated in SQL to tell new players from returning ones
+    db.prepare(`SELECT COUNT(*) AS total_players, COALESCE(SUM(CASE WHEN first_at >= ?2 THEN 1 ELSE 0 END), 0) AS new_players, COALESCE(SUM(CASE WHEN first_at < ?2 OR active_days > 1 THEN 1 ELSE 0 END), 0) AS returning_players FROM (SELECT MIN(started_at) AS first_at, COUNT(DISTINCT strftime('%Y-%m-%d', started_at / 1000, 'unixepoch')) AS active_days FROM plays WHERE project_id = ?1 AND env = 'live' AND kind = 'player' GROUP BY user_id HAVING MAX(started_at) >= ?2)`).bind(pid, since).first<{ total_players: number; new_players: number; returning_players: number }>(),
+    db.prepare(`SELECT strftime('%Y-%m-%d', first_at / 1000, 'unixepoch') AS day, COUNT(*) AS new_players FROM (SELECT MIN(started_at) AS first_at FROM plays WHERE project_id = ?1 AND env = 'live' AND kind = 'player' GROUP BY user_id HAVING MIN(started_at) >= ?2) GROUP BY day ORDER BY day`).bind(pid, since).all<{ day: string; new_players: number }>(),
     db.prepare(`SELECT CAST((started_at - ?3) / 3600000 AS INTEGER) AS h, COUNT(*) AS sessions, COUNT(DISTINCT user_id) AS players FROM plays WHERE project_id = ?1 AND env = 'live' AND kind = 'player' AND started_at >= ?3 GROUP BY h`).bind(pid, since, t - 24 * 3600_000).all<{ h: number; sessions: number; players: number }>(),
-    db.prepare(`SELECT seconds ${base}`).bind(pid, since).all<{ seconds: number }>(),
+    db.prepare(`SELECT COALESCE(SUM(CASE WHEN seconds < 30 THEN 1 ELSE 0 END), 0) AS b0, COALESCE(SUM(CASE WHEN seconds >= 30 AND seconds < 120 THEN 1 ELSE 0 END), 0) AS b1, COALESCE(SUM(CASE WHEN seconds >= 120 AND seconds < 300 THEN 1 ELSE 0 END), 0) AS b2, COALESCE(SUM(CASE WHEN seconds >= 300 AND seconds < 900 THEN 1 ELSE 0 END), 0) AS b3, COALESCE(SUM(CASE WHEN seconds >= 900 AND seconds < 1800 THEN 1 ELSE 0 END), 0) AS b4, COALESCE(SUM(CASE WHEN seconds >= 1800 THEN 1 ELSE 0 END), 0) AS b5 ${base}`).bind(pid, since).first<{ b0: number; b1: number; b2: number; b3: number; b4: number; b5: number }>(),
+    db.prepare(`SELECT seconds ${base} ORDER BY seconds LIMIT 1 OFFSET (SELECT COUNT(*) / 2 ${base})`).bind(pid, since).first<{ seconds: number }>(),
     db.prepare(`SELECT version, COUNT(*) AS sessions, COUNT(DISTINCT user_id) AS players, COALESCE(SUM(seconds), 0) AS seconds, COALESCE(SUM(CASE WHEN errors > 0 THEN 1 ELSE 0 END), 0) AS error_sessions ${base} GROUP BY version ORDER BY version DESC LIMIT 200`).bind(pid, since).all<{ version: number; sessions: number; players: number; seconds: number; error_sessions: number }>(),
     db.prepare(`SELECT ua, COUNT(*) AS sessions, COALESCE(SUM(seconds), 0) AS seconds ${base} GROUP BY ua ORDER BY sessions DESC LIMIT 500`).bind(pid, since).all<{ ua: string | null; sessions: number; seconds: number }>(),
     db.prepare("SELECT version, message, count, first_at, last_at FROM client_errors WHERE project_id = ? AND env = 'live' AND last_at >= ? ORDER BY count DESC, last_at DESC LIMIT 15").bind(pid, since).all<{ version: number; message: string; count: number; first_at: number; last_at: number }>(),
     db.prepare("SELECT COUNT(*) AS kinds, COALESCE(SUM(count), 0) AS total FROM client_errors WHERE project_id = ? AND env = 'live' AND last_at >= ?").bind(pid, since).first<{ kinds: number; total: number }>(),
   ]);
-  const [cohort, firstLens, views, events, eventDays, declared] = await Promise.all([
-    // every player whose first live session is in the window: when they first played and the last time they did
-    db.prepare("SELECT user_id, MIN(started_at) AS first_at, MAX(started_at) AS last_at FROM plays WHERE project_id = ?1 AND env = 'live' AND kind = 'player' GROUP BY user_id HAVING MIN(started_at) >= ?2").bind(pid, since).all<{ user_id: string; first_at: number; last_at: number }>(),
-    // how long each of those players' first session lasted
-    db.prepare("SELECT seconds FROM (SELECT seconds, started_at, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY started_at) AS rn FROM plays WHERE project_id = ?1 AND env = 'live' AND kind = 'player') WHERE rn = 1 AND started_at >= ?2").bind(pid, since).all<{ seconds: number }>(),
+  const [cohortWeeks, firstStats, firstMedianRow, views, events, eventDays, declared] = await Promise.all([
+    // cohort retention aggregated per UTC Monday week directly in SQL
+    db.prepare(`${cohortCte} SELECT date(first_at / 1000, 'unixepoch', 'weekday 0', '-6 days') AS week, COUNT(*) AS players, COALESCE(SUM(CASE WHEN last_at >= first_at + 86400000 THEN 1 ELSE 0 END), 0) AS returned, COALESCE(SUM(CASE WHEN first_at <= ?3 - 86400000 THEN 1 ELSE 0 END), 0) AS e1, COALESCE(SUM(CASE WHEN first_at <= ?3 - 86400000 AND last_at >= first_at + 86400000 THEN 1 ELSE 0 END), 0) AS r1, COALESCE(SUM(CASE WHEN first_at <= ?3 - 7 * 86400000 THEN 1 ELSE 0 END), 0) AS e7, COALESCE(SUM(CASE WHEN first_at <= ?3 - 7 * 86400000 AND last_at >= first_at + 7 * 86400000 THEN 1 ELSE 0 END), 0) AS r7, COALESCE(SUM(CASE WHEN first_at <= ?3 - 30 * 86400000 THEN 1 ELSE 0 END), 0) AS e30, COALESCE(SUM(CASE WHEN first_at <= ?3 - 30 * 86400000 AND last_at >= first_at + 30 * 86400000 THEN 1 ELSE 0 END), 0) AS r30 FROM cohort GROUP BY week ORDER BY week DESC`).bind(pid, since, t).all<{ week: string; players: number; returned: number; e1: number; r1: number; e7: number; r7: number; e30: number; r30: number }>(),
+    // how long new players' first session lasted, aggregated into quit curve buckets in SQL
+    db.prepare(`${firstSessionCte} SELECT COUNT(*) AS players, COALESCE(SUM(CASE WHEN seconds < 60 THEN 1 ELSE 0 END), 0) AS quick_quit, ${quitCols} FROM first_sess`).bind(pid, since).first<Record<string, number>>(),
+    db.prepare(`${firstSessionCte} SELECT seconds FROM first_sess ORDER BY seconds LIMIT 1 OFFSET (SELECT COUNT(*) / 2 FROM first_sess)`).bind(pid, since).first<{ seconds: number }>(),
     db.prepare('SELECT COALESCE(SUM(views), 0) AS views, COALESCE(SUM(shared_views), 0) AS shared FROM game_daily WHERE project_id = ? AND day >= ?').bind(pid, firstDay).first<{ views: number; shared: number }>(),
     eventSummary(db, pid, since) as Promise<{ name: string; count: number; players: number; total: number; average: number }[]>,
     eventDaily(db, pid, since) as Promise<{ day: string; name: string; count: number }[]>,
@@ -77,9 +83,8 @@ export async function gameAnalytics(env: Env, pid: string, daysIn = 30, funnelSt
   ]);
   const tot = totals || { sessions: 0, players: 0, seconds: 0, plays: 0, error_sessions: 0, never_started: 0 };
 
-  const newPlayers = firsts.results.filter((f) => f.first_at >= since), returning = firsts.results.filter((f) => f.first_at < since || f.active_days > 1);
-  const newByDay = new Map<string, number>();
-  for (const f of newPlayers) { const d = dayOf(f.first_at); newByDay.set(d, (newByDay.get(d) || 0) + 1); }
+  const newPlayersCount = firstTotals?.new_players || 0, returningCount = firstTotals?.returning_players || 0, totalFirstCount = firstTotals?.total_players || 0;
+  const newByDay = new Map(newDaily.results.map((r) => [r.day, r.new_players]));
   const byDay = new Map(daily.results.map((r) => [r.day, r]));
   const series = Array.from({ length: days }, (_, i) => {
     const day = addDays(firstDay, i), r = byDay.get(day);
@@ -87,9 +92,9 @@ export async function gameAnalytics(env: Env, pid: string, daysIn = 30, funnelSt
   });
   const hours = Array.from({ length: 24 }, (_, h) => { const r = hourly.results.find((x) => x.h === h); return { hour: new Date(t - 24 * 3600_000 + h * 3600_000).toISOString().slice(0, 13) + ':00Z', sessions: r?.sessions || 0, players: r?.players || 0 }; });
 
-  const secs = lengths.results.map((r) => r.seconds).sort((a, b) => a - b);
-  const median = secs.length ? secs[Math.floor(secs.length / 2)] : 0;
-  const buckets = LENGTHS.map(([label, max], i) => ({ label, sessions: secs.filter((s) => s < max && s >= (i ? LENGTHS[i - 1][1] : 0)).length }));
+  const median = medianRow?.seconds ?? 0;
+  const bucketCounts = [lengthStats?.b0 || 0, lengthStats?.b1 || 0, lengthStats?.b2 || 0, lengthStats?.b3 || 0, lengthStats?.b4 || 0, lengthStats?.b5 || 0];
+  const buckets = LENGTHS.map(([label], i) => ({ label, sessions: bucketCounts[i] }));
 
   const tally = (key: 'device' | 'browser' | 'os') => {
     const m = new Map<string, { sessions: number; seconds: number }>();
@@ -98,16 +103,27 @@ export async function gameAnalytics(env: Env, pid: string, daysIn = 30, funnelSt
   };
 
   const pct = (a: number, b: number) => (b ? Math.round((a / b) * 1000) / 10 : 0);
-  const retention = retentionOf(cohort.results, t);
-  const first = firstLens.results.map((r) => r.seconds);
-  const quitCurve = Array.from({ length: 16 }, (_, m) => ({ minute: m, still_playing: pct(first.filter((s) => s >= m * 60).length, first.length) }));
+  const shareOrNull = (ret: number, elig: number) => (elig ? Math.round((ret / elig) * 1000) / 10 : null);
+  const cw = cohortWeeks.results;
+  const sum = (f: (w: (typeof cw)[number]) => number) => cw.reduce((a, w) => a + f(w), 0);
+  const e1 = sum((w) => w.e1), r1 = sum((w) => w.r1), e7 = sum((w) => w.e7), r7 = sum((w) => w.r7), e30 = sum((w) => w.e30), r30 = sum((w) => w.r30);
+  const retention = {
+    new_players: sum((w) => w.players),
+    returned: sum((w) => w.returned),
+    day1: { eligible: e1, returned: r1, share: shareOrNull(r1, e1) },
+    day7: { eligible: e7, returned: r7, share: shareOrNull(r7, e7) },
+    day30: { eligible: e30, returned: r30, share: shareOrNull(r30, e30) },
+    cohorts: cw.map((w) => ({ week: w.week, players: w.players, day1: shareOrNull(w.r1, w.e1), day7: shareOrNull(w.r7, w.e7) })),
+  };
+  const firstPlayers = firstStats?.players || 0;
+  const quitCurve = Array.from({ length: 16 }, (_, m) => ({ minute: m, still_playing: pct(firstStats?.[`m${m}`] || 0, firstPlayers) }));
   const counted = await db.prepare("SELECT COUNT(DISTINCT user_id) AS n FROM plays WHERE project_id = ?1 AND env = 'live' AND kind = 'player' AND started_at >= ?2 AND counted = 1").bind(pid, since).first<{ n: number }>();
   const steps = funnelSteps?.length ? funnelSteps : (() => { try { const f = JSON.parse(declared?.f || 'null'); return Array.isArray(f) ? f as string[] : []; } catch { return []; } })();
   return {
     now: live,
     window: { days, from: firstDay, to: today },
     totals: {
-      sessions: tot.sessions, players: tot.players, new_players: newPlayers.length, returning_players: returning.length, returning_share: pct(returning.length, firsts.results.length),
+      sessions: tot.sessions, players: tot.players, new_players: newPlayersCount, returning_players: returningCount, returning_share: pct(returningCount, totalFirstCount),
       counted_plays: tot.plays, minutes_played: Math.round(tot.seconds / 60), avg_session_minutes: tot.sessions ? Math.round((tot.seconds / tot.sessions / 60) * 10) / 10 : 0, median_session_minutes: Math.round((median / 60) * 10) / 10,
       sessions_per_player: tot.players ? Math.round((tot.sessions / tot.players) * 10) / 10 : 0,
     },
@@ -119,7 +135,7 @@ export async function gameAnalytics(env: Env, pid: string, daysIn = 30, funnelSt
     // Do players come back? Of the players who first played in this window, the share who played again N days or more later.
     retention,
     // How long new players' first session lasted: the share still playing at each minute (minute 0 is everyone).
-    first_session: { players: first.length, median_minutes: first.length ? Math.round(([...first].sort((a, b) => a - b)[Math.floor(first.length / 2)] / 60) * 10) / 10 : 0, quick_quit_share: pct(first.filter((s) => s < 60).length, first.length), curve: quitCurve },
+    first_session: { players: firstPlayers, median_minutes: firstPlayers ? Math.round((((firstMedianRow?.seconds ?? 0) / 60)) * 10) / 10 : 0, quick_quit_share: pct(firstStats?.quick_quit || 0, firstPlayers), curve: quitCurve },
     // From the store page to a player who stays: page loads, players who pressed Play, who played long enough to count, who came back.
     store_funnel: [
       { step: 'store_page_loads', count: views?.views || 0 },

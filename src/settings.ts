@@ -20,7 +20,7 @@ export const SETTING_DEFS = {
   license_term_cents: { v: 1000, type: 'cents', group: 'Creator license', label: 'Price of the time-limited creator license (one-time payment, not a subscription)', public: true },
   license_term_days: { v: 365, type: 'int', group: 'Creator license', label: 'Days a time-limited creator license stays valid', public: true },
   license_lifetime_cents: { v: 5000, type: 'cents', group: 'Creator license', label: 'Price of the lifetime creator license (one-time payment, never expires)', public: true },
-  creator_fee_required: { v: true, type: 'bool', group: 'Creator license', label: 'Require a valid creator license to publish (preview stays free)', public: true },
+  creator_fee_required: { v: true, type: 'bool', group: 'Creator license', label: 'Require a valid creator license to sell paid games or build skills, use earnings and payouts, or invite team members (free games stay free)', public: true },
   creator_fee_for_projects: { v: false, type: 'bool', group: 'Creator license', label: 'Require a valid creator license before creating projects at all', public: true },
 
   // The creator assistant on the Creator site (src/assistant.ts, assistant/): only for accounts with a valid license.

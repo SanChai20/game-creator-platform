@@ -12,7 +12,8 @@ import { playClock } from '../clock-do';
 import { assertGameDataRoom } from '../db-guard';
 import { owns } from '../earnings';
 import { TRIAL_MIN_CHARGE_S, trialOpenStmts } from '../trials';
-import { clamp, now, readCapped, safeEqual } from '../util';
+import { clamp, hmacHex, now, readCapped, safeEqual } from '../util';
+import { verifyWatchTicket } from '../services/orders';
 import { regionHint } from '../placement';
 import { cleanRanking, eloChanges, matchRequest } from '../match-making';
 import { getProject, getVersion, verKey } from '../projects';
@@ -466,7 +467,7 @@ rt.post('/server-store', async (c) => {
 rt.get('/file/:n/*', async (c) => {
   const { g } = await gameWorker(c);
   const n = Number(c.req.param('n'));
-  const raw = new URL(c.req.url).pathname.replace(/^\/api\/rt\/file\/[^/]+\//, '');
+  const raw = new URL(c.req.url).pathname.replace(/^\/api(?:\/v1)?\/rt\/file\/[^/]+\//, '');
   let path: string;
   try { path = raw.split('/').map((s) => decodeURIComponent(s)).join('/'); } catch { throw bad('Bad path.'); }
   if (!Number.isInteger(n) || n < 1 || !path || path.includes('..') || path.includes('\0') || path.startsWith('/') || isServerPath(path)) throw new AppError(404, 'Not found.', 'not_found');
@@ -497,7 +498,20 @@ rt.get('/file/:n/*', async (c) => {
 rt.get('/room', async (c) => {
   const tok = await authPlay(c.env, c.req.query('t')), s = await getSettings(c.env);
   const code = String(c.req.query('room') || 'lobby').slice(0, 40);
-  const watch = c.req.query('watch') === '1';   // a spectator (src/room.ts)
+  const watchTicket = c.req.query('watch_ticket') || c.req.query('ticket') || '';
+  const watch = c.req.query('watch') === '1' || !!watchTicket;   // a spectator (src/room.ts)
+  let wts = 0, wsig = '';
+  if (watch) {
+    if (!watchTicket) throw new AppError(403, 'There is nothing to watch right now.', 'not_watchable');
+    const wt = await verifyWatchTicket(c.env, watchTicket, { gameId: tok.g, userId: tok.u, consume: true });
+    if (!wt || (wt.scope !== `watch:${code}` && wt.scope !== code && wt.scope !== 'watch' && wt.scope !== '*')) {
+      throw new AppError(403, 'There is nothing to watch right now.', 'not_watchable');
+    }
+    if (c.env.SESSION_SECRET) {
+      wts = Date.now();
+      wsig = await hmacHex(c.env.SESSION_SECRET, `room-watch|${tok.g}|${tok.e}|${code}|${tok.u}|${wts}`);
+    }
+  }
   const want = Number(c.req.query('max')) || s.room_max_peers;
   const id = c.env.ROOMS.idFromName(`${tok.g}:${tok.e}:${code}`);
   // Only the first get() of a room uses the hint, so the room is created in the region of the player who opens it
@@ -507,7 +521,7 @@ rt.get('/room', async (c) => {
   if (!watch && tok.e === 'preview' && tok.k === 'owner') inBackground(c, followCreator(c.env, tok.g, tok.u, { kind: 'room', room: code, max: c.req.query('max') ? Number(c.req.query('max')) : undefined, label: `room ${code}` }));
   const u = new URL(c.req.url);
   // The room keeps who this socket belongs to (session, kind, token end, trial), and checks it again while it is open.
-  u.search = `?uid=${encodeURIComponent(tok.u)}&name=${encodeURIComponent(tok.n)}&cap=${clamp(Math.round(want), 2, s.room_max_peers)}&g=${tok.g}&e=${tok.e}&r=${encodeURIComponent(code)}&s=${encodeURIComponent(tok.s)}&k=${tok.k}&x=${tok.x}${tok.tr ? '&tr=1' : ''}&mr=${clamp(Math.round(Number(s.room_msgs_per_second) || 60), 5, 240)}${watch ? '&w=1' : ''}`;
+  u.search = `?uid=${encodeURIComponent(tok.u)}&name=${encodeURIComponent(tok.n)}&cap=${clamp(Math.round(want), 2, s.room_max_peers)}&g=${tok.g}&e=${tok.e}&r=${encodeURIComponent(code)}&s=${encodeURIComponent(tok.s)}&k=${tok.k}&x=${tok.x}${tok.tr ? '&tr=1' : ''}&mr=${clamp(Math.round(Number(s.room_msgs_per_second) || 60), 5, 240)}${watch ? `&w=1${wsig ? `&wts=${wts}&wsig=${wsig}` : ''}` : ''}`;
   return c.env.ROOMS.get(id, hint ? { locationHint: hint as DurableObjectLocationHint } : undefined).fetch(new Request(u, c.req.raw));
 });
 

@@ -11,6 +11,7 @@ import type { Env } from './env';
 // @ts-ignore plain JS module
 import { bindingProblem } from './session-binding.js';
 import { RateBudget, decodeClientFrame, encodeRelayFrame } from './room-wire';
+import { hmacHex, safeEqual } from './util';
 
 interface Peer { id: string; name: string; at: number; w?: boolean; g?: string; e?: string; r?: string; uid?: string; s?: string; k?: string; x?: number; tr?: boolean; mr?: number }
 const RECHECK_MS = 10_000;   // how often open sockets are checked against their play session (sign-out, trial end)
@@ -62,26 +63,54 @@ export class GameRoom extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const existing = this.peers();
     this.ctx.acceptWebSocket(pair[1]);
+    const q = url.searchParams, g = q.get('g') || undefined, e = q.get('e') || undefined, r = q.get('r') || undefined;
+    const uid = q.get('uid') || undefined, s = q.get('s') || undefined, k = q.get('k') || undefined, x = Number(q.get('x')) || undefined, tr = q.get('tr') === '1';
+    if (g && e && r) {
+      const acl = await this.ctx.storage.get<{ g: string; e: string; r: string }>('room_acl');
+      if (!acl || !existing.length) await this.ctx.storage.put('room_acl', { g, e, r });
+      else if (acl.g !== g || acl.e !== e || acl.r !== r) { pair[1].close(4003, 'Wrong room'); return new Response(null, { status: 101, webSocket: pair[0] }); }
+    }
+    if (s && g && e && uid) {
+      const nowMs = Date.now();
+      if (tr && x && nowMs / 1000 > x) { this.send(pair[1], { t: 'error', code: 'session_ended', message: 'The free trial is over.' }); pair[1].close(4001, 'Session ended'); return new Response(null, { status: 101, webSocket: pair[0] }); }
+      if (this.env.DB) {
+        const problem = await bindingProblem(this.env.DB, { g, e, u: uid, k: k || 'player', s, tr: tr ? 1 : 0 }, nowMs).catch(() => null);
+        if (problem) { this.send(pair[1], { t: 'error', code: 'session_ended', message: problem.message }); pair[1].close(4001, 'Session ended'); return new Response(null, { status: 101, webSocket: pair[0] }); }
+      }
+    }
     if (url.searchParams.get('w') === '1') {
+      if (this.env.SESSION_SECRET) {
+        const wts = Number(q.get('wts') || 0), wsig = q.get('wsig') || '';
+        const fresh = Number.isFinite(wts) && Math.abs(Date.now() - wts) <= 60_000;
+        const expected = g && e && r && uid && fresh ? await hmacHex(this.env.SESSION_SECRET, `room-watch|${g}|${e}|${r}|${uid}|${wts}`) : '';
+        let ok = !!(expected && wsig && safeEqual(wsig, expected));
+        if (!ok && this.env.DB) {
+          const wt = q.get('watch_ticket') || q.get('ticket') || '';
+          if (wt && g) {
+            const row = await this.env.DB.prepare('UPDATE watch_tickets SET used_at = ?1 WHERE ticket = ?2 AND game_id = ?3 AND expires_at > ?1 AND used_at IS NULL AND (user_id IS NULL OR user_id = ?4) RETURNING scope').bind(Date.now(), wt, g, uid || '').first<{ scope: string }>().catch(() => null);
+            if (row && (row.scope === `watch:${r}` || row.scope === r || row.scope === 'watch' || row.scope === '*')) ok = true;
+          }
+        }
+        if (!ok) { pair[1].close(4003, 'Watch ticket required'); return new Response(null, { status: 101, webSocket: pair[0] }); }
+      }
       // a spectator: only into a room where a match is on, and only so many
       if (!existing.length) { pair[1].close(4004, 'No match to watch'); return new Response(null, { status: 101, webSocket: pair[0] }); }
       if (this.watchers().length >= MAX_WATCHERS) { pair[1].close(4003, 'Too many watching'); return new Response(null, { status: 101, webSocket: pair[0] }); }
-      const q = url.searchParams, wid = `w:${q.get('uid') || 'p'}:${this.watchers().length + 1}:${Date.now() % 100000}`;
-      pair[1].serializeAttachment({ id: wid, name: (q.get('name') || 'Player').slice(0, 40), at: Date.now(), w: true, g: q.get('g') || undefined, e: q.get('e') || undefined, r: q.get('r') || undefined,
-        uid: q.get('uid') || undefined, s: q.get('s') || undefined, k: q.get('k') || undefined, x: Number(q.get('x')) || undefined, tr: q.get('tr') === '1', mr: 5 } as Peer);
+      const wid = `w:${uid || 'p'}:${this.watchers().length + 1}:${Date.now() % 100000}`;
+      pair[1].serializeAttachment({ id: wid, name: (q.get('name') || 'Player').slice(0, 40), at: Date.now(), w: true, g, e, r,
+        uid, s, k, x, tr, mr: 5 } as Peer);
       const state = await this.ctx.storage.get<string>('state');
       this.send(pair[1], { t: 'welcome', id: wid, host: existing[0].p.id, peers: existing.map((e) => ({ id: e.p.id, name: e.p.name })), state: state ? JSON.parse(state) : null, spectator: true, watchers: this.watchers().length });
       this.watching();
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
     if (existing.length >= max) { pair[1].close(4003, 'Room is full'); return new Response(null, { status: 101, webSocket: pair[0] }); }
-    const base = url.searchParams.get('uid') || 'p';
+    const base = uid || 'p';
     // The same account may join from two tabs; give each connection its own peer id.
     let id = base, i = 2;
     while (existing.some((e) => e.p.id === id)) id = `${base}#${i++}`;
-    const q = url.searchParams;
-    const peer: Peer = { id, name: (q.get('name') || 'Player').slice(0, 40), at: Date.now() + existing.length / 1000, g: q.get('g') || undefined, e: q.get('e') || undefined, r: q.get('r') || undefined,
-      uid: q.get('uid') || undefined, s: q.get('s') || undefined, k: q.get('k') || undefined, x: Number(q.get('x')) || undefined, tr: q.get('tr') === '1',
+    const peer: Peer = { id, name: (q.get('name') || 'Player').slice(0, 40), at: Date.now() + existing.length / 1000, g, e, r,
+      uid, s, k, x, tr,
       mr: Math.max(5, Math.min(Number(q.get('mr')) || DEFAULT_RATE, 240)) };
     pair[1].serializeAttachment(peer);
     for (const e of existing) this.send(e.ws, { t: 'join', peer: { id: peer.id, name: peer.name } });

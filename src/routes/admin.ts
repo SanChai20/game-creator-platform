@@ -38,7 +38,7 @@ import { usageSummary as aiUsageSummary, writeChecked } from '../ai';
 import { parsePounds } from '../money';
 import { requestSanctionsRefresh, reviewSanctionsHit, sanctionsHits, sanctionsState, screenCreator } from '../sanctions';
 import { cancelSettlement, resendSettlement, settlementView, startSettlement } from '../settlement';
-import { decideCheck, refreshCheck } from '../identity';
+import { decideCheck, grantIdentityRetry, refreshCheck } from '../identity';
 import { adjustEarnings, adminPayouts, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
 import { wiseWebhookSetup } from '../wise';
 import { CollectionError, moderate as moderateList } from '../collections.js';
@@ -61,13 +61,14 @@ export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 admin.use('*', async (c, next) => {
   const me = requireAdmin(c as any);
   if (c.req.method === 'OPTIONS') return next();
-  const url = new URL(c.req.url), path = url.pathname.replace(/^\/api\/admin/, '') || '/';
+  const url = new URL(c.req.url), path = url.pathname.replace(/^\/api(?:\/v1)?\/admin/, '') || '/';
   const s = await getSettings(c.env);
   if (c.req.method === 'GET' || c.req.method === 'HEAD') {
     if (s.admin_strong_auth) {
       if (!(await hasStrongFactor(c.env, me))) throw new AppError(403, 'Admin changes need two-factor sign-in or a passkey on your account. Add one on your account page, then try again.', 'admin_strong_auth');
       const id = await loginIdOf(c.req.raw, c.get('site'));
-      const r = id ? await c.env.DB.prepare("SELECT mfa_at FROM sessions WHERE id = ? AND site = 'admin'").bind(id).first<{ mfa_at: number | null }>() : null;
+      const sessionSite = c.get('site') === 'admin' ? 'admin' : 'app';
+      const r = id ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ? AND site = ?').bind(id, sessionSite).first<{ mfa_at: number | null }>() : null;
       if (!r?.mfa_at) throw new AppError(403, 'Confirm it is you with your authenticator app or a passkey.', 'mfa_required', me.totp_enabled_at ? 'totp' : 'passkey');
     }
     let status = 500;
@@ -88,7 +89,8 @@ admin.use('*', async (c, next) => {
     if (sensitive) await requireMfa(c as any);
     else {
       const id = await loginIdOf(c.req.raw, c.get('site'));
-      const r = id ? await c.env.DB.prepare("SELECT mfa_at FROM sessions WHERE id = ? AND site = 'admin'").bind(id).first<{ mfa_at: number | null }>() : null;
+      const sessionSite = c.get('site') === 'admin' ? 'admin' : 'app';
+      const r = id ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ? AND site = ?').bind(id, sessionSite).first<{ mfa_at: number | null }>() : null;
       if (!r?.mfa_at) throw new AppError(403, 'Confirm it is you with your authenticator app or a passkey.', 'mfa_required', me.totp_enabled_at ? 'totp' : 'passkey');
     }
   } else if (sensitive) await requireConfirmed(c as any);
@@ -356,13 +358,23 @@ admin.get('/games/:id/release', async (c) => {
   const want = Number(c.req.query('version') || 0);
   const vrow = want > 0 ? await getVersion(c.env, p.id, want) : await c.env.DB.prepare('SELECT * FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT 1').bind(p.id).first<any>();
   if (!vrow) return c.json({ ruleset: RULESET, version: null, requirements: null, waivers: [], versions: [] });
-  const g = await releaseGate(c.env, p, vrow, { mode: 'publish' });
-  await recordGate(c.env, g);
+  // [ARCH-P2-6] Strictly read-only GET: compute requirements without mutating version gate or manifest state
+  const g = await releaseGate(c.env, p, vrow, { mode: 'publish', readOnly: true } as Parameters<typeof releaseGate>[3] & { readOnly?: boolean });
   const [waivers, versions] = await Promise.all([
     c.env.DB.prepare('SELECT w.*, u.email AS admin_email FROM release_waivers w LEFT JOIN users u ON u.id = w.created_by WHERE w.project_id = ? ORDER BY w.created_at DESC LIMIT 200').bind(p.id).all(),
     c.env.DB.prepare('SELECT n, status, published_at, created_at FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT 100').bind(p.id).all(),
   ]);
   return c.json({ ruleset: RULESET, game: { id: p.id, title: p.title, status: p.status, live_version: p.live_version }, version: vrow.n, requirements: gateView(g), waivable: RULES.filter((r) => r.waivable).map((r) => r.id), waivers: waivers.results, versions: versions.results });
+});
+
+admin.post('/games/:id/release/:n/check', async (c) => {
+  const p = await getProject(c.env, c.req.param('id')), n = Number(c.req.param('n'));
+  if (!p) throw notFound();
+  const v = await getVersion(c.env, p.id, n);
+  if (!v) throw notFound(`Version ${n} does not exist.`);
+  const g = await releaseGate(c.env, p, v, { mode: 'publish', readOnly: false } as Parameters<typeof releaseGate>[3] & { readOnly?: boolean });
+  await recordGate(c.env, g);
+  return c.json({ ok: g.ok, requirements: gateView(g) });
 });
 
 admin.post('/games/:id/release/:n/waivers', async (c) => {
@@ -495,8 +507,12 @@ admin.post('/payouts/wise-webhooks', async (c) => c.json(await wiseWebhookSetup(
 admin.post('/payouts/run', async (c) => c.json({ ok: true, result: await runPayouts(c.env, await getSettings(c.env)) }));
 admin.post('/payouts/:id/received', async (c) => { await confirmReceipt(c.env, null, c.req.param('id')); return c.json({ ok: true }); });
 admin.post('/payouts/profiles/:user/review', async (c) => {
-  const me = requireAdmin(c as any), b = await c.req.json<{ identity?: string; tax?: string }>().catch(() => ({} as Record<string, string>));
-  await reviewProfile(c.env, me.id, c.req.param('user'), { identity: b.identity as 'approved', tax: b.tax as 'approved' });
+  const me = requireAdmin(c as any), b = await c.req.json<{ identity?: string; tax?: string; note?: string }>().catch(() => ({} as Record<string, string>));
+  await reviewProfile(c.env, me.id, c.req.param('user'), {
+    ...(b.identity !== undefined ? { identity: b.identity as 'approved' | 'rejected' | 'pending' } : {}),
+    tax: b.tax as 'approved' | 'rejected' | 'pending',
+    ...(b.note !== undefined ? { note: String(b.note) } : {}),
+  });
   return c.json({ ok: true });
 });
 // v7.5 review results (src/payouts.ts recordChecks): the payout name check sent to review, the fallback check's bank
@@ -505,16 +521,22 @@ admin.post('/payouts/profiles/:user/checks', async (c) => {
   const me = requireAdmin(c as any), b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
   return c.json({ ok: true, profile: await recordChecks(c.env, me.id, c.req.param('user'), b) });
 });
-// identity checks (src/identity.ts): a creator's checks, a fresh read of one from Didit, and a decision on one sent to review
+// identity checks (src/identity.ts): a creator's checks, a fresh read of one from Didit, a decision on one sent to review,
+// and granting one extra attempt when a creator hit the 30-day self-service limit
 admin.get('/payouts/profiles/:user/identity', async (c) => c.json({ checks: (await c.env.DB.prepare('SELECT session_id, status, reason, doc_country, transliterated_doc_name, doc_type, name_match, duplicate_of, environment, created_at, updated_at, decided_at FROM identity_checks WHERE user_id = ? ORDER BY created_at DESC LIMIT 20').bind(c.req.param('user')).all()).results }));
+admin.post('/payouts/profiles/:user/identity/retry', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ note?: string }>().catch(() => ({} as { note?: string }));
+  return c.json({ ok: true, ...(await grantIdentityRetry(c.env, me.id, c.req.param('user'), String(b.note || ''))) });
+});
 admin.post('/payouts/profiles/:user/identity/:session/refresh', async (c) => {
   const row = await c.env.DB.prepare('SELECT 1 FROM identity_checks WHERE session_id = ? AND user_id = ?').bind(c.req.param('session'), c.req.param('user')).first();
   if (!row) throw new AppError(404, 'No such identity check for this creator.', 'not_found');
   return c.json({ ok: true, result: await refreshCheck(c.env, c.req.param('session')) });
 });
 admin.post('/payouts/profiles/:user/identity/:session/decide', async (c) => {
-  const me = requireAdmin(c as any), b = await c.req.json<{ approve?: boolean }>().catch(() => ({} as { approve?: boolean }));
-  return c.json({ ok: true, check: await decideCheck(c.env, me.id, c.req.param('user'), c.req.param('session'), b.approve === true) });
+  const me = requireAdmin(c as any), b = await c.req.json<{ approve?: boolean; note?: string }>().catch(() => ({} as { approve?: boolean; note?: string }));
+  if (!String(b.note || '').trim()) throw new AppError(400, 'Add a short note explaining your identity review decision.', 'note_required');
+  return c.json({ ok: true, check: await decideCheck(c.env, me.id, c.req.param('user'), c.req.param('session'), b.approve === true, String(b.note || '')) });
 });
 admin.post('/payouts/profiles/:user/fixture', async (c) => {
   const me = requireAdmin(c as any);

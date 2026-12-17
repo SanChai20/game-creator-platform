@@ -3,7 +3,7 @@ import { guardListing, reindexTitle } from './originality-check';
 import { parse } from 'acorn';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User, type Version } from './env';
 import { requireSeller } from './earnings';
-import { currentLicense } from './license';
+import { requireMonetizationLicense } from './license';
 import { getSettings } from './settings';
 import { saleOf } from './sales';
 import { assertFits, overBudget } from './storage';
@@ -31,12 +31,30 @@ import { parseFunnel } from './events.js';
 import { apiFindings, deviceIssues, syntaxFindings } from './device-checks.js';
 import { inlineCode, resolveRef, scanHtml, scriptKind } from './html-scan.js';
 import { bytesOf, isDebugMap, isSourceMapText, MAX_SCAN_FILE, OTHER_MAP, planPlayerCopies, textKind, wantsMinify } from './player-build.js';
-import { buildCompat, type Compat, type CompatIssue } from '../web/src/compat';
-import { buildControls, type TouchControls } from '../web/src/touch-controls';
-import { buildMeta, genreTags, genresOf, normGenre, GENRES, type Genre, type MetaIssue, type MetaRecord } from '../web/src/gamemeta';
+import {
+  buildCompat,
+  buildControls,
+  buildMeta,
+  genreTags,
+  genresOf,
+  normGenre,
+  GENRES,
+  listingLangCode,
+  parseListings,
+  MAX_TAGS,
+  normalizeStoredTags,
+  parseTags,
+  TAG_GROUPS,
+  tagsOnly,
+  type Compat,
+  type CompatIssue,
+  type TouchControls,
+  type Genre,
+  type MetaIssue,
+  type MetaRecord,
+  type TagIssue,
+} from './contracts/game';
 import { hasDesignedCover, mergeListingText } from './listing';
-import { listingLangCode, parseListings } from '../web/src/languages';
-import { MAX_TAGS, normalizeStoredTags, parseTags, TAG_GROUPS, tagsOnly, type TagIssue } from '../web/src/tags';
 
 export const wsKey = (pid: string, path: string) => `ws/${pid}/${path}`;
 export const wsStageKey = (pid: string, path: string, token = rid(12)) => `ws/${pid}/.obj/${token}/${path}`;
@@ -205,16 +223,20 @@ async function updateProjectMetaOnce(env: Env, p: Project, input: Record<string,
     if (!Number.isFinite(price) || price < 0) throw bad('price_cents must be 0 (free) or a positive number of pence (GBP, e.g. 499 = £4.99).');
     if (price > 0) {
       if (!s.paid_games_enabled) throw forbidden('Paid games are turned off on this platform. Set price_cents to 0.');
-      if (s.creator_fee_required && !(await currentLicense(env, p.owner_id)).active) {
-        throw new AppError(403, 'Setting a price requires a valid creator license.', 'license_required', 'Get a creator license at /license before setting a price.');
-      }
+      if (price < s.game_price_min_cents || price > s.game_price_max_cents) throw bad(`A paid game must cost between ${s.game_price_min_cents} and ${s.game_price_max_cents} pence (GBP). Use 0 for a free game.`);
       const jam = await activeOfficialJamEntry(env, p.id);
       if (jam) {
         throw new AppError(409, `This game is entered in the official jam "${jam.title}" and must stay free until the jam results are frozen.`, 'jam_free_entry');
       }
-      if (price < s.game_price_min_cents || price > s.game_price_max_cents) throw bad(`A paid game must cost between ${s.game_price_min_cents} and ${s.game_price_max_cents} pence (GBP). Use 0 for a free game.`);
-      // players pay the creator directly (Stripe direct charges), so a price needs the creator's selling account
-      if (price !== p.price_cents) await requireSeller(env, p.owner_id);
+      const activeJam = await env.DB.prepare(
+        "SELECT j.title FROM jam_entries e JOIN jams j ON j.id = e.jam_id WHERE e.project_id = ? AND e.disqualified_at IS NULL AND j.kind = 'jam' AND j.status = 'active' AND j.results_status != 'frozen' AND j.voting_ends_at > ? LIMIT 1",
+      ).bind(p.id, now()).first<{ title: string }>();
+      if (activeJam) throw new AppError(409, 'This game is entered in an active game jam and must stay free until voting ends.', 'jam_free_only');
+      // active creators with a valid creator license and not barred by sanctions or a serious risk finding can price immediately; payout details are only needed to withdraw
+      if (price !== p.price_cents) {
+        await requireMonetizationLicense(env, p.owner_id, 'A valid creator license is required to sell paid games.');
+        await requireSeller(env, p.owner_id);
+      }
     }
     if (price !== p.price_cents) {
       // The regular price is the struck-through "was" price of a running sale, so it stays put until the sale ends;
@@ -233,6 +255,9 @@ async function updateProjectMetaOnce(env: Env, p: Project, input: Record<string,
       if (mins > s.trial_max_minutes) throw bad(`A free trial can be at most ${s.trial_max_minutes} minutes.`);
       const price = input.price_cents !== undefined ? Math.round(Number(input.price_cents)) : p.price_cents;
       if (!(price > 0)) throw bad('Only a paid game can have a free trial. Set a price first (price_cents), then the trial.');
+      if (mins !== (p.trial_minutes || 0)) {
+        await requireMonetizationLicense(env, p.owner_id, 'A valid creator license is required to sell paid games.');
+      }
     }
     put('trial_minutes', mins);
   }
@@ -923,10 +948,10 @@ export function publicVersion(v: Version, origin: string) {
  * A version's compatibility record. Versions deployed before requirements existed get theirs detected from their frozen
  * files the first time anyone asks, and stored, so every live game has a Compatibility section.
  */
-export async function ensureCompat(env: Env, v: Version): Promise<Compat> { return (await ensureVersionMeta(env, v)).compat; }
+export async function ensureCompat(env: Env, v: Version, opts: { persist?: boolean } = {}): Promise<Compat> { return (await ensureVersionMeta(env, v, opts)).compat; }
 
 /** A version's compatibility and metadata records, detected from its frozen files and stored the first time anyone asks. */
-export async function ensureVersionMeta(env: Env, v: Version): Promise<{ compat: Compat; meta: MetaRecord; controls: TouchControls }> {
+export async function ensureVersionMeta(env: Env, v: Version, opts: { persist?: boolean } = {}): Promise<{ compat: Compat; meta: MetaRecord; controls: TouchControls }> {
   const m = parseJson<Manifest>(v.manifest, {} as Manifest);
   if (m.compat?.v === 1 && m.meta?.v === 1 && m.controls?.v === 1) return { compat: m.compat, meta: m.meta, controls: m.controls };
   const files = parseJson<{ path: string; size: number }[]>(v.files, []), texts = new Map<string, string>();
@@ -942,6 +967,8 @@ export async function ensureVersionMeta(env: Env, v: Version): Promise<{ compat:
   const compat = m.compat?.v === 1 ? m.compat : buildCompat(raw.requirements, { texts, paths, bareImports, orientation: typeof m.orientation === 'string' ? m.orientation : undefined }, v.bytes).compat;
   const meta = m.meta?.v === 1 ? m.meta : buildMeta(raw, texts, paths).record;
   const controls = m.controls?.v === 1 ? m.controls : buildControls({ texts, declared: raw.controls, declaredInput: compat.declared ? compat.requirements.input : null }).controls;
-  await env.DB.prepare('UPDATE versions SET manifest = ? WHERE project_id = ? AND n = ?').bind(JSON.stringify({ ...m, compat, meta, controls }), v.project_id, v.n).run();
+  if (opts.persist !== false) {
+    await env.DB.prepare('UPDATE versions SET manifest = ? WHERE project_id = ? AND n = ?').bind(JSON.stringify({ ...m, compat, meta, controls }), v.project_id, v.n).run();
+  }
   return { compat, meta, controls };
 }

@@ -1,4 +1,4 @@
-// Official Game Jam & Festival Prize Engine tests (migrations/0145_jam_prizes.sql & src/jam-prizes.ts).
+// Official Game Jam & Festival Prize Engine tests (migrations/0149_jam_prizes.sql & src/jam-prizes.ts).
 // Covers: migration replay & constraints, partial index EXPLAIN QUERY PLAN, judging math (continuous ramped
 // weighted-mass trimming, Bayesian monotonicity, shill defense, Olympic n>=3 NaN guard, two-round Plackett-Luce,
 // quality-first tie-breaking), chunked D1 anti-manipulation audit, immutable snapshot freeze, serial cron workers,
@@ -201,7 +201,7 @@ function seedVote(db, jamId, projectId, voterId, scores, opts = {}) {
 // 1. Migration Replay, Constraints & Partial Index Plan
 // ====================================================================================================================
 
-test('0145_jam_prizes.sql replays cleanly on top of all existing migrations with foreign_keys=ON and strict constraints', () => {
+test('0149_jam_prizes.sql replays cleanly on top of all existing migrations with foreign_keys=ON and strict constraints', () => {
   const db = makeDb();
   const ic = db.sql.prepare('PRAGMA integrity_check').all();
   assert.deepEqual(ic.map((r) => r.integrity_check), ['ok']);
@@ -758,7 +758,7 @@ test('non-cash fulfillment covers all kinds, lifetime fallback, staggered spotli
 // 6. Free Official Jam Entry Pass Lifecycle & Auto-Unpublish
 // ====================================================================================================================
 
-test('free official jam entry pass: issue, atomic CAS bind, free-game guard, and auto-unpublish when unsubmitted/withdrawn', async () => {
+test('free official jam entry pass: issue, atomic CAS bind, free-game guard, and pass revocation keeping free games live', async () => {
   const env = makeEnv();
   const db = env.DB;
   seedUser(db, 'admin', { role: 'admin' });
@@ -796,15 +796,15 @@ test('free official jam entry pass: issue, atomic CAS bind, free-game guard, and
   assert.equal(rebindSame.project_id, 'p_free1');
   await assert.rejects(JP.bindPassToProject(env, pass.id, 'u_unlic', 'p_free2', T0 + HOUR), /already bound/i);
 
-  // Licensed user also gets a pass & binds p_lic1 without submitting -> licensed user's game stays live!
+  // Licensed user also gets a pass & binds p_lic1 without submitting
   const licPass = await JP.issueFreeEntryPass(env, 'j_free', 'u_lic', { now: T0 + HOUR });
   await JP.bindPassToProject(env, licPass.id, 'u_lic', 'p_lic1', T0 + HOUR);
 
-  // After ends_at, neither submitted -> revokeUnusedPassesForJam unpublishes unlicensed p_free1, leaves licensed p_lic1 live!
+  // After ends_at, neither submitted -> revokeUnusedPassesForJam revokes both unused passes; free games stay live (owner decision 2026-12-17)!
   const rev = await JP.revokeUnusedPassesForJam(env, 'j_free', T0 + 2 * DAY + HOUR);
   assert.equal(rev.revokedBound, 2);
-  assert.equal(rev.unpublishedProjects, 1);
-  assert.equal(db.sql.prepare("SELECT status FROM projects WHERE id = 'p_free1'").get().status, 'offline');
+  assert.equal(rev.unpublishedProjects, 0);
+  assert.equal(db.sql.prepare("SELECT status FROM projects WHERE id = 'p_free1'").get().status, 'live');
   assert.equal(db.sql.prepare("SELECT status FROM projects WHERE id = 'p_lic1'").get().status, 'live');
   assert.equal(db.sql.prepare('SELECT status FROM jam_publish_passes WHERE id = ?').get(pass.id).status, 'revoked');
 });
@@ -964,8 +964,8 @@ test('cash claim (license-free), closed-country fallback, §7.5 clawback preserv
   db.sql
     .prepare(
       `INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at,
-                                    eligibility, eligibility_source, identity_status, tax_status, sanctions_status, submitted_at, updated_at)
-       VALUES ('w_uk', 'Alex Creator', 'individual', 'GB', 'W-8BEN', 'GBP', ?, ?, 'approved', 'review', 'approved', 'approved', 'clear', ?, ?)`,
+                                    eligibility, eligibility_source, identity_status, tier2_status, tax_status, sanctions_status, submitted_at, updated_at)
+       VALUES ('w_uk', 'Alex Creator', 'individual', 'GB', 'W-8BEN', 'GBP', ?, ?, 'approved', 'review', 'approved', 'approved', 'approved', 'clear', ?, ?)`,
     )
     .run(AGREEMENT_VERSION, T0, T0, T0);
 
@@ -1166,8 +1166,8 @@ test('partial-withdrawal hold_free_pence, post-withdrawal clawback offset, 60-da
   db.sql
     .prepare(
       `INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at,
-                                    eligibility, eligibility_source, identity_status, tax_status, sanctions_status, submitted_at, updated_at)
-       VALUES ('c_mix', 'Sam Dev', 'individual', 'GB', 'W-8BEN', 'GBP', ?, ?, 'approved', 'review', 'approved', 'approved', 'clear', ?, ?)`,
+                                    eligibility, eligibility_source, identity_status, tier2_status, tax_status, sanctions_status, submitted_at, updated_at)
+       VALUES ('c_mix', 'Sam Dev', 'individual', 'GB', 'W-8BEN', 'GBP', ?, ?, 'approved', 'review', 'approved', 'approved', 'approved', 'clear', ?, ?)`,
     )
     .run(AGREEMENT_VERSION, T0, T0, T0);
 

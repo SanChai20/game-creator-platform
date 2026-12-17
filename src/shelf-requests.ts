@@ -9,6 +9,11 @@ import { getSettings } from './settings';
 import { logEvent } from './projects';
 import { rid, now } from './util';
 import { shelfRequestAdminMail, shelfRequestDecidedMail } from './mail';
+import { triageShelfRequestById } from './ai-triage';
+
+export function triageShelfRequest(env: Env, requestId: string) {
+  return triageShelfRequestById(env, requestId);
+}
 
 const DAY = 86400000;
 export const NOTE_MIN = 20, NOTE_MAX = 1000, ANSWER_MIN = 10, ANSWER_MAX = 500;
@@ -67,6 +72,7 @@ export async function askShelf(env: Env, user: User, p: Project, note: unknown, 
   if (!r.meta.changes) throw bad('This game already has a request waiting for an admin.');
   await logEvent(env, p.id, 'shelf_request', 'Asked the platform to move it to the main store.', null, 'console');
   await shelfRequestAdminMail(env, { title: p.title, slug: p.slug, author: user.name || user.email, note: text.slice(0, NOTE_MAX) }, origin).catch(() => 0);
+  try { await triageShelfRequestById(env, id).catch(() => null); } catch { /* best-effort */ }
   return { ok: true, id };
 }
 

@@ -29,7 +29,7 @@ Verification is one of several requirements a version meets before it goes live.
 | --- | --- | --- |
 | game_status | `removed` | The platform has not removed the game. |
 | account | `account_suspended` | The creator's account is active. |
-| license | `license_required` | A valid creator license, while the platform requires one. |
+| license | `license_required` | For paid games (`price_cents > 0`), a valid creator license while the platform requires one. Free games need no creator license. |
 | release_kind | `bad_request` | `rollback` only goes to a version that was live before; putting a game back online only brings back its last live version. |
 | files_kept, files_intact | `files_purged`, `files_changed` | The version's files are still kept and are exactly the files that were verified. |
 | verified | `not_verified`, `awaiting_review`, `review_denied` | The browser check passed (or a person approved a version the browser could not run). |
@@ -40,7 +40,7 @@ Verification is one of several requirements a version meets before it goes live.
 | build_skill | `skill_missing` | A game that shares its build skill has one written for this exact version: canonical base in English only, plus translations for every other platform language (zh, zh-TW, ja, ko, es) via `build_skill`. |
 | original | `not_original` | Compared again with other creators' live games right before it goes live. |
 
-Rollbacks and bringing a game back online are held only to the requirements that still matter for a version that was live before (account, license, files, verification, originality). A platform admin can make a written, time-limited exception for one version where a check can be wrong (a heavy game too slow for the verification browser's software GPU, for example); content, conduct, originality, the files and the account are never excepted.
+Rollbacks and bringing a game back online are held only to the requirements that still matter for a version that was live before (account, creator license for paid games, files, verification, originality). A platform admin can make a written, time-limited exception for one version where a check can be wrong (a heavy game too slow for the verification browser's software GPU, for example); content, conduct, originality, the files and the account are never excepted.
 
 ## Seeing the game and what the creator saw
 

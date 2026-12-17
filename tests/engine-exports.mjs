@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { register } from 'node:module';
+import { readApiSources } from './helpers/read-api-sources.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const { parseAssetPath, cleanAssetPath, TYPES } = await import('../src/asset-path.js');
@@ -561,7 +562,7 @@ test('the player frame may be cross-origin isolated, and the app reloads to ente
   assert.match(lib, /if \(isolatedAt && !samePath\)/);
   assert.match(lib, /export function needsIsolation/);
   for (const f of ['pages/Game.tsx', 'pages/Project.tsx', 'playtest-ui.tsx']) assert.match(readFileSync(new URL('../web/src/' + f, import.meta.url), 'utf8'), /needsIsolation\(r\.isolated\)/, f);
-  assert.match(readFileSync(new URL('../web/src/compat.ts', import.meta.url), 'utf8'), /'wasm-threads': \{ label: '[^']+', platform: true \}/);
+  assert.match(readFileSync(new URL('../src/contracts/game.ts', import.meta.url), 'utf8'), /'wasm-threads': \{ label: '[^']+', platform: true \}/);
 });
 
 test('an engine export gets the token path as its <base>; other games and pages with a <base> do not', async () => {
@@ -618,7 +619,7 @@ test('the store offers a phone or tablet only the games that list it; computers 
   assert.deepEqual(ids('tablet'), ['b', 'c', 'd']);
   const lib = readFileSync(new URL('../web/src/lib.tsx', import.meta.url), 'utf8');
   assert.match(lib, /fetch\('\/api' \+ forDevice\(path\)/);
-  const api = readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8');
+  const api = readApiSources();
   assert.match(api, /device: qy\('device'\)/);
   assert.equal((api.match(/listGames\(c, \{[^}]*, device \}\)/g) || []).length, 7, 'every shelf of the home page');
 });
@@ -662,7 +663,7 @@ test('the console upload takes the folder that holds index.html, whatever it was
   assert.equal(find(nfd).path, nfd); assert.equal(find(nfd.normalize('NFC')).path, nfd); assert.equal(find('nope.js'), undefined);
   const src = readFileSync(new URL('../src/console-deploy.ts', import.meta.url), 'utf8');
   assert.match(src, /checkProject\(env, p, origin, p\.id\)/); assert.match(src, /enqueue\(env, \{ kind: 'preview'/);
-  assert.match(readFileSync(new URL('../src/routes/api.ts', import.meta.url), 'utf8'), /api\.post\('\/console\/projects\/:id\/upload-url'/);
+  assert.match(readApiSources(), /api\.post\('\/console\/projects\/:id\/upload-url'/);
 });
 
 // The hearthcade CLI (web/public/cli/hearthcade.mjs) against a stand-in server: the device sign-in, the MCP tools, and
