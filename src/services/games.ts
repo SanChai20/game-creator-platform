@@ -20,6 +20,7 @@ import { listingLangs, listingCoverage, hasDesignedCover, missingBaseListing } f
 import { matureList } from '../mature';
 import { matureOf, missingToPublish } from '../contracts/game';
 import { freeSkillShared, owns, splitSale, splitSkillSale } from '../earnings';
+import { currentLicense } from '../license';
 import { currentChecks, gateView, storedGate } from '../release-gate';
 import { saleOf, saleView, PRICE_NOW_SQL } from '../sales';
 import { liveSkill, skillCoverage, skillLangCodes, skillSalesOf } from '../skills';
@@ -535,6 +536,8 @@ export function memberView(full: Record<string, any>, access: Access, owner: str
     member_view: true,
     access: accessView(access),
     owner,
+    owner_licensed: full.owner_licensed,
+    active_jam: full.active_jam,
     project: {
       ...rest,
       ...(store ? { player_features, description, controls } : {}),
@@ -641,7 +644,7 @@ export async function getConsoleProjectDetailData(env: Env, u: User, p: Project,
     db.prepare('SELECT COUNT(*) AS n FROM events WHERE project_id = ?').bind(p.id).first<{ n: number }>(),
     db.prepare('SELECT COUNT(*) AS n FROM client_errors WHERE project_id = ?').bind(p.id).first<{ n: number }>(),
   ]);
-  const [skillSales, skillRows, skillTrLangs] = await Promise.all([
+  const [skillSales, skillRows, skillTrLangs, ownerLic, activeJam] = await Promise.all([
     db
       .prepare(
         "SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE project_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp'",
@@ -655,6 +658,13 @@ export async function getConsoleProjectDetailData(env: Env, u: User, p: Project,
       .bind(p.id)
       .all<any>(),
     db.prepare('SELECT version, lang FROM game_skill_i18n WHERE project_id = ?').bind(p.id).all<{ version: number; lang: string }>(),
+    currentLicense(env, p.owner_id),
+    db
+      .prepare(
+        "SELECT j.slug, j.title, j.voting_ends_at FROM jam_entries e JOIN jams j ON j.id = e.jam_id WHERE e.project_id = ? AND j.kind = 'jam' AND j.status = 'active' AND j.voting_ends_at > ? LIMIT 1",
+      )
+      .bind(p.id, now())
+      .first<{ slug: string; title: string; voting_ends_at: number }>(),
   ]);
   const s = await getSettings(env);
   const trials = await trialStats(env, p.id);
@@ -701,6 +711,8 @@ export async function getConsoleProjectDetailData(env: Env, u: User, p: Project,
       : null;
 
   const full = {
+    owner_licensed: ownerLic.active,
+    active_jam: activeJam ?? null,
     metadata,
     store: await storeStatus(env, s, p),
     project: {

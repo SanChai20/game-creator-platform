@@ -29,7 +29,7 @@ Two switches go on top:
 - **May merge into main**: changes main directly (when main's protection allows), merges change requests, manages
   branches, game data and rooms. Needs development edit.
 - **May publish**: publishes, rolls back, takes the game offline and back online, asks for the main store and enters
-  events. Publishing always happens under the owner's creator license.
+  events. Publishing a paid game checks the owner's creator license; free games need no creator license.
 
 Every member sees the project's overview and its team.
 
@@ -43,14 +43,16 @@ Every member sees the project's overview and its team.
   never changes anyone's access.
 - The invitation email links to **All projects** in the creator console, where the invited person accepts. Once joined,
   the project is in their project switcher (top of the sidebar) next to their own projects, marked Owner, Admin or
-  Member, so they can come back to it. Someone without a creator license gets the console too, for these projects only.
+  Member, so they can come back to it. Every active account can open the console for its own free projects and for any
+  projects it is invited to — no creator license required.
 
 ## The sidebar
 
 The sidebar has two parts. **This project** follows the project switcher and lists only the areas you can see in that
 project: Overview, Development, Store and community, Buyer messages, Data, Pricing and promotions, Finance, Team. An area
 you can only read is marked *Read only*. **My account** is the same for everyone: All projects (with the number of
-open invitations), Earnings and payouts (only if you own projects), Creator license.
+open invitations), Earnings and payouts (with an active creator license, or if you have existing earnings or payout
+history from a lapsed license), Creator license, and Workbench.
 - New invitations go out only while the owner's creator license is valid. Members already in the project keep working.
 - A project has at most 25 members and 50 open invitations.
 
@@ -109,15 +111,22 @@ Entries are kept with the project and nobody can delete or edit them. Refunds an
 
 ## Creator license
 
-- Only **creating** a project needs a creator license.
-- Members need no license to join or to work in the project.
-- A member without a license may use the workbench, only for the projects they are a member of: when connecting a
-  computer they pick those projects by name ("all my games" is not offered), and never their own projects.
-- If a member's own license ends, only the workbench agents connected for more than the projects they were invited to
-  stop. Work on other people's projects goes on.
-- The creator assistant is for licensed creators only.
-- A member who later buys a license and creates projects of their own keeps exactly the same access to other people's
-  projects.
+- Creating and publishing **free games**, sharing **free build skills**, participating in **Game Jams** with free
+  games, and using the Creator Console, **Workbench** and MCP are free for every active account — no creator license
+  required.
+- Members need no license to join or to work in a project, and every active account can use the Workbench for its own
+  projects and for projects it is invited to.
+- **Inviting new team members** requires the project owner's valid creator license. Members already in the project keep
+  working even if the owner's time-limited license ends.
+- Setting a paid price, publishing, updating, rolling back or restoring a **paid game**, running paid promotions
+  (limited-time sales, free trials, discount codes, keys, bundles) and selling **paid build skills** check the project
+  owner's valid creator license.
+- **Earnings and payouts** require a valid creator license; if a time-limited license ends and the owner already has
+  earned balance or payout history, they keep access to view earnings and withdraw what they already earned, while live
+  games stay live.
+- The **Creator AI Assistant** and **hosting Game Jams or festivals** require a valid creator license.
+- A creator license ending never stops the Workbench or free-game publishing. A member who later buys a license keeps
+  the same access to other people's projects.
 
 ## Agents
 

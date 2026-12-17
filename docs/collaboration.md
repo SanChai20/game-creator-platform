@@ -59,8 +59,8 @@ Owner decisions of 2026-12-13 (design: `/mnt/project-files/member-roles/design.m
 
    Two switches: **merge** (change main directly when protection allows, merge change requests, manage branches, game
    data and rooms; needs dev edit) and **publish** (publish, roll back, unpublish, relist, ask for the main store, enter
-   events, all under the owner's creator license). Every member sees the overview and the team. **Read only never
-   changes anything.**
+   events; publishing paid games checks the owner's creator license, while free games need none). Every member sees the
+   overview and the team. **Read only never changes anything.**
 3. **Presets only fill the grid in** (Developer, Operations, Support, Data only in the invite dialog; `PRESETS`). Nothing
    is saved as a role, so changing a preset never changes anyone's access.
 4. **Who gives what.** The owner and admins invite, change and remove members. Only the owner names or removes admins
@@ -75,10 +75,13 @@ Owner decisions of 2026-12-13 (design: `/mnt/project-files/member-roles/design.m
    member sees only that project's figures, never other projects or the total.
 9. **Direct refunds** only by the owner, admins, and members with both buyer messages edit and finance edit; anyone else
    with buyer messages edit can only request one.
-10. **Licenses.** Only creating a project needs a creator license. Members need none: they work under the owner's
-    license (publishing checks the owner's), and new invitations go out only while the owner's license is valid. A member
-    without a license may use the workbench, only for projects they are a member of. The creator assistant stays for
-    licensed creators only.
+10. **Licenses** (updated 2026-12-17). Creating and publishing free games, sharing free build skills, and using the
+    Console and Workbench need no creator license: every active account can use them for its own projects and projects
+    it is invited to. Members need no license. New team invitations go out only while the project owner's creator
+    license is valid, and project monetization (setting a paid price, publishing/updating/rolling back/restoring a paid
+    game, paid promotions, selling paid build skills) checks the owner's creator license. Earnings and payouts require
+    the owner's valid creator license (or existing earnings/payout history if a time-limited license ended). The creator
+    assistant stays for accounts with a valid creator license only.
 11. **Invitations** go by email to people who already have an account, using the address they sign in with, and are
     open 7 days. An address with no account gets no email (the answer is the same either way, so the form never tells
     who is registered). Once joined, the project appears in the member's project list so they can come back to it.
@@ -143,13 +146,13 @@ recipient of a closed change is deactivated if nothing uses it (another open cha
 deactivation is retried by the `change recipients` job. `GET /console/projects/:id/payout` shows status at finance read,
 plus payee and masked account at edit. Audit rows for payout routes are sensitive and never keep the request body.
 
-Agents and the workbench (stage 6): every MCP tool is checked per project and per area (`TOOL_NEEDS` in
+Agents and the workbench (stage 6; workbench updated 2026-12-17): every MCP tool is checked per project and per area (`TOOL_NEEDS` in
 `src/mcp/scope.ts`); `buyer_messages` takes `project` so a member lists one game's conversations (buyers read; draft
-needs buyers edit, saved for the owner's case). The workbench (`workbenchProjects` in `src/acp-control.ts`, checked in `src/acp.ts`): a creator license
-opens it for every project; without one, only for the live projects the account was invited to, never its own. Pairing
-a computer then needs those projects named (no "all"), and a machine paired for more is refused. A license that ends
-calls `revokeLicensedAccess`: with no invited projects everything stops as before (`revokeAccountAccess`), otherwise
-only runs of machines paired for more than the invited projects stop; the hub closes the same ones at its next check.
+needs buyers edit, saved for the owner's case). The workbench (`workbenchProjects` in `src/acp-control.ts`, checked in `src/acp.ts`)
+is open to every active account for all of its own projects and the projects it is invited to, with no creator license
+required; a creator license ending does not stop workbench sessions (`revokeLicensedAccess` is a no-op). Removing a
+member from a project still revokes bridges scoped to that project and closes its runs (`revokeAcpMemberProject`), and
+suspending or deleting an account still revokes all workbench access (`revokeAccountAccess`).
 
 ## Workspaces and versions
 

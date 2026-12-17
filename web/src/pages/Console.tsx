@@ -30,7 +30,7 @@ interface AgentGrant {
   project_scope?: 'all' | 'selected'; projects?: AgentProject[] | null;
 }
 
-function ConsoleHeading({ name }: { name?: string }) {
+function ConsoleHeading({ name, earningsAccess }: { name?: string; earningsAccess?: boolean }) {
   return (
     <div className="ap-head">
       <div>
@@ -38,7 +38,9 @@ function ConsoleHeading({ name }: { name?: string }) {
         <p>{t('Your games, recent performance, and connected agents.', '你的全部项目、近期表现与已连接的智能体。')}</p>
       </div>
       <div className="acts">
-        <Button to="/console/earnings"><Icon kind="coin" />{t('Earnings and payouts', '收益与提现')}</Button>
+        {earningsAccess
+          ? <Button to="/console/earnings"><Icon kind="coin" />{t('Earnings and payouts', '收益与提现')}</Button>
+          : <Button to="/license"><Icon kind="key" />{t('Creator license', '创作者许可')}</Button>}
         <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Workbench', '打开工作台')}</Button>
       </div>
     </div>
@@ -77,28 +79,6 @@ const ConsoleAgentRowsSkeleton = ({ bare }: { bare?: boolean }) => {
   return bare ? <div className="ap-list" aria-hidden="true">{rows}</div> : <Skeleton className="ap-list">{rows}</Skeleton>;
 };
 
-const MemberConsoleFallback = () => (
-  <Skeleton className="hc-col" style={{ gap: 28 }}>
-    <div className="ap-head">
-      <div>
-        <h1>{t('All projects', '全部项目')}</h1>
-        <p>{t('Games other creators shared with you, and invitations waiting for an answer.', '其他创作者与你共享的游戏，以及待回复的邀请。')}</p>
-      </div>
-    </div>
-    <section className="ap-sec">
-      <header><h2>{t('Shared with you', '与你共享')}</h2></header>
-      <div className="ap-cards">
-        {[0, 1, 2].map((i) => (
-          <div key={i} className="ap-pcard">
-            <span className="hc-cover sk" />
-            <span className="b"><b><SkT w={140} /></b><span className="row"><Sk kind="tag" className="sk-badge" w={60} /><SkT w={100} /></span></span>
-          </div>
-        ))}
-      </div>
-    </section>
-  </Skeleton>
-);
-
 function ConsoleConnectPanel({ pending }: { pending?: boolean }) {
   return (
     <section className="ap-panel" id="connect">
@@ -112,11 +92,9 @@ function ConsoleConnectPanel({ pending }: { pending?: boolean }) {
   );
 }
 
-/** All projects. A member of someone else's project without a licence of their own sees only the projects shared with
- * them and their invitations; a licensed creator sees their own games with those above them. */
+/** All projects: the creator's own games and, when part of a team, projects shared with them and pending invitations. */
 export function Console() {
-  const { user: me } = useApp();
-  return me && !me.creator ? <Suspense fallback={<MemberConsoleFallback />}><SharedWithYou alone /></Suspense> : <OwnerConsole />;
+  return <OwnerConsole />;
 }
 
 function OwnerConsole() {
@@ -141,10 +119,12 @@ function OwnerConsole() {
     if (agents.data && agentPage > agents.data.pages) setAgentPage(agents.data.pages);
   }, [agents.data, agentPage]);
 
+  const earningsHint = !!(me?.creator || me?.earnings_access);
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
-  if (loading && !data) return <ConsoleSkeleton nag={!!me?.creator && !me?.two_factor} name={me?.name} />;
+  if (loading && !data) return <ConsoleSkeleton nag={!!me?.creator && !me?.two_factor} name={me?.name} earningsAccess={earningsHint} />;
 
   const u = data.user;
+  const earningsAccess = !!(me?.creator || me?.earnings_access || u?.creator || u?.earnings_access);
   const stats = data.stats || { total_games: 0, live_games: 0, total_plays: 0, total_minutes: 0, skills_shared: data.skills_shared || 0 };
   const counts = proj.data?.counts;
   const totalOwned = counts?.all ?? stats.total_games;
@@ -153,11 +133,11 @@ function OwnerConsole() {
 
   return (
     <div className="ap-flow">
-      <ConsoleHeading name={u.name} />
+      <ConsoleHeading name={u.name} earningsAccess={earningsAccess} />
 
       {u.license?.plan === 'term' && u.license.until && u.license.until - Date.now() < 30 * 86400000 && (
         <Notice tone="info" title={t('Your creator license ends on {date}', '你的创作者许可将于 {date} 到期', { date: date(u.license.until) })} actions={<Button size="sm" to="/license">{t('View license', '查看许可')}</Button>}>
-          {t('After that the console closes until you get a new license. Your live games stay live.', '之后控制台会关闭，直到你获取新许可。已上线的游戏会继续上线。')}
+          {t('After that you can still manage and publish free games and withdraw existing earnings; paid-game updates, pricing, the creator assistant, team invitations and hosting jams pause until you get a new license. Your live games stay live.', '到期后你仍可管理和发布免费游戏，并提现已有收益；付费游戏更新、定价与促销、创作者助手、团队邀请和主办活动会暂停，直到获取新许可。已上线的游戏会继续保持在线。')}
         </Notice>
       )}
       {u.creator && !me?.two_factor && <ProtectNotice />}
@@ -167,9 +147,18 @@ function OwnerConsole() {
       <div className="ap-stats">
         <Stat label={t('Games', '游戏')} value={stats.total_games} sub={`${stats.live_games} ${t('live', '款已上线')}`} />
         <Stat label={t('Plays', '游玩次数')} value={num(stats.total_plays)} sub={`${num(stats.total_minutes)} ${t('minutes played', '分钟游玩时长')}`} />
-        <Stat label={t('Game sales', '游戏销量')} value={num(data.sales.n)} sub={`${gbp(data.sales.net)} ${t('earned', '累计收益')}`} />
-        <Stat to="/creator-store" label={t('Skill sales', '技能销量')} value={num(data.skill_sales?.n || 0)} sub={`${gbp(data.skill_sales?.net || 0)} ${t('earned', '累计收益')}`} />
-        <Stat to="/console/earnings" label={t('Payouts', '提现')} value={data.user?.seller_ready ? t('Profile added', '已填写资料') : t('Not set up', '未设置')} sub={data.user?.seller_ready ? t('Manage under Sales', '前往销售页管理') : t('Needed to withdraw earnings', '提现收益时需要')} />
+        {earningsAccess ? (
+          <>
+            <Stat label={t('Game sales', '游戏销量')} value={num(data.sales.n)} sub={`${gbp(data.sales.net)} ${t('earned', '累计收益')}`} />
+            <Stat to="/creator-store" label={t('Skill sales', '技能销量')} value={num(data.skill_sales?.n || 0)} sub={`${gbp(data.skill_sales?.net || 0)} ${t('earned', '累计收益')}`} />
+            <Stat to="/console/earnings" label={t('Payouts', '提现')} value={data.user?.seller_ready ? t('Profile added', '已填写资料') : t('Not set up', '未设置')} sub={data.user?.seller_ready ? t('Manage under Sales', '前往销售页管理') : t('Needed to withdraw earnings', '提现收益时需要')} />
+          </>
+        ) : (
+          <>
+            <Stat to="/creator-store" label={t('Skills shared', '已分享技能')} value={num(stats.skills_shared || 0)} sub={t('In the Creator Store', '在创作者商店中')} />
+            <Stat to="/license" label={t('Creator license', '创作者许可')} value={t('Free tier', '免费创作')} sub={t('Upgrade for paid games, AI assistant and payouts', '升级解锁付费游戏、AI 助手与提现')} />
+          </>
+        )}
       </div>
 
       {/* Projects grid */}
@@ -268,7 +257,7 @@ function OwnerConsole() {
       <div className="ap-split even">
         <div className="hc-col" style={{ gap: 16 }}>
           <ConsoleConnectPanel />
-          <CreatorStoreCard shared={stats.skills_shared} />
+          <CreatorStoreCard shared={stats.skills_shared} earningsAccess={earningsAccess} />
         </div>
 
         <div className="hc-col" style={{ gap: 16 }}>
@@ -349,7 +338,7 @@ function OwnerConsole() {
 
 const AGENTS = () => t('Connected agents', '已连接的智能体');
 
-function CreatorStoreCard({ shared }: { shared: number }) {
+function CreatorStoreCard({ shared, earningsAccess }: { shared: number; earningsAccess?: boolean }) {
   return (
     <section className="ap-panel">
       <header><h3>{t('Creator Store', '创作者商店')}</h3></header>
@@ -358,7 +347,7 @@ function CreatorStoreCard({ shared }: { shared: number }) {
         : t('Share how your games are built as agent skills, free or for a price. A free skill lowers your game\'s platform cut.', '以智能体技能的形式分享游戏的制作方式，可免费或定价。免费技能会降低游戏的平台抽成。')}</p>
       <div className="hc-row wrap">
         <Button size="sm" variant="primary" to="/creator-store">{t('Open the Creator Store', '打开创作者商店')}</Button>
-        <Button size="sm" to="/console/earnings">{t('Skill sales', '技能销量')}</Button>
+        {earningsAccess && <Button size="sm" to="/console/earnings">{t('Skill sales', '技能销量')}</Button>}
       </div>
     </section>
   );
@@ -370,16 +359,25 @@ const ProtectNotice = () => (
   </Notice>
 );
 
-export const ConsoleSkeleton = ({ nag, name }: { nag?: boolean; name?: string }) => (
+export const ConsoleSkeleton = ({ nag, name, earningsAccess }: { nag?: boolean; name?: string; earningsAccess?: boolean }) => (
   <Skeleton className="ap-flow">
-    <ConsoleHeading name={name} />
+    <ConsoleHeading name={name} earningsAccess={earningsAccess} />
     {nag && <ProtectNotice />}
     <div className="ap-stats">
       <Stat label={t('Games', '游戏')} value={<SkT w={30} />} sub={<><SkT w={20} /> {t('live', '款已上线')}</>} />
       <Stat label={t('Plays', '游玩次数')} value={<SkT w={56} />} sub={<><SkT w={24} /> {t('minutes played', '分钟游玩时长')}</>} />
-      <Stat label={t('Game sales', '游戏销量')} value={<SkT w={30} />} sub={<><SkT w={48} /> {t('earned', '累计收益')}</>} />
-      <Stat label={t('Skill sales', '技能销量')} value={<SkT w={30} />} sub={<><SkT w={48} /> {t('earned', '累计收益')}</>} />
-      <Stat label={t('Payouts', '提现')} value={<SkT w={70} />} sub={<SkT w={90} />} />
+      {earningsAccess ? (
+        <>
+          <Stat label={t('Game sales', '游戏销量')} value={<SkT w={30} />} sub={<><SkT w={48} /> {t('earned', '累计收益')}</>} />
+          <Stat label={t('Skill sales', '技能销量')} value={<SkT w={30} />} sub={<><SkT w={48} /> {t('earned', '累计收益')}</>} />
+          <Stat label={t('Payouts', '提现')} value={<SkT w={70} />} sub={<SkT w={90} />} />
+        </>
+      ) : (
+        <>
+          <Stat label={t('Skills shared', '已分享技能')} value={<SkT w={30} />} sub={t('In the Creator Store', '在创作者商店中')} />
+          <Stat label={t('Creator license', '创作者许可')} value={t('Free tier', '免费创作')} sub={t('Upgrade for paid games, AI assistant and payouts', '升级解锁付费游戏、AI 助手与提现')} />
+        </>
+      )}
     </div>
     <section className="ap-sec">
       <header><h2>{t('Your games', '你的游戏')}</h2></header>
@@ -388,7 +386,7 @@ export const ConsoleSkeleton = ({ nag, name }: { nag?: boolean; name?: string })
     <div className="ap-split even">
       <div className="hc-col" style={{ gap: 16 }}>
         <ConsoleConnectPanel pending />
-        <CreatorStoreCard shared={0} />
+        <CreatorStoreCard shared={0} earningsAccess={earningsAccess} />
       </div>
       <div className="hc-col" style={{ gap: 16 }}>
         <section className="ap-panel"><header><h3>{AGENTS()}</h3></header><ConsoleAgentRowsSkeleton bare /></section>

@@ -416,7 +416,7 @@ test('streaming /orders.csv paginates across >500 rows in LIMIT 500 batches and 
     ins.run(`pur_${String(i).padStart(4, '0')}`, uid, i === 0 ? 'g_inj' : 'g_ok', `cs_${i}`, 1_700_000_000_000 + i);
   }
 
-  const host = mountApiApp(env, { current: { id: 'u_maker', email: 'u_maker@example.test', name: 'Maker', role: 'user', status: 'active' } });
+  const host = mountApiApp(env, { current: { id: 'u_maker', email: 'u_maker@example.test', name: 'Maker', role: 'user', status: 'active', creator: 1, creator_plan: 'lifetime' } });
   const res = await host.request('https://hearthcade.test/api/v1/console/earnings/orders.csv');
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type') || '', /^text\/csv/);

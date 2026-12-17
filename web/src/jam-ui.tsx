@@ -294,7 +294,7 @@ function TranslationsPanel({ slug, onSaved }: { slug: string; onSaved: () => voi
   );
 }
 
-interface Pick { id: string; slug?: string; title: string; reason?: 'not_live' | 'too_old' | 'mature' | 'hidden' }
+interface Pick { id: string; slug?: string; title: string; reason?: 'not_live' | 'too_old' | 'mature' | 'hidden' | 'paid' }
 interface JamData { jam: Jam; entries: Entry[]; eligible?: Pick[]; blocked?: Pick[]; my_entries?: number; limits: { min_votes: number; entries_per_creator: number } }
 
 const whyNot = (j: Jam, r: Pick['reason']) => ({
@@ -302,6 +302,7 @@ const whyNot = (j: Jam, r: Pick['reason']) => ({
   too_old: t('Made before the jam started. This jam takes only games made for it.', '在活动开始前创建。本活动只接受为它新做的游戏。'),
   mature: t('Adults-only games cannot be entered.', '成人向游戏不能参加。'),
   hidden: t('Hidden from the store, so it cannot be entered.', '已从商店隐藏，不能参加。'),
+  paid: t('Paid games cannot enter a game jam. Only free games can take part.', '付费游戏不能参加 Game Jam，仅免费游戏可参赛。'),
 }[r || 'not_live']);
 
 function EnterCard({ slug, data, open, reload }: { slug: string; data: JamData; open: boolean; reload: () => Promise<unknown> | void }) {
@@ -315,7 +316,14 @@ function EnterCard({ slug, data, open, reload }: { slug: string; data: JamData; 
     <section className="hc-surface hc-pad hc-col" style={{ gap: 12 }}>
       <h2 style={{ fontSize: 'var(--fs-2xl)' }}>{title}</h2>
       <p className="hc-mute">{t('Entries open {date}. The theme is revealed then: make a new game for it and enter it here.', '{date} 开放投稿，届时公布主题：为它做一款新游戏，然后在这里参加。', { date: date(j.starts_at) })}</p>
-      {!user?.makes_games && <div className="hc-row wrap"><Button to="/license" variant="ink">{t('Get a creator license', '获取创作者许可证')}</Button><span className="hc-small">{t('You need one to publish a game.', '发布游戏需要许可证。')}</span></div>}
+      {j.kind === 'jam' && (
+        <p className="hc-small">{t('Game jam entries must be free games — anyone can create and publish a free game without a creator license.', 'Game Jam 参赛作品必须是免费游戏——任何人都无需创作者许可即可创作并发布免费游戏。')}</p>
+      )}
+      {user && (
+        <div className="hc-row wrap">
+          <Button to="/console" variant="ink">{t('Open creator console', '打开创作者控制台')}</Button>
+        </div>
+      )}
     </section>
   );
   if (!user) return (
@@ -340,9 +348,14 @@ function EnterCard({ slug, data, open, reload }: { slug: string; data: JamData; 
         </div>
       ) : (
         <div className="pl-steps">
-          {!user.makes_games && <div><b>{t('Get a creator license.', '获取创作者许可证。')}</b><p><Link className="hc-link" to="/license">{t('See the licenses', '查看许可证')}</Link></p></div>}
-          <div><b>{j.kind === 'jam' && j.new_only ? t('Make a new game for the jam.', '为本次活动做一款新游戏。') : t('Make a game.', '做一款游戏。')}</b><p>{t('Your agent builds it; it appears in Your games.', '由你的智能体制作，完成后会出现在「我的游戏」里。')} <Link className="hc-link" to={user.makes_games ? '/console' : '/create'}>{user.makes_games ? t('Open Your games', '打开我的游戏') : t('How creating works', '了解如何创作')}</Link></p></div>
-          <div><b>{j.kind === 'festival' ? t('Publish it, or put up its coming soon page.', '发布它，或开启它的即将推出页面。') : t('Publish it.', '发布它。')}</b><p>{t('Then come back here: it shows in the picker.', '然后回到这里，它就会出现在选择列表中。')}</p></div>
+          <div>
+            <b>{j.kind === 'jam' && j.new_only ? t('Make a new free game for the jam.', '为本次活动做一款新的免费游戏。') : j.kind === 'jam' ? t('Make a free game.', '做一款免费游戏。') : t('Make a game.', '做一款游戏。')}</b>
+            <p>{t('Your agent builds it; it appears in Your games.', '由你的智能体制作，完成后会出现在「我的游戏」里。')} <Link className="hc-link" to="/console">{t('Open console', '打开控制台')}</Link></p>
+          </div>
+          <div>
+            <b>{j.kind === 'festival' ? t('Publish it, or put up its coming soon page.', '发布它，或开启它的即将推出页面。') : t('Publish it for free (no creator license needed).', '免费发布（无需创作者许可）。')}</b>
+            <p>{t('Then come back here: it shows in the picker.', '然后回到这里，它就会出现在选择列表中。')}</p>
+          </div>
         </div>
       )}
       {mine < max && !!blocked.length && (
@@ -436,6 +449,7 @@ export function JamPage({ slug }: { slug: string }) {
         {j.kind === 'jam' && (
           <p className="hc-small">
             {j.new_only ? `${t('Only games created after the jam starts can enter.', '只有活动开始后创建的游戏才能参加。')} ` : ''}
+            {t('Only free games can enter a game jam, and entries stay free until voting ends.', '仅免费游戏可参加游戏创作节，且参赛作品在投票结束前需保持免费。')}{' '}
             {t('Only players who played a game can vote on it. An entry needs {n} voters to be ranked.', '只有玩过游戏的玩家才能为它投票。参赛作品需要 {n} 位投票者才会进入排名。', { n: data.limits.min_votes })}
           </p>
         )}

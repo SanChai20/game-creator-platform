@@ -13,6 +13,7 @@ import { listingLangs } from './listing';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User } from './env';
 import { getProject, logEvent } from './projects';
 import { getSettings, type Settings } from './settings';
+import { requireMonetizationLicense } from './license';
 import { ownsSkill, requireSeller, sellerBlock, splitSkillSale } from './earnings';
 import { saleStopped } from './risk';
 import { buildImplementation } from './implementations';
@@ -310,7 +311,10 @@ export async function setSkillPrice(env: Env, s: Settings, p: Project, cents: un
     if (!s.paid_skills_enabled) throw forbidden('Selling build skills is turned off on this platform. Share it for free (0) instead.');
     if (c < s.skill_price_min_cents || c > s.skill_price_max_cents) throw bad(`A paid build skill costs from ${gbp(s.skill_price_min_cents)} to ${gbp(s.skill_price_max_cents)}.`);
     if (!(await env.DB.prepare('SELECT 1 FROM game_skills WHERE project_id = ? LIMIT 1').bind(p.id).first())) throw bad('There is no build skill to sell yet.', 'Ask the agent to write it first (build_skill {action: "write"}).');
-    if (c !== (p.skill_price_cents || 0)) await requireSeller(env, p.owner_id);
+    if (c !== (p.skill_price_cents || 0)) {
+      await requireMonetizationLicense(env, p.owner_id, 'A valid creator license is required to sell build skills.');
+      await requireSeller(env, p.owner_id);
+    }
   }
   if (c === (p.skill_price_cents || 0)) return;
   await env.DB.prepare('UPDATE projects SET skill_price_cents = ?, updated_at = ? WHERE id = ?').bind(c, now(), p.id).run();

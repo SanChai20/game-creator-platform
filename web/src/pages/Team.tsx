@@ -426,11 +426,12 @@ function Branches({ id, role, data, reload }: { id: string; role: AccessView; da
 }
 
 function People({ id, role, data, reload }: { id: string; role: AccessView; data: any; reload: () => Promise<void> }) {
-  const { busy, act } = useAct(), { user } = useApp();
+  const { busy, act } = useAct(), { user, config } = useApp();
   const [email, setEmail] = useState(''), [title, setTitle] = useState('');
   const [kind, setKind] = useState<Kind>('member'), [perms, setPerms] = useState<Perms>({ ...data.presets.developer });
   const [editing, setEditing] = useState<any>(null);
   const manager = !!role.can.manage_members, owner = role.kind === 'owner';
+  const inviteNeedsLicense = owner && !user?.creator && config.settings.creator_fee_required !== false;
   // the owner names and removes admins; nobody changes their own access or the owner's
   const manageable = (m: any) => manager && m.kind !== 'owner' && m.user_id !== user?.id && (m.kind !== 'admin' || owner);
   return (
@@ -495,14 +496,19 @@ function People({ id, role, data, reload }: { id: string; role: AccessView; data
       {manager && (
         <section className="ap-panel">
           <header><h3>{t('Invite', '邀请')}</h3></header>
-          <form className="hc-col" style={{ gap: 12 }} onSubmit={(e) => { e.preventDefault(); void act('invite', async () => { await api(`/collab/projects/${id}/invites`, { body: { email, title, admin: kind === 'admin', ...(kind === 'admin' ? {} : { perms }) } }); setEmail(''); setTitle(''); await reload(); }, t('Invitation sent', '邀请已发送')); }}>
+          {inviteNeedsLicense && (
+            <Notice tone="info" actions={<Button size="sm" variant="primary" to="/license">{t('Get a creator license', '获取创作者许可')}</Button>}>
+              {t('Inviting team members comes with a creator license.', '邀请团队成员需要创作者许可。')}
+            </Notice>
+          )}
+          <form className="hc-col" style={{ gap: 12 }} onSubmit={(e) => { e.preventDefault(); if (inviteNeedsLicense) return; void act('invite', async () => { await api(`/collab/projects/${id}/invites`, { body: { email, title, admin: kind === 'admin', ...(kind === 'admin' ? {} : { perms }) } }); setEmail(''); setTitle(''); await reload(); }, t('Invitation sent', '邀请已发送')); }}>
             <div className="hc-row wrap">
               <Input style={{ flex: '1 1 240px' }} type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t('Email they sign in with', '对方登录所用的邮箱')} aria-label={t('Email', '邮箱')} />
               <Input style={{ flex: '1 1 160px' }} value={title} maxLength={40} onChange={(e) => setTitle(e.target.value)} placeholder={t('Label (optional)', '称呼（选填）')} aria-label={t('Label', '称呼')} />
             </div>
             <PermGrid kind={kind} perms={perms} actor={role.kind} presets={data.presets} onChange={(k, p) => { setKind(k); setPerms(p); }} />
-            <div className="hc-row"><Button variant="primary" disabled={!!busy || !email}>{t('Invite', '邀请')}</Button></div>
-            <p className="hc-small">{t('Only people who already have a HearthCade account can be invited, by the email they sign in with. The invitation is emailed and open for 7 days. Members need no creator license; sales income always goes to you as the owner.', '只能邀请已有 HearthCade 账户的人，填写对方登录所用的邮箱。邀请通过邮件发送，7 天内有效。成员不需要创作者许可；销售收入始终归你（所有者）。')}</p>
+            <div className="hc-row"><Button variant="primary" disabled={!!busy || !email || inviteNeedsLicense}>{t('Invite', '邀请')}</Button></div>
+            <p className="hc-small">{t('Only people who already have a HearthCade account can be invited, by the email they sign in with. The invitation is emailed and open for 7 days. Members need no creator license; sales income always goes to the project owner.', '只能邀请已有 HearthCade 账户的人，填写对方登录所用的邮箱。邀请通过邮件发送，7 天内有效。成员不需要创作者许可；销售收入始终归项目所有者。')}</p>
           </form>
         </section>
       )}

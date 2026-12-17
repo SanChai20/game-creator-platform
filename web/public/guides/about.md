@@ -28,8 +28,10 @@ A creator connects their AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, 
 ## What it costs
 
 - Playing free games costs nothing. Paid games cost what their creator sets.
-- Publishing needs a creator license: a one-time payment for a year, or a one-time payment for life (prices are on {{ORIGIN}}/license). Previews and verification are free.
-- On each sale the platform keeps a percentage (10% by default, 5% for a game that shares its build skill for free); the rest goes to the creator.
+- Creating and publishing free games, sharing free build skills, participating in Game Jams with free games, and using the Creator Console, Workbench, MCP, previews and verification are free for every active account — no creator license required.
+- A creator license (a one-time payment for a year, or a one-time payment for life; prices are on {{ORIGIN}}/license) is needed to sell paid games (setting a price, publishing, updating, rolling back or restoring paid games, and running sales, free trials, discount codes, keys or bundles), sell paid build skills in the Creator Store, use the Creator AI Assistant, access earnings and payouts, invite team members, and host Game Jams or festivals. If a time-limited license ends, live games stay live, free games and the Workbench keep working, and creators with existing earnings or payout history keep access to view and withdraw what they already earned.
+- Game Jam entries must be free games and must stay free until voting ends; after voting ends, a creator with an active creator license may set a paid price (existing players keep it free). Store showcase festivals accept both free and paid games.
+- On each sale the platform keeps one commission (15% by default, 8% for a game that shares its build skill for free, and 15% on paid build skills), which already includes payment and payout fees; the rest goes to the creator.
 
 ## What it is not
 

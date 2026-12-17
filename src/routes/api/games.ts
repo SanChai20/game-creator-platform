@@ -17,6 +17,7 @@ import { GUEST_SESSION_S, PLAY_SESSION_S } from '../rt';
 // @ts-ignore plain JS module
 import { clipsOpen } from '../../clips.js';
 import { getSettings } from '../../settings';
+import { currentLicense, requireMonetizationLicense } from '../../license';
 import { isLang } from '../../contracts/langs';
 import { can, type Action } from '../../collab-core';
 import { accessProject } from '../../collab';
@@ -837,12 +838,14 @@ api.get('/console/bundles', async (c) => {
 });
 api.post('/console/bundles', async (c) => {
   const u = requireUser(c);
+  await requireMonetizationLicense(c.env, u.id, 'A valid creator license is required to create or edit bundles.');
   await rateLimit(c.env, 'bundle:' + u.id, 30, 3600);
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
   return c.json({ ok: true, ...(await createBundle(c.env.DB, u.id, b).catch(bundleErr)) });
 });
 api.put('/console/bundles/:id', async (c) => {
   const u = requireUser(c);
+  await requireMonetizationLicense(c.env, u.id, 'A valid creator license is required to create or edit bundles.');
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
   return c.json(await updateBundle(c.env.DB, u.id, c.req.param('id'), b).catch(bundleErr));
 });
@@ -864,6 +867,7 @@ api.get('/console/projects/:id/coupons', async (c) => {
 api.post('/console/projects/:id/coupons', async (c) => {
   const u = requireUser(c);
   const { p } = await accessProject(c.env, u, c.req.param('id'), 'pricing');
+  await requireMonetizationLicense(c.env, p.owner_id, 'A valid creator license is required to create discount codes or keys.');
   await rateLimit(c.env, 'coupon:' + u.id, 60, 3600);
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
   if (b.kind === 'keys') {
@@ -1356,13 +1360,8 @@ api.post('/console/projects/:id/online', async (c) => {
   const { p } = await accessProject(c.env, u, c.req.param('id'), 'publish');
   const s = await getSettings(c.env);
   if (p.status !== 'offline' || !p.live_version) throw bad('Only a game that was taken offline can be put back online.');
-  if (
-    s.creator_fee_required &&
-    !(p.owner_id === u.id
-      ? u.creator
-      : (await c.env.DB.prepare('SELECT creator FROM users WHERE id = ?').bind(p.owner_id).first<{ creator: number }>())?.creator)
-  ) {
-    throw forbidden('A creator license is required to publish.');
+  if (p.price_cents > 0 && s.creator_fee_required && !(await currentLicense(c.env, p.owner_id)).active) {
+    throw new AppError(403, 'A valid creator license is required to publish a paid game.', 'license_required');
   }
   const v = await getVersion(c.env, p.id, p.live_version);
   if (!v) throw bad('The version that was live no longer exists.');
