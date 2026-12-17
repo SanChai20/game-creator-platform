@@ -1,6 +1,6 @@
 import { SkLines, SkT } from '../ui/skeleton';
 import { useState } from 'react';
-import { price, t, gbp, useApp } from '../lib';
+import { t, useApp } from '../lib';
 import { Button, Card, Code, Eyebrow, Segmented, Steps } from '../ui';
 import { CelScene } from '../ui/fx';
 import BRIDGE_PKG from '../../../acp-bridge/package.json';
@@ -202,9 +202,9 @@ export function Creators() {
         <div className="lead-in">
           <Eyebrow tone="accent">{t('For creators', '面向创作者')}</Eyebrow>
           <h1>{t('Describe a game.', '描述一款游戏，')} <mark>{t('Your agent ships it.', '智能体帮你上线。')}</mark></h1>
-          <p>{t('Use the agent you already have. We deploy every version, test it in a real browser and put it in front of players.', '用你已有的智能体。我们负责部署每个版本、在真实浏览器中测试，并把它送到玩家面前。')}</p>
+          <p>{t('Use the agent you already have. Create and publish free web games with no license needed — we deploy every version, test it in a real browser and put it in front of players.', '用你已有的智能体。无需许可即可免费创作并发布网页游戏——我们负责部署每个版本、在真实浏览器中测试，并把它送到玩家面前。')}</p>
           <div className="row wrapx lead-actions">
-            <Button to={!user ? '/signup?next=%2Fconsole' : user.creator ? '/console' : '/license'} variant="primary" size="lg">{!user ? t('Start creating', '开始创作') : user.creator ? t('Open your console', '打开控制台') : t('Get License', '获取许可')} <em aria-hidden="true">→</em></Button>
+            <Button to={!user ? '/signup?next=%2Fconsole' : '/console'} variant="primary" size="lg">{!user ? t('Start creating free', '免费开始创作') : t('Open your console', '打开控制台')} <em aria-hidden="true">→</em></Button>
             <Button to="/docs" variant="ghost" size="lg">{t('Read the docs', '阅读文档')}</Button>
           </div>
           <div className="web-only">{t('Web games only: games that run in a browser page. Native, mobile, console and desktop builds are not accepted.', '仅支持网页游戏：在浏览器页面中运行的游戏。不接受原生、移动端、主机或桌面端构建。')}</div>
@@ -226,7 +226,7 @@ export function Creators() {
         <div className="keys">
           <div><b>1</b><span>{t('prompt from an idea to a live game', '句话，从想法到上线')}</span></div>
           <div><b>0</b><span>{t('human review queues. Verified means live.', '人工审核排队。验证通过即上线。')}</span></div>
-          <div><b>{s.paid_games_enabled ? `${s.platform_fee_percent}%` : price(s.license_lifetime_cents)}</b><span>{s.paid_games_enabled ? t('Standard game commission', '标准游戏销售抽成') : t('Lifetime', '永久')}</span></div>
+          <div><b>{s.paid_games_enabled ? `${s.platform_fee_percent}%` : t('Free', '免费')}</b><span>{s.paid_games_enabled ? t('Standard game commission on paid games', '付费游戏标准销售抽成') : t('To publish free games', '免费发布网页游戏')}</span></div>
         </div>
 
         <section className="stack l">

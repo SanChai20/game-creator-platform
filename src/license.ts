@@ -1,4 +1,7 @@
-// Creator licenses. The console, publishing and (when the admin asks for it) creating projects need one.
+// Creator licenses. Creating and publishing free games, using the Console, and using the Workbench need no creator
+// license. A creator license covers paid games (price_cents > 0), paid build skills (skill_price_cents > 0), paid
+// promotions (sales, free trials, discount codes/keys, bundles), earnings & payouts, the Creator AI Assistant, inviting
+// team members, and hosting Game Jams/festivals.
 //
 // Two kinds, both one-time payments (never a subscription):
 //   term      valid for `license_term_days` days from the moment it is granted (365 by default), `license_term_cents`
@@ -9,8 +12,8 @@
 //
 // Each grant is a `payments` row (kind creator_fee) with its plan and end. The account's license (users.creator_plan,
 // users.creator_until) is recomputed from the rows still paid, so a refund or dispute of one grant leaves any other.
-import type { Env, User } from './env';
-import type { Settings } from './settings';
+import { AppError, type Env, type User } from './env';
+import { getSettings, type Settings } from './settings';
 import { now, rid } from './util';
 import { journal, normalizeCountry } from './earnings';
 import { CURRENCY } from './money';
@@ -78,6 +81,57 @@ export function syncLicenseStmt(env: Env, userId: string) {
 export async function currentLicense(env: Env, userId: string): Promise<License> {
   const u = await env.DB.prepare('SELECT creator, creator_plan, creator_until, creator_since FROM users WHERE id = ?').bind(userId).first<any>();
   return licenseOf(u || {});
+}
+
+/** Refuses paid monetization actions when the platform requires a creator license and the owner has no active one. */
+export async function requireMonetizationLicense(
+  env: Env,
+  ownerId: string,
+  message = 'A valid creator license is required to sell paid games.',
+): Promise<void> {
+  const s = await getSettings(env);
+  if (!s.creator_fee_required) return;
+  if (!(await currentLicense(env, ownerId)).active) {
+    throw new AppError(403, message, 'license_required');
+  }
+}
+
+/** Whether an account can access earnings and payout controls: active license, license not required, or prior earnings/payout history. */
+export async function hasEarningsAccess(
+  env: Env,
+  user: Pick<User, 'id' | 'creator' | 'creator_plan' | 'creator_until' | 'creator_since'> & { creator_licensed?: number | boolean | null },
+  at = now(),
+): Promise<boolean> {
+  if (licenseOf({ ...user, creator: user.creator_licensed ?? user.creator }, at).active) return true;
+  if (!(await getSettings(env)).creator_fee_required) return true;
+  // Lapsed term-license holders with previously earned balance/history keep earnings and withdrawal access (owner decision 2026-12-17).
+  const row = await env.DB.prepare(
+    'SELECT 1 FROM creator_ledger WHERE user_id = ?1 UNION ALL SELECT 1 FROM payouts WHERE user_id = ?1 LIMIT 1',
+  ).bind(user.id).first();
+  return !!row;
+}
+
+/** Same as hasEarningsAccess, loading the account's license columns from D1 by user id. */
+export async function hasEarningsAccessById(env: Env, userId: string, at = now()): Promise<boolean> {
+  const u = await env.DB.prepare('SELECT id, creator, creator_plan, creator_until, creator_since FROM users WHERE id = ?')
+    .bind(userId)
+    .first<Pick<User, 'id' | 'creator' | 'creator_plan' | 'creator_until' | 'creator_since'>>();
+  if (!u) return false;
+  return hasEarningsAccess(env, u, at);
+}
+
+/** Enforces earnings and payouts access for the signed-in user. */
+export async function requireEarningsAccess(env: Env, user: User): Promise<void> {
+  if (!(await hasEarningsAccess(env, user))) {
+    throw new AppError(403, 'Earnings and payouts come with a creator license.', 'license_required');
+  }
+}
+
+/** Enforces earnings and payouts access for an owner id (e.g. delegated project finance actions). */
+export async function requireEarningsAccessById(env: Env, userId: string): Promise<void> {
+  if (!(await hasEarningsAccessById(env, userId))) {
+    throw new AppError(403, 'Earnings and payouts come with a creator license.', 'license_required');
+  }
 }
 
 export type GrantResult = 'granted' | 'exists' | 'already_licensed';

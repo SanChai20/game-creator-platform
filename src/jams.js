@@ -7,7 +7,9 @@
 //   - Licensed creators and admins host. An admin's jam or festival is the platform's and is featured on the home page.
 //     A creator hosts at most 3 that have not ended.
 //   - A jam's theme stays hidden from everyone but its host until the jam starts.
-//   - An entry is the entrant's own live game (a festival also takes a coming soon game), never an adults-only one. In a
+//   - An entry is the entrant's own live game (a festival also takes a coming soon game), never an adults-only one.
+//     Game jam entries must be free games (no creator license is needed to publish free games or enter jams; hosting
+//     a jam or festival still requires a creator license or admin). Festivals accept both free and paid games. In a
 //     jam that says so, only a game created after the jam started. At most 3 entries per creator per event.
 //   - Entries can be added and withdrawn only while entries are open.
 //   - Only a player who has played the live game may vote on it, never its owner, and only while voting is open; a
@@ -192,6 +194,7 @@ export async function submit(db, j, uid, p, t = now()) {
   if (!p || p.owner_id !== uid || p.status === 'removed') throw new JamError(404, 'Enter one of your own games.', 'not_found');
   if (p.hidden_at) throw new JamError(409, 'This game is hidden from the store.', 'hidden');
   if ((Number(p.age) || 0) >= 18) throw new JamError(409, 'Adults-only games cannot be entered.', 'mature');
+  if (j.kind === 'jam' && Number(p.price_cents) > 0) throw new JamError(409, 'Game jam entries must be free games.', 'paid');
   const soon = !!p.coming_soon_at && !p.published_at && p.status !== 'live';
   if (!(p.status === 'live' && p.live_version) && !(j.kind === 'festival' && soon)) throw new JamError(409, j.kind === 'festival' ? 'Enter a live game, or one with its coming soon page up.' : 'Publish the game first: voters play the live version.', 'not_live');
   if (j.kind === 'jam' && j.new_only && p.created_at < j.starts_at) throw new JamError(409, 'This jam takes only games made for it: the project has to be created after the jam started.', 'too_old');
@@ -309,14 +312,14 @@ export async function phaseNotices(db, t = now()) {
 /** The creator's games that could go into this event now (for the entry picker). */
 /**
  * The viewer's games for the entry picker: the ones that can enter, and the rest with the reason they cannot yet
- * (reason codes: not_live, too_old, mature, hidden), so the event page can say what to do instead of showing nothing.
+ * (reason codes: not_live, too_old, mature, paid, hidden), so the event page can say what to do instead of showing nothing.
  */
 export async function entryOptions(db, j, uid) {
-  const rows = (await db.prepare(`SELECT id, slug, title, status, live_version, coming_soon_at, published_at, created_at, age, hidden_at FROM projects WHERE owner_id = ? AND status != 'removed'
+  const rows = (await db.prepare(`SELECT id, slug, title, status, live_version, coming_soon_at, published_at, created_at, age, hidden_at, price_cents FROM projects WHERE owner_id = ? AND status != 'removed'
       AND id NOT IN (SELECT project_id FROM jam_entries WHERE jam_id = ?) ORDER BY updated_at DESC LIMIT 50`).bind(uid, j.id).all()).results;
   const eligible = [], blocked = [];
   for (const p of rows) {
-    const reason = p.hidden_at ? 'hidden' : (Number(p.age) || 0) >= 18 ? 'mature' : (j.kind === 'jam' && j.new_only && p.created_at < j.starts_at) ? 'too_old'
+    const reason = p.hidden_at ? 'hidden' : (Number(p.age) || 0) >= 18 ? 'mature' : (j.kind === 'jam' && Number(p.price_cents) > 0) ? 'paid' : (j.kind === 'jam' && j.new_only && p.created_at < j.starts_at) ? 'too_old'
       : !((p.status === 'live' && p.live_version) || (j.kind === 'festival' && p.coming_soon_at && !p.published_at)) ? 'not_live' : null;
     (reason ? blocked : eligible).push({ id: p.id, slug: p.slug, title: p.title, ...(reason ? { reason } : {}) });
   }

@@ -724,6 +724,15 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "gifts.own_game": (p) => t("You cannot ask the creator of a game to gift it to you.", "你不能请游戏的创作者把游戏送给你。", p),
   "trials.abuse_blocked": (p) => t("Free trials are not available on this account.", "此账户无法使用免费试玩。", p),
   "trials.deleted_account_cooldown": (p) => t("Free trials are not available because an earlier account with your details was recently closed.", "由于使用相同信息的早期账户最近已关闭，无法使用免费试玩。", p),
+  "license.paid_games_required": (p) => t("A valid creator license is required to sell paid games.", "出售付费游戏需要有效的创作者许可。", p),
+  "license.paid_skills_required": (p) => t("A valid creator license is required to sell build skills.", "出售构建技能需要有效的创作者许可。", p),
+  "license.sales_required": (p) => t("A valid creator license is required to run sales on paid games.", "为付费游戏开启特价活动需要有效的创作者许可。", p),
+  "license.bundles_required": (p) => t("A valid creator license is required to create or edit bundles.", "创建或编辑合集需要有效的创作者许可。", p),
+  "license.coupons_required": (p) => t("A valid creator license is required to create discount codes or keys.", "创建折扣码或激活码需要有效的创作者许可。", p),
+  "license.publish_paid_required": (p) => t("A valid creator license is required to publish a paid game.", "发布付费游戏需要有效的创作者许可。", p),
+  "license.earnings_required": (p) => t("Earnings and payouts come with a creator license.", "收益与提现功能需要创作者许可才能使用。", p),
+  "projects.jam_free_only": (p) => t("This game is entered in an active game jam and must stay free until voting ends.", "这款游戏正在参加进行中的游戏创作节，在投票结束前必须保持免费。", p),
+  "jams.entries_must_be_free": (p) => t("Game jam entries must be free games.", "游戏创作节的参赛作品必须是免费游戏。", p),
 };
 
 /** The message for an error key in the current language, or null for a key this build does not know. */

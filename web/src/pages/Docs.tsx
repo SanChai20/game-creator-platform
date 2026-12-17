@@ -255,14 +255,17 @@ export function Docs() {
         <section id="money" className="hc-col gap-4">
           <h2>{t('Pricing and selling', '费用与销售')}</h2>
           <Ticks items={[
-            t('The console and Workbench use a one-time license. Choose {term} for {len} or {life} for lifetime access.', '控制台和工作台使用一次性许可。{term} 有效 {len}，{life} 永久有效。', { term: price(s.license_term_cents), len: termLength(s.license_term_days), life: price(s.license_lifetime_cents) }),
+            t('Free games, the console and the Workbench are free for everyone — no creator license required.', '免费游戏、控制台和工作台对所有人免费开放——无需创作者许可。'),
+            t('A one-time creator license ({term} for {len}, or {life} for lifetime access) unlocks selling paid games, paid build skills, promotions (limited-time sales, free trials, discount codes, keys and bundles), earnings and payouts, the creator AI assistant, inviting team members and hosting jams and festivals.', '一次性创作者许可（{term} 有效 {len}，或 {life} 永久有效）可解锁出售付费游戏、出售构建技能、促销活动（限时特价、免费试玩、折扣码、激活码与合集）、收益与提现、创作者 AI 助手、邀请团队成员以及主办游戏创作节与游戏节。', { term: price(s.license_term_cents), len: termLength(s.license_term_days), life: price(s.license_lifetime_cents) }),
+            t('If a time-limited license ends, free games and the Workbench keep working, existing earnings can still be withdrawn, and live games stay live.', '如果限时许可到期，免费游戏和工作台仍可正常使用，已有收益仍可提现，已上线的游戏也会继续保持在线。'),
             releaseTerms(s),
+            t('Game jam entries must be free games while the jam is open and during voting; once voting ends, you may set a price with a creator license.', '游戏创作节参赛作品在活动开放和投票期间必须是免费游戏；投票结束后，拥有创作者许可即可为其定价。'),
             ...(s.paid_games_enabled ? [
-              t('Publish free, or set a price and sell right away. Players buy from the platform, your earnings accumulate under Sales, and you add your payout details, tax form, identity check and payout account when you are ready to withdraw.', '可以免费发布，也可以立即定价并出售。玩家向平台购买，收益会累积在“销售”页；准备提现时，再填写收款资料、完成税表与身份核验并绑定收款账户即可。'),
+              t('Publish free, or with a creator license set a price and sell right away. Players buy from the platform, your earnings accumulate under Sales, and you add your payout details, tax form, identity check and payout account when you are ready to withdraw.', '可以免费发布，也可凭创作者许可立即定价并出售。玩家向平台购买，收益会累积在“销售”页；准备提现时，再填写收款资料、完成税表与身份核验并绑定收款账户即可。'),
               gameCommission(s),
               ...(s.sales_enabled ? [t('Run a limited-time sale for up to {days} days, at least {pct}% off. The store shows the regular price struck through.', '可举办最长 {days} 天、至少 {pct}% 折扣的限时特价。商店会显示被划掉的原价。', { days: Number(s.sale_max_days ?? 30), pct: Number(s.sale_min_percent_off ?? 10) })] : []),
               ...(Number(s.refund_window_hours ?? 24) > 0 ? [t('Buyers can refund a game themselves within {hours} hours if they played it for less than {minutes} minutes. A refund takes back your share of that sale.', '买家在 {hours} 小时内且游玩不足 {minutes} 分钟时，可自行为游戏退款。退款会扣回你在该笔销售中的分成。', { hours: Number(s.refund_window_hours ?? 24), minutes: Number(s.refund_max_play_minutes ?? 15) })] : []),
-              ...(s.paid_skills_enabled !== false ? [t('Or sell the build skill: the game keeps the standard cut, and the platform keeps {pct}% of each skill sale. Skill sales are final: build skills are non-refundable.', '也可以出售构建技能：游戏按标准比例分成，平台从每笔技能销售中收取 {pct}%。技能销售为最终交易：构建技能不可退款。', { pct: Number(s.skill_fee_percent ?? 5) })] : []),
+              ...(s.paid_skills_enabled !== false ? [t('Or sell the build skill with a creator license: the game keeps the standard cut, and the platform keeps {pct}% of each skill sale. Skill sales are final: build skills are non-refundable.', '也可凭创作者许可出售构建技能：游戏按标准比例分成，平台从每笔技能销售中收取 {pct}%。技能销售为最终交易：构建技能不可退款。', { pct: Number(s.skill_fee_percent ?? 5) })] : []),
             ] : []),
           ]} />
         </section>
@@ -271,11 +274,11 @@ export function Docs() {
           <h2>{t('Teams and permissions', '团队与权限')}</h2>
           <Ticks items={[
             t('One game is one project with one team. The owner (who created it) and admins the owner names may do everything; every other member has none, read only or edit in each area: development, store and community, buyer messages, data, pricing and promotions, finance. Two switches add merging into main and publishing. Read only never changes anything.', '一个游戏就是一个项目、一个团队。所有者（创建项目的人）和所有者任命的管理员可以做所有事；其他成员在每个功能区是“无 / 只读 / 可改”之一：开发、商店与社区、买家留言、数据、定价与促销、财务。另有“可合并到 main”和“可发布上线”两个开关。只读在任何功能区都不能改任何东西。'),
-            t('Invite people who already have an account, by the email they sign in with. The Developer, Operations, Support and Data only buttons only fill the grid in; nothing is saved as a role. Members need no creator license, and the project stays in their project list once they join.', '邀请已有账户的人，填写对方登录所用的邮箱。“开发、运营、客服、只看数据”几个按钮只是帮忙勾选权限，不保存为角色。成员不需要创作者许可，加入后项目会一直留在他的项目列表里。'),
+            t('Inviting team members requires a creator license on the project owner\'s account. Invite people who already have an account, by the email they sign in with. The Developer, Operations, Support and Data only buttons only fill the grid in; nothing is saved as a role. Members need no creator license, and the project stays in their project list once they join.', '邀请团队成员需要项目所有者账户拥有创作者许可。填写对方登录所用的邮箱即可邀请已有账户的人。“开发、运营、客服、只看数据”几个按钮只是帮忙勾选权限，不保存为角色。成员不需要创作者许可，加入后项目会一直留在他的项目列表里。'),
             t('Only the owner names admins, gives finance edit, confirms payout or tax changes, signs tax forms and deletes the project. Projects are never transferred.', '只有所有者能任命管理员、给出财务“可改”、确认收款或税务改动、签署税表、删除项目。项目不支持转让。'),
             t('The owner is always the payee: the platform never pays members. A member\'s change to the payout account or tax details takes effect only after the owner confirms it. Each project keeps its own ledger beside the owner\'s total, and a project\'s finance member sees only that project.', '收款人永远是所有者，平台不向成员付款。成员修改收款账户或税务资料，要所有者确认后才生效。每个项目有独立账目，所有者另有总余额；一个项目的财务成员只能看到这个项目。'),
             t('The owner, admins, and members with both buyer messages edit and finance edit refund directly; anyone else with buyer messages edit asks for a refund.', '所有者、管理员，以及同时有买家留言和财务“可改”权限的成员可以直接退款；其他有买家留言“可改”的成员只能提交退款申请。'),
-            t('A member without a license may use the workbench, only for the projects they are in. The creator assistant is for licensed creators.', '没有许可的成员可以使用工作台，但仅限他参与的项目。创作助手仅限持有创作者许可的用户使用。'),
+            t('Every signed-in account can use the workbench for their own free games and any projects they are invited to. The creator assistant is for licensed creators.', '每个已登录账户都可以在工作台开发自己的免费游戏以及受邀参与的项目。创作助手仅限持有创作者许可的用户使用。'),
           ]} />
           <p><Link className="hc-link" to="/docs/guide/team">{t('Read the teams and permissions guide', '阅读团队与权限指南')} →</Link></p>
         </section>

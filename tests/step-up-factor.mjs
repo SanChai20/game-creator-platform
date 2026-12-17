@@ -94,7 +94,7 @@ test('the owner can choose the emailed code; switching to it takes the second fa
 });
 
 test('with the emailed code chosen, step-ups accept it, but payout changes still need the second factor', async () => {
-  const w = world({ totp: true, stepUp: 'email' });
+  const w = world({ totp: true, stepUp: 'email', creator: true });
   assert.deepEqual({ status: (await probe(w)).status, code: (await probe(w)).code }, { status: 401, code: 'bad_code' });
   const payout = await w.call('PUT', '/console/payout-profile', {});
   assert.deepEqual({ status: payout.status, code: payout.code }, { status: 403, code: 'mfa_required' });

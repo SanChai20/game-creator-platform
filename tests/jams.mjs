@@ -193,3 +193,35 @@ test('the home shelf shows a region\'s featured event only inside it', async () 
   assert.equal(await featuredNow(db, T + 3 * H, 12, null), null);
   assert.equal(await featuredNow(db, T + 3 * H, 12, "zh,%'"), null);
 });
+
+test('game jam entries must be free games (no license needed to enter); festivals accept paid games; hosting requires active creator license or admin', async () => {
+  const { db, q } = world();
+  // Seed a paid live game owned by u_c1, a free live game owned by unlicensed u_p1, and an expired-term user u_exp
+  q("INSERT INTO users (id, email, name, pw_hash, status, role, creator, creator_plan, creator_until, created_at) VALUES ('u_exp', 'exp@x', 'Exp', '', 'active', 'user', 1, 'term', ?, 1)", T - 2 * D);
+  q("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, live_version, published_at, created_at, updated_at) VALUES ('paid1', 'u_c1', 'paid1', 'Paid Game', 'live', 499, 1, ?, ?, ?)", T + H, T + H, T + H);
+  q("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, live_version, published_at, created_at, updated_at) VALUES ('free_unlic', 'u_p1', 'free-unlic', 'Free Indie', 'live', 0, 1, ?, ?, ?)", T + H, T + H, T + H);
+
+  // Hosting still requires active creator license or admin (unlicensed & expired-term rejected)
+  await assert.rejects(hostJam(db, 'u_p1', jamSetup, T - D), (e) => e.status === 403 && e.code === 'not_creator');
+  await assert.rejects(hostJam(db, 'u_exp', jamSetup, T - D), (e) => e.status === 403 && e.code === 'not_creator');
+  const j = await bySlug(db, (await hostJam(db, 'u_c1', jamSetup, T - D)).slug);
+  const f = await bySlug(db, (await hostJam(db, 'u_admin', { kind: 'festival', title: 'Paid Showcase', starts_at: T, ends_at: T + 3 * D }, T - D)).slug);
+
+  // Paid game rejected from kind = 'jam' with 409 paid and shown in entryOptions().blocked with reason 'paid'
+  await assert.rejects(submit(db, j, 'u_c1', await P(db, 'paid1'), T + 2 * H), (e) => e.status === 409 && e.code === 'paid');
+  const optsJam = await entryOptions(db, j, 'u_c1');
+  assert.equal(optsJam.blocked.find((g) => g.id === 'paid1')?.reason, 'paid');
+  assert.ok(!optsJam.eligible.some((g) => g.id === 'paid1'));
+  assert.ok(!(await eligibleGames(db, j, 'u_c1')).some((g) => g.id === 'paid1'));
+
+  // Paid game IS allowed in kind = 'festival'
+  const optsFest = await entryOptions(db, f, 'u_c1');
+  assert.ok(optsFest.eligible.some((g) => g.id === 'paid1'), 'paid game is eligible for a festival');
+  assert.deepEqual(await submit(db, f, 'u_c1', await P(db, 'paid1'), T + 2 * H), { entered: true });
+
+  // Free game by unlicensed user enters kind = 'jam' cleanly
+  const optsUnlic = await entryOptions(db, j, 'u_p1');
+  assert.deepEqual(optsUnlic.eligible.map((g) => g.id), ['free_unlic']);
+  assert.deepEqual(await submit(db, j, 'u_p1', await P(db, 'free_unlic'), T + 2 * H), { entered: true });
+  assert.deepEqual((await entriesOf(db, j, null, T + 3 * H)).map((e) => e.game.id), ['free_unlic']);
+});

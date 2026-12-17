@@ -30,6 +30,7 @@ export const STANDARD_ERROR_CODES = [
   'email_unverified',
   'network',
   'not_confirmed',
+  'jam_free_only',
 ] as const;
 
 export type KnownApiErrorCode = typeof STANDARD_ERROR_CODES[number];

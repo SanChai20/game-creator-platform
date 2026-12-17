@@ -334,5 +334,6 @@
   "Messages each account can send the player assistant per day (0: paused)": "每个账户每天可向玩家助手发送的消息数（0：暂停）",
   "Models per AI use, tried in order": "每项 AI 用途使用的模型（按顺序尝试）",
   "Each use shows the models it runs on now. A changed use is saved as \"use=model,model\"; an unchanged one keeps following the platform default.": "每项显示当前实际使用的模型。改过的用途保存为 \"use=model,model\"；没改的继续跟随平台默认。",
-  "Deprecated: purchase help goes to the platform first with no creator wait (0: immediate)": "已弃用：购买帮助优先由平台直接处理，无需等待创作者（0：立即）"
+  "Deprecated: purchase help goes to the platform first with no creator wait (0: immediate)": "已弃用：购买帮助优先由平台直接处理，无需等待创作者（0：立即）",
+  "Require a valid creator license to sell paid games or build skills, use earnings and payouts, or invite team members (free games stay free)": "出售付费游戏或构建技能、使用收益与提现，或邀请团队成员时须持有有效的创作者许可（免费游戏仍免费）"
 }

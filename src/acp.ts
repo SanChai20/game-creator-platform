@@ -190,9 +190,9 @@ export async function retryAcpRevokes(env: Env, max = 25, t = now()): Promise<{ 
       JOIN users u ON u.id = b.user_id
       LEFT JOIN acp_links l ON l.id = b.link_id
       WHERE b.grant_id IS NOT NULL AND b.grant_revoked_at IS NULL AND COALESCE(b.retry_at, 0) <= ?1
-        AND (b.stopped_at IS NOT NULL OR l.id IS NULL OR l.revoked_at IS NOT NULL OR u.status != 'active' OR u.creator = 0 OR (u.creator_plan = 'term' AND COALESCE(u.creator_until, 0) <= ?1))
+        AND (b.stopped_at IS NOT NULL OR l.id IS NULL OR l.revoked_at IS NOT NULL OR u.status != 'active')
         AND b.id NOT IN (SELECT value FROM json_each(?3))
-      ORDER BY CASE WHEN b.stopped_at IS NOT NULL OR l.id IS NULL OR l.revoked_at IS NOT NULL OR u.status != 'active' THEN 0 ELSE 1 END, COALESCE(b.retry_at, 0), COALESCE(b.stopped_at, 0)
+      ORDER BY COALESCE(b.retry_at, 0), COALESCE(b.stopped_at, 0)
       LIMIT ?2`).bind(t, need, JSON.stringify(kept)).all<BridgeRevokeRow>();
     for (const b of bs.results) {
       let revoke = b.stopped_at != null || b.link_row_id == null || b.link_revoked_at != null || b.status !== 'active';
@@ -520,8 +520,8 @@ export function acpMachine(exchange: TokenExchange) {
 
 // ----- the console's endpoints: /api/acp --------------------------------------------------------------------------------
 export const acpApi = new Hono<App>();
-/** The signed-in account, if it may use the workbench (a creator license, or invited to someone's project), and the
- *  projects it may use it on. */
+/** The signed-in active account and the projects it may use the workbench on (open to every active account without a
+ *  creator license; owner decision 2026-12-17). */
 async function creatorOnly(c: Context<App>): Promise<User & { scope: 'all' | string[] }> {
   const u = requireUser(c as any);
   const scope = await workbenchProjects(c.env, u);
@@ -1295,13 +1295,12 @@ export class AcpHub extends DurableObject<Env> {
     await this.checking;
   }
   /** The pages of sign-ins that ended close, and when the account itself may no longer use the workbench (suspended,
-   *  deleted, its creator license gone), everything closes. Runs at most once a minute, on a ping. */
+   *  deleted), everything closes. Runs at most once a minute, on a ping. */
   private async check(uid: string) {
     if (!uid) return;
     const user = await userById(this.env, uid);
     const scope = user && user.status === 'active' ? await workbenchProjects(this.env, user) : null;
     if (!user || !scope) { await this.closeAccount(); return; }
-    // without a license (it lapsed): only the runs of machines paired for projects the account was invited to go on
     if (scope !== 'all') await this.closeRunsOutside(scope);
     await this.checkRuns();
     const views = this.views();
@@ -1413,7 +1412,7 @@ export class AcpHub extends DurableObject<Env> {
     for (const v of drop) this.retire(v.ws, CLOSE.signedOut, 'Signed out');
     return drop.length;
   }
-  /** The account may no longer use the workbench (suspended, its license taken back): pages and agents stop now. The
+  /** The account may no longer use the workbench (suspended, deleted): pages and agents stop now. The
    *  agents keep their machine's connection, so they come back when the account can use the workbench again. */
   async closeAccount(): Promise<void> {
     await this.hydrateSockets();

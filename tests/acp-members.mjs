@@ -1,5 +1,5 @@
-// The workbench for team members without a creator license (owner's decision 2026-12-13): only the projects they were
-// invited to, never their own; a license that ends stops only the runs of machines paired for more than those projects.
+// The workbench (owner decision 2026-12-17): open to every active account without a creator license (own projects and
+// projects invited to), so losing a creator license never stops active Workbench bridges.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -44,17 +44,19 @@ function world() {
 
 test('who may use the workbench, and on which projects', async () => {
   const w = world();
-  assert.equal(await workbenchProjects(w.env, { id: 'u2', creator: 1 }), 'all', 'a creator license: every project');
-  assert.deepEqual(await workbenchProjects(w.env, { id: 'u1', creator: 0 }), ['P2'], 'no license: only live projects they were invited to, never their own');
-  assert.equal(await workbenchProjects(w.env, { id: 'u3', creator: 0 }), null, 'no license and no invitation: no workbench');
+  assert.equal(await workbenchProjects(w.env, { id: 'u2', creator: 1, status: 'active' }), 'all', 'a creator license: every project');
+  assert.equal(await workbenchProjects(w.env, { id: 'u1', creator: 0, status: 'active' }), 'all', 'active account without a license (invited): every project');
+  assert.equal(await workbenchProjects(w.env, { id: 'u3', creator: 0, status: 'active' }), 'all', 'active account without a license or invitation: every project');
+  assert.equal(await workbenchProjects(w.env, { id: 'u4', creator: 1, status: 'suspended' }), null, 'suspended account: no workbench');
 });
 
-test('a license that ends stops only machines paired for more than the invited projects', async () => {
+test('a license that ends keeps active workbench bridges running (owner decision 2026-12-17)', async () => {
   const w = world();
   assert.equal(await revokeLicensedAccess(w.env, 'u1'), true);
-  assert.equal(w.row('b-mac').stopped_at, null, 'paired for the invited project only: goes on');
-  assert.ok(w.row('b-pc').stopped_at, 'all projects: stops'); assert.ok(w.row('b-pi').stopped_at, 'includes their own project: stops');
-  assert.deepEqual(w.revoked.sort(), ['g2:u1', 'g3:u1']);
+  assert.equal(w.row('b-mac').stopped_at, null, 'invited project bridge goes on');
+  assert.equal(w.row('b-pc').stopped_at, null, 'all-projects bridge goes on');
+  assert.equal(w.row('b-pi').stopped_at, null, 'own-project bridge goes on');
+  assert.deepEqual(w.revoked, []);
 });
 
 test('buyer_messages for a team member: one game at a time, drafts only with buyer messages edit', async () => {
