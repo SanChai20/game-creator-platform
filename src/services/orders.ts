@@ -443,10 +443,14 @@ export async function getBuyerPurchasesPage(
   };
 }
 
-/** Who sells a project, and whether it can be sold now: an active creator who has given their payout details. */
+/** Who sells a project, and whether it can be sold now: an active creator not barred by sanctions or a serious risk finding. */
 export async function sellerOf(env: Env, projectId: string): Promise<{ name: string; ready: boolean }> {
+  // The platform sells every game on its own account; selling needs no payout profile or tax form (those are required
+  // only for withdrawals). Only hard account, legal and safety stops prevent sales: suspended account, confirmed
+  // sanctions (sanctions_status = 'blocked', external review 2026-12-13), or a hiding / L4 risk finding that stops sales.
   const o = await env.DB.prepare(
-    `SELECT u.status, u.name, p.owner_id, p.hidden_reason, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id AND COALESCE(pp.eligibility, '') != 'rejected' AND COALESCE(pp.sanctions_status, '') != 'blocked') AS payout_ready,
+    `SELECT u.status, u.name, p.owner_id, p.hidden_reason,
+      EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id AND pp.sanctions_status = 'blocked') AS sanctions_blocked,
       (SELECT finding_level FROM risk_cases rc WHERE rc.creator_id = u.id) AS finding_level FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?`,
   )
     .bind(projectId)
@@ -455,13 +459,13 @@ export async function sellerOf(env: Env, projectId: string): Promise<{ name: str
       name: string;
       owner_id: string;
       hidden_reason: string | null;
-      payout_ready: number;
+      sanctions_blocked: number;
       finding_level: number | null;
     }>();
   const ready =
     !!o &&
     o.status === 'active' &&
-    !!o.payout_ready &&
+    !o.sanctions_blocked &&
     !saleStopped(o.hidden_reason, o.finding_level) &&
     !(await sellerBlock(env, o.owner_id));
   return { name: o?.name || '', ready };

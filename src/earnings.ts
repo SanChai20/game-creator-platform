@@ -9,8 +9,6 @@ import { AppError, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { CURRENCY, FEE_POLICY, chargeTotals, commissionBps, refundShare, split, type CommissionSettings } from './money';
 import { now } from './util';
-import { wiseMode } from './wise';
-import { keyMode as stripeKeyMode } from './stripe-sandbox';
 import { moneyAlertMail } from './mail';
 import { enqueueRisk, flagSale, recordAccountCard } from './risk';
 import { verifiedSeconds } from './play-clock';
@@ -1178,24 +1176,23 @@ export async function ownsSkill(env: Env, userId: string, projectId: string): Pr
 }
 
 /**
- * What stops a creator selling (a priced game or build skill), or null when nothing does (sanchai, 2026-12-13):
- * - payee details and the agreement (a payout profile, /legal/creators §1), and a payee the review did not turn down;
- * - a tax form on file: the form itself received and recorded by the review (tax_form_ref), and not rejected;
- * - the identity check (document and selfie) when the platform asked for it, or after it failed.
- * A payout account (where the money goes) is not needed to sell: it is needed only to withdraw. A review still pending
- * is the owner's launch decision (docs/payments-gbp.md, Phase 2) and does not stop sales either. The sandbox's test
- * creators (eligibility_source 'fixture', only against the Wise sandbox and a Stripe test key) have no tax form.
+ * What stops a creator selling (a priced game or build skill), or null when nothing does:
+ * selling needs no payout profile, tax form or identity check (those are required before linking a payout account or
+ * withdrawing). Only hard account, legal and safety stops prevent selling:
+ * - a suspended or inactive account (users.status != 'active');
+ * - a confirmed sanctions match (payout_profiles.sanctions_status = 'blocked', external review 2026-12-13);
+ * - an L4 risk finding (risk_cases.finding_level >= 4: sanctions, minors).
  */
 export async function sellerBlock(env: Env, ownerId: string): Promise<AppError | null> {
-  const pp = await env.DB.prepare('SELECT eligibility, eligibility_source, tax_status, tax_form_ref, tier2_status FROM payout_profiles WHERE user_id = ?').bind(ownerId)
-    .first<{ eligibility: string | null; eligibility_source: string | null; tax_status: string | null; tax_form_ref: string | null; tier2_status: string | null }>();
-  if (!pp) return new AppError(409, 'Add your payout details under Sales before you set a price. Free games and free build skills need none.', 'seller_setup_required');
-  // a payee the review turned down cannot sell (audit R04/E07 re-review)
-  if (pp.eligibility === 'rejected') return new AppError(409, 'Your payee details were not approved, so your games and build skills cannot be sold. Contact the platform if you think this is wrong.', 'seller_ineligible');
-  const w = wiseMode(env), fixture = pp.eligibility_source === 'fixture' && (w === 'sandbox' || w === 'mock') && stripeKeyMode(env) !== 'live';   // payouts.ts fixturesAllowed
-  if (!fixture && (!pp.tax_form_ref || pp.tax_status === 'rejected')) return new AppError(409, 'Send your tax form, and wait for us to record it, before you sell a game. Free games need none.', 'tax_form_required');
-  // An identity check asked for, or failed, holds withdrawals (src/payouts.ts holdReason 'identity_check'), never sales:
-  // buyers can still pay (sanchai, 2026-12-14).
+  const r = await env.DB.prepare(`SELECT u.status,
+      (SELECT sanctions_status FROM payout_profiles pp WHERE pp.user_id = u.id) AS sanctions_status,
+      (SELECT finding_level FROM risk_cases rc WHERE rc.creator_id = u.id) AS finding_level
+    FROM users u WHERE u.id = ?`).bind(ownerId)
+    .first<{ status: string | null; sanctions_status: string | null; finding_level: number | null }>();
+  if (!r || r.status !== 'active') return new AppError(403, 'This account is suspended, so its games and build skills cannot be sold.', 'account_suspended');
+  if (r.sanctions_status === 'blocked' || (r.finding_level != null && r.finding_level >= 4)) {
+    return new AppError(409, 'Your games and build skills cannot be sold on this platform. Contact the platform if you think this is wrong.', 'seller_barred');
+  }
   return null;
 }
 

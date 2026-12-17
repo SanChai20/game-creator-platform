@@ -121,10 +121,13 @@ test('the regular price is fixed during a sale, and raising it delays the next s
   const h = world(1500);
   await updateProjectMeta(h, row(h), { price_cents: 1000 });
   assert.equal(row(h).price_raised_at, null);
-  // a creator without payout details cannot set or change a price; going free (or keeping it) needs none
+  // an active creator without payout details can still set or change prices; confirmed sanctions stops pricing, while going free stays allowed
   h.DB.sql.prepare("DELETE FROM payout_profiles WHERE user_id = 'u_maker'").run();
-  await assert.rejects(updateProjectMeta(h, row(h), { price_cents: 1200 }), (e) => e.code === 'seller_setup_required');
-  await updateProjectMeta(h, row(h), { price_cents: 1000 });
+  await updateProjectMeta(h, row(h), { price_cents: 1200 });
+  assert.equal(row(h).price_cents, 1200);
+  h.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, sanctions_status, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 'blocked', 0, 0)");
+  await assert.rejects(updateProjectMeta(h, row(h), { price_cents: 1500 }), (e) => e.code === 'seller_barred');
+  await updateProjectMeta(h, row(h), { price_cents: 1200 });
   await updateProjectMeta(h, row(h), { price_cents: 0 });
   assert.equal(row(h).price_cents, 0);
 });

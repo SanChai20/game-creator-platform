@@ -80,7 +80,7 @@ export interface User {
   creator: number; creator_since: number | null;
   // creator is 1 only while the license is valid (src/license.ts); creator_licensed is the stored flag, set once granted
   creator_plan: string | null; creator_until: number | null; creator_licensed?: number;
-  payout_ready?: number;   // the creator has given their payout details (payout_profiles), so they can set prices
+  payout_ready?: number;   // the creator has given their payout details (payout_profiles), needed to withdraw earnings
   created_at: number;
   lang?: string | null; theme?: string | null;   // preferences that follow the account (migrations/0079_account_prefs.sql)
   totp_enabled_at: number | null;               // two-factor sign-in on since then (src/two-factor.ts); null while off
@@ -112,6 +112,7 @@ export interface Project {
   removal_refund_since?: number | null;         // a removal refunds purchases made from this time (src/refunds.ts)
   violation_version?: number | null;            // taken offline for a fixable violation in this version (src/release-gate.ts)
   copyright_hold?: string | null;               // the copyright notice that disabled access to the game (src/copyright.ts)
+  hidden_reason?: string | null;                // why the game is hidden from store lists (reports, admin, risk_sanctions, risk_offplatform, owner_suspended)
 }
 
 export interface Version {

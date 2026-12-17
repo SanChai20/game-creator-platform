@@ -198,7 +198,7 @@ async function updateProjectMetaOnce(env: Env, p: Project, input: Record<string,
     if (price > 0) {
       if (!s.paid_games_enabled) throw forbidden('Paid games are turned off on this platform. Set price_cents to 0.');
       if (price < s.game_price_min_cents || price > s.game_price_max_cents) throw bad(`A paid game must cost between ${s.game_price_min_cents} and ${s.game_price_max_cents} pence (GBP). Use 0 for a free game.`);
-      // players pay the creator directly (Stripe direct charges), so a price needs the creator's selling account
+      // active creators not barred by sanctions or a serious risk finding can price immediately; payout details are only needed to withdraw
       if (price !== p.price_cents) await requireSeller(env, p.owner_id);
     }
     if (price !== p.price_cents) {

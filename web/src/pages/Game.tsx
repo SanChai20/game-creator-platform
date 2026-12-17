@@ -469,7 +469,7 @@ export function Game({ slug }: { slug: string }) {
   const payCents = coupon
     ? effectivePayPence(g.price_cents, coupon.price_cents, offer?.price_cents)
     : (data.pay_cents ?? effectivePayPence(g.price_cents, null, offer?.price_cents));
-  // a paid game is for sale once its creator has given their payout details (payments v5: the platform sells it)
+  // a paid game is for sale while its creator is active and not barred
   const canBuy = !!config.payments && data.for_sale !== false;
   const sale = saleOn(g);
   const ks = keyStyle(g.slug);

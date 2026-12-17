@@ -6,7 +6,7 @@ This page is written for people and for language models: it states what the plat
 
 ## In one paragraph
 
-A creator connects their AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode or any client that speaks the Model Context Protocol) to HearthCade's MCP server. The agent uploads the game's files, deploys a preview, and the platform plays every version in a real browser to check that it starts, keeps rendering and survives input. A version that passes can be published to the store, free or for a price, in six languages. Players sign in, play, rate, review and buy games. Hosting, saves, leaderboards, multiplayer and checkout are the platform's job; a creator who sells adds their payout details and earns a share of each sale.
+A creator connects their AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode or any client that speaks the Model Context Protocol) to HearthCade's MCP server. The agent uploads the game's files, deploys a preview, and the platform plays every version in a real browser to check that it starts, keeps rendering and survives input. A version that passes can be published to the store, free or for a price, in six languages. Players sign in, play, rate, review and buy games. Hosting, saves, leaderboards, multiplayer and checkout are the platform's job; a creator who sells earns a share of each sale automatically and adds their payout details when ready to withdraw.
 
 ## Who it is for
 

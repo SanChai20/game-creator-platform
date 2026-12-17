@@ -693,10 +693,8 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
         <div className="hc-col" style={{ gap: 24 }}>
           <p className="hc-mute">{SELLING_NOTE()}</p>
           {s.paid_games_enabled && !acc && !user?.seller_ready && (
-            <Notice tone={p.price_cents > 0 || p.skill_price_cents > 0 ? 'warn' : 'info'} actions={<Button size="sm" variant="primary" to="/console/earnings">{t('Add payout details', '填写打款资料')}</Button>}>
-              {p.price_cents > 0 || p.skill_price_cents > 0
-                ? t('Players cannot buy this game or its skill until you add your payout details under Sales. You withdraw your share of each sale to your own payout account.', '在你于“销售”页填写打款资料之前，玩家无法购买这款游戏或其技能。你在每笔销售中的分成可提现到你本人的收款账户。')
-                : t('To set a price, first add your payout details under Sales. Players buy from the platform, and you withdraw your share of each sale to your own payout account.', '要设置价格，请先在“销售”页填写打款资料。玩家向平台购买，你在每笔销售中的分成可提现到你本人的收款账户。')}
+            <Notice tone="info" actions={<Button size="sm" to="/console/earnings">{t('Add payout details', '填写打款资料')}</Button>}>
+              {t('You can set a price and sell right away. Your earnings accumulate under Sales; add your payout details, tax form, identity check and payout account when you are ready to withdraw.', '你可以立即定价并出售。你的收益会累积在“销售”页；准备提现时再填写收款资料、完成税表与身份核验并绑定收款账户即可。')}
             </Notice>
           )}
           <div className="ap-split even">

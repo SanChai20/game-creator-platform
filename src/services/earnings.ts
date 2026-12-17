@@ -18,7 +18,7 @@ import {
   ratesAt,
   taxFormFor,
 } from '../contracts/commerce';
-import { freeSkillShared, splitSale, splitSkillSale } from '../earnings';
+import { freeSkillShared, sellerBlock, splitSale, splitSkillSale } from '../earnings';
 import { creatorCheck, checkView, identityReady } from '../identity';
 import { payoutView } from '../payouts';
 import { ownerLedger, projectEntries, projectFigures } from '../project-ledger';
@@ -198,7 +198,7 @@ export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean
     .prepare("SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND status != 'removed' AND (price_cents > 0 OR skill_price_cents > 0)")
     .bind(u.id)
     .first<{ n: number }>();
-  const pv = await payoutView(env, u.id, s);
+  const [pv, sb] = await Promise.all([payoutView(env, u.id, s), sellerBlock(env, u.id)]);
   const openSet = new Set<string>(OPEN_PAYOUT_STATUSES);
   const openPayout = (pv.payouts as Record<string, any>[]).find((p) => openSet.has(String(p.status))) || null;
   const withdrawablePence = Number((pv.balance as any).withdrawable ?? pv.balance.available ?? 0);
@@ -222,7 +222,7 @@ export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean
     gate: pv.gate,
     recipients: pv.recipients,
     mfa_ready: !!u.totp_enabled_at || !!(await db.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(u.id).first()),
-    seller: { has_account: !!pv.profile, ready: !!pv.profile, verified: pv.eligibility.ok, priced_items: priced?.n || 0 },
+    seller: { has_account: !!pv.profile, ready: !sb, verified: pv.eligibility.ok, priced_items: priced?.n || 0 },
     balance: pv.balance,
     profile: pv.profile,
     eligibility: pv.eligibility,
