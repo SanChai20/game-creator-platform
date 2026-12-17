@@ -43,3 +43,23 @@ for (const lang of LEGAL_LANGS) {
     }
   });
 }
+
+test('legal documents across all 6 languages enforce 100% individual-only platform, exclude W-8BEN-E, and name no vendors', async () => {
+  const v = VARS[0];
+  const all = [['en', legalText], ...await Promise.all(LEGAL_LANGS.map(async (l) => [l, await loadLegalText(l)]))];
+  const NO_COMPANY_FREE = /may develop and publish free games|may publish free games|publish free games only|act for an organisation|act for an authorised organisation|仅可开发并发布免费游戏|僅可開發並發布免費遊戲|仅可发布免费游戏|僅可發布免費遊戲|代表某一组织行事|代表某一組織行事|免费游戏的创作者.*组织或法律实体|免費遊戲的創作者.*組織或法律實體|無料ゲームの開発および公開のみ|無料ゲームの公開のみ|組織のために行為する|権限を付与された組織または法人|무료 게임의 개발과 게시만|무료 게임만 게시|단체를 대리하는 경우|단체 또는 법인을 대리|solo pueden desarrollar y publicar juegos gratuitos|solo pueden publicar juegos gratuitos|actúa en nombre de una organización|actuar en nombre de una organización/i;
+  for (const [lang, fn] of all) {
+    for (const doc of LEGAL_DOCS) {
+      const full = fn(doc, v).map((s) => `${s.h}\n${s.body.map(text).join('\n')}`).join('\n');
+      assert.doesNotMatch(full, /W-8BEN-E/i, `${lang} ${doc} must not mention W-8BEN-E`);
+      assert.doesNotMatch(full, /\b(Stripe|Wise|Radar)\b/, `${lang} ${doc} must not name payment/payout vendors`);
+      assert.doesNotMatch(full, NO_COMPANY_FREE, `${lang} ${doc} must not permit companies/organisations to publish free games or hold accounts`);
+    }
+    const creatorsFull = fn('creators', v).map((s) => s.body.map(text).join('\n')).join('\n');
+    assert.match(creatorsFull, /W-9/, `${lang} creators must reference W-9`);
+    assert.match(creatorsFull, /W-8BEN/, `${lang} creators must reference W-8BEN`);
+    assert.doesNotMatch(creatorsFull, /person or legal entity|individual or a business|in the business's name|个人或法律实体|个人还是企业|個人或法律實體|個人還是企業|個人または法人|個人か事業者か|개인 또는 법인|개인인지 사업자인지|persona o entidad jurídica|persona física o empresa/i, `${lang} creators must not permit corporate/business payees`);
+    const payoutsFull = fn('payouts', v).map((s) => s.body.map(text).join('\n')).join('\n');
+    assert.doesNotMatch(payoutsFull, /individual or business|your business's name|个人还是企业|您企业名义|個人還是企業|您企業名義|個人か事業者か|事業者名義の口座|개인인지 사업자인지|사업체 명의|persona física o una empresa|nombre de su empresa/i, `${lang} payouts must not permit corporate/business payees`);
+  }
+});

@@ -13,7 +13,7 @@ import { JamShelf } from '../jam-ui';
 import { StaffLists } from '../collection-ui';
 import { ChallengesCard } from '../challenge-ui';
 import { Cartridges, lastVisit, PosterRail, QueueBand, Shelf, Since, Spotlight, TabbedLists, type Genre, type StoreStats } from '../store';
-import { siteUrl } from '../site';
+import { siteUrl, isDefaultTagline } from '../site';
 
 interface HomeData {
   stats: StoreStats;
@@ -43,13 +43,16 @@ export function Home() {
   const d = data!, sh = d.shelves;
 
   if (!d.stats.games) {
+    const heroTagline = isDefaultTagline(config.settings.tagline as string | undefined)
+      ? t('Instant web games by indie creators — click and play.', '点开即玩，独立创作者的轻量网页游戏')
+      : config.settings.tagline;
     return (
       <>
         <section className="pl-stage" style={keyStyle('hearthcade')}>
           <div className="copy">
             <div className="kicker"><span>{config.settings.brand_name}</span></div>
-            <h1 className="hc-display">{config.settings.tagline}</h1>
-            <p>{t('Web games built by people with their own AI agents. The shelves are empty for now. Yours could be the first.', '由创作者与自己的 AI 智能体共同打造的网页游戏。货架暂时还空着，第一款可以是你的。')}</p>
+            <h1 className="hc-display">{heroTagline}</h1>
+            <p>{t('Web games built by individual creators — with an AI agent, the CLI, or a web engine export. The shelves are empty for now. Yours could be the first.', '由个人创作者打造的网页游戏——可用 AI 智能体、命令行或引擎网页导出发布。货架暂时还空着，第一款可以是你的。')}</p>
             <div className="acts">
               <Button href={siteUrl('creator', '/')} variant="onkey" size="lg">{t('Make the first game', '创作第一款游戏')}</Button>
             </div>

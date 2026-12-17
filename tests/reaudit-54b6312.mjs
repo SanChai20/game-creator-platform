@@ -115,7 +115,7 @@ test('R04: dismissing reports never lifts a hiding for a confirmed finding or a 
 test('R04/E07: selling needs no payout profile or tax approval; confirmed sanctions and L4 findings still bar setting prices and selling', async () => {
   const env = world();
   await requireSeller(env, 'u_maker');
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, tax_form_ref, currency, eligibility, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'GB', 'W-8BEN', 'tf_1', 'GBP', 'rejected', 1, 1)");
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, tax_form_ref, currency, eligibility, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'GB', 'W-8BEN', 'tf_1', 'GBP', 'rejected', 1, 1)");
   await requireSeller(env, 'u_maker');
   env.DB.sql.exec("UPDATE payout_profiles SET sanctions_status = 'blocked' WHERE user_id = 'u_maker'");
   await assert.rejects(requireSeller(env, 'u_maker'), (e) => e.code === 'seller_barred');

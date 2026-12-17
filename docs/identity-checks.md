@@ -30,9 +30,9 @@ Creators who will be paid confirm their identity with a document and a selfie. T
 - the account already passed an earlier identity check under a different payee or a different identity reference
   (anti-takeover check);
 - the name on the document is not the legal payee name (compared as sets of words, or transliterated and AI-checked
-  for non-Latin scripts);
+  for non-Latin scripts; all payees are individual creators, so the ID name is always compared against `legal_name`);
 - a live decision without a document number;
-- the payee changed after the check started.
+- the payee (name or country) changed after the check started.
 
 Admins see each creator's checks in Admin > Payouts > Checks: outcome, document country and type, why it waits, and
 **Approve** / **Decline** (with a required review note, preserving the original review reason) for a check waiting here.

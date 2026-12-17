@@ -963,9 +963,9 @@ test('cash claim (license-free), closed-country fallback, §7.5 clawback preserv
   // Approved payout profile for w_uk (GB open country)
   db.sql
     .prepare(
-      `INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at,
+      `INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at,
                                     eligibility, eligibility_source, identity_status, tier2_status, tax_status, sanctions_status, submitted_at, updated_at)
-       VALUES ('w_uk', 'Alex Creator', 'individual', 'GB', 'W-8BEN', 'GBP', ?, ?, 'approved', 'review', 'approved', 'approved', 'approved', 'clear', ?, ?)`,
+       VALUES ('w_uk', 'Alex Creator', 'GB', 'W-8BEN', 'GBP', ?, ?, 'approved', 'review', 'approved', 'approved', 'approved', 'clear', ?, ?)`,
     )
     .run(AGREEMENT_VERSION, T0, T0, T0);
 
@@ -1165,9 +1165,9 @@ test('partial-withdrawal hold_free_pence, post-withdrawal clawback offset, 60-da
   // Approved payout profile for c_mix
   db.sql
     .prepare(
-      `INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at,
+      `INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at,
                                     eligibility, eligibility_source, identity_status, tier2_status, tax_status, sanctions_status, submitted_at, updated_at)
-       VALUES ('c_mix', 'Sam Dev', 'individual', 'GB', 'W-8BEN', 'GBP', ?, ?, 'approved', 'review', 'approved', 'approved', 'approved', 'clear', ?, ?)`,
+       VALUES ('c_mix', 'Sam Dev', 'GB', 'W-8BEN', 'GBP', ?, ?, 'approved', 'review', 'approved', 'approved', 'approved', 'clear', ?, ?)`,
     )
     .run(AGREEMENT_VERSION, T0, T0, T0);
 

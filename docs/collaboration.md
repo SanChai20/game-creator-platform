@@ -68,8 +68,11 @@ Owner decisions of 2026-12-13 (design: `/mnt/project-files/member-roles/design.m
    Nobody changes their own access or the owner's. Anyone may leave; the owner cannot (they delete the project).
 5. **The owner's alone:** naming admins, giving finance edit, confirming payout or tax changes, signing tax forms and the
    creator agreement, sharing how the game is built (`open_implementation`), bundles across games, deleting the game.
-6. **Members are never the payee.** The platform pays only the owner (or the owner's company). A finance member only
-   operates on the owner's behalf; money can only go to an account in the owner's legal name.
+6. **Individual creators only; members are never the payee.** The entire platform (including creator licenses, free
+   games, paid games, payouts and tax reporting) is strictly for individual natural-person users—companies, enterprises
+   and organisations are not supported. Individual creators may collaborate on a project as invited team members, and a
+   finance member only operates on the individual owner's behalf; money can only go to a personal payout account in the
+   owner's own legal name.
 7. **A member's change to the payout account or tax details takes effect only after the owner confirms it.**
 8. **Per-project ledgers.** The owner has a total balance, and each project keeps its own ledger. A project's finance
    member sees only that project's figures, never other projects or the total.

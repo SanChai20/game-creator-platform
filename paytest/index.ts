@@ -149,7 +149,7 @@ async function makeUser(env: Env, ctx: Ctx, origin: string, b: any) {
     // a game is for sale once its creator has given payout details: given through the real route; the identity and tax
     // review is then pre-approved the way the platform's own sandbox fixture does it (src/payouts.ts seedFixtureCreator)
     const pr = await jsonOf(await call(env, ctx, origin, { method: 'PUT', path: '/api/console/payout-profile', user: u.id,
-      body: { legal_name: b.legal_name || name, entity: b.entity || 'individual', country: b.country || 'GB', tax_form: b.tax_form || (b.country === 'US' ? 'W-9' : b.entity === 'company' ? 'W-8BEN-E' : 'W-8BEN'), currency: b.currency || 'GBP', confirm: true, accept: true } }));
+      body: { legal_name: b.legal_name || name, country: b.country || 'GB', tax_form: b.tax_form || (b.country === 'US' ? 'W-9' : 'W-8BEN'), currency: b.currency || 'GBP', confirm: true, accept: true } }));
     out.payout_profile = pr.status === 200 ? 'saved' : pr;
     if (pr.status === 200 && b.approve !== false) { await seedFixtureCreator(env, 'paytest', u.id); out.payout_profile = 'saved, approved (fixture)'; }
   }

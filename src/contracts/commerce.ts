@@ -312,7 +312,7 @@ export function effectivePayPence(basePricePence: number, couponPricePence?: num
 // ---------------------------------------------------------------------------------------------
 // Payout Countries, Currencies, Tax Forms & Threshold Rules
 // ---------------------------------------------------------------------------------------------
-export const TAX_FORMS = ['W-9', 'W-8BEN', 'W-8BEN-E'] as const;
+export const TAX_FORMS = ['W-9', 'W-8BEN'] as const;
 export type TaxForm = typeof TAX_FORMS[number];
 
 /** Sanctioned / closed countries that can never receive creator payouts. */
@@ -325,10 +325,9 @@ export const PAYOUT_CURRENCIES: readonly string[] = [
 
 export const OPEN_PAYOUT_STATUSES = ['quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held'] as const;
 
-export function taxFormFor(country: string, entity: string): TaxForm {
+export function taxFormFor(country: string): TaxForm {
   const c = String(country || '').trim().toUpperCase();
-  if (c === 'US') return 'W-9';
-  return entity === 'company' ? 'W-8BEN-E' : 'W-8BEN';
+  return c === 'US' ? 'W-9' : 'W-8BEN';
 }
 
 export function openPayoutCurrencies(rawSetting: unknown, alipayEnabled = false): string[] {

@@ -33,7 +33,7 @@ import { PadPrompt } from './pad-prompt';
 import { startPadNav } from './gamepad';
 import { ConfirmHost } from './confirm';
 import { AskHost } from './ask';
-import { currentSite, setRuntimeSites, siteUrl, type Site } from './site';
+import { currentSite, isDefaultTagline, setRuntimeSites, siteUrl, type Site } from './site';
 import { installHandoffLinks, redeemArrivedHandoff } from './handoff';
 import { needsSignIn, type GateSite } from './sign-in-gate';
 
@@ -88,6 +88,7 @@ const BigScreenPage = lazyNamed(() => import('./bigscreen'), 'BigScreenPage');
 
 // Creator pages
 const Console = lazyNamed(() => import('./pages/Console'), 'Console');
+const Creators = lazyNamed(() => import('./pages/Creators'), 'Creators');
 const License = lazyNamed(() => import('./pages/License'), 'License');
 const Project = lazyNamed(() => import('./pages/Project'), 'Project');
 const Analytics = lazyNamed(() => import('./pages/Analytics'), 'Analytics');
@@ -263,6 +264,8 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
   const onLibrary = path === '/library' || path === '/purchases' || path === '/gifts' || path === '/clips';
   const playerAssistantOn = useApp()?.config?.settings?.player_assistant_enabled !== false;
 
+  const isCreator = !!(user?.makes_games || user?.creator || user?.team);
+
   const paletteItems = useMemo<PaletteItem[]>(() => [
     { id: 'p-browse', label: t('Browse all games', '浏览全部游戏'), meta: t('Page', '页面'), to: '/browse', icon: 'search', group: t('Go to', '前往') },
     { id: 'p-cats', label: t('Categories', '全部分类'), meta: t('Page', '页面'), to: '/categories', icon: 'grid', group: t('Go to', '前往') },
@@ -274,8 +277,8 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
     { id: 'p-tv', label: t('Big screen', '大屏模式'), meta: t('Page', '页面'), to: '/tv', icon: 'tv', group: t('Go to', '前往') },
     { id: 'p-dl', label: t('Get the app', '下载应用'), meta: t('Page', '页面'), to: '/download', icon: 'download', group: t('Go to', '前往') },
     { id: 'p-support', label: t('Help and support', '帮助与客服'), meta: t('Page', '页面'), to: '/support', icon: 'chat', group: t('Go to', '前往') },
-    { id: 'p-creator', label: t('Open HearthCade Creator', '前往创作站'), meta: t('Creator', '创作'), href: siteUrl('creator', '/console'), icon: 'wand', group: t('Go to', '前往') },
-  ], [user]);
+    { id: 'p-creator', label: t('Open HearthCade Creator', '前往创作站'), meta: t('Creator', '创作'), href: siteUrl('creator', !user ? '/' : isCreator ? '/console' : '/create'), icon: 'wand', group: t('Go to', '前往') },
+  ], [user, isCreator]);
 
   const initial = Array.from(user?.name || user?.email || 'U')[0].toUpperCase();
 
@@ -325,7 +328,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
                   <Link role="menuitem" to="/download"><Icon kind="download" />{t('Get the app', '下载应用')}</Link>
                   <Link role="menuitem" to="/tv"><Icon kind="tv" />{t('Big screen', '大屏模式')}</Link>
                   <hr />
-                  <a role="menuitem" href={siteUrl('creator', '/console')}><Icon kind="wand" />{user.makes_games ? t('Creator Console', '创作者控制台') : t('Become a creator', '成为创作者')}</a>
+                  <a role="menuitem" href={siteUrl('creator', isCreator ? '/console' : '/create')}><Icon kind="wand" />{isCreator ? t('Creator Console', '创作者控制台') : t('Become a creator', '成为创作者')}</a>
                   {(user.earnings_access || user.has_earnings) && !user.creator && (
                     <a role="menuitem" href={siteUrl('creator', '/console/earnings')}><Icon kind="coin" />{t('Earnings and awards', '收益与奖项')}</a>
                   )}
@@ -356,7 +359,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
           <Link to="/redeem">{t('Redeem a key', '兑换码')}</Link>
           <Link to="/support">{t('Help and support', '帮助与客服')}</Link>
           <Link to="/legal/terms">{t('Terms and privacy', '条款与隐私')}</Link>
-          <a href={siteUrl('creator', '/console')}>{t('Become a creator', '成为创作者')}</a>
+          <a href={siteUrl('creator', user ? '/create' : '/')}>{t('Become a creator', '成为创作者')}</a>
           <InstallAppLink />
           <span>{linkOperator(t('© {year} {op}', '© {year} {op}', { year: new Date().getFullYear(), op: OPERATOR.name }))}</span>
         </footer>
@@ -588,7 +591,8 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       ];
     }
     const list: ({ to: string; label: ReactNode } | ReactNode)[] = user ? [{ to: '/console', label: t('Console', '控制台') }] : [];
-    if (path === '/console') list.push(t('All projects', '全部项目'));
+    if (path === '/' || path === '/create') list.push(t('Overview', '概览'));
+    else if (path === '/console') list.push(t('All projects', '全部项目'));
     else if (path === '/console/earnings') list.push(t('Earnings and payouts', '收益与提现'));
     else if (path === '/console/messages') list.push(t('Buyer messages', '买家留言'));
     else if (activeProjectId) {
@@ -635,7 +639,9 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
         { id: 'c-msgs', label: t('Buyer messages', '买家留言'), meta: t('Page', '页面'), to: '/console/messages', icon: 'inbox' as IconKind, group: t('Work', '工作') },
       ] : []),
       { id: 'c-store', label: t('Creator Store', '技能商店'), meta: t('Page', '页面'), to: '/creator-store', icon: 'spark', group: t('Resources', '资源') },
-    ] : [];
+    ] : [
+      { id: 'c-home', label: t('Overview', '概览'), meta: t('Page', '页面'), to: '/', icon: 'home', group: t('Resources', '资源') },
+    ];
     const palProjects = showProjects
       ? [...(activeProject && !projects.some((p) => p.id === activeProject.id) && !shared.some((p) => p.id === activeProject.id) ? [activeProject] : []), ...projects, ...shared]
       : [];
@@ -654,8 +660,8 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
 
   const initial = Array.from(user?.name || user?.email || 'U')[0].toUpperCase();
 
-  // where the brand mark goes: the console for any signed-in user, and the docs for a visitor
-  const creatorHome = site === 'creator' ? (user ? '/console' : '/docs') : '/';
+  // where the brand mark goes: the console for any signed-in user, and the public Creator overview for a visitor
+  const creatorHome = site === 'creator' ? (user ? '/console' : '/') : '/';
   const projLoading = (pending || projState === 'loading') && !switcherProject;
   const expectProject = showProjectsLayout && projLoading && (!!activeProjectId || hasProjectHint);
   const activeSection = !activeProjectId ? ''
@@ -782,7 +788,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                 </>;
               })()}
 
-              {user && <>
+              {user ? <>
                 <div className="cap">{t('My account', '我的账户')}</div>
                 <Link to="/console" aria-current={path === '/console' ? 'page' : undefined} title={t('All projects', '全部项目')}>
                   <Icon kind="grid" /><span>{t('All projects', '全部项目')}</span>{invites > 0 && <span className="n">{invites}</span>}
@@ -793,7 +799,11 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                 {earningsHint && !switcherProject && !expectProject && <Link to="/console/messages" aria-current={path === '/console/messages' ? 'page' : undefined} title={t('Buyer messages', '买家留言')}>
                   <Icon kind="inbox" /><span>{t('Buyer messages', '买家留言')}</span>{earningsAccess && <Suspense fallback={null}><InboxNavCount /></Suspense>}
                 </Link>}
-              </>}
+              </> : (
+                <Link to="/" aria-current={path === '/' || path === '/create' ? 'page' : undefined} title={t('Overview', '概览')}>
+                  <Icon kind="home" /><span>{t('Overview', '概览')}</span>
+                </Link>
+              )}
               <Link to="/license" aria-current={path === '/license' ? 'page' : undefined} title={user && !licensedHint && !pending ? `${t('Creator license', '创作者许可证')} · ${t('Not active', '未开通')}` : t('Creator license', '创作者许可证')}>
                 <Icon kind="key" /><span>{t('Creator license', '创作者许可证')}</span>{user && !licensedHint && !pending && <small className="note">{t('Not active', '未开通')}</small>}
               </Link>
@@ -984,7 +994,7 @@ function NotFound() {
       <p>{t('It does not exist, or it moved.', '它不存在或已被移动。')}</p>
       <div className="hc-row wrap" style={{ justifyContent: 'center' }}>
         {site === 'creator'
-          ? <><Button to="/console" variant="primary">{t('Back to Console', '返回控制台')}</Button><Button to="/docs">{t('Read the docs', '阅读文档')}</Button></>
+          ? <><Button to="/" variant="primary">{t('Back to Creator', '返回创作中心')}</Button><Button to="/docs">{t('Read the docs', '阅读文档')}</Button></>
           : <Button to="/" variant="primary">{t('Back to overview', '返回概览')}</Button>}
       </div>
     </section>
@@ -1052,10 +1062,13 @@ function PlayRoutes({ user }: { user: Me | null }) {
 
 function CreatorRoutes({ user }: { user: Me | null }) {
   const loc = useLocation(), path = loc.split('?')[0].replace(/\/+$/, '') || '/';
-  const consoleEntry = path === '/' || path === '/create';
+  const isCreatorHome = path === '/';
+  const isLanding = isCreatorHome || path === '/create';
   const legacyDevice = path === '/device';
-  // Every signed-in account can use the console, projects and workbench for free games and invited projects;
-  // only account-wide earnings and buyer messages require a creator license or prior earnings_access/has_earnings,
+  // Every signed-in account opening creator.hearthcade.com/ goes straight to /console (free games, invited projects and
+  // Workbench need no creator license); logged-out visitors see the public Creator landing page. /create stays open to everyone.
+  const toConsole = isCreatorHome && !!user;
+  // Only account-wide earnings and buyer messages require a creator license or prior earnings_access/has_earnings,
   // and anyone returning from an identity check (`?identity=1`) can always open `/console/earnings`.
   const isEarnings = path === '/console/earnings';
   const identityReturn = isEarnings && new URLSearchParams(loc.includes('?') ? loc.slice(loc.indexOf('?') + 1) : '').get('identity') === '1';
@@ -1067,26 +1080,27 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   const moved = path === '/team' || path === '/projects' ? '/console' : path.match(/^\/team\/([^/]+)$/) ? `/console/p/${path.slice(6)}/dev` : null;
   const needUser = needsSignIn('creator', path);
   useEffect(() => {
-    if (needUser && !user) navigate(loginUrl(consoleEntry ? `/console${location.search}${location.hash}` : undefined), true);
+    if (needUser && !user) navigate(loginUrl(), true);
     else if (needsLicense) navigate('/license', true);
     else if (moved) navigate(moved, true);
-    else if (consoleEntry) navigate(`/console${location.search}${location.hash}`, true);
+    else if (toConsole) navigate(`/console${location.search}${location.hash}`, true);
     else if (legacyDevice) {
       const code = new URLSearchParams(location.search).get('code');
       if (code) location.replace(siteUrl('play', `/device?code=${encodeURIComponent(code)}`));
       else navigate('/console/workbench', true);
     }
-  }, [consoleEntry, legacyDevice, needsLicense, moved, needUser, user, loc]);
+  }, [toConsole, legacyDevice, needsLicense, moved, needUser, user, loc]);
   if (needUser && !user) return toSignIn('creator');
   if (legacyDevice) return null;
   if (needsLicense) return <RouteSkeleton path="/license" site="creator" user={user} />;
   if (moved) return <RouteSkeleton path={moved} site="creator" user={user} />;
-  if (consoleEntry) return <RouteSkeleton path="/console" site="creator" user={user} />;
+  if (toConsole) return <RouteSkeleton path="/console" site="creator" user={user} />;
   const shared = SharedRoutes();
   if (shared) return shared;
   let m: RegExpMatchArray | null;
   // a final settlement opened from its emailed link: no sign-in (src/settlement.ts)
   if ((m = path.match(/^\/settle\/([A-Za-z0-9_-]{20,100})$/))) return <Settle key={m[1]} token={m[1]} />;
+  if (isLanding) return <Creators />;
   if (path === '/creator-store') return <CreatorStore />;
   if ((m = path.match(/^\/creator-store\/([^/]+)$/))) return <SkillPage key={m[1]} slug={dec(m[1])} />;
   if (path === '/docs') return <Docs />;
@@ -1184,9 +1198,17 @@ function App() {
   useLayoutEffect(() => {
     if (state && path !== first.current) {
       first.current = '';
-      document.title = `${state.config.settings.brand_name} — ${state.config.settings.tagline}`;
+      const rawTagline = state.config.settings.tagline as string | undefined;
+      const tagline = !isDefaultTagline(rawTagline)
+        ? String(rawTagline)
+        : site === 'creator'
+          ? t('Lightweight web game publishing for solo creators', '轻量级个人创作者网页游戏发布平台')
+          : site === 'admin'
+            ? t('Admin', '管理后台')
+            : t('Instant web games by indie creators — click and play.', '点开即玩，独立创作者的轻量网页游戏');
+      document.title = `${state.config.settings.brand_name} — ${tagline}`;
     }
-  }, [state, path]);
+  }, [state, path, lang, site]);
 
   if (failed) {
     return (

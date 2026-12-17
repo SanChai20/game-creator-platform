@@ -16,7 +16,7 @@ const {
   siteRedirectUrl,
 } = await import('../src/sites.ts');
 const { sessionCookies, sessionToken } = await import('../src/auth.ts');
-const { creatorRobotsTxt, adminRobotsTxt, staticPage, injectMeta } = await import('../src/seo.ts');
+const { creatorHomePage, creatorRobotsTxt, adminRobotsTxt, staticPage, injectMeta } = await import('../src/seo.ts');
 const { verifyRegistration, verifyAssertion } = await import('../src/passkey.ts');
 
 function b64u(bytes) {
@@ -196,8 +196,8 @@ describe('multi-subdomain routing (src/sites.ts)', () => {
   });
 
   it('maps cross-subdomain paths cleanly', () => {
-    assert.equal(mapPathForSite('/', 'creator'), '/console');
-    assert.equal(mapPathForSite('/create', 'creator'), '/console');
+    assert.equal(mapPathForSite('/', 'creator'), '/');
+    assert.equal(mapPathForSite('/create', 'creator'), '/create');
     assert.equal(mapPathForSite('/workbench', 'creator'), '/console/workbench');
     assert.equal(mapPathForSite('/admin', 'admin'), '/');
     assert.equal(mapPathForSite('/admin/users', 'admin'), '/users');
@@ -220,7 +220,7 @@ describe('multi-subdomain routing (src/sites.ts)', () => {
     );
     assert.equal(
       siteRedirectUrl(new URL('https://hearthcade.com/create'), prodOrigins),
-      'https://creator.hearthcade.com/console',
+      'https://creator.hearthcade.com/create',
     );
     assert.equal(
       siteRedirectUrl(new URL('https://hearthcade.com/admin/users'), prodOrigins),
@@ -260,11 +260,11 @@ describe('multi-subdomain routing (src/sites.ts)', () => {
     );
     assert.equal(
       siteRedirectUrl(new URL('https://creator.hearthcade.com/'), prodOrigins),
-      'https://creator.hearthcade.com/console',
+      null,
     );
     assert.equal(
       siteRedirectUrl(new URL('https://creator.hearthcade.com/create/?from=play'), prodOrigins),
-      'https://creator.hearthcade.com/console?from=play',
+      null,
     );
     assert.equal(
       siteRedirectUrl(new URL('https://creator.hearthcade.com/login'), prodOrigins),
@@ -412,7 +412,7 @@ describe('creator & admin SEO helpers (src/seo.ts)', () => {
     assert.match(a, /Disallow: \//);
   });
 
-  it('keeps public Docs metadata on the creator origin', () => {
+  it('keeps public Docs and Creator landing metadata on the creator origin', () => {
     const meta = staticPage('https://creator.hearthcade.com', 'HearthCade', '/docs');
     assert.equal(meta.path, '/docs');
     assert.notEqual(meta.noindex, true);
@@ -423,6 +423,18 @@ describe('creator & admin SEO helpers (src/seo.ts)', () => {
       meta,
     );
     assert.match(html, /<link rel="canonical" href="https:\/\/creator\.hearthcade\.com\/docs">/);
+
+    for (const p of ['/', '/create']) {
+      const lm = creatorHomePage('https://creator.hearthcade.com', 'HearthCade', p);
+      assert.equal(lm.path, p);
+      assert.notEqual(lm.noindex, true);
+      const lhtml = injectMeta(
+        '<!doctype html><html><head><title>X</title><meta name="description" content="D"></head><body><div id="root"></div></body></html>',
+        'https://creator.hearthcade.com',
+        lm,
+      );
+      assert.match(lhtml, new RegExp(`<link rel="canonical" href="https://creator\\.hearthcade\\.com${p}">`));
+    }
   });
 });
 
@@ -430,6 +442,7 @@ describe('worker asset passthrough and SPA route completeness', () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
   const indexTs = readFileSync(resolve(root, 'src/index.ts'), 'utf8');
   const mainTsx = readFileSync(resolve(root, 'web/src/main.tsx'), 'utf8');
+  const routeSkeletonTsx = readFileSync(resolve(root, 'web/src/route-skeleton.tsx'), 'utf8');
 
   const extractRegex = (name) => {
     const m = indexTs.match(new RegExp(`const ${name}\\s*=\\s*(\\/[^;]+\\/[a-z]*);`));
@@ -487,7 +500,7 @@ describe('worker asset passthrough and SPA route completeness', () => {
     assert.equal(PLAY_PATHS.test('/admin'), false);
 
     for (const r of [
-      '/', '/console', '/console/workbench', '/workbench', '/console/earnings',
+      '/', '/create', '/console', '/console/workbench', '/workbench', '/console/earnings',
       '/console/p/p1', '/console/projects/p1', '/console/p/p1/selling',
       '/console/p/p1/community', '/console/p/p1/analytics', '/console/p/p1/team',
       '/creator-store', '/creator-store/demo', '/docs', '/license',
@@ -496,6 +509,8 @@ describe('worker asset passthrough and SPA route completeness', () => {
       assert.ok(CREATOR_PATHS.test(r), `Expected CREATOR_PATHS to match ${r}`);
     }
     assert.equal(CREATOR_PATHS.test('/admin'), false);
+    assert.match(mainTsx, /const toConsole = isCreatorHome && !!user;/);
+    assert.match(mainTsx, /if \(isLanding\) return <Creators \/>;/);
 
     for (const r of [
       '/', '/overview', '/settings', '/users', '/games', '/money', '/reports',
@@ -505,6 +520,34 @@ describe('worker asset passthrough and SPA route completeness', () => {
       assert.ok(ADMIN_PATHS.test(r), `Expected ADMIN_PATHS to match ${r}`);
     }
     assert.equal(ADMIN_PATHS.test('/device'), false);
+  });
+
+  it('aligns creator root skeleton and PlayShell creator links with signed-in free-game routing', () => {
+    // Signed-in users on creator / redirect straight to /console (toConsole = isCreatorHome && !!user),
+    // so RouteSkeleton must only render CreatorsSkeleton on / for logged-out visitors (!user) and on /create.
+    assert.match(
+      routeSkeletonTsx,
+      /if \(path === '\/create' \|\| \(path === '\/' && !user\)\) return <L from=\{Creators\} to=\{\(x\) => <x\.CreatorsSkeleton \/>\} \/>;/,
+    );
+    assert.doesNotMatch(routeSkeletonTsx, /path === '\/' && !\(user\?\.creator \|\| user\?\.team\)/);
+
+    // PlayShell links must not send signed-in non-makers to creator '/' (which redirects to /console).
+    assert.doesNotMatch(
+      mainTsx,
+      /siteUrl\('creator',\s*user\??\.makes_games \|\| user\??\.creator \|\| user\??\.team \? '\/console' : '\/'\)/,
+    );
+    assert.match(
+      mainTsx,
+      /id:\s*'p-creator'[^}]*href:\s*siteUrl\('creator',\s*!user \? '\/' : isCreator \? '\/console' : '\/create'\)/,
+    );
+    assert.match(
+      mainTsx,
+      /href=\{siteUrl\('creator',\s*isCreator \? '\/console' : '\/create'\)\}/,
+    );
+    assert.match(
+      mainTsx,
+      /href=\{siteUrl\('creator',\s*user \? '\/create' : '\/'\)\}/,
+    );
   });
 });
 

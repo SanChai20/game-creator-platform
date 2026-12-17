@@ -905,7 +905,7 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
                 <thead><tr><th>{t('Creator', '创作者')}</th><th>{t('Payout details', '打款资料')}</th><th>{t('Tax form', '税表')}</th><th>{t('Status', '状态')}</th><th /></tr></thead>
                 <tbody>{profiles.map((f: any) => <tr key={f.user_id}>
                   <td>{f.name || '—'}<div className="hc-small hc-mute">{f.email}</div></td>
-                  <td className="hc-small">{f.legal_name} · {f.entity === 'company' ? t('company', '公司') : t('individual', '个人')} · {f.country}<div className="hc-mute">{f.currency}{f.recipient_summary ? ` · ${f.recipient_summary}` : ''}{f.verification_status ? ` · ${f.verification_status}` : ''}</div></td>
+                  <td className="hc-small">{f.legal_name} · {f.country}<div className="hc-mute">{f.currency}{f.recipient_summary ? ` · ${f.recipient_summary}` : ''}{f.verification_status ? ` · ${f.verification_status}` : ''}</div></td>
                   <td>{f.tax_form}</td>
                   <td>{f.eligibility === 'approved' ? <Badge tone="good">{f.eligibility_source === 'fixture' ? t('Sandbox test creator', '沙盒测试创作者') : t('Checked', '已核对')}</Badge> : f.eligibility === 'rejected' ? <Badge tone="bad">{t('Not eligible', '不符合条件')}</Badge> : <Badge tone="warn">{t('To check', '待核对')}</Badge>}<div className="hc-small hc-mute">{t('Tax: {tax} · ID: {id}', '税务：{tax} · 身份：{id}', { tax: f.tax_status || 'pending', id: f.tier2_status === 'approved' ? 'approved' : f.identity_status || 'pending' })}</div><div className="hc-small hc-mute">{dateTime(f.updated_at)}</div></td>
                   <td className="n"><div className="hc-row" style={{ justifyContent: 'flex-end' }}>

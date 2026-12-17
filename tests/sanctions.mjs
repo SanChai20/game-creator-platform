@@ -268,7 +268,7 @@ test('a name-only match is recorded and never holds; a cleared match comes back 
 test('with no list stored, a live deployment holds withdrawals; a sandbox goes on', async () => {
   const live = world('https://api.wise.com'), sandbox = world();
   for (const env of [live, sandbox]) {
-    env.DB.sql.exec(`INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, eligibility, identity_status, tax_status, submitted_at, updated_at) VALUES ('u_maker', 'Ann Example', 'individual', 'GB', 'W-8BEN', 'GBP', 'approved', 'approved', 'approved', 0, 0)`);
+    env.DB.sql.exec(`INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, eligibility, identity_status, tax_status, submitted_at, updated_at) VALUES ('u_maker', 'Ann Example', 'GB', 'W-8BEN', 'GBP', 'approved', 'approved', 'approved', 0, 0)`);
   }
   assert.equal(await X.sanctionsHold(live, 'u_maker'), 'sanctions_list_unavailable');
   assert.equal(await X.sanctionsHold(sandbox, 'u_maker'), null);
@@ -350,14 +350,20 @@ test('Commerce lists: same rule as OFAC (close name and a matching country hold;
   assert.ok(logged.matches.some((m) => m.name.list === 'DPL' && m.level === 'logged'));
   env.DB.sql.exec("UPDATE payout_profiles SET country = 'CN' WHERE user_id = 'u_maker'");
   assert.equal((await X.screenCreator(env, 'u_maker', 'admin')).status, 'review');
-  // a company creator against the Entity List: company words do not count, the name and the country do
-  env.DB.sql.exec("UPDATE payout_profiles SET legal_name = 'Shenzhen Example Photonics Technology Limited', entity = 'company', sanctions_status = 'unscreened' WHERE user_id = 'u_maker'");
+  // BIS Entity List entries parsed with etype 'any' still screen against individual creators (and entity-typed SDN entries do not)
+  env.DB.sql.exec("UPDATE payout_profiles SET legal_name = 'Shenzhen Example Photonics Technology Limited', sanctions_status = 'unscreened' WHERE user_id = 'u_maker'");
   env.DB.sql.exec('DELETE FROM sanctions_hits');
   const el = await X.screenCreator(env, 'u_maker', 'admin');
   assert.equal(el.status, 'review');
   assert.ok(el.matches.some((m) => m.name.list === 'EL'));
+  // creators are always screened with etype: 'individual' (an entity-only CONS entry does not hit an individual creator)
+  env.DB.sql.exec("UPDATE payout_profiles SET legal_name = 'QZXNONSDN1 BANK', country = 'GB', sanctions_status = 'unscreened' WHERE user_id = 'u_maker'");
+  env.DB.sql.exec('DELETE FROM sanctions_hits');
+  const cons = await X.screenCreator(env, 'u_maker', 'admin');
+  assert.equal(cons.status, 'clear');
+  assert.equal(cons.matches.length, 0, 'creators are always screened as individuals, never entity');
   // common Chinese names elsewhere on the lists do not hold anyone
-  env.DB.sql.exec("UPDATE payout_profiles SET legal_name = 'Wei Chen', entity = 'individual', sanctions_status = 'unscreened' WHERE user_id = 'u_maker'");
+  env.DB.sql.exec("UPDATE payout_profiles SET legal_name = 'Wei Chen', country = 'CN', sanctions_status = 'unscreened' WHERE user_id = 'u_maker'");
   env.DB.sql.exec('DELETE FROM sanctions_hits');
   assert.equal((await X.screenCreator(env, 'u_maker', 'admin')).status, 'clear');
   // a CSL file that lost its Commerce lists is not stored (OFAC's files, the fallback, are tried)
@@ -377,3 +383,24 @@ test('the CSV reader gives the same rows whatever the pieces', () => {
   }
   assert.deepEqual(whole, [['a', 'b, "c"', 'd'], ['x\ny', '2', '3']]);
 });
+
+test('individual-only aiNameMatch prompt omits company/corporate suffixes and entity_type', async () => {
+  let seenSystem = '';
+  let seenPayload = '';
+  const env = {
+    ...world(),
+    DEPLOY_DRIVER: '',
+    AI: {
+      run: async (_model, input) => {
+        seenSystem = input.messages.find((m) => m.role === 'system')?.content || '';
+        seenPayload = input.messages.find((m) => m.role === 'user')?.content || '';
+        return { response: '{"verdict":"match","reason":"same person"}' };
+      },
+    },
+  };
+  const r = await X.aiNameMatch(env, { legalName: 'ZHANG San', localName: '张三', transliteratedName: 'Zhang San' });
+  assert.equal(r?.verdict, 'match');
+  assert.doesNotMatch(seenSystem, /or company|Ltd\.|有限公司|株式会社/i);
+  assert.doesNotMatch(seenPayload, /entity_type/);
+});
+

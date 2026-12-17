@@ -862,8 +862,8 @@ test('P1-24: a confirm that stopped half way is settled by what was actually lin
 
 test('P1-25: two changes of a kind prepared at once: one waits, never two', async () => {
   const { env, wise } = await team();
-  const f = { legal_name: 'Maker Studio Ltd', entity: 'company', country: 'GB', tax_form: 'W-8BEN-E', currency: 'GBP' };
-  const out = await Promise.allSettled([D.prepareProfileChange(env, S, 'u_maker', 'g1', 'u_fin', f, wise), D.prepareProfileChange(env, S, 'u_maker', 'g1', 'u_fin', { ...f, legal_name: 'Maker Ltd' }, wise)]);
+  const f = { legal_name: 'Alice Maker', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP' };
+  const out = await Promise.allSettled([D.prepareProfileChange(env, S, 'u_maker', 'g1', 'u_fin', f, wise), D.prepareProfileChange(env, S, 'u_maker', 'g1', 'u_fin', { ...f, legal_name: 'Bob Maker' }, wise)]);
   assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM payout_changes WHERE status = 'pending'").get().n, 1);
   assert.ok(out.some((o) => o.status === 'fulfilled'));
 });
@@ -899,7 +899,7 @@ test('P1-26: a final settlement that starts during the last partner call keeps t
   const sel = env.DB.prepare;
   let once = false;
   env.DB.prepare = (q) => { if (!once && /INSERT INTO payout_profiles \(user_id, legal_name/.test(q)) { once = true; env.DB.sql.exec(`INSERT INTO final_settlements (id, user_id, status, reason, recipient_id, email, created_by, created_at) VALUES ('fs2', 'u_maker', 'open', 'ended', '${linked}', 'm@x.test', 'admin', 0)`); } return sel(q); };
-  await assert.rejects(P.setProfile(env, 'u_maker', { legal_name: 'Someone Else', entity: 'individual', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true }, S), (e) => e.code === 'settlement_account_locked');
+  await assert.rejects(P.setProfile(env, 'u_maker', { legal_name: 'Someone Else', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true }, S), (e) => e.code === 'settlement_account_locked');
   env.DB.prepare = sel;
   assert.equal(linkedNow(env), linked);
 });
@@ -1040,7 +1040,7 @@ async function listed(env, names = [['1', 'Ivan Petrov', 'ivan petrov', 'RU']]) 
 test('List 3: a non-Latin name is transliterated for screening and held on country match or untestable script (D2)', async () => {
   const env = await sale();
   await listed(env);
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES ('u_maker', 'Иван Петров', 'individual', 'RU', 'W-8BEN', 'GBP', 'v', 0, 0, 0)");
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES ('u_maker', 'Иван Петров', 'RU', 'W-8BEN', 'GBP', 'v', 0, 0, 0)");
   const r = await SX.screenCreator(env, 'u_maker', 'admin');
   assert.equal(r.status, 'review');
   assert.equal(await SX.sanctionsHold(env, 'u_maker'), 'sanctions_review');
@@ -1055,7 +1055,7 @@ test('List 3: a non-Latin name is transliterated for screening and held on count
 test('List 3: an overdue sanctions list alerts admins without blanket-blocking clean screened creators; unscreened profiles still wait', async () => {
   const env = { ...(await sale()), WISE_API_BASE: 'https://api.wise.com' };
   await listed(env);
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES ('u_maker', 'Maker Person', 'individual', 'GB', 'W-8BEN', 'GBP', 'v', 0, 0, 0)");
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES ('u_maker', 'Maker Person', 'GB', 'W-8BEN', 'GBP', 'v', 0, 0, 0)");
   assert.equal(await SX.sanctionsHold(env, 'u_maker'), null);
   env.DB.sql.exec(`UPDATE sanctions_state SET last_ok_at = ${Date.now() - 8 * 86400000}`);
   assert.equal(await SX.sanctionsHold(env, 'u_maker'), null);

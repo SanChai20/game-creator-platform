@@ -1066,17 +1066,17 @@ test('R09 re-review: a fallback review of account A is not recorded on account B
   assert.deepEqual([b.verification_status, b.recipient_accept_required, b.recipient_accept_quote, b.fallback_doc_reviewed_at], ['review', 1, 'q_b', null], 'B keeps its own open checks');
 });
 
-test('R09 re-review: an individual who becomes a company keeps none of the old tax form, document check or payout account', async () => {
+test('R09 re-review: changing payee name or country keeps none of the old tax form, document check or payout account', async () => {
   const env = await wiseWorld(), wise = W.mockWise(true);
   await P.seedFixtureCreator(env, 'admin', 'u_maker');
   await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
   env.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tb_1', tax_signed_at = 1, tax_expires_at = 9e15, tin_match = 'matched', tier2_status = 'approved', tier2_ref = 'dd_1', tier2_at = 1 WHERE user_id = 'u_maker'");
   const base = { legal_name: 'Sandbox Test Creator', country: 'GB', currency: 'GBP', confirm: true, accept: true };
   // the same payee again keeps everything
-  await P.setProfile(env, 'u_maker', { ...base, entity: 'individual', tax_form: 'W-8BEN' });
+  await P.setProfile(env, 'u_maker', { ...base, tax_form: 'W-8BEN' });
   let p = env.DB.sql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_maker'").get();
   assert.deepEqual([p.tax_form_ref, p.tier2_status, !!p.wise_recipient_id], ['tb_1', 'approved', true]);
-  await P.setProfile(env, 'u_maker', { ...base, entity: 'company', tax_form: 'W-8BEN-E' });
+  await P.setProfile(env, 'u_maker', { ...base, legal_name: 'New Legal Name', country: 'US', tax_form: 'W-9' });
   p = env.DB.sql.prepare("SELECT * FROM payout_profiles WHERE user_id = 'u_maker'").get();
   assert.deepEqual([p.eligibility, p.tax_form_ref, p.tax_expires_at, p.tin_match, p.tier2_status, p.tier2_ref, p.wise_recipient_id], ['pending', null, null, 'unchecked', 'none', null, null]);
 });
@@ -1471,3 +1471,166 @@ test('transferBelowAuthorized (getQuote): BALANCE targetAmount below min_receipt
   assert.equal((await P.balanceOf(env2, 'u_maker')).available, 10200);
   balanced(env2);
 });
+
+test('transferBelowAuthorized (getQuote): allows fresh FIXED and natively-FLOATING quotes >= min_receipt, cancels expired FIXED locks, aged degraded FLOATING quotes, and EXPIRED quotes', async () => {
+  const authorisedFx = async (env, wise, cur = 'EUR') => {
+    await P.seedFixtureCreator(env, 'admin', 'u_maker');
+    env.DB.sql.exec(`UPDATE payout_profiles SET currency = '${cur}' WHERE user_id = 'u_maker'`);
+    const iban = cur === 'TRY' ? 'TR830006200000000012345678' : 'DE89370400440532013000';
+    await P.bindRecipient(env, S, 'u_maker', { type: 'iban', details: { IBAN: iban } }, wise);
+    for (let i = 0; i < 12; i++) await sell(env);
+    env.DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
+    const q = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+    await P.authorizePayout(env, 'u_maker', q.id, wise);
+    return q.id;
+  };
+
+  // 1) step() path: FIXED + future rateExpiresAt + BALANCE targetAmount >= min_receipt funds even if provisional BANK_TRANSFER tr.targetValue < min_receipt
+  const envOk = await wiseWorld(), wiseOk = W.mockWise(true), idOk = await authorisedFx(envOk, wiseOk, 'EUR');
+  const apiOk = Object.assign(Object.create(wiseOk), {
+    async createTransfer(a) {
+      const tr = await wiseOk.createTransfer(a);
+      return { ...tr, targetValue: tr.targetValue - 500 };
+    },
+    async getQuote(qid) {
+      const q = wiseOk.quotes.get(qid);
+      return { ...q, status: 'ACCEPTED', rateType: 'FIXED', rateExpiresAt: Date.now() + 24 * 3600_000 };
+    },
+  });
+  const resOk = await P.runPayouts(envOk, S, apiOk);
+  assert.equal(resOk.funded, 1);
+  assert.equal(payout(envOk, idOk).status, 'funding');
+  assert.ok(payout(envOk, idOk).funded_at != null);
+  balanced(envOk);
+
+  // 2) step() path: fresh natively-FLOATING corridor (e.g. TRY, rateExpirationTime == now) with live targetAmount >= min_receipt funds cleanly
+  const envTryOk = await wiseWorld(), wiseTryOk = W.mockWise(true), idTryOk = await authorisedFx(envTryOk, wiseTryOk, 'EUR');
+  const apiTryOk = Object.assign(Object.create(wiseTryOk), {
+    async getQuote(qid) {
+      const q = wiseTryOk.quotes.get(qid);
+      return { ...q, status: 'ACCEPTED', rateType: 'FLOATING', rateExpiresAt: Date.now() };
+    },
+  });
+  const resTryOk = await P.runPayouts(envTryOk, S, apiTryOk);
+  assert.equal(resTryOk.funded, 1);
+  assert.equal(payout(envTryOk, idTryOk).status, 'funding');
+  assert.ok(payout(envTryOk, idTryOk).funded_at != null);
+  balanced(envTryOk);
+
+  // 3) follow() path: transfer waited for cash past rateExpirationTime with stale FIXED lock -> cancels without funding
+  const envExp = await wiseWorld(), wiseExp = W.mockWise(true), idExp = await authorisedFx(envExp, wiseExp, 'EUR'), cashExp = wiseExp.cash;
+  wiseExp.fundAnswer = { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
+  await P.runPayouts(envExp, S, wiseExp);
+  const tidExp = payout(envExp, idExp).wise_transfer_id;
+  assert.ok(tidExp);
+  const apiExp = Object.assign(Object.create(wiseExp), {
+    async getQuote(qid) {
+      const q = wiseExp.quotes.get(qid);
+      return { ...q, status: 'ACCEPTED', rateType: 'FIXED', rateExpiresAt: Date.now() - 1000 };
+    },
+  });
+  const resExp = await P.runPayouts(envExp, S, apiExp);
+  assert.equal(resExp.below_authorized, 1);
+  assert.equal(payout(envExp, idExp).status, 'canceled');
+  assert.equal(payout(envExp, idExp).funded_at, null);
+  assert.equal(wiseExp.cash, cashExp);
+  assert.equal(wiseExp.transfers.get(tidExp).status, 'cancelled');
+  assert.equal((await P.balanceOf(envExp, 'u_maker')).available, 10200);
+  balanced(envExp);
+
+  // 4) follow() path: aged transfer (>12h past quote_expires_at) whose quote degraded from FIXED -> FLOATING cancels even if live targetAmount >= min_receipt
+  const envAged = await wiseWorld(), wiseAged = W.mockWise(true), idAged = await authorisedFx(envAged, wiseAged, 'EUR'), cashAged = wiseAged.cash;
+  wiseAged.fundAnswer = { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
+  await P.runPayouts(envAged, S, wiseAged);
+  const tidAged = payout(envAged, idAged).wise_transfer_id;
+  envAged.DB.sql.prepare('UPDATE payouts SET quote_expires_at = ? WHERE id = ?').run(Date.now() - 25 * 3600_000, idAged);
+  const apiAged = Object.assign(Object.create(wiseAged), {
+    async getQuote(qid) {
+      const q = wiseAged.quotes.get(qid);
+      return { ...q, status: 'ACCEPTED', rateType: 'FLOATING', rateExpiresAt: Date.now() };
+    },
+  });
+  const resAged = await P.runPayouts(envAged, S, apiAged);
+  assert.equal(resAged.below_authorized, 1);
+  assert.equal(payout(envAged, idAged).status, 'canceled');
+  assert.equal(payout(envAged, idAged).funded_at, null);
+  assert.equal(wiseAged.cash, cashAged);
+  assert.equal(wiseAged.transfers.get(tidAged).status, 'cancelled');
+  assert.equal((await P.balanceOf(envAged, 'u_maker')).available, 10200);
+  balanced(envAged);
+
+  // 5) step() path: quote status EXPIRED cancels without funding
+  const envDead = await wiseWorld(), wiseDead = W.mockWise(true), idDead = await authorisedFx(envDead, wiseDead, 'EUR'), cashDead = wiseDead.cash;
+  const apiDead = Object.assign(Object.create(wiseDead), {
+    async getQuote(qid) {
+      const q = wiseDead.quotes.get(qid);
+      return { ...q, status: 'EXPIRED', rateType: 'FIXED', rateExpiresAt: Date.now() + 3600_000 };
+    },
+  });
+  const resDead = await P.runPayouts(envDead, S, apiDead);
+  assert.equal(resDead.below_authorized, 1);
+  assert.equal(payout(envDead, idDead).status, 'canceled');
+  assert.equal(wiseDead.cash, cashDead);
+  balanced(envDead);
+
+  // 6) step() path: fresh natively-FLOATING corridor whose live targetAmount dropped below min_receipt still cancels without funding
+  const envTryLow = await wiseWorld(), wiseTryLow = W.mockWise(true), idTryLow = await authorisedFx(envTryLow, wiseTryLow, 'EUR'), cashTryLow = wiseTryLow.cash;
+  const apiTryLow = Object.assign(Object.create(wiseTryLow), {
+    async getQuote(qid) {
+      const q = wiseTryLow.quotes.get(qid);
+      return { ...q, targetAmount: q.targetAmount - 10, status: 'ACCEPTED', rateType: 'FLOATING', rateExpiresAt: Date.now() };
+    },
+  });
+  const resTryLow = await P.runPayouts(envTryLow, S, apiTryLow);
+  assert.equal(resTryLow.below_authorized, 1);
+  assert.equal(payout(envTryLow, idTryLow).status, 'canceled');
+  assert.equal(payout(envTryLow, idTryLow).funded_at, null);
+  assert.equal(wiseTryLow.cash, cashTryLow);
+  balanced(envTryLow);
+
+  // 7) same-currency GBP -> GBP: non-FX quote still funds when targetAmount >= min_receipt
+  const envGbp = await wiseWorld(), wiseGbp = W.mockWise(true), idGbp = await authorised(envGbp, wiseGbp);
+  const apiGbp = Object.assign(Object.create(wiseGbp), {
+    async getQuote(qid) {
+      const q = wiseGbp.quotes.get(qid);
+      return { ...q, status: 'ACCEPTED', rateType: 'FLOATING', rateExpiresAt: Date.now() - 1000 };
+    },
+  });
+  const resGbp = await P.runPayouts(envGbp, S, apiGbp);
+  assert.equal(resGbp.funded, 1);
+  assert.equal(payout(envGbp, idGbp).status, 'funding');
+  assert.ok(payout(envGbp, idGbp).funded_at != null);
+  balanced(envGbp);
+});
+
+test('sent transfer bounced to funds_refunded without transfers#refund waits 1h via refund_wait and returns once polled after expiry', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  const id = await authorised(env, wise);
+  await P.runPayouts(env, S, wise);
+  const tid = payout(env, id).wise_transfer_id;
+  // Transfer completes to outgoing_payment_sent -> platform marks payout 'sent'
+  wise.transfers.get(tid).status = 'outgoing_payment_sent';
+  await P.runPayouts(env, S, wise);
+  assert.equal(payout(env, id).status, 'sent');
+  // Later bounces and is refunded at Wise, with transfers#refund missing
+  wise.transfers.get(tid).status = 'funds_refunded';
+  env.DB.sql.prepare('UPDATE payouts SET next_check_at = ? WHERE id = ?').run(Date.now() - 1000, id);
+  const r1 = await P.runPayouts(env, S, wise);
+  const p1 = payout(env, id);
+  assert.equal(r1.refund_pending, 1);
+  assert.equal(p1.status, 'sent');
+  assert.match(p1.hold_reason || '', /^refund_wait:\d+$/);
+  assert.ok(p1.next_check_at > Date.now());
+  // Aging both refund_wait and next_check_at by >1h lets polled pick it up and return full net amount once
+  const mark = Number(/^refund_wait:(\d+)$/.exec(p1.hold_reason)[1]);
+  env.DB.sql.prepare('UPDATE payouts SET hold_reason = ?, next_check_at = next_check_at - 3700000 WHERE id = ?').run(`refund_wait:${mark - 3700000}`, id);
+  const r2 = await P.runPayouts(env, S, wise);
+  const p2 = payout(env, id);
+  assert.equal(r2.returned, 1);
+  assert.equal(p2.status, 'returned');
+  assert.equal(p2.returned_pence, p2.net_pence);
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 10200);
+  balanced(env);
+});
+
+

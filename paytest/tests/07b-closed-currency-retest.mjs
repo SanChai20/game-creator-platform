@@ -1,7 +1,7 @@
 // A second attempt at the payout currencies that are closed because they did not pass 07-payout-currencies (JPY, MXN,
-// IDR, HUF, AED; INR is left out: the platform cannot link an Indian account at all). For each, other recipient details
-// Wise offers are tried through the real form flow: another account type, other bank codes from Wise's own value lists,
-// other valid-looking account numbers, a company instead of a person. Every attempt goes through linking, the quote, the
+// IDR, HUF, AED; INR is left out: the platform cannot link an Indian account at all). For each, other personal recipient
+// details Wise offers are tried through the real form flow: another account type, other bank codes from Wise's own value
+// lists, other valid-looking account numbers. Every attempt goes through linking, the quote, the
 // authorisation, the payout run's funding and Wise's simulation, and is watched for two minutes after "sent".
 // A currency passes only on "linked, quoted, funded, reaches sent and stays sent". PAYTEST_CURRENCIES limits it.
 import { t, user, sale, sql, state, job, wise, settings, purchaseOf, waitFor, sleep, rid, check, note, notTestable, done, CANDIDATE_COUNTRIES, putSettingRow } from './lib.mjs';
@@ -23,29 +23,24 @@ const SECRET = /iban|accountNumber|clabe/i;
 // 'first' takes the first value Wise offers for the field, 'pick:<key>' that key if Wise offers it.
 const A = {
   JPY: [
-    { label: 'japanese, another bank from Wise\'s list (Mizuho 0001), branch 001, CHECKING', type: 'japanese', d: { legalType: 'PRIVATE', bankCode: 'pick:0001', branchCode: '001', accountType: 'CHECKING', accountNumber: '7654321' } },
-    { label: 'japanese, MUFG 0005 branch 135, CURRENT', type: 'japanese', d: { legalType: 'PRIVATE', bankCode: 'pick:0005', branchCode: '135', accountType: 'CURRENT', accountNumber: '3456789' } },
-    { label: 'japanese, a company (BUSINESS), SMBC 0009 branch 100', entity: 'company', type: 'japanese', d: { legalType: 'BUSINESS', bankCode: 'pick:0009', branchCode: '100', accountType: 'CHECKING', accountNumber: '1122334' } },
+    { label: 'japanese, another bank from Wise\'s list (Mizuho 0001), branch 001, CHECKING', type: 'japanese', d: { bankCode: 'pick:0001', branchCode: '001', accountType: 'CHECKING', accountNumber: '7654321' } },
+    { label: 'japanese, MUFG 0005 branch 135, CURRENT', type: 'japanese', d: { bankCode: 'pick:0005', branchCode: '135', accountType: 'CURRENT', accountNumber: '3456789' } },
   ],
   MXN: [
-    { label: 'swift_code (BNMXMXMM), the other type Wise offers', type: 'swift_code', d: { legalType: 'PRIVATE', swiftCode: 'BNMXMXMM', accountNumber: '1234567890' } },
-    { label: 'mexican, the CLABE from Wise\'s own docs example (bank 012)', type: 'mexican', d: { legalType: 'PRIVATE', clabe: '012180015629573507' } },
-    { label: 'mexican, a company (BUSINESS), CLABE bank 014', entity: 'company', type: 'mexican', d: { legalType: 'BUSINESS', clabe: '014180655000000005' } },
+    { label: 'swift_code (BNMXMXMM), the other type Wise offers', type: 'swift_code', d: { swiftCode: 'BNMXMXMM', accountNumber: '1234567890' } },
+    { label: 'mexican, the CLABE from Wise\'s own docs example (bank 012)', type: 'mexican', d: { clabe: '012180015629573507' } },
   ],
   IDR: [
-    { label: 'indonesian, BCA bank code from Wise\'s list (docs example 014)', type: 'indonesian', d: { legalType: 'PRIVATE', bankCode: 'pick:014', accountNumber: '1234567890' } },
-    { label: 'indonesianmobile, GOPAY wallet', type: 'indonesianmobile', d: { legalType: 'PRIVATE', bankCode: 'pick:GOPAY', accountNumber: '081234567890' } },
-    { label: 'indonesian, a company (BUSINESS), first bank in Wise\'s list', entity: 'company', type: 'indonesian', d: { legalType: 'BUSINESS', bankCode: 'first', accountNumber: '9876543210' } },
+    { label: 'indonesian, BCA bank code from Wise\'s list (docs example 014)', type: 'indonesian', d: { bankCode: 'pick:014', accountNumber: '1234567890' } },
+    { label: 'indonesianmobile, GOPAY wallet', type: 'indonesianmobile', d: { bankCode: 'pick:GOPAY', accountNumber: '081234567890' } },
   ],
   HUF: [
-    { label: 'hungarian (local account number), the other type Wise offers', type: 'hungarian', d: { legalType: 'PRIVATE', accountNumber: '117730161111101800000000' } },
-    { label: 'iban with the BIC given (OTPVHUHB) and an OTP IBAN', type: 'iban', d: { legalType: 'PRIVATE', IBAN: 'HU93116000060000000012345676', BIC: 'OTPVHUHB' } },
-    { label: 'iban, a company (BUSINESS)', entity: 'company', type: 'iban', d: { legalType: 'BUSINESS', IBAN: 'HU42117730161111101800000000' } },
+    { label: 'hungarian (local account number), the other type Wise offers', type: 'hungarian', d: { accountNumber: '117730161111101800000000' } },
+    { label: 'iban with the BIC given (OTPVHUHB) and an OTP IBAN', type: 'iban', d: { IBAN: 'HU93116000060000000012345676', BIC: 'OTPVHUHB' } },
   ],
   AED: [
-    { label: 'emirates, the IBAN from Wise\'s own docs example', type: 'emirates', d: { legalType: 'PRIVATE', IBAN: 'AE410035161858974862233' } },
-    { label: 'emirates, with the optional nationality, date of birth and address filled', type: 'emirates', d: { legalType: 'PRIVATE', IBAN: 'AE070331234567890123456', nationality: 'pick:are', dateOfBirth: '1990-01-01', 'address.country': 'AE', 'address.city': 'Dubai', 'address.firstLine': '1 Test Street', 'address.postCode': '00000' } },
-    { label: 'emirates, a company (BUSINESS)', entity: 'company', type: 'emirates', d: { legalType: 'BUSINESS', IBAN: 'AE410035161858974862233' } },
+    { label: 'emirates, the IBAN from Wise\'s own docs example', type: 'emirates', d: { IBAN: 'AE410035161858974862233' } },
+    { label: 'emirates, with the optional nationality, date of birth and address filled', type: 'emirates', d: { IBAN: 'AE070331234567890123456', nationality: 'pick:are', dateOfBirth: '1990-01-01', 'address.country': 'AE', 'address.city': 'Dubai', 'address.firstLine': '1 Test Street', 'address.postCode': '00000' } },
   ],
 };
 const COUNTRY = { JPY: 'JP', MXN: 'MX', IDR: 'ID', HUF: 'HU', AED: 'AE' };
@@ -55,7 +50,7 @@ const CURS = Object.keys(A).filter((c) => !only.length || only.includes(c));
 /** One attempt up to the authorisation, the way the payout form does it. */
 async function prepare(cur, a, n) {
   const S = cur, x = { cur, n, label: a.label, type: a.type };
-  const cr = await user('creator', { two_factor: true, games: { H: 8000 }, currency: cur, country: COUNTRY[cur], entity: a.entity || 'individual', legal_name: legal() });
+  const cr = await user('creator', { two_factor: true, games: { H: 8000 }, currency: cur, country: COUNTRY[cur], legal_name: legal() });
   x.cr = cr;
   const xs = await Promise.all([sale(cr.games.H), sale(cr.games.H)]);
   for (const s of xs) if (!s.paid || !(await waitFor(() => purchaseOf(s.order.id), 30000, 1000))) throw new Error('fixture sale failed');

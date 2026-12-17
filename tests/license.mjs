@@ -452,7 +452,7 @@ function gateWorld() {
   const sha32 = (t) => createHash('sha256').update(t).digest('hex').slice(0, 32);
   const manifest = { compat: { requirements: { input: ['keyboard', 'mouse', 'touch'], devices: ['desktop', 'tablet', 'mobile'], orientation: 'landscape' } }, controls: { mode: 'auto' } };
   DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, creator, creator_plan, status, created_at) VALUES ('u_free', 'f@x', 'Free', '', 0, NULL, 'active', 0), ('u_lic', 'l@x', 'Lic', '', 1, 'lifetime', 'active', 0), ('u_adm', 'a@x', 'Adm', '', 1, 'lifetime', 'active', 0)").run();
-  DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_free', 'Free Person', 'individual', 'GB', 'W-8BEN', 'tf_f', 'GBP', 0, 0), ('u_lic', 'Lic Person', 'individual', 'GB', 'W-8BEN', 'tf_l', 'GBP', 0, 0)").run();
+  DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_free', 'Free Person', 'GB', 'W-8BEN', 'tf_f', 'GBP', 0, 0), ('u_lic', 'Lic Person', 'GB', 'W-8BEN', 'tf_l', 'GBP', 0, 0)").run();
   const addGame = (id, owner, price = 0, status = 'draft', liveVer = null) => {
     DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, open_implementation, tags, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '[\"puzzle\",\"cozy\"]', 0, 0)")
       .run(id, owner, id, 'Game ' + id, status, liveVer, price);
@@ -575,7 +575,7 @@ test('pricing gates (updateProjectMeta & setSkillPrice) and pass-aware createPro
 
   // Expired creator CANNOT set price_cents > 0 or skill_price_cents > 0
   w.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, creator, creator_plan, creator_until, status, created_at) VALUES ('u_exp', 'e@x', 'Exp', '', 1, 'term', 1, 'active', 0)").run();
-  w.DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_exp', 'Exp Person', 'individual', 'GB', 'W-8BEN', 'tf_e', 'GBP', 0, 0)").run();
+  w.DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_exp', 'Exp Person', 'GB', 'W-8BEN', 'tf_e', 'GBP', 0, 0)").run();
   const gExp = w.addGame('g_exp', 'u_exp', 0, 'live', 1);
   await assert.rejects(updateProjectMeta(w.env, gExp.p(), { price_cents: 499 }), (err) => err.code === 'license_required');
 

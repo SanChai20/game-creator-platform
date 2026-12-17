@@ -330,7 +330,7 @@ try {
       check(S, 'QA10c a normal run after the hold funds the other one', !!b4.funded_at && b4.status === 'funding' && (await fundedRows(pb.id)).length === 1, { run: r4, ...short(b4) });
       if (b4.funded_at) funded.push({ cr: q10b, id: pb.id });
     }, q10a, q10b);
-    for (const c of [e1, u1, j1]) if (!(await openOf(c.id)).length) spare.push(c);
+    // e1 (EUR/DE), u1 (USD/US) and j1 (JPY/JP) stay out of the GBP spare pool: later cases assume GB/GBP (e.g. PF2 closes GB; PF9 races an expired quote refresh expecting authorization rather than FX quote_changed).
   }
 
   // ==== B. Creating and funding the transfer ============================================================================
@@ -639,7 +639,7 @@ try {
       check(S, 'EC4 the refund amount never arrives (SQL: the transfers#refund row deleted): the first run waits for it (refund_pending, refund_wait mark), nothing returned yet',
         ((r1.refund_pending || 0) + (r1.event_refund_pending || 0)) >= 1 && /^refund_wait:\d+$/.test(p1.hold_reason || '') && p1.status !== 'returned' && (await ledger(x.id)).length === 1, { run: r1, ...short(p1) });
       const mark = Number(/^refund_wait:(\d+)$/.exec(p1.hold_reason || '')?.[1] || Date.now());
-      await sql('UPDATE payouts SET hold_reason = ? WHERE id = ?', ['refund_wait:' + (mark - 3700000), x.id], true);
+      await sql('UPDATE payouts SET hold_reason = ?, next_check_at = CASE WHEN next_check_at IS NOT NULL THEN next_check_at - 3700000 ELSE NULL END WHERE id = ?', ['refund_wait:' + (mark - 3700000), x.id], true);
       const r2 = await frun(), p2 = await payout(x.id), l2 = await ledger(x.id);
       check(S, 'EC4b after the hour (SQL: the refund_wait mark aged 1 h 2 min) the payout is "returned" with the whole net amount, once',
         p2.status === 'returned' && p2.returned_pence === p2.net_pence && l2.filter((y) => y.kind === 'payout_returned').length === 1 && sum(l2) === 0 && balanced(await journal(x.id)), { run: r2, status: p2.status, returned: p2.returned_pence, ledger: lf(l2) });

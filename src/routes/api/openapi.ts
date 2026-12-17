@@ -308,7 +308,7 @@ export function registerV1OpenApiRoutes(): void {
     responses: { 200: { description: 'UTF-8 CSV stream', contentType: 'text/csv' } },
   });
   reg('get', '/api/v1/console/projects/:id/ledger', 'Project ledger entries and totals', 'Earnings', 'session', { query: PaginationQuery });
-  reg('put', '/api/v1/console/payout-profile', 'Update creator payout tax and entity profile', 'Earnings');
+  reg('put', '/api/v1/console/payout-profile', 'Update creator payout and tax profile', 'Earnings');
   reg('get', '/api/v1/console/identity', 'Get creator identity verification status', 'Earnings');
   reg('post', '/api/v1/console/identity', 'Start creator identity verification session', 'Earnings');
   reg('get', '/api/v1/console/payout-requirements', 'Get dynamic payout bank account form fields', 'Earnings');

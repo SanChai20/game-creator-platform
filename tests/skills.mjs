@@ -253,7 +253,7 @@ test('a skill price stays within the platform range, and cannot be set before a 
   assert.equal(project(env).skill_price_cents, 999);
   const item = await storeItem(env, 'https://h.test', { id: 'u_buyer', role: 'user' }, 'bloom', false);
   assert.equal(item.buy.for_sale, true, 'paid skill is for_sale without payout profile');
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, sanctions_status, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'US', 'W-9', 'USD', 'blocked', 0, 0)");
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, sanctions_status, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'US', 'W-9', 'USD', 'blocked', 0, 0)");
   await assert.rejects(setSkillPrice(env, S, project(env), 1200, 'c'), (e) => e.code === 'seller_barred');
   const blocked = await storeItem(env, 'https://h.test', { id: 'u_buyer', role: 'user' }, 'bloom', false);
   assert.equal(blocked.buy.for_sale, false, 'confirmed sanctions stops skill sales');

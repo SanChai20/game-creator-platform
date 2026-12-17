@@ -714,7 +714,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
           )}
           {canMonetize && s.paid_games_enabled && !acc && !user?.seller_ready && (
             <Notice tone="info" actions={<Button size="sm" to="/console/earnings">{t('Add payout details', '填写打款资料')}</Button>}>
-              {t('You can set a price and sell right away. Your earnings accumulate under Sales; add your payout details, tax form, identity check and payout account when you are ready to withdraw.', '你可以立即定价并出售。你的收益会累积在“销售”页；准备提现时再填写收款资料、完成税表与身份核验并绑定收款账户即可。')}
+              {t('You can set a price and sell right away. HearthCade is for individual creators only; your earnings accumulate under Sales, and you add your personal payout details, tax form, identity check and personal payout account when you are ready to withdraw.', '你可以立即定价并出售。HearthCade 仅面向个人创作者；你的收益会累积在“销售”页，准备提现时再填写个人打款资料、完成税表与身份核验并绑定本人个人收款账户即可。')}
             </Notice>
           )}
           <div className="ap-split even">

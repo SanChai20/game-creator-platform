@@ -466,7 +466,7 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
   h.addUser('u_buyer1');
   h.addUser('u_buyer2');
   h.addUser('u_friend');
-  h.q("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_creator', 'Creator', 'individual', 'GB', 'W-8BEN', 'tf_1', 'GBP', 0, 0)");
+  h.q("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_creator', 'Creator', 'GB', 'W-8BEN', 'tf_1', 'GBP', 0, 0)");
   h.addGame('g_paid', 'u_creator', { slug: 'paid-hit', title: 'Paid Hit', price_cents: 1000, status: 'live' });
   h.addGame('g_comm', 'u_creator', { slug: 'comm-hit', title: 'Comm Hit', price_cents: 1000, status: 'live' });
 

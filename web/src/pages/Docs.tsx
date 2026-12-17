@@ -54,7 +54,16 @@ export function Docs() {
 
       <article className="ap-doc">
         <h1>{t('Make a game here', '在这里发布游戏')}</h1>
-        <p>{t('Everything you need to go from a connected agent to a live web game.', '从连接智能体到网页游戏上线，你需要知道的一切。')}</p>
+        <p>{t('A lightweight web game publishing platform for individual creators — turn ideas into playable games fast, verify every build in a real browser, and iterate without heavyweight pipelines or review queues.', '面向个人创作者的轻量级网页游戏发布平台——让想法快速变成可玩游戏，每个版本经真实浏览器自动验证，告别重度流程与审核排队。')}</p>
+
+        <div className="ap-panel">
+          <header><h3>{t('Why HearthCade', '为什么选择 HearthCade')}</h3></header>
+          <Ticks items={[
+            t('Idea to playable in minutes: work in the Workbench, connect Claude, ChatGPT or Cursor, or upload a web export with the CLI.', '想法几分钟变可玩：在工作台协作、连接你常用的 AI 智能体，或通过命令行上传引擎网页导出包。'),
+            t('Built for rapid iteration: separate preview and live links, automated real-browser verification, instant rollback, and zero human review queues.', '为快速迭代而生：独立预览与正式链接、真实浏览器自动验证、秒级回滚，无需人工审核排队。'),
+            t('Lightweight for individual creators: cloud hosting, saves, leaderboards, multiplayer and six-language listings are built in. Solo or collaborating with other individuals on a project — company and business accounts are not supported.', '专为个人创作者轻装上阵：托管、云存档、排行榜、多人房间与六国语言商店页开箱即用。支持单人或邀请协作成员，不支持企业或公司账户。'),
+          ]} />
+        </div>
 
         <section id="connect" className="hc-col gap-4">
           <h2>{t('Connect your agent', '连接你的智能体')}</h2>
@@ -225,7 +234,7 @@ export function Docs() {
                 [t('Display and devices', '显示与设备'), t('Fullscreen inside the frame and on iPhone, orientation lock, touch detection and declared requirements.', '框架内及 iPhone 上的全屏、屏幕方向锁定、触屏检测与声明的兼容性要求。'), 'GCP.fullscreen() · GCP.display · compatibility'],
                 [t('Verification', '验证'), t('A real browser plays every preview, and can run your own play-through and a two-player check.', '真实浏览器会试玩每个预览，并可运行你自己的通关脚本和双人检查。'), 'GCP.test.onPlaythrough · GCP.test.onTwoPlayers'],
                 ...(s.preview_bots_enabled !== false ? [[t('Test bots', '测试机器人'), t('Bot players join your preview over the real network path, as friends you can invite too. Every online game ships a server/bot.js: the platform does the connecting, matchmaking and invites, your game does its own logic.', '机器人玩家通过真实的网络路径加入你的预览，也能作为好友被你邀请。每款联网游戏都要附带 server/bot.js：连接、匹配与邀请由平台负责，游戏自身的逻辑由你的游戏负责。'), 'preview_bots · server/bot.js'] as [string, string, string]] : []),
-                [t('Selling', '销售'), t('One-time prices, limited-time sales and free trials, with checkout run by the platform. Players buy from the platform and you earn a share of each sale, withdrawn to your own payout account. The game itself never takes payments.', '一次性定价、限时特价与免费试玩，结账流程由平台运行。玩家向平台购买，你从每笔销售中获得分成，可提现到你本人的收款账户。游戏本身从不收款。'), 'update_project'],
+                [t('Selling', '销售'), t('One-time prices, limited-time sales and free trials, with checkout run by the platform. HearthCade is for individual creators only: free games need no payout or tax setup, and for paid games players buy from the platform and you withdraw your share of each sale to your own personal payout account. The game itself never takes payments.', '一次性定价、限时特价与免费试玩，结账流程由平台运行。HearthCade 仅面向个人创作者：免费游戏无需填写收款或税务资料；付费游戏由玩家向平台购买，你从每笔销售中获得分成并提现到本人名下的个人收款账户。游戏本身从不收款。'), 'update_project'],
                 [t('Achievements', '成就'), t('Declare achievements in gcp.json and unlock them from the game, or let a player stat reach a goal. Players see them on the game page with how rare each one is.', '在 gcp.json 中声明成就，由游戏解锁，或在玩家统计达到目标时自动解锁。玩家可在游戏页面看到成就及其稀有度。'), 'GCP.achievements'],
                 [t('Analytics', '数据分析'), t('Players online, sessions, play time, devices, browsers, sales and the errors real players hit.', '在线玩家、游玩次数、时长、设备、浏览器、销量以及真实玩家遇到的错误。'), 'get_stats'],
               ] as [string, string, string][]).map(([title, text, reach]) => (
@@ -261,7 +270,7 @@ export function Docs() {
             releaseTerms(s),
             t('Game jam entries must be free games while the jam is open and during voting; once voting ends, you may set a price with a creator license.', '游戏创作节参赛作品在活动开放和投票期间必须是免费游戏；投票结束后，拥有创作者许可即可为其定价。'),
             ...(s.paid_games_enabled ? [
-              t('Publish free, or with a creator license set a price and sell right away. Players buy from the platform, your earnings accumulate under Sales, and you add your payout details, tax form, identity check and payout account when you are ready to withdraw.', '可以免费发布，也可凭创作者许可立即定价并出售。玩家向平台购买，收益会累积在“销售”页；准备提现时，再填写收款资料、完成税表与身份核验并绑定收款账户即可。'),
+              t('Publish free, or with a creator license set a price and sell right away — HearthCade is strictly for individual natural-person creators (solo or collaborating on a project), never companies or businesses. Players buy from the platform, your earnings accumulate under Sales, and you add your personal payout details, tax form, identity check and personal payout account when you are ready to withdraw.', '可以免费发布，也可凭创作者许可立即定价并出售。HearthCade 仅面向个人自然人创作者（可单人或邀请协作成员），不支持企业或公司账户。玩家向平台购买，你的收益会累积在“销售”页；准备提现时，再填写本人个人打款资料、完成税表与身份核验并绑定本人个人收款账户即可。'),
               gameCommission(s),
               ...(s.sales_enabled ? [t('Run a limited-time sale for up to {days} days, at least {pct}% off. The store shows the regular price struck through.', '可举办最长 {days} 天、至少 {pct}% 折扣的限时特价。商店会显示被划掉的原价。', { days: Number(s.sale_max_days ?? 30), pct: Number(s.sale_min_percent_off ?? 10) })] : []),
               ...(Number(s.refund_window_hours ?? 24) > 0 ? [t('Buyers can refund a game themselves within {hours} hours if they played it for less than {minutes} minutes. A refund takes back your share of that sale.', '买家在 {hours} 小时内且游玩不足 {minutes} 分钟时，可自行为游戏退款。退款会扣回你在该笔销售中的分成。', { hours: Number(s.refund_window_hours ?? 24), minutes: Number(s.refund_max_play_minutes ?? 15) })] : []),
@@ -276,7 +285,7 @@ export function Docs() {
             t('One game is one project with one team. The owner (who created it) and admins the owner names may do everything; every other member has none, read only or edit in each area: development, store and community, buyer messages, data, pricing and promotions, finance. Two switches add merging into main and publishing. Read only never changes anything.', '一个游戏就是一个项目、一个团队。所有者（创建项目的人）和所有者任命的管理员可以做所有事；其他成员在每个功能区是“无 / 只读 / 可改”之一：开发、商店与社区、买家留言、数据、定价与促销、财务。另有“可合并到 main”和“可发布上线”两个开关。只读在任何功能区都不能改任何东西。'),
             t('Inviting team members requires a creator license on the project owner\'s account. Invite people who already have an account, by the email they sign in with. The Developer, Operations, Support and Data only buttons only fill the grid in; nothing is saved as a role. Members need no creator license, and the project stays in their project list once they join.', '邀请团队成员需要项目所有者账户拥有创作者许可。填写对方登录所用的邮箱即可邀请已有账户的人。“开发、运营、客服、只看数据”几个按钮只是帮忙勾选权限，不保存为角色。成员不需要创作者许可，加入后项目会一直留在他的项目列表里。'),
             t('Only the owner names admins, gives finance edit, confirms payout or tax changes, signs tax forms and deletes the project. Projects are never transferred.', '只有所有者能任命管理员、给出财务“可改”、确认收款或税务改动、签署税表、删除项目。项目不支持转让。'),
-            t('The owner is always the payee: the platform never pays members. A member\'s change to the payout account or tax details takes effect only after the owner confirms it. Each project keeps its own ledger beside the owner\'s total, and a project\'s finance member sees only that project.', '收款人永远是所有者，平台不向成员付款。成员修改收款账户或税务资料，要所有者确认后才生效。每个项目有独立账目，所有者另有总余额；一个项目的财务成员只能看到这个项目。'),
+            t('All accounts on HearthCade are individual natural persons (company and business accounts are not supported). The individual project owner is always the payee and withdraws to a personal payout account in their own legal name: the platform never pays members. A member\'s change to the payout account or tax details takes effect only after the owner confirms it. Each project keeps its own ledger beside the owner\'s total, and a project\'s finance member sees only that project.', 'HearthCade 上的所有账户均为个人自然人账户（不支持企业或公司账户）。收款人永远是个人项目所有者本人，仅支持提现到本人法定姓名下的个人收款账户，平台从不向成员付款。成员修改收款账户或税务资料，要所有者确认后才生效。每个项目有独立账目，所有者另有总余额；一个项目的财务成员只能看到这个项目。'),
             t('The owner, admins, and members with both buyer messages edit and finance edit refund directly; anyone else with buyer messages edit asks for a refund.', '所有者、管理员，以及同时有买家留言和财务“可改”权限的成员可以直接退款；其他有买家留言“可改”的成员只能提交退款申请。'),
             t('Every signed-in account can use the workbench for their own free games and any projects they are invited to. The creator assistant is for licensed creators.', '每个已登录账户都可以在工作台开发自己的免费游戏以及受邀参与的项目。创作助手仅限持有创作者许可的用户使用。'),
           ]} />

@@ -252,7 +252,7 @@ test('phase 1 fixtures: a pre-approved test creator only against the Wise sandbo
 });
 
 test('phase 2: payee details need the agreement; checks are recorded by review; changing the payee needs a new check', async () => {
-  const env = world(), ok = { legal_name: 'Maker Person', entity: 'individual', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true };
+  const env = world(), ok = { legal_name: 'Maker Person', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true };
   await assert.rejects(P.setProfile(env, 'u_maker', ok), (e) => e.code === 'agreement_required');
   await assert.rejects(P.setProfile(env, 'u_maker', { ...ok, tax_form: 'W-9', accept: true }), /W-8BEN/);
   await assert.rejects(P.setProfile(env, 'u_maker', { ...ok, country: 'IR', accept: true }), (e) => e.code === 'payout_country');
@@ -265,7 +265,7 @@ test('phase 2: payee details need the agreement; checks are recorded by review; 
   assert.equal((await P.payoutGate(env, S, { ...p, verification_status: 'passed', tax_status: 'approved', tax_expires_at: null, eligibility_source: 'review', tier2_status: 'approved' }))?.reason, 'payout_review_pending', 'an undated W-8 waits');
   env.DB.sql.prepare("UPDATE payout_profiles SET tax_signed_at = ?, tax_expires_at = ? WHERE user_id = 'u_maker'").run(Date.now() - 86400000, Date.now() + 365 * 86400000);
   await assert.rejects(P.reviewProfile(env, 'admin', 'u_maker', { identity: 'approved', tax: 'approved' }), (e) => e.code === 'identity_check_required');
-  env.DB.sql.exec("INSERT INTO identity_checks (session_id, user_id, status, identity_ref, payee, created_at, updated_at, decided_at) VALUES ('sid_p2', 'u_maker', 'approved', 'idv:p2test', 'individual|GB|Maker Person', 1, 1, 1)");
+  env.DB.sql.exec("INSERT INTO identity_checks (session_id, user_id, status, identity_ref, payee, created_at, updated_at, decided_at) VALUES ('sid_p2', 'u_maker', 'approved', 'idv:p2test', 'GB|Maker Person', 1, 1, 1)");
   env.DB.sql.exec("UPDATE payout_profiles SET identity_status = 'approved', tier2_status = 'approved', tier2_ref = 'idv:p2test', tier2_at = 1 WHERE user_id = 'u_maker'");
   await P.reviewProfile(env, 'admin', 'u_maker', { identity: 'approved', tax: 'approved' });
   p = await P.profileOf(env, 'u_maker');
@@ -741,7 +741,7 @@ test('W-8BEN Chapter 3 30% default prize withholding vs treaty rate vs W-9, plus
   assert.equal(P.withholdingFor({ tax_form: 'W-8BEN', tin_match: 'unchecked', tax_treaty: null }, 20000, S, 'prize'), 6000, '30% default Chapter 3 withholding for non-US prize');
   assert.equal(P.withholdingFor({ tax_form: 'W-8BEN', tin_match: 'unchecked', tax_treaty: 'US-UK Royalty 0%' }, 20000, S, 'prize'), 6000, 'generic royalty treaty string does not zero prize withholding');
   assert.equal(P.withholdingFor({ tax_form: 'W-8BEN', tin_match: 'unchecked', tax_treaty: 'US-UK Art 22; prize:0%' }, 20000, S, 'prize'), 0, 'verified 0% prize treaty rate applied');
-  assert.equal(P.withholdingFor({ tax_form: 'W-8BEN-E', tin_match: 'unchecked', tax_treaty: '{"prize_percent":15}' }, 20000, S, 'prize'), 3000, 'verified 15% JSON prize treaty rate applied');
+  assert.equal(P.withholdingFor({ tax_form: 'W-8BEN', tin_match: 'unchecked', tax_treaty: '{"prize_percent":15}' }, 20000, S, 'prize'), 3000, 'verified 15% JSON prize treaty rate applied');
   assert.equal(P.withholdingFor({ tax_form: 'W-9', tin_match: 'matched' }, 20000, S, 'prize'), 0);
   assert.equal(P.withholdingFor({ tax_form: 'W-9', tin_match: 'mismatch' }, 20000, S, 'prize'), 4800, '24% US backup withholding preserved');
 

@@ -56,7 +56,14 @@ both check it, and the creator assistant reads the guide.
 - One game = one project = one team. No built-in roles: the owner, admins the owner names, and members with none / read
   only / edit per area (dev, store, buyers, data, pricing, finance) plus the merge and publish switches. Invite presets
   (Developer, Operations, Support, Data only) only pre-fill the grid; never store them as roles.
-- Members are never the payee: the platform pays only the owner (or the owner's company).
+- Individual-only platform (owner decision, 2026-12-16): the entire platform—including accounts, creator licenses, free
+  games, paid games, monetisation, payouts and tax reporting (W-9 / W-8BEN only; no W-8BEN-E)—is strictly for
+  individual natural-person users using personal payout accounts (business, corporate and third-party accounts are not
+  accepted). Companies, enterprises, businesses and other organisations are not supported at all. Individual creators
+  may still collaborate together on a project as invited team members, with the individual project owner remaining the
+  sole payee.
+- Members are never the payee: the platform pays only the individual project owner to a personal payout account in their
+  own legal name.
 - A member's change to the payout account or tax details takes effect only after the owner confirms it.
   (`src/payout-delegation.ts`: prepared with two-step sign-in, confirmed by the owner with two-step verification; bank
   details only ever go to the payout partner.)

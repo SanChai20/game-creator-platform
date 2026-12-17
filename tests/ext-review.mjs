@@ -410,7 +410,7 @@ test('selling needs no payout profile, tax form or identity check; suspended acc
   // no payout profile at all: an active creator can price and sell right away
   await E.requireSeller(env, 'u_maker');
   // payout profile with no tax form, rejected tax/eligibility, pending/rejected KYC, or sanctions under review: still sells (withdrawals are gated separately)
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 1, 1)");
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'GB', 'W-8BEN', 'GBP', 1, 1)");
   await E.requireSeller(env, 'u_maker');
   env.DB.sql.exec("UPDATE payout_profiles SET tax_status = 'rejected', eligibility = 'rejected', tier2_status = 'rejected', sanctions_status = 'review'");
   await E.requireSeller(env, 'u_maker');

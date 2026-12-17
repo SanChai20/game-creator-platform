@@ -1,7 +1,7 @@
 {
   "name": "HearthCade",
   "short_name": "HearthCade",
-  "description": "Play, buy and publish web games made with AI agents.",
+  "description": "Instant web games by indie creators — click and play in any browser, with nothing to install.",
   "id": "/",
   "start_url": "/",
   "scope": "/",

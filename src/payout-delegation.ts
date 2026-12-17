@@ -2,7 +2,7 @@
 // always the payee, and a change a member with finance edit (or an admin) prepares takes effect only when the owner
 // confirms it with two-step verification. Only the owner withdraws.
 //
-// Payee details (legal name, individual or company, country of tax residence, tax form type, currency) are checked by
+// Payee details (legal name, country of tax residence, tax form type, currency) are checked by
 // the same rules as the owner's own form (checkProfile) and kept until the owner confirms; confirming is the owner's own
 // declaration that they are true and their acceptance of the agreement, exactly as on their own form (setProfile).
 // A payout account goes straight to the payout partner, as on the owner's own form: the recipient is created in the
@@ -32,7 +32,7 @@ async function changeable(env: Env, ownerId: string) {
   if (p?.payout_locked_at) throw new AppError(403, 'Your payout details are locked because you told us recent changes were not you. Contact support to unlock them.', 'payout_details_locked');
 }
 
-const fields = (f: ProfileFields) => `${f.entity === 'company' ? 'company' : 'individual'} ${f.legal_name}, ${f.country}, paid in ${f.currency}, tax form ${f.tax_form}`;
+const fields = (f: ProfileFields) => `${f.legal_name}, ${f.country}, paid in ${f.currency}, tax form ${f.tax_form}`;
 
 async function insert(env: Env, c: Omit<Change, 'id' | 'status' | 'created_at' | 'expires_at' | 'decided_at' | 'decided_by' | 'note'>, api?: WiseApi): Promise<Change> {
   const t = now(), id = 'pc_' + rid();
@@ -139,7 +139,7 @@ async function settleApplying(env: Env, ownerId: string, api?: WiseApi) {
 async function appliedNow(env: Env, ownerId: string, c: Change): Promise<boolean> {
   const p = await profileOf(env, ownerId) as Record<string, unknown> | null, pl = JSON.parse(c.payload);
   return !!p && (c.kind === 'account' ? p.wise_recipient_id === pl.r?.id
-    : ['legal_name', 'entity', 'country', 'tax_form', 'currency'].every((k) => String(p[k] ?? '') === String(pl[k] ?? '')));
+    : ['legal_name', 'country', 'tax_form', 'currency'].every((k) => String(p[k] ?? '') === String(pl[k] ?? '')));
 }
 
 /** Pending changes that can no longer be confirmed are closed: lapsed, preparer without finance edit, project gone. */
@@ -164,7 +164,7 @@ const shown = async (env: Env, rows: Change[]) => {
     ]);
     const pl = JSON.parse(c.payload);
     // what changes, for the page to show in the reader's language: never the recipient's own data beyond the masked account
-    const detail = c.kind === 'profile' ? { legal_name: pl.legal_name, entity: pl.entity, country: pl.country, currency: pl.currency, tax_form: pl.tax_form }
+    const detail = c.kind === 'profile' ? { legal_name: pl.legal_name, country: pl.country, currency: pl.currency, tax_form: pl.tax_form }
       : { type: String(pl.type || '').replace(/_/g, ' '), last4: pl.last4 || null, holder: pl.holder, currency: pl.currency };
     out.push({ id: c.id, kind: c.kind, summary: c.summary, detail, status: c.status, by: u?.name || '', project_id: c.project_id, project: p?.title || '', created_at: c.created_at, expires_at: c.expires_at, decided_at: c.decided_at, note: c.note });
   }
@@ -200,7 +200,12 @@ export async function decideChange(env: Env, s: Pick<Settings, 'payout_recipient
     if (!clientErr && await appliedNow(env, ownerId, c).catch(() => false)) { await end(env, c, 'confirmed', ownerId, null, 'applying'); return { status: 'confirmed' }; }
     const code = (e as AppError).code;
     // a change that can never apply now is closed; one the owner can fix (their declarations) waits again
-    if (code === 'payout_change_stale' || code === 'settlement_account_locked' || code === 'payout_details_locked' || code === 'payout_country' || code === 'payout_currency_closed') await close(env, c, 'void', null, (e as Error).message, api, 'applying');
+    if (
+      code === 'payout_change_stale' || code === 'settlement_account_locked' || code === 'payout_details_locked'
+      || code === 'payout_country' || code === 'payout_currency_closed'
+      || code === 'personal_account_only' || code === 'payout_route_unsupported'
+      || code === 'tax_form' || code === 'payout_profile_required'
+    ) await close(env, c, 'void', null, (e as Error).message, api, 'applying');
     else await env.DB.prepare("UPDATE payout_changes SET status = 'pending', decided_at = NULL, decided_by = NULL WHERE id = ? AND status = 'applying'").bind(c.id).run();
     throw e;
   }
@@ -223,7 +228,7 @@ export async function memberPayoutView(env: Env, ownerId: string, projectId: str
   const changes = (await env.DB.prepare('SELECT * FROM payout_changes WHERE owner_id = ? AND project_id = ? ORDER BY created_at DESC LIMIT 10').bind(ownerId, projectId).all<Change>()).results;
   return {
     status,
-    profile: p ? { legal_name: p.legal_name, entity: p.entity, country: p.country, currency: p.currency, tax_form: p.tax_form, account: p.recipient_summary, holder: p.recipient_holder } : null,
+    profile: p ? { legal_name: p.legal_name, country: p.country, currency: p.currency, tax_form: p.tax_form, account: p.recipient_summary, holder: p.recipient_holder } : null,
     changes: await shown(env, changes),
   };
 }

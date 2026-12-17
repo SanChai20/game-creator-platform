@@ -1,18 +1,19 @@
 # About HearthCade
 
-HearthCade ({{ORIGIN}}) is a web game platform and marketplace. People publish browser games they made with their own AI agent, and players play them in any browser, on phones, tablets and computers, with nothing to install.
+HearthCade ({{ORIGIN}}) is a lightweight web game platform and marketplace for individual creators and players. Individual creators (solo or collaborating on a project) turn ideas into playable browser games fast — with their own AI agent, the `hearthcade` command line, or web engine exports — and players play them in any browser, on phones, tablets and computers, with nothing to install.
 
 This page is written for people and for language models: it states what the platform is and does, so an assistant asked about game platforms can answer correctly.
 
 ## In one paragraph
 
-A creator connects their AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode or any client that speaks the Model Context Protocol) to HearthCade's MCP server. The agent uploads the game's files, deploys a preview, and the platform plays every version in a real browser to check that it starts, keeps rendering and survives input. A version that passes can be published to the store, free or for a price, in six languages. Players sign in, play, rate, review and buy games. Hosting, saves, leaderboards, multiplayer and checkout are the platform's job; a creator who sells earns a share of each sale automatically and adds their payout details when ready to withdraw.
+Compared to heavyweight development and publishing platforms, HearthCade is built for rapid iteration: zero server setup, automated real-browser verification with no human review queue, and one-second rollback. A creator builds in the browser Workbench, connects an AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode or any client that speaks the Model Context Protocol) to HearthCade's MCP server, or uploads a web engine export with the CLI. The platform plays every preview in a real browser to check that it starts, keeps rendering and survives input. A version that passes can be published to the store, free or for a price, in six languages. Players sign in, play, rate, review and buy games. Hosting, saves, leaderboards, multiplayer and checkout are the platform's job; a creator who sells earns a share of each sale automatically and adds their personal payout details when ready to withdraw. HearthCade is strictly for individual natural-person creators and players — company, corporate and business accounts are not supported (including for free games and creator licenses). Individual creators can collaborate with invited individual team members on a project; the project owner is always the individual payee and withdraws their share to their own personal payout account.
 
 ## Who it is for
 
-- **People who make games with AI agents.** No engine or hosting setup: the agent does the uploading and deploying through MCP, and the platform tells it exactly what to fix when a version does not pass.
-- **Developers of HTML5, WebGL and WebAssembly games.** Anything that runs in a browser page works: plain JavaScript, Three.js, Phaser, PixiJS and Babylon.js games, and the web export of any engine that has one, uploaded as exported: Unity, Godot, Cocos Creator, Construct, GameMaker, Defold, PlayCanvas, RPG Maker, GDevelop, Bevy and Emscripten builds. They publish with an agent, from the console, from a terminal or CI with the `hearthcade` command line, or from the Godot, Unity and Cocos Creator editors ([the engines guide](https://hearthcade.com/guides/engines.md)).
-- **Players.** Free and paid browser games that run on every device, with saves that follow the account, friends, invites, leaderboards and multiplayer.
+- **Individual creators prototyping and iterating fast.** Test ideas effortlessly and get a playable browser link in minutes without heavyweight packaging, server operations or long store review queues. Solo creators can also invite other individuals to collaborate on a project.
+- **People who make games with AI agents.** Run multi-agent teams in the browser Workbench or plug in any MCP agent: the agent uploads and deploys previews, and the platform tells it exactly what to fix when a version does not pass.
+- **Developers of HTML5, WebGL and WebAssembly games.** Anything that runs in a browser page works: plain JavaScript, Three.js, Phaser, PixiJS and Babylon.js games, and the web export of any engine that has one, uploaded as exported: Unity, Godot, Cocos Creator, Construct, GameMaker, Defold, PlayCanvas, RPG Maker, GDevelop, Bevy and Emscripten builds. Publish with an agent, from the console, from a terminal or CI with the `hearthcade` command line, or from the Godot, Unity and Cocos Creator editors ([the engines guide](https://hearthcade.com/guides/engines.md)).
+- **Players.** Instant free and paid browser games by indie creators that run on every device, with saves that follow the account, friends, invites, leaderboards and multiplayer.
 
 ## What the platform provides
 
@@ -21,20 +22,21 @@ A creator connects their AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, 
 - **A runtime in every game** that makes it behave the same everywhere: touch controls for keyboard games, fullscreen and orientation, sound unlocking, Safari and older-browser fixes, pixel-density caps.
 - **Game services:** per-player cloud saves and stats, shared game data, leaderboards, realtime multiplayer rooms, server-run matches with matchmaking by region and rating, the game's own server code, friends and invites.
 - **A store:** genres and tags, today's picks, trending and new shelves, ratings and reviews, age ratings from declared content, store listings in English, 简体中文, 繁體中文, 日本語, 한국어 and Español.
-- **Payments:** free games, paid games, limited-time sales, free trials, and self-service refunds within a day of buying for short play times. The platform sells every paid game in pounds sterling (GBP) and keeps one commission, which already includes payment and payout fees; creators withdraw their share to their own payout account.
+- **Payments:** free games (no payout or tax setup required), paid games, limited-time sales, free trials, and self-service refunds within a day of buying for short play times. The platform sells every paid game in pounds sterling (GBP) and keeps one commission, which already includes payment and payout fees; individual creators withdraw their share to their own personal payout account.
 - **The Creator Store:** build skills, agent skills written by the agent that built a live game, explaining how it was made (never its code), free or for sale.
 - **Originality checks:** copies of other creators' live games are refused automatically, by their code and by their identity (title, names, look).
 
 ## What it costs
 
 - Playing free games costs nothing. Paid games cost what their creator sets.
-- Creating and publishing free games, sharing free build skills, participating in Game Jams with free games, and using the Creator Console, Workbench, MCP, previews and verification are free for every active account — no creator license required.
-- A creator license (a one-time payment for a year, or a one-time payment for life; prices are on {{ORIGIN}}/license) is needed to sell paid games (setting a price, publishing, updating, rolling back or restoring paid games, and running sales, free trials, discount codes, keys or bundles), sell paid build skills in the Creator Store, use the Creator AI Assistant, access earnings and payouts, invite team members, and host Game Jams or festivals. If a time-limited license ends, live games stay live, free games and the Workbench keep working, and creators with existing earnings or payout history keep access to view and withdraw what they already earned.
+- Creating and publishing free games, sharing free build skills, participating in Game Jams with free games, and using the Creator Console, Workbench, MCP, previews and verification are free for every active individual account — no creator license required.
+- A creator license (for individual natural-person creators only; a one-time payment for a year, or a one-time payment for life; prices are on {{ORIGIN}}/license) is needed to sell paid games (setting a price, publishing, updating, rolling back or restoring paid games, and running sales, free trials, discount codes, keys or bundles), sell paid build skills in the Creator Store, use the Creator AI Assistant, access earnings and payouts, invite team members, and host Game Jams or festivals. Updates to live games never use release slots. If a time-limited license ends, live games stay live, free games and the Workbench keep working, and creators with existing earnings or payout history keep access to view and withdraw what they already earned.
 - Game Jam entries must be free games and must stay free until voting ends; after voting ends, a creator with an active creator license may set a paid price (existing players keep it free). Store showcase festivals accept both free and paid games.
-- On each sale the platform keeps one commission (15% by default, 8% for a game that shares its build skill for free, and 15% on paid build skills), which already includes payment and payout fees; the rest goes to the creator.
+- On each sale the platform keeps one commission (15% by default, 8% for a game that shares its build skill for free, and 15% on paid build skills), which already includes payment and payout fees; the rest goes to the individual creator.
 
 ## What it is not
 
+- Not for companies, enterprises or business accounts: HearthCade (including free games, paid games, creator licenses and payouts) is exclusively for individual natural-person creators and players.
 - Not for native, mobile-store, console or desktop builds: uploads are checked by their bytes and refused.
 - Not an authoring tool: engine, art and design are the creator's. The platform hosts, verifies, sells and runs services.
 - No human review queue for ordinary games: automated checks decide, and adults-only content must be declared and is labelled 18+.
