@@ -266,7 +266,7 @@ export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean
       all_payout_currencies: PAYOUT_CURRENCIES,
       open_payout_currencies: openCurrencies,
       payout_countries_raw: s.payout_countries || '',
-      recommended_tax_form: pv.profile ? taxFormFor(pv.profile.country, pv.profile.entity) : null,
+      recommended_tax_form: pv.profile ? taxFormFor(pv.profile.country) : null,
       country_open: pv.profile ? isPayoutCountryOpen(s.payout_countries, pv.profile.country, alipayEnabled) : true,
     },
     withdrawal_eligibility: {

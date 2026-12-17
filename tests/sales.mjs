@@ -37,7 +37,7 @@ function world(price = 1000) {
   // the creator holds an active creator license so they can set prices and run sales (src/license.ts, src/earnings.ts)
   DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, creator, creator_plan, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 1, 'lifetime', 0), ('u_buyer', 'b@x.test', 'Buyer', '', 'user', 'active', 0, NULL, 0)").run();
   // payments v5: a creator can set a price once they have given their payout details
-  DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker Person', 'individual', 'GB', 'W-8BEN', 'tf_1', 'GBP', 0, 0)").run();
+  DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker Person', 'GB', 'W-8BEN', 'tf_1', 'GBP', 0, 0)").run();
   DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'Game', 'live', ?, 0, 0)").run(price);
   return { DB };
 }
@@ -125,7 +125,7 @@ test('the regular price is fixed during a sale, and raising it delays the next s
   h.DB.sql.prepare("DELETE FROM payout_profiles WHERE user_id = 'u_maker'").run();
   await updateProjectMeta(h, row(h), { price_cents: 1200 });
   assert.equal(row(h).price_cents, 1200);
-  h.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, sanctions_status, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 'blocked', 0, 0)");
+  h.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, sanctions_status, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'GB', 'W-8BEN', 'GBP', 'blocked', 0, 0)");
   await assert.rejects(updateProjectMeta(h, row(h), { price_cents: 1500 }), (e) => e.code === 'seller_barred');
   await updateProjectMeta(h, row(h), { price_cents: 1200 });
   await updateProjectMeta(h, row(h), { price_cents: 0 });

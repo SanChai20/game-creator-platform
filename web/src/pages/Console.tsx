@@ -246,9 +246,13 @@ function OwnerConsole() {
 
         {proj.data && !proj.stale && totalOwned === 0 && (
           <div className="ap-panel" style={{ gap: 16 }}>
-            <h3>{t('No games yet', '还没有游戏')}</h3>
-            <p>{t('Games are made by your agent, not in this console. Connect it, then ask for a game. The platform hosts web games only: games that run in a browser page, not native, mobile, console or desktop builds.', '游戏由你的智能体创作，而不是在控制台里手动创建。先连接智能体，再让它为你做一款游戏。平台仅托管网页游戏，即在浏览器页面中运行的游戏，不接受原生、移动端、主机或桌面端构建。')}</p>
-            <div><Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Workbench', '打开工作台')}</Button></div>
+            <h3>{t('Turn your first idea into a playable game', '把第一个想法做成可玩游戏')}</h3>
+            <p>{t('HearthCade is built for fast iteration: open the Workbench or connect your agent below, describe a game idea, test the verified browser preview, and refine it version by version — or upload a web export with the CLI.', 'HearthCade 专为快速迭代而设计：打开工作台或在下方连接你的智能体，描述想法即可生成可试玩的浏览器预览，并逐版打磨上线；也可以通过命令行上传网页导出包。')}</p>
+            <div className="hc-row wrap" style={{ gap: 10 }}>
+              <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Workbench', '打开工作台')}</Button>
+              <Button to="/docs">{t('Read the docs', '阅读文档')}</Button>
+            </div>
+            <p className="hc-small hc-mute">{t('Web games only: every build runs directly in a browser page (no native, mobile-store, console or desktop installers).', '仅支持网页游戏：在浏览器页面中直接运行（不接受原生、移动端安装包、主机或桌面端构建）。')}</p>
           </div>
         )}
       </section>

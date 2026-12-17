@@ -162,7 +162,7 @@ test('(a) licensed creator with NO payout profile and NO tax form can price game
   assert.equal(bal.available, 850 + 425);
 
   // Rejected tax / eligibility / KYC or sanctions under review still do NOT stop selling
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, eligibility, tax_status, identity_status, tier2_status, sanctions_status, submitted_at, updated_at) VALUES ('u_maker', 'Jane Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 'rejected', 'rejected', 'rejected', 'rejected', 'review', 1, 1)");
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, eligibility, tax_status, identity_status, tier2_status, sanctions_status, submitted_at, updated_at) VALUES ('u_maker', 'Jane Maker', 'GB', 'W-8BEN', 'GBP', 'rejected', 'rejected', 'rejected', 'rejected', 'review', 1, 1)");
   await E.requireSeller(env, 'u_maker');
   await updateProjectMeta(env, project(env), { price_cents: 1200 });
   const sk2 = await storeItem(env, 'https://h.test', null, 'lantern', false);
@@ -177,7 +177,7 @@ test('(b) hard stops still block pricing, release gate, and sales: confirmed san
   await setSkillPrice(env, S, project(env), 500, 'console');
 
   // 1. Confirmed sanctions (sanctions_status = 'blocked')
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, sanctions_status, submitted_at, updated_at) VALUES ('u_maker', 'Jane Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 'blocked', 1, 1)");
+  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, sanctions_status, submitted_at, updated_at) VALUES ('u_maker', 'Jane Maker', 'GB', 'W-8BEN', 'GBP', 'blocked', 1, 1)");
   assert.equal((await E.sellerBlock(env, 'u_maker'))?.code, 'seller_barred');
   await assert.rejects(updateProjectMeta(env, project(env), { price_cents: 1200 }), (e) => e.code === 'seller_barred');
   await assert.rejects(setSkillPrice(env, S, project(env), 600, 'console'), (e) => e.code === 'seller_barred');
@@ -240,7 +240,7 @@ test('(c) 5-step withdrawal pipeline fails closed at every step, authorizePayout
     await assert.rejects(P.requestPayout(env, S, 'u_maker', 10200, wise), (e) => e.code === 'payout_profile_required');
 
     // Step 1: setProfile
-    await P.setProfile(env, 'u_maker', { legal_name: 'Jane Maker', entity: 'individual', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true }, S);
+    await P.setProfile(env, 'u_maker', { legal_name: 'Jane Maker', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true }, S);
     // Before Step 2 (no tax_form_ref): Step 3 (KYC), admin tax approval, Step 4 (bind), Step 5 (withdraw) all fail closed
     await assert.rejects(I.startCheck(env, 'u_maker'), (e) => e.code === 'tax_form_required');
     await assert.rejects(P.reviewProfile(env, 'admin', 'u_maker', { tax: 'approved' }), (e) => e.code === 'tax_form_required');

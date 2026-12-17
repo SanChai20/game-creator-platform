@@ -1,4 +1,5 @@
 import { t } from '../lib';
+import { Ticks } from '../ui';
 import { Skeleton, SkText } from '../ui/skeleton';
 import { ConnectChoice } from './Creators';
 
@@ -46,7 +47,15 @@ export function DocsSkeleton() {
       </nav>
       <article className="ap-doc">
         <h1>{t('Make a game here', '在这里发布游戏')}</h1>
-        <p>{t('Everything you need to go from a connected agent to a live web game.', '从连接智能体到网页游戏上线，你需要知道的一切。')}</p>
+        <p>{t('A lightweight web game publishing platform for individual creators — turn ideas into playable games fast, verify every build in a real browser, and iterate without heavyweight pipelines or review queues.', '面向个人创作者的轻量级网页游戏发布平台——让想法快速变成可玩游戏，每个版本经真实浏览器自动验证，告别重度流程与审核排队。')}</p>
+        <div className="ap-panel">
+          <header><h3>{t('Why HearthCade', '为什么选择 HearthCade')}</h3></header>
+          <Ticks items={[
+            t('Idea to playable in minutes: work in the Workbench, connect Claude, ChatGPT or Cursor, or upload a web export with the CLI.', '想法几分钟变可玩：在工作台协作、连接你常用的 AI 智能体，或通过命令行上传引擎网页导出包。'),
+            t('Built for rapid iteration: separate preview and live links, automated real-browser verification, instant rollback, and zero human review queues.', '为快速迭代而生：独立预览与正式链接、真实浏览器自动验证、秒级回滚，无需人工审核排队。'),
+            t('Lightweight for individual creators: cloud hosting, saves, leaderboards, multiplayer and six-language listings are built in. Solo or collaborating with other individuals on a project — company and business accounts are not supported.', '专为个人创作者轻装上阵：托管、云存档、排行榜、多人房间与六国语言商店页开箱即用。支持单人或邀请协作成员，不支持企业或公司账户。'),
+          ]} />
+        </div>
         <section id="connect" className="hc-col gap-4">
           <h2>{t('Connect your agent', '连接你的智能体')}</h2>
           <p>{t('There are two ways to work with an agent, and we recommend the first. In the HearthCade workbench, your agents run on your computer and you work with them in the console, next to your games. The other way keeps you in the agent you already use: add HearthCade to Claude, ChatGPT, Codex or Cursor and it calls the platform\'s tools from there. Both reach the same tools, games and versions.', '与智能体协作有两种方式，推荐第一种。在 HearthCade 工作台中，智能体在你的电脑上运行，你在控制台里、在你的游戏旁边与它们协作。另一种方式让你留在已经在用的智能体里：把 HearthCade 添加到 Claude、ChatGPT、Codex 或 Cursor，由它在那里调用平台的工具。两种方式使用相同的工具、游戏和版本。')}</p>

@@ -48,7 +48,7 @@ async function linked(cur, country, type, details) {
 }
 const HUF = { legalType: 'PRIVATE', IBAN: 'HU42117730161111101800000000' };
 const EUR = { legalType: 'PRIVATE', IBAN: 'DE89370400440532013000' };
-const profileBody = (o) => ({ legal_name: o.legal_name, entity: 'individual', country: o.country, tax_form: o.country === 'US' ? 'W-9' : 'W-8BEN', currency: o.currency, confirm: true, accept: true });
+const profileBody = (o) => ({ legal_name: o.legal_name, country: o.country, tax_form: o.country === 'US' ? 'W-9' : 'W-8BEN', currency: o.currency, confirm: true, accept: true });
 
 // staged while HUF is still open on the test Worker: a creator paid in HUF, resident in Hungary, account linked and checked
 const hu = await linked('HUF', 'HU', 'iban', HUF);

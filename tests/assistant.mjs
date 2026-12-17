@@ -215,7 +215,8 @@ test('documents come from the live sites, cut into parts and searchable in Engli
   // no copy of a policy or guide in the assistant's code: only where to read it
   const src = readFileSync(new URL('../assistant/src/docs-core.ts', import.meta.url), 'utf8') + readFileSync(new URL('../assistant/src/docs.ts', import.meta.url), 'utf8');
   assert.ok(!/refund window is|days after paying|\$\d+\.\d\d/i.test(src));
-  assert.deepEqual(PAGES.map((p) => p.path).filter((p) => p.startsWith('/legal')), ['/legal/terms', '/legal/privacy', '/legal/cookies', '/legal/refunds']);
+  assert.deepEqual(PAGES.map((p) => p.path).filter((p) => p.startsWith('/legal')), ['/legal/terms', '/legal/creators', '/legal/payouts', '/legal/privacy', '/legal/cookies', '/legal/refunds']);
+  assert.equal(new Set(PAGES.map((p) => p.id)).size, PAGES.length, 'every page source has a unique id');
   const text = Array.from({ length: 30 }, (_, i) => `Paragraph ${i}. ` + 'word '.repeat(100)).join('\n\n');
   const ps = parts(text, 2000);
   assert.ok(ps.length > 5 && ps.every((p) => p.length <= 2000));

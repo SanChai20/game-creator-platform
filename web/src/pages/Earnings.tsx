@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, date, dateTime, Fail, getLang, Link, locale, money, navigate, num, query, t, gbp, useAct, useApp, useData } from '../lib';
 import { ask } from '../ask';
-import { Badge, Button, Field, Fold, Help, Input, KeyValue, ListPager, Modal, Notice, Segmented, Select, Stat, StatusBadge, Table, Textarea } from '../ui';
+import { Badge, Button, Field, Fold, Help, Input, KeyValue, ListPager, Modal, Notice, Select, Stat, StatusBadge, Table, Textarea } from '../ui';
 import { Sk, Skeleton, SkBtn, SkLines, SkT, SkTable } from '../ui/skeleton';
 import {
   CURRENCY,
@@ -260,7 +260,7 @@ const SETUP = (): Record<string, [string, 'good' | 'warn' | 'bad' | undefined]> 
 const changeText = (c: any) => {
   const d = c.detail || {};
   return c.kind === 'profile'
-    ? t('Payee: {name} ({kind}), {country}, paid in {cur}, tax form {form}', '收款人：{name}（{kind}），{country}，以 {cur} 收款，税表 {form}', { name: d.legal_name, kind: d.entity === 'company' ? t('company', '公司') : t('individual', '个人'), country: d.country, cur: d.currency, form: d.tax_form })
+    ? t('Payee: {name}, {country}, paid in {cur}, tax form {form}', '收款人：{name}，{country}，以 {cur} 收款，税表 {form}', { name: d.legal_name, country: d.country, cur: d.currency, form: d.tax_form })
     : t('Payout account: {type}{last4} in the name of {name}, paid in {cur}', '收款账户：{type}{last4}，户名 {name}，以 {cur} 收款', { type: d.type, last4: d.last4 ? ` ••${d.last4}` : '', name: d.holder, cur: d.currency });
 };
 const CHANGE_STATUS = (): Record<string, string> => ({
@@ -426,6 +426,7 @@ function countries(settings: Record<string, unknown>): [string, string][] {
     .sort((a, b) => a[1].localeCompare(b[1], locale()));
 }
 
+
 export const EarningsSkeleton = () => (
   <Skeleton className="ap-flow">
     <div className="ap-head">
@@ -489,7 +490,7 @@ function AlipayGuide({ step }: { step: 'profile' | 'account' }) {
   return (
     <Notice title={t('Receiving CNY to Alipay', '用支付宝收人民币')}>
       <ul className="hc-small" style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 4 }}>
-        <li>{t('Who can use it: individuals aged 18 or over with a mainland China resident ID card, or Hong Kong and Macau residents with a Mainland Travel Permit. Not for companies.', '谁可以用：年满 18 岁的个人，持中国大陆居民身份证，或持港澳居民来往内地通行证的港澳居民。公司不能用。')}</li>
+        <li>{t('Who can use it: individuals aged 18 or over with a mainland China resident ID card, or Hong Kong and Macau residents with a Mainland Travel Permit.', '谁可以用：年满 18 岁的个人，持中国大陆居民身份证，或持港澳居民来往内地通行证的港澳居民。')}</li>
         {step === 'profile' && <li>{t('Your name: in Pinyin (Latin letters), exactly as on your ID card. Surname first, then a space, then your given name written as one word, for example 张小明 is ZHANG Xiaoming. Write the surname in capitals, as on a passport. No Chinese characters or tone marks. Hong Kong and Macau residents use the spelling on their permit.', '姓名：用拼音（拉丁字母）填写，与身份证上的姓名完全一致。姓在前，空一格，再写名，名字的几个字连在一起写，例如 张小明 写作 ZHANG Xiaoming。姓用大写字母，和护照上的写法一样。不要写汉字，也不要写声调。港澳居民按通行证上的拼写填写。')}</li>}
         {step === 'account' && <li>{t('Alipay account: the phone number or email you sign in to Alipay with. It must be your own Alipay account, and its real-name details must match the name in your payout details, or linking fails.', '支付宝账号：填写你登录支付宝用的手机号或邮箱。必须是你本人的支付宝，实名信息要和打款资料里的姓名一致，否则无法绑定。')}</li>}
         <li>{t('First payment: Alipay sends you a notification. Open it and link a bank card within 72 hours, or the payment is cancelled and the amount returns to your earnings. Alipay may also ask for your ID within 24 hours.', '第一次收款：支付宝会给你发通知，请在 72 小时内打开并按提示绑定银行卡，否则这笔钱会被取消并退回你的收益余额。支付宝有时还会要求你在 24 小时内上传身份证件。')}</li>
@@ -502,16 +503,16 @@ function AlipayGuide({ step }: { step: 'profile' | 'account' }) {
 /** The payee details: the owner's own form, or (project) a team member's change prepared for the owner to confirm. */
 function ProfileDialog({ profile, onClose, onSaved, project }: { profile: any; onClose: () => void; onSaved: () => void; project?: string }) {
   const { busy, act } = useAct();
-  const [f, setF] = useState(() => ({ legal_name: profile?.legal_name || '', entity: profile?.entity || 'individual', country: profile?.country || '', currency: profile?.currency || 'GBP', confirm: false, accept: false }));
+  const [f, setF] = useState(() => ({ legal_name: profile?.legal_name || '', country: profile?.country || '', currency: profile?.currency || 'GBP', confirm: false, accept: false }));
   const { config } = useApp();
   const list = useMemo(() => countries(config.settings), [config.settings]);
   const curs = useMemo(() => currencies(config.settings), [config.settings]);
   // a currency that has been closed since it was chosen: the creator picks an open one
   const closed = !!f.currency && !curs.includes(f.currency);
   const set = (k: string, v: unknown) => setF((x) => ({ ...x, [k]: v }));
-  const form = f.country ? taxFormFor(f.country, f.entity) : '';
+  const form = f.country ? taxFormFor(f.country) : '';
   const save = () => act('save', async () => {
-    if (project) await api(`/console/projects/${encodeURIComponent(project)}/payout/profile`, { method: 'PUT', body: { legal_name: f.legal_name, entity: f.entity, country: f.country, currency: f.currency, tax_form: form } });
+    if (project) await api(`/console/projects/${encodeURIComponent(project)}/payout/profile`, { method: 'PUT', body: { legal_name: f.legal_name, country: f.country, currency: f.currency, tax_form: form } });
     else await api('/console/payout-profile', { method: 'PUT', body: { ...f, tax_form: form } });
     onSaved(); onClose();
   }, project ? t('Sent to the owner to confirm. Nothing changes until they do.', '已发给所有者确认。所有者确认前不会有任何改动。') : t('Payout details saved. We check your identity and tax details before you can link a payout account.', '收款资料已保存。我们会先核对你的身份和税务资料，之后你才能绑定收款账户。'));
@@ -521,11 +522,8 @@ function ProfileDialog({ profile, onClose, onSaved, project }: { profile: any; o
       <Button variant="primary" onClick={save} disabled={busy === 'save' || (!project && (!f.confirm || !f.accept)) || !f.country || closed}>{project ? t('Send to the owner', '发给所有者确认') : t('Save', '保存')}</Button>
     </>}>
       <div className="hc-col" style={{ gap: 14 }}>
-        <p className="hc-small hc-mute">{project ? t('You are preparing this for the project\'s owner, who is always the one paid: the person or company named here must be the owner. The owner confirms it, with their own declarations, before anything changes.', '你是在替项目所有者准备这些资料。收款人永远是所有者：这里填写的个人或公司必须是所有者本人。所有者本人确认并作出声明后，资料才会更改。') : t('We pay your earnings to the person or company named here. Changing who is paid means we check the details again.', '我们会向这里填写的个人或公司支付收益。更改收款人后，我们会重新核对资料。')}</p>
-        <Field label={t('Paid as', '收款身份')}>
-          <Segmented value={f.entity} onChange={(v) => set('entity', v)} options={[['individual', t('An individual', '个人')], ['company', t('A company', '公司')]]} />
-        </Field>
-        <Field label={t('Full legal name', '法定全名')} hint={f.currency === 'CNY' ? t('Use Latin letters as on your passport or bank account. For Alipay: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.', '请使用护照或银行账户上的拉丁字母填写。支付宝收款：用拼音填写，与身份证一致，姓在前，例如 ZHANG Xiaoming。') : t('Use Latin letters as on your passport or bank account.', '请使用护照或银行账户上的拉丁字母填写。')}>
+        <p className="hc-small hc-mute">{project ? t("You are preparing this for the project's owner, who is always the one paid. HearthCade is for individual creators only (companies and organisations are not supported). The person named here must be the individual project owner, and the owner confirms it with their own declarations before anything changes.", '你是在替项目所有者准备这些资料，收款人永远是所有者本人。HearthCade 仅面向个人创作者（不支持企业或组织）。这里填写的必须是个人项目所有者本人，且须由所有者本人确认并作出声明后才会生效。') : t('HearthCade is for individual creators only (companies and organisations are not supported; free games need no payout or tax details). We pay your earnings to you personally as named here. Changing your payout details means we check them again.', 'HearthCade 仅面向个人创作者（不支持企业或组织；免费游戏无需填写打款或税务资料）。我们会向这里填写的你本人支付收益；更改收款人资料后，我们会重新核对。')}</p>
+        <Field label={t('Full legal name', '法定全名')} hint={f.currency === 'CNY' ? t('Use Latin letters as on your passport or personal bank account. For Alipay: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.', '请使用护照或本人银行账户上的拉丁字母填写。支付宝收款：用拼音填写，与身份证一致，姓在前，例如 ZHANG Xiaoming。') : t('Use Latin letters as on your passport or personal bank account.', '请使用护照或本人银行账户上的拉丁字母填写。')}>
           <Input value={f.legal_name} maxLength={140} onChange={(e) => set('legal_name', e.target.value)} autoComplete="name" />
         </Field>
         <Field label={t('Country of tax residence', '税务居民所在国家/地区')}>
@@ -607,7 +605,7 @@ function RecipientDialog({ profile, onClose, onSaved, project }: { profile: any;
       <Button variant="primary" onClick={save} disabled={busy === 'rcpt' || refreshing || !cur}>{project ? t('Send to the owner', '发给所有者确认') : t('Link account', '绑定账户')}</Button>
     </>}>
       <div className="hc-col" style={{ gap: 14 }}>
-        <p className="hc-small hc-mute">{t('The account must be in the name of {name}. It is paid in {cur}. Your details go straight to our payout partner: HearthCade keeps only the last four characters to show you.', '该账户必须属于 {name}，以 {cur} 收款。你的账户信息直接发送给我们的付款合作方，HearthCade 只保留最后四位用于显示。', { name: profile.legal_name, cur: profile.currency })}</p>
+        <p className="hc-small hc-mute">{t('The account must be a personal payout account in the legal name of {name} (business, company and third-party accounts are not accepted). It is paid in {cur}. Your details go straight to our payout partner: HearthCade keeps only the last four characters to show you.', '该账户必须是 {name} 本人法定姓名下的个人收款账户（不接受企业、公司或第三方账户），以 {cur} 收款。你的账户信息直接发送给我们的付款合作方，HearthCade 只保留最后四位用于显示。', { name: profile.legal_name, cur: profile.currency })}</p>
         {loadErr && <Notice tone="bad">{loadErr}</Notice>}
         {!types && !loadErr && (
           <Skeleton className="hc-col" style={{ gap: 14 }}>
@@ -857,7 +855,7 @@ function EarningsPanel({ data, onChanged }: { data: EarningsData; onChanged: () 
             {prof && String(prof.currency || '').toUpperCase() === 'CNY' && ['retry', 'blocked', 'fallback'].includes(prof.verification_status) && (
               <Notice tone="warn">{t('Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.', '支付宝未能确认你的姓名。重新填写支付宝信息前，请在支付宝 App 里确认账户上的姓名与 {name} 完全一致：拼音，姓与名之间有空格。姓名不一致的付款会被拒收并退回。', { name: prof.legal_name })}</Notice>
             )}
-            {!prof && <Notice tone="info">{t('You can price and sell games right away; your earnings accumulate here. Add your payout details, complete your tax form and identity check, and link a payout account when you are ready to withdraw.', '你可以立即为游戏定价并出售，收益会累积在这里。准备提现时，再填写收款资料、完成税表和身份核验，并绑定收款账户即可。')}</Notice>}
+            {!prof && <Notice tone="info">{t('You can price and sell games right away; your earnings accumulate here. HearthCade is for individual creators only (companies and organisations are not supported). Add your personal payout details, complete your tax form and identity check, and link your own personal payout account when you are ready to withdraw.', '你可以立即为游戏定价并出售，收益会累积在这里。HearthCade 仅面向个人创作者（不支持企业或组织）。准备提现时，再填写个人打款资料、完成税表和身份核验，并绑定本人个人收款账户即可。')}</Notice>}
             {data.commission_change && <Notice>{t('From {date}, new orders use a platform commission of {cut}% ({open}% for games that share their build skill for free, {skill}% on build skill sales). Orders before then, and the earnings you have, keep their rate.', '自 {date} 起，新订单的平台抽成为 {cut}%（免费分享构建技能的游戏为 {open}%，构建技能销售为 {skill}%）。此前的订单及你已有的收益保持原费率。', { date: data.commission_change.on, cut: data.commission_change.cut ?? DEFAULT_PLATFORM_FEE_PERCENT, open: data.commission_change.open ?? DEFAULT_PLATFORM_FEE_OPEN_PERCENT, skill: data.commission_change.skill ?? DEFAULT_SKILL_FEE_PERCENT })}</Notice>}
             {prof?.recipient_usable_at > Date.now() && <Notice tone="warn">{t('Your payout account was changed. For your safety, withdrawals use it from {time}.', '你的收款账户已变更。为了你的安全，自 {time} 起才会用于提现。', { time: dateTime(prof.recipient_usable_at) })}</Notice>}
             {open?.status === 'reauth' && open.action_due_at ? <Notice tone="warn">{t('The exchange rate moved, so this withdrawal would now arrive as less than you authorised. Authorise the new amount by {time}, or it is cancelled and its amount returns to your available earnings.', '汇率变动后，这笔提现的到账金额将低于你授权的金额。请在 {time} 前授权新金额，否则提现将被取消，金额退回你的可提现收益。', { time: dateTime(open.action_due_at) })}</Notice> : null}
@@ -924,7 +922,7 @@ export function Earnings() {
       <div className="ap-head">
         <div>
           <h1>{t('Sales', '销售')}</h1>
-          <p>{t('Players buy from the platform in pounds (GBP), and you earn a share of each sale. The platform keeps one commission of {cut}% of the discounted price before tax ({open}% while a game shares its build skill for free, {skill}% of a skill sale). Payment and payout fees are already included in the commission, so nothing else is deducted. You withdraw your share to your own payout account.', '玩家以英镑（GBP）向平台购买，你从每笔销售中获得分成。平台对折后不含税售价收取一次抽成：{cut}%（免费分享构建技能的游戏为 {open}%，技能销售为 {skill}%）。支付和提现手续费已包含在平台抽成里，不再另行扣除。你的分成可提现到你本人的收款账户。', { cut: pol?.fee_percent ?? d.fee_percent ?? DEFAULT_PLATFORM_FEE_PERCENT, open: pol?.fee_open_percent ?? d.fee_open_percent ?? pol?.fee_percent ?? d.fee_percent ?? DEFAULT_PLATFORM_FEE_OPEN_PERCENT, skill: pol?.skill_fee_percent ?? d.skill_fee_percent ?? DEFAULT_SKILL_FEE_PERCENT })}</p>
+          <p>{t('Players buy from the platform in pounds (GBP), and you earn a share of each sale. The platform keeps one commission of {cut}% of the discounted price before tax ({open}% while a game shares its build skill for free, {skill}% of a skill sale). Payment and payout fees are already included in the commission, so nothing else is deducted. HearthCade is for individual creators only; earnings are withdrawn to your own personal payout account.', '玩家以英镑（GBP）向平台购买，你从每笔销售中获得分成。平台对折后不含税售价收取一次抽成：{cut}%（免费分享构建技能的游戏为 {open}%，技能销售为 {skill}%）。支付和提现手续费已包含在平台抽成里，不再另行扣除。HearthCade 仅面向个人创作者，收益提现到你本人的个人收款账户。', { cut: pol?.fee_percent ?? d.fee_percent ?? DEFAULT_PLATFORM_FEE_PERCENT, open: pol?.fee_open_percent ?? d.fee_open_percent ?? pol?.fee_percent ?? d.fee_percent ?? DEFAULT_PLATFORM_FEE_OPEN_PERCENT, skill: pol?.skill_fee_percent ?? d.skill_fee_percent ?? DEFAULT_SKILL_FEE_PERCENT })}</p>
         </div>
       </div>
 

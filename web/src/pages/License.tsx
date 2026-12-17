@@ -134,6 +134,15 @@ export function License() {
         <Notice tone="bad">{t('Payments are not set up on this platform yet.', '平台尚未开通支付。')}</Notice>
       )}
 
+      <section className="ap-panel">
+        <header><h3>{t('Why creators build on HearthCade', '为什么选择在 HearthCade 创作')}</h3></header>
+        <Ticks items={[
+          t('Faster than heavyweight pipelines: no servers to maintain, no native store packaging, and no human review queues.', '告别重度开发与发布流程：无需自建服务器、无需多端打包，也没有漫长的人工审核排队。'),
+          t('Built for rapid iteration: every update gets a separate preview, automated real-browser verification, and instant rollback — updates never use release slots.', '为快速迭代而生：每次更新自带独立预览、真实浏览器自动验证和秒级回滚，更新不占首发名额。'),
+          t('Ready-made game services: cloud hosting, cloud saves, leaderboards, multiplayer rooms, and six-language store pages included.', '平台能力开箱即用：全球托管、云存档、排行榜、多人房间与六国语言商店页一步到位。'),
+        ]} />
+      </section>
+
       <div className="lic-plans">
         {choices.map(({ plan, title, duration, choose }) => {
           const { cents } = offers[plan];
@@ -148,10 +157,15 @@ export function License() {
           );
         })}
       </div>
-      <p className="hc-small lic-terms">
-        {t('The two licenses cannot be converted into each other, and while one is valid you cannot buy the other.', '两种许可不能互相转换；在一种许可有效期内，不能购买另一种。')}{' '}
-        <Link to="/legal/refunds">{t('Refund policy', '退款政策')}</Link>
-      </p>
+      <div className="hc-col" style={{ gap: 6 }}>
+        <p className="hc-small lic-terms">
+          {t('HearthCade and creator licenses are for individual natural-person creators only (solo or collaborating on a project; the project owner is always the individual payee). Company and business accounts are not supported.', 'HearthCade 及创作者许可仅面向个人自然人创作者（可单人或邀请协作成员，收款人始终为项目所有者本人），不支持企业或公司账户。')}
+        </p>
+        <p className="hc-small lic-terms">
+          {t('The two licenses cannot be converted into each other, and while one is valid you cannot buy the other.', '两种许可不能互相转换；在一种许可有效期内，不能购买另一种。')}{' '}
+          <Link to="/legal/refunds">{t('Refund policy', '退款政策')}</Link>
+        </p>
+      </div>
     </div>
   );
 }
@@ -310,6 +324,14 @@ export function LicenseSkeleton({ active }: { active?: boolean }) {
         </div>
       ) : (
         <>
+          <section className="ap-panel">
+            <header><h3>{t('Why creators build on HearthCade', '为什么选择在 HearthCade 创作')}</h3></header>
+            <Ticks items={[
+              t('Faster than heavyweight pipelines: no servers to maintain, no native store packaging, and no human review queues.', '告别重度开发与发布流程：无需自建服务器、无需多端打包，也没有漫长的人工审核排队。'),
+              t('Built for rapid iteration: every update gets a separate preview, automated real-browser verification, and instant rollback — updates never use release slots.', '为快速迭代而生：每次更新自带独立预览、真实浏览器自动验证和秒级回滚，更新不占首发名额。'),
+              t('Ready-made game services: cloud hosting, cloud saves, leaderboards, multiplayer rooms, and six-language store pages included.', '平台能力开箱即用：全球托管、云存档、排行榜、多人房间与六国语言商店页一步到位。'),
+            ]} />
+          </section>
           <div className="lic-plans">
             <PlanCard title={t('Time-limited', '限时')} price={<SkT w={120} />} duration={<SkT w={150} />}
               features={staticFeatures}
@@ -320,10 +342,15 @@ export function LicenseSkeleton({ active }: { active?: boolean }) {
               action={<SkBtn size="lg" w="100%" />}
             />
           </div>
-          <p className="hc-small lic-terms">
-            {t('The two licenses cannot be converted into each other, and while one is valid you cannot buy the other.', '两种许可不能互相转换；在一种许可有效期内，不能购买另一种。')}{' '}
-            <Link to="/legal/refunds">{t('Refund policy', '退款政策')}</Link>
-          </p>
+          <div className="hc-col" style={{ gap: 6 }}>
+            <p className="hc-small lic-terms">
+              {t('HearthCade and creator licenses are for individual natural-person creators only (solo or collaborating on a project; the project owner is always the individual payee). Company and business accounts are not supported.', 'HearthCade 及创作者许可仅面向个人自然人创作者（可单人或邀请协作成员，收款人始终为项目所有者本人），不支持企业或公司账户。')}
+            </p>
+            <p className="hc-small lic-terms">
+              {t('The two licenses cannot be converted into each other, and while one is valid you cannot buy the other.', '两种许可不能互相转换；在一种许可有效期内，不能购买另一种。')}{' '}
+              <Link to="/legal/refunds">{t('Refund policy', '退款政策')}</Link>
+            </p>
+          </div>
         </>
       )}
       {active && <section className="ap-sec"><header><h2>{t('What your license opens', '你的许可包含')}</h2></header><FeatureOutline /></section>}

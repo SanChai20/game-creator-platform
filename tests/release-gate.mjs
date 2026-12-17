@@ -429,7 +429,7 @@ test('a paid game goes live without a payout profile or tax form; confirmed sanc
   w.DB.sql.exec("UPDATE projects SET price_cents = 499"); w.p.price_cents = 499;
   assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'no payout profile or tax form needed to publish a paid game');
   assert.equal(statusOf(await gate(w, 'restore'), 'seller'), 'pass', 'putting it back online needs no payout profile either');
-  w.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, entity, country, tax_form, currency, tax_status, eligibility, tier2_status, sanctions_status, submitted_at, updated_at) VALUES ('u1', 'Maker', 'individual', 'GB', 'W-8BEN', 'GBP', 'rejected', 'rejected', 'rejected', 'review', 1, 1)");
+  w.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, tax_status, eligibility, tier2_status, sanctions_status, submitted_at, updated_at) VALUES ('u1', 'Maker', 'GB', 'W-8BEN', 'GBP', 'rejected', 'rejected', 'rejected', 'review', 1, 1)");
   assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'rejected tax/eligibility/KYC or sanctions review holds withdrawals, not publishing or sales');
   w.DB.sql.exec("UPDATE payout_profiles SET sanctions_status = 'blocked' WHERE user_id = 'u1'");
   let g = await gate(w);

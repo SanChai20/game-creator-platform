@@ -27,6 +27,7 @@ const Collection = () => import('./collection-ui');
 const Console = () => import('./pages/Console');
 const Coupon = () => import('./coupon-ui');
 const Creator = () => import('./pages/Creator');
+const Creators = () => import('./pages/Creators');
 const CreatorStore = () => import('./pages/CreatorStore');
 const Device = () => import('./pages/Device');
 const DocsGuide = () => import('./pages/DocsGuide');
@@ -94,11 +95,12 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
   }
   if (site === 'creator') {
     if (path === '/device') return null;
+    if (path === '/create' || (path === '/' && !user)) return <L from={Creators} to={(x) => <x.CreatorsSkeleton />} />;
     if (path === '/docs') return <L from={DocsSkeleton} to={(x) => <x.DocsSkeleton />} />;
     if ((m = path.match(/^\/docs\/guide\/([a-z0-9-]{1,60})$/))) return <L from={DocsGuide} to={(x) => <x.DocsGuideSkeleton name={m![1]} />} />;
     if (/^\/settle\/[A-Za-z0-9_-]{20,100}$/.test(path)) return <L from={Settle} to={(x) => <x.SettleSkeleton />} />;
     if (path === '/license') return <L from={License} to={(x) => <x.LicenseSkeleton active={user?.creator} />} />;
-    const consolePath = path === '/' || path === '/create' || path === '/team' || path === '/projects'
+    const consolePath = path === '/' || path === '/team' || path === '/projects'
       ? '/console'
       : (m = path.match(/^\/team\/([^/]+)$/)) ? `/console/p/${m[1]}/dev` : path;
     const noEarnings = !!user && !user.creator && !user.earnings_access;

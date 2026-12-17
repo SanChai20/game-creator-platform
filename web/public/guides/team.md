@@ -78,11 +78,9 @@ Changes and removals take effect at once, in the console and for every agent con
 
 ## Money
 
-- **The owner is always the payee.** The platform pays only the owner (or the owner's company). Members are never paid by
-  the platform, and money can only go to an account in the owner's legal name. How a team shares its income is up to the
-  team, outside the platform.
+- **The owner is always the payee, and HearthCade is for individual creators only.** Every account on HearthCade—including creator licenses, free games, paid games, payouts and tax reporting—is strictly for individual natural persons (company, enterprise and organisation accounts are not supported). Individual creators may still collaborate on a project as invited team members, with the individual project owner remaining the sole payee using a personal payout account in their own legal name (business, corporate and third-party accounts are not accepted). Members are never paid by the platform; how collaborators share any income is up to them, outside the platform.
 - **A finance member works on the owner's behalf.** A member with finance edit (or an admin) may prepare changes to the
-  owner's payee details (legal name, individual or company, country, currency, tax form type) or payout account from the
+  owner's payee details (personal full legal name, country, currency, tax form type: W-9 or W-8BEN) or personal payout account from the
   game's Finance page, **Payout and tax details**. They need two-step sign-in (an authenticator app or a passkey). A
   change **takes effect only after the owner confirms it** under **Changes waiting for you** on their Earnings page, with
   two-step verification; payee details also need the owner's own declarations and acceptance of the agreement. The owner

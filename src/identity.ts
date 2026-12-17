@@ -56,7 +56,7 @@ export async function didit<T = any>(env: Env, method: 'GET' | 'POST', path: str
 }
 
 /** The payee an identity check is for: a check started for one payee never approves another (setProfile resets). */
-export const payeeKey = (p: { legal_name: string; entity: string; country: string }) => `${p.entity}|${p.country}|${p.legal_name}`;
+export const payeeKey = (p: { legal_name: string; country: string }) => `${p.country}|${p.legal_name}`;
 
 /** Names compared as words, handling swapped surname/given-name order and optional middle names. */
 export function nameMatches(doc: string | null | undefined, legal: string | null | undefined): boolean {
@@ -99,8 +99,8 @@ export function checkView(c: IdentityCheck | null) {
 /** Starts a check for the creator (or offers again the one they started and have not finished). */
 export async function startCheck(env: Env, userId: string, o: { lang?: string; returnTo?: string } = {}): Promise<{ url: string; session_id: string; reused: boolean }> {
   if (!identityReady(env)) throw new AppError(503, 'Identity checks are not available yet.', 'identity_unavailable');
-  const p = await env.DB.prepare('SELECT legal_name, entity, country, identity_status, tier2_status, tax_status, tax_form_ref FROM payout_profiles WHERE user_id = ?').bind(userId)
-    .first<{ legal_name: string; entity: string; country: string; identity_status: string; tier2_status: string; tax_status: string; tax_form_ref: string | null }>();
+  const p = await env.DB.prepare('SELECT legal_name, country, identity_status, tier2_status, tax_status, tax_form_ref FROM payout_profiles WHERE user_id = ?').bind(userId)
+    .first<{ legal_name: string; country: string; identity_status: string; tier2_status: string; tax_status: string; tax_form_ref: string | null }>();
   if (!p) throw new AppError(409, 'Add your payout details first.', 'payout_profile_required');
   if ((!p.tax_form_ref && p.tax_status !== 'approved') || p.tax_status === 'rejected') {
     throw new AppError(409, 'Complete your tax form before verifying your identity.', 'tax_form_required');
@@ -117,7 +117,6 @@ export async function startCheck(env: Env, userId: string, o: { lang?: string; r
     vendor_data: userId,
     ...(o.returnTo ? { callback: o.returnTo } : {}),
     language: String(o.lang || '').startsWith('zh') ? 'zh-CN' : 'en',
-    metadata: { payee_entity: p.entity },
   });
   if (!s?.session_id || !s.url) throw new AppError(502, 'The identity check could not be started. Try again later.', 'identity_upstream');
   await env.DB.prepare("INSERT INTO identity_checks (session_id, user_id, status, url, payee, created_at, updated_at) VALUES (?, ?, 'started', ?, ?, ?, ?)")
@@ -167,17 +166,16 @@ export async function applyDecision(env: Env, d: any): Promise<{ status: CheckSt
   const iv = Array.isArray(d.id_verifications) ? d.id_verifications.find((x: any) => x && (x.document_number || x.personal_number)) || d.id_verifications[0] : null;
   // a sandbox session finished by simulation carries no document: it gets a per-session reference, never a live one
   const ref = (await documentRef(env, iv)) || (env_ === 'sandbox' ? `idv:sandbox:${sid}` : null);
-  const prof = await env.DB.prepare('SELECT legal_name, entity, country, tier2_ref, tier2_status FROM payout_profiles WHERE user_id = ?').bind(row.user_id)
-    .first<{ legal_name: string; entity: string; country: string; tier2_ref: string | null; tier2_status: string }>();
+  const prof = await env.DB.prepare('SELECT legal_name, country, tier2_ref, tier2_status FROM payout_profiles WHERE user_id = ?').bind(row.user_id)
+    .first<{ legal_name: string; country: string; tier2_ref: string | null; tier2_status: string }>();
   const docName = iv ? String(iv.full_name || [iv.first_name, iv.last_name].filter(Boolean).join(' ')).trim() : '';
   const rawDocCountry = iv?.issuing_state || iv?.issuing_country || iv?.document_country || null;
   const docCountry = rawDocCountry ? String(rawDocCountry).toUpperCase().trim().slice(0, 3) : null;
   let transliteratedDocName: string | null = null;
-  // a company is paid under its own name: the document is its representative's, so names are not compared.
-  // For individuals: missing docName on a live/document verification is never auto-passed (nameMatch = 0 -> review);
-  // non-Latin docName is transliterated + checked with Workers AI name_match.
+  // Every creator is an individual paid in their own legal name: missing docName on a live/document verification is
+  // never auto-passed (nameMatch = 0 -> review); non-Latin docName is transliterated + checked with Workers AI name_match.
   let nameMatch: number | null = null;
-  if (prof && prof.entity !== 'company') {
+  if (prof) {
     if (!docName) {
       nameMatch = env_ === 'sandbox' && !iv ? null : 0;
     } else if (hasNonLatin(docName)) {
@@ -186,7 +184,7 @@ export async function applyDecision(env: Env, d: any): Promise<{ status: CheckSt
       if (!tr.testable) {
         nameMatch = 0;
       } else {
-        const ai = await aiNameMatch(env, { legalName: prof.legal_name, localName: docName, transliteratedName: tr.text, entityType: 'individual' });
+        const ai = await aiNameMatch(env, { legalName: prof.legal_name, localName: docName, transliteratedName: tr.text });
         if (ai) nameMatch = ai.verdict === 'match' ? 1 : 0;
         else nameMatch = transliterationVariants(docName).some((v) => nameMatches(v, prof.legal_name)) ? 1 : 0;
       }
@@ -274,7 +272,7 @@ function approveStmt(env: Env, userId: string, ref: string, payee: string | null
   return env.DB.prepare(`UPDATE payout_profiles SET identity_status = 'approved', tier2_status = 'approved', tier2_ref = ?1, tier2_at = ?2,
       eligibility = CASE WHEN tax_status = 'approved' THEN 'approved' ELSE eligibility END,
       eligibility_source = CASE WHEN tax_status = 'approved' THEN 'review' ELSE eligibility_source END, updated_at = ?2
-    WHERE user_id = ?3 AND (entity || '|' || country || '|' || legal_name) = ?4${repair ? " AND COALESCE(tier2_status, '') NOT IN ('approved', 'rejected')" : ''}`).bind(ref, t, userId, payee);
+    WHERE user_id = ?3 AND (country || '|' || legal_name) = ?4${repair ? " AND COALESCE(tier2_status, '') NOT IN ('approved', 'rejected')" : ''}`).bind(ref, t, userId, payee);
 }
 /** A pass from this document taken back (declined later at Didit): holds payouts and payout-account linking without
  *  stopping paid game sales (eligibility drops from approved to pending, never rejected; sanchai, 2026-12-14). */
@@ -320,7 +318,7 @@ export async function decideCheck(env: Env, adminId: string, userId: string, ses
     const banned = await env.DB.prepare("SELECT 1 FROM risk_bans WHERE kind = 'identity' AND value = ?").bind(row.identity_ref).first();
     if (banned) throw new AppError(409, 'This identity is on the ban list.', 'identity_banned');
     const [chkRes, profRes] = await env.DB.batch([
-      env.DB.prepare("UPDATE identity_checks SET status = 'approved', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review' AND EXISTS (SELECT 1 FROM payout_profiles WHERE user_id = ? AND (entity || '|' || country || '|' || legal_name) = ?)")
+      env.DB.prepare("UPDATE identity_checks SET status = 'approved', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review' AND EXISTS (SELECT 1 FROM payout_profiles WHERE user_id = ? AND (country || '|' || legal_name) = ?)")
         .bind(combinedReason, t, t, sessionId, userId, row.payee),
       approveStmt(env, userId, row.identity_ref, row.payee, t),
     ]);
@@ -328,7 +326,7 @@ export async function decideCheck(env: Env, adminId: string, userId: string, ses
   } else {
     await env.DB.batch([
       env.DB.prepare("UPDATE identity_checks SET status = 'declined', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review'").bind(combinedReason, t, t, sessionId),
-      env.DB.prepare("UPDATE payout_profiles SET identity_status = 'rejected', tier2_status = 'rejected', tier2_at = ?, eligibility = CASE WHEN eligibility = 'approved' THEN 'pending' ELSE eligibility END, updated_at = ? WHERE user_id = ?").bind(t, t, userId),
+      env.DB.prepare("UPDATE payout_profiles SET identity_status = 'rejected', tier2_status = 'rejected', tier2_at = ?, eligibility = CASE WHEN eligibility = 'approved' THEN 'pending' ELSE eligibility END, updated_at = ? WHERE user_id = ? AND (country || '|' || legal_name) = ?").bind(t, t, userId, row.payee),
     ]);
   }
   console.log(JSON.stringify({ event: 'identity_review', user: userId, session: sessionId, by: adminId, approve, ...(cleanNote ? { note: cleanNote } : {}) }));

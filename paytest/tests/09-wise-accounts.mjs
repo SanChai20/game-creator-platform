@@ -475,7 +475,9 @@ try {
       check(S, 'WH2a TIN mismatch, 10000p: 2400p withheld, 7600p converted; the reservation journal is creator payable +10000, payout payable -7600, withholding -2400, balanced',
         p2.withholding_pence === 2400 && p2.net_pence === 7600 && amountOf(res, 'payout_reserve', 'creator_payable') === 10000 && amountOf(res, 'payout_reserve', 'payout_payable') === -7600 && amountOf(res, 'payout_reserve', 'withholding') === -2400 && balanced(j2),
         { payout: short(p2), journal: jf(j2) });
-      const r2 = await frun(), f2 = await payout(p2.id), tr = f2.wise_transfer_id ? await wiseTransfer(f2.wise_transfer_id) : null, jf2 = await journal(p2.id);
+      const r2 = await frun(), f2 = await payout(p2.id), jf2 = await journal(p2.id);
+      let tr = f2.wise_transfer_id ? await wiseTransfer(f2.wise_transfer_id) : null;
+      for (let i = 0; f2.funded_at && tr?.status === 'incoming_payment_waiting' && i < 6; i++) { await sleep(1000); tr = await wiseTransfer(f2.wise_transfer_id); }
       const fee = (f2.source_debit_pence || 0) - 7600;
       check(S, 'WH2b funded: Wise debits 7600p plus Wise\'s fee (source_debit - fee covers the 7600p, the Wise transfer converts exactly that GBP to USD); the funding is booked: Wise cash -(7600 + fee), payout payable +7600, the fee as an expense',
         !!f2.funded_at && !!tr && tr.sourceCurrency === 'GBP' && tr.targetCurrency === 'USD' && Math.round(tr.sourceValue * 100) === f2.source_debit_pence - f2.wise_fee_pence && f2.source_debit_pence - f2.wise_fee_pence >= 7600 && f2.source_debit_pence - f2.wise_fee_pence <= 7602

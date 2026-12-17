@@ -252,7 +252,7 @@ test('phase 1 fixtures: a pre-approved test creator only against the Wise sandbo
 });
 
 test('phase 2: payee details need the agreement; checks are recorded by review; changing the payee needs a new check', async () => {
-  const env = world(), ok = { legal_name: 'Maker Person', entity: 'individual', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true };
+  const env = world(), ok = { legal_name: 'Maker Person', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true };
   await assert.rejects(P.setProfile(env, 'u_maker', ok), (e) => e.code === 'agreement_required');
   await assert.rejects(P.setProfile(env, 'u_maker', { ...ok, tax_form: 'W-9', accept: true }), /W-8BEN/);
   await assert.rejects(P.setProfile(env, 'u_maker', { ...ok, country: 'IR', accept: true }), (e) => e.code === 'payout_country');
@@ -265,7 +265,7 @@ test('phase 2: payee details need the agreement; checks are recorded by review; 
   assert.equal((await P.payoutGate(env, S, { ...p, verification_status: 'passed', tax_status: 'approved', tax_expires_at: null, eligibility_source: 'review', tier2_status: 'approved' }))?.reason, 'payout_review_pending', 'an undated W-8 waits');
   env.DB.sql.prepare("UPDATE payout_profiles SET tax_signed_at = ?, tax_expires_at = ? WHERE user_id = 'u_maker'").run(Date.now() - 86400000, Date.now() + 365 * 86400000);
   await assert.rejects(P.reviewProfile(env, 'admin', 'u_maker', { identity: 'approved', tax: 'approved' }), (e) => e.code === 'identity_check_required');
-  env.DB.sql.exec("INSERT INTO identity_checks (session_id, user_id, status, identity_ref, payee, created_at, updated_at, decided_at) VALUES ('sid_p2', 'u_maker', 'approved', 'idv:p2test', 'individual|GB|Maker Person', 1, 1, 1)");
+  env.DB.sql.exec("INSERT INTO identity_checks (session_id, user_id, status, identity_ref, payee, created_at, updated_at, decided_at) VALUES ('sid_p2', 'u_maker', 'approved', 'idv:p2test', 'GB|Maker Person', 1, 1, 1)");
   env.DB.sql.exec("UPDATE payout_profiles SET identity_status = 'approved', tier2_status = 'approved', tier2_ref = 'idv:p2test', tier2_at = 1 WHERE user_id = 'u_maker'");
   await P.reviewProfile(env, 'admin', 'u_maker', { identity: 'approved', tax: 'approved' });
   p = await P.profileOf(env, 'u_maker');

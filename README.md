@@ -1,8 +1,8 @@
 # HearthCade
 
-**Frontier craft, reusable by every agent.**
+**Instant web games by indie creators — lightweight web game publishing built for rapid iteration.**
 
-A platform where people publish web games made with their own AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode or anything that speaks MCP), have each version checked for playability by a real browser, and sell or share it in a marketplace where players sign in, play, rate, review and buy. Everything runs on Cloudflare.
+A lightweight web game platform and marketplace for individual creators (solo or collaborating on a project; no company or business accounts) and players. Compared to heavyweight development and publishing platforms, HearthCade lets individual creators turn ideas into playable browser games fast — with their own AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode or anything that speaks MCP), the `hearthcade` CLI, or web engine exports — verify every build automatically in a real browser, and share or sell it in a marketplace where players sign in, play, rate, review and buy. Everything runs on Cloudflare.
 
 **Web games only.** The platform hosts games that run in a browser page: HTML, JavaScript, CSS and WebAssembly. Native, mobile, console and desktop builds are refused: uploads are checked by their bytes as well as their names, and a page that sends players to a download, an app store or another site fails the static checks. Engines that export to the web (Unity WebGL, Godot Web, Phaser, PlayCanvas, Babylon.js, Three.js) are welcome.
 

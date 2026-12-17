@@ -62,7 +62,7 @@ import { collab } from './routes/collab';
 import { download, upload } from './routes/upload';
 import { getSettings, applyCommissionChange } from './settings';
 import { dayOf, esc, now, parseJson } from './util';
-import { GUIDES, adminRobotsTxt, creatorPage, creatorRobotsTxt, gamePage, homePage, injectMeta, isPrivatePath, llmsTxt, robotsTxt, siteJsonLd, sitemapXml, staticPage, type PageMeta, type SitemapEntry } from './seo';
+import { GUIDES, adminRobotsTxt, creatorHomePage, creatorPage, creatorRobotsTxt, gamePage, homePage, injectMeta, isPrivatePath, llmsTxt, robotsTxt, siteJsonLd, staticPage, type PageMeta, type SitemapEntry } from './seo';
 import { assistantApi } from './assistant';
 import { supportApi } from './support';
 import { resolveSiteOrigins, siteOfUrl, siteRedirectUrl, type Site, type SiteOrigins } from './sites';
@@ -729,6 +729,8 @@ app.get('/sitemap.xml', async (c) => {
         controller.enqueue(enc.encode('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'));
         if (site === 'creator') {
           controller.enqueue(enc.encode(formatBatch([
+            { path: '/', changefreq: 'weekly', priority: 1 },
+            { path: '/create', changefreq: 'weekly', priority: 0.9 },
             { path: '/creator-store', changefreq: 'daily', priority: 0.9 },
             { path: '/docs', changefreq: 'weekly', priority: 0.9 },
             ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
@@ -871,8 +873,9 @@ async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: stri
   if (siteKind === 'admin') return { title: `${brand} Admin`, description: brand, path, noindex: true };
   if (isPrivatePath(path)) return { title: brand, description: brand, path, noindex: true };
   const origin = siteKind === 'creator' ? sites.creator : sites.play;
-  const site = siteJsonLd(origin, brand, OPERATOR);
+  const site = siteJsonLd(origin, brand, OPERATOR, siteKind === 'creator' ? 'creator' : 'play');
   if (siteKind === 'creator') {
+    if (path === '/' || path === '/create') return { ...creatorHomePage(origin, brand, path), jsonld: site };
     const st = staticPage(origin, brand, path);
     return st ? { ...st, jsonld: site } : null;
   }

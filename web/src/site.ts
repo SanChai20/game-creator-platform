@@ -109,3 +109,14 @@ export function resolveAppTarget(to: string): { href: string; external: boolean 
   const mapped = mapPathForSite(path, target);
   return { href: base + mapped + suffix, external: true };
 }
+
+/** Legacy and current default taglines: when the admin has not overridden settings.tagline, show a localized tagline per site. */
+export const DEFAULT_TAGLINES = new Set([
+  '',
+  'Frontier craft, reusable by every agent.',
+  'Instant web games by indie creators — click and play.',
+]);
+
+export function isDefaultTagline(raw: string | null | undefined): boolean {
+  return DEFAULT_TAGLINES.has((raw || '').trim());
+}

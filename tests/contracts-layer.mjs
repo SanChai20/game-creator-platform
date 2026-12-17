@@ -207,9 +207,9 @@ test('src/contracts/commerce.ts enforces GBP integer-pence splits, fee rates, re
   assert.equal(cm.canRequestWithdrawal({ payoutsEnabled: true, eligible: true, recipientLinked: true, hasOpenPayout: true, gateBlocked: false, withdrawablePence: 20000, minPence: 10000 }), false);
   assert.equal(cm.canRequestWithdrawal({ payoutsEnabled: true, eligible: true, recipientLinked: true, hasOpenPayout: false, gateBlocked: false, withdrawablePence: 9999, minPence: 10000 }), false);
 
-  assert.equal(cm.taxFormFor('US', 'individual'), 'W-9');
-  assert.equal(cm.taxFormFor('GB', 'individual'), 'W-8BEN');
-  assert.equal(cm.taxFormFor('GB', 'company'), 'W-8BEN-E');
+  assert.deepEqual([...cm.TAX_FORMS], ['W-9', 'W-8BEN']);
+  assert.equal(cm.taxFormFor('US'), 'W-9');
+  assert.equal(cm.taxFormFor('GB'), 'W-8BEN');
 
   assert.equal(cm.orderStatusKey({ status: 'refunded', refund_status: 'pending' }), 'refund_pending');
   assert.equal(cm.orderStatusKey({ status: 'refunded', refund_status: 'failed' }), 'refund_failed');

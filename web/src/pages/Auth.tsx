@@ -30,32 +30,40 @@ let lastAuthFeature: AuthFeature | null = null;
 
 function AuthShell({ brand, mode, tools, pending, children }: { brand: string; mode: 'login' | 'signup'; tools?: ReactNode; pending?: boolean; children: ReactNode }) {
   const site = currentSite();
-  const { data } = useData<AuthFeature>(site === 'admin' || pending ? null : '/auth-feature');
+  const creator = site === 'creator';
+  const { data } = useData<AuthFeature>(site !== 'play' || pending ? null : '/auth-feature');
   useEffect(() => { if (data) lastAuthFeature = data; }, [data]);
   const feature = data ?? lastAuthFeature;
-  const feat = feature?.game ? shown(feature.game) : null;
+  const feat = !creator && feature?.game ? shown(feature.game) : null;
   // the tall desktop panel shows the game's portrait cover when it has one (web/src/portrait.ts)
   const art = useRef<HTMLElement>(null), tall = useTallFrame(art, !!feat?.portrait);
   const [artReady, setArtReady] = useState(false);
-  const creator = site === 'creator';
-  // Close returns to the page the visitor came from; with none, to a page a signed-out visitor can read (on the
-  // creator site "/" is the console, which would only open sign-in again).
+  // Close returns to the page the visitor came from; with none, to "/" (public on both Play and Creator).
   const close = () => {
     const back = previousPage();
-    navigate(back && !/^\/(login|signup)(\?|$)/.test(back) ? back : creator ? '/docs' : '/');
+    navigate(back && !/^\/(login|signup)(\?|$)/.test(back) ? back : '/');
   };
 
   if (site !== 'admin') {
     return (
       <div className="pl-authgrid">
         <aside ref={art} className={`pl-authart${feat?.cover ? ' has-art' : ''}${artReady ? ' art-ready' : ''}`} style={creator ? undefined : keyStyle(feat?.slug || 'hearthcade')}>
-          <Link to={creator ? '/docs' : '/'} className="hc-mark"><BrandMark /><span>{brand}</span></Link>
+          <Link to="/" className="hc-mark"><BrandMark /><span>{brand}</span></Link>
           {feat?.cover && <img src={tall && feat.portrait ? feat.portrait : feat.cover} alt={feat.title} onLoad={() => setArtReady(true)} ref={(el) => { if (el?.complete && el.naturalWidth) setArtReady(true); }} />}
-          <h2 className="hc-display">
-            {mode === 'login' ? t('Welcome back', '欢迎回来') : feature?.games
-              ? t('{games} games, one account', '{games} 款游戏，一个账号', { games: num(feature.games) })
-              : t('One account for all your games', '一个账号，畅玩所有游戏')}
-          </h2>
+          {creator ? (
+            <div className="hc-col" style={{ gap: 14 }}>
+              <h2 className="hc-display">{t('Turn ideas into playable web games, fast.', '让想法轻松落地，快速做出可玩游戏。')}</h2>
+              <p style={{ maxWidth: '40ch', opacity: 0.9 }}>
+                {t('Lightweight web game publishing for individual creators — test ideas effortlessly and iterate fast.', '面向个人创作者的轻量级网页游戏发布平台——轻松验证想法，快速迭代可玩游戏。')}
+              </p>
+            </div>
+          ) : (
+            <h2 className="hc-display">
+              {mode === 'login' ? t('Welcome back', '欢迎回来') : feature?.games
+                ? t('{games} games, one account', '{games} 款游戏，一个账号', { games: num(feature.games) })
+                : t('One account for all your games', '一个账号，畅玩所有游戏')}
+            </h2>
+          )}
         </aside>
         <div className="pl-authform">
           <div className="top">
@@ -87,9 +95,9 @@ function AuthShell({ brand, mode, tools, pending, children }: { brand: string; m
 }
 
 export function AuthSkeleton({ mode, tools, brand }: { mode: 'login' | 'signup'; tools?: ReactNode; brand: string }) {
-  const admin = currentSite() === 'admin', signup = mode === 'signup';
+  const site = currentSite(), admin = site === 'admin', creator = site === 'creator', signup = mode === 'signup';
   const signInTitle = admin ? t('Welcome back', '欢迎回来') : t('Sign in', '登录');
-  const next = safeNext(query().get('next'), currentSite() === 'creator' ? '/console' : '/');
+  const next = safeNext(query().get('next'), creator ? '/console' : '/');
   const forAgent = next.startsWith('/authorize') || next.startsWith('/device');
   const nameHint = t('Use a name of {min} to {max} characters.', '名称需为 {min} 到 {max} 个字符。', { min: PROFILE_TEXT.nameMin, max: PROFILE_TEXT.nameMax });
   return (
@@ -98,8 +106,18 @@ export function AuthSkeleton({ mode, tools, brand }: { mode: 'login' | 'signup';
         <div className="hc-col" style={{ gap: 8 }}>
           <h1 className={admin && !signup ? 'hc-h2' : 'hc-display'}>{signup ? t('Create your account', '创建账户') : signInTitle}</h1>
           <p className="hc-mute">{signup
-            ? (forAgent ? t('Create an account to connect your agent. You will confirm what it may do after you open the link we email you.', '创建账户以连接你的智能体。打开我们发送的邮件链接后，你将确认它可以执行的操作。') : t('One account for playing and for making games.', '一个账户，既能玩游戏，也能做游戏。'))
-            : (forAgent ? t('Sign in to connect your agent. You will confirm what it may do on the next screen.', '登录以连接你的智能体，下一步你将确认它可以执行的操作。') : admin ? t('Administrator sign-in only.', '仅限管理员邮箱登录。') : t('One account for playing and for making games.', '一个账户，既能玩游戏，也能做游戏。'))}</p>
+            ? (forAgent
+              ? t('Create an account to connect your agent. You will confirm what it may do after you open the link we email you.', '创建账户以连接你的智能体。打开我们发送的邮件链接后，你将确认它可以执行的操作。')
+              : creator
+                ? t('Create an individual account to turn ideas into playable web games and iterate fast — one account for playing and creating.', '创建个人账户，把想法快速做成可玩网页游戏并持续迭代——一个账户，既能玩游戏，也能做游戏。')
+                : t('One account for playing and for making games.', '一个账户，既能玩游戏，也能做游戏。'))
+            : (forAgent
+              ? t('Sign in to connect your agent. You will confirm what it may do on the next screen.', '登录以连接你的智能体，下一步你将确认它可以执行的操作。')
+              : admin
+                ? t('Administrator sign-in only.', '仅限管理员邮箱登录。')
+                : creator
+                  ? t('Sign in to turn ideas into playable web games and iterate fast — one account for playing and creating.', '登录即可把想法快速做成可玩网页游戏并持续迭代——一个账户，既能玩游戏，也能做游戏。')
+                  : t('One account for playing and for making games.', '一个账户，既能玩游戏，也能做游戏。'))}</p>
         </div>
         <div className="hc-col auth-fields">
           {signup && <Field label={t('Display name', '显示名称')} hint={<>{nameHint} 0/{PROFILE_TEXT.nameMax}</>}><Input disabled /></Field>}
@@ -211,7 +229,9 @@ function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
           ? t('Sign in to connect your agent. You will confirm what it may do on the next screen.', '登录以连接你的智能体，下一步你将确认它可以执行的操作。')
           : site === 'admin'
             ? t('Administrator sign-in only.', '仅限管理员邮箱登录。')
-            : t('One account for playing and for making games.', '一个账户，既能玩游戏，也能做游戏。')}</p>
+            : site === 'creator'
+              ? t('Sign in to turn ideas into playable web games and iterate fast — one account for playing and creating.', '登录即可把想法快速做成可玩网页游戏并持续迭代——一个账户，既能玩游戏，也能做游戏。')
+              : t('One account for playing and for making games.', '一个账户，既能玩游戏，也能做游戏。')}</p>
       </div>
       <div className="hc-col auth-fields">
         <Field label={t('Email', '邮箱')} hint={t('We email you a code to sign in. There are no passwords.', '我们会通过邮件发送登录验证码，无需密码。')}>
@@ -279,7 +299,11 @@ function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
     <form onSubmit={submit} className="hc-col" style={{ gap: 20 }}>
       <div className="hc-col" style={{ gap: 8 }}>
         <h1 className="hc-display">{t('Create your account', '创建账户')}</h1>
-        <p className="hc-mute">{forAgent ? t('Create an account to connect your agent. You will confirm what it may do after you open the link we email you.', '创建账户以连接你的智能体。打开我们发送的邮件链接后，你将确认它可以执行的操作。') : t('One account for playing and for making games.', '一个账户，既能玩游戏，也能做游戏。')}</p>
+        <p className="hc-mute">{forAgent
+          ? t('Create an account to connect your agent. You will confirm what it may do after you open the link we email you.', '创建账户以连接你的智能体。打开我们发送的邮件链接后，你将确认它可以执行的操作。')
+          : site === 'creator'
+            ? t('Create an individual account to turn ideas into playable web games and iterate fast — one account for playing and creating.', '创建个人账户，把想法快速做成可玩网页游戏并持续迭代——一个账户，既能玩游戏，也能做游戏。')
+            : t('One account for playing and for making games.', '一个账户，既能玩游戏，也能做游戏。')}</p>
       </div>
       <div className="hc-col auth-fields">
         <DisplayNameField value={name} onChange={setName} autoFocus />

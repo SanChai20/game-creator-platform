@@ -19,10 +19,10 @@ test('play: with guest play on, the game page decides (free games start without 
   assert.equal(needsSignIn('play', '/library', '', true), true);
 });
 
-test('creator: the console, workbench, license and team need sign-in; docs and the store do not', () => {
-  for (const p of ['/', '/create', '/console', '/console/workbench', '/console/p/abc/analytics', '/workbench', '/license', '/team', '/team/x', '/account'])
+test('creator: the console, workbench, license and team need sign-in; landing, docs and the store do not', () => {
+  for (const p of ['/console', '/console/workbench', '/console/p/abc/analytics', '/workbench', '/license', '/team', '/team/x', '/account'])
     assert.equal(needsSignIn('creator', p), true, p);
-  for (const p of ['/docs', '/creator-store', '/creator-store/skill', '/login', '/device', '/legal']) assert.equal(needsSignIn('creator', p), false, p);
+  for (const p of ['/', '/create', '/docs', '/creator-store', '/creator-store/skill', '/login', '/device', '/legal']) assert.equal(needsSignIn('creator', p), false, p);
 });
 
 test('admin: everything but sign-in and the legal pages', () => {

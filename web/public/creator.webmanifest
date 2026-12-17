@@ -1,7 +1,7 @@
 {
   "name": "HearthCade Creator",
   "short_name": "HearthCade",
-  "description": "Build and publish web games in the HearthCade Creator Console.",
+  "description": "Lightweight web game publishing for individual creators — turn ideas into playable browser games and iterate fast.",
   "id": "/",
   "start_url": "/console",
   "scope": "/",

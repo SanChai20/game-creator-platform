@@ -6,7 +6,7 @@ import { COMMISSION_NOTICE_DAYS, MIN_CHARGE_PENCE, commissionChangeAt } from './
 // Every product parameter the admin can change. `public` ones are sent to the web app.
 export const SETTING_DEFS = {
   brand_name: { v: 'HearthCade', type: 'text', group: 'Brand', label: 'Product name', public: true },
-  tagline: { v: 'Frontier craft, reusable by every agent.', type: 'text', group: 'Brand', label: 'Slogan', public: true },
+  tagline: { v: 'Instant web games by indie creators — click and play.', type: 'text', group: 'Brand', label: 'Slogan', public: true },
   support_email: { v: 'support@hearthcade.com', type: 'text', group: 'Brand', label: 'Support email address', public: true },
   signups_open: { v: true, type: 'bool', group: 'Access', label: 'Allow new sign-ups', public: true },
   require_login_to_play: { v: true, type: 'bool', group: 'Access', label: 'Require login to play', public: true },
@@ -76,7 +76,7 @@ export const SETTING_DEFS = {
   stripe_tax_enabled: { v: false, type: 'bool', group: 'Paid games', label: 'Calculate tax at checkout with Stripe Tax (turn on only after the tax registrations are added in the Stripe Dashboard); prices include tax' },
   tax_code_game: { v: 'txcd_10201000', type: 'text', group: 'Paid games', label: 'Stripe tax code for games and gifts (default: Video Games - downloaded - non subscription - with permanent rights)' },
   tax_code_skill: { v: 'txcd_10000000', type: 'text', group: 'Paid games', label: 'Stripe tax code for build skills (default: General - Electronically Supplied Services)' },
-  tax_code_license: { v: 'txcd_10103001', type: 'text', group: 'Paid games', label: 'Stripe tax code for creator licenses (default: Software as a service - business use)' },
+  tax_code_license: { v: 'txcd_10103000', type: 'text', group: 'Paid games', label: 'Stripe tax code for creator licenses (default: Software as a service - personal use)' },
   payout_countries: { v: PAYOUT_COUNTRIES_DEFAULT, type: 'text', group: 'Payouts', label: 'Countries where creators can be paid, comma-separated ISO codes (local-currency routes Wise sends to); empty opens every country except sanctioned ones', public: true },
   payout_alipay_enabled: { v: false, type: 'bool', group: 'Payouts', label: 'Offer Alipay (mainland China, GBP to CNY) as a payout method; only after Wise has confirmed the purpose and recipient type', public: true },
   // Payments v7.5 §7.1, §3.1, §3.2 and §3. A value of 0 below means the owner has not set it yet ("Pending"): the feature it

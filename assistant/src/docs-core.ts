@@ -5,9 +5,10 @@
 // or settings change:
 //   - the guides: web/public/guides/*.md as the sites serve them (/guides/index.json lists them);
 //   - the platform summary: /llms.txt, written by the Worker from the live settings;
-//   - pages drawn by the web app (the creator docs, the license page, the terms, privacy, cookies and refund policies,
-//     help and support): rendered in a real browser from the live site, and kept until the site or its settings change
-//     (assistant/src/docs.ts keys the copy by the site's build and settings).
+//   - pages drawn by the web app (the creator docs, the license page, the terms, creator distribution agreement,
+//     creator earnings and payout policy, privacy, cookies and refund policies, help and support): rendered in a real
+//     browser from the live site, and kept until the site or its settings change (assistant/src/docs.ts keys the copy
+//     by the site's build and settings).
 
 export interface DocSource { id: string; title: string; kind: 'page' | 'text' | 'guide'; site: 'play' | 'creator'; path: string }
 
@@ -17,6 +18,8 @@ export const PAGES: DocSource[] = [
   { id: 'creators', title: 'HearthCade Creator: what creators get and how it works (the creator site home page)', kind: 'page', site: 'creator', path: '/' },
   { id: 'license', title: 'Creator license: kinds, prices and what it includes', kind: 'page', site: 'creator', path: '/license' },
   { id: 'terms', title: 'Terms of service', kind: 'page', site: 'play', path: '/legal/terms' },
+  { id: 'legal-creators', title: 'Creator distribution agreement', kind: 'page', site: 'play', path: '/legal/creators' },
+  { id: 'legal-payouts', title: 'Creator earnings and payout policy', kind: 'page', site: 'play', path: '/legal/payouts' },
   { id: 'privacy', title: 'Privacy policy', kind: 'page', site: 'play', path: '/legal/privacy' },
   { id: 'cookies', title: 'Cookies and storage', kind: 'page', site: 'play', path: '/legal/cookies' },
   { id: 'refunds', title: 'Refund policy', kind: 'page', site: 'play', path: '/legal/refunds' },
