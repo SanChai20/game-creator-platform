@@ -13,7 +13,7 @@ const F = await import('../src/settlement.ts');
 const P = await import('../src/payouts.ts');
 const { recordPurchase } = await import('../src/earnings.ts');
 const { mockWise } = await import('../src/wise.ts');
-const { SETTING_DEFS } = await import('../src/settings.ts');
+const { SETTING_DEFS, getSettings } = await import('../src/settings.ts');
 const { devOutbox } = await import('../src/mail.ts');
 
 function d1() {
@@ -170,4 +170,37 @@ test('an expired link is refused; the daily round sends a new one when a part be
   assert.equal(env.DB.sql.prepare('SELECT status FROM final_settlements WHERE id = ?').get(row.id).status, 'done');
   // the account can be changed again once the settlement is over
   await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '11112222' } }, wise);
+});
+
+test('a final settlement pays sales earnings and contest prize money, one withdrawal per pool (regression)', async () => {
+  const env = world(), wise = mockWise(true);
+  env.DB.sql.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('jam_cash_prizes_enabled', 'true', 0)").run();
+  const SP = { ...S, jam_cash_prizes_enabled: true };
+  await getSettings(env, true); // the link reads the stored settings, not a cached copy from an earlier test
+  await creator(env, wise);
+  const s1 = await sell(env, 120);
+  const prize = 25000, old = Date.now() - 60 * DAY;
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'jam_prize', ?, 'aw_prize', 'Official event prize', ?, ?, 'gbp', 'jam_prize:aw_prize')").run(prize, old + DAY, old);
+  const from = devOutbox.length;
+  await F.startSettlement(env, 'u_admin', 'u_maker', 'Agreement ended');
+  const a = await F.allocation(env, SP, 'u_maker');
+  assert.equal(a.payable_now, s1.amount_cents + prize);
+  // first the sales earnings, from their own pool
+  const q1 = await F.linkQuote(env, linkOf(from).token, wise);
+  const po1 = env.DB.sql.prepare('SELECT payout_kind, amount_pence, final FROM payouts WHERE id = ?').get(q1.id);
+  assert.deepEqual({ ...po1 }, { payout_kind: 'royalty', amount_pence: s1.amount_cents, final: 1 });
+  assert.equal((await F.linkAuthorize(env, linkOf(from).token, q1.id, wise)).authorized, true);
+  // once that one is on its way the round sends a new link for the prize money, paid from the prize pool
+  env.DB.sql.prepare("UPDATE payouts SET status = 'sent' WHERE id = ?").run(q1.id);
+  env.DB.sql.exec('UPDATE final_settlements SET link_sent_at = 1'); // a week later
+  const mid = devOutbox.length;
+  const round = await F.settlementRounds(env, SP);
+  assert.equal(round.links, 1);
+  const q2 = await F.linkQuote(env, linkOf(mid).token, wise);
+  const po2 = env.DB.sql.prepare('SELECT payout_kind, amount_pence, final FROM payouts WHERE id = ?').get(q2.id);
+  assert.deepEqual({ ...po2 }, { payout_kind: 'prize', amount_pence: prize, final: 1 });
+  assert.equal((await F.linkAuthorize(env, linkOf(mid).token, q2.id, wise)).authorized, true);
+  env.DB.sql.prepare("UPDATE payouts SET status = 'sent' WHERE id = ?").run(q2.id);
+  // nothing left: the settlement closes
+  assert.equal((await F.settlementRounds(env, SP)).done, 1);
 });
