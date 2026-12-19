@@ -314,11 +314,23 @@ async function conditionalSet(db, scope, owner, b, t) {
   throw bad(`Game data full: this game may keep ${MAX_SERVER_KEYS} keys and ${maxBytes / 1024 / 1024} MB in this environment. Delete keys you no longer need.`);
 }
 
-/** Daily cleanup: progress of guests who have not played for `before` (ms epoch) and never signed in to keep it. */
-export const idleGuestCleanupStmts = (db, before) => [
-  // a range on user_id rather than LIKE 'guest_%', so each table is read through its user index, not scanned whole
-  ...['saves', 'player_stats', 'scores', 'achievement_unlocks', 'player_games'].map((tb) => db.prepare(`DELETE FROM ${tb} WHERE user_id >= 'guest_' AND user_id < 'guest\`' AND user_id IN (SELECT user_id FROM player_games WHERE user_id >= 'guest_' AND user_id < 'guest\`' GROUP BY user_id HAVING MAX(last_at) < ?)`).bind(before)),
-];
+// a range on user_id rather than LIKE 'guest_%', so each table is read through its user index, not scanned whole
+const GUESTS = "user_id >= 'guest_' AND user_id < 'guest`'";
+/** How long a guest's progress is kept after they last played or saved (src/index.ts daily cleanup). */
+export const GUEST_IDLE_DAYS = 90;
+/**
+ * Daily cleanup: progress of guests who have not played or saved since `before` (ms epoch) and never signed in to keep
+ * it. A guest counts as active while the platform's clock credited them time (player_games last_at or clock_at, which
+ * an uncounted guest session moves too) or they saved, after `before`; an idle guest's rows older than `before` go,
+ * also in games with no play record at all.
+ */
+export const idleGuestCleanupStmts = (db, before) => {
+  const active = `SELECT user_id FROM player_games WHERE ${GUESTS} AND MAX(last_at, COALESCE(clock_at, 0)) >= ?1 UNION SELECT user_id FROM saves WHERE ${GUESTS} AND updated_at >= ?1`;
+  return [
+    ...[['saves', 'updated_at'], ['player_stats', 'updated_at'], ['scores', 'updated_at'], ['achievement_unlocks', 'unlocked_at']].map(([tb, at]) => db.prepare(`DELETE FROM ${tb} WHERE ${GUESTS} AND ${at} < ?1 AND user_id NOT IN (${active})`).bind(before)),
+    db.prepare(`DELETE FROM player_games WHERE ${GUESTS} AND MAX(last_at, COALESCE(clock_at, 0)) < ?1 AND user_id NOT IN (${active})`).bind(before),
+  ];
+};
 
 /** Daily cleanup: verifier sessions' throwaway data. */
 export const verifierCleanupStmts = (db, before) => [

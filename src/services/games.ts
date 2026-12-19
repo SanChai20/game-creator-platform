@@ -364,6 +364,9 @@ export async function recordGameView(
 }
 
 export const GUEST_COUNTED_PER_DAY = 10;
+/** New guest ids one network may make (src/routes/api/games.ts play): a burst an hour, and a day's total. Each id may keep
+    saves (src/player-data.js MAX_GUEST_TOTAL_BYTES), so this bounds what one network can make the platform store. A visitor past it is asked to sign in, not refused. */
+export const GUEST_NEW_PER_HOUR = 60, GUEST_NEW_PER_DAY = 300;
 
 export async function startPlay(
   c: Ctx,

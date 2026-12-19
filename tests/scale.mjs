@@ -140,6 +140,13 @@ test('guest and verifier cleanup removes exactly their rows', async () => {
     s.prepare("INSERT INTO saves (project_id, user_id, k, v, updated_at) VALUES ('g1', ?, 'k', '1', ?)").run(u, at);
     s.prepare("INSERT INTO scores (project_id, board, user_id, name, score, updated_at) VALUES ('g1', 'b', ?, 'n', 1, ?)").run(u, at);
   }
+  // still playing uncounted sessions (only clock_at moves); no play record at all, saved long ago or lately
+  s.prepare("INSERT INTO player_games (project_id, user_id, first_at, last_at, clock_at) VALUES ('g1', 'guest_clock', ?, ?, ?)").run(T - 400 * DAY, T - 400 * DAY, T - DAY);
+  s.prepare("INSERT INTO saves (project_id, user_id, k, v, updated_at) VALUES ('g1', 'guest_clock', 'k', '1', ?)").run(T - 300 * DAY);
+  s.prepare("INSERT INTO saves (project_id, user_id, k, v, updated_at) VALUES ('g2', 'guest_norec', 'k', '1', ?)").run(T - 300 * DAY);
+  s.prepare("INSERT INTO player_stats (project_id, user_id, name, value, updated_at) VALUES ('g2', 'guest_norec', 'n', 1, ?)").run(T - 300 * DAY);
+  s.prepare("INSERT INTO saves (project_id, user_id, k, v, updated_at) VALUES ('g2', 'guest_fresh', 'k', '1', ?)").run(T - DAY);
+  s.prepare("INSERT INTO player_stats (project_id, user_id, name, value, updated_at) VALUES ('g2', 'guest_fresh', 'n', 1, ?)").run(T - 300 * DAY);
   for (const [u, at] of [['verify:ps1', T - 3 * DAY], ['verify:ps2', T], ['verifyer', T - 3 * DAY]]) {
     s.prepare("INSERT INTO saves (project_id, user_id, k, v, updated_at) VALUES ('g1', ?, 'k', '1', ?)").run(u, at);
     s.prepare("INSERT INTO player_stats (project_id, user_id, name, value, updated_at) VALUES ('g1', ?, 'n', 1, ?)").run(u, at);
@@ -147,10 +154,10 @@ test('guest and verifier cleanup removes exactly their rows', async () => {
   for (const st of idleGuestCleanupStmts(db, T - 180 * DAY)) await st.run();
   for (const st of verifierCleanupStmts(db, T - DAY)) await st.run();
   const users = (tb) => s.prepare(`SELECT user_id FROM ${tb} ORDER BY user_id`).all().map((r) => r.user_id);
-  assert.deepEqual(users('player_games'), ['GUEST_x', 'guest_new', 'guestbook', 'u_real']);
+  assert.deepEqual(users('player_games'), ['GUEST_x', 'guest_clock', 'guest_new', 'guestbook', 'u_real']);
   assert.deepEqual(users('scores'), ['GUEST_x', 'guest_new', 'guestbook', 'u_real']);
-  assert.deepEqual(users('saves'), ['GUEST_x', 'guest_new', 'guestbook', 'u_real', 'verify:ps2', 'verifyer']);
-  assert.deepEqual(users('player_stats'), ['verify:ps2', 'verifyer']);
+  assert.deepEqual(users('saves'), ['GUEST_x', 'guest_clock', 'guest_fresh', 'guest_new', 'guestbook', 'u_real', 'verify:ps2', 'verifyer']);
+  assert.deepEqual(users('player_stats'), ['guest_fresh', 'verify:ps2', 'verifyer']);
 });
 
 /** A request whose body arrives in chunks without a Content-Length, as curl sends a piped upload. */

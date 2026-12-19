@@ -364,6 +364,8 @@ export const ERRORS = {
   "api.game_adults_confirm_18": "This game is for adults only. Confirm that you are 18 or older and want to see its content.",
   "api.sign_play": "Sign in to play.",
   "api.sign_buy_try_game": "Sign in to buy or try this game.",
+  "api.sign_play_adults_only": "Sign in to play this game: it is for adults only.",
+  "api.sign_play_busy_network": "Sign in to play: too many new guests have started from this network today.",
   "api.such_player": "No such player.",
   "api.cover_must_under_2": "The cover must be under 2 MB.",
   "api.choose_image_upload": "Choose an image to upload.",
