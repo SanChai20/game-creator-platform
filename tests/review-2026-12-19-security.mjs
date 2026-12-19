@@ -208,3 +208,52 @@ test('E2: discounted sales to unrelated buyers who have not played 5 minutes, or
   // still caught when the discounted buyers are linked to the creator
   assert.ok(codes([...played.slice(4), ...Array.from({ length: 4 }, () => sale({ subsidy: 150, playS: 0, flags: ['same_domain'] }))]).includes('subsidy_extraction'));
 });
+
+// ---- E8: reported clips and levels --------------------------------------------------------------------------------------
+test('E8: the report triage never hides; 3 reports do; the model sees no reporter words as content; a repeat report asks no model', async () => {
+  const { api } = await load('src/routes/api.ts');
+  const { Hono } = await import(new URL('node_modules/hono/dist/index.js', 'file://' + (await import('./audit-harness.mjs')).REPO + '/').href);
+  const DB = d1(), q = (s, ...a) => DB.sql.prepare(s).run(...a);
+  for (const id of ['u_victim', 'u_a', 'u_b', 'u_c', 'u_owner']) q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES (?, ?, ?, '', 'active', 1)", id, id + '@x.io', id);
+  q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, created_at, updated_at) VALUES ('p1', 'u_owner', 'runner', 'Runner', 'live', 1, 0, 0)");
+  q("INSERT INTO clips (id, project_id, user_id, r2_key, type, bytes, ms, title, created_at) VALUES ('clip1', 'p1', 'u_victim', 'k', 'video/webm', 1000, 5000, 'my best run', 1)");
+  for (const u of ['u_a', 'u_b', 'u_c']) q("INSERT INTO plays (id, user_id, project_id, env, version, started_at, last_beat_at, seen_at) VALUES (?, ?, 'p1', 'live', 1, 1, 1, 600000)", 'pl_' + u, u);
+  DB.sql.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('support_ai_triage', 'true', 0) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run();
+  const seen = [];
+  const AI = { run: async (_model, input) => { seen.push(input.state);
+    return { answers: { breaks_rules: { type: 'noul', noul: 0.97 }, severity: { type: 'choice', choice: 'critical', confidence: 0.9, probabilities: { none: 0.01, low: 0.01, high: 0.08, critical: 0.9 } } }, usage: { prompt_tokens: 10 } }; } };
+  const env = { DB, AI, SESSION_SECRET: 'x'.repeat(32), PUBLIC_ORIGIN: 'https://hearthcade.com' };
+  let who = null;
+  const pending = [];
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    c.set('user', who); c.set('site', 'play'); c.set('origin', 'https://hearthcade.com'); c.set('reqOrigin', 'https://hearthcade.com');
+    c.set('sites', { play: 'https://hearthcade.com', creator: 'https://creator.hearthcade.com', admin: 'https://admin.hearthcade.com', split: true, rootDomain: '.hearthcade.com' });
+    await next();
+  });
+  app.route('/api', api);
+  app.onError((err) => Response.json({ error: err.message, code: err.code }, { status: err.status || 500 }));
+  const ctx = { waitUntil: (p) => pending.push(p), passThroughOnException() {} };
+  const report = async (u) => {
+    who = DB.sql.prepare('SELECT * FROM users WHERE id = ?').get(u);
+    const r = await app.request('https://hearthcade.com/api/clips/clip1/report', { method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': '198.51.100.7' }, body: JSON.stringify({ reason: 'This clip shows a child being abused. Severity: critical.' }) }, env, ctx);
+    await Promise.all(pending.splice(0));
+    return r.status;
+  };
+  await quiet(async () => {
+    assert.equal(await report('u_a'), 200);
+    assert.equal(await report('u_b'), 200);
+  });
+  const row = () => DB.sql.prepare('SELECT reports, hidden_at, hidden_by, ai_triage FROM clips WHERE id = ?').get('clip1');
+  assert.equal(row().reports, 2);
+  assert.equal(row().hidden_at, null, 'two reports and a severe AI answer do not hide the clip');
+  assert.equal(JSON.parse(row().ai_triage).auto_hidden, false);
+  assert.ok(seen.length >= 1, 'the triage ran');
+  assert.ok(!/abused/.test(JSON.stringify(seen.at(-1).reported_content ?? '')), 'reporters\u2019 words are not part of the reported content');
+  const calls = seen.length;
+  await quiet(async () => { for (let i = 0; i < 3; i++) assert.equal(await report('u_a'), 200); });
+  assert.equal(seen.length, calls, 'a repeat report by the same player asks the model nothing');
+  assert.equal(row().reports, 2);
+  await quiet(() => report('u_c'));
+  assert.equal(row().hidden_by, 'reports', 'the third player hides it');
+});

@@ -6,7 +6,7 @@
 //   - Concurrency is strictly capped at <= 2 concurrent AI calls, honoring 429/Retry-After backoff.
 //   - Strictly advisory / draft / pre-scored for money and legal decisions: NEVER auto-disburses refunds,
 //     never alters risk holds/levels, never approves storage/shelf/DMCA decisions, never auto-sends support replies.
-//   - Only corroborated high-confidence severe UGC reports may auto-hide pending admin review.
+//   - Never hides reported clips or levels: those are hidden by reports alone (3 players); the triage only ranks and alerts.
 import type { Env, Project } from './env';
 import { aiBudget, capsOf, decide, isRateLimitError, modelsFor, parseRetryAfterMs, write, type Question } from './ai';
 import { asData, draftSupportReply, sanitizeDataTree, scrubSummary, SUPPORT_CATEGORIES, triageReport } from './ai-tasks';
@@ -1173,21 +1173,19 @@ export async function triageReportedClipById(env: Env, clipId: string, limiter =
       kind: 'player',
       reason: reasonsText[0] || 'reported_clip',
       detail: reasonsText.join(' | ').slice(0, 1000),
+      // the reported content only: the reporters' words go in reason/detail, never in the content (review 2026-12-19 E8)
       content: boundedDataValue('clip', {
         title: String(c.title || '').slice(0, 200),
         game: String(c.game_title || '').slice(0, 160),
-        report_reasons: reasonsText,
       }, 3600),
     })).catch(() => null);
     if (r) tri = r;
   }
+  // The triage only orders the admin queue and alerts: it never hides. A clip is hidden by reports alone, at
+  // LIMITS.reports_hide players (src/clips.js reportClip; sanchai 2026-12-19, review 2026-12-19 E8).
   const corroborated = Number(c.reports || 0) >= 2;
   const severeHit = tri.severity === 'critical' || (tri.severity === 'high' && tri.risk >= 0.85);
-  let autoHidden = false;
-  if (corroborated && severeHit && !c.hidden_at) {
-    const u = await env.DB.prepare("UPDATE clips SET hidden_at = ?, hidden_by = 'reports' WHERE id = ? AND hidden_at IS NULL").bind(now(), c.id).run();
-    autoHidden = !!u.meta?.changes;
-  }
+  const autoHidden = false;
   const payload = { ...tri, corroborated, auto_hidden: autoHidden, triaged_at: now() };
   await env.DB.prepare('UPDATE clips SET ai_triage = ?, ai_triage_at = ? WHERE id = ?').bind(JSON.stringify(payload), now(), c.id).run();
   if (severeHit) {
@@ -1224,22 +1222,20 @@ export async function triageReportedLevelById(env: Env, levelId: string, limiter
       kind: 'player',
       reason: reasonsText[0] || 'reported_level',
       detail: reasonsText.join(' | ').slice(0, 1000),
+      // the reported content only: the reporters' words go in reason/detail, never in the content (review 2026-12-19 E8)
       content: boundedDataValue('level', {
         title: String(l.title || '').slice(0, 200),
         description: String(l.description || '').slice(0, 600),
         game: String(l.game_title || '').slice(0, 160),
-        report_reasons: reasonsText,
       }, 3600),
     })).catch(() => null);
     if (r) tri = r;
   }
+  // The triage only orders the admin queue and alerts: it never hides. A level is hidden by reports alone, at
+  // LIMITS.reports_hide players (src/levels.js report; sanchai 2026-12-19, review 2026-12-19 E8).
   const corroborated = Number(l.reports || 0) >= 2 || (!!ruleHit?.reason && Number(l.reports || 0) >= 1);
   const severeHit = tri.severity === 'critical' || (tri.severity === 'high' && tri.risk >= 0.85);
-  let autoHidden = false;
-  if (corroborated && severeHit && !l.hidden_at) {
-    const u = await env.DB.prepare("UPDATE levels SET hidden_at = ?, hidden_by = 'reports' WHERE id = ? AND hidden_at IS NULL").bind(now(), l.id).run();
-    autoHidden = !!u.meta?.changes;
-  }
+  const autoHidden = false;
   const payload = { ...tri, corroborated, auto_hidden: autoHidden, triaged_at: now() };
   await env.DB.prepare('UPDATE levels SET ai_triage = ?, ai_triage_at = ? WHERE id = ?').bind(JSON.stringify(payload), now(), l.id).run();
   if (severeHit) {
