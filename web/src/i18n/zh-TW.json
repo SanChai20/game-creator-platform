@@ -7663,5 +7663,13 @@
   "Payouts are available in {country}. Your tax form will be {form}.": "{country} 支援提領。你需要填寫的稅表是 {form}。",
   "Payouts are not available in {country} yet, so you could not withdraw what you earn. We do not recommend buying a creator license. The list of countries where we pay is in the payout policy.": "{country} 暫不支援提領，你將無法提領所得收益。我們不建議你購買創作者許可。支援提領的國家和地區見付款政策。",
   "I understand that I could not withdraw earnings, and I still want to buy.": "我了解我將無法提領，但仍然要購買。",
-  "My answers are true. If they are not, for example I am not an individual or I do not live in the country I chose, and I cannot withdraw because of that, the license is not refunded.": "以上回答真實無誤。如回答不實（例如我不是個人，或我並不居住在所選國家或地區），因此無法提領的，許可費用不予退還。"
+  "My answers are true. If they are not, for example I am not an individual or I do not live in the country I chose, and I cannot withdraw because of that, the license is not refunded.": "以上回答真實無誤。如回答不實（例如我不是個人，或我並不居住在所選國家或地區），因此無法提領的，許可費用不予退還。",
+  "Cash prizes can only be awarded to games ranked by the official jury, not to players.": "現金獎只能頒給由官方評審團排名的遊戲，不能頒給玩家。",
+  "Cash prize {slot} is for players; cash prizes can only go to games ranked by the official jury.": "現金獎 {slot} 面向玩家；現金獎只能頒給由官方評審團排名的遊戲。",
+  "This award cannot be converted while your account is restricted.": "你的帳戶受限期間，此獎項無法兌換。",
+  "This award is under review. We will be in touch once the review is complete.": "此獎項正在審核中，審核完成後我們會聯絡你。",
+  "Your payout details are being reviewed. You can choose again once the review is complete.": "你的收款資料正在審核中，審核完成後可以重新選擇。",
+  "This award cannot be converted for your country.": "你所在的國家或地區無法兌換此獎項。",
+  "Scores and rankings can only be entered by the judge themselves.": "評分和排名只能由評審本人填寫。",
+  "A judge cannot rank a project they own or collaborate on.": "評審不能為自己擁有或參與協作的專案排名。"
 }

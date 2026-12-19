@@ -1247,3 +1247,230 @@ test('src/jam-prizes.ts contains zero vendor names in string literals', () => {
   assert.deepEqual(hits, [], `Vendor name leaked in src/jam-prizes.ts string literals: ${hits.join(', ')}`);
 });
 
+
+// ====================================================================================================================
+// Regression tests (award worker progress, fallback checks, player cash, hold suspension, key idempotency)
+// ====================================================================================================================
+
+function seedPrize(db, id, jamId, kind, opts = {}) {
+  db.sql
+    .prepare(
+      `INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at)
+       VALUES (?, ?, ?, 'overall', ?, 1, 1, ?, '{"en":"Prize"}', ?, ?, ?)`,
+    )
+    .run(id, jamId, id, opts.role || 'creator', kind, opts.amount_pence ?? 0, JSON.stringify(opts.config || {}), T0);
+}
+
+function seedAward(db, id, prizeId, jamId, userId, kind, opts = {}) {
+  db.sql
+    .prepare(
+      `INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, config_json, status, claim_due_at, claimed_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      jamId,
+      prizeId,
+      opts.project_id === undefined ? null : opts.project_id,
+      userId,
+      opts.role || (opts.project_id ? 'creator' : 'player'),
+      kind,
+      opts.amount_pence ?? 0,
+      JSON.stringify(opts.config || {}),
+      opts.status || 'pending',
+      opts.claim_due_at ?? null,
+      opts.claimed_at ?? null,
+      opts.created_at ?? T0,
+      opts.updated_at ?? T0,
+    );
+}
+
+test('award worker always makes progress: held, not-yet-due and deferred rows never starve the rest (regression)', async () => {
+  const env = makeEnv();
+  const db = env.DB;
+  // commercial promos stay off, so every commission_promo award is deferred
+  seedUser(db, 'admin', { role: 'admin' });
+  seedUser(db, 'u_w', { creator: 1 });
+  seedProject(db, 'g_w', 'u_w', { shelf: 'main' });
+  seedJam(db, 'j_w', 'admin', { featured: 1, results_status: 'frozen' });
+  seedPrize(db, 'p_comm', 'j_w', 'commission_promo', { config: { commission_bps: 500 } });
+  seedPrize(db, 'p_badge', 'j_w', 'badge');
+  seedPrize(db, 'p_cash', 'j_w', 'cash_gbp', { amount_pence: 25000 });
+  seedPrize(db, 'p_held', 'j_w', 'badge');
+  for (let i = 0; i < 60; i++) {
+    seedAward(db, `aw_held_${i}`, 'p_held', 'j_w', `u_h${i}`, 'badge', { status: 'held', updated_at: T0 - 1000 + i });
+    seedAward(db, `aw_wait_${i}`, 'p_cash', 'j_w', `u_c${i}`, 'cash_gbp', { status: 'awaiting_claim', amount_pence: 25000, claim_due_at: T0 + 30 * DAY, updated_at: T0 - 900 + i });
+    seedAward(db, `aw_def_${i}`, 'p_comm', 'j_w', 'u_w', 'commission_promo', { project_id: `g_def_${i}`, role: 'creator', updated_at: T0 - 800 + i });
+    seedProject(db, `g_def_${i}`, 'u_w', { shelf: 'main' });
+  }
+  seedAward(db, 'aw_badge', 'p_badge', 'j_w', 'u_w', 'badge', { project_id: 'g_w', role: 'creator', updated_at: T0 - 1 });
+  seedAward(db, 'aw_due', 'p_cash', 'j_w', 'u_due', 'cash_gbp', { status: 'awaiting_claim', amount_pence: 25000, claim_due_at: T0 - DAY, updated_at: T0 });
+
+  const first = await JP.runJamAwardsTick(env, T0 + HOUR, 50);
+  assert.equal(first.processed, 50);
+  assert.equal(first.deferred, 50, 'only rows with work are picked: held and not-yet-due rows are skipped');
+  const second = await JP.runJamAwardsTick(env, T0 + 2 * HOUR, 50);
+  assert.equal(db.sql.prepare("SELECT status FROM jam_awards WHERE id = 'aw_badge'").get().status, 'fulfilled');
+  assert.equal(db.sql.prepare("SELECT status FROM jam_awards WHERE id = 'aw_due'").get().status, 'expired');
+  assert.equal(second.expired, 1);
+  assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM jam_awards WHERE status = 'held'").get().n, 60);
+  assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM jam_awards WHERE status = 'awaiting_claim'").get().n, 60);
+  // the deferred rows went to the back of the queue
+  assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM jam_awards WHERE id LIKE 'aw_def_%' AND updated_at >= ?").get(T0 + HOUR).n, 60);
+});
+
+test('cash award fallback uses the profile country and the same account, sanctions and risk checks as the cash claim (regression)', async () => {
+  const env = makeEnv();
+  const db = env.DB;
+  setSetting(db, 'jam_cash_prizes_enabled', true);
+  seedUser(db, 'admin', { role: 'admin' });
+  seedJam(db, 'j_fb', 'admin', { featured: 1, judging_mode: 'jury', results_status: 'frozen' });
+  seedPrize(db, 'p_fb', 'j_fb', 'cash_gbp', { amount_pence: 25000 });
+  const profile = (uid, country, sanctions = 'clear') =>
+    db.sql
+      .prepare(
+        `INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at,
+                                      eligibility, eligibility_source, identity_status, tier2_status, tax_status, sanctions_status, submitted_at, updated_at)
+         VALUES (?, 'Pat Winner', ?, 'W-8BEN', 'GBP', ?, ?, 'approved', 'review', 'approved', 'approved', 'approved', ?, ?, ?)`,
+      )
+      .run(uid, country, AGREEMENT_VERSION, T0, sanctions, T0, T0);
+  const winner = (uid, opts = {}) => {
+    seedUser(db, uid, { status: opts.status });
+    seedProject(db, `g_${uid}`, uid, { shelf: 'main' });
+    seedAward(db, `aw_${uid}`, 'p_fb', 'j_fb', uid, 'cash_gbp', {
+      project_id: `g_${uid}`,
+      amount_pence: 25000,
+      status: opts.awardStatus || 'checking',
+      claim_due_at: T0 + 30 * DAY,
+      claimed_at: T0,
+    });
+  };
+  const code = async (uid, country) => {
+    try {
+      await JP.switchAwardToFallback(env, uid, `aw_${uid}`, { country, now: T0 + HOUR });
+      return 'ok';
+    } catch (e) {
+      return e.code || e.message;
+    }
+  };
+
+  // GB profile: a client-sent closed country does not override it
+  winner('u_gb');
+  profile('u_gb', 'GB');
+  assert.equal(await code('u_gb', 'CN'), 'payout_country_open');
+  // no profile: the client's country can only confirm a closed one
+  winner('u_noprof_gb');
+  assert.equal(await code('u_noprof_gb', 'GB'), 'payout_country_open');
+  // sanctions review on the profile
+  winner('u_sx');
+  profile('u_sx', 'CN', 'review');
+  assert.equal(await code('u_sx', 'CN'), 'sanctions_review');
+  // a risk case at L4 (or any restricting level)
+  winner('u_l4');
+  profile('u_l4', 'CN');
+  db.sql.prepare("INSERT INTO risk_cases (creator_id, level, level_since, manual_level, updated_at) VALUES ('u_l4', 0, ?, 4, ?)").run(T0, T0);
+  assert.equal(await code('u_l4', 'CN'), 'risk_review');
+  // a suspended account
+  winner('u_susp', { status: 'suspended' });
+  profile('u_susp', 'CN');
+  assert.equal(await code('u_susp', 'CN'), 'account_suspended');
+  for (const uid of ['u_gb', 'u_noprof_gb', 'u_sx', 'u_l4', 'u_susp']) {
+    assert.notEqual(db.sql.prepare('SELECT status FROM jam_awards WHERE id = ?').get(`aw_${uid}`).status, 'fallback_fulfilled');
+  }
+  // cash prizes switched off: no conversion either
+  winner('u_cn');
+  profile('u_cn', 'CN');
+  setSetting(db, 'jam_cash_prizes_enabled', false);
+  assert.notEqual(await code('u_cn', 'CN'), 'ok');
+  setSetting(db, 'jam_cash_prizes_enabled', true);
+  // a closed-country winner in good standing still converts
+  assert.equal(await code('u_cn', 'CN'), 'ok');
+  assert.equal(db.sql.prepare("SELECT status FROM jam_awards WHERE id = 'aw_u_cn'").get().status, 'fallback_fulfilled');
+});
+
+test('cash prizes cannot be configured or frozen for players (regression)', async () => {
+  const env = makeEnv();
+  const db = env.DB;
+  setSetting(db, 'jam_cash_prizes_enabled', true);
+  seedUser(db, 'admin', { role: 'admin' });
+  seedUser(db, 'j_ind');
+  seedUser(db, 'u_pl');
+  seedJam(db, 'j_pc', 'admin', { featured: 1, judging_mode: 'jury', voting_ends_at: T0 });
+  db.sql.prepare("INSERT INTO jam_judges (jam_id, user_id, is_independent, added_by, added_at) VALUES ('j_pc', 'j_ind', 1, 'admin', ?)").run(T0 - DAY);
+  await assert.rejects(
+    JP.createJamPrize(env, 'j_pc', { slot_key: 'pcash', recipient_role: 'player', rank_from: 1, rank_to: 1, kind: 'cash_gbp', label_i18n: { en: 'Cash' }, amount_pence: 25000 }, T0),
+    (e) => e.code === 'cash_requires_jury',
+  );
+  // a row that got in anyway is refused at freeze, before any award is made
+  seedPrize(db, 'p_pcash', 'j_pc', 'cash_gbp', { role: 'player', amount_pence: 25000 });
+  await assert.rejects(
+    JP.freezeJamResults(env, 'j_pc', { actorId: 'admin', now: T0 + DAY, playerWinners: { p_pcash: ['u_pl'] } }),
+    (e) => e.code === 'cash_requires_jury',
+  );
+  assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM jam_awards WHERE jam_id = 'j_pc'").get().n, 0);
+});
+
+test('holding a fulfilled non-cash award suspends what it granted and reinstating puts it back (regression)', async () => {
+  const env = makeEnv();
+  const db = env.DB;
+  seedUser(db, 'admin', { role: 'admin' });
+  seedUser(db, 'u_nc', { creator: 0 });
+  seedProject(db, 'g_nc', 'u_nc', { shelf: 'main', featured: 0 });
+  seedJam(db, 'j_h', 'admin', { featured: 1, results_status: 'frozen' });
+  seedPrize(db, 'p_spot', 'j_h', 'spotlight', { config: { duration_days: 7 } });
+  seedPrize(db, 'p_asst', 'j_h', 'assistant_boost');
+  seedPrize(db, 'p_lic', 'j_h', 'license_term');
+  seedAward(db, 'aw_spot', 'p_spot', 'j_h', 'u_nc', 'spotlight', { project_id: 'g_nc', config: { duration_days: 7 } });
+  seedAward(db, 'aw_asst', 'p_asst', 'j_h', 'u_nc', 'assistant_boost', { project_id: 'g_nc', config: { daily_messages: 40, duration_days: 60 } });
+  seedAward(db, 'aw_lic', 'p_lic', 'j_h', 'u_nc', 'license_term', { project_id: 'g_nc', config: { duration_days: 365 } });
+  await JP.runJamAwardsTick(env, T0 + HOUR);
+  const st = (id) => db.sql.prepare('SELECT status FROM jam_awards WHERE id = ?').get(id).status;
+  assert.deepEqual(['aw_spot', 'aw_asst', 'aw_lic'].map(st), ['fulfilled', 'fulfilled', 'fulfilled']);
+  const featured = () => db.sql.prepare("SELECT featured FROM projects WHERE id = 'g_nc'").get().featured;
+  const livePromo = () => db.sql.prepare("SELECT COUNT(*) AS n FROM project_promos WHERE award_id = 'aw_spot' AND revoked_at IS NULL AND status = 'active'").get().n;
+  const livePerk = () => db.sql.prepare("SELECT COUNT(*) AS n FROM user_perks WHERE award_id = 'aw_asst' AND revoked_at IS NULL").get().n;
+  const licPaid = () => db.sql.prepare("SELECT COUNT(*) AS n FROM payments WHERE provider_ref = 'jam_award:aw_lic' AND status = 'paid'").get().n;
+  assert.equal(featured(), 1);
+  assert.equal(livePromo(), 1);
+  assert.equal(livePerk(), 1);
+  assert.equal(licPaid(), 1);
+
+  const at = T0 + 2 * HOUR;
+  for (const id of ['aw_spot', 'aw_asst', 'aw_lic']) assert.equal((await JP.holdSingleJamAward(env, id, 'review', at)).held, true);
+  assert.equal(featured(), 0);
+  assert.equal(livePromo(), 0);
+  assert.equal(livePerk(), 0);
+  assert.equal(licPaid(), 0);
+  assert.notEqual(db.sql.prepare("SELECT creator FROM users WHERE id = 'u_nc'").get().creator, 1);
+
+  for (const id of ['aw_spot', 'aw_asst', 'aw_lic']) assert.equal((await JP.reinstateJamAward(env, id, T0 + 3 * HOUR)).status, 'fulfilled');
+  assert.equal(featured(), 1);
+  assert.equal(livePromo(), 1);
+  assert.equal(livePerk(), 1);
+  assert.equal(licPaid(), 1);
+  assert.equal(db.sql.prepare("SELECT creator FROM users WHERE id = 'u_nc'").get().creator, 1);
+  assert.equal(JSON.parse(db.sql.prepare("SELECT evidence_json FROM jam_awards WHERE id = 'aw_spot'").get().evidence_json).hold_suspended, undefined);
+});
+
+test('a game key award retried after a stop reuses the key it already made (regression)', async () => {
+  const env = makeEnv();
+  const db = env.DB;
+  seedUser(db, 'admin', { role: 'admin' });
+  seedUser(db, 'u_owner', { creator: 1 });
+  seedUser(db, 'u_player');
+  seedProject(db, 'g_key', 'u_owner', { price_cents: 999, shelf: 'main' });
+  seedJam(db, 'j_k', 'admin', { featured: 1, results_status: 'frozen' });
+  seedPrize(db, 'p_key', 'j_k', 'game_key', { role: 'player', config: { key_project_id: 'g_key' } });
+  seedAward(db, 'aw_key', 'p_key', 'j_k', 'u_player', 'game_key', { config: { key_project_id: 'g_key' } });
+  // the key was made, then the worker stopped before saving it on the award
+  db.sql
+    .prepare("INSERT INTO coupons (id, project_id, code, kind, max_uses, uses, batch, note, created_at) VALUES ('key_x', 'g_key', 'ABCDEFGHJKLMNPQ', 'key', 1, 0, 'kb_x', 'Official event award aw_key', ?)")
+    .run(T0);
+  const award = db.sql.prepare("SELECT * FROM jam_awards WHERE id = 'aw_key'").get();
+  const res = await JP.fulfillPendingAward(env, { ...award }, T0 + HOUR);
+  assert.equal(res.status, 'fulfilled');
+  assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM coupons WHERE project_id = 'g_key' AND kind = 'key'").get().n, 1);
+  const ev = JSON.parse(db.sql.prepare("SELECT evidence_json FROM jam_awards WHERE id = 'aw_key'").get().evidence_json);
+  assert.equal(ev.redeem_key, 'ABCDE-FGHJK-LMNPQ');
+  assert.equal(ev.key_batch, 'kb_x');
+});
