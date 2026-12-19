@@ -1202,7 +1202,12 @@ async function partialOnce(env: Env, paymentIntent: string, refundedCents: numbe
     }
     // Both ways (audit R14/E04): a partial refund that succeeded and then failed or was cancelled lowers the refunded
     // total again, and the creator's share comes back by the same proportional rule that took it.
-    if (!(p.price_cents > 0) || want === (p.refunded_cents || 0)) return false;
+    if (!(p.price_cents > 0) || want === (p.refunded_cents || 0)) {
+      // a replay of a refund already booked after a loss: the Worker may have stopped after the booking and before the
+      // follow-up (review 2026-12-19), so the follow-up recorded with the booking is finished now (once)
+      if (lost) await lateRefundFollowUp(env, item, p);
+      return false;
+    }
     if (want > (p.refunded_cents || 0)) await enqueueRisk(env, p.owner_id, 'partial refund');
     if (want >= p.price_cents && !lost) return refundPurchase(env, { id: p.id });
     // While a dispute or inquiry is open its hold already took back all of the creator's remaining share (2026-12-12
@@ -1238,37 +1243,66 @@ async function partialOnce(env: Env, paymentIntent: string, refundedCents: numbe
       ...(p.currency === CURRENCY ? journal(env, p.id, `partial_refund:${key}`, [['creator_payable', dc], ['platform_commission', dp], ['tax_payable', dt], ['platform_subsidy', -ds], ['stripe_clearing', -(dc + dp + dt - ds)]], { guard, at: t }) : []),
       ...promoRollbackStmt(env, promo, dPromo, guard),
       ...(lost ? [] : [env.DB.prepare(`UPDATE orders SET status = 'partially_refunded' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok)]),
+      ...(lost && want > (p.refunded_cents || 0) ? lateRefundStmts(env, item, p, want, tok, t) : []),
     ]);
     if (!upd.meta.changes) return 'retry';   // another change or a dispute came in between: read again
-    if (lost && want > (p.refunded_cents || 0)) await lateRefundAfterLoss(env, item, p as SaleRow & { dispute_amount?: number | null; dispute_ref?: string | null }, want, t);
+    if (lost) await lateRefundFollowUp(env, item, p);
     return !!upd.meta.changes;
   }
   return false;
 }
+
+type LostSale = SaleRow & { dispute_amount?: number | null; dispute_ref?: string | null; payment_intent?: string | null };
+const lateKey = (saleId: string) => `late_refund:${saleId}:`;
 
 /**
  * A refund that lands after a partial chargeback was lost (review 2026-12-15 Z6): the buyer kept the game as a
  * no-charge copy because they had taken back only part of the price. With this refund they may have everything back:
  * then the copy is taken back (access ends) and the admins are told; otherwise the copy stays and the admins are told to
  * decide again, since the part the buyer paid for is now smaller.
+ *
+ * Written in the same batch as the refund's booking (review 2026-12-19: a Worker that stopped between the booking and
+ * the take-back left the copy with the buyer for good, as every replay saw the refund already booked): the take-back
+ * itself, guarded on the booking's token, and a pending follow-up (ending access, telling the admins) that
+ * lateRefundFollowUp claims once, after the batch or on a replay.
  */
-async function lateRefundAfterLoss(env: Env, item: Item, p: SaleRow & { dispute_amount?: number | null; dispute_ref?: string | null; payment_intent?: string | null }, refunded: number, t: number): Promise<void> {
+function lateRefundStmts(env: Env, item: Item, p: LostSale, refunded: number, tok: string, t: number): D1PreparedStatement[] {
+  if (item !== 'game') return [];
   const disputed = p.currency === CURRENCY && p.dispute_amount != null && p.dispute_amount > 0 ? p.dispute_amount : null;
-  const share = (await env.DB.prepare('SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE ref = ?').bind(p.id).first<{ n: number }>())?.n || 0;
-  const allBack = disputed != null ? refunded + disputed >= p.price_cents : share <= 0;
-  let taken = false;
-  if (item === 'game' && allBack) {
-    const r = await env.DB.prepare("UPDATE purchases SET status = 'refunded', refunded_at = ? WHERE provider = 'chargeback_kept' AND provider_ref = ? AND status = 'paid'").bind(t, `kept:${p.id}`).run();
-    taken = !!r.meta.changes;
-    if (taken) await endAccess(env, p, t);
+  const guard = 'EXISTS (SELECT 1 FROM purchases WHERE id = ?4 AND refund_token = ?2)';
+  return [
+    ...(disputed == null || refunded + disputed >= p.price_cents ? [env.DB.prepare(`UPDATE purchases SET status = 'refunded', refunded_at = ?1, refund_token = ?2
+        WHERE provider = 'chargeback_kept' AND provider_ref = ?3 AND status = 'paid' AND ${guard}
+        ${disputed == null ? 'AND (SELECT COALESCE(SUM(amount_cents), 0) FROM creator_ledger WHERE ref = ?4) <= 0' : ''}`).bind(t, tok, `kept:${p.id}`, p.id)] : []),
+    // n = 1: the follow-up is still to be done (a remembered fact in rate_limits, kept a year)
+    env.DB.prepare(`INSERT OR IGNORE INTO rate_limits (k, n, reset_at) SELECT ?1, 1, ?3 WHERE EXISTS (SELECT 1 FROM purchases WHERE id = ?4 AND refund_token = ?2)`)
+      .bind(lateKey(p.id) + tok, tok, t + 365 * 86400_000, p.id),
+  ];
+}
+
+/** Finishes each pending follow-up of a late refund once: ends access when the copy was taken back, and tells the admins. */
+async function lateRefundFollowUp(env: Env, item: Item, p: LostSale): Promise<void> {
+  if (item !== 'game') return;
+  const pending = (await env.DB.prepare("SELECT k FROM rate_limits WHERE k > ?1 AND k < ?1 || '~' AND n = 1").bind(lateKey(p.id)).all<{ k: string }>()).results;
+  for (const { k } of pending) {
+    const claimed = await env.DB.prepare('UPDATE rate_limits SET n = 0 WHERE k = ? AND n = 1').bind(k).run();
+    if (!claimed.meta.changes) continue;
+    const tok = k.slice(lateKey(p.id).length);
+    const sale = await env.DB.prepare('SELECT * FROM purchases WHERE id = ?').bind(p.id).first<LostSale>();
+    if (!sale) continue;
+    const refunded = sale.refunded_cents || 0;
+    const disputed = sale.currency === CURRENCY && sale.dispute_amount != null && sale.dispute_amount > 0 ? sale.dispute_amount : null;
+    const copy = await env.DB.prepare("SELECT id, status, refund_token FROM purchases WHERE provider = 'chargeback_kept' AND provider_ref = ?").bind(`kept:${p.id}`)
+      .first<{ id: string; status: string; refund_token: string | null }>();
+    const taken = !!copy && copy.status === 'refunded' && copy.refund_token === tok;
+    if (taken) await endAccess(env, sale, now());
+    if (!taken && copy?.status !== 'paid') continue;
+    await moneyAlertMail(env, 'a refund landed after a partial chargeback was lost', [
+      `Sale ${sale.id} (${sale.payment_intent}): a refund recorded after dispute ${sale.dispute_ref || ''} was lost brings the refunded total to ${refunded} of ${sale.price_cents} pence${disputed != null ? `, with ${disputed} taken back by the chargeback` : ''}.`,
+      taken ? 'The buyer now has the whole price back, so their no-charge copy was taken back and access ended.'
+        : `The buyer still keeps the game as a no-charge copy (purchase ${copy!.id}). Decide again whether they keep it: Take back on that purchase in Admin > purchases.`,
+    ]).catch(() => 0);
   }
-  const kept = item === 'game' && !taken ? await env.DB.prepare("SELECT id FROM purchases WHERE provider = 'chargeback_kept' AND provider_ref = ? AND status = 'paid'").bind(`kept:${p.id}`).first<{ id: string }>() : null;
-  if (!taken && !kept) return;
-  await moneyAlertMail(env, 'a refund landed after a partial chargeback was lost', [
-    `Sale ${p.id} (${p.payment_intent}): a refund recorded after dispute ${p.dispute_ref || ''} was lost brings the refunded total to ${refunded} of ${p.price_cents} pence${disputed != null ? `, with ${disputed} taken back by the chargeback` : ''}.`,
-    taken ? 'The buyer now has the whole price back, so their no-charge copy was taken back and access ended.'
-      : `The buyer still keeps the game as a no-charge copy (purchase ${kept!.id}). Decide again whether they keep it: Take back on that purchase in Admin > purchases.`,
-  ]).catch(() => 0);
 }
 
 /**

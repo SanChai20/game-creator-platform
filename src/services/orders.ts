@@ -1089,44 +1089,75 @@ async function orderTerms(env: Env, session: any) {
   };
 }
 
+/**
+ * Refunds a paid Checkout that must not become a sale: billed from a prohibited place, or the seller can no longer sell
+ * this (barred, taken down, the game or the gift no longer available). Idempotent: the decision is kept on the order
+ * (blocked / blocked_seller), or, for a Checkout whose order row is gone, as a remembered mark, and the refund is keyed.
+ *
+ * The checks run from the Checkout Session itself (its billing address and metadata) whenever no sale was recorded for
+ * it, also when it has no order, its order row is missing or the order is no longer open (review 2026-12-19: an expired
+ * order, or none, let a prohibited place or a barred seller through). `undeliverable` refunds a gift that could not be
+ * delivered after the checks passed (review 2026-12-19: the payment was kept and nothing delivered).
+ */
 export async function blockedRefund(
   env: Env,
   session: any,
   pi: string | null,
+  undeliverable = false,
 ): Promise<'blocked_refunded' | 'blocked_refund_pending' | 'unavailable_refunded' | 'unavailable_refund_pending' | null> {
-  const orderId = String(session?.metadata?.order_id || '');
-  if (!orderId || !pi) return null;
-  const order = await env.DB.prepare(
-    'SELECT kind, user_id, beneficiary_id, status, owner_id, project_id, created_at FROM orders WHERE id = ?',
-  )
-    .bind(orderId)
-    .first<{
-      kind: string;
-      user_id: string;
-      beneficiary_id: string | null;
-      status: string;
-      owner_id: string | null;
-      project_id: string | null;
-      created_at: number;
-    }>();
-  if (!order) return null;
-  let seller = order.status === 'blocked_seller';
-  if (order.status !== 'blocked' && order.status !== 'blocked_refunded' && !seller) {
-    if (order.status !== 'open') return null;
+  if (!pi || !session?.id) return null;
+  const sid = String(session.id);
+  const m = session?.metadata || {};
+  const orderId = String(m.order_id || '') || null;
+  const order = orderId
+    ? await env.DB.prepare('SELECT kind, user_id, beneficiary_id, status, owner_id, project_id, created_at FROM orders WHERE id = ?')
+        .bind(orderId)
+        .first<{
+          kind: string;
+          user_id: string;
+          beneficiary_id: string | null;
+          status: string;
+          owner_id: string | null;
+          project_id: string | null;
+          created_at: number;
+        }>()
+    : null;
+  const markKey = `blocked_checkout:${sid}`;
+  const mark = order
+    ? null
+    : await env.DB.prepare('SELECT n FROM rate_limits WHERE k = ? AND reset_at > ?').bind(markKey, now()).first<{ n: number }>();
+  let seller = undeliverable || order?.status === 'blocked_seller' || mark?.n === 1;
+  const decided = seller || order?.status === 'blocked' || order?.status === 'blocked_refunded' || mark?.n === 2;
+  if (!decided) {
+    // an order that went on to a sale (paid, refunded, disputed) belongs to that sale
+    if (order && !['open', 'expired', 'failed'].includes(order.status)) return null;
+    const kind = String(order?.kind || m.kind || '');
+    if (!['game', 'gift', 'skill', 'creator_fee'].includes(kind)) return null;
+    // a sale already recorded for this Checkout (a replay) is never undone here
+    const sold = await env.DB.prepare(
+      "SELECT 1 FROM purchases WHERE provider_ref = ?1 UNION ALL SELECT 1 FROM skill_purchases WHERE provider_ref = ?1 UNION ALL SELECT 1 FROM payments WHERE provider_ref = ?1 AND kind = 'creator_fee' LIMIT 1",
+    )
+      .bind(sid)
+      .first();
+    if (sold) return null;
     const address = session?.customer_details?.address || null;
-    seller =
-      !prohibitedAddress(address) &&
-      ((!!order.owner_id && (await sellerBarred(env, order.owner_id))) ||
-        (!!order.project_id && (await takenDownSince(env, order.project_id, order.created_at))) ||
-        (await orderUnavailable(env, order)));
+    seller = !prohibitedAddress(address) && (await sellerCannotSell(env, session, order, kind));
     if (!seller && !prohibitedAddress(address)) return null;
-    await env.DB.prepare("UPDATE orders SET status = ?, buyer_country = COALESCE(?, buyer_country) WHERE id = ? AND status = 'open'")
+  }
+  if (!order && !mark) {
+    // no order row to keep the decision on: it is remembered for the Checkout, so a replay gives back the same way
+    await env.DB.prepare('INSERT OR IGNORE INTO rate_limits (k, n, reset_at) VALUES (?, ?, ?)').bind(markKey, seller ? 1 : 2, now() + 400 * 86400_000).run();
+    seller = (await env.DB.prepare('SELECT n FROM rate_limits WHERE k = ?').bind(markKey).first<{ n: number }>())?.n === 1 || seller;
+  }
+  if (order && ['open', 'expired', 'failed'].includes(order.status)) {
+    const address = session?.customer_details?.address || null;
+    await env.DB.prepare("UPDATE orders SET status = ?, buyer_country = COALESCE(?, buyer_country) WHERE id = ? AND status IN ('open', 'expired', 'failed')")
       .bind(seller ? 'blocked_seller' : 'blocked', normalizeCountry(address?.country), orderId)
       .run();
-    if (session?.metadata?.coupon_id && session?.metadata?.user_id) {
-      await releaseHold(env.DB, session.metadata.coupon_id, session.metadata.user_id, session.id);
-    }
-    await releasePromoHold(env.DB, orderId, session?.id || null);
+  }
+  if (!decided || undeliverable) {
+    if (m.coupon_id && m.user_id) await releaseHold(env.DB, m.coupon_id, m.user_id, sid);
+    await releasePromoHold(env.DB, orderId, sid);
   }
   const pd = session?.presentment_details;
   const own = String(session?.currency || 'gbp').toLowerCase();
@@ -1165,8 +1196,8 @@ export async function blockedRefund(
         reason: 'requested_by_customer',
         metadata: {
           session: session.id,
-          order_id: orderId,
-          why: seller ? 'the seller can no longer sell' : `billing country ${country} is prohibited`,
+          ...(orderId ? { order_id: orderId } : {}),
+          why: undeliverable ? 'the gift could not be delivered' : seller ? 'the seller can no longer sell' : `billing country ${country} is prohibited`,
         },
       },
       { idempotencyKey: `blocked:${session.id}:${live}` },
@@ -1178,6 +1209,33 @@ export async function blockedRefund(
   const back = total > 0 && done >= total;
   if (seller) return back ? 'unavailable_refunded' : 'unavailable_refund_pending';
   return back ? 'blocked_refunded' : 'blocked_refund_pending';
+}
+
+/** Whether the seller can no longer sell what this Checkout is for, read from its order or, without one, from the
+ *  Checkout Session's own metadata (the project, its owner, the buyer and the gift's recipient). */
+async function sellerCannotSell(
+  env: Env,
+  session: any,
+  row: { kind: string; user_id: string; beneficiary_id: string | null; owner_id: string | null; project_id: string | null; created_at: number } | null,
+  kind: string,
+): Promise<boolean> {
+  const m = session?.metadata || {};
+  const projectId = row ? row.project_id : m.project_id ? String(m.project_id) : null;
+  const order = row ?? {
+    kind,
+    user_id: String(m.user_id || ''),
+    beneficiary_id: m.recipient_id ? String(m.recipient_id) : null,
+    project_id: projectId,
+    owner_id: projectId
+      ? ((await env.DB.prepare('SELECT owner_id FROM projects WHERE id = ?').bind(projectId).first<{ owner_id: string }>())?.owner_id ?? null)
+      : null,
+    created_at: Number(session?.created) > 0 ? Number(session.created) * 1000 : now(),
+  };
+  return (
+    (!!order.owner_id && (await sellerBarred(env, order.owner_id))) ||
+    (!!order.project_id && (await takenDownSince(env, order.project_id, order.created_at))) ||
+    (await orderUnavailable(env, order))
+  );
 }
 
 async function orderUnavailable(
@@ -1258,20 +1316,19 @@ export async function applySession(env: Env, session: any, replayPending = true)
     }
   }
   if (replayPending && pi && ['game', 'gift', 'skill', 'creator_fee'].includes(out)) {
+    // only this payment's own waiting events (review 2026-12-19: any ten recent ones were read back from Stripe one by
+    // one, and this payment's event could sit behind them); each is still read back from Stripe, since the inbox keeps
+    // no payload
     const pendingEvs = (
       await env.DB.prepare(
-        "SELECT id FROM stripe_events WHERE processed_at IS NULL AND failed_at IS NULL AND type IN ('charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed', 'charge.dispute.funds_withdrawn', 'charge.dispute.funds_reinstated', 'radar.early_fraud_warning.created') AND received_at > ? ORDER BY received_at LIMIT 10",
+        "SELECT id FROM stripe_events WHERE payment_intent = ? AND processed_at IS NULL AND failed_at IS NULL AND type IN ('charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed', 'charge.dispute.funds_withdrawn', 'charge.dispute.funds_reinstated', 'radar.early_fraud_warning.created') AND received_at > ? ORDER BY received_at LIMIT 10",
       )
-        .bind(now() - 600_000)
+        .bind(pi, now() - 600_000)
         .all<{ id: string }>()
     ).results;
     for (const evRow of pendingEvs) {
       const ev = await stripe<any>(env, 'GET', `/events/${encodeURIComponent(evRow.id)}`).catch(() => null);
-      const evPi =
-        typeof ev?.data?.object?.payment_intent === 'string'
-          ? ev.data.object.payment_intent
-          : ev?.data?.object?.payment_intent?.id || null;
-      if (ev && evPi === pi) await processStripeEvent(env, ev).catch(() => {});
+      if (ev && eventPaymentIntent(ev) === pi) await processStripeEvent(env, ev).catch(() => {});
     }
   }
   return out;
@@ -1443,6 +1500,12 @@ async function recordSession(env: Env, session: any): Promise<string> {
     try {
       await recordPurchase(env, await getSettings(env), { openImplementation: freeSkillShared(p), ...sale });
     } catch (e) {
+      // the gift cannot be delivered (the recipient left or blocked the giver, the game went off sale): the payment is
+      // given back in full instead of the event failing and the money being kept (review 2026-12-19)
+      if ((e as AppError)?.code === 'gift_delivery_ineligible' && pi) {
+        const back = await blockedRefund(env, session, pi, true);
+        if (back) return back;
+      }
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
       const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
@@ -1532,11 +1595,20 @@ async function recordSession(env: Env, session: any): Promise<string> {
   return 'ignored';
 }
 
+/** The payment an event is about, from its own payload: the object's payment_intent (disputes, early fraud warnings,
+ *  charges, refunds, Checkout Sessions), a charge's expanded payment_intent, or the PaymentIntent itself. */
+export function eventPaymentIntent(event: any): string | null {
+  const o = event?.data?.object;
+  const id = (x: any): string | null => (typeof x === 'string' ? x : typeof x?.id === 'string' ? x.id : null);
+  const pi = id(o?.payment_intent) || id(o?.charge?.payment_intent) || (o?.object === 'payment_intent' ? id(o) : null);
+  return pi ? pi.slice(0, 80) : null;
+}
+
 export async function inboxStripeEvent(env: Env, event: any): Promise<boolean> {
   const id = String(event?.id || '');
   if (!id) return true;
-  await env.DB.prepare('INSERT OR IGNORE INTO stripe_events (id, type, received_at) VALUES (?, ?, ?)')
-    .bind(id, String(event.type || '').slice(0, 80), now())
+  await env.DB.prepare('INSERT OR IGNORE INTO stripe_events (id, type, received_at, payment_intent) VALUES (?, ?, ?, ?)')
+    .bind(id, String(event.type || '').slice(0, 80), now(), eventPaymentIntent(event))
     .run();
   return !(await env.DB.prepare('SELECT 1 FROM stripe_events WHERE id = ? AND processed_at IS NOT NULL').bind(id).first());
 }
