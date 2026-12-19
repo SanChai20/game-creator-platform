@@ -62,6 +62,7 @@ if (GCP.launch.join) GCP.match.join(GCP.launch.join);   // the player accepted a
 GCP.presence.set({ detail: 'Private court', joinable: match });   // what friends see, with Join
 
 GCP.player        // { id, name, guest } of the signed-in player (guest is true only if the platform has opened free games to guests)
+GCP.signIn()      // a guest only: the platform pauses the game and offers sign-in (resolves true after Not now, false if nothing was shown)
 GCP.env           // 'preview' | 'live' | 'local'
 GCP.test.seed     // value of ?gcp_seed, or null
 GCP.test.onAutostart(fn)   // fn runs after ready() when the verifier opens the game

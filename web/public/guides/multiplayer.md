@@ -83,7 +83,7 @@ GCP.friends.on('answer', ({ accepted, by }) => toast(by.name + (accepted ? ' is 
 - Online, Away and Busy friends can be invited. Show the status next to Invite: Away and Busy friends may not answer soon, and a Busy friend gets the invite quietly in their notifications instead of a pop-up. Invisible and offline friends cannot be invited (`not_online`).
 - A friend's lobby that started, filled or emptied meanwhile answers `lobby_gone` or `lobby_full`: say so and go back to the menu.
 - A match invite lasts 10 minutes, a game invite 60; a private lobby is kept for 2 hours.
-- `GCP.friends.available` is `false` for guests, the verifier and a game opened outside the platform: hide friend buttons and keep public play working. Invites work only in the live game (`preview` in a preview).
+- `GCP.friends.available` is `false` for guests, the verifier and a game opened outside the platform: hide friend buttons and keep public play working. If a guest still opens friends, invites or a private match, the platform pauses the game and offers sign-in once (the call still answers `guest`). Invites work only in the live game (`preview` in a preview).
 - The verifier's two-player check still meets on `GCP.test.twoPlayers.code` (below); that code is for the check only.
 
 

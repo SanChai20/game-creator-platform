@@ -518,7 +518,7 @@ export function Game({ slug }: { slug: string }) {
       <section className={`pl-gh${wide ? ' is-wide' : ''}`} style={ks}>
         <div className={`shot${url || busy === 'play' ? ' is-playing' : ''}`}>
           <Stage
-            social={!!user} ctl={stage} poster={shown(g).cover || g.screenshot} posterMotion={shown(g).cover ? g.cover_video : null} blur={adult && !adultOk}
+            social={!!user} guest={!user && !!playingAs?.guest} onSignIn={() => navigate(loginUrl(`/g/${slug}?play=1`))} ctl={stage} poster={shown(g).cover || g.screenshot} posterMotion={shown(g).cover ? g.cover_video : null} blur={adult && !adultOk}
             seed={g.slug} url={url} starting={busy === 'play'} onTrialOver={endTrial} onSessionEnded={onSessionEnded}
             onQuit={quitGame} orientation={data.compat?.requirements?.orientation} controls={data.controls}
             badge={url && trialEnd !== null ? clock(left) : undefined} bar={false} splashMark={<BrandMark />} wide={wide}
