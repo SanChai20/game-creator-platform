@@ -2634,6 +2634,10 @@ export async function fulfillPendingAward(
     }
   }
 
+  // A suspended, risk-banned or L3+ reviewed winner gets nothing until cleared (review 2026-12-19, with C1).
+  const standing = await awardStanding(env, award);
+  if (standing.wait) return { status: 'deferred', detail: { reason: standing.wait } };
+
   const cfg = parseJson<Record<string, unknown>>(award.config_json, {});
   const prizeRow = await env.DB.prepare('SELECT label_i18n FROM jam_prizes WHERE id = ?').bind(award.prize_id).first<{ label_i18n: string }>();
   const label = labelSummary(prizeRow?.label_i18n || award.kind);
@@ -2853,6 +2857,50 @@ export async function fulfillPendingAward(
 
 // ---- 8. Cash Award Claim & Closed-Country Fallback ------------------------------------------------------------------
 
+type AwardStandingStop = 'jam_cancelled' | 'project_takedown';
+type AwardStandingWait = 'account_suspended' | 'account_restricted' | 'risk_review';
+
+/**
+ * The checks every award must pass before anything is given for it, shared by the cash claim, the cash-to-package
+ * switch and non-cash fulfillment (review 2026-12-19 C1): the event is not cancelled, the entry was not taken down,
+ * and the winner's account is active, not on the risk ban list and not under an L3+ risk review. `revoke` ends the
+ * award; `wait` keeps it where it is until the account is cleared. Never checks a creator license.
+ */
+async function awardStanding(
+  env: Env,
+  award: JamAwardRow,
+): Promise<{ revoke?: AwardStandingStop; wait?: AwardStandingWait; jam?: JamRow; game: { id: string; slug: string; title: string } | null }> {
+  const jam = await env.DB.prepare('SELECT * FROM jams WHERE id = ?').bind(award.jam_id).first<JamRow>();
+  if (!jam || jam.status === 'cancelled') return { revoke: 'jam_cancelled', game: null };
+  let game: { id: string; slug: string; title: string } | null = null;
+  if (award.project_id) {
+    const p = await env.DB.prepare('SELECT id, slug, title, status, takedown_category FROM projects WHERE id = ?')
+      .bind(award.project_id)
+      .first<{ id: string; slug: string; title: string; status: string; takedown_category: string | null }>();
+    if (!p || p.status === 'removed' || (p.takedown_category && p.takedown_category !== 'minor')) return { revoke: 'project_takedown', game: null };
+    game = { id: p.id, slug: p.slug, title: p.title };
+  }
+  const user = await env.DB.prepare('SELECT id, status FROM users WHERE id = ?').bind(award.user_id).first<{ id: string; status: string }>();
+  if (!user || user.status !== 'active') return { wait: 'account_suspended', jam, game };
+  if (await env.DB.prepare('SELECT 1 FROM risk_bans WHERE creator_id = ? LIMIT 1').bind(award.user_id).first()) {
+    return { wait: 'account_restricted', jam, game };
+  }
+  const rc = await env.DB.prepare('SELECT level, manual_level, finding_level FROM risk_cases WHERE creator_id = ?')
+    .bind(award.user_id)
+    .first<{ level: number; manual_level: number | null; finding_level: number | null }>();
+  if (rc && Math.max(rc.level || 0, rc.manual_level || 0, rc.finding_level || 0) >= 3) return { wait: 'risk_review', jam, game };
+  return { jam, game };
+}
+
+/** Revokes an award that has not been given yet (pending, awaiting_claim or checking) because its event or entry fell away. */
+async function revokeForStanding(env: Env, awardId: string, reason: AwardStandingStop, at: number): Promise<void> {
+  await env.DB.prepare(
+    "UPDATE jam_awards SET status = 'revoked', revoked_at = ?1, revoked_reason = ?2, updated_at = ?1 WHERE id = ?3 AND status IN ('pending', 'awaiting_claim', 'checking')",
+  )
+    .bind(at, reason, awardId)
+    .run();
+}
+
 /**
  * Evaluates a `checking` cash_gbp award and, when all compliance checks pass (18+ KYC, tax form, open payout country,
  * no sanctions hit, no L3+ risk, active project), atomically credits `creator_ledger` + balanced `finance_journal`
@@ -2877,46 +2925,17 @@ export async function processCheckingCashAward(
     throw new AppError(409, 'Cash award is below the minimum allowed amount.', 'below_cash_floor');
   }
 
-  const jam = await env.DB.prepare('SELECT * FROM jams WHERE id = ?').bind(award.jam_id).first<JamRow>();
-  if (!jam || jam.status === 'cancelled') {
-    await env.DB.prepare("UPDATE jam_awards SET status = 'revoked', revoked_at = ?1, revoked_reason = 'jam_cancelled', updated_at = ?1 WHERE id = ?2 AND status = 'checking'")
-      .bind(at, award.id)
-      .run();
-    return { status: 'revoked', reason: 'jam_cancelled' };
+  const standing = await awardStanding(env, award);
+  if (standing.revoke) {
+    await revokeForStanding(env, award.id, standing.revoke, at);
+    return { status: 'revoked', reason: standing.revoke };
   }
-
-  // Check project standing
-  let game: { id: string; slug: string; title: string } | null = null;
-  if (award.project_id) {
-    const p = await env.DB.prepare('SELECT id, slug, title, status, takedown_category FROM projects WHERE id = ?')
-      .bind(award.project_id)
-      .first<{ id: string; slug: string; title: string; status: string; takedown_category: string | null }>();
-    if (!p || p.status === 'removed' || (p.takedown_category && p.takedown_category !== 'minor')) {
-      await env.DB.prepare(
-        "UPDATE jam_awards SET status = 'revoked', revoked_at = ?1, revoked_reason = 'project_takedown', updated_at = ?1 WHERE id = ?2 AND status = 'checking'",
-      )
-        .bind(at, award.id)
-        .run();
-      return { status: 'revoked', reason: 'project_takedown' };
-    }
-    game = { id: p.id, slug: p.slug, title: p.title };
-  }
-
-  // Account & risk checks (NEVER checks creator license!)
-  const user = await env.DB.prepare("SELECT id, status FROM users WHERE id = ?").bind(award.user_id).first<{ id: string; status: string }>();
-  if (!user || user.status !== 'active') return { status: 'checking', reason: 'account_suspended' };
-  if (await env.DB.prepare('SELECT 1 FROM risk_bans WHERE creator_id = ? LIMIT 1').bind(award.user_id).first()) {
-    return { status: 'checking', reason: 'account_restricted' };
-  }
-  const rc = await env.DB.prepare('SELECT level, manual_level, finding_level FROM risk_cases WHERE creator_id = ?')
-    .bind(award.user_id)
-    .first<{ level: number; manual_level: number | null; finding_level: number | null }>();
-  if (rc && Math.max(rc.level || 0, rc.manual_level || 0, rc.finding_level || 0) >= 3) {
-    return { status: 'checking', reason: 'risk_review' };
-  }
+  if (standing.wait) return { status: 'checking', reason: standing.wait };
+  const jam = standing.jam!;
+  const game = standing.game;
 
   const prof = await profileOf(env, award.user_id);
-  if (!prof) return { status: 'checking', reason: 'payout_profile_required', can_fallback: true };
+  if (!prof) return { status: 'checking', reason: 'payout_profile_required' };
   if (!payoutCountryOpen(s, prof.country, prof.currency)) {
     return { status: 'checking', reason: 'payout_country_closed', can_fallback: true };
   }
@@ -3033,12 +3052,17 @@ export async function claimCashAward(
 /**
  * Lets a winner in a closed payout country (or where voluntary fallback is configured) switch a `cash_gbp` award into
  * an equivalent non-cash platform package (`fallback_fulfilled`).
+ *
+ * The package is worth as much as the cash, so the switch passes the same checks as a cash claim (review 2026-12-19
+ * C1): cash prizes are open, the claim window has not passed, fresh two-step verification, the Official Rules and the
+ * 18+ confirmation, the event and entry still stand, the account is active and clear of risk bans, L3+ reviews and
+ * sanctions holds. The country is the one on the winner's payout details, never one sent with the request.
  */
 export async function switchAwardToFallback(
   env: Env,
   userId: string,
   awardId: string,
-  opts: { country?: string; now?: number } = {},
+  opts: { rulesAccepted?: boolean; age18Confirmed?: boolean; mfaVerified?: boolean; now?: number } = {},
 ): Promise<{ status: 'fallback_fulfilled'; granted: Record<string, unknown>[] }> {
   const at = opts.now ?? now();
   const award = await env.DB.prepare('SELECT * FROM jam_awards WHERE id = ?').bind(awardId).first<JamAwardRow>();
@@ -3051,22 +3075,46 @@ export async function switchAwardToFallback(
   if (award.status !== 'awaiting_claim' && award.status !== 'checking') {
     throw new AppError(409, `This award cannot be converted (${award.status}).`, 'award_not_convertible');
   }
+  if (award.claim_due_at != null && at >= award.claim_due_at && award.status === 'awaiting_claim') {
+    await env.DB.prepare("UPDATE jam_awards SET status = 'expired', updated_at = ?1 WHERE id = ?2 AND status = 'awaiting_claim'").bind(at, award.id).run();
+    throw new AppError(409, 'The 60-day claim window for this award has expired.', 'claim_expired');
+  }
 
   const s = await getSettings(env, true);
-  const prof = await profileOf(env, userId);
-  const cfg = parseJson<Record<string, unknown>>(award.config_json, {});
-  const country = String(opts.country || prof?.country || '').trim().toUpperCase();
-  const countryIsOpen = country ? payoutCountryOpen(s, country, prof?.currency) : false;
+  if (!(await cashPrizesOpen(env, s))) throw forbidden('Cash prize claims are not enabled yet.');
+  if (opts.mfaVerified !== true) throw forbidden('Confirm with two-step verification before switching this award.');
+  if (!opts.rulesAccepted) throw bad('Accept the Official Rules to switch this award.');
+  if (!opts.age18Confirmed) throw bad('Confirm that you are at least 18 years old.');
 
-  if (prof && countryIsOpen && !cfg.allow_voluntary_fallback) {
+  const standing = await awardStanding(env, award);
+  if (standing.revoke) {
+    await revokeForStanding(env, award.id, standing.revoke, at);
+    throw new AppError(409, 'This award can no longer be claimed.', standing.revoke);
+  }
+  if (standing.wait) {
+    throw new AppError(409, 'This award cannot be switched while your account is under review.', standing.wait);
+  }
+
+  const prof = await profileOf(env, userId);
+  if (!prof) {
+    throw new AppError(409, 'Add your payout details first, so we know which country you live in.', 'payout_profile_required');
+  }
+  if (prof.sanctions_status === 'review' || prof.sanctions_status === 'blocked') {
+    throw new AppError(409, 'This award cannot be switched while your account is under review.', 'sanctions_review');
+  }
+  const cfg = parseJson<Record<string, unknown>>(award.config_json, {});
+  const country = String(prof.country || '').trim().toUpperCase();
+  const countryIsOpen = country ? payoutCountryOpen(s, country, prof.currency) : false;
+
+  if (countryIsOpen && !cfg.allow_voluntary_fallback) {
     throw new AppError(409, 'Cash payouts are open in your country; complete your cash claim instead.', 'payout_country_open');
   }
 
   // CAS transition first so concurrent fallback + cash claim can NEVER double-fulfill
   const cas = await env.DB.prepare(
-    "UPDATE jam_awards SET status = 'fallback_fulfilled', claimed_at = COALESCE(claimed_at, ?1), fulfilled_at = ?1, updated_at = ?1 WHERE id = ?2 AND status IN ('awaiting_claim', 'checking')",
+    "UPDATE jam_awards SET status = 'fallback_fulfilled', claimed_at = COALESCE(claimed_at, ?1), fulfilled_at = ?1, evidence_json = ?3, updated_at = ?1 WHERE id = ?2 AND status IN ('awaiting_claim', 'checking')",
   )
-    .bind(at, award.id)
+    .bind(at, award.id, JSON.stringify({ ...parseJson<Record<string, unknown>>(award.evidence_json, {}), rules_accepted_at: at, age_18_confirmed: true }))
     .run();
   if (!cas.meta.changes) {
     const fresh = await env.DB.prepare('SELECT status FROM jam_awards WHERE id = ?').bind(award.id).first<{ status: AwardStatus }>();
@@ -3105,7 +3153,7 @@ export async function switchAwardToFallback(
 
   const prevEv = parseJson<Record<string, unknown>>(award.evidence_json, {});
   await env.DB.prepare('UPDATE jam_awards SET evidence_json = ?1, updated_at = ?2 WHERE id = ?3')
-    .bind(JSON.stringify({ ...prevEv, fallback_country: country || 'closed', fallback_items: granted }), at, award.id)
+    .bind(JSON.stringify({ ...prevEv, rules_accepted_at: at, age_18_confirmed: true, fallback_country: country, fallback_items: granted }), at, award.id)
     .run();
 
   const jam = await env.DB.prepare('SELECT * FROM jams WHERE id = ?').bind(award.jam_id).first<JamRow>();

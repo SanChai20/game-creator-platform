@@ -1005,11 +1005,18 @@ test('cash claim (license-free), closed-country fallback, §7.5 clawback preserv
   const ukAward = db.sql.prepare("SELECT * FROM jam_awards WHERE user_id = 'w_uk' AND kind = 'cash_gbp'").get();
   const cnAward = db.sql.prepare("SELECT * FROM jam_awards WHERE user_id = 'w_cn' AND kind = 'cash_gbp'").get();
 
-  // Closed-country winner w_cn converts to non-cash fallback package cleanly
+  // Closed-country winner w_cn converts to non-cash fallback package cleanly; the country comes from the payout
+  // details (review 2026-12-19 C1), here one saved for CN, where payouts are closed.
+  db.sql
+    .prepare(
+      `INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at)
+       VALUES ('w_cn', 'Chen Winner', 'CN', 'W-8BEN', 'GBP', ?, ?, ?, ?)`,
+    )
+    .run(AGREEMENT_VERSION, T0, T0, T0);
   const cnClaim = await JP.claimCashAward(env, 'w_cn', cnAward.id, { rulesAccepted: true, age18Confirmed: true, mfaVerified: true, now: frozenAt });
   assert.equal(cnClaim.status, 'checking');
   assert.equal(cnClaim.can_fallback, true);
-  const cnFb = await JP.switchAwardToFallback(env, 'w_cn', cnAward.id, { country: 'CN', now: frozenAt + 1000 });
+  const cnFb = await JP.switchAwardToFallback(env, 'w_cn', cnAward.id, { rulesAccepted: true, age18Confirmed: true, mfaVerified: true, now: frozenAt + 1000 });
   assert.equal(cnFb.status, 'fallback_fulfilled');
   assert.ok(cnFb.granted.length >= 3);
   assert.equal(db.sql.prepare("SELECT creator_plan FROM users WHERE id = 'w_cn'").get().creator_plan, 'lifetime');
