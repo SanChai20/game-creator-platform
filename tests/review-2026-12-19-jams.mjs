@@ -249,3 +249,29 @@ test('C1 (other observation): non-cash awards wait while the winner is suspended
   assert.equal(lic(db, 'w1').creator, 1);
 });
 
+
+// ---- C2 ----------------------------------------------------------------------------------------------------------
+
+test('C2: a creator-hosted event cannot promise cash or entry fees in a translation', async () => {
+  const J = await import('../src/jams.js');
+  const I = await import('../src/jam-i18n.js');
+  const env = makeEnv(), db = env.DB;
+  seedUser(db, 'host', { creator: 1, creator_plan: 'lifetime' });
+  const base = { kind: 'jam', title: 'Cozy Winter Jam', theme: 'Snow', description: 'Make a cozy game. Winners get a shout-out.', starts_at: T0 + DAY, ends_at: T0 + 3 * DAY, non_monetary_pledge: true, lang: 'en' };
+  const made = await J.hostJam(db, 'host', base, T0);
+  const jam = await J.bySlug(db, made.slug);
+  await assert.rejects(
+    () => I.saveTranslation(db, jam, 'zh', { title: '暖冬创作节', theme: '雪', description: '第一名现金奖 500 元，报名费 10 元，支付宝转账给主办方。' }, T0),
+    (e) => e.code === 'monetary_prize' && e.status === 400,
+  );
+  await assert.rejects(() => I.saveTranslation(db, jam, 'ja', { description: '優勝者に賞金 5万円。参加費 500円（銀行振込）。' }, T0), (e) => e.code === 'monetary_prize');
+  assert.equal(q(db, "SELECT 1 FROM jam_i18n WHERE jam_id = ? AND status = 'ready'", jam.id).length, 0);
+  // Plain words still save.
+  const ok = await I.saveTranslation(db, jam, 'zh', { title: '暖冬创作节', description: '做一款温暖的游戏。获奖者会被点名表扬。' }, T0);
+  assert.ok(ok.ok);
+  // The automatic translation is held to the same rule; an official event is not.
+  const src = { title: 'Cozy Winter Jam', theme: 'Snow', description: 'Make a cozy game.', criteria: [] };
+  const answer = JSON.stringify({ title: '暖冬创作节', theme: '雪', description: '第一名现金奖 500 元。', criteria: [] });
+  assert.equal(I.checkTranslation(answer, src, 'zh'), null);
+  assert.ok(I.checkTranslation(answer, src, 'zh', { official: true }));
+});
