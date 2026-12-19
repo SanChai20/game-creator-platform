@@ -1437,8 +1437,12 @@ async function transferBelowAuthorized(api: WiseApi, p: PayoutRow, tr: WiseTrans
     const cross = String(q.sourceCurrency || CURRENCY).toUpperCase() !== String(q.targetCurrency || p.target_currency || CURRENCY).toUpperCase();
     if (cross) {
       const rt = q.rateType ? q.rateType.toUpperCase() : '';
-      if (rt === 'FLOATING') return true;
-      if (q.rateExpiresAt != null && Number.isFinite(q.rateExpiresAt) && q.rateExpiresAt <= now()) return true;
+      // A natively-FLOATING corridor (TRY in the sandbox) is funded while Wise's live BALANCE read still delivers the
+      // authorised amount and the quote is under 12h past its expiry (owner, #657). Whether to refuse such corridors
+      // outright (no guaranteed rate) is an open owner decision; a FIXED rate past its guarantee is never funded.
+      if (rt !== 'FLOATING' && q.rateExpiresAt != null && Number.isFinite(q.rateExpiresAt) && q.rateExpiresAt <= now()) return true;
+      const ref = p.quote_expires_at || p.authorized_at || 0;
+      if (rt === 'FLOATING' && ref > 0 && now() > ref + 12 * 3600000) return true;
     }
     return false;
   }

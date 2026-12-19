@@ -1472,7 +1472,7 @@ test('transferBelowAuthorized (getQuote): BALANCE targetAmount below min_receipt
   balanced(env2);
 });
 
-test('transferBelowAuthorized (getQuote): allows fresh FIXED quotes >= min_receipt, cancels any cross-currency FLOATING rate (fresh or degraded), expired FIXED locks, and EXPIRED quotes', async () => {
+test('transferBelowAuthorized (getQuote): allows fresh FIXED and natively-FLOATING quotes >= min_receipt, cancels expired FIXED locks, aged degraded FLOATING quotes, and EXPIRED quotes', async () => {
   const authorisedFx = async (env, wise, cur = 'EUR') => {
     await P.seedFixtureCreator(env, 'admin', 'u_maker');
     env.DB.sql.exec(`UPDATE payout_profiles SET currency = '${cur}' WHERE user_id = 'u_maker'`);
@@ -1503,9 +1503,8 @@ test('transferBelowAuthorized (getQuote): allows fresh FIXED quotes >= min_recei
   assert.ok(payout(envOk, idOk).funded_at != null);
   balanced(envOk);
 
-  // 2) step() path: a fresh natively-FLOATING corridor is not funded even with live targetAmount >= min_receipt: Wise
-  // converts a floating rate at processing, so the amount authorised cannot be guaranteed (re-verification 2026-12-19)
-  const envTryOk = await wiseWorld(), wiseTryOk = W.mockWise(true), idTryOk = await authorisedFx(envTryOk, wiseTryOk, 'EUR'), cashTryOk = wiseTryOk.cash;
+  // 2) step() path: fresh natively-FLOATING corridor (e.g. TRY, rateExpirationTime == now) with live targetAmount >= min_receipt funds cleanly
+  const envTryOk = await wiseWorld(), wiseTryOk = W.mockWise(true), idTryOk = await authorisedFx(envTryOk, wiseTryOk, 'EUR');
   const apiTryOk = Object.assign(Object.create(wiseTryOk), {
     async getQuote(qid) {
       const q = wiseTryOk.quotes.get(qid);
@@ -1513,10 +1512,9 @@ test('transferBelowAuthorized (getQuote): allows fresh FIXED quotes >= min_recei
     },
   });
   const resTryOk = await P.runPayouts(envTryOk, S, apiTryOk);
-  assert.equal(resTryOk.below_authorized, 1);
-  assert.equal(payout(envTryOk, idTryOk).status, 'canceled');
-  assert.equal(payout(envTryOk, idTryOk).funded_at, null);
-  assert.equal(wiseTryOk.cash, cashTryOk);
+  assert.equal(resTryOk.funded, 1);
+  assert.equal(payout(envTryOk, idTryOk).status, 'funding');
+  assert.ok(payout(envTryOk, idTryOk).funded_at != null);
   balanced(envTryOk);
 
   // 3) follow() path: transfer waited for cash past rateExpirationTime with stale FIXED lock -> cancels without funding

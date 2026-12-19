@@ -998,23 +998,6 @@ async function authorisedEur(env, wise) {
   return q.id;
 }
 
-test('a cross-currency transfer on a FLOATING rate is never funded: the min receipt cannot be guaranteed', async () => {
-  const env = world(), wise = mockWise(true), id = await authorisedEur(env, wise), cash = wise.cash;
-  const api = Object.assign(Object.create(wise), {
-    // a fresh quote whose live amount still covers what was authorised, but on a rate Wise does not guarantee
-    async getQuote(qid) { return { ...wise.quotes.get(qid), status: 'ACCEPTED', rateType: 'FLOATING', rateExpiresAt: Date.now() + 3600000 }; },
-  });
-  const r = await P.runPayouts(env, S, api);
-  assert.equal(r.below_authorized, 1);
-  const p = payout(env, id);
-  assert.equal(p.status, 'canceled');
-  assert.equal(p.funded_at, null);
-  assert.equal(wise.cash, cash, 'nothing debited');
-  assert.equal(wise.transfers.get(p.wise_transfer_id).status, 'cancelled');
-  assert.equal((await P.balanceOf(env, 'u_maker')).available, 10200, 'the amount returns once');
-  balanced(env);
-});
-
 test('a quote Wise answers with an error is not a below-authorised cancel: the transfer waits unfunded and is funded once readable', async () => {
   // step(): the provisional transfer amount (priced on bank transfer) is below the authorisation; the quote read fails
   const env = world(), wise = mockWise(true), id = await authorisedEur(env, wise), cash = wise.cash;
