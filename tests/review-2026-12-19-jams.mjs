@@ -547,3 +547,48 @@ test('C8: a cancelled event cannot be frozen, and a frozen event with standing a
   assert.deepEqual(await J.cancelJam(db, q1(db, "SELECT * FROM jams WHERE id = 'j1'"), admin, T0 + 2 * DAY), { ok: true });
   assert.equal(q1(db, "SELECT status FROM jams WHERE id = 'j1'").status, 'cancelled');
 });
+
+// ---- C9 ----------------------------------------------------------------------------------------------------------
+
+test('C9: a cash winner needs complete scores from two judges, one of them independent', async () => {
+  const setup = async (scorers) => {
+    const env = makeEnv(), db = env.DB;
+    setSetting(db, 'jam_cash_prizes_enabled', true);
+    seedUser(db, 'admin', { role: 'admin' });
+    for (const u of ['w1', 'ind', 'staff', 'staff2']) seedUser(db, u);
+    seedProject(db, 'g1', 'w1', { title: 'Winner Game' });
+    seedJam(db, 'j1', 'admin', { judging_mode: 'jury', starts_at: T0 - 5 * DAY, ends_at: T0 - 3 * DAY, voting_ends_at: T0 });
+    entry(db, 'j1', 'g1', 'w1', T0 - 4 * DAY);
+    judge(db, 'j1', 'ind', 1);
+    judge(db, 'j1', 'staff', 0);
+    judge(db, 'j1', 'staff2', 0);
+    for (const [uid, crits] of scorers) score(db, 'j1', 'g1', uid, crits);
+    await JP.createJamPrize(env, 'j1', { slot_key: 'cash', rank_from: 1, rank_to: 1, kind: 'cash_gbp', label_i18n: { en: 'Cash' }, amount_pence: 50000 }, T0 - 5 * DAY);
+    return { env, db };
+  };
+  const refused = async (scorers) => {
+    const { env, db } = await setup(scorers);
+    await assert.rejects(
+      () => JP.freezeJamResults(env, 'j1', { actorId: 'admin', now: T0 + DAY }),
+      (e) => e.code === 'cash_jury_incomplete' && /Winner Game/.test(e.message),
+    );
+    assert.equal(q1(db, "SELECT results_status FROM jams WHERE id = 'j1'").results_status, 'open');
+    assert.equal(q1(db, "SELECT COUNT(*) AS n FROM jam_awards").n, 0);
+  };
+  await refused([['staff', ['Fun']]]); // one non-independent judge, one criterion (the reported case)
+  await refused([['ind', ['Fun', 'Originality']]]); // one judge only
+  await refused([['staff', ['Fun', 'Originality']], ['staff2', ['Fun', 'Originality']]]); // no independent judge
+  await refused([['ind', ['Fun']], ['staff', ['Fun', 'Originality']]]); // the independent judge skipped a criterion
+  const { env, db } = await setup([['ind', ['Fun', 'Originality']], ['staff', ['Fun', 'Originality']]]);
+  const r = await JP.freezeJamResults(env, 'j1', { actorId: 'admin', now: T0 + DAY });
+  assert.equal(r.awards_created, 1);
+  assert.equal(q1(db, "SELECT kind FROM jam_awards").kind, 'cash_gbp');
+});
+
+test('C9: the admin route records who entered a score and accepts only the event criteria', () => {
+  const src = readFileSync(new URL('../src/routes/admin.ts', import.meta.url), 'utf8');
+  const route = src.slice(src.indexOf("admin.post('/jams/:id/jury-scores'"), src.indexOf("admin.post('/jams/:id/entries/:projectId/disqualify'"));
+  assert.match(route, /entered_by/);
+  assert.match(route, /Unknown criterion for this event/);
+  assert.match(readFileSync(new URL('../migrations/0151_jam_jury_entered_by.sql', import.meta.url), 'utf8'), /ADD COLUMN entered_by/);
+});

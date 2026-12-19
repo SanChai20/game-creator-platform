@@ -994,6 +994,14 @@ test('cash claim (license-free), closed-country fallback, §7.5 clawback preserv
   db.sql.prepare("INSERT INTO jam_jury_scores (jam_id, project_id, judge_id, criterion, score, at) VALUES ('j_fin', 'game_jam', 'j_ind', 'Originality', 5, ?)").run(T0 + DAY);
   db.sql.prepare("INSERT INTO jam_jury_scores (jam_id, project_id, judge_id, criterion, score, at) VALUES ('j_fin', 'game_cn', 'j_ind', 'Fun', 4, ?)").run(T0 + DAY);
   db.sql.prepare("INSERT INTO jam_jury_scores (jam_id, project_id, judge_id, criterion, score, at) VALUES ('j_fin', 'game_cn', 'j_ind', 'Originality', 4, ?)").run(T0 + DAY);
+  // Cash winners need complete scores from two judges, one independent (owner decision 2026-12-19, review C9).
+  seedUser(db, 'j_staff', { role: 'user' });
+  db.sql.prepare("INSERT INTO jam_judges (jam_id, user_id, is_independent, added_by, added_at) VALUES ('j_fin', 'j_staff', 0, 'admin', ?)").run(T0 - 5 * DAY);
+  for (const [pid, sc] of [['game_jam', 5], ['game_cn', 4]]) {
+    for (const crit of ['Fun', 'Originality']) {
+      db.sql.prepare("INSERT INTO jam_jury_scores (jam_id, project_id, judge_id, criterion, score, at) VALUES ('j_fin', ?, 'j_staff', ?, ?, ?)").run(pid, crit, sc, T0 + DAY);
+    }
+  }
 
   await JP.createJamPrize(env, 'j_fin', { slot_key: 'cash_1_2', rank_from: 1, rank_to: 2, kind: 'cash_gbp', label_i18n: { en: 'Cash Prize' }, amount_pence: 25000 }, T0 - 5 * DAY);
   await JP.createJamPrize(env, 'j_fin', { slot_key: 'spot_1', rank_from: 1, rank_to: 1, kind: 'spotlight', label_i18n: { en: 'Spotlight' }, config: { duration_days: 7 } }, T0 - 5 * DAY);
@@ -1185,6 +1193,11 @@ test('partial-withdrawal hold_free_pence, post-withdrawal clawback offset, 60-da
   db.sql.prepare("INSERT INTO jam_judges (jam_id, user_id, is_independent, added_by, added_at) VALUES ('j_pl', 'j_i', 1, 'admin', ?)").run(T0 - 5 * DAY);
   db.sql.prepare("INSERT INTO jam_jury_rankings (jam_id, batch_id, judge_id, project_id, rank_pos, at) VALUES ('j_pl', 'r2:final', 'j_i', 'g_mix', 1, ?)").run(T0 + DAY);
   db.sql.prepare("INSERT INTO jam_jury_rankings (jam_id, batch_id, judge_id, project_id, rank_pos, at) VALUES ('j_pl', 'r2:final', 'j_i', 'g_exp', 2, ?)").run(T0 + DAY);
+  // A second judge ranks both entries too (owner decision 2026-12-19, review C9: two judges per cash winner).
+  seedUser(db, 'j_s2');
+  db.sql.prepare("INSERT INTO jam_judges (jam_id, user_id, is_independent, added_by, added_at) VALUES ('j_pl', 'j_s2', 0, 'admin', ?)").run(T0 - 5 * DAY);
+  db.sql.prepare("INSERT INTO jam_jury_rankings (jam_id, batch_id, judge_id, project_id, rank_pos, at) VALUES ('j_pl', 'r2:final', 'j_s2', 'g_mix', 1, ?)").run(T0 + DAY);
+  db.sql.prepare("INSERT INTO jam_jury_rankings (jam_id, batch_id, judge_id, project_id, rank_pos, at) VALUES ('j_pl', 'r2:final', 'j_s2', 'g_exp', 2, ?)").run(T0 + DAY);
 
   await JP.createJamPrize(env, 'j_pl', { slot_key: 'cash_pl', rank_from: 1, rank_to: 2, kind: 'cash_gbp', label_i18n: { en: 'PL Cash' }, amount_pence: 25000 }, T0 - 5 * DAY);
   await JP.createJamPrize(env, 'j_pl', { slot_key: 'lic_pl', rank_from: 1, rank_to: 1, kind: 'license_term', label_i18n: { en: 'Bonus Year' }, config: { duration_days: 365 } }, T0 - 5 * DAY);

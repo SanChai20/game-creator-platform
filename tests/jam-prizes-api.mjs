@@ -844,6 +844,12 @@ test('Admin official jam CRUD, prizes, judges, jury scores/rankings, disqualify,
   assert.equal(h.DB.sql.prepare("SELECT note FROM jam_jury_scores WHERE jam_id = ? AND project_id = 'g1' AND criterion = 'Fun'").get(jid).note, 'Brilliant');
   const sc2 = await aCall('POST', `/admin/jams/${jid}/jury-scores`, { judge_id: 'u_indep', project_id: 'g2', scores: { Fun: 3, Craft: 3 }, comment: 'Solid' });
   assert.equal(sc2.status, 200);
+  // A cash winner needs complete scores from two judges, one independent (owner decision 2026-12-19, review C9); the
+  // admin who typed them in is recorded.
+  const sc3 = await aCall('POST', `/admin/jams/${jid}/jury-scores`, { judge_id: 'u_staff', project_id: 'g1', scores: { Fun: 4, Craft: 4 } });
+  assert.equal(sc3.status, 200);
+  assert.equal(h.DB.sql.prepare("SELECT entered_by FROM jam_jury_scores WHERE jam_id = ? AND project_id = 'g1' AND judge_id = 'u_staff' AND criterion = 'Fun'").get(jid).entered_by, 'u_admin');
+  assert.equal((await aCall('POST', `/admin/jams/${jid}/jury-scores`, { judge_id: 'u_staff', project_id: 'g2', scores: { Bogus: 4 } })).status, 400);
 
   const rk = await aCall('POST', `/admin/jams/${jid}/jury-rankings`, { judge_id: 'u_staff', batch_id: 'b1', round: 2, order: ['g1', 'g2'], comment: 'Clear top pick' });
   assert.equal(rk.status, 200);

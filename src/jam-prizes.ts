@@ -48,6 +48,8 @@ export const SPOTLIGHT_MAX_CONCURRENT = 2;
 export const JAM_JUDGE_LEASE = 'jam_judge';
 export const JAM_AWARDS_LEASE = 'jam_awards';
 export const LEASE_TTL_MS = 5 * 60_000;
+/** Judges who must score every criterion of each cash prize winner, at least one of them independent (owner decision 2026-12-19). */
+export const CASH_MIN_FULL_JUDGES = 2;
 export const OFFICIAL_VOTER_MIN_AGE_MS = 14 * DAY_MS;
 export const COMMUNITY_VOTER_MIN_AGE_MS = 3 * DAY_MS;
 
@@ -1706,6 +1708,8 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
 
   // Load Stage 2 official jury data if mode uses jury
   const juryScoreMap = new Map<string, { jury_score: number; untrimmed_jury_mean: number | null; criteria_scores: Record<string, number> }>();
+  // Per entry: the judges who scored every criterion, and how many of them are independent (review 2026-12-19 C9).
+  const fullJudges = new Map<string, { judges: number; independent: number }>();
   if (jam.judging_mode === 'jury' || jam.judging_mode === 'hybrid') {
     const judges = (
       await env.DB.prepare('SELECT user_id, is_independent FROM jam_judges WHERE jam_id = ?')
@@ -1727,6 +1731,30 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
         .bind(jamId)
         .all<{ batch_id: string; judge_id: string; project_id: string; rank_pos: number }>()
     ).results.filter((r) => judgeSet.has(r.judge_id));
+
+    const independent = new Set(judges.filter((j) => j.is_independent).map((j) => j.user_id));
+    const byEntryJudge = new Map<string, Map<string, Set<string>>>();
+    for (const r of rubricRows) {
+      let m = byEntryJudge.get(r.project_id);
+      if (!m) byEntryJudge.set(r.project_id, (m = new Map()));
+      let c = m.get(r.judge_id);
+      if (!c) m.set(r.judge_id, (c = new Set()));
+      c.add(r.criterion);
+    }
+    for (const [pid, m] of byEntryJudge) {
+      const full = [...m].filter(([, c]) => criteria.length > 0 && criteria.every((k) => c.has(k))).map(([jid]) => jid);
+      fullJudges.set(pid, { judges: full.length, independent: full.filter((jid) => independent.has(jid)).length });
+    }
+    if (!rubricRows.length) {
+      // Rankings-only judging has no per-criterion scores: a judge who ranked the entry has judged it as a whole.
+      const rankedBy = new Map<string, Set<string>>();
+      for (const r of rankingRows) {
+        let set = rankedBy.get(r.project_id);
+        if (!set) rankedBy.set(r.project_id, (set = new Set()));
+        set.add(r.judge_id);
+      }
+      for (const [pid, set] of rankedBy) fullJudges.set(pid, { judges: set.size, independent: [...set].filter((jid) => independent.has(jid)).length });
+    }
 
     if (rubricRows.length) {
       const scored = scoreJuryRubric(rubricRows, criteria);
@@ -1968,6 +1996,27 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
           });
         }
       });
+    }
+  }
+
+  // Cash prizes (owner decision 2026-12-19, review C9): every entry winning one was scored on every criterion by at
+  // least two judges, at least one of them independent. Otherwise the freeze is refused and says which entries.
+  if (hasCash) {
+    const short = [
+      ...new Set(plannedAwards.filter((a) => a.prize.kind === 'cash_gbp' && a.project_id).map((a) => a.project_id as string)),
+    ].filter((pid) => {
+      const f = fullJudges.get(pid);
+      return !f || f.judges < CASH_MIN_FULL_JUDGES || f.independent < 1;
+    });
+    if (short.length) {
+      const titles = (
+        await queryInChunks<{ id: string; title: string }>(env.DB, short, (ph, chunk) => ({ sql: `SELECT id, title FROM projects WHERE id IN (${ph})`, args: chunk }))
+      ).map((p) => p.title);
+      throw new AppError(
+        409,
+        `Each cash prize winner needs complete scores on every criterion from at least ${CASH_MIN_FULL_JUDGES} judges, including at least one independent judge. Missing for: ${titles.join(', ') || short.join(', ')}.`,
+        'cash_jury_incomplete',
+      );
     }
   }
 
