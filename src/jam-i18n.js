@@ -5,7 +5,7 @@
 // community rules, or the next model is tried and in the end the visitor sees the original, marked as such.
 // Plain JS over a D1-shaped database and an injected AI call, so the rules can be tested without a Worker
 // (tests/jam-i18n.mjs).
-import { LANGS, phaseOf } from './jams.js';
+import { LANGS, monetaryPrizeProblem, phaseOf } from './jams.js';
 import { writingProblem } from './text-rules.js';
 
 export const MAX = { title: 120, theme: 120, description: 3000, criterion: 60, attempts: 3 };
@@ -52,7 +52,7 @@ const SCRIPT = {
  * A model's answer → the cleaned translation, or null when it fails a check (the caller then tries the next model).
  * src: sourceOf(j).
  */
-export function checkTranslation(answer, src, target) {
+export function checkTranslation(answer, src, target, opts = {}) {
   let raw = String(answer || '').trim().replace(/^```(?:json)?\s*|\s*```$/g, '');
   const a = raw.indexOf('{'), b = raw.lastIndexOf('}');
   if (a < 0 || b <= a) return null;
@@ -73,6 +73,8 @@ export function checkTranslation(answer, src, target) {
   if (nums([src.title, src.theme, src.description, ...src.criteria].join('\n')).some((n) => !have.has(n))) return null;
   if (SCRIPT[target] && !SCRIPT[target](all)) return null;
   if ([out.title, out.theme, out.description, ...out.criteria].some((s) => s && writingProblem(s))) return null;
+  // A creator-hosted event's translation may not promise what its original may not (review 2026-12-19 C2).
+  if (!opts.official && [out.title, out.theme, out.description, ...out.criteria].some((s) => s && monetaryPrizeProblem(s))) return null;
   return out;
 }
 
@@ -96,7 +98,7 @@ export async function translateOne(db, j, lang, ai, t = Date.now()) {
   let body = JSON.stringify(src, null, 1), prev;
   do { prev = body; body = body.replace(/<(\s*\/?\s*event\b[^>]*>)/gi, '\u2039$1'); } while (body !== prev);
   const data = `<event>\n${body}\n</event>`;
-  const r = await ai(promptFor(j, lang), data, (answer) => checkTranslation(answer, src, lang)).catch(() => null);
+  const r = await ai(promptFor(j, lang), data, (answer) => checkTranslation(answer, src, lang, { official: !!j.featured })).catch(() => null);
   if (!r) {
     const failed = (row.attempts || 0) + 1 >= MAX.attempts;
     await db.prepare('UPDATE jam_i18n SET status = ?, updated_at = ? WHERE jam_id = ? AND lang = ?').bind(failed ? 'failed' : 'pending', t, j.id, lang).run();
@@ -226,6 +228,12 @@ export async function saveTranslation(db, j, lang, raw = {}, t = Date.now()) {
     if (JSON.stringify(v) !== JSON.stringify(next.criteria)) { next.criteria = v; edited.add('criteria'); }
   }
   if ([next.title, next.theme, next.description, ...next.criteria].some((s) => s && writingProblem(s))) throw new I18nError(400, 'The translation cannot be saved: it has a link or goes against the community rules.', 'content');
+  // Creator-hosted events may never promise cash, gift cards, crypto, paid keys, goods or entry fees in any language,
+  // translations included (review 2026-12-19 C2): the same rule hostJam and updateJam apply to the original.
+  if (!j.featured) {
+    const m = [next.title, next.theme, next.description, ...next.criteria].map((s) => s && monetaryPrizeProblem(s)).find(Boolean);
+    if (m) throw new I18nError(400, m, 'monetary_prize');
+  }
   const fields = FIELDS.filter((f) => edited.has(f)).join(',');
   await db.prepare(`INSERT INTO jam_i18n (jam_id, lang, title, theme, description, criteria, status, edited, updated_at) VALUES (?, ?, ?, ?, ?, ?, 'ready', ?, ?)
       ON CONFLICT (jam_id, lang) DO UPDATE SET title = excluded.title, theme = excluded.theme, description = excluded.description, criteria = excluded.criteria, status = 'ready', edited = excluded.edited, updated_at = excluded.updated_at`)

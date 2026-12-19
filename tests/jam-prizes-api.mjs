@@ -650,7 +650,7 @@ test('Phase 2 console earnings, zero vendor names, license-free cash claim/fallb
 
   // Unlicensed winner (creator = 0!) with MFA enabled
   h.addUser('u_winner', { creator: 0, totp_enabled_at: nowMs - 86400_000 });
-  h.addUser('u_closed', { creator: 0 });
+  h.addUser('u_closed', { creator: 0, totp_enabled_at: nowMs - 86400_000 });
   h.addUser('u_admin', { role: 'admin', creator: 1, creator_plan: 'lifetime' });
   h.addGame('g_w1', 'u_winner');
   h.addGame('g_w2', 'u_closed');
@@ -727,10 +727,14 @@ test('Phase 2 console earnings, zero vendor names, license-free cash claim/fallb
   const poRow = h.DB.sql.prepare("SELECT payout_kind, award_id, amount_pence FROM payouts WHERE user_id = 'u_winner'").get();
   assert.deepEqual({ ...poRow }, { payout_kind: 'prize', award_id: 'aw_open', amount_pence: 25000 });
 
-  // Closed-country winner converts cash award to fallback non-cash package without license
+  // Closed-country winner converts cash award to fallback non-cash package without license. Since review 2026-12-19
+  // C1 the switch takes the country from the payout details, needs fresh two-step verification and the rules + 18+ ticks.
+  h.q("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES ('u_closed', 'Chen Closed', 'CN', 'W-8BEN', 'GBP', 'v1', ?, ?, ?)", nowMs, nowMs, nowMs);
+  const closedCookie = h.addSession('u_closed', 'tok_closed', { mfaAt: nowMs, confirmedAt: nowMs });
   const fbRes = await h.call('POST', '/console/awards/aw_closed/fallback', {
     user: 'u_closed',
-    body: { country: 'CN' },
+    cookie: closedCookie,
+    body: { country: 'GB', rules_accepted: true, age_18_confirmed: true },
   });
   assert.equal(fbRes.status, 200);
   assert.equal(fbRes.body.status, 'fallback_fulfilled');
@@ -852,6 +856,14 @@ test('Admin official jam CRUD, prizes, judges, jury scores/rankings, disqualify,
   const sc2 = await aCall('POST', `/admin/jams/${jid}/jury-scores`, { project_id: 'g2', scores: { Fun: 3, Craft: 3 }, comment: 'Solid' });
   assert.equal(sc2.status, 200);
   assert.deepEqual(h.DB.sql.prepare('SELECT DISTINCT judge_id FROM jam_jury_scores WHERE jam_id = ?').all(jid).map((r) => r.judge_id), ['u_admin']);
+  // A cash winner needs complete scores from two judges, one independent (owner decision 2026-12-19, review C9). The
+  // independent judge scores in their own session (only the signed-in judge may score), so their rows go in directly here.
+  for (const [crit, val] of [['Fun', 4], ['Craft', 4]]) {
+    h.q(`INSERT INTO jam_jury_scores (jam_id, project_id, judge_id, criterion, score, note, at, entered_by) VALUES ('${jid}', 'g1', 'u_indep', '${crit}', ${val}, NULL, 0, 'u_indep')`);
+  }
+  assert.equal(h.DB.sql.prepare("SELECT entered_by FROM jam_jury_scores WHERE jam_id = ? AND project_id = 'g1' AND judge_id = 'u_admin' AND criterion = 'Fun'").get(jid).entered_by, 'u_admin');
+  // only this event's own criteria count
+  assert.equal((await aCall('POST', `/admin/jams/${jid}/jury-scores`, { project_id: 'g2', scores: { Bogus: 4 } })).status, 400);
 
   // Conflict of interest is checked on the acting admin, for rankings too: a member of g2 cannot rank it (regression)
   h.q("INSERT INTO project_members (project_id, user_id, role, added_by, created_at, updated_at) VALUES ('g2', 'u_admin', 'member', 'u_dev2', 0, 0)");

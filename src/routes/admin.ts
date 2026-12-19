@@ -1074,8 +1074,11 @@ admin.post('/jams/:id/jury-scores', async (c) => {
   const scoresObj = b.scores && typeof b.scores === 'object' && !Array.isArray(b.scores) ? b.scores : null;
   if (!scoresObj) throw bad('scores object is required.');
   const pairs: [string, number][] = [];
+  const jamCriteria = parseJson<string[]>((j as { criteria?: string }).criteria, []);
   for (const [k, raw] of Object.entries(scoresObj)) {
     const crit = String(k || '').trim().slice(0, 60);
+    // Only this event's own criteria count toward a complete score (review 2026-12-19 C9).
+    if (jamCriteria.length && !jamCriteria.includes(crit)) throw bad(`Unknown criterion for this event: ${crit || 'empty'}.`);
     const val = Math.round(Number(raw));
     if (!crit || !Number.isInteger(val) || val < 1 || val > 5) {
       throw bad(`Each criterion score must be an integer from 1 to 5 (invalid: ${crit || 'empty'}).`);
@@ -1088,10 +1091,10 @@ admin.post('/jams/:id/jury-scores', async (c) => {
   await c.env.DB.batch(
     pairs.map(([crit, val]) =>
       c.env.DB.prepare(
-        `INSERT INTO jam_jury_scores (jam_id, project_id, judge_id, criterion, score, note, at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (jam_id, project_id, judge_id, criterion) DO UPDATE SET score = excluded.score, note = excluded.note, at = excluded.at`,
-      ).bind(j.id, projectId, judgeId, crit, val, note, t),
+        `INSERT INTO jam_jury_scores (jam_id, project_id, judge_id, criterion, score, note, at, entered_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (jam_id, project_id, judge_id, criterion) DO UPDATE SET score = excluded.score, note = excluded.note, at = excluded.at, entered_by = excluded.entered_by`,
+      ).bind(j.id, projectId, judgeId, crit, val, note, t, me.id),
     ),
   );
   return c.json({ ok: true });
@@ -1133,8 +1136,8 @@ admin.post('/jams/:id/jury-rankings', async (c) => {
     c.env.DB.prepare('DELETE FROM jam_jury_rankings WHERE jam_id = ? AND batch_id = ? AND judge_id = ?').bind(j.id, batchId, judgeId),
     ...order.map((pid: string, idx: number) =>
       c.env.DB.prepare(
-        'INSERT INTO jam_jury_rankings (jam_id, batch_id, judge_id, project_id, rank_pos, note, at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      ).bind(j.id, batchId, judgeId, pid, idx + 1, note, t),
+        'INSERT INTO jam_jury_rankings (jam_id, batch_id, judge_id, project_id, rank_pos, note, at, entered_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ).bind(j.id, batchId, judgeId, pid, idx + 1, note, t, me.id),
     ),
   ]);
   return c.json({ ok: true, batch_id: batchId, count: order.length });
