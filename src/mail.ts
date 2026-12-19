@@ -107,13 +107,54 @@ async function recordSuppressed(env: Env, canon: string, t: number): Promise<voi
   ).bind(`suppressed:${canon}`, t + SUPPRESSED_TTL_S * 1000).run().catch(() => null);
 }
 
+/**
+ * The daily mail allowances (sanchai, 2026-12-19; review 2026-12-19 E1). Ordinary mail (notices, receipts, support,
+ * bulk) shares `MAIL_DAILY_LIMIT` (1000 when unset), with bulk shed from 70%. Sign-in and sign-up codes, security mail
+ * and the money and security alerts to admins are counted in an allowance of their own (`maildaily:reserved:<day>`)
+ * that the ordinary limit never stops; it has a hard stop only when `MAIL_RESERVED_DAILY_LIMIT` is set.
+ */
 function dailyQuotaInfo(env: Env, t: number) {
   const day = new Date(t).toISOString().slice(0, 10);
   const dailyKey = `maildaily:${day}`;
+  const reservedKey = `maildaily:reserved:${day}`;
   const dailyLimit = Math.max(1, Number((env as any).MAIL_DAILY_LIMIT || 0) || 1000);
+  const reservedLimit = Math.max(0, Number((env as any).MAIL_RESERVED_DAILY_LIMIT || 0) || 0) || Infinity;
   const d = new Date(t);
   const dayEnd = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
-  return { dailyKey, dailyLimit, dayEnd };
+  return { day, dailyKey, dailyLimit, reservedKey, reservedLimit, dayEnd };
+}
+
+/** Mail that the ordinary daily limit never stops: codes, security mail, and money and security alerts. */
+const reservedPriority = (p: MailPriority) => p === 'auth' || p === 'security' || p === 'admin';
+const reservedOutbox = (p: number) => p === 0;
+
+/**
+ * Tells admins once a day when ordinary mail reaches 70% and 100% of its daily limit. The alert is a security alert, so it
+ * goes out through the reserved allowance even when ordinary mail has stopped.
+ */
+async function quotaAlert(env: Env, count: number, q: ReturnType<typeof dailyQuotaInfo>): Promise<void> {
+  if (!env.DB) return;
+  const level = count >= q.dailyLimit ? 100 : count >= q.dailyLimit * 0.7 ? 70 : 0;
+  if (!level) return;
+  for (const at of level === 100 ? [70, 100] : [70]) {
+    const once = await env.DB.prepare('INSERT INTO rate_limits (k, n, reset_at) VALUES (?, 1, ?) ON CONFLICT(k) DO NOTHING')
+      .bind(`mailquota:${q.day}:${at}`, q.dayEnd).run().catch(() => null);
+    if (!once?.meta?.changes) continue;
+    await notifyAdmins(env, {
+      category: 'security',
+      kind: 'mail_quota_alert',
+      subject: at === 100 ? 'Ordinary email has reached its daily limit' : 'Ordinary email is at 70% of its daily limit',
+      lines: [
+        `${count} of ${q.dailyLimit} ordinary emails have gone out today (UTC).`,
+        at === 100
+          ? 'Ordinary email is held until the day ends. Sign-in codes, security mail and money alerts still go out.'
+          : 'Bulk email is held from now until the day ends. Everything else still goes out.',
+      ],
+      link: { href: `${adminOriginOf(env)}/`, label: 'Open Admin' },
+      dedupeKey: `mail_quota:${q.day}:${at}`,
+      immediate: false,
+    }).catch(() => 0);
+  }
 }
 
 async function readDailyCount(env: Env, dailyKey: string, t: number): Promise<number> {
@@ -158,11 +199,17 @@ export async function sendMail(env: Env, input: Mail, opts?: { priority?: MailPr
   const t = now();
   if (await isSuppressed(env, canon, t)) return false;
   if (!devMailOn(env) && !env.EMAIL) return false;
-  const { dailyKey, dailyLimit, dayEnd } = dailyQuotaInfo(env, t);
+  const q = dailyQuotaInfo(env, t);
+  const reserved = reservedPriority(priority);
+  const countKey = reserved ? q.reservedKey : q.dailyKey;
   if (env.DB) {
-    const cur = await readDailyCount(env, dailyKey, t);
-    if (cur >= dailyLimit) return false;
-    if (priority === 'bulk' && cur >= dailyLimit * 0.7) return false;
+    const cur = await readDailyCount(env, countKey, t);
+    if (reserved) {
+      if (cur >= q.reservedLimit) return false;
+    } else {
+      if (cur >= q.dailyLimit) { await quotaAlert(env, cur, q); return false; }
+      if (priority === 'bulk' && cur >= q.dailyLimit * 0.7) return false;
+    }
   }
   const brand = (await getSettings(env).catch(() => null))?.brand_name || 'HearthCade';
   const subject = oneLine(input.subject, 200);
@@ -175,7 +222,8 @@ export async function sendMail(env: Env, input: Mail, opts?: { priority?: MailPr
   };
   try {
     await sendDirect(env, m, brand);
-    await bumpDailyCount(env, dailyKey, dayEnd, t);
+    await bumpDailyCount(env, countKey, q.dayEnd, t);
+    if (!reserved) await quotaAlert(env, await readDailyCount(env, q.dailyKey, t), q);
     return true;
   } catch (e) {
     const msg = String((e as Error)?.message || e || '');
@@ -196,6 +244,38 @@ interface OutboxRow {
 
 const MAX_OUTBOX_ATTEMPTS = 8;
 const MAX_BACKOFF_MS = 6 * 3600_000;
+/**
+ * How long a claimed row may stay in 'sending' before a later drain takes it back (review 2026-12-19 E5). A claim sets
+ * `next_at` to the claim time plus this, so a row whose send never finished (a hung send, a job past its timeout, a
+ * worker recycled mid-send, a failed status write) goes back to 'pending' with one more attempt, and after
+ * MAX_OUTBOX_ATTEMPTS it is dead-lettered and admins are told. A send that went out but whose 'sent' write was lost may
+ * go out once more: an extra mail is better than a lost one, and dedupe keys still coalesce at enqueue.
+ */
+export const OUTBOX_LEASE_MS = 10 * 60_000;
+
+/** Takes back rows stuck in 'sending' past their lease: pending again with one more attempt, or dead after the last. */
+async function reclaimStuckOutbox(env: Env, t: number): Promise<number> {
+  const dead = await env.DB.prepare(
+    "UPDATE email_outbox SET status = 'dead', attempts = attempts + 1, error = 'stuck in sending' WHERE status = 'sending' AND next_at <= ? AND attempts + 1 >= ?",
+  ).bind(t, MAX_OUTBOX_ATTEMPTS).run().catch(() => null);
+  const back = await env.DB.prepare(
+    "UPDATE email_outbox SET status = 'pending', attempts = attempts + 1, next_at = ?, error = 'stuck in sending' WHERE status = 'sending' AND next_at <= ?",
+  ).bind(t, t).run().catch(() => null);
+  const nDead = Number(dead?.meta?.changes || 0);
+  if (nDead > 0) {
+    await notifyAdmins(env, {
+      category: 'money',
+      kind: 'outbox_dead_alert',
+      subject: 'Email delivery dead-lettered',
+      lines: [`${nDead} outbox item(s) stayed in sending through ${MAX_OUTBOX_ATTEMPTS} attempts and were marked dead.`],
+      link: { href: `${adminOriginOf(env)}/`, label: 'Open Admin' },
+      dedupeKey: 'outbox_dead:stuck',
+      cooldownMs: 24 * 3600_000,
+      immediate: false,
+    }).catch(() => 0);
+  }
+  return nDead + Number(back?.meta?.changes || 0);
+}
 
 async function enqueueMailRow(env: Env, input: EnqueueMailInput): Promise<{ status: 'queued' | 'deduped' | 'skipped'; id?: string }> {
   const to = String(input.to || '').trim();
@@ -247,12 +327,20 @@ async function processOutboxRows(env: Env, rows: OutboxRow[], t: number): Promis
   if (!rows.length || !env.DB) return out;
   if (!devMailOn(env) && !env.EMAIL) return out;
 
-  const { dailyKey, dailyLimit, dayEnd } = dailyQuotaInfo(env, t);
+  const q = dailyQuotaInfo(env, t);
+  const { dailyKey, dailyLimit, dayEnd } = q;
   let curDaily = await readDailyCount(env, dailyKey, t);
+  let curReserved = await readDailyCount(env, q.reservedKey, t);
   const brand = (await getSettings(env).catch(() => null))?.brand_name || 'HearthCade';
+  let alertedFull = false;
 
   for (const row of rows) {
-    if (curDaily >= dailyLimit) break;
+    const reserved = reservedOutbox(Number(row.priority));
+    if (reserved ? curReserved >= q.reservedLimit : curDaily >= dailyLimit) {
+      // ordinary mail waits for tomorrow; money and security alerts keep their own allowance (E1)
+      if (!reserved && !alertedFull) { alertedFull = true; await quotaAlert(env, curDaily, q); }
+      continue;
+    }
     const claimAt = now();
     const rowAttempts = Number(row.attempts || 0);
     if (row.priority === 3 && curDaily >= dailyLimit * 0.7) {
@@ -261,8 +349,8 @@ async function processOutboxRows(env: Env, rows: OutboxRow[], t: number): Promis
       continue;
     }
 
-    const claimed = await env.DB.prepare("UPDATE email_outbox SET status = 'sending' WHERE id = ? AND status = 'pending' AND next_at <= ? AND attempts = ?")
-      .bind(row.id, claimAt, rowAttempts).run();
+    const claimed = await env.DB.prepare("UPDATE email_outbox SET status = 'sending', next_at = ? WHERE id = ? AND status = 'pending' AND next_at <= ? AND attempts = ?")
+      .bind(claimAt + OUTBOX_LEASE_MS, row.id, claimAt, rowAttempts).run();
     if (!claimed.meta.changes) continue;
 
     const sendAt = now();
@@ -286,8 +374,14 @@ async function processOutboxRows(env: Env, rows: OutboxRow[], t: number): Promis
     try {
       await sendDirect(env, m, brand);
       await env.DB.prepare("UPDATE email_outbox SET status = 'sent', sent_at = ?, error = NULL WHERE id = ? AND status = 'sending'").bind(sendAt, row.id).run();
-      await bumpDailyCount(env, dailyKey, dayEnd, sendAt);
-      curDaily++;
+      if (reserved) {
+        await bumpDailyCount(env, q.reservedKey, dayEnd, sendAt);
+        curReserved++;
+      } else {
+        await bumpDailyCount(env, dailyKey, dayEnd, sendAt);
+        curDaily++;
+        await quotaAlert(env, curDaily, q);
+      }
       out.sent++;
     } catch (e) {
       const msg = String((e as Error)?.message || e || 'send failed').slice(0, 500);
@@ -333,6 +427,7 @@ export async function drainOutbox(env: Env, max = 30): Promise<{ sent: number; r
   if (!env.DB) return { sent: 0, retried: 0, dead: 0 };
   if (!devMailOn(env) && !env.EMAIL) return { sent: 0, retried: 0, dead: 0 };
   const t = now();
+  await reclaimStuckOutbox(env, t);
   const limit = Math.max(1, Math.min(100, Math.floor(max)));
   const rows = (await env.DB.prepare(
     `SELECT id, kind, recipient, canon_email, priority, dedupe_key, subject, text, html, reply_to, headers_json, status, attempts, next_at, created_at
