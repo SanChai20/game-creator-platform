@@ -259,3 +259,24 @@ test('A4: £50 left of a £200 prize after a £150 withdrawal is withdrawn whole
   assert.equal((await P.authorizePayout(env, 'u_maker', rest.id, wise, SP)).authorized, true);
   assert.equal(P.PRIZE_MIN_PENCE, 15000);
 });
+
+// ---- A5: a sandbox identity result never passes identity on a deployment that pays real money --------------------
+
+test('A5: a simulated sandbox pass goes to review on a live deployment, and still passes on a sandbox one', async () => {
+  const I = await import('../src/identity.ts');
+  const run = async (live) => {
+    const env = { ...world(), ...(live ? { WISE_API_BASE: 'https://api.wise.com', STRIPE_SECRET_KEY: 'sk_live_x' } : { WISE_API_BASE: 'https://api.sandbox.transferwise.tech', STRIPE_SECRET_KEY: 'sk_test_x' }), IDENTITY_REF_KEY: 'k'.repeat(32), DIDIT_API_KEY: 'x', DIDIT_WORKFLOW_ID: 'w' };
+    await P.setProfile(env, 'u_maker', { legal_name: 'Alice Example', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true });
+    env.DB.sql.exec("INSERT INTO identity_checks (session_id, user_id, status, url, payee, created_at, updated_at) VALUES ('s1', 'u_maker', 'started', 'https://x', 'GB|Alice Example', 1, 1)");
+    const r = await I.applyDecision(env, { session_id: 's1', vendor_data: 'u_maker', status: 'Approved', environment: 'sandbox' });
+    return { r, p: env.DB.sql.prepare("SELECT identity_status, tier2_status FROM payout_profiles WHERE user_id = 'u_maker'").get() };
+  };
+  assert.equal(P.fixturesAllowed({ WISE_API_BASE: 'https://api.wise.com', STRIPE_SECRET_KEY: 'sk_live_x' }), false);
+  const live = await run(true);
+  assert.equal(live.r.status, 'review');
+  assert.notEqual(live.p.identity_status, 'approved');
+  assert.notEqual(live.p.tier2_status, 'approved');
+  const sandbox = await run(false);
+  assert.equal(sandbox.r.status, 'approved');
+  assert.equal(sandbox.p.tier2_status, 'approved');
+});

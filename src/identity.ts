@@ -18,6 +18,8 @@ import { hmacHex, now, rid, safeEqual } from './util';
 import { moneyAlertMail, notifyAdmins } from './mail';
 import { aiNameMatch, screenCreator } from './sanctions';
 import { hasNonLatin, transliterateToLatin, transliterationVariants } from './sanctions-core';
+import { wiseMode } from './wise';
+import { keyMode as stripeKeyMode } from './stripe-sandbox';
 
 export const DIDIT_API_DEFAULT = 'https://verification.didit.me';
 /** checks a creator may start in 30 days (each live check is billed) */
@@ -149,6 +151,10 @@ async function documentRef(env: Env, iv: any): Promise<string | null> {
   return 'idv:' + (await hmacHex(env.IDENTITY_REF_KEY, `doc|${country}|${num}`)).slice(0, 40);
 }
 
+/** Whether this deployment only moves test money (Wise sandbox or mock, no live Stripe key): the same test as
+ *  src/payouts.ts fixturesAllowed, repeated here because payouts.ts imports this module. */
+const testMoneyOnly = (env: Env) => { const w = wiseMode(env); return (w === 'sandbox' || w === 'mock') && stripeKeyMode(env) !== 'live'; };
+
 /**
  * Applies a Didit decision (GET /v3/session/{id}/decision/) to the check and the creator's payout profile. Safe to run
  * again with the same decision: nothing changes the second time.
@@ -219,7 +225,10 @@ export async function applyDecision(env: Env, d: any): Promise<{ status: CheckSt
   );
 
   if (status === 'approved') {
-    reason = !prof ? 'no payout details'
+    // a sandbox result never passes identity on a deployment that pays real money (review 2026-12-19 A5): only a
+    // misconfigured identity provider can send one there, and it goes to an admin instead
+    reason = env_ === 'sandbox' && !testMoneyOnly(env) ? 'a sandbox identity result on a deployment that pays real money'
+      : !prof ? 'no payout details'
       : payeeKey(prof) !== row.payee ? 'the payee changed after the check started'
       : banned ? 'this identity is on the ban list'
       : duplicate ? 'verified on another account'
