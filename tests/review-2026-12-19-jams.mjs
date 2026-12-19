@@ -342,3 +342,41 @@ test('C3: the awards tick cannot be stalled by one bad award or by 50 waiting on
     assert.equal((tick.match(/jam_judge_tick_error/g) || []).length, 2);
   });
 });
+
+// ---- C4 ----------------------------------------------------------------------------------------------------------
+
+test('C4: a license award revoked and then reinstated gives the license back', async () => {
+  const env = makeEnv(), db = env.DB;
+  seedUser(db, 'admin', { role: 'admin' });
+  seedUser(db, 'c1');
+  seedUser(db, 'p1');
+  seedProject(db, 'g1', 'c1');
+  seedJam(db, 'j1', 'admin', { judging_mode: 'telemetry', starts_at: T0 - 5 * DAY, ends_at: T0 - 3 * DAY, voting_ends_at: T0 });
+  entry(db, 'j1', 'g1', 'c1', T0 - 4 * DAY);
+  x(db, "INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, seen_at, last_beat_at, seconds, gap_ms, counted) VALUES ('pl1', 'g1', 1, 'live', 'p1', 'player', ?, ?, ?, 600, 0, 1)", T0 - 2 * DAY, T0 - 2 * DAY + 600000, T0 - 2 * DAY + 600000);
+  await JP.createJamPrize(env, 'j1', { slot_key: 'lic', rank_from: 1, rank_to: 1, kind: 'license_term', label_i18n: { en: '1-year license' }, config: { duration_days: 365 } }, T0 - 5 * DAY);
+  await JP.freezeJamResults(env, 'j1', { actorId: 'admin', now: T0 + DAY });
+  const tick = async (at) => {
+    const r = await JP.runJamAwardsTick(env, at);
+    x(db, 'DELETE FROM job_locks');
+    return r;
+  };
+  await tick(T0 + DAY);
+  const id = q1(db, "SELECT id FROM jam_awards WHERE kind = 'license_term'").id;
+  assert.equal(status(db, id), 'fulfilled');
+  assert.equal(lic(db, 'c1').creator, 1);
+  await JP.revokeSingleJamAward(env, id, 'mistake', T0 + 2 * DAY);
+  assert.equal(lic(db, 'c1').creator, 0);
+  await JP.reinstateJamAward(env, id, T0 + 3 * DAY);
+  await tick(T0 + 3 * DAY + 1000);
+  assert.equal(status(db, id), 'fulfilled');
+  assert.deepEqual(lic(db, 'c1'), { creator: 1, creator_plan: 'term' });
+  // The reinstated term runs in full from the reinstatement.
+  assert.equal(q1(db, "SELECT creator_until FROM users WHERE id = 'c1'").creator_until, T0 + 3 * DAY + 1000 + 365 * DAY);
+  const ev = JSON.parse(q1(db, 'SELECT evidence_json FROM jam_awards WHERE id = ?', id).evidence_json);
+  assert.equal(ev.license_status, 'granted');
+  assert.equal(q(db, "SELECT 1 FROM payments WHERE user_id = 'c1' AND provider = 'jam_prize'").length, 1);
+  // Revoking again still takes it away.
+  await JP.revokeSingleJamAward(env, id, 'again', T0 + 4 * DAY);
+  assert.equal(lic(db, 'c1').creator, 0);
+});
