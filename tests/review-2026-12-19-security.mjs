@@ -257,3 +257,29 @@ test('E8: the report triage never hides; 3 reports do; the model sees no reporte
   await quiet(() => report('u_c'));
   assert.equal(row().hidden_by, 'reports', 'the third player hides it');
 });
+
+// ---- E9: pending version SLA alerts -------------------------------------------------------------------------------------
+test('E9: a version that goes overdue inside the alert cooldown is not marked alerted, and is named once the cooldown ends', async () => {
+  const DB = d1(), q = (s, ...a) => DB.sql.prepare(s).run(...a);
+  addAdmin(DB);
+  q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('u_o', 'o@x.io', 'Maker', '', 'active', 1)");
+  const cols = DB.sql.prepare('PRAGMA table_info(versions)').all().filter((c) => c.notnull && c.dflt_value === null && !c.pk).map((c) => c.name);
+  const addVersion = (pid, title) => {
+    q("INSERT INTO projects (id, owner_id, slug, title, created_at, updated_at) VALUES (?, 'u_o', ?, ?, 0, 0)", pid, pid, title);
+    const row = { project_id: pid, n: 1, review: 'pending', created_at: Date.now() - 45 * 60000 };
+    for (const c of cols) if (!(c in row)) row[c] = c === 'files' || c === 'report' ? '[]' : c.endsWith('_at') ? 0 : '';
+    q(`INSERT INTO versions (${Object.keys(row).join(',')}) VALUES (${Object.keys(row).map(() => '?').join(',')})`, ...Object.values(row));
+  };
+  const env = { DB, SESSION_SECRET: 'x'.repeat(32), PUBLIC_ORIGIN: 'https://hearthcade.test' };
+  const marked = (pid) => DB.sql.prepare('SELECT review_alerted_at FROM versions WHERE project_id = ?').get(pid).review_alerted_at != null;
+  addVersion('gameA', 'Game A');
+  assert.equal((await T.alertPendingVersionReviews(env)).alerted, 1);
+  assert.equal(marked('gameA'), true);
+  addVersion('gameB', 'Game B');
+  assert.equal((await T.alertPendingVersionReviews(env)).alerted, 0, 'inside the cooldown nothing went out');
+  assert.equal(marked('gameB'), false, 'so Game B is not marked alerted');
+  DB.sql.exec(`UPDATE email_outbox SET created_at = created_at - ${3 * 3600_000}`);
+  assert.equal((await T.alertPendingVersionReviews(env)).alerted, 1);
+  assert.equal(marked('gameB'), true);
+  assert.ok(DB.sql.prepare("SELECT COUNT(*) n FROM email_outbox WHERE kind = 'pending_version_reviews' AND text LIKE '%Game B%'").get().n > 0);
+});

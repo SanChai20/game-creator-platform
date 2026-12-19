@@ -1276,7 +1276,7 @@ export async function alertPendingVersionReviews(env: Env, slaMs = PENDING_VERSI
   ).bind(cutoff).all<{ project_id: string; n: number; review_note: string | null; created_at: number; title: string; slug: string }>()).results;
   if (!rows.length) return { alerted: 0 };
   const t = now();
-  await notifyAdmins(env, {
+  const queued = await notifyAdmins(env, {
     category: 'safety',
     kind: 'pending_version_reviews',
     subject: `${rows.length} version review${rows.length > 1 ? 's' : ''} waiting past SLA`,
@@ -1289,6 +1289,9 @@ export async function alertPendingVersionReviews(env: Env, slaMs = PENDING_VERSI
     cooldownMs: 2 * 3600_000,
     immediate: false,
   }).catch(() => 0);
+  // Only versions named in an alert that went out are marked: inside the cooldown nothing was queued, so they stay
+  // unmarked and are named in the next alert (review 2026-12-19 E9).
+  if (!queued) return { alerted: 0 };
   for (const r of rows) {
     await env.DB.prepare('UPDATE versions SET review_alerted_at = ? WHERE project_id = ? AND n = ?').bind(t, r.project_id, r.n).run();
   }
