@@ -3098,10 +3098,7 @@ export async function switchAwardToFallback(
   const award = await env.DB.prepare('SELECT * FROM jam_awards WHERE id = ?').bind(awardId).first<JamAwardRow>();
   if (!award || award.user_id !== userId) throw notFound('Award not found.');
   if (award.kind !== 'cash_gbp') throw bad('Fallback conversion is only for cash awards.');
-  if (award.status === 'fallback_fulfilled') {
-    const ev = parseJson<Record<string, unknown>>(award.evidence_json, {});
-    return { status: 'fallback_fulfilled', granted: (ev.fallback_items as Record<string, unknown>[]) || [] };
-  }
+  if (award.status === 'fallback_fulfilled') return giveFallbackPackage(env, award, at);
   if (award.status !== 'awaiting_claim' && award.status !== 'checking') {
     throw new AppError(409, `This award cannot be converted (${award.status}).`, 'award_not_convertible');
   }
@@ -3140,32 +3137,62 @@ export async function switchAwardToFallback(
     throw new AppError(409, 'Cash payouts are open in your country; complete your cash claim instead.', 'payout_country_open');
   }
 
-  // CAS transition first so concurrent fallback + cash claim can NEVER double-fulfill
-  const cas = await env.DB.prepare(
-    "UPDATE jam_awards SET status = 'fallback_fulfilled', claimed_at = COALESCE(claimed_at, ?1), fulfilled_at = ?1, evidence_json = ?3, updated_at = ?1 WHERE id = ?2 AND status IN ('awaiting_claim', 'checking')",
-  )
-    .bind(at, award.id, JSON.stringify({ ...parseJson<Record<string, unknown>>(award.evidence_json, {}), rules_accepted_at: at, age_18_confirmed: true }))
-    .run();
-  if (!cas.meta.changes) {
-    const fresh = await env.DB.prepare('SELECT status FROM jam_awards WHERE id = ?').bind(award.id).first<{ status: AwardStatus }>();
-    if (fresh?.status === 'fallback_fulfilled') return { status: 'fallback_fulfilled', granted: [] };
-    throw new AppError(409, 'This award was already processed.', 'award_conflict');
-  }
-
   // Non-cash equivalent package (no commercial sales voucher when country is closed per §8.3 #5)
   const configuredItems = Array.isArray(cfg.fallback_package)
-    ? (cfg.fallback_package as { kind: string; config?: Record<string, unknown> }[])
+    ? (cfg.fallback_package as FallbackItem[])
     : [
         { kind: 'license_lifetime', config: {} },
         { kind: 'spotlight', config: { duration_days: 14 } },
         { kind: 'storage_boost', config: { storage_mb: 500 } },
         { kind: 'assistant_boost', config: { daily_messages: 100, duration_days: 180 } },
       ];
+  // Strip commercial promos if country is closed for royalty payouts
+  const plan = configuredItems.filter((item) => countryIsOpen || (item.kind !== 'commission_promo' && item.kind !== 'subsidy_pool'));
 
+  // CAS transition first so concurrent fallback + cash claim can NEVER double-fulfill. The package to give goes into the
+  // same write with fallback_done = false (review 2026-12-19 C6): if giving it fails part way, a retry by the winner or
+  // the awards tick (resumeFallbackPackages) gives what is missing; every item is idempotent per award.
+  const cas = await env.DB.prepare(
+    "UPDATE jam_awards SET status = 'fallback_fulfilled', claimed_at = COALESCE(claimed_at, ?1), fulfilled_at = ?1, evidence_json = ?3, updated_at = ?1 WHERE id = ?2 AND status IN ('awaiting_claim', 'checking')",
+  )
+    .bind(
+      at,
+      award.id,
+      JSON.stringify({
+        ...parseJson<Record<string, unknown>>(award.evidence_json, {}),
+        rules_accepted_at: at,
+        age_18_confirmed: true,
+        fallback_country: country,
+        fallback_plan: plan,
+        fallback_done: false,
+      }),
+    )
+    .run();
+  if (!cas.meta.changes) {
+    const fresh = await env.DB.prepare('SELECT * FROM jam_awards WHERE id = ?').bind(award.id).first<JamAwardRow>();
+    if (fresh?.status === 'fallback_fulfilled') return giveFallbackPackage(env, fresh, at);
+    throw new AppError(409, 'This award was already processed.', 'award_conflict');
+  }
+  const fresh = await env.DB.prepare('SELECT * FROM jam_awards WHERE id = ?').bind(award.id).first<JamAwardRow>();
+  return giveFallbackPackage(env, fresh!, at);
+}
+
+type FallbackItem = { kind: string; config?: Record<string, unknown> };
+
+/**
+ * Gives the package recorded on a `fallback_fulfilled` cash award (`evidence_json.fallback_plan`), item by item, then
+ * marks it done and tells the winner. Safe to run again: each item is keyed to the award, so a rerun only adds what a
+ * failed run did not (review 2026-12-19 C6). An award no longer `fallback_fulfilled` (revoked meanwhile) gets nothing.
+ */
+async function giveFallbackPackage(env: Env, award: JamAwardRow, at: number): Promise<{ status: 'fallback_fulfilled'; granted: Record<string, unknown>[] }> {
+  const ev = parseJson<Record<string, unknown>>(award.evidence_json, {});
+  if (ev.fallback_done !== false || !Array.isArray(ev.fallback_plan)) {
+    return { status: 'fallback_fulfilled', granted: (ev.fallback_items as Record<string, unknown>[]) || [] };
+  }
   const granted: Record<string, unknown>[] = [];
-  for (const item of configuredItems) {
-    // Strip commercial promos if country is closed for royalty payouts
-    if (!countryIsOpen && (item.kind === 'commission_promo' || item.kind === 'subsidy_pool')) continue;
+  for (const item of ev.fallback_plan as FallbackItem[]) {
+    const still = await env.DB.prepare('SELECT status FROM jam_awards WHERE id = ?').bind(award.id).first<{ status: AwardStatus }>();
+    if (still?.status !== 'fallback_fulfilled') return { status: 'fallback_fulfilled', granted };
     if (item.kind === 'license_lifetime' || item.kind === 'license_term') {
       const r = await grantPrizeLicense(env, {
         userId: award.user_id,
@@ -3181,10 +3208,12 @@ export async function switchAwardToFallback(
     }
   }
 
-  const prevEv = parseJson<Record<string, unknown>>(award.evidence_json, {});
-  await env.DB.prepare('UPDATE jam_awards SET evidence_json = ?1, updated_at = ?2 WHERE id = ?3')
-    .bind(JSON.stringify({ ...prevEv, rules_accepted_at: at, age_18_confirmed: true, fallback_country: country, fallback_items: granted }), at, award.id)
+  const done = await env.DB.prepare(
+    "UPDATE jam_awards SET evidence_json = ?1, updated_at = ?2 WHERE id = ?3 AND status = 'fallback_fulfilled' AND evidence_json = ?4",
+  )
+    .bind(JSON.stringify({ ...ev, fallback_done: true, fallback_items: granted }), at, award.id, award.evidence_json)
     .run();
+  if (!done.meta.changes) return { status: 'fallback_fulfilled', granted };
 
   const jam = await env.DB.prepare('SELECT * FROM jams WHERE id = ?').bind(award.jam_id).first<JamRow>();
   if (jam) {
@@ -3207,6 +3236,27 @@ export async function switchAwardToFallback(
   }
 
   return { status: 'fallback_fulfilled', granted };
+}
+
+/** Finishes cash-to-package switches that stopped part way (review 2026-12-19 C6); run by the awards tick. */
+async function resumeFallbackPackages(env: Env, at: number, max = 20): Promise<number> {
+  const rows = (
+    await env.DB.prepare(
+      "SELECT * FROM jam_awards WHERE kind = 'cash_gbp' AND status = 'fallback_fulfilled' AND json_extract(evidence_json, '$.fallback_done') = 0 ORDER BY updated_at ASC LIMIT ?",
+    )
+      .bind(max)
+      .all<JamAwardRow>()
+  ).results;
+  let n = 0;
+  for (const award of rows) {
+    try {
+      await giveFallbackPackage(env, award, at);
+      n++;
+    } catch (e) {
+      console.error(JSON.stringify({ event: 'jam_fallback_resume_error', award: award.id, error: String((e as Error)?.message || e).slice(0, 200) }));
+    }
+  }
+  return n;
 }
 
 // ---- 9. Serial Cron Workers ('jam_judge' and 'jam_awards') ----------------------------------------------------------
@@ -3411,6 +3461,8 @@ export async function runJamAwardsTick(
           .bind(Math.max(at, award.updated_at + 1), award.id, award.status, award.updated_at)
           .run();
       }
+      // Packages whose switch stopped part way (review 2026-12-19 C6).
+      fallback += await resumeFallbackPackages(env, at);
     } finally {
       // Spotlight, voucher and hold expiry runs every tick, whatever happened above.
       const promoTick = await expireProjectPromosTick(env, at);

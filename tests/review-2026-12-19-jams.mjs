@@ -454,3 +454,43 @@ test('C5: a large freeze that fails part way leaves the jam unfrozen, and a retr
   assert.equal(q1(db2, "SELECT results_status FROM jams WHERE id = 'j2'").results_status, 'frozen');
   assert.ok(batches <= 2, `expected one write batch, got ${batches}`);
 });
+
+// ---- C6 ----------------------------------------------------------------------------------------------------------
+
+test('C6: a package switch that fails part way is finished by a retry or by the awards tick', async () => {
+  for (const resume of ['retry', 'tick']) {
+    const env = makeEnv(), db = env.DB;
+    const id = await cashJam(env);
+    profile(db, 'w1', { country: 'CN' });
+    let armed = 0;
+    db.hooks.beforeBatch = async () => {
+      if (++armed === 2) throw new Error('simulated: worker terminated');
+    };
+    await assert.rejects(() => JP.switchAwardToFallback(env, 'w1', id, OK_OPTS), /simulated/);
+    db.hooks.beforeBatch = null;
+    x(db, 'DELETE FROM job_locks');
+    const ev1 = JSON.parse(q1(db, 'SELECT evidence_json FROM jam_awards WHERE id = ?', id).evidence_json);
+    assert.equal(status(db, id), 'fallback_fulfilled');
+    assert.equal(ev1.fallback_done, false);
+    assert.equal(ev1.fallback_plan.length, 4);
+    if (resume === 'retry') {
+      const r = await JP.switchAwardToFallback(env, 'w1', id, { ...OK_OPTS, now: AT + 60_000 });
+      assert.equal(r.granted.length, 4);
+    } else {
+      const r = await JP.runJamAwardsTick(env, AT + 60_000);
+      assert.equal(r.fallback, 1);
+    }
+    const ev2 = JSON.parse(q1(db, 'SELECT evidence_json FROM jam_awards WHERE id = ?', id).evidence_json);
+    assert.equal(ev2.fallback_done, true, resume);
+    assert.deepEqual(lic(db, 'w1'), { creator: 1, creator_plan: 'lifetime' }, resume);
+    assert.equal(q1(db, 'SELECT COUNT(*) AS n FROM project_promos WHERE award_id = ?', id).n, 1, resume);
+    assert.equal(q1(db, 'SELECT COUNT(*) AS n FROM user_perks WHERE award_id = ?', id).n, 1, resume);
+    assert.equal(q1(db, "SELECT COUNT(*) AS n FROM payments WHERE user_id = 'w1' AND provider = 'jam_prize'").n, 1, resume);
+    // Running again adds nothing.
+    await JP.switchAwardToFallback(env, 'w1', id, { ...OK_OPTS, now: AT + 120_000 });
+    x(db, 'DELETE FROM job_locks');
+    await JP.runJamAwardsTick(env, AT + 120_000);
+    assert.equal(q1(db, 'SELECT COUNT(*) AS n FROM user_perks WHERE award_id = ?', id).n, 1);
+    assert.equal(q1(db, 'SELECT COUNT(*) AS n FROM project_promos WHERE award_id = ?', id).n, 1);
+  }
+});
