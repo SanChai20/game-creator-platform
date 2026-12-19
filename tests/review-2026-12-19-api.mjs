@@ -284,3 +284,33 @@ test('D6: who may hide clips and levels is NEEDS.community (src/collab-core.ts),
   } finally { core.NEEDS.community = was; }
   for (const f of ['src/clips.js', 'src/levels.js']) assert.doesNotMatch(fs.readFileSync(`${REPO}/${f}`, 'utf8'), /perms\?\.store|perms\.store/, f);
 });
+
+// ---- F2: the Workbench hub's SQLite store after an account purge ---------------------------------------------------
+test('F2: after deleteAll (the account purge) the SQLite store builds its tables again instead of failing', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { createAcpStore, SQLITE_MIGRATED_KEY } = await load('src/acp-store.ts');
+  const db = new DatabaseSync(':memory:'), kv = new Map();
+  const res = (rows) => ({ toArray: () => rows, [Symbol.iterator]: () => rows.values() });
+  const storage = {
+    sql: { exec(q, ...b) {
+      const s = String(q).trim();
+      if (!b.length && s.split(';').filter((x) => x.trim()).length > 1) { db.exec(s); return res([]); }
+      const st = db.prepare(s);
+      if (/^\s*(?:SELECT|PRAGMA|WITH)\b/i.test(s)) return res(st.all(...b));
+      st.run(...b); return res([]);
+    } },
+    async get(k) { return kv.get(k); }, async put(k, v) { kv.set(k, v); }, async delete(k) { return kv.delete(k); },
+    async list() { return new Map(kv); },
+    // a SQLite-backed Durable Object drops the whole database, tables included
+    async deleteAll() { kv.clear(); for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()) db.exec(`DROP TABLE IF EXISTS "${name}"`); },
+    transactionSync(fn) { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } },
+  };
+  const store = createAcpStore(storage);
+  await store.setMeta('team', { a: 1 });
+  assert.deepEqual(await store.getMeta('team'), { a: 1 });
+  await store.deleteAll();
+  assert.equal(await store.getMeta('team'), undefined, 'no "no such table" after the purge');
+  await store.setMeta('conn-state:x', { s: 1 });
+  assert.deepEqual(await store.getMeta('conn-state:x'), { s: 1 });
+  assert.equal(db.prepare('SELECT value FROM kv_meta WHERE key = ?').get(SQLITE_MIGRATED_KEY)?.value, '1', 'the migration flag is written again');
+});
