@@ -1711,7 +1711,9 @@ async function fund(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): Promi
   if (r.status === 'CREATED') {
     // A payment exists and Wise is processing it: not a refusal (2026-12-12 review, W2). It stays in funding, is never
     // funded again and never given back; the transfer's own state (followed by the next run or a webhook) decides.
-    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `fund_created:${now()}` });
+    // A deadline left by an earlier reason (a creator step before funding) ends here: a payment is in progress, and
+    // the transfer is never cancelled under the old deadline (review 2026-12-19 A7)
+    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `fund_created:${now()}`, action_due_at: null });
     return 'fund_created';
   }
   if (r.status !== 'COMPLETED') {
@@ -1817,7 +1819,9 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     // the creator has since completed (or one that became another reason) does not cancel it under the old deadline.
     if (p.action_due_at && p.action_due_at < now()) {
       const was = heldReason(p), key = reasonKey(was);
-      const still = CASH_REASONS.has(key) ? false : String(was || '').startsWith('prefund:') && key !== 'below_authorized' ? (await fundBlock(env, s, p)) === key : true;
+      // a funding Wise accepted (CREATED) or whose answer was lost may be a payment in progress: never cancelled under
+      // a deadline it inherited (review 2026-12-19 A7)
+      const still = CASH_REASONS.has(key) || key === 'fund_created' || key === 'fund_unknown' ? false : String(was || '').startsWith('prefund:') && key !== 'below_authorized' ? (await fundBlock(env, s, p)) === key : true;
       if (still) {
         const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown) return null; throw err; });
         if (c?.status === WISE_CANCELLED) { await restore(env, p, 'canceled', 'Cancelled: the required step was not completed in time'); return 'action_expired'; }
@@ -1828,7 +1832,7 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     }
     // Wise refused the funding but the transfer still waits: kept as it is for the next run (never funded twice in a
     // row, never given back); a security step or a lack of cash shows as the hold reason
-    if (o.noFund) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: o.noFund }); return 'fund_refused'; }
+    if (o.noFund) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: o.noFund, action_due_at: null }); return 'fund_refused'; }
     // A funding Wise answered CREATED is being processed: not funded again while it settles. After a day without a change
     // the call is repeated, which Wise answers with payment.exists if that payment still stands (never a second debit).
     const created = /^fund_created:(\d+)$/.exec(String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || ''));

@@ -280,3 +280,27 @@ test('A5: a simulated sandbox pass goes to review on a live deployment, and stil
   assert.equal(sandbox.r.status, 'approved');
   assert.equal(sandbox.p.tier2_status, 'approved');
 });
+
+// ---- A7: a funding Wise answered CREATED drops a deadline left by an earlier reason -------------------------------
+
+test('A7: a transfer whose funding Wise answered CREATED is not cancelled under the deadline of the creator step before it', async () => {
+  const env = world(), wise = mockWise(true);
+  await ready(env, wise);
+  const q = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise, S);
+  wise.fundAnswer = { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
+  await P.runPayouts(env, S, wise);
+  // a creator step held it before funding, with its deadline
+  env.DB.sql.exec(`UPDATE payouts SET hold_reason = 'prefund:identity_check', action_due_at = ${Date.now() + 60000} WHERE id = '${q.id}'`);
+  wise.fundAnswer = { status: 'CREATED' };
+  await P.runPayouts(env, S, wise);
+  assert.match(payout(env, q.id).hold_reason, /^fund_created:/);
+  assert.equal(payout(env, q.id).action_due_at, null, 'the old deadline is gone');
+  // even a deadline put back on the row (an older run) does not cancel a payment in progress
+  env.DB.sql.exec(`UPDATE payouts SET action_due_at = ${Date.now() - 1000} WHERE id = '${q.id}'`);
+  await P.runPayouts(env, S, wise);
+  const p = payout(env, q.id);
+  assert.equal(p.status, 'funding');
+  assert.notEqual((await wise.getTransfer(p.wise_transfer_id)).status, 'cancelled');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE kind = 'payout_returned'").get().n, 0);
+});
