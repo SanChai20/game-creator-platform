@@ -935,6 +935,9 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
                     <Button size="sm" onClick={() => checks({ tier2: { status: 'required', ref: chk.f.tier2_ref || '' } }, t('Identity re-check requested.', '已要求重新进行身份核验。'))}>{t('Require re-check', '要求重新核验')}</Button>
                     <Button size="sm" onClick={() => checks({ tier2: { status: 'rejected', ref: chk.f.tier2_ref || '' } }, t('Identity check rejected.', '已拒绝身份核验。'))}>{t('Reject identity', '拒绝身份')}</Button>
                   </div>
+                  <p className="hc-small"><b>{t('Individuals only.', '只接受个人。')}</b> {chk.f.tax_form === 'W-9'
+                    ? t('Accept the W-9 only if line 1 is {name}, line 2 (business name) is empty, box 3a is "Individual/sole proprietor" and the TIN is their own SSN or ITIN. Reject it if it ticks LLC, C or S corporation, partnership or trust, names a business on line 2, or gives an EIN.', '只有第 1 行是 {name}、第 2 行（商号）为空、3a 栏勾选“Individual/sole proprietor”且税号是本人 SSN 或 ITIN 时才接受 W-9。勾选了 LLC、C 或 S 公司、合伙或信托，第 2 行填了商号，或填的是 EIN 的，一律退回。', { name: chk.f.legal_name })
+                    : t('Accept only a W-8BEN in the name of {name}. Reject a W-8BEN-E or any other entity form (W-8ECI, W-8IMY, W-8EXP).', '只接受以 {name} 本人名义填写的 W-8BEN。W-8BEN-E 或其他实体表（W-8ECI、W-8IMY、W-8EXP）一律退回。', { name: chk.f.legal_name })}</p>
                   <div className="hc-row wrap" style={{ gap: 8 }}>
                     <Input value={chk.form_ref} onChange={(e) => setChk({ ...chk, form_ref: e.target.value })} placeholder={t('Tax form id at the provider', '税表在服务商处的编号')} />
                     <Input type="date" value={chk.signed_on} onChange={(e) => setChk({ ...chk, signed_on: e.target.value })} />

@@ -122,15 +122,23 @@ export const errorCodes = (b: any): string[] => (Array.isArray(b?.Errors) ? b.Er
 export type InfoForm = 'Form1099NEC' | 'Form1099MISC' | 'Form1042S';
 const q = (o: Record<string, string | string[] | undefined>) => new URLSearchParams(Object.entries(o).flatMap(([k, v]) => v === undefined ? [] : [[k, Array.isArray(v) ? v.join(',') : v]])).toString();
 
+/** HearthCade pays individuals only (W-9 as an individual/sole proprietor, or W-8BEN): a form link is only ever asked
+ *  for an individual recipient, never for an entity class that would lead to a W-8BEN-E or an entity W-9. */
+export function individualOnly(body: unknown): unknown {
+  const cls = (body as any)?.Recipient?.FedTaxClass;
+  if (cls !== 'INDIVIDUAL') throw new Error(`TaxBandits form links are for individuals only (FedTaxClass INDIVIDUAL), not ${cls ?? 'unset'}`);
+  return body;
+}
+
 export const tb = {
   createBusiness: (env: Env, body: unknown, f?: Fetcher) => tbCall(env, 'POST', 'Business/Create', body, f),
   getBusiness: (env: Env, businessId: string, f?: Fetcher) => tbCall(env, 'GET', `Business/Get?${q({ BusinessId: businessId })}`, undefined, f),
   // W-9 by a hosted link (FormW9/RequestByUrl), its state, and the completed form
-  w9Url: (env: Env, body: unknown, f?: Fetcher) => tbCall(env, 'POST', 'FormW9/RequestByUrl', body, f),
+  w9Url: (env: Env, body: unknown, f?: Fetcher) => tbCall(env, 'POST', 'FormW9/RequestByUrl', individualOnly(body), f),
   w9Status: (env: Env, by: { PayeeRef?: string; BusinessId?: string; SubmissionId?: string }, f?: Fetcher) => tbCall(env, 'GET', `FormW9/Status?${q(by)}`, undefined, f),
   w9Get: (env: Env, by: { PayeeRef?: string; BusinessId?: string }, f?: Fetcher) => tbCall(env, 'GET', `FormW9/Get?${q(by)}`, undefined, f),
-  // W-9 or W-8 (BEN, BEN-E, ...), the recipient picks (WhCertificate)
-  whUrl: (env: Env, body: unknown, f?: Fetcher) => tbCall(env, 'POST', 'WhCertificate/RequestByUrl', body, f),
+  // W-9 or W-8BEN, the recipient picks (WhCertificate); entity forms (W-8BEN-E, ...) are refused when they come back
+  whUrl: (env: Env, body: unknown, f?: Fetcher) => tbCall(env, 'POST', 'WhCertificate/RequestByUrl', individualOnly(body), f),
   whStatus: (env: Env, by: { PayeeRef?: string; BusinessId?: string }, f?: Fetcher) => tbCall(env, 'GET', `WhCertificate/Status?${q(by)}`, undefined, f),
   whGet: (env: Env, by: { PayeeRef?: string; BusinessId?: string }, f?: Fetcher) => tbCall(env, 'GET', `WhCertificate/Get?${q(by)}`, undefined, f),
   // bulk TIN matching against the IRS (the answer arrives by webhook, or by Status)
@@ -170,23 +178,37 @@ export async function webhookValid(env: Env, signature: string | null, timestamp
   return safeEqual(await webhookSignature(env, timestamp), signature.trim());
 }
 
-export interface TbEvent { kind: string; form_type: string | null; submission_id: string | null; payee_ref: string | null; business_id?: string | null; records: { id: string | null; status: string | null; code?: number | null; errors?: string[] }[]; status: string | null; tin_status: string | null }
+export interface TbEvent { kind: string; form_type: string | null; submission_id: string | null; payee_ref: string | null; business_id?: string | null; records: { id: string | null; status: string | null; code?: number | null; errors?: string[] }[]; status: string | null; tin_status: string | null;
+  /** set when a W-9 or W-8 is not an individual's form, so it must not be accepted: 'entity_form' (W-8BEN-E, W-8ECI,
+   *  W-8IMY, W-8EXP), 'entity_class' (a W-9 federal tax class other than individual/sole proprietor) or 'ein' */
+  not_individual?: 'entity_form' | 'entity_class' | 'ein' }
+/** Why a W-9's details are not an individual's (individual/sole proprietor box, own SSN or ITIN), or null. */
+function w9NotIndividual(w: any): TbEvent['not_individual'] | null {
+  const cls = w?.FedTaxClass ?? w?.Recipient?.FedTaxClass;
+  if (cls && String(cls).toUpperCase() !== 'INDIVIDUAL') return 'entity_class';
+  const tin = w?.TINType ?? w?.Recipient?.TINType;
+  if (tin && String(tin).toUpperCase() === 'EIN') return 'ein';
+  return null;
+}
+const withFlag = (ev: TbEvent, flag: TbEvent['not_individual'] | null): TbEvent => (flag ? { ...ev, not_individual: flag } : ev);
 /** What is kept of an event: its kind, ids and statuses. Names, TINs, addresses and form data are dropped. */
 export function summarize(b: any): TbEvent {
   const s = (v: unknown) => (v === null || v === undefined || v === '' ? null : String(v).slice(0, 80));
   if (b?.FormType === 'FormW9' && b?.FormW9) {  // a W-9 requested through WhCertificate
     const w = b.FormW9;
-    return { kind: 'WHCERT_STATUS_CHANGE', form_type: 'FormW9', submission_id: s(w.SubmissionId), payee_ref: s(w.PayeeRef), business_id: s(w.Requester?.BusinessId), records: [], status: s(w.W9Status), tin_status: s(w.TINMatching?.Status) };
+    return withFlag({ kind: 'WHCERT_STATUS_CHANGE', form_type: 'FormW9', submission_id: s(w.SubmissionId), payee_ref: s(w.PayeeRef), business_id: s(w.Requester?.BusinessId), records: [], status: s(w.W9Status), tin_status: s(w.TINMatching?.Status) }, w9NotIndividual(w));
   }
   if (b?.FormType && /^FormW8/i.test(String(b.FormType))) {
     // a W-8 through WhCertificate: its details sit under FormW8Ben, FormW8BenE, FormW8ECI, FormW8IMY or FormW8EXP (the
     // docs show those keys but no W-8 sample), so the first one that is set is read, and its state is any …Status field
     const w = ['FormW8Ben', 'FormW8BenE', 'FormW8ECI', 'FormW8IMY', 'FormW8EXP'].map((k) => b[k]).find((x) => x && typeof x === 'object') || b;
     const st = Object.entries(w).find(([k, v]) => /Status$/.test(k) && typeof v === 'string')?.[1];
-    return { kind: 'WHCERT_STATUS_CHANGE', form_type: s(b.FormType), submission_id: s(w.SubmissionId), payee_ref: s(w.PayeeRef), business_id: s(w.Requester?.BusinessId), records: [], status: s(st), tin_status: null };
+    // only the individual's W-8BEN is accepted; any other W-8 is an entity's form (HearthCade pays individuals only)
+    const entity = !/^FormW8Ben$/i.test(String(b.FormType)) || b.FormW8BenE != null;
+    return withFlag({ kind: 'WHCERT_STATUS_CHANGE', form_type: s(b.FormType), submission_id: s(w.SubmissionId), payee_ref: s(w.PayeeRef), business_id: s(w.Requester?.BusinessId), records: [], status: s(st), tin_status: null }, entity ? 'entity_form' : null);
   }
   if (b?.W9Status !== undefined) {   // FormW9/RequestByUrl
-    return { kind: 'W9_STATUS_CHANGE', form_type: 'FormW9', submission_id: s(b.SubmissionId), payee_ref: s(b.PayeeRef), records: [], status: s(b.W9Status), tin_status: s(b.TINMatching?.Status) };
+    return withFlag({ kind: 'W9_STATUS_CHANGE', form_type: 'FormW9', submission_id: s(b.SubmissionId), payee_ref: s(b.PayeeRef), records: [], status: s(b.W9Status), tin_status: s(b.TINMatching?.Status) }, w9NotIndividual(b));
   }
   if (Array.isArray(b?.Records)) {
     return { kind: s(b.EventType) || 'EFILE_STATUS_CHANGE', form_type: s(b.FormType), submission_id: s(b.SubmissionId), payee_ref: null, status: null, tin_status: null,
@@ -209,7 +231,7 @@ export async function recordEvent(env: Env, raw: string, f: Fetcher = fetch, lat
   const row = await env.DB.prepare('INSERT INTO taxbandits_events (received_at, kind, form_type, submission_id, payee_ref, status, summary) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id')
     .bind(now(), ev.kind, ev.form_type, ev.submission_id, ev.payee_ref, ev.status || ev.records[0]?.status || null, JSON.stringify(ev)).first<{ id: number }>();
   const id = row?.id ?? 0;
-  console.log(JSON.stringify({ event: 'taxbandits_webhook', kind: ev.kind, form: ev.form_type, submission: ev.submission_id }));
+  console.log(JSON.stringify({ event: 'taxbandits_webhook', kind: ev.kind, form: ev.form_type, submission: ev.submission_id, ...(ev.not_individual ? { not_individual: ev.not_individual } : {}) }));
   const confirm = async () => {
     const confirmed = await readBack(env, ev, f);
     if (confirmed) await env.DB.prepare('UPDATE taxbandits_events SET confirmed = ? WHERE id = ?').bind(JSON.stringify(confirmed), id).run();

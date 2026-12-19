@@ -641,18 +641,18 @@ GCP.ready();
   await signUp(C, `new-${run}@example.com`, 'Newbie ' + run);
   let me = must(await C.get('/api/me')).user;
   assert.equal(me.creator, false); assert.equal(me.license.active, false);
-  assert.equal((await C.post('/api/billing/license', { plan: 'monthly' })).status, 400);
-  const term = must(await C.post('/api/billing/license', { plan: 'term' }));
+  assert.equal((await C.post('/api/billing/license', { plan: 'monthly', declaration: { individual: true, country: 'GB', truthful: true } })).status, 400);
+  const term = must(await C.post('/api/billing/license', { plan: 'term', declaration: { individual: true, country: 'GB', truthful: true } }));
   const termSess = sessions.get(term.url.split('/').pop());
   assert.equal(termSess.amount_total, 1000); assert.equal(termSess.metadata.kind, 'creator_fee'); assert.equal(termSess.metadata.plan, 'term');
-  const life = must(await C.post('/api/billing/license', { plan: 'lifetime' }));          // a second checkout opened before paying
+  const life = must(await C.post('/api/billing/license', { plan: 'lifetime', declaration: { individual: true, country: 'GB', truthful: true } }));          // a second checkout opened before paying
   const lsess = sessions.get(life.url.split('/').pop());
   assert.equal(lsess.amount_total, 5000); assert.equal(lsess.metadata.plan, 'lifetime');
   assert.equal(must(await C.post('/api/billing/confirm', { session_id: termSess.id })).result, 'creator_fee');
   me = must(await C.get('/api/me')).user;
   assert.equal(me.creator, true); assert.equal(me.license.plan, 'term');
   assert.ok(Math.abs(me.license.until - (Date.now() + 365 * 86400000)) < 120000);
-  assert.equal((await C.post('/api/billing/license', { plan: 'lifetime' })).status, 409);   // no other license while one is valid
+  assert.equal((await C.post('/api/billing/license', { plan: 'lifetime', declaration: { individual: true, country: 'GB', truthful: true } })).status, 409);   // no other license while one is valid
   const refunds = stripeCalls.filter((x) => x.path === '/v1/refunds').length;
   assert.equal(must(await C.post('/api/billing/confirm', { session_id: lsess.id })).result, 'duplicate_refunded');   // paid the other tab anyway: given back
   assert.equal(stripeCalls.filter((x) => x.path === '/v1/refunds').length, refunds + 1);
