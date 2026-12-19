@@ -195,14 +195,24 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
 export async function refundAsFraud(env: Env, r: SaleRef, adminId: string): Promise<boolean> {
   const p = await env.DB.prepare(`SELECT id, payment_intent, status, provider, dispute_open_at FROM ${TABLE(r.item)} WHERE id = ?`).bind(r.id).first<{ id: string; payment_intent: string | null; status: string; provider: string; dispute_open_at: number | null }>();
   if (!p || p.status !== 'paid' || p.provider !== 'stripe' || !p.payment_intent || p.dispute_open_at != null) return false;
-  // marked before Stripe is asked, so the refund's own events already see the reviewer's fraud finding; if Stripe refuses
-  // or cannot be reached, nothing was refunded and the mark is taken off again (daily payment check, low item)
+  // marked before Stripe is asked, so the refund's own events already see the reviewer's fraud finding; if Stripe
+  // refused (a definite answer), nothing was refunded and the mark is taken off again (daily payment check, low item)
   const marked = await env.DB.prepare(`UPDATE ${TABLE(r.item)} SET fraud_refund = 1 WHERE id = ? AND COALESCE(fraud_refund, 0) = 0 AND status = 'paid' AND dispute_open_at IS NULL`).bind(p.id).run();
-  if (!marked.meta.changes) return false;
+  if (!marked.meta.changes) {
+    // Already marked: an earlier attempt got no answer (a timeout, a server error), so Stripe may or may not have
+    // refunded. While no refund is recorded on the payment it may be sent again; the idempotency key makes the retry
+    // return the first refund if there was one (review 2026-12-19: the mark was taken off on a timeout and a retry refused).
+    const again = await env.DB.prepare(`SELECT 1 FROM ${TABLE(r.item)} WHERE id = ?1 AND fraud_refund = 1 AND status = 'paid' AND dispute_open_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM stripe_refunds WHERE payment_intent = ?2 AND status IN ('pending', 'requires_action', 'succeeded'))`).bind(p.id, p.payment_intent).first();
+    if (!again) return false;
+  }
   let refund;
   try { refund = await stripe<StripeRefund>(env, 'POST', '/refunds', { payment_intent: p.payment_intent, reason: 'fraudulent', metadata: { purchase: p.id, risk: 'fraud', by: adminId } }, { idempotencyKey: `risk:fraud:${p.id}` }); }
   catch (e) {
-    await env.DB.prepare(`UPDATE ${TABLE(r.item)} SET fraud_refund = 0 WHERE id = ?`).bind(p.id).run();
+    // only a definite refusal clears the mark: on no answer the refund may have gone through, and its events must still
+    // see the fraud finding; the reviewer can send it again (same key)
+    const code = (e as AppError)?.code;
+    if (code === 'stripe_error' || code === 'payments_unavailable') await env.DB.prepare(`UPDATE ${TABLE(r.item)} SET fraud_refund = 0 WHERE id = ? AND fraud_refund = 1`).bind(p.id).run();
     throw e;
   }
   await recordStripeRefund(env, { ...refund, payment_intent: p.payment_intent }, 'admin');

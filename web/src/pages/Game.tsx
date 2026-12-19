@@ -6,6 +6,7 @@
 //   bundles, wishlist, collections, devlogs, achievements, clips, levels, community board, and reporting.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { usePlayClock } from '../play-clock';
+import { guestQuestionSettled } from '../account-sync';
 import { ago, api, ApiError, blurb, needsIsolation, useIsolation, clock, count, date, Fail, genreName, Link, local, shown, loginUrl, markSeen, matureName, navigate, num, playTime, price, query, RARITY, rarity, rarityHint, rememberPlay, saleEnds, saleOn, t, getLang, trialLabel, useAct, useApp, useData, Verdict } from '../lib';
 import { Badge, BrandMark, Button, Card, EmptyState, Icon, keyColorFor, keyStyle, wordFit, KeyValue, ListPager, Notice, PlayButton, Select, setDocumentKeyColor, Textarea } from '../ui';
 import { SkShelf } from '../skeletons';
@@ -14,7 +15,7 @@ import { MoreFrom, MoreLike, SectionHead } from '../store';
 import { creatorPath, FollowButton } from '../follow';
 import { CompatGate, CompatPill, CompatSection, useCompat } from '../compat-ui';
 import { Stage, withPlayLang, type StageCtl } from '../player';
-import { encodeJoin, onLaunch, onWatch, setActivity } from '../social';
+import { encodeJoin, onLaunch, onWatch, setActivity, takeWatchTicket } from '../social';
 import { useInstallHold } from '../install-tip';
 import { AgeBadge, ageLabel, Glance, LangPill, LanguagesSection, playersText, type GameMeta } from '../meta-ui';
 import type { Lang } from '../lib';
@@ -249,7 +250,7 @@ function MatureGate({ cats, onConfirm, onCancel }: { cats: string[]; onConfirm: 
 
 const withJoin = (u: string, j: string | null) => { if (!j) return u; try { const x = new URL(u, location.href); x.searchParams.set('gcp_join', j); return x.toString(); } catch { return u; } };
 const withLevel = (u: string, l: string | null) => { if (!l) return u; try { const x = new URL(u, location.href); x.searchParams.set('gcp_level', l); return x.toString(); } catch { return u; } };
-const withWatch = (u: string, w: string | null) => { if (!w) return u; try { const x = new URL(u, location.href); x.searchParams.set('gcp_watch', w); return x.toString(); } catch { return u; } };
+const withWatch = (u: string, w: string | null, ticket: string | null = null) => { if (!w) return u; try { const x = new URL(u, location.href); x.searchParams.set('gcp_watch', w); if (ticket) x.searchParams.set('gcp_watch_ticket', ticket); return x.toString(); } catch { return u; } };
 const withLang = (u: string, cont = false) => { const l = withPlayLang(u); if (!cont) return l; try { const x = new URL(l, location.href); x.searchParams.set('gcp_continue', '1'); return x.toString(); } catch { return l; } };
 
 export function resumeLine(c: { last_played: number; saved_at: number | null; resume: { label: string; detail?: string } | null }) {
@@ -261,6 +262,9 @@ export function Game({ slug }: { slug: string }) {
   const ref = useRef(['share', 'embed'].includes(query().get('ref') || '') ? query().get('ref') : null).current;
   const { data, error, loading, reload } = useData<any>(`/games/${encodeURIComponent(slug)}${ref ? `?ref=${ref}` : ''}`);
   useIsolation(data?.isolated);
+  // one store page visit for the creator's store funnel: the page load itself is read only, so the visit is reported
+  // apart. The server counts one per visitor and game every 6 hours, and never the owner's own or a crawler's.
+  useEffect(() => { void api(`/games/${encodeURIComponent(slug)}/view`, { body: ref ? { ref } : {} }).catch(() => {}); }, [slug, ref]);
 
   // Recolour `:root --key` so the dock orb & meters match this game's key colour
   useEffect(() => { setDocumentKeyColor(keyColorFor(slug, data?.game?.key_color)); }, [slug, data?.game?.key_color]);
@@ -380,10 +384,13 @@ export function Game({ slug }: { slug: string }) {
   useEffect(() => {
     if (!auto.current || !data) return; auto.current = false;
     navigate(`/g/${slug}`, true);
-    const g = data.game, playable = g.status === 'live' || !!data.playable, free = g.price_cents === 0 || data.owned, guest = !user && config.settings.require_login_to_play === false && g.price_cents === 0;
+    const g = data.game, playable = g.status === 'live' || !!data.playable, free = g.price_cents === 0 || data.owned, adultOnly = !!(data.mature?.length || g.mature?.length);
+    const guest = !user && config.settings.require_login_to_play === false && g.price_cents === 0 && !adultOnly;
     if (!playable || !free) return;
     if (!user && !guest) { navigate(loginUrl(`/g/${slug}?play=1`), true); return; }
-    if (!(data.mature?.length || g.mature?.length)) startRef.current();
+    // Just signed in: the "move guest progress" question is answered first, so a save the game writes at once can never
+    // make the account's progress win over the guest's (src/session-binding.js claimGuest keeps what the account has).
+    if (!adultOnly) void guestQuestionSettled(user?.id ?? null).then(() => startRef.current());
   }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (data?.my_review) { setRating(data.my_review.rating); setBody(data.my_review.body || ''); } }, [data?.my_review]);
 
@@ -403,8 +410,9 @@ export function Game({ slug }: { slug: string }) {
   const canTry = !!trial && !trial.over, leftMin = trial ? Math.max(1, Math.ceil(trial.remaining_seconds / 60)) : 0, fresh = !!trial && trial.used_seconds === 0;
   const left = trialEnd !== null ? Math.max(0, (trialEnd - Date.now()) / 1000) : 0; void tick;
 
-  const guestOk = !user && config.settings.require_login_to_play === false && g.price_cents === 0;
   const mature: string[] = data.mature?.length ? data.mature : g.mature || [], adult = mature.length > 0;
+  // guests play free games only, and never an adults-only one (src/routes/api/games.ts play)
+  const guestOk = !user && config.settings.require_login_to_play === false && g.price_cents === 0 && !adult;
   const play = (confirmed = adultOk) => {
     if (!user && !guestOk) return navigate(loginUrl(`/g/${slug}?play=1`));
     if (adult && !confirmed) { setAdultGate(true); return; }
@@ -425,7 +433,12 @@ export function Game({ slug }: { slug: string }) {
     pendingLaunch.current = { slug, key: launchKey, at: Date.now() };
     void act('play', async () => {
       const r = await api<{ url: string; isolated?: boolean; session: string; clock?: string; trial?: { remaining_seconds: number }; player?: { id: string; name: string; guest: boolean } }>(`/games/${slug}/play`, { method: 'POST', body: { launch_key: launchKey, ...(adult ? { confirm_mature: confirmed } : {}) } })
-        .catch((e) => { if (e instanceof ApiError && e.code === 'email_unverified') { pendingLaunch.current = null; stage.current?.exit(); setVerifyEmail(true); return null; } throw e; });
+        .catch((e) => {
+          if (e instanceof ApiError && e.code === 'email_unverified') { pendingLaunch.current = null; stage.current?.exit(); setVerifyEmail(true); return null; }
+          // a guest the platform asks to sign in (guest play switched off a moment ago, or a busy shared network)
+          if (e instanceof ApiError && e.code === 'unauthenticated' && !user) { pendingLaunch.current = null; stage.current?.exit(); navigate(loginUrl(`/g/${slug}?play=1`)); return null; }
+          throw e;
+        });
       if (!r) return;
       pendingLaunch.current = null;
       if (needsIsolation(r.isolated)) return;
@@ -433,7 +446,7 @@ export function Game({ slug }: { slug: string }) {
       setTrialEnd(r.trial ? Date.now() + r.trial.remaining_seconds * 1000 : null);
       const j = joinRef.current, w = j ? null : watchRef.current, lv = j || w ? null : levelRef.current;
       joinRef.current = null; watchRef.current = null; levelRef.current = null;
-      setUrl(withLevel(withWatch(withJoin(withLang(r.url, wantCont.current && !!data.continue && !j && !w && !lv), j), w), lv));
+      setUrl(withLevel(withWatch(withJoin(withLang(r.url, wantCont.current && !!data.continue && !j && !w && !lv), j), w, w ? takeWatchTicket(slug, w) : null), lv));
       rememberPlay({ slug: g.slug, title: g.title, cover: adult ? null : g.cover || g.screenshot || null, lang: g.lang, i18n: adult ? undefined : g.i18n });
     }).then((ok) => { if (!ok) stage.current?.exit(); });
   };
@@ -508,7 +521,7 @@ export function Game({ slug }: { slug: string }) {
       <section className={`pl-gh${wide ? ' is-wide' : ''}`} style={ks}>
         <div className={`shot${url || busy === 'play' ? ' is-playing' : ''}`}>
           <Stage
-            social={!!user} ctl={stage} poster={shown(g).cover || g.screenshot} posterMotion={shown(g).cover ? g.cover_video : null} blur={adult && !adultOk}
+            social={!!user} guest={!user && !!playingAs?.guest} onSignIn={() => navigate(loginUrl(`/g/${slug}?play=1`))} ctl={stage} poster={shown(g).cover || g.screenshot} posterMotion={shown(g).cover ? g.cover_video : null} blur={adult && !adultOk}
             seed={g.slug} url={url} starting={busy === 'play'} onTrialOver={endTrial} onSessionEnded={onSessionEnded}
             onQuit={quitGame} orientation={data.compat?.requirements?.orientation} controls={data.controls}
             badge={url && trialEnd !== null ? clock(left) : undefined} bar={false} splashMark={<BrandMark />} wide={wide}

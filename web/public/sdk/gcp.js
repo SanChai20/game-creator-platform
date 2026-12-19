@@ -44,7 +44,7 @@
   //     behaviour only on the devices that need it);
   //   - it never throws: a fix that cannot be applied is skipped, and the game runs as it would without it;
   //   - a game that handles something itself wins (its own CSS, its own touch controls, its own context-loss handling).
-  var RT = S.runtime = { version: '2.20.0', fixes: {} };
+  var RT = S.runtime = { version: '2.21.0', fixes: {} };
   function fix(id, active) { RT.fixes[id] = !!active; return !!active; }
 
   // ---- Fonts before the first frame. A game draws its loading screen at once, often in a canvas, while its fonts are
@@ -592,7 +592,7 @@
   function send(path, body, method) {
     if (ended) return Promise.reject(new Error(ended.message));
     return fetch(cfg.api + '/api/rt/' + path, { method: method || 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify(Object.assign({ t: cfg.token }, body || {})) })
-      .then(function (r) { return r.json().then(function (j) { noteCall(path, body, r.status, r.ok ? (j && j.recorded === false ? 'not recorded (verification browser)' : '') : (j.error || ('HTTP ' + r.status))); if (!r.ok) { if (r.status === 401 && j.code === 'session_ended') sessionEnded(j); throw new Error(j.error || ('HTTP ' + r.status)); } return j; }); }, function (e) { noteCall(path, body, 0, e && e.message || 'network error'); throw e; });
+      .then(function (r) { return r.json().then(function (j) { noteCall(path, body, r.status, r.ok ? (j && j.recorded === false ? 'not recorded (verification browser)' : '') : (j.error || ('HTTP ' + r.status))); if (!r.ok) { if (r.status === 401 && j.code === 'session_ended') sessionEnded(j); var err = new Error(j.error || ('HTTP ' + r.status)); err.code = j.code; err.status = r.status; throw err; } return j; }); }, function (e) { noteCall(path, body, 0, e && e.message || 'network error'); throw e; });
   }
 
   // ---- the session's binding to the player's platform identity ----
@@ -759,6 +759,9 @@
   Object.defineProperty(Smooth.prototype, 'age', { get: function () { return this.items.length ? performance.now() - this.lastPush : Infinity; } });
   Object.defineProperty(Smooth.prototype, 'last', { get: function () { return this.items.length ? this.items[this.items.length - 1].v : null; } });
 
+  // The watch ticket the platform gave with GCP.launch.watch (?gcp_watch_ticket): used once, by the first spectator room
+  // opened on that code. Every other spectator connection, a reconnect included, asks for a fresh ticket (single use).
+  var launchWatchTicket = /^wt_[A-Za-z0-9_-]{8,120}$/.test(q.get('gcp_watch_ticket') || '') && /^[A-Za-z0-9_.:-]{1,40}$/.test(q.get('gcp_watch') || '') ? { room: q.get('gcp_watch'), ticket: q.get('gcp_watch_ticket') } : null;
   function Room(code, opts) {
     var self = this, handlers = {}, ws = null, closed = false, tries = 0;
     this.code = code; this.id = null; this.hostId = null; this.peers = []; this.state = null; this.connected = false;
@@ -805,9 +808,27 @@
     /** Host only: store a snapshot that late joiners receive in their 'open' event (max 256 KB). */
     this.setState = function (data) { if (self.spectator) return; self.state = data; if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'state', d: data })); };
     this.leave = function () { closed = true; clearInterval(pingTimer); if (ws) ws.close(1000); };
+    function retry() { if (!closed && tries < 6) setTimeout(connect, Math.min(8000, 500 * Math.pow(2, tries++))); }
+    // A spectator connects with a single-use watch ticket: the one it was launched with, or a fresh one for each try.
     function connect() {
       if (standalone) { setTimeout(function () { self.id = 'local'; self.hostId = 'local'; self.connected = true; emit('open', { id: 'local', host: true, peers: [], state: null }); }, 0); return; }
-      var u = cfg.api.replace(/^http/, 'ws') + '/api/rt/room?room=' + encodeURIComponent(code) + '&t=' + encodeURIComponent(cfg.token) + (opts && opts.max ? '&max=' + opts.max : '') + (self.spectator ? '&watch=1' : '');
+      if (!self.spectator) return open(null);
+      if (launchWatchTicket && launchWatchTicket.room === code) { var lt = launchWatchTicket.ticket; launchWatchTicket = null; return open(lt); }
+      api('watch-ticket', { room: code }).then(function (j) {
+        if (closed) return;
+        if (j && typeof j.ticket === 'string') return open(j.ticket);
+        retry();
+      }, function (e) {
+        if (closed) return;
+        var err = new Error(e && e.message || 'There is nothing to watch right now.'); err.code = (e && e.code) || 'not_watchable';
+        emit('error', err);
+        // refused (nothing to watch, not allowed, signed out): no point asking again; a network error is tried again
+        if (e && e.status >= 400 && e.status < 500 && e.status !== 429) { emit('close', 4003); return; }
+        retry();
+      });
+    }
+    function open(watchTicket) {
+      var u = cfg.api.replace(/^http/, 'ws') + '/api/rt/room?room=' + encodeURIComponent(code) + '&t=' + encodeURIComponent(cfg.token) + (opts && opts.max ? '&max=' + opts.max : '') + (self.spectator ? '&watch=1' + (watchTicket ? '&watch_ticket=' + encodeURIComponent(watchTicket) : '') : '');
       ws = new WebSocket(u);
       ws.binaryType = 'arraybuffer';
       ws.onmessage = function (ev) {
@@ -828,7 +849,7 @@
       };
       ws.onclose = function (ev) {
         self.connected = false; seen.closes++; clearInterval(pingTimer); pingAt = {}; emit('close', ev.code);
-        if (!closed && ev.code !== 4001 && ev.code !== 4003 && ev.code !== 4004 && ev.code !== 4008 && tries < 6) setTimeout(connect, Math.min(8000, 500 * Math.pow(2, tries++)));
+        if (ev.code !== 4001 && ev.code !== 4003 && ev.code !== 4004 && ev.code !== 4008) retry();
       };
     }
     connect();
@@ -1015,7 +1036,7 @@
       if (opts.private) q += '&private=1';
       ['queue', 'players', 'min', 'teams', 'code', 'mode', 'wait', 'settle'].forEach(function (k) { if (opts[k] != null && !(opts.private && k === 'code')) q += '&' + k + '=' + encodeURIComponent(opts[k]); });
     }
-    if ((opts.private || opts.invite) && !friendsOk) { setTimeout(function () { var e = new Error(standalone ? 'Private matches need the platform: open the game from its page.' : 'Sign in to play with friends.'); e.code = standalone ? 'standalone' : 'guest'; self.phase = 'closed'; emit('error', e); emit('close', 0); }, 0); return; }
+    if ((opts.private || opts.invite) && !friendsOk) { if (isGuest) askSignIn('friends'); setTimeout(function () { var e = new Error(standalone ? 'Private matches need the platform: open the game from its page.' : 'Sign in to play with friends.'); e.code = standalone ? 'standalone' : 'guest'; self.phase = 'closed'; emit('error', e); emit('close', 0); }, 0); return; }
     mm = new WebSocket(cfg.api.replace(/^http/, 'ws') + q);
     mm.onmessage = function (ev) {
       var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
@@ -2178,6 +2199,22 @@
   // player is doing ("Private court, 3 of 8") and offers friends a place. Guests, the verifier and a game opened outside
   // the platform have no friends: list() gives [] and invite() a refusal with a code.
   var friendsOk = !standalone && !!(cfg.player && cfg.player.id) && !/^guest_/.test(String(cfg.player.id)) && !isVerify;
+  // A guest (free games without an account, when the platform allows it) who reaches for something that needs an
+  // account: the platform page pauses the game and offers to sign in (Sign in / Not now), once per kind of thing in a
+  // session. The call itself still answers with code 'guest', so the game goes on as before whatever the player picks.
+  // Only player actions ask (opening friends, inviting, a private match, publishing or rating a level), never background
+  // reads such as friends.list(). GCP.signIn() asks on purpose, from the game's own "Sign in" button.
+  var isGuest = !standalone && !isVerify && !!(cfg.player && /^guest_/.test(String(cfg.player.id)));
+  var signInWait = {}, signInN = 0;
+  function askSignIn(kind) {
+    if (!isGuest) return Promise.resolve(false);
+    var id = 'si' + (++signInN);
+    return new Promise(function (res) { signInWait[id] = res; toParent({ gcp: 'sign_in_needed', kind: kind, id: id }); setTimeout(function () { if (signInWait[id]) { delete signInWait[id]; res(false); } }, 600000); });
+  }
+  window.addEventListener('message', function (ev) {
+    var d = ev.data; if (ev.source !== parent || !d || d.gcp !== 'sign_in_answer' || !signInWait[d.id]) return;
+    var res = signInWait[d.id]; delete signInWait[d.id]; res(d.shown === true);
+  });
   var FR = { fns: { change: [], join: [], answer: [] } };
   function frEmit(type, a) { (FR.fns[type] || []).slice().forEach(function (fn) { try { fn(a); } catch (e) { console.error(e); } }); }
   function lobbyOf(m) { return m && typeof m === 'object' && typeof m.lobby === 'string' ? m.lobby : null; }
@@ -2216,6 +2253,12 @@
         right now (docs/game-runtime.md lists them). For information only: a game never has to read it or do anything. */
     get runtime() { return runtimeInfo(); },
     env: cfg.env, gameId: cfg.gameId, version: cfg.version, player: cfg.player, standalone: standalone,
+    /** For a guest (GCP.player.guest): asks the platform to offer sign-in now, from the game's own "Sign in" or "Save to an
+        account" button. The game is paused behind the platform's card; Sign in leaves for the sign-in page, which brings
+        the player back to this game and offers to move the guest progress to the account. Resolves true once the card was
+        shown and the player chose Not now, false when nothing was shown (not a guest, outside the platform, or asked a
+        moment ago). Never call it unasked: the platform shows it at most once a minute. */
+    signIn: function () { return askSignIn('game'); },
     /** Where the game runs: 'hearthcade' on the platform, 'youtube' inside an exported YouTube Playables package, null
         opened on its own. Outside HearthCade there is no sign-in, multiplayer, friends or leaderboards: hide them. */
     host: host,
@@ -2360,10 +2403,10 @@
           invite ("Private court"). Resolves to { ok: true, id, status } or { ok: false, code, error } (code not_online,
           not_friends, not_allowed, lobby_gone, rate_limited, guest, preview…). Online, Away and Busy friends can be invited
           (Busy ones get it quietly); Invisible and offline friends cannot. */
-      invite: function (to, o) { o = o || {}; var b = { op: 'invite', to: String(to || '') }, l = lobbyOf(o.match); if (l) b.lobby = l; if (o.label != null) b.label = cleanLabel(o.label); if (o.data !== undefined) b.data = o.data; return frApi(b); },
+      invite: function (to, o) { o = o || {}; if (isGuest) askSignIn('friends'); var b = { op: 'invite', to: String(to || '') }, l = lobbyOf(o.match); if (l) b.lobby = l; if (o.label != null) b.label = cleanLabel(o.label); if (o.data !== undefined) b.data = o.data; return frApi(b); },
       /** Shows the platform's friends panel over the game, ready to invite into o.match (and fullscreen-safe). o.label and
           o.data (a small JSON value, such as { room } for a GCP.room game) go with every invite sent from it, as in invite(). */
-      open: function (o) { o = o || {}; var m = { gcp: 'friends_open', lobby: lobbyOf(o.match), label: cleanLabel(o.label) || '' }; if (o.data !== undefined) { try { m.data = JSON.parse(JSON.stringify(o.data)); } catch (e) { /* not JSON */ } } toParent(m); },
+      open: function (o) { o = o || {}; if (isGuest) { askSignIn('friends'); return; } var m = { gcp: 'friends_open', lobby: lobbyOf(o.match), label: cleanLabel(o.label) || '' }; if (o.data !== undefined) { try { m.data = JSON.parse(JSON.stringify(o.data)); } catch (e) { /* not JSON */ } } toParent(m); },
       /** on('change', fn): a friend's status or the friends list changed (call list() again). on('join', fn(join)): the
           player accepted an invite or joined a friend into this game while it runs (call GCP.match.join(join)). Without a
           'join' listener the platform reloads the game with GCP.launch.join instead. on('answer', fn({ id, accepted, by }))
@@ -2383,7 +2426,7 @@
           (guest, levels_off, bad_title, not_allowed, too_big, too_many, rate_limited…). */
       publish: function (o) {
         o = o || {};
-        if (!canShare) return Promise.resolve({ ok: false, code: standalone ? 'standalone' : isVerify ? 'verify' : 'guest', error: standalone ? 'Shared levels need the platform: open the game from its page.' : 'Sign in to share levels.' });
+        if (!canShare) { if (isGuest) askSignIn('levels'); return Promise.resolve({ ok: false, code: standalone ? 'standalone' : isVerify ? 'verify' : 'guest', error: standalone ? 'Shared levels need the platform: open the game from its page.' : 'Sign in to share levels.' }); }
         var b = { op: 'publish', title: o.title, description: o.description, data: o.data }; if (o.id) b.id = String(o.id);
         return lvApi(b);
       },
@@ -2393,9 +2436,9 @@
       /** One level with its data ({ ...level, data }), or null when it is gone or hidden. Opening it counts a play. */
       get: function (id) { return lvApi({ op: 'get', id: String(id || '') }).then(function (r) { return r && r.ok ? r.level : null; }); },
       /** Rates a level the player opened, 1 to 5 stars (again to change it). Resolves { ok, stars, rating, ratings }. */
-      rate: function (id, stars) { if (!canShare) return Promise.resolve({ ok: false, code: 'guest', error: 'Sign in to rate levels.' }); return lvApi({ op: 'rate', id: String(id || ''), stars: stars }); },
+      rate: function (id, stars) { if (!canShare) { if (isGuest) askSignIn('levels'); return Promise.resolve({ ok: false, code: 'guest', error: 'Sign in to rate levels.' }); } return lvApi({ op: 'rate', id: String(id || ''), stars: stars }); },
       /** Deletes one of the player's own levels. */
-      remove: function (id) { if (!canShare) return Promise.resolve({ ok: false, code: 'guest', error: 'Sign in to share levels.' }); return lvApi({ op: 'remove', id: String(id || '') }); },
+      remove: function (id) { if (!canShare) { if (isGuest) askSignIn('levels'); return Promise.resolve({ ok: false, code: 'guest', error: 'Sign in to share levels.' }); } return lvApi({ op: 'remove', id: String(id || '') }); },
     },
     /** What friends see the player doing in this game. set({ detail: 'Private court, 3 of 8', joinable: match }) (detail at
         most 60 characters; joinable: a private match friends may join with "Join"); clear() when it no longer applies. */

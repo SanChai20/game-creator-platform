@@ -78,7 +78,7 @@ import type { Lang } from './contracts/langs';
 // @ts-ignore plain JS module
 import { handle as handleGame } from './runtime/game-worker.js';
 // @ts-ignore plain JS module
-import { idleGuestCleanupStmts, verifierCleanupStmts } from './player-data.js';
+import { GUEST_IDLE_DAYS, idleGuestCleanupStmts, verifierCleanupStmts } from './player-data.js';
 // @ts-ignore plain JS module
 import { claimedGuestCleanupStmts } from './session-binding.js';
 // @ts-ignore plain JS module
@@ -1207,7 +1207,7 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
         oldPicksStmt(env.DB, t),
         ...verifierCleanupStmts(env.DB, t - 86400000),
         ...claimedGuestCleanupStmts(env.DB, t - 30 * 86400000),
-        ...idleGuestCleanupStmts(env.DB, t - 180 * 86400000),   // guests who never came back keep nothing forever
+        ...idleGuestCleanupStmts(env.DB, t - GUEST_IDLE_DAYS * 86400000),   // guests who never came back keep nothing forever
       ]));
       await job('fingerprints', () => backfill(env, 20));
       await job('idle previews', () => retireIdlePreviews(env));

@@ -263,6 +263,38 @@ test('Z6: a smaller late refund keeps the copy but asks the admins to decide aga
   assert.ok(seen.some((s) => /refund landed after a partial chargeback/.test(s) && /Decide again/.test(s)));
 });
 
+/** The Worker stops right after the batch that books a late refund (review 2026-12-19): nothing after it runs. */
+async function stopsAfterBooking(env, fn) {
+  const real = env.DB;
+  let armed = false, dead = false;
+  env.DB = {
+    sql: real.sql,
+    prepare: (q) => { if (dead) throw new Error('worker stopped'); if (q.includes('INSERT OR IGNORE INTO rate_limits (k, n, reset_at) SELECT')) armed = true; return real.prepare(q); },
+    batch: async (list) => { const r = await real.batch(list); if (armed) dead = true; return r; },
+  };
+  try { await assert.rejects(fn(), /worker stopped/); } finally { env.DB = real; }
+}
+
+test('2026-12-19: a Worker that stops after a late refund is booked: the replay takes the copy back and tells the admins, once', async () => {
+  const env = await lostPartly();
+  const first = await alerts(() => stopsAfterBooking(env, () => E.partialRefund(env, 'pi_1', 800)));
+  assert.equal(first.length, 0, 'stopped before anyone was told');
+  assert.equal(keptCopy(env), 'refunded', 'the take-back is part of the booking');
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), false);
+  const replay = await alerts(() => E.partialRefund(env, 'pi_1', 800));
+  assert.equal(replay.filter((s) => /refund landed after a partial chargeback/.test(s) && /taken back/.test(s)).length, 1, 'the replay tells the admins');
+  assert.deepEqual(await alerts(() => E.partialRefund(env, 'pi_1', 800)), [], 'and only once');
+});
+
+test('2026-12-19: a smaller late refund whose follow-up was cut off asks the admins to decide again on the replay, once', async () => {
+  const env = await lostPartly();
+  await alerts(() => stopsAfterBooking(env, () => E.partialRefund(env, 'pi_1', 300)));
+  assert.equal(keptCopy(env), 'paid');
+  const replay = await alerts(() => E.partialRefund(env, 'pi_1', 300));
+  assert.equal(replay.filter((s) => /Decide again/.test(s)).length, 1);
+  assert.deepEqual(await alerts(() => E.partialRefund(env, 'pi_1', 300)), []);
+});
+
 // ---- Z7: a takedown's hold is released once its refunds are done ----
 const R = await import('../src/refunds.ts');
 const TD = await import('../src/takedown.ts');

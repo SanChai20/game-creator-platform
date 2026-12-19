@@ -83,7 +83,7 @@ GCP.friends.on('answer', ({ accepted, by }) => toast(by.name + (accepted ? ' is 
 - Online, Away and Busy friends can be invited. Show the status next to Invite: Away and Busy friends may not answer soon, and a Busy friend gets the invite quietly in their notifications instead of a pop-up. Invisible and offline friends cannot be invited (`not_online`).
 - A friend's lobby that started, filled or emptied meanwhile answers `lobby_gone` or `lobby_full`: say so and go back to the menu.
 - A match invite lasts 10 minutes, a game invite 60; a private lobby is kept for 2 hours.
-- `GCP.friends.available` is `false` for guests, the verifier and a game opened outside the platform: hide friend buttons and keep public play working. Invites work only in the live game (`preview` in a preview).
+- `GCP.friends.available` is `false` for guests, the verifier and a game opened outside the platform: hide friend buttons and keep public play working. If a guest still opens friends, invites or a private match, the platform pauses the game and offers sign-in once (the call still answers `guest`). Invites work only in the live game (`preview` in a preview).
 - The verifier's two-player check still meets on `GCP.test.twoPlayers.code` (below); that code is for the check only.
 
 
@@ -100,7 +100,7 @@ if (GCP.launch.watch) {
 room.on('watchers', (n) => showWatching(n));   // the players' side: how many are watching (up to 50)
 ```
 
-Spectators get what is sent to the whole room (`room.send(data)` without a recipient) and `room.state`, never messages addressed to one player. They are not in `room.peers` and do not count toward the room size. A spectator's `send` and `setState` do nothing.
+Spectators get what is sent to the whole room (`room.send(data)` without a recipient) and `room.state`, never messages addressed to one player. They are not in `room.peers` and do not count toward the room size. A spectator's `send` and `setState` do nothing. The platform checks that the player may watch each time a spectator connects, the SDK's own reconnects included; when it may not (the match is over, or the room is not one this player can watch), the room emits `error` with the code `not_watchable` and closes with 4003.
 
 ## The host-authoritative model
 

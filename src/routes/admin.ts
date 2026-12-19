@@ -1050,11 +1050,18 @@ admin.delete('/jams/:id/judges/:userId', async (c) => {
   return c.json({ ok: true });
 });
 
+/** The judge of a jury score or ranking is always the signed-in admin: one admin can never score in another judge's name. */
+function actingJudge(meId: string, raw: unknown): string {
+  const named = raw == null ? '' : String(raw).trim();
+  if (named && named !== meId) throw new AppError(403, 'Scores and rankings can only be entered by the judge themselves.', 'not_this_judge');
+  return meId;
+}
+
 admin.post('/jams/:id/jury-scores', async (c) => {
   const me = requireAdmin(c as any), j = await adminJamById(c.env.DB, c.req.param('id'));
   if (j.results_status === 'frozen') throw new AppError(409, 'Cannot submit jury scores after results are frozen.', 'results_frozen');
   const b = await c.req.json<{ judge_id?: unknown; project_id?: unknown; scores?: Record<string, unknown>; note?: unknown; comment?: unknown }>().catch(() => ({} as any));
-  const judgeId = String(b.judge_id || me.id).trim();
+  const judgeId = actingJudge(me.id, b.judge_id);
   const projectId = String(b.project_id || '').trim();
   if (!projectId) throw bad('project_id is required.');
   const isJudge = await c.env.DB.prepare('SELECT 1 FROM jam_judges WHERE jam_id = ? AND user_id = ?').bind(j.id, judgeId).first();
@@ -1099,7 +1106,7 @@ admin.post('/jams/:id/jury-rankings', async (c) => {
   const me = requireAdmin(c as any), j = await adminJamById(c.env.DB, c.req.param('id'));
   if (j.results_status === 'frozen') throw new AppError(409, 'Cannot submit jury rankings after results are frozen.', 'results_frozen');
   const b = await c.req.json<{ judge_id?: unknown; batch_id?: unknown; round?: unknown; order?: unknown; note?: unknown; comment?: unknown }>().catch(() => ({} as any));
-  const judgeId = String(b.judge_id || me.id).trim();
+  const judgeId = actingJudge(me.id, b.judge_id);
   const rawBatch = String(b.batch_id || '').trim().slice(0, 64);
   if (!rawBatch) throw bad('batch_id is required.');
   const roundNum = b.round != null ? Number(b.round) : null;
@@ -1116,6 +1123,15 @@ admin.post('/jams/:id/jury-rankings', async (c) => {
   const validSet = new Set(validRows.map((r) => r.project_id));
   const missing = order.filter((pid: string) => !validSet.has(pid));
   if (missing.length) throw bad(`Unknown or disqualified jam entries in order: ${missing.join(', ')}.`);
+  // the same conflict-of-interest rule as a rubric score: a judge never ranks a game they own or work on
+  const conflicts = (await c.env.DB.prepare(
+    `SELECT e.project_id, e.user_id, e.locked_members_json, p.owner_id,
+            EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = e.project_id AND m.user_id = ?) AS member
+     FROM jam_entries e JOIN projects p ON p.id = e.project_id
+     WHERE e.jam_id = ? AND e.project_id IN (${order.map(() => '?').join(',')})`,
+  ).bind(judgeId, j.id, ...order).all<{ project_id: string; user_id: string; locked_members_json: string | null; owner_id: string; member: number }>()).results
+    .filter((r) => r.owner_id === judgeId || r.user_id === judgeId || !!r.member || [parseJson<unknown>(r.locked_members_json, [])].flat().includes(judgeId));
+  if (conflicts.length) throw new AppError(403, 'A judge cannot rank a project they own or collaborate on.', 'conflict_of_interest');
   const note = String(b.note ?? b.comment ?? '').trim().slice(0, 1000) || null;
   const t = now();
   await c.env.DB.batch([

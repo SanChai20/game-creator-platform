@@ -137,16 +137,23 @@ export async function decideRequest(env: Env, admin: User, id: string, approve: 
   }
 }
 
-/** Withdraws pending storage requests and removes staged R2 uploads when a project is deleted or purged. */
+/** Withdraws pending storage requests and removes staged R2 uploads left behind when a project is deleted.
+ *  `ws/<project>/.obj/` is not only a staging area: a streamed upload (4 MB and over, src/upload-sync.ts) stays there for
+ *  good, with files.obj_key pointing at it. Those objects are the project's files, and a deleted project can still be
+ *  restored by a platform admin, so only objects no file row points at are removed here (review 2026-12-19 D3). */
 export async function cleanupProjectStorage(env: Env, projectId: string): Promise<void> {
   const t = now();
   await env.DB.prepare("UPDATE storage_requests SET status = 'withdrawn', decided_at = ? WHERE project_id = ? AND status = 'pending'")
     .bind(t, projectId).run().catch(() => {});
   if (!env.FILES) return;
+  const prefix = `ws/${projectId}/.obj/`;
+  const kept = new Set((await env.DB.prepare('SELECT obj_key FROM files WHERE obj_key IS NOT NULL AND substr(obj_key, 1, ?) = ?')
+    .bind(prefix.length, prefix).all<{ obj_key: string }>()).results.map((r) => r.obj_key));
   let cursor: string | undefined;
   do {
-    const page = await env.FILES.list({ prefix: `ws/${projectId}/.obj/`, cursor, limit: 1000 });
-    if (page.objects.length) await env.FILES.delete(page.objects.map((o) => o.key));
+    const page = await env.FILES.list({ prefix, cursor, limit: 1000 });
+    const staged = page.objects.map((o) => o.key).filter((k) => !kept.has(k));
+    if (staged.length) await env.FILES.delete(staged);
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor);
 }

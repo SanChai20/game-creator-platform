@@ -2891,6 +2891,12 @@
   "Sign in to Creator": "Iniciar sesi?n en Creator",
   "Sign in to buy": "Inicia sesión para comprar",
   "Sign in to buy or try this game.": "Inicia sesión para comprar o probar este juego.",
+  "Sign in to play with friends": "Inicia sesión para jugar con amigos",
+  "Sign in to share and rate levels": "Inicia sesión para compartir y valorar niveles",
+  "Sign in to keep your progress on an account": "Inicia sesión para guardar tu progreso en una cuenta",
+  "You are playing as a guest. After you sign in, the progress you made here can move to your account.": "Estás jugando como invitado. Cuando inicies sesión, el progreso que hiciste aquí puede pasar a tu cuenta.",
+  "Sign in to play this game: it is for adults only.": "Inicia sesión para jugar a este juego: es solo para adultos.",
+  "Sign in to play: too many new guests have started from this network today.": "Inicia sesión para jugar: hoy han empezado demasiados invitados nuevos desde esta red.",
   "Sign in to connect your agent. You will confirm what it may do on the next screen.": "Inicia sesión para conectar tu agente. En la siguiente pantalla confirmarás lo que puede hacer.",
   "Sign in to enter one of your games, or to vote on the entries.": "Inicia sesión para inscribir uno de tus juegos o votar las participaciones.",
   "Sign in to enter or vote": "Inicia sesión para participar o votar",
@@ -7641,5 +7647,13 @@
   "Payouts are available in {country}. Your tax form will be {form}.": "Los pagos están disponibles en {country}. Tu formulario fiscal será el {form}.",
   "Payouts are not available in {country} yet, so you could not withdraw what you earn. We do not recommend buying a creator license. The list of countries where we pay is in the payout policy.": "Los pagos aún no están disponibles en {country}, así que no podrías retirar lo que ganes. No recomendamos comprar una licencia de creador. La lista de países donde pagamos está en la política de pagos.",
   "I understand that I could not withdraw earnings, and I still want to buy.": "Entiendo que no podría retirar mis ganancias y aun así quiero comprar.",
-  "My answers are true. If they are not, for example I am not an individual or I do not live in the country I chose, and I cannot withdraw because of that, the license is not refunded.": "Mis respuestas son ciertas. Si no lo son, por ejemplo si no soy una persona física o no vivo en el país que elegí, y por eso no puedo retirar mis ganancias, la licencia no se reembolsa."
+  "My answers are true. If they are not, for example I am not an individual or I do not live in the country I chose, and I cannot withdraw because of that, the license is not refunded.": "Mis respuestas son ciertas. Si no lo son, por ejemplo si no soy una persona física o no vivo en el país que elegí, y por eso no puedo retirar mis ganancias, la licencia no se reembolsa.",
+  "Cash prizes can only be awarded to games ranked by the official jury, not to players.": "Los premios en efectivo solo pueden otorgarse a juegos clasificados por el jurado oficial, no a jugadores.",
+  "Cash prize {slot} is for players; cash prizes can only go to games ranked by the official jury.": "El premio en efectivo {slot} es para jugadores; los premios en efectivo solo pueden ir a juegos clasificados por el jurado oficial.",
+  "This award cannot be converted while your account is restricted.": "Este premio no se puede canjear mientras tu cuenta esté restringida.",
+  "This award is under review. We will be in touch once the review is complete.": "Este premio está en revisión. Te contactaremos cuando la revisión termine.",
+  "Your payout details are being reviewed. You can choose again once the review is complete.": "Estamos revisando tus datos de cobro. Podrás elegir de nuevo cuando termine la revisión.",
+  "This award cannot be converted for your country.": "Este premio no se puede canjear en tu país.",
+  "Scores and rankings can only be entered by the judge themselves.": "Solo el propio juez puede introducir puntuaciones y clasificaciones.",
+  "A judge cannot rank a project they own or collaborate on.": "Un juez no puede clasificar un proyecto propio o en el que colabora."
 }

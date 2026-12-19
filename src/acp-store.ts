@@ -668,6 +668,10 @@ class SqliteAcpStore implements AcpStorageBackend {
       INSERT INTO kv_meta (key, value, updated_at) VALUES ('__sqlite_migrated_v1', '1', ${Date.now()});
     `);
     await this.storage.deleteAll?.().catch(() => {});
+    // On a SQLite-backed Durable Object, storage.deleteAll() drops the whole database, the tables and the migration flag
+    // written above included. The next call builds them again instead of failing with "no such table" until the object
+    // is evicted (review 2026-12-19 F2).
+    this.readyPromise = null;
   }
 }
 

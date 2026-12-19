@@ -24,7 +24,9 @@ what the platform does about it, and what is outside its control. Audited 2026-1
 - **Shared addresses.** Carriers in much of Asia, Africa and South America put thousands of phones behind one IPv4
   address. Sign-ups per address went from 10 to 30 an hour; with guest play on, new guests per address from 20 to 60 an
   hour, and a returning guest is limited by its own id (240 play starts an hour, like an account) instead of sharing
-  60 an hour with everyone on its address.
+  60 an hour with everyone on its address. New guests per address also stop at 300 a day (each guest id may keep up to
+  2 MB of saves); a visitor past either limit is sent to sign in instead of being refused. Guest progress nobody played
+  or saved for 90 days is removed by the daily cleanup.
 
 ## Recommended Cloudflare change (needs the owner)
 
