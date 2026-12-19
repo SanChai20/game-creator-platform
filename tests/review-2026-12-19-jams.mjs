@@ -520,3 +520,30 @@ test('C7: a member who joined after submitting is locked at the close and cannot
   x(db, "INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, seen_at, last_beat_at, seconds, gap_ms, counted) VALUES ('pl1', 'g1', 1, 'live', 'mate', 'player', ?, ?, ?, 120, 0, 1)", T0 + 3 * DAY, T0 + 3 * DAY + 120000, T0 + 3 * DAY + 120000);
   await assert.rejects(() => J.vote(db, jam(), 'mate', 'g1', { Fun: 5, Originality: 5 }, T0 + 3 * DAY + 200000));
 });
+
+// ---- C8 ----------------------------------------------------------------------------------------------------------
+
+test('C8: a cancelled event cannot be frozen, and a frozen event with standing awards cannot be cancelled', async () => {
+  const J = await import('../src/jams.js');
+  const env = makeEnv(), db = env.DB;
+  seedUser(db, 'admin', { role: 'admin' });
+  seedUser(db, 'c1');
+  seedUser(db, 'p1');
+  seedProject(db, 'g1', 'c1');
+  seedJam(db, 'j1', 'admin', { judging_mode: 'telemetry', starts_at: T0 - 5 * DAY, ends_at: T0 - 3 * DAY, voting_ends_at: T0, status: 'cancelled' });
+  entry(db, 'j1', 'g1', 'c1', T0 - 4 * DAY);
+  x(db, "INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, seen_at, last_beat_at, seconds, gap_ms, counted) VALUES ('pl1', 'g1', 1, 'live', 'p1', 'player', ?, ?, ?, 600, 0, 1)", T0 - 2 * DAY, T0 - 2 * DAY + 600000, T0 - 2 * DAY + 600000);
+  await JP.createJamPrize(env, 'j1', { slot_key: 'b', rank_from: 1, rank_to: 1, kind: 'badge', label_i18n: { en: 'Winner' } }, T0 - 5 * DAY);
+  await rejects(() => JP.freezeJamResults(env, 'j1', { actorId: 'admin', now: T0 + DAY }), 'jam_cancelled');
+  assert.equal(q1(db, "SELECT results_status FROM jams WHERE id = 'j1'").results_status, 'open');
+  assert.equal(q1(db, "SELECT COUNT(*) AS n FROM jam_awards WHERE jam_id = 'j1'").n, 0);
+
+  x(db, "UPDATE jams SET status = 'active' WHERE id = 'j1'");
+  await JP.freezeJamResults(env, 'j1', { actorId: 'admin', now: T0 + DAY });
+  const admin = { id: 'admin', role: 'admin' };
+  await assert.rejects(() => J.cancelJam(db, q1(db, "SELECT * FROM jams WHERE id = 'j1'"), admin, T0 + 2 * DAY), (e) => e.code === 'results_frozen');
+  assert.equal(q1(db, "SELECT status FROM jams WHERE id = 'j1'").status, 'active');
+  x(db, "UPDATE jam_awards SET status = 'revoked' WHERE jam_id = 'j1'");
+  assert.deepEqual(await J.cancelJam(db, q1(db, "SELECT * FROM jams WHERE id = 'j1'"), admin, T0 + 2 * DAY), { ok: true });
+  assert.equal(q1(db, "SELECT status FROM jams WHERE id = 'j1'").status, 'cancelled');
+});

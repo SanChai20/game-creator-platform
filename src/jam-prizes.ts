@@ -1658,6 +1658,9 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
     };
   }
 
+  // A cancelled event has no results to freeze and no prizes to give (review 2026-12-19 C8).
+  if (jam.status === 'cancelled') throw new AppError(409, 'This event was cancelled, so its results cannot be frozen.', 'jam_cancelled');
+
   const closeAt = jam.kind === 'jam' ? (jam.voting_ends_at ?? jam.ends_at) : jam.ends_at;
   if (!opts.force && at < closeAt) {
     throw new AppError(409, 'Results cannot be frozen before voting closes.', 'voting_still_open');
@@ -2041,7 +2044,7 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
 
   const freezeStmt = env.DB.prepare(
     `UPDATE jams SET results_status = 'frozen', results_frozen_at = ?1, results_frozen_by = ?2
-     WHERE id = ?3 AND results_status != 'frozen' AND (SELECT COUNT(*) FROM jam_results_snapshot WHERE jam_id = ?3) = ?4`,
+     WHERE id = ?3 AND results_status != 'frozen' AND status != 'cancelled' AND (SELECT COUNT(*) FROM jam_results_snapshot WHERE jam_id = ?3) = ?4`,
   ).bind(at, actorId, jamId, computed.length);
 
   let freezeChanges = 0;
@@ -2064,8 +2067,9 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
 
   if (!freezeChanges) {
     // Lost a race to another freeze: return its snapshot. Anything else is an incomplete write: refuse, retry later.
-    const fresh = await env.DB.prepare('SELECT results_status FROM jams WHERE id = ?').bind(jamId).first<{ results_status: string }>();
+    const fresh = await env.DB.prepare('SELECT status, results_status FROM jams WHERE id = ?').bind(jamId).first<{ status: string; results_status: string }>();
     if (fresh?.results_status === 'frozen') return freezeJamResults(env, jamId, opts);
+    if (fresh?.status === 'cancelled') throw new AppError(409, 'This event was cancelled, so its results cannot be frozen.', 'jam_cancelled');
     throw new AppError(409, 'The results could not be frozen completely. Try again.', 'freeze_incomplete');
   }
 
