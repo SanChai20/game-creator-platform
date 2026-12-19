@@ -26,7 +26,7 @@ import { decideRequest, setGameStorage, MB } from '../storage';
 import { addDays, dayOf, now, parseJson, rid } from '../util';
 import { currentPicks, JOBS } from '../rankings';
 import { requireConfirmed } from './api';
-import { isCategory, takedownGame, takeOffline, VIOLATIONS } from '../takedown';
+import { isCategory, markRemoved, takedownGame, takeOffline, VIOLATIONS } from '../takedown';
 import { grantLicense, isPlan, revokeLicense } from '../license';
 import { acpControl, revokeAccountAccess, revokeLicensedAccess } from '../acp-control';
 import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
@@ -337,7 +337,7 @@ admin.patch('/games/:id', async (c) => {
     // the scheduled job a few at a time, each buyer emailed as with any admin refund. refund_buyers false keeps the sales
     // (a game removed at its creator's request after a long life, say), and the admin says so in the reason.
     const refund = b.refund_buyers !== false && p.price_cents > 0 ? 1 : 0;
-    await c.env.DB.prepare("UPDATE projects SET status = 'removed', removed_reason = ?, removal_refunds = ?, updated_at = ? WHERE id = ?").bind(String(b.reason || 'Removed by the platform').slice(0, 300), refund, now(), p.id).run();
+    await markRemoved(c.env, p.id, String(b.reason || 'Removed by the platform').slice(0, 300), refund);
     await undeployGame(c.env, p.id, 'live'); await undeployGame(c.env, p.id, 'preview');
     await logEvent(c.env, p.id, 'removed', String(b.reason || ''), null, 'admin');
   }

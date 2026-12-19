@@ -115,3 +115,33 @@ test('B1: the admin restore route lifts the takedown', async () => {
   const restore = src.slice(src.indexOf("b.action === 'restore'"), src.indexOf("b.action === 'restore'") + 800);
   assert.match(restore, /liftTakedown\(c\.env, p\.id\)/);
 });
+
+// ---- B2: removing a game that was taken down before ----------------------------------------------------------------
+
+test('B2: a game taken down once, sold again and then removed refunds its new buyers too', async () => {
+  const { env, sql } = await world();
+  await TD.takedownGame(env, game(sql), 'broken', 'a sold feature did not work', 'admin', hold(env), T - 100 * DAY);
+  await R.removalRefunds(env, pay);
+  sql.exec("UPDATE projects SET status = 'live', owners_only = 0 WHERE id = 'g1'");   // the fixed version went live
+  const a = await buy(env, 'pi_a', { ageDays: 10 }), b = await buy(env, 'pi_b', { user: 'u_friend', ageDays: 40 });
+  await TD.markRemoved(env, 'g1', 'Removed by the platform', 1);
+  let n = 0; for (let i = 0; i < 3; i++) n += await R.removalRefunds(env, pay);
+  assert.equal(n, 2);
+  assert.equal(sale(sql, a.id).status, 'refunded'); assert.equal(sale(sql, b.id).status, 'refunded');
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), false);
+  assert.equal(game(sql).removal_refunds, 0);
+  assert.equal(game(sql).takedown_category, 'broken', 'the takedown stays on record');
+});
+
+test('B2: removing without refunds, or removing a game already removed, leaves the takedown window as it was', async () => {
+  const { env, sql } = await world();
+  await TD.takedownGame(env, game(sql), 'fraud', 'does not boot', 'admin', hold(env), T - 10 * DAY);
+  const before = game(sql);
+  await TD.markRemoved(env, 'g1', 'again', 1);
+  assert.equal(game(sql).removal_refund_since, before.removal_refund_since);
+  assert.equal(game(sql).takedown_at, before.takedown_at);
+  sql.exec("UPDATE projects SET status = 'offline' WHERE id = 'g1'");
+  await TD.markRemoved(env, 'g1', 'creator asked', 0);
+  assert.equal(game(sql).removal_refund_since, before.removal_refund_since);
+  assert.equal(game(sql).removal_refunds, 0);
+});

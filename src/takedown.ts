@@ -98,6 +98,19 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
 }
 
 /**
+ * An admin removes a game (audit H6): `refund` 1 refunds every paid purchase, by the removal refund job. A game taken down
+ * before and sold again since (a fixed version came back) still has that takedown's window, which bounds the job: its new
+ * buyers were never refunded (review 2026-12-19 B2). Removing it with refunds widens the window to every purchase up to
+ * now; the category stays (the takedown happened: src/cleanup.ts keeps its files, a suspended buyer is not refunded).
+ */
+export async function markRemoved(env: Env, gameId: string, reason: string, refund: 0 | 1, at = now()): Promise<void> {
+  await env.DB.prepare(`UPDATE projects SET status = 'removed', removed_reason = ?1, removal_refunds = ?2, updated_at = ?3,
+      removal_refund_since = CASE WHEN ?2 = 1 AND takedown_category IS NOT NULL AND status != 'removed' THEN NULL ELSE removal_refund_since END,
+      takedown_at = CASE WHEN ?2 = 1 AND takedown_category IS NOT NULL AND status != 'removed' THEN ?3 ELSE takedown_at END WHERE id = ?4`)
+    .bind(reason, refund, at, gameId).run();
+}
+
+/**
  * The payment fee Stripe keeps on a takedown refund is the platform's (sanchai, 2026-12-14; payments v7.5 and the
  * creator pages: no fees beyond the commission). Nothing is charged to the creator any more; a fee charged before this
  * rule (a `takedown_fee:` debit) is given back once. Runs with the removal-refund job. Returns how many were given back.
