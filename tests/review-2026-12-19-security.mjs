@@ -283,3 +283,15 @@ test('E9: a version that goes overdue inside the alert cooldown is not marked al
   assert.equal(marked('gameB'), true);
   assert.ok(DB.sql.prepare("SELECT COUNT(*) n FROM email_outbox WHERE kind = 'pending_version_reviews' AND text LIKE '%Game B%'").get().n > 0);
 });
+
+// ---- E10: outbound guard host names -------------------------------------------------------------------------------------
+test('E10: the outbound guard reads a host with a trailing dot or in capitals as the same host', async () => {
+  const { outboundDecision } = await load('src/runtime/outbound-worker.js');
+  const p = { game: 'g1', env: 'live', platform: 'https://hearthcade.com', blocked: ['evil.test', 'Other.Test.'], creator: 'https://creator.hearthcade.com', admin: 'https://admin.hearthcade.com', gameHost: 'hearthcade.app' };
+  for (const u of ['https://hearthcade.com./api/auth/login', 'https://admin.hearthcade.com./api/admin/users', 'https://other.hearthcade.app./', 'https://evil.test./x',
+    'https://EVIL.test../x', 'https://sub.evil.test./x', 'https://other.test/x', 'https://creator.hearthcade.com./', 'https://www.hearthcade.com./']) {
+    assert.equal(outboundDecision(u, p).allow, false, u);
+  }
+  assert.deepEqual(outboundDecision('https://hearthcade.com/api/rt/beat', p), { allow: true, platform: true });
+  assert.equal(outboundDecision('https://api.example.org./v1', p).allow, true, 'an ordinary outside host stays allowed');
+});
