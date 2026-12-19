@@ -7642,5 +7642,13 @@
   "Payouts are available in {country}. Your tax form will be {form}.": "{country} では支払いを利用できます。税務フォームは {form} です。",
   "Payouts are not available in {country} yet, so you could not withdraw what you earn. We do not recommend buying a creator license. The list of countries where we pay is in the payout policy.": "{country} ではまだ支払いを利用できないため、得た収益を引き出せません。クリエイターライセンスの購入はお勧めしません。支払い対象国の一覧は支払いポリシーにあります。",
   "I understand that I could not withdraw earnings, and I still want to buy.": "収益を引き出せないことを理解したうえで、購入します。",
-  "My answers are true. If they are not, for example I am not an individual or I do not live in the country I chose, and I cannot withdraw because of that, the license is not refunded.": "私の回答は事実です。事実でない場合（たとえば個人でない場合や、選んだ国に住んでいない場合）にそれが原因で収益を引き出せなくても、ライセンスは返金されません。"
+  "My answers are true. If they are not, for example I am not an individual or I do not live in the country I chose, and I cannot withdraw because of that, the license is not refunded.": "私の回答は事実です。事実でない場合（たとえば個人でない場合や、選んだ国に住んでいない場合）にそれが原因で収益を引き出せなくても、ライセンスは返金されません。",
+  "Cash prizes can only be awarded to games ranked by the official jury, not to players.": "賞金は公式審査員が順位を付けたゲームにのみ授与でき、プレイヤーには授与できません。",
+  "Cash prize {slot} is for players; cash prizes can only go to games ranked by the official jury.": "賞金 {slot} はプレイヤー向けです。賞金は公式審査員が順位を付けたゲームにのみ授与できます。",
+  "This award cannot be converted while your account is restricted.": "アカウントが制限されている間は、この賞を切り替えできません。",
+  "This award is under review. We will be in touch once the review is complete.": "この賞は審査中です。審査が完了しましたらご連絡します。",
+  "Your payout details are being reviewed. You can choose again once the review is complete.": "受取情報を審査中です。審査が完了したら、もう一度選択できます。",
+  "This award cannot be converted for your country.": "お住まいの国ではこの賞を切り替えできません。",
+  "Scores and rankings can only be entered by the judge themselves.": "採点と順位は審査員本人のみが入力できます。",
+  "A judge cannot rank a project they own or collaborate on.": "審査員は自分が所有または共同制作しているプロジェクトに順位を付けられません。"
 }
