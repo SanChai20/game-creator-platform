@@ -190,3 +190,26 @@ test('D1: the web app hands the friend-watch ticket to the game (gcp_watch_ticke
   assert.match(game, /searchParams\.set\('gcp_watch_ticket', ticket\)/);
   assert.match(game, /takeWatchTicket\(slug, w\)/);
 });
+
+// ---- D2: store page and clip views ---------------------------------------------------------------------------------
+test('D2: the store page and the clip page report their view; the server keeps one per visitor (6 h / 1 h)', async () => {
+  const env = makeEnv();
+  seedUser(env, 'u_owner'); seedUser(env, 'u_p1'); seedUser(env, 'u_p2'); seedProject(env, 'g1', 'u_owner');
+  env.DB.sql.prepare("INSERT INTO clips (id, project_id, user_id, r2_key, type, bytes, ms, title, created_at) VALUES ('c1','g1','u_p1','clips/c1.webm','video/webm',10,1000,'t',1)").run();
+  const views = () => ({ game: env.DB.sql.prepare("SELECT COALESCE(SUM(views),0) AS v FROM game_daily WHERE project_id='g1'").get().v, shared: env.DB.sql.prepare("SELECT COALESCE(SUM(shared_views),0) AS v FROM game_daily WHERE project_id='g1'").get().v, clip: env.DB.sql.prepare("SELECT views FROM clips WHERE id='c1'").get().views });
+  const ua = { 'user-agent': 'Mozilla/5.0' };
+  const p2 = await login(env, 'u_p2'), owner = await login(env, 'u_owner'), maker = await login(env, 'u_p1');
+  // what the web app does now: load the page (read only), then the beacon
+  assert.equal((await call(env, 'GET', '/api/games/g1', { cookie: p2, headers: ua })).status, 200);
+  assert.equal((await call(env, 'POST', '/api/games/g1/view', { cookie: p2, body: { ref: 'share' }, headers: ua })).json.counted, true);
+  assert.equal((await call(env, 'POST', '/api/games/g1/view', { cookie: p2, body: {}, headers: ua })).json.counted, false, 'a reload within 6 hours is not counted again');
+  assert.equal((await call(env, 'POST', '/api/games/g1/view', { cookie: owner, body: {}, headers: ua })).json.counted, false, 'the owner is not counted');
+  assert.equal((await call(env, 'POST', '/api/clips/c1/view', { cookie: p2 })).json.counted, true);
+  assert.equal((await call(env, 'POST', '/api/clips/c1/view', { cookie: p2 })).json.counted, false, 'once an hour per viewer');
+  assert.equal((await call(env, 'POST', '/api/clips/c1/view', { cookie: maker })).json.counted, false, 'the maker is not counted');
+  assert.deepEqual(views(), { game: 1, shared: 1, clip: 1 });
+  // the pages call the beacons
+  const game = fs.readFileSync(`${REPO}/web/src/pages/Game.tsx`, 'utf8'), clip = fs.readFileSync(`${REPO}/web/src/clip-ui.tsx`, 'utf8');
+  assert.match(game, /api\(`\/games\/\$\{encodeURIComponent\(slug\)\}\/view`, \{ body: ref \? \{ ref \} : \{\} \}\)/);
+  assert.match(clip, /api\(`\/clips\/\$\{encodeURIComponent\(id\)\}\/view`, \{ method: 'POST' \}\)/);
+});

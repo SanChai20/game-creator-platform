@@ -261,6 +261,9 @@ export function Game({ slug }: { slug: string }) {
   const ref = useRef(['share', 'embed'].includes(query().get('ref') || '') ? query().get('ref') : null).current;
   const { data, error, loading, reload } = useData<any>(`/games/${encodeURIComponent(slug)}${ref ? `?ref=${ref}` : ''}`);
   useIsolation(data?.isolated);
+  // one store page visit for the creator's store funnel: the page load itself is read only, so the visit is reported
+  // apart. The server counts one per visitor and game every 6 hours, and never the owner's own or a crawler's.
+  useEffect(() => { void api(`/games/${encodeURIComponent(slug)}/view`, { body: ref ? { ref } : {} }).catch(() => {}); }, [slug, ref]);
 
   // Recolour `:root --key` so the dock orb & meters match this game's key colour
   useEffect(() => { setDocumentKeyColor(keyColorFor(slug, data?.game?.key_color)); }, [slug, data?.game?.key_color]);
