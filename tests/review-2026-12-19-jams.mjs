@@ -494,3 +494,29 @@ test('C6: a package switch that fails part way is finished by a retry or by the 
     assert.equal(q1(db, 'SELECT COUNT(*) AS n FROM project_promos WHERE award_id = ?', id).n, 1);
   }
 });
+
+// ---- C7 ----------------------------------------------------------------------------------------------------------
+
+test('C7: a member who joined after submitting is locked at the close and cannot vote after leaving', async () => {
+  const J = await import('../src/jams.js');
+  const env = makeEnv(), db = env.DB;
+  seedUser(db, 'admin', { role: 'admin' });
+  seedUser(db, 'owner');
+  seedUser(db, 'mate');
+  seedProject(db, 'g1', 'owner');
+  seedJam(db, 'j1', 'admin', { featured: 0, starts_at: T0, ends_at: T0 + 2 * DAY, voting_ends_at: T0 + 5 * DAY });
+  const jam = () => q1(db, "SELECT * FROM jams WHERE id = 'j1'");
+  await J.submit(db, jam(), 'owner', q1(db, "SELECT * FROM projects WHERE id = 'g1'"), T0 + 7_200_000);
+  x(db, "INSERT INTO project_members (project_id, user_id, role, added_by, created_at, updated_at) VALUES ('g1', 'mate', 'member', 'owner', ?, ?)", T0 + DAY, T0 + DAY);
+  const r = await JP.runJamJudgeTick(env, T0 + 2 * DAY + 60_000);
+  assert.equal(r.entriesLocked, 1);
+  const row = q1(db, "SELECT locked_version, locked_members_json AS m FROM jam_entries WHERE project_id = 'g1'");
+  assert.deepEqual(JSON.parse(row.m), ['mate', 'owner']);
+  assert.equal(row.locked_version, 1);
+  x(db, 'DELETE FROM job_locks');
+  // Once locked the event is not picked again.
+  assert.equal((await JP.runJamJudgeTick(env, T0 + 2 * DAY + 120_000)).entriesLocked, 0);
+  x(db, "DELETE FROM project_members WHERE project_id = 'g1' AND user_id = 'mate'");
+  x(db, "INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, seen_at, last_beat_at, seconds, gap_ms, counted) VALUES ('pl1', 'g1', 1, 'live', 'mate', 'player', ?, ?, ?, 120, 0, 1)", T0 + 3 * DAY, T0 + 3 * DAY + 120000, T0 + 3 * DAY + 120000);
+  await assert.rejects(() => J.vote(db, jam(), 'mate', 'g1', { Fun: 5, Originality: 5 }, T0 + 3 * DAY + 200000));
+});

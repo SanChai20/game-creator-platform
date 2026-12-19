@@ -29,6 +29,7 @@ import { clamp, hmacHex, now, parseJson, rid } from './util';
 import { currentLicense, grantPrizeLicense, revokePrizeLicense } from './license';
 // @ts-ignore plain JS module
 import { createKeys } from './coupons.js';
+import { lockEntriesAtClose } from './jams.js';
 
 // ---- Constants & Types ----------------------------------------------------------------------------------------------
 
@@ -3284,7 +3285,7 @@ export async function runJamJudgeTick(
          FROM jams j
          WHERE j.status = 'active' AND j.kind = 'jam' AND j.ends_at <= ?1
            AND (
-             EXISTS (SELECT 1 FROM jam_entries e WHERE e.jam_id = j.id AND (e.locked_version IS NULL OR e.locked_members_json IS NULL))
+             EXISTS (SELECT 1 FROM jam_entries e WHERE e.jam_id = j.id AND e.locked_version IS NULL AND e.disqualified_at IS NULL)
              OR (j.allow_free_entry = 1 AND EXISTS (SELECT 1 FROM jam_publish_passes p WHERE p.jam_id = j.id AND p.status IN ('issued', 'bound')))
            )
          LIMIT 20`,
@@ -3296,33 +3297,10 @@ export async function runJamJudgeTick(
     for (const j of closedEntryJams) {
       if (!(await renew(env, lease))) break;
       try {
-        const unlocked = (
-          await env.DB.prepare(
-            `SELECT e.project_id, p.owner_id, p.live_version
-             FROM jam_entries e JOIN projects p ON p.id = e.project_id
-             WHERE e.jam_id = ? AND (e.locked_version IS NULL OR e.locked_members_json IS NULL)`,
-          )
-            .bind(j.id)
-            .all<{ project_id: string; owner_id: string; live_version: number | null }>()
-        ).results;
-
-        if (unlocked.length) {
-          const pids = unlocked.map((u) => u.project_id);
-          const members = await queryInChunks<{ project_id: string; user_id: string }>(env.DB, pids, (ph, chunk) => ({
-            sql: `SELECT project_id, user_id FROM project_members WHERE project_id IN (${ph})`,
-            args: chunk,
-          }));
-          const byProj = new Map<string, Set<string>>();
-          for (const u of unlocked) byProj.set(u.project_id, new Set([u.owner_id]));
-          for (const m of members) byProj.get(m.project_id)?.add(m.user_id);
-          const stmts = unlocked.map((u) =>
-            env.DB.prepare(
-              'UPDATE jam_entries SET locked_version = COALESCE(locked_version, ?1), locked_members_json = COALESCE(locked_members_json, ?2) WHERE jam_id = ?3 AND project_id = ?4',
-            ).bind(u.live_version, JSON.stringify([...(byProj.get(u.project_id) || [])].sort()), j.id, u.project_id),
-          );
-          await batchInChunks(env.DB, stmts, D1_BATCH_CHUNK);
-          entriesLocked += unlocked.length;
-        }
+        // Merges the team at submission with the team at the close (review 2026-12-19 C7): a member who joined after
+        // submitting is locked too, so leaving the team later does not let them vote for the entry.
+        const r = await lockEntriesAtClose(env.DB, j.id, at);
+        entriesLocked += r.locked;
 
         if (j.allow_free_entry) {
           const pr = await revokeUnusedPassesForJam(env, j.id, at);
