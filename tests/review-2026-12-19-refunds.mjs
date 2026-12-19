@@ -87,3 +87,31 @@ test('D4/E7: a game removed for a violation keeps its files for a year; any othe
   assert.ok(game(sql).files_purged_at > 0);
   assert.deepEqual(await C.purgeRemovedGameData(env), [], 'done once');
 });
+
+// ---- B1: restoring a game removed for a violation lifts its takedown -----------------------------------------------
+
+test('B1: an admin restore of a game taken down by mistake gives the creator their earnings back', async () => {
+  const { env, sql } = await world();
+  const a = await buy(env, 'pi_a', { user: 'u_friend', ageDays: 90 }), b = await buy(env, 'pi_b', { ageDays: 30 });
+  sql.prepare("UPDATE purchases SET risk_hold = 'early fraud warning issfr_1' WHERE id = ?").run(b.id);
+  await TD.takedownGame(env, game(sql), 'infringing', 'a copyright notice', 'admin', hold(env));
+  assert.equal((await balance(env)).available, 0);
+  // the notice was not valid: the admin restores the game (src/routes/admin.ts, action 'restore')
+  sql.prepare("UPDATE projects SET status = ?, removed_reason = NULL, deleted_at = NULL, removal_refunds = 0, removal_refund_since = NULL, owners_only = 0 WHERE id = ?").run('offline', 'g1');
+  assert.equal(await E.liftTakedown(env, 'g1'), 2);
+  const g = game(sql);
+  assert.equal(g.takedown_category, null); assert.equal(g.takedown_at, null); assert.equal(g.takedown_held_at, null);
+  assert.equal(sale(sql, a.id).risk_hold, 'resolved: takedown withdrawn, game restored');
+  assert.equal(sale(sql, b.id).risk_hold, 'early fraud warning issfr_1', 'the hold it was placed over comes back');
+  const bal = await balance(env);
+  assert.equal(bal.available, 850, 'the sale held only by the takedown is free again');
+  assert.equal(await P.releaseRiskHold(env, 'game', b.id, 'reviewed'), true, 'the earlier hold can be released by an admin again');
+  assert.equal((await balance(env)).available, 1700);
+  assert.equal(await R.removalRefunds(env, pay), 0, 'nobody is refunded');
+});
+
+test('B1: the admin restore route lifts the takedown', async () => {
+  const src = (await import('node:fs')).readFileSync(new URL('../src/routes/admin.ts', import.meta.url), 'utf8');
+  const restore = src.slice(src.indexOf("b.action === 'restore'"), src.indexOf("b.action === 'restore'") + 800);
+  assert.match(restore, /liftTakedown\(c\.env, p\.id\)/);
+});

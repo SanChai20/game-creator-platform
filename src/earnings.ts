@@ -858,16 +858,32 @@ export async function releaseTakedownHold(env: Env, gameId: string): Promise<num
   if (!g) return 0;
   const since = g.removal_refund_since ?? 0, until = g.takedown_at ?? 9e15;
   const rows = (await env.DB.prepare("SELECT id, risk_hold FROM purchases WHERE project_id = ? AND risk_hold LIKE 'takedown:%' AND (created_at < ? OR created_at > ?)").bind(gameId, since, until).all<{ id: string; risk_hold: string }>()).results;
+  return releaseTakedownRows(env, rows, 'resolved: takedown refunds done');
+}
+
+/** Gives back held sales of a takedown: each to the hold it was placed over, or else resolved with `done`. */
+async function releaseTakedownRows(env: Env, rows: { id: string; risk_hold: string }[], done: string): Promise<number> {
   let n = 0;
   for (const r of rows) {
     const i = r.risk_hold.indexOf(TAKEDOWN_WAS), earlier = i >= 0 ? r.risk_hold.slice(i + TAKEDOWN_WAS.length) : null;
     const [u] = await env.DB.batch([
-      env.DB.prepare(`UPDATE purchases SET risk_hold = ?, hold_free_pence = CASE WHEN ? IS NULL THEN 0 ELSE hold_free_pence END WHERE id = ? AND risk_hold = ?`).bind(earlier ?? `resolved: takedown refunds done`, earlier, r.id, r.risk_hold),
+      env.DB.prepare(`UPDATE purchases SET risk_hold = ?, hold_free_pence = CASE WHEN ? IS NULL THEN 0 ELSE hold_free_pence END WHERE id = ? AND risk_hold = ?`).bind(earlier ?? done, earlier, r.id, r.risk_hold),
       env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 0 WHERE ref = ? AND evidence_hold = 1 AND NOT EXISTS (SELECT 1 FROM purchases WHERE id = ? AND ((risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%') OR (settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%')))`).bind(r.id, r.id),
     ]);
     if (u.meta.changes) n++;
   }
   return n;
+}
+
+/**
+ * An admin restored a game removed for a violation (review 2026-12-19 B1): the takedown is withdrawn, so it no longer
+ * bounds a refund window or holds the game's earnings. Its record (category, time) is cleared and every sale it held goes
+ * back to the hold it was placed over, or is released. Sales already refunded stay refunded. Returns how many were released.
+ */
+export async function liftTakedown(env: Env, gameId: string): Promise<number> {
+  await env.DB.prepare('UPDATE projects SET takedown_category = NULL, takedown_at = NULL, takedown_held_at = NULL, removal_refund_since = NULL, removal_refunds = 0 WHERE id = ?').bind(gameId).run();
+  const rows = (await env.DB.prepare("SELECT id, risk_hold FROM purchases WHERE project_id = ? AND risk_hold LIKE 'takedown:%'").bind(gameId).all<{ id: string; risk_hold: string }>()).results;
+  return releaseTakedownRows(env, rows, 'resolved: takedown withdrawn, game restored');
 }
 
 export type WithdrawnItem = Item | 'prize';

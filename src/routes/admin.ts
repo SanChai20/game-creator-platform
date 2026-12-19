@@ -6,7 +6,7 @@ import { AppError, bad, notFound, type Env, type User } from '../env';
 import { ChallengeError, clearDaily, schedule as dailySchedule, setDaily } from '../challenges.js';
 import { loginIdOf, requireAdmin, type AppVariables } from '../auth';
 import { hasStrongFactor, requireMfa } from '../mfa';
-import { freeSkillShared, recordPurchase } from '../earnings';
+import { freeSkillShared, liftTakedown, recordPurchase } from '../earnings';
 import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, resolveFailedRefund, setRefundReview, stripePay } from '../refunds';
 import { adminAct, adminCases, caseById, caseView } from '../purchase-help';
 import { getProject, getVersion, logEvent } from '../projects';
@@ -343,7 +343,12 @@ admin.patch('/games/:id', async (c) => {
   }
   // storage: a number of MB for this game, or null for the platform default
   if (b.storage_mb !== undefined) await setGameStorage(c.env, p, b.storage_mb === null || b.storage_mb === '' ? null : Math.round(Number(b.storage_mb) * MB), 'admin');
-  if (b.action === 'restore' && p.status === 'removed') await c.env.DB.prepare("UPDATE projects SET status = ?, removed_reason = NULL, deleted_at = NULL, removal_refunds = 0, removal_refund_since = NULL, owners_only = 0 WHERE id = ?").bind(p.live_version ? 'offline' : 'draft', p.id).run();
+  if (b.action === 'restore' && p.status === 'removed') {
+    await c.env.DB.prepare("UPDATE projects SET status = ?, removed_reason = NULL, deleted_at = NULL, removal_refunds = 0, removal_refund_since = NULL, owners_only = 0 WHERE id = ?").bind(p.live_version ? 'offline' : 'draft', p.id).run();
+    // a restore withdraws a violation takedown too: its window and its holds on the game's earnings go with it (review
+    // 2026-12-19 B1: they stayed, and every earlier sale was frozen for good)
+    await liftTakedown(c.env, p.id);
+  }
   return c.json({ ok: true });
 });
 
