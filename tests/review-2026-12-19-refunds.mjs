@@ -295,3 +295,47 @@ test('B8: a rest refund Stripe refuses is set aside for an admin and the job sti
   assert.equal(sale(sql, d.id).refund_job_attempts, R.REFUND_JOB_TRIES);
   assert.equal(game(sql).removal_refunds, 0);
 });
+
+// ---- B7: rare refund and dispute orders after a partial chargeback was lost ----------------------------------------
+
+async function walk(steps, alerts) {
+  const { env, sql } = await world();
+  env.ADMIN_EMAILS = 'boss@x.test';
+  const p = await buy(env, 'pi_w'), refunds = new Map(); let d = null;
+  const sync = async () => {
+    for (const r of refunds.values()) await R.recordStripeRefund(env, { ...r, payment_intent: 'pi_w' }, 'stripe');
+    await R.settleStripeRefunds(env, 'pi_w');
+    if (d) await E.applyDispute(env, { ...d, payment_intent: 'pi_w', balance_transactions: [...d.bts] });
+    await R.settleStripeRefunds(env, 'pi_w');
+  };
+  for (const [what, a, b] of steps) {
+    if (what === 'dispute') d = { id: 'dp_w', status: 'needs_response', amount: a, currency: 'gbp', reason: 'general', bts: [{ id: 'txn_w', amount: -a, currency: 'gbp' }] };
+    else if (what === 'lost') d.status = 'lost';
+    else if (what === 'won') { d.status = 'won'; d.bts.push({ id: 'txn_r', amount: d.amount, currency: 'gbp' }); }
+    else if (what === 'refund') refunds.set(a, { id: `re_${a}`, amount: b, currency: 'gbp', status: 'succeeded' });
+    else if (what === 'fail') refunds.get(a).status = 'failed';
+    await sync();
+  }
+  return { env, sql, p };
+}
+
+test('B7: a refund that took the no-charge copy back and then failed gives the copy back', async () => {
+  const { env } = await walk([['dispute', 400], ['lost'], ['refund', 'a', 600]]);
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), false, 'the whole price back: the copy was taken back');
+  const { env: env2, sql: sql2, p: p2 } = await walk([['dispute', 400], ['lost'], ['refund', 'a', 600], ['fail', 'a']]);
+  assert.equal(sale(sql2, p2.id).refunded_cents, 0);
+  assert.equal(await E.owns(env2, 'u_buyer', 'g1'), true, 'the buyer paid £6 net: they keep the copy, as the partial loss decided');
+  assert.equal(sql2.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE ref = ?").get(p2.id).n, 510);
+});
+
+test('B7: a lost chargeback reversed on a sale with refunds alerts the admins to check the share', async () => {
+  const alerts = [], warn = console.warn;
+  console.warn = (...a) => { if (a[0] === 'money alert') alerts.push(String(a[1])); };
+  try {
+    await walk([['dispute', 484], ['refund', 'a', 31], ['lost'], ['refund', 'b', 485], ['won']]);
+    assert.ok(alerts.includes('a lost chargeback was reversed on a sale with refunds'), alerts.join('; '));
+    alerts.length = 0;
+    await walk([['dispute', 400], ['lost'], ['won']]);
+    assert.ok(!alerts.includes('a lost chargeback was reversed on a sale with refunds'), 'no refunds: nothing to check');
+  } finally { console.warn = warn; }
+});

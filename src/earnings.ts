@@ -603,6 +603,9 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
     ...(late && !again ? [env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)] : []),
     env.DB.prepare(`UPDATE orders SET status = CASE WHEN ? > 0 THEN 'partially_refunded' ELSE 'paid' END WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(is, p.id, tok),
   ]);
+  // a loss reversed after refunds moved on the sale (review 2026-12-19 B7): the restored share is the one the loss took,
+  // which may not match the refunds that still stand at Stripe; an admin checks it
+  if (restored.meta.changes && late && is > 0) await moneyAlertMail(env, 'a lost chargeback was reversed on a sale with refunds', [`Sale ${p.id} (${paymentIntent}): dispute ${dref} was lost and then decided for the platform (funds reinstated), with ${is} of ${p.price_cents} pence refunded.`, 'Compare the creator\'s share of this sale (Admin > ledger) with the refunds that succeeded in Stripe, and adjust it by hand if they differ.']).catch(() => 0);
   if (restored.meta.changes && again) await moneyAlertMail(env, 'a chargeback won late met a later purchase of the same item', [`Sale ${p.id} (${paymentIntent}) was charged back, the buyer bought the item again (sale ${again.id}), and then the dispute was won.`, 'The creator\'s share of the first sale is restored and the buyer keeps one copy. The buyer has now paid twice: refund one of the two payments.']).catch(() => 0);
   if (!restored.meta.changes) {
     const now2 = await env.DB.prepare(`SELECT refunded_cents, status, dispute_ref FROM ${it.table} WHERE id = ?`).bind(p.id).first<{ refunded_cents: number | null; status: string; dispute_ref: string | null }>();
@@ -1265,6 +1268,7 @@ async function partialOnce(env: Env, paymentIntent: string, refundedCents: numbe
     ]);
     if (!upd.meta.changes) return 'retry';   // another change or a dispute came in between: read again
     if (lost && want > (p.refunded_cents || 0)) await lateRefundAfterLoss(env, item, p as SaleRow & { dispute_amount?: number | null; dispute_ref?: string | null }, want, t);
+    if (lost && want < (p.refunded_cents || 0)) await refundBackAfterLoss(env, item, p as SaleRow & { dispute_amount?: number | null; dispute_ref?: string | null }, want, t);
     return !!upd.meta.changes;
   }
   return false;
@@ -1292,6 +1296,24 @@ async function lateRefundAfterLoss(env: Env, item: Item, p: SaleRow & { dispute_
     `Sale ${p.id} (${p.payment_intent}): a refund recorded after dispute ${p.dispute_ref || ''} was lost brings the refunded total to ${refunded} of ${p.price_cents} pence${disputed != null ? `, with ${disputed} taken back by the chargeback` : ''}.`,
     taken ? 'The buyer now has the whole price back, so their no-charge copy was taken back and access ended.'
       : `The buyer still keeps the game as a no-charge copy (purchase ${kept!.id}). Decide again whether they keep it: Take back on that purchase in Admin > purchases.`,
+  ]).catch(() => 0);
+}
+
+/**
+ * A refund of a sale whose partial chargeback was lost failed after it had succeeded (review 2026-12-19 B7): the money
+ * came back to the platform, so the buyer again has back only part of the price. If that refund had taken their
+ * no-charge copy back (lateRefundAfterLoss), the copy is given back, as the partial loss decided; the admins are told.
+ */
+async function refundBackAfterLoss(env: Env, item: Item, p: SaleRow & { dispute_amount?: number | null; dispute_ref?: string | null; payment_intent?: string | null }, refunded: number, t: number): Promise<void> {
+  if (item !== 'game') return;
+  const disputed = p.currency === CURRENCY && p.dispute_amount != null && p.dispute_amount > 0 ? p.dispute_amount : null;
+  if (disputed == null || refunded + disputed >= p.price_cents) return;
+  const back = await env.DB.prepare(`UPDATE purchases SET status = 'paid', refunded_at = NULL WHERE provider = 'chargeback_kept' AND provider_ref = ? AND status = 'refunded'
+      AND NOT EXISTS (SELECT 1 FROM purchases o WHERE o.user_id = purchases.user_id AND o.project_id = purchases.project_id AND o.status = 'paid')`).bind(`kept:${p.id}`).run();
+  if (!back.meta.changes) return;
+  await moneyAlertMail(env, 'a refund failed after a partial chargeback was lost', [
+    `Sale ${p.id} (${p.payment_intent}): a refund made after dispute ${p.dispute_ref || ''} was lost failed, so the refunded total is back to ${refunded} of ${p.price_cents} pence, with ${disputed} taken back by the chargeback.`,
+    'The buyer\'s no-charge copy, taken back when the refund succeeded, was given back. Check the sale against Stripe and decide again whether they keep it: Take back on that purchase in Admin > purchases.',
   ]).catch(() => 0);
 }
 
