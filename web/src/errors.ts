@@ -359,6 +359,8 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "api.game_adults_confirm_18": (p) => t("This game is for adults only. Confirm that you are 18 or older and want to see its content.", "这款游戏仅限成人。请确认你已年满 18 岁并愿意查看其内容。", p),
   "api.sign_play": (p) => t("Sign in to play.", "登录后才能游玩。", p),
   "api.sign_buy_try_game": (p) => t("Sign in to buy or try this game.", "登录后才能购买或试玩这款游戏。", p),
+  "api.sign_play_adults_only": (p) => t("Sign in to play this game: it is for adults only.", "这款游戏仅限成人，请登录后游玩。", p),
+  "api.sign_play_busy_network": (p) => t("Sign in to play: too many new guests have started from this network today.", "今天从这个网络开始游玩的新访客太多，请登录后游玩。", p),
   "api.such_player": (p) => t("No such player.", "没有这位玩家。", p),
   "api.cover_must_under_2": (p) => t("The cover must be under 2 MB.", "封面必须小于 2 MB。", p),
   "api.choose_image_upload": (p) => t("Choose an image to upload.", "请选择要上传的图片。", p),

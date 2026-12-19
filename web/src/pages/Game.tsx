@@ -6,6 +6,7 @@
 //   bundles, wishlist, collections, devlogs, achievements, clips, levels, community board, and reporting.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { usePlayClock } from '../play-clock';
+import { guestQuestionSettled } from '../account-sync';
 import { ago, api, ApiError, blurb, needsIsolation, useIsolation, clock, count, date, Fail, genreName, Link, local, shown, loginUrl, markSeen, matureName, navigate, num, playTime, price, query, RARITY, rarity, rarityHint, rememberPlay, saleEnds, saleOn, t, getLang, trialLabel, useAct, useApp, useData, Verdict } from '../lib';
 import { Badge, BrandMark, Button, Card, EmptyState, Icon, keyColorFor, keyStyle, wordFit, KeyValue, ListPager, Notice, PlayButton, Select, setDocumentKeyColor, Textarea } from '../ui';
 import { SkShelf } from '../skeletons';
@@ -380,10 +381,13 @@ export function Game({ slug }: { slug: string }) {
   useEffect(() => {
     if (!auto.current || !data) return; auto.current = false;
     navigate(`/g/${slug}`, true);
-    const g = data.game, playable = g.status === 'live' || !!data.playable, free = g.price_cents === 0 || data.owned, guest = !user && config.settings.require_login_to_play === false && g.price_cents === 0;
+    const g = data.game, playable = g.status === 'live' || !!data.playable, free = g.price_cents === 0 || data.owned, adultOnly = !!(data.mature?.length || g.mature?.length);
+    const guest = !user && config.settings.require_login_to_play === false && g.price_cents === 0 && !adultOnly;
     if (!playable || !free) return;
     if (!user && !guest) { navigate(loginUrl(`/g/${slug}?play=1`), true); return; }
-    if (!(data.mature?.length || g.mature?.length)) startRef.current();
+    // Just signed in: the "move guest progress" question is answered first, so a save the game writes at once can never
+    // make the account's progress win over the guest's (src/session-binding.js claimGuest keeps what the account has).
+    if (!adultOnly) void guestQuestionSettled(user?.id ?? null).then(() => startRef.current());
   }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (data?.my_review) { setRating(data.my_review.rating); setBody(data.my_review.body || ''); } }, [data?.my_review]);
 
@@ -403,8 +407,9 @@ export function Game({ slug }: { slug: string }) {
   const canTry = !!trial && !trial.over, leftMin = trial ? Math.max(1, Math.ceil(trial.remaining_seconds / 60)) : 0, fresh = !!trial && trial.used_seconds === 0;
   const left = trialEnd !== null ? Math.max(0, (trialEnd - Date.now()) / 1000) : 0; void tick;
 
-  const guestOk = !user && config.settings.require_login_to_play === false && g.price_cents === 0;
   const mature: string[] = data.mature?.length ? data.mature : g.mature || [], adult = mature.length > 0;
+  // guests play free games only, and never an adults-only one (src/routes/api/games.ts play)
+  const guestOk = !user && config.settings.require_login_to_play === false && g.price_cents === 0 && !adult;
   const play = (confirmed = adultOk) => {
     if (!user && !guestOk) return navigate(loginUrl(`/g/${slug}?play=1`));
     if (adult && !confirmed) { setAdultGate(true); return; }
@@ -425,7 +430,12 @@ export function Game({ slug }: { slug: string }) {
     pendingLaunch.current = { slug, key: launchKey, at: Date.now() };
     void act('play', async () => {
       const r = await api<{ url: string; isolated?: boolean; session: string; clock?: string; trial?: { remaining_seconds: number }; player?: { id: string; name: string; guest: boolean } }>(`/games/${slug}/play`, { method: 'POST', body: { launch_key: launchKey, ...(adult ? { confirm_mature: confirmed } : {}) } })
-        .catch((e) => { if (e instanceof ApiError && e.code === 'email_unverified') { pendingLaunch.current = null; stage.current?.exit(); setVerifyEmail(true); return null; } throw e; });
+        .catch((e) => {
+          if (e instanceof ApiError && e.code === 'email_unverified') { pendingLaunch.current = null; stage.current?.exit(); setVerifyEmail(true); return null; }
+          // a guest the platform asks to sign in (guest play switched off a moment ago, or a busy shared network)
+          if (e instanceof ApiError && e.code === 'unauthenticated' && !user) { pendingLaunch.current = null; stage.current?.exit(); navigate(loginUrl(`/g/${slug}?play=1`)); return null; }
+          throw e;
+        });
       if (!r) return;
       pendingLaunch.current = null;
       if (needsIsolation(r.isolated)) return;
