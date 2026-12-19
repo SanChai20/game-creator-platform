@@ -840,11 +840,13 @@ function MoneyPayments({ stamp }: { stamp: number }) {
 /** Creator withdrawals (payments v7.3, src/payouts.ts): authorised withdrawals are funded from the Wise GBP balance by the
  *  scheduled job without an operator. Admins see the ones that need a look (held, outcome unknown, waiting for the
  *  creator), record identity and tax review outcomes, and in a sandbox set up pre-approved test creators. */
+/** The payee an admin is looking at: a review or tax record is written only while the creator's details still name it. */
+const payeeOf = (f: any) => ({ legal_name: f.legal_name, country: f.country, tax_form: f.tax_form });
 function MoneyPayouts({ stamp }: { stamp: number }) {
   const { busy, act } = useAct();
   const { data, error, loading, reload } = useData<any>('/admin/payouts');
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
-  const review = (f: any, on: boolean) => act('v' + f.user_id, async () => { await api(`/admin/payouts/profiles/${f.user_id}/review`, { body: on ? { tax: 'approved' } : { identity: 'rejected', tax: 'rejected' } }); await reload(); }, on ? t('Tax review recorded as passed.', '已记录税务审核通过。') : t('Recorded as not eligible.', '已记录为不符合条件。'));
+  const review = (f: any, on: boolean) => act('v' + f.user_id, async () => { await api(`/admin/payouts/profiles/${f.user_id}/review`, { body: { ...(on ? { tax: 'approved' } : { identity: 'rejected', tax: 'rejected' }), payee: payeeOf(f) } }); await reload(); }, on ? t('Tax review recorded as passed.', '已记录税务审核通过。') : t('Recorded as not eligible.', '已记录为不符合条件。'));
   const run = () => act('run', async () => { await api('/admin/payouts/run', { body: {} }); await reload(); }, t('Withdrawals checked.', '已检查提现。'));
   // a final settlement when a creator's account or agreement ends (src/settlement.ts)
   const [fin, setFin] = useState<any>(null);
@@ -852,7 +854,7 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
   const release = (h: any) => act('h' + h.id, async () => { await api(`/admin/payouts/${h.hold === 'risk' ? 'risk' : 'settlement'}-holds/${h.item}/${h.id}/release`, { body: { note } }); setNote(''); await reload(); }, t('Hold released.', '已解除暂扣。'));
   // v7.5 review results on a creator's payout profile: references and results only
   const [chk, setChk] = useState<{ f: any; form_ref: string; signed_on: string; treaty: string; tin_match: string } | null>(null);
-  const checks = (body: Record<string, unknown>, msg: string) => chk && act('c' + chk.f.user_id, async () => { const r = await api<{ profile: any }>(`/admin/payouts/profiles/${chk.f.user_id}/checks`, { body }); setChk({ ...chk, f: { ...chk.f, ...r.profile } }); await reload(); }, msg);
+  const checks = (body: Record<string, unknown>, msg: string) => chk && act('c' + chk.f.user_id, async () => { const r = await api<{ profile: any }>(`/admin/payouts/profiles/${chk.f.user_id}/checks`, { body: { ...body, payee: payeeOf(chk.f) } }); setChk({ ...chk, f: { ...chk.f, ...r.profile } }); await reload(); }, msg);
   const openChecks = (f: any) => setChk({ f, form_ref: f.tax_form_ref || '', signed_on: f.tax_signed_at ? new Date(f.tax_signed_at).toISOString().slice(0, 10) : '', treaty: f.tax_treaty || '', tin_match: f.tin_match || 'unchecked' });
   // a correction to a creator's earnings (signed pounds, with the reason), and a failed refund followed up
   const [adj, setAdj] = useState<{ user: string; name: string; amount: string; note: string; key: string } | null>(null);
