@@ -835,13 +835,35 @@ test('Admin official jam CRUD, prizes, judges, jury scores/rankings, disqualify,
   assert.equal(dq.body.disqualified, true);
 
   // Submit jury rubric scores (comment -> note column) & Plackett-Luce round 2 rankings (rank_pos)
-  const sc1 = await aCall('POST', `/admin/jams/${jid}/jury-scores`, { judge_id: 'u_indep', project_id: 'g1', scores: { Fun: 5, Craft: 5 }, comment: 'Brilliant' });
+  // The judge is always the signed-in admin: scoring or ranking in another judge's name is refused (regression)
+  const asOther = await aCall('POST', `/admin/jams/${jid}/jury-scores`, { judge_id: 'u_indep', project_id: 'g1', scores: { Fun: 1, Craft: 1 } });
+  assert.equal(asOther.status, 403);
+  assert.equal(asOther.body.code, 'not_this_judge');
+  const rankOther = await aCall('POST', `/admin/jams/${jid}/jury-rankings`, { judge_id: 'u_staff', batch_id: 'b1', order: ['g1', 'g2'] });
+  assert.equal(rankOther.status, 403);
+  assert.equal(h.DB.sql.prepare('SELECT COUNT(*) AS n FROM jam_jury_scores WHERE jam_id = ?').get(jid).n, 0);
+  // An admin who is not on the roster cannot score at all
+  assert.equal((await aCall('POST', `/admin/jams/${jid}/jury-scores`, { project_id: 'g1', scores: { Fun: 5, Craft: 5 } })).status, 403);
+  assert.equal((await aCall('POST', `/admin/jams/${jid}/judges`, { user_id: 'u_admin', is_independent: false })).status, 200);
+
+  const sc1 = await aCall('POST', `/admin/jams/${jid}/jury-scores`, { judge_id: 'u_admin', project_id: 'g1', scores: { Fun: 5, Craft: 5 }, comment: 'Brilliant' });
   assert.equal(sc1.status, 200);
   assert.equal(h.DB.sql.prepare("SELECT note FROM jam_jury_scores WHERE jam_id = ? AND project_id = 'g1' AND criterion = 'Fun'").get(jid).note, 'Brilliant');
-  const sc2 = await aCall('POST', `/admin/jams/${jid}/jury-scores`, { judge_id: 'u_indep', project_id: 'g2', scores: { Fun: 3, Craft: 3 }, comment: 'Solid' });
+  const sc2 = await aCall('POST', `/admin/jams/${jid}/jury-scores`, { project_id: 'g2', scores: { Fun: 3, Craft: 3 }, comment: 'Solid' });
   assert.equal(sc2.status, 200);
+  assert.deepEqual(h.DB.sql.prepare('SELECT DISTINCT judge_id FROM jam_jury_scores WHERE jam_id = ?').all(jid).map((r) => r.judge_id), ['u_admin']);
 
-  const rk = await aCall('POST', `/admin/jams/${jid}/jury-rankings`, { judge_id: 'u_staff', batch_id: 'b1', round: 2, order: ['g1', 'g2'], comment: 'Clear top pick' });
+  // Conflict of interest is checked on the acting admin, for rankings too: a member of g2 cannot rank it (regression)
+  h.q("INSERT INTO project_members (project_id, user_id, role, added_by, created_at, updated_at) VALUES ('g2', 'u_admin', 'member', 'u_dev2', 0, 0)");
+  const rkConflict = await aCall('POST', `/admin/jams/${jid}/jury-rankings`, { batch_id: 'b1', order: ['g1', 'g2'] });
+  assert.equal(rkConflict.status, 403);
+  assert.equal(rkConflict.body.code, 'conflict_of_interest');
+  const scConflict = await aCall('POST', `/admin/jams/${jid}/jury-scores`, { project_id: 'g2', scores: { Fun: 5, Craft: 5 } });
+  assert.equal(scConflict.status, 403);
+  assert.equal(scConflict.body.code, 'conflict_of_interest');
+  h.q("DELETE FROM project_members WHERE project_id = 'g2' AND user_id = 'u_admin'");
+
+  const rk = await aCall('POST', `/admin/jams/${jid}/jury-rankings`, { batch_id: 'b1', round: 2, order: ['g1', 'g2'], comment: 'Clear top pick' });
   assert.equal(rk.status, 200);
   assert.equal(rk.body.batch_id, 'r2:b1');
   const rkRows = h.DB.sql.prepare('SELECT project_id, rank_pos, note FROM jam_jury_rankings WHERE jam_id = ? ORDER BY rank_pos ASC').all(jid);

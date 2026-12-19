@@ -276,12 +276,16 @@ export async function applyDecision(env: Env, d: any): Promise<{ status: CheckSt
 }
 
 /** One approved check passes the identity check and the document and selfie check; eligibility follows the tax review.
- *  `repair`: only where the profile does not show this pass yet (a replay after an interruption). */
-function approveStmt(env: Env, userId: string, ref: string, payee: string | null, t: number, repair = false) {
-  return env.DB.prepare(`UPDATE payout_profiles SET identity_status = 'approved', tier2_status = 'approved', tier2_ref = ?1, tier2_at = ?2,
+ *  `repair`: only where the profile does not show this pass yet (a replay after an interruption).
+ *  `decidedBy`: only when that check now stands approved by the decision made at `t`. Statements in a D1 batch run in
+ *  order, so placed after the check's own guarded UPDATE this passes the profile only if that UPDATE took: a decline that
+ *  landed in between (the check no longer in review) leaves the profile as it is. */
+function approveStmt(env: Env, userId: string, ref: string, payee: string | null, t: number, repair = false, decidedBy?: string) {
+  const sql = `UPDATE payout_profiles SET identity_status = 'approved', tier2_status = 'approved', tier2_ref = ?1, tier2_at = ?2,
       eligibility = CASE WHEN tax_status = 'approved' THEN 'approved' ELSE eligibility END,
       eligibility_source = CASE WHEN tax_status = 'approved' THEN 'review' ELSE eligibility_source END, updated_at = ?2
-    WHERE user_id = ?3 AND (country || '|' || legal_name) = ?4${repair ? " AND COALESCE(tier2_status, '') NOT IN ('approved', 'rejected')" : ''}`).bind(ref, t, userId, payee);
+    WHERE user_id = ?3 AND (country || '|' || legal_name) = ?4${repair ? " AND COALESCE(tier2_status, '') NOT IN ('approved', 'rejected')" : ''}${decidedBy != null ? " AND EXISTS (SELECT 1 FROM identity_checks WHERE session_id = ?5 AND user_id = ?3 AND status = 'approved' AND decided_at = ?2)" : ''}`;
+  return decidedBy != null ? env.DB.prepare(sql).bind(ref, t, userId, payee, decidedBy) : env.DB.prepare(sql).bind(ref, t, userId, payee);
 }
 /** A pass from this document taken back (declined later at Didit): holds payouts and payout-account linking without
  *  stopping paid game sales (eligibility drops from approved to pending, never rejected; sanchai, 2026-12-14). */
@@ -329,7 +333,7 @@ export async function decideCheck(env: Env, adminId: string, userId: string, ses
     const [chkRes, profRes] = await env.DB.batch([
       env.DB.prepare("UPDATE identity_checks SET status = 'approved', reason = ?, decided_at = ?, updated_at = ? WHERE session_id = ? AND status = 'review' AND EXISTS (SELECT 1 FROM payout_profiles WHERE user_id = ? AND (country || '|' || legal_name) = ?)")
         .bind(combinedReason, t, t, sessionId, userId, row.payee),
-      approveStmt(env, userId, row.identity_ref, row.payee, t),
+      approveStmt(env, userId, row.identity_ref, row.payee, t, false, sessionId),
     ]);
     if (!chkRes.meta.changes || !profRes.meta.changes) throw new AppError(409, 'This identity check is not waiting for review.', 'identity_state');
   } else {

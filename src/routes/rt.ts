@@ -5,7 +5,7 @@ import { readOptions } from '../file-read';
 import { Hono, type Context } from 'hono';
 import { AppError, bad, type Env } from '../env';
 import { dailyFor, recordScore as recordDailyScore } from '../challenges.js';
-import { isGuestId, netOf, rateLimit } from '../auth';
+import { isGuestId, netOf, rateLimit, userById } from '../auth';
 import { playKey, storeKey } from '../deploy';
 import { getSettings } from '../settings';
 import { playClock } from '../clock-do';
@@ -13,7 +13,7 @@ import { assertGameDataRoom } from '../db-guard';
 import { owns } from '../earnings';
 import { TRIAL_MIN_CHARGE_S, trialOpenStmts } from '../trials';
 import { clamp, hmacHex, now, readCapped, safeEqual } from '../util';
-import { verifyWatchTicket } from '../services/orders';
+import { authorizeAndMintWatchTicket, verifyWatchTicket } from '../services/orders';
 import { regionHint } from '../placement';
 import { cleanRanking, eloChanges, matchRequest } from '../match-making';
 import { getProject, getVersion, verKey } from '../projects';
@@ -523,6 +523,25 @@ rt.get('/room', async (c) => {
   // The room keeps who this socket belongs to (session, kind, token end, trial), and checks it again while it is open.
   u.search = `?uid=${encodeURIComponent(tok.u)}&name=${encodeURIComponent(tok.n)}&cap=${clamp(Math.round(want), 2, s.room_max_peers)}&g=${tok.g}&e=${tok.e}&r=${encodeURIComponent(code)}&s=${encodeURIComponent(tok.s)}&k=${tok.k}&x=${tok.x}${tok.tr ? '&tr=1' : ''}&mr=${clamp(Math.round(Number(s.room_msgs_per_second) || 60), 5, 240)}${watch ? `&w=1${wsig ? `&wts=${wts}&wsig=${wsig}` : ''}` : ''}`;
   return c.env.ROOMS.get(id, hint ? { locationHint: hint as DurableObjectLocationHint } : undefined).fetch(new Request(u, c.req.raw));
+});
+
+// A fresh watch ticket for a spectator socket (GCP.room(code, { watch: true })). A ticket is single use, so the SDK asks
+// for a new one each time it (re)connects as a spectator: after a network blip, or when the game opens a spectator room
+// it was not launched into. The ticket is for the play session's own account and game, and whether this player may
+// watch that room is decided again on every call, exactly as for the web app's POST /api/games/:slug/watch-ticket
+// (review 2026-12-19 D1).
+rt.post('/watch-ticket', async (c) => {
+  const b = await body(c), tok = await authPlay(c.env, b.t);
+  if (isGuestId(tok.u)) throw new AppError(403, 'Sign in to watch.', 'guest');
+  if (tok.k === 'verify') throw new AppError(403, 'There is nothing to watch right now.', 'not_watchable');
+  const room = String(b.room || '');
+  if (!/^[A-Za-z0-9_.:-]{1,40}$/.test(room)) throw bad('room must be the code of the room to watch.');
+  await rateLimit(c.env, 'watchticket:' + tok.u, 60, 600);
+  const [u, p] = await Promise.all([userById(c.env, tok.u), getProject(c.env, tok.g)]);
+  if (!u) throw new AppError(401, 'Sign in to watch.', 'unauthenticated');
+  if (!p || p.status === 'removed') throw new AppError(409, 'This game is offline.', 'offline');
+  const minted = await authorizeAndMintWatchTicket(c.env, u, p, { room });
+  return c.json({ ok: true, ticket: minted.ticket, expires_at: minted.expires_at });
 });
 
 // ----- server-run matches (GCP.match) ------------------------------------------------------------------------------

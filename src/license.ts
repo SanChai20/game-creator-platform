@@ -191,8 +191,10 @@ export async function hasEarningsAccess(
   if (!(await getSettings(env)).creator_fee_required) return true;
   // Lapsed term-license holders with previously earned balance/history, and any official jam cash prize winner,
   // keep/get earnings and withdrawal access without needing a creator license (owner decision 2026-12-17).
+  // A cash award counts only while it can still be (or has been) paid in cash: one revoked, expired, held or taken as
+  // the non-cash package gives no earnings access of its own (a credited one is in creator_ledger anyway).
   const row = await env.DB.prepare(
-    "SELECT 1 FROM creator_ledger WHERE user_id = ?1 UNION ALL SELECT 1 FROM payouts WHERE user_id = ?1 UNION ALL SELECT 1 FROM jam_awards WHERE user_id = ?1 AND kind = 'cash_gbp' LIMIT 1",
+    "SELECT 1 FROM creator_ledger WHERE user_id = ?1 UNION ALL SELECT 1 FROM payouts WHERE user_id = ?1 UNION ALL SELECT 1 FROM jam_awards WHERE user_id = ?1 AND kind = 'cash_gbp' AND status IN ('awaiting_claim', 'checking', 'fulfilled') LIMIT 1",
   ).bind(user.id).first();
   return !!row;
 }
@@ -339,6 +341,23 @@ export async function revokePrizeLicense(env: Env, input: RevokePrizeLicenseInpu
     accessRevoked = true;
   }
   return { revoked, lostLicense, license, accessRevoked };
+}
+
+/**
+ * Puts back a jam prize license that revokePrizeLicense took away while its award was held (the award reinstated):
+ * the grant's own payment row is marked paid again and the account's license is folded again.
+ */
+export async function restorePrizeLicense(env: Env, input: RevokePrizeLicenseInput): Promise<{ restored: boolean; license: License }> {
+  const { userId, awardId } = input;
+  const at = input.now ?? now();
+  const ref = 'jam_award:' + awardId;
+  return withLicenseLease(env, userId, async () => {
+    const r = await env.DB.prepare(
+      "UPDATE payments SET status = 'paid' WHERE user_id = ?1 AND kind = 'creator_fee' AND provider = 'jam_prize' AND provider_ref = ?2 AND status = 'revoked'"
+    ).bind(userId, ref).run();
+    const lic = await syncLicenseUnlocked(env, userId, at);
+    return { restored: !!(r.meta?.changes), license: lic };
+  });
 }
 
 /** The journal lines of a paid GBP license: Stripe's balance against licence revenue, tax apart. */

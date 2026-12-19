@@ -2,7 +2,7 @@
 // may do everything; every other member has none / read only / edit per feature area, plus two switches. The server
 // (src/collab-core.ts NEEDS) is the rule; this file only shows it and lets owners and admins fill the grid in.
 import { Badge, Button, Segmented, Switch, Label } from '../ui';
-import { t } from '../lib';
+import { locale, t } from '../lib';
 
 export type Area = 'dev' | 'store' | 'buyers' | 'data' | 'pricing' | 'finance';
 export const AREAS: Area[] = ['dev', 'store', 'buyers', 'data', 'pricing', 'finance'];
@@ -43,7 +43,9 @@ export function accessSummary(kind: Kind, perms: Perms): string {
 export function seesLine(kind: Kind, perms: Perms): string {
   if (kind !== 'member') return t('Everything in the project.', '项目里的全部内容。');
   const parts = [t('Overview', '概览'), ...AREAS.filter((a) => perms[a] > 0).map((a) => perms[a] === 1 && a !== 'data' ? `${areaName(a)} (${t('read only', '只读')})` : areaName(a)), t('Team', '团队')];
-  return parts.join('、');
+  // joined the way the reader's language lists things (English "A, B and C", Chinese "A、B和C"), not with a
+  // Chinese enumeration comma in every language (review 2026-12-19 F3)
+  try { return new Intl.ListFormat(locale(), { style: 'long', type: 'conjunction' }).format(parts); } catch { return parts.join(' · '); }
 }
 
 export function AccessBadge({ kind, title }: { kind: Kind; title?: string | null }) {

@@ -85,6 +85,8 @@ import { badgesForProject as _badgesForProject } from '../../jams.js';
 const badgesForProject = _badgesForProject as (db: D1Database, projectId: string, lang?: string | null) => Promise<any[]>;
 import {
   GUEST_COUNTED_PER_DAY,
+  GUEST_NEW_PER_DAY,
+  GUEST_NEW_PER_HOUR,
   PREVIEW_COLS,
   PREVIEW_JOIN,
   card,
@@ -463,7 +465,10 @@ api.post('/games/:slug/play', async (c) => {
   const body = await c.req.json<{ confirm_mature?: boolean; launch_key?: string }>().catch(
     () => ({} as { confirm_mature?: boolean; launch_key?: string }),
   );
-  if ((await liveMature(c.env, p)).length) {
+  const adult = (await liveMature(c.env, p)).length > 0;
+  // An adults-only game is never played as a guest: the platform needs an account to stand behind the 18+ confirmation.
+  if (adult && !c.get('user')) throw new AppError(401, 'Sign in to play this game: it is for adults only.', 'unauthenticated');
+  if (adult) {
     if (body.confirm_mature !== true) {
       throw new AppError(428, 'This game is for adults only. Confirm that you are 18 or older and want to see its content.', 'mature_confirm');
     }
@@ -473,7 +478,14 @@ api.post('/games/:slug/play', async (c) => {
     if (s.require_login_to_play) throw new AppError(401, 'Sign in to play.', 'unauthenticated');
     if (p.price_cents > 0) throw new AppError(401, 'Sign in to buy or try this game.', 'unauthenticated');
     const g = await guestIdentity(c.env, c.req.raw);
-    if (g.cookie) await rateLimit(c.env, 'guestnew:' + clientNet(c.req.raw), 60, 3600);
+    // a new guest id costs nothing to make, so one network makes only so many: an hour's burst and a day's total
+    // (many people can share one address, so a visitor past it is asked to sign in rather than refused outright)
+    if (g.cookie) {
+      const net = clientNet(c.req.raw);
+      if (!(await underLimit(c.env, 'guestnew:' + net, GUEST_NEW_PER_HOUR, 3600)) || !(await underLimit(c.env, 'guestnewday:' + net, GUEST_NEW_PER_DAY, 86400))) {
+        throw new AppError(401, 'Sign in to play: too many new guests have started from this network today.', 'unauthenticated');
+      }
+    }
     else await rateLimit(c.env, 'guestplay:' + g.id, 240, 3600);
     if (g.cookie) c.header('set-cookie', g.cookie, { append: true });
     const counted = !g.cookie || (await underLimit(c.env, `guestcount:${clientNet(c.req.raw)}:${p.id}`, GUEST_COUNTED_PER_DAY, 86400));

@@ -13,7 +13,8 @@
 // a matching country is recorded only. Nothing else about the creator changes, and nothing is rejected automatically.
 //
 // With no list stored, a live deployment holds withdrawals (sanctions_list_unavailable) rather than pay unscreened; a
-// sandbox goes on. A list that could not be refreshed for days is still used, and the admins are told once a day.
+// sandbox goes on. A list that could not be refreshed for days is still used, and the admins are told once a day; past
+// HARD_LIST_AGE_DAYS it is no longer current sanctions information, and live withdrawals wait for a refresh.
 import { AppError, type Env } from './env';
 import { moneyAlertMail, notifyAdmins } from './mail';
 import { writeChecked } from './ai';
@@ -42,6 +43,14 @@ const RESCREEN_PER_RUN = 300;
 export const STALE_DAYS = 3;
 /** A list not refreshed for this long is too old to screen a withdrawal against: live funding waits (list 3). */
 export const MAX_LIST_AGE_DAYS = 7;
+/**
+ * A list older than this is not screened against at all: live funding waits (sanctions_list_unavailable, a hold that
+ * lifts on the next successful refresh, never a cancel). The rule is to screen against current sanctions information
+ * before money is committed; AGENTS.md asks for no blanket limits, so between MAX_LIST_AGE_DAYS and this the admins are
+ * only alerted and clean creators keep being paid. Only a refresh that has kept failing for twice that long stops
+ * funding for everyone, because by then a newly listed person would be paid unscreened.
+ */
+export const HARD_LIST_AGE_DAYS = 2 * MAX_LIST_AGE_DAYS;
 const SCRIPT_NOTE = 'Name not in Latin letters: compare it by hand';
 const DAY = 86400000;
 
@@ -235,7 +244,7 @@ async function alertOverdueList(env: Env): Promise<void> {
     subject: 'Sanctions list refresh is overdue',
     lines: [
       `The sanctions list was last refreshed ${since}, exceeding ${MAX_LIST_AGE_DAYS} days.`,
-      'Existing clean creators keep flowing; unscreened new profiles and open hits remain held until refreshed.',
+      `Existing clean creators keep flowing; unscreened new profiles and open hits remain held until refreshed. Past ${HARD_LIST_AGE_DAYS} days every live withdrawal waits.`,
       'Check Admin, Money, Sanctions and trigger Refresh now.',
     ],
     dedupeKey: 'sanctions_list_overdue',
@@ -563,22 +572,26 @@ export async function screenCreator(
  * Why a withdrawal must wait for sanctions screening, or null: the creator is screened again now (before the request, the
  * transfer and the funding), a match under review or confirmed holds it, and on a live deployment so does having no
  * list at all (or an unscreened profile). When a list refresh is overdue beyond MAX_LIST_AGE_DAYS, admins are alerted
- * without blanket-freezing clean already-screened creators (AGENTS.md).
+ * without blanket-freezing clean already-screened creators (AGENTS.md); beyond HARD_LIST_AGE_DAYS the list is no longer
+ * current sanctions information and every live withdrawal waits (see HARD_LIST_AGE_DAYS).
  */
 export async function sanctionsHold(env: Env, userId: string, trigger: 'payout' | 'settlement' = 'payout'): Promise<'sanctions_review' | 'sanctions_list_unavailable' | null> {
   const r = await screenCreator(env, userId, trigger);
   if (r.status === 'review' || r.status === 'blocked') return 'sanctions_review';
   if (wiseMode(env) === 'live') {
     if (!r.screened || r.status === 'unscreened') return 'sanctions_list_unavailable';
-    if (await listTooOld(env)) await alertOverdueList(env);
+    if (await listTooOld(env)) {
+      await alertOverdueList(env);
+      if (await listTooOld(env, now(), HARD_LIST_AGE_DAYS)) return 'sanctions_list_unavailable';
+    }
   }
   return null;
 }
 
-/** The stored list was last refreshed more than MAX_LIST_AGE_DAYS ago (refreshing kept failing). */
-export async function listTooOld(env: Env, at = now()): Promise<boolean> {
+/** The stored list was last refreshed more than `days` (MAX_LIST_AGE_DAYS) ago (refreshing kept failing). */
+export async function listTooOld(env: Env, at = now(), days = MAX_LIST_AGE_DAYS): Promise<boolean> {
   const s = await env.DB.prepare('SELECT last_ok_at FROM sanctions_state WHERE id = 1').first<{ last_ok_at: number | null }>();
-  return !s?.last_ok_at || s.last_ok_at < at - MAX_LIST_AGE_DAYS * DAY;
+  return !s?.last_ok_at || s.last_ok_at < at - days * DAY;
 }
 
 /** The same answer as sanctionsHold from what is on record, without screening again or writing anything: for pages
@@ -592,6 +605,7 @@ export async function sanctionsHoldOnRecord(env: Env, userId: string): Promise<'
     if (await listTooOld(env)) {
       await alertOverdueList(env);
       if (!p || p.sanctions_status === 'unscreened') return 'sanctions_list_unavailable';
+      if (await listTooOld(env, now(), HARD_LIST_AGE_DAYS)) return 'sanctions_list_unavailable';
     }
   }
   return null;

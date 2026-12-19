@@ -15,7 +15,7 @@
 import { AppError, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { CURRENCY } from './money';
-import { CLEARED, OPEN, authorizePayout, cancelFinalUnfunded, disclosure, eligible, newCreatorReserve, payoutGate, profileOf, requestPayout, withdrawable, type PayoutProfile } from './payouts';
+import { CLEARED, OPEN, authorizePayout, cancelFinalUnfunded, disclosure, eligible, newCreatorReserve, payoutGate, profileOf, requestPayout, withdrawable, type PayoutKind, type PayoutProfile } from './payouts';
 import { sanctionsHold, sanctionsHoldOnRecord } from './sanctions';
 import { openSafetyCheck } from './safety';
 import { moneyAlertMail, settlementLinkMail } from './mail';

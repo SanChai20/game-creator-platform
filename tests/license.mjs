@@ -524,6 +524,16 @@ test('free publish needs no license; paid games require license even with jam pa
   w.DB.sql.prepare("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, created_at) VALUES ('p_cash1', 'j1', 'first', 'overall', 'creator', 1, 1, 'cash_gbp', '{\"en\":\"1st\"}', 25000, ?)").run(T);
   w.DB.sql.prepare("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, status, created_at, updated_at) VALUES ('aw_cash1', 'j1', 'p_cash1', ?, 'u_free', 'creator', 1, 'cash_gbp', 25000, 'awaiting_claim', ?, ?)").run(winner.p().id, T, T);
   assert.equal(await hasEarningsAccess(w.env, { id: 'u_free', creator: 0, creator_plan: null, creator_until: null, creator_since: null }, T), true);
+  // ...but only while the award can still be paid in cash: revoked, expired, held or taken as the non-cash package gives
+  // no earnings access of its own (regression)
+  for (const st of ['revoked', 'expired', 'held', 'fallback_fulfilled']) {
+    w.DB.sql.prepare("UPDATE jam_awards SET status = ? WHERE id = 'aw_cash1'").run(st);
+    assert.equal(await hasEarningsAccess(w.env, { id: 'u_free', creator: 0, creator_plan: null, creator_until: null, creator_since: null }, T), false, st);
+  }
+  for (const st of ['checking', 'fulfilled', 'awaiting_claim']) {
+    w.DB.sql.prepare("UPDATE jam_awards SET status = ? WHERE id = 'aw_cash1'").run(st);
+    assert.equal(await hasEarningsAccess(w.env, { id: 'u_free', creator: 0, creator_plan: null, creator_until: null, creator_since: null }, T), true, st);
+  }
 
   // Upload lock during voting / auditing / jury_review
   w.DB.sql.prepare("INSERT INTO jam_entries (jam_id, project_id, user_id, version, locked_version, submitted_at) VALUES ('j1', ?, 'u_free', 1, 1, ?)")

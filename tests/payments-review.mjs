@@ -1643,3 +1643,120 @@ test('sent transfer bounced to funds_refunded without transfers#refund waits 1h 
 });
 
 
+
+// ---- review 2026-12-19: checkouts that must not become a sale, fraud refunds without an answer, inbox replay ----
+const shim19 = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}');
+register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
+export async function resolve(s, c, n) { return s === 'cloudflare:workers' ? { url: ${JSON.stringify(shim19)}, shortCircuit: true } : n(s, c); }
+export async function load(u, c, n) { return u.startsWith('file:') && u.endsWith('.json') && !c.importAttributes?.type ? { format: 'module', source: 'export default ' + await readFile(new URL(u), 'utf8'), shortCircuit: true } : n(u, c); }`));
+const O = await import('../src/services/orders.ts');
+const RA19 = await import('../src/risk-admin.ts');
+function shop() {
+  const DB = d1();
+  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@buyer.test', 'Buyer', '', 'user', 'active', 0), ('u_friend', 'f@buyer.test', 'Friend', '', 'user', 'active', 0)");
+  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 0, 0)");
+  return { DB, WISE_API_BASE: 'mock', STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.invalid' };
+}
+function order19(env, id, kind, o = {}) {
+  env.DB.sql.prepare(`INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, commission_bps, fee_policy, platform_pence, creator_pence, status, created_at)
+    VALUES (?, 'u_buyer', ?, 'g1', ?, 'u_maker', 'gbp', 1000, 1000, 1500, 'v7.3', 150, 850, ?, 0)`).run(id, kind, o.beneficiary || 'u_buyer', o.status || 'open');
+}
+const checkout19 = (id, pi, meta, country = 'GB') => ({ id, payment_status: 'paid', status: 'complete', payment_intent: pi, currency: 'gbp', amount_total: 1000, customer_details: { address: { country } }, metadata: meta });
+/** Stripe stub: refunds succeed in full; every call is kept with its idempotency key. */
+async function stripe19(fn, other = () => Response.json({})) {
+  const calls = [], real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    calls.push({ u, method: init?.method, key: init?.headers?.['idempotency-key'] });
+    if (u.includes('/v1/refunds') && init?.method === 'POST') {
+      const b = new URLSearchParams(String(init.body || ''));
+      return Response.json({ id: 're_' + calls.length, status: 'succeeded', amount: Number(b.get('amount') || 1000), currency: 'gbp', payment_intent: b.get('payment_intent') });
+    }
+    return other(u, init);
+  };
+  try { await fn(calls); } finally { globalThis.fetch = real; }
+}
+const refundCalls = (calls) => calls.filter((c) => c.u.includes('/v1/refunds') && c.method === 'POST');
+
+test('2026-12-19: a paid gift that cannot be delivered after the checks is given back in full, once, instead of the event failing', async () => {
+  const env = shop();
+  order19(env, 'ord_g', 'gift', { beneficiary: 'u_friend' });
+  // the recipient's account is closed between the checkout checks and the delivery
+  const prepare = env.DB.prepare;
+  env.DB.prepare = (q) => { if (q.includes('AS recipient_status')) env.DB.sql.exec("UPDATE users SET status = 'suspended' WHERE id = 'u_friend'"); return prepare(q); };
+  const s = checkout19('cs_g', 'pi_g', { kind: 'gift', user_id: 'u_buyer', recipient_id: 'u_friend', project_id: 'g1', order_id: 'ord_g' });
+  await stripe19(async (calls) => {
+    assert.equal(await O.applySession(env, s, false), 'unavailable_refunded');
+    assert.equal(await O.applySession(env, s, false), 'unavailable_refunded', 'a replay answers the same');
+    assert.equal(refundCalls(calls).length, 1, 'refunded once');
+    assert.equal(refundCalls(calls)[0].key, 'blocked:cs_g:0');
+  });
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM purchases').get().n, 0, 'nothing delivered');
+  assert.equal(env.DB.sql.prepare("SELECT status FROM orders WHERE id = 'ord_g'").get().status, 'blocked_seller');
+  assert.equal(env.DB.sql.prepare("SELECT status FROM payments WHERE kind = 'give_back' AND provider_ref = 'cs_g'").get().status, 'refunded', 'the give-back is recorded and settled');
+});
+
+test('2026-12-19: a prohibited billing place is refunded when the order expired or its row is missing', async () => {
+  const env = shop();
+  order19(env, 'ord_x', 'game', { status: 'expired' });
+  await stripe19(async (calls) => {
+    assert.equal(await O.applySession(env, checkout19('cs_x', 'pi_x', { kind: 'game', user_id: 'u_buyer', project_id: 'g1', order_id: 'ord_x' }, 'IR'), false), 'blocked_refunded');
+    assert.equal(await O.applySession(env, checkout19('cs_m', 'pi_m', { kind: 'game', user_id: 'u_buyer', project_id: 'g1', order_id: 'ord_missing' }, 'IR'), false), 'blocked_refunded');
+    assert.equal(await O.applySession(env, checkout19('cs_n', 'pi_n', { kind: 'game', user_id: 'u_buyer', project_id: 'g1' }, 'IR'), false), 'blocked_refunded');
+    assert.equal(refundCalls(calls).length, 3);
+  });
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM purchases').get().n, 0);
+  assert.equal(env.DB.sql.prepare("SELECT status FROM orders WHERE id = 'ord_x'").get().status, 'blocked');
+});
+
+test('2026-12-19: a barred seller is refunded without an order row, and the decision holds on a replay after the bar is lifted', async () => {
+  const env = shop();
+  env.DB.sql.exec("INSERT INTO risk_cases (creator_id, level, level_since, finding_level, updated_at) VALUES ('u_maker', 4, 0, 4, 0)");
+  const s = checkout19('cs_b', 'pi_b', { kind: 'game', user_id: 'u_buyer', project_id: 'g1' });
+  await stripe19(async (calls) => {
+    assert.equal(await O.applySession(env, s, false), 'unavailable_refunded');
+    env.DB.sql.exec('DELETE FROM risk_cases');
+    assert.equal(await O.applySession(env, s, false), 'unavailable_refunded', 'remembered for the checkout');
+    assert.equal(refundCalls(calls).length, 1);
+  });
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM purchases').get().n, 0);
+  // an ordinary checkout without an order still becomes a sale, and a recorded sale is never undone by a later bar
+  const ok = checkout19('cs_ok', 'pi_ok', { kind: 'game', user_id: 'u_friend', project_id: 'g1' });
+  assert.equal(await O.applySession(env, ok, false), 'game');
+  env.DB.sql.exec("INSERT INTO risk_cases (creator_id, level, level_since, finding_level, updated_at) VALUES ('u_maker', 4, 0, 4, 0)");
+  assert.equal(await O.applySession(env, ok, false), 'game');
+  assert.equal(env.DB.sql.prepare("SELECT status FROM purchases WHERE provider_ref = 'cs_ok'").get().status, 'paid');
+});
+
+test('2026-12-19: a fraud refund with no answer keeps the mark and may be sent again with the same key; a recorded one is not', async () => {
+  const env = shop();
+  await E.recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_f', paymentIntent: 'pi_f' });
+  const id = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_f'").get().id;
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => { throw new TypeError('timed out'); };
+  try { await assert.rejects(RA19.refundAsFraud(env, { item: 'game', id }, 'u_adm'), (e) => e.code === 'stripe_unknown'); }
+  finally { globalThis.fetch = real; }
+  assert.equal(env.DB.sql.prepare('SELECT fraud_refund FROM purchases WHERE id = ?').get(id).fraud_refund, 1, 'Stripe may have refunded: the mark stays');
+  await stripe19(async (calls) => {
+    assert.equal(await RA19.refundAsFraud(env, { item: 'game', id }, 'u_adm'), true, 'sent again');
+    assert.equal(refundCalls(calls)[0].key, `risk:fraud:${id}`);
+    assert.equal(await RA19.refundAsFraud(env, { item: 'game', id }, 'u_adm'), false, 'the refund is recorded: not sent a third time');
+    assert.equal(refundCalls(calls).length, 1);
+  });
+  assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(id).status, 'refunded');
+});
+
+test('2026-12-19: the inbox keeps each event\'s payment, and confirming a checkout reads back only that payment\'s waiting events', async () => {
+  const env = shop();
+  const ev = (id, pi, type = 'charge.dispute.created') => ({ id, type, created: Math.floor(Date.now() / 1000), data: { object: { id: 'dp_' + id, object: 'dispute', payment_intent: pi } } });
+  for (let i = 0; i < 12; i++) await O.inboxStripeEvent(env, ev('evt_other' + i, 'pi_other' + i));
+  await O.inboxStripeEvent(env, ev('evt_mine', 'pi_c'));
+  await O.inboxStripeEvent(env, { id: 'evt_efw', type: 'radar.early_fraud_warning.created', data: { object: { id: 'issfr_1', object: 'radar.early_fraud_warning', charge: { id: 'ch_1', payment_intent: 'pi_e' } } } });
+  assert.equal(env.DB.sql.prepare("SELECT payment_intent FROM stripe_events WHERE id = 'evt_mine'").get().payment_intent, 'pi_c');
+  assert.equal(env.DB.sql.prepare("SELECT payment_intent FROM stripe_events WHERE id = 'evt_efw'").get().payment_intent, 'pi_e', 'from an expanded charge');
+  order19(env, 'ord_c', 'game');
+  await stripe19(async (calls) => {
+    assert.equal(await O.applySession(env, checkout19('cs_c', 'pi_c', { kind: 'game', user_id: 'u_buyer', project_id: 'g1', order_id: 'ord_c' })), 'game');
+    assert.deepEqual(calls.filter((c) => c.u.includes('/v1/events/')).map((c) => c.u.split('/v1/events/')[1]), ['evt_mine'], 'one read, of this payment\'s own event');
+  }, (u) => (u.includes('/v1/events/evt_mine') ? Response.json(ev('evt_mine', 'pi_c')) : Response.json({})));
+});
