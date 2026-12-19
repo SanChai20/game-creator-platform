@@ -175,10 +175,12 @@ export function eligible(env: Env, p: PayoutProfile | null, o: { final?: boolean
  *  profile back to review and unbinds the recipient; a withdrawal already authorised keeps its recipient. */
 export type ProfileSettings = Partial<Pick<Settings, 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled'>>;
 export type ProfileFields = { legal_name: string; country: string; tax_form: TaxForm; currency: string };
-/** Legal-form words that only a company or other entity carries in its name (Inc, Ltd, LLC, GmbH, 有限公司 ...). The
- *  platform pays individuals only, so a legal name with one of them is refused when it is entered, not first at the
- *  identity check. Kept to unambiguous forms so that real personal names never trip it. */
-const COMPANY_WORDS = /(?:^|[\s,.(&])(?:inc|incorporated|ltd|limited|llc|l\.l\.c|llp|plc|gmbh|corp|corporation|company|pty|pte|sarl|s\.a\.r\.l|srl|s\.r\.l|holdings?|enterprises?|studios?|foundation)\.?(?=$|[\s,.)&])/i;
+/** Abbreviated legal forms that only a company or other entity carries in its name (Inc, Ltd, LLC, GmbH, PLC,
+ *  有限公司 ...). The platform pays individuals only, so a legal name with one of them is refused when it is entered,
+ *  not first at the identity check. Whole words that are also real surnames or given names (Holding, Corp, Company,
+ *  Studio, Foundation, Limited, Pty ...) are deliberately left out: the identity check's name match is the real gate,
+ *  and refusing a real person's name here would leave them unable to be paid (review 2026-12-19 A6). */
+const COMPANY_WORDS = /(?:^|[\s,.(&])(?:inc|ltd|llc|l\.l\.c|llp|plc|gmbh|sarl|s\.a\.r\.l|srl|s\.r\.l)\.?(?=$|[\s,.)&])/i;
 const COMPANY_CJK = /有限公司|有限責任|股份|公司|工作室|株式会社|合同会社|有限会社|주식회사|유한회사/;
 export const looksLikeCompany = (name: string) => COMPANY_WORDS.test(name.normalize('NFKC')) || COMPANY_CJK.test(name);
 /** The payee details checked and tidied, as setProfile saves them; the creator's own declarations are not part of it. A
@@ -279,11 +281,24 @@ export async function seedFixtureCreator(env: Env, adminId: string, userId: stri
 
 /** Phase 2: an admin records the outcome of a creator's tax review (or marks a payee ineligible). Identity approval
  *  comes only from a passed live identity check for the current payee, never by hand. */
+/** The payee an admin's review was opened for (legal name, country, tax form). A review decision or a tax form record is
+ *  written only while the creator's payout details still name that payee (review 2026-12-19 A3: a payee changed while the
+ *  admin was looking got the earlier payee's tax form and tax approval). */
+export type SeenPayee = { legal_name: string; country: string; tax_form: string };
+const PAYEE_CHANGED = "Reload this creator's payout details and review them again.";
+export function seenPayee(v: unknown): SeenPayee | null {
+  const o = v && typeof v === 'object' ? v as Record<string, unknown> : null;
+  if (!o || typeof o.legal_name !== 'string' || typeof o.country !== 'string' || typeof o.tax_form !== 'string') return null;
+  return { legal_name: o.legal_name, country: o.country, tax_form: o.tax_form };
+}
+const samePayee = (a: { legal_name: string | null; country: string | null; tax_form: string | null }, b: SeenPayee) => a.legal_name === b.legal_name && a.country === b.country && a.tax_form === b.tax_form;
+
 export async function reviewProfile(
   env: Env,
   adminId: string,
   userId: string,
   r: { identity?: 'approved' | 'rejected' | 'pending'; tax: 'approved' | 'rejected' | 'pending'; note?: string },
+  seen?: SeenPayee | null,
 ): Promise<void> {
   const ok = ['approved', 'rejected', 'pending'];
   if (!ok.includes(r.tax) || (r.identity !== undefined && !ok.includes(r.identity))) throw bad('identity and tax are approved, rejected or pending.');
@@ -294,6 +309,7 @@ export async function reviewProfile(
     tax_signed_at: number | null; identity_status: string; tier2_status: string; eligibility_source: string | null;
   }>();
   if (!cur) throw new AppError(404, 'This creator has no payout details.', 'not_found');
+  if (seen && !samePayee(cur, seen)) throw new AppError(409, PAYEE_CHANGED, 'payee_changed');
   if (r.tax === 'approved') {
     if (!cur.tax_form_ref) throw new AppError(409, 'Record the tax form reference before approving the tax review.', 'tax_form_required');
     // a W-8 is approved only with the date it was signed on record: that date is what makes it expire (daily payment check)
@@ -312,8 +328,11 @@ export async function reviewProfile(
   // without stopping sales; rejecting only identity likewise holds payouts/binding without stopping sales.
   const decision = identityPassed && r.tax === 'approved' ? 'approved' : r.tax === 'rejected' ? 'rejected' : 'pending';
   const nextTier2 = r.identity === 'rejected' ? 'rejected' : cur.tier2_status;
-  await env.DB.prepare("UPDATE payout_profiles SET identity_status = ?1, tier2_status = ?2, tax_status = ?3, eligibility = ?4, eligibility_source = 'review', reviewed_by = ?5, reviewed_at = ?6, updated_at = ?6 WHERE user_id = ?7")
-    .bind(nextIdentity, nextTier2, r.tax, decision, adminId, now(), userId).run();
+  // written only onto the payee that was read (and checked) above: a change in between makes the write miss
+  const upd = await env.DB.prepare(`UPDATE payout_profiles SET identity_status = ?1, tier2_status = ?2, tax_status = ?3, eligibility = ?4, eligibility_source = 'review', reviewed_by = ?5, reviewed_at = ?6, updated_at = ?6
+      WHERE user_id = ?7 AND legal_name IS ?8 AND country IS ?9 AND tax_form IS ?10 AND tax_form_ref IS ?11 AND tax_signed_at IS ?12`)
+    .bind(nextIdentity, nextTier2, r.tax, decision, adminId, now(), userId, cur.legal_name, cur.country, cur.tax_form, cur.tax_form_ref, cur.tax_signed_at).run();
+  if (!upd.meta.changes) throw new AppError(409, PAYEE_CHANGED, 'payee_changed');
   console.log(JSON.stringify({ event: 'payout_profile_review', user: userId, by: adminId, identity: nextIdentity, tax: r.tax, eligibility: decision, ...(r.note ? { note: String(r.note).slice(0, 300) } : {}) }));
 }
 
@@ -913,8 +932,15 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
   if (await env.DB.prepare(`SELECT 1 FROM payouts WHERE user_id = ? AND status IN ${OPEN}`).bind(userId).first())
     throw new AppError(409, 'A withdrawal is already in progress. You can ask for the next one when it has been sent.', 'payout_open');
   const bal = await withdrawable(env, s, userId, t, payoutKind);
-  if (bal.available < min) throw new AppError(409, `You can withdraw once at least ${gbp(min)} is available.`, 'payout_below_minimum', gbp(min));
-  if (amount < min || amount > bal.available) throw new AppError(400, `Withdraw from ${gbp(min)} to ${gbp(bal.available)}.`, 'payout_amount', `${gbp(min)}..${gbp(bal.available)}`);
+  // What is left of a cash prize below the prize floor (after an earlier part withdrawal) is withdrawn whole, in one go:
+  // the floor itself is unchanged, it only no longer freezes the last of a prize (review 2026-12-19 A4: £50 left of a
+  // £200 prize could never be withdrawn).
+  if (payoutKind === 'prize' && !opts.final && bal.available > 0 && bal.available < min) {
+    if (amount !== bal.available) throw new AppError(400, `Withdraw from ${gbp(bal.available)} to ${gbp(bal.available)}.`, 'payout_amount', `${gbp(bal.available)}..${gbp(bal.available)}`);
+  } else {
+    if (bal.available < min) throw new AppError(409, `You can withdraw once at least ${gbp(min)} is available.`, 'payout_below_minimum', gbp(min));
+    if (amount < min || amount > bal.available) throw new AppError(400, `Withdraw from ${gbp(min)} to ${gbp(bal.available)}.`, 'payout_amount', `${gbp(min)}..${gbp(bal.available)}`);
+  }
   const withholding = withholdingFor(prof!, amount, s, payoutKind), net = amount - withholding;
   if (net <= 0) throw new AppError(400, 'The net payout amount must be above zero.', 'payout_amount');
   const q = await quoteFor(api, net, targetCur, prof!.wise_recipient_id);
@@ -1414,39 +1440,47 @@ function withholdingChanged(prof: PayoutProfile, p: PayoutRow, s: Partial<Pick<S
 /**
  * Checks whether an unfunded Wise transfer would deliver less than the creator authorised. On an unfunded sourceAmount
  * quote, Wise's POST /v1/transfers provisionally computes targetValue using BANK_TRANSFER's higher fee until BALANCE
- * payment funds it; reading the quote's BALANCE paymentOption via getQuote checks Wise's live delivery amount.
- * Also refuses EXPIRED/CANCELLED quotes and, for a cross-currency quote, any rate Wise does not guarantee: rateType
- * FLOATING ("indicates if the rate is guaranteed", docs.wise.com authenticated quote) or a FIXED rate whose
- * rateExpirationTime has passed ("otherwise the rate will float"). With a floating rate Wise converts at processing, so
- * the amount read now does not bound what the creator receives, and the min_receipt they authorised (risk review v1,
- * P0-07) could not be kept. Nothing at Wise can be re-quoted for a transfer that already exists, so it ends as below
- * authorised (cancelled at Wise, the amount returned) and the creator asks again.
+ * payment funds it; reading the quote's BALANCE paymentOption via getQuote checks Wise's live delivery amount (Wise
+ * sandbox verified: Wise live-reprices GET /v3/profiles/{id}/quotes/{id} both for natively-FLOATING corridors like TRY
+ * and for FIXED quotes that degraded to FLOATING after rateExpirationTime).
+  *
+ * Answers 'below' when the transfer would deliver less than was authorised: it is cancelled at Wise and the withdrawal
+ * ends. Answers 'expired' when it still delivers the authorised amount but its quote can no longer be relied on
+ * (EXPIRED/CANCELLED, a cross-currency FIXED rate past rateExpirationTime, or a natively-FLOATING corridor quote more
+ * than 12h past its expiry; owner, #657): it is not funded, and a withdrawal that was only waiting (for the platform's
+ * cash, a check) is quoted again and goes on (review 2026-12-19 A2) instead of ending as "below authorised".
  * 'unreadable': Wise answered the quote read with an error. Not evidence of anything: the transfer stays unfunded and the
  * read is repeated on the next run (never a cancel on tr.targetValue, which Wise prices on BANK_TRANSFER, eb6efe21).
  * Falls back to tr.targetValue only when getQuote is absent (mockWise) or the payout has no quote id.
  */
-async function transferBelowAuthorized(api: WiseApi, p: PayoutRow, tr: WiseTransfer): Promise<boolean | 'unreadable'> {
+async function transferBelowAuthorized(api: WiseApi, p: PayoutRow, tr: WiseTransfer): Promise<'below' | 'expired' | 'unreadable' | false> {
   const min = p.min_receipt || 0;
   if (min <= 0) return false;
   if (api.getQuote && p.quote_id) {
     const q = await api.getQuote(p.quote_id).catch((err) => { if (err instanceof WiseUnknown) throw err; console.warn('payout quote read failed', p.id, (err as Error)?.message); return null; });
     if (!q) return 'unreadable';
-    if (q.targetAmount < min) return true;
+    if (q.targetAmount < min) return 'below';
     const st = q.status ? q.status.toUpperCase() : '';
-    if (st === 'EXPIRED' || st === 'CANCELLED') return true;
+    if (st === 'EXPIRED' || st === 'CANCELLED') return 'expired';
     const cross = String(q.sourceCurrency || CURRENCY).toUpperCase() !== String(q.targetCurrency || p.target_currency || CURRENCY).toUpperCase();
     if (cross) {
       const rt = q.rateType ? q.rateType.toUpperCase() : '';
-      // A natively-FLOATING corridor (TRY in the sandbox) is funded while Wise's live BALANCE read still delivers the
-      // authorised amount and the quote is under 12h past its expiry (owner, #657). Whether to refuse such corridors
-      // outright (no guaranteed rate) is an open owner decision; a FIXED rate past its guarantee is never funded.
-      if (rt !== 'FLOATING' && q.rateExpiresAt != null && Number.isFinite(q.rateExpiresAt) && q.rateExpiresAt <= now()) return true;
+      if (rt !== 'FLOATING' && q.rateExpiresAt != null && Number.isFinite(q.rateExpiresAt) && q.rateExpiresAt <= now()) return 'expired';
       const ref = p.quote_expires_at || p.authorized_at || 0;
-      if (rt === 'FLOATING' && ref > 0 && now() > ref + 12 * 3600000) return true;
+      if (rt === 'FLOATING' && ref > 0 && now() > ref + 12 * 3600000) return 'expired';
     }
     return false;
   }
-  return tr.targetValue != null && tr.targetValue < min;
+  return tr.targetValue != null && tr.targetValue < min ? 'below' : false;
+}
+
+/** An unfunded transfer whose quote expired, cancelled at Wise (confirmed): the withdrawal keeps its reservation and goes
+ *  back to 'authorized' with a fresh customerTransactionId and no quote, so the next run quotes it again under the usual
+ *  rule (a new quote below what the creator authorised waits for them in 'reauth') and creates a new transfer. */
+async function requote(env: Env, p: PayoutRow): Promise<string> {
+  const r = await env.DB.prepare(`UPDATE payouts SET status = 'authorized', wise_transfer_id = NULL, wise_status = NULL, customer_transaction_id = ?1, quote_expires_at = 0, hold_reason = NULL, action_due_at = NULL, updated_at = ?2
+      WHERE id = ?3 AND status IN ('funding', 'unknown', 'held') AND wise_transfer_id = ?4 AND funded_at IS NULL`).bind(crypto.randomUUID(), now(), p.id, p.wise_transfer_id).run();
+  return r.meta.changes ? 'requoted' : 'raced';
 }
 /** The quote of an unfunded transfer could not be read: it stays unfunded, the admins are told once, and the next run
  *  reads it again (a transfer Wise leaves unfunded is cancelled by Wise after 14 days, which the follow-up returns). */
@@ -1459,6 +1493,7 @@ async function quoteUnreadable(env: Env, p: PayoutRow): Promise<string> {
 
 const TAX_CHANGED_NOTE = 'Stopped before sending: your tax details changed, so the amount withheld is different. Ask for a new withdrawal.';
 const BELOW_AUTHORIZED_NOTE = 'Stopped before sending: the amount you would receive fell below the amount you authorised. Ask for a new withdrawal.';
+const QUOTE_EXPIRED_NOTE = 'Stopped before sending: the exchange rate quoted for this withdrawal expired before it could be sent. Ask for a new withdrawal.';
 
 async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo: boolean): Promise<string> {
   // Something already happened (or may have happened) at Wise: look it up before anything else is decided. A payout in
@@ -1625,14 +1660,16 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   if (!(await saveTransfer(env, p.id, tr))) return 'raced';
   // What Wise's transfer delivers, not the quote (risk review v1, P0-07: EUR 117 authorised, the transfer said 112, and
   // its first funding went ahead): below what the creator authorised, it is cancelled at Wise and the amount returned.
-  let isBelow: boolean | 'unreadable' = false;
+  let isBelow: 'below' | 'expired' | 'unreadable' | false = false;
   try { isBelow = await transferBelowAuthorized(api, p, tr); }
   catch (err) { if (err instanceof WiseUnknown) return 'unknown'; throw err; }
   if (isBelow === 'unreadable') return quoteUnreadable(env, { ...p, wise_transfer_id: tr.id, status: 'funding' });
   if (isBelow) {
     const c = await api.cancelTransfer(tr.id).catch((err) => { if (err instanceof WiseUnknown) return null; throw err; });
-    if (c?.status === WISE_CANCELLED) return (await restore(env, { ...p, wise_transfer_id: tr.id }, 'canceled', BELOW_AUTHORIZED_NOTE)) ? 'below_authorized' : 'raced';
-    await setStatus(env, p.id, ['funding'], { status: 'funding', hold_reason: 'prefund:below_authorized' });
+    // a quote reported expired on a transfer made a moment ago is not quoted again here (that could repeat every run):
+    // it ends, with a note that says why (review 2026-12-19 A2)
+    if (c?.status === WISE_CANCELLED) return (await restore(env, { ...p, wise_transfer_id: tr.id }, 'canceled', isBelow === 'expired' ? QUOTE_EXPIRED_NOTE : BELOW_AUTHORIZED_NOTE)) ? (isBelow === 'expired' ? 'quote_expired' : 'below_authorized') : 'raced';
+    await setStatus(env, p.id, ['funding'], { status: 'funding', hold_reason: isBelow === 'expired' ? 'prefund:quote_expired' : 'prefund:below_authorized' });
     return 'cancel_pending';
   }
   return fund(env, api, { ...p, wise_transfer_id: tr.id, status: 'funding', source_debit_pence: debit }, s);
@@ -1683,7 +1720,9 @@ async function fund(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): Promi
   if (r.status === 'CREATED') {
     // A payment exists and Wise is processing it: not a refusal (2026-12-12 review, W2). It stays in funding, is never
     // funded again and never given back; the transfer's own state (followed by the next run or a webhook) decides.
-    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `fund_created:${now()}` });
+    // A deadline left by an earlier reason (a creator step before funding) ends here: a payment is in progress, and
+    // the transfer is never cancelled under the old deadline (review 2026-12-19 A7)
+    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `fund_created:${now()}`, action_due_at: null });
     return 'fund_created';
   }
   if (r.status !== 'COMPLETED') {
@@ -1789,7 +1828,9 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     // the creator has since completed (or one that became another reason) does not cancel it under the old deadline.
     if (p.action_due_at && p.action_due_at < now()) {
       const was = heldReason(p), key = reasonKey(was);
-      const still = CASH_REASONS.has(key) ? false : String(was || '').startsWith('prefund:') && key !== 'below_authorized' ? (await fundBlock(env, s, p)) === key : true;
+      // a funding Wise accepted (CREATED) or whose answer was lost may be a payment in progress: never cancelled under
+      // a deadline it inherited (review 2026-12-19 A7)
+      const still = CASH_REASONS.has(key) || key === 'fund_created' || key === 'fund_unknown' ? false : String(was || '').startsWith('prefund:') && key !== 'below_authorized' ? (await fundBlock(env, s, p)) === key : true;
       if (still) {
         const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown) return null; throw err; });
         if (c?.status === WISE_CANCELLED) { await restore(env, p, 'canceled', 'Cancelled: the required step was not completed in time'); return 'action_expired'; }
@@ -1800,7 +1841,7 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     }
     // Wise refused the funding but the transfer still waits: kept as it is for the next run (never funded twice in a
     // row, never given back); a security step or a lack of cash shows as the hold reason
-    if (o.noFund) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: o.noFund }); return 'fund_refused'; }
+    if (o.noFund) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: o.noFund, action_due_at: null }); return 'fund_refused'; }
     // A funding Wise answered CREATED is being processed: not funded again while it settles. After a day without a change
     // the call is repeated, which Wise answers with payment.exists if that payment still stands (never a second debit).
     const created = /^fund_created:(\d+)$/.exec(String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || ''));
@@ -1818,12 +1859,21 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     // What Wise's own transfer would deliver now, not the quote stored here (external review 2026-12-13): a transfer
     // that waited for cash past its rate guarantee can deliver less (EUR 117 authorised, 112 at Wise) and is never funded
     // below what the creator authorised.
-    let isBelow: boolean | 'unreadable' = false;
+    let isBelow: 'below' | 'expired' | 'unreadable' | false = false;
     try { isBelow = await transferBelowAuthorized(api, p, tr); }
     catch (err) { if (err instanceof WiseUnknown) return 'unknown'; throw err; }
     if (isBelow === 'unreadable') return quoteUnreadable(env, p);
-    const below = isBelow ? 'below_authorized' : null;
+    const below = isBelow === 'below' ? 'below_authorized' : null;
     const block = below || await fundBlock(env, s, p);
+    // A quote that expired while the transfer waited (for the platform's cash, a check): the transfer is not funded on
+    // it, but the withdrawal is not ended either. Once Wise confirms the cancel it is quoted again and goes on (review
+    // 2026-12-19 A2); any other block keeps its own handling below.
+    if (!block && isBelow === 'expired') {
+      const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown || (err as AppError)?.code === 'wise_error') return null; throw err; });
+      if (c?.status === WISE_CANCELLED) return requote(env, p);
+      await setStatus(env, p.id, ['funding', 'unknown', 'held'], { status: 'funding', hold_reason: 'prefund:quote_expired' });
+      return 'cancel_pending';
+    }
     if (block) {
       // Earnings that no longer cover it (a refund, a dispute, an adjustment): stopped like step() stops one with no
       // transfer yet. The unfunded transfer is cancelled at Wise and the reservation returned once Wise confirms; until
@@ -1953,9 +2003,11 @@ export async function adjustEarnings(env: Env, adminId: string, userId: string, 
  *   claim summary and TIN-match result
  * - first_payout: the sales behind the creator's first withdrawal (or the first to a fallback recipient) were reviewed
  */
-export async function recordChecks(env: Env, adminId: string, userId: string, b: Record<string, any>, api?: WiseApi): Promise<PayoutProfile> {
+export async function recordChecks(env: Env, adminId: string, userId: string, b: Record<string, any>, api?: WiseApi, seen?: SeenPayee | null): Promise<PayoutProfile> {
   const p = await profileOf(env, userId);
   if (!p) throw new AppError(404, 'This creator has no payout details.', 'not_found');
+  const taxed = !!(b.tax && typeof b.tax === 'object');
+  if (taxed && seen && !samePayee(p, seen)) throw new AppError(409, PAYEE_CHANGED, 'payee_changed');
   const t = now(), set: string[] = [], args: unknown[] = [];
   const put = (col: string, v: unknown) => { set.push(`${col} = ?`); args.push(v); };
   const noteText = String(b.note || '').trim().slice(0, 200);
@@ -2026,10 +2078,15 @@ export async function recordChecks(env: Env, adminId: string, userId: string, b:
   // The same goes for a fallback document review (R09 re-review): reviewed (and accepted at Wise) for account A, it is
   // never recorded on account B linked while the admin was looking.
   const decided = b.recipient === 'approve' || b.recipient === 'reject', docs = b.fallback_doc === true;
+  // a tax form record applies only to the payee it was recorded for: if the creator changed their legal name, country
+  // or tax form meanwhile, nothing is recorded and the admin looks again (review 2026-12-19 A3)
   const [upd] = await env.DB.batch([
-    env.DB.prepare(`UPDATE payout_profiles SET ${set.join(', ')}, updated_at = ? WHERE user_id = ?${decided ? " AND wise_recipient_id IS ? AND verification_status = 'review'" : docs ? ' AND wise_recipient_id IS ?' : ''}`).bind(...args, t, userId, ...(decided || docs ? [p.wise_recipient_id] : [])),
+    env.DB.prepare(`UPDATE payout_profiles SET ${set.join(', ')}, updated_at = ? WHERE user_id = ?${decided ? " AND wise_recipient_id IS ? AND verification_status = 'review'" : docs ? ' AND wise_recipient_id IS ?' : ''}${taxed ? ' AND legal_name IS ? AND country IS ? AND tax_form IS ?' : ''}`)
+      .bind(...args, t, userId, ...(decided || docs ? [p.wise_recipient_id] : []), ...(taxed ? [p.legal_name, p.country, p.tax_form] : [])),
     ...(set.some((x) => x.startsWith('verification_status')) && p.wise_recipient_id ? [env.DB.prepare('UPDATE payout_recipients SET verification_status = (SELECT verification_status FROM payout_profiles WHERE user_id = ?1) WHERE id = ?2 AND user_id = ?1 AND EXISTS (SELECT 1 FROM payout_profiles WHERE user_id = ?1 AND wise_recipient_id = ?2 AND updated_at = ?3)').bind(userId, p.wise_recipient_id, t)] : []),
   ]);
+  if (taxed && !upd.meta.changes && !(await env.DB.prepare('SELECT 1 FROM payout_profiles WHERE user_id = ? AND legal_name IS ? AND country IS ? AND tax_form IS ?').bind(userId, p.legal_name, p.country, p.tax_form).first()))
+    throw new AppError(409, PAYEE_CHANGED, 'payee_changed');
   if ((decided || docs) && !upd.meta.changes) throw new AppError(409, 'This payout account is not waiting for review.', 'payout_state');
   if (decided) {
     const syncNote = noteText || (b.recipient === 'approve' ? 'Recipient name approved in Payouts' : 'Recipient blocked in Payouts; creator must link a matching account');

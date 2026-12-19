@@ -42,6 +42,9 @@ export interface Allocation {
   totals: { earned: number; paid: number; now: number; reserve: number; clearing: number; held: number; offset: number };
   /** what a final withdrawal can be asked for now: 0 while a hold applies */
   payable_now: number;
+  /** payable_now split by withdrawal pool: sales earnings and contest cash prizes are paid as two separate final
+   *  withdrawals, sales earnings first (owner's decision, 2026-12-19; review 2026-12-19 A1) */
+  payable_parts: { royalty: number; prize: number };
   /** an identity, tax, legal or risk reason every part payable now waits for */
   hold: string | null;
   next_due: number | null;
@@ -160,10 +163,18 @@ export async function allocation(env: Env, s: Settings, userId: string, recipien
   const sum = (k: 'earned' | 'paid' | 'now' | 'reserve' | 'clearing' | 'held') => sales.reduce((n, a) => n + a[k], 0);
   const dues = sales.flatMap((a) => [a.reserve ? a.reserve_due : null, a.clearing ? a.clearing_due : null]).filter((x): x is number => !!x && x > at);
   const payable = hold ? 0 : Math.min(sum('now'), w.available);
+  // each pool is paid by its own final withdrawal (its own withholding and transfer purpose), so the total is split by
+  // what each pool can be withdrawn for; sales earnings come first
+  const parts = { royalty: 0, prize: 0 };
+  if (payable > 0) {
+    const [wr, wp] = await Promise.all([withdrawable(env, s, userId, at, 'royalty'), withdrawable(env, s, userId, at, 'prize')]);
+    parts.royalty = Math.max(0, Math.min(payable, wr.available));
+    parts.prize = Math.max(0, Math.min(payable - parts.royalty, wp.available));
+  }
   return {
     sales: sales.filter((a) => a.earned > 0).reverse(),
     totals: { earned: sum('earned'), paid: sum('paid'), now: sum('now'), reserve: sum('reserve'), clearing: sum('clearing'), held: sum('held'), offset: Math.max(0, out) },
-    payable_now: payable, hold, next_due: dues.length ? Math.min(...dues) : null,
+    payable_now: payable, payable_parts: parts, hold, next_due: dues.length ? Math.min(...dues) : null,
   };
 }
 
@@ -250,28 +261,17 @@ export async function linkView(env: Env, tok: string) {
   return { account: row.recipient_summary, until: row.link_expires_at, allocation: await allocation(env, s, row.user_id, row.recipient_id, now(), true), quote: quote ? disclosure(quote) : null, in_progress: busy };
 }
 
-/** The creator asks for what is payable now, to the locked account only. */
+/** The creator asks for what is payable now, to the locked account only: the sales earnings part first, then the
+ *  contest prize part as its own final withdrawal (a final withdrawal has no minimum, so the prize floor does not apply). */
 export async function linkQuote(env: Env, tok: string, api: WiseApi = wise(env)) {
   const row = await byLink(env, tok), s = await getSettings(env);
   const prof = await profileOf(env, row.user_id);
   if (prof?.wise_recipient_id !== row.recipient_id) throw new AppError(409, 'Your payout account changed after the settlement started. Contact support.', 'recipient_changed');
   const a = await allocation(env, s, row.user_id, row.recipient_id);
   if (a.hold || a.payable_now <= 0) throw new AppError(409, 'Nothing can be paid right now.', 'payout_amount');
-  // Sales earnings and contest prizes are paid as separate withdrawals (src/payouts.ts pools), one at a time like any
-  // withdrawal: sales first, then prizes. The daily round sends a new link for the next part once one has been sent.
-  const pool = await finalPool(env, s, row.user_id);
-  if (!pool) throw new AppError(409, 'Nothing can be paid right now.', 'payout_amount');
-  return requestPayout(env, s, row.user_id, Math.min(a.payable_now, pool.available), api, { final: true, payoutKind: pool.kind });
-}
-
-/** The pool the next final withdrawal comes from (sales earnings first, then contest prizes) and what it can pay now. */
-async function finalPool(env: Env, s: Settings, userId: string, at = now()): Promise<{ kind: PayoutKind; available: number } | null> {
-  for (const kind of ['royalty', 'prize'] as const) {
-    if (kind === 'prize' && !s.jam_cash_prizes_enabled) continue;
-    const w = await withdrawable(env, s, userId, at, kind);
-    if (w.available > 0) return { kind, available: w.available };
-  }
-  return null;
+  const kind = a.payable_parts.royalty > 0 ? 'royalty' : 'prize', amount = a.payable_parts[kind];
+  if (amount <= 0) throw new AppError(409, 'Nothing can be paid right now.', 'payout_amount');
+  return requestPayout(env, s, row.user_id, amount, api, { final: true, payoutKind: kind });
 }
 
 /** The creator authorises the payment they saw. The link is spent once it is authorised; the next part gets a new one. */
@@ -337,9 +337,17 @@ export async function settlementRounds(env: Env, s?: Settings, at = now()): Prom
     // the link, and a creator who can no longer sign in has no other way to confirm, so a new link goes out at once
     const reauth = await env.DB.prepare("SELECT 1 FROM payouts WHERE user_id = ? AND final = 1 AND status = 'reauth' AND requested_at >= ?").bind(row.user_id, row.created_at).first();
     if (reauth && !(row.link_hash && (row.link_expires_at || 0) > at)) { if (await sendLink(env, row, false)) out.links++; continue; }
-    if (open || (row.link_hash && (row.link_expires_at || 0) > at) || (row.link_sent_at || 0) > at - LINK_DAYS * DAY) continue;
+    if (open || (row.link_hash && (row.link_expires_at || 0) > at)) continue;
+    // the weekly limit on links does not hold back the second payment of a settlement that pays sales earnings and
+    // contest prizes separately: once one pool's payment went out on the last link, the other pool's gets a link at once
+    const last = (row.link_sent_at || 0) > at - LINK_DAYS * DAY
+      ? await env.DB.prepare("SELECT COALESCE(payout_kind, 'royalty') AS kind FROM payouts WHERE user_id = ? AND final = 1 AND authorized_at >= ? AND status NOT IN ('canceled', 'failed', 'returned') ORDER BY authorized_at DESC LIMIT 1")
+        .bind(row.user_id, row.link_sent_at || 0).first<{ kind: string }>()
+      : null;
+    if ((row.link_sent_at || 0) > at - LINK_DAYS * DAY && !last) continue;
     const a = await allocation(env, st, row.user_id, row.recipient_id, at);
-    if (!a.hold && a.payable_now > 0 && await finalPool(env, st, row.user_id, at) && await sendLink(env, row, false)) out.links++;
+    const other = last ? (last.kind === 'prize' ? a.payable_parts.royalty : a.payable_parts.prize) : a.payable_now;
+    if (!a.hold && a.payable_now > 0 && other > 0 && await sendLink(env, row, false)) out.links++;
   }
   return out;
 }

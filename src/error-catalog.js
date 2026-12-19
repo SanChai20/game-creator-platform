@@ -642,6 +642,7 @@ export const ERRORS = {
   "identity.review_note_required": "Add a short note explaining your identity review decision.",
   "payouts.tax_form_ref_required": "Record the tax form reference before approving the tax review.",
   "payouts.identity_check_required": "Identity can only be approved by a passed identity check.",
+  "payouts.payee_changed": "Reload this creator's payout details and review them again.",
   "admin.choose_what_was_wrong": "Choose what was wrong: one of the violation categories.",
   "admin.give_the_reason_shown": "Give the reason shown to its creator.",
   "admin.only_a_live_or_offline": "Only a live or offline game can be taken down for a fixable problem.",
