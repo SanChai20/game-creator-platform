@@ -932,8 +932,15 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
   if (await env.DB.prepare(`SELECT 1 FROM payouts WHERE user_id = ? AND status IN ${OPEN}`).bind(userId).first())
     throw new AppError(409, 'A withdrawal is already in progress. You can ask for the next one when it has been sent.', 'payout_open');
   const bal = await withdrawable(env, s, userId, t, payoutKind);
-  if (bal.available < min) throw new AppError(409, `You can withdraw once at least ${gbp(min)} is available.`, 'payout_below_minimum', gbp(min));
-  if (amount < min || amount > bal.available) throw new AppError(400, `Withdraw from ${gbp(min)} to ${gbp(bal.available)}.`, 'payout_amount', `${gbp(min)}..${gbp(bal.available)}`);
+  // What is left of a cash prize below the prize floor (after an earlier part withdrawal) is withdrawn whole, in one go:
+  // the floor itself is unchanged, it only no longer freezes the last of a prize (review 2026-12-19 A4: £50 left of a
+  // £200 prize could never be withdrawn).
+  if (payoutKind === 'prize' && !opts.final && bal.available > 0 && bal.available < min) {
+    if (amount !== bal.available) throw new AppError(400, `Withdraw from ${gbp(bal.available)} to ${gbp(bal.available)}.`, 'payout_amount', `${gbp(bal.available)}..${gbp(bal.available)}`);
+  } else {
+    if (bal.available < min) throw new AppError(409, `You can withdraw once at least ${gbp(min)} is available.`, 'payout_below_minimum', gbp(min));
+    if (amount < min || amount > bal.available) throw new AppError(400, `Withdraw from ${gbp(min)} to ${gbp(bal.available)}.`, 'payout_amount', `${gbp(min)}..${gbp(bal.available)}`);
+  }
   const withholding = withholdingFor(prof!, amount, s, payoutKind), net = amount - withholding;
   if (net <= 0) throw new AppError(400, 'The net payout amount must be above zero.', 'payout_amount');
   const q = await quoteFor(api, net, targetCur, prof!.wise_recipient_id);

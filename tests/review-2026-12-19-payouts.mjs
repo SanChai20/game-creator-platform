@@ -238,3 +238,24 @@ test('A3: the admin routes refuse a tax review or record that does not say which
   assert.match(ui, /\/review`, \{ body: \{ \.\.\.\(on \? .*payee: payeeOf\(f\) \}/);
   assert.match(ui, /\/checks`, \{ body: \{ \.\.\.body, payee: payeeOf\(chk\.f\) \} \}/);
 });
+
+// ---- A4: what is left of a cash prize below the prize floor can be withdrawn whole -------------------------------
+
+test('A4: £50 left of a £200 prize after a £150 withdrawal is withdrawn whole; a part of it is refused; the floor is unchanged', async () => {
+  const env = world(), wise = mockWise(true);
+  storeSettings(env);
+  await ready(env, wise, 12, SP);
+  await prize(env, 20000);
+  // the floor still holds for a part withdrawal of a prize above it
+  await assert.rejects(P.requestPayout(env, SP, 'u_maker', 10000, wise, { payoutKind: 'prize' }), code('payout_amount'));
+  const w = await P.requestPayout(env, SP, 'u_maker', 15000, wise, { payoutKind: 'prize' });
+  await P.authorizePayout(env, 'u_maker', w.id, wise, SP);
+  env.DB.sql.prepare("UPDATE payouts SET status = 'sent', sent_at = ? WHERE id = ?").run(Date.now(), w.id);
+  assert.equal((await P.withdrawable(env, SP, 'u_maker', Date.now(), 'prize')).available, 5000);
+  await assert.rejects(P.requestPayout(env, SP, 'u_maker', 3000, wise, { payoutKind: 'prize' }), code('payout_amount'));
+  const rest = await P.requestPayout(env, SP, 'u_maker', 5000, wise, { payoutKind: 'prize' });
+  assert.equal(rest.amount_pence, 5000);
+  assert.equal(rest.payout_kind, 'prize');
+  assert.equal((await P.authorizePayout(env, 'u_maker', rest.id, wise, SP)).authorized, true);
+  assert.equal(P.PRIZE_MIN_PENCE, 15000);
+});

@@ -1077,6 +1077,8 @@ function EarningsPanel({ data, onChanged }: { data: EarningsData; onChanged: () 
   const hasOpen = we?.has_open_payout ?? !!open;
   const canRoyalty = royaltyPool.withdrawable ?? royaltyPool.available ?? 0;
   const canPrize = prizePool.withdrawable ?? prizePool.available ?? 0;
+  // what is left of a prize below the prize floor is withdrawn whole (the server takes exactly that amount)
+  const prizeAskMin = canPrize > 0 && canPrize < prizeMin ? canPrize : prizeMin;
   const canAskRoyalty = canRequestWithdrawal({
     payoutsEnabled: !!data.payouts_enabled,
     eligible: ok,
@@ -1093,7 +1095,7 @@ function EarningsPanel({ data, onChanged }: { data: EarningsData; onChanged: () 
     hasOpenPayout: hasOpen,
     gateBlocked: !!data.prize_gate,
     withdrawablePence: canPrize,
-    minPence: prizeMin,
+    minPence: prizeAskMin,
   });
   const showBalances = !!data.payments || showPrizePool;
 
@@ -1219,7 +1221,7 @@ function EarningsPanel({ data, onChanged }: { data: EarningsData; onChanged: () 
       {dialog === 'profile' && <ProfileDialog profile={prof} onClose={() => setDialog('')} onSaved={onChanged} />}
       {dialog === 'recipient' && <RecipientDialog profile={prof} onClose={() => setDialog('')} onSaved={onChanged} />}
       {dialog === 'withdraw-royalty' && <WithdrawDialog payoutKind="royalty" available={canRoyalty} min={min} onClose={() => setDialog('')} onDone={onChanged} />}
-      {dialog === 'withdraw-prize' && <WithdrawDialog payoutKind="prize" available={canPrize} min={prizeMin} onClose={() => setDialog('')} onDone={onChanged} />}
+      {dialog === 'withdraw-prize' && <WithdrawDialog payoutKind="prize" available={canPrize} min={prizeAskMin} onClose={() => setDialog('')} onDone={onChanged} />}
     </section>
   );
 }
