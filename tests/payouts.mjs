@@ -975,3 +975,109 @@ test('creator license declaration: individual, a country and true answers are re
   assert.match(src, /recordDeclaration\(c\.env, u\.id, b\.plan, checkDeclaration\(s, b\.declaration\)\)/);
   assert.match(src, /declaration_id: declaration/);
 });
+
+// ---- re-verification 2026-12-19 ------------------------------------------------------------------------------------
+
+/** Money alerts raised while `fn` runs (moneyAlertMail logs each one with its subject). */
+async function alertsDuring(fn) {
+  const warn = console.warn, seen = [];
+  console.warn = (...a) => { if (a[0] === 'money alert') seen.push(String(a[1])); };
+  try { await fn(); } finally { console.warn = warn; }
+  return seen;
+}
+
+/** A creator with an authorised £102 withdrawal to a EUR account (a cross-currency quote). */
+async function authorisedEur(env, wise) {
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  env.DB.sql.exec("UPDATE payout_profiles SET currency = 'EUR'");
+  await P.bindRecipient(env, S, 'u_maker', { type: 'iban', details: { IBAN: 'DE89370400440532013000' } }, wise);
+  for (let i = 0; i < 12; i++) await sell(env);
+  clear(env);
+  const q = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise);
+  return q.id;
+}
+
+test('a cross-currency transfer on a FLOATING rate is never funded: the min receipt cannot be guaranteed', async () => {
+  const env = world(), wise = mockWise(true), id = await authorisedEur(env, wise), cash = wise.cash;
+  const api = Object.assign(Object.create(wise), {
+    // a fresh quote whose live amount still covers what was authorised, but on a rate Wise does not guarantee
+    async getQuote(qid) { return { ...wise.quotes.get(qid), status: 'ACCEPTED', rateType: 'FLOATING', rateExpiresAt: Date.now() + 3600000 }; },
+  });
+  const r = await P.runPayouts(env, S, api);
+  assert.equal(r.below_authorized, 1);
+  const p = payout(env, id);
+  assert.equal(p.status, 'canceled');
+  assert.equal(p.funded_at, null);
+  assert.equal(wise.cash, cash, 'nothing debited');
+  assert.equal(wise.transfers.get(p.wise_transfer_id).status, 'cancelled');
+  assert.equal((await P.balanceOf(env, 'u_maker')).available, 10200, 'the amount returns once');
+  balanced(env);
+});
+
+test('a quote Wise answers with an error is not a below-authorised cancel: the transfer waits unfunded and is funded once readable', async () => {
+  // step(): the provisional transfer amount (priced on bank transfer) is below the authorisation; the quote read fails
+  const env = world(), wise = mockWise(true), id = await authorisedEur(env, wise), cash = wise.cash;
+  let broken = true, reads = 0;
+  const api = Object.assign(Object.create(wise), {
+    async createTransfer(a) { const tr = await wise.createTransfer(a); return { ...tr, targetValue: tr.targetValue - 500 }; },
+    async getQuote(qid) {
+      reads++;
+      if (broken) throw Object.assign(new Error('quote not found'), { code: 'wise_error' });
+      return { ...wise.quotes.get(qid), status: 'ACCEPTED', rateType: 'FIXED', rateExpiresAt: Date.now() + 3600000 };
+    },
+  });
+  let r1;
+  const alerts = await alertsDuring(async () => { r1 = await P.runPayouts(env, S, api); });
+  assert.equal(r1.quote_unreadable, 1);
+  let p = payout(env, id);
+  assert.deepEqual([p.status, p.hold_reason, p.funded_at], ['funding', 'prefund:quote_unreadable', null]);
+  assert.equal(wise.transfers.get(p.wise_transfer_id).status, 'incoming_payment_waiting', 'not cancelled at Wise');
+  assert.equal(wise.cash, cash);
+  // follow(): still unreadable on the next run, still waiting, the admins told once
+  let r2;
+  alerts.push(...await alertsDuring(async () => { r2 = await P.runPayouts(env, S, api); }));
+  assert.equal(r2.quote_unreadable, 1);
+  assert.equal(payout(env, id).status, 'funding');
+  assert.equal(alerts.filter((m) => /quote could not be read/.test(m)).length, 1, 'the admins are told once');
+  // readable again: funded
+  broken = false;
+  const r3 = await P.runPayouts(env, S, api);
+  assert.equal(r3.funded, 1);
+  p = payout(env, id);
+  assert.ok(p.funded_at);
+  assert.equal(reads, 3);
+  balanced(env);
+});
+
+test('a charge risk check that keeps failing goes to the settlement holds and the admins once, never drops out silently', async () => {
+  const env = world();
+  Object.assign(env, { STRIPE_API_BASE: 'https://stripe.test' });
+  await sell(env, { paymentIntent: 'pi_rc', providerRef: 'cs_rc' });
+  const id = purchase(env, 'pi_rc').id;
+  const prepare = env.DB.prepare;
+  env.DB.prepare = (q) => { if (/^UPDATE purchases SET radar_level/.test(q)) throw new Error('D1 timeout'); return prepare(q); };
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ id: 'pi_rc', latest_charge: { balance_transaction: { id: 'txn_rc', amount: 1000, fee: 35, net: 965, currency: 'gbp', available_on: 0 }, outcome: { risk_level: 'normal', type: 'authorized' } } }), { status: 200 });
+  let alerts;
+  try { alerts = await alertsDuring(async () => { for (let i = 0; i < 25; i++) await P.fillProcessingFees(env); }); } finally { globalThis.fetch = real; env.DB.prepare = prepare; }
+  const row = purchase(env, 'pi_rc');
+  assert.equal(row.fee_attempts, 20, 'every failed check counts, and none after the last');
+  assert.match(row.settlement_issue, /^fee unreadable: the charge risk check/);
+  assert.equal(row.processing_cents, null);
+  assert.ok((await P.adminPayouts(env)).settlement_holds.some((h) => h.id === id), 'shown to admins');
+  assert.equal(alerts.filter((m) => /charge risk check keeps failing/.test(m)).length, 1, 'told once');
+  // released by an admin: checked again, and booked
+  assert.equal(await P.releaseSettlementHold(env, 'game', id, 'checked in Stripe'), true);
+  globalThis.fetch = async () => new Response(JSON.stringify({ id: 'pi_rc', latest_charge: { balance_transaction: { id: 'txn_rc', amount: 1000, fee: 35, net: 965, currency: 'gbp', available_on: 0 }, outcome: { risk_level: 'normal', type: 'authorized' } } }), { status: 200 });
+  try { assert.equal(await P.fillProcessingFees(env), 1); } finally { globalThis.fetch = real; }
+  assert.equal(purchase(env, 'pi_rc').processing_cents, 35);
+});
+
+test('stripVendor takes out the vendor name as a word only', async () => {
+  const { stripVendor } = await import('../src/wise.ts');
+  assert.equal(stripVendor('Wise said no; TransferWise too. wise.com'), 'the payout service said no; the payout service too. the payout service.com');
+  assert.equal(stripVendor("Wise's answer"), "the payout service's answer");
+  assert.equal(stripVendor('otherwise likewise clockwise Wiseman'), 'otherwise likewise clockwise Wiseman');
+  assert.equal(stripVendor('wise_error', 'provider'), 'provider_error');
+});

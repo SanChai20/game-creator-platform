@@ -103,8 +103,9 @@ export class WiseFieldError extends AppError {
   constructor(public fields: { path: string; message: string }[]) { super(400, 'Check the payout account details marked below.', 'wise_fields'); }
 }
 
+/** Takes the vendor's name out of a text (a whole word only: "otherwise" and "likewise" stay as they are). */
 export function stripVendor(text: unknown, replacement = 'the payout service'): string {
-  return String(text ?? '').replace(/transferwise|wise/gi, replacement);
+  return String(text ?? '').replace(/(?<![a-z])(?:transferwise|wise)(?![a-z])/gi, replacement);
 }
 
 /**

@@ -256,7 +256,8 @@ test('listTooOld never blanket-blocks clean screened creators after MAX_LIST_AGE
   await seedCreator(env, 'u1', { legal: 'Alice Normal', country: 'GB', currency: 'GBP' });
   await Sx.screenCreator(env, 'u1', 'bind');
   // Age last_ok_at past MAX_LIST_AGE_DAYS
-  await env.DB.prepare('UPDATE sanctions_state SET last_ok_at = ? WHERE id = 1').run(Date.now() - (Sx.MAX_LIST_AGE_DAYS + 2) * 86400000);
+  // (bound, not passed to run(): this D1 stub ignores run's arguments, which left last_ok_at NULL here before)
+  await env.DB.prepare('UPDATE sanctions_state SET last_ok_at = ? WHERE id = 1').bind(Date.now() - (Sx.MAX_LIST_AGE_DAYS + 2) * 86400000).run();
   assert.equal(await Sx.listTooOld(env), true);
 
   assert.equal(await Sx.sanctionsHold(env, 'u1', 'payout'), null, 'clean screened creator is not blanket-blocked');
@@ -267,6 +268,33 @@ test('listTooOld never blanket-blocks clean screened creators after MAX_LIST_AGE
   await env.DB.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u2', 'u2@x.test', 'U2', '', 'user', 'active', 0)").run();
   await seedCreator(env, 'u2', { legal: 'New Unscreened', country: 'GB', currency: 'GBP' });
   assert.equal(await Sx.sanctionsHoldOnRecord(env, 'u2'), 'sanctions_list_unavailable');
+});
+
+test('a list past HARD_LIST_AGE_DAYS (2 x MAX_LIST_AGE_DAYS) holds every live withdrawal, clean creators too; a refresh lifts it', async () => {
+  const env = world({ env: { WISE_API_BASE: 'https://api.wise.com' } });
+  await Sx.refreshSanctions(env, { fetcher: ofacFetcher() });
+  await seedCreator(env, 'u1', { legal: 'Alice Normal', country: 'GB', currency: 'GBP' });
+  await Sx.screenCreator(env, 'u1', 'bind');
+  assert.equal(Sx.HARD_LIST_AGE_DAYS, 2 * Sx.MAX_LIST_AGE_DAYS);
+  const age = async (days) => env.DB.prepare('UPDATE sanctions_state SET last_ok_at = ? WHERE id = 1').bind(Date.now() - days * 86400000).run();
+  // just under the hard cap: alert only
+  await age(Sx.HARD_LIST_AGE_DAYS - 1);
+  assert.equal(await Sx.sanctionsHold(env, 'u1', 'payout'), null);
+  assert.equal(await Sx.sanctionsHoldOnRecord(env, 'u1'), null);
+  // past it: a hold (not a cancel), in both functions
+  await age(Sx.HARD_LIST_AGE_DAYS + 1);
+  assert.equal(await Sx.sanctionsHold(env, 'u1', 'payout'), 'sanctions_list_unavailable');
+  assert.equal(await Sx.sanctionsHoldOnRecord(env, 'u1'), 'sanctions_list_unavailable');
+  // a sandbox deployment goes on
+  const sb = world();
+  await Sx.refreshSanctions(sb, { fetcher: ofacFetcher() });
+  await seedCreator(sb, 'u1', { legal: 'Alice Normal', country: 'GB', currency: 'GBP' });
+  await Sx.screenCreator(sb, 'u1', 'bind');
+  await sb.DB.prepare('UPDATE sanctions_state SET last_ok_at = ? WHERE id = 1').bind(Date.now() - (Sx.HARD_LIST_AGE_DAYS + 1) * 86400000).run();
+  assert.equal(await Sx.sanctionsHold(sb, 'u1', 'payout'), null);
+  // a fresh list lifts the hold
+  await age(0);
+  assert.equal(await Sx.sanctionsHold(env, 'u1', 'payout'), null);
 });
 
 test('refreshSanctions preserves existing EL and DPL rows when CSL returns 5xx and OFAC fallback runs', async () => {

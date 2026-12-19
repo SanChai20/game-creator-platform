@@ -1414,33 +1414,43 @@ function withholdingChanged(prof: PayoutProfile, p: PayoutRow, s: Partial<Pick<S
 /**
  * Checks whether an unfunded Wise transfer would deliver less than the creator authorised. On an unfunded sourceAmount
  * quote, Wise's POST /v1/transfers provisionally computes targetValue using BANK_TRANSFER's higher fee until BALANCE
- * payment funds it; reading the quote's BALANCE paymentOption via getQuote checks Wise's live delivery amount (Wise
- * sandbox verified: Wise live-reprices GET /v3/profiles/{id}/quotes/{id} both for natively-FLOATING corridors like TRY
- * and for FIXED quotes that degraded to FLOATING after rateExpirationTime). Also refuses EXPIRED/CANCELLED quotes,
- * cross-currency FIXED quotes whose rateExpirationTime has already passed, and aged (>12h past quote_expires_at)
- * cross-currency quotes that have degraded to FLOATING. Falls back to tr.targetValue when getQuote is absent
- * (mockWise) or returns a non-transient error.
+ * payment funds it; reading the quote's BALANCE paymentOption via getQuote checks Wise's live delivery amount.
+ * Also refuses EXPIRED/CANCELLED quotes and, for a cross-currency quote, any rate Wise does not guarantee: rateType
+ * FLOATING ("indicates if the rate is guaranteed", docs.wise.com authenticated quote) or a FIXED rate whose
+ * rateExpirationTime has passed ("otherwise the rate will float"). With a floating rate Wise converts at processing, so
+ * the amount read now does not bound what the creator receives, and the min_receipt they authorised (risk review v1,
+ * P0-07) could not be kept. Nothing at Wise can be re-quoted for a transfer that already exists, so it ends as below
+ * authorised (cancelled at Wise, the amount returned) and the creator asks again.
+ * 'unreadable': Wise answered the quote read with an error. Not evidence of anything: the transfer stays unfunded and the
+ * read is repeated on the next run (never a cancel on tr.targetValue, which Wise prices on BANK_TRANSFER, eb6efe21).
+ * Falls back to tr.targetValue only when getQuote is absent (mockWise) or the payout has no quote id.
  */
-async function transferBelowAuthorized(api: WiseApi, p: PayoutRow, tr: WiseTransfer): Promise<boolean> {
+async function transferBelowAuthorized(api: WiseApi, p: PayoutRow, tr: WiseTransfer): Promise<boolean | 'unreadable'> {
   const min = p.min_receipt || 0;
   if (min <= 0) return false;
   if (api.getQuote && p.quote_id) {
-    const q = await api.getQuote(p.quote_id).catch((err) => { if (err instanceof WiseUnknown) throw err; return null; });
-    if (q) {
-      if (q.targetAmount < min) return true;
-      const st = q.status ? q.status.toUpperCase() : '';
-      if (st === 'EXPIRED' || st === 'CANCELLED') return true;
-      const cross = String(q.sourceCurrency || CURRENCY).toUpperCase() !== String(q.targetCurrency || p.target_currency || CURRENCY).toUpperCase();
-      if (cross) {
-        const rt = q.rateType ? q.rateType.toUpperCase() : '';
-        if (rt !== 'FLOATING' && q.rateExpiresAt != null && Number.isFinite(q.rateExpiresAt) && q.rateExpiresAt <= now()) return true;
-        const ref = p.quote_expires_at || p.authorized_at || 0;
-        if (rt === 'FLOATING' && ref > 0 && now() > ref + 12 * 3600000) return true;
-      }
-      return false;
+    const q = await api.getQuote(p.quote_id).catch((err) => { if (err instanceof WiseUnknown) throw err; console.warn('payout quote read failed', p.id, (err as Error)?.message); return null; });
+    if (!q) return 'unreadable';
+    if (q.targetAmount < min) return true;
+    const st = q.status ? q.status.toUpperCase() : '';
+    if (st === 'EXPIRED' || st === 'CANCELLED') return true;
+    const cross = String(q.sourceCurrency || CURRENCY).toUpperCase() !== String(q.targetCurrency || p.target_currency || CURRENCY).toUpperCase();
+    if (cross) {
+      const rt = q.rateType ? q.rateType.toUpperCase() : '';
+      if (rt === 'FLOATING') return true;
+      if (q.rateExpiresAt != null && Number.isFinite(q.rateExpiresAt) && q.rateExpiresAt <= now()) return true;
     }
+    return false;
   }
   return tr.targetValue != null && tr.targetValue < min;
+}
+/** The quote of an unfunded transfer could not be read: it stays unfunded, the admins are told once, and the next run
+ *  reads it again (a transfer Wise leaves unfunded is cancelled by Wise after 14 days, which the follow-up returns). */
+async function quoteUnreadable(env: Env, p: PayoutRow): Promise<string> {
+  await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'prefund:quote_unreadable' });
+  await alertOnce(env, p, 'quote_unreadable', 'a withdrawal waits: its Wise quote could not be read', [`Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): reading quote ${p.quote_id} back from Wise failed, so what it delivers cannot be checked against what the creator authorised.`,
+    'It is not funded and the read is repeated each run. Check the quote in Wise, or cancel the withdrawal in Admin, Payouts.']);
+  return 'quote_unreadable';
 }
 
 const TAX_CHANGED_NOTE = 'Stopped before sending: your tax details changed, so the amount withheld is different. Ask for a new withdrawal.';
@@ -1490,7 +1500,7 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   // deadline (nothing for the creator to do); the admins were told when the match was found
   const sx = await sanctionsHold(env, p.user_id);
   if (sx) {
-    if (sx === 'sanctions_list_unavailable') await alertOnce(env, p, sx, 'a withdrawal waits: no current sanctions list', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}) waits because no sanctions list is stored, or it has not been refreshed for 7 days. Refresh it in Admin, Money, Sanctions.`]);
+    if (sx === 'sanctions_list_unavailable') await alertOnce(env, p, sx, 'a withdrawal waits: no current sanctions list', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}) waits because no sanctions list is stored, or it has not been refreshed for too long (over 7 days for a creator not yet screened, over 14 for everyone). Refresh it in Admin, Money, Sanctions.`]);
     return hold(env, p, sx, s);
   }
   const gate = await payoutGate(env, s, (await profileOf(env, p.user_id))!, now(), kind);
@@ -1611,9 +1621,10 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   if (!(await saveTransfer(env, p.id, tr))) return 'raced';
   // What Wise's transfer delivers, not the quote (risk review v1, P0-07: EUR 117 authorised, the transfer said 112, and
   // its first funding went ahead): below what the creator authorised, it is cancelled at Wise and the amount returned.
-  let isBelow = false;
+  let isBelow: boolean | 'unreadable' = false;
   try { isBelow = await transferBelowAuthorized(api, p, tr); }
   catch (err) { if (err instanceof WiseUnknown) return 'unknown'; throw err; }
+  if (isBelow === 'unreadable') return quoteUnreadable(env, { ...p, wise_transfer_id: tr.id, status: 'funding' });
   if (isBelow) {
     const c = await api.cancelTransfer(tr.id).catch((err) => { if (err instanceof WiseUnknown) return null; throw err; });
     if (c?.status === WISE_CANCELLED) return (await restore(env, { ...p, wise_transfer_id: tr.id }, 'canceled', BELOW_AUTHORIZED_NOTE)) ? 'below_authorized' : 'raced';
@@ -1803,9 +1814,10 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     // What Wise's own transfer would deliver now, not the quote stored here (external review 2026-12-13): a transfer
     // that waited for cash past its rate guarantee can deliver less (EUR 117 authorised, 112 at Wise) and is never funded
     // below what the creator authorised.
-    let isBelow = false;
+    let isBelow: boolean | 'unreadable' = false;
     try { isBelow = await transferBelowAuthorized(api, p, tr); }
     catch (err) { if (err instanceof WiseUnknown) return 'unknown'; throw err; }
+    if (isBelow === 'unreadable') return quoteUnreadable(env, p);
     const below = isBelow ? 'below_authorized' : null;
     const block = below || await fundBlock(env, s, p);
     if (block) {
@@ -2282,10 +2294,17 @@ export async function fillProcessingFees(env: Env, max = 50): Promise<number> {
     try { await chargeRiskCheck(env, s ??= await getSettings(env), r.item, r.id, fee); }
     catch (e) {
       console.error('charge risk check failed; the sale is held and checked again', r.id, (e as Error).message);
-      await env.DB.batch([
-        env.DB.prepare(`UPDATE ${table} SET risk_hold = ?, fee_attempts = fee_attempts + 1 WHERE id = ? AND (risk_hold IS NULL OR risk_hold LIKE 'resolved:%')`).bind(CHARGE_RISK_PENDING, r.id),
+      // Every failed try counts, whatever risk_hold already holds, and at FEE_ATTEMPTS the sale leaves the query above: in
+      // the same batch it goes to the admins' settlement holds with the fee-unreadable prefix (so releaseSettlementHold
+      // puts it back for fresh tries), and the admins are told once, like a fee that cannot be read. Before, it dropped
+      // out silently with its earnings held for good.
+      const out = await env.DB.batch([
+        env.DB.prepare(`UPDATE ${table} SET risk_hold = CASE WHEN risk_hold IS NULL OR risk_hold LIKE 'resolved:%' THEN ? ELSE risk_hold END, fee_attempts = fee_attempts + 1 WHERE id = ?`).bind(CHARGE_RISK_PENDING, r.id),
         env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 1 WHERE ref = ? AND kind = ? AND amount_cents > 0`).bind(r.id, r.item === 'skill' ? 'skill_sale' : 'sale'),
-      ]).catch(() => 0);
+        env.DB.prepare(`UPDATE ${table} SET settlement_issue = ? WHERE id = ? AND settlement_issue IS NULL AND fee_attempts >= ?`).bind(`${FEE_UNREAD}the charge risk check for ${r.payment_intent} failed ${FEE_ATTEMPTS} times`, r.id, FEE_ATTEMPTS),
+      ]).catch(() => null);
+      if (out?.[2]?.meta.changes) await moneyAlertMail(env, 'A sale\'s charge risk check keeps failing', [`${r.item === 'skill' ? 'Skill' : 'Game'} sale ${r.id} (${r.payment_intent}): the charge risk check failed ${FEE_ATTEMPTS} times (last: ${String((e as Error).message).slice(0, 160)}), so its earnings are held.`,
+        'Check the charge in Stripe, then release the settlement hold in the admin payouts page: the sale is checked again.']).catch(() => 0);
       continue;
     }
     if (fee.currency !== CURRENCY) {
