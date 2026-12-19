@@ -397,3 +397,60 @@ test('C10: a revoked or expired cash award no longer opens earnings for an unlic
     assert.equal(await hasEarningsAccessById(env, 'w1', AT), false, st);
   }
 });
+
+// ---- C5 ----------------------------------------------------------------------------------------------------------
+
+test('C5: a large freeze that fails part way leaves the jam unfrozen, and a retry completes it', async () => {
+  const env = makeEnv(), db = env.DB;
+  seedUser(db, 'admin', { role: 'admin' });
+  seedUser(db, 'p1');
+  seedJam(db, 'j1', 'admin', { judging_mode: 'telemetry', starts_at: T0 - 5 * DAY, ends_at: T0 - 3 * DAY, voting_ends_at: T0 });
+  const N = 80; // 80 entries + 80 participant badges: well past one 90-statement batch
+  for (let i = 0; i < N; i++) {
+    seedUser(db, 'c' + i);
+    seedProject(db, 'g' + i, 'c' + i);
+    entry(db, 'j1', 'g' + i, 'c' + i, T0 - 4 * DAY + i);
+    const end = T0 - 2 * DAY + (1000 - i) * 1000;
+    x(db, "INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, seen_at, last_beat_at, seconds, gap_ms, counted) VALUES (?, ?, 1, 'live', 'p1', 'player', ?, ?, ?, ?, 0, 1)", 'pl' + i, 'g' + i, T0 - 2 * DAY, end, end, 1000 - i);
+  }
+  await JP.createJamPrize(env, 'j1', { slot_key: 'participant', rank_from: 1, rank_to: N, kind: 'badge', label_i18n: { en: 'Participant' } }, T0 - 5 * DAY);
+  const count = () => ({
+    results_status: q1(db, "SELECT results_status FROM jams WHERE id = 'j1'").results_status,
+    snapshot: q1(db, "SELECT COUNT(*) AS n FROM jam_results_snapshot WHERE jam_id = 'j1'").n,
+    awards: q1(db, "SELECT COUNT(*) AS n FROM jam_awards WHERE jam_id = 'j1'").n,
+  });
+  let n = 0;
+  db.hooks.beforeBatch = async () => {
+    if (++n === 3) throw new Error('simulated: worker terminated');
+  };
+  await assert.rejects(() => JP.freezeJamResults(env, 'j1', { actorId: 'admin', now: T0 + DAY }), /simulated/);
+  db.hooks.beforeBatch = null;
+  x(db, 'DELETE FROM job_locks'); // the worker died holding the freeze lease; it expires
+  const after = count();
+  assert.equal(after.results_status, 'open', 'not frozen after a partial write');
+  assert.ok(after.snapshot < N);
+  // Partial awards give nothing while the results are not frozen.
+  await JP.runJamAwardsTick(env, T0 + DAY + 1);
+  x(db, 'DELETE FROM job_locks');
+  assert.equal(q1(db, "SELECT COUNT(*) AS n FROM jam_awards WHERE jam_id = 'j1' AND status != 'pending'").n, 0);
+  const again = await JP.freezeJamResults(env, 'j1', { actorId: 'admin', now: T0 + DAY + 60000 });
+  assert.equal(again.already_frozen, false);
+  assert.deepEqual(count(), { results_status: 'frozen', snapshot: N, awards: N });
+  assert.equal(q1(db, "SELECT COUNT(DISTINCT rank) AS n FROM jam_results_snapshot WHERE jam_id = 'j1'").n, N);
+  // A small freeze is still a single batch.
+  const env2 = makeEnv(), db2 = env2.DB;
+  seedUser(db2, 'admin', { role: 'admin' });
+  seedUser(db2, 'c0');
+  seedUser(db2, 'p1');
+  seedProject(db2, 'g0', 'c0');
+  seedJam(db2, 'j2', 'admin', { judging_mode: 'telemetry', starts_at: T0 - 5 * DAY, ends_at: T0 - 3 * DAY, voting_ends_at: T0 });
+  entry(db2, 'j2', 'g0', 'c0', T0 - 4 * DAY);
+  let batches = 0;
+  db2.hooks.beforeBatch = async () => {
+    batches++;
+  };
+  await JP.freezeJamResults(env2, 'j2', { actorId: 'admin', now: T0 + DAY });
+  db2.hooks.beforeBatch = null;
+  assert.equal(q1(db2, "SELECT results_status FROM jams WHERE id = 'j2'").results_status, 'frozen');
+  assert.ok(batches <= 2, `expected one write batch, got ${batches}`);
+});

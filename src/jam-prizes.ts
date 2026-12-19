@@ -14,7 +14,7 @@
 //   - Serial execution under job_locks ('jam_judge', 'jam_awards'); chunked D1 IN/batch <= 60 bindings; zero vendor names
 //     in user-facing copy.
 import { AppError, bad, forbidden, notFound, type Env, type Project } from './env';
-import { withLease, renew, type Lease } from './locks';
+import { acquire, release, withLease, renew, type Lease } from './locks';
 import { getSettings, type Settings } from './settings';
 import { journal } from './earnings';
 import { budgetOf, setGameStorage } from './storage';
@@ -1967,11 +1967,18 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
     }
   }
 
-  // Atomic freeze statements: CAS jam status + snapshot rows + award rows
-  const guardSql = "EXISTS (SELECT 1 FROM jams WHERE id = ? AND results_status = 'frozen' AND results_frozen_at = ?)";
-  const freezeStmt = env.DB.prepare(
-    "UPDATE jams SET results_status = 'frozen', results_frozen_at = ?1, results_frozen_by = ?2 WHERE id = ?3 AND results_status != 'frozen'",
-  ).bind(at, actorId, jamId);
+  // Freeze write (review 2026-12-19 C5). Snapshot rows and awards are written first, guarded by "not frozen yet", and the
+  // jam is marked frozen only by the last statement, once every snapshot row is in. Up to 90 statements this is one
+  // batch; past that the rows go in chunks and a failure part way leaves the jam unfrozen, so the next attempt (cron or
+  // an admin) clears what the failed one wrote and starts over. Until the jam is frozen its awards stay inert
+  // (awardStanding waits on unfrozen results). A per-jam lease keeps two attempts from writing at once.
+  const notFrozenSql = "NOT EXISTS (SELECT 1 FROM jams WHERE id = ? AND results_status = 'frozen')";
+  const clearStmts = [
+    env.DB.prepare(`DELETE FROM jam_results_snapshot WHERE jam_id = ?1 AND ${notFrozenSql.replace('?', '?1')}`).bind(jamId),
+    env.DB.prepare(
+      `DELETE FROM jam_awards WHERE jam_id = ?1 AND status IN ('pending', 'awaiting_claim') AND created_at < ?2 AND ${notFrozenSql.replace('?', '?1')}`,
+    ).bind(jamId, at),
+  ];
 
   const snapStmts = computed.map((e) =>
     env.DB.prepare(
@@ -1980,7 +1987,7 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
           community_raw, community_bayes, jury_score, untrimmed_jury_mean, final_score,
           criteria_scores_json, track_ranks_json, telemetry_plays, telemetry_seconds, rank, audit_flags, frozen_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE ${guardSql}`,
+       WHERE ${notFrozenSql}`,
     ).bind(
       jamId,
       e.project_id,
@@ -2002,7 +2009,6 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
       JSON.stringify(e.audit_flags),
       at,
       jamId,
-      at,
     ),
   );
 
@@ -2012,7 +2018,7 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
          (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, hold_free_pence,
           config_json, status, claim_due_at, created_at, updated_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?
-       WHERE ${guardSql}`,
+       WHERE ${notFrozenSql}`,
     ).bind(
       a.id,
       jamId,
@@ -2029,26 +2035,37 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
       at,
       at,
       jamId,
-      at,
     ),
   );
 
-  const allStmts = [freezeStmt, ...snapStmts, ...awardStmts];
+  const freezeStmt = env.DB.prepare(
+    `UPDATE jams SET results_status = 'frozen', results_frozen_at = ?1, results_frozen_by = ?2
+     WHERE id = ?3 AND results_status != 'frozen' AND (SELECT COUNT(*) FROM jam_results_snapshot WHERE jam_id = ?3) = ?4`,
+  ).bind(at, actorId, jamId, computed.length);
+
   let freezeChanges = 0;
-  if (allStmts.length <= 90) {
-    const res = await env.DB.batch(allStmts);
-    freezeChanges = res[0]?.meta?.changes || 0;
-  } else {
-    const [r0] = await env.DB.batch([freezeStmt]);
-    freezeChanges = r0?.meta?.changes || 0;
-    if (freezeChanges) {
-      await batchInChunks(env.DB, [...snapStmts, ...awardStmts], D1_BATCH_CHUNK);
+  const lease = await acquire(env, 'jam_freeze:' + jamId, LEASE_TTL_MS);
+  if (!lease) throw new AppError(409, 'These results are being frozen right now. Try again in a few minutes.', 'freeze_in_progress');
+  try {
+    const rowStmts = [...snapStmts, ...awardStmts];
+    if (clearStmts.length + rowStmts.length + 1 <= 90) {
+      const res = await env.DB.batch([...clearStmts, ...rowStmts, freezeStmt]);
+      freezeChanges = res[res.length - 1]?.meta?.changes || 0;
+    } else {
+      await env.DB.batch(clearStmts);
+      await batchInChunks(env.DB, rowStmts, D1_BATCH_CHUNK);
+      const [r] = await env.DB.batch([freezeStmt]);
+      freezeChanges = r?.meta?.changes || 0;
     }
+  } finally {
+    await release(env, lease).catch(() => 0);
   }
 
   if (!freezeChanges) {
-    // Lost concurrent race: return existing frozen snapshot
-    return freezeJamResults(env, jamId, opts);
+    // Lost a race to another freeze: return its snapshot. Anything else is an incomplete write: refuse, retry later.
+    const fresh = await env.DB.prepare('SELECT results_status FROM jams WHERE id = ?').bind(jamId).first<{ results_status: string }>();
+    if (fresh?.results_status === 'frozen') return freezeJamResults(env, jamId, opts);
+    throw new AppError(409, 'The results could not be frozen completely. Try again.', 'freeze_incomplete');
   }
 
   // Three-channel notifications: results frozen to entrants + claim-ready to cash winners
@@ -2869,11 +2886,11 @@ export async function fulfillPendingAward(
 // ---- 8. Cash Award Claim & Closed-Country Fallback ------------------------------------------------------------------
 
 type AwardStandingStop = 'jam_cancelled' | 'project_takedown';
-type AwardStandingWait = 'account_suspended' | 'account_restricted' | 'risk_review';
+type AwardStandingWait = 'results_not_frozen' | 'account_suspended' | 'account_restricted' | 'risk_review';
 
 /**
  * The checks every award must pass before anything is given for it, shared by the cash claim, the cash-to-package
- * switch and non-cash fulfillment (review 2026-12-19 C1): the event is not cancelled, the entry was not taken down,
+ * switch and non-cash fulfillment (review 2026-12-19 C1): the event is not cancelled, its results are frozen, the entry was not taken down,
  * and the winner's account is active, not on the risk ban list and not under an L3+ risk review. `revoke` ends the
  * award; `wait` keeps it where it is until the account is cleared. Never checks a creator license.
  */
@@ -2883,6 +2900,8 @@ async function awardStanding(
 ): Promise<{ revoke?: AwardStandingStop; wait?: AwardStandingWait; jam?: JamRow; game: { id: string; slug: string; title: string } | null }> {
   const jam = await env.DB.prepare('SELECT * FROM jams WHERE id = ?').bind(award.jam_id).first<JamRow>();
   if (!jam || jam.status === 'cancelled') return { revoke: 'jam_cancelled', game: null };
+  // Awards of results that are not frozen yet (a freeze that failed part way, review 2026-12-19 C5) give nothing.
+  if (jam.results_status !== 'frozen') return { wait: 'results_not_frozen', jam, game: null };
   let game: { id: string; slug: string; title: string } | null = null;
   if (award.project_id) {
     const p = await env.DB.prepare('SELECT id, slug, title, status, takedown_category FROM projects WHERE id = ?')

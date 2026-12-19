@@ -214,7 +214,7 @@ export async function listUserAwards(db: D1Database, userId: string, lang: strin
          JOIN jams j ON j.id = a.jam_id
          JOIN jam_prizes pr ON pr.id = a.prize_id
          LEFT JOIN projects p ON p.id = a.project_id
-         WHERE a.user_id = ?
+         WHERE a.user_id = ? AND (a.status NOT IN ('pending', 'awaiting_claim') OR j.results_status = 'frozen')
          ORDER BY a.created_at DESC
          LIMIT 100`,
       )
