@@ -249,9 +249,10 @@ test('PR-0E: sendMail drops .invalid/.example/.localhost, strips CRLF from subje
   }
   assert.equal(sent.length, beforeQuota + 4);
 
-  // At 100% exhaustion, even high-priority sends stop
+  // At 100% exhaustion ordinary mail stops; sign-in codes have their own allowance (sanchai 2026-12-19, review E1)
   db.sql.prepare("INSERT OR REPLACE INTO rate_limits (k, n, reset_at) VALUES (?, 20, ?)").run(`maildaily:${day}`, Date.now() + 86400_000);
-  assert.equal(await sendMail(quotaEnv, { to: 'user-last@real.test', subject: 'Code', text: 't', html: '<p>t</p>' }, { priority: 'auth' }), false, '100% exhausted stops sends');
+  assert.equal(await sendMail(quotaEnv, { to: 'user-last@real.test', subject: 'Receipt', text: 't', html: '<p>t</p>' }, { priority: 'txn' }), false, '100% exhausted stops ordinary sends');
+  assert.equal(await sendMail(quotaEnv, { to: 'user-last@real.test', subject: 'Code', text: 't', html: '<p>t</p>' }, { priority: 'auth' }), true, 'sign-in codes are not stopped by the ordinary limit');
 });
 
 test('PR-0E: /api/auth/signup, /api/auth/login, and /api/account/email/send enforce canonical rate limits, 45s cooldown, and 1/24h unknown/exists caps with uniform 200s', async () => {

@@ -683,9 +683,12 @@ api.post('/clips/:id/report', async (c) => {
   await rateLimit(c.env, 'clipreport:' + u.id, 30, 3600);
   const clipId = c.req.param('id');
   const out = await reportClip(c.env.DB, clipId, u.id, String(b.reason || '')).catch(clipErr);
-  const work = triageReportedClipById(c.env, clipId).catch(() => {});
-  try { c.executionCtx.waitUntil(work); } catch { /* best-effort background pre-triage */ }
-  return c.json(out);
+  // only a new report is triaged: a repeat by the same player adds nothing (review 2026-12-19 E8)
+  if (out.added) {
+    const work = triageReportedClipById(c.env, clipId).catch(() => {});
+    try { c.executionCtx.waitUntil(work); } catch { /* best-effort background pre-triage */ }
+  }
+  return c.json({ reported: out.reported });
 });
 
 // Player-made levels (src/levels.js)
@@ -743,9 +746,12 @@ api.post('/levels/:id/report', async (c) => {
   await rateLimit(c.env, 'levelreport:' + u.id, 30, 3600);
   const levelId = c.req.param('id');
   const out = await reportLevel(c.env.DB, levelId, u.id, String(b.reason || '')).catch(levelErr);
-  const work = triageReportedLevelById(c.env, levelId).catch(() => {});
-  try { c.executionCtx.waitUntil(work); } catch { /* best-effort background pre-triage */ }
-  return c.json(out);
+  // only a new report is triaged: a repeat by the same player adds nothing (review 2026-12-19 E8)
+  if (out.added) {
+    const work = triageReportedLevelById(c.env, levelId).catch(() => {});
+    try { c.executionCtx.waitUntil(work); } catch { /* best-effort background pre-triage */ }
+  }
+  return c.json({ reported: out.reported });
 });
 
 api.put('/levels/:id/hidden', async (c) => {

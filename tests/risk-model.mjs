@@ -837,36 +837,24 @@ test('PR-1B: ipHash normalizes IPv6 /128, settings allows 4000 chars for ai_mode
   assert.equal(env.DB.sql.prepare("SELECT status FROM safety_checks WHERE id = 'sc_1'").get().status, 'no');
 });
 
-test('jam promos: subsidy_extraction detects crowded-network abuse, gifted subsidized orders, and low-play (< 300s) subsidized orders without false positives on genuine players', () => {
-  // 1) Crowded VPN + low play (< 300s) on subsidized orders -> triggers subsidy_extraction even within 1 hour of purchase
+test('jam promos: subsidy_extraction counts discounted sales only when the buyer is linked to the creator (PR-1B rule, sanchai 2026-12-19)', () => {
+  // Not linked to the creator: crowded networks, shared browsers among buyers, gifts and low play do not count alone
   const vpnLowPlay = [
     sale({ payer: 'v1', net: 'vpn_ip', ua: 'ua1', at: T - 3600_000, subsidy: 500, playS: 35 }),
     sale({ payer: 'v2', net: 'vpn_ip', ua: 'ua2', at: T - 3600_000, subsidy: 500, playS: 40 }),
     sale({ payer: 'v3', net: 'vpn_ip', ua: 'ua3', at: T - 3600_000, subsidy: 500, playS: 20 }),
     sale({ payer: 'v4', net: 'vpn_ip', ua: 'ua4', at: T - 3600_000, subsidy: 500, playS: 0 }),
   ];
-  assert.ok(codes(facts({ sales: vpnLowPlay })).includes('subsidy_extraction'), 'crowded + low play fires subsidy_extraction');
-
-  // 2) Crowded VPN + shared UA even with playS >= 300 -> triggers subsidy_extraction
-  const vpnSharedUa = [
-    sale({ payer: 'u1', net: 'vpn_ua', ua: 'same_bot_ua', at: T - DAY, subsidy: 500, playS: 600 }),
-    sale({ payer: 'u2', net: 'vpn_ua', ua: 'same_bot_ua', at: T - 2 * DAY, subsidy: 500, playS: 600 }),
-    sale({ payer: 'u3', net: 'vpn_ua', ua: 'same_bot_ua', at: T - 3 * DAY, subsidy: 500, playS: 600 }),
-    sale({ payer: 'u4', net: 'vpn_ua', ua: 'same_bot_ua', at: T - 4 * DAY, subsidy: 500, playS: 600 }),
-  ];
-  assert.ok(codes(facts({ sales: vpnSharedUa })).includes('subsidy_extraction'), 'crowded + shared UA fires subsidy_extraction');
-
-  // 3) Gifted subsidized orders (0s play, distinct IPs & cards) -> triggers subsidy_extraction immediately
+  assert.ok(!codes(facts({ sales: vpnLowPlay })).includes('subsidy_extraction'), 'crowded + low play alone does not fire');
   const gifted = many(4, { subsidy: 500, gifted: true, playS: 0, at: T - 3600_000 });
-  assert.ok(codes(facts({ sales: gifted })).includes('subsidy_extraction'), 'gifted subsidized orders fire subsidy_extraction');
-
-  // 4) Low-play (< 300s) subsidized game orders across distinct IPs/cards, 25h-old accounts, 35s play (Report §2.2.5) -> triggers subsidy_extraction
-  const lowPlayWash = many(4, { subsidy: 500, payerAgeH: 25, playS: 35, at: T - DAY });
-  assert.ok(codes(facts({ sales: lowPlayWash })).includes('subsidy_extraction'), 'distinct-IP low-play subsidized orders fire subsidy_extraction');
-
-  // 5) Genuine buyers who played >= 300s OR just bought within < 24h on distinct IPs do NOT trigger subsidy_extraction
+  assert.ok(!codes(facts({ sales: gifted })).includes('subsidy_extraction'), 'gifts alone do not fire');
+  const lowPlay = many(4, { subsidy: 500, payerAgeH: 25 * 24, playS: 35, at: T - 2 * DAY });
+  assert.ok(!codes(facts({ sales: lowPlay })).includes('subsidy_extraction'), 'not playing 5 minutes alone does not fire');
   assert.ok(!codes(facts({ sales: many(4, { subsidy: 500, playS: 300, at: T - DAY }) })).includes('subsidy_extraction'), '300s play does not trigger');
-  assert.ok(!codes(facts({ sales: many(4, { subsidy: 500, playS: 0, at: T - 3600_000 }) })).includes('subsidy_extraction'), 'fresh < 24h non-crowded non-gifted launch buyers do not false-positive');
+
+  // Linked to the creator: gifts and low play count
+  assert.ok(codes(facts({ sales: many(4, { subsidy: 500, gifted: true, playS: 0, flags: ['same_domain'] }) })).includes('subsidy_extraction'), 'linked gift buyers fire');
+  assert.ok(codes(facts({ sales: many(4, { subsidy: 500, playS: 35, flags: ['same_domain'], at: T - 2 * DAY }) })).includes('subsidy_extraction'), 'linked low-play buyers fire');
 });
 
 test('jam prizes: linked_creators_threshold includes jam_prize credits in loadFacts', async () => {

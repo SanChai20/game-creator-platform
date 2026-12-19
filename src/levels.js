@@ -193,10 +193,11 @@ export async function report(db, id, uid, reason, t = now()) {
   // only a player who opened the level reports it, so three throwaway accounts cannot hide any level (audit M3)
   if (!(await db.prepare('SELECT 1 AS x FROM level_plays WHERE level_id = ? AND user_id = ?').bind(id, uid).first())) throw new LevelError(403, 'Open a level before you report it.', 'not_played');
   const r = await db.prepare('INSERT OR IGNORE INTO level_reports (level_id, user_id, reason, created_at) VALUES (?, ?, ?, ?)').bind(id, uid, line(reason, 200) || null, t).run();
-  if (!r.meta?.changes) return { reported: true };
+  // `added` is false for a repeat report by the same player, so the caller does not ask the model again (review 2026-12-19 E8)
+  if (!r.meta?.changes) return { reported: true, added: false };
   await db.prepare('UPDATE levels SET reports = reports + 1 WHERE id = ?').bind(id).run();
   await db.prepare("UPDATE levels SET hidden_at = ?, hidden_by = 'reports' WHERE id = ? AND hidden_at IS NULL AND reports >= ?").bind(t, id, LIMITS.reports_hide).run();
-  return { reported: true };
+  return { reported: true, added: true };
 }
 
 /** Hides or shows a level: the game's creator, an authorized store collaborator, or an admin. A level an admin hid stays hidden for the creator. */

@@ -9,13 +9,16 @@ const PLATFORM_PATHS = ['/api/rt/', '/sdk/', '/kits/', '/vendor/', '/guides/', '
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
 
+/** A host name as DNS reads it: lower case, without the root's trailing dot ("Evil.test." and "evil.test" are one host). */
+const normHost = (h) => String(h || '').toLowerCase().replace(/\.+$/, '');
+
 function hostFrom(val) {
   const s = String(val || '').trim().toLowerCase();
   if (!s) return '';
   try {
-    if (s.includes('://')) return new URL(s).hostname.toLowerCase();
+    if (s.includes('://')) return normHost(new URL(s).hostname);
   } catch { /* fall through */ }
-  return s.replace(/^\*\./, '').replace(/\/.*$/, '').replace(/:\d+$/, '');
+  return normHost(s.replace(/^\*\./, '').replace(/\/.*$/, '').replace(/:\d+$/, ''));
 }
 
 /** Decides one outbound request. Returns { allow, reason?, platform? }. */
@@ -25,7 +28,9 @@ export function outboundDecision(url, p = {}) {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') {
     return { allow: false, reason: `Protocol ${u.protocol} is not allowed for games on this platform.` };
   }
-  const host = u.hostname.toLowerCase();
+  // compared without the trailing dot, so "evil.test." or "admin.<platform>." cannot pass a check by its spelling (review 2026-12-19 E10)
+  const host = normHost(u.hostname);
+  if (!host) return { allow: false, reason: 'Bad URL.' };
   for (const b of p.blocked || []) {
     const bh = hostFrom(b);
     if (bh && (host === bh || host.endsWith('.' + bh))) return { allow: false, reason: `Requests to ${bh} are blocked for games on this platform.` };
@@ -34,7 +39,7 @@ export function outboundDecision(url, p = {}) {
   if (p.platform) {
     try { plat = new URL(p.platform); } catch { /* no platform origin given */ }
   }
-  const platRoot = plat ? plat.hostname.toLowerCase().replace(/^www\./, '') : '';
+  const platRoot = plat ? normHost(plat.hostname).replace(/^www\./, '') : '';
   const gh = hostFrom(p.gameHost) || (platRoot === 'hearthcade.com' ? 'hearthcade.app' : '');
   if (gh && (host === gh || host.endsWith('.' + gh))) {
     return { allow: false, reason: `Requests to ${gh} are blocked for games on this platform.` };
@@ -47,7 +52,7 @@ export function outboundDecision(url, p = {}) {
     }
     return { allow: true, platform: true };
   }
-  if (plat && (host === plat.hostname.toLowerCase() || host === platRoot)) {
+  if (plat && (host === normHost(plat.hostname) || host === platRoot)) {
     return { allow: false, reason: `Requests to ${host} are blocked for games on this platform.` };
   }
   const subHosts = new Set();

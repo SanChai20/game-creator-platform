@@ -88,7 +88,8 @@ import { cleanupStmts as socialCleanupStmts } from './social-rules.js';
 
 import { recentStmt, refreshCatalog } from './catalog';
 import { giftCleanupStmts } from './gifts';
-import { CRON_AI, CRON_ANALYTICS, CRON_DAILY, CRON_MINUTE, CRON_MONEY, ensurePicks, oldPicksStmt, runJob } from './rankings';
+import { CRON_AI, CRON_ANALYTICS, CRON_DAILY, CRON_MINUTE, CRON_MONEY, ensurePicks, oldPicksStmt, runJob, type JobResult } from './rankings';
+import { acquire as acquireLease, release as releaseLease, renew as renewLease } from './locks';
 import { engagementClearStmt, engagementStmt, graduate, tuneStmts } from './store-quality';
 import { desktop } from './desktop';
 import { acpApi, acpCleanupStmts, acpMachine, acpRegistry, BRIDGE_FILE, retryAcpRevokes } from './acp';
@@ -1111,6 +1112,14 @@ export class GameOutbound extends WorkerEntrypoint<Env, OutboundParams> {
   }
 }
 
+/**
+ * The money lane's lease. Each money job renews it to this long before it starts, which is longer than any money job's
+ * timeout (src/rankings.ts JOBS), so it does not run out under a run that is still going; after an overrun it is left to
+ * run out, so the next tick skips the lane and the one after runs it again.
+ */
+export const MONEY_LANE_LEASE = 'lane:money';
+export const MONEY_LANE_LEASE_MS = 15 * 60_000;
+
 /** Positive event.cron dispatcher across the 5 staggered lanes (wrangler.jsonc, src/rankings.ts). */
 export async function dispatchScheduledCron(cron: string, env: Env): Promise<void> {
   const job = (name: string, fn: () => Promise<unknown>) => runJob(env, name, fn);
@@ -1124,20 +1133,36 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       break;
     }
     case CRON_MONEY: {
-      // */10 * * * * — Lane A: Money & Outbox STRICTLY SERIALIZED
-      await job('stripe events', () => retryStripeEvents(env));
-      await job('cash in transit', () => reconcileCash(env));
-      await job('processing fees', () => fillProcessingFees(env));
-      await job('payment fees', () => fillPaymentFees(env));
-      await job('refund exchange', () => fillRefundFx(env));
-      await job('takedown holds', () => finishTakedownHolds(env));
-      await job('removal refunds', () => removalRefunds(env));
-      await job('refund notices', () => refundNoticesDue(env));
-      if (env.WISE_API_BASE) await job('payouts', async () => runPayouts(env, await getSettings(env)));
-      if (env.WISE_API_BASE) await job('change recipients', () => retireChangeRecipients(env));
-      await job('commission change', () => applyCommissionChange(env));
-      await job('email outbox', () => drainOutbox(env));
-      await job('push outbox', () => drainPushOutbox(env));
+      // */10 * * * * — Lane A: Money & Outbox STRICTLY SERIALIZED, under one lease (review 2026-12-19 E6). A run still
+      // going when the next tick fires holds the lease, so the next tick skips the lane. A job's timeout only stops the
+      // wait, not the job: once a money job has overrun it, no other money job starts beside it, in this run or the next,
+      // and the lease is left to run out instead of being released.
+      const lane = await acquireLease(env, MONEY_LANE_LEASE, MONEY_LANE_LEASE_MS).catch((e) => { console.error('money lane lease failed', e); return null; });
+      if (!lane) { console.warn('money lane skipped: an earlier run still holds it'); break; }
+      let overran = false;
+      const money = async (step: () => Promise<JobResult>) => {
+        if (overran) return;
+        if (!(await renewLease(env, lane).catch(() => false))) { overran = true; return; }
+        if ((await step()) === 'timeout') overran = true;
+      };
+      try {
+        await money(() => job('stripe events', () => retryStripeEvents(env)));
+        await money(() => job('cash in transit', () => reconcileCash(env)));
+        await money(() => job('processing fees', () => fillProcessingFees(env)));
+        await money(() => job('payment fees', () => fillPaymentFees(env)));
+        await money(() => job('refund exchange', () => fillRefundFx(env)));
+        await money(() => job('takedown holds', () => finishTakedownHolds(env)));
+        await money(() => job('removal refunds', () => removalRefunds(env)));
+        await money(() => job('refund notices', () => refundNoticesDue(env)));
+        if (env.WISE_API_BASE) await money(() => job('payouts', async () => runPayouts(env, await getSettings(env))));
+        if (env.WISE_API_BASE) await money(() => job('change recipients', () => retireChangeRecipients(env)));
+        await money(() => job('commission change', () => applyCommissionChange(env)));
+        // the outboxes move no money: they still run when a money job overran
+        await job('email outbox', () => drainOutbox(env));
+        await job('push outbox', () => drainPushOutbox(env));
+      } finally {
+        if (!overran) await releaseLease(env, lane).catch((e) => console.error('money lane lease release failed', e));
+      }
       break;
     }
     case CRON_AI: {

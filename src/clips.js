@@ -149,10 +149,11 @@ export async function reportClip(db, id, uid, reason, t = now()) {
   // only a player of the game reports its clips, so three throwaway accounts cannot hide any clip (audit M3)
   if (!(await playedGame(db, c.project_id, uid))) throw new ClipError(403, 'Play the game before you report its clips.', 'not_played');
   const r = await db.prepare('INSERT OR IGNORE INTO clip_reports (clip_id, user_id, reason, created_at) VALUES (?, ?, ?, ?)').bind(id, uid, clean(reason, 200) || null, t).run();
-  if (!r.meta?.changes) return { reported: true };
+  // `added` is false for a repeat report by the same player, so the caller does not ask the model again (review 2026-12-19 E8)
+  if (!r.meta?.changes) return { reported: true, added: false };
   await db.prepare('UPDATE clips SET reports = reports + 1 WHERE id = ?').bind(id).run();
   await db.prepare("UPDATE clips SET hidden_at = ?, hidden_by = 'reports' WHERE id = ? AND hidden_at IS NULL AND reports >= ?").bind(t, id, LIMITS.reports_hide).run();
-  return { reported: true };
+  return { reported: true, added: true };
 }
 
 /** The creator turns clips on or off for their game (existing clips stay until they hide them). */
