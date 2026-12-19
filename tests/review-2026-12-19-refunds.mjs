@@ -171,3 +171,17 @@ test('B3: a takedown while an earlier one is still refunding keeps the earlier s
   const out = await TD.takedownGame(env, game(sql), 'fraud', 'y', 'admin', hold(env), T);
   assert.equal(out.refunded_from, first);
 });
+
+// ---- B4: a takedown from Admin > Risk releases what is outside its window -----------------------------------------
+
+test('B4: a takedown from a confirmed content finding releases the sales outside its window once refunds are done', async () => {
+  const { env, sql } = await world();
+  const old = await buy(env, 'pi_old', { user: 'u_friend', ageDays: 90 }), recent = await buy(env, 'pi_new', { ageDays: 30 });
+  await RA.riskAction(env, S, 'u_admin', 'u_maker', { action: 'finding', finding: 'content_first', game: 'g1', category: 'misleading', note: 'listing does not match the game' });
+  assert.match(sale(sql, old.id).risk_hold, /^takedown: misleading \(risk finding: content_first\)/);
+  await R.removalRefunds(env, pay); await R.removalRefunds(env, pay);
+  assert.equal(sale(sql, recent.id).status, 'refunded');
+  assert.equal(sale(sql, old.id).risk_hold, 'resolved: takedown refunds done');
+  const b = await balance(env);
+  assert.equal(b.total, 850); assert.equal(b.available, 850); assert.equal(b.held, 0);
+});
