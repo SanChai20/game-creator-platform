@@ -6,7 +6,7 @@ import { AppError, bad, notFound, type Env, type User } from '../env';
 import { ChallengeError, clearDaily, schedule as dailySchedule, setDaily } from '../challenges.js';
 import { loginIdOf, requireAdmin, type AppVariables } from '../auth';
 import { hasStrongFactor, requireMfa } from '../mfa';
-import { freeSkillShared, recordPurchase } from '../earnings';
+import { freeSkillShared, liftTakedown, recordPurchase } from '../earnings';
 import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, resolveFailedRefund, setRefundReview, stripePay } from '../refunds';
 import { adminAct, adminCases, caseById, caseView } from '../purchase-help';
 import { getProject, getVersion, logEvent } from '../projects';
@@ -26,7 +26,7 @@ import { decideRequest, setGameStorage, MB } from '../storage';
 import { addDays, dayOf, now, parseJson, rid } from '../util';
 import { currentPicks, JOBS } from '../rankings';
 import { requireConfirmed } from './api';
-import { isCategory, takedownGame, takeOffline, VIOLATIONS } from '../takedown';
+import { isCategory, markRemoved, takedownGame, takeOffline, VIOLATIONS } from '../takedown';
 import { grantLicense, isPlan, revokeLicense } from '../license';
 import { acpControl, revokeAccountAccess, revokeLicensedAccess } from '../acp-control';
 import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
@@ -337,13 +337,18 @@ admin.patch('/games/:id', async (c) => {
     // the scheduled job a few at a time, each buyer emailed as with any admin refund. refund_buyers false keeps the sales
     // (a game removed at its creator's request after a long life, say), and the admin says so in the reason.
     const refund = b.refund_buyers !== false && p.price_cents > 0 ? 1 : 0;
-    await c.env.DB.prepare("UPDATE projects SET status = 'removed', removed_reason = ?, removal_refunds = ?, updated_at = ? WHERE id = ?").bind(String(b.reason || 'Removed by the platform').slice(0, 300), refund, now(), p.id).run();
+    await markRemoved(c.env, p.id, String(b.reason || 'Removed by the platform').slice(0, 300), refund);
     await undeployGame(c.env, p.id, 'live'); await undeployGame(c.env, p.id, 'preview');
     await logEvent(c.env, p.id, 'removed', String(b.reason || ''), null, 'admin');
   }
   // storage: a number of MB for this game, or null for the platform default
   if (b.storage_mb !== undefined) await setGameStorage(c.env, p, b.storage_mb === null || b.storage_mb === '' ? null : Math.round(Number(b.storage_mb) * MB), 'admin');
-  if (b.action === 'restore' && p.status === 'removed') await c.env.DB.prepare("UPDATE projects SET status = ?, removed_reason = NULL, deleted_at = NULL, removal_refunds = 0, removal_refund_since = NULL, owners_only = 0 WHERE id = ?").bind(p.live_version ? 'offline' : 'draft', p.id).run();
+  if (b.action === 'restore' && p.status === 'removed') {
+    await c.env.DB.prepare("UPDATE projects SET status = ?, removed_reason = NULL, deleted_at = NULL, removal_refunds = 0, removal_refund_since = NULL, owners_only = 0 WHERE id = ?").bind(p.live_version ? 'offline' : 'draft', p.id).run();
+    // a restore withdraws a violation takedown too: its window and its holds on the game's earnings go with it (review
+    // 2026-12-19 B1: they stayed, and every earlier sale was frozen for good)
+    await liftTakedown(c.env, p.id);
+  }
   return c.json({ ok: true });
 });
 

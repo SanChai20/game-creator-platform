@@ -603,6 +603,9 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
     ...(late && !again ? [env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)] : []),
     env.DB.prepare(`UPDATE orders SET status = CASE WHEN ? > 0 THEN 'partially_refunded' ELSE 'paid' END WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(is, p.id, tok),
   ]);
+  // a loss reversed after refunds moved on the sale (review 2026-12-19 B7): the restored share is the one the loss took,
+  // which may not match the refunds that still stand at Stripe; an admin checks it
+  if (restored.meta.changes && late && is > 0) await moneyAlertMail(env, 'a lost chargeback was reversed on a sale with refunds', [`Sale ${p.id} (${paymentIntent}): dispute ${dref} was lost and then decided for the platform (funds reinstated), with ${is} of ${p.price_cents} pence refunded.`, 'Compare the creator\'s share of this sale (Admin > ledger) with the refunds that succeeded in Stripe, and adjust it by hand if they differ.']).catch(() => 0);
   if (restored.meta.changes && again) await moneyAlertMail(env, 'a chargeback won late met a later purchase of the same item', [`Sale ${p.id} (${paymentIntent}) was charged back, the buyer bought the item again (sale ${again.id}), and then the dispute was won.`, 'The creator\'s share of the first sale is restored and the buyer keeps one copy. The buyer has now paid twice: refund one of the two payments.']).catch(() => 0);
   if (!restored.meta.changes) {
     const now2 = await env.DB.prepare(`SELECT refunded_cents, status, dispute_ref FROM ${it.table} WHERE id = ?`).bind(p.id).first<{ refunded_cents: number | null; status: string; dispute_ref: string | null }>();
@@ -850,24 +853,48 @@ export const TAKEDOWN_WAS = '|| was: ';
  * A violation takedown's refunds are done (review 2026-12-15 Z7; sanchai, 2026-12-15): the game's frozen earnings paid
  * for its refunds first, as the balance nets them while they are held; now the sales outside the refund window (bought
  * before it, or after the takedown) are released to the creator. A sale held for another reason before the takedown
- * goes back to that reason. Sales inside the window stay held (refunded, disputed, or set aside for an admin).
+ * goes back to that reason. Once the refunds are done (removal_refunds = 0), a sale inside the window that a takedown
+ * never refunds, because its buyer (for a gift, the payer) is a suspended account, is released too (owner decision 2,
+ * sanchai 2026-12-19; review B5). Other sales inside the window stay held (refunded, disputed, or set aside for an admin).
  * Returns how many sales were released.
  */
 export async function releaseTakedownHold(env: Env, gameId: string): Promise<number> {
-  const g = await env.DB.prepare("SELECT removal_refund_since, takedown_at FROM projects WHERE id = ? AND takedown_category IS NOT NULL AND takedown_category != 'minor' AND takedown_held_at IS NOT NULL").bind(gameId).first<{ removal_refund_since: number | null; takedown_at: number | null }>();
+  const g = await env.DB.prepare("SELECT removal_refund_since, takedown_at, removal_refunds FROM projects WHERE id = ? AND takedown_category IS NOT NULL AND takedown_category != 'minor' AND takedown_held_at IS NOT NULL").bind(gameId).first<{ removal_refund_since: number | null; takedown_at: number | null; removal_refunds: number }>();
   if (!g) return 0;
   const since = g.removal_refund_since ?? 0, until = g.takedown_at ?? 9e15;
-  const rows = (await env.DB.prepare("SELECT id, risk_hold FROM purchases WHERE project_id = ? AND risk_hold LIKE 'takedown:%' AND (created_at < ? OR created_at > ?)").bind(gameId, since, until).all<{ id: string; risk_hold: string }>()).results;
+  const rows = (await env.DB.prepare(`SELECT id, risk_hold FROM purchases x WHERE project_id = ?1 AND (
+      (risk_hold LIKE 'takedown:%' AND (created_at < ?2 OR created_at > ?3))
+      OR (?4 = 0 AND created_at >= ?2 AND created_at <= ?3 AND ${TAKEDOWN_NEVER_REFUNDED} AND (risk_hold IS NULL OR risk_hold LIKE 'takedown:%')))`).bind(gameId, since, until, g.removal_refunds).all<{ id: string; risk_hold: string | null }>()).results;
+  return releaseTakedownRows(env, rows, 'resolved: takedown refunds done');
+}
+
+/** SQL (purchase x): a paid sale a takedown does not refund because its buyer, or for a gift its payer, broke the rules
+ *  themselves (a suspended account; AGENTS.md "Violation categories", src/refunds.ts removalRefunds). */
+export const TAKEDOWN_NEVER_REFUNDED = "x.status = 'paid' AND EXISTS (SELECT 1 FROM users bu WHERE bu.id = COALESCE(x.gifted_by, x.user_id) AND bu.status = 'suspended')";
+
+/** Gives back held sales of a takedown: each to the hold it was placed over, or else resolved with `done`. */
+async function releaseTakedownRows(env: Env, rows: { id: string; risk_hold: string | null }[], done: string): Promise<number> {
   let n = 0;
   for (const r of rows) {
-    const i = r.risk_hold.indexOf(TAKEDOWN_WAS), earlier = i >= 0 ? r.risk_hold.slice(i + TAKEDOWN_WAS.length) : null;
+    const i = r.risk_hold ? r.risk_hold.indexOf(TAKEDOWN_WAS) : -1, earlier = i >= 0 ? r.risk_hold!.slice(i + TAKEDOWN_WAS.length) : null;
     const [u] = await env.DB.batch([
-      env.DB.prepare(`UPDATE purchases SET risk_hold = ?, hold_free_pence = CASE WHEN ? IS NULL THEN 0 ELSE hold_free_pence END WHERE id = ? AND risk_hold = ?`).bind(earlier ?? `resolved: takedown refunds done`, earlier, r.id, r.risk_hold),
+      env.DB.prepare(`UPDATE purchases SET risk_hold = ?, hold_free_pence = CASE WHEN ? IS NULL THEN 0 ELSE hold_free_pence END WHERE id = ? AND risk_hold IS ?`).bind(earlier ?? done, earlier, r.id, r.risk_hold),
       env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 0 WHERE ref = ? AND evidence_hold = 1 AND NOT EXISTS (SELECT 1 FROM purchases WHERE id = ? AND ((risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%') OR (settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%')))`).bind(r.id, r.id),
     ]);
     if (u.meta.changes) n++;
   }
   return n;
+}
+
+/**
+ * An admin restored a game removed for a violation (review 2026-12-19 B1): the takedown is withdrawn, so it no longer
+ * bounds a refund window or holds the game's earnings. Its record (category, time) is cleared and every sale it held goes
+ * back to the hold it was placed over, or is released. Sales already refunded stay refunded. Returns how many were released.
+ */
+export async function liftTakedown(env: Env, gameId: string): Promise<number> {
+  await env.DB.prepare('UPDATE projects SET takedown_category = NULL, takedown_at = NULL, takedown_held_at = NULL, removal_refund_since = NULL, removal_refunds = 0 WHERE id = ?').bind(gameId).run();
+  const rows = (await env.DB.prepare("SELECT id, risk_hold FROM purchases WHERE project_id = ? AND risk_hold LIKE 'takedown:%'").bind(gameId).all<{ id: string; risk_hold: string }>()).results;
+  return releaseTakedownRows(env, rows, 'resolved: takedown withdrawn, game restored');
 }
 
 export type WithdrawnItem = Item | 'prize';
@@ -1247,6 +1274,7 @@ async function partialOnce(env: Env, paymentIntent: string, refundedCents: numbe
     ]);
     if (!upd.meta.changes) return 'retry';   // another change or a dispute came in between: read again
     if (lost) await lateRefundFollowUp(env, item, p);
+    if (lost && want < (p.refunded_cents || 0)) await refundBackAfterLoss(env, item, p as SaleRow & { dispute_amount?: number | null; dispute_ref?: string | null }, want, t);
     return !!upd.meta.changes;
   }
   return false;
@@ -1303,6 +1331,24 @@ async function lateRefundFollowUp(env: Env, item: Item, p: LostSale): Promise<vo
         : `The buyer still keeps the game as a no-charge copy (purchase ${copy!.id}). Decide again whether they keep it: Take back on that purchase in Admin > purchases.`,
     ]).catch(() => 0);
   }
+}
+
+/**
+ * A refund of a sale whose partial chargeback was lost failed after it had succeeded (review 2026-12-19 B7): the money
+ * came back to the platform, so the buyer again has back only part of the price. If that refund had taken their
+ * no-charge copy back (lateRefundStmts), the copy is given back, as the partial loss decided; the admins are told.
+ */
+async function refundBackAfterLoss(env: Env, item: Item, p: SaleRow & { dispute_amount?: number | null; dispute_ref?: string | null; payment_intent?: string | null }, refunded: number, t: number): Promise<void> {
+  if (item !== 'game') return;
+  const disputed = p.currency === CURRENCY && p.dispute_amount != null && p.dispute_amount > 0 ? p.dispute_amount : null;
+  if (disputed == null || refunded + disputed >= p.price_cents) return;
+  const back = await env.DB.prepare(`UPDATE purchases SET status = 'paid', refunded_at = NULL WHERE provider = 'chargeback_kept' AND provider_ref = ? AND status = 'refunded'
+      AND NOT EXISTS (SELECT 1 FROM purchases o WHERE o.user_id = purchases.user_id AND o.project_id = purchases.project_id AND o.status = 'paid')`).bind(`kept:${p.id}`).run();
+  if (!back.meta.changes) return;
+  await moneyAlertMail(env, 'a refund failed after a partial chargeback was lost', [
+    `Sale ${p.id} (${p.payment_intent}): a refund made after dispute ${p.dispute_ref || ''} was lost failed, so the refunded total is back to ${refunded} of ${p.price_cents} pence, with ${disputed} taken back by the chargeback.`,
+    'The buyer\'s no-charge copy, taken back when the refund succeeded, was given back. Check the sale against Stripe and decide again whether they keep it: Take back on that purchase in Admin > purchases.',
+  ]).catch(() => 0);
 }
 
 /**

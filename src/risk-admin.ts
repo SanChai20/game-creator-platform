@@ -252,7 +252,9 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
   if (game && cat) {
     // refunds and holds follow the category (buyers of the last 60 days refunded from the creator's earnings). A minor
     // category holds nothing, the same as a direct takedown (review v1 P2-07, sanchai 2026-12-14).
-    const r = await takedownGame(env, game, cat, `risk finding: ${f}`, 'admin', (o, g, why) => holdGameEarnings(env, o, g, `risk finding: ${f} (${why})`), at);
+    // (the hold starts "takedown: <category>" as a direct takedown's does, so its sales outside the refund window are
+    // released when the refunds are done: review 2026-12-19 B4)
+    const r = await takedownGame(env, game, cat, `risk finding: ${f}`, 'admin', (o, g, why) => holdGameEarnings(env, o, g, `${why} (risk finding: ${f})`), at);
     takedown = r; removed = r.removed; held = r.held;
   }
   if (f === 'sanctions') {

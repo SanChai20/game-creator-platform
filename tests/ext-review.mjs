@@ -330,8 +330,9 @@ test('exact freeze (owner decision 2026-12-13): a first finding holds £70 of a 
   const al = await SET.allocation(env, S, 'u_maker');
   const big = al.sales.find((x) => x.ref === env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_big'").get().id);
   assert.equal(big.paid, 10000); assert.equal(big.held + big.now + big.reserve + big.clearing, 7000);
-  // released: everything counts again, nothing counted twice
-  await P.releaseRiskHold(env, 'game', env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_big'").get().id, 'cleared');
+  // released: everything counts again, nothing counted twice (the sale is older than the takedown's refund window, so
+  // it is released when the takedown's refunds are done, as with a direct takedown: review 2026-12-19 B4)
+  assert.equal(await E.releaseTakedownHold(env, 'g1'), 1);
   assert.equal((await P.balanceOf(env, 'u_maker')).available, 12000);
 });
 
