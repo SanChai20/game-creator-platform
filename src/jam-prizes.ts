@@ -14,7 +14,7 @@
 //   - Serial execution under job_locks ('jam_judge', 'jam_awards'); chunked D1 IN/batch <= 60 bindings; zero vendor names
 //     in user-facing copy.
 import { AppError, bad, forbidden, notFound, type Env, type Project } from './env';
-import { withLease, renew, type Lease } from './locks';
+import { acquire, release, withLease, renew, type Lease } from './locks';
 import { getSettings, type Settings } from './settings';
 import { journal } from './earnings';
 import { budgetOf, setGameStorage } from './storage';
@@ -29,6 +29,7 @@ import { clamp, hmacHex, now, parseJson, rid } from './util';
 import { currentLicense, grantPrizeLicense, restorePrizeLicense, revokePrizeLicense } from './license';
 // @ts-ignore plain JS module
 import { createKeys, showKey } from './coupons.js';
+import { lockEntriesAtClose } from './jams.js';
 
 // ---- Constants & Types ----------------------------------------------------------------------------------------------
 
@@ -47,6 +48,8 @@ export const SPOTLIGHT_MAX_CONCURRENT = 2;
 export const JAM_JUDGE_LEASE = 'jam_judge';
 export const JAM_AWARDS_LEASE = 'jam_awards';
 export const LEASE_TTL_MS = 5 * 60_000;
+/** Judges who must score every criterion of each cash prize winner, at least one of them independent (owner decision 2026-12-19). */
+export const CASH_MIN_FULL_JUDGES = 2;
 export const OFFICIAL_VOTER_MIN_AGE_MS = 14 * DAY_MS;
 export const COMMUNITY_VOTER_MIN_AGE_MS = 3 * DAY_MS;
 
@@ -1562,6 +1565,17 @@ export async function createJamPrize(env: Env, jamId: string, input: CreateJamPr
   if (kind === 'game_key' && role !== 'player') {
     throw bad('Official game_key awards are for players only.');
   }
+  // Prizes that act on the winning game need a game: a player has none (review 2026-12-19 C3).
+  if (role === 'player' && (kind === 'spotlight' || kind === 'main_shelf' || kind === 'storage_boost' || kind === 'commission_promo' || kind === 'subsidy_pool')) {
+    throw bad('This prize applies to a winning game, so it can only go to creators.');
+  }
+  if (kind === 'game_key') {
+    const keyProjectId = String(cfg.key_project_id || '');
+    const keyGame = keyProjectId
+      ? await env.DB.prepare("SELECT 1 FROM projects WHERE id = ? AND status = 'live' AND price_cents > 0").bind(keyProjectId).first()
+      : null;
+    if (!keyGame) throw bad('Choose a live paid game for the game key prize.');
+  }
   // Cash goes only to the owners of games the official jury ranked: players are named by an admin, never by the jury
   if (kind === 'cash_gbp' && role === 'player') {
     throw new AppError(409, 'Cash prizes can only be awarded to games ranked by the official jury, not to players.', 'cash_requires_jury');
@@ -1650,6 +1664,9 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
     };
   }
 
+  // A cancelled event has no results to freeze and no prizes to give (review 2026-12-19 C8).
+  if (jam.status === 'cancelled') throw new AppError(409, 'This event was cancelled, so its results cannot be frozen.', 'jam_cancelled');
+
   const closeAt = jam.kind === 'jam' ? (jam.voting_ends_at ?? jam.ends_at) : jam.ends_at;
   if (!opts.force && at < closeAt) {
     throw new AppError(409, 'Results cannot be frozen before voting closes.', 'voting_still_open');
@@ -1698,6 +1715,8 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
 
   // Load Stage 2 official jury data if mode uses jury
   const juryScoreMap = new Map<string, { jury_score: number; untrimmed_jury_mean: number | null; criteria_scores: Record<string, number> }>();
+  // Per entry: the judges who scored every criterion, and how many of them are independent (review 2026-12-19 C9).
+  const fullJudges = new Map<string, { judges: number; independent: number }>();
   if (jam.judging_mode === 'jury' || jam.judging_mode === 'hybrid') {
     const judges = (
       await env.DB.prepare('SELECT user_id, is_independent FROM jam_judges WHERE jam_id = ?')
@@ -1719,6 +1738,30 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
         .bind(jamId)
         .all<{ batch_id: string; judge_id: string; project_id: string; rank_pos: number }>()
     ).results.filter((r) => judgeSet.has(r.judge_id));
+
+    const independent = new Set(judges.filter((j) => j.is_independent).map((j) => j.user_id));
+    const byEntryJudge = new Map<string, Map<string, Set<string>>>();
+    for (const r of rubricRows) {
+      let m = byEntryJudge.get(r.project_id);
+      if (!m) byEntryJudge.set(r.project_id, (m = new Map()));
+      let c = m.get(r.judge_id);
+      if (!c) m.set(r.judge_id, (c = new Set()));
+      c.add(r.criterion);
+    }
+    for (const [pid, m] of byEntryJudge) {
+      const full = [...m].filter(([, c]) => criteria.length > 0 && criteria.every((k) => c.has(k))).map(([jid]) => jid);
+      fullJudges.set(pid, { judges: full.length, independent: full.filter((jid) => independent.has(jid)).length });
+    }
+    if (!rubricRows.length) {
+      // Rankings-only judging has no per-criterion scores: a judge who ranked the entry has judged it as a whole.
+      const rankedBy = new Map<string, Set<string>>();
+      for (const r of rankingRows) {
+        let set = rankedBy.get(r.project_id);
+        if (!set) rankedBy.set(r.project_id, (set = new Set()));
+        set.add(r.judge_id);
+      }
+      for (const [pid, set] of rankedBy) fullJudges.set(pid, { judges: set.size, independent: [...set].filter((jid) => independent.has(jid)).length });
+    }
 
     if (rubricRows.length) {
       const scored = scoreJuryRubric(rubricRows, criteria);
@@ -1963,11 +2006,39 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
     }
   }
 
-  // Atomic freeze statements: CAS jam status + snapshot rows + award rows
-  const guardSql = "EXISTS (SELECT 1 FROM jams WHERE id = ? AND results_status = 'frozen' AND results_frozen_at = ?)";
-  const freezeStmt = env.DB.prepare(
-    "UPDATE jams SET results_status = 'frozen', results_frozen_at = ?1, results_frozen_by = ?2 WHERE id = ?3 AND results_status != 'frozen'",
-  ).bind(at, actorId, jamId);
+  // Cash prizes (owner decision 2026-12-19, review C9): every entry winning one was scored on every criterion by at
+  // least two judges, at least one of them independent. Otherwise the freeze is refused and says which entries.
+  if (hasCash) {
+    const short = [
+      ...new Set(plannedAwards.filter((a) => a.prize.kind === 'cash_gbp' && a.project_id).map((a) => a.project_id as string)),
+    ].filter((pid) => {
+      const f = fullJudges.get(pid);
+      return !f || f.judges < CASH_MIN_FULL_JUDGES || f.independent < 1;
+    });
+    if (short.length) {
+      const titles = (
+        await queryInChunks<{ id: string; title: string }>(env.DB, short, (ph, chunk) => ({ sql: `SELECT id, title FROM projects WHERE id IN (${ph})`, args: chunk }))
+      ).map((p) => p.title);
+      throw new AppError(
+        409,
+        `Each cash prize winner needs complete scores on every criterion from at least ${CASH_MIN_FULL_JUDGES} judges, including at least one independent judge. Missing for: ${titles.join(', ') || short.join(', ')}.`,
+        'cash_jury_incomplete',
+      );
+    }
+  }
+
+  // Freeze write (review 2026-12-19 C5). Snapshot rows and awards are written first, guarded by "not frozen yet", and the
+  // jam is marked frozen only by the last statement, once every snapshot row is in. Up to 90 statements this is one
+  // batch; past that the rows go in chunks and a failure part way leaves the jam unfrozen, so the next attempt (cron or
+  // an admin) clears what the failed one wrote and starts over. Until the jam is frozen its awards stay inert
+  // (awardStanding waits on unfrozen results). A per-jam lease keeps two attempts from writing at once.
+  const notFrozenSql = "NOT EXISTS (SELECT 1 FROM jams WHERE id = ? AND results_status = 'frozen')";
+  const clearStmts = [
+    env.DB.prepare(`DELETE FROM jam_results_snapshot WHERE jam_id = ?1 AND ${notFrozenSql.replace('?', '?1')}`).bind(jamId),
+    env.DB.prepare(
+      `DELETE FROM jam_awards WHERE jam_id = ?1 AND status IN ('pending', 'awaiting_claim') AND created_at < ?2 AND ${notFrozenSql.replace('?', '?1')}`,
+    ).bind(jamId, at),
+  ];
 
   const snapStmts = computed.map((e) =>
     env.DB.prepare(
@@ -1976,7 +2047,7 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
           community_raw, community_bayes, jury_score, untrimmed_jury_mean, final_score,
           criteria_scores_json, track_ranks_json, telemetry_plays, telemetry_seconds, rank, audit_flags, frozen_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE ${guardSql}`,
+       WHERE ${notFrozenSql}`,
     ).bind(
       jamId,
       e.project_id,
@@ -1998,7 +2069,6 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
       JSON.stringify(e.audit_flags),
       at,
       jamId,
-      at,
     ),
   );
 
@@ -2008,7 +2078,7 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
          (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, hold_free_pence,
           config_json, status, claim_due_at, created_at, updated_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?
-       WHERE ${guardSql}`,
+       WHERE ${notFrozenSql}`,
     ).bind(
       a.id,
       jamId,
@@ -2025,26 +2095,38 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
       at,
       at,
       jamId,
-      at,
     ),
   );
 
-  const allStmts = [freezeStmt, ...snapStmts, ...awardStmts];
+  const freezeStmt = env.DB.prepare(
+    `UPDATE jams SET results_status = 'frozen', results_frozen_at = ?1, results_frozen_by = ?2
+     WHERE id = ?3 AND results_status != 'frozen' AND status != 'cancelled' AND (SELECT COUNT(*) FROM jam_results_snapshot WHERE jam_id = ?3) = ?4`,
+  ).bind(at, actorId, jamId, computed.length);
+
   let freezeChanges = 0;
-  if (allStmts.length <= 90) {
-    const res = await env.DB.batch(allStmts);
-    freezeChanges = res[0]?.meta?.changes || 0;
-  } else {
-    const [r0] = await env.DB.batch([freezeStmt]);
-    freezeChanges = r0?.meta?.changes || 0;
-    if (freezeChanges) {
-      await batchInChunks(env.DB, [...snapStmts, ...awardStmts], D1_BATCH_CHUNK);
+  const lease = await acquire(env, 'jam_freeze:' + jamId, LEASE_TTL_MS);
+  if (!lease) throw new AppError(409, 'These results are being frozen right now. Try again in a few minutes.', 'freeze_in_progress');
+  try {
+    const rowStmts = [...snapStmts, ...awardStmts];
+    if (clearStmts.length + rowStmts.length + 1 <= 90) {
+      const res = await env.DB.batch([...clearStmts, ...rowStmts, freezeStmt]);
+      freezeChanges = res[res.length - 1]?.meta?.changes || 0;
+    } else {
+      await env.DB.batch(clearStmts);
+      await batchInChunks(env.DB, rowStmts, D1_BATCH_CHUNK);
+      const [r] = await env.DB.batch([freezeStmt]);
+      freezeChanges = r?.meta?.changes || 0;
     }
+  } finally {
+    await release(env, lease).catch(() => 0);
   }
 
   if (!freezeChanges) {
-    // Lost concurrent race: return existing frozen snapshot
-    return freezeJamResults(env, jamId, opts);
+    // Lost a race to another freeze: return its snapshot. Anything else is an incomplete write: refuse, retry later.
+    const fresh = await env.DB.prepare('SELECT status, results_status FROM jams WHERE id = ?').bind(jamId).first<{ status: string; results_status: string }>();
+    if (fresh?.results_status === 'frozen') return freezeJamResults(env, jamId, opts);
+    if (fresh?.status === 'cancelled') throw new AppError(409, 'This event was cancelled, so its results cannot be frozen.', 'jam_cancelled');
+    throw new AppError(409, 'The results could not be frozen completely. Try again.', 'freeze_incomplete');
   }
 
   // Three-channel notifications: results frozen to entrants + claim-ready to cash winners
@@ -2641,6 +2723,10 @@ export async function fulfillPendingAward(
     }
   }
 
+  // A suspended, risk-banned or L3+ reviewed winner gets nothing until cleared (review 2026-12-19, with C1).
+  const standing = await awardStanding(env, award);
+  if (standing.wait) return { status: 'deferred', detail: { reason: standing.wait } };
+
   const cfg = parseJson<Record<string, unknown>>(award.config_json, {});
   const prizeRow = await env.DB.prepare('SELECT label_i18n FROM jam_prizes WHERE id = ?').bind(award.prize_id).first<{ label_i18n: string }>();
   const label = labelSummary(prizeRow?.label_i18n || award.kind);
@@ -2871,6 +2957,52 @@ export async function fulfillPendingAward(
 
 // ---- 8. Cash Award Claim & Closed-Country Fallback ------------------------------------------------------------------
 
+type AwardStandingStop = 'jam_cancelled' | 'project_takedown';
+type AwardStandingWait = 'results_not_frozen' | 'account_suspended' | 'account_restricted' | 'risk_review';
+
+/**
+ * The checks every award must pass before anything is given for it, shared by the cash claim, the cash-to-package
+ * switch and non-cash fulfillment (review 2026-12-19 C1): the event is not cancelled, its results are frozen, the entry was not taken down,
+ * and the winner's account is active, not on the risk ban list and not under an L3+ risk review. `revoke` ends the
+ * award; `wait` keeps it where it is until the account is cleared. Never checks a creator license.
+ */
+async function awardStanding(
+  env: Env,
+  award: JamAwardRow,
+): Promise<{ revoke?: AwardStandingStop; wait?: AwardStandingWait; jam?: JamRow; game: { id: string; slug: string; title: string } | null }> {
+  const jam = await env.DB.prepare('SELECT * FROM jams WHERE id = ?').bind(award.jam_id).first<JamRow>();
+  if (!jam || jam.status === 'cancelled') return { revoke: 'jam_cancelled', game: null };
+  // Awards of results that are not frozen yet (a freeze that failed part way, review 2026-12-19 C5) give nothing.
+  if (jam.results_status !== 'frozen') return { wait: 'results_not_frozen', jam, game: null };
+  let game: { id: string; slug: string; title: string } | null = null;
+  if (award.project_id) {
+    const p = await env.DB.prepare('SELECT id, slug, title, status, takedown_category FROM projects WHERE id = ?')
+      .bind(award.project_id)
+      .first<{ id: string; slug: string; title: string; status: string; takedown_category: string | null }>();
+    if (!p || p.status === 'removed' || (p.takedown_category && p.takedown_category !== 'minor')) return { revoke: 'project_takedown', game: null };
+    game = { id: p.id, slug: p.slug, title: p.title };
+  }
+  const user = await env.DB.prepare('SELECT id, status FROM users WHERE id = ?').bind(award.user_id).first<{ id: string; status: string }>();
+  if (!user || user.status !== 'active') return { wait: 'account_suspended', jam, game };
+  if (await env.DB.prepare('SELECT 1 FROM risk_bans WHERE creator_id = ? LIMIT 1').bind(award.user_id).first()) {
+    return { wait: 'account_restricted', jam, game };
+  }
+  const rc = await env.DB.prepare('SELECT level, manual_level, finding_level FROM risk_cases WHERE creator_id = ?')
+    .bind(award.user_id)
+    .first<{ level: number; manual_level: number | null; finding_level: number | null }>();
+  if (rc && Math.max(rc.level || 0, rc.manual_level || 0, rc.finding_level || 0) >= 3) return { wait: 'risk_review', jam, game };
+  return { jam, game };
+}
+
+/** Revokes an award that has not been given yet (pending, awaiting_claim or checking) because its event or entry fell away. */
+async function revokeForStanding(env: Env, awardId: string, reason: AwardStandingStop, at: number): Promise<void> {
+  await env.DB.prepare(
+    "UPDATE jam_awards SET status = 'revoked', revoked_at = ?1, revoked_reason = ?2, updated_at = ?1 WHERE id = ?3 AND status IN ('pending', 'awaiting_claim', 'checking')",
+  )
+    .bind(at, reason, awardId)
+    .run();
+}
+
 /**
  * Evaluates a `checking` cash_gbp award and, when all compliance checks pass (18+ KYC, tax form, open payout country,
  * no sanctions hit, no L3+ risk, active project), atomically credits `creator_ledger` + balanced `finance_journal`
@@ -2895,46 +3027,17 @@ export async function processCheckingCashAward(
     throw new AppError(409, 'Cash award is below the minimum allowed amount.', 'below_cash_floor');
   }
 
-  const jam = await env.DB.prepare('SELECT * FROM jams WHERE id = ?').bind(award.jam_id).first<JamRow>();
-  if (!jam || jam.status === 'cancelled') {
-    await env.DB.prepare("UPDATE jam_awards SET status = 'revoked', revoked_at = ?1, revoked_reason = 'jam_cancelled', updated_at = ?1 WHERE id = ?2 AND status = 'checking'")
-      .bind(at, award.id)
-      .run();
-    return { status: 'revoked', reason: 'jam_cancelled' };
+  const standing = await awardStanding(env, award);
+  if (standing.revoke) {
+    await revokeForStanding(env, award.id, standing.revoke, at);
+    return { status: 'revoked', reason: standing.revoke };
   }
-
-  // Check project standing
-  let game: { id: string; slug: string; title: string } | null = null;
-  if (award.project_id) {
-    const p = await env.DB.prepare('SELECT id, slug, title, status, takedown_category FROM projects WHERE id = ?')
-      .bind(award.project_id)
-      .first<{ id: string; slug: string; title: string; status: string; takedown_category: string | null }>();
-    if (!p || p.status === 'removed' || (p.takedown_category && p.takedown_category !== 'minor')) {
-      await env.DB.prepare(
-        "UPDATE jam_awards SET status = 'revoked', revoked_at = ?1, revoked_reason = 'project_takedown', updated_at = ?1 WHERE id = ?2 AND status = 'checking'",
-      )
-        .bind(at, award.id)
-        .run();
-      return { status: 'revoked', reason: 'project_takedown' };
-    }
-    game = { id: p.id, slug: p.slug, title: p.title };
-  }
-
-  // Account & risk checks (NEVER checks creator license!)
-  const user = await env.DB.prepare("SELECT id, status FROM users WHERE id = ?").bind(award.user_id).first<{ id: string; status: string }>();
-  if (!user || user.status !== 'active') return { status: 'checking', reason: 'account_suspended' };
-  if (await env.DB.prepare('SELECT 1 FROM risk_bans WHERE creator_id = ? LIMIT 1').bind(award.user_id).first()) {
-    return { status: 'checking', reason: 'account_restricted' };
-  }
-  const rc = await env.DB.prepare('SELECT level, manual_level, finding_level FROM risk_cases WHERE creator_id = ?')
-    .bind(award.user_id)
-    .first<{ level: number; manual_level: number | null; finding_level: number | null }>();
-  if (rc && Math.max(rc.level || 0, rc.manual_level || 0, rc.finding_level || 0) >= 3) {
-    return { status: 'checking', reason: 'risk_review' };
-  }
+  if (standing.wait) return { status: 'checking', reason: standing.wait };
+  const jam = standing.jam!;
+  const game = standing.game;
 
   const prof = await profileOf(env, award.user_id);
-  if (!prof) return { status: 'checking', reason: 'payout_profile_required', can_fallback: true };
+  if (!prof) return { status: 'checking', reason: 'payout_profile_required' };
   if (!payoutCountryOpen(s, prof.country, prof.currency)) {
     return { status: 'checking', reason: 'payout_country_closed', can_fallback: true };
   }
@@ -3051,56 +3154,56 @@ export async function claimCashAward(
 /**
  * Lets a winner in a closed payout country (or where voluntary fallback is configured) switch a `cash_gbp` award into
  * an equivalent non-cash platform package (`fallback_fulfilled`).
+ *
+ * The package is worth as much as the cash, so the switch passes the same checks as a cash claim (review 2026-12-19
+ * C1): cash prizes are open, the claim window has not passed, fresh two-step verification, the Official Rules and the
+ * 18+ confirmation, the event and entry still stand, the account is active and clear of risk bans, L3+ reviews and
+ * sanctions holds. The country is the one on the winner's payout details, never one sent with the request.
  */
 export async function switchAwardToFallback(
   env: Env,
   userId: string,
   awardId: string,
-  opts: { country?: string; now?: number } = {},
+  opts: { rulesAccepted?: boolean; age18Confirmed?: boolean; mfaVerified?: boolean; now?: number } = {},
 ): Promise<{ status: 'fallback_fulfilled'; granted: Record<string, unknown>[] }> {
   const at = opts.now ?? now();
   const award = await env.DB.prepare('SELECT * FROM jam_awards WHERE id = ?').bind(awardId).first<JamAwardRow>();
   if (!award || award.user_id !== userId) throw notFound('Award not found.');
   if (award.kind !== 'cash_gbp') throw bad('Fallback conversion is only for cash awards.');
-  if (award.status === 'fallback_fulfilled') {
-    const ev = parseJson<Record<string, unknown>>(award.evidence_json, {});
-    return { status: 'fallback_fulfilled', granted: (ev.fallback_items as Record<string, unknown>[]) || [] };
-  }
+  if (award.status === 'fallback_fulfilled') return giveFallbackPackage(env, award, at);
   if (award.status !== 'awaiting_claim' && award.status !== 'checking') {
     throw new AppError(409, `This award cannot be converted (${award.status}).`, 'award_not_convertible');
   }
+  if (award.claim_due_at != null && at >= award.claim_due_at && award.status === 'awaiting_claim') {
+    await env.DB.prepare("UPDATE jam_awards SET status = 'expired', updated_at = ?1 WHERE id = ?2 AND status = 'awaiting_claim'").bind(at, award.id).run();
+    throw new AppError(409, 'The 60-day claim window for this award has expired.', 'claim_expired');
+  }
 
   const s = await getSettings(env, true);
-  // The package stands in for the cash award, so it is open only while cash awards are
-  if (!(await cashPrizesOpen(env, s))) {
-    throw forbidden('Cash prize claims are not enabled yet.');
+  if (!(await cashPrizesOpen(env, s))) throw forbidden('Cash prize claims are not enabled yet.');
+  if (opts.mfaVerified !== true) throw forbidden('Confirm with two-step verification before switching this award.');
+  if (!opts.rulesAccepted) throw bad('Accept the Official Rules to switch this award.');
+  if (!opts.age18Confirmed) throw bad('Confirm that you are at least 18 years old.');
+
+  const standing = await awardStanding(env, award);
+  if (standing.revoke) {
+    await revokeForStanding(env, award.id, standing.revoke, at);
+    throw new AppError(409, 'This award can no longer be claimed.', standing.revoke);
+  }
+  if (standing.wait) {
+    throw new AppError(409, 'This award cannot be switched while your account is under review.', standing.wait);
   }
 
-  // The same account and risk checks as the cash claim: a winner whose account, payout details or risk case is under
-  // review cannot take the package instead (only this award waits; nothing else of theirs is touched)
-  const user = await env.DB.prepare('SELECT id, status FROM users WHERE id = ?').bind(userId).first<{ id: string; status: string }>();
-  if (!user || user.status !== 'active') {
-    throw new AppError(409, 'This award cannot be converted while your account is restricted.', 'account_suspended');
-  }
-  if (await env.DB.prepare('SELECT 1 FROM risk_bans WHERE creator_id = ? LIMIT 1').bind(userId).first()) {
-    throw new AppError(409, 'This award cannot be converted while your account is restricted.', 'account_restricted');
-  }
-  const rc = await env.DB.prepare('SELECT level, manual_level, finding_level FROM risk_cases WHERE creator_id = ?')
-    .bind(userId)
-    .first<{ level: number | null; manual_level: number | null; finding_level: number | null }>();
-  if (rc && Math.max(rc.level || 0, rc.manual_level || 0, rc.finding_level || 0) >= 3) {
-    throw new AppError(409, 'This award is under review. We will be in touch once the review is complete.', 'risk_review');
-  }
   const prof = await profileOf(env, userId);
-  if (prof && (prof.sanctions_status === 'review' || prof.sanctions_status === 'blocked')) {
-    throw new AppError(409, 'Your payout details are being reviewed. You can choose again once the review is complete.', 'sanctions_review');
+  if (!prof) {
+    throw new AppError(409, 'Add your payout details first, so we know which country you live in.', 'payout_profile_required');
   }
-
+  if (prof.sanctions_status === 'review' || prof.sanctions_status === 'blocked') {
+    throw new AppError(409, 'This award cannot be switched while your account is under review.', 'sanctions_review');
+  }
   const cfg = parseJson<Record<string, unknown>>(award.config_json, {});
-  // The country on the payout profile decides; one the client sends counts only when there is no profile yet, and then
-  // it can only ever confirm a closed country, never open a way round an open one
-  const country = String((prof ? prof.country : opts.country) || '').trim().toUpperCase();
-  const countryIsOpen = country ? payoutCountryOpen(s, country, prof?.currency) : false;
+  const country = String(prof.country || '').trim().toUpperCase();
+  const countryIsOpen = country ? payoutCountryOpen(s, country, prof.currency) : false;
   if (country && (NO_PAYOUT_COUNTRIES as readonly string[]).includes(country)) {
     throw new AppError(409, 'This award cannot be converted for your country.', 'sanctions_review');
   }
@@ -3109,32 +3212,62 @@ export async function switchAwardToFallback(
     throw new AppError(409, 'Cash payouts are open in your country; complete your cash claim instead.', 'payout_country_open');
   }
 
-  // CAS transition first so concurrent fallback + cash claim can NEVER double-fulfill
-  const cas = await env.DB.prepare(
-    "UPDATE jam_awards SET status = 'fallback_fulfilled', claimed_at = COALESCE(claimed_at, ?1), fulfilled_at = ?1, updated_at = ?1 WHERE id = ?2 AND status IN ('awaiting_claim', 'checking')",
-  )
-    .bind(at, award.id)
-    .run();
-  if (!cas.meta.changes) {
-    const fresh = await env.DB.prepare('SELECT status FROM jam_awards WHERE id = ?').bind(award.id).first<{ status: AwardStatus }>();
-    if (fresh?.status === 'fallback_fulfilled') return { status: 'fallback_fulfilled', granted: [] };
-    throw new AppError(409, 'This award was already processed.', 'award_conflict');
-  }
-
   // Non-cash equivalent package (no commercial sales voucher when country is closed per §8.3 #5)
   const configuredItems = Array.isArray(cfg.fallback_package)
-    ? (cfg.fallback_package as { kind: string; config?: Record<string, unknown> }[])
+    ? (cfg.fallback_package as FallbackItem[])
     : [
         { kind: 'license_lifetime', config: {} },
         { kind: 'spotlight', config: { duration_days: 14 } },
         { kind: 'storage_boost', config: { storage_mb: 500 } },
         { kind: 'assistant_boost', config: { daily_messages: 100, duration_days: 180 } },
       ];
+  // Strip commercial promos if country is closed for royalty payouts
+  const plan = configuredItems.filter((item) => countryIsOpen || (item.kind !== 'commission_promo' && item.kind !== 'subsidy_pool'));
 
+  // CAS transition first so concurrent fallback + cash claim can NEVER double-fulfill. The package to give goes into the
+  // same write with fallback_done = false (review 2026-12-19 C6): if giving it fails part way, a retry by the winner or
+  // the awards tick (resumeFallbackPackages) gives what is missing; every item is idempotent per award.
+  const cas = await env.DB.prepare(
+    "UPDATE jam_awards SET status = 'fallback_fulfilled', claimed_at = COALESCE(claimed_at, ?1), fulfilled_at = ?1, evidence_json = ?3, updated_at = ?1 WHERE id = ?2 AND status IN ('awaiting_claim', 'checking')",
+  )
+    .bind(
+      at,
+      award.id,
+      JSON.stringify({
+        ...parseJson<Record<string, unknown>>(award.evidence_json, {}),
+        rules_accepted_at: at,
+        age_18_confirmed: true,
+        fallback_country: country,
+        fallback_plan: plan,
+        fallback_done: false,
+      }),
+    )
+    .run();
+  if (!cas.meta.changes) {
+    const fresh = await env.DB.prepare('SELECT * FROM jam_awards WHERE id = ?').bind(award.id).first<JamAwardRow>();
+    if (fresh?.status === 'fallback_fulfilled') return giveFallbackPackage(env, fresh, at);
+    throw new AppError(409, 'This award was already processed.', 'award_conflict');
+  }
+  const fresh = await env.DB.prepare('SELECT * FROM jam_awards WHERE id = ?').bind(award.id).first<JamAwardRow>();
+  return giveFallbackPackage(env, fresh!, at);
+}
+
+type FallbackItem = { kind: string; config?: Record<string, unknown> };
+
+/**
+ * Gives the package recorded on a `fallback_fulfilled` cash award (`evidence_json.fallback_plan`), item by item, then
+ * marks it done and tells the winner. Safe to run again: each item is keyed to the award, so a rerun only adds what a
+ * failed run did not (review 2026-12-19 C6). An award no longer `fallback_fulfilled` (revoked meanwhile) gets nothing.
+ */
+async function giveFallbackPackage(env: Env, award: JamAwardRow, at: number): Promise<{ status: 'fallback_fulfilled'; granted: Record<string, unknown>[] }> {
+  const ev = parseJson<Record<string, unknown>>(award.evidence_json, {});
+  if (ev.fallback_done !== false || !Array.isArray(ev.fallback_plan)) {
+    return { status: 'fallback_fulfilled', granted: (ev.fallback_items as Record<string, unknown>[]) || [] };
+  }
   const granted: Record<string, unknown>[] = [];
-  for (const item of configuredItems) {
-    // Strip commercial promos if country is closed for royalty payouts
-    if (!countryIsOpen && (item.kind === 'commission_promo' || item.kind === 'subsidy_pool')) continue;
+  for (const item of ev.fallback_plan as FallbackItem[]) {
+    const still = await env.DB.prepare('SELECT status FROM jam_awards WHERE id = ?').bind(award.id).first<{ status: AwardStatus }>();
+    if (still?.status !== 'fallback_fulfilled') return { status: 'fallback_fulfilled', granted };
     if (item.kind === 'license_lifetime' || item.kind === 'license_term') {
       const r = await grantPrizeLicense(env, {
         userId: award.user_id,
@@ -3150,10 +3283,12 @@ export async function switchAwardToFallback(
     }
   }
 
-  const prevEv = parseJson<Record<string, unknown>>(award.evidence_json, {});
-  await env.DB.prepare('UPDATE jam_awards SET evidence_json = ?1, updated_at = ?2 WHERE id = ?3')
-    .bind(JSON.stringify({ ...prevEv, fallback_country: country || 'closed', fallback_items: granted }), at, award.id)
+  const done = await env.DB.prepare(
+    "UPDATE jam_awards SET evidence_json = ?1, updated_at = ?2 WHERE id = ?3 AND status = 'fallback_fulfilled' AND evidence_json = ?4",
+  )
+    .bind(JSON.stringify({ ...ev, fallback_done: true, fallback_items: granted }), at, award.id, award.evidence_json)
     .run();
+  if (!done.meta.changes) return { status: 'fallback_fulfilled', granted };
 
   const jam = await env.DB.prepare('SELECT * FROM jams WHERE id = ?').bind(award.jam_id).first<JamRow>();
   if (jam) {
@@ -3176,6 +3311,27 @@ export async function switchAwardToFallback(
   }
 
   return { status: 'fallback_fulfilled', granted };
+}
+
+/** Finishes cash-to-package switches that stopped part way (review 2026-12-19 C6); run by the awards tick. */
+async function resumeFallbackPackages(env: Env, at: number, max = 20): Promise<number> {
+  const rows = (
+    await env.DB.prepare(
+      "SELECT * FROM jam_awards WHERE kind = 'cash_gbp' AND status = 'fallback_fulfilled' AND json_extract(evidence_json, '$.fallback_done') = 0 ORDER BY updated_at ASC LIMIT ?",
+    )
+      .bind(max)
+      .all<JamAwardRow>()
+  ).results;
+  let n = 0;
+  for (const award of rows) {
+    try {
+      await giveFallbackPackage(env, award, at);
+      n++;
+    } catch (e) {
+      console.error(JSON.stringify({ event: 'jam_fallback_resume_error', award: award.id, error: String((e as Error)?.message || e).slice(0, 200) }));
+    }
+  }
+  return n;
 }
 
 // ---- 9. Serial Cron Workers ('jam_judge' and 'jam_awards') ----------------------------------------------------------
@@ -3203,7 +3359,7 @@ export async function runJamJudgeTick(
          FROM jams j
          WHERE j.status = 'active' AND j.kind = 'jam' AND j.ends_at <= ?1
            AND (
-             EXISTS (SELECT 1 FROM jam_entries e WHERE e.jam_id = j.id AND (e.locked_version IS NULL OR e.locked_members_json IS NULL))
+             EXISTS (SELECT 1 FROM jam_entries e WHERE e.jam_id = j.id AND e.locked_version IS NULL AND e.disqualified_at IS NULL)
              OR (j.allow_free_entry = 1 AND EXISTS (SELECT 1 FROM jam_publish_passes p WHERE p.jam_id = j.id AND p.status IN ('issued', 'bound')))
            )
          LIMIT 20`,
@@ -3214,37 +3370,19 @@ export async function runJamJudgeTick(
 
     for (const j of closedEntryJams) {
       if (!(await renew(env, lease))) break;
-      const unlocked = (
-        await env.DB.prepare(
-          `SELECT e.project_id, p.owner_id, p.live_version
-           FROM jam_entries e JOIN projects p ON p.id = e.project_id
-           WHERE e.jam_id = ? AND (e.locked_version IS NULL OR e.locked_members_json IS NULL)`,
-        )
-          .bind(j.id)
-          .all<{ project_id: string; owner_id: string; live_version: number | null }>()
-      ).results;
+      try {
+        // Merges the team at submission with the team at the close (review 2026-12-19 C7): a member who joined after
+        // submitting is locked too, so leaving the team later does not let them vote for the entry.
+        const r = await lockEntriesAtClose(env.DB, j.id, at);
+        entriesLocked += r.locked;
 
-      if (unlocked.length) {
-        const pids = unlocked.map((u) => u.project_id);
-        const members = await queryInChunks<{ project_id: string; user_id: string }>(env.DB, pids, (ph, chunk) => ({
-          sql: `SELECT project_id, user_id FROM project_members WHERE project_id IN (${ph})`,
-          args: chunk,
-        }));
-        const byProj = new Map<string, Set<string>>();
-        for (const u of unlocked) byProj.set(u.project_id, new Set([u.owner_id]));
-        for (const m of members) byProj.get(m.project_id)?.add(m.user_id);
-        const stmts = unlocked.map((u) =>
-          env.DB.prepare(
-            'UPDATE jam_entries SET locked_version = COALESCE(locked_version, ?1), locked_members_json = COALESCE(locked_members_json, ?2) WHERE jam_id = ?3 AND project_id = ?4',
-          ).bind(u.live_version, JSON.stringify([...(byProj.get(u.project_id) || [])].sort()), j.id, u.project_id),
-        );
-        await batchInChunks(env.DB, stmts, D1_BATCH_CHUNK);
-        entriesLocked += unlocked.length;
-      }
-
-      if (j.allow_free_entry) {
-        const pr = await revokeUnusedPassesForJam(env, j.id, at);
-        passesRevoked += pr.expiredUnbound + pr.revokedBound;
+        if (j.allow_free_entry) {
+          const pr = await revokeUnusedPassesForJam(env, j.id, at);
+          passesRevoked += pr.expiredUnbound + pr.revokedBound;
+        }
+      } catch (e) {
+        // One failing event never holds up the others (review 2026-12-19 C3).
+        console.error(JSON.stringify({ event: 'jam_judge_tick_error', jam: j.id, step: 'lock', error: String((e as Error)?.message || e).slice(0, 200) }));
       }
     }
 
@@ -3263,31 +3401,35 @@ export async function runJamJudgeTick(
 
     for (const j of dueJams) {
       if (!(await renew(env, lease))) break;
-      const hasCash = !!(
-        await env.DB.prepare("SELECT 1 FROM jam_prizes WHERE jam_id = ? AND kind = 'cash_gbp' LIMIT 1").bind(j.id).first()
-      );
-      if (j.results_status === 'open') {
-        if (!j.featured && j.audit_hours === 0 && j.judging_mode === 'community' && !hasCash) {
+      try {
+        const hasCash = !!(
+          await env.DB.prepare("SELECT 1 FROM jam_prizes WHERE jam_id = ? AND kind = 'cash_gbp' LIMIT 1").bind(j.id).first()
+        );
+        if (j.results_status === 'open') {
+          if (!j.featured && j.audit_hours === 0 && j.judging_mode === 'community' && !hasCash) {
+            await freezeJamResults(env, j.id, { actorId: 'system', now: at });
+            autoFrozen++;
+          } else {
+            await env.DB.prepare("UPDATE jams SET results_status = 'auditing' WHERE id = ? AND results_status = 'open'").bind(j.id).run();
+            audited++;
+          }
+          continue;
+        }
+
+        // results_status === 'auditing'
+        const auditEnd = (j.voting_ends_at ?? j.ends_at) + Math.max(0, j.audit_hours) * HOUR_MS;
+        if (at < auditEnd) continue;
+
+        const audit = await auditJamCommunityVotes(env, j.id, at);
+        if (hasCash || j.judging_mode === 'jury' || j.judging_mode === 'hybrid' || audit.has_redline_flags) {
+          await env.DB.prepare("UPDATE jams SET results_status = 'jury_review' WHERE id = ? AND results_status = 'auditing'").bind(j.id).run();
+          toJury++;
+        } else {
           await freezeJamResults(env, j.id, { actorId: 'system', now: at });
           autoFrozen++;
-        } else {
-          await env.DB.prepare("UPDATE jams SET results_status = 'auditing' WHERE id = ? AND results_status = 'open'").bind(j.id).run();
-          audited++;
         }
-        continue;
-      }
-
-      // results_status === 'auditing'
-      const auditEnd = (j.voting_ends_at ?? j.ends_at) + Math.max(0, j.audit_hours) * HOUR_MS;
-      if (at < auditEnd) continue;
-
-      const audit = await auditJamCommunityVotes(env, j.id, at);
-      if (hasCash || j.judging_mode === 'jury' || j.judging_mode === 'hybrid' || audit.has_redline_flags) {
-        await env.DB.prepare("UPDATE jams SET results_status = 'jury_review' WHERE id = ? AND results_status = 'auditing'").bind(j.id).run();
-        toJury++;
-      } else {
-        await freezeJamResults(env, j.id, { actorId: 'system', now: at });
-        autoFrozen++;
+      } catch (e) {
+        console.error(JSON.stringify({ event: 'jam_judge_tick_error', jam: j.id, step: 'results', error: String((e as Error)?.message || e).slice(0, 200) }));
       }
     }
 
@@ -3321,25 +3463,12 @@ export async function runJamAwardsTick(
   promosExpired: number;
 }> {
   const out = await withLease(env, JAM_AWARDS_LEASE, LEASE_TTL_MS, async (lease: Lease) => {
-    // Uses partial index `jam_awards_work(status, updated_at) WHERE status IN ('pending', 'awaiting_claim', 'checking', 'held')`
-    const rows = (
-      await env.DB.prepare(
-        `SELECT * FROM jam_awards
-         WHERE status IN ('pending', 'awaiting_claim', 'checking', 'held')
-           AND status IN ('pending', 'awaiting_claim', 'checking')
-           AND (status != 'awaiting_claim' OR claim_due_at <= ?1)
-         ORDER BY updated_at ASC
-         LIMIT ?2`,
-      )
-        .bind(at, Math.max(1, Math.min(200, max)))
-        .all<JamAwardRow>()
-    ).results;
-
     let processed = 0;
     let fulfilled = 0;
     let fallback = 0;
     let expired = 0;
     let deferred = 0;
+    let promosExpired = 0;
 
     // A row examined but left in the same state goes to the back of the queue (CAS on the state read).
     const requeue = (award: JamAwardRow) =>
@@ -3348,45 +3477,59 @@ export async function runJamAwardsTick(
         .run()
         .catch(() => null);
 
-    for (const award of rows) {
-      if (!(await renew(env, lease))) break;
-      processed++;
-      try {
-        if (award.status === 'pending') {
-          const res = await fulfillPendingAward(env, award, at);
-          if (res.status === 'fulfilled') fulfilled++;
-          else if (res.status === 'fallback_fulfilled') fallback++;
-          else if (res.status === 'deferred') {
-            deferred++;
-            await requeue(award);
-          }
-        } else if (award.status === 'awaiting_claim') {
-          const u = await env.DB.prepare(
-            "UPDATE jam_awards SET status = 'expired', updated_at = ?1 WHERE id = ?2 AND status = 'awaiting_claim' AND claim_due_at <= ?1",
-          )
-            .bind(at, award.id)
-            .run();
-          if (u.meta.changes) expired++;
-        } else if (award.status === 'checking') {
-          const res = await processCheckingCashAward(env, award.id, at);
-          if (res.status === 'fulfilled') fulfilled++;
-          else if (res.status === 'checking') await requeue(award);
-        }
-      } catch (e) {
-        console.error('jam award tick failed', award.id, (e as Error)?.message);
-        await requeue(award);
-      }
-    }
+    try {
+      // Uses partial index `jam_awards_work(status, updated_at) WHERE status IN ('pending', 'awaiting_claim', 'checking', 'held')`
+      const rows = (
+        await env.DB.prepare(
+          `SELECT * FROM jam_awards
+           WHERE status IN ('pending', 'awaiting_claim', 'checking', 'held')
+             AND status IN ('pending', 'awaiting_claim', 'checking')
+             AND (status != 'awaiting_claim' OR claim_due_at <= ?1)
+           ORDER BY updated_at ASC
+           LIMIT ?2`,
+        )
+          .bind(at, Math.max(1, Math.min(200, max)))
+          .all<JamAwardRow>()
+      ).results;
 
-    const promoTick = await expireProjectPromosTick(env, at);
-    return {
-      processed,
-      fulfilled,
-      fallback,
-      expired,
-      deferred,
-      promosExpired: promoTick.expiredPromos + promoTick.expiredVouchers,
-    };
+      for (const award of rows) {
+        if (!(await renew(env, lease))) break;
+        processed++;
+        try {
+          if (award.status === 'pending') {
+            const res = await fulfillPendingAward(env, award, at);
+            if (res.status === 'fulfilled') fulfilled++;
+            else if (res.status === 'fallback_fulfilled') fallback++;
+            else if (res.status === 'deferred') {
+              deferred++;
+              await requeue(award);
+            }
+          } else if (award.status === 'awaiting_claim') {
+            const u = await env.DB.prepare(
+              "UPDATE jam_awards SET status = 'expired', updated_at = ?1 WHERE id = ?2 AND status = 'awaiting_claim' AND claim_due_at <= ?1",
+            )
+              .bind(at, award.id)
+              .run();
+            if (u.meta.changes) expired++;
+          } else if (award.status === 'checking') {
+            const res = await processCheckingCashAward(env, award.id, at);
+            if (res.status === 'fulfilled') fulfilled++;
+            else if (res.status === 'checking') await requeue(award);
+          }
+        } catch (e) {
+          // One bad award never stops the rest (review 2026-12-19 C3): log it and move it to the back of the queue.
+          console.error(JSON.stringify({ event: 'jam_award_tick_error', award: award.id, kind: award.kind, error: String((e as Error)?.message || e).slice(0, 200) }));
+          await requeue(award);
+        }
+      }
+      // Packages whose switch stopped part way (review 2026-12-19 C6).
+      fallback += await resumeFallbackPackages(env, at);
+    } finally {
+      // Spotlight, voucher and hold expiry runs every tick, whatever happened above.
+      const promoTick = await expireProjectPromosTick(env, at);
+      promosExpired = promoTick.expiredPromos + promoTick.expiredVouchers;
+    }
+    return { processed, fulfilled, fallback, expired, deferred, promosExpired };
   });
 
   if (!out) return { locked: 1, processed: 0, fulfilled: 0, fallback: 0, expired: 0, deferred: 0, promosExpired: 0 };

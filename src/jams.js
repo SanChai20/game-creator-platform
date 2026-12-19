@@ -404,7 +404,13 @@ export async function cancelJam(db, j, user, t = now()) {
   if (!admin && user?.id !== j.host_id) throw new JamError(403, 'Only the host can cancel it.', 'forbidden');
   const ph = phaseOf(j, t);
   if (!admin && (ph === 'results' || ph === 'ended' || ph === 'auditing' || ph === 'jury_review')) throw new JamError(409, 'It has already ended.', 'ended');
-  await db.prepare("UPDATE jams SET status = 'cancelled' WHERE id = ?").bind(j.id).run();
+  // Once results are frozen and awards stand, cancelling would leave given prizes beside a cancelled event (review
+  // 2026-12-19 C8): the awards are revoked one by one first. The check is in the write, so a freeze cannot slip between.
+  const r = await db.prepare(`UPDATE jams SET status = 'cancelled' WHERE id = ?1 AND NOT (results_status = 'frozen'
+      AND EXISTS (SELECT 1 FROM jam_awards WHERE jam_id = ?1 AND status NOT IN ('revoked', 'expired')))`).bind(j.id).run();
+  if (!r.meta?.changes && (await db.prepare("SELECT 1 AS x FROM jams WHERE id = ? AND status != 'cancelled'").bind(j.id).first())) {
+    throw new JamError(409, 'Its results are frozen and its awards stand. Revoke the awards before cancelling it.', 'results_frozen');
+  }
   return { ok: true };
 }
 

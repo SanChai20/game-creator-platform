@@ -100,12 +100,19 @@ api.post('/console/awards/:id/claim', async (c) => {
   return c.json({ ok: true, award_id: awardId, ...res });
 });
 
+// The switch passes the same checks as a cash claim (review 2026-12-19 C1): fresh two-step verification, the rules
+// and 18+ confirmations, and the country on the payout details (a country sent with the request is ignored).
 api.post('/console/awards/:id/fallback', async (c) => {
   const u = requireUser(c);
+  await requireMfa(c);
   await rateLimit(c.env, 'awardfallback:' + u.id, 20, 3600);
-  const b = await c.req.json<{ country?: unknown }>().catch(() => ({} as { country?: unknown }));
+  const b = await c.req
+    .json<{ rules_accepted?: unknown; age_18_confirmed?: unknown }>()
+    .catch(() => ({} as { rules_accepted?: unknown; age_18_confirmed?: unknown }));
   const res = await switchAwardToFallback(c.env, u.id, c.req.param('id'), {
-    country: typeof b.country === 'string' ? b.country : undefined,
+    rulesAccepted: b.rules_accepted === true,
+    age18Confirmed: b.age_18_confirmed === true,
+    mfaVerified: true,
   });
   return c.json({ ok: true, ...res });
 });

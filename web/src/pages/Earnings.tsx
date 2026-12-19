@@ -822,6 +822,7 @@ function JamAwardsCard({ data, onChanged }: { data: EarningsData; onChanged: () 
 
   const cashEnabled = !!data.jam_cash_prizes_enabled;
   const openClaim = (a: any) => { setClaimAward(a); setRulesAccepted(false); setAge18(false); };
+  const openFallback = (a: any) => { setFallbackAward(a); setRulesAccepted(false); setAge18(false); };
   const submitClaim = () => claimAward && act('claim:' + claimAward.id, async () => {
     const r = await api<{ ok: boolean; award_id: string; status: string; reason?: string; can_fallback?: boolean; available_at?: number }>(
       `/console/awards/${encodeURIComponent(claimAward.id)}/claim`,
@@ -841,7 +842,7 @@ function JamAwardsCard({ data, onChanged }: { data: EarningsData; onChanged: () 
 
   const submitFallback = () => fallbackAward && act('fb:' + fallbackAward.id, async () => {
     await api(`/console/awards/${encodeURIComponent(fallbackAward.id)}/fallback`, {
-      body: { country: data.profile?.country || undefined },
+      body: { rules_accepted: rulesAccepted, age_18_confirmed: age18 },
     });
     setFallbackAward(null);
     onChanged();
@@ -864,7 +865,7 @@ function JamAwardsCard({ data, onChanged }: { data: EarningsData; onChanged: () 
           const hint = claimHint[a.id];
           const isCash = a.kind === 'cash_gbp';
           const canClaim = isCash && a.status === 'awaiting_claim' && cashEnabled;
-          const canFallback = isCash && (a.status === 'awaiting_claim' || a.status === 'checking');
+          const canFallback = isCash && cashEnabled && (a.status === 'awaiting_claim' || a.status === 'checking');
           return (
             <div key={a.id} className="surface-sub hc-col" style={{ gap: 10, padding: 14, borderRadius: 'var(--r-ctrl, 12px)' }}>
               <div className="hc-row wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
@@ -897,7 +898,7 @@ function JamAwardsCard({ data, onChanged }: { data: EarningsData; onChanged: () 
                 <p className="hc-small" style={{ color: 'var(--bad)' }}>{t('Revoked: {reason}', '已撤销：{reason}', { reason: a.revoked_reason || t('Rule violation', '违反活动规则') })}</p>
               )}
               {isCash && a.status === 'awaiting_claim' && !cashEnabled && (
-                <p className="hc-small hc-mute">{t('Cash prize claims are not enabled yet. You can wait for cash claims to open or switch to equivalent platform benefits.', '现金奖金申领暂未开启。你可以等待开启，或直接切换为等值平台权益包。')}</p>
+                <p className="hc-small hc-mute">{t('Cash prize claims are not enabled yet. You can claim this award or switch it to platform benefits once they open.', '现金奖金申领暂未开启。开启后，你可以领取此奖金或将其切换为平台权益包。')}</p>
               )}
               {(canClaim || canFallback) && (
                 <div className="hc-row wrap" style={{ gap: 8 }}>
@@ -907,7 +908,7 @@ function JamAwardsCard({ data, onChanged }: { data: EarningsData; onChanged: () 
                     </Button>
                   )}
                   {canFallback && (
-                    <Button size="sm" variant="secondary" disabled={busy === 'fb:' + a.id} onClick={() => setFallbackAward(a)}>
+                    <Button size="sm" variant="secondary" disabled={busy === 'fb:' + a.id} onClick={() => openFallback(a)}>
                       {t('Switch to equivalent platform benefits', '一键兑换等值平台权益')}
                     </Button>
                   )}
@@ -954,7 +955,7 @@ function JamAwardsCard({ data, onChanged }: { data: EarningsData; onChanged: () 
           title={t('Switch to equivalent platform benefits', '切换为等值平台权益包')}
           footer={<>
             <Button variant="ghost" onClick={() => setFallbackAward(null)}>{t('Cancel', '取消')}</Button>
-            <Button variant="primary" disabled={busy === 'fb:' + fallbackAward.id} loading={busy === 'fb:' + fallbackAward.id} onClick={() => void submitFallback()}>
+            <Button variant="primary" disabled={!rulesAccepted || !age18 || busy === 'fb:' + fallbackAward.id} loading={busy === 'fb:' + fallbackAward.id} onClick={() => void submitFallback()}>
               {t('Switch now', '立即兑换')}
             </Button>
           </>}
@@ -964,8 +965,16 @@ function JamAwardsCard({ data, onChanged }: { data: EarningsData; onChanged: () 
               {t('If cash payouts are not open in your country, you can convert your {amount} cash award into an equivalent non-cash platform reward package (creator license upgrade, store spotlight, storage expansion, and assistant quota boost).', '如果你所在国家或地区暂未开放现金收款，你可以将 {amount} 现金奖金直接兑换为等值的平台非现金权益包（包含创作者许可升级、商店首页聚焦曝光、存储扩容与助手配额扩容）。', { amount: gbp(fallbackAward.amount_pence) })}
             </p>
             <Notice tone="warn">
-              {t('This switch is permanent and applies your platform benefits immediately instead of a cash payout.', '此操作不可撤销：兑换后平台权益会立即生效，不再发放现金奖金。')}
+              {t('This switch is permanent and applies your platform benefits immediately instead of a cash payout. You will be asked to confirm with two-step verification.', '此操作不可撤销：兑换后平台权益会立即生效，不再发放现金奖金。提交时需要通过两步验证确认。')}
             </Notice>
+            <label className="hc-row hc-small" style={{ gap: 10, alignItems: 'flex-start' }}>
+              <Switch checked={rulesAccepted} onChange={(e) => setRulesAccepted(e.target.checked)} />
+              <span>{t('I accept the Official Rules for this event.', '我接受本次活动的《官方规则》。')}</span>
+            </label>
+            <label className="hc-row hc-small" style={{ gap: 10, alignItems: 'flex-start' }}>
+              <Switch checked={age18} onChange={(e) => setAge18(e.target.checked)} />
+              <span>{t('I confirm that I am at least 18 years old and the project owner entitled to receive this award.', '我确认已年满 18 周岁，且是该作品有权领取此奖项的项目所有者。')}</span>
+            </label>
           </div>
         </Modal>
       )}

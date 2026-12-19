@@ -289,8 +289,8 @@ export async function grantPrizeLicense(env: Env, input: PrizeLicenseInput): Pro
   const at = input.now ?? now();
   const ref = 'jam_award:' + awardId;
   return withLicenseLease(env, userId, async () => {
-    const existing = await env.DB.prepare("SELECT id FROM payments WHERE provider_ref = ? AND kind = 'creator_fee'").bind(ref).first<{ id: string }>();
-    if (existing) {
+    const existing = await env.DB.prepare("SELECT id, status FROM payments WHERE provider_ref = ? AND kind = 'creator_fee'").bind(ref).first<{ id: string; status: string }>();
+    if (existing && existing.status !== 'revoked') {
       const cur = await syncLicenseUnlocked(env, userId, at);
       return { status: 'duplicate', creatorUntil: cur.until, plan: cur.plan };
     }
@@ -301,6 +301,15 @@ export async function grantPrizeLicense(env: Env, input: PrizeLicenseInput): Pro
     const days = plan === 'term' ? Math.max(1, Math.round(Number(input.durationDays ?? DEFAULT_TERM_DAYS))) : null;
     const baseStart = plan === 'term' ? Math.max(at, cur.plan === 'term' && cur.until ? cur.until : 0) : 0;
     const expires = plan === 'term' ? baseStart + days! * DAY : null;
+    if (existing) {
+      // The award was revoked and is now reinstated (review 2026-12-19 C4): the revoked grant becomes paid again and
+      // its term runs in full from the reinstatement, so the account really holds the license the award shows.
+      const r = await env.DB.prepare(
+        "UPDATE payments SET status = 'paid', plan = ?2, expires_at = ?3, duration_days = ?4, created_at = ?5 WHERE id = ?1 AND status = 'revoked'"
+      ).bind(existing.id, plan, expires, days, at).run();
+      const next = await syncLicenseUnlocked(env, userId, at);
+      return { status: r.meta?.changes ? 'granted' : 'duplicate', creatorUntil: next.until, plan: next.plan };
+    }
     const id = 'pay_' + rid(16);
     try {
       await env.DB.prepare(

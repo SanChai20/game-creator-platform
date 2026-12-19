@@ -2051,7 +2051,7 @@ function AdminJamDetail({ jamId, onClose, onListChanged }: { jamId: string; onCl
             {(pf.kind === 'cash_gbp' || pf.kind === 'commission_promo' || pf.kind === 'subsidy_pool') && (
               <Field
                 label={pf.kind === 'cash_gbp' ? t('Cash amount in GBP (minimum £150)', '现金金额（GBP，最低 £150）') : t('Cap in GBP', '补贴/减免上限（GBP）')}
-                hint={pf.kind === 'cash_gbp' ? t('Cash prizes must be >= £150 (15000 pence) and require jury mode + >= 1 independent judge.', '现金奖金必须 >= £150（15000 便士），且需官方评审团模式 + >= 1 名独立外部评委。') : undefined}
+                hint={pf.kind === 'cash_gbp' ? t('Cash prizes must be >= £150 (15000 pence) and require jury mode. Each cash winner needs complete scores from at least 2 judges, at least 1 of them independent.', '现金奖金必须 >= £150（15000 便士），且需官方评审团模式。每个现金奖获奖作品需至少 2 名评委评完全部标准，其中至少 1 名为独立外部评委。') : undefined}
               >
                 <Input type="number" step="0.01" min={pf.kind === 'cash_gbp' ? 150 : 0} value={pf.amount_gbp} onChange={(e) => setPf({ ...pf, amount_gbp: e.target.value })} placeholder={pf.kind === 'cash_gbp' ? '250.00' : '500.00'} />
               </Field>
@@ -2072,7 +2072,7 @@ function AdminJamDetail({ jamId, onClose, onListChanged }: { jamId: string; onCl
         <div className="hc-col" style={{ gap: 16 }}>
           {hasCashPrize && !hasIndependentJudge && (
             <Notice tone="warn" title={t('Independent judge required (UK ASA Rule 8.26)', '缺少独立外部评委（英国 ASA Rule 8.26）')}>
-              {t('This event includes cash prizes. Add at least one independent judge (not affiliated with Horylo LLC) before freezing results.', '本活动包含现金大奖。冻结结果前请至少添加一名独立外部评委。')}
+              {t('This event includes cash prizes. Add at least one independent judge (not affiliated with Horylo LLC) before freezing results. Each cash winner needs complete scores on every criterion from at least 2 judges, at least 1 of them independent.', '本活动包含现金大奖。冻结结果前请至少添加一名独立外部评委。每个现金奖获奖作品需至少 2 名评委评完全部标准，其中至少 1 名为独立外部评委。')}
             </Notice>
           )}
           {judges.length > 0 ? (
