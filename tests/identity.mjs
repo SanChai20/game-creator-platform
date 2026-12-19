@@ -467,3 +467,26 @@ test('migration 0148 abandons open company|% identity_checks so former company u
 });
 
 
+
+test('decideCheck approve: a decline that lands between the read and the batch leaves the payout profile unapproved', async () => {
+  const env = world(), dd = fakeDidit();
+  await payee(env, 'u_a', 'Li Wei');
+  const c = await I.startCheck(env, 'u_a');
+  dd.decisions[c.session_id] = approved(c.session_id, 'u_a');
+  assert.equal((await I.refreshCheck(env, c.session_id)).status, 'review');
+  const before = prof(env, 'u_a');
+  assert.notEqual(before.tier2_status, 'approved');
+  // the Didit decline is applied just before the admin's batch runs (a concurrent webhook)
+  const batch = env.DB.batch;
+  env.DB.batch = async (list) => {
+    env.DB.sql.prepare("UPDATE identity_checks SET status = 'declined', decided_at = 1 WHERE session_id = ?").run(c.session_id);
+    env.DB.batch = batch;
+    return batch(list);
+  };
+  await assert.rejects(I.decideCheck(env, 'admin', 'u_a', c.session_id, true, 'looks fine'), (e) => e.code === 'identity_state');
+  const after = prof(env, 'u_a');
+  assert.equal(after.tier2_status, before.tier2_status, 'the profile is not passed by a decision that did not take');
+  assert.equal(after.identity_status, before.identity_status);
+  assert.equal(after.tier2_ref, before.tier2_ref);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM identity_checks WHERE session_id = ?').get(c.session_id).status, 'declined');
+});
