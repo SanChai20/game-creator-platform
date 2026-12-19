@@ -1144,7 +1144,6 @@ admin.post('/jams/:id/entries/:projectId/disqualify', async (c) => {
 
 admin.post('/jams/:id/freeze', async (c) => {
   const me = requireAdmin(c as any), j = await adminJamById(c.env.DB, c.req.param('id'));
-  if ((await getSettings(c.env)).admin_strong_auth) await requireMfa(c as any);
   const b = await c.req.json<{ primary_criterion?: string | null; tiebreak_votes?: Record<string, number>; jury_scale_mode?: string; player_winners?: Record<string, string[]>; force?: boolean }>().catch(() => ({} as any));
   const result = await freezeJamResults(c.env, j.id, {
     actorId: me.id,
@@ -1189,7 +1188,6 @@ admin.get('/jam-awards', async (c) => {
 
 admin.post('/jam-awards/:id/action', async (c) => {
   requireAdmin(c as any);
-  if ((await getSettings(c.env)).admin_strong_auth) await requireMfa(c as any);
   const awardId = c.req.param('id');
   const b = await c.req.json<{ action?: unknown; reason?: unknown }>().catch(() => ({} as any));
   const action = String(b.action || '');

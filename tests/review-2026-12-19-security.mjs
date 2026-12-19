@@ -295,3 +295,43 @@ test('E10: the outbound guard reads a host with a trailing dot or in capitals as
   assert.deepEqual(outboundDecision('https://hearthcade.com/api/rt/beat', p), { allow: true, platform: true });
   assert.equal(outboundDecision('https://api.example.org./v1', p).allow, true, 'an ordinary outside host stays allowed');
 });
+
+// ---- E11: jam prize admin changes need a fresh confirmation ------------------------------------------------------------
+test('E11: jam prize, judge, scoring, disqualification, freeze and award actions need a fresh confirmation', async () => {
+  const { adminSensitive } = await load('src/admin-confirm.ts');
+  for (const p of ['/jams/j1/prizes', '/jams/j1/prizes/pz1', '/jams/j1/judges', '/jams/j1/judges/u1', '/jams/j1/jury-scores', '/jams/j1/jury-rankings',
+    '/jams/j1/entries/p1/disqualify', '/jams/j1/freeze', '/jam-awards/aw1/action']) assert.equal(adminSensitive(p), true, p);
+  assert.equal(adminSensitive('/jams/j1'), false, 'editing a jam\'s text is not on the list');
+
+  const { admin } = await load('src/routes/admin.ts');
+  const { Hono } = await import('hono');
+  const { createHash } = await import('node:crypto');
+  const world = ({ strong, mfaAt = null, confirmedAt = null }) => {
+    const DB = d1(), env = { DB, SESSION_SECRET: 'test-secret' }, t = Date.now(), q = (s, ...a) => DB.sql.prepare(s).run(...a);
+    q("INSERT INTO users (id, email, name, pw_hash, role, status, created_at, totp_enabled_at) VALUES ('u_a', 'a@x', 'Admin', '', 'admin', 'active', 1, 1)");
+    q("INSERT INTO settings (key, value, updated_at) VALUES ('admin_strong_auth', ?, 0)", JSON.stringify(strong));
+    q('INSERT INTO sessions (id, user_id, created_at, expires_at, mfa_at, confirmed_at, site) VALUES (?, ?, ?, ?, ?, ?, ?)', createHash('sha256').update('tok').digest('hex'), 'u_a', t, t + 86400_000, mfaAt, confirmedAt, 'admin');
+    const app = new Hono();
+    app.use('*', async (c, next) => {
+      c.set('user', { id: 'u_a', name: 'Admin', role: 'admin', totp_enabled_at: 1 });
+      c.set('sites', { play: 'https://hearthcade.com', creator: 'https://creator.hearthcade.com', admin: 'https://admin.hearthcade.com', split: true, rootDomain: 'hearthcade.com' });
+      c.set('site', 'admin'); c.set('origin', 'https://admin.hearthcade.com'); c.set('reqOrigin', 'https://admin.hearthcade.com');
+      await next();
+    });
+    app.route('/api/admin', admin);
+    app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
+    return async (path, body = {}) => { const r = await app.request('https://admin.hearthcade.com/api/admin' + path, { method: 'POST', body: JSON.stringify(body), headers: { cookie: '__Host-gcp_admin=tok', 'content-type': 'application/json' } }, env); return { status: r.status, code: (await r.json().catch(() => ({}))).code }; };
+  };
+  // two-factor an hour ago is not fresh
+  const stale = world({ strong: true, mfaAt: Date.now() - 3600_000 });
+  for (const p of ['/jams/j1/prizes', '/jams/j1/jury-scores', '/jams/j1/entries/p1/disqualify', '/jams/j1/freeze', '/jam-awards/aw1/action']) {
+    assert.deepEqual(await stale(p), { status: 403, code: 'mfa_required' }, p);
+  }
+  // with strong admin sign-in off, freezing results and acting on an award still need the emailed confirmation
+  const off = world({ strong: false });
+  for (const p of ['/jams/j1/freeze', '/jam-awards/aw1/action', '/jams/j1/judges']) {
+    const r = await off(p);
+    assert.equal(r.status, 403, p);
+    assert.ok(['confirm_required', 'mfa_required'].includes(r.code), `${p}: ${r.code}`);
+  }
+});
