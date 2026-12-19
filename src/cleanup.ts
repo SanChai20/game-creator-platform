@@ -10,6 +10,7 @@ import type { Env, Project } from './env';
 import { deployGame, undeployGame, waitHealthy } from './deploy';
 import { getVersion } from './projects';
 import { now } from './util';
+import { CATEGORIES } from './takedown';
 
 export const IDLE_DAYS = 14, KEEP_VERSIONS = 5, VERSION_MIN_AGE_DAYS = 30, LIVE_KEEP_DAYS = 90;
 const DAY = 86400000;
@@ -200,7 +201,8 @@ export async function forgetGame(env: Env, gameId: string): Promise<void> {
     db.prepare('DELETE FROM storage_requests WHERE project_id = ?').bind(gameId),
     db.prepare('DELETE FROM shelf_requests WHERE project_id = ?').bind(gameId),
     db.prepare('DELETE FROM game_reports WHERE project_id = ?').bind(gameId),
-    db.prepare('DELETE FROM refund_requests WHERE project_id = ?').bind(gameId),
+    // (refund_requests are kept: they are the record of each refund and hold back the earnings of one still open,
+    // src/payouts.ts CLEARED; review 2026-12-19 D4/E7)
     db.prepare('DELETE FROM trials WHERE project_id = ?').bind(gameId),
     db.prepare('DELETE FROM trial_launches WHERE project_id = ?').bind(gameId),
     db.prepare('DELETE FROM bot_fleets WHERE project_id = ?').bind(gameId),
@@ -211,21 +213,31 @@ export async function forgetGame(env: Env, gameId: string): Promise<void> {
   await eachStmt(stmts);
 }
 
+/** How long a game removed for a violation (a takedown_category of src/takedown.ts VIOLATIONS) keeps its stored files:
+ *  its versions, cover and screenshots are the evidence for a dispute, chargeback or copyright counter-notice (owner
+ *  decision 5, sanchai 2026-12-19). Other removed games lose them after REMOVED_DATA_DAYS. */
+export const VIOLATION_FILES_DAYS = 365;
+/** SQL (projects): the game was removed for a violation. */
+const VIOLATION_REMOVAL = `takedown_category IN (${CATEGORIES.map((c) => `'${c}'`).join(', ')})`;
+
 /** Players' data of games removed from the platform more than REMOVED_DATA_DAYS ago (security review, finding 12; the
- *  privacy policy says so). Until then an admin can still restore the game with its players' progress. Purchases stay. */
+ *  privacy policy says so). Until then an admin can still restore the game with its players' progress. Purchases and
+ *  refund records stay (review 2026-12-19 D4/E7: deleting an open refund request let its held earnings be withdrawn and
+ *  left the buyer unrefunded). The game's stored files go with its players' data, or after VIOLATION_FILES_DAYS for a
+ *  game removed for a violation. */
 export async function purgeRemovedGameData(env: Env, max = 20): Promise<string[]> {
   const t = now();
-  const rows = await env.DB.prepare(`SELECT id FROM projects WHERE status = 'removed' AND updated_at < ?1
-    AND (data_purged_at IS NULL OR data_purged_at < updated_at) LIMIT ?2`).bind(t - REMOVED_DATA_DAYS * DAY, max).all<{ id: string }>();
-  for (const { id } of rows.results) {
+  const rows = await env.DB.prepare(`SELECT id, ${VIOLATION_REMOVAL} AS violation FROM projects WHERE status = 'removed' AND updated_at < ?1
+    AND (data_purged_at IS NULL OR data_purged_at < updated_at) LIMIT ?2`).bind(t - REMOVED_DATA_DAYS * DAY, max).all<{ id: string; violation: number }>();
+  for (const { id, violation } of rows.results) {
     // live data is scoped "<id>", preview data "<id>:preview"
     await env.DB.batch([
       ...['saves', 'player_stats', 'player_games', 'scores', 'match_ratings'].map((tb) => env.DB.prepare(`DELETE FROM ${tb} WHERE project_id IN (?1, ?1 || ':preview')`).bind(id)),
       env.DB.prepare('DELETE FROM library_games WHERE project_id = ?').bind(id),
       env.DB.prepare('UPDATE projects SET data_purged_at = ? WHERE id = ?').bind(t, id),
     ]);
-    await deleteGameR2(env, id).catch(() => {});
-    for (const tb of ['watch_tickets', 'rec_dismissed', 'push_outbox', 'game_invites', 'debug_sessions', 'refund_requests', 'uploads', 'game_online', 'room_presence', 'project_invites', 'wishlists']) {
+    if (!violation) await purgeGameFiles(env, id, t);
+    for (const tb of ['watch_tickets', 'rec_dismissed', 'push_outbox', 'game_invites', 'debug_sessions', 'uploads', 'game_online', 'room_presence', 'project_invites', 'wishlists']) {
       const col = tb === 'watch_tickets' ? 'game_id' : 'project_id';
       await env.DB.prepare(`DELETE FROM ${tb} WHERE ${col} = ?`).bind(id).run().catch(() => {});
     }
@@ -234,7 +246,16 @@ export async function purgeRemovedGameData(env: Env, max = 20): Promise<string[]
     await env.DB.prepare('DELETE FROM workspace_revs WHERE ws = ? OR ws LIKE ?').bind(id, branchPat).run().catch(() => {});
     await env.DB.prepare('DELETE FROM files WHERE project_id = ? OR project_id LIKE ?').bind(id, branchPat).run().catch(() => {});
   }
-  return rows.results.map((r) => r.id);
+  // the stored files of games removed for a violation, a year on
+  const kept = await env.DB.prepare(`SELECT id FROM projects WHERE status = 'removed' AND ${VIOLATION_REMOVAL} AND updated_at < ?1
+    AND data_purged_at >= updated_at AND (files_purged_at IS NULL OR files_purged_at < updated_at) LIMIT ?2`).bind(t - VIOLATION_FILES_DAYS * DAY, max).all<{ id: string }>();
+  for (const { id } of kept.results) await purgeGameFiles(env, id, t);
+  return [...rows.results.map((r) => r.id), ...kept.results.map((r) => r.id).filter((id) => !rows.results.some((r) => r.id === id))];
+}
+
+async function purgeGameFiles(env: Env, id: string, t: number): Promise<void> {
+  await deleteGameR2(env, id).catch(() => {});
+  await env.DB.prepare('UPDATE projects SET files_purged_at = ? WHERE id = ?').bind(t, id).run();
 }
 
 /** Runs independent statements one by one; every one is tried, and the job fails afterwards if any of them did. */

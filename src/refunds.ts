@@ -18,7 +18,7 @@ import { AppError, notFound, type Env } from './env';
 import { chargeTotals, gbp } from './money';
 export { chargeTotals } from './money';
 import { getSettings, type Settings } from './settings';
-import { applyDispute, journal, partialRefund, refundPurchase, releaseTakedownHold, restoreRefund, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
+import { applyDispute, journal, partialRefund, refundPurchase, releaseTakedownHold, restoreRefund, TAKEDOWN_NEVER_REFUNDED, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
 import { withLease } from './locks';
 import { returnTakedownFees } from './takedown';
 import { moneyAlertMail, refundDecidedMail, refundFailedMail, refundReceivedMail, saleRefundedMail, sendMail } from './mail';
@@ -207,6 +207,9 @@ export interface RefundPay {
   refund(paymentIntent: string, purchaseId: string, by: 'buyer' | 'admin', attempt: number): Promise<{ id: string | null; status: string | null; amount?: number; currency?: string }>;
   /** every refund already on the payment, from Stripe; read before a new attempt so one whose answer was lost is used */
   list?(paymentIntent: string): Promise<StripeRefund[]>;
+  /** refunds `amount` (the charge's own currency) of the charge: the undisputed rest of a sale whose partial chargeback
+   *  was lost, on a violation takedown (review 2026-12-19 B8). Keyed refund-rest:<purchase>:<attempt> like refund(). */
+  refundPart?(paymentIntent: string, purchaseId: string, amount: number, attempt: number): Promise<StripeRefund>;
 }
 
 export const refundKey = (purchaseId: string, attempt: number) => `refund:${purchaseId}:${attempt}`;
@@ -225,6 +228,9 @@ export function stripePay(env: Env): RefundPay {
     },
     async list(pi) {
       return (await stripe<{ data?: StripeRefund[] }>(env, 'GET', '/refunds', { payment_intent: pi, limit: '100' }))?.data || [];
+    },
+    async refundPart(pi, purchaseId, amount, attempt) {
+      return stripe<StripeRefund>(env, 'POST', '/refunds', { payment_intent: pi, amount, reason: 'requested_by_customer', metadata: { purchase: purchaseId, takedown: 'undisputed rest' } }, { idempotencyKey: `refund-rest:${purchaseId}:${attempt}` });
     },
   };
 }
@@ -861,13 +867,22 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
     + " AND p.created_at <= COALESCE((SELECT g2.takedown_at FROM projects g2 WHERE g2.id = p.project_id), p.created_at)"
     // a takedown does not refund a buyer who broke the rules themselves (for a gift, the payer; a suspended account; src/takedown.ts)
     + " AND NOT (EXISTS (SELECT 1 FROM projects g3 WHERE g3.id = p.project_id AND g3.takedown_category IS NOT NULL) AND EXISTS (SELECT 1 FROM users bu WHERE bu.id = COALESCE(p.gifted_by, p.user_id) AND bu.status = 'suspended'))";
+  // A sale in a violation takedown's window whose partial chargeback was lost: the buyer took back only part of the price
+  // and kept the game as a no-charge copy. The takedown refunds them the undisputed rest and takes the copy back (owner
+  // decision 3, sanchai 2026-12-19; review B8). A GBP charge only (the refund amount is in the charge's currency).
+  const rest = "p.status = 'dispute_lost' AND p.provider = 'stripe' AND p.payment_intent IS NOT NULL AND lower(COALESCE(p.currency, 'gbp')) = 'gbp' AND (p.presentment_currency IS NULL OR lower(p.presentment_currency) = 'gbp')"
+    + " AND p.dispute_amount > 0 AND p.price_cents - COALESCE(p.refunded_cents, 0) - p.dispute_amount > 0 AND p.refund_job_attempts < ?2"
+    + " AND EXISTS (SELECT 1 FROM projects g4 WHERE g4.id = p.project_id AND g4.takedown_category IS NOT NULL AND g4.takedown_category != 'minor' AND p.created_at >= COALESCE(g4.removal_refund_since, 0) AND p.created_at <= COALESCE(g4.takedown_at, p.created_at))"
+    + " AND EXISTS (SELECT 1 FROM purchases k WHERE k.provider = 'chargeback_kept' AND k.provider_ref = 'kept:' || p.id AND k.status = 'paid')"
+    + " AND NOT EXISTS (SELECT 1 FROM users bu WHERE bu.id = COALESCE(p.gifted_by, p.user_id) AND bu.status = 'suspended')"
+    + " AND NOT EXISTS (SELECT 1 FROM stripe_refunds sr WHERE sr.payment_intent = p.payment_intent AND sr.status IN ('pending', 'requires_action'))";
   const due = `${open} AND p.dispute_open_at IS NULL AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.status = 'refunding' AND q.refund_ref IS NOT NULL)`;
   // the payment fees of takedown refunds are the platform's: any charged before that rule are given back (src/takedown.ts)
   await returnTakedownFees(env).catch((e) => console.error('takedown fee give-back failed; tried again next run', String(e)));
   // a removed game, or one taken down for harming its buyers (src/takedown.ts), also once a fixed version is back
   const games = (await env.DB.prepare(`SELECT g.id FROM projects g WHERE (g.status = 'removed' OR g.takedown_category IS NOT NULL) AND g.removal_refunds = 1 AND (
-      EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND ${due} AND (p.refund_job_retry_at IS NULL OR p.refund_job_retry_at <= ?1))
-      OR NOT EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND ${open})) LIMIT 5`).bind(t, REFUND_JOB_TRIES).all<{ id: string }>()).results;
+      EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND (${due} OR ${rest}) AND (p.refund_job_retry_at IS NULL OR p.refund_job_retry_at <= ?1))
+      OR NOT EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND (${open} OR ${rest}))) LIMIT 5`).bind(t, REFUND_JOB_TRIES).all<{ id: string }>()).results;
   // Refunds still pending/refunding after a day are swept across all purchase types (live & removed games, skills,
   // creator licenses, and give-backs), in case an event was missed: Stripe's own list settles or reverts them.
   const syncedPis = new Set<string>();
@@ -902,7 +917,8 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
   }
   // a release that did not run when a game's refunds finished (the Worker stopped) is made now (review 2026-12-15 Z7)
   const unreleased = (await env.DB.prepare(`SELECT g.id FROM projects g WHERE g.takedown_category IS NOT NULL AND g.takedown_category != 'minor' AND g.removal_refunds = 0 AND g.takedown_held_at IS NOT NULL
-      AND EXISTS (SELECT 1 FROM purchases x WHERE x.project_id = g.id AND x.risk_hold LIKE 'takedown:%' AND (x.created_at < COALESCE(g.removal_refund_since, 0) OR x.created_at > COALESCE(g.takedown_at, 9e15))) LIMIT 5`).all<{ id: string }>()).results;
+      AND EXISTS (SELECT 1 FROM purchases x WHERE x.project_id = g.id AND ((x.risk_hold LIKE 'takedown:%' AND (x.created_at < COALESCE(g.removal_refund_since, 0) OR x.created_at > COALESCE(g.takedown_at, 9e15)))
+        OR (x.created_at >= COALESCE(g.removal_refund_since, 0) AND x.created_at <= COALESCE(g.takedown_at, 9e15) AND ${TAKEDOWN_NEVER_REFUNDED} AND (x.risk_hold IS NULL OR x.risk_hold LIKE 'takedown:%')))) LIMIT 5`).all<{ id: string }>()).results;
   for (const g of unreleased) await releaseTakedownHold(env, g.id).catch((e) => console.error('takedown hold release failed', g.id, String(e)));
   let n = 0;
   const settledForCreator: { reqId: string; ownerId: string; title: string; priceCents: number }[] = [];
@@ -934,7 +950,10 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
         if (tries >= REFUND_JOB_TRIES) await moneyAlertMail(env, 'a removal refund was set aside', [`Purchase ${r.id} of removed game ${g.id} could not be refunded after ${tries} attempts (${String(e).slice(0, 200)}).`, 'Refund it by hand in Stripe or Admin, then mark the case done. The other buyers are refunded as usual.']).catch(() => 0);
       }
     }
-    const left = await env.DB.prepare(`SELECT 1 FROM purchases p WHERE p.project_id = ?3 AND ${open} LIMIT 1`).bind(t, REFUND_JOB_TRIES, g.id).first();
+    const rests = (await env.DB.prepare(`SELECT p.id, p.payment_intent, p.price_cents - COALESCE(p.refunded_cents, 0) - p.dispute_amount AS amount, p.refund_job_attempts AS attempts FROM purchases p
+        WHERE p.project_id = ?3 AND ${rest} AND (p.refund_job_retry_at IS NULL OR p.refund_job_retry_at <= ?1) LIMIT 10`).bind(t, REFUND_JOB_TRIES, g.id).all<{ id: string; payment_intent: string; amount: number; attempts: number }>()).results;
+    for (const r of rests) await refundUndisputedRest(env, pay, g.id, r);
+    const left = await env.DB.prepare(`SELECT 1 FROM purchases p WHERE p.project_id = ?3 AND (${open} OR ${rest}) LIMIT 1`).bind(t, REFUND_JOB_TRIES, g.id).first();
     if (!left) {
       await env.DB.prepare('UPDATE projects SET removal_refunds = 0 WHERE id = ?').bind(g.id).run();
       // its refunds are done: the frozen earnings outside the refund window go back to the creator (review 2026-12-15 Z7)
@@ -944,6 +963,30 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
   }
   await sendCoalescedCreatorRefundMails(env, settledForCreator, origin);
   return n;
+}
+
+/** Refunds the undisputed rest of a sale whose partial chargeback was lost, on a violation takedown (review 2026-12-19
+ *  B8). The refund's events book it like any refund of such a sale (src/earnings.ts partialRefund): the creator's share
+ *  of the rest is taken back and, the buyer now having the whole price back, their no-charge copy is taken back. A
+ *  refund Stripe refuses is set aside for an admin at once; one that could not be sent is tried again later. */
+async function refundUndisputedRest(env: Env, pay: RefundPay, gameId: string, r: { id: string; payment_intent: string; amount: number; attempts: number }): Promise<void> {
+  const part = pay.refundPart ? pay.refundPart.bind(pay) : stripePay(env).refundPart!;
+  try {
+    const refund = await part(r.payment_intent, r.id, r.amount, r.attempts + 1);
+    await recordStripeRefund(env, { ...refund, payment_intent: r.payment_intent, metadata: { ...(refund.metadata || {}), purchase: r.id } }, 'admin');
+    await settleStripeRefunds(env, r.payment_intent);
+  } catch (e) {
+    const code = (e as AppError)?.code;
+    if (code === 'stripe_unknown') {
+      // it may have gone through: asked again under the same key
+      await env.DB.prepare('UPDATE purchases SET refund_job_retry_at = ? WHERE id = ?').bind(now() + refundJobWait(Math.max(1, r.attempts)), r.id).run();
+      return;
+    }
+    const tries = code === 'stripe_error' ? REFUND_JOB_TRIES : r.attempts + 1;
+    console.error('takedown refund of an undisputed rest failed', r.id, tries, String(e));
+    await env.DB.prepare('UPDATE purchases SET refund_job_attempts = ?, refund_job_retry_at = ? WHERE id = ?').bind(tries, now() + refundJobWait(tries), r.id).run();
+    if (tries >= REFUND_JOB_TRIES) await moneyAlertMail(env, 'a takedown refund of an undisputed rest was set aside', [`Sale ${r.id} of game ${gameId} lost a partial chargeback; the takedown should refund the buyer the other ${r.amount} pence and take back their no-charge copy, but the refund could not be made (${String(e).slice(0, 200)}).`, 'Refund the rest by hand in Stripe (its events book it and take the copy back), or decide in Admin > purchases whether the buyer keeps the copy.']).catch(() => 0);
+  }
 }
 
 const escHtml = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
