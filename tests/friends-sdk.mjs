@@ -124,3 +124,39 @@ test('typed codes still work for older games', () => {
   assert.match(sdk.sockets[0].url, /code=abc12/);
   assert.doesNotMatch(sdk.sockets[0].url, /private=1/);
 });
+
+test('a guest reaching for friends, a private match or sharing levels asks the platform to offer sign-in; reads never ask', async () => {
+  const sdk = framed({ ...CFG, player: { id: 'guest_abc123abc123', name: 'Guest' } });
+  const asks = () => sdk.posted.filter((m) => m.gcp === 'sign_in_needed');
+  assert.equal((await sdk.GCP.friends.list()).length, 0);
+  await sdk.GCP.levels.list();
+  assert.equal(asks().length, 0, 'background reads never ask');
+  sdk.GCP.friends.open({ label: 'x' });
+  assert.equal(sdk.posted.filter((m) => m.gcp === 'friends_open').length, 0, 'the friends panel is not opened for a guest');
+  const inv = await sdk.GCP.friends.invite('u_ben');
+  assert.equal(inv.code, 'guest', 'the call still answers guest');
+  sdk.GCP.match.find({ private: true });
+  const pub = await sdk.GCP.levels.publish({ title: 'Mine', data: {} });
+  assert.equal(pub.code, 'guest');
+  await sdk.GCP.levels.rate('lvl_abcdef', 5);
+  assert.deepEqual(asks().map((m) => m.kind), ['friends', 'friends', 'friends', 'levels', 'levels']);
+  // GCP.signIn(): asks for kind 'game' and resolves with the platform's answer
+  const p = sdk.GCP.signIn();
+  const ask = asks().pop(); assert.equal(ask.kind, 'game');
+  for (const fn of sdk.listeners.message) fn({ source: sdk.parent, data: { gcp: 'sign_in_answer', id: ask.id, shown: true } });
+  assert.equal(await p, true);
+  // an answer from anywhere but the platform page is ignored
+  const p2 = sdk.GCP.signIn(), ask2 = asks().pop();
+  for (const fn of sdk.listeners.message) fn({ source: {}, data: { gcp: 'sign_in_answer', id: ask2.id, shown: true } });
+  for (const fn of sdk.listeners.message) fn({ source: sdk.parent, data: { gcp: 'sign_in_answer', id: ask2.id, shown: false } });
+  assert.equal(await p2, false);
+});
+
+test('a signed-in player, the verifier and a page outside the platform never ask for sign-in', async () => {
+  for (const cfg of [CFG, { ...CFG, kind: 'verify', player: { id: 'verify:s', name: 'Verifier' } }]) {
+    const sdk = framed(cfg);
+    assert.equal(await sdk.GCP.signIn(), false);
+    await sdk.GCP.levels.publish({ title: 'Mine', data: {} });
+    assert.equal(sdk.posted.filter((m) => m.gcp === 'sign_in_needed').length, 0);
+  }
+});

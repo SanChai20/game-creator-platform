@@ -270,7 +270,18 @@ export interface StageViewport {
 /** A recording of the game the player made (Record clip): the video and how long it is. */
 export interface ClipTake { blob: Blob; type: string; ms: number }
 
-export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, onSessionEnded, onQuit, orientation = 'any', badge, ctl, blur, tools, controls, starting = false, onCaptureHook, social = false, viewport = null, onClip, bar = true, onActive, splashMark, wide = false, onRecording }: {
+const SIGN_IN_KINDS = ['friends', 'levels', 'game'] as const;
+type SignInKind = typeof SIGN_IN_KINDS[number];
+const signInTitle = (kind: SignInKind) => kind === 'friends' ? t('Sign in to play with friends', '登录后才能和好友一起玩')
+  : kind === 'levels' ? t('Sign in to share and rate levels', '登录后才能分享和评价关卡')
+  : t('Sign in to keep your progress on an account', '登录后可把进度保存到账号');
+
+export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, onSessionEnded, onQuit, orientation = 'any', badge, ctl, blur, tools, controls, starting = false, onCaptureHook, social = false, viewport = null, onClip, bar = true, onActive, splashMark, wide = false, onRecording, guest = false, onSignIn }: {
+  /** The player is a guest (free games without an account): a game reaching for something that needs an account (friends,
+      a private match, sharing levels, GCP.signIn()) gets the sign-in card over the paused game. */
+  guest?: boolean;
+  /** Sign in from that card: leave for the sign-in page, which brings the player back to this game. */
+  onSignIn?: () => void;
   /** Players can record a clip of the game (at most 30 seconds); the recording is handed over here. */
   onClip?: (c: ClipTake) => void;
   /** Friends on the platform: the game's GCP.friends / GCP.presence messages reach the friends panel (the game page sets it). */
@@ -317,6 +328,9 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
   const [prefs, setPrefs] = useState<{ orientation?: Orientation; exit?: Corner; edge?: boolean }>({});
   // The browser left fullscreen by itself on a phone or tablet (Back, iPad's swipe down): the game waits behind a card.
   const [held, setHeld] = useState(false), heldRef = useRef(false), ourExit = useRef(false);
+  // The sign-in card for a guest (see `guest`): one per kind of thing in a play session, GCP.signIn() at most once a minute.
+  const [signIn, setSignIn] = useState<{ kind: SignInKind; id: string } | null>(null);
+  const signInAsked = useRef(new Set<string>()), signInAt = useRef(0), guestRef = useRef(guest); guestRef.current = guest && !!onSignIn;
   heldRef.current = held;
   const [tip, setTip] = useState<string | null>(null);
   const [insets, setInsets] = useState<Insets>(NO_INSETS);
@@ -497,10 +511,11 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
   const fillsBox = active || (wide && !viewport);   // the frame takes the stage's own size
   const frameScale = viewport ? viewport.scale : playWin.scale;
   const post = useCallback(() => {
-    frame.current?.contentWindow?.postMessage({ gcp: 'display', fullscreen: active, mode: fs ? 'fullscreen' : immersive ? 'immersive' : 'inline', orientation: want, touch: simTouch, edgeToEdge: edge, safe: edge ? insets : NO_INSETS, paused: menu || hung || held || asking || sideways, menu: menu || held, controls: padCfg, controlsOn: padPref, uiSize, scale: fillsBox ? 1 : frameScale }, '*');
-  }, [active, fillsBox, fs, immersive, want, simTouch, edge, insets, menu, hung, held, asking, sideways, JSON.stringify(padCfg), padPref, uiSize, frameW, frameH, frameScale]); // eslint-disable-line react-hooks/exhaustive-deps
+    frame.current?.contentWindow?.postMessage({ gcp: 'display', fullscreen: active, mode: fs ? 'fullscreen' : immersive ? 'immersive' : 'inline', orientation: want, touch: simTouch, edgeToEdge: edge, safe: edge ? insets : NO_INSETS, paused: menu || hung || held || asking || sideways || !!signIn, menu: menu || held, controls: padCfg, controlsOn: padPref, uiSize, scale: fillsBox ? 1 : frameScale }, '*');
+  }, [active, fillsBox, fs, immersive, want, simTouch, edge, insets, menu, hung, held, asking, sideways, !!signIn, JSON.stringify(padCfg), padPref, uiSize, frameW, frameH, frameScale]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setPadPref(readControlsPref(seed)); }, [seed]);
   useEffect(() => { if (!url) { setPadState({ available: false, shown: false }); setHeld(false); } }, [url]);
+  useEffect(() => { setSignIn(null); signInAsked.current.clear(); signInAt.current = 0; }, [url]);
   const uiSizeRef = useRef(uiSize), seedRef = useRef(seed); uiSizeRef.current = uiSize; seedRef.current = seed;
   const hookRef = useRef(onCaptureHook); hookRef.current = onCaptureHook;
   useEffect(() => { hookRef.current?.(false); }, [url]);   // a new game page has not registered its capture hook yet
@@ -556,6 +571,13 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
       if (d.gcp === 'controls_state') setPadState({ available: d.available === true, shown: d.shown === true });
       if (d.gcp === 'trial_over') { exit(); onTrialOver?.(); }
       if (d.gcp === 'session_ended') onSessionEnded?.(String(d.reason || 'unknown'));
+      if (d.gcp === 'sign_in_needed') {
+        const kind = SIGN_IN_KINDS.includes(d.kind) ? d.kind as SignInKind : null, id = String(d.id || '').slice(0, 20);
+        const answer = (shown: boolean) => frame.current?.contentWindow?.postMessage({ gcp: 'sign_in_answer', id, shown }, '*');
+        const now = Date.now(), again = kind === 'game' ? now - signInAt.current < 60_000 : signInAsked.current.has(kind || '');
+        if (!kind || !guestRef.current || again || menuOpen.current || hungRef.current || heldRef.current) answer(false);
+        else { signInAsked.current.add(kind); if (kind === 'game') signInAt.current = now; setSignIn((cur) => { if (cur) { answer(false); return cur; } return { kind, id }; }); }
+      }
       if (d.gcp === 'shown') splash.onShown(urlRef.current);
       if (d.gcp === 'capture_hook') hookRef.current?.(d.on === true);
       if ((d.gcp === 'clip_started' || d.gcp === 'clip_result') && recRef.current && d.id === recRef.current.id) {
@@ -693,7 +715,7 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
           <div className={simulated ? `pv-bezel pv-${viewport.device}${viewport.w > viewport.h ? ' is-landscape' : ''}` : undefined}>
             <div className={'stage ink' + (wide && url && !viewport ? ' wide' : '') + (immersive ? ' immersive' : '') + (active ? ' filled' : '') + (edge ? ' edge' : '') + (asking ? ' tuck' : '')} ref={box}
               style={stageStyle}>
-            {url ? <iframe ref={frame} src={url} title="Game" style={fillsBox ? undefined : { inset: 'auto', top: 0, left: 0, width: frameW, height: frameH, maxWidth: 'none', maxHeight: 'none', transform: frameScale < 1 ? `scale(${frameScale})` : undefined, transformOrigin: '0 0' }} onLoad={() => { post(); postLang(); }} inert={menu || hung || held || asking} sandbox={GAME_SANDBOX} allow="gamepad; autoplay; clipboard-write; accelerometer; gyroscope; screen-wake-lock; xr-spatial-tracking; cross-origin-isolated" /> : (
+            {url ? <iframe ref={frame} src={url} title="Game" style={fillsBox ? undefined : { inset: 'auto', top: 0, left: 0, width: frameW, height: frameH, maxWidth: 'none', maxHeight: 'none', transform: frameScale < 1 ? `scale(${frameScale})` : undefined, transformOrigin: '0 0' }} onLoad={() => { post(); postLang(); }} inert={menu || hung || held || asking || !!signIn} sandbox={GAME_SANDBOX} allow="gamepad; autoplay; clipboard-write; accelerometer; gyroscope; screen-wake-lock; xr-spatial-tracking; cross-origin-isolated" /> : (
               <><div className={'poster' + (blur && poster ? ' mature-blur' : '')} style={poster ? undefined : artStyle(seed)}>
                 {poster && <img className="poster-img" {...coverProps(poster, '(max-width: 960px) 100vw, 68vw', false)} alt="" fetchPriority="high" decoding="async" />}
                 {poster && !blur && <CoverMotion src={posterMotion} />}
@@ -724,6 +746,16 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
               <button type="button" className="stage-btn primary" onClick={enter}>{t('Resume', '继续游戏')}</button>
               <button type="button" className="stage-btn" onClick={() => { setHeld(false); frame.current?.focus(); }}>{t('Keep playing here', '在此继续玩')}</button>
               <button type="button" className="stage-btn" onClick={quit}>{t('Quit game', '退出游戏')}</button>
+            </div>
+          </div>
+        )}
+        {url && signIn && !menu && !hung && (
+          <div className="stage-menu" role="dialog" aria-modal="true" aria-label={signInTitle(signIn.kind)}>
+            <div className="stage-card">
+              <b>{signInTitle(signIn.kind)}</b>
+              <span className="stage-sub">{t('You are playing as a guest. After you sign in, the progress you made here can move to your account.', '你正在以访客身份游玩。登录后，你在这里的进度可以转入你的账号。')}</span>
+              <button type="button" className="stage-btn primary" onClick={() => { setSignIn(null); if (fsElement() === box.current || unlock.current) exit(); onSignIn?.(); }}>{t('Sign in', '登录')}</button>
+              <button type="button" className="stage-btn" onClick={() => { frame.current?.contentWindow?.postMessage({ gcp: 'sign_in_answer', id: signIn.id, shown: true }, '*'); setSignIn(null); frame.current?.focus(); }}>{t('Not now', '暂不')}</button>
             </div>
           </div>
         )}
