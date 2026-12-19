@@ -274,7 +274,10 @@ test('a final settlement closed after its payment was sent reopens when the paym
 
 test('one Wise credit delivered again under a new delivery id is not matched to a second Stripe payout of the same amount', async () => {
   const env = await sale();
-  const credit = { amount: 50, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER', balance_id: 111, step_id: 987654, occurred_at: '2026-12-13T10:00:00Z', transfer_reference: 'BNK-1' };
+  // the credit's own time is now: it is matched to the Stripe payout by Wise's occurred_at within a few days (a fixed
+  // date here stopped matching once it was more than five days old, review 2026-12-19 A8)
+  const occurred = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const credit = { amount: 50, currency: 'GBP', transaction_type: 'credit', channel_name: 'TRANSFER', balance_id: 111, step_id: 987654, occurred_at: occurred, transfer_reference: 'BNK-1' };
   await C.stripePayoutPaid(env, { id: 'po_a', amount: 5000, currency: 'gbp', arrival_date: Math.floor(Date.now() / 1000) });
   assert.equal(await C.wiseBalanceUpdate(env, 'd_1', credit), 'matched');
   await C.stripePayoutPaid(env, { id: 'po_b', amount: 5000, currency: 'gbp', arrival_date: Math.floor(Date.now() / 1000) });
@@ -283,7 +286,7 @@ test('one Wise credit delivered again under a new delivery id is not matched to 
   assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM wise_credits').get().n, 1);
   // without a step id, the transfer reference, time and amount identify it
   const { step_id, ...noStep } = credit;
-  assert.equal(C.creditKey(noStep, 5000), 'ref:BNK-1:2026-12-13T10:00:00Z:5000');
+  assert.equal(C.creditKey(noStep, 5000), `ref:BNK-1:${occurred}:5000`);
   balanced(env);
 });
 
