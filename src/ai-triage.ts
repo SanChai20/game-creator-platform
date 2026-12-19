@@ -8,7 +8,7 @@
 //     never alters risk holds/levels, never approves storage/shelf/DMCA decisions, never auto-sends support replies.
 //   - Only corroborated high-confidence severe UGC reports may auto-hide pending admin review.
 import type { Env, Project } from './env';
-import { aiBudget, aiDecide, decide, isRateLimitError, parseRetryAfterMs, write, type Question } from './ai';
+import { aiBudget, capsOf, decide, isRateLimitError, modelsFor, parseRetryAfterMs, write, type Question } from './ai';
 import { asData, draftSupportReply, sanitizeDataTree, scrubSummary, SUPPORT_CATEGORIES, triageReport } from './ai-tasks';
 import { getSettings } from './settings';
 import { notifyAdmins } from './mail';
@@ -1077,7 +1077,7 @@ export type ClipScreenResult =
 export async function screenUploadedClip(
   env: Env,
   p: Pick<Project, 'id' | 'slug' | 'title' | 'tagline' | 'description' | 'age'>,
-  clip: { id: string; type: string; bytes: number; ms: number; title?: string | null },
+  clip: { id: string; type: string; bytes: number; ms: number; title?: string | null; user_id?: string | null },
   videoBytes: Uint8Array,
 ): Promise<ClipScreenResult> {
   if (!videoBytes || videoBytes.byteLength <= 0) {
@@ -1094,7 +1094,7 @@ export async function screenUploadedClip(
   if (!aiConfigured) {
     return { verdict: 'fine', holdHidden: false, model: null, reason: null };
   }
-  if (!env.AI || videoBytes.byteLength > 16 * 1024 * 1024 || clip.ms > 60_000) {
+  const heldForReview = async () => {
     await notifyAdmins(env, {
       category: 'safety',
       kind: 'clip_moderation_pending',
@@ -1104,15 +1104,27 @@ export async function screenUploadedClip(
       cooldownMs: 3600_000,
       immediate: false,
     }).catch(() => 0);
+  };
+  // Only a model that watches video may clear a clip: the clip is sent as a video and nothing else, so a model that takes
+  // no video would judge the titles alone (review 2026-12-19 E3).
+  const videoModels = env.AI ? (await modelsFor(env, 'content_cover_video')).filter((m) => capsOf(m).video) : [];
+  if (!env.AI || !videoModels.length || videoBytes.byteLength > 16 * 1024 * 1024 || clip.ms > 60_000) {
+    await heldForReview();
     return { verdict: 'review_pending', holdHidden: true, model: null, reason: 'Clip exceeds inline video screening limits or AI is offline; held hidden pending review.' };
   }
-  const hasBudget = await aiBudget(env, 'content_cover_video');
+  // The uploader's account takes its share of the shared content-review pool, under the same per-account cap as the
+  // creator paths (aiOwnerCap; review 2026-12-19 E4). An upload with no account behind it is not screened by AI.
+  const hasBudget = !!clip.user_id && await aiBudget(env, 'content_cover_video', clip.user_id);
   if (!hasBudget) {
     return { verdict: 'review_pending', holdHidden: true, model: null, reason: 'Clip moderation budget exhausted; held hidden pending review.' };
   }
   const videoUrl = `data:${clip.type};base64,${b64(videoBytes)}`;
-  const aiFn = (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) =>
-    aiDecide(env, model as any, state, questions, 25000, extra, 'content_cover_video', { precharged: true });
+  const seen: { model: string | null } = { model: null };
+  const aiFn = async (_model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => {
+    const out = await decide(env, 'content_cover_video', state, questions, extra, videoModels, { precharged: true });
+    seen.model = out?.model ?? null;
+    return out?.answers ?? null;
+  };
   const r = await contentCheck({
     listing,
     pageText: safeClipTitle,
@@ -1124,6 +1136,7 @@ export async function screenUploadedClip(
     aiRequired: true,
   });
   if (r.category === 'review_unavailable') {
+    await heldForReview();
     return { verdict: 'review_pending', holdHidden: true, model: null, reason: r.reason || 'Clip moderation temporarily unavailable.' };
   }
   if (!r.ok) {
@@ -1136,9 +1149,14 @@ export async function screenUploadedClip(
       cooldownMs: 1800_000,
       immediate: false,
     }).catch(() => 0);
-    return { verdict: 'refused', holdHidden: false, model: null, category: r.category || 'unsafe', reason: r.reason || 'Disallowed content detected.' };
+    return { verdict: 'refused', holdHidden: false, model: seen.model, category: r.category || 'unsafe', reason: r.reason || 'Disallowed content detected.' };
   }
-  return { verdict: 'fine', holdHidden: false, model: '@cf/cloudflare/clef-omni', reason: null };
+  // a pass counts only when a video model gave it
+  if (!seen.model) {
+    await heldForReview();
+    return { verdict: 'review_pending', holdHidden: true, model: null, reason: 'Clip moderation temporarily unavailable.' };
+  }
+  return { verdict: 'fine', holdHidden: false, model: seen.model, reason: null };
 }
 
 export async function triageReportedClipById(env: Env, clipId: string, limiter = createAiLimiter()) {
