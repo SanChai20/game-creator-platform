@@ -213,3 +213,29 @@ test('D2: the store page and the clip page report their view; the server keeps o
   assert.match(game, /api\(`\/games\/\$\{encodeURIComponent\(slug\)\}\/view`, \{ body: ref \? \{ ref \} : \{\} \}\)/);
   assert.match(clip, /api\(`\/clips\/\$\{encodeURIComponent\(id\)\}\/view`, \{ method: 'POST' \}\)/);
 });
+
+// ---- D3: deleting a project keeps its streamed workspace files -----------------------------------------------------
+test('D3: deleting a project removes only staged leftovers under ws/<id>/.obj/, never a streamed file a row points at', async () => {
+  const env = makeEnv();
+  seedUser(env, 'u_owner'); seedProject(env, 'pdraft01', 'u_owner', { status: 'draft', live_version: null });
+  seedProject(env, 'pother01', 'u_owner', { status: 'draft', live_version: null });
+  const put = (k) => env.FILES.put(k, 'x');
+  await put('ws/pdraft01/index.html');
+  await put('ws/pdraft01/.obj/tok000000001/game.wasm');   // a streamed upload, kept there for good
+  await put('ws/pdraft01/.obj/tok000000002/game.wasm');   // a staged object no row points at (a broken upload)
+  await put('ws/pother01/.obj/tok000000003/big.pck');     // another project's file
+  const ins = env.DB.sql.prepare('INSERT INTO files (project_id, path, size, sha, ctype, updated_at, obj_key) VALUES (?, ?, 1, ?, ?, 1, ?)');
+  ins.run('pdraft01', 'index.html', 'a', 'text/html', null);
+  ins.run('pdraft01', 'game.wasm', 'b', 'application/wasm', 'ws/pdraft01/.obj/tok000000001/game.wasm');
+  ins.run('pother01', 'big.pck', 'c', 'application/octet-stream', 'ws/pother01/.obj/tok000000003/big.pck');
+  // the creator's delete (the console route and MCP both end in deleteProject)
+  const { deleteProject } = await load('src/project-delete.ts');
+  const { getProject, readFile } = await load('src/projects.ts');
+  const out = await deleteProject(env, await auth.userById(env, 'u_owner'), await getProject(env, 'pdraft01'), 'pdraft01', 'test');
+  assert.equal(out.deleted, true);
+  assert.equal(env.DB.sql.prepare("SELECT status FROM projects WHERE id = 'pdraft01'").get().status, 'removed');
+  assert.deepEqual([...env.FILES.map.keys()].sort(), ['ws/pdraft01/.obj/tok000000001/game.wasm', 'ws/pdraft01/index.html', 'ws/pother01/.obj/tok000000003/big.pck']);
+  // restored by an admin (the statement of the admin restore), the streamed file reads again
+  env.DB.sql.prepare("UPDATE projects SET status = 'draft', removed_reason = NULL, deleted_at = NULL WHERE id = 'pdraft01'").run();
+  assert.equal((await readFile(env, 'pdraft01', 'game.wasm')).bytes.byteLength, 1);
+});
