@@ -187,3 +187,24 @@ test('E6: a money job past its timeout stops the money lane, and the next tick d
   assert.ok(DB.sql.prepare('SELECT job FROM job_runs').all().some((r) => r.job === 'commission change'));
   assert.equal(DB.sql.prepare("SELECT COUNT(*) n FROM job_locks WHERE name = 'lane:money'").get().n, 0);
 });
+
+// ---- E2: platform-funded discounts --------------------------------------------------------------------------------------
+test('E2: discounted sales to unrelated buyers who have not played 5 minutes, or who bought gifts, are not subsidy extraction', async () => {
+  const Risk = await load('src/risk.ts');
+  const { SETTING_DEFS } = await load('src/settings.ts');
+  const St = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
+  const DAY = 86400000, T0 = Date.UTC(2026, 11, 18, 12);
+  let sn = 0;
+  const sale = (o = {}) => ({ item: 'game', id: `s${++sn}`, project: 'g1', recipient: `b${sn}`, payer: `b${sn}`, price: 500, at: T0 - 2 * DAY, card: `c${sn}`, net: `net${sn}`, ua: `ua${sn}`, fraud: false, radar: null,
+    refunded: false, disputed: false, gifted: false, counted: 0, flags: [], subsidy: 0, payerAgeH: 5000, playS: 3600, payerOther: true, payerCreator: false, ...o });
+  const facts = (sales) => ({ creator: 'maker', at: T0, sales, ownCards: [], failures: [], ownPaymentFraud: [], sharedRecipient: [], sharedCard: [], closedRelink: [], closedRelinkSoft: [], paidTo: {}, earned: {}, tier2Approved: false, nameMismatches: 0,
+    countries: { recipient: 'GB', declared: 'GB', signin: 'GB' }, sanctionedSignins: 0, content: [], platformGhostPercent: 5,
+    lifetime: { firstSale: T0 - 200 * DAY, sales: 400, payers: 380, fraud: 0, delivered: 300, everRestricted: false }, prior: [] });
+  const codes = (sales) => Risk.signalsFor(facts(sales), St).map((s) => s.code);
+  const played = Array.from({ length: 40 }, () => sale({ subsidy: 150 }));
+  assert.deepEqual(codes([...played.slice(3), ...Array.from({ length: 3 }, () => sale({ subsidy: 150, playS: 0 }))]), []);
+  assert.deepEqual(codes([...played.slice(3), ...Array.from({ length: 3 }, () => sale({ subsidy: 150, gifted: true }))]), []);
+  assert.deepEqual(codes(played.map((s) => ({ ...s, playS: 240 }))), [], 'a short game is not extraction');
+  // still caught when the discounted buyers are linked to the creator
+  assert.ok(codes([...played.slice(4), ...Array.from({ length: 4 }, () => sale({ subsidy: 150, playS: 0, flags: ['same_domain'] }))]).includes('subsidy_extraction'));
+});
