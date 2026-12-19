@@ -216,3 +216,47 @@ test('B5: the scheduled sweep releases such a sale when the release did not run 
   await R.removalRefunds(env, pay);
   assert.equal(sale(sql, w.id).risk_hold, 'resolved: takedown refunds done');
 });
+
+// ---- B6: a slow payment that already failed or succeeded does not hold a code again --------------------------------
+
+test('B6: a late completed(unpaid) event after the payment failed or succeeded does not hold the code for 14 days', async () => {
+  const { processStripeEvent } = await load('src/routes/api.ts');
+  const CP = await load('src/coupons.js');
+  for (const end of ['failed', 'succeeded']) {
+    const { env, sql } = await world();
+    const p = { id: 'g1', status: 'live', price_cents: 1000 };
+    const cp = await CP.createDiscount(env.DB, p, { code: 'ONEUSE', percent_off: 50, max_uses: 1 });
+    await CP.checkDiscount(env.DB, 'ONEUSE', p, 'u_buyer', T, true);
+    await CP.holdFor(env.DB, cp.id, 'u_buyer', 'cs_b').run();
+    sql.exec("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, commission_bps, fee_policy, platform_pence, creator_pence, session_id, status, created_at) VALUES ('ord_b', 'u_buyer', 'game', 'g1', 'u_buyer', 'u_maker', 'gbp', 1000, 500, 1500, 'v7.3', 75, 425, 'cs_b', 'open', 0)");
+    const sess = { id: 'cs_b', object: 'checkout.session', status: 'complete', payment_intent: 'pi_b', client_reference_id: 'u_buyer', amount_total: 500, amount_subtotal: 500, currency: 'gbp', customer_details: { address: { country: 'GB' } }, metadata: { kind: 'game', user_id: 'u_buyer', project_id: 'g1', coupon_id: cp.id, order_id: 'ord_b' } };
+    const saved = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ data: [] });
+    try {
+      if (end === 'failed') await processStripeEvent(env, { id: 'evt_end', type: 'checkout.session.async_payment_failed', created: 2, data: { object: { ...sess, payment_status: 'unpaid' } } });
+      else await processStripeEvent(env, { id: 'evt_end', type: 'checkout.session.async_payment_succeeded', created: 2, data: { object: { ...sess, payment_status: 'paid' } } });
+      assert.notEqual(sql.prepare("SELECT status FROM orders WHERE id = 'ord_b'").get().status, 'open', end);
+      await processStripeEvent(env, { id: 'evt_done', type: 'checkout.session.completed', created: 1, data: { object: { ...sess, payment_status: 'unpaid' } } });
+    } finally { globalThis.fetch = saved; }
+    assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM coupon_holds').get().n, 0, `no hold after the payment ${end}`);
+  }
+});
+
+test('B6: a completed(unpaid) event on an open order still holds the code while the payment is on its way', async () => {
+  const { processStripeEvent } = await load('src/routes/api.ts');
+  const CP = await load('src/coupons.js');
+  const { env, sql } = await world();
+  const p = { id: 'g1', status: 'live', price_cents: 1000 };
+  const cp = await CP.createDiscount(env.DB, p, { code: 'ONEUSE', percent_off: 50, max_uses: 1 });
+  sql.exec("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, commission_bps, fee_policy, platform_pence, creator_pence, session_id, status, created_at) VALUES ('ord_b', 'u_buyer', 'game', 'g1', 'u_buyer', 'u_maker', 'gbp', 1000, 500, 1500, 'v7.3', 75, 425, 'cs_b', 'open', 0)");
+  const sess = { id: 'cs_b', object: 'checkout.session', status: 'complete', payment_status: 'unpaid', payment_intent: 'pi_b', client_reference_id: 'u_buyer', amount_total: 500, currency: 'gbp', metadata: { kind: 'game', user_id: 'u_buyer', project_id: 'g1', coupon_id: cp.id, order_id: 'ord_b' } };
+  const saved = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ data: [] });
+  try { await processStripeEvent(env, { id: 'evt_done', type: 'checkout.session.completed', created: 1, data: { object: sess } }); }
+  finally { globalThis.fetch = saved; }
+  const h = sql.prepare('SELECT * FROM coupon_holds').all();
+  assert.equal(h.length, 1); assert.ok(h[0].expires_at > T + 13 * DAY);
+  // and the success page goes through the same check
+  const src = (await import('node:fs')).readFileSync(new URL('../src/services/orders.ts', import.meta.url), 'utf8');
+  assert.equal(src.match(/holdForSlowSession\(env, /g).length, 2);
+});

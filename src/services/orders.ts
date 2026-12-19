@@ -507,6 +507,26 @@ async function holdPromoForSlowPayment(
   }
 }
 
+/**
+ * A checkout completed with its payment still on its way (a slow payment method): its code and promotion stay held for
+ * the buyer while the payment can still arrive. Only while its order is still open (review 2026-12-19 B6): a late
+ * completed(unpaid) event, or the buyer reloading the success page, after the payment failed or succeeded held a
+ * limited code again for 14 days.
+ */
+async function holdForSlowSession(env: Env, session: any): Promise<void> {
+  const orderId = session?.metadata?.order_id ? String(session.metadata.order_id) : null, sessionId = session?.id ? String(session.id) : null;
+  const order = orderId || sessionId
+    ? await env.DB.prepare('SELECT status FROM orders WHERE id = ?1 OR (?1 IS NULL AND session_id = ?2) LIMIT 1').bind(orderId, sessionId).first<{ status: string }>()
+    : null;
+  if (order && order.status !== 'open') return;
+  // (a checkout recorded before orders existed: its sale, once paid, ends the wait too)
+  if (!order && sessionId && (await env.DB.prepare("SELECT 1 FROM purchases WHERE provider_ref = ? AND provider = 'stripe' LIMIT 1").bind(sessionId).first())) return;
+  if (session?.metadata?.coupon_id && session?.metadata?.user_id) {
+    await holdForSlowPayment(env.DB, session.metadata.coupon_id, session.metadata.user_id, undefined, session.id);
+  }
+  if (session?.metadata?.promo_id || orderId) await holdPromoForSlowPayment(env.DB, orderId, sessionId);
+}
+
 async function releasePromoHold(
   db: D1Database,
   orderId: string | null | undefined,
@@ -1279,14 +1299,7 @@ export async function applySession(env: Env, session: any, replayPending = true)
 
 async function recordSession(env: Env, session: any): Promise<string> {
   if (!session || session.payment_status !== 'paid') {
-    if (session?.status === 'complete' && session?.payment_status === 'unpaid') {
-      if (session?.metadata?.coupon_id && session?.metadata?.user_id) {
-        await holdForSlowPayment(env.DB, session.metadata.coupon_id, session.metadata.user_id, undefined, session.id);
-      }
-      if (session?.metadata?.promo_id || session?.metadata?.order_id) {
-        await holdPromoForSlowPayment(env.DB, session?.metadata?.order_id || null, session.id);
-      }
-    }
+    if (session?.status === 'complete' && session?.payment_status === 'unpaid') await holdForSlowSession(env, session);
     return 'unpaid';
   }
   const m = session.metadata || {};
@@ -1568,14 +1581,7 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
   const o = event.data?.object;
   const piOf = (x: any): string | null => (typeof x === 'string' ? x : x?.id) || null;
   if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
-    if (event.type === 'checkout.session.completed' && o?.payment_status === 'unpaid') {
-      if (o?.metadata?.coupon_id && o?.metadata?.user_id) {
-        await holdForSlowPayment(env.DB, o.metadata.coupon_id, o.metadata.user_id, undefined, o.id);
-      }
-      if (o?.metadata?.promo_id || o?.metadata?.order_id) {
-        await holdPromoForSlowPayment(env.DB, o?.metadata?.order_id ? String(o.metadata.order_id) : null, o?.id ? String(o.id) : null);
-      }
-    }
+    if (event.type === 'checkout.session.completed' && o?.payment_status === 'unpaid') await holdForSlowSession(env, o);
     await applySession(env, o);
   } else if (event.type === 'checkout.session.async_payment_failed' || event.type === 'checkout.session.expired') {
     const newStatus = event.type === 'checkout.session.expired' ? 'expired' : 'failed';
