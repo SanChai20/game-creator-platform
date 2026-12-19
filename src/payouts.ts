@@ -1422,31 +1422,46 @@ function withholdingChanged(prof: PayoutProfile, p: PayoutRow, s: Partial<Pick<S
  * cross-currency FIXED quotes whose rateExpirationTime has already passed, and aged (>12h past quote_expires_at)
  * cross-currency quotes that have degraded to FLOATING. Falls back to tr.targetValue when getQuote is absent
  * (mockWise) or returns a non-transient error.
+ *
+ * Answers 'below' when the transfer would deliver less than was authorised, and 'expired' when it still delivers the
+ * authorised amount but its quote can no longer be relied on (expired, cancelled, past its rate guarantee, or aged and
+ * floating). Only 'below' ends the withdrawal; an expired quote is not funded, but the withdrawal is quoted again and
+ * goes on (review 2026-12-19 A2: a withdrawal only waiting for the platform's cash was cancelled as "below").
  */
-async function transferBelowAuthorized(api: WiseApi, p: PayoutRow, tr: WiseTransfer): Promise<boolean> {
+async function transferBelowAuthorized(api: WiseApi, p: PayoutRow, tr: WiseTransfer): Promise<'below' | 'expired' | false> {
   const min = p.min_receipt || 0;
   if (min <= 0) return false;
   if (api.getQuote && p.quote_id) {
     const q = await api.getQuote(p.quote_id).catch((err) => { if (err instanceof WiseUnknown) throw err; return null; });
     if (q) {
-      if (q.targetAmount < min) return true;
+      if (q.targetAmount < min) return 'below';
       const st = q.status ? q.status.toUpperCase() : '';
-      if (st === 'EXPIRED' || st === 'CANCELLED') return true;
+      if (st === 'EXPIRED' || st === 'CANCELLED') return 'expired';
       const cross = String(q.sourceCurrency || CURRENCY).toUpperCase() !== String(q.targetCurrency || p.target_currency || CURRENCY).toUpperCase();
       if (cross) {
         const rt = q.rateType ? q.rateType.toUpperCase() : '';
-        if (rt !== 'FLOATING' && q.rateExpiresAt != null && Number.isFinite(q.rateExpiresAt) && q.rateExpiresAt <= now()) return true;
+        if (rt !== 'FLOATING' && q.rateExpiresAt != null && Number.isFinite(q.rateExpiresAt) && q.rateExpiresAt <= now()) return 'expired';
         const ref = p.quote_expires_at || p.authorized_at || 0;
-        if (rt === 'FLOATING' && ref > 0 && now() > ref + 12 * 3600000) return true;
+        if (rt === 'FLOATING' && ref > 0 && now() > ref + 12 * 3600000) return 'expired';
       }
       return false;
     }
   }
-  return tr.targetValue != null && tr.targetValue < min;
+  return tr.targetValue != null && tr.targetValue < min ? 'below' : false;
+}
+
+/** An unfunded transfer whose quote expired, cancelled at Wise (confirmed): the withdrawal keeps its reservation and goes
+ *  back to 'authorized' with a fresh customerTransactionId and no quote, so the next run quotes it again under the usual
+ *  rule (a new quote below what the creator authorised waits for them in 'reauth') and creates a new transfer. */
+async function requote(env: Env, p: PayoutRow): Promise<string> {
+  const r = await env.DB.prepare(`UPDATE payouts SET status = 'authorized', wise_transfer_id = NULL, wise_status = NULL, customer_transaction_id = ?1, quote_expires_at = 0, hold_reason = NULL, action_due_at = NULL, updated_at = ?2
+      WHERE id = ?3 AND status IN ('funding', 'unknown', 'held') AND wise_transfer_id = ?4 AND funded_at IS NULL`).bind(crypto.randomUUID(), now(), p.id, p.wise_transfer_id).run();
+  return r.meta.changes ? 'requoted' : 'raced';
 }
 
 const TAX_CHANGED_NOTE = 'Stopped before sending: your tax details changed, so the amount withheld is different. Ask for a new withdrawal.';
 const BELOW_AUTHORIZED_NOTE = 'Stopped before sending: the amount you would receive fell below the amount you authorised. Ask for a new withdrawal.';
+const QUOTE_EXPIRED_NOTE = 'Stopped before sending: the exchange rate quoted for this withdrawal expired before it could be sent. Ask for a new withdrawal.';
 
 async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo: boolean): Promise<string> {
   // Something already happened (or may have happened) at Wise: look it up before anything else is decided. A payout in
@@ -1613,13 +1628,15 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   if (!(await saveTransfer(env, p.id, tr))) return 'raced';
   // What Wise's transfer delivers, not the quote (risk review v1, P0-07: EUR 117 authorised, the transfer said 112, and
   // its first funding went ahead): below what the creator authorised, it is cancelled at Wise and the amount returned.
-  let isBelow = false;
+  let isBelow: 'below' | 'expired' | false = false;
   try { isBelow = await transferBelowAuthorized(api, p, tr); }
   catch (err) { if (err instanceof WiseUnknown) return 'unknown'; throw err; }
   if (isBelow) {
     const c = await api.cancelTransfer(tr.id).catch((err) => { if (err instanceof WiseUnknown) return null; throw err; });
-    if (c?.status === WISE_CANCELLED) return (await restore(env, { ...p, wise_transfer_id: tr.id }, 'canceled', BELOW_AUTHORIZED_NOTE)) ? 'below_authorized' : 'raced';
-    await setStatus(env, p.id, ['funding'], { status: 'funding', hold_reason: 'prefund:below_authorized' });
+    // a quote reported expired on a transfer made a moment ago is not quoted again here (that could repeat every run):
+    // it ends, with a note that says why (review 2026-12-19 A2)
+    if (c?.status === WISE_CANCELLED) return (await restore(env, { ...p, wise_transfer_id: tr.id }, 'canceled', isBelow === 'expired' ? QUOTE_EXPIRED_NOTE : BELOW_AUTHORIZED_NOTE)) ? (isBelow === 'expired' ? 'quote_expired' : 'below_authorized') : 'raced';
+    await setStatus(env, p.id, ['funding'], { status: 'funding', hold_reason: isBelow === 'expired' ? 'prefund:quote_expired' : 'prefund:below_authorized' });
     return 'cancel_pending';
   }
   return fund(env, api, { ...p, wise_transfer_id: tr.id, status: 'funding', source_debit_pence: debit }, s);
@@ -1805,11 +1822,20 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     // What Wise's own transfer would deliver now, not the quote stored here (external review 2026-12-13): a transfer
     // that waited for cash past its rate guarantee can deliver less (EUR 117 authorised, 112 at Wise) and is never funded
     // below what the creator authorised.
-    let isBelow = false;
+    let isBelow: 'below' | 'expired' | false = false;
     try { isBelow = await transferBelowAuthorized(api, p, tr); }
     catch (err) { if (err instanceof WiseUnknown) return 'unknown'; throw err; }
-    const below = isBelow ? 'below_authorized' : null;
+    const below = isBelow === 'below' ? 'below_authorized' : null;
     const block = below || await fundBlock(env, s, p);
+    // A quote that expired while the transfer waited (for the platform's cash, a check): the transfer is not funded on
+    // it, but the withdrawal is not ended either. Once Wise confirms the cancel it is quoted again and goes on (review
+    // 2026-12-19 A2); any other block keeps its own handling below.
+    if (!block && isBelow === 'expired') {
+      const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown || (err as AppError)?.code === 'wise_error') return null; throw err; });
+      if (c?.status === WISE_CANCELLED) return requote(env, p);
+      await setStatus(env, p.id, ['funding', 'unknown', 'held'], { status: 'funding', hold_reason: 'prefund:quote_expired' });
+      return 'cancel_pending';
+    }
     if (block) {
       // Earnings that no longer cover it (a refund, a dispute, an adjustment): stopped like step() stops one with no
       // transfer yet. The unfunded transfer is cancelled at Wise and the reservation returned once Wise confirms; until

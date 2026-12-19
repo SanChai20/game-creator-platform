@@ -1523,19 +1523,23 @@ test('transferBelowAuthorized (getQuote): allows fresh FIXED and natively-FLOATI
   await P.runPayouts(envExp, S, wiseExp);
   const tidExp = payout(envExp, idExp).wise_transfer_id;
   assert.ok(tidExp);
+  const qidExp = payout(envExp, idExp).quote_id;   // only the quote the transfer waited on is stale; a new one is fresh
   const apiExp = Object.assign(Object.create(wiseExp), {
     async getQuote(qid) {
       const q = wiseExp.quotes.get(qid);
-      return { ...q, status: 'ACCEPTED', rateType: 'FIXED', rateExpiresAt: Date.now() - 1000 };
+      return { ...q, status: 'ACCEPTED', rateType: 'FIXED', rateExpiresAt: qid === qidExp ? Date.now() - 1000 : Date.now() + 3600_000 };
     },
   });
+  // review 2026-12-19 A2: the stale transfer is cancelled, but the withdrawal is quoted again, not ended as "below"
   const resExp = await P.runPayouts(envExp, S, apiExp);
-  assert.equal(resExp.below_authorized, 1);
-  assert.equal(payout(envExp, idExp).status, 'canceled');
-  assert.equal(payout(envExp, idExp).funded_at, null);
-  assert.equal(wiseExp.cash, cashExp);
+  assert.equal(resExp.requoted, 1);
+  assert.notEqual(payout(envExp, idExp).status, 'canceled');
   assert.equal(wiseExp.transfers.get(tidExp).status, 'cancelled');
-  assert.equal((await P.balanceOf(envExp, 'u_maker')).available, 10200);
+  assert.equal(wiseExp.transfers.get(tidExp).funded, false, 'never funded on the stale quote');
+  // the same run quotes it again and, with cash there now, funds a new transfer
+  assert.notEqual(payout(envExp, idExp).wise_transfer_id, tidExp);
+  assert.ok(payout(envExp, idExp).funded_at);
+  assert.equal(cashExp - wiseExp.cash, wiseExp.transfers.get(payout(envExp, idExp).wise_transfer_id).source);
   balanced(envExp);
 
   // 4) follow() path: aged transfer (>12h past quote_expires_at) whose quote degraded from FIXED -> FLOATING cancels even if live targetAmount >= min_receipt
@@ -1544,19 +1548,23 @@ test('transferBelowAuthorized (getQuote): allows fresh FIXED and natively-FLOATI
   await P.runPayouts(envAged, S, wiseAged);
   const tidAged = payout(envAged, idAged).wise_transfer_id;
   envAged.DB.sql.prepare('UPDATE payouts SET quote_expires_at = ? WHERE id = ?').run(Date.now() - 25 * 3600_000, idAged);
+  const qidAged = payout(envAged, idAged).quote_id;   // only the quote the transfer waited on is aged; a new one is fresh
   const apiAged = Object.assign(Object.create(wiseAged), {
     async getQuote(qid) {
       const q = wiseAged.quotes.get(qid);
-      return { ...q, status: 'ACCEPTED', rateType: 'FLOATING', rateExpiresAt: Date.now() };
+      return { ...q, status: 'ACCEPTED', rateType: qid === qidAged ? 'FLOATING' : 'FIXED', rateExpiresAt: qid === qidAged ? Date.now() : Date.now() + 3600_000 };
     },
   });
+  // review 2026-12-19 A2: cancelled at Wise and quoted again, not ended as "below"
   const resAged = await P.runPayouts(envAged, S, apiAged);
-  assert.equal(resAged.below_authorized, 1);
-  assert.equal(payout(envAged, idAged).status, 'canceled');
-  assert.equal(payout(envAged, idAged).funded_at, null);
-  assert.equal(wiseAged.cash, cashAged);
+  assert.equal(resAged.requoted, 1);
+  assert.notEqual(payout(envAged, idAged).status, 'canceled');
   assert.equal(wiseAged.transfers.get(tidAged).status, 'cancelled');
-  assert.equal((await P.balanceOf(envAged, 'u_maker')).available, 10200);
+  assert.equal(wiseAged.transfers.get(tidAged).funded, false, 'never funded on the stale quote');
+  // the same run quotes it again and, with cash there now, funds a new transfer
+  assert.notEqual(payout(envAged, idAged).wise_transfer_id, tidAged);
+  assert.ok(payout(envAged, idAged).funded_at);
+  assert.equal(cashAged - wiseAged.cash, wiseAged.transfers.get(payout(envAged, idAged).wise_transfer_id).source);
   balanced(envAged);
 
   // 5) step() path: quote status EXPIRED cancels without funding
@@ -1568,7 +1576,8 @@ test('transferBelowAuthorized (getQuote): allows fresh FIXED and natively-FLOATI
     },
   });
   const resDead = await P.runPayouts(envDead, S, apiDead);
-  assert.equal(resDead.below_authorized, 1);
+  assert.equal(resDead.quote_expired, 1);   // review 2026-12-19 A2: ended with a note that says the quote expired
+  assert.match(payout(envDead, idDead).note, /expired/);
   assert.equal(payout(envDead, idDead).status, 'canceled');
   assert.equal(wiseDead.cash, cashDead);
   balanced(envDead);

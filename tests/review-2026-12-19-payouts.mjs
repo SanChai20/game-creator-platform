@@ -140,3 +140,57 @@ test('A1: the final prize payment is not held to the £150 prize floor', async (
   assert.equal(q.payout_kind, 'prize');
   assert.equal(q.amount_pence, 5000);
 });
+
+// ---- A2: a quote that expires while a transfer waits for cash is quoted again, not cancelled as "below" ----------
+
+for (const variant of ['floating', 'fixed']) test(`A2: a EUR withdrawal waiting for cash past its ${variant} quote is quoted again and sent once cash is there`, async () => {
+  const env = world(), wise = mockWise(true);
+  await ready(env, wise);
+  env.DB.sql.exec("UPDATE payout_profiles SET currency = 'EUR'");
+  await P.bindRecipient(env, S, 'u_maker', { type: 'iban', details: { IBAN: 'DE89370400440532013000' } }, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  const q = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise, S);
+  // Wise's GET quote, as the real client answers it: the first quote's rate guarantee runs out, its amount does not change
+  const stale = new Set();
+  wise.getQuote = async (id) => ({ ...wise.quotes.get(id), status: 'ACCEPTED', rateType: stale.has(id) && variant === 'floating' ? 'FLOATING' : 'FIXED', rateExpiresAt: stale.has(id) ? Date.now() - 60000 : Date.now() + 3600000 });
+  wise.fundAnswer = { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
+  assert.deepEqual(await P.runPayouts(env, S, wise), { insufficient_cash: 1 });
+  const first = payout(env, q.id);
+  assert.equal(first.status, 'funding');
+  stale.add(first.quote_id);
+  if (variant === 'floating') env.DB.sql.exec(`UPDATE payouts SET quote_expires_at = ${Date.now() - 13 * 3600000} WHERE id = '${q.id}'`);
+  wise.cash = 0;
+  await P.runPayouts(env, S, wise);
+  const mid = payout(env, q.id);
+  assert.notEqual(mid.status, 'canceled', mid.note);
+  assert.equal(mid.wise_transfer_id, null, 'the expired transfer was cancelled at Wise');
+  assert.notEqual(mid.customer_transaction_id, first.customer_transaction_id, 'a new transfer gets a new idempotency key');
+  assert.equal(wise.transfers.get(String(first.wise_transfer_id)).status, 'cancelled');
+  // the reservation stays: nothing was given back
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE kind = 'payout_returned'").get().n, 0);
+  // the platform's cash is back: a new quote, a new transfer, funded
+  wise.cash = 1_000_000_00;
+  await P.runPayouts(env, S, wise);
+  const done = payout(env, q.id);
+  assert.ok(['funding', 'sent'].includes(done.status) && done.funded_at, JSON.stringify({ s: done.status, h: done.hold_reason }));
+  assert.notEqual(done.wise_transfer_id, first.wise_transfer_id);
+});
+
+test('A2: a transfer whose live quote delivers less than authorised is still cancelled as below', async () => {
+  const env = world(), wise = mockWise(true);
+  await ready(env, wise);
+  env.DB.sql.exec("UPDATE payout_profiles SET currency = 'EUR'");
+  await P.bindRecipient(env, S, 'u_maker', { type: 'iban', details: { IBAN: 'DE89370400440532013000' } }, wise);
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  const q = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+  await P.authorizePayout(env, 'u_maker', q.id, wise, S);
+  let less = false;
+  wise.getQuote = async (id) => { const x = wise.quotes.get(id); return { ...x, targetAmount: less ? x.targetAmount - 50 : x.targetAmount, status: 'ACCEPTED', rateType: 'FIXED', rateExpiresAt: Date.now() + 3600000 }; };
+  wise.fundAnswer = { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
+  await P.runPayouts(env, S, wise);
+  less = true;
+  await P.runPayouts(env, S, wise);
+  assert.equal(payout(env, q.id).status, 'canceled');
+  assert.match(payout(env, q.id).note, /fell below/);
+});
