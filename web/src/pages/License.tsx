@@ -1,7 +1,8 @@
 // Creator license purchase, status and console entry.
 import { useEffect, useState, type ReactNode } from 'react';
-import { api, date, Link, navigate, query, t, gbp, useApp, type License as Lic } from '../lib';
-import { Badge, Button, Icon, Notice, Ticks, type IconKind } from '../ui';
+import { api, date, Link, locale, navigate, query, t, gbp, useApp, type License as Lic } from '../lib';
+import { Badge, Button, Field, Icon, Notice, Select, Ticks, type IconKind } from '../ui';
+import { ISO_COUNTRIES, isPayoutCountryOpen } from '../../../src/contracts/commerce.ts';
 import { Skeleton, Sk, SkBtn, SkT, SkText } from '../ui/skeleton';
 import { gameCommission } from '../license-terms';
 import '../license.css';
@@ -24,10 +25,57 @@ function useOffers() {
   };
 }
 
-async function getLicense(plan: Plan): Promise<boolean> {
-  const r = await api<{ url?: string; ok?: boolean }>('/billing/license', { body: { plan } });
+/** The buyer's declaration before a license checkout (src/license-declaration.ts): kept by the server with each purchase. */
+type Decl = { individual: boolean; country: string; unsupported_ack: boolean; truthful: boolean };
+const DECL0: Decl = { individual: false, country: '', unsupported_ack: false, truthful: false };
+
+async function getLicense(plan: Plan, declaration: Decl): Promise<boolean> {
+  const r = await api<{ url?: string; ok?: boolean }>('/billing/license', { body: { plan, declaration } });
   if (r.url) { location.href = r.url; return false; }
   return true;
+}
+
+const payoutOpen = (s: Record<string, unknown>, c: string) => isPayoutCountryOpen(s.payout_countries, c, !!s.payout_alipay_enabled);
+/** Every answer the declaration needs is given. */
+const declared = (d: Decl, s: Record<string, unknown>) => d.individual && !!d.country && d.truthful && (payoutOpen(s, d.country) || d.unsupported_ack);
+
+/** Who a creator license is for, the tax form that goes with it, and whether payouts reach the buyer's country, all
+ *  confirmed before checkout. Companies cannot be paid, and buyers where payouts are closed are advised not to buy. */
+function Declaration({ value: d, onChange, settings: s }: { value: Decl; onChange: (d: Decl) => void; settings: Record<string, unknown> }) {
+  const set = <K extends keyof Decl>(k: K, v: Decl[K]) => onChange({ ...d, [k]: v });
+  let dn: Intl.DisplayNames | null = null;
+  try { dn = new Intl.DisplayNames([locale()], { type: 'region' }); } catch { /* older browser: codes only */ }
+  const name = (c: string) => dn?.of(c) || c;
+  const list = ISO_COUNTRIES.map((c): [string, string] => [c, name(c)]).sort((a, b) => a[1].localeCompare(b[1], locale()));
+  const open = d.country ? payoutOpen(s, d.country) : null;
+  const check = (k: 'individual' | 'unsupported_ack' | 'truthful', text: ReactNode) => (
+    <label className="hc-row hc-small" style={{ alignItems: 'flex-start', gap: 10, cursor: 'pointer' }}>
+      <input className="hc-check" type="checkbox" checked={d[k]} onChange={(e) => set(k, e.target.checked)} style={{ marginTop: 3 }} />
+      <span>{text}</span>
+    </label>
+  );
+  return (
+    <section className="surface lic-decl">
+      <h2>{t('Before you buy: your declaration', '购买前声明')}</h2>
+      <p className="hc-small">{t('Creator licenses are for individuals only, because we can only pay individuals. To withdraw earnings you complete one of two US tax forms in your own legal name:', '创作者许可仅面向个人，因为我们只向个人付款。提现前，你需要以本人法定姓名填写以下两种美国税表之一：')}</p>
+      <ul className="hc-small">
+        <li>{t('Form W-9 if you are a US person: tick "Individual/sole proprietor" and give your own SSN or ITIN.', '美国税务居民填写 W-9 表：勾选“Individual/sole proprietor（个人/独资经营者）”，并填写本人的 SSN 或 ITIN。')}</li>
+        <li>{t('Form W-8BEN if you are not a US person.', '非美国税务居民填写 W-8BEN 表。')}</li>
+      </ul>
+      <p className="hc-small">{t('Private persons, self-employed people and sole proprietors can use these forms in their own name. Companies, LLCs (including single-member LLCs), studios and other organisations cannot, so they could not withdraw earnings.', '个人、自雇人士和个体经营者（独资经营者）都可以以本人名义使用这两种表。公司、有限责任公司（包括一人 LLC）、工作室和其他组织不能使用，因此将无法提现。')}</p>
+      {check('individual', t('I am an individual (a private person, self-employed person or sole proprietor) buying for myself, and I can complete Form W-9 or Form W-8BEN in my own legal name.', '我是个人（个人、自雇人士或个体经营者），为自己购买，并且能够以本人法定姓名填写 W-9 表或 W-8BEN 表。'))}
+      <Field label={t('Country you live in (tax residence)', '你居住的国家或地区（税务居民身份）')}>
+        <Select value={d.country} onChange={(e) => onChange({ ...d, country: e.target.value, unsupported_ack: false })}>
+          <option value="">{t('Choose…', '请选择…')}</option>
+          {list.map(([c, n]) => <option key={c} value={c}>{n}</option>)}
+        </Select>
+      </Field>
+      {open === true && <Notice tone="good">{t('Payouts are available in {country}. Your tax form will be {form}.', '{country} 支持提现。你需要填写的税表是 {form}。', { country: name(d.country), form: d.country === 'US' ? 'W-9' : 'W-8BEN' })}</Notice>}
+      {open === false && <Notice tone="warn">{t('Payouts are not available in {country} yet, so you could not withdraw what you earn. We do not recommend buying a creator license. The list of countries where we pay is in the payout policy.', '{country} 暂不支持提现，你将无法提取所得收益。我们不建议你购买创作者许可。支持提现的国家和地区见打款政策。', { country: name(d.country) })} <Link className="hc-link" to="/legal/payouts">{t('Payout policy', '打款政策')}</Link></Notice>}
+      {open === false && check('unsupported_ack', t('I understand that I could not withdraw earnings, and I still want to buy.', '我了解我将无法提现，但仍然要购买。'))}
+      {check('truthful', <>{t('My answers are true. If they are not, for example I am not an individual or I do not live in the country I chose, and I cannot withdraw because of that, the license is not refunded.', '以上回答真实无误。如回答不实（例如我不是个人，或我并不居住在所选国家或地区），因此无法提现的，许可费用不予退还。')} <Link className="hc-link" to="/legal/refunds">{t('Refund policy', '退款政策')}</Link></>)}
+    </section>
+  );
 }
 
 function PlanCard({ title, price, duration, features, action }: {
@@ -45,7 +93,7 @@ function PlanCard({ title, price, duration, features, action }: {
 
 export function License() {
   const { user, config, refresh, toast } = useApp(), offers = useOffers(), [busy, setBusy] = useState<Plan | 'confirm' | null>(null);
-  const [pendingPay, setPendingPay] = useState(false);
+  const [pendingPay, setPendingPay] = useState(false), [decl, setDecl] = useState<Decl>(DECL0);
   const s = config.settings;
 
   useEffect(() => {
@@ -84,7 +132,7 @@ export function License() {
 
   const pick = async (plan: Plan) => {
     setBusy(plan);
-    try { if (await getLicense(plan)) { await refresh(); toast(t('Creator license active.', '创作者许可已生效。')); navigate('/console', true); } else return; }
+    try { if (await getLicense(plan, decl)) { await refresh(); toast(t('Creator license active.', '创作者许可已生效。')); navigate('/console', true); } else return; }
     catch (e) { toast((e as Error).message, true); }
     setBusy(null);
   };
@@ -143,6 +191,7 @@ export function License() {
         ]} />
       </section>
 
+      <Declaration value={decl} onChange={setDecl} settings={s} />
       <div className="lic-plans">
         {choices.map(({ plan, title, duration, choose }) => {
           const { cents } = offers[plan];
@@ -150,7 +199,7 @@ export function License() {
             <PlanCard key={plan} title={title} duration={duration} features={features}
               price={cents > 0 ? gbp(cents) : t('Free', '免费')}
               action={<Button variant="primary" size="lg" block loading={busy === plan}
-                onClick={() => void pick(plan)} disabled={!!busy || noPay(cents)}>
+                onClick={() => void pick(plan)} disabled={!!busy || noPay(cents) || !declared(decl, s)}>
                 {cents > 0 ? choose : t('Get it free', '免费获取')}
               </Button>}
             />

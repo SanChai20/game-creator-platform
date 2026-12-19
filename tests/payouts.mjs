@@ -940,3 +940,38 @@ test('takedownGame triggers jam award hold (buyer_harm) / clawback (serious) pre
   balanced(env);
 });
 
+
+test('individuals only: a company, LLC or studio name is refused as the legal name; personal names pass', () => {
+  const base = { country: 'GB', tax_form: 'W-8BEN', currency: 'GBP' };
+  for (const n of ['Acme Ltd', 'Acme Ltd.', 'Foo, Inc.', 'Bar LLC', 'Baz GmbH', 'Qux Pty Ltd', 'Pixel Studio', 'Some Company', 'Nova Holdings']) {
+    assert.throws(() => P.checkProfile({ ...base, legal_name: n }, S), (e) => e.code === 'company_legal_name', n);
+  }
+  for (const n of ['Linda Incorvaia', 'Studdard Jones', 'Maria Limiteda', 'Corporan Diaz', 'K.K. Lee', 'Jean-Luc Picard']) {
+    assert.equal(P.looksLikeCompany(n), false, n);
+  }
+  for (const n of ['某某有限公司', '株式会社テスト', '주식회사 테스트', '像素工作室']) assert.equal(P.looksLikeCompany(n), true, n);
+});
+
+test('creator license declaration: individual, a country and true answers are required; closed payout countries need an acknowledgement', async () => {
+  const D = await import('../src/license-declaration.ts');
+  const open = { payout_countries: 'GB,US', payout_alipay_enabled: false };
+  const ok = { individual: true, country: 'gb', truthful: true };
+  assert.deepEqual(D.checkDeclaration(open, ok), { country: 'GB', tax_form: 'W-8BEN', payout_supported: true, unsupported_ack: false });
+  assert.equal(D.checkDeclaration(open, { ...ok, country: 'US' }).tax_form, 'W-9');
+  const code = (raw) => { try { D.checkDeclaration(open, raw); return null; } catch (e) { return e.code; } };
+  assert.equal(code(undefined), 'individual_required');
+  assert.equal(code({ ...ok, individual: false }), 'individual_required');
+  assert.equal(code({ ...ok, country: '' }), 'declaration_country');
+  assert.equal(code({ ...ok, truthful: false }), 'declaration_truthful');
+  assert.equal(code({ ...ok, country: 'FR' }), 'declaration_unsupported_ack');
+  assert.deepEqual(D.checkDeclaration(open, { ...ok, country: 'FR', unsupported_ack: true }), { country: 'FR', tax_form: 'W-8BEN', payout_supported: false, unsupported_ack: true });
+  assert.equal(code({ ...ok, country: 'IR', unsupported_ack: true }), null);   // sanctioned: never a payout country
+  assert.equal(D.checkDeclaration(open, { ...ok, country: 'IR', unsupported_ack: true }).payout_supported, false);
+  const e = world();
+  const id = await D.recordDeclaration(e, 'u_maker', 'term', D.checkDeclaration(open, { ...ok, country: 'FR', unsupported_ack: true }));
+  const row = e.DB.sql.prepare('SELECT * FROM license_declarations WHERE id = ?').get(id);
+  assert.equal(row.user_id, 'u_maker'); assert.equal(row.country, 'FR'); assert.equal(row.payout_supported, 0); assert.equal(row.unsupported_ack, 1); assert.equal(row.version, D.DECLARATION_VERSION);
+  const src = readFileSync(new URL('../src/routes/api/purchases.ts', import.meta.url), 'utf8');
+  assert.match(src, /recordDeclaration\(c\.env, u\.id, b\.plan, checkDeclaration\(s, b\.declaration\)\)/);
+  assert.match(src, /declaration_id: declaration/);
+});

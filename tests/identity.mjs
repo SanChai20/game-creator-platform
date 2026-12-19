@@ -362,14 +362,14 @@ test('non-Latin name review queues stay synchronized between Payouts Checks and 
 test('individual-only KYC: payeeKey has no entity prefix, Didit receives no payee_entity metadata, and ID name is always compared', async () => {
   const env = world(), dd = fakeDidit();
   // Even if a caller passes a stray entity: 'company' or company-like name, setProfile ignores entity and KYC compares names unconditionally
-  await P.setProfile(env, 'u_a', { legal_name: 'Acme Studio', entity: 'company', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true });
+  await P.setProfile(env, 'u_a', { legal_name: 'Ada Lovelace', entity: 'company', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true });
   env.DB.sql.exec("UPDATE payout_profiles SET tax_form_ref = 'tf_ind_1' WHERE user_id = 'u_a'");
-  assert.equal(I.payeeKey({ legal_name: 'Acme Studio', country: 'GB' }), 'GB|Acme Studio');
+  assert.equal(I.payeeKey({ legal_name: 'Ada Lovelace', country: 'GB' }), 'GB|Ada Lovelace');
   const started = await I.startCheck(env, 'u_a');
   const reqBody = dd.calls.find((c) => c.path === '/v3/session/')?.body;
   assert.equal(reqBody.metadata, undefined, 'no payee_entity metadata sent to Didit');
   const stored = env.DB.sql.prepare('SELECT payee FROM identity_checks WHERE session_id = ?').get(started.session_id);
-  assert.equal(stored.payee, 'GB|Acme Studio');
+  assert.equal(stored.payee, 'GB|Ada Lovelace');
   // Didit document shows a different personal name: must NEVER bypass name comparison (goes to review with name_match = 0)
   dd.decisions[started.session_id] = approved(started.session_id, 'u_a', {
     id_verifications: [{ status: 'Approved', issuing_state: 'GBR', document_type: 'Passport', document_number: 'P99887766', first_name: 'JANE', last_name: 'SMITH' }],

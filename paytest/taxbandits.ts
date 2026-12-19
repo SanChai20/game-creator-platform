@@ -189,10 +189,14 @@ async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: s
     return [r.status >= 400 && errorCodes(r.body).length > 0, { status: r.status, errors: errorCodes(r.body) }];
   });
 
-  // ---- W-8BEN / W-8BEN-E (WhCertificate: the recipient picks the form) --------------------------------------------
-  for (const [k, name, cls] of [['w8ben', 'Test Foreign Person', 'INDIVIDUAL'], ['w8bene', 'Test Foreign Studio Ltd', 'C_CORPORATION']] as const) {
+  // ---- W-8BEN (WhCertificate). HearthCade pays individuals only, so no W-8BEN-E link is ever asked for ---------------
+  await step('WhCertificate/RequestByUrl for a company (W-8BEN-E)', 'refused before any call: individuals only', async () => {
+    try { await tb.whUrl(env, { Requester: { BusinessId: payer('200') }, Recipient: { PayeeRef: `w8bene-${runTag}`, Name: 'Test Foreign Studio Ltd', FedTaxClass: 'C_CORPORATION', IsForeign: true } }); return [false, { refused: false }]; }
+    catch (e) { return [/individuals only/.test(String((e as Error).message)), { refused: true }]; }
+  });
+  for (const [k, name, cls] of [['w8ben', 'Test Foreign Person', 'INDIVIDUAL']] as const) {
     s.links[k + 'Payee'] = `${k}-${runTag}`;
-    await step(`WhCertificate/RequestByUrl (${k === 'w8ben' ? 'W-8BEN, a foreign person' : 'W-8BEN-E, a foreign company'})`, 'a form link', async () => {
+    await step('WhCertificate/RequestByUrl (W-8BEN, a foreign person)', 'a form link', async () => {
       const r = await tb.whUrl(env, { Requester: { BusinessId: payer('200') }, Recipient: { PayeeRef: s.links[k + 'Payee'], Name: name, FedTaxClass: cls, IsForeign: true, USAddress: null, ForeignAddress: CN_ADDR, IsTINMatching: false }, RedirectUrls: { ReturnUrl: back, CancelUrl: back, RedirectTime: 5 } });
       s.links[k] = r.body?.Url; s.links[k + 'Submission'] = r.body?.SubmissionId;
       return [!!r.body?.Url, { status: r.status, submission: r.body?.SubmissionId, errors: errorCodes(r.body) }];
@@ -327,7 +331,7 @@ async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: s
   const run = crypto.randomUUID();
   s.steps = steps;
   await env.DB.prepare('INSERT INTO paytest_tb_runs (id, at, state) VALUES (?, ?, ?)').bind(run, Date.now(), JSON.stringify(s)).run();
-  return { run, taxYear, passed: steps.filter((x) => x.ok).length, failed: steps.filter((x) => !x.ok).length, steps, links: { w9: s.links.w9, w8ben: s.links.w8ben, w8bene: s.links.w8bene } };
+  return { run, taxYear, passed: steps.filter((x) => x.ok).length, failed: steps.filter((x) => !x.ok).length, steps, links: { w9: s.links.w9, w8ben: s.links.w8ben } };
 }
 
 // The e-file outcome the sandbox gives a payer TIN's last digits (docs 1.7.3, Form Status Simulation).
@@ -363,8 +367,8 @@ async function check(env: Env, run: string) {
     const r = await tb.w9Get(env, { PayeeRef: s.links.w9Payee, BusinessId: s.payers['200']?.id });
     return [!!r.body?.PdfUrl, { status: r.status, pdf: !!r.body?.PdfUrl, errors: errorCodes(r.body) }];
   });
-  for (const k of ['w8ben', 'w8bene']) {
-    await step(`${k === 'w8ben' ? 'W-8BEN' : 'W-8BEN-E'} filled in through its link`, 'COMPLETED', async () => {
+  for (const k of ['w8ben']) {
+    await step('W-8BEN filled in through its link', 'COMPLETED', async () => {
       const r = await tb.whStatus(env, { PayeeRef: s.links[k + 'Payee'], BusinessId: s.payers['200']?.id });
       const st = (r.body?.Status || []).map((x: any) => `${x.FormType}:${x.FormStatus}`);
       return [st.some((x: string) => /COMPLETED/.test(x)), { status: r.status, states: st, errors: errorCodes(r.body) }];
@@ -374,14 +378,14 @@ async function check(env: Env, run: string) {
       return [r.status === 200, { status: r.status, errors: errorCodes(r.body) }];
     });
   }
-  const subs = [...Object.values<any>(s.forms).map((f) => f.submission), s.tin?.submission, s.links.w9Submission, s.links.w8benSubmission, s.links.w8beneSubmission].filter(Boolean);
+  const subs = [...Object.values<any>(s.forms).map((f) => f.submission), s.tin?.submission, s.links.w9Submission, s.links.w8benSubmission].filter(Boolean);
   const events = (await env.DB.prepare(`SELECT id, received_at, kind, form_type, submission_id, payee_ref, status, confirmed FROM taxbandits_events WHERE id > ? ORDER BY id`).bind(s.lastOwnEvent || 0).all<any>()).results;
-  const fromTb = events.filter((e) => subs.includes(e.submission_id) || [s.links.w9Payee, s.links.w8benPayee, s.links.w8benePayee].includes(e.payee_ref));
+  const fromTb = events.filter((e) => subs.includes(e.submission_id) || [s.links.w9Payee, s.links.w8benPayee].includes(e.payee_ref));
   for (const kind of ['EFILE_STATUS_CHANGE', 'TIN_MATCHING_STATUS_CHANGE', 'W9_STATUS_CHANGE', 'WHCERT_STATUS_CHANGE']) {
     await step(`webhook from TaxBandits: ${kind}`, 'at least one received and verified', async () => {
       const got = fromTb.filter((e) => e.kind === kind);
       return [got.length > 0, got.slice(0, 4).map((e) => ({ form: e.form_type, status: e.status, confirmed: e.confirmed && short(e.confirmed, 80) }))];
     });
   }
-  return { run, minutesSinceStart: Math.round((Date.now() - row.at) / 60000), passed: steps.filter((x) => x.ok).length, failed: steps.filter((x) => !x.ok).length, steps, links: { w9: s.links.w9, w8ben: s.links.w8ben, w8bene: s.links.w8bene } };
+  return { run, minutesSinceStart: Math.round((Date.now() - row.at) / 60000), passed: steps.filter((x) => x.ok).length, failed: steps.filter((x) => !x.ok).length, steps, links: { w9: s.links.w9, w8ben: s.links.w8ben } };
 }

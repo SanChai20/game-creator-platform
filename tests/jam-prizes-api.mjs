@@ -290,18 +290,18 @@ test('POST /api/billing/license permits active term -> lifetime upgrade while bl
   h.addUser('u_life', { creator: 1, creator_plan: 'lifetime' });
 
   // Active term requesting term -> 409 already
-  const dupTerm = await h.call('POST', '/billing/license', { user: 'u_term', body: { plan: 'term' } });
+  const dupTerm = await h.call('POST', '/billing/license', { user: 'u_term', body: { plan: 'term', declaration: { individual: true, country: 'GB', truthful: true } } });
   assert.equal(dupTerm.status, 409);
   assert.equal(dupTerm.body.code, 'already');
 
   // Active term upgrading to lifetime -> 200 Stripe checkout URL at £50 (5000p)
-  const upg = await h.call('POST', '/billing/license', { user: 'u_term', body: { plan: 'lifetime' } });
+  const upg = await h.call('POST', '/billing/license', { user: 'u_term', body: { plan: 'lifetime', declaration: { individual: true, country: 'GB', truthful: true } } });
   assert.equal(upg.status, 200);
   assert.ok(upg.body.url.includes('checkout.stripe.test'));
   assert.equal(h.mock.createdPayloads.at(-1).unitAmount, 5000);
 
   // Active lifetime requesting lifetime -> 409 already
-  const dupLife = await h.call('POST', '/billing/license', { user: 'u_life', body: { plan: 'lifetime' } });
+  const dupLife = await h.call('POST', '/billing/license', { user: 'u_life', body: { plan: 'lifetime', declaration: { individual: true, country: 'GB', truthful: true } } });
   assert.equal(dupLife.status, 409);
   assert.equal(dupLife.body.code, 'already');
 });

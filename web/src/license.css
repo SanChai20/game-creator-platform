@@ -26,3 +26,8 @@
 .lic-price span { color: var(--text-2); }
 .lic-plan .ticks { flex: 1; align-content: start; margin: 0; }
 .lic-terms a { text-decoration: underline; }
+
+/* The declaration before checkout: a card of short paragraphs, checkboxes and the country field. */
+.lic-decl { display: grid; gap: 14px; padding: clamp(20px, 3vw, 32px); }
+.lic-decl h2 { font: 700 20px/1.25 var(--font-sans); }
+.lic-decl ul { margin: 0; padding-inline-start: 1.2em; display: grid; gap: 4px; }

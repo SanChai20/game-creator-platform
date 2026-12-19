@@ -88,7 +88,7 @@ test('a read is asked again after a 5xx or a dropped connection; a create never 
   let r = await T.tb.w9Status(env, { PayeeRef: 'p' }, s.f);
   assert.equal(r.status, 200); assert.equal(r.tries, 2);
   s = stub([[503, {}]]);
-  r = await T.tb.w9Url(env, {}, s.f);
+  r = await T.tb.w9Url(env, { Recipient: { FedTaxClass: 'INDIVIDUAL' } }, s.f);
   assert.equal(r.status, 503); assert.equal(r.tries, 1);
   s = stub(['drop']);
   await assert.rejects(T.tb.formCreate(env, 'Form1099NEC', {}, s.f), (e) => e.code === 'taxbandits_upstream');
@@ -125,6 +125,7 @@ test('a W-8 webhook is read from its FormW8… object, and later() defers the re
   const e = T.summarize({ FormType: 'FormW8BenE', WebhookRef: 'w', FormW9: null, FormW8Ben: null, FormW8BenE: { SubmissionId: 's', PayeeRef: 'p', Requester: { BusinessId: 'b', TIN: '1' }, W8BenEStatus: 'COMPLETED', FormData: { Name: 'Secret Co' } } });
   assert.equal(e.kind, 'WHCERT_STATUS_CHANGE'); assert.equal(e.status, 'COMPLETED'); assert.equal(e.payee_ref, 'p'); assert.equal(e.business_id, 'b');
   assert.doesNotMatch(JSON.stringify(e), /Secret Co/);
+  assert.equal(e.not_individual, 'entity_form');   // individuals only: a W-8BEN-E is never accepted
   T.forgetToken(env);
   const DB = d1(), s = stub([[200, { Status: [{ FormType: 'FormW8BENE', FormStatus: 'COMPLETED' }] }]]);
   let pending;
@@ -132,6 +133,21 @@ test('a W-8 webhook is read from its FormW8… object, and later() defers the re
   assert.equal(r.confirmed, 'later');
   await pending;
   assert.match((await DB.prepare('SELECT confirmed FROM taxbandits_events WHERE id = ?').bind(r.id).first()).confirmed, /FormW8BENE:COMPLETED/);
+});
+
+test('individuals only: entity W-8s and entity or EIN W-9s are flagged, and form links ask for individuals', async () => {
+  const ben = T.summarize({ FormType: 'FormW8Ben', FormW8Ben: { SubmissionId: 's', PayeeRef: 'p', W8BenStatus: 'COMPLETED' } });
+  assert.equal(ben.not_individual, undefined);
+  for (const ft of ['FormW8BenE', 'FormW8ECI', 'FormW8IMY', 'FormW8EXP']) assert.equal(T.summarize({ FormType: ft, [ft]: { SubmissionId: 's' } }).not_individual, 'entity_form', ft);
+  assert.equal(T.summarize({ FormType: 'FormW9', FormW9: { SubmissionId: 's', W9Status: 'COMPLETED', FedTaxClass: 'INDIVIDUAL' } }).not_individual, undefined);
+  assert.equal(T.summarize({ FormType: 'FormW9', FormW9: { SubmissionId: 's', W9Status: 'COMPLETED', FedTaxClass: 'LLC_C' } }).not_individual, 'entity_class');
+  assert.equal(T.summarize({ SubmissionId: 's', W9Status: 'COMPLETED', TINType: 'EIN' }).not_individual, 'ein');
+  const s = stub([[200, { SubmissionId: 'x' }]]);
+  T.forgetToken(env);
+  await assert.rejects(async () => T.tb.whUrl(env, { Recipient: { FedTaxClass: 'C_CORPORATION' } }, s.f), /individuals only/);
+  await assert.rejects(async () => T.tb.w9Url(env, { Recipient: {} }, s.f), /individuals only/);
+  assert.equal(s.calls.length, 0);
+  assert.equal((await T.tb.whUrl(env, { Recipient: { FedTaxClass: 'INDIVIDUAL' } }, s.f)).status, 200);
 });
 
 test('the webhook route is a machine path and answers 404 where TaxBandits is off', () => {

@@ -1382,7 +1382,7 @@ test('free-game & individual payout gating: creators without payout profile can 
   await assert.rejects(P.requestPayout(env, S, 'u_free', 10000, wise), (e) => e.code === 'payout_profile_required');
 
   // Attempting to submit W-8BEN-E is rejected and leaves no payout profile
-  await assert.rejects(P.setProfile(env, 'u_free', { legal_name: 'Acme Ltd', country: 'GB', tax_form: 'W-8BEN-E', currency: 'GBP', confirm: true, accept: true }, S), (e) => e.status === 400);
+  await assert.rejects(P.setProfile(env, 'u_free', { legal_name: 'Jane Doe', country: 'GB', tax_form: 'W-8BEN-E', currency: 'GBP', confirm: true, accept: true }, S), (e) => e.status === 400);
   assert.equal(prof(env, 'u_free'), undefined);
 
   // An individual creator submits a valid W-8BEN profile; payouts still wait for tax + KYC approval

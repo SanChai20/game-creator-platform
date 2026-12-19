@@ -175,6 +175,12 @@ export function eligible(env: Env, p: PayoutProfile | null, o: { final?: boolean
  *  profile back to review and unbinds the recipient; a withdrawal already authorised keeps its recipient. */
 export type ProfileSettings = Partial<Pick<Settings, 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled'>>;
 export type ProfileFields = { legal_name: string; country: string; tax_form: TaxForm; currency: string };
+/** Legal-form words that only a company or other entity carries in its name (Inc, Ltd, LLC, GmbH, 有限公司 ...). The
+ *  platform pays individuals only, so a legal name with one of them is refused when it is entered, not first at the
+ *  identity check. Kept to unambiguous forms so that real personal names never trip it. */
+const COMPANY_WORDS = /(?:^|[\s,.(&])(?:inc|incorporated|ltd|limited|llc|l\.l\.c|llp|plc|gmbh|corp|corporation|company|pty|pte|sarl|s\.a\.r\.l|srl|s\.r\.l|holdings?|enterprises?|studios?|foundation)\.?(?=$|[\s,.)&])/i;
+const COMPANY_CJK = /有限公司|有限責任|股份|公司|工作室|株式会社|合同会社|有限会社|주식회사|유한회사/;
+export const looksLikeCompany = (name: string) => COMPANY_WORDS.test(name.normalize('NFKC')) || COMPANY_CJK.test(name);
 /** The payee details checked and tidied, as setProfile saves them; the creator's own declarations are not part of it. A
  *  team member preparing a change for the owner (src/payout-delegation.ts) is checked by the same rules. */
 export function checkProfile(b: Record<string, unknown>, s: ProfileSettings = {}): ProfileFields {
@@ -185,6 +191,9 @@ export function checkProfile(b: Record<string, unknown>, s: ProfileSettings = {}
   if (legal_name.length < 2 || legal_name.length > 140) throw bad('Enter your full legal name, as on your personal bank account.');
   if (!/\p{Script=Latin}/u.test(legal_name.normalize('NFKD')) || hasNonLatin(legal_name)) {
     throw new AppError(409, 'Enter your full legal name in Latin letters, as on your personal payout account or passport.', 'latin_legal_name');
+  }
+  if (looksLikeCompany(legal_name)) {
+    throw new AppError(409, 'Enter your own personal legal name. HearthCade pays individuals only, so company, LLC or studio names are not accepted.', 'company_legal_name');
   }
   if (!/^[A-Z]{2}$/.test(country)) throw bad('Choose your country of tax residence.');
   if (NO_PAYOUT_COUNTRIES.includes(country)) throw new AppError(409, 'We cannot pay creators resident in this country.', 'payout_country');

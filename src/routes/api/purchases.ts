@@ -8,6 +8,7 @@ import { logEvent } from '../../projects';
 import { getSettings } from '../../settings';
 import { freeSkillShared, owns } from '../../earnings';
 import { currentLicense, grantLicense, isPlan, licenseView, offerOf, planName } from '../../license';
+import { checkDeclaration, recordDeclaration } from '../../license-declaration';
 import { atPaidFloor, saleOf } from '../../sales';
 // @ts-ignore plain JS module
 import { bundleDiscount } from '../../bundles.js';
@@ -71,18 +72,20 @@ api.get('/license', async (c) => {
 api.post('/billing/license', async (c) => {
   const u = requireUser(c);
   const s = await getSettings(c.env);
-  const b = await c.req.json<{ plan?: string }>().catch(() => ({} as { plan?: string }));
+  const b = await c.req.json<{ plan?: string; declaration?: unknown }>().catch(() => ({} as { plan?: string; declaration?: unknown }));
   if (!isPlan(b.plan)) throw bad('Choose a license: "term" or "lifetime".');
   const lic = await currentLicense(c.env, u.id);
   if (lic.active && !(lic.plan === 'term' && b.plan === 'lifetime')) {
     throw new AppError(409, 'You already have a valid creator license.', 'already');
   }
+  // creator licenses are for individuals only: the buyer's declaration is checked and kept before any checkout
+  const declaration = await recordDeclaration(c.env, u.id, b.plan, checkDeclaration(s, b.declaration));
   const o = offerOf(s, b.plan);
   if (o.cents === 0) {
     await grantLicense(c.env, s, u.id, o.plan, 'admin', `free:${o.plan}:${u.id}:${now()}`, 0);
     return c.json({ ok: true, granted: o.plan });
   }
-  return checkout(c, u, `${s.brand_name} ${planName(o.plan, o.days)}`, o.cents, { kind: 'creator_fee', user_id: u.id, plan: o.plan }, '/license', {
+  return checkout(c, u, `${s.brand_name} ${planName(o.plan, o.days)}`, o.cents, { kind: 'creator_fee', user_id: u.id, plan: o.plan, declaration_id: declaration }, '/license', {
     returnOrigin: c.get('sites')?.creator,
   });
 });
