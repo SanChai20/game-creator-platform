@@ -489,6 +489,8 @@ a.gtag:hover { background: var(--fill-2); color: var(--text); }
 
 .hc-notice, .notice { --t: var(--info-rgb); --tf: var(--info); display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; padding: 20px 22px; border-radius: var(--r-card); background: rgb(var(--t) / .1); }
 .hc-notice .ic, .notice .ic { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--tf); color: var(--surface); font: 800 15px/1 var(--font-sans); }
+/* the text sits level with the icon: a one-line notice is centred on it, longer text still starts at the top */
+.hc-notice > .grow, .notice > .grow { min-height: 32px; display: flex; flex-direction: column; justify-content: center; }
 .hc-notice b, .notice-t { display: block; margin-bottom: 2px; font-weight: 650; }
 .hc-notice--good, .notice.good { --t: var(--good-rgb); --tf: var(--good); }
 .hc-notice--warn, .notice.warn { --t: var(--warn-rgb); --tf: var(--warn); }
