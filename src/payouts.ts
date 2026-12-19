@@ -175,10 +175,12 @@ export function eligible(env: Env, p: PayoutProfile | null, o: { final?: boolean
  *  profile back to review and unbinds the recipient; a withdrawal already authorised keeps its recipient. */
 export type ProfileSettings = Partial<Pick<Settings, 'payout_recipient_currencies' | 'payout_countries' | 'payout_alipay_enabled'>>;
 export type ProfileFields = { legal_name: string; country: string; tax_form: TaxForm; currency: string };
-/** Legal-form words that only a company or other entity carries in its name (Inc, Ltd, LLC, GmbH, 有限公司 ...). The
- *  platform pays individuals only, so a legal name with one of them is refused when it is entered, not first at the
- *  identity check. Kept to unambiguous forms so that real personal names never trip it. */
-const COMPANY_WORDS = /(?:^|[\s,.(&])(?:inc|incorporated|ltd|limited|llc|l\.l\.c|llp|plc|gmbh|corp|corporation|company|pty|pte|sarl|s\.a\.r\.l|srl|s\.r\.l|holdings?|enterprises?|studios?|foundation)\.?(?=$|[\s,.)&])/i;
+/** Abbreviated legal forms that only a company or other entity carries in its name (Inc, Ltd, LLC, GmbH, PLC,
+ *  有限公司 ...). The platform pays individuals only, so a legal name with one of them is refused when it is entered,
+ *  not first at the identity check. Whole words that are also real surnames or given names (Holding, Corp, Company,
+ *  Studio, Foundation, Limited, Pty ...) are deliberately left out: the identity check's name match is the real gate,
+ *  and refusing a real person's name here would leave them unable to be paid (review 2026-12-19 A6). */
+const COMPANY_WORDS = /(?:^|[\s,.(&])(?:inc|ltd|llc|l\.l\.c|llp|plc|gmbh|sarl|s\.a\.r\.l|srl|s\.r\.l)\.?(?=$|[\s,.)&])/i;
 const COMPANY_CJK = /有限公司|有限責任|股份|公司|工作室|株式会社|合同会社|有限会社|주식회사|유한회사/;
 export const looksLikeCompany = (name: string) => COMPANY_WORDS.test(name.normalize('NFKC')) || COMPANY_CJK.test(name);
 /** The payee details checked and tidied, as setProfile saves them; the creator's own declarations are not part of it. A

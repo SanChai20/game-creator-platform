@@ -943,7 +943,7 @@ test('takedownGame triggers jam award hold (buyer_harm) / clawback (serious) pre
 
 test('individuals only: a company, LLC or studio name is refused as the legal name; personal names pass', () => {
   const base = { country: 'GB', tax_form: 'W-8BEN', currency: 'GBP' };
-  for (const n of ['Acme Ltd', 'Acme Ltd.', 'Foo, Inc.', 'Bar LLC', 'Baz GmbH', 'Qux Pty Ltd', 'Pixel Studio', 'Some Company', 'Nova Holdings']) {
+  for (const n of ['Acme Ltd', 'Acme Ltd.', 'Foo, Inc.', 'Bar LLC', 'Baz GmbH', 'Qux Pty Ltd', 'Holding Ventures Ltd', 'Nova PLC']) {
     assert.throws(() => P.checkProfile({ ...base, legal_name: n }, S), (e) => e.code === 'company_legal_name', n);
   }
   for (const n of ['Linda Incorvaia', 'Studdard Jones', 'Maria Limiteda', 'Corporan Diaz', 'K.K. Lee', 'Jean-Luc Picard']) {
