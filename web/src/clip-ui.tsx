@@ -129,6 +129,8 @@ export function ClipPage({ id }: { id: string }) {
   const { user } = useApp(), { busy, act } = useAct(), [reason, setReason] = useState<string | null>(null);
   const [portrait, setPortrait] = useState(false);
   const { data, error, reload } = useData<{ clip: Clip }>(`/clips/${encodeURIComponent(id)}`);
+  // one view of the clip: the server counts one per viewer and clip an hour, and never the maker's own
+  useEffect(() => { void api(`/clips/${encodeURIComponent(id)}/view`, { method: 'POST' }).catch(() => {}); }, [id]);
   const slug = data?.clip.game.slug;
   const game = useData<{ game: any }>(slug ? `/games/${encodeURIComponent(slug)}` : null).data?.game;
   if (error) return <div className="pl-hero"><Fail error={error} /></div>;

@@ -59,7 +59,11 @@ function makeSqliteStorage(seedKv = {}, db = new DatabaseSync(':memory:')) {
         }
         return out;
       },
-      async deleteAll() { kv.clear(); },
+      // as on a SQLite-backed Durable Object: the whole database goes, tables included
+      async deleteAll() {
+        kv.clear();
+        for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()) db.exec(`DROP TABLE IF EXISTS "${name}"`);
+      },
       transactionSync(fn) {
         db.exec('BEGIN IMMEDIATE');
         try {
