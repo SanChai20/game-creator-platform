@@ -590,5 +590,5 @@ test('C9: the admin route records who entered a score and accepts only the event
   const route = src.slice(src.indexOf("admin.post('/jams/:id/jury-scores'"), src.indexOf("admin.post('/jams/:id/entries/:projectId/disqualify'"));
   assert.match(route, /entered_by/);
   assert.match(route, /Unknown criterion for this event/);
-  assert.match(readFileSync(new URL('../migrations/0151_jam_jury_entered_by.sql', import.meta.url), 'utf8'), /ADD COLUMN entered_by/);
+  assert.match(readFileSync(new URL('../migrations/0152_jam_jury_entered_by.sql', import.meta.url), 'utf8'), /ADD COLUMN entered_by/);
 });
