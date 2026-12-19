@@ -799,9 +799,11 @@ test('all 9 frontline AI triage queues produce zero-vendor-name advisory outputs
   const clp1 = db.sql.prepare("SELECT hidden_at, hidden_by, ai_triage FROM clips WHERE id = 'clp_1rep'").get();
   const clp2 = db.sql.prepare("SELECT hidden_at, hidden_by, ai_triage FROM clips WHERE id = 'clp_2rep'").get();
   assert.equal(clp1.hidden_at, null, 'single-report clip is NOT auto-hidden without corroboration');
-  assert.equal(clp2.hidden_by, 'reports', 'corroborated severe clip auto-hidden pending admin review');
-  assert.equal(JSON.parse(clp2.ai_triage).auto_hidden, true);
-  assert.equal(db.sql.prepare("SELECT hidden_by FROM levels WHERE id = 'lvl_1'").get().hidden_by, 'reports');
+  // AI only ranks and alerts; hiding needs 3 reports (sanchai 2026-12-19, review 2026-12-19 E8)
+  assert.equal(clp2.hidden_at, null, 'a severe AI verdict on 2 reports does not hide the clip');
+  assert.equal(JSON.parse(clp2.ai_triage).auto_hidden, false);
+  assert.equal(JSON.parse(clp2.ai_triage).corroborated, true);
+  assert.equal(db.sql.prepare("SELECT hidden_at FROM levels WHERE id = 'lvl_1'").get().hidden_at, null);
   assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM email_outbox WHERE kind = 'ugc_clip_urgent'").get().n, 4, '2 urgent clips * 2 admin recipients');
   assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM email_outbox WHERE kind = 'ugc_level_urgent'").get().n, 2);
 

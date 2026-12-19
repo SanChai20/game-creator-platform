@@ -45,7 +45,7 @@ export async function pushTo(env: Env, uid: string, ev: Record<string, unknown>)
 }
 
 export type PushOutboxKind = 'new_game' | 'devlog' | 'wish_release' | 'wish_sale';
-const PUSH_OUTBOX_CHUNK = 100, PUSH_OUTBOX_AUDIENCE_MAX = 20000, PUSH_SYNC_MAX = 50, PUSH_MAX_ATTEMPTS = 8;
+const PUSH_OUTBOX_CHUNK = 100, PUSH_OUTBOX_AUDIENCE_MAX = 20000, PUSH_SYNC_MAX = 50, PUSH_MAX_ATTEMPTS = 8, PUSH_OUTBOX_LEASE_MS = 10 * 60_000;
 
 /** Queues push fanout in chunked batches (<= 100 user IDs per row, up to audience_max). */
 export async function enqueuePushOutbox(
@@ -91,6 +91,14 @@ export async function fanoutPush(
 export async function drainPushOutbox(env: Env, maxBatches = 10): Promise<{ batches: number; sent: number; retried: number; dead: number }> {
   if (!env.DB) return { batches: 0, sent: 0, retried: 0, dead: 0 };
   const t = now();
+  // a batch left in 'sending' past its lease (the send never finished) goes back to 'pending' with one more attempt, or
+  // dead after the last (review 2026-12-19 E5; same lease as the email outbox)
+  await env.DB.prepare(
+    "UPDATE push_outbox SET status = 'dead', attempts = attempts + 1, error = 'stuck in sending' WHERE status = 'sending' AND next_at <= ? AND attempts + 1 >= ?",
+  ).bind(t, PUSH_MAX_ATTEMPTS).run().catch(() => null);
+  await env.DB.prepare(
+    "UPDATE push_outbox SET status = 'pending', attempts = attempts + 1, next_at = ?, error = 'stuck in sending' WHERE status = 'sending' AND next_at <= ?",
+  ).bind(t, t).run().catch(() => null);
   const rows = (await env.DB.prepare(
     "SELECT id, payload_json, user_ids_json, attempts FROM push_outbox WHERE status = 'pending' AND next_at <= ? ORDER BY next_at ASC, created_at ASC LIMIT ?",
   ).bind(t, Math.max(1, maxBatches)).all<{ id: string; payload_json: string; user_ids_json: string; attempts: number }>()).results;
@@ -98,8 +106,8 @@ export async function drainPushOutbox(env: Env, maxBatches = 10): Promise<{ batc
   for (const row of rows) {
     const claimTime = now();
     const claim = await env.DB.prepare(
-      "UPDATE push_outbox SET status = 'sending' WHERE id = ? AND status = 'pending' AND next_at <= ? AND attempts = ?",
-    ).bind(row.id, claimTime, row.attempts).run();
+      "UPDATE push_outbox SET status = 'sending', next_at = ? WHERE id = ? AND status = 'pending' AND next_at <= ? AND attempts = ?",
+    ).bind(claimTime + PUSH_OUTBOX_LEASE_MS, row.id, claimTime, row.attempts).run();
     if (!claim.meta?.changes) continue;
     try {
       const payload = JSON.parse(row.payload_json) as Record<string, unknown>;

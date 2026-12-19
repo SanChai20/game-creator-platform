@@ -233,29 +233,10 @@ export function signalsFor(f: Facts, st: RiskSettings, a: Allow = emptyAllow()):
     if (top) out.push(sig('payer_concentration', top[1], { sales: week.length, payer_sales: top[1].length }));
   }
 
-  // ABUSE: platform-funded discounts used by linked (including crowded networks with low play, no other activity, or
-  // shared device/card), ghost, gifted, or low-play (< 300s) buyers
-  const crowdedShared = new Set<string>();
-  for (const net of crowded) {
-    const list = f.sales.filter((s) => s.at > t - 90 * DAY && s.net === net);
-    const byUa = new Map<string, Set<string>>(), byCard = new Map<string, Set<string>>();
-    for (const s of list) {
-      if (s.ua) byUa.set(s.ua, (byUa.get(s.ua) || new Set()).add(s.payer));
-      if (s.card) byCard.set(s.card, (byCard.get(s.card) || new Set()).add(s.payer));
-    }
-    if ([...byUa.values()].some((p) => p.size >= 2) || [...byCard.values()].some((p) => p.size >= 2)) crowdedShared.add(net);
-  }
-  const isCrowdedAbuse = (s: SaleFact) =>
-    s.payer !== f.creator && !a.payer.has(s.payer) && !(s.net && a.network.has(s.net)) && !!s.net && crowded.has(s.net)
-    && (s.playS < 300 || !s.payerOther || crowdedShared.has(s.net));
-  const isGiftedSubsidy = (s: SaleFact) =>
-    !!s.gifted && !s.refunded && s.payer !== f.creator && !a.payer.has(s.payer);
-  const isLowPlaySubsidy = (s: SaleFact) =>
-    s.item === 'game' && !s.refunded && !s.disputed && s.payer !== f.creator && !a.payer.has(s.payer)
-    && s.playS < 300 && s.at <= t - DAY;
-  const subsidised = m30.filter((s) => s.subsidy > 0 && (
-    strong(s) || nonCrowdedWeak(s) || isGhost(f, s, st) || isCrowdedAbuse(s) || isGiftedSubsidy(s) || isLowPlaySubsidy(s)
-  )), subsidy = subsidised.reduce((n, s) => n + s.subsidy, 0);
+  // ABUSE: platform-funded discounts used by buyers linked to the creator (excluding crowded-only) or ghost buyers. A buyer
+  // who has not played 5 minutes yet, or who bought the discounted game as a gift, counts only when also linked to the
+  // creator; neither counts alone (sanchai 2026-12-19: PR-1B's rule restored; review 2026-12-19 E2).
+  const subsidised = m30.filter((s) => s.subsidy > 0 && (strong(s) || nonCrowdedWeak(s) || isGhost(f, s, st))), subsidy = subsidised.reduce((n, s) => n + s.subsidy, 0);
   if (subsidised.length && (subsidised.length >= st.risk_subsidy_min_sales || subsidy >= st.risk_subsidy_min_pence))
     out.push(sig('subsidy_extraction', subsidised, { sales: subsidised.length, subsidy_pence: subsidy }));
 

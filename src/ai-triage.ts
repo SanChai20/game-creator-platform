@@ -6,9 +6,9 @@
 //   - Concurrency is strictly capped at <= 2 concurrent AI calls, honoring 429/Retry-After backoff.
 //   - Strictly advisory / draft / pre-scored for money and legal decisions: NEVER auto-disburses refunds,
 //     never alters risk holds/levels, never approves storage/shelf/DMCA decisions, never auto-sends support replies.
-//   - Only corroborated high-confidence severe UGC reports may auto-hide pending admin review.
+//   - Never hides reported clips or levels: those are hidden by reports alone (3 players); the triage only ranks and alerts.
 import type { Env, Project } from './env';
-import { aiBudget, aiDecide, decide, isRateLimitError, parseRetryAfterMs, write, type Question } from './ai';
+import { aiBudget, capsOf, decide, isRateLimitError, modelsFor, parseRetryAfterMs, write, type Question } from './ai';
 import { asData, draftSupportReply, sanitizeDataTree, scrubSummary, SUPPORT_CATEGORIES, triageReport } from './ai-tasks';
 import { getSettings } from './settings';
 import { notifyAdmins } from './mail';
@@ -1077,7 +1077,7 @@ export type ClipScreenResult =
 export async function screenUploadedClip(
   env: Env,
   p: Pick<Project, 'id' | 'slug' | 'title' | 'tagline' | 'description' | 'age'>,
-  clip: { id: string; type: string; bytes: number; ms: number; title?: string | null },
+  clip: { id: string; type: string; bytes: number; ms: number; title?: string | null; user_id?: string | null },
   videoBytes: Uint8Array,
 ): Promise<ClipScreenResult> {
   if (!videoBytes || videoBytes.byteLength <= 0) {
@@ -1094,7 +1094,7 @@ export async function screenUploadedClip(
   if (!aiConfigured) {
     return { verdict: 'fine', holdHidden: false, model: null, reason: null };
   }
-  if (!env.AI || videoBytes.byteLength > 16 * 1024 * 1024 || clip.ms > 60_000) {
+  const heldForReview = async () => {
     await notifyAdmins(env, {
       category: 'safety',
       kind: 'clip_moderation_pending',
@@ -1104,15 +1104,27 @@ export async function screenUploadedClip(
       cooldownMs: 3600_000,
       immediate: false,
     }).catch(() => 0);
+  };
+  // Only a model that watches video may clear a clip: the clip is sent as a video and nothing else, so a model that takes
+  // no video would judge the titles alone (review 2026-12-19 E3).
+  const videoModels = env.AI ? (await modelsFor(env, 'content_cover_video')).filter((m) => capsOf(m).video) : [];
+  if (!env.AI || !videoModels.length || videoBytes.byteLength > 16 * 1024 * 1024 || clip.ms > 60_000) {
+    await heldForReview();
     return { verdict: 'review_pending', holdHidden: true, model: null, reason: 'Clip exceeds inline video screening limits or AI is offline; held hidden pending review.' };
   }
-  const hasBudget = await aiBudget(env, 'content_cover_video');
+  // The uploader's account takes its share of the shared content-review pool, under the same per-account cap as the
+  // creator paths (aiOwnerCap; review 2026-12-19 E4). An upload with no account behind it is not screened by AI.
+  const hasBudget = !!clip.user_id && await aiBudget(env, 'content_cover_video', clip.user_id);
   if (!hasBudget) {
     return { verdict: 'review_pending', holdHidden: true, model: null, reason: 'Clip moderation budget exhausted; held hidden pending review.' };
   }
   const videoUrl = `data:${clip.type};base64,${b64(videoBytes)}`;
-  const aiFn = (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) =>
-    aiDecide(env, model as any, state, questions, 25000, extra, 'content_cover_video', { precharged: true });
+  const seen: { model: string | null } = { model: null };
+  const aiFn = async (_model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => {
+    const out = await decide(env, 'content_cover_video', state, questions, extra, videoModels, { precharged: true });
+    seen.model = out?.model ?? null;
+    return out?.answers ?? null;
+  };
   const r = await contentCheck({
     listing,
     pageText: safeClipTitle,
@@ -1124,6 +1136,7 @@ export async function screenUploadedClip(
     aiRequired: true,
   });
   if (r.category === 'review_unavailable') {
+    await heldForReview();
     return { verdict: 'review_pending', holdHidden: true, model: null, reason: r.reason || 'Clip moderation temporarily unavailable.' };
   }
   if (!r.ok) {
@@ -1136,9 +1149,14 @@ export async function screenUploadedClip(
       cooldownMs: 1800_000,
       immediate: false,
     }).catch(() => 0);
-    return { verdict: 'refused', holdHidden: false, model: null, category: r.category || 'unsafe', reason: r.reason || 'Disallowed content detected.' };
+    return { verdict: 'refused', holdHidden: false, model: seen.model, category: r.category || 'unsafe', reason: r.reason || 'Disallowed content detected.' };
   }
-  return { verdict: 'fine', holdHidden: false, model: '@cf/cloudflare/clef-omni', reason: null };
+  // a pass counts only when a video model gave it
+  if (!seen.model) {
+    await heldForReview();
+    return { verdict: 'review_pending', holdHidden: true, model: null, reason: 'Clip moderation temporarily unavailable.' };
+  }
+  return { verdict: 'fine', holdHidden: false, model: seen.model, reason: null };
 }
 
 export async function triageReportedClipById(env: Env, clipId: string, limiter = createAiLimiter()) {
@@ -1155,21 +1173,19 @@ export async function triageReportedClipById(env: Env, clipId: string, limiter =
       kind: 'player',
       reason: reasonsText[0] || 'reported_clip',
       detail: reasonsText.join(' | ').slice(0, 1000),
+      // the reported content only: the reporters' words go in reason/detail, never in the content (review 2026-12-19 E8)
       content: boundedDataValue('clip', {
         title: String(c.title || '').slice(0, 200),
         game: String(c.game_title || '').slice(0, 160),
-        report_reasons: reasonsText,
       }, 3600),
     })).catch(() => null);
     if (r) tri = r;
   }
+  // The triage only orders the admin queue and alerts: it never hides. A clip is hidden by reports alone, at
+  // LIMITS.reports_hide players (src/clips.js reportClip; sanchai 2026-12-19, review 2026-12-19 E8).
   const corroborated = Number(c.reports || 0) >= 2;
   const severeHit = tri.severity === 'critical' || (tri.severity === 'high' && tri.risk >= 0.85);
-  let autoHidden = false;
-  if (corroborated && severeHit && !c.hidden_at) {
-    const u = await env.DB.prepare("UPDATE clips SET hidden_at = ?, hidden_by = 'reports' WHERE id = ? AND hidden_at IS NULL").bind(now(), c.id).run();
-    autoHidden = !!u.meta?.changes;
-  }
+  const autoHidden = false;
   const payload = { ...tri, corroborated, auto_hidden: autoHidden, triaged_at: now() };
   await env.DB.prepare('UPDATE clips SET ai_triage = ?, ai_triage_at = ? WHERE id = ?').bind(JSON.stringify(payload), now(), c.id).run();
   if (severeHit) {
@@ -1206,22 +1222,20 @@ export async function triageReportedLevelById(env: Env, levelId: string, limiter
       kind: 'player',
       reason: reasonsText[0] || 'reported_level',
       detail: reasonsText.join(' | ').slice(0, 1000),
+      // the reported content only: the reporters' words go in reason/detail, never in the content (review 2026-12-19 E8)
       content: boundedDataValue('level', {
         title: String(l.title || '').slice(0, 200),
         description: String(l.description || '').slice(0, 600),
         game: String(l.game_title || '').slice(0, 160),
-        report_reasons: reasonsText,
       }, 3600),
     })).catch(() => null);
     if (r) tri = r;
   }
+  // The triage only orders the admin queue and alerts: it never hides. A level is hidden by reports alone, at
+  // LIMITS.reports_hide players (src/levels.js report; sanchai 2026-12-19, review 2026-12-19 E8).
   const corroborated = Number(l.reports || 0) >= 2 || (!!ruleHit?.reason && Number(l.reports || 0) >= 1);
   const severeHit = tri.severity === 'critical' || (tri.severity === 'high' && tri.risk >= 0.85);
-  let autoHidden = false;
-  if (corroborated && severeHit && !l.hidden_at) {
-    const u = await env.DB.prepare("UPDATE levels SET hidden_at = ?, hidden_by = 'reports' WHERE id = ? AND hidden_at IS NULL").bind(now(), l.id).run();
-    autoHidden = !!u.meta?.changes;
-  }
+  const autoHidden = false;
   const payload = { ...tri, corroborated, auto_hidden: autoHidden, triaged_at: now() };
   await env.DB.prepare('UPDATE levels SET ai_triage = ?, ai_triage_at = ? WHERE id = ?').bind(JSON.stringify(payload), now(), l.id).run();
   if (severeHit) {
@@ -1262,7 +1276,7 @@ export async function alertPendingVersionReviews(env: Env, slaMs = PENDING_VERSI
   ).bind(cutoff).all<{ project_id: string; n: number; review_note: string | null; created_at: number; title: string; slug: string }>()).results;
   if (!rows.length) return { alerted: 0 };
   const t = now();
-  await notifyAdmins(env, {
+  const queued = await notifyAdmins(env, {
     category: 'safety',
     kind: 'pending_version_reviews',
     subject: `${rows.length} version review${rows.length > 1 ? 's' : ''} waiting past SLA`,
@@ -1275,6 +1289,9 @@ export async function alertPendingVersionReviews(env: Env, slaMs = PENDING_VERSI
     cooldownMs: 2 * 3600_000,
     immediate: false,
   }).catch(() => 0);
+  // Only versions named in an alert that went out are marked: inside the cooldown nothing was queued, so they stay
+  // unmarked and are named in the next alert (review 2026-12-19 E9).
+  if (!queued) return { alerted: 0 };
   for (const r of rows) {
     await env.DB.prepare('UPDATE versions SET review_alerted_at = ? WHERE project_id = ? AND n = ?').bind(t, r.project_id, r.n).run();
   }
