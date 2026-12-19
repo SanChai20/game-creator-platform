@@ -300,19 +300,23 @@ function scrubAlertLine(msg: string): string {
   return msg.replace(/\b(Stripe|Wise|Didit|TaxBandits|Resend|Cloudflare|Radar)\b/gi, 'provider');
 }
 
+/** How a job ended: 'timeout' means the guard stopped waiting while the job's own work may still be running. */
+export type JobResult = 'ok' | 'error' | 'timeout';
+
 /** Runs one scheduled job with a per-job timeout guard, records status in job_runs, and sends coalesced admin alerts on error. Never throws. */
-export async function runJob(env: Env, job: string, fn: () => Promise<unknown>, timeoutOverrideMs?: number): Promise<void> {
+export async function runJob(env: Env, job: string, fn: () => Promise<unknown>, timeoutOverrideMs?: number): Promise<JobResult> {
   const t = now();
   const meta = JOBS_BY_NAME.get(job);
   const timeoutMs = Math.max(1, Number(timeoutOverrideMs ?? meta?.timeoutMs ?? DEFAULT_JOB_TIMEOUT_MS));
   let error: string | null = null;
   let errorClass = 'error';
+  let timedOut = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const work = Promise.resolve().then(fn);
     work.catch(() => undefined);
     const guard = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`job "${job}" timed out after ${timeoutMs}ms`)), timeoutMs);
+      timer = setTimeout(() => { timedOut = true; reject(new Error(`job "${job}" timed out after ${timeoutMs}ms`)); }, timeoutMs);
     });
     await Promise.race([work, guard]);
   } catch (e) {
@@ -349,4 +353,5 @@ export async function runJob(env: Env, job: string, fn: () => Promise<unknown>, 
       immediate: job !== 'email outbox',
     }).catch((alertErr) => console.error('cron failure alert failed', job, alertErr));
   }
+  return error === null ? 'ok' : timedOut ? 'timeout' : 'error';
 }
