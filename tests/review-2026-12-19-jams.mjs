@@ -380,3 +380,20 @@ test('C4: a license award revoked and then reinstated gives the license back', a
   await JP.revokeSingleJamAward(env, id, 'again', T0 + 4 * DAY);
   assert.equal(lic(db, 'c1').creator, 0);
 });
+
+// ---- C10 ---------------------------------------------------------------------------------------------------------
+
+test('C10: a revoked or expired cash award no longer opens earnings for an unlicensed account', async () => {
+  const { hasEarningsAccessById } = await import('../src/license.ts');
+  const env = makeEnv(), db = env.DB;
+  const id = await cashJam(env);
+  assert.equal(await hasEarningsAccessById(env, 'w1', AT), true, 'awaiting_claim');
+  for (const st of ['checking', 'held']) {
+    x(db, 'UPDATE jam_awards SET status = ? WHERE id = ?', st, id);
+    assert.equal(await hasEarningsAccessById(env, 'w1', AT), true, st);
+  }
+  for (const st of ['revoked', 'expired', 'fallback_fulfilled']) {
+    x(db, 'UPDATE jam_awards SET status = ? WHERE id = ?', st, id);
+    assert.equal(await hasEarningsAccessById(env, 'w1', AT), false, st);
+  }
+});
