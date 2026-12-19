@@ -38,6 +38,8 @@ export function Settle({ token }: { token: string }) {
   if (error) return <div className="page"><EmptyState icon="shield" title={t('This link cannot be used', '此链接无法使用')}>{error.message}</EmptyState></div>;
   if (!data) return <SettleSkeleton />;
   const a = data.allocation, q = data.quote, base = `/settlement/${encodeURIComponent(token)}`;
+  // sales earnings and contest prizes are paid as separate payments, sales earnings first
+  const next: number = a.payable_parts ? (a.payable_parts.royalty > 0 ? a.payable_parts.royalty : a.payable_parts.prize) : a.payable_now;
   const quote = () => act('quote', async () => { await api(`${base}/quote`, { body: {} }); await reload(); });
   const authorize = () => act('auth', async () => {
     const r = await api<any>(`${base}/authorize`, { body: { id: q.id, quote: q.quote_ref, receive: q.estimated_receipt } });
@@ -66,7 +68,10 @@ export function Settle({ token }: { token: string }) {
           <div className="row"><Button variant="primary" onClick={authorize} disabled={busy === 'auth'}>{t('Authorise payment', '授权付款')}</Button></div>
         </section>
       ) : data.in_progress ? <Notice tone="info">{t('A payment is on its way. We email you when another part can be paid.', '一笔付款正在处理中。其他部分可以支付时我们会发邮件给你。')}</Notice>
-        : a.payable_now > 0 && <div className="row"><Button variant="primary" onClick={quote} disabled={busy === 'quote'}>{t('Get quote for {amount}', '获取 {amount} 的报价', { amount: gbp(a.payable_now) })}</Button></div>}
+        : a.payable_now > 0 && <>
+          {next < a.payable_now && <p className="hc-small hc-mute">{t('Your sales earnings and your contest prize are paid as two separate payments. We email you a new link for the second one once the first is sent.', '你的销售收益和比赛奖金会分两笔支付。第一笔发出后，我们会发邮件给你第二笔的新链接。')}</p>}
+          <div className="row"><Button variant="primary" onClick={quote} disabled={busy === 'quote'}>{t('Get quote for {amount}', '获取 {amount} 的报价', { amount: gbp(next) })}</Button></div>
+        </>}
       {a.sales.length > 0 && (
         <Table dense>
           <thead><tr><th>{t('Sale', '销售')}</th><th>{t('Earned', '收益')}</th><th>{t('Already paid', '已支付')}</th><th>{t('Now', '现在')}</th><th>{t('Later', '稍后')}</th><th>{t('On hold', '暂扣')}</th></tr></thead>
