@@ -145,3 +145,29 @@ test('B2: removing without refunds, or removing a game already removed, leaves t
   assert.equal(game(sql).removal_refund_since, before.removal_refund_since);
   assert.equal(game(sql).removal_refunds, 0);
 });
+
+// ---- B3: a second takedown refunds its own last 60 days ------------------------------------------------------------
+
+test('B3: a second takedown, months after the first one finished, refunds only the last 60 days', async () => {
+  const { env, sql } = await world();
+  await TD.takedownGame(env, game(sql), 'broken', 'a sold feature did not work', 'admin', hold(env), T - 200 * DAY);
+  await R.removalRefunds(env, pay);
+  sql.exec("UPDATE projects SET status = 'live', owners_only = 0 WHERE id = 'g1'");
+  sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_150','1@x.test','B150','','user','active',0),('u_90','2@x.test','B90','','user','active',0),('u_10','3@x.test','B10','','user','active',0)");
+  const s150 = await buy(env, 'pi_150', { user: 'u_150', ageDays: 150 }), s90 = await buy(env, 'pi_90', { user: 'u_90', ageDays: 90 }), s10 = await buy(env, 'pi_10', { user: 'u_10', ageDays: 10 });
+  const out = await TD.takedownGame(env, game(sql), 'misleading', 'listing does not match', 'admin', hold(env), T);
+  assert.equal(Math.round((T - out.refunded_from) / DAY), 60);
+  assert.equal(await R.removalRefunds(env, pay), 1);
+  await R.removalRefunds(env, pay);
+  assert.deepEqual([s150, s90, s10].map((x) => sale(sql, x.id).status), ['paid', 'paid', 'refunded']);
+  const b = await balance(env, T + 30 * DAY);
+  assert.equal(b.total, 1700); assert.equal(b.available, 1700, 'the sales outside the window are released');
+});
+
+test('B3: a takedown while an earlier one is still refunding keeps the earlier start', async () => {
+  const { env, sql } = await world();
+  await TD.takedownGame(env, game(sql), 'broken', 'x', 'admin', hold(env), T - 10 * DAY);
+  const first = game(sql).removal_refund_since;
+  const out = await TD.takedownGame(env, game(sql), 'fraud', 'y', 'admin', hold(env), T);
+  assert.equal(out.refunded_from, first);
+});

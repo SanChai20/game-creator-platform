@@ -41,6 +41,10 @@ export const TAKEDOWN_REFUND_DAYS = 60;
  *  was refunded by the old takedown's job). */
 export const TAKEDOWN_PURCHASE = "g.takedown_category IS NOT NULL AND g.takedown_category != 'minor' AND p.created_at >= COALESCE(g.removal_refund_since, 0) AND p.created_at <= COALESCE(g.takedown_at, p.created_at)";
 const DAY = 86400000;
+/** SQL (projects, ?3 = this takedown's start): the start of its refund window. An earlier takedown whose refunds are still
+ *  running keeps its earlier start; one whose refunds are done does not reach into this one (review 2026-12-19 B3: a second
+ *  takedown months later refunded every sale since 60 days before the first). */
+const SINCE = 'CASE WHEN removal_refunds = 1 THEN MIN(COALESCE(removal_refund_since, ?3), ?3) ELSE ?3 END';
 
 /**
  * Takes a game offline: off the store and no longer sold. A game that players have bought stays playable by them
@@ -75,14 +79,14 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
   // review v1, P1-11: a game set to free just before a fraud takedown refunded nobody); the job refunds paid purchases only.
   const since = at - TAKEDOWN_REFUND_DAYS * DAY, refund = 1;
   if (v.severity === 'serious') {
-    await env.DB.prepare("UPDATE projects SET status = 'removed', removed_reason = ?, removal_refunds = ?, removal_refund_since = MIN(COALESCE(removal_refund_since, ?), ?), owners_only = 0, takedown_category = ?, takedown_at = ?, updated_at = ?, takedown_held_at = NULL WHERE id = ?")
-      .bind(why, refund, since, since, category, at, at, p.id).run();
+    await env.DB.prepare(`UPDATE projects SET status = 'removed', removed_reason = ?1, removal_refunds = ?2, removal_refund_since = ${SINCE}, owners_only = 0, takedown_category = ?4, takedown_at = ?5, updated_at = ?5, takedown_held_at = NULL WHERE id = ?6`)
+      .bind(why, refund, since, category, at, p.id).run();
     await undeployGame(env, p.id, 'live').catch(() => 0); await undeployGame(env, p.id, 'preview').catch(() => 0);
   } else {
     // buyer_harm: the version that harmed buyers goes; a fixed, newer version may come back. Buyers older than the
     // window keep playing meanwhile.
-    await env.DB.prepare('UPDATE projects SET violation_version = MAX(COALESCE(violation_version, 0), COALESCE(live_version, 0)), removal_refunds = ?, removal_refund_since = MIN(COALESCE(removal_refund_since, ?), ?), takedown_category = ?, takedown_at = ?, takedown_held_at = NULL WHERE id = ?')
-      .bind(refund, since, since, category, at, p.id).run();
+    await env.DB.prepare(`UPDATE projects SET violation_version = MAX(COALESCE(violation_version, 0), COALESCE(live_version, 0)), removal_refunds = ?2, removal_refund_since = ${SINCE}, takedown_category = ?4, takedown_at = ?5, takedown_held_at = NULL WHERE id = ?6`)
+      .bind(null, refund, since, category, at, p.id).run();
     if (p.status === 'live') await takeOffline(env, p, actor, `Taken offline until fixed (${why})`.slice(0, 300));
   }
   const effectiveSince = (await env.DB.prepare('SELECT removal_refund_since FROM projects WHERE id = ?').bind(p.id).first<{ removal_refund_since: number | null }>())?.removal_refund_since ?? since;
