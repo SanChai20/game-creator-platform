@@ -850,24 +850,32 @@ export const TAKEDOWN_WAS = '|| was: ';
  * A violation takedown's refunds are done (review 2026-12-15 Z7; sanchai, 2026-12-15): the game's frozen earnings paid
  * for its refunds first, as the balance nets them while they are held; now the sales outside the refund window (bought
  * before it, or after the takedown) are released to the creator. A sale held for another reason before the takedown
- * goes back to that reason. Sales inside the window stay held (refunded, disputed, or set aside for an admin).
+ * goes back to that reason. Once the refunds are done (removal_refunds = 0), a sale inside the window that a takedown
+ * never refunds, because its buyer (for a gift, the payer) is a suspended account, is released too (owner decision 2,
+ * sanchai 2026-12-19; review B5). Other sales inside the window stay held (refunded, disputed, or set aside for an admin).
  * Returns how many sales were released.
  */
 export async function releaseTakedownHold(env: Env, gameId: string): Promise<number> {
-  const g = await env.DB.prepare("SELECT removal_refund_since, takedown_at FROM projects WHERE id = ? AND takedown_category IS NOT NULL AND takedown_category != 'minor' AND takedown_held_at IS NOT NULL").bind(gameId).first<{ removal_refund_since: number | null; takedown_at: number | null }>();
+  const g = await env.DB.prepare("SELECT removal_refund_since, takedown_at, removal_refunds FROM projects WHERE id = ? AND takedown_category IS NOT NULL AND takedown_category != 'minor' AND takedown_held_at IS NOT NULL").bind(gameId).first<{ removal_refund_since: number | null; takedown_at: number | null; removal_refunds: number }>();
   if (!g) return 0;
   const since = g.removal_refund_since ?? 0, until = g.takedown_at ?? 9e15;
-  const rows = (await env.DB.prepare("SELECT id, risk_hold FROM purchases WHERE project_id = ? AND risk_hold LIKE 'takedown:%' AND (created_at < ? OR created_at > ?)").bind(gameId, since, until).all<{ id: string; risk_hold: string }>()).results;
+  const rows = (await env.DB.prepare(`SELECT id, risk_hold FROM purchases x WHERE project_id = ?1 AND (
+      (risk_hold LIKE 'takedown:%' AND (created_at < ?2 OR created_at > ?3))
+      OR (?4 = 0 AND created_at >= ?2 AND created_at <= ?3 AND ${TAKEDOWN_NEVER_REFUNDED} AND (risk_hold IS NULL OR risk_hold LIKE 'takedown:%')))`).bind(gameId, since, until, g.removal_refunds).all<{ id: string; risk_hold: string | null }>()).results;
   return releaseTakedownRows(env, rows, 'resolved: takedown refunds done');
 }
 
+/** SQL (purchase x): a paid sale a takedown does not refund because its buyer, or for a gift its payer, broke the rules
+ *  themselves (a suspended account; AGENTS.md "Violation categories", src/refunds.ts removalRefunds). */
+export const TAKEDOWN_NEVER_REFUNDED = "x.status = 'paid' AND EXISTS (SELECT 1 FROM users bu WHERE bu.id = COALESCE(x.gifted_by, x.user_id) AND bu.status = 'suspended')";
+
 /** Gives back held sales of a takedown: each to the hold it was placed over, or else resolved with `done`. */
-async function releaseTakedownRows(env: Env, rows: { id: string; risk_hold: string }[], done: string): Promise<number> {
+async function releaseTakedownRows(env: Env, rows: { id: string; risk_hold: string | null }[], done: string): Promise<number> {
   let n = 0;
   for (const r of rows) {
-    const i = r.risk_hold.indexOf(TAKEDOWN_WAS), earlier = i >= 0 ? r.risk_hold.slice(i + TAKEDOWN_WAS.length) : null;
+    const i = r.risk_hold ? r.risk_hold.indexOf(TAKEDOWN_WAS) : -1, earlier = i >= 0 ? r.risk_hold!.slice(i + TAKEDOWN_WAS.length) : null;
     const [u] = await env.DB.batch([
-      env.DB.prepare(`UPDATE purchases SET risk_hold = ?, hold_free_pence = CASE WHEN ? IS NULL THEN 0 ELSE hold_free_pence END WHERE id = ? AND risk_hold = ?`).bind(earlier ?? done, earlier, r.id, r.risk_hold),
+      env.DB.prepare(`UPDATE purchases SET risk_hold = ?, hold_free_pence = CASE WHEN ? IS NULL THEN 0 ELSE hold_free_pence END WHERE id = ? AND risk_hold IS ?`).bind(earlier ?? done, earlier, r.id, r.risk_hold),
       env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 0 WHERE ref = ? AND evidence_hold = 1 AND NOT EXISTS (SELECT 1 FROM purchases WHERE id = ? AND ((risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%') OR (settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%')))`).bind(r.id, r.id),
     ]);
     if (u.meta.changes) n++;

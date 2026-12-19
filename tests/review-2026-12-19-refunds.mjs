@@ -185,3 +185,34 @@ test('B4: a takedown from a confirmed content finding releases the sales outside
   const b = await balance(env);
   assert.equal(b.total, 850); assert.equal(b.available, 850); assert.equal(b.held, 0);
 });
+
+// ---- B5: a sale a takedown never refunds (suspended buyer) goes to the creator once the refunds are done -------------
+
+test('B5: a takedown sale bought by a suspended account is released to the creator when the refunds are done', async () => {
+  const { env, sql } = await world();
+  const w = await buy(env, 'pi_w', { user: 'u_friend', ageDays: 20 }), ok = await buy(env, 'pi_ok', { ageDays: 10 });
+  const gift = await buy(env, 'pi_gift', { user: 'u_other', giftedBy: 'u_friend', ageDays: 5 });
+  sql.exec("UPDATE users SET status = 'suspended' WHERE id = 'u_friend'");
+  await TD.takedownGame(env, game(sql), 'fraud', 'does not boot', 'admin', hold(env));
+  assert.equal(sale(sql, w.id).risk_hold, 'takedown: fraud');
+  assert.equal(await E.releaseTakedownHold(env, 'g1'), 0, 'not while the refunds are running');
+  await R.removalRefunds(env, pay); await R.removalRefunds(env, pay);
+  assert.equal(game(sql).removal_refunds, 0);
+  assert.equal(sale(sql, ok.id).status, 'refunded');
+  for (const x of [w, gift]) {
+    assert.equal(sale(sql, x.id).status, 'paid', 'a suspended buyer is not refunded');
+    assert.equal(sale(sql, x.id).risk_hold, 'resolved: takedown refunds done');
+  }
+  const b = await balance(env, T + 30 * DAY);
+  assert.equal(b.total, 1700); assert.equal(b.available, 1700); assert.equal(b.held, 0);
+});
+
+test('B5: the scheduled sweep releases such a sale when the release did not run as the refunds finished', async () => {
+  const { env, sql } = await world();
+  const w = await buy(env, 'pi_w', { user: 'u_friend', ageDays: 20 });
+  sql.exec("UPDATE users SET status = 'suspended' WHERE id = 'u_friend'");
+  await TD.takedownGame(env, game(sql), 'fraud', 'does not boot', 'admin', hold(env));
+  sql.exec("UPDATE projects SET removal_refunds = 0 WHERE id = 'g1'");   // the job stopped right after finishing the game
+  await R.removalRefunds(env, pay);
+  assert.equal(sale(sql, w.id).risk_hold, 'resolved: takedown refunds done');
+});
