@@ -239,3 +239,48 @@ test('D3: deleting a project removes only staged leftovers under ws/<id>/.obj/, 
   env.DB.sql.prepare("UPDATE projects SET status = 'draft', removed_reason = NULL, deleted_at = NULL WHERE id = 'pdraft01'").run();
   assert.equal((await readFile(env, 'pdraft01', 'game.wasm')).bytes.byteLength, 1);
 });
+
+// ---- D6: clip and level moderation goes through NEEDS.community ----------------------------------------------------
+test('D6: who may hide clips and levels is NEEDS.community (src/collab-core.ts), with the same answers as before', async () => {
+  const env = makeEnv();
+  const clips = await load('src/clips.js'), levels = await load('src/levels.js'), core = await load('src/collab-core.ts');
+  const { canModerateCommunity } = await load('src/services/team.ts');
+  for (const u of ['u_owner', 'u_maker', 'm_admin', 'm_store2', 'm_store1', 'm_dev2', 'm_buyers2', 'u_none']) seedUser(env, u);
+  seedProject(env, 'g1', 'u_owner');
+  const mem = env.DB.sql.prepare("INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES ('g1', ?, ?, ?, 'u_owner', 0, 0)");
+  mem.run('m_admin', 'admin', '{}');
+  mem.run('m_store2', 'member', JSON.stringify({ store: 2 }));
+  mem.run('m_store1', 'member', JSON.stringify({ store: 1, dev: 2 }));
+  mem.run('m_dev2', 'member', JSON.stringify({ dev: 2, merge: true, publish: true }));
+  mem.run('m_buyers2', 'member', JSON.stringify({ buyers: 2 }));
+  env.DB.sql.prepare("INSERT INTO clips (id, project_id, user_id, r2_key, type, bytes, ms, title, created_at) VALUES ('c1','g1','u_maker','clips/c1.webm','video/webm',10,1000,'t',1)").run();
+  env.DB.sql.prepare("INSERT INTO levels (id, project_id, env, user_id, title, data, bytes, created_at, updated_at) VALUES ('lvl_aaaaaa1','g1','live','u_maker','Level','{}',2,1,1)").run();
+  const expected = { u_owner: true, u_maker: false, m_admin: true, m_store2: true, m_store1: false, m_dev2: false, m_buyers2: false, u_none: false };
+  const answers = async () => {
+    const out = {};
+    for (const u of Object.keys(expected)) {
+      const c = await clips.getClip(env.DB, 'c1', u), l = await levels.get(env.DB, 'lvl_aaaaaa1', { me: u });
+      const route = await canModerateCommunity(env, { id: u, role: 'user' }, { id: 'g1', owner_id: 'u_owner' });
+      assert.equal(c.can_hide, l.can_hide, u);
+      assert.equal(c.can_hide, route, `${u}: the clip rule and the route's NEEDS check agree`);
+      out[u] = c.can_hide;
+    }
+    return out;
+  };
+  assert.deepEqual(await answers(), expected);
+  await assert.rejects(clips.setHidden(env.DB, 'c1', 'm_store1', true), (e) => e.code === 'forbidden');
+  await clips.setHidden(env.DB, 'c1', 'm_store2', true);
+  await assert.rejects(levels.setHidden(env.DB, 'lvl_aaaaaa1', 'm_dev2', true), (e) => e.code === 'forbidden');
+  await levels.setHidden(env.DB, 'lvl_aaaaaa1', 'm_store2', true);
+  await clips.setHidden(env.DB, 'c1', 'm_store2', false);
+  await levels.setHidden(env.DB, 'lvl_aaaaaa1', 'm_store2', false);
+  // the one table decides: change NEEDS.community and both modules follow
+  const was = core.NEEDS.community;
+  try {
+    core.NEEDS.community = { area: 'buyers', level: 2 };
+    const a = await answers();
+    assert.equal(a.m_buyers2, true);
+    assert.equal(a.m_store2, false);
+  } finally { core.NEEDS.community = was; }
+  for (const f of ['src/clips.js', 'src/levels.js']) assert.doesNotMatch(fs.readFileSync(`${REPO}/${f}`, 'utf8'), /perms\?\.store|perms\.store/, f);
+});
