@@ -286,7 +286,9 @@ test('refundAsFraud CAS guard returns false with 0 Stripe /refunds calls when ma
   };
   try {
     const env = { DB, STRIPE_SECRET_KEY: 'sk_test_x' };
-    // Case 1: fraud_refund already 1 -> marked.meta.changes === 0 -> returns false, 0 Stripe calls
+    // Case 1: fraud_refund already 1 and its refund recorded -> returns false, 0 Stripe calls (a mark with no refund
+    // recorded may be sent again: tests/risk-review-v1.mjs, review 2026-12-19)
+    DB.sql.prepare("INSERT INTO stripe_refunds (id, payment_intent, purchase_id, amount, status, created_at, updated_at) VALUES ('re_done', 'pi_1', 'p_already', 1000, 'succeeded', 0, 0)").run();
     assert.equal(await RA.refundAsFraud(env, { item: 'game', id: 'p_already' }, 'adm'), false);
     assert.equal(stripeCalls.length, 0);
 

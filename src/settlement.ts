@@ -15,7 +15,7 @@
 import { AppError, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { CURRENCY } from './money';
-import { CLEARED, OPEN, authorizePayout, cancelFinalUnfunded, disclosure, eligible, newCreatorReserve, payoutGate, profileOf, requestPayout, withdrawable, type PayoutProfile } from './payouts';
+import { CLEARED, OPEN, authorizePayout, cancelFinalUnfunded, disclosure, eligible, newCreatorReserve, payoutGate, profileOf, requestPayout, withdrawable, type PayoutKind, type PayoutProfile } from './payouts';
 import { sanctionsHold, sanctionsHoldOnRecord } from './sanctions';
 import { openSafetyCheck } from './safety';
 import { moneyAlertMail, settlementLinkMail } from './mail';
@@ -257,7 +257,21 @@ export async function linkQuote(env: Env, tok: string, api: WiseApi = wise(env))
   if (prof?.wise_recipient_id !== row.recipient_id) throw new AppError(409, 'Your payout account changed after the settlement started. Contact support.', 'recipient_changed');
   const a = await allocation(env, s, row.user_id, row.recipient_id);
   if (a.hold || a.payable_now <= 0) throw new AppError(409, 'Nothing can be paid right now.', 'payout_amount');
-  return requestPayout(env, s, row.user_id, a.payable_now, api, { final: true });
+  // Sales earnings and contest prizes are paid as separate withdrawals (src/payouts.ts pools), one at a time like any
+  // withdrawal: sales first, then prizes. The daily round sends a new link for the next part once one has been sent.
+  const pool = await finalPool(env, s, row.user_id);
+  if (!pool) throw new AppError(409, 'Nothing can be paid right now.', 'payout_amount');
+  return requestPayout(env, s, row.user_id, Math.min(a.payable_now, pool.available), api, { final: true, payoutKind: pool.kind });
+}
+
+/** The pool the next final withdrawal comes from (sales earnings first, then contest prizes) and what it can pay now. */
+async function finalPool(env: Env, s: Settings, userId: string, at = now()): Promise<{ kind: PayoutKind; available: number } | null> {
+  for (const kind of ['royalty', 'prize'] as const) {
+    if (kind === 'prize' && !s.jam_cash_prizes_enabled) continue;
+    const w = await withdrawable(env, s, userId, at, kind);
+    if (w.available > 0) return { kind, available: w.available };
+  }
+  return null;
 }
 
 /** The creator authorises the payment they saw. The link is spent once it is authorised; the next part gets a new one. */
@@ -325,7 +339,7 @@ export async function settlementRounds(env: Env, s?: Settings, at = now()): Prom
     if (reauth && !(row.link_hash && (row.link_expires_at || 0) > at)) { if (await sendLink(env, row, false)) out.links++; continue; }
     if (open || (row.link_hash && (row.link_expires_at || 0) > at) || (row.link_sent_at || 0) > at - LINK_DAYS * DAY) continue;
     const a = await allocation(env, st, row.user_id, row.recipient_id, at);
-    if (!a.hold && a.payable_now > 0 && await sendLink(env, row, false)) out.links++;
+    if (!a.hold && a.payable_now > 0 && await finalPool(env, st, row.user_id, at) && await sendLink(env, row, false)) out.links++;
   }
   return out;
 }

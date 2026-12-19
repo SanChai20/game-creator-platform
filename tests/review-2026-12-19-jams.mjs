@@ -388,11 +388,11 @@ test('C10: a revoked or expired cash award no longer opens earnings for an unlic
   const env = makeEnv(), db = env.DB;
   const id = await cashJam(env);
   assert.equal(await hasEarningsAccessById(env, 'w1', AT), true, 'awaiting_claim');
-  for (const st of ['checking', 'held']) {
+  for (const st of ['checking']) {
     x(db, 'UPDATE jam_awards SET status = ? WHERE id = ?', st, id);
     assert.equal(await hasEarningsAccessById(env, 'w1', AT), true, st);
   }
-  for (const st of ['revoked', 'expired', 'fallback_fulfilled']) {
+  for (const st of ['held', 'revoked', 'expired', 'fallback_fulfilled']) {
     x(db, 'UPDATE jam_awards SET status = ? WHERE id = ?', st, id);
     assert.equal(await hasEarningsAccessById(env, 'w1', AT), false, st);
   }
