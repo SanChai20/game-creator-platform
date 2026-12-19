@@ -275,3 +275,70 @@ test('C2: a creator-hosted event cannot promise cash or entry fees in a translat
   assert.equal(I.checkTranslation(answer, src, 'zh'), null);
   assert.ok(I.checkTranslation(answer, src, 'zh', { official: true }));
 });
+
+// ---- C3 ----------------------------------------------------------------------------------------------------------
+
+test('C3: the awards tick cannot be stalled by one bad award or by 50 waiting ones', async (t) => {
+  await t.test('player prizes that need a game, and game keys without a live paid game, are refused', async () => {
+    const env = makeEnv(), db = env.DB;
+    seedUser(db, 'admin', { role: 'admin' });
+    seedJam(db, 'j_p', 'admin');
+    for (const kind of ['spotlight', 'main_shelf', 'storage_boost']) {
+      await assert.rejects(() => JP.createJamPrize(env, 'j_p', { slot_key: kind, recipient_role: 'player', rank_from: 1, rank_to: 1, kind, label_i18n: { en: 'X' } }, T0), /creators/);
+    }
+    await assert.rejects(
+      () => JP.createJamPrize(env, 'j_p', { slot_key: 'k', recipient_role: 'player', rank_from: 1, rank_to: 1, kind: 'game_key', label_i18n: { en: 'K' }, config: { key_project_id: 'nope' } }, T0),
+      /live paid game/,
+    );
+  });
+  await t.test('a throwing award is skipped and the rest still run', async () => {
+    const env = makeEnv(), db = env.DB;
+    seedUser(db, 'admin', { role: 'admin' });
+    seedUser(db, 'w1');
+    seedUser(db, 'p1');
+    seedProject(db, 'g_w1', 'w1');
+    seedJam(db, 'j_p', 'admin', { results_status: 'frozen' });
+    x(db, "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at) VALUES ('pz_bad', 'j_p', 'bad', 'overall', 'player', 1, 1, 'spotlight', '{}', 0, '{}', ?)", T0);
+    x(db, "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at) VALUES ('pz_ok', 'j_p', 'ok', 'overall', 'creator', 1, 1, 'badge', '{}', 0, '{}', ?)", T0);
+    x(db, "INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, status, created_at, updated_at) VALUES ('aw_bad', 'j_p', 'pz_bad', NULL, 'p1', 'player', 1, 'spotlight', 'pending', ?, ?)", T0, T0);
+    x(db, "INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, status, created_at, updated_at) VALUES ('aw_ok', 'j_p', 'pz_ok', 'g_w1', 'w1', 'creator', 1, 'badge', 'pending', ?, ?)", T0, T0 + 1);
+    const err = console.error;
+    console.error = () => {};
+    try {
+      await JP.runJamAwardsTick(env, T0 + DAY, 1);
+      await JP.runJamAwardsTick(env, T0 + DAY + 1000, 1);
+    } finally {
+      console.error = err;
+    }
+    assert.equal(status(db, 'aw_ok'), 'fulfilled');
+    assert.equal(status(db, 'aw_bad'), 'pending');
+  });
+  await t.test('55 waiting cash awards no longer starve a pending badge, and held rows are not worked', async () => {
+    const env = makeEnv(), db = env.DB;
+    setSetting(db, 'jam_cash_prizes_enabled', true);
+    seedUser(db, 'admin', { role: 'admin' });
+    seedUser(db, 'w1');
+    seedJam(db, 'j_p', 'admin', { results_status: 'frozen' });
+    x(db, "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at) VALUES ('pz_cash', 'j_p', 'c', 'overall', 'creator', 1, 60, 'cash_gbp', '{}', 20000, '{}', ?)", T0);
+    x(db, "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at) VALUES ('pz_b', 'j_p', 'b', 'overall', 'creator', 1, 1, 'badge', '{}', 0, '{}', ?)", T0);
+    for (let i = 0; i < 60; i++) {
+      seedProject(db, `g${i}`, 'w1');
+      x(db, "INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, status, claim_due_at, created_at, updated_at) VALUES (?, 'j_p', 'pz_cash', ?, 'w1', 'creator', ?, 'cash_gbp', 20000, ?, ?, ?, ?)",
+        `aw${i}`, `g${i}`, i + 1, i < 5 ? 'held' : 'awaiting_claim', T0 + 90 * DAY, T0, T0 + i);
+    }
+    seedProject(db, 'g_b', 'w1');
+    x(db, "INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, status, created_at, updated_at) VALUES ('aw_b', 'j_p', 'pz_b', 'g_b', 'w1', 'creator', 1, 'badge', 'pending', ?, ?)", T0, T0 + 100);
+    await JP.runJamAwardsTick(env, T0 + DAY);
+    await JP.runJamAwardsTick(env, T0 + DAY + 1000);
+    assert.equal(status(db, 'aw_b'), 'fulfilled');
+    assert.equal(q1(db, "SELECT updated_at FROM jam_awards WHERE id = 'aw0'").updated_at, T0, 'held rows are not touched');
+    const plan = q(db, "EXPLAIN QUERY PLAN SELECT * FROM jam_awards WHERE status IN ('pending', 'awaiting_claim', 'checking', 'held') AND status != 'held' ORDER BY updated_at ASC LIMIT 50")
+      .map((r) => r.detail).join(' | ');
+    assert.match(plan, /jam_awards_work/);
+  });
+  await t.test('the judge tick moves past an event whose step throws', async () => {
+    const src = readFileSync(new URL('../src/jam-prizes.ts', import.meta.url), 'utf8');
+    const tick = src.slice(src.indexOf('export async function runJamJudgeTick'), src.indexOf('export async function runJamAwardsTick'));
+    assert.equal((tick.match(/jam_judge_tick_error/g) || []).length, 2);
+  });
+});
