@@ -592,7 +592,7 @@
   function send(path, body, method) {
     if (ended) return Promise.reject(new Error(ended.message));
     return fetch(cfg.api + '/api/rt/' + path, { method: method || 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify(Object.assign({ t: cfg.token }, body || {})) })
-      .then(function (r) { return r.json().then(function (j) { noteCall(path, body, r.status, r.ok ? (j && j.recorded === false ? 'not recorded (verification browser)' : '') : (j.error || ('HTTP ' + r.status))); if (!r.ok) { if (r.status === 401 && j.code === 'session_ended') sessionEnded(j); throw new Error(j.error || ('HTTP ' + r.status)); } return j; }); }, function (e) { noteCall(path, body, 0, e && e.message || 'network error'); throw e; });
+      .then(function (r) { return r.json().then(function (j) { noteCall(path, body, r.status, r.ok ? (j && j.recorded === false ? 'not recorded (verification browser)' : '') : (j.error || ('HTTP ' + r.status))); if (!r.ok) { if (r.status === 401 && j.code === 'session_ended') sessionEnded(j); var err = new Error(j.error || ('HTTP ' + r.status)); err.code = j.code; err.status = r.status; throw err; } return j; }); }, function (e) { noteCall(path, body, 0, e && e.message || 'network error'); throw e; });
   }
 
   // ---- the session's binding to the player's platform identity ----
@@ -759,6 +759,9 @@
   Object.defineProperty(Smooth.prototype, 'age', { get: function () { return this.items.length ? performance.now() - this.lastPush : Infinity; } });
   Object.defineProperty(Smooth.prototype, 'last', { get: function () { return this.items.length ? this.items[this.items.length - 1].v : null; } });
 
+  // The watch ticket the platform gave with GCP.launch.watch (?gcp_watch_ticket): used once, by the first spectator room
+  // opened on that code. Every other spectator connection, a reconnect included, asks for a fresh ticket (single use).
+  var launchWatchTicket = /^wt_[A-Za-z0-9_-]{8,120}$/.test(q.get('gcp_watch_ticket') || '') && /^[A-Za-z0-9_.:-]{1,40}$/.test(q.get('gcp_watch') || '') ? { room: q.get('gcp_watch'), ticket: q.get('gcp_watch_ticket') } : null;
   function Room(code, opts) {
     var self = this, handlers = {}, ws = null, closed = false, tries = 0;
     this.code = code; this.id = null; this.hostId = null; this.peers = []; this.state = null; this.connected = false;
@@ -805,9 +808,27 @@
     /** Host only: store a snapshot that late joiners receive in their 'open' event (max 256 KB). */
     this.setState = function (data) { if (self.spectator) return; self.state = data; if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'state', d: data })); };
     this.leave = function () { closed = true; clearInterval(pingTimer); if (ws) ws.close(1000); };
+    function retry() { if (!closed && tries < 6) setTimeout(connect, Math.min(8000, 500 * Math.pow(2, tries++))); }
+    // A spectator connects with a single-use watch ticket: the one it was launched with, or a fresh one for each try.
     function connect() {
       if (standalone) { setTimeout(function () { self.id = 'local'; self.hostId = 'local'; self.connected = true; emit('open', { id: 'local', host: true, peers: [], state: null }); }, 0); return; }
-      var u = cfg.api.replace(/^http/, 'ws') + '/api/rt/room?room=' + encodeURIComponent(code) + '&t=' + encodeURIComponent(cfg.token) + (opts && opts.max ? '&max=' + opts.max : '') + (self.spectator ? '&watch=1' : '');
+      if (!self.spectator) return open(null);
+      if (launchWatchTicket && launchWatchTicket.room === code) { var lt = launchWatchTicket.ticket; launchWatchTicket = null; return open(lt); }
+      api('watch-ticket', { room: code }).then(function (j) {
+        if (closed) return;
+        if (j && typeof j.ticket === 'string') return open(j.ticket);
+        retry();
+      }, function (e) {
+        if (closed) return;
+        var err = new Error(e && e.message || 'There is nothing to watch right now.'); err.code = (e && e.code) || 'not_watchable';
+        emit('error', err);
+        // refused (nothing to watch, not allowed, signed out): no point asking again; a network error is tried again
+        if (e && e.status >= 400 && e.status < 500 && e.status !== 429) { emit('close', 4003); return; }
+        retry();
+      });
+    }
+    function open(watchTicket) {
+      var u = cfg.api.replace(/^http/, 'ws') + '/api/rt/room?room=' + encodeURIComponent(code) + '&t=' + encodeURIComponent(cfg.token) + (opts && opts.max ? '&max=' + opts.max : '') + (self.spectator ? '&watch=1' + (watchTicket ? '&watch_ticket=' + encodeURIComponent(watchTicket) : '') : '');
       ws = new WebSocket(u);
       ws.binaryType = 'arraybuffer';
       ws.onmessage = function (ev) {
@@ -828,7 +849,7 @@
       };
       ws.onclose = function (ev) {
         self.connected = false; seen.closes++; clearInterval(pingTimer); pingAt = {}; emit('close', ev.code);
-        if (!closed && ev.code !== 4001 && ev.code !== 4003 && ev.code !== 4004 && ev.code !== 4008 && tries < 6) setTimeout(connect, Math.min(8000, 500 * Math.pow(2, tries++)));
+        if (ev.code !== 4001 && ev.code !== 4003 && ev.code !== 4004 && ev.code !== 4008) retry();
       };
     }
     connect();
