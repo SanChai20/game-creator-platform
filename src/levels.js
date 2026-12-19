@@ -16,6 +16,7 @@
 //     hide it until an admin looks at it (the creator cannot bring it back meanwhile).
 
 import { contentRules } from './content-check.js';
+import { accessOf, can } from './collab-core.ts';
 
 export const LIMITS = { bytes: 256 * 1024, title_min: 3, title: 60, description: 300, per_game: 50, per_day: 20, page: 24, reports_hide: 3, prior: 3 };
 export const SORTS = ['top', 'new', 'played', 'mine'];
@@ -92,17 +93,14 @@ const COLS = `l.id, l.project_id, l.env, l.user_id, l.title, l.description, l.by
 const FROM = 'FROM levels l JOIN projects p ON p.id = l.project_id LEFT JOIN users u ON u.id = l.user_id';
 const SCORE = `(l.rating_sum + ${LIMITS.prior}.0 * ${LIMITS.prior}) / (l.ratings + ${LIMITS.prior})`;
 
-/** Whether uid may moderate community content for a project (owner, admin, or member with store edit / NEEDS.community). */
+/** Whether uid may moderate community content for a project: the owner, a platform admin, or a project member whose
+ *  access allows NEEDS.community (src/collab-core.ts, the one permission table; review 2026-12-19 D6). */
 async function canModerate(db, projectId, ownerId, uid, admin = false) {
   if (!uid) return false;
   if (uid === ownerId || admin) return true;
   try {
     const m = await db.prepare('SELECT role, perms FROM project_members WHERE project_id = ? AND user_id = ?').bind(projectId, uid).first();
-    if (!m) return false;
-    if (m.role === 'admin') return true;
-    if (m.role !== 'member') return false;
-    const perms = typeof m.perms === 'string' ? JSON.parse(m.perms) : m.perms;
-    return Number(perms?.store) >= 2;
+    return can(accessOf(m), 'community');
   } catch {
     return false;
   }

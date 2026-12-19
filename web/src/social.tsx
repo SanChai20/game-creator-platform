@@ -272,9 +272,18 @@ async function joinFriend(f: { id: string }) {
 // "Watch": open the friend's game as a spectator of their match (GCP.launch.watch). An open page of that game restarts it.
 const watchers = new Set<(slug: string, room: string) => boolean>();
 export function onWatch(fn: (slug: string, room: string) => boolean) { watchers.add(fn); return () => { watchers.delete(fn); }; }
+// The watch ticket the platform gave for that room (single use): the game page that opens for it hands it to the game
+// (gcp_watch_ticket), and the SDK spends it on its first spectator connection. Not put in the page address.
+let watchTicket: { slug: string; room: string; ticket: string; expires: number } | null = null;
+export function takeWatchTicket(slug: string, room: string): string | null {
+  const w = watchTicket;
+  watchTicket = null;
+  return w && w.slug === slug && w.room === room && w.expires > Date.now() ? w.ticket : null;
+}
 async function watchFriend(f: { id: string }) {
   try {
-    const r = await api<{ game: { slug: string }; room: string }>(`/social/friends/${f.id}/watch`, { method: 'POST' });
+    const r = await api<{ game: { slug: string }; room: string; ticket?: string; expires_at?: number }>(`/social/friends/${f.id}/watch`, { method: 'POST' });
+    watchTicket = r.ticket ? { slug: r.game.slug, room: r.room, ticket: r.ticket, expires: r.expires_at || Date.now() + 60_000 } : null;
     closePanel();
     for (const fn of watchers) if (fn(r.game.slug, r.room)) return;
     navigate(`/g/${encodeURIComponent(r.game.slug)}?play=1&watch=${encodeURIComponent(r.room)}`);

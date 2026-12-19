@@ -11,6 +11,8 @@
 export const LIMITS = { bytes: 25 * 1024 * 1024, min_ms: 1000, max_ms: 31000, per_user: 30, per_day: 20, title: 80, reports_hide: 3 };
 export const TYPES = { 'video/webm': 'webm', 'video/mp4': 'mp4' };
 
+import { accessOf, can } from './collab-core.ts';
+
 export class ClipError extends Error {
   constructor(status, message, code) { super(message); this.status = status; this.code = code; }
 }
@@ -64,17 +66,14 @@ const SELECT = `SELECT c.id, c.project_id, c.user_id, c.r2_key, c.type, c.bytes,
   p.slug, p.title AS game_title, p.owner_id, p.status, p.hidden_at AS game_hidden, p.age, p.clips_off, COALESCE(u.name, 'Player') AS by_name
   FROM clips c JOIN projects p ON p.id = c.project_id LEFT JOIN users u ON u.id = c.user_id`;
 
-/** Whether uid may moderate community content for a project (owner, admin, or member with store edit / NEEDS.community). */
+/** Whether uid may moderate community content for a project: the owner, a platform admin, or a project member whose
+ *  access allows NEEDS.community (src/collab-core.ts, the one permission table; review 2026-12-19 D6). */
 async function canModerate(db, projectId, ownerId, uid, admin = false) {
   if (!uid) return false;
   if (uid === ownerId || admin) return true;
   try {
     const m = await db.prepare('SELECT role, perms FROM project_members WHERE project_id = ? AND user_id = ?').bind(projectId, uid).first();
-    if (!m) return false;
-    if (m.role === 'admin') return true;
-    if (m.role !== 'member') return false;
-    const perms = typeof m.perms === 'string' ? JSON.parse(m.perms) : m.perms;
-    return Number(perms?.store) >= 2;
+    return can(accessOf(m), 'community');
   } catch {
     return false;
   }

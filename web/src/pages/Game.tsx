@@ -14,7 +14,7 @@ import { MoreFrom, MoreLike, SectionHead } from '../store';
 import { creatorPath, FollowButton } from '../follow';
 import { CompatGate, CompatPill, CompatSection, useCompat } from '../compat-ui';
 import { Stage, withPlayLang, type StageCtl } from '../player';
-import { encodeJoin, onLaunch, onWatch, setActivity } from '../social';
+import { encodeJoin, onLaunch, onWatch, setActivity, takeWatchTicket } from '../social';
 import { useInstallHold } from '../install-tip';
 import { AgeBadge, ageLabel, Glance, LangPill, LanguagesSection, playersText, type GameMeta } from '../meta-ui';
 import type { Lang } from '../lib';
@@ -249,7 +249,7 @@ function MatureGate({ cats, onConfirm, onCancel }: { cats: string[]; onConfirm: 
 
 const withJoin = (u: string, j: string | null) => { if (!j) return u; try { const x = new URL(u, location.href); x.searchParams.set('gcp_join', j); return x.toString(); } catch { return u; } };
 const withLevel = (u: string, l: string | null) => { if (!l) return u; try { const x = new URL(u, location.href); x.searchParams.set('gcp_level', l); return x.toString(); } catch { return u; } };
-const withWatch = (u: string, w: string | null) => { if (!w) return u; try { const x = new URL(u, location.href); x.searchParams.set('gcp_watch', w); return x.toString(); } catch { return u; } };
+const withWatch = (u: string, w: string | null, ticket: string | null = null) => { if (!w) return u; try { const x = new URL(u, location.href); x.searchParams.set('gcp_watch', w); if (ticket) x.searchParams.set('gcp_watch_ticket', ticket); return x.toString(); } catch { return u; } };
 const withLang = (u: string, cont = false) => { const l = withPlayLang(u); if (!cont) return l; try { const x = new URL(l, location.href); x.searchParams.set('gcp_continue', '1'); return x.toString(); } catch { return l; } };
 
 export function resumeLine(c: { last_played: number; saved_at: number | null; resume: { label: string; detail?: string } | null }) {
@@ -261,6 +261,9 @@ export function Game({ slug }: { slug: string }) {
   const ref = useRef(['share', 'embed'].includes(query().get('ref') || '') ? query().get('ref') : null).current;
   const { data, error, loading, reload } = useData<any>(`/games/${encodeURIComponent(slug)}${ref ? `?ref=${ref}` : ''}`);
   useIsolation(data?.isolated);
+  // one store page visit for the creator's store funnel: the page load itself is read only, so the visit is reported
+  // apart. The server counts one per visitor and game every 6 hours, and never the owner's own or a crawler's.
+  useEffect(() => { void api(`/games/${encodeURIComponent(slug)}/view`, { body: ref ? { ref } : {} }).catch(() => {}); }, [slug, ref]);
 
   // Recolour `:root --key` so the dock orb & meters match this game's key colour
   useEffect(() => { setDocumentKeyColor(keyColorFor(slug, data?.game?.key_color)); }, [slug, data?.game?.key_color]);
@@ -433,7 +436,7 @@ export function Game({ slug }: { slug: string }) {
       setTrialEnd(r.trial ? Date.now() + r.trial.remaining_seconds * 1000 : null);
       const j = joinRef.current, w = j ? null : watchRef.current, lv = j || w ? null : levelRef.current;
       joinRef.current = null; watchRef.current = null; levelRef.current = null;
-      setUrl(withLevel(withWatch(withJoin(withLang(r.url, wantCont.current && !!data.continue && !j && !w && !lv), j), w), lv));
+      setUrl(withLevel(withWatch(withJoin(withLang(r.url, wantCont.current && !!data.continue && !j && !w && !lv), j), w, w ? takeWatchTicket(slug, w) : null), lv));
       rememberPlay({ slug: g.slug, title: g.title, cover: adult ? null : g.cover || g.screenshot || null, lang: g.lang, i18n: adult ? undefined : g.i18n });
     }).then((ok) => { if (!ok) stage.current?.exit(); });
   };
