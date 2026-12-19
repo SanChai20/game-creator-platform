@@ -7100,6 +7100,7 @@
   "Add a short note explaining your identity review decision.": "Añade una breve nota explicando tu decisión sobre la revisión de identidad.",
   "Record the tax form reference before approving the tax review.": "Registra la referencia del formulario fiscal antes de aprobar la revisión fiscal.",
   "Identity can only be approved by a passed identity check.": "La identidad solo puede aprobarse mediante una verificación de identidad superada.",
+  "Reload this creator's payout details and review them again.": "Vuelve a cargar los datos de cobro de este creador y revísalos de nuevo.",
   "Tax review recorded as passed.": "Revisión fiscal registrada como aprobada.",
   "Tax: {tax} · ID: {id}": "Fiscal: {tax} · Identidad: {id}",
   "Approve tax": "Aprobar impuestos",

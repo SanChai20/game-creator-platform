@@ -7122,6 +7122,7 @@
   "Add a short note explaining your identity review decision.": "請簡短說明本次身分覆核決定的原因。",
   "Record the tax form reference before approving the tax review.": "通過稅務審核前，請先記錄稅表編號。",
   "Identity can only be approved by a passed identity check.": "身分審核只能透過真實的身分驗證通過，無法手動標記通過。",
+  "Reload this creator's payout details and review them again.": "請重新載入這位創作者的收款資料並重新審核。",
   "Tax review recorded as passed.": "已記錄稅務審核通過。",
   "Tax: {tax} · ID: {id}": "稅務：{tax} · 身分：{id}",
   "Approve tax": "通過稅務",

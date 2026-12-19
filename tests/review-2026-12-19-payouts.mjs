@@ -194,3 +194,47 @@ test('A2: a transfer whose live quote delivers less than authorised is still can
   assert.equal(payout(env, q.id).status, 'canceled');
   assert.match(payout(env, q.id).note, /fell below/);
 });
+
+// ---- A3: a tax review is written only onto the payee the admin was looking at -------------------------------------
+
+test('A3: a tax form record and a tax approval for the payee the admin opened are refused once the creator changed the payee', async () => {
+  const env = world();
+  const form = (name) => ({ legal_name: name, country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true });
+  const prof = () => env.DB.sql.prepare("SELECT legal_name, tax_form_ref, tax_signed_at, tax_status FROM payout_profiles WHERE user_id = 'u_maker'").get();
+  await P.setProfile(env, 'u_maker', form('Alice Example'));
+  const seen = { legal_name: 'Alice Example', country: 'GB', tax_form: 'W-8BEN' };
+  await P.setProfile(env, 'u_maker', form('Bob Other'));          // the creator changes the payee while the admin looks
+  await assert.rejects(P.recordChecks(env, 'admin', 'u_maker', { tax: { form_ref: 'W8-ALICE-001', signed_on: '2026-12-01' } }, undefined, seen), code('payee_changed'));
+  await assert.rejects(P.reviewProfile(env, 'admin', 'u_maker', { tax: 'approved' }, seen), code('payee_changed'));
+  const p = prof();
+  assert.equal(p.legal_name, 'Bob Other');
+  assert.equal(p.tax_form_ref, null);
+  assert.equal(p.tax_signed_at, null);
+  assert.notEqual(p.tax_status, 'approved');
+  // the payee the admin is looking at now: recorded and approved
+  const bob = { legal_name: 'Bob Other', country: 'GB', tax_form: 'W-8BEN' };
+  await P.recordChecks(env, 'admin', 'u_maker', { tax: { form_ref: 'W8-BOB-001', signed_on: '2026-12-01' } }, undefined, bob);
+  await P.reviewProfile(env, 'admin', 'u_maker', { tax: 'approved' }, bob);
+  assert.equal(prof().tax_form_ref, 'W8-BOB-001');
+  assert.equal(prof().tax_status, 'approved');
+});
+
+test('A3: a payee change between the read and the write of a tax record still misses', async () => {
+  const env = world();
+  await P.setProfile(env, 'u_maker', { legal_name: 'Alice Example', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true });
+  // the creator's change lands between recordChecks reading the profile and writing it
+  const DB = env.DB, prep = DB.prepare;
+  let fired = false;
+  env.DB = { ...DB, batch: async (list) => { if (!fired) { fired = true; DB.sql.exec("UPDATE payout_profiles SET legal_name = 'Bob Other' WHERE user_id = 'u_maker'"); } return DB.batch(list); }, prepare: prep, sql: DB.sql };
+  await assert.rejects(P.recordChecks(env, 'admin', 'u_maker', { tax: { form_ref: 'W8-ALICE-001' } }), code('payee_changed'));
+  assert.equal(DB.sql.prepare("SELECT tax_form_ref FROM payout_profiles WHERE user_id = 'u_maker'").get().tax_form_ref, null);
+});
+
+test('A3: the admin routes refuse a tax review or record that does not say which payee it was for', () => {
+  const src = readFileSync(new URL('../src/routes/admin.ts', import.meta.url), 'utf8');
+  assert.match(src, /seenPayee\(\(b as \{ payee\?: unknown \}\)\.payee\)/);
+  assert.match(src, /recordChecks\(c\.env, me\.id, c\.req\.param\('user'\), b, undefined, seen\)/);
+  const ui = readFileSync(new URL('../web/src/pages/Admin.tsx', import.meta.url), 'utf8');
+  assert.match(ui, /\/review`, \{ body: \{ \.\.\.\(on \? .*payee: payeeOf\(f\) \}/);
+  assert.match(ui, /\/checks`, \{ body: \{ \.\.\.body, payee: payeeOf\(chk\.f\) \} \}/);
+});

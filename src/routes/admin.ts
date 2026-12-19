@@ -39,7 +39,7 @@ import { parsePounds } from '../money';
 import { requestSanctionsRefresh, reviewSanctionsHit, sanctionsHits, sanctionsState, screenCreator } from '../sanctions';
 import { cancelSettlement, resendSettlement, settlementView, startSettlement } from '../settlement';
 import { decideCheck, grantIdentityRetry, refreshCheck } from '../identity';
-import { adjustEarnings, adminPayouts, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, reviewProfile, runPayouts, seedFixtureCreator } from '../payouts';
+import { adjustEarnings, adminPayouts, confirmReceipt, recordChecks, releaseRiskHold, releaseSettlementHold, reviewProfile, runPayouts, seedFixtureCreator, seenPayee } from '../payouts';
 import { wiseWebhookSetup } from '../wise';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
@@ -506,20 +506,26 @@ admin.get('/payouts/wise-webhooks', async (c) => c.json(await wiseWebhookSetup(c
 admin.post('/payouts/wise-webhooks', async (c) => c.json(await wiseWebhookSetup(c.env, wiseHookUrl(c), true)));
 admin.post('/payouts/run', async (c) => c.json({ ok: true, result: await runPayouts(c.env, await getSettings(c.env)) }));
 admin.post('/payouts/:id/received', async (c) => { await confirmReceipt(c.env, null, c.req.param('id')); return c.json({ ok: true }); });
+// Both take the payee the admin was looking at (legal name, country, tax form): a decision or a tax form record is
+// written only while the creator's payout details still name that payee (review 2026-12-19 A3)
 admin.post('/payouts/profiles/:user/review', async (c) => {
-  const me = requireAdmin(c as any), b = await c.req.json<{ identity?: string; tax?: string; note?: string }>().catch(() => ({} as Record<string, string>));
+  const me = requireAdmin(c as any), b = await c.req.json<{ identity?: string; tax?: string; note?: string; payee?: unknown }>().catch(() => ({} as Record<string, string>));
+  const seen = seenPayee((b as { payee?: unknown }).payee);
+  if (!seen) throw new AppError(409, "Reload this creator's payout details and review them again.", 'payee_changed');
   await reviewProfile(c.env, me.id, c.req.param('user'), {
     ...(b.identity !== undefined ? { identity: b.identity as 'approved' | 'rejected' | 'pending' } : {}),
     tax: b.tax as 'approved' | 'rejected' | 'pending',
     ...(b.note !== undefined ? { note: String(b.note) } : {}),
-  });
+  }, seen);
   return c.json({ ok: true });
 });
 // v7.5 review results (src/payouts.ts recordChecks): the payout name check sent to review, the fallback check's bank
 // document, the Tier 2 identity check, the tax-form status and TIN match, and the first-payout review. References only.
 admin.post('/payouts/profiles/:user/checks', async (c) => {
   const me = requireAdmin(c as any), b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
-  return c.json({ ok: true, profile: await recordChecks(c.env, me.id, c.req.param('user'), b) });
+  const seen = seenPayee(b.payee);
+  if (b.tax && typeof b.tax === 'object' && !seen) throw new AppError(409, "Reload this creator's payout details and review them again.", 'payee_changed');
+  return c.json({ ok: true, profile: await recordChecks(c.env, me.id, c.req.param('user'), b, undefined, seen) });
 });
 // identity checks (src/identity.ts): a creator's checks, a fresh read of one from Didit, a decision on one sent to review,
 // and granting one extra attempt when a creator hit the 30-day self-service limit

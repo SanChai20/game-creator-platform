@@ -636,6 +636,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "identity.review_note_required": (p) => t("Add a short note explaining your identity review decision.", "请简短说明本次身份复核决定的原因。", p),
   "payouts.tax_form_ref_required": (p) => t("Record the tax form reference before approving the tax review.", "通过税务审核前，请先记录税表编号。", p),
   "payouts.identity_check_required": (p) => t("Identity can only be approved by a passed identity check.", "身份审核只能通过真实的身份核验通过，无法手动标记通过。", p),
+  "payouts.payee_changed": (p) => t("Reload this creator's payout details and review them again.", "请重新加载该创作者的收款资料并重新审核。", p),
   "admin.choose_what_was_wrong": (p) => t("Choose what was wrong: one of the violation categories.", "请选择违规类型：违规类别之一。", p),
   "admin.give_the_reason_shown": (p) => t("Give the reason shown to its creator.", "请填写向创作者显示的原因。", p),
   "admin.only_a_live_or_offline": (p) => t("Only a live or offline game can be taken down for a fixable problem.", "只有已上线或已下线的游戏才能因可修正的问题下架。", p),

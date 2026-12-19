@@ -281,11 +281,24 @@ export async function seedFixtureCreator(env: Env, adminId: string, userId: stri
 
 /** Phase 2: an admin records the outcome of a creator's tax review (or marks a payee ineligible). Identity approval
  *  comes only from a passed live identity check for the current payee, never by hand. */
+/** The payee an admin's review was opened for (legal name, country, tax form). A review decision or a tax form record is
+ *  written only while the creator's payout details still name that payee (review 2026-12-19 A3: a payee changed while the
+ *  admin was looking got the earlier payee's tax form and tax approval). */
+export type SeenPayee = { legal_name: string; country: string; tax_form: string };
+const PAYEE_CHANGED = "Reload this creator's payout details and review them again.";
+export function seenPayee(v: unknown): SeenPayee | null {
+  const o = v && typeof v === 'object' ? v as Record<string, unknown> : null;
+  if (!o || typeof o.legal_name !== 'string' || typeof o.country !== 'string' || typeof o.tax_form !== 'string') return null;
+  return { legal_name: o.legal_name, country: o.country, tax_form: o.tax_form };
+}
+const samePayee = (a: { legal_name: string | null; country: string | null; tax_form: string | null }, b: SeenPayee) => a.legal_name === b.legal_name && a.country === b.country && a.tax_form === b.tax_form;
+
 export async function reviewProfile(
   env: Env,
   adminId: string,
   userId: string,
   r: { identity?: 'approved' | 'rejected' | 'pending'; tax: 'approved' | 'rejected' | 'pending'; note?: string },
+  seen?: SeenPayee | null,
 ): Promise<void> {
   const ok = ['approved', 'rejected', 'pending'];
   if (!ok.includes(r.tax) || (r.identity !== undefined && !ok.includes(r.identity))) throw bad('identity and tax are approved, rejected or pending.');
@@ -296,6 +309,7 @@ export async function reviewProfile(
     tax_signed_at: number | null; identity_status: string; tier2_status: string; eligibility_source: string | null;
   }>();
   if (!cur) throw new AppError(404, 'This creator has no payout details.', 'not_found');
+  if (seen && !samePayee(cur, seen)) throw new AppError(409, PAYEE_CHANGED, 'payee_changed');
   if (r.tax === 'approved') {
     if (!cur.tax_form_ref) throw new AppError(409, 'Record the tax form reference before approving the tax review.', 'tax_form_required');
     // a W-8 is approved only with the date it was signed on record: that date is what makes it expire (daily payment check)
@@ -314,8 +328,11 @@ export async function reviewProfile(
   // without stopping sales; rejecting only identity likewise holds payouts/binding without stopping sales.
   const decision = identityPassed && r.tax === 'approved' ? 'approved' : r.tax === 'rejected' ? 'rejected' : 'pending';
   const nextTier2 = r.identity === 'rejected' ? 'rejected' : cur.tier2_status;
-  await env.DB.prepare("UPDATE payout_profiles SET identity_status = ?1, tier2_status = ?2, tax_status = ?3, eligibility = ?4, eligibility_source = 'review', reviewed_by = ?5, reviewed_at = ?6, updated_at = ?6 WHERE user_id = ?7")
-    .bind(nextIdentity, nextTier2, r.tax, decision, adminId, now(), userId).run();
+  // written only onto the payee that was read (and checked) above: a change in between makes the write miss
+  const upd = await env.DB.prepare(`UPDATE payout_profiles SET identity_status = ?1, tier2_status = ?2, tax_status = ?3, eligibility = ?4, eligibility_source = 'review', reviewed_by = ?5, reviewed_at = ?6, updated_at = ?6
+      WHERE user_id = ?7 AND legal_name IS ?8 AND country IS ?9 AND tax_form IS ?10 AND tax_form_ref IS ?11 AND tax_signed_at IS ?12`)
+    .bind(nextIdentity, nextTier2, r.tax, decision, adminId, now(), userId, cur.legal_name, cur.country, cur.tax_form, cur.tax_form_ref, cur.tax_signed_at).run();
+  if (!upd.meta.changes) throw new AppError(409, PAYEE_CHANGED, 'payee_changed');
   console.log(JSON.stringify({ event: 'payout_profile_review', user: userId, by: adminId, identity: nextIdentity, tax: r.tax, eligibility: decision, ...(r.note ? { note: String(r.note).slice(0, 300) } : {}) }));
 }
 
@@ -1965,9 +1982,11 @@ export async function adjustEarnings(env: Env, adminId: string, userId: string, 
  *   claim summary and TIN-match result
  * - first_payout: the sales behind the creator's first withdrawal (or the first to a fallback recipient) were reviewed
  */
-export async function recordChecks(env: Env, adminId: string, userId: string, b: Record<string, any>, api?: WiseApi): Promise<PayoutProfile> {
+export async function recordChecks(env: Env, adminId: string, userId: string, b: Record<string, any>, api?: WiseApi, seen?: SeenPayee | null): Promise<PayoutProfile> {
   const p = await profileOf(env, userId);
   if (!p) throw new AppError(404, 'This creator has no payout details.', 'not_found');
+  const taxed = !!(b.tax && typeof b.tax === 'object');
+  if (taxed && seen && !samePayee(p, seen)) throw new AppError(409, PAYEE_CHANGED, 'payee_changed');
   const t = now(), set: string[] = [], args: unknown[] = [];
   const put = (col: string, v: unknown) => { set.push(`${col} = ?`); args.push(v); };
   const noteText = String(b.note || '').trim().slice(0, 200);
@@ -2038,10 +2057,15 @@ export async function recordChecks(env: Env, adminId: string, userId: string, b:
   // The same goes for a fallback document review (R09 re-review): reviewed (and accepted at Wise) for account A, it is
   // never recorded on account B linked while the admin was looking.
   const decided = b.recipient === 'approve' || b.recipient === 'reject', docs = b.fallback_doc === true;
+  // a tax form record applies only to the payee it was recorded for: if the creator changed their legal name, country
+  // or tax form meanwhile, nothing is recorded and the admin looks again (review 2026-12-19 A3)
   const [upd] = await env.DB.batch([
-    env.DB.prepare(`UPDATE payout_profiles SET ${set.join(', ')}, updated_at = ? WHERE user_id = ?${decided ? " AND wise_recipient_id IS ? AND verification_status = 'review'" : docs ? ' AND wise_recipient_id IS ?' : ''}`).bind(...args, t, userId, ...(decided || docs ? [p.wise_recipient_id] : [])),
+    env.DB.prepare(`UPDATE payout_profiles SET ${set.join(', ')}, updated_at = ? WHERE user_id = ?${decided ? " AND wise_recipient_id IS ? AND verification_status = 'review'" : docs ? ' AND wise_recipient_id IS ?' : ''}${taxed ? ' AND legal_name IS ? AND country IS ? AND tax_form IS ?' : ''}`)
+      .bind(...args, t, userId, ...(decided || docs ? [p.wise_recipient_id] : []), ...(taxed ? [p.legal_name, p.country, p.tax_form] : [])),
     ...(set.some((x) => x.startsWith('verification_status')) && p.wise_recipient_id ? [env.DB.prepare('UPDATE payout_recipients SET verification_status = (SELECT verification_status FROM payout_profiles WHERE user_id = ?1) WHERE id = ?2 AND user_id = ?1 AND EXISTS (SELECT 1 FROM payout_profiles WHERE user_id = ?1 AND wise_recipient_id = ?2 AND updated_at = ?3)').bind(userId, p.wise_recipient_id, t)] : []),
   ]);
+  if (taxed && !upd.meta.changes && !(await env.DB.prepare('SELECT 1 FROM payout_profiles WHERE user_id = ? AND legal_name IS ? AND country IS ? AND tax_form IS ?').bind(userId, p.legal_name, p.country, p.tax_form).first()))
+    throw new AppError(409, PAYEE_CHANGED, 'payee_changed');
   if ((decided || docs) && !upd.meta.changes) throw new AppError(409, 'This payout account is not waiting for review.', 'payout_state');
   if (decided) {
     const syncNote = noteText || (b.recipient === 'approve' ? 'Recipient name approved in Payouts' : 'Recipient blocked in Payouts; creator must link a matching account');

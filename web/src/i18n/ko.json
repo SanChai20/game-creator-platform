@@ -7101,6 +7101,7 @@
   "Add a short note explaining your identity review decision.": "본인 확인 검토 결정에 대한 간단한 사유를 입력해 주세요.",
   "Record the tax form reference before approving the tax review.": "세무 검토를 승인하기 전에 세무 양식 참조 번호를 기록해 주세요.",
   "Identity can only be approved by a passed identity check.": "신원 승인은 실제 본인 확인을 통과한 경우에만 가능하며 수동으로 승인할 수 없습니다.",
+  "Reload this creator's payout details and review them again.": "이 크리에이터의 정산 정보를 다시 불러와 다시 검토해 주세요.",
   "Tax review recorded as passed.": "세무 검토 통과로 기록되었습니다.",
   "Tax: {tax} · ID: {id}": "세무: {tax} · 신원: {id}",
   "Approve tax": "세무 승인",

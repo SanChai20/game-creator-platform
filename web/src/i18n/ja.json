@@ -7101,6 +7101,7 @@
   "Add a short note explaining your identity review decision.": "本人確認の審査判断の理由を簡潔に入力してください。",
   "Record the tax form reference before approving the tax review.": "税務審査を承認する前に、税務書類の参照番号を記録してください。",
   "Identity can only be approved by a passed identity check.": "本人確認は実際の本人確認を通過した場合にのみ承認でき、手動で承認することはできません。",
+  "Reload this creator's payout details and review them again.": "このクリエイターの受取情報を再読み込みして、もう一度審査してください。",
   "Tax review recorded as passed.": "税務審査の承認を記録しました。",
   "Tax: {tax} · ID: {id}": "税務：{tax} · 本人確認：{id}",
   "Approve tax": "税務を承認",
