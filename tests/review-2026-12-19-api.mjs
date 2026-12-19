@@ -314,3 +314,16 @@ test('F2: after deleteAll (the account purge) the SQLite store builds its tables
   assert.deepEqual(await store.getMeta('conn-state:x'), { s: 1 });
   assert.equal(db.prepare('SELECT value FROM kv_meta WHERE key = ?').get(SQLITE_MIGRATED_KEY)?.value, '1', 'the migration flag is written again');
 });
+
+// ---- F3: the "They will see" line joins its list in the reader's language -----------------------------------------
+test('F3: the "They will see" list is joined the way the reader\'s language lists things, not with "、" everywhere', () => {
+  const src = fs.readFileSync(`${REPO}/web/src/pages/TeamAccess.tsx`, 'utf8');
+  const body = src.split('export function seesLine')[1].split('\n}\n')[0];
+  assert.doesNotMatch(body, /join\('、'\)/);
+  assert.match(body, /new Intl\.ListFormat\(locale\(\), \{ style: 'long', type: 'conjunction' \}\)\.format\(parts\)/);
+  assert.match(body, /catch \{ return parts\.join\(' · '\); \}/);
+  const join = (tag, parts) => new Intl.ListFormat(tag, { style: 'long', type: 'conjunction' }).format(parts);
+  assert.equal(join('en-GB', ['Overview', 'Development (read only)', 'Team']), 'Overview, Development (read only) and Team');
+  assert.ok(!join('es-ES', ['Resumen', 'Equipo']).includes('、'));
+  assert.ok(join('zh-CN', ['概览', '开发', '团队']).includes('、'), 'Chinese keeps its enumeration comma');
+});
