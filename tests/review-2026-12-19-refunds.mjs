@@ -1,0 +1,89 @@
+// Review of 2026-12-19, area B (checkout, refunds, takedown holds, ledger) and the removed-game cleanup (D4/E7).
+// Over the real modules and every migration (tests/audit-harness.mjs); no network: fetch throws, Stripe is a local stub.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { load, d1 } from './audit-harness.mjs';
+
+globalThis.fetch = async (u) => { throw new Error('no network in tests: ' + String(u?.url || u).slice(0, 80)); };
+console.warn = () => {};
+const quiet = console.log; console.log = (...a) => { if (!/^\[dev mail\]|^money alert/.test(String(a[0]))) quiet(...a); };
+console.error = () => {};
+
+const E = await load('src/earnings.ts');
+const R = await load('src/refunds.ts');
+const P = await load('src/payouts.ts');
+const RA = await load('src/risk-admin.ts');
+const TD = await load('src/takedown.ts');
+const C = await load('src/cleanup.ts');
+const { SETTING_DEFS, putSettings } = await load('src/settings.ts');
+const S = { ...Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v])), gbp_prices_confirmed: true, min_paid_price_cents: 100, paid_games_enabled: true };
+const DAY = 86400000, T = Date.now();
+
+async function world() {
+  const DB = d1();
+  DB.sql.exec(`INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES
+    ('u_maker','m@x.test','Maker','','user','active',0),('u_buyer','b@x.test','Buyer','','user','active',0),
+    ('u_friend','f@x.test','Friend','','user','active',0),('u_other','o@x.test','Other','','user','active',0),('u_admin','a@x.test','Admin','','admin','active',0);
+    INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1','u_maker','g1','Game One','live',1000,0,0);`);
+  const env = { DB, STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_API_BASE: 'https://stripe.test', SESSION_SECRET: 'sec_review_b_123456', DEV_MAIL: '1', DEPLOY_DRIVER: 'local', PUBLIC_ORIGIN: 'https://hearthcade.test' };
+  await putSettings(env, S);
+  return { env, sql: DB.sql };
+}
+/** a paid sale through recordPurchase, its risk check finished as the job would, `ageDays` old */
+async function buy(env, pi, o = {}) {
+  await E.recordPurchase(env, S, { userId: o.user || 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, provider: 'stripe', providerRef: 'cs_' + pi, paymentIntent: pi, giftedBy: o.giftedBy });
+  const sql = env.DB.sql, p = sql.prepare('SELECT * FROM purchases WHERE payment_intent = ?').get(pi);
+  sql.prepare("UPDATE purchases SET risk_hold = NULL WHERE id = ? AND risk_hold IN ('risk check pending','charge risk check pending')").run(p.id);
+  sql.prepare('UPDATE creator_ledger SET evidence_hold = 0 WHERE ref = ?').run(p.id);
+  if (o.ageDays) {
+    const t = T - o.ageDays * DAY;
+    sql.prepare('UPDATE purchases SET created_at = ? WHERE id = ?').run(t, p.id);
+    sql.prepare('UPDATE creator_ledger SET created_at = ?, available_at = ? WHERE ref = ?').run(t, t + 14 * DAY, p.id);
+  }
+  return sql.prepare('SELECT * FROM purchases WHERE id = ?').get(p.id);
+}
+const pay = { async refund(pi, pid) { return { id: 're_' + pid, status: 'succeeded', amount: 1000, currency: 'gbp' }; } };
+const game = (sql) => sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+const sale = (sql, id) => sql.prepare('SELECT * FROM purchases WHERE id = ?').get(id);
+const hold = (env) => (o, g, why) => RA.holdGameEarnings(env, o, g, why);
+const balance = (env, at) => P.balanceOf(env, 'u_maker', at);
+function bucket(keys) {
+  const objs = new Set(keys);
+  return { objs, list: async ({ prefix }) => ({ objects: [...objs].filter((k) => k.startsWith(prefix)).map((key) => ({ key })), truncated: false }), delete: async (ks) => { for (const k of [].concat(ks)) objs.delete(k); } };
+}
+
+// ---- D4 / E7: the daily cleanup of removed games -------------------------------------------------------------------
+
+test('D4/E7: the removed-game cleanup keeps every refund request, so an open one still holds its earnings', async () => {
+  const { env, sql } = await world();
+  const s1 = await buy(env, 'pi_open', { ageDays: 50 }), s2 = await buy(env, 'pi_gift', { user: 'u_friend', giftedBy: 'u_other', ageDays: 50 });
+  sql.prepare("UPDATE projects SET status = 'removed', updated_at = ? WHERE id = 'g1'").run(T - 31 * DAY);
+  sql.prepare("UPDATE purchases SET status = 'refunded', refunded_cents = 1000, refunded_at = ? WHERE id = ?").run(T - 40 * DAY, s2.id);
+  sql.prepare('DELETE FROM creator_ledger WHERE ref = ?').run(s2.id);   // (its refund took the share back)
+  for (const [id, p, st] of [['rr_open', s1, 'pending'], ['rr_gift', s2, 'refunded']])
+    sql.prepare("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, played_seconds, bought_at, created_at, origin) VALUES (?, ?, ?, 'g1', 'u_maker', 1000, ?, 0, ?, ?, 'removal')").run(id, p.id, p.user_id, st, p.created_at, T - 31 * DAY);
+  const before = await balance(env);
+  env.FILES = bucket(['v/g1/1/index.html']);
+  assert.deepEqual(await C.purgeRemovedGameData(env), ['g1']);
+  assert.deepEqual(sql.prepare('SELECT id, status FROM refund_requests ORDER BY id').all().map((r) => `${r.id} ${r.status}`), ['rr_gift refunded', 'rr_open pending']);
+  const after = await balance(env);
+  assert.equal(after.available, before.available, 'the open refund still holds its sale');
+  assert.equal(after.available, 0);
+});
+
+test('D4/E7: a game removed for a violation keeps its files for a year; any other removed game loses them after 30 days', async () => {
+  const { env, sql } = await world();
+  sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g2','u_maker','g2','Two','removed',0,0,0)");
+  sql.prepare("UPDATE projects SET status = 'removed', takedown_category = 'infringing', takedown_at = ?, updated_at = ? WHERE id = 'g1'").run(T - 31 * DAY, T - 31 * DAY);
+  sql.prepare("UPDATE projects SET updated_at = ? WHERE id = 'g2'").run(T - 31 * DAY);
+  env.FILES = bucket(['v/g1/1/index.html', 'covers/g1-a.png', 'v/g2/1/index.html', 'covers/g2-a.png']);
+  assert.deepEqual((await C.purgeRemovedGameData(env)).sort(), ['g1', 'g2']);
+  assert.deepEqual([...env.FILES.objs].sort(), ['covers/g1-a.png', 'v/g1/1/index.html'], 'the violation\'s files stay');
+  assert.deepEqual(await C.purgeRemovedGameData(env), [], 'nothing more to do this year');
+  // a year on
+  sql.prepare("UPDATE projects SET updated_at = ?, data_purged_at = ? WHERE id = 'g1'").run(T - 366 * DAY, T - 335 * DAY);
+  assert.deepEqual(await C.purgeRemovedGameData(env), ['g1']);
+  assert.deepEqual([...env.FILES.objs], []);
+  assert.ok(game(sql).files_purged_at > 0);
+  assert.deepEqual(await C.purgeRemovedGameData(env), [], 'done once');
+});
