@@ -31,3 +31,4 @@
 .lic-decl { display: grid; gap: 14px; padding: clamp(20px, 3vw, 32px); }
 .lic-decl h2 { font: 700 20px/1.25 var(--font-sans); }
 .lic-decl ul { margin: 0; padding-inline-start: 1.2em; display: grid; gap: 4px; }
+.lic-decl .hc-field { margin-top: 8px; }

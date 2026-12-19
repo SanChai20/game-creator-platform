@@ -296,6 +296,11 @@ label:has(> input.switch, input.switch) { cursor: auto; }
 .switch:checked::after { transform: translateX(20px); }
 .switch:disabled { opacity: .45; cursor: not-allowed; }
 .hc-check { width: 20px; height: 20px; accent-color: var(--accent); cursor: pointer; margin: 0; }
+/* a checkbox with its label: the label's first line is as tall as the box, so one line sits level with it and longer
+   text wraps below without moving the box */
+.hc-check-row { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.hc-check-row > .hc-check { flex: none; }
+.hc-check-row > span { line-height: 20px; }
 
 .help-label { display: inline-flex; align-items: center; gap: 6px; }
 .help-q { display: inline-grid; place-items: center; width: 18px; height: 18px; flex: none; padding: 0; border-radius: 50%; background: var(--fill-2); color: var(--text-2); font: 700 11px/1 var(--font-sans); cursor: help; transition: background-color var(--dur-fast), color var(--dur-fast); }

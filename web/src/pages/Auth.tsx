@@ -308,8 +308,8 @@ function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
       <div className="hc-col auth-fields">
         <DisplayNameField value={name} onChange={setName} autoFocus />
         <Field label={t('Email', '邮箱')} hint={t('We email you a link to confirm it. There are no passwords.', '我们会通过邮件发送确认链接，无需密码。')}><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" /></Field>
-        <label className="hc-row hc-small" style={{ alignItems: 'flex-start', gap: 10, cursor: 'pointer' }}>
-          <input className="hc-check" type="checkbox" checked={ageOk} onChange={(e) => setAgeOk(e.target.checked)} style={{ marginTop: 3 }} />
+        <label className="hc-check-row hc-small">
+          <input className="hc-check" type="checkbox" checked={ageOk} onChange={(e) => setAgeOk(e.target.checked)} />
           <span>
             {t('I confirm I am at least 13 years old and agree to the {terms} and the {privacy}.', '我确认我已年满 13 岁，并同意{terms}和{privacy}。').split(/(\{terms\}|\{privacy\})/).map((part, i) => part === '{terms}' ? <a key={i} href="/legal/terms" target="_blank" rel="noopener" className="hc-link">{legalTitle('terms')}</a> : part === '{privacy}' ? <a key={i} href="/legal/privacy" target="_blank" rel="noopener" className="hc-link">{legalTitle('privacy')}</a> : part)}
           </span>

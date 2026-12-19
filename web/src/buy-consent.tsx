@@ -23,8 +23,8 @@ export function consentText(kind: ConsentKind, giftFor?: string): ReactNode {
 /** The checkbox on its own, for a dialog that already has its own pay button (the gift dialog). */
 export function ConsentCheck({ kind, giftFor, checked, onChange }: { kind: ConsentKind; giftFor?: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
-    <label className="hc-row hc-small" style={{ alignItems: 'flex-start', gap: 10, cursor: 'pointer' }}>
-      <input className="hc-check" type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} style={{ marginTop: 3 }} />
+    <label className="hc-check-row hc-small">
+      <input className="hc-check" type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span>{consentText(kind, giftFor)}</span>
     </label>
   );

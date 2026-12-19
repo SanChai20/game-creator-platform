@@ -49,8 +49,8 @@ function Declaration({ value: d, onChange, settings: s }: { value: Decl; onChang
   const list = ISO_COUNTRIES.map((c): [string, string] => [c, name(c)]).sort((a, b) => a[1].localeCompare(b[1], locale()));
   const open = d.country ? payoutOpen(s, d.country) : null;
   const check = (k: 'individual' | 'unsupported_ack' | 'truthful', text: ReactNode) => (
-    <label className="hc-row hc-small" style={{ alignItems: 'flex-start', gap: 10, cursor: 'pointer' }}>
-      <input className="hc-check" type="checkbox" checked={d[k]} onChange={(e) => set(k, e.target.checked)} style={{ marginTop: 3 }} />
+    <label className="hc-check-row hc-small">
+      <input className="hc-check" type="checkbox" checked={d[k]} onChange={(e) => set(k, e.target.checked)} />
       <span>{text}</span>
     </label>
   );
