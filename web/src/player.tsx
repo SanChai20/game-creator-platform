@@ -270,10 +270,11 @@ export interface StageViewport {
 /** A recording of the game the player made (Record clip): the video and how long it is. */
 export interface ClipTake { blob: Blob; type: string; ms: number }
 
-const SIGN_IN_KINDS = ['friends', 'levels', 'game'] as const;
+const SIGN_IN_KINDS = ['friends', 'levels', 'watch', 'game'] as const;
 type SignInKind = typeof SIGN_IN_KINDS[number];
 const signInTitle = (kind: SignInKind) => kind === 'friends' ? t('Sign in to play with friends', '登录后才能和好友一起玩')
   : kind === 'levels' ? t('Sign in to share and rate levels', '登录后才能分享和评价关卡')
+  : kind === 'watch' ? t('Sign in to watch other players', '登录后才能观看其他玩家')
   : t('Sign in to keep your progress on an account', '登录后可把进度保存到账号');
 
 export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, onSessionEnded, onQuit, orientation = 'any', badge, ctl, blur, tools, controls, starting = false, onCaptureHook, social = false, viewport = null, onClip, bar = true, onActive, splashMark, wide = false, onRecording, guest = false, onSignIn }: {

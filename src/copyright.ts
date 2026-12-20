@@ -12,6 +12,7 @@
 //                   account (Users, suspend) in appropriate circumstances.
 //
 // Every step is written to copyright_log, which is never edited, besides the admin log every admin request goes to.
+import { bumpDispositionStmt, endGameSessions } from './disposition';
 import { underLimit } from './auth';
 import { AppError, bad, notFound, type Env, type Project } from './env';
 import { canonicalEmailKey } from './email-auth';
@@ -145,9 +146,13 @@ export async function receiveCounter(env: Env, b: NoticeInput, who: { userId: st
 
 /** Takes the game offline and holds it there. Idempotent. */
 async function disableGame(env: Env, p: Project, noticeId: string, actor: string) {
-  await env.DB.prepare("UPDATE projects SET copyright_hold = ?, status = CASE WHEN status = 'live' THEN 'offline' ELSE status END, owners_only = 0, updated_at = ? WHERE id = ?").bind(noticeId, now(), p.id).run();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE projects SET copyright_hold = ?, status = CASE WHEN status = 'live' THEN 'offline' ELSE status END, owners_only = 0, updated_at = ? WHERE id = ?").bind(noticeId, now(), p.id),
+    bumpDispositionStmt(env, p.id),
+  ]);
   // also a game offline that its buyers could still play (src/routes/api.ts takeOffline): access is disabled for everyone
   if (p.status === 'live' || (p.status === 'offline' && p.owners_only)) await undeployGame(env, p.id, 'live');
+  await endGameSessions(env, p.id).catch((e) => console.error('copyright hold: ending sessions failed', p.id, String(e)));
   await logEvent(env, p.id, 'copyright_disabled', `Access disabled because of copyright notice ${noticeId}.`, p.live_version, actor);
 }
 

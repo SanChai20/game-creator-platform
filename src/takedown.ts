@@ -13,6 +13,7 @@ import { journal } from './earnings';
 import { clawbackProjectJamAwards, holdProjectJamAwards } from './jam-prizes';
 import { CURRENCY } from './money';
 import { now } from './util';
+import { bumpDisposition, endGameSessions } from './disposition';
 
 export type Severity = 'serious' | 'buyer_harm' | 'minor';
 export interface Violation { severity: Severity; label: string; zh: string; source: string }
@@ -53,6 +54,7 @@ const SINCE = 'CASE WHEN removal_refunds = 1 THEN MIN(COALESCE(removal_refund_si
  */
 export async function takeOffline(env: Env, p: Project, actor: string, note = 'Taken offline') {
   const bought = !!(await env.DB.prepare("SELECT 1 FROM purchases WHERE project_id = ? AND status = 'paid' LIMIT 1").bind(p.id).first());
+  await bumpDisposition(env, p.id);
   await env.DB.prepare("UPDATE projects SET status = 'offline', owners_only = ?, updated_at = ? WHERE id = ? AND status = 'live'").bind(bought ? 1 : 0, now(), p.id).run();
   // the decision stands even when the host cannot be reached now (as a removal): the runtime rollout skips offline games
   if (!bought) await undeployGame(env, p.id, 'live').catch((e) => console.error('take offline: undeploy failed', p.id, String(e)));
@@ -65,6 +67,8 @@ export async function takeOffline(env: Env, p: Project, actor: string, note = 'T
  */
 export async function takedownGame(env: Env, p: Project, category: Category, reason: string, actor: string, hold: (ownerId: string, gameId: string, why: string) => Promise<number>, at = now()) {
   const v = VIOLATIONS[category], why = `${v.label}: ${reason}`.slice(0, 300);
+  // first of all: a release already in flight must not put the game back live over this decision
+  await bumpDisposition(env, p.id);
   if (v.severity === 'minor') {
     // An earlier refunding takedown keeps its category and time: they bound its refund window, and moving takedown_at to
     // now let the old refund job refund the buyers of the fixed version (retest 2026-12-14).
@@ -82,6 +86,7 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
     await env.DB.prepare(`UPDATE projects SET status = 'removed', removed_reason = ?1, removal_refunds = ?2, removal_refund_since = ${SINCE}, owners_only = 0, takedown_category = ?4, takedown_at = ?5, updated_at = ?5, takedown_held_at = NULL WHERE id = ?6`)
       .bind(why, refund, since, category, at, p.id).run();
     await undeployGame(env, p.id, 'live').catch(() => 0); await undeployGame(env, p.id, 'preview').catch(() => 0);
+    await endGameSessions(env, p.id, at).catch((e) => console.error('takedown: ending sessions failed', p.id, String(e)));
   } else {
     // buyer_harm: the version that harmed buyers goes; a fixed, newer version may come back. Buyers older than the
     // window keep playing meanwhile.
@@ -108,10 +113,12 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
  * now; the category stays (the takedown happened: src/cleanup.ts keeps its files, a suspended buyer is not refunded).
  */
 export async function markRemoved(env: Env, gameId: string, reason: string, refund: 0 | 1, at = now()): Promise<void> {
+  await bumpDisposition(env, gameId);
   await env.DB.prepare(`UPDATE projects SET status = 'removed', removed_reason = ?1, removal_refunds = ?2, updated_at = ?3,
       removal_refund_since = CASE WHEN ?2 = 1 AND takedown_category IS NOT NULL AND status != 'removed' THEN NULL ELSE removal_refund_since END,
       takedown_at = CASE WHEN ?2 = 1 AND takedown_category IS NOT NULL AND status != 'removed' THEN ?3 ELSE takedown_at END WHERE id = ?4`)
     .bind(reason, refund, at, gameId).run();
+  await endGameSessions(env, gameId, at).catch((e) => console.error('remove: ending sessions failed', gameId, String(e)));
 }
 
 /**

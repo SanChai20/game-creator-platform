@@ -8,7 +8,7 @@ import { freeSkillShared, splitSale, splitSkillSale } from '../earnings';
 import { ENGLISH_FIRST, NO_CODE, SKILL_LANGS, setSkillPrice, skillForAgent, skillGate, storeItem, writeSkill } from '../skills';
 import { enqueue, waitForPublishJob } from '../pipeline';
 import {
-  assetText, checkProject, chooseTags, createProject, defaultImports, deleteFile, ensureCompat, ensureVersionMeta, getProject, getVersion, listFiles, logEvent, publicVersion,
+  assetText, canCreateProject, checkProject, chooseTags, createProject, defaultImports, deleteFile, ensureCompat, ensureVersionMeta, getProject, getVersion, listFiles, logEvent, publicVersion,
   putFile, readFile, selectDefaultPublishVersion, snapshot, updateProjectMeta, versionEligible, type Issue,
   listingForStandards,
   editListingI18n,
@@ -18,6 +18,7 @@ import { trialMinutes } from '../trials';
 import type { GameRoom } from '../room';
 import { actBots, botOptions, botStatus, inviteBotFor, startBots, stopBots } from '../bots';
 import { getSettings } from '../settings';
+import { notifyAdmins } from '../mail';
 import { applySale, saleView } from '../sales';
 // @ts-ignore plain JS module
 import { JamError, bySlug as jamBySlug, eligibleGames as jamEligible, entriesOf as jamEntries, isOfficialPrizeEvent, listJams, prizesOf as jamPrizes, publicView as jamView, submit as jamSubmit, withdraw as jamWithdraw } from '../jams.js';
@@ -174,17 +175,20 @@ const sharing = (p: { open_implementation: number; skill_price_cents?: number })
 
 async function account(c: ToolCtx) {
   const s = await getSettings(c.env), u = c.user, scoped = c.allowedProjects !== null;
+  // the same rule create_project applies (review 2026-12-20: get_started said yes while create_project answered 403)
+  const canCreate = !scoped && await canCreateProject(c.env, u, s);
   return {
     name: u.name, creator_license: !!u.creator,
     can_publish: true,
     can_publish_paid: !!u.creator || !s.creator_fee_required,
     license: u.creator
       ? licenseText(u)
-      : `${licenseText(u) === 'none' ? 'Not purchased' : 'Expired (' + licenseText(u) + ')'}. Creating and publishing free games and using the console and Workbench are free for everyone. Selling paid games or paid build skills, promotions, earnings and payouts, the creator assistant, team invitations, and hosting jams need ${offersText(s)}. The account owner gets it at ${c.origin}/license`,
+      : `${licenseText(u) === 'none' ? 'Not purchased' : 'Expired (' + licenseText(u) + ')'}. ${canCreate || scoped ? 'Creating and publishing free games and using the console and Workbench are free for everyone.' : 'Publishing free games you already have and using the console and Workbench are free; creating a new project needs a creator license on this platform right now.'} Selling paid games or paid build skills, promotions, earnings and payouts, the creator assistant, team invitations, and hosting jams need ${offersText(s)}. The account owner gets it at ${c.origin}/license`,
     console_url: `${c.origin}/console`,
     project_access: scoped
       ? { scope: 'selected', project_ids: c.allowedProjects, can_create_projects: false, note: 'This connection is limited to selected projects. Call list_projects to see them.' }
-      : { scope: 'all', can_create_projects: true },
+      : canCreate ? { scope: 'all', can_create_projects: true }
+      : { scope: 'all', can_create_projects: false, note: `Creating a new project needs a creator license on this platform right now (${c.origin}/license). Existing projects keep working, and free games publish without one.` },
     ...(scoped ? {} : { payout_details: u.payout_ready ? 'given: earnings accumulate from sales and can be withdrawn by the individual creator to their own personal payout account once tax, identity and payout account checks pass' : `not given yet: not needed to set prices or sell (earnings accumulate automatically; the platform is strictly for individual creators using personal payout accounts, and free games need no payout or tax details); needed before withdrawing, added by the account owner at ${c.origin}/console/earnings` }),
     build_skills: { free_skill: `a game that shares its build skill for free pays a ${s.platform_fee_open_percent}% cut on its own sales instead of ${s.platform_fee_percent}%`, paid_skill: s.paid_skills_enabled ? `a skill can be sold for ${gbp(s.skill_price_min_cents)} to ${gbp(s.skill_price_max_cents)}; the platform keeps ${s.skill_fee_percent}% of each skill sale; skill sales are final, build skills are non-refundable` : 'disabled', store: `${c.origin}/creator-store` },
     paid_games: s.paid_games_enabled ? { platform_cut_percent: s.platform_fee_percent, platform_cut_percent_with_free_build_skill: s.platform_fee_open_percent, payment_processing_fee: PROCESSING_FEE, min_price_cents: s.game_price_min_cents, max_price_cents: s.game_price_max_cents, free_trial: s.trials_enabled ? { max_minutes: s.trial_max_minutes, how: 'update_project trial_minutes' } : 'disabled', sales: s.sales_enabled ? { max_days: s.sale_max_days, min_percent_off: s.sale_min_percent_off, min_sale_price_cents: s.sale_price_min_cents, days_between_sales: s.sale_gap_days, how: 'update_project sale {price_cents, days}; null ends it' } : 'disabled' } : 'disabled',
@@ -576,6 +580,9 @@ const GENRE_SCHEMA = { type: 'string', enum: [...GENRES], description: 'The prim
 /** The only thing between this version and going live is the review a person gives versions the browser could not run. */
 const onlyReviewNeeded = (g: GateResult) => g.failures.length > 0 && g.failures.every((f) => f.review === 'needed');
 
+/** Why a person reviews this version before it goes live, as a clause for the answers above. */
+const reviewWhy = (g: GateResult) => [g.failures.some((f) => f.id === 'verified') ? 'the verification browser could not run it' : '', g.failures.some((f) => f.id === 'game_review') ? 'the verification found no game in it' : ''].filter(Boolean).join(' and ');
+
 /** Deletes a replaced cover or portrait file unless the project (any language) or another one still points at it (audit L5). */
 async function dropUnusedCover(env: Env, key: string) {
   if (!key.startsWith('covers/')) return;
@@ -628,7 +635,7 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   const listingFindings = checkStandards({ listing: listingForStandards(p), report: parseJson<Record<string, unknown> | null>(v.report || 'null', null) }).filter((f: { level: string }) => f.level === 'warning').map(findingLine);
   const standardsOut = listingFindings.length ? { standards: { findings: listingFindings, note: 'Design recommendations, never blocking: the design is the game\'s choice. Listing findings are fixed with game_metadata declare or update_project (no deploy needed); findings from verification (loading hand-off, reserved zones) need a code change and a new version. game_standards {project, action: "check"} checks the code too.' } } : {};
   const drift = rollback ? {} : await declaredNotInVersion(c, p, v);
-  if (a.dry_run) return { ...drift, ...standardsOut, would_go_live: gate.ok || onlyReviewNeeded(gate), ...(onlyReviewNeeded(gate) ? { review: 'needed', note: 'Everything else holds; publish asks a platform admin to review it because the verification browser could not run it.' } : {}), requirements: gateView(gate), summary: gateText(gate) };
+  if (a.dry_run) return { ...drift, ...standardsOut, would_go_live: gate.ok || onlyReviewNeeded(gate), ...(onlyReviewNeeded(gate) ? { review: 'needed', note: `Everything else holds; publish asks a platform admin to review it because ${reviewWhy(gate)}.` } : {}), requirements: gateView(gate), summary: gateText(gate) };
   if (!gate.ok && !onlyReviewNeeded(gate)) {
     const err = gateError(gate), meta = gate.failures.find((f) => f.id === 'metadata');
     const needsChecklist = gate.failures.some((f) => ['metadata', 'store_cover', 'listing_languages'].includes(f.id));
@@ -653,8 +660,14 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   if (onlyReviewNeeded(gate)) {
     // Every other requirement holds; a person looks at the game before it goes live (the admin's Reviews queue).
     await c.env.DB.prepare("UPDATE versions SET review = 'pending', review_note = NULL, reviewed_at = NULL, reviewed_by = NULL WHERE project_id = ? AND n = ?").bind(p.id, v.n).run();
-    await logEvent(c.env, p.id, 'review_requested', 'The verification browser could not run this version', v.n, c.client);
-    return { live: false, version: v.n, review: 'pending', next: `Version ${v.n} is waiting for a platform review because the verification browser could not run it. It goes live by itself once approved; list_versions {project, version: ${v.n}} shows the review state. Tell the user.` };
+    const why = reviewWhy(gate);
+    await logEvent(c.env, p.id, 'review_requested', why.charAt(0).toUpperCase() + why.slice(1), v.n, c.client);
+    if (gate.failures.some((f) => f.id === 'game_review')) await notifyAdmins(c.env, {
+      category: 'safety', kind: 'game_review', subject: `Is it a game? Review ${p.title} v${v.n}`,
+      lines: [`Version ${v.n} of "${p.title}" (${p.id}, /g/${p.slug}) asked to go live, and the verification found no game in it.`, 'It goes live only once an admin approves it in Admin > Reviews. Creative tools, toys and sandbox games are fine; articles, calculators and promotional pages are not.'],
+      dedupeKey: `game_review:${p.id}:${v.n}`, cooldownMs: 3600_000, immediate: false,
+    }).catch(() => 0);
+    return { live: false, version: v.n, review: 'pending', next: `Version ${v.n} is waiting for a platform review because ${why}. It goes live by itself once approved; list_versions {project, version: ${v.n}} shows the review state. Tell the user.` };
   }
   // patch notes ride with the version and are posted by the pipeline when it goes live (src/devlog-news.ts)
   const notes = rollback ? null : cleanPatchNotes(a.patch_notes, v.n);
@@ -747,7 +760,7 @@ export const TOOLS: Tool[] = [
           check: 'Every upload, list_files, list_projects {project} and deploy_preview answer includes storage (used, storage, free, percent_used, and warning when it is getting full). game_storage {project} shows where the space goes, with every way to save it. get_started {topic: "storage"} is the long form.',
         },
         engines: ENGINE_EXPORTS,
-        originality: 'After the browser check passes, each version is compared with other creators\' live games, and a copy (even with renamed variables or new titles) cannot be published. Platform templates, kits and common libraries are ignored, so starting from them is fine. The platform does not decide which kinds of game may be published: sandboxes, toys, creative, idle and exploration games without a score or an ending publish like any other. Content that is never allowed (hate, scams, phishing, sexual content involving minors) or abusive code (miners, password forms). Adult games (sexual content, graphic violence) are allowed when declared in the content descriptors: the review plays the game, looks at what it shows, and refuses a version that shows more than it declares. get_started {topic: "versions"} explains these checks.',
+        originality: 'After the browser check passes, each version is compared with other creators\' live games, and a copy (even with renamed variables or new titles) cannot be published. Platform templates, kits and common libraries are ignored, so starting from them is fine. The platform does not decide which kinds of game may be published: sandboxes, toys, creative, idle and exploration games without a score or an ending publish like any other. A version in which the verification finds no game (nothing answers the player, or an interactive page with no game loop, such as an article, a calculator or a promotional page) goes live only after a platform admin confirms it is a game: publish asks for that review. Content that is never allowed (hate, scams, phishing, sexual content involving minors) or abusive code (miners, password forms). Adult games (sexual content, graphic violence) are allowed when declared in the content descriptors: the review plays the game, looks at what it shows, and refuses a version that shows more than it declares. get_started {topic: "versions"} explains these checks.',
         workflow: [
           '1. create_project, once per game.',
           '2. upload_files for text files, small edits and deletions; create_upload_url to send big or binary files, or a whole folder as a zip, with curl. Each answer shows the game\'s storage; keep inside it (game_storage).',
@@ -1597,7 +1610,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
   },
   {
     name: 'publish', title: 'Publish a verified version',
-    description: 'Makes a verified version live in the marketplace at the game\'s public address. Only versions that passed verification can be published. Free games need no creator license; publishing a paid game needs a valid creator license on the owner\'s account (get_started shows it). Omit version to publish the newest verified one. Every platform requirement is checked on the server first (verification against today\'s checks, including the playability checks: reacts to input and keeps running through bot play (a score or an ending is optional); playable on computers (and by touch on the tablets and phones it lists), unchanged files, store metadata, storage, the weekly cap on new games (a few new games per account per 7 days, more for well-rated games; updates are never capped), the build skill when shared, originality and content, creator license for paid games, and account); a refusal lists every rule that fails with exactly what to fix, and dry_run: true checks without publishing. A new game starts on the store\'s New shelf and moves to the main store by itself once players stick with it; the answer\'s store field says where it stands. Design recommendations (game_standards: cover, orientation, layout, loading screen, sound) are reported as advice and never refuse a version. open_implementation sets whether other developers\' agents may learn how the game is built (never its code) and whether its build skill is in the Creator Store; leave it out to keep the current choice, and ask the user before turning it on. While it is on, every new version needs its build skill written first (build_skill {action: "write", version}), so the skill always matches the live game.',
+    description: 'Makes a verified version live in the marketplace at the game\'s public address. Only versions that passed verification can be published. Free games need no creator license; publishing a paid game needs a valid creator license on the owner\'s account (get_started shows it). Omit version to publish the newest verified one. Every platform requirement is checked on the server first (verification against today\'s checks, including the playability checks: reacts to input and keeps running through bot play (a score or an ending is optional); playable on computers (and by touch on the tablets and phones it lists), unchanged files, store metadata, storage, the weekly cap on new games (a few new games per account per 7 days, more for well-rated games; updates are never capped), the build skill when shared, originality and content, creator license for paid games, and account; a version the verification found no game in waits for a platform admin to confirm it is one); a refusal lists every rule that fails with exactly what to fix, and dry_run: true checks without publishing. A new game starts on the store\'s New shelf and moves to the main store by itself once players stick with it; the answer\'s store field says where it stands. Design recommendations (game_standards: cover, orientation, layout, loading screen, sound) are reported as advice and never refuse a version. open_implementation sets whether other developers\' agents may learn how the game is built (never its code) and whether its build skill is in the Creator Store; leave it out to keep the current choice, and ask the user before turning it on. While it is on, every new version needs its build skill written first (build_skill {action: "write", version}), so the skill always matches the live game.',
     inputSchema: obj({ project: PROJECT, version: { type: 'integer', description: 'Version to make live. Default: newest verified.' }, open_implementation: { type: 'boolean', description: 'Optional. true shares how the game is built with other agents (no code); false keeps it private. Omitted: unchanged (off for a new game).' }, dry_run: { type: 'boolean', description: 'Optional. true checks every platform requirement for this version and returns each rule with its status and what to do, without publishing anything.' }, patch_notes: { type: 'object', description: 'Optional, recommended for an update: what changed for players, as { title?, body } (title up to 120 characters, default "Version N"; body plain text up to 5000). Posted on the game page when the version goes live, and players who follow the creator, keep, bought or recently played the game are told under the bell. Write it for players, in the listing\'s language.', properties: { title: { type: 'string' }, body: { type: 'string' } } } }, ['project']),
     run: (a, c) => publishVersion(a, c, false),
   },

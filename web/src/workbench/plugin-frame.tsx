@@ -84,6 +84,14 @@ export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: Plu
     const el = frame.current;
     if (!page || !el) return;
     let port: MessagePort | null = null, started = false, loaded = false, last = '', unsub: (() => void) | null = null;
+    // what the frame does to the rest of the workbench (fill the message box, open a page) needs the creator to be in it
+    // now: they clicked or tabbed into it, so it is the page's focused element. A page in the rail or the strip that
+    // nobody touched cannot type into the message box or take the conversation's place.
+    const engaged = () => document.activeElement === el;
+    // its toasts share the one toast line with the workbench's own: at most one every 3 s and 10 a minute, so a plugin
+    // never hides the workbench's messages
+    let toastAt: number[] = [];
+    const toastOk = () => { const now = Date.now(); toastAt = toastAt.filter((x) => now - x < 60_000); if (toastAt.length >= 10 || (toastAt.length && now - toastAt[toastAt.length - 1] < 3000)) return false; toastAt.push(now); return true; };
     const closePort = () => {
       const p = port; port = null; p?.close();
       unsub?.(); unsub = null;
@@ -116,11 +124,12 @@ export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: Plu
         const nowDevPlace = typeof cNow.context?.devPlace === 'string' ? cNow.context.devPlace : null;
         const text = typeof x.text === 'string' ? x.text.slice(0, 8000) : '';
         const answer = (p: Promise<unknown>) => { const rid = x.rid; if (typeof rid !== 'number') return; p.then((value) => port?.postMessage({ type: 'reply', rid, ok: true, value }), (e) => port?.postMessage({ type: 'reply', rid, ok: false, error: String(e?.message || e).slice(0, 300) })); };
-        if (x.type === 'compose' && text.trim()) { close.current?.(); putInComposer(text); }
-        else if (x.type === 'toast' && text.trim()) cNow.toast(`${cNow.v.pluginName}: ${text.slice(0, 200)}`);
+        if (x.type === 'compose' && text.trim()) { if (engaged()) { close.current?.(); putInComposer(text); } }
+        else if (x.type === 'toast' && text.trim()) { if (toastOk()) cNow.toast(`${cNow.v.pluginName}: ${text.slice(0, 200)}`); }
         else if (x.type === 'close') close.current?.();
-        // another page of the same plugin: by its view id
-        else if (x.type === 'open' && typeof x.view === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(x.view)) openPage(`view:${cNow.v.plugin}.${x.view}`);
+        // another page of the same plugin: by its view id. Only from a page the creator opened (the page or the drawer):
+        // a page in the rail or the strip stays on all the time, and must not take the conversation's place unasked
+        else if (x.type === 'open' && typeof x.view === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(x.view) && (cNow.v.slot === 'page' || cNow.v.slot === 'side') && engaged()) openPage(`view:${cNow.v.plugin}.${x.view}`, 'frame');
         // its own plugin's tools, and its own small store in the account (isolated by pluginId + place): nothing of anyone else's
         else if (x.type === 'call' && typeof x.tool === 'string') answer(pluginUiCall(cNow.b, cNow.v.plugin, cNow.v.id, x.tool.slice(0, 110), x.args && typeof x.args === 'object' && !Array.isArray(x.args) ? x.args : {}));
         else if (x.type === 'state-get') answer(uiStateGet(cNow.v.plugin, nowUiPlace, nowDevPlace));

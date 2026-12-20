@@ -488,7 +488,7 @@ function Reviews({ onChange }: { onChange: () => void }) {
     void act(key, async () => { await api(`/admin/reviews/${r.project_id}/${r.n}`, { body: { action: approve ? 'approve' : 'deny', note } }); await reload(); onChange(); }, approve ? t('Approved. The version is being published.', '已批准，该版本正在发布。') : t('Review denied.', '已拒绝审核。'));
   };
   const waiting = data.waiting ?? data.reviews.filter((r: any) => r.review === 'pending').length;
-  const why = (w: string) => (w === 'webgpu' ? t('Needs WebGPU', '需要 WebGPU') : w === 'no_browser' ? t('Browser unavailable', '浏览器不可用') : t('Other', '其他'));
+  const why = (w: string) => (w === 'not_game' ? t('Is it a game? The check found no game in it', '是游戏吗？检查未发现游戏内容') : w === 'webgpu' ? t('Needs WebGPU', '需要 WebGPU') : w === 'no_browser' ? t('Browser unavailable', '浏览器不可用') : t('Other', '其他'));
   return (
     <section className="ap-sec">
       <header>
@@ -501,9 +501,9 @@ function Reviews({ onChange }: { onChange: () => void }) {
         <tbody>{data.reviews.map((r: any) => { const key = `${r.project_id}:${r.n}`; return <tr key={key}>
           <td><b>{r.title}</b> <a className="hc-link hc-small" href={siteUrl('play', `/g/${encodeURIComponent(r.slug)}`)} target="_blank" rel="noreferrer">{t('Open game page', '前往游戏详情')}</a><div className="hc-small">{r.author} · {r.author_email} · {ago(r.created_at)}</div></td>
           <td className="n">{r.n}</td>
-          <td className="hc-small">{why(r.why)}{r.review_note && <div className="hc-mute">{t('Answer', '答复')}: {r.review_note}</div>}</td>
+          <td className="hc-small">{why(r.why)}{r.review_note && <div className="hc-mute">{t('Answer', '答复')}: {r.review_note}</div>}{r.findings?.length > 0 && <div style={{ color: 'var(--bad)', fontWeight: 600 }}>{t('Failed checks that a review cannot override', '审核无法豁免的失败检查')}: {r.findings.map((f: any) => f.label).join('; ')}</div>}</td>
           <td><StatusBadge status={r.review} /></td>
-          <td className="n">{r.review === 'pending' && <div className="hc-row" style={{ justifyContent: 'flex-end' }}><Button size="sm" variant="primary" disabled={busy === key} onClick={() => decide(r, true)}>{t('Approve', '批准')}</Button><Button size="sm" variant="danger" disabled={busy === key} onClick={() => decide(r, false)}>{t('Deny', '拒绝')}</Button></div>}</td>
+          <td className="n">{r.review === 'pending' && <div className="hc-row" style={{ justifyContent: 'flex-end' }}>{!(r.findings?.length > 0) && <Button size="sm" variant="primary" disabled={busy === key} onClick={() => decide(r, true)}>{t('Approve', '批准')}</Button>}<Button size="sm" variant="danger" disabled={busy === key} onClick={() => decide(r, false)}>{t('Deny', '拒绝')}</Button></div>}</td>
         </tr>; })}</tbody>
       </Table>
       <ListPager flush page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />

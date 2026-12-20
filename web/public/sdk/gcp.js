@@ -44,7 +44,7 @@
   //     behaviour only on the devices that need it);
   //   - it never throws: a fix that cannot be applied is skipped, and the game runs as it would without it;
   //   - a game that handles something itself wins (its own CSS, its own touch controls, its own context-loss handling).
-  var RT = S.runtime = { version: '2.21.0', fixes: {} };
+  var RT = S.runtime = { version: '2.21.1', fixes: {} };
   function fix(id, active) { RT.fixes[id] = !!active; return !!active; }
 
   // ---- Fonts before the first frame. A game draws its loading screen at once, often in a canvas, while its fonts are
@@ -814,6 +814,14 @@
       if (standalone) { setTimeout(function () { self.id = 'local'; self.hostId = 'local'; self.connected = true; emit('open', { id: 'local', host: true, peers: [], state: null }); }, 0); return; }
       if (!self.spectator) return open(null);
       if (launchWatchTicket && launchWatchTicket.room === code) { var lt = launchWatchTicket.ticket; launchWatchTicket = null; return open(lt); }
+      // watching needs an account: a guest is offered the sign-in once (the page pauses the game), and the room closes
+      // with code 'guest'; a reconnect in the background stays quiet (review 2026-12-20)
+      if (isGuest) {
+        if (!tries) askSignIn('watch');
+        closed = true;
+        setTimeout(function () { var ge = new Error('Sign in to watch.'); ge.code = 'guest'; emit('error', ge); emit('close', 4003); }, 0);
+        return;
+      }
       api('watch-ticket', { room: code }).then(function (j) {
         if (closed) return;
         if (j && typeof j.ticket === 'string') return open(j.ticket);

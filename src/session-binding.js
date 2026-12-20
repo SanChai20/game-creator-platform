@@ -22,14 +22,18 @@ export const SESSION_ENDED = 'session_ended';
 export async function bindingProblem(db, tok, t = Date.now()) {
   const guest = String(tok.u || '').startsWith('guest_');
   const r = await db.prepare(`SELECT p.user_id, p.login_id, p.kind, p.trial, p.project_id, p.env, s.user_id AS login_user, s.expires_at AS login_expires,
-      EXISTS (SELECT 1 FROM guest_claims g WHERE g.guest_id = ?2) AS claimed
-    FROM (SELECT 1) LEFT JOIN plays p ON p.id = ?1 LEFT JOIN sessions s ON s.id = p.login_id`).bind(String(tok.s || ''), guest ? String(tok.u) : '').first();
+      EXISTS (SELECT 1 FROM guest_claims g WHERE g.guest_id = ?2) AS claimed, gm.status AS game_status, gm.copyright_hold AS game_hold
+    FROM (SELECT 1) LEFT JOIN plays p ON p.id = ?1 LEFT JOIN sessions s ON s.id = p.login_id LEFT JOIN projects gm ON gm.id = p.project_id`).bind(String(tok.s || ''), guest ? String(tok.u) : '').first();
   const unknown = { code: SESSION_ENDED, reason: 'unknown', message: 'This play session is no longer valid. Reopen the game from its page.' };
   // The token's session must be a session of this game and environment, of the same kind (a verifier token names a
   // verifier session; any other token names a player's or owner's session). A token signed with a leaked key therefore
   // cannot claim to be the verifier to skip the checks below.
   if (!r || r.project_id == null) return unknown;
   if (r.project_id !== tok.g || (r.env != null && r.env !== tok.e)) return unknown;
+  // A game the platform removed (a serious violation, a deletion) or whose access a copyright notice disabled ends every
+  // session of it, buyers' and owners' included, from the next call on (review 2026-12-20 H3: sessions opened before a
+  // removal kept saving for up to half an hour).
+  if (r.game_status === 'removed' || r.game_hold) return { code: SESSION_ENDED, reason: 'unavailable', message: 'This game is no longer available, so this session ended.' };
   if (tok.k === 'verify') return r.kind === 'verify' && tok.u === `verify:${tok.s}` ? null : unknown;
   if (r.kind === 'verify') return unknown;
   // The token says what the session is as the platform started it: the same kind of player (an owner's session is never
