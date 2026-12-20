@@ -1,0 +1,215 @@
+// Regression tests for the whole-codebase review of 2026-12-20 (main 4a885aa, findings F1-F13). Each test names the
+// finding it covers and fails on the code before its fix.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { register } from 'node:module';
+
+const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}');
+register('data:text/javascript,' + encodeURIComponent(`export async function resolve(s, c, n) { return s === 'cloudflare:workers' ? { url: ${JSON.stringify(shim)}, shortCircuit: true } : n(s, c); }`));
+register('./ts-hook.mjs', import.meta.url);
+const { rt } = await import('../src/routes/rt.ts');
+const { playKey } = await import('../src/deploy.ts');
+const { Hono } = await import('hono');
+const { signPlayToken, trialStillOpen } = await import('../src/runtime/game-worker.js');
+const { checkIn } = await import('../src/play-clock.ts');
+const clips = await import('../src/clips.js');
+const levels = await import('../src/levels.js');
+const { skillCopied } = await import('../src/skills.ts');
+const { getSettings } = await import('../src/settings.ts');
+const { hideOwnerGamesStmt, unhideOwnerGamesStmt } = await import('../src/risk.ts');
+const { reviewReports } = await import('../src/store-quality.ts');
+const jams = await import('../src/jams.js');
+
+const app = new Hono().route('/', rt);
+app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
+
+function d1() {
+  const sql = new DatabaseSync(':memory:');
+  const dir = new URL('../migrations/', import.meta.url);
+  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  const stmt = (q, args = []) => ({
+    bind: (...a) => stmt(q, a),
+    first: async () => sql.prepare(q).get(...args) ?? null,
+    all: async () => ({ results: sql.prepare(q).all(...args) }),
+    run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
+  });
+  return { prepare: (q) => stmt(q), batch: async (l) => { const out = []; for (const s of l) out.push(await s.run()); return out; }, sql };
+}
+const code = (c) => (e) => e.code === c;
+
+// ---- F1: a free trial cannot be stretched by closing its session early -------------------------------------------------
+async function trialWorld() {
+  const DB = d1(), env = { DB, SESSION_SECRET: 'test-secret' }, t = Date.now();
+  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, status, created_at, email_verified_at) VALUES ('u_p', 'p@x', 'P', '', 'active', 1, 1)").run();
+  DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, trial_minutes, created_at, updated_at) VALUES ('game01', 'u_maker', 'g', 'G', 'live', 1, 500, 60, 0, 0)").run();
+  DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES ('login_p', 'u_p', ?, ?)").run(t, t + 86400000);
+  const started = t - 10 * 60_000, until = started + 60 * 60_000;
+  // a trial session 10 minutes old, charged only its 30-second minimum so far
+  DB.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, login_id, trial, trial_seconds, trial_until) VALUES ('ps_1', 'game01', 1, 'live', 'u_p', 'player', ?, ?, 'login_p', 1, 30, ?)").run(started, started, until);
+  DB.sql.prepare("INSERT INTO trials (project_id, user_id, seconds, sessions, started_at, last_at) VALUES ('game01', 'u_p', 30, 1, ?, ?)").run(started, started);
+  const key = await playKey(env, 'game01', 'live');
+  const token = await signPlayToken({ g: 'game01', e: 'live', u: 'u_p', n: 'P', k: 'player', s: 'ps_1', x: Math.floor(until / 1000) + 20, tr: 1 }, key);
+  const call = async (path, body = {}) => { const r = await app.request(path, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ t: token, ...body }) }, env); return { status: r.status, body: await r.json() }; };
+  const used = () => DB.sql.prepare("SELECT seconds FROM trials WHERE project_id = 'game01' AND user_id = 'u_p'").get().seconds;
+  return { DB, env, t, token, call, used };
+}
+
+test('F1: a trial session closed by its own last check-in refuses its token, and the time it was used is charged', async () => {
+  const w = await trialWorld();
+  // the page's last check-in (pagehide), sent early by the player: the session is closed
+  const r = await checkIn(w.env, { play_min_seconds: 30 }, 'ps_1', 'u_p', 1000, Date.now(), true);
+  assert.equal(r.ok, true);
+  assert.ok(w.DB.sql.prepare("SELECT closed FROM plays WHERE id = 'ps_1'").get().closed > 0);
+  const before = w.used();
+  // the game goes on calling the services (and the game Worker asks /check before serving files): all refused now
+  for (const path of ['/check', '/save', '/beat']) {
+    const res = await w.call(path, path === '/save' ? { op: 'get', key: 'k' } : {});
+    assert.equal(res.status, 401, path); assert.equal(res.body.code, 'session_ended', path);
+  }
+  // and the 10 minutes it was open are charged, so the next session starts from what was really played
+  assert.ok(w.used() >= 590, `charged ${w.used()} s (was ${before})`);
+});
+
+test('F1: an open trial session is charged whenever its token calls the services, and keeps working', async () => {
+  const w = await trialWorld();
+  const res = await w.call('/check');
+  assert.equal(res.status, 200);
+  assert.ok(w.used() >= 590, `charged ${w.used()} s`);
+  // a second call at once charges nothing more
+  const u = w.used(); await w.call('/check'); assert.ok(w.used() - u <= 1);
+});
+
+test('F1: the game Worker stops serving a closed trial session\'s files and remembers the refusal', async () => {
+  let asked = 0, answer = 200;
+  const env = { PLATFORM: 'https://platform.test', __testFetch: async () => { asked++; return new Response('{}', { status: answer }); } };
+  const p = { g: 'g9', e: 'live', s: 'ps_f1', u: 'u_p', tr: 1 };
+  assert.equal(await trialStillOpen(env, 'tok', p), true);
+  assert.equal(await trialStillOpen(env, 'tok', p), true);
+  assert.equal(asked, 1, 'asked at most once a minute');
+  const q = { ...p, s: 'ps_f2' };
+  answer = 401;
+  assert.equal(await trialStillOpen(env, 'tok', q), false);
+  answer = 200;
+  assert.equal(await trialStillOpen(env, 'tok', q), false, 'a closed session never reopens');
+  const src = readFileSync(new URL('../src/runtime/game-worker.js', import.meta.url), 'utf8');
+  assert.match(src, /fileAuth\.tr && !\(await trialStillOpen\(env, token, fileAuth\)\)/);
+});
+
+// ---- F2: the creator cannot lift the platform's hiding of a clip or level ---------------------------------------------
+function contentWorld() {
+  const db = d1(), q = (s, ...a) => db.sql.prepare(s).run(...a);
+  for (const u of ['u_a', 'u_c']) q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES (?, ?, ?, '', 'active', 1)", u, u + '@x', u);
+  q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, created_at, updated_at) VALUES ('g1', 'u_c', 'g1', 'G', 'live', 1, 0, 1, 1)");
+  return { db, q };
+}
+
+test('F2: hiding an already hidden clip keeps who hid it, so the creator cannot then show it', async () => {
+  for (const by of ['moderation_pending', 'admin', 'reports']) {
+    const { db, q } = contentWorld();
+    q("INSERT INTO clips (id, project_id, user_id, r2_key, type, bytes, ms, reports, hidden_at, hidden_by, created_at) VALUES ('c1', 'g1', 'u_a', 'k', 'video/webm', 1, 5000, ?, 5, ?, 1)", by === 'reports' ? 3 : 0, by);
+    await clips.setHidden(db, 'c1', 'u_c', true);
+    const row = db.sql.prepare("SELECT hidden_by, hidden_at, reports FROM clips WHERE id = 'c1'").get();
+    assert.equal(row.hidden_by, by, by); assert.equal(row.hidden_at, 5);
+    await assert.rejects(clips.setHidden(db, 'c1', 'u_c', false), code('forbidden'), by);
+    // an admin's own hide takes it over, and an admin can show it
+    await clips.setHidden(db, 'c1', 'u_x', true, true);
+    assert.equal(db.sql.prepare("SELECT hidden_by FROM clips WHERE id = 'c1'").get().hidden_by, 'admin');
+    await clips.setHidden(db, 'c1', 'u_x', false, true);
+    assert.equal(db.sql.prepare("SELECT hidden_at FROM clips WHERE id = 'c1'").get().hidden_at, null);
+  }
+});
+
+test('F2: a clip reported while the creator had it hidden stays hidden for the reports; showing keeps the reports', async () => {
+  const { db, q } = contentWorld();
+  q("INSERT INTO clips (id, project_id, user_id, r2_key, type, bytes, ms, reports, hidden_at, hidden_by, created_at) VALUES ('c1', 'g1', 'u_a', 'k', 'video/webm', 1, 5000, 3, 5, 'creator', 1)");
+  await assert.rejects(clips.setHidden(db, 'c1', 'u_c', false), code('forbidden'));
+  assert.equal(db.sql.prepare("SELECT hidden_by FROM clips WHERE id = 'c1'").get().hidden_by, 'reports');
+  q("INSERT INTO clips (id, project_id, user_id, r2_key, type, bytes, ms, reports, hidden_at, hidden_by, created_at) VALUES ('c2', 'g1', 'u_a', 'k2', 'video/webm', 1, 5000, 2, 5, 'creator', 1)");
+  q("INSERT INTO clip_reports (clip_id, user_id, reason, created_at) VALUES ('c2', 'u_x', 'x', 1)");
+  await clips.setHidden(db, 'c2', 'u_c', false);
+  assert.equal(db.sql.prepare("SELECT reports FROM clips WHERE id = 'c2'").get().reports, 2, 'the creator does not clear the reports');
+  assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM clip_reports WHERE clip_id = 'c2'").get().n, 1);
+});
+
+test('F2: the same for levels', async () => {
+  for (const by of ['admin', 'reports']) {
+    const { db, q } = contentWorld();
+    q("INSERT INTO levels (id, project_id, user_id, title, data, bytes, reports, hidden_at, hidden_by, created_at, updated_at) VALUES ('l1', 'g1', 'u_a', 'Level', '{}', 2, ?, 5, ?, 1, 1)", by === 'reports' ? 3 : 0, by);
+    await levels.setHidden(db, 'l1', 'u_c', true);
+    assert.equal(db.sql.prepare("SELECT hidden_by FROM levels WHERE id = 'l1'").get().hidden_by, by, by);
+    await assert.rejects(levels.setHidden(db, 'l1', 'u_c', false), code('forbidden'), by);
+  }
+});
+
+// ---- F3: build-skill copies never write to the settings table ---------------------------------------------------------
+test('F3: copy marks expire in rate_limits, count once an hour per reader, and settings reads skip internal rows', async () => {
+  const DB = d1(), env = { DB };
+  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('u_c', 'c@x', 'C', '', 'active', 1)").run();
+  DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, open_implementation, skill_price_cents, created_at, updated_at) VALUES ('g1', 'u_c', 'g1', 'G', 'live', 1, 0, 1, 0, 1, 1)").run();
+  for (let i = 0; i < 5; i++) await skillCopied(env, null, 'g1', 'net:10.0.0.' + i);
+  await skillCopied(env, null, 'g1', 'net:10.0.0.1');
+  assert.equal(DB.sql.prepare("SELECT skill_copies FROM projects WHERE id = 'g1'").get().skill_copies, 5);
+  assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE '\\_skill%' ESCAPE '\\'").get().n, 0);
+  assert.ok(DB.sql.prepare("SELECT COUNT(*) AS n FROM rate_limits WHERE k LIKE 'skill_copy:%'").get().n === 5);
+  // a network past the cap is not counted, and not refused
+  for (let i = 0; i < 70; i++) await skillCopied(env, null, 'g1', 'net:10.9.9.9');
+  // getSettings never reads internal state rows, however many there are
+  DB.sql.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('_junk', '1', 1), ('trials_enabled', 'false', 1)").run();
+  const s = await getSettings(env, true);
+  assert.equal(s.trials_enabled, false);
+  // and the migration clears the rows the old code left
+  const m = readFileSync(new URL('../migrations/0156_skill_copy_marks.sql', import.meta.url), 'utf8');
+  const sql = new DatabaseSync(':memory:');
+  sql.exec('CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT, updated_at INTEGER)');
+  sql.exec("INSERT INTO settings VALUES ('_skill_copy:g1:net:1', '1', 1), ('_workers_subdomain', '\"x\"', 1), ('trials_enabled', 'true', 1)");
+  sql.exec(m);
+  assert.deepEqual(sql.prepare('SELECT key FROM settings ORDER BY key').all().map((r) => r.key), ['_workers_subdomain', 'trials_enabled']);
+});
+
+// ---- F4: a disqualified jam entry cannot be withdrawn and entered again -----------------------------------------------
+test('F4: withdrawing a disqualified entry is refused, so the disqualification stays', async () => {
+  const db = d1(), q = (s, ...a) => db.sql.prepare(s).run(...a), T = 1_800_000_000_000, H = 3600_000, D = 86400_000;
+  q("INSERT INTO users (id, email, name, pw_hash, status, role, creator, created_at, email_verified_at) VALUES ('u_admin', 'a@x', 'A', '', 'active', 'admin', 0, 1, 1)");
+  q("INSERT INTO users (id, email, name, pw_hash, status, creator, created_at, email_verified_at) VALUES ('u_c1', 'c@x', 'C', '', 'active', 1, 1, 1)");
+  q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, published_at, price_cents, created_at, updated_at) VALUES ('new1', 'u_c1', 'new1', 'N', 'live', 1, ?, 0, ?, ?)", T + H, T + H, T + H);
+  const jam = await jams.bySlug(db, (await jams.hostJam(db, 'u_admin', { title: 'Winter Jam', theme: 'Frozen', starts_at: T, ends_at: T + 2 * D, voting_ends_at: T + 4 * D, criteria: ['Fun'] }, T - D)).slug);
+  await jams.submit(db, jam, 'u_c1', db.sql.prepare("SELECT * FROM projects WHERE id = 'new1'").get(), T + 3 * H);
+  q("UPDATE jam_entries SET disqualified_at = ?, disqualified_reason = 'vote ring' WHERE project_id = 'new1'", T + 4 * H);
+  await assert.rejects(jams.withdraw(db, jam, 'u_c1', 'new1', T + 5 * H), code('disqualified'));
+  assert.ok(db.sql.prepare("SELECT disqualified_at FROM jam_entries WHERE project_id = 'new1'").get().disqualified_at);
+  // an entry that was not disqualified is still withdrawn as before
+  q("UPDATE jam_entries SET disqualified_at = NULL WHERE project_id = 'new1'");
+  await jams.withdraw(db, jam, 'u_c1', 'new1', T + 5 * H);
+  assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM jam_entries WHERE project_id = 'new1'").get().n, 0);
+});
+
+// ---- F5: lifting a suspension restores each game's own earlier hiding ------------------------------------------------
+test('F5: a game hidden before the suspension stays hidden after it is lifted; the rest come back', async () => {
+  const DB = d1(), q = (s, ...a) => DB.sql.prepare(s).run(...a);
+  const game = (id, hiddenAt, reason) => q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, hidden_at, hidden_reason, created_at, updated_at) VALUES (?, 'u_c', ?, 'G', 'live', 1, 0, ?, ?, 1, 1)", id, id, hiddenAt, reason);
+  game('clean', null, null); game('reported', 10, 'reports'); game('byadmin', 20, 'admin'); game('offplat', 30, 'risk_offplatform');
+  await hideOwnerGamesStmt(DB, 'u_c', 'owner_suspended', 100, ['reports', 'admin']).run();
+  const rows = () => Object.fromEntries(DB.sql.prepare('SELECT id, hidden_at, hidden_reason FROM projects ORDER BY id').all().map((r) => [r.id, [r.hidden_at, r.hidden_reason]]));
+  assert.deepEqual(rows(), { byadmin: [20, 'owner_suspended'], clean: [100, 'owner_suspended'], offplat: [30, 'risk_offplatform'], reported: [10, 'owner_suspended'] });
+  await unhideOwnerGamesStmt(DB, 'u_c', 'owner_suspended').run();
+  assert.deepEqual(rows(), { byadmin: [20, 'admin'], clean: [null, null], offplat: [30, 'risk_offplatform'], reported: [10, 'reports'] });
+});
+
+test('F5: an admin\'s report decision made during the suspension is what remains once it is lifted', async () => {
+  const DB = d1(), env = { DB }, q = (s, ...a) => DB.sql.prepare(s).run(...a);
+  q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, hidden_at, hidden_reason, created_at, updated_at) VALUES ('a', 'u_c', 'a', 'G', 'live', 1, 0, 10, 'reports', 1, 1), ('b', 'u_c', 'b', 'G', 'live', 1, 0, NULL, NULL, 1, 1)");
+  await hideOwnerGamesStmt(DB, 'u_c', 'owner_suspended', 100, ['reports', 'admin']).run();
+  await reviewReports(env, 'u_admin', { id: 'a', live_version: 1 }, 'dismiss', 200);
+  await reviewReports(env, 'u_admin', { id: 'b', live_version: 1 }, 'hide', 200);
+  await unhideOwnerGamesStmt(DB, 'u_c', 'owner_suspended').run();
+  const r = Object.fromEntries(DB.sql.prepare('SELECT id, hidden_reason FROM projects').all().map((x) => [x.id, x.hidden_reason]));
+  assert.deepEqual(r, { a: null, b: 'admin' });
+  // both places that suspend an account use the helpers
+  for (const f of ['../src/routes/admin.ts', '../src/risk-admin.ts']) {
+    const src = readFileSync(new URL(f, import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /hidden_reason = 'owner_suspended' WHERE/, f);
+    assert.match(src, /hideOwnerGamesStmt\(/, f);
+  }
+});

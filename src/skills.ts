@@ -18,6 +18,7 @@ import { ownsSkill, requireSeller, sellerBlock, splitSkillSale } from './earning
 import { saleStopped } from './risk';
 import { buildImplementation } from './implementations';
 import { now, parseJson } from './util';
+import { underLimit } from './auth';
 import { resolveSiteOrigins } from './sites';
 // @ts-ignore plain JS module
 import {
@@ -461,13 +462,15 @@ export async function skillCopied(env: Env, user: User | null, slug: string, key
   const a = await access(env, user, p);
   if (!a.can) throw forbidden('Buy the skill first.');
   if (user?.id === p.owner_id) return { ok: true };
-  const k = `skill_copy:${p.id}:${key}`, t = now();
-  const seen = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind('_' + k).first<{ value: string }>();
-  if (seen && t - Number(seen.value) < 3600_000) return { ok: true };
-  await env.DB.batch([
-    env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').bind('_' + k, String(t), t),
-    env.DB.prepare('UPDATE projects SET skill_copies = skill_copies + 1 WHERE id = ?').bind(p.id),
-  ]);
+  // Counted once per reader per hour. The mark lives in rate_limits with its expiry (the cron clears it), never in the
+  // settings table, which every Worker reads whole (review 2026-12-20 F3); claimed in one statement, so two calls at once
+  // count once. A network copying many skills is not counted past a cap, and is not refused either.
+  if (!user && !(await underLimit(env, 'skill_copied:' + key, 60, 3600))) return { ok: true };
+  const t = now();
+  const fresh = await env.DB.prepare(`INSERT INTO rate_limits (k, n, reset_at) VALUES (?1, 0, ?2)
+      ON CONFLICT(k) DO UPDATE SET reset_at = excluded.reset_at WHERE rate_limits.reset_at <= ?3 RETURNING k`)
+    .bind(`skill_copy:${p.id}:${key}`, t + 3600_000, t).first();
+  if (fresh) await env.DB.prepare('UPDATE projects SET skill_copies = skill_copies + 1 WHERE id = ?').bind(p.id).run();
   return { ok: true };
 }
 

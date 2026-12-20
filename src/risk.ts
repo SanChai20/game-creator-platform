@@ -643,6 +643,22 @@ export async function updateCase(env: Env, creatorId: string, facts: Facts | nul
   return { level, shadowLevel };
 }
 
+/**
+ * Hides an account's games for a stronger reason (a suspension, sanctions), over a weaker hiding (reports, an admin) when
+ * there is one. The weaker reason and its time are kept, so lifting the stronger one brings back exactly what was there
+ * before: a game hidden earlier on its own stays hidden (review 2026-12-20 F5).
+ */
+export function hideOwnerGamesStmt(db: D1Database, ownerId: string, reason: 'owner_suspended' | 'risk_sanctions', at: number, over: readonly string[]): D1PreparedStatement {
+  return db.prepare(`UPDATE projects SET hidden_prev_reason = CASE WHEN hidden_at IS NULL THEN NULL ELSE hidden_reason END, hidden_prev_at = hidden_at,
+      hidden_at = COALESCE(hidden_at, ?1), hidden_reason = ?2
+    WHERE owner_id = ?3 AND (hidden_at IS NULL OR hidden_reason IN (SELECT value FROM json_each(?4))) AND status != 'removed'`).bind(at, reason, ownerId, JSON.stringify(over));
+}
+/** Lifts a hiding made by hideOwnerGamesStmt: each game goes back to how it was hidden before, or is shown again. */
+export function unhideOwnerGamesStmt(db: D1Database, ownerId: string, reason: 'owner_suspended' | 'risk_sanctions'): D1PreparedStatement {
+  return db.prepare(`UPDATE projects SET hidden_at = hidden_prev_at, hidden_reason = hidden_prev_reason, hidden_prev_at = NULL, hidden_prev_reason = NULL
+    WHERE owner_id = ? AND hidden_reason = ?`).bind(ownerId, reason);
+}
+
 /** Hidden reasons that also stop new sales of a game; the others (reports, an admin) only take it out of the store's lists. */
 export const STOP_SALE_REASONS = ['risk_sanctions', 'risk_offplatform', 'owner_suspended'] as const;
 

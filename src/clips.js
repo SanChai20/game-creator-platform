@@ -130,14 +130,23 @@ export async function deleteClip(db, id, uid, admin = false) {
 
 /** Hides or shows a clip: the game's creator, an authorized store collaborator, or an admin. */
 export async function setHidden(db, id, uid, hidden, admin = false, t = now()) {
-  const c = await db.prepare('SELECT c.id, c.project_id, c.hidden_by, p.owner_id FROM clips c JOIN projects p ON p.id = c.project_id WHERE c.id = ?').bind(id).first();
+  const c = await db.prepare('SELECT c.id, c.project_id, c.hidden_by, c.reports, p.owner_id FROM clips c JOIN projects p ON p.id = c.project_id WHERE c.id = ?').bind(id).first();
   if (!c) throw new ClipError(404, 'No such clip.', 'not_found');
   if (!(await canModerate(db, c.project_id, c.owner_id, uid, admin))) throw new ClipError(403, 'Only the game\'s creator can hide its clips.', 'forbidden');
   if (!hidden && (c.hidden_by === 'admin' || c.hidden_by === 'moderation_pending') && !admin) throw new ClipError(403, 'An admin hid this clip.', 'forbidden');
   if (!hidden && c.hidden_by === 'reports' && !admin) throw new ClipError(403, 'Players reported this clip. An admin will look at it.', 'forbidden');   // audit M4
-  if (hidden) await db.prepare('UPDATE clips SET hidden_at = COALESCE(hidden_at, ?), hidden_by = ? WHERE id = ?').bind(t, admin && c.owner_id !== uid ? 'admin' : 'creator', id).run();
-  else await db.prepare('UPDATE clips SET hidden_at = NULL, hidden_by = NULL, reports = 0 WHERE id = ?').bind(id).run();
-  if (!hidden) await db.prepare('DELETE FROM clip_reports WHERE clip_id = ?').bind(id).run();
+  // enough reports came in while the creator had it hidden: it stays hidden, now for the reports (review 2026-12-20 F2)
+  if (!hidden && !admin && (c.reports || 0) >= LIMITS.reports_hide) {
+    await db.prepare("UPDATE clips SET hidden_by = 'reports' WHERE id = ?").bind(id).run();
+    throw new ClipError(403, 'Players reported this clip. An admin will look at it.', 'forbidden');
+  }
+  // Hiding what is already hidden keeps who hid it (review 2026-12-20 F2): otherwise the creator could hide a held,
+  // admin-hidden or reported item again, become its hider, and then show it. Only an admin's own hide takes it over.
+  const by = admin && c.owner_id !== uid ? 'admin' : 'creator';
+  if (hidden) await db.prepare('UPDATE clips SET hidden_at = COALESCE(hidden_at, ?1), hidden_by = CASE WHEN hidden_at IS NULL OR ?2 = \'admin\' THEN ?2 ELSE hidden_by END WHERE id = ?3').bind(t, by, id).run();
+  // only an admin's decision clears the players' reports; the creator showing their own hidden clip keeps them
+  else await db.prepare('UPDATE clips SET hidden_at = NULL, hidden_by = NULL, reports = CASE WHEN ?2 THEN 0 ELSE reports END WHERE id = ?1').bind(id, admin ? 1 : 0).run();
+  if (!hidden && admin) await db.prepare('DELETE FROM clip_reports WHERE clip_id = ?').bind(id).run();
 }
 
 /** A player reports a clip (once each); enough reports hide it. */

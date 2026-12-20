@@ -202,14 +202,24 @@ export async function report(db, id, uid, reason, t = now()) {
 
 /** Hides or shows a level: the game's creator, an authorized store collaborator, or an admin. A level an admin hid stays hidden for the creator. */
 export async function setHidden(db, id, uid, hidden, admin = false, t = now()) {
-  const l = await db.prepare('SELECT l.id, l.project_id, l.hidden_by, p.owner_id FROM levels l JOIN projects p ON p.id = l.project_id WHERE l.id = ?').bind(id).first();
+  const l = await db.prepare('SELECT l.id, l.project_id, l.hidden_by, l.reports, p.owner_id FROM levels l JOIN projects p ON p.id = l.project_id WHERE l.id = ?').bind(id).first();
   if (!l) throw new LevelError(404, 'No such level.', 'not_found');
   if (!(await canModerate(db, l.project_id, l.owner_id, uid, admin))) throw new LevelError(403, 'Only the game\'s creator can hide its levels.', 'forbidden');
   if (!hidden && l.hidden_by === 'admin' && !admin) throw new LevelError(403, 'An admin hid this level.', 'forbidden');
   // players' reports hid it: an admin looks at it, the creator cannot clear the reports themselves (audit M4)
   if (!hidden && l.hidden_by === 'reports' && !admin) throw new LevelError(403, 'Players reported this level. An admin will look at it.', 'forbidden');
-  if (hidden) await db.prepare('UPDATE levels SET hidden_at = COALESCE(hidden_at, ?), hidden_by = ? WHERE id = ?').bind(t, admin && l.owner_id !== uid ? 'admin' : 'creator', id).run();
-  else await db.batch([db.prepare('UPDATE levels SET hidden_at = NULL, hidden_by = NULL, reports = 0 WHERE id = ?').bind(id), db.prepare('DELETE FROM level_reports WHERE level_id = ?').bind(id)]);
+  // enough reports came in while the creator had it hidden: it stays hidden, now for the reports (review 2026-12-20 F2)
+  if (!hidden && !admin && (l.reports || 0) >= LIMITS.reports_hide) {
+    await db.prepare("UPDATE levels SET hidden_by = 'reports' WHERE id = ?").bind(id).run();
+    throw new LevelError(403, 'Players reported this level. An admin will look at it.', 'forbidden');
+  }
+  // Hiding what is already hidden keeps who hid it (review 2026-12-20 F2): otherwise the creator could hide a held,
+  // admin-hidden or reported item again, become its hider, and then show it. Only an admin's own hide takes it over.
+  const by = admin && l.owner_id !== uid ? 'admin' : 'creator';
+  if (hidden) await db.prepare('UPDATE levels SET hidden_at = COALESCE(hidden_at, ?1), hidden_by = CASE WHEN hidden_at IS NULL OR ?2 = \'admin\' THEN ?2 ELSE hidden_by END WHERE id = ?3').bind(t, by, id).run();
+  // only an admin's decision clears the players' reports; the creator showing their own hidden level keeps them
+  else if (admin) await db.batch([db.prepare('UPDATE levels SET hidden_at = NULL, hidden_by = NULL, reports = 0 WHERE id = ?').bind(id), db.prepare('DELETE FROM level_reports WHERE level_id = ?').bind(id)]);
+  else await db.prepare('UPDATE levels SET hidden_at = NULL, hidden_by = NULL WHERE id = ?').bind(id).run();
 }
 
 /** Deletes a level: its maker or an admin. */

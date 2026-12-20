@@ -534,7 +534,7 @@ export async function lockEntriesAtClose(db, jOrId, t = now(), opts = {}) {
 export async function withdraw(db, j, uid, pid, t = now()) {
   if (!uid) throw new JamError(401, 'Sign in first.', 'unauthenticated');
   if (!entriesOpen(j, t)) throw new JamError(409, 'Entries can be withdrawn only while they are open.', 'closed');
-  const entry = await db.prepare(`SELECT e.user_id AS entrant_id, p.id, p.owner_id, p.status, p.live_version, p.price_cents
+  const entry = await db.prepare(`SELECT e.user_id AS entrant_id, e.disqualified_at, p.id, p.owner_id, p.status, p.live_version, p.price_cents
       FROM jam_entries e JOIN projects p ON p.id = e.project_id
       WHERE e.jam_id = ? AND e.project_id = ?`).bind(j.id, pid).first();
   if (!entry) throw new JamError(404, 'No such entry of yours.', 'not_found');
@@ -545,6 +545,9 @@ export async function withdraw(db, j, uid, pid, t = now()) {
     if (officialPrize) throw new JamError(403, 'Only the project owner can withdraw from an official prize event.', 'owner_only');
     if (!(await canPublishProject(db, entry, uid))) throw new JamError(403, 'Withdrawing this game needs the publish permission on the project.', 'forbidden');
   }
+  // a disqualification lives on the entry row: withdrawing would delete it and entering again would start clean
+  // (review 2026-12-20 F4), so a disqualified entry stays as it is until an admin lifts it
+  if (entry.disqualified_at != null) throw new JamError(409, 'This entry was disqualified, so it cannot be withdrawn. Contact the platform if you think this is wrong.', 'disqualified');
   const pass = await db.prepare("SELECT id, status FROM jam_publish_passes WHERE jam_id = ? AND project_id = ? AND status IN ('bound', 'consumed') LIMIT 1")
     .bind(j.id, pid).first();
   if (pass) {

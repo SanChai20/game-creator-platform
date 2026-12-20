@@ -319,6 +319,21 @@ async function stillBound(env, token) {
   } catch { return true; }
 }
 
+// A free-trial session's files are served only while the platform still counts the session (review 2026-12-20 F1): once
+// the page closed it, or a newer trial session replaced it, its token opens nothing more, though it is signed until the
+// trial's end. Asked at most once a minute per session; a refusal is kept, since a closed session never reopens.
+const TRIAL_OPEN_MS = 60 * 1000;
+const trialChecks = new Map();
+export function trialStillOpen(env, token, p) {
+  const key = `${p.g}:${p.e}:${p.s}:${p.u}`, t = Date.now(), hit = trialChecks.get(key);
+  if (hit && (hit.refused || hit.until > t)) return hit.answer;
+  if (trialChecks.size > 5000) trialChecks.clear();
+  const entry = { until: t + TRIAL_OPEN_MS, refused: false, answer: null };
+  entry.answer = stillBound(env, token).then((ok) => { if (!ok) entry.refused = true; return ok; });
+  trialChecks.set(key, entry);
+  return entry.answer;
+}
+
 function tokenCookie(token, base, secure, maxAge) {
   // Over HTTPS the cookie is __Host- prefixed: games on one games domain are same-site with each other, and the prefix
   // stops one game from planting or shadowing another game's token cookie with Domain=<games domain>.
@@ -626,7 +641,7 @@ export async function handle(request, env, ctx, base = '') {
   // Every other file needs the same play token as the page (the page's cookie comes along with its own requests), so a
   // paid game's code and assets cannot be fetched without a session, and a trial that ended stops loading them.
   const fileAuth = await verifyPlayToken(token, env.PLAY_KEY, env.GAME_ID, env.ENV, STALE_GRACE_S);
-  if (!(await current(env, token, fileAuth))) return new Response('A play session is needed.', { status: 401, headers: { 'cache-control': 'no-store' } });
+  if (!(await current(env, token, fileAuth)) || (fileAuth.tr && !(await trialStillOpen(env, token, fileAuth)))) return new Response('A play session is needed.', { status: 401, headers: { 'cache-control': 'no-store' } });
   if ((DEBUG_MAP.test(rel) || debugMapsOf(env).has(rel)) && !(env.ENV === 'preview' && fileAuth.k === 'owner')) return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } });
   const copy = playerCopies(env).has(rel);
   const asset = assetOf(path);
