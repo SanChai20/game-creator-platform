@@ -198,10 +198,13 @@ export async function authorizeAndMintWatchTicket(
                 `SELECT f.friend_id FROM friendships f
                  WHERE f.user_id = ?1 AND (
                    EXISTS (SELECT 1 FROM match_seats ms WHERE ms.project_id = ?2 AND ms.user_id = f.friend_id AND ms.match_id = ?3)
-                   OR EXISTS (SELECT 1 FROM plays pl WHERE pl.project_id = ?2 AND pl.user_id = f.friend_id AND pl.ended_at IS NULL)
+                   OR EXISTS (SELECT 1 FROM plays pl WHERE pl.project_id = ?2 AND pl.user_id = f.friend_id AND pl.closed = 0
+                     AND MAX(pl.started_at, pl.last_beat_at, COALESCE(pl.seen_at, 0), COALESCE(pl.renewed_at, 0)) > ?4)
                  ) LIMIT 1`,
               )
-                .bind(user.id, project.id, room)
+                // a friend's session still open and heard from within a token's life (review 2026-12-20 F7: the query
+                // named a column plays does not have, failed every time, and left only the 25-friend fallback)
+                .bind(user.id, project.id, room, now() - 30 * 60_000)
                 .first<{ friend_id: string }>()
                 .catch(() => null);
               if (friendHit) {

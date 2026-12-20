@@ -34,6 +34,8 @@ import { EventError, trackOp } from '../events.js';
 import { keepsUnlocks, rarityOf, reachedBy, unlock, unlocksOf, viewOf } from '../achievements.js';
 // @ts-ignore plain JS module
 import { bindingProblem } from '../session-binding.js';
+import { accessFor } from '../collab';
+import { can } from '../collab-core';
 // @ts-ignore plain JS module
 import { PLAYER_NEW_BOARDS_PER_DAY, assertClientBoard, assertClientStat, assertClientUnlock, clientUnlockable, declaredBoard, rulesFor, serverPlayer, serverScore } from '../server-services.js';
 // @ts-ignore plain JS module
@@ -223,8 +225,11 @@ rt.post('/renew', async (c) => {
   // A preview session of a paid game is a playtest tester's (audit L7): it is renewed while their playtest is open, not
   // on ownership of the live game, which a tester does not need.
   if (tok.k === 'player' && p.price_cents > 0) {
+    // ...or a team member who may open the preview from the console (review 2026-12-20 F8: their preview token is a
+    // player's too, and was refused after 30 minutes)
     const ok = tok.e === 'preview'
       ? await env.DB.prepare("SELECT 1 FROM playtests pt JOIN playtest_testers tt ON tt.playtest_id = pt.id WHERE pt.project_id = ? AND tt.user_id = ? AND pt.status = 'open' AND pt.closes_at > ?").bind(tok.g, tok.u, now()).first()
+        || can(await accessFor(env, { id: tok.u }, { id: tok.g, owner_id: p.owner_id }), 'dev_read')
       : await owns(env, tok.u, tok.g);
     if (!ok) throw new AppError(402, tok.e === 'preview' ? 'This playtest has closed.' : 'Buy the game to keep playing.', 'not_owned');
   }

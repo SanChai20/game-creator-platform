@@ -9,7 +9,8 @@
 // The code: 32 random bytes, only its hash stored, two minutes, works once, only on the site it was made for, never on
 // the admin site, and only while the sign-in it came from is still signed in. The new sign-in carries the old one's
 // proofs as they were (confirmed_at, mfa_at), never a fresh one, so it unlocks nothing the old one could not. A browser
-// already signed in keeps its own sign-in, so a code from a link cannot swap it for another account.
+// already signed in keeps its own sign-in, so a code from a link cannot swap it for another account, and a code works
+// only from the network it was made on, so a link carrying it cannot sign a stranger in as its maker.
 import type { Env } from './env';
 import { now, sha256, token } from './util';
 import { ipHash, sessionCookies } from './auth';
@@ -22,10 +23,13 @@ export type HandoffSite = 'play' | 'creator';
 export const handoffSite = (s: unknown): HandoffSite | null => (s === 'play' || s === 'creator' ? s : null);
 
 /** A one-time code that signs the same account in on `to`. `loginId` is the hash of the current sign-in's token. */
-export async function issueHandoff(env: Env, userId: string, loginId: string, to: HandoffSite): Promise<string> {
+/** `netHash` is the issuing request's network (src/auth.ts ipHash): the code is redeemed only from the same network, so a
+ *  link with someone's code sent to another person cannot sign that person in as them (review 2026-12-20 F10). The app
+ *  and the browser it opens run on one device, so they share it; when they do not, the other site just asks to sign in. */
+export async function issueHandoff(env: Env, userId: string, loginId: string, to: HandoffSite, netHash: string | null = null): Promise<string> {
   const code = token(32), at = now();
-  await env.DB.prepare('INSERT INTO sign_in_handoffs (id, user_id, session_id, to_site, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(await sha256(code), userId, loginId, to, at, at + HANDOFF_TTL_MS).run();
+  await env.DB.prepare('INSERT INTO sign_in_handoffs (id, user_id, session_id, to_site, created_at, expires_at, ip_hash) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .bind(await sha256(code), userId, loginId, to, at, at + HANDOFF_TTL_MS, netHash).run();
   return code;
 }
 
@@ -38,16 +42,18 @@ export async function redeemHandoff(env: Env, req: Request, site: Site, code: st
   if (!/^[A-Za-z0-9_-]{20,100}$/.test(code)) return { ok: false, reason: 'invalid' };
   const at = now();
   // deleting it is what claims it, so two pages racing with the same code cannot both sign in
-  const h = await env.DB.prepare('DELETE FROM sign_in_handoffs WHERE id = ? RETURNING user_id, session_id, to_site, expires_at')
-    .bind(await sha256(code)).first<{ user_id: string; session_id: string; to_site: string; expires_at: number }>();
+  const h = await env.DB.prepare('DELETE FROM sign_in_handoffs WHERE id = ? RETURNING user_id, session_id, to_site, expires_at, ip_hash')
+    .bind(await sha256(code)).first<{ user_id: string; session_id: string; to_site: string; expires_at: number; ip_hash: string | null }>();
   if (!h || h.expires_at <= at || h.to_site !== site || site === 'admin') return { ok: false, reason: 'invalid' };
+  const net = await ipHash(env, req);
+  if ((h.ip_hash ?? null) !== net) return { ok: false, reason: 'invalid' };
   const src = await env.DB.prepare(`SELECT s.method, s.confirmed_at, s.mfa_at, s.expires_at, u.status FROM sessions s JOIN users u ON u.id = s.user_id
     WHERE s.id = ? AND s.user_id = ? AND s.expires_at > ? AND s.site = 'app'`).bind(h.session_id, h.user_id, at)
     .first<{ method: string | null; confirmed_at: number | null; mfa_at: number | null; expires_at: number; status: string }>();
   if (!src || src.status !== 'active') return { ok: false, reason: 'invalid' };
   const t = token(32), ttlMs = Math.min(SESSION_DAYS * 86400000, src.expires_at - at);
   await env.DB.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, ua, confirmed_at, method, mfa_at, ip_hash, site) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'app')")
-    .bind(await sha256(t), h.user_id, at, at + ttlMs, (req.headers.get('user-agent') || '').slice(0, 200), src.confirmed_at, src.method, src.mfa_at, await ipHash(env, req)).run();
+    .bind(await sha256(t), h.user_id, at, at + ttlMs, (req.headers.get('user-agent') || '').slice(0, 200), src.confirmed_at, src.method, src.mfa_at, net).run();
   return { ok: true, userId: h.user_id, cookies: sessionCookies(env, req, t, Math.floor(ttlMs / 1000), site) };
 }
 

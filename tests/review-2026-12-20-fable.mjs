@@ -213,3 +213,146 @@ test('F5: an admin\'s report decision made during the suspension is what remains
     assert.match(src, /hideOwnerGamesStmt\(/, f);
   }
 });
+
+// ---- F6: a game the platform hid tells no one about its posts --------------------------------------------------------
+test('F6: a devlog of a hidden live game notifies no follower; shown again, it does', async () => {
+  const { postDevlog } = await import('../src/devlogs.js');
+  const DB = d1(), q = (s, ...a) => DB.sql.prepare(s).run(...a);
+  for (const u of ['u_c', 'u_f1', 'u_f2']) q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES (?, ?, ?, '', 'active', 1)", u, u + '@x', u);
+  q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, hidden_at, hidden_reason, created_at, updated_at) VALUES ('g1', 'u_c', 'g1', 'G', 'live', 1, 0, 5, 'reports', 1, 1)");
+  for (const f of ['u_f1', 'u_f2']) q("INSERT INTO follows (follower_id, creator_id, created_at) VALUES (?, 'u_c', 1)", f);
+  const game = () => DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+  const r = await postDevlog(DB, game(), 'u_c', { title: 'Big update', body: 'New levels.' });
+  assert.equal(r.notified, 0); assert.deepEqual(r.live, []);
+  assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM notifications WHERE kind = 'devlog'").get().n, 0);
+  q("UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE id = 'g1'");
+  const r2 = await postDevlog(DB, game(), 'u_c', { title: 'Another update', body: 'More levels.' });
+  assert.equal(r2.notified, 2);
+});
+
+// ---- F7: watching a friend's room no longer fails on a missing column ------------------------------------------------
+test('F7: a friend with an open session of the game lets a viewer watch its active room', async () => {
+  const { authorizeAndMintWatchTicket } = await import('../src/services/orders.ts');
+  const DB = d1(), env = { DB }, q = (s, ...a) => DB.sql.prepare(s).run(...a), t = Date.now();
+  for (const u of ['u_c', 'u_v', 'u_fr']) q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES (?, ?, ?, '', 'active', 1)", u, u + '@x', u);
+  q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, created_at, updated_at) VALUES ('g1', 'u_c', 'g1', 'G', 'live', 1, 0, 1, 1)");
+  q("INSERT INTO room_presence (project_id, env, room, players, updated_at) VALUES ('g1', 'live', 'r1', 2, ?)", t);
+  q("INSERT INTO friendships (user_id, friend_id, created_at) VALUES ('u_v', 'u_fr', 1), ('u_fr', 'u_v', 1)");
+  const p = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get(), viewer = { id: 'u_v', role: 'user' };
+  // no friend playing: refused (and env.SOCIAL is absent, so only the query can let it through)
+  await assert.rejects(authorizeAndMintWatchTicket(env, viewer, p, { room: 'r1' }));
+  q("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES ('ps_fr', 'g1', 1, 'live', 'u_fr', 'player', ?, ?)", t - 60_000, t - 60_000);
+  const r = await authorizeAndMintWatchTicket(env, viewer, p, { room: 'r1' });
+  assert.match(r.ticket, /^wt_/); assert.equal(r.room, 'r1');
+  // a session that ended, or one not heard from for a long time, does not count
+  q("UPDATE plays SET closed = 1 WHERE id = 'ps_fr'");
+  await assert.rejects(authorizeAndMintWatchTicket(env, viewer, p, { room: 'r1' }));
+  q("UPDATE plays SET closed = 0, started_at = ?1, last_beat_at = ?1 WHERE id = 'ps_fr'", t - 3 * 3600_000);
+  await assert.rejects(authorizeAndMintWatchTicket(env, viewer, p, { room: 'r1' }));
+});
+
+// ---- F8: a team member's preview of a paid game renews ---------------------------------------------------------------
+test('F8: a member with dev access renews a paid game\'s preview token; a stranger does not', async () => {
+  const DB = d1(), env = { DB, SESSION_SECRET: 'test-secret' }, q = (s, ...a) => DB.sql.prepare(s).run(...a), t = Date.now();
+  q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, preview_version, price_cents, created_at, updated_at) VALUES ('game01', 'u_maker', 'g', 'G', 'live', 1, 2, 500, 0, 0)");
+  for (const [u, login] of [['u_mem', 'login_m'], ['u_str', 'login_s']]) {
+    q("INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)", login, u, t, t + 86400000);
+    q("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, login_id) VALUES (?, 'game01', 2, 'preview', ?, 'player', ?, ?, ?)", 'ps_' + u, u, t, t, login);
+  }
+  q("INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES ('game01', 'u_mem', 'member', '{\"dev\":1}', 'u_maker', 1, 1)");
+  const key = await playKey(env, 'game01', 'preview');
+  const renew = async (u) => {
+    const tok = await signPlayToken({ g: 'game01', e: 'preview', u, n: u, k: 'player', s: 'ps_' + u, x: Math.floor(t / 1000) + 60 }, key);
+    const r = await app.request('/renew', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ t: tok }) }, env);
+    return { status: r.status, body: await r.json() };
+  };
+  const m = await renew('u_mem');
+  assert.equal(m.status, 200); assert.equal(typeof m.body.token, 'string');
+  const s = await renew('u_str');
+  assert.equal(s.status, 402); assert.equal(s.body.code, 'not_owned');
+});
+
+// ---- F9: a vote keeps the network as sign-ins do, so the freeze audit can compare them -------------------------------
+test('F9: the vote route hashes the network with the platform key and the browser as sign-ins do; no raw-IP hash is stored', async () => {
+  const src = readFileSync(new URL('../src/routes/api/social.ts', import.meta.url), 'utf8');
+  assert.match(src, /ip_hash = await ipHash\(c\.env, c\.req\.raw\), ua_hash = await uaHashOf\(/);
+  assert.doesNotMatch(src, /vote\([^)]*\{ ip, ua/);
+  const { uaHashOf } = await import('../src/risk.ts');
+  assert.match(await uaHashOf('Browser/2.0'), /^[0-9a-f]{16}$/);
+  const jsrc = readFileSync(new URL('../src/jams.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(jsrc, /sha256Hex\(meta\?\.ip\)/, 'a raw address is never hashed and stored');
+});
+
+
+// ---- F10: a sign-in handoff code works only from the network it was made on ------------------------------------------
+test('F10: a handoff code redeemed from another network signs no one in; from the same network it does', async () => {
+  const { issueHandoff, redeemHandoff } = await import('../src/handoff.ts');
+  const { ipHash } = await import('../src/auth.ts');
+  const DB = d1(), t = Date.now();
+  const env = { DB, SESSION_SECRET: 's', PUBLIC_ORIGIN: 'https://hearthcade.com', CREATOR_ORIGIN: 'https://creator.hearthcade.com', ADMIN_ORIGIN: 'https://admin.hearthcade.com' };
+  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_att', 'a@x', 'A', '', 'user', 'active', 1)").run();
+  DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, method) VALUES ('login_att', 'u_att', ?, ?, 'email')").run(t, t + 86400_000);
+  const req = (ip) => new Request('https://creator.hearthcade.com/api/auth/handoff/redeem', { method: 'POST', headers: { 'user-agent': 'X', 'cf-connecting-ip': ip } });
+  const net = await ipHash(env, req('203.0.113.5'));
+  // the maker's code, sent in a link to someone on another network
+  assert.equal((await redeemHandoff(env, req('198.51.100.9'), 'creator', await issueHandoff(env, 'u_att', 'login_att', 'creator', net))).ok, false);
+  // the maker's own app and browser, on one network
+  assert.equal((await redeemHandoff(env, req('203.0.113.5'), 'creator', await issueHandoff(env, 'u_att', 'login_att', 'creator', net))).ok, true);
+  const src = readFileSync(new URL('../src/routes/api/auth.ts', import.meta.url), 'utf8');
+  assert.match(src, /issueHandoff\(c\.env, u\.id, loginId, to, await ipHash\(c\.env, c\.req\.raw\)\)/);
+});
+
+// ---- F11: revoking an agent ends only the caller's own links ---------------------------------------------------------
+test('F11: dropping a grant\'s links for one account leaves another account\'s links with that grant id', async () => {
+  const { dropGrantLinks } = await import('../src/grant-links.ts');
+  const DB = d1(), env = { DB }, cols = (tbl) => DB.sql.prepare(`PRAGMA table_info(${tbl})`).all();
+  // one link each for two accounts under the same grant id (the most a guess of a random id could reach)
+  for (const tbl of ['uploads', 'downloads']) {
+    for (const u of ['u_me', 'u_other']) {
+      const row = {};
+      for (const c of cols(tbl)) if (c.notnull && c.dflt_value == null) row[c.name] = c.type.toUpperCase().includes('INT') ? 1 : 'x';
+      Object.assign(row, { user_id: u, grant_id: 'gr_1' });
+      const pk = cols(tbl).find((c) => c.pk); if (pk) row[pk.name] = tbl + '_' + u;
+      const k = Object.keys(row);
+      DB.sql.prepare(`INSERT INTO ${tbl} (${k.join(',')}) VALUES (${k.map(() => '?').join(',')})`).run(...Object.values(row));
+    }
+  }
+  await dropGrantLinks(env, 'gr_1', 'u_me');
+  for (const tbl of ['uploads', 'downloads']) assert.deepEqual(DB.sql.prepare(`SELECT user_id FROM ${tbl}`).all().map((r) => r.user_id), ['u_other'], tbl);
+  const src = readFileSync(new URL('../src/routes/api/games.ts', import.meta.url), 'utf8');
+  assert.match(src, /dropGrantLinks\(c\.env, c\.req\.param\('id'\), u\.id\)/);
+});
+
+// ---- F12: another player's profile does not name hidden achievements --------------------------------------------------
+test('F12: a hidden achievement is left out of someone else\'s profile and shown on one\'s own', async () => {
+  const { profileOf } = await import('../src/profiles.js');
+  const DB = d1(), q = (s, ...a) => DB.sql.prepare(s).run(...a);
+  q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('u_p', 'p@x', 'P', '', 'active', 1)");
+  q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, created_at, updated_at) VALUES ('g1', 'u_c', 'g1', 'G', 'live', 1, 0, 1, 1)");
+  const defs = [{ id: 'open', name: 'First steps' }, { id: 'twist', name: 'The king was the traitor', hidden: true }];
+  q("INSERT INTO versions (project_id, n, status, created_at, manifest) VALUES ('g1', 1, 'verified', 1, ?)", JSON.stringify({ achievements: defs }));
+  q("INSERT INTO achievement_unlocks (project_id, user_id, ach_id, unlocked_at) VALUES ('g1', 'u_p', 'open', 1), ('g1', 'u_p', 'twist', 2)");
+  const other = await profileOf(DB, 'u_p', { self: false });
+  assert.deepEqual(other.achievements.map((a) => a.id), ['open']);
+  const mine = await profileOf(DB, 'u_p', { self: true });
+  assert.deepEqual(mine.achievements.map((a) => a.id).sort(), ['open', 'twist']);
+});
+
+// ---- F13: the third report hides a post even when two arrive together ------------------------------------------------
+test('F13: the hide decision uses the count after this report, so a report racing another still hides at three', async () => {
+  const { reportPost } = await import('../src/community.js');
+  const DB = d1(), q = (s, ...a) => DB.sql.prepare(s).run(...a);
+  for (const u of ['u_c', 'u_a', 'u_r1', 'u_r2', 'u_r3']) q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES (?, ?, ?, '', 'active', 1)", u, u + '@x', u);
+  q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, created_at, updated_at) VALUES ('g1', 'u_c', 'g1', 'G', 'live', 1, 0, 1, 1)");
+  for (const u of ['u_r1', 'u_r2', 'u_r3']) q("INSERT INTO plays (id, project_id, version, env, user_id, started_at, last_beat_at, counted) VALUES (?, 'g1', 1, 'live', ?, 1, 1, 1)", 'ps_' + u, u);
+  const cols = DB.sql.prepare('PRAGMA table_info(board_posts)').all(), row = {};
+  for (const c of cols) if (c.notnull && c.dflt_value == null) row[c.name] = c.type.toUpperCase().includes('INT') ? 1 : 'x';
+  Object.assign(row, { id: 'bp1', project_id: 'g1', user_id: 'u_a' });
+  q(`INSERT INTO board_posts (${Object.keys(row).join(',')}) VALUES (${Object.keys(row).map(() => '?').join(',')})`, ...Object.values(row));
+  const p = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+  await reportPost(DB, p, { id: 'u_r1', role: 'user' }, 'bp1', 'spam');
+  // two reports at once: both read the post with 1 report, before either counted
+  await Promise.all([reportPost(DB, p, { id: 'u_r2', role: 'user' }, 'bp1', 'spam'), reportPost(DB, p, { id: 'u_r3', role: 'user' }, 'bp1', 'spam')]);
+  const r = DB.sql.prepare("SELECT reports, hidden_at, hidden_by FROM board_posts WHERE id = 'bp1'").get();
+  assert.equal(r.reports, 3); assert.ok(r.hidden_at, 'hidden at the third report'); assert.equal(r.hidden_by, 'reports');
+});

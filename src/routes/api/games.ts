@@ -1440,7 +1440,7 @@ api.get('/console/agents', async (c) => {
 api.delete('/console/agents/:id', async (c) => {
   const u = requireUser(c);
   await c.env.OAUTH_PROVIDER.revokeGrant(c.req.param('id'), u.id);
-  await dropGrantLinks(c.env, c.req.param('id'));
+  await dropGrantLinks(c.env, c.req.param('id'), u.id);   // only this account's links, like the revoke above
   return c.json({ ok: true });
 });
 

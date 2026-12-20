@@ -119,6 +119,9 @@ export async function profileOf(db, uid, { self = false, lang = 'en' } = {}) {
       WHERE a.user_id = ? AND ${shownGame(self)} ORDER BY a.unlocked_at DESC LIMIT ?`).bind(uid, LIMITS.recent_achievements).all()).results;
   const achievements = recent.map((r) => {
     const def = (parse(r.defs, []) || []).find((d) => d && d.id === r.ach_id);
+    // a hidden achievement is a spoiler: the game's page names it only to those who unlocked it, so another player's
+    // profile leaves it out (review 2026-12-20 F12); the owner sees their own
+    if (def && def.hidden === true && !self) return null;
     return def ? { id: r.ach_id, name: pickText(def.name, lang), description: pickText(def.description, lang), unlocked_at: r.unlocked_at, game: { slug: r.slug, title: r.title } } : null;
   }).filter(Boolean);
   const reviews = (await db.prepare(`SELECT r.rating, r.body, r.updated_at, ${gameCols} FROM reviews r JOIN projects p ON p.id = r.project_id

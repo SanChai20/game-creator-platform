@@ -70,7 +70,8 @@ export async function postDevlog(db, game, author, raw, { kind = 'post', version
     return { id: prev?.id || null, notified: 0, live: [], existing: true };
   }
   // announced while players can see the game: live, or on its coming soon page (src/wishlist.js)
-  const visible = game.status === 'live' || (!!game.coming_soon_at && !game.published_at && game.status !== 'removed');
+  // a game the platform hid from the store (reports, an admin, a suspended owner) announces nothing (review 2026-12-20 F6)
+  const visible = !game.hidden_at && (game.status === 'live' || (!!game.coming_soon_at && !game.published_at && game.status !== 'removed'));
   if (!announce || !visible) return { id, notified: 0, live: [] };
   if (kind === 'patch') {
     const announced = (await db.prepare("SELECT COUNT(*) AS n FROM devlogs WHERE project_id = ? AND created_at >= ? AND (kind = 'post' OR notified > 0)").bind(game.id, t - 86400_000).first())?.n || 0;

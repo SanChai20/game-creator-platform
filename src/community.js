@@ -153,7 +153,9 @@ export async function editPost(db, p, viewer, id, raw = {}, t = now()) {
 
 async function setHidden(db, r, hide, by, t) {
   if (!!r.hidden_at === hide) return;
-  await db.prepare('UPDATE board_posts SET hidden_at = ?, hidden_by = ? WHERE id = ?').bind(hide ? t : null, hide ? by : null, r.id).run();
+  // changed only from the state read, so two calls at once (two reports reaching the threshold) count the reply once
+  const ch = await db.prepare(`UPDATE board_posts SET hidden_at = ?, hidden_by = ? WHERE id = ? AND hidden_at IS ${hide ? 'NULL' : 'NOT NULL'}`).bind(hide ? t : null, hide ? by : null, r.id).run();
+  if (ch.meta && ch.meta.changes === 0) return;
   if (r.thread_id) await db.prepare(`UPDATE board_posts SET replies = MAX(0, replies ${hide ? '- 1' : '+ 1'}) WHERE id = ?`).bind(r.thread_id).run();
 }
 
@@ -198,9 +200,11 @@ export async function reportPost(db, p, viewer, id, reason, t = now()) {
   if (viewer.role !== 'admin' && !(await playedGame(db, p.id, viewer.id))) throw new CommunityError(403, 'Play the game before you report posts on its board.', 'not_played');
   const ins = await db.prepare('INSERT INTO board_reports (post_id, user_id, reason, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING').bind(r.id, viewer.id, reason, t).run();
   if (ins.meta?.changes) {
-    await db.prepare('UPDATE board_posts SET reports = reports + 1 WHERE id = ?').bind(r.id).run();
+    // the count after this report's own increment, not the one read before it: two reports at once both see the
+    // threshold (review 2026-12-20 F13)
+    const reports = (await db.prepare('UPDATE board_posts SET reports = reports + 1 WHERE id = ? RETURNING reports').bind(r.id).first())?.reports ?? r.reports + 1;
     // the creator's own posts (announcements, patch notes) are not hidden by reports: they wait for an admin (audit M3)
-    if (r.reports + 1 >= LIMITS.report_hide && r.user_id !== p.owner_id) await setHidden(db, r, true, 'reports', t);
+    if (reports >= LIMITS.report_hide && r.user_id !== p.owner_id) await setHidden(db, r, true, 'reports', t);
   }
   return { ok: true };
 }
