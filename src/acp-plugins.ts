@@ -42,6 +42,9 @@ export const MAX_PLUGIN_ARCHIVE_BYTES = 16 * 1024 * 1024;
 /** Installed per account, and switched on at once in one folder. */
 export const MAX_PLUGINS = 30;
 /** Ids a plugin cannot take: the platform's own names. */
+/** The menu bar's own menus in every site language (File, View, and the narrow window's Menu): a plugin's menu may not
+ *  take one of these names in any language, so it never shows as a second copy of one of them. */
+export const OWN_MENUS = new Set(['file', 'view', 'menu', '文件', '视图', '菜单', '檔案', '檢視', '選單', 'ファイル', '表示', 'メニュー', '파일', '보기', '메뉴', 'archivo', 'vista', 'menú']);
 export const RESERVED_IDS = new Set(['hearthcade', 'workbench', 'custom', 'plugin', 'builtin']);
 const ID = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 const ENTRY_ID = /^[a-z0-9](?:[a-z0-9_-]{0,38}[a-z0-9])?$/;
@@ -307,7 +310,7 @@ export function cleanManifest(raw: unknown, o: { now?: number; source?: 'web' | 
         // the menu bar: a menu of the plugin's own (never one of the workbench's), a command or a view (checked below)
         const menu = cleanTxt(x.menu, 24);
         const cmd = typeof x.command === 'string' ? commands.find((y) => y.id === x.command) : undefined;
-        if (menu && Object.values(menu).some((v) => ['file', 'view', '文件', '视图', '檔案', '檢視'].includes(String(v).trim().toLowerCase()))) { notes.push('A menu bar entry was left out: "File" and "View" are the workbench\'s own menus.'); continue; }
+        if (menu && Object.values(menu).some((v) => OWN_MENUS.has(String(v).normalize('NFKC').replace(/[\u200b-\u200f\u2060\ufeff\s]+/g, '').toLowerCase()))) { notes.push('A menu bar entry was left out: "File", "View" and "Menu" are the workbench\'s own menus, in every language.'); continue; }
         if (!menu || (!cmd && typeof x.view !== 'string')) { notes.push('A menu bar entry was left out: it needs "menu" (the name of its menu) and one of this plugin\'s commands or views.'); continue; }
         if (++n > LIMITS.menus) { notes.push(`Only the first ${LIMITS.menus} menu entries are kept.`); break; }
         menuBar.push(cmd ? { menu, command: cmd.id } : { menu, view: String(x.view) });

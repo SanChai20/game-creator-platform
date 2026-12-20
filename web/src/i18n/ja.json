@@ -7679,5 +7679,6 @@
   "Sign in to watch other players": "他のプレイヤーを観戦するにはサインインしてください",
   "Failed checks that a review cannot override": "レビューでは覆せない失敗したチェック",
   "Sign in to report this game": "このゲームを報告するにはサインインしてください",
-  "{plugin} hides {sections}.": "{plugin} が{sections}を非表示にしています。"
+  "{plugin} hides {sections}.": "{plugin} が{sections}を非表示にしています。",
+  "That did not save. Try again.": "保存できませんでした。もう一度お試しください。"
 }

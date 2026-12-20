@@ -413,6 +413,9 @@ export function cleanColors(raw: unknown): Record<string, string> | null {
   if (!isObj(raw)) return null;
   const out: Record<string, string> = {};
   for (const k of THEME_COLORS) if (typeof raw[k] === 'string' && HEX.test(raw[k])) out[k] = raw[k].toLowerCase();
+  // the workbench writes white on its accent (buttons, badges, the selected row): an accent it would not read on is
+  // dropped, so a theme can never make the workbench's own controls unreadable (the official themes keep 4.5 too)
+  for (const a of ['accent', 'nightAccent'] as const) if (out[a] && contrast(out[a], '#ffffff') < 4.5) delete out[a];
   // text that would not read on the theme's own surface is dropped (the site's text stays)
   for (const [tx, bg] of [['text', 'surface'], ['text2', 'surface'], ['nightText', 'nightSurface'], ['nightText2', 'nightSurface']] as const) if (out[tx] && (!out[bg] || contrast(out[tx], out[bg]) < 4.5)) delete out[tx];
   // background tokens must stay readable against either the theme's text or the workbench default foreground

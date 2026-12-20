@@ -974,7 +974,8 @@ function StatusView({ b, v, rev }: { b?: string; v: PluginViewDecl; rev: string 
 /** The status bar's plugin items: one short line each. */
 export function StatusViews({ b, place, rev }: { b?: string; place: string | null; rev: string }) {
   const list = usePluginViews(place, 'status');
-  return <>{list.map((v) => <StatusView key={v.key} b={b} v={v} rev={rev} />)}</>;
+  // in a box of their own, at most half the bar, so however many there are the agent's own status stays readable
+  return list.length ? <span className="wb-plg-statuses">{list.map((v) => <StatusView key={v.key} b={b} v={v} rev={rev} />)}</span> : null;
 }
 
 /** The plugin commands offered in a place besides the / menu (menus), with what is there put in their prompt. */
