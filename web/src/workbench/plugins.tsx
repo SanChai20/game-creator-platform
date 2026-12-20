@@ -850,7 +850,9 @@ export function RailViews({ b, place, rev, onAction, context }: { b?: string; pl
 
 function EnvView({ b, v, rev }: { b?: string; v: PluginViewDecl; rev: string }) {
   const d = useViewData(b, v, rev), line = cardLine(d.card);
-  return <><dt className="clip" title={`${viewTitle(v)} · ${v.pluginName}`}>{viewTitle(v)}</dt><dd className="clip" title={d.error || line || undefined}>{d.error ? <span className="dim">{t('Unavailable', '不可用')}</span> : line || <span className="dim">…</span>}</dd></>;
+  // the plugin's name shows on the line itself, so a line titled like one of the workbench's own ("Computer") is never
+  // taken for it
+  return <><dt className="wb-env-plgk" title={`${viewTitle(v)} · ${v.pluginName}`}><span className="clip">{viewTitle(v)}</span><span className="wb-tag">{v.pluginName}</span></dt><dd className="clip" title={d.error || line || undefined}>{d.error ? <span className="dim">{t('Unavailable', '不可用')}</span> : line || <span className="dim">…</span>}</dd></>;
 }
 /** Environment's plugin lines: a key and a one-line value each. */
 export function EnvViews({ b, place, rev }: { b?: string; place: string | null; rev: string }) {
@@ -932,7 +934,8 @@ export function BottomViews({ b, place, rev, onAction, context }: { b?: string; 
   const activeTab = wsLayout.bottomTab ?? st.tab;
   const cur = list.find((v) => v.key === activeTab) || list[0], name = viewTitle(cur);
   const folded = wsLayout.bottomCollapsed ?? st.folded ?? lay.bottom?.collapsed ?? false;
-  const max = Math.max(120, Math.round(innerHeight * 0.6));
+  // at most 40% of the window: the conversation and the message box above and below it keep the most room
+  const max = Math.max(120, Math.round(innerHeight * 0.4));
   const h = Math.min(max, Math.max(80, drag ?? wsLayout.bottomHeight ?? st.h ?? cur.height ?? lay.bottom?.height ?? 200));
   const grip = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault();

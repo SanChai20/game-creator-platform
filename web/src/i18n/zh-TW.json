@@ -7700,6 +7700,5 @@
   "Sign in to watch other players": "登入後才能觀看其他玩家",
   "Failed checks that a review cannot override": "審核無法豁免的失敗檢查",
   "Sign in to report this game": "登入後檢舉這款遊戲",
-  "{plugin} hides {sections}.": "{plugin} 隱藏了{sections}。",
-  "That did not save. Try again.": "沒有儲存成功，請重試。"
+  "{plugin} hides {sections}.": "{plugin} 隱藏了{sections}。"
 }

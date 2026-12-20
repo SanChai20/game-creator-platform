@@ -7,7 +7,7 @@ import { ago, api, date, Fail, getLang, Link, navigate, num, query, t, useAct, u
 import { Badge, Button, Card, Code, Icon, Label, Modal, Notice, Segmented } from '../ui';
 import { Sk, Skeleton, SkBtn, SkRows, SkT, SkText } from '../ui/skeleton';
 import { StartCommand } from './Creators';
-import { agentTitle, answer, setAccountLayout, usePluginContributions, usePlugins, usePanelLayout, useFeature, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, requestTranscript, launchAgent, MAX_SEND, pluginCommand, folderKey, placeOf, devModeIn, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, sendPrompt, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
+import { agentTitle, answer, useWorkspaceLayout, usePluginContributions, usePlugins, usePanelLayout, useFeature, cancel, connWhy, draftKey, getDraft, setDraft, focusSession, fold, requestTranscript, launchAgent, MAX_SEND, pluginCommand, folderKey, placeOf, devModeIn, onLaunchFail, onWorkbenchError, quitAgent, reconnectNow, restart, rpc, sendPrompt, syncWorkbenchUser, teamOp, transcriptRev, useWorkbench, type Ask, type BridgeState, type ConfigOption, type Item, type Plan, type SessionInfo, type Team, type TeamMember, type TeamTemplate, type StartRun, type TeamTask, type Clarification, type ConsultThread, type ToolCall, openQuestion } from '../workbench/store';
 import { ClarifyCard, ConsultAsk, ConsultCard, MemberBar, ReadonlySwitch, ReviewCard, SteppingIn, StudioBoardPanel, TeamPanel, TeamPaused, TeamSettings, hasClarifyDraft, idleReason, memberLoad, memberName, shownTeams, teamOf } from '../workbench/team';
 import { Diff, diffLines, Markdown } from '../workbench/render';
 import { agentBooting, historyMissing } from '../workbench/booting';
@@ -788,8 +788,18 @@ function Bench({ bridges, starters, teams, teamsKnown = true, teamError, templat
       if (!p || !p.startsWith('view:') || (page && !page.startsWith('view:'))) return;
       if (![...pageViews, ...sideViews].some((v) => `view:${v.key}` === p)) return;
     }
-    setPage(p); if (p) setDrawer(false);
+    // a page takes the middle: the menu drawer on a phone and a plugin's drawer (the one that asked, too) close
+    setPage(p); if (p) { setDrawer(false); openDrawer(null); }
   });
+  // switching to an agent in a place where the open plugin page is not on goes back to the conversation, not to an
+  // empty "not on here" page (only on the switch: a page that is still loading its plugins stays)
+  const pagePlace = useRef(placeOf(b));
+  useEffect(() => {
+    const at = placeOf(b);
+    if (pagePlace.current === at) return;
+    pagePlace.current = at;
+    if (page?.startsWith('view:') && ![...pageViews, ...sideViews].some((v) => `view:${v.key}` === page)) setPage(null);
+  }, [b.info.id, page, pageViews, sideViews]);
   // the right edge holds one panel at a time: a plugin's drawer closes the workbench's own side panels, and they close it
   useDrawerOpened(() => { setTeamSet(null); setTplAt(null); setAddFolder(false); setAdding(false); });
   useEffect(() => { if (teamSet || tplAt || addFolder || adding) openDrawer(null); }, [teamSet, tplAt, addFolder, adding]);
@@ -2496,14 +2506,18 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   // the sections in the order the layout gives (plugins 6g), hidden or folded as it says; a fold the creator clicks here
   // is kept in this browser (the default folds are set in Plugins > Settings, for the account)
   const lay = usePanelLayout(place), [folds, setFolds] = useRailFolds(), plgs = usePlugins();
-  const prefs = plgs.prefs, layoutSrc = usePluginContributions(place).layout[0], { toast } = useApp();
+  const prefs = plgs.prefs, layoutSrc = usePluginContributions(place).layout[0];
+  // the workbench's own sections a plugin's layout hides that the creator showed again: for this folder, in this browser
+  // (never the account's layout, which would carry one folder's plugin layout everywhere)
+  const [wsLay, saveWsLay] = useWorkspaceLayout(place), shown = prefs.layout ? [] : wsLay.railShown || [];
+  const hiddenHere = (id: string) => lay.rail.hidden.includes(id) && !shown.includes(id);
   const slot = (id: string, node: ReactNode) => {
     // a section of a feature switched off here (its official plugin) is not there at all
     const owner = RAIL_OWNER[id];
     if (owner && !featureOn(plgs.plugins, plgs.switches, place, owner)) return null;
     const folded = folds[id] ?? lay.rail.collapsed.includes(id);
     const click = (e: ReactMouseEvent<HTMLDivElement>) => { const el = e.target as HTMLElement; if (el.closest('h3') && !el.closest('button, a, input, select, label, summary, [role="button"]')) setFolds(id, !folded); };
-    return <div key={id} className={`wb-rail-slot foldable${folded ? ' folded' : ''}`} data-rail={id} style={{ order: lay.rail.order.indexOf(id) }} hidden={lay.rail.hidden.includes(id) || undefined} onClick={click}>{node || null}</div>;
+    return <div key={id} className={`wb-rail-slot foldable${folded ? ' folded' : ''}`} data-rail={id} style={{ order: lay.rail.order.indexOf(id) }} hidden={hiddenHere(id) || undefined} onClick={click}>{node || null}</div>;
   };
   const rev = tm ? tm.team.tasks.map((x) => x.id + ':' + x.status).join(',') : '';
   // a plugin's detail asks for the place its feature shows: this environment (the MCP list is its own bubble)
@@ -2543,9 +2557,9 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
       {(() => {
         // the workbench's own sections a plugin's layout hides are named here, with the way back, so they never seem gone
         if (prefs.layout || !layoutSrc) return null;
-        const hid = OWN_SECTIONS.filter((id) => lay.rail.hidden.includes(id) && (id === 'env' || id === 'plan' || !!tm) && !(RAIL_OWNER[id] && !featureOn(plgs.plugins, plgs.switches, place, RAIL_OWNER[id]!)));
+        const hid = OWN_SECTIONS.filter((id) => hiddenHere(id) && (id === 'env' || id === 'plan' || !!tm) && !(RAIL_OWNER[id] && !featureOn(plgs.plugins, plgs.switches, place, RAIL_OWNER[id]!)));
         if (!hid.length) return null;
-        const show = () => void setAccountLayout({ ...lay, rail: { ...lay.rail, hidden: lay.rail.hidden.filter((x) => !hid.includes(x as typeof hid[number])) } }).catch((e: Error) => toast(e.message || t('That did not save. Try again.', '没有保存成功，请重试。'), true));
+        const show = () => void saveWsLay({ railShown: [...new Set([...shown, ...hid])] });
         return (
           <p className="dim fs-xs wb-rail-hidden" style={{ order: 99 }}>
             {t('{plugin} hides {sections}.', '{plugin} 隐藏了{sections}。', { plugin: layoutSrc.pluginName, sections: hid.map((id) => OWN_SECTION_NAME[id]()).join(t(', ', '、')) })}{' '}
