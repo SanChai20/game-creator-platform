@@ -94,6 +94,8 @@ export const wise = async (method, path, body) => (await t(method, 'wise' + path
 /** Every country creators could be paid in before #516 closed JP, MX, IN, ID and AE with their currencies (src/regions.ts
  *  PAYOUT_COUNTRIES_DEFAULT as it was): the suites that test the closed currencies give their test creators these
  *  countries, so the test Worker opens them for the length of the suite and puts the setting back after. */
+/** The declaration a creator license purchase needs since 2026-12-19 (src/license-declaration.ts): an individual living in GB. */
+export const LICENSE_DECLARATION = { individual: true, country: 'GB', truthful: true };
 export const CANDIDATE_COUNTRIES = ['GB', 'AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE', 'IS', 'LI', 'NO', 'CH', 'US', 'CA', 'AU', 'NZ', 'JP', 'HK', 'SG', 'KR', 'MX', 'IN', 'TR', 'ZA', 'ID', 'MY', 'PH', 'TH', 'VN', 'AE', 'IL'].join(',');
 /** Writes a setting row on the test Worker (value JSON-encoded, as the admin route stores it) or deletes it (undefined).
  *  Settings are cached 15 s per isolate, so it waits 16 s after a change. */
