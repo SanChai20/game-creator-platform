@@ -941,6 +941,7 @@
   "Enter your code": "코드 입력",
   "Entries": "출품작",
   "Entries can be withdrawn only while they are open.": "출품 접수 기간에만 출품을 철회할 수 있습니다.",
+  "This entry was disqualified, so it cannot be withdrawn. Contact the platform if you think this is wrong.": "이 출품작은 실격 처리되어 철회할 수 없습니다. 잘못되었다고 생각하면 플랫폼에 문의하세요.",
   "Entries can stay open at most {entry_days_max} days.": "출품은 최대 {entry_days_max}일 동안 받을 수 있습니다.",
   "Entries close": "출품 마감",
   "Entries close {date}": "{date} 출품 마감",

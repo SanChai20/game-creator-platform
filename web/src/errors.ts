@@ -220,6 +220,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "jams.jam_takes_games_made": (p) => t("This jam takes only games made for it: the project has to be created after the jam started.", "本次游戏创作节只接受为它制作的游戏：项目必须在活动开始后创建。", p),
   "jams.most_entries_per_creator": (p) => t("At most {entries_per_creator} entries per creator.", "每位创作者最多 {entries_per_creator} 个参赛作品。", p),
   "jams.entries_withdrawn_while_they": (p) => t("Entries can be withdrawn only while they are open.", "只有在投稿开放期间才能撤回参赛作品。", p),
+  "jams.entry_disqualified_no_withdraw": (p) => t("This entry was disqualified, so it cannot be withdrawn. Contact the platform if you think this is wrong.", "这件作品已被取消资格，因此不能撤回。如果你认为有误，请联系平台。", p),
   "jams.such_entry_yours": (p) => t("No such entry of yours.", "没有这个属于你的参赛作品。", p),
   "jams.sign_vote": (p) => t("Sign in to vote.", "登录后才能投票。", p),
   "jams.voting_open": (p) => t("Voting is not open.", "投票尚未开放。", p),
