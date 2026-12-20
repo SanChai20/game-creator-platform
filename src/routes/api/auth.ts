@@ -3,6 +3,7 @@ import { AppError, bad, forbidden, notFound, type User } from '../../env';
 import {
   clearGuestCookie,
   clientNet,
+  ipHash,
   existingGuestId,
   hasMark,
   loginIdOf,
@@ -503,7 +504,7 @@ api.post('/auth/handoff', async (c) => {
   const loginId = await loginIdOf(c.req.raw, site);
   if (!to || site === 'admin' || to === site || !loginId) throw bad('This sign-in cannot be carried there.');
   await rateLimit(c.env, 'handoff:' + u.id, 60, 600);
-  return c.json({ code: await issueHandoff(c.env, u.id, loginId, to) });
+  return c.json({ code: await issueHandoff(c.env, u.id, loginId, to, await ipHash(c.env, c.req.raw)) });
 });
 
 api.post('/auth/handoff/redeem', async (c) => {
