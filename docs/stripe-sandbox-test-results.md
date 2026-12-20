@@ -114,7 +114,7 @@ cd paytest/tests && PAYTEST_PAYOUT=po_... node 11-stripe-payout.mjs
 | A Stripe payout needs at least £200 (`amount_too_small`: "Amount must be no less than £200.00") and the available balance (`balance_insufficient`). The sandbox's available GBP balance was -8127p while 9,777,495p was pending. Sales paid with `pm_card_bypassPending` are available at once (four £99.99 sales lifted it to 30629p). | Probes before `11-stripe-payout`; `11` P1 |
 | A sandbox payout (`po_1UlyUVFQN3vs6qOugKjfx2k9`, 20000p, arrival date two days ahead) was `paid` within a second. Stripe sent `payout.updated` x2, `payout.paid` and then `payout.created`: `payout.created` can arrive after `payout.paid`. The account's test bank account is `ba_1UljlAFQN3vs6qOuahKirpzW`; the test Worker's key cannot list external accounts (`more_permissions_required`). | `11-stripe-payout` |
 | `pm_card_visa` has one card fingerprint for every payment, so any account that pays with it "shares a card" with every buyer who does; `pm_card_riskLevelElevated` gives Radar `elevated`; `pm_card_visa`, `pm_card_visa_debit`, `pm_card_mastercard` and `pm_card_mastercard_debit` are four different fingerprints. | `12-risk-model` RL0, RF4, RF6 |
-| Stripe still refuses a refund (400 `charge_disputed`) on a charge whose chargeback was lost, not only while it is open (a £1 refund on a £10 charge after `losing_evidence`, 2026-12-20). The sandbox opens every dispute for the whole amount left on the charge, so whether a lost *partial* chargeback leaves its undisputed rest refundable could not be seen; if Stripe answers the same live, the takedown refund of that rest (review 2026-12-19 B8) is always set aside for an admin. | `03b-partial-loss-takedown` PL2 |
+| Stripe still refuses a refund (400 `charge_disputed`) on a charge whose chargeback was lost, not only while it is open (a £1 refund on a £10 charge after `losing_evidence`, 2026-12-20). The sandbox opens every dispute for the whole amount left on the charge, so whether a lost *partial* chargeback leaves its undisputed rest refundable could not be seen; so the owner decided (2026-12-20, Refund Policy section 6) that the rest of a lost partial chargeback is never refunded; the takedown no longer tries (B8 refund removed). | `03b-partial-loss-takedown` PL2 |
 | Stripe answers 404 "No such notification" for an event id it does not have. | `13-scheduled-jobs` SE2 |
 | The Wise sandbox takes any 8-digit account number at sort code 231470. The fixed UK test accounts of the Wise suites (231470/28821822, 404784/70872490) are linked by hundreds of earlier test creators (the largest loose-hash group had 238), so a new creator on them is linked to all of those at once. | Probe `p6.mjs`; `12-risk-model` first run (RS1, RS2) |
 | A checkout opened during a scheduled commission change whose date has come uses the new rate before the job makes it current (`ratesAt`). | `13-scheduled-jobs` CC1 |
@@ -1072,4 +1072,9 @@ and finishes.
 | `12-risk-model` | 44 | 0 | 3 | |
 | `13-scheduled-jobs` | 14 | 0 | 0 | |
 | `14-load-purchases` | 4 | 0 | 0 | After the LD2 fix (first pass 3 + 1 test flaw) |
+
+2026-12-20, after the owner's decision (no refund of the rest of a lost partial chargeback; the B8 refund removed from
+`src/refunds.ts`): `03b` PL1 rerun on the test Worker Version `4157d663` with the change: 16 passed, 0 failed. The
+takedown asks Stripe for nothing on the disputed sale, the buyer keeps the no-charge copy, the creator keeps the share of
+the undisputed part, and the job finishes.
 
