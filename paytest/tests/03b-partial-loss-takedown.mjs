@@ -1,12 +1,13 @@
-// Review 2026-12-19 B8 (PR #676) against the Stripe sandbox: a violation takedown refunds the undisputed rest of a sale
-// whose partial chargeback was lost, takes back the buyer's no-charge copy, and finishes.
+// A lost partial chargeback inside a violation takedown's window, against the Stripe sandbox. Owner decision 2026-12-20
+// (Refund Policy section 6): the dispute settles the purchase and the rest is not refunded, by the takedown or otherwise;
+// review 2026-12-19 B8 had planned to refund it, which Stripe refuses on a charge whose chargeback was lost (PL2).
 //
 // Stripe's test cards open every dispute for the whole amount still on the charge (docs.stripe.com/testing: "all test
 // cards for disputes are for the full amount"), so a lost partial chargeback that leaves an undisputed rest never happens
 // in the sandbox. PL1 makes that one dispute with /t/dispute (src/earnings.ts applyDispute on a real paid charge, standing
-// in for the webhook's GET /disputes/<id>); the takedown, the job, the refund of the rest at Stripe and the refund's own
-// events are the production code against the sandbox. PL2 is a real lost chargeback (Stripe's own dispute and events),
-// to read what Stripe answers to a further refund on a charge whose dispute was lost, and that the takedown asks nothing.
+// in for the webhook's GET /disputes/<id>); the takedown and its job are the production code against the sandbox. PL2 is
+// a real lost chargeback (Stripe's own dispute and events), to read what Stripe answers to a further refund on a charge
+// whose dispute was lost, and that the takedown asks nothing.
 import { t, user, sale, sql, stripe, purchaseOf, ledgerOf, sum, fmt, waitFor, sleep, check, note, notTestable, done } from './lib.mjs';
 
 note('Partial loss', `sandbox block lists emptied: ${JSON.stringify((await t('POST', 'unblock')).json?.removed)}`);
@@ -42,16 +43,14 @@ const k1 = await kept(p1.id);
 check(S, 'the chargeback is lost: the sale ends dispute_lost and the buyer keeps a no-charge copy', lost.json?.ok && q1.status === 'dispute_lost' && k1?.status === 'paid' && await owns(s1.b.id, G.A.id), { answer: lost.json, status: q1.status, kept: k1 });
 note(S, `creator ledger after the loss: ${fmt(await ledgerOf(p1.id)).join(' ')}`);
 await runRefunds(3);
-const rest = await waitFor(async () => { const rs = (await refundsOf(s1.pi)).filter((r) => r.status === 'succeeded'); return rs.length ? rs : null; }, 60000, 3000) || [];
-check(S, 'the takedown refunds the £6 not taken back, once, at Stripe, as the undisputed rest', rest.length === 1 && rest[0].amount === 600 && rest[0].metadata?.takedown === 'undisputed rest' && rest[0].metadata?.purchase === p1.id, (await refundsOf(s1.pi)).map((r) => [r.id, r.amount, r.status, r.metadata]));
-const done1 = await waitFor(async () => { const p = await P(s1); const k = await kept(p1.id); return p.refunded_cents === 600 && k?.status === 'refunded' ? { p, k } : null; }, 90000, 4000);
-q1 = await P(s1);
-check(S, "the refund's events book it: refunded_cents 600 and the no-charge copy taken back", !!done1, { refunded_cents: q1.refunded_cents, status: q1.status, kept: await kept(p1.id) });
-check(S, 'the buyer no longer owns the game', !(await owns(s1.b.id, G.A.id)));
-check(S, 'the creator keeps nothing of the disputed sale', sum(await ledgerOf(p1.id)) === 0, fmt(await ledgerOf(p1.id)));
-await runRefunds(2);
 const gA = await game(G.A.id);
-check(S, "the takedown's refund job finishes (removal_refunds 0) and sends no second refund", gA.removal_refunds === 0 && (await refundsOf(s1.pi)).length === 1, { game: gA, refunds: (await refundsOf(s1.pi)).map((r) => [r.amount, r.status]) });
+q1 = await P(s1);
+check(S, 'the takedown asks Stripe for no refund of the rest: nothing refunded on the disputed sale', (await refundsOf(s1.pi)).length === 0 && !(q1.refunded_cents > 0), { refunds: (await refundsOf(s1.pi)).map((r) => [r.amount, r.status]), refunded_cents: q1.refunded_cents });
+check(S, 'the buyer keeps the no-charge copy (an admin can take it back)', (await kept(p1.id))?.status === 'paid' && await owns(s1.b.id, G.A.id), await kept(p1.id));
+// like a sale the takedown never refunds for another reason (a suspended buyer, review B5), the creator keeps the share of
+// the part the loss restored to them (dispute_lost +); only the disputed part was taken back
+check(S, "the creator's share of the undisputed part is not taken back", sum(await ledgerOf(p1.id)) > 0 && (await ledgerOf(p1.id)).some((x) => x.kind === 'dispute_lost' && x.amount_cents > 0), { ledger: fmt(await ledgerOf(p1.id)), risk_hold: q1.risk_hold });
+check(S, "the takedown's refund job finishes (removal_refunds 0)", gA.removal_refunds === 0, gA);
 const bad = await sql('SELECT entry, SUM(amount) AS s FROM finance_journal WHERE ref = ? GROUP BY entry HAVING SUM(amount) != 0', [p1.id]);
 check(S, 'every journal entry of the disputed sale balances', bad.length === 0, bad);
 

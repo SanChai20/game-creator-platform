@@ -97,7 +97,7 @@ us and the issues these tests found.
 | `01-purchases` | Checkout creation and its refusals, the webhook's signature checks, what a paid session records, the commission split, fees. |
 | `02-refunds` | Buyer refunds and the refund policy, admin refunds, partial refunds, failed and pending refunds; who started a refund (an admin's does not count as the buyer's), a creator's refund from a purchase-help case (covered, or sent to the platform), removal refunds per order with backoff and a dead letter, the refund exchange check set aside. |
 | `03-disputes` | Chargebacks won and lost, inquiries, early fraud warnings. |
-| `03b-partial-loss-takedown` | Review 2026-12-19 B8: a takedown refunds the undisputed rest of a lost partial chargeback at Stripe (the dispute via `/t/dispute`), takes the no-charge copy back and finishes; a real lost chargeback and Stripe's answer to a refund after it. |
+| `03b-partial-loss-takedown` | A lost partial chargeback (the dispute via `/t/dispute`) in a takedown's window: no refund of the rest (owner, 2026-12-20), the copy stays, the job finishes; a real lost chargeback and Stripe's answer to a refund after it (`charge_disputed`). |
 | `04-payouts` | Payout account, quote, authorisation, cancel, the payout run, every hold. |
 | `05-wise-webhooks` | The Wise webhook route: signatures, duplicates, refund amounts, payout failures, balance credits; cash matching of Wise credits to Stripe payouts (`payout.paid` / `payout.failed` delivered signed to the Stripe webhook). |
 | `06-payout-transfer` | A transfer's life at Wise: funded, sent, received, bounced back, refunded, cancelled. |
