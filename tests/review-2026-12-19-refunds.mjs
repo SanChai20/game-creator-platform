@@ -261,39 +261,27 @@ test('B6: a completed(unpaid) event on an open order still holds the code while 
   assert.equal(src.match(/holdForSlowSession\(env, /g).length, 2);
 });
 
-// ---- B8: the undisputed rest of a partial chargeback lost inside a takedown's window --------------------------------
+// ---- B8: a partial chargeback lost inside a takedown's window is not refunded again (owner, 2026-12-20) ------------
+// Stripe refuses any refund on a charge whose chargeback was lost (charge_disputed, paytest 03b PL2), and the owner chose
+// not to refund the rest: the dispute settles the purchase (Refund Policy section 6).
 
-async function partialLossInTakedown(payParts) {
+test('B8: the takedown asks Stripe for nothing on a sale whose partial chargeback was lost, the copy stays, and the job finishes', async () => {
   const { env, sql } = await world();
   const old = await buy(env, 'pi_old', { user: 'u_friend', ageDays: 90 }), d = await buy(env, 'pi_d', { ageDays: 20 });
   const dp = { id: 'dp_1', status: 'needs_response', amount: 400, currency: 'gbp', reason: 'general', payment_intent: 'pi_d', balance_transactions: [{ id: 'txn_w', amount: -400, currency: 'gbp' }] };
   await E.applyDispute(env, dp);
   await TD.takedownGame(env, game(sql), 'fraud', 'does not boot', 'admin', hold(env));
-  const calls = [];
-  const p = { ...pay, ...(payParts ? { async refundPart(pi, pid, amount, attempt) { calls.push({ pi, pid, amount, attempt }); return payParts(pi, pid, amount, attempt); } } : {}) };
+  const asked = [];
+  const p = { ...pay, async refund(pi, ...rest) { asked.push(pi); return pay.refund(pi, ...rest); } };
   await R.removalRefunds(env, p);
   await E.applyDispute(env, { ...dp, status: 'lost' });
-  assert.equal(sale(sql, d.id).status, 'dispute_lost');
-  assert.equal(await E.owns(env, 'u_buyer', 'g1'), true, 'the buyer kept a no-charge copy');
   for (let i = 0; i < 3; i++) { await R.removalRefunds(env, p); sql.exec('UPDATE purchases SET refund_job_retry_at = NULL'); }
-  return { env, sql, old, d, calls };
-}
-
-test('B8: the takedown refunds the undisputed rest of a partial chargeback lost, takes the copy back, and finishes', async () => {
-  const { env, sql, old, d, calls } = await partialLossInTakedown(async (pi, pid, amount) => ({ id: 're_rest_' + pid, status: 'succeeded', amount, currency: 'gbp', payment_intent: pi }));
-  assert.deepEqual(calls.map((c) => [c.pi, c.amount, c.attempt]), [['pi_d', 600, 1]], 'once, for the £6 not taken back by the chargeback');
-  assert.equal(sale(sql, d.id).refunded_cents, 600);
-  assert.equal(await E.owns(env, 'u_buyer', 'g1'), false, 'the no-charge copy is taken back');
-  assert.equal(sql.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE ref = ?").get(d.id).n, 0, 'the creator keeps nothing of it');
+  assert.equal(sale(sql, d.id).status, 'dispute_lost');
+  assert.ok(!asked.includes('pi_d'), 'no refund of the rest is asked of Stripe');
+  assert.equal(sale(sql, d.id).refunded_cents || 0, 0);
+  assert.equal(await E.owns(env, 'u_buyer', 'g1'), true, 'the no-charge copy stays until an admin takes it back');
   assert.equal(game(sql).removal_refunds, 0, 'the job finishes');
   assert.equal(sale(sql, old.id).risk_hold, 'resolved: takedown refunds done');
-});
-
-test('B8: a rest refund Stripe refuses is set aside for an admin and the job still finishes', async () => {
-  const { sql, d, calls } = await partialLossInTakedown(async () => { const e = new Error('refused'); e.code = 'stripe_error'; throw e; });
-  assert.equal(calls.length, 1, 'not sent again');
-  assert.equal(sale(sql, d.id).refund_job_attempts, R.REFUND_JOB_TRIES);
-  assert.equal(game(sql).removal_refunds, 0);
 });
 
 // ---- B7: rare refund and dispute orders after a partial chargeback was lost ----------------------------------------
