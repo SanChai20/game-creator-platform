@@ -626,27 +626,33 @@ function FreeEntryPassBox({ slug, pass, onClaimed }: { slug: string; pass: JamPa
 }
 
 function EnterCard({ slug, data, open, reload }: { slug: string; data: JamData; open: boolean; reload: () => Promise<unknown> | void }) {
-  const { user } = useApp(), { busy, act } = useAct();
+  const { user, config } = useApp(), { busy, act } = useAct();
   const [pick, setPick] = useState('');
   const j = data.jam;
   if (j.phase === 'cancelled' || j.phase === 'ended' || j.phase === 'results' || j.phase === 'voting' || j.phase === 'auditing' || j.phase === 'jury_review') return null;
   const title = j.kind === 'festival' ? t('Show your game in this festival', '让你的游戏参加本游戏节') : t('Take part in this jam', '参加本次游戏创作节');
   const canUsePass = !!j.featured && !!j.allow_free_entry;
-  const showPassBox = !!user && !user.creator && (!!data.my_pass || (canUsePass && j.kind !== 'jam'));
+  // while the platform asks for a license to create projects, the free entry pass is how a creator without one makes a
+  // game for a jam that takes only new games, so it is offered for jams too (review 2026-12-20)
+  const createNeedsLicense = !!config?.settings?.creator_fee_for_projects;
+  const showPassBox = !!user && !user.creator && (!!data.my_pass || (canUsePass && (j.kind !== 'jam' || createNeedsLicense)));
+  const passForSignIn = canUsePass && (j.kind !== 'jam' || createNeedsLicense);
 
   if (!open) return (
     <section className="hc-surface hc-pad hc-col" style={{ gap: 12 }}>
       <h2 style={{ fontSize: 'var(--fs-2xl)' }}>{title}</h2>
       <p className="hc-mute">{t('Entries open {date}. The theme is revealed then: make a new game for it and enter it here.', '{date} 开放投稿，届时公布主题：为它做一款新游戏，然后在这里参加。', { date: date(j.starts_at) })}</p>
       {j.kind === 'jam' && (
-        <p className="hc-small">{t('Game jam entries must be free games — anyone can create and publish a free game without a creator license.', 'Game Jam 参赛作品必须是免费游戏——任何人都无需创作者许可即可创作并发布免费游戏。')}</p>
+        <p className="hc-small">{createNeedsLicense
+          ? t('Game jam entries must be free games. Creating a new project needs a creator license right now; this jam\'s free entry pass lets you make one for it.', 'Game Jam 参赛作品必须是免费游戏。目前创建新项目需要创作者许可；本次活动的免费参赛通行证可以让你为它创建一个项目。')
+          : t('Game jam entries must be free games — anyone can create and publish a free game without a creator license.', 'Game Jam 参赛作品必须是免费游戏——任何人都无需创作者许可即可创作并发布免费游戏。')}</p>
       )}
       {showPassBox && <FreeEntryPassBox slug={slug} pass={data.my_pass} onClaimed={reload} />}
       {user ? (
         <div className="hc-row wrap">
           <Button to="/console" variant="ink">{t('Open creator console', '打开创作者控制台')}</Button>
         </div>
-      ) : canUsePass && j.kind !== 'jam' ? (
+      ) : passForSignIn ? (
         <div className="hc-row wrap"><Button to={loginUrl()} variant="ink">{t('Sign in to claim a free entry pass', '登录领取免费参赛通行证')}</Button></div>
       ) : null}
     </section>

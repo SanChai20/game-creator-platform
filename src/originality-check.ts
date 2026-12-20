@@ -630,7 +630,11 @@ export async function publishGate(env: Env, p: Project, v: Version): Promise<str
   const report = parseJson<Record<string, any>>(v.report, {});
   const declared = s.content_check ? await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null) : null;
   const hash = await listingDigest(p);
-  if (!report.originality && (s.dup_check || s.content_check)) {
+  // a version whose report carries no content review (verified before the review existed, or while it was off) gets it
+  // here, whichever way it goes live: a rollback or putting it back online too (review 2026-12-20: an old version that
+  // was never reviewed came back by restore)
+  const unreviewed = s.content_check && !(Array.isArray(report.checks) && report.checks.some((c: any) => c && c.id === 'content'));
+  if ((!report.originality || unreviewed) && (s.dup_check || s.content_check)) {
     const r: Record<string, any> = { ...report, ok: true, checks: [] as any[], notes: [...(report.notes || [])] };
     await originalityCheck(env, p, v, r);
     const bad = r.checks.filter((c: any) => !c.ok);
