@@ -14,6 +14,7 @@ import { confirmedFindings } from './projects';
 import { getSettings } from './settings';
 import { auditFiles } from './audit';
 import { notifyAdmins } from './mail';
+import { gameKindReview } from './release-gate';
 import { now, parseJson } from './util';
 
 export interface PatrolFinding { kind: string; game: string; slug: string; version: number | null; detail: string }
@@ -21,16 +22,17 @@ const DAY = 86400000;
 
 export async function livePatrol(env: Env, at = now(), opts: { filesPage?: number; notify?: boolean } = {}): Promise<{ findings: PatrolFinding[]; files_checked: number }> {
   const s = await getSettings(env), out: PatrolFinding[] = [];
-  const live = (await env.DB.prepare(`SELECT p.id, p.slug, p.live_version, p.violation_version, v.report
+  const live = (await env.DB.prepare(`SELECT p.id, p.slug, p.live_version, p.violation_version, v.report, v.review
       FROM projects p JOIN versions v ON v.project_id = p.id AND v.n = p.live_version
-      WHERE p.status = 'live' OR (p.status = 'offline' AND p.owners_only = 1) LIMIT 5000`).all<{ id: string; slug: string; live_version: number; violation_version: number | null; report: string | null }>()).results;
+      WHERE p.status = 'live' OR (p.status = 'offline' AND p.owners_only = 1) LIMIT 5000`).all<{ id: string; slug: string; live_version: number; violation_version: number | null; report: string | null; review?: string | null }>()).results;
   for (const g of live) {
     const rep = parseJson<{ checks?: { id: string }[]; originality?: { game?: string } }>(g.report, {});
     const f = confirmedFindings(rep);
     if (f.length) out.push({ kind: 'finding_live', game: g.id, slug: g.slug, version: g.live_version, detail: f.map((x) => `${x.label}${x.detail ? ` (${x.detail})` : ''}`).join('; ') });
     if (g.violation_version != null && g.live_version <= g.violation_version) out.push({ kind: 'violation_live', game: g.id, slug: g.slug, version: g.live_version, detail: `version ${g.live_version} is live although the platform took version ${g.violation_version} down` });
     if (s.content_check && !(rep.checks || []).some((c) => c && c.id === 'content')) out.push({ kind: 'never_reviewed', game: g.id, slug: g.slug, version: g.live_version, detail: 'its report has no content review' });
-    if (rep.originality?.game === 'not_game') out.push({ kind: 'not_a_game', game: g.id, slug: g.slug, version: g.live_version, detail: 'the verification found nothing in it that answers the player' });
+    const notGame = g.review === 'approved' ? null : gameKindReview(g);
+    if (notGame) out.push({ kind: 'not_a_game', game: g.id, slug: g.slug, version: g.live_version, detail: `the verification found no game in it (${notGame}) and no admin has confirmed it is one` });
   }
   const waived = (await env.DB.prepare(`SELECT e.project_id, p.slug, e.version, e.detail FROM events e JOIN projects p ON p.id = e.project_id
       WHERE e.kind = 'release_waived' AND e.created_at >= ? ORDER BY e.created_at DESC LIMIT 200`).bind(at - DAY).all<{ project_id: string; slug: string; version: number | null; detail: string }>()).results;
