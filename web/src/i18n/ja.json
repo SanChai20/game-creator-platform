@@ -7673,5 +7673,10 @@
   "Add your payout details first, so we know which country you live in.": "お住まいの国を確認するため、先に受取情報を追加してください。",
   "Its results are frozen and its awards stand. Revoke the awards before cancelling it.": "結果は確定済みで、賞は有効なままです。中止する前に賞を取り消してください。",
   "Unknown criterion for this event: {c}.": "このイベントにない評価基準です：{c}。",
+  "Game jam entries must be free games. Creating a new project needs a creator license right now; this jam's free entry pass lets you make one for it.": "ゲームジャムの応募作品は無料ゲームに限られます。現在、新しいプロジェクトの作成にはクリエイターライセンスが必要です。このジャムの無料参加パスがあれば、ジャム用のプロジェクトを作成できます。",
+  "This game is no longer available, so it was closed.": "このゲームは提供が終了したため、閉じられました。",
+  "Sign in to watch other players": "他のプレイヤーを観戦するにはサインインしてください",
+  "Failed checks that a review cannot override": "レビューでは覆せない失敗したチェック",
+  "Sign in to report this game": "このゲームを報告するにはサインインしてください",
   "{plugin} hides {sections}.": "{plugin} が{sections}を非表示にしています。"
 }

@@ -262,6 +262,7 @@ export const JOBS: JobDefinition[] = [
   { job: 'old feedback', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 25_000, what: 'Expired feedback cleanup' },
   { job: 'old chat', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 30_000, what: 'Old chat, invite and notification cleanup' },
   { job: 'risk daily', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 120_000, what: 'Daily creator risk pass' },
+  { job: 'live patrol', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 120_000, what: 'Daily patrol of live games: findings, violations, jam prices, one page of the bucket audit (review 2026-12-20)' },
   { job: 'gift requests', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 25_000, what: 'Lapsed gift request cleanup' },
   { job: 'sanctions list', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 120_000, what: 'Daily sanctions list refresh and rescreening' },
   { job: 'final settlements', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 120_000, what: 'Final earnings settlement rounds' },

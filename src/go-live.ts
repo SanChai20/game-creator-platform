@@ -3,7 +3,7 @@ import type { Env, Project, Version } from './env';
 import { now, parseJson, rid } from './util';
 import { reviveStmts, outcomeOf } from './store-quality';
 
-export type Health = { ok: boolean; detail: string; superseded?: boolean };
+export type Health = { ok: boolean; detail: string; superseded?: boolean; refused?: boolean };
 export type WaitHealthy = (env: Env, url: string, version: number) => Promise<Health>;
 export type MaturePatch = { age: number | null; mature: string; langs: string };
 
@@ -26,7 +26,14 @@ export interface LiveSnapshot {
 export interface SwitchOptions {
   attemptId?: string;
   prevSnapshot?: LiveSnapshot;
+  /** projects.disposition_gen as it was when the release gate passed (src/disposition.ts). When given, the switch only
+   *  happens while no platform decision (takedown, removal, taking it offline, a copyright hold) was made since, and while
+   *  the version is not one the platform holds offline (review 2026-12-20 H2). */
+  fence?: number;
 }
+
+/** What a refused switch tells the creator: a platform decision came in while the release was being made. */
+export const FENCE_REFUSED = 'The platform made a decision about this game (a takedown, a removal, taking it offline or a copyright hold) while this release was being made, so it did not go live. Check the game\'s status and publish again if it is still allowed.';
 
 /** Reads the exact pre-switch fields of a project and target version for rollback / recovery. */
 export async function captureLiveSnapshot(env: Env, p: Project, v: Version): Promise<LiveSnapshot> {
@@ -79,18 +86,29 @@ export async function switchLive(
   const devs = devicesOf(v.manifest);
   const outcome = outcomeOf(v.report);
 
+  // the switch happens only while nothing the platform decided since the gate passed stands in its way (fence)
+  const fenced = opts?.fence !== undefined;
+  const fenceSql = fenced ? ' AND COALESCE(disposition_gen, 0) = ? AND copyright_hold IS NULL AND (violation_version IS NULL OR violation_version < ?)' : '';
+  const fenceArgs = fenced ? [opts!.fence!, v.n] : [];
   const switchStmts = (meta: MaturePatch | void) => {
     const upd = isMaturePatch(meta)
       ? env.DB.prepare(
-          "UPDATE projects SET status = 'live', live_version = ?, live_isolation = ?, live_devices = ?, published_at = COALESCE(published_at, ?), cover_key = COALESCE(cover_key, ?), eng_outcome = ?, age = ?, mature = ?, langs = ?, live_attempt = ?, updated_at = ? WHERE id = ? AND status != 'removed'",
-        ).bind(v.n, iso, devs, t, v.screenshot_key, outcome, meta.age ?? 0, meta.mature, meta.langs, attemptId, t, p.id)
+          `UPDATE projects SET status = 'live', live_version = ?, live_isolation = ?, live_devices = ?, published_at = COALESCE(published_at, ?), cover_key = COALESCE(cover_key, ?), eng_outcome = ?, age = ?, mature = ?, langs = ?, live_attempt = ?, updated_at = ? WHERE id = ? AND status != 'removed'${fenceSql}`,
+        ).bind(v.n, iso, devs, t, v.screenshot_key, outcome, meta.age ?? 0, meta.mature, meta.langs, attemptId, t, p.id, ...fenceArgs)
       : env.DB.prepare(
-          "UPDATE projects SET status = 'live', live_version = ?, live_isolation = ?, live_devices = ?, published_at = COALESCE(published_at, ?), cover_key = COALESCE(cover_key, ?), eng_outcome = ?, live_attempt = ?, updated_at = ? WHERE id = ? AND status != 'removed'",
-        ).bind(v.n, iso, devs, t, v.screenshot_key, outcome, attemptId, t, p.id);
+          `UPDATE projects SET status = 'live', live_version = ?, live_isolation = ?, live_devices = ?, published_at = COALESCE(published_at, ?), cover_key = COALESCE(cover_key, ?), eng_outcome = ?, live_attempt = ?, updated_at = ? WHERE id = ? AND status != 'removed'${fenceSql}`,
+        ).bind(v.n, iso, devs, t, v.screenshot_key, outcome, attemptId, t, p.id, ...fenceArgs);
     return [
       upd,
-      env.DB.prepare('UPDATE versions SET published_at = ? WHERE project_id = ? AND n = ?').bind(t, p.id, v.n),
+      // the version counts as published only when this attempt's switch took effect
+      env.DB.prepare('UPDATE versions SET published_at = ? WHERE project_id = ? AND n = ? AND EXISTS (SELECT 1 FROM projects WHERE id = ? AND live_attempt = ? AND live_version = ?)').bind(t, p.id, v.n, p.id, attemptId, v.n),
     ];
+  };
+  // whether this attempt's switch took effect (read back: a fenced switch changes nothing when a decision came in)
+  const switchedHere = async () => !!(await env.DB.prepare('SELECT 1 AS ok FROM projects WHERE id = ? AND live_attempt = ? AND live_version = ?').bind(p.id, attemptId, v.n).first());
+  const refusedHealth = async (): Promise<Health> => {
+    const cur = await env.DB.prepare('SELECT status FROM projects WHERE id = ?').bind(p.id).first<{ status: string }>();
+    return { ok: false, superseded: true, refused: true, detail: cur?.status === 'removed' ? 'The project was removed while publishing.' : FENCE_REFUSED };
   };
 
   if (!shared) {
@@ -101,12 +119,14 @@ export async function switchLive(
         ...switchStmts(meta),
         ...(v.n !== prev.live_version ? reviveStmts(env.DB, p.id, v.n, t, attemptId) : []),
       ]);
+      if (fenced && !(await switchedHere())) return refusedHealth();
     }
     return health;
   }
 
   const meta = await beforeSwitch();
   await env.DB.batch(switchStmts(meta));
+  if (fenced && !(await switchedHere())) return refusedHealth();
   const health = await wait(env, url, v.n);
   if (!health.ok) {
     // Only roll back if this exact attempt still owns the live pointer (a newer publish, rollback or take-offline wins).

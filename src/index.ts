@@ -1,5 +1,6 @@
 // HearthCade platform Worker: web API, OAuth authorization server, MCP server, and static hosting
 // for the web app, the SDK, the kits and the vendored Three.js build.
+import { livePatrol } from './live-patrol';
 import { retireChangeRecipients } from './payout-delegation';
 // @ts-ignore plain JS module
 import { auditRequest } from './project-audit';
@@ -1241,6 +1242,7 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       await job('old feedback', () => purgeOldFeedback(env));
       await job('old chat', async () => eachStmt(socialCleanupStmts(env.DB, t, Math.max(7, Number((await getSettings(env)).dm_keep_days) || 365))));
       await job('risk daily', async () => dailyRisk(env, await getSettings(env)));
+      await job('live patrol', () => livePatrol(env, t));
       await job('gift requests', () => eachStmt(giftCleanupStmts(env, t)));
       await job('sanctions list', () => refreshSanctions(env));
       await job('final settlements', () => settlementRounds(env));

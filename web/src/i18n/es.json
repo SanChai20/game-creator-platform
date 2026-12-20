@@ -7672,5 +7672,10 @@
   "Add your payout details first, so we know which country you live in.": "Primero añade tus datos de cobro para que sepamos en qué país vives.",
   "Its results are frozen and its awards stand. Revoke the awards before cancelling it.": "Sus resultados están congelados y sus premios siguen vigentes. Revoca los premios antes de cancelarlo.",
   "Unknown criterion for this event: {c}.": "Criterio desconocido para este evento: {c}.",
+  "Game jam entries must be free games. Creating a new project needs a creator license right now; this jam's free entry pass lets you make one for it.": "Las participaciones en una game jam deben ser juegos gratuitos. Ahora mismo crear un proyecto nuevo requiere una licencia de creador; el pase de participación gratuita de esta jam te permite crear uno para ella.",
+  "This game is no longer available, so it was closed.": "Este juego ya no está disponible, así que se cerró.",
+  "Sign in to watch other players": "Inicia sesión para ver jugar a otros jugadores",
+  "Failed checks that a review cannot override": "Comprobaciones fallidas que una revisión no puede anular",
+  "Sign in to report this game": "Inicia sesión para denunciar este juego",
   "{plugin} hides {sections}.": "{plugin} oculta {sections}."
 }
