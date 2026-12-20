@@ -9,7 +9,7 @@ import { hasStrongFactor, requireMfa } from '../mfa';
 import { freeSkillShared, liftTakedown, recordPurchase } from '../earnings';
 import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, resolveFailedRefund, setRefundReview, stripePay } from '../refunds';
 import { adminAct, adminCases, caseById, caseView } from '../purchase-help';
-import { getProject, getVersion, logEvent } from '../projects';
+import { confirmedFindings, getProject, getVersion, logEvent } from '../projects';
 import { getSettings, putSettings, SETTING_DEFS } from '../settings';
 import { AI_TASKS, MAX_CHAIN, PRICES } from '../ai-models';
 import { commissionChangeMail, devMailOn, drainOutbox } from '../mail';
@@ -348,6 +348,8 @@ admin.patch('/games/:id', async (c) => {
     // a restore withdraws a violation takedown too: its window and its holds on the game's earnings go with it (review
     // 2026-12-19 B1: they stayed, and every earlier sale was frozen for good)
     await liftTakedown(c.env, p.id);
+    // lifting a removal undoes a platform decision: it stays on record with who did it (review 2026-12-20)
+    await logEvent(c.env, p.id, 'restored', `Removal lifted by a platform admin${b.reason ? `: ${String(b.reason).slice(0, 280)}` : ''}${p.removed_reason ? ` (was removed: ${p.removed_reason})` : ''}`.slice(0, 300), null, 'admin:' + requireAdmin(c as any).id);
   }
   return c.json({ ok: true });
 });
@@ -470,7 +472,7 @@ admin.get('/reviews', async (c) => {
   return c.json({
     reviews: rows.results.map(({ report, screenshot_key, ...r }) => {
       const rep = JSON.parse(report || '{}');
-      return { ...r, screenshot: screenshot_key ? `${origin}/api/media/${screenshot_key}` : null, why: rep.gpuLimited ? 'webgpu' : rep.browser === 'unavailable' ? 'no_browser' : 'other', summary: rep.summary || '' };
+      return { ...r, screenshot: screenshot_key ? `${origin}/api/media/${screenshot_key}` : null, why: rep.gpuLimited ? 'webgpu' : rep.browser === 'unavailable' ? 'no_browser' : 'other', summary: rep.summary || '', findings: confirmedFindings(rep) };
     }),
     waiting: tot?.waiting || 0,
     ...pageMeta(tot?.n || 0, pg.page, pg.per_page),
@@ -481,6 +483,12 @@ admin.post('/reviews/:pid/:n', async (c) => {
   const me = requireAdmin(c as any), b = await c.req.json<{ action?: string; note?: string }>().catch(() => ({} as any));
   if (b.action !== 'approve' && b.action !== 'deny') throw bad('action must be "approve" or "deny".');
   const pid = c.req.param('pid'), n = Number(c.req.param('n')), note = String(b.note || '').slice(0, 500) || null;
+  if (b.action === 'approve') {
+    // a review covers what the verification browser could not run, never what it found wrong (review 2026-12-20 H1)
+    const ver = await c.env.DB.prepare('SELECT report FROM versions WHERE project_id = ? AND n = ?').bind(pid, n).first<{ report: string | null }>();
+    const findings = confirmedFindings(parseJson(ver?.report ?? null, {}));
+    if (findings.length) throw new AppError(409, `This version cannot be approved: ${findings.map((f) => `${f.label}${f.detail ? ` (${f.detail})` : ''}`).join('; ')}. Deny it; the creator fixes it and deploys a new version. If the finding is wrong, record why in the denial note so the new version's review can refer to it.`, 'findings_stand');
+  }
   const r = await c.env.DB.prepare("UPDATE versions SET review = ?, review_note = ?, reviewed_at = ?, reviewed_by = ? WHERE project_id = ? AND n = ? AND review = 'pending'")
     .bind(b.action === 'approve' ? 'approved' : 'denied', note, now(), me.id, pid, n).run();
   if (!r.meta.changes) throw notFound('No pending review for that version.');

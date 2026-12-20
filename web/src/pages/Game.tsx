@@ -510,10 +510,11 @@ export function Game({ slug }: { slug: string }) {
         </Notice>
       )}
       {ended && !url && (
-        <Notice tone="info" title={t('The game was closed', '游戏已关闭')} actions={ended === 'not_owned' ? undefined : <Button size="sm" variant="ink" onClick={() => { setEnded(null); play(); }}>{t('Play again', '重新开始')}</Button>}>
+        <Notice tone="info" title={t('The game was closed', '游戏已关闭')} actions={ended === 'not_owned' || ended === 'unavailable' ? undefined : <Button size="sm" variant="ink" onClick={() => { setEnded(null); play(); }}>{t('Play again', '重新开始')}</Button>}>
           {ended === 'signed_in' ? t('You signed in, so the guest session ended. Play again to continue on your account.', '你已登录，访客会话已结束。重新开始即可在你的账号上继续。')
             : ended === 'signed_out' ? t('This browser signed out or switched accounts, so the game was closed. Its progress stays with the account it was played on.', '此浏览器已退出登录或切换了账号，游戏已关闭。进度保留在游玩时使用的账号中。')
             : ended === 'not_owned' ? t('This game was refunded, so it was closed. Buy it again to keep playing.', '这款游戏已退款，游戏已关闭。再次购买即可继续游玩。')
+            : ended === 'unavailable' ? t('This game is no longer available, so it was closed.', '这款游戏已不再提供，游戏已关闭。')
             : t('The play session ended. Play again to start a new one.', '游玩会话已结束。重新开始即可开启新会话。')}
         </Notice>
       )}
@@ -848,6 +849,7 @@ export function Game({ slug }: { slug: string }) {
 
           {take && <ClipSaveDialog slug={slug} game={title} take={take} onClose={() => setTake(null)} />}
           {user && live && !data.is_owner && <ReportGame slug={slug} />}
+          {!user && live && <p className="hc-small"><Link to={loginUrl(`/g/${slug}`)} className="hc-link">{t('Sign in to report this game', '登录后举报这款游戏')}</Link></p>}
         </div>
 
         {/* Sticky right sidebar */}

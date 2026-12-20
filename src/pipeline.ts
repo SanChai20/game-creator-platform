@@ -179,6 +179,23 @@ async function runPreview(env: Env, job: PersistedJob, p: Project, v: Version, c
   return { ok, detail: summary };
 }
 
+/**
+ * A release whose switch was refused (a platform decision came in while it ran) already deployed its version to the game's
+ * live Worker: put back what the game's state calls for. A game nobody may play any more is taken down; one still played
+ * (live, or offline for its buyers) gets its live version back (review 2026-12-20 H2).
+ */
+async function putBackLiveWorker(env: Env, origin: string, pid: string, n: number): Promise<void> {
+  try {
+    const cur = await getProject(env, pid);
+    if (!cur) return;
+    const playable = !!cur.live_version && !cur.copyright_hold && (cur.status === 'live' || (cur.status === 'offline' && !!cur.owners_only));
+    if (!playable) { await undeployGame(env, pid, 'live'); return; }
+    if (cur.live_version === n) return;
+    const prev = await getVersion(env, pid, cur.live_version!);
+    if (prev) await deployGame(env, origin, cur, prev, 'live');
+  } catch (e) { console.error('putting the live Worker back failed', pid, n, String(e)); }
+}
+
 async function runPublish(env: Env, job: PersistedJob, p: Project, v: Version, ctx: ActiveJobContext): Promise<JobOutcome> {
   // The authoritative check: every platform requirement, right before the version goes live, whoever asked for it.
   const out: JobOutcome = { ok: false, detail: '' };
@@ -187,15 +204,19 @@ async function runPublish(env: Env, job: PersistedJob, p: Project, v: Version, c
     const attemptId = ctx.active.id;
     let gate = storedGate(v as any);
     if (ctx.active.stage !== 'switched' && ctx.active.stage !== 'finalizing') {
+      // the platform's decisions about the game as the gate saw them (p was read before it ran): any decision made after
+      // this point (a takedown, a removal, taking it offline) stops the switch below (review 2026-12-20 H2)
+      const fence = Number(p.disposition_gen ?? 0);
       gate = await releaseGate(env, p, v, { mode });
       await recordGate(env, gate);
       if (!gate.ok) { out.detail = gateText(gate); await logEvent(env, p.id, 'publish_failed', out.detail, v.n, job.actor); return; }
       const prevSnapshot = ctx.active.prevSnapshot ?? (await captureLiveSnapshot(env, p, v));
       const firstRelease = ctx.active.firstRelease ?? !prevSnapshot.published_at;
-      await ctx.checkpoint({ stage: 'switching', prevSnapshot, firstRelease });
+      await ctx.checkpoint({ stage: 'switching', prevSnapshot, firstRelease, fence });
       const url = await deployGame(env, job.origin, p, v, 'live');
       // the store labels the game from the version going live (an adults-only game is blurred and asks players to confirm) in the same batch as the switch
-      const health = await switchLive(env, p, v, url, await onSharedHost(env, p.id, 'live'), waitHealthy, () => matureOfVersion(env, v), { attemptId, prevSnapshot });
+      const health = await switchLive(env, p, v, url, await onSharedHost(env, p.id, 'live'), waitHealthy, () => matureOfVersion(env, v), { attemptId, prevSnapshot, fence });
+      if (health.refused) await putBackLiveWorker(env, job.origin, p.id, v.n);
       if (!health.ok) { out.detail = health.detail; await logEvent(env, p.id, 'publish_failed', health.detail, v.n, job.actor); return; }
       await ctx.checkpoint({ stage: 'switched' });
     }
