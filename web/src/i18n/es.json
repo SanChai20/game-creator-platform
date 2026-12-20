@@ -7678,6 +7678,5 @@
   "Sign in to watch other players": "Inicia sesión para ver jugar a otros jugadores",
   "Failed checks that a review cannot override": "Comprobaciones fallidas que una revisión no puede anular",
   "Sign in to report this game": "Inicia sesión para denunciar este juego",
-  "{plugin} hides {sections}.": "{plugin} oculta {sections}.",
-  "That did not save. Try again.": "No se guardó. Inténtalo de nuevo."
+  "{plugin} hides {sections}.": "{plugin} oculta {sections}."
 }

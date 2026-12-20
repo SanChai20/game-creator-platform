@@ -36,7 +36,10 @@ test('the drawer and the workbench side panels are one at a time', () => {
 test('sections a plugin layout hides are named in the rail with Show', () => {
   assert.match(bench, /const OWN_SECTIONS = \['board', 'team', 'plan', 'env'\] as const/);
   assert.match(bench, /wb-rail-hidden/);
-  assert.match(bench, /setAccountLayout\(\{ \.\.\.lay, rail: \{ \.\.\.lay\.rail, hidden:/);
+  // Show is for this folder in this browser: never an account-wide layout made from one folder's plugin layout
+  assert.match(bench, /saveWsLay\(\{ railShown: /);
+  assert.doesNotMatch(bench, /setAccountLayout\(/);
+  assert.match(bench, /hidden=\{hiddenHere\(id\) \|\| undefined\}/);
 });
 
 // ----- edges (2026-12-19, second pass) -----
@@ -69,4 +72,17 @@ test('frames act on the workbench only while the creator is in them; toasts are 
 test('plugin status items cannot crowd out the agent status', () => {
   assert.match(plugins, /className="wb-plg-statuses"/);
   assert.match(read('web/src/workbench/workbench.css'), /\.wb-plg-statuses \{[^}]*max-width: 50%/);
+});
+
+// ----- edges (2026-12-19, third pass) -----
+test('a plugin\'s Environment line carries the plugin\'s name on the line itself', () => {
+  assert.match(plugins, /<dt className="wb-env-plgk"[^>]*><span className="clip">\{viewTitle\(v\)\}<\/span><span className="wb-tag">\{v\.pluginName\}<\/span><\/dt>/);
+});
+test('a page closes the plugin drawer; switching agents leaves a plugin page that is not on there', () => {
+  assert.match(bench, /setPage\(p\); if \(p\) \{ setDrawer\(false\); openDrawer\(null\); \}/);
+  assert.match(bench, /if \(pagePlace\.current === at\) return;/);
+});
+test('the bottom strip takes at most 40% of the window', () => {
+  assert.match(plugins, /Math\.round\(innerHeight \* 0\.4\)/);
+  assert.doesNotMatch(plugins, /innerHeight \* 0\.6/);
 });

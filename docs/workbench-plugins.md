@@ -441,7 +441,8 @@ The drawer and the workbench's own side panels (team settings, team templates, a
 the right edge, so one is open at a time: opening the drawer closes them, opening one of them closes the drawer. A
 plugin's layout may hide the workbench's own rail sections (board, team, plan, Environment); while it does, and the
 creator has no arrangement of their own, the rail ends with a line naming the plugin and those sections, and its Show
-saves the creator's arrangement without them hidden (2026-12-19).
+shows them again in that folder, kept in that browser (`railShown` in the workspace layout); it never saves an
+account-wide arrangement, which would carry one folder's plugin layout to every folder (2026-12-19).
 
 Edges closed the same day:
 
@@ -453,6 +454,11 @@ Edges closed the same day:
 - A theme's `accent` and `nightAccent` must keep white text at 4.5:1 (`cleanColors`), as the official themes do; one
   that does not is dropped and the site's accent stays.
 - Plugin status items sit in a box of at most half the rail's status bar, so the agent's own status stays readable.
+- A plugin's Environment line shows the plugin's name beside its title, so a line titled "Computer" or "Workspace" is
+  never taken for the workbench's own.
+- Opening a page closes a plugin's drawer (also when the drawer's own frame asked for the page). Switching to an agent
+  in a place where the open plugin page is not on goes back to the conversation instead of "not on here".
+- The bottom strip is at most 40% of the window high (was 60%), so the conversation and message box keep the room.
 
 The drawer is a global (`openDrawer(key)` in `web/src/workbench/plugins.tsx`, rendered by `PluginDrawer` in the
 conversation), so the menu bar opens it without the rail. A layout gains `rail.open` (whether the right rail starts

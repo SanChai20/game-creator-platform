@@ -20,6 +20,7 @@
 .wb-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 18px; margin: 0; }
 .wb-kv dt { color: var(--text-3); }
 .wb-kv dd { margin: 0; min-width: 0; }
+.wb-kv dt.wb-env-plgk { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 200px; }
 .wb-kv.small { gap: 6px 12px; font-size: var(--fs-sm); }
 .wb-conn { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: var(--fs-sm); }
 .pad-s { padding: 4px 10px; }

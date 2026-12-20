@@ -921,6 +921,8 @@ export interface WorkspaceLayout {
   openTabs?: string[];
   activeTab?: string | null;
   railFolds?: Record<string, boolean>;
+  /** The workbench's own rail sections a plugin's layout hides that the creator chose to show again in this folder. */
+  railShown?: string[];
 }
 const WS_LAYOUT_PREFIX = 'wb.workspace-layout:';
 const wsLayoutSubs = new Set<() => void>();
