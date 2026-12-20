@@ -443,6 +443,17 @@ plugin's layout may hide the workbench's own rail sections (board, team, plan, E
 creator has no arrangement of their own, the rail ends with a line naming the plugin and those sections, and its Show
 saves the creator's arrangement without them hidden (2026-12-19).
 
+Edges closed the same day:
+
+- A plugin page fills the message box (`hc.compose`) or opens another page (`hc.openPage`) only while the creator is in
+  it (the frame is the focused element: they clicked or tabbed into it). Its toasts share the workbench's one toast
+  line, so a frame gets at most one every 3 s and 10 a minute.
+- A menu bar entry may not use the name of the workbench's File, View or Menu (the narrow window's menu) in any of the
+  six languages (`OWN_MENUS` in `src/acp-plugins.ts`; compared after NFKC, without spaces or zero-width characters).
+- A theme's `accent` and `nightAccent` must keep white text at 4.5:1 (`cleanColors`), as the official themes do; one
+  that does not is dropped and the site's accent stays.
+- Plugin status items sit in a box of at most half the rail's status bar, so the agent's own status stays readable.
+
 The drawer is a global (`openDrawer(key)` in `web/src/workbench/plugins.tsx`, rendered by `PluginDrawer` in the
 conversation), so the menu bar opens it without the rail. A layout gains `rail.open` (whether the right rail starts
 open) and `bottom: { height, collapsed }` (the strip's start). Both are starts only: once the creator opens, closes,

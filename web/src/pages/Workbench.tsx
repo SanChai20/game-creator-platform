@@ -2496,7 +2496,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
   // the sections in the order the layout gives (plugins 6g), hidden or folded as it says; a fold the creator clicks here
   // is kept in this browser (the default folds are set in Plugins > Settings, for the account)
   const lay = usePanelLayout(place), [folds, setFolds] = useRailFolds(), plgs = usePlugins();
-  const prefs = plgs.prefs, layoutSrc = usePluginContributions(place).layout[0];
+  const prefs = plgs.prefs, layoutSrc = usePluginContributions(place).layout[0], { toast } = useApp();
   const slot = (id: string, node: ReactNode) => {
     // a section of a feature switched off here (its official plugin) is not there at all
     const owner = RAIL_OWNER[id];
@@ -2545,7 +2545,7 @@ function Rail({ b, s, tm, onClose }: { b: BridgeState; s: SessionInfo | null; tm
         if (prefs.layout || !layoutSrc) return null;
         const hid = OWN_SECTIONS.filter((id) => lay.rail.hidden.includes(id) && (id === 'env' || id === 'plan' || !!tm) && !(RAIL_OWNER[id] && !featureOn(plgs.plugins, plgs.switches, place, RAIL_OWNER[id]!)));
         if (!hid.length) return null;
-        const show = () => void setAccountLayout({ ...lay, rail: { ...lay.rail, hidden: lay.rail.hidden.filter((x) => !hid.includes(x as typeof hid[number])) } }).catch(() => undefined);
+        const show = () => void setAccountLayout({ ...lay, rail: { ...lay.rail, hidden: lay.rail.hidden.filter((x) => !hid.includes(x as typeof hid[number])) } }).catch((e: Error) => toast(e.message || t('That did not save. Try again.', '没有保存成功，请重试。'), true));
         return (
           <p className="dim fs-xs wb-rail-hidden" style={{ order: 99 }}>
             {t('{plugin} hides {sections}.', '{plugin} 隐藏了{sections}。', { plugin: layoutSrc.pluginName, sections: hid.map((id) => OWN_SECTION_NAME[id]()).join(t(', ', '、')) })}{' '}

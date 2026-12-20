@@ -1499,7 +1499,7 @@ const THEME_EXAMPLE = `{
  "permissions": [],
  "contributes": {
   "themes": [{ "id": "dusk", "name": { "en": "Dusk", "zh": "黄昏" },
-   "colors": { "accent": "#0b6e68", "canvas": "#f7f5f0", "side": "#efebe3", "nightAccent": "#4fd1c5", "nightCanvas": "#161a1d", "nightSide": "#1d2226" } }]
+   "colors": { "accent": "#0b6e68", "canvas": "#f7f5f0", "side": "#efebe3", "nightAccent": "#0f7e77", "nightCanvas": "#161a1d", "nightSide": "#1d2226" } }]
  }
 }`;
 const COMMAND_EXAMPLE = `{
@@ -1589,7 +1589,7 @@ briefing (one, permission "briefing") · shows in: Environment, Briefing; agents
   { "text": {…up to 2000 characters…}, "to": "all" }   ("to": "lead", "members" or "all")
 themes (up to 5) · shows in: the theme button at the bottom left of the workbench; the theme chosen follows the creator's account.
   { "id": "dusk", "name": {…}, "colors": { "accent": "#rrggbb", "canvas": …, "side": …, "nightAccent": …, "nightCanvas": …, "nightSide": … }, "steps": { "radius": "round", "fontSize": "default", "density": "compact" } }
-  colors, as #rrggbb, day ones by day and night ones at night: "accent", "canvas", "side", "nightAccent", "nightCanvas", "nightSide", and for the panels "surface" (cards and panels), "sunk" (boxes inside them, inputs), "text", "text2" (secondary text), "nightSurface", "nightSunk", "nightText", "nightText2". A text colour is kept only with the surface colour it sits on, at a contrast of at least 4.5 (else it is dropped with a note). Text on the accent is white: keep a contrast of at least 4.5. No violet or purple accents.
+  colors, as #rrggbb, day ones by day and night ones at night: "accent", "canvas", "side", "nightAccent", "nightCanvas", "nightSide", and for the panels "surface" (cards and panels), "sunk" (boxes inside them, inputs), "text", "text2" (secondary text), "nightSurface", "nightSunk", "nightText", "nightText2". A text colour is kept only with the surface colour it sits on, at a contrast of at least 4.5 (else it is dropped with a note). Text on the accent is white: an accent under a contrast of 4.5 with white is dropped with a note. No violet or purple accents.
   steps, each one of three fixed steps: "radius" sharp, default or round (corners); "fontSize" small, default or large; "density" compact, default or comfortable (row height). Nothing else: a theme sets no CSS, font or picture. A theme may bring colors, steps or both.
 mcpServers (up to 8) · shows in: MCP servers (the button at the bottom left), tagged with the plugin's name; agents get the tools.
   Remote (permission "mcp:remote"): { "palette": { "url": "https://…", "type": "http", "headers": { "Authorization": "" } } }. https only; leave header values empty, the creator fills them in on their computer.

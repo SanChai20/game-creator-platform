@@ -372,7 +372,7 @@ test('the hub: a computer\'s plugins are added from its report, without any comm
 test('cards and themes: a card names a tool of the plugin\'s own, a theme only colours; the page gets them where they are on', () => {
   const m = manifest({ contributes: {
     cards: [{ id: 'sheet-preview', tool: 'sprite-tools.preview' }, { id: 'foreign', tool: 'other.preview' }, { id: 'bare', tool: 'preview' }],
-    themes: [{ id: 'neon', name: 'Neon', colors: { accent: '#FF00aa', canvas: '#f4f4f4', nightSide: '#000000', font: 'Comic Sans', side: 'red; background:url(x)' } }, { id: 'empty', colors: { accent: 'blue' } }],
+    themes: [{ id: 'neon', name: 'Neon', colors: { accent: '#B4471A', canvas: '#f4f4f4', nightSide: '#000000', font: 'Comic Sans', side: 'red; background:url(x)' } }, { id: 'empty', colors: { accent: 'blue' } }],
   } });
   const r = P.cleanManifest(m, { now: NOW });
   assert.ok(!('error' in r), r.error);
@@ -380,7 +380,7 @@ test('cards and themes: a card names a tool of the plugin\'s own, a theme only c
   assert.deepEqual(p.pending.filter((x) => x.kind === 'cards').map((x) => [x.name, x.tool]), [['sheet-preview', 'sprite-tools.preview']]);
   assert.ok(r.notes.some((n) => /foreign/.test(n)) && r.notes.some((n) => /bare/.test(n)) && r.notes.some((n) => /empty/.test(n)));
   const th = p.pending.find((x) => x.kind === 'themes');
-  assert.deepEqual(th.colors, { accent: '#ff00aa', canvas: '#f4f4f4', nightSide: '#000000' }, 'only known tokens, only hex colours');
+  assert.deepEqual(th.colors, { accent: '#b4471a', canvas: '#f4f4f4', nightSide: '#000000' }, 'only known tokens, only hex colours');
   const c = P.contributionsFor([p], [], 'L|/a');
   assert.deepEqual(c.cards.map((x) => [x.id, x.server, x.tool]), [['sheet-preview', 'pixel-studio_sprite-tools', 'preview']], 'the server as agents know it');
   assert.equal(c.themes[0].name, 'Neon');
