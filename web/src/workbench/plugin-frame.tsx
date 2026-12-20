@@ -119,8 +119,9 @@ export function PluginFrame({ b, v, onClose, context = {} }: { b: string; v: Plu
         if (x.type === 'compose' && text.trim()) { close.current?.(); putInComposer(text); }
         else if (x.type === 'toast' && text.trim()) cNow.toast(`${cNow.v.pluginName}: ${text.slice(0, 200)}`);
         else if (x.type === 'close') close.current?.();
-        // another page of the same plugin: by its view id
-        else if (x.type === 'open' && typeof x.view === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(x.view)) openPage(`view:${cNow.v.plugin}.${x.view}`);
+        // another page of the same plugin: by its view id. Only from a page the creator opened (the page or the drawer):
+        // a page in the rail or the strip stays on all the time, and must not take the conversation's place unasked
+        else if (x.type === 'open' && typeof x.view === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(x.view) && (cNow.v.slot === 'page' || cNow.v.slot === 'side')) openPage(`view:${cNow.v.plugin}.${x.view}`, 'frame');
         // its own plugin's tools, and its own small store in the account (isolated by pluginId + place): nothing of anyone else's
         else if (x.type === 'call' && typeof x.tool === 'string') answer(pluginUiCall(cNow.b, cNow.v.plugin, cNow.v.id, x.tool.slice(0, 110), x.args && typeof x.args === 'object' && !Array.isArray(x.args) ? x.args : {}));
         else if (x.type === 'state-get') answer(uiStateGet(cNow.v.plugin, nowUiPlace, nowDevPlace));

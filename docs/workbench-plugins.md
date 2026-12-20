@@ -412,7 +412,8 @@ conversation's place, and closes again (other places: "Regions and layout" below
   scripts in order with `window.hc`.
 - **`hc`** is `theme` plus `on('theme')`, `context` (`plugin`, `view`, `lang`, `workspace`, `agent`), `compose(text)`
   (closes the page and fills the message box, never sends), `toast(text)`, `close()`, `openPage(view)` (another page
-  of the same plugin), `call("<server>.<tool>", args)` (the plugin's own tool servers and extensions, through the
+  of the same plugin; only from a page in the `page` or `side` place, only a page or drawer view that is on here, and
+  never over the workbench's own Plugins, MCP or devices page), `call("<server>.<tool>", args)` (the plugin's own tool servers and extensions, through the
   bridge's `plugin_ui_call`, bridge 2.32.0, four at a time) and `state.get()` / `state.set(v)` (one JSON value per
   plugin in the account, 64 KB, the hub's `ui_state` op). The page checks each message against that list and ignores
   anything else.
@@ -435,6 +436,12 @@ Step 2 of the design: a plugin's own page (`ui`) can sit in four places, named b
 - `bottom` (new): the strip above the message box. Card views can go there too. One tab per view, a fold button, and
   a grip on the top edge to drag its height. The creator's height, fold and tab are kept in that browser
   (`wb.bottom`). In the rail and the strip `hc.compose()` only fills the message box and `hc.close()` does nothing.
+
+The drawer and the workbench's own side panels (team settings, team templates, add an agent, open a workspace) share
+the right edge, so one is open at a time: opening the drawer closes them, opening one of them closes the drawer. A
+plugin's layout may hide the workbench's own rail sections (board, team, plan, Environment); while it does, and the
+creator has no arrangement of their own, the rail ends with a line naming the plugin and those sections, and its Show
+saves the creator's arrangement without them hidden (2026-12-19).
 
 The drawer is a global (`openDrawer(key)` in `web/src/workbench/plugins.tsx`, rendered by `PluginDrawer` in the
 conversation), so the menu bar opens it without the rail. A layout gains `rail.open` (whether the right rail starts

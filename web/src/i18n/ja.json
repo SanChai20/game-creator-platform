@@ -7672,5 +7672,6 @@
   "This award cannot be switched while your account is under review.": "アカウントの審査中は、この賞を切り替えできません。",
   "Add your payout details first, so we know which country you live in.": "お住まいの国を確認するため、先に受取情報を追加してください。",
   "Its results are frozen and its awards stand. Revoke the awards before cancelling it.": "結果は確定済みで、賞は有効なままです。中止する前に賞を取り消してください。",
-  "Unknown criterion for this event: {c}.": "このイベントにない評価基準です：{c}。"
+  "Unknown criterion for this event: {c}.": "このイベントにない評価基準です：{c}。",
+  "{plugin} hides {sections}.": "{plugin} が{sections}を非表示にしています。"
 }

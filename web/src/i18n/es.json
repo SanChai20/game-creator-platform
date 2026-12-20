@@ -7671,5 +7671,6 @@
   "This award cannot be switched while your account is under review.": "No puedes cambiar este premio mientras tu cuenta está en revisión.",
   "Add your payout details first, so we know which country you live in.": "Primero añade tus datos de cobro para que sepamos en qué país vives.",
   "Its results are frozen and its awards stand. Revoke the awards before cancelling it.": "Sus resultados están congelados y sus premios siguen vigentes. Revoca los premios antes de cancelarlo.",
-  "Unknown criterion for this event: {c}.": "Criterio desconocido para este evento: {c}."
+  "Unknown criterion for this event: {c}.": "Criterio desconocido para este evento: {c}.",
+  "{plugin} hides {sections}.": "{plugin} oculta {sections}."
 }
