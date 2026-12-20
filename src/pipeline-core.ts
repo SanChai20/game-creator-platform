@@ -46,6 +46,8 @@ export interface ActiveJob {
   attempts: number;
   firstRelease?: boolean;
   prevSnapshot?: LiveSnapshot;
+  /** projects.disposition_gen when the release gate last passed (src/disposition.ts). */
+  fence?: number;
   doneSteps: Record<string, boolean>;
 }
 
@@ -61,7 +63,7 @@ export interface PipelineStorage {
 
 export interface ActiveJobContext {
   active: ActiveJob;
-  checkpoint(patch: Partial<Pick<ActiveJob, 'stage' | 'firstRelease' | 'prevSnapshot'>>): Promise<void>;
+  checkpoint(patch: Partial<Pick<ActiveJob, 'stage' | 'firstRelease' | 'prevSnapshot' | 'fence'>>): Promise<void>;
   markStep(step: string): Promise<void>;
   hasStep(step: string): boolean;
 }
@@ -205,6 +207,7 @@ export async function runPipelineAlarm(
       if (patch.stage !== undefined) cur.stage = patch.stage;
       if (patch.firstRelease !== undefined) cur.firstRelease = patch.firstRelease;
       if (patch.prevSnapshot !== undefined) cur.prevSnapshot = patch.prevSnapshot;
+      if (patch.fence !== undefined) cur.fence = patch.fence;
       cur.updatedAt = now();
       await storage.put('active', cur);
       await updatePipelineJobStage(env, cur.id, 'running', cur.stage);

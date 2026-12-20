@@ -483,8 +483,15 @@ export async function submit(db, j, uid, p, t = now()) {
   if (mine >= LIMITS.entries_per_creator) throw new JamError(409, `At most ${LIMITS.entries_per_creator} entries per creator.`, 'too_many');
   const members = (await db.prepare('SELECT user_id FROM project_members WHERE project_id = ?').bind(p.id).all()).results.map((r) => r.user_id);
   const lockedMembers = JSON.stringify([...new Set([ownerId, ...members])].sort());
-  await db.prepare('INSERT INTO jam_entries (jam_id, project_id, user_id, version, submitted_at, locked_members_json) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING')
-    .bind(j.id, p.id, ownerId, p.live_version || null, t, lockedMembers).run();
+  // A game jam takes free games only: the entry is written only while the game is still free, so a price change racing
+  // this entry cannot leave a paid game in the jam (review 2026-12-20; the price write checks the entries the same way).
+  const freeOnly = j.kind === 'jam' ? 1 : 0;
+  const ins = await db.prepare(`INSERT INTO jam_entries (jam_id, project_id, user_id, version, submitted_at, locked_members_json)
+      SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE ?7 = 0 OR EXISTS (SELECT 1 FROM projects WHERE id = ?2 AND COALESCE(price_cents, 0) = 0) ON CONFLICT DO NOTHING`)
+    .bind(j.id, p.id, ownerId, p.live_version || null, t, lockedMembers, freeOnly).run();
+  if (freeOnly && !ins?.meta?.changes && !(await db.prepare('SELECT 1 AS x FROM jam_entries WHERE jam_id = ? AND project_id = ?').bind(j.id, p.id).first())) {
+    throw new JamError(409, 'Game jam entries must be free games.', 'paid');
+  }
   return { entered: true };
 }
 

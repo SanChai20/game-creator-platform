@@ -8,7 +8,7 @@ import { freeSkillShared, splitSale, splitSkillSale } from '../earnings';
 import { ENGLISH_FIRST, NO_CODE, SKILL_LANGS, setSkillPrice, skillForAgent, skillGate, storeItem, writeSkill } from '../skills';
 import { enqueue, waitForPublishJob } from '../pipeline';
 import {
-  assetText, checkProject, chooseTags, createProject, defaultImports, deleteFile, ensureCompat, ensureVersionMeta, getProject, getVersion, listFiles, logEvent, publicVersion,
+  assetText, canCreateProject, checkProject, chooseTags, createProject, defaultImports, deleteFile, ensureCompat, ensureVersionMeta, getProject, getVersion, listFiles, logEvent, publicVersion,
   putFile, readFile, selectDefaultPublishVersion, snapshot, updateProjectMeta, versionEligible, type Issue,
   listingForStandards,
   editListingI18n,
@@ -174,17 +174,20 @@ const sharing = (p: { open_implementation: number; skill_price_cents?: number })
 
 async function account(c: ToolCtx) {
   const s = await getSettings(c.env), u = c.user, scoped = c.allowedProjects !== null;
+  // the same rule create_project applies (review 2026-12-20: get_started said yes while create_project answered 403)
+  const canCreate = !scoped && await canCreateProject(c.env, u, s);
   return {
     name: u.name, creator_license: !!u.creator,
     can_publish: true,
     can_publish_paid: !!u.creator || !s.creator_fee_required,
     license: u.creator
       ? licenseText(u)
-      : `${licenseText(u) === 'none' ? 'Not purchased' : 'Expired (' + licenseText(u) + ')'}. Creating and publishing free games and using the console and Workbench are free for everyone. Selling paid games or paid build skills, promotions, earnings and payouts, the creator assistant, team invitations, and hosting jams need ${offersText(s)}. The account owner gets it at ${c.origin}/license`,
+      : `${licenseText(u) === 'none' ? 'Not purchased' : 'Expired (' + licenseText(u) + ')'}. ${canCreate || scoped ? 'Creating and publishing free games and using the console and Workbench are free for everyone.' : 'Publishing free games you already have and using the console and Workbench are free; creating a new project needs a creator license on this platform right now.'} Selling paid games or paid build skills, promotions, earnings and payouts, the creator assistant, team invitations, and hosting jams need ${offersText(s)}. The account owner gets it at ${c.origin}/license`,
     console_url: `${c.origin}/console`,
     project_access: scoped
       ? { scope: 'selected', project_ids: c.allowedProjects, can_create_projects: false, note: 'This connection is limited to selected projects. Call list_projects to see them.' }
-      : { scope: 'all', can_create_projects: true },
+      : canCreate ? { scope: 'all', can_create_projects: true }
+      : { scope: 'all', can_create_projects: false, note: `Creating a new project needs a creator license on this platform right now (${c.origin}/license). Existing projects keep working, and free games publish without one.` },
     ...(scoped ? {} : { payout_details: u.payout_ready ? 'given: earnings accumulate from sales and can be withdrawn by the individual creator to their own personal payout account once tax, identity and payout account checks pass' : `not given yet: not needed to set prices or sell (earnings accumulate automatically; the platform is strictly for individual creators using personal payout accounts, and free games need no payout or tax details); needed before withdrawing, added by the account owner at ${c.origin}/console/earnings` }),
     build_skills: { free_skill: `a game that shares its build skill for free pays a ${s.platform_fee_open_percent}% cut on its own sales instead of ${s.platform_fee_percent}%`, paid_skill: s.paid_skills_enabled ? `a skill can be sold for ${gbp(s.skill_price_min_cents)} to ${gbp(s.skill_price_max_cents)}; the platform keeps ${s.skill_fee_percent}% of each skill sale; skill sales are final, build skills are non-refundable` : 'disabled', store: `${c.origin}/creator-store` },
     paid_games: s.paid_games_enabled ? { platform_cut_percent: s.platform_fee_percent, platform_cut_percent_with_free_build_skill: s.platform_fee_open_percent, payment_processing_fee: PROCESSING_FEE, min_price_cents: s.game_price_min_cents, max_price_cents: s.game_price_max_cents, free_trial: s.trials_enabled ? { max_minutes: s.trial_max_minutes, how: 'update_project trial_minutes' } : 'disabled', sales: s.sales_enabled ? { max_days: s.sale_max_days, min_percent_off: s.sale_min_percent_off, min_sale_price_cents: s.sale_price_min_cents, days_between_sales: s.sale_gap_days, how: 'update_project sale {price_cents, days}; null ends it' } : 'disabled' } : 'disabled',

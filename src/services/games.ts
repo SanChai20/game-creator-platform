@@ -30,7 +30,7 @@ import { takeOffline } from '../takedown';
 import { trialMinutes } from '../trials';
 import { accessView } from '../collab';
 import { can, type Access } from '../collab-core';
-import { ensureVersionMeta, getVersion, listFiles, logEvent as logProjectEvent, versionEligible } from '../projects';
+import { confirmedFindings, ensureVersionMeta, getVersion, listFiles, logEvent as logProjectEvent, versionEligible } from '../projects';
 export { logProjectEvent };
 import { normalizeProjectIds } from '../mcp/scope';
 import { sessionStartStmt } from '../play-clock';
@@ -515,7 +515,7 @@ export function previewCheckOf(p: Record<string, any>) {
   const st = String(p.preview_status);
   const ok =
     (st === 'verified' && report.ok === true) ||
-    (!!p.preview_human_ok && p.preview_review === 'approved' && !['queued', 'deploying', 'verifying'].includes(st));
+    (!!p.preview_human_ok && p.preview_review === 'approved' && !['queued', 'deploying', 'verifying'].includes(st) && !confirmedFindings(report).length);
   const pending = st === 'queued' || st === 'deploying' || st === 'verifying';
   let summary: string | null = null;
   if (ok) summary = null;

@@ -100,7 +100,7 @@ if (GCP.launch.watch) {
 room.on('watchers', (n) => showWatching(n));   // the players' side: how many are watching (up to 50)
 ```
 
-Spectators get what is sent to the whole room (`room.send(data)` without a recipient) and `room.state`, never messages addressed to one player. They are not in `room.peers` and do not count toward the room size. A spectator's `send` and `setState` do nothing. The platform checks that the player may watch each time a spectator connects, the SDK's own reconnects included; when it may not (the match is over, or the room is not one this player can watch), the room emits `error` with the code `not_watchable` and closes with 4003.
+Spectators get what is sent to the whole room (`room.send(data)` without a recipient) and `room.state`, never messages addressed to one player. They are not in `room.peers` and do not count toward the room size. A spectator's `send` and `setState` do nothing. The platform checks that the player may watch each time a spectator connects, the SDK's own reconnects included; when it may not (the match is over, or the room is not one this player can watch), the room emits `error` with the code `not_watchable` and closes with 4003. Watching needs an account: a guest who opens a spectator room is offered sign-in once (the platform pauses the game, as for friends), and the room emits `error` with the code `guest` and closes with 4003.
 
 ## The host-authoritative model
 

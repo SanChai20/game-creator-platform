@@ -111,6 +111,7 @@ export interface Project {
   owners_only?: number;                         // offline, still playable by its buyers (src/routes/api.ts takeOffline)
   removal_refund_since?: number | null;         // a removal refunds purchases made from this time (src/refunds.ts)
   violation_version?: number | null;            // taken offline for a fixable violation in this version (src/release-gate.ts)
+  disposition_gen?: number;                     // bumped by every platform decision about the game (src/disposition.ts)
   copyright_hold?: string | null;               // the copyright notice that disabled access to the game (src/copyright.ts)
   hidden_reason?: string | null;                // why the game is hidden from store lists (reports, admin, risk_sanctions, risk_offplatform, owner_suspended)
 }

@@ -7693,5 +7693,10 @@
   "This award cannot be switched while your account is under review.": "你的帳戶在審核期間，無法切換此獎項。",
   "Add your payout details first, so we know which country you live in.": "請先填寫收款資料，以便我們確認你所在的國家或地區。",
   "Its results are frozen and its awards stand. Revoke the awards before cancelling it.": "該活動結果已凍結，獎項仍有效。請先撤銷獎項再取消活動。",
-  "Unknown criterion for this event: {c}.": "此活動沒有這項評分標準：{c}。"
+  "Unknown criterion for this event: {c}.": "此活動沒有這項評分標準：{c}。",
+  "Game jam entries must be free games. Creating a new project needs a creator license right now; this jam's free entry pass lets you make one for it.": "Game Jam 參賽作品必須是免費遊戲。目前建立新專案需要創作者授權；本次活動的免費參賽通行證可以讓你為它建立一個專案。",
+  "This game is no longer available, so it was closed.": "這款遊戲已不再提供，遊戲已關閉。",
+  "Sign in to watch other players": "登入後才能觀看其他玩家",
+  "Failed checks that a review cannot override": "審核無法豁免的失敗檢查",
+  "Sign in to report this game": "登入後檢舉這款遊戲"
 }

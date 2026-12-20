@@ -108,17 +108,29 @@ export async function activeOfficialJamEntry(env: Env, projectId: string): Promi
   ).bind(projectId).first();
 }
 
+/** SQL (?1 = now): an entry of projects.id that keeps the game free: an active game jam before voting ends, or an official
+ *  one before its results are frozen (AGENTS.md "Game Jam free-only rule"). Used as a guard on the price write itself, so
+ *  an entry and a price change that race each other can never both succeed (review 2026-12-20). */
+export const JAM_FREE_LOCK = `EXISTS (SELECT 1 FROM jam_entries je JOIN jams jj ON jj.id = je.jam_id
+  WHERE je.project_id = projects.id AND je.disqualified_at IS NULL AND jj.kind = 'jam' AND jj.status = 'active' AND jj.results_status != 'frozen'
+    AND (jj.featured = 1 OR jj.voting_ends_at > ?1))`;
+
+/** Whether the account may create a new project now: always, unless the admin setting creator_fee_for_projects asks for
+ *  a creator license (or an official jam's free entry pass). The one rule create_project and get_started both read. */
+export async function canCreateProject(env: Env, user: Pick<User, 'id' | 'creator'>, s?: Awaited<ReturnType<typeof getSettings>>): Promise<boolean> {
+  const st = s || await getSettings(env);
+  if (!st.creator_fee_for_projects || user.creator) return true;
+  return !!(await env.DB.prepare(
+    `SELECT 1 FROM jam_publish_passes jp JOIN jams j ON j.id = jp.jam_id
+     WHERE jp.user_id = ?1 AND jp.status = 'issued' AND jp.project_id IS NULL AND jp.expires_at > ?2
+       AND j.featured = 1 AND j.allow_free_entry = 1 AND j.status = 'active' AND j.ends_at > ?2
+     LIMIT 1`
+  ).bind(user.id, now()).first());
+}
+
 export async function createProject(env: Env, user: User, input: { title: string; slug?: string; tagline?: string; description?: string; tags?: string[] }, actor = 'console'): Promise<Project> {
   const s = await getSettings(env);
-  if (s.creator_fee_for_projects && !user.creator) {
-    const hasPass = await env.DB.prepare(
-      `SELECT 1 FROM jam_publish_passes jp JOIN jams j ON j.id = jp.jam_id
-       WHERE jp.user_id = ?1 AND jp.status = 'issued' AND jp.project_id IS NULL AND jp.expires_at > ?2
-         AND j.featured = 1 AND j.allow_free_entry = 1 AND j.status = 'active' AND j.ends_at > ?2
-       LIMIT 1`
-    ).bind(user.id, now()).first();
-    if (!hasPass) throw forbidden('A valid creator license is required before creating projects.', 'Call get_started to see the account status and where the user gets a license.');
-  }
+  if (!(await canCreateProject(env, user, s))) throw forbidden('A valid creator license is required before creating projects.', 'Call get_started to see the account status and where the user gets a license.');
   const title = String(input.title || '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 80);
   if (title.length < 2) throw bad('title must be at least 2 characters.');
   const count = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND status != 'removed'").bind(user.id).first<{ n: number }>();
@@ -273,7 +285,15 @@ async function updateProjectMetaOnce(env: Env, p: Project, input: Record<string,
   put('updated_at', now());
   // listing_i18n is merged per language from what p held: written only while it still holds that
   const i18n = input.listing_translations !== undefined;
-  const w = await env.DB.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?${i18n ? ' AND listing_i18n IS ?' : ''}`).bind(...vals, p.id, ...(i18n ? [p.listing_i18n ?? null] : [])).run();
+  // a price above zero is written only while no jam entry keeps the game free (an entry made since the check above loses
+  // the race to nothing: the jam's own write checks the price the same way)
+  const paidWrite = input.price_cents !== undefined && Math.round(Number(input.price_cents)) > 0 && Math.round(Number(input.price_cents)) !== p.price_cents;
+  const jamGuard = paidWrite ? ` AND NOT ${JAM_FREE_LOCK.replace(/\?1/g, String(now()))}` : '';
+  const w = await env.DB.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?${i18n ? ' AND listing_i18n IS ?' : ''}${jamGuard}`).bind(...vals, p.id, ...(i18n ? [p.listing_i18n ?? null] : [])).run();
+  if (paidWrite && !w.meta?.changes) {
+    const locked = await env.DB.prepare(`SELECT 1 AS x FROM projects WHERE id = ?2 AND ${JAM_FREE_LOCK}`).bind(now(), p.id).first();
+    if (locked) throw new AppError(409, 'This game is entered in an active game jam and must stay free until voting ends.', 'jam_free_only');
+  }
   if (i18n && !w.meta?.changes) return false;
   if ((title !== undefined && title !== p.title) || (tagline !== undefined && tagline !== p.tagline)) await reindexTitle(env, p, { title: title ?? p.title, tagline: tagline ?? p.tagline });
   // A released free game that starts to cost money keeps everyone who already had it (audit M12): each signed-in player
@@ -890,9 +910,29 @@ export async function snapshot(env: Env, p: Project, manifest: Manifest, note: s
   return (await getVersion(env, p.id, n))!;
 }
 
-export function versionEligible(v: Version, browserRequired: boolean): { ok: boolean; reason: string; review?: 'needed' | 'pending' | 'denied' } {
+/**
+ * What the verification established is wrong with a version, as opposed to what it could not check (review 2026-12-20 H1):
+ * the content review refused it (not "could not run"), the conduct check caught it, or the originality check found a copy
+ * (not the manual hold when the judge could not finish). A person's approval never outweighs these: only a new version
+ * that passes them can go live.
+ */
+export function confirmedFindings(report: unknown): { id: string; label: string; detail: string }[] {
+  const checks = (report && typeof report === 'object' && Array.isArray((report as { checks?: unknown }).checks) ? (report as { checks: any[] }).checks : []);
+  return checks.filter((c) => c && c.ok === false && (
+    c.id === 'conduct'
+    || (c.id === 'content' && c.label !== 'Content review')
+    || (c.id === 'original' && c.label !== 'Original work review')
+  )).map((c) => ({ id: String(c.id), label: String(c.label || c.id), detail: String(c.detail || '').slice(0, 300) }));
+}
+
+export function versionEligible(v: Version, browserRequired: boolean): { ok: boolean; reason: string; review?: 'needed' | 'pending' | 'denied'; findings?: { id: string; label: string; detail: string }[] } {
   const report = parseJson<{ ok?: boolean; gpuLimited?: boolean; browser?: string }>(v.report, {});
   if (v.status === 'verified' && report.ok) return { ok: true, reason: 'Automated browser check passed.' };
+  // a finding about the game itself is not something the browser failed to check: no review can let it through
+  const findings = confirmedFindings(report);
+  if (findings.length && v.status !== 'queued' && v.status !== 'deploying' && v.status !== 'verifying') {
+    return { ok: false, findings, reason: `Version ${v.n} failed a check that a review cannot override: ${findings.map((f) => `${f.label}${f.detail ? ` (${f.detail})` : ''}`).join('; ')}. Fix it and deploy a new version.` };
+  }
   // The verification browser could not pass this version. The creator's own preview session proves little on its own
   // (its heartbeats are plain requests anyone can script, and the content review saw no frames), so a version qualified
   // only by it always needs an admin's approval too (audit L8: the owner can no longer self-grant the check).
