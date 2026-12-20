@@ -53,7 +53,10 @@ const results = await Promise.all(buyers.map(async (b, i) => {
 const wall = Date.now() - t0;
 await sleep(5000);
 
-// read back every order
+// read back every order. The "processing fees" job (every minute) may already have booked Stripe's fee as an entry of its
+// own (stripe_fee): one sale entry, and every entry balanced, is what counts.
+const saleEntries = (j) => new Set(j.filter((x) => x.kind === 'sale').map((x) => x.entry)).size;
+const entriesBalanced = (j) => { const by = {}; for (const x of j) by[x.entry] = (by[x.entry] || 0) + x.amount; return Object.values(by).every((v) => v === 0); };
 const rows = [];
 for (const r of results) {
   if (!r.order) { rows.push({ i: r.i, bad: 'no order', buy: r.buy, err: r.err }); continue; }
@@ -61,7 +64,7 @@ for (const r of results) {
   const paid = ps.filter((x) => x.status === 'paid' && !x.duplicate);
   const l = paid[0] ? await ledgerOf(paid[0].id) : [], j = paid[0] ? await journalOf(paid[0].id) : [];
   const ord = (await sql('SELECT status FROM orders WHERE id = ?', [r.order.id]))[0];
-  const ok = r.paid && ps.length === 1 && paid.length === 1 && paid[0].price_cents === r.order.amount_pence && paid[0].fee_cents + paid[0].net_cents === paid[0].price_cents && l.length === 1 && sum(l) === paid[0].net_cents && j.filter((x) => x.entry === j[0]?.entry).length === j.length && sum(j, 'amount') === 0 && j.length >= 3;
+  const ok = r.paid && ps.length === 1 && paid.length === 1 && paid[0].price_cents === r.order.amount_pence && paid[0].fee_cents + paid[0].net_cents === paid[0].price_cents && l.length === 1 && sum(l) === paid[0].net_cents && saleEntries(j) === 1 && entriesBalanced(j) && j.every((x) => x.kind === 'sale' || x.kind === 'stripe_fee') && j.filter((x) => x.kind === 'sale').length >= 3;
   rows.push({ i: r.i, ok, purchases: ps.length, paid: paid.length, ledger: l.length, journal: j.length, journal_sum: sum(j, 'amount'), order: ord?.status, buy: r.buy, pay: r.pay, webhook: r.webhook, again: r.again });
 }
 const bad = rows.filter((x) => !x.ok);

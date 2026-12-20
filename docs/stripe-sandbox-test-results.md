@@ -114,6 +114,7 @@ cd paytest/tests && PAYTEST_PAYOUT=po_... node 11-stripe-payout.mjs
 | A Stripe payout needs at least £200 (`amount_too_small`: "Amount must be no less than £200.00") and the available balance (`balance_insufficient`). The sandbox's available GBP balance was -8127p while 9,777,495p was pending. Sales paid with `pm_card_bypassPending` are available at once (four £99.99 sales lifted it to 30629p). | Probes before `11-stripe-payout`; `11` P1 |
 | A sandbox payout (`po_1UlyUVFQN3vs6qOugKjfx2k9`, 20000p, arrival date two days ahead) was `paid` within a second. Stripe sent `payout.updated` x2, `payout.paid` and then `payout.created`: `payout.created` can arrive after `payout.paid`. The account's test bank account is `ba_1UljlAFQN3vs6qOuahKirpzW`; the test Worker's key cannot list external accounts (`more_permissions_required`). | `11-stripe-payout` |
 | `pm_card_visa` has one card fingerprint for every payment, so any account that pays with it "shares a card" with every buyer who does; `pm_card_riskLevelElevated` gives Radar `elevated`; `pm_card_visa`, `pm_card_visa_debit`, `pm_card_mastercard` and `pm_card_mastercard_debit` are four different fingerprints. | `12-risk-model` RL0, RF4, RF6 |
+| Stripe still refuses a refund (400 `charge_disputed`) on a charge whose chargeback was lost, not only while it is open (a £1 refund on a £10 charge after `losing_evidence`, 2026-12-20). The sandbox opens every dispute for the whole amount left on the charge, so whether a lost *partial* chargeback leaves its undisputed rest refundable could not be seen; if Stripe answers the same live, the takedown refund of that rest (review 2026-12-19 B8) is always set aside for an admin. | `03b-partial-loss-takedown` PL2 |
 | Stripe answers 404 "No such notification" for an event id it does not have. | `13-scheduled-jobs` SE2 |
 | The Wise sandbox takes any 8-digit account number at sort code 231470. The fixed UK test accounts of the Wise suites (231470/28821822, 404784/70872490) are linked by hundreds of earlier test creators (the largest loose-hash group had 238), so a new creator on them is linked to all of those at once. | Probe `p6.mjs`; `12-risk-model` first run (RS1, RS2) |
 | A checkout opened during a scheduled commission change whose date has come uses the new rate before the job makes it current (`ratesAt`). | `13-scheduled-jobs` CC1 |
@@ -1035,4 +1036,40 @@ Run on the `gcp-staging` test Worker against `feat/jam-prizes-system` (`migratio
 | `12-risk-model` | 44 | 0 | 3 | All runnable checks passed (`RF1` also confirmed `jam_awards` takedown hook returns cleanly; `RG1`–`RG3` fast after `dailyRisk` bulk upsert; `RF7`, emails, single-UA safety track not testable). |
 | `13-scheduled-jobs` | 14 | 0 | 0 | All checks passed (`CR1`, `CR2`, `CR2b`, `CR3` with `[]` errors on all lanes; `SE1`–`SE3`, `CC0`–`CC4`, `GR1`–`GR2`). |
 | `14-load-purchases` | 4 | 0 | 0 | 30/30 paid & granted once, 0 platform 5xx, 0 Stripe 429s, 0 event errors (wall `16813ms`, total sold `9970p`). |
+
+## Review 2026-12-19 fixes run (`gcp-staging`, 2026-12-20, main `54123f8`, Version `38e0185d` then `7496e3d2`)
+
+Run after PRs #675 to #677 (the 2026-12-19 review) on the test Worker deployed from main `54123f8`; the second deploy
+(`7496e3d2`) carries only harness changes (`/t/dispute`, the `getQuote` answer in `faultyWise`, the `final settlements`
+job), the platform code is the same. First pass of `01`-`03`, `10`-`14`: 314 passed, 3 failed, all three test flaws,
+fixed and rerun green:
+
+- `01` A13: A12's synthetic "unknown game" session used A10's payment intent, and the platform now refunds a payment for
+  something it cannot sell ("the seller can no longer sell"), so the sale A13 then recorded was refunded with it. A12
+  now pays with its own payment intent and also checks that refund (once, the full amount).
+- `01` A17, `10` LC*: a creator license purchase needs the buyer's declaration since 2026-12-19
+  (`src/license-declaration.ts`, `individual_required`); the suites send `LICENSE_DECLARATION` (`tests/lib.mjs`).
+- `14` LD2: 4 of 30 sales had five journal rows, the "processing fees" job (every minute) having booked Stripe's fee as
+  an entry of its own before the read-back; the check now asks for one balanced sale entry and every entry balanced.
+
+New suite `03b-partial-loss-takedown` for review B8 (PR #676), 17 passed, 0 failed, 1 not testable. PL1: a lost £4
+chargeback on a real £10 sandbox charge (the dispute itself through `/t/dispute`, because Stripe's test disputes are always
+for the whole amount), the game taken down for fraud: the job refunds the other sale in full, refunds nothing while the
+chargeback is open, then refunds the £6 rest once at Stripe (metadata `takedown: undisputed rest`), Stripe's refund
+events book it (refunded_cents 600, the no-charge copy taken back, the creator keeps 0), the job finishes and sends no
+second refund, every journal entry balances. PL2: a real lost chargeback (whole amount): no no-charge copy, Stripe
+answers `charge_disputed` to a further refund both while open and after the loss, the takedown asks Stripe for nothing
+and finishes.
+
+| Suite | Passed | Failed | Not testable | Notes |
+| --- | --- | --- | --- | --- |
+| `01-purchases` | 41 | 0 | 0 | After the A12/A17 fixes (first pass 39 + 2 test flaws) |
+| `02-refunds` | 52 | 0 | 1 | D5 as before |
+| `03-disputes` | 23 | 0 | 0 | |
+| `03b-partial-loss-takedown` | 17 | 0 | 1 | New (B8); not testable: a real partial chargeback |
+| `10-purchase-kinds` | 87 | 0 | 6 | With the license declaration |
+| `11-stripe-payout` | 7 | 0 | 1 | P8 as before |
+| `12-risk-model` | 44 | 0 | 3 | |
+| `13-scheduled-jobs` | 14 | 0 | 0 | |
+| `14-load-purchases` | 4 | 0 | 0 | After the LD2 fix (first pass 3 + 1 test flaw) |
 

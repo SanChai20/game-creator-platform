@@ -1,5 +1,5 @@
 // Buying a game: the gates before Checkout, the webhook's signature checks, and what a paid session records.
-import { t, user, as, buy, pay, sale, sql, stripe, purchaseOf, ledgerOf, journalOf, sum, fmt, waitFor, sleep, rid, raw, BASE, check, note, done } from './lib.mjs';
+import { t, user, as, buy, pay, sale, sql, stripe, purchaseOf, ledgerOf, journalOf, sum, fmt, waitFor, sleep, rid, raw, BASE, check, note, done, LICENSE_DECLARATION } from './lib.mjs';
 
 const cr = await user('creator');
 const G = cr.games;
@@ -93,10 +93,14 @@ check(S, 'A10 a live-mode event is ignored by a test-key deployment', w10.webhoo
 const w11 = (await t('POST', 'event', { ...w10.event, id: 'evt_paytest_' + rid(10), livemode: false, account: 'acct_other' })).json; await sleep(2000);
 check(S, 'A11 an event that names an account is ignored', w11.json?.ignored === 'account' && !(await purchaseOf(x10.order.id)), w11);
 // A12 a paid session whose game does not exist
-const e12 = await sessionEvent(x10.order, { id: 'cs_test_none_' + rid(8), status: 'complete', payment_status: 'paid', payment_intent: w10.payment_intent, metadata: { kind: 'game', order_id: 'ord_none', project_id: 'p_none', user_id: b10.id } });
+// on a payment of its own: the platform refunds a payment for something it cannot sell ("the seller can no longer sell"),
+// so sharing A10's payment would refund the sale A13 records
+const b12 = await user('buyer'), x12 = await buy(b12, G.B), p12 = await pay(x12.order, 'pm_card_visa', { deliver: false });
+const e12 = await sessionEvent(x12.order, { id: 'cs_test_none_' + rid(8), status: 'complete', payment_status: 'paid', payment_intent: p12.payment_intent, metadata: { kind: 'game', order_id: 'ord_none', project_id: 'p_none', user_id: b12.id } });
 const w12 = (await t('POST', 'event', e12)).json; await sleep(2500);
 const s12 = (await sql('SELECT processed_at, error, attempts FROM stripe_events WHERE id = ?', [e12.id]))[0];
-check(S, 'A12 a paid session for an unknown game is processed without an error and records nothing', w12.status === 200 && !!s12?.processed_at && !s12.error && (await sql("SELECT COUNT(*) AS n FROM purchases WHERE project_id = 'p_none'"))[0].n === 0, s12);
+const r12 = (await stripe('GET', '/refunds', { payment_intent: p12.payment_intent })).data || [];
+check(S, 'A12 a paid session for an unknown game is processed without an error, records nothing and is refunded once', w12.status === 200 && !!s12?.processed_at && !s12.error && (await sql("SELECT COUNT(*) AS n FROM purchases WHERE project_id = 'p_none'"))[0].n === 0 && r12.length === 1 && r12[0].amount === x12.order.amount_pence, { event: s12, refunds: r12.map((r) => [r.amount, r.status, r.metadata?.why]) });
 // A13 the paid event after all: delivered as it would have been
 const w13 = (await t('POST', 'event', { ...w10.event, id: 'evt_paytest_' + rid(10), livemode: false })).json;
 const p13 = await waitFor(() => purchaseOf(x10.order.id), 20000, 1000);
@@ -135,7 +139,7 @@ const l16 = s16[0] ? await ledgerOf(s16[0].id) : [], j16 = s16[0] ? await journa
 check(S, 'A16 (#527) a game\'s paid session delivered five times at once (five event ids): every delivery answered 200, one sale, one ledger credit, one journal entry, nothing refunded at Stripe',
   p16.paid && w16.length === 5 && w16.every((w) => w.status === 200) && s16.length === 1 && s16[0].status === 'paid' && l16.length === 1 && j16.length === 3 && sum(j16, 'amount') === 0 && r16.length === 0,
   { answers: w16.map((w) => `${w.status}${w.json?.duplicate ? ':dup' : ''}${w.json?.error ? ':' + w.json.error : ''}`), sales: s16, ledger: fmt(l16), journal_rows: j16.length, stripe_refunds: r16.length });
-const b17 = await user('buyer'), lic = await b17.post('/api/billing/license', { plan: 'term' });
+const b17 = await user('buyer'), lic = await b17.post('/api/billing/license', { plan: 'term', declaration: LICENSE_DECLARATION });
 const o17 = (await sql("SELECT * FROM orders WHERE user_id = ? AND kind = 'license' ORDER BY created_at DESC LIMIT 1", [b17.id]))[0];
 const p17 = o17 ? await pay(o17, 'pm_card_visa', { deliver: false }) : { paid: false, error: 'no license order: ' + lic.status + ' ' + lic.text.slice(0, 120) };
 const w17 = p17.paid ? await burst(o17, p17.payment_intent) : [];

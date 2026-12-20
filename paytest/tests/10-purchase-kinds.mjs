@@ -3,7 +3,7 @@
 // Each goes through the real routes and is paid with Stripe's test payment methods (as 01 does); the orders, purchases,
 // creator ledger, finance journal and Stripe's own objects are read back, with the amounts in pence at every step.
 // Settings switched for a case are put back in a finally, with the 16-second wait for the settings cache.
-import { t, user, buy, pay, sql, stripe, ledgerOf, journalOf, sum, fmt, waitFor, sleep, rid, check, note, finding, notTestable, done } from './lib.mjs';
+import { t, user, buy, pay, sql, stripe, ledgerOf, journalOf, sum, fmt, waitFor, sleep, rid, check, note, finding, notTestable, done, LICENSE_DECLARATION } from './lib.mjs';
 
 const admin = await user('admin');
 const cr = await user('creator', { games: { A: 499, B: 199, C: 1999, D: 2500, E: 999, F: 499 } }), G = cr.games;
@@ -311,8 +311,8 @@ note(S, `DP2 the duplicate's order stays ${(await orderOf(dx2.order.id))?.status
 // ======================================================================================================================
 S = 'Creator license';
 const lb = await user('buyer');
-const lic1 = await lb.post('/api/billing/license', { plan: 'lifetime' }), lo1 = await lastOrder(lb.id, 'license');
-const lic2 = await lb.post('/api/billing/license', { plan: 'term' }), lo2b = await lastOrder(lb.id, 'license');
+const lic1 = await lb.post('/api/billing/license', { plan: 'lifetime', declaration: LICENSE_DECLARATION }), lo1 = await lastOrder(lb.id, 'license');
+const lic2 = await lb.post('/api/billing/license', { plan: 'term', declaration: LICENSE_DECLARATION }), lo2b = await lastOrder(lb.id, 'license');
 check(S, 'LC1 two license checkouts opened: lifetime (5000) and term (1000), each an order of kind license at 100% to the platform (commission 10000 bps, no creator share)',
   lic1.status === 200 && lic2.status === 200 && lo1 && lo2b && lo1.id !== lo2b.id && [lo1, lo2b].every((o) => o.commission_bps === 10000 && o.creator_pence === 0 && !o.owner_id),
   [lo1 && [lo1.amount_pence, lo1.commission_bps, lo1.creator_pence], lo2b && [lo2b.amount_pence, lo2b.commission_bps, lo2b.creator_pence]]);
@@ -332,7 +332,7 @@ const lpay2 = await waitFor(async () => { const rows = await sql("SELECT status,
 check(S, 'LC3 the term checkout paid afterwards: the account already holds a license, so the payment is refunded in full (1000, reason duplicate) and kept as a refunded payment; the lifetime license stands',
   lp2.paid && lr2.length === 1 && lr2[0].amount === 1000 && lr2[0].reason === 'duplicate' && lpay2.filter((x) => x.status === 'paid').length === 1 && lpay2.some((x) => x.status === 'refunded' && x.amount_cents === 1000) && (await sql('SELECT creator_plan FROM users WHERE id = ?', [lb.id]))[0].creator_plan === 'lifetime',
   { stripe: lr2.map((x) => [x.amount, x.status, x.reason]), payments: lpay2.map((x) => [x.status, x.plan, x.amount_cents]) });
-r = await lb.post('/api/billing/license', { plan: 'term' });
+r = await lb.post('/api/billing/license', { plan: 'term', declaration: LICENSE_DECLARATION });
 check(S, 'LC4 a licensed account cannot open another license checkout (409 already)', r.status === 409 && r.json?.code === 'already', [r.status, r.json?.code]);
 // F16 (#561): a paid GBP license is booked in the same batch as its payments row, entry <payment id>:license_sale
 // (stripe_clearing +amount, tax_payable -tax, platform_license -rest; a zero tax line is not written), once however many
@@ -376,7 +376,7 @@ const lf = await user('buyer');
 let lfr, lfp = [], lfj = [];
 try {
   await setting({ license_term_cents: 0 });
-  lfr = await lf.post('/api/billing/license', { plan: 'term' });
+  lfr = await lf.post('/api/billing/license', { plan: 'term', declaration: LICENSE_DECLARATION });
   lfp = await sql("SELECT id, provider, provider_ref, amount_cents, status FROM payments WHERE user_id = ? AND kind = 'creator_fee'", [lf.id]);
   lfj = lfp.length ? await sql(`SELECT entry FROM finance_journal WHERE ref IN (${lfp.map(() => '?').join(',')})`, lfp.map((x) => x.id)) : [];
 } finally {
@@ -408,7 +408,7 @@ const ljline = (j) => j.map((x) => `${x.kind}/${x.account}:${x.amount}`).join(' 
 const refundBooked = (j, payId, kind, part, tax, total, sign = 1) => { const e = j.filter((x) => x.kind === kind), tt = Math.round(tax * part / total);
   return e.length === (tt ? 3 : 2) && acct(e, 'stripe_clearing') === -part * sign && acct(e, 'tax_payable') === tt * sign && acct(e, 'platform_license') === (part - tt) * sign && sum(e, 'amount') === 0 && e.every((x) => x.entry === `${payId}:${kind}`); };
 /** A term license (1000p) for a new buyer, paid through /t/pay with a Stripe test payment method. */
-const licenseWith = async (pm) => { const u = await user('buyer'); await u.post('/api/billing/license', { plan: 'term' }); const o = await lastOrder(u.id, 'license'); const p = o ? await pay(o, pm) : {};
+const licenseWith = async (pm) => { const u = await user('buyer'); await u.post('/api/billing/license', { plan: 'term', declaration: LICENSE_DECLARATION }); const o = await lastOrder(u.id, 'license'); const p = o ? await pay(o, pm) : {};
   const row = p.paid ? await waitFor(async () => (await sql("SELECT id, amount_cents, status FROM payments WHERE user_id = ? AND kind = 'creator_fee' AND status = 'paid'", [u.id]))[0] || null, 30000, 1500) : null;
   const tax = o ? Number((await stripe('GET', '/checkout/sessions/' + o.session_id))?.total_details?.amount_tax || 0) : 0;
   return { u, o, p, row, tax }; };

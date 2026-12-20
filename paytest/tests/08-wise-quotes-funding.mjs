@@ -6,7 +6,7 @@
 // The scheduled run (every minute) shares the payouts lease. So that it never works on a payout a case has staged, the
 // suite holds the lease itself (/t/lease) and hands it to each run it makes (/t/job unhold), taking it back right after
 // (rehold). Wise's webhooks that arrive meanwhile are stored and processed by the suite's next run, as the platform
-// queues them while a run holds the lease. PAYTEST_ONLY=QA,FB,EC,PF,QD runs some groups only.
+// queues them while a run holds the lease. PAYTEST_ONLY=QA,FB,EC,PF,QD,RQ runs some groups only.
 import { t, user, sale, sql, state, job, wise, settings, purchaseOf, sum, waitFor, sleep, rid, check, note, finding, notTestable, done, CANDIDATE_COUNTRIES } from './lib.mjs';
 
 const ONLY = (process.env.PAYTEST_ONLY || '').toUpperCase().split(/[\s,]+/).filter(Boolean);
@@ -1155,6 +1155,57 @@ try {
       else finding(S, `QD10 (F14) follow-up polling starves when more than a run's size are in flight: the newest of three funded transfers was sent at Wise (${atWise[2]}) with its webhook gone, and ${rounds.length} runs of max 2 never reached it (runQueue: ... ORDER BY updated_at LIMIT max). ${JSON.stringify(ev)}`);
       for (const x of xs) if (x.funded_at && x.status === 'funding') funded.push({ cr: cs[xs.indexOf(x)], id: x.id });
     });
+  }
+  // ==== R. Review 2026-12-19 (PR #677): an expired quote is quoted again (A2); a CREATED funding drops an old deadline (A7)
+  // The sandbox cannot age a quote: getQuote 'rate_expired=<id>' (faultyWise) gives Wise's real answer for that one quote
+  // with its rate guarantee run out, as it reads hours later. Every transfer, cancel, new quote and funding is the sandbox.
+  if (on('RQ')) {
+    const S = 'Requote';
+    const [e1, e2] = [await creator('EUR'), await creator('EUR')];
+    const g1 = await creator();
+    await cse(S, 'RQ1', async () => {
+      await drain(); const p0 = await authorised(e1);
+      const r1 = await frun({ fund: 'rejected:balance.insufficient_funds' }), p1 = await payout(p0.id);
+      check(S, 'RQ1 (A2) a EUR withdrawal waits for the platform\'s cash with its transfer made at Wise', p1.status === 'funding' && !!p1.wise_transfer_id && !p1.funded_at, { run: r1, ...short(p1) });
+      const r2 = await frun({ getQuote: 'rate_expired=' + p1.quote_id }), p2 = await payout(p0.id), w1 = await wiseTransfer(p1.wise_transfer_id);
+      const back = (await ledger(p0.id)).filter((x) => x.kind === 'payout_returned');
+      // the same run may already quote it again and fund the new transfer (requoted, then picked up as authorized)
+      check(S, 'RQ1 (A2) its quote\'s rate guarantee ran out while it waited: the transfer is cancelled at Wise and the withdrawal is quoted again (new idempotency key, reservation kept), not ended as "below authorised"',
+        ['authorized', 'funding'].includes(p2.status) && String(p2.wise_transfer_id || '') !== String(p1.wise_transfer_id) && p2.customer_transaction_id !== p1.customer_transaction_id && w1.status === 'cancelled' && back.length === 0,
+        { run: r2, faults: r2._faults, ...short(p2), old_transfer: w1.status, returned: back.length });
+      const r3 = await frun(), p3 = await payout(p0.id);
+      check(S, 'RQ1 (A2) the next run quotes it again and funds a new transfer, once', !!p3.funded_at && p3.wise_transfer_id && String(p3.wise_transfer_id) !== String(p1.wise_transfer_id) && p3.quote_id !== p1.quote_id && (await fundedRows(p0.id)).length === 1,
+        { run: r3, ...short(p3), quote: [p1.quote_id, p3.quote_id] });
+      if (p3.funded_at) {
+        for (const st of ['processing', 'funds_converted', 'outgoing_payment_sent']) await sim(p3.wise_transfer_id, st);
+        await frun(); const p4 = await payout(p0.id);
+        check(S, 'RQ1 (A2) the new transfer is sent; the creator\'s ledger has one payout and no return', p4.status === 'sent' && (await ledger(p0.id)).filter((x) => x.kind === 'payout_returned').length === 0, { ...short(p4), ledger: lf(await ledger(p0.id)) });
+      }
+    }, e1);
+    await cse(S, 'RQ2', async () => {
+      await drain(); const p0 = await authorised(e2);
+      const r1 = await frun({ getQuote: 'rate_expired=' + p0.quote_id }), p1 = await payout(p0.id);
+      const tr = p1.customer_transaction_id ? (await wiseTransfersFor({ ctid: p1.customer_transaction_id }))[0] : null;
+      check(S, 'RQ2 (A2) a quote reported expired on the transfer just made is not quoted again in a loop: cancelled at Wise, the withdrawal ends with the "rate expired" note and the amount back',
+        p1.status === 'canceled' && /expired/.test(p1.note || '') && sum(await ledger(p0.id)) === 0 && tr?.status === 'cancelled', { run: r1, faults: r1._faults, ...short(p1), note: p1.note, wise: tr, ledger: lf(await ledger(p0.id)) });
+      spare.push(e2);
+    }, e2);
+    await cse(S, 'RQ3', async () => {
+      await drain(); const p0 = await authorised(g1);
+      await frun({ fund: 'rejected:balance.insufficient_funds' });
+      await sql("UPDATE payouts SET hold_reason = 'prefund:identity_check', action_due_at = ? WHERE id = ?", [Date.now() + 60000, p0.id], true);
+      const r1 = await frun({ fund: 'created' }), p1 = await payout(p0.id);
+      check(S, 'RQ3 (A7) a funding Wise answers CREATED drops the deadline of the creator step before it', /^fund_created:\d+$/.test(p1.hold_reason || '') && !p1.action_due_at && p1.status === 'funding', { run: r1, faults: r1._faults, ...short(p1) });
+      await sql('UPDATE payouts SET action_due_at = ? WHERE id = ?', [Date.now() - 1000, p0.id], true);
+      const r2 = await frun(), p2 = await payout(p0.id), w2 = await wiseTransfer(p2.wise_transfer_id);
+      check(S, 'RQ3 (A7) a deadline put back on it (SQL, as an older run would) does not cancel the payment in progress: still funding, the Wise transfer not cancelled, nothing returned',
+        p2.status === 'funding' && w2.status !== 'cancelled' && (await ledger(p0.id)).filter((x) => x.kind === 'payout_returned').length === 0, { run: r2, ...short(p2), wise: w2.status });
+      const mark = Number(/^fund_created:(\d+)$/.exec(p1.hold_reason || '')?.[1] || Date.now());
+      await sql('UPDATE payouts SET hold_reason = ? WHERE id = ?', ['fund_created:' + (mark - 25 * 3600000), p0.id], true);
+      const r3 = await frun(), p3 = await payout(p0.id);
+      check(S, 'RQ3 (A7) a day later the funding call is repeated and it is funded once', !!p3.funded_at && (await fundedRows(p0.id)).length === 1, { run: r3, ...short(p3) });
+      if (p3.funded_at) funded.push({ cr: g1, id: p0.id });
+    }, g1);
   }
   await sweep();
 } catch (e) {

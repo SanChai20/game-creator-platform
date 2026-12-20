@@ -25,6 +25,8 @@ import { acquire, release } from '../src/locks';
 import { retryStripeEvents } from '../src/routes/api';
 import { bookLicenseChange, bookLicenseRefunds } from '../src/license';
 import { reconcileCash } from '../src/cash';
+import { applyDispute } from '../src/earnings';
+import { settlementRounds } from '../src/settlement';
 import { fillRefundFx, removalRefunds } from '../src/refunds';
 import { dailyRisk, runRiskQueue } from '../src/risk';
 import { totpAt, unbase32 } from '../src/two-factor';
@@ -236,6 +238,7 @@ async function findPayment(env: Env, orderId: string): Promise<any | null> {
  *   quote:               unknown | no_balance | rate_limited | lower:<percent>   (a real quote whose target amount is that much lower)
  *   createTransfer:      unknown_before | unknown_after (made at Wise, answer lost) | refuse:<code>
  *   fund:                unknown_before | unknown_after (funded at Wise, answer lost) | created | rejected:<code> | throw:<code>
+ *   getQuote:            rate_expired=<quote id> | expired=<quote id>   (that quote read as hours later: rate guarantee over, or EXPIRED)
  *   getTransfer, findTransfer, cancelTransfer, transferRequirements, gbpBalance, deactivateRecipient: unknown
  *   transferRequirements: purpose   (one more required choice, none of whose values is acceptable)
  *   createRecipient:     verify:<TYPE>:<OUTCOME>[:<resolved name>][|accept[=<quoteId>]]   (the recipient is made at Wise;
@@ -267,7 +270,20 @@ function faultyWise(env: Env, plan: Record<string, string>, log: string[], hooks
       const q = await real.quote(a);
       return f.startsWith('lower:') ? { ...q, targetAmount: Math.floor(q.targetAmount * (100 - Number(f.slice(6))) / 100) } : q;
     },
-    ...(real.getQuote ? { getQuote: (id) => real.getQuote!(id) } : {}),
+    ...(real.getQuote ? {
+      // 'rate_expired=<quote id>' | 'expired=<quote id>': Wise's real answer for that one quote (every read of it), with its
+      // rate guarantee run out (a FIXED rate past rateExpirationTime) or the quote EXPIRED, as a quote reads hours after it
+      // was made: the sandbox cannot move its clock. Other quotes are read from the sandbox unchanged.
+      async getQuote(id: string) {
+        const q = await real.getQuote!(id);
+        const [what, qid] = String(plan?.getQuote || '').split('=');
+        if (!qid || qid !== id) return q;
+        log.push(`getQuote:${what}:${id}`);
+        if (what === 'rate_expired') return { ...q, rateType: 'FIXED', rateExpiresAt: now() - 60000 };
+        if (what === 'expired') return { ...q, status: 'EXPIRED' };
+        return q;
+      },
+    } : {}),
     requirements: (q, c) => real.requirements(q, c),
     async createRecipient(a) {
       const f = take('createRecipient'), r = await real.createRecipient(a);
@@ -361,6 +377,8 @@ const JOBS: Record<string, (env: Env) => Promise<unknown>> = {
   payouts: async (env) => runPayouts(env, await getSettings(env)),
   'removal refunds': (env) => removalRefunds(env),
   'risk daily': async (env) => dailyRisk(env, await getSettings(env)),
+  // the daily cron's final-settlement rounds alone (links, closing), without the rest of that cron line
+  'final settlements': (env) => settlementRounds(env),
 };
 /** Runs the platform's own scheduled handler for one cron line and waits for every job it started.
  *  Strips env.AI by default so paytest cron verification (e.g. 13-scheduled-jobs) spends $0 on Workers AI
@@ -586,6 +604,20 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
     if (action === 'refunds') return J({ ok: true, statements: await bookLicenseRefunds(env, pay.id, pi.id) });
     if (action === 'dispute' || action === 'dispute_won') { await bookLicenseChange(env, pay.id, action === 'dispute' ? 'license_dispute' : 'license_dispute_won'); return J({ ok: true }); }
     return J({ ok: false, error: 'unknown action' });
+  }
+  if (p === 'dispute' && m === 'POST') {
+    // A dispute whose amount the sandbox cannot make (src/earnings.ts applyDispute). Stripe's test cards open every
+    // dispute for the whole amount still on the charge, so a partial chargeback that leaves an undisputed rest (review
+    // 2026-12-19 B8) never happens there. This stands in for the webhook's GET /disputes/<id> alone, on a real paid
+    // charge: the payment intent must be one Stripe knows and the sale must be recorded; everything after (the takedown,
+    // its refund of the rest at Stripe, the refund's own events) is the production code against the sandbox.
+    //   { payment_intent, id: 'dp_paytest_...', status, amount, currency?, balance_transactions? }
+    const b = await body();
+    const pi = await stripe<any>(env, 'GET', '/payment_intents/' + encodeURIComponent(String(b.payment_intent || '')));
+    if (!pi?.id || pi.status !== 'succeeded') return J({ ok: false, error: 'not a succeeded payment intent of this sandbox' });
+    if (!/^dp_paytest_/.test(String(b.id || ''))) return J({ ok: false, error: "the dispute id must start with dp_paytest_" });
+    const d = { id: String(b.id), status: String(b.status || 'needs_response'), amount: Number(b.amount), currency: String(b.currency || pi.currency), reason: 'general', payment_intent: pi.id, balance_transactions: Array.isArray(b.balance_transactions) ? b.balance_transactions : [] };
+    return J({ ok: true, result: await applyDispute(env, d) });
   }
   if (p === 'lease' && m === 'POST') {
     // Holds the payouts lease for a test (src/locks.ts, the same lease every payout run and Wise webhook takes), so a
