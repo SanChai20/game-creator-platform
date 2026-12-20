@@ -7676,5 +7676,6 @@
   "This game is no longer available, so it was closed.": "Este juego ya no está disponible, así que se cerró.",
   "Sign in to watch other players": "Inicia sesión para ver jugar a otros jugadores",
   "Failed checks that a review cannot override": "Comprobaciones fallidas que una revisión no puede anular",
-  "Sign in to report this game": "Inicia sesión para denunciar este juego"
+  "Sign in to report this game": "Inicia sesión para denunciar este juego",
+  "{plugin} hides {sections}.": "{plugin} oculta {sections}."
 }

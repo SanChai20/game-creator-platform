@@ -7677,5 +7677,6 @@
   "This game is no longer available, so it was closed.": "このゲームは提供が終了したため、閉じられました。",
   "Sign in to watch other players": "他のプレイヤーを観戦するにはサインインしてください",
   "Failed checks that a review cannot override": "レビューでは覆せない失敗したチェック",
-  "Sign in to report this game": "このゲームを報告するにはサインインしてください"
+  "Sign in to report this game": "このゲームを報告するにはサインインしてください",
+  "{plugin} hides {sections}.": "{plugin} が{sections}を非表示にしています。"
 }

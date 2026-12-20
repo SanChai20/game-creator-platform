@@ -201,11 +201,16 @@ export function popAt(r: DOMRect, width: number): { left: number; top?: number; 
  * closed, as an editor tab in VS Code; the conversation stays as it was under them.
  */
 export type WbPage = 'plugins' | 'mcp' | 'devices' | `view:${string}`;
-const pageSubs = new Set<(p: WbPage | null) => void>();
+/** Who asked for a page: the creator (a menu, a button) or a plugin's own page (`hc.openPage`). */
+export type PageFrom = 'user' | 'frame';
+const pageSubs = new Set<(p: WbPage | null, from: PageFrom) => void>();
 /** Opens a page in the conversation's place; null closes it (back to the conversation). A plugin's page is
- *  "view:<its view's key>". */
-export const openPage = (p: WbPage | null) => pageSubs.forEach((f) => f(p));
-/** The drawer from the right (views in the "side" place): opened from a rail line or the menu bar, by the view's key. */
+ *  "view:<its view's key>". A plugin's page asking (`from` "frame") never replaces one of the workbench's own pages
+ *  (Plugins, MCP, devices) and opens only a page or drawer view that is on here (Bench, `useOpenPage`). */
+export const openPage = (p: WbPage | null, from: PageFrom = 'user') => pageSubs.forEach((f) => f(p, from));
+/** The drawer from the right (views in the "side" place): opened from a rail line or the menu bar, by the view's key.
+ *  It shares the right edge with the workbench's own side panels, so only one of them is open at a time: opening the
+ *  drawer closes those (`useDrawerOpened`), and opening one of those closes the drawer (`openDrawer(null)`). */
 const drawerSubs = new Set<(key: string | null) => void>();
 export const openDrawer = (key: string | null) => drawerSubs.forEach((f) => f(key));
 export function useDrawer(): [string | null, (key: string | null) => void] {
@@ -213,9 +218,14 @@ export function useDrawer(): [string | null, (key: string | null) => void] {
   useEffect(() => { drawerSubs.add(setKey); return () => { drawerSubs.delete(setKey); }; }, []);
   return [key, setKey];
 }
-export function useOpenPage(f: (p: WbPage | null) => void) {
+/** Calls `f` each time a plugin's drawer opens. */
+export function useDrawerOpened(f: () => void) {
   const cb = useRef(f); cb.current = f;
-  useEffect(() => { const g = (p: WbPage | null) => cb.current(p); pageSubs.add(g); return () => { pageSubs.delete(g); }; }, []);
+  useEffect(() => { const g = (key: string | null) => { if (key) cb.current(); }; drawerSubs.add(g); return () => { drawerSubs.delete(g); }; }, []);
+}
+export function useOpenPage(f: (p: WbPage | null, from: PageFrom) => void) {
+  const cb = useRef(f); cb.current = f;
+  useEffect(() => { const g = (p: WbPage | null, from: PageFrom) => cb.current(p, from); pageSubs.add(g); return () => { pageSubs.delete(g); }; }, []);
 }
 /** The plugins' menus for the menu bar (menus with slot "menubar"), by menu name in the order they first come: each
  *  entry puts its command's prompt in the message box or opens its view as a page. */
