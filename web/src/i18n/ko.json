@@ -1725,6 +1725,7 @@
   "Nature": "자연",
   "Need more? Your agent can ask for up to {size} for one game, with a reason. The platform reviews each request.": "더 필요하다면 에이전트가 이유와 함께 게임 하나당 최대 {size}까지 요청할 수 있습니다. 플랫폼이 각 요청을 검토합니다.",
   "Needs Node.js 22 or newer. Sign in to the agent the way it asks (for example its own login or API key).": "Node.js 22 이상이 필요합니다. 에이전트가 요청하는 방식으로 로그인하세요(예: 자체 로그인 또는 API 키).",
+  "Is it a game? The check found no game in it": "게임인가요? 검사에서 게임을 찾지 못했습니다",
   "Needs WebGPU": "WebGPU 필요",
   "Needs approval": "승인 필요",
   "Needs uv": "uv 필요",
