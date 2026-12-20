@@ -213,3 +213,73 @@ test('F5: an admin\'s report decision made during the suspension is what remains
     assert.match(src, /hideOwnerGamesStmt\(/, f);
   }
 });
+
+// ---- F6: a game the platform hid tells no one about its posts --------------------------------------------------------
+test('F6: a devlog of a hidden live game notifies no follower; shown again, it does', async () => {
+  const { postDevlog } = await import('../src/devlogs.js');
+  const DB = d1(), q = (s, ...a) => DB.sql.prepare(s).run(...a);
+  for (const u of ['u_c', 'u_f1', 'u_f2']) q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES (?, ?, ?, '', 'active', 1)", u, u + '@x', u);
+  q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, hidden_at, hidden_reason, created_at, updated_at) VALUES ('g1', 'u_c', 'g1', 'G', 'live', 1, 0, 5, 'reports', 1, 1)");
+  for (const f of ['u_f1', 'u_f2']) q("INSERT INTO follows (follower_id, creator_id, created_at) VALUES (?, 'u_c', 1)", f);
+  const game = () => DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
+  const r = await postDevlog(DB, game(), 'u_c', { title: 'Big update', body: 'New levels.' });
+  assert.equal(r.notified, 0); assert.deepEqual(r.live, []);
+  assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM notifications WHERE kind = 'devlog'").get().n, 0);
+  q("UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE id = 'g1'");
+  const r2 = await postDevlog(DB, game(), 'u_c', { title: 'Another update', body: 'More levels.' });
+  assert.equal(r2.notified, 2);
+});
+
+// ---- F7: watching a friend's room no longer fails on a missing column ------------------------------------------------
+test('F7: a friend with an open session of the game lets a viewer watch its active room', async () => {
+  const { authorizeAndMintWatchTicket } = await import('../src/services/orders.ts');
+  const DB = d1(), env = { DB }, q = (s, ...a) => DB.sql.prepare(s).run(...a), t = Date.now();
+  for (const u of ['u_c', 'u_v', 'u_fr']) q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES (?, ?, ?, '', 'active', 1)", u, u + '@x', u);
+  q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, created_at, updated_at) VALUES ('g1', 'u_c', 'g1', 'G', 'live', 1, 0, 1, 1)");
+  q("INSERT INTO room_presence (project_id, env, room, players, updated_at) VALUES ('g1', 'live', 'r1', 2, ?)", t);
+  q("INSERT INTO friendships (user_id, friend_id, created_at) VALUES ('u_v', 'u_fr', 1), ('u_fr', 'u_v', 1)");
+  const p = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get(), viewer = { id: 'u_v', role: 'user' };
+  // no friend playing: refused (and env.SOCIAL is absent, so only the query can let it through)
+  await assert.rejects(authorizeAndMintWatchTicket(env, viewer, p, { room: 'r1' }));
+  q("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES ('ps_fr', 'g1', 1, 'live', 'u_fr', 'player', ?, ?)", t - 60_000, t - 60_000);
+  const r = await authorizeAndMintWatchTicket(env, viewer, p, { room: 'r1' });
+  assert.match(r.ticket, /^wt_/); assert.equal(r.room, 'r1');
+  // a session that ended, or one not heard from for a long time, does not count
+  q("UPDATE plays SET closed = 1 WHERE id = 'ps_fr'");
+  await assert.rejects(authorizeAndMintWatchTicket(env, viewer, p, { room: 'r1' }));
+  q("UPDATE plays SET closed = 0, started_at = ?1, last_beat_at = ?1 WHERE id = 'ps_fr'", t - 3 * 3600_000);
+  await assert.rejects(authorizeAndMintWatchTicket(env, viewer, p, { room: 'r1' }));
+});
+
+// ---- F8: a team member's preview of a paid game renews ---------------------------------------------------------------
+test('F8: a member with dev access renews a paid game\'s preview token; a stranger does not', async () => {
+  const DB = d1(), env = { DB, SESSION_SECRET: 'test-secret' }, q = (s, ...a) => DB.sql.prepare(s).run(...a), t = Date.now();
+  q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, preview_version, price_cents, created_at, updated_at) VALUES ('game01', 'u_maker', 'g', 'G', 'live', 1, 2, 500, 0, 0)");
+  for (const [u, login] of [['u_mem', 'login_m'], ['u_str', 'login_s']]) {
+    q("INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)", login, u, t, t + 86400000);
+    q("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, login_id) VALUES (?, 'game01', 2, 'preview', ?, 'player', ?, ?, ?)", 'ps_' + u, u, t, t, login);
+  }
+  q("INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES ('game01', 'u_mem', 'member', '{\"dev\":1}', 'u_maker', 1, 1)");
+  const key = await playKey(env, 'game01', 'preview');
+  const renew = async (u) => {
+    const tok = await signPlayToken({ g: 'game01', e: 'preview', u, n: u, k: 'player', s: 'ps_' + u, x: Math.floor(t / 1000) + 60 }, key);
+    const r = await app.request('/renew', { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ t: tok }) }, env);
+    return { status: r.status, body: await r.json() };
+  };
+  const m = await renew('u_mem');
+  assert.equal(m.status, 200); assert.equal(typeof m.body.token, 'string');
+  const s = await renew('u_str');
+  assert.equal(s.status, 402); assert.equal(s.body.code, 'not_owned');
+});
+
+// ---- F9: a vote keeps the network as sign-ins do, so the freeze audit can compare them -------------------------------
+test('F9: the vote route hashes the network with the platform key and the browser as sign-ins do; no raw-IP hash is stored', async () => {
+  const src = readFileSync(new URL('../src/routes/api/social.ts', import.meta.url), 'utf8');
+  assert.match(src, /ip_hash = await ipHash\(c\.env, c\.req\.raw\), ua_hash = await uaHashOf\(/);
+  assert.doesNotMatch(src, /vote\([^)]*\{ ip, ua/);
+  const { uaHashOf } = await import('../src/risk.ts');
+  assert.match(await uaHashOf('Browser/2.0'), /^[0-9a-f]{16}$/);
+  const jsrc = readFileSync(new URL('../src/jams.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(jsrc, /sha256Hex\(meta\?\.ip\)/, 'a raw address is never hashed and stored');
+});
+

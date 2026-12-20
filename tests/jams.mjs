@@ -357,14 +357,16 @@ test('voting: anti-manipulation (disqualified, locked_members_json, min_play_sec
   // Cast votes with IP & UA; verify hashed values & play_seconds stored in DB and NEVER returned publicly
   for (const u of ['u_p1', 'u_p2', 'u_p3']) {
     if (u !== 'u_p1') play(u, 'new1', 1, 180);
-    const vr = await vote(db, j, u, 'new1', { Fun: 4, Art: 5 }, V, { ip: '198.51.100.7', ua: 'Browser/2.0' });
+    const vr = await vote(db, j, u, 'new1', { Fun: 4, Art: 5 }, V, { ip_hash: 'a1b2c3d4e5f60718293a4b5c6d7e8f90', ua: 'Browser/2.0' });
     assert.equal('ip_hash' in vr, false);
     assert.equal('ua_hash' in vr, false);
     assert.equal('play_seconds' in vr, false);
   }
   const storedVote = await db.prepare("SELECT ip_hash, ua_hash, play_seconds FROM jam_votes WHERE jam_id = ? AND voter_id = 'u_p1' LIMIT 1").bind(j.id).first();
-  assert.match(storedVote.ip_hash, /^[0-9a-f]{64}$/);
-  assert.match(storedVote.ua_hash, /^[0-9a-f]{64}$/);
+  // the network as the caller hashed it with the platform's key (src/auth.ts ipHash), the browser as sign-ins keep it
+  // (review 2026-12-20 F9)
+  assert.equal(storedVote.ip_hash, 'a1b2c3d4e5f60718293a4b5c6d7e8f90');
+  assert.match(storedVote.ua_hash, /^[0-9a-f]{16}$/);
   assert.notEqual(storedVote.ip_hash, '198.51.100.7');
   assert.notEqual(storedVote.ua_hash, 'Browser/2.0');
   assert.equal(storedVote.play_seconds, 170);

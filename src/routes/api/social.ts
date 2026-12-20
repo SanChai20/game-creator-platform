@@ -1,6 +1,7 @@
 // Layer 3 HTTP Adapter: Profiles, Jams, Review Replies, Board, Clips, Levels, Collections & Copyright.
 import { AppError, notFound, type Env, type Project, type User } from '../../env';
-import { clientNet, isGuestId, rateLimit, requireUser, type Ctx } from '../../auth';
+import { clientNet, ipHash, isGuestId, rateLimit, requireUser, type Ctx } from '../../auth';
+import { uaHashOf } from '../../risk';
 import { accessFor } from '../../collab';
 import { can } from '../../collab-core';
 import { undeployGame } from '../../deploy';
@@ -456,9 +457,9 @@ api.put('/jams/:slug/votes/:pid', async (c) => {
   const pid = c.req.param('pid');
   await rateLimit(c.env, 'jamvote:' + u.id, 300, 3600);
   const b = await c.req.json<{ scores?: Record<string, number> }>().catch(() => ({} as { scores?: Record<string, number> }));
-  const ip = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || '';
-  const ua = c.req.header('user-agent') || '';
-  const r = await vote(c.env.DB, j, u.id, pid, b.scores, undefined, { ip, ua, enforceWarmUp: !!j.featured }).catch(jamErr);
+  // hashed as the sign-in records are, so the freeze audit can compare them (review 2026-12-20 F9)
+  const ip_hash = await ipHash(c.env, c.req.raw), ua_hash = await uaHashOf(c.req.header('user-agent'));
+  const r = await vote(c.env.DB, j, u.id, pid, b.scores, undefined, { ip_hash, ua_hash, enforceWarmUp: !!j.featured }).catch(jamErr);
   const br = j.featured
     ? await evaluatePlayerPlayClockBadges(c.env, j.id, u.id).catch(() => ({ awarded: [] as string[] }))
     : { awarded: [] as string[] };

@@ -854,8 +854,12 @@ export async function recordAccountCard(env: Env, userId: string | null | undefi
 }
 
 /** A sign-in: where it came from (country and region from the edge, keyed hashes of the network and browser). */
+export async function uaHashOf(ua: string | null | undefined): Promise<string | null> {
+  const s = String(ua ?? '').trim();
+  return s ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))).slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('') : null;
+}
 export async function recordSignin(env: Env, userId: string, place: { country: string; region: string } | null, ipHash: string | null, ua: string): Promise<void> {
-  const uaHash = ua ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ua)))).slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('') : null;
+  const uaHash = await uaHashOf(ua);
   await env.DB.prepare('INSERT INTO account_signins (user_id, at, country, region, ip_hash, ua_hash) VALUES (?, ?, ?, ?, ?, ?)').bind(userId, now(), place?.country || null, place?.region || null, ipHash, uaHash).run();
 }
 

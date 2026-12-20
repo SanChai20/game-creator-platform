@@ -740,8 +740,11 @@ export async function vote(db, j, uid, pid, scores, t = now(), meta = {}) {
     if (!(v >= 1 && v <= 5)) throw new JamError(400, `Score every criterion from 1 to 5 (missing: ${c}).`, 'bad_request');
     out[c] = v;
   }
-  const ipHash = (meta?.ip_hash || meta?.ipHash) ? String(meta.ip_hash || meta.ipHash).trim().slice(0, 128) : await sha256Hex(meta?.ip);
-  const uaHash = (meta?.ua_hash || meta?.uaHash) ? String(meta.ua_hash || meta.uaHash).trim().slice(0, 128) : await sha256Hex(meta?.ua);
+  // The network and browser are kept as the sign-in records keep them (src/auth.ts ipHash, src/risk.ts uaHashOf), so the
+  // freeze audit can compare a vote with the entry team's sign-ins (review 2026-12-20 F9). The caller hashes the network
+  // with the platform's key; a raw address is never stored, not even as a plain hash.
+  const ipHash = (meta?.ip_hash || meta?.ipHash) ? String(meta.ip_hash || meta.ipHash).trim().slice(0, 128) : null;
+  const uaHash = (meta?.ua_hash || meta?.uaHash) ? String(meta.ua_hash || meta.uaHash).trim().slice(0, 128) : (await sha256Hex(meta?.ua))?.slice(0, 16) ?? null;
   await db.batch(criteria.map((c) => db.prepare(`INSERT INTO jam_votes (jam_id, project_id, voter_id, criterion, score, at, ip_hash, ua_hash, play_seconds)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (jam_id, project_id, voter_id, criterion)
