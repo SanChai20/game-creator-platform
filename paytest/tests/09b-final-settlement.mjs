@@ -54,6 +54,8 @@ try {
   check(S, 'FS0 the creator claims the £200 cash award through the real route', claim.status === 200 && claim.json?.ok, { status: claim.status, body: claim.text.slice(0, 300) });
   await t('POST', 'mature', { creator: cr.id });
   const view = (await admin.get(`/api/admin/payouts/final/${cr.id}`)).json;
+  const alloc = view?.allocation || {};
+  const bal0 = (await sql('SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = ?', [cr.id]))[0].n;
   note(S, `allocation before the settlement: ${JSON.stringify(view?.allocation ? { payable_now: view.allocation.payable_now, parts: view.allocation.payable_parts } : view).slice(0, 300)}`);
 
   // the settlement and its first link: the sales earnings
@@ -62,7 +64,7 @@ try {
   check(S, 'FS1 the admin opens a final settlement', st.status === 200 && st.json?.ok, { status: st.status, body: st.text.slice(0, 300) });
   const tok1 = await waitFor(() => linkOf(cr.email, t0), 30000, 2000);
   const q1 = tok1 ? await t('POST', `as/${admin.id}/api/settlement/${tok1}/quote`, {}) : null;
-  check(S, 'FS2 (A1) the first link quotes the sales earnings alone (£102, royalty), not £302 as one sales withdrawal', q1?.json?.quote?.payout_kind === 'royalty' && q1.json.quote.amount_pence === 10200, { link: !!tok1, answer: q1 && [q1.status, q1.text.slice(0, 300)] });
+  check(S, `FS2 (A1) the first link quotes the sales earnings alone (royalty, the allocation's ${alloc.payable_parts?.royalty}p), not sales and prize as one sales withdrawal`, q1?.json?.quote?.payout_kind === 'royalty' && alloc.payable_parts?.royalty > 0 && q1.json.quote.amount_pence === alloc.payable_parts.royalty, { link: !!tok1, answer: q1 && [q1.status, q1.text.slice(0, 300)] });
   const a1 = q1?.json?.quote ? await t('POST', `as/${admin.id}/api/settlement/${tok1}/authorize`, { id: q1.json.quote.id }) : null;
   check(S, 'FS3 it is authorised through the link', a1?.json?.authorized === true, a1 && [a1.status, a1.text.slice(0, 300)]);
   const p1 = q1?.json?.quote ? await waitFor(async () => { await run(); const p = await payout(q1.json.quote.id); return p.funded_at ? p : null; }, 180000, 10000) : null;
@@ -84,10 +86,11 @@ try {
   const s2 = p2 ? await send(p2.id) : null;
   check(S, 'FS10 the prize payment is sent', !!s2, p2 && (await payout(p2.id)).status);
   const left = (await sql('SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = ?', [cr.id]))[0].n;
-  check(S, 'FS11 nothing is left on the creator\'s balance', left === 0, { left, payouts: await payoutsOf(cr.id) });
+  // what was not payable now (the new-creator reserve on the sales, paid when it clears) stays, and keeps the settlement open
+  check(S, 'FS11 what is left on the creator\'s balance is exactly what the allocation did not make payable now', left === bal0 - alloc.payable_now, { left, before: bal0, payable_now: alloc.payable_now, payouts: await payoutsOf(cr.id) });
   await t('POST', 'job', { job: 'final settlements' });
   const fsr = (await sql('SELECT status FROM final_settlements WHERE user_id = ? ORDER BY created_at DESC LIMIT 1', [cr.id]))[0];
-  check(S, 'FS12 the next round closes the settlement', fsr?.status === 'done', fsr);
+  check(S, left > 0 ? 'FS12 the settlement stays open while the rest is still due' : 'FS12 the next round closes the settlement', fsr?.status === (left > 0 ? 'open' : 'done'), { settlement: fsr, left });
 } catch (e) {
   check(S, 'the suite ran to the end', false, String(e?.stack || e).slice(0, 500));
 } finally {

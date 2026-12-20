@@ -51,7 +51,10 @@ const short = (p) => p && { id: p.id, status: p.status, hold: p.hold_reason, due
 const vs = (p) => p && { status: p.verification_status, type: p.verification_type, outcome: p.verification_outcome, resolved: p.verification_resolved_name, attempts: p.verification_attempts, recipient: p.wise_recipient_id, accept_required: p.recipient_accept_required, accept_quote: p.recipient_accept_quote, usable_in_h: p.recipient_usable_at ? Math.round((p.recipient_usable_at - Date.now()) / 360000) / 10 : null };
 /** The reason the creator's payout account cannot be paid yet, as the earnings page shows it (payoutGate), or null. */
 const gateOf = async (cr) => (await cr.get('/api/console/earnings?summary=1')).json?.gate?.reason ?? null;
-const checks = (id, body) => admin.post(`/api/admin/payouts/profiles/${id}/checks`, body);
+// A tax record names the payee the admin was looking at since review 2026-12-19 A3 (legal name, country, tax form, read
+// here as the admin page shows them); without it the route refuses (payee_changed).
+const payeeOf = async (id) => { const p = await prof(id); return { legal_name: p.legal_name, country: p.country, tax_form: p.tax_form }; };
+const checks = async (id, body) => admin.post(`/api/admin/payouts/profiles/${id}/checks`, body?.tax && !body.payee ? { ...body, payee: await payeeOf(id) } : body);
 /** A payout step through the platform's own functions with chosen Wise answers (/t/payout). */
 const tp = async (body) => (await t('POST', 'payout', body)).json;
 /** Binds a GBP account with a name-check result put on the recipient Wise really creates. */
