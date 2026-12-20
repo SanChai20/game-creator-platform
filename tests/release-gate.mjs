@@ -234,6 +234,33 @@ test('a version the browser could not run: everything else is checked before the
   assert.equal(approved.ok, true, gateText(approved));
 });
 
+test('a version the verification found no game in waits for an admin, never a refusal (owner decision 2026-12-20)', async () => {
+  for (const kind of ['not_game', 'unsure']) {
+    const w = world({ report: { ...FULL, originality: { game: kind } } });
+    const g = await gate(w, 'publish', { originality: async () => null });
+    const r = g.rules.find((x) => x.id === 'game_review');
+    assert.equal(r.status, 'fail', kind);
+    assert.equal(r.review, 'needed');
+    assert.equal(r.waivable, false);
+    assert.equal(statusOf(g, 'original'), 'pass', 'the rest is checked before the review is asked for');
+    assert.ok(g.failures.every((f) => f.review === 'needed'), 'publish turns it into a review request');
+    w.DB.sql.exec("UPDATE versions SET review = 'pending'");
+    const pending = await releaseGate(w.env, w.p, w.DB.sql.prepare('SELECT * FROM versions WHERE n = 3').get(), { mode: 'publish', deps: { settings: S, originality: async () => null } });
+    assert.equal(pending.failures[0].code, 'awaiting_review');
+    w.DB.sql.exec("UPDATE versions SET review = 'denied', review_note = 'an article'");
+    const denied = await releaseGate(w.env, w.p, w.DB.sql.prepare('SELECT * FROM versions WHERE n = 3').get(), { mode: 'publish', deps: { settings: S, originality: async () => null } });
+    assert.match(denied.failures[0].reason, /an article/);
+    w.DB.sql.exec("UPDATE versions SET review = 'approved'");
+    const approved = await releaseGate(w.env, w.p, w.DB.sql.prepare('SELECT * FROM versions WHERE n = 3').get(), { mode: 'publish', deps: { settings: S, originality: async () => null } });
+    assert.equal(approved.ok, true, gateText(approved));
+  }
+  const game = await gate(world({ report: { ...FULL, originality: { game: 'game' } } }));
+  assert.equal(game.ok, true, 'a game goes straight through');
+  assert.equal(statusOf(await gate(world({ report: { ...FULL, originality: { game: 'not_game' } }, project: { status: 'live', live_version: 3 }, version: { published_at: 1 } }), 'rollback'), 'game_review'), 'skipped', 'a rollback to a version that was live is not held');
+  const tools = read('src/mcp/tools.ts');
+  assert.match(tools, /kind: 'game_review'/, 'admins are told when such a review is asked for');
+});
+
 test('every way to go live passes through the gate, and the pipeline checks it last', () => {
   const pipeline = read('src/pipeline.ts'), tools = read('src/mcp/tools.ts'), admin = read('src/routes/admin.ts'), api = readApiSources();
   const run = pipeline.slice(pipeline.indexOf('async function runPublish'));

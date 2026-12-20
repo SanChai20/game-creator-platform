@@ -488,7 +488,7 @@ function Reviews({ onChange }: { onChange: () => void }) {
     void act(key, async () => { await api(`/admin/reviews/${r.project_id}/${r.n}`, { body: { action: approve ? 'approve' : 'deny', note } }); await reload(); onChange(); }, approve ? t('Approved. The version is being published.', '已批准，该版本正在发布。') : t('Review denied.', '已拒绝审核。'));
   };
   const waiting = data.waiting ?? data.reviews.filter((r: any) => r.review === 'pending').length;
-  const why = (w: string) => (w === 'webgpu' ? t('Needs WebGPU', '需要 WebGPU') : w === 'no_browser' ? t('Browser unavailable', '浏览器不可用') : t('Other', '其他'));
+  const why = (w: string) => (w === 'not_game' ? t('Is it a game? The check found no game in it', '是游戏吗？检查未发现游戏内容') : w === 'webgpu' ? t('Needs WebGPU', '需要 WebGPU') : w === 'no_browser' ? t('Browser unavailable', '浏览器不可用') : t('Other', '其他'));
   return (
     <section className="ap-sec">
       <header>

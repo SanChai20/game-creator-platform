@@ -29,7 +29,7 @@ import { requireConfirmed } from './api';
 import { isCategory, markRemoved, takedownGame, takeOffline, VIOLATIONS } from '../takedown';
 import { grantLicense, isPlan, revokeLicense } from '../license';
 import { acpControl, revokeAccountAccess, revokeLicensedAccess } from '../acp-control';
-import { RULES, RULESET, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
+import { RULES, RULESET, gameKindReview, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
 import { reportQueuePage, reviewReports, suspendedRatingsStmts, type ReviewAction } from '../store-quality';
 import { closeShelfRequestsStmt, decideShelf } from '../shelf-requests';
 import { pageMeta, parsePage } from '../paging';
@@ -472,7 +472,7 @@ admin.get('/reviews', async (c) => {
   return c.json({
     reviews: rows.results.map(({ report, screenshot_key, ...r }) => {
       const rep = JSON.parse(report || '{}');
-      return { ...r, screenshot: screenshot_key ? `${origin}/api/media/${screenshot_key}` : null, why: rep.gpuLimited ? 'webgpu' : rep.browser === 'unavailable' ? 'no_browser' : 'other', summary: rep.summary || '', findings: confirmedFindings(rep) };
+      return { ...r, screenshot: screenshot_key ? `${origin}/api/media/${screenshot_key}` : null, why: gameKindReview({ report }) ? 'not_game' : rep.gpuLimited ? 'webgpu' : rep.browser === 'unavailable' ? 'no_browser' : 'other', game_kind: gameKindReview({ report }), summary: rep.summary || '', findings: confirmedFindings(rep) };
     }),
     waiting: tot?.waiting || 0,
     ...pageMeta(tot?.n || 0, pg.page, pg.per_page),
