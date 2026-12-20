@@ -109,7 +109,9 @@ test('R04: dismissing reports never lifts a hiding for a confirmed finding or a 
   // a confirmed offplatform finding routes through takedownGame('offplatform_money', ...) per PR-1B
   const src = readFileSync(new URL('../src/risk-admin.ts', import.meta.url), 'utf8');
   assert.match(src, /f === 'offplatform' \? 'offplatform_money'/);
-  assert.match(src, /hidden_reason = 'risk_sanctions' WHERE owner_id = \? AND \(hidden_at IS NULL OR hidden_reason IN/);
+  // sanctions hide the creator's games over a weaker hiding only (the helper keeps that hiding: review 2026-12-20 F5)
+  assert.match(src, /hideOwnerGamesStmt\(env\.DB, creatorId, 'risk_sanctions', at, \['reports', 'admin', 'risk_offplatform'\]\)/);
+  assert.match(readFileSync(new URL('../src/risk.ts', import.meta.url), 'utf8'), /WHERE owner_id = \?3 AND \(hidden_at IS NULL OR hidden_reason IN \(SELECT value FROM json_each\(\?4\)\)\)/);
 });
 
 test('R04/E07: selling needs no payout profile or tax approval; confirmed sanctions and L4 findings still bar setting prices and selling', async () => {

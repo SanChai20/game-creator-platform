@@ -70,7 +70,24 @@ async function authAny(env: Env, token: unknown, graceS = 0): Promise<Tok> {
   const problem = await bindingProblem(env.DB, tok, now());
   if (problem) throw new AppError(401, problem.message, problem.code, problem.reason);
   await throttle(env.PLAY_RL, 'play:' + tok.s);
+  if (tok.tr) await trialSessionInUse(env, tok);
   return tok;
+}
+/**
+ * A free-trial token at work is proof its session is still running (review 2026-12-20 F1). The session is charged up to
+ * now (never past its own end), and a session that was closed (the page's last check-in, or a newer trial session of the
+ * same player) refuses every further call: before this, a page could send its own last check-in 30 seconds in, play on
+ * with a token good until the trial's end, and start the next session charged only those 30 seconds. The time it was
+ * used after closing is charged too, so the next session starts from what was really played. The game Worker asks here
+ * (/check) before it serves a trial's files, so the files stop with the services.
+ */
+async function trialSessionInUse(env: Env, tok: Tok): Promise<void> {
+  const play = await env.DB.prepare('SELECT id, project_id, user_id, started_at, trial_seconds, trial_until, closed FROM plays WHERE id = ? AND user_id = ? AND trial = 1')
+    .bind(tok.s, tok.u).first<{ id: string; project_id: string; user_id: string; started_at: number; trial_seconds: number; trial_until: number | null; closed: number }>();
+  if (!play) return;
+  const stmts = trialOpenStmts(env.DB, play, now(), play.trial_until ?? (tok.x - 20) * 1000);
+  if (stmts.length) await env.DB.batch(stmts);
+  if (play.closed) throw new AppError(401, 'This free-trial session ended. Start the game again from its page.', 'session_ended');
 }
 async function guard<T>(fn: () => Promise<T>): Promise<T> {
   try { return await fn(); }

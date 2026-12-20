@@ -44,6 +44,7 @@ import { wiseWebhookSetup } from '../wise';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
 import { holdGameEarnings, riskAction, riskCase, riskMetrics, riskQueue } from '../risk-admin';
+import { hideOwnerGamesStmt, unhideOwnerGamesStmt } from '../risk';
 import { recordSecurity, unlockPayouts } from '../safety';
 import { adminSensitive } from '../admin-confirm';
 import { JamError, frozenSnapshotOf, hostJam, jamReportsOf, prizesOf, publicView, updateJam } from '../jams.js';
@@ -265,15 +266,16 @@ admin.patch('/users/:id', async (c) => {
     if (id === me.id) throw bad('You cannot suspend yourself.');
     await c.env.DB.prepare('UPDATE users SET status = ? WHERE id = ?').bind(b.status, id).run();
     // A suspension also takes the creator's games off the store (audit H6): unlisted and not for sale, still playable by
-    // the players who own them. Lifting it brings back only the games the suspension hid.
+    // the players who own them. Lifting it brings back only the games the suspension hid, and a game hidden before it
+    // for another reason goes back to that (review 2026-12-20 F5).
     if (b.status === 'suspended') await c.env.DB.batch([
       ...suspendedRatingsStmts(c.env.DB, id, true),
       c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id),
-      c.env.DB.prepare("UPDATE projects SET hidden_at = COALESCE(hidden_at, ?), hidden_reason = 'owner_suspended' WHERE owner_id = ? AND (hidden_at IS NULL OR hidden_reason IN ('reports', 'admin')) AND status != 'removed'").bind(now(), id),
+      hideOwnerGamesStmt(c.env.DB, id, 'owner_suspended', now(), ['reports', 'admin']),
     ]);
     else await c.env.DB.batch([
       ...suspendedRatingsStmts(c.env.DB, id, false),
-      c.env.DB.prepare("UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE owner_id = ? AND hidden_reason = 'owner_suspended'").bind(id),
+      unhideOwnerGamesStmt(c.env.DB, id, 'owner_suspended'),
     ]);
     // a suspended account's workbench pages, agents, and OAuth grants stop now (src/acp-control.ts)
     if (b.status === 'suspended') await revokeAccountAccess(c.env, id).catch(() => {});

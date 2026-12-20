@@ -309,7 +309,8 @@ export async function getSettings(env: Env, fresh = false): Promise<Settings> {
   if (!fresh && cache && now() - cache.at < 15000) return cache.s;
   const s: Record<string, unknown> = {};
   for (const [k, d] of Object.entries(SETTING_DEFS)) s[k] = d.v;
-  const rows = await env.DB.prepare('SELECT key, value FROM settings').all<{ key: string; value: string }>();
+  // internal state (getState, '_' keys) is never a setting: only the settings' own rows are read (review 2026-12-20 F3)
+  const rows = await env.DB.prepare("SELECT key, value FROM settings WHERE key NOT LIKE '\\_%' ESCAPE '\\'").all<{ key: string; value: string }>();
   for (const r of rows.results) { if (r.key in SETTING_DEFS) { try { s[r.key] = JSON.parse(r.value); } catch { /* keep default */ } } }
   cache = { at: now(), s: s as Settings };
   return cache.s;

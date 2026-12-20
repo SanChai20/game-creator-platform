@@ -940,6 +940,7 @@
   "Enter your code": "コードを入力",
   "Entries": "応募作品",
   "Entries can be withdrawn only while they are open.": "応募を取り下げられるのは受付期間中だけです。",
+  "This entry was disqualified, so it cannot be withdrawn. Contact the platform if you think this is wrong.": "この応募は失格になったため、取り下げられません。誤りだと思う場合はプラットフォームにお問い合わせください。",
   "Entries can stay open at most {entry_days_max} days.": "応募の受付は最長 {entry_days_max} 日です。",
   "Entries close": "応募締切",
   "Entries close {date}": "{date} 応募締切",

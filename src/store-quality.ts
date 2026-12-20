@@ -369,14 +369,22 @@ export async function reviewReports(env: Env, adminId: string, p: Pick<Project, 
     // only the hiding that reports (or an earlier report review) caused is lifted: a game hidden for a confirmed risk
     // finding or a suspended owner stays hidden whatever the reports say (audit R04 re-review)
     db.prepare(`UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE id = ? AND hidden_reason IN ${REPORT_HIDING}`).bind(p.id),
+    // under a suspension the reports' hiding waits underneath it (src/risk.ts hideOwnerGamesStmt): dismissed there too
+    db.prepare(`UPDATE projects SET hidden_prev_at = NULL, hidden_prev_reason = NULL WHERE id = ? AND hidden_prev_reason IN ${REPORT_HIDING}`).bind(p.id),
   ]);
   else if (action === 'hide') await db.batch([
     db.prepare("UPDATE game_reports SET status = 'upheld', resolved_at = ?, resolved_by = ? WHERE project_id = ? AND status = 'open'").bind(t, adminId, p.id),
     db.prepare(`UPDATE projects SET hidden_at = COALESCE(hidden_at, ?), hidden_reason = 'admin' WHERE id = ? AND (hidden_reason IS NULL OR hidden_reason IN ${REPORT_HIDING})`).bind(t, p.id),
+    // a game whose owner is suspended (or under sanctions) stays hidden by the admin once that is lifted
+    db.prepare(`UPDATE projects SET hidden_prev_at = COALESCE(hidden_prev_at, ?), hidden_prev_reason = 'admin' WHERE id = ? AND hidden_reason IN ('owner_suspended', 'risk_sanctions') AND (hidden_prev_reason IS NULL OR hidden_prev_reason IN ${REPORT_HIDING})`).bind(t, p.id),
   ]);
   // "Show it again" is an admin's own decision about this game: it also lifts an off-platform payment hiding once the link
   // is gone, but never a sanctions hold or a suspended owner's hiding, which only their own decisions lift
-  else await db.prepare("UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE id = ? AND COALESCE(hidden_reason, '') NOT IN ('risk_sanctions', 'owner_suspended')").bind(p.id).run();
+  else await db.batch([
+    db.prepare("UPDATE projects SET hidden_at = NULL, hidden_reason = NULL WHERE id = ? AND COALESCE(hidden_reason, '') NOT IN ('risk_sanctions', 'owner_suspended')").bind(p.id),
+    // and the hiding waiting under a suspension: lifting the suspension then shows the game
+    db.prepare("UPDATE projects SET hidden_prev_at = NULL, hidden_prev_reason = NULL WHERE id = ? AND hidden_reason IN ('risk_sanctions', 'owner_suspended')").bind(p.id),
+  ]);
   const what = action === 'dismiss' ? 'Reports reviewed and dismissed: the game is back in the store.' : action === 'hide' ? 'Reports upheld: the game stays hidden from the store. Fix what players reported and contact the platform.' : 'Back in the store (an admin lifted the hiding).';
   await logEvent(env, p.id, 'reports_' + action, what, p.live_version ?? null, 'admin:' + adminId);
 }

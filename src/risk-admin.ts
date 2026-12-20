@@ -10,7 +10,7 @@ import { now } from './util';
 import { stripe } from './stripe';
 import { recordStripeRefund, settleStripeRefunds, type StripeRefund } from './refunds';
 import { releaseRiskHold } from './payouts';
-import { businessHours, evaluateCreator, logRisk, recipientKey, type RiskSettings, SIGNALS } from './risk';
+import { businessHours, evaluateCreator, hideOwnerGamesStmt, logRisk, recipientKey, type RiskSettings, SIGNALS } from './risk';
 import { holdSale, withdrawnBySale } from './earnings';
 import { logEvent } from './projects';
 import { undeployGame } from './deploy';
@@ -258,13 +258,13 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
     takedown = r; removed = r.removed; held = r.held;
   }
   if (f === 'sanctions') {
-    await env.DB.prepare("UPDATE projects SET hidden_at = COALESCE(hidden_at, ?), hidden_reason = 'risk_sanctions' WHERE owner_id = ? AND (hidden_at IS NULL OR hidden_reason IN ('reports', 'admin', 'risk_offplatform')) AND status != 'removed'").bind(at, creatorId).run();
+    await hideOwnerGamesStmt(env.DB, creatorId, 'risk_sanctions', at, ['reports', 'admin', 'risk_offplatform']).run();
   }
   if (suspend) await env.DB.batch([
     env.DB.prepare("UPDATE users SET status = 'suspended' WHERE id = ?").bind(creatorId),
     ...suspendedRatingsStmts(env.DB, creatorId, true),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(creatorId),
-    env.DB.prepare("UPDATE projects SET hidden_at = COALESCE(hidden_at, ?), hidden_reason = 'owner_suspended' WHERE owner_id = ? AND (hidden_at IS NULL OR hidden_reason IN ('reports', 'admin')) AND status != 'removed'").bind(at, creatorId),
+    hideOwnerGamesStmt(env.DB, creatorId, 'owner_suspended', at, ['reports', 'admin']),
   ]);
   // a finding's level has its own column: a reviewer taking their pause off, or an overturned appeal about the signals,
   // never lowers it (audit R04)

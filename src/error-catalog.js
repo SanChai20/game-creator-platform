@@ -224,6 +224,7 @@ export const ERRORS = {
   "jams.jam_takes_games_made": "This jam takes only games made for it: the project has to be created after the jam started.",
   "jams.most_entries_per_creator": "At most {entries_per_creator} entries per creator.",
   "jams.entries_withdrawn_while_they": "Entries can be withdrawn only while they are open.",
+  "jams.entry_disqualified_no_withdraw": "This entry was disqualified, so it cannot be withdrawn. Contact the platform if you think this is wrong.",
   "jams.such_entry_yours": "No such entry of yours.",
   "jams.sign_vote": "Sign in to vote.",
   "jams.voting_open": "Voting is not open.",
