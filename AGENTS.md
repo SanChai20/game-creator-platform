@@ -44,6 +44,9 @@ A violation is the creator breaking the platform's rules, so the creator bears i
   keeps on each refund is the platform's: it is never charged to the creator (sanchai, 2026-12-14; v7.5).
 - Minor: taken offline until a fixed version is published; no refund; buyers keep playing.
 - A buyer who broke the rules (a suspended account) is not refunded; a disputed payment is decided by its dispute.
+- Risk penalty (sanchai, 2026-12-21): earnings held by a takedown after a confirmed risk finding are released 80% to the
+  creator and 20% kept by the platform (`risk_penalty` ledger line, once per sale; `src/earnings.ts` releaseTakedownRows,
+  Creator Distribution Agreement §7). Never on cleared anomaly holds, direct admin takedowns, or refunded/disputed amounts.
 - A creator taking a game offline themselves only stops sales: buyers keep playing it.
 - Sexualised minors is always `illegal`.
 
