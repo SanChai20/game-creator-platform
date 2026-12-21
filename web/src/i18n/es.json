@@ -7739,5 +7739,9 @@
   "Clips and levels": "Clips y niveles",
   "AI usage": "Uso de IA",
   "Awards": "Premios",
-  "Risk penalty (20% of held earnings)": "Penalización por riesgo (20 % de las ganancias retenidas)"
+  "Risk penalty (20% of held earnings)": "Penalización por riesgo (20 % de las ganancias retenidas)",
+  "The workbench could not load. Check your connection and try again.": "No se pudo cargar el banco de trabajo. Revisa tu conexión e inténtalo de nuevo.",
+  "The workbench did not open": "El banco de trabajo no se abrió",
+  "The workbench is not set up yet. Try again later.": "El banco de trabajo aún no está listo. Inténtalo más tarde.",
+  "The workbench could not be opened. Try again in a minute.": "No se pudo abrir el banco de trabajo. Inténtalo de nuevo en un minuto."
 }

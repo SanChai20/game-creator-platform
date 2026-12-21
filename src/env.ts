@@ -38,6 +38,8 @@ export interface Env {
   GAMES_BUCKET: string;
   STRIPE_API_BASE: string;
   SESSION_SECRET: string;
+  NORULO_API_KEY?: string;            // secret: the workbench bench's server key (src/norulo.ts)
+  NORULO_TOKEN_SIGNING_KEY?: string;  // secret: verifies Norulo's token-exchange assertions for /mcp (src/norulo.ts)
   CF_API_TOKEN?: string;
   TURN_KEY_ID?: string;             // optional: a Cloudflare Realtime TURN key for party voice behind strict networks (src/routes/social.ts /party/ice)
   TURN_KEY_TOKEN?: string;

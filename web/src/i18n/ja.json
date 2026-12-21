@@ -7740,5 +7740,9 @@
   "Clips and levels": "クリップとレベル",
   "AI usage": "AI 使用量",
   "Awards": "賞",
-  "Risk penalty (20% of held earnings)": "リスクペナルティ（保留中の収益の20%）"
+  "Risk penalty (20% of held earnings)": "リスクペナルティ（保留中の収益の20%）",
+  "The workbench could not load. Check your connection and try again.": "ワークベンチを読み込めませんでした。接続を確認してもう一度お試しください。",
+  "The workbench did not open": "ワークベンチが開きませんでした",
+  "The workbench is not set up yet. Try again later.": "ワークベンチはまだ準備ができていません。後でもう一度お試しください。",
+  "The workbench could not be opened. Try again in a minute.": "ワークベンチを開けませんでした。1 分後にもう一度お試しください。"
 }

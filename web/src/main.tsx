@@ -101,6 +101,7 @@ const TeamProject = lazyNamed(() => import('./pages/Team'), 'TeamProject');
 const Earnings = lazyNamed(() => import('./pages/Earnings'), 'Earnings');
 const Settle = lazyNamed(() => import('./pages/Settle'), 'Settle');
 const Workbench = lazyNamed(() => import('./pages/Workbench'), 'Workbench');
+const Bench = lazyNamed(() => import('./pages/Bench'), 'Bench');
 const CreatorStore = lazyNamed(() => import('./pages/CreatorStore'), 'CreatorStore');
 const SkillPage = lazyNamed(() => import('./pages/CreatorStore'), 'SkillPage');
 const Docs = lazyNamed(() => import('./pages/Docs'), 'Docs');
@@ -1116,6 +1117,7 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   if (path === '/console/earnings') return <Earnings />;
   if (path === '/console/messages') return <BuyerMessagesPage />;
   if (path === '/console/workbench' || path === '/workbench') return <Workbench />;
+  if (path === '/console/bench') return <Bench />;
   if ((m = path.match(/^\/console\/(?:p|projects)\/([^/]+)$/))) return <Project key={m[1]} id={m[1]} />;
   // one key for a project's tabs: switching tabs keeps its header and data instead of loading the page again
   if ((m = path.match(/^\/console\/p\/([^/]+)\/(selling|community)$/))) return <Project key={m[1]} id={m[1]} section={m[2] as 'selling' | 'community'} />;
@@ -1157,7 +1159,7 @@ function App() {
   const site = currentSite();
   const chromeless = useChromeless();
   const path = useLocation().split('?')[0].replace(/\/+$/, '') || '/';
-  const isWorkbench = site === 'creator' && (path === '/console/workbench' || path === '/workbench');
+  const isWorkbench = site === 'creator' && (path === '/console/workbench' || path === '/workbench' || path === '/console/bench');
   const bare = isBare(path, site) || chromeless || isWorkbench;
 
   // Sync Key Colour site attributes vs untouched ACP Workbench shield on every route transition

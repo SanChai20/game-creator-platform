@@ -7740,5 +7740,9 @@
   "Clips and levels": "클립 및 레벨",
   "AI usage": "AI 사용량",
   "Awards": "시상",
-  "Risk penalty (20% of held earnings)": "리스크 페널티(보류된 수익의 20%)"
+  "Risk penalty (20% of held earnings)": "리스크 페널티(보류된 수익의 20%)",
+  "The workbench could not load. Check your connection and try again.": "워크벤치를 불러오지 못했습니다. 연결을 확인하고 다시 시도하세요.",
+  "The workbench did not open": "워크벤치가 열리지 않았습니다",
+  "The workbench is not set up yet. Try again later.": "워크벤치가 아직 준비되지 않았습니다. 나중에 다시 시도하세요.",
+  "The workbench could not be opened. Try again in a minute.": "워크벤치를 열지 못했습니다. 1분 후 다시 시도하세요."
 }

@@ -13,6 +13,8 @@ export const ERRORS = {
   "acp.machine_s_connection_was": "This machine's connection was removed or has expired. Run the command again to connect it.",
   "acp.invited_only": "Without a creator license, the workbench works only on the projects you were invited to. Connect this machine again and choose those projects.",
   "acp.account_active": "This account is not active.",
+  "norulo.not_set_up": "The workbench is not set up yet. Try again later.",
+  "norulo.could_not_open": "The workbench could not be opened. Try again in a minute.",
   "acp.workbench_part_creator_console": "The workbench is part of the creator console: get a creator license first.",
   "acp.could_create_code_try": "Could not create a code. Try again.",
   "acp.bridge_required": "bridge is required.",

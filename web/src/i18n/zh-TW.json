@@ -7761,5 +7761,9 @@
   "Clips and levels": "片段與關卡",
   "AI usage": "AI 用量",
   "Awards": "獎項",
-  "Risk penalty (20% of held earnings)": "風控罰金（被暫扣收益的 20%）"
+  "Risk penalty (20% of held earnings)": "風控罰金（被暫扣收益的 20%）",
+  "The workbench could not load. Check your connection and try again.": "工作台載入失敗。請檢查網路後重試。",
+  "The workbench did not open": "工作台沒有開啟",
+  "The workbench is not set up yet. Try again later.": "工作台尚未設定好。請稍後再試。",
+  "The workbench could not be opened. Try again in a minute.": "無法開啟工作台。請一分鐘後再試。"
 }

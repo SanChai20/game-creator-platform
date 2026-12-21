@@ -9,6 +9,8 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "acp.machine_s_connection_was": (p) => t("This machine's connection was removed or has expired. Run the command again to connect it.", "这台电脑的连接已被移除或已过期。请再次运行该命令进行连接。", p),
   "acp.invited_only": (p) => t("Without a creator license, the workbench works only on the projects you were invited to. Connect this machine again and choose those projects.", "没有创作者许可时，工作台只能用于你受邀加入的项目。请重新连接这台电脑并选择这些项目。", p),
   "acp.account_active": (p) => t("This account is not active.", "此账户未激活。", p),
+  "norulo.not_set_up": (p) => t("The workbench is not set up yet. Try again later.", "工作台还没有设置好。请稍后再试。", p),
+  "norulo.could_not_open": (p) => t("The workbench could not be opened. Try again in a minute.", "无法打开工作台。请一分钟后再试。", p),
   "acp.workbench_part_creator_console": (p) => t("The workbench is part of the creator console: get a creator license first.", "工作台属于创作者控制台：请先获取创作者许可证。", p),
   "acp.could_create_code_try": (p) => t("Could not create a code. Try again.", "无法生成代码，请重试。", p),
   "acp.bridge_required": (p) => t("bridge is required.", "缺少 bridge。", p),
