@@ -1849,9 +1849,6 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     // a funding Wise refused outright is asked again only hourly (F3)
     const refused = /^fund_refused:(\d+)$/.exec(String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || ''));
     if (refused && Number(refused[1]) > now() - 3600000) return 'fund_backoff';
-    if (created) await alertOnce(env, p, 'fund_created_stale', 'a withdrawal has not been funded a day after Wise accepted the payment', [
-      `Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): Wise answered the funding with CREATED on ${new Date(Number(created[1])).toISOString().slice(0, 16)} UTC and the transfer still waits for its payment.`,
-      'The funding call is repeated each run (Wise answers payment.exists while that payment stands, never a second debit). Check the transfer in Wise.']);
     // Not funded yet, so the checks are made again before money is committed (audit R06/E09): a pause, a closed route,
     // an expired tax form or a risk review that came after the transfer was created stops this funding. The transfer
     // stays unfunded at Wise; a reason someone must act on starts the action period, after which it is cancelled at Wise
@@ -1869,11 +1866,26 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
     // it, but the withdrawal is not ended either. Once Wise confirms the cancel it is quoted again and goes on (review
     // 2026-12-19 A2); any other block keeps its own handling below.
     if (!block && isBelow === 'expired') {
+      // A funding already sent (Wise answered CREATED, or the answer was lost) may be a payment in progress: cancelling
+      // it and quoting a new transfer could pay twice, since requote forgets this transfer. It is left as it is, not
+      // funded again on the expired quote, and an admin is told once (review #678 item 3).
+      const hr = String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || '');
+      if (hr.startsWith('fund_created:') || hr === 'fund_unknown' || hr === 'cancel_fund_unknown') {
+        await alertOnce(env, p, 'fund_sent_quote_expired', 'a withdrawal whose funding was sent has an expired quote', [
+          `Withdrawal ${p.id} (${gbp(p.amount_pence)}, Wise transfer ${p.wise_transfer_id}) by ${p.user_id}: a funding call was sent (${hr.startsWith('fund_created:') ? `Wise answered CREATED on ${new Date(Number(hr.slice(13))).toISOString().slice(0, 16)} UTC` : 'its answer was lost'}) and the transfer's quote has since expired.`,
+          'It is not cancelled, quoted again or funded again automatically, because a payment may be in progress. Check the transfer and the balance statement in Wise, then let it complete or cancel it in Admin, Payouts.']);
+        return 'fund_pending';
+      }
       const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown || (err as AppError)?.code === 'wise_error') return null; throw err; });
       if (c?.status === WISE_CANCELLED) return requote(env, p);
       await setStatus(env, p.id, ['funding', 'unknown', 'held'], { status: 'funding', hold_reason: 'prefund:quote_expired' });
       return 'cancel_pending';
     }
+    // after the expired-quote check above, which tells the admins about such a transfer under its own reason (the two
+    // alerts share one alerted_reason and would otherwise take turns every run)
+    if (created) await alertOnce(env, p, 'fund_created_stale', 'a withdrawal has not been funded a day after Wise accepted the payment', [
+      `Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): Wise answered the funding with CREATED on ${new Date(Number(created[1])).toISOString().slice(0, 16)} UTC and the transfer still waits for its payment.`,
+      'The funding call is repeated each run (Wise answers payment.exists while that payment stands, never a second debit). Check the transfer in Wise.']);
     if (block) {
       // Earnings that no longer cover it (a refund, a dispute, an adjustment): stopped like step() stops one with no
       // transfer yet. The unfunded transfer is cancelled at Wise and the reservation returned once Wise confirms; until
