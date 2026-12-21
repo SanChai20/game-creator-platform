@@ -32,6 +32,13 @@ export interface SwitchOptions {
   fence?: number;
 }
 
+/** What a refused first release tells the creator: its store listing changed after the release gate reviewed it. */
+export const LISTING_CHANGED = 'The store listing (title, tagline, description, controls, translations or a cover) changed while this release was being made, after it was reviewed, so the game did not go live. Publish again: the listing as it is now is reviewed first.';
+/** The listing fields a release gate reviews (src/originality-check.ts listingDigest). */
+const LISTING_COLS = ['title', 'tagline', 'description', 'controls', 'listing_i18n', 'cover_key', 'portrait_key', 'cover_video_key'] as const;
+/** A game never released nor announced: its listing is reviewed by the release gate, not when it is saved (guardListing). */
+const unreleased = (p: Pick<Project, 'live_version' | 'published_at'> & { coming_soon_at?: number | null }) => !p.live_version && !p.published_at && !p.coming_soon_at;
+
 /** What a refused switch tells the creator: a platform decision came in while the release was being made. */
 export const FENCE_REFUSED = 'The platform made a decision about this game (a takedown, a removal, taking it offline or a copyright hold) while this release was being made, so it did not go live. Check the game\'s status and publish again if it is still allowed.';
 
@@ -87,9 +94,16 @@ export async function switchLive(
   const outcome = outcomeOf(v.report);
 
   // the switch happens only while nothing the platform decided since the gate passed stands in its way (fence)
-  const fenced = opts?.fence !== undefined;
-  const fenceSql = fenced ? ' AND COALESCE(disposition_gen, 0) = ? AND copyright_hold IS NULL AND (violation_version IS NULL OR violation_version < ?)' : '';
-  const fenceArgs = fenced ? [opts!.fence!, v.n] : [];
+  const fenced0 = opts?.fence !== undefined;
+  // A first release goes live with the listing the release gate reviewed, or not at all: an unreleased game's listing is
+  // saved without review (guardListing reviews it only once the game is released), so a change saved after the gate read
+  // `p` would otherwise go live unreviewed (moderation review 2026-12-21). An edit that read the draft and writes after
+  // the switch is held back on its side (src/projects.ts updateProjectMetaOnce).
+  const listingGuard = unreleased(p);
+  const fenced = fenced0 || listingGuard;
+  const fenceSql = (fenced0 ? ' AND COALESCE(disposition_gen, 0) = ? AND copyright_hold IS NULL AND (violation_version IS NULL OR violation_version < ?)' : '')
+    + (listingGuard ? LISTING_COLS.map((c) => ` AND ${c} IS ?`).join('') : '');
+  const fenceArgs = [...(fenced0 ? [opts!.fence!, v.n] : []), ...(listingGuard ? LISTING_COLS.map((c) => (p as any)[c] ?? null) : [])];
   const switchStmts = (meta: MaturePatch | void) => {
     const upd = isMaturePatch(meta)
       ? env.DB.prepare(
@@ -107,8 +121,9 @@ export async function switchLive(
   // whether this attempt's switch took effect (read back: a fenced switch changes nothing when a decision came in)
   const switchedHere = async () => !!(await env.DB.prepare('SELECT 1 AS ok FROM projects WHERE id = ? AND live_attempt = ? AND live_version = ?').bind(p.id, attemptId, v.n).first());
   const refusedHealth = async (): Promise<Health> => {
-    const cur = await env.DB.prepare('SELECT status FROM projects WHERE id = ?').bind(p.id).first<{ status: string }>();
-    return { ok: false, superseded: true, refused: true, detail: cur?.status === 'removed' ? 'The project was removed while publishing.' : FENCE_REFUSED };
+    const cur = await env.DB.prepare(`SELECT status, ${LISTING_COLS.join(', ')} FROM projects WHERE id = ?`).bind(p.id).first<Record<string, unknown>>();
+    const listingMoved = listingGuard && !!cur && LISTING_COLS.some((c) => (cur[c] ?? null) !== ((p as any)[c] ?? null));
+    return { ok: false, superseded: true, refused: true, detail: cur?.status === 'removed' ? 'The project was removed while publishing.' : listingMoved ? LISTING_CHANGED : FENCE_REFUSED };
   };
 
   if (!shared) {

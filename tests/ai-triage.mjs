@@ -221,7 +221,7 @@ test('asDataValue recursively neutralizes breakout tags and scrubSummary strips 
 // =================================================================================================
 // 2. AI-P2-1: copy_judge fail-closed -> copyJudgeHold
 // =================================================================================================
-test('copy_judge fails closed into manual review hold (versions.review = pending + coalesced notifyAdmins)', async () => {
+test('copy_judge fails closed into manual review hold (versions.orig_review = pending + coalesced notifyAdmins)', async () => {
   const db = d1();
   seedUsersAndProject(db);
   const t = Date.now();
@@ -274,9 +274,12 @@ test('copy_judge fails closed into manual review hold (versions.review = pending
   assert.equal(report.originality.copy_judge_hold, true);
   assert.ok(report.checks.some((c) => c.id === 'original' && c.ok === false && /manual review hold/i.test(c.detail)));
 
-  const heldVersion = db.sql.prepare('SELECT review, review_note FROM versions WHERE project_id = ? AND n = 1').get('p_2');
-  assert.equal(heldVersion.review, 'pending');
-  assert.match(heldVersion.review_note, /copy_judge/i);
+  // the originality hold has its own review (moderation review 2026-12-21), apart from the browser/game review
+  const heldVersion = db.sql.prepare('SELECT review, orig_review, orig_review_note, orig_review_target FROM versions WHERE project_id = ? AND n = 1').get('p_2');
+  assert.equal(heldVersion.orig_review, 'pending');
+  assert.equal(heldVersion.review, null);
+  assert.equal(heldVersion.orig_review_target, 'p_1');
+  assert.match(heldVersion.orig_review_note, /copy_judge/i);
 
   const ev = db.sql.prepare("SELECT kind FROM events WHERE project_id = 'p_2' AND kind = 'copy_review_hold'").get();
   assert.ok(ev, 'copy_review_hold event logged');

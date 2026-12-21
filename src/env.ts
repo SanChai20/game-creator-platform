@@ -121,6 +121,9 @@ export interface Version {
   status: 'queued' | 'deploying' | 'verifying' | 'verified' | 'failed'; stage: string; report: string | null;
   screenshot_key: string | null; human_ok: number; created_at: number; verified_at: number | null; published_at: number | null;
   review?: 'pending' | 'approved' | 'denied' | null; review_note?: string | null; reviewed_at?: number | null; reviewed_by?: string | null;
+  // the manual originality review, kept apart from `review` (migrations/0159_review_reasons.sql)
+  orig_review?: 'pending' | 'approved' | 'denied' | null; orig_review_note?: string | null; orig_reviewed_at?: number | null; orig_reviewed_by?: string | null; orig_review_target?: string | null;
+  publish_requested_at?: number | null; publish_requested_by?: string | null;   // the creator asked for it to go live once reviewed
   gate?: string | null;                         // the release gate's last outcome for this version (src/release-gate.ts)
   base?: number | null;                         // the version it was built on (base_version)
   branch?: string | null;                       // the branch id it was deployed from; null: main (src/collab.ts)

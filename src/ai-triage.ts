@@ -1269,9 +1269,9 @@ export async function triageReportedUgc(env: Env, limit = 10): Promise<{ process
 export async function alertPendingVersionReviews(env: Env, slaMs = PENDING_VERSION_SLA_MS): Promise<{ alerted: number }> {
   const cutoff = now() - Math.max(0, slaMs);
   const rows = (await env.DB.prepare(
-    `SELECT v.project_id, v.n, v.review_note, v.created_at, p.title, p.slug
+    `SELECT v.project_id, v.n, COALESCE(CASE WHEN v.orig_review = 'pending' THEN v.orig_review_note END, v.review_note) AS review_note, v.created_at, p.title, p.slug
      FROM versions v JOIN projects p ON p.id = v.project_id
-     WHERE v.review = 'pending' AND v.review_alerted_at IS NULL AND v.created_at <= ?
+     WHERE (v.review = 'pending' OR v.orig_review = 'pending') AND v.review_alerted_at IS NULL AND v.created_at <= ?
      ORDER BY v.created_at ASC LIMIT 25`,
   ).bind(cutoff).all<{ project_id: string; n: number; review_note: string | null; created_at: number; title: string; slug: string }>()).results;
   if (!rows.length) return { alerted: 0 };
@@ -1281,7 +1281,7 @@ export async function alertPendingVersionReviews(env: Env, slaMs = PENDING_VERSI
     kind: 'pending_version_reviews',
     subject: `${rows.length} version review${rows.length > 1 ? 's' : ''} waiting past SLA`,
     lines: [
-      `${rows.length} game version(s) are in review = 'pending' past the ${Math.round(slaMs / 60_000)}m SLA:`,
+      `${rows.length} game version(s) are waiting for a review past the ${Math.round(slaMs / 60_000)}m SLA:`,
       ...rows.map((r) => `- ${r.title} (${r.project_id} v${r.n}, /g/${r.slug})${r.review_note ? `: ${r.review_note.slice(0, 120)}` : ''}`),
       'Review them in Admin (/reviews).',
     ],

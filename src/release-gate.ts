@@ -15,11 +15,13 @@ import { sellerBlock } from './earnings';
 import { ensureVersionMeta, logEvent, versionEligible } from './projects';
 import { overBudget } from './storage';
 import { skillGate } from './skills';
-import { publishGate } from './originality-check';
+import { publishGate, type OriginalityRefusal } from './originality-check';
 import { missingToPublish } from './contracts/game';
 import { now, parseJson } from './util';
 import { hasDesignedCover, LANG_NAMES_EN, listingCoverage, missingBaseListing } from './listing';
 import { deviceProblems } from './platform-requirements.js';
+// @ts-ignore plain JS module
+import { DEVICE_PROFILES } from './verify-core.js';
 import { capGate } from './store-quality';
 import { holdReason } from './copyright-core';
 import { checkCover, coverRules } from './cover-spec.js';
@@ -91,7 +93,7 @@ export interface GateInput {
   /** Optional wall-clock override (unix ms) for deterministic tests. */
   at?: number;
   /** Stand-ins for tests; production uses the real checks. */
-  deps?: { originality?: (env: Env, p: Project, v: Version) => Promise<string | null>; settings?: Settings; cap?: typeof capGate };
+  deps?: { originality?: (env: Env, p: Project, v: Version, opts?: { dryRun?: boolean }) => Promise<OriginalityRefusal | null>; settings?: Settings; cap?: typeof capGate };
 }
 
 /** Whether a version's verification report is current: every check that exists today ran on it, and none only warned. */
@@ -110,6 +112,15 @@ export function currentChecks(v: Version, s: Pick<Settings, 'verify_capture_requ
   const profiles = String(s.verify_devices || '').split(',').map((x) => x.trim()).filter(Boolean);
   // an empty list is no pass either (audit R19 re-review): a report has a result for each phone or tablet it ran on
   if (profiles.length && !(Array.isArray(r.devices) && r.devices.length)) problems.push('the phone and tablet pass did not run on it');
+  else if (profiles.length) {
+    // every device the platform plays games on today, each with a result that passed (moderation review 2026-12-21: a
+    // report from an iPhone-only pass counted while the platform also asked for the iPad)
+    const ran = (r.devices as { id?: unknown; ok?: unknown }[]).filter((d) => d && typeof d.id === 'string');
+    const missing = profiles.filter((id) => (DEVICE_PROFILES as Record<string, unknown>)[id] && !ran.some((d) => d.id === id || String(d.id).startsWith(`${id}-`)));
+    const failed = ran.filter((d) => d.ok === false).map((d) => String(d.id));
+    if (missing.length) problems.push(`the phone and tablet pass did not run on ${missing.join(', ')}`);
+    if (failed.length) problems.push(`it did not pass on ${failed.join(', ')}`);
+  }
   // the content review is part of verification while it is on: a report without it was made before it, or without it
   if (s.content_check && !ids.has('content')) problems.push('its report has no content review');
   return { ok: !problems.length, problems };
@@ -287,6 +298,18 @@ export function gameKindReview(v: Pick<Version, 'report'>): string | null {
 
 const statusOfRule = (out: RuleOutcome[], id: string) => out.find((r) => r.id === id)?.status;
 
+/**
+ * Where a version stands with the reviews a person gives beyond verification: confirming it is a game (game_review) and
+ * the manual originality review. Read-only, for answers that list versions (list_versions): the same reasons the gate
+ * holds a version for (moderation review 2026-12-21: a denied version was listed as can_publish). null: no review holds it.
+ */
+export function reviewHold(v: Pick<Version, 'report' | 'review' | 'orig_review'>): 'needed' | 'pending' | 'denied' | null {
+  if (v.orig_review === 'denied') return 'denied';
+  if (gameKindReview(v) && v.review !== 'approved') return v.review === 'denied' ? 'denied' : v.review === 'pending' ? 'pending' : 'needed';
+  if (v.orig_review === 'pending') return 'pending';
+  return null;
+}
+
 /** Runs every rule for this release and returns each outcome. Never throws for a failed rule; see assertReleasable. */
 export async function releaseGate(env: Env, p: Project, v: Version, input: GateInput): Promise<GateResult> {
   const s = input.deps?.settings || await getSettings(env), mode = input.mode, at = input.at ?? now(), out: RuleOutcome[] = [];
@@ -356,7 +379,7 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
     // a waiver can only cover a finished check that a verifier can get wrong; boot, conduct, originality and content stand
     const waivable = !el.review && !running && failed.length > 0 && failed.every((c) => WAIVABLE_CHECKS.test(c.id));
     const code = el.review === 'pending' ? 'awaiting_review' : el.review === 'denied' ? 'review_denied' : el.review === 'needed' ? 'review_needed' : 'not_verified';
-    const fix = el.review === 'pending' ? 'Nothing to do: the game goes live by itself once a platform admin approves it.'
+    const fix = el.review === 'pending' ? 'Nothing to do once publish was called for it: it goes live by itself when a platform admin approves it. If publish was not called yet, call it to ask for that.'
       : el.review === 'denied' ? 'Fix what the review note says, deploy_preview again, and publish the new version.'
       : el.review === 'needed' ? 'Call publish to ask for the review; it goes live as soon as it is approved.'
       : running ? `Call list_versions {project, version: ${v.n}} again in a few seconds.`
@@ -472,8 +495,19 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
       out.push({ id: 'original', title: RULE.get('original')!.title, status: 'skipped', waivable: false, reason: 'Runs on publish or explicit check (read-only preview).' });
     }
   } else {
-    const copy = await (input.deps?.originality || publishGate)(env, p, v);
-    rule('original', copy ? { code: 'not_original', http: 409, reason: copy, fix: 'Make the game your own (your own code, rules and look; platform templates and kits are fine to start from), then deploy_preview again.' } : null);
+    const copy = await (input.deps?.originality || publishGate)(env, p, v, { dryRun: !!input.dryRun });
+    if (copy && typeof copy === 'object' && 'code' in copy && copy.code) {
+      rule('original', { code: copy.code, http: copy.http, reason: copy.reason, fix: copy.fix });
+    } else if (copy && typeof copy === 'object') {
+      // the manual originality review: asked for by publishing, waiting for an admin, or denied (stays until a new version)
+      rule('original', copy.review === 'denied'
+        ? { code: 'review_denied', http: 409, review: 'denied', reason: copy.reason, fix: 'Make the game your own (your own code, rules and look; platform templates and kits are fine to start from), deploy_preview again, and publish the new version.' }
+        : copy.review === 'pending'
+        ? { code: 'awaiting_review', http: 409, review: 'pending', reason: copy.reason, fix: 'Nothing to do: once a platform admin approves it, it goes live by itself if publish was called for it.' }
+        : { code: 'review_needed', http: 409, review: 'needed', reason: copy.reason, fix: 'Call publish to ask for the review; it goes live as soon as it is approved.' });
+    } else {
+      rule('original', copy ? { code: 'not_original', http: 409, reason: copy, fix: 'Make the game your own (your own code, rules and look; platform templates and kits are fine to start from), then deploy_preview again.' } : null);
+    }
   }
 
   const failures = out.filter((r) => r.status === 'fail');

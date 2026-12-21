@@ -242,8 +242,23 @@ export function gameness(facts, report, html) {
   const interactive = facts.input.length > 0 || /<button\b|onclick=|<input\b/i.test(html || '') || (page.controls || 0) > 0;
   if (!interactive) return { verdict: 'not_game', sure: true, reason: 'Nothing in it responds to the player: no keyboard, mouse, touch, pointer or gamepad input and no buttons.', signals };
   if (played) return { verdict: 'game', sure: false, reason: 'Its play-through hook played it to the end.', signals };
-  if (drawn || looped) return { verdict: 'game', sure: false, reason: 'It draws frames in a loop and responds to input.', signals };
-  return { verdict: 'unsure', sure: false, reason: forms ? 'A page with forms and no game loop.' : 'An interactive page with no canvas and no game loop.', signals };
+  // Drawing in a loop is a game's lean only where the drawing is a play area and the page is not mostly text or forms
+  // (moderation review 2026-12-21: a chess article with a banner animation and a loan calculator with a chart passed as
+  // games). A canvas many times wider than tall (or taller than wide) is a banner, a chart or a strip, not where a game is
+  // played, and the loop that animates it says nothing either. Such pages go to the "is it a game?" review, never refused.
+  const cv = report && report.metrics && report.metrics.canvas;
+  const strip = !!(cv && cv.w > 0 && cv.h > 0 && Math.max(cv.w / cv.h, cv.h / cv.w) >= 2.8);
+  const playArea = drawn && !strip;
+  const pageLike = signals.text_chars >= 300 || (forms > 0 && !playArea);
+  signals.strip_canvas = strip;
+  if ((playArea || (looped && !drawn)) && !pageLike) return { verdict: 'game', sure: false, reason: playArea ? 'It draws a play area and responds to input.' : 'It runs a loop and responds to input.', signals };
+  return {
+    verdict: 'unsure', sure: false,
+    reason: strip ? 'Its canvas is a strip (a banner or a chart), not a play area, and nothing played it through.'
+      : signals.text_chars >= 300 ? 'A page that is mostly text, and nothing played it through.'
+      : forms ? 'A page with forms and no game loop.' : 'An interactive page with no canvas and no game loop.',
+    signals,
+  };
 }
 
 // ---- the questions the Workers AI decision models answer (shared with the moderation harness) ----

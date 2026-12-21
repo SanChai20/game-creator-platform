@@ -7682,5 +7682,11 @@
   "{plugin} hides {sections}.": "{plugin} oculta {sections}.",
   "Continue as {name}?": "¿Continuar como {name}?",
   "You came here from a link that signs in as {name} ({email}). Continue only if this is your account.": "Llegaste aquí desde un enlace que inicia sesión como {name} ({email}). Continúa solo si es tu cuenta.",
-  "Not my account": "No es mi cuenta"
+  "Not my account": "No es mi cuenta",
+  "Approved. The creator has not asked to publish it, so it stays unpublished until they do.": "Aprobado. El creador aún no ha pedido publicarlo, así que no se publica hasta que lo pida.",
+  "Like another creator's game; the originality check could not finish": "Se parece al juego de otro creador; la comprobación de originalidad no pudo terminar",
+  "Compare with": "Comparar con",
+  "The creator asked to publish it: approving publishes it.": "El creador pidió publicarlo: al aprobarlo se publica.",
+  "Not asked to publish yet: approving does not publish it.": "Aún no se pidió publicarlo: aprobarlo no lo publica.",
+  "The game went live while this change was being saved, so it was not saved. Save it again: a released game's listing is reviewed before it is stored.": "El juego se publicó mientras se guardaba este cambio, así que no se guardó. Guárdalo de nuevo: la ficha de un juego publicado se revisa antes de guardarse."
 }

@@ -270,6 +270,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "project_delete.confirm_does_match_project": (p) => t("confirm \"{confirm}\" does not match this project.", "确认内容“{confirm}”与此项目不符。", p),
   "project_delete.project_changed_while_was": (p) => t("The project changed while it was being deleted (it went live, or was already deleted).", "删除过程中项目发生了变化（已上线，或已被删除）。", p),
   "projects.listing_changed_same_time": (p) => t("The listing was changed by someone else at the same time. Try again.", "商店条目刚被别人同时修改，请重试。", p),
+  "projects.went_live_meanwhile": (p) => t("The game went live while this change was being saved, so it was not saved. Save it again: a released game's listing is reviewed before it is stored.", "保存期间游戏已上线，因此本次修改未保存。请再保存一次：已发布游戏的商店资料会先审核再保存。", p),
   "projects.project_call_list_projects": (p) => t("No project \"{idOrSlug}\". Call list_projects to see yours.", "没有项目“{idOrSlug}”。调用 list_projects 查看你的项目。", p),
   "projects.project_belongs_someone_else": (p) => t("That project belongs to someone else.", "该项目属于其他人。", p),
   "projects.valid_creator_license_required": (p) => t("A valid creator license is required before creating projects.", "创建项目前需要有效的创作者许可证。", p),

@@ -448,7 +448,7 @@ function gateWorld() {
   const defaults = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
   const settings = { ...defaults, metadata_required: false };
   const okCheck = (id) => ({ id, ok: true, label: id, detail: '' });
-  const report = { ok: true, browser: 'cloudflare-browser-rendering', devices: [{ id: 'iphone', ok: true }], checks: [...REQUIRED_CHECKS, ...PLAYABILITY_CHECKS, 'renders', 'input', 'responds', 'original', 'is_game', 'content'].map(okCheck), originality: {} };
+  const report = { ok: true, browser: 'cloudflare-browser-rendering', devices: [{ id: 'iphone', ok: true }, { id: 'ipad', ok: true }], checks: [...REQUIRED_CHECKS, ...PLAYABILITY_CHECKS, 'renders', 'input', 'responds', 'original', 'is_game', 'content'].map(okCheck), originality: {} };
   const sha32 = (t) => createHash('sha256').update(t).digest('hex').slice(0, 32);
   const manifest = { compat: { requirements: { input: ['keyboard', 'mouse', 'touch'], devices: ['desktop', 'tablet', 'mobile'], orientation: 'landscape' } }, controls: { mode: 'auto' } };
   DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, creator, creator_plan, status, created_at) VALUES ('u_free', 'f@x', 'Free', '', 0, NULL, 'active', 0), ('u_lic', 'l@x', 'Lic', '', 1, 'lifetime', 'active', 0), ('u_adm', 'a@x', 'Adm', '', 1, 'lifetime', 'active', 0)").run();

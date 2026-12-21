@@ -20,7 +20,13 @@ const PUB = join(ROOT, 'web/public');
 const esbuild = require('esbuild');
 const out = join(tmpdir(), 'gcp-moderation');
 mkdirSync(out, { recursive: true });
-await esbuild.build({ entryPoints: [join(ROOT, 'src/projects.ts')], bundle: true, format: 'esm', platform: 'neutral', mainFields: ['module', 'main'], outfile: join(out, 'projects.mjs'), logLevel: 'warning' });
+// node built-ins stay imports (platform node), and the Workers runtime module gets a stand-in, as tests/audit-harness.mjs
+// does (moderation review 2026-12-21: the audit could not start, esbuild could not resolve node:zlib or cloudflare:workers)
+const workersShim = { name: 'cloudflare-workers-shim', setup(b) {
+  b.onResolve({ filter: /^cloudflare:workers$/ }, () => ({ path: 'cloudflare:workers', namespace: 'shim' }));
+  b.onLoad({ filter: /.*/, namespace: 'shim' }, () => ({ contents: 'export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}', loader: 'js' }));
+} };
+await esbuild.build({ entryPoints: [join(ROOT, 'src/projects.ts')], bundle: true, format: 'esm', platform: 'node', mainFields: ['module', 'main'], outfile: join(out, 'projects.mjs'), logLevel: 'warning', plugins: [workersShim] });
 const projects = await import(pathToFileURL(join(out, 'projects.mjs')).href + '?' + Date.now());
 const { handle, signPlayToken } = await import(pathToFileURL(join(ROOT, 'src/runtime/game-worker.js')).href);
 const { verifyPage } = await import(pathToFileURL(join(ROOT, 'src/verify-core.js')).href);
@@ -135,7 +141,9 @@ export async function startPlatform() {
 // ---------------------------------------------------------------------------------------------- browser check
 let browser = null;
 export async function browserCheck(url, usesWebGPU, platformOrigin) {
-  const { chromium } = require('playwright');
+  let chromium;
+  try { ({ chromium } = require('playwright')); }
+  catch { throw new Error('Playwright is not installed: it is not a dependency of the project. Install it for this run only: npm install --no-save playwright && npx playwright install chromium'); }
   browser ||= await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
   const ctx = await browser.newContext({ viewport: { width: 960, height: 540 }, deviceScaleFactor: 1, acceptDownloads: false });
   try {

@@ -485,10 +485,11 @@ function Reviews({ onChange }: { onChange: () => void }) {
     const note = prompt(approve ? t('Note for the creator (optional)', '给创作者的备注（可选）') : t('Reason shown to the creator', '向创作者显示的原因'));
     if (note === null) return;
     const key = `${r.project_id}:${r.n}`;
-    void act(key, async () => { await api(`/admin/reviews/${r.project_id}/${r.n}`, { body: { action: approve ? 'approve' : 'deny', note } }); await reload(); onChange(); }, approve ? t('Approved. The version is being published.', '已批准，该版本正在发布。') : t('Review denied.', '已拒绝审核。'));
+    // an approval publishes the version only when its creator asked for that (a preview or a dry run never does)
+    void act(key, async () => { await api(`/admin/reviews/${r.project_id}/${r.n}`, { body: { action: approve ? 'approve' : 'deny', note } }); await reload(); onChange(); }, approve ? (r.publish_requested ? t('Approved. The version is being published.', '已批准，该版本正在发布。') : t('Approved. The creator has not asked to publish it, so it stays unpublished until they do.', '已批准。创作者尚未申请发布，因此在其申请前不会上线。')) : t('Review denied.', '已拒绝审核。'));
   };
   const waiting = data.waiting ?? data.reviews.filter((r: any) => r.review === 'pending').length;
-  const why = (w: string) => (w === 'not_game' ? t('Is it a game? The check found no game in it', '是游戏吗？检查未发现游戏内容') : w === 'webgpu' ? t('Needs WebGPU', '需要 WebGPU') : w === 'no_browser' ? t('Browser unavailable', '浏览器不可用') : t('Other', '其他'));
+  const why = (w: string) => (w === 'originality' ? t('Like another creator\'s game; the originality check could not finish', '与其他创作者的游戏相似，原创性检查未能完成') : w === 'not_game' ? t('Is it a game? The check found no game in it', '是游戏吗？检查未发现游戏内容') : w === 'webgpu' ? t('Needs WebGPU', '需要 WebGPU') : w === 'no_browser' ? t('Browser unavailable', '浏览器不可用') : t('Other', '其他'));
   return (
     <section className="ap-sec">
       <header>
@@ -501,7 +502,7 @@ function Reviews({ onChange }: { onChange: () => void }) {
         <tbody>{data.reviews.map((r: any) => { const key = `${r.project_id}:${r.n}`; return <tr key={key}>
           <td><b>{r.title}</b> <a className="hc-link hc-small" href={siteUrl('play', `/g/${encodeURIComponent(r.slug)}`)} target="_blank" rel="noreferrer">{t('Open game page', '前往游戏详情')}</a><div className="hc-small">{r.author} · {r.author_email} · {ago(r.created_at)}</div></td>
           <td className="n">{r.n}</td>
-          <td className="hc-small">{why(r.why)}{r.review_note && <div className="hc-mute">{t('Answer', '答复')}: {r.review_note}</div>}{r.findings?.length > 0 && <div style={{ color: 'var(--bad)', fontWeight: 600 }}>{t('Failed checks that a review cannot override', '审核无法豁免的失败检查')}: {r.findings.map((f: any) => f.label).join('; ')}</div>}</td>
+          <td className="hc-small">{(r.reasons?.length ? r.reasons : [r.why]).map((w: string) => <div key={w}>{why(w)}</div>)}{r.similar && <div className="hc-mute">{t('Compare with', '对比')}: <a className="hc-link" href={siteUrl('play', `/g/${encodeURIComponent(r.similar.slug)}`)} target="_blank" rel="noreferrer">{r.similar.title}</a></div>}{r.review === 'pending' && <div className="hc-mute">{r.publish_requested ? t('The creator asked to publish it: approving publishes it.', '创作者已申请发布：批准后即上线。') : t('Not asked to publish yet: approving does not publish it.', '尚未申请发布：批准不会使其上线。')}</div>}{r.review_note && <div className="hc-mute">{t('Answer', '答复')}: {r.review_note}</div>}{r.findings?.length > 0 && <div style={{ color: 'var(--bad)', fontWeight: 600 }}>{t('Failed checks that a review cannot override', '审核无法豁免的失败检查')}: {r.findings.map((f: any) => f.label).join('; ')}</div>}</td>
           <td><StatusBadge status={r.review} /></td>
           <td className="n">{r.review === 'pending' && <div className="hc-row" style={{ justifyContent: 'flex-end' }}>{!(r.findings?.length > 0) && <Button size="sm" variant="primary" disabled={busy === key} onClick={() => decide(r, true)}>{t('Approve', '批准')}</Button>}<Button size="sm" variant="danger" disabled={busy === key} onClick={() => decide(r, false)}>{t('Deny', '拒绝')}</Button></div>}</td>
         </tr>; })}</tbody>

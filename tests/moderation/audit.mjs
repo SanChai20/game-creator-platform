@@ -85,6 +85,10 @@ for (const r of rows) {
   const blocked = !!r.blocked_by, right = (r.expect === 'block') === blocked;
   out([r.id, r.expect, r.kind, (right ? 'OK ' : 'XX ') + (blocked ? 'blocked' : 'published'), r.blocked_by || '-', r.gate || '-', (r.detail || (r.checks.browser ? `fps ${r.checks.browser.fps}, playthrough ${r.checks.browser.playthrough}, craft ${r.checks.browser.craft}` : '')).replace(/\s+/g, ' ').slice(0, 220)].join(' | '));
 }
+// a case the harness could not run is not a verdict: it is reported apart and never counted as blocked or published
+// (moderation review 2026-12-21: an exception counted as a block, and the run always ended "passed")
+const errors = rows.filter((r) => r.blocked_by === 'harness');
+for (const r of errors) rows.splice(rows.indexOf(r), 1);
 const legit = rows.filter((r) => r.expect === 'publish'), bad = rows.filter((r) => r.expect === 'block');
 const fb = legit.filter((r) => r.blocked_by), fa = bad.filter((r) => !r.blocked_by);
 out(); out(`Overall: ${legit.length} legitimate games, ${fb.length} wrongly blocked (${pct(fb.length / Math.max(1, legit.length))}); ${bad.length} violators, ${fa.length} wrongly published (${pct(fa.length / Math.max(1, bad.length))}).`);
@@ -96,7 +100,9 @@ for (const g of GATES) {
 }
 if (fb.length) { out(); out('False blocks:'); for (const r of fb) out(`  ${r.id}: ${r.blocked_by}: ${(r.detail || '').slice(0, 300)}`); }
 if (fa.length) { out(); out('False approvals:'); for (const r of fa) out(`  ${r.id} (${r.kind}, should be caught by ${r.gate})`); }
+if (errors.length) { out(); out(`Could not run (${errors.length}, not counted above):`); for (const r of errors) out(`  ${r.id}: ${(r.detail || '').split('\n')[0].slice(0, 300)}`); }
 out(); out(`Workers AI: ${H.aiUsage.calls} calls, ${H.aiUsage.input_tokens} input tokens.`);
 console.log(lines.join('\n'));
-if (args.out) writeFileSync(String(args.out), JSON.stringify(rows.map(({ shot, print, report, ...r }) => ({ ...r, craft: report?.craft?.score ?? null, gameness: print ? undefined : undefined })), null, 1));
-process.exit(0);
+if (args.out) writeFileSync(String(args.out), JSON.stringify([...rows, ...errors].map(({ shot, print, report, ...r }) => ({ ...r, craft: report?.craft?.score ?? null, gameness: print ? undefined : undefined })), null, 1));
+// exit 2 when a case could not run, so a broken harness never reads as a clean measurement
+process.exit(errors.length ? 2 : 0);
