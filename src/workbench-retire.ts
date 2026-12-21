@@ -7,18 +7,21 @@ import type { Env } from './env';
 import { dropGrantLinks } from './grant-links';
 
 const PER_RUN = 10;
+const TABLES = ['acp_bridges', 'acp_links', 'acp_grant_issues', 'acp_grant_revokes', 'acp_pairs'];
 
 export async function retireOldWorkbench(env: Env): Promise<number> {
-  let users: { user_id: string }[];
-  try {
-    users = (await env.DB.prepare(
-      `SELECT user_id FROM acp_bridges UNION SELECT user_id FROM acp_links UNION SELECT user_id FROM acp_grant_issues
-       UNION SELECT user_id FROM acp_grant_revokes UNION SELECT user_id FROM acp_pairs WHERE user_id IS NOT NULL LIMIT ?`,
-    ).bind(PER_RUN).all<{ user_id: string }>()).results;
-  } catch (e) {
-    if (/no such table/i.test(String((e as Error)?.message))) return 0;
-    throw e;
+  // each table on its own: some were dropped by later migrations (acp_grant_revokes), and one missing table must not hide the rest
+  const tables: string[] = [], ids = new Set<string>();
+  for (const t of TABLES) {
+    try {
+      const r = await env.DB.prepare(`SELECT DISTINCT user_id FROM ${t} WHERE user_id IS NOT NULL LIMIT ?`).bind(PER_RUN).all<{ user_id: string }>();
+      tables.push(t);
+      for (const x of r.results) if (ids.size < PER_RUN) ids.add(x.user_id);
+    } catch (e) {
+      if (!/no such table/i.test(String((e as Error)?.message))) throw e;
+    }
   }
+  const users = [...ids].map((user_id) => ({ user_id }));
   if (!users.length) return 0;
   const api = env.OAUTH_PROVIDER ?? await (async () => {
     const { getOAuthApi } = await import('@cloudflare/workers-oauth-provider');
@@ -38,7 +41,7 @@ export async function retireOldWorkbench(env: Env): Promise<number> {
         }
         cursor = r.cursor;
       } while (cursor);
-      await env.DB.batch(['acp_bridges', 'acp_links', 'acp_grant_issues', 'acp_grant_revokes', 'acp_pairs'].map((t) =>
+      await env.DB.batch(tables.map((t) =>
         env.DB.prepare(`DELETE FROM ${t} WHERE user_id = ?`).bind(uid)));
       done++;
     } catch (e) {
