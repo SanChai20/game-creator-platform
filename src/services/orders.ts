@@ -135,6 +135,9 @@ export async function verifyWatchTicket(
 }
 
 /** Authorizes the viewer to spectate a friend's room or game match and mints a scoped watch ticket. */
+/** Friends asked for their presence at once when a viewer asks to watch a room (F7). */
+const WATCH_FRIEND_PAGE = 25;
+
 export async function authorizeAndMintWatchTicket(
   env: Env,
   user: User,
@@ -196,7 +199,7 @@ export async function authorizeAndMintWatchTicket(
             } else {
               // A friend lets a viewer watch only the room the friend is sharing now (review 2026-12-20 F7): the friend's
               // own presence names that room (SocialHub watchInfo, which also honours "don't show what I play"). Asked
-              // only of friends with an open session of this game, so a player with many friends is not cut off at 25.
+              // only of friends with an open session of this game.
               // a friend seated in this very match (the room is the match id)
               const seated = await env.DB.prepare(
                 'SELECT 1 FROM friendships f JOIN match_seats ms ON ms.user_id = f.friend_id WHERE f.user_id = ?1 AND ms.project_id = ?2 AND ms.match_id = ?3 LIMIT 1',
@@ -206,21 +209,29 @@ export async function authorizeAndMintWatchTicket(
                 .catch(() => null);
               if (seated) authorized = true;
               else if (env.SOCIAL) {
-                const playing = await env.DB.prepare(
-                  `SELECT DISTINCT f.friend_id FROM friendships f JOIN plays pl ON pl.user_id = f.friend_id
-                   WHERE f.user_id = ?1 AND pl.project_id = ?2 AND pl.closed = 0
-                     AND MAX(pl.started_at, pl.last_beat_at, COALESCE(pl.seen_at, 0), COALESCE(pl.renewed_at, 0)) > ?3
-                   LIMIT 25`,
-                )
-                  .bind(user.id, project.id, now() - 30 * 60_000)
-                  .all<{ friend_id: string }>()
-                  .catch(() => ({ results: [] as { friend_id: string }[] }));
-                for (const fr of playing.results) {
-                  const info = await socialHub(env, fr.friend_id).watchInfo(user.id).catch(() => null);
-                  if (info && info.game.id === project.id && info.room === room) {
+                // Every such friend is asked, a page at a time in friend-id order, until one shares this room: a
+                // fixed cut-off wrongly refused a viewer whose sharing friend fell past it (re-review 2026-12-21).
+                // A friend list is capped (friends_max), so this ends.
+                const since = now() - 30 * 60_000;
+                let after = '';
+                for (;;) {
+                  const page = await env.DB.prepare(
+                    `SELECT DISTINCT f.friend_id FROM friendships f JOIN plays pl ON pl.user_id = f.friend_id
+                     WHERE f.user_id = ?1 AND pl.project_id = ?2 AND pl.closed = 0 AND f.friend_id > ?4
+                       AND MAX(pl.started_at, pl.last_beat_at, COALESCE(pl.seen_at, 0), COALESCE(pl.renewed_at, 0)) > ?3
+                     ORDER BY f.friend_id LIMIT ?5`,
+                  )
+                    .bind(user.id, project.id, since, after, WATCH_FRIEND_PAGE)
+                    .all<{ friend_id: string }>()
+                    .catch(() => ({ results: [] as { friend_id: string }[] }));
+                  const ids = page.results.map((r) => r.friend_id);
+                  const infos = await Promise.all(ids.map((id) => socialHub(env, id).watchInfo(user.id).catch(() => null)));
+                  if (infos.some((info) => info && info.game.id === project.id && info.room === room)) {
                     authorized = true;
                     break;
                   }
+                  if (ids.length < WATCH_FRIEND_PAGE) break;
+                  after = ids[ids.length - 1];
                 }
               }
             }

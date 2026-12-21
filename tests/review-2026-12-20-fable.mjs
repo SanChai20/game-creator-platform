@@ -307,6 +307,39 @@ test('F7: a friend lets a viewer watch only the room the friend shares now, also
   assert.equal((await authorizeAndMintWatchTicket(env, viewer, p, { room: 'rB' })).room, 'rB');
 });
 
+test('F7 (re-review 2026-12-21): with 26 and 60 friends playing the game at once, the one sharing the room is still found', async () => {
+  const { authorizeAndMintWatchTicket } = await import('../src/services/orders.ts');
+  for (const n of [26, 60]) {
+    const DB = d1(), q = (s, ...a) => DB.sql.prepare(s).run(...a), t = Date.now();
+    const sharing = {}, asked = [];
+    const SOCIAL = { idFromName: (id) => id, get: (id) => ({ watchInfo: async () => { asked.push(id); return sharing[id] || null; } }) };
+    const env = { DB, SOCIAL };
+    q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('u_c', 'c@x', 'c', '', 'active', 1), ('u_v', 'v@x', 'v', '', 'active', 1)");
+    q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, created_at, updated_at) VALUES ('g1', 'u_c', 'g1', 'G', 'live', 1, 0, 1, 1)");
+    q("INSERT INTO room_presence (project_id, env, room, players, updated_at) VALUES ('g1', 'live', 'rA', 2, ?), ('g1', 'live', 'rB', 2, ?)", t, t);
+    // n friends all playing this game now; the only one sharing rA sorts last, so it is past any first page
+    const ids = Array.from({ length: n }, (_, i) => 'u_f' + String(i).padStart(3, '0'));
+    for (const id of ids) {
+      q("INSERT INTO friendships (user_id, friend_id, created_at) VALUES ('u_v', ?, 1)", id);
+      q("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES (?, 'g1', 1, 'live', ?, 'player', ?, ?)", 'ps_' + id, id, t - 60_000, t - 60_000);
+      sharing[id] = { game: { id: 'g1', slug: 'g1', title: 'G' }, room: 'rB' };
+    }
+    const sharer = ids[n - 1];
+    sharing[sharer] = { game: { id: 'g1', slug: 'g1', title: 'G' }, room: 'rA' };
+    const p = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get(), viewer = { id: 'u_v', role: 'user' };
+    assert.equal((await authorizeAndMintWatchTicket(env, viewer, p, { room: 'rA' })).room, 'rA', `${n} friends: the sharer of rA is found`);
+    assert.ok(asked.includes(sharer));
+    // nobody shares rC: every friend is asked once, then refused
+    q("INSERT INTO room_presence (project_id, env, room, players, updated_at) VALUES ('g1', 'live', 'rC', 2, ?)", t);
+    asked.length = 0;
+    await assert.rejects(authorizeAndMintWatchTicket(env, viewer, p, { room: 'rC' }), (e) => e.status === 403);
+    assert.equal(asked.length, n, 'each friend asked exactly once');
+    // the sharer moves to rB: rA is refused now
+    sharing[sharer] = { game: { id: 'g1', slug: 'g1', title: 'G' }, room: 'rB' };
+    await assert.rejects(authorizeAndMintWatchTicket(env, viewer, p, { room: 'rA' }), (e) => e.status === 403);
+  }
+});
+
 // ---- F8: a team member's preview of a paid game renews ---------------------------------------------------------------
 test('F8: a member with dev access renews a paid game\'s preview token; a stranger does not', async () => {
   const DB = d1(), env = { DB, SESSION_SECRET: 'test-secret' }, q = (s, ...a) => DB.sql.prepare(s).run(...a), t = Date.now();
