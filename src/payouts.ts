@@ -41,7 +41,7 @@ export const NO_PAYOUT_COUNTRIES = SANCTIONED;
 export const PAYOUT_CURRENCIES = ['GBP', 'EUR', 'USD', 'CAD', 'AUD', 'NZD', 'JPY', 'HKD', 'SGD', 'CNY', 'KRW', 'MXN', 'BRL', 'INR', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'RON', 'TRY', 'ZAR', 'IDR', 'MYR', 'PHP', 'THB', 'VND', 'AED', 'ILS'];
 /** The agreement version a creator accepts with their payout details (Creator Distribution Agreement + Earnings and
  *  Payout Policy). Bump it with a material change to either text. */
-export const AGREEMENT_VERSION = '2026-12-16.v7.6';
+export const AGREEMENT_VERSION = '2026-12-21.v7.7';
 
 export interface PayoutProfile {
   user_id: string;
