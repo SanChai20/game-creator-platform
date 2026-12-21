@@ -801,6 +801,13 @@ function GameList() {
   const patch = (id: string, body: Record<string, unknown>, msg: string) => act(id, async () => { await api(`/admin/games/${id}`, { method: 'PATCH', body }); await reload(); }, msg);
   const [down, setDown] = useState<{ g: any; category: string; reason: string } | null>(null);
   const remove = (g: any) => setDown({ g, category: 'minor', reason: '' });
+  // the takedown followed a confirmed risk finding that was wrong: the finding is withdrawn, so the held earnings are
+  // released in full and no penalty is taken (src/risk-penalty.ts); the note goes in the creator's risk case record
+  const restoreWrong = (g: any) => {
+    const reason = prompt(t('Why was the risk finding on "{title}" wrong? This goes in the case record.', '《{title}》的风控认定为什么有误？这会记入案件记录。', { title: g.title }), '');
+    if (reason === null || reason.trim().length < 3) return;
+    void patch(g.id, { action: 'restore', finding_wrong: true, reason: reason.trim() }, t('Game restored. The finding was withdrawn and no penalty is taken.', '游戏已恢复。认定已撤销，不扣罚金。'));
+  };
 
   return (
     <div className="ap-flow">
@@ -825,7 +832,8 @@ function GameList() {
                   g.status === 'live' && { label: g.featured ? t('Unfeature', '取消精选') : t('Feature', '设为精选'), onClick: () => patch(g.id, { featured: !g.featured }, t('Updated.', '已更新。')) },
                   g.status === 'live' && (g.shelf === 'new' ? { label: t('Move to the main store', '移到主商店'), onClick: () => patch(g.id, { shelf: 'main' }, t('Moved to the main store.', '已移到主商店。')) } : { label: t('Move to the New shelf', '移回新品架'), onClick: () => patch(g.id, { shelf: 'new' }, t('Moved to the New shelf.', '已移回新品架。')) }),
                   g.status === 'live' && { label: t('Take offline', '下线'), onClick: () => patch(g.id, { action: 'offline' }, t('Game taken offline.', '游戏已下线。')) },
-                  g.status === 'removed' ? { label: t('Restore', '恢复'), onClick: () => patch(g.id, { action: 'restore' }, t('Game restored.', '游戏已恢复。')) } : { label: t('Take down', '下架处理'), danger: true, onClick: () => remove(g) },
+                  g.status === 'removed' ? { label: g.takedown_finding_ref ? t('Restore (the risk finding stands: penalty window applies)', '恢复（风控认定成立：适用罚金申诉期）') : t('Restore', '恢复'), onClick: () => patch(g.id, { action: 'restore' }, t('Game restored.', '游戏已恢复。')) } : { label: t('Take down', '下架处理'), danger: true, onClick: () => remove(g) },
+                  g.status === 'removed' && !!g.takedown_finding_ref && { label: t('Restore: the risk finding was wrong (no penalty)', '恢复：风控认定有误（不扣罚金）'), onClick: () => restoreWrong(g) },
                 ]} /></td>
               </tr>
             ))}</tbody>

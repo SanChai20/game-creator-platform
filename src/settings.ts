@@ -168,6 +168,9 @@ export const SETTING_DEFS = {
   risk_review_sla_hours_l2: { v: 120, type: 'int', group: 'Creator risk model', label: "Business hours to review a case at L2" },
   risk_review_sla_hours_l3: { v: 72, type: 'int', group: 'Creator risk model', label: "Business hours to review a case at L3" },
   risk_review_sla_hours_redline: { v: 24, type: 'int', group: 'Creator risk model', label: "Business hours to review a red-line case" },
+  // The risk penalty (owner decision, sanchai 2026-12-21; src/risk-penalty.ts): at most 20, as the Creator Distribution
+  // Agreement says "up to 20%". The rate is fixed for each takedown when it is decided; a change applies to later ones.
+  risk_penalty_percent: { v: 20, type: 'int', group: 'Creator risk model', label: "Risk penalty: share of the earnings a takedown after a confirmed risk finding held that is kept once its 30-day appeal window ends with no appeal or an upheld one (percent, 0 to 20; fixed for each takedown when it is decided; 0: no penalty)" },
   risk_review_sla_hours_appeal: { v: 120, type: 'int', group: 'Creator risk model', label: "Business hours to answer a creator's appeal" },
   risk_established_days: { v: 90, type: 'int', group: 'Creator risk model', label: "Established creator: days since the first sale" },
   risk_established_sales: { v: 50, type: 'int', group: 'Creator risk model', label: "Established creator: paid sales" },
@@ -326,7 +329,7 @@ export async function putSettings(env: Env, patch: Record<string, unknown>): Pro
     if (!def) throw bad(`Unknown setting: ${k}.`);
     // Every value is checked strictly and refused with the setting's name, never coerced: "false" is not true.
     let val: unknown = v;
-    const max = k.endsWith('_percent') ? 100 : def.type === 'bytes' ? 1e12 : 1e9;
+    const max = k === 'risk_penalty_percent' ? 20 : k.endsWith('_percent') ? 100 : def.type === 'bytes' ? 1e12 : 1e9;
     if (def.type === 'bool') { if (v === true || v === 'true' || v === 1 || v === '1') val = true; else if (v === false || v === 'false' || v === 0 || v === '0') val = false; else throw bad(`${def.label}: must be on or off.`); }
     else if (def.type === 'int' || def.type === 'cents' || def.type === 'bytes') { val = Math.round(Number(v)); if (v === '' || v === null || !Number.isFinite(val as number) || (val as number) < 0 || (val as number) > max) throw bad(`${def.label}: must be a whole number from 0 to ${max}.`); }
     else if (def.type === 'number') { val = Number(v); if (v === '' || v === null || !Number.isFinite(val as number) || (val as number) < 0 || (val as number) > max) throw bad(`${def.label}: must be a number from 0 to ${max}.`); }

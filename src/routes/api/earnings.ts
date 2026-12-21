@@ -31,6 +31,7 @@ import {
   prepareProfileChange,
 } from '../../payout-delegation';
 import { fileAppeal } from '../../risk';
+import { fileFindingAppeal } from '../../risk-penalty';
 import { answerSafety, emergencyStopSafety, verifySafetyEmergency } from '../../safety';
 import { linkAuthorize, linkQuote, linkView } from '../../settlement';
 import { pageMeta, parsePage } from '../../paging';
@@ -244,7 +245,9 @@ api.post('/settlement/:token/authorize', async (c) => {
 
 api.post('/console/earnings/risk/appeal', async (c) => {
   const u = requireUser(c);
-  const b = await c.req.json<{ statement?: string }>().catch(() => ({} as { statement?: string }));
+  const b = await c.req.json<{ statement?: string; finding?: string }>().catch(() => ({} as { statement?: string; finding?: string }));
+  // with `finding`: an appeal about a confirmed risk finding, inside its penalty's 30-day window (src/risk-penalty.ts)
+  if (b.finding) return c.json(await fileFindingAppeal(c.env, await getSettings(c.env), u.id, String(b.finding), String(b.statement || '')));
   return c.json(await fileAppeal(c.env, await getSettings(c.env), u.id, String(b.statement || '')));
 });
 

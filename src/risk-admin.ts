@@ -6,7 +6,7 @@ import { isCategory, takedownGame, VIOLATIONS, type Category } from './takedown'
 import { clawbackProjectJamAwards, holdProjectJamAwards } from './jam-prizes';
 import type { Item } from './earnings';
 import { blocklistCreator } from './identity';
-import { now } from './util';
+import { now, rid } from './util';
 import { stripe } from './stripe';
 import { recordStripeRefund, settleStripeRefunds, type StripeRefund } from './refunds';
 import { releaseRiskHold } from './payouts';
@@ -16,6 +16,7 @@ import { logEvent } from './projects';
 import { undeployGame } from './deploy';
 import { suspendedRatingsStmts } from './store-quality';
 import { moneyAlertMail } from './mail';
+import { FINDING_STANDS, bookDuePenalties, penaltyRate, withdrawFinding } from './risk-penalty';
 
 const DAY = 86400000;
 const TABLE = (item: string) => (item === 'skill' ? 'skill_purchases' : 'purchases');
@@ -46,6 +47,12 @@ export async function riskCase(env: Env, creatorId: string) {
     env.DB.prepare('SELECT * FROM risk_allow WHERE creator_id = ? ORDER BY at DESC').bind(creatorId).all(),
     env.DB.prepare('SELECT * FROM risk_appeals WHERE creator_id = ? ORDER BY created_at DESC').bind(creatorId).all(),
   ]);
+  // confirmed findings, with their penalty parts (src/risk-penalty.ts), so a reviewer can withdraw one that was wrong
+  const findings = (await env.DB.prepare(`SELECT f.*, g.title AS game_title,
+      (SELECT COALESCE(SUM(h.held_pence), 0) FROM risk_penalty_holds h WHERE h.finding_ref = f.id AND h.status = 'held') AS penalty_held,
+      (SELECT COALESCE(SUM(h.booked_pence), 0) FROM risk_penalty_holds h WHERE h.finding_ref = f.id AND h.status = 'booked') AS penalty_booked,
+      (SELECT MAX(h.due_at) FROM risk_penalty_holds h WHERE h.finding_ref = f.id AND h.status = 'held') AS penalty_until
+    FROM risk_findings f LEFT JOIN projects g ON g.id = f.game_id WHERE f.creator_id = ? ORDER BY f.at DESC LIMIT 100`).bind(creatorId).all()).results;
   if (!user) throw new AppError(404, 'No such creator.', 'not_found');
   // every sale of the creator on a risk hold is shown too, also one held for two weak facts with no creator-level signal
   const heldNow = (await env.DB.prepare(`SELECT id FROM purchases WHERE owner_id = ?1 AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%'
@@ -62,7 +69,7 @@ export async function riskCase(env: Env, creatorId: string) {
   const bySignal: Record<string, string[]> = {};
   for (const l of links.results) (bySignal[l.signal_id] ||= []).push(l.sale_id);
   return {
-    user, case: kase, appeals: appeals.results, allow: allow.results, events: events.results,
+    user, case: kase, appeals: appeals.results, findings, allow: allow.results, events: events.results,
     games: (await env.DB.prepare('SELECT id, title, status, removal_refunds FROM projects WHERE owner_id = ? ORDER BY updated_at DESC LIMIT 100').bind(creatorId).all()).results,
     signals: signals.results.map((s) => ({ ...s, evidence: safeJson(s.evidence), sales: bySignal[s.id] || [] })),
     sales: sales.sort((a, b) => Number(b.created_at) - Number(a.created_at)),
@@ -145,14 +152,18 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
         ON CONFLICT(creator_id) DO UPDATE SET manual_level = ?3, updated_at = ?2`).bind(creatorId, at, action === 'pause' ? 3 : null).run();
     out = { paused: action === 'pause' };
   } else if (action === 'finding') {
-    out = await confirmFinding(env, adminId, creatorId, String(b.finding || ''), b.game ? String(b.game) : null, note, at, b.category);
+    out = await confirmFinding(env, adminId, creatorId, String(b.finding || ''), b.game ? String(b.game) : null, note, at, b.category, penaltyRate(st.risk_penalty_percent));
+  } else if (action === 'withdraw_finding') {
+    // the finding was wrong (owner decision, sanchai 2026-12-21): no penalty for it, its held part paid, a booked part
+    // given back, and it no longer counts against the creator (src/risk-penalty.ts)
+    out = await withdrawFinding(env, adminId, creatorId, String(b.finding || ''), note, at);
   } else if (action === 'reverse_game') {
     out = await reverseGame(env, creatorId, String(b.game || ''), String(b.typed || ''), note);
   } else if (action === 'answer_appeal') {
     const outcome = b.outcome === 'overturned' ? 'overturned' : 'upheld';
     // The answer is written after its effects (retest 2026-12-14: a Worker stopped after the answer left the pause on,
     // and the retry was refused as "not open"). An overturned answer already written may be sent again to finish them.
-    const ap = await env.DB.prepare('SELECT status, outcome, answered_at FROM risk_appeals WHERE id = ? AND creator_id = ?').bind(String(b.appeal || ''), creatorId).first<{ status: string; outcome: string | null; answered_at: number | null }>();
+    const ap = await env.DB.prepare('SELECT status, outcome, answered_at, finding_ref FROM risk_appeals WHERE id = ? AND creator_id = ?').bind(String(b.appeal || ''), creatorId).first<{ status: string; outcome: string | null; answered_at: number | null; finding_ref: string | null }>();
     if (!ap || !(ap.status === 'open' || (ap.outcome === 'overturned' && outcome === 'overturned'))) throw bad('That request for a review is not open.');
     // Sent again after the answer was written, it answers only what the appeal was about (review 2026-12-15): signals
     // first seen and not decided after the answer. A later signal, a later reviewer pause and later holds stay; the
@@ -161,7 +172,10 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
     // overturned: every active or confirmed signal is cleared as legitimate and the reviewer's pause comes off (design §9;
     // a confirmed signal left behind put the creator straight back at its level, audit A-16); a level set by a confirmed
     // finding stays (its own column), because the appeal answers the signals and the pause, not the finding (audit R04)
-    if (outcome === 'overturned') {
+    // An appeal about a confirmed finding (src/risk-penalty.ts) answers that finding only: overturned withdraws it (no
+    // penalty, its held part paid); upheld books its penalty (below). Signals and a pause are not touched.
+    if (ap.finding_ref) { if (outcome === 'overturned') out = { withdrawn: await withdrawFinding(env, adminId, creatorId, ap.finding_ref, `appeal overturned: ${note}`, at) }; }
+    else if (outcome === 'overturned') {
       const live = (await env.DB.prepare(`SELECT * FROM risk_signals WHERE creator_id = ? AND status IN ('active', 'confirmed')${again ? ' AND first_seen <= ? AND COALESCE(decided_at, 0) <= ?' : ''}`).bind(creatorId, ...(again ? [cutoff, cutoff] : [])).all<Record<string, any>>()).results;
       for (const sg of live) {
         await env.DB.prepare("UPDATE risk_signals SET status = 'cleared', decided_by = ?, decided_at = ?, note = ? WHERE id = ?").bind(adminId, at, `appeal: ${note}`.slice(0, 500), sg.id).run();
@@ -180,7 +194,9 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
       const r = await env.DB.prepare("UPDATE risk_appeals SET status = 'answered', answered_at = ?, outcome = ?, note = ? WHERE id = ? AND creator_id = ? AND status = 'open'").bind(at, outcome, note.slice(0, 1000), String(b.appeal || ''), creatorId).run();
       if (!r.meta.changes) throw bad('That request for a review is not open.');
     }
-    out = { outcome };
+    // upheld: the finding's penalty parts are booked now, not at the end of their window (src/risk-penalty.ts)
+    if (ap.finding_ref && outcome === 'upheld') out = { booked: await bookDuePenalties(env, at, 500, ap.finding_ref) };
+    out = { ...out, outcome };
   } else if (action !== 'note') throw bad('Unknown action.');
   await logRisk(env, creatorId, adminId, action, { note, ...out, signal: b.signal || undefined, sales: Array.isArray(b.sales) ? b.sales.length : undefined }, at);
   const r = await evaluateCreator(env, st, creatorId, `admin ${action}`);
@@ -227,7 +243,7 @@ export const FINDINGS = ['minors', 'content_concealed', 'content_first', 'offpla
 type Finding = typeof FINDINGS[number];
 const CONTENT: Finding[] = ['minors', 'content_concealed', 'content_first'];
 
-async function confirmFinding(env: Env, adminId: string, creatorId: string, finding: string, gameId: string | null, note: string, at: number, category?: unknown): Promise<Record<string, unknown>> {
+async function confirmFinding(env: Env, adminId: string, creatorId: string, finding: string, gameId: string | null, note: string, at: number, category?: unknown, penaltyPct = 0): Promise<Record<string, unknown>> {
   if (!(FINDINGS as readonly string[]).includes(finding)) throw bad('Choose what was found.');
   const f = finding as Finding;
   const game = gameId ? await env.DB.prepare('SELECT * FROM projects WHERE id = ? AND owner_id = ?').bind(gameId, creatorId).first<Project>() : null;
@@ -236,8 +252,9 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
   // minors is always illegal content; off-platform payments use offplatform_money; otherwise the reviewer says which category it is
   const cat: Category | null = f === 'offplatform' ? 'offplatform_money' : !CONTENT.includes(f) ? null : f === 'minors' ? 'illegal' : isCategory(category) ? category : null;
   if (CONTENT.includes(f) && !cat) throw bad('Choose the violation category of this content finding.');
-  // earlier confirmed findings of the same kind decide whether this is a second one
-  const prior = (await env.DB.prepare("SELECT detail FROM risk_events WHERE creator_id = ? AND type = 'finding'").bind(creatorId).all<{ detail: string }>()).results
+  // earlier confirmed findings of the same kind decide whether this is a second one; a withdrawn finding was wrong and
+  // does not count (src/risk-penalty.ts)
+  const prior = (await env.DB.prepare(`SELECT e.detail FROM risk_events e WHERE e.creator_id = ? AND e.type = 'finding' AND ${FINDING_STANDS('e')}`).bind(creatorId).all<{ detail: string }>()).results
     .map((r) => { try { return JSON.parse(r.detail).finding as string; } catch { return ''; } });
   const second = (CONTENT.includes(f) && prior.some((x) => CONTENT.includes(x as Finding))) || (f === 'offplatform' && prior.includes('offplatform')) || (f === 'third_party_payout' && prior.includes('third_party_payout'));
   let level: number | null = null, suspend = false, ban = false, removed = false, hidden = false, held = 0;
@@ -248,13 +265,18 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
   else if (f === 'money_moving') { level = 3; ban = true; }
   else if (f === 'third_party_payout') level = 3;
   else if (f === 'sanctions') { level = 4; }
+  // the finding's own record: a takedown it causes keeps its id and the penalty rate in effect now, and it can be appealed
+  // or withdrawn (owner decision, sanchai 2026-12-21)
+  const ref = `fnd_${rid(16)}`;
+  await env.DB.prepare('INSERT INTO risk_findings (id, creator_id, finding, game_id, category, level, penalty_pct, by, at, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(ref, creatorId, f, game?.id ?? null, cat, level, game && cat ? penaltyPct : 0, adminId, at, note.slice(0, 500)).run();
   let takedown: Record<string, unknown> | null = null;
   if (game && cat) {
     // refunds and holds follow the category (buyers of the last 60 days refunded from the creator's earnings). A minor
     // category holds nothing, the same as a direct takedown (review v1 P2-07, sanchai 2026-12-14).
     // (the hold starts "takedown: <category>" as a direct takedown's does, so its sales outside the refund window are
     // released when the refunds are done: review 2026-12-19 B4)
-    const r = await takedownGame(env, game, cat, `risk finding: ${f}`, 'admin', (o, g, why) => holdGameEarnings(env, o, g, `${why} (risk finding: ${f})`), at, f);
+    const r = await takedownGame(env, game, cat, `risk finding: ${f}`, 'admin', (o, g, why) => holdGameEarnings(env, o, g, `${why} (risk finding: ${f})`), at, { name: f, ref, pct: penaltyPct });
     takedown = r; removed = r.removed; held = r.held;
   }
   if (f === 'sanctions') {
@@ -271,9 +293,9 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
   if (level != null) await env.DB.prepare(`INSERT INTO risk_cases (creator_id, level, level_since, finding_level, updated_at) VALUES (?1, 0, ?2, ?3, ?2)
       ON CONFLICT(creator_id) DO UPDATE SET finding_level = MAX(COALESCE(finding_level, 0), ?3), updated_at = ?2`).bind(creatorId, at, level).run();
   const banned = ban ? await banCreator(env, creatorId, `finding: ${f}`, at) : 0;
-  await logRisk(env, creatorId, adminId, 'finding', { finding: f, game: game?.id, category: cat, second, level, suspended: suspend, banned, removed, hidden, held, note }, at);
+  await logRisk(env, creatorId, adminId, 'finding', { ref, finding: f, game: game?.id, category: cat, second, level, suspended: suspend, banned, removed, hidden, held, note }, at);
   if (f === 'minors' || f === 'sanctions' || level === 4) await moneyAlertMail(env, `risk finding confirmed: ${f}`, [`Creator ${creatorId}: ${f} confirmed by ${adminId}.`, f === 'minors' ? 'The account is suspended and withdrawals stop. Close the account today and report where the law requires (D8).' : 'No payment in any form. Follow counsel\'s instructions on blocking and reporting (D8).', `Note: ${note}`]).catch(() => 0);
-  return { finding: f, category: cat, takedown, second, set_level: level, suspended: suspend, banned, removed, hidden, held };
+  return { ref, finding: f, category: cat, takedown, second, set_level: level, suspended: suspend, banned, removed, hidden, held };
 }
 
 /**
@@ -314,10 +336,13 @@ export async function holdGameEarnings(env: Env, creatorId: string, gameId: stri
     await holdSale(env, 'game', r.ref, reason, r.covered, true);
     // A takedown's hold remembers whether the sale is inside this takedown's refund window, so a later takedown's
     // release (its own window) leaves a sale this one was due to refund (GitHub #678a), and whether the takedown followed
-    // a confirmed risk finding, whose release keeps the risk penalty (sanchai 2026-12-21; src/earnings.ts releaseTakedownRows).
+    // a confirmed risk finding (with that finding and its penalty rate), whose release holds the penalty part for its appeal
+    // window (sanchai 2026-12-21; src/earnings.ts releaseTakedownRows, src/risk-penalty.ts).
     if (reason.startsWith('takedown:')) await env.DB.prepare(`UPDATE purchases SET
         hold_in_window = (SELECT CASE WHEN purchases.created_at >= COALESCE(g.removal_refund_since, 0) AND purchases.created_at <= COALESCE(g.takedown_at, purchases.created_at) THEN 1 ELSE 0 END FROM projects g WHERE g.id = purchases.project_id),
-        hold_penalty = (SELECT CASE WHEN g.takedown_finding IS NOT NULL THEN 1 ELSE 0 END FROM projects g WHERE g.id = purchases.project_id)
+        hold_penalty = (SELECT CASE WHEN g.takedown_finding_ref IS NOT NULL AND COALESCE(g.takedown_penalty_pct, 0) > 0 THEN 1 ELSE 0 END FROM projects g WHERE g.id = purchases.project_id),
+        hold_penalty_pct = (SELECT g.takedown_penalty_pct FROM projects g WHERE g.id = purchases.project_id),
+        hold_finding_ref = (SELECT g.takedown_finding_ref FROM projects g WHERE g.id = purchases.project_id)
       WHERE id = ? AND risk_hold LIKE 'takedown:%'`).bind(r.ref).run();
     n++;
   }
@@ -390,7 +415,7 @@ export async function riskMetrics(env: Env, st: RiskSettings, at = now()) {
   const overdue = await DB.prepare('SELECT COUNT(*) AS n FROM risk_cases WHERE review_due_at IS NOT NULL AND review_due_at < ?').bind(at).first<{ n: number }>();
   const appeals = (await DB.prepare('SELECT status, outcome, created_at, answered_at FROM risk_appeals').all<{ status: string; outcome: string | null; created_at: number; answered_at: number | null }>()).results;
   const answered = appeals.filter((a) => a.answered_at);
-  const findings = (await DB.prepare("SELECT creator_id, detail FROM risk_events WHERE type = 'finding'").all<{ creator_id: string; detail: string }>()).results.map((r) => ({ c: r.creator_id, f: String(safeJson(r.detail).finding || '') }));
+  const findings = (await DB.prepare(`SELECT e.creator_id, e.detail FROM risk_events e WHERE e.type = 'finding' AND ${FINDING_STANDS('e')}`).all<{ creator_id: string; detail: string }>()).results.map((r) => ({ c: r.creator_id, f: String(safeJson(r.detail).finding || '') }));
   const byFinding: Record<string, number> = {}, perCreator: Record<string, number> = {};
   for (const x of findings) { byFinding[x.f] = (byFinding[x.f] || 0) + 1; perCreator[x.c] = (perCreator[x.c] || 0) + 1; }
   // negative creator balances older than 90 days: what could not be recovered

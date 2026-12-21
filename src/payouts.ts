@@ -25,6 +25,7 @@ import { acquire, release, renew, type Lease } from './locks';
 import { aiNameMatch, clearNameReviewHits, sanctionsHold, screenCreator, type SanctionsStatus } from './sanctions';
 import { hasNonLatin, transliterateToLatin } from './sanctions-core';
 import { payeeKey } from './identity';
+import { PENALTY_HELD } from './risk-penalty';
 
 export const TAX_FORMS = ['W-9', 'W-8BEN'] as const;
 export type TaxForm = typeof TAX_FORMS[number];
@@ -124,12 +125,13 @@ async function rawBalance(env: Env, userId: string, at: number, pool: BalancePoo
   const r = await env.DB.prepare(`SELECT COALESCE(SUM(l.amount_cents), 0) AS total, COALESCE(SUM(CASE WHEN ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS available,
       COALESCE(SUM(CASE WHEN (l.amount_cents > 0 OR l.ref IS NOT NULL) AND l.available_at <= ?1 AND NOT ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS held,
       COALESCE(-SUM(CASE WHEN l.kind = 'payout' THEN l.amount_cents WHEN l.kind = 'payout_returned' THEN l.amount_cents ELSE 0 END), 0) AS out
-    , ${holdFreeExpr} AS free
-    FROM creator_ledger l WHERE l.user_id = ?2 AND l.currency = ?3${poolWhere}`).bind(at, userId, CURRENCY).first<{ total: number; available: number; held: number; out: number; free: number }>();
+    , ${holdFreeExpr} AS free, ${pool === 'prize' ? '0' : PENALTY_HELD('?2')} AS penalty
+    FROM creator_ledger l WHERE l.user_id = ?2 AND l.currency = ?3${poolWhere}`).bind(at, userId, CURRENCY).first<{ total: number; available: number; held: number; out: number; free: number; penalty: number }>();
   const reserved = (await env.DB.prepare(`SELECT COALESCE(SUM(amount_pence), 0) AS n FROM payouts WHERE user_id = ? AND status IN ('authorized', 'reauth', 'funding', 'unknown', 'held')${resWhere}`).bind(userId).first<{ n: number }>())?.n || 0;
-  const free = r?.free || 0, cleared = (r?.available || 0) + free;
+  // a risk penalty part in its appeal window (src/risk-penalty.ts) is held: released with its sale, not yet booked
+  const free = r?.free || 0, penalty = r?.penalty || 0, cleared = (r?.available || 0) + free - penalty;
   const total = r?.total || 0, available = Math.max(0, Math.min(total, cleared));
-  return { total, available, pending: Math.max(0, total - available), held: Math.max(0, (r?.held || 0) - free), reserved, offset: Math.max(0, -total), currency: 'gbp', cleared };
+  return { total, available, pending: Math.max(0, total - available), held: Math.max(0, (r?.held || 0) - free) + penalty, reserved, offset: Math.max(0, -total), currency: 'gbp', cleared };
 }
 
 /** What the platform owes a creator in GBP. Never a negative available amount: a debit larger than what is there (a

@@ -10,6 +10,7 @@ import { bootstrapSanctions, refreshSanctions } from './sanctions';
 import { drainBlocklistRetries, refreshStale } from './identity';
 import { fillRefundFx, refundNoticesDue, removalRefunds } from './refunds';
 import { finishTakedownHolds } from './risk-admin';
+import { bookDuePenalties } from './risk-penalty';
 import { retrySaleRisk } from './earnings';
 import { fillProcessingFees, fillPaymentFees, runPayouts } from './payouts';
 import { dailyRisk, runRiskQueue } from './risk';
@@ -1159,6 +1160,7 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
         await money(() => job('refund exchange', () => fillRefundFx(env)));
         await money(() => job('takedown holds', () => finishTakedownHolds(env)));
         await money(() => job('removal refunds', () => removalRefunds(env)));
+        await money(() => job('risk penalties', () => bookDuePenalties(env)));
         await money(() => job('refund notices', () => refundNoticesDue(env)));
         if (env.WISE_API_BASE) await money(() => job('payouts', async () => runPayouts(env, await getSettings(env))));
         if (env.WISE_API_BASE) await money(() => job('change recipients', () => retireChangeRecipients(env)));

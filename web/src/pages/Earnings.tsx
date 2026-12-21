@@ -96,6 +96,7 @@ interface EarningsData {
   skill_sales?: { n?: number; gross?: number; fees?: number; net?: number };
   payments?: boolean;
   risk?: any;
+  penalties?: PenaltyEntry[];
   safety?: any;
   identity?: any;
   policy?: EarningsPolicyDto;
@@ -167,7 +168,7 @@ const LEDGER_KIND = (): Record<string, string> => ({
   sale: t('Sale', '销售'), skill_sale: t('Build skill sale', '构建技能销售'), processing_fee: t('Payment fee', '支付手续费'), refund: t('Refund', '退款'),
   partial_refund: t('Partial refund', '部分退款'), refund_failed: t('Refund failed, restored', '退款失败·已恢复'), dispute: t('Dispute', '争议'),
   dispute_won: t('Dispute won', '争议胜诉'), dispute_lost: t('Dispute lost', '争议败诉'), adjustment: t('Adjustment', '调整'),
-  risk_penalty: t('Risk penalty (20% of held earnings)', '风控罚金（被暂扣收益的 20%）'),
+  risk_penalty: t('Risk penalty after a confirmed risk finding', '风控认定后的罚金'), risk_penalty_reversed: t('Risk penalty given back', '风控罚金已退回'),
   jam_prize: t('Official event prize', '官方活动奖金'), jam_prize_clawback: t('Event prize reversed', '活动奖金追回'), jam_prize_reinstate: t('Event prize reinstated', '活动奖金恢复'),
 });
 
@@ -695,7 +696,8 @@ const payoutStatus = (s: string) => ({
 const ledgerKind = (k: string) => ({
   sale: t('Sale', '销售'), skill_sale: t('Skill sale', '技能销售'), refund: t('Refund', '退款'), partial_refund: t('Partial refund', '部分退款'),
   dispute: t('Dispute', '争议'), dispute_won: t('Dispute won', '争议胜诉'), payout: t('Withdrawal', '提现'), payout_returned: t('Withdrawal returned', '提现退回'),
-  dispute_lost: t('Dispute lost', '争议败诉'), risk_penalty: t('Risk penalty (20% of held earnings)', '风控罚金（被暂扣收益的 20%）'),
+  dispute_lost: t('Dispute lost', '争议败诉'), risk_penalty: t('Risk penalty after a confirmed risk finding', '风控认定后的罚金'),
+  risk_penalty_reversed: t('Risk penalty given back', '风控罚金已退回'),
   adjustment: t('Adjustment', '调整'), jam_prize: t('Official event prize', '官方活动奖金'), jam_prize_clawback: t('Event prize reversed', '活动奖金追回'),
   jam_prize_reinstate: t('Event prize reinstated', '活动奖金恢复'),
 } as Record<string, string>)[k] || k;
@@ -778,6 +780,49 @@ function RiskNotice({ risk, onChanged }: { risk: any; onChanged: () => void }) {
       )}
     </>
   );
+}
+
+/** One confirmed risk finding's penalty (src/risk-penalty.ts): the part held during its 30-day appeal window, then
+ *  booked, or paid to the creator in full when the finding was withdrawn. */
+interface PenaltyEntry { finding: string; title: string | null; pct: number; held: number; booked: number; released: number; reversed: number; held_at: number; until: number | null; decided_at: number | null; appeal: { status: string; outcome: string | null; at: number } | null; can_appeal: boolean }
+
+/** The penalty parts held for their appeal window, with a way to appeal the finding (owner decision, sanchai 2026-12-21). */
+function PenaltyNotice({ penalties, onChanged }: { penalties: PenaltyEntry[]; onChanged: () => void }) {
+  const { busy, act } = useAct();
+  const [open, setOpen] = useState(''), [text, setText] = useState('');
+  const held = penalties.filter((p) => p.held > 0);
+  if (!held.length) return null;
+  const send = () => act('penalty-appeal', async () => { await api('/console/earnings/risk/appeal', { body: { statement: text, finding: open } }); setOpen(''); setText(''); onChanged(); }, t('Thanks. We received your appeal and will answer within 5 business days. Nothing is taken while it is open.', '谢谢。我们已收到你的申诉，会在 5 个工作日内答复。申诉处理期间不会扣除任何款项。'));
+  return (
+    <>
+      {held.map((p) => (
+        <Notice key={p.finding} tone="warn" title={t('{amount} held pending the appeal window, until {date}', '{amount} 在申诉期内暂扣，至 {date}', { amount: gbp(p.held), date: date(p.until || p.held_at) })}
+          actions={p.appeal?.status === 'open' ? <Badge tone="info">{t('Appeal sent on {date}', '已于 {date} 提交申诉', { date: date(p.appeal.at) })}</Badge>
+            : p.can_appeal ? <Button size="sm" onClick={() => setOpen(p.finding)}>{t('Appeal this decision', '对此决定提出申诉')}</Button> : null}>
+          {t('{title} was taken down after a confirmed risk finding. Its held earnings were released to you except a penalty part of {pct}%. If you appeal before the date above, nothing is taken while we review it; if the appeal succeeds, or we withdraw the finding, the held part is paid to you. Otherwise it is kept once.', '{title} 因确认的风控认定被下架。其被暂扣的收益已发放给你，仅 {pct}% 的罚金部分仍暂扣。若你在上述日期前申诉，审核期间不会扣除任何款项；申诉成功或我们撤销认定时，暂扣部分将全额支付给你。否则将扣除一次。', { title: p.title || t('Your game', '你的游戏'), pct: p.pct })}
+        </Notice>
+      ))}
+      {open && (
+        <Modal title={t('Appeal this decision', '对此决定提出申诉')} onClose={() => setOpen('')} footer={<><Button onClick={() => setOpen('')}>{t('Cancel', '取消')}</Button><Button variant="primary" disabled={busy === 'penalty-appeal' || text.trim().length < 10} onClick={send}>{t('Send', '发送')}</Button></>}>
+          <Field label={t('Why was the finding wrong?', '为什么这项认定是错误的？')}>
+            <Textarea rows={5} maxLength={4000} value={text} onChange={(e) => setText(e.target.value)} />
+          </Field>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+/** Earnings history rows for penalty parts: held (until the end of its window) or paid to the creator in full. A booked
+ *  penalty is a ledger line of its own (risk_penalty), and one given back too (risk_penalty_reversed). */
+function penaltyRows(penalties: PenaltyEntry[] = []) {
+  const rows: { at: number; what: string; until: number | null; amount: number }[] = [];
+  for (const p of penalties) {
+    const game = p.title ? ` · ${p.title}` : '';
+    if (p.held > 0) rows.push({ at: p.held_at, what: t('Risk penalty part held for the appeal window', '风控罚金部分（申诉期内暂扣）') + game, until: p.until, amount: p.held });
+    if (p.released > 0) rows.push({ at: p.decided_at || p.held_at, what: t('Risk penalty part paid to you: no penalty', '风控罚金部分已支付给你：不扣罚金') + game, until: null, amount: p.released });
+  }
+  return rows;
 }
 
 /** The payout name check on the creator's account (payments v7.5 §7.1), as they read it. */
@@ -1120,6 +1165,7 @@ function EarningsPanel({ data, onChanged }: { data: EarningsData; onChanged: () 
       </header>
       {data.safety && <SafetyCheck check={data.safety} onChanged={onChanged} />}
       {data.risk && <RiskNotice risk={data.risk} onChanged={onChanged} />}
+      {!!data.penalties?.length && <PenaltyNotice penalties={data.penalties} onChanged={onChanged} />}
       <div className="ap-panel">
         {!showBalances ? <Notice>{t('Selling is not open yet on this platform. You can still publish free games.', '本平台暂未开放销售。你仍然可以发布免费游戏。')}</Notice> : (
           <div className="hc-col" style={{ gap: 16 }}>
@@ -1222,6 +1268,7 @@ function EarningsPanel({ data, onChanged }: { data: EarningsData; onChanged: () 
               <Fold title={t('Earnings history', '收益明细')}>
                 <Table dense>
                   <thead><tr><th>{t('When', '时间')}</th><th>{t('What', '内容')}</th><th>{t('Available from', '可提现时间')}</th><th className="n">{t('Amount', '金额')}</th></tr></thead>
+                  {data.penalties?.length ? <tbody>{penaltyRows(data.penalties).map((r, i) => <tr key={'p' + i}><td className="hc-mute">{dateTime(r.at)}</td><td>{r.what}</td><td className="hc-mute">{r.until ? t('Held until {date}', '暂扣至 {date}', { date: date(r.until) }) : '—'}</td><td className="n hc-mute">{gbp(r.amount)}</td></tr>)}</tbody> : null}
                   <tbody>{data.ledger.map((l: any, i: number) => <tr key={i}><td className="hc-mute">{dateTime(l.created_at)}</td><td>{ledgerKind(l.kind)}{l.kind === 'sale' || l.kind === 'skill_sale' ? <span className="hc-mute"> · {String(l.note || '').replace(/^(Gift sale|Skill sale|Sale) of /, '')}</span> : l.kind === 'jam_prize' && l.note ? <span className="hc-mute"> · {l.note}</span> : null}</td><td className="hc-mute">{l.amount_cents > 0 ? date(l.available_at) : '—'}</td><td className="n" style={{ color: l.amount_cents < 0 ? 'var(--bad)' : undefined }}>{money(l.amount_cents, l.currency)}</td></tr>)}</tbody>
                 </Table>
               </Fold>
