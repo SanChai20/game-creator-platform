@@ -268,6 +268,7 @@ function RiskCase({ id, back }: { id: string; back: () => void }) {
 /** The decisions on the whole case (design §8.2, §8.6, §9): pause, a confirmed finding, reversing a game's sales, appeals. */
 function Decisions({ data, busy, noNote, run }: { data: any; busy: string; noNote: boolean; run: (key: string, body: Record<string, unknown>, ok: string) => void }) {
   const k = data.case || {}, games = (data.games || []) as any[], open = ((data.appeals || []) as any[]).filter((a) => a.status === 'open');
+  const findings = (data.findings || []) as any[];
   const [finding, setFinding] = useState('content_first'), [game, setGame] = useState(''), [rev, setRev] = useState(''), [typed, setTyped] = useState(''), [cat, setCat] = useState('');
   // a content finding is taken down by its violation category (src/takedown.ts); sexualised minors is always illegal content
   const needsCat = finding === 'content_first' || finding === 'content_concealed', cats = VIOLATION_CATEGORIES();
@@ -285,14 +286,37 @@ function Decisions({ data, busy, noNote, run }: { data: any; busy: string; noNot
       </header>
       {open.map((a) => (
         <div key={a.id} className="surface ap-panel hc-col" style={{ gap: 8 }}>
-          <div className="hc-row wrap" style={{ gap: 8 }}><Badge tone="info">{t('Request for a review', '复核申请')}</Badge><span className="hc-small hc-mute">{dateTime(a.created_at)}</span></div>
+          <div className="hc-row wrap" style={{ gap: 8 }}><Badge tone="info">{a.finding_ref ? t('Appeal of a confirmed finding', '对已确认认定的申诉') : t('Request for a review', '复核申请')}</Badge><span className="hc-small hc-mute">{dateTime(a.created_at)}</span>{a.finding_ref && <span className="hc-small hc-mute mono">{a.finding_ref}</span>}</div>
           <p style={{ whiteSpace: 'pre-wrap' }}>{a.statement}</p>
+          {a.finding_ref && <p className="hc-small hc-mute">{t('Overturned: the finding is withdrawn, no penalty is taken and its held part is paid. Upheld: the penalty is booked now.', '推翻：撤销该认定，不扣罚金，暂扣部分全额支付。维持：立即记入罚金。')}</p>}
           <div className="hc-row wrap" style={{ gap: 8 }}>
-            <Button size="sm" disabled={noNote || busy === 'ao' + a.id} onClick={() => run('ao' + a.id, { action: 'answer_appeal', appeal: a.id, outcome: 'overturned' }, t('Decision overturned. Signals cleared.', '已推翻原决定，信号已排除。'))}>{t('Overturn (clear the case)', '推翻（排除整个案件）')}</Button>
+            {a.finding_ref
+              ? <Button size="sm" disabled={noNote || busy === 'ao' + a.id} onClick={() => run('ao' + a.id, { action: 'answer_appeal', appeal: a.id, outcome: 'overturned' }, t('Finding withdrawn. No penalty is taken.', '已撤销认定，不扣罚金。'))}>{t('Overturn (withdraw the finding)', '推翻（撤销认定）')}</Button>
+              : <Button size="sm" disabled={noNote || busy === 'ao' + a.id} onClick={() => run('ao' + a.id, { action: 'answer_appeal', appeal: a.id, outcome: 'overturned' }, t('Decision overturned. Signals cleared.', '已推翻原决定，信号已排除。'))}>{t('Overturn (clear the case)', '推翻（排除整个案件）')}</Button>}
             <Button size="sm" variant="ghost" disabled={noNote || busy === 'au' + a.id} onClick={() => run('au' + a.id, { action: 'answer_appeal', appeal: a.id, outcome: 'upheld' }, t('Decision upheld.', '已维持原决定。'))}>{t('Uphold', '维持')}</Button>
           </div>
         </div>
       ))}
+      {findings.length > 0 && (
+        <div className="surface ap-panel hc-col" style={{ gap: 10 }}>
+          <b>{t('Confirmed findings', '已确认的认定')}</b>
+          <p className="hc-small hc-mute">{t('Withdraw a finding that was wrong: no penalty is taken for it, its held part is paid, a booked one is given back, and it no longer counts against the creator.', '撤销错误的认定：不因其扣罚金，暂扣部分全额支付，已扣的罚金退回，且不再对创作者产生不利影响。')}</p>
+          <Table dense>
+            <thead><tr><th>{t('When', '时间')}</th><th>{t('Finding', '认定类型')}</th><th>{t('Game', '游戏')}</th><th className="n">{t('Penalty rate', '罚金比例')}</th><th className="n">{t('Held', '暂扣')}</th><th className="n">{t('Booked', '已扣')}</th><th /></tr></thead>
+            <tbody>{findings.map((f) => (
+              <tr key={f.id}>
+                <td className="hc-small">{dateTime(f.at)}</td>
+                <td className="hc-small">{FINDINGS().find(([v]) => v === f.finding)?.[1] || f.finding}{f.withdrawn_at && <div><Badge tone="good">{t('Withdrawn', '已撤销')}</Badge></div>}</td>
+                <td className="hc-small">{f.game_title || '—'}</td>
+                <td className="n">{f.penalty_pct}%</td>
+                <td className="n">{gbp(Number(f.penalty_held) || 0)}{f.penalty_until && <div className="hc-small hc-mute">{t('until {date}', '至 {date}', { date: dateTime(f.penalty_until) })}</div>}</td>
+                <td className="n">{gbp(Number(f.penalty_booked) || 0)}</td>
+                <td className="n">{!f.withdrawn_at && <Button size="sm" variant="ghost" disabled={noNote || busy === 'wf' + f.id} onClick={() => run('wf' + f.id, { action: 'withdraw_finding', finding: f.id }, t('Finding withdrawn. No penalty is taken.', '已撤销认定，不扣罚金。'))}>{t('Withdraw (it was wrong)', '撤销（认定有误）')}</Button>}</td>
+              </tr>
+            ))}</tbody>
+          </Table>
+        </div>
+      )}
       <div className="surface ap-panel hc-col" style={{ gap: 10 }}>
         <b>{t('Confirm a finding', '确认违规认定')}</b>
         <p className="hc-small hc-mute">{t('Choose what was found. The consequence is fixed by the risk model design (section 8.6): removal, holds, pause, suspension or ban follow from the finding.', '选择认定的违规类型。处理后果由风控模型设计（第 8.6 节）固定：下架、暂扣、暂停、停用或永久封禁都由认定类型决定。')}</p>

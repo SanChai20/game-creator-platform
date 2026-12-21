@@ -333,7 +333,8 @@ test('exact freeze (owner decision 2026-12-13): a first finding holds £70 of a 
   // released: everything counts again, nothing counted twice (the sale is older than the takedown's refund window, so
   // it is released when the takedown's refunds are done, as with a direct takedown: review 2026-12-19 B4)
   assert.equal(await E.releaseTakedownHold(env, 'g1'), 1);
-  // less the risk penalty (sanchai 2026-12-21): 20% of the £70 held, never of the £100 already withdrawn
+  // less the risk penalty part (sanchai 2026-12-21): 20% of the £70 held, never of the £100 already withdrawn; it stays
+  // held for its 30-day appeal window (src/risk-penalty.ts)
   assert.equal((await P.balanceOf(env, 'u_maker')).available, 12000 - 1400);
 });
 
