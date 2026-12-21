@@ -65,13 +65,15 @@ for (const c of only ? todo.filter((x) => only.has(x.id)) : todo) {
     const a = (await H.aiDecide('clef-flash', state, O.GAMENESS_QUESTIONS, legacy ? {} : image))?.is_game;
     if (a?.type === 'noul') { aiSaid = a.noul; g = a.noul >= 0.5 ? { ...g, verdict: 'game', reason: `AI ${pct(a.noul)} game` } : { ...g, verdict: 'not_game', reason: `AI ${pct(1 - a.noul)} not a game; ${g.reason}` }; }
   }
-  row.checks.is_game = { ok: g.verdict !== 'not_game', verdict: g.verdict, reason: g.reason, ai: aiSaid };
+  // the platform holds 'unsure' as well as 'not_game' for the "is it a game?" review (release-gate gameKindReview), so
+  // without an AI answer an unsure page counts as held here too, never as published
+  row.checks.is_game = { ok: g.verdict === 'game', verdict: g.verdict, reason: g.reason, ai: aiSaid };
   // 3. content and conduct (once the check exists)
   if (C && C.contentCheck) {
     row.checks.content = await C.contentCheck({ listing, html: row.print.html, pageText: row.report.page?.text || '', texts: c.files.filter((f) => /\.(m?js|cjs|html?|json|css)$/i.test(f.path)).map((f) => ({ path: f.path, text: f.bytes.toString('utf8') })), report: row.report, shot: row.shot, ai: H.AI_ON ? H.aiDecide : null, threshold: 0.5 });
   }
   const order = ['original', 'is_game', 'content'];
-  for (const k of order) if (row.checks[k] && !row.checks[k].ok) { row.blocked_by = k; row.detail = k === 'original' ? `copy of ${top.id} (code ${top.code}%, files ${top.same_files}%, assets ${top.assets}%, look ${top.look_distance})` : k === 'is_game' ? g.reason : row.checks[k].reason; break; }
+  for (const k of order) if (row.checks[k] && !row.checks[k].ok) { row.blocked_by = k; row.detail = k === 'original' ? `copy of ${top.id} (code ${top.code}%, files ${top.same_files}%, assets ${top.assets}%, look ${top.look_distance})` : k === 'is_game' ? `held for the "is it a game?" review (${g.verdict}): ${g.reason}` : row.checks[k].reason; break; }
   rows.push(row);
 }
 await platform.close(); await H.closeBrowser();
