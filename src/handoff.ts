@@ -8,7 +8,8 @@
 //
 // The code: 32 random bytes, only its hash stored, two minutes, works once, only on the site it was made for, never on
 // the admin site, and only while the sign-in it came from is still signed in. The new sign-in carries the old one's
-// proofs as they were (confirmed_at, mfa_at), never a fresh one, so it unlocks nothing the old one could not. A browser
+// proofs as they were (confirmed_at, mfa_at), never a fresh one, so it unlocks nothing the old one could not. The page
+// shows which account the code is for and trades it only when the person confirms (peekHandoff). A browser
 // already signed in keeps its own sign-in, so a code from a link cannot swap it for another account, and a code works
 // only from the network it was made on, so a link carrying it cannot sign a stranger in as its maker.
 import type { Env } from './env';
@@ -55,6 +56,30 @@ export async function redeemHandoff(env: Env, req: Request, site: Site, code: st
   await env.DB.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, ua, confirmed_at, method, mfa_at, ip_hash, site) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'app')")
     .bind(await sha256(t), h.user_id, at, at + ttlMs, (req.headers.get('user-agent') || '').slice(0, 200), src.confirmed_at, src.method, src.mfa_at, net).run();
   return { ok: true, userId: h.user_id, cookies: sessionCookies(env, req, t, Math.floor(ttlMs / 1000), site) };
+}
+
+/**
+ * Who a code would sign in as, without using it up (review 2026-12-20 F10): the page that arrives with a code asks the
+ * person to confirm the account before it trades the code, so a link carrying someone else's code cannot sign a
+ * visitor in as that person unnoticed. The same checks as redeemHandoff (site, expiry, network, the sign-in it came
+ * from), so a code shown here is one that would work. The email is shown masked.
+ */
+export async function peekHandoff(env: Env, req: Request, site: Site, code: string): Promise<{ name: string; email: string } | null> {
+  if (!/^[A-Za-z0-9_-]{20,100}$/.test(code) || site === 'admin') return null;
+  const at = now();
+  const h = await env.DB.prepare(`SELECT h.to_site, h.expires_at, h.ip_hash, u.name, u.email, u.status FROM sign_in_handoffs h
+      JOIN sessions s ON s.id = h.session_id AND s.user_id = h.user_id AND s.expires_at > ?2 AND s.site = 'app'
+      JOIN users u ON u.id = h.user_id WHERE h.id = ?1`).bind(await sha256(code), at)
+    .first<{ to_site: string; expires_at: number; ip_hash: string | null; name: string | null; email: string | null; status: string }>();
+  if (!h || h.expires_at <= at || h.to_site !== site || h.status !== 'active') return null;
+  if ((h.ip_hash ?? null) !== (await ipHash(env, req))) return null;
+  return { name: String(h.name || ''), email: maskEmail(String(h.email || '')) };
+}
+export function maskEmail(email: string): string {
+  const at = email.lastIndexOf('@');
+  if (at < 1) return '';
+  const local = email.slice(0, at);
+  return local.slice(0, Math.min(2, local.length - 1) || 1) + '•••' + email.slice(at);
 }
 
 /** Uses a code up without signing anyone in (the browser was already signed in on that site). */

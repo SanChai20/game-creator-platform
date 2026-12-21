@@ -103,9 +103,17 @@ export async function beginTrial(env: Env, p: Project, s: Settings, userId: stri
     ).bind(p.id, userId, key).first<LaunchRow>();
     if (existing) {
       await settleOpenPlays(existing.play_id);
+      let pl = await env.DB.prepare('SELECT closed FROM plays WHERE id = ?').bind(existing.play_id).first<{ closed: number }>();
+      // the same launch again (a retry after a lost answer) of a session its page had closed: it was open all along by
+      // the clock, so it is charged up to now and opened again, since a closed trial session is refused everywhere
+      // (session-binding.js, review 2026-12-20 F1)
+      if (pl?.closed && existing.trial_until > t) {
+        await chargeTrialUse(env.DB, existing.play_id, p.id, t);
+        await env.DB.prepare('UPDATE plays SET closed = 0 WHERE id = ?').bind(existing.play_id).run();
+        pl = { closed: 0 };
+      }
       const st = (await trialState(env, p, s, userId))!;
       const left = Math.max(0, Math.ceil((existing.trial_until - t) / 1000));
-      const pl = await env.DB.prepare('SELECT closed FROM plays WHERE id = ?').bind(existing.play_id).first<{ closed: number }>();
       if (left <= 0 || (pl?.closed && st.over)) throw new AppError(402, `Your ${st.minutes}-minute free trial is used up. Buy the game to keep playing.`, 'trial_over');
       return { ...st, remaining_seconds: left, over: false, play_id: existing.play_id, started_at: existing.started_at, trial_until: existing.trial_until, resumed: true };
     }
@@ -189,4 +197,18 @@ export function trialOpenStmts(db: D1Database, play: { id: string; project_id: s
       .bind(extra, t, play.project_id, play.user_id, play.id, play.trial_seconds)] : []),
     db.prepare('UPDATE plays SET trial_seconds = ?1 WHERE id = ?2 AND trial_seconds = ?3').bind(open, play.id, play.trial_seconds),
   ];
+}
+
+/**
+ * Charges a free-trial session for being used after it was closed (review 2026-12-20 F1): a call, a room or a match still
+ * running on it proves the game was open until `t`, so it is charged up to then (never past its own end). Nothing for a
+ * session that is not a trial of this game; guarded like trialOpenStmts, so two at once charge the time once.
+ */
+export async function chargeTrialUse(db: D1Database, playId: string, projectId: string, t: number, fallbackUntil?: number): Promise<void> {
+  const play = await db.prepare('SELECT id, project_id, user_id, started_at, trial_seconds, trial_until FROM plays WHERE id = ? AND project_id = ? AND trial = 1')
+    .bind(playId, projectId).first<{ id: string; project_id: string; user_id: string; started_at: number; trial_seconds: number; trial_until: number | null }>();
+  const until = play?.trial_until ?? fallbackUntil;
+  if (!play || until == null) return;
+  const stmts = trialOpenStmts(db, play, t, until);
+  if (stmts.length) await db.batch(stmts);
 }

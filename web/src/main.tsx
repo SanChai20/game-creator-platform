@@ -34,7 +34,8 @@ import { startPadNav } from './gamepad';
 import { ConfirmHost } from './confirm';
 import { AskHost } from './ask';
 import { currentSite, isDefaultTagline, setRuntimeSites, siteUrl, type Site } from './site';
-import { installHandoffLinks, redeemArrivedHandoff } from './handoff';
+import { installHandoffLinks, peekArrivedHandoff, type HandoffAccount } from './handoff';
+import { HandoffPrompt } from './handoff-prompt';
 import { needsSignIn, type GateSite } from './sign-in-gate';
 
 // Mark images once loaded/errored so cover fades work cleanly.
@@ -114,9 +115,10 @@ const Account = lazyNamed(() => import('./pages/Account'), 'Account');
 const Support = lazyNamed(() => import('./pages/Support'), 'Support');
 const Legal = lazyNamed(() => import('./pages/Legal'), 'Legal');
 
-// The settings and the session. Arrived from the other site with its sign-in: take it on first, so /me already sees it
-// (web/src/handoff.ts). The settings do not depend on the session, so they are asked for at the same time.
-const loadSession = () => Promise.all([api<Config>('/config'), redeemArrivedHandoff().then(() => api<{ user: Me | null }>('/me'))]);
+// The settings and the session, asked for at the same time. Arrived from the other site with a sign-in code: which
+// account it is for, so the page can ask before signing in as it (web/src/handoff.ts, review 2026-12-20 F10).
+const loadSession = () => Promise.all([api<Config>('/config'), api<{ user: Me | null }>('/me'), peekArrivedHandoff()]);
+let handoffAnswered = false;
 // The first load starts as this module runs, not after the first render; the app's first refresh takes it.
 let firstSession: ReturnType<typeof loadSession> | null = loadSession();
 firstSession.catch(() => {});
@@ -1170,10 +1172,12 @@ function App() {
   }, [site, isWorkbench, bare]);
 
   const [state, setState] = useState<{ user: Me | null; config: Config } | null>(null), [failed, setFailed] = useState(false);
+  const [handoff, setHandoff] = useState<HandoffAccount | null>(null);
   const [toastMsg, setToast] = useState<{ msg: string; bad: boolean } | null>(null), timer = useRef(0);
   const refresh = useCallback(async () => {
     const early = firstSession; firstSession = null;
-    const [cfg, me] = await (early || loadSession());
+    const [cfg, me, arrivedAs] = await (early || loadSession());
+    setHandoff(!me.user && arrivedAs && !handoffAnswered ? arrivedAs : null);
     setRuntimeSites(cfg.site, cfg.sites);
     setTrialRules(cfg.settings);
     // set before the state, so a navigation right after sign-in or sign-out already sees the new session
@@ -1245,6 +1249,7 @@ function App() {
   return (
     <AppCtx.Provider value={{ ...state, refresh, toast }}>
       {wrapWithShell(routes, state.user, brand, logout)}
+      {handoff && !state.user && <HandoffPrompt account={handoff} onDone={(signedIn) => { handoffAnswered = true; setHandoff(null); if (signedIn) { announceAuth(); void refresh(); } }} />}
       {site === 'play' && <GuestProgressPrompt user={state.user} toast={toast} />}
       {state.user && <ConfirmHost />}
       <AskHost />

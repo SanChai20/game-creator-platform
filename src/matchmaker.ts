@@ -7,6 +7,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 // @ts-ignore plain JS module
 import { bindingProblem } from './session-binding.js';
+import { chargeTrialUse } from './trials';
 // @ts-ignore plain JS module
 import { seatStmts } from './match-seats.js';
 // @ts-ignore plain JS module
@@ -96,7 +97,12 @@ export class Matchmaker extends DurableObject<Env> {
       for (const { ws, s } of this.seats()) {
         let reason: string | null = null;
         if (s.tr && s.px && now / 1000 > s.px) reason = 'The free trial is over.';
-        else { const p = await bindingProblem(this.env.DB, { g: s.g, e: s.e, u: s.u, k: s.k, s: s.s, tr: s.tr ? 1 : 0 }, now).catch(() => null); if (p) reason = p.message; }
+        else {
+          const p = await bindingProblem(this.env.DB, { g: s.g, e: s.e, u: s.u, k: s.k, s: s.s, tr: s.tr ? 1 : 0 }, now).catch(() => null);
+          // a closed free-trial session still waiting was in use until now (review 2026-12-20 F1)
+          if (p?.reason === 'trial_closed') await chargeTrialUse(this.env.DB, s.s, s.g, now).catch(() => null);
+          if (p) reason = p.message;
+        }
         if (reason) { ws.serializeAttachment(null); this.send(ws, { t: 'error', code: 'session_ended', message: reason }); try { ws.close(4001, 'Session ended'); } catch { /* closed */ } }
       }
     }

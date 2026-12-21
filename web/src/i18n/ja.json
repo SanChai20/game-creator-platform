@@ -7680,5 +7680,8 @@
   "Sign in to watch other players": "他のプレイヤーを観戦するにはサインインしてください",
   "Failed checks that a review cannot override": "レビューでは覆せない失敗したチェック",
   "Sign in to report this game": "このゲームを報告するにはサインインしてください",
-  "{plugin} hides {sections}.": "{plugin} が{sections}を非表示にしています。"
+  "{plugin} hides {sections}.": "{plugin} が{sections}を非表示にしています。",
+  "Continue as {name}?": "{name} として続けますか？",
+  "You came here from a link that signs in as {name} ({email}). Continue only if this is your account.": "このリンクは {name}（{email}）としてサインインします。自分のアカウントの場合だけ続けてください。",
+  "Not my account": "自分のアカウントではない"
 }

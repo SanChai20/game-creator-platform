@@ -10,6 +10,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 // @ts-ignore plain JS module
 import { bindingProblem } from './session-binding.js';
+import { chargeTrialUse } from './trials';
 import { RateBudget, decodeClientFrame, encodeRelayFrame } from './room-wire';
 import { hmacHex, safeEqual } from './util';
 
@@ -133,6 +134,8 @@ export class GameRoom extends DurableObject<Env> {
       if (p.tr && p.x && t / 1000 > p.x) reason = 'The free trial is over.';
       else {
         const problem = await bindingProblem(this.env.DB, { g: p.g, e: p.e, u: p.uid, k: p.k || 'player', s: p.s, tr: p.tr ? 1 : 0 }, t).catch(() => null);
+        // a closed free-trial session still in the room was played until now (review 2026-12-20 F1)
+        if (problem?.reason === 'trial_closed') await chargeTrialUse(this.env.DB, p.s, p.g, t).catch(() => null);
         if (problem) reason = problem.message;
       }
       if (reason) { this.send(ws, { t: 'error', code: 'session_ended', message: reason }); try { ws.close(4001, 'Session ended'); } catch { /* closing */ } await this.left(ws); }

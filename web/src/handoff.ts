@@ -1,6 +1,7 @@
 // Carrying the sign-in between the play site and the creator site (src/handoff.ts has the server side and the reasons).
 // A click on a link to the other site, while signed in, first gets a one-time code and opens the link with it in the
-// address fragment; the page that opens trades it for its own sign-in before it asks who is signed in.
+// address fragment; the page that opens shows which account it is and trades it for its own sign-in once the person
+// confirms.
 import { api } from './lib';
 import { currentSite, siteOrigins } from './site';
 
@@ -16,11 +17,24 @@ const arrived: string | null = (() => {
   return m[1];
 })();
 
-let redeemed: Promise<void> | null = null;
-/** Trades the code this page arrived with (if any) for a sign-in here. Safe to call more than once. */
-export function redeemArrivedHandoff(): Promise<void> {
+export type HandoffAccount = { name: string; email: string };
+let peeked: Promise<HandoffAccount | null> | null = null;
+/** Which account the code this page arrived with (if any) would sign in as. A page already signed in uses the code up
+ *  and keeps its own sign-in. Nothing is signed in until the person confirms (review 2026-12-20 F10): a link carrying
+ *  someone else's code must not sign a visitor in as them unnoticed. Safe to call more than once. */
+export function peekArrivedHandoff(): Promise<HandoffAccount | null> {
+  if (!arrived) return Promise.resolve(null);
+  return (peeked ||= api<{ account: HandoffAccount | null }>('/auth/handoff/peek', { body: { code: arrived } }).then((r) => r.account || null, () => null));
+}
+/** The person confirmed the account: trades the code for a sign-in here. */
+export function acceptArrivedHandoff(): Promise<void> {
   if (!arrived) return Promise.resolve();
-  return (redeemed ||= api('/auth/handoff/redeem', { body: { code: arrived } }).then(() => {}, () => {}));
+  return api('/auth/handoff/redeem', { body: { code: arrived } }).then(() => {}, () => {});
+}
+/** "Not me": uses the code up without signing in. */
+export function declineArrivedHandoff(): Promise<void> {
+  if (!arrived) return Promise.resolve();
+  return api('/auth/handoff/redeem', { body: { code: arrived, decline: true } }).then(() => {}, () => {});
 }
 
 /** The other site a link goes to, when it is play <-> creator on a split deployment. Never the admin site. */

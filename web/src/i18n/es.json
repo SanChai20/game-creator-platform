@@ -7679,5 +7679,8 @@
   "Sign in to watch other players": "Inicia sesión para ver jugar a otros jugadores",
   "Failed checks that a review cannot override": "Comprobaciones fallidas que una revisión no puede anular",
   "Sign in to report this game": "Inicia sesión para denunciar este juego",
-  "{plugin} hides {sections}.": "{plugin} oculta {sections}."
+  "{plugin} hides {sections}.": "{plugin} oculta {sections}.",
+  "Continue as {name}?": "¿Continuar como {name}?",
+  "You came here from a link that signs in as {name} ({email}). Continue only if this is your account.": "Llegaste aquí desde un enlace que inicia sesión como {name} ({email}). Continúa solo si es tu cuenta.",
+  "Not my account": "No es mi cuenta"
 }
