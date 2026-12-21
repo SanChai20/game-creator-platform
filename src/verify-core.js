@@ -723,8 +723,8 @@ export async function verifyPage(page, url, opts = {}) {
         const sc0 = await scroll(), held = [];
         const round = async (k) => {
           const a = await grab(); await sleep(600); const b = await grab();
-          if (k === 'press') { const [px, py] = at(0.5, 0.55); await page.mouse.move(px, py); await page.mouse.down(); await sleep(600); await page.mouse.up(); }
-          else { await page.keyboard.down(k); await sleep(600); await page.keyboard.up(k); }
+          if (k === 'press') { const [px, py] = at(0.5, 0.55); await page.mouse.move(px, py); await page.mouse.down(); await sleep(900); await page.mouse.up(); }
+          else { await page.keyboard.down(k); await sleep(900); await page.keyboard.up(k); }
           await sleep(120); const e = await grab();
           // a page that scrolled moved by the browser, not by the game
           if (await scroll() !== sc0) { await page.evaluate(() => scrollTo(0, 0)).catch(() => {}); return null; }
@@ -735,15 +735,18 @@ export async function verifyPage(page, url, opts = {}) {
           const r = await round(k); if (r) held.push(r);
         }
         const need = (nv) => Math.max(6, (held.length >= 4 ? nv.idle2 : nv.idle) * 3 + 3);
-        const nv = noveltyCells(held, { cell: 16 });
+        const nv = noveltyCells(held, { cell: 12 });
         const ranked = held.map((r, i) => ({ k: r.k, v: nv.inputs[i] || 0 })).filter((x) => x.v >= need(nv)).sort((x, y) => y.v - x.v);
         probes.keys = { idle: nv.idle, idle2: nv.idle2, best: ranked[0] ? ranked[0].v : Math.max(0, ...nv.inputs), key: ranked[0] ? ranked[0].k : '', confirmed: 0 };
         // once more for the keys that stood out, after a new quiet moment: a reaction repeats, a coincidence (a level that
         // ended by itself just then) does not
-        for (const x of ranked.slice(0, 3)) {
+        // the keys that stood out, then the next most telling ones (a hero that walked left into a wall walks right again)
+        const others = held.map((r, i) => ({ k: r.k, v: nv.inputs[i] || 0 })).filter((x) => x.v < need(nv) && x.v * 2 >= need(nv)).sort((x, y) => y.v - x.v);
+        if (!ranked.length) others.length = 0;
+        for (const x of [...ranked, ...others].slice(0, 3)) {
           if (navigated || where() !== home) break;
           const r = await round(x.k); if (!r) continue;
-          const again = noveltyCells([...held, r], { cell: 16 });
+          const again = noveltyCells([...held, r], { cell: 12 });
           if (again.inputs[again.inputs.length - 1] >= need(again)) { probes.key = x.k === 'press' ? 'a held press in the play area' : x.k; probes.keys = { ...probes.keys, key: x.k, confirmed: again.inputs[again.inputs.length - 1] }; break; }
           held.push(r);
         }
