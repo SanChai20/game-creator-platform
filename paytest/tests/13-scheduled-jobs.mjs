@@ -47,8 +47,8 @@ const split = (base, bps) => { const platform = Math.min(base, Math.floor((base 
 // ======================================================================================================================
 let S = 'Cron lines';
 const m = await cron('* * * * *');
-check(S, 'CR1 the every-minute line runs playing, pipeline reconcile and retire old workbench and no money, AI/risk, or daily job (the handler uses disjoint lanes)',
-  ['playing', 'pipeline reconcile', 'retire old workbench'].every((j) => names(m).includes(j)) && !MONEY_JOBS.concat(AI_RISK_JOBS, DAILY_PAYMENT_JOBS).some((j) => names(m).includes(j)), names(m));
+check(S, 'CR1 the every-minute line runs playing and pipeline reconcile and no money, AI/risk, or daily job (the handler uses disjoint lanes)',
+  ['playing', 'pipeline reconcile'].every((j) => names(m).includes(j)) && !MONEY_JOBS.concat(AI_RISK_JOBS, DAILY_PAYMENT_JOBS).some((j) => names(m).includes(j)), names(m));
 const ten = await cron('*/10 * * * *');
 check(S, `CR2 the ten-minute money line (Lane A) runs every money job: ${MONEY_JOBS.join(', ')}; none of Lane B or the daily ones`,
   MONEY_JOBS.every((j) => names(ten).includes(j)) && !AI_RISK_JOBS.concat(DAILY_PAYMENT_JOBS).some((j) => names(ten).includes(j)), { ran: names(ten) });

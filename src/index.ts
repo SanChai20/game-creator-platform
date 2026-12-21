@@ -57,7 +57,6 @@ import { handleV1Error, v1EnvelopeMiddleware } from './routes/api/shared';
 import { toErrorEnvelope } from './contracts/errors';
 import { DEVICE_GRANT, deviceApi, deviceOAuth, type TokenExchange } from './routes/device';
 import { noruloApi, noruloToken } from './norulo';
-import { retireOldWorkbench } from './workbench-retire';
 import { rt } from './routes/rt';
 import { social } from './routes/social';
 import { follows } from './routes/follows';
@@ -1104,7 +1103,6 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       // * * * * * — fast 1-minute lane (sequential/lightweight)
       await job('playing', () => refreshCatalog(env, false));
       await job('pipeline reconcile', () => reconcilePipelineJobs(env, env.PUBLIC_ORIGIN || 'https://hearthcade.com'));
-      await job('retire old workbench', () => retireOldWorkbench(env));   // until its tables are empty (src/workbench-retire.ts)
       await job('jam translations', () => jamTranslateDue(env.DB, (system: string, data: string, check: (text: string) => unknown) => writeChecked(env, 'event_translate', system, data, check)));
       break;
     }
