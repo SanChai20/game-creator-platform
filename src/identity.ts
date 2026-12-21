@@ -167,7 +167,8 @@ export async function applyDecision(env: Env, d: any): Promise<{ status: CheckSt
     console.error(JSON.stringify({ event: 'identity_vendor_mismatch', session: sid }));
     return { status: 'unknown', changed: false };
   }
-  const t = now(), env_ = d.environment === 'sandbox' ? 'sandbox' : d.environment === 'live' ? 'live' : null;
+  const envRaw = String(d.environment ?? '').trim().toLowerCase();
+  const t = now(), env_ = envRaw === 'sandbox' ? 'sandbox' : envRaw === 'live' ? 'live' : null;
   let status = mapStatus(d.status), reason: string | null = null;
   const iv = Array.isArray(d.id_verifications) ? d.id_verifications.find((x: any) => x && (x.document_number || x.personal_number)) || d.id_verifications[0] : null;
   // a sandbox session finished by simulation carries no document: it gets a per-session reference, never a live one
@@ -226,8 +227,10 @@ export async function applyDecision(env: Env, d: any): Promise<{ status: CheckSt
 
   if (status === 'approved') {
     // a sandbox result never passes identity on a deployment that pays real money (review 2026-12-19 A5): only a
-    // misconfigured identity provider can send one there, and it goes to an admin instead
+    // misconfigured identity provider can send one there, and it goes to an admin instead. A result that does not say
+    // it is live (no environment, or one not recognised) may be a sandbox one and goes to an admin the same way.
     reason = env_ === 'sandbox' && !testMoneyOnly(env) ? 'a sandbox identity result on a deployment that pays real money'
+      : env_ !== 'live' && !testMoneyOnly(env) ? 'an identity result that does not say it is live, on a deployment that pays real money'
       : !prof ? 'no payout details'
       : payeeKey(prof) !== row.payee ? 'the payee changed after the check started'
       : banned ? 'this identity is on the ban list'

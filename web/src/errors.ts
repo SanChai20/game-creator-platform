@@ -821,6 +821,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "jam_prizes.fallback_rules_required": (p) => t("Accept the Official Rules to switch this award.", "请接受官方规则后再切换此奖项。", p),
   "jam_prizes.award_no_longer_claimable": (p) => t("This award can no longer be claimed.", "此奖项已无法领取。", p),
   "jam_prizes.fallback_under_review": (p) => t("This award cannot be switched while your account is under review.", "你的账户在审核期间，无法切换此奖项。", p),
+  "jam_prizes.results_not_final": (p) => t("This event's results are not final yet. You can claim your award once they are.", "本次活动的结果尚未最终确定。结果确定后即可领取奖项。", p),
   "jam_prizes.fallback_needs_profile": (p) => t("Add your payout details first, so we know which country you live in.", "请先填写收款资料，以便我们确认你所在的国家或地区。", p),
   "jams.cancel_awards_stand": (p) => t("Its results are frozen and its awards stand. Revoke the awards before cancelling it.", "该活动结果已冻结，奖项仍有效。请先撤销奖项再取消活动。", p),
   "admin.jam_unknown_criterion": (p) => t("Unknown criterion for this event: {c}.", "此活动没有这项评分标准：{c}。", p),

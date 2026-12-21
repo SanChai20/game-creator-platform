@@ -490,3 +490,26 @@ test('decideCheck approve: a decline that lands between the read and the batch l
   assert.equal(after.tier2_ref, before.tier2_ref);
   assert.equal(env.DB.sql.prepare('SELECT status FROM identity_checks WHERE session_id = ?').get(c.session_id).status, 'declined');
 });
+
+test('a decision with no environment goes to review on a deployment that pays real money, and still passes on a test-money one (#678 item 4)', async () => {
+  const I = await import('../src/identity.ts');
+  const P = await import('../src/payouts.ts');
+  const run = async (live, environment) => {
+    const env = { ...world(), ...(live ? { WISE_API_BASE: 'https://api.wise.com', STRIPE_SECRET_KEY: 'sk_live_x' } : { WISE_API_BASE: 'https://api.sandbox.transferwise.tech', STRIPE_SECRET_KEY: 'sk_test_x' }), IDENTITY_REF_KEY: 'k'.repeat(32), DIDIT_API_KEY: 'x', DIDIT_WORKFLOW_ID: 'w' };
+    await P.setProfile(env, 'u_a', { legal_name: 'Alice Example', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true });
+    env.DB.sql.exec("INSERT INTO identity_checks (session_id, user_id, status, url, payee, created_at, updated_at) VALUES ('s1', 'u_a', 'started', 'https://x', 'GB|Alice Example', 1, 1)");
+    const d = { session_id: 's1', vendor_data: 'u_a', status: 'Approved', id_verifications: [{ document_number: 'P1234567', issuing_state: 'GBR', full_name: 'Alice Example', document_type: 'Passport' }] };
+    if (environment !== undefined) d.environment = environment;
+    const r = await I.applyDecision(env, d);
+    const c = env.DB.sql.prepare("SELECT reason FROM identity_checks WHERE session_id = 's1'").get();
+    return { status: r.status, reason: c.reason, tier2: env.DB.sql.prepare("SELECT tier2_status FROM payout_profiles WHERE user_id = 'u_a'").get().tier2_status };
+  };
+  for (const missing of [undefined, null, '']) {
+    const live = await run(true, missing);
+    assert.equal(live.status, 'review', `environment ${JSON.stringify(missing)}`);
+    assert.match(live.reason, /does not say it is live/);
+    assert.notEqual(live.tier2, 'approved');
+  }
+  assert.equal((await run(true, 'live')).status, 'approved', 'a live result still passes');
+  assert.equal((await run(false, undefined)).status, 'approved', 'a test-money deployment is unchanged');
+});

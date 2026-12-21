@@ -204,3 +204,38 @@ test('a final settlement pays sales earnings and contest prize money, one withdr
   // nothing left: the settlement closes
   assert.equal((await F.settlementRounds(env, SP)).done, 1);
 });
+
+test('with contest prize payments off, the prize part waits: the sales part pays and no weekly link is sent for the prize (regression 34570a7a)', async () => {
+  const env = world(), wise = mockWise(true);
+  env.DB.sql.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('jam_cash_prizes_enabled', 'false', 0)").run();
+  const SP = { ...S, jam_cash_prizes_enabled: false };
+  await getSettings(env, true);
+  await creator(env, wise);
+  const s1 = await sell(env, 120);
+  const prize = 25000, old = Date.now() - 60 * DAY;
+  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'jam_prize', ?, 'aw_prize', 'Official event prize', ?, ?, 'gbp', 'jam_prize:aw_prize')").run(prize, old + DAY, old);
+  const from = devOutbox.length;
+  const row = await F.startSettlement(env, 'u_admin', 'u_maker', 'Agreement ended');
+  const a = await F.allocation(env, SP, 'u_maker');
+  assert.deepEqual({ now: a.payable_now, parts: { ...a.payable_parts }, waiting: a.prize_waiting }, { now: s1.amount_cents, parts: { royalty: s1.amount_cents, prize: 0 }, waiting: prize });
+  // the sales earnings still pay
+  const q1 = await F.linkQuote(env, linkOf(from).token, wise);
+  assert.equal(env.DB.sql.prepare('SELECT payout_kind FROM payouts WHERE id = ?').get(q1.id).payout_kind, 'royalty');
+  assert.equal((await F.linkAuthorize(env, linkOf(from).token, q1.id, wise)).authorized, true);
+  env.DB.sql.prepare("UPDATE payouts SET status = 'sent' WHERE id = ?").run(q1.id);
+  // no link for the prize part, neither right after the first payment nor in the weeks after; the settlement stays open
+  const mid = devOutbox.length;
+  assert.equal((await F.settlementRounds(env, SP)).links, 0);
+  env.DB.sql.exec('UPDATE final_settlements SET link_sent_at = 1');
+  for (let i = 0; i < 3; i++) assert.equal((await F.settlementRounds(env, SP, Date.now() + i * 7 * DAY)).links, 0);
+  assert.equal(devOutbox.length, mid, 'no email');
+  assert.equal(env.DB.sql.prepare('SELECT status FROM final_settlements WHERE id = ?').get(row.id).status, 'open');
+  // once contest prize payments open, the prize part gets its link and pays
+  env.DB.sql.prepare("UPDATE settings SET value = 'true' WHERE key = 'jam_cash_prizes_enabled'").run();
+  await getSettings(env, true);
+  const on = { ...S, jam_cash_prizes_enabled: true };
+  const later = devOutbox.length;
+  assert.equal((await F.settlementRounds(env, on)).links, 1);
+  const q2 = await F.linkQuote(env, linkOf(later).token, wise);
+  assert.deepEqual({ ...env.DB.sql.prepare('SELECT payout_kind, amount_pence FROM payouts WHERE id = ?').get(q2.id) }, { payout_kind: 'prize', amount_pence: prize });
+});

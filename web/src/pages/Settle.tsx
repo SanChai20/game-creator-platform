@@ -56,6 +56,7 @@ export function Settle({ token }: { token: string }) {
         <Stat label={t('On hold', '暂扣中')} value={gbp(a.totals.held)} />
       </div>
       {a.hold && <Notice tone="warn">{reasonText(a.hold)}</Notice>}
+      {!a.hold && a.prize_waiting > 0 && <Notice tone="info">{t('Your contest prize of {amount} is paid once contest prize payments open. We email you a link then.', '你的比赛奖金 {amount} 会在比赛奖金付款开放后支付。届时我们会发邮件给你链接。', { amount: gbp(a.prize_waiting) })}</Notice>}
       {q ? (
         <section className="surface stack pad">
           <KeyValue items={[

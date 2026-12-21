@@ -21,6 +21,13 @@ first copy exists, the 10-minute cron tries once an hour. A download with fewer 
 taken for a broken one and the stored copy is kept. After 3 days without a successful refresh the admins get one mail a
 day; the stored copy keeps being used.
 
+List age never pauses withdrawals (owner's decision, sanchai, 2026-12-21). The platform keeps the list current itself
+(the cron above). Once the stored copy is more than 7 days old (`MAX_LIST_AGE_DAYS`) the admins are emailed "Sanctions
+list refresh is overdue", at most once a day while it stays overdue, and creators keep being screened against the stored
+copy. The hold added on 2026-12-19 (every live withdrawal waiting with `sanctions_list_unavailable` once the list was 14
+days old, `HARD_LIST_AGE_DAYS`) was removed. Holds stay per person: an open or confirmed match, or (on the read-only
+settlement page) a profile not yet screened while the list is overdue.
+
 ## When a creator is screened
 
 When they link a payout account, before a withdrawal is requested, before its transfer is created, before it is funded,
