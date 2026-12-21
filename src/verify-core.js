@@ -749,7 +749,8 @@ export async function verifyPage(page, url, opts = {}) {
         }
       }
     } catch (e) { report.warnings.push('Control probe error: ' + String(e && e.message || e).slice(0, 200)); }
-    const tBot = Date.now();
+    // the probes are input too: they count toward the bot-play time, so a verification takes no longer than before
+    const tBot = t0;
     // (b) then plain bot play for the rest of the time, checking every few seconds that it is still running
     let last = null;
     try {
