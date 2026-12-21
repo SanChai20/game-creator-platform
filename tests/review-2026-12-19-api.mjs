@@ -107,6 +107,36 @@ test('D1: the play-session ticket route keeps the same checks (stranger, empty r
   assert.equal(other.status, 403);
 });
 
+test('F7 (re-review 2026-12-21): both room routes find the sharing friend among 26 playing friends, and refuse another room', async () => {
+  const sharing = {};
+  const env = makeEnv({
+    SOCIAL: { idFromName: (id) => id, get: (id) => ({ watchInfo: async () => sharing[id] || null }) },
+    ROOMS: { idFromName: (k) => k, get: () => ({ fetch: async () => new Response('room joined', { status: 200 }) }) },
+  });
+  seedUser(env, 'u_owner'); seedUser(env, 'u_viewer'); seedProject(env, 'glive001', 'u_owner');
+  const now = Date.now();
+  env.DB.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES ('sid1','glive001',1,'live','u_viewer','player',?,?)").run(now, now);
+  for (let i = 0; i < 26; i++) {
+    const id = 'u_f' + String(i).padStart(2, '0');
+    seedUser(env, id);
+    env.DB.sql.prepare("INSERT INTO friendships (user_id, friend_id, created_at) VALUES ('u_viewer', ?, 1), (?, 'u_viewer', 1)").run(id, id);
+    env.DB.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES (?, 'glive001', 1, 'live', ?, 'player', ?, ?)").run('ps_' + id, id, now, now);
+    sharing[id] = { game: { id: 'glive001', slug: 'glive001', title: 'G1' }, room: 'other-room' };
+  }
+  sharing.u_f25 = { game: { id: 'glive001', slug: 'glive001', title: 'G1' }, room: 'match-9' };
+  env.DB.sql.prepare("INSERT INTO room_presence (project_id, env, room, players, updated_at) VALUES ('glive001','live','match-9',2,?), ('glive001','live','match-8',2,?)").run(now, now);
+  const cookie = await login(env, 'u_viewer');
+  const web = (room) => call(env, 'POST', '/api/games/glive001/watch-ticket', { cookie, body: { room } });
+  const t = await playTok(env, 'u_viewer', 'sid1');
+  const sdk = (room) => call(env, 'POST', '/api/rt/watch-ticket', { raw: JSON.stringify({ t, room }), headers: { 'content-type': 'text/plain' } });
+  const w = await web('match-9');
+  assert.equal(w.status, 200, w.text);
+  const r = await sdk('match-9');
+  assert.equal(r.status, 200, r.text);
+  assert.equal((await web('match-8')).status, 403, 'a room no friend shares');
+  assert.equal((await sdk('match-8')).status, 403, 'a room no friend shares');
+});
+
 function loadSdk(search, fetchImpl) {
   let now = 0; const noop = () => {};
   const sockets = [], timeouts = []; let ids = 1;
