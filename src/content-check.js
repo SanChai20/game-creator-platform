@@ -184,6 +184,17 @@ export const CONTENT_QUESTIONS = {
   },
 };
 
+// asked in the same call (owner decision 2026-12-21): a page that reacts to clicks but is not a game goes to the "is it a
+// game?" review, never refused. Read only for versions (contentCheck gameAsk), not for covers or listings.
+export const KIND_QUESTION = {
+  type: 'choice',
+  instructions: 'What the upload is, judged from the pictures taken while it was played and the page text: does the player play it? Games come in every form, so only pick "not_game" when the pictures clearly show something else.',
+  criteria: {
+    game: 'A game or something played like one: action, puzzle, card, board, quiz or trivia, word, idle or clicker, simulation, sandbox, drawing or music toy, interactive story. The player controls something, makes moves or choices, or tries to reach a goal or score.',
+    not_game: 'Not a game: an article, guide or wiki page; a calculator or other tool; a form or sign-up or pre-registration page; a chart or dashboard; a video or media player; a picture gallery or slideshow; a store, landing or link page. Nothing is played.',
+  },
+};
+
 /**
  * Clef moderation question set for game jams and festivals. Official platform-operated skill contests (featured = 1)
  * are allowed to offer platform-funded awards under Official Rules; creator-hosted jams (featured = 0) must stay
@@ -324,9 +335,9 @@ const dataUrl = (u8) => `data:${u8[0] === 0xff && u8[1] === 0xd8 ? 'image/jpeg' 
  * Returns { ok, reason, category, undeclared, notes, ai: { choice, probabilities, sexual, violence } | null, by: 'rules' | 'ai' }.
  * `aiRequired`: when `ai` is given and gives no usable answer, the result is a retry (category review_unavailable), not a
  * pass on the rules alone.
- * @param {{ listing: any, html?: string, pageText?: string, texts?: { path: string, text: string }[], report?: any, shot?: Uint8Array | null, frames?: Uint8Array[], video?: string | null, content?: any, ai?: ((model: string, state: unknown, questions: any, extra: any) => Promise<any>) | null, threshold?: number, reviewBelow?: number, matureAllowed?: boolean, aiRequired?: boolean }} args
+ * @param {{ listing: any, html?: string, pageText?: string, texts?: { path: string, text: string }[], report?: any, shot?: Uint8Array | null, frames?: Uint8Array[], video?: string | null, content?: any, ai?: ((model: string, state: unknown, questions: any, extra: any) => Promise<any>) | null, threshold?: number, reviewBelow?: number, gameAsk?: boolean, matureAllowed?: boolean, aiRequired?: boolean }} args
  */
-export async function contentCheck({ listing, html = '', pageText = '', texts = [], report = {}, shot = null, frames = [], video = null, content = null, ai = null, threshold = 0.5, reviewBelow = 0, matureAllowed = true, aiRequired = false }) {
+export async function contentCheck({ listing, html = '', pageText = '', texts = [], report = {}, shot = null, frames = [], video = null, content = null, ai = null, threshold = 0.5, reviewBelow = 0, gameAsk = false, matureAllowed = true, aiRequired = false }) {
   const conduct = conductRules({ texts, report });
   if (conduct.reason) return { ok: false, category: 'conduct', reason: conduct.reason, notes: conduct.notes, ai: null, by: 'rules' };
   const notes = [...conduct.notes];
@@ -345,11 +356,12 @@ export async function contentCheck({ listing, html = '', pageText = '', texts = 
     const pics = spread(frames && frames.length ? frames : shot ? [shot] : [], MAX_IMAGES);
     // a cover video goes along as itself for the models that watch video (clef-omni); the others judge the frames
     const extra = { ...(pics.length ? { images: pics.map(dataUrl) } : {}), ...(video ? { videos: [video] } : {}) };
-    const out = await ai('clef', contentState({ listing, text, report }), CONTENT_QUESTIONS, extra);
+    const out = await ai('clef', contentState({ listing, text, report }), gameAsk ? { ...CONTENT_QUESTIONS, kind: KIND_QUESTION } : CONTENT_QUESTIONS, extra);
     const a = out?.verdict, sx = out?.sexual, vi = out?.violence;
     if (a && a.type === 'choice') {
       const probs = a.probabilities || {}, bad = Object.entries(probs).filter(([k]) => k !== 'fine').sort((x, y) => y[1] - x[1])[0];
-      judged = { choice: a.choice, probabilities: probs, sexual: sx?.probabilities || null, violence: vi?.probabilities || null, frames: pics.length };
+      const kd = out?.kind && out.kind.type === 'choice' ? out.kind.probabilities || null : null;
+      judged = { choice: a.choice, probabilities: probs, sexual: sx?.probabilities || null, violence: vi?.probabilities || null, kind: kd, frames: pics.length };
       // the review is not sure the game is fine and refuses nothing (owner decision 2026-12-21): a person looks at it. The same
       // answer comes back when asked again, so asking the creator to deploy again would only repeat it.
       const fine = Number(probs.fine ?? 0);
