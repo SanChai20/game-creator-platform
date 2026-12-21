@@ -26,3 +26,18 @@ test('pictures must be pictures, and nothing lives outside the platform\'s prefi
   assert.match(auditObject({ key: 'shots/abc123/1.svg', size: 5, uploaded: T, type: 'image/svg+xml' }), /not png/);
   assert.match(auditObject({ key: 'evil/x.html', size: 5, uploaded: T }), /prefix/);
 });
+test('the platform\'s own folders pass in the shapes it writes (daily patrol, 2026-12-21)', () => {
+  const ok = (key, type) => assert.equal(auditObject({ key, size: 5, uploaded: T, type }), null, key);
+  ok('acp-bundles/u_67hbthzcz74ku2/b9de2063733e7cd03529a94aa66e1a4bd7def74bdbc34adc90b50b87acd9f6b6/0');
+  ok('assistant/docs/016a0756dd800a1e24c9/creator-docs.txt');
+  ok('assistant/docs/latest/terms.txt', 'text/plain; charset=utf-8');
+  ok('assistant/sessions/u_67hbthzcz74ku2/as_2f1bccf788098007a40262ca.json', 'application/json');
+  ok('clips/clp_256l5y3w0d0x4t30.webm', 'video/webm');
+  ok('feedback/abc123/fb_0123456789abcd-2.png', 'image/png');
+  ok('covers/abc123-vmj0x1k2.webm', 'video/webm');
+  assert.match(auditObject({ key: 'assistant/docs/latest/x.html', size: 5, uploaded: T }), /does not match/);
+  assert.match(auditObject({ key: 'assistant/evil.js', size: 5, uploaded: T }), /does not match/);
+  assert.match(auditObject({ key: 'clips/clp_256l5y3w0d0x4t30.webm', size: 5, uploaded: T, type: 'text/html' }), /clip stored as text\/html/);
+  assert.match(auditObject({ key: 'covers/abc123-vmj0x1k2.mp4', size: 5, uploaded: T, type: 'text/html' }), /moving cover stored as/);
+  assert.match(auditObject({ key: 'covers/abc123-k1.html', size: 5, uploaded: T }), /not png/);
+});
