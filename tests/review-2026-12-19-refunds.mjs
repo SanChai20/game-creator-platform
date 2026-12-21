@@ -183,7 +183,8 @@ test('B4: a takedown from a confirmed content finding releases the sales outside
   assert.equal(sale(sql, recent.id).status, 'refunded');
   assert.equal(sale(sql, old.id).risk_hold, 'resolved: takedown refunds done');
   const b = await balance(env);
-  assert.equal(b.total, 850); assert.equal(b.available, 850); assert.equal(b.held, 0);
+  // a confirmed risk finding's hold is released less the risk penalty (sanchai 2026-12-21): 20% of £8.50
+  assert.equal(b.total, 680); assert.equal(b.available, 680); assert.equal(b.held, 0);
 });
 
 // ---- B5: a sale a takedown never refunds (suspended buyer) goes to the creator once the refunds are done -------------

@@ -855,33 +855,64 @@ export const TAKEDOWN_WAS = '|| was: ';
  * before it, or after the takedown) are released to the creator. A sale held for another reason before the takedown
  * goes back to that reason. Once the refunds are done (removal_refunds = 0), a sale inside the window that a takedown
  * never refunds, because its buyer (for a gift, the payer) is a suspended account, is released too (owner decision 2,
- * sanchai 2026-12-19; review B5). Other sales inside the window stay held (refunded, disputed, or set aside for an admin).
- * Returns how many sales were released.
+ * sanchai 2026-12-19; review B5), and so is one whose chargeback was lost: the dispute settled it, the creator keeps the
+ * share of any undisputed part (Refund Policy §6, sanchai 2026-12-20; src/refunds.ts) and a full loss left nothing to
+ * hold. Other sales inside the window stay held (refunded, disputed, or set aside for an admin). A sale an earlier
+ * takedown held inside its own window (hold_in_window) counts as inside: a later takedown's window does not release it
+ * (GitHub #678a). Sales held by a takedown after a confirmed risk finding are released less the risk penalty
+ * (releaseTakedownRows). Returns how many sales were released.
  */
 export async function releaseTakedownHold(env: Env, gameId: string): Promise<number> {
   const g = await env.DB.prepare("SELECT removal_refund_since, takedown_at, removal_refunds FROM projects WHERE id = ? AND takedown_category IS NOT NULL AND takedown_category != 'minor' AND takedown_held_at IS NOT NULL").bind(gameId).first<{ removal_refund_since: number | null; takedown_at: number | null; removal_refunds: number }>();
   if (!g) return 0;
   const since = g.removal_refund_since ?? 0, until = g.takedown_at ?? 9e15;
-  const rows = (await env.DB.prepare(`SELECT id, risk_hold FROM purchases x WHERE project_id = ?1 AND (
-      (risk_hold LIKE 'takedown:%' AND (created_at < ?2 OR created_at > ?3))
-      OR (?4 = 0 AND created_at >= ?2 AND created_at <= ?3 AND ${TAKEDOWN_NEVER_REFUNDED} AND (risk_hold IS NULL OR risk_hold LIKE 'takedown:%')))`).bind(gameId, since, until, g.removal_refunds).all<{ id: string; risk_hold: string | null }>()).results;
+  const rows = (await env.DB.prepare(`SELECT id, risk_hold FROM purchases x WHERE project_id = ?1 AND ${TAKEDOWN_RELEASABLE('?2', '?3', '?4')}`)
+    .bind(gameId, since, until, g.removal_refunds).all<{ id: string; risk_hold: string | null }>()).results;
   return releaseTakedownRows(env, rows, 'resolved: takedown refunds done');
 }
+
+/** SQL (purchase x; `since`/`until` its game's refund window, `refunds` its removal_refunds): a sale releaseTakedownHold
+ *  gives back. Shared with the scheduled sweep (src/refunds.ts), so both pick the same sales. */
+export const TAKEDOWN_RELEASABLE = (since: string, until: string, refunds: string) => `(
+    (x.risk_hold LIKE 'takedown:%' AND (x.created_at < ${since} OR x.created_at > ${until}) AND COALESCE(x.hold_in_window, 0) = 0)
+    OR (${refunds} = 0 AND ((x.created_at >= ${since} AND x.created_at <= ${until}) OR (x.risk_hold LIKE 'takedown:%' AND x.hold_in_window = 1))
+      AND ((${TAKEDOWN_NEVER_REFUNDED} AND (x.risk_hold IS NULL OR x.risk_hold LIKE 'takedown:%')) OR (x.status = 'dispute_lost' AND x.risk_hold LIKE 'takedown:%'))))`;
 
 /** SQL (purchase x): a paid sale a takedown does not refund because its buyer, or for a gift its payer, broke the rules
  *  themselves (a suspended account; AGENTS.md "Violation categories", src/refunds.ts removalRefunds). */
 export const TAKEDOWN_NEVER_REFUNDED = "x.status = 'paid' AND EXISTS (SELECT 1 FROM users bu WHERE bu.id = COALESCE(x.gifted_by, x.user_id) AND bu.status = 'suspended')";
 
-/** Gives back held sales of a takedown: each to the hold it was placed over, or else resolved with `done`. */
+/** The share of released earnings HearthCade keeps when a takedown after a confirmed risk finding ends (owner decision,
+ *  sanchai 2026-12-21; Creator Distribution Agreement §7): 20%, rounded down in the creator's favour. */
+export const RISK_PENALTY_PCT = 20;
+export const riskPenalty = (released: number) => Math.floor(Math.max(0, Math.round(released)) * RISK_PENALTY_PCT / 100);
+
+/** Gives back held sales of a takedown: each to the hold it was placed over, or else resolved with `done`. A sale held by
+ *  a takedown that followed a confirmed risk finding (hold_penalty) and released to the creator keeps RISK_PENALTY_PCT of
+ *  its released share for the platform: a 'risk_penalty' ledger line and a balanced journal entry, once per sale. Only
+ *  the share still credited and not already withdrawn when the hold began is released, so refunded and charged-back
+ *  amounts carry no penalty. */
 async function releaseTakedownRows(env: Env, rows: { id: string; risk_hold: string | null }[], done: string): Promise<number> {
   let n = 0;
   for (const r of rows) {
     const i = r.risk_hold ? r.risk_hold.indexOf(TAKEDOWN_WAS) : -1, earlier = i >= 0 ? r.risk_hold!.slice(i + TAKEDOWN_WAS.length) : null;
-    const [u] = await env.DB.batch([
-      env.DB.prepare(`UPDATE purchases SET risk_hold = ?, hold_free_pence = CASE WHEN ? IS NULL THEN 0 ELSE hold_free_pence END WHERE id = ? AND risk_hold IS ?`).bind(earlier ?? done, earlier, r.id, r.risk_hold),
+    // the penalty is taken when the earnings reach the creator: a sale going back to an earlier hold is not released yet
+    const s = earlier == null && r.risk_hold?.startsWith('takedown:') ? await env.DB.prepare(`SELECT x.owner_id, x.hold_penalty, COALESCE(x.hold_free_pence, 0) AS free, x.buyer_country,
+        (SELECT COALESCE(SUM(l.amount_cents), 0) FROM creator_ledger l WHERE l.ref = x.id AND l.user_id = x.owner_id AND l.currency = '${CURRENCY}') AS share
+        FROM purchases x WHERE x.id = ?`).bind(r.id).first<{ owner_id: string; hold_penalty: number; free: number; buyer_country: string | null; share: number }>() : null;
+    const penalty = s?.hold_penalty ? riskPenalty(s.share - s.free) : 0, t = now();
+    // written only while the sale is still in the state this release read (the same batch releases it)
+    const guard = { sql: 'EXISTS (SELECT 1 FROM purchases WHERE id = ? AND risk_hold IS ? AND hold_penalty = 1)', args: [r.id, r.risk_hold] };
+    const res = await env.DB.batch([
+      ...(penalty > 0 && s ? [
+        env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country) SELECT ?, 'risk_penalty', ?, ?, ?, ?, ?, ?, ?, ? WHERE ${guard.sql}`)
+          .bind(s.owner_id, -penalty, r.id, `Risk penalty: ${RISK_PENALTY_PCT}% of held earnings released after a confirmed risk finding`, t, t, CURRENCY, `risk_penalty:${r.id}`, normalizeCountry(s.buyer_country), ...guard.args),
+        ...journal(env, r.id, 'risk_penalty', [['creator_payable', penalty], ['platform_penalty', -penalty]], { guard, at: t, evidence: `${RISK_PENALTY_PCT}% of ${s.share - s.free} pence released after ${r.risk_hold}`.slice(0, 400) }),
+      ] : []),
+      env.DB.prepare(`UPDATE purchases SET risk_hold = ?, hold_free_pence = CASE WHEN ? IS NULL THEN 0 ELSE hold_free_pence END, hold_in_window = NULL, hold_penalty = 0 WHERE id = ? AND risk_hold IS ?`).bind(earlier ?? done, earlier, r.id, r.risk_hold),
       env.DB.prepare(`UPDATE creator_ledger SET evidence_hold = 0 WHERE ref = ? AND evidence_hold = 1 AND NOT EXISTS (SELECT 1 FROM purchases WHERE id = ? AND ((risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%') OR (settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%')))`).bind(r.id, r.id),
     ]);
-    if (u.meta.changes) n++;
+    if (res[res.length - 2].meta.changes) n++;
   }
   return n;
 }
@@ -889,10 +920,11 @@ async function releaseTakedownRows(env: Env, rows: { id: string; risk_hold: stri
 /**
  * An admin restored a game removed for a violation (review 2026-12-19 B1): the takedown is withdrawn, so it no longer
  * bounds a refund window or holds the game's earnings. Its record (category, time) is cleared and every sale it held goes
- * back to the hold it was placed over, or is released. Sales already refunded stay refunded. Returns how many were released.
+ * back to the hold it was placed over, or is released (less the risk penalty when the takedown followed a confirmed risk
+ * finding, releaseTakedownRows). Sales already refunded stay refunded. Returns how many were released.
  */
 export async function liftTakedown(env: Env, gameId: string): Promise<number> {
-  await env.DB.prepare('UPDATE projects SET takedown_category = NULL, takedown_at = NULL, takedown_held_at = NULL, removal_refund_since = NULL, removal_refunds = 0 WHERE id = ?').bind(gameId).run();
+  await env.DB.prepare('UPDATE projects SET takedown_category = NULL, takedown_at = NULL, takedown_held_at = NULL, removal_refund_since = NULL, removal_refunds = 0, takedown_finding = NULL WHERE id = ?').bind(gameId).run();
   const rows = (await env.DB.prepare("SELECT id, risk_hold FROM purchases WHERE project_id = ? AND risk_hold LIKE 'takedown:%'").bind(gameId).all<{ id: string; risk_hold: string }>()).results;
   return releaseTakedownRows(env, rows, 'resolved: takedown withdrawn, game restored');
 }

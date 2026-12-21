@@ -63,9 +63,12 @@ export async function takeOffline(env: Env, p: Project, actor: string, note = 'T
 
 /**
  * Takes a game down for a violation. `hold` holds the game's earnings not yet withdrawn (src/risk-admin.ts
- * holdGameEarnings), passed in so this module needs nothing from the risk code. Returns what was done.
+ * holdGameEarnings), passed in so this module needs nothing from the risk code. `finding` is the confirmed risk finding
+ * behind it (src/risk-admin.ts confirmFinding), null for a direct admin takedown: kept on the game as takedown_finding,
+ * it marks the sales the hold takes (purchases.hold_penalty), whose release keeps the risk penalty (src/earnings.ts
+ * releaseTakedownRows; owner decision, sanchai 2026-12-21). Returns what was done.
  */
-export async function takedownGame(env: Env, p: Project, category: Category, reason: string, actor: string, hold: (ownerId: string, gameId: string, why: string) => Promise<number>, at = now()) {
+export async function takedownGame(env: Env, p: Project, category: Category, reason: string, actor: string, hold: (ownerId: string, gameId: string, why: string) => Promise<number>, at = now(), finding: string | null = null) {
   const v = VIOLATIONS[category], why = `${v.label}: ${reason}`.slice(0, 300);
   // first of all: a release already in flight must not put the game back live over this decision
   await bumpDisposition(env, p.id);
@@ -83,15 +86,15 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
   // review v1, P1-11: a game set to free just before a fraud takedown refunded nobody); the job refunds paid purchases only.
   const since = at - TAKEDOWN_REFUND_DAYS * DAY, refund = 1;
   if (v.severity === 'serious') {
-    await env.DB.prepare(`UPDATE projects SET status = 'removed', removed_reason = ?1, removal_refunds = ?2, removal_refund_since = ${SINCE}, owners_only = 0, takedown_category = ?4, takedown_at = ?5, updated_at = ?5, takedown_held_at = NULL WHERE id = ?6`)
-      .bind(why, refund, since, category, at, p.id).run();
+    await env.DB.prepare(`UPDATE projects SET status = 'removed', removed_reason = ?1, removal_refunds = ?2, removal_refund_since = ${SINCE}, owners_only = 0, takedown_category = ?4, takedown_at = ?5, updated_at = ?5, takedown_held_at = NULL, takedown_finding = ?7 WHERE id = ?6`)
+      .bind(why, refund, since, category, at, p.id, finding).run();
     await undeployGame(env, p.id, 'live').catch(() => 0); await undeployGame(env, p.id, 'preview').catch(() => 0);
     await endGameSessions(env, p.id, at).catch((e) => console.error('takedown: ending sessions failed', p.id, String(e)));
   } else {
     // buyer_harm: the version that harmed buyers goes; a fixed, newer version may come back. Buyers older than the
     // window keep playing meanwhile.
-    await env.DB.prepare(`UPDATE projects SET violation_version = MAX(COALESCE(violation_version, 0), COALESCE(live_version, 0)), removal_refunds = ?2, removal_refund_since = ${SINCE}, takedown_category = ?4, takedown_at = ?5, takedown_held_at = NULL WHERE id = ?6`)
-      .bind(null, refund, since, category, at, p.id).run();
+    await env.DB.prepare(`UPDATE projects SET violation_version = MAX(COALESCE(violation_version, 0), COALESCE(live_version, 0)), removal_refunds = ?2, removal_refund_since = ${SINCE}, takedown_category = ?4, takedown_at = ?5, takedown_held_at = NULL, takedown_finding = ?7 WHERE id = ?6`)
+      .bind(null, refund, since, category, at, p.id, finding).run();
     if (p.status === 'live') await takeOffline(env, p, actor, `Taken offline until fixed (${why})`.slice(0, 300));
   }
   const effectiveSince = (await env.DB.prepare('SELECT removal_refund_since FROM projects WHERE id = ?').bind(p.id).first<{ removal_refund_since: number | null }>())?.removal_refund_since ?? since;

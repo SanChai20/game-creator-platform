@@ -167,6 +167,7 @@ const LEDGER_KIND = (): Record<string, string> => ({
   sale: t('Sale', '销售'), skill_sale: t('Build skill sale', '构建技能销售'), processing_fee: t('Payment fee', '支付手续费'), refund: t('Refund', '退款'),
   partial_refund: t('Partial refund', '部分退款'), refund_failed: t('Refund failed, restored', '退款失败·已恢复'), dispute: t('Dispute', '争议'),
   dispute_won: t('Dispute won', '争议胜诉'), dispute_lost: t('Dispute lost', '争议败诉'), adjustment: t('Adjustment', '调整'),
+  risk_penalty: t('Risk penalty (20% of held earnings)', '风控罚金（被暂扣收益的 20%）'),
   jam_prize: t('Official event prize', '官方活动奖金'), jam_prize_clawback: t('Event prize reversed', '活动奖金追回'), jam_prize_reinstate: t('Event prize reinstated', '活动奖金恢复'),
 });
 
@@ -694,6 +695,7 @@ const payoutStatus = (s: string) => ({
 const ledgerKind = (k: string) => ({
   sale: t('Sale', '销售'), skill_sale: t('Skill sale', '技能销售'), refund: t('Refund', '退款'), partial_refund: t('Partial refund', '部分退款'),
   dispute: t('Dispute', '争议'), dispute_won: t('Dispute won', '争议胜诉'), payout: t('Withdrawal', '提现'), payout_returned: t('Withdrawal returned', '提现退回'),
+  dispute_lost: t('Dispute lost', '争议败诉'), risk_penalty: t('Risk penalty (20% of held earnings)', '风控罚金（被暂扣收益的 20%）'),
   adjustment: t('Adjustment', '调整'), jam_prize: t('Official event prize', '官方活动奖金'), jam_prize_clawback: t('Event prize reversed', '活动奖金追回'),
   jam_prize_reinstate: t('Event prize reinstated', '活动奖金恢复'),
 } as Record<string, string>)[k] || k;

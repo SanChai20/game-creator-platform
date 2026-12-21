@@ -254,7 +254,7 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
     // category holds nothing, the same as a direct takedown (review v1 P2-07, sanchai 2026-12-14).
     // (the hold starts "takedown: <category>" as a direct takedown's does, so its sales outside the refund window are
     // released when the refunds are done: review 2026-12-19 B4)
-    const r = await takedownGame(env, game, cat, `risk finding: ${f}`, 'admin', (o, g, why) => holdGameEarnings(env, o, g, `${why} (risk finding: ${f})`), at);
+    const r = await takedownGame(env, game, cat, `risk finding: ${f}`, 'admin', (o, g, why) => holdGameEarnings(env, o, g, `${why} (risk finding: ${f})`), at, f);
     takedown = r; removed = r.removed; held = r.held;
   }
   if (f === 'sanctions') {
@@ -285,11 +285,11 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
 /** Scheduled: a violation takedown whose hold of the game's earnings did not finish (the Worker stopped, a database
  *  error) is held now (review v1 P1-19). Until then the game's sales count towards no withdrawal. */
 export async function finishTakedownHolds(env: Env, max = 10): Promise<number> {
-  const rows = (await env.DB.prepare("SELECT id, owner_id, takedown_category, takedown_at FROM projects WHERE takedown_category IS NOT NULL AND takedown_category != 'minor' AND takedown_held_at IS NULL LIMIT ?").bind(max)
-    .all<{ id: string; owner_id: string; takedown_category: string; takedown_at: number }>()).results;
+  const rows = (await env.DB.prepare("SELECT id, owner_id, takedown_category, takedown_at, takedown_finding FROM projects WHERE takedown_category IS NOT NULL AND takedown_category != 'minor' AND takedown_held_at IS NULL LIMIT ?").bind(max)
+    .all<{ id: string; owner_id: string; takedown_category: string; takedown_at: number; takedown_finding: string | null }>()).results;
   let n = 0;
   for (const r of rows) {
-    await holdGameEarnings(env, r.owner_id, r.id, `takedown: ${r.takedown_category}`);
+    await holdGameEarnings(env, r.owner_id, r.id, `takedown: ${r.takedown_category}${r.takedown_finding ? ` (risk finding: ${r.takedown_finding})` : ''}`);
     const v = isCategory(r.takedown_category) ? VIOLATIONS[r.takedown_category] : null;
     if (v?.severity === 'serious') {
       await clawbackProjectJamAwards(env, r.id, `takedown: ${r.takedown_category}`, r.takedown_at || now());
@@ -312,6 +312,13 @@ export async function holdGameEarnings(env: Env, creatorId: string, gameId: stri
     // wholly withdrawn is held too, with nothing to take out now, so a withdrawal that comes back stays held with it
     // (risk review v1, P0-04)
     await holdSale(env, 'game', r.ref, reason, r.covered, true);
+    // A takedown's hold remembers whether the sale is inside this takedown's refund window, so a later takedown's
+    // release (its own window) leaves a sale this one was due to refund (GitHub #678a), and whether the takedown followed
+    // a confirmed risk finding, whose release keeps the risk penalty (sanchai 2026-12-21; src/earnings.ts releaseTakedownRows).
+    if (reason.startsWith('takedown:')) await env.DB.prepare(`UPDATE purchases SET
+        hold_in_window = (SELECT CASE WHEN purchases.created_at >= COALESCE(g.removal_refund_since, 0) AND purchases.created_at <= COALESCE(g.takedown_at, purchases.created_at) THEN 1 ELSE 0 END FROM projects g WHERE g.id = purchases.project_id),
+        hold_penalty = (SELECT CASE WHEN g.takedown_finding IS NOT NULL THEN 1 ELSE 0 END FROM projects g WHERE g.id = purchases.project_id)
+      WHERE id = ? AND risk_hold LIKE 'takedown:%'`).bind(r.ref).run();
     n++;
   }
   return n;

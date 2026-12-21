@@ -18,7 +18,7 @@ import { AppError, notFound, type Env } from './env';
 import { chargeTotals, gbp } from './money';
 export { chargeTotals } from './money';
 import { getSettings, type Settings } from './settings';
-import { applyDispute, journal, partialRefund, refundPurchase, releaseTakedownHold, restoreRefund, TAKEDOWN_NEVER_REFUNDED, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
+import { applyDispute, journal, partialRefund, refundPurchase, releaseTakedownHold, restoreRefund, TAKEDOWN_RELEASABLE, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
 import { withLease } from './locks';
 import { returnTakedownFees } from './takedown';
 import { moneyAlertMail, refundDecidedMail, refundFailedMail, refundReceivedMail, saleRefundedMail, sendMail } from './mail';
@@ -866,8 +866,8 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
   // was lost (charge_disputed, seen in the sandbox: paytest 03b PL2), so the earlier plan to refund its undisputed rest
   // (review 2026-12-19 B8) could only ever end with an admin. Its status is 'dispute_lost', so `open` never picks it. As
   // with a sale a takedown never refunds for another reason (a suspended buyer, review B5), the creator keeps the share
-  // of the undisputed part the loss restored (src/earnings.ts disputeLostOnce), and the buyer's no-charge copy stays
-  // until an admin takes it back.
+  // of the undisputed part the loss restored (src/earnings.ts disputeLostOnce; released from a takedown's hold once its
+  // refunds are done, releaseTakedownHold), and the buyer's no-charge copy stays until an admin takes it back.
   const due = `${open} AND p.dispute_open_at IS NULL AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.status = 'refunding' AND q.refund_ref IS NOT NULL)`;
   // the payment fees of takedown refunds are the platform's: any charged before that rule are given back (src/takedown.ts)
   await returnTakedownFees(env).catch((e) => console.error('takedown fee give-back failed; tried again next run', String(e)));
@@ -909,8 +909,7 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
   }
   // a release that did not run when a game's refunds finished (the Worker stopped) is made now (review 2026-12-15 Z7)
   const unreleased = (await env.DB.prepare(`SELECT g.id FROM projects g WHERE g.takedown_category IS NOT NULL AND g.takedown_category != 'minor' AND g.removal_refunds = 0 AND g.takedown_held_at IS NOT NULL
-      AND EXISTS (SELECT 1 FROM purchases x WHERE x.project_id = g.id AND ((x.risk_hold LIKE 'takedown:%' AND (x.created_at < COALESCE(g.removal_refund_since, 0) OR x.created_at > COALESCE(g.takedown_at, 9e15)))
-        OR (x.created_at >= COALESCE(g.removal_refund_since, 0) AND x.created_at <= COALESCE(g.takedown_at, 9e15) AND ${TAKEDOWN_NEVER_REFUNDED} AND (x.risk_hold IS NULL OR x.risk_hold LIKE 'takedown:%')))) LIMIT 5`).all<{ id: string }>()).results;
+      AND EXISTS (SELECT 1 FROM purchases x WHERE x.project_id = g.id AND ${TAKEDOWN_RELEASABLE('COALESCE(g.removal_refund_since, 0)', 'COALESCE(g.takedown_at, 9e15)', 'g.removal_refunds')}) LIMIT 5`).all<{ id: string }>()).results;
   for (const g of unreleased) await releaseTakedownHold(env, g.id).catch((e) => console.error('takedown hold release failed', g.id, String(e)));
   let n = 0;
   const settledForCreator: { reqId: string; ownerId: string; title: string; priceCents: number }[] = [];
