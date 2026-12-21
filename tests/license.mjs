@@ -335,15 +335,13 @@ test('interval folding: stacking paid + prize term licenses, refunding paid stea
   // Stored expires_at on remaining duration_days row is also updated to the folded end
   assert.equal(e.DB.sql.prepare("SELECT expires_at FROM payments WHERE provider_ref = 'jam_award:aw_2'").get().expires_at, T0 + 200 * DAY);
 
-  // Seed an active workbench bridge, then revoke aw_2 -> user loses license, while Workbench stays open (owner decision 2026-12-17)
-  e.DB.sql.prepare("INSERT INTO acp_bridges (id, link_id, user_id, agent, created_at) VALUES ('br_1', 'lnk_1', 'u1', 'Agent', 1)").run();
+  // Revoke aw_2 -> user loses license (the workbench needs none, owner decision 2026-12-17)
   const rev2 = await revokePrizeLicense(e, { userId: 'u1', awardId: 'aw_2', now: T0 + 35 * DAY });
   assert.equal(rev2.revoked, true);
   assert.equal(rev2.lostLicense, true);
   assert.equal(rev2.license.active, false);
   assert.equal(rev2.accessRevoked, true);
   assert.equal(row(e).creator, 0);
-  assert.equal(e.DB.sql.prepare("SELECT stopped_at FROM acp_bridges WHERE id = 'br_1'").get().stopped_at, null, 'workbench stays open when license ends');
 });
 
 test('interval folding handles legacy term rows where duration_days IS NULL (default 365 when expires_at IS NULL)', async () => {

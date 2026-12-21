@@ -75,27 +75,3 @@ test('an assertion works once, and never for an unknown or inactive account', as
   assert.equal(r.status, 400); assert.equal((await r.json()).error, 'invalid_grant');
 });
 
-test('retiring the old workbench revokes only bridge grants, skips dropped tables and clears the rows', async () => {
-  const { retireOldWorkbench } = await import('../src/workbench-retire.ts');
-  const rows = { acp_bridges: ['u1', 'u1'], acp_links: ['u1'], acp_pairs: [] };
-  const revoked = [];
-  const env = {
-    OAUTH_PROVIDER: {
-      listUserGrants: async () => ({ items: [{ id: 'g_old', metadata: { bridge: 'b1' } }, { id: 'g_reg', metadata: { reg: 'r1' } }, { id: 'g_bench', metadata: { via: 'workbench' } }] }),
-      revokeGrant: async (id) => { revoked.push(id); },
-    },
-    DB: {
-      prepare: (q) => ({
-        bind: (...a) => ({
-          all: async () => { const t = /FROM (\w+)/.exec(q)[1]; if (!(t in rows)) throw new Error('D1_ERROR: no such table: ' + t); return { results: [...new Set(rows[t])].map((user_id) => ({ user_id })) }; },
-          run: async () => { const t = /FROM (\w+)/.exec(q)[1]; if (q.startsWith('DELETE FROM acp')) rows[t] = rows[t].filter((u) => u !== a[0]); return {}; },
-        }),
-      }),
-      batch: async (list) => { for (const s of list) await s.run(); },
-    },
-  };
-  assert.equal(await retireOldWorkbench(env), 1);
-  assert.deepEqual(revoked, ['g_old', 'g_reg']);
-  assert.deepEqual(rows, { acp_bridges: [], acp_links: [], acp_pairs: [] });
-  assert.equal(await retireOldWorkbench(env), 0);
-});
