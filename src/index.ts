@@ -55,6 +55,7 @@ import { api, apiV1, retryStripeEvents, webhooks } from './routes/api';
 import { handleV1Error, v1EnvelopeMiddleware } from './routes/api/shared';
 import { toErrorEnvelope } from './contracts/errors';
 import { DEVICE_GRANT, deviceApi, deviceOAuth, type TokenExchange } from './routes/device';
+import { noruloApi, noruloToken } from './norulo';
 import { rt } from './routes/rt';
 import { social } from './routes/social';
 import { follows } from './routes/follows';
@@ -125,7 +126,7 @@ const WEBHOOK_PATHS = new Set([
 // Machine endpoints that keep answering on the Worker's other hosts (workers.dev, www): game Workers deployed before a
 // domain move call back to the address they were deployed with, and agents keep their configured MCP URL. None of them
 // sets a cookie. Everything else (pages, cookie-session API) moves to its canonical site origin.
-const MACHINE_PATHS = /^\/(acp\/|webhooks\/|api\/(?:v1\/)?(?:rt|upload|download)\/|api\/(?:stripe|wise|didit|taxbandits)\/webhook$|mcp(\/|$)|oauth\/(token|register|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
+const MACHINE_PATHS = /^\/(acp\/|webhooks\/|api\/(?:v1\/)?(?:rt|upload|download)\/|api\/(?:stripe|wise|didit|taxbandits)\/webhook$|mcp(\/|$)|oauth\/(token|register|norulo|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
 const NON_PAGE_PATHS = /^\/(?:api\/|webhooks\/|assets\/|fonts\/|icons\/|acp-icons\/|download\/|embed\/|oembed$|authorize$|favicon\.(?:svg|ico)$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
 export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN' | 'ADMIN_ORIGIN' | 'DEPLOY_DRIVER'>, url: URL, method = 'GET'): Response | null {
   if (MACHINE_PATHS.test(url.pathname)) return null;
@@ -259,6 +260,7 @@ app.route('/api/admin', admin);
 app.route('/api/device', deviceApi);
 app.route('/api/social', social);
 app.route('/api/push', push);
+app.route('/api/norulo', noruloApi);   // the workbench: open a Norulo bench session for the signed-in creator (src/norulo.ts)
 app.route('/api/acp', acpApi);   // the ACP workbench in the console (src/acp.ts)
 app.route('/api/collab', collab);   // working together on a game: people, branches, change requests (src/routes/collab.ts)
 app.route('/api/assistant', assistantApi);
@@ -274,6 +276,8 @@ const exchange: TokenExchange = async (env, ctx, origin, form) => {
   return provider(origin, s.oauth_access_ttl_s, s.oauth_grant_ttl_s).fetch(new Request(`${origin}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form.toString() }), env, ctx);
 };
 app.route('/oauth/device', deviceOAuth(exchange));
+// The workbench (a Norulo bench): Norulo's token exchange for the hearthcade MCP server (src/norulo.ts).
+app.route('/oauth/norulo', noruloToken(exchange));
 // The ACP workbench's bridge: pairing, starting a run, and its end of the relay (src/acp.ts).
 app.route('/acp/v1', acpMachine(exchange));
 // The bridge itself, a tarball npx installs. Same-version rebuilds must stay coherent with no-cache installers.
