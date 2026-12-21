@@ -1,0 +1,15 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Prism Steer</title><style>html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif}canvas{display:block}</style></head><body><canvas id="c"></canvas><script>
+const cv=document.getElementById('c'),gl=cv.getContext('webgl');function fit(){cv.width=innerWidth;cv.height=innerHeight;gl.viewport(0,0,cv.width,cv.height)}fit();addEventListener('resize',fit);
+const keys={};addEventListener('keydown',e=>{keys[e.code]=true});addEventListener('keyup',e=>{keys[e.code]=false});
+const vs='attribute vec3 p;attribute vec3 c;uniform mat4 m;varying vec3 v;void main(){v=c;gl_Position=m*vec4(p,1.);gl_PointSize=2.;}',fs='precision mediump float;varying vec3 v;void main(){gl_FragColor=vec4(v,1.);}';
+function sh(t,s){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);return o}const pr=gl.createProgram();gl.attachShader(pr,sh(gl.VERTEX_SHADER,vs));gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(pr);gl.useProgram(pr);
+const V=[],F=[[0,0,1],[0,0,-1],[0,1,0],[0,-1,0],[1,0,0],[-1,0,0]];F.forEach((n,i)=>{const [a,b]=[[n[1],n[2],n[0]],[n[2],n[0],n[1]]];const col=[[1,.4,.4],[.4,1,.4],[.4,.4,1],[1,1,.4],[1,.4,1],[.4,1,1]][i];for(const [s,t] of [[-1,-1],[1,-1],[1,1],[-1,-1],[1,1],[-1,1]])V.push(n[0]+a[0]*s+b[0]*t,n[1]+a[1]*s+b[1]*t,n[2]+a[2]*s+b[2]*t,...col)});
+const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(V),gl.STATIC_DRAW);
+const P=gl.getAttribLocation(pr,'p'),Cc=gl.getAttribLocation(pr,'c'),M=gl.getUniformLocation(pr,'m');gl.enableVertexAttribArray(P);gl.enableVertexAttribArray(Cc);gl.enable(gl.DEPTH_TEST);
+function mul(a,b){const o=new Float32Array(16);for(let i=0;i<4;i++)for(let j=0;j<4;j++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+j]*b[i*4+k];o[i*4+j]=s}return o}
+function rx(t){const c=Math.cos(t),s=Math.sin(t);return[1,0,0,0,0,c,s,0,0,-s,c,0,0,0,0,1]}function ry(t){const c=Math.cos(t),s=Math.sin(t);return[c,0,-s,0,0,1,0,0,s,0,c,0,0,0,0,1]}
+let ax=0.5,ay=0.5,spin=0,last=0;
+requestAnimationFrame(function f(t){const dt=Math.min(.05,(t-last)/1000||0);last=t;ax+=((keys.ArrowDown||keys.KeyS?1:0)-(keys.ArrowUp||keys.KeyW?1:0))*2*dt;ay+=((keys.ArrowRight||keys.KeyD?1:0)-(keys.ArrowLeft||keys.KeyA?1:0))*2*dt;spin+=dt*.3;
+const asp=cv.width/cv.height,f2=1/Math.tan(.5),pj=[f2/asp,0,0,0,0,f2,0,0,0,0,-1.02,-1,0,0,-.2,0];const tr=[1,0,0,0,0,1,0,0,0,0,1,0,0,0,-6,1];
+gl.clearColor(.02,.02,.08+.04*Math.sin(spin),1);gl.clear(16640);gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.vertexAttribPointer(P,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(Cc,3,gl.FLOAT,false,24,12);
+gl.uniformMatrix4fv(M,false,mul(pj,mul(tr,mul(rx(ax),ry(ay+spin)))));gl.drawArrays(gl.TRIANGLES,0,36);requestAnimationFrame(f)});GCP.ready();</script></body></html>

@@ -1,0 +1,9 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Pebble Swap</title><style>html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif}canvas{display:block}body{background:#1f2a30;color:#eee;padding:16px}#g{display:grid;grid-template-columns:repeat(7,44px);gap:4px}.p{width:44px;height:44px;border-radius:50%;cursor:pointer}.p.on{outline:3px solid #fff}</style></head><body><div id="g"></div><p id="sc">Score 0</p><script>
+const N=7,C=['#e76f51','#2a9d8f','#e9c46a','#264653','#a8dadc'];let grid=[],sel=null,score=0;const g=document.getElementById('g');
+const rnd=()=>Math.floor(Math.random()*C.length);for(let i=0;i<N*N;i++)grid.push(rnd());
+function runs(){const hit=new Set();for(let r=0;r<N;r++)for(let c=0;c<N-2;c++){const i=r*N+c;if(grid[i]===grid[i+1]&&grid[i]===grid[i+2])[i,i+1,i+2].forEach(k=>hit.add(k))}
+for(let c=0;c<N;c++)for(let r=0;r<N-2;r++){const i=r*N+c;if(grid[i]===grid[i+N]&&grid[i]===grid[i+2*N])[i,i+N,i+2*N].forEach(k=>hit.add(k))}return hit}
+function settle(){let h;while((h=runs()).size){score+=h.size*10;h.forEach(k=>grid[k]=rnd())}document.getElementById('sc').textContent='Score '+score}
+function draw(){g.innerHTML='';grid.forEach((v,i)=>{const d=document.createElement('div');d.className='p'+(sel===i?' on':'');d.style.background=C[v];d.onclick=()=>pick(i);g.appendChild(d)})}
+function pick(i){if(sel===null){sel=i;return draw()}const a=sel;sel=null;const near=Math.abs(a-i)===N||(Math.abs(a-i)===1&&Math.floor(a/N)===Math.floor(i/N));if(near){[grid[a],grid[i]]=[grid[i],grid[a]];if(!runs().size)[grid[a],grid[i]]=[grid[i],grid[a]];settle()}draw()}
+settle();score=0;document.getElementById('sc').textContent='Score 0';draw();GCP.ready();</script></body></html>

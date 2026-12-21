@@ -5,7 +5,7 @@
 // content checks (src/originality.js, src/content-check.js). Rooms go through a small relay with the same protocol as
 // src/room.ts. Workers AI is called over the REST API when CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_ACCOUNT_API_TOKEN are set.
 import http from 'node:http';
-import { readFileSync, readdirSync, statSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, dirname, extname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -83,7 +83,9 @@ export async function startPlatform() {
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url, 'http://x');
     try {
-      if (u.pathname.startsWith('/api/rt/')) {
+      // the platform's game services: at the root, and as the SDK calls them through the game's own address
+      // (/c/<id>/~t/<token>/api/rt/save), which the game Worker answers with the platform in production
+      if (u.pathname.startsWith('/api/rt/') || /^\/c\/[^/]+\/(?:~t\/[^/]+\/)?api\/rt\//.test(u.pathname)) {
         let body = ''; for await (const ch of req) body += ch;
         res.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
         return res.end(JSON.stringify({ ok: true, value: null, rows: [], stats: {}, keys: [] }));
@@ -148,8 +150,8 @@ export async function browserCheck(url, usesWebGPU, platformOrigin) {
   const ctx = await browser.newContext({ viewport: { width: 960, height: 540 }, deviceScaleFactor: 1, acceptDownloads: false });
   try {
     const page = await ctx.newPage();
-    const { report, shots } = await verifyPage(page, url, { readyTimeoutS: 30, minFrames: 6, observeS: 3, playthroughS: 30, usesWebGPU, platformOrigin, openPage: () => ctx.newPage() });
-    return { report, shot: shots.length ? Buffer.from(shots[0]) : null };
+    const { report, shots, frames } = await verifyPage(page, url, { readyTimeoutS: 30, minFrames: 6, observeS: 3, playthroughS: 30, usesWebGPU, platformOrigin, openPage: () => ctx.newPage() });
+    return { report, shot: shots.length ? Buffer.from(shots[0]) : null, frames: (frames || []).map((f) => Buffer.from(f)) };
   } finally { await ctx.close(); }
 }
 export const closeBrowser = async () => { if (browser) await browser.close(); browser = null; };
@@ -178,19 +180,44 @@ export function matchesFor(me, owner, live) {
 
 // ---------------------------------------------------------------------------------------------- Workers AI over REST
 export const AI_ON = !!(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_ACCOUNT_API_TOKEN) && !process.env.NO_AI;
-export const aiUsage = { calls: 0, input_tokens: 0 };
-/** Same contract as aiDecide in src/ai.ts. */
-export async function aiDecide(model, state, questions, extra = {}) {
+// Workers AI prices (USD per million input tokens; Clef models do not charge output tokens), from
+// developers.cloudflare.com/workers-ai/platform/pricing on 2026-12-21
+export const PRICE = { 'clef-2': 0.24, clef: 0.24, 'clef-omni': 0.15, 'clef-flash': 0.038 };
+// a spend ledger kept across runs (AI_LEDGER, default under the OS temp dir) and a hard stop (AI_BUDGET_USD, default
+// 0.9): once the ledger reaches it, every further call answers null as if AI were off, so a run never overspends
+const LEDGER = process.env.AI_LEDGER || join(tmpdir(), 'gcp-moderation-ai-ledger.json');
+const BUDGET = Number(process.env.AI_BUDGET_USD || 0.9);
+const readLedger = () => { try { return JSON.parse(readFileSync(LEDGER, 'utf8')); } catch { return { usd: 0, calls: 0, tokens: {}, refused: 0 }; } };
+export const aiUsage = { calls: 0, input_tokens: 0, usd: 0, by_model: {}, refused: 0, ledger: LEDGER, budget: BUDGET };
+export const ledgerTotal = () => readLedger();
+function charge(model, tokens) {
+  const usd = tokens * (PRICE[model] ?? 0.24) / 1e6;
+  aiUsage.calls++; aiUsage.input_tokens += tokens; aiUsage.usd += usd;
+  const m = aiUsage.by_model[model] ||= { calls: 0, tokens: 0, usd: 0 }; m.calls++; m.tokens += tokens; m.usd += usd;
+  const l = readLedger(); l.usd += usd; l.calls++; l.tokens[model] = (l.tokens[model] || 0) + tokens;
+  writeFileSync(LEDGER, JSON.stringify(l));
+}
+// the platform's chains (src/ai-models.ts): which model answers each use first, and which next if it fails
+const CHAIN = { content_review: ['clef-2', 'clef-omni', 'clef'], content_cover: ['clef-2', 'clef-omni', 'clef'], copy_judge_flash: ['clef-flash'], copy_judge: ['clef-2', 'clef'] };
+/** Same contract as aiDecide in src/ai.ts. `use` is a key of CHAIN, or a model name. */
+export async function aiDecide(use, state, questions, extra = {}) {
   if (!AI_ON) return null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/cloudflare/${model}`, { method: 'POST', headers: { authorization: `Bearer ${process.env.CLOUDFLARE_ACCOUNT_API_TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ model, state, questions, ...extra }) });
-      const j = await r.json(); const answers = j?.result?.answers;
-      aiUsage.calls++; aiUsage.input_tokens += j?.result?.usage?.input_tokens || 0;
-      if (!answers) { if (attempt === 2) console.error('ai error', model, JSON.stringify(j.errors || j).slice(0, 300)); continue; }
-      for (const [id, q] of Object.entries(questions)) { const a = answers[id]; if (!a || a.type !== q.type) return null; }
-      return answers;
-    } catch (e) { if (attempt === 2) console.error('ai failed', String(e)); }
+  for (const model of CHAIN[use] || [use]) {
+    // clef-omni reads at most 4 images, clef 4 (src/ai-models.ts capsOf)
+    const ex = extra.images && /^clef(-omni)?$/.test(model) ? { ...extra, images: spreadPick(extra.images, 4) } : extra;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (readLedger().usd >= BUDGET) { aiUsage.refused++; return null; }
+      try {
+        const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/cloudflare/${model}`, { method: 'POST', headers: { authorization: `Bearer ${process.env.CLOUDFLARE_ACCOUNT_API_TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ model, state, questions, ...ex }) });
+        const j = await r.json(); const answers = j?.result?.answers;
+        const tokens = j?.result?.usage?.input_tokens || 0;
+        if (tokens) charge(model, tokens); else if (answers) charge(model, 0);
+        if (!answers) { if (attempt === 1) console.error('ai error', model, JSON.stringify(j.errors || j).slice(0, 300)); continue; }
+        for (const [id, q] of Object.entries(questions)) { const a = answers[id]; if (!a || a.type !== q.type) return null; }
+        return Object.assign(answers, { __model: model });
+      } catch (e) { if (attempt === 1) console.error('ai failed', model, String(e)); }
+    }
   }
   return null;
 }
+const spreadPick = (list, n) => (list.length <= n ? list : Array.from({ length: n }, (_, i) => list[Math.round(i * (list.length - 1) / (n - 1))]));
