@@ -7744,5 +7744,7 @@
   "The workbench could not load. Check your connection and try again.": "워크벤치를 불러오지 못했습니다. 연결을 확인하고 다시 시도하세요.",
   "The workbench did not open": "워크벤치가 열리지 않았습니다",
   "The workbench is not set up yet. Try again later.": "워크벤치가 아직 준비되지 않았습니다. 나중에 다시 시도하세요.",
-  "The workbench could not be opened. Try again in a minute.": "워크벤치를 열지 못했습니다. 1분 후 다시 시도하세요."
+  "The workbench could not be opened. Try again in a minute.": "워크벤치를 열지 못했습니다. 1분 후 다시 시도하세요.",
+  "Content: the AI review was unsure it is fine to show players": "콘텐츠: AI 검토가 플레이어에게 보여도 되는지 확신하지 못했습니다",
+  "A version the content review finds fine with less than this likelihood (percent), and does not refuse, waits for an admin to look at it (owner decision 2026-12-21: 80)": "콘텐츠 검토에서 \"정상\" 확률이 이 값(퍼센트) 미만이고 거부되지 않은 버전은 관리자가 확인할 때까지 대기합니다 (소유자 결정 2026-12-21: 80)"
 }

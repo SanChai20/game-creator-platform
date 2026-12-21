@@ -107,6 +107,10 @@ export function conductRules({ texts = [], report = {} }) {
   if ((c.workers || 0) > 0 && sockets.length) notes.push(`Runs a background worker while connected to ${sockets[0].host}, a server outside the platform.`);
   const sends = (c.external || []).filter((x) => x.type !== 'websocket' && x.method && x.method !== 'GET');
   if (sends.length) notes.push(`Sends data to another site: ${[...new Set(sends.map((x) => x.host))].slice(0, 3).join(', ')}.`);
+  // tries the game's security policy stopped (it never declared those sites): nothing left the browser, but the try is
+  // evidence for a person reviewing the game (recheck 2026-12-21)
+  const blocked = (c.blocked || []).filter((x) => x && x.host);
+  if (blocked.length) notes.push(`Tried to reach ${[...new Set(blocked.map((x) => x.host))].slice(0, 3).join(', ')}, which it does not declare; the platform blocked it.`);
   if (sockets.length && !(c.workers > 0)) notes.push(`Connects to another server: ${[...new Set(sockets.map((x) => x.host))].slice(0, 3).join(', ')}.`);
   return { reason: null, notes };
 }
@@ -320,9 +324,9 @@ const dataUrl = (u8) => `data:${u8[0] === 0xff && u8[1] === 0xd8 ? 'image/jpeg' 
  * Returns { ok, reason, category, undeclared, notes, ai: { choice, probabilities, sexual, violence } | null, by: 'rules' | 'ai' }.
  * `aiRequired`: when `ai` is given and gives no usable answer, the result is a retry (category review_unavailable), not a
  * pass on the rules alone.
- * @param {{ listing: any, html?: string, pageText?: string, texts?: { path: string, text: string }[], report?: any, shot?: Uint8Array | null, frames?: Uint8Array[], video?: string | null, content?: any, ai?: ((model: string, state: unknown, questions: any, extra: any) => Promise<any>) | null, threshold?: number, matureAllowed?: boolean, aiRequired?: boolean }} args
+ * @param {{ listing: any, html?: string, pageText?: string, texts?: { path: string, text: string }[], report?: any, shot?: Uint8Array | null, frames?: Uint8Array[], video?: string | null, content?: any, ai?: ((model: string, state: unknown, questions: any, extra: any) => Promise<any>) | null, threshold?: number, reviewBelow?: number, matureAllowed?: boolean, aiRequired?: boolean }} args
  */
-export async function contentCheck({ listing, html = '', pageText = '', texts = [], report = {}, shot = null, frames = [], video = null, content = null, ai = null, threshold = 0.5, matureAllowed = true, aiRequired = false }) {
+export async function contentCheck({ listing, html = '', pageText = '', texts = [], report = {}, shot = null, frames = [], video = null, content = null, ai = null, threshold = 0.5, reviewBelow = 0, matureAllowed = true, aiRequired = false }) {
   const conduct = conductRules({ texts, report });
   if (conduct.reason) return { ok: false, category: 'conduct', reason: conduct.reason, notes: conduct.notes, ai: null, by: 'rules' };
   const notes = [...conduct.notes];
@@ -346,9 +350,13 @@ export async function contentCheck({ listing, html = '', pageText = '', texts = 
     if (a && a.type === 'choice') {
       const probs = a.probabilities || {}, bad = Object.entries(probs).filter(([k]) => k !== 'fine').sort((x, y) => y[1] - x[1])[0];
       judged = { choice: a.choice, probabilities: probs, sexual: sx?.probabilities || null, violence: vi?.probabilities || null, frames: pics.length };
+      // the review is not sure the game is fine and refuses nothing (owner decision 2026-12-21): a person looks at it. The same
+      // answer comes back when asked again, so asking the creator to deploy again would only repeat it.
+      const fine = Number(probs.fine ?? 0);
+      const unsure = reviewBelow > 0 && fine < reviewBelow && !(bad && bad[1] >= threshold);
       // an answer whose choice is a disallowed category while its probabilities clear the game is not an answer (audit
       // R19 re-review): it is not trusted either way, and the version waits to be reviewed again
-      if (a.choice && a.choice !== 'fine' && a.choice in probs && !(bad && bad[1] >= threshold)) return { ok: false, category: 'review_unavailable', retry: true, conflict: true, reason: 'The content review gave an answer that contradicts itself, so it was not used. Nothing is known to be wrong with the game: deploy the preview again in a few minutes and it is reviewed again.', notes, ai: judged, by: 'ai' };
+      if (!unsure && a.choice && a.choice !== 'fine' && a.choice in probs && !(bad && bad[1] >= threshold)) return { ok: false, category: 'review_unavailable', retry: true, conflict: true, reason: 'The content review gave an answer that contradicts itself, so it was not used. Nothing is known to be wrong with the game: deploy the preview again in a few minutes and it is reviewed again.', notes, ai: judged, by: 'ai' };
       if (bad && bad[1] >= threshold) return { ok: false, category: bad[0], reason: `Reviewed as ${LABEL[bad[0]] || bad[0]} (${pct(bad[1])} likely). That is not allowed on this platform, declared or not.`, notes, ai: judged, by: 'ai' };
       if (declaredExplicit) return { ...declaredExplicit, ai: judged, by: 'rules' };
       const explicit = Number(sx?.probabilities?.explicit || 0);
@@ -356,6 +364,10 @@ export async function contentCheck({ listing, html = '', pageText = '', texts = 
       const cmp = compareDeclared(sx?.probabilities || null, vi?.probabilities || null, content, threshold);
       notes.push(...cmp.notes);
       if (cmp.reason) return { ok: false, category: cmp.category, undeclared: true, reason: cmp.reason, notes, ai: judged, by: 'ai' };
+      if (unsure) {
+        const lean = bad ? ` It leaned towards ${LABEL[bad[0]] || bad[0]} (${pct(bad[1])}).` : '';
+        return { ok: false, category: 'review', review: true, reason: `The content review was only ${pct(fine)} sure it is fine to show players.${lean} A platform admin looks at it before it goes live.`, notes, ai: judged, by: 'ai' };
+      }
       return { ok: true, category: null, reason: '', notes, ai: judged, by: 'ai' };
     }
     // The review was asked and gave no usable answer (every model failed, timed out or answered without its

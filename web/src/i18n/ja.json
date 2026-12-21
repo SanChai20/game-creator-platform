@@ -7744,5 +7744,7 @@
   "The workbench could not load. Check your connection and try again.": "ワークベンチを読み込めませんでした。接続を確認してもう一度お試しください。",
   "The workbench did not open": "ワークベンチが開きませんでした",
   "The workbench is not set up yet. Try again later.": "ワークベンチはまだ準備ができていません。後でもう一度お試しください。",
-  "The workbench could not be opened. Try again in a minute.": "ワークベンチを開けませんでした。1 分後にもう一度お試しください。"
+  "The workbench could not be opened. Try again in a minute.": "ワークベンチを開けませんでした。1 分後にもう一度お試しください。",
+  "Content: the AI review was unsure it is fine to show players": "内容：AI 審査がプレイヤーに見せてよいか判断できませんでした",
+  "A version the content review finds fine with less than this likelihood (percent), and does not refuse, waits for an admin to look at it (owner decision 2026-12-21: 80)": "内容審査で「問題なし」の確率がこの値（パーセント）未満で、拒否もされなかったバージョンは、管理者が確認するまで待機します（オーナー決定 2026-12-21：80）"
 }

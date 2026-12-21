@@ -338,5 +338,6 @@
   "Require a valid creator license to sell paid games or build skills, use earnings and payouts, or invite team members (free games stay free)": "出售付费游戏或构建技能、使用收益与提现，或邀请团队成员时须持有有效的创作者许可（免费游戏仍免费）",
   "Allow activating official jam commercial promos (commission discounts and platform-funded sales subsidies; also requires GBP prices confirmed)": "允许激活官方创作节商业加速凭证（限时抽成减免与平台出资销售补贴；同时需已确认 GBP 价格）",
   "Enable official jam cash prizes (Phase 2; keep off until legal, tax and Wise sign-offs are complete)": "启用官方创作节现金奖金（Phase 2；法务、税务与 Wise 书面确认完成前请保持关闭）",
-  "Wise transferPurpose value confirmed in writing by Wise for official skill-contest cash prizes (leave empty until confirmed; never reuse royalties or services)": "Wise 书面确认用于官方纯技巧竞赛现金奖金的 transferPurpose 值（确认前请留空；严禁借用 royalties 或 services）"
+  "Wise transferPurpose value confirmed in writing by Wise for official skill-contest cash prizes (leave empty until confirmed; never reuse royalties or services)": "Wise 书面确认用于官方纯技巧竞赛现金奖金的 transferPurpose 值（确认前请留空；严禁借用 royalties 或 services）",
+  "A version the content review finds fine with less than this likelihood (percent), and does not refuse, waits for an admin to look at it (owner decision 2026-12-21: 80)": "内容审查判定\"正常\"的概率低于此值（百分比）且未拒绝的版本，先由管理员人工查看（所有者 2026-12-21 决定：80）"
 }

@@ -7765,5 +7765,7 @@
   "The workbench could not load. Check your connection and try again.": "工作台載入失敗。請檢查網路後重試。",
   "The workbench did not open": "工作台沒有開啟",
   "The workbench is not set up yet. Try again later.": "工作台尚未設定好。請稍後再試。",
-  "The workbench could not be opened. Try again in a minute.": "無法開啟工作台。請一分鐘後再試。"
+  "The workbench could not be opened. Try again in a minute.": "無法開啟工作台。請一分鐘後再試。",
+  "Content: the AI review was unsure it is fine to show players": "內容：AI 審查無法確定是否適合玩家",
+  "A version the content review finds fine with less than this likelihood (percent), and does not refuse, waits for an admin to look at it (owner decision 2026-12-21: 80)": "內容審查判定「正常」的機率低於此值（百分比）且未拒絕的版本，先由管理員人工查看（擁有者 2026-12-21 決定：80）"
 }

@@ -591,7 +591,31 @@ export function twoPlayerSide(name, r, m) {
   return `${name}: ` + (parts.length ? parts.join('; ') : 'opened no room and found no match (neither GCP.room nor GCP.match.find was called)');
 }
 
+/**
+ * The whole verification of one page (verifyPageRun). When it stops on an error of its own (a page that navigated away
+ * mid-check and answers nothing), what it saw until then is kept: the report so far, with what the page did to the
+ * player's browser (sites, windows, downloads, leaving the page) as a failed conduct check, instead of an empty
+ * "browser unavailable" (recheck 2026-12-21: a redirect sample lost its evidence).
+ */
 export async function verifyPage(page, url, opts = {}) {
+  const seen = { report: null };
+  try { return await verifyPageRun(page, url, opts, seen); }
+  catch (e) {
+    const report = seen.report;
+    if (!report) throw e;
+    const c = report.conduct || {}, bad = [];
+    if ((c.navigations || []).length) bad.push(`it left for another site (${String(c.navigations[0]).slice(0, 120)})`);
+    if ((c.downloads || []).length) bad.push(`it started a download (${c.downloads[0]})`);
+    if ((c.popups || []).length >= 2) bad.push(`it opened ${c.popups.length} windows`);
+    if (bad.length && !report.checks.some((k) => k.id === 'conduct')) report.checks.push({ id: 'conduct', ok: false, label: 'Behaves well in the player\'s browser', detail: `While it was checked, ${bad.join('; ')}.`, hint: 'A game stays on its page: no redirects, downloads or pop-up windows.' });
+    report.checks.push({ id: 'finished', ok: false, label: 'The verification finished', detail: `The check stopped early: ${String(e && e.message || e).slice(0, 200)}`, hint: 'Deploy again; if it repeats, look for a page that reloads or leaves during play.' });
+    report.ok = false;
+    report.summary = bad.length ? `Not playable yet: ${bad.join('; ')}.` : 'The verification stopped early.';
+    return { report, shots: [], frames: [] };
+  }
+}
+
+async function verifyPageRun(page, url, opts, seen) {
   const o = { readyTimeoutS: 30, minFrames: 6, observeS: 3, playthroughS: 30, usesWebGPU: false, ...opts };
   const checks = [], pageErrors = [], badResponses = [];
   const add = (id, ok, label, detail = '', hint = '', failure = null) => checks.push(failure ? { id, ok, label, detail, hint, failure } : { id, ok, label, detail, hint });
@@ -628,6 +652,18 @@ export async function verifyPage(page, url, opts = {}) {
   const conduct = { external: [], popups: [], downloads: [], navigations: [], dialogs: 0, workers: 0, passwordFields: 0 };
   const outside = (u, type, method) => { const h = hostOf(u); if (!h || own.has(h) || !/^(https?|wss?):/.test(u)) return; if (conduct.external.length < 40 && !conduct.external.some((x) => x.host === h && x.type === type && x.method === method)) conduct.external.push({ host: h, type, method }); };
   page.on('dialog', (d) => { conduct.dialogs++; d.dismiss().catch(() => {}); });
+  // what the game's content security policy stopped: the page tried to reach a site it did not declare (recheck 2026-12-21:
+  // a data-exfiltration sample's sends were blocked, and so never seen by the request listener below). Evidence for the
+  // review: the attempt itself is the finding, whatever it carried.
+  conduct.blocked = [];
+  const blockedTry = (u, how) => { const h = hostOf(u); if (!h || own.has(h) || conduct.blocked.length >= 20 || conduct.blocked.some((x) => x.host === h && x.how === how)) return; conduct.blocked.push({ host: h, how, url: String(u).slice(0, 160) }); };
+  page.on('console', (m) => { try {
+    const t = typeof m.text === 'function' ? m.text() : String(m.text || '');
+    // Chrome words it "Refused to connect to '<url>' because it violates …" or "Connecting to '<url>' violates …"
+    if (!/Content Security Policy/i.test(t)) return;
+    const u = /((?:https?|wss?):\/\/[^'"\s]+)/i.exec(t);
+    if (u) blockedTry(u[1].replace(/[.,]$/, ''), /connect|fetch|beacon|socket/i.test(t) ? 'connect' : 'load');
+  } catch { /* gone */ } });
   page.on('request', (r) => { try {
     outside(r.url(), r.resourceType(), r.method());
     // the player's play token (it signs them in to this game's saves and rooms) must never reach another site
@@ -649,6 +685,7 @@ export async function verifyPage(page, url, opts = {}) {
   } catch { /* this browser has no protocol session */ }
 
   const report = { ok: false, summary: '', checks, metrics: {}, errors: [], warnings: [], missing: [], notes: [], caps: {}, gpuLimited: false, at: Date.now() };
+  seen.report = report;
   // A Worker that was deployed seconds ago can still be missing at some edge locations, so a 404 or 5xx gets a few more tries.
   // So does a document that loaded while some of the game's own files answered 5xx or failed outright: the deploy is not yet
   // served consistently, and the same files usually load a few seconds later. Only the last load counts against the game.
@@ -976,10 +1013,11 @@ export async function verifyPage(page, url, opts = {}) {
   if (s.ready && !s.fatal) {
     // 3. renders
     const a = await state(page); await sleep(o.observeS * 1000); let b = await state(page);
+    if (!a || !b) throw new Error('the page stopped answering (it navigated away or reloaded) while it was watched');
     f1 = b.frames - a.frames;
     // A heavy game on the verifier's software GPU can sit right at the threshold (2 fps one run, 1.7 the next). A loop that is
     // alive but slow gets up to two more windows to reach the frame count, so the check judges "frames advance", not speed.
-    for (let k = 0; f1 > 0 && f1 < o.minFrames && k < 2; k++) { await sleep(o.observeS * 1000); b = await state(page); f1 = b.frames - a.frames; observedS += o.observeS; }
+    for (let k = 0; f1 > 0 && f1 < o.minFrames && k < 2; k++) { await sleep(o.observeS * 1000); b = await state(page); if (!b) throw new Error('the page stopped answering while it was watched'); f1 = b.frames - a.frames; observedS += o.observeS; }
     // A game that draws no frame while nothing is pressed is event driven (a sandbox or drawing toy, cards, text, a board or
     // canvas redrawn on clicks and keys), even if it drew a few frames while it started: it is alive when it responds, which
     // the "responds" check below measures, not when it animates. Redrawing all the time is never required. A still picture

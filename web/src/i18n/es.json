@@ -7743,5 +7743,7 @@
   "The workbench could not load. Check your connection and try again.": "No se pudo cargar el banco de trabajo. Revisa tu conexión e inténtalo de nuevo.",
   "The workbench did not open": "El banco de trabajo no se abrió",
   "The workbench is not set up yet. Try again later.": "El banco de trabajo aún no está listo. Inténtalo más tarde.",
-  "The workbench could not be opened. Try again in a minute.": "No se pudo abrir el banco de trabajo. Inténtalo de nuevo en un minuto."
+  "The workbench could not be opened. Try again in a minute.": "No se pudo abrir el banco de trabajo. Inténtalo de nuevo en un minuto.",
+  "Content: the AI review was unsure it is fine to show players": "Contenido: la revisión de IA no estaba segura de que sea apto para los jugadores",
+  "A version the content review finds fine with less than this likelihood (percent), and does not refuse, waits for an admin to look at it (owner decision 2026-12-21: 80)": "Una versión que la revisión de contenido considera apta con una probabilidad menor que este valor (porcentaje), y que no rechaza, espera a que un administrador la revise (decisión del propietario 2026-12-21: 80)"
 }
