@@ -7,7 +7,6 @@
 import type { Env } from './env';
 import { now, safeEqual } from './util';
 import { moneyAlertMail, safetyCheckMail, safetyEmergencySig } from './mail';
-import { acpControl } from './acp-control';
 
 const H72 = 72 * 3600000;
 
@@ -121,7 +120,6 @@ export async function emergencyStopSafety(
     env.DB.prepare('UPDATE payout_profiles SET payout_locked_at = ? WHERE user_id = ?').bind(at, row.user_id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(row.user_id),
   ]);
-  await acpControl(env, row.user_id)?.endOtherLogins(null).catch(() => {});
   await moneyAlertMail(env, 'a creator reported changes they did not make', [
     `Creator ${row.user_id} used the 1-click emergency stop on "Was this you?" (${row.id}).`,
     'Their payout details are locked, all sessions were ended and withdrawals not yet sent were cancelled. Check the account and unlock payout details in Admin, Money when it is safe.',

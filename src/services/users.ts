@@ -8,7 +8,6 @@ import {
   sessionToken,
 } from '../auth';
 import type { Site } from '../sites';
-import { acpControl } from '../acp-control';
 import { hasEarningsAccess, licenseOf } from '../license';
 import { disableTwoFactor } from '../two-factor';
 import { recordSecurity } from '../safety';
@@ -87,7 +86,7 @@ export async function signInSession(
   return cookies;
 }
 
-/** Signs out the current browser session and closes its SocialHub & AcpHub sockets. */
+/** Signs out the current browser session and closes its SocialHub sockets. */
 export async function logoutSession(
   env: Env,
   req: Request,
@@ -100,7 +99,6 @@ export async function logoutSession(
     const loginId = await sha256(t);
     await env.DB.prepare('DELETE FROM sessions WHERE id = ? AND site = ?').bind(loginId, sessionSite).run();
     if (user && env.SOCIAL) await socialMod.socialHub(env, user.id).closeLogin(loginId).catch(() => {});
-    if (user) await acpControl(env, user.id)?.closeLogin(loginId).catch(() => {});
   }
   if (user) await closeUserSocialSocketsIfPresent(env, user.id);
   return sessionCookies(env, req, '', 0, site);
@@ -121,7 +119,6 @@ export async function endOtherSessionsForUser(
         .bind(userId, sessionSite, mine || '')
         .run()
     ).meta.changes || 0;
-  await acpControl(env, userId)?.endOtherLogins(mine).catch(() => {});
   await closeUserSocialSocketsIfPresent(env, userId);
   return ended;
 }
@@ -153,7 +150,6 @@ export async function disableTwoFactorAndRotateSession(
     (await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId).run()).meta.changes || 0;
   const ended = mine && totalDeleted > 0 ? Math.max(0, totalDeleted - 1) : totalDeleted;
 
-  await acpControl(env, userId)?.endOtherLogins(mine).catch(() => {});
   await closeUserSocialSocketsIfPresent(env, userId);
 
   // Rotate and keep ONLY the re-authenticated current session (2FA is now off so mfaUsed = false)

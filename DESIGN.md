@@ -1,6 +1,6 @@
 ---
 name: HearthCade
-description: Dual-origin Taste Skill 2.5.1 visual system — Night & Sky Blue editorial arcade for Play (hearthcade.com), Sheet & Biro Swiss studio for Creator (creator.hearthcade.com), with an isolated shield preserving the untouched ACP Workbench.
+description: Dual-origin Taste Skill 2.5.1 visual system — Night & Sky Blue editorial arcade for Play (hearthcade.com), Sheet & Biro Swiss studio for Creator (creator.hearthcade.com), with a compact Workbench look around the embedded bench.
 colors:
   play-night-paper: "#0a0d14"
   play-night-surface: "#131824"
@@ -67,7 +67,7 @@ spacing:
 
 ## Overview
 
-HearthCade runs two deliberately distinct Taste Skill 2.5.1 visual systems across its two public origins, plus a dedicated isolation shield that keeps the ACP Workbench (`web/src/workbench/*`, `web/src/pages/Workbench.tsx`) 100% untouched:
+HearthCade runs two deliberately distinct Taste Skill 2.5.1 visual systems across its two public origins, plus the Workbench look (`data-workbench="1"`) for the page that hosts the embedded bench (`web/src/pages/Bench.tsx`):
 
 1. **HearthCade Play (`hearthcade.com` · `gaming`) — "Night & Sky Blue" (`blue-black-cornflower`)**:
    - Defaults to **Night** (`#0a0d14` canvas, `#131824` surface, `#e9edf3` ink, `#5ab9fc` sky-blue accent with `#0a0d14` dark ink on accent), with a crisp blueprint Daylight counterpart (`#eef3fa` / `#ffffff` / `#0f52cc`).
@@ -85,8 +85,8 @@ HearthCade runs two deliberately distinct Taste Skill 2.5.1 visual systems acros
    - Geometry: three radii only: `--r-card` 16px for outer boxes (`.surface`, `.ap-panel`), `--r-ctrl` 12px for controls and boxes inside them, `--r-pill` for pills (`tests/radius-scale.mjs`). Buttons 44px (`--btn-h`), large 52px, list and nav items 40px.
    - Layout: 256px left sidebar, breadcrumb top bar with a Ctrl+K palette, large page title, borderless panels; text fields carry a 1.5px outline that turns indigo on focus (the one exception to "no hairlines", see CLAUDE.md). Sign-in and sign-up use the same look.
 
-3. **ACP Workbench Shield (`data-workbench="1"`)**:
-   - Navigating to `/console/workbench` or `/workbench` sets `document.documentElement.dataset.workbench = '1'` (both pre-paint in `web/index.html` and on SPA transitions in `web/src/main.tsx`), restoring 100% of the legacy Mineral Alabaster / Obsidian Console + Studio Teal (`#0b6e68`) + `Bricolage Grotesque` / `Geist` / `Geist Mono` + `18px`/`999px` tokens and control geometry without modifying any file in `web/src/workbench/` or `web/src/pages/Workbench.tsx`.
+3. **Workbench (`data-workbench="1"`)**:
+   - Navigating to `/console/workbench` or `/workbench` sets `document.documentElement.dataset.workbench = '1'` (pre-paint in `web/index.html` and on SPA transitions in `web/src/main.tsx`) for the compact Studio Teal (`#0b6e68`) tokens of the bar around the embedded bench; the bench's own brand is set to the same tokens.
 
 ## Named Rules
 - **One-Voice Origin Rule**: Play and Creator each keep their own palette (Creator: the indigo accent in `creatorDayTheme` / `creatorNightTheme`, `web/src/ui/tokens.ts`); never mix palettes across origins.

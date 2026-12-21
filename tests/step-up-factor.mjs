@@ -15,7 +15,6 @@ export async function load(u, c, n) { return u.startsWith('file:') && u.endsWith
 register('./ts-hook.mjs', import.meta.url);
 const { api } = await import('../src/routes/api.ts');
 const { deviceApi } = await import('../src/routes/device.ts');
-const { acpApi } = await import('../src/acp.ts');
 const { Hono } = await import('hono');
 
 function d1() {
@@ -48,14 +47,12 @@ function world({ totp = false, passkey = false, mfaAt = null, stepUp = null, sit
     await next();
   });
   app.route('/api/device', deviceApi);
-  app.route('/api/acp', acpApi);
   app.route('/api', api);
   app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
   const callJson = async (method, path, body = {}) => { const r = await app.request(SITES[site] + '/api' + path, { method, body: JSON.stringify(body), headers: { cookie, 'content-type': 'application/json' } }, env); const data = await r.json().catch(() => ({})); return { status: r.status, code: data.code, data }; };
   const call = async (method, path, body = {}) => { const r = await callJson(method, path, body); return { status: r.status, code: r.code }; };
   const seedDevice = (code = 'BCDF-GHJK') => q("INSERT INTO device_codes (id, user_code, client_name, status, created_at, expires_at) VALUES (?, ?, 'Agent', 'pending', ?, ?)", 'dc_' + code, code, t, t + 600_000);
-  const seedPair = (code = 'JKLM-NPQR') => q("INSERT INTO acp_pairs (id, code, host, agent, status, created_at, expires_at) VALUES (?, ?, 'mac', 'Agent', 'pending', ?, ?)", 'ap_' + code, code, t, t + 600_000);
-  return { DB, call, callJson, q, seedDevice, seedPair, stepUp: () => DB.sql.prepare("SELECT step_up FROM users WHERE id = 'u1'").get().step_up };
+  return { DB, call, callJson, q, seedDevice, stepUp: () => DB.sql.prepare("SELECT step_up FROM users WHERE id = 'u1'").get().step_up };
 }
 // requireConfirmed runs first, then a wrong authenticator code: 401 bad_code means the step-up passed
 const probe = (w) => w.call('POST', '/account/2fa/recovery-codes', { code: '000000' });
@@ -130,29 +127,6 @@ test('POST /api/device/:code requires second factor when TOTP or passkey is enab
   const emailChoice = world({ totp: true, stepUp: 'email' });
   emailChoice.seedDevice('BCDF-GHJN');
   assert.equal((await emailChoice.call('POST', '/device/BCDF-GHJN', { decision: 'approve', project_scope: 'all' })).status, 200);
-});
-
-test('POST /api/acp/pair/:code requires second factor when TOTP or passkey is enabled unless step_up is email', async () => {
-  for (const opts of [{ creator: true, totp: true }, { creator: true, passkey: true }]) {
-    const w = world(opts);
-    w.seedPair('JKLM-NPQR');
-    const r = await w.call('POST', '/acp/pair/JKLM-NPQR', { decision: 'approve', project_scope: 'all' });
-    assert.deepEqual({ status: r.status, code: r.code }, { status: 403, code: 'mfa_required' });
-    assert.equal(w.DB.sql.prepare("SELECT status FROM acp_pairs WHERE code = 'JKLM-NPQR'").get().status, 'pending');
-  }
-  const stale = world({ creator: true, totp: true, mfaAt: Date.now() - 11 * 60_000 });
-  stale.seedPair('JKLM-NPQS');
-  const sr = await stale.call('POST', '/acp/pair/JKLM-NPQS', { decision: 'approve', project_scope: 'all' });
-  assert.deepEqual({ status: sr.status, code: sr.code }, { status: 403, code: 'mfa_required' });
-
-  const fresh = world({ creator: true, passkey: true, mfaAt: Date.now() - 60_000 });
-  fresh.seedPair('JKLM-NPQT');
-  assert.equal((await fresh.call('POST', '/acp/pair/JKLM-NPQT', { decision: 'approve', project_scope: 'all' })).status, 200);
-  assert.equal(fresh.DB.sql.prepare("SELECT status FROM acp_pairs WHERE code = 'JKLM-NPQT'").get().status, 'approved');
-
-  const emailChoice = world({ creator: true, totp: true, stepUp: 'email' });
-  emailChoice.seedPair('JKLM-NPQV');
-  assert.equal((await emailChoice.call('POST', '/acp/pair/JKLM-NPQV', { decision: 'approve', project_scope: 'all' })).status, 200);
 });
 
 test('/account/confirm/send and /account/confirm reject with 403 when stepUpByFactor is true, and work when step_up is email', async () => {

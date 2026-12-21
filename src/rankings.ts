@@ -215,7 +215,7 @@ export const JOBS: JobDefinition[] = [
   // Minute lane (* * * * *)
   { job: 'playing', every: 1, lane: 'minute', cron: CRON_MINUTE, timeoutMs: 15_000, what: 'Playing now counts' },
   { job: 'pipeline reconcile', every: 1, lane: 'minute', cron: CRON_MINUTE, timeoutMs: 25_000, what: 'Stuck or orphaned build/publish jobs' },
-  { job: 'workbench revokes', every: 1, lane: 'minute', cron: CRON_MINUTE, timeoutMs: 15_000, what: 'Workbench agent access revokes' },
+  { job: 'retire old workbench', every: 1, lane: 'minute', cron: CRON_MINUTE, timeoutMs: 15_000, what: 'Revokes the old ACP workbench grants until none are left' },
   { job: 'jam translations', every: 1, lane: 'minute', cron: CRON_MINUTE, timeoutMs: 25_000, what: 'Retried event translations' },
 
   // Lane A — Money & Outbox (*/10 * * * *, strictly serialized)

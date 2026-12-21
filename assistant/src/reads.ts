@@ -95,7 +95,7 @@ export const ROLE_TOOLS: Record<Role, readonly string[]> = {
 export const isRole = (v: unknown): v is Role => v === 'player' || v === 'creator';
 
 /** Paths that are never read even if a section were added for them: secrets, sign-ins, downloads, other people's files. */
-export const NEVER = /\/(?:account\/sessions|console\/agents|coupons\/keys|export|media|image|delete|download|admin|auth|oauth|acp|mcp|upload|rt)(?:\/|$)/;
+export const NEVER = /\/(?:account\/sessions|console\/agents|coupons\/keys|export|media|image|delete|download|admin|auth|oauth|norulo|mcp|upload|rt)(?:\/|$)/;
 
 export type ReadArgs = { section?: unknown; id?: unknown; slug?: unknown } & Partial<Record<(typeof QUERY_KEYS)[number], unknown>>;
 

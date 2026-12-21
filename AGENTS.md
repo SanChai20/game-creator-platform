@@ -92,8 +92,8 @@ both check it, and the creator assistant reads the guide.
 
 ## Creator license, free games and Game Jams (owner decisions, 2026-12-17)
 
-- **Free for every active account (no creator license):** Creator Console, Workbench (`workbenchProjects` in
-  `src/acp-control.ts` returns `'all'` for every active account; license expiry never stops the Workbench), MCP,
+- **Free for every active account (no creator license):** Creator Console, Workbench (the hosted bench,
+  `src/norulo.ts`: every active account may open it; license expiry never stops it), MCP,
   previews, verification, creating and publishing free games (`price_cents === 0`), sharing free build skills
   (`skill_price_cents === 0`), and participating in Game Jams (`kind = 'jam'`) with free games.
 - **Game Jam free-only rule:** Game Jam entries (`kind = 'jam'`) must be free games; paid games cannot enter. A game

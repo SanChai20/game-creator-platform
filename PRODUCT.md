@@ -9,7 +9,7 @@ web
 ## Users
 
 - **Web game players (desktop and mobile browsers):** Discover, search, browse, try, purchase, gift, bookmark, and immediately play HTML5/WebGL browser games with zero installation.
-- **Individual indie and AI-native creators (solo or collaborating on a project):** Orchestrate coding agents inside the browser Web Workbench, connect external agents (Claude, Codex, Cursor, ChatGPT) over MCP/ACP, or upload web engine exports via CLI to build, verify, publish, price, analyze, and roll back web games and reusable build skills. HearthCade is exclusively for individual natural-person creators and players (including free games, paid games, creator licenses, payouts and tax reporting); company, corporate and business accounts are not supported.
+- **Individual indie and AI-native creators (solo or collaborating on a project):** Orchestrate coding agents inside the browser Web Workbench, connect external agents (Claude, Codex, Cursor, ChatGPT) over MCP, or upload web engine exports via CLI to build, verify, publish, price, analyze, and roll back web games and reusable build skills. HearthCade is exclusively for individual natural-person creators and players (including free games, paid games, creator licenses, payouts and tax reporting); company, corporate and business accounts are not supported.
 - **Operations administrators:** Manage platform settings, moderation reports, refunds, users, and catalog approvals on a separate admin origin.
 
 ## Product Purpose
@@ -20,7 +20,7 @@ HearthCade is a dual-sided instant web game arcade and lightweight publishing st
 
 - **Three-origin separation:** `hearthcade.com` (Play storefront & inline player — instant web games by indie creators), `creator.hearthcade.com` (lightweight Creator Studio, public Creator landing page, Console, Web Workbench, Docs, Creator Store), and `admin.hearthcade.com` (Admin operations console).
 - **Lightweight rapid-iteration publishing:** Built for individual creators to go from idea to playable web game in minutes, with automated real-browser verification (startup readiness, safe areas, controls, zero human review backlog) and instant rollback.
-- **Native AI-agent authoring & web exports:** Creators can run multi-agent teams directly in the browser Web Workbench, plug in MCP/ACP tools, or upload web engine exports via the `hearthcade` CLI, and optionally share their game's build skill on the Creator Store.
+- **Native AI-agent authoring & web exports:** Creators can run multi-agent teams directly in the browser Web Workbench, plug in MCP tools, or upload web engine exports via the `hearthcade` CLI, and optionally share their game's build skill on the Creator Store.
 
 ## Operating Context
 

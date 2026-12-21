@@ -71,7 +71,6 @@ import { MIN_COMMISSION_BPS, maxCashbackImmuneSubsidyPercent } from '../jam-priz
 import { giftBlocker, giftDelivered } from '../gifts';
 import { saleStopped } from '../risk';
 import { disputeFees, stripePayoutFailed, stripePayoutPaid } from '../cash';
-import { revokeLicensedAccess } from '../acp-control';
 import { pushTo, socialHub } from '../social';
 // @ts-ignore plain JS module
 import { areFriends } from '../social-rules.js';
@@ -990,8 +989,6 @@ async function revokeCreatorFee(
   if (status === 'refunded') await bookLicenseRefunds(env, pay.id, paymentIntent);
   else await bookLicenseChange(env, pay.id, 'license_dispute', disputeId);
   await syncLicense(env, pay.user_id);
-  const u = await userById(env, pay.user_id);
-  if (u && !u.creator) await revokeLicensedAccess(env, pay.user_id).catch(() => {});
 }
 
 async function settleLicenseRefunds(env: Env, pi: string, total?: number, currency?: string | null): Promise<void> {
@@ -1011,7 +1008,7 @@ async function settleLicenseRefunds(env: Env, pi: string, total?: number, curren
         .first<{ id: string; user_id: string; status: string; amount_cents: number; currency: string | null }>()
     : null;
   if (!pay) return;
-  const out = await followLicenseRefunds(
+  await followLicenseRefunds(
     env,
     pay,
     pi,
@@ -1019,10 +1016,6 @@ async function settleLicenseRefunds(env: Env, pi: string, total?: number, curren
     (lines) => moneyAlertMail(env, 'a failed license refund met another license', lines),
     currency,
   );
-  if (out === 'revoked') {
-    const u = await userById(env, pay.user_id);
-    if (u && !u.creator) await revokeLicensedAccess(env, pay.user_id).catch(() => {});
-  }
 }
 
 async function restoreCreatorFee(env: Env, paymentIntent: string, disputeId?: string | null): Promise<void> {

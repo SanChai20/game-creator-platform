@@ -15,7 +15,6 @@
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User, type Version } from './env';
 import { checkProject, deleteFile, fileObjectKey, getProject, getVersion, listFiles, logEvent, putFile, snapshot, verKey, versionEligible, wsKey } from './projects';
 import { getSettings } from './settings';
-import { revokeAcpMemberProject } from './acp-control';
 import { licenseOf } from './license';
 import { assertFits } from './storage';
 import { sendMail } from './mail';
@@ -333,7 +332,6 @@ export async function removeMember(env: Env, actor: User, actorAccess: Access, p
   // anyone may leave; removing someone else follows the same rules as changing their access
   if (userId !== actor.id) { const ok = mayManage(actorAccess, actor.id, userId, cur, null); if (!ok.ok) throw forbidden(ok.error); }
   await env.DB.prepare('DELETE FROM project_members WHERE project_id = ? AND user_id = ?').bind(p.id, userId).run();
-  await revokeAcpMemberProject(env, userId, p.id).catch(() => false);
   await logEvent(env, p.id, userId === actor.id ? 'member_left' : 'member_removed', userId === actor.id ? `${actor.name} left` : `${actor.name} removed ${userId}`, null, via);
   return { removed: userId };
 }

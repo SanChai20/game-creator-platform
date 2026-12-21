@@ -6,7 +6,7 @@
 import type { Env } from './env';
 import { hmacHex, now } from './util';
 import { canonicalEmailKey } from './email-auth';
-import { acpControl, revokeAccountAccess } from './acp-control';
+import { revokeWorkbenchGrants } from './norulo';
 // @ts-ignore plain JS module
 import { deleteAccountStmts as socialDeleteStmts } from './social-rules.js';
 // @ts-ignore plain JS module
@@ -154,8 +154,8 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
   // the account's clips: their videos first, then their rows below
   const clipFiles = await clipKeys(db, userId).catch(() => [] as string[]);
   for (let i = 0; i < clipFiles.length; i += 100) await env.FILES.delete(clipFiles.slice(i, i + 100)).catch(() => {});
-  // Stop workbench runs and revoke all OAuth grants BEFORE deleting bridge/grant tracking rows (preserves retry indices if KV fails)
-  let grantsOk = await revokeAccountAccess(env, userId).catch(() => false);
+  // revoke every OAuth grant (the workbench's among them) before the account's rows go
+  await revokeWorkbenchGrants(env, userId).catch(() => false);
   try {
     let cursor: string | undefined;
     do {
@@ -164,7 +164,6 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
       cursor = r.cursor;
     } while (cursor);
   } catch (e) {
-    grantsOk = false;
     console.error('grants not revoked for deleted account', userId, (e as Error).message);
   }
   await db.batch([
@@ -195,11 +194,6 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare('DELETE FROM match_ratings WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM match_seats WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM device_codes WHERE user_id = ?').bind(userId),
-    db.prepare('DELETE FROM acp_pairs WHERE user_id = ?').bind(userId),
-    db.prepare('DELETE FROM acp_links WHERE user_id = ?').bind(userId),
-    ...(grantsOk
-      ? [db.prepare('DELETE FROM acp_bridges WHERE user_id = ?').bind(userId), db.prepare('DELETE FROM acp_grant_issues WHERE user_id = ?').bind(userId)]
-      : [db.prepare('DELETE FROM acp_bridges WHERE user_id = ? AND (grant_id IS NULL OR grant_revoked_at IS NOT NULL)').bind(userId), db.prepare("DELETE FROM acp_grant_issues WHERE user_id = ? AND state IN ('revoked', 'none')").bind(userId)]),
     db.prepare('DELETE FROM password_resets WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM passkeys WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM passkey_challenges WHERE user_id = ?').bind(userId),
@@ -265,9 +259,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
       if (!/no such table/i.test(String((e as Error)?.message))) throw e;
     }
   }
-  // its workbench (src/acp.ts AcpHub) closes its pages and agents and forgets its teams, and its PlayClock purges buffered state
-  try { await acpControl(env, userId)?.purge(); }
-  catch (e) { console.error('workbench not purged for deleted account', userId, (e as Error).message); }
+  // its PlayClock purges buffered state
   if (env.PLAY_CLOCK) {
     try { await (env.PLAY_CLOCK.get(env.PLAY_CLOCK.idFromName(userId)) as unknown as { purge(): Promise<void> }).purge(); }
     catch (e) { console.error('play clock not purged for deleted account', userId, (e as Error).message); }
