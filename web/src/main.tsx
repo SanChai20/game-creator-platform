@@ -74,6 +74,9 @@ const CreatorAssistant = lazy(() => import('./assistant-ui'));
 const PlayerAssistant = lazyNamed(() => import('./assistant-ui'), 'PlayerAssistant');
 const InboxDock = lazyNamed(() => import('./buyer-inbox'), 'InboxDock');
 const InboxNavCount = lazyNamed(() => import('./buyer-inbox'), 'InboxNavCount');
+// the admin site's to-do counts and notifications bell (web/src/admin-alerts.tsx): downloaded on the admin site only
+const AdminNavCount = lazyNamed(() => import('./admin-alerts'), 'AdminNavCount');
+const AdminBell = lazyNamed(() => import('./admin-alerts'), 'AdminBell');
 const BuyerMessagesPage = lazyNamed(() => import('./buyer-inbox'), 'BuyerMessagesPage');
 const Profile = lazyNamed(() => import('./pages/Profile'), 'Profile');
 const PlaytestPage = lazyNamed(() => import('./playtest-ui'), 'PlaytestPage');
@@ -826,7 +829,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
               <div className="cap">{t('Platform', '平台管理')}</div>
               {user?.role === 'admin' && adminTabs().map(([k, label]) => (
                 <Link key={k} to={adminTabPath(k)} aria-current={adminActiveTab === k && path !== '/account' && path !== '/support' && !path.startsWith('/legal') ? 'page' : undefined} title={label}>
-                  <Icon kind={adminIcons[k] || 'shield'} /><span>{label}</span>
+                  <Icon kind={adminIcons[k] || 'shield'} /><span>{label}</span><Suspense fallback={null}><AdminNavCount tab={k} /></Suspense>
                 </Link>
               ))}
               <div className="cap">{t('Sites', '站点切换')}</div>
@@ -906,6 +909,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
             <span className="t">{t('Jump to…', '跳转页面…')}</span>
             <span className="hc-kbd">{cmdHint}</span>
           </button>
+          {site === 'admin' && user?.role === 'admin' && <Suspense fallback={null}><AdminBell /></Suspense>}
         </header>
 
         <main id="main" className="ap-page">{children}</main>

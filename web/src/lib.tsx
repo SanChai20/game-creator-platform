@@ -177,8 +177,12 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
     throw new ApiError(t('Not confirmed. Nothing was changed.', '未确认，未做任何更改。'), 403, 'not_confirmed');
   }
   if (!r.ok) { const e = new ApiError(await errorMessage(j, r.status), r.status, j.code, j.hint, j.key, j.params); if (Array.isArray(j.fields)) e.fields = j.fields; throw e; }
+  if ((opts.method || (opts.body !== undefined ? 'POST' : 'GET')) !== 'GET') apiWrites.forEach((f) => f(path));
   return j as T;
 }
+/** Told the path of every change that succeeded (the admin console reads its to-do counts again after one). */
+const apiWrites = new Set<(path: string) => void>();
+export function onApiWrite(f: (path: string) => void) { apiWrites.add(f); return () => { apiWrites.delete(f); }; }
 export function useData<T = any>(path: string | null) {
   // `of` is the path the data was loaded for: after the path changes (a filter, a page, a search) the old data stays in
   // `data` for callers that want it, and `stale` says it is not this path's, so a page shows its skeleton, not old rows.

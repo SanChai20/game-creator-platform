@@ -26,6 +26,7 @@ import { decideRequest, setGameStorage, MB } from '../storage';
 import { addDays, dayOf, now, parseJson, rid } from '../util';
 import { currentPicks, JOBS } from '../rankings';
 import { requireConfirmed } from './api';
+import { alertsFor, attention, markRead } from '../admin-inbox';
 import { isCategory, markRemoved, takedownGame, takeOffline, VIOLATIONS } from '../takedown';
 import { grantLicense, isPlan, revokeLicense } from '../license';
 import { acpControl, revokeAccountAccess, revokeLicensedAccess } from '../acp-control';
@@ -72,6 +73,8 @@ admin.use('*', async (c, next) => {
       const r = id ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ? AND site = ?').bind(id, sessionSite).first<{ mfa_at: number | null }>() : null;
       if (!r?.mfa_at) throw new AppError(403, 'Confirm it is you with your authenticator app or a passkey.', 'mfa_required', me.totp_enabled_at ? 'totp' : 'passkey');
     }
+    // the console's once-a-minute read of counts and the bell is not an admin's look at records: kept out of the log
+    if (path === '/attention') return next();
     let status = 500;
     try { await next(); status = c.res.status; }
     finally {
@@ -175,6 +178,25 @@ admin.get('/overview', async (c) => {
       outbox_dead: Number(outboxHealth?.dead || 0),
     },
   });
+});
+
+// What waits for an admin (counts per queue and per tab) and the admin's own notifications (src/admin-inbox.ts). The
+// console reads /admin/attention every minute for its sidebar counts and the bell.
+admin.get('/attention', async (c) => {
+  const me = requireAdmin(c as any);
+  const [a, n] = await Promise.all([attention(c.env), alertsFor(c.env, me.id, { limit: 8, offset: 0 })]);
+  return c.json({ ...a, alerts: n.alerts, unread: n.unread });
+});
+admin.get('/alerts', async (c) => {
+  const me = requireAdmin(c as any), pg = parsePage((k) => c.req.query(k), 20, 100);
+  const r = await alertsFor(c.env, me.id, { limit: pg.limit, offset: pg.offset, unread: c.req.query('unread') === '1' });
+  return c.json({ alerts: r.alerts, unread: r.unread, ...pageMeta(r.total, pg.page, pg.per_page) });
+});
+admin.post('/alerts/read', async (c) => {
+  const me = requireAdmin(c as any), b = await c.req.json<{ ids?: unknown; all?: boolean }>().catch(() => ({} as { ids?: unknown; all?: boolean }));
+  // all: every alert; otherwise the ids given (none: nothing changes)
+  await markRead(c.env, me.id, b.all ? null : (Array.isArray(b.ids) ? b.ids : []).map(String));
+  return c.json({ ok: true });
 });
 
 admin.post('/outbox/retry', async (c) => {
@@ -832,7 +854,8 @@ admin.post('/copyright/:id', async (c) => {
 // Users (Actions); here a report is closed as dismissed or acted on.
 admin.get('/social-reports', async (c) => {
   const pg = parsePage((k) => c.req.query(k), 20, 100);
-  const status = c.req.query('status') === 'closed' ? "r.status != 'open'" : "r.status = 'open'";
+  // reports about an event entry are handled under Reports, Events (GET /admin/jam-reports)
+  const status = `${c.req.query('status') === 'closed' ? "r.status != 'open'" : "r.status = 'open'"} AND r.context NOT LIKE '%"kind":"jam_report"%'`;
   const [rows, tot] = await Promise.all([
     c.env.DB.prepare(`SELECT r.*, a.name AS reporter_name, a.email AS reporter_email, b.name AS target_name, b.email AS target_email, b.status AS target_status,
         (SELECT COUNT(*) FROM social_reports x WHERE x.target_id = r.target_id) AS target_reports

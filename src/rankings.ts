@@ -242,6 +242,7 @@ export const JOBS: JobDefinition[] = [
   { job: 'blocklist retries', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 25_000, what: 'Failed blocklist write retries' },
   { job: 'sanctions bootstrap', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 120_000, what: 'Initial US sanctions lists download' },
   { job: 'ai triage', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 120_000, what: 'AI frontline triage and moderation queues' },
+  { job: 'admin queues', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 30_000, what: 'New items waiting for an admin, announced by email and in the console' },
 
   // Lane C — Analytics, Rankings & Housekeeping (7,17,27,37,47,57 * * * *)
   { job: 'engagement', every: 10, lane: 'analytics', cron: CRON_ANALYTICS, timeoutMs: 30_000, what: 'Engagement numbers and New shelf graduation' },
@@ -254,6 +255,7 @@ export const JOBS: JobDefinition[] = [
   { job: 'identity index', every: 10, lane: 'analytics', cron: CRON_ANALYTICS, timeoutMs: 30_000, what: 'Originality identity index backfill' },
 
   // Daily Lane (17 3 * * *)
+  { job: 'admin alerts', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 20_000, what: 'Admin console notifications older than 90 days removed' },
   { job: 'cleanup', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 60_000, what: 'Expired data cleanup' },
   { job: 'fingerprints', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 60_000, what: 'Originality fingerprint backfill' },
   { job: 'idle previews', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 30_000, what: 'Idle preview Worker retirement' },
