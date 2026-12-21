@@ -1,0 +1,46 @@
+/* The admin console's bell, notifications and to-do list (web/src/admin-alerts.tsx, pages/Admin.tsx). Shared looks
+   only: the popover is .surface-float, rows are soft fills; unread is a dot and bold text, never a bar. */
+.adm-bell { flex: none; }
+.adm-bell-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; width: var(--btn-h); height: var(--btn-h); border: 0; border-radius: var(--r-ctrl); background: var(--fill); color: var(--text-2); cursor: pointer; transition: background-color var(--dur-fast); }
+.adm-bell-btn:hover { background: var(--fill-2); color: var(--text); }
+.adm-bell-btn svg { width: 18px; height: 18px; }
+.adm-bell-btn .n { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent); font: 700 11px/18px var(--font-sans); text-align: center; }
+.adm-bell-pop { position: absolute; top: calc(100% + 10px); right: 0; z-index: var(--z-modal); width: min(400px, calc(100vw - 24px)); max-height: min(560px, calc(100vh - 96px)); overflow: auto; padding: 8px; display: grid; gap: 2px; }
+.adm-pop-head { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 10px 0; font-size: 13px; color: var(--text-2); }
+.adm-textbtn { border: 0; background: none; padding: 4px 6px; border-radius: 8px; color: var(--accent); font: 600 13px var(--font-sans); cursor: pointer; }
+.adm-textbtn:hover { background: var(--fill); }
+.adm-pop-all { display: flex; justify-content: center; min-height: 40px; align-items: center; border-radius: 12px; font-weight: 600; font-size: 14px; color: var(--text-2); }
+.adm-pop-all:hover { background: var(--fill); color: var(--text); }
+.adm-empty { padding: 12px 10px; color: var(--text-3); font-size: 14px; margin: 0; }
+
+.adm-alerts { display: grid; gap: 2px; }
+.adm-alert { display: flex; align-items: flex-start; gap: 10px; width: 100%; padding: 10px; border: 0; border-radius: 12px; background: none; color: var(--text-2); font: inherit; text-align: left; cursor: pointer; }
+.adm-alert:hover, .adm-alert:focus-visible { background: var(--fill); }
+.adm-alert-dot { flex: none; width: 8px; height: 8px; margin-top: 7px; border-radius: 50%; background: transparent; }
+.adm-alert.unread { color: var(--text); }
+.adm-alert.unread .adm-alert-dot { background: var(--accent); }
+.adm-alert-text { display: grid; gap: 2px; min-width: 0; }
+.adm-alert-text b { font-weight: 550; overflow-wrap: anywhere; }
+.adm-alert.unread .adm-alert-text b { font-weight: 700; }
+.adm-alert-text small { color: var(--text-3); font-size: 12.5px; }
+
+.adm-todo-mini { display: grid; gap: 2px; padding-bottom: 4px; }
+.adm-todo-mini a { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 10px; border-radius: 12px; font-weight: 550; font-size: 14px; }
+.adm-todo-mini a:hover { background: var(--fill); }
+.adm-todo-mini .n, .adm-todo .n { margin-left: auto; min-width: 24px; height: 22px; padding: 0 7px; border-radius: var(--r-pill); background: rgb(var(--accent-rgb) / .14); color: var(--accent); font: 700 12px/22px var(--font-sans); text-align: center; }
+
+/* the overview's to-do list: one row per queue with something waiting */
+.adm-todo { display: grid; gap: 6px; }
+.adm-todo a { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 14px; border-radius: calc(var(--r-card) - 6px); background: var(--fill); font-weight: 600; }
+.adm-todo a:hover { background: var(--fill-2); }
+.adm-todo a svg { width: 18px; height: 18px; color: var(--text-2); flex: none; }
+.adm-todo small { color: var(--text-3); font-weight: 500; font-size: 13px; }
+.adm-allclear { display: flex; align-items: center; gap: 10px; color: var(--text-2); }
+.adm-allclear svg { width: 20px; height: 20px; color: var(--good); }
+
+/* a count inside a page tab */
+.ap-subnav a .n { min-width: 20px; height: 20px; padding: 0 6px; border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent); font: 700 11px/20px var(--font-sans); text-align: center; }
+
+@media (max-width: 760px) {
+  .adm-bell-btn { width: 40px; height: 40px; }
+}

@@ -29,7 +29,8 @@ import { loginIdOf, rateLimit, sessionToken, userFromRequest, type AppVariables 
 import { CONFIRM_WINDOW_MS, checkCode, confirmedUntil, markConfirmed, startCode } from './email-auth';
 import { checkFactorCode } from './two-factor';
 import { sendAuthMail } from './auth-mail';
-import { drainOutbox } from './mail';
+import { drainOutbox, notifyAdmins } from './mail';
+import { announceQueues, pruneAlerts } from './admin-inbox';
 import { gameBindings, rolloutRuntime } from './deploy';
 import { pageIsolation, withIsolation } from './page-isolation';
 import { eachStmt, purgeOldVersions, purgeRemovedGameData, retireIdlePreviews } from './cleanup';
@@ -1183,6 +1184,8 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       await job('blocklist retries', () => drainBlocklistRetries(env));
       await job('sanctions bootstrap', () => bootstrapSanctions(env));
       await job('ai triage', () => runAiTriageQueues(env));
+      // what waits for an admin and has no email of its own: each new item announced once (src/admin-inbox.ts)
+      await job('admin queues', () => { const base = env.PUBLIC_ORIGIN || 'https://hearthcade.com'; return announceQueues(env, notifyAdmins, env.ADMIN_ORIGIN || resolveSiteOrigins({ ...env, PUBLIC_ORIGIN: base }, new URL(base)).admin); });
       break;
     }
     case CRON_ANALYTICS: {
@@ -1200,6 +1203,7 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
     case CRON_DAILY: {
       // 17 3 * * * — Daily Lane: deterministic sequential execution
       const t = now();
+      await job('admin alerts', () => pruneAlerts(env, t));
       await job('cleanup', () => eachStmt([
         env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(t),
         env.DB.prepare('DELETE FROM uploads WHERE expires_at < ?').bind(t),
