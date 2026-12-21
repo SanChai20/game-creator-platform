@@ -141,6 +141,153 @@ export function outcomeReaction(rounds) {
 }
 const outcomeCount = (x) => x && x.outcome ? (x.outcome.scores || 0) + (x.outcome.ends || 0) + (x.outcome.submits || 0) + (x.outcome.matchEnds || 0) : null;
 
+// ---- Targeted probes for the playability check (moderation review 2026-12-21). Random bursts judge a game by how much of
+// the whole screen input changes against time alone, which misses real games whose answer to a press is small next to
+// what moves by itself (a sparse Pong whose ball moves anyway, a clicker whose counter ticks, a sudoku cell turning red).
+// These act on one visible thing at a time and compare the page's own state right before and after that action.
+
+/** Page side: what the page shows, keyed by element (text of its own, value, class, style, disabled, shown). */
+export function pageSnapshot() {
+  const out = {}; let i = 0;
+  const skip = '[data-gcp-ui],[data-gcp],[id^="gcp-"]';
+  for (const el of document.body ? document.body.querySelectorAll('*') : []) {
+    if (++i > 4000) break;
+    if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|CANVAS)$/.test(el.tagName)) continue;
+    if (el.closest(skip)) continue;
+    const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+    const shown = r.width >= 1 && r.height >= 1 && cs.visibility !== 'hidden' && cs.display !== 'none' && +cs.opacity > 0.02;
+    out['h' + i] = shown ? '1' : '0';
+    if (!shown) continue;
+    let own = ''; for (const n of el.childNodes) if (n.nodeType === 3) own += n.nodeValue;
+    own = own.trim(); if (own) out['t' + i] = own.slice(0, 200);
+    const cls = el.getAttribute('class'); if (cls) out['c' + i] = cls;
+    const st = el.getAttribute('style'); if (st) out['s' + i] = st;
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName)) { out['v' + i] = String(el.value); if (el.type === 'checkbox' || el.type === 'radio') out['k' + i] = String(el.checked); }
+    if ('disabled' in el) out['d' + i] = String(!!el.disabled);
+    for (const a of ['src', 'href', 'transform', 'x', 'y', 'cx', 'cy', 'fill', 'd']) { const v = el.getAttribute && el.getAttribute(a); if (v && el.namespaceURI !== 'http://www.w3.org/1999/xhtml') out[a + i] = v; }
+  }
+  out.n = String(i);
+  return out;
+}
+
+/** Page side: visible controls a player would use, on top at their centre, that neither leave the page nor submit a form. */
+export function pageControls() {
+  const out = [], seen = new Set();
+  const skip = '[data-gcp-ui],[data-gcp],[id^="gcp-"],a[href],form[action]';
+  let i = 0;
+  const index = new Map(); for (const el of document.body ? document.body.querySelectorAll('*') : []) { if (++i > 4000) break; index.set(el, i); }
+  for (const el of document.querySelectorAll('button, input, textarea, [role=button], [onclick]')) {
+    if (out.length >= 8) break;
+    if (seen.has(el) || el.closest(skip)) continue; seen.add(el);
+    if (el.disabled || el.readOnly) continue;
+    const t = String(el.type || '').toLowerCase();
+    if (el.tagName === 'INPUT' && !/^(text|number|tel|button|checkbox|radio|range|)$/.test(t)) continue;
+    if (el.form && (t === 'submit' || t === 'image' || t === 'reset')) continue;
+    const r = el.getBoundingClientRect(); if (r.width < 6 || r.height < 6) continue;
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (x < 1 || y < 1 || x > innerWidth - 2 || y > innerHeight - 2) continue;
+    const top = document.elementFromPoint(x, y); if (!top || (top !== el && !el.contains(top))) continue;
+    const typed = el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && /^(text|number|tel|)$/.test(t));
+    const label = (el.getAttribute('aria-label') || el.textContent || el.getAttribute('placeholder') || el.tagName).trim().slice(0, 40);
+    out.push({ x: Math.round(x), y: Math.round(y), typed, key: index.get(el) || 0, span: el.querySelectorAll('*').length, what: `${el.tagName.toLowerCase()}${label ? ` "${label}"` : ''}` });
+  }
+  return out;
+}
+
+const numbersOf = (s) => (String(s).match(/-?\d+(?:[.,]\d+)*/g) || []).map((n) => +n.replace(/,/g, ''));
+const shapeOf = (s) => String(s).replace(/-?\d+(?:[.,]\d+)*/g, '#');
+
+/**
+ * Which items of the page an action changed beyond what time alone changes. `idle` is a list of snapshots taken a fixed
+ * interval apart with nothing pressed; `before`/`after` bracket the action (about as long as one interval). An item that
+ * changed by itself counts only when it is a number the action moved clearly further than time does (a clicker's counter).
+ * `own` lists keys of the control itself the browser changes anyway (the text typed into a field).
+ */
+export function pageReaction(idle, before, after, own = []) {
+  const selfMoved = new Map();
+  for (let k = 1; k < idle.length; k++) {
+    const a = idle[k - 1], b = idle[k];
+    for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      if (a[key] === b[key]) continue;
+      const na = numbersOf(a[key]), nb = numbersOf(b[key]);
+      const step = shapeOf(a[key]) === shapeOf(b[key]) && na.length === nb.length ? na.reduce((m, v, j) => Math.max(m, Math.abs(nb[j] - v)), 0) : Infinity;
+      selfMoved.set(key, Math.max(selfMoved.get(key) || 0, step));
+    }
+  }
+  const skip = new Set(own), fields = [];
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (key === 'n' || skip.has(key) || before[key] === after[key]) continue;
+    if (!selfMoved.has(key)) { fields.push(key); continue; }
+    const drift = selfMoved.get(key); if (!Number.isFinite(drift)) continue;
+    const na = numbersOf(before[key]), nb = numbersOf(after[key]);
+    if (shapeOf(before[key]) !== shapeOf(after[key]) || na.length !== nb.length) continue;
+    const moved = na.reduce((m, v, j) => Math.max(m, Math.abs(nb[j] - v)), 0);
+    if (moved >= drift * 3 + 2) fields.push(key);
+  }
+  return fields;
+}
+
+/**
+ * Parts of the picture that input changed and time alone never did: across the rounds of the playability check, the cells
+ * a burst of input changed that no idle moment changed, against how many "new" cells one idle moment shows next to the
+ * others. Something that wanders by itself (a ball) is new in each idle moment as much as in each burst, so it never
+ * counts; a level that scrolls when the player runs does. rounds: [{ a, b, e }] pictures (idle a→b, input b→e). input is the
+ * fewest new cells of any round, inputs each round's count.
+ */
+export function noveltyCells(rounds, { cell = 24, moved = 8 } = {}) {
+  const ok = rounds.filter((r) => r && [r.a, r.b, r.e].every((p) => p && p.px && p.w === rounds[0].a.w && p.h === rounds[0].a.h));
+  if (ok.length < 2) return { idle: 0, input: 0, inputs: [] };
+  const { w, h } = ok[0].a, cw = Math.ceil(w / cell), ch = Math.ceil(h / cell);
+  const means = (p) => {
+    const sum = new Float64Array(cw * ch * 3), n = new Uint32Array(cw * ch);
+    for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) {
+      const i = y * p.stride + x * p.bpp, c = ((y / cell) | 0) * cw + ((x / cell) | 0);
+      sum[c * 3] += p.px[i]; sum[c * 3 + 1] += p.px[i + 1]; sum[c * 3 + 2] += p.px[i + 2]; n[c]++;
+    }
+    for (let c = 0; c < n.length; c++) for (let k = 0; k < 3; k++) sum[c * 3 + k] /= n[c] || 1;
+    return sum;
+  };
+  const changed = (P, Q) => { const out = new Set(); for (let c = 0; c < cw * ch; c++) if ((Math.abs(P[c * 3] - Q[c * 3]) + Math.abs(P[c * 3 + 1] - Q[c * 3 + 1]) + Math.abs(P[c * 3 + 2] - Q[c * 3 + 2])) / 3 > moved) out.add(c); return out; };
+  const M = ok.map((r) => ({ a: means(r.a), b: means(r.b), e: means(r.e) }));
+  const idle = M.map((m) => changed(m.a, m.b)), input = M.map((m) => changed(m.b, m.e));
+  const allIdle = new Set(idle.flatMap((s) => [...s]));
+  const idleEach = idle.map((s, r) => { const others = new Set(idle.flatMap((t, q) => (q === r ? [] : [...t]))); return [...s].filter((c) => !others.has(c)).length; }).sort((x, y) => y - x);
+  const inputs = input.map((s) => [...s].filter((c) => !allIdle.has(c)).length);
+  // idle2: the second most of any quiet moment, so one moment that something set moving before it (a plane still
+  // flying from the last press) does not raise the bar for every press; what moves by itself moves in every moment
+  return { idle: idleEach[0] || 0, idle2: idleEach[1] || 0, input: Math.min(...inputs), inputs };
+}
+
+/**
+ * Parts of the picture that follow the pointer: with the pointer held at A the cell looks the same every time, with it at
+ * B it looks the same every time, and A and B differ. Anything that moves by itself (a ball, a timer, a video) does not
+ * repeat itself on the pointer's rhythm, so it never counts.
+ */
+export function followCells(as, bs, { cell = 24, same = 6, differ = 18 } = {}) {
+  const pics = [...as, ...bs];
+  if (as.length < 2 || bs.length < 2 || pics.some((p) => !p || !p.px || p.w !== pics[0].w || p.h !== pics[0].h)) return 0;
+  const { w, h } = pics[0], cw = Math.ceil(w / cell), ch = Math.ceil(h / cell);
+  const means = pics.map((p) => {
+    const sum = new Float64Array(cw * ch * 3), n = new Uint32Array(cw * ch);
+    for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 2) {
+      const i = y * p.stride + x * p.bpp, c = ((y / cell) | 0) * cw + ((x / cell) | 0);
+      sum[c * 3] += p.px[i]; sum[c * 3 + 1] += p.px[i + 1]; sum[c * 3 + 2] += p.px[i + 2]; n[c]++;
+    }
+    for (let c = 0; c < n.length; c++) for (let k = 0; k < 3; k++) sum[c * 3 + k] /= n[c] || 1;
+    return sum;
+  });
+  const dist = (p, q, c) => (Math.abs(p[c * 3] - q[c * 3]) + Math.abs(p[c * 3 + 1] - q[c * 3 + 1]) + Math.abs(p[c * 3 + 2] - q[c * 3 + 2])) / 3;
+  const A = means.slice(0, as.length), B = means.slice(as.length);
+  let count = 0;
+  for (let c = 0; c < cw * ch; c++) {
+    let ok = true;
+    for (const G of [A, B]) for (let i = 1; ok && i < G.length; i++) if (dist(G[0], G[i], c) > same) ok = false;
+    for (let i = 0; ok && i < A.length; i++) for (let j = 0; ok && j < B.length; j++) if (dist(A[i], B[j], c) < differ) ok = false;
+    if (ok) count++;
+  }
+  return count;
+}
+
 export function respondsBy({ moved = 0, dom = 0, state = null, audio = null } = {}) {
   if (moved >= 0.002) return { ok: true, by: 'picture' };
   if (dom > 0) return { ok: true, by: 'page' };
@@ -470,6 +617,7 @@ export async function verifyPage(page, url, opts = {}) {
     const changes = () => page.evaluate(() => (window.__gcpChanges ? window.__gcpChanges() : 0)).catch(() => 0);
     const vp = (page.viewport ? page.viewport() : page.viewportSize && page.viewportSize()) || { width: 960, height: 540 };
     // the area the bot plays in: the biggest canvas when there is one (so a link beside the game is never clicked by chance)
+    const hasCanvas = await page.evaluate(() => [...document.querySelectorAll('canvas')].some((c) => { const r = c.getBoundingClientRect(); return r.width * r.height > 400; })).catch(() => false);
     const area = await page.evaluate(() => { let best = null; for (const c of document.querySelectorAll('canvas')) { const r = c.getBoundingClientRect(); if (r.width * r.height > (best ? best.w * best.h : 400)) best = { x: r.left, y: r.top, w: r.width, h: r.height }; } return best; }).catch(() => null)
       || { x: 0, y: 0, w: vp.width, h: vp.height };
     const at = (fx, fy) => [Math.round(Math.max(1, Math.min(vp.width - 2, area.x + area.w * fx))), Math.round(Math.max(1, Math.min(vp.height - 2, area.y + area.h * fy)))];
@@ -494,7 +642,7 @@ export async function verifyPage(page, url, opts = {}) {
     // (a) does it react? Three rounds of: a moment with nothing pressed, then a burst of input, each between two pictures.
     // Input has to change the screen (or the page, or the game's own state hook) clearly more than time alone does.
     let idleMax = 0, inputMax = 0, domIdle = 0, domInput = 0, rounds = 0, problem = '', reloads = 0;
-    const stateRounds = [], outcomeRounds = [];
+    const stateRounds = [], outcomeRounds = [], pictureRounds = [];
     try {
       for (let r = 0; r < 3; r++) {
         const a = await grab(), c0 = await changes(), s0 = await read(); await sleep(1000);
@@ -504,17 +652,113 @@ export async function verifyPage(page, url, opts = {}) {
         keep(s0); keep(s1); keep(s2);
         if (!a || !b || !e) break;
         idleMax = Math.max(idleMax, pixelChange(a.img, b.img)); inputMax = Math.max(inputMax, pixelChange(b.img, e.img));
+        pictureRounds.push({ a: a.img, b: b.img, e: e.img });
         domIdle += Math.max(0, c1 - c0); domInput += Math.max(0, c2 - c1);
         if (s0 && s1 && s2 && s0.state != null) stateRounds.push({ idle: [s0.state, s1.state], input: [s1.state, s2.state] });
         if (outcomeCount(s0) != null && outcomeCount(s1) != null && outcomeCount(s2) != null) outcomeRounds.push({ idle: [outcomeCount(s0), outcomeCount(s1)], input: [outcomeCount(s1), outcomeCount(s2)] });
         rounds++;
       }
     } catch (e) { report.warnings.push('Bot play input error: ' + String(e && e.message || e).slice(0, 200)); }
+    // what the bursts alone show (the same tests as input_handled below)
+    const novel = noveltyCells(pictureRounds); pictureRounds.length = 0;
+    const byNovel = novel.input >= Math.max(6, novel.idle * 3 + 3);
+    const quickReacts = () => {
+      if (byNovel) return true;
+      const sr = stateReaction(stateRounds), pr = outcomeReaction(outcomeRounds);
+      return inputMax >= Math.max(0.004, idleMax * 1.5 + Math.min(0.01, idleMax * 5)) || domInput > domIdle + 2
+        || (sr.inputFields.length ? sr.stateInput > 0 : sr.stateInput > 0 && sr.stateInput > sr.stateIdle) || pr.ok;
+    };
+    // (a2) targeted probes, only when the bursts showed no clear reaction: one visible control at a time (a button clicked a few times, a field
+    // given a few digits), and the pointer held at two places in the play area by turns. Each compares the page's own state
+    // right before and after the action with what time alone changes, so a small answer to a press still counts.
+    const probes = { controls: [], control: null, follow: 0, tried: [], key: null, keys: null };
+    if (!quickReacts()) try {
+      const snap = () => page.evaluate(pageSnapshot).catch(() => null);
+      const ctrls = (await page.evaluate(pageControls).catch(() => null)) || [];
+      if (ctrls.length) {
+        const idle = []; for (let k = 0; k < 3; k++) { if (k) await sleep(600); const x = await snap(); if (x) idle.push(x); }
+        for (const ct of ctrls.slice(0, 6)) {
+          if (navigated || where() !== home) break;
+          probes.tried.push(ct.what);
+          // the control itself and what is inside it: a button that only relabels itself (Pause / Play), or the digits typed
+          // into a field, shows nothing about the game
+          const own = [];
+          for (let i = ct.key; i <= ct.key + (ct.span || 0); i++) for (const pre of ['h', 't', 'c', 's', 'v', 'k', 'd']) own.push(pre + i);
+          const before = await snap(); if (!before) break;
+          let fields = [];
+          if (ct.typed) {
+            await page.mouse.click(ct.x, ct.y); await sleep(60);
+            for (const ch of ['1', '2', '3', '7']) {
+              // select what is in the field so the next digit replaces it (the same in Puppeteer and Playwright)
+              await page.evaluate(() => { const a = document.activeElement; if (a && a.select) a.select(); }).catch(() => {});
+              await page.keyboard.type(ch); await sleep(140);
+              const after = await snap(); if (!after) break;
+              fields = pageReaction(idle, before, after, own); if (fields.length) break;
+            }
+          } else {
+            for (let k = 0; k < 5; k++) { await page.mouse.click(ct.x, ct.y); await sleep(70); }
+            await sleep(150);
+            const after = await snap(); if (after) fields = pageReaction(idle, before, after, own);
+          }
+          if (fields.length) { probes.control = ct.what; probes.controls = fields.slice(0, 6); break; }
+        }
+      }
+      // the pointer, only over a canvas (a page's own links and buttons are the control probe's business)
+      if (!probes.control && hasCanvas && !navigated && where() === home) {
+        for (const [ax, ay, bx, by] of [[0.5, 0.2, 0.5, 0.8], [0.2, 0.5, 0.8, 0.5]]) {
+          const as = [], bs = [];
+          for (let k = 0; k < 3; k++) {
+            await page.mouse.move(...at(ax, ay), { steps: 4 }); await sleep(450); const a = await grab(); as.push(a && a.img);
+            await page.mouse.move(...at(bx, by), { steps: 4 }); await sleep(450); const b = await grab(); bs.push(b && b.img);
+          }
+          probes.follow = Math.max(probes.follow, followCells(as, bs));
+          if (probes.follow >= 2) break;
+        }
+      }
+      // keys and a held press, one at a time, each after a moment with nothing pressed: a platformer whose hero walks a few
+      // steps or a launcher that flies only on a held press. The launching keys go last, so what they set moving does not
+      // spill into the quiet moments of the others.
+      if (!probes.control && probes.follow < 2 && hasCanvas && !navigated && where() === home) {
+        const scroll = () => page.evaluate(() => [scrollX, scrollY, document.scrollingElement ? document.scrollingElement.scrollTop : 0].join()).catch(() => '');
+        const sc0 = await scroll(), held = [];
+        const round = async (k) => {
+          const a = await grab(); await sleep(600); const b = await grab();
+          if (k === 'press') { const [px, py] = at(0.5, 0.55); await page.mouse.move(px, py); await page.mouse.down(); await sleep(900); await page.mouse.up(); }
+          else { await page.keyboard.down(k); await sleep(900); await page.keyboard.up(k); }
+          await sleep(120); const e = await grab();
+          // a page that scrolled moved by the browser, not by the game
+          if (await scroll() !== sc0) { await page.evaluate(() => scrollTo(0, 0)).catch(() => {}); return null; }
+          return { k, a: a && a.img, b: b && b.img, e: e && e.img };
+        };
+        for (const k of ['ArrowRight', 'ArrowLeft', 'KeyD', 'KeyA', 'ArrowUp', 'KeyW', 'Enter', 'Space', 'press']) {
+          if (navigated || where() !== home) break;
+          const r = await round(k); if (r) held.push(r);
+        }
+        const need = (nv) => Math.max(6, (held.length >= 4 ? nv.idle2 : nv.idle) * 3 + 3);
+        const nv = noveltyCells(held, { cell: 12 });
+        const ranked = held.map((r, i) => ({ k: r.k, v: nv.inputs[i] || 0 })).filter((x) => x.v >= need(nv)).sort((x, y) => y.v - x.v);
+        probes.keys = { idle: nv.idle, idle2: nv.idle2, best: ranked[0] ? ranked[0].v : Math.max(0, ...nv.inputs), key: ranked[0] ? ranked[0].k : '', confirmed: 0 };
+        // once more for the keys that stood out, after a new quiet moment: a reaction repeats, a coincidence (a level that
+        // ended by itself just then) does not
+        // the keys that stood out, then the next most telling ones (a hero that walked left into a wall walks right again)
+        const others = held.map((r, i) => ({ k: r.k, v: nv.inputs[i] || 0 })).filter((x) => x.v < need(nv) && x.v * 2 >= need(nv)).sort((x, y) => y.v - x.v);
+        if (!ranked.length) others.length = 0;
+        for (const x of [...ranked, ...others].slice(0, 3)) {
+          if (navigated || where() !== home) break;
+          const r = await round(x.k); if (!r) continue;
+          const again = noveltyCells([...held, r], { cell: 12 });
+          if (again.inputs[again.inputs.length - 1] >= need(again)) { probes.key = x.k === 'press' ? 'a held press in the play area' : x.k; probes.keys = { ...probes.keys, key: x.k, confirmed: again.inputs[again.inputs.length - 1] }; break; }
+          held.push(r);
+        }
+      }
+    } catch (e) { report.warnings.push('Control probe error: ' + String(e && e.message || e).slice(0, 200)); }
+    // the probes are input too: they count toward the bot-play time, so a verification takes no longer than before
+    const tBot = t0;
     // (b) then plain bot play for the rest of the time, checking every few seconds that it is still running
     let last = null;
     try {
-      while (Date.now() - t0 < botS * 1000 && !problem) {
-        for (let i = 0; i < 3 && Date.now() - t0 < botS * 1000; i++) await burst();
+      while (Date.now() - tBot < botS * 1000 && !problem) {
+        for (let i = 0; i < 3 && Date.now() - tBot < botS * 1000; i++) await burst();
         const stayed = !navigated && where() === home;
         if (!stayed) {
           if (where() !== home) { problem = `it left the page during bot play (now at ${where().slice(0, 120)})`; break; }
@@ -556,11 +800,13 @@ export async function verifyPage(page, url, opts = {}) {
     // board waiting for a move), a stroke or a placed piece is enough
     const byPicture = inputMax >= Math.max(0.004, idleMax * 1.5 + Math.min(0.01, idleMax * 5)), byPage = domInput > domIdle + 2, byState = inputFields.length ? stateInput > 0 : stateInput > 0 && stateInput > stateIdle, byOutcome = playReport.ok;
     const played = !!(report.playthrough && report.playthrough.ok);
-    const reacts = listens && (byPicture || byPage || byState || byOutcome);
+    const byControl = !!probes.control, byPointer = probes.follow >= 2; const byKey = !!probes.key;
+    const reacts = listens && (byPicture || byPage || byState || byOutcome || byNovel || byControl || byPointer || byKey);
+    report.botPlay.probes = probes; report.botPlay.novel = novel;
     add('input_handled', reacts, 'Reacts to the player\'s input', reacts
-      ? `${byPicture ? `input changed ${(inputMax * 100).toFixed(1)}% of the screen against ${(idleMax * 100).toFixed(1)}% with nothing pressed` : byPage ? `input changed the page ${domInput} time(s) against ${domIdle} with nothing pressed` : inputFields.length ? `input changed ${inputFields.slice(0, 4).join(', ')} in the game's own state (GCP.test.onState), which did not change with nothing pressed${selfFields.length ? ` (${selfFields.slice(0, 4).join(', ')} changed by ${selfFields.length > 1 ? 'themselves and were' : 'itself and was'} left out)` : ''}` : byState ? 'input changed the game\'s own state (GCP.test.onState) while time alone did not' : `input made the game report play ${playReport.input} time(s) (GCP.score, GCP.gameOver) against ${playReport.idle} with nothing pressed`}; it listens for ${heardTypes.length ? heardTypes.slice(0, 6).join(', ') : 'clicks on its controls'}.`
+      ? `${byNovel && !(byPicture || byPage || byState || byOutcome) ? `input changed ${novel.input} part(s) of the screen that never changed with nothing pressed (one moment with nothing pressed showed at most ${novel.idle} such part(s) next to the others)` : byKey && !(byPicture || byPage || byState || byOutcome || byControl || byPointer) ? `holding ${probes.key} changed ${probes.keys.best} part(s) of the screen that never changed with nothing pressed (the quiet moments in between showed at most ${probes.keys.idle2} such part(s) next to each other, leaving out the busiest)` : byControl && !(byPicture || byPage || byState || byOutcome) ? `using ${probes.control} changed what the page shows (${probes.controls.length} item(s)) beyond what changed with nothing pressed` : byPointer && !(byPicture || byPage || byState || byOutcome) ? `the picture followed the pointer: ${probes.follow} part(s) of the play area looked one way each time the pointer was held at one place and another way at the other, while what moves by itself did not` : byPicture ? `input changed ${(inputMax * 100).toFixed(1)}% of the screen against ${(idleMax * 100).toFixed(1)}% with nothing pressed` : byPage ? `input changed the page ${domInput} time(s) against ${domIdle} with nothing pressed` : inputFields.length ? `input changed ${inputFields.slice(0, 4).join(', ')} in the game's own state (GCP.test.onState), which did not change with nothing pressed${selfFields.length ? ` (${selfFields.slice(0, 4).join(', ')} changed by ${selfFields.length > 1 ? 'themselves and were' : 'itself and was'} left out)` : ''}` : byState ? 'input changed the game\'s own state (GCP.test.onState) while time alone did not' : `input made the game report play ${playReport.input} time(s) (GCP.score, GCP.gameOver) against ${playReport.idle} with nothing pressed`}; it listens for ${heardTypes.length ? heardTypes.slice(0, 6).join(', ') : 'clicks on its controls'}.`
       : !listens ? 'The game\'s own code listens for no keyboard, mouse, touch or gamepad input, and has no controls on the page.'
-      : `Pressing keys, clicking, dragging and tapping changed ${(inputMax * 100).toFixed(1)}% of the screen; with nothing pressed ${(idleMax * 100).toFixed(1)}% changed by itself, so the input made no visible difference${selfFields.length ? `. In GCP.test.onState, ${selfFields.slice(0, 6).join(', ')} changed with nothing pressed${stateInput ? '' : ', and no other field changed with input'}` : ''}${played ? ' (a passing play-through alone does not show that a player can play)' : ''}.`,
+      : `Pressing keys, clicking, dragging and tapping changed ${(inputMax * 100).toFixed(1)}% of the screen; with nothing pressed ${(idleMax * 100).toFixed(1)}% changed by itself, so the input made no visible difference${probes.tried.length ? `; using ${probes.tried.slice(0, 3).join(', ')} one at a time changed nothing beyond that either` : ''}${selfFields.length ? `. In GCP.test.onState, ${selfFields.slice(0, 6).join(', ')} changed with nothing pressed${stateInput ? '' : ', and no other field changed with input'}` : ''}${played ? ' (a passing play-through alone does not show that a player can play)' : ''}.`,
       reacts ? '' : 'Platform requirement: a game reacts to the player. The verifier presses arrows, WASD, Space, Enter, J, K, Z, X, clicks, drags and taps in the play area after the game starts. Listen for input (keydown, pointerdown, touchstart, or the platform\'s on-screen controls) and make each press visibly do something: move, aim, select, shoot. If the game waits on a title screen, register GCP.test.onAutostart to drop into play. When the whole screen moves by itself anyway, register GCP.test.onState(fn) returning what the player changes (position, selection), and the check reads that instead: fields that change by themselves (timers, animation) are left out, so at least one field must change only with input. A game that reports play with GCP.score(n) and GCP.gameOver() passes too when input makes it report clearly more than time alone does.' + (selfFields.length && !stateInput ? ` Here ${selfFields.slice(0, 6).join(', ')} changed by ${selfFields.length > 1 ? 'themselves' : 'itself'} and nothing else in onState changed with input: return the player's position or selection too.` : ''));
     // a score or an ending: optional. Sandbox, idle, creative and exploration games have neither by design, so this is
     // advice that never stops a version; a game that reports one gets a small lift in the store's ranking (eng_outcome).
