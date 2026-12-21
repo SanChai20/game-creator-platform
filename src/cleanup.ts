@@ -58,7 +58,7 @@ export async function purgeOldVersions(env: Env, max = 20): Promise<string[]> {
       AND NOT EXISTS (SELECT 1 FROM branches b WHERE b.project_id = v.project_id AND b.status = 'open'
         AND v.n IN (COALESCE(b.base_version, 0), COALESCE(b.head_version, 0), COALESCE(b.ws_base, 0)))
       AND (v.published_at IS NULL OR v.published_at < ?3)
-      AND v.status NOT IN ('queued', 'deploying', 'verifying') AND (v.review IS NULL OR v.review != 'pending')
+      AND v.status NOT IN ('queued', 'deploying', 'verifying') AND (v.review IS NULL OR v.review != 'pending') AND (v.orig_review IS NULL OR v.orig_review != 'pending')
     ORDER BY v.created_at LIMIT ?4`).bind(t - VERSION_MIN_AGE_DAYS * DAY, KEEP_VERSIONS, t - LIVE_KEEP_DAYS * DAY, max).all<{ project_id: string; n: number }>();
   const out: string[] = [];
   for (const r of rows.results) {

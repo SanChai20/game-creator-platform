@@ -4,7 +4,8 @@ import { rateLimit, requireUser } from '../../auth';
 import { accessProject } from '../../collab';
 import { owns } from '../../earnings';
 import { hasDesignedCover } from '../../listing';
-import { guardCover } from '../../originality-check';
+import { guardCover, shouldModerateListing } from '../../originality-check';
+import { STILL_UNRELEASED, wentLiveMeanwhile } from '../../projects';
 // @ts-ignore plain JS module
 import { checkCover, COVER, imageSize } from '../../cover-spec.js';
 import { MOTION, removeCoverVideo, reviewPassOk, storeCoverVideo } from '../../cover-motion';
@@ -74,7 +75,10 @@ api.put('/console/projects/:id/cover', async (c) => {
   const ctype = size.type === 'jpeg' ? 'image/jpeg' : `image/${size.type}`;
   const key = `covers/${p.id}-${now().toString(36)}.${ext}`;
   await c.env.FILES.put(key, bytes, { httpMetadata: { contentType: ctype } });
-  await c.env.DB.prepare('UPDATE projects SET cover_key = ?, updated_at = ? WHERE id = ?').bind(key, now(), p.id).run();
+  // a cover stored without review (the game was unreleased when read) is written only while it still is (moderation review 2026-12-21)
+  const unrev = !shouldModerateListing(p);
+  const wrote = await c.env.DB.prepare(`UPDATE projects SET cover_key = ?, updated_at = ? WHERE id = ?${unrev ? STILL_UNRELEASED : ''}`).bind(key, now(), p.id).run();
+  if (wrote?.meta && !wrote.meta.changes) { await c.env.FILES.delete(key).catch(() => {}); throw wentLiveMeanwhile(); }
   await dropOldCover(c.env, p.cover_key, key);
   await logProjectEvent(c.env, p.id, 'cover', 'Cover uploaded from the console', null, u.name || u.id).catch(() => {});
   return c.json({ cover: `${c.get('reqOrigin') || c.get('origin')}/api/media/${key}`, size: chk.size, notes: chk.notes });

@@ -131,13 +131,18 @@ export function scrubSummary(text: unknown, maxLen = 2400): string {
   return s.replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim().slice(0, maxLen);
 }
 
-/** Places a version into manual review hold (`versions.review = 'pending'`) when `copy_judge` fails closed. */
-export async function copyJudgeHold(env: Env, projectId: string, version: number, reason: string): Promise<void> {
+/**
+ * Places a version into the manual originality review (`versions.orig_review = 'pending'`) when `copy_judge` fails closed.
+ * It has its own columns (migrations/0159_review_reasons.sql), so an approval given for another reason (the browser could
+ * not run it, or it was confirmed as a game) never answers it, and an admin's denial stays: a denied version is never put
+ * back to pending (moderation review 2026-12-21). `target` is the other creator's game it is compared with.
+ */
+export async function copyJudgeHold(env: Env, projectId: string, version: number, reason: string, target: string | null = null): Promise<void> {
   if (!env.DB) return;
   const note = `Manual originality review required: ${String(reason || 'copy_judge AI unavailable').slice(0, 300)}`;
   await env.DB.prepare(
-    "UPDATE versions SET review = CASE WHEN review IN ('approved', 'denied') THEN review ELSE 'pending' END, review_note = COALESCE(NULLIF(review_note, ''), ?) WHERE project_id = ? AND n = ?",
-  ).bind(note, projectId, version).run().catch(() => {});
+    "UPDATE versions SET orig_review = 'pending', orig_review_note = ?, orig_review_target = ?, orig_reviewed_at = NULL, orig_reviewed_by = NULL WHERE project_id = ? AND n = ? AND orig_review IS NOT 'denied'",
+  ).bind(note, target, projectId, version).run().catch(() => {});
   await notifyAdmins(env, {
     category: 'ai',
     kind: 'copy_judge_hold',

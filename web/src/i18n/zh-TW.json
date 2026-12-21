@@ -7704,5 +7704,11 @@
   "{plugin} hides {sections}.": "{plugin} 隱藏了{sections}。",
   "Continue as {name}?": "以 {name} 的身分繼續？",
   "You came here from a link that signs in as {name} ({email}). Continue only if this is your account.": "你透過一個連結來到這裡，它會以 {name}（{email}）的身分登入。只有確認這是你自己的帳號時才繼續。",
-  "Not my account": "不是我的帳號"
+  "Not my account": "不是我的帳號",
+  "Approved. The creator has not asked to publish it, so it stays unpublished until they do.": "已核准。創作者尚未申請發布，因此在其申請前不會上線。",
+  "Like another creator's game; the originality check could not finish": "與其他創作者的遊戲相似，原創性檢查未能完成",
+  "Compare with": "對比",
+  "The creator asked to publish it: approving publishes it.": "創作者已申請發布：核准後即上線。",
+  "Not asked to publish yet: approving does not publish it.": "尚未申請發布：核准不會使其上線。",
+  "The game went live while this change was being saved, so it was not saved. Save it again: a released game's listing is reviewed before it is stored.": "儲存期間遊戲已上線，因此本次修改未儲存。請再儲存一次：已發布遊戲的商店資料會先審核再儲存。"
 }

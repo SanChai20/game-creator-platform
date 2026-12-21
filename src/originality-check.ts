@@ -258,6 +258,8 @@ export const matchedText = (m: { why: string[] }) => m.why.join('; ') || 'parts 
 const namesText = (m: any) => m.kin?.name_examples?.length ? ` Names found in both: ${m.kin.name_examples.join(', ')}${m.kin.shared_names > m.kin.name_examples.length ? ` and ${m.kin.shared_names - m.kin.name_examples.length} more` : ''}.` : '';
 
 const dupAiConfigured = (env: Env, s: { dup_ai: boolean }) => !!s.dup_ai && env.DEPLOY_DRIVER !== 'local';
+/** An admin's originality review approved this version next to this other creator's game (not another one found later). */
+const origApprovedFor = (v: Pick<Version, 'orig_review' | 'orig_review_target'>, other: string) => v.orig_review === 'approved' && (!v.orig_review_target || v.orig_review_target === other);
 /** Whether the content review is meant to run with AI here (it is on and a model is bound), whatever today's budget says. */
 const contentAiConfigured = (env: Env, s: { content_check: boolean }) => !!s.content_check && !!env.AI && env.DEPLOY_DRIVER !== 'local';
 /** How long an AI answer about one pair of games is reused. */
@@ -311,17 +313,18 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
   // 1. a copy of someone else's live game?
   const matches = s.dup_check ? await matchesFor(env, p, v, me) : [];
   let top = matches[0], judged: any = null, copyJudgeHeld = false;
-  if (top && top.verdict === 'similar' && s.dup_ai) {
+  // an admin already looked at this version next to this same game and found it is not a copy: the judge is not asked again
+  if (top && top.verdict === 'similar' && s.dup_ai && !origApprovedFor(v, top.project_id)) {
     const other = await env.DB.prepare('SELECT * FROM versions WHERE project_id = ? AND n = ?').bind(top.project_id, top.version).first<Version>();
     const otherFacts = other ? analyzeBundle(await readTexts(env, other.project_id, other.n, parseJson<any[]>(other.files, [])), parseJson(other.report, {})) : null;
     const { listing: theirs, project_id: _p, version: _v, slug: _s, title: _t, verdict: _x, why: _w, identity: _i, kin, ...code } = top as any;
     const measures = { ...code, title_sim: kin.title_sim, tagline_sim: kin.tagline_sim, same_genre: kin.same_genre, tags_overlap: kin.tags_overlap, shared_names: kin.shared_names, names_share: kin.names_share, name_examples: kin.name_examples, traits_overlap: kin.traits_overlap };
     judged = await judgeCopy(env, { new_game: { listing, facts: facts4ai(me.facts) }, existing_game: { listing: theirs, facts: otherFacts && facts4ai(otherFacts) }, measurements: measures }, !!kin.clef_only, p.owner_id);
     if (judged?.final && judged.verdict === 'copy') top = { ...top, verdict: 'copy' };
-    else if ((!judged || !judged.final) && dupAiConfigured(env, s) && v.review !== 'approved') {
+    else if ((!judged || !judged.final) && dupAiConfigured(env, s)) {
       // Fail closed (AI-P2-1): unscreened borderline similarity is never auto-approved; put version into manual review hold.
       copyJudgeHeld = true;
-      await copyJudgeHold(env, p.id, v.n, `similar to ${top.slug}; copy_judge unavailable or budget exhausted`);
+      await copyJudgeHold(env, p.id, v.n, `similar to ${top.slug}; copy_judge unavailable or budget exhausted`, top.project_id);
     }
   }
   const measured = top ? matchedText(top) : '';
@@ -418,6 +421,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
     ai: { judge: judged?.verdict || null, judge_p: judged?.probabilities || null, judge_model: judged?.model || null, judge_final: judged?.final ?? null, content: content?.ai?.probabilities || null },
     ...(copyJudgeHeld ? { copy_judge_hold: true } : {}),
     listing_hash: digest,
+    title: p.title,
     ...(moderatedOk ? { moderated_listing_hash: digest } : {}),
     ms: Date.now() - t0,
   };
@@ -625,8 +629,24 @@ async function moderateStoredCovers(
  * creator's own preview session (the automated browser could not run it) never went through the review, so it gets the
  * whole review here, from its files and listing. Returns a reason to refuse, or null.
  */
-export async function publishGate(env: Env, p: Project, v: Version): Promise<string | null> {
+/** A refusal from publishGate: a reason, or one that waits on the manual originality review (asked for, waiting or denied). */
+export type OriginalityRefusal = string | { reason: string; review: 'needed' | 'pending' | 'denied' } | { reason: string; code: string; http: number; fix: string; review?: undefined };
+/** A listing or cover refused, or not reviewable right now, said as what it is (moderation review 2026-12-21: a review
+ *  outage was answered as not_original with "make the game your own"). */
+const listingRefusal = (n: number, err: { status: number; code: string; reason: string }): OriginalityRefusal => {
+  const unavailable = /_unavailable$/.test(err.code);
+  return {
+    reason: `Version ${n} cannot be published: ${err.reason}`, code: err.code, http: unavailable ? 503 : 409,
+    fix: unavailable ? 'Nothing is wrong with the game for that: publish again in a few minutes, and the listing is reviewed then.' : 'Change the store listing (title, tagline, description, controls, translations or covers) so it follows the content rules, then publish again. No new deploy is needed.',
+  };
+};
+
+export async function publishGate(env: Env, p: Project, v: Version, opts: { dryRun?: boolean } = {}): Promise<OriginalityRefusal | null> {
   const s = await getSettings(env);
+  // the manual originality review is a person's decision about this version: waiting holds it, a denial stands until a new
+  // version, whatever the judge answers later (moderation review 2026-12-21)
+  if (v.orig_review === 'denied') return { review: 'denied', reason: `The platform reviewed version ${v.n} next to another creator's game and did not approve it as original work${v.orig_review_note ? `: ${v.orig_review_note}` : '.'}` };
+  if (v.orig_review === 'pending') return { review: 'pending', reason: `Version ${v.n} is like another creator's game and waits for a platform admin to compare them.` };
   const report = parseJson<Record<string, any>>(v.report, {});
   const declared = s.content_check ? await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null) : null;
   const hash = await listingDigest(p);
@@ -638,7 +658,11 @@ export async function publishGate(env: Env, p: Project, v: Version): Promise<str
     const r: Record<string, any> = { ...report, ok: true, checks: [] as any[], notes: [...(report.notes || [])] };
     await originalityCheck(env, p, v, r);
     const bad = r.checks.filter((c: any) => !c.ok);
-    if (bad.length) return `Version ${v.n} cannot be published: ${bad.map((c: any) => `${c.label.toLowerCase()}: ${c.detail}`).join(' ')}`;
+    if (bad.length) {
+      const reason = `Version ${v.n} cannot be published: ${bad.map((c: any) => `${c.label.toLowerCase()}: ${c.detail}`).join(' ')}`;
+      // the review could not run: an outage, not a finding about the game
+      return bad.every((c: any) => c.id === 'content' && c.label === 'Content review') ? listingRefusal(v.n, { status: 503, code: 'content_review_unavailable', reason: bad.map((c: any) => c.detail).join(' ') }) : reason;
+    }
     if (s.content_check && r.originality?.moderated_listing_hash !== hash) {
       const textRes = await moderateListingText(
         env,
@@ -650,9 +674,9 @@ export async function publishGate(env: Env, p: Project, v: Version): Promise<str
         v.n,
         'alert:ai_unavail:listing',
       );
-      if (textRes.err) return `Version ${v.n} cannot be published: ${textRes.err.reason}`;
+      if (textRes.err) return listingRefusal(v.n, textRes.err);
       const mediaRes = await moderateStoredCovers(env, p, s, declared, v.n);
-      if (mediaRes.err) return `Version ${v.n} cannot be published: ${mediaRes.err.reason}`;
+      if (mediaRes.err) return listingRefusal(v.n, mediaRes.err);
     }
     if (!s.dup_block) return null;
   } else if (report.originality && (s.dup_check || s.content_check)) {
@@ -667,11 +691,15 @@ export async function publishGate(env: Env, p: Project, v: Version): Promise<str
         v.n,
         'alert:ai_unavail:listing',
       );
-      if (textRes.err) return `Version ${v.n} cannot be published: ${textRes.err.reason}`;
+      if (textRes.err) return listingRefusal(v.n, textRes.err);
       const mediaRes = await moderateStoredCovers(env, p, s, declared, v.n);
-      if (mediaRes.err) return `Version ${v.n} cannot be published: ${mediaRes.err.reason}`;
+      if (mediaRes.err) return listingRefusal(v.n, mediaRes.err);
     }
-    if (report.originality.listing_hash !== hash && s.dup_check && s.dup_block) {
+    // the title is checked against other creators' live games when it changed since verification, as a live game's title
+    // edit is (guardListing), not after an unrelated change such as the description (moderation review 2026-12-21);
+    // reports made before the title was recorded fall back to any listing change
+    const titleChanged = typeof report.originality.title === 'string' ? report.originality.title !== p.title : report.originality.listing_hash !== hash;
+    if (titleChanged && s.dup_check && s.dup_block) {
       const keys = identityKeys({ title: p.title, tagline: '', names: [], look: null }).strong;
       if (keys.length) {
         const other = await env.DB.prepare(`SELECT p.title, p.slug FROM id_index i CROSS JOIN projects p ON p.id = i.project_id AND p.live_version = i.version AND p.status = 'live' AND p.owner_id != ? WHERE i.h IN (${keys.map(() => '?').join(',')}) LIMIT 1`).bind(p.owner_id, ...keys).first<{ title: string; slug: string }>();
@@ -683,7 +711,7 @@ export async function publishGate(env: Env, p: Project, v: Version): Promise<str
   const row = await env.DB.prepare('SELECT * FROM fingerprints WHERE project_id = ? AND version = ? AND algo = ?').bind(p.id, v.n, PRINTS_VERSION).first<any>();
   const me: Print & Partial<Identity> = row ? { ...rowPrint(row), ...(await identityOf(env, p.id, v.n, v.files, v.report).catch(() => ({ names: [], traits: [] }))) } : await printVersion(env, p, v);
   const top = (await matchesFor(env, p, v, me))[0];
-  if (top && top.verdict === 'similar' && s.dup_ai && v.review !== 'approved') {
+  if (top && top.verdict === 'similar' && s.dup_ai && !origApprovedFor(v, top.project_id)) {
     const listing = { title: p.title, tagline: p.tagline, description: p.description.slice(0, 400), controls: p.controls, tags: parseJson(p.tags, []) };
     const other = await env.DB.prepare('SELECT * FROM versions WHERE project_id = ? AND n = ?').bind(top.project_id, top.version).first<Version>();
     const otherFacts = other ? analyzeBundle(await readTexts(env, other.project_id, other.n, parseJson<any[]>(other.files, [])), parseJson(other.report, {})) : null;
@@ -694,8 +722,10 @@ export async function publishGate(env: Env, p: Project, v: Version): Promise<str
       return `Version ${v.n} matches "${top.title}" (/g/${top.slug}) by another creator: ${matchedText(top)}.${namesText(top)} Publishing copies of other creators' games is not allowed: give it its own title, tagline and names, and your own code and look.`;
     }
     if ((!judged || !judged.final) && dupAiConfigured(env, s)) {
-      await copyJudgeHold(env, p.id, v.n, `similar to ${top.slug}; copy_judge unavailable during publish gate`);
-      return `Version ${v.n} could not complete originality AI review and has been placed into manual review hold.`;
+      // a dry run or a preview only says what publishing would do: no hold, no admin notice (moderation review 2026-12-21)
+      if (opts.dryRun) return { review: 'needed', reason: `Version ${v.n} is like "${top.title}" by another creator, and the automated originality judge could not finish right now, so publishing asks a platform admin to compare them.` };
+      await copyJudgeHold(env, p.id, v.n, `similar to ${top.slug}; copy_judge unavailable during publish gate`, top.project_id);
+      return { review: 'pending', reason: `Version ${v.n} is like "${top.title}" by another creator, and the automated originality judge could not finish, so a platform admin compares them before it goes live.` };
     }
   }
   // the version going live is indexed under the title and tagline it goes live with (a refused one is not)

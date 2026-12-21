@@ -7683,5 +7683,11 @@
   "{plugin} hides {sections}.": "{plugin} が{sections}を非表示にしています。",
   "Continue as {name}?": "{name} として続けますか？",
   "You came here from a link that signs in as {name} ({email}). Continue only if this is your account.": "このリンクは {name}（{email}）としてサインインします。自分のアカウントの場合だけ続けてください。",
-  "Not my account": "自分のアカウントではない"
+  "Not my account": "自分のアカウントではない",
+  "Approved. The creator has not asked to publish it, so it stays unpublished until they do.": "承認しました。クリエイターがまだ公開を申請していないため、申請するまで公開されません。",
+  "Like another creator's game; the originality check could not finish": "他のクリエイターのゲームに似ています。オリジナリティチェックを完了できませんでした",
+  "Compare with": "比較対象",
+  "The creator asked to publish it: approving publishes it.": "クリエイターが公開を申請しています。承認すると公開されます。",
+  "Not asked to publish yet: approving does not publish it.": "まだ公開の申請はありません。承認しても公開されません。",
+  "The game went live while this change was being saved, so it was not saved. Save it again: a released game's listing is reviewed before it is stored.": "保存中にゲームが公開されたため、この変更は保存されませんでした。もう一度保存してください。公開済みゲームのストア情報は保存前に審査されます。"
 }

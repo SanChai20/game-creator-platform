@@ -409,6 +409,8 @@ admin.post('/games/:id/release/:n/publish', async (c) => {
   await recordGate(c.env, g);
   if (!g.ok) return c.json({ ok: false, requirements: gateView(g) }, 409);
   await logEvent(c.env, p.id, 'publish_requested', 'Published by an admin', n, 'admin:' + me.id);
+  // a release made now replaces a creator's request still waiting for a review on another version (moderation review 2026-12-21)
+  await c.env.DB.prepare('UPDATE versions SET publish_requested_at = NULL, publish_requested_by = NULL WHERE project_id = ? AND publish_requested_at IS NOT NULL').bind(p.id).run();
   await enqueue(c.env, { kind: 'publish', pid: p.id, n, origin: c.get('origin'), actor: 'admin:' + me.id, mode: 'publish' });
   return c.json({ ok: true, requirements: gateView(g) });
 });
@@ -458,23 +460,42 @@ admin.post('/shelf-requests/:id', async (c) => {
   return c.json({ ok: true });
 });
 
-// Versions the verification browser could not run (WebGPU, or no browser): a person checks them before they go live.
+// Versions a person checks before they go live: the verification browser could not run them (WebGPU, or no browser), the
+// verification found no game in them, or the originality judge could not finish on one like another creator's game. The
+// originality review has its own columns (migrations/0159_review_reasons.sql); one decision answers every review the
+// version waits for, and an approval publishes it only when the creator asked for that (moderation review 2026-12-21).
 admin.get('/reviews', async (c) => {
   const pg = parsePage((k) => c.req.query(k), 20, 100), since = now() - 30 * 86400000;
-  const where = "v.review = 'pending' OR v.reviewed_at > ?1";
+  const where = "v.review = 'pending' OR v.orig_review = 'pending' OR v.reviewed_at > ?1 OR v.orig_reviewed_at > ?1";
+  const waitingNow = "(v.review = 'pending' OR v.orig_review = 'pending')";
   const [rows, tot] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT v.project_id, v.n, v.note, v.review, v.review_note, v.reviewed_at, v.created_at, v.screenshot_key, v.report, p.title, p.slug, p.status AS game_status,
-         u.name AS author, u.email AS author_email
-       FROM versions v JOIN projects p ON p.id = v.project_id JOIN users u ON u.id = p.owner_id
-       WHERE ${where} ORDER BY (v.review = 'pending') DESC, v.created_at DESC LIMIT ?2 OFFSET ?3`).bind(since, pg.limit, pg.offset).all<any>(),
-    c.env.DB.prepare(`SELECT COUNT(*) AS n, SUM(CASE WHEN v.review = 'pending' THEN 1 ELSE 0 END) AS waiting FROM versions v JOIN projects p ON p.id = v.project_id JOIN users u ON u.id = p.owner_id WHERE ${where}`).bind(since).first<{ n: number; waiting: number | null }>(),
+      `SELECT v.project_id, v.n, v.note, v.review, v.review_note, v.reviewed_at, v.orig_review, v.orig_review_note, v.orig_reviewed_at, v.orig_review_target, v.publish_requested_at,
+         v.created_at, v.screenshot_key, v.report, p.title, p.slug, p.status AS game_status, u.name AS author, u.email AS author_email, t.title AS similar_title, t.slug AS similar_slug
+       FROM versions v JOIN projects p ON p.id = v.project_id JOIN users u ON u.id = p.owner_id LEFT JOIN projects t ON t.id = v.orig_review_target
+       WHERE ${where} ORDER BY ${waitingNow} DESC, v.created_at DESC LIMIT ?2 OFFSET ?3`).bind(since, pg.limit, pg.offset).all<any>(),
+    c.env.DB.prepare(`SELECT COUNT(*) AS n, SUM(CASE WHEN ${waitingNow} THEN 1 ELSE 0 END) AS waiting FROM versions v JOIN projects p ON p.id = v.project_id JOIN users u ON u.id = p.owner_id WHERE ${where}`).bind(since).first<{ n: number; waiting: number | null }>(),
   ]);
   const origin = c.get('origin');
   return c.json({
-    reviews: rows.results.map(({ report, screenshot_key, ...r }) => {
+    reviews: rows.results.map(({ report, screenshot_key, orig_review, orig_review_note, orig_reviewed_at, orig_review_target: _t, publish_requested_at, similar_title, similar_slug, ...r }) => {
       const rep = JSON.parse(report || '{}');
-      return { ...r, screenshot: screenshot_key ? `${origin}/api/media/${screenshot_key}` : null, why: gameKindReview({ report }) ? 'not_game' : rep.gpuLimited ? 'webgpu' : rep.browser === 'unavailable' ? 'no_browser' : 'other', game_kind: gameKindReview({ report }), summary: rep.summary || '', findings: confirmedFindings(rep) };
+      const pending = r.review === 'pending' || orig_review === 'pending';
+      const kind = gameKindReview({ report }) ? 'not_game' : rep.gpuLimited ? 'webgpu' : rep.browser === 'unavailable' ? 'no_browser' : 'other';
+      // every reason this version was (or is) reviewed for, the ones still waiting first
+      const why = [...(orig_review ? [{ w: 'originality', p: orig_review === 'pending' }] : []), ...(r.review || !orig_review ? [{ w: kind, p: r.review === 'pending' }] : [])]
+        .sort((x, y) => Number(y.p) - Number(x.p)).map((x) => x.w);
+      return {
+        ...r,
+        // one status for the row: waiting while any review waits, otherwise the latest decision
+        review: pending ? 'pending' : (orig_reviewed_at || 0) > (r.reviewed_at || 0) ? orig_review : r.review,
+        review_note: orig_review === 'pending' || (orig_reviewed_at || 0) > (r.reviewed_at || 0) ? orig_review_note : r.review_note,
+        screenshot: screenshot_key ? `${origin}/api/media/${screenshot_key}` : null,
+        why: why[0] || 'other', reasons: why, game_kind: gameKindReview({ report }),
+        ...(orig_review ? { similar: similar_slug ? { title: similar_title, slug: similar_slug } : null } : {}),
+        publish_requested: !!publish_requested_at,
+        summary: rep.summary || '', findings: confirmedFindings(rep),
+      };
     }),
     waiting: tot?.waiting || 0,
     ...pageMeta(tot?.n || 0, pg.page, pg.per_page),
@@ -491,13 +512,25 @@ admin.post('/reviews/:pid/:n', async (c) => {
     const findings = confirmedFindings(parseJson(ver?.report ?? null, {}));
     if (findings.length) throw new AppError(409, `This version cannot be approved: ${findings.map((f) => `${f.label}${f.detail ? ` (${f.detail})` : ''}`).join('; ')}. Deny it; the creator fixes it and deploys a new version. If the finding is wrong, record why in the denial note so the new version's review can refer to it.`, 'findings_stand');
   }
-  const r = await c.env.DB.prepare("UPDATE versions SET review = ?, review_note = ?, reviewed_at = ?, reviewed_by = ? WHERE project_id = ? AND n = ? AND review = 'pending'")
-    .bind(b.action === 'approve' ? 'approved' : 'denied', note, now(), me.id, pid, n).run();
+  const decision = b.action === 'approve' ? 'approved' : 'denied', t = now();
+  // every review the version waits for, in one write that only lands while one still waits
+  const r = await c.env.DB.prepare(
+    `UPDATE versions SET
+       review = CASE WHEN review = 'pending' THEN ?1 ELSE review END, review_note = CASE WHEN review = 'pending' THEN ?2 ELSE review_note END,
+       reviewed_at = CASE WHEN review = 'pending' THEN ?3 ELSE reviewed_at END, reviewed_by = CASE WHEN review = 'pending' THEN ?4 ELSE reviewed_by END,
+       orig_review = CASE WHEN orig_review = 'pending' THEN ?1 ELSE orig_review END, orig_review_note = CASE WHEN orig_review = 'pending' THEN COALESCE(?2, orig_review_note) ELSE orig_review_note END,
+       orig_reviewed_at = CASE WHEN orig_review = 'pending' THEN ?3 ELSE orig_reviewed_at END, orig_reviewed_by = CASE WHEN orig_review = 'pending' THEN ?4 ELSE orig_reviewed_by END
+     WHERE project_id = ?5 AND n = ?6 AND (review = 'pending' OR orig_review = 'pending')`)
+    .bind(decision, note, t, me.id, pid, n).run();
   if (!r.meta.changes) throw notFound('No pending review for that version.');
   await logEvent(c.env, pid, b.action === 'approve' ? 'review_approved' : 'review_denied', note || '', n, 'admin:' + me.id);
-  // approved: it goes live now, as the creator asked when they called publish
-  if (b.action === 'approve') await enqueue(c.env, { kind: 'publish', pid, n, origin: c.get('origin'), actor: 'admin:' + me.id, mode: 'publish' });
-  return c.json({ ok: true });
+  // The creator's request to publish is used up by this decision, whichever it is. Only the one decision that takes it
+  // publishes, and only when the creator asked: a preview or a dry run that made a version wait never publishes it.
+  const req = await c.env.DB.prepare('UPDATE versions SET publish_requested_at = NULL, publish_requested_by = NULL WHERE project_id = ? AND n = ? AND publish_requested_at IS NOT NULL').bind(pid, n).run();
+  const still = await c.env.DB.prepare("SELECT 1 AS w FROM versions WHERE project_id = ? AND n = ? AND (review = 'pending' OR orig_review = 'pending')").bind(pid, n).first();
+  const publish = b.action === 'approve' && !!req.meta.changes && !still;
+  if (publish) await enqueue(c.env, { kind: 'publish', pid, n, origin: c.get('origin'), actor: 'admin:' + me.id, mode: 'publish' });
+  return c.json({ ok: true, published: publish });
 });
 
 admin.get('/money', async (c) => {

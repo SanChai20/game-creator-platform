@@ -51,6 +51,9 @@ function world() {
 }
 const project = (env) => env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
 
+// publishGate answers a refusal as text, or as { reason, code } for a listing refused or not reviewable (review 2026-12-21)
+const refusalText = (r) => (typeof r === 'string' ? r : r && typeof r.reason === 'string' ? r.reason : '');
+
 test('R19: the shared AI pool gives its last call to one check, whatever runs at once', async () => {
   const env = world(), day = new Date().toISOString().slice(0, 10);
   env.DB.sql.prepare("INSERT INTO ai_usage (day, purpose, calls) VALUES (?, 'content_review', ?)").run(day, S.content_ai_daily - 1);
@@ -300,12 +303,12 @@ test('PR-0E: originalityCheck stores listing_hash and publishGate re-checks swap
   // Swapped content flagged by Clef -> publish refused
   mode = 'scam';
   const refused = await O.publishGate(env, pSwapped, vSaved);
-  assert.ok(typeof refused === 'string' && refused.length > 0, 'flagged swap blocks publish');
+  assert.ok(refusalText(refused).length > 0, 'flagged swap blocks publish');
 
   // AI error during re-check -> fails closed
   mode = 'error';
   const unavailable = await O.publishGate(env, pSwapped, vSaved);
-  assert.ok(typeof unavailable === 'string' && unavailable.length > 0, 'AI outage on swapped listing fails closed');
+  assert.ok(refusalText(unavailable).length > 0, 'AI outage on swapped listing fails closed');
 });
 
 test('PR-0E: moderateListingBeforeComingSoon runs Clef AI on listing + cover and fails closed on AI errors or budget exhaustion', async () => {
@@ -500,14 +503,14 @@ test('PR-0E (Gate 2): pre-deploy_preview moderation & !report.originality branch
   const pBadControls = env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g_pre'").get();
   const vNoOrig = env.DB.sql.prepare("SELECT * FROM versions WHERE project_id = 'g_pre' AND n = 1").get();
   const refusedNoOrig = await O.publishGate(env, pBadControls, vNoOrig);
-  assert.ok(typeof refusedNoOrig === 'string' && refusedNoOrig.length > 0, '!report.originality branch blocks harmful controls');
+  assert.ok(refusalText(refusedNoOrig).length > 0, '!report.originality branch blocks harmful controls');
 
   // Even if report.originality has a matching listing_hash WITHOUT moderated_listing_hash, publishGate must not trust it:
   const staleHash = await O.listingDigest(pBadControls);
   env.DB.sql.prepare("UPDATE versions SET report = ? WHERE project_id = 'g_pre' AND n = 1").run(JSON.stringify({ ok: true, originality: { listing_hash: staleHash } }));
   const vStale = env.DB.sql.prepare("SELECT * FROM versions WHERE project_id = 'g_pre' AND n = 1").get();
   const refusedStale = await O.publishGate(env, pBadControls, vStale);
-  assert.ok(typeof refusedStale === 'string' && refusedStale.length > 0, 'listing_hash without moderated_listing_hash never bypasses publishGate');
+  assert.ok(refusalText(refusedStale).length > 0, 'listing_hash without moderated_listing_hash never bypasses publishGate');
 });
 
 test('PR-0E (Gate 2): multi-language listing_i18n > 1500 chars catches flagged zh text past char 1500 in coming-soon and publishGate', async () => {
@@ -531,7 +534,7 @@ test('PR-0E (Gate 2): multi-language listing_i18n > 1500 chars catches flagged z
 
   await assert.rejects(O.moderateListingBeforeComingSoon(env, p), (e) => e.status === 409 && e.code === 'listing_refused');
   const pubRefused = await O.publishGate(env, p, v);
-  assert.ok(typeof pubRefused === 'string' && pubRefused.length > 0, 'publishGate catches flagged zh translation past 1500 chars');
+  assert.ok(refusalText(pubRefused).length > 0, 'publishGate catches flagged zh translation past 1500 chars');
 });
 
 test('PR-0E (Gate 2): updateProjectMeta editing controls on a live game triggers guardListing + Clef AI refusal', async () => {

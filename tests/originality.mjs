@@ -83,6 +83,15 @@ test('is it a game', () => {
     const html = tpl(t, 'index.html'), files = [['index.html', html], ['src/main.js', tpl(t, 'src/main.js')]];
     assert.equal(gameness(facts(files), {}, html).verdict, 'game', t);
   }
+  // moderation review 2026-12-21: a banner or chart canvas, or a page that is mostly text, is not a play area; such pages
+  // go to the "is it a game?" review (unsure), and a real canvas game without a play-through hook still leans game
+  const at = (w, h, text = 'Score 0') => ({ metrics: { canvas: { w, h } }, page: { text, controls: 3 } });
+  assert.equal(gameness(facts([['index.html', g]]), at(800, 260), g).verdict, 'unsure', 'a chart strip');
+  assert.equal(gameness(facts([['index.html', g]]), at(1200, 160), g).verdict, 'unsure', 'a banner');
+  assert.equal(gameness(facts([['index.html', g]]), at(960, 540, 'x'.repeat(700)), g).verdict, 'unsure', 'an article with a canvas');
+  assert.equal(gameness(facts([['index.html', g]]), at(960, 540), g).verdict, 'game', 'a canvas game');
+  assert.equal(gameness(facts([['index.html', g]]), at(480, 320), g).verdict, 'game', 'a small canvas game');
+  assert.equal(gameness(facts([['index.html', g]]), { ...at(800, 260), playthrough: { ok: true, steps: ['x'] } }, g).verdict, 'game', 'its play-through decides');
   const engine = facts([['index.html', '<script src="phaser.min.js"></script>'], ['phaser.min.js', '/* Phaser v3.80 */ var Phaser={};']]);
   if (engine.engine === 'Phaser') assert.equal(gameness(engine, {}, '').sure, true);
   {

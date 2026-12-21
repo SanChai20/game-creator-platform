@@ -1,5 +1,5 @@
 // Projects, workspace files, static checks and version snapshots. Used by the MCP tools and the console API.
-import { guardListing, reindexTitle } from './originality-check';
+import { guardListing, reindexTitle, shouldModerateListing } from './originality-check';
 import { parse } from 'acorn';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User, type Version } from './env';
 import { requireSeller } from './earnings';
@@ -158,16 +158,26 @@ export function chooseTags(raw: unknown): string[] {
 }
 
 /**
+ * Appended to the write of a listing change (text or a cover) made without review because the game was not yet released or
+ * announced when it was read: the write lands only while that is still so (moderation review 2026-12-21).
+ */
+export const STILL_UNRELEASED = ' AND live_version IS NULL AND published_at IS NULL AND coming_soon_at IS NULL';
+/** The answer when a game went live while an unreviewed listing change was being saved: saving again reviews it. */
+export const wentLiveMeanwhile = () => new AppError(409, 'The game went live while this change was being saved, so it was not saved. Save it again: a released game\'s listing is reviewed before it is stored.', 'went_live_meanwhile');
+
+/**
  * Changes a project's listing_i18n (the listing in other languages, with each language's covers) by reading it, applying
  * `change` and writing it back only while nobody else changed it in between; on a clash it reads again and applies the
  * change again. Two editors saving different languages at once both keep their language.
  */
-export async function editListingI18n(env: Env, pid: string, change: (cur: Record<string, Record<string, string>>) => void): Promise<Record<string, Record<string, string>>> {
+export async function editListingI18n(env: Env, pid: string, change: (cur: Record<string, Record<string, string>>) => void, unreviewed = false): Promise<Record<string, Record<string, string>>> {
   for (let attempt = 0; attempt < 8; attempt++) {
-    const row = await env.DB.prepare('SELECT listing_i18n FROM projects WHERE id = ?').bind(pid).first<{ listing_i18n: string | null }>();
+    const row = await env.DB.prepare('SELECT listing_i18n, live_version, published_at, coming_soon_at FROM projects WHERE id = ?').bind(pid).first<{ listing_i18n: string | null; live_version: number | null; published_at: number | null; coming_soon_at: number | null }>();
+    // `unreviewed`: the change was not reviewed because the game was unreleased when it was read (covers per language)
+    if (unreviewed && row && shouldModerateListing(row)) throw wentLiveMeanwhile();
     const was = row?.listing_i18n ?? null, cur = parseJson<Record<string, Record<string, string>>>(was || '{}', {});
     change(cur);
-    const r = await env.DB.prepare('UPDATE projects SET listing_i18n = ? WHERE id = ? AND listing_i18n IS ?').bind(JSON.stringify(cur), pid, was).run();
+    const r = await env.DB.prepare(`UPDATE projects SET listing_i18n = ? WHERE id = ? AND listing_i18n IS ?${unreviewed ? STILL_UNRELEASED : ''}`).bind(JSON.stringify(cur), pid, was).run();
     if (r.meta?.changes) return cur;
   }
   throw new AppError(409, 'The listing was changed by someone else at the same time. Try again.', 'conflict');
@@ -289,12 +299,17 @@ async function updateProjectMetaOnce(env: Env, p: Project, input: Record<string,
   // the race to nothing: the jam's own write checks the price the same way)
   const paidWrite = input.price_cents !== undefined && Math.round(Number(input.price_cents)) > 0 && Math.round(Number(input.price_cents)) !== p.price_cents;
   const jamGuard = paidWrite ? ` AND NOT ${JAM_FREE_LOCK.replace(/\?1/g, String(now()))}` : '';
-  const w = await env.DB.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?${i18n ? ' AND listing_i18n IS ?' : ''}${jamGuard}`).bind(...vals, p.id, ...(i18n ? [p.listing_i18n ?? null] : [])).run();
+  // A listing change to a game not yet released or announced is saved without review (the release gate reviews it), so it
+  // is written only while the game is still that: one that went live since `p` was read is read again and reviewed like
+  // any released game's listing (moderation review 2026-12-21: a stale draft write landed after the first release)
+  const listingWrite = title !== undefined || tagline !== undefined || description !== undefined || controls !== undefined || i18n;
+  const draftGuard = listingWrite && !shouldModerateListing(p) ? STILL_UNRELEASED : '';
+  const w = await env.DB.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?${i18n ? ' AND listing_i18n IS ?' : ''}${draftGuard}${jamGuard}`).bind(...vals, p.id, ...(i18n ? [p.listing_i18n ?? null] : [])).run();
   if (paidWrite && !w.meta?.changes) {
     const locked = await env.DB.prepare(`SELECT 1 AS x FROM projects WHERE id = ?2 AND ${JAM_FREE_LOCK}`).bind(now(), p.id).first();
     if (locked) throw new AppError(409, 'This game is entered in an active game jam and must stay free until voting ends.', 'jam_free_only');
   }
-  if (i18n && !w.meta?.changes) return false;
+  if ((i18n || draftGuard) && !w.meta?.changes) return false;
   if ((title !== undefined && title !== p.title) || (tagline !== undefined && tagline !== p.tagline)) await reindexTitle(env, p, { title: title ?? p.title, tagline: tagline ?? p.tagline });
   // A released free game that starts to cost money keeps everyone who already had it (audit M12): each signed-in player
   // who played it or added it to their library gets it at no charge, as a $0 purchase on record (provider 'kept').
@@ -937,6 +952,14 @@ export function versionEligible(v: Version, browserRequired: boolean): { ok: boo
   // (its heartbeats are plain requests anyone can script, and the content review saw no frames), so a version qualified
   // only by it always needs an admin's approval too (audit L8: the owner can no longer self-grant the check).
   void browserRequired;
+  // the originality judge could not finish during verification, and nothing else failed: the manual originality review
+  // decides (its own columns, so an approval for another reason never answers it; moderation review 2026-12-21)
+  const failedChecks = Array.isArray((report as { checks?: unknown }).checks) ? (report as { checks: any[] }).checks.filter((c) => c && c.ok === false) : [];
+  if (v.status === 'failed' && v.orig_review && failedChecks.length && failedChecks.every((c) => c.id === 'original' && c.label === 'Original work review')) {
+    if (v.orig_review === 'approved') return { ok: true, reason: 'Passed verification; the platform reviewed it next to a similar game and approved it as original work.' };
+    if (v.orig_review === 'denied') return { ok: false, review: 'denied', reason: `The platform reviewed version ${v.n} next to another creator's game and did not approve it as original work${v.orig_review_note ? `: ${v.orig_review_note}` : '.'}` };
+    return { ok: false, review: 'pending', reason: `Version ${v.n} is like another creator's game, and the automated originality judge could not finish, so a platform admin compares them before it can go live.` };
+  }
   if (v.human_ok && v.status !== 'queued' && v.status !== 'deploying' && v.status !== 'verifying') {
     if (v.review === 'approved') return { ok: true, reason: 'Qualified by a clean preview session and approved by the platform.' };
     if (v.review === 'denied') return { ok: false, review: 'denied', reason: `The platform did not approve version ${v.n}${v.review_note ? `: ${v.review_note}` : '.'}` };

@@ -9,7 +9,7 @@ import { ENGLISH_FIRST, NO_CODE, SKILL_LANGS, setSkillPrice, skillForAgent, skil
 import { enqueue, waitForPublishJob } from '../pipeline';
 import {
   assetText, canCreateProject, checkProject, chooseTags, createProject, defaultImports, deleteFile, ensureCompat, ensureVersionMeta, getProject, getVersion, listFiles, logEvent, publicVersion,
-  putFile, readFile, selectDefaultPublishVersion, snapshot, updateProjectMeta, versionEligible, type Issue,
+  putFile, readFile, selectDefaultPublishVersion, snapshot, updateProjectMeta, versionEligible, STILL_UNRELEASED, wentLiveMeanwhile, type Issue,
   listingForStandards,
   editListingI18n,
 } from '../projects';
@@ -33,7 +33,7 @@ import { gameAnalytics, onlineNow } from '../analytics';
 // @ts-ignore plain JS module
 import { DataError, serverStoreOp } from '../player-data.js';
 import { assertGameDataRoom } from '../db-guard';
-import { RULES, currentChecks, explainFrozenMeta, gateError, gateText, gateView, recordGate, releaseGate, storedGate, type GateResult } from '../release-gate';
+import { RULES, currentChecks, explainFrozenMeta, reviewHold, gateError, gateText, gateView, recordGate, releaseGate, storedGate, type GateResult } from '../release-gate';
 import { DISCOVERY, NOT_PROVIDED, openPerks, platformServices, PROCESSING_FEE } from './services';
 import { NEVER_SHARED, findImplementations, implementationCard, setOpenImplementation } from '../implementations';
 import { untrusted } from './untrusted';
@@ -221,7 +221,7 @@ async function versionReport(c: ToolCtx, p: Project, n: number, v: Awaited<Retur
     verification,
     ...(verification === 'failed' ? { verification_failed: `Version ${n} was deployed but failed verification, so it cannot be published. It stays on the preview address so debug_preview can show the failure; players never see a preview${p.status === 'live' && p.live_version ? `, and the live game stays on version ${p.live_version}` : ''}. report.checks says what failed and how to fix it.` } : {}),
     ...(running ? { not_finished: `Version ${n} is deployed and the browser check is still running (${v.status}). This is normal: it takes one to two minutes. Call list_versions {project, version: ${n}, wait_seconds: ${MAX_WAIT_S}}; it waits for the result. Do not deploy the same files again.` } : {}),
-    ...rest, can_publish: el.ok, eligibility: el.reason, compatibility: compatSummary(compat), metadata: meta ? metaSummary(p, compat, meta).build : null,
+    ...rest, can_publish: el.ok && !reviewHold(v), ...(reviewHold(v) ? { review: reviewHold(v) } : {}), eligibility: el.reason, compatibility: compatSummary(compat), metadata: meta ? metaSummary(p, compat, meta).build : null,
     ...(meta && compat && true ? (() => { const m = missingToPublish(meta, compat.declared, JSON.parse(p.tags || '[]')); return m.length ? { metadata_missing: m, metadata_next: 'Publishing needs these. game_metadata {project} walks through each with allowed values and suggestions.' } : {}; })() : {}),
     ...(dp.length ? { platform_requirements_unmet: dp.map((d) => `[every_device] ${d.message} To fix: ${d.fix}`) } : {}),
     ...(cur.ok ? {} : { not_current: `Publishing this version would be refused: ${cur.problems.join('; ')}. deploy_preview again (retry_version: ${n} when it is the newest version) and publish the version that makes.` }),
@@ -579,9 +579,15 @@ const GENRE_SCHEMA = { type: 'string', enum: [...GENRES], description: 'The prim
 
 /** The only thing between this version and going live is the review a person gives versions the browser could not run. */
 const onlyReviewNeeded = (g: GateResult) => g.failures.length > 0 && g.failures.every((f) => f.review === 'needed');
+/** Only a person's review stands between this version and going live: one to ask for, or one already waiting. */
+const onlyReview = (g: GateResult) => g.failures.length > 0 && g.failures.every((f) => f.review === 'needed' || f.review === 'pending');
 
 /** Why a person reviews this version before it goes live, as a clause for the answers above. */
-const reviewWhy = (g: GateResult) => [g.failures.some((f) => f.id === 'verified') ? 'the verification browser could not run it' : '', g.failures.some((f) => f.id === 'game_review') ? 'the verification found no game in it' : ''].filter(Boolean).join(' and ');
+const reviewWhy = (g: GateResult) => [
+  g.failures.some((f) => f.id === 'verified' && !/originality|original work|like another creator/i.test(f.reason || '')) ? 'the verification browser could not run it' : '',
+  g.failures.some((f) => f.id === 'game_review') ? 'the verification found no game in it' : '',
+  g.failures.some((f) => f.id === 'original' || (f.id === 'verified' && /originality|original work|like another creator/i.test(f.reason || ''))) ? 'it is like another creator\'s game and the automated originality judge could not finish' : '',
+].filter(Boolean).join(' and ');
 
 /** Deletes a replaced cover or portrait file unless the project (any language) or another one still points at it (audit L5). */
 async function dropUnusedCover(env: Env, key: string) {
@@ -601,6 +607,15 @@ async function coverAdvice(c: ToolCtx, q: Project, v: any): Promise<{ cover?: st
     return chk.notes.length ? { cover: `The store cover needs work: ${chk.notes.join(' ')} ${coverRules(c.origin)}` } : {};
   } catch { return {}; }
 }
+
+/** The creator's request for version n to go live once reviewed; a request on another version of the game is dropped. */
+async function recordPublishRequest(env: Env, pid: string, n: number, actor: string | undefined) {
+  await env.DB.batch([
+    env.DB.prepare('UPDATE versions SET publish_requested_at = NULL, publish_requested_by = NULL WHERE project_id = ? AND n != ? AND publish_requested_at IS NOT NULL').bind(pid, n),
+    env.DB.prepare('UPDATE versions SET publish_requested_at = ?, publish_requested_by = ? WHERE project_id = ? AND n = ?').bind(now(), String(actor || ''), pid, n),
+  ]);
+}
+const clearPublishRequests = (env: Env, pid: string) => env.DB.prepare('UPDATE versions SET publish_requested_at = NULL, publish_requested_by = NULL WHERE project_id = ? AND publish_requested_at IS NOT NULL').bind(pid).run();
 
 async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: boolean): Promise<unknown> {
   const p = await scopedProject(c, a.project), s = await getSettings(c.env);
@@ -627,7 +642,7 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   // never a side effect of a collaborator's publish (audit R02); leaving it out keeps the current choice.
   if (typeof a.open_implementation === 'boolean' && a.open_implementation !== !!p.open_implementation) assertCan(roleIn(c, p), 'open_implementation', 'changing open_implementation');
   const openAfter = typeof a.open_implementation === 'boolean' ? a.open_implementation : undefined;
-  const gate = await releaseGate(c.env, p, v, { mode: rollback ? 'rollback' : 'publish', openImplementation: openAfter });
+  const gate = await releaseGate(c.env, p, v, { mode: rollback ? 'rollback' : 'publish', openImplementation: openAfter, dryRun: !!a.dry_run });
   // build fields declared after this version was deployed: the refusal says they apply from the next deploy
   const metaFail = gate.failures.find((f) => f.id === 'metadata');
   const declaredSince = metaFail ? await (async () => { try { const w = (await checkProject(c.env, p, c.origin)).manifest; return explainFrozenMeta(metaFail, v!.n, missingToPublish(w.meta, !!w.compat?.declared, JSON.parse(p.tags || '[]'))); } catch { return []; } })() : [];
@@ -635,8 +650,14 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   const listingFindings = checkStandards({ listing: listingForStandards(p), report: parseJson<Record<string, unknown> | null>(v.report || 'null', null) }).filter((f: { level: string }) => f.level === 'warning').map(findingLine);
   const standardsOut = listingFindings.length ? { standards: { findings: listingFindings, note: 'Design recommendations, never blocking: the design is the game\'s choice. Listing findings are fixed with game_metadata declare or update_project (no deploy needed); findings from verification (loading hand-off, reserved zones) need a code change and a new version. game_standards {project, action: "check"} checks the code too.' } } : {};
   const drift = rollback ? {} : await declaredNotInVersion(c, p, v);
-  if (a.dry_run) return { ...drift, ...standardsOut, would_go_live: gate.ok || onlyReviewNeeded(gate), ...(onlyReviewNeeded(gate) ? { review: 'needed', note: `Everything else holds; publish asks a platform admin to review it because ${reviewWhy(gate)}.` } : {}), requirements: gateView(gate), summary: gateText(gate) };
-  if (!gate.ok && !onlyReviewNeeded(gate)) {
+  // would_go_live is only ever true when publish would put it live now; a review to ask for or one already waiting is said
+  // apart (moderation review 2026-12-21: "would go live" next to "review needed" read as both)
+  if (a.dry_run) return { ...drift, ...standardsOut, would_go_live: gate.ok,
+    ...(onlyReviewNeeded(gate) ? { review: 'needed', note: `Everything else holds; publish asks a platform admin to review it because ${reviewWhy(gate)}, and it goes live once approved.` }
+      : onlyReview(gate) ? { review: 'pending', note: `Everything else holds; it waits for a platform admin's review because ${reviewWhy(gate)}.` } : {}),
+    requirements: gateView(gate), summary: gateText(gate),
+  };
+  if (!gate.ok && !onlyReview(gate)) {
     const err = gateError(gate), meta = gate.failures.find((f) => f.id === 'metadata');
     const needsChecklist = gate.failures.some((f) => ['metadata', 'store_cover', 'listing_languages'].includes(f.id));
     if (needsChecklist) {
@@ -657,9 +678,12 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
     throw err;
   }
   if (typeof a.open_implementation === 'boolean') await setOpenImplementation(c.env, p, a.open_implementation, c.client, false);
-  if (onlyReviewNeeded(gate)) {
+  if (onlyReview(gate)) {
     // Every other requirement holds; a person looks at the game before it goes live (the admin's Reviews queue).
-    await c.env.DB.prepare("UPDATE versions SET review = 'pending', review_note = NULL, reviewed_at = NULL, reviewed_by = NULL WHERE project_id = ? AND n = ?").bind(p.id, v.n).run();
+    if (gate.failures.some((f) => (f.id === 'verified' || f.id === 'game_review') && f.review === 'needed')) await c.env.DB.prepare("UPDATE versions SET review = 'pending', review_note = NULL, reviewed_at = NULL, reviewed_by = NULL WHERE project_id = ? AND n = ?").bind(p.id, v.n).run();
+    // the creator asked for this version to go live: an admin's approval publishes it only while this request stands
+    // (a preview or a dry run never makes one), and it replaces any request for another version (moderation review 2026-12-21)
+    await recordPublishRequest(c.env, p.id, v.n, c.client);
     const why = reviewWhy(gate);
     await logEvent(c.env, p.id, 'review_requested', why.charAt(0).toUpperCase() + why.slice(1), v.n, c.client);
     if (gate.failures.some((f) => f.id === 'game_review')) await notifyAdmins(c.env, {
@@ -673,6 +697,8 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   const notes = rollback ? null : cleanPatchNotes(a.patch_notes, v.n);
   if (notes) await c.env.DB.prepare('UPDATE versions SET patch_notes = ? WHERE project_id = ? AND n = ?').bind(JSON.stringify(notes), p.id, v.n).run();
   await logEvent(c.env, p.id, 'publish_requested', '', v.n, c.client);
+  // a release asked for now replaces a request still waiting for a review on another version
+  await clearPublishRequests(c.env, p.id);
   const job = await enqueue(c.env, { kind: 'publish', pid: p.id, n: v.n, origin: c.origin, actor: c.client, mode: rollback ? 'rollback' : 'publish' });
   // Wait for THIS publish attempt's confirmed terminal state (never the transient live_version pointer, which is switched before shared-host health checks).
   const done = await waitForPublishJob(c.env, job.id, 45000);
@@ -981,7 +1007,10 @@ export const TOOLS: Tool[] = [
       const mainPath = a.cover || perLang.find(([l, v]) => l === own && v)?.[1];
       if (mainPath) {
         const key = await storeCover(mainPath, 'main');
-        await c.env.DB.prepare('UPDATE projects SET cover_key = ? WHERE id = ?').bind(key, p.id).run();
+        // a cover stored without review (the game was unreleased when read) is written only while it still is
+        const unrev = !shouldModerateListing(p);
+        const wrote = await c.env.DB.prepare(`UPDATE projects SET cover_key = ? WHERE id = ?${unrev ? STILL_UNRELEASED : ''}`).bind(key, p.id).run();
+        if (wrote?.meta && !wrote.meta.changes) { await c.env.FILES.delete(key).catch(() => {}); throw wentLiveMeanwhile(); }
         // the replaced cover file is not kept (audit L5), unless a language or a screenshot still points at it
         if (now1.cover_key && now1.cover_key !== key && now1.cover_key.startsWith('covers/') && !String(now1.listing_i18n || '').includes(now1.cover_key)) await c.env.FILES.delete(now1.cover_key).catch(() => {});
         cover = `${c.origin}/api/media/${key}`;
@@ -995,7 +1024,7 @@ export const TOOLS: Tool[] = [
             if (key === null) { if (cur[l]) { delete cur[l].cover_key; if (!Object.keys(cur[l]).length) delete cur[l]; } continue; }
             cur[l] = { ...(cur[l] || {}), cover_key: key };
           }
-        });
+        }, !shouldModerateListing(p));
         for (const [l, key] of Object.entries(keys)) langCovers[l] = key === null ? null : `${c.origin}/api/media/${key}`;
       }
       // the moving cover, after the still one (it needs one to play over)
@@ -1022,7 +1051,9 @@ export const TOOLS: Tool[] = [
       if (mainPortrait !== undefined) {
         const was = (await fresh(c, p.id)).portrait_key || null;
         const key = mainPortrait === null ? null : await storePortrait(mainPortrait, 'main');
-        await c.env.DB.prepare('UPDATE projects SET portrait_key = ? WHERE id = ?').bind(key, p.id).run();
+        const unrev = key !== null && !shouldModerateListing(p);
+        const wrote = await c.env.DB.prepare(`UPDATE projects SET portrait_key = ? WHERE id = ?${unrev ? STILL_UNRELEASED : ''}`).bind(key, p.id).run();
+        if (wrote?.meta && !wrote.meta.changes) { if (key) await c.env.FILES.delete(key).catch(() => {}); throw wentLiveMeanwhile(); }
         if (was && was !== key) await dropUnusedCover(c.env, was);
         portrait = key ? `${c.origin}/api/media/${key}` : null;
       }
@@ -1038,7 +1069,7 @@ export const TOOLS: Tool[] = [
             else cur[l] = { ...(cur[l] || {}), portrait_key: key };
             if (was && was !== key) dropped.push(was);
           }
-        });
+        }, Object.values(keys).some((k) => k !== null) && !shouldModerateListing(p));
         for (const [l, key] of Object.entries(keys)) langPortraits[l] = key === null ? null : `${c.origin}/api/media/${key}`;
         for (const k of dropped) await dropUnusedCover(c.env, k);
       }
@@ -1437,7 +1468,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
       if (a.version) return { ...waitNote(a.wait_seconds), ...(await versionReport(c, p, Number(a.version), await waitVersion(c, p.id, Number(a.version), waitMs(a.wait_seconds, LIST_WAIT_MS)))) };
       const rows = await c.env.DB.prepare('SELECT * FROM versions WHERE project_id = ? ORDER BY n DESC LIMIT 50').bind(p.id).all<any>();
       const bnames = new Map((await c.env.DB.prepare('SELECT id, name FROM branches WHERE project_id = ?').bind(p.id).all<{ id: string; name: string }>()).results.map((b) => [b.id, b.name]));
-      const versions = rows.results.map((v) => ({ version: v.n, branch: v.branch ? bnames.get(v.branch) || 'deleted branch' : 'main', ...(v.change_number ? { merged_change: v.change_number } : {}), note: v.note, status: v.status, summary: v.stage || parseJson<{ summary?: string }>(v.report, {}).summary || '', ...failedChecks(v), can_publish: versionEligible(v, s.verify_browser_required).ok && currentChecks(v, s).ok, created_at: new Date(v.created_at).toISOString(), ...(v.actor ? { by: v.actor } : {}), ...(v.base ? { based_on: v.base } : {}), live: v.n === p.live_version && p.status === 'live' }));
+      const versions = rows.results.map((v) => ({ version: v.n, branch: v.branch ? bnames.get(v.branch) || 'deleted branch' : 'main', ...(v.change_number ? { merged_change: v.change_number } : {}), note: v.note, status: v.status, summary: v.stage || parseJson<{ summary?: string }>(v.report, {}).summary || '', ...failedChecks(v), can_publish: versionEligible(v, s.verify_browser_required).ok && currentChecks(v, s).ok && !reviewHold(v), ...(reviewHold(v) ? { review: reviewHold(v) } : {}), created_at: new Date(v.created_at).toISOString(), ...(v.actor ? { by: v.actor } : {}), ...(v.base ? { based_on: v.base } : {}), live: v.n === p.live_version && p.status === 'live' }));
       const failed = versions.find((v) => v.status === 'failed');
       const mh = await mainHead(c.env, p.id);
       return { live_version: p.live_version, preview_version: p.preview_version, newest_version: mh || null, ...(bnames.size ? { main_newest_version: mh || null, note_on_branches: 'Versions deployed from a branch are listed with it; main\'s newest version is the newest without one. branches {action: "list"} shows each branch.' } : {}), status: p.status, workspace: await workspaceLine(c.env, p), versions, next: failed ? `Call list_versions {project, version: ${failed.version}} for the full report of a version (every check with its detail and hint).` : 'Call list_versions {project, version} for the full report of one version.' };
