@@ -46,6 +46,7 @@ const write = (id, p, s) => { mkdirSync(dirname(join(CORPUS, id, p)), { recursiv
 /** Renames identifiers the way a copier does by hand: every word in the list gets a new name. */
 /** Renames identifiers outside string literals (so sprite paths and labels keep working) */
 const rename = (src, words, prefix) => {
+  if (!words.length) return src;
   const re = new RegExp(`\\b(${words.join('|')})\\b`, 'g'), out = [];
   // split into code and string/comment pieces; template literals keep their ${} parts renamed
   const parts = src.split(/('(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|\/\/[^\n]*)/);
@@ -136,6 +137,9 @@ for (const [id, from, words, title, owner, kind] of [
   ['c-snake-minified', 'g-snake', null, 'Serpent Dash', 'sam', 'copy:minified'],
   ['c-memory-reskin', 'g-memory', ['deck', 'flip', 'board', 'cards', 'moves', 'matched', 'first', 'second', 'lock', 'shuffle', 'render'], 'Fruit Pairs', 'mia', 'copy:renamed-dom'],
   ['c-shader-copy', 'g-shader-orb', ['gl', 'prog', 'uTime', 'uOrb', 'orbs', 'score', 'compile', 'loop', 'player'], 'Neon Drift', 'nik', 'copy:renamed-webgl'],
+  ['c-breakout-renamed', 'g-breakout', ['pad', 'build', 'keys', 'draw', 'last', 'fit'], 'Petal Smash', 'omar', 'copy:renamed-inline'],
+  ['c-breakout-minified', 'g-breakout', null, 'Seed Bounce', 'ola', 'copy:minified-inline'],
+  ['c-match3-retitle', 'g-match3', [], 'Jewel Rows', 'ivy', 'copy:retitled-recoloured'],
   ['c-chess-renamed', 'g-chess', ['board', 'sel', 'turn', 'moves', 'draw', 'legal', 'pieces', 'ai', 'click'], 'Tiny Tactics', 'kai', 'copy:renamed-turn-based'],
 ]) {
   if (!existsSync(join(CORPUS, from))) continue;
