@@ -270,31 +270,26 @@ test('listTooOld never blanket-blocks clean screened creators after MAX_LIST_AGE
   assert.equal(await Sx.sanctionsHoldOnRecord(env, 'u2'), 'sanctions_list_unavailable');
 });
 
-test('a list past HARD_LIST_AGE_DAYS (2 x MAX_LIST_AGE_DAYS) holds every live withdrawal, clean creators too; a refresh lifts it', async () => {
+test('a 30-day-old list never holds a clean screened creator: the admins are emailed once a day instead (owner decision 2026-12-21)', async () => {
   const env = world({ env: { WISE_API_BASE: 'https://api.wise.com' } });
   await Sx.refreshSanctions(env, { fetcher: ofacFetcher() });
   await seedCreator(env, 'u1', { legal: 'Alice Normal', country: 'GB', currency: 'GBP' });
   await Sx.screenCreator(env, 'u1', 'bind');
-  assert.equal(Sx.HARD_LIST_AGE_DAYS, 2 * Sx.MAX_LIST_AGE_DAYS);
-  const age = async (days) => env.DB.prepare('UPDATE sanctions_state SET last_ok_at = ? WHERE id = 1').bind(Date.now() - days * 86400000).run();
-  // just under the hard cap: alert only
-  await age(Sx.HARD_LIST_AGE_DAYS - 1);
-  assert.equal(await Sx.sanctionsHold(env, 'u1', 'payout'), null);
-  assert.equal(await Sx.sanctionsHoldOnRecord(env, 'u1'), null);
-  // past it: a hold (not a cancel), in both functions
-  await age(Sx.HARD_LIST_AGE_DAYS + 1);
-  assert.equal(await Sx.sanctionsHold(env, 'u1', 'payout'), 'sanctions_list_unavailable');
-  assert.equal(await Sx.sanctionsHoldOnRecord(env, 'u1'), 'sanctions_list_unavailable');
-  // a sandbox deployment goes on
-  const sb = world();
-  await Sx.refreshSanctions(sb, { fetcher: ofacFetcher() });
-  await seedCreator(sb, 'u1', { legal: 'Alice Normal', country: 'GB', currency: 'GBP' });
-  await Sx.screenCreator(sb, 'u1', 'bind');
-  await sb.DB.prepare('UPDATE sanctions_state SET last_ok_at = ? WHERE id = 1').bind(Date.now() - (Sx.HARD_LIST_AGE_DAYS + 1) * 86400000).run();
-  assert.equal(await Sx.sanctionsHold(sb, 'u1', 'payout'), null);
-  // a fresh list lifts the hold
-  await age(0);
-  assert.equal(await Sx.sanctionsHold(env, 'u1', 'payout'), null);
+  assert.equal(Sx.HARD_LIST_AGE_DAYS, undefined, 'the 14-day hold is gone');
+  await env.DB.prepare('UPDATE sanctions_state SET last_ok_at = ? WHERE id = 1').bind(Date.now() - 30 * 86400000).run();
+  const overdue = () => env.sent.filter((m) => m.to === 'adm@hearthcade.test' && /overdue/i.test(m.subject));
+  // every withdrawal check, the settlement page and the 10-minute job: no hold, and one admin email, not one per tick
+  for (let i = 0; i < 4; i++) {
+    assert.equal(await Sx.sanctionsHold(env, 'u1', 'payout'), null);
+    assert.equal(await Sx.sanctionsHold(env, 'u1', 'settlement'), null);
+    assert.equal(await Sx.sanctionsHoldOnRecord(env, 'u1'), null);
+    await Sx.bootstrapSanctions(env, { fetcher: ofacFetcher() });
+  }
+  assert.equal(overdue().length, 1, 'one admin email while the list stays overdue that day');
+  assert.match(overdue()[0].text || '', /not paused/);
+  // per-person screening still holds: an open match waits whatever the list's age
+  await env.DB.prepare("UPDATE payout_profiles SET sanctions_status = 'review' WHERE user_id = 'u1'").run();
+  assert.equal(await Sx.sanctionsHoldOnRecord(env, 'u1'), 'sanctions_review');
 });
 
 test('refreshSanctions preserves existing EL and DPL rows when CSL returns 5xx and OFAC fallback runs', async () => {
