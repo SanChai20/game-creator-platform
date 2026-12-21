@@ -112,7 +112,7 @@ test('B1: an admin restore of a game taken down by mistake gives the creator the
 
 test('B1: the admin restore route lifts the takedown', async () => {
   const src = (await import('node:fs')).readFileSync(new URL('../src/routes/admin.ts', import.meta.url), 'utf8');
-  const restore = src.slice(src.indexOf("b.action === 'restore'"), src.indexOf("b.action === 'restore'") + 800);
+  const restore = src.slice(src.indexOf("b.action === 'restore'"), src.indexOf("b.action === 'restore'") + 2000);
   assert.match(restore, /liftTakedown\(c\.env, p\.id\)/);
 });
 
@@ -183,8 +183,9 @@ test('B4: a takedown from a confirmed content finding releases the sales outside
   assert.equal(sale(sql, recent.id).status, 'refunded');
   assert.equal(sale(sql, old.id).risk_hold, 'resolved: takedown refunds done');
   const b = await balance(env);
-  // a confirmed risk finding's hold is released less the risk penalty (sanchai 2026-12-21): 20% of £8.50
-  assert.equal(b.total, 680); assert.equal(b.available, 680); assert.equal(b.held, 0);
+  // a confirmed risk finding's hold is released less the risk penalty part (sanchai 2026-12-21): 20% of £8.50 stays held
+  // for its 30-day appeal window, not yet booked (src/risk-penalty.ts)
+  assert.equal(b.total, 850); assert.equal(b.available, 680); assert.equal(b.held, 170);
 });
 
 // ---- B5: a sale a takedown never refunds (suspended buyer) goes to the creator once the refunds are done -------------

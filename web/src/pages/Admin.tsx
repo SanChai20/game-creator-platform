@@ -635,7 +635,7 @@ function Reviews({ onChange }: { onChange: () => void }) {
     void act(key, async () => { await api(`/admin/reviews/${r.project_id}/${r.n}`, { body: { action: approve ? 'approve' : 'deny', note } }); await reload(); onChange(); }, approve ? (r.publish_requested ? t('Approved. The version is being published.', '已批准，该版本正在发布。') : t('Approved. The creator has not asked to publish it, so it stays unpublished until they do.', '已批准。创作者尚未申请发布，因此在其申请前不会上线。')) : t('Review denied.', '已拒绝审核。'));
   };
   const waiting = data.waiting ?? data.reviews.filter((r: any) => r.review === 'pending').length;
-  const why = (w: string) => (w === 'originality' ? t('Like another creator\'s game; the originality check could not finish', '与其他创作者的游戏相似，原创性检查未能完成') : w === 'not_game' ? t('Is it a game? The check found no game in it', '是游戏吗？检查未发现游戏内容') : w === 'webgpu' ? t('Needs WebGPU', '需要 WebGPU') : w === 'no_browser' ? t('Browser unavailable', '浏览器不可用') : t('Other', '其他'));
+  const why = (w: string) => (w === 'originality' ? t('Like another creator\'s game; the originality check could not finish', '与其他创作者的游戏相似，原创性检查未能完成') : w === 'not_game' ? t('Is it a game? The check found no game in it', '是游戏吗？检查未发现游戏内容') : w === 'content' ? t('Content: the AI review was unsure it is fine to show players', '内容：AI 审查拿不准是否适合玩家') : w === 'webgpu' ? t('Needs WebGPU', '需要 WebGPU') : w === 'no_browser' ? t('Browser unavailable', '浏览器不可用') : t('Other', '其他'));
   return (
     <section className="ap-sec">
       <header>
@@ -648,7 +648,7 @@ function Reviews({ onChange }: { onChange: () => void }) {
         <tbody>{data.reviews.map((r: any) => { const key = `${r.project_id}:${r.n}`; return <tr key={key}>
           <td><b>{r.title}</b> <a className="hc-link hc-small" href={siteUrl('play', `/g/${encodeURIComponent(r.slug)}`)} target="_blank" rel="noreferrer">{t('Open game page', '前往游戏详情')}</a><div className="hc-small">{r.author} · {r.author_email} · {ago(r.created_at)}</div></td>
           <td className="n">{r.n}</td>
-          <td className="hc-small">{(r.reasons?.length ? r.reasons : [r.why]).map((w: string) => <div key={w}>{why(w)}</div>)}{r.similar && <div className="hc-mute">{t('Compare with', '对比')}: <a className="hc-link" href={siteUrl('play', `/g/${encodeURIComponent(r.similar.slug)}`)} target="_blank" rel="noreferrer">{r.similar.title}</a></div>}{r.review === 'pending' && <div className="hc-mute">{r.publish_requested ? t('The creator asked to publish it: approving publishes it.', '创作者已申请发布：批准后即上线。') : t('Not asked to publish yet: approving does not publish it.', '尚未申请发布：批准不会使其上线。')}</div>}{r.review_note && <div className="hc-mute">{t('Answer', '答复')}: {r.review_note}</div>}{r.findings?.length > 0 && <div style={{ color: 'var(--bad)', fontWeight: 600 }}>{t('Failed checks that a review cannot override', '审核无法豁免的失败检查')}: {r.findings.map((f: any) => f.label).join('; ')}</div>}</td>
+          <td className="hc-small">{(r.reasons?.length ? r.reasons : [r.why]).map((w: string) => <div key={w}>{why(w)}</div>)}{r.content_why && <div className="hc-mute">{r.content_why}</div>}{r.similar && <div className="hc-mute">{t('Compare with', '对比')}: <a className="hc-link" href={siteUrl('play', `/g/${encodeURIComponent(r.similar.slug)}`)} target="_blank" rel="noreferrer">{r.similar.title}</a></div>}{r.review === 'pending' && <div className="hc-mute">{r.publish_requested ? t('The creator asked to publish it: approving publishes it.', '创作者已申请发布：批准后即上线。') : t('Not asked to publish yet: approving does not publish it.', '尚未申请发布：批准不会使其上线。')}</div>}{r.review_note && <div className="hc-mute">{t('Answer', '答复')}: {r.review_note}</div>}{r.findings?.length > 0 && <div style={{ color: 'var(--bad)', fontWeight: 600 }}>{t('Failed checks that a review cannot override', '审核无法豁免的失败检查')}: {r.findings.map((f: any) => f.label).join('; ')}</div>}</td>
           <td><StatusBadge status={r.review} /></td>
           <td className="n">{r.review === 'pending' && <div className="hc-row" style={{ justifyContent: 'flex-end' }}>{!(r.findings?.length > 0) && <Button size="sm" variant="primary" disabled={busy === key} onClick={() => decide(r, true)}>{t('Approve', '批准')}</Button>}<Button size="sm" variant="danger" disabled={busy === key} onClick={() => decide(r, false)}>{t('Deny', '拒绝')}</Button></div>}</td>
         </tr>; })}</tbody>
@@ -801,6 +801,13 @@ function GameList() {
   const patch = (id: string, body: Record<string, unknown>, msg: string) => act(id, async () => { await api(`/admin/games/${id}`, { method: 'PATCH', body }); await reload(); }, msg);
   const [down, setDown] = useState<{ g: any; category: string; reason: string } | null>(null);
   const remove = (g: any) => setDown({ g, category: 'minor', reason: '' });
+  // the takedown followed a confirmed risk finding that was wrong: the finding is withdrawn, so the held earnings are
+  // released in full and no penalty is taken (src/risk-penalty.ts); the note goes in the creator's risk case record
+  const restoreWrong = (g: any) => {
+    const reason = prompt(t('Why was the risk finding on "{title}" wrong? This goes in the case record.', '《{title}》的风控认定为什么有误？这会记入案件记录。', { title: g.title }), '');
+    if (reason === null || reason.trim().length < 3) return;
+    void patch(g.id, { action: 'restore', finding_wrong: true, reason: reason.trim() }, t('Game restored. The finding was withdrawn and no penalty is taken.', '游戏已恢复。认定已撤销，不扣罚金。'));
+  };
 
   return (
     <div className="ap-flow">
@@ -825,7 +832,8 @@ function GameList() {
                   g.status === 'live' && { label: g.featured ? t('Unfeature', '取消精选') : t('Feature', '设为精选'), onClick: () => patch(g.id, { featured: !g.featured }, t('Updated.', '已更新。')) },
                   g.status === 'live' && (g.shelf === 'new' ? { label: t('Move to the main store', '移到主商店'), onClick: () => patch(g.id, { shelf: 'main' }, t('Moved to the main store.', '已移到主商店。')) } : { label: t('Move to the New shelf', '移回新品架'), onClick: () => patch(g.id, { shelf: 'new' }, t('Moved to the New shelf.', '已移回新品架。')) }),
                   g.status === 'live' && { label: t('Take offline', '下线'), onClick: () => patch(g.id, { action: 'offline' }, t('Game taken offline.', '游戏已下线。')) },
-                  g.status === 'removed' ? { label: t('Restore', '恢复'), onClick: () => patch(g.id, { action: 'restore' }, t('Game restored.', '游戏已恢复。')) } : { label: t('Take down', '下架处理'), danger: true, onClick: () => remove(g) },
+                  g.status === 'removed' ? { label: g.takedown_finding_ref ? t('Restore (the risk finding stands: penalty window applies)', '恢复（风控认定成立：适用罚金申诉期）') : t('Restore', '恢复'), onClick: () => patch(g.id, { action: 'restore' }, t('Game restored.', '游戏已恢复。')) } : { label: t('Take down', '下架处理'), danger: true, onClick: () => remove(g) },
+                  g.status === 'removed' && !!g.takedown_finding_ref && { label: t('Restore: the risk finding was wrong (no penalty)', '恢复：风控认定有误（不扣罚金）'), onClick: () => restoreWrong(g) },
                 ]} /></td>
               </tr>
             ))}</tbody>

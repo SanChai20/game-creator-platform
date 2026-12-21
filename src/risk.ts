@@ -712,7 +712,7 @@ export async function creatorRiskStatus(env: Env, creatorId: string, at = now())
   // a held sale is shown as being checked only from day 14 (before that it is inside the normal review period anyway)
   const checking = (await env.DB.prepare(`SELECT id, 'game' AS item FROM purchases WHERE owner_id = ?1 AND status = 'paid' AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' AND created_at <= ?2
       UNION ALL SELECT id, 'skill' FROM skill_purchases WHERE owner_id = ?1 AND status = 'paid' AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' AND created_at <= ?2`).bind(creatorId, at - 14 * DAY).all<{ id: string; item: string }>()).results;
-  const appeal = await env.DB.prepare("SELECT id, created_at FROM risk_appeals WHERE creator_id = ? AND status = 'open' ORDER BY created_at DESC LIMIT 1").bind(creatorId).first<{ id: string; created_at: number }>();
+  const appeal = await env.DB.prepare("SELECT id, created_at FROM risk_appeals WHERE creator_id = ? AND status = 'open' AND finding_ref IS NULL ORDER BY created_at DESC LIMIT 1").bind(creatorId).first<{ id: string; created_at: number }>();
   return { paused, reason: paused ? pauseReason(codes) : null, until: paused ? c?.review_due_at ?? null : null, checking: checking.map((s) => s.id), appeal: appeal ? { id: appeal.id, at: appeal.created_at } : null };
 }
 
@@ -726,7 +726,7 @@ export async function fileAppeal(env: Env, st: RiskSettings, creatorId: string, 
   }
   const text = String(statement || '').trim().slice(0, 4000);
   if (text.length < 10) throw new AppError(400, 'Tell us a little more (at least 10 characters).', 'bad_request');
-  if (await env.DB.prepare("SELECT 1 FROM risk_appeals WHERE creator_id = ? AND status = 'open'").bind(creatorId).first()) throw new AppError(409, 'Your earlier request is still open. We will answer it first.', 'conflict');
+  if (await env.DB.prepare("SELECT 1 FROM risk_appeals WHERE creator_id = ? AND status = 'open' AND finding_ref IS NULL").bind(creatorId).first()) throw new AppError(409, 'Your earlier request is still open. We will answer it first.', 'conflict');
   const id = `ap_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`, due = at + businessHours(at, st.risk_review_sla_hours_appeal);
   await env.DB.prepare('INSERT INTO risk_appeals (id, creator_id, case_ref, statement, status, created_at) VALUES (?, ?, ?, ?, \'open\', ?)').bind(id, creatorId, creatorId, text, at).run();
   await logRisk(env, creatorId, creatorId, 'appeal', { id, due }, at);

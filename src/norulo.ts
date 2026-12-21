@@ -79,20 +79,28 @@ export function noruloToken(exchange: TokenExchange) {
     const signingKey = env.NORULO_TOKEN_SIGNING_KEY;
     if (!signingKey) return oauthError('server_error', 'Token exchange is not set up.', 503);
     const form = new URLSearchParams(await c.req.text().catch(() => ''));
-    if (form.get('grant_type') !== TOKEN_EXCHANGE) return oauthError('unsupported_grant_type', `Use grant_type=${TOKEN_EXCHANGE}.`);
+    // every refusal is logged with its reason (never the token), so a failing exchange can be traced in the Worker's logs
+    const refuse = (error: string, description: string, why: string, extra: Record<string, unknown> = {}, status = 400) => {
+      console.warn(JSON.stringify({ event: 'norulo_token_refused', why, ...extra }));
+      return oauthError(error, description, status);
+    };
+    if (form.get('grant_type') !== TOKEN_EXCHANGE) return refuse('unsupported_grant_type', `Use grant_type=${TOKEN_EXCHANGE}.`, 'grant_type', { grant_type: form.get('grant_type') });
     const resource = `${origin}/mcp`;
-    if (form.get('resource') && form.get('resource') !== resource) return oauthError('invalid_target', `Only ${resource} is served here.`);
+    if (form.get('resource') && form.get('resource') !== resource) return refuse('invalid_target', `Only ${resource} is served here.`, 'resource', { resource: form.get('resource') });
     const claims = await verifyAssertion(form.get('subject_token') || '', signingKey);
     const t = Math.floor(now() / 1000);
-    if (!claims || claims.iss !== NORULO_API || claims.aud !== `${origin}/oauth/norulo` || typeof claims.exp !== 'number' || claims.exp < t
-      || typeof claims.sub !== 'string' || typeof claims.jti !== 'string' || !claims.jti) return oauthError('invalid_grant', 'The subject token is not valid.');
+    if (!claims) return refuse('invalid_grant', 'The subject token is not valid.', 'signature');
+    const bad = claims.iss !== NORULO_API ? 'iss' : claims.aud !== `${origin}/oauth/norulo` ? 'aud' : typeof claims.exp !== 'number' ? 'exp_missing'
+      : claims.exp < t ? 'expired' : typeof claims.sub !== 'string' ? 'sub' : typeof claims.jti !== 'string' || !claims.jti ? 'jti' : null;
+    if (bad) return refuse('invalid_grant', 'The subject token is not valid.', bad, { iss: claims.iss, aud: claims.aud, exp_in: typeof claims.exp === 'number' ? claims.exp - t : null });
+    const sub = claims.sub as string, jti = claims.jti as string, exp = claims.exp as number;
     // each assertion is used once
-    const seen = `norulo-jti:${await sha256(claims.jti)}`;
-    if (await env.OAUTH_KV.get(seen)) return oauthError('invalid_grant', 'The subject token was already used.');
-    await env.OAUTH_KV.put(seen, '1', { expirationTtl: Math.max(60, claims.exp - t + 60) });
-    const user = await userById(env, claims.sub);
-    if (!user || user.status !== 'active') return oauthError('invalid_grant', 'This account is not active.');
-    try { await rateLimit(env, 'norulo-token:' + user.id, 120, 3600); } catch { return oauthError('slow_down', 'Too many token requests for this account.', 429); }
+    const seen = `norulo-jti:${await sha256(jti)}`;
+    if (await env.OAUTH_KV.get(seen)) return refuse('invalid_grant', 'The subject token was already used.', 'jti_reused', { sub });
+    await env.OAUTH_KV.put(seen, '1', { expirationTtl: Math.max(60, exp - t + 60) });
+    const user = await userById(env, sub);
+    if (!user || user.status !== 'active') return refuse('invalid_grant', 'This account is not active.', user ? 'inactive' : 'unknown_user', { sub });
+    try { await rateLimit(env, 'norulo-token:' + user.id, 120, 3600); } catch { return refuse('slow_down', 'Too many token requests for this account.', 'rate', { sub }, 429); }
 
     // Issue through the ordinary authorization-code path (as device sign-in does): listed, expiring, revocable.
     const redirectUri = `${origin}/oauth/code`;

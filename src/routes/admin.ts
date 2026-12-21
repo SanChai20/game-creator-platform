@@ -30,7 +30,7 @@ import { alertsFor, attention, markRead } from '../admin-inbox';
 import { isCategory, markRemoved, takedownGame, takeOffline, VIOLATIONS } from '../takedown';
 import { grantLicense, isPlan, revokeLicense } from '../license';
 import { revokeWorkbenchGrants } from '../norulo';
-import { RULES, RULESET, gameKindReview, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
+import { RULES, RULESET, gameKindReview, contentReviewWhy, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
 import { reportQueuePage, reviewReports, suspendedRatingsStmts, type ReviewAction } from '../store-quality';
 import { closeShelfRequestsStmt, decideShelf } from '../shelf-requests';
 import { pageMeta, parsePage } from '../paging';
@@ -45,7 +45,8 @@ import { wiseWebhookSetup } from '../wise';
 import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
 import { holdGameEarnings, riskAction, riskCase, riskMetrics, riskQueue } from '../risk-admin';
-import { hideOwnerGamesStmt, unhideOwnerGamesStmt } from '../risk';
+import { evaluateCreator, hideOwnerGamesStmt, logRisk, unhideOwnerGamesStmt } from '../risk';
+import { withdrawFinding } from '../risk-penalty';
 import { recordSecurity, unlockPayouts } from '../safety';
 import { adminSensitive } from '../admin-confirm';
 import { JamError, frozenSnapshotOf, hostJam, jamReportsOf, prizesOf, publicView, updateJam } from '../jams.js';
@@ -323,7 +324,7 @@ admin.get('/games', async (c) => {
   const q = (c.req.query('q') || '').trim(), like = '%' + q.replace(/[\\%_]/g, '\\$&') + '%', since = addDays(dayOf(now()), -6);
   const pg = parsePage((k) => c.req.query(k), ADMIN_PAGE, ADMIN_PAGE);
   const rows = await c.env.DB.prepare(
-    `SELECT p.id, p.slug, p.title, p.status, p.shelf, p.hidden_at, p.hidden_reason, p.featured, p.price_cents, p.sales, p.plays, p.seconds, p.rating_sum, p.rating_count, p.live_version, p.preview_version, p.created_at, p.published_at, p.removed_reason, p.cover_key, p.storage_bytes,
+    `SELECT p.id, p.slug, p.title, p.status, p.shelf, p.hidden_at, p.hidden_reason, p.featured, p.price_cents, p.sales, p.plays, p.seconds, p.rating_sum, p.rating_count, p.live_version, p.preview_version, p.created_at, p.published_at, p.removed_reason, p.cover_key, p.storage_bytes, p.takedown_finding, p.takedown_finding_ref,
        (SELECT COALESCE(SUM(size), 0) FROM files f WHERE f.project_id = p.id) AS used_bytes,
        u.name AS author, u.email AS author_email,
        (SELECT COALESCE(SUM(plays), 0) FROM game_daily d WHERE d.project_id = p.id AND d.day >= ?3) AS plays7,
@@ -367,12 +368,25 @@ admin.patch('/games/:id', async (c) => {
   // storage: a number of MB for this game, or null for the platform default
   if (b.storage_mb !== undefined) await setGameStorage(c.env, p, b.storage_mb === null || b.storage_mb === '' ? null : Math.round(Number(b.storage_mb) * MB), 'admin');
   if (b.action === 'restore' && p.status === 'removed') {
+    // "The risk finding was wrong" (owner decision, sanchai 2026-12-21): the finding behind the takedown is withdrawn
+    // first, so the held earnings are released in full with no penalty part (src/risk-penalty.ts). A normal restore
+    // releases them less the penalty part, held for its 30-day appeal window.
+    const wrong = b.finding_wrong === true, me = requireAdmin(c as any);
+    if (wrong) {
+      const ref = (await c.env.DB.prepare('SELECT takedown_finding_ref FROM projects WHERE id = ?').bind(p.id).first<{ takedown_finding_ref: string | null }>())?.takedown_finding_ref;
+      const note = String(b.reason || '').trim();
+      if (!ref) throw bad('This game was not taken down after a risk finding.');
+      if (note.length < 3) throw bad('Write a note: why this decision (it goes in the case record).');
+      const out = await withdrawFinding(c.env, me.id, p.owner_id, ref, `game restored: ${note}`);
+      await logRisk(c.env, p.owner_id, me.id, 'withdraw_finding', { note, ...out, finding_ref: ref, game: p.id });
+    }
     await c.env.DB.prepare("UPDATE projects SET status = ?, removed_reason = NULL, deleted_at = NULL, removal_refunds = 0, removal_refund_since = NULL, owners_only = 0 WHERE id = ?").bind(p.live_version ? 'offline' : 'draft', p.id).run();
     // a restore withdraws a violation takedown too: its window and its holds on the game's earnings go with it (review
     // 2026-12-19 B1: they stayed, and every earlier sale was frozen for good)
     await liftTakedown(c.env, p.id);
+    if (wrong) await evaluateCreator(c.env, await getSettings(c.env), p.owner_id, 'admin withdraw_finding');
     // lifting a removal undoes a platform decision: it stays on record with who did it (review 2026-12-20)
-    await logEvent(c.env, p.id, 'restored', `Removal lifted by a platform admin${b.reason ? `: ${String(b.reason).slice(0, 280)}` : ''}${p.removed_reason ? ` (was removed: ${p.removed_reason})` : ''}`.slice(0, 300), null, 'admin:' + requireAdmin(c as any).id);
+    await logEvent(c.env, p.id, 'restored', `Removal lifted by a platform admin${wrong ? ' (the risk finding was wrong)' : ''}${b.reason ? `: ${String(b.reason).slice(0, 280)}` : ''}${p.removed_reason ? ` (was removed: ${p.removed_reason})` : ''}`.slice(0, 300), null, 'admin:' + me.id);
   }
   return c.json({ ok: true });
 });
@@ -502,7 +516,7 @@ admin.get('/reviews', async (c) => {
     reviews: rows.results.map(({ report, screenshot_key, orig_review, orig_review_note, orig_reviewed_at, orig_review_target: _t, publish_requested_at, similar_title, similar_slug, ...r }) => {
       const rep = JSON.parse(report || '{}');
       const pending = r.review === 'pending' || orig_review === 'pending';
-      const kind = gameKindReview({ report }) ? 'not_game' : rep.gpuLimited ? 'webgpu' : rep.browser === 'unavailable' ? 'no_browser' : 'other';
+      const kind = gameKindReview({ report }) ? 'not_game' : contentReviewWhy({ report }) ? 'content' : rep.gpuLimited ? 'webgpu' : rep.browser === 'unavailable' ? 'no_browser' : 'other';
       // every reason this version was (or is) reviewed for, the ones still waiting first
       const why = [...(orig_review ? [{ w: 'originality', p: orig_review === 'pending' }] : []), ...(r.review || !orig_review ? [{ w: kind, p: r.review === 'pending' }] : [])]
         .sort((x, y) => Number(y.p) - Number(x.p)).map((x) => x.w);
@@ -512,7 +526,7 @@ admin.get('/reviews', async (c) => {
         review: pending ? 'pending' : (orig_reviewed_at || 0) > (r.reviewed_at || 0) ? orig_review : r.review,
         review_note: orig_review === 'pending' || (orig_reviewed_at || 0) > (r.reviewed_at || 0) ? orig_review_note : r.review_note,
         screenshot: screenshot_key ? `${origin}/api/media/${screenshot_key}` : null,
-        why: why[0] || 'other', reasons: why, game_kind: gameKindReview({ report }),
+        why: why[0] || 'other', reasons: why, game_kind: gameKindReview({ report }), content_why: contentReviewWhy({ report }),
         ...(orig_review ? { similar: similar_slug ? { title: similar_title, slug: similar_slug } : null } : {}),
         publish_requested: !!publish_requested_at,
         summary: rep.summary || '', findings: confirmedFindings(rep),

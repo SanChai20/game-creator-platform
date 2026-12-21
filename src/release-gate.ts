@@ -60,6 +60,7 @@ export const RULES: { id: string; title: string; modes: GateMode[]; waivable: bo
   { id: 'files_intact', title: 'The files are the ones that were verified', modes: ['publish', 'rollback', 'restore'], waivable: false, what: 'Every file of the version is present, the size it was frozen at, and unchanged since; its pages, gcp.json, server code and the player copies are compared byte for byte with the digests recorded when they were made.' },
   { id: 'verified', title: 'It passed verification', modes: ['publish', 'rollback', 'restore'], waivable: true, what: 'The automated browser check passed (boots with GCP.ready(), keeps answering, a real picture, survives input, serves every file, no uncaught errors, stays on the page, keeps running on an emulated iPhone and iPad through taps and a drag, and is playable: it reacts to the player\'s input, keeps running through bot play (random keys, clicks, drags and taps); a score or an ending is optional and only lifts its ranking), or a person approved a version the browser could not run. An admin can waive only checks a verifier can get wrong; boot, conduct, originality and content failures stand.' },
   { id: 'game_review', title: 'A person confirmed it is a game', modes: ['publish'], waivable: false, what: 'When the verification finds no game in a version (nothing answers the player, or an interactive page with no game loop, such as an article, a calculator or a promotional page), a platform admin looks at it before it goes live. Publishing asks for that review and the version goes live as soon as it is approved. Creative tools, toys and sandbox games are approved like any other game; the review keeps pages that are not games out of the store.' },
+  { id: 'content_review', title: 'A person looked at content the review was unsure of', modes: ['publish'], waivable: false, what: 'When the content review is not sure a version is fine to show players and refuses nothing (it found the game fine with less likelihood than the content_ai_review_below setting), a platform admin looks at it before it goes live. Publishing asks for that review and the version goes live as soon as it is approved.' },
   { id: 'current_checks', title: 'It was verified against today\'s requirements', modes: ['publish'], waivable: true, what: 'A new release must have been checked by every verification check the platform runs today: the frame hand-over (capture, advice only), the phone and tablet pass, and the rest. A version verified before a check existed is deployed again first.' },
   { id: 'every_device', title: 'It is playable on computers, and by touch on the tablets and phones it lists', modes: ['publish'], waivable: false, what: 'Every game on the platform must be playable on computers: requirements.devices lists desktop, and a computer player can play with a keyboard or a mouse. Tablets and phones are the game\'s choice; when it lists them, a phone or tablet player can play by touch (touch controls of the game\'s own, or the platform\'s on-screen controls standing in for its keys). The store shows a game only to players on a device it lists. Which way up the game is played (landscape, portrait or both) is the game\'s own design choice and is not part of this.' },
   { id: 'metadata', title: 'Its store metadata is complete', modes: ['publish'], waivable: true, what: 'Genre, 2 to 8 tags, listing_language, non-empty plain-text tagline, description and controls, requirements, languages, players and content descriptors are on record.' },
@@ -116,7 +117,8 @@ export function currentChecks(v: Version, s: Pick<Settings, 'verify_capture_requ
     // every device the platform plays games on today, each with a result that passed (moderation review 2026-12-21: a
     // report from an iPhone-only pass counted while the platform also asked for the iPad)
     const ran = (r.devices as { id?: unknown; ok?: unknown }[]).filter((d) => d && typeof d.id === 'string');
-    const missing = profiles.filter((id) => (DEVICE_PROFILES as Record<string, unknown>)[id] && !ran.some((d) => d.id === id || String(d.id).startsWith(`${id}-`)));
+    // a result counts only with an explicit ok: true (recheck 2026-12-21: a report naming the iPad without ok passed)
+    const missing = profiles.filter((id) => (DEVICE_PROFILES as Record<string, unknown>)[id] && !ran.some((d) => (d.id === id || String(d.id).startsWith(`${id}-`)) && d.ok === true));
     const failed = ran.filter((d) => d.ok === false).map((d) => String(d.id));
     if (missing.length) problems.push(`the phone and tablet pass did not run on ${missing.join(', ')}`);
     if (failed.length) problems.push(`it did not pass on ${failed.join(', ')}`);
@@ -291,6 +293,12 @@ export async function jamUploadLock(env: Env, projectId: string, at = now()): Pr
 }
 
 /** Why a version's verification judged it not a game (src/originality.js gameness), or null when it is one or was not judged. */
+/** Why a version waits for a person to look at its content: the content review was unsure and refused nothing. */
+export function contentReviewWhy(v: Pick<Version, 'report'>): string | null {
+  const c = parseJson<{ content?: { review?: string; reason?: string } }>(v.report, {}).content;
+  return c && c.review === 'needed' ? String(c.reason || 'the content review was unsure') : null;
+}
+
 export function gameKindReview(v: Pick<Version, 'report'>): string | null {
   const g = parseJson<{ originality?: { game?: string } }>(v.report, {}).originality?.game;
   return g === 'not_game' ? 'nothing in it answers the player' : g === 'unsure' ? 'an interactive page with no game loop' : null;
@@ -305,7 +313,7 @@ const statusOfRule = (out: RuleOutcome[], id: string) => out.find((r) => r.id ==
  */
 export function reviewHold(v: Pick<Version, 'report' | 'review' | 'orig_review'>): 'needed' | 'pending' | 'denied' | null {
   if (v.orig_review === 'denied') return 'denied';
-  if (gameKindReview(v) && v.review !== 'approved') return v.review === 'denied' ? 'denied' : v.review === 'pending' ? 'pending' : 'needed';
+  if ((gameKindReview(v) || contentReviewWhy(v)) && v.review !== 'approved') return v.review === 'denied' ? 'denied' : v.review === 'pending' ? 'pending' : 'needed';
   if (v.orig_review === 'pending') return 'pending';
   return null;
 }
@@ -396,6 +404,16 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
       : { code: 'review_needed', http: 409, review: 'needed', reason: `The verification found no game in version ${v.n} (${kind}), so a platform admin looks at it before it goes live.`, fix: 'Call publish to ask for the review; it goes live as soon as it is approved. If it is a game, make sure it answers the player (keyboard, mouse, touch or gamepad) and draws or updates as it is played.' });
   } else rule('game_review', null);
 
+  // a version whose content the review was unsure of waits for a person (owner decision 2026-12-21); it shares the version's
+  // review with game_review, so one admin decision covers both
+  if (has('content_review')) {
+    const why = contentReviewWhy(v);
+    rule('content_review', !why ? null : v.review === 'approved' ? null
+      : v.review === 'denied' ? { code: 'review_denied', http: 409, review: 'denied', reason: `The platform did not approve version ${v.n}'s content${v.review_note ? `: ${v.review_note}` : '.'}`, fix: 'Fix what the review note says, deploy_preview again, and publish the new version.' }
+      : v.review === 'pending' ? { code: 'awaiting_review', http: 409, review: 'pending', reason: `Version ${v.n} is waiting for a platform admin to look at its content. ${why}`, fix: 'Nothing to do: the game goes live by itself once a platform admin approves it.' }
+      : { code: 'review_needed', http: 409, review: 'needed', reason: `${why}`, fix: 'Call publish to ask for the review; it goes live as soon as it is approved.' });
+  } else rule('content_review', null);
+
   if (has('current_checks')) {
     const cur = el.ok ? currentChecks(v, s) : { ok: true, problems: [] };
     rule('current_checks', cur.ok ? null : { code: 'verification_outdated', http: 409, reason: `Version ${v.n} was not verified against today's requirements: ${cur.problems.join('; ')}.`, fix: `Call deploy_preview again (retry_version: ${v.n} checks the same files again when it is the newest version), then publish the version it makes.` });
@@ -483,7 +501,7 @@ export async function releaseGate(env: Env, p: Project, v: Version, input: GateI
 
   // the comparison with other creators' live games is the expensive one: it runs once everything else holds
   // (a version waiting to be asked for review still gets it, so the review only ever sees a version that is otherwise ready)
-  const blocked = out.some((r) => r.status === 'fail' && !((r.id === 'verified' || r.id === 'game_review') && r.review === 'needed'));
+  const blocked = out.some((r) => r.status === 'fail' && !((r.id === 'verified' || r.id === 'game_review' || r.id === 'content_review') && r.review === 'needed'));
   if (blocked) out.push({ id: 'original', title: RULE.get('original')!.title, status: 'skipped', waivable: false, reason: 'Runs once the rules above pass.' });
   else if (input.readOnly && !input.deps?.originality) {
     const prev = storedGate(v)?.rules.find((r) => r.id === 'original');

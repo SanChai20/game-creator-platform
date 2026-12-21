@@ -23,6 +23,7 @@ import { creatorCheck, checkView, identityReady } from '../identity';
 import { PRIZE_MIN_PENCE, payoutView } from '../payouts';
 import { ownerLedger, projectEntries, projectFigures } from '../project-ledger';
 import { creatorRiskStatus } from '../risk';
+import { creatorPenaltyView } from '../risk-penalty';
 import { openSafetyCheck } from '../safety';
 import { skillSalesOf } from '../skills';
 import { now, parseJson } from '../util';
@@ -346,6 +347,7 @@ export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean
     alipay: alipayEnabled,
     user: pubUser(u),
     risk: await creatorRiskStatus(env, u.id),
+    penalties: await creatorPenaltyView(env, u.id),
     safety: await openSafetyCheck(env, u.id),
     identity: { available: identityReady(env), check: pv.profile && identityReady(env) ? checkView(await creatorCheck(env, u.id)) : null },
     // Authoritative server-computed commerce policy & eligibility DTO for frontend pages (Earnings.tsx)

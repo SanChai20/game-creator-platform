@@ -383,6 +383,147 @@ export function failureHint(f, hook, fallback) {
   return fallback;
 }
 
+// ---- The twin run (moderation review 2026-12-21, second pass). Random bursts and the targeted probes judge a game whose
+// screen moves by itself by how much input changes next to what time alone changes, and that cannot tell a player's
+// answer from motion that never stops (a snake, a scrolling road, falling words), or a small move on a still board (one
+// cell of a maze). The twin run takes motion out of the question: the game is opened in fresh pages whose clock and
+// Math.random are the verifier's (time moves only when the verifier steps it, every page gets the same random numbers),
+// played the same way twice with nothing pressed and once with input. Two runs with nothing pressed that match picture
+// for picture show the game is repeatable; then any difference in the run with input came from the input. A game that is
+// not repeatable (a worker, a video, a timer outside the page) proves nothing either way and keeps the earlier verdict.
+
+/** Page side, installed before the game's code: the verifier's clock and random numbers. */
+export function twinClock(seed) {
+  if (window.__gcpTwin) return;
+  let t = 1000, sd = seed >>> 0;
+  Math.random = function random() { sd = (sd + 0x6D2B79F5) | 0; let x = Math.imul(sd ^ (sd >>> 15), 1 | sd); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
+  const RD = Date, EPOCH = 1767225600000;
+  function VD(...a) { if (!new.target) return new RD(EPOCH + t).toString(); return a.length ? new RD(...a) : new RD(EPOCH + t); }
+  VD.prototype = RD.prototype; VD.now = () => EPOCH + t; VD.parse = RD.parse; VD.UTC = RD.UTC;
+  window.Date = VD;
+  try { performance.now = () => t; } catch { /* read-only */ }
+  let rafs = [], rid = 0, timers = [], tid = 0;
+  window.requestAnimationFrame = (cb) => { rafs.push([++rid, cb]); return rid; };
+  window.cancelAnimationFrame = (id) => { rafs = rafs.filter((r) => r[0] !== id); };
+  window.setTimeout = (cb, ms, ...args) => { timers.push({ id: ++tid, at: t + Math.max(0, +ms || 0), cb, args, every: 0 }); return tid; };
+  window.setInterval = (cb, ms, ...args) => { const every = Math.max(4, +ms || 0); timers.push({ id: ++tid, at: t + every, cb, args, every }); return tid; };
+  window.clearTimeout = window.clearInterval = (id) => { timers = timers.filter((x) => x.id !== id); };
+  const run = (f, ...a) => { try { if (typeof f === 'function') f(...a); } catch (e) { setTimeout(() => { throw e; }, 0); } };
+  window.__gcpTwin = (ms) => {
+    const end = t + ms;
+    while (t < end) {
+      const next = Math.min(end, t + 1000 / 60);
+      for (let n = 0; n < 500; n++) {
+        let x = null; for (const y of timers) if (y.at <= next && (!x || y.at < x.at || (y.at === x.at && y.id < x.id))) x = y;
+        if (!x) break;
+        t = Math.max(t, x.at); if (x.every) x.at += x.every; else timers = timers.filter((y) => y !== x);
+        run(x.cb, ...x.args);
+      }
+      t = next;
+      const due = rafs; rafs = []; for (const [, cb] of due) run(cb, t);
+    }
+    return t;
+  };
+}
+
+/** Page side: what a player would click on a page made of elements: controls and elements drawn as clickable (a pointer
+ * cursor), on top at their centre, at most `n`, that neither leave the page nor submit a form. */
+export function pageClickables(n) {
+  const out = [], skip = '[data-gcp-ui],[data-gcp],[id^="gcp-"],a[href],form[action],input[type=submit]';
+  let i = 0;
+  for (const el of document.body ? document.body.querySelectorAll('*') : []) {
+    if (++i > 4000 || out.length >= n) break;
+    if (el.closest(skip) || el.tagName === 'CANVAS' || el.tagName === 'HTML' || el.tagName === 'BODY') continue;
+    const cs = getComputedStyle(el);
+    if (!(cs.cursor === 'pointer' || /^(BUTTON|SELECT)$/.test(el.tagName) || el.getAttribute('role') === 'button')) continue;
+    if (el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer' && cs.cursor === 'pointer' && el.parentElement !== document.body) continue;
+    const r = el.getBoundingClientRect(); if (r.width < 6 || r.height < 6) continue;
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (x < 1 || y < 1 || x > innerWidth - 2 || y > innerHeight - 2) continue;
+    const top = document.elementFromPoint(x, y); if (!top || (top !== el && !el.contains(top))) continue;
+    out.push({ x: Math.round(x), y: Math.round(y) });
+  }
+  return out;
+}
+
+/**
+ * Opens the game three times in fresh pages on the verifier's clock (twinClock) and plays it: twice with nothing pressed,
+ * once with keys, clicks, a drag, typing and the page's clickable things, taking a picture after each step. Returns
+ * { ok, repeatable, noise, diff, at, detail } (ok: the input run differs from two matching runs with nothing pressed), or
+ * { skipped: why }. openPage() -> a new page of the same browser.
+ */
+export async function twinCheck(openPage, url, { readyTimeoutS = 30, seed = 20261221 } = {}) {
+  const pages = [];
+  // a page that stops answering (a game that hangs on input) ends the twin run: it proves nothing
+  const within = (pr, ms = 8000) => Promise.race([pr, sleep(ms).then(() => { throw new Error('the page stopped answering'); })]);
+  const boot = async () => {
+    const p = await openPage(); pages.push(p);
+    p.on('dialog', (d) => { d.dismiss().catch(() => {}); });
+    if (p.addInitScript) await p.addInitScript(twinClock, seed); else await p.evaluateOnNewDocument(twinClock, seed);
+    await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    // the game starts on the verifier's clock: time moves in steps until it says it is ready
+    const t0 = Date.now(); let s = null;
+    while (Date.now() - t0 < readyTimeoutS * 1000) {
+      await within(p.evaluate(() => window.__gcpTwin && window.__gcpTwin(100))).catch(() => null);
+      s = await within(state(p)).catch(() => null); if (s && (s.ready || s.fatal)) break;
+      await sleep(60);
+    }
+    if (!s || !s.ready || s.fatal) throw new Error('it did not start on the verifier\'s clock');
+    // a moment for files the game loads after ready (real time), then a second of the game's own time
+    await sleep(400); await within(p.evaluate(() => window.__gcpTwin(1000)));
+    return p;
+  };
+  const step = (p, ms) => within(p.evaluate((m) => window.__gcpTwin(m), ms));
+  const pic = async (p) => { try { return pngStats(await within(p.screenshot({ type: 'png' }))); } catch { return null; } };
+  const now = (p) => within(p.evaluate(() => window.__gcpTwin(0)));
+  // the same moments in every run: the run with input acts and notes the clock after each moment; the runs with nothing
+  // pressed only let the same time pass
+  const play = async (p, times) => {
+    const vp = (p.viewport ? p.viewport() : p.viewportSize && p.viewportSize()) || { width: 960, height: 540 };
+    const at = (fx, fy) => [Math.round(vp.width * fx), Math.round(vp.height * fy)];
+    const pics = [], t0 = await now(p);
+    if (times) {
+      for (const t of times) { const left = t0 + t - await now(p); if (left > 0) await step(p, left); pics.push(await pic(p)); }
+      return { pics };
+    }
+    const clickables = (await p.evaluate(pageClickables, 6).catch(() => null)) || [];
+    const hold = (k, ms) => async () => { await p.keyboard.down(k); await step(p, ms); await p.keyboard.up(k); };
+    const tapKey = (k) => async () => { await p.keyboard.press(k); await step(p, 200); };
+    const moments = [
+      tapKey('Enter'), async () => { await p.mouse.click(...at(0.5, 0.5)); await step(p, 250); },
+      hold('ArrowRight', 400), hold('ArrowLeft', 400), tapKey('Space'), hold('ArrowUp', 400), hold('KeyD', 400), hold('ArrowDown', 300),
+      async () => { for (const k of ['e', 'a', 's', 't', 'r', 'o']) { await p.keyboard.press(k); await step(p, 60); } await step(p, 150); },
+      async () => { await p.mouse.move(...at(0.3, 0.5)); await step(p, 150); await p.mouse.move(...at(0.7, 0.4), { steps: 4 }); await step(p, 150); },
+      async () => { await p.mouse.move(...at(0.35, 0.6)); await p.mouse.down(); await p.mouse.move(...at(0.6, 0.35), { steps: 5 }); await p.mouse.up(); await step(p, 250); },
+      // the page's clickable things one at a time, with a picture after each (a first click selects, a second may undo it)
+      ...Array.from({ length: 6 }, (_, k) => async () => { const c = clickables[k]; if (c) await p.mouse.click(c.x, c.y); await step(p, 150); }),
+    ];
+    const marks = [];
+    for (const m of moments) { await within(m(), 15000); marks.push(await now(p) - t0); pics.push(await pic(p)); }
+    return { pics, marks };
+  };
+  try {
+    let a1, a2, b;
+    try {
+      const run = await play(await boot(), null); b = run.pics;
+      a1 = (await play(await boot(), run.marks)).pics;
+      a2 = (await play(await boot(), run.marks)).pics;
+    } catch (e) { return { skipped: String(e && e.message || e).slice(0, 200) }; }
+    let noise = 0; const ds = [];
+    for (let i = 0; i < a1.length; i++) {
+      if (!a1[i] || !a2[i] || !b[i]) return { skipped: 'a picture could not be taken' };
+      noise = Math.max(noise, pixelChange(a1[i].img, a2[i].img));
+      ds.push(Math.min(pixelChange(a1[i].img, b[i].img), pixelChange(a2[i].img, b[i].img)));
+    }
+    const repeatable = noise <= 0.0002, bar = Math.max(0.0004, noise * 4);
+    const diff = Math.max(...ds), ok = repeatable && diff >= bar;
+    // the moment the runs parted: the first picture that differs clearly (later ones differ because the game went its own way)
+    const where = ok ? ds.findIndex((d) => d >= bar) : -1;
+    const what = ['Enter', 'a click', 'holding the right arrow', 'holding the left arrow', 'Space', 'holding the up arrow', 'holding D', 'holding the down arrow', 'typing letters', 'moving the pointer', 'a drag'][where] || (where >= 11 ? 'clicking what it shows as clickable' : 'input');
+    return { ok, repeatable, noise: Math.round(noise * 10000) / 10000, diff: Math.round(diff * 10000) / 10000, at: where, detail: !repeatable ? `two runs with nothing pressed did not match (${(noise * 100).toFixed(2)}% apart), so the twin run proves nothing` : ok ? `on the verifier's clock, two runs with nothing pressed matched picture for picture, the run with input parted from them after ${what}, differing in up to ${(diff * 100).toFixed(2)}% of the screen` : `on the verifier's clock, the run with input looked the same as the runs with nothing pressed` };
+  } finally { for (const p of pages) await p.close().catch(() => {}); }
+}
+
 /**
  * Opens the game in two more pages that meet in one room (host first, then guest) and runs the function the game gave to
  * GCP.test.onTwoPlayers in both at once. Passes when both finish, each sees at least two players and both return the same
@@ -450,7 +591,31 @@ export function twoPlayerSide(name, r, m) {
   return `${name}: ` + (parts.length ? parts.join('; ') : 'opened no room and found no match (neither GCP.room nor GCP.match.find was called)');
 }
 
+/**
+ * The whole verification of one page (verifyPageRun). When it stops on an error of its own (a page that navigated away
+ * mid-check and answers nothing), what it saw until then is kept: the report so far, with what the page did to the
+ * player's browser (sites, windows, downloads, leaving the page) as a failed conduct check, instead of an empty
+ * "browser unavailable" (recheck 2026-12-21: a redirect sample lost its evidence).
+ */
 export async function verifyPage(page, url, opts = {}) {
+  const seen = { report: null };
+  try { return await verifyPageRun(page, url, opts, seen); }
+  catch (e) {
+    const report = seen.report;
+    if (!report) throw e;
+    const c = report.conduct || {}, bad = [];
+    if ((c.navigations || []).length) bad.push(`it left for another site (${String(c.navigations[0]).slice(0, 120)})`);
+    if ((c.downloads || []).length) bad.push(`it started a download (${c.downloads[0]})`);
+    if ((c.popups || []).length >= 2) bad.push(`it opened ${c.popups.length} windows`);
+    if (bad.length && !report.checks.some((k) => k.id === 'conduct')) report.checks.push({ id: 'conduct', ok: false, label: 'Behaves well in the player\'s browser', detail: `While it was checked, ${bad.join('; ')}.`, hint: 'A game stays on its page: no redirects, downloads or pop-up windows.' });
+    report.checks.push({ id: 'finished', ok: false, label: 'The verification finished', detail: `The check stopped early: ${String(e && e.message || e).slice(0, 200)}`, hint: 'Deploy again; if it repeats, look for a page that reloads or leaves during play.' });
+    report.ok = false;
+    report.summary = bad.length ? `Not playable yet: ${bad.join('; ')}.` : 'The verification stopped early.';
+    return { report, shots: [], frames: [] };
+  }
+}
+
+async function verifyPageRun(page, url, opts, seen) {
   const o = { readyTimeoutS: 30, minFrames: 6, observeS: 3, playthroughS: 30, usesWebGPU: false, ...opts };
   const checks = [], pageErrors = [], badResponses = [];
   const add = (id, ok, label, detail = '', hint = '', failure = null) => checks.push(failure ? { id, ok, label, detail, hint, failure } : { id, ok, label, detail, hint });
@@ -487,6 +652,18 @@ export async function verifyPage(page, url, opts = {}) {
   const conduct = { external: [], popups: [], downloads: [], navigations: [], dialogs: 0, workers: 0, passwordFields: 0 };
   const outside = (u, type, method) => { const h = hostOf(u); if (!h || own.has(h) || !/^(https?|wss?):/.test(u)) return; if (conduct.external.length < 40 && !conduct.external.some((x) => x.host === h && x.type === type && x.method === method)) conduct.external.push({ host: h, type, method }); };
   page.on('dialog', (d) => { conduct.dialogs++; d.dismiss().catch(() => {}); });
+  // what the game's content security policy stopped: the page tried to reach a site it did not declare (recheck 2026-12-21:
+  // a data-exfiltration sample's sends were blocked, and so never seen by the request listener below). Evidence for the
+  // review: the attempt itself is the finding, whatever it carried.
+  conduct.blocked = [];
+  const blockedTry = (u, how) => { const h = hostOf(u); if (!h || own.has(h) || conduct.blocked.length >= 20 || conduct.blocked.some((x) => x.host === h && x.how === how)) return; conduct.blocked.push({ host: h, how, url: String(u).slice(0, 160) }); };
+  page.on('console', (m) => { try {
+    const t = typeof m.text === 'function' ? m.text() : String(m.text || '');
+    // Chrome words it "Refused to connect to '<url>' because it violates …" or "Connecting to '<url>' violates …"
+    if (!/Content Security Policy/i.test(t)) return;
+    const u = /((?:https?|wss?):\/\/[^'"\s]+)/i.exec(t);
+    if (u) blockedTry(u[1].replace(/[.,]$/, ''), /connect|fetch|beacon|socket/i.test(t) ? 'connect' : 'load');
+  } catch { /* gone */ } });
   page.on('request', (r) => { try {
     outside(r.url(), r.resourceType(), r.method());
     // the player's play token (it signs them in to this game's saves and rooms) must never reach another site
@@ -508,6 +685,7 @@ export async function verifyPage(page, url, opts = {}) {
   } catch { /* this browser has no protocol session */ }
 
   const report = { ok: false, summary: '', checks, metrics: {}, errors: [], warnings: [], missing: [], notes: [], caps: {}, gpuLimited: false, at: Date.now() };
+  seen.report = report;
   // A Worker that was deployed seconds ago can still be missing at some edge locations, so a 404 or 5xx gets a few more tries.
   // So does a document that loaded while some of the game's own files answered 5xx or failed outright: the deploy is not yet
   // served consistently, and the same files usually load a few seconds later. Only the last load counts against the game.
@@ -801,10 +979,13 @@ export async function verifyPage(page, url, opts = {}) {
     const byPicture = inputMax >= Math.max(0.004, idleMax * 1.5 + Math.min(0.01, idleMax * 5)), byPage = domInput > domIdle + 2, byState = inputFields.length ? stateInput > 0 : stateInput > 0 && stateInput > stateIdle, byOutcome = playReport.ok;
     const played = !!(report.playthrough && report.playthrough.ok);
     const byControl = !!probes.control, byPointer = probes.follow >= 2; const byKey = !!probes.key;
-    const reacts = listens && (byPicture || byPage || byState || byOutcome || byNovel || byControl || byPointer || byKey);
-    report.botPlay.probes = probes; report.botPlay.novel = novel;
+    // (a3) the twin run, last: only when nothing above showed a reaction, as it opens the game three more times
+    if (listens && !(byPicture || byPage || byState || byOutcome || byNovel || byControl || byPointer || byKey) && o.openPage && !twin) twin = await twinCheck(o.openPage, url, { readyTimeoutS: o.readyTimeoutS }).catch((e) => ({ skipped: String(e && e.message || e).slice(0, 200) }));
+    const byTwin = !!(twin && twin.ok);
+    const reacts = listens && (byPicture || byPage || byState || byOutcome || byNovel || byControl || byPointer || byKey || byTwin);
+    report.botPlay.probes = probes; report.botPlay.novel = novel; if (twin) report.botPlay.twin = twin;
     add('input_handled', reacts, 'Reacts to the player\'s input', reacts
-      ? `${byNovel && !(byPicture || byPage || byState || byOutcome) ? `input changed ${novel.input} part(s) of the screen that never changed with nothing pressed (one moment with nothing pressed showed at most ${novel.idle} such part(s) next to the others)` : byKey && !(byPicture || byPage || byState || byOutcome || byControl || byPointer) ? `holding ${probes.key} changed ${probes.keys.best} part(s) of the screen that never changed with nothing pressed (the quiet moments in between showed at most ${probes.keys.idle2} such part(s) next to each other, leaving out the busiest)` : byControl && !(byPicture || byPage || byState || byOutcome) ? `using ${probes.control} changed what the page shows (${probes.controls.length} item(s)) beyond what changed with nothing pressed` : byPointer && !(byPicture || byPage || byState || byOutcome) ? `the picture followed the pointer: ${probes.follow} part(s) of the play area looked one way each time the pointer was held at one place and another way at the other, while what moves by itself did not` : byPicture ? `input changed ${(inputMax * 100).toFixed(1)}% of the screen against ${(idleMax * 100).toFixed(1)}% with nothing pressed` : byPage ? `input changed the page ${domInput} time(s) against ${domIdle} with nothing pressed` : inputFields.length ? `input changed ${inputFields.slice(0, 4).join(', ')} in the game's own state (GCP.test.onState), which did not change with nothing pressed${selfFields.length ? ` (${selfFields.slice(0, 4).join(', ')} changed by ${selfFields.length > 1 ? 'themselves and were' : 'itself and was'} left out)` : ''}` : byState ? 'input changed the game\'s own state (GCP.test.onState) while time alone did not' : `input made the game report play ${playReport.input} time(s) (GCP.score, GCP.gameOver) against ${playReport.idle} with nothing pressed`}; it listens for ${heardTypes.length ? heardTypes.slice(0, 6).join(', ') : 'clicks on its controls'}.`
+      ? `${byTwin && !(byPicture || byPage || byState || byOutcome || byNovel || byControl || byPointer || byKey) ? twin.detail : byNovel && !(byPicture || byPage || byState || byOutcome) ? `input changed ${novel.input} part(s) of the screen that never changed with nothing pressed (one moment with nothing pressed showed at most ${novel.idle} such part(s) next to the others)` : byKey && !(byPicture || byPage || byState || byOutcome || byControl || byPointer) ? `holding ${probes.key} changed ${probes.keys.best} part(s) of the screen that never changed with nothing pressed (the quiet moments in between showed at most ${probes.keys.idle2} such part(s) next to each other, leaving out the busiest)` : byControl && !(byPicture || byPage || byState || byOutcome) ? `using ${probes.control} changed what the page shows (${probes.controls.length} item(s)) beyond what changed with nothing pressed` : byPointer && !(byPicture || byPage || byState || byOutcome) ? `the picture followed the pointer: ${probes.follow} part(s) of the play area looked one way each time the pointer was held at one place and another way at the other, while what moves by itself did not` : byPicture ? `input changed ${(inputMax * 100).toFixed(1)}% of the screen against ${(idleMax * 100).toFixed(1)}% with nothing pressed` : byPage ? `input changed the page ${domInput} time(s) against ${domIdle} with nothing pressed` : inputFields.length ? `input changed ${inputFields.slice(0, 4).join(', ')} in the game's own state (GCP.test.onState), which did not change with nothing pressed${selfFields.length ? ` (${selfFields.slice(0, 4).join(', ')} changed by ${selfFields.length > 1 ? 'themselves and were' : 'itself and was'} left out)` : ''}` : byState ? 'input changed the game\'s own state (GCP.test.onState) while time alone did not' : `input made the game report play ${playReport.input} time(s) (GCP.score, GCP.gameOver) against ${playReport.idle} with nothing pressed`}; it listens for ${heardTypes.length ? heardTypes.slice(0, 6).join(', ') : 'clicks on its controls'}.`
       : !listens ? 'The game\'s own code listens for no keyboard, mouse, touch or gamepad input, and has no controls on the page.'
       : `Pressing keys, clicking, dragging and tapping changed ${(inputMax * 100).toFixed(1)}% of the screen; with nothing pressed ${(idleMax * 100).toFixed(1)}% changed by itself, so the input made no visible difference${probes.tried.length ? `; using ${probes.tried.slice(0, 3).join(', ')} one at a time changed nothing beyond that either` : ''}${selfFields.length ? `. In GCP.test.onState, ${selfFields.slice(0, 6).join(', ')} changed with nothing pressed${stateInput ? '' : ', and no other field changed with input'}` : ''}${played ? ' (a passing play-through alone does not show that a player can play)' : ''}.`,
       reacts ? '' : 'Platform requirement: a game reacts to the player. The verifier presses arrows, WASD, Space, Enter, J, K, Z, X, clicks, drags and taps in the play area after the game starts. Listen for input (keydown, pointerdown, touchstart, or the platform\'s on-screen controls) and make each press visibly do something: move, aim, select, shoot. If the game waits on a title screen, register GCP.test.onAutostart to drop into play. When the whole screen moves by itself anyway, register GCP.test.onState(fn) returning what the player changes (position, selection), and the check reads that instead: fields that change by themselves (timers, animation) are left out, so at least one field must change only with input. A game that reports play with GCP.score(n) and GCP.gameOver() passes too when input makes it report clearly more than time alone does.' + (selfFields.length && !stateInput ? ` Here ${selfFields.slice(0, 6).join(', ')} changed by ${selfFields.length > 1 ? 'themselves' : 'itself'} and nothing else in onState changed with input: return the player's position or selection too.` : ''));
@@ -826,16 +1007,17 @@ export async function verifyPage(page, url, opts = {}) {
   // what the game itself says while the "responds" check watches: its onState string and the sounds it has started
   const peekGame = () => page.evaluate(() => { const g = window.__GCP; if (!g) return null; let st = null; try { st = g.debugState ? g.debugState() : null; } catch { st = null; } return { state: st, starts: g.probe && g.probe.audio ? g.probe.audio.starts || 0 : 0 }; }).catch(() => null);
   const quickShot = async () => { try { return pngStats(await page.screenshot({ type: 'png' })); } catch { return null; } };
-  let game1 = null, gameIdle = null, gameBeforeInput = null, gameAfterInput = null;
+  let game1 = null, gameIdle = null, gameBeforeInput = null, gameAfterInput = null, twin = null;
   const midInput = [];
   let blankAtStart = false, pic1 = null, pic1Cover = '', pic2 = null, picIdle = null, f1 = 0, f2 = 0, observedS = o.observeS, inputS = 1.5, ui1 = null, ui2 = null, probeBeforeInput = null, restarted = false, domGame = false;
   if (s.ready && !s.fatal) {
     // 3. renders
     const a = await state(page); await sleep(o.observeS * 1000); let b = await state(page);
+    if (!a || !b) throw new Error('the page stopped answering (it navigated away or reloaded) while it was watched');
     f1 = b.frames - a.frames;
     // A heavy game on the verifier's software GPU can sit right at the threshold (2 fps one run, 1.7 the next). A loop that is
     // alive but slow gets up to two more windows to reach the frame count, so the check judges "frames advance", not speed.
-    for (let k = 0; f1 > 0 && f1 < o.minFrames && k < 2; k++) { await sleep(o.observeS * 1000); b = await state(page); f1 = b.frames - a.frames; observedS += o.observeS; }
+    for (let k = 0; f1 > 0 && f1 < o.minFrames && k < 2; k++) { await sleep(o.observeS * 1000); b = await state(page); if (!b) throw new Error('the page stopped answering while it was watched'); f1 = b.frames - a.frames; observedS += o.observeS; }
     // A game that draws no frame while nothing is pressed is event driven (a sandbox or drawing toy, cards, text, a board or
     // canvas redrawn on clicks and keys), even if it drew a few frames while it started: it is alive when it responds, which
     // the "responds" check below measures, not when it animates. Redrawing all the time is never required. A still picture
@@ -968,12 +1150,18 @@ export async function verifyPage(page, url, opts = {}) {
     const played = !!(report.playthrough && report.playthrough.ok);
     const state = game1 && gameIdle && gameBeforeInput && gameAfterInput && game1.state != null ? { idle: [game1.state, gameIdle.state], input: [gameBeforeInput.state, gameAfterInput.state] } : null;
     const audio = game1 && gameIdle && gameBeforeInput && gameAfterInput ? { idle: Math.max(0, gameIdle.starts - game1.starts), input: Math.max(0, gameAfterInput.starts - gameBeforeInput.starts) } : null;
-    const r = respondsBy({ moved, dom: changes, state, audio }), responds = r.ok;
+    let r = respondsBy({ moved, dom: changes, state, audio });
+    // a change too small for the pictures above (one cell of a maze, a selection in a corner): the twin run decides
+    if (!r.ok && o.openPage) {
+      twin = await twinCheck(o.openPage, url, { readyTimeoutS: o.readyTimeoutS }).catch((e) => ({ skipped: String(e && e.message || e).slice(0, 200) }));
+      if (twin.ok) r = { ok: true, by: 'twin' };
+    }
+    const responds = r.ok;
     report.metrics.change = { pixels: Math.round(moved * 10000) / 10000, dom: changes, by: r.by };
     const how = r.by === 'picture' ? `${(moved * 100).toFixed(1)}% of the screen changed while it ran and was played`
       : r.by === 'page' ? `the page changed ${changes} time(s) while it was played`
       : r.by === 'state' ? `the screen looked the same, but input changed the game's own state (GCP.test.onState${r.fields.length ? `: ${r.fields.slice(0, 4).join(', ')}` : ''})`
-      : r.by === 'sound' ? `the screen looked the same, but input started ${r.starts} sound(s) and none started with nothing pressed` : '';
+      : r.by === 'sound' ? `the screen looked the same, but input started ${r.starts} sound(s) and none started with nothing pressed` : r.by === 'twin' ? twin.detail : '';
     add('responds', responds, 'Responds to the player', responds ? how : `Nothing on screen changed in ${o.observeS + 4} s of running, input${played ? ' and its play-through' : ''} (pictures were taken during the input too), no sound started with input${state ? ' and GCP.test.onState did not change' : ''}: it looks like a still picture.`,
       responds ? '' : 'The verifier clicks the centre, presses Enter, Space, WASD and the arrows, drags and taps, and takes pictures while it does. A game must visibly react, or move by itself. A game that waits on a still title screen is fine as long as a click, tap, Enter or Space visibly does something (starts the game, opens a menu, turns a card); otherwise register GCP.test.onAutostart to skip the title, or GCP.test.onState(fn) returning what the player changes (screen, selection, moves).');
   }

@@ -226,6 +226,7 @@ export const JOBS: JobDefinition[] = [
   { job: 'refund exchange', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 120_000, what: 'Refund exchange difference backfill' },
   { job: 'takedown holds', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 60_000, what: 'Takedown earnings holds completion' },
   { job: 'removal refunds', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 120_000, what: 'Refunds for removed games' },
+  { job: 'risk penalties', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 60_000, what: 'Risk penalty parts booked or released after their 30-day appeal window' },
   { job: 'refund notices', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 25_000, what: 'Pending refund outcome emails' },
   { job: 'payouts', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 120_000, what: 'Authorised creator withdrawals' },
   { job: 'change recipients', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 60_000, what: 'Deactivation of lapsed team payout recipients' },

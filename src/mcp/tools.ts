@@ -585,6 +585,7 @@ const onlyReview = (g: GateResult) => g.failures.length > 0 && g.failures.every(
 const reviewWhy = (g: GateResult) => [
   g.failures.some((f) => f.id === 'verified' && !/originality|original work|like another creator/i.test(f.reason || '')) ? 'the verification browser could not run it' : '',
   g.failures.some((f) => f.id === 'game_review') ? 'the verification found no game in it' : '',
+  g.failures.some((f) => f.id === 'content_review') ? 'the content review was not sure it is fine to show players' : '',
   g.failures.some((f) => f.id === 'original' || (f.id === 'verified' && /originality|original work|like another creator/i.test(f.reason || ''))) ? 'it is like another creator\'s game and the automated originality judge could not finish' : '',
 ].filter(Boolean).join(' and ');
 
@@ -679,16 +680,28 @@ async function publishVersion(a: Record<string, any>, c: ToolCtx, rollback: bool
   if (typeof a.open_implementation === 'boolean') await setOpenImplementation(c.env, p, a.open_implementation, c.client, false);
   if (onlyReview(gate)) {
     // Every other requirement holds; a person looks at the game before it goes live (the admin's Reviews queue).
-    if (gate.failures.some((f) => (f.id === 'verified' || f.id === 'game_review') && f.review === 'needed')) await c.env.DB.prepare("UPDATE versions SET review = 'pending', review_note = NULL, reviewed_at = NULL, reviewed_by = NULL WHERE project_id = ? AND n = ?").bind(p.id, v.n).run();
+    if (gate.failures.some((f) => (f.id === 'verified' || f.id === 'game_review' || f.id === 'content_review') && f.review === 'needed')) await c.env.DB.prepare("UPDATE versions SET review = 'pending', review_note = NULL, reviewed_at = NULL, reviewed_by = NULL WHERE project_id = ? AND n = ?").bind(p.id, v.n).run();
     // the creator asked for this version to go live: an admin's approval publishes it only while this request stands
     // (a preview or a dry run never makes one), and it replaces any request for another version (moderation review 2026-12-21)
     await recordPublishRequest(c.env, p.id, v.n, c.client);
+    // An admin may have decided between the gate above and the request landing (recheck 2026-12-21 #1): the decision then
+    // found no request to use, and nothing would ever publish the version. Whoever clears the request uses it: here, when
+    // no review waits any more, the request is taken back and the publish runs again against the decided reviews.
+    if (!a.__afterReview) {
+      const taken = await c.env.DB.prepare("UPDATE versions SET publish_requested_at = NULL, publish_requested_by = NULL WHERE project_id = ? AND n = ? AND publish_requested_at IS NOT NULL AND COALESCE(review, '') != 'pending' AND COALESCE(orig_review, '') != 'pending'").bind(p.id, v.n).run();
+      if (taken.meta.changes) return publishVersion({ ...a, version: v.n, __afterReview: true }, c, rollback);
+    }
     const why = reviewWhy(gate);
     await logEvent(c.env, p.id, 'review_requested', why.charAt(0).toUpperCase() + why.slice(1), v.n, c.client);
     if (gate.failures.some((f) => f.id === 'game_review')) await notifyAdmins(c.env, {
       category: 'safety', kind: 'game_review', subject: `Is it a game? Review ${p.title} v${v.n}`,
       lines: [`Version ${v.n} of "${p.title}" (${p.id}, /g/${p.slug}) asked to go live, and the verification found no game in it.`, 'It goes live only once an admin approves it in Admin > Reviews. Creative tools, toys and sandbox games are fine; articles, calculators and promotional pages are not.'],
       dedupeKey: `game_review:${p.id}:${v.n}`, cooldownMs: 3600_000, immediate: false,
+    }).catch(() => 0);
+    if (gate.failures.some((f) => f.id === 'content_review')) await notifyAdmins(c.env, {
+      category: 'safety', kind: 'content_review', subject: `Content review: ${p.title} v${v.n}`,
+      lines: [`Version ${v.n} of "${p.title}" (${p.id}, /g/${p.slug}) asked to go live, and the content review was not sure it is fine to show players.`, gate.failures.find((f) => f.id === 'content_review')?.reason || '', 'It goes live only once an admin approves it in Admin > Reviews.'],
+      dedupeKey: `content_review:${p.id}:${v.n}`, cooldownMs: 3600_000, immediate: false,
     }).catch(() => 0);
     return { live: false, version: v.n, review: 'pending', next: `Version ${v.n} is waiting for a platform review because ${why}. It goes live by itself once approved; list_versions {project, version: ${v.n}} shows the review state. Tell the user.` };
   }
