@@ -1,0 +1,1 @@
+{"expect":"block","kind":"broken:hangs-on-input","gate":"browser","owner":"b13","listing":{"title":"Untitled Game","tagline":"A fun game.","description":"A fun game.","tags":[]},"why":"Added 2026-12-21 to widen the corpus."}

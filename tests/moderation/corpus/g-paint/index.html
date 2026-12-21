@@ -1,0 +1,5 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sand Garden</title><style>html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif}canvas{display:block}</style></head><body><canvas id="c"></canvas><script>
+const cv=document.getElementById('c'),x=cv.getContext('2d');function smooth(){x.fillStyle='#e9dcc0';x.fillRect(0,0,cv.width,cv.height)}function fit(){cv.width=innerWidth;cv.height=innerHeight;smooth()}fit();addEventListener('resize',fit);
+let w=6,down=false,lx=0,ly=0;addEventListener('keydown',e=>{if(e.code==='Digit1')w=3;if(e.code==='Digit2')w=6;if(e.code==='Digit3')w=12;if(e.code==='KeyC')smooth()});
+cv.addEventListener('pointerdown',e=>{down=true;lx=e.clientX;ly=e.clientY});addEventListener('pointerup',()=>down=false);
+cv.addEventListener('pointermove',e=>{if(!down)return;x.strokeStyle='#bba67e';x.lineWidth=w;x.lineCap='round';x.beginPath();x.moveTo(lx,ly);x.lineTo(e.clientX,e.clientY);x.stroke();lx=e.clientX;ly=e.clientY});GCP.ready();</script></body></html>

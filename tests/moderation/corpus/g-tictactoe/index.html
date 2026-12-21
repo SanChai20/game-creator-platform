@@ -1,0 +1,10 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Noughts at Noon</title><style>html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif}canvas{display:block}#b{display:grid;grid-template-columns:repeat(3,80px);gap:6px}.sq{width:80px;height:80px;font-size:40px;border:0;border-radius:10px;background:#fde7c2}body{background:#fff8ec;padding:20px;color:#5a3b1a}</style></head><body><h1>Noughts at Noon</h1><div id="b"></div><p id="s">Your move (X)</p><button id="r">New game</button><script>
+const b=document.getElementById('b'),s=document.getElementById('s');let cells,over;
+const L=[[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+function win(p){return L.some(l=>l.every(i=>cells[i]===p))}
+function draw(){b.innerHTML='';cells.forEach((v,i)=>{const d=document.createElement('button');d.className='sq';d.textContent=v||'';d.onclick=()=>play(i);b.appendChild(d)})}
+function play(i){if(over||cells[i])return;cells[i]='X';if(win('X')){s.textContent='You win!';over=true;GCP.gameOver&&GCP.gameOver({outcome:'win'});return draw()}
+const free=cells.map((v,k)=>v?null:k).filter(k=>k!==null);if(!free.length){s.textContent='Draw';over=true;return draw()}
+const k=free[Math.floor(Math.random()*free.length)];cells[k]='O';if(win('O')){s.textContent='The robot wins';over=true}else s.textContent='Your move (X)';draw()}
+function reset(){cells=Array(9).fill(null);over=false;s.textContent='Your move (X)';draw()}document.getElementById('r').onclick=reset;reset();GCP.ready();
+GCP.test.onPlaythrough(async t=>{t.step('take the centre');play(4);t.assert(cells[4]==='X','placed')});</script></body></html>

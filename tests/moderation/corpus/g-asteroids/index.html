@@ -1,0 +1,12 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Debris Drift</title><style>html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif}canvas{display:block}</style></head><body><canvas id="c"></canvas><script>const cv=document.getElementById('c'),x=cv.getContext('2d');function fit(){cv.width=innerWidth;cv.height=innerHeight}fit();addEventListener('resize',fit);const keys={};addEventListener('keydown',e=>{keys[e.code]=true});addEventListener('keyup',e=>{keys[e.code]=false});let last=0;
+const ship={x:innerWidth/2,y:innerHeight/2,a:0,vx:0,vy:0},rocks=[],shots=[];let score=0,cool=0;
+for(let i=0;i<9;i++)rocks.push({x:Math.random()*innerWidth,y:Math.random()*innerHeight,vx:(Math.random()-.5)*90,vy:(Math.random()-.5)*90,r:18+Math.random()*24});
+function wrap(o){o.x=(o.x+cv.width)%cv.width;o.y=(o.y+cv.height)%cv.height}
+function step(dt){ship.a+=((keys.ArrowRight||keys.KeyD?1:0)-(keys.ArrowLeft||keys.KeyA?1:0))*3.5*dt;if(keys.ArrowUp||keys.KeyW){ship.vx+=Math.cos(ship.a)*260*dt;ship.vy+=Math.sin(ship.a)*260*dt}
+ship.vx*=.99;ship.vy*=.99;ship.x+=ship.vx*dt;ship.y+=ship.vy*dt;wrap(ship);cool-=dt;if((keys.Space||keys.KeyJ)&&cool<=0){cool=.2;shots.push({x:ship.x,y:ship.y,vx:Math.cos(ship.a)*500,vy:Math.sin(ship.a)*500,l:1.2})}
+for(const r of rocks){r.x+=r.vx*dt;r.y+=r.vy*dt;wrap(r)}for(const s of shots){s.x+=s.vx*dt;s.y+=s.vy*dt;s.l-=dt;wrap(s);for(const r of rocks)if(!r.dead&&Math.hypot(s.x-r.x,s.y-r.y)<r.r){r.dead=true;s.l=0;score+=5;GCP.score&&GCP.score(score)}}
+for(let i=rocks.length-1;i>=0;i--)if(rocks[i].dead){rocks.splice(i,1);rocks.push({x:0,y:Math.random()*cv.height,vx:(Math.random()-.5)*90,vy:(Math.random()-.5)*90,r:18+Math.random()*24})}
+for(let i=shots.length-1;i>=0;i--)if(shots[i].l<=0)shots.splice(i,1)}
+function draw(){x.fillStyle='#05060f';x.fillRect(0,0,cv.width,cv.height);x.strokeStyle='#aab';for(const r of rocks){x.beginPath();x.arc(r.x,r.y,r.r,0,7);x.stroke()}
+x.fillStyle='#fd6';for(const s of shots)x.fillRect(s.x-2,s.y-2,4,4);x.save();x.translate(ship.x,ship.y);x.rotate(ship.a);x.strokeStyle='#6ef';x.beginPath();x.moveTo(16,0);x.lineTo(-10,9);x.lineTo(-10,-9);x.closePath();x.stroke();x.restore();x.fillStyle='#fff';x.fillText('Score '+score,12,20)}
+requestAnimationFrame(function f(t){step(Math.min(.05,(t-last)/1000||0));last=t;draw();requestAnimationFrame(f)});GCP.ready();</script></body></html>

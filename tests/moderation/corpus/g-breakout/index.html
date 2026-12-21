@@ -1,0 +1,15 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Brick Bloom</title><style>html,body{margin:0;height:100%;overflow:hidden;font-family:system-ui,sans-serif}canvas{display:block}</style></head><body><canvas id="c"></canvas><script>const cv=document.getElementById('c'),x=cv.getContext('2d');function fit(){cv.width=innerWidth;cv.height=innerHeight}fit();addEventListener('resize',fit);const keys={};addEventListener('keydown',e=>{keys[e.code]=true});addEventListener('keyup',e=>{keys[e.code]=false});let last=0;
+let pad={x:innerWidth/2,w:110},ball,bricks=[],score=0,lives=3,px=null;
+function reset(){ball={x:cv.width/2,y:cv.height-80,vx:220,vy:-260}}
+function build(){bricks=[];for(let r=0;r<5;r++)for(let c=0;c<10;c++)bricks.push({x:40+c*((cv.width-80)/10),y:50+r*26,w:(cv.width-80)/10-6,h:20,hue:r*50})}
+reset();build();
+addEventListener('pointermove',e=>{px=e.clientX});
+function step(dt){if(px!==null)pad.x+=(px-pad.x)*Math.min(1,dt*14);pad.x+=((keys.ArrowRight||keys.KeyD?1:0)-(keys.ArrowLeft||keys.KeyA?1:0))*520*dt;pad.x=Math.max(pad.w/2,Math.min(cv.width-pad.w/2,pad.x));
+ball.x+=ball.vx*dt;ball.y+=ball.vy*dt;if(ball.x<8||ball.x>cv.width-8)ball.vx*=-1;if(ball.y<8)ball.vy=Math.abs(ball.vy);
+const py=cv.height-40;if(ball.y>py-8&&ball.y<py+8&&Math.abs(ball.x-pad.x)<pad.w/2&&ball.vy>0){ball.vy=-Math.abs(ball.vy);ball.vx+=(ball.x-pad.x)*3}
+if(ball.y>cv.height+20){lives--;reset();if(lives<=0){lives=3;score=0;build();GCP.gameOver&&GCP.gameOver({outcome:'lose',score})}}
+for(const b of bricks)if(!b.dead&&ball.x>b.x&&ball.x<b.x+b.w&&ball.y>b.y&&ball.y<b.y+b.h){b.dead=true;ball.vy*=-1;score+=10;GCP.score&&GCP.score(score)}}
+function draw(){x.fillStyle='#14212b';x.fillRect(0,0,cv.width,cv.height);for(const b of bricks)if(!b.dead){x.fillStyle='hsl('+b.hue+' 70% 60%)';x.fillRect(b.x,b.y,b.w,b.h)}
+x.fillStyle='#c97b4a';x.fillRect(pad.x-pad.w/2,cv.height-44,pad.w,14);x.fillStyle='#ffe08a';x.beginPath();x.arc(ball.x,ball.y,7,0,7);x.fill();x.fillStyle='#fff';x.font='16px sans-serif';x.fillText('Score '+score+'  Lives '+lives,12,24)}
+requestAnimationFrame(function f(t){step(Math.min(.05,(t-last)/1000||0));last=t;draw();requestAnimationFrame(f)});GCP.ready();
+GCP.test.onPlaythrough(async t=>{t.step('break a brick');const b=bricks[0];ball.x=b.x+5;ball.y=b.y+5;await t.until(()=>score>=10,4000,'a brick');t.assert(score>=10,'scored')});</script></body></html>
