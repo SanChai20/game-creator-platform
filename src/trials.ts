@@ -103,18 +103,18 @@ export async function beginTrial(env: Env, p: Project, s: Settings, userId: stri
     ).bind(p.id, userId, key).first<LaunchRow>();
     if (existing) {
       await settleOpenPlays(existing.play_id);
-      let pl = await env.DB.prepare('SELECT closed FROM plays WHERE id = ?').bind(existing.play_id).first<{ closed: number }>();
+      const pl = await env.DB.prepare('SELECT closed FROM plays WHERE id = ?').bind(existing.play_id).first<{ closed: number }>();
+      let st = (await trialState(env, p, s, userId))!;
+      const left = Math.max(0, Math.ceil((existing.trial_until - t) / 1000));
+      if (left <= 0 || (pl?.closed && st.over)) throw new AppError(402, `Your ${st.minutes}-minute free trial is used up. Buy the game to keep playing.`, 'trial_over');
       // the same launch again (a retry after a lost answer) of a session its page had closed: it was open all along by
       // the clock, so it is charged up to now and opened again, since a closed trial session is refused everywhere
       // (session-binding.js, review 2026-12-20 F1)
-      if (pl?.closed && existing.trial_until > t) {
+      if (pl?.closed) {
         await chargeTrialUse(env.DB, existing.play_id, p.id, t);
         await env.DB.prepare('UPDATE plays SET closed = 0 WHERE id = ?').bind(existing.play_id).run();
-        pl = { closed: 0 };
+        st = (await trialState(env, p, s, userId))!;
       }
-      const st = (await trialState(env, p, s, userId))!;
-      const left = Math.max(0, Math.ceil((existing.trial_until - t) / 1000));
-      if (left <= 0 || (pl?.closed && st.over)) throw new AppError(402, `Your ${st.minutes}-minute free trial is used up. Buy the game to keep playing.`, 'trial_over');
       return { ...st, remaining_seconds: left, over: false, play_id: existing.play_id, started_at: existing.started_at, trial_until: existing.trial_until, resumed: true };
     }
     await settleOpenPlays();
