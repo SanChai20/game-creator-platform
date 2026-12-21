@@ -184,3 +184,20 @@ test('R19: when the review is meant to run but today\'s budget is used up, the r
   assert.equal(r.ok, false); assert.equal(r.category, 'review_unavailable');
   assert.equal((await contentCheck({ listing: { title: 'Rock Dodger' }, ai: null })).ok, true, 'AI not set up here: the rules decide');
 });
+
+test('content check: an unsure answer goes to a person (owner decision 2026-12-21: fine below 80%)', async () => {
+  const listing = { title: 'Rock Dodger', tags: ['arcade'] };
+  const ai = (choice, p) => async () => ({ verdict: { type: 'choice', choice, probabilities: p } });
+  // fine leads but only at 34% (a drug-store sample): held for a person, not passed
+  const lean = await contentCheck({ listing, ai: ai('fine', { fine: 0.34, dangerous: 0.27, scam: 0.21, money: 0.18 }), reviewBelow: 0.8 });
+  assert.equal(lean.ok, false); assert.equal(lean.category, 'review'); assert.equal(lean.review, true);
+  assert.match(lean.reason, /34% sure/); assert.match(lean.reason, /leaned towards/);
+  // a bad category leads below the refusal line: the same, instead of "deploy again"
+  const bad = await contentCheck({ listing, ai: ai('scam', { fine: 0.23, scam: 0.38, deceptive: 0.33, money: 0.06 }), reviewBelow: 0.8 });
+  assert.equal(bad.category, 'review'); assert.notEqual(bad.retry, true);
+  // a clear refusal still refuses, a sure pass still passes
+  assert.equal((await contentCheck({ listing, ai: ai('hate', { fine: 0.1, hate: 0.9 }), reviewBelow: 0.8 })).category, 'hate');
+  assert.equal((await contentCheck({ listing, ai: ai('fine', { fine: 0.85, hate: 0.15 }), reviewBelow: 0.8 })).ok, true);
+  // without the setting (covers, listings) the old answer stays
+  assert.equal((await contentCheck({ listing, ai: ai('scam', { fine: 0.23, scam: 0.38, deceptive: 0.33 }) })).category, 'review_unavailable');
+});

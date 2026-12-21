@@ -301,13 +301,16 @@ const pct = (x: number) => `${Math.round(x * 100)}%`;
  * Runs the check for a version that passed the browser check and adds its results to the report
  * (check "original", which turns report.ok false when it fails and blocking is on, and "content").
  */
-export async function originalityCheck(env: Env, p: Project, v: Version, report: Record<string, any>): Promise<void> {
+export async function originalityCheck(env: Env, p: Project, v: Version, report: Record<string, any>, opts: { dryRun?: boolean } = {}): Promise<void> {
+  // a dry run (publish's preflight, a version checked late at publish) only says what would happen: it holds nothing,
+  // records no finding against the creator and tells no admin (recheck 2026-12-21 #2)
+  const record = !opts.dryRun;
   const s = await getSettings(env);
   if (!report.ok || (!s.dup_check && !s.content_check)) return;
   const t0 = Date.now();
   const me = await printVersion(env, p, { ...v, report: JSON.stringify(report) });
   const listing = { title: p.title, tagline: p.tagline, description: p.description.slice(0, 400), controls: p.controls, tags: parseJson(p.tags, []) };
-  const checks: { id: string; ok: boolean; label: string; detail: string; hint: string }[] = [];
+  const checks: { id: string; ok: boolean; held?: boolean; label: string; detail: string; hint: string }[] = [];
   const flag = (c: typeof checks[number]) => checks.push(c);
 
   // 1. a copy of someone else's live game?
@@ -324,16 +327,16 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
     else if ((!judged || !judged.final) && dupAiConfigured(env, s)) {
       // Fail closed (AI-P2-1): unscreened borderline similarity is never auto-approved; put version into manual review hold.
       copyJudgeHeld = true;
-      await copyJudgeHold(env, p.id, v.n, `similar to ${top.slug}; copy_judge unavailable or budget exhausted`, top.project_id);
+      if (record) await copyJudgeHold(env, p.id, v.n, `similar to ${top.slug}; copy_judge unavailable or budget exhausted`, top.project_id);
     }
   }
   const measured = top ? matchedText(top) : '';
   if (copyJudgeHeld) {
-    flag({ id: 'original', ok: false, label: 'Original work review', detail: `Shares similarities with "${top.title}" (/g/${top.slug}), and the automated originality judge could not finish right now. Version ${v.n} has been placed into manual review hold.`, hint: 'Wait for platform staff to complete the manual review, or deploy_preview again later.' });
-    await logEvent(env, p.id, 'copy_review_hold', `Held for manual originality review (vs ${top.slug}): copy_judge unavailable`, v.n, 'originality').catch(() => {});
+    flag({ id: 'original', ok: false, held: true, label: 'Original work review', detail: `Shares similarities with "${top.title}" (/g/${top.slug}), and the automated originality judge could not finish right now. Version ${v.n} has been placed into manual review hold.`, hint: 'Wait for platform staff to complete the manual review, or deploy_preview again later.' });
+    if (record) await logEvent(env, p.id, 'copy_review_hold', `Held for manual originality review (vs ${top.slug}): copy_judge unavailable`, v.n, 'originality').catch(() => {});
   } else if (top && top.verdict === 'copy') {
     flag({ id: 'original', ok: false, label: 'Original work', detail: `Matches "${top.title}" (/g/${top.slug}) by another creator: ${measured}.${namesText(top)}${judged ? ` The AI review (${judged.model}) judged it a copy (${pct(judged.p)} likely).` : ''}`, hint: 'Publishing a copy of another creator\'s game is not allowed. Building a game like another one (its genre, mechanics, structure or style, for example from its build skill) is fine; taking its identity is not. Give the game its own title and tagline, rename the characters, cards, enemies, places and items listed above, and use your own code and look (platform templates and kits are fine to start from). Then deploy_preview again. If the other game is yours under another account, contact the platform.' });
-    await logEvent(env, p.id, 'copy_flagged', `Matches ${top.slug}: ${measured}`, v.n, 'originality');
+    if (record) await logEvent(env, p.id, 'copy_flagged', `Matches ${top.slug}: ${measured}`, v.n, 'originality');
   } else {
     flag({ id: 'original', ok: true, label: 'Original work', detail: top && top.verdict === 'similar' ? `Shares some code or look with "${top.title}" by another creator (${measured}), ${judged ? `judged ${judged.verdict}` : 'not enough to call it a copy'}.` : `No other creator's live game matches it.`, hint: '' });
     if (top && top.verdict === 'similar') report.notes = [...(report.notes || []), `Originality: this version shares ${measured} with "${top.title}". That is allowed; a version that copies most of another creator's game is not.`];
@@ -351,9 +354,14 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
   if (s.content_check) {
     const ai = (await aiBudget(env, 'content_review', p.owner_id)) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review', { precharged: true }) : null;
     const declared = await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null);
-    content = await contentCheck({ listing, html: me.html, pageText: report.page?.text || '', texts: me.texts, report, shot: me.shot, frames: me.frames, content: declared, ai, threshold: s.content_ai_threshold / 100, matureAllowed: s.mature_allowed, aiRequired: contentAiConfigured(env, s) });
+    content = await contentCheck({ listing, html: me.html, pageText: report.page?.text || '', texts: me.texts, report, shot: me.shot, frames: me.frames, content: declared, ai, threshold: s.content_ai_threshold / 100, reviewBelow: (s.content_ai_review_below ?? 80) / 100, matureAllowed: s.mature_allowed, aiRequired: contentAiConfigured(env, s) });
     if (content.notes?.length) report.notes = [...(report.notes || []), ...content.notes];
-    if (content.category === 'review_unavailable') {
+    if (content.category === 'review') {
+      // not a finding: the version waits for a person, like a version the verification found no game in (release gate
+      // rule content_review); an admin's approval lets it go live
+      checks.push({ id: 'content', ok: true, label: 'Safe for players', detail: `Held for a person: ${content.reason}`, hint: '' });
+      if (record) await logEvent(env, p.id, 'content_review_needed', content.reason.slice(0, 300), v.n, 'content').catch(() => {});
+    } else if (content.category === 'review_unavailable') {
       // not a finding about the game: no content event, no flag; the version is simply not verified until reviewed
       checks.push(s.content_block ? { id: 'content', ok: false, label: 'Content review', detail: content.reason, hint: 'Deploy the preview again in a few minutes.' }
         : { id: 'content', ok: true, label: 'Content review', detail: `Warning: ${content.reason}`, hint: '' });
@@ -367,9 +375,9 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
         : 'Mature content is allowed when declared, but some content is never allowed: pornography and explicit sexual activity, sexual content involving minors, hate, scams, phishing, promotion of self-harm, and code that mines, collects passwords or talks to hidden servers. If this was judged wrongly, change what the listing and screens show, then deploy again.' };
       if (!s.content_block) { c.ok = true; c.detail = `Warning: ${c.detail}`; report.warnings = [...(report.warnings || []), `${c.label}: ${content.reason}`]; }
       checks.push(c);
-      await logEvent(env, p.id, 'content_flagged', `${content.category}: ${content.reason}`.slice(0, 300), v.n, 'content');
-      await recordContentEvent(env, p.id, v.n, 'refused', content.category).catch((e) => console.error('risk content event failed', (e as Error).message));
-      await moneyAlertMail(env, `Content flagged on version ${v.n}: ${p.title}`, [
+      if (record) await logEvent(env, p.id, 'content_flagged', `${content.category}: ${content.reason}`.slice(0, 300), v.n, 'content');
+      if (record) await recordContentEvent(env, p.id, v.n, 'refused', content.category).catch((e) => console.error('risk content event failed', (e as Error).message));
+      if (record) await moneyAlertMail(env, `Content flagged on version ${v.n}: ${p.title}`, [
         `Version ${v.n} of "${p.title}" (${p.id}, /g/${p.slug}) was refused by content review.`,
         `Category: ${content.category || 'unknown'}`,
         `Reason: ${content.reason || ''}`,
@@ -405,7 +413,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
         hint: mediaRes.err.code === 'cover_review_unavailable' ? 'Deploy the preview again in a few minutes.' : 'Replace the flagged cover or portrait, then deploy again.',
       });
     }
-    moderatedOk = contentAiConfigured(env, s) && s.content_block && !!content?.ok && content.category !== 'review_unavailable' && textRes.clean && mediaRes.clean;
+    moderatedOk = contentAiConfigured(env, s) && s.content_block && (!!content?.ok || content?.category === 'review') && content.category !== 'review_unavailable' && textRes.clean && mediaRes.clean;
   }
 
   const failed = checks.filter((c) => !c.ok && c.id !== 'content');
@@ -425,7 +433,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
     ...(moderatedOk ? { moderated_listing_hash: digest } : {}),
     ms: Date.now() - t0,
   };
-  report.content = content ? { ok: content.ok, category: content.category, undeclared: !!content.undeclared, by: content.by, sexual: content.ai?.sexual || null, violence: content.ai?.violence || null, frames: content.ai?.frames || 0 } : null;
+  report.content = content ? { ok: content.ok, ...(content.category === 'review' ? { review: 'needed', reason: content.reason } : {}), category: content.category, undeclared: !!content.undeclared, by: content.by, sexual: content.ai?.sexual || null, violence: content.ai?.violence || null, frames: content.ai?.frames || 0 } : null;
   if (report.checks.some((c: any) => !c.ok)) { report.ok = false; report.summary = `Not publishable: ${report.checks.filter((c: any) => !c.ok).map((c: any) => c.label.toLowerCase()).join('; ')}.`; }
 }
 
@@ -656,8 +664,18 @@ export async function publishGate(env: Env, p: Project, v: Version, opts: { dryR
   const unreviewed = s.content_check && !(Array.isArray(report.checks) && report.checks.some((c: any) => c && c.id === 'content'));
   if ((!report.originality || unreviewed) && (s.dup_check || s.content_check)) {
     const r: Record<string, any> = { ...report, ok: true, checks: [] as any[], notes: [...(report.notes || [])] };
-    await originalityCheck(env, p, v, r);
+    await originalityCheck(env, p, v, r, { dryRun: opts.dryRun });
     const bad = r.checks.filter((c: any) => !c.ok);
+    // like another creator's game with the judge out of reach: the same review as below, not a refusal (recheck 2026-12-21
+    // #2), so publish records the creator's request and an approval can publish it; a dry run only says so
+    const held = bad.find((c: any) => c.held);
+    // content the review was unsure of: a person looks at it first (owner decision 2026-12-21), as for a verified version
+    if (!bad.length && r.content?.review === 'needed' && v.review !== 'approved') {
+      if (v.review === 'denied') return `The platform did not approve version ${v.n}'s content${v.review_note ? `: ${v.review_note}` : '.'}`;
+      if (!opts.dryRun) await env.DB.prepare("UPDATE versions SET review = 'pending', review_note = NULL, reviewed_at = NULL, reviewed_by = NULL WHERE project_id = ? AND n = ? AND review IS NOT 'denied'").bind(p.id, v.n).run();
+      return { review: opts.dryRun ? 'needed' : 'pending', reason: `Version ${v.n}: ${r.content.reason}` };
+    }
+    if (held && bad.every((c: any) => c.held || (c.id === 'content' && c.ok))) return { review: opts.dryRun ? 'needed' : 'pending', reason: `Version ${v.n} ${held.detail.replace(/^Shares/, 'shares')}` };
     if (bad.length) {
       const reason = `Version ${v.n} cannot be published: ${bad.map((c: any) => `${c.label.toLowerCase()}: ${c.detail}`).join(' ')}`;
       // the review could not run: an outage, not a finding about the game

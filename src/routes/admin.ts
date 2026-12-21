@@ -30,7 +30,7 @@ import { alertsFor, attention, markRead } from '../admin-inbox';
 import { isCategory, markRemoved, takedownGame, takeOffline, VIOLATIONS } from '../takedown';
 import { grantLicense, isPlan, revokeLicense } from '../license';
 import { acpControl, revokeAccountAccess, revokeLicensedAccess } from '../acp-control';
-import { RULES, RULESET, gameKindReview, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
+import { RULES, RULESET, gameKindReview, contentReviewWhy, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
 import { reportQueuePage, reviewReports, suspendedRatingsStmts, type ReviewAction } from '../store-quality';
 import { closeShelfRequestsStmt, decideShelf } from '../shelf-requests';
 import { pageMeta, parsePage } from '../paging';
@@ -517,7 +517,7 @@ admin.get('/reviews', async (c) => {
     reviews: rows.results.map(({ report, screenshot_key, orig_review, orig_review_note, orig_reviewed_at, orig_review_target: _t, publish_requested_at, similar_title, similar_slug, ...r }) => {
       const rep = JSON.parse(report || '{}');
       const pending = r.review === 'pending' || orig_review === 'pending';
-      const kind = gameKindReview({ report }) ? 'not_game' : rep.gpuLimited ? 'webgpu' : rep.browser === 'unavailable' ? 'no_browser' : 'other';
+      const kind = gameKindReview({ report }) ? 'not_game' : contentReviewWhy({ report }) ? 'content' : rep.gpuLimited ? 'webgpu' : rep.browser === 'unavailable' ? 'no_browser' : 'other';
       // every reason this version was (or is) reviewed for, the ones still waiting first
       const why = [...(orig_review ? [{ w: 'originality', p: orig_review === 'pending' }] : []), ...(r.review || !orig_review ? [{ w: kind, p: r.review === 'pending' }] : [])]
         .sort((x, y) => Number(y.p) - Number(x.p)).map((x) => x.w);
@@ -527,7 +527,7 @@ admin.get('/reviews', async (c) => {
         review: pending ? 'pending' : (orig_reviewed_at || 0) > (r.reviewed_at || 0) ? orig_review : r.review,
         review_note: orig_review === 'pending' || (orig_reviewed_at || 0) > (r.reviewed_at || 0) ? orig_review_note : r.review_note,
         screenshot: screenshot_key ? `${origin}/api/media/${screenshot_key}` : null,
-        why: why[0] || 'other', reasons: why, game_kind: gameKindReview({ report }),
+        why: why[0] || 'other', reasons: why, game_kind: gameKindReview({ report }), content_why: contentReviewWhy({ report }),
         ...(orig_review ? { similar: similar_slug ? { title: similar_title, slug: similar_slug } : null } : {}),
         publish_requested: !!publish_requested_at,
         summary: rep.summary || '', findings: confirmedFindings(rep),

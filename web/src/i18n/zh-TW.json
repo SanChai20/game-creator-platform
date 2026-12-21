@@ -7793,5 +7793,7 @@
   "Risk penalty part held for the appeal window": "風控罰金部分（申訴期內暫扣）",
   "Risk penalty part paid to you: no penalty": "風控罰金部分已支付給你：不扣罰金",
   "Held until {date}": "暫扣至 {date}",
-  "Risk penalty: share of the earnings a takedown after a confirmed risk finding held that is kept once its 30-day appeal window ends with no appeal or an upheld one (percent, 0 to 20; fixed for each takedown when it is decided; 0: no penalty)": "風控罰金：風控認定確認後下架所暫扣的收益中，在 30 天申訴期結束且未申訴或申訴被維持後扣除的比例（百分比，0 至 20；每次下架決定時固定；0：不扣罰金）"
+  "Risk penalty: share of the earnings a takedown after a confirmed risk finding held that is kept once its 30-day appeal window ends with no appeal or an upheld one (percent, 0 to 20; fixed for each takedown when it is decided; 0: no penalty)": "風控罰金：風控認定確認後下架所暫扣的收益中，在 30 天申訴期結束且未申訴或申訴被維持後扣除的比例（百分比，0 至 20；每次下架決定時固定；0：不扣罰金）",
+  "Content: the AI review was unsure it is fine to show players": "內容：AI 審查無法確定是否適合玩家",
+  "A version the content review finds fine with less than this likelihood (percent), and does not refuse, waits for an admin to look at it (owner decision 2026-12-21: 80)": "內容審查判定「正常」的機率低於此值（百分比）且未拒絕的版本，先由管理員人工查看（擁有者 2026-12-21 決定：80）"
 }

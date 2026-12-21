@@ -304,6 +304,12 @@ test('P2: a report from an iPhone-only pass is not current while the platform al
   // the upright pass of a phone counts as that phone
   const s = await getSettings(a.env);
   assert.equal(R.currentChecks({ status: 'verified', report: JSON.stringify({ ...browser(), devices: [{ id: 'iphone-upright', ok: true }, { id: 'ipad', ok: true }] }) }, { ...s, content_check: false }).ok, true);
+  // a device named without a result that passed is no pass (recheck 2026-12-21)
+  for (const ipad of [{ id: 'ipad' }, { id: 'ipad', ok: 'yes' }, { id: 'ipad', ok: null }]) {
+    const c = R.currentChecks({ status: 'verified', report: JSON.stringify({ ...browser(), devices: [{ id: 'iphone', ok: true }, ipad] }) }, { ...s, content_check: false });
+    assert.equal(c.ok, false, JSON.stringify(ipad));
+    assert.match(c.problems.join(' '), /did not run on ipad/);
+  }
 });
 
 test('P2: a listing review that cannot run is said as an outage, not as a copy', async () => {
@@ -331,4 +337,81 @@ test('P2: an unchanged title is not refused as another game\'s after an unrelate
   // a title changed since verification is still checked against other creators' live games
   a.sql.prepare("UPDATE projects SET title = 'Void Echoes' WHERE id = ?").run(id);
   assert.deepEqual(codes(await a.gate(id)), ['not_original']);
+});
+
+test('Recheck #1: an approval that lands while the publish request is being written still publishes, once', async () => {
+  for (const action of ['approve', 'deny']) {
+    const a = await world();
+    const { id } = await similarPair(a);
+    a.behavior.copy = 'down';
+    // a preview that made the version wait for the originality review, without a request to publish
+    await a.gate(id);
+    assert.equal(a.v(id).orig_review, 'pending');
+    // the admin decides after publish's gate saw the review waiting, just before its request is written
+    const batch = a.env.DB.batch; let raced = false;
+    a.env.DB.batch = async (list) => { if (!raced) { raced = true; assert.equal((await a.decide(id, action)).status, 200); } return batch(list); };
+    let pub = null, err = null;
+    try { pub = await a.tool(id, 'publish'); } catch (e) { err = e; }
+    a.env.DB.batch = batch;
+    assert.ok(raced);
+    assert.equal(a.v(id).publish_requested_at, null, `${action}: no request is left behind`);
+    if (action === 'approve') {
+      assert.deepEqual(a.jobs.map((j) => j.kind), ['publish'], 'approved: the publish is queued');
+      assert.notEqual(pub && pub.review, 'pending');
+    } else {
+      assert.equal(a.jobs.length, 0, 'denied: nothing is queued');
+      assert.ok(err || (pub && pub.live === false), 'denied: the creator is told');
+    }
+    assert.equal((await a.decide(id, 'approve')).status, 404, 'nothing waits any more');
+  }
+});
+
+test('Recheck #2: a version without an originality report is checked at publish: a dry run holds nothing, publish asks for the review', async () => {
+  const a = await world();
+  // verified, but its report has no originality part (checked while the check was off, or before it existed)
+  const r = browser(); r.checks.push(pass('content'));
+  const id = a.seed(bundle('g-snake'), { report: r });
+  const other = a.seed(bundle('g-memory'), { live: true, tagline: a.p(id).tagline });
+  await a.index(other);
+  a.behavior.copy = 'down';
+  assert.equal(JSON.parse(a.v(id).report).originality, undefined);
+  const events = () => a.sql.prepare("SELECT kind FROM events WHERE project_id = ? AND kind IN ('copy_review_hold', 'copy_flagged')").all(id).length;
+  const dry = await a.tool(id, 'publish', { dry_run: true });
+  assert.equal(dry.would_go_live, false);
+  assert.equal(dry.review, 'needed');
+  assert.equal(a.v(id).orig_review, null, 'no hold from a dry run');
+  assert.equal(events(), 0, 'no hold event from a dry run');
+  assert.equal((await a.decide(id, 'approve')).status, 404);
+  const pub = await a.tool(id, 'publish');
+  assert.equal(pub.review, 'pending', 'publish asks for the review');
+  assert.equal(a.v(id).orig_review, 'pending');
+  assert.ok(a.v(id).publish_requested_at, 'and records the request');
+  const d = await a.decide(id, 'approve');
+  assert.equal(d.body.published, true);
+  assert.deepEqual(a.jobs.map((j) => j.kind), ['publish']);
+});
+
+test('Unsure content (fine below 80%) waits for a person: publish asks, approval publishes, denial holds', async () => {
+  for (const action of ['approve', 'deny']) {
+    const a = await world();
+    const id = a.seed(bundle('g-snake'));
+    a.behavior.content = 'unsure';
+    const AI = a.env.AI.run;
+    a.env.AI.run = async (model, input) => {
+      const isContent = input.images?.length > 1 || (input.questions?.verdict?.criteria?.dangerous && !input.questions?.verdict?.criteria?.copy && input.questions?.sexual);
+      if (!isContent) { const b = a.behavior.content; a.behavior.content = 'fine'; try { return await AI(model, input); } finally { a.behavior.content = b; } }
+      return { answers: Object.fromEntries(Object.entries(input.questions).map(([qid, q]) => { const vals = Object.keys(q.criteria || {}); const pr = qid === 'verdict' ? { fine: 0.4, scam: 0.3, deceptive: 0.3 } : Object.fromEntries(vals.map((x) => [x, +(x === 'none')])); for (const x of vals) pr[x] ??= 0; return [qid, { type: 'choice', choice: qid === 'verdict' ? 'fine' : 'none', probabilities: pr, confidence: 1 }]; })) };
+    };
+    const r = await a.verify(id);
+    assert.ok(r.ok, 'unsure content is not a failed check');
+    assert.equal(r.content.review, 'needed');
+    assert.deepEqual(codes(await a.gate(id)), ['review_needed']);
+    const pub = await a.tool(id, 'publish');
+    assert.equal(pub.review, 'pending');
+    assert.equal(a.v(id).review, 'pending');
+    const d = await a.decide(id, action);
+    assert.equal(d.status, 200);
+    if (action === 'approve') { assert.equal(d.body.published, true); assert.deepEqual(a.jobs.map((j) => j.kind), ['publish']); assert.deepEqual(codes(await a.gate(id)), []); }
+    else { assert.equal(a.jobs.length, 0); assert.deepEqual(codes(await a.gate(id)), ['review_denied']); }
+  }
 });

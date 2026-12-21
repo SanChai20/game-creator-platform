@@ -7772,5 +7772,7 @@
   "Risk penalty part held for the appeal window": "リスクペナルティ分（異議申し立て期間中の保留）",
   "Risk penalty part paid to you: no penalty": "リスクペナルティ分をお支払いしました：ペナルティなし",
   "Held until {date}": "{date} まで保留",
-  "Risk penalty: share of the earnings a takedown after a confirmed risk finding held that is kept once its 30-day appeal window ends with no appeal or an upheld one (percent, 0 to 20; fixed for each takedown when it is decided; 0: no penalty)": "リスクペナルティ：リスク認定確定後の取り下げで保留された収益のうち、30日間の異議申し立て期間が異議なし、または異議が退けられて終わったときに差し引く割合（パーセント、0〜20、取り下げごとに決定時に固定、0：ペナルティなし）"
+  "Risk penalty: share of the earnings a takedown after a confirmed risk finding held that is kept once its 30-day appeal window ends with no appeal or an upheld one (percent, 0 to 20; fixed for each takedown when it is decided; 0: no penalty)": "リスクペナルティ：リスク認定確定後の取り下げで保留された収益のうち、30日間の異議申し立て期間が異議なし、または異議が退けられて終わったときに差し引く割合（パーセント、0〜20、取り下げごとに決定時に固定、0：ペナルティなし）",
+  "Content: the AI review was unsure it is fine to show players": "内容：AI 審査がプレイヤーに見せてよいか判断できませんでした",
+  "A version the content review finds fine with less than this likelihood (percent), and does not refuse, waits for an admin to look at it (owner decision 2026-12-21: 80)": "内容審査で「問題なし」の確率がこの値（パーセント）未満で、拒否もされなかったバージョンは、管理者が確認するまで待機します（オーナー決定 2026-12-21：80）"
 }
