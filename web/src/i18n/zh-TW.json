@@ -6708,6 +6708,7 @@
   "Authorise payment": "授權付款",
   "A payment is on its way. We email you when another part can be paid.": "一筆付款正在處理中。其他部分可以支付時我們會寄郵件給你。",
   "Your sales earnings and your contest prize are paid as two separate payments. We email you a new link for the second one once the first is sent.": "你的銷售收益和比賽獎金會分兩筆支付。第一筆發出後，我們會寄郵件給你第二筆的新連結。",
+  "Your contest prize of {amount} is paid once contest prize payments open. We email you a link then.": "你的比賽獎金 {amount} 會在比賽獎金付款開放後支付。屆時我們會寄郵件給你連結。",
   "Get quote for {amount}": "取得 {amount} 的報價",
   "Already paid": "已支付",
   "Later": "稍後",

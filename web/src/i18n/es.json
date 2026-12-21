@@ -6686,6 +6686,7 @@
   "Authorise payment": "Autorizar pago",
   "A payment is on its way. We email you when another part can be paid.": "Hay un pago en camino. Te avisaremos por correo cuando se pueda pagar otra parte.",
   "Your sales earnings and your contest prize are paid as two separate payments. We email you a new link for the second one once the first is sent.": "Tus ganancias por ventas y tu premio del concurso se pagan en dos pagos separados. Cuando se envíe el primero, te mandaremos por correo un enlace nuevo para el segundo.",
+  "Your contest prize of {amount} is paid once contest prize payments open. We email you a link then.": "Tu premio del concurso de {amount} se paga cuando se abran los pagos de premios de concursos. Entonces te enviaremos un enlace por correo.",
   "Get quote for {amount}": "Obtener cotización por {amount}",
   "Already paid": "Ya pagado",
   "Later": "Después",

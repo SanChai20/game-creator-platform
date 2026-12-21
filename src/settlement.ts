@@ -45,6 +45,9 @@ export interface Allocation {
   /** payable_now split by withdrawal pool: sales earnings and contest cash prizes are paid as two separate final
    *  withdrawals, sales earnings first (owner's decision, 2026-12-19; review 2026-12-19 A1) */
   payable_parts: { royalty: number; prize: number };
+  /** the contest prize part that would be payable now but waits because contest prize payments are switched off
+   *  (jam_cash_prizes_enabled): it is not in payable_now, and no link is sent for it until they open */
+  prize_waiting: number;
   /** an identity, tax, legal or risk reason every part payable now waits for */
   hold: string | null;
   next_due: number | null;
@@ -166,15 +169,19 @@ export async function allocation(env: Env, s: Settings, userId: string, recipien
   // each pool is paid by its own final withdrawal (its own withholding and transfer purpose), so the total is split by
   // what each pool can be withdrawn for; sales earnings come first
   const parts = { royalty: 0, prize: 0 };
+  let prizeWaiting = 0;
   if (payable > 0) {
     const [wr, wp] = await Promise.all([withdrawable(env, s, userId, at, 'royalty'), withdrawable(env, s, userId, at, 'prize')]);
     parts.royalty = Math.max(0, Math.min(payable, wr.available));
-    parts.prize = Math.max(0, Math.min(payable - parts.royalty, wp.available));
+    const prize = Math.max(0, Math.min(payable - parts.royalty, wp.available));
+    // while contest prize payments are off a prize withdrawal is refused (prize_payouts_off), so the prize part waits:
+    // the sales earnings part still pays, and the settlement stays open without a link for the prize (review 34570a7a)
+    if (s.jam_cash_prizes_enabled) parts.prize = prize; else prizeWaiting = prize;
   }
   return {
     sales: sales.filter((a) => a.earned > 0).reverse(),
     totals: { earned: sum('earned'), paid: sum('paid'), now: sum('now'), reserve: sum('reserve'), clearing: sum('clearing'), held: sum('held'), offset: Math.max(0, out) },
-    payable_now: payable, payable_parts: parts, hold, next_due: dues.length ? Math.min(...dues) : null,
+    payable_now: payable - prizeWaiting, payable_parts: parts, prize_waiting: prizeWaiting, hold, next_due: dues.length ? Math.min(...dues) : null,
   };
 }
 
@@ -346,7 +353,8 @@ export async function settlementRounds(env: Env, s?: Settings, at = now()): Prom
       : null;
     if ((row.link_sent_at || 0) > at - LINK_DAYS * DAY && !last) continue;
     const a = await allocation(env, st, row.user_id, row.recipient_id, at);
-    const other = last ? (last.kind === 'prize' ? a.payable_parts.royalty : a.payable_parts.prize) : a.payable_now;
+    // only parts that can be withdrawn now count: a prize part waiting for contest prize payments to open gets no link
+    const other = last ? (last.kind === 'prize' ? a.payable_parts.royalty : a.payable_parts.prize) : a.payable_parts.royalty + a.payable_parts.prize;
     if (!a.hold && a.payable_now > 0 && other > 0 && await sendLink(env, row, false)) out.links++;
   }
   return out;
