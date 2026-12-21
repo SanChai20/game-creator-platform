@@ -1,7 +1,8 @@
 // Admin Console (admin.hearthcade.com): intentionally follows Creator's quiet-software design (.ap-head, .ap-stats, .ap-panel, .ap-split, .hc-table-wrap, .ap-savebar).
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ago, api, money, bytes, date, dateTime, Fail, Link, num, playTime, query, series, t, tr, gbp, useAct, useApp, useData, count, getLang } from '../lib';
-import { Badge, Bars, Button, ChartBlock, CheckRow, Field, Help, Modal, Notice, Input, ListPager, SearchInput, Segmented, Stat, StatusBadge, Switch, RowMenu, Select, Table, Textarea, keyStyle, useClientPage } from '../ui';
+import { ago, api, money, bytes, date, dateTime, Fail, Link, num, playTime, query, series, t, tr, gbp, useAct, useApp, useData, useLocation, count, getLang } from '../lib';
+import { Badge, Bars, Button, ChartBlock, CheckRow, Field, Help, Icon, Modal, Notice, Input, ListPager, SearchInput, Segmented, Stat, StatusBadge, Switch, RowMenu, Select, Table, Tabs, Textarea, keyStyle, useClientPage, type IconKind } from '../ui';
+import { AlertRow, markAlertsRead, queueLabel, queuePath, useAttention, type AdminAlert } from '../admin-alerts';
 import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
 import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { siteUrl } from '../site';
@@ -16,17 +17,54 @@ import { adminTabs } from './admin-tabs';
 export { adminTabs };
 const tabs = adminTabs;
 
+// What each page is for, in one line under its title.
+const ABOUT = (): Record<string, string> => ({
+  overview: t('What waits for you, your notifications and how the platform is doing.', '待办事项、通知和平台概况。'),
+  settings: t('Platform parameters and the health of the system.', '平台参数与系统运行状态。'),
+  users: t('Find an account and act on it.', '查找账户并处理。'),
+  games: t('Every game, and what waits for a decision before release or in the store.', '全部游戏，以及发布前和上架中等待决定的事项。'),
+  jams: t('Game jams, festivals, prizes and judges.', '游戏活动、展会、奖项和评委。'),
+  money: t('Disputes, refunds, withdrawals and every sale.', '纠纷、退款、提现和全部销售记录。'),
+  risk: t('Creators the risk model flagged, and their appeals.', '风控模型标记的创作者及其申诉。'),
+  reports: t('Copyright notices and what players reported.', '版权通知和玩家举报。'),
+  helpdesk: t('Support requests from players and creators.', '玩家和创作者的客服请求。'),
+});
+
 export function Admin({ tab }: { tab: string }) {
   return (
     <div className="ap-flow">
       <div className="ap-head">
         <div>
           <h1>{tabs().find(([k]) => k === tab)?.[1] || t('Admin', '管理后台')}</h1>
-          <p>{t('Platform administration, moderation, payments, and system settings.', '平台运营管理、内容审核、支付与全局参数配置。')}</p>
+          <p>{ABOUT()[tab] || ''}</p>
         </div>
       </div>
-      {tab === 'overview' ? <Overview /> : tab === 'settings' ? <Settings /> : tab === 'users' ? <Users /> : tab === 'games' ? <Games /> : tab === 'jams' ? <AdminJams /> : tab === 'money' ? <Money /> : tab === 'risk' ? <AdminRisk /> : tab === 'reports' ? <Reports /> : tab === 'helpdesk' ? <Helpdesk /> : null}
+      {tab === 'overview' ? <Overview /> : tab === 'settings' ? <SettingsPage /> : tab === 'users' ? <Users /> : tab === 'games' ? <Games /> : tab === 'jams' ? <AdminJams /> : tab === 'money' ? <Money /> : tab === 'risk' ? <AdminRisk /> : tab === 'reports' ? <Reports /> : tab === 'helpdesk' ? <Helpdesk /> : null}
     </div>
+  );
+}
+
+// ---- Page sections --------------------------------------------------------------------------------------------------
+// A page with several sections shows one at a time under a row of tabs (?view=<key>), like the Creator console. A tab
+// with something waiting carries its count (src/admin-inbox.ts), so the next thing to do is always one click away.
+interface View { key: string; label: string; queues?: string[]; body: () => ReactNode }
+function useView(views: View[], pick?: (q: URLSearchParams) => string | null): string {
+  const loc = useLocation(), q = new URLSearchParams(loc.split('?')[1] || '');
+  const want = q.get('view') || pick?.(q) || '';
+  return views.some((v) => v.key === want) ? want : views[0].key;
+}
+function Sections({ base, views, pick }: { base: string; views: View[]; pick?: (q: URLSearchParams) => string | null }) {
+  const active = useView(views, pick), a = useAttention();
+  const count = (v: View) => (v.queues || []).reduce((n, k) => n + (a?.queues.find((x) => x.key === k)?.n || 0), 0);
+  const cur = views.find((v) => v.key === active)!;
+  return (
+    <>
+      <Tabs active={active} items={views.map((v) => {
+        const n = count(v);
+        return { key: v.key, to: `${base}?view=${v.key}`, label: <>{v.label}{n > 0 && <span className="n num" aria-label={t('{n} waiting', '{n} 项待处理', { n })}>{n > 99 ? '99+' : n}</span>}</> };
+      })} />
+      <div className="ap-flow" key={active}>{cur.body()}</div>
+    </>
   );
 }
 
@@ -44,14 +82,17 @@ const USERS_SEARCH = () => t('Search by email or name', '按邮箱或名称搜�
 const GAMES_SEARCH = () => t('Search by title, address or creator email', '按标题、地址或创作者邮箱搜索');
 const SearchSk = ({ placeholder }: { placeholder: string }) => <div style={{ maxWidth: 420 }}><SearchInput placeholder={placeholder} disabled /></div>;
 
-const OverviewSkeleton = () => (
+const OverviewStatsSkeleton = () => (
   <Skeleton className="ap-flow">
-    <div className="ap-stats cols-4">{[t('Users', '用户'), t('Games live', '在线游戏'), t('Plays, 30 days', '近 30 天游玩'), t('Platform revenue', '平台收入'), t('Game sales', '游戏销售额'), t('Skill sales', '技能销售额'), t('Owed to creators', '应付创作者')].map((l, i) => <Stat key={i} label={l} value={<SkT w={56} />} sub={<SkT w={90} />} />)}</div>
-    <div className="ap-split even">
-      <section className="ap-panel"><header><h3>{t('Last 30 days', '近 30 天')}</h3></header><SkBars /></section>
-      <section className="ap-panel"><header><h3>{t('System', '系统状态')}</h3></header><SkText lines={4} /></section>
-    </div>
+    <div className="ap-stats cols-4">{[t('Users', '用户'), t('Games live', '在线游戏'), t('Sales', '销售额'), t('Platform revenue', '平台收入')].map((l, i) => <Stat key={i} label={l} value={<SkT w={56} />} sub={<SkT w={90} />} />)}</div>
+    <section className="ap-panel"><header><h3>{t('Last 30 days', '近 30 天')}</h3></header><SkBars /></section>
   </Skeleton>
+);
+const OverviewSkeleton = () => (
+  <div className="ap-flow">
+    <div className="ap-split even">{[0, 1].map((i) => <section key={i} className="ap-panel"><SkText lines={3} /></section>)}</div>
+    <OverviewStatsSkeleton />
+  </div>
 );
 
 const SettingsSkeleton = () => (
@@ -93,6 +134,8 @@ export function AdminSkeleton({ tab }: { tab: string }) {
   );
 }
 
+const EmptyQueue = ({ text }: { text: string }) => <div className="ap-panel"><p className="adm-allclear"><Icon kind="check" />{text}</p></div>;
+
 const GRANT_NOTE = () => t('For support cases and testing. No charge is made and the creator is not credited.', '用于客服或测试场景。不产生扣款，创作者也不会获得收益。');
 
 function FlaggedUploads() {
@@ -120,48 +163,148 @@ function FlaggedUploads() {
   );
 }
 
-function Overview() {
-  const { data, error, loading, reload } = useData<any>('/admin/overview');
-  if (error && !data) return <Fail error={error} retry={reload} />;
-  if (loading && !data) return <OverviewSkeleton />;
-  const h = data.health, items: [string, boolean, string][] = [
-    [t('Game deployment', '游戏部署'), h.deploy, h.deploy ? `${t('driver', '驱动')}: ${h.driver}` : t('CF_API_TOKEN and CF_ACCOUNT_ID are not set', '未设置 CF_API_TOKEN 与 CF_ACCOUNT_ID')],
-    [t('Browser verification', '浏览器验证'), h.browser, h.browser ? t('ready', '就绪') : t('no browser binding', '缺少浏览器绑定')],
-    [t('Payments (Stripe)', '支付（Stripe）'), h.payments, h.payments ? t('ready', '就绪') : t('STRIPE_SECRET_KEY is not set: creator licenses and sales are off', '未设置 STRIPE_SECRET_KEY：创作者许可证和销售均不可用')],
-    ...(h.payments && h.stripe_mode ? [[t('Stripe mode', 'Stripe 模式'), h.stripe_mode === 'live', h.stripe_mode === 'live' ? t('live: real payments', '正式环境：真实收款') : t('test key: payments are sandbox only', '测试密钥：只有沙盒支付')] as [string, boolean, string]] : []),
-    [t('Stripe webhook', 'Stripe Webhook'), h.webhook, h.webhook ? t('ready', '就绪') : t('STRIPE_WEBHOOK_SECRET is not set: sales, refunds and disputes will not sync', '未设置 STRIPE_WEBHOOK_SECRET：销售、退款和争议无法同步')],
-  ];
-  return (
-    <div className="ap-flow">
-      <div className="ap-stats cols-4">
-        <Stat label={t('Users', '用户')} value={num(data.users.n)} sub={<>+{num(data.users.new30 || 0)} {t('in 30 days', '近 30 天')} · {num(data.users.creators || 0)} {t('creators', '位创作者')}</>} />
-        <Stat label={t('Games live', '在线游戏')} value={num(data.games.live || 0)} sub={<>{num(data.games.paid || 0)} {t('paid', '款付费')} · {num(data.games.draft || 0)} {t('drafts', '款草稿')} · {num(data.games.offline || 0)} {t('offline', '款下线')}</>} />
-        <Stat label={t('Plays, 30 days', '近 30 天游玩')} value={num(data.plays.plays)} sub={<>{playTime(data.plays.seconds)} · {count(data.plays.sessions, 'session', 'sessions', '次会话')}</>} />
-        <Stat label={t('Platform revenue', '平台收入')} value={gbp(data.sales.fees + (data.skill_sales?.fees || 0) + data.creator_fees.total)} sub={<>{gbp(data.sales.fees)} {t('from sales', '来自销售分成')} · {gbp(data.skill_sales?.fees || 0)} {t('from skills', '来自技能')} · {gbp(data.creator_fees.total)} {t('creator fees', '创作者费用')}</>} />
-        <Stat label={t('Game sales', '游戏销售额')} value={gbp(data.sales.gross)} sub={<>{count(data.sales.n, 'sale', 'sales', '笔')} · {gbp(data.sales.gross30)} {t('in 30 days', '近 30 天')}</>} />
-        <Stat label={t('Skill sales', '技能销售额')} value={gbp(data.skill_sales?.gross || 0)} sub={<>{count(data.skill_sales?.n || 0, 'sale', 'sales', '笔')} · {t('{n} skills shared, {paid} paid', '已分享 {n} 个技能，{paid} 个付费', { n: data.skill_sales?.shared || 0, paid: data.skill_sales?.paid || 0 })}</>} />
-      </div>
+const QUEUE_ICON: Record<string, IconKind> = { cases: 'chat', refunds: 'coin', failed_refunds: 'coin', payouts: 'coin', settlement: 'coin', identity: 'user', sanctions: 'shield', risk: 'shield', support: 'inbox', copyright: 'file', reviews: 'check', shelf: 'shelf', storage: 'grid', game_reports: 'flag', players: 'flag', jam_reports: 'trophy' };
 
-      <div className="ap-split even">
+/** The overview: what waits for an admin first, then the notifications, then how the platform is doing. */
+function Overview() {
+  return <Sections base="/" views={[
+    { key: 'summary', label: t('Summary', '概况'), body: () => <OverviewSummary /> },
+    { key: 'alerts', label: t('Notifications', '通知'), body: () => <AllAlerts /> },
+  ]} />;
+}
+
+function Todo() {
+  const a = useAttention(), waiting = (a?.queues || []).filter((q) => q.n > 0);
+  return (
+    <section className="ap-panel">
+      <header><h3>{t('Waiting for you', '待你处理')}</h3>{a && a.total > 0 && <Badge dot={false} tone="accent">{num(a.total)}</Badge>}</header>
+      {!a ? <SkLines lines={3} />
+        : !waiting.length ? <p className="adm-allclear"><Icon kind="check" />{t('All clear: nothing waits for an admin.', '一切就绪：没有等待管理员处理的事项。')}</p>
+        : <div className="adm-todo">{waiting.map((q) => (
+          <Link key={q.key} to={queuePath(q)}>
+            <Icon kind={QUEUE_ICON[q.key] || 'flag'} />
+            <span className="hc-col" style={{ gap: 0, minWidth: 0 }}>
+              <span className="clip">{queueLabel(q)}</span>
+              {q.oldest && <small>{t('oldest {when}', '最早 {when}', { when: ago(q.oldest) })}</small>}
+            </span>
+            <span className="n num">{q.n > 99 ? '99+' : q.n}</span>
+          </Link>
+        ))}</div>}
+    </section>
+  );
+}
+
+function LatestAlerts() {
+  const a = useAttention();
+  return (
+    <section className="ap-panel">
+      <header>
+        <h3>{t('Notifications', '通知')}</h3>
+        {!!a?.unread && <Badge dot={false} tone="accent">{t('{n} unread', '{n} 条未读', { n: a.unread })}</Badge>}
+        <span className="hc-spacer" />
+        {!!a?.unread && <Button size="sm" variant="ghost" onClick={() => void markAlertsRead('all')}>{t('Mark all read', '全部标为已读')}</Button>}
+      </header>
+      {!a ? <SkLines lines={3} />
+        : !a.alerts.length ? <p className="hc-mute">{t('No notifications yet. Every email the admins get shows here too.', '还没有通知。发给管理员的每封邮件也会显示在这里。')}</p>
+        : <div className="adm-alerts">{a.alerts.slice(0, 6).map((x) => <AlertRow key={x.id} a={x} />)}</div>}
+      <div><Link className="hc-link hc-small" to="/?view=alerts">{t('See all notifications', '查看全部通知')}</Link></div>
+    </section>
+  );
+}
+
+/** Every notification, newest first; unread ones only when asked. Opening one marks it read. */
+function AllAlerts() {
+  const [unread, setUnread] = useState(false), [page, setPage] = useState(1), a = useAttention();
+  useEffect(() => { setPage(1); }, [unread]);
+  const { data, error, loading, reload } = useData<{ alerts: AdminAlert[]; unread: number; total: number; per_page: number; pages: number }>(`/admin/alerts?page=${page}&per_page=${ADMIN_PAGE_SIZE}${unread ? '&unread=1' : ''}`);
+  // the bell or another tab read some: read the list again so its dots agree
+  useEffect(() => { void reload(); }, [a?.unread, reload]);
+  return (
+    <section className="ap-panel">
+      <header>
+        <Segmented label={t('Show', '显示')} value={unread ? 'unread' : 'all'} onChange={(v) => setUnread(v === 'unread')} options={[['all', t('All', '全部')], ['unread', t('Unread', '未读')]]} />
+        <span className="hc-spacer" />
+        {!!data?.unread && <Button size="sm" variant="ghost" onClick={() => void markAlertsRead('all')}>{t('Mark all read', '全部标为已读')}</Button>}
+      </header>
+      {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <SkLines lines={5} />
+        : !data!.alerts.length ? <p className="hc-mute">{unread ? t('Nothing unread.', '没有未读通知。') : t('No notifications yet.', '还没有通知。')}</p>
+        : <>
+          <div className="adm-alerts">{data!.alerts.map((x) => (
+            <div key={x.id}>
+              <AlertRow a={x} />
+              {x.body && <p className="hc-small hc-mute" style={{ margin: '0 10px 8px 28px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{x.body.length > 600 ? `${x.body.slice(0, 600)}…` : x.body}</p>}
+            </div>
+          ))}</div>
+          <ListPager flush page={page} total={data!.total} perPage={data!.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
+        </>}
+    </section>
+  );
+}
+
+type Health = Record<string, any>;
+const healthItems = (h: Health): [string, boolean, string][] => [
+  [t('Game deployment', '游戏部署'), h.deploy, h.deploy ? `${t('driver', '驱动')}: ${h.driver}` : t('CF_API_TOKEN and CF_ACCOUNT_ID are not set', '未设置 CF_API_TOKEN 与 CF_ACCOUNT_ID')],
+  [t('Browser verification', '浏览器验证'), h.browser, h.browser ? t('ready', '就绪') : t('no browser binding', '缺少浏览器绑定')],
+  [t('Payments (Stripe)', '支付（Stripe）'), h.payments, h.payments ? t('ready', '就绪') : t('STRIPE_SECRET_KEY is not set: creator licenses and sales are off', '未设置 STRIPE_SECRET_KEY：创作者许可证和销售均不可用')],
+  ...(h.payments && h.stripe_mode ? [[t('Stripe mode', 'Stripe 模式'), h.stripe_mode === 'live', h.stripe_mode === 'live' ? t('live: real payments', '正式环境：真实收款') : t('test key: payments are sandbox only', '测试密钥：只有沙盒支付')] as [string, boolean, string]] : []),
+  [t('Stripe webhook', 'Stripe Webhook'), h.webhook, h.webhook ? t('ready', '就绪') : t('STRIPE_WEBHOOK_SECRET is not set: sales, refunds and disputes will not sync', '未设置 STRIPE_WEBHOOK_SECRET：销售、退款和争议无法同步')],
+  [t('Email', '邮件'), h.email_binding_ok && !h.outbox_dead, !h.email_binding_ok ? t('no email binding: nothing is sent', '缺少邮件绑定：不会发出任何邮件') : h.outbox_dead ? t('{n} emails could not be sent', '{n} 封邮件未能发出', { n: h.outbox_dead }) : t('ready', '就绪')],
+];
+
+function OverviewSummary() {
+  const { data, error, loading, reload } = useData<any>('/admin/overview');
+  const problems = data ? healthItems(data.health).filter(([, ok]) => !ok) : [];
+  return (
+    <>
+      <div className="ap-split even" style={{ alignItems: 'start' }}>
+        <Todo />
+        <LatestAlerts />
+      </div>
+      {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <OverviewStatsSkeleton /> : <>
+        {problems.length > 0 && <Notice tone="warn" title={t('Something in the system needs attention', '系统有需要处理的问题')}>
+          {problems.map(([label, , detail]) => <div key={label}><b>{label}</b>: {detail}</div>)}
+          <div><Link className="hc-link" to="/settings?view=system">{t('Open System', '打开系统状态')}</Link></div>
+        </Notice>}
+        <div className="ap-stats cols-4">
+          <Stat label={t('Users', '用户')} value={num(data.users.n)} sub={<>+{num(data.users.new30 || 0)} {t('in 30 days', '近 30 天')} · {num(data.users.creators || 0)} {t('creators', '位创作者')}</>} />
+          <Stat label={t('Games live', '在线游戏')} value={num(data.games.live || 0)} sub={<>{num(data.games.paid || 0)} {t('paid', '款付费')} · {num(data.games.draft || 0)} {t('drafts', '款草稿')}</>} />
+          <Stat label={t('Sales', '销售额')} value={gbp(data.sales.gross + (data.skill_sales?.gross || 0))} sub={<>{gbp(data.sales.gross30 + (data.skill_sales?.gross30 || 0))} {t('in 30 days', '近 30 天')}</>} />
+          <Stat label={t('Platform revenue', '平台收入')} value={gbp(data.sales.fees + (data.skill_sales?.fees || 0) + data.creator_fees.total)} sub={<>{gbp(data.creator_fees.total)} {t('creator fees', '创作者费用')}</>} />
+        </div>
         <section className="ap-panel">
-          <header><h3>{t('Last 30 days', '近 30 天')}</h3></header>
-          <div className="hc-col" style={{ gap: 20 }}>
+          <header><h3>{t('Last 30 days', '近 30 天')}</h3><span className="hc-spacer" /><span className="hc-small hc-mute">{num(data.plays.plays)} {t('plays', '次游玩')} · {playTime(data.plays.seconds)}</span></header>
+          <div className="ap-split even">
             <ChartBlock label={t('Plays per day', '每日游玩次数')}><Bars data={series<any>(data.daily, 30, (r) => r.plays)} tip={(d) => `${d.label} · ${d.value}`} /></ChartBlock>
-            <ChartBlock label={t('Sign-ups per day', '每日注册')}><Bars data={series<any>(data.signups, 30, (r) => r.n)} tip={(d) => `${d.label} · ${d.value}`} /></ChartBlock>
             <ChartBlock label={t('Sales per day (GBP)', '每日销售额（英镑）')}><Bars data={series<any>(data.sales_daily, 30, (r) => r.gross / 100)} tip={(d) => `${d.label} · ${gbp(Math.round(d.value * 100))}`} /></ChartBlock>
           </div>
         </section>
+      </>}
+    </>
+  );
+}
 
-        <section className="ap-panel">
-          <header><h3>{t('System', '系统状态')}</h3></header>
-          <div>{items.map(([label, ok, detail]) => <CheckRow key={label} ok={ok} title={label} detail={detail} />)}</div>
-        </section>
-      </div>
+/** Settings: the platform's parameters, and the system (health, scheduled jobs, the Stripe sandbox left-overs). */
+function SettingsPage() {
+  return <Sections base="/settings" views={[
+    { key: 'params', label: t('Parameters', '参数'), body: () => <Settings /> },
+    { key: 'system', label: t('System', '系统状态'), body: () => <SystemView /> },
+  ]} />;
+}
 
+function SystemView() {
+  const { data, error, loading, reload } = useData<any>('/admin/overview');
+  if (error && !data) return <Fail error={error} retry={reload} />;
+  if (loading && !data) return <section className="ap-panel"><SkText lines={5} /></section>;
+  const h = data.health;
+  return (
+    <>
+      <section className="ap-panel">
+        <header><h3>{t('Services', '服务')}</h3></header>
+        <div>{healthItems(h).map(([label, ok, detail]) => <CheckRow key={label} ok={ok} title={label} detail={detail} />)}</div>
+      </section>
       {h.stripe_mode === 'live' && <StripeSandbox />}
       <Jobs jobs={data.jobs || []} picks={data.picks || []} />
-      <FlaggedUploads />
-    </div>
+    </>
   );
 }
 
@@ -409,7 +552,8 @@ function StorageRequests({ onChange }: { onChange: () => void }) {
   const [page, setPage] = useState(1);
   const { busy, act } = useAct(), { data, reload } = useData<any>(`/admin/storage-requests?page=${page}&per_page=10`);
   useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
-  if (!data || !(data.total > 0 || data.requests?.length)) return null;
+  if (!data) return <ReportListSkeleton />;
+  if (!(data.total > 0 || data.requests?.length)) return <EmptyQueue text={t('Nothing waiting: no game has asked for more storage.', '没有待处理事项：没有游戏申请更多存储空间。')} />;
   const decide = (r: any, approve: boolean) => {
     const mbs = approve ? prompt(t('Storage to grant "{title}", in MB', '为《{title}》分配的存储空间（MB）', { title: r.title }), String(Math.round(r.bytes / MB))) : '';
     if (mbs === null) return;
@@ -446,7 +590,8 @@ function ShelfRequests({ onChange }: { onChange: () => void }) {
   const [page, setPage] = useState(1);
   const { busy, act } = useAct(), { data, reload } = useData<any>(`/admin/shelf-requests?page=${page}&per_page=10`);
   useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
-  if (!data || !(data.total > 0 || data.requests?.length)) return null;
+  if (!data) return <ReportListSkeleton />;
+  if (!(data.total > 0 || data.requests?.length)) return <EmptyQueue text={t('Nothing waiting: no creator has asked to join the main store.', '没有待处理事项：没有创作者申请进入主商店。')} />;
   const decide = (r: any, approve: boolean) => {
     const answer = prompt(approve ? t('Note for the creator (optional)', '给创作者的备注（可选）') : t('Reason shown to the creator (at least 10 characters)', '向创作者显示的原因（至少 10 个字符）'));
     if (answer === null) return;
@@ -480,7 +625,8 @@ function Reviews({ onChange }: { onChange: () => void }) {
   const [page, setPage] = useState(1);
   const { busy, act } = useAct(), { data, reload } = useData<any>(`/admin/reviews?page=${page}&per_page=10`);
   useEffect(() => { if (data && page > data.pages) setPage(data.pages); }, [data, page]);
-  if (!data || !(data.total > 0 || data.reviews?.length)) return null;
+  if (!data) return <ReportListSkeleton />;
+  if (!(data.total > 0 || data.reviews?.length)) return <EmptyQueue text={t('Nothing waiting: no version waits for a review.', '没有待处理事项：没有等待审核的版本。')} />;
   const decide = (r: any, approve: boolean) => {
     const note = prompt(approve ? t('Note for the creator (optional)', '给创作者的备注（可选）') : t('Reason shown to the creator', '向创作者显示的原因'));
     if (note === null) return;
@@ -631,7 +777,18 @@ function TakedownDialog({ down, set, busy, onDone }: { down: { g: any; category:
   );
 }
 
+/** Games: every game, and the three queues that wait for a decision (release reviews, main store, storage). */
 function Games() {
+  return <Sections base="/games" views={[
+    { key: 'all', label: t('All games', '全部游戏'), body: () => <GameList /> },
+    { key: 'reviews', label: t('Release reviews', '发布审核'), queues: ['reviews'], body: () => <Reviews onChange={() => {}} /> },
+    { key: 'shelf', label: t('Main store requests', '主商店申请'), queues: ['shelf'], body: () => <ShelfRequests onChange={() => {}} /> },
+    { key: 'storage', label: t('Storage requests', '存储空间申请'), queues: ['storage'], body: () => <StorageRequests onChange={() => {}} /> },
+    { key: 'challenges', label: t('Daily challenge', '每日挑战'), body: () => <DailyChallenges /> },
+  ]} />;
+}
+
+function GameList() {
   const { config } = useApp(), defaultStorage = config.settings.bundle_max_bytes as number;
   const { busy, act } = useAct(), { q, setQ, pager, data, error, loading, reload } = useSearch('/admin/games');
   const [release, setRelease] = useState<any>(null);
@@ -647,10 +804,6 @@ function Games() {
 
   return (
     <div className="ap-flow">
-      <Reviews onChange={reload} />
-      <ShelfRequests onChange={reload} />
-      <StorageRequests onChange={reload} />
-      <DailyChallenges />
       {release && <ReleasePanel key={release.id} game={release} onClose={() => { setRelease(null); void reload(); }} />}
       {down && <TakedownDialog down={down} set={setDown} busy={busy === down.g.id} onDone={(body, msg) => { void patch(down.g.id, body, msg); setDown(null); }} />}
       <div style={{ maxWidth: 420 }}><SearchInput placeholder={GAMES_SEARCH()} value={q} onChange={(e) => setQ(e.target.value)} /></div>
@@ -1132,13 +1285,13 @@ function Money() {
   const bump = () => setStamp((n) => n + 1);
   const [grant, setGrant] = useState({ email: '', slug: '' });
   const doGrant = () => act('grant', async () => { await api('/admin/grant-game', { body: grant }); setGrant({ email: '', slug: '' }); bump(); }, t('Access granted.', '已授予访问权限。'));
-  return (
-    <div className="ap-flow">
-      <MoneyCases bump={bump} />
-      <MoneyPayouts stamp={stamp} />
-      <MoneySanctions stamp={stamp} />
-      <MoneyRefunds stamp={stamp} bump={bump} />
-      <MoneySales stamp={stamp} bump={bump} />
+  return <Sections base="/money" pick={(q) => (q.get('case') ? 'cases' : null)} views={[
+    { key: 'cases', label: t('Disputes and help', '纠纷与求助'), queues: ['cases'], body: () => <MoneyCases bump={bump} /> },
+    { key: 'refunds', label: t('Refunds', '退款'), queues: ['refunds'], body: () => <MoneyRefunds stamp={stamp} bump={bump} /> },
+    { key: 'payouts', label: t('Payouts', '提现'), queues: ['failed_refunds', 'payouts', 'settlement', 'identity'], body: () => <MoneyPayouts stamp={stamp} /> },
+    { key: 'sanctions', label: t('Sanctions', '制裁筛查'), queues: ['sanctions'], body: () => <MoneySanctions stamp={stamp} /> },
+    { key: 'sales', label: t('Sales', '销售记录'), body: () => <MoneySales stamp={stamp} bump={bump} /> },
+    { key: 'payments', label: t('Payments and grants', '付款与赠送'), body: () => (
       <div className="ap-split even">
         <MoneyPayments stamp={stamp} />
         <section className="ap-panel">
@@ -1151,8 +1304,8 @@ function Money() {
           </div>
         </section>
       </div>
-    </div>
-  );
+    ) },
+  ]} />;
 }
 
 const REASONS = (): Record<string, string> => ({ harassment: t('Harassment or bullying', '骚扰或欺凌'), spam: t('Spam or scams', '垃圾信息或诈骗'), hate: t('Hate speech', '仇恨言论'), cheating: t('Cheating', '作弊'), name: t('Offensive name', '不当名称'), other: t('Something else', '其他') });
@@ -1316,7 +1469,20 @@ function CopyrightNotices() {
   );
 }
 
+/** Reports: copyright notices, and what players reported (games, players, event entries, clips and levels), with the
+ *  uploads the checks flagged before publishing. */
 function Reports() {
+  return <Sections base="/reports" views={[
+    { key: 'copyright', label: t('Copyright', '版权'), queues: ['copyright'], body: () => <CopyrightNotices /> },
+    { key: 'games', label: t('Games', '游戏'), queues: ['game_reports'], body: () => <GameReports /> },
+    { key: 'players', label: t('Players', '玩家'), queues: ['players'], body: () => <PlayerReports /> },
+    { key: 'events', label: t('Events', '活动'), queues: ['jam_reports'], body: () => <AdminJamReportsSection /> },
+    { key: 'content', label: t('Clips and levels', '片段与关卡'), body: () => <ContentReports /> },
+    { key: 'flagged', label: t('Flagged uploads', '被标记的上传'), body: () => <FlaggedUploads /> },
+  ]} />;
+}
+
+function PlayerReports() {
   const [closed, setClosed] = useState(false), [page, setPage] = useState(1), { busy, act } = useAct();
   useEffect(() => { setPage(1); }, [closed]);
   const { data, error, loading, reload } = useData<any>(`/admin/social-reports?page=${page}&per_page=${ADMIN_PAGE_SIZE}${closed ? '&status=closed' : ''}`);
@@ -1326,10 +1492,6 @@ function Reports() {
 
   return (
     <div className="ap-flow">
-      <CopyrightNotices />
-      <GameReports />
-      <AdminJamReportsSection />
-      <ContentReports />
       <section className="ap-sec">
         <header>
           <h2>{t('Reported players', '被举报的玩家')}</h2>
@@ -1495,7 +1657,15 @@ function AiUsage() {
   );
 }
 
+/** Helpdesk: the support requests, and what the AI layer that sorts and drafts them costs. */
 function Helpdesk() {
+  return <Sections base="/helpdesk" pick={(q) => (q.get('ticket') ? 'requests' : null)} views={[
+    { key: 'requests', label: t('Requests', '请求'), queues: ['support'], body: () => <SupportRequests /> },
+    { key: 'ai', label: t('AI usage', 'AI 用量'), body: () => <AiUsage /> },
+  ]} />;
+}
+
+function SupportRequests() {
   const [status, setStatus] = useState('waiting'), [page, setPage] = useState(1);
   const [open, setOpen] = useState<string | null>(() => new URLSearchParams(location.search).get('ticket'));
   useEffect(() => { setPage(1); }, [status]);
@@ -1529,7 +1699,6 @@ function Helpdesk() {
           </div>
         )}
       </section>
-      <AiUsage />
     </div>
   );
 }
@@ -2359,13 +2528,15 @@ function AdminJamAwardsInspector() {
 
 function AdminJamReportsSection() {
   const { data, error, loading, reload } = useData<{ reports: any[] }>('/admin/jam-reports');
-  const list = data?.reports || [];
+  const { busy, act } = useAct();
+  const set = (r: any, status: string) => act(r.id, async () => { await api(`/admin/social-reports/${r.id}`, { body: { status } }); await reload(); }, t('Updated.', '已更新。'));
+  const list = data?.reports || [], open = list.filter((r) => (r.status || 'open') === 'open').length;
   return (
     <section className="ap-sec">
       <header>
         <h2>{t('Reported events', '被举报的活动')}</h2>
         <span className="hc-spacer" />
-        {list.length > 0 && <Badge tone="warn" dot={false}>{t('{n} reports', '{n} 条举报', { n: list.length })}</Badge>}
+        {open > 0 && <Badge tone="warn" dot={false}>{t('{n} waiting', '{n} 条待处理', { n: open })}</Badge>}
       </header>
       {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <ReportListSkeleton /> : !list.length ? (
         <div className="ap-panel"><p className="hc-mute">{t('No reported events.', '暂无被举报的活动。')}</p></div>
@@ -2383,6 +2554,12 @@ function AdminJamReportsSection() {
                 <span className="hc-small hc-mute">{dateTime(r.created_at)}</span>
               </div>
               {r.detail && <p className="hc-small" style={{ whiteSpace: 'pre-wrap' }}>{r.detail}</p>}
+              <footer>
+                {(r.status || 'open') === 'open' ? <>
+                  <Button size="sm" variant="ghost" disabled={busy === r.id} onClick={() => void set(r, 'dismissed')}>{t('Dismiss', '驳回')}</Button>
+                  <Button size="sm" variant="secondary" disabled={busy === r.id} onClick={() => void set(r, 'actioned')}>{t('Mark handled', '标记为已处理')}</Button>
+                </> : <Button size="sm" variant="ghost" disabled={busy === r.id} onClick={() => void set(r, 'open')}>{t('Reopen', '重新打开')}</Button>}
+              </footer>
             </article>
           ))}
         </div>
@@ -2391,15 +2568,23 @@ function AdminJamReportsSection() {
   );
 }
 
+/** Jams & prizes: the events, the awards to hand out, and the settings for hosting them. Reports about events are under
+ *  Reports, Events. */
 function AdminJams() {
+  return <Sections base="/admin/jams" views={[
+    { key: 'events', label: t('Events', '活动'), body: () => <AdminJamList /> },
+    { key: 'awards', label: t('Awards', '奖项'), body: () => <AdminJamAwardsInspector /> },
+    { key: 'settings', label: t('Settings', '设置'), body: () => <AdminJamSettings /> },
+  ]} />;
+}
+
+function AdminJamList() {
   const { data, error, loading, reload } = useData<{ jams: any[] }>('/admin/jams');
   const [selected, setSelected] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
   return (
     <div className="ap-flow">
-      <AdminJamSettings />
-
       <section className="ap-sec">
         <header>
           <h2>{t('Jams & festivals', '创作节与游戏节')}</h2>
@@ -2435,9 +2620,6 @@ function AdminJams() {
           </Table>
         )}
       </section>
-
-      <AdminJamAwardsInspector />
-      <AdminJamReportsSection />
     </div>
   );
 }

@@ -8,6 +8,7 @@ import { getSettings } from './settings';
 import { resolveSiteOrigins } from './sites';
 import { hmacHex, now, parseJson, rid } from './util';
 import { money } from './money';
+import { recordAlert } from './admin-inbox';
 import { OPERATOR } from './contracts/game';
 
 export interface Mail { to: string; subject: string; text: string; html: string; replyTo?: string; headers?: Record<string, string> }
@@ -463,6 +464,8 @@ function buildAdminBody(brand: string, lines: string[], link?: string | { href: 
 
 /** Sends an admin alert through email_outbox to deduplicated active admins, s.support_email, and (for 'legal') OPERATOR.legalEmail. */
 export async function notifyAdmins(env: Env, opts: NotifyAdminsOpts): Promise<number> {
+  // the admin console keeps every alert too, with an unread mark per admin (src/admin-inbox.ts)
+  await recordAlert(env, { category: opts.category, kind: opts.kind || `admin_${opts.category}`, subject: opts.subject, lines: opts.lines, link: opts.link, dedupeKey: opts.dedupeKey, cooldownMs: opts.cooldownMs });
   const s = await getSettings(env).catch(() => null);
   const brand = s?.brand_name || 'HearthCade';
   const admins = env.DB
@@ -524,6 +527,7 @@ async function alertActiveAdmins(env: Env, opts: { category: AdminAlertCategory;
   if (!admins.length) {
     return notifyAdmins(env, { category: opts.category, kind: opts.kind, subject: opts.subject, lines: opts.lines, link: opts.link });
   }
+  await recordAlert(env, { category: opts.category, kind: opts.kind, subject: opts.subject, lines: opts.lines, link: opts.link });
   const s = await getSettings(env).catch(() => null);
   const brand = s?.brand_name || 'HearthCade';
   const priority: OutboxPriority = opts.priority ?? ((opts.category === 'money' || opts.category === 'security') ? 0 : 1);
