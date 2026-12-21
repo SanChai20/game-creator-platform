@@ -6,6 +6,7 @@
 // figures, never the owner's total, withdrawals or other games.
 import type { Env } from './env';
 import { CLEARED } from './payouts';
+import { PENALTY_HELD_BY_PROJECT } from './risk-penalty';
 import { now } from './util';
 
 const CURRENCY = 'gbp';
@@ -38,17 +39,18 @@ type Raw = { pid: string | null; kind: string; total: number; available: number;
 async function raw(env: Env, ownerId: string, at: number, projectId?: string) {
   const only = projectId ? ' WHERE l.pid = ?4' : '';
   const args: unknown[] = [at, ownerId, CURRENCY, ...(projectId ? [projectId] : [])];
-  const [rows, free] = await Promise.all([
+  const [rows, free, penalty] = await Promise.all([
     env.DB.prepare(`SELECT l.pid, l.kind, COALESCE(SUM(l.amount_cents), 0) AS total, COALESCE(SUM(CASE WHEN ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS available,
         COALESCE(SUM(CASE WHEN (l.amount_cents > 0 OR l.ref IS NOT NULL) AND l.available_at <= ?1 AND NOT ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS held
       FROM ${ROWS} l${only} GROUP BY l.pid, l.kind`).bind(...args).all<Raw>(),
     env.DB.prepare(`SELECT pid, COALESCE(SUM(free), 0) AS free FROM (${FREE})${projectId ? ' WHERE pid = ?4' : ''} GROUP BY pid`).bind(...args).all<{ pid: string; free: number }>(),
+    env.DB.prepare(PENALTY_HELD_BY_PROJECT(!!projectId)).bind(ownerId, ...(projectId ? [projectId] : [])).all<{ pid: string; n: number }>(),
   ]);
-  return { rows: rows.results, free: new Map(free.results.map((r) => [r.pid, r.free])) };
+  return { rows: rows.results, free: new Map(free.results.map((r) => [r.pid, r.free])), penalty: new Map(penalty.results.map((r) => [r.pid, r.n])) };
 }
 
 /** One project's figures from its rows, clamped the way balanceOf clamps the owner's total. */
-function figures(rows: Raw[], free: number): ProjectFigures {
+function figures(rows: Raw[], free: number, penalty = 0): ProjectFigures {
   const f: ProjectFigures = { earned: 0, cleared: 0, waiting: 0, held: 0, sales: 0, fees: 0, refunds: 0, disputes: 0, other: 0 };
   let available = 0, held = 0;
   for (const r of rows) {
@@ -56,22 +58,23 @@ function figures(rows: Raw[], free: number): ProjectFigures {
     const k = KIND[r.kind];
     if (k) f[k] += r.total; else f.other += r.total;
   }
-  f.cleared = Math.max(0, Math.min(f.earned, available + free));
+  // a risk penalty part in its appeal window is held (src/risk-penalty.ts), as in balanceOf
+  f.cleared = Math.max(0, Math.min(f.earned, available + free - penalty));
   f.waiting = Math.max(0, f.earned - f.cleared);
-  f.held = Math.max(0, held - free);
+  f.held = Math.max(0, held - free) + penalty;
   return f;
 }
 
 /** One project's figures (for its Finance page): its owner's rows for this project only. */
 export async function projectFigures(env: Env, ownerId: string, projectId: string, at = now()): Promise<ProjectFigures> {
-  const { rows, free } = await raw(env, ownerId, at, projectId);
-  return figures(rows, free.get(projectId) || 0);
+  const { rows, free, penalty } = await raw(env, ownerId, at, projectId);
+  return figures(rows, free.get(projectId) || 0, penalty.get(projectId) || 0);
 }
 
 /** The owner's ledger split by project, and the lines of the account itself (withdrawals, returned withdrawals,
  *  adjustments, contest prizes). total = the projects' earned + account's lines = balanceOf(...).total. */
 export async function ownerLedger(env: Env, ownerId: string, at = now()) {
-  const { rows, free } = await raw(env, ownerId, at);
+  const { rows, free, penalty } = await raw(env, ownerId, at);
   const by = new Map<string, Raw[]>(), account = { withdrawn: 0, adjustments: 0, prizes: 0, other: 0, total: 0 };
   for (const r of rows) {
     if (r.pid) { by.set(r.pid, [...(by.get(r.pid) || []), r]); continue; }
@@ -88,7 +91,7 @@ export async function ownerLedger(env: Env, ownerId: string, at = now()) {
     const r = await env.DB.prepare(`SELECT id, title, slug FROM projects WHERE id IN (${part.map(() => '?').join(', ')})`).bind(...part).all<{ id: string; title: string; slug: string }>();
     for (const p of r.results) titles.set(p.id, p);
   }
-  const projects = ids.map((id) => ({ id, title: titles.get(id)?.title || id, slug: titles.get(id)?.slug || null, ...figures(by.get(id)!, free.get(id) || 0) }))
+  const projects = ids.map((id) => ({ id, title: titles.get(id)?.title || id, slug: titles.get(id)?.slug || null, ...figures(by.get(id)!, free.get(id) || 0, penalty.get(id) || 0) }))
     .sort((a, b) => b.earned - a.earned || a.title.localeCompare(b.title));
   return { projects, account, total: projects.reduce((n, p) => n + p.earned, 0) + account.total };
 }

@@ -106,6 +106,14 @@ export async function allocation(env: Env, s: Settings, userId: string, recipien
     const move = Math.min(f.n, Math.max(0, due));
     it.cleared += move; it.uncleared -= move;
   }
+  // a risk penalty part in its appeal window (src/risk-penalty.ts) is held, as in balanceOf: under review, not payable
+  const penalties = (await env.DB.prepare("SELECT purchase_id AS id, held_pence AS n FROM risk_penalty_holds WHERE owner_id = ? AND status = 'held'").bind(userId).all<{ id: string; n: number }>()).results;
+  for (const p of penalties) {
+    const it = items.get(p.id);
+    if (!it) continue;
+    const move = Math.min(p.n, Math.max(0, it.cleared));
+    it.cleared -= move; it.uncleared += move;
+  }
   const list = [...items.values()].sort((a, b) => a.created_at - b.created_at);
   // a sale whose debits exceed its credits (refunded after it was paid) adds its shortfall to what went out
   for (const it of list) if (it.earned < 0) { pool += it.earned; it.cleared = 0; it.uncleared = 0; it.earned = 0; }
