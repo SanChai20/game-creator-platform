@@ -81,20 +81,66 @@ test('F1: an open trial session is charged whenever its token calls the services
   const u = w.used(); await w.call('/check'); assert.ok(w.used() - u <= 1);
 });
 
-test('F1: the game Worker stops serving a closed trial session\'s files and remembers the refusal', async () => {
-  let asked = 0, answer = 200;
-  const env = { PLATFORM: 'https://platform.test', __testFetch: async () => { asked++; return new Response('{}', { status: answer }); } };
+test('F1: the game Worker serves a trial\'s files only on a clear yes, keeps a refusal, and asks again after no answer', async () => {
+  let asked = 0, answer = 200, fail = false;
+  const env = { PLATFORM: 'https://platform.test', __testFetch: async () => { asked++; if (fail) throw new Error('timeout'); return new Response('{}', { status: answer }); } };
   const p = { g: 'g9', e: 'live', s: 'ps_f1', u: 'u_p', tr: 1 };
   assert.equal(await trialStillOpen(env, 'tok', p), true);
   assert.equal(await trialStillOpen(env, 'tok', p), true);
-  assert.equal(asked, 1, 'asked at most once a minute');
+  assert.equal(asked, 1, 'a yes is kept for a few seconds');
   const q = { ...p, s: 'ps_f2' };
   answer = 401;
   assert.equal(await trialStillOpen(env, 'tok', q), false);
   answer = 200;
   assert.equal(await trialStillOpen(env, 'tok', q), false, 'a closed session never reopens');
+  // the platform out of reach or answering oddly: refused (fails closed), and asked again next time
+  const r = { ...p, s: 'ps_f3' };
+  fail = true; asked = 0;
+  assert.equal(await trialStillOpen(env, 'tok', r), false);
+  fail = false; answer = 500;
+  assert.equal(await trialStillOpen(env, 'tok', r), false);
+  answer = 200;
+  assert.equal(await trialStillOpen(env, 'tok', r), true);
+  assert.equal(asked, 3);
   const src = readFileSync(new URL('../src/runtime/game-worker.js', import.meta.url), 'utf8');
   assert.match(src, /fileAuth\.tr && !\(await trialStillOpen\(env, token, fileAuth\)\)/);
+  assert.match(src, /auth\.tr \? trialStillOpen\(env, token, auth\) : stillBound\(env, token\)/);
+});
+
+test('F1: a closed trial session ends in rooms and matches too (the shared session check), and its use is charged', async () => {
+  const { bindingProblem } = await import('../src/session-binding.js');
+  const { chargeTrialUse } = await import('../src/trials.ts');
+  const w = await trialWorld();
+  const tok = { g: 'game01', e: 'live', u: 'u_p', k: 'player', s: 'ps_1', tr: 1 };
+  assert.equal(await bindingProblem(w.DB, tok, Date.now()), null, 'open: fine');
+  // the page's last check-in 30 seconds in (or a newer trial session) closes it
+  w.DB.sql.prepare("UPDATE plays SET closed = 1 WHERE id = 'ps_1'").run();
+  for (const closed of [1, 2]) {
+    w.DB.sql.prepare("UPDATE plays SET closed = ? WHERE id = 'ps_1'").run(closed);
+    const pr = await bindingProblem(w.DB, tok, Date.now());
+    assert.equal(pr?.code, 'session_ended'); assert.equal(pr?.reason, 'trial_closed');
+  }
+  // the room, the matchmaker and a running match charge it for being still in use when they find it
+  await chargeTrialUse(w.DB, 'ps_1', 'game01', Date.now());
+  assert.ok(w.used() >= 590, `charged ${w.used()} s`);
+  // a session that is not a trial is untouched by both
+  w.DB.sql.prepare("UPDATE plays SET trial = 0 WHERE id = 'ps_1'").run();
+  assert.equal(await bindingProblem(w.DB, { ...tok, tr: 0 }, Date.now()), null);
+  for (const f of ['../src/room.ts', '../src/matchmaker.ts', '../src/routes/rt.ts']) {
+    assert.match(readFileSync(new URL(f, import.meta.url), 'utf8'), /reason === 'trial_closed'\) await chargeTrialUse/, f);
+  }
+});
+
+test('F1: the same launch again (a retry) of a session its page closed is charged to now and opened again', async () => {
+  const { beginTrial } = await import('../src/trials.ts');
+  const w = await trialWorld();
+  const p = w.DB.sql.prepare("SELECT * FROM projects WHERE id = 'game01'").get(), S = { trials_enabled: true, trial_max_minutes: 120 };
+  const first = await beginTrial(w.env, p, S, 'u_p', { launchKey: 'launch-key-0001', playId: 'ps_2' });
+  w.DB.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, trial, trial_seconds, trial_until) VALUES ('ps_2', 'game01', 1, 'live', 'u_p', 'player', ?, ?, 1, 30, ?)").run(first.started_at, first.started_at, first.trial_until);
+  w.DB.sql.prepare("UPDATE plays SET closed = 1 WHERE id = 'ps_2'").run();
+  const again = await beginTrial(w.env, p, S, 'u_p', { launchKey: 'launch-key-0001', playId: 'ps_3' });
+  assert.equal(again.play_id, 'ps_2'); assert.equal(again.resumed, true);
+  assert.equal(w.DB.sql.prepare("SELECT closed FROM plays WHERE id = 'ps_2'").get().closed, 0);
 });
 
 // ---- F2: the creator cannot lift the platform's hiding of a clip or level ---------------------------------------------
@@ -231,24 +277,34 @@ test('F6: a devlog of a hidden live game notifies no follower; shown again, it d
 });
 
 // ---- F7: watching a friend's room no longer fails on a missing column ------------------------------------------------
-test('F7: a friend with an open session of the game lets a viewer watch its active room', async () => {
+test('F7: a friend lets a viewer watch only the room the friend shares now, also past 25 friends; a seat in the match counts', async () => {
   const { authorizeAndMintWatchTicket } = await import('../src/services/orders.ts');
-  const DB = d1(), env = { DB }, q = (s, ...a) => DB.sql.prepare(s).run(...a), t = Date.now();
+  const DB = d1(), q = (s, ...a) => DB.sql.prepare(s).run(...a), t = Date.now();
+  const sharing = {};   // the friend's presence: which game and room they share now (SocialHub watchInfo)
+  const SOCIAL = { idFromName: (n) => n, get: (id) => ({ watchInfo: async () => sharing[id] || null }) };
+  const env = { DB, SOCIAL };
   for (const u of ['u_c', 'u_v', 'u_fr']) q("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES (?, ?, ?, '', 'active', 1)", u, u + '@x', u);
   q("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, created_at, updated_at) VALUES ('g1', 'u_c', 'g1', 'G', 'live', 1, 0, 1, 1)");
-  q("INSERT INTO room_presence (project_id, env, room, players, updated_at) VALUES ('g1', 'live', 'r1', 2, ?)", t);
-  q("INSERT INTO friendships (user_id, friend_id, created_at) VALUES ('u_v', 'u_fr', 1), ('u_fr', 'u_v', 1)");
-  const p = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get(), viewer = { id: 'u_v', role: 'user' };
-  // no friend playing: refused (and env.SOCIAL is absent, so only the query can let it through)
-  await assert.rejects(authorizeAndMintWatchTicket(env, viewer, p, { room: 'r1' }));
+  q("INSERT INTO room_presence (project_id, env, room, players, updated_at) VALUES ('g1', 'live', 'rA', 2, ?), ('g1', 'live', 'rB', 2, ?)", t, t);
+  // 30 other friends first, so the friend who plays is past the first 25
+  for (let i = 0; i < 30; i++) q("INSERT INTO friendships (user_id, friend_id, created_at) VALUES ('u_v', ?, 1)", 'u_o' + String(i).padStart(2, '0'));
+  q("INSERT INTO friendships (user_id, friend_id, created_at) VALUES ('u_v', 'u_fr', 2)");
   q("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES ('ps_fr', 'g1', 1, 'live', 'u_fr', 'player', ?, ?)", t - 60_000, t - 60_000);
-  const r = await authorizeAndMintWatchTicket(env, viewer, p, { room: 'r1' });
-  assert.match(r.ticket, /^wt_/); assert.equal(r.room, 'r1');
-  // a session that ended, or one not heard from for a long time, does not count
+  sharing.u_fr = { game: { id: 'g1', slug: 'g1', title: 'G' }, room: 'rA' };
+  const p = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get(), viewer = { id: 'u_v', role: 'user' };
+  const r = await authorizeAndMintWatchTicket(env, viewer, p, { room: 'rA' });
+  assert.equal(r.room, 'rA');
+  await assert.rejects(authorizeAndMintWatchTicket(env, viewer, p, { room: 'rB' }), 'another room of the same game is not the friend\'s to share');
+  // the friend stops showing what they play: nothing
+  sharing.u_fr = null;
+  await assert.rejects(authorizeAndMintWatchTicket(env, viewer, p, { room: 'rA' }));
+  // a session that ended does not count even if presence lags
+  sharing.u_fr = { game: { id: 'g1', slug: 'g1', title: 'G' }, room: 'rA' };
   q("UPDATE plays SET closed = 1 WHERE id = 'ps_fr'");
-  await assert.rejects(authorizeAndMintWatchTicket(env, viewer, p, { room: 'r1' }));
-  q("UPDATE plays SET closed = 0, started_at = ?1, last_beat_at = ?1 WHERE id = 'ps_fr'", t - 3 * 3600_000);
-  await assert.rejects(authorizeAndMintWatchTicket(env, viewer, p, { room: 'r1' }));
+  await assert.rejects(authorizeAndMintWatchTicket(env, viewer, p, { room: 'rA' }));
+  // a friend seated in that very match: its room
+  q("INSERT INTO match_seats (match_id, project_id, env, user_id, created_at) VALUES ('rB', 'g1', 'live', 'u_fr', ?)", t);
+  assert.equal((await authorizeAndMintWatchTicket(env, viewer, p, { room: 'rB' })).room, 'rB');
 });
 
 // ---- F8: a team member's preview of a paid game renews ---------------------------------------------------------------
@@ -300,6 +356,30 @@ test('F10: a handoff code redeemed from another network signs no one in; from th
   assert.equal((await redeemHandoff(env, req('203.0.113.5'), 'creator', await issueHandoff(env, 'u_att', 'login_att', 'creator', net))).ok, true);
   const src = readFileSync(new URL('../src/routes/api/auth.ts', import.meta.url), 'utf8');
   assert.match(src, /issueHandoff\(c\.env, u\.id, loginId, to, await ipHash\(c\.env, c\.req\.raw\)\)/);
+});
+
+test('F10: the page learns which account a code is for (masked email) without using it, and a "not me" uses it up', async () => {
+  const { issueHandoff, peekHandoff, redeemHandoff, dropHandoff, maskEmail } = await import('../src/handoff.ts');
+  const DB = d1(), t = Date.now();
+  const env = { DB, SESSION_SECRET: 's', PUBLIC_ORIGIN: 'https://hearthcade.com', CREATOR_ORIGIN: 'https://creator.hearthcade.com', ADMIN_ORIGIN: 'https://admin.hearthcade.com' };
+  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_att', 'mallory@example.com', 'Mallory', '', 'user', 'active', 1)").run();
+  DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, method) VALUES ('login_att', 'u_att', ?, ?, 'email')").run(t, t + 86400_000);
+  const req = new Request('https://creator.hearthcade.com/api/auth/handoff/peek', { method: 'POST' });
+  const code = await issueHandoff(env, 'u_att', 'login_att', 'creator');
+  assert.deepEqual(await peekHandoff(env, req, 'creator', code), { name: 'Mallory', email: 'ma•••@example.com' });
+  assert.equal(await peekHandoff(env, req, 'play', code), null, 'only on the site it was made for');
+  assert.equal((await redeemHandoff(env, req, 'creator', code)).ok, true, 'peeking did not use it up');
+  const code2 = await issueHandoff(env, 'u_att', 'login_att', 'creator');
+  await dropHandoff(env, code2);
+  assert.equal(await peekHandoff(env, req, 'creator', code2), null);
+  assert.equal(maskEmail('a@b.co'), 'a•••@b.co');
+  const api = readFileSync(new URL('../src/routes/api/auth.ts', import.meta.url), 'utf8');
+  assert.match(api, /api\.post\('\/auth\/handoff\/peek'/);
+  assert.match(api, /if \(c\.get\('user'\) \|\| b\.decline === true\) \{ if \(code\) await dropHandoff/);
+  // the page no longer signs in on arrival: it asks first
+  const main = readFileSync(new URL('../web/src/main.tsx', import.meta.url), 'utf8');
+  assert.match(main, /<HandoffPrompt account=\{handoff\}/);
+  assert.doesNotMatch(main, /redeemArrivedHandoff/);
 });
 
 // ---- F11: revoking an agent ends only the caller's own links ---------------------------------------------------------
@@ -355,4 +435,13 @@ test('F13: the hide decision uses the count after this report, so a report racin
   await Promise.all([reportPost(DB, p, { id: 'u_r2', role: 'user' }, 'bp1', 'spam'), reportPost(DB, p, { id: 'u_r3', role: 'user' }, 'bp1', 'spam')]);
   const r = DB.sql.prepare("SELECT reports, hidden_at, hidden_by FROM board_posts WHERE id = 'bp1'").get();
   assert.equal(r.reports, 3); assert.ok(r.hidden_at, 'hidden at the third report'); assert.equal(r.hidden_by, 'reports');
+});
+
+test('F3: every setting name starts with a lowercase letter, so getSettings reads them through the key index only', async () => {
+  const { SETTING_DEFS } = await import('../src/settings.ts');
+  assert.deepEqual(Object.keys(SETTING_DEFS).filter((k) => !/^[a-z]/.test(k)), []);
+  const DB = d1();
+  const plan = DB.sql.prepare("EXPLAIN QUERY PLAN SELECT key, value FROM settings WHERE key >= 'a' AND key < '{'").all().map((r) => r.detail).join(' ');
+  assert.match(plan, /SEARCH settings USING INDEX/);
+  assert.match(readFileSync(new URL('../src/settings.ts', import.meta.url), 'utf8'), /WHERE key >= 'a' AND key < '\{'/);
 });

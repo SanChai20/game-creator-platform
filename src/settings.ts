@@ -309,8 +309,10 @@ export async function getSettings(env: Env, fresh = false): Promise<Settings> {
   if (!fresh && cache && now() - cache.at < 15000) return cache.s;
   const s: Record<string, unknown> = {};
   for (const [k, d] of Object.entries(SETTING_DEFS)) s[k] = d.v;
-  // internal state (getState, '_' keys) is never a setting: only the settings' own rows are read (review 2026-12-20 F3)
-  const rows = await env.DB.prepare("SELECT key, value FROM settings WHERE key NOT LIKE '\\_%' ESCAPE '\\'").all<{ key: string; value: string }>();
+  // internal state (getState, '_' keys) is never a setting: only the settings' own rows are read (review 2026-12-20 F3).
+  // Every setting's name starts with a lowercase letter (tests/review-2026-12-20-fable.mjs checks), so a range on the
+  // primary key reads just those rows, never walking past the internal ones.
+  const rows = await env.DB.prepare("SELECT key, value FROM settings WHERE key >= 'a' AND key < '{'").all<{ key: string; value: string }>();
   for (const r of rows.results) { if (r.key in SETTING_DEFS) { try { s[r.key] = JSON.parse(r.value); } catch { /* keep default */ } } }
   cache = { at: now(), s: s as Settings };
   return cache.s;

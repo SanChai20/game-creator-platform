@@ -67,7 +67,8 @@ function watchEnv() {
   seedUser(env, 'u_owner'); seedUser(env, 'u_viewer'); seedUser(env, 'u_stranger'); seedProject(env, 'glive001', 'u_owner');
   env.DB.sql.prepare("INSERT INTO friendships (user_id, friend_id, created_at) VALUES ('u_owner','u_viewer',1), ('u_viewer','u_owner',1)").run();
   // the friend is playing, in room match-9
-  env.DB.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES ('sid0','glive001',1,'live','u_owner','player',1,1), ('sid1','glive001',1,'live','u_viewer','player',1,1), ('sid2','glive001',1,'live','u_stranger','player',1,1)").run();
+  // (the friend's play is fresh: a ticket is only for a room the friend is in now, review 2026-12-20 F7)
+  env.DB.sql.prepare(`INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES ('sid0','glive001',1,'live','u_owner','player',1,${Date.now()}), ('sid1','glive001',1,'live','u_viewer','player',1,1), ('sid2','glive001',1,'live','u_stranger','player',1,1)`).run();
   env.DB.sql.prepare("INSERT INTO room_presence (project_id, env, room, players, updated_at) VALUES ('glive001','live','match-9',2,1)").run();
   return { env, forwarded };
 }

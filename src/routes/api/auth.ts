@@ -42,7 +42,7 @@ import {
   type RegistrationJSON,
 } from '../../passkey';
 import { sendAuthMail } from '../../auth-mail';
-import { dropHandoff, handoffSite, issueHandoff, redeemHandoff } from '../../handoff';
+import { dropHandoff, handoffSite, issueHandoff, peekHandoff, redeemHandoff } from '../../handoff';
 import { mfaRequiredError, requireConfirmed, requireMfa, requireMfaIfStrong, stepUpByFactor } from '../../mfa';
 import { authFeature } from '../../auth-feature';
 import { pageLang } from '../../consent-text';
@@ -507,12 +507,23 @@ api.post('/auth/handoff', async (c) => {
   return c.json({ code: await issueHandoff(c.env, u.id, loginId, to, await ipHash(c.env, c.req.raw)) });
 });
 
-api.post('/auth/handoff/redeem', async (c) => {
-  const site = c.get('site');
+// Which account a code that arrived with the page is for, so the page can ask before signing in (review 2026-12-20 F10).
+// A browser already signed in keeps its sign-in: the code is used up and nothing is shown.
+api.post('/auth/handoff/peek', async (c) => {
   const b = await c.req.json<{ code?: unknown }>().catch(() => ({} as { code?: unknown }));
   await rateLimit(c.env, 'handoffredeem:' + clientNet(c.req.raw), 60, 600);
   const code = typeof b.code === 'string' ? b.code : '';
-  if (c.get('user')) { if (code) await dropHandoff(c.env, code); return c.json({ ok: true, signed_in: true, carried: false }); }
+  if (c.get('user')) { if (code) await dropHandoff(c.env, code); return c.json({ ok: true, signed_in: true, account: null }); }
+  return c.json({ ok: true, signed_in: false, account: await peekHandoff(c.env, c.req.raw, c.get('site'), code) });
+});
+
+api.post('/auth/handoff/redeem', async (c) => {
+  const site = c.get('site');
+  const b = await c.req.json<{ code?: unknown; decline?: unknown }>().catch(() => ({} as { code?: unknown; decline?: unknown }));
+  await rateLimit(c.env, 'handoffredeem:' + clientNet(c.req.raw), 60, 600);
+  const code = typeof b.code === 'string' ? b.code : '';
+  // "Not me": the person turned the account down, so the code is used up without signing anyone in
+  if (c.get('user') || b.decline === true) { if (code) await dropHandoff(c.env, code); return c.json({ ok: true, signed_in: !!c.get('user'), carried: false }); }
   const r = await redeemHandoff(c.env, c.req.raw, site, code);
   if (!r.ok) return c.json({ ok: true, signed_in: false, carried: false });
   await c.env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(now(), r.userId).run();

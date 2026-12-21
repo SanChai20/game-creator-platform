@@ -21,7 +21,7 @@ export const SESSION_ENDED = 'session_ended';
  */
 export async function bindingProblem(db, tok, t = Date.now()) {
   const guest = String(tok.u || '').startsWith('guest_');
-  const r = await db.prepare(`SELECT p.user_id, p.login_id, p.kind, p.trial, p.project_id, p.env, s.user_id AS login_user, s.expires_at AS login_expires,
+  const r = await db.prepare(`SELECT p.user_id, p.login_id, p.kind, p.trial, p.closed, p.project_id, p.env, s.user_id AS login_user, s.expires_at AS login_expires,
       EXISTS (SELECT 1 FROM guest_claims g WHERE g.guest_id = ?2) AS claimed, gm.status AS game_status, gm.copyright_hold AS game_hold
     FROM (SELECT 1) LEFT JOIN plays p ON p.id = ?1 LEFT JOIN sessions s ON s.id = p.login_id LEFT JOIN projects gm ON gm.id = p.project_id`).bind(String(tok.s || ''), guest ? String(tok.u) : '').first();
   const unknown = { code: SESSION_ENDED, reason: 'unknown', message: 'This play session is no longer valid. Reopen the game from its page.' };
@@ -47,6 +47,10 @@ export async function bindingProblem(db, tok, t = Date.now()) {
   // A claimed guest: the progress moved to an account (or was left behind), so the guest session is over.
   if (guest && r.claimed) return { code: SESSION_ENDED, reason: 'signed_in', message: 'You signed in, so this guest session ended. Reopen the game to keep playing on your account.' };
   if (r.user_id !== tok.u) return unknown;
+  // A free-trial session that was closed (its page's last check-in, or a newer trial session of the same player) is over
+  // everywhere: services, rooms, matches and the game's files (review 2026-12-20 F1). Its time was charged up to the close;
+  // a trial session that went on after it would play for free.
+  if (r.trial && r.closed) return { code: SESSION_ENDED, reason: 'trial_closed', message: 'This free-trial session ended. Start the game again from its page.' };
   if (guest) return null;
   if (r.login_id === 'revoked') return { code: SESSION_ENDED, reason: 'not_owned', message: 'This game was refunded, so this session ended. Buy it again to keep playing.' };
   if (r.login_id == null) return null;    // sessions started before binding existed run out with their token (long gone: tokens of that time lasted six hours)

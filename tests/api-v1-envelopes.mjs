@@ -452,8 +452,9 @@ test('watch_tickets mint after authorization, consume single-use on /rt/room and
   seedProject(env.DB, 'glive001', 'u_owner', { slug: 'live-game' });
   env.DB.sql.prepare("INSERT INTO friendships (user_id, friend_id, created_at) VALUES ('u_owner', 'u_viewer', 1), ('u_viewer', 'u_owner', 1)").run();
 
+  let sharedRoom = 'match-9';   // the room the friend shares now (SocialHub watchInfo)
   const socialStub = {
-    watchInfo: async () => ({ game: { id: 'glive001', slug: 'live-game', title: 'Live' }, room: 'match-9' }),
+    watchInfo: async () => ({ game: { id: 'glive001', slug: 'live-game', title: 'Live' }, room: sharedRoom }),
   };
   env.SOCIAL = { idFromName: (id) => id, get: () => socialStub };
 
@@ -532,6 +533,9 @@ test('watch_tickets mint after authorization, consume single-use on /rt/room and
   await withWsResponse(async () => {
     const p1 = await room.fetch(new Request('https://do/room?g=glive001&e=live&r=r2&uid=u_owner', { headers: { upgrade: 'websocket' } }));
     assert.equal(p1.status, 101);
+    // the friend plays the game and shares room r2 now: a ticket for that room (review 2026-12-20 F7: only the shared room)
+    sharedRoom = 'r2';
+    env.DB.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at) VALUES ('sid_o', 'glive001', 1, 'live', 'u_owner', 'player', ?1, ?1)").run(Date.now());
     const t2 = (await (await host.request('https://hearthcade.test/api/v1/games/live-game/watch-ticket', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ room: 'r2' }),
     })).json()).data.ticket;

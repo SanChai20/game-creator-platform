@@ -101,5 +101,9 @@ test('the routes: issuing needs a sign-in, redeeming keeps an existing sign-in, 
   assert.match(web, /history\.replaceState/);
   assert.match(web, /here === 'admin'/);
   const main = readFileSync(new URL('../web/src/main.tsx', import.meta.url), 'utf8');
-  assert.ok(main.indexOf('await redeemArrivedHandoff()') < main.indexOf("api<{ user: Me | null }>('/me')"));
+  // the page asks which account the code is for and signs in only after the person confirms (review 2026-12-20 F10)
+  assert.match(main, /peekArrivedHandoff\(\)/);
+  assert.doesNotMatch(web, /redeemArrivedHandoff/);
+  const prompt = readFileSync(new URL('../web/src/handoff-prompt.tsx', import.meta.url), 'utf8');
+  assert.match(prompt, /acceptArrivedHandoff\(\) : declineArrivedHandoff\(\)/);
 });

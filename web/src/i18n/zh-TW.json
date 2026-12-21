@@ -7701,5 +7701,8 @@
   "Sign in to watch other players": "登入後才能觀看其他玩家",
   "Failed checks that a review cannot override": "審核無法豁免的失敗檢查",
   "Sign in to report this game": "登入後檢舉這款遊戲",
-  "{plugin} hides {sections}.": "{plugin} 隱藏了{sections}。"
+  "{plugin} hides {sections}.": "{plugin} 隱藏了{sections}。",
+  "Continue as {name}?": "以 {name} 的身分繼續？",
+  "You came here from a link that signs in as {name} ({email}). Continue only if this is your account.": "你透過一個連結來到這裡，它會以 {name}（{email}）的身分登入。只有確認這是你自己的帳號時才繼續。",
+  "Not my account": "不是我的帳號"
 }

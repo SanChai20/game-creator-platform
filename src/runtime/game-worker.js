@@ -321,15 +321,25 @@ async function stillBound(env, token) {
 
 // A free-trial session's files are served only while the platform still counts the session (review 2026-12-20 F1): once
 // the page closed it, or a newer trial session replaced it, its token opens nothing more, though it is signed until the
-// trial's end. Asked at most once a minute per session; a refusal is kept, since a closed session never reopens.
-const TRIAL_OPEN_MS = 60 * 1000;
+// trial's end. Unlike stillBound this fails closed: only a clear yes from the platform serves a trial's file, so a slow
+// or unreachable check never lets a closed session load more of a paid game. A yes is kept TRIAL_OPEN_MS per session; a
+// refusal is kept for good (a closed session never reopens under the same token); no answer is not kept, so the next
+// file asks again.
+const TRIAL_OPEN_MS = 15 * 1000;
 const trialChecks = new Map();
 export function trialStillOpen(env, token, p) {
   const key = `${p.g}:${p.e}:${p.s}:${p.u}`, t = Date.now(), hit = trialChecks.get(key);
   if (hit && (hit.refused || hit.until > t)) return hit.answer;
   if (trialChecks.size > 5000) trialChecks.clear();
   const entry = { until: t + TRIAL_OPEN_MS, refused: false, answer: null };
-  entry.answer = stillBound(env, token).then((ok) => { if (!ok) entry.refused = true; return ok; });
+  const h = new I.Headers();
+  I.hSet(h, 'content-type', 'text/plain');
+  entry.answer = platformFetch(env)(`${env.PLATFORM}/api/rt/check`, I.nullObj({ method: 'POST', headers: h, body: I.stringify(I.nullObj({ t: token })), signal: AbortSignal.timeout(2500) }))
+    .then((r) => {
+      if (r.status === 200) return true;
+      if (r.status === 401 || r.status === 402) entry.refused = true; else trialChecks.delete(key);
+      return false;
+    }, () => { trialChecks.delete(key); return false; });
   trialChecks.set(key, entry);
   return entry.answer;
 }
@@ -610,7 +620,7 @@ export async function handle(request, env, ctx, base = '') {
     // A guest's token is checked every time, even fresh from the address bar: guest play exists only while the platform
     // allows it, and a link handed out before "Require login to play" was switched on must not open the game.
     const guest = String(auth.u).startsWith('guest_');
-    if ((guest || !fromUrl) && auth.k !== 'verify' && !(await stillBound(env, token))) return gate(env);
+    if ((guest || !fromUrl) && auth.k !== 'verify' && !(await (auth.tr ? trialStillOpen(env, token, auth) : stillBound(env, token)))) return gate(env);
     const secure = url.protocol === 'https:';
     // A launch (?gcp_t=) moves to the address that carries the token, so the page's own files load without the cookie.
     // The cookie is still set for browsers that keep it (a renewed token reaches later loads that way).

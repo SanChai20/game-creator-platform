@@ -194,31 +194,30 @@ export async function authorizeAndMintWatchTicket(
             if (paidOwned) {
               authorized = true;
             } else {
-              const friendHit = await env.DB.prepare(
-                `SELECT f.friend_id FROM friendships f
-                 WHERE f.user_id = ?1 AND (
-                   EXISTS (SELECT 1 FROM match_seats ms WHERE ms.project_id = ?2 AND ms.user_id = f.friend_id AND ms.match_id = ?3)
-                   OR EXISTS (SELECT 1 FROM plays pl WHERE pl.project_id = ?2 AND pl.user_id = f.friend_id AND pl.closed = 0
-                     AND MAX(pl.started_at, pl.last_beat_at, COALESCE(pl.seen_at, 0), COALESCE(pl.renewed_at, 0)) > ?4)
-                 ) LIMIT 1`,
+              // A friend lets a viewer watch only the room the friend is sharing now (review 2026-12-20 F7): the friend's
+              // own presence names that room (SocialHub watchInfo, which also honours "don't show what I play"). Asked
+              // only of friends with an open session of this game, so a player with many friends is not cut off at 25.
+              // a friend seated in this very match (the room is the match id)
+              const seated = await env.DB.prepare(
+                'SELECT 1 FROM friendships f JOIN match_seats ms ON ms.user_id = f.friend_id WHERE f.user_id = ?1 AND ms.project_id = ?2 AND ms.match_id = ?3 LIMIT 1',
               )
-                // a friend's session still open and heard from within a token's life (review 2026-12-20 F7: the query
-                // named a column plays does not have, failed every time, and left only the 25-friend fallback)
-                .bind(user.id, project.id, room, now() - 30 * 60_000)
-                .first<{ friend_id: string }>()
+                .bind(user.id, project.id, room)
+                .first()
                 .catch(() => null);
-              if (friendHit) {
-                authorized = true;
-              } else if (env.SOCIAL) {
-                const friends = await env.DB.prepare(
-                  'SELECT friend_id FROM friendships WHERE user_id = ? LIMIT 25',
+              if (seated) authorized = true;
+              else if (env.SOCIAL) {
+                const playing = await env.DB.prepare(
+                  `SELECT DISTINCT f.friend_id FROM friendships f JOIN plays pl ON pl.user_id = f.friend_id
+                   WHERE f.user_id = ?1 AND pl.project_id = ?2 AND pl.closed = 0
+                     AND MAX(pl.started_at, pl.last_beat_at, COALESCE(pl.seen_at, 0), COALESCE(pl.renewed_at, 0)) > ?3
+                   LIMIT 25`,
                 )
-                  .bind(user.id)
+                  .bind(user.id, project.id, now() - 30 * 60_000)
                   .all<{ friend_id: string }>()
                   .catch(() => ({ results: [] as { friend_id: string }[] }));
-                for (const fr of friends.results) {
+                for (const fr of playing.results) {
                   const info = await socialHub(env, fr.friend_id).watchInfo(user.id).catch(() => null);
-                  if (info && info.game.id === project.id) {
+                  if (info && info.game.id === project.id && info.room === room) {
                     authorized = true;
                     break;
                   }

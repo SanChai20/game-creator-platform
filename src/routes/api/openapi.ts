@@ -100,6 +100,7 @@ export function registerV1OpenApiRoutes(): void {
   });
   reg('post', '/api/v1/auth/handoff', 'Issue cross-site authentication handoff token', 'Auth');
   reg('post', '/api/v1/auth/handoff/redeem', 'Redeem cross-site authentication handoff token', 'Auth', 'none');
+  reg('post', '/api/v1/auth/handoff/peek', 'Show which account a cross-site authentication handoff token is for', 'Auth', 'none');
   reg('post', '/api/v1/auth/sessions/end-others', 'Revoke all other sessions for the current user', 'Auth', 'session', {
     operationId: 'endOtherSessions',
     responses: { 200: { description: 'Other sessions ended', schema: s.object({ ok: s.boolean(), ended: s.integer() }) } },

@@ -7680,5 +7680,8 @@
   "Sign in to watch other players": "다른 플레이어를 관전하려면 로그인하세요",
   "Failed checks that a review cannot override": "검토로 무시할 수 없는 실패한 검사",
   "Sign in to report this game": "이 게임을 신고하려면 로그인하세요",
-  "{plugin} hides {sections}.": "{plugin}이(가) {sections}을(를) 숨겼습니다."
+  "{plugin} hides {sections}.": "{plugin}이(가) {sections}을(를) 숨겼습니다.",
+  "Continue as {name}?": "{name}(으)로 계속할까요?",
+  "You came here from a link that signs in as {name} ({email}). Continue only if this is your account.": "이 링크는 {name}({email}) 계정으로 로그인합니다. 본인 계정일 때만 계속하세요.",
+  "Not my account": "내 계정이 아닙니다"
 }

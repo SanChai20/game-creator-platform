@@ -11,7 +11,7 @@ import { getSettings } from '../settings';
 import { playClock } from '../clock-do';
 import { assertGameDataRoom } from '../db-guard';
 import { owns } from '../earnings';
-import { TRIAL_MIN_CHARGE_S, trialOpenStmts } from '../trials';
+import { TRIAL_MIN_CHARGE_S, chargeTrialUse, trialOpenStmts } from '../trials';
 import { clamp, hmacHex, now, readCapped, safeEqual } from '../util';
 import { authorizeAndMintWatchTicket, verifyWatchTicket } from '../services/orders';
 import { regionHint } from '../placement';
@@ -69,27 +69,16 @@ async function authAny(env: Env, token: unknown, graceS = 0): Promise<Tok> {
   if (isGuestId(tok.u) && (await getSettings(env)).require_login_to_play) throw new AppError(401, 'Sign in to play.', 'unauthenticated');
   // The session must still belong to the identity that started it: the same sign-in for an account (not signed out, not
   // switched to another account in this browser), an unclaimed guest id for a guest. Checked on every call.
+  // A free-trial token at work is proof its session is still running (review 2026-12-20 F1): charged up to now (never
+  // past its own end) before anything else, so a session that was closed, and is refused just below, still pays for the
+  // time it went on being used. Before this, a page could send its own last check-in 30 seconds in, play on with a
+  // token good until the trial's end, and start the next session charged only those 30 seconds.
+  if (tok.tr) await chargeTrialUse(env.DB, tok.s, tok.g, now(), (tok.x - 20) * 1000);
+  // A closed trial session is refused here (bindingProblem), as in rooms, matches and the game's files (/check).
   const problem = await bindingProblem(env.DB, tok, now());
   if (problem) throw new AppError(401, problem.message, problem.code, problem.reason);
   await throttle(env.PLAY_RL, 'play:' + tok.s);
-  if (tok.tr) await trialSessionInUse(env, tok);
   return tok;
-}
-/**
- * A free-trial token at work is proof its session is still running (review 2026-12-20 F1). The session is charged up to
- * now (never past its own end), and a session that was closed (the page's last check-in, or a newer trial session of the
- * same player) refuses every further call: before this, a page could send its own last check-in 30 seconds in, play on
- * with a token good until the trial's end, and start the next session charged only those 30 seconds. The time it was
- * used after closing is charged too, so the next session starts from what was really played. The game Worker asks here
- * (/check) before it serves a trial's files, so the files stop with the services.
- */
-async function trialSessionInUse(env: Env, tok: Tok): Promise<void> {
-  const play = await env.DB.prepare('SELECT id, project_id, user_id, started_at, trial_seconds, trial_until, closed FROM plays WHERE id = ? AND user_id = ? AND trial = 1')
-    .bind(tok.s, tok.u).first<{ id: string; project_id: string; user_id: string; started_at: number; trial_seconds: number; trial_until: number | null; closed: number }>();
-  if (!play) return;
-  const stmts = trialOpenStmts(env.DB, play, now(), play.trial_until ?? (tok.x - 20) * 1000);
-  if (stmts.length) await env.DB.batch(stmts);
-  if (play.closed) throw new AppError(401, 'This free-trial session ended. Start the game again from its page.', 'session_ended');
 }
 async function guard<T>(fn: () => Promise<T>): Promise<T> {
   try { return await fn(); }
@@ -634,6 +623,8 @@ rt.post('/match-check', async (c) => {
     if (!p || typeof p.u !== 'string') continue;
     if (p.tr && Number(p.px) && t / 1000 > Number(p.px)) { ended.push(p.u); continue; }
     const problem = await bindingProblem(c.env.DB, { g, e, u: p.u, k: String(p.k || 'player'), s: String(p.s || ''), tr: p.tr ? 1 : 0 }, t).catch(() => null);
+    // a closed free-trial session still in a running match was played until now (review 2026-12-20 F1)
+    if (problem?.reason === 'trial_closed') await chargeTrialUse(c.env.DB, String(p.s || ''), g, t).catch(() => null);
     if (problem) ended.push(p.u);
   }
   return c.json({ ended });
