@@ -56,6 +56,7 @@ import { handleV1Error, v1EnvelopeMiddleware } from './routes/api/shared';
 import { toErrorEnvelope } from './contracts/errors';
 import { DEVICE_GRANT, deviceApi, deviceOAuth, type TokenExchange } from './routes/device';
 import { noruloApi, noruloToken } from './norulo';
+import { retireOldWorkbench } from './workbench-retire';
 import { rt } from './routes/rt';
 import { social } from './routes/social';
 import { follows } from './routes/follows';
@@ -95,8 +96,6 @@ import { CRON_AI, CRON_ANALYTICS, CRON_DAILY, CRON_MINUTE, CRON_MONEY, ensurePic
 import { acquire as acquireLease, release as releaseLease, renew as renewLease } from './locks';
 import { engagementClearStmt, engagementStmt, graduate, tuneStmts } from './store-quality';
 import { desktop } from './desktop';
-import { acpApi, acpCleanupStmts, acpMachine, acpRegistry, BRIDGE_FILE, retryAcpRevokes } from './acp';
-import { serveInstaller } from '../acp-bridge/install/fill.mjs';
 export { GameRoom } from './room';
 export { Matchmaker } from './matchmaker';
 export { SharedMatch } from './shared-match';
@@ -106,7 +105,6 @@ import { reconcilePipelineJobs } from './pipeline';
 import { drainPushOutbox } from './social';
 export { SocialHub } from './social';
 export { PlayClock, GameTally } from './clock-do';
-export { AcpHub } from './acp';
 
 type App = { Bindings: Env; Variables: AppVariables };
 const app = new Hono<App>();
@@ -126,8 +124,8 @@ const WEBHOOK_PATHS = new Set([
 // Machine endpoints that keep answering on the Worker's other hosts (workers.dev, www): game Workers deployed before a
 // domain move call back to the address they were deployed with, and agents keep their configured MCP URL. None of them
 // sets a cookie. Everything else (pages, cookie-session API) moves to its canonical site origin.
-const MACHINE_PATHS = /^\/(acp\/|webhooks\/|api\/(?:v1\/)?(?:rt|upload|download)\/|api\/(?:stripe|wise|didit|taxbandits)\/webhook$|mcp(\/|$)|oauth\/(token|register|norulo|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
-const NON_PAGE_PATHS = /^\/(?:api\/|webhooks\/|assets\/|fonts\/|icons\/|acp-icons\/|download\/|embed\/|oembed$|authorize$|favicon\.(?:svg|ico)$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
+const MACHINE_PATHS = /^\/(webhooks\/|api\/(?:v1\/)?(?:rt|upload|download)\/|api\/(?:stripe|wise|didit|taxbandits)\/webhook$|mcp(\/|$)|oauth\/(token|register|norulo|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
+const NON_PAGE_PATHS = /^\/(?:api\/|webhooks\/|assets\/|fonts\/|icons\/|download\/|embed\/|oembed$|authorize$|favicon\.(?:svg|ico)$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
 export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN' | 'ADMIN_ORIGIN' | 'DEPLOY_DRIVER'>, url: URL, method = 'GET'): Response | null {
   if (MACHINE_PATHS.test(url.pathname)) return null;
   const origins = resolveSiteOrigins(env, url);
@@ -230,7 +228,7 @@ app.use('/api/*', async (c, next) => {
   }
   // The player assistant reads only the player's side: never the Creator Console, never a draft. Any value but
   // "creator" counts as the player assistant, so a missing role narrows, never widens.
-  if (c.req.header('x-hearthcade-assistant') && c.req.header('x-hearthcade-assistant') !== 'creator' && /^\/api(?:\/v1)?\/(?:console|admin|acp|collab)(?:\/|$)/.test(path)) {
+  if (c.req.header('x-hearthcade-assistant') && c.req.header('x-hearthcade-assistant') !== 'creator' && /^\/api(?:\/v1)?\/(?:console|admin|norulo|collab)(?:\/|$)/.test(path)) {
     throw new AppError(403, 'The player assistant cannot read that.', 'assistant_scope');
   }
   // A ticketed play-clock check-in (every 30 s per open game) needs no sign-in lookup: the route reads its ticket instead.
@@ -247,7 +245,6 @@ app.route('/api/v1/admin', admin);
 app.route('/api/v1/device', deviceApi);
 app.route('/api/v1/social', social);
 app.route('/api/v1/push', push);
-app.route('/api/v1/acp', acpApi);
 app.route('/api/v1/collab', collab);
 app.route('/api/v1/assistant', assistantApi);
 app.route('/api/v1/support', supportApi);
@@ -261,7 +258,6 @@ app.route('/api/device', deviceApi);
 app.route('/api/social', social);
 app.route('/api/push', push);
 app.route('/api/norulo', noruloApi);   // the workbench: open a Norulo bench session for the signed-in creator (src/norulo.ts)
-app.route('/api/acp', acpApi);   // the ACP workbench in the console (src/acp.ts)
 app.route('/api/collab', collab);   // working together on a game: people, branches, change requests (src/routes/collab.ts)
 app.route('/api/assistant', assistantApi);
 app.route('/api/support', supportApi);   // support requests: written on the site, answered from Admin, Support (src/support.ts)   // the creator assistant on the Creator site (src/assistant.ts, assistant/)
@@ -278,33 +274,6 @@ const exchange: TokenExchange = async (env, ctx, origin, form) => {
 app.route('/oauth/device', deviceOAuth(exchange));
 // The workbench (a Norulo bench): Norulo's token exchange for the hearthcade MCP server (src/norulo.ts).
 app.route('/oauth/norulo', noruloToken(exchange));
-// The ACP workbench's bridge: pairing, starting a run, and its end of the relay (src/acp.ts).
-app.route('/acp/v1', acpMachine(exchange));
-// The bridge itself, a tarball npx installs. Same-version rebuilds must stay coherent with no-cache installers.
-app.get('/acp/:file{hearthcade-acp-[0-9.]+\\.tgz}', async (c) => {
-  const r = await c.env.ASSETS.fetch(new Request(new URL(`/acp/${BRIDGE_FILE}`, c.req.url)));
-  if (!r.ok) return c.text('Not found', 404);
-  return new Response(r.body, { headers: { 'content-type': 'application/gzip', 'cache-control': 'no-cache', 'access-control-allow-origin': '*' } });
-});
-
-// The one command per system that starts the workbench on a creator's computer (acp-bridge/install, filled in by
-// scripts/prepare.mjs): it downloads Node.js if needed and the bridge, checks both against the SHA-256 sums written in
-// it, and runs the bridge. Pinned to this site's own address, which is filled in here.
-app.get('/acp/:file{start\\.[a-z0-9]+}', async (c) => {
-  const file = c.req.param('file');
-  if (file !== 'start.sh' && file !== 'start.ps1') return c.text('Not found', 404);
-  const r = await c.env.ASSETS.fetch(new Request(new URL(`/acp/${file}`, c.req.url)));
-  const text = r.ok ? serveInstaller(await r.text(), c.get('origin')) : null;
-  if (text === null) return c.text('Not found', 404);
-  return c.body(text, 200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' });
-});
-
-// The ACP Registry the workbench follows: the page lists it, the bridge starts agents from it.
-app.get('/acp/registry.json', async (c) => {
-  const r = await acpRegistry();
-  return c.json({ source: 'https://github.com/agentclientprotocol/registry', live: r.live, ...(r.snapshot ? { snapshot: r.snapshot } : {}), agents: r.agents }, 200, { 'cache-control': 'public, max-age=900', 'access-control-allow-origin': '*' });
-});
-
 // Platform-hosted modules that games import cross-origin.
 app.get('/:kind{sdk|kits|vendor|guides|templates}/*', async (c) => {
   const r = await c.env.ASSETS.fetch(c.req.raw);
@@ -1134,7 +1103,7 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       // * * * * * — fast 1-minute lane (sequential/lightweight)
       await job('playing', () => refreshCatalog(env, false));
       await job('pipeline reconcile', () => reconcilePipelineJobs(env, env.PUBLIC_ORIGIN || 'https://hearthcade.com'));
-      await job('workbench revokes', () => retryAcpRevokes(env));
+      await job('retire old workbench', () => retireOldWorkbench(env));   // until its tables are empty (src/workbench-retire.ts)
       await job('jam translations', () => jamTranslateDue(env.DB, (system: string, data: string, check: (text: string) => unknown) => writeChecked(env, 'event_translate', system, data, check)));
       break;
     }
@@ -1213,7 +1182,6 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
         env.DB.prepare('DELETE FROM uploads WHERE expires_at < ?').bind(t),
         env.DB.prepare('DELETE FROM downloads WHERE expires_at < ?').bind(t),
         env.DB.prepare('DELETE FROM device_codes WHERE expires_at < ?').bind(t - 86400000),
-        ...acpCleanupStmts(env, t),
         env.DB.prepare('DELETE FROM rate_limits WHERE reset_at < ?').bind(t),
         env.DB.prepare('DELETE FROM mcp_reads WHERE at < ?').bind(t - 86400_000),
         env.DB.prepare('DELETE FROM login_challenges WHERE expires_at < ?').bind(t),
@@ -1287,7 +1255,7 @@ const handler = {
       return gh && hostKind(env) !== 'local' ? Response.redirect(`https://${PLUGIN_UI_LABEL}.${gh}${PLUGIN_UI_PATH}${url.search}`, 302) : pluginUiFrame(uiAncestors(), connectOrigins(url.searchParams.get('c')));
     }
     const reqSites = resolveSiteOrigins(env, url), reqSite = siteOfUrl(url, reqSites);
-    if (reqSites.split && reqSite === 'admin' && /^\/(?:mcp|oauth|authorize|\.well-known|acp)(?:\/|$)/.test(url.pathname)) {
+    if (reqSites.split && reqSite === 'admin' && /^\/(?:mcp|oauth|authorize|\.well-known)(?:\/|$)/.test(url.pathname)) {
       return new Response('Not found', { status: 404, headers: { 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'no-store' } });
     }
     const p = provider(origin, s.oauth_access_ttl_s, s.oauth_grant_ttl_s);

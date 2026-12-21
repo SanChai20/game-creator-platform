@@ -5,7 +5,6 @@ import { AppError, type Env, type User } from './env';
 import { hmacHex, now, rid, sha256, token, safeEqual } from './util';
 import { withLicense } from './license';
 import { resolveSiteOrigins, type Site, type SiteOrigins } from './sites';
-import { acpControl } from './acp-control';
 
 const SESSION_DAYS = 30;
 const ADMIN_SESSION_HOURS = 12;
@@ -143,7 +142,6 @@ export async function endPreviousLogin(env: Env, req: Request, site?: Site): Pro
   if (!id) return;
   const sessionSite = site === 'admin' ? 'admin' : 'app';
   const row = await env.DB.prepare('DELETE FROM sessions WHERE id = ? AND site = ? RETURNING user_id').bind(id, sessionSite).first<{ user_id: string }>().catch(() => null);
-  if (row?.user_id) await acpControl(env, row.user_id)?.closeLogin(id).catch(() => {});
 }
 
 export type AppVariables = { user: User | null; origin: string; reqOrigin: string; site: Site; sites: SiteOrigins };

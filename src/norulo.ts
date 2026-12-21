@@ -14,6 +14,7 @@ import { rateLimit, requireUser, userById, type AppVariables } from './auth';
 import { b64u, now, sha256, token } from './util';
 import { getSettings } from './settings';
 import type { TokenExchange } from './routes/device';
+import { dropGrantLinks } from './grant-links';
 
 type App = { Bindings: Env; Variables: AppVariables };
 
@@ -121,4 +122,30 @@ export function noruloToken(exchange: TokenExchange) {
     return c.json({ access_token: tokens.access_token, issued_token_type: ACCESS_TOKEN_TYPE, token_type: 'Bearer', expires_in: Number(tokens.expires_in) || s.oauth_access_ttl_s, scope: 'games' }, 200, noStore);
   });
   return r;
+}
+
+// ----- the account changed: end its workbench grants ------------------------------------------------------------------
+async function oauthApiFor(env: Env) {
+  if (env.OAUTH_PROVIDER) return env.OAUTH_PROVIDER;
+  if (!env.OAUTH_KV) return null;
+  const { getOAuthApi } = await import('@cloudflare/workers-oauth-provider');
+  const noRoute = { fetch: () => new Response(null, { status: 404 }) };
+  return getOAuthApi<Env>({ apiRoute: '/mcp', apiHandler: noRoute as never, defaultHandler: noRoute as never, authorizeEndpoint: '/authorize', tokenEndpoint: '/oauth/token', resourceMetadata: { resource: 'https://hearthcade.com/mcp' } }, env);
+}
+
+/** A suspended or deleted account: revokes the grants the workbench was given for it, and the upload and download links
+ *  they made, now rather than when the tokens expire. False when one could not be revoked (the list is kept to retry). */
+export async function revokeWorkbenchGrants(env: Env, userId: string): Promise<boolean> {
+  let kept: string[] = [];
+  try { kept = JSON.parse((await env.OAUTH_KV.get(GRANT_KEY(userId))) || '[]'); } catch { kept = []; }
+  if (!kept.length) return true;
+  const api = await oauthApiFor(env).catch(() => null);
+  if (!api) return false;
+  const left: string[] = [];
+  for (const g of kept) {
+    try { await api.revokeGrant(g, userId); await dropGrantLinks(env, g, userId); } catch { left.push(g); }
+  }
+  if (left.length) await env.OAUTH_KV.put(GRANT_KEY(userId), JSON.stringify(left));
+  else await env.OAUTH_KV.delete(GRANT_KEY(userId));
+  return !left.length;
 }

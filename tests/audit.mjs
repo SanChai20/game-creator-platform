@@ -28,7 +28,6 @@ test('pictures must be pictures, and nothing lives outside the platform\'s prefi
 });
 test('the platform\'s own folders pass in the shapes it writes (daily patrol, 2026-12-21)', () => {
   const ok = (key, type) => assert.equal(auditObject({ key, size: 5, uploaded: T, type }), null, key);
-  ok('acp-bundles/u_67hbthzcz74ku2/b9de2063733e7cd03529a94aa66e1a4bd7def74bdbc34adc90b50b87acd9f6b6/0');
   ok('assistant/docs/016a0756dd800a1e24c9/creator-docs.txt');
   ok('assistant/docs/latest/terms.txt', 'text/plain; charset=utf-8');
   ok('assistant/sessions/u_67hbthzcz74ku2/as_2f1bccf788098007a40262ca.json', 'application/json');

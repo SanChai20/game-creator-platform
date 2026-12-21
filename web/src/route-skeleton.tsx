@@ -50,7 +50,6 @@ const Revenue = () => import('./pages/Revenue');
 const Settle = () => import('./pages/Settle');
 const Support = () => import('./pages/Support');
 const Team = () => import('./pages/Team');
-const Workbench = () => import('./pages/Workbench');
 const Bench = () => import('./pages/Bench');
 
 type Loader<M> = () => Promise<M>;
@@ -115,8 +114,7 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
     }
     if (consolePath === '/console/earnings') return <L from={Earnings} to={(x) => <x.EarningsSkeleton />} />;
     if (consolePath === '/console/messages') return <L from={BuyerInbox} to={(x) => <x.BuyerMessagesSkeleton />} />;
-    if (consolePath === '/console/workbench' || consolePath === '/workbench') return <L from={Workbench} to={(x) => <x.WorkbenchSkeleton />} />;
-    if (consolePath === '/console/bench') return <L from={Bench} to={(x) => <x.BenchSkeleton />} />;
+    if (consolePath === '/console/workbench' || consolePath === '/workbench' || consolePath === '/console/bench') return <L from={Bench} to={(x) => <x.BenchSkeleton />} />;
     if ((m = consolePath.match(/^\/console\/p\/([^/]+)\/analytics$/))) return <L from={Analytics} to={(x) => <x.AnalyticsSkeleton id={m![1]} />} />;
     if ((m = consolePath.match(/^\/console\/p\/([^/]+)\/revenue$/))) return <L from={Revenue} to={(x) => <x.RevenueSkeleton id={m![1]} />} />;
     if ((m = consolePath.match(/^\/console\/p\/([^/]+)\/messages$/))) return <L from={BuyerInbox} to={(x) => <x.BuyerMessagesSkeleton />} />;

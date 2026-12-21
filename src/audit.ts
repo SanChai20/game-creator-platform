@@ -13,8 +13,6 @@ const SLACK_MS = 10 * 60 * 1000;   // objects are written just before their reco
 const PICTURE = /^image\/(png|jpeg|webp)$/;
 const MOTION: Record<string, string> = { mp4: 'video/mp4', webm: 'video/webm', gif: 'image/gif' };   // src/cover-motion-core.js
 const OWN: [RegExp, RegExp, string][] = [
-  // a creator's ACP plugin bundle, in chunks (src/acp.ts bundleKey): acp-bundles/<user>/<sha-256>/<chunk>
-  [/^acp-bundles\/[a-z0-9_]{3,40}\/[0-9a-f]{64}\/\d{1,4}$/, /^(application\/octet-stream|text\/plain)/, 'plugin bundle chunk'],
   // the assistant's text of the site's public pages, one folder per site build (assistant/src/docs.ts cacheKey, latestKey)
   [/^assistant\/docs\/([0-9a-f]{8,64}|latest)\/[a-z0-9-]{1,60}\.txt$/, /^text\/plain/, 'assistant page text'],
   // a conversation with an assistant (assistant/src/store.ts entriesKey)
@@ -24,7 +22,7 @@ const OWN: [RegExp, RegExp, string][] = [
   // a player's feedback picture and its attachments (src/feedback.ts keyOf)
   [/^feedback\/[a-z0-9]{6,16}\/fb_[a-z0-9]{8,30}(-\d{1,2})?\.(png|jpg)$/, /^image\/(png|jpeg)$/, 'feedback picture'],
 ];
-const OWN_ROOTS = /^(acp-bundles|assistant|clips|feedback)\//;
+const OWN_ROOTS = /^(assistant|clips|feedback)\//;
 
 /** Pure: what is wrong with one object, given what the database says about it. Exported for tests. */
 export function auditObject(o: { key: string; size: number; uploaded: number; type?: string },

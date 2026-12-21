@@ -29,7 +29,7 @@ import { requireConfirmed } from './api';
 import { alertsFor, attention, markRead } from '../admin-inbox';
 import { isCategory, markRemoved, takedownGame, takeOffline, VIOLATIONS } from '../takedown';
 import { grantLicense, isPlan, revokeLicense } from '../license';
-import { acpControl, revokeAccountAccess, revokeLicensedAccess } from '../acp-control';
+import { revokeWorkbenchGrants } from '../norulo';
 import { RULES, RULESET, gameKindReview, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
 import { reportQueuePage, reviewReports, suspendedRatingsStmts, type ReviewAction } from '../store-quality';
 import { closeShelfRequestsStmt, decideShelf } from '../shelf-requests';
@@ -280,7 +280,7 @@ admin.patch('/users/:id', async (c) => {
   // creator true / false are the older form of the same thing (true grants lifetime).
   const lic = b.license ?? (b.creator === true ? 'lifetime' : b.creator === false ? 'none' : undefined);
   if (lic !== undefined) {
-    if (lic === 'none') { await revokeLicense(c.env, id); await revokeLicensedAccess(c.env, id).catch(() => {}); }   // work on projects they were invited to goes on
+    if (lic === 'none') { await revokeLicense(c.env, id); }   // work on projects they were invited to goes on
     else if (isPlan(lic)) { await revokeLicense(c.env, id); await grantLicense(c.env, await getSettings(c.env), id, lic, 'admin', 'grant:' + id + ':' + rid(6), 0, true); }
     else throw bad('license must be "term", "lifetime" or "none".');
   }
@@ -299,8 +299,8 @@ admin.patch('/users/:id', async (c) => {
       ...suspendedRatingsStmts(c.env.DB, id, false),
       unhideOwnerGamesStmt(c.env.DB, id, 'owner_suspended'),
     ]);
-    // a suspended account's workbench pages, agents, and OAuth grants stop now (src/acp-control.ts)
-    if (b.status === 'suspended') await revokeAccountAccess(c.env, id).catch(() => {});
+    // a suspended account's workbench grants stop now (src/norulo.ts)
+    if (b.status === 'suspended') await revokeWorkbenchGrants(c.env, id).catch(() => {});
   }
   // For someone who lost both their authenticator and their recovery codes: after checking it is really them, an admin
   // turns two-factor off and they sign in with an email code alone (and can turn it on again from their account).
@@ -314,7 +314,6 @@ admin.patch('/users/:id', async (c) => {
     await c.env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(b.role, id).run();
     if (b.role === 'user') {
       await c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
-      await acpControl(c.env, id)?.endOtherLogins(null).catch(() => {});
     }
   }
   return c.json({ ok: true });

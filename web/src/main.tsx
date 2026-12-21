@@ -100,7 +100,6 @@ const Revenue = lazyNamed(() => import('./pages/Revenue'), 'Revenue');
 const TeamProject = lazyNamed(() => import('./pages/Team'), 'TeamProject');
 const Earnings = lazyNamed(() => import('./pages/Earnings'), 'Earnings');
 const Settle = lazyNamed(() => import('./pages/Settle'), 'Settle');
-const Workbench = lazyNamed(() => import('./pages/Workbench'), 'Workbench');
 const Bench = lazyNamed(() => import('./pages/Bench'), 'Bench');
 const CreatorStore = lazyNamed(() => import('./pages/CreatorStore'), 'CreatorStore');
 const SkillPage = lazyNamed(() => import('./pages/CreatorStore'), 'SkillPage');
@@ -1116,8 +1115,7 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   if (path === '/console') return <Console />;
   if (path === '/console/earnings') return <Earnings />;
   if (path === '/console/messages') return <BuyerMessagesPage />;
-  if (path === '/console/workbench' || path === '/workbench') return <Workbench />;
-  if (path === '/console/bench') return <Bench />;
+  if (path === '/console/workbench' || path === '/workbench' || path === '/console/bench') return <Bench />;
   if ((m = path.match(/^\/console\/(?:p|projects)\/([^/]+)$/))) return <Project key={m[1]} id={m[1]} />;
   // one key for a project's tabs: switching tabs keeps its header and data instead of loading the page again
   if ((m = path.match(/^\/console\/p\/([^/]+)\/(selling|community)$/))) return <Project key={m[1]} id={m[1]} section={m[2] as 'selling' | 'community'} />;

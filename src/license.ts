@@ -20,7 +20,6 @@ import { now, rid } from './util';
 import { journal, normalizeCountry } from './earnings';
 import { CURRENCY } from './money';
 import { withLease } from './locks';
-import { revokeLicensedAccess } from './acp-control';
 
 export const PLANS = ['term', 'lifetime'] as const;
 export type Plan = (typeof PLANS)[number];
@@ -329,8 +328,8 @@ export async function grantPrizeLicense(env: Env, input: PrizeLicenseInput): Pro
 
 /**
  * Revokes a single jam prize license (`provider = 'jam_prize' AND provider_ref = 'jam_award:' + awardId`), re-runs
- * chronological interval-folding `syncLicense` so any paid or other valid grants remain intact, and calls
- * `revokeLicensedAccess` if the account no longer holds an active license.
+ * chronological interval-folding `syncLicense` so any paid or other valid grants remain intact, and reports
+ * whether the account no longer holds an active license.
  */
 export async function revokePrizeLicense(env: Env, input: RevokePrizeLicenseInput): Promise<RevokePrizeLicenseResult> {
   const { userId, awardId } = input;
@@ -344,12 +343,7 @@ export async function revokePrizeLicense(env: Env, input: RevokePrizeLicenseInpu
     return { revoked: !!(r.meta?.changes), license: lic };
   });
   const lostLicense = revoked && !license.active;
-  let accessRevoked = false;
-  if (!license.active) {
-    await revokeLicensedAccess(env, userId).catch(() => false);
-    accessRevoked = true;
-  }
-  return { revoked, lostLicense, license, accessRevoked };
+  return { revoked, lostLicense, license, accessRevoked: !license.active };
 }
 
 /**

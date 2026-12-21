@@ -1,6 +1,6 @@
 # Working together on a game
 
-Several people, and each person's agents (MCP clients, ACP agents in the Workbench), can build one game at once
+Several people, and each person's agents (MCP clients, and the agents in the Workbench), can build one game at once
 without overwriting each other. The development side is GitHub's, cut down to what a game on HearthCade needs: a
 branch each, change requests that are reviewed, a protected main, and merges that combine everyone's work and
 report conflicts the way git does.
@@ -151,11 +151,10 @@ plus payee and masked account at edit. Audit rows for payout routes are sensitiv
 
 Agents and the workbench (stage 6; workbench updated 2026-12-17): every MCP tool is checked per project and per area (`TOOL_NEEDS` in
 `src/mcp/scope.ts`); `buyer_messages` takes `project` so a member lists one game's conversations (buyers read; draft
-needs buyers edit, saved for the owner's case). The workbench (`workbenchProjects` in `src/acp-control.ts`, checked in `src/acp.ts`)
-is open to every active account for all of its own projects and the projects it is invited to, with no creator license
-required; a creator license ending does not stop workbench sessions (`revokeLicensedAccess` is a no-op). Removing a
-member from a project still revokes bridges scoped to that project and closes its runs (`revokeAcpMemberProject`), and
-suspending or deleting an account still revokes all workbench access (`revokeAccountAccess`).
+needs buyers edit, saved for the owner's case). The workbench is a hosted bench
+(`src/norulo.ts`) open to every active account, with no creator license required. Its agents reach HearthCade only
+through the MCP server with a token issued for the account, so the per-project checks above apply to them as to any MCP
+client; suspending or deleting an account revokes the workbench's grants (`revokeWorkbenchGrants`).
 
 ## Workspaces and versions
 
