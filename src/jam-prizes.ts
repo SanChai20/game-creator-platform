@@ -2036,7 +2036,16 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
   const clearStmts = [
     env.DB.prepare(`DELETE FROM jam_results_snapshot WHERE jam_id = ?1 AND ${notFrozenSql.replace('?', '?1')}`).bind(jamId),
     env.DB.prepare(
-      `DELETE FROM jam_awards WHERE jam_id = ?1 AND status IN ('pending', 'awaiting_claim') AND created_at < ?2 AND ${notFrozenSql.replace('?', '?1')}`,
+      // Every award a failed attempt left that has given nothing yet goes, `checking` and `held` included (review #678b):
+      // rescoring can move a prize to another entry, and a leftover would then be paid next to the new award. Rows that
+      // gave something (a ledger credit, a payout, a promo, a perk) are never touched.
+      `DELETE FROM jam_awards WHERE jam_id = ?1 AND status IN ('pending', 'awaiting_claim', 'checking', 'held') AND created_at < ?2
+         AND fulfilled_at IS NULL AND ledger_event_key IS NULL AND hold_free_pence = 0
+         AND NOT EXISTS (SELECT 1 FROM payouts WHERE award_id = jam_awards.id)
+         AND NOT EXISTS (SELECT 1 FROM project_promos WHERE award_id = jam_awards.id)
+         AND NOT EXISTS (SELECT 1 FROM user_perks WHERE award_id = jam_awards.id)
+         AND NOT EXISTS (SELECT 1 FROM creator_ledger WHERE event_key = 'jam_prize:' || jam_awards.id)
+         AND ${notFrozenSql.replace('?', '?1')}`,
     ).bind(jamId, at),
   ];
 
@@ -3106,6 +3115,14 @@ export async function processCheckingCashAward(
   return { status: 'fulfilled', available_at: availableAt, ledger_event_key: eventKey };
 }
 
+/** Refuses a claim or switch while the award's event results are not frozen (review #678b). */
+async function refuseUnlessFrozen(env: Env, award: JamAwardRow): Promise<void> {
+  const j = await env.DB.prepare('SELECT results_status FROM jams WHERE id = ?').bind(award.jam_id).first<{ results_status: string }>();
+  if (j?.results_status !== 'frozen') {
+    throw new AppError(409, "This event's results are not final yet. You can claim your award once they are.", 'results_not_frozen');
+  }
+}
+
 /**
  * Project owner claims a `cash_gbp` award: transitions awaiting_claim -> checking -> fulfilled (if KYC/tax/country
  * already clear) or waits in `checking` for verification/fallback. NEVER requires a creator license.
@@ -3138,6 +3155,9 @@ export async function claimCashAward(
   }
   if (!opts.rulesAccepted) throw bad('Accept the Official Rules to claim your award.');
   if (!opts.age18Confirmed) throw bad('Confirm that you are at least 18 years old.');
+  // An award of results that are not frozen (left by a freeze that failed part way) cannot be claimed: the retry clears
+  // it and may give the prize to another entry (review #678b).
+  await refuseUnlessFrozen(env, award);
 
   if (award.status === 'awaiting_claim') {
     const prevEv = parseJson<Record<string, unknown>>(award.evidence_json, {});
@@ -3184,6 +3204,7 @@ export async function switchAwardToFallback(
   if (opts.mfaVerified !== true) throw forbidden('Confirm with two-step verification before switching this award.');
   if (!opts.rulesAccepted) throw bad('Accept the Official Rules to switch this award.');
   if (!opts.age18Confirmed) throw bad('Confirm that you are at least 18 years old.');
+  await refuseUnlessFrozen(env, award);
 
   const standing = await awardStanding(env, award);
   if (standing.revoke) {

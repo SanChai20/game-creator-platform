@@ -7672,6 +7672,7 @@
   "Accept the Official Rules to switch this award.": "この賞を切り替えるには公式ルールに同意してください。",
   "This award can no longer be claimed.": "この賞は受け取れなくなりました。",
   "This award cannot be switched while your account is under review.": "アカウントの審査中は、この賞を切り替えできません。",
+  "This event's results are not final yet. You can claim your award once they are.": "このイベントの結果はまだ確定していません。確定後に賞を受け取れます。",
   "Add your payout details first, so we know which country you live in.": "お住まいの国を確認するため、先に受取情報を追加してください。",
   "Its results are frozen and its awards stand. Revoke the awards before cancelling it.": "結果は確定済みで、賞は有効なままです。中止する前に賞を取り消してください。",
   "Unknown criterion for this event: {c}.": "このイベントにない評価基準です：{c}。",

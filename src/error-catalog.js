@@ -825,6 +825,7 @@ export const ERRORS = {
   "jam_prizes.fallback_rules_required": "Accept the Official Rules to switch this award.",
   "jam_prizes.award_no_longer_claimable": "This award can no longer be claimed.",
   "jam_prizes.fallback_under_review": "This award cannot be switched while your account is under review.",
+  "jam_prizes.results_not_final": "This event's results are not final yet. You can claim your award once they are.",
   "jam_prizes.fallback_needs_profile": "Add your payout details first, so we know which country you live in.",
   "jams.cancel_awards_stand": "Its results are frozen and its awards stand. Revoke the awards before cancelling it.",
   "admin.jam_unknown_criterion": "Unknown criterion for this event: {c}.",
