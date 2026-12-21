@@ -354,7 +354,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
   if (s.content_check) {
     const ai = (await aiBudget(env, 'content_review', p.owner_id)) ? (model: string, state: unknown, questions: Record<string, Question>, extra: Record<string, unknown>) => aiDecide(env, model as any, state, questions, 20000, extra, 'content_review', { precharged: true }) : null;
     const declared = await ensureVersionMeta(env, v).then((m) => m.meta.meta.content).catch(() => null);
-    content = await contentCheck({ listing, html: me.html, pageText: report.page?.text || '', texts: me.texts, report, shot: me.shot, frames: me.frames, content: declared, ai, threshold: s.content_ai_threshold / 100, reviewBelow: (s.content_ai_review_below ?? 80) / 100, matureAllowed: s.mature_allowed, aiRequired: contentAiConfigured(env, s) });
+    content = await contentCheck({ listing, html: me.html, pageText: report.page?.text || '', texts: me.texts, report, shot: me.shot, frames: me.frames, content: declared, ai, threshold: s.content_ai_threshold / 100, reviewBelow: (s.content_ai_review_below ?? 80) / 100, gameAsk: true, matureAllowed: s.mature_allowed, aiRequired: contentAiConfigured(env, s) });
     if (content.notes?.length) report.notes = [...(report.notes || []), ...content.notes];
     if (content.category === 'review') {
       // not a finding: the version waits for a person, like a version the verification found no game in (release gate
@@ -433,7 +433,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
     ...(moderatedOk ? { moderated_listing_hash: digest } : {}),
     ms: Date.now() - t0,
   };
-  report.content = content ? { ok: content.ok, ...(content.category === 'review' ? { review: 'needed', reason: content.reason } : {}), category: content.category, undeclared: !!content.undeclared, by: content.by, sexual: content.ai?.sexual || null, violence: content.ai?.violence || null, frames: content.ai?.frames || 0 } : null;
+  report.content = content ? { ok: content.ok, ...(content.category === 'review' ? { review: 'needed', reason: content.reason } : {}), ...(content.ai?.kind && typeof content.ai.kind.not_game === 'number' ? { not_game: Math.round(content.ai.kind.not_game * 1000) / 1000 } : {}), category: content.category, undeclared: !!content.undeclared, by: content.by, sexual: content.ai?.sexual || null, violence: content.ai?.violence || null, frames: content.ai?.frames || 0 } : null;
   if (report.checks.some((c: any) => !c.ok)) { report.ok = false; report.summary = `Not publishable: ${report.checks.filter((c: any) => !c.ok).map((c: any) => c.label.toLowerCase()).join('; ')}.`; }
 }
 

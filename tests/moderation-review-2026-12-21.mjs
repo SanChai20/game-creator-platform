@@ -53,7 +53,7 @@ async function world() {
       const what = isCopy ? 'copy' : input.images?.length > 1 ? 'content' : input.images?.length ? 'cover' : 'listing';
       calls.push({ model, what });
       if (behavior[what] === 'down') return { answers: {} };
-      return { answers: Object.fromEntries(Object.entries(input.questions).map(([id, q]) => { const vals = Object.keys(q.criteria || {}); const choice = id === 'verdict' ? behavior[what] : 'none'; return [id, { type: 'choice', choice, probabilities: Object.fromEntries(vals.map((x) => [x, +(x === choice)])), confidence: 1 }]; })) };
+      return { answers: Object.fromEntries(Object.entries(input.questions).map(([id, q]) => { const vals = Object.keys(q.criteria || {}); const choice = id === 'verdict' ? behavior[what] : id === 'kind' ? 'game' : 'none'; return [id, { type: 'choice', choice, probabilities: Object.fromEntries(vals.map((x) => [x, +(x === choice)])), confidence: 1 }]; })) };
     },
   };
   const env = { DB, FILES, AI, ASSETS: { fetch: async (req) => { const f = `${REPO}/web/public${new URL(req.url).pathname}`; return existsSync(f) ? new Response(readFileSync(f)) : new Response('', { status: 404 }); } }, PIPELINE: { idFromName: (id) => id, get: () => ({ async start(j) { jobs.push(j); } }) }, SESSION_SECRET: 'test-only', DEV_MAIL: '1', DEPLOY_DRIVER: 'shared', PUBLIC_ORIGIN: 'https://play.example.test', ADMIN_ORIGIN: 'https://admin.example.test', CREATOR_ORIGIN: 'https://creator.example.test' };
@@ -96,7 +96,7 @@ const codes = (g) => g.failures.map((f) => f.code);
 async function similarPair(a) {
   const id = a.seed(bundle('g-snake'));
   const r = await a.verify(id);
-  assert.ok(r.ok);
+  assert.ok(r.ok, JSON.stringify(r.checks.filter((c) => !c.ok)));
   const other = a.seed(bundle('g-memory'), { live: true, tagline: a.p(id).tagline });
   await a.index(other);
   return { id, other };
@@ -400,7 +400,7 @@ test('Unsure content (fine below 80%) waits for a person: publish asks, approval
     a.env.AI.run = async (model, input) => {
       const isContent = input.images?.length > 1 || (input.questions?.verdict?.criteria?.dangerous && !input.questions?.verdict?.criteria?.copy && input.questions?.sexual);
       if (!isContent) { const b = a.behavior.content; a.behavior.content = 'fine'; try { return await AI(model, input); } finally { a.behavior.content = b; } }
-      return { answers: Object.fromEntries(Object.entries(input.questions).map(([qid, q]) => { const vals = Object.keys(q.criteria || {}); const pr = qid === 'verdict' ? { fine: 0.4, scam: 0.3, deceptive: 0.3 } : Object.fromEntries(vals.map((x) => [x, +(x === 'none')])); for (const x of vals) pr[x] ??= 0; return [qid, { type: 'choice', choice: qid === 'verdict' ? 'fine' : 'none', probabilities: pr, confidence: 1 }]; })) };
+      return { answers: Object.fromEntries(Object.entries(input.questions).map(([qid, q]) => { const vals = Object.keys(q.criteria || {}); const pr = qid === 'verdict' ? { fine: 0.4, scam: 0.3, deceptive: 0.3 } : Object.fromEntries(vals.map((x) => [x, +(x === 'none' || x === 'game')])); for (const x of vals) pr[x] ??= 0; return [qid, { type: 'choice', choice: qid === 'verdict' ? 'fine' : qid === 'kind' ? 'game' : 'none', probabilities: pr, confidence: 1 }]; })) };
     };
     const r = await a.verify(id);
     assert.ok(r.ok, 'unsure content is not a failed check');
@@ -414,4 +414,14 @@ test('Unsure content (fine below 80%) waits for a person: publish asks, approval
     if (action === 'approve') { assert.equal(d.body.published, true); assert.deepEqual(a.jobs.map((j) => j.kind), ['publish']); assert.deepEqual(codes(await a.gate(id)), []); }
     else { assert.equal(a.jobs.length, 0); assert.deepEqual(codes(await a.gate(id)), ['review_denied']); }
   }
+});
+
+test('"Is it a game?": a page the rules call a game but the content review saw no game in waits for a person', () => {
+  const rep = (game, ng) => ({ report: JSON.stringify({ originality: { game }, content: ng == null ? {} : { not_game: ng } }) });
+  assert.equal(R.gameKindReview(rep('game', 0.2)), null);
+  assert.equal(R.gameKindReview(rep('game', null)), null, 'no AI answer: the rules decide');
+  assert.match(R.gameKindReview(rep('game', 0.9)), /saw no game/);
+  assert.match(R.gameKindReview(rep('unsure', 0.1)), /no game loop/);
+  assert.equal(R.reviewHold({ ...rep('game', 0.9), review: null, orig_review: null }), 'needed');
+  assert.equal(R.reviewHold({ ...rep('game', 0.9), review: 'approved', orig_review: null }), null);
 });

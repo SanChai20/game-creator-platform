@@ -299,9 +299,16 @@ export function contentReviewWhy(v: Pick<Version, 'report'>): string | null {
   return c && c.review === 'needed' ? String(c.reason || 'the content review was unsure') : null;
 }
 
+/** The content review's "is it a game?" answer from which a version the rules call a game still waits for a person
+ * (owner decision 2026-12-21: review, never refuse). */
+export const AI_NOT_GAME = 0.5;
 export function gameKindReview(v: Pick<Version, 'report'>): string | null {
-  const g = parseJson<{ originality?: { game?: string } }>(v.report, {}).originality?.game;
-  return g === 'not_game' ? 'nothing in it answers the player' : g === 'unsure' ? 'an interactive page with no game loop' : null;
+  const r = parseJson<{ originality?: { game?: string }; content?: { not_game?: number } }>(v.report, {});
+  const g = r.originality?.game, ng = r.content?.not_game;
+  if (g === 'not_game') return 'nothing in it answers the player';
+  if (g === 'unsure') return 'an interactive page with no game loop';
+  if (g && typeof ng === 'number' && ng >= AI_NOT_GAME) return `the content review saw no game being played in it (${Math.round(ng * 100)}% likely not a game)`;
+  return null;
 }
 
 const statusOfRule = (out: RuleOutcome[], id: string) => out.find((r) => r.id === id)?.status;

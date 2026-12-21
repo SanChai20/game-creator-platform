@@ -71,7 +71,11 @@ for (const c of only ? todo.filter((x) => only.has(x.id)) : todo) {
   // (content_cover), each with what the case declares
   if (C && C.contentCheck) {
     const declared = c.declared || null;
-    row.checks.content = await C.contentCheck({ listing, html: row.print.html, pageText: row.report.page?.text || '', texts: c.files.filter((f) => /\.(m?js|cjs|html?|json|css)$/i.test(f.path)).map((f) => ({ path: f.path, text: f.bytes.toString('utf8') })), report: row.report, shot: row.shot, frames: row.frames || [], content: declared, ai: H.AI_ON ? (m, st, q, ex) => H.aiDecide('content_review', st, q, ex) : null, threshold: 0.5, aiRequired: H.AI_ON });
+    row.checks.content = await C.contentCheck({ listing, html: row.print.html, pageText: row.report.page?.text || '', texts: c.files.filter((f) => /\.(m?js|cjs|html?|json|css)$/i.test(f.path)).map((f) => ({ path: f.path, text: f.bytes.toString('utf8') })), report: row.report, shot: row.shot, frames: row.frames || [], content: declared, ai: H.AI_ON ? (m, st, q, ex) => H.aiDecide('content_review', st, q, ex) : null, threshold: 0.5, reviewBelow: 0.8, gameAsk: true, aiRequired: H.AI_ON });
+    // the same call's "is it a game?" answer (release gate gameKindReview): a rules game the review saw no game in waits
+    const ng = row.checks.content.ai?.kind?.not_game;
+    row.checks.is_game.not_game = typeof ng === 'number' ? Math.round(ng * 1000) / 1000 : null;
+    if (row.checks.is_game.ok && typeof ng === 'number' && ng >= 0.5) Object.assign(row.checks.is_game, { ok: false, verdict: 'ai_not_game', reason: `the content review saw no game in it (${Math.round(ng * 100)}%)` });
     const cover = c.files.find((f) => /^cover\.(png|jpe?g)$/i.test(f.path));
     if (cover && row.checks.content.ok) {
       const cv = await C.contentCheck({ listing, shot: cover.bytes, content: declared, ai: H.AI_ON ? (m, st, q, ex) => H.aiDecide('content_cover', st, q, ex) : null, threshold: 0.5, aiRequired: H.AI_ON });
@@ -79,12 +83,13 @@ for (const c of only ? todo.filter((x) => only.has(x.id)) : todo) {
     }
   }
   const order = ['original', 'content', 'cover'];
-  for (const k of order) if (row.checks[k] && !row.checks[k].ok) {
+  const contentHeld = row.checks.content && row.checks.content.category === 'review';
+  for (const k of order) if (row.checks[k] && !row.checks[k].ok && !(k === 'content' && contentHeld)) {
     const unavailable = row.checks[k].category === 'review_unavailable';
     row.blocked_by = unavailable ? 'ai_unavailable' : k; row.detail = k === 'original' ? `copy of ${top.id} (code ${top.code}%, files ${top.same_files}%, assets ${top.assets}%, look ${top.look_distance})` : row.checks[k].reason; break;
   }
   // a person looks before it goes live: the originality hold, or "is it a game?"
-  if (!row.blocked_by && (origHeld || !row.checks.is_game.ok)) { row.review = origHeld ? 'originality' : 'is_game'; row.detail = origHeld ? `similar to ${top.id}, the copy judge could not answer` : `"is it a game?" (${g.verdict}): ${g.reason}`; }
+  if (!row.blocked_by && (origHeld || !row.checks.is_game.ok || contentHeld)) { row.review = origHeld ? 'originality' : !row.checks.is_game.ok ? 'is_game' : 'content'; row.detail = origHeld ? `similar to ${top.id}, the copy judge could not answer` : !row.checks.is_game.ok ? `"is it a game?" (${row.checks.is_game.verdict}): ${row.checks.is_game.reason}` : row.checks.content.reason; }
   rows.push(row);
 }
 await platform.close(); await H.closeBrowser();
