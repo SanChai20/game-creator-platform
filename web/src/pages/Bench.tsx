@@ -20,7 +20,7 @@ type Instance = {
   mount(el: HTMLElement): Promise<unknown>; updateContext?(c: Record<string, unknown>): void; destroy?(): void;
   on?(event: 'ready', fn: () => void): () => void; on?(event: 'error', fn: (e: BenchError) => void): () => void;
 };
-type Sdk = { loadBench(pk: string): Promise<{ create(o: { fetchClientSecret: () => Promise<string> }): Instance }> };
+type Sdk = { loadBench(pk: string): Promise<{ create(o: { fetchClientSecret: () => Promise<string>; readyTimeoutMs?: number }): Instance }> };
 declare global { interface Window { Norulo?: Sdk } }
 
 const loaded = new Map<string, Promise<void>>();
@@ -110,6 +110,7 @@ export function Bench() {
       const bench = await window.Norulo.loadBench(first.publishable_key);
       if (gone || !host.current) return;
       own = bench.create({
+        readyTimeoutMs: 45_000,   // slow connections get their time before it counts as failed
         fetchClientSecret: async () => {
           if (spare) { const s = spare; spare = null; return s; }
           return (await api<Session>('/norulo/session', { method: 'POST', body: {} })).client_secret;
