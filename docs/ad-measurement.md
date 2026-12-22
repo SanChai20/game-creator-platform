@@ -2,11 +2,11 @@
 
 Tells Reddit which of its ad clicks led to a sign-up, a first play, a first published game or a purchase, so its
 campaigns can be judged and optimised. Code: `src/ads.ts`, `src/routes/api/ads.ts`, `web/src/ad-choice.tsx`,
-migration `0164_ad_measurement.sql`, tests `tests/ads.mjs`.
+migration `0164_ad_measurement.sql`, tests `tests/ads.mjs` and, in a real browser, `tests/ad-prompt-browser.mjs`.
 
-**State: built, off.** It turns on only when all three are true: the pixel ID is set, the token is set, and
-`AD_POLICY.published` in `src/ads.ts` is true. Until then no visitor is asked, no cookie is set, no table is written and
-no request leaves the Worker.
+**State: built, waiting for a Reddit Ads account.** It turns on when the pixel ID and the token are both set. The Cookie
+Policy and Privacy Policy have described it since 2026-12-22, so `AD_POLICY.published` in `src/ads.ts` is true. While any
+of the three is missing no visitor is asked, no cookie is set, no table is written and no request leaves the Worker.
 
 ## How it works
 
@@ -59,16 +59,17 @@ Refunds: we found no way to take a sent conversion back, so a refund is subtract
 3. **Token.** Events Manager, Conversions API, Generate Access Token (shown once). In Cloudflare: Workers & Pages,
    `game-creator-platform`, Settings, Variables and Secrets, add a **Secret** named `REDDIT_CONVERSIONS_TOKEN`. Never paste it into a
    chat, an issue or the repository.
-4. **Test.** Events Manager, Event Testing, copy the test ID; Admin, Settings, Ads, Send. This works before step 5.
-5. **Policies.** Once the owner approves [the draft](ad-measurement-policy-draft.md): put it in
-   `web/src/legal-text.ts` and the five translations, update `EFFECTIVE` in `Legal.tsx`, and set `AD_POLICY.published`
-   to true in the same change (`tests/ads.mjs` fails if only one is done). Look at the prompt in a phone-sized and a
-   desktop window, light and dark, before that change ships.
-6. **Ad links.** Reddit adds `rdt_cid` itself. Add `utm_source=reddit&utm_campaign=<name>`; the name is what the admin
+4. **Test.** Events Manager, Event Testing, copy the test ID; Admin, Settings, Ads, Send. Visitors from ads are asked as
+   soon as step 3 is done, so do this before any ad runs.
+5. **Ad links.** Reddit adds `rdt_cid` itself. Add `utm_source=reddit&utm_campaign=<name>`; the name is what the admin
    report groups by.
 
 `ads_min_age` (default 18) is the age a visitor must say they have reached. The site only knows that people are at least
 13, never a birth date. Reddit's terms bar data about anyone under 13, so the setting cannot go lower.
+The Privacy Policy names 18: change its section 7, in every language, together with the setting.
+
+To stop measuring, empty `reddit_pixel_id`. If the feature is removed, set `AD_POLICY.published` to false and take the text
+out of both policies in the same change (`tests/ads.mjs` fails if only one is done).
 
 **Not verified yet.** No event has been sent to a real pixel. The limits, event names and email form come from Reddit's
 help pages (read 2026-12-22). The request's exact v3 field names come from third-party integrations, because Reddit's API

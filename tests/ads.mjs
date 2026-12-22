@@ -80,10 +80,10 @@ const call = async (env, path, { method = 'GET', body, headers = {}, cookie, ori
 };
 const jar = (setCookie) => setCookie.split(';')[0];
 
-test('the published code ships with ad measurement off until the legal pages describe it', () => {
+test('ad measurement can be on only while the legal pages describe it', () => {
   const src = readFileSync(new URL('../src/ads.ts', import.meta.url), 'utf8');
   const cookies = readFileSync(new URL('../web/src/legal-text.ts', import.meta.url), 'utf8');
-  const on = /AD_POLICY = \{ published: true \}/.test(src), promise = /There are no advertising, analytics or tracking cookies/.test(cookies);
+  const on = /AD_POLICY = \{ published: true \}/.test(src), promise = !/h: 'Ad measurement \(optional\)'/.test(cookies);
   assert.notEqual(on, promise, 'AD_POLICY.published and the Cookie Policy text must change together');
 });
 

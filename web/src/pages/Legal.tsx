@@ -16,7 +16,7 @@ export { LEGAL_DOCS, legalTitle, type LegalDoc };
 /** The date each text takes effect. Change it whenever that text changes in a meaningful way. */
 const EFFECTIVE: Record<LegalDoc, string> = {
   terms: '2026-12-19', purchases: '2026-12-19', refunds: '2026-12-20', content: '2026-12-21', creators: '2026-12-21',
-  payouts: '2026-12-16', privacy: '2026-12-16', cookies: '2026-12-14', copyright: '2026-12-11',
+  payouts: '2026-12-16', privacy: '2026-12-22', cookies: '2026-12-22', copyright: '2026-12-11',
 };
 
 /** What an empty country list means (every country except sanctioned ones), in each legal text language. */
