@@ -846,8 +846,9 @@ function GameList() {
   const patch = (id: string, body: Record<string, unknown>, msg: string) => act(id, async () => { await api(`/admin/games/${id}`, { method: 'PATCH', body }); await reload(); }, msg);
   const [down, setDown] = useState<{ g: any; category: string; reason: string } | null>(null);
   const remove = (g: any) => setDown({ g, category: 'minor', reason: '' });
-  // the takedown followed a confirmed risk finding that was wrong: the finding is withdrawn, so the held earnings are
-  // released in full and no penalty is taken (src/risk-penalty.ts); the note goes in the creator's risk case record
+  // the takedown followed a confirmed risk finding that was wrong: the finding is withdrawn and the takedown undone, so
+  // refunds stop, the held earnings are released in full, its Game Jam prizes come back and no penalty is taken
+  // (src/takedown.ts withdrawWrongFinding); the note goes in the creator's risk case record
   const restoreWrong = (g: any) => {
     const reason = prompt(t('Why was the risk finding on "{title}" wrong? This goes in the case record.', '《{title}》的风控认定为什么有误？这会记入案件记录。', { title: g.title }), '');
     if (reason === null || reason.trim().length < 3) return;
@@ -878,7 +879,9 @@ function GameList() {
                   g.status === 'live' && (g.shelf === 'new' ? { label: t('Move to the main store', '移到主商店'), onClick: () => patch(g.id, { shelf: 'main' }, t('Moved to the main store.', '已移到主商店。')) } : { label: t('Move to the New shelf', '移回新品架'), onClick: () => patch(g.id, { shelf: 'new' }, t('Moved to the New shelf.', '已移回新品架。')) }),
                   g.status === 'live' && { label: t('Take offline', '下线'), onClick: () => patch(g.id, { action: 'offline' }, t('Game taken offline.', '游戏已下线。')) },
                   g.status === 'removed' ? { label: g.takedown_finding_ref ? t('Restore (the risk finding stands: penalty window applies)', '恢复（风控认定成立：适用罚金申诉期）') : t('Restore', '恢复'), onClick: () => patch(g.id, { action: 'restore' }, t('Game restored.', '游戏已恢复。')) } : { label: t('Take down', '下架处理'), danger: true, onClick: () => remove(g) },
-                  g.status === 'removed' && !!g.takedown_finding_ref && { label: t('Restore: the risk finding was wrong (no penalty)', '恢复：风控认定有误（不扣罚金）'), onClick: () => restoreWrong(g) },
+                  // taken offline by a direct takedown that was a mistake: undone, with nothing left of it
+                  g.status === 'offline' && !!g.takedown_category && !g.takedown_finding_ref && { label: t('Undo the takedown (it was a mistake)', '撤销下架处理（误操作）'), onClick: () => patch(g.id, { action: 'restore' }, t('Takedown undone. The creator can put the game back online.', '已撤销下架处理，创作者可以重新上线游戏。')) },
+                  g.status !== 'live' && !!g.takedown_category && !!g.takedown_finding_ref && { label: t('Restore: the risk finding was wrong (no penalty)', '恢复：风控认定有误（不扣罚金）'), onClick: () => restoreWrong(g) },
                 ]} /></td>
               </tr>
             ))}</tbody>

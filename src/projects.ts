@@ -958,7 +958,7 @@ export function versionEligible(v: Version, browserRequired: boolean): { ok: boo
   if (v.status === 'failed' && v.orig_review && failedChecks.length && failedChecks.every((c) => c.id === 'original' && c.label === 'Original work review')) {
     if (v.orig_review === 'approved') return { ok: true, reason: 'Passed verification; the platform reviewed it next to a similar game and approved it as original work.' };
     if (v.orig_review === 'denied') return { ok: false, review: 'denied', reason: `The platform reviewed version ${v.n} next to another creator's game and did not approve it as original work${v.orig_review_note ? `: ${v.orig_review_note}` : '.'}` };
-    return { ok: false, review: 'pending', reason: `Version ${v.n} is like another creator's game, and the automated originality judge could not finish, so a platform admin compares them before it can go live.` };
+    return { ok: false, review: 'pending', reason: `Version ${v.n} is like another creator's game, so a platform admin compares them before it can go live.` };
   }
   if (v.human_ok && v.status !== 'queued' && v.status !== 'deploying' && v.status !== 'verifying') {
     if (v.review === 'approved') return { ok: true, reason: 'Qualified by a clean preview session and approved by the platform.' };

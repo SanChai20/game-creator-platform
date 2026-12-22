@@ -148,7 +148,7 @@ export async function copyJudgeHold(env: Env, projectId: string, version: number
     kind: 'copy_judge_hold',
     subject: `Originality manual review hold: ${projectId} v${version}`,
     lines: [
-      `Project ${projectId} version ${version} was placed into manual review hold because copy_judge could not complete (${reason}).`,
+      `Project ${projectId} version ${version} waits for a manual originality review (${reason}).`,
       'Review it in Admin (/reviews) before publishing.',
     ],
     dedupeKey: `copy_judge_hold:${projectId}:${version}`,
