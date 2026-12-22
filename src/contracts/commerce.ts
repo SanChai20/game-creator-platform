@@ -42,7 +42,9 @@ export function usd(cents: number): string {
   return `${v < 0 ? '−' : ''}$${(Math.abs(v) / 100).toFixed(2)}`;
 }
 
-const ZERO_DECIMAL = new Set(['BIF', 'CLP', 'DJF', 'GNF', 'IDR', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']);
+// As Stripe counts them (docs.stripe.com/currencies), since every foreign amount here comes from Stripe: IDR has two decimals,
+// and UGX keeps two for backward compatibility although it has none of its own.
+const ZERO_DECIMAL = new Set(['BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']);
 const THREE_DECIMAL = new Set(['BHD', 'JOD', 'KWD', 'OMR', 'TND']);
 
 /** Number of decimal places (exponent) for a currency's minor units (0, 2, or 3). */

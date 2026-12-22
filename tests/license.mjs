@@ -651,3 +651,25 @@ test('rankings spotlight rotation: 10 active main-shelf spotlight winners rotate
   assert.equal(await ensurePicks({ DB: db }, T), 6);
 });
 
+test('the declaration before a license: an individual, a country and true answers; where selling is not open it needs an acknowledgement', async () => {
+  const D = await import('../src/license-declaration.ts');
+  const open = { seller_countries: 'GB,US' }, ok = { individual: true, country: 'gb', truthful: true };
+  assert.deepEqual(D.checkDeclaration(open, ok), { country: 'GB', selling_supported: true, unsupported_ack: false });
+  assert.deepEqual(D.checkDeclaration(open, { ...ok, unsupported_ack: true }), { country: 'GB', selling_supported: true, unsupported_ack: false }, 'kept only where it was needed');
+  const code = (raw) => { try { D.checkDeclaration(open, raw); return null; } catch (e) { return e.code; } };
+  assert.equal(code(undefined), 'individual_required');
+  assert.equal(code({ ...ok, individual: false }), 'individual_required');
+  assert.equal(code({ ...ok, country: '' }), 'declaration_country');
+  assert.equal(code({ ...ok, country: 'GBR' }), 'declaration_country');
+  assert.equal(code({ ...ok, truthful: false }), 'declaration_truthful');
+  assert.equal(code({ ...ok, country: 'FR' }), 'declaration_unsupported_ack', 'France is not in the admin\'s list here');
+  // a country with no selling account at all, and a sanctioned one: the license can be bought, but never as "can sell"
+  for (const country of ['FR', 'CN', 'IR']) assert.deepEqual(D.checkDeclaration(open, { ...ok, country, unsupported_ack: true }), { country, selling_supported: false, unsupported_ack: true });
+  for (const country of ['CN', 'IR']) assert.equal(D.checkDeclaration({ seller_countries: 'GB,CN,IR' }, { ...ok, country, unsupported_ack: true }).selling_supported, false, 'the admin list cannot open what is not possible');
+  const e = env(), id = await D.recordDeclaration(e, 'u1', 'term', D.checkDeclaration(open, { ...ok, country: 'FR', unsupported_ack: true }));
+  const r = e.DB.sql.prepare('SELECT * FROM license_declarations WHERE id = ?').get(id);
+  assert.deepEqual([r.user_id, r.plan, r.country, r.selling_supported, r.unsupported_ack, r.version], ['u1', 'term', 'FR', 0, 1, D.DECLARATION_VERSION]);
+  const src = readFileSync(new URL('../src/routes/api/purchases.ts', import.meta.url), 'utf8');
+  assert.match(src, /recordDeclaration\(c\.env, u\.id, b\.plan, checkDeclaration\(s, b\.declaration\)\)/);
+  assert.match(src, /declaration_id: declaration/, 'its id travels with the checkout');
+});
