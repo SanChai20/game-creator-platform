@@ -1,98 +1,205 @@
-# Stripe: the platform sells every game (payments v7.3, GBP)
+# Stripe: Connect with direct charges, in US dollars
 
-HearthCade (Horylo LLC) is the **seller of record** for every sale: creator licenses, paid games, gifts and build
-skills are all plain Checkout payments on the platform's own Stripe account. There is **no Stripe Connect**: no
-connected accounts, no `Stripe-Account` header, no application fees, no transfers, and creators need no Stripe account.
-Horylo LLC owes each creator a **revenue share** in GBP pence (`creator_ledger`, `finance_journal`) and pays it from its
-own Wise GBP balance through the Wise API (`src/payouts.ts`, `docs/payments-gbp.md`). Stripe is used only to take
-payments and to refund them.
+How this branch uses Stripe, and how to set Stripe up for it. The plan itself, the money rules and what was removed are in
+[connect-usd.md](connect-usd.md).
+
+HearthCade (Horylo LLC) is a Stripe Connect platform. Each creator who sells has a **selling account**: a connected account
+in their own name. Games, gifts and build skills are **direct charges**
+([docs](https://docs.stripe.com/connect/direct-charges)) on that account, with the commission as the **application fee**.
+Creator licenses are the platform's own sale, on the platform account. There are no transfers and no platform payouts to
+creators.
+
+Every request names the API version `2026-11-18.endive` (`src/stripe.ts`), and the webhook endpoints are created with the
+same one. Upgrade both together.
+
+## The selling account
+
+Created with **Accounts v2** by `POST /api/billing/seller-account` (`src/sellers.ts`):
+
+| Field | Value | Why |
+| --- | --- | --- |
+| `dashboard` | `express` | the creator signs in to Stripe's Express Dashboard for balance, payouts, disputes and tax forms |
+| `defaults.responsibilities.fees_collector` | `stripe` | Stripe takes its fees from the creator's account |
+| `defaults.responsibilities.losses_collector` | `stripe` | Stripe, not the platform, covers a negative balance |
+| `identity.country`, `entity_type` | the chosen country, `individual` | creators are individuals only |
+| `configuration.merchant` | `card_payments` requested, `mcc` 5816 (Digital Goods: Games) | lets the account take card payments |
+| `metadata.user_id` | the creator's id | to find the owner from Stripe |
+
+- The responsibilities are fixed when the account is created, and work with direct charges only
+  ([docs](https://docs.stripe.com/connect/accounts-v2/connected-account-configuration)).
+- **Onboarding** is Stripe's own page: an `account_onboarding` Account Link that asks for everything eventually due and
+  comes back to `/console/earnings?seller=done`. Stripe's Managed Risk needs hosted onboarding.
+- **The dashboard** opens with an `account_dashboard` Account Link: single use, valid for 5 minutes, made on each click.
+- **Ready to sell** means `configuration.merchant.capabilities.card_payments.status` is `active` and the account is not
+  closed (`sellerStatus`). It is kept on the user, and read again when the creator comes back from Stripe, opens Sales, or
+  Stripe says the account changed.
+- An account that never sold anything can be dropped to start again with another country. One that has sales can only be
+  replaced once Stripe says it is closed.
 
 ## A sale
 
-`POST /api/games/:slug/buy`, `…/gift` and the skill buy route create a Checkout Session on the platform account with
-`currency=gbp`, Adaptive Pricing on and Alipay excluded. Each order (`orders`) is written first, with the commission
-locked on it (15% standard, 8% Open Implementation, in basis points), and one open session per order is reused instead
-of opening a second one. Any active creator not barred by confirmed sanctions or a serious risk finding can set a price
-and sell immediately without a payout profile or tax form; earnings accumulate in `creator_ledger` and become withdrawable
-once payout setup, tax form, identity verification and payout-account linking are complete.
+`src/services/orders.ts` `checkout` writes the order first, then creates the Checkout Session with the `Stripe-Account`
+header:
 
-The EU/UK waiver of the 14-day right to cancel is a checkbox on the site (`web/src/buy-consent.tsx`); the request must
-carry `consent: true` and the time is written to the session's metadata and to `checkout_sessions.consent_at`.
+- `payment_intent_data.application_fee_amount` is the commission fixed on the order. It is left out when it is zero.
+- `currency` is `usd`, with Adaptive Pricing on, so a buyer abroad can pay in their own currency.
+- `payment_method_types` is never sent: the Dashboard decides the methods. Alipay is excluded.
+- One open session per order is reused instead of opening a second one.
 
-The sale is recorded by whichever comes first, the buyer coming back (`POST /api/billing/confirm`) or the webhook
-(`src/earnings.ts` `recordPurchase`): the commission is taken on the discounted, pre-tax base (rounded half up), the
-creator's share is credited to `creator_ledger` (held `earnings_hold_days`, 14), and a balanced `sale` entry is written
-to `finance_journal`. Stripe's processing fee is read later from the balance transaction and booked as the platform's
-expense (`fillProcessingFees`); it never changes the creator's share. A sale settled in anything but GBP is held for an
-admin (`settlement_issue`).
+The sale is recorded by whichever comes first, the buyer coming back (`POST /api/billing/confirm`) or the webhook. Stripe
+takes its processing fee from the creator's account, so HearthCade does not know or show it; the creator sees it in their
+dashboard.
 
-## Refunds and disputes
+The EU and UK waiver of the 14-day right to cancel is a checkbox on the site (`web/src/buy-consent.tsx`). The request must
+carry `consent: true`, and the time is written to the session's metadata and to `checkout_sessions.consent_at`.
 
-Refund rules for buyers are unchanged (`refund_window_hours`, `refund_max_play_minutes`, `refund_limit_*`). Every Stripe
-refund is recorded in `stripe_refunds` with its state, moving only forward: requested (`pending`, `requires_action`),
-then `succeeded`, or `failed` / `canceled`. Only what has **succeeded** changes the sale:
+## Refunds
 
-- a partial amount takes back the same proportion of both shares (cumulative and deterministic) and the buyer keeps the
-  game;
-- the whole amount ends access and reverses what is left of both shares;
-- a refund that fails, even after it had succeeded, gives the sale back (access, earnings, books) once, sends the refund
-  request back to an admin (`refund_failed`) and emails the admins; Admin, Money lists it until resolved.
+Every Stripe refund is kept in `stripe_refunds` with its state, moving only forward: requested (`pending`,
+`requires_action`), then `succeeded`, or `failed` / `canceled`. Only what has **succeeded** changes the sale.
 
-`charge.refunded` is not trusted for the amount (it counts refunds that have not succeeded): the webhook reads the
-payment's refunds from Stripe (`GET /v1/refunds?payment_intent=…`) and settles from them.
+- HearthCade refunds on the creator's account with `refund_application_fee: true`: the buyer gets the full amount, it comes
+  from the creator's balance, and the commission goes back in proportion.
+- When the creator's balance is too low, Stripe keeps a card refund `pending` until it can take the money, and fails it
+  after 45 days ([docs](https://docs.stripe.com/refunds)). The buyer keeps the game meanwhile.
+- A refund that fails, even after it had succeeded, gives the sale back once, sends the buyer's request back to an admin
+  and emails the admins. Admin, Money, Selling accounts lists it until someone marks it resolved.
+- A refund the creator makes in their own dashboard leaves the commission with the platform. HearthCade hears of it by
+  webhook and returns the matching part with an application fee refund (`src/platform-fees.ts`).
+- `charge.refunded` is not trusted for the amount, because it counts refunds that have not succeeded: the payment's refunds
+  are read back from Stripe.
 
-A chargeback is answered by the platform from its own Stripe Dashboard. Each dispute is keyed by its Stripe id, and
-every dispute event is handled from the dispute as Stripe has it now (`GET /v1/disputes/{id}`; events are not ordered),
-after the payment's refunds are synced (`src/earnings.ts` `applyDispute`). Open (an inquiry, a chargeback or an appeal):
-both shares are held and the buyer keeps access. `won` or `warning_closed`: the shares come back once, less anything
-refunded while it was open. `lost`: the sale ends and access ends. A late win after a loss makes the sale count again.
-`prevented` follows the money: funds still withdrawn for it end the sale, otherwise it is released; an admin is told. A
-full refund that succeeds while an inquiry is open (an inquiry stays refundable) ends the sale once, and a later close
-gives nothing back. A second dispute while one is open, and a partial dispute, are sent to an admin. A sale won and
-disputed again is taken back again. The dispute fee is the platform's. A duplicate payment is refunded at once and
-credits nothing.
+## Disputes
 
-Every event is stored in `stripe_events` before it is worked on and answered at once; one that fails is retried by the
-10-minute job, read back with `GET /v1/events/{id}`, and a duplicate delivery of a processed event does nothing.
+A dispute is debited from the creator's account together with Stripe's dispute fee, and only the creator can answer it
+([docs](https://docs.stripe.com/connect/disputes)). Every dispute event is handled from the dispute as Stripe has it now,
+because events do not arrive in order:
+
+- **open** (an inquiry, a chargeback or an appeal): the sale is marked, the creator is mailed the facts, and the buyer keeps
+  the game;
+- **won** or an inquiry closed: the mark comes off;
+- **lost**: the sale ends, the buyer loses the game, and HearthCade returns its commission on the lost part, once per
+  dispute.
+
+Stripe refuses a refund on a payment with an open chargeback, and after a lost one, so HearthCade does not try. A dispute
+or an early fraud warning on a creator license is the platform's own, and the admins are mailed.
+
+By default Stripe applies the creator's own Radar settings to a direct charge, not the platform's
+([docs](https://docs.stripe.com/connect/radar)); the set-up below changes that. HearthCade also reads Radar's rating of each
+sale for its own risk model ([risk-model.md](risk-model.md)).
+
+## Events
+
+Every event is stored in `stripe_events` before it is worked on, and answered at once. One that fails is retried by the
+10-minute job, read back from the account it came from. A second delivery of a processed event does nothing.
+
+An event is acted on only when the right endpoint signed it (`src/routes/api/webhooks.ts`):
+
+- one that names a connected account must come from the connected-accounts endpoint, name an account a creator of ours has,
+  and be about an order of ours;
+- one that names no account must come from the platform endpoint;
+- an account change must come from the thin destination, and the account is read back from Stripe;
+- one from the other mode than the key is ignored.
 
 ## Set up
 
-### 1. Restricted key (`rk_…`)
+Do all of it in a sandbox first, then again in live mode.
 
-| Permission | Access | Why |
-| --- | --- | --- |
-| Checkout Sessions | Write | Every sale and license; reading an open session back to reuse it |
-| Refunds | Write | Self-service, creator and admin refunds, duplicates; reading a payment's refunds |
-| Charges | Read | Reading a sale back for refunds and disputes |
-| PaymentIntents | Read | Stripe's processing fee on each sale |
-| Balance Transactions | Read | The same (the expanded `balance_transaction`) |
-| Disputes | Read | Reading a dispute back when one of its events arrives |
-| Events, Webhook Endpoints | Read | Retrying a stored event that failed (`GET /v1/events/{id}`); the admin health check |
+### 1. Connect
 
-Everything else, Connect included, is None.
+- **Platform profile** (Settings, Connect): a marketplace where the **sellers are the merchants of record**.
+- **Countries** (Settings, Connect, Onboarding options, Countries): every country in `src/seller-countries.js`.
+- **Public details** (Settings, Connect, Onboarding options): collect the statement descriptor, support email and support
+  phone from creators, so buyers see whom they paid.
+- **Branding** (Settings, Connect): the name, icon and colour shown on the onboarding page and in the Express Dashboard.
+- **Adaptive Pricing** (Settings, Connect, Adaptive Pricing): on for connected accounts.
+- **Payment methods** (Settings, Connect, Payment methods): what creators' checkouts offer.
+- **Radar** (Settings, Radar, Platform controls for direct charges): let the platform manage fraud prevention, so its rules
+  cover creators' sales too ([docs](https://docs.stripe.com/radar/risk-settings#apply-radar-rules-to-direct-charges)).
+- Creators' payout schedule: Stripe's default.
 
-### 2. Webhook: one endpoint, to `https://hearthcade.com/api/stripe/webhook`, API version `2026-11-18.endive`
+### 2. Restricted key (`rk_…`)
 
-| Listens to | Events | Secret |
-| --- | --- | --- |
-| Your account (snapshot) | `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`, `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`, `refund.created`, `refund.updated`, `refund.failed`, `payment_intent.payment_failed`, `radar.early_fraud_warning.created`, `payout.paid`, `payout.failed` | `STRIPE_WEBHOOK_SECRET` |
+Create it with custom permissions. Each permission has two columns: the platform's own account, and connected accounts. Set
+both as below; everything else is None.
 
-Events that name a connected account are ignored, and so is an event from the other mode than the key. The old
-connected-accounts and Accounts v2 endpoints are no longer used and can be deleted in the Stripe Dashboard.
+| Permission | Own account | Connected accounts | Why |
+| --- | --- | --- | --- |
+| Checkout Sessions | Write | Write | licenses; creators' sales; reading an open session back |
+| Refunds | Write | Write | refunds; reading a payment's refunds |
+| PaymentIntents, Charges | Read | Read | the card, Radar's rating, 3-D Secure and the application fee of a sale |
+| Disputes | Read | Read | reading a dispute back when one of its events arrives |
+| Events | Read | Read | retrying a stored event |
+| Application Fees | Write | None | giving the commission back |
+| Accounts v2, Account Links | Write | None | creating selling accounts, onboarding and dashboard links |
+| Webhook Endpoints | Read | None | the admin health check only |
 
-### 3. Worker secrets (`npx wrangler secret put NAME`)
+Stripe marks creating accounts and acting on them as *elevated risk*. Use this key for this Worker only.
 
-`STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`. The admin health panel shows whether each one is set and what the key can
-read.
+### 3. Three webhook endpoints
 
-### 4. Test in the sandbox
+All go to `https://hearthcade.com/api/stripe/webhook`, with API version `2026-11-18.endive`.
 
-Add payout details, price a game, buy it with `4242 4242 4242 4242`, refund it, and buy again with
-`4000 0000 0000 0259` for a dispute. Each sale shows in Sales with its split and in the creator's earnings history.
+| Endpoint | Listens to | Payload | Secret |
+| --- | --- | --- | --- |
+| Platform | Your account | snapshot | `STRIPE_WEBHOOK_SECRET` |
+| Creators' sales | Connected accounts | snapshot | `STRIPE_CONNECT_WEBHOOK_SECRET` |
+| Selling accounts | Your account | **thin** | `STRIPE_ACCOUNTS_WEBHOOK_SECRET` |
 
-The scripted sandbox suites, their last results, what the sandbox showed and the open items are in
-[stripe-sandbox-test-results.md](stripe-sandbox-test-results.md) (`bash paytest/run.sh stripe`).
+**Platform** and **Creators' sales** take the same events:
+
+```
+checkout.session.completed
+checkout.session.async_payment_succeeded
+checkout.session.async_payment_failed
+checkout.session.expired
+charge.refunded
+refund.created
+refund.updated
+refund.failed
+charge.dispute.created
+charge.dispute.updated
+charge.dispute.closed
+charge.dispute.funds_withdrawn
+charge.dispute.funds_reinstated
+radar.early_fraud_warning.created
+payment_intent.payment_failed
+```
+
+**Selling accounts** takes these:
+
+```
+v2.core.account[configuration.merchant].capability_status_updated
+v2.core.account[requirements].updated
+v2.core.account.closed
+```
+
+### 4. Worker secrets
+
+`npx wrangler secret put NAME` for `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_CONNECT_WEBHOOK_SECRET` and
+`STRIPE_ACCOUNTS_WEBHOOK_SECRET`. The admin health panel shows whether each one is set, what the key can read, and which
+endpoints Stripe has.
+
+### 5. The platform's own bank account
+
+The commission and the license sales land in the platform's Stripe balance in US dollars. If the platform account has no
+bank account for dollars, Stripe converts them on payout and charges for it.
+
+## Test in the sandbox
+
+- Open a selling account with Stripe's test data (US: SSN `000-00-0000`, bank routing `110000000`, account
+  `000123456789`), set a price, buy it, refund it.
+- From code or a script, use Stripe's test payment methods (`pm_card_visa`, `pm_card_createDispute`,
+  `pm_card_radarEarlyFraudWarning`…). **Never send a raw card number to the API**, not even a test one: Stripe emails the
+  account owner.
+- A local currency at checkout: give the buyer's email the suffix `+location_FR`.
+
+What was tested on this branch, and what the sandbox showed, is in
+[stripe-sandbox-test-results.md](stripe-sandbox-test-results.md).
 
 ## Before going live
 
-See the go-live list in `docs/payments-gbp.md`. Stripe's own checklist: https://docs.stripe.com/get-started/checklist/go-live
+- The steps in [connect-usd.md](connect-usd.md), "Switching to this plan".
+- The set-up above once more in live mode, with live secrets.
+- Admin, Overview, Sandbox data: clears orders, licenses and selling accounts made with the sandbox key.
+- Stripe's own list: https://docs.stripe.com/get-started/checklist/go-live

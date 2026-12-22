@@ -3,22 +3,30 @@
 These are the owner's standing requirements. They apply to every agent working in this repo, alongside
 [CLAUDE.md](CLAUDE.md) (web-only codebase, no accent bars, shared surfaces and pills).
 
-## Payments (Stripe, Wise)
+> **This is the Connect + USD branch** (`feature/stripe-connect-usd`, owner's request of 2026-12-22). `main` stays on the
+> GBP + Wise plan: never merge this branch to `main`, deploy it, or run its migrations on a shared database unless the
+> owner asks for exactly that. The rules below are the ones of this plan ([docs/connect-usd.md](docs/connect-usd.md));
+> `main`'s own AGENTS.md has the other plan's.
 
-- **Official docs, never guesses.** Base every Stripe and Wise behaviour on official documentation: use the Stripe
-  MCP and the Wise Platform Docs MCP first, the cloud browser second. If the docs don't say, find out; don't assume.
-- **Rate limits.** Check each API's official rate limits and design around them: back off on 429 and honour
+## Payments (Stripe Connect)
+
+- **Official docs, never guesses.** Base every Stripe behaviour on official documentation: use the Stripe MCP first, the
+  cloud browser second. If the docs don't say, find out; don't assume.
+- **Rate limits.** Check the API's official rate limits and design around them: back off on 429 and honour
   `Retry-After`.
-- **GBP only.** GBP is the only business currency. Store and compute money as integer pence. No Stripe Connect.
-- **Sandbox tests.** Before and after changing payments or payouts, read
-  [docs/wise-sandbox-test-results.md](docs/wise-sandbox-test-results.md) and
-  [docs/stripe-sandbox-test-results.md](docs/stripe-sandbox-test-results.md) and rerun the suites (`bash paytest/run.sh`,
-  see [paytest/README.md](paytest/README.md)). Record what a run finds in the matching document.
+- **USD only.** USD is the only business currency. Store and compute money as integer cents.
+- **Creators sell on their own Stripe account** (direct charges, the commission as the application fee). The platform never
+  holds, pays out or reports creators' money, and keeps no bank details, identity documents or tax forms of theirs. Don't
+  add a balance, a ledger or a payout here.
+- **Sandbox tests.** Before and after changing payments, read
+  [docs/stripe-sandbox-test-results.md](docs/stripe-sandbox-test-results.md) and rerun the suites
+  (see [paytest/README.md](paytest/README.md)). Record what a run finds in that document.
 
 ## Risk controls
 
-- Target anomalies only. Never add blanket limits that block or slow normal sales, payouts or refunds.
-- When something is flagged, hold only the flagged items; everything else keeps flowing.
+- Target anomalies only. Never add blanket limits that block or slow normal sales or refunds.
+- When something is flagged, only a person acts on the flagged sales; everything else keeps flowing. The model may stop a
+  creator's **new** sales at its highest level, and nothing else ([docs/risk-model.md](docs/risk-model.md)).
 
 ## Violation categories (owner decisions, 2026-12-13)
 
@@ -38,24 +46,15 @@ A violation is the creator breaking the platform's rules, so the creator bears i
 | `offplatform_money` | buyer harm | Clef verdict `money`; the off-platform payment finding |
 | `minor` | minor | metadata, cover or declaration gaps that did not harm buyers |
 
-- Serious: the game is removed. Buyer harm: taken offline; only a fixed, newer version may go live. Both hold the game's
-  earnings not yet withdrawn (exactly the unwithdrawn part of each sale) and refund buyers of the last 60 days, from the
-  held earnings first, then the creator's other and future earnings (a shortfall is an offset). The payment fee Stripe
-  keeps on each refund is the platform's: it is never charged to the creator (sanchai, 2026-12-14; v7.5).
+- Serious: the game is removed. Buyer harm: taken offline; only a fixed, newer version may go live. Both refund buyers of
+  the last 60 days from the creator's selling account, and the platform gives its commission back. The payment fee Stripe
+  keeps on a refund stays with the creator's account, because Stripe charges it there.
 - Minor: taken offline until a fixed version is published; no refund; buyers keep playing.
 - A buyer who broke the rules (a suspended account) is not refunded; a disputed payment is decided by its dispute.
-- Risk penalty (sanchai, 2026-12-21): earnings held by a takedown after a confirmed risk finding are released to the
-  creator at once less the penalty part, floor(share × rate / 100). The rate is the admin setting `risk_penalty_percent`
-  (default 20, 0–20: the agreement says "up to 20%"), fixed per takedown when it is decided; 0 holds nothing. The part
-  stays held, not booked, for a 30-day appeal window (`risk_penalty_holds`, `src/risk-penalty.ts`); the creator can appeal
-  the finding from the console. No appeal by day 30, or an upheld appeal: booked once by the money-lane job (`risk_penalty`
-  ledger line + journal). An open appeal keeps it waiting past day 30. An overturned appeal, an admin `withdraw_finding`,
-  or restoring the game as "the risk finding was wrong": no penalty, the part is paid (a booked one is given back with a
-  `risk_penalty_reversed` line), and the finding no longer sets a level or counts as a prior finding. The takedown it
-  caused is undone too (`undoTakedown`): refunds stop, its Game Jam prizes come back, and the creator can put the game
-  online again. A wrong finding never costs the creator anything. A booked penalty follows what is left of the sale after
-  later refunds and disputes (`penaltyAdjustStmts`). Never on cleared anomaly holds, direct admin takedowns, or refunded/disputed amounts
-  (Creator Distribution Agreement §7).
+- No risk penalty on this plan: there are no earnings here to keep it from. A wrong finding never costs the creator
+  anything: an admin `withdraw_finding`, or restoring the game as "the risk finding was wrong", takes the finding off the
+  record (it no longer sets a level or counts as a prior finding) and undoes the takedown it caused (`undoTakedown`):
+  refunds stop, its Game Jam prizes come back, and the creator can put the game online again.
 - A creator taking a game offline themselves only stops sales: buyers keep playing it.
 - Sexualised minors is always `illegal`.
 
@@ -69,20 +68,15 @@ both check it, and the creator assistant reads the guide.
   only / edit per area (dev, store, buyers, data, pricing, finance) plus the merge and publish switches. Invite presets
   (Developer, Operations, Support, Data only) only pre-fill the grid; never store them as roles.
 - Individual-only platform (owner decision, 2026-12-16): the entire platform—including accounts, creator licenses, free
-  games, paid games, monetisation, payouts and tax reporting (W-9 / W-8BEN only; no W-8BEN-E)—is strictly for
-  individual natural-person users using personal payout accounts (business, corporate and third-party accounts are not
-  accepted). Companies, enterprises, businesses and other organisations are not supported at all. Individual creators
-  may still collaborate together on a project as invited team members, with the individual project owner remaining the
-  sole payee.
-- Members are never the payee: the platform pays only the individual project owner to a personal payout account in their
-  own legal name.
-- A member's change to the payout account or tax details takes effect only after the owner confirms it.
-  (`src/payout-delegation.ts`: prepared with two-step sign-in, confirmed by the owner with two-step verification; bank
-  details only ever go to the payout partner.)
-- Balances are split per project: the owner sees a total, each project has its own ledger, and a project's finance
-  member sees only that project's figures, never other projects or the total.
-  Project figures are read from `creator_ledger` (`src/project-ledger.ts`), never booked separately. Only the owner
-  requests withdrawals.
+  games, paid games, monetisation and selling accounts—is strictly for individual natural-person users (selling accounts
+  are opened as `individual`, in the creator's own legal name). Companies, enterprises, businesses and other organisations
+  are not supported at all. Individual creators may still collaborate together on a project as invited team members, with
+  the individual project owner remaining the sole seller.
+- Members are never paid by the platform: players pay into the project owner's own selling account.
+- The selling account is the owner's alone. No member, admin of the project or agent can open it, change it or see its
+  balance; every link into it needs two-step verification (`requireMfa`).
+- Figures are split per project: the owner sees a total, and a project's finance member sees only that project's sales,
+  commission and refunds, never other projects or the total.
 - Direct refunds only by the owner, admins, and members with both buyers edit and finance edit; others only request.
 - Creating and publishing free games and using the Workbench are open to every active account without a creator license
   (superseded 2026-12-17; see below). Members need no license; inviting new members requires the project owner's valid
@@ -90,7 +84,7 @@ both check it, and the creator assistant reads the guide.
   license-only.
 - Invitees must already have an account; invitation is by email, and a joined project stays in the member's project
   list. Projects are never transferred.
-- No MCP tool moves money or touches payout or tax details.
+- No MCP tool moves money or touches the selling account.
 
 ## Creator license, free games and Game Jams (owner decisions, 2026-12-17)
 
@@ -105,26 +99,25 @@ both check it, and the creator assistant reads the guide.
 - **Included in a Creator License (one-time payment, term or lifetime):** setting a price (`price_cents > 0`),
   publishing/updating/rolling back/restoring paid games (`releaseGate` enforces `license` only when `price_cents > 0`),
   paid promotions (limited-time sales, free trials, coupons/keys, bundles), selling paid build skills
-  (`skill_price_cents > 0`), Creator AI Assistant on the Creator site, earnings and payouts (dashboard, payout profile,
-  identity verification, tax form, bank linking, withdrawals), inviting new team members, and hosting Game Jams and
-  festivals (admin or active creator license).
-- **Lapsed term license:** live games stay live, free games and the Workbench keep working, and if the creator already
-  has earned balance or payout history (`creator_ledger` / `payouts`), they keep access to view earnings and withdraw
-  what they already earned (`hasEarningsAccess` in `src/license.ts`). New paid pricing, paid game publishing/updates,
-  paid build skills, promotions, Creator AI Assistant, new team invites, and hosting jams pause until renewed.
+  (`skill_price_cents > 0`), Creator AI Assistant on the Creator site, opening a selling account, inviting new team
+  members, and hosting Game Jams and festivals (admin or active creator license).
+- **Lapsed term license:** live games stay live and keep selling, free games and the Workbench keep working, and the creator
+  keeps the Sales page and their selling account with everything in it (`hasEarningsAccess` in `src/license.ts`). New paid
+  pricing, paid game publishing/updates, paid build skills, promotions, Creator AI Assistant, new team invites, and hosting
+  jams pause until renewed.
 
 ## Money-moving flows
 
-Covers payout funding, refunds, webhooks, the ledger, balances and cron jobs.
+Covers refunds, commission returns, prize payments, webhooks and cron jobs.
 
 - Prefer serial queues. Allow concurrency only with proven mutual exclusion, idempotency, guarded state transitions,
   and tests that prove them.
-- The ledger dedupes by event ID.
+- A webhook event is stored once and worked on once; every call that moves money carries an idempotency key.
 - A refund reverses earnings and access only after the refund has succeeded.
 
 ## Copy
 
-- Player- and creator-facing copy never names vendors (Stripe, Wise, etc.) and says only what the user needs to know.
+- Player- and creator-facing copy never names vendors (Stripe, etc.) and says only what the user needs to know.
 - The admin backend may name vendors.
 - Exception: the ad measurement question and the policies name the ad network (Reddit), because people must know who
   receives their data to agree to it ([docs/ad-measurement.md](docs/ad-measurement.md)).
@@ -135,5 +128,5 @@ Covers payout funding, refunds, webhooks, the ledger, balances and cron jobs.
 
 ## Shipping
 
-- Standing approval: when work is ready and its checks pass, merge PRs, deploy to production and publish game
-  versions without asking first. Report afterwards what went live.
+- The owner's standing approval to merge and deploy does **not** cover this branch (owner, 2026-12-22: `main` stays as it
+  is). Push to this branch only.

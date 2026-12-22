@@ -29,10 +29,10 @@ export const READS: Record<string, ReadGroup> = {
     sections: { library: '/api/me/library', owned_games: '/api/me/library/games', continue: '/api/me/continue', for_you: '/api/me/for-you', clips: '/api/me/clips' },
   },
   my_creator: {
-    description: "The signed-in person's creator side, as the Creator Console shows it: overview, their projects (games), earnings, earnings per game and per build skill, the earnings ledger, withdrawals, bundles, and buyer_messages (the inbox of what buyers wrote about purchases: filter pending = waiting for their answer, handled = answered and still open, closed; page and per_page; each has an id for my_buyer_message).",
+    description: "The signed-in person's creator side, as the Creator Console shows it: overview, their projects (games), sales (totals, and whether their selling account can take payments), sales per game and per build skill, sale_orders (each sale with the commission, what is left before the payment provider's card fee, refunds and disputes; page and per_page), bundles, and buyer_messages (the inbox of what buyers wrote about purchases: filter pending = waiting for their answer, handled = answered and still open, closed; page and per_page; each has an id for my_buyer_message).",
     sections: {
-      overview: '/api/console/overview', projects: '/api/console/projects', earnings: '/api/console/earnings', earnings_by_game: '/api/console/earnings/by-game',
-      earnings_by_skill: '/api/console/earnings/by-skill', earnings_ledger: '/api/console/earnings/ledger', withdrawals: '/api/console/earnings/withdrawals', bundles: '/api/console/bundles',
+      overview: '/api/console/overview', projects: '/api/console/projects', sales: '/api/console/earnings', sales_by_game: '/api/console/earnings/by-game',
+      sales_by_skill: '/api/console/earnings/by-skill', sale_orders: '/api/console/earnings/orders', bundles: '/api/console/bundles',
       buyer_messages: '/api/console/purchase-help',
     },
   },

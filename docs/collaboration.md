@@ -55,7 +55,7 @@ Owner decisions of 2026-12-13 (design: `/mnt/project-files/member-roles/design.m
    | `buyers` buyer messages | this game's buyer conversations and the order each is about | replies, asks for refunds |
    | `data` | plays, play time, retention, players online, player errors; never money | (no edit level) |
    | `pricing` pricing and promotions | prices, sales, trials, discount codes | changes them, the build skill's price |
-   | `finance` | this game's sales, orders, refunds and ledger only | prepares payout and tax details for the owner to confirm, asks for payouts, exports orders |
+   | `finance` | this game's sales, orders, refunds and commission only, with the export | with buyer messages edit as well: refunds a buyer directly |
 
    Two switches: **merge** (change main directly when protection allows, merge change requests, manage branches, game
    data and rooms; needs dev edit) and **publish** (publish, roll back, unpublish, relist, ask for the main store, enter
@@ -66,25 +66,25 @@ Owner decisions of 2026-12-13 (design: `/mnt/project-files/member-roles/design.m
 4. **Who gives what.** The owner and admins invite, change and remove members. Only the owner names or removes admins
    and gives finance edit (an admin may give finance read only, and may lower or keep a finance edit the owner gave).
    Nobody changes their own access or the owner's. Anyone may leave; the owner cannot (they delete the project).
-5. **The owner's alone:** naming admins, giving finance edit, confirming payout or tax changes, signing tax forms and the
+5. **The owner's alone:** naming admins, giving finance edit, opening and entering the selling account, accepting the
    creator agreement, sharing how the game is built (`open_implementation`), bundles across games, deleting the game.
-6. **Individual creators only; members are never the payee.** The entire platform (including creator licenses, free
-   games, paid games, payouts and tax reporting) is strictly for individual natural-person users—companies, enterprises
-   and organisations are not supported. Individual creators may collaborate on a project as invited team members, and a
-   finance member only operates on the individual owner's behalf; money can only go to a personal payout account in the
-   owner's own legal name.
-7. **A member's change to the payout account or tax details takes effect only after the owner confirms it.**
-8. **Per-project ledgers.** The owner has a total balance, and each project keeps its own ledger. A project's finance
-   member sees only that project's figures, never other projects or the total.
+6. **Individual creators only; members are never paid by the platform.** The entire platform (including creator licenses,
+   free games, paid games and selling accounts) is strictly for individual natural-person users—companies, enterprises
+   and organisations are not supported. Individual creators may collaborate on a project as invited team members; players
+   pay into the owner's own selling account, in the owner's own legal name.
+7. **Nobody but the owner reaches the selling account** ([connect-usd.md](connect-usd.md)). The bank account, tax details and
+   balance are in it, so there is nothing for a member to prepare or change here.
+8. **Each project's own figures.** The owner sees the total of every game; a project's finance member sees only that
+   project's sales, commission and refunds, never other projects or the total.
 9. **Direct refunds** only by the owner, admins, and members with both buyer messages edit and finance edit; anyone else
    with buyer messages edit can only request one.
 10. **Licenses** (updated 2026-12-17). Creating and publishing free games, sharing free build skills, and using the
     Console and Workbench need no creator license: every active account can use them for its own projects and projects
     it is invited to. Members need no license. New team invitations go out only while the project owner's creator
     license is valid, and project monetization (setting a paid price, publishing/updating/rolling back/restoring a paid
-    game, paid promotions, selling paid build skills) checks the owner's creator license. Earnings and payouts require
-    the owner's valid creator license (or existing earnings/payout history if a time-limited license ended). The creator
-    assistant stays for accounts with a valid creator license only.
+    game, paid promotions, selling paid build skills) checks the owner's creator license. Opening a selling account takes
+    a valid license; an existing one keeps working, and keeps selling what is live, after a time-limited license ended.
+    The creator assistant stays for accounts with a valid creator license only.
 11. **Invitations** go by email to people who already have an account, using the address they sign in with, and are
     open 7 days. An address with no account gets no email (the answer is the same either way, so the form never tells
     who is registered). Once joined, the project appears in the member's project list so they can come back to it.
@@ -97,12 +97,12 @@ Stored as `project_members.role` (`admin` or `member`) and `perms` (JSON grid), 
 permission (`migrations/0126_member_permissions.sql`). Every MCP tool needs an action in `TOOL_NEEDS`
 (`src/mcp/scope.ts`); a tool without one is the owner's (fail closed, checked by `tests/collab.mjs`). Workspace tools
 enter at dev read and then check dev edit on the branch, or main's protection on main (`target()` in `src/collab.ts`).
-No MCP tool moves money or touches payout and tax details.
+No MCP tool moves money or touches the selling account.
 
 Built in stages, each merged when its checks pass: (1) the model, one server check for the console and MCP, the team
 page's grid and invitations; (2) the sidebar split and the project switcher listing shared projects; (3) each area opened
 by permission in the console (buyer messages with refund requests, store and community, data, pricing); (4) the activity
-log; (5) per-project ledgers, the project finance view, payout delegation with the owner's confirmation; (6) agent
+log; (5) the project finance view; (6) agent
 connections narrowed per area, the workbench for members. Until a stage lands, its console pages stay the owner's. Stages 2 to 6 are live. Members (licensed or not) open the console
 for their projects (`team` on `/api/me`); the sidebar's This project section lists each area at read or edit. The
 console routes check the same table (`accessProject(..., action)` in `src/routes/api.ts`): store and community
@@ -127,27 +127,10 @@ strings are cut to 120 characters. Nobody can edit or delete rows; they are dele
 admins read it (`audit_log`) at `GET /api/collab/projects/:id/audit` and on the team page's Activity tab; refund rows
 (`sensitive`) show their before/after only to people with finance read.
 
-Per-project ledgers (`src/project-ledger.ts`, no migration): the owner keeps one balance and payout account. Each
-`creator_ledger` row of a sale (the sale, its processing fee, refunds, disputes, a takedown's fee via
-`takedown_fee:<purchase>`) belongs to the sale's project; withdrawals and adjustments belong to the account. The figures
-are read with `CLEARED` and the per-sale `hold_free_pence` exactly as `balanceOf` does, so the projects' earned plus the
-account's lines equal the owner's total (`tests/project-ledger.mjs`). `GET /console/projects/:id/ledger` (finance_read,
-bound to the owner and this project only) and `GET /console/earnings/by-project` (the owner). Only the owner requests
-withdrawals (owner's decision 2026-12-13).
-
-Payout delegation (`src/payout-delegation.ts`, `migrations/0129_payout_changes.sql`): finance edit or admin, with
-`requireMfa` and `requireConfirmed`, prepares payee details (`checkProfile`, the owner's own rules) or a payout account
-(`prepareRecipient`: the recipient is created at the partner in the owner's legal name, only its id and masked account
-kept) at `PUT /console/projects/:id/payout/{profile,account}`. The owner sees `GET /console/payout-changes` and confirms
-with `requireMfa` (`setProfile` with the owner's own `confirm`/`accept`, or `applyRecipient`: the usual 48-hour wait,
-mail, risk check and sanctions screening) or rejects. One pending change per kind (a unique index, migration 0133; a
-newer one replaces the older, a simultaneous one gets `payout_change_busy`); 7 days to lapse; void when the
-preparer loses finance edit, the project is removed, or the owner is locked or in final settlement. A confirm first
-claims the change (`applying`), so a reject arriving meanwhile loses; one that stopped half way is settled after 5
-minutes by what is actually linked. The final profile write re-checks settlement, lock, payee and currency. The new
-recipient of a closed change is deactivated if nothing uses it (another open change included); an unanswered
-deactivation is retried by the `change recipients` job. `GET /console/projects/:id/payout` shows status at finance read,
-plus payee and masked account at edit. Audit rows for payout routes are sensitive and never keep the request body.
+The finance area reads the project's own purchase rows (`GET /console/projects/:id/revenue/orders`, its CSV export, and the
+project's Finance page), bound to the owner and this project only. The owner's totals by game and by build skill are
+`GET /console/earnings/by-game` and `/by-skill`. The selling account routes (`/billing/seller-account…`) always act on the
+signed-in person's own account and are never opened by a project permission.
 
 Agents and the workbench (stage 6; workbench updated 2026-12-17): every MCP tool is checked per project and per area (`TOOL_NEEDS` in
 `src/mcp/scope.ts`); `buyer_messages` takes `project` so a member lists one game's conversations (buyers read; draft

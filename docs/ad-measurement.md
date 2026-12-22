@@ -27,7 +27,7 @@ of the three is missing no visitor is asked, no cookie is set, no table is writt
 | Account created | `users.created_at` | `SIGN_UP` | |
 | First counted play of a live game | `plays` | custom event `FirstPlay` | |
 | First game published | `projects.published_at` | `LEAD` | |
-| Paid game, gift, building skill or creator license | `purchases`, `skill_purchases`, `payments` | `PURCHASE` | price paid, GBP |
+| Paid game, gift, building skill or creator license | `purchases`, `skill_purchases`, `payments` | `PURCHASE` | price paid, USD |
 
 An event carries the click ID, the SHA-256 of the email in Reddit's canonical form, the time, the site's address and,
 for a purchase, the amount. No name, IP address, browser, page or game is sent.

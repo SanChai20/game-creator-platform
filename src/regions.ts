@@ -1,4 +1,4 @@
-// Where paid purchases and creators' selling accounts are open (terms §8, payout policy §3).
+// Where paid purchases and creators' selling accounts are open (terms §8, selling and payout policy §1).
 //
 // Paid purchases are open everywhere except where Stripe prohibits any dealings (stripe.com/legal/restricted-businesses,
 // "High-Risk Jurisdictions", 2026-12-12): Cuba, Iran, North Korea and Syria, and the Crimea, Donetsk and Luhansk regions

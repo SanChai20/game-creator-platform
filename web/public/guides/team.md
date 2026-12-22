@@ -22,7 +22,7 @@ Each area is **none**, **read only** or **edit**. Read only never changes anythi
 | Buyer messages | this game's buyer conversations and the order each is about | replies, asks for refunds |
 | Data | plays, play time, retention, players online, errors players hit; never any money | (no edit level) |
 | Pricing and promotions | prices, sales, free trials, discount codes | changes them, and the build skill's price |
-| Finance | this game's sales, orders, refunds and ledger only | prepares payout and tax details for the owner to confirm, asks for payouts, exports orders |
+| Finance | this game's sales, orders, refunds and the commission on each, with the export; never another game's | with buyer messages edit as well: refunds a buyer directly |
 
 Two switches go on top:
 
@@ -51,8 +51,8 @@ Every member sees the project's overview and its team.
 The sidebar has two parts. **This project** follows the project switcher and lists only the areas you can see in that
 project: Overview, Development, Store and community, Buyer messages, Data, Pricing and promotions, Finance, Team. An area
 you can only read is marked *Read only*. **My account** is the same for everyone: All projects (with the number of
-open invitations), Earnings and payouts (with an active creator license, or if you have existing earnings or payout
-history from a lapsed license), Creator license, and Workbench.
+open invitations), Sales (your own selling account and every sale of your games and build skills; with an active creator
+license, or once you have a selling account), Creator license, and Workbench.
 - New invitations go out only while the owner's creator license is valid. Members already in the project keep working.
 - A project has at most 25 members and 50 open invitations.
 
@@ -70,36 +70,33 @@ Changes and removals take effect at once, in the console and for every agent con
 ## Only the owner
 
 - names and removes admins, and gives finance edit;
-- confirms changes to the payout account or tax details that someone else prepared;
-- signs tax forms and the creator agreement;
+- opens the selling account, accepts the Creator Distribution Agreement, and opens the account's dashboard (balance,
+  payouts, disputes, tax forms);
 - decides whether the game's build is shared (open implementation);
 - puts games in bundles (they span several of the owner's games);
 - deletes the project.
 
 ## Money
 
-- **The owner is always the payee, and HearthCade is for individual creators only.** Every account on HearthCade—including creator licenses, free games, paid games, payouts and tax reporting—is strictly for individual natural persons (company, enterprise and organisation accounts are not supported). Individual creators may still collaborate on a project as invited team members, with the individual project owner remaining the sole payee using a personal payout account in their own legal name (business, corporate and third-party accounts are not accepted). Members are never paid by the platform; how collaborators share any income is up to them, outside the platform.
-- **A finance member works on the owner's behalf.** A member with finance edit (or an admin) may prepare changes to the
-  owner's payee details (personal full legal name, country, currency, tax form type: W-9 or W-8BEN) or personal payout account from the
-  game's Finance page, **Payout and tax details**. They need two-step sign-in (an authenticator app or a passkey). A
-  change **takes effect only after the owner confirms it** under **Changes waiting for you** on their Earnings page, with
-  two-step verification; payee details also need the owner's own declarations and acceptance of the agreement. The owner
-  is emailed about each change. A change lapses after 7 days and is void if the person who prepared it loses finance
-  edit, or during a final settlement or a payout lock. A confirmed new account waits 48 hours before use, as always.
-  Bank details go straight to the payout partner and are never kept; members see only the masked account.
-- **Finance read** sees whether the payee, tax details and payout account are ready, and nothing else.
-- **Each project has its own ledger.** The owner's Earnings page shows the total balance split by game (**Balance by
-  game**: earned, cleared, waiting, on hold), with withdrawals and adjustments as lines of the account itself. Each
-  game's Finance page shows **This game's ledger**: its sales, payment fees, refunds and disputes. A finance member of a
-  project sees only that project's figures: never another project, never the total, never the withdrawals.
-- **Only the owner withdraws.** Withdrawals come from the owner's whole balance, so only the owner requests them.
+- **The owner is the only seller, and HearthCade is for individual creators only.** Every account on HearthCade—including
+  creator licenses, free games, paid games and selling accounts—is strictly for individual natural persons (company,
+  enterprise and organisation accounts are not supported). Players pay into the project owner's own selling account, opened
+  in the owner's own legal name. Members are never paid by the platform; how collaborators share any income is up to them,
+  outside the platform.
+- **The selling account is the owner's alone.** The owner gives identity, bank and tax details straight to the payment
+  provider when they open it. Nobody else on the project can open it, see its balance or change where it pays out, and
+  opening it from the console needs two-factor sign-in or a passkey.
+- **Each project shows its own money.** The owner's Sales page adds up every game and build skill. Each game's Finance page
+  shows only that game: its sales, the commission, refunds and disputes. A finance member sees only the games they were
+  given, never the owner's other games, the total or the selling account.
 - **Refunds.** The owner, admins, and members with both buyer messages edit and finance edit may refund directly, from
   the conversation's **Refund this sale** button. Anyone else with buyer messages edit presses **Ask for a refund**
   instead: the request (with an optional note) shows in the conversation for the team only, never for the buyer, and
-  someone who may refund then sends it or leaves it. Either way the refund comes off the owner's share of that sale.
+  someone who may refund then sends it or leaves it. Either way the refund is paid from the owner's selling account, and
+  the platform gives back its commission on it.
 - **Buyer messages per game.** Each game's conversations are on its own Buyer messages page in the sidebar. A member
   sees only the games they are in, never the owner's other games.
-- No agent tool ever moves money or touches payout and tax details: those are always done by a person.
+- No agent tool ever moves money or touches the selling account: that is always done by a person.
 
 ## Activity log
 
@@ -119,9 +116,8 @@ Entries are kept with the project and nobody can delete or edit them. Refunds an
 - Setting a paid price, publishing, updating, rolling back or restoring a **paid game**, running paid promotions
   (limited-time sales, free trials, discount codes, keys, bundles) and selling **paid build skills** check the project
   owner's valid creator license.
-- **Earnings and payouts** require a valid creator license; if a time-limited license ends and the owner already has
-  earned balance or payout history, they keep access to view earnings and withdraw what they already earned, while live
-  games stay live.
+- **Opening a selling account** requires a valid creator license. If a time-limited license ends, the owner keeps the
+  selling account, the money in it and the sales history, and live games stay live and keep selling.
 - The **Creator AI Assistant** and **hosting Game Jams or festivals** require a valid creator license.
 - A creator license ending never stops the Workbench or free-game publishing. A member who later buys a license keeps
   the same access to other people's projects.
