@@ -59,6 +59,7 @@ async function check(label, opts, fn) {
     console.log('ok   ' + label);
   } catch (e) { failed++; console.log(`FAIL ${label}\n     ${e.message}`); }
   if (shots) await page.screenshot({ path: join(shots, label.replace(/\W+/g, '-') + '.png') }).catch(() => {});
+  if (process.env.SHOTS_IN_LOG && /en-US|es-ES|phone light zh/.test(label)) { const b = (await page.screenshot({ type: 'jpeg', quality: 55 })).toString('base64'); for (let i = 0; i < b.length; i += 4000) console.log(`SHOT ${label.replace(/\W+/g, '-')} ${b.slice(i, i + 4000)}`); }
   await ctx.close();
 }
 const settled = (page) => page.waitForTimeout(2500);
@@ -75,7 +76,8 @@ for (const [size, viewport] of Object.entries(SIZES)) for (const scheme of ['lig
     const b = await box.boundingBox();
     assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.width <= viewport.width && b.y + b.height <= viewport.height, 'inside the window: ' + JSON.stringify(b));
     const r = await box.evaluate((el) => {
-      const mid = (x) => { const q = x.getBoundingClientRect(); return document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2); };
+      const mid = (x) => { const q = x.getClientRects()[0];   // a link may wrap onto a second line
+        return document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2); };
       return { wide: el.scrollWidth > el.clientWidth + 1, hidden: [...el.querySelectorAll('button, a')].filter((x) => !x.contains(mid(x))).map((x) => x.textContent), cut: [...el.querySelectorAll('button')].filter((x) => x.scrollWidth > x.clientWidth + 1).map((x) => x.textContent) };
     });
     assert.deepEqual(r, { wide: false, hidden: [], cut: [] });
