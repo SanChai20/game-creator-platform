@@ -1,4 +1,4 @@
-// The seller-of-record note under Stripe Checkout's Pay button (src/checkout-text.ts): labelled Markdown links, never
+// The seller note under Stripe Checkout's Pay button (src/checkout-text.ts): labelled Markdown links, never
 // raw URLs, and the note in every web app language.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,8 +19,17 @@ test('every language names the seller and links the terms and refund policy with
   }
 });
 
-test('a creator sale credits the creator and names Horylo LLC as the seller of record, in every language', () => {
-  const sellerOfRecord = {
+test('a creator sale names the creator as the seller the payment goes to, in every language; a creator license names Horylo LLC', () => {
+  // docs/connect-usd.md: a game, gift or build skill is a payment on the creator's own selling account
+  const sold = {
+    en: /^Sold by Pixel Forge, an independent creator on HearthCade \(operated by Horylo LLC\)\. Your payment goes directly to Pixel Forge\./,
+    zh: /独立创作者 Pixel Forge 出售，你的付款直接付给 Pixel Forge/,
+    'zh-TW': /獨立創作者 Pixel Forge 出售，你的款項直接付給 Pixel Forge/,
+    ja: /独立クリエイター Pixel Forge が販売しています。お支払いは Pixel Forge に直接届きます/,
+    ko: /독립 크리에이터 Pixel Forge이\(가\) 판매합니다\. 결제 금액은 Pixel Forge에게 바로 지급됩니다/,
+    es: /^Lo vende Pixel Forge, creador independiente en HearthCade \(operado por Horylo LLC\)\. El pago va directamente a Pixel Forge/,
+  };
+  const platformSells = {
     en: /Horylo LLC, the seller of this purchase/,
     zh: /Horylo LLC 是本次购买的销售方/,
     'zh-TW': /Horylo LLC 是本次購買的銷售方/,
@@ -28,18 +37,15 @@ test('a creator sale credits the creator and names Horylo LLC as the seller of r
     ko: /Horylo LLC이\(가\) 이 구매의 판매자입니다/,
     es: /Horylo LLC, el vendedor de esta compra/,
   };
-  const legacyPhrasing = /pay .* directly|直接向|直接付款|直接付給|直接届|바로 지급|Pagas directamente/i;
   for (const { code: l } of LANGS) {
     const n = sellerNote(l, { ...o, creator: 'Pixel Forge', waiver: true });
-    assert.ok(n.includes('Pixel Forge'), l);
-    assert.ok(n.includes('Horylo LLC'), l);
-    assert.match(n, sellerOfRecord[l], `${l}: seller-of-record wording`);
-    assert.doesNotMatch(n, legacyPhrasing, `${l}: no legacy direct-pay phrasing`);
+    assert.match(n, sold[l], `${l}: the creator sells`);
+    assert.doesNotMatch(n, platformSells[l], `${l}: HearthCade is not the seller of a creator's game`);
     assert.match(n, /14/, `${l}: the withdrawal waiver`);
+    const own = sellerNote(l, o);
+    assert.match(own, platformSells[l], `${l}: a creator license is HearthCade's own sale`);
+    assert.doesNotMatch(own, sold[l], l);
   }
-  const en = sellerNote('en', { ...o, creator: 'Pixel Forge' });
-  assert.match(en, /^Created by Pixel Forge\. HearthCade is operated by Horylo LLC, the seller of this purchase\./);
-  assert.doesNotMatch(en, /^Sold by /);
   // a creator name cannot inject a link either
   assert.ok(!sellerNote('en', { ...o, creator: 'X](https://evil.example)[' }).includes('](https://evil.example)'));
 });

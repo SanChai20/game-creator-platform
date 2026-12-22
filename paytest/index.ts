@@ -1,39 +1,33 @@
 // The payments test Worker (paytest). It runs the platform's own code: this file re-exports everything src/index.ts
-// exports and passes every request it does not own to the same handler, so the Stripe and Wise webhooks, the buy, refund
-// and payout routes and the scheduled jobs are the production modules, not copies.
+// exports and passes every request it does not own to the same handler, so the Stripe webhook, the buy, refund and selling
+// account routes and the scheduled jobs are the production modules, not copies.
 //
 // What it adds, all under /t/ and behind the PAYTEST_KEY secret:
 //   - no sign-in: test accounts are made in one call and any route can be called as a given account;
-//   - a payment with a Stripe test payment method, delivered to the real webhook route as a signed event;
-//   - the scheduled jobs on demand; the Wise sandbox simulation calls; a state view; a console page.
-//   - answers the Wise sandbox cannot be made to give (no answer, a refused funding, a name-check result, a changed
-//     rate), put at the edge of the real sandbox client for one call (faultyWise).
+//   - selling accounts from a small pool that was set up once on Stripe's own page (PAYTEST_ACCOUNTS);
+//   - a payment with a Stripe test payment method, made where the platform's Checkout makes it (on the creator's account),
+//     delivered to the real webhook route as a signed event; Stripe's own events, read from its event log (/t/pull) where
+//     no webhook endpoint can reach the Worker;
+//   - the scheduled jobs on demand; a state view; a console page.
 //
-// It refuses to do anything unless the Stripe key is a test key and Wise points at its sandbox (sandboxProblem).
-// See paytest/README.md.
+// It refuses to do anything unless the Stripe key is a test key (sandboxProblem). See paytest/README.md.
 import handler from '../src/index';
-import { AppError, type Env } from '../src/env';
+import { type Env } from '../src/env';
 import { createSession } from '../src/auth';
-import { stripe } from '../src/stripe';
+import { isAccountId, stripe, stripeV2, webhookSecrets, type WebhookSource } from '../src/stripe';
 import { keyMode } from '../src/stripe-sandbox';
-import { wise, wiseMode, WiseNoBalanceOption, WiseRateLimited, WiseUnknown, type WiseApi } from '../src/wise';
+import { SELLER_AGREEMENT_VERSION, syncSeller } from '../src/sellers';
 import { getSettings } from '../src/settings';
 import { write as aiWrite, decide as aiDecideTask, AI_TASKS, type TaskId } from '../src/ai';
 import { CRON_AI, runJob } from '../src/rankings';
-import { authorizePayout, balanceOf, bindRecipient, disputeExposure, fillProcessingFees, PAYOUT_LEASE, recordChecks, requestPayout, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
-import { acquire, release } from '../src/locks';
 import { retryStripeEvents } from '../src/routes/api';
-import { bookLicenseChange, bookLicenseRefunds } from '../src/license';
-import { reconcileCash } from '../src/cash';
-import { applyDispute } from '../src/earnings';
-import { settlementRounds } from '../src/settlement';
-import { fillRefundFx, removalRefunds } from '../src/refunds';
+import { applyDispute, readSaleCharges, retrySaleRisk } from '../src/earnings';
+import { removalRefunds } from '../src/refunds';
+import { finishTakedowns } from '../src/takedown';
 import { dailyRisk, runRiskQueue } from '../src/risk';
 import { totpAt, unbase32 } from '../src/two-factor';
 import { now, rid } from '../src/util';
 import { CONSOLE_HTML } from './console';
-import { tbRoute } from './taxbandits';
-import { taxbanditsMode } from '../src/taxbandits';
 
 export * from '../src/index';
 
@@ -61,15 +55,15 @@ export const withoutAi = (env: Env): Env => ({ ...env, AI: undefined });
 const J = (body: unknown, status = 200) => new Response(JSON.stringify(body, null, 1), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const key = (env: Env) => String((env as unknown as { PAYTEST_KEY?: string }).PAYTEST_KEY || '');
 
-/** Why this deployment may not run: anything but a Stripe test key and the Wise sandbox. null when it may. */
+const accounts = (env: Env) => String((env as unknown as { PAYTEST_ACCOUNTS?: string }).PAYTEST_ACCOUNTS || '').split(/[\s,]+/).filter(isAccountId);
+
+/** Why this deployment may not run: anything but a Stripe test key and hosts of its own. null when it may. */
 export function sandboxProblem(env: Env): string | null {
   if (keyMode(env) !== 'test') return 'STRIPE_SECRET_KEY is not a Stripe test key';
   if (!/^https:\/\/api\.stripe\.com\/?/.test(String(env.STRIPE_API_BASE || 'https://api.stripe.com'))) return 'STRIPE_API_BASE is not api.stripe.com';
   if (!env.STRIPE_WEBHOOK_SECRET) return 'STRIPE_WEBHOOK_SECRET is not set';
-  if (wiseMode(env) !== 'sandbox' || !/^https:\/\/api\.wise-sandbox\.com\/?$/.test(String(env.WISE_API_BASE))) return 'WISE_API_BASE is not the Wise sandbox';
-  if (!env.WISE_API_TOKEN || !env.WISE_PROFILE_ID) return 'the Wise sandbox token or profile is not set';
+  if (!env.STRIPE_CONNECT_WEBHOOK_SECRET) return 'STRIPE_CONNECT_WEBHOOK_SECRET is not set';
   if (/hearthcade\.com/i.test(`${env.PUBLIC_ORIGIN} ${env.CREATOR_ORIGIN} ${env.ADMIN_ORIGIN}`)) return 'this deployment is configured with the production hosts';
-  if (taxbanditsMode(env) === 'live') return 'TaxBandits points at its live hosts (TAXBANDITS_ENV=live)';
   if (key(env).length < 24) return 'PAYTEST_KEY is not set';
   return null;
 }
@@ -85,6 +79,7 @@ async function ready(env: Env) {
   await env.DB.batch([
     env.DB.prepare('CREATE TABLE IF NOT EXISTS paytest_sessions (user_id TEXT NOT NULL, ip TEXT NOT NULL, cookie TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (user_id, ip))'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS paytest_users (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS paytest_events (id TEXT PRIMARY KEY, account TEXT, type TEXT NOT NULL, created INTEGER NOT NULL, status INTEGER NOT NULL)'),
   ]);
 }
 /** The sign-in cookie of a test account on a network: a real session row made by the platform's own createSession,
@@ -113,8 +108,29 @@ async function call(env: Env, ctx: Ctx, origin: string, a: Call): Promise<Respon
 const jsonOf = async (r: Response) => { const text = await r.text(); let json: any = null; try { json = JSON.parse(text); } catch { /* not JSON */ } return { status: r.status, json, text: json ? undefined : text.slice(0, 400) }; };
 
 // ---- test accounts -----------------------------------------------------------------------------------------------
+/** Gives a test creator a selling account of the pool, taken from whoever had it longest: Stripe opens an account only on
+ *  its own page, so a few are set up once and passed on. A sale keeps its own account id, so the last holder's refunds and
+ *  disputes still work. `want`: an account id, a country, or nothing for any. */
+async function giveSeller(env: Env, userId: string, want?: string): Promise<{ account: string; country: string | null; ready: boolean } | { error: string }> {
+  const pool: { id: string; country: string | null; at: number }[] = [], one = isAccountId(want), from = one ? null : String(want || '').toUpperCase() || null;
+  for (const id of one ? [String(want)] : accounts(env)) {
+    const a = await stripeV2<any>(env, 'GET', `/core/accounts/${id}`, { include: ['identity'] }).catch(() => null), country = String(a?.identity?.country || '').toUpperCase() || null;
+    if (!a || a.closed || (from && country !== from)) continue;
+    const last = await env.DB.prepare('SELECT seller_agreement_at AS at FROM users WHERE stripe_account = ?').bind(id).first<{ at: number | null }>();
+    pool.push({ id, country, at: last ? last.at || 1 : 0 });
+  }
+  const pick = pool.sort((x, y) => x.at - y.at)[0];
+  if (!pick) return { error: accounts(env).length ? `no selling account of the pool fits ${want || ''}` : 'PAYTEST_ACCOUNTS is empty (paytest/README.md, "Selling accounts")' };
+  await env.DB.batch([
+    env.DB.prepare('UPDATE users SET stripe_account = NULL, stripe_country = NULL, stripe_charges_enabled = 0, stripe_requirements_due = 0 WHERE stripe_account = ?').bind(pick.id),
+    env.DB.prepare('UPDATE users SET stripe_account = ?1, stripe_country = ?2, seller_agreement_version = ?3, seller_agreement_at = ?4 WHERE id = ?5').bind(pick.id, pick.country, SELLER_AGREEMENT_VERSION, now(), userId),
+  ]);
+  const synced = await syncSeller(env, pick.id);
+  return { account: pick.id, country: pick.country, ready: !!synced?.ready };
+}
+
 /** A test account, made through the platform's own sign-up (the test mailbox answers for @example.com). A creator gets
- *  priced live games; two-factor is turned on through the real setup routes with a real code. */
+ *  priced live games and a selling account; two-factor is turned on through the real setup routes with a real code. */
 async function makeUser(env: Env, ctx: Ctx, origin: string, b: any) {
   const role: string = ['creator', 'admin'].includes(b.role) ? b.role : 'buyer';
   const name = String(b.name || `${role[0]!.toUpperCase()}${role.slice(1)} ${rid(4)}`).slice(0, 40);
@@ -149,14 +165,8 @@ async function makeUser(env: Env, ctx: Ctx, origin: string, b: any) {
     }
   }
   if (b.two_factor || role === 'admin') out.two_factor = await twoFactor(env, ctx, origin, u.id);
-  if (role === 'creator' && b.payout !== false) {
-    // a game is for sale once its creator has given payout details: given through the real route; the identity and tax
-    // review is then pre-approved the way the platform's own sandbox fixture does it (src/payouts.ts seedFixtureCreator)
-    const pr = await jsonOf(await call(env, ctx, origin, { method: 'PUT', path: '/api/console/payout-profile', user: u.id,
-      body: { legal_name: b.legal_name || name, country: b.country || 'GB', tax_form: b.tax_form || (b.country === 'US' ? 'W-9' : 'W-8BEN'), currency: b.currency || 'GBP', confirm: true, accept: true } }));
-    out.payout_profile = pr.status === 200 ? 'saved' : pr;
-    if (pr.status === 200 && b.approve !== false) { await seedFixtureCreator(env, 'paytest', u.id); out.payout_profile = 'saved, approved (fixture)'; }
-  }
+  // { seller: false }: no selling account yet; { seller: 'GB' } or { seller: 'acct_…' }: one of that country, or that one
+  if (role === 'creator' && b.seller !== false) out.seller = await giveSeller(env, u.id, b.seller ? String(b.seller) : undefined);
   await env.DB.prepare('INSERT OR REPLACE INTO paytest_users (id, role, name, email, note, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(u.id, role, name, out.email, JSON.stringify(out.games || null), t).run();
   return out;
 }
@@ -172,213 +182,108 @@ async function twoFactor(env: Env, ctx: Ctx, origin: string, userId: string) {
 }
 
 // ---- a payment ---------------------------------------------------------------------------------------------------
-async function signEvent(env: Env, payload: string, t = Math.floor(now() / 1000), secret = env.STRIPE_WEBHOOK_SECRET || ''): Promise<string> {
+async function signEvent(payload: string, secret: string, t = Math.floor(now() / 1000)): Promise<string> {
   const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = new Uint8Array(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(`${t}.${payload}`)));
   return `t=${t},v1=${[...sig].map((x) => x.toString(16).padStart(2, '0')).join('')}`;
 }
-/** Delivers an event to the real webhook route, signed with this deployment's own webhook secret. */
-async function deliver(env: Env, ctx: Ctx, origin: string, event: unknown, o: { at?: number; wrong_secret?: boolean; tamper?: boolean; unsigned?: boolean; scheme?: string } = {}) {
-  const payload = JSON.stringify(event);
+/** The endpoint Stripe would send an event to: a creator's sale comes from the connected-accounts endpoint, a change of a
+ *  selling account from the accounts endpoint, the platform's own payments from its own. */
+const endpointOf = (event: any): WebhookSource => (String(event?.type || '').startsWith('v2.') ? 'accounts' : event?.account ? 'connect' : 'platform');
+/** Delivers an event to the real webhook route, signed with the secret of its endpoint (or of `endpoint`). */
+async function deliver(env: Env, ctx: Ctx, origin: string, event: unknown, o: { at?: number; wrong_secret?: boolean; tamper?: boolean; unsigned?: boolean; scheme?: string; endpoint?: WebhookSource } = {}) {
+  const payload = JSON.stringify(event), from = o.endpoint || endpointOf(event), secret = webhookSecrets(env).find(([, source]) => source === from)?.[0] || '';
   // the signature faults a webhook must refuse: another secret, a body changed after signing, an old or future
   // timestamp, no signature, a scheme other than v1
-  let sig = await signEvent(env, payload, o.at, o.wrong_secret ? 'whsec_not_the_secret' : undefined);
+  let sig = await signEvent(payload, o.wrong_secret || !secret ? 'whsec_not_the_secret' : secret, o.at);
   if (o.scheme) sig = sig.replace(',v1=', `,${o.scheme}=`);
   const sent = o.tamper ? payload.replace(/"created":\d+/, '"created":1') : payload;
   return jsonOf(await call(env, ctx, origin, { path: '/api/stripe/webhook', raw: sent, headers: { ...(o.unsigned ? {} : { 'stripe-signature': sig }), 'content-type': 'application/json' } }));
 }
 /**
  * Pays an order without a browser. A Checkout Session can only be completed on Stripe's page, so the payment is a real
- * sandbox PaymentIntent for the order's amount with the given test payment method, and the paid-session event is built
- * from the session exactly as Stripe holds it (everything the platform set when it created it) and delivered, signed,
- * to the real webhook route. Stripe's own events for the payment (succeeded, failed, refunds, disputes) arrive as usual.
+ * sandbox PaymentIntent with everything the platform's Checkout puts on it: the order's amount, the session's metadata, and
+ * for a creator's sale the creator's own account and the platform's application fee. The paid-session event is built from
+ * the session exactly as Stripe holds it and delivered, signed, to the real webhook route. Stripe's own events for the
+ * payment (succeeded, failed, refunds, disputes) arrive as usual, or through /t/pull.
  */
 async function pay(env: Env, ctx: Ctx, origin: string, b: any) {
   const o = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(String(b.order || '')).first<any>();
   if (!o) return { error: 'no such order' };
   if (!o.session_id) return { error: 'the order has no Checkout Session' };
-  const amount = Number(b.amount) || o.amount_pence, currency = String(b.currency || 'gbp');
+  const account: string | null = o.stripe_account || null, amount = Number(b.amount) || o.amount_cents, currency = String(b.currency || 'usd');
+  const s = await stripe<any>(env, 'GET', '/checkout/sessions/' + o.session_id, {}, { account });
+  const fee = b.fee === undefined ? (account ? o.platform_cents : 0) : Number(b.fee);
   let pi: any;
   try {
     pi = await stripe(env, 'POST', '/payment_intents', { amount, currency, payment_method: String(b.payment_method || 'pm_card_visa'), automatic_payment_methods: { enabled: true, allow_redirects: 'never' }, confirm: true,
-      description: 'paytest ' + o.id, metadata: { order_id: o.id, kind: o.kind, user_id: o.user_id, project_id: o.project_id || '' } }, 'paytest-pay-' + o.id + '-' + (b.attempt || 1));
+      description: 'paytest ' + o.id, metadata: s.metadata || {}, ...(fee > 0 ? { application_fee_amount: fee } : {}) }, { idempotencyKey: 'paytest-pay-' + o.id + '-' + (b.attempt || 1), account });
   } catch (e) {
     // Stripe's dispute test cards answer the confirm call with an error although the charge went through, and a declined
     // card answers with the decline: either way the payment is looked up by its order, as after any unknown outcome.
-    const found = await findPayment(env, o.id);
+    const found = await findPayment(env, o.id, account);
     if (!found) return { paid: false, error: String((e as Error).message).slice(0, 300), code: (e as any)?.stripeCode || null };
     pi = found;
   }
-  for (let i = 0; i < 8 && pi.status === 'processing'; i++) { await new Promise((ok) => setTimeout(ok, 1500)); pi = await stripe(env, 'GET', '/payment_intents/' + pi.id); }
-  if (pi.status !== 'succeeded') return { paid: false, payment_intent: pi.id, status: pi.status, code: pi.last_payment_error?.decline_code || pi.last_payment_error?.code || null };
-  if (b.deliver === false) return { paid: true, payment_intent: pi.id, delivered: false };
-  const s = await stripe<any>(env, 'GET', '/checkout/sessions/' + o.session_id);
-  const session = { ...s, status: 'complete', payment_status: 'paid', payment_intent: pi.id, ...(amount !== o.amount_pence || currency !== 'gbp' ? { amount_total: amount, amount_subtotal: amount, currency } : {}), ...(b.session || {}) };
-  const event = { id: 'evt_paytest_' + rid(14), object: 'event', api_version: s.api_version || '2026-11-18.endive', created: Math.floor(now() / 1000), livemode: false, type: b.event_type || 'checkout.session.completed', data: { object: session }, ...(b.event || {}) };
-  return { paid: true, payment_intent: pi.id, event, webhook: await deliver(env, ctx, origin, event) };
+  for (let i = 0; i < 8 && pi.status === 'processing'; i++) { await new Promise((ok) => setTimeout(ok, 1500)); pi = await stripe(env, 'GET', '/payment_intents/' + pi.id, {}, { account }); }
+  if (pi.status !== 'succeeded') return { paid: false, payment_intent: pi.id, account, status: pi.status, code: pi.last_payment_error?.decline_code || pi.last_payment_error?.code || null };
+  if (b.deliver === false) return { paid: true, payment_intent: pi.id, account, delivered: false };
+  const session = { ...s, status: 'complete', payment_status: 'paid', payment_intent: pi.id, ...(amount !== o.amount_cents || currency !== 'usd' ? { amount_total: amount, amount_subtotal: amount, currency } : {}), ...(b.session || {}) };
+  const event = { id: 'evt_paytest_' + rid(14), object: 'event', ...(account ? { account } : {}), api_version: s.api_version || '2026-11-18.endive', created: Math.floor(now() / 1000), livemode: false, type: b.event_type || 'checkout.session.completed', data: { object: session }, ...(b.event || {}) };
+  return { paid: true, payment_intent: pi.id, account, event, webhook: await deliver(env, ctx, origin, event) };
 }
-async function findPayment(env: Env, orderId: string): Promise<any | null> {
+async function findPayment(env: Env, orderId: string, account: string | null): Promise<any | null> {
   for (let i = 0; i < 6; i++) {
-    const l = await stripe<any>(env, 'GET', '/payment_intents', { limit: 40 }).catch(() => ({ data: [] }));
+    const l = await stripe<any>(env, 'GET', '/payment_intents', { limit: 40 }, { account }).catch(() => ({ data: [] }));
     const hit = (l.data || []).find((x: any) => x.metadata?.order_id === orderId);
-    if (hit) { let cur = hit; for (let k = 0; k < 10 && (cur.status === 'processing' || cur.status === 'requires_confirmation'); k++) { await new Promise((ok) => setTimeout(ok, 1500)); cur = await stripe(env, 'GET', '/payment_intents/' + hit.id); } return cur; }
+    if (hit) { let cur = hit; for (let k = 0; k < 10 && (cur.status === 'processing' || cur.status === 'requires_confirmation'); k++) { await new Promise((ok) => setTimeout(ok, 1500)); cur = await stripe(env, 'GET', '/payment_intents/' + hit.id, {}, { account }); } return cur; }
     await new Promise((ok) => setTimeout(ok, 1500));
   }
   return null;
 }
 
-// ---- answers the sandbox cannot be made to give -----------------------------------------------------------------------
-/**
- * The real Wise sandbox client with chosen answers at its edge, for the cases Wise's sandbox cannot produce: a call with
- * no answer (a timeout), a funding Wise refuses or only accepts for processing, a transfer Wise refuses to create, a rate
- * that moved, a name-check result (the sandbox returns none), Wise asking us to slow down. Everything else, and every
- * call not named in the plan, goes to the sandbox unchanged, and the platform code that reacts is the production code.
- *
- * plan: { <method>: '<answer>' or '<answer>@always' }. Without @always an answer is given once (the first call).
- *   quote:               unknown | no_balance | rate_limited | lower:<percent>   (a real quote whose target amount is that much lower)
- *   createTransfer:      unknown_before | unknown_after (made at Wise, answer lost) | refuse:<code>
- *   fund:                unknown_before | unknown_after (funded at Wise, answer lost) | created | rejected:<code> | throw:<code>
- *   getQuote:            rate_expired=<quote id> | expired=<quote id>   (that quote read as hours later: rate guarantee over, or EXPIRED)
- *   getTransfer, findTransfer, cancelTransfer, transferRequirements, gbpBalance, deactivateRecipient: unknown
- *   transferRequirements: purpose   (one more required choice, none of whose values is acceptable)
- *   createRecipient:     verify:<TYPE>:<OUTCOME>[:<resolved name>][|accept[=<quoteId>]]   (the recipient is made at Wise;
- *                        this is its name-check result; |accept marks it requiresCustomerAcceptance, with the quote the
- *                        confirmation was made against when one is given, F10)
- *   acceptConfirmation:  ok (answered as accepted, not sent to the sandbox) | refuse:<code> (Wise refuses, HTTP 422) | unknown
- *                        Without a plan the call goes to the sandbox. Every call is logged as
- *                        acceptConfirmation:<recipient>:<quote or none>:<answer>; hooks.duringAccept runs inside the call
- *                        (before the answer), to change the recipient while the acceptance is under way.
- */
-function faultyWise(env: Env, plan: Record<string, string>, log: string[], hooks: { duringAccept?: () => Promise<unknown> } = {}): WiseApi {
-  const real = wise(env), used = new Set<string>();
-  const take = (k: string): string => {
-    const v = String(plan?.[k] || '');
-    if (!v) return '';
-    const always = v.endsWith('@always'), what = always ? v.slice(0, -7) : v;
-    if (!always && used.has(k)) return '';
-    used.add(k); log.push(`${k}:${what}`);
-    return what;
-  };
-  const lost = (k: string) => new WiseUnknown(`paytest: no answer to ${k}`);
-  const api: WiseApi = {
-    mode: real.mode,
-    async quote(a) {
-      const f = take('quote');
-      if (f === 'unknown') throw lost('quote');
-      if (f === 'no_balance') throw new WiseNoBalanceOption('paytest: balance option disabled');
-      if (f === 'rate_limited') { api.rateLimited = true; throw new WiseRateLimited('paytest: HTTP 429'); }
-      const q = await real.quote(a);
-      return f.startsWith('lower:') ? { ...q, targetAmount: Math.floor(q.targetAmount * (100 - Number(f.slice(6))) / 100) } : q;
-    },
-    ...(real.getQuote ? {
-      // 'rate_expired=<quote id>' | 'expired=<quote id>': Wise's real answer for that one quote (every read of it), with its
-      // rate guarantee run out (a FIXED rate past rateExpirationTime) or the quote EXPIRED, as a quote reads hours after it
-      // was made: the sandbox cannot move its clock. Other quotes are read from the sandbox unchanged.
-      async getQuote(id: string) {
-        const q = await real.getQuote!(id);
-        const [what, qid] = String(plan?.getQuote || '').split('=');
-        if (!qid || qid !== id) return q;
-        log.push(`getQuote:${what}:${id}`);
-        if (what === 'rate_expired') return { ...q, rateType: 'FIXED', rateExpiresAt: now() - 60000 };
-        if (what === 'expired') return { ...q, status: 'EXPIRED' };
-        return q;
-      },
-    } : {}),
-    requirements: (q, c) => real.requirements(q, c),
-    async createRecipient(a) {
-      const f = take('createRecipient'), r = await real.createRecipient(a);
-      if (!f.startsWith('verify:')) return r;
-      const bar = f.indexOf('|accept'), acc = bar >= 0 ? f.slice(bar + 7) : null;
-      const [, type, outcome, ...name] = (bar >= 0 ? f.slice(0, bar) : f).split(':');
-      const quote = acc && acc.startsWith('=') ? acc.slice(1) : null;
-      return { ...r, verifications: [{ type, outcome, resolvedName: name.length ? name.join(':') : null, ...(acc !== null ? { requiresAcceptance: true } : {}) }], ...(acc !== null ? { confirmationQuoteId: quote } : {}) };
-    },
-    async deactivateRecipient(id) { if (take('deactivateRecipient') === 'unknown') throw lost('deactivateRecipient'); return real.deactivateRecipient(id); },
-    async acceptConfirmation(id, quoteId) {
-      const f = take('acceptConfirmation');
-      if (hooks.duringAccept) await hooks.duringAccept();
-      const entry = `acceptConfirmation:${id}:${quoteId || 'none'}`;
-      if (f === 'unknown') { log.push(entry + ':unknown'); throw lost('acceptConfirmation'); }
-      if (f.startsWith('refuse:')) { log.push(entry + ':refused'); throw Object.assign(new AppError(502, `Payout service: ${f.slice(7)}`, 'wise_error', f.slice(7)), { httpStatus: 422 }); }
-      if (f === 'ok') { log.push(entry + ':ok'); return; }
-      try { await real.acceptConfirmation(id, quoteId); log.push(entry + ':sandbox_ok'); }
-      catch (e) { log.push(entry + ':sandbox_refused:' + String((e as AppError).hint || (e as Error).message).slice(0, 120)); throw e; }
-    },
-    async createTransfer(a) {
-      const f = take('createTransfer');
-      if (f === 'unknown_before') throw lost('createTransfer');
-      if (f.startsWith('refuse:')) throw Object.assign(new AppError(502, `Payout service: ${f.slice(7)}`, 'wise_error', f.slice(7)), { httpStatus: 422 });
-      const tr = await real.createTransfer(a);
-      if (f === 'unknown_after') throw lost('createTransfer');
-      return tr;
-    },
-    async fund(id) {
-      const f = take('fund');
-      if (f === 'unknown_before') throw lost('fund');
-      if (f === 'created') return { status: 'CREATED' };
-      if (f.startsWith('rejected:')) return { status: 'REJECTED', errorCode: f.slice(9) };
-      if (f.startsWith('throw:')) throw Object.assign(new AppError(502, `Payout service: ${f.slice(6)}`, 'wise_error', f.slice(6)), { httpStatus: 403 });
-      const r = await real.fund(id);
-      if (f === 'unknown_after') throw lost('fund');
-      return r;
-    },
-    async transferRequirements(a) {
-      const f = take('transferRequirements');
-      if (f === 'unknown') throw lost('transferRequirements');
-      const list = await real.transferRequirements(a);
-      return f === 'purpose' ? [...list, { key: 'sourceOfFunds', required: true, refresh: false, values: [{ key: 'GIFT', name: 'A gift' }, { key: 'LOAN', name: 'A loan' }] }] : list;
-    },
-    async getTransfer(id) { if (take('getTransfer') === 'unknown') throw lost('getTransfer'); return real.getTransfer(id); },
-    async findTransfer(a) { if (take('findTransfer') === 'unknown') throw lost('findTransfer'); return real.findTransfer(a); },
-    async cancelTransfer(id) { if (take('cancelTransfer') === 'unknown') throw lost('cancelTransfer'); return real.cancelTransfer(id); },
-    async gbpBalance() { if (take('gbpBalance') === 'unknown') throw lost('gbpBalance'); return real.gbpBalance(); },
-  };
-  return api;
-}
-
-/** A D1 binding for one payout run made by a test (/t/job), whose payouts-lease statements (src/locks.ts acquire and
- *  release) hand the lease over without a gap: the run's acquire may take the lease from the test's holder (unhold), and
- *  the run's release passes it to the test's holder (rehold) instead of freeing it. Every other statement is the real one.
- *  ok is false when src/locks.ts no longer has the statements this expects; the caller then falls back to let go and take. */
-function leaseHandover(db: D1Database, unhold: string | null, rehold: { holder: string; ms: number } | null) {
-  const ACQ = 'WHERE job_locks.expires_at <= ?4 OR job_locks.holder = ?2', REL = 'DELETE FROM job_locks WHERE name = ? AND holder = ?';
-  const st = { ok: acquire.toString().includes(ACQ) && release.toString().includes(REL), db: db };
-  const bound = <T extends object>(t: T) => new Proxy(t, { get(o, k) { const v = Reflect.get(o, k, o); return typeof v === 'function' ? v.bind(o) : v; } });
-  const withBind = (real: D1PreparedStatement, bind: (...v: unknown[]) => D1PreparedStatement) =>
-    new Proxy(real, { get(o, k) { if (k === 'bind') return bind; const v = Reflect.get(o, k, o); return typeof v === 'function' ? v.bind(o) : v; } });
-  st.db = new Proxy(db, {
-    get(o, k) {
-      if (k !== 'prepare') { const v = Reflect.get(o, k, o); return typeof v === 'function' ? v.bind(o) : v; }
-      return (sql: string) => {
-        if (st.ok && unhold && sql.includes('INSERT INTO job_locks') && sql.includes(ACQ)) {
-          const sql2 = sql.replace(ACQ, `${ACQ} OR (job_locks.name = '${PAYOUT_LEASE}' AND job_locks.holder = ?5)`);
-          return withBind(o.prepare(sql2), (...v) => o.prepare(sql2).bind(...v, unhold));
-        }
-        if (st.ok && rehold && sql.trim() === REL) {
-          return withBind(o.prepare(sql), (...v) => {
-            if (v[0] !== PAYOUT_LEASE) return o.prepare(sql).bind(...v);
-            return o.prepare('UPDATE job_locks SET holder = ?, expires_at = ? WHERE name = ? AND holder = ?').bind(rehold.holder, now() + rehold.ms, v[0], v[1]);
-          });
-        }
-        return bound(o.prepare(sql));
-      };
-    },
-  });
-  return st;
+// ---- Stripe's own events, where no webhook endpoint reaches this Worker (paytest/local.mjs) ----------------------------
+/** The kinds the platform's endpoints are subscribed to (docs/stripe.md). */
+const EVENT_TYPES = [/^checkout\.session\./, /^charge\./, /^refund\./, /^payment_intent\.payment_failed$/, /^radar\.early_fraud_warning\./, /^application_fee\./];
+/** Reads the events Stripe has logged since `since` (seconds) on the platform and on every account of the pool, and delivers
+ *  each one once to the real webhook route, oldest first, signed as its endpoint signs it. */
+async function pull(env: Env, ctx: Ctx, origin: string, since: number) {
+  const found: any[] = [];
+  for (const account of [null, ...accounts(env)]) {
+    let after: string | undefined;
+    for (let page = 0; page < 5; page++) {
+      const l = await stripe<any>(env, 'GET', '/events', { limit: 100, 'created[gte]': since, ...(after ? { starting_after: after } : {}) }, { account });
+      // the event log gives a connected account's events without the `account` a webhook delivery carries
+      for (const ev of l.data || []) if (EVENT_TYPES.some((r) => r.test(ev.type))) found.push(account ? { ...ev, account } : ev);
+      if (!l.has_more || !l.data?.length) break;
+      after = l.data.at(-1).id;
+    }
+  }
+  for (const id of accounts(env)) {
+    const l = await stripeV2<any>(env, 'GET', '/core/events', { object_id: id, limit: 20 }).catch(() => ({ data: [] }));
+    // a thin event carries the account's id only
+    for (const ev of l.data || []) if (Date.parse(ev.created) >= since * 1000) { const { data: _data, ...thin } = ev; found.push(thin); }
+  }
+  const at = (ev: any) => (typeof ev.created === 'number' ? ev.created : Date.parse(ev.created) / 1000);
+  const known = new Set((await env.DB.prepare('SELECT id FROM paytest_events WHERE created >= ?').bind(since - 60).all<{ id: string }>()).results.map((r) => r.id));
+  const out = [];
+  for (const ev of found.filter((x) => !known.has(x.id)).sort((x, y) => at(x) - at(y))) {
+    const r = await deliver(env, ctx, origin, ev);
+    if (r.status < 500) await env.DB.prepare('INSERT OR IGNORE INTO paytest_events (id, account, type, created, status) VALUES (?, ?, ?, ?, ?)').bind(ev.id, ev.account || null, ev.type, Math.floor(at(ev)), r.status).run();
+    out.push({ id: ev.id, type: ev.type, account: ev.account || null, status: r.status, ...(r.json?.ignored ? { ignored: r.json.ignored } : {}), ...(r.json?.duplicate ? { duplicate: true } : {}) });
+  }
+  return { delivered: out.length, events: out };
 }
 
 // ---- scheduled jobs on demand ------------------------------------------------------------------------------------
 const JOBS: Record<string, (env: Env) => Promise<unknown>> = {
   'stripe events': (env) => retryStripeEvents(env),
-  'cash in transit': (env) => reconcileCash(env),
-  'processing fees': (env) => fillProcessingFees(env, 50),
-  'risk model': async (env) => runRiskQueue(env, await getSettings(env)),
-  'refund exchange': (env) => fillRefundFx(env),
-  payouts: async (env) => runPayouts(env, await getSettings(env)),
+  'sale charges': (env) => readSaleCharges(env),
+  'sale risk retry': (env) => retrySaleRisk(env),
+  'takedown awards': (env) => finishTakedowns(env),
   'removal refunds': (env) => removalRefunds(env),
+  'risk model': async (env) => runRiskQueue(env, await getSettings(env)),
   'risk daily': async (env) => dailyRisk(env, await getSettings(env)),
-  // the daily cron's final-settlement rounds alone (links, closing), without the rest of that cron line
-  'final settlements': (env) => settlementRounds(env),
 };
 /** Runs the platform's own scheduled handler for one cron line and waits for every job it started.
  *  Strips env.AI by default so paytest cron verification (e.g. 13-scheduled-jobs) spends $0 on Workers AI
@@ -392,104 +297,62 @@ async function cron(env: Env, line: string, allowAi = false) {
   return (await env.DB.prepare('SELECT job, last_run_at, last_ok_at, last_error, last_error_at FROM job_runs WHERE last_run_at >= ? ORDER BY job').bind(t).all()).results;
 }
 
-// ---- Wise sandbox ------------------------------------------------------------------------------------------------
-/** A call to the Wise sandbox with this deployment's sandbox token (sandboxProblem has checked the base). */
-async function wiseCall(env: Env, method: string, path: string, body?: string) {
-  const r = await fetch(String(env.WISE_API_BASE).replace(/\/$/, '') + path, { method, headers: { authorization: `Bearer ${env.WISE_API_TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body || undefined });
-  const text = await r.text(); let json: any = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
-  return { status: r.status, json, text: json ? undefined : text.slice(0, 600) };
-}
-
-// ---- a Wise event ------------------------------------------------------------------------------------------------
-/** Wise signs its webhooks with its own private key, which nobody else has. So that the platform's webhook route can be
- *  given exact events (a duplicate delivery, a refund amount, a payout failure), this delivers an event to the real
- *  route signed with a key pair made here, with only that route's copy of the public key swapped for this request. The
- *  deployment's own Wise key is untouched, and Wise's real sandbox deliveries are still checked against it. */
-let wiseKeys: { priv: CryptoKey; pem: string } | null = null;
-async function wiseEvent(env: Env, ctx: Ctx, origin: string, b: any) {
-  if (!wiseKeys) {
-    const kp = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
-    const der = new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey) as ArrayBuffer);
-    wiseKeys = { priv: kp.privateKey, pem: '-----BEGIN PUBLIC KEY-----\n' + btoa(String.fromCharCode(...der)) + '\n-----END PUBLIC KEY-----' };
-  }
-  const payload = typeof b.raw === 'string' ? b.raw : JSON.stringify(b.event || {});
-  const sig = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', wiseKeys.priv, new TextEncoder().encode(b.tamper ? payload + ' ' : payload)))));
-  const h: Record<string, string> = { 'content-type': 'application/json', 'user-agent': 'paytest' };
-  if (!b.unsigned) h['x-signature-sha256'] = sig;
-  if (b.delivery) h['x-delivery-id'] = String(b.delivery);
-  // own_key: checked against the deployment's real Wise key instead (a forged event must be refused)
-  const e = b.own_key ? env : { ...env, WISE_WEBHOOK_PUBLIC_KEY: wiseKeys.pem };
-  const waits: Promise<unknown>[] = [];
-  const c2 = { waitUntil: (p: Promise<unknown>) => { waits.push(p); }, passThroughOnException: () => {} } as unknown as Ctx;
-  const r = await jsonOf(await handler.fetch!(new Request(origin + '/api/wise/webhook', { method: 'POST', headers: h, body: payload }) as any, e, c2));
-  await Promise.allSettled(waits);
-  return r;
-}
-
 // ---- state -------------------------------------------------------------------------------------------------------
 async function state(env: Env, q: URLSearchParams) {
   const all = async (sql: string, ...p: unknown[]) => (await env.DB.prepare(sql).bind(...p).all()).results as any[];
   const out: any = {};
   const creator = q.get('creator'), buyer = q.get('buyer'), purchase = q.get('purchase');
   if (creator) {
-    const s = await getSettings(env);
-    out.balance = await balanceOf(env, creator);
-    out.withdrawable = await withdrawable(env, s, creator).then((w) => ({ reserve: w.reserve, available: w.available })).catch((e) => ({ error: String((e as Error).message) }));
-    out.ledger = await all('SELECT id, kind, amount_cents, ref, available_at, evidence_hold, event_key, note, created_at FROM creator_ledger WHERE user_id = ? ORDER BY id DESC LIMIT 200', creator);
-    out.sales = await all('SELECT id, project_id, user_id, status, price_cents, fee_cents, net_cents, currency, presentment_currency, presentment_amount, payment_intent, risk_hold, settlement_issue, processing_cents, refunded_cents, dispute_ref, dispute_open_at, efw_ref, radar_level, created_at FROM purchases WHERE owner_id = ? ORDER BY created_at DESC LIMIT 100', creator);
-    out.payouts = await all('SELECT * FROM payouts WHERE user_id = ? ORDER BY requested_at DESC LIMIT 50', creator);
-    out.profile = await env.DB.prepare('SELECT * FROM payout_profiles WHERE user_id = ?').bind(creator).first();
+    out.seller = await env.DB.prepare('SELECT stripe_account, stripe_country, stripe_charges_enabled, stripe_requirements_due, seller_agreement_version, selling_locked_at FROM users WHERE id = ?').bind(creator).first();
+    out.sales = await all('SELECT id, project_id, user_id, status, price_cents, fee_cents, net_cents, currency, stripe_account, presentment_currency, presentment_amount, payment_intent, refunded_cents, dispute_ref, dispute_open_at, dispute_outcome, efw_ref, radar_level, risk_flags, created_at FROM purchases WHERE owner_id = ? ORDER BY created_at DESC LIMIT 100', creator);
+    out.skill_sales = await all('SELECT id, project_id, user_id, status, price_cents, fee_cents, net_cents, stripe_account, payment_intent, refunded_cents, created_at FROM skill_purchases WHERE owner_id = ? ORDER BY created_at DESC LIMIT 100', creator);
     out.risk_cases = await all('SELECT * FROM risk_cases WHERE creator_id = ?', creator).catch(() => []);
   }
   if (buyer) {
-    out.orders = await all('SELECT id, kind, project_id, amount_pence, status, session_id, paid_at, created_at FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 50', buyer);
-    out.purchases = await all('SELECT id, project_id, owner_id, status, price_cents, payment_intent, refunded_cents, dispute_ref, created_at FROM purchases WHERE user_id = ? ORDER BY created_at DESC LIMIT 50', buyer);
+    out.orders = await all('SELECT id, kind, project_id, amount_cents, platform_cents, creator_cents, stripe_account, status, session_id, paid_at, created_at FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 50', buyer);
+    out.purchases = await all('SELECT id, project_id, owner_id, status, price_cents, stripe_account, payment_intent, refunded_cents, dispute_ref, created_at FROM purchases WHERE user_id = ? ORDER BY created_at DESC LIMIT 50', buyer);
     out.refund_requests = await all('SELECT * FROM refund_requests WHERE user_id = ? ORDER BY created_at DESC LIMIT 50', buyer).catch(() => []);
     out.payment_failures = await all('SELECT * FROM payment_failures WHERE buyer_id = ? ORDER BY created_at DESC LIMIT 20', buyer).catch(() => []);
   }
   if (purchase) {
     out.purchase = await env.DB.prepare('SELECT * FROM purchases WHERE id = ?').bind(purchase).first();
-    out.ledger = await all('SELECT id, kind, amount_cents, available_at, evidence_hold, event_key, note FROM creator_ledger WHERE ref = ? ORDER BY id', purchase);
-    out.journal = await all('SELECT entry, kind, account, amount FROM finance_journal WHERE ref = ? ORDER BY id', purchase);
-    out.journal_sum = out.journal.reduce((n: number, r: any) => n + r.amount, 0);
     out.refunds = out.purchase?.payment_intent ? await all('SELECT * FROM stripe_refunds WHERE payment_intent = ?', out.purchase.payment_intent).catch(() => []) : [];
   }
   if (q.get('events')) {
-    out.stripe_events = await all('SELECT id, type, received_at, processed_at, attempts, error FROM stripe_events ORDER BY received_at DESC LIMIT ?', Math.min(200, Number(q.get('events')) || 30));
-    out.wise_events = await all('SELECT * FROM wise_events ORDER BY rowid DESC LIMIT ?', Math.min(200, Number(q.get('events')) || 30)).catch(() => []);
+    out.stripe_events = await all('SELECT id, type, stripe_account, payment_intent, received_at, processed_at, attempts, error FROM stripe_events ORDER BY received_at DESC LIMIT ?', Math.min(200, Number(q.get('events')) || 30));
     out.jobs = await all('SELECT job, last_run_at, last_ok_at, last_error, last_error_at, runs FROM job_runs ORDER BY job');
   }
   if (q.get('users')) out.users = await all('SELECT * FROM paytest_users ORDER BY created_at DESC LIMIT 100');
-  if (q.get('books')) {
-    out.journal_total = (await env.DB.prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal').first<{ n: number }>())?.n;
-    out.accounts = await all('SELECT account, SUM(amount) AS amount, COUNT(*) AS n FROM finance_journal GROUP BY account ORDER BY account');
-    out.unbalanced_entries = await all('SELECT ref, entry, SUM(amount) AS off FROM finance_journal GROUP BY ref, entry HAVING SUM(amount) != 0 LIMIT 20');
-  }
   return out;
 }
 
-/** What this deployment runs on: names only, never values, and a live check that both providers answer as sandboxes. */
+/** What this deployment runs on: names only, never values, a live check that Stripe answers as a sandbox, and the pool of
+ *  selling accounts with what each can do. */
 async function envReport(env: Env) {
   const e = env as unknown as Record<string, unknown>;
-  const names = ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'WISE_API_BASE', 'WISE_API_TOKEN', 'WISE_PROFILE_ID', 'WISE_WEBHOOK_PUBLIC_KEY', 'SESSION_SECRET', 'TEST_MAIL_TOKEN', 'PAYTEST_KEY'];
+  const names = ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_CONNECT_WEBHOOK_SECRET', 'STRIPE_ACCOUNTS_WEBHOOK_SECRET', 'SESSION_SECRET', 'TEST_MAIL_TOKEN', 'PAYTEST_KEY', 'PAYTEST_ACCOUNTS'];
   const bal = await stripe<any>(env, 'GET', '/balance').catch((x) => ({ error: String((x as Error).message) }));
   const acct = await stripe<any>(env, 'GET', '/account').catch(() => null);
-  const wb = await wiseCall(env, 'GET', `/v4/profiles/${env.WISE_PROFILE_ID}/balances?types=STANDARD`).catch((x) => ({ status: 0, json: null, text: String((x as Error).message) }));
   const s = await getSettings(env);
+  const sellers = await Promise.all(accounts(env).map(async (id) => {
+    const a = await stripeV2<any>(env, 'GET', `/core/accounts/${id}`, { include: ['configuration.merchant', 'identity', 'defaults'] }).catch((x) => ({ error: String((x as Error).message).slice(0, 200) }));
+    return { id, country: a.identity?.country || null, currency: a.defaults?.currency || null, card_payments: a.configuration?.merchant?.capabilities?.card_payments?.status || null, fees: a.defaults?.responsibilities?.fees_collector || null, losses: a.defaults?.responsibilities?.losses_collector || null, dashboard: a.dashboard || null, error: a.error || null };
+  }));
   return {
     sandbox_only: sandboxProblem(env) === null, problem: sandboxProblem(env),
     stripe: { key_mode: keyMode(env), api_base: env.STRIPE_API_BASE || 'https://api.stripe.com', livemode: bal.livemode ?? null, account: acct?.id || null, default_currency: acct?.default_currency || null, error: bal.error || null },
-    wise: { base: env.WISE_API_BASE, mode: wiseMode(env), profile: env.WISE_PROFILE_ID, reachable: wb.status === 200, balances: Array.isArray(wb.json) ? wb.json.map((x: any) => ({ currency: x.currency, amount: x.amount?.value })) : null, error: wb.status === 200 ? null : wb.text || wb.status },
+    sellers,
     variables_set: Object.fromEntries(names.map((n) => [n, !!e[n]])),
     origins: { play: env.PUBLIC_ORIGIN, creator: env.CREATOR_ORIGIN, admin: env.ADMIN_ORIGIN },
-    settings: { payouts_enabled: s.payouts_enabled, paid_games_enabled: s.paid_games_enabled, earnings_hold_days: s.earnings_hold_days, platform_fee_percent: s.platform_fee_percent, payout_min_cents: s.payout_min_cents, dispute_fee_cents: s.dispute_fee_cents },
+    settings: { paid_games_enabled: s.paid_games_enabled, paid_skills_enabled: s.paid_skills_enabled, usd_prices_confirmed: s.usd_prices_confirmed, platform_fee_percent: s.platform_fee_percent, platform_fee_open_percent: s.platform_fee_open_percent, skill_fee_percent: s.skill_fee_percent },
     crons: ['* * * * *', '*/10 * * * *', '7,17,27,37,47,57 * * * *', '17 3 * * *'], background_ai_guarded: true, jobs_on_demand: Object.keys(JOBS),
   };
 }
 
 // ---- the /t/ routes ----------------------------------------------------------------------------------------------
 async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Response> {
-  const origin = url.origin, p = url.pathname.replace(/^\/t\/?/, ''), m = req.method;
+  // the address the platform is called at: its own origin, also where the harness itself is reached at another (local runs)
+  const origin = env.PUBLIC_ORIGIN && !/workers\.dev$/.test(url.hostname) ? env.PUBLIC_ORIGIN : url.origin, p = url.pathname.replace(/^\/t\/?/, ''), m = req.method;
   // the key: a header for scripts; for the console page, once in the address, then a cookie
   const cookieKey = (req.headers.get('cookie') || '').match(/(?:^|;\s*)paytest=([^;]+)/)?.[1] || '';
   if (url.searchParams.get('key') && url.searchParams.get('key') === key(env)) {
@@ -525,86 +388,16 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
     const b = await body(), name = String(b.job || ''), fn = JOBS[name];
     if (!fn) return J({ error: 'unknown job', jobs: Object.keys(JOBS) }, 400);
     let result: unknown = null;
-    // { job: 'payouts', wise: { fund: 'unknown_after' }, max: 5 }: the payout run with chosen Wise answers (faultyWise)
-    const faults: string[] = [];
-    // { unhold: '<holder>' }: the payouts lease a test staged with /t/lease passes to the run, so no scheduled run can work
-    // on the staged payouts in between; { rehold: { holder, ms } }: the run hands it back to that holder when it ends, so
-    // the test can stage the next step before any scheduled run sees it. The hand-over is made inside the lease's own
-    // statements (leaseHandover), so there is no moment in which the lease is free for the scheduled run to take.
-    const rehold = name === 'payouts' && b.rehold?.holder ? { holder: String(b.rehold.holder), ms: Math.min(600000, Number(b.rehold.ms) || 180000) } : null;
-    const hand = name === 'payouts' ? leaseHandover(env.DB, b.unhold ? String(b.unhold) : null, rehold) : null;
-    const renv = hand ? { ...env, DB: hand.db } as Env : env;
     // { job: 'risk model', max: 2 }: the platform's own queue run, taking at most that many creators (the scheduled run
     // takes 40, which a request cannot finish when the daily pass has queued hundreds)
-    const run = name === 'payouts' && (b.wise || b.max) ? async () => runPayouts(renv, await getSettings(env), b.wise ? faultyWise(renv, b.wise, faults) : wise(renv), Number(b.max) || 20)
-      : name === 'risk model' && b.max ? async () => runRiskQueue(renv, await getSettings(env), Math.max(1, Math.min(40, Number(b.max) || 1)))
-      : () => fn(renv);
-    // the lease's statements in src/locks.ts changed: the old way (let go before, taken again after, with a short gap)
-    if (name === 'payouts' && b.unhold && !hand?.ok) await env.DB.prepare('DELETE FROM job_locks WHERE name = ? AND holder = ?').bind(PAYOUT_LEASE, String(b.unhold)).run();
+    const run = name === 'risk model' && b.max ? async () => runRiskQueue(env, await getSettings(env), Math.max(1, Math.min(40, Number(b.max) || 1))) : () => fn(env);
     await runJob(env, name, async () => { result = await run(); });
-    // after a hand-over the test's holder has the lease already (this renews it); otherwise it is taken again if free
-    const held = rehold ? !!(await acquire(env, PAYOUT_LEASE, rehold.ms, rehold.holder)) : undefined;
-    return J({ job: name, result, faults, held, handover: hand ? hand.ok : undefined, run: await env.DB.prepare('SELECT * FROM job_runs WHERE job = ?').bind(name).first() });
+    return J({ job: name, result, run: await env.DB.prepare('SELECT * FROM job_runs WHERE job = ?').bind(name).first() });
   }
-  if (p === 'payout' && m === 'POST') {
-    // A payout step with chosen Wise answers (faultyWise), through the platform's own functions. The routes' own guards
-    // (sign-in, second factor, rate limits) are not in this path: they are tested on the real routes.
-    //   { user, action: 'bind', type, details, wise: { createRecipient: 'verify:NAME_MATCHING:PARTIAL_FAILURE:J Smith' } }
-    //   { user, action: 'request', amount_pence, wise: { quote: 'lower:3' } }     { user, action: 'authorize', id, wise }
-    const b = await body(), faults: string[] = [], api = faultyWise(env, b.wise || {}, faults), s = await getSettings(env), user = String(b.user || '');
-    try {
-      const result = b.action === 'bind' ? await bindRecipient(env, s, user, { type: b.type, details: b.details }, api)
-        : b.action === 'request' ? await requestPayout(env, s, user, Number(b.amount_pence), api)
-        : b.action === 'authorize' ? await authorizePayout(env, user, String(b.id || ''), api)
-        : null;
-      if (result === null) return J({ error: 'action is bind, request or authorize' }, 400);
-      return J({ ok: true, result, faults });
-    } catch (e) {
-      const a = e as AppError & { fields?: unknown };
-      if (!(e instanceof AppError)) throw e;
-      return J({ ok: false, status: a.status, code: a.code, error: a.message, hint: a.hint ?? null, fields: a.fields ?? null, faults }, 200);
-    }
-  }
-  if (p === 'checks' && m === 'POST') {
-    // An admin's review results (src/payouts.ts recordChecks, the function behind POST /api/admin/payouts/profiles/:user/checks)
-    // with chosen Wise answers (faultyWise), because the admin route always uses the real client. It bypasses only what the
-    // route does before calling recordChecks: the admin sign-in and role check (requireAdmin) and its JSON parsing.
-    //   { admin, user, body: { recipient: 'approve' }, wise: { acceptConfirmation: 'refuse:...' }, during: { type, details, wise } }
-    // during: inside the acceptance call, the creator links another account through bindRecipient (the real function the
-    // payout-recipient route calls, with its own plan), as if they changed account while the admin approved.
-    const b = await body(), faults: string[] = [], user = String(b.user || ''), s = await getSettings(env);
-    const during = b.during && typeof b.during === 'object' ? b.during : null;
-    let rebound: unknown = null;
-    const hooks = during ? { duringAccept: async () => {
-      try { const pr = await bindRecipient(env, s, user, { type: during.type, details: during.details }, faultyWise(env, during.wise || {}, faults)); rebound = { ok: true, recipient: pr.wise_recipient_id, verification_status: pr.verification_status }; }
-      catch (e) { rebound = { ok: false, error: String((e as Error).message).slice(0, 200), code: (e as AppError).code ?? null }; }
-    } } : {};
-    try {
-      const profile = await recordChecks(env, String(b.admin || 'paytest'), user, b.body || {}, faultyWise(env, b.wise || {}, faults, hooks));
-      return J({ ok: true, profile, faults, rebound });
-    } catch (e) {
-      if (!(e instanceof AppError)) throw e;
-      return J({ ok: false, status: e.status, code: e.code, error: e.message, hint: e.hint ?? null, faults, rebound }, 200);
-    }
-  }
-  if (p === 'license-book' && m === 'POST') {
-    // The license bookings (src/license.ts bookLicenseRefunds, bookLicenseChange) for a license paid through /t/pay. The
-    // webhook reaches them only after creatorFeeSession finds the license's Checkout Session through Stripe's
-    // GET /checkout/sessions?payment_intent=, which only a payment on the hosted Checkout page links (10 LC6). This stands
-    // in for that one lookup alone: the payment intent must be the one /t/pay made for the license's order (Stripe's own
-    // metadata.order_id), then the production function runs on what Stripe's events recorded (stripe_refunds).
-    //   { payment: <payments.id>, payment_intent, action: 'refunds' | 'dispute' | 'dispute_won' }
-    const b = await body();
-    // a refunded duplicate's payments row carries no order_id: its order is the one whose session it was paid through
-    const pay = await env.DB.prepare("SELECT p.id, COALESCE(p.order_id, (SELECT o.id FROM orders o WHERE o.session_id = p.provider_ref)) AS order_id FROM payments p WHERE p.id = ? AND p.kind = 'creator_fee'").bind(String(b.payment || '')).first<{ id: string; order_id: string | null }>();
-    if (!pay) return J({ ok: false, error: 'no such license payment' });
-    const pi = await stripe<any>(env, 'GET', '/payment_intents/' + encodeURIComponent(String(b.payment_intent || '')));
-    if (!pay.order_id || pi?.metadata?.order_id !== pay.order_id) return J({ ok: false, error: 'the payment intent is not the one paid for this license' });
-    const action = String(b.action || 'refunds');
-    if (action === 'refunds') return J({ ok: true, statements: await bookLicenseRefunds(env, pay.id, pi.id) });
-    if (action === 'dispute' || action === 'dispute_won') { await bookLicenseChange(env, pay.id, action === 'dispute' ? 'license_dispute' : 'license_dispute_won'); return J({ ok: true }); }
-    return J({ ok: false, error: 'unknown action' });
-  }
+  // { since }: Stripe's own events since then (seconds), read from its log and delivered to the webhook route
+  if (p === 'pull' && m === 'POST') { const b = await body(); return J(await pull(env, ctx, origin, Number(b.since) || Math.floor(now() / 1000) - 600)); }
+  // { user, seller? }: a selling account of the pool for an account made without one, or another one
+  if (p === 'seller' && m === 'POST') { const b = await body(); return J(await giveSeller(env, String(b.user || ''), b.seller ? String(b.seller) : undefined)); }
   if (p === 'dispute' && m === 'POST') {
     // A dispute whose amount the sandbox cannot make (src/earnings.ts applyDispute). Stripe's test cards open every
     // dispute for the whole amount still on the charge, so a partial chargeback that leaves an undisputed rest (review
@@ -613,34 +406,18 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
     // its refund of the rest at Stripe, the refund's own events) is the production code against the sandbox.
     //   { payment_intent, id: 'dp_paytest_...', status, amount, currency?, balance_transactions? }
     const b = await body();
-    const pi = await stripe<any>(env, 'GET', '/payment_intents/' + encodeURIComponent(String(b.payment_intent || '')));
+    const sold = await env.DB.prepare('SELECT stripe_account FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT stripe_account FROM skill_purchases WHERE payment_intent = ?1').bind(String(b.payment_intent || '')).first<{ stripe_account: string | null }>();
+    const pi = await stripe<any>(env, 'GET', '/payment_intents/' + encodeURIComponent(String(b.payment_intent || '')), {}, { account: sold?.stripe_account });
     if (!pi?.id || pi.status !== 'succeeded') return J({ ok: false, error: 'not a succeeded payment intent of this sandbox' });
     if (!/^dp_paytest_/.test(String(b.id || ''))) return J({ ok: false, error: "the dispute id must start with dp_paytest_" });
     const d = { id: String(b.id), status: String(b.status || 'needs_response'), amount: Number(b.amount), currency: String(b.currency || pi.currency), reason: 'general', payment_intent: pi.id, balance_transactions: Array.isArray(b.balance_transactions) ? b.balance_transactions : [] };
     return J({ ok: true, result: await applyDispute(env, d) });
   }
-  if (p === 'lease' && m === 'POST') {
-    // Holds the payouts lease for a test (src/locks.ts, the same lease every payout run and Wise webhook takes), so a
-    // payout can be staged without the scheduled run touching it: { action: 'take' | 'drop', holder, ms }.
-    const b = await body(), holder = String(b.holder || 'paytest');
-    if (b.action === 'drop') { await release(env, { name: PAYOUT_LEASE, holder, ttlMs: 0 }); return J({ held: false }); }
-    const l = await acquire(env, PAYOUT_LEASE, Math.min(600000, Number(b.ms) || 180000), holder);
-    return J({ held: !!l, lock: await env.DB.prepare('SELECT holder, expires_at FROM job_locks WHERE name = ?').bind(PAYOUT_LEASE).first() });
-  }
-  // what the payout run adds to the reserve floor for open disputes and early fraud warnings (src/payouts.ts disputeExposure)
-  if (p === 'exposure') return J({ exposure: await disputeExposure(env, await getSettings(env)) });
   if (p === 'state') return J(await state(env, url.searchParams));
   if (p === 'mail' && m === 'GET') {
     await env.DB.prepare(MAIL_TABLE).run();
     const rows = (await env.DB.prepare('SELECT at, to_addr AS "to", subject, text FROM paytest_mail ORDER BY id DESC LIMIT 200').all()).results;
     return J({ mail: rows.length ? rows : outbox.slice().reverse() });
-  }
-  if (p === 'mature' && m === 'POST') {
-    // moves the creator's unheld earnings to "available now": the hold period itself is asserted by the tests on
-    // available_at; this only saves waiting 14 days before a withdrawal can be tried
-    const b = await body(), t = now();
-    const r = await env.DB.prepare('UPDATE creator_ledger SET available_at = ? WHERE user_id = ? AND available_at > ?').bind(t - 1000, String(b.creator || ''), t).run();
-    return J({ ok: true, rows: r.meta.changes });
   }
   if (p === 'sql' && m === 'POST') {
     const b = await body(), sql = String(b.sql || '');
@@ -649,35 +426,34 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
     catch (e) { return J({ error: String((e as Error).message) }, 400); }
   }
   if (p.startsWith('stripe/')) {
-    // the sandbox Stripe API with this deployment's test key: refunds made "in the Dashboard", dispute evidence, reads
-    const path = '/' + p.slice(7), params = m === 'GET' ? Object.fromEntries(url.searchParams) : await body();
-    if (m === 'DELETE') { const r = await fetch('https://api.stripe.com/v1' + path, { method: 'DELETE', headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}` } }); return J(await r.json(), r.status); }
-    try { return J(await stripe(env, m === 'GET' ? 'GET' : 'POST', path, params)); }
+    // the sandbox Stripe API with this deployment's test key: refunds made "in the Dashboard", dispute evidence, reads.
+    // x-paytest-account: as that connected account; stripe/v2/…: the v2 API
+    const path = '/' + p.slice(7), params = m === 'GET' ? Object.fromEntries(url.searchParams) : await body(), as = req.headers.get('x-paytest-account'), account = isAccountId(as) ? as : null;
+    if (m === 'DELETE') { const r = await fetch('https://api.stripe.com/v1' + path, { method: 'DELETE', headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, ...(account ? { 'stripe-account': account } : {}) } }); return J(await r.json(), r.status); }
+    try { return J(path.startsWith('/v2/') ? await stripeV2(env, m === 'GET' ? 'GET' : 'POST', path.slice(3), params) : await stripe(env, m === 'GET' ? 'GET' : 'POST', path, params, { account })); }
     catch (e) { return J({ error: String((e as Error).message), code: (e as any)?.stripeCode || null }, 400); }
   }
   if (p === 'unblock' && m === 'POST') {
-    // A refund made as "fraudulent" puts the card on the account's Radar block list, so Stripe's fraud test cards are
-    // refused the next time. Emptying the sandbox block lists lets those tests run again.
+    // A refund made as "fraudulent" puts the card on the block list of the account it was made on, so Stripe's fraud test
+    // cards are refused there the next time. Emptying the sandbox block lists lets those tests run again.
     const removed: string[] = [];
-    const lists = await stripe<any>(env, 'GET', '/radar/value_lists', { limit: 100 });
-    for (const alias of ['card_fingerprint_blocklist', 'email_blocklist']) {
-      const vl = (lists.data || []).find((v: any) => v.alias === alias);
-      const l = vl ? await stripe<any>(env, 'GET', '/radar/value_list_items', { value_list: vl.id, limit: 100 }) : { data: [] };
-      for (const it of l.data || []) { await fetch('https://api.stripe.com/v1/radar/value_list_items/' + it.id, { method: 'DELETE', headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}` } }); removed.push(`${alias}:${it.id}`); }
+    for (const account of [null, ...accounts(env)]) {
+      const lists = await stripe<any>(env, 'GET', '/radar/value_lists', { limit: 100 }, { account }).catch(() => ({ data: [] }));
+      for (const alias of ['card_fingerprint_blocklist', 'email_blocklist']) {
+        const vl = (lists.data || []).find((v: any) => v.alias === alias);
+        const l = vl ? await stripe<any>(env, 'GET', '/radar/value_list_items', { value_list: vl.id, limit: 100 }, { account }) : { data: [] };
+        for (const it of l.data || []) { await fetch('https://api.stripe.com/v1/radar/value_list_items/' + it.id, { method: 'DELETE', headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, ...(account ? { 'stripe-account': account } : {}) } }); removed.push(`${account || 'platform'}:${alias}:${it.id}`); }
+      }
     }
     return J({ removed });
   }
-  if (p === 'wise-event' && m === 'POST') return J(await wiseEvent(env, ctx, origin, await body()));
-  if (p.startsWith('wise/')) return J(await wiseCall(env, m, '/' + p.slice(5) + url.search, m === 'GET' ? undefined : await req.text()));
-  // the TaxBandits sandbox suite and raw calls (paytest/taxbandits.ts)
-  if (p.startsWith('tb/')) return J(await tbRoute(req, env, ctx, origin, p.slice(3)));
   if (p.startsWith('as/')) {
     // any platform route as a test account: /t/as/<user id>/api/...   (x-paytest-ip sets the network, x-paytest-fresh a new sign-in)
     const i = p.indexOf('/', 3), user = p.slice(3, i < 0 ? undefined : i), path = (i < 0 ? '/' : p.slice(i)) + url.search;
     if (!(await env.DB.prepare('SELECT 1 FROM users WHERE id = ?').bind(user).first())) return J({ error: 'no such account' }, 404);
     const raw = m === 'GET' || m === 'HEAD' ? undefined : await req.text();
     const pass: Record<string, string> = {};
-    for (const h of ['content-type', 'stripe-signature', 'x-signature-sha256', 'x-delivery-id', 'idempotency-key']) { const v = req.headers.get(h); if (v) pass[h] = v; }
+    for (const h of ['content-type', 'stripe-signature', 'idempotency-key']) { const v = req.headers.get(h); if (v) pass[h] = v; }
     return call(env, ctx, origin, { method: m, path, raw, user, ip: req.headers.get('x-paytest-ip') || undefined, fresh: req.headers.get('x-paytest-fresh') === '1', headers: pass, country: req.headers.get('x-paytest-country') || undefined, region: req.headers.get('x-paytest-region') || undefined });
   }
   return J({ error: 'Unknown test route.' }, 404);
@@ -691,8 +467,8 @@ export default {
     const url = new URL(req.url);
     if (url.pathname === '/t' || url.pathname.startsWith('/t/')) return harness(req, env, ctx, url).catch((e) => J({ error: 'test route failed: ' + String((e as Error)?.message || e), stack: String((e as Error)?.stack || '').slice(0, 600) }, 500));
     // a page navigation (the return from Stripe Checkout included) lands on the console; everything else is the platform.
-    // The sign-in pages and the Creator Console open as on the real site, so a person can try a flow by hand (the
-    // identity check comes back to /console/earnings).
+    // The sign-in pages and the Creator Console open as on the real site, so a person can try a flow by hand (opening a
+    // selling account comes back to /console/earnings).
     if (req.method === 'GET' && !/^\/(api|mcp|oauth|acp|assets|fonts|icons|\.well-known|login|signup|console)(\/|$)/.test(url.pathname) && (req.headers.get('accept') || '').includes('text/html'))
       return new Response(null, { status: 302, headers: { location: '/t/' + (url.search ? '#back=' + encodeURIComponent(url.pathname + url.search) : '') } });
     return handler.fetch!(req as any, env, ctx);

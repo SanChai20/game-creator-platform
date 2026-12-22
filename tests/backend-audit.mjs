@@ -54,7 +54,7 @@ const S = { ...defaults, refund_window_hours: 0 };
 const user = (DB, id, extra = '') => DB.sql.prepare(`INSERT INTO users (id, email, name, pw_hash, role, status, created_at${extra ? ', ' + extra.split('=')[0] : ''}) VALUES (?, ?, ?, '', 'user', 'active', 0${extra ? ', ?' : ''})`)
   .run(...[id, id + '@x.test', 'N' + id, ...(extra ? [extra.split('=')[1]] : [])]);
 const game = (DB, id, owner, price = 1000) => DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, created_at, updated_at) VALUES (?, ?, ?, ?, 'live', 1, ?, 0, 0)").run(id, owner, id, 'Game ' + id, price);
-const sales = (DB) => DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales;
+const sales = (DB, id = 'g1') => DB.sql.prepare('SELECT sales FROM projects WHERE id = ?').get(id).sales;
 function stubPay() {
   const calls = { refunds: 0 };
   return { calls, async refund(_pi, id) { calls.refunds++; return { id: 're_' + id, status: 'succeeded' }; } };
@@ -185,11 +185,12 @@ test('an admin refund after a denied request shows the refund, not the old denia
 
 // ---- the books under random event orders -------------------------------------------------------------------------------
 test('property: whatever order Stripe sends a full refund, a dispute and its outcome in, the sale is counted at most once and access follows', async () => {
-  const rand = rng(7);
+  const rand = rng(7), DB = d1(), env = { DB };
   for (let trial = 0; trial < 120; trial++) {
-    const DB = d1(), env = { DB };
-    user(DB, 'u_maker'); user(DB, 'u_buyer'); game(DB, 'g1', 'u_maker');
-    await recordPurchase(env, { ...S, platform_fee_percent: Math.floor(rand() * 40) }, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 100 + Math.floor(rand() * 9900), provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1', stripeAccount: 'acct_m' });
+    // people, a game and a payment of their own for every trial, in one database
+    const [maker, buyer, gid, pi] = ['u_maker', 'u_buyer', 'g', 'pi_'].map((x) => x + trial);
+    user(DB, maker); user(DB, buyer); game(DB, gid, maker);
+    await recordPurchase(env, { ...S, platform_fee_percent: Math.floor(rand() * 40) }, { userId: buyer, projectId: gid, ownerId: maker, title: 'G', priceCents: 100 + Math.floor(rand() * 9900), provider: 'stripe', providerRef: 'cs_' + trial, paymentIntent: pi, stripeAccount: 'acct_m' });
     const events = [];
     if (rand() < 0.5) events.push(['full']);
     if (rand() < 0.5) events.push(['dispute']);
@@ -197,14 +198,14 @@ test('property: whatever order Stripe sends a full refund, a dispute and its out
     for (let i = events.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [events[i], events[j]] = [events[j], events[i]]; }   // any order
     // and every event may arrive twice (Stripe retries)
     for (const e of events.flatMap((e) => (rand() < 0.4 ? [e, e] : [e]))) {
-      if (e[0] === 'full') await refundPurchase(env, { paymentIntent: 'pi_1' });
-      else if (e[0] === 'dispute') await disputePurchase(env, 'pi_1');
-      else await disputeWon(env, 'pi_1');
-      assert.ok(sales(DB) === 0 || sales(DB) === 1, `trial ${trial}: sales ${sales(DB)} after ${JSON.stringify(events)}`);
+      if (e[0] === 'full') await refundPurchase(env, { paymentIntent: pi });
+      else if (e[0] === 'dispute') await disputePurchase(env, pi);
+      else await disputeWon(env, pi);
+      assert.ok(sales(DB, gid) === 0 || sales(DB, gid) === 1, `trial ${trial}: sales ${sales(DB, gid)} after ${JSON.stringify(events)}`);
     }
-    const st = DB.sql.prepare('SELECT status FROM purchases').get().status;
-    assert.equal(await owns(env, 'u_buyer', 'g1'), st === 'paid' || st === 'dispute_won', `trial ${trial}: ${st}`);
-    assert.equal(sales(DB), st === 'paid' || st === 'dispute_won' ? 1 : 0, `trial ${trial}: ${st}`);
+    const st = DB.sql.prepare('SELECT status FROM purchases WHERE project_id = ?').get(gid).status;
+    assert.equal(await owns(env, buyer, gid), st === 'paid' || st === 'dispute_won', `trial ${trial}: ${st}`);
+    assert.equal(sales(DB, gid), st === 'paid' || st === 'dispute_won' ? 1 : 0, `trial ${trial}: ${st}`);
   }
 });
 

@@ -163,7 +163,7 @@ test('positive event.cron dispatch executes disjoint lanes across all 5 triggers
     const executedByCron = new Map();
     for (const cron of EXPECTED_CRONS) {
       const db = d1();
-      const env = makeEnv(db, { WISE_API_BASE: 'https://wise.invalid' });
+      const env = makeEnv(db);
       const pending = [];
       await worker.scheduled(
         { cron, scheduledTime: Date.now(), noRetry() {} },
@@ -257,14 +257,15 @@ test('Lane A (*/10 * * * *) executes financial and outbox steps strictly seriall
   };
 
   try {
-    const env = makeEnv(db, { WISE_API_BASE: 'https://wise.invalid' });
+    const env = makeEnv(db);
     await dispatchScheduledCron(CRON_MONEY, env);
     const expectedMoney = JOBS.filter((j) => j.lane === 'money').map((j) => j.job);
     assert.deepEqual(completedOrder, expectedMoney, 'Lane A steps completed strictly in serialized order');
     assert.equal(maxConcurrent, 1, 'at most 1 Lane A job active at any instant');
     assert.deepEqual(startedBeforePrevFinished, [], 'no job started before previous finished');
-    assert.ok(completedOrder.indexOf('stripe events') < completedOrder.indexOf('payouts'));
-    assert.ok(completedOrder.indexOf('payouts') < completedOrder.indexOf('email outbox'));
+    assert.ok(completedOrder.indexOf('stripe events') < completedOrder.indexOf('sale charges'));
+    assert.ok(completedOrder.indexOf('sale charges') < completedOrder.indexOf('removal refunds'));
+    assert.ok(completedOrder.indexOf('removal refunds') < completedOrder.indexOf('email outbox'));
     assert.ok(completedOrder.indexOf('email outbox') < completedOrder.indexOf('push outbox'));
   } finally {
     globalThis.fetch = origFetch;

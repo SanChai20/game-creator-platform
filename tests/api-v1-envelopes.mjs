@@ -614,25 +614,9 @@ test('createSessionCookies honours explicit mfaUsed and 2FA disable revokes othe
 // 6. WEBHOOK_PATHS CSRF/auth exemptions, signature rejection, Origin 403, admin site 404
 // ---------------------------------------------------------------------------
 test('WEBHOOK_PATHS bypass CSRF/auth and enforce signatures; cross-origin mutations return 403; /api/v1/admin/* 404s off admin origin', async () => {
-  const env = makeEnv({
-    STRIPE_WEBHOOK_SECRET: 'whsec_test',
-    WISE_WEBHOOK_PUBLIC_KEY: 'invalid-pem',
-    DIDIT_WEBHOOK_SECRET: 'didit_sec',
-    TAXBANDITS_CLIENT_ID: 'tb_id',
-    TAXBANDITS_CLIENT_SECRET: 'tb_sec',
-    TAXBANDITS_USER_TOKEN: 'tb_tok',
-  });
+  const env = makeEnv({ STRIPE_WEBHOOK_SECRET: 'whsec_test', STRIPE_CONNECT_WEBHOOK_SECRET: 'whsec_test_connect', STRIPE_ACCOUNTS_WEBHOOK_SECRET: 'whsec_test_accounts' });
 
-  const webhookPaths = [
-    '/webhooks/stripe',
-    '/webhooks/wise',
-    '/webhooks/didit',
-    '/webhooks/taxbandits',
-    '/api/stripe/webhook',
-    '/api/wise/webhook',
-    '/api/didit/webhook',
-    '/api/taxbandits/webhook',
-  ];
+  const webhookPaths = ['/webhooks/stripe', '/api/stripe/webhook'];
   for (const path of webhookPaths) {
     const res = await worker.fetch(
       new Request(`https://hearthcade.test${path}`, {
@@ -1078,38 +1062,23 @@ test('Gate 2 probe: /orders.csv streams >=1,005 rows with created_at ties withou
 });
 
 test('Gate 2 probe: path tricks, assistant header isolation, and /api/v1/* 400..429 error envelopes', async () => {
-  const kp = await crypto.subtle.generateKey(
-    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
-    true,
-    ['sign', 'verify'],
-  );
-  const spki = await crypto.subtle.exportKey('spki', kp.publicKey);
-  const wisePem = `-----BEGIN PUBLIC KEY-----\n${Buffer.from(spki).toString('base64')}\n-----END PUBLIC KEY-----`;
-  const env = makeEnv({
-    DEPLOY_DRIVER: '',
-    STRIPE_WEBHOOK_SECRET: 'whsec_test',
-    WISE_WEBHOOK_PUBLIC_KEY: wisePem,
-    DIDIT_WEBHOOK_SECRET: 'didit_sec',
-    TAXBANDITS_CLIENT_ID: 'tb_id',
-    TAXBANDITS_CLIENT_SECRET: 'tb_sec',
-    TAXBANDITS_USER_TOKEN: 'tb_tok',
-  });
+  const env = makeEnv({ DEPLOY_DRIVER: '', STRIPE_WEBHOOK_SECRET: 'whsec_test' });
 
   // Path traversal & assistant scope checks
   for (const path of ['/webhooks/stripe/../../api/v1/admin/overview', '/webhooks/stripe/%2e%2e/%2e%2e/api/v1/admin/overview', '/api/v1//admin/overview']) {
     const r = await worker.fetch(new Request(`https://hearthcade.test${path}`), env, WORKER_CTX);
     assert.equal(r.status, 404, `${path} must 404 on play origin`);
   }
-  const wiseSpoof = await worker.fetch(
-    new Request('https://hearthcade.test/webhooks/wise', {
+  const spoof = await worker.fetch(
+    new Request('https://hearthcade.test/webhooks/stripe', {
       method: 'POST',
-      headers: { origin: 'https://evil.example', 'x-test-notification': 'true', 'content-type': 'application/json' },
-      body: '{"event_type":"transfers#state-change"}',
+      headers: { origin: 'https://evil.example', 'stripe-signature': `t=${Math.floor(Date.now() / 1000)},v1=${'0'.repeat(64)}`, 'content-type': 'application/json' },
+      body: '{"id":"evt_1","type":"checkout.session.completed","livemode":false}',
     }),
     env,
     WORKER_CTX,
   );
-  assert.equal(wiseSpoof.status, 400);
+  assert.equal(spoof.status, 400);
 
   const playerDraft = await worker.fetch(
     new Request('https://creator.hearthcade.test/api/v1/console/purchase-help/case_1/draft', {

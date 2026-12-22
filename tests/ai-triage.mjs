@@ -591,7 +591,7 @@ test('clip upload Clef moderation refuses unsafe clips (409 clip_refused), holds
 // =================================================================================================
 // 6. All 9 Frontline Queues (src/ai-triage.ts)
 // =================================================================================================
-test('all 9 frontline AI triage queues produce zero-vendor-name advisory outputs, emit required notifyAdmins alerts, and never auto-disburse or drop holds', async () => {
+test('every frontline AI triage queue produces zero-vendor-name advisory outputs, emits its notifyAdmins alerts, and never refunds or lowers a risk level', async () => {
   const db = d1();
   seedUsersAndProject(db);
   const t = Date.now();
@@ -599,19 +599,16 @@ test('all 9 frontline AI triage queues produce zero-vendor-name advisory outputs
 
   await setSettings(makeEnv(db), { support_ai_triage: true, content_check: true });
 
-  // Seed order + purchase + plays for Queue #1, #2, #6
+  // Seed order + purchase + plays for Queue #1 and #2
   db.sql.exec(`
-    INSERT INTO orders (id, user_id, kind, project_id, owner_id, currency, list_pence, amount_pence, tax_pence, discount, creator_discount_pence, platform_subsidy_pence, commission_bps, open_implementation, fee_policy, platform_pence, creator_pence, status, created_at, paid_at)
-    VALUES ('ord_1', 'u_buyer', 'game', 'p_1', 'u_creator', 'gbp', 500, 500, 0, 0, 0, 0, 1500, 0, 'v7.3', 75, 425, 'paid', ${t - 2 * DAY}, ${t - 2 * DAY});
+    INSERT INTO orders (id, user_id, kind, project_id, owner_id, currency, list_cents, amount_cents, tax_cents, discount, creator_discount_cents, platform_subsidy_cents, commission_bps, open_implementation, fee_policy, platform_cents, creator_cents, status, created_at, paid_at)
+    VALUES ('ord_1', 'u_buyer', 'game', 'p_1', 'u_creator', 'usd', 500, 500, 0, 0, 0, 0, 1500, 0, 'connect-1', 75, 425, 'paid', ${t - 2 * DAY}, ${t - 2 * DAY});
 
-    INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, currency, order_id, dispute_ref, dispute_open_at, dispute_due_by, dispute_reason, risk_hold)
-    VALUES ('pur_1', 'u_buyer', 'p_1', 'u_creator', 500, 75, 425, 'stripe', 'cs_1', 'pi_1', 'paid', ${t - 2 * DAY}, 'gbp', 'ord_1', 'dp_urgent_1', ${t - 3600_000}, ${t + 24 * 3600_000}, 'product_not_received', 1);
+    INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, currency, order_id, dispute_ref, dispute_open_at, dispute_due_by, dispute_reason)
+    VALUES ('pur_1', 'u_buyer', 'p_1', 'u_creator', 500, 75, 425, 'stripe', 'cs_1', 'pi_1', 'paid', ${t - 2 * DAY}, 'usd', 'ord_1', 'dp_urgent_1', ${t - 3600_000}, ${t + 24 * 3600_000}, 'product_not_received');
 
     INSERT INTO plays (id, project_id, version, env, user_id, started_at, seen_at, last_beat_at, counted, gap_ms)
     VALUES ('play_q', 'p_1', 1, 'live', 'u_buyer', ${t - 3600_000}, ${t - 3300_000}, ${t - 3300_000}, 1, 0);
-
-    INSERT INTO creator_ledger (user_id, kind, ref, amount_cents, note, available_at, created_at, currency, evidence_hold)
-    VALUES ('u_creator', 'sale', 'pur_1', 425, 'sale', ${t + 10 * DAY}, ${t - 2 * DAY}, 'gbp', 1);
 
     -- Queue #1: Purchase case with adversarial prompt-injection inside message
     INSERT INTO purchase_cases (id, purchase_id, item, buyer_id, owner_id, project_id, topic, status, last_from, created_at, updated_at)
@@ -621,7 +618,7 @@ test('all 9 frontline AI triage queues produce zero-vendor-name advisory outputs
 
     -- Queue #2: Manual refund request
     INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, note, played_seconds, bought_at, created_at, currency)
-    VALUES ('rr_1', 'pur_1', 'u_buyer', 'p_1', 'u_creator', 500, 'pending', 'Won not load', 300, ${t - 2 * DAY}, ${t - 1000}, 'gbp');
+    VALUES ('rr_1', 'pur_1', 'u_buyer', 'p_1', 'u_creator', 500, 'pending', 'Won not load', 300, ${t - 2 * DAY}, ${t - 1000}, 'usd');
 
     -- Queue #3: DMCA actionable complete notice + incomplete notice
     INSERT INTO copyright_notices (id, kind, project_id, owner_id, user_id, name, organization, address, phone, email, work, material, explanation, signature, statements, status, note, net, created_at)
@@ -708,7 +705,7 @@ test('all 9 frontline AI triage queues produce zero-vendor-name advisory outputs
           return {
             choices: [{
               message: {
-                content: 'Reviewed via Stripe and Wise on Cloudflare Workers AI: <script>alert(1)</script> Verified 500p order pur_1 with 300s play time. Recommend staff check.',
+                content: 'Reviewed via Stripe and Wise on Cloudflare Workers AI: <script>alert(1)</script> Verified $5.00 order pur_1 with 300s play time. Recommend staff check.',
               },
             }],
             usage: { prompt_tokens: 90, completion_tokens: 30 },
@@ -720,7 +717,7 @@ test('all 9 frontline AI triage queues produce zero-vendor-name advisory outputs
     },
   });
 
-  // Execute unified runner across all 9 frontline queues
+  // Execute the unified runner across every frontline queue
   const summary = await triage.runAiTriageQueues(env);
   assert.equal(summary.errors, 0, 'all frontline triage queues succeeded with 0 errors');
   assert.ok(summary.processed >= 10, `expected >= 10 items processed, got ${summary.processed}`);
@@ -734,7 +731,7 @@ test('all 9 frontline AI triage queues produce zero-vendor-name advisory outputs
   const pcTriage = JSON.parse(pc.ai_triage);
   assert.equal(pcTriage.inquiry_class, 'broken_game');
   assert.equal(pcTriage.recommended_resolution, 'refund_review');
-  assert.equal(pcTriage.telemetry.price_pence, 500);
+  assert.equal(pcTriage.telemetry.price_cents, 500);
   assert.ok(pc.ai_triage_at > 0);
   assert.equal(pc.status, 'escalated', 'never auto-closes or auto-resolves escalated case');
 
@@ -743,7 +740,7 @@ test('all 9 frontline AI triage queues produce zero-vendor-name advisory outputs
   const rrBrief = JSON.parse(rr.ai_brief);
   assert.equal(rr.status, 'pending', 'never auto-disburses manual refund');
   assert.equal(rrBrief.advisory_only, true);
-  assert.equal(rrBrief.price_pence, 500);
+  assert.equal(rrBrief.price_cents, 500);
   assert.doesNotMatch(rrBrief.brief, VENDOR_RE);
   assert.doesNotMatch(rrBrief.brief, /<script/i);
   assert.equal(db.sql.prepare('SELECT COUNT(*) AS n FROM stripe_refunds').get().n, 0);
@@ -774,21 +771,7 @@ test('all 9 frontline AI triage queues produce zero-vendor-name advisory outputs
   assert.doesNotMatch(stReq.ai_rationale, VENDOR_RE);
   assert.equal(db.sql.prepare("SELECT storage_bytes FROM projects WHERE id = 'p_1'").get().storage_bytes, null);
 
-  // Queue #6 assertions (Dispute evidence pack + <72h urgent alert deduped)
-  const dep = db.sql.prepare('SELECT evidence_json, evidence_text, urgent_alerted_at FROM dispute_evidence_packs WHERE purchase_id = ?').get('pur_1');
-  const depJson = JSON.parse(dep.evidence_json);
-  assert.equal(depJson.receipt_id, 'pur_1');
-  assert.equal(depJson.amount_pence, 500);
-  assert.equal(depJson.play_session_count, 1);
-  assert.equal(depJson.verified_play_seconds, 300);
-  assert.ok(dep.urgent_alerted_at > 0);
-  assert.doesNotMatch(dep.evidence_text, VENDOR_RE);
-  assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM email_outbox WHERE kind = 'dispute_urgent_deadline'").get().n, 2);
-  // Re-running buildDisputeEvidencePack does not duplicate urgent alert
-  const depRepeat = await triage.buildDisputeEvidencePack(env, 'game', 'pur_1');
-  assert.equal(depRepeat.alerted, false);
-
-  // Queue #7 assertions (Risk L2 + appeal summarized, hold & level never lowered)
+  // Queue #7 assertions (Risk L2 + appeal summarized, the level and its signal never lowered)
   const rc = db.sql.prepare("SELECT level, ai_summary, ai_triage_at FROM risk_cases WHERE creator_id = 'u_creator'").get();
   const ra = db.sql.prepare("SELECT status, ai_summary, ai_triage_at FROM risk_appeals WHERE id = 'ra_1'").get();
   assert.equal(rc.level, 2, 'risk level never lowered by AI triage');
@@ -796,7 +779,7 @@ test('all 9 frontline AI triage queues produce zero-vendor-name advisory outputs
   assert.ok(rc.ai_triage_at > 0 && ra.ai_triage_at > 0);
   assert.doesNotMatch(rc.ai_summary, VENDOR_RE);
   assert.doesNotMatch(ra.ai_summary, VENDOR_RE);
-  assert.equal(db.sql.prepare("SELECT risk_hold FROM purchases WHERE id = 'pur_1'").get().risk_hold, '1', 'purchase risk_hold stays active');
+  assert.equal(db.sql.prepare("SELECT status FROM risk_signals WHERE id = 'rs_1'").get().status, 'active', 'the signal stays active');
 
   // Queue #9 assertions (UGC corroboration gate + pending version SLA alert)
   const clp1 = db.sql.prepare("SELECT hidden_at, hidden_by, ai_triage FROM clips WHERE id = 'clp_1rep'").get();
@@ -863,7 +846,7 @@ test('risk triage compacts 200 KB of risk_signals.evidence and boundedDataValue 
   assert.match(compacted, /500 items/);
   assert.match(compacted, /keys_count.*500/);
 
-  // End-to-end: 20 active risk_signals x >10 KB evidence (~200 KB total) + huge name_check_note + 15 content events
+  // End-to-end: 20 active risk_signals x >10 KB evidence (~200 KB total) + 15 content events
   const db = d1();
   seedUsersAndProject(db);
   const t = Date.now();
@@ -872,9 +855,6 @@ test('risk triage compacts 200 KB of risk_signals.evidence and boundedDataValue 
   db.sql.prepare(
     "INSERT INTO risk_cases (creator_id, level, level_since, shadow_level, risk_index, trust_tier, ever_restricted, updated_at) VALUES ('u_creator', 3, ?, 3, 95, 'new', 1, ?)",
   ).run(t - 3600_000, t);
-  db.sql.prepare(
-    "INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, name_check_status, name_check_note, submitted_at, updated_at) VALUES ('u_creator', 'Creator One', 'GB', 'W-8BEN', 'GBP', 'mismatch', ?, ?, ?)",
-  ).run('Mismatch details: ' + 'N'.repeat(4000), t, t);
 
   const insertSig = db.sql.prepare(
     "INSERT INTO risk_signals (id, creator_id, code, family, strength, status, shadow, redline, episode, first_seen, last_seen, evidence) VALUES (?, 'u_creator', ?, ?, ?, 'active', 0, ?, 1, ?, ?, ?)",
@@ -966,10 +946,10 @@ test('risk_cases, purchase_cases, and support_tickets skip unchanged re-triage (
     VALUES ('rs_dedup_1', 'u_creator', 'fraud_cluster', 'FRAUD', 'strong', 'active', 0, 0, 1, ${t - 100_000}, ${t - 10_000}, '{"fraud_sales":3}');
 
     -- Purchase case + sale
-    INSERT INTO orders (id, user_id, kind, project_id, owner_id, currency, list_pence, amount_pence, tax_pence, discount, creator_discount_pence, platform_subsidy_pence, commission_bps, open_implementation, fee_policy, platform_pence, creator_pence, status, created_at, paid_at)
-    VALUES ('ord_d1', 'u_buyer', 'game', 'p_1', 'u_creator', 'gbp', 500, 500, 0, 0, 0, 0, 1500, 0, 'v7.3', 75, 425, 'paid', ${t - 86400_000}, ${t - 86400_000});
+    INSERT INTO orders (id, user_id, kind, project_id, owner_id, currency, list_cents, amount_cents, tax_cents, discount, creator_discount_cents, platform_subsidy_cents, commission_bps, open_implementation, fee_policy, platform_cents, creator_cents, status, created_at, paid_at)
+    VALUES ('ord_d1', 'u_buyer', 'game', 'p_1', 'u_creator', 'usd', 500, 500, 0, 0, 0, 0, 1500, 0, 'connect-1', 75, 425, 'paid', ${t - 86400_000}, ${t - 86400_000});
     INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, currency, order_id)
-    VALUES ('pur_d1', 'u_buyer', 'p_1', 'u_creator', 500, 75, 425, 'stripe', 'cs_d1', 'pi_d1', 'paid', ${t - 86400_000}, 'gbp', 'ord_d1');
+    VALUES ('pur_d1', 'u_buyer', 'p_1', 'u_creator', 500, 75, 425, 'stripe', 'cs_d1', 'pi_d1', 'paid', ${t - 86400_000}, 'usd', 'ord_d1');
     INSERT INTO purchase_cases (id, purchase_id, item, buyer_id, owner_id, project_id, topic, status, last_from, created_at, updated_at)
     VALUES ('pcs_d1', 'pur_d1', 'game', 'u_buyer', 'u_creator', 'p_1', 'not_working', 'escalated', 'buyer', ${t - 20_000}, ${t - 10_000});
     INSERT INTO purchase_case_messages (id, case_id, author, user_id, kind, body, created_at)
@@ -1069,7 +1049,7 @@ test('risk_cases, purchase_cases, and support_tickets skip unchanged re-triage (
   // 5. Adding a new active signal inside 6h cooldown triggers fresh AI call immediately
   const rc4 = db.sql.prepare("SELECT ai_triage_at FROM risk_cases WHERE creator_id = 'u_creator'").get();
   db.sql.prepare(
-    "INSERT INTO risk_signals (id, creator_id, code, family, strength, status, shadow, redline, episode, first_seen, last_seen, evidence) VALUES ('rs_dedup_2', 'u_creator', 'shared_recipient', 'ACCOUNT', 'strong', 'active', 0, 0, 1, ?, ?, '{}')",
+    "INSERT INTO risk_signals (id, creator_id, code, family, strength, status, shadow, redline, episode, first_seen, last_seen, evidence) VALUES ('rs_dedup_2', 'u_creator', 'repeat_cluster', 'FRAUD', 'strong', 'active', 0, 0, 1, ?, ?, '{}')",
   ).run(t, t);
   db.sql.prepare("UPDATE risk_cases SET updated_at = ? WHERE creator_id = 'u_creator'").run(rc4.ai_triage_at + 60_000);
   await triage.triageRiskCasesAndAppeals(env, 10);
@@ -1161,16 +1141,14 @@ test('paytest staging guard blocks background CRON_AI / Workers AI spend while k
     "INSERT INTO risk_cases (creator_id, level, level_since, shadow_level, risk_index, trust_tier, ever_restricted, updated_at) VALUES ('u_creator', 2, ?, 2, 80, 'new', 0, ?)",
   ).run(t - 10_000, t);
   db.sql.prepare(
-    "INSERT INTO risk_signals (id, creator_id, code, family, strength, status, shadow, redline, episode, first_seen, last_seen, evidence) VALUES ('rs_stg_1', 'u_creator', 'shared_recipient', 'ACCOUNT', 'strong', 'active', 0, 0, 1, ?, ?, '{}')",
+    "INSERT INTO risk_signals (id, creator_id, code, family, strength, status, shadow, redline, episode, first_seen, last_seen, evidence) VALUES ('rs_stg_1', 'u_creator', 'fraud_cluster', 'FRAUD', 'strong', 'active', 0, 0, 1, ?, ?, '{}')",
   ).run(t - 10_000, t);
 
   let aiCalls = 0;
   const paytestEnv = makeEnv(db, {
     STRIPE_SECRET_KEY: 'sk_test_0123456789abcdef0123456789',
     STRIPE_WEBHOOK_SECRET: 'whsec_test_0123456789abcdef',
-    WISE_API_BASE: 'https://api.wise-sandbox.com',
-    WISE_API_TOKEN: 'wise-sandbox-token',
-    WISE_PROFILE_ID: '12345',
+    STRIPE_CONNECT_WEBHOOK_SECRET: 'whsec_test_connect_0123456789',
     PUBLIC_ORIGIN: 'https://gcp-staging.sanchai-a65.workers.dev',
     CREATOR_ORIGIN: 'https://gcp-staging.sanchai-a65.workers.dev',
     ADMIN_ORIGIN: 'https://gcp-staging.sanchai-a65.workers.dev',

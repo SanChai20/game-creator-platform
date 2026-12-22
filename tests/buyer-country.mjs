@@ -1,6 +1,5 @@
 // Buyer billing country (migration 0147_buyer_country.sql): recorded from Stripe Checkout customer_details.address.country
-// on orders, purchases, skill_purchases and creator_ledger, and propagated across refunds, disputes and restorations so
-// US-source vs non-US-source creator earnings always reconcile cleanly.
+// on orders, purchases and skill_purchases, and kept through refunds, disputes and restorations.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -23,7 +22,6 @@ const {
   disputeLost,
 } = await import('../src/earnings.ts');
 const { applySession, blockedRefund } = await import('../src/services/orders.ts');
-const { returnTakedownFees } = await import('../src/takedown.ts');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -56,17 +54,18 @@ function d1() {
 }
 
 const S = {
-  platform_fee_percent: 15,
-  platform_fee_open_percent: 8,
-  skill_fee_percent: 20,
+  platform_fee_percent: 10,
+  platform_fee_open_percent: 5,
+  skill_fee_percent: 5,
   refund_window_hours: 0,
-  earnings_hold_days: 14,
 };
+const ACCT = 'acct_maker';
 
 function seedUsersAndGame(db) {
   db.sql.prepare("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('u_maker', 'maker@test.local', 'Maker', 'x', 'active', 0)").run();
   db.sql.prepare("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('u_buyer', 'buyer@test.local', 'Buyer', 'x', 'active', 0)").run();
   db.sql.prepare("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('u_friend', 'friend@test.local', 'Friend', 'x', 'active', 0)").run();
+  db.sql.prepare("UPDATE users SET stripe_account = ?, stripe_charges_enabled = 1, stripe_country = 'GB' WHERE id = 'u_maker'").run(ACCT);
   db.sql
     .prepare(
       "INSERT INTO projects (id, owner_id, slug, title, status, price_cents, open_implementation, skill_price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'Game One', 'live', 1000, 1, 500, 0, 0)",
@@ -74,14 +73,14 @@ function seedUsersAndGame(db) {
     .run();
 }
 
-function insertOrder(db, { id, userId, kind, projectId = 'g1', beneficiaryId = null, ownerId = 'u_maker', amount = 1000, bps = 1500 }) {
+function insertOrder(db, { id, userId, kind, projectId = 'g1', beneficiaryId = null, ownerId = 'u_maker', amount = 1000, bps = 1000 }) {
   const platform = Math.round((amount * bps) / 10000);
   db.sql
     .prepare(
-      `INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, commission_bps, open_implementation, fee_policy, platform_pence, creator_pence, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'gbp', ?, ?, ?, 0, 'v7.3', ?, ?, 'open', 0)`,
+      `INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_cents, amount_cents, commission_bps, open_implementation, fee_policy, platform_cents, creator_cents, stripe_account, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'usd', ?, ?, ?, 0, 'connect-1', ?, ?, ?, 'open', 0)`,
     )
-    .run(id, userId, kind, projectId, beneficiaryId || userId, ownerId, amount, amount, bps, platform, amount - platform);
+    .run(id, userId, kind, projectId, beneficiaryId || userId, ownerId, amount, amount, bps, platform, amount - platform, kind === 'license' ? null : ACCT);
 }
 
 test('normalizeCountry accepts valid ISO alpha-2 codes and rejects malformed values', () => {
@@ -95,71 +94,70 @@ test('normalizeCountry accepts valid ISO alpha-2 codes and rejects malformed val
   assert.equal(normalizeCountry('12'), null);
 });
 
-test('applySession captures Stripe customer_details.address.country on orders, sales, skills, licenses and creator_ledger', async () => {
+test('applySession captures Stripe customer_details.address.country on orders, sales, gifts, skills and licenses', async () => {
   const DB = d1();
   seedUsersAndGame(DB);
   const env = { DB };
 
   // 1. Game sale from a US buyer (lowercase normalized to uppercase)
-  insertOrder(DB, { id: 'ord_game', userId: 'u_buyer', kind: 'game', amount: 1000, bps: 1500 });
+  insertOrder(DB, { id: 'ord_game', userId: 'u_buyer', kind: 'game', amount: 1000, bps: 1000 });
   const rGame = await applySession(
     env,
     {
       id: 'cs_game_1',
       payment_status: 'paid',
       payment_intent: 'pi_game_1',
-      currency: 'gbp',
+      currency: 'usd',
       amount_total: 1000,
       customer_details: { address: { country: 'us' } },
       metadata: { kind: 'game', user_id: 'u_buyer', project_id: 'g1', order_id: 'ord_game' },
     },
+    ACCT,
     false,
   );
   assert.equal(rGame, 'game');
   assert.equal(DB.sql.prepare("SELECT buyer_country FROM orders WHERE id = 'ord_game'").get().buyer_country, 'US');
   assert.equal(DB.sql.prepare("SELECT buyer_country FROM purchases WHERE provider_ref = 'cs_game_1'").get().buyer_country, 'US');
-  assert.equal(DB.sql.prepare("SELECT buyer_country FROM creator_ledger WHERE kind = 'sale'").get().buyer_country, 'US');
 
   // 2. Gift sale from a UK buyer to a friend
-  insertOrder(DB, { id: 'ord_gift', userId: 'u_buyer', kind: 'gift', beneficiaryId: 'u_friend', amount: 1000, bps: 1500 });
+  insertOrder(DB, { id: 'ord_gift', userId: 'u_buyer', kind: 'gift', beneficiaryId: 'u_friend', amount: 1000, bps: 1000 });
   const rGift = await applySession(
     env,
     {
       id: 'cs_gift_1',
       payment_status: 'paid',
       payment_intent: 'pi_gift_1',
-      currency: 'gbp',
+      currency: 'usd',
       amount_total: 1000,
       customer_details: { address: { country: 'GB' } },
       metadata: { kind: 'gift', user_id: 'u_buyer', recipient_id: 'u_friend', project_id: 'g1', order_id: 'ord_gift' },
     },
+    ACCT,
     false,
   );
   assert.equal(rGift, 'gift');
   assert.equal(DB.sql.prepare("SELECT buyer_country FROM orders WHERE id = 'ord_gift'").get().buyer_country, 'GB');
   assert.equal(DB.sql.prepare("SELECT buyer_country FROM purchases WHERE provider_ref = 'cs_gift_1'").get().buyer_country, 'GB');
-  const giftPurId = DB.sql.prepare("SELECT id FROM purchases WHERE provider_ref = 'cs_gift_1'").get().id;
-  assert.equal(DB.sql.prepare('SELECT buyer_country FROM creator_ledger WHERE ref = ?').get(giftPurId).buyer_country, 'GB');
 
   // 3. Build skill sale from a Japanese buyer
-  insertOrder(DB, { id: 'ord_skill', userId: 'u_buyer', kind: 'skill', amount: 500, bps: 2000 });
+  insertOrder(DB, { id: 'ord_skill', userId: 'u_buyer', kind: 'skill', amount: 500, bps: 500 });
   const rSkill = await applySession(
     env,
     {
       id: 'cs_skill_1',
       payment_status: 'paid',
       payment_intent: 'pi_skill_1',
-      currency: 'gbp',
+      currency: 'usd',
       amount_total: 500,
       customer_details: { address: { country: 'JP' } },
       metadata: { kind: 'skill', user_id: 'u_buyer', project_id: 'g1', order_id: 'ord_skill' },
     },
+    ACCT,
     false,
   );
   assert.equal(rSkill, 'skill');
   assert.equal(DB.sql.prepare("SELECT buyer_country FROM orders WHERE id = 'ord_skill'").get().buyer_country, 'JP');
   assert.equal(DB.sql.prepare("SELECT buyer_country FROM skill_purchases WHERE provider_ref = 'cs_skill_1'").get().buyer_country, 'JP');
-  assert.equal(DB.sql.prepare("SELECT buyer_country FROM creator_ledger WHERE kind = 'skill_sale'").get().buyer_country, 'JP');
 
   // 4. Creator license from a German buyer records buyer_country on orders
   insertOrder(DB, { id: 'ord_lic', userId: 'u_buyer', kind: 'license', projectId: null, ownerId: null, amount: 2500, bps: 10000 });
@@ -169,124 +167,81 @@ test('applySession captures Stripe customer_details.address.country on orders, s
       id: 'cs_lic_1',
       payment_status: 'paid',
       payment_intent: 'pi_lic_1',
-      currency: 'gbp',
+      currency: 'usd',
       amount_total: 2500,
       customer_details: { address: { country: 'DE' } },
       metadata: { kind: 'creator_fee', user_id: 'u_buyer', plan: 'lifetime', order_id: 'ord_lic' },
     },
+    null,
     false,
   );
   assert.equal(rLic, 'creator_fee');
   assert.equal(DB.sql.prepare("SELECT buyer_country FROM orders WHERE id = 'ord_lic'").get().buyer_country, 'DE');
 
-  // 5. Totals split cleanly by buyer_country
+  // 5. The creator's share splits by the buyers' countries
   const byCountry = Object.fromEntries(
     DB.sql
-      .prepare("SELECT buyer_country, SUM(amount_cents) AS total FROM creator_ledger WHERE user_id = 'u_maker' GROUP BY buyer_country")
+      .prepare(
+        "SELECT buyer_country, SUM(net_cents) AS total FROM (SELECT buyer_country, net_cents, owner_id FROM purchases UNION ALL SELECT buyer_country, net_cents, owner_id FROM skill_purchases) WHERE owner_id = 'u_maker' GROUP BY buyer_country",
+      )
       .all()
       .map((r) => [r.buyer_country, r.total]),
   );
-  assert.deepEqual(byCountry, { US: 850, GB: 850, JP: 400 });
+  assert.deepEqual(byCountry, { US: 900, GB: 900, JP: 475 });
 });
 
-test('buyer_country propagates across partial refunds, full refunds, failed refunds and disputes', async () => {
+test('buyer_country stays on a sale through partial refunds, full refunds, failed refunds and disputes', async () => {
   const DB = d1();
   seedUsersAndGame(DB);
   const env = { DB };
+  const sell = (n, extra) =>
+    recordPurchase(env, S, {
+      userId: 'u_buyer',
+      projectId: 'g1',
+      ownerId: 'u_maker',
+      title: 'Game One',
+      priceCents: 1000,
+      provider: 'stripe',
+      providerRef: 'cs_' + n,
+      paymentIntent: 'pi_' + n,
+      stripeAccount: ACCT,
+      ...extra,
+    });
+  const row = (n, table = 'purchases') => ({ ...DB.sql.prepare(`SELECT status, buyer_country FROM ${table} WHERE payment_intent = ?`).get('pi_' + n) });
 
-  // Sale 1 (US): partial refund -> full refund -> failed full refund restore
-  await recordPurchase(env, S, {
-    userId: 'u_buyer',
-    projectId: 'g1',
-    ownerId: 'u_maker',
-    title: 'Game One',
-    priceCents: 1000,
-    provider: 'stripe',
-    providerRef: 'cs_us_1',
-    paymentIntent: 'pi_us_1',
-    buyerCountry: 'US',
-  });
+  // Sale 1 (US): partial refund -> full refund -> the full refund fails and the sale is restored
+  await sell('us_1', { buyerCountry: 'US' });
   const pur1 = DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_us_1'").get().id;
   assert.equal(await partialRefund(env, 'pi_us_1', 400), true);
+  assert.deepEqual(row('us_1'), { status: 'paid', buyer_country: 'US' });
   assert.equal(await refundPurchase(env, { paymentIntent: 'pi_us_1' }), true);
+  assert.deepEqual(row('us_1'), { status: 'refunded', buyer_country: 'US' });
   assert.equal(await restoreRefund(env, pur1), true);
+  assert.deepEqual(row('us_1'), { status: 'paid', buyer_country: 'US' });
 
-  const rows1 = DB.sql.prepare('SELECT kind, amount_cents, buyer_country FROM creator_ledger WHERE ref = ? ORDER BY id').all(pur1);
-  assert.deepEqual(
-    rows1.map((r) => [r.kind, r.buyer_country]),
-    [
-      ['sale', 'US'],
-      ['partial_refund', 'US'],
-      ['refund', 'US'],
-      ['refund_failed', 'US'],
-    ],
-  );
-  // After partial refund (-340) + full refund (-510) + full refund failed (+510), US net share is 510
-  assert.equal(
-    DB.sql.prepare("SELECT SUM(amount_cents) AS s FROM creator_ledger WHERE ref = ? AND buyer_country = 'US'").get(pur1).s,
-    510,
-  );
-
-  // Sale 2 (US): dispute -> partial refund while disputed -> dispute won -> second dispute -> partial dispute lost (kept copy)
-  await recordPurchase(env, S, {
-    userId: 'u_friend',
-    projectId: 'g1',
-    ownerId: 'u_maker',
-    title: 'Game One',
-    priceCents: 1000,
-    provider: 'stripe',
-    providerRef: 'cs_us_2',
-    paymentIntent: 'pi_us_2',
-    buyerCountry: 'us',
-  });
+  // Sale 2 (US): dispute -> partial refund while disputed -> dispute won -> second dispute -> partial dispute lost: the
+  // copy the buyer keeps carries the country too
+  await sell('us_2', { userId: 'u_friend', buyerCountry: 'us' });
   const pur2 = DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_us_2'").get().id;
   assert.equal(await disputePurchase(env, 'pi_us_2', 'dp_1'), true);
   assert.equal(await partialRefund(env, 'pi_us_2', 200), true);
   assert.equal(await disputeWon(env, 'pi_us_2', 'dp_1'), true);
   assert.equal(await disputePurchase(env, 'pi_us_2', 'dp_2'), true);
-  assert.equal(await disputeLost(env, 'pi_us_2', 'dp_2', 400), true);
-
-  const rows2 = DB.sql.prepare('SELECT kind, buyer_country FROM creator_ledger WHERE ref = ? ORDER BY id').all(pur2);
-  assert.ok(rows2.length >= 5);
-  for (const r of rows2) assert.equal(r.buyer_country, 'US', `${r.kind} keeps buyer_country`);
+  assert.ok(await disputeLost(env, 'pi_us_2', 'dp_2', 'usd', 400));
+  assert.deepEqual(row('us_2'), { status: 'dispute_lost', buyer_country: 'US' });
   const kept = DB.sql.prepare("SELECT buyer_country FROM purchases WHERE provider = 'chargeback_kept' AND provider_ref = ?").get(`kept:${pur2}`);
   assert.equal(kept?.buyer_country, 'US');
 
-  // Sale 3 (GB): missing country on a 4th sale stays NULL and does not bleed into US totals
-  await recordPurchase(env, S, {
-    userId: 'u_buyer',
-    projectId: 'g1',
-    ownerId: 'u_maker',
-    title: 'Game One',
-    priceCents: 1000,
-    provider: 'stripe',
-    providerRef: 'cs_gb_1',
-    paymentIntent: 'pi_gb_1',
-    item: 'skill',
-    buyerCountry: 'GB',
-  });
-  await recordPurchase(env, S, {
-    userId: 'u_friend',
-    projectId: 'g1',
-    ownerId: 'u_maker',
-    title: 'Game One',
-    priceCents: 1000,
-    provider: 'stripe',
-    providerRef: 'cs_none_1',
-    paymentIntent: 'pi_none_1',
-    item: 'skill',
-  });
-  assert.equal(await refundPurchase(env, { paymentIntent: 'pi_gb_1' }), true);
-  assert.equal(
-    DB.sql.prepare("SELECT SUM(amount_cents) AS s FROM creator_ledger WHERE buyer_country = 'GB'").get().s,
-    0,
-    'refunded GB sale nets to 0 within GB bucket',
-  );
-  assert.equal(
-    DB.sql.prepare('SELECT SUM(amount_cents) AS s FROM creator_ledger WHERE buyer_country IS NULL').get().s,
-    800,
-    'sale without buyerCountry stays NULL',
-  );
+  // A refund while a dispute is open
+  await sell('fr_1', { item: 'skill', buyerCountry: 'fr' });
+  assert.equal(await disputePurchase(env, 'pi_fr_1', 'dp_3'), true);
+  assert.equal(await refundPurchase(env, { paymentIntent: 'pi_fr_1' }), true);
+  assert.deepEqual(row('fr_1', 'skill_purchases'), { status: 'refunded', buyer_country: 'FR' });
+  assert.equal(DB.sql.prepare("SELECT dispute_open_at FROM skill_purchases WHERE payment_intent = 'pi_fr_1'").get().dispute_open_at, null);
+
+  // A sale whose Checkout named no country stays without one
+  await sell('none_1', { userId: 'u_friend', item: 'skill' });
+  assert.deepEqual(row('none_1', 'skill_purchases'), { status: 'paid', buyer_country: null });
 });
 
 async function withMockStripeRefundFetch(fn) {
@@ -299,7 +254,7 @@ async function withMockStripeRefundFetch(fn) {
       const pi = params.get('payment_intent') || 'pi_mock';
       const amt = Number(params.get('amount') || 1000);
       return new Response(
-        JSON.stringify({ id: `re_mock_${seq}`, status: 'succeeded', amount: amt, currency: 'gbp', payment_intent: pi }),
+        JSON.stringify({ id: `re_mock_${seq}`, status: 'succeeded', amount: amt, currency: 'usd', payment_intent: pi }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
     }
@@ -312,126 +267,33 @@ async function withMockStripeRefundFetch(fn) {
   }
 }
 
-test('returnTakedownFees preserves buyer_country when returning takedown fee adjustments', async () => {
-  const DB = d1();
-  seedUsersAndGame(DB);
-  const env = { DB };
-
-  DB.sql
-    .prepare(
-      "INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country) VALUES ('u_maker', 'adjustment', -35, 'pur_td_us', 'Takedown fee', 0, 0, 'gbp', 'takedown_fee:pur_td_us', 'US')",
-    )
-    .run();
-  DB.sql
-    .prepare(
-      "INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country) VALUES ('u_maker', 'adjustment', -25, 'pur_td_null', 'Takedown fee', 0, 0, 'gbp', 'takedown_fee:pur_td_null', NULL)",
-    )
-    .run();
-
-  const n = await returnTakedownFees(env);
-  assert.equal(n, 2);
-
-  const usBack = DB.sql.prepare("SELECT amount_cents, buyer_country FROM creator_ledger WHERE event_key = 'back:takedown_fee:pur_td_us'").get();
-  assert.deepEqual({ amount_cents: usBack.amount_cents, buyer_country: usBack.buyer_country }, { amount_cents: 35, buyer_country: 'US' });
-
-  const nullBack = DB.sql.prepare("SELECT amount_cents, buyer_country FROM creator_ledger WHERE event_key = 'back:takedown_fee:pur_td_null'").get();
-  assert.deepEqual({ amount_cents: nullBack.amount_cents, buyer_country: nullBack.buyer_country }, { amount_cents: 25, buyer_country: null });
-
-  const j = DB.sql.prepare("SELECT SUM(amount) AS s FROM finance_journal WHERE ref IN ('back:pur_td_us', 'back:pur_td_null')").get();
-  assert.equal(j.s, 0);
-
-  // Idempotent on second call
-  assert.equal(await returnTakedownFees(env), 0);
-});
-
-test('refundDisputed settles open dispute holds and preserves buyer_country', async () => {
-  const DB = d1();
-  seedUsersAndGame(DB);
-  const env = { DB };
-
-  // Standard dispute followed by full refund while dispute is open
-  await recordPurchase(env, S, {
-    userId: 'u_buyer',
-    projectId: 'g1',
-    ownerId: 'u_maker',
-    title: 'Game One',
-    priceCents: 1000,
-    provider: 'stripe',
-    providerRef: 'cs_rd_1',
-    paymentIntent: 'pi_rd_1',
-    buyerCountry: 'fr',
-  });
-  const pur1 = DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_rd_1'").get().id;
-  assert.equal(await disputePurchase(env, 'pi_rd_1', 'dp_rd_1'), true);
-  assert.equal(await refundPurchase(env, { paymentIntent: 'pi_rd_1' }), true);
-
-  const row1 = DB.sql.prepare('SELECT status, dispute_open_at, buyer_country FROM purchases WHERE id = ?').get(pur1);
-  assert.equal(row1.status, 'refunded');
-  assert.equal(row1.dispute_open_at, null);
-  assert.equal(row1.buyer_country, 'FR');
-  assert.equal(DB.sql.prepare("SELECT SUM(amount_cents) AS s FROM creator_ledger WHERE ref = ? AND buyer_country = 'FR'").get(pur1).s, 0);
-  const dispMoved = DB.sql
-    .prepare("SELECT account, amount FROM finance_journal WHERE ref = ? AND entry LIKE ? ORDER BY account")
-    .all(pur1, `${pur1}:dispute_refunded:dp_rd_1:%`);
-  assert.deepEqual(
-    dispMoved.map((r) => [r.account, r.amount]),
-    [
-      ['dispute_suspense', 1000],
-      ['stripe_clearing', -1000],
-    ],
-  );
-
-  // Fallback to purchases.buyer_country when prior ledger rows lack buyer_country and a positive credit remains
-  await recordPurchase(env, S, {
-    userId: 'u_friend',
-    projectId: 'g1',
-    ownerId: 'u_maker',
-    title: 'Game One',
-    priceCents: 1000,
-    provider: 'stripe',
-    providerRef: 'cs_rd_2',
-    paymentIntent: 'pi_rd_2',
-    buyerCountry: 'CA',
-  });
-  const pur2 = DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_rd_2'").get().id;
-  assert.equal(await disputePurchase(env, 'pi_rd_2', 'dp_rd_2'), true);
-  DB.sql.prepare('UPDATE creator_ledger SET buyer_country = NULL WHERE ref = ?').run(pur2);
-  DB.sql
-    .prepare(
-      "INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country) VALUES ('u_maker', 'adjustment', 100, ?, 'Extra credit', 0, 0, 'gbp', 'adj_rd_2', NULL)",
-    )
-    .run(pur2);
-  assert.equal(await refundPurchase(env, { paymentIntent: 'pi_rd_2' }), true);
-  const refRow = DB.sql.prepare("SELECT amount_cents, buyer_country FROM creator_ledger WHERE ref = ? AND kind = 'refund'").get(pur2);
-  assert.deepEqual({ amount_cents: refRow.amount_cents, buyer_country: refRow.buyer_country }, { amount_cents: -100, buyer_country: 'CA' });
-});
-
 test('blockedRefund persists buyer_country on orders for prohibited countries and unavailable sellers', async () => {
   const DB = d1();
   seedUsersAndGame(DB);
   const env = { DB, STRIPE_SECRET_KEY: 'sk_test_dummy', STRIPE_API_BASE: 'https://stripe.invalid' };
 
   await withMockStripeRefundFetch(async () => {
-    insertOrder(DB, { id: 'ord_blk_ir', userId: 'u_buyer', kind: 'game', amount: 1000, bps: 1500 });
+    insertOrder(DB, { id: 'ord_blk_ir', userId: 'u_buyer', kind: 'game', amount: 1000, bps: 1000 });
     const resIr = await blockedRefund(
       env,
       {
         id: 'cs_blk_ir',
         payment_status: 'paid',
         payment_intent: 'pi_blk_ir',
-        currency: 'gbp',
+        currency: 'usd',
         amount_total: 1000,
         customer_details: { address: { country: 'ir' } },
         metadata: { kind: 'game', user_id: 'u_buyer', project_id: 'g1', order_id: 'ord_blk_ir' },
       },
       'pi_blk_ir',
+      ACCT,
     );
     assert.equal(resIr, 'blocked_refunded');
     const ordIr = DB.sql.prepare("SELECT status, buyer_country FROM orders WHERE id = 'ord_blk_ir'").get();
     assert.deepEqual({ status: ordIr.status, buyer_country: ordIr.buyer_country }, { status: 'blocked', buyer_country: 'IR' });
 
     // Seller / game unavailable (game taken offline before payment completed)
-    insertOrder(DB, { id: 'ord_blk_au', userId: 'u_buyer', kind: 'game', amount: 1000, bps: 1500 });
+    insertOrder(DB, { id: 'ord_blk_au', userId: 'u_buyer', kind: 'game', amount: 1000, bps: 1000 });
     DB.sql.prepare("UPDATE projects SET status = 'offline' WHERE id = 'g1'").run();
     const resAu = await blockedRefund(
       env,
@@ -439,12 +301,13 @@ test('blockedRefund persists buyer_country on orders for prohibited countries an
         id: 'cs_blk_au',
         payment_status: 'paid',
         payment_intent: 'pi_blk_au',
-        currency: 'gbp',
+        currency: 'usd',
         amount_total: 1000,
         customer_details: { address: { country: 'au' } },
         metadata: { kind: 'game', user_id: 'u_buyer', project_id: 'g1', order_id: 'ord_blk_au' },
       },
       'pi_blk_au',
+      ACCT,
     );
     assert.equal(resAu, 'unavailable_refunded');
     const ordAu = DB.sql.prepare("SELECT status, buyer_country FROM orders WHERE id = 'ord_blk_au'").get();
@@ -495,7 +358,7 @@ test('duplicate non-license applySession paths persist buyer_country on orders a
     });
 
     // 1. Duplicate game
-    insertOrder(DB, { id: 'ord_dup_game', userId: 'u_buyer', kind: 'game', amount: 1000, bps: 1500 });
+    insertOrder(DB, { id: 'ord_dup_game', userId: 'u_buyer', kind: 'game', amount: 1000, bps: 1000 });
     assert.equal(
       await applySession(
         env,
@@ -503,11 +366,12 @@ test('duplicate non-license applySession paths persist buyer_country on orders a
           id: 'cs_dup_game',
           payment_status: 'paid',
           payment_intent: 'pi_dup_game',
-          currency: 'gbp',
+          currency: 'usd',
           amount_total: 1000,
           customer_details: { address: { country: 'ca' } },
           metadata: { kind: 'game', user_id: 'u_buyer', project_id: 'g1', order_id: 'ord_dup_game' },
         },
+        ACCT,
         false,
       ),
       'duplicate_refunded',
@@ -516,7 +380,7 @@ test('duplicate non-license applySession paths persist buyer_country on orders a
     assert.equal(DB.sql.prepare("SELECT buyer_country FROM purchases WHERE provider_ref = 'cs_dup_game'").get().buyer_country, 'CA');
 
     // 2. Self-gift (recipient is the game's owner)
-    insertOrder(DB, { id: 'ord_dup_selfgift', userId: 'u_buyer', kind: 'gift', beneficiaryId: 'u_maker', amount: 1000, bps: 1500 });
+    insertOrder(DB, { id: 'ord_dup_selfgift', userId: 'u_buyer', kind: 'gift', beneficiaryId: 'u_maker', amount: 1000, bps: 1000 });
     assert.equal(
       await applySession(
         env,
@@ -524,11 +388,12 @@ test('duplicate non-license applySession paths persist buyer_country on orders a
           id: 'cs_dup_selfgift',
           payment_status: 'paid',
           payment_intent: 'pi_dup_selfgift',
-          currency: 'gbp',
+          currency: 'usd',
           amount_total: 1000,
           customer_details: { address: { country: 'de' } },
           metadata: { kind: 'gift', user_id: 'u_buyer', recipient_id: 'u_maker', project_id: 'g1', order_id: 'ord_dup_selfgift' },
         },
+        ACCT,
         false,
       ),
       'duplicate_refunded',
@@ -537,7 +402,7 @@ test('duplicate non-license applySession paths persist buyer_country on orders a
     assert.equal(DB.sql.prepare("SELECT buyer_country FROM purchases WHERE provider_ref = 'cs_dup_selfgift'").get().buyer_country, 'DE');
 
     // 3. Duplicate gift (recipient already owns the game)
-    insertOrder(DB, { id: 'ord_dup_gift', userId: 'u_buyer', kind: 'gift', beneficiaryId: 'u_friend', amount: 1000, bps: 1500 });
+    insertOrder(DB, { id: 'ord_dup_gift', userId: 'u_buyer', kind: 'gift', beneficiaryId: 'u_friend', amount: 1000, bps: 1000 });
     assert.equal(
       await applySession(
         env,
@@ -545,11 +410,12 @@ test('duplicate non-license applySession paths persist buyer_country on orders a
           id: 'cs_dup_gift',
           payment_status: 'paid',
           payment_intent: 'pi_dup_gift',
-          currency: 'gbp',
+          currency: 'usd',
           amount_total: 1000,
           customer_details: { address: { country: 'nl' } },
           metadata: { kind: 'gift', user_id: 'u_buyer', recipient_id: 'u_friend', project_id: 'g1', order_id: 'ord_dup_gift' },
         },
+        ACCT,
         false,
       ),
       'duplicate_refunded',
@@ -558,7 +424,7 @@ test('duplicate non-license applySession paths persist buyer_country on orders a
     assert.equal(DB.sql.prepare("SELECT buyer_country FROM purchases WHERE provider_ref = 'cs_dup_gift'").get().buyer_country, 'NL');
 
     // 4. Duplicate skill
-    insertOrder(DB, { id: 'ord_dup_skill', userId: 'u_buyer', kind: 'skill', amount: 500, bps: 2000 });
+    insertOrder(DB, { id: 'ord_dup_skill', userId: 'u_buyer', kind: 'skill', amount: 500, bps: 500 });
     assert.equal(
       await applySession(
         env,
@@ -566,11 +432,12 @@ test('duplicate non-license applySession paths persist buyer_country on orders a
           id: 'cs_dup_skill',
           payment_status: 'paid',
           payment_intent: 'pi_dup_skill',
-          currency: 'gbp',
+          currency: 'usd',
           amount_total: 500,
           customer_details: { address: { country: 'se' } },
           metadata: { kind: 'skill', user_id: 'u_buyer', project_id: 'g1', order_id: 'ord_dup_skill' },
         },
+        ACCT,
         false,
       ),
       'duplicate_refunded',

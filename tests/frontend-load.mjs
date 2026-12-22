@@ -38,7 +38,7 @@ test('hashed build files are cached for a year', () => {
 test('each site loads its own part of a language file', () => {
   const ja = JSON.parse(read('web/src/i18n/ja.json')), zh = JSON.parse(read('web/src/i18n/zh.json'));
   const d = splitDict(ja, 'ja');
-  const home = 'Trending this week', creator = 'Your games, recent performance, and connected agents.', admin = 'Disputes, refunds, withdrawals and every sale.';
+  const home = 'Trending this week', creator = 'Your games, recent performance, and connected agents.', admin = 'Disputes, refunds, creators\' selling accounts and every sale.';
   assert.ok(home in d.play && !(home in d.admin), 'a store string is in the store part only');
   assert.ok(creator in d.creator && !(creator in d.play), 'a console string is in the Creator part only');
   assert.ok(admin in d.admin && !(admin in d.play) && !(admin in d.creator), 'an admin string is in the admin part only');

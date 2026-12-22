@@ -1,10 +1,10 @@
 // PR-1B account deletion & safety emergency-stop acceptance/regression tests:
 // - deleteBlocker fails closed on DB error & blocks open dispute_open_at, refund_requests IN ('pending','refunding'),
-//   final_settlements.status = 'open', and 30d paid payouts (allows payouts > 30d old)
+//   a refund on its way, and a cash prize that was claimed and has not been sent
 // - deleteAccount invokes PlayClock.purge(), cleans account_security, safety_checks, trial_launches, blocks,
 //   withdraws open game_reports, writes salted HMAC deleted_abuse_hashes, and coupons.js enforces deleted_abuse_hashes
 // - GET/POST /api/safety/emergency HMAC verification: GET renders safe HTML confirm without mutating state;
-//   POST verifies HMAC, locks payout_locked_at, ends sessions, cancels unfunded payouts, and alerts admins
+//   POST verifies HMAC, locks the selling account's door (users.selling_locked_at), ends sessions, and alerts admins
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -60,11 +60,11 @@ function world() {
   };
 }
 
-test('deleteBlocker fails closed on DB errors and blocks open disputes, pending/refunding requests, open settlements, and 30d paid payouts', async () => {
+test('deleteBlocker fails closed on DB errors and blocks open disputes, refunds not finished, and a claimed prize not sent yet', async () => {
   const env = world();
   // Fail closed when any money/dispute check throws
   const realPrepare = env.DB.prepare;
-  env.DB.prepare = (q) => q.includes('final_settlements')
+  env.DB.prepare = (q) => q.includes('jam_awards')
     ? { bind: () => ({ first: async () => { throw new Error('d1 timeout'); } }) }
     : realPrepare(q);
   await assert.rejects(deleteBlocker(env, { id: 'u1', role: 'user' }), /d1 timeout/);
@@ -84,15 +84,17 @@ test('deleteBlocker fails closed on DB errors and blocks open disputes, pending/
   }
   env.DB.sql.prepare("DELETE FROM refund_requests WHERE id = 'rr1'").run();
 
-  // Open final_settlements
-  env.DB.sql.prepare("INSERT INTO final_settlements (id, user_id, status, reason, recipient_id, email, created_by, created_at) VALUES ('fs1', 'u1', 'open', 'closed', 'rec1', 'a@x', 'adm', ?)").run(T);
-  assert.match(await deleteBlocker(env, { id: 'u1', role: 'user' }), /final settlement/);
-  env.DB.sql.prepare("DELETE FROM final_settlements WHERE id = 'fs1'").run();
+  // A refund the payment provider has not finished
+  env.DB.sql.exec("UPDATE purchases SET status = 'refunding' WHERE id = 'pur1'");
+  assert.match(await deleteBlocker(env, { id: 'u1', role: 'user' }), /refund/);
+  env.DB.sql.exec("UPDATE purchases SET status = 'paid' WHERE id = 'pur1'");
 
-  // Paid payout within 30 days blocks deletion; > 30 days ago does NOT block
-  env.DB.sql.prepare("INSERT INTO payouts (id, user_id, amount_pence, net_pence, status, recipient_id, target_currency, requested_at, delivered_at, updated_at) VALUES ('po1', 'u1', 1000, 1000, 'delivered', 'rec1', 'GBP', ?, ?, ?)").run(T - 10 * DAY, T - 10 * DAY, T - 10 * DAY);
-  assert.match(await deleteBlocker(env, { id: 'u1', role: 'user' }), /30 days/);
-  env.DB.sql.prepare("UPDATE payouts SET requested_at = ?, delivered_at = ?, updated_at = ? WHERE id = 'po1'").run(T - 40 * DAY, T - 40 * DAY, T - 40 * DAY);
+  // A cash prize that was claimed, until it has been sent
+  env.DB.sql.exec("INSERT INTO jams (id, slug, host_id, title, starts_at, ends_at, voting_ends_at, featured, status, created_at) VALUES ('jam1', 'jam1', 'adm', 'Jam', 0, 1, 2, 1, 'active', 0)");
+  env.DB.sql.exec("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, created_at) VALUES ('jp1', 'jam1', 'cash', 'overall', 'creator', 1, 1, 'cash', '{}', 25000, 0)");
+  env.DB.sql.exec("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_cents, status, created_at, updated_at) VALUES ('ja1', 'jam1', 'jp1', 'g1', 'u1', 'creator', 1, 'cash', 25000, 'checking', 0, 0)");
+  assert.match(await deleteBlocker(env, { id: 'u1', role: 'user' }), /prize that has not been sent/);
+  env.DB.sql.exec("UPDATE jam_awards SET status = 'fulfilled'");
   assert.equal(await deleteBlocker(env, { id: 'u1', role: 'user' }), null);
 });
 
@@ -157,9 +159,10 @@ test('deleteAccount invokes PlayClock.purge(), cleans security/safety/trials/blo
   );
 });
 
-test('GET/POST /api/safety/emergency verifies HMAC, keeps GET read-only, and locks payouts + alerts admins on POST', async () => {
+test('GET/POST /api/safety/emergency verifies HMAC, keeps GET read-only, and locks the selling account + alerts admins on POST', async () => {
   const env = world();
-  env.DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES ('u1', 'Ann One', 'GB', 'W-8BEN', 'GBP', 'v1', 1, 1, 1)").run();
+  env.DB.sql.exec("UPDATE users SET stripe_account = 'acct_ann', stripe_country = 'GB', stripe_charges_enabled = 1 WHERE id = 'u1'");
+  const locked = () => env.DB.sql.prepare("SELECT selling_locked_at FROM users WHERE id = 'u1'").get().selling_locked_at;
   env.DB.sql.prepare("INSERT INTO safety_checks (id, user_id, created_at, status) VALUES ('sc_em1', 'u1', ?, 'pending')").run(T);
   env.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, site) VALUES ('sess_1', 'u1', ?, ?, 'app')").run(T, T + DAY);
 
@@ -172,13 +175,13 @@ test('GET/POST /api/safety/emergency verifies HMAC, keeps GET read-only, and loc
   const badGet = await app.fetch(new Request(`https://hearthcade.test/api/safety/emergency?id=sc_em1&sig=${sig.replace(/^./, 'f')}`), env);
   assert.equal(badGet.status, 400);
 
-  // Valid GET returns safe HTML confirmation form WITHOUT mutating safety_checks, payout_locked_at, or sessions
+  // Valid GET returns safe HTML confirmation form WITHOUT mutating safety_checks, selling_locked_at, or sessions
   const okGet = await app.fetch(new Request(`https://hearthcade.test/api/safety/emergency?id=sc_em1&sig=${sig}`), env);
   assert.equal(okGet.status, 200);
   const html = await okGet.text();
   assert.match(html, /<form method="post" action="\/api\/safety\/emergency">/);
   assert.equal(env.DB.sql.prepare("SELECT status FROM safety_checks WHERE id = 'sc_em1'").get().status, 'pending');
-  assert.equal(env.DB.sql.prepare("SELECT payout_locked_at FROM payout_profiles WHERE user_id = 'u1'").get().payout_locked_at, null);
+  assert.equal(locked(), null);
   assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM sessions WHERE user_id = 'u1'").get().n, 1);
 
   // Bad POST signature returns 400 without mutating
@@ -189,7 +192,7 @@ test('GET/POST /api/safety/emergency verifies HMAC, keeps GET read-only, and loc
   }), env);
   assert.equal(badPost.status, 400);
 
-  // Valid POST locks payout_locked_at, marks check 'no', deletes sessions, and alerts admins
+  // Valid POST locks the selling account's door, marks check 'no', deletes sessions, and alerts admins
   const okPost = await app.fetch(new Request('https://hearthcade.test/api/safety/emergency', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -200,7 +203,7 @@ test('GET/POST /api/safety/emergency verifies HMAC, keeps GET read-only, and loc
   assert.equal(body.ok, true);
   assert.equal(body.already, false);
   assert.equal(env.DB.sql.prepare("SELECT status FROM safety_checks WHERE id = 'sc_em1'").get().status, 'no');
-  assert.ok(env.DB.sql.prepare("SELECT payout_locked_at FROM payout_profiles WHERE user_id = 'u1'").get().payout_locked_at > 0);
+  assert.ok(locked() > 0);
   assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM sessions WHERE user_id = 'u1'").get().n, 0);
   assert.ok(env.sent.some((m) => m.to === 'adm@hearthcade.test' && /reported changes they did not make/i.test(m.subject)));
 });

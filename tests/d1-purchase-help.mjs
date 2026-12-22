@@ -1,10 +1,10 @@
 // PR-1C acceptance & regression tests — D1 Platform-First Purchase Help & D4 Gift Takedown Verification:
-// - migrations/0141_settlement_cases.sql schema (purchase_cases.ai_triage, purchase_cases.creator_requested_at,
-//   payouts.gbp_usd_rate, finance_journal.fx_rate) & SETTING_DEFS.purchase_help_escalate_hours === 0
+// - migrations/0141_settlement_cases.sql schema (purchase_cases.ai_triage, purchase_cases.creator_requested_at) &
+//   SETTING_DEFS.purchase_help_escalate_hours === 0
 // - D1: buyerWrite opens directly in 'escalated', optional ai_triage parsed in admin caseView only, coalesced
 //   notifyAdmins() per case within 15m cooldown, creatorCases gated on creator_requested_at / legacy 'open',
 //   POST /api/admin/cases/:id ask_creator action, GET /api/admin/money/sales dispute_open_at & dispute_ref,
-//   caseView purchase.refundable false when dispute_open_at set, shortOfShare GBP-only filter,
+//   caseView purchase.refundable false when dispute_open_at set, a creator's refund on their own selling account,
 //   GET /api/me/purchases?status= server-side filtering, zero legacy creator-first copy in web UI
 // - D4: serious & buyer_harm 60-day violation takedown refunds cover gifts (gifted_by IS NOT NULL), refund payer,
 //   notify payer & recipient separately without vendor names, purchaseHistory gift takedown visibility (gifted_to,
@@ -110,8 +110,6 @@ test('0141_settlement_cases.sql schema & deprecated 72h setting default', () => 
   const cols = (table) => DB.sql.prepare(`PRAGMA table_info(${table})`).all().map((r) => r.name);
   assert.ok(cols('purchase_cases').includes('ai_triage'));
   assert.ok(cols('purchase_cases').includes('creator_requested_at'));
-  assert.ok(cols('payouts').includes('gbp_usd_rate'));
-  assert.ok(cols('finance_journal').includes('fx_rate'));
   assert.equal(SETTING_DEFS.purchase_help_escalate_hours.v, 0);
 });
 
@@ -120,8 +118,8 @@ test('D1: admin ask_creator route, ai_triage visibility, /money/sales dispute co
     // Stub AI binding for best-effort triage
     AI: { run: async () => ({ response: JSON.stringify({ category: 'bug', urgency: 2, human: true, summary: 'Crash on launch' }) }) },
   });
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g2', ownerId: 'u_maker', title: 'Game Two', priceCents: 1500, provider: 'stripe', providerRef: 'cs_2', paymentIntent: 'pi_2' });
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', stripeAccount: 'acct_maker', providerRef: 'cs_1', paymentIntent: 'pi_1' });
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g2', ownerId: 'u_maker', title: 'Game Two', priceCents: 1500, provider: 'stripe', stripeAccount: 'acct_maker', providerRef: 'cs_2', paymentIntent: 'pi_2' });
   const p1 = env.DB.sql.prepare("SELECT * FROM purchases WHERE project_id = 'g1'").get();
   const p2 = env.DB.sql.prepare("SELECT * FROM purchases WHERE project_id = 'g2'").get();
   env.DB.sql.prepare('UPDATE purchases SET dispute_open_at = ?, dispute_ref = ? WHERE id = ?').run(Date.now(), 'dp_open_1', p2.id);
@@ -173,27 +171,25 @@ test('D1: admin ask_creator route, ai_triage visibility, /money/sales dispute co
   assert.equal((await H.creatorCases(env, 'u_maker', { limit: 10, offset: 0 })).total, 1);
 });
 
-test('D1: shortOfShare checks GBP rows only (ignores legacy non-GBP ledger rows)', async () => {
+test('D1: a creator who agrees to a refund refunds it at once, from their own selling account, with the commission given back', async () => {
   const env = world();
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', providerRef: 'cs_gbp', paymentIntent: 'pi_gbp' });
-  const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_gbp'").get();
-  // Creator has 850p GBP cleared balance, plus an unrelated huge legacy USD row referencing the same purchase id
-  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'sale', 500000, ?, 'legacy usd', 0, 0, 'usd', 'legacy:usd:1')").run(p.id);
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', stripeAccount: 'acct_maker', providerRef: 'cs_own', paymentIntent: 'pi_own' });
+  const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_own'").get();
   const c = await H.buyerWrite(env, 'u_buyer', p.id, { body: 'Refund please', topic: 'refund' });
   const calls = [];
-  const r = await H.creatorRefund(env, S, 'u_maker', c.id, 'Refunded', { async refund(pi, id) { calls.push({ pi, id }); return { id: 're_' + id, status: 'succeeded' }; } });
-  assert.equal(calls.length, 1, 'creator refund executes directly because GBP share (850) <= GBP balance (850)');
+  const r = await H.creatorRefund(env, S, 'u_maker', c.id, 'Refunded', { async refund(pi, id, _by, _n, on) { calls.push({ pi, id, account: on?.account, fee: on?.fee }); return { id: 're_' + id, status: 'succeeded' }; } });
+  assert.deepEqual(calls, [{ pi: 'pi_own', id: p.id, account: 'acct_maker', fee: true }]);
   assert.equal(r.status, 'resolved');
   assert.equal(r.resolution, 'refunded');
 });
 
 test('D1: GET /api/me/purchases?status= filter & zero creator-first copy in web UI', async () => {
   const env = world();
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', providerRef: 'cs_p1', paymentIntent: 'pi_p1' });
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g2', ownerId: 'u_maker', title: 'Game Two', priceCents: 1500, provider: 'stripe', providerRef: 'cs_p2', paymentIntent: 'pi_p2' });
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', stripeAccount: 'acct_maker', providerRef: 'cs_p1', paymentIntent: 'pi_p1' });
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g2', ownerId: 'u_maker', title: 'Game Two', priceCents: 1500, provider: 'stripe', stripeAccount: 'acct_maker', providerRef: 'cs_p2', paymentIntent: 'pi_p2' });
   env.DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g3', 'u_maker', 'game-three', 'Game Three', 'live', 900, 0, 0), ('g4', 'u_maker', 'game-four', 'Game Four', 'live', 800, 0, 0)");
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g3', ownerId: 'u_maker', title: 'Game Three', priceCents: 900, provider: 'stripe', providerRef: 'cs_p3', paymentIntent: 'pi_p3' });
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g4', ownerId: 'u_maker', title: 'Game Four', priceCents: 800, provider: 'stripe', providerRef: 'cs_p4', paymentIntent: 'pi_p4' });
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g3', ownerId: 'u_maker', title: 'Game Three', priceCents: 900, provider: 'stripe', stripeAccount: 'acct_maker', providerRef: 'cs_p3', paymentIntent: 'pi_p3' });
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g4', ownerId: 'u_maker', title: 'Game Four', priceCents: 800, provider: 'stripe', stripeAccount: 'acct_maker', providerRef: 'cs_p4', paymentIntent: 'pi_p4' });
   env.DB.sql.exec("UPDATE purchases SET status = 'refunded' WHERE payment_intent = 'pi_p2'");
   env.DB.sql.exec("UPDATE purchases SET status = 'dispute_lost' WHERE payment_intent = 'pi_p3'");
   env.DB.sql.exec("UPDATE purchases SET status = 'won_duplicate' WHERE payment_intent = 'pi_p4'");
@@ -224,8 +220,8 @@ test('D1: GET /api/me/purchases?status= filter & zero creator-first copy in web 
 test('D4: gift takedown refunds vs voluntary creator offline, purchaseHistory payer/recipient projection, and open dispute skip', async () => {
   const VENDOR = /\b(Stripe|Wise|Radar|Didit|TaxBandits)\b/i;
   const env = world();
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', providerRef: 'cs_g1', paymentIntent: 'pi_g1', giftedBy: 'u_payer' });
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g2', ownerId: 'u_maker', title: 'Game Two', priceCents: 1500, provider: 'stripe', providerRef: 'cs_g2', paymentIntent: 'pi_g2', giftedBy: 'u_payer' });
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', stripeAccount: 'acct_maker', providerRef: 'cs_g1', paymentIntent: 'pi_g1', giftedBy: 'u_payer' });
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g2', ownerId: 'u_maker', title: 'Game Two', priceCents: 1500, provider: 'stripe', stripeAccount: 'acct_maker', providerRef: 'cs_g2', paymentIntent: 'pi_g2', giftedBy: 'u_payer' });
   const p1 = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_g1'").get();
   const p2 = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_g2'").get();
 
@@ -242,8 +238,8 @@ test('D4: gift takedown refunds vs voluntary creator offline, purchaseHistory pa
   env.DB.sql.prepare('UPDATE purchases SET dispute_open_at = ?, dispute_ref = ? WHERE id = ?').run(Date.now(), 'dp_g2', p2.id);
   const g1 = env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
   const g2 = env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g2'").get();
-  await takedownGame(env, g1, 'illegal', 'policy violation', 'u_admin', async () => 0);
-  await takedownGame(env, g2, 'broken', 'broken launch', 'u_admin', async () => 0);
+  await takedownGame(env, g1, 'illegal', 'policy violation', 'u_admin');
+  await takedownGame(env, g2, 'broken', 'broken launch', 'u_admin');
 
   devOutbox.length = 0;
   const refundedCount = await removalRefunds(env, pay, 40, SITES.play);
@@ -256,7 +252,7 @@ test('D4: gift takedown refunds vs voluntary creator offline, purchaseHistory pa
   // Payer & recipient receive distinct emails with zero vendor names
   const payerMail = devOutbox.find((m) => m.to === 'p@x.test');
   const rcptMail = devOutbox.find((m) => m.to === 'b@x.test');
-  assert.ok(payerMail && /gift/i.test(payerMail.subject) && /£10\.00/.test(payerMail.subject));
+  assert.ok(payerMail && /gift/i.test(payerMail.subject) && /\$10\.00/.test(payerMail.subject));
   assert.ok(rcptMail && /removed/i.test(rcptMail.subject));
   for (const m of devOutbox) {
     assert.doesNotMatch(m.subject + '\n' + m.text + '\n' + m.html, VENDOR);
@@ -278,13 +274,13 @@ test('D4: gift takedown refunds vs voluntary creator offline, purchaseHistory pa
 
 test('D1 regression: post-close refund failure stays escalated in adminCases and hidden from creatorCases', async () => {
   const env = world();
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', providerRef: 'cs_rco', paymentIntent: 'pi_rco' });
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', stripeAccount: 'acct_maker', providerRef: 'cs_rco', paymentIntent: 'pi_rco' });
   const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_rco'").get();
   const c = await H.buyerWrite(env, 'u_buyer', p.id, { body: 'Crash on launch', topic: 'not_working' });
   await H.adminAct(env, S, 'u_admin', c.id, 'refund', 'Refunding', { async refund(_pi, id) { return { id: 're_' + id, status: 'succeeded' }; } });
   assert.equal((await H.caseById(env, c.id)).status, 'resolved');
 
-  await syncRefund(env, { id: 're_' + p.id, status: 'failed', amount: 1000, currency: 'gbp', payment_intent: 'pi_rco', failure_reason: 'expired_or_canceled_card' });
+  await syncRefund(env, { id: 're_' + p.id, status: 'failed', amount: 1000, currency: 'usd', payment_intent: 'pi_rco', failure_reason: 'expired_or_canceled_card' });
   const reopened = await H.caseById(env, c.id);
   assert.equal(reopened.status, 'escalated', 'failed refund reopens platform-first case as escalated, not open');
   assert.equal((await H.adminCases(env, { limit: 20, offset: 0 })).waiting, 1, 'reopened case remains in adminCases queue');
@@ -292,13 +288,11 @@ test('D1 regression: post-close refund failure stays escalated in adminCases and
   assert.equal((await H.caseView(env, reopened, 'buyer', S)).can_escalate, false);
 });
 
-test('D1 regression: creatorRefund refuses open dispute_open_at even when shortOfShare is true', async () => {
+test('D1 regression: creatorRefund refuses a sale with an open dispute', async () => {
   const env = world();
-  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', providerRef: 'cs_disp', paymentIntent: 'pi_disp' });
+  await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', stripeAccount: 'acct_maker', providerRef: 'cs_disp', paymentIntent: 'pi_disp' });
   const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_disp'").get();
   env.DB.sql.prepare("UPDATE purchases SET dispute_open_at = ?, dispute_ref = 'dp_open' WHERE id = ?").run(Date.now(), p.id);
-  const share = env.DB.sql.prepare("SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE ref = ?").get(p.id).n;
-  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'payout', ?, 'po_1', 'out', 0, 0, 'gbp', 'po:disp')").run(-share);
   const c = await H.buyerWrite(env, 'u_buyer', p.id, { body: 'Refund please', topic: 'refund' });
   await assert.rejects(
     H.creatorRefund(env, S, 'u_maker', c.id, 'Agree', { async refund() { return { id: 're_x', status: 'succeeded' }; } }),
@@ -326,12 +320,12 @@ test('D1/D4 boundary: giftDeliveryIneligible, blockedRefund on suspended recipie
 
   env.DB.sql.exec("INSERT INTO friendships (user_id, friend_id, created_at) VALUES ('u_payer', 'u_buyer', 0), ('u_buyer', 'u_payer', 0)");
   const ordId = 'ord_g_susp', sessId = 'cs_g_susp';
-  env.DB.sql.prepare("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, commission_bps, fee_policy, platform_pence, creator_pence, consent_at, created_at) VALUES (?, 'u_payer', 'gift', 'g1', 'u_buyer', 'u_maker', 'gbp', 1000, 1000, 1500, 'stripe_in_commission', 150, 850, 1, ?)").run(ordId, Date.now());
-  env.DB.sql.prepare("INSERT INTO checkout_sessions (id, user_id, kind, consent_at, created_at, order_id, currency) VALUES (?, 'u_payer', 'gift', 1, ?, ?, 'gbp')").run(sessId, Date.now(), ordId);
+  env.DB.sql.prepare("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_cents, amount_cents, commission_bps, fee_policy, platform_cents, creator_cents, stripe_account, consent_at, created_at) VALUES (?, 'u_payer', 'gift', 'g1', 'u_buyer', 'u_maker', 'usd', 1000, 1000, 1000, 'connect-1', 100, 900, 'acct_maker', 1, ?)").run(ordId, Date.now());
+  env.DB.sql.prepare("INSERT INTO checkout_sessions (id, user_id, kind, consent_at, created_at, order_id, currency) VALUES (?, 'u_payer', 'gift', 1, ?, ?, 'usd')").run(sessId, Date.now(), ordId);
   env.DB.sql.exec("UPDATE users SET status = 'suspended' WHERE id = 'u_buyer'");
 
   await assert.rejects(
-    recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', providerRef: 'cs_direct_fail', paymentIntent: 'pi_direct_fail', giftedBy: 'u_payer' }),
+    recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', stripeAccount: 'acct_maker', providerRef: 'cs_direct_fail', paymentIntent: 'pi_direct_fail', giftedBy: 'u_payer' }),
     (e) => e.code === 'gift_delivery_ineligible',
   );
 
@@ -341,13 +335,13 @@ test('D1/D4 boundary: giftDeliveryIneligible, blockedRefund on suspended recipie
     if (u.includes('/v1/checkout/sessions/')) {
       return new Response(JSON.stringify({
         id: sessId, status: 'complete', payment_status: 'paid', payment_intent: 'pi_g_susp',
-        client_reference_id: 'u_payer', amount_total: 1000, currency: 'gbp',
+        client_reference_id: 'u_payer', amount_total: 1000, currency: 'usd',
         customer_details: { address: { country: 'GB' } },
         metadata: { kind: 'gift', user_id: 'u_payer', recipient_id: 'u_buyer', project_id: 'g1', order_id: ordId },
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     if (u.includes('/v1/refunds')) {
-      return new Response(JSON.stringify({ id: 're_g_susp', status: 'succeeded', amount: 1000, currency: 'gbp', payment_intent: 'pi_g_susp' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({ id: 're_g_susp', status: 'succeeded', amount: 1000, currency: 'usd', payment_intent: 'pi_g_susp' }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return new Response('{}', { status: 404 });
   };
@@ -364,14 +358,14 @@ test('D1/D4 boundary: giftDeliveryIneligible, blockedRefund on suspended recipie
 
   // D4 takedown: active payer IS refunded even if recipient is suspended; suspended payer is NOT refunded
   const env2 = world();
-  await recordPurchase(env2, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', providerRef: 'cs_d4a', paymentIntent: 'pi_d4a', giftedBy: 'u_payer' });
+  await recordPurchase(env2, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', stripeAccount: 'acct_maker', providerRef: 'cs_d4a', paymentIntent: 'pi_d4a', giftedBy: 'u_payer' });
   env2.DB.sql.exec("UPDATE users SET status = 'suspended' WHERE id = 'u_buyer'");
-  await takedownGame(env2, env2.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get(), 'illegal', 'bad', 'u_admin', async () => 0);
+  await takedownGame(env2, env2.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get(), 'illegal', 'bad', 'u_admin');
   assert.equal(await removalRefunds(env2, { async refund(_pi, id) { return { id: 're_' + id, status: 'succeeded' }; } }, 40, SITES.play), 1);
 
   const env3 = world();
-  await recordPurchase(env3, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', providerRef: 'cs_d4b', paymentIntent: 'pi_d4b', giftedBy: 'u_payer' });
+  await recordPurchase(env3, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Game One', priceCents: 1000, provider: 'stripe', stripeAccount: 'acct_maker', providerRef: 'cs_d4b', paymentIntent: 'pi_d4b', giftedBy: 'u_payer' });
   env3.DB.sql.exec("UPDATE users SET status = 'suspended' WHERE id = 'u_payer'");
-  await takedownGame(env3, env3.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get(), 'illegal', 'bad', 'u_admin', async () => 0);
+  await takedownGame(env3, env3.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get(), 'illegal', 'bad', 'u_admin');
   assert.equal(await removalRefunds(env3, { async refund(_pi, id) { return { id: 're_' + id, status: 'succeeded' }; } }, 40, SITES.play), 0);
 });

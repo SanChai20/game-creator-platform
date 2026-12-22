@@ -402,11 +402,11 @@ test('voting: anti-manipulation (disqualified, locked_members_json, min_play_sec
      VALUES (?, 'new1', 'u_c1', 3, 4, 3, 1, 4.17, 4.05, 4.6, 4.5, 4.6, '{"Fun":3.8,"Art":4.9}', '{"overall":1,"criterion:Art":1}', 12, 2400, 1, '["cluster_flag"]', ?),
             (?, 'new2', 'u_c2', 1, 1, 1, 0, 5.0, 3.4, NULL, NULL, 3.4, '{"Fun":3.4,"Art":3.4}', '{}', 4, 800, NULL, '[]', ?)`,
     j.id, frozenAt, j.id, frozenAt);
-  q(`INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at)
+  q(`INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, config_json, created_at)
      VALUES ('prz_1', ?, 'overall_1', 'overall', 'creator', 1, 1, 'badge', '{"en":"1st Place Trophy","zh":"第一名奖杯"}', 0, '{"badge_key":"winter_gold"}', ?),
             ('prz_p', ?, 'critic_1', 'player', 'player', 1, 10, 'badge', '{"en":"Jam Critic","zh":"鉴赏家"}', 0, '{"badge_key":"critic"}', ?)`,
     j.id, T, j.id, T);
-  q(`INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, config_json, status, fulfilled_at, created_at, updated_at)
+  q(`INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_cents, config_json, status, fulfilled_at, created_at, updated_at)
      VALUES ('aw_1', ?, 'prz_1', 'new1', 'u_c1', 'creator', 1, 'badge', 0, '{"badge_key":"winter_gold"}', 'fulfilled', ?, ?, ?),
             ('aw_rev', ?, 'prz_1', 'new2', 'u_c2', 'creator', 2, 'badge', 0, '{}', 'revoked', ?, ?, ?),
             ('aw_p1', ?, 'prz_p', NULL, 'u_p1', 'player', 1, 'badge', 0, '{"badge_key":"critic"}', 'fulfilled', ?, ?, ?)`,
@@ -714,7 +714,7 @@ test('MCP jam tool allows read-only & non-prize community/festival enter/withdra
   const commJam = await hostJam(db, 'u_c2', { title: 'Community Jam', theme: 'Tiny', starts_at: nowMs, ends_at: nowMs + 2 * D, voting_ends_at: nowMs + 4 * D, non_monetary_pledge: true }, nowMs);
   const offFest = await hostJam(db, 'u_admin', { kind: 'festival', title: 'Official Fest', starts_at: nowMs, ends_at: nowMs + 3 * D }, nowMs);
   const offJam = await hostJam(db, 'u_admin', { title: 'Official Prize Jam', theme: 'Orbit', starts_at: nowMs, ends_at: nowMs + 2 * D, voting_ends_at: nowMs + 4 * D, allow_free_entry: true }, nowMs);
-  q(`INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, created_at)
+  q(`INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, created_at)
      VALUES ('p_off', ?, 'overall_1', 'overall', 'creator', 1, 1, 'license_lifetime', '{"en":"Lifetime License"}', 0, ?)`, offJam.id, nowMs);
 
   // Read-only list & get work for all events including official prize jam

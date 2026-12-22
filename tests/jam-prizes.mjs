@@ -14,7 +14,7 @@ import { register } from 'node:module';
 register('./ts-hook.mjs', import.meta.url);
 
 const JP = await import('../src/jam-prizes.ts');
-const { balanceOf, AGREEMENT_VERSION } = await import('../src/payouts.ts');
+const PE = await import('../src/prize-payee.ts');
 const { acquire } = await import('../src/locks.ts');
 const { noteFor, PUSH_LANGS } = await import('../src/push-core.ts');
 
@@ -226,13 +226,13 @@ test('0149_jam_prizes.sql replays cleanly on top of all existing migrations with
   }
 
   // Verify CHECK constraints:
-  // 1) payouts.payout_kind rejects 'mixed'
+  // 1) a prize kind outside the list is refused, the old 'cash_gbp' included (migrations/0900_connect_usd.sql)
   seedUser(db, 'u_chk');
   assert.throws(
     () =>
       db.sql
         .prepare(
-          "INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, requested_at, updated_at, payout_kind) VALUES ('po_bad', 'u_chk', 15000, 0, 15000, 'quoted', 'r1', 'GBP', 1, 1, 'mixed')",
+          "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, config_json, created_at) VALUES ('jp_bad', 'j_chk', 's0', 'overall', 'creator', 1, 1, 'cash_gbp', '{}', 25000, '{}', 1)",
         )
         .run(),
     /CHECK/i,
@@ -242,7 +242,7 @@ test('0149_jam_prizes.sql replays cleanly on top of all existing migrations with
     () =>
       db.sql
         .prepare(
-          "INSERT INTO project_promos (id, project_id, kind, status, value_int, cap_pence, spent_pence) VALUES ('pr_bad', 'p1', 'commission_bps', 'pending_activation', 400, 1000, 0)",
+          "INSERT INTO project_promos (id, project_id, kind, status, value_int, cap_cents, spent_cents) VALUES ('pr_bad', 'p1', 'commission_bps', 'pending_activation', 400, 1000, 0)",
         )
         .run(),
     /CHECK/i,
@@ -251,7 +251,7 @@ test('0149_jam_prizes.sql replays cleanly on top of all existing migrations with
   seedJam(db, 'j_chk', 'u_chk');
   db.sql
     .prepare(
-      "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at) VALUES ('jp_c', 'j_chk', 's1', 'overall', 'creator', 1, 1, 'badge', '{\"en\":\"Gold\"}', 0, '{}', 1)",
+      "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, config_json, created_at) VALUES ('jp_c', 'j_chk', 's1', 'overall', 'creator', 1, 1, 'badge', '{\"en\":\"Gold\"}', 0, '{}', 1)",
     )
     .run();
   assert.throws(
@@ -419,7 +419,7 @@ test('judging math: Olympic trimmed mean n>=3 NaN guard & Bayesian two-round Pla
 // 3. Anti-Manipulation Community Audit & D1 Chunking (<= 90 bindings)
 // ====================================================================================================================
 
-test('community audit filters PlayClock, IP/card/payout collusion, locked_members, IP+UA burst clusters, and chunks >100 voters cleanly', async () => {
+test('community audit filters PlayClock, IP/card collusion, locked_members, IP+UA burst clusters, and chunks >100 voters cleanly', async () => {
   const env = makeEnv({ maxBinds: 90 });
   const db = env.DB;
   seedUser(db, 'admin', { role: 'admin' });
@@ -443,12 +443,9 @@ test('community audit filters PlayClock, IP/card/payout collusion, locked_member
     .prepare("INSERT INTO jam_entries (jam_id, project_id, user_id, version, locked_version, locked_members_json, submitted_at) VALUES ('j_audit', 'g3', 'c3', 1, 1, '[\"c3\"]', ?)")
     .run(T0 + 3 * HOUR);
 
-  // Creator c1 sign-in IP, card, payout recipient
+  // Creator c1 sign-in IP and card
   db.sql.prepare("INSERT INTO account_signins (user_id, at, ip_hash, ua_hash) VALUES ('c1', ?, 'ip_owner_c1', 'ua_c1')").run(T0);
   db.sql.prepare("INSERT INTO account_cards (user_id, card_fp, source, first_seen) VALUES ('c1', 'card_c1', 'license', ?)").run(T0);
-  db.sql
-    .prepare("INSERT INTO payout_recipients (id, user_id, currency, type, holder, created_at, recipient_hash) VALUES ('rec_c1', 'c1', 'GBP', 'sort_code', 'C1', ?, 'rechash_c1')")
-    .run(T0);
 
   // 1) 105 legitimate organic voters (> 100 to prove D1 IN chunking <= 90 bindings!)
   for (let i = 1; i <= 105; i++) {
@@ -480,15 +477,7 @@ test('community audit filters PlayClock, IP/card/payout collusion, locked_member
   seedPlay(db, 'pl_card', 'g1', 'v_card', 200);
   seedVote(db, 'j_audit', 'g1', 'v_card', { Fun: 5, Originality: 5 }, { play_seconds: 200 });
 
-  // 6) Payout recipient collusion voter
-  seedUser(db, 'v_rec');
-  db.sql
-    .prepare("INSERT INTO payout_recipients (id, user_id, currency, type, holder, created_at, recipient_hash) VALUES ('rec_v', 'v_rec', 'GBP', 'sort_code', 'VR', ?, 'rechash_c1')")
-    .run(T0);
-  seedPlay(db, 'pl_rec', 'g1', 'v_rec', 200);
-  seedVote(db, 'j_audit', 'g1', 'v_rec', { Fun: 5, Originality: 5 }, { play_seconds: 200 });
-
-  // 7) Same IP+UA burst cluster of 5 accounts on g3 -> collectively worth 1.0 effective vote (0.2 each)
+  // 6) Same IP+UA burst cluster of 5 accounts on g3 -> collectively worth 1.0 effective vote (0.2 each)
   for (let k = 1; k <= 5; k++) {
     const vid = `v_clu_${k}`;
     seedUser(db, vid);
@@ -513,13 +502,12 @@ test('community audit filters PlayClock, IP/card/payout collusion, locked_member
   assert.equal(e3.rank, null);
   assert.ok(e3.audit_flags.includes('ip_ua_cluster'));
 
-  // All 5 bad voters on g1 (short play, locked member, IP, card, payout) were zeroed out!
+  // All 4 bad voters on g1 (short play, locked member, IP, card) were zeroed out!
   assert.equal(e1.valid_voters, 110); // 105 organic + 5 from cluster voters who voted cleanly on g1
   assert.ok(e1.audit_flags.includes('insufficient_play'));
   assert.ok(e1.audit_flags.includes('team_member'));
   assert.ok(e1.audit_flags.includes('collusion_ip'));
   assert.ok(e1.audit_flags.includes('collusion_card'));
-  assert.ok(e1.audit_flags.includes('collusion_payout'));
 });
 
 // ====================================================================================================================
@@ -545,24 +533,24 @@ test('freeze enforces cash/commercial/independent-judge gates, locks creator awa
 
   // 1) Cash prize blocked while jam_cash_prizes_enabled is false
   await assert.rejects(
-    JP.createJamPrize(env, 'j_cash', { slot_key: 'grand', rank_from: 1, rank_to: 1, kind: 'cash_gbp', label_i18n: { en: 'Grand Prize' }, amount_pence: 25000 }, T0),
+    JP.createJamPrize(env, 'j_cash', { slot_key: 'grand', rank_from: 1, rank_to: 1, kind: 'cash', label_i18n: { en: 'Grand Prize' }, amount_cents: 25000 }, T0),
     /disabled/i,
   );
   setSetting(db, 'jam_cash_prizes_enabled', true);
 
-  // 2) Cash floor < 15000 pence rejected
+  // 2) Cash floor < $200 rejected
   await assert.rejects(
-    JP.createJamPrize(env, 'j_cash', { slot_key: 'small_cash', rank_from: 1, rank_to: 1, kind: 'cash_gbp', label_i18n: { en: 'Too Small' }, amount_pence: 14999 }, T0),
-    /£150\.00/,
+    JP.createJamPrize(env, 'j_cash', { slot_key: 'small_cash', rank_from: 1, rank_to: 1, kind: 'cash', label_i18n: { en: 'Too Small' }, amount_cents: 19999 }, T0),
+    /\$200\.00/,
   );
 
-  // 3) Commercial promo blocked unless BOTH jam_commercial_promos_enabled AND gbp_prices_confirmed are true
+  // 3) Commercial promo blocked unless BOTH jam_commercial_promos_enabled AND usd_prices_confirmed are true
   setSetting(db, 'jam_commercial_promos_enabled', true);
   await assert.rejects(
     JP.createJamPrize(env, 'j_cash', { slot_key: 'comm1', rank_from: 1, rank_to: 1, kind: 'commission_promo', label_i18n: { en: '5% Rate' }, config: { commission_bps: 500 } }, T0),
     /not enabled/i,
   );
-  setSetting(db, 'gbp_prices_confirmed', true);
+  setSetting(db, 'usd_prices_confirmed', true);
   // Commission bps < 500 rejected
   await assert.rejects(
     JP.createJamPrize(env, 'j_cash', { slot_key: 'comm_low', rank_from: 1, rank_to: 1, kind: 'commission_promo', label_i18n: { en: 'Zero' }, config: { commission_bps: 0 } }, T0),
@@ -570,7 +558,7 @@ test('freeze enforces cash/commercial/independent-judge gates, locks creator awa
   );
 
   // Create valid cash prize, commercial promo, and player badge prize
-  await JP.createJamPrize(env, 'j_cash', { slot_key: 'grand', rank_from: 1, rank_to: 1, kind: 'cash_gbp', label_i18n: { en: 'Grand Cash Prize' }, amount_pence: 25000 }, T0);
+  await JP.createJamPrize(env, 'j_cash', { slot_key: 'grand', rank_from: 1, rank_to: 1, kind: 'cash', label_i18n: { en: 'Grand Cash Prize' }, amount_cents: 25000 }, T0);
   await JP.createJamPrize(env, 'j_cash', { slot_key: 'player_top', recipient_role: 'player', rank_from: 1, rank_to: 1, kind: 'badge', label_i18n: { en: 'Top Voter' } }, T0);
 
   // Add internal judge only -> freeze MUST fail because no independent judge (is_independent = 1)
@@ -631,7 +619,7 @@ test('non-cash fulfillment covers all kinds, lifetime fallback, staggered spotli
   const env = makeEnv();
   const db = env.DB;
   setSetting(db, 'jam_commercial_promos_enabled', true);
-  setSetting(db, 'gbp_prices_confirmed', true);
+  setSetting(db, 'usd_prices_confirmed', true);
 
   seedUser(db, 'admin', { role: 'admin' });
   seedUser(db, 'u_term', { creator: 0 });
@@ -642,7 +630,7 @@ test('non-cash fulfillment covers all kinds, lifetime fallback, staggered spotli
 
   // Give u_life a real paid lifetime payment so currentLicense sees lifetime
   db.sql
-    .prepare("INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, created_at, currency) VALUES ('pay_life', 'u_life', 'creator_fee', 5000, 'stripe', 'cs_life', 'paid', 'lifetime', ?, 'gbp')")
+    .prepare("INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, created_at, currency) VALUES ('pay_life', 'u_life', 'creator_fee', 5000, 'stripe', 'cs_life', 'paid', 'lifetime', ?, 'usd')")
     .run(T0 - 10 * DAY);
 
   seedProject(db, 'g_term', 'u_term', { shelf: 'new', featured: 0, storage_bytes: 100 * 1024 * 1024, open_implementation: 1 });
@@ -687,8 +675,8 @@ test('non-cash fulfillment covers all kinds, lifetime fallback, staggered spotli
   await JP.createJamPrize(env, 'j_nc', { slot_key: 'spot_top3', rank_from: 1, rank_to: 3, kind: 'spotlight', label_i18n: { en: 'Spotlight' }, config: { duration_days: 7 } }, T0);
   await JP.createJamPrize(env, 'j_nc', { slot_key: 'stor_top2', rank_from: 1, rank_to: 2, kind: 'storage_boost', label_i18n: { en: '300MB Storage' }, config: { storage_mb: 300 } }, T0);
   await JP.createJamPrize(env, 'j_nc', { slot_key: 'asst_1', rank_from: 1, rank_to: 1, kind: 'assistant_boost', label_i18n: { en: 'Assistant +60/day' }, config: { daily_messages: 60, duration_days: 90 } }, T0);
-  await JP.createJamPrize(env, 'j_nc', { slot_key: 'comm_1', rank_from: 1, rank_to: 1, kind: 'commission_promo', label_i18n: { en: '5% Promo Rate' }, amount_pence: 50000, config: { commission_bps: 500, duration_days: 90 } }, T0);
-  await JP.createJamPrize(env, 'j_nc', { slot_key: 'sub_1', rank_from: 1, rank_to: 1, kind: 'subsidy_pool', label_i18n: { en: 'Launch Subsidy' }, amount_pence: 20000, config: { subsidy_percent: 12, duration_days: 90 } }, T0);
+  await JP.createJamPrize(env, 'j_nc', { slot_key: 'comm_1', rank_from: 1, rank_to: 1, kind: 'commission_promo', label_i18n: { en: '5% Promo Rate' }, amount_cents: 50000, config: { commission_bps: 500, duration_days: 90 } }, T0);
+  await JP.createJamPrize(env, 'j_nc', { slot_key: 'sub_1', rank_from: 1, rank_to: 1, kind: 'subsidy_pool', label_i18n: { en: 'Launch Subsidy' }, amount_cents: 20000, config: { subsidy_percent: 10, duration_days: 90 } }, T0);
   await JP.createJamPrize(env, 'j_nc', { slot_key: 'pkey', recipient_role: 'player', rank_from: 1, rank_to: 1, kind: 'game_key', label_i18n: { en: 'Free Game Key' }, config: { key_project_id: 'g_paid_key' } }, T0);
 
   await JP.freezeJamResults(env, 'j_nc', { actorId: 'admin', now: T0 + 6 * DAY, playerWinners: { pkey: ['u_player'] } });
@@ -737,14 +725,15 @@ test('non-cash fulfillment covers all kinds, lifetime fallback, staggered spotli
   assert.equal(db.sql.prepare("SELECT storage_bytes FROM projects WHERE id = 'g_term'").get().storage_bytes, 300 * 1024 * 1024);
   assert.equal(db.sql.prepare("SELECT storage_bytes FROM projects WHERE id = 'g_life'").get().storage_bytes, 500 * 1024 * 1024);
 
-  // 6) Commercial promos inserted as pending_activation; Open Impl g_term subsidy capped at cashback-immune 6%!
+  // 6) Commercial promos inserted as pending_activation; the subsidy of the Open Implementation game g_term is capped at
+  //    its own commission, 5%
   const commPromo = db.sql.prepare("SELECT * FROM project_promos WHERE project_id = 'g_term' AND kind = 'commission_bps'").get();
   const subPromo = db.sql.prepare("SELECT * FROM project_promos WHERE project_id = 'g_term' AND kind = 'subsidy_pool'").get();
   assert.equal(commPromo.status, 'pending_activation');
   assert.equal(commPromo.value_int, 500);
   assert.equal(commPromo.duration_days, 90);
   assert.equal(subPromo.status, 'pending_activation');
-  assert.equal(subPromo.value_int, 6); // Open Implementation 8% commission -> cashback-immune cap 6%!
+  assert.equal(subPromo.value_int, 5); // Open Implementation: 5% commission, so at most 5% off
 
   // 7) Official player game_key created a valid key in coupons and recorded in award evidence
   const keyAward = db.sql.prepare("SELECT status, evidence_json FROM jam_awards WHERE user_id = 'u_player' AND kind = 'game_key'").get();
@@ -766,7 +755,7 @@ test('free official jam entry pass: issue, atomic CAS bind, free-game guard, and
   seedUser(db, 'u_unver', { creator: 0, email_verified_at: null });
   seedUser(db, 'u_lic', { creator: 1, creator_plan: 'lifetime' });
   db.sql
-    .prepare("INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, created_at, currency) VALUES ('pay_l2', 'u_lic', 'creator_fee', 5000, 'stripe', 'cs_l2', 'paid', 'lifetime', ?, 'gbp')")
+    .prepare("INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, created_at, currency) VALUES ('pay_l2', 'u_lic', 'creator_fee', 5000, 'stripe', 'cs_l2', 'paid', 'lifetime', ?, 'usd')")
     .run(T0 - 10 * DAY);
 
   seedJam(db, 'j_free', 'admin', { featured: 1, allow_free_entry: 1, starts_at: T0, ends_at: T0 + 2 * DAY });
@@ -823,13 +812,13 @@ test('commercial promo activation enforces paid price, gate, DB mutex, and spotl
   // Insert two pending commercial promos on g_com
   db.sql
     .prepare(
-      `INSERT INTO project_promos (id, project_id, kind, status, value_int, cap_pence, spent_pence, activate_by, duration_days)
+      `INSERT INTO project_promos (id, project_id, kind, status, value_int, cap_cents, spent_cents, activate_by, duration_days)
        VALUES ('pr_comm', 'g_com', 'commission_bps', 'pending_activation', 500, 50000, 0, ?, 90)`,
     )
     .run(T0 + 180 * DAY);
   db.sql
     .prepare(
-      `INSERT INTO project_promos (id, project_id, kind, status, value_int, cap_pence, spent_pence, activate_by, duration_days)
+      `INSERT INTO project_promos (id, project_id, kind, status, value_int, cap_cents, spent_cents, activate_by, duration_days)
        VALUES ('pr_sub', 'g_com', 'subsidy_pool', 'pending_activation', 10, 20000, 0, ?, 90)`,
     )
     .run(T0 + 180 * DAY);
@@ -837,7 +826,7 @@ test('commercial promo activation enforces paid price, gate, DB mutex, and spotl
   // Blocked while commercial promo gate is off
   await assert.rejects(JP.activateProjectPromo(env, 'c1', 'pr_comm', T0), /not enabled/i);
   setSetting(db, 'jam_commercial_promos_enabled', true);
-  setSetting(db, 'gbp_prices_confirmed', true);
+  setSetting(db, 'usd_prices_confirmed', true);
 
   // Blocked while price_cents === 0
   await assert.rejects(JP.activateProjectPromo(env, 'c1', 'pr_comm', T0), /paid price/i);
@@ -945,13 +934,13 @@ test('player PlayClock explorer & connoisseur badges reject quick opens and awar
 // 9. Cash Claim, Closed-Country Fallback, §7.5 Takedown Hold/Clawback Preserving Innocent Game B, Reinstatement + :v2
 // ====================================================================================================================
 
-test('cash claim (license-free), closed-country fallback, and a hold, revocation and reinstatement that never touch the balance', async () => {
+test('cash claim (license-free), closed-country fallback, and a hold, revocation and reinstatement that never touch the sales', async () => {
   const env = makeEnv();
   const db = env.DB;
   setSetting(db, 'jam_cash_prizes_enabled', true);
 
   seedUser(db, 'admin', { role: 'admin' });
-  // Winner has NO creator license — claiming and withdrawing MUST succeed without buying a license!
+  // Winner has NO creator license and no selling account: claiming and being paid MUST work without either!
   seedUser(db, 'w_uk', { creator: 0 });
   seedUser(db, 'w_cn', { creator: 0 });
   seedUser(db, 'j_ind', { role: 'user' });
@@ -960,28 +949,17 @@ test('cash claim (license-free), closed-country fallback, and a hold, revocation
   seedProject(db, 'game_innocent', 'w_uk', { title: 'Innocent Game B', shelf: 'main', price_cents: 1200 });
   seedProject(db, 'game_cn', 'w_cn', { title: 'CN Winner', shelf: 'main' });
 
-  // Approved payout profile for w_uk (GB open country)
-  db.sql
-    .prepare(
-      `INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at,
-                                    eligibility, eligibility_source, identity_status, tier2_status, tax_status, sanctions_status, submitted_at, updated_at)
-       VALUES ('w_uk', 'Alex Creator', 'GB', 'W-8BEN', 'GBP', ?, ?, 'approved', 'review', 'approved', 'approved', 'approved', 'clear', ?, ?)`,
-    )
-    .run(AGREEMENT_VERSION, T0, T0, T0);
+  // What an admin checked with w_uk before paying them (src/prize-payee.ts)
+  await PE.savePayee(env, 'admin', 'w_uk', { country: 'GB', legal_name: 'Alex Creator', tax_form: 'W-8BEN', tax_form_ref: 'w8/alex.pdf', tax_form_signed_on: '2027-01-05', screened: true }, T0);
+  setSetting(db, 'jam_prize_withholding', 'not_us_source');
 
-  // Innocent Game B has a cleared £100 (10,000 pence) sale on Day 0
+  // Innocent Game B has a $117.65 sale from before the jam
   db.sql
     .prepare(
-      `INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at, currency)
-       VALUES ('pur_b', 'j_ind', 'game_innocent', 'w_uk', 11765, 1765, 10000, 'stripe', 'cs_b', 'paid', ?, 'gbp')`,
+      `INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at, currency, stripe_account)
+       VALUES ('pur_b', 'j_ind', 'game_innocent', 'w_uk', 11765, 1765, 10000, 'stripe', 'cs_b', 'paid', ?, 'usd', 'acct_uk')`,
     )
     .run(T0 - 20 * DAY);
-  db.sql
-    .prepare(
-      `INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key)
-       VALUES ('w_uk', 'sale', 10000, 'pur_b', 'Sale of Innocent Game B', ?, ?, 'gbp', 'sale:pur_b')`,
-    )
-    .run(T0 - 6 * DAY, T0 - 20 * DAY);
 
   // Official cash jury jam: voting_ends_at = Day 0, frozen_at = Day 2
   const votingEnd = T0;
@@ -1003,24 +981,19 @@ test('cash claim (license-free), closed-country fallback, and a hold, revocation
     }
   }
 
-  await JP.createJamPrize(env, 'j_fin', { slot_key: 'cash_1_2', rank_from: 1, rank_to: 2, kind: 'cash_gbp', label_i18n: { en: 'Cash Prize' }, amount_pence: 25000 }, T0 - 5 * DAY);
+  await JP.createJamPrize(env, 'j_fin', { slot_key: 'cash_1_2', rank_from: 1, rank_to: 2, kind: 'cash', label_i18n: { en: 'Cash Prize' }, amount_cents: 25000 }, T0 - 5 * DAY);
   await JP.createJamPrize(env, 'j_fin', { slot_key: 'spot_1', rank_from: 1, rank_to: 1, kind: 'spotlight', label_i18n: { en: 'Spotlight' }, config: { duration_days: 7 } }, T0 - 5 * DAY);
   await JP.createJamPrize(env, 'j_fin', { slot_key: 'perk_1', rank_from: 1, rank_to: 1, kind: 'assistant_boost', label_i18n: { en: 'Assistant' }, config: { daily_messages: 40, duration_days: 60 } }, T0 - 5 * DAY);
 
   await JP.freezeJamResults(env, 'j_fin', { actorId: 'admin', now: frozenAt });
   await JP.runJamAwardsTick(env, frozenAt);
 
-  const ukAward = db.sql.prepare("SELECT * FROM jam_awards WHERE user_id = 'w_uk' AND kind = 'cash_gbp'").get();
-  const cnAward = db.sql.prepare("SELECT * FROM jam_awards WHERE user_id = 'w_cn' AND kind = 'cash_gbp'").get();
+  const ukAward = db.sql.prepare("SELECT * FROM jam_awards WHERE user_id = 'w_uk' AND kind = 'cash'").get();
+  const cnAward = db.sql.prepare("SELECT * FROM jam_awards WHERE user_id = 'w_cn' AND kind = 'cash'").get();
 
-  // Closed-country winner w_cn converts to non-cash fallback package cleanly; the country comes from the payout
-  // details (review 2026-12-19 C1), here one saved for CN, where payouts are closed.
-  db.sql
-    .prepare(
-      `INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at)
-       VALUES ('w_cn', 'Chen Winner', 'CN', 'W-8BEN', 'GBP', ?, ?, ?, ?)`,
-    )
-    .run(AGREEMENT_VERSION, T0, T0, T0);
+  // Closed-country winner w_cn converts to non-cash fallback package cleanly; the country is the one an admin recorded
+  // (review 2026-12-19 C1), here one cash cannot be sent to.
+  await PE.savePayee(env, 'admin', 'w_cn', { country: 'CN', payable: false, note: 'No way to send USD there.' }, T0);
   const cnClaim = await JP.claimCashAward(env, 'w_cn', cnAward.id, { rulesAccepted: true, age18Confirmed: true, mfaVerified: true, now: frozenAt });
   assert.equal(cnClaim.status, 'checking');
   assert.equal(cnClaim.can_fallback, true);
@@ -1029,19 +1002,14 @@ test('cash claim (license-free), closed-country fallback, and a hold, revocation
   assert.ok(cnFb.granted.length >= 3);
   assert.equal(db.sql.prepare("SELECT creator_plan FROM users WHERE id = 'w_cn'").get().creator_plan, 'lifetime');
 
-  // UK winner claims £250 cash prize WITHOUT owning a creator license: it waits for an admin's payment, off the balance
+  // UK winner claims the $250 cash prize WITHOUT owning a creator license: it waits for an admin's payment
   const claimed = await JP.claimCashAward(env, 'w_uk', ukAward.id, { rulesAccepted: true, age18Confirmed: true, mfaVerified: true, now: frozenAt });
-  assert.equal(claimed.status, 'checking');
-  assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE user_id = 'w_uk'").get().n, 1, 'only the sale is in the ledger');
-  assert.equal(db.sql.prepare('SELECT COUNT(*) AS n FROM finance_journal').get().n, 0, 'nothing is booked before the money is sent');
-  const royalties = async (at) => {
-    const b = await balanceOf(env, 'w_uk', at);
-    assert.equal(b.available, 10000, 'royalties only, untouched');
-    assert.equal(b.total, 10000);
-  };
-  await royalties(frozenAt + HOUR);
+  assert.deepEqual([claimed.status, claimed.reason], ['checking', 'ready_to_pay']);
+  assert.equal(db.sql.prepare('SELECT COUNT(*) AS n FROM jam_prize_payments').get().n, 0, 'nothing is recorded before an admin starts the payment');
+  const saleUntouched = () => assert.deepEqual({ ...db.sql.prepare("SELECT status, net_cents, refunded_cents FROM purchases WHERE id = 'pur_b'").get() }, { status: 'paid', net_cents: 10000, refunded_cents: 0 });
+  saleUntouched();
 
-  // The entry is held, then the violation is confirmed: the unpaid prize is revoked, Innocent Game B keeps its £100
+  // The entry is held, then the violation is confirmed: the unpaid prize is revoked, Innocent Game B keeps its sale
   const holdRes = await JP.holdProjectJamAwards(env, 'game_jam', frozenAt + HOUR);
   assert.ok(holdRes.revokedPending >= 1);
   assert.equal(db.sql.prepare('SELECT status FROM jam_awards WHERE id = ?').get(ukAward.id).status, 'revoked');
@@ -1049,14 +1017,12 @@ test('cash claim (license-free), closed-country fallback, and a hold, revocation
   // Spotlight & user_perks revoked; projects.featured restored to 0
   assert.equal(db.sql.prepare("SELECT featured FROM projects WHERE id = 'game_jam'").get().featured, 0);
   assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM user_perks WHERE user_id = 'w_uk' AND revoked_at IS NULL").get().n, 0);
-  await royalties(T0 + 2 * DAY + 3 * HOUR);
-  await royalties(T0 + 30 * DAY);
+  saleUntouched();
 
-  // Reinstated: claimable again with a fresh window (14 days by default), still nothing in the balance
+  // Reinstated: claimable again with a fresh window (14 days by default)
   const reinst = await JP.reinstateJamAward(env, ukAward.id, T0 + 20 * DAY);
   assert.deepEqual(reinst, { reinstated: true, status: 'awaiting_claim' });
   assert.equal(db.sql.prepare('SELECT claim_due_at FROM jam_awards WHERE id = ?').get(ukAward.id).claim_due_at, T0 + 34 * DAY);
-  await royalties(T0 + 21 * DAY);
   // Check all generated notifications, push_outbox, and email_outbox rows contain ZERO vendor names
   for (const r of db.sql.prepare('SELECT data FROM notifications').all()) {
     assert.doesNotMatch(String(r.data), VENDOR_RE);
@@ -1146,18 +1112,9 @@ test('cash claim expiry, and prize license revocation preserving the paid licens
   // Paid 365-day term license for c_mix
   db.sql
     .prepare(
-      "INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, expires_at, duration_days, created_at, currency) VALUES ('pay_paid', 'c_mix', 'creator_fee', 1000, 'stripe', 'cs_paid', 'paid', 'term', ?, 365, ?, 'gbp')",
+      "INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, expires_at, duration_days, created_at, currency) VALUES ('pay_paid', 'c_mix', 'creator_fee', 1000, 'stripe', 'cs_paid', 'paid', 'term', ?, 365, ?, 'usd')",
     )
     .run(T0 + 365 * DAY, T0);
-
-  // Approved payout profile for c_mix
-  db.sql
-    .prepare(
-      `INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at,
-                                    eligibility, eligibility_source, identity_status, tier2_status, tax_status, sanctions_status, submitted_at, updated_at)
-       VALUES ('c_mix', 'Sam Dev', 'GB', 'W-8BEN', 'GBP', ?, ?, 'approved', 'review', 'approved', 'approved', 'approved', 'clear', ?, ?)`,
-    )
-    .run(AGREEMENT_VERSION, T0, T0, T0);
 
   // Official jury jam using Plackett-Luce rankings (testing jam_jury_rankings freeze path!)
   seedJam(db, 'j_pl', 'admin', { featured: 1, judging_mode: 'jury', starts_at: T0 - 5 * DAY, ends_at: T0 - 3 * DAY, voting_ends_at: T0 });
@@ -1172,7 +1129,7 @@ test('cash claim expiry, and prize license revocation preserving the paid licens
   db.sql.prepare("INSERT INTO jam_jury_rankings (jam_id, batch_id, judge_id, project_id, rank_pos, at) VALUES ('j_pl', 'r2:final', 'j_s2', 'g_mix', 1, ?)").run(T0 + DAY);
   db.sql.prepare("INSERT INTO jam_jury_rankings (jam_id, batch_id, judge_id, project_id, rank_pos, at) VALUES ('j_pl', 'r2:final', 'j_s2', 'g_exp', 2, ?)").run(T0 + DAY);
 
-  await JP.createJamPrize(env, 'j_pl', { slot_key: 'cash_pl', rank_from: 1, rank_to: 2, kind: 'cash_gbp', label_i18n: { en: 'PL Cash' }, amount_pence: 25000 }, T0 - 5 * DAY);
+  await JP.createJamPrize(env, 'j_pl', { slot_key: 'cash_pl', rank_from: 1, rank_to: 2, kind: 'cash', label_i18n: { en: 'PL Cash' }, amount_cents: 25000 }, T0 - 5 * DAY);
   await JP.createJamPrize(env, 'j_pl', { slot_key: 'lic_pl', rank_from: 1, rank_to: 1, kind: 'license_term', label_i18n: { en: 'Bonus Year' }, config: { duration_days: 365 } }, T0 - 5 * DAY);
 
   await JP.freezeJamResults(env, 'j_pl', { actorId: 'admin', now: T0 + 2 * DAY });
@@ -1183,8 +1140,8 @@ test('cash claim expiry, and prize license revocation preserving the paid licens
   assert.equal(afterStack.creator, 1);
   assert.ok(afterStack.creator_until >= T0 + 700 * DAY, `Expected stacked ~730d, got ${afterStack.creator_until}`);
 
-  // c_mix claims £250 cash prize
-  const mixCash = db.sql.prepare("SELECT * FROM jam_awards WHERE user_id = 'c_mix' AND kind = 'cash_gbp'").get();
+  // c_mix claims the $250 cash prize
+  const mixCash = db.sql.prepare("SELECT * FROM jam_awards WHERE user_id = 'c_mix' AND kind = 'cash'").get();
   await JP.claimCashAward(env, 'c_mix', mixCash.id, { rulesAccepted: true, age18Confirmed: true, mfaVerified: true, now: T0 + 2 * DAY });
 
   // The confirmed violation revokes the cash prize and ONLY the prize license: the paid 365-day license stays
@@ -1193,7 +1150,7 @@ test('cash claim expiry, and prize license revocation preserving the paid licens
   assert.equal(cb.revokedLicenses, 1);
   assert.equal(cb.paidOut, 0);
   assert.equal(db.sql.prepare('SELECT status FROM jam_awards WHERE id = ?').get(mixCash.id).status, 'revoked');
-  assert.equal((await balanceOf(env, 'c_mix', T0 + 18 * DAY)).total, 0);
+  assert.equal(db.sql.prepare('SELECT COUNT(*) AS n FROM jam_prize_payments').get().n, 0, 'never paid');
 
   const afterRevLic = db.sql.prepare("SELECT creator, creator_plan, creator_until FROM users WHERE id = 'c_mix'").get();
   assert.equal(afterRevLic.creator, 1, 'Paid term license MUST survive prize license revocation');
@@ -1201,7 +1158,7 @@ test('cash claim expiry, and prize license revocation preserving the paid licens
   assert.equal(afterRevLic.creator_until, T0 + 365 * DAY);
 
   // c_exp never claimed within the claim window (14 days after the freeze on day 2) -> runJamAwardsTick marks it expired
-  const expCash = db.sql.prepare("SELECT id FROM jam_awards WHERE user_id = 'c_exp' AND kind = 'cash_gbp'").get();
+  const expCash = db.sql.prepare("SELECT id FROM jam_awards WHERE user_id = 'c_exp' AND kind = 'cash'").get();
   const expTick = await JP.runJamAwardsTick(env, T0 + 16 * DAY + HOUR);
   assert.equal(expTick.expired, 1);
   assert.equal(db.sql.prepare('SELECT status FROM jam_awards WHERE id = ?').get(expCash.id).status, 'expired');
@@ -1230,16 +1187,16 @@ test('src/jam-prizes.ts contains zero vendor names in string literals', () => {
 function seedPrize(db, id, jamId, kind, opts = {}) {
   db.sql
     .prepare(
-      `INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at)
+      `INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, config_json, created_at)
        VALUES (?, ?, ?, 'overall', ?, 1, 1, ?, '{"en":"Prize"}', ?, ?, ?)`,
     )
-    .run(id, jamId, id, opts.role || 'creator', kind, opts.amount_pence ?? 0, JSON.stringify(opts.config || {}), T0);
+    .run(id, jamId, id, opts.role || 'creator', kind, opts.amount_cents ?? 0, JSON.stringify(opts.config || {}), T0);
 }
 
 function seedAward(db, id, prizeId, jamId, userId, kind, opts = {}) {
   db.sql
     .prepare(
-      `INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, config_json, status, claim_due_at, claimed_at, created_at, updated_at)
+      `INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_cents, config_json, status, claim_due_at, claimed_at, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
@@ -1250,7 +1207,7 @@ function seedAward(db, id, prizeId, jamId, userId, kind, opts = {}) {
       userId,
       opts.role || (opts.project_id ? 'creator' : 'player'),
       kind,
-      opts.amount_pence ?? 0,
+      opts.amount_cents ?? 0,
       JSON.stringify(opts.config || {}),
       opts.status || 'pending',
       opts.claim_due_at ?? null,
@@ -1270,16 +1227,16 @@ test('award worker always makes progress: held, not-yet-due and deferred rows ne
   seedJam(db, 'j_w', 'admin', { featured: 1, results_status: 'frozen' });
   seedPrize(db, 'p_comm', 'j_w', 'commission_promo', { config: { commission_bps: 500 } });
   seedPrize(db, 'p_badge', 'j_w', 'badge');
-  seedPrize(db, 'p_cash', 'j_w', 'cash_gbp', { amount_pence: 25000 });
+  seedPrize(db, 'p_cash', 'j_w', 'cash', { amount_cents: 25000 });
   seedPrize(db, 'p_held', 'j_w', 'badge');
   for (let i = 0; i < 60; i++) {
     seedAward(db, `aw_held_${i}`, 'p_held', 'j_w', `u_h${i}`, 'badge', { status: 'held', updated_at: T0 - 1000 + i });
-    seedAward(db, `aw_wait_${i}`, 'p_cash', 'j_w', `u_c${i}`, 'cash_gbp', { status: 'awaiting_claim', amount_pence: 25000, claim_due_at: T0 + 30 * DAY, updated_at: T0 - 900 + i });
+    seedAward(db, `aw_wait_${i}`, 'p_cash', 'j_w', `u_c${i}`, 'cash', { status: 'awaiting_claim', amount_cents: 25000, claim_due_at: T0 + 30 * DAY, updated_at: T0 - 900 + i });
     seedAward(db, `aw_def_${i}`, 'p_comm', 'j_w', 'u_w', 'commission_promo', { project_id: `g_def_${i}`, role: 'creator', updated_at: T0 - 800 + i });
     seedProject(db, `g_def_${i}`, 'u_w', { shelf: 'main' });
   }
   seedAward(db, 'aw_badge', 'p_badge', 'j_w', 'u_w', 'badge', { project_id: 'g_w', role: 'creator', updated_at: T0 - 1 });
-  seedAward(db, 'aw_due', 'p_cash', 'j_w', 'u_due', 'cash_gbp', { status: 'awaiting_claim', amount_pence: 25000, claim_due_at: T0 - DAY, updated_at: T0 });
+  seedAward(db, 'aw_due', 'p_cash', 'j_w', 'u_due', 'cash', { status: 'awaiting_claim', amount_cents: 25000, claim_due_at: T0 - DAY, updated_at: T0 });
 
   const first = await JP.runJamAwardsTick(env, T0 + HOUR, 50);
   assert.equal(first.processed, 50);
@@ -1294,27 +1251,21 @@ test('award worker always makes progress: held, not-yet-due and deferred rows ne
   assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM jam_awards WHERE id LIKE 'aw_def_%' AND updated_at >= ?").get(T0 + HOUR).n, 60);
 });
 
-test('cash award fallback uses the profile country and the same account, sanctions and risk checks as the cash claim (regression)', async () => {
+test('cash award fallback uses the country an admin recorded and the same account and risk checks as the cash claim (regression)', async () => {
   const env = makeEnv();
   const db = env.DB;
   setSetting(db, 'jam_cash_prizes_enabled', true);
   seedUser(db, 'admin', { role: 'admin' });
   seedJam(db, 'j_fb', 'admin', { featured: 1, judging_mode: 'jury', results_status: 'frozen' });
-  seedPrize(db, 'p_fb', 'j_fb', 'cash_gbp', { amount_pence: 25000 });
-  const profile = (uid, country, sanctions = 'clear') =>
-    db.sql
-      .prepare(
-        `INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at,
-                                      eligibility, eligibility_source, identity_status, tier2_status, tax_status, sanctions_status, submitted_at, updated_at)
-         VALUES (?, 'Pat Winner', ?, 'W-8BEN', 'GBP', ?, ?, 'approved', 'review', 'approved', 'approved', 'approved', ?, ?, ?)`,
-      )
-      .run(uid, country, AGREEMENT_VERSION, T0, sanctions, T0, T0);
+  seedPrize(db, 'p_fb', 'j_fb', 'cash', { amount_cents: 25000 });
+  const payable = (uid, country) => PE.savePayee(env, 'admin', uid, { country, legal_name: 'Pat Winner', tax_form: 'W-8BEN', tax_form_ref: `w8/${uid}.pdf`, tax_form_signed_on: '2027-01-05', screened: true }, T0);
+  const closed = (uid, country) => PE.savePayee(env, 'admin', uid, { country, payable: false, note: 'Cash cannot be sent there.' }, T0);
   const winner = (uid, opts = {}) => {
     seedUser(db, uid, { status: opts.status });
     seedProject(db, `g_${uid}`, uid, { shelf: 'main' });
-    seedAward(db, `aw_${uid}`, 'p_fb', 'j_fb', uid, 'cash_gbp', {
+    seedAward(db, `aw_${uid}`, 'p_fb', 'j_fb', uid, 'cash', {
       project_id: `g_${uid}`,
-      amount_pence: 25000,
+      amount_cents: 25000,
       status: opts.awardStatus || 'checking',
       claim_due_at: T0 + 30 * DAY,
       claimed_at: T0,
@@ -1329,32 +1280,28 @@ test('cash award fallback uses the profile country and the same account, sanctio
     }
   };
 
-  // GB profile: a client-sent closed country does not override it
+  // someone we can pay: a client-sent closed country does not override it
   winner('u_gb');
-  profile('u_gb', 'GB');
-  assert.equal(await code('u_gb', 'CN'), 'payout_country_open');
-  // no profile: the client's country is never used; the winner adds payout details first (review 2026-12-19 C1)
+  await payable('u_gb', 'GB');
+  assert.equal(await code('u_gb', 'CN'), 'prize_country_open');
+  // nothing recorded yet: the client's country is never used; the winner answers the email first (review 2026-12-19 C1)
   winner('u_noprof_gb');
-  assert.equal(await code('u_noprof_gb', 'GB'), 'payout_profile_required');
-  // sanctions review on the profile
-  winner('u_sx');
-  profile('u_sx', 'CN', 'review');
-  assert.equal(await code('u_sx', 'CN'), 'sanctions_review');
+  assert.equal(await code('u_noprof_gb', 'GB'), 'payee_details_required');
   // a risk case at L4 (or any restricting level)
   winner('u_l4');
-  profile('u_l4', 'CN');
+  await closed('u_l4', 'CN');
   db.sql.prepare("INSERT INTO risk_cases (creator_id, level, level_since, manual_level, updated_at) VALUES ('u_l4', 0, ?, 4, ?)").run(T0, T0);
   assert.equal(await code('u_l4', 'CN'), 'risk_review');
   // a suspended account
   winner('u_susp', { status: 'suspended' });
-  profile('u_susp', 'CN');
+  await closed('u_susp', 'CN');
   assert.equal(await code('u_susp', 'CN'), 'account_suspended');
-  for (const uid of ['u_gb', 'u_noprof_gb', 'u_sx', 'u_l4', 'u_susp']) {
+  for (const uid of ['u_gb', 'u_noprof_gb', 'u_l4', 'u_susp']) {
     assert.notEqual(db.sql.prepare('SELECT status FROM jam_awards WHERE id = ?').get(`aw_${uid}`).status, 'fallback_fulfilled');
   }
   // cash prizes switched off: no conversion either
   winner('u_cn');
-  profile('u_cn', 'CN');
+  await closed('u_cn', 'CN');
   setSetting(db, 'jam_cash_prizes_enabled', false);
   assert.notEqual(await code('u_cn', 'CN'), 'ok');
   setSetting(db, 'jam_cash_prizes_enabled', true);
@@ -1373,11 +1320,11 @@ test('cash prizes cannot be configured or frozen for players (regression)', asyn
   seedJam(db, 'j_pc', 'admin', { featured: 1, judging_mode: 'jury', voting_ends_at: T0 });
   db.sql.prepare("INSERT INTO jam_judges (jam_id, user_id, is_independent, added_by, added_at) VALUES ('j_pc', 'j_ind', 1, 'admin', ?)").run(T0 - DAY);
   await assert.rejects(
-    JP.createJamPrize(env, 'j_pc', { slot_key: 'pcash', recipient_role: 'player', rank_from: 1, rank_to: 1, kind: 'cash_gbp', label_i18n: { en: 'Cash' }, amount_pence: 25000 }, T0),
+    JP.createJamPrize(env, 'j_pc', { slot_key: 'pcash', recipient_role: 'player', rank_from: 1, rank_to: 1, kind: 'cash', label_i18n: { en: 'Cash' }, amount_cents: 25000 }, T0),
     (e) => e.code === 'cash_requires_jury',
   );
   // a row that got in anyway is refused at freeze, before any award is made
-  seedPrize(db, 'p_pcash', 'j_pc', 'cash_gbp', { role: 'player', amount_pence: 25000 });
+  seedPrize(db, 'p_pcash', 'j_pc', 'cash', { role: 'player', amount_cents: 25000 });
   await assert.rejects(
     JP.freezeJamResults(env, 'j_pc', { actorId: 'admin', now: T0 + DAY, playerWinners: { p_pcash: ['u_pl'] } }),
     (e) => e.code === 'cash_requires_jury',

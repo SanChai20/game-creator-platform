@@ -3,7 +3,7 @@
 // - Browser/Safari-16 isolation of shared src/contracts/* modules
 // - src/contracts/schema.ts validation + JSON Schema 2020-12 emission + SchemaValidationError
 // - src/contracts/pagination.ts offset/cursor parsing & envelope builders
-// - src/contracts/commerce.ts GBP integer-pence splits, fee rates, refund windows & policy helpers
+// - src/contracts/commerce.ts USD integer-cent splits, fee rates, refund windows & policy helpers
 // - src/contracts/errors.ts envelope builders & AppError mapping
 // - src/contracts/openapi.ts & GET /api/v1/openapi.json (OpenAPI 3.1)
 import { test } from 'node:test';
@@ -165,21 +165,24 @@ test('src/contracts/pagination.ts parses offset & cursor queries and builds enve
   assert.deepEqual(pg.legacyPageMeta(0, 1, 20), { total: 0, page: 1, per_page: 20, pages: 1 });
 });
 
-test('src/contracts/commerce.ts enforces GBP integer-pence splits, fee rates, refund windows & policy helpers', () => {
-  assert.equal(cm.CURRENCY, 'gbp');
-  assert.equal(cm.gbp(1234), '£12.34');
-  assert.equal(cm.gbp(-50), '−£0.50');
-  assert.equal(cm.money(1999, 'gbp'), '£19.99');
+test('src/contracts/commerce.ts enforces USD integer-cent splits, fee rates, refund windows & policy helpers', () => {
+  assert.equal(cm.CURRENCY, 'usd');
+  assert.equal(cm.usd(1234), '$12.34');
+  assert.equal(cm.usd(-50), '−$0.50');
+  assert.equal(cm.money(1999, 'usd'), '$19.99');
   assert.equal(cm.money(2000, 'jpy'), 'JPY 2000');
-  assert.equal(cm.parsePounds('£12.50'), 1250);
-  assert.equal(cm.parsePounds('bad'), null);
+  // as Stripe counts them: two decimals for both, although UGX has none of its own
+  assert.equal(cm.money(2000000, 'idr'), 'IDR 20000.00');
+  assert.equal(cm.money(500000, 'ugx'), 'UGX 5000.00');
+  assert.equal(cm.parseDollars('$12.50'), 1250);
+  assert.equal(cm.parseDollars('bad'), null);
 
-  // Integer-pence split (half-up rounding on basis points, creator = base - platform)
-  assert.deepEqual(cm.split(1000, 1500), { platform: 150, creator: 850 });
-  assert.deepEqual(cm.split(199, 1500), { platform: 30, creator: 169 });
-  assert.deepEqual(cm.splitSale(1000, { platform_fee_percent: 15, platform_fee_open_percent: 8 }, false), { fee: 150, net: 850, cut: 150, cut_percent: 15, bps: 1500 });
-  assert.deepEqual(cm.splitSale(1000, { platform_fee_percent: 15, platform_fee_open_percent: 8 }, true), { fee: 80, net: 920, cut: 80, cut_percent: 8, bps: 800 });
-  assert.deepEqual(cm.splitSkillSale(1000, { skill_fee_percent: 15 }), { fee: 150, net: 850, cut: 150, cut_percent: 15, bps: 1500 });
+  // Integer-cent split (half-up rounding on basis points, creator = base - platform)
+  assert.deepEqual(cm.split(1000, 1000), { platform: 100, creator: 900 });
+  assert.deepEqual(cm.split(199, 1000), { platform: 20, creator: 179 });
+  assert.deepEqual(cm.splitSale(1000, { platform_fee_percent: 10, platform_fee_open_percent: 5 }, false), { fee: 100, net: 900, cut: 100, cut_percent: 10, bps: 1000 });
+  assert.deepEqual(cm.splitSale(1000, { platform_fee_percent: 10, platform_fee_open_percent: 5 }, true), { fee: 50, net: 950, cut: 50, cut_percent: 5, bps: 500 });
+  assert.deepEqual(cm.splitSkillSale(1000, { skill_fee_percent: 5 }), { fee: 50, net: 950, cut: 50, cut_percent: 5, bps: 500 });
 
   // Scheduled commission rate change
   const sched = { platform_fee_percent: 15, platform_fee_open_percent: 8, skill_fee_percent: 15, commission_change_on: '2027-02-01', platform_fee_percent_next: 12 };
@@ -203,37 +206,34 @@ test('src/contracts/commerce.ts enforces GBP integer-pence splits, fee rates, re
   assert.equal(cm.canReviewPaidGame({ signedIn: true, isOwner: false, priceCents: 499, purchased: false, played: true, reviewRequiresPlay: true }), false);
   assert.equal(cm.canReviewPaidGame({ signedIn: true, isOwner: true, priceCents: 0, purchased: true, played: true, reviewRequiresPlay: false }), false);
 
-  assert.equal(cm.canRequestWithdrawal({ payoutsEnabled: true, eligible: true, recipientLinked: true, hasOpenPayout: false, gateBlocked: false, withdrawablePence: 10000, minPence: 10000 }), true);
-  assert.equal(cm.canRequestWithdrawal({ payoutsEnabled: true, eligible: true, recipientLinked: true, hasOpenPayout: true, gateBlocked: false, withdrawablePence: 20000, minPence: 10000 }), false);
-  assert.equal(cm.canRequestWithdrawal({ payoutsEnabled: true, eligible: true, recipientLinked: true, hasOpenPayout: false, gateBlocked: false, withdrawablePence: 9999, minPence: 10000 }), false);
-
-  assert.deepEqual([...cm.TAX_FORMS], ['W-9', 'W-8BEN']);
-  assert.equal(cm.taxFormFor('US'), 'W-9');
-  assert.equal(cm.taxFormFor('GB'), 'W-8BEN');
-
   assert.equal(cm.orderStatusKey({ status: 'refunded', refund_status: 'pending' }), 'refund_pending');
   assert.equal(cm.orderStatusKey({ status: 'refunded', refund_status: 'failed' }), 'refund_failed');
   assert.equal(cm.orderStatusKey({ status: 'refunded', duplicate: 1 }), 'duplicate_refunded');
   assert.equal(cm.orderStatusKey({ status: 'paid' }), 'paid');
+  assert.equal(cm.orderStatusKey({ status: 'paid', refunded_cents: 100 }), 'partly_refunded');
 
-  assert.deepEqual(cm.formatSaleBreakdown({ price_cents: 1200, fee_cents: 150, net_cents: 850, tax_cents: 200, status: 'paid' }), {
-    grossPence: 1200,
-    feePence: 150,
-    netPence: 850,
-    taxPence: 200,
-    grossFormatted: '£12.00',
-    feeFormatted: '£1.50',
-    netFormatted: '£8.50',
-    taxFormatted: '£2.00',
-    effectiveCommissionPercent: 15,
+  const whole = { price_cents: 1000, refunded_cents: 0, fee_cents: 100, net_cents: 900, status: 'paid' };
+  assert.deepEqual(cm.formatSaleBreakdown(whole), {
+    grossCents: 1000,
+    refundedCents: 0,
+    feeCents: 100,
+    netCents: 900,
+    grossFormatted: '$10.00',
+    feeFormatted: '$1.00',
+    netFormatted: '$9.00',
+    effectiveCommissionPercent: 10,
     isSettled: true,
   });
+  // given back in part: both sides keep their share of what is left
+  const part = cm.formatSaleBreakdown({ ...whole, refunded_cents: 400 });
+  assert.deepEqual([part.refundedCents, part.feeCents, part.netCents, part.effectiveCommissionPercent], [400, 60, 540, 10]);
 
-  assert.equal(cm.isPayoutCountryOpen('', 'IR'), false);
-  assert.equal(cm.isPayoutCountryOpen('GB, US', 'GB'), true);
-  assert.equal(cm.isPayoutCountryOpen('GB, US', 'CN', true), true);
-  assert.ok(!cm.openPayoutCurrencies('', false).includes('CNY'));
-  assert.ok(cm.openPayoutCurrencies('', true).includes('CNY'));
+  // where a creator can open a selling account: the admin's list (empty: every supported country), never a sanctioned one
+  assert.equal(cm.sellerCountryOpen('GB, US', 'GB'), true);
+  assert.equal(cm.sellerCountryOpen('GB, US', 'FR'), false);
+  assert.equal(cm.sellerCountryOpen('GB, US, IR', 'IR'), false);
+  assert.equal(cm.sellerCountryOpen('', 'GB'), true);
+  assert.equal(cm.sellerCountryOpen('', 'CN'), false);
 });
 
 test('src/contracts/errors.ts formats success and error envelopes deterministically', () => {
@@ -298,9 +298,8 @@ test('src/contracts/openapi.ts and GET /api/v1/openapi.json emit valid OpenAPI 3
   assert.ok(doc.paths['/api/v1/me/purchases']?.get);
   assert.ok(doc.paths['/api/v1/console/earnings/orders.csv']?.get);
   assert.ok(doc.paths['/webhooks/stripe']?.post);
-  assert.ok(doc.paths['/webhooks/wise']?.post);
-  assert.ok(doc.paths['/webhooks/didit']?.post);
-  assert.ok(doc.paths['/webhooks/taxbandits']?.post);
+  assert.ok(doc.paths['/api/v1/billing/seller-account']?.post);
+  for (const gone of ['/webhooks/wise', '/webhooks/didit', '/webhooks/taxbandits', '/api/v1/console/payout-profile']) assert.equal(doc.paths[gone], undefined, gone);
   assert.ok(doc.paths['/api/v1/claim-admin']?.post);
   assert.ok(doc.paths['/api/v1/console/projects/{id}']?.patch);
 });
