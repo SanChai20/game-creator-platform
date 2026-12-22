@@ -722,6 +722,8 @@ export const ERRORS = {
   "payouts.unreachable": "The payout service could not be reached. Try again.",
   "api.checkout_unpaid": "Your earlier payment is still being processed. Wait for it to finish before trying again.",
   "gifts.undeliverable": "This gift could not be delivered.",
+  "ads.confirm_age": "Confirm your age before allowing ad measurement.",
+  "ads.test_id": "Enter the test ID from the Event Testing page.",
   "api.age_confirmed_required": "Confirm you are at least 13 years old and agree to the Terms and Privacy Policy.",
   "api.reviews_purchase_required": "Buy this game before reviewing it.",
   "gifts.own_game": "You cannot ask the creator of a game to gift it to you.",

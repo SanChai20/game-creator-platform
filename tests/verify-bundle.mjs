@@ -37,3 +37,10 @@ test('every page the verifier opens gets the helper before it loads the game', a
   const r = await V.twinCheck(async () => page, 'https://game.example/');
   assert.equal(r.skipped, 'stop'); assert.deepEqual(order, ['helper', 'clock', 'goto']);
 });
+
+test('a handler set as a property (div.onclick) counts as listening; the platform\'s own controls do not', () => {
+  const el = (over) => ({ closest: () => null, ...over }), f = () => {};
+  const run = (els) => vm.runInContext(`(${V.pageHandlers})()`, vm.createContext({ __name: (x) => x, document: { querySelectorAll: () => els } }));
+  assert.deepEqual([...run([el({}), el({ onclick: f }), el({ onclick: f, onpointerdown: f })])], ['click', 'pointerdown']);
+  assert.deepEqual([...run([el({ onclick: f, closest: () => ({}) })])], []);
+});

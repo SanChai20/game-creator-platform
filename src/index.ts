@@ -30,6 +30,7 @@ import { loginIdOf, rateLimit, sessionToken, userFromRequest, type AppVariables 
 import { CONFIRM_WINDOW_MS, checkCode, confirmedUntil, markConfirmed, startCode } from './email-auth';
 import { checkFactorCode } from './two-factor';
 import { sendAuthMail } from './auth-mail';
+import { adCleanupStmts, runAdEvents } from './ads';
 import { drainOutbox, notifyAdmins } from './mail';
 import { announceQueues, pruneAlerts } from './admin-inbox';
 import { gameBindings, rolloutRuntime } from './deploy';
@@ -1171,6 +1172,7 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       await job('mature', () => backfillMature(env, 20));
       await job('debug sessions', () => reapDebugSessions(env));
       await job('identity index', () => backfillIdentity(env, 10));
+      await job('ad conversions', () => runAdEvents(env));
       break;
     }
     case CRON_DAILY: {
@@ -1188,6 +1190,7 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
         env.DB.prepare('DELETE FROM email_codes WHERE expires_at < ?').bind(t),
         env.DB.prepare('DELETE FROM signup_links WHERE expires_at < ?').bind(t),
         env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(t),
+        ...adCleanupStmts(env.DB, t),
         env.DB.prepare('DELETE FROM sign_in_handoffs WHERE expires_at < ?').bind(t),
         env.DB.prepare('DELETE FROM coupon_holds WHERE expires_at < ?').bind(t),
         env.DB.prepare('DELETE FROM promo_holds WHERE expires_at < ?').bind(t),

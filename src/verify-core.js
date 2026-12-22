@@ -520,11 +520,26 @@ export function pageClickables(n) {
   return out;
 }
 
+/** Page side: the input types elements answer through a handler property or attribute (div.onclick = …), which no
+ * addEventListener count sees. The platform's own controls are left out. */
+export function pageHandlers() {
+  const types = ['click', 'dblclick', 'pointerdown', 'pointerup', 'pointermove', 'mousedown', 'mouseup', 'mousemove', 'touchstart', 'touchend', 'touchmove', 'keydown', 'keyup'], out = [];
+  let i = 0;
+  for (const el of document.querySelectorAll('body, body *')) {
+    if (++i > 4000 || out.length >= types.length) break;
+    if (el.closest('[data-gcp-ui],[data-gcp],[id^="gcp-"],a[href]')) continue;
+    for (const t of types) if (typeof el['on' + t] === 'function' && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
 /** Page side, on the verifier's clock: elements that listen for a press themselves and are in reach right now (on top at
  * their centre), at most `n`. What is hidden or covered at the moment (a mole that is down) is left out. */
 export function pageTargets(n) {
   const out = [], skip = '[data-gcp-ui],[data-gcp],[id^="gcp-"],a[href],form[action],input[type=submit]';
-  for (const el of window.__gcpTwinTargets || []) {
+  const set = new Set(window.__gcpTwinTargets || []);
+  let i = 0; for (const el of document.querySelectorAll('body *')) { if (++i > 4000) break; if (el.onclick || el.onpointerdown || el.onmousedown || el.ontouchstart) set.add(el); }
+  for (const el of set) {
     if (out.length >= n) break;
     if (!el.isConnected || /^(CANVAS|HTML|BODY)$/.test(el.tagName) || el.closest(skip)) continue;
     const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
@@ -590,7 +605,7 @@ export async function twinCheck(openPage, url, { readyTimeoutS = 30, seed = 2026
       ...Array.from({ length: 6 }, (_, k) => async () => { const c = clickables[k]; if (c) await p.mouse.click(c.x, c.y); await step(p, 150); }),
       ...keys.map((k) => hold(k, 400)),
     ];
-    if (await p.evaluate(() => (window.__gcpTwinTargets || new Set()).size > 0).catch(() => false)) for (let k = 0; k < 8; k++) moments.push(async () => {
+    if (((await p.evaluate(pageTargets, 1).catch(() => null)) || []).length || await p.evaluate(() => window.__gcpTwinTargets && window.__gcpTwinTargets.size > 0).catch(() => false)) for (let k = 0; k < 8; k++) moments.push(async () => {
       for (const c of (await p.evaluate(pageTargets, 4).catch(() => null)) || []) await p.mouse.click(c.x, c.y);
       await step(p, 200);
     });
@@ -938,6 +953,7 @@ async function verifyPageRun(page, url, opts, seen) {
     let navigated = false;
     const onNav = (frame) => { try { if (!frame || typeof page.mainFrame !== 'function' || frame === page.mainFrame()) navigated = true; } catch { navigated = true; } };
     if (typeof page.on === 'function') page.on('framenavigated', onNav);
+    const handled = (await page.evaluate(pageHandlers).catch(() => null)) || [];
     let first = await read(), outcome = first && first.outcome ? { ...first.outcome } : { scores: 0, ends: 0, submits: 0, matchEnds: 0 };
     const keep = (r) => { if (r && r.outcome) for (const k of ['scores', 'ends', 'submits', 'matchEnds']) outcome[k] = Math.max(outcome[k] || 0, r.outcome[k] || 0); };
     // (a) does it react? Three rounds of: a moment with nothing pressed, then a burst of input, each between two pictures.
@@ -1097,7 +1113,8 @@ async function verifyPageRun(page, url, opts, seen) {
     add('bot_play', !problem, 'Keeps running through bot play', problem ? `After ${playedS} s of random keys, clicks, drags and taps, ${problem}.` : `Kept running through ${playedS} s of random keys, clicks, drags and taps${reloads ? ` (it restarted itself ${reloads} time(s) and started again each time)` : ''}.`,
       problem ? 'Platform requirement: a game keeps running whatever the player presses. Reproduce it in the preview by mashing keys, clicking, dragging and tapping; fix what breaks (an input handler that throws, a state the game cannot leave, a button that leaves the page), then deploy_preview again.' : '');
     // input handling: the game listens for the player, and the player's input visibly changes something
-    const h = (first && first.heard) || {}, heardTypes = Object.keys(h).filter((k) => /^(key(down|up|press)|pointer(down|up|move)|mouse(down|up|move)|click|dblclick|touch(start|end|move)|wheel|contextmenu|gamepadconnected)$/.test(k));
+    const h = { ...((first && first.heard) || {}) }; for (const t of handled) h[t] = 1;
+    const heardTypes = Object.keys(h).filter((k) => /^(key(down|up|press)|pointer(down|up|move)|mouse(down|up|move)|click|dblclick|touch(start|end|move)|wheel|contextmenu|gamepadconnected)$/.test(k));
     const listens = heardTypes.length > 0 || (ui1 && ui1.controls > 0) || (ui2 && ui2.controls > 0);
     // input must change the screen clearly more than time alone; when nothing moves by itself (a sandbox, a drawing toy, a
     // board waiting for a move), a stroke or a placed piece is enough

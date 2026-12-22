@@ -87,6 +87,7 @@ HearthCade runs two deliberately distinct Taste Skill 2.5.1 visual systems acros
 
 3. **Workbench (`data-workbench="1"`)**:
    - Navigating to `/console/workbench` or `/workbench` sets `document.documentElement.dataset.workbench = '1'` (pre-paint in `web/index.html` and on SPA transitions in `web/src/main.tsx`) for the compact Studio Teal (`#0b6e68`) tokens of the bar around the embedded bench; the bench's own brand is set to the same tokens.
+   - The game preview plays beside the bench on HearthCade's own page (`web/src/bench-preview.tsx`), never inside the bench: a preview opens only for a signed-in person on the platform's pages.
 
 ## Named Rules
 - **One-Voice Origin Rule**: Play and Creator each keep their own palette (Creator: the indigo accent in `creatorDayTheme` / `creatorNightTheme`, `web/src/ui/tokens.ts`); never mix palettes across origins.

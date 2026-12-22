@@ -17,6 +17,7 @@ import { stripe, stripeReady } from '../stripe';
 import { clearSandbox, keyMode, sandboxSummary } from '../stripe-sandbox';
 import { stripeHealth } from '../stripe-health';
 import { rolloutRuntime, undeployGame } from '../deploy';
+import { adsReport, sendTestEvent } from '../ads';
 import { auditFiles } from '../audit';
 import { disableTwoFactor } from '../two-factor';
 import { dbSize } from '../db-guard';
@@ -198,6 +199,14 @@ admin.post('/alerts/read', async (c) => {
   // all: every alert; otherwise the ids given (none: nothing changes)
   await markRead(c.env, me.id, b.all ? null : (Array.isArray(b.ids) ? b.ids : []).map(String));
   return c.json({ ok: true });
+});
+
+// Ad conversion measurement (src/ads.ts): what is set up, results per campaign, and a made-up test event.
+admin.get('/ads', async (c) => c.json(await adsReport(c.env)));
+admin.post('/ads/test', async (c) => {
+  const b = await c.req.json<{ test_id?: unknown }>().catch(() => ({} as { test_id?: unknown })), id = String(b.test_id ?? '').trim();
+  if (!/^[\w.:-]{1,100}$/.test(id)) throw bad('Enter the test ID from the Event Testing page.');
+  return c.json(await sendTestEvent(c.env, id));
 });
 
 admin.post('/outbox/retry', async (c) => {

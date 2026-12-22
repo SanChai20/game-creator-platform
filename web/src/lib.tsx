@@ -265,7 +265,7 @@ export function Link({ to, className, children, onClick, title, scroll, ref, ...
 export interface License { active: boolean; plan: 'term' | 'lifetime' | null; until: number | null; since: number | null; expired: boolean }
 /** makes_games: also a creator (a creator license or games of their own). earnings_access: active creator license, prior earnings/payout history, or an official cash prize award. */
 export interface Me { id: string; email: string; name: string; role: string; creator: boolean; license: License; makes_games?: boolean; earnings_access?: boolean; has_earnings?: boolean; has_jam_pass?: boolean; team?: boolean; seller_ready: boolean; two_factor?: boolean; prefs?: { lang: string | null; theme: string | null } }
-export interface Config { settings: Record<string, any>; payments: boolean; mcp_url: string; origin: string; site?: Site; sites?: RuntimeSites }
+export interface Config { settings: Record<string, any>; payments: boolean; ads_choice?: boolean; mcp_url: string; origin: string; site?: Site; sites?: RuntimeSites }
 export interface AppState { user: Me | null; config: Config; refresh: () => Promise<void>; toast: (msg: string, bad?: boolean) => void }
 export const AppCtx = createContext<AppState>(null as unknown as AppState);
 export const useApp = () => useContext(AppCtx);
