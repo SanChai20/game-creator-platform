@@ -97,12 +97,10 @@ export const HOLD_FREE = ['purchases', 'skill_purchases'].map((t) => `(SELECT CO
     WHERE x.owner_id = ?2 AND x.hold_free_pence > 0 AND x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%' AND (x.settlement_issue IS NULL OR x.settlement_issue LIKE 'resolved:%'))`).join(' + ');
 
 /** What the platform owes a creator in GBP: their earnings (royalties) and nothing else. Contest prizes are paid straight
- *  to the winner from the business account (src/prize-payments.ts) and never enter the ledger, this balance or a
- *  withdrawal (owner decision, sanchai, 2026-12-22).
+ *  to the winner from the business account (src/prize-payments.ts) and never count here or in a withdrawal, even if a
+ *  line of that old kind were in the ledger (owner decision, sanchai, 2026-12-22).
  *  Never a negative available amount: a debit larger than what is there (a refund of earnings already paid out) is an
  *  offset that comes off future earnings. */
-/** Royalties only: a Game Jam prize never counts, even if a line of that old kind were ever in the ledger (sanchai,
- *  2026-12-22). Prizes are paid outside the site (src/prize-payments.ts). */
 export async function balanceOf(env: Env, userId: string, at = now()): Promise<Balance> {
   const r = await env.DB.prepare(`SELECT COALESCE(SUM(l.amount_cents), 0) AS total, COALESCE(SUM(CASE WHEN ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS available,
       COALESCE(SUM(CASE WHEN (l.amount_cents > 0 OR l.ref IS NOT NULL) AND l.available_at <= ?1 AND NOT ${CLEARED} THEN l.amount_cents ELSE 0 END), 0) AS held,
