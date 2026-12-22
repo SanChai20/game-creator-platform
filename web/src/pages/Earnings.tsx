@@ -1,7 +1,7 @@
 // Creator Sales (/console/earnings): the creator's own shop. Players pay the creator directly: every game, gift and build
 // skill sale is charged on the creator's own selling account (src/sellers.ts, docs/connect-usd.md), so there is no balance
 // here and nothing to withdraw. The page sets that account up and opens its dashboard (balance, payouts, refunds, disputes,
-// tax forms), and shows the platform's record of each sale. Who the payment partner is stays out of the copy
+// tax forms), and shows the platform's record of each sale. Who the payment provider is stays out of the copy
 // (tests/no-vendor-names.mjs). Quiet software: .ap-head + selling account panel + .ap-stats + orders, then sales by game
 // and by skill.
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -99,7 +99,7 @@ export function OrdersCard({ stamp, pending, bare, project, actions }: { stamp: 
     <section className="ap-sec ap-earnings-history">
       <header>
         <h2>{t('Orders', '订单')}</h2>
-        <Help label={t('About orders', '关于订单')} text={t('Every sale of your games, gifts and build skills. The platform fee is our commission on the price before tax. To you is what is left, before the card fee our payment partner takes from your selling account. That account shows each payment with its fee, and your payouts.', '你的游戏、礼物和构建技能的每一笔销售。平台抽成按不含税售价计算；“归你所得”是剩下的部分，未扣除支付合作方从你的收款商户账户中收取的支付手续费。该账户里可以看到每笔付款及其手续费，以及你的打款记录。')} />
+        <Help label={t('About orders', '关于订单')} text={t('Every sale of your games, gifts and build skills. The platform fee is our commission on the price before tax. To you is what is left, before the card fee our payment provider takes from your selling account. That account shows each payment with its fee, and your payouts.', '你的游戏、礼物和构建技能的每一笔销售。平台抽成按不含税售价计算；“归你所得”是剩下的部分，未扣除支付服务商从你的收款商户账户中收取的支付手续费。该账户里可以看到每笔付款及其手续费，以及你的打款记录。')} />
         {actions && <><span className="hc-spacer" />{actions}</>}
       </header>
       {error && !data ? <Fail error={error} retry={reload} />
@@ -266,14 +266,14 @@ function RiskNotice({ risk, onChanged }: { risk: any; onChanged: () => void }) {
   );
 }
 
-/** Opens a page of the payment partner. Its links work once and only for a few minutes, so a new one is asked for each time;
+/** Opens a page of the payment provider. Its links work once and only for a few minutes, so a new one is asked for each time;
  *  the server wants a fresh check with an authenticator app or a passkey first (api() shows that dialog). */
 const goTo = async (path: string, body: Record<string, unknown> = {}) => { const r = await api<{ url: string }>(path, { body }); window.location.assign(r.url); };
 const SETUP = '/billing/seller-account', DASHBOARD = '/billing/seller-account/dashboard';
 
 /**
  * The creator's selling account: opening it, finishing what is missing, and the way into it. Everything about the creator's
- * identity, bank account and tax is entered on the payment partner's own pages.
+ * identity, bank account and tax is entered on the payment provider's own pages.
  */
 function SellerCard({ data, state, onState, onChanged }: { data: EarningsData; state: SellerState | null; onState: (s: SellerState | null) => void; onChanged: () => void }) {
   const { config } = useApp(), { busy, act } = useAct();
@@ -292,7 +292,7 @@ function SellerCard({ data, state, onState, onChanged }: { data: EarningsData; s
     if (!gone && !(await ask({ title: t('Start the setup again with another country? What you entered so far is dropped.', '要用其他国家/地区重新开始设置吗？你目前填写的内容将被丢弃。'), confirm: t('Start again', '重新开始'), danger: true }))) return;
     act('reset', async () => { await api('/billing/seller-account/reset', { body: {} }); onState(null); onChanged(); }, t('Choose the country you sell from, then set up your selling account again.', '请选择你开展销售的国家/地区，然后重新设置收款商户账户。'));
   };
-  // an account that waits for nothing from the creator and still cannot take payments: ask what the payment partner says
+  // an account that waits for nothing from the creator and still cannot take payments: ask what the payment provider says
   useEffect(() => {
     if (!has || ready || due || state) return;
     let live = true;
@@ -333,9 +333,9 @@ function SellerCard({ data, state, onState, onChanged }: { data: EarningsData; s
           : ready ? (
             <div className="ap-split even">
               <div className="hc-col" style={{ gap: 12 }}>
-                <p>{t('You are the seller of your paid games and build skills. Each payment goes to the balance of your selling account, and our payment partner pays it out to your bank on your own schedule.', '你是付费游戏和构建技能的卖家。每笔付款都会进入你收款商户账户的余额，由支付合作方按你设定的周期打到你的银行账户。')}</p>
+                <p>{t('You are the seller of your paid games and build skills. Each payment goes to the balance of your selling account, and our payment provider pays it out to your bank on your own schedule.', '你是付费游戏和构建技能的卖家。每笔付款都会进入你收款商户账户的余额，由支付服务商按你设定的周期打到你的银行账户。')}</p>
                 <p className="hc-small hc-mute">{t('The account shows your balance, payouts, refunds, disputes and tax forms. Refunds under the refund policy are paid from your balance automatically, and the platform gives its commission back.', '账户里可以查看余额、打款、退款、争议和税表。符合退款政策的退款会自动从你的余额中支付，平台会退回相应的抽成。')}</p>
-                {due && <Notice tone="warn" actions={<Button size="sm" onClick={setup} disabled={busy === 'setup' || sel.locked}>{t('Add the details', '补充信息')}</Button>}>{t('Our payment partner needs a few more details from you. If they are not added in time, players can no longer pay you.', '支付合作方还需要你补充一些信息。如果没有及时补充，玩家将无法再向你付款。')}</Notice>}
+                {due && <Notice tone="warn" actions={<Button size="sm" onClick={setup} disabled={busy === 'setup' || sel.locked}>{t('Add the details', '补充信息')}</Button>}>{t('Our payment provider needs a few more details from you. If they are not added in time, players can no longer pay you.', '支付服务商还需要你补充一些信息。如果没有及时补充，玩家将无法再向你付款。')}</Notice>}
               </div>
               <KeyValue items={[
                 [t('Country', '国家/地区'), countryName(sel.country)],
@@ -348,7 +348,7 @@ function SellerCard({ data, state, onState, onChanged }: { data: EarningsData; s
               <p>{!has ? t('To sell games or build skills, open your own selling account. It takes a few minutes and is done once.', '要出售游戏或构建技能，请先开通你自己的收款商户账户。只需几分钟，且只需设置一次。')
                 : state?.closed ? t('This selling account was closed. You can set up a new one.', '此收款商户账户已关闭。你可以重新开通一个。')
                 : state?.other_mode ? t('This selling account was set up in the other payment mode (test or live). Set up a new one to sell.', '此收款商户账户是在另一种支付模式（测试或正式）下开通的。请重新开通一个以便销售。')
-                : state?.rejected ? t('Our payment partner could not approve this account. Open it to see why, or contact support.', '支付合作方未能批准此账户。请打开账户查看原因，或联系客服。')
+                : state?.rejected ? t('Our payment provider could not approve this account. Open it to see why, or contact support.', '支付服务商未能批准此账户。请打开账户查看原因，或联系客服。')
                 : due ? t('A few details are still missing before players can pay you. Continue where you left off; it takes a few minutes.', '还缺少一些信息，补齐后玩家才能向你付款。从上次中断的地方继续即可，只需几分钟。')
                 : t('Your details are being checked. This usually takes a few minutes, sometimes a few days. You do not need to do anything now.', '你的信息正在核验中，通常只需几分钟，有时需要几天。你现在无需操作。')}</p>
               {!!sel.priced_items && <Notice tone="warn">{t('You have priced games or skills. Players cannot buy them until your selling account is ready.', '你有已定价的游戏或技能。在收款商户账户就绪之前，玩家无法购买。')}</Notice>}
@@ -356,8 +356,8 @@ function SellerCard({ data, state, onState, onChanged }: { data: EarningsData; s
                 <>
                   <Ticks items={[
                     t('You are the seller: players pay you directly, and the platform takes its commission from each sale.', '你是卖家：玩家直接向你付款，平台从每笔销售中收取抽成。'),
-                    t('You give your identity, tax and bank details to our payment partner on its own page. HearthCade never sees them.', '身份、税务和银行信息由你在支付合作方的页面上填写，HearthCade 看不到这些信息。'),
-                    t('Our payment partner pays your balance out to your bank account.', '支付合作方会把你的余额打到你的银行账户。'),
+                    t('You give your identity, tax and bank details to our payment provider on its own page. HearthCade never sees them.', '身份、税务和银行信息由你在支付服务商的页面上填写，HearthCade 看不到这些信息。'),
+                    t('Our payment provider pays your balance out to your bank account.', '支付服务商会把你的余额打到你的银行账户。'),
                   ]} />
                   {config.settings.creator_fee_required && data.user?.creator === false && <Notice actions={<Button size="sm" to="/license">{t('Get a creator license', '获取创作者许可')}</Button>}>{t('A creator license comes first: with it you can open a selling account and sell.', '请先获取创作者许可：有了它才能开通收款商户账户并开始销售。')}</Notice>}
                   <Field label={t('Country you live in and sell from', '你居住并开展销售的国家/地区')} hint={t('It cannot be changed once the account has sales. Countries not listed are not open yet; you can still publish free games.', '账户有销售记录后便不能更改。未列出的国家/地区暂未开放，你仍然可以发布免费游戏。')}>
@@ -653,7 +653,7 @@ export function Earnings() {
   const [stamp, setStamp] = useState(0), [state, setState] = useState<SellerState | null>(null);
   const changed = () => { void refresh(); void reload(); setStamp((n) => n + 1); };
 
-  // Coming back from the payment partner: the setup was finished or left (seller=done), its link had expired (seller=retry:
+  // Coming back from the payment provider: the setup was finished or left (seller=done), its link had expired (seller=retry:
   // a new one is made at once), or a link into the account had (dashboard=1: likewise). An older email about a buyer's
   // message (?case=) opens it in the buyer messages inbox.
   useEffect(() => {
@@ -693,7 +693,7 @@ export function Earnings() {
       <div className="ap-head">
         <div>
           <h1>{t('Sales', '销售')}</h1>
-          <p>{t('Players pay you directly in US dollars, on your own selling account. The platform takes {cut}% of each game sale ({open}% while a game shares its build skill for free) and {skill}% of each skill sale. Our payment partner takes its card fee from your account and pays the rest out to your bank.', '玩家以美元直接付款到你自己的收款商户账户。平台从每笔游戏销售中收取 {cut}%（免费分享构建技能的游戏为 {open}%），从每笔技能销售中收取 {skill}%。支付合作方从你的账户中收取支付手续费，其余款项打到你的银行账户。', { cut, open, skill })}</p>
+          <p>{t('Players pay you directly in US dollars, on your own selling account. The platform takes {cut}% of each game sale ({open}% while a game shares its build skill for free) and {skill}% of each skill sale. Our payment provider takes its card fee from your account and pays the rest out to your bank.', '玩家以美元直接付款到你自己的收款商户账户。平台从每笔游戏销售中收取 {cut}%（免费分享构建技能的游戏为 {open}%），从每笔技能销售中收取 {skill}%。支付服务商从你的账户中收取支付手续费，其余款项打到你的银行账户。', { cut, open, skill })}</p>
         </div>
       </div>
 

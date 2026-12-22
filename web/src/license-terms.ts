@@ -22,8 +22,8 @@ export function gameCommission(s: Config['settings']) {
   return note ? [commission, note].join(' · ') : commission;
 }
 
-/** Who charges the card fee: the payment partner, out of the creator's own selling account (sales are charged there, so the
+/** Who charges the card fee: the payment provider, out of the creator's own selling account (sales are charged there, so the
  *  platform takes only its commission). Starts with a space. */
 export function processingNote(_s?: unknown): string {
-  return ' ' + t('Prices are in US dollars. Our payment partner takes its card fee from your share.', '价格以美元计。支付合作方的支付手续费从你的分成中扣除。');
+  return ' ' + t('Prices are in US dollars. Our payment provider takes its card fee from your share.', '价格以美元计。支付服务商的支付手续费从你的分成中扣除。');
 }

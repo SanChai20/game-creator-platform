@@ -54,7 +54,7 @@ function Declaration({ value: d, onChange, settings: s }: { value: Decl; onChang
   return (
     <section className="surface lic-decl">
       <h2>{t('Before you buy: your declaration', '购买前声明')}</h2>
-      <p className="hc-small">{t('Creator licenses are for individuals only. To sell, you open a selling account with our payment partner in your own legal name.', '创作者许可仅面向个人。要销售作品，你需要以本人法定姓名在支付合作方开通收款商户账户。')}</p>
+      <p className="hc-small">{t('Creator licenses are for individuals only. To sell, you open a selling account with our payment provider in your own legal name.', '创作者许可仅面向个人。要销售作品，你需要以本人法定姓名在支付服务商开通收款商户账户。')}</p>
       <p className="hc-small">{t('Private persons, self-employed people and sole proprietors can open one. Companies, LLCs (including single-member LLCs), studios and other organisations cannot, so they could not sell.', '个人、自雇人士和个体经营者（独资经营者）都可以开通。公司、有限责任公司（包括一人 LLC）、工作室和其他组织不能开通，因此将无法销售。')}</p>
       {check('individual', t('I am an individual (a private person, self-employed person or sole proprietor) buying for myself, and I will sell in my own legal name.', '我是个人（个人、自雇人士或个体经营者），为自己购买，并将以本人法定姓名进行销售。'))}
       <Field label={t('Country you live in', '你居住的国家或地区')}>

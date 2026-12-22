@@ -31,7 +31,7 @@ interface RevenueData {
 const BY = () => [['day', t('Daily', '按日')], ['month', t('Monthly', '按月')], ['year', t('Yearly', '按年')]] as [By, string][];
 const DAYS = () => [['7', t('7 days', '7 天')], ['30', t('30 days', '30 天')], ['90', t('90 days', '90 天')], ['365', t('365 days', '365 天')]] as [Days, string][];
 const HEAD = () => [t('Period', '时间'), t('Game sales', '游戏销量'), t('Skill sales', '技能销量'), t('Buyers paid', '买家支付'), t('Platform fees', '平台抽成'), t('To you', '归你所得')];
-const NOTE = () => t('Amounts are in US dollars. Days, months and years follow your own time zone. Sales refunded or disputed since are not counted. “To you” is your share after the platform commission, before the card fee our payment partner takes.', '金额以美元计。日、月、年按你所在的时区划分。已退款或有争议的销售不计入。“归你所得”是扣除平台抽成后的分成，未扣除支付合作方收取的支付手续费。');
+const NOTE = () => t('Amounts are in US dollars. Days, months and years follow your own time zone. Sales refunded or disputed since are not counted. “To you” is your share after the platform commission, before the card fee our payment provider takes.', '金额以美元计。日、月、年按你所在的时区划分。已退款或有争议的销售不计入。“归你所得”是扣除平台抽成后的分成，未扣除支付服务商收取的支付手续费。');
 
 // amounts in the CSV: major units (cents → dollars)
 const major = (minor: number, currency = CURRENCY) => {

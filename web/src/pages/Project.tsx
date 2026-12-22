@@ -733,7 +733,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
             <div className="hc-col" style={{ gap: 20 }}>
               <section className="ap-panel">
                 <header>
-                  <h3><Label help={t('The regular price players pay to own the game, in US dollars. Free games can be played by anyone. The platform commission and the card fee of our payment partner are taken from each sale.', '玩家购买这款游戏的原价（美元）。免费游戏任何人都能玩。每笔销售会扣除平台抽成和支付合作方的支付手续费。')}>{t('Price', '价格')}</Label></h3>
+                  <h3><Label help={t('The regular price players pay to own the game, in US dollars. Free games can be played by anyone. The platform commission and the card fee of our payment provider are taken from each sale.', '玩家购买这款游戏的原价（美元）。免费游戏任何人都能玩。每笔销售会扣除平台抽成和支付服务商的支付手续费。')}>{t('Price', '价格')}</Label></h3>
                   <span className="hc-spacer" />
                   {priceText === null && s.paid_games_enabled && canDo('pricing') && (
                     activeJam ? (
