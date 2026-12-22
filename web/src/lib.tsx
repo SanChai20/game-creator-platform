@@ -70,19 +70,19 @@ export const onLang = (f: () => void) => { langSubs.add(f); return () => { langS
 export const chosenLang = (): Lang | null => urlLang || cookieLang || stored;
 export const useLang = () => useSyncExternalStore((f) => { langSubs.add(f); return () => langSubs.delete(f); }, getLang);
 
-/** An amount of money in the reader's language. GBP is HearthCade's only business currency (payments v7.3): every price,
- *  share, balance and withdrawal is whole pence, so `gbp(1000)` is £10.00. `money` formats provider evidence and old
- *  records in their own currency (a buyer's local charge, a Wise receipt, a USD sale from before the switch). */
+/** An amount of money in the reader's language. US dollars are HearthCade's only business currency (docs/connect-usd.md):
+ *  every price, share and balance is whole cents, so `usd(1000)` is $10.00. `money` formats a payment provider's evidence
+ *  and old records in their own currency (a buyer's local charge, a sale in pounds from before the switch). */
 const fmts = new Map<string, Intl.NumberFormat>();
 export function money(minor: number, currency = CURRENCY): string {
   const c = String(currency || CURRENCY).toUpperCase(), key = `${locale()}|${c}`;
   let f = fmts.get(key);
-  if (!f) { try { f = new Intl.NumberFormat(locale(), { style: 'currency', currency: c }); } catch { f = new Intl.NumberFormat(locale(), { style: 'currency', currency: 'GBP' }); } fmts.set(key, f); }
+  if (!f) { try { f = new Intl.NumberFormat(locale(), { style: 'currency', currency: c }); } catch { f = new Intl.NumberFormat(locale(), { style: 'currency', currency: 'USD' }); } fmts.set(key, f); }
   const exp = f.resolvedOptions().maximumFractionDigits ?? 2, v = Math.round(Number(minor) || 0);
   return `${v < 0 ? '−' : ''}${f.format(Math.abs(v) / 10 ** exp)}`;
 }
-export const gbp = (pence: number) => money(pence, CURRENCY);
-export const price = (pence: number) => (pence > 0 ? gbp(pence) : t('Free', '免费'));
+export const usd = (cents: number) => money(cents, CURRENCY);
+export const price = (cents: number) => (cents > 0 ? usd(cents) : t('Free', '免费'));
 /** A limited-time sale on a game card: the regular price (struck through), the percent off and when it ends. */
 export type { SaleInfo };
 /** A sale still running in this browser's clock (a cached card can outlive its sale by a few seconds). */
@@ -93,9 +93,9 @@ export function PriceTag({ g, className }: { g: { price_cents: number; sale?: Sa
   if (!sale) return <span className={className}>{price(g.price_cents)}</span>;
   return (
     <span className={(className ? className + ' ' : '') + 'on-sale'}>
-      <s className="was" aria-hidden="true">{gbp(sale.regular_cents)}</s>
-      <span className="sr-only">{t('On sale: {price}, was {was}', '特价：{price}，原价 {was}', { price: gbp(g.price_cents), was: gbp(sale.regular_cents) })}</span>
-      <span aria-hidden="true">{gbp(g.price_cents)}</span>
+      <s className="was" aria-hidden="true">{usd(sale.regular_cents)}</s>
+      <span className="sr-only">{t('On sale: {price}, was {was}', '特价：{price}，原价 {was}', { price: usd(g.price_cents), was: usd(sale.regular_cents) })}</span>
+      <span aria-hidden="true">{usd(g.price_cents)}</span>
     </span>
   );
 }
@@ -135,7 +135,7 @@ export const playTime = (seconds: number) => { const m = Math.round((seconds || 
 
 // ---- API --------------------------------------------------------------------------------------
 export class ApiError extends Error {
-  /** field errors from a provider form (Wise payout account details), by field key */
+  /** field errors of a form, by field key */
   fields?: { path: string; message: string }[];
   constructor(msg: string, public status: number, public code?: string, public hint?: string, public key?: string, public params?: Record<string, string>) { super(msg); }
 }
@@ -171,7 +171,7 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   }
   // a sensitive change asks for a fresh proof it is the owner: once given, the same request is sent again
   if (r.status === 403 && (j.code === 'confirm_required' || j.code === 'mfa_required') && confirmHandler && !opts.confirmed) {
-    // payout and email changes need a second factor (payments v7.5 §3.2): the dialog then offers only a passkey or the
+    // the selling account and email changes need a second factor (payments v7.5 §3.2): the dialog then offers only a passkey or the
     // authenticator app
     if (await confirmHandler(j.code === 'mfa_required' ? 'mfa' : undefined, j.hint)) return api<T>(path, { ...opts, confirmed: true });
     throw new ApiError(t('Not confirmed. Nothing was changed.', '未确认，未做任何更改。'), 403, 'not_confirmed');
@@ -263,7 +263,7 @@ export function Link({ to, className, children, onClick, title, scroll, ref, ...
 // ---- session ----------------------------------------------------------------------------------
 /** A creator license (src/license.ts). `creator` on Me is true only while it is valid. */
 export interface License { active: boolean; plan: 'term' | 'lifetime' | null; until: number | null; since: number | null; expired: boolean }
-/** makes_games: also a creator (a creator license or games of their own). earnings_access: active creator license, prior earnings/payout history, or an official cash prize award. */
+/** makes_games: also a creator (a creator license or games of their own). earnings_access: active creator license, a selling account, sales already made, or an official cash prize award. */
 export interface Me { id: string; email: string; name: string; role: string; creator: boolean; license: License; makes_games?: boolean; earnings_access?: boolean; has_earnings?: boolean; has_jam_pass?: boolean; team?: boolean; seller_ready: boolean; two_factor?: boolean; prefs?: { lang: string | null; theme: string | null } }
 export interface Config { settings: Record<string, any>; payments: boolean; ads_choice?: boolean; mcp_url: string; origin: string; site?: Site; sites?: RuntimeSites }
 export interface AppState { user: Me | null; config: Config; refresh: () => Promise<void>; toast: (msg: string, bad?: boolean) => void }

@@ -1,4 +1,4 @@
-import { t, gbp, type Config } from './lib';
+import { t, usd, type Config } from './lib';
 
 export function releaseTerms(s: Config['settings']) {
   const base = Number(s.publish_cap_base);
@@ -22,7 +22,8 @@ export function gameCommission(s: Config['settings']) {
   return note ? [commission, note].join(' · ') : commission;
 }
 
-/** Who bears the payment processing fee: the platform, out of its one commission (payments v7.3). Starts with a space. */
+/** Who charges the card fee: the payment partner, out of the creator's own selling account (sales are charged there, so the
+ *  platform takes only its commission). Starts with a space. */
 export function processingNote(_s?: unknown): string {
-  return ' ' + t('Prices are in pounds (GBP). Payment and payout fees are already included in the commission; nothing else is deducted.', '价格以英镑（GBP）计。支付和提现手续费已包含在平台抽成里，不再另行扣除。');
+  return ' ' + t('Prices are in US dollars. Our payment partner takes its card fee from your share.', '价格以美元计。支付合作方的支付手续费从你的分成中扣除。');
 }

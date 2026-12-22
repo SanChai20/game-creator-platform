@@ -166,7 +166,7 @@ const FIELD_NAMES = (): Record<string, string> => ({
   key_color: t('Theme colour', '主题色'), cover_key: t('Cover', '封面'), coming_soon_at: t('Coming soon page', '即将推出页'), board_off: t('Board off', '关闭讨论区'),
   clips_off: t('Clips off', '关闭短片'), levels_off: t('Levels off', '关闭关卡分享'), live_version: t('Live version', '线上版本'),
 });
-const money = (k: string, v: unknown) => (/_cents$/.test(k) && typeof v === 'number' ? `£${(v / 100).toFixed(2)}` : v === null || v === undefined ? '—' : String(v));
+const money = (k: string, v: unknown) => (/_cents$/.test(k) && typeof v === 'number' ? `$${(v / 100).toFixed(2)}` : v === null || v === undefined ? '—' : String(v));
 function changeText(e: any): string {
   const names = FIELD_NAMES(), b = e.before || {}, a = e.after || {};
   const parts = Object.keys(b).map((k) => `${names[k] || k}: ${money(k, b[k])} → ${money(k, a[k])}`);

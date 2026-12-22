@@ -72,7 +72,7 @@ export function siteOfUrl(url: URL, origins: SiteOrigins): Site | 'other' {
 const SHARED_PATH = /^\/(?:login|signup|verify|forgot|reset|account|device|offline)(?:\/|$)/;
 const ADMIN_PATH = /^\/(?:admin|claim-admin)(?:\/|$)/;
 const ADMIN_SUB_PATH = /^\/(?:overview|settings|users|games|money|risk|reports)(?:\/|$)/;
-const CREATOR_PATH = /^\/(?:console|create|creator-store|docs|team|license|workbench|settle)(?:\/|$)/;
+const CREATOR_PATH = /^\/(?:console|create|creator-store|docs|team|license|workbench)(?:\/|$)/;
 const PLAY_ONLY_PATH = /^\/(?:browse|categories|queue|redeem|collections|clips|clip|tv|jams|library|purchases|gifts|download|playtest|bundles|u|c|g|creator|legal|support)(?:\/|$)/;
 
 export function siteOfPath(pathname: string, currentSite?: Site): Site | 'shared' {

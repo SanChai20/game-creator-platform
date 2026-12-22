@@ -5,7 +5,7 @@
 // While it is open the conversation is read again every few seconds, so replies appear without reopening it.
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { api, dateTime, t, useAct, useApp, gbp } from './lib';
+import { api, dateTime, t, useAct, useApp, usd } from './lib';
 import { ask } from './ask';
 import { Badge, Button, Chip, Icon } from './ui';
 import { Skeleton, SkLines, SkT } from './ui/skeleton';
@@ -46,7 +46,6 @@ function eventText(m: CaseMsg, who: (a: CaseMsg['author']) => string) {
   switch (m.kind) {
     case 'escalated': return t('{name} asked the platform to step in.', '{name} 请平台介入。', { name: who(m.author) });
     case 'creator_requested': return t('The platform asked the developer to step in for technical help.', '平台已请开发者协助处理技术问题。');
-    case 'refund_agreed': return t('{name} agreed to a refund. The platform finishes it.', '{name} 已同意退款，由平台完成退款。', { name: who(m.author) });
     case 'refunded': return m.author === 'platform' && !m.body ? t('The purchase was refunded.', '该订单已退款。') : t('{name} refunded the purchase.', '{name} 已退款。', { name: who(m.author) });
     case 'resolved': return t('{name} marked this as sorted.', '{name} 标记为已解决。', { name: who(m.author) });
     case 'closed': return t('The platform closed the case without a refund.', '平台已关闭此事项，未退款。');
@@ -156,10 +155,10 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
   const refund = async () => {
     if (!c || !p) return;
     const ok = await ask({
-      title: viewer === 'creator' ? t('Refund {price} to {name}?', '确定向 {name} 退款 {price} 吗？', { price: gbp(p.price_cents), name: c.buyer.name }) : t('Refund {price} to the buyer?', '确定向买家退款 {price} 吗？', { price: gbp(p.price_cents) }),
+      title: viewer === 'creator' ? t('Refund {price} to {name}?', '确定向 {name} 退款 {price} 吗？', { price: usd(p.price_cents), name: c.buyer.name }) : t('Refund {price} to the buyer?', '确定向买家退款 {price} 吗？', { price: usd(p.price_cents) }),
       body: viewer === 'creator'
-        ? t('The buyer gets their money back and loses the game, and your share of this sale is taken back.', '买家将收到退款并失去这款游戏，你在这笔销售中的分成会被扣回。')
-        : t('Whatever the refund policy says, the buyer gets their money back and loses the game, and the creator\'s share of this sale is taken back.', '无论退款政策如何，买家都将收到退款并失去这款游戏，创作者在这笔销售中的分成会被扣回。'),
+        ? t('The buyer gets their money back and loses the game. The refund is paid from your selling account, and the platform gives back its commission.', '买家将收到退款并失去这款游戏。退款从你的收款商户账户中支付，平台会退回抽成。')
+        : t('Whatever the refund policy says, the buyer gets their money back and loses the game. The refund is paid from the creator\'s selling account, and the platform gives back its commission.', '无论退款政策如何，买家都将收到退款并失去这款游戏。退款从创作者的收款商户账户中支付，平台会退回抽成。'),
       confirm: t('Refund', '退款'), danger: true,
     });
     if (!ok) return;
@@ -206,7 +205,7 @@ export function ChatDialog({ viewer, purchaseId, caseId, title, onClose, onChang
         <header className="ph-chat-head">
           <div className="ph-chat-title">
             <b>{title}</b>
-            <span className="hc-small hc-mute">{other}{c ? ` · ${topicLabel(c.topic)}` : ''}{p ? ` · ${gbp(p.price_cents)}` : ''}</span>
+            <span className="hc-small hc-mute">{other}{c ? ` · ${topicLabel(c.topic)}` : ''}{p ? ` · ${usd(p.price_cents)}` : ''}</span>
             {viewer === 'admin' && c && <span className="hc-small hc-mute">{c.buyer.email || '—'} → {c.creator.email || '—'}{p ? ` · ${p.status}` : ''}</span>}
           </div>
           {c && <CaseStatusBadge c={c} />}

@@ -39,7 +39,7 @@ import { ClipRings } from '../clip-uploads';
 import { LevelsSection } from '../level-ui';
 import { JamBadgesList, localizedLabel, type JamBadge } from '../jam-badges';
 import type { ClipTake } from '../player';
-import { canReviewPaidGame, effectivePayPence } from '../../../src/contracts/commerce.ts';
+import { canReviewPaidGame, effectivePayCents } from '../../../src/contracts/commerce.ts';
 
 export { Stage } from '../player';
 
@@ -481,8 +481,8 @@ export function Game({ slug }: { slug: string }) {
   const canGift = !!user && !!data.gift && !data.is_owner && !!config.payments;
   const offer = data.bundle_offer as { title: string; slug: string; percent_off: number; price_cents: number } | null;
   const payCents = coupon
-    ? effectivePayPence(g.price_cents, coupon.price_cents, offer?.price_cents)
-    : (data.pay_cents ?? effectivePayPence(g.price_cents, null, offer?.price_cents));
+    ? effectivePayCents(g.price_cents, coupon.price_cents, offer?.price_cents)
+    : (data.pay_cents ?? effectivePayCents(g.price_cents, null, offer?.price_cents));
   // a paid game is for sale while its creator is active and not barred
   const canBuy = !!config.payments && data.for_sale !== false;
   const sale = saleOn(g);

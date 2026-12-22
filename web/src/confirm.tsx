@@ -7,7 +7,7 @@ import { currentSite } from './site';
 
 // ---- confirming it is you ------------------------------------------------------------------------------------------
 /**
- * Sensitive changes (two-factor, passkeys, deleting the account, payout details, approving an agent,
+ * Sensitive changes (two-factor, passkeys, deleting the account, the selling account, approving an agent,
  * changing the email, an admin's money actions) need a fresh proof that the person at this sign-in is its owner: signing
  * in counts for ten minutes (four hours on the admin site), after that a passkey or a code we email; an account with a
  * second factor confirms with it (server answers mfa_required) unless its owner chose the emailed code on the account page.

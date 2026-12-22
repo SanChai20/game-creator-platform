@@ -477,7 +477,9 @@ function blockerText(b: string): string {
   let m: RegExpMatchArray | null;
   if (b.startsWith('An admin account cannot be deleted')) return t('An admin account cannot be deleted. Ask another admin to remove your admin role first.', '管理员账户无法删除。请先让其他管理员移除你的管理员角色。');
   if ((m = b.match(/^You have (a game|(\d+) games) on the platform\./))) return t('You have {n} games on the platform. To delete a creator account, write to us, so the players of your games can be looked after.', '你在平台上有 {n} 款游戏。删除创作者账户需要联系我们，以便妥善安排你游戏的玩家。', { n: m[2] || 1 });
-  if (b.startsWith('You have earnings with us')) return t('You have earnings with us, or a withdrawal on its way. Write to us to close your account: we pay a final settlement once the checks are complete.', '你在平台上还有收益，或有一笔提现正在处理。请联系我们关闭账户：检查完成后我们会支付最终结算款。');
+  if (b.startsWith('You have claimed a prize')) return t('You have claimed a prize that has not been sent yet. Wait until it has been sent before deleting your account.', '你领取的奖金尚未汇出。请等奖金汇出后再删除账户。');
+  if (b.startsWith('You have an open payment dispute')) return t('You have an open payment dispute. Wait until it is resolved before deleting your account.', '你有一笔未解决的付款争议。请等争议解决后再删除账户。');
+  if (b.startsWith('You have an open refund request')) return t('You have an open refund request. Wait until it is resolved before deleting your account.', '你有一笔未处理完的退款申请。请等处理完成后再删除账户。');
   return b;
 }
 
@@ -603,8 +605,8 @@ function TwoFactorCard({ state, creator, reload, run }: { state: TwoFactor; crea
 
 /**
  * How important actions are confirmed once the account has a second factor (sanchai, 2026-12-14): with it by default, or
- * with an emailed code for someone who prefers that. Moving to the emailed code asks for the second factor once. Payout,
- * tax, withdrawal, email and factor changes always need the second factor (src/mfa.ts).
+ * with an emailed code for someone who prefers that. Moving to the emailed code asks for the second factor once. The
+ * selling account, email and factor changes always need the second factor (src/mfa.ts).
  */
 function StepUpCard({ value, reload }: { value: 'factor' | 'email'; reload: () => Promise<void> }) {
   const [err, setErr] = useState(''), [busy, setBusy] = useState(false);
@@ -618,8 +620,8 @@ function StepUpCard({ value, reload }: { value: 'factor' | 'email'; reload: () =
     <div className="hc-col" style={{ gap: 12, paddingTop: 18, borderTop: '1px solid var(--line)' }}>
       <b style={{ fontSize: 'var(--fs-lg)' }}>{t('Confirming important changes', '重要操作验证方式')}</b>
       <p className="hc-mute">{value === 'factor'
-        ? t('Important actions (refunds, identity checks, withdrawal requests, connecting agents, deleting your account) are confirmed with your authenticator app or a passkey instead of an emailed code. Recommended.', '重要操作（退款、身份验证、提现申请、连接智能体、删除账户）使用验证器应用或通行密钥确认，不再发送邮箱验证码。推荐使用。')
-        : t('Important actions are confirmed with a code we email you. Changing your payout or tax details, payout account or email, and authorising withdrawals still need your authenticator app or a passkey.', '重要操作使用我们通过邮件发送的验证码确认。更改收款或税务信息、收款账户、邮箱以及授权提现，仍需验证器应用或通行密钥。')}</p>
+        ? t('Important actions (refunds, connecting agents, deleting your account) are confirmed with your authenticator app or a passkey instead of an emailed code. Recommended.', '重要操作（退款、连接智能体、删除账户）使用验证器应用或通行密钥确认，不再发送邮箱验证码。推荐使用。')
+        : t('Important actions are confirmed with a code we email you. Opening your selling account and changing your email or how you sign in still need your authenticator app or a passkey.', '重要操作使用我们通过邮件发送的验证码确认。打开收款商户账户、更改邮箱或登录方式，仍需验证器应用或通行密钥。')}</p>
       <div>
         <Segmented<'factor' | 'email'> label={t('Confirm important changes with', '重要操作验证方式')} value={value} onChange={(v) => void change(v)}
           options={[['factor', t('Two-factor (recommended)', '二重验证（推荐）')], ['email', t('Email code', '邮箱验证码')]]} />

@@ -1,11 +1,11 @@
 // A game's sales over time (/console/p/:id/revenue): sales and money per day, month or year in the creator's own time zone,
 // the same periods as a table, the game's orders, and CSV exports of both. Linked from the Sales page's game rows.
 import { useState } from 'react';
-import { errorMessage, Fail, num, t, gbp, useAct, useData } from '../lib';
+import { errorMessage, Fail, num, t, usd, useAct, useData } from '../lib';
 import { Bars, Button, ChartBlock, EmptyState, Icon, ListPager, Segmented, Stat, StatusBadge, Table, useClientPage } from '../ui';
 import { Sk, Skeleton, SkBars, SkBtn, SkT, SkTable } from '../ui/skeleton';
 import { ProjectIdentity } from './ProjectIdentity';
-import { OrdersCard, PayoutSetupCard, ProjectLedgerCard } from './Earnings';
+import { OrdersCard } from './Earnings';
 import { CURRENCY, minorDecimals } from '../../../src/contracts/commerce.ts';
 
 type By = 'day' | 'month' | 'year';
@@ -31,9 +31,9 @@ interface RevenueData {
 const BY = () => [['day', t('Daily', '按日')], ['month', t('Monthly', '按月')], ['year', t('Yearly', '按年')]] as [By, string][];
 const DAYS = () => [['7', t('7 days', '7 天')], ['30', t('30 days', '30 天')], ['90', t('90 days', '90 天')], ['365', t('365 days', '365 天')]] as [Days, string][];
 const HEAD = () => [t('Period', '时间'), t('Game sales', '游戏销量'), t('Skill sales', '技能销量'), t('Buyers paid', '买家支付'), t('Platform fees', '平台抽成'), t('To you', '归你所得')];
-const NOTE = () => t('Amounts are in pounds (GBP). Days, months and years follow your own time zone. Sales refunded or disputed since are not counted. “To you” is your share after the platform commission; no payment fee is deducted from it.', '金额以英镑（GBP）计。日、月、年按你所在的时区划分。已退款或有争议的销售不计入。“归你所得”是扣除平台抽成后的分成，不再扣除任何支付手续费。');
+const NOTE = () => t('Amounts are in US dollars. Days, months and years follow your own time zone. Sales refunded or disputed since are not counted. “To you” is your share after the platform commission, before the card fee our payment partner takes.', '金额以美元计。日、月、年按你所在的时区划分。已退款或有争议的销售不计入。“归你所得”是扣除平台抽成后的分成，未扣除支付合作方收取的支付手续费。');
 
-// amounts in the CSV: major units of the row's own currency (GBP pence → pounds), never US dollars (audit R18)
+// amounts in the CSV: major units (cents → dollars)
 const major = (minor: number, currency = CURRENCY) => {
   const exp = minorDecimals(currency);
   return ((minor || 0) / 10 ** exp).toFixed(exp);
@@ -120,7 +120,6 @@ export function RevenueSkeleton({ id, by = 'day', days = '30', project, mine = t
         {by === 'day' && <Segmented label={t('Window', '时间范围')} value={days} onChange={() => {}} options={DAYS()} />}
       </div>
       <RevenueWindowSkeleton by={by} days={days} />
-      <ProjectLedgerCard project={id} pending bare />
       <OrdersCard stamp={0} project={id} pending bare actions={<SkBtn size="sm" w={168} />} />
     </Skeleton>
   );
@@ -161,7 +160,7 @@ export function Revenue({ id }: { id: string }) {
   const ever = allTime.sales;
 
   const exportTable = () => saveCsv(`${fileSlug(p.slug)}-sales-${by}${by === 'day' ? `-${days}d` : ''}.csv`, [
-    ['period', 'game_sales', 'skill_sales', 'buyers_paid_gbp', 'platform_fees_gbp', 'to_you_gbp'],
+    ['period', 'game_sales', 'skill_sales', 'buyers_paid_usd', 'platform_fees_usd', 'to_you_usd'],
     ...all.map((r) => [r.period, r.games, r.skills, major(r.gross), major(r.fees), major(r.net)]),
   ]);
   // Stream full order export from server CSV endpoint (columns: 'order_id', 'project_id', 'title', 'item', 'gift', 'status', 'currency', 'price', 'platform_fee', 'to_you', 'created_at', 'refunded_at').
@@ -185,9 +184,9 @@ export function Revenue({ id }: { id: string }) {
         <>
           <div className="ap-stats">
             <Stat label={t('Sales', '销量')} value={num(inWindow.n)} sub={t('{n} all time', '累计 {n}', { n: num(ever) })} />
-            <Stat label={t('Buyers paid', '买家支付')} value={gbp(inWindow.gross)} sub={t('{amount} all time', '累计 {amount}', { amount: gbp(allTime.gross) })} />
-            <Stat label={t('Platform fees', '平台抽成')} value={gbp(inWindow.fees)} sub={windowName} />
-            <Stat tone="accent" label={t('To you', '归你所得')} value={gbp(inWindow.net)} sub={t('{amount} all time · {refunded} refunded', '累计 {amount} · {refunded} 笔已退款', { amount: gbp(allTime.net), refunded: num(allTime.refunded) })} />
+            <Stat label={t('Buyers paid', '买家支付')} value={usd(inWindow.gross)} sub={t('{amount} all time', '累计 {amount}', { amount: usd(allTime.gross) })} />
+            <Stat label={t('Platform fees', '平台抽成')} value={usd(inWindow.fees)} sub={windowName} />
+            <Stat tone="accent" label={t('To you', '归你所得')} value={usd(inWindow.net)} sub={t('{amount} all time · {refunded} refunded', '累计 {amount} · {refunded} 笔已退款', { amount: usd(allTime.net), refunded: num(allTime.refunded) })} />
           </div>
 
           {!ever && !g.refunded && !s.refunded ? (
@@ -206,8 +205,8 @@ export function Revenue({ id }: { id: string }) {
                 </header>
                 <div className="ap-panel">
                   <div className="hc-col" style={{ gap: 20 }}>
-                    <ChartBlock label={t('To you', '归你所得')} value={gbp(inWindow.net)}>
-                      <Bars data={all.map((r) => ({ label: label(r.period), value: r.net }))} tip={(d) => `${d.label} · ${gbp(d.value)}`} />
+                    <ChartBlock label={t('To you', '归你所得')} value={usd(inWindow.net)}>
+                      <Bars data={all.map((r) => ({ label: label(r.period), value: r.net }))} tip={(d) => `${d.label} · ${usd(d.value)}`} />
                     </ChartBlock>
                     <ChartBlock label={t('Sales', '销量')} value={num(inWindow.n)}>
                       <Bars data={all.map((r) => ({ label: label(r.period), value: r.games + r.skills }))} tip={(d) => `${d.label} · ${d.value}`} height={140} />
@@ -230,9 +229,9 @@ export function Revenue({ id }: { id: string }) {
                       <td className="num">{r.period}</td>
                       <td className="n">{r.games}</td>
                       <td className="n">{r.skills}</td>
-                      <td className="n">{gbp(r.gross)}</td>
-                      <td className="n">{gbp(r.fees)}</td>
-                      <td className="n" style={r.net ? { fontWeight: 700 } : undefined}>{gbp(r.net)}</td>
+                      <td className="n">{usd(r.gross)}</td>
+                      <td className="n">{usd(r.fees)}</td>
+                      <td className="n" style={r.net ? { fontWeight: 700 } : undefined}>{usd(r.net)}</td>
                     </tr>
                   ))}</tbody>
                 </Table>
@@ -244,12 +243,8 @@ export function Revenue({ id }: { id: string }) {
       )}
 
       {(ever > 0 || g.refunded > 0 || s.refunded > 0) && (
-        <>
-          <ProjectLedgerCard project={id} />
-          <OrdersCard stamp={0} project={id} actions={<Button size="sm" loading={busy === 'orders'} onClick={() => void exportOrders()}><Icon kind="download" />{t('Export all orders (CSV)', '导出全部订单 (CSV)')}</Button>} />
-        </>
+        <OrdersCard stamp={0} project={id} actions={<Button size="sm" loading={busy === 'orders'} onClick={() => void exportOrders()}><Icon kind="download" />{t('Export all orders (CSV)', '导出全部订单 (CSV)')}</Button>} />
       )}
-      <PayoutSetupCard project={id} />
     </div>
   );
 }

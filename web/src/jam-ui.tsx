@@ -1,7 +1,7 @@
 // Game jams and festivals (src/jams.js, src/jam-prizes.ts): /jams, /jams/<slug>, store featured banner, and Creator console widget.
 import { JAM_TEXT as JAM_LIMITS } from '../../src/public-text.js';
 import { useEffect, useState } from 'react';
-import { api, date, dateTime, Fail, GameTile, gbp, getLang, LANGS, Link, locale, loginUrl, navigate, num, t, useAct, useApp, useData, useLang, type GameCard } from './lib';
+import { api, date, dateTime, Fail, GameTile, usd, getLang, LANGS, Link, locale, loginUrl, navigate, num, t, useAct, useApp, useData, useLang, type GameCard } from './lib';
 import { Badge, Button, EmptyState, Field, Icon, Input, Label, Modal, Notice, Segmented, Select, Switch, Textarea, keyStyle, setDocumentKeyColor, wordFit } from './ui';
 import { JamBadgePills, JamBadgesList, localizedLabel, prizeKindLabel, rankRangeLabel, trackLabel, type FrozenSnapshotRow, type JamBadge, type JamPass, type JamPrize, type WarmUpState } from './jam-badges';
 import { SectionHead } from './store';
@@ -406,7 +406,7 @@ function TranslationsPanel({ slug, onSaved }: { slug: string; onSaved: () => voi
 /** Official jam prize showcase using shared .surface-sub cards and Badge pills (zero accent bars, zero vendor names). */
 function PrizeShowcase({ jam, prizes }: { jam: Jam; prizes: JamPrize[] }) {
   if (!prizes.length && !jam.official_rules_url) return null;
-  const hasCash = prizes.some((p) => p.kind === 'cash_gbp');
+  const hasCash = prizes.some((p) => p.kind === 'cash');
   const rulesLink = jam.official_rules_url ? (
     jam.official_rules_url.startsWith('/')
       ? <Link className="hc-link hc-small" to={jam.official_rules_url}>{t('Read Official Rules', '阅读官方规则')} →</Link>
@@ -427,15 +427,15 @@ function PrizeShowcase({ jam, prizes }: { jam: Jam; prizes: JamPrize[] }) {
           {prizes.map((p) => (
             <div key={p.id} className="surface-sub hc-col" style={{ gap: 8, padding: 14, borderRadius: 'var(--r-ctrl, 12px)' }}>
               <div className="hc-row wrap" style={{ gap: 6 }}>
-                <Badge tone={p.kind === 'cash_gbp' ? 'good' : 'accent'} dot={false}>{rankRangeLabel(p.rank_from, p.rank_to)}</Badge>
+                <Badge tone={p.kind === 'cash' ? 'good' : 'accent'} dot={false}>{rankRangeLabel(p.rank_from, p.rank_to)}</Badge>
                 <Badge dot={false}>{trackLabel(p.track)}</Badge>
                 {p.recipient_role === 'player' && <Badge tone="info" dot={false}>{t('Players 13+', '玩家 13+')}</Badge>}
               </div>
               <b style={{ fontSize: 16 }}>{localizedLabel(p.label || p.slot_key, p.label_i18n)}</b>
               <div className="hc-row wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
                 <span className="hc-small hc-mute">{prizeKindLabel(p.kind)}</span>
-                {p.kind === 'cash_gbp' && p.amount_pence > 0 && (
-                  <b style={{ color: 'var(--good)', fontVariantNumeric: 'tabular-nums' }}>{gbp(p.amount_pence)}</b>
+                {p.kind === 'cash' && p.amount_cents > 0 && (
+                  <b style={{ color: 'var(--good)', fontVariantNumeric: 'tabular-nums' }}>{usd(p.amount_cents)}</b>
                 )}
               </div>
             </div>
@@ -445,7 +445,7 @@ function PrizeShowcase({ jam, prizes }: { jam: Jam; prizes: JamPrize[] }) {
       {jam.featured && (
         <p className="hc-small hc-mute">
           {hasCash
-            ? t('Entering and claiming awards is free, and you never need a creator license for it. A judging panel with independent judges decides the cash prizes. We send them straight to the winner’s own account after an 18+ identity check, a tax form and a payout account in a country we can pay; elsewhere, an equivalent non-cash package is available.', '参赛与领奖完全免费，也不需要创作者许可证。现金奖金由包含独立评委的评审团裁定。获奖者完成年满 18 周岁的身份核验、税表和收款账户后，我们会把奖金直接汇到其本人账户；暂未开放收款的地区可换领等值的平台权益包。')
+            ? t('Entering and claiming awards is free, and you never need a creator license or a selling account for it. A judging panel with independent judges decides the cash prizes. Winners must be 18 or older. We ask each of them by email for their details and a tax form, then send the money ourselves; where we cannot send cash, an equivalent non-cash package is available.', '参赛与领奖完全免费，不需要创作者许可证，也不需要收款商户账户。现金奖金由包含独立评委的评审团裁定，获奖者须年满 18 周岁。我们会通过邮件向获奖者索取资料和税表，然后由平台直接汇出奖金；无法发放现金的地区可换领等值的平台权益包。')
             : t('Participation and awards are free. Official awards are granted automatically once final results are verified and frozen.', '参赛与领奖完全免费。最终结果经核验并冻结后，官方奖项会自动发放。')}
         </p>
       )}

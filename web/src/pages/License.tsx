@@ -1,8 +1,8 @@
 // Creator license purchase, status and console entry.
 import { useEffect, useState, type ReactNode } from 'react';
-import { api, date, Link, locale, navigate, query, t, gbp, useApp, type License as Lic } from '../lib';
+import { api, date, Link, locale, navigate, query, t, usd, useApp, type License as Lic } from '../lib';
 import { Badge, Button, Field, Icon, Notice, Select, Ticks, type IconKind } from '../ui';
-import { ISO_COUNTRIES, isPayoutCountryOpen } from '../../../src/contracts/commerce.ts';
+import { ISO_COUNTRIES, sellerCountryOpen } from '../../../src/contracts/commerce.ts';
 import { Skeleton, Sk, SkBtn, SkT, SkText } from '../ui/skeleton';
 import { gameCommission } from '../license-terms';
 import '../license.css';
@@ -35,19 +35,19 @@ async function getLicense(plan: Plan, declaration: Decl): Promise<boolean> {
   return true;
 }
 
-const payoutOpen = (s: Record<string, unknown>, c: string) => isPayoutCountryOpen(s.payout_countries, c, !!s.payout_alipay_enabled);
+const sellingOpen = (s: Record<string, unknown>, c: string) => sellerCountryOpen(s.seller_countries, c);
 /** Every answer the declaration needs is given. */
-const declared = (d: Decl, s: Record<string, unknown>) => d.individual && !!d.country && d.truthful && (payoutOpen(s, d.country) || d.unsupported_ack);
+const declared = (d: Decl, s: Record<string, unknown>) => d.individual && !!d.country && d.truthful && (sellingOpen(s, d.country) || d.unsupported_ack);
 
-/** Who a creator license is for, the tax form that goes with it, and whether payouts reach the buyer's country, all
- *  confirmed before checkout. Companies cannot be paid, and buyers where payouts are closed are advised not to buy. */
+/** Who a creator license is for and whether a selling account can be opened in the buyer's country, both confirmed before
+ *  checkout. Companies cannot sell here, and buyers where selling accounts are closed are advised not to buy. */
 function Declaration({ value: d, onChange, settings: s }: { value: Decl; onChange: (d: Decl) => void; settings: Record<string, unknown> }) {
   const set = <K extends keyof Decl>(k: K, v: Decl[K]) => onChange({ ...d, [k]: v });
   let dn: Intl.DisplayNames | null = null;
   try { dn = new Intl.DisplayNames([locale()], { type: 'region' }); } catch { /* older browser: codes only */ }
   const name = (c: string) => dn?.of(c) || c;
   const list = ISO_COUNTRIES.map((c): [string, string] => [c, name(c)]).sort((a, b) => a[1].localeCompare(b[1], locale()));
-  const open = d.country ? payoutOpen(s, d.country) : null;
+  const open = d.country ? sellingOpen(s, d.country) : null;
   const check = (k: 'individual' | 'unsupported_ack' | 'truthful', text: ReactNode) => (
     <label className="hc-check-row hc-small">
       <input className="hc-check" type="checkbox" checked={d[k]} onChange={(e) => set(k, e.target.checked)} />
@@ -57,23 +57,19 @@ function Declaration({ value: d, onChange, settings: s }: { value: Decl; onChang
   return (
     <section className="surface lic-decl">
       <h2>{t('Before you buy: your declaration', '购买前声明')}</h2>
-      <p className="hc-small">{t('Creator licenses are for individuals only, because we can only pay individuals. To withdraw earnings you complete one of two US tax forms in your own legal name:', '创作者许可仅面向个人，因为我们只向个人付款。提现前，你需要以本人法定姓名填写以下两种美国税表之一：')}</p>
-      <ul className="hc-small">
-        <li>{t('Form W-9 if you are a US person: tick "Individual/sole proprietor" and give your own SSN or ITIN.', '美国税务居民填写 W-9 表：勾选“Individual/sole proprietor（个人/独资经营者）”，并填写本人的 SSN 或 ITIN。')}</li>
-        <li>{t('Form W-8BEN if you are not a US person.', '非美国税务居民填写 W-8BEN 表。')}</li>
-      </ul>
-      <p className="hc-small">{t('Private persons, self-employed people and sole proprietors can use these forms in their own name. Companies, LLCs (including single-member LLCs), studios and other organisations cannot, so they could not withdraw earnings.', '个人、自雇人士和个体经营者（独资经营者）都可以以本人名义使用这两种表。公司、有限责任公司（包括一人 LLC）、工作室和其他组织不能使用，因此将无法提现。')}</p>
-      {check('individual', t('I am an individual (a private person, self-employed person or sole proprietor) buying for myself, and I can complete Form W-9 or Form W-8BEN in my own legal name.', '我是个人（个人、自雇人士或个体经营者），为自己购买，并且能够以本人法定姓名填写 W-9 表或 W-8BEN 表。'))}
-      <Field label={t('Country you live in (tax residence)', '你居住的国家或地区（税务居民身份）')}>
+      <p className="hc-small">{t('Creator licenses are for individuals only. To sell, you open a selling account with our payment partner in your own legal name.', '创作者许可仅面向个人。要销售作品，你需要以本人法定姓名在支付合作方开通收款商户账户。')}</p>
+      <p className="hc-small">{t('Private persons, self-employed people and sole proprietors can open one. Companies, LLCs (including single-member LLCs), studios and other organisations cannot, so they could not sell.', '个人、自雇人士和个体经营者（独资经营者）都可以开通。公司、有限责任公司（包括一人 LLC）、工作室和其他组织不能开通，因此将无法销售。')}</p>
+      {check('individual', t('I am an individual (a private person, self-employed person or sole proprietor) buying for myself, and I will sell in my own legal name.', '我是个人（个人、自雇人士或个体经营者），为自己购买，并将以本人法定姓名进行销售。'))}
+      <Field label={t('Country you live in', '你居住的国家或地区')}>
         <Select value={d.country} onChange={(e) => onChange({ ...d, country: e.target.value, unsupported_ack: false })}>
           <option value="">{t('Choose…', '请选择…')}</option>
           {list.map(([c, n]) => <option key={c} value={c}>{n}</option>)}
         </Select>
       </Field>
-      {open === true && <Notice tone="good">{t('Payouts are available in {country}. Your tax form will be {form}.', '{country} 支持提现。你需要填写的税表是 {form}。', { country: name(d.country), form: d.country === 'US' ? 'W-9' : 'W-8BEN' })}</Notice>}
-      {open === false && <Notice tone="warn">{t('Payouts are not available in {country} yet, so you could not withdraw what you earn. We do not recommend buying a creator license. The list of countries where we pay is in the payout policy.', '{country} 暂不支持提现，你将无法提取所得收益。我们不建议你购买创作者许可。支持提现的国家和地区见打款政策。', { country: name(d.country) })} <Link className="hc-link" to="/legal/payouts">{t('Payout policy', '打款政策')}</Link></Notice>}
-      {open === false && check('unsupported_ack', t('I understand that I could not withdraw earnings, and I still want to buy.', '我了解我将无法提现，但仍然要购买。'))}
-      {check('truthful', <>{t('My answers are true. If they are not, for example I am not an individual or I do not live in the country I chose, and I cannot withdraw because of that, the license is not refunded.', '以上回答真实无误。如回答不实（例如我不是个人，或我并不居住在所选国家或地区），因此无法提现的，许可费用不予退还。')} <Link className="hc-link" to="/legal/refunds">{t('Refund policy', '退款政策')}</Link></>)}
+      {open === true && <Notice tone="good">{t('You can open a selling account in {country}.', '你可以在{country}开通收款商户账户。', { country: name(d.country) })}</Notice>}
+      {open === false && <Notice tone="warn">{t('Selling accounts are not available in {country} yet, so you could not sell games or build skills. We do not recommend buying a creator license. The list of countries is in the selling and payout policy.', '{country}暂不支持开通收款商户账户，你将无法销售游戏或构建技能。我们不建议你购买创作者许可。支持的国家和地区见《销售与打款政策》。', { country: name(d.country) })} <Link className="hc-link" to="/legal/payouts">{t('Selling and payouts', '销售与打款')}</Link></Notice>}
+      {open === false && check('unsupported_ack', t('I understand that I could not sell anything, and I still want to buy.', '我了解我将无法进行任何销售，但仍然要购买。'))}
+      {check('truthful', <>{t('My answers are true. If they are not, for example I am not an individual or I do not live in the country I chose, and I cannot sell because of that, the license is not refunded.', '以上回答真实无误。如回答不实（例如我不是个人，或我并不居住在所选国家或地区），因此无法销售的，许可费用不予退还。')} <Link className="hc-link" to="/legal/refunds">{t('Refund policy', '退款政策')}</Link></>)}
     </section>
   );
 }
@@ -143,7 +139,7 @@ export function License() {
       ? t('Paid games and promotions (sales, free trials, coupons and bundles). {commission}', '付费游戏与促销（限时特价、免费试玩、折扣码与合集）。{commission}', { commission: gameCommission(s) })
       : t('Paid games and promotions (sales, free trials, coupons and bundles).', '付费游戏与促销（限时特价、免费试玩、折扣码与合集）。'),
     t('Creator AI assistant in the console.', '控制台中的创作者 AI 助手。'),
-    t('Earnings dashboard, payout setup and withdrawals.', '收益看板、收款设置与提现。'),
+    t('Your own selling account, sales reports and payouts to your bank.', '你自己的收款商户账户、销售报表以及打款到你的银行账户。'),
     t('Sell build skills in the Creator Store.', '在创作者商店出售构建技能。'),
     t('Invite team members to collaborate on your projects.', '邀请团队成员协作开发你的项目。'),
     t('Host Game Jams and festivals.', '主办游戏创作节与游戏节。'),
@@ -158,7 +154,7 @@ export function License() {
       <div className="ap-head">
         <div>
           <h1>{t('Creator license', '创作者许可')}</h1>
-          <p>{t('Free games and the Workbench are free for everyone. Pay once to unlock paid games, the creator AI assistant, earnings and payouts, team invitations and hosting jams — no subscription, never auto-renews.', '免费游戏与工作台对所有人免费开放。一次付清即可解锁付费游戏、创作者 AI 助手、收益与提现、团队邀请以及主办活动——非订阅，永不自动续费。')}</p>
+          <p>{t('Free games and the Workbench are free for everyone. Pay once to unlock paid games and your own selling account, the creator AI assistant, team invitations and hosting jams. No subscription, never auto-renews.', '免费游戏与工作台对所有人免费开放。一次付清即可解锁付费游戏与你自己的收款商户账户、创作者 AI 助手、团队邀请以及主办活动。非订阅，永不自动续费。')}</p>
         </div>
       </div>
 
@@ -174,7 +170,7 @@ export function License() {
 
       {user?.license.expired && (
         <Notice tone="info" title={t('Your license ended on {date}', '你的许可已于 {date} 到期', { date: date(user.license.until) })}>
-          {t('You can still manage and publish free games, use the Workbench, and withdraw any earnings you already made. Choose a license to publish paid game updates, set prices, use the creator assistant, invite team members or host jams again. Your live games stay live.', '你仍可管理和发布免费游戏、使用工作台，并提现已有收益。选择一种许可即可重新发布付费游戏更新、设置价格、使用创作者助手、邀请团队成员或主办活动。已上线的游戏会继续保持在线。')}
+          {t('You can still manage and publish free games, use the Workbench, and open your selling account. Choose a license to publish paid game updates, set prices, use the creator assistant, invite team members or host jams again. Your live games stay live.', '你仍可管理和发布免费游戏、使用工作台，并进入你的收款商户账户。选择一种许可即可重新发布付费游戏更新、设置价格、使用创作者助手、邀请团队成员或主办活动。已上线的游戏会继续保持在线。')}
         </Notice>
       )}
 
@@ -197,7 +193,7 @@ export function License() {
           const { cents } = offers[plan];
           return (
             <PlanCard key={plan} title={title} duration={duration} features={features}
-              price={cents > 0 ? gbp(cents) : t('Free', '免费')}
+              price={cents > 0 ? usd(cents) : t('Free', '免费')}
               action={<Button variant="primary" size="lg" block loading={busy === plan}
                 onClick={() => void pick(plan)} disabled={!!busy || noPay(cents) || !declared(decl, s)}>
                 {cents > 0 ? choose : t('Get it free', '免费获取')}
@@ -208,7 +204,7 @@ export function License() {
       </div>
       <div className="hc-col" style={{ gap: 6 }}>
         <p className="hc-small lic-terms">
-          {t('HearthCade and creator licenses are for individual natural-person creators only (solo or collaborating on a project; the project owner is always the individual payee). Company and business accounts are not supported.', 'HearthCade 及创作者许可仅面向个人自然人创作者（可单人或邀请协作成员，收款人始终为项目所有者本人），不支持企业或公司账户。')}
+          {t('HearthCade and creator licenses are for individual natural-person creators only (solo or collaborating on a project; the project owner is always the seller). Company and business accounts are not supported.', 'HearthCade 及创作者许可仅面向个人自然人创作者（可单人或邀请协作成员，卖家始终为项目所有者本人），不支持企业或公司账户。')}
         </p>
         <p className="hc-small lic-terms">
           {t('The two licenses cannot be converted into each other, and while one is valid you cannot buy the other.', '两种许可不能互相转换；在一种许可有效期内，不能购买另一种。')}{' '}
@@ -231,7 +227,7 @@ function MyLicense() {
   const { life, left, share } = standing(lic, termDays);
   const brand = String(config.settings.brand_name || 'HearthCade');
   const opens: [IconKind, string, string, string][] = [
-    ['coin', '/console/earnings', t('Sell your games', '出售游戏'), t('Paid games, promotions, earnings and withdrawals to your own payout account.', '付费游戏、促销活动、收益看板以及提现到你本人的收款账户。')],
+    ['coin', '/console/earnings', t('Sell your games', '出售游戏'), t('Paid games, promotions and sales reports. Players pay straight into your own selling account.', '付费游戏、促销活动与销售报表。玩家直接付款到你自己的收款商户账户。')],
     ['ask', '/console', t('Creator AI assistant', '创作者 AI 助手'), t('Ask the AI assistant anywhere across the creator console.', '在创作者控制台的各个页面随时使用 AI 助手。')],
     ['tag', '/creator-store', t('Creator Store', '创作者商店'), t('Sell the build skills your agent builds.', '出售你的智能体构建的构建技能。')],
     ['users', '/console', t('Team projects and jams', '团队项目与活动'), t('Invite team members to collaborate and host Game Jams on Events.', '邀请团队成员协作开发，并在活动页主办游戏创作节与游戏节。')],
@@ -249,7 +245,7 @@ function MyLicense() {
 
       {!life && left <= 30 && (
         <Notice tone="info" title={t('Your license ends in {n} days', '你的许可将在 {n} 天后到期', { n: left })}>
-          {t('After it ends, you can still manage and publish free games and withdraw existing earnings, while paid-game updates, pricing, the creator assistant, team invitations and hosting jams pause until you get a new license. Your live games stay live.', '到期后你仍可管理和发布免费游戏并提现已有收益，而付费游戏更新、定价、创作者助手、团队邀请和主办活动会暂停，直到获取新许可。已上线的游戏会继续保持在线。')}
+          {t('After it ends, you can still manage and publish free games and open your selling account, while paid-game updates, pricing, the creator assistant, team invitations and hosting jams pause until you get a new license. Your live games stay live.', '到期后你仍可管理和发布免费游戏并进入你的收款商户账户，而付费游戏更新、定价、创作者助手、团队邀请和主办活动会暂停，直到获取新许可。已上线的游戏会继续保持在线。')}
         </Notice>
       )}
 
@@ -304,7 +300,7 @@ function MyLicense() {
 
 const FeatureOutline = () => {
   const cards: [IconKind, string, ReactNode][] = [
-    ['coin', t('Sell your games', '出售游戏'), t('Paid games, promotions, earnings and withdrawals to your own payout account.', '付费游戏、促销活动、收益看板以及提现到你本人的收款账户。')],
+    ['coin', t('Sell your games', '出售游戏'), t('Paid games, promotions and sales reports. Players pay straight into your own selling account.', '付费游戏、促销活动与销售报表。玩家直接付款到你自己的收款商户账户。')],
     ['ask', t('Creator AI assistant', '创作者 AI 助手'), t('Ask the AI assistant anywhere across the creator console.', '在创作者控制台的各个页面随时使用 AI 助手。')],
     ['tag', t('Creator Store', '创作者商店'), t('Sell the build skills your agent builds.', '出售你的智能体构建的构建技能。')],
     ['users', t('Team projects and jams', '团队项目与活动'), t('Invite team members to collaborate and host Game Jams on Events.', '邀请团队成员协作开发，并在活动页主办游戏创作节与游戏节。')],
@@ -326,7 +322,7 @@ export function LicenseSkeleton({ active }: { active?: boolean }) {
   const staticFeatures: ReactNode[] = [
     <SkT key="f0" w={220} />,
     t('Creator AI assistant in the console.', '控制台中的创作者 AI 助手。'),
-    t('Earnings dashboard, payout setup and withdrawals.', '收益看板、收款设置与提现。'),
+    t('Your own selling account, sales reports and payouts to your bank.', '你自己的收款商户账户、销售报表以及打款到你的银行账户。'),
     t('Sell build skills in the Creator Store.', '在创作者商店出售构建技能。'),
     t('Invite team members to collaborate on your projects.', '邀请团队成员协作开发你的项目。'),
     t('Host Game Jams and festivals.', '主办游戏创作节与游戏节。'),
@@ -336,7 +332,7 @@ export function LicenseSkeleton({ active }: { active?: boolean }) {
       <div className="ap-head">
         <div>
           <h1>{active ? t('Your license', '你的许可') : t('Creator license', '创作者许可')}</h1>
-          <p>{active ? <SkT w="min(340px, 72vw)" /> : t('Free games and the Workbench are free for everyone. Pay once to unlock paid games, the creator AI assistant, earnings and payouts, team invitations and hosting jams — no subscription, never auto-renews.', '免费游戏与工作台对所有人免费开放。一次付清即可解锁付费游戏、创作者 AI 助手、收益与提现、团队邀请以及主办活动——非订阅，永不自动续费。')}</p>
+          <p>{active ? <SkT w="min(340px, 72vw)" /> : t('Free games and the Workbench are free for everyone. Pay once to unlock paid games and your own selling account, the creator AI assistant, team invitations and hosting jams. No subscription, never auto-renews.', '免费游戏与工作台对所有人免费开放。一次付清即可解锁付费游戏与你自己的收款商户账户、创作者 AI 助手、团队邀请以及主办活动。非订阅，永不自动续费。')}</p>
         </div>
         {active && <div className="acts"><SkBtn w={142} /></div>}
       </div>
@@ -393,7 +389,7 @@ export function LicenseSkeleton({ active }: { active?: boolean }) {
           </div>
           <div className="hc-col" style={{ gap: 6 }}>
             <p className="hc-small lic-terms">
-              {t('HearthCade and creator licenses are for individual natural-person creators only (solo or collaborating on a project; the project owner is always the individual payee). Company and business accounts are not supported.', 'HearthCade 及创作者许可仅面向个人自然人创作者（可单人或邀请协作成员，收款人始终为项目所有者本人），不支持企业或公司账户。')}
+              {t('HearthCade and creator licenses are for individual natural-person creators only (solo or collaborating on a project; the project owner is always the seller). Company and business accounts are not supported.', 'HearthCade 及创作者许可仅面向个人自然人创作者（可单人或邀请协作成员，卖家始终为项目所有者本人），不支持企业或公司账户。')}
             </p>
             <p className="hc-small lic-terms">
               {t('The two licenses cannot be converted into each other, and while one is valid you cannot buy the other.', '两种许可不能互相转换；在一种许可有效期内，不能购买另一种。')}{' '}

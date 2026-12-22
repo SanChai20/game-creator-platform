@@ -2,7 +2,7 @@
 // why a case is open (signals with their evidence and the sales they name), and decide: release held sales, refund
 // them as fraud, clear a signal as legitimate (its evidence is allow-listed), or confirm it. Every decision needs a note.
 import { useState } from 'react';
-import { api, dateTime, Fail, gbp, t, useAct, useData } from '../lib';
+import { api, dateTime, Fail, usd, t, useAct, useData } from '../lib';
 import { Badge, Button, Help, Input, Notice, Segmented, Select, Stat, Switch, Table, type Tone } from '../ui';
 import { Skeleton, SkTable } from '../ui/skeleton';
 import { VIOLATION_CATEGORIES, violationEffect } from './violations';
@@ -71,7 +71,7 @@ function RiskMetrics() {
             <Stat label={t('Fraud reports and disputes, 30 days', '欺诈报告与争议（30 天）')} value={`${g.last30.ratio}%`} sub={t('{a} of {b} card payments', '{b} 笔卡付款中 {a} 笔', { a: g.last30.reported, b: g.last30.payments })} />
             <Stat label={t('This month', '本月')} value={`${g.month.ratio}%`} sub={t('{a} of {b} card payments', '{b} 笔卡付款中 {a} 笔', { a: g.month.reported, b: g.month.payments })} />
             <Stat label={t('Failed card payments, 30 days', '卡付款失败（30 天）')} value={`${g.last30.failedShare}%`} sub={t('{n} failed', '失败 {n} 笔', { n: g.last30.failed })} />
-            <Stat label={t('Unrecovered balances', '无法追回的余额')} value={gbp(data.unrecovered.pence)} sub={t('{n} creators, over 90 days', '{n} 位创作者，超过 90 天', { n: data.unrecovered.creators })} />
+            <Stat label={t('Unrecovered balances', '无法追回的余额')} value={usd(data.unrecovered.pence)} sub={t('{n} creators, over 90 days', '{n} 位创作者，超过 90 天', { n: data.unrecovered.creators })} />
           </div>
         )}
       </section>
@@ -117,7 +117,7 @@ function RiskQueue({ onOpen }: { onOpen: (id: string) => void }) {
                 <td>{c.name || '—'}<div className="hc-small hc-mute">{c.email}</div></td>
                 <td><div className="hc-row wrap" style={{ gap: 6 }}><Level n={c.level} />{c.shadow_level > c.level && <Badge>{t('Shadow L{n}', '影子 L{n}', { n: c.shadow_level })}</Badge>}{c.redlines > 0 && <Badge tone="bad">{t('Red line', '红线')}</Badge>}{c.appeals > 0 && <Badge tone="info">{t('Appeal', '申诉')}</Badge>}</div></td>
                 <td className="hc-small mono">{short(c.codes).replace(/,/g, ', ')}</td>
-                <td className="n">{gbp(Number(c.held_pence) || 0)}</td>
+                <td className="n">{usd(Number(c.held_cents) || 0)}</td>
                 <td className="hc-small">{c.review_due_at ? <span style={{ color: c.review_due_at < Date.now() ? 'var(--bad)' : undefined, fontWeight: c.review_due_at < Date.now() ? 600 : undefined }}>{dateTime(c.review_due_at)}</span> : '—'}</td>
                 <td className="n"><Button size="sm" onClick={() => onOpen(c.creator_id)}>{t('Open', '打开')}</Button></td>
               </tr>
@@ -218,7 +218,7 @@ function RiskCase({ id, back }: { id: string; back: () => void }) {
                 <td><input type="checkbox" aria-label={t('Select', '选择')} checked={!!picked[x.id]} onChange={(e) => setPicked((p) => { const n = { ...p }; if (e.target.checked) n[x.id] = x.item; else delete n[x.id]; return n; })} /></td>
                 <td className="hc-small">{dateTime(x.created_at)}</td>
                 <td className="hc-small mono">{short(x.payer)}{x.buyer_account_age_h != null && <div className="hc-mute">{t('account {h} h old', '账户注册 {h} 小时', { h: x.buyer_account_age_h })}</div>}</td>
-                <td className="n">{gbp(Number(x.price_cents) || 0)}</td>
+                <td className="n">{usd(Number(x.price_cents) || 0)}</td>
                 <td className="hc-small mono">{short(x.card)}</td>
                 <td className="hc-small mono">{short(x.net)}</td>
                 <td className="hc-small">{short(x.radar_level)}</td>
@@ -309,8 +309,8 @@ function Decisions({ data, busy, noNote, run }: { data: any; busy: string; noNot
                 <td className="hc-small">{FINDINGS().find(([v]) => v === f.finding)?.[1] || f.finding}{f.withdrawn_at && <div><Badge tone="good">{t('Withdrawn', '已撤销')}</Badge></div>}</td>
                 <td className="hc-small">{f.game_title || '—'}</td>
                 <td className="n">{f.penalty_pct}%</td>
-                <td className="n">{gbp(Number(f.penalty_held) || 0)}{f.penalty_until && <div className="hc-small hc-mute">{t('until {date}', '至 {date}', { date: dateTime(f.penalty_until) })}</div>}</td>
-                <td className="n">{gbp(Number(f.penalty_booked) || 0)}</td>
+                <td className="n">{usd(Number(f.penalty_held) || 0)}{f.penalty_until && <div className="hc-small hc-mute">{t('until {date}', '至 {date}', { date: dateTime(f.penalty_until) })}</div>}</td>
+                <td className="n">{usd(Number(f.penalty_booked) || 0)}</td>
                 <td className="n">{!f.withdrawn_at && <Button size="sm" variant="ghost" disabled={noNote || busy === 'wf' + f.id} onClick={() => run('wf' + f.id, { action: 'withdraw_finding', finding: f.id }, t('Finding withdrawn. No penalty is taken.', '已撤销认定，不扣罚金。'))}>{t('Withdraw (it was wrong)', '撤销（认定有误）')}</Button>}</td>
               </tr>
             ))}</tbody>

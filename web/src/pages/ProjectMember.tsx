@@ -1,7 +1,7 @@
 // A project's overview for a member (/console/p/:id when the caller is not the owner). It shows only what their access
 // opens (src/collab-core.ts NEEDS): versions with development read, plays and errors with data read, sales with
 // finance read. The server leaves the rest out of the response.
-import { ago, dateTime, gbp, num, t } from '../lib';
+import { ago, dateTime, usd, num, t } from '../lib';
 import { Badge, Button, Icon, Stat, StatusBadge, Table } from '../ui';
 import { ProjectIdentity } from './ProjectIdentity';
 import { AccessBadge, accessSummary, seesLine, type AccessView } from './TeamAccess';
@@ -35,7 +35,7 @@ export function MemberOverview({ id, data }: { id: string; data: any }) {
         <div className="ap-stats">
           {data.daily && <Stat label={t('Plays, 30 days', '近 30 天游玩')} value={num(sum('plays'))} sub={`${num(Math.round(sum('seconds') / 60))} ${t('minutes played', '分钟游玩时长')}`} />}
           {data.daily && <Stat label={t('Playing now', '正在游玩')} value={num(data.online?.online?.live ?? 0)} />}
-          {data.sales && <Stat label={t('Game sales', '游戏销量')} value={num(data.sales.n)} sub={`${gbp(data.sales.gross)} ${t('paid by players', '玩家支付')}`} />}
+          {data.sales && <Stat label={t('Game sales', '游戏销量')} value={num(data.sales.n)} sub={`${usd(data.sales.gross)} ${t('paid by players', '玩家支付')}`} />}
         </div>
       )}
 

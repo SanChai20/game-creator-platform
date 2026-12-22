@@ -45,6 +45,8 @@ const saveStatus = (env: Env, account: string, st: Pick<SellerStatus, 'ready' | 
 /** A creator's selling account as their own pages show it. */
 export interface SellerView {
   has_account: boolean; ready: boolean; requirements_due: boolean; country: string | null;
+  /** the way in is locked, because the creator said someone else changed their account (src/safety.ts) */
+  locked: boolean;
   /** the account never sold anything, so it can be dropped to pick another country */
   can_reset: boolean;
   agreement: { version: string; accepted: boolean; accepted_at: number | null };
@@ -53,15 +55,15 @@ export interface SellerView {
 }
 
 export async function sellerView(env: Env, s: Pick<Settings, 'seller_countries'>, userId: string): Promise<SellerView> {
-  const r = await env.DB.prepare(`SELECT u.stripe_account, u.stripe_country, u.stripe_charges_enabled, u.stripe_requirements_due, u.seller_agreement_version, u.seller_agreement_at,
+  const r = await env.DB.prepare(`SELECT u.stripe_account, u.stripe_country, u.stripe_charges_enabled, u.stripe_requirements_due, u.seller_agreement_version, u.seller_agreement_at, u.selling_locked_at,
       (SELECT d.country FROM license_declarations d WHERE d.user_id = u.id ORDER BY d.created_at DESC LIMIT 1) AS declared,
       (EXISTS (SELECT 1 FROM purchases p WHERE p.stripe_account = u.stripe_account) OR EXISTS (SELECT 1 FROM skill_purchases k WHERE k.stripe_account = u.stripe_account)) AS sold
     FROM users u WHERE u.id = ?`).bind(userId)
-    .first<{ stripe_account: string | null; stripe_country: string | null; stripe_charges_enabled: number; stripe_requirements_due: number; seller_agreement_version: string | null; seller_agreement_at: number | null; declared: string | null; sold: number }>();
+    .first<{ stripe_account: string | null; stripe_country: string | null; stripe_charges_enabled: number; stripe_requirements_due: number; seller_agreement_version: string | null; seller_agreement_at: number | null; selling_locked_at: number | null; declared: string | null; sold: number }>();
   const countries = sellerCountries(s.seller_countries), declared = String(r?.declared || '').toUpperCase();
   return {
     has_account: !!r?.stripe_account, ready: !!r?.stripe_account && !!r.stripe_charges_enabled, requirements_due: !!r?.stripe_account && !!r.stripe_requirements_due,
-    country: r?.stripe_country || null, can_reset: !!r?.stripe_account && !r.sold,
+    country: r?.stripe_country || null, locked: r?.selling_locked_at != null, can_reset: !!r?.stripe_account && !r.sold,
     agreement: { version: SELLER_AGREEMENT_VERSION, accepted: r?.seller_agreement_version === SELLER_AGREEMENT_VERSION, accepted_at: r?.seller_agreement_at ?? null },
     countries, suggested_country: countries.includes(declared) ? declared : null,
   };

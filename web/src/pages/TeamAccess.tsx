@@ -23,7 +23,7 @@ const areaHelp = (a: Area) => ({
   buyers: t('Read: this game\'s buyer conversations and the order each is about. Edit: also replies and asks for refunds.', '只读：本游戏的买家对话及对应订单。可改：还可回复、提交退款申请。'),
   data: t('Plays, play time, retention, players online, errors players hit. Never any money.', '游玩次数、时长、留存、在线人数、玩家遇到的错误。不含任何金额。'),
   pricing: t('Read: prices, sales, trials, discount codes. Edit: also changes them.', '只读：价格、特价、试玩设置、折扣码。可改：还可修改。'),
-  finance: t('Read: this game\'s sales, orders and refunds only. Edit: also prepares payout and tax details for the owner to confirm, and with buyer messages edit, refunds directly. Only the owner gives finance edit.', '只读：仅本游戏的销售、订单和退款。可改：还可代所有者准备收款与税务资料（所有者确认后生效），同时有买家留言可改时可直接退款。只有所有者能给出财务可改。'),
+  finance: t('Read: this game\'s sales, orders and refunds only. Edit: with buyer messages edit, also refunds directly. The selling account is always the owner\'s alone. Only the owner gives finance edit.', '只读：仅本游戏的销售、订单和退款。可改：同时有买家留言可改时，还可直接退款。收款商户账户始终只属于所有者本人。只有所有者能给出财务可改。'),
 }[a]);
 const levelName = (l: number) => [t('None', '无'), t('Read only', '只读'), t('Edit', '可改')][l] || '';
 
@@ -79,7 +79,7 @@ export function PermGrid({ kind, perms, onChange, actor, presets, keepFinanceEdi
       <div className="ap-perm-grid">
         {actor === 'owner' && (
           <label className="ap-perm-row">
-            <Label help={t('Admins may do everything in the project except naming admins, giving finance edit, confirming payout and tax changes, and deleting it. Only you name admins.', '管理员可在项目里做所有事，但不能任命管理员、给出财务可改、确认收款与税务改动、删除项目。只有你能任命管理员。')}>{t('Admin', '管理员')}</Label>
+            <Label help={t('Admins may do everything in the project except naming admins, giving finance edit, and deleting it. They never see your selling account. Only you name admins.', '管理员可在项目里做所有事，但不能任命管理员、给出财务可改、删除项目，也看不到你的收款商户账户。只有你能任命管理员。')}>{t('Admin', '管理员')}</Label>
             <Switch checked={kind === 'admin'} onChange={(e) => onChange(e.target.checked ? 'admin' : 'member', perms)} />
           </label>
         )}

@@ -47,7 +47,6 @@ const Project = () => import('./pages/Project');
 const Purchases = () => import('./pages/Purchases');
 const Queue = () => import('./pages/Queue');
 const Revenue = () => import('./pages/Revenue');
-const Settle = () => import('./pages/Settle');
 const Support = () => import('./pages/Support');
 const Team = () => import('./pages/Team');
 const Bench = () => import('./pages/Bench');
@@ -98,15 +97,12 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
     if (path === '/create' || (path === '/' && !user)) return <L from={Creators} to={(x) => <x.CreatorsSkeleton />} />;
     if (path === '/docs') return <L from={DocsSkeleton} to={(x) => <x.DocsSkeleton />} />;
     if ((m = path.match(/^\/docs\/guide\/([a-z0-9-]{1,60})$/))) return <L from={DocsGuide} to={(x) => <x.DocsGuideSkeleton name={m![1]} />} />;
-    if (/^\/settle\/[A-Za-z0-9_-]{20,100}$/.test(path)) return <L from={Settle} to={(x) => <x.SettleSkeleton />} />;
     if (path === '/license') return <L from={License} to={(x) => <x.LicenseSkeleton active={user?.creator} />} />;
     const consolePath = path === '/' || path === '/team' || path === '/projects'
       ? '/console'
       : (m = path.match(/^\/team\/([^/]+)$/)) ? `/console/p/${m[1]}/dev` : path;
-    const identityReturn = consolePath === '/console/earnings' && typeof location !== 'undefined' && new URLSearchParams(location.search).get('identity') === '1';
     const hasEarn = !!(user?.creator || user?.earnings_access || user?.has_earnings);
-    const allowEarnings = consolePath === '/console/earnings' && (hasEarn || identityReturn);
-    if (!!user && !hasEarn && !allowEarnings && /^\/console\/(earnings|messages)$/.test(consolePath)) {
+    if (!!user && !hasEarn && /^\/console\/(earnings|messages)$/.test(consolePath)) {
       return <L from={License} to={(x) => <x.LicenseSkeleton />} />;
     }
     if (consolePath === '/console') {

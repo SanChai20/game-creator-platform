@@ -58,7 +58,7 @@ export function AdminPrizes() {
                 <td><b>{r.jam_title}</b><div className="hc-small hc-mute">{r.label}{r.rank != null ? ` · #${r.rank}` : ''}{r.game_title ? ` · ${r.game_title}` : ''}</div></td>
                 <td className="hc-small">{r.legal_name || r.user_name || r.user_id}<div className="hc-mute">{[r.country, r.user_email].filter(Boolean).join(' · ')}</div></td>
                 <td><Badge tone={tone} dot={false}>{text}</Badge>{more && <div className="hc-small hc-mute">{more}</div>}</td>
-                <td className="n">{money(r.amount_pence, r.currency)}</td>
+                <td className="n">{money(r.amount_cents, r.currency)}</td>
                 <td className="n"><Button size="sm" variant={r.pay_ready_at || r.pay_status === 'paying' ? 'primary' : 'ghost'} onClick={() => setOpen(r)}>{r.pay_status === 'paying' ? t('Record payment', '登记付款') : r.pay_ready_at ? t('Pay', '付款') : t('Open', '打开')}</Button></td>
               </tr>
             );
@@ -90,7 +90,7 @@ function PrizeDialog({ r, onClose, reload }: { r: Row; onClose: () => void; relo
   const canPay = r.status === 'checking' && !paying && !paid;
   const late = canClaim && r.claim_due_at <= Date.now() && r.status !== 'expired' && !r.pay_ready_at;
   return (
-    <Modal wide onClose={onClose} title={`${r.jam_title} · ${money(r.amount_pence, r.currency)}`} footer={<>
+    <Modal wide onClose={onClose} title={`${r.jam_title} · ${money(r.amount_cents, r.currency)}`} footer={<>
       <Button variant="ghost" onClick={onClose}>{t('Close', '关闭')}</Button>
       {canPay && <Button variant="primary" disabled={busy === 'pay'} onClick={() => void start()}>{t('Start payment', '开始付款')}</Button>}
       {paying && <Button variant="primary" disabled={busy === 'paid' || !f.external_ref.trim()} onClick={() => void post('paid', `prize-payments/${r.pay_id}/paid`, f, t('Payment recorded. The winner has been told.', '已登记付款，并已通知获奖者。'))}>{t('Mark as paid', '标记已付款')}</Button>}
@@ -100,7 +100,7 @@ function PrizeDialog({ r, onClose, reload }: { r: Row; onClose: () => void; relo
           [t('Winner', '获奖者'), `${(paying || paid ? r.payee_name : r.legal_name) || r.user_name || '—'}${r.country ? ` (${r.country})` : ''}`],
           [t('Payout account', '收款账户'), r.recipient_summary ? `${r.recipient_summary} · ${r.recipient_holder || ''}` : '—'],
           [t('Tax form', '税表'), r.tax_form || '—'],
-          [t('Prize', '奖金'), cash(r.amount_pence)],
+          [t('Prize', '奖金'), cash(r.amount_cents)],
           [t('Kept back for tax', '预扣税款'), paying || paid ? cash(r.withheld_amount) : r.due_withheld_amount == null ? t('Not decided', '未确定') : cash(r.due_withheld_amount)],
           [t('Send to the winner', '汇给获奖者'), <b key="n">{paying || paid ? cash(r.net_amount) : r.due_net_amount == null ? '—' : cash(r.due_net_amount)}</b>],
           (paying || paid) && [t('Text on the transfer', '转账附言'), <span key="t" className="hc-code">{r.reference}</span>],

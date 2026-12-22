@@ -100,7 +100,6 @@ const Analytics = lazyNamed(() => import('./pages/Analytics'), 'Analytics');
 const Revenue = lazyNamed(() => import('./pages/Revenue'), 'Revenue');
 const TeamProject = lazyNamed(() => import('./pages/Team'), 'TeamProject');
 const Earnings = lazyNamed(() => import('./pages/Earnings'), 'Earnings');
-const Settle = lazyNamed(() => import('./pages/Settle'), 'Settle');
 const Bench = lazyNamed(() => import('./pages/Bench'), 'Bench');
 const CreatorStore = lazyNamed(() => import('./pages/CreatorStore'), 'CreatorStore');
 const SkillPage = lazyNamed(() => import('./pages/CreatorStore'), 'SkillPage');
@@ -336,7 +335,7 @@ function PlayShell({ user, brand, onLogout, pending, children }: {
                   <hr />
                   <a role="menuitem" href={siteUrl('creator', isCreator ? '/console' : '/create')}><Icon kind="wand" />{isCreator ? t('Creator Console', '创作者控制台') : t('Become a creator', '成为创作者')}</a>
                   {(user.earnings_access || user.has_earnings) && !user.creator && (
-                    <a role="menuitem" href={siteUrl('creator', '/console/earnings')}><Icon kind="coin" />{t('Earnings and awards', '收益与奖项')}</a>
+                    <a role="menuitem" href={siteUrl('creator', '/console/earnings')}><Icon kind="coin" />{t('Sales and awards', '销售与奖项')}</a>
                   )}
                   <Link role="menuitem" to="/account"><Icon kind="gear" />{t('Account settings', '账户设置')}</Link>
                   <Link role="menuitem" to="/support"><Icon kind="chat" />{t('Help and support', '帮助与客服')}</Link>
@@ -599,7 +598,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
     const list: ({ to: string; label: ReactNode } | ReactNode)[] = user ? [{ to: '/console', label: t('Console', '控制台') }] : [];
     if (path === '/' || path === '/create') list.push(t('Overview', '概览'));
     else if (path === '/console') list.push(t('All projects', '全部项目'));
-    else if (path === '/console/earnings') list.push(t('Earnings and payouts', '收益与提现'));
+    else if (path === '/console/earnings') list.push(t('Sales', '销售'));
     else if (path === '/console/messages') list.push(t('Buyer messages', '买家留言'));
     else if (activeProjectId) {
       list.push(activeProject?.title || t('Project', '项目'));
@@ -641,7 +640,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
       { id: 'c-con', label: t('Console', '控制台'), meta: t('Page', '页面'), to: '/console', icon: 'home', group: t('Work', '工作') },
       { id: 'c-wb', label: t('Workbench', '工作台'), meta: t('Tool', '工具'), to: '/console/workbench', icon: 'wand', group: t('Work', '工作') },
       ...(earningsAccess ? [
-        { id: 'c-earn', label: t('Earnings and payouts', '收益与提现'), meta: t('Page', '页面'), to: '/console/earnings', icon: 'coin' as IconKind, group: t('Work', '工作') },
+        { id: 'c-earn', label: t('Sales', '销售'), meta: t('Page', '页面'), to: '/console/earnings', icon: 'coin' as IconKind, group: t('Work', '工作') },
         { id: 'c-msgs', label: t('Buyer messages', '买家留言'), meta: t('Page', '页面'), to: '/console/messages', icon: 'inbox' as IconKind, group: t('Work', '工作') },
       ] : []),
       { id: 'c-store', label: t('Creator Store', '技能商店'), meta: t('Page', '页面'), to: '/creator-store', icon: 'spark', group: t('Resources', '资源') },
@@ -799,8 +798,8 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
                 <Link to="/console" aria-current={path === '/console' ? 'page' : undefined} title={t('All projects', '全部项目')}>
                   <Icon kind="grid" /><span>{t('All projects', '全部项目')}</span>{invites > 0 && <span className="n">{invites}</span>}
                 </Link>
-                {earningsHint && <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined} title={t('Earnings and payouts', '收益与提现')}>
-                  <Icon kind="coin" /><span>{t('Earnings and payouts', '收益与提现')}</span>
+                {earningsHint && <Link to="/console/earnings" aria-current={path === '/console/earnings' ? 'page' : undefined} title={t('Sales', '销售')}>
+                  <Icon kind="coin" /><span>{t('Sales', '销售')}</span>
                 </Link>}
                 {earningsHint && !switcherProject && !expectProject && <Link to="/console/messages" aria-current={path === '/console/messages' ? 'page' : undefined} title={t('Buyer messages', '买家留言')}>
                   <Icon kind="inbox" /><span>{t('Buyer messages', '买家留言')}</span>{earningsAccess && <Suspense fallback={null}><InboxNavCount /></Suspense>}
@@ -1075,13 +1074,10 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   // Every signed-in account opening creator.hearthcade.com/ goes straight to /console (free games, invited projects and
   // Workbench need no creator license); logged-out visitors see the public Creator landing page. /create stays open to everyone.
   const toConsole = isCreatorHome && !!user;
-  // Only account-wide earnings and buyer messages require a creator license or prior earnings_access/has_earnings,
-  // and anyone returning from an identity check (`?identity=1`) can always open `/console/earnings`.
-  const isEarnings = path === '/console/earnings';
-  const identityReturn = isEarnings && new URLSearchParams(loc.includes('?') ? loc.slice(loc.indexOf('?') + 1) : '').get('identity') === '1';
+  // Only the Sales page and buyer messages need a creator license, or something to look after there without one: a selling
+  // account, sales already made or a cash prize (earnings_access, src/license.ts hasEarningsAccess).
   const hasEarn = !!(user?.creator || user?.earnings_access || user?.has_earnings);
-  const allowEarnings = isEarnings && (hasEarn || identityReturn);
-  const needsLicense = !!user && !hasEarn && !allowEarnings && (path === '/console/earnings' || path === '/console/messages');
+  const needsLicense = !!user && !hasEarn && (path === '/console/earnings' || path === '/console/messages');
   // old addresses: /team was the list of shared projects (now on All projects), /team/:id a project's development
   // page, and invitation emails sent before stage 2 link to /projects
   const moved = path === '/team' || path === '/projects' ? '/console' : path.match(/^\/team\/([^/]+)$/) ? `/console/p/${path.slice(6)}/dev` : null;
@@ -1105,8 +1101,6 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   const shared = SharedRoutes();
   if (shared) return shared;
   let m: RegExpMatchArray | null;
-  // a final settlement opened from its emailed link: no sign-in (src/settlement.ts)
-  if ((m = path.match(/^\/settle\/([A-Za-z0-9_-]{20,100})$/))) return <Settle key={m[1]} token={m[1]} />;
   if (isLanding) return <Creators />;
   if (path === '/creator-store') return <CreatorStore />;
   if ((m = path.match(/^\/creator-store\/([^/]+)$/))) return <SkillPage key={m[1]} slug={dec(m[1])} />;

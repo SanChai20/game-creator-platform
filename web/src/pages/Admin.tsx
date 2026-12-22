@@ -1,6 +1,6 @@
 // Admin Console (admin.hearthcade.com): intentionally follows Creator's quiet-software design (.ap-head, .ap-stats, .ap-panel, .ap-split, .hc-table-wrap, .ap-savebar).
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ago, api, money, bytes, date, dateTime, Fail, Link, num, playTime, query, series, t, tr, gbp, useAct, useApp, useData, useLocation, count, getLang } from '../lib';
+import { ago, api, money, bytes, date, dateTime, Fail, Link, num, playTime, query, series, t, tr, usd, useAct, useApp, useData, useLocation, count, getLang } from '../lib';
 import { Badge, Bars, Button, ChartBlock, CheckRow, Field, Help, Icon, Modal, Notice, Input, ListPager, SearchInput, Segmented, Stat, StatusBadge, Switch, RowMenu, Select, Table, Tabs, Textarea, keyStyle, useClientPage, type IconKind } from '../ui';
 import { AlertRow, markAlertsRead, queueLabel, queuePath, useAttention, type AdminAlert } from '../admin-alerts';
 import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
@@ -269,14 +269,14 @@ function OverviewSummary() {
         <div className="ap-stats cols-4">
           <Stat label={t('Users', '用户')} value={num(data.users.n)} sub={<>+{num(data.users.new30 || 0)} {t('in 30 days', '近 30 天')} · {num(data.users.creators || 0)} {t('creators', '位创作者')}</>} />
           <Stat label={t('Games live', '在线游戏')} value={num(data.games.live || 0)} sub={<>{num(data.games.paid || 0)} {t('paid', '款付费')} · {num(data.games.draft || 0)} {t('drafts', '款草稿')}</>} />
-          <Stat label={t('Sales', '销售额')} value={gbp(data.sales.gross + (data.skill_sales?.gross || 0))} sub={<>{gbp(data.sales.gross30 + (data.skill_sales?.gross30 || 0))} {t('in 30 days', '近 30 天')}</>} />
-          <Stat label={t('Platform revenue', '平台收入')} value={gbp(data.sales.fees + (data.skill_sales?.fees || 0) + data.creator_fees.total)} sub={<>{gbp(data.creator_fees.total)} {t('creator fees', '创作者费用')}</>} />
+          <Stat label={t('Sales', '销售额')} value={usd(data.sales.gross + (data.skill_sales?.gross || 0))} sub={<>{usd(data.sales.gross30 + (data.skill_sales?.gross30 || 0))} {t('in 30 days', '近 30 天')}</>} />
+          <Stat label={t('Platform revenue', '平台收入')} value={usd(data.sales.fees + (data.skill_sales?.fees || 0) + data.creator_fees.total)} sub={<>{usd(data.creator_fees.total)} {t('creator fees', '创作者费用')}</>} />
         </div>
         <section className="ap-panel">
           <header><h3>{t('Last 30 days', '近 30 天')}</h3><span className="hc-spacer" /><span className="hc-small hc-mute">{num(data.plays.plays)} {t('plays', '次游玩')} · {playTime(data.plays.seconds)}</span></header>
           <div className="ap-split even">
             <ChartBlock label={t('Plays per day', '每日游玩次数')}><Bars data={series<any>(data.daily, 30, (r) => r.plays)} tip={(d) => `${d.label} · ${d.value}`} /></ChartBlock>
-            <ChartBlock label={t('Sales per day (GBP)', '每日销售额（英镑）')}><Bars data={series<any>(data.sales_daily, 30, (r) => r.gross / 100)} tip={(d) => `${d.label} · ${gbp(Math.round(d.value * 100))}`} /></ChartBlock>
+            <ChartBlock label={t('Sales per day (GBP)', '每日销售额（英镑）')}><Bars data={series<any>(data.sales_daily, 30, (r) => r.gross / 100)} tip={(d) => `${d.label} · ${usd(Math.round(d.value * 100))}`} /></ChartBlock>
           </div>
         </section>
       </>}
@@ -327,7 +327,7 @@ function AdsView() {
         {!data.campaigns.length ? <p className="hc-mute">{t('Nothing yet.', '暂无数据。')}</p> : (
           <Table>
             <thead><tr><th>{t('Campaign', '广告系列')}</th><th>{t('Sign-ups', '注册')}</th><th>{t('First plays', '首次游玩')}</th><th>{t('First games published', '首次发布游戏')}</th><th>{t('Purchases', '购买')}</th><th>{t('Revenue after refunds', '扣除退款后的收入')}</th></tr></thead>
-            <tbody>{data.campaigns.map((r: any) => <tr key={r.campaign}><td>{r.campaign || t('no campaign name', '未命名广告系列')}</td><td>{num(r.sign_ups)}</td><td>{num(r.first_plays)}</td><td>{num(r.first_publishes)}</td><td>{num(r.purchases)}</td><td>{gbp(r.revenue_pence)}</td></tr>)}</tbody>
+            <tbody>{data.campaigns.map((r: any) => <tr key={r.campaign}><td>{r.campaign || t('no campaign name', '未命名广告系列')}</td><td>{num(r.sign_ups)}</td><td>{num(r.first_plays)}</td><td>{num(r.first_publishes)}</td><td>{num(r.purchases)}</td><td>{usd(r.revenue_cents)}</td></tr>)}</tbody>
           </Table>
         )}
         <p className="hc-small hc-mute">{t('Only people who allowed ad measurement are counted. Reddit Ads Manager shows spend and cost per result.', '仅统计允许广告效果衡量的用户。花费和单次成效费用请在 Reddit Ads Manager 查看。')}</p>
@@ -868,9 +868,9 @@ function GameList() {
               <tr key={g.id}>
                 <td>{g.status === 'live' ? <Link className="hc-link" to={`/g/${g.slug}`}><b>{g.title}</b></Link> : <b>{g.title}</b>}<div className="hc-small">{g.author} · {g.author_email}</div>{g.removed_reason && <div className="hc-small" style={{ color: 'var(--bad)' }}>{g.removed_reason}</div>}</td>
                 <td><div className="hc-row wrap" style={{ gap: 6 }}><StatusBadge status={g.status} />{!!g.featured && <Badge tone="accent" dot={false}>{t('featured', '精选')}</Badge>}{g.status === 'live' && g.shelf === 'new' && <Badge dot={false}>{t('New shelf', '新品架')}</Badge>}{!!g.hidden_at && <Badge tone="bad" dot={false}>{t('hidden', '已隐藏')}</Badge>}</div><div className="hc-code hc-small" style={{ marginTop: 4 }}>{g.live_version ? `v${g.live_version}` : '—'}</div></td>
-                <td className="n">{g.price_cents > 0 ? gbp(g.price_cents) : t('Free', '免费')}</td><td className="n">{num(g.plays)}</td><td className="n">{num(g.plays7)}</td><td className="n">{playTime(g.seconds)}</td>
+                <td className="n">{g.price_cents > 0 ? usd(g.price_cents) : t('Free', '免费')}</td><td className="n">{num(g.plays)}</td><td className="n">{num(g.plays7)}</td><td className="n">{playTime(g.seconds)}</td>
                 <td className="n">{g.rating_count ? (g.rating_sum / g.rating_count).toFixed(1) : '—'} <span className="hc-mute">({g.rating_count})</span></td>
-                <td className="n">{g.sales}</td><td className="n">{gbp(g.fees)}</td><td className="n" style={g.errors > 0 ? { color: 'var(--bad)' } : undefined}>{num(g.errors)}</td>
+                <td className="n">{g.sales}</td><td className="n">{usd(g.fees)}</td><td className="n" style={g.errors > 0 ? { color: 'var(--bad)' } : undefined}>{num(g.errors)}</td>
                 <td className="n" style={g.used_bytes > (g.storage_bytes ?? defaultStorage) ? { color: 'var(--bad)' } : undefined}>{bytes(g.used_bytes)}<div className="hc-small">{t('of {size}', '共 {size}', { size: bytes(g.storage_bytes ?? defaultStorage) })}{g.storage_bytes != null && ` · ${t('set for this game', '单独设置')}`}</div></td>
                 <td className="n"><RowMenu label={t('Actions for {name}', '{name} 的操作', { name: g.title })} disabled={busy === g.id} actions={[
                   { label: t('Release requirements', '发布要求'), onClick: () => setRelease(g) },
@@ -954,7 +954,7 @@ function MoneyRefunds({ stamp, bump }: { stamp: number; bump: () => void }) {
   const decide = (r: any, action: 'approve' | 'deny') => {
     const note = action === 'deny' ? prompt(t('Reason shown to the buyer', '向买家显示的原因')) : '';
     if (note === null) return;
-    if (action === 'approve' && !confirm(t('Refund {price} to {buyer}?', '确定向 {buyer} 退款 {price} 吗？', { price: gbp(r.price_cents), buyer: r.buyer || '—' }))) return;
+    if (action === 'approve' && !confirm(t('Refund {price} to {buyer}?', '确定向 {buyer} 退款 {price} 吗？', { price: usd(r.price_cents), buyer: r.buyer || '—' }))) return;
     void act(r.id, async () => { await api(`/admin/refunds/${r.id}`, { body: { action, note } }); await reload(); bump(); }, action === 'approve' ? t('Refunded.', '已退款。') : t('Declined. The buyer was told why.', '已拒绝，并已告知买家原因。'));
   };
   const restore = (r: any) => act('rv' + r.user_id, async () => { await api(`/admin/users/${r.user_id}/refund-review`, { body: { on: false } }); await reload(); }, t('Self-service refunds are back on for this account.', '已为该账户恢复自助退款。'));
@@ -980,7 +980,7 @@ function MoneyRefunds({ stamp, bump }: { stamp: number; bump: () => void }) {
                 <td className="hc-small">{dateTime(r.created_at)}</td>
                 <td><StatusBadge status={r.status} />{r.review_reason && REVIEW[r.review_reason] && <div className="hc-small">{REVIEW[r.review_reason]()}</div>}{r.decided_by && !(r.review_reason === 'admin' && r.decided_by.startsWith('admin:')) && !(r.review_reason === 'creator' && r.decided_by.startsWith('creator:')) && <div className="hc-small">{r.decided_by === 'auto' ? t('automatic', '自动') : r.decided_by.startsWith('admin:') ? t('by an admin', '由管理员') : r.decided_by.startsWith('creator:') ? t('by the creator', '由创作者') : t('from Stripe', '来自 Stripe')}</div>}{r.decision_note && <div className="hc-small">{r.decision_note}</div>}</td>
                 <td className="hc-small">{r.status === 'refunded' && r.creator_net_cents != null ? <>
-                  {t('Creator −{amount}', '创作者 −{amount}', { amount: gbp(r.creator_net_cents) })} · {t('Platform fee −{amount}', '平台抽成 −{amount}', { amount: gbp(r.platform_fee_cents || 0) })}
+                  {t('Creator −{amount}', '创作者 −{amount}', { amount: usd(r.creator_net_cents) })} · {t('Platform fee −{amount}', '平台抽成 −{amount}', { amount: usd(r.platform_fee_cents || 0) })}
                   {r.stripe_refund_status && r.stripe_refund_status !== 'succeeded' && <div style={r.stripe_refund_status === 'failed' ? { color: 'var(--bad)' } : undefined}>{r.stripe_refund_status === 'failed' ? t('Stripe refund failed: {why}. Follow up in the Stripe Dashboard.', 'Stripe 退款失败：{why}。请在 Stripe 后台跟进。', { why: r.failure_reason || '—' }) : t('Stripe refund {status}: waiting for the creator\'s balance', 'Stripe 退款状态 {status}：等待创作者余额', { status: r.stripe_refund_status })}</div>}
                 </> : '—'}</td>
                 <td className="n">{r.status === 'pending' ? <div className="hc-row" style={{ justifyContent: 'flex-end' }}><Button size="sm" variant="primary" disabled={busy === r.id} onClick={() => decide(r, 'approve')}>{t('Refund', '退款')}</Button><Button size="sm" variant="danger" disabled={busy === r.id} onClick={() => decide(r, 'deny')}>{t('Decline', '拒绝')}</Button></div>
@@ -999,7 +999,7 @@ function MoneySales({ stamp, bump }: { stamp: number; bump: () => void }) {
   const { busy, act } = useAct();
   const { data, error, loading, reload } = useData<any>(`/admin/money/sales?page=${page}&per_page=${ADMIN_PAGE_SIZE}`);
   useEffect(() => { if (stamp > 0) void reload(); }, [stamp]); // eslint-disable-line react-hooks/exhaustive-deps
-  const refund = (x: any) => { if (!x.price_cents ? confirm(t('Take this game back from {buyer}? Nothing was paid, so nothing is refunded.', '确定收回 {buyer} 的这款游戏吗？对方没有付款，所以不会退款。', { buyer: x.buyer })) : confirm(t('Refund {price} to {buyer}? Access is revoked, and the creator\'s share of the sale is taken back from their earnings.', '确定向 {buyer} 退款 {price} 吗？对方将失去访问权限，创作者在该笔销售中的分成将从其收益中扣回。', { price: gbp(x.price_cents), buyer: x.buyer }))) void act(x.id, async () => { await api(`/admin/purchases/${x.id}/refund`, { method: 'POST' }); await reload(); bump(); }, !x.price_cents ? t('Taken back.', '已收回。') : t('Refunded.', '已退款。')); };
+  const refund = (x: any) => { if (!x.price_cents ? confirm(t('Take this game back from {buyer}? Nothing was paid, so nothing is refunded.', '确定收回 {buyer} 的这款游戏吗？对方没有付款，所以不会退款。', { buyer: x.buyer })) : confirm(t('Refund {price} to {buyer}? Access is revoked, and the creator\'s share of the sale is taken back from their earnings.', '确定向 {buyer} 退款 {price} 吗？对方将失去访问权限，创作者在该笔销售中的分成将从其收益中扣回。', { price: usd(x.price_cents), buyer: x.buyer }))) void act(x.id, async () => { await api(`/admin/purchases/${x.id}/refund`, { method: 'POST' }); await reload(); bump(); }, !x.price_cents ? t('Taken back.', '已收回。') : t('Refunded.', '已退款。')); };
   return (
     <section className="ap-sec">
       <header><h2>{t('Game sales', '游戏销售')}</h2></header>
@@ -1105,7 +1105,7 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
                 <thead><tr><th>{t('Creator', '创作者')}</th><th className="n">{t('Amount', '金额')}</th><th>{t('Status', '状态')}</th><th>{t('Why', '原因')}</th><th>{t('Updated', '更新时间')}</th></tr></thead>
                 <tbody>{open.map((p: any) => <tr key={p.id}>
                   <td>{p.name || '—'}<div className="hc-small hc-mute">{p.email}</div></td>
-                  <td className="n">{gbp(p.amount_pence)}<div className="hc-small hc-mute">{p.target_currency}</div></td>
+                  <td className="n">{usd(p.amount_cents)}<div className="hc-small hc-mute">{p.target_currency}</div></td>
                   <td><StatusBadge status={p.status} /></td>
                   <td className="hc-small hc-mute">{p.hold_reason || p.wise_status || '—'}</td>
                   <td className="hc-small">{dateTime(p.updated_at)}</td>
@@ -1179,7 +1179,7 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
                 <Input value={rnote} onChange={(e) => setRnote(e.target.value)} placeholder={t('How it was resolved', '处理方式')} />
                 <Table>
                   <thead><tr><th>{t('Refund', '退款')}</th><th>{t('Why', '原因')}</th><th>{t('When', '时间')}</th><th /></tr></thead>
-                  <tbody>{failed.map((r: any) => <tr key={r.id}><td className="hc-mono hc-small">{r.id}<div className="hc-mute">{gbp(r.amount)} · {r.payment_intent}</div></td><td className="hc-small hc-mute">{r.failure_reason || r.status}</td><td className="hc-small">{dateTime(r.failed_at)}</td>
+                  <tbody>{failed.map((r: any) => <tr key={r.id}><td className="hc-mono hc-small">{r.id}<div className="hc-mute">{usd(r.amount)} · {r.payment_intent}</div></td><td className="hc-small hc-mute">{r.failure_reason || r.status}</td><td className="hc-small">{dateTime(r.failed_at)}</td>
                     <td className="n"><Button size="sm" disabled={!rnote.trim() || busy === 'r' + r.id} onClick={() => resolve(r)}>{t('Mark resolved', '标记已处理')}</Button></td></tr>)}</tbody>
                 </Table>
               </div>
@@ -1198,7 +1198,7 @@ function MoneyPayouts({ stamp }: { stamp: number }) {
             {(data?.recent || []).length > 0 && (
               <Table>
                 <thead><tr><th>{t('Creator', '创作者')}</th><th className="n">{t('Amount', '金额')}</th><th>{t('Status', '状态')}</th><th>{t('Wise transfer', 'Wise 转账')}</th><th>{t('When', '时间')}</th></tr></thead>
-                <tbody>{data.recent.map((p: any) => <tr key={p.id}><td>{p.name || '—'}<div className="hc-small hc-mute">{p.email}</div></td><td className="n">{gbp(p.amount_pence)}</td><td><StatusBadge status={p.status} /></td><td className="hc-mute">{p.wise_transfer_id || p.note || '—'}</td><td className="hc-small">{dateTime(p.updated_at)}</td></tr>)}</tbody>
+                <tbody>{data.recent.map((p: any) => <tr key={p.id}><td>{p.name || '—'}<div className="hc-small hc-mute">{p.email}</div></td><td className="n">{usd(p.amount_cents)}</td><td><StatusBadge status={p.status} /></td><td className="hc-mute">{p.wise_transfer_id || p.note || '—'}</td><td className="hc-small">{dateTime(p.updated_at)}</td></tr>)}</tbody>
               </Table>
             )}
           </div>
@@ -1228,15 +1228,15 @@ function FinalSettlement({ f, onClose, onChanged }: { f: any; onClose: () => voi
             status: open ? t('Open', '进行中') : st.status === 'done' ? t('Done', '已完成') : t('Closed', '已关闭'), at: dateTime(st.created_at), account: st.recipient_summary || '—', email: st.email, n: st.links_sent,
             active: st.link_active ? t(', active until {until}', '，有效期至 {until}', { until: dateTime(st.link_expires_at) }) : '' }) : t('No settlement yet. Starting one locks the payout account linked now and emails the creator a one-time link; the reserve is paid at its normal date.', '尚未开始结算。开始后会锁定当前绑定的收款账户，并向创作者发送一次性链接；准备金按正常日期支付。')}</p>
           {a && <p className="hc-small">{t('Payable now {now} · due later {later} · held {held}{hold} · already paid {paid}{offset}', '现在可付 {now} · 稍后到期 {later} · 暂扣 {held}{hold} · 已支付 {paid}{offset}', {
-            now: gbp(a.payable_now), later: gbp(a.totals.reserve + a.totals.clearing), held: gbp(a.totals.held), hold: a.hold ? ` (${a.hold})` : '', paid: gbp(a.totals.paid), offset: a.totals.offset ? t(' · owed back {n}', ' · 待扣回 {n}', { n: gbp(a.totals.offset) }) : '' })}{a.next_due ? ' · ' + t('next due {d}', '下一笔到期 {d}', { d: dateTime(a.next_due) }) : ''}</p>}
+            now: usd(a.payable_now), later: usd(a.totals.reserve + a.totals.clearing), held: usd(a.totals.held), hold: a.hold ? ` (${a.hold})` : '', paid: usd(a.totals.paid), offset: a.totals.offset ? t(' · owed back {n}', ' · 待扣回 {n}', { n: usd(a.totals.offset) }) : '' })}{a.next_due ? ' · ' + t('next due {d}', '下一笔到期 {d}', { d: dateTime(a.next_due) }) : ''}</p>}
           {a?.sales?.length > 0 && <Table dense>
             <thead><tr><th>{t('Sale', '销售')}</th><th className="n">{t('Earned', '收益')}</th><th className="n">{t('Paid', '已付')}</th><th className="n">{t('Now', '现在')}</th><th className="n">{t('Reserve', '准备金')}</th><th className="n">{t('Clearing', '结算中')}</th><th className="n">{t('Held', '暂扣')}</th></tr></thead>
-            <tbody>{a.sales.map((x: any) => <tr key={x.ref}><td className="hc-small hc-mono">{x.ref}<div className="hc-mute">{dateTime(x.created_at)}</div></td><td className="n">{gbp(x.earned)}</td><td className="n">{gbp(x.paid)}</td><td className="n">{gbp(x.now)}</td>
-              <td className="n">{x.reserve ? <>{gbp(x.reserve)}<div className="hc-small hc-mute">{dateTime(x.reserve_due)}</div></> : '—'}</td>
-              <td className="n">{x.clearing ? <>{gbp(x.clearing)}<div className="hc-small hc-mute">{dateTime(x.clearing_due)}</div></> : '—'}</td>
-              <td className="n">{x.held ? <>{gbp(x.held)}<div className="hc-small hc-mute">{x.held_reason}</div></> : '—'}</td></tr>)}</tbody>
+            <tbody>{a.sales.map((x: any) => <tr key={x.ref}><td className="hc-small hc-mono">{x.ref}<div className="hc-mute">{dateTime(x.created_at)}</div></td><td className="n">{usd(x.earned)}</td><td className="n">{usd(x.paid)}</td><td className="n">{usd(x.now)}</td>
+              <td className="n">{x.reserve ? <>{usd(x.reserve)}<div className="hc-small hc-mute">{dateTime(x.reserve_due)}</div></> : '—'}</td>
+              <td className="n">{x.clearing ? <>{usd(x.clearing)}<div className="hc-small hc-mute">{dateTime(x.clearing_due)}</div></> : '—'}</td>
+              <td className="n">{x.held ? <>{usd(x.held)}<div className="hc-small hc-mute">{x.held_reason}</div></> : '—'}</td></tr>)}</tbody>
           </Table>}
-          {data.payouts?.length > 0 && <p className="hc-small hc-mute">{data.payouts.map((p: any) => `${p.id} ${gbp(p.amount_pence)} ${p.status}${p.hold_reason ? ` (${p.hold_reason})` : ''}`).join(' · ')}</p>}
+          {data.payouts?.length > 0 && <p className="hc-small hc-mute">{data.payouts.map((p: any) => `${p.id} ${usd(p.amount_cents)} ${p.status}${p.hold_reason ? ` (${p.hold_reason})` : ''}`).join(' · ')}</p>}
           {!open ? (
             <div className="hc-row" style={{ gap: 6 }}>
               <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t('Why the account or agreement ended', '账户或协议终止的原因')} />
@@ -2023,7 +2023,7 @@ function AdminJamDetail({ jamId, onClose, onListChanged }: { jamId: string; onCl
     kind: 'badge',
     label_en: '',
     label_zh: '',
-    amount_gbp: '',
+    amount_usd: '',
     config_json: '{}',
   });
 
@@ -2060,7 +2060,7 @@ function AdminJamDetail({ jamId, onClose, onListChanged }: { jamId: string; onCl
   const reports: any[] = data.reports || [];
   const snapshot: any[] | null = data.frozen_snapshot || null;
   const hasIndependentJudge = judges.some((x) => !!x.is_independent);
-  const hasCashPrize = prizes.some((p) => p.kind === 'cash_gbp');
+  const hasCashPrize = prizes.some((p) => p.kind === 'cash');
 
   const saveEdit = () => edit && act('patch-jam', async () => {
     await api(`/admin/jams/${encodeURIComponent(jamId)}`, {
@@ -2085,8 +2085,8 @@ function AdminJamDetail({ jamId, onClose, onListChanged }: { jamId: string; onCl
     if (pf.config_json.trim()) {
       try { config = JSON.parse(pf.config_json); } catch { throw new Error(t('Config must be valid JSON.', '附加配置必须是合法的 JSON。')); }
     }
-    const amountPence = pf.kind === 'cash_gbp' || pf.kind === 'commission_promo' || pf.kind === 'subsidy_pool'
-      ? Math.round((Number(pf.amount_gbp) || 0) * 100)
+    const amountCents = pf.kind === 'cash' || pf.kind === 'commission_promo' || pf.kind === 'subsidy_pool'
+      ? Math.round((Number(pf.amount_usd) || 0) * 100)
       : 0;
     await api(`/admin/jams/${encodeURIComponent(jamId)}/prizes`, {
       body: {
@@ -2097,11 +2097,11 @@ function AdminJamDetail({ jamId, onClose, onListChanged }: { jamId: string; onCl
         rank_to: Math.max(1, Math.round(Number(pf.rank_to) || 1)),
         kind: pf.kind,
         label_i18n: { en: pf.label_en.trim() || pf.slot_key.trim(), ...(pf.label_zh.trim() ? { zh: pf.label_zh.trim() } : {}) },
-        amount_pence: amountPence,
+        amount_cents: amountCents,
         config,
       },
     });
-    setPf({ ...pf, slot_key: '', label_en: '', label_zh: '', amount_gbp: '' });
+    setPf({ ...pf, slot_key: '', label_en: '', label_zh: '', amount_usd: '' });
     await reload();
     onListChanged();
   }, t('Prize slot added.', '奖品槽位已添加。'));
@@ -2265,7 +2265,7 @@ function AdminJamDetail({ jamId, onClose, onListChanged }: { jamId: string; onCl
                   <td>{rankRangeLabel(p.rank_from, p.rank_to)}</td>
                   <td><Badge dot={false}>{p.recipient_role}</Badge></td>
                   <td>{prizeKindLabel(p.kind)}</td>
-                  <td className="n">{p.amount_pence > 0 ? gbp(p.amount_pence) : '—'}</td>
+                  <td className="n">{p.amount_cents > 0 ? usd(p.amount_cents) : '—'}</td>
                   <td className="n"><Button size="sm" variant="danger" disabled={busy === 'dp:' + p.id} onClick={() => void delPrize(p.id)}>{t('Delete', '删除')}</Button></td>
                 </tr>
               ))}</tbody>
@@ -2293,12 +2293,12 @@ function AdminJamDetail({ jamId, onClose, onListChanged }: { jamId: string; onCl
               <Field label={t('Label (English)', '奖项名称（英文）')}><Input value={pf.label_en} onChange={(e) => setPf({ ...pf, label_en: e.target.value })} placeholder="Grand Prize Winner" /></Field>
               <Field label={t('Label (Chinese)', '奖项名称（中文）')}><Input value={pf.label_zh} onChange={(e) => setPf({ ...pf, label_zh: e.target.value })} placeholder="旗舰大奖冠军" /></Field>
             </div>
-            {(pf.kind === 'cash_gbp' || pf.kind === 'commission_promo' || pf.kind === 'subsidy_pool') && (
+            {(pf.kind === 'cash' || pf.kind === 'commission_promo' || pf.kind === 'subsidy_pool') && (
               <Field
-                label={pf.kind === 'cash_gbp' ? t('Cash amount in GBP (minimum £150)', '现金金额（GBP，最低 £150）') : t('Cap in GBP', '补贴/减免上限（GBP）')}
-                hint={pf.kind === 'cash_gbp' ? t('Cash prizes need jury mode and at least the smallest prize set in Settings. Each cash winner needs complete scores from at least 2 judges, at least 1 of them independent.', '现金奖金需官方评审团模式，且不低于设置里的单笔下限。每个现金奖获奖作品需至少 2 名评委评完全部标准，其中至少 1 名为独立外部评委。') : undefined}
+                label={pf.kind === 'cash' ? t('Cash amount in GBP (minimum £150)', '现金金额（GBP，最低 £150）') : t('Cap in GBP', '补贴/减免上限（GBP）')}
+                hint={pf.kind === 'cash' ? t('Cash prizes need jury mode and at least the smallest prize set in Settings. Each cash winner needs complete scores from at least 2 judges, at least 1 of them independent.', '现金奖金需官方评审团模式，且不低于设置里的单笔下限。每个现金奖获奖作品需至少 2 名评委评完全部标准，其中至少 1 名为独立外部评委。') : undefined}
               >
-                <Input type="number" step="0.01" min={pf.kind === 'cash_gbp' ? 150 : 0} value={pf.amount_gbp} onChange={(e) => setPf({ ...pf, amount_gbp: e.target.value })} placeholder={pf.kind === 'cash_gbp' ? '250.00' : '500.00'} />
+                <Input type="number" step="0.01" min={pf.kind === 'cash' ? 150 : 0} value={pf.amount_usd} onChange={(e) => setPf({ ...pf, amount_usd: e.target.value })} placeholder={pf.kind === 'cash' ? '250.00' : '500.00'} />
               </Field>
             )}
             <Field label={t('Config JSON (optional)', '附加配置 JSON（选填）')} hint={t('e.g. {"duration_days":90,"commission_bps":500} or {"storage_mb":500}', '例如 {"duration_days":90,"commission_bps":500} 或 {"storage_mb":500}')}>
@@ -2510,11 +2510,11 @@ function AdminJamDetail({ jamId, onClose, onListChanged }: { jamId: string; onCl
                     <td><b>{localizedLabel(a.label || a.slot_key || a.kind, a.label_i18n)}</b><div className="hc-small hc-mute">{prizeKindLabel(a.kind)}{a.rank != null ? ` · #${a.rank}` : ''}</div></td>
                     <td className="hc-small">{a.recipient_name || a.recipient_email || a.user_id}{a.project_title ? <div className="hc-mute">{a.project_title}</div> : null}</td>
                     <td><Badge tone={stTone} dot={false}>{stLabel}</Badge>{a.revoked_reason && <div className="hc-small hc-mute">{a.revoked_reason}</div>}</td>
-                    <td className="n">{a.amount_pence > 0 ? gbp(a.amount_pence) : '—'}</td>
+                    <td className="n">{a.amount_cents > 0 ? usd(a.amount_cents) : '—'}</td>
                     <td className="n">
                       <div className="hc-row" style={{ gap: 6, justifyContent: 'flex-end' }}>
                         <Input style={{ maxWidth: 140 }} value={awardReason[a.id] || ''} onChange={(e) => setAwardReason((x) => ({ ...x, [a.id]: e.target.value }))} placeholder={t('Reason', '原因')} />
-                        {a.status === 'fulfilled' && a.kind === 'cash_gbp' && <Button size="sm" disabled={busy === 'aw:' + a.id + 'hold'} onClick={() => void actAward(a.id, 'hold')}>{t('Hold', '冻结')}</Button>}
+                        {a.status === 'fulfilled' && a.kind === 'cash' && <Button size="sm" disabled={busy === 'aw:' + a.id + 'hold'} onClick={() => void actAward(a.id, 'hold')}>{t('Hold', '冻结')}</Button>}
                         {a.status !== 'revoked' && <Button size="sm" variant="danger" disabled={busy === 'aw:' + a.id + 'revoke'} onClick={() => void actAward(a.id, 'revoke')}>{t('Revoke', '撤销')}</Button>}
                         {(a.status === 'held' || a.status === 'revoked') && <Button size="sm" variant="primary" disabled={busy === 'aw:' + a.id + 'reinstate'} onClick={() => void actAward(a.id, 'reinstate')}>{t('Reinstate', '恢复')}</Button>}
                       </div>
@@ -2580,12 +2580,12 @@ function AdminJamAwardsInspector() {
                 <td><b>{a.jam_title || a.jam_id}</b><div className="hc-small hc-mute">{prizeKindLabel(a.kind)}{a.rank != null ? ` · #${a.rank}` : ''}</div></td>
                 <td className="hc-small">{a.recipient_name || a.recipient_email || a.user_id}{a.project_title ? <div className="hc-mute">{a.project_title}</div> : null}</td>
                 <td><Badge tone={stTone} dot={false}>{stLabel}</Badge></td>
-                <td className="n">{a.amount_pence > 0 ? gbp(a.amount_pence) : '—'}</td>
+                <td className="n">{a.amount_cents > 0 ? usd(a.amount_cents) : '—'}</td>
                 <td className="hc-small hc-mute">{dateTime(a.updated_at)}</td>
                 <td className="n">
                   <div className="hc-row" style={{ gap: 6, justifyContent: 'flex-end' }}>
                     <Input style={{ maxWidth: 140 }} value={reasons[a.id] || ''} onChange={(e) => setReasons((x) => ({ ...x, [a.id]: e.target.value }))} placeholder={t('Reason', '原因')} />
-                    {a.status === 'fulfilled' && a.kind === 'cash_gbp' && <Button size="sm" disabled={busy === 'gaw:' + a.id + 'hold'} onClick={() => void actAward(a.id, 'hold')}>{t('Hold', '冻结')}</Button>}
+                    {a.status === 'fulfilled' && a.kind === 'cash' && <Button size="sm" disabled={busy === 'gaw:' + a.id + 'hold'} onClick={() => void actAward(a.id, 'hold')}>{t('Hold', '冻结')}</Button>}
                     {a.status !== 'revoked' && <Button size="sm" variant="danger" disabled={busy === 'gaw:' + a.id + 'revoke'} onClick={() => void actAward(a.id, 'revoke')}>{t('Revoke', '撤销')}</Button>}
                     {(a.status === 'held' || a.status === 'revoked') && <Button size="sm" variant="primary" disabled={busy === 'gaw:' + a.id + 'reinstate'} onClick={() => void actAward(a.id, 'reinstate')}>{t('Reinstate', '恢复')}</Button>}
                   </div>
