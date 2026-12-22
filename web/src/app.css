@@ -304,15 +304,6 @@ button.ap-pcard { border: 0; font: inherit; color: inherit; cursor: pointer; wid
 
 /* Sales tables share the standard row heights. The title column takes the room that is left and wraps (two lines at
    most, then an ellipsis); headings, dates, statuses and figures stay on one line so a table never scrolls. */
-/* "Your earnings" (sanchai 2026-12-14): balance and payee as two equal-height boxes, so a short list never leaves a gap */
-.ap-earn-boxes { align-items: stretch; }
-.ap-earn-box { display: grid; align-content: start; gap: 4px; padding: 16px 18px; }
-.ap-earn-box .kv > div { padding: 10px 0; }
-.ap-earn-box .kv > div:first-child { padding-top: 0; }
-.ap-earn-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-.ap-earn-head + .kv > div:first-child { padding-top: 10px; border-top: 1px solid var(--line); }
-.ap-earn-head > span { color: var(--text-2); }
-.ap-earn-head > b { font-size: 26px; line-height: 1.1; color: var(--good); font-variant-numeric: tabular-nums; }
 .ap-earnings-sales .hc-table th, .ap-earnings-history .hc-table th { white-space: nowrap; }
 .ap-earnings-sales .hc-table td:first-child, .ap-earnings-history .hc-table td.note { white-space: normal; overflow-wrap: anywhere; width: 100%; max-width: 0; }
 .ap-earnings-history .hc-table td.note > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }

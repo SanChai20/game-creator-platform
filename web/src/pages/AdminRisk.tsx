@@ -1,8 +1,9 @@
 // Admin Console, Risk tab: the creator risk model's review queue and one creator's case (src/risk-admin.ts). Admins see
-// why a case is open (signals with their evidence and the sales they name), and decide: release held sales, refund
+// why a case is open (signals with their evidence and the sales they name), and decide: dismiss flagged sales, refund
 // them as fraud, clear a signal as legitimate (its evidence is allow-listed), or confirm it. Every decision needs a note.
+// No money is held here: it is on the creator's own selling account. A restricted creator's new sales stop instead.
 import { useState } from 'react';
-import { api, dateTime, Fail, usd, t, useAct, useData } from '../lib';
+import { api, dateTime, Fail, money, num, t, useAct, useData } from '../lib';
 import { Badge, Button, Help, Input, Notice, Segmented, Select, Stat, Switch, Table, type Tone } from '../ui';
 import { Skeleton, SkTable } from '../ui/skeleton';
 import { VIOLATION_CATEGORIES, violationEffect } from './violations';
@@ -17,7 +18,6 @@ const FINDINGS = (): [string, string][] => [
   ['minors', t('Sexualisation of minors', '涉及未成年人的性化内容')],
   ['offplatform', t('Payments taken outside the checkout', '绕过平台收银台收款')],
   ['money_moving', t('Moving money (self-purchases, value transfer, a ring)', '转移资金（自购、价值转移、团伙）')],
-  ['third_party_payout', t('Deliberate payout to a third party', '故意向第三方打款')],
   ['sanctions', t('Confirmed sanctions match', '确认命中制裁名单')],
 ];
 const short = (v: unknown) => (v == null || v === '' ? '—' : String(v));
@@ -47,9 +47,9 @@ function RiskMetrics() {
   return (
     <div className="ap-flow">
       <section className="ap-sec">
-        <header><h2>{t('Accuracy', '准确度')}</h2><Help label={t('About these numbers', '关于这些数字')} text={t('Counted from decisions people made on cases. A signal or hold cleared as legitimate counts against precision. Targets: no legitimate creator affected, every restriction confirmed, every review inside its target.', '根据人工对案件做出的决定统计。被排除为正常的信号或暂扣会降低准确率。目标：不影响任何正常创作者，每次限制都被确认，每次审核都在时限内完成。')} /></header>
+        <header><h2>{t('Accuracy', '准确度')}</h2><Help label={t('About these numbers', '关于这些数字')} text={t('Counted from decisions people made on cases. A signal cleared as legitimate counts against precision, with the sales it named. Targets: no legitimate creator affected, every restriction confirmed, every review inside its target.', '根据人工对案件做出的决定统计。被排除为正常的信号及其指向的销售会降低准确率。目标：不影响任何正常创作者，每次限制都被确认，每次审核都在时限内完成。')} /></header>
         <div className="ap-stats cols-4">
-          <Stat label={t('Hold precision', '暂扣准确率')} value={pctOf(data.hold_precision)} sub={t('{n} held sales decided', '已决定 {n} 笔暂扣销售', { n: data.held_sales_decided })} />
+          <Stat label={t('Flagged sales precision', '标记销售准确率')} value={pctOf(data.sales_precision)} sub={t('{n} flagged sales decided', '已决定 {n} 笔被标记的销售', { n: data.sales_decided })} />
           <Stat label={t('Signal precision', '信号准确率')} value={pctOf(data.signal_precision)} sub={t('{n} signals decided', '已决定 {n} 个信号', { n: data.signals_decided })} />
           <Stat label={t('Restriction precision', '限制准确率')} value={pctOf(data.restriction_precision)} sub={t('{n} restrictions decided', '已决定 {n} 次限制', { n: data.restrictions_decided })} />
           <Stat label={t('Legitimate creators affected', '受影响的正常创作者')} value={data.legitimate_affected} sub={t('{n} of them restricted', '其中 {n} 位曾被限制', { n: data.legitimate_restricted })} />
@@ -67,11 +67,10 @@ function RiskMetrics() {
       <section className="ap-sec">
         <header><h2>{t('Platform guard', '平台防线')}</h2>{g && <Badge tone={g.level === 'alert' ? 'bad' : g.level === 'warn' ? 'warn' : 'good'}>{g.level}</Badge>}</header>
         {!g ? <div className="ap-panel"><p className="hc-mute">{t('Computed by the daily job.', '由每日任务计算。')}</p></div> : (
-          <div className="ap-stats cols-4">
+          <div className="ap-stats cols-3">
             <Stat label={t('Fraud reports and disputes, 30 days', '欺诈报告与争议（30 天）')} value={`${g.last30.ratio}%`} sub={t('{a} of {b} card payments', '{b} 笔卡付款中 {a} 笔', { a: g.last30.reported, b: g.last30.payments })} />
             <Stat label={t('This month', '本月')} value={`${g.month.ratio}%`} sub={t('{a} of {b} card payments', '{b} 笔卡付款中 {a} 笔', { a: g.month.reported, b: g.month.payments })} />
             <Stat label={t('Failed card payments, 30 days', '卡付款失败（30 天）')} value={`${g.last30.failedShare}%`} sub={t('{n} failed', '失败 {n} 笔', { n: g.last30.failed })} />
-            <Stat label={t('Unrecovered balances', '无法追回的余额')} value={usd(data.unrecovered.pence)} sub={t('{n} creators, over 90 days', '{n} 位创作者，超过 90 天', { n: data.unrecovered.creators })} />
           </div>
         )}
       </section>
@@ -98,7 +97,7 @@ function RiskQueue({ onOpen }: { onOpen: (id: string) => void }) {
     <section className="ap-sec">
       <header>
         <h2>{t('Creator risk cases', '创作者风控案件')}</h2>
-        <Help label={t('About the risk model', '关于风控模型')} text={t('The model looks for patterns that honest creators do not show and holds only the sales a strong signal names. A creator\'s other earnings keep flowing. Open a case to see the evidence and decide.', '风控模型只寻找正常创作者不会出现的模式，并且只暂扣强信号指向的那几笔销售，创作者的其他收益照常结算。打开案件查看证据并做出决定。')} />
+        <Help label={t('About the risk model', '关于风控模型')} text={t('The model looks for patterns that honest creators do not show and flags the sales a strong signal names. Nothing is held: the money is on the creator\'s own account. At Restricted, their new sales stop until someone has looked. Open a case to see the evidence and decide.', '风控模型只寻找正常创作者不会出现的模式，并标记强信号指向的销售。这里不会暂扣任何款项，钱在创作者自己的收款商户账户里。到“已限制”级别时，其新的销售会暂停，直到有人审核。打开案件查看证据并做出决定。')} />
         <span className="hc-spacer" />
         {data?.overdue > 0 && <Badge tone="bad">{t('{n} overdue', '{n} 个已逾期', { n: data.overdue })}</Badge>}
         <label className="hc-row hc-small">
@@ -107,17 +106,17 @@ function RiskQueue({ onOpen }: { onOpen: (id: string) => void }) {
         </label>
       </header>
       {error && !data ? <Fail error={error} retry={reload} />
-        : loading && !data ? <Skeleton><SkTable rows={4} head={[t('Creator', '创作者'), t('Level', '级别'), t('Signals', '信号'), t('Held', '暂扣'), t('Review by', '审核期限')]} num={[3]} /></Skeleton>
+        : loading && !data ? <Skeleton><SkTable rows={4} head={[t('Creator', '创作者'), t('Level', '级别'), t('Signals', '信号'), t('To review', '待审核'), t('Review by', '审核期限')]} num={[3]} /></Skeleton>
         : !cases.length ? <div className="ap-panel"><p className="hc-mute">{t('No open risk cases.', '没有待处理的风控案件。')}</p></div>
         : (
           <Table>
-            <thead><tr><th>{t('Creator', '创作者')}</th><th>{t('Level', '级别')}</th><th>{t('Signals', '信号')}</th><th className="n">{t('Held', '暂扣')}</th><th>{t('Review by', '审核期限')}</th><th /></tr></thead>
+            <thead><tr><th>{t('Creator', '创作者')}</th><th>{t('Level', '级别')}</th><th>{t('Signals', '信号')}</th><th className="n">{t('To review', '待审核')}</th><th>{t('Review by', '审核期限')}</th><th /></tr></thead>
             <tbody>{cases.map((c: any) => (
               <tr key={c.creator_id}>
                 <td>{c.name || '—'}<div className="hc-small hc-mute">{c.email}</div></td>
                 <td><div className="hc-row wrap" style={{ gap: 6 }}><Level n={c.level} />{c.shadow_level > c.level && <Badge>{t('Shadow L{n}', '影子 L{n}', { n: c.shadow_level })}</Badge>}{c.redlines > 0 && <Badge tone="bad">{t('Red line', '红线')}</Badge>}{c.appeals > 0 && <Badge tone="info">{t('Appeal', '申诉')}</Badge>}</div></td>
                 <td className="hc-small mono">{short(c.codes).replace(/,/g, ', ')}</td>
-                <td className="n">{usd(Number(c.held_cents) || 0)}</td>
+                <td className="n">{num(Number(c.flagged) || 0)}</td>
                 <td className="hc-small">{c.review_due_at ? <span style={{ color: c.review_due_at < Date.now() ? 'var(--bad)' : undefined, fontWeight: c.review_due_at < Date.now() ? 600 : undefined }}>{dateTime(c.review_due_at)}</span> : '—'}</td>
                 <td className="n"><Button size="sm" onClick={() => onOpen(c.creator_id)}>{t('Open', '打开')}</Button></td>
               </tr>
@@ -207,7 +206,7 @@ function RiskCase({ id, back }: { id: string; back: () => void }) {
         <header>
           <h2>{t('Sales named by signals', '信号涉及的销售')}</h2>
           <span className="hc-spacer" />
-          <Button size="sm" disabled={noNote || !chosen.length || busy === 'rel'} onClick={() => run('rel', { action: 'release', sales: chosen }, t('Holds released.', '已解除暂扣。'))}>{t('Release selected', '解除所选暂扣')}</Button>
+          <Button size="sm" disabled={noNote || !chosen.length || busy === 'dis'} onClick={() => run('dis', { action: 'dismiss', sales: chosen }, t('Marked as nothing wrong.', '已标记为没有问题。'))}>{t('Nothing wrong with the selected', '所选销售没有问题')}</Button>
           <Button size="sm" variant="danger" disabled={noNote || !chosen.length || busy === 'ref'} onClick={() => run('ref', { action: 'refund_fraud', sales: chosen }, t('Refunded as fraud.', '已按欺诈退款。'))}>{t('Refund selected as fraud', '将所选按欺诈退款')}</Button>
         </header>
         {!sales.length ? <div className="ap-panel"><p className="hc-mute">{t('No sales named.', '没有涉及的销售。')}</p></div> : (
@@ -218,13 +217,13 @@ function RiskCase({ id, back }: { id: string; back: () => void }) {
                 <td><input type="checkbox" aria-label={t('Select', '选择')} checked={!!picked[x.id]} onChange={(e) => setPicked((p) => { const n = { ...p }; if (e.target.checked) n[x.id] = x.item; else delete n[x.id]; return n; })} /></td>
                 <td className="hc-small">{dateTime(x.created_at)}</td>
                 <td className="hc-small mono">{short(x.payer)}{x.buyer_account_age_h != null && <div className="hc-mute">{t('account {h} h old', '账户注册 {h} 小时', { h: x.buyer_account_age_h })}</div>}</td>
-                <td className="n">{usd(Number(x.price_cents) || 0)}</td>
+                <td className="n">{money(Number(x.price_cents) || 0, x.currency)}</td>
                 <td className="hc-small mono">{short(x.card)}</td>
                 <td className="hc-small mono">{short(x.net)}</td>
                 <td className="hc-small">{short(x.radar_level)}</td>
                 <td className="hc-small">{short(x.three_ds)}</td>
                 <td className="hc-small">{flags(x.risk_flags)}{x.efw_ref ? ' · EFW' : ''}{x.dispute_reason ? ` · ${x.dispute_reason}` : ''}</td>
-                <td className="hc-small">{x.status}{x.risk_hold && !String(x.risk_hold).startsWith('resolved:') && <div><Badge tone="warn">{t('Held', '暂扣')}</Badge></div>}{x.fraud_refund ? <div><Badge tone="bad">{t('Fraud refund', '欺诈退款')}</Badge></div> : null}</td>
+                <td className="hc-small">{x.status}{x.to_review ? <div><Badge tone="warn">{t('To review', '待审核')}</Badge></div> : null}{x.fraud_refund ? <div><Badge tone="bad">{t('Fraud refund', '欺诈退款')}</Badge></div> : null}</td>
               </tr>
             ))}</tbody>
           </Table>
@@ -279,20 +278,17 @@ function Decisions({ data, busy, noNote, run }: { data: any; busy: string; noNot
       <header>
         <h2>{t('Decisions', '处理决定')}</h2>
         <span className="hc-spacer" />
-        {k.finding_level >= 3 && <Badge tone="bad">{t('Paused by a confirmed finding', '已确认的违规使提现保持暂停')}</Badge>}
+        {k.finding_level >= 3 && <Badge tone="bad">{t('Sales stopped by a confirmed finding', '已确认的违规使销售保持暂停')}</Badge>}
         {k.manual_level >= 3
-          ? <Button size="sm" disabled={noNote || busy === 'resume'} onClick={() => run('resume', { action: 'resume' }, t('Withdrawals resumed.', '已恢复提现。'))}>{t('Resume withdrawals', '恢复提现')}</Button>
-          : <Button size="sm" variant="danger" disabled={noNote || busy === 'pause'} onClick={() => run('pause', { action: 'pause' }, t('Withdrawals paused.', '已暂停提现。'))}>{t('Pause withdrawals', '暂停提现')}</Button>}
+          ? <Button size="sm" disabled={noNote || busy === 'resume'} onClick={() => run('resume', { action: 'resume' }, t('Your pause is off.', '已解除你的暂停。'))}>{t('Resume new sales', '恢复新销售')}</Button>
+          : <Button size="sm" variant="danger" disabled={noNote || busy === 'pause'} onClick={() => run('pause', { action: 'pause' }, t('New sales paused.', '已暂停新销售。'))}>{t('Pause new sales', '暂停新销售')}</Button>}
       </header>
       {open.map((a) => (
         <div key={a.id} className="surface ap-panel hc-col" style={{ gap: 8 }}>
-          <div className="hc-row wrap" style={{ gap: 8 }}><Badge tone="info">{a.finding_ref ? t('Appeal of a confirmed finding', '对已确认认定的申诉') : t('Request for a review', '复核申请')}</Badge><span className="hc-small hc-mute">{dateTime(a.created_at)}</span>{a.finding_ref && <span className="hc-small hc-mute mono">{a.finding_ref}</span>}</div>
+          <div className="hc-row wrap" style={{ gap: 8 }}><Badge tone="info">{t('Request for a review', '复核申请')}</Badge><span className="hc-small hc-mute">{dateTime(a.created_at)}</span></div>
           <p style={{ whiteSpace: 'pre-wrap' }}>{a.statement}</p>
-          {a.finding_ref && <p className="hc-small hc-mute">{t('Overturned: the finding is withdrawn, no penalty is taken and its held part is paid. Upheld: the penalty is booked now.', '推翻：撤销该认定，不扣罚金，暂扣部分全额支付。维持：立即记入罚金。')}</p>}
           <div className="hc-row wrap" style={{ gap: 8 }}>
-            {a.finding_ref
-              ? <Button size="sm" disabled={noNote || busy === 'ao' + a.id} onClick={() => run('ao' + a.id, { action: 'answer_appeal', appeal: a.id, outcome: 'overturned' }, t('Finding withdrawn. No penalty is taken.', '已撤销认定，不扣罚金。'))}>{t('Overturn (withdraw the finding)', '推翻（撤销认定）')}</Button>
-              : <Button size="sm" disabled={noNote || busy === 'ao' + a.id} onClick={() => run('ao' + a.id, { action: 'answer_appeal', appeal: a.id, outcome: 'overturned' }, t('Decision overturned. Signals cleared.', '已推翻原决定，信号已排除。'))}>{t('Overturn (clear the case)', '推翻（排除整个案件）')}</Button>}
+            <Button size="sm" disabled={noNote || busy === 'ao' + a.id} onClick={() => run('ao' + a.id, { action: 'answer_appeal', appeal: a.id, outcome: 'overturned' }, t('Decision overturned. Signals cleared.', '已推翻原决定，信号已排除。'))}>{t('Overturn (clear the case)', '推翻（排除整个案件）')}</Button>
             <Button size="sm" variant="ghost" disabled={noNote || busy === 'au' + a.id} onClick={() => run('au' + a.id, { action: 'answer_appeal', appeal: a.id, outcome: 'upheld' }, t('Decision upheld.', '已维持原决定。'))}>{t('Uphold', '维持')}</Button>
           </div>
         </div>
@@ -300,18 +296,16 @@ function Decisions({ data, busy, noNote, run }: { data: any; busy: string; noNot
       {findings.length > 0 && (
         <div className="surface ap-panel hc-col" style={{ gap: 10 }}>
           <b>{t('Confirmed findings', '已确认的认定')}</b>
-          <p className="hc-small hc-mute">{t('Withdraw a finding that was wrong: no penalty is taken for it, its held part is paid, a booked one is given back, and it no longer counts against the creator. The takedown it caused is undone too: refunds stop, its Game Jam prizes come back, and the creator can put the game back online. Buyers already refunded stay refunded.', '撤销错误的认定：不因其扣罚金，暂扣部分全额支付，已扣的罚金退回，且不再对创作者产生不利影响。由它引起的下架也一并撤销：停止退款，恢复 Game Jam 奖项，创作者可以重新上线游戏。已退款的买家不受影响。')}</p>
+          <p className="hc-small hc-mute">{t('Withdraw a finding that was wrong: it no longer counts against the creator. The takedown it caused is undone too: refunds stop, its Game Jam prizes come back, and the creator can put the game back online. Buyers already refunded stay refunded.', '撤销错误的认定：它不再对创作者产生不利影响。由它引起的下架也一并撤销：停止退款，恢复 Game Jam 奖项，创作者可以重新上线游戏。已退款的买家不受影响。')}</p>
           <Table dense>
-            <thead><tr><th>{t('When', '时间')}</th><th>{t('Finding', '认定类型')}</th><th>{t('Game', '游戏')}</th><th className="n">{t('Penalty rate', '罚金比例')}</th><th className="n">{t('Held', '暂扣')}</th><th className="n">{t('Booked', '已扣')}</th><th /></tr></thead>
+            <thead><tr><th>{t('When', '时间')}</th><th>{t('Finding', '认定类型')}</th><th>{t('Game', '游戏')}</th><th>{t('Note', '备注')}</th><th /></tr></thead>
             <tbody>{findings.map((f) => (
               <tr key={f.id}>
                 <td className="hc-small">{dateTime(f.at)}</td>
                 <td className="hc-small">{FINDINGS().find(([v]) => v === f.finding)?.[1] || f.finding}{f.withdrawn_at && <div><Badge tone="good">{t('Withdrawn', '已撤销')}</Badge></div>}</td>
                 <td className="hc-small">{f.game_title || '—'}</td>
-                <td className="n">{f.penalty_pct}%</td>
-                <td className="n">{usd(Number(f.penalty_held) || 0)}{f.penalty_until && <div className="hc-small hc-mute">{t('until {date}', '至 {date}', { date: dateTime(f.penalty_until) })}</div>}</td>
-                <td className="n">{usd(Number(f.penalty_booked) || 0)}</td>
-                <td className="n">{!f.withdrawn_at && <Button size="sm" variant="ghost" disabled={noNote || busy === 'wf' + f.id} onClick={() => run('wf' + f.id, { action: 'withdraw_finding', finding: f.id }, t('Finding withdrawn. No penalty is taken.', '已撤销认定，不扣罚金。'))}>{t('Withdraw (it was wrong)', '撤销（认定有误）')}</Button>}</td>
+                <td className="hc-small hc-mute" style={{ overflowWrap: 'anywhere' }}>{f.note || '—'}</td>
+                <td className="n">{!f.withdrawn_at && <Button size="sm" variant="ghost" disabled={noNote || busy === 'wf' + f.id} onClick={() => run('wf' + f.id, { action: 'withdraw_finding', finding: f.id }, t('Finding withdrawn.', '已撤销认定。'))}>{t('Withdraw (it was wrong)', '撤销（认定有误）')}</Button>}</td>
               </tr>
             ))}</tbody>
           </Table>
@@ -319,7 +313,7 @@ function Decisions({ data, busy, noNote, run }: { data: any; busy: string; noNot
       )}
       <div className="surface ap-panel hc-col" style={{ gap: 10 }}>
         <b>{t('Confirm a finding', '确认违规认定')}</b>
-        <p className="hc-small hc-mute">{t('Choose what was found. The consequence is fixed by the risk model design (section 8.6): removal, holds, pause, suspension or ban follow from the finding.', '选择认定的违规类型。处理后果由风控模型设计（第 8.6 节）固定：下架、暂扣、暂停、停用或永久封禁都由认定类型决定。')}</p>
+        <p className="hc-small hc-mute">{t('Choose what was found. The consequence is fixed by the risk model design (section 8.6): removal, refunds, stopped sales, suspension or ban follow from the finding.', '选择认定的违规类型。处理后果由风控模型设计（第 8.6 节）固定：下架、退款、暂停销售、停用或永久封禁都由认定类型决定。')}</p>
         <div className="hc-row wrap" style={{ gap: 8 }}>
           <Select value={finding} onChange={(e) => setFinding(e.target.value)} aria-label={t('Finding', '认定类型')}>{FINDINGS().map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
           {needsGame && <Select value={game} onChange={(e) => setGame(e.target.value)} aria-label={t('Game', '游戏')}><option value="">{t('Choose the game', '选择游戏')}</option>{games.map((g) => <option key={g.id} value={g.id}>{g.title} ({g.status})</option>)}</Select>}

@@ -46,14 +46,14 @@ export async function riskCase(env: Env, creatorId: string) {
   if (!user) throw new AppError(404, 'No such creator.', 'not_found');
   // the sales still to be looked at are shown too, also when no signal names them
   const toReview = (await env.DB.prepare(`SELECT id FROM purchases WHERE owner_id = ?1 AND ${TO_REVIEW} UNION ALL SELECT id FROM skill_purchases WHERE owner_id = ?1 AND ${TO_REVIEW} LIMIT 500`).bind(creatorId).all<{ id: string }>()).results.map((r) => r.id);
-  const ids = [...new Set([...toReview, ...links.results.map((l) => l.sale_id)])].slice(0, 500), sales: Record<string, unknown>[] = [];
+  const ids = [...new Set([...toReview, ...links.results.map((l) => l.sale_id)])].slice(0, 500), waiting = new Set(toReview), sales: Record<string, unknown>[] = [];
   for (let i = 0; i < ids.length; i += 50) {
     const part = ids.slice(i, i + 50), q = part.map(() => '?').join(',');
-    const cols = (item: string) => `'${item}' AS item, x.id, x.project_id, x.user_id, COALESCE(o.user_id, ${item === 'game' ? 'x.gifted_by, ' : ''}x.user_id) AS payer, x.price_cents, x.net_cents, x.status, x.created_at, substr(x.card_fp, -6) AS card, substr(o.buyer_ip_hash, -6) AS net,
+    const cols = (item: string) => `'${item}' AS item, x.id, x.project_id, x.user_id, COALESCE(o.user_id, ${item === 'game' ? 'x.gifted_by, ' : ''}x.user_id) AS payer, x.price_cents, x.net_cents, x.currency, x.status, x.created_at, substr(x.card_fp, -6) AS card, substr(o.buyer_ip_hash, -6) AS net,
       x.radar_level, x.three_ds, x.risk_flags, x.efw_ref, x.dispute_reason, x.fraud_refund, x.buyer_account_age_h, x.payment_intent, x.stripe_account, COALESCE(o.platform_subsidy_cents, 0) AS subsidy`;
     const r = await env.DB.prepare(`SELECT ${cols('game')} FROM purchases x LEFT JOIN orders o ON o.id = x.order_id WHERE x.id IN (${q})
         UNION ALL SELECT ${cols('skill')} FROM skill_purchases x LEFT JOIN orders o ON o.id = x.order_id WHERE x.id IN (${q})`).bind(...part, ...part).all<Record<string, unknown>>();
-    sales.push(...r.results);
+    sales.push(...r.results.map((x) => ({ ...x, to_review: waiting.has(String(x.id)) })));
   }
   const bySignal: Record<string, string[]> = {};
   for (const l of links.results) (bySignal[l.signal_id] ||= []).push(l.sale_id);

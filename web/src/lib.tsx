@@ -49,6 +49,13 @@ export const t = (en: string, zh: string, vars?: Record<string, string | number>
 export const tr = (en: string, vars?: Record<string, string | number>) => fill(lang === 'en' ? en : dict[en] ?? en, vars);
 /** The current language's BCP 47 tag, for Intl formatters. */
 export const locale = () => langTag(lang);
+/** Country codes as names in the reader's language, sorted (codes where the browser cannot name them). */
+export function countryOptions(codes: readonly string[]): [string, string][] {
+  let dn: Intl.DisplayNames | null = null;
+  try { dn = new Intl.DisplayNames([locale()], { type: 'region' }); } catch { /* older browser: codes only */ }
+  return codes.map((c): [string, string] => [c, dn?.of(c) || c]).sort((a, b) => a[1].localeCompare(b[1], locale()));
+}
+export const countryName = (c?: string | null) => (c ? countryOptions([c])[0][1] : '—');
 export const getLang = () => lang;
 /** A creator's note in the reader's language when they gave one (notes_i18n), else as written. 繁體中文 falls back to 简体. */
 export const localNote = (notes: string, i18n?: Partial<Record<string, string>>) => i18n?.[lang] || (lang === 'zh-TW' ? i18n?.zh : undefined) || notes;

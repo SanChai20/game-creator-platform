@@ -54,8 +54,7 @@ export function useAttention(): Attention | null {
 
 const QUEUE_LABEL = (): Record<string, string> => ({
   cases: t('Disputes and purchase help', '纠纷与购买求助'), refunds: t('Refunds to decide', '待审批退款'), failed_refunds: t('Failed refunds', '失败的退款'),
-  payouts: t('Withdrawals with an unknown outcome', '结果未知的提现'), settlement: t('Sales held for a settlement problem', '结算异常被暂扣的销售'),
-  identity: t('Identity checks to review', '待复核的身份验证'), sanctions: t('Sanctions matches to review', '待复核的制裁名单匹配'),
+  prizes: t('Prizes to pay', '待付奖金'),
   risk: t('Risk cases and appeals', '风控案件与申诉'), support: t('Support requests', '客服请求'), copyright: t('Copyright notices', '版权通知'),
   reviews: t('Versions to review before release', '发布前待审核的版本'), shelf: t('Requests to join the main store', '申请进入主商店'),
   storage: t('Storage requests', '存储空间申请'), game_reports: t('Reported games', '被举报的游戏'), players: t('Reported players', '被举报的玩家'),

@@ -1,30 +1,28 @@
-// Prizes to pay (Admin, Money): Game Jam cash prizes an admin sends from the business account, outside the site, and
-// records here (src/prize-payments.ts). Nothing on this page moves money.
+// Prizes to pay (Admin, Money): Game Jam cash prizes the company pays itself. For each winner an admin asks by email for
+// what the payment takes, records what was checked (src/prize-payee.ts), sends the money outside the site and records the
+// transaction here (src/prize-payments.ts). Nothing on this page moves money.
 import { useState } from 'react';
-import { api, date, dateTime, Fail, money, t, useAct, useData } from '../lib';
+import { api, countryName, countryOptions, date, dateTime, Fail, money, t, useAct, useData } from '../lib';
+import { ISO_COUNTRIES } from '../../../src/contracts/commerce';
 import { Badge, Button, Field, Help, Input, KeyValue, Modal, Notice, Segmented, Select, Switch, Table, Textarea } from '../ui/components';
 import { Skeleton, SkTable } from '../ui/skeleton';
 
 type Tone = 'good' | 'warn' | 'bad' | 'info' | undefined;
 type Row = Record<string, any>;
 
-const METHODS = (): [string, string][] => [['wise', 'Wise'], ['paypal', 'PayPal'], ['bank', t('Bank transfer', '银行转账')], ['other', t('Another way', '其他方式')]];
-/** What a claimed prize waits for, in the admin's words (src/prize-payee.ts). */
+const METHODS = (): [string, string][] => [['bank', t('Bank transfer', '银行转账')], ['wise', 'Wise'], ['paypal', 'PayPal'], ['other', t('Another way', '其他方式')]];
+/** What a claimed prize waits for, in the admin's words (src/prize-payee.ts, src/jam-prizes.ts). */
 const waitText = (r: string) => ({
-  payout_profile_required: t('Winner: payout details', '获奖者：填写打款资料'), agreement_required: t('Winner: accept the agreement', '获奖者：接受协议'),
-  identity_check: t('Winner: identity check', '获奖者：身份核验'), tax_form_expired: t('Winner: new tax form', '获奖者：更新税表'),
-  payout_account_required: t('Winner: payout account', '获奖者：绑定收款账户'), recipient_invalid: t('Winner: payout account refused', '获奖者：收款账户未通过'),
-  payout_country_closed: t('Winner: country not open', '获奖者：所在地区未开放'), payout_account_hold: t('New payout account on hold', '新收款账户等待期中'),
-  recipient_review: t('Check the payout account', '待你复核收款账户'), payout_review_pending: t('Check identity and tax form', '待你审核身份与税表'),
-  tin_match_pending: t('Taxpayer number being matched', '税号匹配中'), sanctions_review: t('Check the sanctions match', '待你复核制裁名单匹配'),
+  payee_details_required: t('Ask the winner for their details', '向获奖者索取付款资料'), prize_country_closed: t('Cash cannot be sent to this winner', '无法向该获奖者支付现金'),
   tax_basis_unset: t('Set the tax on prizes in Settings', '先在设置里选定奖金预扣税方式'), cash_prizes_disabled: t('Cash prizes are switched off', '现金奖金未开启'),
-  risk_review: t('Under a risk review', '风控审核中'),
+  results_not_frozen: t('Results are not final yet', '结果尚未定稿'), account_suspended: t('The winner’s account is suspended', '获奖者账户已停用'),
+  account_restricted: t('The winner is on the ban list', '获奖者在封禁名单中'), risk_review: t('Under a risk review', '风控审核中'),
 } as Record<string, string>)[r] || r;
 
 function stateOf(r: Row): [string, Tone, string] {
   if (r.pay_status === 'paying') return [t('Being paid', '付款中'), 'info', `${r.started_by_name || ''} · ${dateTime(r.started_at)}`];
   if (r.status === 'fulfilled') return [t('Paid', '已付款'), 'good', `${date(r.paid_at)} · ${r.external_ref || ''}`];
-  if (r.status === 'checking') return r.pay_ready_at ? [t('Ready to pay', '可以付款'), 'warn', ''] : [t('Checking', '核对中'), undefined, waitText(r.check_reason || 'payout_review_pending')];
+  if (r.status === 'checking') return r.pay_ready_at ? [t('Ready to pay', '可以付款'), 'warn', ''] : [t('Checking', '核对中'), undefined, waitText(r.check_reason || 'payee_details_required')];
   if (r.status === 'awaiting_claim') return [t('Waiting for the claim', '等待领取'), undefined, t('until {date}', '截止 {date}', { date: date(r.claim_due_at) })];
   if (r.status === 'expired') return [t('Lapsed', '已过期'), 'bad', r.passed_to ? t('Passed on', '已顺延') : ''];
   if (r.status === 'revoked') return [t('Revoked', '已撤销'), 'bad', r.passed_to ? t('Passed on', '已顺延') : r.revoked_reason || ''];
@@ -42,7 +40,7 @@ export function AdminPrizes() {
     <section className="ap-sec">
       <header>
         <h2>{t('Game Jam cash prizes', 'Game Jam 现金奖金')}</h2>
-        <Help label={t('About paying prizes', '关于奖金付款')} text={t('Send each prize yourself from the business account, then record the transaction id here. A prize never enters a creator’s balance. Pay it from the company’s own money, not from what creators are owed.', '每笔奖金由你从企业账户手动汇出，再在这里登记交易编号。奖金不会进入创作者余额。请用公司自有资金支付，不要动用应付给创作者的款项。')} />
+        <Help label={t('About paying prizes', '关于奖金付款')} text={t('A prize is paid by the company, not through the winner’s selling account. Write to the winner for their legal name, country, bank details and signed tax form, record here what you checked, send the money from the business account, then record the transaction id. Keep the bank details and the form outside this site.', '奖金由公司支付，不经过获奖者的收款商户账户。请先写邮件向获奖者索取法定姓名、国家、银行信息和已签名的税表，在这里记录核对结果，再从企业账户汇款并登记交易编号。银行信息和税表请保存在站外。')} />
         <span className="hc-spacer" />
         <Segmented value={all} onChange={setAll} options={[['open', t('To do', '待办')], ['all', t('All', '全部')]]} label={t('Show', '显示')} />
       </header>
@@ -79,39 +77,45 @@ function PrizeDialog({ r, onClose, reload }: { r: Row; onClose: () => void; relo
   const { busy, act } = useAct();
   const cash = (n: number) => money(n, r.currency);
   const paying = r.pay_status === 'paying', paid = r.pay_status === 'paid';
-  const [method, setMethod] = useState('wise'), [note, setNote] = useState(''), [days, setDays] = useState('7'), [reason, setReason] = useState('');
-  const [f, setF] = useState({ external_ref: '', paid_on: new Date().toISOString().slice(0, 10), sent_currency: r.recipient_currency || r.currency, sent_amount: '', fee: '', funded_from: 'payout_balance', usd_rate: '' });
+  const [method, setMethod] = useState('bank'), [note, setNote] = useState(''), [days, setDays] = useState('7'), [reason, setReason] = useState('');
+  const [f, setF] = useState({ external_ref: '', paid_on: new Date().toISOString().slice(0, 10), sent_currency: r.currency, sent_amount: '', fee: '', usd_rate: '' });
   const [none, setNone] = useState(false), [back, setBack] = useState('');
   const put = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
   const post = (key: string, path: string, body: unknown, done: string, close = true) => act(key, async () => { await api(`/admin/${path}`, { body }); await reload(); if (close) onClose(); }, done);
   const next = useData<{ entries: Row[] }>((r.status === 'expired' || r.status === 'revoked') && !r.passed_to && !paid && !paying ? `/admin/prizes/${encodeURIComponent(r.id)}/runners-up` : null);
   const canClaim = !paying && !paid && ['awaiting_claim', 'checking', 'expired'].includes(r.status) && !r.passed_to;
   const start = () => act('pay', async () => { await api(`/admin/prizes/${encodeURIComponent(r.id)}/pay`, { body: { method, note } }); await reload(); }, t('Send the money now, then record it here.', '请现在去汇款，然后回到这里登记。'));
-  const canPay = r.status === 'checking' && !paying && !paid;
+  const canPay = r.status === 'checking' && !paying && !paid, recorded = r.checked_at != null;
+  const [edit, setEdit] = useState(false);
   const late = canClaim && r.claim_due_at <= Date.now() && r.status !== 'expired' && !r.pay_ready_at;
   return (
     <Modal wide onClose={onClose} title={`${r.jam_title} · ${money(r.amount_cents, r.currency)}`} footer={<>
       <Button variant="ghost" onClick={onClose}>{t('Close', '关闭')}</Button>
-      {canPay && <Button variant="primary" disabled={busy === 'pay'} onClick={() => void start()}>{t('Start payment', '开始付款')}</Button>}
+      {canPay && r.pay_ready_at && <Button variant="primary" disabled={busy === 'pay'} onClick={() => void start()}>{t('Start payment', '开始付款')}</Button>}
       {paying && <Button variant="primary" disabled={busy === 'paid' || !f.external_ref.trim()} onClick={() => void post('paid', `prize-payments/${r.pay_id}/paid`, f, t('Payment recorded. The winner has been told.', '已登记付款，并已通知获奖者。'))}>{t('Mark as paid', '标记已付款')}</Button>}
     </>}>
       <div className="hc-col" style={{ gap: 14 }}>
         <KeyValue items={[
-          [t('Winner', '获奖者'), `${(paying || paid ? r.payee_name : r.legal_name) || r.user_name || '—'}${r.country ? ` (${r.country})` : ''}`],
-          [t('Payout account', '收款账户'), r.recipient_summary ? `${r.recipient_summary} · ${r.recipient_holder || ''}` : '—'],
-          [t('Tax form', '税表'), r.tax_form || '—'],
+          [t('Winner', '获奖者'), `${(paying || paid ? r.payee_name : r.legal_name) || r.user_name || '—'}${r.country ? ` (${countryName(r.country)})` : ''}`],
+          [t('Email', '邮箱'), r.user_email || '—'],
+          [t('Tax form', '税表'), r.tax_form ? [r.tax_form, r.tax_form_signed_at && t('signed {date}', '签署于 {date}', { date: date(r.tax_form_signed_at) }), r.tax_form_ref].filter(Boolean).join(' · ') : '—'],
           [t('Prize', '奖金'), cash(r.amount_cents)],
           [t('Kept back for tax', '预扣税款'), paying || paid ? cash(r.withheld_amount) : r.due_withheld_amount == null ? t('Not decided', '未确定') : cash(r.due_withheld_amount)],
           [t('Send to the winner', '汇给获奖者'), <b key="n">{paying || paid ? cash(r.net_amount) : r.due_net_amount == null ? '—' : cash(r.due_net_amount)}</b>],
           (paying || paid) && [t('Text on the transfer', '转账附言'), <span key="t" className="hc-code">{r.reference}</span>],
           paid && [t('Sent', '发送金额'), `${r.sent_text} · ${date(r.paid_at)} · ${r.external_ref}`],
+          !!r.payee_note && [t('Note on the winner', '获奖者备注'), r.payee_note],
           !!r.note && [t('Note', '备注'), r.note],
         ]} />
         {canPay && <>
-          {!r.pay_ready_at && <Notice tone="warn">{waitText(r.check_reason || 'payout_review_pending')}</Notice>}
-          {r.recipient_currency === 'CNY' && <Notice tone="warn">{t('This winner is paid in yuan. The payment service lists only salary and services as reasons there, and a prize is neither. Get its written confirmation, or agree another account or method with the winner, and write it in the note.', '这位获奖者收人民币。付款服务商在当地只提供工资和服务两种用途，而奖金两者都不是。请先取得服务商书面确认，或与获奖者商定其他账户或方式，并写进备注。')}</Notice>}
-          <Field label={t('How you will send it', '汇款方式')}><Select value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS().map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
-          <Field label={t('Note', '备注')}><Textarea rows={2} value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} /></Field>
+          {!r.pay_ready_at && <Notice tone="warn">{waitText(r.check_reason || 'payee_details_required')}</Notice>}
+          {!recorded || edit || r.check_reason === 'payee_details_required'
+            ? <PayeeForm r={r} onDone={async () => { await reload(); setEdit(false); }} />
+            : <div><Button size="sm" onClick={() => setEdit(true)}>{t('Change what was recorded', '修改已记录的资料')}</Button></div>}
+          {!!r.pay_ready_at && !edit && <>
+            <Field label={t('How you will send it', '汇款方式')}><Select value={method} onChange={(e) => setMethod(e.target.value)}>{METHODS().map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
+            <Field label={t('Note', '备注')}><Textarea rows={2} value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} /></Field>
+          </>}
         </>}
         {paying && <>
           <Notice tone="info">{t('Send the money from the business account with this text and this amount, then fill in what the payment service shows. Until then nobody else can start this payment.', '请用以上附言和金额从企业账户汇款，再填写付款服务商显示的信息。在此之前，其他管理员无法重复发起这笔付款。')}</Notice>
@@ -121,7 +125,6 @@ function PrizeDialog({ r, onClose, reload }: { r: Row; onClose: () => void; relo
             <Field label={t('Currency the winner receives', '获奖者到账币种')}><Input mono value={f.sent_currency} maxLength={3} onChange={put('sent_currency')} /></Field>
             <Field label={t('Amount the winner receives', '获奖者到账金额')} hint={f.sent_currency.toUpperCase() === r.currency ? t('Empty: {amount}', '留空则为 {amount}', { amount: cash(r.net_amount) }) : undefined}><Input mono inputMode="decimal" value={f.sent_amount} onChange={put('sent_amount')} /></Field>
             <Field label={t('Fee ({currency})', '手续费（{currency}）', { currency: r.currency })}><Input mono inputMode="decimal" value={f.fee} onChange={put('fee')} placeholder="0.00" /></Field>
-            <Field label={t('Paid from', '付款账户')}><Select value={f.funded_from} onChange={put('funded_from')}><option value="payout_balance">{t('The balance creators are paid from', '用于支付创作者提现的余额')}</option><option value="other_account">{t('Another company account', '公司其他账户')}</option></Select></Field>
             {r.currency !== 'USD' && <Field label={t('US dollars for 1 {currency} that day', '当日 1 {currency} 兑多少美元', { currency: r.currency })} hint={t('For the yearly tax return.', '用于年度税务申报。')}><Input mono inputMode="decimal" value={f.usd_rate} onChange={put('usd_rate')} placeholder="1.27" /></Field>}
           </div>
           <div className="surface-sub hc-col" style={{ gap: 8, padding: 12 }}>
@@ -161,5 +164,41 @@ function PrizeDialog({ r, onClose, reload }: { r: Row; onClose: () => void; relo
         ) : <p className="hc-small hc-mute">{t('No other ranked entry can take this prize.', '没有其他符合条件的排名作品可以顺延。')}</p>)}
       </div>
     </Modal>
+  );
+}
+
+/** What an admin checked with a winner (src/prize-payee.ts). No tax number, bank detail or document is typed here. */
+function PayeeForm({ r, onDone }: { r: Row; onDone: () => Promise<unknown> }) {
+  const { busy, act } = useAct();
+  const day = (ms: unknown) => (ms ? new Date(Number(ms)).toISOString().slice(0, 10) : '');
+  const [f, setF] = useState({
+    payable: r.payable == null ? true : !!r.payable, country: String(r.country || ''), legal_name: String(r.legal_name || ''), tax_form_ref: String(r.tax_form_ref || ''), tax_form_signed_on: day(r.tax_form_signed_at),
+    treaty_percent: r.treaty_percent == null ? '' : String(r.treaty_percent), backup_withholding: !!r.backup_withholding, screened: false, note: String(r.payee_note || ''),
+  });
+  const put = (k: 'country' | 'legal_name' | 'tax_form_ref' | 'tax_form_signed_on' | 'treaty_percent' | 'note') => (e: { target: { value: string } }) => setF((x) => ({ ...x, [k]: e.target.value }));
+  const form = f.country === 'US' ? 'W-9' : 'W-8BEN';
+  const ready = !!f.country && (!f.payable ? !!f.note.trim() : !!f.legal_name.trim() && !!f.tax_form_ref.trim() && !!f.tax_form_signed_on && f.screened);
+  const save = () => act('payee', async () => {
+    await api(`/admin/prizes/${encodeURIComponent(r.id)}/payee`, { body: f.payable ? { ...f, tax_form: form } : { payable: false, country: f.country, note: f.note } });
+    await onDone();
+  }, t('Recorded.', '已记录。'));
+  return (
+    <div className="surface-sub hc-col" style={{ gap: 12, padding: 14 }}>
+      <b className="hc-small">{t('What you checked with the winner', '你与获奖者核对的资料')}</b>
+      <div className="ap-split even">
+        <Field label={t('Country they live in', '居住国家')}><Select value={f.country} onChange={put('country')}><option value="">{t('Choose a country', '选择国家')}</option>{countryOptions(ISO_COUNTRIES).map(([c, name]) => <option key={c} value={c}>{name}</option>)}</Select></Field>
+        <Field label={t('Can cash be sent to them?', '能否向其支付现金？')}><Select value={f.payable ? 'yes' : 'no'} onChange={(e) => setF((x) => ({ ...x, payable: e.target.value === 'yes' }))}><option value="yes">{t('Yes', '可以')}</option><option value="no">{t('No: offer the non-cash package', '不能：改为提供非现金权益')}</option></Select></Field>
+        {f.payable && <>
+          <Field label={t('Legal name', '法定姓名')} hint={t('In Latin letters, as on the tax form. A person, not a company.', '使用拉丁字母，与税表一致。必须是个人，不能是公司。')}><Input value={f.legal_name} maxLength={140} onChange={put('legal_name')} /></Field>
+          <Field label={t('Where the signed {form} is filed', '已签名 {form} 的存放位置', { form })} hint={t('A file name or reference. Never the tax number.', '填写文件名或编号，不要填写税号。')}><Input value={f.tax_form_ref} maxLength={200} onChange={put('tax_form_ref')} /></Field>
+          <Field label={t('Day it was signed', '签署日期')}><Input type="date" value={f.tax_form_signed_on} onChange={put('tax_form_signed_on')} /></Field>
+          {form === 'W-8BEN' && <Field label={t('Treaty rate for prizes (percent)', '奖金适用的协定税率（%）')} hint={t('Empty: no treaty claim.', '留空表示未主张税收协定。')}><Input mono inputMode="decimal" value={f.treaty_percent} onChange={put('treaty_percent')} /></Field>}
+        </>}
+      </div>
+      {f.payable && form === 'W-9' && <label className="hc-row hc-small" style={{ gap: 10 }}><Switch checked={f.backup_withholding} onChange={(e) => setF((x) => ({ ...x, backup_withholding: e.target.checked }))} /><span>{t('Backup withholding applies', '适用备用预扣税')}</span></label>}
+      {f.payable && <label className="hc-row hc-small" style={{ gap: 10 }}><Switch checked={f.screened} onChange={(e) => setF((x) => ({ ...x, screened: e.target.checked }))} /><span>{t('I searched the legal name in the US sanctions lists: no match.', '我已在美国制裁名单中检索该法定姓名：没有命中。')}</span></label>}
+      <Field label={t('Note', '备注')}><Textarea rows={2} value={f.note} maxLength={500} onChange={put('note')} placeholder={f.payable ? '' : t('Why cash cannot be sent to them', '为什么无法向其支付现金')} /></Field>
+      <div><Button size="sm" variant="primary" disabled={!ready || busy === 'payee'} loading={busy === 'payee'} onClick={() => void save()}>{t('Save', '保存')}</Button></div>
+    </div>
   );
 }

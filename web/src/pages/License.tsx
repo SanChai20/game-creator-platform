@@ -1,6 +1,6 @@
 // Creator license purchase, status and console entry.
 import { useEffect, useState, type ReactNode } from 'react';
-import { api, date, Link, locale, navigate, query, t, usd, useApp, type License as Lic } from '../lib';
+import { api, countryName, countryOptions, date, Link, navigate, query, t, usd, useApp, type License as Lic } from '../lib';
 import { Badge, Button, Field, Icon, Notice, Select, Ticks, type IconKind } from '../ui';
 import { ISO_COUNTRIES, sellerCountryOpen } from '../../../src/contracts/commerce.ts';
 import { Skeleton, Sk, SkBtn, SkT, SkText } from '../ui/skeleton';
@@ -43,10 +43,7 @@ const declared = (d: Decl, s: Record<string, unknown>) => d.individual && !!d.co
  *  checkout. Companies cannot sell here, and buyers where selling accounts are closed are advised not to buy. */
 function Declaration({ value: d, onChange, settings: s }: { value: Decl; onChange: (d: Decl) => void; settings: Record<string, unknown> }) {
   const set = <K extends keyof Decl>(k: K, v: Decl[K]) => onChange({ ...d, [k]: v });
-  let dn: Intl.DisplayNames | null = null;
-  try { dn = new Intl.DisplayNames([locale()], { type: 'region' }); } catch { /* older browser: codes only */ }
-  const name = (c: string) => dn?.of(c) || c;
-  const list = ISO_COUNTRIES.map((c): [string, string] => [c, name(c)]).sort((a, b) => a[1].localeCompare(b[1], locale()));
+  const list = countryOptions(ISO_COUNTRIES);
   const open = d.country ? sellingOpen(s, d.country) : null;
   const check = (k: 'individual' | 'unsupported_ack' | 'truthful', text: ReactNode) => (
     <label className="hc-check-row hc-small">
@@ -66,8 +63,8 @@ function Declaration({ value: d, onChange, settings: s }: { value: Decl; onChang
           {list.map(([c, n]) => <option key={c} value={c}>{n}</option>)}
         </Select>
       </Field>
-      {open === true && <Notice tone="good">{t('You can open a selling account in {country}.', '你可以在{country}开通收款商户账户。', { country: name(d.country) })}</Notice>}
-      {open === false && <Notice tone="warn">{t('Selling accounts are not available in {country} yet, so you could not sell games or build skills. We do not recommend buying a creator license. The list of countries is in the selling and payout policy.', '{country}暂不支持开通收款商户账户，你将无法销售游戏或构建技能。我们不建议你购买创作者许可。支持的国家和地区见《销售与打款政策》。', { country: name(d.country) })} <Link className="hc-link" to="/legal/payouts">{t('Selling and payouts', '销售与打款')}</Link></Notice>}
+      {open === true && <Notice tone="good">{t('You can open a selling account in {country}.', '你可以在{country}开通收款商户账户。', { country: countryName(d.country) })}</Notice>}
+      {open === false && <Notice tone="warn">{t('Selling accounts are not available in {country} yet, so you could not sell games or build skills. We do not recommend buying a creator license. The list of countries is in the selling and payout policy.', '{country}暂不支持开通收款商户账户，你将无法销售游戏或构建技能。我们不建议你购买创作者许可。支持的国家和地区见《销售与打款政策》。', { country: countryName(d.country) })} <Link className="hc-link" to="/legal/payouts">{t('Selling and payouts', '销售与打款')}</Link></Notice>}
       {open === false && check('unsupported_ack', t('I understand that I could not sell anything, and I still want to buy.', '我了解我将无法进行任何销售，但仍然要购买。'))}
       {check('truthful', <>{t('My answers are true. If they are not, for example I am not an individual or I do not live in the country I chose, and I cannot sell because of that, the license is not refunded.', '以上回答真实无误。如回答不实（例如我不是个人，或我并不居住在所选国家或地区），因此无法销售的，许可费用不予退还。')} <Link className="hc-link" to="/legal/refunds">{t('Refund policy', '退款政策')}</Link></>)}
     </section>

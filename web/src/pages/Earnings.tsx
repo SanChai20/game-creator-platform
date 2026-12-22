@@ -5,7 +5,7 @@
 // (tests/no-vendor-names.mjs). Quiet software: .ap-head + selling account panel + .ap-stats + orders, then sales by game
 // and by skill.
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { api, date, dateTime, Fail, getLang, Link, locale, navigate, num, query, t, usd, useAct, useApp, useData } from '../lib';
+import { api, countryName, countryOptions, date, dateTime, Fail, getLang, Link, navigate, num, query, t, usd, useAct, useApp, useData } from '../lib';
 import { ask } from '../ask';
 import { Badge, Button, Field, Help, KeyValue, ListPager, Modal, Notice, Select, Stat, StatusBadge, Switch, Table, Textarea, Ticks } from '../ui';
 import { awardStatusLabel, localizedLabel, prizeKindLabel, trackLabel } from '../jam-badges';
@@ -183,14 +183,6 @@ function BySkillCard({ stamp, pending, bare }: { stamp: number; pending?: boolea
     </section>
   );
 }
-
-/** Country codes as names in the reader's language, sorted. */
-function countryOptions(codes: string[]): [string, string][] {
-  let dn: Intl.DisplayNames | null = null;
-  try { dn = new Intl.DisplayNames([locale()], { type: 'region' }); } catch { /* older browser: codes only */ }
-  return codes.map((c): [string, string] => [c, dn?.of(c) || c]).sort((a, b) => a[1].localeCompare(b[1], locale()));
-}
-const countryName = (c?: string | null) => (c ? countryOptions([c])[0][1] : '—');
 
 export const EarningsSkeleton = () => (
   <Skeleton className="ap-flow">

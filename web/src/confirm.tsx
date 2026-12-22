@@ -94,8 +94,8 @@ function SetupTip({ hasPasskey, onClose }: { hasPasskey: boolean; onClose: () =>
 
 
 /**
- * A second factor for the actions an account takeover aims at (payments v7.5 §3.2: changing the sign-in email or the
- * payout account, authorising a withdrawal): a passkey or the authenticator app. An emailed code is not offered.
+ * A second factor for the actions an account takeover aims at (changing the sign-in email, opening the selling account
+ * where creators are paid): a passkey or the authenticator app. An emailed code is not offered.
  */
 function MfaDialog({ hasPasskey, onClose, onConfirmed }: { hasPasskey: boolean; onClose: () => void; onConfirmed: () => Promise<void> }) {
   const { user } = useApp(), [code, setCode] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState('');
