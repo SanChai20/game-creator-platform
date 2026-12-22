@@ -1,7 +1,8 @@
 // Creator licenses. Creating and publishing free games, using the Console, and using the Workbench need no creator
 // license. A creator license covers paid games (price_cents > 0), paid build skills (skill_price_cents > 0), paid
-// promotions (sales, free trials, discount codes/keys, bundles), earnings & payouts, the Creator AI Assistant, inviting
-// team members, and hosting Game Jams/festivals.
+// promotions (sales, free trials, discount codes/keys, bundles), opening a selling account, the Creator AI Assistant,
+// inviting team members, and hosting Game Jams/festivals. It is the platform's own sale (Horylo LLC), in USD, on the
+// platform's own Stripe account; money a creator has already earned never depends on it (docs/connect-usd.md).
 //
 // Two kinds, both one-time payments (never a subscription):
 //   term      valid for `license_term_days` days from the moment it is granted (365 by default), `license_term_cents`
@@ -17,7 +18,7 @@
 import { AppError, type Env, type User } from './env';
 import { getSettings, type Settings } from './settings';
 import { now, rid } from './util';
-import { journal, normalizeCountry } from './earnings';
+import { normalizeCountry } from './earnings';
 import { CURRENCY } from './money';
 import { withLease } from './locks';
 
@@ -180,7 +181,8 @@ export async function requireMonetizationLicense(
   }
 }
 
-/** Whether an account can access earnings and payout controls: active license, license not required, prior earnings/payout history, or any cash jam award. */
+/** Whether an account can use the Earnings page: an active license, license not required, or something of theirs to look
+ *  after there: a selling account, or sales already made. */
 export async function hasEarningsAccess(
   env: Env,
   user: Pick<User, 'id' | 'creator' | 'creator_plan' | 'creator_until' | 'creator_since'> & { creator_licensed?: number | boolean | null },
@@ -188,14 +190,11 @@ export async function hasEarningsAccess(
 ): Promise<boolean> {
   if (licenseOf({ ...user, creator: user.creator_licensed ?? user.creator }, at).active) return true;
   if (!(await getSettings(env)).creator_fee_required) return true;
-  // Lapsed term-license holders with previously earned balance/history, and any official jam cash prize winner,
-  // keep/get earnings and withdrawal access without needing a creator license (owner decision 2026-12-17).
-  // A cash award counts only while it can still be (or has been) paid in cash: one revoked, expired, held or taken as
-  // the non-cash package gives no earnings access of its own (a credited one is in creator_ledger anyway).
-  const row = await env.DB.prepare(
-    "SELECT 1 FROM creator_ledger WHERE user_id = ?1 UNION ALL SELECT 1 FROM payouts WHERE user_id = ?1 UNION ALL SELECT 1 FROM jam_awards WHERE user_id = ?1 AND kind = 'cash_gbp' AND status IN ('awaiting_claim', 'checking', 'fulfilled') LIMIT 1",
-  ).bind(user.id).first();
-  return !!row;
+  // A creator whose license ran out keeps their selling account and its records: the money in it is theirs, and the refunds
+  // and disputes of past sales still have to be looked after.
+  return !!(await env.DB.prepare(
+    'SELECT 1 FROM users WHERE id = ?1 AND stripe_account IS NOT NULL UNION ALL SELECT 1 FROM purchases WHERE owner_id = ?1 AND price_cents > 0 UNION ALL SELECT 1 FROM skill_purchases WHERE owner_id = ?1 AND price_cents > 0 LIMIT 1',
+  ).bind(user.id).first());
 }
 
 /** Same as hasEarningsAccess, loading the account's license columns from D1 by user id. */
@@ -207,17 +206,17 @@ export async function hasEarningsAccessById(env: Env, userId: string, at = now()
   return hasEarningsAccess(env, u, at);
 }
 
-/** Enforces earnings and payouts access for the signed-in user. */
+/** Enforces Earnings page access for the signed-in user. */
 export async function requireEarningsAccess(env: Env, user: User): Promise<void> {
   if (!(await hasEarningsAccess(env, user))) {
-    throw new AppError(403, 'Earnings and payouts come with a creator license.', 'license_required');
+    throw new AppError(403, 'Selling and earnings come with a creator license.', 'license_required');
   }
 }
 
-/** Enforces earnings and payouts access for an owner id (e.g. delegated project finance actions). */
+/** Enforces Earnings page access for an owner id (a team member looking after a project's money). */
 export async function requireEarningsAccessById(env: Env, userId: string): Promise<void> {
   if (!(await hasEarningsAccessById(env, userId))) {
-    throw new AppError(403, 'Earnings and payouts come with a creator license.', 'license_required');
+    throw new AppError(403, 'Selling and earnings come with a creator license.', 'license_required');
   }
 }
 
@@ -229,7 +228,7 @@ export type GrantResult = 'granted' | 'exists' | 'already_licensed';
  * may upgrade to `lifetime`. Evaluates active status from chronologically folded `users.creator_until > now` so stale
  * `payments.expires_at` never blocks a post-expiry renewal. Admin grants (`force = true`) always apply.
  */
-export async function grantLicense(env: Env, s: Settings, userId: string, plan: Plan, provider: string, ref: string, amount: number, force = false, money: { currency?: string; taxCents?: number; orderId?: string | null; presentment?: { currency: string; amount: number } | null; paymentIntent?: string | null; buyerCountry?: string | null } = {}): Promise<GrantResult> {
+export async function grantLicense(env: Env, s: Settings, userId: string, plan: Plan, provider: string, ref: string, amount: number, force = false, money: { currency?: string; orderId?: string | null; presentment?: { currency: string; amount: number } | null; paymentIntent?: string | null; buyerCountry?: string | null } = {}): Promise<GrantResult> {
   return withLicenseLease(env, userId, async () => {
     const at = now();
     const recorded = async () => !!(await env.DB.prepare('SELECT 1 FROM payments WHERE provider_ref = ?').bind(ref).first());
@@ -249,10 +248,8 @@ export async function grantLicense(env: Env, s: Settings, userId: string, plan: 
     // The check above and this insert are one decision: guarded against folded users state so an expired-then-renewed
     // account is never falsely rejected by stale payments.expires_at, and a lifetime purchase may upgrade an active term.
     let r: { meta: { changes?: number } };
-    const id = 'pay_' + rid(16), currency = (money.currency || 'gbp').toLowerCase();
+    const id = 'pay_' + rid(16), currency = (money.currency || CURRENCY).toLowerCase();
     try {
-      // a license is Horylo's own sale, in GBP (payments v7.3): no creator share. A paid GBP license is booked in the same
-      // batch: the money in Stripe's balance against licence revenue and any tax in it (re-verification F16).
       const ins = env.DB.prepare(`INSERT INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, expires_at, duration_days, created_at, currency, order_id, presentment_currency, presentment_amount, payment_intent)
           SELECT ?1, ?2, 'creator_fee', ?3, ?4, ?5, 'paid', ?6, ?7, ?15, ?8, ?10, ?11, ?12, ?13, ?14
           WHERE ?9 = 1 OR (
@@ -262,9 +259,8 @@ export async function grantLicense(env: Env, s: Settings, userId: string, plan: 
             END
           )`)
         .bind(id, userId, amount, provider, ref, plan, expires, at, force ? 1 : 0, currency, money.orderId || null, money.presentment?.currency?.toLowerCase() || null, money.presentment?.amount ?? null, money.paymentIntent || null, days);
-      const book = provider === 'stripe' && amount > 0 && currency === CURRENCY ? licenseSaleLines(amount, money.taxCents || 0) : null;
       const buyerCountry = normalizeCountry(money.buyerCountry);
-      [r] = await env.DB.batch([ins, ...(book ? journal(env, id, 'license_sale', book, { evidence: `stripe checkout ${ref}`, at, guard: { sql: 'EXISTS (SELECT 1 FROM payments WHERE id = ?)', args: [id] } }) : []), ...(money.orderId && buyerCountry ? [env.DB.prepare('UPDATE orders SET buyer_country = COALESCE(?, buyer_country) WHERE id = ?').bind(buyerCountry, money.orderId)] : []), syncLicenseStmt(env, userId)]);
+      [r] = await env.DB.batch([ins, ...(money.orderId && buyerCountry ? [env.DB.prepare('UPDATE orders SET buyer_country = COALESCE(?, buyer_country) WHERE id = ?').bind(buyerCountry, money.orderId)] : []), syncLicenseStmt(env, userId)]);
     } catch (e) {
       // the same payment applied twice at once (webhook and return page): the other call recorded it
       if (/UNIQUE/i.test(String((e as Error).message))) { await syncLicenseUnlocked(env, userId, at); return 'exists'; }
@@ -363,87 +359,7 @@ export async function restorePrizeLicense(env: Env, input: RevokePrizeLicenseInp
   });
 }
 
-/** The journal lines of a paid GBP license: Stripe's balance against licence revenue, tax apart. */
-export function licenseSaleLines(amount: number, tax: number): [string, number][] {
-  const t = Math.max(0, Math.min(amount, tax));
-  return [['stripe_clearing', amount], ['tax_payable', -t], ['platform_license', -(amount - t)]];
-}
-
-/** Books a lost or won dispute of a paid license sale once: a lost one takes out what is still booked for the sale
- *  (the sale less any refunds booked), a won one puts that back. Nothing for a grant that was never booked (admin, free,
- *  other currencies). */
-export async function bookLicenseChange(env: Env, paymentId: string, kind: 'license_dispute' | 'license_dispute_won', disputeId?: string | null): Promise<void> {
-  if (!(await env.DB.prepare('SELECT 1 FROM finance_journal WHERE entry = ?').bind(`${paymentId}:license_sale`).first())) return;
-  // Each dispute is its own entry (review v1 P1-06: a second chargeback after a won first one found the first one's entry
-  // and booked nothing). An entry booked before disputes were told apart is still the one a win reverses.
-  const lost = disputeId ? `license_dispute:${disputeId}` : 'license_dispute';
-  let won = disputeId ? `license_dispute_won:${disputeId}` : 'license_dispute_won', from = lost;
-  if (kind === 'license_dispute_won' && disputeId && !(await env.DB.prepare('SELECT 1 FROM finance_journal WHERE entry = ?').bind(`${paymentId}:${lost}`).first())) { from = 'license_dispute'; won = 'license_dispute_won'; }
-  const rows = kind === 'license_dispute'
-    ? (await env.DB.prepare("SELECT account, -SUM(amount) AS amount FROM finance_journal WHERE ref = ? AND kind != 'stripe_fee' GROUP BY account").bind(paymentId).all<{ account: string; amount: number }>()).results
-    : (await env.DB.prepare('SELECT account, -amount AS amount FROM finance_journal WHERE entry = ?').bind(`${paymentId}:${from}`).all<{ account: string; amount: number }>()).results;
-  // nothing left to book (a dispute on a sale already refunded in full, a won dispute never lost) is no statement at all:
-  // D1 refuses an empty batch (re-verification F18)
-  const stmts = journal(env, paymentId, kind === 'license_dispute' ? lost : won, rows.map((x) => [x.account, x.amount] as [string, number]));
-  if (stmts.length) await env.DB.batch(stmts);
-}
-
-/**
- * Books each refund of a paid license sale once, from Stripe's own refunds (stripe_refunds): the refunded part out of
- * Stripe's balance against licence revenue, tax in proportion (re-verification F16, 10 LC5q). A partial refund keeps the
- * license; a refund that later fails is put back, line for line as it was booked. A duplicate payment booked with its
- * refund already adds nothing. Tax follows the running total (audit R03 re-review): each refund books the tax due on
- * everything refunded so far less what is already booked, so the last refund leaves no penny on the tax or licence
- * accounts, however the refunds were split.
- */
-export async function bookLicenseRefunds(env: Env, paymentId: string, pi: string): Promise<number> {
-  const sale = (await env.DB.prepare('SELECT account, amount FROM finance_journal WHERE entry = ?').bind(`${paymentId}:license_sale`).all<{ account: string; amount: number }>()).results;
-  if (!sale.length || await env.DB.prepare('SELECT 1 FROM finance_journal WHERE entry = ?').bind(`${paymentId}:license_refund`).first()) return 0;
-  const amount = sale.find((x) => x.account === 'stripe_clearing')?.amount || 0, tax = -(sale.find((x) => x.account === 'tax_payable')?.amount || 0);
-  if (amount <= 0) return 0;
-  // Stripe's refund amounts are in the charge's own currency: the buyer's when Adaptive Pricing showed them one, else GBP
-  // (audit A-03: only GBP refunds were read, so a license paid in USD was never booked back nor ended). Each refund counts
-  // as its share of the charge in its own currency, and the GBP booked follows the running share.
-  const totals = await licenseTotals(env, paymentId);
-  const refunds = (await env.DB.prepare("SELECT id, amount, status, lower(COALESCE(currency, ?2)) AS cur FROM stripe_refunds WHERE payment_intent = ?1 ORDER BY created_at, id").bind(pi, CURRENCY).all<{ id: string; amount: number; status: string; cur: string }>()).results;
-  const shareOf = (r: { amount: number; cur: string }) => { const t = totals.get(r.cur); if (t && t > 0) return r.amount / t; if (r.amount > 0) console.error('license refund in a currency its charge does not have, not counted', pi, r.cur); return 0; };
-  const rows = (await env.DB.prepare("SELECT kind, account, amount FROM finance_journal WHERE ref = ? AND kind LIKE 'license_refund%'").bind(paymentId).all<{ kind: string; account: string; amount: number }>()).results;
-  const booked = new Map<string, [string, number][]>();
-  for (const x of rows) booked.set(x.kind, [...(booked.get(x.kind) || []), [x.account, x.amount]]);
-  // what the refunds booked so far add up to: money out of Stripe's balance, and the tax taken back with it
-  let out = -rows.filter((x) => x.account === 'stripe_clearing').reduce((n, x) => n + x.amount, 0);
-  let taxOut = rows.filter((x) => x.account === 'tax_payable').reduce((n, x) => n + x.amount, 0);
-  // the share of the charge refunded by the refunds booked and not put back
-  let frac = 0;
-  for (const r of refunds) if (booked.has(`license_refund:${r.id}`) && !booked.has(`license_refund_failed:${r.id}`)) frac += shareOf(r);
-  const stmts = [];
-  for (const r of refunds) {
-    const kind = `license_refund:${r.id}`, back = `license_refund_failed:${r.id}`;
-    if (r.status === 'succeeded' && !booked.has(kind)) {
-      const f = shareOf(r);
-      if (!f) continue;
-      frac += f;
-      const target = frac >= 1 - 1e-9 ? amount : Math.min(amount, Math.round(frac * amount));
-      const part = Math.max(0, Math.min(amount - out, target - out));
-      if (!part) continue;
-      const t = out + part >= amount ? tax - taxOut : Math.round(tax * (out + part) / amount) - taxOut;
-      const lines: [string, number][] = [['stripe_clearing', -part], ['tax_payable', t], ['platform_license', part - t]];
-      stmts.push(...journal(env, paymentId, kind, lines, { evidence: `stripe refund ${r.id} ${r.amount} ${r.cur}` }));
-      booked.set(kind, lines); out += part; taxOut += t;
-    } else if ((r.status === 'failed' || r.status === 'canceled') && booked.has(kind) && !booked.has(back)) {
-      const lines = booked.get(kind)!;
-      stmts.push(...journal(env, paymentId, back, lines.map(([a, v]) => [a, -v] as [string, number]), { evidence: `stripe refund ${r.id} ${r.status}` }));
-      booked.set(back, lines);
-      frac -= shareOf(r);
-      out += lines.find(([a]) => a === 'stripe_clearing')?.[1] || 0;
-      taxOut -= lines.find(([a]) => a === 'tax_payable')?.[1] || 0;
-    }
-  }
-  if (stmts.length) await env.DB.batch(stmts);
-  return stmts.length;
-}
-
-/** A license charge's total in each currency it is known in: the payment's own (GBP) and, under Adaptive Pricing, what
+/** A license charge's total in each currency it is known in: the payment's own (USD) and, under Adaptive Pricing, what
  *  the buyer paid in theirs. `total` (from a charge event) is the charge's amount in `currency`. */
 async function licenseTotals(env: Env, paymentId: string, total?: number, currency?: string | null): Promise<Map<string, number>> {
   const p = await env.DB.prepare('SELECT amount_cents, currency, presentment_currency, presentment_amount FROM payments WHERE id = ?').bind(paymentId).first<{ amount_cents: number; currency: string | null; presentment_currency: string | null; presentment_amount: number | null }>();
@@ -454,9 +370,9 @@ async function licenseTotals(env: Env, paymentId: string, total?: number, curren
 }
 
 /**
- * A creator license payment follows Stripe's refunds on it, from any refund event (audit R03 re-review): each refund is
- * booked as it succeeds or fails; the grant ends once the whole payment has been refunded; a payment given back as a
- * duplicate ('refunding') is closed as refunded only then; and a grant ended by a refund that later failed comes back,
+ * A creator license payment follows Stripe's refunds on it, from any refund event (audit R03 re-review): the grant ends
+ * once the whole payment has been refunded; a payment given back as a duplicate ('refunding') is closed as refunded only
+ * then; and a grant ended by a refund that later failed comes back,
  * unless the account meanwhile holds another valid paid license, in which case an admin is told (both payments stay with
  * the platform). Ignores `provider = 'jam_prize'` rows completely. Returns the account whose license may have changed.
  */
@@ -466,9 +382,8 @@ export async function followLicenseRefunds(env: Env, pay: { id: string; user_id:
     const prov = await env.DB.prepare('SELECT provider FROM payments WHERE id = ?').bind(pay.id).first<{ provider: string | null }>();
     if (prov?.provider === 'jam_prize') return 'none';
   }
-  await bookLicenseRefunds(env, pay.id, pi);
-  // what has succeeded, as a share of the charge in each refund's own currency (audit A-03: a USD refund under Adaptive
-  // Pricing was compared with GBP and never ended the license)
+  // what has succeeded, as a share of the charge in each refund's own currency (audit A-03: a refund in the buyer's own
+  // currency under Adaptive Pricing was compared with the order's and never ended the license)
   const totals = await licenseTotals(env, pay.id, total, totalCurrency);
   const sums = (await env.DB.prepare("SELECT lower(COALESCE(currency, ?2)) AS cur, COALESCE(SUM(amount), 0) AS n FROM stripe_refunds WHERE payment_intent = ?1 AND status = 'succeeded' GROUP BY 1").bind(pi, String(pay.currency || CURRENCY).toLowerCase()).all<{ cur: string; n: number }>()).results;
   let share = 0;
@@ -484,11 +399,11 @@ export async function followLicenseRefunds(env: Env, pay: { id: string; user_id:
     await syncLicense(env, pay.user_id);
     return 'revoked';
   }
-  // Not refunded in full. A grant this module ended (a refund that has since failed is on record, and the refund was not
-  // booked the old all-at-once way) is given back, if that leaves the account with one valid paid license.
+  // Not refunded in full. A grant this module ended (a refund that has since failed is on record) is given back, if that
+  // leaves the account with one valid paid license.
   if (pay.status !== 'refunded') return 'none';
   const failed = await env.DB.prepare("SELECT 1 FROM stripe_refunds WHERE payment_intent = ? AND status IN ('failed', 'canceled')").bind(pi).first();
-  if (!failed || await env.DB.prepare('SELECT 1 FROM finance_journal WHERE entry = ?').bind(`${pay.id}:license_refund`).first()) return 'none';
+  if (!failed) return 'none';
   const other = await env.DB.prepare("SELECT 1 FROM payments WHERE user_id = ? AND kind = 'creator_fee' AND status = 'paid' AND COALESCE(provider, '') != 'jam_prize' AND amount_cents > 0 AND id != ? AND (plan IS NOT 'term' OR expires_at > ?)").bind(pay.user_id, pay.id, now()).first();
   if (other) {
     const r = await env.DB.prepare("UPDATE payments SET status = 'refund_failed' WHERE id = ? AND status = 'refunded' AND COALESCE(provider, '') != 'jam_prize'").bind(pay.id).run();

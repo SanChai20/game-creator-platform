@@ -7,7 +7,9 @@ import { canonicalEmailKey } from './email-auth';
 import { getSettings } from './settings';
 import { resolveSiteOrigins } from './sites';
 import { hmacHex, now, parseJson, rid } from './util';
-import { money } from './money';
+import { CURRENCY, money, usd } from './money';
+import type { StripeDispute } from './earnings';
+import type { SellerStatus } from './sellers';
 import { recordAlert } from './admin-inbox';
 import { OPERATOR } from './contracts/game';
 
@@ -34,7 +36,6 @@ export interface NotifyAdminsOpts {
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]!));
 const oneLine = (s: unknown, max = 200) => String(s ?? '').replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max);
-const gbp = (pence: number) => `£${(pence / 100).toFixed(2)}`;   // GBP (src/money.ts)
 const originOf = (env: Env) => env.PUBLIC_ORIGIN || 'https://hearthcade.com';
 const creatorOriginOf = (env: Env) => resolveSiteOrigins({ ...env, PUBLIC_ORIGIN: originOf(env) }, new URL(originOf(env))).creator;
 const adminOriginOf = (env: Env, origin?: string) => origin || env.ADMIN_ORIGIN || resolveSiteOrigins({ ...env, PUBLIC_ORIGIN: originOf(env) }, new URL(originOf(env))).admin;
@@ -579,7 +580,7 @@ export async function refundReceivedMail(env: Env, id: string, origin?: string):
   const r = await refundRow(env, id);
   if (!mailable(r?.buyer_email)) return false;
   return simpleMail(env, r.buyer_email, r.buyer_name || '', `we received your refund request for ${r.title}`,
-    [`We received your request to refund ${r.title} (${gbp(r.price_cents)}). The platform reviews it, usually within 2 business days, and emails you the decision. You can keep playing meanwhile.`],
+    [`We received your request to refund ${r.title} (${usd(r.price_cents)}). The platform reviews it, usually within 2 business days, and emails you the decision. You can keep playing meanwhile.`],
     { href: `${origin || originOf(env)}/purchases`, label: 'See your purchases' });
 }
 
@@ -591,8 +592,8 @@ export async function refundDecidedMail(env: Env, id: string, origin?: string, t
   if (r.gifted_by && r.origin === 'removal' && r.status === 'refunded') {
     if (target === 'payer') {
       if (!mailable(r.payer_email)) return false;
-      return simpleMail(env, r.payer_email, r.payer_name || '', `${gbp(r.price_cents)} for your gift of ${r.title} is on its way back`,
-        [`We removed ${r.title} from the platform for violating platform rules, so we refunded your gift payment of ${gbp(r.price_cents)} in full to the card or account you paid with. ${REFUND_TIMELINE}`, 'The game has also been removed from the recipient\'s library.'],
+      return simpleMail(env, r.payer_email, r.payer_name || '', `${usd(r.price_cents)} for your gift of ${r.title} is on its way back`,
+        [`We removed ${r.title} from the platform for violating platform rules, so we refunded your gift payment of ${usd(r.price_cents)} in full to the card or account you paid with. ${REFUND_TIMELINE}`, 'The game has also been removed from the recipient\'s library.'],
         { href: `${origin || originOf(env)}/gifts`, label: 'See your gifts' });
     }
     if (!mailable(r.buyer_email)) return false;
@@ -602,49 +603,49 @@ export async function refundDecidedMail(env: Env, id: string, origin?: string, t
   }
   if (target === 'payer' || !mailable(r.buyer_email)) return false;
   const ok = r.status === 'refunded';
-  return simpleMail(env, r.buyer_email, r.buyer_name || '', ok ? `${gbp(r.price_cents)} for ${r.title} is on its way back` : `your refund request for ${r.title}`,
-    ok ? [`We refunded ${r.title}: ${gbp(r.price_cents)} goes back to the card or account you paid with. ${REFUND_TIMELINE}`, 'The game has left your library. Your saves are kept in case you buy it again; a game bought again after a refund cannot be refunded a second time.']
+  return simpleMail(env, r.buyer_email, r.buyer_name || '', ok ? `${usd(r.price_cents)} for ${r.title} is on its way back` : `your refund request for ${r.title}`,
+    ok ? [`We refunded ${r.title}: ${usd(r.price_cents)} goes back to the card or account you paid with. ${REFUND_TIMELINE}`, 'The game has left your library. Your saves are kept in case you buy it again; a game bought again after a refund cannot be refunded a second time.']
       : [`We looked at your request to refund ${r.title} and could not refund it under the refund policy.${r.decision_note ? ` ${r.decision_note}` : ''}`, 'The game stays in your library. If you think this is wrong, reply to this email.'],
     { href: `${origin || originOf(env)}/purchases`, label: 'See your purchases' });
 }
 
-/** Tells a creator a sale of their game was refunded, and that their share of it comes off their earnings. */
+/** Tells a creator a sale of their game was refunded: it came out of their selling account, and the platform's commission on
+ *  it went back to them. */
 export async function saleRefundedMail(env: Env, id: string, origin?: string): Promise<boolean> {
   const r = await refundRow(env, id);
   if (!mailable(r?.creator_email) || r.status !== 'refunded') return false;
-  const fee = r.platform_fee_cents || 0;
-  const lines = [`A sale of ${r.title} (${gbp(r.price_cents)}) was refunded to its buyer through the original payment. Your share of that sale is taken back from your earnings; no payment fee is charged to you for the refund. The console's Sales page shows the details.`];
-  return simpleMail(env, r.creator_email, r.creator_name || '', `a sale of ${r.title} was refunded`, lines, { href: `${origin || creatorOriginOf(env)}/console/earnings`, label: 'See your Sales page' });
+  const lines = [`A sale of ${r.title} (${usd(r.price_cents)}) was refunded to its buyer through the original payment. The refund came out of your selling account${r.platform_fee_cents ? `, and HearthCade gave its commission of ${usd(r.platform_fee_cents)} back to you` : ''}. The processing fee of the original payment is not returned.`];
+  return simpleMail(env, r.creator_email, r.creator_name || '', `a sale of ${r.title} was refunded`, lines, { href: `${origin || creatorOriginOf(env)}/console/earnings`, label: 'See your earnings' });
 }
 
-/** Tells the admins that a Stripe refund failed (payments v7.3 §6): the sale was given back to the buyer's library and
- *  the creator's earnings, and Admin, Money lists the failure until someone resolves it. */
+/** Tells the admins that a Stripe refund failed (payments v7.3 §6): the game is back in the buyer's library, the sale counts
+ *  again, and Admin, Money lists the failure until someone resolves it. */
 export async function refundFailedMail(env: Env, origin?: string): Promise<number> {
   const rows = (await env.DB.prepare('SELECT r.id, r.amount, r.currency, r.failure_reason, r.payment_intent FROM stripe_refunds r WHERE r.failed_at IS NOT NULL AND r.resolved_at IS NULL ORDER BY r.failed_at DESC LIMIT 20').all<{ id: string; amount: number; currency: string | null; failure_reason: string | null; payment_intent: string }>()).results;
   if (!rows.length) return 0;
   const lines = [`${rows.length} Stripe refund${rows.length > 1 ? 's' : ''} failed and need${rows.length > 1 ? '' : 's'} a look. The buyer keeps the game and the sale counts again until the money goes back.`,
-    ...rows.map((r) => `${r.id} (${r.payment_intent}): ${money(r.amount, r.currency || 'gbp')}, ${r.failure_reason || 'failed'}`)];
+    ...rows.map((r) => `${r.id} (${r.payment_intent}): ${money(r.amount, r.currency || CURRENCY)}, ${r.failure_reason || 'failed'}`)];
   return alertActiveAdmins(env, {
     category: 'money', kind: 'refund_failed', subject: 'a refund failed', lines,
     link: { href: `${adminOriginOf(env, origin)}/money`, label: 'Open Admin, Money' }, priority: 0,
   });
 }
 
-/** Tells each creator who sells, or has earnings, about a scheduled commission change (payments v7.3 §5: at least 30
- *  days' notice, by email and in the console). Orders placed before the date keep their rate. */
+/** Tells each creator who sells, or has sold, about a scheduled commission change (payments v7.3 §5: at least 30 days'
+ *  notice, by email and in the console). Orders placed before the date keep their rate. */
 export async function commissionChangeMail(env: Env, origin?: string): Promise<number> {
   const s = await getSettings(env, true), on = String(s.commission_change_on || '');
   if (!on) return 0;
   const rows = (await env.DB.prepare(`SELECT DISTINCT u.email, u.name FROM users u WHERE u.status = 'active' AND u.email IS NOT NULL AND u.email NOT LIKE '%.invalid' AND (
       EXISTS (SELECT 1 FROM projects p WHERE p.owner_id = u.id AND (p.price_cents > 0 OR p.skill_price_cents > 0))
-      OR EXISTS (SELECT 1 FROM creator_ledger l WHERE l.user_id = u.id))`).all<{ email: string; name: string }>()).results;
+      OR EXISTS (SELECT 1 FROM purchases x WHERE x.owner_id = u.id AND x.price_cents > 0) OR EXISTS (SELECT 1 FROM skill_purchases k WHERE k.owner_id = u.id AND k.price_cents > 0))`).all<{ email: string; name: string }>()).results;
   const brand = String(s.brand_name || 'HearthCade');
   const href = `${origin || creatorOriginOf(env)}/console/earnings`;
   let n = 0;
   for (const r of rows) {
     const lines = [
       `From ${on} (UTC), new orders for your games and build skills use a platform commission of ${s.platform_fee_percent_next}% (${s.platform_fee_open_percent_next}% for games that share their build skill for free, ${s.skill_fee_percent_next}% on paid build skill sales). Until then it stays ${s.platform_fee_percent}% (${s.platform_fee_open_percent}%, ${s.skill_fee_percent}% on skills).`,
-      'Orders placed before that date, and the earnings you already have, keep their original rate. Payment and payout fees are still included in the commission. If you do not want to sell at the new rate, you can stop selling before it applies.',
+      'Orders placed before that date keep their original rate. The processing fee on each payment is separate, as today. If you do not want to sell at the new rate, you can stop selling before it applies.',
     ];
     const subject = `${brand}: the platform commission changes on ${on}`;
     const text = [`Hi ${r.name || ''},`, ...lines, `See your earnings: ${href}`, `— ${brand}`].join('\n\n');
@@ -664,50 +665,48 @@ export async function commissionChangeMail(env: Env, origin?: string): Promise<n
   return n;
 }
 
-const PAYOUT_ACTIONS: Record<string, string> = {
-  account_changed: 'Your payout account was changed. For your safety, withdrawals use the new account only from {until} UTC. If you did not make this change, contact support at once.',
-  payout_review_pending: 'Your withdrawal is waiting for your identity and tax checks. Please complete them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
-  agreement_required: 'Your withdrawal is waiting for you to accept the current creator agreement and payout policy. Please accept them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
-  payout_profile_required: 'Your withdrawal is waiting for your payout details. Please add them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
-  payout_ineligible: 'Your withdrawal cannot be sent because your payout checks did not pass. Contact support by {until} UTC; otherwise the withdrawal is cancelled and its amount returned to your available earnings.',
-  quote_changed: 'The exchange rate moved, so your withdrawal would now arrive as less than the amount you authorised. Please confirm the new amount by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
-  recipient_changed: 'Your payout account changed after you authorised a withdrawal, so it was not sent. Ask for a new withdrawal, or it is cancelled on {until} UTC and its amount returned to your available earnings.',
-  recipient_invalid: 'We could not use your payout account details. Please correct them by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
-  security_action: 'Your withdrawal needs a security step before it can be sent. Please complete it by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
-  tax_form_expired: 'Your tax form has expired, so withdrawals are paused. Please send a new form by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
-  identity_check: 'Your withdrawal is waiting for an identity check (a document and a selfie). Please complete it by {until} UTC, or the withdrawal is cancelled and its amount returned to your available earnings.',
-  tax_renewal: 'Your tax form expires on {until} UTC. Please send a new one before then: from that date withdrawals are paused until a valid form is on file.',
-  currency_closed: 'Payouts in your payout currency are no longer available, so your withdrawal was cancelled and its amount returned to your available earnings. Choose another payout currency, then request the withdrawal again.',
-  email_changed: 'The sign-in email of your account was changed. For your safety, withdrawals wait until {until} UTC. If you did not make this change, contact support at once.',
-};
-const PAYOUT_SUBJECTS: Record<string, string> = {
-  account_changed: 'your payout account was changed', tax_renewal: 'your tax form expires soon', email_changed: 'withdrawals wait after your email change', currency_closed: 'your withdrawal was cancelled',
-};
+// ---- a creator's selling account (src/sellers.ts) and the disputes on their sales ---------------------------------------
+// The money of a sale is in the creator's own account, so what happens there is theirs to act on. Creator-facing: these
+// never name the payment company.
+const utcMinute = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
-/** Tells a creator about a step they need to take for a withdrawal, or that their payout account changed (v7.3 §7). */
-export async function payoutActionMail(env: Env, userId: string, reason: string, v: { until: number; to?: string }, origin?: string): Promise<boolean> {
-  const text = PAYOUT_ACTIONS[reason];
-  const u = text ? await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(userId).first<{ email: string | null; name: string | null }>() : null;
-  if (!u?.email) return false;
-  const until = new Date(v.until).toISOString().slice(0, 16).replace('T', ' ');
-  return simpleMail(env, v.to || u.email, u.name || '', PAYOUT_SUBJECTS[reason] || 'your withdrawal needs a step from you',
-    [text.replace('{until}', until)], { href: `${origin || creatorOriginOf(env)}/console/earnings`, label: 'Open your earnings' });
+/** Tells a creator about a dispute on one of their sales that waits for their answer (an inquiry or a chargeback), or, with
+ *  no dispute, that the card's bank reported the payment as fraud. Returns whether it was sent. */
+export async function saleDisputeMail(env: Env, paymentIntent: string, d: Pick<StripeDispute, 'status' | 'amount' | 'currency' | 'evidence_details'> | null, origin?: string): Promise<boolean> {
+  const r = await env.DB.prepare(`SELECT x.id, x.price_cents, x.currency, p.title, 'game' AS what, u.email, u.name FROM purchases x JOIN projects p ON p.id = x.project_id JOIN users u ON u.id = x.owner_id WHERE x.payment_intent = ?1
+      UNION ALL SELECT x.id, x.price_cents, x.currency, p.title, 'build skill', u.email, u.name FROM skill_purchases x JOIN projects p ON p.id = x.project_id JOIN users u ON u.id = x.owner_id WHERE x.payment_intent = ?1 LIMIT 1`).bind(paymentIntent)
+    .first<{ id: string; price_cents: number; currency: string | null; title: string; what: string; email: string | null; name: string | null }>();
+  if (!mailable(r?.email)) return false;
+  const sale = `the ${r.what} ${r.title} (${money(r.price_cents, r.currency || CURRENCY)}, sale ${r.id})`;
+  const due = d?.evidence_details?.due_by ? ` by ${utcMinute(d.evidence_details.due_by * 1000)}` : ' as soon as you can';
+  const amount = d?.amount != null ? money(d.amount, d.currency || CURRENCY) : 'the disputed amount';
+  const [subject, lines] = !d
+    ? [`a payment for ${r.title} was reported as fraud`, [`The bank of the card used to buy ${sale} reported the payment as possible fraud. No money has moved.`,
+        'You can refund the sale in your selling account now. Payments reported like this often turn into chargebacks, and a chargeback also costs you a dispute fee.']]
+    : String(d.status).startsWith('warning_')
+      ? [`a buyer's bank asked about a sale of ${r.title}`, [`A buyer's bank asked about a payment for ${sale}. This is an inquiry: no money has moved yet.`,
+          `Answer it in your selling account${due}, or refund the sale there in full to close it. An inquiry nobody answers can turn into a chargeback, which also costs you a dispute fee.`]]
+      : [`a sale of ${r.title} was charged back`, [`A buyer disputed their payment for ${sale} with their bank. ${amount} and a dispute fee are held from your selling account until the bank decides.`,
+          `Answer it in your selling account${due}, with what shows the buyer got the game or build skill and used it. If nobody answers, the buyer wins.`,
+          'If the bank decides for the buyer, they lose what they bought and HearthCade gives its commission on the sale back to you.']];
+  return simpleMail(env, r.email, r.name || '', subject, lines, { href: `${origin || creatorOriginOf(env)}/console/earnings?dashboard=1`, label: 'Open your selling account' });
 }
 
-/** Tells the admins that the oldest eligible withdrawal has waited for cash longer than the alert threshold (v7.5 §7): the
- *  Wise GBP balance needs a top-up. The queue is never reordered. */
-export async function payoutWaitMail(env: Env, p: { id: string; amount_pence: number; since: number; days: number }, origin?: string): Promise<number> {
-  const lines = [`The oldest withdrawal waiting to be funded (${p.id}, ${gbp(p.amount_pence)}) has waited ${p.days} business days for cash since ${new Date(p.since).toISOString().slice(0, 10)}.`,
-    'Top up the Wise GBP balance above the reserve floor. Later withdrawals wait behind it; the queue is not reordered.'];
-  return alertActiveAdmins(env, {
-    category: 'money', kind: 'payout_wait', subject: 'a withdrawal is waiting for cash', lines,
-    link: { href: `${adminOriginOf(env, origin)}/money`, label: 'Open Admin, Money' }, priority: 0,
-  });
+/** Tells a creator that their selling account stopped taking payments, so their paid games and build skills are off sale. */
+export async function sellerStoppedMail(env: Env, userId: string, st: Pick<SellerStatus, 'closed' | 'rejected'>, origin?: string): Promise<boolean> {
+  const u = await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(userId).first<{ email: string | null; name: string | null }>();
+  if (!mailable(u?.email)) return false;
+  const keep = 'Players who already own them keep playing.';
+  const lines = st.closed
+    ? [`Your selling account was closed, so your paid games and build skills can no longer be bought. ${keep}`, 'To sell again, open a new selling account from your earnings.']
+    : st.rejected
+      ? [`Your selling account can no longer take payments, so your paid games and build skills cannot be bought. ${keep}`, 'Open your selling account to see why and what you can do.']
+      : [`Your selling account cannot take payments right now, usually because a detail has to be added or confirmed. Until then your paid games and build skills cannot be bought. ${keep}`, 'Open your earnings to see what is needed. Your games go back on sale by themselves once it is done.'];
+  return simpleMail(env, u.email, u.name || '', 'your paid games are off sale for now', lines, { href: `${origin || creatorOriginOf(env)}/console/earnings`, label: 'Open your earnings' });
 }
 
 /** Tells the admins about a money event that needs a person (2026-12-12 payments review): a second or partial dispute, a
- *  prevented dispute, a checkout paid at another amount than its order, a returned withdrawal that came back short. The
- *  admin backend may name vendors. Best effort: the event itself is already recorded. */
+ *  prevented dispute, a checkout paid at another amount than its order. The admin backend may name vendors. Best effort: the event itself is already recorded. */
 export async function moneyAlertMail(env: Env, subject: string, lines: string[], origin?: string): Promise<number> {
   console.warn('money alert', subject, lines.join(' | '));
   return alertActiveAdmins(env, {
@@ -720,20 +719,19 @@ export async function moneyAlertMail(env: Env, subject: string, lines: string[],
 const RISK_REASONS: Record<string, string> = {
   unauthorised: 'Several recent payments were reported as unauthorised.',
   connected: 'Some recent sales appear to come from accounts connected to yours.',
-  closed: 'Your payout details match an account we closed.',
   review: 'Some recent activity on your account needs a check.',
 };
-/** Tells a creator their withdrawals are paused while sales are checked (L3), that the check ended, or that their request
- *  for a review arrived. */
+/** Tells a creator that new sales are paused while a person looks at some of them (L3), that the check ended, or that their
+ *  request for a review arrived. */
 export async function riskCreatorMail(env: Env, userId: string, kind: 'paused' | 'cleared' | 'appeal', v: { reason?: string; until?: number | null } = {}, origin?: string): Promise<boolean> {
   const u = await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(userId).first<{ email: string | null; name: string | null }>();
   if (!u?.email) return false;
   const by = v.until ? new Date(v.until).toISOString().slice(0, 10) : null;
   const [subject, lines] = kind === 'paused'
-    ? ['withdrawals are paused while we check some sales', ["We've paused withdrawals while we check some recent sales on your account. Your games stay on sale and your earnings keep adding up.",
+    ? ['new sales are paused while we check some of them', ["We've paused new sales of your games and build skills while we check some recent ones. Your games stay online, and players who own them keep playing. The money you have earned is in your selling account and is not affected by this check.",
         RISK_REASONS[v.reason || 'review'] || RISK_REASONS.review, by ? `We'll finish by ${by}.` : "We'll finish as soon as we can.", 'If you can tell us more about these sales, open your earnings and send us a note.']]
-    : kind === 'cleared' ? ['withdrawals are open again', ['Thanks for your patience. Everything is in order and withdrawals are open again.']]
-    : ['we received your request for a review', ['Thanks. We received your request for a review and will answer within 5 business days.', 'Your games stay on sale while we look.']];
+    : kind === 'cleared' ? ['your games are on sale again', ['Thanks for your patience. Everything is in order and your games and build skills are on sale again.']]
+    : ['we received your request for a review', ['Thanks. We received your request for a review and will answer within 5 business days.']];
   return simpleMail(env, u.email, u.name || '', subject, lines, { href: `${origin || creatorOriginOf(env)}/console/earnings`, label: 'Open your earnings' }).catch(() => false);
 }
 
@@ -795,26 +793,4 @@ export async function shelfRequestDecidedMail(env: Env, pid: string, approved: b
     ? [`${r.title} is now on the main store: its lists, shelves and picks show it.`, ...(answer ? [`The platform's note: ${answer}`] : [])]
     : [`Your request to move ${r.title} to the main store was declined.`, ...(answer ? [`Why: ${answer}`] : []), 'It stays on the New shelf and still moves by itself once players stick with it.'];
   return simpleMail(env, r.email, r.name || '', approved ? `${r.title} is on the main store` : `your request for ${r.title} was declined`, lines, { href: `${creatorOriginOf(env)}/console/p/${r.id}`, label: 'Open the game in your console' });
-}
-
-/** A final settlement link (src/settlement.ts): sent only to the email the account had when the settlement started, so a
- *  creator who can no longer sign in can confirm who they are and authorise the payment to their linked payout account. */
-export async function settlementLinkMail(env: Env, to: string, name: string, token: string, v: { until: number; first: boolean; account: string }): Promise<boolean> {
-  const until = new Date(v.until).toISOString().slice(0, 16).replace('T', ' ');
-  return simpleMail(env, to, name, v.first ? 'your final earnings settlement' : 'more of your final settlement is ready', [
-    v.first ? 'Your creator account or agreement has ended, and we owe you earnings. You do not need to sign in to receive them.' : 'Another part of your final settlement can now be paid.',
-    `Open the link below to see what is paid now and what follows later, and to authorise the payment to your linked payout account (${v.account}). Payments go only to that account; it cannot be changed during the settlement.`,
-    `The link works once, until ${until} UTC. If you did not expect this email, you can ignore it.`,
-  ], { href: `${creatorOriginOf(env)}/settle/${token}`, label: 'Open your settlement' });
-}
-
-/** Tells a project's owner that a team member prepared a change to their payout or tax details: nothing changes until
- *  they confirm it on their earnings page (src/payout-delegation.ts). */
-export async function payoutChangeMail(env: Env, ownerId: string, by: string, project: string, what: string): Promise<boolean> {
-  const u = await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(ownerId).first<{ email: string | null; name: string | null }>();
-  if (!u?.email) return false;
-  return simpleMail(env, u.email, u.name || '', 'a change to your payout details is waiting for you', [
-    `${by}, a member of your team on ${project}, prepared a change to your payout details: ${what}.`,
-    'Nothing changes until you confirm it. If you did not expect this, reject it and check who has finance access on the project. The request lapses after 7 days.',
-  ], { href: `${creatorOriginOf(env)}/console/earnings`, label: 'Review the change' });
 }

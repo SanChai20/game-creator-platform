@@ -6,12 +6,13 @@ import { getSettings, type Settings } from '../settings';
 import {
   CURRENCY,
   FEE_POLICY,
-  MIN_CHARGE_PENCE,
+  MIN_CHARGE_CENTS,
   commissionBps,
-  gbp,
   isPurchaseActiveStatus,
+  money,
   orderStatusKey,
   split,
+  usd,
 } from '../contracts/commerce';
 import { OPERATOR, DEFAULT_BRAND } from '../contracts/game';
 import { CHECKOUT_LOCALE, sellerNote } from '../checkout-text';
@@ -27,16 +28,15 @@ import {
   applyDispute,
   earlyFraudWarning,
   freeSkillShared,
-  journal,
   normalizeCountry,
   owns,
   recordPaymentFailure,
   recordPurchase,
   sellerBlock,
+  type LostDispute,
   type StripeDispute,
 } from '../earnings';
 import {
-  autoRefundSmall,
   purchaseHistory,
   recordStripeRefund,
   refundFailedAlert,
@@ -48,16 +48,7 @@ import {
   type StripeRefund,
 } from '../refunds';
 import { casesOfPurchases } from '../purchase-help';
-import {
-  bookLicenseChange,
-  bookLicenseRefunds,
-  followLicenseRefunds,
-  grantLicense,
-  isPlan,
-  licenseSaleLines,
-  syncLicense,
-  syncLicenseStmt,
-} from '../license';
+import { followLicenseRefunds, grantLicense, isPlan, syncLicense, syncLicenseStmt } from '../license';
 import { followGiveBack, recordGiveBack } from '../give-back';
 import {
   HOLD_MS as COUPON_HOLD_MS,
@@ -67,16 +58,16 @@ import {
   holdForSlowPayment,
   releaseHold,
 } from '../coupons.js';
-import { MIN_COMMISSION_BPS, maxCashbackImmuneSubsidyPercent } from '../jam-prizes';
+import { MIN_COMMISSION_BPS, maxSubsidyPercent } from '../jam-prizes';
 import { giftBlocker, giftDelivered } from '../gifts';
 import { saleStopped } from '../risk';
-import { disputeFees, stripePayoutFailed, stripePayoutPaid } from '../cash';
+import { returnDisputeFee, returnRefundFees } from '../platform-fees';
 import { pushTo, socialHub } from '../social';
 // @ts-ignore plain JS module
 import { areFriends } from '../social-rules.js';
-import { moneyAlertMail } from '../mail';
+import { moneyAlertMail, saleDisputeMail } from '../mail';
 import { retryInbox } from '../stripe-inbox';
-import { stripe } from '../stripe';
+import { isAccountId, stripe } from '../stripe';
 import { now, parseJson, rid, token } from '../util';
 
 export const WATCH_TICKET_TTL_MS = 120_000;
@@ -458,37 +449,36 @@ export async function getBuyerPurchasesPage(
   };
 }
 
-/** Who sells a project, and whether it can be sold now: an active creator not barred by sanctions or a serious risk finding. */
-export async function sellerOf(env: Env, projectId: string): Promise<{ name: string; ready: boolean }> {
-  // The platform sells every game on its own account; selling needs no payout profile or tax form (those are required
-  // only for withdrawals). Only hard account, legal and safety stops prevent sales: suspended account, confirmed
-  // sanctions (sanctions_status = 'blocked', external review 2026-12-13), or a hiding / L4 risk finding that stops sales.
+/**
+ * Who sells a project, the Stripe account buyers pay, and whether it can be sold now. The creator sells their own game or
+ * build skill (docs/connect-usd.md): their selling account must be able to take payments, the creator must not be
+ * suspended, barred or paused for a review (sellerBlock), and the game not stopped by a hiding risk finding.
+ */
+export async function sellerOf(env: Env, projectId: string): Promise<{ name: string; account: string | null; ready: boolean }> {
   const o = await env.DB.prepare(
-    `SELECT u.status, u.name, p.owner_id, p.hidden_reason,
-      EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id AND pp.sanctions_status = 'blocked') AS sanctions_blocked,
+    `SELECT u.name, u.stripe_account, p.owner_id, p.hidden_reason,
       (SELECT finding_level FROM risk_cases rc WHERE rc.creator_id = u.id) AS finding_level FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?`,
   )
     .bind(projectId)
-    .first<{
-      status: string;
-      name: string;
-      owner_id: string;
-      hidden_reason: string | null;
-      sanctions_blocked: number;
-      finding_level: number | null;
-    }>();
+    .first<{ name: string; stripe_account: string | null; owner_id: string; hidden_reason: string | null; finding_level: number | null }>();
   const ready =
-    !!o &&
-    o.status === 'active' &&
-    !o.sanctions_blocked &&
-    !saleStopped(o.hidden_reason, o.finding_level) &&
-    !(await sellerBlock(env, o.owner_id));
-  return { name: o?.name || '', ready };
+    !!o && isAccountId(o.stripe_account) && !saleStopped(o.hidden_reason, o.finding_level) && !(await sellerBlock(env, o.owner_id));
+  return { name: o?.name || '', account: ready ? o!.stripe_account : null, ready };
+}
+
+/**
+ * What a sale of `amount` cents costs the creator at the platform and what they keep before Stripe's own fee. A discount
+ * HearthCade funds (`subsidy`) comes out of the platform's fee, so the creator gets what the undiscounted price gives.
+ * Stripe takes an application fee only when it is above 0 and below the payment.
+ */
+export function orderSplit(amount: number, subsidy: number, bps: number): { fee: number; creator: number } {
+  const fee = Math.max(0, Math.min(amount - 1, split(amount + subsidy, bps).platform - subsidy));
+  return { fee, creator: amount - fee };
 }
 
 export type CheckoutOpts = {
   open?: boolean;
-  listPence?: number;
+  listCents?: number;
   owner?: string;
   beneficiary?: string;
   digitalGoods?: boolean;
@@ -551,6 +541,12 @@ async function releasePromoHold(
   }
 }
 
+/**
+ * Opens Stripe Checkout. A creator license is the platform's own sale, on the platform's account. A game, a gift or a
+ * build skill is the creator's sale: a direct charge on their connected account (the Stripe-Account header), with the
+ * platform's commission as the application fee. The order and the session both keep the account, which is how the return
+ * from Checkout, refunds and disputes find the payment again.
+ */
 export async function checkout(
   c: Ctx,
   u: User,
@@ -565,10 +561,10 @@ export async function checkout(
   const gift = kind === 'gift';
   const platformSale = kind === 'creator_fee';
   const settings = await getSettings(c.env);
-  if (!settings.gbp_prices_confirmed) {
-    throw new AppError(409, 'Purchases open again shortly: prices are being set in pounds.', 'prices_unconfirmed');
+  if (!settings.usd_prices_confirmed) {
+    throw new AppError(409, 'Purchases open again shortly: prices are being set in US dollars.', 'prices_unconfirmed');
   }
-  if (!Number.isInteger(amount) || amount < MIN_CHARGE_PENCE) {
+  if (!Number.isInteger(amount) || amount < MIN_CHARGE_CENTS) {
     throw new AppError(409, 'This price is below the smallest card payment.', 'price_too_low');
   }
   if (o.owner && o.owner === u.id) {
@@ -578,19 +574,20 @@ export async function checkout(
   if (place && prohibitedPlace(place.country, place.region)) {
     throw new AppError(451, 'Paid purchases are not available in your country or region.', 'sale_prohibited');
   }
+  let account: string | null = null;
+  let sellerName = '';
   if (!platformSale) {
     const seller = await sellerOf(c.env, metadata.project_id);
-    if (!seller.ready) throw new AppError(409, 'This game is not for sale right now.', 'not_for_sale');
-    if (!(settings.min_paid_price_cents > 0)) {
-      throw new AppError(409, 'Paid games open soon: the store is not taking payments for games yet.', 'paid_checkout_closed');
-    }
-    amount = atPaidFloor(amount, o.listPence ?? amount, settings.min_paid_price_cents);
+    if (!seller.ready || !seller.account) throw new AppError(409, 'This game is not for sale right now.', 'not_for_sale');
+    account = seller.account;
+    sellerName = seller.name;
+    amount = atPaidFloor(amount, o.listCents ?? amount, settings.min_paid_price_cents);
     if (amount < settings.min_paid_price_cents) {
       throw new AppError(
         409,
-        `This price is below the lowest price the store accepts (${gbp(settings.min_paid_price_cents)}).`,
+        `This price is below the lowest price the store accepts (${usd(settings.min_paid_price_cents)}).`,
         'price_below_minimum',
-        gbp(settings.min_paid_price_cents),
+        usd(settings.min_paid_price_cents),
       );
     }
   }
@@ -623,7 +620,7 @@ export async function checkout(
       : metadata.sale_regular_cents
         ? { sale: true }
         : null;
-  const creatorDiscount = baseDiscount ? Math.max(0, (o.listPence ?? amount) - amount) : 0;
+  const creatorDiscount = baseDiscount ? Math.max(0, (o.listCents ?? amount) - amount) : 0;
 
   const slot = await acquire(c.env, `checkout:${u.id}:${saleKind}:${metadata.project_id || ''}:${o.beneficiary || u.id}`, 60_000);
   if (!slot) throw new AppError(409, 'Your checkout is already opening. Try again in a moment.', 'checkout_opening');
@@ -639,8 +636,8 @@ export async function checkout(
       id: string;
       kind: 'commission_bps' | 'subsidy_pool';
       value_int: number;
-      cap_pence: number;
-      spent_pence: number;
+      cap_cents: number;
+      spent_cents: number;
       starts_at: number;
       ends_at: number;
     };
@@ -649,13 +646,14 @@ export async function checkout(
     let effAmount = amount;
     let effBps = baseBps;
     let subsidy = 0;
-    let promoHoldPence = 0;
+    let promoHoldCents = 0;
     let discountObj: Record<string, unknown> | null = baseDiscount ? { ...baseDiscount, funded_by: 'creator' } : null;
 
     // Phase 1B commercial promos apply ONLY to direct paid game purchases (never gifts, skills, or licenses) when enabled.
-    if (saleKind === 'game' && settings.jam_commercial_promos_enabled && settings.gbp_prices_confirmed && metadata.project_id) {
+    // Both kinds come out of the platform's own fee: a lower commission, or a discount of at most the commission.
+    if (saleKind === 'game' && settings.jam_commercial_promos_enabled && metadata.project_id) {
       activePromo = await c.env.DB.prepare(
-        `SELECT id, kind, value_int, cap_pence, spent_pence, starts_at, ends_at
+        `SELECT id, kind, value_int, cap_cents, spent_cents, starts_at, ends_at
          FROM project_promos
          WHERE project_id = ?1 AND kind IN ('commission_bps', 'subsidy_pool')
            AND status = 'active' AND revoked_at IS NULL AND starts_at <= ?2 AND ends_at > ?2
@@ -665,7 +663,7 @@ export async function checkout(
         .first<ActivePromoRow>();
       if (activePromo) {
         const otherHeldRow = await c.env.DB.prepare(
-          `SELECT COALESCE(SUM(h.held_pence), 0) AS n
+          `SELECT COALESCE(SUM(h.held_cents), 0) AS n
            FROM promo_holds h LEFT JOIN orders o ON o.id = h.order_id
            WHERE h.promo_id = ?1 AND h.expires_at > ?2
              AND NOT (h.user_id = ?3 AND o.status = 'open' AND o.project_id = ?4 AND o.kind = 'game')`,
@@ -677,11 +675,11 @@ export async function checkout(
           const candBps = Math.max(MIN_COMMISSION_BPS, Math.min(baseBps, Math.round(activePromo.value_int)));
           if (candBps >= MIN_COMMISSION_BPS && candBps < baseBps) {
             const saved = Math.max(0, split(amount, baseBps).platform - split(amount, candBps).platform);
-            const fits = activePromo.cap_pence === 0 || activePromo.spent_pence + otherHeld + saved <= activePromo.cap_pence;
+            const fits = activePromo.cap_cents === 0 || activePromo.spent_cents + otherHeld + saved <= activePromo.cap_cents;
             if (fits) {
               promoId = activePromo.id;
               effBps = candBps;
-              promoHoldPence = saved;
+              promoHoldCents = saved;
               discountObj = {
                 ...(baseDiscount || {}),
                 promo: activePromo.id,
@@ -691,22 +689,22 @@ export async function checkout(
               };
             }
           }
-        } else if (activePromo.kind === 'subsidy_pool' && activePromo.cap_pence > 0) {
+        } else if (activePromo.kind === 'subsidy_pool' && activePromo.cap_cents > 0) {
           const alreadyPaidSub = await c.env.DB.prepare(
-            "SELECT 1 FROM orders WHERE user_id = ?1 AND promo_id = ?2 AND status = 'paid' AND platform_subsidy_pence > 0 LIMIT 1",
+            "SELECT 1 FROM orders WHERE user_id = ?1 AND promo_id = ?2 AND status = 'paid' AND platform_subsidy_cents > 0 LIMIT 1",
           )
             .bind(u.id, activePromo.id)
             .first();
           if (!alreadyPaidSub) {
-            const maxPct = maxCashbackImmuneSubsidyPercent(baseBps);
+            const maxPct = maxSubsidyPercent(baseBps);
             const pct = Math.min(Math.max(0, Math.round(activePromo.value_int)), maxPct);
-            const floorPence = Math.max(MIN_CHARGE_PENCE, settings.min_paid_price_cents || 0);
-            const candSub = pct > 0 && amount > floorPence ? Math.min(Math.floor((amount * pct) / 100), amount - floorPence) : 0;
-            if (candSub > 0 && activePromo.spent_pence + otherHeld + candSub <= activePromo.cap_pence) {
+            const floorCents = Math.max(MIN_CHARGE_CENTS, settings.min_paid_price_cents || 0);
+            const candSub = pct > 0 && amount > floorCents ? Math.min(Math.floor((amount * pct) / 100), amount - floorCents) : 0;
+            if (candSub > 0 && activePromo.spent_cents + otherHeld + candSub <= activePromo.cap_cents) {
               promoId = activePromo.id;
               subsidy = candSub;
               effAmount = amount - candSub;
-              promoHoldPence = candSub;
+              promoHoldCents = candSub;
               discountObj = {
                 ...(baseDiscount || {}),
                 promo: activePromo.id,
@@ -722,7 +720,7 @@ export async function checkout(
     const prevDiscount = discountObj ? JSON.stringify(discountObj) : '';
     const openOrders = (
       await c.env.DB.prepare(
-        `SELECT id, session_id, amount_pence, commission_bps, discount, promo_id, platform_subsidy_pence, created_at FROM orders
+        `SELECT id, session_id, stripe_account, amount_cents, currency, commission_bps, discount, promo_id, platform_subsidy_cents, created_at FROM orders
          WHERE user_id = ? AND kind = ? AND COALESCE(project_id, '') = ? AND COALESCE(beneficiary_id, '') = ? AND status = 'open' AND session_id IS NOT NULL AND created_at > ?
          ORDER BY created_at DESC LIMIT 5`,
       )
@@ -730,22 +728,26 @@ export async function checkout(
         .all<{
           id: string;
           session_id: string;
-          amount_pence: number;
+          stripe_account: string | null;
+          amount_cents: number;
+          currency: string;
           commission_bps: number;
           discount: string | null;
           promo_id: string | null;
-          platform_subsidy_pence: number | null;
+          platform_subsidy_cents: number | null;
           created_at: number;
         }>()
     ).results;
     const prev =
       openOrders.find(
         (r) =>
-          r.amount_pence === effAmount &&
+          r.amount_cents === effAmount &&
+          r.currency === CURRENCY &&
+          (r.stripe_account || null) === account &&
           r.commission_bps === effBps &&
           (r.discount || '') === prevDiscount &&
           (r.promo_id || '') === (promoId || '') &&
-          (r.platform_subsidy_pence || 0) === subsidy &&
+          (r.platform_subsidy_cents || 0) === subsidy &&
           r.created_at > t0 - 23 * 3600000,
       ) || null;
     if (prev && (!o.digitalGoods || consentAt)) {
@@ -754,6 +756,7 @@ export async function checkout(
         'GET',
         `/checkout/sessions/${encodeURIComponent(prev.session_id)}`,
         {},
+        { account: prev.stripe_account },
       ).catch(() => null);
       if (old?.status === 'open' && old.url) {
         if (metadata.coupon_id) await holdFor(c.env.DB, metadata.coupon_id, u.id, prev.session_id).run();
@@ -788,6 +791,7 @@ export async function checkout(
         'GET',
         `/checkout/sessions/${encodeURIComponent(ord.session_id)}`,
         {},
+        { account: ord.stripe_account },
       ).catch(() => null);
       if (sOld?.status === 'complete' && sOld.payment_status === 'unpaid') {
         const ordCoupon = parseJson<{ coupon?: string }>(ord.discount, {}).coupon;
@@ -808,10 +812,12 @@ export async function checkout(
       }
     }
 
-    let sp = split(effAmount + subsidy, effBps);
+    // a creator license is the platform's own sale: the whole price is its own, and there is no application fee
+    const splitOf = (cents: number, funded: number, bps: number) => (platformSale ? { fee: cents, creator: 0 } : orderSplit(cents, funded, bps));
+    let sp = splitOf(effAmount, subsidy, effBps);
     await c.env.DB.prepare(
-      `INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, discount, creator_discount_pence, platform_subsidy_pence, commission_bps, open_implementation, fee_policy, platform_pence, creator_pence, consent_at, created_at, buyer_ip_hash, promo_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_cents, amount_cents, discount, creator_discount_cents, platform_subsidy_cents, commission_bps, open_implementation, fee_policy, platform_cents, creator_cents, consent_at, created_at, buyer_ip_hash, promo_id, stripe_account)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
       .bind(
         orderId,
@@ -821,7 +827,7 @@ export async function checkout(
         o.beneficiary || u.id,
         platformSale ? null : o.owner || null,
         CURRENCY,
-        o.listPence ?? amount,
+        o.listCents ?? amount,
         effAmount,
         discountObj ? JSON.stringify(discountObj) : null,
         creatorDiscount,
@@ -829,12 +835,13 @@ export async function checkout(
         effBps,
         o.open ? 1 : 0,
         FEE_POLICY,
-        sp.platform,
+        sp.fee,
         sp.creator,
         consentAt,
         t0,
         await ipHash(c.env, c.req.raw),
         promoId,
+        account,
       )
       .run();
 
@@ -845,22 +852,22 @@ export async function checkout(
       const promoHoldExp = promoStripeExpSec * 1000 + 5 * 60_000;
       const holdId = 'ph_' + rid(16);
       const held = await c.env.DB.prepare(
-        `INSERT INTO promo_holds (id, promo_id, order_id, user_id, held_pence, expires_at, session_id, created_at)
+        `INSERT INTO promo_holds (id, promo_id, order_id, user_id, held_cents, expires_at, session_id, created_at)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7
          WHERE EXISTS (
            SELECT 1 FROM project_promos pr
            WHERE pr.id = ?2 AND pr.status = 'active' AND pr.revoked_at IS NULL AND pr.starts_at <= ?7 AND pr.ends_at > ?7
              AND (
-               (pr.kind = 'commission_bps' AND pr.cap_pence = 0)
-               OR (pr.cap_pence > 0 AND pr.spent_pence + COALESCE((SELECT SUM(h.held_pence) FROM promo_holds h WHERE h.promo_id = ?2 AND h.expires_at > ?7), 0) + ?5 <= pr.cap_pence)
+               (pr.kind = 'commission_bps' AND pr.cap_cents = 0)
+               OR (pr.cap_cents > 0 AND pr.spent_cents + COALESCE((SELECT SUM(h.held_cents) FROM promo_holds h WHERE h.promo_id = ?2 AND h.expires_at > ?7), 0) + ?5 <= pr.cap_cents)
              )
          )
          AND (?8 != 'subsidy_pool' OR (
            NOT EXISTS (SELECT 1 FROM promo_holds uh WHERE uh.promo_id = ?2 AND uh.user_id = ?4 AND uh.expires_at > ?7)
-           AND NOT EXISTS (SELECT 1 FROM orders uo WHERE uo.user_id = ?4 AND uo.promo_id = ?2 AND uo.status = 'paid' AND uo.platform_subsidy_pence > 0)
+           AND NOT EXISTS (SELECT 1 FROM orders uo WHERE uo.user_id = ?4 AND uo.promo_id = ?2 AND uo.status = 'paid' AND uo.platform_subsidy_cents > 0)
          ))`,
       )
-        .bind(holdId, promoId, orderId, u.id, promoHoldPence, promoHoldExp, t0, activePromo.kind)
+        .bind(holdId, promoId, orderId, u.id, promoHoldCents, promoHoldExp, t0, activePromo.kind)
         .run();
       if (!held.meta.changes) {
         // Budget exhausted or buyer already holds a subsidized order: fall back cleanly to standard terms on this order
@@ -869,21 +876,21 @@ export async function checkout(
         effBps = baseBps;
         subsidy = 0;
         discountObj = baseDiscount ? { ...baseDiscount, funded_by: 'creator' } : null;
-        sp = split(effAmount, effBps);
+        sp = splitOf(effAmount, 0, effBps);
         await c.env.DB.prepare(
-          'UPDATE orders SET amount_pence = ?, discount = ?, platform_subsidy_pence = 0, commission_bps = ?, platform_pence = ?, creator_pence = ?, promo_id = NULL WHERE id = ?',
+          'UPDATE orders SET amount_cents = ?, discount = ?, platform_subsidy_cents = 0, commission_bps = ?, platform_cents = ?, creator_cents = ?, promo_id = NULL WHERE id = ?',
         )
-          .bind(effAmount, discountObj ? JSON.stringify(discountObj) : null, effBps, sp.platform, sp.creator, orderId)
+          .bind(effAmount, discountObj ? JSON.stringify(discountObj) : null, effBps, sp.fee, sp.creator, orderId)
           .run();
       } else {
         stripeExpSec = promoStripeExpSec;
       }
     }
 
-    const taxOn = !!settings.stripe_tax_enabled;
-    const taxCode = String(
-      (saleKind === 'license' ? settings.tax_code_license : saleKind === 'skill' ? settings.tax_code_skill : settings.tax_code_game) || '',
-    ).trim();
+    // Tax on the platform's own sale (a creator license) is the platform's to collect; on a creator's sale it is theirs,
+    // in their own Stripe account.
+    const taxOn = platformSale && !!settings.stripe_tax_enabled;
+    const taxCode = String(settings.tax_code_license || '').trim();
     const meta = {
       ...metadata,
       order_id: orderId,
@@ -897,14 +904,16 @@ export async function checkout(
         'POST',
         '/checkout/sessions',
         {
-          managed_payments: { enabled: false },
+          // Stripe's Managed Payments (Stripe as merchant of record) is on by default for a new account's own sales, so
+          // it is turned off per session; a creator's connected account never has it.
+          ...(account ? {} : { managed_payments: { enabled: false } }),
           locale: CHECKOUT_LOCALE[lang],
           mode: 'payment',
           integration_identifier: 'hearthcade_checkout_kqzvmrtd',
           client_reference_id: u.id,
           customer_email: u.email,
           metadata: meta,
-          payment_intent_data: { metadata: meta },
+          payment_intent_data: { metadata: meta, ...(account && sp.fee > 0 ? { application_fee_amount: sp.fee } : {}) },
           line_items: {
             0: {
               quantity: 1,
@@ -914,7 +923,7 @@ export async function checkout(
                 ...(taxOn ? { tax_behavior: 'inclusive' } : {}),
                 product_data: {
                   name,
-                  description: `Sold by ${OPERATOR.name} on ${brand}`,
+                  description: `Sold by ${account ? sellerName.slice(0, 80) : OPERATOR.name} on ${brand}`,
                   ...(taxOn && taxCode ? { tax_code: taxCode } : {}),
                 },
               },
@@ -930,6 +939,7 @@ export async function checkout(
                 brand,
                 operator: OPERATOR.name,
                 origin,
+                creator: account ? sellerName : undefined,
                 waiver: !!consentAt,
                 skill,
                 giftFor: gift ? o.giftFor : undefined,
@@ -940,7 +950,7 @@ export async function checkout(
           cancel_url: `${backOrigin}${back}`,
           ...(stripeExpSec ? { expires_at: stripeExpSec } : {}),
         },
-        { idempotencyKey: orderId },
+        { idempotencyKey: orderId, account },
       );
     } catch (err) {
       if (promoId) await releasePromoHold(c.env.DB, orderId, null).catch(() => {});
@@ -950,8 +960,8 @@ export async function checkout(
 
     await c.env.DB.batch([
       c.env.DB.prepare(
-        'INSERT OR IGNORE INTO checkout_sessions (id, user_id, kind, consent_at, created_at, order_id, currency) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      ).bind(session.id, u.id, kind, consentAt, now(), orderId, CURRENCY),
+        'INSERT OR IGNORE INTO checkout_sessions (id, user_id, kind, consent_at, created_at, order_id, currency, stripe_account) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ).bind(session.id, u.id, kind, consentAt, now(), orderId, CURRENCY, account),
       c.env.DB.prepare('UPDATE orders SET session_id = ? WHERE id = ?').bind(session.id, orderId),
       ...(metadata.coupon_id ? [holdFor(c.env.DB, metadata.coupon_id, u.id, session.id)] : []),
       ...(promoId ? [c.env.DB.prepare('UPDATE promo_holds SET session_id = ? WHERE order_id = ?').bind(session.id, orderId)] : []),
@@ -960,6 +970,7 @@ export async function checkout(
   }
 }
 
+/** The Checkout Session behind a creator license payment: always on the platform's own account. */
 async function creatorFeeSession(env: Env, paymentIntent: string): Promise<string | null> {
   const list = await stripe<{ data: { id: string }[] }>(env, 'GET', '/checkout/sessions', {
     payment_intent: paymentIntent,
@@ -968,26 +979,18 @@ async function creatorFeeSession(env: Env, paymentIntent: string): Promise<strin
   return list.data[0]?.id || null;
 }
 
-async function revokeCreatorFee(
-  env: Env,
-  paymentIntent: string,
-  status: 'refunded' | 'disputed' = 'refunded',
-  disputeId?: string | null,
-): Promise<void> {
+/** A lost dispute on a creator license payment takes the license back. */
+async function revokeCreatorFee(env: Env, paymentIntent: string): Promise<void> {
   const sid = await creatorFeeSession(env, paymentIntent);
   if (!sid) return;
   const pay = await env.DB.prepare("SELECT id, user_id, status FROM payments WHERE provider_ref = ? AND kind = 'creator_fee'")
     .bind(sid)
     .first<{ id: string; user_id: string; status: string }>();
-  if (!pay || (pay.status !== 'paid' && pay.status !== status)) return;
-  if (pay.status === 'paid') {
-    await env.DB.batch([
-      env.DB.prepare("UPDATE payments SET status = ? WHERE id = ? AND status = 'paid'").bind(status, pay.id),
-      syncLicenseStmt(env, pay.user_id),
-    ]);
-  }
-  if (status === 'refunded') await bookLicenseRefunds(env, pay.id, paymentIntent);
-  else await bookLicenseChange(env, pay.id, 'license_dispute', disputeId);
+  if (pay?.status !== 'paid') return;
+  await env.DB.batch([
+    env.DB.prepare("UPDATE payments SET status = 'disputed' WHERE id = ? AND status = 'paid'").bind(pay.id),
+    syncLicenseStmt(env, pay.user_id),
+  ]);
   await syncLicense(env, pay.user_id);
 }
 
@@ -1018,58 +1021,65 @@ async function settleLicenseRefunds(env: Env, pi: string, total?: number, curren
   );
 }
 
-async function restoreCreatorFee(env: Env, paymentIntent: string, disputeId?: string | null): Promise<void> {
+/** A dispute on a creator license payment decided for the platform gives the license back. */
+async function restoreCreatorFee(env: Env, paymentIntent: string): Promise<void> {
   const sid = await creatorFeeSession(env, paymentIntent);
   if (!sid) return;
   const pay = await env.DB.prepare("SELECT id, user_id, status FROM payments WHERE provider_ref = ? AND kind = 'creator_fee'")
     .bind(sid)
     .first<{ id: string; user_id: string; status: string }>();
-  if (!pay || (pay.status !== 'disputed' && pay.status !== 'paid')) return;
-  if (pay.status === 'disputed') {
-    await env.DB.batch([
-      env.DB.prepare("UPDATE payments SET status = 'paid' WHERE id = ? AND status = 'disputed'").bind(pay.id),
-      syncLicenseStmt(env, pay.user_id),
-    ]);
-  }
-  await bookLicenseChange(env, pay.id, 'license_dispute_won', disputeId);
+  if (pay?.status !== 'disputed') return;
+  await env.DB.batch([
+    env.DB.prepare("UPDATE payments SET status = 'paid' WHERE id = ? AND status = 'disputed'").bind(pay.id),
+    syncLicenseStmt(env, pay.user_id),
+  ]);
   await syncLicense(env, pay.user_id);
 }
 
-async function syncPayment(env: Env, paymentIntent: string): Promise<void> {
-  const list = await stripe<{ data: any[] }>(env, 'GET', '/checkout/sessions', {
-    payment_intent: paymentIntent,
-    limit: 1,
-  });
-  if (list.data[0]) await applySession(env, list.data[0], false);
+/**
+ * Makes sure the sale behind a payment is recorded before a refund or a dispute is applied to it: Stripe does not promise
+ * the order of its events. Read from the account the payment was made on.
+ */
+async function syncPayment(env: Env, paymentIntent: string, account: string | null): Promise<void> {
+  const list = await stripe<{ data: any[] }>(
+    env,
+    'GET',
+    '/checkout/sessions',
+    { payment_intent: paymentIntent, limit: 1 },
+    { account },
+  );
+  if (list.data[0]) await applySession(env, list.data[0], account, false);
 }
 
-async function giveBackDuplicate(env: Env, pi: string, session: any, buyer: string): Promise<number | null> {
+async function giveBackDuplicate(env: Env, pi: string, session: any, buyer: string, account: string | null): Promise<number | null> {
   const t = await orderTerms(env, session);
   await recordGiveBack(env, {
     userId: buyer,
     sessionId: session.id,
     paymentIntent: pi,
+    account,
     amount: Number(session.amount_total || 0),
     currency: t.currency || CURRENCY,
     presentment: t.presentment,
     orderId: t.orderId,
   });
   const sid = String(session.id);
-  const r = await refundDuplicate(env, pi, sid);
+  const r = await refundDuplicate(env, pi, sid, account);
   if (!r?.id) return null;
-  const { newlyFailed } = await recordStripeRefund(env, { ...r, payment_intent: pi });
+  const { newlyFailed } = await recordStripeRefund(env, { ...r, payment_intent: pi, account });
   if (newlyFailed) await refundFailedAlert(env);
   await followGiveBack(env, pi);
   return r.status === 'succeeded' ? now() : null;
 }
 
-async function refundDuplicate(env: Env, pi: string, sessionId: string): Promise<StripeRefund> {
+/** Gives a second payment straight back. On a creator's account the platform's fee goes back to the creator with it. */
+async function refundDuplicate(env: Env, pi: string, sessionId: string, account: string | null): Promise<StripeRefund> {
   return stripe<StripeRefund>(
     env,
     'POST',
     '/refunds',
-    { payment_intent: pi, reason: 'duplicate', metadata: { session: sessionId } },
-    { idempotencyKey: 'dup:' + sessionId },
+    { payment_intent: pi, reason: 'duplicate', metadata: { session: sessionId }, ...withFee(account) },
+    { idempotencyKey: 'dup:' + sessionId, account },
   );
 }
 
@@ -1081,9 +1091,10 @@ async function orderTerms(env: Env, session: any) {
         .first<{
           commission_bps: number;
           fee_policy: string;
-          amount_pence: number;
+          amount_cents: number;
           open_implementation: number;
-          platform_subsidy_pence: number;
+          platform_subsidy_cents: number;
+          platform_cents: number;
           kind: string;
           user_id: string;
           project_id: string | null;
@@ -1097,14 +1108,14 @@ async function orderTerms(env: Env, session: any) {
   return {
     ...(mismatch ? { amountMismatch: mismatch } : {}),
     currency,
-    taxCents: Number(session?.total_details?.amount_tax || 0),
     orderId: order ? orderId : null,
     ...(order
       ? {
           commissionBps: order.commission_bps,
           feePolicy: order.fee_policy,
           openImplementation: !!order.open_implementation,
-          subsidyPence: order.platform_subsidy_pence || 0,
+          subsidyCents: order.platform_subsidy_cents || 0,
+          feeCents: order.platform_cents || 0,
         }
       : {}),
     presentment:
@@ -1129,6 +1140,7 @@ export async function blockedRefund(
   env: Env,
   session: any,
   pi: string | null,
+  account: string | null,
   undeliverable = false,
 ): Promise<'blocked_refunded' | 'blocked_refund_pending' | 'unavailable_refunded' | 'unavailable_refund_pending' | null> {
   if (!pi || !session?.id) return null;
@@ -1167,7 +1179,7 @@ export async function blockedRefund(
       .first();
     if (sold) return null;
     const address = session?.customer_details?.address || null;
-    seller = !prohibitedAddress(address) && (await sellerCannotSell(env, session, order, kind));
+    seller = !prohibitedAddress(address) && (await sellerCannotSell(env, session, order, kind, account));
     if (!seller && !prohibitedAddress(address)) return null;
   }
   if (!order && !mark) {
@@ -1186,7 +1198,7 @@ export async function blockedRefund(
     await releasePromoHold(env.DB, orderId, sid);
   }
   const pd = session?.presentment_details;
-  const own = String(session?.currency || 'gbp').toLowerCase();
+  const own = String(session?.currency || CURRENCY).toLowerCase();
   const cur =
     pd?.presentment_currency && String(pd.presentment_currency).toLowerCase() !== own
       ? String(pd.presentment_currency).toLowerCase()
@@ -1203,6 +1215,7 @@ export async function blockedRefund(
     userId: String(session?.metadata?.user_id || session?.client_reference_id || ''),
     sessionId: session.id,
     paymentIntent: pi,
+    account,
     amount: Number(session?.amount_total || 0),
     currency: own,
     presentment: t.presentment,
@@ -1212,13 +1225,14 @@ export async function blockedRefund(
   const left = total - live;
   if (left > 0) {
     const country = String(session?.customer_details?.address?.country || '').toUpperCase();
-    const refund = await stripe(
+    const refund = await stripe<StripeRefund>(
       env,
       'POST',
       '/refunds',
       {
         payment_intent: pi,
         ...(live > 0 ? { amount: left } : {}),
+        ...withFee(account),
         reason: 'requested_by_customer',
         metadata: {
           session: session.id,
@@ -1226,9 +1240,9 @@ export async function blockedRefund(
           why: undeliverable ? 'the gift could not be delivered' : seller ? 'the seller can no longer sell' : `billing country ${country} is prohibited`,
         },
       },
-      { idempotencyKey: `blocked:${session.id}:${live}` },
+      { idempotencyKey: `blocked:${session.id}:${live}`, account },
     );
-    await syncRefund(env, refund as any);
+    await syncRefund(env, { ...refund, account });
     ({ done, live } = await sums());
   }
   await followGiveBack(env, pi);
@@ -1237,14 +1251,20 @@ export async function blockedRefund(
   return back ? 'blocked_refunded' : 'blocked_refund_pending';
 }
 
+/** What a refund on a creator's account carries: the platform's fee goes back to the creator in proportion. */
+const withFee = (account: string | null) => (account ? { refund_application_fee: true } : {});
+
 /** Whether the seller can no longer sell what this Checkout is for, read from its order or, without one, from the
- *  Checkout Session's own metadata (the project, its owner, the buyer and the gift's recipient). */
+ *  Checkout Session's own metadata (the project, its owner, the buyer and the gift's recipient). A game, gift or build
+ *  skill paid on the platform's own account (a Checkout opened before the Connect plan) is nobody's sale any more. */
 async function sellerCannotSell(
   env: Env,
   session: any,
   row: { kind: string; user_id: string; beneficiary_id: string | null; owner_id: string | null; project_id: string | null; created_at: number } | null,
   kind: string,
+  account: string | null,
 ): Promise<boolean> {
+  if (!account && kind !== 'creator_fee' && kind !== 'license') return true;
   const m = session?.metadata || {};
   const projectId = row ? row.project_id : m.project_id ? String(m.project_id) : null;
   const order = row ?? {
@@ -1303,17 +1323,22 @@ export async function takenDownSince(env: Env, projectId: string, since: number)
 
 export async function sellerBarred(env: Env, ownerId: string): Promise<boolean> {
   const r = await env.DB.prepare(
-    "SELECT EXISTS (SELECT 1 FROM payout_profiles WHERE user_id = ?1 AND sanctions_status = 'blocked') OR EXISTS (SELECT 1 FROM risk_cases WHERE creator_id = ?1 AND finding_level >= 4) AS barred",
+    'SELECT 1 FROM risk_cases WHERE creator_id = ? AND finding_level >= 4',
   )
     .bind(ownerId)
-    .first<{ barred: number }>();
-  return !!r?.barred;
+    .first();
+  return !!r;
 }
 
 const giftEvent = (p: { id: string; slug: string; title: string }) => ({ id: p.id, slug: p.slug, title: p.title });
 
-export async function applySession(env: Env, session: any, replayPending = true): Promise<string> {
-  const out = await recordSession(env, session);
+/**
+ * Applies a paid Checkout Session, safely more than once. `account` is the Stripe account it was paid on, as Stripe said
+ * (the event's account, or the account the session was read back from): null for the platform's own. A creator license is
+ * only ever granted from the platform's account; a sale is recorded with the account it was paid to.
+ */
+export async function applySession(env: Env, session: any, account: string | null, replayPending = true): Promise<string> {
+  const out = await recordSession(env, session, account);
   const pi = typeof session?.payment_intent === 'string' ? session.payment_intent : session?.payment_intent?.id || null;
   if (pi && ['game', 'gift', 'skill', 'creator_fee'].includes(out) && (await env.DB.prepare('SELECT 1 FROM stripe_refunds WHERE payment_intent = ?').bind(pi).first())) {
     if (out === 'creator_fee') {
@@ -1353,21 +1378,31 @@ export async function applySession(env: Env, session: any, replayPending = true)
         .all<{ id: string }>()
     ).results;
     for (const evRow of pendingEvs) {
-      const ev = await stripe<any>(env, 'GET', `/events/${encodeURIComponent(evRow.id)}`).catch(() => null);
-      if (ev && eventPaymentIntent(ev) === pi) await processStripeEvent(env, ev).catch(() => {});
+      const ev = await stripe<any>(env, 'GET', `/events/${encodeURIComponent(evRow.id)}`, undefined, { account }).catch(() => null);
+      if (ev && eventPaymentIntent(ev) === pi) await processStripeEvent(env, { ...ev, ...(account ? { account } : {}) }).catch(() => {});
     }
   }
   return out;
 }
 
-async function recordSession(env: Env, session: any): Promise<string> {
+async function recordSession(env: Env, session: any, account: string | null): Promise<string> {
   if (!session || session.payment_status !== 'paid') {
     if (session?.status === 'complete' && session?.payment_status === 'unpaid') await holdForSlowSession(env, session);
     return 'unpaid';
   }
   const m = session.metadata || {};
   const pi = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id || null;
-  const blocked = await blockedRefund(env, session, pi);
+  if (account) {
+    // only a Checkout this platform opened on that account is one of its sales: the order says so
+    const ours = m.order_id
+      ? await env.DB.prepare('SELECT 1 FROM orders WHERE id = ? AND stripe_account = ?').bind(String(m.order_id), account).first()
+      : null;
+    if (!ours || m.kind === 'creator_fee') {
+      console.error('a payment on a connected account matches no order here, left alone', session.id, account);
+      return 'ignored';
+    }
+  }
+  const blocked = await blockedRefund(env, session, pi, account);
   if (blocked) return blocked;
   if (m.kind === 'creator_fee' && m.user_id) {
     const plan = isPlan(m.plan) ? m.plan : 'lifetime';
@@ -1388,15 +1423,10 @@ async function recordSession(env: Env, session: any): Promise<string> {
           paymentIntent: pi,
         });
     if (r === 'already_licensed') {
-      const refund = pi ? await refundDuplicate(env, pi, session.id) : null;
+      const refund = pi ? await refundDuplicate(env, pi, session.id, null) : null;
       const id = 'pay_' + rid(16);
       const amount = session.amount_total || 0;
-      const currency = String(session.currency || 'gbp').toLowerCase();
-      const lines =
-        amount > 0 && currency === CURRENCY
-          ? licenseSaleLines(amount, Number(session?.total_details?.amount_tax || 0))
-          : null;
-      const guard = { sql: 'EXISTS (SELECT 1 FROM payments WHERE id = ?)', args: [id] };
+      const currency = String(session.currency || CURRENCY).toLowerCase();
       await env.DB.batch([
         env.DB.prepare(
           "INSERT OR IGNORE INTO payments (id, user_id, kind, amount_cents, provider, provider_ref, status, plan, created_at, currency, order_id, presentment_currency, presentment_amount, payment_intent) VALUES (?, ?, 'creator_fee', ?, 'stripe', ?, 'refunding', ?, ?, ?, ?, ?, ?, ?)",
@@ -1413,9 +1443,6 @@ async function recordSession(env: Env, session: any): Promise<string> {
           terms.presentment?.amount ?? null,
           pi,
         ),
-        ...(lines
-          ? journal(env, id, 'license_sale', lines, { evidence: `stripe checkout ${session.id} (duplicate)`, guard })
-          : []),
         ...(terms.orderId && terms.buyerCountry
           ? [env.DB.prepare('UPDATE orders SET buyer_country = COALESCE(?, buyer_country) WHERE id = ?').bind(terms.buyerCountry, terms.orderId)]
           : []),
@@ -1452,6 +1479,7 @@ async function recordSession(env: Env, session: any): Promise<string> {
       provider: 'stripe' as const,
       providerRef: session.id,
       paymentIntent: pi,
+      stripeAccount: account,
       ...(await orderTerms(env, session)),
     };
     try {
@@ -1460,11 +1488,11 @@ async function recordSession(env: Env, session: any): Promise<string> {
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'game';
       await releasePromoHold(env.DB, sale.orderId, session.id);
-      const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
+      const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id, account) : null;
       await env.DB.batch([
         env.DB.prepare(
-          "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?)",
-        ).bind('pur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, sale.currency, sale.orderId, sale.buyerCountry),
+          "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at, refunded_at, duplicate, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, ?, 'refunded', ?, ?, 1, ?, ?, ?)",
+        ).bind('pur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, account, now(), doneAt, sale.currency, sale.orderId, sale.buyerCountry),
         ...(sale.orderId && sale.buyerCountry
           ? [env.DB.prepare('UPDATE orders SET buyer_country = COALESCE(?, buyer_country) WHERE id = ?').bind(sale.buyerCountry, sale.orderId)]
           : []),
@@ -1486,15 +1514,16 @@ async function recordSession(env: Env, session: any): Promise<string> {
       provider: 'stripe' as const,
       providerRef: session.id,
       paymentIntent: pi,
+      stripeAccount: account,
       giftedBy: m.user_id,
       ...(await orderTerms(env, session)),
     };
     if (m.recipient_id === p.owner_id) {
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
-      const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
+      const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id, account) : null;
       await env.DB.batch([
         env.DB.prepare(
-          "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?, ?)",
+          "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, ?, 'refunded', ?, ?, 1, ?, ?, ?, ?)",
         ).bind(
           'pur_' + rid(20),
           m.recipient_id,
@@ -1503,6 +1532,7 @@ async function recordSession(env: Env, session: any): Promise<string> {
           sale.priceCents,
           session.id,
           pi,
+          account,
           now(),
           doneAt,
           m.user_id,
@@ -1522,15 +1552,15 @@ async function recordSession(env: Env, session: any): Promise<string> {
       // the gift cannot be delivered (the recipient left or blocked the giver, the game went off sale): the payment is
       // given back in full instead of the event failing and the money being kept (review 2026-12-19)
       if ((e as AppError)?.code === 'gift_delivery_ineligible' && pi) {
-        const back = await blockedRefund(env, session, pi, true);
+        const back = await blockedRefund(env, session, pi, account, true);
         if (back) return back;
       }
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM purchases WHERE provider_ref = ?').bind(session.id).first()) return 'gift';
-      const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
+      const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id, account) : null;
       await env.DB.batch([
         env.DB.prepare(
-          "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, 1, ?, ?, ?, ?)",
+          "INSERT OR IGNORE INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at, refunded_at, duplicate, gifted_by, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, ?, 'refunded', ?, ?, 1, ?, ?, ?, ?)",
         ).bind(
           'pur_' + rid(20),
           m.recipient_id,
@@ -1539,6 +1569,7 @@ async function recordSession(env: Env, session: any): Promise<string> {
           sale.priceCents,
           session.id,
           pi,
+          account,
           now(),
           doneAt,
           m.user_id,
@@ -1590,6 +1621,7 @@ async function recordSession(env: Env, session: any): Promise<string> {
       provider: 'stripe' as const,
       providerRef: session.id,
       paymentIntent: pi,
+      stripeAccount: account,
       item: 'skill' as const,
       ...(await orderTerms(env, session)),
     };
@@ -1598,11 +1630,11 @@ async function recordSession(env: Env, session: any): Promise<string> {
     } catch (e) {
       if (!/UNIQUE/i.test(String((e as Error).message))) throw e;
       if (await env.DB.prepare('SELECT 1 FROM skill_purchases WHERE provider_ref = ?').bind(session.id).first()) return 'skill';
-      const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id) : null;
+      const doneAt = pi ? await giveBackDuplicate(env, pi, session, m.user_id, account) : null;
       await env.DB.batch([
         env.DB.prepare(
-          "INSERT OR IGNORE INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, refunded_at, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, 'refunded', ?, ?, ?, ?, ?)",
-        ).bind('spur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, now(), doneAt, sale.currency, sale.orderId, sale.buyerCountry),
+          "INSERT OR IGNORE INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, stripe_account, status, created_at, refunded_at, currency, order_id, buyer_country) VALUES (?, ?, ?, ?, ?, 0, 0, 'stripe', ?, ?, ?, 'refunded', ?, ?, ?, ?, ?)",
+        ).bind('spur_' + rid(20), m.user_id, p.id, p.owner_id, sale.priceCents, session.id, pi, account, now(), doneAt, sale.currency, sale.orderId, sale.buyerCountry),
         ...(sale.orderId && sale.buyerCountry
           ? [env.DB.prepare('UPDATE orders SET buyer_country = COALESCE(?, buyer_country) WHERE id = ?').bind(sale.buyerCountry, sale.orderId)]
           : []),
@@ -1626,8 +1658,8 @@ export function eventPaymentIntent(event: any): string | null {
 export async function inboxStripeEvent(env: Env, event: any): Promise<boolean> {
   const id = String(event?.id || '');
   if (!id) return true;
-  await env.DB.prepare('INSERT OR IGNORE INTO stripe_events (id, type, received_at, payment_intent) VALUES (?, ?, ?, ?)')
-    .bind(id, String(event.type || '').slice(0, 80), now(), eventPaymentIntent(event))
+  await env.DB.prepare('INSERT OR IGNORE INTO stripe_events (id, type, received_at, payment_intent, stripe_account) VALUES (?, ?, ?, ?, ?)')
+    .bind(id, String(event.type || '').slice(0, 80), now(), eventPaymentIntent(event), isAccountId(event.account) ? event.account : null)
     .run();
   return !(await env.DB.prepare('SELECT 1 FROM stripe_events WHERE id = ? AND processed_at IS NOT NULL').bind(id).first());
 }
@@ -1657,10 +1689,12 @@ export const retryStripeEvents = (env: Env, max = 10): Promise<number> => retryI
 
 async function handleStripeEvent(env: Env, event: any): Promise<void> {
   const o = event.data?.object;
+  // a creator's sale happened on their connected account, which the event names; a creator license on the platform's own
+  const account: string | null = isAccountId(event.account) ? event.account : null;
   const piOf = (x: any): string | null => (typeof x === 'string' ? x : x?.id) || null;
   if (event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded') {
     if (event.type === 'checkout.session.completed' && o?.payment_status === 'unpaid') await holdForSlowSession(env, o);
-    await applySession(env, o);
+    await applySession(env, o, account);
   } else if (event.type === 'checkout.session.async_payment_failed' || event.type === 'checkout.session.expired') {
     const newStatus = event.type === 'checkout.session.expired' ? 'expired' : 'failed';
     const orderId = o?.metadata?.order_id ? String(o.metadata.order_id) : null;
@@ -1675,14 +1709,16 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
     await releasePromoHold(env.DB, orderId, o?.id ? String(o.id) : null);
   } else if (event.type === 'charge.refunded' && o?.payment_intent) {
     const pi = piOf(o.payment_intent)!;
-    await syncPayment(env, pi);
+    await syncPayment(env, pi, account);
     const out = await syncStripeRefunds(
       env,
       pi,
       o.amount > 0 ? o.amount : undefined,
       typeof o.currency === 'string' ? o.currency : null,
+      account,
     );
-    if (out === 'none') {
+    if (account) await returnRefundFees(env, pi, account);
+    else if (out === 'none') {
       await settleLicenseRefunds(
         env,
         pi,
@@ -1692,10 +1728,11 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
     }
     await followGiveBack(env, pi);
   } else if ((event.type === 'refund.created' || event.type === 'refund.updated' || event.type === 'refund.failed') && o?.object === 'refund') {
-    await syncRefund(env, o);
+    await syncRefund(env, { ...o, account });
     const pi = piOf(o.payment_intent);
     if (pi) {
-      await settleLicenseRefunds(env, pi);
+      if (account) await returnRefundFees(env, pi, account);
+      else await settleLicenseRefunds(env, pi);
       await followGiveBack(env, pi);
     }
   } else if (
@@ -1704,46 +1741,35 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
     o?.id
   ) {
     const pi = piOf(o.payment_intent)!;
-    await syncPayment(env, pi);
-    await syncStripeRefunds(env, pi);
-    const d = await stripe<StripeDispute>(env, 'GET', `/disputes/${encodeURIComponent(o.id)}`);
-    const r = await applyDispute(env, { ...d, payment_intent: pi });
-    await disputeFees(env, d);
-    if ((r === 'held' || r === 'open') && d.status === 'warning_needs_response') {
-      await autoRefundSmall(env, pi, 'inquiry', d.id, (await getSettings(env)).dispute_fee_cents, r === 'held');
-    }
-    if (d.status === 'needs_response') {
+    await syncPayment(env, pi, account);
+    await syncStripeRefunds(env, pi, undefined, undefined, account);
+    const d = await stripe<StripeDispute>(env, 'GET', `/disputes/${encodeURIComponent(o.id)}`, undefined, { account });
+    // the creator answers a dispute on their sale in their own Stripe dashboard; when it is lost, the platform gives its
+    // fee on the lost part back, which Stripe does not do by itself
+    const r = await applyDispute(env, { ...d, payment_intent: pi }, account ? (lost: LostDispute) => returnDisputeFee(env, d, lost, account) : undefined);
+    const waiting = d.status === 'needs_response' || d.status === 'warning_needs_response';
+    if (waiting && (r === 'opened' || r === 'open')) {
+      const told = `mail:dispute:${d.id}:${d.status}`;
+      if (!(await hasMark(env, told)) && (await saleDisputeMail(env, pi, d).catch(() => false))) await setMark(env, told, 400 * 86400);
+    } else if (d.status === 'needs_response' && r === 'none' && !account) {
       const alertKey = `alert:dispute:${d.id}`;
-      if (!(await hasMark(env, alertKey))) {
-        const due = d.evidence_details?.due_by
-          ? new Date(d.evidence_details.due_by * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
-          : 'unknown';
-        const amt = d.amount != null ? `${d.amount} ${String(d.currency || 'gbp').toUpperCase()}` : 'unknown amount';
-        if (r === 'held' || r === 'open') {
-          const sale = await env.DB.prepare(
-            "SELECT 'game' AS item, id, (dispute_ref = ?2) AS ours, (status = 'paid') AS live FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT 'skill', id, (dispute_ref = ?2) AS ours, (status = 'paid') AS live FROM skill_purchases WHERE payment_intent = ?1 ORDER BY ours DESC, live DESC LIMIT 1",
-          )
-            .bind(pi, d.id)
-            .first<{ item: string; id: string }>();
-          await setMark(env, alertKey, 30 * 86400);
-          await moneyAlertMail(env, `Stripe dispute needs response: ${d.id}`, [
-            `Dispute ${d.id} on ${sale ? `${sale.item} sale ${sale.id}` : 'sale'} (${pi}): ${amt}, reason: ${d.reason || 'unknown'}.`,
-            `Evidence due by: ${due}. Earnings are held until the dispute is decided.`,
-          ]).catch(() => 0);
-        } else if (r === 'none') {
-          const lic = await env.DB.prepare(
+      const lic = (await hasMark(env, alertKey))
+        ? null
+        : await env.DB.prepare(
             "SELECT id, user_id, amount_cents, currency FROM payments WHERE kind = 'creator_fee' AND payment_intent = ? LIMIT 1",
           )
             .bind(pi)
             .first<{ id: string; user_id: string; amount_cents: number; currency: string }>();
-          if (lic) {
-            await setMark(env, alertKey, 30 * 86400);
-            await moneyAlertMail(env, `Stripe dispute on creator license: ${d.id}`, [
-              `Dispute ${d.id} on creator license payment ${lic.id} of account ${lic.user_id} (${pi}): ${amt} (order ${lic.amount_cents} ${String(lic.currency || 'gbp').toUpperCase()}), reason: ${d.reason || 'unknown'}.`,
-              `Evidence due by: ${due}. Decide whether to respond in the Stripe Dashboard.`,
-            ]).catch(() => 0);
-          }
-        }
+      if (lic) {
+        const due = d.evidence_details?.due_by
+          ? new Date(d.evidence_details.due_by * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
+          : 'unknown';
+        const amt = d.amount != null ? money(d.amount, d.currency || CURRENCY) : 'unknown amount';
+        await setMark(env, alertKey, 30 * 86400);
+        await moneyAlertMail(env, `Stripe dispute on creator license: ${d.id}`, [
+          `Dispute ${d.id} on creator license payment ${lic.id} of account ${lic.user_id} (${pi}): ${amt} (order ${money(lic.amount_cents, lic.currency || CURRENCY)}), reason: ${d.reason || 'unknown'}.`,
+          `Evidence due by: ${due}. Decide whether to respond in the Stripe Dashboard.`,
+        ]).catch(() => 0);
       }
     }
     if (r === 'none') {
@@ -1758,18 +1784,16 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
           throw new AppError(502, 'The payment service could not complete this request. Try again.', 'stripe_unknown');
         }
       }
-      if (d.status === 'won' || d.status === 'warning_closed') await restoreCreatorFee(env, pi, d.id);
-      else if (d.status === 'lost') await revokeCreatorFee(env, pi, 'disputed', d.id);
+      if (!account && (d.status === 'won' || d.status === 'warning_closed')) await restoreCreatorFee(env, pi);
+      else if (!account && d.status === 'lost') await revokeCreatorFee(env, pi);
     }
-  } else if (event.type === 'payout.paid' && o?.object === 'payout') {
-    await stripePayoutPaid(env, o);
-  } else if (event.type === 'payout.failed' && o?.object === 'payout') {
-    await stripePayoutFailed(env, o);
   } else if (event.type === 'radar.early_fraud_warning.created' && o?.payment_intent) {
     const pi = piOf(o.payment_intent)!;
-    await syncPayment(env, pi);
+    await syncPayment(env, pi, account);
     if (await earlyFraudWarning(env, pi, String(o.id || 'efw'))) {
-      await autoRefundSmall(env, pi, 'early_fraud_warning', String(o.id || 'efw'), (await getSettings(env)).dispute_fee_cents);
+      // the creator decides: refunding now is usually cheaper than the chargeback that tends to follow
+      const told = `mail:efw:${String(o.id || pi)}`;
+      if (!(await hasMark(env, told)) && (await saleDisputeMail(env, pi, null).catch(() => false))) await setMark(env, told, 400 * 86400);
     } else {
       const lic = await env.DB.prepare(
         "SELECT id, user_id, amount_cents FROM payments WHERE payment_intent = ? AND kind = 'creator_fee' AND status = 'paid'",
@@ -1778,7 +1802,7 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
         .first<{ id: string; user_id: string; amount_cents: number }>();
       if (lic) {
         await moneyAlertMail(env, 'early fraud warning on a creator license', [
-          `License payment ${lic.id} (${pi}) of account ${lic.user_id}, ${lic.amount_cents}p: the card's bank reported it as fraud (${String(o.id || 'efw')}).`,
+          `License payment ${lic.id} (${pi}) of account ${lic.user_id}, ${usd(lic.amount_cents)}: the card's bank reported it as fraud (${String(o.id || 'efw')}).`,
           'Decide whether to refund it and end the license before a dispute arrives.',
         ]).catch(() => 0);
       } else {

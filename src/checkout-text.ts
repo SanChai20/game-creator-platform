@@ -1,7 +1,8 @@
-// The note under Stripe Checkout's Pay button (custom_text.submit), in the six web app languages. Horylo LLC is the
-// seller of record for every purchase on the platform (games, gifts, build skills and creator licenses, Purchase Terms §1).
-// Stripe renders Markdown links in custom text (docs.stripe.com/payments/checkout/custom-components "Customize text"), so
-// the terms and the refund policy show as two labelled links instead of raw URLs.
+// The note under Stripe Checkout's Pay button (custom_text.submit), in the six web app languages. It names the seller:
+// Horylo LLC for a creator license (the platform's own sale), the creator for a game, gift or build skill (a payment on the
+// creator's own selling account, docs/connect-usd.md). Stripe renders Markdown links in custom text
+// (docs.stripe.com/payments/checkout/custom-components "Customize text"), so the terms and the refund policy show as two
+// labelled links instead of raw URLs.
 import type { Lang } from './contracts/langs';
 
 type Note = {
@@ -13,37 +14,37 @@ type Note = {
 const NOTE: Record<Lang, Note> = {
   en: {
     platform: (b, o) => `${b} is developed and operated by ${o}, the seller of this purchase.`,
-    creator: (c, b, o) => `Created by ${c}. ${b} is operated by ${o}, the seller of this purchase.`,
+    creator: (c, b, o) => `Sold by ${c}, an independent creator on ${b} (operated by ${o}). Your payment goes directly to ${c}.`,
     waiver: 'You asked for access right away, so the 14-day right to cancel no longer applies.',
     skill: 'Build skills are non-refundable.', gift: (to) => `This is a gift for ${to}: gifts are non-refundable.`, terms: 'Terms', refunds: 'Refund policy',
   },
   zh: {
     platform: (b, o) => `${b} 由 ${o} 开发和运营，${o} 是本次购买的销售方。`,
-    creator: (c, b, o) => `由 ${c} 创作。${b} 由 ${o} 运营，${o} 是本次购买的销售方。`,
+    creator: (c, b, o) => `本商品由 ${b}（由 ${o} 运营）上的独立创作者 ${c} 出售，你的付款直接付给 ${c}。`,
     waiver: '你已要求立即获得内容，因此不再适用 14 天内取消的权利。',
     skill: '构建技能不可退款。', gift: (to) => `这是送给 ${to} 的礼物：赠送的游戏不可退款。`, terms: '条款', refunds: '退款政策',
   },
   'zh-TW': {
     platform: (b, o) => `${b} 由 ${o} 開發和營運，${o} 是本次購買的銷售方。`,
-    creator: (c, b, o) => `由 ${c} 創作。${b} 由 ${o} 營運，${o} 是本次購買的銷售方。`,
+    creator: (c, b, o) => `本商品由 ${b}（由 ${o} 營運）上的獨立創作者 ${c} 出售，你的款項直接付給 ${c}。`,
     waiver: '你已要求立即取得內容，因此不再適用 14 天內取消的權利。',
     skill: '構建技能不可退款。', gift: (to) => `這是送給 ${to} 的禮物：贈送的遊戲不可退款。`, terms: '條款', refunds: '退款政策',
   },
   ja: {
     platform: (b, o) => `${b} は ${o} が開発・運営しており、${o} がこの購入の販売者です。`,
-    creator: (c, b, o) => `${c} が制作。${b} は ${o} が運営しており、${o} がこの購入の販売者です。`,
+    creator: (c, b, o) => `${b}（運営：${o}）の独立クリエイター ${c} が販売しています。お支払いは ${c} に直接届きます。`,
     waiver: 'すぐに利用することを選んだため、14 日間の撤回権は適用されません。',
     skill: 'ビルドスキルは返金できません。', gift: (to) => `${to} へのギフトです。ギフトは返金できません。`, terms: '利用規約', refunds: '返金ポリシー',
   },
   ko: {
     platform: (b, o) => `${b}은(는) ${o}이(가) 개발하고 운영하며, ${o}이(가) 이 구매의 판매자입니다.`,
-    creator: (c, b, o) => `${c} 제작. ${b}은(는) ${o}이(가) 운영하며, ${o}이(가) 이 구매의 판매자입니다.`,
+    creator: (c, b, o) => `${b}(운영: ${o})의 독립 크리에이터 ${c}이(가) 판매합니다. 결제 금액은 ${c}에게 바로 지급됩니다.`,
     waiver: '바로 이용하기를 요청하셨으므로 14일 이내 청약 철회 권리가 적용되지 않습니다.',
     skill: '빌드 스킬은 환불되지 않습니다.', gift: (to) => `${to}님에게 보내는 선물입니다. 선물은 환불되지 않습니다.`, terms: '이용약관', refunds: '환불 정책',
   },
   es: {
     platform: (b, o) => `${b} está desarrollado y operado por ${o}, el vendedor de esta compra.`,
-    creator: (c, b, o) => `Creado por ${c}. ${b} está operado por ${o}, el vendedor de esta compra.`,
+    creator: (c, b, o) => `Lo vende ${c}, creador independiente en ${b} (operado por ${o}). El pago va directamente a ${c}.`,
     waiver: 'Pediste acceso inmediato, así que el derecho a cancelar en 14 días ya no se aplica.',
     skill: 'Las habilidades de creación no son reembolsables.', gift: (to) => `Es un regalo para ${to}: los regalos no son reembolsables.`, terms: 'Términos', refunds: 'Política de reembolso',
   },

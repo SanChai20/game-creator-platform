@@ -1,22 +1,22 @@
-// Canonical GBP integer-pence commerce, commission, refund, payout & pricing rules.
+// Canonical USD integer-cents commerce, commission, refund & pricing rules (Connect + USD plan, docs/connect-usd.md).
 // Shared by backend services (src/services/*, src/money.ts, src/earnings.ts, src/refunds.ts)
 // and frontend pages (Earnings, Revenue, Game, Purchases, lib.tsx).
 // Browser- and Worker-safe (ES2022/Safari 16+, zero DOM, Node, or Cloudflare globals, zero vendor names).
 
 /** The business currency across the entire platform. */
-export const CURRENCY = 'gbp';
-export const BUSINESS_CURRENCY = 'GBP';
+export const CURRENCY = 'usd';
+export const BUSINESS_CURRENCY = 'USD';
 /** Commission policy version locked on each order at checkout. */
-export const FEE_POLICY = 'v7.3';
-/** Smallest card charge accepted in GBP pence; discounts never reduce a paid price below this. */
-export const MIN_CHARGE_PENCE = 30;
+export const FEE_POLICY = 'connect-1';
+/** Smallest card charge accepted in US cents; discounts never reduce a paid price below this. */
+export const MIN_CHARGE_CENTS = 50;
 /** Creators receive at least this many days' notice before a commission rate change takes effect. */
 export const COMMISSION_NOTICE_DAYS = 30;
 
 // Default platform commerce parameters (authoritative server settings override when configured)
-export const DEFAULT_PLATFORM_FEE_PERCENT = 15;
-export const DEFAULT_PLATFORM_FEE_OPEN_PERCENT = 8;
-export const DEFAULT_SKILL_FEE_PERCENT = 15;
+export const DEFAULT_PLATFORM_FEE_PERCENT = 10;
+export const DEFAULT_PLATFORM_FEE_OPEN_PERCENT = 5;
+export const DEFAULT_SKILL_FEE_PERCENT = 5;
 
 export const DEFAULT_REFUND_WINDOW_HOURS = 24;
 export const DEFAULT_REFUND_MAX_PLAY_MINUTES = 15;
@@ -26,30 +26,20 @@ export const DEFAULT_REFUND_LIMIT_DAYS = 30;
 export const TAKEDOWN_REFUND_DAYS = 60;
 /** Days after a refund is issued while bank/card settlement notice is shown to the buyer. */
 export const REFUND_SETTLEMENT_WAIT_DAYS = 14;
-/** Default earnings review hold period before cleared earnings become withdrawable. */
-export const DEFAULT_EARNINGS_HOLD_DAYS = 14;
-export const SALE_CHECKING_NOTICE_DAYS = 14;
-
-/** Minimum available balance required for a standard creator withdrawal (10000 pence = £100.00). */
-export const DEFAULT_PAYOUT_MIN_PENCE = 10000;
-export const PAYOUT_ACCOUNT_HOLD_HOURS = 48;
-export const EMAIL_CHANGE_HOLD_HOURS = 48;
-export const PAYOUT_ACTION_DAYS = 7;
-
 export const DEFAULT_TRIAL_MAX_MINUTES = 120;
-export const DEFAULT_GAME_PRICE_MIN_PENCE = 199;
-export const DEFAULT_GAME_PRICE_MAX_PENCE = 9999;
+export const DEFAULT_GAME_PRICE_MIN_CENTS = 199;
+export const DEFAULT_GAME_PRICE_MAX_CENTS = 9999;
 export const DEFAULT_SALE_MIN_PERCENT_OFF = 10;
 export const DEFAULT_SALE_MAX_DAYS = 30;
-export const DEFAULT_SALE_PRICE_MIN_PENCE = 99;
+export const DEFAULT_SALE_PRICE_MIN_CENTS = 99;
 
 // ---------------------------------------------------------------------------------------------
-// Currency & GBP integer-pence formatting
+// Currency & USD integer-cents formatting
 // ---------------------------------------------------------------------------------------------
-/** £12.34 for 1234. Negative amounts get a real minus sign. */
-export function gbp(pence: number): string {
-  const v = Math.round(Number(pence) || 0);
-  return `${v < 0 ? '−' : ''}£${(Math.abs(v) / 100).toFixed(2)}`;
+/** $12.34 for 1234. Negative amounts get a real minus sign. */
+export function usd(cents: number): string {
+  const v = Math.round(Number(cents) || 0);
+  return `${v < 0 ? '−' : ''}$${(Math.abs(v) / 100).toFixed(2)}`;
 }
 
 const ZERO_DECIMAL = new Set(['BIF', 'CLP', 'DJF', 'GNF', 'IDR', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']);
@@ -62,19 +52,19 @@ export function minorDecimals(currency: string): number {
 }
 export const minorUnits = minorDecimals;
 
-/** Formats an amount in any currency using its minor units (defaults to GBP pence). */
-export function money(minor: number, currency = 'gbp'): string {
+/** Formats an amount in any currency using its minor units (defaults to US cents). */
+export function money(minor: number, currency = 'usd'): string {
   const c = String(currency || '').toUpperCase();
-  if (!c || c === 'GBP') return gbp(minor);
+  if (!c || c === 'USD') return usd(minor);
   const exp = minorDecimals(c);
   const v = (Number(minor) || 0) / 10 ** exp;
   return `${c} ${v.toFixed(exp)}`;
 }
 
-/** Parses a pounds amount typed by a person ("12", "12.5", "£12.50") into integer pence, or null. */
-export function parsePounds(v: unknown): number | null {
+/** Parses a dollar amount typed by a person ("12", "12.5", "$12.50") into integer cents, or null. */
+export function parseDollars(v: unknown): number | null {
   if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v * 100) : null;
-  const m = String(v ?? '').trim().replace(/^£\s*/, '').match(/^(\d{1,7})(?:\.(\d{1,2}))?$/);
+  const m = String(v ?? '').trim().replace(/^\$\s*/, '').match(/^(\d{1,7})(?:\.(\d{1,2}))?$/);
   return m ? Number(m[1]) * 100 + Number((m[2] || '0').padEnd(2, '0')) : null;
 }
 
@@ -128,9 +118,10 @@ export function commissionBps(cs: CommissionSettings, kind: SaleKind, open = fal
   return open ? toBps(s.platform_fee_open_percent) : toBps(s.platform_fee_percent);
 }
 
-/** Splits a GBP split base (discounted, excluding transaction tax) at a commission in basis points. */
-export function split(basePence: number, commission: number): { platform: number; creator: number } {
-  const base = Math.max(0, Math.round(Number(basePence) || 0));
+/** Splits a discounted price at a commission in basis points: the platform's application fee and the creator's part
+ *  before Stripe's own fee. */
+export function split(baseCents: number, commission: number): { platform: number; creator: number } {
+  const base = Math.max(0, Math.round(Number(baseCents) || 0));
   const b = Math.max(0, Math.min(10000, Math.round(commission)));
   const platform = Math.min(base, Math.floor((base * b + 5000) / 10000));
   return { platform, creator: base - platform };
@@ -167,21 +158,16 @@ export function cutPercent(s: FeeSettings, open: boolean): number {
 export const freeSkillShared = (p: { open_implementation?: number | boolean | null; skill_price_cents?: number | null }): boolean =>
   !!p.open_implementation && !(Number(p.skill_price_cents) > 0);
 
-export function splitSale(basePence: number, s: FeeSettings, open = false): { fee: number; net: number; cut: number; cut_percent: number; bps: number } {
+export function splitSale(baseCents: number, s: FeeSettings, open = false): { fee: number; net: number; cut: number; cut_percent: number; bps: number } {
   const bpsVal = commissionBps({ ...s, skill_fee_percent: 0 }, 'game', open);
-  const { platform, creator } = split(basePence, bpsVal);
+  const { platform, creator } = split(baseCents, bpsVal);
   return { fee: platform, net: creator, cut: platform, cut_percent: bpsVal / 100, bps: bpsVal };
 }
 
-export function splitSkillSale(basePence: number, s: Pick<CommissionSettings, 'skill_fee_percent'>): { fee: number; net: number; cut: number; cut_percent: number; bps: number } {
+export function splitSkillSale(baseCents: number, s: Pick<CommissionSettings, 'skill_fee_percent'>): { fee: number; net: number; cut: number; cut_percent: number; bps: number } {
   const bpsVal = commissionBps({ platform_fee_percent: 0, platform_fee_open_percent: 0, ...s }, 'skill');
-  const { platform, creator } = split(basePence, bpsVal);
+  const { platform, creator } = split(baseCents, bpsVal);
   return { fee: platform, net: creator, cut: platform, cut_percent: bpsVal / 100, bps: bpsVal };
-}
-
-/** Review hold period in ms (never shorter than the refund window). */
-export function holdMs(s: { earnings_hold_days?: number; refund_window_hours?: number }): number {
-  return Math.max(Math.max(0, s.earnings_hold_days || 0) * 86400000, Math.max(0, s.refund_window_hours || 0) * 3600000);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -301,95 +287,33 @@ export function effectiveTrialMinutes(
   return Math.max(0, Math.min(g.trial_minutes || 0, cap));
 }
 
-export function effectivePayPence(basePricePence: number, couponPricePence?: number | null, bundlePricePence?: number | null): number {
+export function effectivePayCents(basePriceCents: number, couponPriceCents?: number | null, bundlePriceCents?: number | null): number {
   return Math.min(
-    Math.max(0, basePricePence),
-    couponPricePence != null ? couponPricePence : Infinity,
-    bundlePricePence != null ? bundlePricePence : Infinity,
+    Math.max(0, basePriceCents),
+    couponPriceCents != null ? couponPriceCents : Infinity,
+    bundlePriceCents != null ? bundlePriceCents : Infinity,
   );
 }
 
 // ---------------------------------------------------------------------------------------------
-// Payout Countries, Currencies, Tax Forms & Threshold Rules
+// Where creators can sell
 // ---------------------------------------------------------------------------------------------
-export const TAX_FORMS = ['W-9', 'W-8BEN'] as const;
-export type TaxForm = typeof TAX_FORMS[number];
-
-/** Sanctioned / closed countries that can never receive creator payouts. */
-export const NO_PAYOUT_COUNTRIES: readonly string[] = ['CU', 'IR', 'KP', 'SY', 'RU', 'BY'];
-
-export const PAYOUT_CURRENCIES: readonly string[] = [
-  'GBP', 'EUR', 'USD', 'CAD', 'AUD', 'NZD', 'JPY', 'HKD', 'SGD', 'CNY', 'KRW', 'MXN', 'BRL', 'INR', 'CHF',
-  'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'HUF', 'RON', 'TRY', 'ZAR', 'IDR', 'MYR', 'PHP', 'THB', 'VND', 'AED', 'ILS',
-];
-
-export const OPEN_PAYOUT_STATUSES = ['quoted', 'reauth', 'authorized', 'funding', 'unknown', 'held'] as const;
-
-export function taxFormFor(country: string): TaxForm {
-  const c = String(country || '').trim().toUpperCase();
-  return c === 'US' ? 'W-9' : 'W-8BEN';
-}
-
-export function openPayoutCurrencies(rawSetting: unknown, alipayEnabled = false): string[] {
-  const list = String(rawSetting ?? '').toUpperCase().split(/[\s,]+/).filter(Boolean);
-  const base = list.length ? list : [...PAYOUT_CURRENCIES];
-  return base.filter((c) => c !== 'CNY' || alipayEnabled);
-}
+/** The countries a creator's selling account can be opened in (admin setting `seller_countries`). */
+export { sellerCountries, sellerCountryOpen } from '../regions';
 
 /** Every ISO 3166 country code; the web app takes the names from the browser in the reader's language. */
 export const ISO_COUNTRIES: readonly string[] = 'AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS YE YT ZA ZM ZW'.split(' ');
-
-export function isPayoutCountryOpen(rawSetting: unknown, country: string, alipayEnabled = false): boolean {
-  const c = String(country || '').trim().toUpperCase();
-  if (!/^[A-Z]{2}$/.test(c) || NO_PAYOUT_COUNTRIES.includes(c)) return false;
-  if (alipayEnabled && (c === 'CN' || c === 'HK' || c === 'MO')) return true;
-  const open = String(rawSetting ?? '').toUpperCase().split(/[\s,]+/).filter((x) => /^[A-Z]{2}$/.test(x));
-  return !open.length || open.includes(c);
-}
-
-export interface BalanceSummary {
-  total: number;
-  available: number;
-  pending: number;
-  held: number;
-  reserved: number;
-  offset: number;
-  withdrawable?: number;
-  reserve?: number;
-  currency: 'gbp';
-}
-
-export function canRequestWithdrawal(input: {
-  payoutsEnabled: boolean;
-  eligible: boolean;
-  recipientLinked: boolean;
-  hasOpenPayout: boolean;
-  gateBlocked: boolean;
-  withdrawablePence: number;
-  minPence: number;
-}): boolean {
-  return (
-    input.payoutsEnabled &&
-    input.eligible &&
-    input.recipientLinked &&
-    !input.hasOpenPayout &&
-    !input.gateBlocked &&
-    input.withdrawablePence >= input.minPence
-  );
-}
 
 // ---------------------------------------------------------------------------------------------
 // Sale Breakdown & Display Key Helpers
 // ---------------------------------------------------------------------------------------------
 export interface SaleBreakdown {
-  grossPence: number;
-  feePence: number;
-  netPence: number;
-  taxPence: number;
+  grossCents: number;
+  feeCents: number;
+  netCents: number;
   grossFormatted: string;
   feeFormatted: string;
   netFormatted: string;
-  taxFormatted: string;
   effectiveCommissionPercent: number;
   isSettled: boolean;
 }
@@ -398,26 +322,21 @@ export function formatSaleBreakdown(o: {
   price_cents: number;
   fee_cents: number;
   net_cents: number;
-  tax_cents?: number | null;
   status: string;
   currency?: string | null;
 }): SaleBreakdown {
   const cur = String(o.currency || CURRENCY).toLowerCase();
-  const grossPence = Math.round(Number(o.price_cents) || 0);
-  const feePence = Math.round(Number(o.fee_cents) || 0);
-  const netPence = Math.round(Number(o.net_cents) || 0);
-  const taxPence = Math.round(Number(o.tax_cents) || 0);
-  const base = Math.max(0, grossPence - taxPence);
-  const effectiveCommissionPercent = base > 0 ? Math.round((feePence / base) * 1000) / 10 : 0;
+  const grossCents = Math.round(Number(o.price_cents) || 0);
+  const feeCents = Math.round(Number(o.fee_cents) || 0);
+  const netCents = Math.round(Number(o.net_cents) || 0);
+  const effectiveCommissionPercent = grossCents > 0 ? Math.round((feeCents / grossCents) * 1000) / 10 : 0;
   return {
-    grossPence,
-    feePence,
-    netPence,
-    taxPence,
-    grossFormatted: money(grossPence, cur),
-    feeFormatted: money(feePence, cur),
-    netFormatted: money(netPence, cur),
-    taxFormatted: money(taxPence, cur),
+    grossCents,
+    feeCents,
+    netCents,
+    grossFormatted: money(grossCents, cur),
+    feeFormatted: money(feeCents, cur),
+    netFormatted: money(netCents, cur),
     effectiveCommissionPercent,
     isSettled: o.status === 'paid' || o.status === 'dispute_won',
   };
@@ -429,22 +348,3 @@ export function orderStatusKey(o: { status: string; refund_status?: string | nul
   if (o.duplicate) return 'duplicate_refunded';
   return o.status;
 }
-
-export const LEDGER_KIND_KEYS = [
-  'sale', 'skill_sale', 'processing_fee', 'refund', 'partial_refund', 'refund_failed',
-  'dispute', 'dispute_won', 'dispute_lost', 'payout', 'payout_returned', 'adjustment',
-] as const;
-export type LedgerKindKey = typeof LEDGER_KIND_KEYS[number];
-
-export const PAYOUT_STATUS_TONES: Record<string, 'good' | 'warn' | 'bad' | undefined> = {
-  sent: 'good',
-  delivered: 'good',
-  authorized: 'warn',
-  funding: 'warn',
-  quoted: 'warn',
-  reauth: 'warn',
-  held: 'warn',
-  unknown: 'warn',
-  returned: 'bad',
-  failed: 'bad',
-};

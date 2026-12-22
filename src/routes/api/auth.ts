@@ -47,7 +47,7 @@ import { mfaRequiredError, requireConfirmed, requireMfa, requireMfaIfStrong, ste
 import { authFeature } from '../../auth-feature';
 import { pageLang } from '../../consent-text';
 import { deleteAccount, deleteBlocker } from '../../account';
-import { devMailOn, devOutbox, payoutActionMail, testMailbox } from '../../mail';
+import { devMailOn, devOutbox, testMailbox } from '../../mail';
 import {
   TWO_FACTOR_CODES_PER_15_MIN,
   TWO_FACTOR_CODES_PER_DAY,
@@ -744,14 +744,6 @@ api.post('/account/email', async (c) => {
     c.env.DB.prepare('DELETE FROM signup_links WHERE email = ?').bind(u.email),
   ]);
   await sendAuthMail(c.env, u.email, pageLang(c.req.raw), { kind: 'email_changed', name: u.name, email: r.email }).catch(() => false);
-  if (await c.env.DB.prepare('SELECT 1 FROM payout_profiles WHERE user_id = ?').bind(u.id).first()) {
-    const until = t + Math.max(0, (await getSettings(c.env)).email_change_hold_hours) * 3600000;
-    await Promise.all(
-      [payoutActionMail(c.env, u.id, 'email_changed', { until, to: u.email }), payoutActionMail(c.env, u.id, 'email_changed', { until })].map((x) =>
-        x.catch(() => false),
-      ),
-    );
-  }
   return c.json({ ok: true, email: r.email });
 });
 

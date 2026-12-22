@@ -9,18 +9,17 @@
 // self-service until an admin gives it back), automatic refunds are off, or Stripe did not answer. While a request
 // A request is judged by the moment it was made. Build skills are non-refundable and never get one.
 //
-// The money of every refund (settleRefund): since payments v5 every sale is charged on the platform's own Stripe account,
-// so the refund is made there, the buyer gets the full price back, and the creator's share of the sale is taken back from
-// their earnings ledger (src/earnings.ts); the processing fee Stripe keeps is the platform's. Stripe can leave a refund
-// pending, and rarely fail it: every refund's state is kept in stripe_refunds and only what has succeeded reverses a sale
-// (see "the refund lifecycle" below).
+// The money of every refund (settleRefund): a sale is a payment on the creator's own Stripe account (docs/connect-usd.md),
+// so the refund is made there and comes out of the creator's balance, the buyer gets the full price back, and the platform
+// gives its commission (the application fee) back to the creator in proportion. Stripe can leave a refund pending (the
+// creator's balance is too low, for one), and rarely fail it: every refund's state is kept in stripe_refunds and only
+// what has succeeded reverses a sale (see "the refund lifecycle" below).
 import { AppError, notFound, type Env } from './env';
-import { chargeTotals, gbp } from './money';
+import { CURRENCY, chargeTotals, usd } from './money';
 export { chargeTotals } from './money';
 import { getSettings, type Settings } from './settings';
-import { applyDispute, journal, partialRefund, refundPurchase, releaseTakedownHold, restoreRefund, TAKEDOWN_RELEASABLE, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
+import { applyDispute, partialRefund, refundPurchase, restoreRefund, UNCONFIRMED_PLAY_S, type StripeDispute } from './earnings';
 import { withLease } from './locks';
-import { returnTakedownFees } from './takedown';
 import { moneyAlertMail, refundDecidedMail, refundFailedMail, refundReceivedMail, saleRefundedMail, sendMail } from './mail';
 import { stripe, stripeReady } from './stripe';
 import { now, rid } from './util';
@@ -69,7 +68,7 @@ export interface RefundState {
   request: RefundRequestInfo | null;
 }
 
-export interface PurchaseRow { id: string; user_id: string; project_id: string; owner_id: string; price_cents: number; fee_cents: number; net_cents: number; provider: string; payment_intent: string | null; status: string; created_at: number; title?: string; gifted_by?: string | null; dispute_open_at?: number | null; currency?: string | null; presentment_currency?: string | null; presentment_amount?: number | null }
+export interface PurchaseRow { id: string; user_id: string; project_id: string; owner_id: string; price_cents: number; fee_cents: number; net_cents: number; provider: string; payment_intent: string | null; status: string; created_at: number; title?: string; gifted_by?: string | null; dispute_open_at?: number | null; currency?: string | null; presentment_currency?: string | null; presentment_amount?: number | null; stripe_account?: string | null }
 
 /** The policy itself, without the database: every reason that applies, most important first. */
 export function refundReasons(s: RS, p: Pick<PurchaseRow, 'status' | 'provider' | 'payment_intent' | 'price_cents' | 'created_at'> & { gifted_by?: string | null; dispute_open_at?: number | null }, playedS: number, at: number, o: { refundedBefore?: boolean; request?: Pick<RefundRequestInfo, 'status'> | null } = {}): RefundReason[] {
@@ -198,15 +197,28 @@ export async function gameRefundState(env: Env, s: RS & Limits, userId: string, 
   return pub((await refundStates(env, s, userId, [p])).get(p.id)!);
 }
 
+/** Where a payment being refunded is: the creator's Stripe account (null: the platform's own), and whether the platform
+ *  took a commission on it, which goes back to the creator with the refund. */
+export interface RefundAt { account: string | null; fee: boolean }
+
 /** The money side of a refund: Stripe in production, a stub in tests. */
 export interface RefundPay {
-  /** refunds what is left of the charge on the platform's Stripe account. Each attempt has its own idempotency key
+  /** refunds what is left of the charge, on the account it was paid to. Each attempt has its own idempotency key
    *  (refund:<purchase>:<attempt>): a network retry of one attempt refunds once, and a new attempt after a failure makes a
    *  new refund instead of replaying the first answer. Returns the refund's id, Stripe's status for it (succeeded,
    *  pending, …) and its amount and currency (the charge's own currency). */
-  refund(paymentIntent: string, purchaseId: string, by: 'buyer' | 'admin', attempt: number): Promise<{ id: string | null; status: string | null; amount?: number; currency?: string }>;
+  refund(paymentIntent: string, purchaseId: string, by: 'buyer' | 'admin', attempt: number, at?: RefundAt): Promise<{ id: string | null; status: string | null; amount?: number; currency?: string }>;
   /** every refund already on the payment, from Stripe; read before a new attempt so one whose answer was lost is used */
-  list?(paymentIntent: string): Promise<StripeRefund[]>;
+  list?(paymentIntent: string, account?: string | null): Promise<StripeRefund[]>;
+}
+
+/** The Stripe account a payment was made on, from the platform's own records: the creator's for a sale, null for the
+ *  platform's own (a creator license). */
+export async function paymentAccount(env: Env, pi: string): Promise<string | null> {
+  return (await env.DB.prepare(`SELECT stripe_account AS a FROM purchases WHERE payment_intent = ?1 AND stripe_account IS NOT NULL
+      UNION ALL SELECT stripe_account FROM skill_purchases WHERE payment_intent = ?1 AND stripe_account IS NOT NULL
+      UNION ALL SELECT stripe_account FROM payments WHERE payment_intent = ?1 AND stripe_account IS NOT NULL
+      UNION ALL SELECT stripe_account FROM stripe_refunds WHERE payment_intent = ?1 AND stripe_account IS NOT NULL LIMIT 1`).bind(pi).first<{ a: string }>())?.a || null;
 }
 
 export const refundKey = (purchaseId: string, attempt: number) => `refund:${purchaseId}:${attempt}`;
@@ -219,12 +231,14 @@ const claimable = (t = now()) => CLAIMABLE.replace('?S', String(t - STALE_CLAIM_
 
 export function stripePay(env: Env): RefundPay {
   return {
-    async refund(pi, purchaseId, _by, attempt) {   // the same parameters whoever asks, so a retry under the same key is accepted
-      const r = await stripe<{ id: string; status?: string; amount?: number; currency?: string }>(env, 'POST', '/refunds', { payment_intent: pi, reason: 'requested_by_customer', metadata: { purchase: purchaseId } }, { idempotencyKey: refundKey(purchaseId, attempt) });
+    async refund(pi, purchaseId, _by, attempt, at) {   // the same parameters whoever asks, so a retry under the same key is accepted
+      const r = await stripe<{ id: string; status?: string; amount?: number; currency?: string }>(env, 'POST', '/refunds',
+        { payment_intent: pi, reason: 'requested_by_customer', metadata: { purchase: purchaseId }, ...(at?.account && at.fee ? { refund_application_fee: true } : {}) },
+        { idempotencyKey: refundKey(purchaseId, attempt), account: at?.account });
       return { id: r?.id || null, status: r?.status || null, ...(r?.amount != null ? { amount: r.amount } : {}), ...(r?.currency ? { currency: r.currency } : {}) };
     },
-    async list(pi) {
-      return (await stripe<{ data?: StripeRefund[] }>(env, 'GET', '/refunds', { payment_intent: pi, limit: '100' }))?.data || [];
+    async list(pi, account) {
+      return (await stripe<{ data?: StripeRefund[] }>(env, 'GET', '/refunds', { payment_intent: pi, limit: '100' }, { account }))?.data || [];
     },
   };
 }
@@ -238,15 +252,18 @@ export function stripePay(env: Env): RefundPay {
 /** How far along a state is: a refund only moves forward (an older event arriving late never moves it back). */
 const RANK: Record<string, number> = { pending: 0, requires_action: 0, succeeded: 1, failed: 2, canceled: 2 };
 const FAILED = new Set(['failed', 'canceled']);
-export interface StripeRefund { id?: string; status?: string | null; amount?: number; currency?: string | null; failure_reason?: string | null; payment_intent?: string | { id: string } | null; metadata?: Record<string, string> | null }
+/** A Stripe refund, with the account it was made on when the caller knows it (undefined: it does not). */
+export interface StripeRefund { id?: string; status?: string | null; amount?: number; currency?: string | null; failure_reason?: string | null; payment_intent?: string | { id: string } | null; metadata?: Record<string, string> | null; account?: string | null }
 
 /**
  * Records a refund's state (from our own call, a webhook, or Stripe's list). Returns true when it newly failed. The state
  * only moves forward, but the amount and currency are Stripe's own and are corrected from any event that carries them,
  * even one whose state is not new. `estimate` marks an amount we worked out ourselves (Stripe's answer had none): it is
- * kept only until Stripe reports the real one.
+ * kept only until Stripe reports the real one. A refund the platform made says so in its metadata, whoever reports it
+ * first; any other ('stripe') was made in a Stripe dashboard, and the platform's commission on it still has to go back
+ * (src/platform-fees.ts).
  */
-export async function recordStripeRefund(env: Env, r: StripeRefund, by?: 'buyer' | 'admin' | 'stripe', o: { estimate?: boolean; tries?: number } = {}): Promise<{ pi: string | null; newlyFailed: boolean }> {
+export async function recordStripeRefund(env: Env, r: StripeRefund, by?: 'buyer' | 'admin' | 'platform' | 'stripe', o: { estimate?: boolean; tries?: number } = {}): Promise<{ pi: string | null; newlyFailed: boolean }> {
   const pi = typeof r.payment_intent === 'string' ? r.payment_intent : r.payment_intent?.id || null;
   const status = String(r.status || 'pending').slice(0, 20);
   if (!r.id || !pi || !(status in RANK)) return { pi, newlyFailed: false };
@@ -254,8 +271,9 @@ export async function recordStripeRefund(env: Env, r: StripeRefund, by?: 'buyer'
   const t = now(), cur = await env.DB.prepare('SELECT status, amount, currency FROM stripe_refunds WHERE id = ?').bind(r.id).first<{ status: string; amount: number; currency: string | null }>();
   if (!cur) {
     const purchase = r.metadata?.purchase || (await env.DB.prepare('SELECT id FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT id FROM skill_purchases WHERE payment_intent = ?1 LIMIT 1').bind(pi).first<{ id: string }>())?.id || null;
-    const ins = await env.DB.prepare('INSERT OR IGNORE INTO stripe_refunds (id, payment_intent, purchase_id, amount, currency, status, failure_reason, requested_by, created_at, updated_at, failed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(r.id, pi, purchase, amount, currency, status, FAILED.has(status) ? String(r.failure_reason || status).slice(0, 80) : null, by || 'stripe', t, t, FAILED.has(status) ? t : null).run();
+    const account = r.account !== undefined ? r.account : await paymentAccount(env, pi), ours = !!(r.metadata?.purchase || r.metadata?.session);
+    const ins = await env.DB.prepare('INSERT OR IGNORE INTO stripe_refunds (id, payment_intent, purchase_id, amount, currency, status, failure_reason, requested_by, created_at, updated_at, failed_at, stripe_account) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(r.id, pi, purchase, amount, currency, status, FAILED.has(status) ? String(r.failure_reason || status).slice(0, 80) : null, by || (ours ? 'platform' : 'stripe'), t, t, FAILED.has(status) ? t : null, account).run();
     if (ins.meta.changes) return { pi, newlyFailed: FAILED.has(status) };
     return recordStripeRefund(env, r, by, o);   // written meanwhile by another event: treated as an update
   }
@@ -280,7 +298,7 @@ export async function recordStripeRefund(env: Env, r: StripeRefund, by?: 'buyer'
 export async function settleStripeRefunds(env: Env, pi: string, chargeAmount?: number, chargeCurrency?: string | null): Promise<'refunded' | 'partial' | 'restored' | 'none'> {
   // Settled until nothing is left to change (external review 2026-12-13): two refund events settled at once each read
   // the succeeded total before acting, so the one that read it first could write back an older total after the other
-  // (200p and 300p refunded, the sale left at 200p and the creator charged for 200p). Every pass reads the total again
+  // ($2 and $3 refunded, the sale left at $2). Every pass reads the total again
   // after its own change, so whichever settles last ends the sale at what has actually succeeded.
   let out: 'refunded' | 'partial' | 'restored' | 'none' = 'none';
   for (let n = 0; n < 4; n++) {
@@ -296,9 +314,9 @@ async function settleOnce(env: Env, pi: string, chargeAmount?: number, chargeCur
     .bind(pi).first<{ id: string; status: string; price_cents: number; refunded_cents: number; currency: string | null; presentment_currency: string | null; presentment_amount: number | null }>();
   if (!p) return 'none';
   // Each succeeded refund is compared with the charge in its own currency (Stripe's refund amounts are in the charge's
-  // currency: the order's GBP, or what the buyer paid under Adaptive Pricing), never GBP pence against cents of
-  // another currency. What has been refunded is then the same share of the order's GBP price (v7.5 §6).
-  const totals = chargeTotals(p, chargeAmount, chargeCurrency), own = String(p.currency || 'gbp').toLowerCase();
+  // currency: the order's USD, or what the buyer paid under Adaptive Pricing), never US cents against the minor units of
+  // another currency. What has been refunded is then the same share of the order's USD price (v7.5 §6).
+  const totals = chargeTotals(p, chargeAmount, chargeCurrency), own = String(p.currency || CURRENCY).toLowerCase();
   const sums = (await env.DB.prepare("SELECT COALESCE(lower(currency), ?2) AS cur, COALESCE(SUM(amount), 0) AS n FROM stripe_refunds WHERE payment_intent = ?1 AND status = 'succeeded' GROUP BY 1").bind(pi, own).all<{ cur: string; n: number }>()).results;
   let share = 0;
   for (const x of sums) {
@@ -307,7 +325,7 @@ async function settleOnce(env: Env, pi: string, chargeAmount?: number, chargeCur
     else if (x.n > 0) console.error('refund in a currency its charge does not have, not counted', pi, x.cur, x.n);
   }
   // full only when the charge's own currency says so (review v1 P2-06): ¥1,999 of ¥2,000 is a partial refund, though its
-  // share of £10.00 rounds to the whole price, so a partial share stops a penny short of it
+  // share of $10.00 rounds to the whole price, so a partial share stops a cent short of it
   const total = p.price_cents, done = share >= 1 - 1e-9 ? total : Math.min(total - 1, Math.max(0, Math.round(share * total)));
   if (p.status === 'refunded') {
     // a duplicate payment given back at once is marked refunded only when its refund has succeeded
@@ -318,17 +336,17 @@ async function settleOnce(env: Env, pi: string, chargeAmount?: number, chargeCur
       ]);
       return 'none';
     }
-    // the full refund did not stay successful: the money is still with the platform, so the sale counts again
+    // the full refund did not stay successful: the money is still with the creator, so the sale counts again
     if (!(await restoreRefund(env, p.id))) return 'none';
     await env.DB.prepare("UPDATE refund_requests SET status = 'pending', review_reason = 'refund_failed', decided_by = NULL, notified_at = NULL, notice_sent = 0, notice_attempts = 0 WHERE purchase_id = ? AND status IN ('refunded', 'refunding')").bind(p.id).run();
     // the sale is paid again at the partial total it had before the full refund; what has succeeded now may be less (a
     // partial refund that failed too), even nothing, so the total is set to it either way (audit R14 re-review)
     await partialRefund(env, pi, done);
-    // a dispute hold reopened by the restore is brought in line with the dispute as Stripe has it now: if the inquiry
-    // closed meanwhile, no further event would ever release it (2026-12-12 re-verification, N8)
-    const back = await env.DB.prepare('SELECT dispute_ref FROM purchases WHERE id = ?1 AND dispute_open_at IS NOT NULL UNION ALL SELECT dispute_ref FROM skill_purchases WHERE id = ?1 AND dispute_open_at IS NOT NULL').bind(p.id).first<{ dispute_ref: string | null }>();
+    // a dispute reopened by the restore is brought in line with the dispute as Stripe has it now: if the inquiry
+    // closed meanwhile, no further event would ever end it (2026-12-12 re-verification, N8)
+    const back = await env.DB.prepare('SELECT dispute_ref, stripe_account FROM purchases WHERE id = ?1 AND dispute_open_at IS NOT NULL UNION ALL SELECT dispute_ref, stripe_account FROM skill_purchases WHERE id = ?1 AND dispute_open_at IS NOT NULL').bind(p.id).first<{ dispute_ref: string | null; stripe_account: string | null }>();
     if (back?.dispute_ref) {
-      try { await applyDispute(env, { ...(await stripe<StripeDispute>(env, 'GET', `/disputes/${encodeURIComponent(back.dispute_ref)}`)), payment_intent: pi }); }
+      try { await applyDispute(env, { ...(await stripe<StripeDispute>(env, 'GET', `/disputes/${encodeURIComponent(back.dispute_ref)}`, undefined, { account: back.stripe_account })), payment_intent: pi }); }
       catch (e) { console.warn('dispute re-read after a failed refund did not work; the next dispute event decides', p.id, (e as Error).message); }
     }
     return 'restored';
@@ -347,12 +365,13 @@ async function settleOnce(env: Env, pi: string, chargeAmount?: number, chargeCur
 }
 
 /** Every refund on a payment, read from Stripe (the trusted record behind charge.refunded, whose total can include
- *  refunds that have not succeeded yet). */
-export async function syncStripeRefunds(env: Env, pi: string, chargeAmount?: number, chargeCurrency?: string | null): Promise<string> {
-  const list = await stripe<{ data?: StripeRefund[] }>(env, 'GET', '/refunds', { payment_intent: pi, limit: '100' });
+ *  refunds that have not succeeded yet), on the account the payment was made on. */
+export async function syncStripeRefunds(env: Env, pi: string, chargeAmount?: number, chargeCurrency?: string | null, on?: string | null): Promise<string> {
+  const account = on !== undefined ? on : await paymentAccount(env, pi);
+  const list = await stripe<{ data?: StripeRefund[] }>(env, 'GET', '/refunds', { payment_intent: pi, limit: '100' }, { account });
   let failed = 0;
   for (const r of list?.data || []) {
-    const rec = await recordStripeRefund(env, { ...r, payment_intent: pi });
+    const rec = await recordStripeRefund(env, { ...r, payment_intent: pi, account });
     if (rec.newlyFailed) failed++;
     if (r.id && FAILED.has(String(r.status))) {
       await env.DB.prepare("UPDATE refund_requests SET status = 'pending', review_reason = 'refund_failed', decided_by = NULL WHERE refund_ref = ? AND status = 'refunding'").bind(r.id).run();
@@ -360,55 +379,6 @@ export async function syncStripeRefunds(env: Env, pi: string, chargeAmount?: num
   }
   if (failed) await refundFailedAlert(env);
   return settleStripeRefunds(env, pi, chargeAmount, chargeCurrency);
-}
-
-/**
- * A check on refunds paid in another currency than the order's (v7.5 §6). Under Adaptive Pricing Stripe refunds the
- * buyer in the currency they used at the same exchange rate as the original payment, "so there are no extra costs"
- * (docs.stripe.com/payments/currencies/localize-prices/adaptive-pricing). The sale's own split is reversed in proportion
- * (settleStripeRefunds); the GBP the refund's balance transaction actually took is compared with that share, and any
- * difference (none is expected) is booked as the platform's expense (or gain) so the books match Stripe. A few each run.
- */
-export async function fillRefundFx(env: Env, max = 10): Promise<number> {
-  const rows = (await env.DB.prepare(`SELECT r.id, r.amount, lower(r.currency) AS currency, r.purchase_id, COALESCE(x.price_cents, y.price_cents) AS price_cents, lower(COALESCE(x.currency, y.currency)) AS own,
-      lower(COALESCE(x.presentment_currency, y.presentment_currency)) AS pcur, COALESCE(x.presentment_amount, y.presentment_amount) AS pamount
-    FROM stripe_refunds r LEFT JOIN purchases x ON x.id = r.purchase_id LEFT JOIN skill_purchases y ON y.id = r.purchase_id
-    WHERE r.status = 'succeeded' AND r.fx_cents IS NULL AND r.currency IS NOT NULL AND r.purchase_id IS NOT NULL AND (r.fx_retry_at IS NULL OR r.fx_retry_at <= ?2)
-    ORDER BY r.fx_retry_at IS NOT NULL, r.fx_retry_at LIMIT ?1`).bind(max, now())
-    .all<{ id: string; amount: number; currency: string; purchase_id: string; price_cents: number | null; own: string | null; pcur: string | null; pamount: number | null }>()).results;
-  let n = 0;
-  for (const r of rows) {
-    const own = r.own || 'gbp';
-    // a refund in the order's own currency has no exchange difference
-    if (r.currency === own || !r.price_cents) { await env.DB.prepare('UPDATE stripe_refunds SET fx_cents = 0 WHERE id = ? AND fx_cents IS NULL').bind(r.id).run(); continue; }
-    // a row that cannot be checked now waits, longer each time (audit R15), so it never keeps the others out of the run;
-    // one that can never be checked is set aside for an admin at once
-    if (r.currency !== r.pcur || !(r.pamount! > 0)) {
-      console.error('refund currency matches neither the order nor what the buyer paid', r.id, r.currency);
-      await fxLater(env, r.id, true, `refund ${r.id} is in ${r.currency}, which is neither the order's currency nor what the buyer paid`);
-      continue;
-    }
-    const rf = await stripe<any>(env, 'GET', `/refunds/${encodeURIComponent(r.id)}`, { 'expand[]': 'balance_transaction' }).catch((e) => { console.warn('refund lookup failed', r.id, (e as Error).message); return null; });
-    const bt = rf?.balance_transaction;
-    if (!bt || typeof bt !== 'object' || String(bt.currency).toLowerCase() !== own) { await fxLater(env, r.id, false, `refund ${r.id} has no settled ${own.toUpperCase()} balance transaction`); continue; }   // not settled yet, or not in GBP: tried again later
-    const gbp = Math.abs(Math.round(bt.amount || 0)), share = Math.round(r.amount * r.price_cents / r.pamount!), fx = gbp - share;
-    const guard = { sql: 'EXISTS (SELECT 1 FROM stripe_refunds WHERE id = ? AND fx_cents = ?)', args: [r.id, fx] };
-    const [u] = await env.DB.batch([
-      env.DB.prepare('UPDATE stripe_refunds SET gbp_debit = ?, fx_cents = ? WHERE id = ? AND fx_cents IS NULL').bind(gbp, fx, r.id),
-      ...journal(env, r.purchase_id, `refund_fx:${r.id}`, [['provider_expense', fx], ['stripe_clearing', -fx]], { evidence: `${bt.id} ${bt.currency} ${bt.amount} for refund ${r.id} ${r.amount} ${r.currency}`, guard }),
-    ]);
-    if (u.meta.changes) n++;
-  }
-  return n;
-}
-
-/** Puts off an exchange check that could not be done: a growing wait, and after REFUND_JOB_TRIES (or at once when it can
- *  never be done) it is set aside and an admin is told once. */
-async function fxLater(env: Env, id: string, never: boolean, why: string): Promise<void> {
-  const r = await env.DB.prepare('UPDATE stripe_refunds SET fx_attempts = fx_attempts + 1 WHERE id = ? AND fx_cents IS NULL RETURNING fx_attempts').bind(id).first<{ fx_attempts: number }>();
-  const tries = r?.fx_attempts ?? 0, dead = never || tries >= REFUND_JOB_TRIES;
-  await env.DB.prepare('UPDATE stripe_refunds SET fx_retry_at = ? WHERE id = ?').bind(dead ? 8.64e15 : now() + refundJobWait(tries), id).run();
-  if (dead && (never ? tries === 1 : tries === REFUND_JOB_TRIES)) await moneyAlertMail(env, 'a refund\'s exchange check was set aside', [`${why}.`, 'Compare the refund with its balance transaction in Stripe and book any difference by hand.']).catch(() => 0);
 }
 
 /** Emails the admins when a refund failed; the Admin Money page lists failures until one is resolved. */
@@ -430,9 +400,9 @@ export async function resolveFailedRefund(env: Env, id: string, note: string): P
  * Sends the money back through the original payment. The purchase must still be paid. Safe to run twice: the Stripe call
  * is keyed on the purchase.
  *
- * A Stripe refund can stay pending. Until it succeeds the buyer keeps access, the request shows 'refunding', and the
- * creator's earnings from that sale stay on hold (src/payouts.ts CLEARED). When Stripe reports success (the refund here,
- * or refund.updated / charge.refunded later) access ends and both shares of the original split are reversed once.
+ * A Stripe refund can stay pending, for example while the creator's balance is too low to cover it. Until it succeeds the
+ * buyer keeps access and the request shows 'refunding'. When Stripe reports success (the refund here, or refund.updated /
+ * charge.refunded later) access ends and the sale stops counting, once.
  */
 export async function settleRefund(env: Env, _s: RefundSettings, p: PurchaseRow, requestId: string, by: 'buyer' | 'admin', pay: RefundPay): Promise<'refunded' | 'refunding'> {
   const stripePaid = p.provider === 'stripe' && !!p.payment_intent;
@@ -460,7 +430,7 @@ export async function settleRefund(env: Env, _s: RefundSettings, p: PurchaseRow,
   const known = r.id ? await env.DB.prepare('SELECT status, failure_reason FROM stripe_refunds WHERE id = ?').bind(r.id).first<{ status: string; failure_reason: string | null }>() : null;
   const state = known && (RANK[known.status] ?? 0) > (RANK[String(r.status)] ?? 0) ? known.status : r.status;
   await env.DB.prepare(`UPDATE refund_requests SET refund_ref = ?1, platform_fee_cents = ?2, creator_net_cents = ?3, stripe_refund_status = COALESCE(?4, stripe_refund_status), currency = ?6 WHERE id = ?5`)
-    .bind(r.id, p.fee_cents, p.net_cents, state, requestId, p.currency || 'gbp').run();
+    .bind(r.id, p.fee_cents, p.net_cents, state, requestId, p.currency || CURRENCY).run();
   if (stripePaid) {
     const after = r.id ? (await env.DB.prepare('SELECT status, failure_reason FROM stripe_refunds WHERE id = ?').bind(r.id).first<{ status: string; failure_reason: string | null }>()) : null;
     if (after && FAILED.has(after.status)) {
@@ -487,29 +457,29 @@ export async function settleRefund(env: Env, _s: RefundSettings, p: PurchaseRow,
  * nothing is marked refunded and no email goes out.
  */
 async function refundAttempt(env: Env, p: PurchaseRow, by: 'buyer' | 'admin', pay: RefundPay, n: number): Promise<{ id: string | null; status: string | null; amount?: number; currency?: string }> {
-  const pi = p.payment_intent!, own = String(p.currency || 'gbp').toLowerCase();
+  const pi = p.payment_intent!, own = String(p.currency || CURRENCY).toLowerCase(), account = p.stripe_account || null;
   const known = async (id: string) => (await env.DB.prepare('SELECT status FROM stripe_refunds WHERE id = ?').bind(id).first<{ status: string }>())?.status || null;
   if (n > 1 && pay.list) {
-    for (const x of await pay.list(pi)) {
+    for (const x of await pay.list(pi, account)) {
       const st = String(x.status || '');
       // only a refund one of this request's own attempts made (our metadata names the purchase), never another refund on
       // the payment such as an earlier partial one from the Dashboard
       if (!x.id || x.metadata?.purchase !== p.id || FAILED.has(st) || FAILED.has(String(await known(x.id)))) continue;
-      await recordStripeRefund(env, { ...x, payment_intent: pi, metadata: { purchase: p.id } }, by);
+      await recordStripeRefund(env, { ...x, payment_intent: pi, metadata: { purchase: p.id }, account }, by);
       return { id: x.id, status: st || null, amount: x.amount, currency: x.currency || undefined };
     }
   }
-  const r = await pay.refund(pi, p.id, by, n);
+  const r = await pay.refund(pi, p.id, by, n, { account, fee: p.fee_cents > 0 });
   if (!r.id) throw new AppError(502, 'The refund was not made. Try again.', 'refund_missing');
   const before = await known(r.id);
   if ((before && FAILED.has(before)) || FAILED.has(String(r.status))) {
-    if (!before) await recordStripeRefund(env, { id: r.id, status: r.status, amount: r.amount, currency: r.currency, payment_intent: pi, metadata: { purchase: p.id } }, by);
+    if (!before) await recordStripeRefund(env, { id: r.id, status: r.status, amount: r.amount, currency: r.currency, payment_intent: pi, metadata: { purchase: p.id }, account }, by);
     throw new AppError(502, 'The refund failed and no money moved. Try again.', 'refund_replayed');
   }
   // Stripe always reports the refund's amount and currency; without them (a test double) the estimate is what is left of
   // the order, in its own currency, until Stripe's own figures arrive
   const estimate = r.amount == null;
-  await recordStripeRefund(env, { id: r.id, status: r.status, amount: estimate ? Math.max(0, p.price_cents - ((p as { refunded_cents?: number }).refunded_cents || 0)) : r.amount, currency: estimate ? own : r.currency || own, payment_intent: pi, metadata: { purchase: p.id } }, by, { estimate });
+  await recordStripeRefund(env, { id: r.id, status: r.status, amount: estimate ? Math.max(0, p.price_cents - ((p as { refunded_cents?: number }).refunded_cents || 0)) : r.amount, currency: estimate ? own : r.currency || own, payment_intent: pi, metadata: { purchase: p.id }, account }, by, { estimate });
   return r;
 }
 
@@ -569,8 +539,8 @@ export function reasonText(s: RS, r: RefundReason): string {
 export type RefundOrigin = 'buyer' | 'creator' | 'admin' | 'removal';
 /** SQL: the purchase (alias `p`) was refunded on the platform's own initiative, so it is not the buyer's own refund. */
 /** SQL (alias p): the refund was not the buyer's own request. Only a buyer's own refunds count towards "refunds often"
- *  (review 2026-12-15 Z8): one the creator gave, one the platform made (an admin, a takedown, an automatic refund of a
- *  small sale on a fraud warning or inquiry) and one made in the Stripe Dashboard (no request here) do not. */
+ *  (review 2026-12-15 Z8): one the creator gave, one the platform made (an admin, a takedown) and one made in a Stripe
+ *  dashboard (no request here) do not. */
 export const PLATFORM_REFUND = "NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND COALESCE(q.origin, 'buyer') = 'buyer')";
 /** SQL (alias p): an admin or a takedown refunded it. Such a refund does not make buying the game again final; any other
  *  refund (the buyer's, the creator's, one made in the Dashboard) does. */
@@ -589,7 +559,7 @@ const insertRequest = (env: Env, a: { id: string; p: PurchaseRow; status: 'pendi
 async function refusedWhileDisputed(env: Env, p: PurchaseRow): Promise<void> {
   const pd = p as PurchaseRow & { dispute_open_at?: number | null; dispute_ref?: string | null };
   if (!(pd.dispute_open_at && pd.dispute_ref && p.payment_intent)) return;
-  const d = await stripe<{ status?: string }>(env, 'GET', `/disputes/${encodeURIComponent(pd.dispute_ref)}`).catch(() => null);
+  const d = await stripe<{ status?: string }>(env, 'GET', `/disputes/${encodeURIComponent(pd.dispute_ref)}`, undefined, { account: p.stripe_account }).catch(() => null);
   if (d?.status && !String(d.status).startsWith('warning_') && !['won', 'lost', 'prevented'].includes(d.status))
     throw new AppError(409, 'This payment is being disputed with your card issuer, so the dispute decides whether you get your money back.', 'refund_disputed');
 }
@@ -627,7 +597,7 @@ export async function requestRefund(env: Env, s: RefundSettings, userId: string,
       await env.DB.prepare("UPDATE refund_requests SET review_reason = 'refund_failed', decided_by = NULL WHERE id = ? AND status = 'pending'").bind(id).run();
       await refundReceivedMail(env, id, origin).catch(() => false);
       await moneyAlertMail(env, `Refund failed & waiting for review: ${p.title || p.project_id}`, [
-        `Refund request ${id} for purchase ${p.id} (${p.title || p.project_id}, ${gbp(p.price_cents)}) could not be settled automatically and needs admin review.`,
+        `Refund request ${id} for purchase ${p.id} (${p.title || p.project_id}, ${usd(p.price_cents)}) could not be settled automatically and needs admin review.`,
         `Reason: refund_failed (${(e as Error).message.slice(0, 200)})`,
       ]).catch(() => 0);
       return { id, status: 'pending', review_reason: 'refund_failed' };
@@ -638,7 +608,7 @@ export async function requestRefund(env: Env, s: RefundSettings, userId: string,
   }
   await refundReceivedMail(env, id, origin).catch(() => false);
   await moneyAlertMail(env, `Refund waiting for review: ${p.title || p.project_id}`, [
-    `Refund request ${id} for purchase ${p.id} (${p.title || p.project_id}, ${gbp(p.price_cents)}) requires manual review.`,
+    `Refund request ${id} for purchase ${p.id} (${p.title || p.project_id}, ${usd(p.price_cents)}) requires manual review.`,
     `Reason: ${review}`,
   ]).catch(() => 0);
   return { id, status: 'pending', review_reason: review };
@@ -719,9 +689,10 @@ export async function decideRefund(env: Env, s: RefundSettings, adminId: string,
   return 'refunded';
 }
 
-/** An admin refunds a game purchase directly (support cases, or where the law requires it), with the same books. The
- *  creator who sold it can do the same for their own sale from a purchase-help case (`as: 'creator'`, src/purchase-help.ts). */
-export async function adminRefund(env: Env, s: RefundSettings, adminId: string, purchaseId: string, pay: RefundPay, origin?: string, opts: { as?: 'admin' | 'creator'; origin?: RefundOrigin; hold?: string; deferCreatorNotice?: boolean } = {}): Promise<'held' | void> {
+/** An admin refunds a game purchase directly (support cases, or where the law requires it), on the creator's account like
+ *  any refund. The creator who sold it can do the same for their own sale from a purchase-help case (`as: 'creator'`,
+ *  src/purchase-help.ts). */
+export async function adminRefund(env: Env, s: RefundSettings, adminId: string, purchaseId: string, pay: RefundPay, origin?: string, opts: { as?: 'admin' | 'creator'; origin?: RefundOrigin; deferCreatorNotice?: boolean } = {}): Promise<void> {
   const as = opts.as || 'admin', source: RefundOrigin = opts.origin || (as === 'creator' ? 'creator' : adminId === 'removal' ? 'removal' : 'admin');
   const p = await env.DB.prepare('SELECT x.*, g.title FROM purchases x JOIN projects g ON g.id = x.project_id WHERE x.id = ?').bind(purchaseId).first<PurchaseRow>();
   if (!p) {
@@ -730,9 +701,9 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
   }
   if (p.status !== 'paid' && p.status !== 'won_duplicate') throw new AppError(400, 'Already refunded.', 'bad_request');
   // gifts are final except on a violation takedown (source === 'removal', owner decision D4); a voluntary refund that
-  // the law requires is made in the Stripe Dashboard, whose webhook takes the game back and the creator's credit like any refund
+  // the law requires is made in Stripe on the creator's account, whose webhook takes the game back like any refund
   if (p.gifted_by && as === 'creator') throw new AppError(409, 'Gifted games are non-refundable.', 'gift_non_refundable');
-  if (p.gifted_by && source !== 'removal') throw new AppError(409, 'Gifted games are non-refundable. If a refund is required by law, refund the payment in the Stripe Dashboard: access and the creator\'s credit follow it.', 'gift_non_refundable');
+  if (p.gifted_by && source !== 'removal') throw new AppError(409, 'Gifted games are non-refundable. If a refund is required by law, refund the payment in Stripe, on the creator\'s account: access follows it.', 'gift_non_refundable');
   await refusedWhileDisputed(env, p);
   const open = await env.DB.prepare(`SELECT id FROM refund_requests WHERE purchase_id = ? AND ${claimable()}`).bind(p.id).first<{ id: string }>();
   let id = open?.id;
@@ -748,12 +719,6 @@ export async function adminRefund(env: Env, s: RefundSettings, adminId: string, 
       if (!re.meta.changes) throw new AppError(409, 'A refund of this purchase is already being processed.', 'refund_in_progress');
     }
     else await insertRequest(env, { id, p, status: 'pending', note: null, played: 0, review: as, by: null, t: now(), origin: source });
-  }
-  // `hold`: the request waits for an admin instead of being sent (a creator agreed to a refund their earnings cannot
-  // cover, audit R16). While it is open the sale's credit is held, and decideRefund sends it.
-  if (opts.hold) {
-    await env.DB.prepare("UPDATE refund_requests SET review_reason = ?, decided_by = NULL WHERE id = ? AND status = 'pending'").bind(opts.hold, id).run();
-    return 'held';
   }
   await env.DB.prepare('UPDATE refund_requests SET decided_by = ? WHERE id = ?').bind(as + ':' + adminId, id).run();
   if (await settleRefund(env, s, p, id, 'admin', pay) === 'refunded' && p.provider === 'stripe') await notifyRefundDecision(env, id, origin, { skipCreator: !!opts.deferCreatorNotice });
@@ -863,14 +828,9 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
     + " AND NOT (EXISTS (SELECT 1 FROM projects g3 WHERE g3.id = p.project_id AND g3.takedown_category IS NOT NULL) AND EXISTS (SELECT 1 FROM users bu WHERE bu.id = COALESCE(p.gifted_by, p.user_id) AND bu.status = 'suspended'))";
   // A sale whose partial chargeback was lost is not refunded again, by a takedown or otherwise: the dispute settled it
   // (owner decision, sanchai 2026-12-20, Refund Policy section 6). Stripe refuses any refund on a charge whose chargeback
-  // was lost (charge_disputed, seen in the sandbox: paytest 03b PL2), so the earlier plan to refund its undisputed rest
-  // (review 2026-12-19 B8) could only ever end with an admin. Its status is 'dispute_lost', so `open` never picks it. As
-  // with a sale a takedown never refunds for another reason (a suspended buyer, review B5), the creator keeps the share
-  // of the undisputed part the loss restored (src/earnings.ts disputeLostOnce; released from a takedown's hold once its
-  // refunds are done, releaseTakedownHold), and the buyer's no-charge copy stays until an admin takes it back.
+  // was lost (charge_disputed, seen in the sandbox: paytest 03b PL2). Its status is 'dispute_lost', so `open` never picks
+  // it, and the buyer's no-charge copy stays until an admin takes it back.
   const due = `${open} AND p.dispute_open_at IS NULL AND NOT EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND q.status = 'refunding' AND q.refund_ref IS NOT NULL)`;
-  // the payment fees of takedown refunds are the platform's: any charged before that rule are given back (src/takedown.ts)
-  await returnTakedownFees(env).catch((e) => console.error('takedown fee give-back failed; tried again next run', String(e)));
   // a removed game, or one taken down for harming its buyers (src/takedown.ts), also once a fixed version is back
   const games = (await env.DB.prepare(`SELECT g.id FROM projects g WHERE (g.status = 'removed' OR g.takedown_category IS NOT NULL) AND g.removal_refunds = 1 AND (
       EXISTS (SELECT 1 FROM purchases p WHERE p.project_id = g.id AND ${due} AND (p.refund_job_retry_at IS NULL OR p.refund_job_retry_at <= ?1))
@@ -887,30 +847,26 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
     await syncStripeRefunds(env, x.payment_intent).catch((e) => console.warn('refund check failed; tried again tomorrow', x.id, String(e)));
   }
   if (stripeReady(env)) {
-    const staleRefs = (await env.DB.prepare("SELECT id, payment_intent FROM stripe_refunds WHERE status IN ('pending', 'requires_action') AND updated_at < ?1 LIMIT 10").bind(t - 86400000).all<{ id: string; payment_intent: string }>()).results;
+    const staleRefs = (await env.DB.prepare("SELECT id, payment_intent, stripe_account FROM stripe_refunds WHERE status IN ('pending', 'requires_action') AND updated_at < ?1 LIMIT 10").bind(t - 86400000).all<{ id: string; payment_intent: string; stripe_account: string | null }>()).results;
     for (const r of staleRefs) {
       await env.DB.prepare('UPDATE stripe_refunds SET updated_at = ? WHERE id = ?').bind(t, r.id).run();
       if (syncedPis.has(r.payment_intent)) continue;
       syncedPis.add(r.payment_intent);
-      await syncStripeRefunds(env, r.payment_intent).catch((e) => console.warn('pending refund sync failed', r.id, String(e)));
+      await syncStripeRefunds(env, r.payment_intent, undefined, undefined, r.stripe_account).catch((e) => console.warn('pending refund sync failed', r.id, String(e)));
     }
-    const stalePays = (await env.DB.prepare("SELECT id, user_id, kind, status, amount_cents, currency, payment_intent FROM payments WHERE kind IN ('creator_fee', 'give_back') AND status = 'refunding' AND payment_intent IS NOT NULL AND COALESCE((SELECT MAX(sr.updated_at) FROM stripe_refunds sr WHERE sr.payment_intent = payments.payment_intent), created_at) < ?1 LIMIT 10")
-      .bind(t - 86400000).all<{ id: string; user_id: string; kind: string; status: string; amount_cents: number; currency: string | null; payment_intent: string }>()).results;
+    const stalePays = (await env.DB.prepare("SELECT id, user_id, kind, status, amount_cents, currency, payment_intent, stripe_account FROM payments WHERE kind IN ('creator_fee', 'give_back') AND status = 'refunding' AND payment_intent IS NOT NULL AND COALESCE((SELECT MAX(sr.updated_at) FROM stripe_refunds sr WHERE sr.payment_intent = payments.payment_intent), created_at) < ?1 LIMIT 10")
+      .bind(t - 86400000).all<{ id: string; user_id: string; kind: string; status: string; amount_cents: number; currency: string | null; payment_intent: string; stripe_account: string | null }>()).results;
     for (const payRow of stalePays) {
       try {
         if (!syncedPis.has(payRow.payment_intent)) {
           syncedPis.add(payRow.payment_intent);
-          await syncStripeRefunds(env, payRow.payment_intent);
+          await syncStripeRefunds(env, payRow.payment_intent, undefined, undefined, payRow.stripe_account);
         }
         if (payRow.kind === 'give_back') await followGiveBack(env, payRow.payment_intent);
         else await followLicenseRefunds(env, payRow, payRow.payment_intent);
       } catch (e) { console.warn('payment refunding sweep failed', payRow.id, String(e)); }
     }
   }
-  // a release that did not run when a game's refunds finished (the Worker stopped) is made now (review 2026-12-15 Z7)
-  const unreleased = (await env.DB.prepare(`SELECT g.id FROM projects g WHERE g.takedown_category IS NOT NULL AND g.takedown_category != 'minor' AND g.removal_refunds = 0 AND g.takedown_held_at IS NOT NULL
-      AND EXISTS (SELECT 1 FROM purchases x WHERE x.project_id = g.id AND ${TAKEDOWN_RELEASABLE('COALESCE(g.removal_refund_since, 0)', 'COALESCE(g.takedown_at, 9e15)', 'g.removal_refunds')}) LIMIT 5`).all<{ id: string }>()).results;
-  for (const g of unreleased) await releaseTakedownHold(env, g.id).catch((e) => console.error('takedown hold release failed', g.id, String(e)));
   let n = 0;
   const settledForCreator: { reqId: string; ownerId: string; title: string; priceCents: number }[] = [];
   for (const g of games) {
@@ -942,11 +898,7 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
       }
     }
     const left = await env.DB.prepare(`SELECT 1 FROM purchases p WHERE p.project_id = ?3 AND ${open} LIMIT 1`).bind(t, REFUND_JOB_TRIES, g.id).first();
-    if (!left) {
-      await env.DB.prepare('UPDATE projects SET removal_refunds = 0 WHERE id = ?').bind(g.id).run();
-      // its refunds are done: the frozen earnings outside the refund window go back to the creator (review 2026-12-15 Z7)
-      await releaseTakedownHold(env, g.id).catch((e) => console.error('takedown hold release failed; tried again next run', g.id, String(e)));
-    }
+    if (!left) await env.DB.prepare('UPDATE projects SET removal_refunds = 0 WHERE id = ?').bind(g.id).run();
     if (n >= max) break;
   }
   await sendCoalescedCreatorRefundMails(env, settledForCreator, origin);
@@ -980,12 +932,12 @@ async function sendCoalescedCreatorRefundMails(
       for (const it of group) await env.DB.prepare('UPDATE refund_requests SET notice_sent = notice_sent | 2 WHERE id = ?').bind(it.reqId).run();
       continue;
     }
-    const totalPence = group.reduce((s, it) => s + it.priceCents, 0);
+    const totalCents = group.reduce((s, it) => s + it.priceCents, 0);
     const titles = [...new Set(group.map((it) => it.title))];
     const titleLabel = titles.length === 1 ? titles[0] : `${titles.length} games`;
     const subject = `${group.length} sales of ${titleLabel} were refunded`;
     const lines = [
-      `${group.length} sales of ${titleLabel} (${gbp(totalPence)} total) were refunded to their buyers through the original payments. Your share of those sales is taken back from your earnings; no payment fee is charged to you for the refunds.`,
+      `${group.length} sales of ${titleLabel} (${usd(totalCents)} total) were refunded to their buyers through the original payments. The refunds came out of your selling account, and HearthCade gave its commission on them back to you.`,
       ...(href ? [`See your Sales page: ${href}`] : ['The console\'s Sales page shows the details.']),
     ];
     const html = `<p style="margin:0 0 12px">${escHtml(lines[0])}</p>` + (href ? `<p style="margin:0"><a href="${escHtml(href)}">See your Sales page</a></p>` : `<p style="margin:0">${escHtml(lines[1])}</p>`);
@@ -994,37 +946,4 @@ async function sendCoalescedCreatorRefundMails(
       await env.DB.prepare('UPDATE refund_requests SET notice_sent = notice_sent | 2 WHERE id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(group.map((it) => it.reqId))).run();
     }
   }
-}
-
-/**
- * An early fraud warning or a new inquiry on a sale (the owner's decision, 2026-12-12, following Stripe's guidance in
- * docs.stripe.com/disputes/how-disputes-work: refunding is most worthwhile on charges at or below the dispute fee, and a
- * full refund can resolve an inquiry). What is left of the sale, when it is no more than the dispute fee, is refunded in
- * full at once (the refund then ends the sale through the usual refund records); a larger sale stays held and an admin
- * is told. Once per warning or dispute (the Stripe call is keyed on it).
- */
-export async function autoRefundSmall(env: Env, pi: string, why: 'early_fraud_warning' | 'inquiry', ref: string, maxPence: number, alert = true): Promise<'refunded' | 'alerted' | 'none'> {
-  const p = await env.DB.prepare("SELECT id, price_cents, COALESCE(refunded_cents, 0) AS refunded, currency FROM purchases WHERE payment_intent = ?1 AND status = 'paid' UNION ALL SELECT id, price_cents, COALESCE(refunded_cents, 0), currency FROM skill_purchases WHERE payment_intent = ?1 AND status = 'paid' LIMIT 1")
-    .bind(pi).first<{ id: string; price_cents: number; refunded: number; currency: string }>();
-  if (!p) return 'none';
-  const left = p.price_cents - p.refunded;
-  if (left <= 0) return 'none';
-  if (p.currency !== 'gbp' || left > Math.max(0, maxPence)) {
-    if (!alert) return 'none';
-    await moneyAlertMail(env, why === 'inquiry' ? 'a dispute inquiry needs a response' : 'an early fraud warning on a sale', [
-      `Sale ${p.id} (${pi}, ${left} pence left) has ${why === 'inquiry' ? `inquiry ${ref}` : `early fraud warning ${ref}`}. Its earnings are held.`,
-      why === 'inquiry' ? 'Respond to the inquiry in Stripe with evidence, or refund it in full to resolve it.' : 'Decide in Stripe whether to refund it: Stripe says a significant number of Visa and Mastercard early fraud warnings become fraud disputes if the payment is not refunded.']).catch(() => 0);
-    return 'alerted';
-  }
-  let r: StripeRefund;
-  try { r = await stripe<StripeRefund>(env, 'POST', '/refunds', { payment_intent: pi, reason: why === 'early_fraud_warning' ? 'fraudulent' : 'requested_by_customer', metadata: { purchase: p.id, auto: why, ref } }, { idempotencyKey: `auto:${why}:${ref}` }); }
-  catch (e) {
-    // Stripe's final refusal (the charge cannot be refunded, or already is): told once, not retried; anything else retries
-    if ((e as AppError).code !== 'stripe_error') throw e;
-    await moneyAlertMail(env, 'an automatic refund was refused', [`Sale ${p.id} (${pi}) has ${why === 'inquiry' ? `inquiry ${ref}` : `early fraud warning ${ref}`}, and Stripe refused its automatic refund: ${(e as Error).message}. Its earnings are held.`]).catch(() => 0);
-    return 'alerted';
-  }
-  await recordStripeRefund(env, { ...r, payment_intent: pi }, 'admin');
-  await settleStripeRefunds(env, pi);
-  return 'refunded';
 }

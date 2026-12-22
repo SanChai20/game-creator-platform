@@ -5,8 +5,8 @@
 //    live from the tables that hold it. The console shows the counts on the sidebar, the page tabs and the overview.
 //  - alerts (admin_alerts): every admin email (src/mail.ts notifyAdmins) is also kept here, with an unread mark per admin.
 //
-// Some queues already email the admins the moment an item arrives (support, refunds, disputes, copyright, risk,
-// sanctions, shelf requests). The others are announced by `announceQueues` (cron, lane B): each new waiting item once,
+// Some queues already email the admins the moment an item arrives (support, refunds, disputes, copyright, risk, shelf
+// requests). The others are announced by `announceQueues` (cron, lane B): each new waiting item once,
 // by email and in the console, so nothing waits unseen.
 import type { Env } from './env';
 import { now, rid } from './util';
@@ -34,16 +34,8 @@ export const QUEUES: AdminQueue[] = [
     sql: "SELECT id AS k, COALESCE(escalated_at, updated_at) AS at FROM purchase_cases WHERE status = 'escalated'" },
   { key: 'refunds', tab: 'money', view: 'refunds', label: 'Refunds to decide', label_zh: '待审批退款', mailed: true,
     sql: "SELECT id AS k, created_at AS at FROM refund_requests WHERE status = 'pending'" },
-  { key: 'failed_refunds', tab: 'money', view: 'payouts', label: 'Failed refunds', label_zh: '失败的退款', mailed: true,
+  { key: 'failed_refunds', tab: 'money', view: 'sellers', label: 'Failed refunds', label_zh: '失败的退款', mailed: true,
     sql: 'SELECT id AS k, failed_at AS at FROM stripe_refunds WHERE failed_at IS NOT NULL AND resolved_at IS NULL' },
-  { key: 'payouts', tab: 'money', view: 'payouts', label: 'Withdrawals with an unknown outcome', label_zh: '结果未知的提现', mailed: true,
-    sql: "SELECT id AS k, updated_at AS at FROM payouts WHERE status = 'unknown'" },
-  { key: 'settlement', tab: 'money', view: 'payouts', label: 'Sales held for a settlement problem', label_zh: '结算异常被暂扣的销售', mailed: true,
-    sql: "SELECT 'g:' || id AS k, created_at AS at FROM purchases WHERE settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%' UNION ALL SELECT 's:' || id, created_at FROM skill_purchases WHERE settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%'" },
-  { key: 'identity', tab: 'money', view: 'payouts', label: 'Identity checks to review', label_zh: '待复核的身份验证', mailed: true,
-    sql: "SELECT session_id AS k, updated_at AS at FROM identity_checks WHERE status = 'review'" },
-  { key: 'sanctions', tab: 'money', view: 'sanctions', label: 'Sanctions matches to review', label_zh: '待复核的制裁名单匹配', mailed: true,
-    sql: "SELECT id AS k, created_at AS at FROM sanctions_hits WHERE status = 'open' AND level = 'review'" },
   { key: 'risk', tab: 'risk', view: 'cases', label: 'Risk cases and appeals', label_zh: '风控案件与申诉', mailed: true,
     sql: "SELECT 'c:' || creator_id AS k, level_since AS at FROM risk_cases WHERE level >= 1 UNION ALL SELECT 'a:' || id, created_at FROM risk_appeals WHERE status = 'open'" },
   { key: 'support', tab: 'helpdesk', view: 'requests', label: 'Support requests', label_zh: '客服请求', mailed: true,

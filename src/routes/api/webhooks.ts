@@ -1,131 +1,61 @@
 // Layer 3 HTTP Adapter: Cryptographically Verified Provider Webhooks (/webhooks/* & /api/*/webhook).
 import type { Ctx } from '../../auth';
-import { getSettings } from '../../settings';
-import { verifyWebhook } from '../../stripe';
+import { sellerStoppedMail } from '../../mail';
+import { knownSellerAccount, syncSeller } from '../../sellers';
+import { isAccountId, verifyWebhook } from '../../stripe';
 import { eventMatchesKey } from '../../stripe-sandbox';
-import { verifyWiseSignature } from '../../wise';
-import { wiseBalanceUpdate } from '../../cash';
-import { processWiseEvent, storeWiseEvent } from '../../payouts';
-import { refreshCheck, webhookSession } from '../../identity';
-import { recordEvent, taxbanditsMode, webhookValid } from '../../taxbandits';
-import { sha256 } from '../../util';
 import { inboxStripeEvent, processStripeEvent, retryStripeEvents } from '../../services/orders';
 import { createRouter } from './shared';
 
 export { processStripeEvent, retryStripeEvents };
 
+/** Goes on after the answer, so a slow step never makes the sender time out; waits for it where there is no context. */
+async function after(c: Ctx, work: Promise<unknown>): Promise<void> {
+  try {
+    c.executionCtx.waitUntil(work);
+  } catch {
+    await work;
+  }
+}
+
+/**
+ * Stripe's three endpoints (docs/stripe.md): the platform's own payments (creator licenses), creators' connected accounts
+ * (their sales) and creators' Accounts v2 changes. An event is acted on only when the endpoint it belongs to signed it.
+ */
 async function handleStripeWebhook(c: Ctx) {
-  const { event } = await verifyWebhook(c.env, await c.req.text(), c.req.header('stripe-signature') || null);
+  const { event, source } = await verifyWebhook(c.env, await c.req.text(), c.req.header('stripe-signature') || null);
+  // an event from the other mode than the key (a sandbox endpoint still pointing here after going live) changes nothing
   if (!eventMatchesKey(c.env, event)) return c.json({ received: true, ignored: 'mode' });
-  if (event.account) return c.json({ received: true, ignored: 'account' });
-  if (!(await inboxStripeEvent(c.env, event))) return c.json({ received: true, duplicate: true });
-  const work = processStripeEvent(c.env, event).catch((e) =>
-    console.error('stripe event failed, retried by the job', event.id, (e as Error).message),
-  );
-  try {
-    c.executionCtx.waitUntil(work);
-  } catch {
-    await work;
-  }
-  return c.json({ received: true });
-}
-
-async function handleWiseWebhook(c: Ctx) {
-  const body = await c.req.text();
-  if (!(await verifyWiseSignature(c.env.WISE_WEBHOOK_PUBLIC_KEY || '', body, c.req.header('x-signature-sha256') || null))) {
-    return c.json({ error: 'bad signature' }, 400);
-  }
-  let e: any;
-  try {
-    e = JSON.parse(body || '{}');
-  } catch {
-    return c.json({ error: 'bad body' }, 400);
-  }
-  const transfer = String(e?.data?.resource?.id ?? e?.data?.transfer_id ?? '');
-  const state = String(e?.data?.current_state || '');
-  if (c.req.header('x-test-notification') === 'true') return c.json({ received: true, ignored: 'test' });
-  const profile = e?.data?.resource?.profile_id ?? e?.data?.profile_id;
-  if (c.env.WISE_PROFILE_ID && profile != null && String(profile) !== String(c.env.WISE_PROFILE_ID)) {
-    return c.json({ received: true, ignored: 'profile' });
-  }
-  if (e?.event_type === 'balances#update') {
-    const out = await wiseBalanceUpdate(c.env, c.req.header('x-delivery-id') || (await sha256(body)), e.data || {});
-    return c.json({ received: true, balance: out });
-  }
-  if (!/^\d+$/.test(transfer)) return c.json({ received: true, ignored: 'resource' });
-  const delivery = c.req.header('x-delivery-id') || (await sha256(body));
-  const r = e?.data?.resource || {};
-  const failure =
-    e?.event_type === 'transfers#payout-failure'
-      ? {
-          code: e.data?.failure_reason_code ? String(e.data.failure_reason_code).slice(0, 80) : null,
-          description: e.data?.failure_description ? String(e.data.failure_description).slice(0, 300) : null,
-        }
-      : null;
-  const stored = await storeWiseEvent(c.env, delivery, transfer, state, {
-    type: e?.event_type,
-    refundAmount: r.refund_amount ?? null,
-    refundCurrency: r.refund_currency ?? null,
-    failureCode: failure?.code,
-    failureDescription: failure?.description,
-  });
-  if (!stored) return c.json({ received: true, duplicate: true });
-  const work = getSettings(c.env)
-    .then((s) => processWiseEvent(c.env, s, delivery, transfer))
-    .catch((err) => console.error('wise event failed, left for the run', delivery, (err as Error).message));
-  try {
-    c.executionCtx.waitUntil(work);
-  } catch {
-    await work;
-  }
-  return c.json({ received: true });
-}
-
-async function handleDiditWebhook(c: Ctx) {
-  if (!c.env.DIDIT_WEBHOOK_SECRET) return c.json({ error: 'webhook not configured' }, 503);
-  const raw = await c.req.text();
-  const r = await webhookSession(c.env, raw, {
-    signature: c.req.header('x-signature') || null,
-    timestamp: c.req.header('x-timestamp') || null,
-  });
-  if (!r.ok) return c.json({ error: 'bad signature' }, 400);
-  if (!r.session) return c.json({ received: true, ignored: 'session' });
-  const work = refreshCheck(c.env, r.session).catch((err) =>
-    console.error('identity webhook failed, left for the scheduled job', r.session, (err as Error).message),
-  );
-  try {
-    c.executionCtx.waitUntil(work);
-  } catch {
-    await work;
-  }
-  return c.json({ received: true });
-}
-
-async function handleTaxBanditsWebhook(c: Ctx) {
-  if (!taxbanditsMode(c.env)) return c.json({ error: 'not configured' }, 404);
-  if (!(await webhookValid(c.env, c.req.header('signature') || null, c.req.header('timestamp') || null))) {
-    return c.json({ error: 'bad signature' }, 401);
-  }
-  const r = await recordEvent(c.env, await c.req.text(), fetch, (p) => {
-    try {
-      c.executionCtx.waitUntil(p);
-    } catch {
-      /* no context in tests */
+  // A creator's selling account changed: a thin event that carries only the account's id. The account is read back from
+  // Stripe, so nothing in the event is trusted beyond which account to look at. A failed read answers an error, and Stripe
+  // sends the event again.
+  if (String(event.type || '').startsWith('v2.core.account')) {
+    if (source !== 'accounts') return c.json({ received: true, ignored: 'endpoint' });
+    const id = event.related_object?.type === 'v2.core.account' ? event.related_object.id : null;
+    const change = isAccountId(id) ? await syncSeller(c.env, id, event.type === 'v2.core.account.closed') : null;
+    if (!change) return c.json({ received: true, ignored: 'account' });
+    // their games just went off sale: the creator is told once, when it happens
+    if (change.was && !change.ready) {
+      await after(c, sellerStoppedMail(c.env, change.userId, change.status).catch((e) => console.error('selling account mail not sent', change.userId, String(e))));
     }
-  });
-  return c.json({ received: true, id: r.id });
+    return c.json({ received: true });
+  }
+  // A creator's sale comes from the connected-accounts endpoint and names the account it happened on; the platform's own
+  // payments come from the platform's endpoint and name none. Anything else is not ours to act on.
+  const account = event.account ? String(event.account) : null;
+  if (account ? source !== 'connect' || !isAccountId(account) : source !== 'platform') return c.json({ received: true, ignored: 'endpoint' });
+  if (account && !(await knownSellerAccount(c.env, account))) return c.json({ received: true, ignored: 'account' });
+  if (!(await inboxStripeEvent(c.env, event))) return c.json({ received: true, duplicate: true });
+  await after(c, processStripeEvent(c.env, event).catch((e) =>
+    console.error('stripe event failed, retried by the job', event.id, (e as Error).message),
+  ));
+  return c.json({ received: true });
 }
 
 // Canonical mounted router at /webhooks
 export const webhooks = createRouter();
 webhooks.post('/stripe', handleStripeWebhook);
-webhooks.post('/wise', handleWiseWebhook);
-webhooks.post('/didit', handleDiditWebhook);
-webhooks.post('/taxbandits', handleTaxBanditsWebhook);
 
 // Legacy compatibility paths mounted inside /api (and /api/v1)
 export const legacyWebhookRoutes = createRouter();
 legacyWebhookRoutes.post('/stripe/webhook', handleStripeWebhook);
-legacyWebhookRoutes.post('/wise/webhook', handleWiseWebhook);
-legacyWebhookRoutes.post('/didit/webhook', handleDiditWebhook);
-legacyWebhookRoutes.post('/taxbandits/webhook', handleTaxBanditsWebhook);

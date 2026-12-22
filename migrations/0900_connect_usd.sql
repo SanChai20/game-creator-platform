@@ -67,6 +67,7 @@ ALTER TABLE skill_purchases DROP COLUMN tax_cents;
 DROP INDEX payments_fee;
 ALTER TABLE payments DROP COLUMN processing_cents;
 ALTER TABLE payments DROP COLUMN fee_attempts;
+ALTER TABLE payments ADD COLUMN stripe_account TEXT;                           -- a payment given back: the seller's account it was made on
 
 -- ----- orders ------------------------------------------------------------------------------------------------------------
 ALTER TABLE orders RENAME COLUMN list_pence TO list_cents;

@@ -190,6 +190,3 @@ export async function knownSellerAccount(env: Env, account: string): Promise<boo
   return !!(await env.DB.prepare(`SELECT 1 FROM users WHERE stripe_account = ?1 UNION ALL SELECT 1 FROM purchases WHERE stripe_account = ?1
     UNION ALL SELECT 1 FROM skill_purchases WHERE stripe_account = ?1 UNION ALL SELECT 1 FROM checkout_sessions WHERE stripe_account = ?1 LIMIT 1`).bind(account).first());
 }
-
-/** Who sells a game or its build skill, and the account buyers pay: null when nothing of theirs can be sold now. */
-export interface Seller { id: string; name: string; account: string }
