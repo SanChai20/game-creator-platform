@@ -1,5 +1,8 @@
 # HearthCade
 
+> **Backup branch.** This branch keeps the GBP books, Wise payouts and self-managed tax system as it stood on `main` on
+> 2026-12-22. It is not deployed and not updated. See [docs/backup-wise-gbp-payouts.md](docs/backup-wise-gbp-payouts.md).
+
 **Instant web games by indie creators — lightweight web game publishing built for rapid iteration.**
 
 A lightweight web game platform and marketplace for individual creators (solo or collaborating on a project; no company or business accounts) and players. Compared to heavyweight development and publishing platforms, HearthCade lets individual creators turn ideas into playable browser games fast — with their own AI agent (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode or anything that speaks MCP), the `hearthcade` CLI, or web engine exports — verify every build automatically in a real browser, and share or sell it in a marketplace where players sign in, play, rate, review and buy. Everything runs on Cloudflare.
