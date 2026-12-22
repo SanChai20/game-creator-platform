@@ -13,7 +13,7 @@ import { moneyAlertMail } from './mail';
 import { enqueueRisk, flagSale, recordAccountCard } from './risk';
 import { verifiedSeconds } from './play-clock';
 import { buildDisputeEvidencePack } from './ai-triage';
-import { penaltyDue, penaltyOf, penaltyRate } from './risk-penalty';
+import { PENALTY_KINDS, penaltyAdjusted, penaltyAdjustStmts, penaltyDue, penaltyOf, penaltyRate } from './risk-penalty';
 
 type FeeSettings = Pick<Settings, 'platform_fee_percent' | 'platform_fee_open_percent'>;
 
@@ -397,8 +397,9 @@ async function reverseOnce(env: Env, item: Item, where: { paymentIntent?: string
     // once paid out, it is carried as an offset against future earnings (the balance goes below zero)
     // in the currency the share was credited in (daily payment check: a sale from before the GBP switch is never taken
     // back as pence); a share credited in more than one currency is left for an admin rather than summed across them
+    // (only the share: a risk penalty booked on it follows on its own lines, penaltyAdjustStmts below; review 2026-12-22)
     env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country)
-        SELECT ?1, ?2, -SUM(amount_cents), ?3, ?4, MAX(MAX(available_at), ?5), ?5, COALESCE(MIN(currency), ?6), ?8, COALESCE(MIN(buyer_country), ?9) FROM creator_ledger WHERE ref = ?3
+        SELECT ?1, ?2, -SUM(amount_cents), ?3, ?4, MAX(MAX(available_at), ?5), ?5, COALESCE(MIN(currency), ?6), ?8, COALESCE(MIN(buyer_country), ?9) FROM creator_ledger WHERE ref = ?3 AND kind NOT IN (${PENALTY_KINDS})
         HAVING SUM(amount_cents) > 0 AND COUNT(DISTINCT COALESCE(currency, ?6)) = 1 AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ?3 AND refund_token = ?7)`)
       .bind(p.owner_id, kind, p.id, status === 'refunded' ? 'Refunded sale' : 'Disputed sale (chargeback)', t, CURRENCY, tok, `${ev}:${p.id}`, normalizeCountry(p.buyer_country)),
     // a dispute only holds: the money it takes from Stripe's balance moves stripe_clearing when Stripe withdraws it
@@ -415,6 +416,7 @@ async function reverseOnce(env: Env, item: Item, where: { paymentIntent?: string
     env.DB.prepare("UPDATE refund_requests SET status = ?, decided_at = COALESCE(decided_at, ?), decided_by = COALESCE(decided_by, 'payment') WHERE purchase_id = ? AND status IN ('pending', 'refunding') AND EXISTS (SELECT 1 FROM purchases WHERE id = ? AND refund_token = ?)")
       .bind(status === 'refunded' ? 'refunded' : 'closed', t, p.id, p.id, tok),
     env.DB.prepare(`UPDATE orders SET status = ? WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(status, p.id, tok),
+    ...(item === 'game' ? penaltyAdjustStmts(env, p.id, penaltyAdjusted(tok), t) : []),
   ]);
   if (upd.meta.changes && !disputed && item === 'game') await endAccess(env, p, t);
   if (!upd.meta.changes) {
@@ -446,12 +448,13 @@ async function refundDisputed(env: Env, item: Item, p: SaleRow & { dispute_ref?:
     ...(item === 'game' ? [endAccessStmt(env, p, t, tok)] : []),
     // anything still credited for the sale (there should be nothing) is taken back as for any full refund
     env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country)
-        SELECT ?1, 'refund', -SUM(amount_cents), ?2, 'Refunded sale', MAX(MAX(available_at), ?3), ?3, COALESCE(MIN(currency), ?4), ?6, COALESCE(MIN(buyer_country), ?7) FROM creator_ledger WHERE ref = ?2
+        SELECT ?1, 'refund', -SUM(amount_cents), ?2, 'Refunded sale', MAX(MAX(available_at), ?3), ?3, COALESCE(MIN(currency), ?4), ?6, COALESCE(MIN(buyer_country), ?7) FROM creator_ledger WHERE ref = ?2 AND kind NOT IN (${PENALTY_KINDS})
         HAVING SUM(amount_cents) > 0 AND COUNT(DISTINCT COALESCE(currency, ?4)) = 1 AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ?2 AND refund_token = ?5)`)
       .bind(p.owner_id, p.id, t, CURRENCY, tok, `refund:${tok}:${p.id}`, normalizeCountry(p.buyer_country)),
     env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok),
     env.DB.prepare("UPDATE refund_requests SET status = 'refunded', decided_at = COALESCE(decided_at, ?), decided_by = COALESCE(decided_by, 'payment') WHERE purchase_id = ? AND status IN ('pending', 'refunding') AND EXISTS (SELECT 1 FROM purchases WHERE id = ? AND refund_token = ?)").bind(t, p.id, p.id, tok),
     env.DB.prepare(`UPDATE orders SET status = 'refunded' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok),
+    ...(item === 'game' ? penaltyAdjustStmts(env, p.id, penaltyAdjusted(tok), t) : []),
   ]);
   if (upd.meta.changes && item === 'game') await endAccess(env, p, t);
   return !!upd.meta.changes;
@@ -521,6 +524,7 @@ export async function restoreRefund(env: Env, purchaseId: string): Promise<boole
       ...promoRollbackStmt(env, promo, dPromo, guard),
       env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok),
       env.DB.prepare(`UPDATE orders SET status = ? WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(disputeHeld ? 'disputed' : prior > 0 ? 'partially_refunded' : 'paid', p.id, tok),
+      ...(item === 'game' ? penaltyAdjustStmts(env, p.id, penaltyAdjusted(tok), t) : []),
     ]);
     return !!upd.meta.changes;
   }
@@ -603,6 +607,7 @@ async function disputeWonOnce(env: Env, item: Item, paymentIntent: string, dispu
     ...promoRollbackStmt(env, promo, dPromo, guard),
     ...(late && !again ? [env.DB.prepare(`UPDATE projects SET ${it.counter} = ${it.counter} + 1 WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok)] : []),
     env.DB.prepare(`UPDATE orders SET status = CASE WHEN ? > 0 THEN 'partially_refunded' ELSE 'paid' END WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(is, p.id, tok),
+    ...(item === 'game' ? penaltyAdjustStmts(env, p.id, penaltyAdjusted(tok), t) : []),
   ]);
   // a loss reversed after refunds moved on the sale (review 2026-12-19 B7): the restored share is the one the loss took,
   // which may not match the refunds that still stand at Stripe; an admin checks it
@@ -679,6 +684,7 @@ async function disputeLostOnce(env: Env, paymentIntent: string, disputeId?: stri
         : item === 'game' ? [endAccessStmt(env, p, t, tok)] : []),
       env.DB.prepare(`UPDATE projects SET ${it.counter} = MAX(0, ${it.counter} - 1) WHERE id = ? AND EXISTS (SELECT 1 FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.project_id, p.id, tok),
       env.DB.prepare(`UPDATE orders SET status = 'dispute_lost' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok),
+      ...(item === 'game' ? penaltyAdjustStmts(env, p.id, penaltyAdjusted(tok), t) : []),
     ]);
     if (r.meta.changes && item === 'game' && !keepAccess) await endAccess(env, p, t);
     if (r.meta.changes && keep.gross > 0)
@@ -1267,6 +1273,7 @@ async function partialOnce(env: Env, paymentIntent: string, refundedCents: numbe
       ...promoRollbackStmt(env, promo, dPromo, guard),
       ...(lost ? [] : [env.DB.prepare(`UPDATE orders SET status = 'partially_refunded' WHERE id = (SELECT order_id FROM ${it.table} WHERE id = ? AND refund_token = ?)`).bind(p.id, tok)]),
       ...(lost && want > (p.refunded_cents || 0) ? lateRefundStmts(env, item, p, want, tok, t) : []),
+      ...(item === 'game' ? penaltyAdjustStmts(env, p.id, penaltyAdjusted(tok), t) : []),
     ]);
     if (!upd.meta.changes) return 'retry';   // another change or a dispute came in between: read again
     if (lost) await lateRefundFollowUp(env, item, p);

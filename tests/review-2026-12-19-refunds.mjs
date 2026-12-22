@@ -112,7 +112,7 @@ test('B1: an admin restore of a game taken down by mistake gives the creator the
 
 test('B1: the admin restore route lifts the takedown', async () => {
   const src = (await import('node:fs')).readFileSync(new URL('../src/routes/admin.ts', import.meta.url), 'utf8');
-  const restore = src.slice(src.indexOf("b.action === 'restore'"), src.indexOf("b.action === 'restore'") + 2000);
+  const restore = src.slice(src.indexOf("b.action === 'restore'"), src.indexOf("b.action === 'restore'") + 4000);
   assert.match(restore, /liftTakedown\(c\.env, p\.id\)/);
 });
 
