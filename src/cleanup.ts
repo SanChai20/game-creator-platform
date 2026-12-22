@@ -4,8 +4,9 @@
 //   - A preview Worker that nobody opened and nothing deployed for IDLE_DAYS is deleted. game_workers.idle_at marks it,
 //     so the runtime rollout leaves it alone, and the next preview launch deploys it again (ensurePreview).
 //   - The files of old versions are deleted: everything but the live and preview versions, the newest KEEP_VERSIONS,
-//     and versions that were live in the last LIVE_KEEP_DAYS (what a rollback may go back to). versions.purged_at marks
-//     them, and publishing or rolling back to one is refused with a clear message.
+//     versions that were live in the last LIVE_KEEP_DAYS (what a rollback may go back to), the one live before the
+//     current one, and the versions a Game Jam froze (src/game-host.ts lockedJamVersion serves them).
+//     versions.purged_at marks them, and publishing or rolling back to one is refused with a clear message.
 import type { Env, Project } from './env';
 import { deployGame, undeployGame, waitHealthy } from './deploy';
 import { getVersion } from './projects';
@@ -57,7 +58,16 @@ export async function purgeOldVersions(env: Env, max = 20): Promise<string[]> {
       AND v.n != COALESCE((SELECT MAX(x.n) FROM versions x WHERE x.project_id = v.project_id AND x.branch IS NULL), 0)
       AND NOT EXISTS (SELECT 1 FROM branches b WHERE b.project_id = v.project_id AND b.status = 'open'
         AND v.n IN (COALESCE(b.base_version, 0), COALESCE(b.head_version, 0), COALESCE(b.ws_base, 0)))
-      AND (v.published_at IS NULL OR v.published_at < ?3)
+      -- published_at is when a version last STARTED being live. It stopped at the earliest when the next one was
+      -- published, so the last LIVE_KEEP_DAYS count from there (review 2026-12-22: a version live for 100 days lost its
+      -- files the night after it was replaced). A version nothing replaced yet, and the one the latest replaced, stay.
+      AND (v.published_at IS NULL OR (
+        (SELECT MIN(x.published_at) FROM versions x WHERE x.project_id = v.project_id AND x.published_at > v.published_at) < ?3
+        AND (SELECT COUNT(*) FROM versions x WHERE x.project_id = v.project_id AND x.published_at > v.published_at) > 1))
+      AND NOT EXISTS (SELECT 1 FROM jam_entries e JOIN jams j ON j.id = e.jam_id WHERE e.project_id = v.project_id
+        AND ((v.n IN (COALESCE(e.locked_version, 0), COALESCE(e.version, 0)) AND COALESCE(j.voting_ends_at, j.ends_at) > ?3)
+          -- an official jam's page plays the frozen version for as long as the jam is up (lockedJamVersion)
+          OR (v.n = e.locked_version AND e.disqualified_at IS NULL AND j.status = 'active' AND j.kind = 'jam' AND j.featured = 1)))
       AND v.status NOT IN ('queued', 'deploying', 'verifying') AND (v.review IS NULL OR v.review != 'pending') AND (v.orig_review IS NULL OR v.orig_review != 'pending')
     ORDER BY v.created_at LIMIT ?4`).bind(t - VERSION_MIN_AGE_DAYS * DAY, KEEP_VERSIONS, t - LIVE_KEEP_DAYS * DAY, max).all<{ project_id: string; n: number }>();
   const out: string[] = [];
