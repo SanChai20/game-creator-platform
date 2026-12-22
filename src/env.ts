@@ -46,28 +46,10 @@ export interface Env {
   ADMIN_CLAIM_TOKEN?: string;
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
-  // Creator withdrawals through Wise (src/wise.ts): the API base (live, sandbox, or "mock"), a token for Horylo's business
-  // profile, its profile id, and Wise's public key (PEM) for webhook signatures. Unset: withdrawals are unavailable.
-  WISE_API_BASE?: string;
-  WISE_API_TOKEN?: string;
-  WISE_PROFILE_ID?: string;
-  WISE_WEBHOOK_PUBLIC_KEY?: string;  // signing secret of the event destination for creators' Accounts v2 events (thin)
-  // Identity checks through Didit (src/identity.ts): API key and workflow of the application (sandbox on test Workers,
-  // live in production), the destination's webhook signing secret (optional: decisions are always read from the API),
-  // and the key that hashes document numbers into identity references. Unset: creators are checked by admins by hand.
-  DIDIT_API_KEY?: string;
-  DIDIT_WORKFLOW_ID?: string;
-  DIDIT_WEBHOOK_SECRET?: string;
-  DIDIT_API_BASE?: string;
-  IDENTITY_REF_KEY?: string;
-  // Tax forms through TaxBandits, API 1.7.3 (src/taxbandits.ts): the app's Client ID, Client Secret and User Token, and
-  // TAXBANDITS_ENV ('live' for the live hosts; anything else is the sandbox). Unset: tax forms are collected by hand.
-  TAXBANDITS_CLIENT_ID?: string;
-  TAXBANDITS_CLIENT_SECRET?: string;
-  TAXBANDITS_USER_TOKEN?: string;
-  TAXBANDITS_ENV?: string;
-  /** the Domain Reference Id from the console's domain whitelisting, sent as Referer (optional in the sandbox) */
-  TAXBANDITS_REFERER?: string;
+  // Creators' selling accounts (src/sellers.ts, docs/stripe.md): the signing secrets of the event destination for payments on
+  // connected accounts, and of the one for the accounts themselves (thin v2.core.account events).
+  STRIPE_CONNECT_WEBHOOK_SECRET?: string;
+  STRIPE_ACCOUNTS_WEBHOOK_SECRET?: string;
   TEST_MAIL_TOKEN?: string;         // secret, optional: lets the live test scripts read their own sign-up links and codes for @example.com addresses (src/mail.ts testMailbox)
   DEV_MAIL?: string;                // "1" only in wrangler dev: emails are kept in memory for the tests (GET /api/dev/mail) instead of sent
   PUBLIC_ORIGIN?: string;           // set to pin the public origin (custom domain); otherwise taken from the request
@@ -81,7 +63,11 @@ export interface User {
   creator: number; creator_since: number | null;
   // creator is 1 only while the license is valid (src/license.ts); creator_licensed is the stored flag, set once granted
   creator_plan: string | null; creator_until: number | null; creator_licensed?: number;
-  payout_ready?: number;   // the creator has given their payout details (payout_profiles), needed to withdraw earnings
+  // the creator's own Stripe account (src/sellers.ts): it sells their games and build skills and pays them out
+  stripe_account?: string | null; stripe_country?: string | null;
+  stripe_charges_enabled?: number;               // it can take card payments now
+  stripe_requirements_due?: number;              // Stripe is waiting for something from the creator
+  seller_agreement_version?: string | null; seller_agreement_at?: number | null;   // the Creator Distribution Agreement they accepted
   created_at: number;
   lang?: string | null; theme?: string | null;   // preferences that follow the account (migrations/0079_account_prefs.sql)
   totp_enabled_at: number | null;               // two-factor sign-in on since then (src/two-factor.ts); null while off

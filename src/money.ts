@@ -1,30 +1,30 @@
-// HearthCade's money rules (payments v7.3, docs/payments-gbp.md). GBP is the only business currency: every price, order,
-// creator share, balance, refund allocation and withdrawal is a whole number of pence (£10.00 is 1000). Stripe Adaptive
-// Pricing may charge a buyer in their own currency, and Wise may pay a creator in theirs; those amounts are kept as
-// evidence beside the GBP figures and never feed the GBP split.
+// HearthCade's money rules (Connect + USD plan, docs/connect-usd.md). USD is the only business currency: every price, order,
+// commission and refund is a whole number of US cents ($10.00 is 1000). Stripe Adaptive Pricing may charge a buyer in their
+// own currency and Stripe may pay a creator out in theirs; those amounts are kept as evidence or stay at Stripe and never
+// feed the USD split.
 //
-// One platform commission comes off the discounted, pre-tax GBP sale. It covers the Stripe and Wise fees Horylo pays, so
-// nothing else is ever taken from a creator's share or from a withdrawal. The rate and the policy version are locked on
-// the order when it is placed; later changes to the settings never touch an existing order.
+// A creator sells on their own Stripe account. One platform commission comes off the discounted price, as the payment's
+// application fee; Stripe charges its processing fee to the creator's account beside it. The rate and the policy version
+// are locked on the order when it is placed; later changes to the settings never touch an existing order.
 
 /** The business currency, as Stripe and the database spell it. */
-export const CURRENCY = 'gbp';
+export const CURRENCY = 'usd';
 /** The policy every order placed from now on is recorded under. Bump it when the commission rules change. */
-export const FEE_POLICY = 'v7.3';
-/** Stripe's smallest GBP card charge is 30p; discounts never take a price below this. */
-export const MIN_CHARGE_PENCE = 30;
+export const FEE_POLICY = 'connect-1';
+/** Stripe's smallest USD card charge is 50 cents; discounts never take a price below this. */
+export const MIN_CHARGE_CENTS = 50;
 
-/** £12.34 for 1234. Negative amounts get a real minus sign. */
-export function gbp(pence: number): string {
-  const v = Math.round(Number(pence) || 0);
-  return `${v < 0 ? '−' : ''}£${(Math.abs(v) / 100).toFixed(2)}`;
+/** $12.34 for 1234. Negative amounts get a real minus sign. */
+export function usd(cents: number): string {
+  const v = Math.round(Number(cents) || 0);
+  return `${v < 0 ? '−' : ''}$${(Math.abs(v) / 100).toFixed(2)}`;
 }
 
-/** An amount in any currency, for provider evidence (a buyer's local charge, a Wise target amount). Minor units with the
- *  currency's own exponent. */
+/** An amount in any currency, for provider evidence (a buyer's local charge). Minor units with the currency's own
+ *  exponent. */
 export function money(minor: number, currency: string): string {
   const c = String(currency || '').toUpperCase();
-  if (c === 'GBP') return gbp(minor);
+  if (c === 'USD') return usd(minor);
   const exp = minorDecimals(c), v = (Number(minor) || 0) / 10 ** exp;
   return `${c} ${v.toFixed(exp)}`;
 }
@@ -38,22 +38,22 @@ export function minorDecimals(currency: string): number {
 }
 export const minorUnits = minorDecimals;
 
-/** What a sale is, for the commission schedule. A creator license is Horylo's own sale: no creator share. */
+/** What a sale is, for the commission schedule. A creator license is the platform's own sale: no creator share. */
 export type SaleKind = 'game' | 'gift' | 'skill' | 'license';
 
 export interface CommissionSettings {
-  /** standard rate on games, gifts and paid build skills, in percent (default 15) */
+  /** standard rate on games, gifts and paid build skills, in percent (default 10) */
   platform_fee_percent: number;
-  /** rate on qualifying Open Implementation game and gift sales (the build skill is shared for free), in percent (default 8) */
+  /** rate on qualifying Open Implementation game and gift sales (the build skill is shared for free), in percent (default 5) */
   platform_fee_open_percent: number;
-  /** rate on paid build skill sales, in percent (default 15, the standard rate) */
+  /** rate on paid build skill sales, in percent (default 5) */
   skill_fee_percent: number;
-  /** a scheduled change (payments v7.3 §5): from this UTC date (YYYY-MM-DD) orders use the *_next rates. Empty: none. */
+  /** a scheduled change: from this UTC date (YYYY-MM-DD) orders use the *_next rates. Empty: none. */
   commission_change_on?: string;
   platform_fee_percent_next?: number; platform_fee_open_percent_next?: number; skill_fee_percent_next?: number;
 }
 
-/** Creators get at least this many days' notice of a commission change (payments v7.3 §5). */
+/** Creators get at least this many days' notice of a commission change. */
 export const COMMISSION_NOTICE_DAYS = 30;
 
 /** When a scheduled commission change takes effect, in ms, or null when none is scheduled. */
@@ -87,18 +87,18 @@ export function commissionBps(cs: CommissionSettings, kind: SaleKind, open = fal
   return open ? bps(s.platform_fee_open_percent) : bps(s.platform_fee_percent);
 }
 
-/** Splits a GBP split base (discounted, excluding transaction tax) at a commission. Deterministic: the platform share is
- *  rounded half up to the penny and the creator gets the rest, so the two always add up to the base.
- *  £10.00 at 1500 bps: platform 150, creator 850. At 800 bps: platform 80, creator 920. */
-export function split(basePence: number, commission: number): { platform: number; creator: number } {
-  const base = Math.max(0, Math.round(Number(basePence) || 0)), b = Math.max(0, Math.min(10000, Math.round(commission)));
+/** Splits a discounted price at a commission. Deterministic: the platform share is rounded half up to the cent and the
+ *  creator gets the rest, so the two always add up to the base.
+ *  $10.00 at 1000 bps: platform 100, creator 900. At 500 bps: platform 50, creator 950. */
+export function split(baseCents: number, commission: number): { platform: number; creator: number } {
+  const base = Math.max(0, Math.round(Number(baseCents) || 0)), b = Math.max(0, Math.min(10000, Math.round(commission)));
   const platform = Math.min(base, Math.floor((base * b + 5000) / 10000));
   return { platform, creator: base - platform };
 }
 
 /**
  * The part of an original allocation a refund takes back. `refundedTotal` is everything refunded on the payment so far, in
- * the order's own GBP integration amount; `alreadyReversed` is what was taken back by earlier refunds. Cumulative and
+ * the order's own USD amount; `alreadyReversed` is what was taken back by earlier refunds. Cumulative and
  * capped, so a replay or a second partial refund only ever moves the difference, and the full refund lands exactly on the
  * original amount.
  */
@@ -109,7 +109,7 @@ export function refundShare(original: number, chargedTotal: number, refundedTota
   return Math.max(0, due - Math.max(0, alreadyReversed));
 }
 
-/** The charge's total in each currency it is known in: the order's own (GBP) price and, under Adaptive Pricing, what the
+/** The charge's total in each currency it is known in: the order's own (USD) price and, under Adaptive Pricing, what the
  *  buyer paid in their currency. A charge reported by Stripe sets its own currency's total. */
 export function chargeTotals(p: { price_cents: number; currency?: string | null; presentment_currency?: string | null; presentment_amount?: number | null }, amount?: number, currency?: string | null): Map<string, number> {
   const m = new Map<string, number>([[String(p.currency || CURRENCY).toLowerCase(), p.price_cents]]);
@@ -118,9 +118,9 @@ export function chargeTotals(p: { price_cents: number; currency?: string | null;
   return m;
 }
 
-/** Parses a pounds amount typed by a person ("12", "12.5", "£12.50") into pence, or null. */
-export function parsePounds(v: unknown): number | null {
+/** Parses a dollar amount typed by a person ("12", "12.5", "$12.50") into cents, or null. */
+export function parseDollars(v: unknown): number | null {
   if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v * 100) : null;
-  const m = String(v ?? '').trim().replace(/^£\s*/, '').match(/^(\d{1,7})(?:\.(\d{1,2}))?$/);
+  const m = String(v ?? '').trim().replace(/^\$\s*/, '').match(/^(\d{1,7})(?:\.(\d{1,2}))?$/);
   return m ? Number(m[1]) * 100 + Number((m[2] || '0').padEnd(2, '0')) : null;
 }

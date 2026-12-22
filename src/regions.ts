@@ -1,22 +1,18 @@
-// Where paid purchases and creator payouts are open (terms §8, payout policy §3).
+// Where paid purchases and creators' selling accounts are open (terms §8, payout policy §3).
 //
 // Paid purchases are open everywhere except where Stripe prohibits any dealings (stripe.com/legal/restricted-businesses,
 // "High-Risk Jurisdictions", 2026-12-12): Cuba, Iran, North Korea and Syria, and the Crimea, Donetsk and Luhansk regions
 // of Ukraine. Checkout refuses a request Cloudflare places there (country, or ISO 3166-2 region for the three Ukrainian
 // regions), and a payment whose billing address is in one of the four countries is refunded in full before anything is
-// granted (src/routes/api.ts blockedRefund). Tax is collected where HearthCade is registered (Stripe Tax, setting
-// stripe_tax_enabled); there is no tax-based region limit (the owner's decision, 2026-12-12).
+// granted (src/services/orders.ts).
 //
-// Creator payouts: countries Wise pays in their own currency through a local transfer from a US business account
-// (wise.com "What currencies can I send to and from?", 2026-12-12), limited to the currencies open in
-// payout_recipient_currencies (so Japan, Mexico, India, Indonesia and the UAE are out while JPY, MXN, INR, IDR and AED
-// are closed; Hungary stays, paid in EUR by SEPA). Sanctioned countries are never paid, whatever the setting says.
-//
-// The list is an admin setting, so a country opens or closes without a deploy; the legal pages read it too.
+// Creators sell on their own Stripe accounts, so where they can sell is where Stripe opens an Express account for this
+// platform: src/seller-countries.js says which countries and why some are left out. The admin setting `seller_countries`
+// narrows that list without a deploy; the license page and the legal pages read it too.
+import { SELLER_COUNTRIES, sellerCountrySupported } from './seller-countries.js';
 
-export const EU = ['AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR', 'HU', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK', 'SI', 'ES', 'SE'];
-export const PAYOUT_COUNTRIES_DEFAULT = ['GB', ...EU, 'IS', 'LI', 'NO', 'CH', 'US', 'CA', 'AU', 'NZ', 'HK', 'SG', 'KR', 'TR', 'ZA', 'MY', 'PH', 'TH', 'VN', 'IL'].join(',');
-/** Comprehensive US sanctions (OFAC) and the countries Wise and Stripe refuse: never sold to, never paid. */
+export const SELLER_COUNTRIES_DEFAULT = SELLER_COUNTRIES.map(([c]) => c).join(',');
+/** Comprehensive US sanctions (OFAC) and the countries Stripe refuses: never sold to, never a selling account. */
 export const SANCTIONED = ['CU', 'IR', 'KP', 'SY', 'RU', 'BY'];
 
 /** Where Stripe prohibits dealings: whole countries, and ISO 3166-2 regions (Crimea UA-43, Sevastopol UA-40, Donetsk
@@ -52,10 +48,14 @@ export function prohibitedAddress(a: { country?: unknown; state?: unknown; city?
 /** The ISO codes in a comma-separated setting. */
 export const countryList = (v: unknown): string[] => String(v || '').toUpperCase().split(/[\s,]+/).filter((c) => /^[A-Z]{2}$/.test(c));
 
-/** Whether a country is in the open list (an empty list opens every country except the sanctioned ones). */
-export function countryOpen(list: unknown, country: string): boolean {
+/** The countries a selling account can be opened in now: the admin's list, never more than the platform supports. */
+export function sellerCountries(list: unknown): string[] {
+  const l = countryList(list), all = SELLER_COUNTRIES.map(([c]) => c).filter((c) => !SANCTIONED.includes(c));
+  return l.length ? all.filter((c) => l.includes(c)) : all;
+}
+
+/** Whether a creator who lives in this country can open a selling account now. */
+export function sellerCountryOpen(list: unknown, country: string): boolean {
   const c = String(country || '').toUpperCase();
-  if (!/^[A-Z]{2}$/.test(c) || SANCTIONED.includes(c)) return false;
-  const l = countryList(list);
-  return !l.length || l.includes(c);
+  return sellerCountrySupported(c) && sellerCountries(list).includes(c);
 }
