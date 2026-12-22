@@ -59,7 +59,6 @@ async function check(label, opts, fn) {
     console.log('ok   ' + label);
   } catch (e) { failed++; console.log(`FAIL ${label}\n     ${e.message}`); }
   if (shots) await page.screenshot({ path: join(shots, label.replace(/\W+/g, '-') + '.png') }).catch(() => {});
-  if (process.env.SHOTS_IN_LOG && /en-US|es-ES|phone light zh/.test(label)) { const b = (await page.screenshot({ type: 'jpeg', quality: 55 })).toString('base64'); for (let i = 0; i < b.length; i += 4000) console.log(`SHOT ${label.replace(/\W+/g, '-')} ${b.slice(i, i + 4000)}`); }
   await ctx.close();
 }
 const settled = (page) => page.waitForTimeout(2500);
