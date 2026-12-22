@@ -30,6 +30,7 @@ import { ClipUploads } from './clip-uploads';
 import { pushLanguage, startPwa } from './pwa';
 import { syncAccount } from './account-prefs';
 import { PadPrompt } from './pad-prompt';
+import { AdPrompt } from './ad-choice';
 import { startPadNav } from './gamepad';
 import { ConfirmHost } from './confirm';
 import { AskHost } from './ask';
@@ -1257,6 +1258,7 @@ function App() {
       {site === 'play' && <GuestProgressPrompt user={state.user} toast={toast} />}
       {state.user && <ConfirmHost />}
       <AskHost />
+      {site !== 'admin' && <AdPrompt />}
       {!bare && site === 'play' && <SocialRoot />}
       {!bare && site === 'play' && <InstallPrompt />}
       {!bare && site === 'play' && <PadPrompt />}
