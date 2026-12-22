@@ -105,6 +105,8 @@ export function registerV1OpenApiRoutes(): void {
     operationId: 'endOtherSessions',
     responses: { 200: { description: 'Other sessions ended', schema: s.object({ ok: s.boolean(), ended: s.integer() }) } },
   });
+  reg('get', '/api/v1/ads/choice', 'Whether ad measurement is on and what this browser or account answered', 'Auth', 'none');
+  reg('post', '/api/v1/ads/choice', 'Allow or refuse ad measurement for this browser and account', 'Auth', 'none');
   reg('get', '/api/v1/dev/mail', 'Development mail outbox inspection', 'Auth', 'none');
   reg('get', '/api/v1/guest-progress', 'Inspect claimable guest session progress', 'Auth');
   reg('post', '/api/v1/guest-progress', 'Claim guest progress into authenticated account', 'Auth');

@@ -4,6 +4,7 @@
 // id stays, so purchase records still add up. A creator's sales money was never held here: it is in their own Stripe
 // account, which stays theirs.
 import type { Env } from './env';
+import { forgetAdStmts } from './ads';
 import { hmacHex, now } from './util';
 import { canonicalEmailKey } from './email-auth';
 import { revokeWorkbenchGrants } from './norulo';
@@ -235,6 +236,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare('DELETE FROM downloads WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM coupon_holds WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM friend_shares WHERE user_id = ?').bind(userId),
+    ...forgetAdStmts(db, userId),
     // gift requests to and from it (gifts already given stay: they are purchases)
     db.prepare('DELETE FROM gift_requests WHERE from_id = ?1 OR to_id = ?1').bind(userId),
     // the address is freed for a new account; the row stays so purchases keep their owner
