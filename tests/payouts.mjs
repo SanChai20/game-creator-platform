@@ -590,290 +590,44 @@ test('an admin adjustment is one ledger row and one balanced entry, with a note,
   balanced(env);
 });
 
-// ---- official jam prizes: pool isolation, withholding, Wise purpose, receipts, IRS buckets, takedowns ---------------
+// ---- Game Jam prizes are never withdrawable (sanchai, 2026-12-22); paying them: tests/prize-payments.mjs -------------
 
-function seedJamAward(env, { id = 'aw_1', projectId = 'g_jam', userId = 'u_maker', amountPence = 25000, status = 'fulfilled', availableAt = 0, holdFree = 0, createdAt = Date.now() - 20 * DAY, jamTitle = 'Winter Official Jam' } = {}) {
-  env.DB.sql.prepare("INSERT OR IGNORE INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES (?, ?, ?, 'Jam Entry', 'live', 0, 0, 0)").run(projectId, userId, projectId);
-  env.DB.sql.prepare("INSERT OR IGNORE INTO jams (id, slug, host_id, title, starts_at, ends_at, voting_ends_at, featured, status, created_at) VALUES ('jam_off', 'winter-jam', 'admin', ?, 0, 100, 200, 1, 'active', 0)").run(jamTitle);
-  env.DB.sql.prepare("INSERT OR IGNORE INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, created_at) VALUES (?, 'jam_off', ?, 'overall', 'creator', 1, 1, 'cash_gbp', '{}', ?, 0)").run('jp_' + id, 'slot_' + id, amountPence);
-  env.DB.sql.prepare("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, hold_free_pence, status, ledger_event_key, created_at, updated_at) VALUES (?, 'jam_off', ?, ?, ?, 'creator', 1, 'cash_gbp', ?, ?, ?, ?, ?, ?)")
-    .run(id, 'jp_' + id, projectId, userId, amountPence, holdFree, status, `jam_prize:${id}`, createdAt, createdAt);
-  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, evidence_hold) VALUES (?, 'jam_prize', ?, ?, 'Official jam cash prize', ?, ?, 'gbp', ?, ?)")
-    .run(userId, amountPence, id, availableAt, createdAt, `jam_prize:${id}`, status === 'held' ? 1 : 0);
-}
+const oldPrizeLine = (env, pence = 25000) => env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'jam_prize', ?, 'aw_old', 'Prize', 0, 0, 'gbp', 'jam_prize:aw_old')").run(pence);
 
-test('jam prize compliance defaults, strict pool validation (no mixed), £150 minimum, and Wise prize purpose guard', async () => {
-  const W = await import('../src/wise.ts');
-  assert.equal(SETTING_DEFS.jam_commercial_promos_enabled.v, false);
-  assert.equal(SETTING_DEFS.jam_cash_prizes_enabled.v, false);
-  assert.equal(SETTING_DEFS.wise_prize_purpose.v, '');
-
-  const env = world(), wise = mockWise(true);
-  await P.seedFixtureCreator(env, 'admin', 'u_maker');
-  // W-9 matched so 0% withholding on prizes for clarity
-  env.DB.sql.exec("UPDATE payout_profiles SET country = 'US', tax_form = 'W-9', tin_match = 'matched' WHERE user_id = 'u_maker'");
-  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
-  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
-  seedJamAward(env, { id: 'aw_200', amountPence: 20000, availableAt: 0 });
-
-  // Rejects 'mixed' pool and rejects prize payouts while jam_cash_prizes_enabled is false
-  await assert.rejects(P.requestPayout(env, { ...S, jam_cash_prizes_enabled: true }, 'u_maker', 15000, wise, { payoutKind: 'mixed' }), (e) => e.code === 'payout_kind_invalid');
-  await assert.rejects(P.requestPayout(env, { ...S, jam_cash_prizes_enabled: false }, 'u_maker', 15000, wise, { payoutKind: 'prize', awardId: 'aw_200' }), (e) => e.code === 'prize_payouts_off');
-
-  const SP = { ...S, jam_cash_prizes_enabled: true };
-  // Cash prize floor is £150 (15000p) even when payout_min_cents is £100
-  await assert.rejects(P.requestPayout(env, SP, 'u_maker', 10000, wise, { payoutKind: 'prize', awardId: 'aw_200' }), (e) => e.code === 'payout_amount');
-
-  const q = await P.requestPayout(env, SP, 'u_maker', 15000, wise, { payoutKind: 'prize', awardId: 'aw_200' });
-  assert.equal(q.payout_kind, 'prize');
-  assert.equal(q.award_id, 'aw_200');
-  await P.authorizePayout(env, 'u_maker', q.id, wise, SP);
-
-  // Executing Wise transfer without wise_prize_purpose (or with spoofed 'royalties'/'SERVICES') MUST hold and never create a transfer
-  assert.equal((await P.runPayouts(env, { ...SP, wise_prize_purpose: '' }, wise)).held, 1);
-  assert.equal(payout(env, q.id).hold_reason, 'transfer_details_required');
-  assert.equal(wise.transfers.size, 0);
-
-  assert.equal((await P.runPayouts(env, { ...SP, wise_prize_purpose: 'royalties' }, wise)).held, 1);
-  assert.equal((await P.runPayouts(env, { ...SP, wise_prize_purpose: 'SERVICES' }, wise)).held, 1);
-  assert.equal(wise.transfers.size, 0);
-
-  // Direct Wise guard also refuses royalties/services spoofing for prize transfers
-  assert.equal(W.pickPurpose([{ key: 'ROYALTIES', name: 'Royalties' }, { key: 'SERVICES', name: 'Services' }, { key: 'CONTEST_PRIZE', name: 'Contest prize' }], { payoutKind: 'prize', prizePurpose: 'SERVICES' }), null);
-  assert.equal(W.pickPurpose([{ key: 'ROYALTIES', name: 'Royalties' }, { key: 'CONTEST_PRIZE', name: 'Contest prize' }], { payoutKind: 'prize', prizePurpose: 'CONTEST_PRIZE' })?.key, 'CONTEST_PRIZE');
-  await assert.rejects(wise.createTransfer({ recipientId: '1', quoteId: 'q', customerTransactionId: 'c', reference: 'HearthCade', details: { transferPurpose: 'SERVICES' }, payoutKind: 'prize', prizePurpose: 'CONTEST_PRIZE' }), (e) => e.code === 'prize_purpose_invalid');
-
-  // With Wise-confirmed prize purpose configured on a route requiring transferPurpose: succeeds with CONTEST_PRIZE
-  wise.transferFields.GBP = [{ key: 'transferPurpose', required: true, values: [{ key: 'ROYALTIES', name: 'Royalties' }, { key: 'CONTEST_PRIZE', name: 'Contest prize' }] }];
-  const r = await P.runPayouts(env, { ...SP, wise_prize_purpose: 'CONTEST_PRIZE' }, wise);
-  assert.equal(r.funded, 1);
-  const tr = [...wise.transfers.values()][0];
-  assert.equal(tr.payoutKind, 'prize');
-  assert.equal(tr.details.transferPurpose, 'CONTEST_PRIZE');
-  balanced(env);
-});
-
-test('strict pool separation in balanceOf/requestPayout/step and cross-pool clawback offset blocking BOTH pools', async () => {
-  const env = world(), wise = mockWise(true);
-  await P.seedFixtureCreator(env, 'admin', 'u_maker');
-  env.DB.sql.exec("UPDATE payout_profiles SET country = 'US', tax_form = 'W-9', tin_match = 'matched' WHERE user_id = 'u_maker'");
-  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
-  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
-
-  // 20 sales × £8.50 = £170 royalty + £250 cleared prize
-  for (let i = 0; i < 20; i++) await sell(env);
-  clear(env);
-  seedJamAward(env, { id: 'aw_sep', amountPence: 25000, availableAt: 0 });
-
-  assert.equal((await P.balanceOf(env, 'u_maker', Date.now(), 'royalty')).available, 17000);
-  assert.equal((await P.balanceOf(env, 'u_maker', Date.now(), 'prize')).available, 25000);
-  assert.equal((await P.balanceOf(env, 'u_maker')).available, 42000);
-
-  const SP = { ...S, jam_cash_prizes_enabled: true, wise_prize_purpose: 'CONTEST_PRIZE' };
-  // Cannot withdraw £200 from royalty pool even though global balance is £420
-  await assert.rejects(P.requestPayout(env, SP, 'u_maker', 20000, wise, { payoutKind: 'royalty' }), (e) => e.code === 'payout_amount');
-
-  // Withdraw full £250 prize and send it out
-  const q = await P.requestPayout(env, SP, 'u_maker', 25000, wise, { payoutKind: 'prize', awardId: 'aw_sep' });
-  await P.authorizePayout(env, 'u_maker', q.id, wise, SP);
-  assert.equal((await P.runPayouts(env, SP, wise)).funded, 1);
-  wise.simulate(payout(env, q.id).wise_transfer_id, 'outgoing_payment_sent');
-  await P.runPayouts(env, SP, wise);
-
-  // Prize is now clawed back AFTER payout (-£250): global balance is 17000 - 25000 = -8000 (offset £80!)
-  env.DB.sql.prepare("UPDATE jam_awards SET status = 'revoked' WHERE id = 'aw_sep'").run();
-  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'jam_prize_clawback', -25000, 'aw_sep', 'Clawback', 0, 0, 'gbp', 'jam_prize_clawback:aw_sep')").run();
-
-  const bGlobal = await P.balanceOf(env, 'u_maker');
-  const bRoyalty = await P.balanceOf(env, 'u_maker', Date.now(), 'royalty');
-  const bPrize = await P.balanceOf(env, 'u_maker', Date.now(), 'prize');
-  assert.equal(bGlobal.offset, 8000);
-  assert.equal(bGlobal.available, 0);
-  assert.equal(bRoyalty.available, 0, 'royalty pool capped by global available (clawback offset blocks BOTH pools)');
-  assert.equal(bPrize.available, 0, 'prize pool capped by global available');
-  await assert.rejects(P.requestPayout(env, SP, 'u_maker', 10000, wise, { payoutKind: 'royalty' }), (e) => e.code === 'payout_below_minimum');
-});
-
-test('PRIZE_HELD crash-window protection, exact hold_free_pence preservation, and returned prize payout calling refreshHoldFree', async () => {
-  const env = world(), wise = mockWise(true);
-  await P.seedFixtureCreator(env, 'admin', 'u_maker');
-  env.DB.sql.exec("UPDATE payout_profiles SET country = 'US', tax_form = 'W-9', tin_match = 'matched' WHERE user_id = 'u_maker'");
-  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
-  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
-
-  // Innocent game g1 (£170 cleared) + Jam game g_jam (£250 cleared prize)
-  for (let i = 0; i < 20; i++) await sell(env);
-  clear(env);
-  seedJamAward(env, { id: 'aw_crash', projectId: 'g_jam', amountPence: 25000, availableAt: 0 });
-
-  // Simulate Worker crash mid-takedown: takedown_category = 'fraud', takedown_held_at IS NULL
-  env.DB.sql.exec("UPDATE projects SET takedown_category = 'fraud', takedown_at = 1000, takedown_held_at = NULL WHERE id = 'g_jam'");
-  assert.equal((await P.balanceOf(env, 'u_maker', Date.now(), 'prize')).available, 0, 'PRIZE_HELD blocks prize immediately during crash window');
-  assert.equal((await P.balanceOf(env, 'u_maker', Date.now(), 'royalty')).available, 17000, 'innocent game g1 stays 100% withdrawable');
-
-  // Clear crash state, withdraw £150 of the £250 prize, then hold the prize with hold_free_pence = 15000
-  env.DB.sql.exec("UPDATE projects SET takedown_category = NULL, takedown_at = NULL WHERE id = 'g_jam'");
-  const SP = { ...S, jam_cash_prizes_enabled: true, wise_prize_purpose: 'CONTEST_PRIZE' };
-  const q = await P.requestPayout(env, SP, 'u_maker', 15000, wise, { payoutKind: 'prize', awardId: 'aw_crash' });
-  await P.authorizePayout(env, 'u_maker', q.id, wise, SP);
-  assert.equal((await P.runPayouts(env, SP, wise)).funded, 1);
-
-  env.DB.sql.exec("UPDATE jam_awards SET status = 'held', hold_free_pence = 15000 WHERE id = 'aw_crash'");
-  env.DB.sql.exec("UPDATE creator_ledger SET evidence_hold = 1 WHERE event_key = 'jam_prize:aw_crash'");
-  // Only the unwithdrawn £100 of aw_crash is held; innocent game g1's £170 is untouched!
-  assert.equal((await P.balanceOf(env, 'u_maker')).available, 17000);
-  assert.equal((await P.balanceOf(env, 'u_maker')).held, 10000);
-  assert.equal((await P.balanceOf(env, 'u_maker', Date.now(), 'prize')).available, 0);
-
-  // Bank returns the £150 prize payout -> restore() calls refreshHoldFree -> hold_free_pence drops to 0 and all £250 is held!
-  const tid = payout(env, q.id).wise_transfer_id;
-  wise.simulate(tid, 'funds_refunded');
-  assert.equal(await P.wiseEvent(env, SP, 'dlv_pr_ret', tid, 'funds_refunded', wise, { type: 'transfers#refund', refundAmount: 150.00, refundCurrency: 'GBP' }), 'returned');
-  assert.equal(env.DB.sql.prepare("SELECT hold_free_pence FROM jam_awards WHERE id = 'aw_crash'").get().hold_free_pence, 0);
-  assert.equal((await P.balanceOf(env, 'u_maker')).held, 25000, 'returned £150 is re-held instead of becoming withdrawable');
-  assert.equal((await P.balanceOf(env, 'u_maker')).available, 17000, 'innocent game g1 still untouched');
-  balanced(env);
-});
-
-test('W-8BEN Chapter 3 30% default prize withholding vs treaty rate vs W-9, plus withholdingChanged drift check', async () => {
-  // Pure unit checks
-  assert.equal(P.withholdingFor({ tax_form: 'W-8BEN', tin_match: 'unchecked', tax_treaty: null }, 20000, S, 'royalty'), 0);
-  assert.equal(P.withholdingFor({ tax_form: 'W-8BEN', tin_match: 'unchecked', tax_treaty: null }, 20000, S, 'prize'), 6000, '30% default Chapter 3 withholding for non-US prize');
-  assert.equal(P.withholdingFor({ tax_form: 'W-8BEN', tin_match: 'unchecked', tax_treaty: 'US-UK Royalty 0%' }, 20000, S, 'prize'), 6000, 'generic royalty treaty string does not zero prize withholding');
-  assert.equal(P.withholdingFor({ tax_form: 'W-8BEN', tin_match: 'unchecked', tax_treaty: 'US-UK Art 22; prize:0%' }, 20000, S, 'prize'), 0, 'verified 0% prize treaty rate applied');
-  assert.equal(P.withholdingFor({ tax_form: 'W-8BEN', tin_match: 'unchecked', tax_treaty: '{"prize_percent":15}' }, 20000, S, 'prize'), 3000, 'verified 15% JSON prize treaty rate applied');
-  assert.equal(P.withholdingFor({ tax_form: 'W-9', tin_match: 'matched' }, 20000, S, 'prize'), 0);
-  assert.equal(P.withholdingFor({ tax_form: 'W-9', tin_match: 'mismatch' }, 20000, S, 'prize'), 4800, '24% US backup withholding preserved');
-
-  // End-to-end drift check: W-8BEN prize authorized at 30% withholding, then verified 0% treaty recorded before funding -> cancelled as withholding_changed
-  const env = world(), wise = mockWise(true);
-  await P.seedFixtureCreator(env, 'admin', 'u_maker');   // W-8BEN GB, tax_treaty NULL
-  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
-  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
-  seedJamAward(env, { id: 'aw_w8', amountPence: 20000, availableAt: 0 });
-
-  const SP = { ...S, jam_cash_prizes_enabled: true, wise_prize_purpose: 'CONTEST_PRIZE' };
-  const q = await P.requestPayout(env, SP, 'u_maker', 20000, wise, { payoutKind: 'prize', awardId: 'aw_w8' });
-  assert.deepEqual([q.amount_pence, q.withholding_pence, q.net_pence], [20000, 6000, 14000]);
-  await P.authorizePayout(env, 'u_maker', q.id, wise, SP);
-
-  // Tax treaty updated before funding -> step() detects withholdingChanged and cancels cleanly
-  env.DB.sql.exec("UPDATE payout_profiles SET tax_treaty = 'US-UK Art 22; prize:0%' WHERE user_id = 'u_maker'");
-  assert.equal((await P.runPayouts(env, SP, wise)).withholding_changed, 1);
-  assert.equal(payout(env, q.id).status, 'canceled');
-  assert.equal(wise.transfers.size, 0);
-  assert.equal((await P.balanceOf(env, 'u_maker', Date.now(), 'prize')).available, 20000);
-  balanced(env);
-});
-
-test('payoutGate: prize bypasses new_creator_reserve_unset while preserving payout_first_review, and tier2_threshold_cents counts jam_prize', async () => {
-  const env = world(), wise = mockWise(true);
-  await P.seedFixtureCreator(env, 'admin', 'u_maker');
-  env.DB.sql.exec("UPDATE payout_profiles SET country = 'US', tax_form = 'W-9', tin_match = 'matched' WHERE user_id = 'u_maker'");
-  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
-  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
-  seedJamAward(env, { id: 'aw_new', amountPence: 20000, availableAt: 0 });
-
-  const prof = await P.profileOf(env, 'u_maker');
-  const SN = { ...S, new_creator_reserve_set: false, payout_first_review: true, jam_cash_prizes_enabled: true, wise_prize_purpose: 'CONTEST_PRIZE', tier2_threshold_cents: 50000 };
-  // Zero sales -> royalty gate blocks with new_creator_reserve_unset; prize gate bypasses it!
-  assert.equal((await P.payoutGate(env, SN, prof, Date.now(), 'royalty'))?.reason, 'new_creator_reserve_unset');
-  assert.equal(await P.payoutGate(env, SN, prof, Date.now(), 'prize'), null);
-
-  // Prize payout can be requested & authorized, but runPayouts STILL enforces payout_first_review!
-  const q = await P.requestPayout(env, SN, 'u_maker', 20000, wise, { payoutKind: 'prize', awardId: 'aw_new' });
-  await P.authorizePayout(env, 'u_maker', q.id, wise, SN);
-  await P.runPayouts(env, SN, wise);
-  assert.equal(payout(env, q.id).hold_reason, 'first_payout_review');
-  assert.equal(wise.transfers.size, 0);
-
-  // tier2_threshold_cents counts jam_prize credits: another £400 prize pushes total to £600 > £500 threshold -> identity_check!
-  seedJamAward(env, { id: 'aw_big', amountPence: 40000, availableAt: 0 });
-  assert.equal((await P.payoutGate(env, SN, prof, Date.now(), 'prize'))?.reason, 'identity_check');
-});
-
-test('project-ledger keeps jam_prize strictly owner-only (never in projectFigures/FREE), and settlement includes jam_prize & clawback', async () => {
-  const L = await import('../src/project-ledger.ts');
+test('only royalties can be withdrawn: a prize line in the ledger adds nothing to the balance, a withdrawal or a final settlement', async () => {
   const F = await import('../src/settlement.ts');
   const env = world(), wise = mockWise(true);
   await P.seedFixtureCreator(env, 'admin', 'u_maker');
   await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
   env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
-
-  await sell(env); // £8.50 on g1
+  for (let i = 0; i < 20; i++) await sell(env); // 20 x £8.50 = £170
   clear(env);
-  // Held prize on g1 with hold_free_pence = 10000 — must NEVER leak into g1's projectFigures or project FREE!
-  seedJamAward(env, { id: 'aw_priv', projectId: 'g1', amountPence: 25000, status: 'held', availableAt: 0, holdFree: 10000 });
-
-  const g1Fig = await L.projectFigures(env, 'u_maker', 'g1');
-  const g1Entries = await L.projectEntries(env, 'u_maker', 'g1', 50, 0);
-  const owner = await L.ownerLedger(env, 'u_maker');
-  const bal = await P.balanceOf(env, 'u_maker');
-  assert.equal(g1Fig.earned, 850, 'projectFigures excludes jam_prize');
-  assert.equal(g1Fig.cleared, 850, 'project FREE excludes jam_awards.hold_free_pence');
-  assert.equal(g1Fig.held, 0);
-  assert.equal(g1Entries.total, 1, 'projectEntries never exposes jam_prize rows');
-  assert.equal(owner.account.prizes, 25000, 'jam_prize lives under ownerLedger.account.prizes');
-  assert.equal(owner.total, bal.total, 'ownerLedger.total reconciles exactly with balanceOf.total');
-
-  // Final settlement allocation includes jam_prize (held) and reconciles totals
+  const before = await P.balanceOf(env, 'u_maker');
+  oldPrizeLine(env);
+  assert.deepEqual(await P.balanceOf(env, 'u_maker'), before);
+  assert.equal(before.available, 17000);
   const al = await F.allocation(env, S, 'u_maker');
-  const prizeRow = al.sales.find((s) => s.ref === 'aw_priv');
-  assert.ok(prizeRow && prizeRow.kind === 'jam_prize');
-  assert.equal(prizeRow.held_reason, 'prize_review');
-  assert.equal(al.totals.now + al.totals.reserve + al.totals.clearing + al.totals.held, bal.total);
-
-  // Clawback cancels out the prize in both ownerLedger.account.prizes and settlement allocation
-  env.DB.sql.exec("UPDATE jam_awards SET status = 'revoked', hold_free_pence = 0 WHERE id = 'aw_priv'");
-  env.DB.sql.exec("UPDATE creator_ledger SET evidence_hold = 0 WHERE event_key = 'jam_prize:aw_priv'");
-  env.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'jam_prize_clawback', -25000, 'aw_priv', 'Clawback', 0, 0, 'gbp', 'jam_prize_clawback:aw_priv')").run();
-  const owner2 = await L.ownerLedger(env, 'u_maker');
-  assert.equal(owner2.account.prizes, 0);
-  assert.equal(owner2.total, (await P.balanceOf(env, 'u_maker')).total);
-  const al2 = await F.allocation(env, S, 'u_maker');
-  assert.equal(al2.totals.now + al2.totals.reserve + al2.totals.clearing + al2.totals.held, (await P.balanceOf(env, 'u_maker')).total);
+  assert.ok(!al.sales.some((s) => s.ref === 'aw_old'));
+  assert.equal(al.totals.now + al.totals.reserve + al.totals.clearing + al.totals.held, before.total);
+  await assert.rejects(P.requestPayout(env, S, 'u_maker', 17001, wise), (e) => e.code === 'payout_amount');
+  const q = await P.requestPayout(env, S, 'u_maker', 17000, wise);
+  assert.equal(q.amount_pence, 17000);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM payouts WHERE payout_kind = 'prize' OR award_id IS NOT NULL").get().n, 0);
 });
 
-test('payout-record renders Official Contest Prize receipt (zero vendor names, not CDA §5) and taxbandits buckets Box 2 / Box 3 / 1042-S', async () => {
-  const { payoutRecordHtml } = await import('../src/payout-record.ts');
+test('IRS buckets: royalties Box 2, prizes Box 3 ($2,000 from 2026), prizes to non-US winners 1042-S income code 23', async () => {
   const TB = await import('../src/taxbandits.ts');
-  const env = world(), wise = mockWise(true);
-  await P.seedFixtureCreator(env, 'admin', 'u_maker');
-  await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '12345678' } }, wise);
-  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
-  seedJamAward(env, { id: 'aw_rec', amountPence: 20000, availableAt: 0, jamTitle: 'Spring Official Jam' });
-
-  const SP = { ...S, jam_cash_prizes_enabled: true, wise_prize_purpose: 'CONTEST_PRIZE' };
-  const q = await P.requestPayout(env, SP, 'u_maker', 20000, wise, { payoutKind: 'prize', awardId: 'aw_rec' });
-  await P.authorizePayout(env, 'u_maker', q.id, wise, SP);
-  await P.runPayouts(env, SP, wise);
-  wise.simulate(payout(env, q.id).wise_transfer_id, 'outgoing_payment_sent');
-  await P.runPayouts(env, SP, wise);
-
-  const html = await payoutRecordHtml(env, 'u_maker', q.id);
-  assert.match(html, /Official contest prize record/);
-  assert.match(html, /Official Contest Rules/);
-  assert.match(html, /Spring Official Jam/);
-  assert.match(html, /not royalties or payment for services/i);
-  assert.doesNotMatch(html, /Creator Distribution Agreement/);
-  assert.doesNotMatch(html, /\b(Stripe|Wise|Radar|Didit|TaxBandits|Alipay|WeChat|Tremendous|Tango)\b/i, 'zero payment/payout vendor names in prize receipt');
-  assert.doesNotMatch(html.replace(/<style>[\s\S]*?<\/style>/g, ''), /\bApple\b/i, 'zero vendor names in visible prize receipt copy');
-
-  // TaxBandits IRS bucketing: US Box 2 ($10 royalties) vs Box 3 ($2,000 prizes in 2026 OBBBA / $600 in 2025) vs non-US 1042-S
   assert.deepEqual(TB.taxBucketFor({ taxForm: 'W-9', payoutKind: 'royalty', taxYear: 2026, annualUsdCents: 1000 }), { bucket: '1099_misc_box2', form: 'Form1099MISC', box: 'Box 2', threshold_usd_cents: 1000, reportable: true });
-  assert.equal(TB.taxBucketFor({ taxForm: 'W-9', payoutKind: 'prize', taxYear: 2026, annualUsdCents: 199999 }).reportable, false, '2026 OBBBA Box 3 threshold is $2,000');
+  assert.equal(TB.taxBucketFor({ taxForm: 'W-9', payoutKind: 'prize', taxYear: 2026, annualUsdCents: 199999 }).reportable, false);
   assert.equal(TB.taxBucketFor({ taxForm: 'W-9', payoutKind: 'prize', taxYear: 2026, annualUsdCents: 200000 }).reportable, true);
-  assert.equal(TB.taxBucketFor({ taxForm: 'W-9', payoutKind: 'prize', taxYear: 2025, annualUsdCents: 60000 }).reportable, true, 'pre-2026 Box 3 threshold is $600');
-  assert.deepEqual(TB.taxBucketFor({ taxForm: 'W-8BEN', payoutKind: 'prize', taxYear: 2026, annualUsdCents: 5000 }), { bucket: '1042_s_prize', form: 'Form1042S', box: 'Income Code 54', threshold_usd_cents: 1, reportable: true });
-
+  assert.equal(TB.taxBucketFor({ taxForm: 'W-9', payoutKind: 'prize', taxYear: 2025, annualUsdCents: 60000 }).reportable, true);
+  assert.equal(TB.taxBucketFor({ taxForm: 'W-8BEN', payoutKind: 'prize', taxYear: 2026, annualUsdCents: 5000 }).box, 'Income Code 23');
   const sum = TB.summarizeTaxBuckets('W-9', [
     { payout_kind: 'royalty', amount_pence: 1000, withholding_pence: 0, gbp_usd_rate: '1.25' },
     { payout_kind: 'prize', amount_pence: 100000, withholding_pence: 0, gbp_usd_rate: '1.25' },
   ], 2026);
-  assert.equal(sum.royalty.bucket, '1099_misc_box2');
-  assert.equal(sum.royalty.reportable, true);   // $12.50 >= $10
-  assert.equal(sum.prize.bucket, '1099_misc_box3');
-  assert.equal(sum.prize.reportable, false);    // $1,250 < $2,000 (strictly unmixed!)
+  assert.equal(sum.royalty.reportable, true);
+  assert.equal(sum.prize.reportable, false);
 });
 
 test('Wise HTTP 429 honors Retry-After backoff on retry and stops queue when persistent', async () => {
@@ -898,48 +652,36 @@ test('Wise HTTP 429 honors Retry-After backoff on retry and stops queue when per
   } finally { globalThis.fetch = realFetch; }
 });
 
-test('takedownGame triggers jam award hold (buyer_harm) / clawback (serious) preserving innocent games 100%, and finishTakedownHolds recovers crashes', async () => {
+test('a takedown stops the jam prizes of that game and leaves the creator\'s royalties alone; an interrupted one is finished', async () => {
   const { takedownGame } = await import('../src/takedown.ts');
   const { holdGameEarnings, finishTakedownHolds } = await import('../src/risk-admin.ts');
-  const env = world();
-
-  // Innocent Game B (g1, £170 cleared) + Jam Game A (g_jam, £250 uncleared prize clearing on Day 14)
+  const env = world(), t0 = Date.now();
   for (let i = 0; i < 20; i++) await sell(env);
   clear(env);
-  const t0 = Date.now(), day14 = t0 + 14 * DAY;
-  seedJamAward(env, { id: 'aw_bh', projectId: 'g_jam', amountPence: 25000, availableAt: day14, createdAt: t0 });
-
-  // 1) minor takedown leaves jam awards untouched
-  const gJam = () => env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g_jam'").get();
-  await takedownGame(env, gJam(), 'minor', 'cover gap', 'admin', (o, g, r) => holdGameEarnings(env, o, g, r), t0);
-  assert.equal(env.DB.sql.prepare("SELECT status FROM jam_awards WHERE id = 'aw_bh'").get().status, 'fulfilled');
-
-  // 2) buyer_harm takedown holds the fulfilled cash prize (status='held', evidence_hold=1) without touching innocent Game B
-  await takedownGame(env, gJam(), 'misleading', 'fake screenshots', 'admin', (o, g, r) => holdGameEarnings(env, o, g, r), t0 + 1000);
-  assert.equal(env.DB.sql.prepare("SELECT status FROM jam_awards WHERE id = 'aw_bh'").get().status, 'held');
-  assert.equal((await P.balanceOf(env, 'u_maker', day14 + DAY, 'prize')).available, 0);
-  assert.equal((await P.balanceOf(env, 'u_maker', day14 + DAY, 'royalty')).available, 17000, 'innocent Game B 100% preserved');
-
-  // 3) serious takedown claws back the cash prize atomically, preserving innocent Game B on Day 2 AND Day 30
-  await takedownGame(env, gJam(), 'fraud', 'stolen entry', 'admin', (o, g, r) => holdGameEarnings(env, o, g, r), t0 + 2 * DAY);
-  assert.equal(env.DB.sql.prepare("SELECT status FROM jam_awards WHERE id = 'aw_bh'").get().status, 'revoked');
-  assert.equal((await P.balanceOf(env, 'u_maker', t0 + 2 * DAY)).available, 17000, 'innocent Game B 100% preserved on Day 2');
-  assert.equal((await P.balanceOf(env, 'u_maker', t0 + 30 * DAY)).available, 17000, 'innocent Game B 100% preserved on Day 30');
-  balanced(env);
-
-  // 4) Crash during takedownGame -> takedown_held_at stays NULL -> finishTakedownHolds finishes clawback cleanly
-  seedJamAward(env, { id: 'aw_recov', projectId: 'g_jam2', amountPence: 20000, availableAt: 0, createdAt: t0 });
-  const gJam2 = () => env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g_jam2'").get();
-  await assert.rejects(takedownGame(env, gJam2(), 'fraud', 'scam', 'admin', async () => { throw new Error('boom'); }, t0 + 3 * DAY));
-  assert.equal(gJam2().takedown_held_at, null);
-  assert.equal((await P.balanceOf(env, 'u_maker', t0 + 3 * DAY, 'prize')).available, 0, 'blocked immediately during crash window');
+  const award = (id, pid, status) => {
+    env.DB.sql.prepare("INSERT OR IGNORE INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES (?, 'u_maker', ?, 'Jam Entry', 'live', 0, 0, 0)").run(pid, pid);
+    env.DB.sql.exec("INSERT OR IGNORE INTO jams (id, slug, host_id, title, starts_at, ends_at, voting_ends_at, featured, status, created_at) VALUES ('jam_off', 'winter-jam', 'admin', 'Winter Jam', 0, 100, 200, 1, 'active', 0)");
+    env.DB.sql.prepare("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, created_at) VALUES (?, 'jam_off', ?, 'overall', 'creator', 1, 1, 'cash_gbp', '{}', 25000, 0)").run('jp_' + id, id);
+    env.DB.sql.prepare("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, status, created_at, updated_at) VALUES (?, 'jam_off', ?, ?, 'u_maker', 'creator', 1, 'cash_gbp', 25000, ?, ?, ?)").run(id, 'jp_' + id, pid, status, t0, t0);
+  };
+  const st = (id) => env.DB.sql.prepare('SELECT status FROM jam_awards WHERE id = ?').get(id).status, game = (id) => env.DB.sql.prepare('SELECT * FROM projects WHERE id = ?').get(id);
+  const hold = (o, g, r) => holdGameEarnings(env, o, g, r);
+  award('aw_a', 'g_jam', 'fulfilled'); // paid earlier
+  award('aw_b', 'g_jam2', 'checking');
+  await takedownGame(env, game('g_jam'), 'minor', 'cover gap', 'admin', hold, t0);
+  assert.equal(st('aw_a'), 'fulfilled');
+  await takedownGame(env, game('g_jam'), 'misleading', 'fake screenshots', 'admin', hold, t0 + 1000);
+  assert.equal(st('aw_a'), 'held');
+  await takedownGame(env, game('g_jam'), 'fraud', 'stolen entry', 'admin', hold, t0 + 2 * DAY);
+  assert.equal(st('aw_a'), 'revoked');
+  assert.equal((await P.balanceOf(env, 'u_maker', t0 + 30 * DAY)).available, 17000);
+  // a takedown that crashed half way is finished later
+  await assert.rejects(takedownGame(env, game('g_jam2'), 'fraud', 'scam', 'admin', async () => { throw new Error('boom'); }, t0 + 3 * DAY));
   assert.equal(await finishTakedownHolds(env), 1);
-  assert.equal(env.DB.sql.prepare("SELECT status FROM jam_awards WHERE id = 'aw_recov'").get().status, 'revoked');
-  assert.ok(gJam2().takedown_held_at != null);
-  assert.equal((await P.balanceOf(env, 'u_maker', t0 + 3 * DAY)).available, 17000);
+  assert.equal(st('aw_b'), 'revoked');
+  assert.equal((await P.balanceOf(env, 'u_maker', t0 + 30 * DAY)).available, 17000);
   balanced(env);
 });
-
 
 test('individuals only: a company, LLC or studio name is refused as the legal name; personal names pass', () => {
   const base = { country: 'GB', tax_form: 'W-8BEN', currency: 'GBP' };

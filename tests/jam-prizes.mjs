@@ -945,7 +945,7 @@ test('player PlayClock explorer & connoisseur badges reject quick opens and awar
 // 9. Cash Claim, Closed-Country Fallback, §7.5 Takedown Hold/Clawback Preserving Innocent Game B, Reinstatement + :v2
 // ====================================================================================================================
 
-test('cash claim (license-free), closed-country fallback, §7.5 clawback preserving innocent Game B on Day 2 & Day 30, and reinstatement + :v2', async () => {
+test('cash claim (license-free), closed-country fallback, and a hold, revocation and reinstatement that never touch the balance', async () => {
   const env = makeEnv();
   const db = env.DB;
   setSetting(db, 'jam_cash_prizes_enabled', true);
@@ -1029,61 +1029,34 @@ test('cash claim (license-free), closed-country fallback, §7.5 clawback preserv
   assert.ok(cnFb.granted.length >= 3);
   assert.equal(db.sql.prepare("SELECT creator_plan FROM users WHERE id = 'w_cn'").get().creator_plan, 'lifetime');
 
-  // UK winner claims £250 cash prize WITHOUT owning a creator license
+  // UK winner claims £250 cash prize WITHOUT owning a creator license: it waits for an admin's payment, off the balance
   const claimed = await JP.claimCashAward(env, 'w_uk', ukAward.id, { rulesAccepted: true, age18Confirmed: true, mfaVerified: true, now: frozenAt });
-  assert.equal(claimed.status, 'fulfilled');
-  // available_at = MAX(voting_ends_at + 14d, frozen_at + 5d) = T0 + 14d
-  assert.equal(claimed.available_at, T0 + 14 * DAY);
-  assert.equal(claimed.ledger_event_key, `jam_prize:${ukAward.id}`);
+  assert.equal(claimed.status, 'checking');
+  assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE user_id = 'w_uk'").get().n, 1, 'only the sale is in the ledger');
+  assert.equal(db.sql.prepare('SELECT COUNT(*) AS n FROM finance_journal').get().n, 0, 'nothing is booked before the money is sent');
+  const royalties = async (at) => {
+    const b = await balanceOf(env, 'w_uk', at);
+    assert.equal(b.available, 10000, 'royalties only, untouched');
+    assert.equal(b.total, 10000);
+  };
+  await royalties(frozenAt + HOUR);
 
-  // Verify balanced finance_journal
-  const jSum1 = db.sql.prepare('SELECT SUM(amount) AS s FROM finance_journal').get().s;
-  assert.equal(jSum1, 0);
-
-  // Day 2: holdProjectJamAwards holds the £250 cash prize -> Innocent Game B's £100 remains 100% available!
+  // The entry is held, then the violation is confirmed: the unpaid prize is revoked, Innocent Game B keeps its £100
   const holdRes = await JP.holdProjectJamAwards(env, 'game_jam', frozenAt + HOUR);
-  assert.equal(holdRes.heldCash, 1);
-  assert.equal(db.sql.prepare('SELECT status FROM jam_awards WHERE id = ?').get(ukAward.id).status, 'held');
-  assert.equal(db.sql.prepare('SELECT evidence_hold FROM creator_ledger WHERE event_key = ?').get(`jam_prize:${ukAward.id}`).evidence_hold, 1);
-  const balHeld = await balanceOf(env, 'w_uk', frozenAt + HOUR);
-  assert.equal(balHeld.available, 10000, 'Holding jam prize must NEVER freeze Innocent Game B');
-
-  // Day 2: confirmed serious takedown -> clawbackProjectJamAwards executes §7.5 SQL
-  const cb1 = await JP.clawbackProjectJamAwards(env, 'game_jam', 'fraud: plagiarised entry', frozenAt + 2 * HOUR);
-  assert.equal(cb1.clawedBackCashCount, 1);
-  assert.equal(cb1.clawedBackPence, 25000);
-  // Original evidence_hold MUST be cleared to 0!
-  assert.equal(db.sql.prepare('SELECT evidence_hold FROM creator_ledger WHERE event_key = ?').get(`jam_prize:${ukAward.id}`).evidence_hold, 0);
+  assert.ok(holdRes.revokedPending >= 1);
+  assert.equal(db.sql.prepare('SELECT status FROM jam_awards WHERE id = ?').get(ukAward.id).status, 'revoked');
+  await JP.clawbackProjectJamAwards(env, 'game_jam', 'fraud: plagiarised entry', frozenAt + 2 * HOUR);
   // Spotlight & user_perks revoked; projects.featured restored to 0
   assert.equal(db.sql.prepare("SELECT featured FROM projects WHERE id = 'game_jam'").get().featured, 0);
   assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM user_perks WHERE user_id = 'w_uk' AND revoked_at IS NULL").get().n, 0);
+  await royalties(T0 + 2 * DAY + 3 * HOUR);
+  await royalties(T0 + 30 * DAY);
 
-  // CRITICAL §7.5 INVARIANT: Innocent Game B's £100 is 100% available on BOTH Day 2 AND Day 30!
-  const balDay2 = await balanceOf(env, 'w_uk', T0 + 2 * DAY + 3 * HOUR);
-  const balDay30 = await balanceOf(env, 'w_uk', T0 + 30 * DAY);
-  assert.equal(balDay2.available, 10000, `Day 2 available should be 10000, got ${balDay2.available}`);
-  assert.equal(balDay2.total, 10000);
-  assert.equal(balDay30.available, 10000, `Day 30 available should be 10000, got ${balDay30.available}`);
-  assert.equal(balDay30.total, 10000);
-  assert.equal(db.sql.prepare('SELECT SUM(amount) AS s FROM finance_journal').get().s, 0);
-
-  // Reinstatement uses event_key = 'jam_prize_reinstate:' || id, then 2nd clawback uses ':v2' suffix!
+  // Reinstated: claimable again with a fresh window (14 days by default), still nothing in the balance
   const reinst = await JP.reinstateJamAward(env, ukAward.id, T0 + 20 * DAY);
-  assert.equal(reinst.reinstated, true);
-  assert.equal(reinst.ledger_event_key, `jam_prize_reinstate:${ukAward.id}`);
-  const balReinst = await balanceOf(env, 'w_uk', T0 + 21 * DAY);
-  assert.equal(balReinst.total, 35000);
-  assert.equal(balReinst.available, 35000);
-
-  const cb2 = await JP.clawbackProjectJamAwards(env, 'game_jam', 'new confirmed evidence', T0 + 22 * DAY);
-  assert.equal(cb2.clawedBackCashCount, 1);
-  const awardAfterV2 = db.sql.prepare('SELECT status, clawback_event_key FROM jam_awards WHERE id = ?').get(ukAward.id);
-  assert.equal(awardAfterV2.status, 'revoked');
-  assert.equal(awardAfterV2.clawback_event_key, `jam_prize_clawback:${ukAward.id}:v2`);
-  const balAfterV2 = await balanceOf(env, 'w_uk', T0 + 30 * DAY);
-  assert.equal(balAfterV2.total, 10000);
-  assert.equal(balAfterV2.available, 10000);
-  assert.equal(db.sql.prepare('SELECT SUM(amount) AS s FROM finance_journal').get().s, 0);
+  assert.deepEqual(reinst, { reinstated: true, status: 'awaiting_claim' });
+  assert.equal(db.sql.prepare('SELECT claim_due_at FROM jam_awards WHERE id = ?').get(ukAward.id).claim_due_at, T0 + 34 * DAY);
+  await royalties(T0 + 21 * DAY);
   // Check all generated notifications, push_outbox, and email_outbox rows contain ZERO vendor names
   for (const r of db.sql.prepare('SELECT data FROM notifications').all()) {
     assert.doesNotMatch(String(r.data), VENDOR_RE);
@@ -1158,7 +1131,7 @@ test('runJamJudgeTick locks versions/members, auto-freezes community jams, route
   assert.equal(db.sql.prepare("SELECT results_status FROM jams WHERE id = 'j_off'").get().results_status, 'jury_review');
 });
 
-test('partial-withdrawal hold_free_pence, post-withdrawal clawback offset, 60-day claim expiry, and prize license clawback preserving paid license', async () => {
+test('cash claim expiry, and prize license revocation preserving the paid license', async () => {
   const env = makeEnv();
   const db = env.DB;
   setSetting(db, 'jam_cash_prizes_enabled', true);
@@ -1210,44 +1183,26 @@ test('partial-withdrawal hold_free_pence, post-withdrawal clawback offset, 60-da
   assert.equal(afterStack.creator, 1);
   assert.ok(afterStack.creator_until >= T0 + 700 * DAY, `Expected stacked ~730d, got ${afterStack.creator_until}`);
 
-  // c_mix claims £250 cash prize (clears at Day 14)
+  // c_mix claims £250 cash prize
   const mixCash = db.sql.prepare("SELECT * FROM jam_awards WHERE user_id = 'c_mix' AND kind = 'cash_gbp'").get();
   await JP.claimCashAward(env, 'c_mix', mixCash.id, { rulesAccepted: true, age18Confirmed: true, mfaVerified: true, now: T0 + 2 * DAY });
 
-  // Simulate £100 partial prize withdrawal on Day 15 (payout_kind = 'prize')
-  db.sql
-    .prepare(
-      `INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, requested_at, funded_at, updated_at, payout_kind, award_id)
-       VALUES ('po_pr1', 'c_mix', 10000, 0, 10000, 'sent', 'r1', 'GBP', ?, ?, ?, 'prize', ?)`,
-    )
-    .run(T0 + 15 * DAY, T0 + 15 * DAY, T0 + 15 * DAY, mixCash.id);
-  db.sql
-    .prepare(
-      "INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('c_mix', 'payout', -10000, 'po_pr1', 'Prize payout', ?, ?, 'gbp', 'payout:po_pr1')",
-    )
-    .run(T0 + 15 * DAY, T0 + 15 * DAY);
-
-  // holdProjectJamAwards computes exact hold_free_pence = 10000 (£100 withdrawn out of £250)
-  await JP.holdProjectJamAwards(env, 'g_mix', T0 + 16 * DAY);
-  assert.equal(db.sql.prepare('SELECT hold_free_pence FROM jam_awards WHERE id = ?').get(mixCash.id).hold_free_pence, 10000);
-
-  // Confirmed clawback on Day 17: produces £100 offset (total = -10000) AND revokes ONLY the prize license, preserving the paid 365-day license!
-  const cb = await JP.clawbackProjectJamAwards(env, 'g_mix', 'infringing', T0 + 17 * DAY);
-  assert.equal(cb.clawedBackCashCount, 1);
+  // The confirmed violation revokes the cash prize and ONLY the prize license: the paid 365-day license stays
+  await JP.holdProjectJamAwards(env, 'g_mix', T0 + 3 * DAY);
+  const cb = await JP.clawbackProjectJamAwards(env, 'g_mix', 'infringing', T0 + 4 * DAY);
   assert.equal(cb.revokedLicenses, 1);
-  const balOff = await balanceOf(env, 'c_mix', T0 + 18 * DAY);
-  assert.equal(balOff.total, -10000);
-  assert.equal(balOff.offset, 10000);
-  assert.equal(balOff.available, 0);
+  assert.equal(cb.paidOut, 0);
+  assert.equal(db.sql.prepare('SELECT status FROM jam_awards WHERE id = ?').get(mixCash.id).status, 'revoked');
+  assert.equal((await balanceOf(env, 'c_mix', T0 + 18 * DAY)).total, 0);
 
   const afterRevLic = db.sql.prepare("SELECT creator, creator_plan, creator_until FROM users WHERE id = 'c_mix'").get();
   assert.equal(afterRevLic.creator, 1, 'Paid term license MUST survive prize license revocation');
   assert.equal(afterRevLic.creator_plan, 'term');
   assert.equal(afterRevLic.creator_until, T0 + 365 * DAY);
 
-  // c_exp never claimed within 60 days -> runJamAwardsTick marks it expired!
+  // c_exp never claimed within the claim window (14 days after the freeze on day 2) -> runJamAwardsTick marks it expired
   const expCash = db.sql.prepare("SELECT id FROM jam_awards WHERE user_id = 'c_exp' AND kind = 'cash_gbp'").get();
-  const expTick = await JP.runJamAwardsTick(env, T0 + 65 * DAY);
+  const expTick = await JP.runJamAwardsTick(env, T0 + 16 * DAY + HOUR);
   assert.equal(expTick.expired, 1);
   assert.equal(db.sql.prepare('SELECT status FROM jam_awards WHERE id = ?').get(expCash.id).status, 'expired');
 });

@@ -105,8 +105,8 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
     if (p.status === 'live') await takeOffline(env, p, actor, `Taken offline until fixed (${why})`.slice(0, 300));
   }
   const effectiveSince = (await env.DB.prepare('SELECT removal_refund_since FROM projects WHERE id = ?').bind(p.id).first<{ removal_refund_since: number | null }>())?.removal_refund_since ?? since;
-  // Until the hold has run, the game's sales and jam prizes count towards no withdrawal (takedown_held_at is NULL,
-  // src/payouts.ts CLEARED / PRIZE_HELD); a hold or clawback that fails here is run again by finishTakedownHolds.
+  // Until the hold has run, the game's sales count towards no withdrawal (takedown_held_at is NULL,
+  // src/payouts.ts CLEARED); a hold or clawback that fails here is run again by finishTakedownHolds.
   const held = await hold(p.owner_id, p.id, `takedown: ${category}`);
   const jamAwards = v.severity === 'serious'
     ? await clawbackProjectJamAwards(env, p.id, why, at)

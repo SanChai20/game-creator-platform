@@ -189,9 +189,9 @@ export async function hasEarningsAccess(
   if (licenseOf({ ...user, creator: user.creator_licensed ?? user.creator }, at).active) return true;
   if (!(await getSettings(env)).creator_fee_required) return true;
   // Lapsed term-license holders with previously earned balance/history, and any official jam cash prize winner,
-  // keep/get earnings and withdrawal access without needing a creator license (owner decision 2026-12-17).
+  // keep/get access to the earnings page without needing a creator license (owner decision 2026-12-17).
   // A cash award counts only while it can still be (or has been) paid in cash: one revoked, expired, held or taken as
-  // the non-cash package gives no earnings access of its own (a credited one is in creator_ledger anyway).
+  // the non-cash package gives no earnings access of its own.
   const row = await env.DB.prepare(
     "SELECT 1 FROM creator_ledger WHERE user_id = ?1 UNION ALL SELECT 1 FROM payouts WHERE user_id = ?1 UNION ALL SELECT 1 FROM jam_awards WHERE user_id = ?1 AND kind = 'cash_gbp' AND status IN ('awaiting_claim', 'checking', 'fulfilled') LIMIT 1",
   ).bind(user.id).first();

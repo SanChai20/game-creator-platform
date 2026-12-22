@@ -926,14 +926,10 @@ export async function liftTakedown(env: Env, gameId: string): Promise<number> {
   return releaseTakedownRows(env, rows, 'resolved: takedown withdrawn, game restored');
 }
 
-export type WithdrawnItem = Item | 'prize';
-
-/** What the creator's withdrawals cover of each GBP sale's or prize's share, oldest first and strictly partitioned by
- *  payout_kind ('royalty' vs 'prize'): 'prize' withdrawals only consume 'prize' entries (prioritizing exact award_id
- *  match, then FIFO across cleared prizes), and 'royalty' withdrawals only consume game/skill/adjustment entries. */
-export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ ref: string; item: WithdrawnItem; left: number; covered: number; offset: number; project_id: string; status: string; risk_hold: string | null; hold_free_pence: number }[]> {
-  const payouts = (await env.DB.prepare("SELECT id, amount_pence, status, returned_pence, net_pence, withholding_pence, funded_at, COALESCE(payout_kind, 'royalty') AS payout_kind, award_id FROM payouts WHERE user_id = ? AND funded_at IS NOT NULL AND status NOT IN ('failed', 'canceled') ORDER BY funded_at, id")
-    .bind(creatorId).all<{ id: string; amount_pence: number; status: string; returned_pence: number | null; net_pence: number; withholding_pence: number; funded_at: number; payout_kind: string; award_id: string | null }>()).results;
+/** What the creator's withdrawals cover of each GBP sale's share, oldest first. */
+export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ ref: string; item: Item; left: number; covered: number; offset: number; project_id: string; status: string; risk_hold: string | null; hold_free_pence: number }[]> {
+  const payouts = (await env.DB.prepare("SELECT id, amount_pence, status, returned_pence, net_pence, withholding_pence, funded_at FROM payouts WHERE user_id = ? AND funded_at IS NOT NULL AND status NOT IN ('failed', 'canceled') ORDER BY funded_at, id")
+    .bind(creatorId).all<{ id: string; amount_pence: number; status: string; returned_pence: number | null; net_pence: number; withholding_pence: number; funded_at: number }>()).results;
   const rows = (await env.DB.prepare(`SELECT l.ref, 'game' AS item, SUM(l.amount_cents) AS left_, MIN(l.available_at) AS avail, MIN(l.created_at) AS at, x.project_id, x.status, x.risk_hold, x.settlement_issue, COALESCE(x.hold_free_pence, 0) AS hold_free_pence
       FROM creator_ledger l JOIN purchases x ON x.id = l.ref
       WHERE l.user_id = ?1 AND l.currency = 'gbp' GROUP BY l.ref
@@ -945,12 +941,8 @@ export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ re
       WHERE l.user_id = ?1 AND l.currency = 'gbp' AND l.kind = 'adjustment' AND l.amount_cents > 0
         AND NOT EXISTS (SELECT 1 FROM purchases x WHERE x.id = l.ref)
         AND NOT EXISTS (SELECT 1 FROM skill_purchases x WHERE x.id = l.ref)
-      GROUP BY COALESCE(l.ref, 'adj_' || l.id)
-    UNION ALL SELECT l.ref, 'prize', SUM(l.amount_cents), MIN(l.available_at), MIN(l.created_at), COALESCE(a.project_id, ''), a.status, CASE WHEN a.status = 'held' THEN 'held' ELSE NULL END, NULL, COALESCE(a.hold_free_pence, 0)
-      FROM creator_ledger l JOIN jam_awards a ON a.id = l.ref
-      WHERE l.user_id = ?1 AND l.currency = 'gbp' AND l.kind IN ('jam_prize', 'jam_prize_clawback')
-      GROUP BY l.ref`)
-    .bind(creatorId).all<{ ref: string; item: WithdrawnItem | 'adjustment'; left_: number; avail: number; at: number; project_id: string; status: string; risk_hold: string | null; settlement_issue: string | null; hold_free_pence: number }>()).results;
+      GROUP BY COALESCE(l.ref, 'adj_' || l.id)`)
+    .bind(creatorId).all<{ ref: string; item: Item | 'adjustment'; left_: number; avail: number; at: number; project_id: string; status: string; risk_hold: string | null; settlement_issue: string | null; hold_free_pence: number }>()).results;
   const negRows = (await env.DB.prepare(`SELECT l.id, -l.amount_cents AS amt, l.created_at AS at
       FROM creator_ledger l
       WHERE l.user_id = ?1 AND l.currency = 'gbp' AND l.kind = 'adjustment' AND l.amount_cents < 0
@@ -961,8 +953,6 @@ export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ re
   const items = rows
     .sort((a, b) => a.avail - b.avail || a.at - b.at || (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0))
     .map((r) => ({ ...r, negConsumed: 0, covered: 0 }));
-  const royaltyItems = items.filter((it) => it.item !== 'prize');
-  const prizeItems = items.filter((it) => it.item === 'prize');
 
   const itemCap = (it: typeof items[number]) => {
     if (it.settlement_issue && !it.settlement_issue.startsWith('resolved:')) return 0;
@@ -971,7 +961,7 @@ export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ re
     return pos;
   };
 
-  type Ev = { at: number; kind: 'neg' | 'payout'; kindOrder: number; id: string; amount: number; payoutKind?: 'royalty' | 'prize'; awardId?: string | null };
+  type Ev = { at: number; kind: 'neg' | 'payout'; kindOrder: number; id: string; amount: number };
   const events: Ev[] = [
     ...negRows.filter((r) => r.amt > 0).map((r) => ({ at: r.at, kind: 'neg' as const, kindOrder: 0, id: String(r.id).padStart(12, '0'), amount: r.amt })),
     ...payouts.map((w) => ({
@@ -979,15 +969,13 @@ export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ re
       kind: 'payout' as const,
       kindOrder: 1,
       id: w.id,
-      payoutKind: (w.payout_kind === 'prize' ? 'prize' : 'royalty') as 'royalty' | 'prize',
-      awardId: w.award_id ?? null,
       amount: Math.max(0, w.amount_pence - (w.status === 'returned' ? (w.returned_pence ?? w.net_pence) + w.withholding_pence : 0)),
     })).filter((e) => e.amount > 0),
   ].sort((a, b) => a.at - b.at || a.kindOrder - b.kindOrder || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   const consumeNeg = (at: number, amt: number) => {
     let rem = amt;
-    for (const it of royaltyItems) {
+    for (const it of items) {
       if (rem <= 0) break;
       if (it.avail > at) continue;
       const room = Math.max(0, itemCap(it) - it.covered - it.negConsumed);
@@ -1002,31 +990,10 @@ export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ re
   for (const ev of events) {
     if (ev.kind === 'neg') {
       unabsorbedNeg = consumeNeg(ev.at, unabsorbedNeg + ev.amount);
-    } else if (ev.payoutKind === 'prize') {
-      // Strictly partitioned: prize withdrawals ONLY consume cleared 'prize' entries (prioritizing exact award_id).
-      let rem = ev.amount;
-      if (ev.awardId) {
-        const target = prizeItems.find((it) => it.ref === ev.awardId && it.avail <= ev.at);
-        if (target) {
-          const room = Math.max(0, itemCap(target) - target.covered - target.negConsumed);
-          const take = Math.min(rem, room);
-          target.covered += take;
-          rem -= take;
-        }
-      }
-      for (const it of prizeItems) {
-        if (rem <= 0) break;
-        if (it.avail > ev.at) continue;
-        const room = Math.max(0, itemCap(it) - it.covered - it.negConsumed);
-        const take = Math.min(rem, room);
-        it.covered += take;
-        rem -= take;
-      }
     } else {
-      // Strictly partitioned: royalty withdrawals ONLY consume game/skill/adjustment entries.
       if (unabsorbedNeg > 0) unabsorbedNeg = consumeNeg(ev.at, unabsorbedNeg);
       let rem = ev.amount;
-      for (const it of royaltyItems) {
+      for (const it of items) {
         if (rem <= 0) break;
         if (it.avail > ev.at) continue;
         const room = Math.max(0, itemCap(it) - it.covered - it.negConsumed);
@@ -1038,18 +1005,18 @@ export async function withdrawnBySale(env: Env, creatorId: string): Promise<{ re
   }
 
   return items
-    .filter((it): it is typeof it & { item: WithdrawnItem } => it.item === 'game' || it.item === 'skill' || it.item === 'prize')
+    .filter((it): it is typeof it & { item: Item } => it.item === 'game' || it.item === 'skill')
     .map((it) => ({ ref: it.ref, item: it.item, left: it.left_, covered: it.covered, offset: it.negConsumed, project_id: it.project_id, status: it.status, risk_hold: it.risk_hold, hold_free_pence: it.hold_free_pence }));
 }
 
-/** After a withdrawal came back (risk review v1, P0-04): a held sale or held prize counts as paid only for what is still
+/** After a withdrawal came back (risk review v1, P0-04): a held sale counts as paid only for what is still
  *  withdrawn from it, so the money a bank returned stays held instead of becoming available again. Never raises a sale's
- *  or prize's paid part. Returns how many items changed. */
+ *  paid part. Returns how many items changed. */
 export async function refreshHoldFree(env: Env, creatorId: string): Promise<number> {
   let n = 0;
   for (const r of await withdrawnBySale(env, creatorId)) {
     if (!(r.hold_free_pence > 0) || r.covered >= r.hold_free_pence) continue;
-    const table = r.item === 'prize' ? 'jam_awards' : r.item === 'skill' ? 'skill_purchases' : 'purchases';
+    const table = r.item === 'skill' ? 'skill_purchases' : 'purchases';
     const u = await env.DB.prepare(`UPDATE ${table} SET hold_free_pence = ? WHERE id = ? AND hold_free_pence = ?`).bind(r.covered, r.ref, r.hold_free_pence).run();
     if (u.meta.changes) n++;
   }

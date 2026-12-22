@@ -52,7 +52,8 @@ import { recordSecurity, unlockPayouts } from '../safety';
 import { adminSensitive } from '../admin-confirm';
 import { JamError, frozenSnapshotOf, hostJam, jamReportsOf, prizesOf, publicView, updateJam } from '../jams.js';
 import { queueTranslations as jamQueue, translateJam } from '../jam-i18n.js';
-import { createJamPrize, freezeJamResults, holdSingleJamAward, reinstateJamAward, revokePassOnWithdraw, revokeSingleJamAward, type CreateJamPrizeInput } from '../jam-prizes';
+import { createJamPrize, endCashClaim, extendCashClaim, freezeJamResults, holdSingleJamAward, passPrizeOn, runnersUp, reinstateJamAward, revokePassOnWithdraw, revokeSingleJamAward, type CreateJamPrizeInput } from '../jam-prizes';
+import { markPrizePaid, prizeCsv, prizeQueue, releasePrizePayment, returnPrizePayment, startPrizePayment } from '../prize-payments';
 
 export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
@@ -1320,6 +1321,29 @@ admin.post('/jam-awards/:id/action', async (c) => {
     return c.json({ ok: true, result: await holdSingleJamAward(c.env, awardId, String(b.reason || ''), t) });
   }
   return c.json({ ok: true, result: await revokeSingleJamAward(c.env, awardId, String(b.reason || 'admin_revoked'), t) });
+});
+
+// Cash prizes (src/prize-payments.ts): an admin sends the money from the business account, outside the site, and records
+// it here. Nothing below moves money or touches a creator's balance.
+admin.get('/prizes', async (c) => c.json({ prizes: await prizeQueue(c.env, { open: c.req.query('open') === '1' }) }));
+admin.get('/prizes/export', async (c) => {
+  const year = Number(c.req.query('year')), csv = await prizeCsv(c.env, year);
+  return new Response('\ufeff' + csv, { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="prizes-${year}.csv"`, 'cache-control': 'private, no-store' } });
+});
+admin.get('/prizes/:id/runners-up', async (c) => c.json({ entries: await runnersUp(c.env, c.req.param('id')) }));
+admin.post('/prizes/:id/:step{pay|extend|end|pass}', async (c) => {
+  const me = requireAdmin(c as any), id = c.req.param('id'), b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+  switch (c.req.param('step')) {
+    case 'pay': return c.json({ ok: true, payment: await startPrizePayment(c.env, me.id, id, b) });
+    case 'extend': return c.json({ ok: true, ...(await extendCashClaim(c.env, id, Number(b.days))) });
+    case 'end': return c.json({ ok: true, ...(await endCashClaim(c.env, id)) });
+    default: return c.json({ ok: true, ...(await passPrizeOn(c.env, id, b.project_id ? String(b.project_id) : null)) });
+  }
+});
+admin.post('/prize-payments/:id/:step{paid|release|returned}', async (c) => {
+  const me = requireAdmin(c as any), id = c.req.param('id'), b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+  const act = { paid: markPrizePaid, release: releasePrizePayment, returned: returnPrizePayment }[c.req.param('step') as 'paid' | 'release' | 'returned'];
+  return c.json({ ok: true, payment: await act(c.env, me.id, id, b) });
 });
 
 admin.get('/jams/:id/reports', async (c) => {

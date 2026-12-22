@@ -15,7 +15,7 @@
 import { AppError, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { CURRENCY } from './money';
-import { CLEARED, OPEN, authorizePayout, cancelFinalUnfunded, disclosure, eligible, newCreatorReserve, payoutGate, profileOf, requestPayout, withdrawable, type PayoutKind, type PayoutProfile } from './payouts';
+import { CLEARED, OPEN, authorizePayout, cancelFinalUnfunded, disclosure, eligible, newCreatorReserve, payoutGate, profileOf, requestPayout, withdrawable, type PayoutProfile } from './payouts';
 import { sanctionsHold, sanctionsHoldOnRecord } from './sanctions';
 import { openSafetyCheck } from './safety';
 import { moneyAlertMail, settlementLinkMail } from './mail';
@@ -42,12 +42,6 @@ export interface Allocation {
   totals: { earned: number; paid: number; now: number; reserve: number; clearing: number; held: number; offset: number };
   /** what a final withdrawal can be asked for now: 0 while a hold applies */
   payable_now: number;
-  /** payable_now split by withdrawal pool: sales earnings and contest cash prizes are paid as two separate final
-   *  withdrawals, sales earnings first (owner's decision, 2026-12-19; review 2026-12-19 A1) */
-  payable_parts: { royalty: number; prize: number };
-  /** the contest prize part that would be payable now but waits because contest prize payments are switched off
-   *  (jam_cash_prizes_enabled): it is not in payable_now, and no link is sent for it until they open */
-  prize_waiting: number;
   /** an identity, tax, legal or risk reason every part payable now waits for */
   hold: string | null;
   next_due: number | null;
@@ -82,23 +76,22 @@ async function holdReason(env: Env, s: Settings, userId: string, prof: PayoutPro
  */
 export async function allocation(env: Env, s: Settings, userId: string, recipientId: string | null = null, at = now(), view = false): Promise<Allocation> {
   const rows = (await env.DB.prepare(`SELECT l.kind, l.amount_cents AS amount, l.ref, l.available_at, l.created_at, CASE WHEN ${CLEARED} THEN 1 ELSE 0 END AS cleared
-      FROM creator_ledger l WHERE l.user_id = ?2 AND l.currency = ?3 ORDER BY l.created_at, l.id`).bind(at, userId, CURRENCY).all<Row>()).results;
+      FROM creator_ledger l WHERE l.user_id = ?2 AND l.currency = ?3 AND l.kind NOT IN ('jam_prize', 'jam_prize_clawback') ORDER BY l.created_at, l.id`).bind(at, userId, CURRENCY).all<Row>()).results;
   const items = new Map<string, { ref: string; kind: string; created_at: number; earned: number; cleared: number; uncleared: number; available_at: number; past: boolean }>();
-  // a sale and everything booked against it (refund, dispute, restoration), or a jam prize and its clawback, share one ref; a positive adjustment stands alone
-  const heads = new Set(rows.filter((r) => r.ref && (r.kind === 'sale' || r.kind === 'skill_sale' || r.kind === 'jam_prize' || (r.kind === 'adjustment' && r.amount > 0))).map((r) => r.ref!));
+  // a sale and everything booked against it (refund, dispute, restoration) share one ref; a positive adjustment stands alone
+  const heads = new Set(rows.filter((r) => r.ref && (r.kind === 'sale' || r.kind === 'skill_sale' || (r.kind === 'adjustment' && r.amount > 0))).map((r) => r.ref!));
   let pool = 0;
   for (const r of rows) {
     if (!r.ref || !heads.has(r.ref)) { pool += r.amount; continue; }
     let it = items.get(r.ref);
     if (!it) items.set(r.ref, it = { ref: r.ref, kind: r.kind, created_at: r.created_at, earned: 0, cleared: 0, uncleared: 0, available_at: 0, past: true });
-    if (r.kind === 'sale' || r.kind === 'skill_sale' || r.kind === 'jam_prize') it.kind = r.kind;
+    if (r.kind === 'sale' || r.kind === 'skill_sale') it.kind = r.kind;
     it.earned += r.amount;
     if (r.cleared) it.cleared += r.amount; else { it.uncleared += r.amount; it.available_at = Math.max(it.available_at, r.available_at); if (r.available_at > at) it.past = false; }
   }
-  // a held sale's or held prize's part already withdrawn when the hold began counts as cleared (src/payouts.ts HOLD_FREE), as in balanceOf
+  // a held sale's part already withdrawn when the hold began counts as cleared (src/payouts.ts HOLD_FREE), as in balanceOf
   const free = (await env.DB.prepare(`SELECT id, hold_free_pence AS n FROM purchases WHERE owner_id = ?1 AND hold_free_pence > 0 AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%'
-      UNION ALL SELECT id, hold_free_pence FROM skill_purchases WHERE owner_id = ?1 AND hold_free_pence > 0 AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%'
-      UNION ALL SELECT id, hold_free_pence FROM jam_awards WHERE user_id = ?1 AND status = 'held' AND hold_free_pence > 0`).bind(userId).all<{ id: string; n: number }>()).results;
+      UNION ALL SELECT id, hold_free_pence FROM skill_purchases WHERE owner_id = ?1 AND hold_free_pence > 0 AND risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%'`).bind(userId).all<{ id: string; n: number }>()).results;
   for (const f of free) {
     const it = items.get(f.id);
     if (!it) continue;
@@ -158,7 +151,7 @@ export async function allocation(env: Env, s: Settings, userId: string, recipien
     const a = sales[i];
     if (left[i].uncleared > 0) {
       // still in its review period: due when it ends; past it and still not cleared: under review (refund, dispute, hold)
-      if (it.past) { a.held += left[i].uncleared; a.held_reason = it.kind === 'jam_prize' ? 'prize_review' : 'sale_review'; } else { a.clearing = left[i].uncleared; a.clearing_due = it.available_at; }
+      if (it.past) { a.held += left[i].uncleared; a.held_reason = 'sale_review'; } else { a.clearing = left[i].uncleared; a.clearing_due = it.available_at; }
     }
     if (left[i].cleared > 0) { if (hold) { a.held += left[i].cleared; a.held_reason = a.held_reason || hold; } else a.now = left[i].cleared; }
   });
@@ -174,22 +167,10 @@ export async function allocation(env: Env, s: Settings, userId: string, recipien
   const sum = (k: 'earned' | 'paid' | 'now' | 'reserve' | 'clearing' | 'held') => sales.reduce((n, a) => n + a[k], 0);
   const dues = sales.flatMap((a) => [a.reserve ? a.reserve_due : null, a.clearing ? a.clearing_due : null]).filter((x): x is number => !!x && x > at);
   const payable = hold ? 0 : Math.min(sum('now'), w.available);
-  // each pool is paid by its own final withdrawal (its own withholding and transfer purpose), so the total is split by
-  // what each pool can be withdrawn for; sales earnings come first
-  const parts = { royalty: 0, prize: 0 };
-  let prizeWaiting = 0;
-  if (payable > 0) {
-    const [wr, wp] = await Promise.all([withdrawable(env, s, userId, at, 'royalty'), withdrawable(env, s, userId, at, 'prize')]);
-    parts.royalty = Math.max(0, Math.min(payable, wr.available));
-    const prize = Math.max(0, Math.min(payable - parts.royalty, wp.available));
-    // while contest prize payments are off a prize withdrawal is refused (prize_payouts_off), so the prize part waits:
-    // the sales earnings part still pays, and the settlement stays open without a link for the prize (review 34570a7a)
-    if (s.jam_cash_prizes_enabled) parts.prize = prize; else prizeWaiting = prize;
-  }
   return {
     sales: sales.filter((a) => a.earned > 0).reverse(),
     totals: { earned: sum('earned'), paid: sum('paid'), now: sum('now'), reserve: sum('reserve'), clearing: sum('clearing'), held: sum('held'), offset: Math.max(0, out) },
-    payable_now: payable - prizeWaiting, payable_parts: parts, prize_waiting: prizeWaiting, hold, next_due: dues.length ? Math.min(...dues) : null,
+    payable_now: payable, hold, next_due: dues.length ? Math.min(...dues) : null,
   };
 }
 
@@ -276,17 +257,14 @@ export async function linkView(env: Env, tok: string) {
   return { account: row.recipient_summary, until: row.link_expires_at, allocation: await allocation(env, s, row.user_id, row.recipient_id, now(), true), quote: quote ? disclosure(quote) : null, in_progress: busy };
 }
 
-/** The creator asks for what is payable now, to the locked account only: the sales earnings part first, then the
- *  contest prize part as its own final withdrawal (a final withdrawal has no minimum, so the prize floor does not apply). */
+/** The creator asks for what is payable now, to the locked account only. */
 export async function linkQuote(env: Env, tok: string, api: WiseApi = wise(env)) {
   const row = await byLink(env, tok), s = await getSettings(env);
   const prof = await profileOf(env, row.user_id);
   if (prof?.wise_recipient_id !== row.recipient_id) throw new AppError(409, 'Your payout account changed after the settlement started. Contact support.', 'recipient_changed');
   const a = await allocation(env, s, row.user_id, row.recipient_id);
   if (a.hold || a.payable_now <= 0) throw new AppError(409, 'Nothing can be paid right now.', 'payout_amount');
-  const kind = a.payable_parts.royalty > 0 ? 'royalty' : 'prize', amount = a.payable_parts[kind];
-  if (amount <= 0) throw new AppError(409, 'Nothing can be paid right now.', 'payout_amount');
-  return requestPayout(env, s, row.user_id, amount, api, { final: true, payoutKind: kind });
+  return requestPayout(env, s, row.user_id, a.payable_now, api, { final: true });
 }
 
 /** The creator authorises the payment they saw. The link is spent once it is authorised; the next part gets a new one. */
@@ -341,8 +319,7 @@ export async function settlementRounds(env: Env, s?: Settings, at = now()): Prom
     const pending = !!(await env.DB.prepare(`SELECT 1 FROM purchases WHERE owner_id = ?1 AND status = 'paid' AND dispute_open_at IS NOT NULL
         UNION ALL SELECT 1 FROM skill_purchases WHERE owner_id = ?1 AND status = 'paid' AND dispute_open_at IS NOT NULL
         UNION ALL SELECT 1 FROM stripe_refunds r JOIN purchases p ON p.id = r.purchase_id WHERE p.owner_id = ?1 AND r.status IN ('pending', 'requires_action')
-        UNION ALL SELECT 1 FROM stripe_refunds r JOIN skill_purchases p ON p.id = r.purchase_id WHERE p.owner_id = ?1 AND r.status IN ('pending', 'requires_action')
-        UNION ALL SELECT 1 FROM jam_awards WHERE user_id = ?1 AND status = 'held' LIMIT 1`).bind(row.user_id).first());
+        UNION ALL SELECT 1 FROM stripe_refunds r JOIN skill_purchases p ON p.id = r.purchase_id WHERE p.owner_id = ?1 AND r.status IN ('pending', 'requires_action') LIMIT 1`).bind(row.user_id).first());
     if (!open && bal <= 0 && !pending) {
       const r = await env.DB.prepare("UPDATE final_settlements SET status = 'done', closed_at = ?, link_hash = NULL WHERE id = ? AND status = 'open'").bind(at, row.id).run();
       if (r.meta.changes) out.done++;
@@ -353,17 +330,9 @@ export async function settlementRounds(env: Env, s?: Settings, at = now()): Prom
     const reauth = await env.DB.prepare("SELECT 1 FROM payouts WHERE user_id = ? AND final = 1 AND status = 'reauth' AND requested_at >= ?").bind(row.user_id, row.created_at).first();
     if (reauth && !(row.link_hash && (row.link_expires_at || 0) > at)) { if (await sendLink(env, row, false)) out.links++; continue; }
     if (open || (row.link_hash && (row.link_expires_at || 0) > at)) continue;
-    // the weekly limit on links does not hold back the second payment of a settlement that pays sales earnings and
-    // contest prizes separately: once one pool's payment went out on the last link, the other pool's gets a link at once
-    const last = (row.link_sent_at || 0) > at - LINK_DAYS * DAY
-      ? await env.DB.prepare("SELECT COALESCE(payout_kind, 'royalty') AS kind FROM payouts WHERE user_id = ? AND final = 1 AND authorized_at >= ? AND status NOT IN ('canceled', 'failed', 'returned') ORDER BY authorized_at DESC LIMIT 1")
-        .bind(row.user_id, row.link_sent_at || 0).first<{ kind: string }>()
-      : null;
-    if ((row.link_sent_at || 0) > at - LINK_DAYS * DAY && !last) continue;
+    if ((row.link_sent_at || 0) > at - LINK_DAYS * DAY) continue;
     const a = await allocation(env, st, row.user_id, row.recipient_id, at);
-    // only parts that can be withdrawn now count: a prize part waiting for contest prize payments to open gets no link
-    const other = last ? (last.kind === 'prize' ? a.payable_parts.royalty : a.payable_parts.prize) : a.payable_parts.royalty + a.payable_parts.prize;
-    if (!a.hold && a.payable_now > 0 && other > 0 && await sendLink(env, row, false)) out.links++;
+    if (!a.hold && a.payable_now > 0 && await sendLink(env, row, false)) out.links++;
   }
   return out;
 }

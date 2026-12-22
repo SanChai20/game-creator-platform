@@ -337,11 +337,16 @@
   "Stripe tax code for creator licenses (default: Software as a service - personal use)": "创作者许可的 Stripe 税码（默认：Software as a service - personal use）",
   "Require a valid creator license to sell paid games or build skills, use earnings and payouts, or invite team members (free games stay free)": "出售付费游戏或构建技能、使用收益与提现，或邀请团队成员时须持有有效的创作者许可（免费游戏仍免费）",
   "Allow activating official jam commercial promos (commission discounts and platform-funded sales subsidies; also requires GBP prices confirmed)": "允许激活官方创作节商业加速凭证（限时抽成减免与平台出资销售补贴；同时需已确认 GBP 价格）",
-  "Enable official jam cash prizes (Phase 2; keep off until legal, tax and Wise sign-offs are complete)": "启用官方创作节现金奖金（Phase 2；法务、税务与 Wise 书面确认完成前请保持关闭）",
-  "Wise transferPurpose value confirmed in writing by Wise for official skill-contest cash prizes (leave empty until confirmed; never reuse royalties or services)": "Wise 书面确认用于官方纯技巧竞赛现金奖金的 transferPurpose 值（确认前请留空；严禁借用 royalties 或 services）",
   "Risk penalty: share of the earnings a takedown after a confirmed risk finding held that is kept once its 30-day appeal window ends with no appeal or an upheld one (percent, 0 to 20; fixed for each takedown when it is decided; 0: no penalty)": "风控罚金：风控认定确认后下架所暂扣的收益中，在 30 天申诉期结束且未申诉或申诉被维持后扣除的比例（百分比，0 至 20；每次下架决定时固定；0：不扣罚金）",
   "A version the content review finds fine with less than this likelihood (percent), and does not refuse, waits for an admin to look at it (owner decision 2026-12-21: 80)": "内容审查判定\"正常\"的概率低于此值（百分比）且未拒绝的版本，先由管理员人工查看（所有者 2026-12-21 决定：80）",
   "Ads": "广告",
   "Reddit pixel ID, from Reddit Events Manager (empty: no ad measurement)": "Reddit Pixel ID，来自 Reddit Events Manager（留空：不做广告效果衡量）",
-  "Age a visitor from an ad must say they have reached before anything is measured (never below 13)": "从广告进入的访客须声明已达到的年龄，否则不做任何衡量（不会低于 13 岁）"
+  "Age a visitor from an ad must say they have reached before anything is measured (never below 13)": "从广告进入的访客须声明已达到的年龄，否则不做任何衡量（不会低于 13 岁）",
+  "Enable official jam cash prizes, paid by an admin from the business account (keep off until the legal and tax sign-offs are complete)": "启用官方活动现金奖金，由管理员从企业账户手动付款（法务与税务确认前请保持关闭）",
+  "Smallest cash prize an official jam can offer": "官方活动可设的最低现金奖金",
+  "Days a cash prize winner has to claim and complete the identity, tax and payout account steps (reminders go out 7 and 2 days before the end)": "现金奖获奖者领取并完成身份、税表和收款账户步骤的天数（截止前 7 天和 2 天自动提醒）",
+  "Tax on prizes to winners outside the US, as your tax adviser confirmed it: us_source keeps back 30% (or the treaty rate on file), not_us_source keeps back nothing, unset pays none of them yet": "付给美国以外获奖者的奖金预扣税，以税务顾问确认为准：us_source 预扣 30%（或登记的协定税率），not_us_source 不预扣，unset 暂不付款",
+  "unset": "未选定",
+  "us_source": "属美国来源",
+  "not_us_source": "不属美国来源"
 }
